@@ -7,6 +7,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::TcpStream;
 
 use crate::export::{export_glb, export_obj, export_stl};
+use crate::game_export::{export_game_dir, export_game_zip};
 use crate::pathtrace::pathtrace_png_ex;
 use crate::presets::list_presets;
 use crate::render::{render_png_ex, render_sheet_png};
@@ -123,6 +124,19 @@ fn tools_list() -> Value {
                         "cell": { "type": "integer", "description": "Cell pixel size (default 128)" }
                     },
                     "required": ["path"]
+                }
+            },
+            {
+                "name": "scene_export_game",
+                "description": "Export a complete multi-engine game asset pack (.zip or folder) for Godot 4 (.glb + -col + .gdshader + .tscn + .gd + ORM + flipbooks), Unreal Engine 5 (.glb + UBX/UCX + LODs + HLSL + import_ue5.py + ORM), or Roblox Studio (20k-tri-safe .glb + .rbxmx + Luau + SurfaceAppearance maps + Grid4x4 flipbook).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "engine": { "type": "string", "description": "Target engine: godot | unreal | roblox" },
+                        "path": { "type": "string", "description": "Output .zip path or directory path" },
+                        "name": { "type": "string", "description": "Asset base name (default: meshforge_asset)" }
+                    },
+                    "required": ["engine", "path"]
                 }
             },
             {
@@ -278,6 +292,25 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             match fs::write(path, &png) {
                 Ok(_) => format!("Exported VFX flipbook {} ({}x{} @ {}px, {} bytes)", path, cols, rows, cell, png.len()),
                 Err(e) => format!("Flipbook error: {}", e),
+            }
+        }
+        "scene_export_game" => {
+            let target = args.get("engine").and_then(|v| v.as_str()).unwrap_or("godot");
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("asset_pack.zip");
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("meshforge_asset");
+            if path.to_lowercase().ends_with(".zip") {
+                let bytes = live_addr
+                    .and_then(|addr| http_call(addr, "GET", &format!("/api/export/{}?name={}", target, name), None))
+                    .unwrap_or_else(|| export_game_zip(engine, target, name));
+                match fs::write(path, &bytes) {
+                    Ok(_) => format!("Exported {} game pack {} ({} bytes)", target, path, bytes.len()),
+                    Err(e) => format!("Export error: {}", e),
+                }
+            } else {
+                match export_game_dir(engine, target, name, path) {
+                    Ok(n) => format!("Exported {} game folder {} ({} bytes)", target, path, n),
+                    Err(e) => format!("Export error: {}", e),
+                }
             }
         }
         _ => format!("Unknown tool '{}'", name),

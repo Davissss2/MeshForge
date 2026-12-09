@@ -1897,9 +1897,58 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                 }
                 *mesh = combined;
             }
+            "decimate" | "lod" => {
+                let ratio = arg_f(0, 0.5).clamp(0.08, 0.98);
+                *mesh = crate::lod::decimate_mesh(mesh, ratio);
+            }
             "flat" => mesh.make_flat(),
             "smooth" => mesh.compute_smooth_normals(),
             _ => {}
         }
     }
+}
+
+// Compute vertex POSITION deltas for glTF 2.0 Morph Targets / Blendshapes (Godot / UE5 / Roblox)
+pub fn compute_morph_deltas(mesh: &Mesh, kind: &str, amount: f32) -> Vec<[f32; 3]> {
+    let (bmin, bmax) = mesh.bounds();
+    let center = (bmin + bmax) * 0.5;
+    let size = (bmax - bmin).max(Vec3::new(0.01, 0.01, 0.01));
+    let k = kind.to_lowercase();
+    let mut out = Vec::with_capacity(mesh.positions.len());
+
+    for (i, &p) in mesh.positions.iter().enumerate() {
+        let v = Vec3::from_arr(p);
+        let n = Vec3::from_arr(mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]));
+        let rel = v - center;
+        let d = match k.as_str() {
+            "inflate" | "puff" => n * amount,
+            "squash" => Vec3::new(rel.x * amount * 0.65, -rel.y * amount * 0.65, rel.z * amount * 0.65),
+            "stretch" => Vec3::new(-rel.x * amount * 0.45, rel.y * amount * 0.75, -rel.z * amount * 0.45),
+            "twist" => {
+                let ang = (rel.y / size.y) * amount * 1.8;
+                let (sa, ca) = ang.sin_cos();
+                let nx = rel.x * ca - rel.z * sa;
+                let nz = rel.x * sa + rel.z * ca;
+                Vec3::new(nx - rel.x, 0.0, nz - rel.z)
+            }
+            "smile" | "expr" => {
+                // Pulls upper front cheek/mouth region smoothly upward & outward
+                let front = ((rel.z / (size.z * 0.5)).clamp(0.0, 1.0)).powi(2);
+                let side = (rel.x.abs() / (size.x * 0.5)).clamp(0.0, 1.0);
+                Vec3::new(rel.x.signum() * side * front * amount * 0.3, side * front * amount * 0.45, front * amount * 0.2)
+            }
+            "damage" | "dent" => {
+                let h = fbm3(v.x * 5.0 + 1.3, v.y * 5.0 - 2.1, v.z * 5.0 + 0.7, 19) - 0.5;
+                let side = if rel.x > 0.0 { 1.0 } else { 0.25 };
+                -n * (h.abs() * amount * 1.8 * side)
+            }
+            _ => {
+                // noise / organic pulse
+                let h = fbm3(v.x * 3.5, v.y * 3.5, v.z * 3.5, 7) - 0.5;
+                n * (h * amount * 2.0)
+            }
+        };
+        out.push(d.to_arr());
+    }
+    out
 }

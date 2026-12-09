@@ -68,6 +68,21 @@ pub struct AnimDef {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MorphDef {
+    pub name: String,
+    pub kind: String, // inflate|squash|stretch|twist|noise|damage|smile
+    pub amount: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SocketDef {
+    pub id: String,
+    pub pos: [f32; 3],
+    pub rot: [f32; 3],
+    pub parent: Option<String>, // objId OR "rigId:boneName"
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SceneObject {
     pub id: String,
     pub kind: String,
@@ -82,6 +97,10 @@ pub struct SceneObject {
     pub anim: Option<AnimDef>,
     #[serde(default)]
     pub rig_attach: Option<String>, // e.g. "hero:hand_r"
+    #[serde(default)]
+    pub collider: Option<String>, // box|convex|trimesh|capsule|hitbox|hurtbox|navmesh
+    #[serde(default)]
+    pub morphs: Vec<MorphDef>,
 }
 
 impl SceneObject {
@@ -126,6 +145,8 @@ pub struct SceneState {
     pub clips: BTreeMap<String, AnimClip>,
     #[serde(default)]
     pub timeline: TimelineState,
+    #[serde(default)]
+    pub sockets: Vec<SocketDef>,
 }
 
 impl Default for SceneState {
@@ -162,6 +183,7 @@ impl Default for SceneState {
             rigs: BTreeMap::new(),
             clips: BTreeMap::new(),
             timeline: TimelineState::default(),
+            sockets: Vec::new(),
         }
     }
 }
@@ -362,6 +384,11 @@ impl SceneEngine {
             "attach" => self.cmd_attach(&tokens[1..]),
             "pose" => self.cmd_pose(&tokens[1..]),
             "ik" => self.cmd_ik(&tokens[1..]),
+            // --- MULTI-ENGINE GAME DEV (GODOT 4 / UNREAL 5 / ROBLOX) ---
+            "collider" | "col" => self.cmd_collider(&tokens[1..]),
+            "socket" | "marker" => self.cmd_socket(&tokens[1..]),
+            "morph" | "blendshape" => self.cmd_morph(&tokens[1..]),
+            "event" | "notify" => self.cmd_event(&tokens[1..]),
             // --- AI-SUPERPOWER & PRO BLENDER COMMANDS ---
             "bool" | "csg" => self.cmd_bool(&tokens[1..]),
             "ground" | "drop" => self.cmd_ground(&tokens[1..]),
@@ -426,6 +453,8 @@ impl SceneEngine {
             visible: true,
             anim: None,
             rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
         });
         Ok(())
     }
@@ -573,6 +602,8 @@ impl SceneEngine {
             visible: true,
             anim: None,
             rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
         });
         Ok(())
     }
@@ -678,6 +709,8 @@ impl SceneEngine {
             visible: true,
             anim: None,
             rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
         });
         Ok(())
     }
@@ -741,6 +774,8 @@ impl SceneEngine {
             visible: true,
             anim: None,
             rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
         };
 
         if let Some(existing) = self.state.objects.iter_mut().find(|o| o.id == id) {
@@ -1197,6 +1232,11 @@ impl SceneEngine {
                 self.state.rigs.remove(&id);
                 Ok(())
             }
+            "root_motion" | "root" => {
+                let rig = self.state.rigs.get_mut(&id).ok_or_else(|| format!("rig '{}' not found", id))?;
+                rig.enable_root_motion();
+                Ok(())
+            }
             _ => Err(format!("unknown rig command '{}'", sub)),
         }
     }
@@ -1271,6 +1311,82 @@ impl SceneEngine {
         let target = parse_vec3(tgt_str);
         let rig = self.state.rigs.get_mut(rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
         solve_two_bone_ik(rig, bone_name, target)
+    }
+
+    // --- Game Engine Colliders, Sockets, Blendshapes & Anim Events ---
+    fn cmd_collider(&mut self, args: &[String]) -> Result<(), String> {
+        let target = args.first().ok_or("usage: collider <objId|all> <box|convex|trimesh|capsule|hitbox|hurtbox|navmesh|none>")?;
+        let kind = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "convex".into());
+        let val = if kind == "none" || kind == "-" { None } else { Some(kind) };
+        if target == "all" {
+            for o in &mut self.state.objects { o.collider = val.clone(); }
+        } else {
+            let obj = self.state.objects.iter_mut().find(|o| o.id == *target).ok_or("object not found")?;
+            obj.collider = val;
+        }
+        Ok(())
+    }
+
+    fn cmd_socket(&mut self, args: &[String]) -> Result<(), String> {
+        let id = args.first().ok_or("usage: socket <id> [@x,y,z] [r=rx,ry,rz] [parent=obj|rig:bone] | socket del <id>")?.clone();
+        if id == "del" || id == "rm" {
+            if let Some(tid) = args.get(1) {
+                self.state.sockets.retain(|s| s.id != *tid);
+            }
+            return Ok(());
+        }
+        let mut pos = [0.0f32; 3];
+        let mut rot = [0.0f32; 3];
+        let mut parent = None;
+        for tok in &args[1..] {
+            if let Some(rest) = tok.strip_prefix('@') { pos = parse_vec3(rest); }
+            else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "pos" | "p" => pos = parse_vec3(v),
+                    "rot" | "r" => rot = parse_vec3(v),
+                    "parent" | "par" | "on" => parent = Some(v.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        let sock = SocketDef { id: id.clone(), pos, rot, parent };
+        if let Some(ex) = self.state.sockets.iter_mut().find(|s| s.id == id) { *ex = sock; }
+        else { self.state.sockets.push(sock); }
+        Ok(())
+    }
+
+    fn cmd_morph(&mut self, args: &[String]) -> Result<(), String> {
+        let obj_id = args.first().ok_or("usage: morph <objId> <name> <inflate|squash|stretch|twist|noise|damage|smile> [amt=0.25] | morph <objId> clear")?;
+        let obj = self.state.objects.iter_mut().find(|o| o.id == *obj_id).ok_or("object not found")?;
+        let name = args.get(1).ok_or("missing morph name")?;
+        if name == "clear" {
+            obj.morphs.clear();
+            return Ok(());
+        }
+        let kind = args.get(2).map(|s| s.to_lowercase()).unwrap_or_else(|| "inflate".into());
+        let mut amt = 0.2f32;
+        for tok in args.get(3..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                if k == "amt" || k == "a" || k == "amount" { amt = v.parse().unwrap_or(0.2); }
+            } else if let Ok(v) = tok.parse::<f32>() {
+                amt = v;
+            }
+        }
+        let md = MorphDef { name: name.clone(), kind, amount: amt };
+        if let Some(ex) = obj.morphs.iter_mut().find(|m| m.name == *name) { *ex = md; }
+        else { obj.morphs.push(md); }
+        Ok(())
+    }
+
+    fn cmd_event(&mut self, args: &[String]) -> Result<(), String> {
+        let cname = args.first().ok_or("usage: event <clipName> <time> <eventName> [arg]")?.clone();
+        let t: f32 = args.get(1).ok_or("missing event time")?.parse().map_err(|_| "invalid time")?;
+        let ename = args.get(2).ok_or("missing event name")?;
+        let arg = args.get(3).map(|s| s.as_str()).unwrap_or("");
+        let def_dur = self.state.timeline.duration;
+        let clip = self.state.clips.entry(cname.clone()).or_insert_with(|| AnimClip::new(&cname, def_dur));
+        clip.add_event(t, ename, arg);
+        Ok(())
     }
 
     pub fn active_clip(&self) -> Option<&AnimClip> {
@@ -1465,6 +1581,16 @@ impl SceneEngine {
             if let Some(ref att) = o.rig_attach {
                 lines.push(format!("attach {} {}", o.id, att));
             }
+            if let Some(ref col) = o.collider {
+                lines.push(format!("collider {} {}", o.id, col));
+            }
+            for mp in &o.morphs {
+                lines.push(format!("morph {} {} {} {}", o.id, mp.name, mp.kind, fmt_f(mp.amount)));
+            }
+        }
+        for sk in &self.state.sockets {
+            let par = sk.parent.as_deref().map(|p| format!(" parent={}", p)).unwrap_or_default();
+            lines.push(format!("socket {} @{} r={}{}", sk.id, fmt_v3(sk.pos), fmt_v3(sk.rot), par));
         }
         for (rid, rig) in &self.state.rigs {
             for b in &rig.bones {
@@ -1484,6 +1610,9 @@ impl SceneEngine {
                 for k in &tr.keys {
                     lines.push(format!("key {} {} {} {} ease={}", tr.target, tr.prop, fmt_f(k.time), fmt_v3(k.value), k.ease));
                 }
+            }
+            for ev in &clip.events {
+                lines.push(format!("event {} {} {} {}", cname, fmt_f(ev.time), ev.name, ev.arg));
             }
         }
         if !self.state.clips.is_empty() || !self.state.vfx_stacks.is_empty() {
@@ -1554,7 +1683,8 @@ pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~340 tokens)
 Commands separated by `;` or newline.
 Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|capsule|ico|dodeca|ring|lathe|extrude|tube|spring|loft|sdf|terrain|gear|arch|stairs|text|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring
 Syntax: `<prim> <id> [params] [@x,y,z] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
-Modifiers (`mod <id> <spec>`): `subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|uv:box,1|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
+Modifiers (`mod <id> <spec>`): `subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|decimate:0.5|uv:box,1|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
+Game Ready (Godot/UE5/Roblox): `collider <id|all> box|convex|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `event <clip> <t> <name> [arg]`, `rig <id> root_motion`
 CSG & Layout: `bool union|sub|inter <A> <B> [out]`, `ground <id|all> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz]`, `fit <id> w,h,d`, `join <out> a,b`, `scatter <src> on <surf> N [seed]`
 Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2,s=4,b=0.6] [vfx=stackId blend=add|alpha]`
 VFX Stack (AAA layered): `vfx <id> template fireball|slash|portal|shockwave|lightning|aura`, `vfx <id> add <lid> <fbm|voronoi|ridged|ring|radial|slash|swirl|flames|sparks|hex> [blend=add|alpha|mul|screen|erode|distort] [c1=#hex c2=#hex pan=u,v rot=deg polar=1 warp=0.2 start=0 dur=1.2 interval=1.8 erode=0.6 edge=1.2 i=2.5]`, `vfx <id> bind <matId>`

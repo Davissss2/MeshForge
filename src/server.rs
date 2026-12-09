@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use crate::export::{export_glb, export_obj, export_stl, pack_viewport_binary};
+use crate::game_export::export_game_zip;
 use crate::pathtrace::pathtrace_png_ex;
 use crate::presets::list_presets;
 use crate::render::{render_png_ex, render_sheet_png};
@@ -285,6 +286,15 @@ fn handle_client(mut stream: TcpStream, engine: Arc<RwLock<SceneEngine>>, client
             let dsl = eng.to_dsl();
             drop(eng);
             send_download(&mut stream, "scene.mforge", "text/plain; charset=utf-8", dsl.as_bytes());
+        }
+        ("GET", "/api/export/godot") | ("GET", "/api/export/unreal") | ("GET", "/api/export/roblox") => {
+            let target = path.rsplit('/').next().unwrap_or("godot");
+            let name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("meshforge_asset");
+            let eng = engine.read().unwrap();
+            let zip = export_game_zip(&eng, target, name);
+            drop(eng);
+            let fname = format!("{}_{}.zip", name, target);
+            send_download(&mut stream, &fname, "application/zip", &zip);
         }
         _ => {
             send_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");

@@ -68,10 +68,19 @@ pub fn eval_ease(ease: &str, u: f32) -> f32 {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AnimEvent {
+    pub time: f32,
+    pub name: String,
+    pub arg: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AnimClip {
     pub name: String,
     pub duration: f32,
     pub tracks: Vec<AnimTrack>,
+    #[serde(default)]
+    pub events: Vec<AnimEvent>,
 }
 
 impl AnimClip {
@@ -80,7 +89,17 @@ impl AnimClip {
             name: name.to_string(),
             duration: duration.max(0.1),
             tracks: Vec::new(),
+            events: Vec::new(),
         }
+    }
+
+    pub fn add_event(&mut self, time: f32, name: &str, arg: &str) {
+        self.events.push(AnimEvent {
+            time: time.max(0.0),
+            name: name.to_string(),
+            arg: arg.to_string(),
+        });
+        self.events.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
     }
 
     pub fn set_key(&mut self, target: &str, prop: &str, time: f32, value: [f32; 3], ease: &str) {
@@ -163,6 +182,8 @@ pub fn build_rig_anim_preset(rig_id: &str, preset: &str) -> AnimClip {
             k(&mut clip, "lower_arm_l", "rot", &[(0.0, [-18.0, 0.0, 0.0]), (0.6, [-35.0, 0.0, 0.0]), (1.2, [-18.0, 0.0, 0.0])]);
             k(&mut clip, "upper_arm_r", "rot", &[(0.0, [-26.0, 0.0, 8.0]), (0.6, [24.0, 0.0, 8.0]), (1.2, [-26.0, 0.0, 8.0])]);
             k(&mut clip, "lower_arm_r", "rot", &[(0.0, [-35.0, 0.0, 0.0]), (0.6, [-18.0, 0.0, 0.0]), (1.2, [-35.0, 0.0, 0.0])]);
+            clip.add_event(0.28, "footstep", "left");
+            clip.add_event(0.88, "footstep", "right");
         }
         "run" => {
             clip.duration = 0.75;
@@ -200,6 +221,10 @@ pub fn build_rig_anim_preset(rig_id: &str, preset: &str) -> AnimClip {
             k(&mut clip, "thigh_l", "rot", &[(0.0, [-12.0, 0.0, 0.0], "smooth"), (0.35, [-22.0, 0.0, 0.0], "smooth"), (0.65, [-42.0, 0.0, 0.0], "ease_out"), (1.6, [-12.0, 0.0, 0.0], "smooth")]);
             k(&mut clip, "shin_l", "rot", &[(0.0, [14.0, 0.0, 0.0], "smooth"), (0.65, [44.0, 0.0, 0.0], "ease_out"), (1.6, [14.0, 0.0, 0.0], "smooth")]);
             k(&mut clip, "thigh_r", "rot", &[(0.0, [12.0, 0.0, 0.0], "smooth"), (0.65, [28.0, 0.0, 0.0], "ease_out"), (1.6, [12.0, 0.0, 0.0], "smooth")]);
+            clip.add_event(0.36, "play_sfx", "sword_whoosh");
+            clip.add_event(0.46, "hitbox_on", "sword_blade");
+            clip.add_event(0.50, "spawn_vfx", "slash_fx");
+            clip.add_event(0.78, "hitbox_off", "sword_blade");
         }
         "jump" => {
             clip.duration = 1.4;

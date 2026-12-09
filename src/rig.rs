@@ -132,6 +132,30 @@ impl RigDef {
         self.bones.iter().position(|b| b.name == name)
     }
 
+    // Add ground-level `root` bone above `hips` for Unreal Engine 5 & Godot 4 Root Motion
+    pub fn enable_root_motion(&mut self) {
+        if self.bones.iter().any(|b| b.name == "root") {
+            return;
+        }
+        for b in &mut self.bones {
+            if b.parent.is_none() {
+                b.parent = Some("root".to_string());
+            }
+        }
+        let o = self.origin;
+        self.bones.insert(
+            0,
+            BoneDef {
+                name: "root".to_string(),
+                parent: None,
+                head: o,
+                tail: [o[0], o[1] + 0.15, o[2] + 0.2],
+                rot: [0.0; 3],
+                pos_offset: [0.0; 3],
+            },
+        );
+    }
+
     // Compute (world_pose_mats, inv_bind_mats, skin_mats) for all bones at time `t`
     pub fn compute_pose_matrices(&self, clip: Option<&AnimClip>, t: f32) -> (Vec<Mat4>, Vec<Mat4>, Vec<Mat4>) {
         let n = self.bones.len();

@@ -73,7 +73,10 @@
     </div>
 
     <div class="toolbar-group export-group">
-      <button class="btn-accent" id="btnExpGlb">GLB</button>
+      <button class="btn-accent" id="btnExpGodot" title="Export Godot 4 Pack (.glb + -col + .gdshader + .tscn + ORM + Flipbook)">Godot 4</button>
+      <button class="btn-accent" id="btnExpUnreal" title="Export Unreal Engine 5 Pack (.glb + UBX/UCX + LODs + HLSL + import_ue5.py + ORM)">UE5</button>
+      <button class="btn-accent" id="btnExpRoblox" title="Export Roblox Studio Pack (<=20k-tri .glb + .rbxmx + Luau + SurfaceAppearance + Flipbook)">Roblox</button>
+      <button id="btnExpGlb">GLB</button>
       <button id="btnExpObj">OBJ</button>
       <button id="btnExpStl">STL</button>
       <button id="btnExpPng">PNG</button>
@@ -210,6 +213,26 @@
             <button id="btnObjClone">Dup</button>
             <button id="btnObjDel" class="btn-danger">Del</button>
           </div>
+
+          <div class="section-label">Game-Ready (Godot / UE5 / Roblox)</div>
+          <div class="field-row">
+            <label>Collider</label>
+            <select id="inpObjCol">
+              <option value="none">None</option>
+              <option value="convex">Convex (-convcol / UCX)</option>
+              <option value="box">Box (UBX)</option>
+              <option value="capsule">Capsule (USP)</option>
+              <option value="trimesh">Trimesh (-col)</option>
+              <option value="hitbox">Hitbox (-colonly)</option>
+              <option value="hurtbox">Hurtbox (-colonly)</option>
+              <option value="navmesh">NavMesh (-navmesh)</option>
+            </select>
+          </div>
+          <div class="btn-row" style="margin-top:4px;">
+            <button class="btn-mini" id="btnMorphInflate" title="Add Inflate Blendshape / Morph Target">+Morph</button>
+            <button class="btn-mini" id="btnMorphDamage" title="Add Battle Damage Morph Target">+Damage</button>
+            <button class="btn-mini" id="btnAddSocket" title="Add Socket / Attachment at Object">+Socket</button>
+          </div>
         </div>
       </div>
 
@@ -219,6 +242,7 @@
           <div class="section-label">Non-Destructive Modifiers</div>
           <div class="mod-grid">
             <button class="btn-mini" data-mod="subdiv:1,0.35">Subdiv Smooth</button>
+            <button class="btn-mini" data-mod="decimate:0.5">Decimate 50% (LOD)</button>
             <button class="btn-mini" data-mod="solidify:0.08">Solidify</button>
             <button class="btn-mini" data-mod="wireframe:0.03">Wireframe 3D</button>
             <button class="btn-mini" data-mod="voxelize:0.14">Voxelize</button>
@@ -460,6 +484,7 @@
           <button class="btn-mini" id="btnBindSel">Bind Sel</button>
           <button class="btn-mini" id="btnBindAll">Bind All</button>
           <button class="btn-mini" id="btnAttachSel" title="Rigidly attach selected object to selected bone">Attach Bone</button>
+          <button class="btn-mini" id="btnRootMotion" title="Add ground root bone for UE5/Godot Root Motion">Root</button>
         </div>
 
         <div class="section-label">AAA Animation Presets</div>

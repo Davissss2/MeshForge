@@ -16,6 +16,7 @@
 [![Binary Size](https://img.shields.io/badge/Binary-~1.8%20MB-22d3ee)](#benchmarks)
 [![RAM](https://img.shields.io/badge/Headless%20RAM-~8%20MB-3ddc84)](#benchmarks)
 [![VFX & Rigging](https://img.shields.io/badge/AAA%20VFX%20%2B%20Rigging-glTF%20Skins%20%26%20Flipbooks-ff6600)](#aaa-layered-vfx-character-rigging--animations)
+[![Game Engines](https://img.shields.io/badge/Export-Godot%204%20%7C%20Unreal%205%20%7C%20Roblox-3ddc84)](#multi-engine-game-export-godot-4--unreal-5--roblox)
 [![Path Tracer](https://img.shields.io/badge/Renderer-GGX%20%2B%20BVH%20Path%20Tracer-f39c12)](#visual-showcase)
 [![MCP Ready](https://img.shields.io/badge/MCP-JSON--RPC%202.0-e67e22)](#mcp-integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -80,7 +81,11 @@ Traditional 3D tools (Blender, Maya, Three.js scripts) burn tens of thousands of
 - **Embedded Blender-Style Desktop Studio**: Run `meshforge` for an instant native desktop window with GGX/ACES WebGL2 PBR viewport, 3D click picking, Blender `G`/`R`/`S` + `X`/`Y`/`Z` modal shortcuts, 6 dynamic lights, animation playback, and real-time bidirectional SSE sync from MCP.
 - **AAA Layered VFX Studio ("Texture-on-Texture" + Intervals)**: Stack up to 12 procedural animated patterns (`fbm`, `flames`, `voronoi`, `ridged`, `ring`, `slash`, `swirl`, `sparks`, `hex`, `radial`, `gradient`, `scanline`) with UV panning, rotation, Polar UV mapping, flowmap distortion (`blend=distort`), interval/lifetime triggers (`start`, `dur`, `interval`), animated alpha dissolve (`erode` + HDR `edge_glow`), real-time 60 FPS WebGL2 VFX shaders, CPU bloom rendering, and **4x4/8x8 PNG Flipbook Atlas export**.
 - **Character Rigging, Auto-Skinning, 2-Bone IK & Keyframe Animations**: Auto-generate 19-bone `humanoid` or 15-bone `quadruped` skeletons, smooth L/R-isolated Linear Blend Skinning (`bind`), rigid bone prop attachments (`attach`), 2-bone CCD IK (`ik`), keyframe clips (`clip`, `key`, `timeline`), built-in game locomotion/combat presets (`idle`, `walk`, `run`, `slash`, `jump`, `wave`), 60 FPS GPU vertex skinning + X-Ray bone overlay in Studio, and **real glTF 2.0 `.glb` export (`skins`, `JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`, `animations`)**.
-- **Production Exports**: Instanced binary **`.glb` (glTF 2.0)** with embedded PBR/VFX textures + **skeletons & animations**, **`.obj`**, binary **`.stl`** (3D printing), **`.png`** + **VFX flipbook atlases**, and reversible **`.mforge`**.
+- **Multi-Engine 1-Click Game Export (Godot 4, Unreal Engine 5, Roblox Studio)**:
+  - **Godot 4**: `.glb` with auto-collision suffixes (`-col`, `-convcol`, `-colonly`, `-navmesh`) + LOD1/LOD2 + glTF `skins`, `animations` & Blendshapes (`targets`) + native **`.gdshader`** VFX + **`.tscn`** + **`.gd`** controller + **ORM** packed textures + 4x4 `GPUParticles3D` flipbook.
+  - **Unreal Engine 5**: `.glb` with official `UBX_`/`UCX_`/`USP_` collision proxies + LOD0/1/2 + Morph Targets + **HLSL Custom Material** VFX + **`import_ue5.py`** Editor automation + `T_*_ORM` textures + Niagara SubUV flipbook.
+  - **Roblox Studio**: Auto-decimated `<= 18k tris/mesh` `.glb` + `.obj` + drag-and-drop **`.rbxmx`** (`Attachment` sockets + `Grid4x4` `ParticleEmitter` VFX) + **`_Setup.luau`** controller + **`SurfaceAppearance`** PBR maps (`Color`/`Normal`/`Roughness`/`Metalness`).
+- **Production Exports**: Instanced binary **`.glb` (glTF 2.0)** with embedded PBR/VFX textures + **skeletons, morph targets & animations**, **`.obj`**, binary **`.stl`** (3D printing), **`.png`** + **VFX flipbook atlases**, engine **`.zip`** packs, and reversible **`.mforge`**.
 
 ---
 
@@ -133,6 +138,13 @@ cargo build --release
 
 # Build a 19-bone rigged warrior with slash animation + export glTF 2.0 (.glb with skins + animations):
 ./target/release/meshforge exec "preset hero_rig" -o hero_rigged.glb -o hero_frame.png --time 0.58 --res 720
+
+### Multi-Engine Game Export (Godot 4 / Unreal 5 / Roblox)
+
+# Export complete ready-to-drop .zip bundles (or pass a folder path instead of .zip!):
+./target/release/meshforge export-game godot  --preset hero_rig -o hero_godot4.zip
+./target/release/meshforge export-game unreal --preset hero_rig -o hero_ue5.zip
+./target/release/meshforge export-game roblox --preset hero_rig -o hero_roblox.zip
 ```
 
 ### 3. Generate Standalone Procedural PBR Textures
@@ -163,6 +175,7 @@ MeshForge speaks standard **Model Context Protocol (MCP) JSON-RPC 2.0 over stdio
 | `scene_export` | Export instanced `.glb`, `.obj`, `.stl`, or `.mforge` |
 | `scene_render` | Render multithreaded GGX+SSAO+Bloom PNG (`sheet: true` for auto-framed 4-view sheet) |
 | `scene_vfx_flipbook` | Export any layered AAA VFX stack or template as a 4x4/8x8 spritesheet atlas PNG |
+| `scene_export_game` | Export complete Godot 4, Unreal Engine 5, or Roblox Studio game pack (`.zip` or folder) |
 | `scene_spec` | Fetch the complete ~340-token Micro-DSL reference |
 
 ### Headless Mode (Antigravity / Claude Desktop / Cursor)
@@ -231,10 +244,16 @@ vfx fx add ring_hit ring blend=add c1=#ff4400 c2=#ffee88 dur=1.0 interval=1.5 i=
 vfx fx bind fx_mat
 vfx_arc slash_mesh 0.6,1.8,220,30,36 @0,1.2,0 m=fx_mat
 
-# Character Rigging, 2-Bone IK & Keyframe Animations:
+# Character Rigging, 2-Bone IK, Colliders, Sockets, Morphs & Events:
 rig hero humanoid h=1.8 @0,0,0
+rig hero root_motion
 bind hero_body hero smooth=4.8
 attach sword hero:hand_r
+collider hero_body capsule; collider sword hitbox
+socket socket_blade_tip @0,-0.9,0 parent=hero:hand_r
+morph hero_body power_up inflate 0.06
+event slash 0.48 hitbox_on sword
+mod hero_body decimate:0.5
 ik hero hand_r @-0.3,1.45,0.5
 anim_preset hero slash
 key hero:head rot 0.5 0,25,0 ease=smooth

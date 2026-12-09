@@ -1267,6 +1267,7 @@
       $("posX").value = selObj.pos[0]; $("posY").value = selObj.pos[1]; $("posZ").value = selObj.pos[2];
       $("rotX").value = selObj.rot[0]; $("rotY").value = selObj.rot[1]; $("rotZ").value = selObj.rot[2];
       $("sclX").value = selObj.scale[0]; $("sclY").value = selObj.scale[1]; $("sclZ").value = selObj.scale[2];
+      if ($("inpObjCol")) $("inpObjCol").value = selObj.collider || "none";
       $("activeModList").innerHTML = selObj.mods.length
         ? selObj.mods.map((md) => `<div class="mod-chip"><span>${md}</span></div>`).join("")
         : `<div class="muted">No modifiers</div>`;
@@ -1467,6 +1468,9 @@
   $("btnGroundAll").onclick = () => execDsl("ground all", false);
   $("btnClear").onclick = () => { state.selectedId = null; execDsl("clear"); };
 
+  $("btnExpGodot").onclick = () => window.open("/api/export/godot?name=meshforge_godot");
+  $("btnExpUnreal").onclick = () => window.open("/api/export/unreal?name=meshforge_ue5");
+  $("btnExpRoblox").onclick = () => window.open("/api/export/roblox?name=meshforge_roblox");
   $("btnExpGlb").onclick = () => window.open("/api/export/glb");
   $("btnExpObj").onclick = () => window.open("/api/export/obj");
   $("btnExpStl").onclick = () => window.open("/api/export/stl");
@@ -1534,6 +1538,13 @@
     state.selectedId = nid;
   };
   $("btnObjDel").onclick = () => { if (state.selectedId) { execDsl(`del ${state.selectedId}`, false); state.selectedId = null; } };
+  $("inpObjCol")?.addEventListener("change", (e) => { if (state.selectedId) execDsl(`collider ${state.selectedId} ${e.target.value}`, false); });
+  $("btnMorphInflate").onclick = () => { if (state.selectedId) execDsl(`morph ${state.selectedId} power_up inflate 0.08`); };
+  $("btnMorphDamage").onclick = () => { if (state.selectedId) execDsl(`morph ${state.selectedId} battle_dent damage 0.08`); };
+  $("btnAddSocket").onclick = () => {
+    if (!state.selectedId) return;
+    execDsl(`socket socket_${state.selectedId} @0,0,0 parent=${state.selectedId}`);
+  };
   document.querySelectorAll("[data-mod]").forEach((b) => b.addEventListener("click", () => { if (state.selectedId) execDsl(`mod ${state.selectedId} ${b.dataset.mod}`, false); }));
   $("btnAddCustomMod").onclick = () => { const v = $("inpCustomMod").value.trim(); if (state.selectedId && v) execDsl(`mod ${state.selectedId} ${v}`, false); };
   document.querySelectorAll("[data-csg]").forEach((b) => b.addEventListener("click", () => { const tgt = $("csgTargetSelect").value; if (state.selectedId && tgt) execDsl(`bool ${b.dataset.csg} ${state.selectedId} ${tgt}`); }));
@@ -1615,6 +1626,7 @@
       execDsl(`attach ${state.selectedId} ${state.selectedRig}:${state.selectedBone}`);
     }
   };
+  $("btnRootMotion").onclick = () => { if (state.selectedRig) execDsl(`rig ${state.selectedRig} root_motion`); };
   document.querySelectorAll("[data-anim-preset]").forEach((b) => {
     b.addEventListener("click", () => {
       if (!state.selectedRig) return;

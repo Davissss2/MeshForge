@@ -544,6 +544,14 @@ attach sword_blade hero:hand_r
 attach sword_guard hero:hand_r
 # Sweeping Layered AAA Slash VFX aligned with the forward sword swing
 vfx_arc slash_arc 0.52,1.48,205,26,36 @-0.08,1.15,0.42 r=22,-32,-18 m=fx_slash
+# Game-Ready Colliders, Sockets & Blendshapes (Godot 4 / Unreal 5 / Roblox)
+collider hero_body capsule
+collider sword_blade hitbox
+socket socket_hand_r @0,-0.02,0.04 parent=hero:hand_r
+socket socket_blade_tip @0,-0.92,0.04 parent=hero:hand_r
+socket socket_head @0,0.22,0 parent=hero:head
+morph hero_body power_up inflate 0.04
+morph hero_body battle_dent damage 0.05
 anim_preset hero slash
 timeline dur=1.6 t=0.58 clip=slash
 cam @3.1,2.0,4.2 -> -0.1,0.95,0.1 fov=40"#),

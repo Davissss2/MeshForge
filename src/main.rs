@@ -1,5 +1,7 @@
 mod anim;
 mod export;
+mod game_export;
+mod lod;
 mod math;
 mod mcp;
 mod mesh;
@@ -18,6 +20,7 @@ use std::fs;
 use std::process;
 
 use export::{export_glb, export_obj, export_stl};
+use game_export::{export_game_dir, export_game_zip};
 use pathtrace::pathtrace_png_ex;
 use presets::list_presets;
 use render::{render_png_ex, render_sheet_png};
@@ -39,6 +42,8 @@ USAGE:
                                             Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
   meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--dur 2.0]
                                             Export AAA layered VFX spritesheet / flipbook atlas PNG
+  meshforge export-game <godot|unreal|roblox> [-i in.mforge | --preset hero_rig] -o <pack.zip|out_dir> [--name asset]
+                                            Export complete game-engine bundle (.glb + LODs + shaders/HLSL/Luau/rbxmx + ORM + flipbooks)
   meshforge render [-i in.mforge] -o out.png [--time 0.5] [--res 512] [--quality draft|high|ultra] [--sheet] [--pathtrace] [--samples 32]
                                             Headless GGX rasterizer or BVH Monte Carlo Path Tracer (--pathtrace)
   meshforge mcp [--live 127.0.0.1:3131]     Run MCP JSON-RPC 2.0 stdio server (bidirectional --live sync)
@@ -276,6 +281,44 @@ fn main() {
             let png = render_vfx_flipbook_png(&stack, cols, rows, cell_res, dur);
             fs::write(&out_file, &png).expect("failed writing flipbook PNG");
             println!("EXPORTED VFX FLIPBOOK {} ({}x{} cells @ {}px, {} bytes)", out_file, cols, rows, cell_res, png.len());
+        }
+        "export-game" | "game" => {
+            let target = args.get(2).map(|s| s.as_str()).unwrap_or("godot");
+            let mut in_file: Option<String> = None;
+            let mut preset_opt: Option<String> = None;
+            let mut out_path = format!("meshforge_{}.zip", target);
+            let mut asset_name = "meshforge_asset".to_string();
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--preset" | "-p" => { i += 1; preset_opt = args.get(i).cloned(); }
+                    "-o" => { i += 1; if let Some(o) = args.get(i) { out_path = o.clone(); } }
+                    "--name" => { i += 1; if let Some(n) = args.get(i) { asset_name = n.clone(); } }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let mut engine = SceneEngine::default();
+            if let Some(ref p) = preset_opt {
+                engine = SceneEngine::empty();
+                engine.exec(&format!("preset {}", p));
+                if asset_name == "meshforge_asset" { asset_name = p.clone(); }
+            } else if let Some(ref path) = in_file {
+                engine = SceneEngine::empty();
+                let content = fs::read_to_string(path).expect("failed reading input file");
+                engine.exec(&content);
+            }
+            if out_path.to_lowercase().ends_with(".zip") {
+                let bytes = export_game_zip(&engine, target, &asset_name);
+                fs::write(&out_path, &bytes).expect("failed writing game pack zip");
+                println!("EXPORTED {} GAME PACK {} ({} bytes)", target.to_uppercase(), out_path, bytes.len());
+            } else {
+                match export_game_dir(&engine, target, &asset_name, &out_path) {
+                    Ok(n) => println!("EXPORTED {} GAME FOLDER {} ({} bytes)", target.to_uppercase(), out_path, n),
+                    Err(e) => { eprintln!("Export failed: {}", e); process::exit(1); }
+                }
+            }
         }
         "render" => {
             let mut in_file: Option<String> = None;
