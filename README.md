@@ -206,6 +206,18 @@ mat visor #00f2ff r=0.08 e=#00e8ff ei=3.0
 
 ---
 
+## AI Agent Skills (Built-In Repo Documentation)
+
+This repository ships with modular progressive-disclosure rules and skills under `.agents/` so AI coding agents can modify or extend MeshForge accurately with minimal context tokens:
+
+- **Core Rule**: [`.agents/rules/meshforge-core.md`](.agents/rules/meshforge-core.md) — invariants, build/render commands, and skill routing
+- **Architecture & Engine**: [`.agents/skills/meshforge-architecture/SKILL.md`](.agents/skills/meshforge-architecture/SKILL.md) — module map, caches, binary protocol, checklists for adding primitives/modifiers/textures
+- **3D Modeling & Micro-DSL**: [`.agents/skills/meshforge-dsl-modeling/SKILL.md`](.agents/skills/meshforge-dsl-modeling/SKILL.md) — SDF Surface Nets sculpting, Catmull-Rom lofting winding rules, Principled BSDF tuning, presets
+- **Renderers & Visual QA**: [`.agents/skills/meshforge-rendering-qa/SKILL.md`](.agents/skills/meshforge-rendering-qa/SKILL.md) — GGX rasterizer, BVH Path Tracer + À-Trous denoiser, WebGL2 UI, 7-point visual QA checklist
+- **CLI, HTTP/SSE & MCP**: [`.agents/skills/meshforge-mcp-cli/SKILL.md`](.agents/skills/meshforge-mcp-cli/SKILL.md) — endpoints, JSON-RPC 2.0 protocol, bidirectional `--live` proxy, instanced GLB/OBJ/STL smoke tests
+
+---
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).
