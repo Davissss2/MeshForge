@@ -14,6 +14,7 @@
     selectedRig: null,
     selectedBone: null,
     showBones: true,
+    showGizmos: true,
     shadeMode: "pbr",
     turntable: false,
     playing: true,
@@ -608,9 +609,102 @@
   out vec4 fragColor;
   void main() { fragColor = vec4(vCol, 0.92); }`;
 
+  // 3D Physics Particle Point-Sprite Shader (soft radial HDR glow!)
+  const partVS = `#version 300 es
+  precision highp float;
+  layout(location=0) in vec3 aPos;
+  layout(location=1) in vec4 aCol;
+  layout(location=2) in float aSize;
+  uniform mat4 uVP;
+  uniform float uProjScale;
+  out vec4 vCol;
+  void main() {
+    vec4 cp = uVP * vec4(aPos, 1.0);
+    gl_Position = cp;
+    gl_PointSize = clamp((aSize * uProjScale) / max(cp.w, 0.15), 2.0, 96.0);
+    vCol = aCol;
+  }`;
+  const partFS = `#version 300 es
+  precision highp float;
+  in vec4 vCol;
+  out vec4 fragColor;
+  void main() {
+    vec2 d = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(d, d);
+    if (r2 >= 1.0) discard;
+    float fall = (1.0 - r2) * (1.0 - r2);
+    vec3 c = vCol.rgb;
+    c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
+    c = pow(c, vec3(1.0 / 2.2));
+    fragColor = vec4(c, vCol.a * fall);
+  }`;
+
   const progMesh = makeProgram(meshVS, meshFS);
   const progVfx = makeProgram(meshVS, vfxFS);
   const progGrid = makeProgram(gridVS, gridFS);
+  const progPart = makeProgram(partVS, partFS);
+
+  const partVao = gl.createVertexArray();
+  const partPosBuf = gl.createBuffer();
+  const partColBuf = gl.createBuffer();
+  const partSzBuf = gl.createBuffer();
+  gl.bindVertexArray(partVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, partPosBuf); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, partColBuf); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, partSzBuf); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  function hashU32(x) {
+    x = (x ^ (x >>> 16)) >>> 0;
+    x = Math.imul(x, 0x7feb352d) >>> 0;
+    x = (x ^ (x >>> 15)) >>> 0;
+    x = Math.imul(x, 0x846ca68b) >>> 0;
+    x = (x ^ (x >>> 16)) >>> 0;
+    return x / 4294967295;
+  }
+
+  function evalEmitterJS(em, t) {
+    if (!em.enabled || !em.count || em.lifetime <= 0.01) return [];
+    const c1 = hexToRgb(em.c1).map((v) => Math.pow(v, 2.2));
+    const c2 = hexToRgb(em.c2).map((v) => Math.pow(v, 2.2));
+    const out = [];
+    const n = Math.min(256, em.count);
+    for (let i = 0; i < n; i++) {
+      const bs = (Math.imul(em.seed || 1, 977) + Math.imul(i, 131)) >>> 0;
+      const r0 = hashU32(bs + 1), r1 = hashU32(bs + 2), r2 = hashU32(bs + 3), r3 = hashU32(bs + 4), r4 = hashU32(bs + 5);
+      let age, cyc;
+      if (em.interval > 0.001) {
+        cyc = Math.max(0, Math.floor(t / em.interval));
+        age = t - cyc * em.interval - r0 * 0.08 * em.lifetime;
+        if (age < 0 || age > em.lifetime) continue;
+      } else {
+        const ph = t + r0 * em.lifetime;
+        cyc = Math.max(0, Math.floor(ph / em.lifetime));
+        age = ph - cyc * em.lifetime;
+      }
+      const u = Math.max(0, Math.min(1, age / em.lifetime));
+      const s2 = (bs + Math.imul(cyc, 1931)) >>> 0;
+      const ang = hashU32(s2 + 11) * Math.PI * 2;
+      const el = hashU32(s2 + 17);
+      const spd = em.speed * (0.65 + 0.7 * r3);
+      let sx = 0, sy = 0, sz = 0;
+      if (em.shape === "ring") { sx = Math.cos(ang) * em.radius; sz = Math.sin(ang) * em.radius; }
+      else if (em.shape === "sphere") { const rad = em.radius * Math.cbrt(r1), phi = Math.acos(2 * r2 - 1); sx = rad * Math.sin(phi) * Math.cos(ang); sy = rad * Math.cos(phi); sz = rad * Math.sin(phi) * Math.sin(ang); }
+      else if (em.shape === "cone") { const rad = em.radius * Math.sqrt(r1); sx = Math.cos(ang) * rad; sz = Math.sin(ang) * rad; }
+      const spr = Math.max(0, Math.min(Math.PI, (em.spread_deg || 45) * Math.PI / 180));
+      const ct = 1 + (Math.cos(spr) - 1) * el;
+      const st = Math.sqrt(Math.max(0, 1 - ct * ct));
+      const dt = age * (1 - 0.14 * u);
+      const px = em.pos[0] + sx + st * Math.cos(ang) * spd * dt;
+      const py = Math.max(0.02, em.pos[1] + sy + ct * spd * dt + 0.5 * em.gravity * age * age);
+      const pz = em.pos[2] + sz + st * Math.sin(ang) * spd * dt;
+      const alpha = Math.min(1, u / 0.12) * Math.min(1, (1 - u) / 0.35) * (0.75 + 0.25 * r4);
+      const szv = Math.max(0.01, em.size_start + (em.size_end - em.size_start) * u);
+      const inten = em.intensity || 2.5;
+      out.push({ pos: [px, py, pz], sz: szv, col: [(c1[0]+(c2[0]-c1[0])*u)*inten, (c1[1]+(c2[1]-c1[1])*u)*inten, (c1[2]+(c2[2]-c1[2])*u)*inten, alpha] });
+    }
+    return out;
+  }
 
   function buildGridVao() {
     const pos = [], col = [];
@@ -1014,6 +1108,86 @@
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
 
+    // 4B. Real-Time 3D Physics Particles Pass
+    const emitters = state.scene?.emitters || [];
+    if (emitters.length > 0 && shadeIdx === 0) {
+      gl.useProgram(progPart);
+      gl.uniformMatrix4fv(gl.getUniformLocation(progPart, "uVP"), false, vp);
+      gl.uniform1f(gl.getUniformLocation(progPart, "uProjScale"), h / Math.tan((state.cam.fov * Math.PI) / 360));
+      gl.depthMask(false);
+      gl.bindVertexArray(partVao);
+      for (const em of emitters) {
+        const pts = evalEmitterJS(em, state.animTime);
+        if (!pts.length) continue;
+        gl.blendFunc(gl.SRC_ALPHA, em.blend === "alpha" ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE);
+        const pArr = new Float32Array(pts.length * 3), cArr = new Float32Array(pts.length * 4), sArr = new Float32Array(pts.length);
+        for (let k = 0; k < pts.length; k++) {
+          pArr[k*3] = pts[k].pos[0]; pArr[k*3+1] = pts[k].pos[1]; pArr[k*3+2] = pts[k].pos[2];
+          cArr[k*4] = pts[k].col[0]; cArr[k*4+1] = pts[k].col[1]; cArr[k*4+2] = pts[k].col[2]; cArr[k*4+3] = pts[k].col[3];
+          sArr[k] = pts[k].sz;
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, partPosBuf); gl.bufferData(gl.ARRAY_BUFFER, pArr, gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, partColBuf); gl.bufferData(gl.ARRAY_BUFFER, cArr, gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, partSzBuf); gl.bufferData(gl.ARRAY_BUFFER, sArr, gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.POINTS, 0, pts.length);
+      }
+      gl.depthMask(true);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    }
+
+    // 4C. 3D Overlays: Collider Wireframes + Socket Crosshairs + Selected Object RGB Transform Gizmo
+    if (state.showGizmos) {
+      const gPos = [], gCol = [];
+      const pushLine = (a, b, c) => { gPos.push(...a, ...b); gCol.push(...c, ...c); };
+      const pushBox = (mn, mx, c) => {
+        const [x0,y0,z0] = mn, [x1,y1,z1] = mx;
+        pushLine([x0,y0,z0],[x1,y0,z0],c); pushLine([x1,y0,z0],[x1,y0,z1],c); pushLine([x1,y0,z1],[x0,y0,z1],c); pushLine([x0,y0,z1],[x0,y0,z0],c);
+        pushLine([x0,y1,z0],[x1,y1,z0],c); pushLine([x1,y1,z0],[x1,y1,z1],c); pushLine([x1,y1,z1],[x0,y1,z1],c); pushLine([x0,y1,z1],[x0,y1,z0],c);
+        pushLine([x0,y0,z0],[x0,y1,z0],c); pushLine([x1,y0,z0],[x1,y1,z0],c); pushLine([x1,y0,z1],[x1,y1,z1],c); pushLine([x0,y0,z1],[x0,y1,z1],c);
+      };
+      for (const m of state.meshes) {
+        const o = objMap.get(m.id);
+        if (o?.collider) {
+          const col = o.collider === "hitbox" ? [1, 0.22, 0.22] : o.collider === "hurtbox" ? [1, 0.85, 0.15] : o.collider === "navmesh" ? [0.2, 0.65, 1] : [0.22, 0.95, 0.45];
+          pushBox(m.aabbMin, m.aabbMax, col);
+        }
+        if (m.id === state.selectedId && o) {
+          const pm = resolveObjectMatrix(m, o, objMap, activeClip, rigPoses, state.animTime);
+          const orig = transformPoint(pm, 0, 0, 0);
+          const L = 0.65;
+          pushLine(orig, [orig[0]+L, orig[1], orig[2]], [1, 0.25, 0.25]);
+          pushLine(orig, [orig[0], orig[1]+L, orig[2]], [0.25, 1, 0.35]);
+          pushLine(orig, [orig[0], orig[1], orig[2]+L], [0.25, 0.6, 1]);
+        }
+      }
+      for (const sk of state.scene?.sockets || []) {
+        let p = [...sk.pos];
+        if (sk.parent && sk.parent.includes(":")) {
+          const [rid, bn] = sk.parent.split(":");
+          const rp = rigPoses.get(rid);
+          if (rp && rp.idxMap.has(bn)) p = transformPoint(rp.worldPose[rp.idxMap.get(bn)], sk.pos[0], sk.pos[1], sk.pos[2]);
+        } else if (sk.parent && objMap.has(sk.parent)) {
+          const po = objMap.get(sk.parent);
+          const pm = state.meshes.find((x) => x.id === po.id);
+          if (pm) p = transformPoint(resolveObjectMatrix(pm, po, objMap, activeClip, rigPoses, state.animTime), sk.pos[0], sk.pos[1], sk.pos[2]);
+        }
+        const s = 0.16;
+        pushLine(p, [p[0]+s, p[1], p[2]], [1, 0.3, 0.3]);
+        pushLine(p, [p[0], p[1]+s, p[2]], [0.3, 1, 0.4]);
+        pushLine(p, [p[0], p[1], p[2]+s], [0.3, 0.65, 1]);
+      }
+      if (gPos.length > 0) {
+        gl.disable(gl.DEPTH_TEST);
+        gl.useProgram(progGrid);
+        gl.uniformMatrix4fv(gl.getUniformLocation(progGrid, "uVP"), false, vp);
+        gl.bindVertexArray(boneVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, bonePosBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gPos), gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, boneColBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gCol), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.LINES, 0, gPos.length / 3);
+        gl.enable(gl.DEPTH_TEST);
+      }
+    }
+
     // 5. X-Ray Skeleton Bone Overlay
     if (state.showBones && rigPoses.size > 0) {
       const bPos = [], bCol = [];
@@ -1271,6 +1445,12 @@
       $("activeModList").innerHTML = selObj.mods.length
         ? selObj.mods.map((md) => `<div class="mod-chip"><span>${md}</span></div>`).join("")
         : `<div class="muted">No modifiers</div>`;
+      if ($("objMorphList")) {
+        const ms = selObj.morphs || [];
+        $("objMorphList").innerHTML = ms.length
+          ? ms.map((mp) => `<div class="mod-chip"><span>morph: ${mp.name} (${mp.kind} ${mp.amount})</span></div>`).join("")
+          : "";
+      }
     } else {
       $("objInspectorEmpty").classList.remove("hidden"); $("objInspector").classList.add("hidden");
       $("modEmpty").classList.remove("hidden"); $("modPanel").classList.add("hidden");
@@ -1344,6 +1524,23 @@
       $("vfxOp").value = editL.opacity; $("vfxSeed").value = editL.seed;
     } else {
       $("vfxLayerEditor").classList.add("hidden");
+    }
+
+    // 3D Particle Emitters list
+    const emList = $("emitterList");
+    if (emList) {
+      const ems = state.scene?.emitters || [];
+      emList.innerHTML = "";
+      for (const em of ems) {
+        const r = document.createElement("div");
+        r.className = "vfx-layer-row";
+        r.innerHTML = `<span class="ltag">${em.shape}</span><span class="lname">${em.id} (${em.count}p)</span><span class="ltag">${em.interval > 0 ? `@${em.interval}s` : "flow"}</span>`;
+        const del = document.createElement("button");
+        del.className = "icon-btn"; del.textContent = "x";
+        del.onclick = () => execDsl(`emitter del ${em.id}`, false);
+        r.appendChild(del);
+        emList.appendChild(r);
+      }
     }
   }
 
@@ -1607,6 +1804,13 @@
 
   // Character Rig & Pose Events
   $("btnShowBones").onclick = (e) => { state.showBones = !state.showBones; e.target.classList.toggle("active", state.showBones); };
+  $("btnShowGizmos").onclick = (e) => { state.showGizmos = !state.showGizmos; e.target.classList.toggle("active", state.showGizmos); };
+  document.querySelectorAll("[data-add-em]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const tpl = b.dataset.addEm;
+      execDsl(`emitter ${tpl}_${state.vfxCounter++} ${tpl} @0,1.2,0`);
+    });
+  });
   $("rigSelect").addEventListener("change", (e) => { state.selectedRig = e.target.value; state.selectedBone = null; renderRigUI(); });
   $("btnRigHuman").onclick = () => {
     const rid = `hero_${state.rigCounter++}`;

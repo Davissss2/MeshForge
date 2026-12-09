@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use crate::anim::{build_rig_anim_preset, AnimClip, TimelineState};
 use crate::math::{Mat4, Vec3};
 use crate::mesh::{apply_modifiers, create_primitive, csg_boolean, Mesh};
+use crate::particles::EmitterDef;
 use crate::presets::get_preset_dsl;
 use crate::rig::{apply_lbs_skinning_world, compute_auto_skin_weights, solve_two_bone_ik, BoneDef, RigDef};
 use crate::textures::TextureRecipe;
@@ -147,6 +148,8 @@ pub struct SceneState {
     pub timeline: TimelineState,
     #[serde(default)]
     pub sockets: Vec<SocketDef>,
+    #[serde(default)]
+    pub emitters: Vec<EmitterDef>,
 }
 
 impl Default for SceneState {
@@ -184,6 +187,7 @@ impl Default for SceneState {
             clips: BTreeMap::new(),
             timeline: TimelineState::default(),
             sockets: Vec::new(),
+            emitters: Vec::new(),
         }
     }
 }
@@ -389,6 +393,7 @@ impl SceneEngine {
             "socket" | "marker" => self.cmd_socket(&tokens[1..]),
             "morph" | "blendshape" => self.cmd_morph(&tokens[1..]),
             "event" | "notify" => self.cmd_event(&tokens[1..]),
+            "emitter" | "particles" => self.cmd_emitter(&tokens[1..]),
             // --- AI-SUPERPOWER & PRO BLENDER COMMANDS ---
             "bool" | "csg" => self.cmd_bool(&tokens[1..]),
             "ground" | "drop" => self.cmd_ground(&tokens[1..]),
@@ -672,15 +677,19 @@ impl SceneEngine {
 
     fn cmd_import(&mut self, args: &[String]) -> Result<(), String> {
         if args.len() < 2 {
-            return Err("usage: import <id> <path.obj> [@x,y,z] [m=mat]".into());
+            return Err("usage: import <id> <path.obj|path.glb> [@x,y,z] [m=mat]".into());
         }
         let id = args[0].clone();
         let path = &args[1];
-        let content = fs::read_to_string(path).map_err(|e| format!("read {}: {}", path, e))?;
-        let mesh = Mesh::from_obj(&content);
-        if mesh.positions.is_empty() {
-            return Err("OBJ file had 0 vertices".into());
-        }
+        let mesh = if path.to_lowercase().ends_with(".glb") {
+            let bytes = fs::read(path).map_err(|e| format!("read {}: {}", path, e))?;
+            Mesh::from_glb(&bytes)?
+        } else {
+            let content = fs::read_to_string(path).map_err(|e| format!("read {}: {}", path, e))?;
+            let m = Mesh::from_obj(&content);
+            if m.positions.is_empty() { return Err("OBJ file had 0 vertices".into()); }
+            m
+        };
         let ckey = self.register_custom_mesh(mesh);
         let mut pos = [0.0f32; 3];
         let mut scale = [1.0f32; 3];
@@ -1389,6 +1398,64 @@ impl SceneEngine {
         Ok(())
     }
 
+    fn cmd_emitter(&mut self, args: &[String]) -> Result<(), String> {
+        let id = args.first().ok_or("usage: emitter <id> [sparks|fire|smoke|magic|burst|snow] [@x,y,z] [count=52] [interval=1.2] | emitter del <id>")?.clone();
+        if id == "del" || id == "rm" {
+            if let Some(tid) = args.get(1) {
+                self.state.emitters.retain(|e| e.id != *tid);
+            }
+            return Ok(());
+        }
+        let mut tpl = "sparks";
+        let mut start_idx = 1usize;
+        if let Some(tok1) = args.get(1) {
+            if !tok1.starts_with('@') && !tok1.contains('=') {
+                tpl = tok1.as_str();
+                start_idx = 2;
+            }
+        }
+        let mut em = self
+            .state
+            .emitters
+            .iter()
+            .find(|e| e.id == id)
+            .cloned()
+            .unwrap_or_else(|| EmitterDef::template(&id, tpl, [0.0, 1.0, 0.0]));
+        if start_idx == 2 {
+            em = EmitterDef::template(&id, tpl, em.pos);
+        }
+        for tok in &args[start_idx..] {
+            if let Some(rest) = tok.strip_prefix('@') {
+                em.pos = parse_vec3(rest);
+            } else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "shape" => em.shape = v.to_lowercase(),
+                    "rad" | "radius" => em.radius = v.parse::<f32>().unwrap_or(0.3).max(0.0),
+                    "count" | "n" => em.count = v.parse::<u32>().unwrap_or(48).clamp(1, 256),
+                    "interval" | "int" => em.interval = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                    "life" | "lifetime" => em.lifetime = v.parse::<f32>().unwrap_or(1.2).max(0.1),
+                    "speed" | "spd" => em.speed = v.parse().unwrap_or(2.0),
+                    "spread" => em.spread_deg = v.parse::<f32>().unwrap_or(45.0).clamp(0.0, 180.0),
+                    "grav" | "gravity" => em.gravity = v.parse().unwrap_or(-3.0),
+                    "size" => {
+                        let ps: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                        if ps.len() == 1 { em.size_start = ps[0]; em.size_end = ps[0] * 0.2; }
+                        else if ps.len() >= 2 { em.size_start = ps[0]; em.size_end = ps[1]; }
+                    }
+                    "c1" => em.c1 = v.to_string(),
+                    "c2" => em.c2 = v.to_string(),
+                    "i" | "intensity" => em.intensity = v.parse::<f32>().unwrap_or(2.5).clamp(0.1, 8.0),
+                    "blend" => em.blend = if v.eq_ignore_ascii_case("alpha") { "alpha".into() } else { "add".into() },
+                    "seed" => em.seed = v.parse().unwrap_or(1),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(ex) = self.state.emitters.iter_mut().find(|e| e.id == id) { *ex = em; }
+        else { self.state.emitters.push(em); }
+        Ok(())
+    }
+
     pub fn active_clip(&self) -> Option<&AnimClip> {
         self.state.clips.get(&self.state.timeline.active_clip)
     }
@@ -1592,6 +1659,14 @@ impl SceneEngine {
             let par = sk.parent.as_deref().map(|p| format!(" parent={}", p)).unwrap_or_default();
             lines.push(format!("socket {} @{} r={}{}", sk.id, fmt_v3(sk.pos), fmt_v3(sk.rot), par));
         }
+        for em in &self.state.emitters {
+            lines.push(format!(
+                "emitter {} @{} shape={} rad={} count={} interval={} life={} speed={} spread={} grav={} size={},{} c1={} c2={} i={} blend={}",
+                em.id, fmt_v3(em.pos), em.shape, fmt_f(em.radius), em.count, fmt_f(em.interval),
+                fmt_f(em.lifetime), fmt_f(em.speed), fmt_f(em.spread_deg), fmt_f(em.gravity),
+                fmt_f(em.size_start), fmt_f(em.size_end), em.c1, em.c2, fmt_f(em.intensity), em.blend
+            ));
+        }
         for (rid, rig) in &self.state.rigs {
             for b in &rig.bones {
                 let par = b.parent.as_deref().unwrap_or("none");
@@ -1684,7 +1759,7 @@ Commands separated by `;` or newline.
 Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|capsule|ico|dodeca|ring|lathe|extrude|tube|spring|loft|sdf|terrain|gear|arch|stairs|text|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring
 Syntax: `<prim> <id> [params] [@x,y,z] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
 Modifiers (`mod <id> <spec>`): `subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|decimate:0.5|uv:box,1|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
-Game Ready (Godot/UE5/Roblox): `collider <id|all> box|convex|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `event <clip> <t> <name> [arg]`, `rig <id> root_motion`
+Game Ready (Godot/UE5/Roblox): `collider <id|all> box|convex|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `event <clip> <t> <name> [arg]`, `emitter <id> sparks|fire|smoke|magic|burst|snow @x,y,z [count=52 interval=1.2]`, `import <id> path.glb|path.obj`, `rig <id> root_motion`
 CSG & Layout: `bool union|sub|inter <A> <B> [out]`, `ground <id|all> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz]`, `fit <id> w,h,d`, `join <out> a,b`, `scatter <src> on <surf> N [seed]`
 Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2,s=4,b=0.6] [vfx=stackId blend=add|alpha]`
 VFX Stack (AAA layered): `vfx <id> template fireball|slash|portal|shockwave|lightning|aura`, `vfx <id> add <lid> <fbm|voronoi|ridged|ring|radial|slash|swirl|flames|sparks|hex> [blend=add|alpha|mul|screen|erode|distort] [c1=#hex c2=#hex pan=u,v rot=deg polar=1 warp=0.2 start=0 dur=1.2 interval=1.8 erode=0.6 edge=1.2 i=2.5]`, `vfx <id> bind <matId>`

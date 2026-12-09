@@ -5,6 +5,7 @@ mod lod;
 mod math;
 mod mcp;
 mod mesh;
+mod particles;
 mod pathtrace;
 mod presets;
 mod render;
@@ -374,5 +375,68 @@ fn main() {
             mcp::run_mcp_stdio(live_addr);
         }
         _ => { print_help(); process::exit(1); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lod::decimate_mesh;
+    use crate::mesh::{create_primitive, Mesh};
+    use crate::particles::{evaluate_emitter, EmitterDef};
+    use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack};
+
+    #[test]
+    fn test_glb_roundtrip_import_export() {
+        let mut eng = SceneEngine::empty();
+        eng.exec("rbox crate 1,1,1,0.1,3 @0,0.5,0; collider crate convex; morph crate puff inflate 0.1");
+        let glb = export_glb(&eng);
+        assert!(glb.len() > 100 && &glb[0..4] == b"glTF");
+        let imported = Mesh::from_glb(&glb).expect("GLB import should succeed");
+        assert!(imported.positions.len() >= 24);
+        assert!(imported.indices.len() >= 36);
+    }
+
+    #[test]
+    fn test_decimate_reduces_triangles() {
+        let sph = create_primitive("sphere", &["1".into(), "32".into(), "20".into()]);
+        let orig_tris = sph.indices.len() / 3;
+        let lod = decimate_mesh(&sph, 0.35);
+        let new_tris = lod.indices.len() / 3;
+        assert!(new_tris > 12 && new_tris < orig_tris);
+    }
+
+    #[test]
+    fn test_rig_ik_root_motion_and_skinning() {
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec("preset hero_rig; rig hero root_motion; ik hero hand_r @-0.3,1.5,0.5");
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        let rig = eng.state.rigs.get("hero").expect("hero rig exists");
+        assert_eq!(rig.bones[0].name, "root");
+        let built = eng.build_all_meshes();
+        assert!(!built.is_empty());
+    }
+
+    #[test]
+    fn test_vfx_compositor_flipbook_and_particles() {
+        let stack = vfx_template_stack("fireball", "fb");
+        let frame = evaluate_vfx_frame(&stack, 0.5, 64);
+        assert_eq!(frame.rgba.len(), 64 * 64 * 4);
+        let png = render_vfx_flipbook_png(&stack, 2, 2, 32, 2.0);
+        assert_eq!(&png[0..4], b"\x89PNG");
+        let em = EmitterDef::template("sp", "burst", [0.0, 1.0, 0.0]);
+        let pts = evaluate_emitter(&em, 0.25);
+        assert!(!pts.is_empty());
+    }
+
+    #[test]
+    fn test_multi_engine_game_packs() {
+        let mut eng = SceneEngine::empty();
+        eng.exec("preset hero_rig; emitter sp sparks @0,1,0; terrain ground 8,8,1,0.5,16,1");
+        for target in ["godot", "unreal", "roblox"] {
+            let zip = export_game_zip(&eng, target, "hero_test");
+            assert!(zip.len() > 2048, "{} zip too small", target);
+            assert_eq!(&zip[0..4], b"PK\x03\x04", "{} invalid ZIP magic", target);
+        }
     }
 }

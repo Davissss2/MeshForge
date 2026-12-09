@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::thread;
 
 use crate::math::{clamp01, lerp_f32, Mat4, Vec3};
+use crate::particles::evaluate_emitter;
 use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
 use crate::vfx::{evaluate_vfx_frame, VfxFrame};
@@ -473,6 +474,23 @@ fn render_hdr_internal(
     let lights_ref = &lights;
     let sm_ref = &shadow_map;
 
+    // Pre-project 3D physics particles to screen-space sprites for multithreaded billboard pass
+    let mut screen_particles: Vec<(f32, f32, f32, f32, [f32; 3], f32, bool)> = Vec::new();
+    for em in &engine.state.emitters {
+        for p in evaluate_emitter(em, cur_t) {
+            let clip = vp.transform_vec4(p.pos[0], p.pos[1], p.pos[2], 1.0);
+            if clip[3] <= 0.1 { continue; }
+            let iw = 1.0 / clip[3];
+            let sx = (clip[0] * iw * 0.5 + 0.5) * w as f32;
+            let sy = (0.5 - clip[1] * iw * 0.5) * h as f32;
+            let sz = clip[2] * iw;
+            let rad_px = ((p.size * h as f32) / (2.0 * clip[3] * tan_half_fov)).clamp(1.5, w as f32 * 0.18);
+            if sx + rad_px < 0.0 || sx - rad_px >= w as f32 || sy + rad_px < 0.0 || sy - rad_px >= h as f32 { continue; }
+            screen_particles.push((sx, sy, sz, rad_px, p.rgb_lin, p.alpha, p.additive));
+        }
+    }
+    let particles_ref = &screen_particles;
+
     thread::scope(|scope| {
         let mut band_y = 0usize;
         for ((hdr_chunk, em_chunk), z_chunk) in hdr
@@ -724,6 +742,41 @@ fn render_hdr_internal(
                                 em_chunk[lidx][0] += rgb[0] * a * 0.5;
                                 em_chunk[lidx][1] += rgb[1] * a * 0.5;
                                 em_chunk[lidx][2] += rgb[2] * a * 0.5;
+                            }
+                        }
+                    }
+                }
+
+                // Pass 1D: 3D Physics Particle Billboards (soft radial falloff + depth test + bloom!)
+                for &(sx, sy, sz, rad, rgb, alpha, additive) in particles_ref {
+                    let min_y = (sy - rad).floor().max(y_start as f32) as usize;
+                    let max_y = (sy + rad).ceil().min((y_end - 1) as f32) as usize;
+                    if min_y > max_y || (sy + rad) < y_start as f32 || (sy - rad) >= y_end as f32 { continue; }
+                    let min_x = (sx - rad).floor().max(0.0) as usize;
+                    let max_x = (sx + rad).ceil().min((w - 1) as f32) as usize;
+                    let inv_r2 = 1.0 / (rad * rad).max(1.0);
+                    for py in min_y..=max_y {
+                        let ly = py - y_start;
+                        let dy = py as f32 + 0.5 - sy;
+                        for px in min_x..=max_x {
+                            let dx = px as f32 + 0.5 - sx;
+                            let d2 = (dx * dx + dy * dy) * inv_r2;
+                            if d2 >= 1.0 { continue; }
+                            let lidx = ly * w + px;
+                            if sz >= z_chunk[lidx] { continue; }
+                            let fall = (1.0 - d2) * (1.0 - d2);
+                            let a = clamp01(alpha * fall);
+                            if additive {
+                                hdr_chunk[lidx][0] += rgb[0] * a;
+                                hdr_chunk[lidx][1] += rgb[1] * a;
+                                hdr_chunk[lidx][2] += rgb[2] * a;
+                                em_chunk[lidx][0] += rgb[0] * a * 0.9;
+                                em_chunk[lidx][1] += rgb[1] * a * 0.9;
+                                em_chunk[lidx][2] += rgb[2] * a * 0.9;
+                            } else {
+                                hdr_chunk[lidx][0] = lerp_f32(hdr_chunk[lidx][0], rgb[0], a);
+                                hdr_chunk[lidx][1] = lerp_f32(hdr_chunk[lidx][1], rgb[1], a);
+                                hdr_chunk[lidx][2] = lerp_f32(hdr_chunk[lidx][2], rgb[2], a);
                             }
                         }
                     }

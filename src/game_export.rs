@@ -11,8 +11,80 @@ use std::path::Path;
 use crate::export::{export_glb_ex, export_obj, GlbExportOptions};
 use crate::lod::{generate_metalness_png, generate_orm_png, ZipBuilder};
 use crate::scene::SceneEngine;
-use crate::textures::{get_cached_texture_png, hex_to_rgb_f32};
+use crate::textures::{encode_png, get_cached_texture_png, hex_to_rgb_f32};
 use crate::vfx::{render_vfx_flipbook_png, VfxStack};
+
+// Collect repeated/scattered mesh groups for Godot MultiMeshInstance3D / Unreal HISM GPU instancing
+fn collect_instanced_groups(engine: &SceneEngine) -> serde_json::Value {
+    let mut groups: std::collections::BTreeMap<String, Vec<serde_json::Value>> = std::collections::BTreeMap::new();
+    for o in &engine.state.objects {
+        if !o.visible || o.kind == "terrain" || o.kind == "plane" { continue; }
+        let key = format!("{}_{}", o.kind, o.material);
+        groups.entry(key).or_default().push(json!({
+            "id": o.id, "pos": o.pos, "rot": o.rot, "scale": o.scale
+        }));
+    }
+    let multi: serde_json::Map<String, serde_json::Value> = groups
+        .into_iter()
+        .filter(|(_, list)| list.len() >= 2)
+        .map(|(k, v)| (k, json!(v)))
+        .collect();
+    json!(multi)
+}
+
+// Bake Heightmap (grayscale PNG) + RGBA Splatmap (R=grass, G=rock/slope, B=sand/low, A=snow/peak) for any `terrain` object
+fn bake_terrain_maps(engine: &SceneEngine) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+    let mut out = Vec::new();
+    for o in &engine.state.objects {
+        if o.kind != "terrain" { continue; }
+        let m = engine.get_object_mesh(o);
+        if m.positions.len() < 9 { continue; }
+        let (mn, mx) = m.bounds();
+        let res = 128usize;
+        let dx = (mx.x - mn.x).max(0.01);
+        let dy = (mx.y - mn.y).max(0.01);
+        let dz = (mx.z - mn.z).max(0.01);
+        let mut hgrid = vec![0.0f32; res * res];
+        let mut cgrid = vec![0u32; res * res];
+        for p in &m.positions {
+            let ix = (((p[0] - mn.x) / dx) * (res - 1) as f32).round().clamp(0.0, (res - 1) as f32) as usize;
+            let iz = (((p[2] - mn.z) / dz) * (res - 1) as f32).round().clamp(0.0, (res - 1) as f32) as usize;
+            let h = ((p[1] - mn.y) / dy).clamp(0.0, 1.0);
+            hgrid[iz * res + ix] += h;
+            cgrid[iz * res + ix] += 1;
+        }
+        for i in 0..(res * res) {
+            if cgrid[i] > 0 { hgrid[i] /= cgrid[i] as f32; }
+        }
+        let mut h_rgba = vec![255u8; res * res * 4];
+        let mut s_rgba = vec![0u8; res * res * 4];
+        for z in 0..res {
+            for x in 0..res {
+                let i = z * res + x;
+                let h = hgrid[i];
+                let hl = hgrid[z * res + x.saturating_sub(1)];
+                let hr = hgrid[z * res + (x + 1).min(res - 1)];
+                let hu = hgrid[z.saturating_sub(1) * res + x];
+                let hd = hgrid[(z + 1).min(res - 1) * res + x];
+                let slope = ((hr - hl).hypot(hd - hu) * 4.5).clamp(0.0, 1.0);
+                let hb = (h * 255.0).round() as u8;
+                h_rgba[i * 4] = hb; h_rgba[i * 4 + 1] = hb; h_rgba[i * 4 + 2] = hb; h_rgba[i * 4 + 3] = 255;
+
+                let sand = (1.0 - (h / 0.25).clamp(0.0, 1.0)) * (1.0 - slope);
+                let snow = ((h - 0.72) / 0.25).clamp(0.0, 1.0) * (1.0 - slope * 0.6);
+                let rock = slope;
+                let grass = (1.0 - sand - snow - rock).max(0.0);
+                let sum = (grass + rock + sand + snow).max(1e-4);
+                s_rgba[i * 4] = ((grass / sum) * 255.0).round() as u8;
+                s_rgba[i * 4 + 1] = ((rock / sum) * 255.0).round() as u8;
+                s_rgba[i * 4 + 2] = ((sand / sum) * 255.0).round() as u8;
+                s_rgba[i * 4 + 3] = ((snow / sum) * 255.0).round() as u8;
+            }
+        }
+        out.push((safe_name(&o.id), encode_png(res as u32, res as u32, &h_rgba), encode_png(res as u32, res as u32, &s_rgba)));
+    }
+    out
+}
 
 fn safe_name(s: &str) -> String {
     let clean: String = s
@@ -311,7 +383,24 @@ pub fn build_godot_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
             id = safe_name(&sk.id), x = sk.pos[0], y = sk.pos[1], z = sk.pos[2]
         ));
     }
+    for em in &engine.state.emitters {
+        tscn.push_str(&format!(
+            "\n[node name=\"Particles_{id}\" type=\"GPUParticles3D\" parent=\".\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, {x:.4}, {y:.4}, {z:.4})\namount = {cnt}\nlifetime = {life:.2}\none_shot = {oneshot}\n",
+            id = safe_name(&em.id), x = em.pos[0], y = em.pos[1], z = em.pos[2], cnt = em.count, life = em.lifetime,
+            oneshot = if em.interval > 0.001 { "true" } else { "false" }
+        ));
+    }
     zip.add_text(format!("{}.tscn", name), tscn);
+
+    // MultiMesh GPU Instancing table + Terrain Heightmap/Splatmap
+    let mm = collect_instanced_groups(engine);
+    if mm.as_object().map(|m| !m.is_empty()).unwrap_or(false) {
+        zip.add_text("multimesh_instances.json", serde_json::to_string_pretty(&mm).unwrap_or_default());
+    }
+    for (tid, hmap, smap) in bake_terrain_maps(engine) {
+        zip.add_bytes(format!("textures/{}_heightmap.png", tid), hmap);
+        zip.add_bytes(format!("textures/{}_splatmap.png", tid), smap);
+    }
 
     zip.add_text(
         "README_GODOT4.txt",
@@ -365,9 +454,18 @@ pub fn build_unreal_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
         "clips": engine.state.clips.iter().map(|(k, c)| json!({
             "name": k, "duration": c.duration, "notifies": c.events
         })).collect::<Vec<_>>(),
-        "vfx_stacks": engine.state.vfx_stacks.keys().collect::<Vec<_>>()
+        "vfx_stacks": engine.state.vfx_stacks.keys().collect::<Vec<_>>(),
+        "niagara_emitters": engine.state.emitters
     });
     zip.add_text("manifest_ue5.json", serde_json::to_string_pretty(&manifest).unwrap_or_default());
+    let hism = collect_instanced_groups(engine);
+    if hism.as_object().map(|m| !m.is_empty()).unwrap_or(false) {
+        zip.add_text("hism_instances.json", serde_json::to_string_pretty(&hism).unwrap_or_default());
+    }
+    for (tid, hmap, smap) in bake_terrain_maps(engine) {
+        zip.add_bytes(format!("Textures/T_{}_Heightmap.png", tid), hmap);
+        zip.add_bytes(format!("Textures/T_{}_Splatmap.png", tid), smap);
+    }
 
     // 5. Unreal Engine 5 Editor Python Automation Script
     let py = format!(
@@ -567,6 +665,34 @@ return MeshForgeAsset
             dur = stack.duration.clamp(0.4, 4.0),
             r1 = first_c1[0], g1 = first_c1[1], b1 = first_c1[2],
             r2 = first_c2[0], g2 = first_c2[1], b2 = first_c2[2]
+        ));
+    }
+    for em in &engine.state.emitters {
+        let c1 = hex_to_rgb_f32(&em.c1);
+        let c2 = hex_to_rgb_f32(&em.c2);
+        rbx.push_str(&format!(
+            r#"      <Item class="ParticleEmitter">
+        <Properties>
+          <string name="Name">Emitter_{name}</string>
+          <float name="LightEmission">{le}</float>
+          <float name="Brightness">{br:.2}</float>
+          <float name="Rate">{rate}</float>
+          <NumberRange name="Speed">{spd:.2} {spd:.2} </NumberRange>
+          <NumberRange name="Lifetime">{life:.2} {life:.2} </NumberRange>
+          <Vector3 name="Acceleration"><X>0</X><Y>{grav:.2}</Y><Z>0</Z></Vector3>
+          <ColorSequence name="Color">0 {r1:.3} {g1:.3} {b1:.3} 0 1 {r2:.3} {g2:.3} {b2:.3} 0 </ColorSequence>
+        </Properties>
+      </Item>
+"#,
+            name = xml_escape(&em.id),
+            le = if em.blend == "alpha" { "0" } else { "1" },
+            br = em.intensity,
+            rate = if em.interval > 0.001 { 0 } else { (em.count / 2).max(4) },
+            spd = em.speed * 3.57,
+            life = em.lifetime,
+            grav = em.gravity * 3.57,
+            r1 = c1[0], g1 = c1[1], b1 = c1[2],
+            r2 = c2[0], g2 = c2[1], b2 = c2[2]
         ));
     }
     rbx.push_str("    </Item>\n    <Item class=\"ModuleScript\">\n      <Properties>\n        <string name=\"Name\">MeshForgeController</string>\n        <ProtectedString name=\"Source\"><![CDATA[");

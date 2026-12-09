@@ -120,6 +120,7 @@
           <button class="hud-btn" data-cam="top">Top</button>
           <button class="hud-btn" id="btnFocus">Focus [F]</button>
           <button class="hud-btn active" id="btnShowBones" title="Toggle X-Ray Rig Skeleton">Bones</button>
+          <button class="hud-btn active" id="btnShowGizmos" title="Toggle 3D Colliders, Sockets & RGB Gizmo">Gizmos</button>
           <button class="hud-btn" id="btnPlay">Play</button>
           <button class="hud-btn" id="btnSpin">Spin</button>
         </div>
@@ -233,6 +234,7 @@
             <button class="btn-mini" id="btnMorphDamage" title="Add Battle Damage Morph Target">+Damage</button>
             <button class="btn-mini" id="btnAddSocket" title="Add Socket / Attachment at Object">+Socket</button>
           </div>
+          <div id="objMorphList" class="mod-stack" style="margin-top:5px;"></div>
         </div>
       </div>
 
@@ -467,6 +469,17 @@
           </div>
           <button class="btn-accent" id="btnVfxApplyLayer" style="width:100%;margin-top:6px;">Apply Layer Changes</button>
         </div>
+
+        <div class="section-label">3D Physics Particle Emitters</div>
+        <div class="anim-preset-grid">
+          <button class="btn-mini" data-add-em="sparks">+ Sparks</button>
+          <button class="btn-mini" data-add-em="fire">+ Fire</button>
+          <button class="btn-mini" data-add-em="smoke">+ Smoke</button>
+          <button class="btn-mini" data-add-em="magic">+ Magic</button>
+          <button class="btn-mini" data-add-em="burst">+ Burst</button>
+          <button class="btn-mini" data-add-em="snow">+ Snow</button>
+        </div>
+        <div id="emitterList" class="vfx-layer-list" style="margin-top:5px;"></div>
       </div>
 
       <!-- Character Rigging & Animation Studio Tab -->

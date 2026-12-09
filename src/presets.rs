@@ -471,6 +471,7 @@ vfx_dome aura_shell 0.92,1.15,32,16 @0,0.92,0 m=fx_inferno
 vfx_ring impact_ring 0.0,1.85,40 @0,0.19,0 m=fx_shock
 vfx_quad ember_a 2.1,2.2 @0,1.42,0 r=0,35,0 m=fx_inferno
 vfx_quad ember_b 2.1,2.2 @0,1.42,0 r=0,-55,0 m=fx_inferno
+emitter fire_sparks burst @0,1.3,0 count=56 interval=1.1 life=1.0 speed=2.6 grav=-3.5 size=0.11,0.015 c1=#ffee88 c2=#ff3300 i=3.2
 anim aura_shell ry=48 bob=0.06 speed=1.0
 timeline dur=2.2 t=0.48
 cam @4.1,2.6,4.8 -> 0,1.08,0 fov=40"#),
@@ -513,6 +514,7 @@ arch gate 2.5,2.95,0.42,0.36 @0,0.18,0 m=rune_stone
 torus frame_ring 0.86,0.055,16,44 @0,1.62,0 r=90,0,0 m=gold
 vfx_quad portal_disc 1.78,1.78 @0,1.62,0.02 m=fx_portal
 vfx_ring ground_sigil 0.0,1.78,44 @0,0.2,0 m=fx_aura
+emitter portal_motes magic @0,0.35,0 rad=1.35 count=52 life=1.8 speed=1.0 grav=0.45 size=0.11,0.02 c1=#00f0ff c2=#8844ff i=3.0
 anim ground_sigil ry=22 speed=1.0
 timeline dur=3.0 t=0.65
 cam @4.1,2.4,5.2 -> 0,1.4,0 fov=40"#),

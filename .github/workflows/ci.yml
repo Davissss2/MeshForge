@@ -1,0 +1,52 @@
+name: MeshForge CI & Release Builds
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bin: meshforge.exe
+            artifact: meshforge-windows-x64
+          - os: ubuntu-latest
+            bin: meshforge
+            artifact: meshforge-linux-x64
+          - os: macos-latest
+            bin: meshforge
+            artifact: meshforge-macos-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit & integration tests
+        run: cargo test --release
+
+      - name: Build release binary (zero warnings)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo build --release
+
+      - name: Smoke-test CLI (VFX flipbook + Godot/UE5/Roblox packs)
+        run: |
+          ./target/release/${{ matrix.bin }} vfx fireball -o fb.png --cols 2 --rows 2 --res 64
+          ./target/release/${{ matrix.bin }} export-game godot --preset hero_rig -o g.zip
+          ./target/release/${{ matrix.bin }} export-game unreal --preset hero_rig -o u.zip
+          ./target/release/${{ matrix.bin }} export-game roblox --preset hero_rig -o r.zip
+
+      - name: Upload standalone binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/release/${{ matrix.bin }}
