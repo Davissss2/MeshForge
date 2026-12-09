@@ -5,7 +5,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use crate::anim::{build_rig_anim_preset, AnimClip, TimelineState};
+use crate::anim::{build_rig_anim_preset_for, AnimClip, TimelineState};
 use crate::math::{Mat4, Vec3};
 use crate::mesh::{apply_modifiers, create_primitive, csg_boolean, Mesh};
 use crate::particles::EmitterDef;
@@ -1189,10 +1189,16 @@ impl SceneEngine {
     fn cmd_anim_preset(&mut self, args: &[String]) -> Result<(), String> {
         let rig_id = args.first().ok_or("usage: anim_preset <rigId> <idle|walk|run|slash|jump|wave>")?;
         let preset = args.get(1).map(|s| s.as_str()).unwrap_or("walk");
-        if !self.state.rigs.contains_key(rig_id) {
-            return Err(format!("rig '{}' not found", rig_id));
-        }
-        let clip = build_rig_anim_preset(rig_id, preset);
+        let bone_names: Vec<String> = self
+            .state
+            .rigs
+            .get(rig_id)
+            .ok_or_else(|| format!("rig '{}' not found", rig_id))?
+            .bones
+            .iter()
+            .map(|b| b.name.clone())
+            .collect();
+        let clip = build_rig_anim_preset_for(rig_id, preset, &bone_names);
         let dur = clip.duration;
         let cname = clip.name.clone();
         self.state.clips.insert(cname.clone(), clip);
@@ -1203,10 +1209,10 @@ impl SceneEngine {
 
     // --- Character Rigging, Auto-Skinning & 2-Bone IK ---
     fn cmd_rig(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: rig <id> humanoid|quadruped [h=1.8] [@x,y,z] | bone <name> <parent|none> <hx,hy,hz> <tx,ty,tz>")?.clone();
+        let id = args.first().ok_or("usage: rig <id> humanoid|r15|mixamo|quadruped [h=1.8] [@x,y,z] | bone <name> <parent|none> <hx,hy,hz> <tx,ty,tz>")?.clone();
         let sub = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "humanoid".into());
         match sub.as_str() {
-            "humanoid" | "biped" | "quadruped" | "quad" => {
+            "humanoid" | "biped" | "r15" | "roblox" | "mixamo" | "quadruped" | "quad" => {
                 let mut h = if sub.starts_with("quad") { 1.1f32 } else { 1.8f32 };
                 let mut origin = [0.0f32; 3];
                 for tok in &args[2..] {
@@ -1217,10 +1223,11 @@ impl SceneEngine {
                         h = v;
                     }
                 }
-                let rig = if sub.starts_with("quad") {
-                    RigDef::quadruped(&id, h, origin)
-                } else {
-                    RigDef::humanoid(&id, h, origin)
+                let rig = match sub.as_str() {
+                    "r15" | "roblox" => RigDef::r15(&id, h, origin),
+                    "mixamo" => RigDef::mixamo(&id, h, origin),
+                    s if s.starts_with("quad") => RigDef::quadruped(&id, h, origin),
+                    _ => RigDef::humanoid(&id, h, origin),
                 };
                 self.state.rigs.insert(id, rig);
                 Ok(())
@@ -1763,7 +1770,7 @@ Game Ready (Godot/UE5/Roblox): `collider <id|all> box|convex|trimesh|capsule|hit
 CSG & Layout: `bool union|sub|inter <A> <B> [out]`, `ground <id|all> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz]`, `fit <id> w,h,d`, `join <out> a,b`, `scatter <src> on <surf> N [seed]`
 Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2,s=4,b=0.6] [vfx=stackId blend=add|alpha]`
 VFX Stack (AAA layered): `vfx <id> template fireball|slash|portal|shockwave|lightning|aura`, `vfx <id> add <lid> <fbm|voronoi|ridged|ring|radial|slash|swirl|flames|sparks|hex> [blend=add|alpha|mul|screen|erode|distort] [c1=#hex c2=#hex pan=u,v rot=deg polar=1 warp=0.2 start=0 dur=1.2 interval=1.8 erode=0.6 edge=1.2 i=2.5]`, `vfx <id> bind <matId>`
-Rig & Anim: `rig <id> humanoid|quadruped [h=1.8] [@x,y,z]`, `bind <obj|all> <rigId>`, `attach <obj> <rig:bone>`, `pose <rig> <bone> r=rx,ry,rz`, `ik <rig> <bone> @x,y,z`, `anim_preset <rig> idle|walk|run|slash|jump|wave`, `clip <name> dur=2`, `key <obj|rig:bone> pos|rot|scale <t> x,y,z [ease=smooth]`, `time <sec>`
+Rig & Anim: `rig <id> humanoid|r15|mixamo|quadruped [h=1.8] [@x,y,z]`, `bind <obj|all> <rigId>`, `attach <obj> <rig:bone>`, `pose <rig> <bone> r=rx,ry,rz`, `ik <rig> <bone> @x,y,z`, `anim_preset <rig> idle|walk|run|slash|jump|wave`, `clip <name> dur=2`, `key <obj|rig:bone> pos|rot|scale <t> x,y,z [ease=smooth]`, `time <sec>`
 Scene: `move|rot|scale <id> x,y,z`, `clone <src> <new> [@x,y,z]`, `del|hide|show <id>`, `parent <c> <p>`, `light <id> dir|point @x,y,z c=#hex i=1.5`, `cam @x,y,z -> tx,ty,tz fov=45`, `env studio|sunset|night|day|clay|neon`, `preset <name>`, `clear`, `undo`, `redo`."#;
 
 fn split_statements(script: &str) -> Vec<String> {

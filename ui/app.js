@@ -1668,6 +1668,19 @@
   $("btnExpGodot").onclick = () => window.open("/api/export/godot?name=meshforge_godot");
   $("btnExpUnreal").onclick = () => window.open("/api/export/unreal?name=meshforge_ue5");
   $("btnExpRoblox").onclick = () => window.open("/api/export/roblox?name=meshforge_roblox");
+  $("btnSyncGame").onclick = async () => {
+    const dir = $("syncDir").value.trim();
+    const engine = $("syncEngine").value;
+    if (!dir) { $("dslLog").textContent = "Enter target game folder path first (e.g. C:\\MyGame\\assets\\hero)."; return; }
+    const res = await fetch("/api/export/sync", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine, dir, name: "meshforge_asset" }),
+    });
+    const j = await res.json();
+    $("dslLog").textContent = j.ok
+      ? `SYNCED ${j.engine.toUpperCase()} -> ${j.dir} (${j.bytes} bytes)`
+      : `Sync error: ${j.error}`;
+  };
   $("btnExpGlb").onclick = () => window.open("/api/export/glb");
   $("btnExpObj").onclick = () => window.open("/api/export/obj");
   $("btnExpStl").onclick = () => window.open("/api/export/stl");
@@ -1816,6 +1829,16 @@
     const rid = `hero_${state.rigCounter++}`;
     state.selectedRig = rid;
     execDsl(`rig ${rid} humanoid h=1.8 @0,0,0`);
+  };
+  $("btnRigR15").onclick = () => {
+    const rid = `r15_${state.rigCounter++}`;
+    state.selectedRig = rid;
+    execDsl(`rig ${rid} r15 h=1.8 @0,0,0`);
+  };
+  $("btnRigMixamo").onclick = () => {
+    const rid = `mixamo_${state.rigCounter++}`;
+    state.selectedRig = rid;
+    execDsl(`rig ${rid} mixamo h=1.8 @0,0,0`);
   };
   $("btnRigQuad").onclick = () => {
     const rid = `quad_${state.rigCounter++}`;

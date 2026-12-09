@@ -43,6 +43,18 @@
 | <img src="docs/demo-hero-rig.gif" width="290" alt="MeshForge Rigged Hero Slash Animation" /> | <img src="docs/demo-hero-walk.gif" width="290" alt="MeshForge Rigged Hero Walk Cycle Animation" /> | <img src="docs/demo-vfx-flipbook.png" width="290" alt="MeshForge 4x4 VFX Spritesheet Flipbook Atlas" /> |
 | *19-bone humanoid rig + LBS skinning + attached blade + slash VFX* | *Same rig + smooth locomotion clip + glTF 2.0 `skins` & `animations`* | *16-frame additive spritesheet ready for Unreal / Unity / Godot* |
 
+### Game-Ready Presets (Roblox R15, Bosses, FPS Weapons, Dungeons & Storm/Heal VFX)
+
+| Roblox R15 Cyber-Ninja (`preset roblox_r15`) | Lava Drake Boss (`preset boss_dragon`) | Thunderstrike VFX (`preset vfx_lightning`) |
+| :---: | :---: | :---: |
+| <img src="docs/demo-roblox-r15.gif" width="290" alt="MeshForge Roblox R15 Cyber-Ninja" /> | <img src="docs/demo-boss-dragon.gif" width="290" alt="MeshForge Lava Drake Boss" /> | <img src="docs/demo-vfx-lightning.gif" width="290" alt="MeshForge Thunderstrike VFX" /> |
+| *Exact 15 R15 bones + katana on `RightHand` + walk anim* | *Quadruped SDF rig + molten breath cone + sparks* | *3D jagged branching bolts + shockwave + sparks* |
+
+| Healing Sanctuary (`preset vfx_heal`) | FPS Plasma Rifle (`preset sci_fi_rifle`) | Modular Dungeon Kit (`preset dungeon_kit`) |
+| :---: | :---: | :---: |
+| <img src="docs/demo-vfx-heal.gif" width="290" alt="MeshForge Healing Sanctuary VFX" /> | <img src="docs/demo-sci-fi-rifle.png" width="290" alt="MeshForge FPS Plasma Rifle" /> | <img src="docs/demo-dungeon-kit.png" width="290" alt="MeshForge Modular Dungeon Kit" /> |
+| *Emerald-gold hex dome + fading beam + motes* | *Holo-sight + muzzle socket + burst flash* | *NavMesh floor + twin fire torches + loot chest* |
+
 ### BVH Path-Traced Organic SDF & Aerodynamic Lofting (`--pathtrace`)
 
 | Aerodynamic Lofted GT Supercar (`preset car`) | Stylized Cartoon Oak (`preset tree`) | Cartoon Forest Diorama (`preset forest`) |

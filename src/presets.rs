@@ -23,6 +23,12 @@ pub fn list_presets() -> Vec<(&'static str, &'static str)> {
         ("vfx_slash", "AAA action-RPG sword slash VFX: layered crescent ribbon + dissolve edge glow + interval impact ring"),
         ("vfx_portal", "AAA arcane dimensional portal: polar-UV vortex + Voronoi caustics + interval energy rings"),
         ("hero_rig", "Rigged AAA warrior character with 19-bone humanoid skeleton, auto-skinning, slash anim & sword VFX"),
+        ("roblox_r15", "Roblox-ready R15 Cyber-Ninja avatar with exact 15 R15 bones, katana on RightHand, walk anim & aura"),
+        ("boss_dragon", "Rigged SDF lava drake boss with quadruped skeleton, molten core, fire breath & shockwave VFX"),
+        ("sci_fi_rifle", "FPS plasma rifle with beveled chassis, holo-sight, glowing coils, muzzle socket & spark burst"),
+        ("dungeon_kit", "Modular AAA dungeon room with navmesh floor, pillars, twin fire/smoke torches, chest & rune altar"),
+        ("vfx_lightning", "AAA thunderstrike VFX column: flowmap distortion + twin lightning bolts + interval shockwave + sparks"),
+        ("vfx_heal", "AAA RPG healing sanctuary aura: emerald-gold rune circle + light beam + shield dome + rising motes"),
     ]
 }
 
@@ -557,6 +563,194 @@ morph hero_body battle_dent damage 0.05
 anim_preset hero slash
 timeline dur=1.6 t=0.58 clip=slash
 cam @3.1,2.0,4.2 -> -0.1,0.95,0.1 fov=40"#),
+
+        "roblox_r15" => Some(r#"clear; env neon
+light key dir @5,9,6 c=#fff2e6 i=1.4
+light rim dir @-6,4,-5 c=#ff44aa i=1.1
+light neon_pt point @0,1.2,0.8 c=#00f0ff i=1.6
+mat body_dark #1f2433 r=0.35 m=0.55 tex=carbon:#282f42,#161a24,s=3,b=0.14
+mat jacket #ff2a6d r=0.32 m=0.25
+mat visor #00f5ff r=0.06 e=#00e8ff ei=3.4
+mat blade_steel #e6f4ff r=0.14 m=0.95
+# Stylized Blocky-Beveled Roblox R15 Cyber-Ninja Character
+rbox lower_torso 0.44,0.22,0.26,0.04,2 @0,0.98,0 m=body_dark
+rbox upper_torso 0.48,0.44,0.28,0.05,2 @0,1.28,0 m=jacket
+rbox head_box 0.34,0.34,0.34,0.07,3 @0,1.66,0 m=body_dark
+rbox head_visor 0.30,0.10,0.06,0.02,2 @0,1.67,0.16 m=visor
+rbox arm_l 0.16,0.52,0.16,0.04,2 @0.35,1.22,0 r=0,0,16 m=body_dark
+rbox arm_r 0.16,0.52,0.16,0.04,2 @-0.35,1.22,0 r=0,0,-16 m=body_dark
+rbox leg_l 0.18,0.84,0.20,0.04,2 @0.12,0.45,0 m=body_dark
+rbox leg_r 0.18,0.84,0.20,0.04,2 @-0.12,0.45,0 m=body_dark
+# Exact 15-Bone Roblox R15 Rig + Skinning + Katana on RightHand
+rig r15_hero r15 h=1.8 @0,0,0
+bind all r15_hero smooth=4.8
+rbox katana 0.045,1.02,0.02,0.006,2 @-0.14,-0.44,0.16 r=22,0,-24 m=blade_steel
+rbox katana_edge 0.018,0.96,0.025,0.004,2 @-0.12,-0.44,0.16 r=22,0,-24 m=visor
+rbox katana_guard 0.16,0.03,0.05,0.006,2 @-0.02,-0.02,0.04 r=22,0,-24 m=jacket
+attach katana r15_hero:RightHand
+attach katana_edge r15_hero:RightHand
+attach katana_guard r15_hero:RightHand
+collider upper_torso box
+collider katana hitbox
+socket HandSocket @0,-0.02,0.04 parent=r15_hero:RightHand
+socket HeadTop @0,0.26,0 parent=r15_hero:Head
+vfx aura_fx template aura
+mat fx_aura #00f0ff vfx=aura_fx blend=add
+vfx_ring feet_aura 0.0,1.25,36 @0,0.05,0 m=fx_aura
+emitter cyber_motes magic @0,0.2,0 rad=0.95 count=42 life=1.6 speed=0.9 grav=0.4 c1=#00f5ff c2=#ff2a6d i=3.0
+anim_preset r15_hero walk
+timeline dur=1.2 t=0.25 clip=walk
+cam @2.8,1.8,3.6 -> 0,0.95,0 fov=38"#),
+
+        "boss_dragon" => Some(r#"clear; env night
+light key dir @5,9,6 c=#ffd2a8 i=1.25
+light rim dir @-6,4,-5 c=#ff5511 i=1.2
+light mouth_pt point @0,1.0,1.25 c=#ff6600 i=2.8
+mat scales #2b2226 r=0.42 m=0.35 tex=scales:#3d2b30,#181216,s=5,b=0.35
+mat lava #ff5500 r=0.1 e=#ff4400 ei=3.4
+mat horn #c8bba4 r=0.55 m=0.05
+# Sculpted SDF Lava Drake Boss (aligned to quadruped rig!)
+sdf drake "ell:0,0.72,0.05,0.34,0.28,0.58|s+0.09:cap:0,0.74,0.42,0,0.94,0.68,0.16,0.12|s+0.07:ell:0,0.92,0.84,0.17,0.14,0.24|s+0.08:cap:0,0.68,-0.35,0,0.52,-1.08,0.14,0.04|s+0.07:cap:0.22,0.64,0.36,0.22,0.06,0.38,0.11,0.07|s+0.07:cap:-0.22,0.64,0.36,-0.22,0.06,0.38,0.11,0.07|s+0.07:cap:0.22,0.62,-0.32,0.22,0.06,-0.34,0.12,0.07|s+0.07:cap:-0.22,0.62,-0.32,-0.22,0.06,-0.34,0.12,0.07|s+0.05:ell:0.65,1.06,0.05,0.52,0.05,0.28|s+0.05:ell:-0.65,1.06,0.05,0.52,0.05,0.28" 44 m=scales
+sphere core_heart 0.22 @0,0.74,0.42 m=lava
+cone horn_l 0.045,0.28,12 @0.11,1.08,0.74 r=-32,0,-18 m=horn
+cone horn_r 0.045,0.28,12 @-0.11,1.08,0.74 r=-32,0,18 m=horn
+rig beast quadruped h=1.1 @0,0,0
+bind drake beast smooth=4.0
+bind core_heart beast smooth=4.0
+bind horn_l beast smooth=4.0
+bind horn_r beast smooth=4.0
+collider drake convex
+socket socket_mouth @0,0.88,1.08 parent=beast:head
+vfx breath_fx template fireball
+vfx ring_fx template shockwave
+mat fx_breath #ff4400 vfx=breath_fx blend=add
+mat fx_ring #ff3300 vfx=ring_fx blend=add
+vfx_cone flame_breath 0.14,0.58,1.45,28 @0,0.88,1.62 r=90,0,0 m=fx_breath
+vfx_ring lava_ring 0.0,1.95,40 @0,0.06,0 m=fx_ring
+emitter breath_sparks burst @0,0.88,1.25 count=54 interval=1.2 life=0.9 speed=3.0 spread=45 grav=-1.8 size=0.14,0.02 c1=#ffee88 c2=#ff2200 i=3.4
+timeline dur=2.2 t=0.55
+cam @3.4,2.1,3.9 -> 0,0.75,0.25 fov=40"#),
+
+        "sci_fi_rifle" => Some(r#"clear; env studio
+light key dir @5,8,6 c=#fff5ea i=1.45
+light rim dir @-5,4,-5 c=#66b8ff i=1.0
+light muzzle_pt point @0,0.77,1.48 c=#00e8ff i=1.6
+mat gunmetal #2c3340 r=0.28 m=0.88 tex=brushed:#3a4354,#1f2530,s=4,b=0.15
+mat polymer #1c2028 r=0.52 m=0.15 tex=carbon:#262b36,#161920,s=3,b=0.12
+mat accent #e66824 r=0.26 m=0.4
+mat plasma #00f0ff r=0.08 e=#00e8ff ei=3.0
+# Main Receiver, Barrel Shroud, Plasma Coils, Stock, Grip & Seated Holo-Sight
+rbox receiver 0.22,0.26,1.18,0.03,2 @0,0.74,0.0 m=gunmetal
+rbox upper_rail 0.12,0.07,0.96,0.015,2 @0,0.90,0.05 m=polymer
+rbox barrel_shroud 0.14,0.16,0.68,0.02,2 @0,0.76,0.82 m=gunmetal
+rcyl barrel 0.038,0.038,0.85,0.008,20 @0,0.77,0.95 r=90,0,0 m=gunmetal
+rcyl muzzle_brake 0.055,0.055,0.12,0.01,20 @0,0.77,1.38 r=90,0,0 m=accent
+rbox plasma_cell 0.18,0.08,0.42,0.02,2 @0,0.76,0.36 m=plasma
+rbox stock 0.16,0.28,0.58,0.03,2 @0,0.68,-0.82 m=polymer
+rbox grip 0.11,0.34,0.14,0.02,2 @0,0.48,-0.22 r=18,0,0 m=polymer
+rbox mag 0.10,0.36,0.18,0.02,2 @0,0.46,0.28 r=-12,0,0 m=accent
+rbox scope_mount 0.07,0.06,0.18,0.01,2 @0,0.95,-0.02 m=polymer
+rbox scope_body 0.11,0.11,0.32,0.02,2 @0,1.01,-0.02 m=gunmetal
+rbox scope_lens 0.08,0.08,0.03,0.01,2 @0,1.01,0.14 m=plasma
+collider receiver box
+socket socket_muzzle @0,0.77,1.45 parent=barrel
+socket socket_grip @0,0.46,-0.22 parent=grip
+socket socket_scope @0,1.01,-0.02 parent=scope_body
+emitter muzzle_flash burst @0,0.77,1.46 shape=sphere rad=0.05 count=26 interval=0.8 life=0.35 speed=0.85 spread=180 grav=0.0 size=0.065,0.01 c1=#ffffff c2=#00ccff i=2.4
+timeline dur=1.6 t=0.14
+cam @2.2,1.22,2.35 -> 0,0.74,0.18 fov=36"#),
+
+        "dungeon_kit" => Some(r#"clear; env night
+light key dir @4,9,5 c=#b8ccff i=0.78
+light torch_l point @-1.55,1.85,-1.55 c=#ff7722 i=2.4
+light torch_r point @1.55,1.85,-1.55 c=#ff7722 i=2.4
+light altar_pt point @0,1.05,0.55 c=#44ddff i=2.0
+mat stone_flr #303542 r=0.78 m=0.08 tex=tiles:#3a4050,#222630,s=6,b=0.35
+mat stone_wall #383d4a r=0.82 m=0.05 tex=brick:#444b5c,#252a34,s=5,b=0.42
+mat wood #5c3a22 r=0.72 m=0.05 tex=wood:#6e462a,#3d2414,s=4,b=0.28
+mat gold #dca83e r=0.22 m=0.92
+# Modular Tileable Floor (NavMesh) + Back Wall + Framing Side Pillars (clear sightline!)
+box floor_tile 5.4,0.24,5.0 @0,-0.12,0 m=stone_flr
+collider floor_tile navmesh
+rbox back_wall 5.4,2.8,0.36,0.04,2 @0,1.4,-2.25 m=stone_wall
+collider back_wall box
+rcyl pil_fl 0.24,0.28,2.7,0.04,16 @-2.4,1.35,1.5 m=stone_wall
+rcyl pil_fr 0.24,0.28,2.7,0.04,16 @2.4,1.35,1.5 m=stone_wall
+rcyl pil_bl 0.24,0.28,2.7,0.04,16 @-2.4,1.35,-1.75 m=stone_wall
+rcyl pil_br 0.24,0.28,2.7,0.04,16 @2.4,1.35,-1.75 m=stone_wall
+collider pil_fl capsule; collider pil_fr capsule; collider pil_bl capsule; collider pil_br capsule
+# Twin Wall Torches with Crisp 3D Fire Emitters
+cyl torch_stick_l 0.04,0.05,0.55,12 @-1.55,1.55,-1.92 r=22,0,0 m=wood
+cyl torch_stick_r 0.04,0.05,0.55,12 @1.55,1.55,-1.92 r=22,0,0 m=wood
+emitter torch_fire_l fire @-1.55,1.84,-1.78 rad=0.14 count=28 life=0.75 speed=0.85 grav=1.1 size=0.13,0.025 c1=#ffee66 c2=#ff3300 i=2.4
+emitter torch_fire_r fire @1.55,1.84,-1.78 rad=0.14 count=28 life=0.75 speed=0.85 grav=1.1 size=0.13,0.025 c1=#ffee66 c2=#ff3300 i=2.4
+# Loot Chest with Collider & Morph Target + Arcane Rune Pad
+rbox chest_base 0.96,0.52,0.60,0.04,2 @0,0.26,-0.95 m=wood
+rbox chest_trim 1.00,0.09,0.64,0.02,2 @0,0.48,-0.95 m=gold
+rbox chest_lock 0.14,0.16,0.06,0.015,2 @0,0.44,-0.63 m=gold
+collider chest_base box
+morph chest_base open_puff inflate 0.06
+socket socket_loot @0,0.62,-0.95 parent=chest_base
+vfx rune_fx template aura
+vfx rune_fx set hex_grid i=1.2
+vfx rune_fx set energy_flow i=1.0
+mat fx_rune #00d8ff vfx=rune_fx blend=add
+vfx_ring altar_sigil 0.0,1.28,40 @0,0.04,0.65 m=fx_rune
+emitter rune_motes magic @0,0.15,0.65 rad=1.05 count=30 life=1.8 speed=0.75 grav=0.35 size=0.08,0.015 c1=#00f0ff c2=#7744ff i=2.4
+timeline dur=2.4 t=0.6
+cam @1.25,2.65,5.1 -> 0,0.92,-0.35 fov=42"#),
+
+        "vfx_lightning" => Some(r#"clear; env night
+light key dir @5,8,6 c=#aac8ff i=0.75
+light bolt_pt point @0,1.2,0 c=#44aaff i=3.2
+mat basalt #1e222c r=0.52 m=0.25 tex=plaster:#282e3c,#14171f,s=4,b=0.25
+mat bolt_core_mat #ffffff r=0.05 e=#66ddff ei=3.8
+mat bolt_arc_mat #66ccff r=0.08 e=#3399ff ei=2.8
+vfx bolt_fx template lightning
+vfx bolt_fx set bolt_main i=1.6
+vfx bolt_fx set bolt_secondary i=1.2
+vfx bolt_fx set sparks o=0.0
+vfx impact_fx template shockwave
+vfx impact_fx set ring_primary c1=#1155ff c2=#aaf8ff i=2.0
+vfx impact_fx set ring_echo c1=#5522ff c2=#55ddff i=1.5
+vfx impact_fx set cracks c1=#2277ff c2=#cceeff i=1.4
+mat fx_bolt #44aaff vfx=bolt_fx blend=add
+mat fx_impact #44ccff vfx=impact_fx blend=add
+rcyl plinth 1.6,1.8,0.14,0.03,40 @0,0.07,0 m=basalt
+# Jagged 3D High-Voltage Lightning Bolt + Branching Arcs Striking Center!
+tube bolt_main_3d 0.12,2.85,-0.08;-0.24,2.22,0.18;0.28,1.62,-0.14;-0.22,1.02,0.22;0.14,0.52,-0.06;0,0.16,0 0.042 10 @0,0,0 m=bolt_core_mat
+tube bolt_branch_a -0.24,2.22,0.18;-0.68,1.72,0.38;-0.42,1.22,0.52;-0.85,0.68,0.45 0.022 8 @0,0,0 m=bolt_arc_mat
+tube bolt_branch_b 0.28,1.62,-0.14;0.74,1.24,-0.32;0.52,0.76,0.18;0.88,0.28,0.12 0.022 8 @0,0,0 m=bolt_arc_mat
+vfx_cone bolt_aura 0.25,0.62,2.55,24 @0,1.45,0 m=fx_bolt
+vfx_ring shock_base 0.0,1.82,40 @0,0.17,0 m=fx_impact
+emitter thunder_sparks burst @0,0.24,0 shape=ring rad=0.22 count=34 interval=0.75 life=0.7 speed=2.8 spread=110 grav=-5.5 size=0.065,0.01 c1=#ffffff c2=#3388ff i=2.8
+timeline dur=1.5 t=0.28
+cam @4.0,2.45,4.8 -> 0,1.25,0 fov=40"#),
+
+        "vfx_heal" => Some(r#"clear; env night
+light key dir @5,8,6 c=#d4f8df i=0.85
+light heal_pt point @0,1.05,0 c=#22dd88 i=2.2
+mat marble #cfd9d2 r=0.38 m=0.08 tex=marble:#dde6e0,#96aa9c,s=3,b=0.18
+vfx heal_aura template aura
+vfx heal_aura set hex_grid c1=#006633 c2=#33dd88 i=1.05 o=0.78
+vfx heal_aura set energy_flow c1=#008844 c2=#ffcc33 i=0.95 o=0.65
+vfx heal_aura set pulse c1=#22cc77 c2=#ffee88 i=1.25 o=0.75
+vfx heal_aura add top_fade gradient blend=mul o=1.0
+vfx heal_floor template aura
+vfx heal_floor set hex_grid c1=#005533 c2=#22cc77 i=0.95 o=0.8
+vfx heal_floor set energy_flow c1=#007744 c2=#eeaa22 i=0.85 o=0.6
+vfx heal_floor set pulse c1=#33ee88 c2=#ffee77 i=1.15 o=0.7
+vfx heal_floor add edge_mask radial blend=mul o=1.0
+mat fx_heal_beam #22dd88 vfx=heal_aura blend=add
+mat fx_heal_floor #22dd88 vfx=heal_floor blend=add
+rcyl shrine 1.55,1.72,0.14,0.03,40 @0,0.07,0 m=marble
+vfx_ring heal_circle 0.0,1.62,44 @0,0.16,0 m=fx_heal_floor
+vfx_cone light_pillar 0.96,0.58,2.25,32 @0,1.28,0 m=fx_heal_beam
+vfx_dome sanctuary_dome 1.25,1.15,32,16 @0,0.16,0 m=fx_heal_beam
+emitter heal_motes magic @0,0.22,0 rad=1.05 count=42 life=2.0 speed=0.95 grav=0.45 size=0.085,0.015 c1=#ffee77 c2=#11cc77 i=2.4
+anim heal_circle ry=24 speed=1.0
+timeline dur=3.0 t=0.6
+cam @4.0,2.45,4.8 -> 0,1.12,0 fov=40"#),
 
         _ => None,
     }

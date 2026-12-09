@@ -91,6 +91,72 @@ impl RigDef {
         }
     }
 
+    // Exact 15-bone Roblox R15 Avatar Skeleton (zero remapping in Roblox Studio 3D Importer!)
+    pub fn r15(id: &str, height: f32, origin: [f32; 3]) -> Self {
+        let s = (height / 1.8).max(0.2);
+        let p = |x: f32, y: f32, z: f32| [origin[0] + x * s, origin[1] + y * s, origin[2] + z * s];
+        let b = |name: &str, parent: Option<&str>, head: [f32; 3], tail: [f32; 3]| BoneDef {
+            name: name.to_string(),
+            parent: parent.map(|s| s.to_string()),
+            head,
+            tail,
+            rot: [0.0; 3],
+            pos_offset: [0.0; 3],
+        };
+        let bones = vec![
+            b("LowerTorso", None, p(0.0, 0.94, 0.0), p(0.0, 1.10, 0.0)),
+            b("UpperTorso", Some("LowerTorso"), p(0.0, 1.10, 0.0), p(0.0, 1.46, 0.0)),
+            b("Head", Some("UpperTorso"), p(0.0, 1.46, 0.0), p(0.0, 1.78, 0.0)),
+            b("LeftUpperArm", Some("UpperTorso"), p(0.22, 1.40, 0.0), p(0.42, 1.16, 0.0)),
+            b("LeftLowerArm", Some("LeftUpperArm"), p(0.42, 1.16, 0.0), p(0.54, 0.94, 0.04)),
+            b("LeftHand", Some("LeftLowerArm"), p(0.54, 0.94, 0.04), p(0.62, 0.84, 0.06)),
+            b("RightUpperArm", Some("UpperTorso"), p(-0.22, 1.40, 0.0), p(-0.42, 1.16, 0.0)),
+            b("RightLowerArm", Some("RightUpperArm"), p(-0.42, 1.16, 0.0), p(-0.54, 0.94, 0.04)),
+            b("RightHand", Some("RightLowerArm"), p(-0.54, 0.94, 0.04), p(-0.62, 0.84, 0.06)),
+            b("LeftUpperLeg", Some("LowerTorso"), p(0.12, 0.92, 0.0), p(0.12, 0.48, 0.02)),
+            b("LeftLowerLeg", Some("LeftUpperLeg"), p(0.12, 0.48, 0.02), p(0.12, 0.08, -0.02)),
+            b("LeftFoot", Some("LeftLowerLeg"), p(0.12, 0.08, -0.02), p(0.12, 0.02, 0.16)),
+            b("RightUpperLeg", Some("LowerTorso"), p(-0.12, 0.92, 0.0), p(-0.12, 0.48, 0.02)),
+            b("RightLowerLeg", Some("RightUpperLeg"), p(-0.12, 0.48, 0.02), p(-0.12, 0.08, -0.02)),
+            b("RightFoot", Some("RightLowerLeg"), p(-0.12, 0.08, -0.02), p(-0.12, 0.02, 0.16)),
+        ];
+        Self { id: id.to_string(), origin, bones, bindings: Vec::new(), smooth_power: 3.6 }
+    }
+
+    // Exact 19-bone Mixamo / UE5-Retarget Skeleton (`mixamorig:*`)
+    pub fn mixamo(id: &str, height: f32, origin: [f32; 3]) -> Self {
+        let mut r = Self::humanoid(id, height, origin);
+        let map = |n: &str| -> &'static str {
+            match n {
+                "hips" => "mixamorig:Hips",
+                "spine" => "mixamorig:Spine",
+                "chest" => "mixamorig:Spine2",
+                "neck" => "mixamorig:Neck",
+                "head" => "mixamorig:Head",
+                "shoulder_l" => "mixamorig:LeftShoulder",
+                "upper_arm_l" => "mixamorig:LeftArm",
+                "lower_arm_l" => "mixamorig:LeftForeArm",
+                "hand_l" => "mixamorig:LeftHand",
+                "shoulder_r" => "mixamorig:RightShoulder",
+                "upper_arm_r" => "mixamorig:RightArm",
+                "lower_arm_r" => "mixamorig:RightForeArm",
+                "hand_r" => "mixamorig:RightHand",
+                "thigh_l" => "mixamorig:LeftUpLeg",
+                "shin_l" => "mixamorig:LeftLeg",
+                "foot_l" => "mixamorig:LeftFoot",
+                "thigh_r" => "mixamorig:RightUpLeg",
+                "shin_r" => "mixamorig:RightLeg",
+                "foot_r" => "mixamorig:RightFoot",
+                _ => "mixamorig:Hips",
+            }
+        };
+        for b in &mut r.bones {
+            b.name = map(&b.name).to_string();
+            b.parent = b.parent.as_deref().map(|p| map(p).to_string());
+        }
+        r
+    }
+
     // 15-bone quadruped creature rig
     pub fn quadruped(id: &str, height: f32, origin: [f32; 3]) -> Self {
         let s = (height / 1.1).max(0.2);
@@ -253,7 +319,13 @@ pub fn compute_auto_skin_weights(mesh: &Mesh, obj_world: Mat4, rig: &RigDef) -> 
         .bones
         .iter()
         .map(|b| {
-            let side = if b.name.ends_with("_l") { 1 } else if b.name.ends_with("_r") { -1 } else { 0 };
+            let side = if b.name.ends_with("_l") || b.name.contains("Left") {
+                1
+            } else if b.name.ends_with("_r") || b.name.contains("Right") {
+                -1
+            } else {
+                0
+            };
             (Vec3::from_arr(b.head), Vec3::from_arr(b.tail), side)
         })
         .collect();

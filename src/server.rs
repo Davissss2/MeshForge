@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use crate::export::{export_glb, export_obj, export_stl, pack_viewport_binary};
-use crate::game_export::export_game_zip;
+use crate::game_export::{export_game_dir, export_game_zip};
 use crate::pathtrace::pathtrace_png_ex;
 use crate::presets::list_presets;
 use crate::render::{render_png_ex, render_sheet_png};
@@ -295,6 +295,27 @@ fn handle_client(mut stream: TcpStream, engine: Arc<RwLock<SceneEngine>>, client
             drop(eng);
             let fname = format!("{}_{}.zip", name, target);
             send_download(&mut stream, &fname, "application/zip", &zip);
+        }
+        ("POST", "/api/export/sync") => {
+            let text = String::from_utf8_lossy(&body);
+            let v = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_else(|_| json!({}));
+            let target = v.get("engine").and_then(|x| x.as_str()).unwrap_or("godot");
+            let dir = v.get("dir").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("meshforge_asset");
+            if dir.is_empty() {
+                let b = serde_json::to_vec(&json!({"ok": false, "error": "missing target directory"})).unwrap_or_default();
+                send_response(&mut stream, "400 Bad Request", "application/json", &b);
+            } else {
+                let eng = engine.read().unwrap();
+                let res = export_game_dir(&eng, target, name, dir);
+                drop(eng);
+                let resp = match res {
+                    Ok(n) => json!({"ok": true, "engine": target, "dir": dir, "bytes": n}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                };
+                let b = serde_json::to_vec(&resp).unwrap_or_default();
+                send_response(&mut stream, "200 OK", "application/json", &b);
+            }
         }
         _ => {
             send_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");

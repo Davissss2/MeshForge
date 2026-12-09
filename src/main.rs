@@ -439,4 +439,18 @@ mod tests {
             assert_eq!(&zip[0..4], b"PK\x03\x04", "{} invalid ZIP magic", target);
         }
     }
+
+    #[test]
+    fn test_r15_mixamo_and_all_new_presets() {
+        for pname in ["roblox_r15", "boss_dragon", "sci_fi_rifle", "dungeon_kit", "vfx_lightning", "vfx_heal"] {
+            let mut eng = SceneEngine::empty();
+            let rep = eng.exec(&format!("preset {}", pname));
+            assert!(rep.errors.is_empty(), "preset {} errors: {:?}", pname, rep.errors);
+            assert!(!eng.build_all_meshes().is_empty(), "preset {} built 0 meshes", pname);
+        }
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec("rig m mixamo h=1.8; anim_preset m slash");
+        assert!(rep.errors.is_empty());
+        assert!(eng.state.rigs["m"].bones.iter().any(|b| b.name == "mixamorig:Hips"));
+    }
 }

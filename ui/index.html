@@ -147,10 +147,17 @@
         <div class="console-bar">
           <strong>AI Micro-DSL Console</strong>
           <div class="console-actions">
+            <select id="syncEngine" title="Target Engine for Direct Folder Sync">
+              <option value="godot">Godot 4</option>
+              <option value="unreal">Unreal 5</option>
+              <option value="roblox">Roblox</option>
+            </select>
+            <input id="syncDir" type="text" placeholder="Game folder (e.g. C:\MyGame\assets\hero)" style="width:190px;padding:2px 5px;" />
+            <button class="btn-mini btn-accent" id="btnSyncGame" title="Write game pack directly into folder (hot-reload)">Sync</button>
             <button class="btn-accent btn-mini" id="btnRunDsl">Run (Ctrl+Enter)</button>
-            <button class="btn-mini" id="btnLoadDsl">Pull Scene DSL</button>
-            <button class="btn-mini" id="btnCopySpec">Copy AI Spec (~290 tok)</button>
-            <button class="btn-mini" id="btnCopySummary">Copy Summary</button>
+            <button class="btn-mini" id="btnLoadDsl">Pull DSL</button>
+            <button class="btn-mini" id="btnCopySpec">Spec</button>
+            <button class="btn-mini" id="btnCopySummary">Summary</button>
           </div>
         </div>
         <div class="console-body">
@@ -485,8 +492,10 @@
       <!-- Character Rigging & Animation Studio Tab -->
       <div class="tab-content" id="tab-rig">
         <div class="btn-row" style="margin-top:0;">
-          <button class="btn-mini btn-accent" id="btnRigHuman">+ Humanoid</button>
-          <button class="btn-mini" id="btnRigQuad">+ Quadruped</button>
+          <button class="btn-mini btn-accent" id="btnRigHuman">+ Human</button>
+          <button class="btn-mini" id="btnRigR15" title="Exact 15-bone Roblox R15 Skeleton">+ R15</button>
+          <button class="btn-mini" id="btnRigMixamo" title="Exact 19-bone Mixamo / UE5 Skeleton">+ Mixamo</button>
+          <button class="btn-mini" id="btnRigQuad">+ Quad</button>
         </div>
         <div class="field-row" style="margin-top:6px;">
           <label>Rig</label>

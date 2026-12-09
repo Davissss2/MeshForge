@@ -157,11 +157,58 @@ impl Default for TimelineState {
     }
 }
 
-// Generate rich multi-bone AAA character animation clips (idle, walk, run, slash, jump, wave)
-pub fn build_rig_anim_preset(rig_id: &str, preset: &str) -> AnimClip {
+// Generate rich multi-bone AAA character animation clips (auto-adapts to humanoid, Roblox R15, and Mixamo bone names!)
+pub fn build_rig_anim_preset_for(rig_id: &str, preset: &str, bone_names: &[String]) -> AnimClip {
+    let is_r15 = bone_names.iter().any(|n| n == "LowerTorso");
+    let is_mixamo = bone_names.iter().any(|n| n.starts_with("mixamorig:"));
+    let map_bone = |logical: &str| -> String {
+        let mapped = if is_r15 {
+            match logical {
+                "hips" => "LowerTorso",
+                "spine" | "chest" => "UpperTorso",
+                "head" => "Head",
+                "upper_arm_l" => "LeftUpperArm",
+                "lower_arm_l" => "LeftLowerArm",
+                "hand_l" => "LeftHand",
+                "upper_arm_r" => "RightUpperArm",
+                "lower_arm_r" => "RightLowerArm",
+                "hand_r" => "RightHand",
+                "thigh_l" => "LeftUpperLeg",
+                "shin_l" => "LeftLowerLeg",
+                "foot_l" => "LeftFoot",
+                "thigh_r" => "RightUpperLeg",
+                "shin_r" => "RightLowerLeg",
+                "foot_r" => "RightFoot",
+                other => other,
+            }
+        } else if is_mixamo {
+            match logical {
+                "hips" => "mixamorig:Hips",
+                "spine" => "mixamorig:Spine",
+                "chest" => "mixamorig:Spine2",
+                "head" => "mixamorig:Head",
+                "upper_arm_l" => "mixamorig:LeftArm",
+                "lower_arm_l" => "mixamorig:LeftForeArm",
+                "hand_l" => "mixamorig:LeftHand",
+                "upper_arm_r" => "mixamorig:RightArm",
+                "lower_arm_r" => "mixamorig:RightForeArm",
+                "hand_r" => "mixamorig:RightHand",
+                "thigh_l" => "mixamorig:LeftUpLeg",
+                "shin_l" => "mixamorig:LeftLeg",
+                "foot_l" => "mixamorig:LeftFoot",
+                "thigh_r" => "mixamorig:RightUpLeg",
+                "shin_r" => "mixamorig:RightLeg",
+                "foot_r" => "mixamorig:RightFoot",
+                other => other,
+            }
+        } else {
+            logical
+        };
+        format!("{}:{}", rig_id, mapped)
+    };
     let p = preset.to_lowercase();
     let mut clip = AnimClip::new(&p, 2.0);
-    let b = |name: &str| format!("{}:{}", rig_id, name);
+    let b = |name: &str| map_bone(name);
 
     match p.as_str() {
         "walk" => {
