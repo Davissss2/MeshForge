@@ -1,0 +1,1506 @@
+use std::collections::{HashMap, HashSet};
+use std::f32::consts::{PI, TAU};
+
+use crate::math::{lerp_f32, Mat4, Vec2, Vec3};
+
+#[derive(Clone, Debug, Default)]
+pub struct Mesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
+}
+
+impl Mesh {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_vert(&mut self, p: Vec3, n: Vec3, uv: Vec2) -> u32 {
+        let idx = self.positions.len() as u32;
+        self.positions.push(p.to_arr());
+        self.normals.push(n.to_arr());
+        self.uvs.push([uv.x, uv.y]);
+        idx
+    }
+
+    pub fn push_tri(&mut self, a: u32, b: u32, c: u32) {
+        self.indices.push(a);
+        self.indices.push(b);
+        self.indices.push(c);
+    }
+
+    pub fn push_quad(&mut self, a: u32, b: u32, c: u32, d: u32) {
+        self.push_tri(a, b, c);
+        self.push_tri(a, c, d);
+    }
+
+    pub fn merge(&mut self, other: &Mesh) {
+        let base = self.positions.len() as u32;
+        self.positions.extend_from_slice(&other.positions);
+        self.normals.extend_from_slice(&other.normals);
+        self.uvs.extend_from_slice(&other.uvs);
+        for &i in &other.indices {
+            self.indices.push(base + i);
+        }
+    }
+
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        if self.positions.is_empty() {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
+        let mut mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+        let mut mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+        for &p in &self.positions {
+            let v = Vec3::from_arr(p);
+            mn = mn.min(v);
+            mx = mx.max(v);
+        }
+        (mn, mx)
+    }
+
+    pub fn transform(&mut self, mat: Mat4) {
+        for p in &mut self.positions {
+            *p = mat.transform_point(Vec3::from_arr(*p)).to_arr();
+        }
+        for n in &mut self.normals {
+            *n = mat.transform_normal(Vec3::from_arr(*n)).to_arr();
+        }
+    }
+
+    pub fn compute_smooth_normals(&mut self) {
+        let mut acc = vec![Vec3::ZERO; self.positions.len()];
+        for tri in self.indices.chunks_exact(3) {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if i0 >= self.positions.len() || i1 >= self.positions.len() || i2 >= self.positions.len() {
+                continue;
+            }
+            let p0 = Vec3::from_arr(self.positions[i0]);
+            let p1 = Vec3::from_arr(self.positions[i1]);
+            let p2 = Vec3::from_arr(self.positions[i2]);
+            let fnrm = (p1 - p0).cross(p2 - p0);
+            acc[i0] = acc[i0] + fnrm;
+            acc[i1] = acc[i1] + fnrm;
+            acc[i2] = acc[i2] + fnrm;
+        }
+        self.normals.resize(self.positions.len(), [0.0, 1.0, 0.0]);
+        for (i, n) in acc.into_iter().enumerate() {
+            self.normals[i] = n.norm().to_arr();
+        }
+    }
+
+    pub fn make_flat(&mut self) {
+        let mut out = Mesh::new();
+        for tri in self.indices.chunks_exact(3) {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if i0 >= self.positions.len() || i1 >= self.positions.len() || i2 >= self.positions.len() {
+                continue;
+            }
+            let p0 = Vec3::from_arr(self.positions[i0]);
+            let p1 = Vec3::from_arr(self.positions[i1]);
+            let p2 = Vec3::from_arr(self.positions[i2]);
+            let n = (p1 - p0).cross(p2 - p0).norm();
+            let uv0 = self.uvs.get(i0).copied().unwrap_or([0.0, 0.0]);
+            let uv1 = self.uvs.get(i1).copied().unwrap_or([1.0, 0.0]);
+            let uv2 = self.uvs.get(i2).copied().unwrap_or([0.5, 1.0]);
+            let a = out.push_vert(p0, n, Vec2::new(uv0[0], uv0[1]));
+            let b = out.push_vert(p1, n, Vec2::new(uv1[0], uv1[1]));
+            let c = out.push_vert(p2, n, Vec2::new(uv2[0], uv2[1]));
+            out.push_tri(a, b, c);
+        }
+        *self = out;
+    }
+
+    // Deduplicate vertices by quantized position (spatial weld)
+    pub fn weld(&mut self, eps: f32) {
+        let inv = 1.0 / eps.max(1e-6);
+        let mut map: HashMap<(i32, i32, i32), u32> = HashMap::new();
+        let mut remap = vec![0u32; self.positions.len()];
+        let mut out = Mesh::new();
+
+        for (i, &p) in self.positions.iter().enumerate() {
+            let key = (
+                (p[0] * inv).round() as i32,
+                (p[1] * inv).round() as i32,
+                (p[2] * inv).round() as i32,
+            );
+            let idx = *map.entry(key).or_insert_with(|| {
+                let n = self.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+                let uv = self.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                out.push_vert(Vec3::from_arr(p), Vec3::from_arr(n), Vec2::new(uv[0], uv[1]))
+            });
+            remap[i] = idx;
+        }
+        for tri in self.indices.chunks_exact(3) {
+            let a = remap[tri[0] as usize];
+            let b = remap[tri[1] as usize];
+            let c = remap[tri[2] as usize];
+            if a != b && b != c && c != a {
+                out.push_tri(a, b, c);
+            }
+        }
+        out.compute_smooth_normals();
+        *self = out;
+    }
+
+    // Welded Loop-like smooth subdivision (shared edge midpoints + gentle Laplacian smooth)
+    pub fn subdivide_smooth(&mut self, smooth_factor: f32) {
+        self.weld(1e-4);
+        let mut out = self.clone();
+        out.indices.clear();
+        let mut edge_mid: HashMap<(u32, u32), u32> = HashMap::new();
+
+        let get_mid = |a: u32, b: u32, m: &mut Mesh, em: &mut HashMap<(u32, u32), u32>| -> u32 {
+            let key = if a < b { (a, b) } else { (b, a) };
+            if let Some(&idx) = em.get(&key) {
+                return idx;
+            }
+            let pa = Vec3::from_arr(m.positions[a as usize]);
+            let pb = Vec3::from_arr(m.positions[b as usize]);
+            let ua = m.uvs[a as usize];
+            let ub = m.uvs[b as usize];
+            let idx = m.push_vert(
+                (pa + pb) * 0.5,
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec2::new((ua[0] + ub[0]) * 0.5, (ua[1] + ub[1]) * 0.5),
+            );
+            em.insert(key, idx);
+            idx
+        };
+
+        for tri in self.indices.chunks_exact(3) {
+            let (a, b, c) = (tri[0], tri[1], tri[2]);
+            let d = get_mid(a, b, &mut out, &mut edge_mid);
+            let e = get_mid(b, c, &mut out, &mut edge_mid);
+            let f = get_mid(c, a, &mut out, &mut edge_mid);
+            out.push_tri(a, d, f);
+            out.push_tri(d, b, e);
+            out.push_tri(f, e, c);
+            out.push_tri(d, e, f);
+        }
+
+        if smooth_factor > 0.001 {
+            let n = out.positions.len();
+            let mut sum = vec![Vec3::ZERO; n];
+            let mut cnt = vec![0u32; n];
+            for tri in out.indices.chunks_exact(3) {
+                let pairs = [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])];
+                for (u, v) in pairs {
+                    let pu = Vec3::from_arr(out.positions[u as usize]);
+                    let pv = Vec3::from_arr(out.positions[v as usize]);
+                    sum[u as usize] = sum[u as usize] + pv;
+                    cnt[u as usize] += 1;
+                    sum[v as usize] = sum[v as usize] + pu;
+                    cnt[v as usize] += 1;
+                }
+            }
+            let k = smooth_factor.clamp(0.0, 0.75);
+            for i in 0..n {
+                if cnt[i] > 0 {
+                    let avg = sum[i] / cnt[i] as f32;
+                    let cur = Vec3::from_arr(out.positions[i]);
+                    out.positions[i] = (cur + (avg - cur) * k).to_arr();
+                }
+            }
+        }
+        out.compute_smooth_normals();
+        *self = out;
+    }
+
+    // Automatic UV projection (box/triplanar, cylinder, sphere)
+    pub fn project_uv(&mut self, mode: &str, scale: f32) {
+        let s = if scale.abs() < 1e-4 { 1.0 } else { scale };
+        self.uvs.resize(self.positions.len(), [0.0, 0.0]);
+        for i in 0..self.positions.len() {
+            let p = Vec3::from_arr(self.positions[i]);
+            let n = Vec3::from_arr(self.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]));
+            let uv = match mode {
+                "cyl" | "cylinder" => {
+                    let u = 0.5 + p.z.atan2(p.x) / TAU;
+                    [u * s, p.y * s]
+                }
+                "sphere" => {
+                    let d = p.norm();
+                    [(0.5 + d.z.atan2(d.x) / TAU) * s, (0.5 - d.y.asin() / PI) * s]
+                }
+                _ => {
+                    // Triplanar box projection based on dominant normal axis
+                    let ax = n.x.abs();
+                    let ay = n.y.abs();
+                    let az = n.z.abs();
+                    if ay >= ax && ay >= az {
+                        [p.x * s, p.z * s]
+                    } else if ax >= ay && ax >= az {
+                        [p.z * s, p.y * s]
+                    } else {
+                        [p.x * s, p.y * s]
+                    }
+                }
+            };
+            self.uvs[i] = uv;
+        }
+    }
+
+    // Solidify modifier: adds inner shell + rim walls for open/thin meshes
+    pub fn solidify(&mut self, thickness: f32) {
+        if self.positions.is_empty() {
+            return;
+        }
+        let orig_n = self.positions.len() as u32;
+        let orig_tris: Vec<[u32; 3]> = self.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+
+        // Find boundary edges (edges appearing only once)
+        let mut edge_count: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut dir_edges: Vec<(u32, u32)> = Vec::new();
+        for &[a, b, c] in &orig_tris {
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                *edge_count.entry(key).or_insert(0) += 1;
+                dir_edges.push((u, v));
+            }
+        }
+
+        // Push inner vertices
+        for i in 0..orig_n as usize {
+            let p = Vec3::from_arr(self.positions[i]);
+            let n = Vec3::from_arr(self.normals[i]);
+            let uv = self.uvs[i];
+            self.push_vert(p - n * thickness, -n, Vec2::new(uv[0], uv[1]));
+        }
+        // Push inner flipped triangles
+        for &[a, b, c] in &orig_tris {
+            self.push_tri(orig_n + a, orig_n + c, orig_n + b);
+        }
+        // Stitch rim on boundary edges
+        for (u, v) in dir_edges {
+            let key = if u < v { (u, v) } else { (v, u) };
+            if edge_count.get(&key).copied().unwrap_or(0) == 1 {
+                self.push_quad(u, orig_n + u, orig_n + v, v);
+            }
+        }
+        self.compute_smooth_normals();
+    }
+
+    // Wireframe modifier: converts every unique mesh edge into a 3D strut
+    pub fn to_wireframe_mesh(&mut self, thickness: f32) {
+        let r = thickness.clamp(0.005, 0.5);
+        let mut edges: HashSet<(u32, u32)> = HashSet::new();
+        for tri in self.indices.chunks_exact(3) {
+            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                edges.insert(if a < b { (a, b) } else { (b, a) });
+            }
+        }
+        let mut out = Mesh::new();
+        let segs = 6u32;
+        for (a, b) in edges {
+            let p0 = Vec3::from_arr(self.positions[a as usize]);
+            let p1 = Vec3::from_arr(self.positions[b as usize]);
+            let dir = p1 - p0;
+            let len = dir.len();
+            if len < 1e-4 { continue; }
+            let tan = dir / len;
+            let up = if tan.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+            let side = tan.cross(up).norm();
+            let binorm = side.cross(tan).norm();
+            let base = out.positions.len() as u32;
+            for i in 0..=segs {
+                let u = i as f32 / segs as f32;
+                let (sa, ca) = (u * TAU).sin_cos();
+                let n = (side * ca + binorm * sa).norm();
+                out.push_vert(p0 + n * r, n, Vec2::new(u, 0.0));
+                out.push_vert(p1 + n * r, n, Vec2::new(u, len));
+            }
+            for i in 0..segs {
+                let k = base + i * 2;
+                out.push_quad(k, k + 2, k + 3, k + 1);
+            }
+        }
+        *self = out;
+    }
+
+    // Voxelize modifier: turns any mesh surface into stylized voxels
+    pub fn voxelize(&mut self, cell_size: f32) {
+        let cs = cell_size.clamp(0.04, 1.0);
+        let mut cells: HashSet<(i32, i32, i32)> = HashSet::new();
+        for tri in self.indices.chunks_exact(3) {
+            let p0 = Vec3::from_arr(self.positions[tri[0] as usize]);
+            let p1 = Vec3::from_arr(self.positions[tri[1] as usize]);
+            let p2 = Vec3::from_arr(self.positions[tri[2] as usize]);
+            let e1 = (p1 - p0).len();
+            let e2 = (p2 - p0).len();
+            let steps = ((e1.max(e2) / cs).ceil() as i32).clamp(1, 20);
+            for iu in 0..=steps {
+                for iv in 0..=(steps - iu) {
+                    let u = iu as f32 / steps as f32;
+                    let v = iv as f32 / steps as f32;
+                    let w = 1.0 - u - v;
+                    let p = p0 * w + p1 * u + p2 * v;
+                    cells.insert(((p.x / cs).round() as i32, (p.y / cs).round() as i32, (p.z / cs).round() as i32));
+                }
+            }
+        }
+        let mut out = Mesh::new();
+        let unit = make_box(cs * 0.98, cs * 0.98, cs * 0.98, 1);
+        for (gx, gy, gz) in cells.into_iter().take(4000) {
+            let mut b = unit.clone();
+            b.transform(Mat4::from_trs([gx as f32 * cs, gy as f32 * cs, gz as f32 * cs], [0.0; 3], [1.0; 3]));
+            out.merge(&b);
+        }
+        *self = out;
+    }
+
+    // Parse external Wavefront .OBJ file
+    pub fn from_obj(content: &str) -> Self {
+        let mut raw_v: Vec<[f32; 3]> = Vec::new();
+        let mut raw_vt: Vec<[f32; 2]> = Vec::new();
+        let mut raw_vn: Vec<[f32; 3]> = Vec::new();
+        let mut m = Mesh::new();
+
+        for line in content.lines() {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with('#') { continue; }
+            let mut parts = l.split_whitespace();
+            match parts.next() {
+                Some("v") => {
+                    let x = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                    let y = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                    let z = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                    raw_v.push([x, y, z]);
+                }
+                Some("vt") => {
+                    let u = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                    let v = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                    raw_vt.push([u, v]);
+                }
+                Some("vn") => {
+                    let x = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                    let y = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+                    let z = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                    raw_vn.push([x, y, z]);
+                }
+                Some("f") => {
+                    let mut fverts = Vec::new();
+                    for tok in parts {
+                        let mut comps = tok.split('/');
+                        let vi: isize = comps.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                        let ti: isize = comps.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                        let ni: isize = comps.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                        let v_idx = if vi < 0 { (raw_v.len() as isize + vi) as usize } else { (vi - 1).max(0) as usize };
+                        let p = raw_v.get(v_idx).copied().unwrap_or([0.0; 3]);
+                        let uv = if ti != 0 {
+                            let t_idx = if ti < 0 { (raw_vt.len() as isize + ti) as usize } else { (ti - 1).max(0) as usize };
+                            raw_vt.get(t_idx).copied().unwrap_or([0.0, 0.0])
+                        } else { [0.0, 0.0] };
+                        let n = if ni != 0 {
+                            let n_idx = if ni < 0 { (raw_vn.len() as isize + ni) as usize } else { (ni - 1).max(0) as usize };
+                            raw_vn.get(n_idx).copied().unwrap_or([0.0, 1.0, 0.0])
+                        } else { [0.0, 1.0, 0.0] };
+                        fverts.push(m.push_vert(Vec3::from_arr(p), Vec3::from_arr(n), Vec2::new(uv[0], uv[1])));
+                    }
+                    for i in 1..fverts.len().saturating_sub(1) {
+                        m.push_tri(fverts[0], fverts[i], fverts[i + 1]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if raw_vn.is_empty() {
+            m.compute_smooth_normals();
+        }
+        if raw_vt.is_empty() {
+            m.project_uv("box", 1.0);
+        }
+        m
+    }
+}
+
+// =========================================================================
+// PURE-RUST BSP-TREE CSG BOOLEANS (Union, Subtract, Intersect)
+// =========================================================================
+
+#[derive(Clone)]
+struct CsgVertex {
+    pos: Vec3,
+    normal: Vec3,
+    uv: Vec2,
+}
+
+impl CsgVertex {
+    fn interp(&self, other: &Self, t: f32) -> Self {
+        Self {
+            pos: self.pos + (other.pos - self.pos) * t,
+            normal: (self.normal + (other.normal - self.normal) * t).norm(),
+            uv: Vec2::new(lerp_f32(self.uv.x, other.uv.x, t), lerp_f32(self.uv.y, other.uv.y, t)),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Plane {
+    normal: Vec3,
+    w: f32,
+}
+
+impl Plane {
+    fn from_points(a: Vec3, b: Vec3, c: Vec3) -> Option<Self> {
+        let n = (b - a).cross(c - a);
+        let l = n.len();
+        if l < 1e-6 { return None; }
+        let normal = n / l;
+        Some(Self { normal, w: normal.dot(a) })
+    }
+    fn flip(&mut self) {
+        self.normal = -self.normal;
+        self.w = -self.w;
+    }
+}
+
+#[derive(Clone)]
+struct Polygon {
+    verts: Vec<CsgVertex>,
+    plane: Plane,
+}
+
+impl Polygon {
+    fn flip(&mut self) {
+        self.verts.reverse();
+        for v in &mut self.verts {
+            v.normal = -v.normal;
+        }
+        self.plane.flip();
+    }
+}
+
+const CSG_EPS: f32 = 1e-4;
+
+fn split_polygon(
+    plane: &Plane,
+    poly: Polygon,
+    mut coplanar: Option<&mut Vec<Polygon>>,
+    front: &mut Vec<Polygon>,
+    back: &mut Vec<Polygon>,
+) {
+    let mut ptype = 0u8; // 1=front, 2=back
+    let mut vtypes = Vec::with_capacity(poly.verts.len());
+    for v in &poly.verts {
+        let t = plane.normal.dot(v.pos) - plane.w;
+        let vt = if t < -CSG_EPS { 2 } else if t > CSG_EPS { 1 } else { 0 };
+        ptype |= vt;
+        vtypes.push(vt);
+    }
+    match ptype {
+        0 => {
+            if let Some(ref mut cop) = coplanar {
+                cop.push(poly);
+            } else if plane.normal.dot(poly.plane.normal) > 0.0 {
+                front.push(poly);
+            } else {
+                back.push(poly);
+            }
+        }
+        1 => front.push(poly),
+        2 => back.push(poly),
+        _ => {
+            let mut f = Vec::new();
+            let mut b = Vec::new();
+            let n = poly.verts.len();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let ti = vtypes[i];
+                let tj = vtypes[j];
+                let vi = &poly.verts[i];
+                let vj = &poly.verts[j];
+                if ti != 2 { f.push(vi.clone()); }
+                if ti != 1 { b.push(vi.clone()); }
+                if (ti | tj) == 3 {
+                    let denom = plane.normal.dot(vj.pos - vi.pos);
+                    if denom.abs() > 1e-7 {
+                        let t = ((plane.w - plane.normal.dot(vi.pos)) / denom).clamp(0.0, 1.0);
+                        let mid = vi.interp(vj, t);
+                        f.push(mid.clone());
+                        b.push(mid);
+                    }
+                }
+            }
+            if f.len() >= 3 {
+                front.push(Polygon { verts: f, plane: poly.plane.clone() });
+            }
+            if b.len() >= 3 {
+                back.push(Polygon { verts: b, plane: poly.plane });
+            }
+        }
+    }
+}
+
+struct BspNode {
+    plane: Option<Plane>,
+    front: Option<Box<BspNode>>,
+    back: Option<Box<BspNode>>,
+    polygons: Vec<Polygon>,
+}
+
+impl BspNode {
+    fn new(polygons: Vec<Polygon>, depth: usize) -> Self {
+        let mut node = Self { plane: None, front: None, back: None, polygons: Vec::new() };
+        node.build(polygons, depth);
+        node
+    }
+
+    fn build(&mut self, polygons: Vec<Polygon>, depth: usize) {
+        if polygons.is_empty() { return; }
+        if depth > 48 {
+            self.polygons.extend(polygons);
+            return;
+        }
+        if self.plane.is_none() {
+            // Pick middle polygon to reduce worst-case unbalanced trees
+            let pick = polygons[polygons.len() / 2].plane.clone();
+            self.plane = Some(pick);
+        }
+        let plane = self.plane.as_ref().unwrap().clone();
+        let mut front = Vec::new();
+        let mut back = Vec::new();
+        for p in polygons {
+            split_polygon(&plane, p, Some(&mut self.polygons), &mut front, &mut back);
+        }
+        if !front.is_empty() {
+            if let Some(ref mut f) = self.front {
+                f.build(front, depth + 1);
+            } else {
+                self.front = Some(Box::new(BspNode::new(front, depth + 1)));
+            }
+        }
+        if !back.is_empty() {
+            if let Some(ref mut b) = self.back {
+                b.build(back, depth + 1);
+            } else {
+                self.back = Some(Box::new(BspNode::new(back, depth + 1)));
+            }
+        }
+    }
+
+    fn invert(&mut self) {
+        for p in &mut self.polygons { p.flip(); }
+        if let Some(ref mut pl) = self.plane { pl.flip(); }
+        if let Some(ref mut f) = self.front { f.invert(); }
+        if let Some(ref mut b) = self.back { b.invert(); }
+        std::mem::swap(&mut self.front, &mut self.back);
+    }
+
+    fn clip_polygons(&self, polygons: Vec<Polygon>) -> Vec<Polygon> {
+        let Some(ref plane) = self.plane else { return polygons };
+        let mut front = Vec::new();
+        let mut back = Vec::new();
+        for p in polygons {
+            split_polygon(plane, p, None, &mut front, &mut back);
+        }
+        let mut out = if let Some(ref f) = self.front { f.clip_polygons(front) } else { front };
+        if let Some(ref b) = self.back {
+            out.extend(b.clip_polygons(back));
+        }
+        out
+    }
+
+    fn clip_to(&mut self, other: &BspNode) {
+        self.polygons = other.clip_polygons(std::mem::take(&mut self.polygons));
+        if let Some(ref mut f) = self.front { f.clip_to(other); }
+        if let Some(ref mut b) = self.back { b.clip_to(other); }
+    }
+
+    fn all_polygons(&self, out: &mut Vec<Polygon>) {
+        out.extend(self.polygons.iter().cloned());
+        if let Some(ref f) = self.front { f.all_polygons(out); }
+        if let Some(ref b) = self.back { b.all_polygons(out); }
+    }
+}
+
+fn mesh_to_polys(m: &Mesh) -> Vec<Polygon> {
+    let mut polys = Vec::with_capacity(m.indices.len() / 3);
+    for tri in m.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let p0 = Vec3::from_arr(m.positions[i0]);
+        let p1 = Vec3::from_arr(m.positions[i1]);
+        let p2 = Vec3::from_arr(m.positions[i2]);
+        if let Some(plane) = Plane::from_points(p0, p1, p2) {
+            polys.push(Polygon {
+                verts: vec![
+                    CsgVertex { pos: p0, normal: Vec3::from_arr(m.normals[i0]), uv: Vec2::new(m.uvs[i0][0], m.uvs[i0][1]) },
+                    CsgVertex { pos: p1, normal: Vec3::from_arr(m.normals[i1]), uv: Vec2::new(m.uvs[i1][0], m.uvs[i1][1]) },
+                    CsgVertex { pos: p2, normal: Vec3::from_arr(m.normals[i2]), uv: Vec2::new(m.uvs[i2][0], m.uvs[i2][1]) },
+                ],
+                plane,
+            });
+        }
+    }
+    polys
+}
+
+fn polys_to_mesh(polys: Vec<Polygon>) -> Mesh {
+    let mut m = Mesh::new();
+    for poly in polys {
+        if poly.verts.len() < 3 { continue; }
+        let base = m.positions.len() as u32;
+        for v in &poly.verts {
+            m.push_vert(v.pos, poly.plane.normal, v.uv);
+        }
+        for i in 1..(poly.verts.len() as u32 - 1) {
+            m.push_tri(base, base + i, base + i + 1);
+        }
+    }
+    m
+}
+
+pub fn csg_boolean(op: &str, mesh_a: &Mesh, mesh_b: &Mesh) -> Mesh {
+    let mut a = BspNode::new(mesh_to_polys(mesh_a), 0);
+    let mut b = BspNode::new(mesh_to_polys(mesh_b), 0);
+
+    match op {
+        "sub" | "diff" | "subtract" | "cut" => {
+            a.invert();
+            a.clip_to(&b);
+            b.clip_to(&a);
+            b.invert();
+            b.clip_to(&a);
+            b.invert();
+            let mut bp = Vec::new();
+            b.all_polygons(&mut bp);
+            a.build(bp, 0);
+            a.invert();
+        }
+        "inter" | "intersect" => {
+            a.invert();
+            b.clip_to(&a);
+            b.invert();
+            a.clip_to(&b);
+            b.clip_to(&a);
+            let mut bp = Vec::new();
+            b.all_polygons(&mut bp);
+            a.build(bp, 0);
+            a.invert();
+        }
+        _ => {
+            // union
+            a.clip_to(&b);
+            b.clip_to(&a);
+            b.invert();
+            b.clip_to(&a);
+            b.invert();
+            let mut bp = Vec::new();
+            b.all_polygons(&mut bp);
+            a.build(bp, 0);
+        }
+    }
+    let mut res = Vec::new();
+    a.all_polygons(&mut res);
+    let mut m = polys_to_mesh(res);
+    m.project_uv("box", 1.0);
+    m
+}
+
+// =========================================================================
+// NOISE & PRIMITIVE GENERATORS
+// =========================================================================
+
+fn hash3(x: i32, y: i32, z: i32, seed: i32) -> f32 {
+    let mut n = x
+        .wrapping_mul(374_761_393)
+        .wrapping_add(y.wrapping_mul(668_265_263))
+        .wrapping_add(z.wrapping_mul(2_147_483_647))
+        .wrapping_add(seed.wrapping_mul(1_442_695_041)) as u32;
+    n ^= n >> 13;
+    n = n.wrapping_mul(1_274_126_177);
+    n ^= n >> 16;
+    n as f32 / u32::MAX as f32
+}
+
+fn fade(t: f32) -> f32 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+fn noise3(x: f32, y: f32, z: f32, seed: i32) -> f32 {
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    let z0 = z.floor() as i32;
+    let fx = fade(x - x0 as f32);
+    let fy = fade(y - y0 as f32);
+    let fz = fade(z - z0 as f32);
+    let c000 = hash3(x0, y0, z0, seed);
+    let c100 = hash3(x0 + 1, y0, z0, seed);
+    let c010 = hash3(x0, y0 + 1, z0, seed);
+    let c110 = hash3(x0 + 1, y0 + 1, z0, seed);
+    let c001 = hash3(x0, y0, z0 + 1, seed);
+    let c101 = hash3(x0 + 1, y0, z0 + 1, seed);
+    let c011 = hash3(x0, y0 + 1, z0 + 1, seed);
+    let c111 = hash3(x0 + 1, y0 + 1, z0 + 1, seed);
+    let x00 = lerp_f32(c000, c100, fx);
+    let x10 = lerp_f32(c010, c110, fx);
+    let x01 = lerp_f32(c001, c101, fx);
+    let x11 = lerp_f32(c011, c111, fx);
+    lerp_f32(lerp_f32(x00, x10, fy), lerp_f32(x01, x11, fy), fz) * 2.0 - 1.0
+}
+
+fn fbm3(x: f32, y: f32, z: f32, seed: i32) -> f32 {
+    noise3(x, y, z, seed) * 0.55
+        + noise3(x * 2.03, y * 2.03, z * 2.03, seed + 19) * 0.30
+        + noise3(x * 4.07, y * 4.07, z * 4.07, seed + 47) * 0.15
+}
+
+fn param_f(params: &[String], idx: usize, def: f32) -> f32 {
+    params.get(idx).and_then(|s| s.parse::<f32>().ok()).unwrap_or(def)
+}
+
+fn param_u(params: &[String], idx: usize, def: u32, min: u32, max: u32) -> u32 {
+    params
+        .get(idx)
+        .and_then(|s| s.parse::<f32>().ok())
+        .map(|v| (v.round() as u32).clamp(min, max))
+        .unwrap_or(def)
+}
+
+pub fn make_box(w: f32, h: f32, d: f32, seg: u32) -> Mesh {
+    let mut m = Mesh::new();
+    let (hw, hh, hd) = (w * 0.5, h * 0.5, d * 0.5);
+    let faces = [
+        (Vec3::new(-hw, -hh, hd), Vec3::new(w, 0.0, 0.0), Vec3::new(0.0, h, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+        (Vec3::new(hw, -hh, -hd), Vec3::new(-w, 0.0, 0.0), Vec3::new(0.0, h, 0.0), Vec3::new(0.0, 0.0, -1.0)),
+        (Vec3::new(hw, -hh, hd), Vec3::new(0.0, 0.0, -d), Vec3::new(0.0, h, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+        (Vec3::new(-hw, -hh, -hd), Vec3::new(0.0, 0.0, d), Vec3::new(0.0, h, 0.0), Vec3::new(-1.0, 0.0, 0.0)),
+        (Vec3::new(-hw, hh, hd), Vec3::new(w, 0.0, 0.0), Vec3::new(0.0, 0.0, -d), Vec3::new(0.0, 1.0, 0.0)),
+        (Vec3::new(-hw, -hh, -hd), Vec3::new(w, 0.0, 0.0), Vec3::new(0.0, 0.0, d), Vec3::new(0.0, -1.0, 0.0)),
+    ];
+    for (orig, du, dv, n) in faces {
+        let base = m.positions.len() as u32;
+        for iy in 0..=seg {
+            let v = iy as f32 / seg as f32;
+            for ix in 0..=seg {
+                let u = ix as f32 / seg as f32;
+                m.push_vert(orig + du * u + dv * v, n, Vec2::new(u, v));
+            }
+        }
+        let stride = seg + 1;
+        for iy in 0..seg {
+            for ix in 0..seg {
+                let a = base + iy * stride + ix;
+                m.push_quad(a, a + 1, a + stride + 1, a + stride);
+            }
+        }
+    }
+    m
+}
+
+fn make_sphere(r: f32, ws: u32, hs: u32) -> Mesh {
+    let mut m = Mesh::new();
+    for iy in 0..=hs {
+        let v = iy as f32 / hs as f32;
+        let phi = v * PI;
+        for ix in 0..=ws {
+            let u = ix as f32 / ws as f32;
+            let theta = u * TAU;
+            let n = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
+            m.push_vert(n * r, n, Vec2::new(u, 1.0 - v));
+        }
+    }
+    let stride = ws + 1;
+    for iy in 0..hs {
+        for ix in 0..ws {
+            let a = iy * stride + ix;
+            let b = a + stride;
+            let c = b + 1;
+            let d = a + 1;
+            if iy != 0 { m.push_tri(a, b, d); }
+            if iy != hs - 1 { m.push_tri(b, c, d); }
+        }
+    }
+    m
+}
+
+fn make_cylinder(rt: f32, rb: f32, h: f32, seg: u32, hseg: u32) -> Mesh {
+    let mut m = Mesh::new();
+    let hh = h * 0.5;
+    let slope = (rb - rt) / h.max(1e-5);
+    let base = m.positions.len() as u32;
+    for iy in 0..=hseg {
+        let v = iy as f32 / hseg as f32;
+        let y = -hh + v * h;
+        let rad = lerp_f32(rb, rt, v);
+        for ix in 0..=seg {
+            let u = ix as f32 / seg as f32;
+            let (s, c) = (u * TAU).sin_cos();
+            m.push_vert(Vec3::new(c * rad, y, s * rad), Vec3::new(c, slope, s).norm(), Vec2::new(u, v));
+        }
+    }
+    let stride = seg + 1;
+    for iy in 0..hseg {
+        for ix in 0..seg {
+            let a = base + iy * stride + ix;
+            m.push_quad(a, a + stride, a + stride + 1, a + 1);
+        }
+    }
+    if rt > 1e-5 {
+        let n = Vec3::new(0.0, 1.0, 0.0);
+        let center = m.push_vert(Vec3::new(0.0, hh, 0.0), n, Vec2::new(0.5, 0.5));
+        let start = m.positions.len() as u32;
+        for ix in 0..=seg {
+            let (s, c) = ((ix as f32 / seg as f32) * TAU).sin_cos();
+            m.push_vert(Vec3::new(c * rt, hh, s * rt), n, Vec2::new(c * 0.5 + 0.5, s * 0.5 + 0.5));
+        }
+        for ix in 0..seg { m.push_tri(center, start + ix + 1, start + ix); }
+    }
+    if rb > 1e-5 {
+        let n = Vec3::new(0.0, -1.0, 0.0);
+        let center = m.push_vert(Vec3::new(0.0, -hh, 0.0), n, Vec2::new(0.5, 0.5));
+        let start = m.positions.len() as u32;
+        for ix in 0..=seg {
+            let (s, c) = ((ix as f32 / seg as f32) * TAU).sin_cos();
+            m.push_vert(Vec3::new(c * rb, -hh, s * rb), n, Vec2::new(c * 0.5 + 0.5, s * 0.5 + 0.5));
+        }
+        for ix in 0..seg { m.push_tri(center, start + ix, start + ix + 1); }
+    }
+    m
+}
+
+fn make_torus(r: f32, tube: f32, rseg: u32, tseg: u32) -> Mesh {
+    let mut m = Mesh::new();
+    for j in 0..=rseg {
+        let v = j as f32 / rseg as f32;
+        let (sp, cp) = (v * TAU).sin_cos();
+        for i in 0..=tseg {
+            let u = i as f32 / tseg as f32;
+            let (st, ct) = (u * TAU).sin_cos();
+            let rad = r + tube * cp;
+            let p = Vec3::new(rad * ct, tube * sp, rad * st);
+            let center = Vec3::new(r * ct, 0.0, r * st);
+            m.push_vert(p, (p - center).norm(), Vec2::new(u, v));
+        }
+    }
+    let stride = tseg + 1;
+    for j in 0..rseg {
+        for i in 0..tseg {
+            let a = j * stride + i;
+            m.push_quad(a, a + 1, a + stride + 1, a + stride);
+        }
+    }
+    m
+}
+
+fn make_torus_knot(r: f32, tube: f32, p_val: f32, q_val: f32) -> Mesh {
+    let segs = 96u32;
+    let mut pts = Vec::with_capacity(segs as usize);
+    for i in 0..segs {
+        let t = (i as f32 / segs as f32) * TAU;
+        let rad = r * (0.65 + 0.35 * (q_val * t).cos());
+        pts.push(Vec3::new(rad * (p_val * t).cos(), r * 0.35 * (q_val * t).sin(), rad * (p_val * t).sin()));
+    }
+    make_tube_from_points(&pts, tube, 12, true)
+}
+
+fn make_plane(w: f32, d: f32, ws: u32, ds: u32) -> Mesh {
+    let mut m = Mesh::new();
+    let (hw, hd) = (w * 0.5, d * 0.5);
+    let n = Vec3::new(0.0, 1.0, 0.0);
+    for iz in 0..=ds {
+        let v = iz as f32 / ds as f32;
+        for ix in 0..=ws {
+            let u = ix as f32 / ws as f32;
+            m.push_vert(Vec3::new(-hw + u * w, 0.0, -hd + v * d), n, Vec2::new(u, v));
+        }
+    }
+    let stride = ws + 1;
+    for iz in 0..ds {
+        for ix in 0..ws {
+            let a = iz * stride + ix;
+            m.push_quad(a, a + stride, a + stride + 1, a + 1);
+        }
+    }
+    m
+}
+
+fn make_capsule(r: f32, len: f32, seg: u32) -> Mesh {
+    let mut pts = Vec::new();
+    let hemi = 6;
+    let hh = len * 0.5;
+    for i in 0..=hemi {
+        let a = -PI * 0.5 + (i as f32 / hemi as f32) * (PI * 0.5);
+        pts.push(Vec2::new(a.cos() * r, -hh + a.sin() * r));
+    }
+    for i in 0..=hemi {
+        let a = (i as f32 / hemi as f32) * (PI * 0.5);
+        pts.push(Vec2::new(a.cos() * r, hh + a.sin() * r));
+    }
+    make_lathe(&pts, seg)
+}
+
+fn make_icosahedron(r: f32, detail: u32) -> Mesh {
+    let t = (1.0 + 5.0f32.sqrt()) * 0.5;
+    let raw_v = [
+        Vec3::new(-1.0, t, 0.0), Vec3::new(1.0, t, 0.0), Vec3::new(-1.0, -t, 0.0), Vec3::new(1.0, -t, 0.0),
+        Vec3::new(0.0, -1.0, t), Vec3::new(0.0, 1.0, t), Vec3::new(0.0, -1.0, -t), Vec3::new(0.0, 1.0, -t),
+        Vec3::new(t, 0.0, -1.0), Vec3::new(t, 0.0, 1.0), Vec3::new(-t, 0.0, -1.0), Vec3::new(-t, 0.0, 1.0),
+    ];
+    let faces = [
+        [0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],
+        [1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],
+        [3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],
+        [4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1],
+    ];
+    let mut m = Mesh::new();
+    for v in raw_v {
+        let n = v.norm();
+        m.push_vert(n * r, n, Vec2::new(0.5 + n.z.atan2(n.x) / TAU, 0.5 - n.y.asin() / PI));
+    }
+    for f in faces { m.push_tri(f[0], f[1], f[2]); }
+    for _ in 0..detail.min(3) {
+        m.subdivide_smooth(0.0);
+        for i in 0..m.positions.len() {
+            let n = Vec3::from_arr(m.positions[i]).norm();
+            m.positions[i] = (n * r).to_arr();
+            m.normals[i] = n.to_arr();
+        }
+    }
+    m
+}
+
+fn make_ring(ri: f32, ro: f32, seg: u32) -> Mesh {
+    let mut m = Mesh::new();
+    let n = Vec3::new(0.0, 1.0, 0.0);
+    for i in 0..=seg {
+        let u = i as f32 / seg as f32;
+        let (s, c) = (u * TAU).sin_cos();
+        m.push_vert(Vec3::new(c * ri, 0.0, s * ri), n, Vec2::new(u, 0.0));
+        m.push_vert(Vec3::new(c * ro, 0.0, s * ro), n, Vec2::new(u, 1.0));
+    }
+    for i in 0..seg {
+        let b = i * 2;
+        m.push_quad(b, b + 1, b + 3, b + 2);
+    }
+    m
+}
+
+fn parse_points_2d(s: &str) -> Vec<Vec2> {
+    let mut pts = Vec::new();
+    for pair in s.split(';').filter(|p| !p.trim().is_empty()) {
+        let mut it = pair.split(',');
+        let x = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+        let y = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+        pts.push(Vec2::new(x, y));
+    }
+    if pts.len() < 2 {
+        pts = vec![Vec2::new(0.0, 0.0), Vec2::new(0.45, 0.0), Vec2::new(0.35, 0.5), Vec2::new(0.5, 1.0), Vec2::new(0.0, 1.0)];
+    }
+    pts
+}
+
+fn parse_points_3d(s: &str) -> Vec<Vec3> {
+    let mut pts = Vec::new();
+    for trip in s.split(';').filter(|p| !p.trim().is_empty()) {
+        let mut it = trip.split(',');
+        let x = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+        let y = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+        let z = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+        pts.push(Vec3::new(x, y, z));
+    }
+    if pts.len() < 2 {
+        pts = vec![Vec3::new(-0.8, 0.0, 0.0), Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.8, 0.0, 0.0)];
+    }
+    pts
+}
+
+fn make_lathe(pts: &[Vec2], seg: u32) -> Mesh {
+    let mut m = Mesh::new();
+    let rows = pts.len();
+    for (r_idx, pt) in pts.iter().enumerate() {
+        let v = r_idx as f32 / (rows.saturating_sub(1).max(1)) as f32;
+        for ix in 0..=seg {
+            let u = ix as f32 / seg as f32;
+            let (s, c) = (u * TAU).sin_cos();
+            m.push_vert(Vec3::new(pt.x * c, pt.y, pt.x * s), Vec3::new(c, 0.0, s).norm(), Vec2::new(u, v));
+        }
+    }
+    let stride = seg + 1;
+    for r in 0..(rows.saturating_sub(1)) as u32 {
+        for ix in 0..seg {
+            let a = r * stride + ix;
+            m.push_quad(a, a + stride, a + stride + 1, a + 1);
+        }
+    }
+    m.compute_smooth_normals();
+    m
+}
+
+// Ear-clipping 2D triangulation (handles both convex and concave polygons!)
+fn signed_area_2d(pts: &[Vec2]) -> f32 {
+    let mut area = 0.0;
+    for i in 0..pts.len() {
+        let p0 = pts[i];
+        let p1 = pts[(i + 1) % pts.len()];
+        area += p0.x * p1.y - p1.x * p0.y;
+    }
+    area * 0.5
+}
+
+fn cross_2d(a: Vec2, b: Vec2, c: Vec2) -> f32 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+fn point_in_tri_2d(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let c1 = cross_2d(a, b, p);
+    let c2 = cross_2d(b, c, p);
+    let c3 = cross_2d(c, a, p);
+    c1 >= -1e-6 && c2 >= -1e-6 && c3 >= -1e-6
+}
+
+fn earclip_2d(pts: &[Vec2]) -> Vec<[usize; 3]> {
+    let n = pts.len();
+    if n < 3 { return Vec::new(); }
+    let mut idx: Vec<usize> = (0..n).collect();
+    if signed_area_2d(pts) < 0.0 {
+        idx.reverse();
+    }
+    let mut tris = Vec::new();
+    let mut guard = n * n + 8;
+    while idx.len() > 3 && guard > 0 {
+        guard -= 1;
+        let len = idx.len();
+        let mut clipped = false;
+        for i in 0..len {
+            let ia = idx[(i + len - 1) % len];
+            let ib = idx[i];
+            let ic = idx[(i + 1) % len];
+            let (a, b, c) = (pts[ia], pts[ib], pts[ic]);
+            if cross_2d(a, b, c) <= 1e-6 { continue; }
+            let mut has_inside = false;
+            for &k in &idx {
+                if k == ia || k == ib || k == ic { continue; }
+                if point_in_tri_2d(pts[k], a, b, c) {
+                    has_inside = true;
+                    break;
+                }
+            }
+            if !has_inside {
+                tris.push([ia, ib, ic]);
+                idx.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped { break; }
+    }
+    if idx.len() == 3 {
+        tris.push([idx[0], idx[1], idx[2]]);
+    }
+    tris
+}
+
+fn make_extrude(pts: &[Vec2], depth: f32) -> Mesh {
+    let mut m = Mesh::new();
+    let n = pts.len();
+    if n < 3 {
+        return make_box(1.0, 1.0, depth.max(0.1), 1);
+    }
+    let hd = depth * 0.5;
+    let tris = earclip_2d(pts);
+
+    // Front cap (+Z)
+    let nf = Vec3::new(0.0, 0.0, 1.0);
+    let sf = m.positions.len() as u32;
+    for p in pts {
+        m.push_vert(Vec3::new(p.x, p.y, hd), nf, Vec2::new(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5));
+    }
+    for [a, b, c] in &tris {
+        m.push_tri(sf + *a as u32, sf + *b as u32, sf + *c as u32);
+    }
+
+    // Back cap (-Z)
+    let nb = Vec3::new(0.0, 0.0, -1.0);
+    let sb = m.positions.len() as u32;
+    for p in pts {
+        m.push_vert(Vec3::new(p.x, p.y, -hd), nb, Vec2::new(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5));
+    }
+    for [a, b, c] in &tris {
+        m.push_tri(sb + *a as u32, sb + *c as u32, sb + *b as u32);
+    }
+
+    // Side walls (respect CCW orientation)
+    let ccw = signed_area_2d(pts) >= 0.0;
+    for i in 0..n {
+        let p0 = pts[i];
+        let p1 = pts[(i + 1) % n];
+        let edge = Vec2::new(p1.x - p0.x, p1.y - p0.y);
+        let sn = if ccw { Vec3::new(edge.y, -edge.x, 0.0).norm() } else { Vec3::new(-edge.y, edge.x, 0.0).norm() };
+        let u0 = i as f32 / n as f32;
+        let u1 = (i + 1) as f32 / n as f32;
+        let a = m.push_vert(Vec3::new(p0.x, p0.y, -hd), sn, Vec2::new(u0, 0.0));
+        let b = m.push_vert(Vec3::new(p1.x, p1.y, -hd), sn, Vec2::new(u1, 0.0));
+        let c = m.push_vert(Vec3::new(p1.x, p1.y, hd), sn, Vec2::new(u1, 1.0));
+        let d = m.push_vert(Vec3::new(p0.x, p0.y, hd), sn, Vec2::new(u0, 1.0));
+        if ccw { m.push_quad(a, b, c, d); } else { m.push_quad(a, d, c, b); }
+    }
+    m
+}
+
+fn make_tube_from_points(pts: &[Vec3], radius: f32, rseg: u32, closed: bool) -> Mesh {
+    let mut m = Mesh::new();
+    let n = pts.len();
+    if n < 2 { return make_cylinder(radius, radius, 1.0, rseg, 1); }
+    let total = if closed { n + 1 } else { n };
+    for i in 0..total {
+        let idx = i % n;
+        let prev = if i == 0 { if closed { pts[n - 1] } else { pts[0] } } else { pts[(i - 1) % n] };
+        let next = if i + 1 >= total { if closed { pts[0] } else { pts[n - 1] } } else { pts[(i + 1) % n] };
+        let tan = (next - prev).norm();
+        let up = if tan.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let side = tan.cross(up).norm();
+        let binorm = side.cross(tan).norm();
+        let v = i as f32 / (total - 1).max(1) as f32;
+        for j in 0..=rseg {
+            let u = j as f32 / rseg as f32;
+            let (sa, ca) = (u * TAU).sin_cos();
+            let dir = (side * ca + binorm * sa).norm();
+            m.push_vert(pts[idx] + dir * radius, dir, Vec2::new(u, v * 4.0));
+        }
+    }
+    let stride = rseg + 1;
+    for i in 0..(total - 1) as u32 {
+        for j in 0..rseg {
+            let a = i * stride + j;
+            m.push_quad(a, a + 1, a + stride + 1, a + stride);
+        }
+    }
+    m
+}
+
+fn make_terrain(w: f32, d: f32, amp: f32, scale: f32, seg: u32, seed: i32) -> Mesh {
+    let mut m = make_plane(w, d, seg, seg);
+    for p in &mut m.positions {
+        p[1] = fbm3(p[0] * scale, 0.5, p[2] * scale, seed) * amp;
+    }
+    m.compute_smooth_normals();
+    m
+}
+
+fn make_gear(teeth: u32, radius: f32, height: f32) -> Mesh {
+    let n = teeth.clamp(4, 48);
+    let inner = radius * 0.78;
+    let mut pts = Vec::with_capacity((n * 4) as usize);
+    for i in 0..n {
+        let a0 = (i as f32 / n as f32) * TAU;
+        let a1 = ((i as f32 + 0.25) / n as f32) * TAU;
+        let a2 = ((i as f32 + 0.45) / n as f32) * TAU;
+        let a3 = ((i as f32 + 0.75) / n as f32) * TAU;
+        pts.push(Vec2::new(a0.cos() * inner, a0.sin() * inner));
+        pts.push(Vec2::new(a1.cos() * radius, a1.sin() * radius));
+        pts.push(Vec2::new(a2.cos() * radius, a2.sin() * radius));
+        pts.push(Vec2::new(a3.cos() * inner, a3.sin() * inner));
+    }
+    make_extrude(&pts, height)
+}
+
+fn make_arch(w: f32, h: f32, d: f32, thick: f32) -> Mesh {
+    let mut m = Mesh::new();
+    let hw = w * 0.5;
+    let t = thick.clamp(0.05, hw * 0.8);
+    let r_out = hw;
+    let r_in = (hw - t).max(0.05);
+    let wall_h = (h - r_out).max(0.1);
+    let mut lp = make_box(t, wall_h, d, 1);
+    lp.transform(Mat4::from_trs([-hw + t * 0.5, wall_h * 0.5, 0.0], [0.0; 3], [1.0; 3]));
+    m.merge(&lp);
+    let mut rp = make_box(t, wall_h, d, 1);
+    rp.transform(Mat4::from_trs([hw - t * 0.5, wall_h * 0.5, 0.0], [0.0; 3], [1.0; 3]));
+    m.merge(&rp);
+    let segs = 12u32;
+    let r_mid = (r_out + r_in) * 0.5;
+    let seg_len = (PI * r_out / segs as f32) * 1.08;
+    for i in 0..segs {
+        let ang = ((i as f32 + 0.5) / segs as f32) * PI;
+        let x = ang.cos() * r_mid;
+        let y = wall_h + ang.sin() * r_mid;
+        let mut blk = make_box(seg_len, t, d, 1);
+        blk.transform(Mat4::from_trs([x, y, 0.0], [0.0, 0.0, (ang - PI * 0.5).to_degrees()], [1.0; 3]));
+        m.merge(&blk);
+    }
+    m
+}
+
+fn make_stairs(steps: u32, w: f32, h: f32, d: f32) -> Mesh {
+    let n = steps.clamp(2, 32);
+    let step_h = h / n as f32;
+    let step_d = d / n as f32;
+    let mut m = Mesh::new();
+    for i in 0..n {
+        let ch = step_h * (i + 1) as f32;
+        let mut blk = make_box(w, ch, step_d, 1);
+        blk.transform(Mat4::from_trs([0.0, ch * 0.5, -d * 0.5 + step_d * (i as f32 + 0.5)], [0.0; 3], [1.0; 3]));
+        m.merge(&blk);
+    }
+    m
+}
+
+// Compact 5x7 bitmap 3D typography (zero font files needed!)
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        'A' => [0b01110,0b10001,0b10001,0b11111,0b10001,0b10001,0b10001],
+        'B' => [0b11110,0b10001,0b10001,0b11110,0b10001,0b10001,0b11110],
+        'C' => [0b01110,0b10001,0b10000,0b10000,0b10000,0b10001,0b01110],
+        'D' => [0b11100,0b10010,0b10001,0b10001,0b10001,0b10010,0b11100],
+        'E' => [0b11111,0b10000,0b10000,0b11110,0b10000,0b10000,0b11111],
+        'F' => [0b11111,0b10000,0b10000,0b11110,0b10000,0b10000,0b10000],
+        'G' => [0b01110,0b10001,0b10000,0b10111,0b10001,0b10001,0b01110],
+        'H' => [0b10001,0b10001,0b10001,0b11111,0b10001,0b10001,0b10001],
+        'I' => [0b01110,0b00100,0b00100,0b00100,0b00100,0b00100,0b01110],
+        'J' => [0b00111,0b00010,0b00010,0b00010,0b10010,0b10010,0b01100],
+        'K' => [0b10001,0b10010,0b10100,0b11000,0b10100,0b10010,0b10001],
+        'L' => [0b10000,0b10000,0b10000,0b10000,0b10000,0b10000,0b11111],
+        'M' => [0b10001,0b11011,0b10101,0b10101,0b10001,0b10001,0b10001],
+        'N' => [0b10001,0b11001,0b10101,0b10011,0b10001,0b10001,0b10001],
+        'O' | '0' => [0b01110,0b10001,0b10001,0b10001,0b10001,0b10001,0b01110],
+        'P' => [0b11110,0b10001,0b10001,0b11110,0b10000,0b10000,0b10000],
+        'Q' => [0b01110,0b10001,0b10001,0b10001,0b10101,0b10010,0b01101],
+        'R' => [0b11110,0b10001,0b10001,0b11110,0b10100,0b10010,0b10001],
+        'S' => [0b01111,0b10000,0b10000,0b01110,0b00001,0b00001,0b11110],
+        'T' => [0b11111,0b00100,0b00100,0b00100,0b00100,0b00100,0b00100],
+        'U' => [0b10001,0b10001,0b10001,0b10001,0b10001,0b10001,0b01110],
+        'V' => [0b10001,0b10001,0b10001,0b10001,0b10001,0b01010,0b00100],
+        'W' => [0b10001,0b10001,0b10001,0b10101,0b10101,0b11011,0b10001],
+        'X' => [0b10001,0b10001,0b01010,0b00100,0b01010,0b10001,0b10001],
+        'Y' => [0b10001,0b10001,0b01010,0b00100,0b00100,0b00100,0b00100],
+        'Z' => [0b11111,0b00001,0b00010,0b00100,0b01000,0b10000,0b11111],
+        '1' => [0b00100,0b01100,0b00100,0b00100,0b00100,0b00100,0b01110],
+        '2' => [0b01110,0b10001,0b00001,0b00110,0b01000,0b10000,0b11111],
+        '3' => [0b11110,0b00001,0b00001,0b01110,0b00001,0b00001,0b11110],
+        '4' => [0b10010,0b10010,0b10010,0b11111,0b00010,0b00010,0b00010],
+        '5' => [0b11111,0b10000,0b11110,0b00001,0b00001,0b10001,0b01110],
+        '6' => [0b01110,0b10000,0b11110,0b10001,0b10001,0b10001,0b01110],
+        '7' => [0b11111,0b00001,0b00010,0b00100,0b01000,0b01000,0b01000],
+        '8' => [0b01110,0b10001,0b10001,0b01110,0b10001,0b10001,0b01110],
+        '9' => [0b01110,0b10001,0b10001,0b01111,0b00001,0b00001,0b01110],
+        '-' => [0,0,0,0b11111,0,0,0],
+        '!' => [0b00100,0b00100,0b00100,0b00100,0b00100,0,0b00100],
+        '.' => [0,0,0,0,0,0,0b00100],
+        _ => [0; 7],
+    }
+}
+
+fn make_text3d(text: &str, depth: f32, size: f32) -> Mesh {
+    let mut m = Mesh::new();
+    let s = (size / 7.0).max(0.04);
+    let chars: Vec<char> = text.chars().take(32).collect();
+    let total_w = chars.len() as f32 * 6.0 * s;
+    let start_x = -total_w * 0.5;
+    let cell = make_box(s * 1.02, s * 1.02, depth.max(0.05), 1);
+
+    for (ci, ch) in chars.into_iter().enumerate() {
+        let rows = glyph_5x7(ch);
+        let cx = start_x + ci as f32 * 6.0 * s;
+        for (ry, &bits) in rows.iter().enumerate() {
+            for rx in 0..5 {
+                if (bits & (1 << (4 - rx))) != 0 {
+                    let mut b = cell.clone();
+                    b.transform(Mat4::from_trs(
+                        [cx + rx as f32 * s, (6 - ry) as f32 * s, 0.0],
+                        [0.0; 3],
+                        [1.0; 3],
+                    ));
+                    m.merge(&b);
+                }
+            }
+        }
+    }
+    m
+}
+
+pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
+    match kind.to_lowercase().as_str() {
+        "box" | "cube" => {
+            let w = param_f(params, 0, 1.0);
+            let h = param_f(params, 1, w);
+            let d = param_f(params, 2, w);
+            let seg = param_u(params, 3, 1, 1, 16);
+            make_box(w, h, d, seg)
+        }
+        "sphere" | "ball" => make_sphere(param_f(params, 0, 0.5), param_u(params, 1, 24, 6, 48), param_u(params, 2, 16, 4, 32)),
+        "cyl" | "cylinder" => {
+            let rt = param_f(params, 0, 0.5);
+            make_cylinder(rt, param_f(params, 1, rt), param_f(params, 2, 1.0), param_u(params, 3, 20, 3, 48), param_u(params, 4, 1, 1, 16))
+        }
+        "cone" => make_cylinder(0.0, param_f(params, 0, 0.5), param_f(params, 1, 1.0), param_u(params, 2, 20, 3, 48), 1),
+        "pyramid" => {
+            let mut m = make_cylinder(0.0, param_f(params, 0, 0.6), param_f(params, 1, 1.0), param_u(params, 2, 4, 3, 16), 1);
+            m.make_flat();
+            m
+        }
+        "torus" | "donut" => make_torus(param_f(params, 0, 0.6), param_f(params, 1, 0.2), param_u(params, 2, 14, 6, 32), param_u(params, 3, 28, 8, 48)),
+        "knot" => make_torus_knot(param_f(params, 0, 0.6), param_f(params, 1, 0.16), param_f(params, 2, 2.0), param_f(params, 3, 3.0)),
+        "plane" | "floor" => {
+            let w = param_f(params, 0, 4.0);
+            let ws = param_u(params, 2, 1, 1, 48);
+            make_plane(w, param_f(params, 1, w), ws, param_u(params, 3, ws, 1, 48))
+        }
+        "capsule" => make_capsule(param_f(params, 0, 0.35), param_f(params, 1, 0.8), param_u(params, 2, 18, 6, 36)),
+        "ico" => make_icosahedron(param_f(params, 0, 0.6), param_u(params, 1, 1, 0, 3)),
+        "dodeca" => {
+            let mut m = make_icosahedron(param_f(params, 0, 0.6), 0);
+            m.make_flat();
+            m
+        }
+        "ring" => make_ring(param_f(params, 0, 0.3), param_f(params, 1, 0.6), param_u(params, 2, 24, 6, 48)),
+        "lathe" => make_lathe(&parse_points_2d(params.first().map(|s| s.as_str()).unwrap_or("")), param_u(params, 1, 24, 6, 48)),
+        "extrude" => make_extrude(&parse_points_2d(params.first().map(|s| s.as_str()).unwrap_or("")), param_f(params, 1, 0.4)),
+        "tube" => make_tube_from_points(&parse_points_3d(params.first().map(|s| s.as_str()).unwrap_or("")), param_f(params, 1, 0.1), param_u(params, 2, 12, 4, 24), false),
+        "terrain" => make_terrain(
+            param_f(params, 0, 8.0), param_f(params, 1, param_f(params, 0, 8.0)),
+            param_f(params, 2, 1.2), param_f(params, 3, 0.45), param_u(params, 4, 32, 4, 64), param_f(params, 5, 1.0) as i32
+        ),
+        "gear" => make_gear(param_u(params, 0, 12, 4, 48), param_f(params, 1, 0.8), param_f(params, 2, 0.25)),
+        "arch" => make_arch(param_f(params, 0, 2.0), param_f(params, 1, 2.4), param_f(params, 2, 0.5), param_f(params, 3, 0.35)),
+        "stairs" => make_stairs(param_u(params, 0, 8, 2, 32), param_f(params, 1, 1.4), param_f(params, 2, 2.0), param_f(params, 3, 2.4)),
+        "text" => make_text3d(params.first().map(|s| s.as_str()).unwrap_or("MESHFORGE"), param_f(params, 1, 0.25), param_f(params, 2, 1.0)),
+        _ => make_box(1.0, 1.0, 1.0, 1),
+    }
+}
+
+pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
+    for raw in mods {
+        let (kind, arg_str) = match raw.split_once(':') {
+            Some((k, a)) => (k.trim().to_lowercase(), a),
+            None => (raw.trim().to_lowercase(), ""),
+        };
+        let args: Vec<&str> = arg_str.split(',').filter(|s| !s.is_empty()).collect();
+        let arg_f = |i: usize, def: f32| args.get(i).and_then(|s| s.trim().parse().ok()).unwrap_or(def);
+
+        match kind.as_str() {
+            "subdiv" => {
+                let iters = (arg_f(0, 1.0).round() as u32).clamp(1, 3);
+                let smooth = arg_f(1, 0.35);
+                for _ in 0..iters {
+                    mesh.subdivide_smooth(smooth);
+                }
+            }
+            "solidify" => mesh.solidify(arg_f(0, 0.08)),
+            "wireframe" => mesh.to_wireframe_mesh(arg_f(0, 0.03)),
+            "voxelize" | "voxel" => mesh.voxelize(arg_f(0, 0.14)),
+            "uv" => {
+                let mode = args.first().copied().unwrap_or("box");
+                let scale = arg_f(1, 1.0);
+                mesh.project_uv(mode, scale);
+            }
+            "twist" => {
+                let deg = arg_f(0, 90.0);
+                let (mn, mx) = mesh.bounds();
+                let h = (mx.y - mn.y).max(1e-4);
+                for p in &mut mesh.positions {
+                    let (s, c) = (((p[1] - mn.y) / h - 0.5) * deg.to_radians()).sin_cos();
+                    let (x, z) = (p[0], p[2]);
+                    p[0] = x * c - z * s;
+                    p[2] = x * s + z * c;
+                }
+                mesh.compute_smooth_normals();
+            }
+            "bend" => {
+                let rad = arg_f(0, 45.0).to_radians();
+                if rad.abs() > 1e-3 {
+                    let (mn, mx) = mesh.bounds();
+                    let h = (mx.y - mn.y).max(1e-4);
+                    let r = h / rad;
+                    for p in &mut mesh.positions {
+                        let theta = ((p[1] - mn.y) / h) * rad;
+                        let x = p[0];
+                        p[0] = r - theta.cos() * (r - x);
+                        p[1] = mn.y + theta.sin() * (r - x);
+                    }
+                    mesh.compute_smooth_normals();
+                }
+            }
+            "taper" => {
+                let factor = arg_f(0, 0.5);
+                let (mn, mx) = mesh.bounds();
+                let h = (mx.y - mn.y).max(1e-4);
+                for p in &mut mesh.positions {
+                    let sc = lerp_f32(1.0, factor, (p[1] - mn.y) / h);
+                    p[0] *= sc;
+                    p[2] *= sc;
+                }
+                mesh.compute_smooth_normals();
+            }
+            "noise" | "displace" => {
+                let (amp, freq, seed) = (arg_f(0, 0.12), arg_f(1, 2.2), arg_f(2, 1.0) as i32);
+                for i in 0..mesh.positions.len() {
+                    let (p, n) = (mesh.positions[i], mesh.normals[i]);
+                    let d = fbm3(p[0] * freq, p[1] * freq, p[2] * freq, seed) * amp;
+                    mesh.positions[i] = [p[0] + n[0] * d, p[1] + n[1] * d, p[2] + n[2] * d];
+                }
+                mesh.compute_smooth_normals();
+            }
+            "inflate" => {
+                let amt = arg_f(0, 0.08);
+                for i in 0..mesh.positions.len() {
+                    let (p, n) = (mesh.positions[i], mesh.normals[i]);
+                    mesh.positions[i] = [p[0] + n[0] * amt, p[1] + n[1] * amt, p[2] + n[2] * amt];
+                }
+                mesh.compute_smooth_normals();
+            }
+            "spherify" => {
+                let amt = arg_f(0, 0.5).clamp(0.0, 1.0);
+                let (mn, mx) = mesh.bounds();
+                let center = (mn + mx) * 0.5;
+                let rad = ((mx - mn).len() * 0.5).max(1e-4);
+                for p in &mut mesh.positions {
+                    let v = Vec3::from_arr(*p) - center;
+                    let l = v.len().max(1e-5);
+                    *p = (center + v * (lerp_f32(l, rad, amt) / l)).to_arr();
+                }
+                mesh.compute_smooth_normals();
+            }
+            "flatten" => {
+                let axis = args.first().copied().unwrap_or("y").trim().to_lowercase();
+                let lim = arg_f(1, 0.0);
+                for p in &mut mesh.positions {
+                    match axis.as_str() {
+                        "y" => if p[1] < lim { p[1] = lim; },
+                        "-y" => if p[1] > lim { p[1] = lim; },
+                        "x" => if p[0] < lim { p[0] = lim; },
+                        "z" => if p[2] < lim { p[2] = lim; },
+                        _ => {}
+                    }
+                }
+                mesh.compute_smooth_normals();
+            }
+            "mirror" => {
+                let axis = args.first().copied().unwrap_or("x").trim().to_lowercase();
+                let off = arg_f(1, 0.0);
+                let mut clone = mesh.clone();
+                for p in &mut clone.positions {
+                    match axis.as_str() {
+                        "y" => p[1] = -p[1] + off * 2.0,
+                        "z" => p[2] = -p[2] + off * 2.0,
+                        _ => p[0] = -p[0] + off * 2.0,
+                    }
+                }
+                for n in &mut clone.normals {
+                    match axis.as_str() {
+                        "y" => n[1] = -n[1],
+                        "z" => n[2] = -n[2],
+                        _ => n[0] = -n[0],
+                    }
+                }
+                for tri in clone.indices.chunks_exact_mut(3) { tri.swap(1, 2); }
+                mesh.merge(&clone);
+            }
+            "array" => {
+                let count = (arg_f(0, 3.0).round() as usize).clamp(2, 32);
+                let (dx, dy, dz) = (arg_f(1, 1.2), arg_f(2, 0.0), arg_f(3, 0.0));
+                let (rx, ry, rz) = (arg_f(4, 0.0), arg_f(5, 0.0), arg_f(6, 0.0));
+                let orig = mesh.clone();
+                let mut combined = Mesh::new();
+                for i in 0..count {
+                    let f = i as f32;
+                    let mut inst = orig.clone();
+                    inst.transform(Mat4::from_trs([dx * f, dy * f, dz * f], [rx * f, ry * f, rz * f], [1.0; 3]));
+                    combined.merge(&inst);
+                }
+                *mesh = combined;
+            }
+            "flat" => mesh.make_flat(),
+            "smooth" => mesh.compute_smooth_normals(),
+            _ => {}
+        }
+    }
+}

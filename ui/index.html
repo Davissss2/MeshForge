@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MeshForge — Headless 3D Studio &amp; PBR Engine for AI Agents</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>MeshForge</strong>
+      <span class="tag">RUST · MCP</span>
+    </div>
+
+    <div class="toolbar-group">
+      <select id="addPrimSelect" title="Add 3D Primitive">
+        <option value="">+ Add Mesh...</option>
+        <option value="box">Box</option>
+        <option value="sphere">Sphere</option>
+        <option value="cyl">Cylinder</option>
+        <option value="cone">Cone</option>
+        <option value="pyramid">Pyramid</option>
+        <option value="torus">Torus</option>
+        <option value="knot">Torus Knot</option>
+        <option value="capsule">Capsule</option>
+        <option value="ico">Icosphere</option>
+        <option value="plane">Plane</option>
+        <option value="terrain">Terrain</option>
+        <option value="gear">Gear</option>
+        <option value="arch">Arch</option>
+        <option value="stairs">Stairs</option>
+        <option value="lathe">Lathe (Vase)</option>
+        <option value="tube">Tube (Curve)</option>
+        <option value="text">3D Text</option>
+      </select>
+
+      <select id="presetSelect" title="Load Parametric Preset">
+        <option value="">Presets...</option>
+      </select>
+
+      <select id="envSelect" title="Lighting Environment">
+        <option value="studio">Env: Studio</option>
+        <option value="day">Env: Day</option>
+        <option value="sunset">Env: Sunset</option>
+        <option value="night">Env: Night</option>
+        <option value="neon">Env: Neon</option>
+        <option value="clay">Env: Clay</option>
+      </select>
+    </div>
+
+    <div class="toolbar-group shading-group">
+      <button class="btn-seg active" data-shade="pbr">PBR</button>
+      <button class="btn-seg" data-shade="clay">Clay</button>
+      <button class="btn-seg" data-shade="wire">Wire</button>
+      <button class="btn-seg" data-shade="normal">Normals</button>
+    </div>
+
+    <div class="toolbar-group">
+      <button id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
+      <button id="btnRedo" title="Redo (Ctrl+Y)">Redo</button>
+      <button id="btnGroundAll" title="Drop all objects flush to Y=0">Ground</button>
+      <button id="btnClear" title="Clear Scene">Clear</button>
+    </div>
+
+    <div class="toolbar-group export-group">
+      <button class="btn-accent" id="btnExpGlb">GLB</button>
+      <button id="btnExpObj">OBJ</button>
+      <button id="btnExpStl">STL</button>
+      <button id="btnExpPng">PNG</button>
+      <button id="btnExpSheet" title="4-View AI Contact Sheet">4-View</button>
+      <button id="btnExpDsl">.mforge</button>
+    </div>
+
+    <div class="token-pill" id="tokenPill" title="Micro-DSL token efficiency vs raw OBJ">
+      -- tok
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Outliner -->
+    <aside class="panel left-panel">
+      <div class="panel-header">
+        <span>Scene Outliner</span>
+        <span class="muted" id="objCount">0</span>
+      </div>
+      <div class="list-scroll" id="outlinerList"></div>
+
+      <div class="panel-header">
+        <span>Materials</span>
+        <button class="btn-mini" id="btnNewMat">+ Mat</button>
+      </div>
+      <div class="list-scroll mat-list" id="materialList"></div>
+    </aside>
+
+    <!-- Center 3D Viewport + Bottom AI Console -->
+    <section class="center-col">
+      <div class="viewport-wrap">
+        <canvas id="glCanvas"></canvas>
+
+        <div id="modalBanner" class="modal-banner hidden">GRAB</div>
+
+        <div class="vp-hud-top">
+          <button class="hud-btn" data-cam="persp">Persp</button>
+          <button class="hud-btn" data-cam="front">Front</button>
+          <button class="hud-btn" data-cam="side">Side</button>
+          <button class="hud-btn" data-cam="top">Top</button>
+          <button class="hud-btn" id="btnFocus">Focus [F]</button>
+          <button class="hud-btn" id="btnPlay">Play</button>
+          <button class="hud-btn" id="btnSpin">Spin</button>
+        </div>
+
+        <div class="vp-hud-bottom">
+          <span id="liveBadge" class="live-dot">LIVE SYNC</span>
+          <span id="statsText">Verts: 0 | Tris: 0</span>
+          <span class="muted">Click: Pick | G/R/S + X/Y/Z: Transform | LMB: Orbit | RMB: Pan | Z: Wire</span>
+        </div>
+      </div>
+
+      <div class="console-dock">
+        <div class="console-bar">
+          <strong>AI Micro-DSL Console</strong>
+          <div class="console-actions">
+            <button class="btn-accent btn-mini" id="btnRunDsl">Run (Ctrl+Enter)</button>
+            <button class="btn-mini" id="btnLoadDsl">Pull Scene DSL</button>
+            <button class="btn-mini" id="btnCopySpec">Copy AI Spec (~290 tok)</button>
+            <button class="btn-mini" id="btnCopySummary">Copy Summary</button>
+          </div>
+        </div>
+        <div class="console-body">
+          <textarea id="dslInput" spellcheck="false" placeholder="box wall 3,2,0.4 @0,1,0; box hole 1,1,1 @0,1,0; bool sub wall hole"></textarea>
+          <pre id="dslLog" class="console-log">Ready. Click any 3D object to pick, press G/R/S (+ X/Y/Z) to transform, or run Micro-DSL.</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Inspector -->
+    <aside class="panel right-panel">
+      <div class="tabs">
+        <button class="tab active" data-tab="obj">Object</button>
+        <button class="tab" data-tab="mod">Mods &amp; CSG</button>
+        <button class="tab" data-tab="mat">Texture Lab</button>
+      </div>
+
+      <div class="tab-content active" id="tab-obj">
+        <div id="objInspectorEmpty" class="empty-msg">Click an object in Viewport or Outliner.</div>
+        <div id="objInspector" class="hidden">
+          <div class="field-row">
+            <label>ID</label>
+            <input id="inpObjId" type="text" readonly />
+            <span class="badge" id="inpObjKind">box</span>
+          </div>
+          <div class="field-row">
+            <label>Material</label>
+            <select id="inpObjMat"></select>
+          </div>
+          <div class="field-row">
+            <label>Params</label>
+            <input id="inpObjParams" type="text" placeholder="w,h,d" />
+          </div>
+
+          <div class="section-label">Location (X, Y, Z)</div>
+          <div class="vec3-row">
+            <input type="number" step="0.1" id="posX" />
+            <input type="number" step="0.1" id="posY" />
+            <input type="number" step="0.1" id="posZ" />
+          </div>
+
+          <div class="section-label">Rotation Deg (X, Y, Z)</div>
+          <div class="vec3-row">
+            <input type="number" step="5" id="rotX" />
+            <input type="number" step="5" id="rotY" />
+            <input type="number" step="5" id="rotZ" />
+          </div>
+
+          <div class="section-label">Scale (X, Y, Z)</div>
+          <div class="vec3-row">
+            <input type="number" step="0.1" id="sclX" />
+            <input type="number" step="0.1" id="sclY" />
+            <input type="number" step="0.1" id="sclZ" />
+          </div>
+
+          <div class="btn-row">
+            <button id="btnObjApply" class="btn-accent">Apply</button>
+            <button id="btnObjGround">Ground</button>
+            <button id="btnObjClone">Dup</button>
+            <button id="btnObjDel" class="btn-danger">Del</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-content" id="tab-mod">
+        <div id="modEmpty" class="empty-msg">Select an object for Modifiers &amp; CSG Booleans.</div>
+        <div id="modPanel" class="hidden">
+          <div class="section-label">Non-Destructive Modifiers</div>
+          <div class="mod-grid">
+            <button class="btn-mini" data-mod="subdiv:1,0.35">Subdiv Smooth</button>
+            <button class="btn-mini" data-mod="solidify:0.08">Solidify</button>
+            <button class="btn-mini" data-mod="wireframe:0.03">Wireframe 3D</button>
+            <button class="btn-mini" data-mod="voxelize:0.14">Voxelize</button>
+            <button class="btn-mini" data-mod="noise:0.12,2.4,1">Noise Sculpt</button>
+            <button class="btn-mini" data-mod="twist:60">Twist 60</button>
+            <button class="btn-mini" data-mod="bend:45">Bend 45</button>
+            <button class="btn-mini" data-mod="taper:0.45">Taper</button>
+            <button class="btn-mini" data-mod="mirror:x">Mirror X</button>
+            <button class="btn-mini" data-mod="array:4,1.2,0,0">Array x4</button>
+            <button class="btn-mini" data-mod="uv:box,1">UV Box Auto</button>
+            <button class="btn-mini" data-mod="spherify:0.5">Spherify</button>
+            <button class="btn-mini" data-mod="flat">Flat Facets</button>
+            <button class="btn-mini btn-danger" data-mod="clear">Clear Mods</button>
+          </div>
+          <div class="section-label">Custom Modifier</div>
+          <div class="field-row">
+            <input id="inpCustomMod" type="text" placeholder="e.g. array:6,0,0,0,0,60,0" />
+            <button class="btn-mini btn-accent" id="btnAddCustomMod">Add</button>
+          </div>
+
+          <div class="section-label">CSG Boolean with Target</div>
+          <div class="field-row">
+            <select id="csgTargetSelect"></select>
+          </div>
+          <div class="btn-row" style="margin-top:4px;">
+            <button class="btn-mini" data-csg="union">Union</button>
+            <button class="btn-mini btn-accent" data-csg="sub">Subtract</button>
+            <button class="btn-mini" data-csg="inter">Intersect</button>
+          </div>
+
+          <div class="section-label">Active Modifier Stack</div>
+          <div id="activeModList" class="mod-stack"></div>
+        </div>
+      </div>
+
+      <div class="tab-content" id="tab-mat">
+        <div class="field-row">
+          <label>Material</label>
+          <select id="texMatSelect"></select>
+        </div>
+        <div class="field-row">
+          <label>Base Color</label>
+          <input type="color" id="matColor" value="#b8c0cc" />
+          <label>Emissive</label>
+          <input type="color" id="matEmissive" value="#000000" />
+        </div>
+        <div class="slider-row">
+          <label>Roughness <span id="valRough">0.55</span></label>
+          <input type="range" id="matRough" min="0.05" max="1" step="0.01" value="0.55" />
+        </div>
+        <div class="slider-row">
+          <label>Metallic <span id="valMetal">0.10</span></label>
+          <input type="range" id="matMetal" min="0" max="1" step="0.01" value="0.10" />
+        </div>
+        <div class="slider-row">
+          <label>Emissive Int <span id="valEmInt">0.00</span></label>
+          <input type="range" id="matEmInt" min="0" max="3" step="0.1" value="0" />
+        </div>
+
+        <div class="section-label">Procedural PBR Texture Generator</div>
+        <div class="field-row">
+          <label>Pattern</label>
+          <select id="texKind">
+            <option value="none">None (Solid PBR)</option>
+            <option value="brick">Brick</option>
+            <option value="wood">Wood</option>
+            <option value="marble">Marble</option>
+            <option value="noise">Noise / Stone</option>
+            <option value="voronoi">Voronoi / Scales</option>
+            <option value="grid">Sci-Fi Grid</option>
+            <option value="circuit">Circuit Board</option>
+            <option value="rust">Oxidized Rust</option>
+            <option value="fabric">Woven Fabric</option>
+            <option value="checker">Checker</option>
+            <option value="stripes">Hazard Stripes</option>
+            <option value="gradient">Gradient</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>Color 1</label>
+          <input type="color" id="texC1" value="#a64432" />
+          <label>Color 2</label>
+          <input type="color" id="texC2" value="#d6cfc2" />
+        </div>
+        <div class="slider-row">
+          <label>Scale <span id="valTexScale">4</span></label>
+          <input type="range" id="texScale" min="1" max="12" step="1" value="4" />
+        </div>
+        <div class="slider-row">
+          <label>Bump / Normal <span id="valTexBump">0.60</span></label>
+          <input type="range" id="texBump" min="0" max="1.5" step="0.05" value="0.6" />
+        </div>
+        <div class="field-row">
+          <label>Seed</label>
+          <input type="number" id="texSeed" value="1" min="1" max="999" />
+          <button class="btn-accent" id="btnApplyMat">Apply PBR</button>
+        </div>
+
+        <div class="tex-preview-row">
+          <div class="tex-box"><span>Albedo</span><img id="prevAlbedo" alt="" /></div>
+          <div class="tex-box"><span>Normal</span><img id="prevNormal" alt="" /></div>
+          <div class="tex-box"><span>Rough</span><img id="prevRough" alt="" /></div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+/target
+*.exe
+*.pdb
+*.log
+out_test/
+out_pro/
+.DS_Store
+Thumbs.db
