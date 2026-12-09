@@ -1,0 +1,360 @@
+// MeshForge Character Rigging, Auto-Skinning (LBS), & 2-Bone CCD IK Engine (0 external deps)
+// Generates game-standard humanoid/quadruped skeletons, computes smooth heat/distance bone weights,
+// evaluates animated bone matrices, deforms skinned meshes, and exports glTF 2.0 skins + joints.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+use crate::anim::AnimClip;
+use crate::math::{Mat4, Vec3};
+use crate::mesh::Mesh;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BoneDef {
+    pub name: String,
+    pub parent: Option<String>,
+    pub head: [f32; 3],
+    pub tail: [f32; 3],
+    pub rot: [f32; 3],        // pose Euler deg (Rz * Ry * Rx)
+    pub pos_offset: [f32; 3], // pose local translation offset
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RigDef {
+    pub id: String,
+    pub origin: [f32; 3],
+    pub bones: Vec<BoneDef>,
+    pub bindings: Vec<String>, // SceneObject IDs skinned to this rig
+    pub smooth_power: f32,     // falloff sharpness for auto weight binding (default 2.8)
+}
+
+#[derive(Clone, Debug)]
+pub struct SkinWeights {
+    pub joints: Vec<[u16; 4]>,
+    pub weights: Vec<[f32; 4]>,
+}
+
+impl RigDef {
+    pub fn empty(id: &str, origin: [f32; 3]) -> Self {
+        Self {
+            id: id.to_string(),
+            origin,
+            bones: Vec::new(),
+            bindings: Vec::new(),
+            smooth_power: 2.8,
+        }
+    }
+
+    // Standard 19-bone game humanoid rig (scaled cleanly to target `height`, feet at origin.y)
+    pub fn humanoid(id: &str, height: f32, origin: [f32; 3]) -> Self {
+        let s = (height / 1.8).max(0.2);
+        let p = |x: f32, y: f32, z: f32| [origin[0] + x * s, origin[1] + y * s, origin[2] + z * s];
+        let b = |name: &str, parent: Option<&str>, head: [f32; 3], tail: [f32; 3]| BoneDef {
+            name: name.to_string(),
+            parent: parent.map(|s| s.to_string()),
+            head,
+            tail,
+            rot: [0.0; 3],
+            pos_offset: [0.0; 3],
+        };
+        let bones = vec![
+            b("hips", None, p(0.0, 0.94, 0.0), p(0.0, 1.06, 0.0)),
+            b("spine", Some("hips"), p(0.0, 1.06, 0.0), p(0.0, 1.24, 0.0)),
+            b("chest", Some("spine"), p(0.0, 1.24, 0.0), p(0.0, 1.44, 0.0)),
+            b("neck", Some("chest"), p(0.0, 1.44, 0.0), p(0.0, 1.54, 0.0)),
+            b("head", Some("neck"), p(0.0, 1.54, 0.0), p(0.0, 1.78, 0.0)),
+            // Left arm (+X)
+            b("shoulder_l", Some("chest"), p(0.06, 1.41, 0.0), p(0.20, 1.40, 0.0)),
+            b("upper_arm_l", Some("shoulder_l"), p(0.20, 1.40, 0.0), p(0.42, 1.18, 0.0)),
+            b("lower_arm_l", Some("upper_arm_l"), p(0.42, 1.18, 0.0), p(0.56, 0.96, 0.04)),
+            b("hand_l", Some("lower_arm_l"), p(0.56, 0.96, 0.04), p(0.64, 0.86, 0.06)),
+            // Right arm (-X)
+            b("shoulder_r", Some("chest"), p(-0.06, 1.41, 0.0), p(-0.20, 1.40, 0.0)),
+            b("upper_arm_r", Some("shoulder_r"), p(-0.20, 1.40, 0.0), p(-0.42, 1.18, 0.0)),
+            b("lower_arm_r", Some("upper_arm_r"), p(-0.42, 1.18, 0.0), p(-0.56, 0.96, 0.04)),
+            b("hand_r", Some("lower_arm_r"), p(-0.56, 0.96, 0.04), p(-0.64, 0.86, 0.06)),
+            // Left leg (+X)
+            b("thigh_l", Some("hips"), p(0.11, 0.92, 0.0), p(0.12, 0.49, 0.02)),
+            b("shin_l", Some("thigh_l"), p(0.12, 0.49, 0.02), p(0.12, 0.08, -0.02)),
+            b("foot_l", Some("shin_l"), p(0.12, 0.08, -0.02), p(0.12, 0.02, 0.16)),
+            // Right leg (-X)
+            b("thigh_r", Some("hips"), p(-0.11, 0.92, 0.0), p(-0.12, 0.49, 0.02)),
+            b("shin_r", Some("thigh_r"), p(-0.12, 0.49, 0.02), p(-0.12, 0.08, -0.02)),
+            b("foot_r", Some("shin_r"), p(-0.12, 0.08, -0.02), p(-0.12, 0.02, 0.16)),
+        ];
+        Self {
+            id: id.to_string(),
+            origin,
+            bones,
+            bindings: Vec::new(),
+            smooth_power: 2.8,
+        }
+    }
+
+    // 15-bone quadruped creature rig
+    pub fn quadruped(id: &str, height: f32, origin: [f32; 3]) -> Self {
+        let s = (height / 1.1).max(0.2);
+        let p = |x: f32, y: f32, z: f32| [origin[0] + x * s, origin[1] + y * s, origin[2] + z * s];
+        let b = |name: &str, parent: Option<&str>, head: [f32; 3], tail: [f32; 3]| BoneDef {
+            name: name.to_string(),
+            parent: parent.map(|s| s.to_string()),
+            head,
+            tail,
+            rot: [0.0; 3],
+            pos_offset: [0.0; 3],
+        };
+        let bones = vec![
+            b("hips", None, p(0.0, 0.68, -0.35), p(0.0, 0.70, 0.0)),
+            b("spine", Some("hips"), p(0.0, 0.70, 0.0), p(0.0, 0.74, 0.42)),
+            b("neck", Some("spine"), p(0.0, 0.74, 0.42), p(0.0, 0.92, 0.62)),
+            b("head", Some("neck"), p(0.0, 0.92, 0.62), p(0.0, 0.90, 0.88)),
+            b("tail_1", Some("hips"), p(0.0, 0.68, -0.35), p(0.0, 0.62, -0.66)),
+            b("tail_2", Some("tail_1"), p(0.0, 0.62, -0.66), p(0.0, 0.48, -0.94)),
+            b("front_upper_l", Some("spine"), p(0.18, 0.66, 0.36), p(0.18, 0.36, 0.34)),
+            b("front_lower_l", Some("front_upper_l"), p(0.18, 0.36, 0.34), p(0.18, 0.04, 0.38)),
+            b("front_upper_r", Some("spine"), p(-0.18, 0.66, 0.36), p(-0.18, 0.36, 0.34)),
+            b("front_lower_r", Some("front_upper_r"), p(-0.18, 0.36, 0.34), p(-0.18, 0.04, 0.38)),
+            b("back_upper_l", Some("hips"), p(0.18, 0.64, -0.32), p(0.18, 0.34, -0.38)),
+            b("back_lower_l", Some("back_upper_l"), p(0.18, 0.34, -0.38), p(0.18, 0.04, -0.32)),
+            b("back_upper_r", Some("hips"), p(-0.18, 0.64, -0.32), p(-0.18, 0.34, -0.38)),
+            b("back_lower_r", Some("back_upper_r"), p(-0.18, 0.34, -0.38), p(-0.18, 0.04, -0.32)),
+        ];
+        Self {
+            id: id.to_string(),
+            origin,
+            bones,
+            bindings: Vec::new(),
+            smooth_power: 2.8,
+        }
+    }
+
+    pub fn bone_index(&self, name: &str) -> Option<usize> {
+        self.bones.iter().position(|b| b.name == name)
+    }
+
+    // Compute (world_pose_mats, inv_bind_mats, skin_mats) for all bones at time `t`
+    pub fn compute_pose_matrices(&self, clip: Option<&AnimClip>, t: f32) -> (Vec<Mat4>, Vec<Mat4>, Vec<Mat4>) {
+        let n = self.bones.len();
+        let idx_map: HashMap<&str, usize> = self
+            .bones
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.name.as_str(), i))
+            .collect();
+
+        let mut world_pose = vec![Mat4::identity(); n];
+        let mut computed = vec![false; n];
+        let mut inv_bind = vec![Mat4::identity(); n];
+        let mut skin_mats = vec![Mat4::identity(); n];
+
+        for i in 0..n {
+            let h = self.bones[i].head;
+            inv_bind[i] = Mat4::from_translation([-h[0], -h[1], -h[2]]);
+        }
+
+        // Resolve parent before child (handles any bone ordering safely)
+        for _pass in 0..n.max(1) {
+            let mut progress = false;
+            for i in 0..n {
+                if computed[i] {
+                    continue;
+                }
+                let b = &self.bones[i];
+                let parent_idx = b.parent.as_deref().and_then(|pn| idx_map.get(pn).copied());
+                if let Some(pi) = parent_idx {
+                    if !computed[pi] {
+                        continue;
+                    }
+                }
+                let target_key = format!("{}:{}", self.id, b.name);
+                let anim_rot = clip.and_then(|c| c.sample_target(&target_key, "rot", t)).unwrap_or([0.0; 3]);
+                let anim_pos = clip.and_then(|c| c.sample_target(&target_key, "pos", t)).unwrap_or([0.0; 3]);
+                let rot = [b.rot[0] + anim_rot[0], b.rot[1] + anim_rot[1], b.rot[2] + anim_rot[2]];
+                let poff = [
+                    b.pos_offset[0] + anim_pos[0],
+                    b.pos_offset[1] + anim_pos[1],
+                    b.pos_offset[2] + anim_pos[2],
+                ];
+
+                let local_base = if let Some(pi) = parent_idx {
+                    let ph = self.bones[pi].head;
+                    [b.head[0] - ph[0], b.head[1] - ph[1], b.head[2] - ph[2]]
+                } else {
+                    b.head
+                };
+                let local_mat = Mat4::from_trs(
+                    [local_base[0] + poff[0], local_base[1] + poff[1], local_base[2] + poff[2]],
+                    rot,
+                    [1.0, 1.0, 1.0],
+                );
+                world_pose[i] = if let Some(pi) = parent_idx {
+                    world_pose[pi].mul(local_mat)
+                } else {
+                    local_mat
+                };
+                skin_mats[i] = world_pose[i].mul(inv_bind[i]);
+                computed[i] = true;
+                progress = true;
+            }
+            if !progress {
+                break;
+            }
+        }
+
+        (world_pose, inv_bind, skin_mats)
+    }
+}
+
+fn dist_point_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let ab = b - a;
+    let len2 = ab.len_sq();
+    if len2 < 1e-8 {
+        return (p - a).len();
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    (p - (a + ab * t)).len()
+}
+
+// Automatic smooth bone weight binding (top-4 closest bone capsules with inverse-distance power falloff)
+pub fn compute_auto_skin_weights(mesh: &Mesh, obj_world: Mat4, rig: &RigDef) -> SkinWeights {
+    let vcount = mesh.positions.len();
+    let mut joints = vec![[0u16; 4]; vcount];
+    let mut weights = vec![[1.0f32, 0.0, 0.0, 0.0]; vcount];
+    if rig.bones.is_empty() {
+        return SkinWeights { joints, weights };
+    }
+
+    let power = rig.smooth_power.clamp(1.2, 8.0);
+    let segs: Vec<(Vec3, Vec3, i8)> = rig
+        .bones
+        .iter()
+        .map(|b| {
+            let side = if b.name.ends_with("_l") { 1 } else if b.name.ends_with("_r") { -1 } else { 0 };
+            (Vec3::from_arr(b.head), Vec3::from_arr(b.tail), side)
+        })
+        .collect();
+
+    for (vi, &lp) in mesh.positions.iter().enumerate() {
+        let wp = obj_world.transform_point(Vec3::from_arr(lp));
+        let mut best = [(0u16, f32::MAX); 4];
+        for (bi, &(a, b, side)) in segs.iter().enumerate() {
+            let mut d = dist_point_to_segment(wp, a, b);
+            // Left/Right limb isolation: prevent legs/arms from grabbing opposite-side bones
+            if (side == 1 && wp.x < -0.025) || (side == -1 && wp.x > 0.025) {
+                d = d * 4.5 + 0.5;
+            }
+            if d < best[3].1 {
+                best[3] = (bi as u16, d);
+                // insertion sort tiny 4-elem array
+                let mut k = 3;
+                while k > 0 && best[k].1 < best[k - 1].1 {
+                    best.swap(k, k - 1);
+                    k -= 1;
+                }
+            }
+        }
+        let mut w_raw = [0.0f32; 4];
+        let mut sum = 0.0f32;
+        for k in 0..4 {
+            if best[k].1 < 1e8 {
+                let w = 1.0 / (best[k].1.powf(power) + 0.0025);
+                w_raw[k] = w;
+                sum += w;
+            }
+        }
+        if sum > 1e-8 {
+            for k in 0..4 {
+                joints[vi][k] = best[k].0;
+                weights[vi][k] = w_raw[k] / sum;
+            }
+        }
+    }
+
+    SkinWeights { joints, weights }
+}
+
+// Linear Blend Skinning (LBS) on CPU: outputs deformed mesh in WORLD space!
+pub fn apply_lbs_skinning_world(
+    mesh: &Mesh,
+    obj_world: Mat4,
+    skin_mats: &[Mat4],
+    sw: &SkinWeights,
+) -> Mesh {
+    let mut out = mesh.clone();
+    if skin_mats.is_empty() || sw.joints.len() != mesh.positions.len() {
+        out.transform(obj_world);
+        return out;
+    }
+
+    for i in 0..mesh.positions.len() {
+        let wp = obj_world.transform_point(Vec3::from_arr(mesh.positions[i]));
+        let wn = obj_world.transform_normal(Vec3::from_arr(mesh.normals[i]));
+        let js = sw.joints[i];
+        let ws = sw.weights[i];
+
+        let mut p_acc = Vec3::ZERO;
+        let mut n_acc = Vec3::ZERO;
+        for k in 0..4 {
+            let w = ws[k];
+            if w <= 1e-5 {
+                continue;
+            }
+            let ji = (js[k] as usize).min(skin_mats.len() - 1);
+            let m = skin_mats[ji];
+            p_acc = p_acc + m.transform_point(wp) * w;
+            n_acc = n_acc + m.transform_normal(wn) * w;
+        }
+        out.positions[i] = p_acc.to_arr();
+        out.normals[i] = n_acc.norm().to_arr();
+    }
+    out
+}
+
+// 2-Bone CCD Inverse Kinematics solver: solves parent + grandparent bone Euler rotations so end_bone tail reaches target!
+pub fn solve_two_bone_ik(rig: &mut RigDef, end_bone_name: &str, target: [f32; 3]) -> Result<(), String> {
+    let end_idx = rig.bone_index(end_bone_name).ok_or_else(|| format!("bone '{}' not found", end_bone_name))?;
+    let parent_name = rig.bones[end_idx].parent.clone().ok_or("end bone has no parent")?;
+    let mid_idx = rig.bone_index(&parent_name).ok_or("parent bone not found")?;
+    let gp_idx = rig.bones[mid_idx]
+        .parent
+        .as_deref()
+        .and_then(|n| rig.bone_index(n));
+
+    let chain: Vec<usize> = match gp_idx {
+        Some(gp) => vec![mid_idx, gp],
+        None => vec![mid_idx],
+    };
+    let tgt = Vec3::from_arr(target);
+    let end_tail_local = Vec3::from_arr(rig.bones[end_idx].tail) - Vec3::from_arr(rig.bones[end_idx].head);
+
+    // Coordinate-descent Euler optimization (14 passes -> crisp convergence, zero gimbal explosion)
+    let steps = [18.0f32, 10.0, 5.0, 2.5, 1.0, 0.4];
+    for &step in &steps {
+        for _ in 0..3 {
+            for &bi in &chain {
+                for axis in 0..3 {
+                    let (_, _, _) = rig.compute_pose_matrices(None, 0.0);
+                    let eval_err = |r: &RigDef| -> f32 {
+                        let (wm, _, _) = r.compute_pose_matrices(None, 0.0);
+                        let tip = wm[end_idx].transform_point(end_tail_local);
+                        (tip - tgt).len_sq()
+                    };
+                    let base_err = eval_err(rig);
+                    let orig = rig.bones[bi].rot[axis];
+                    rig.bones[bi].rot[axis] = (orig + step).clamp(-155.0, 155.0);
+                    let err_plus = eval_err(rig);
+                    rig.bones[bi].rot[axis] = (orig - step).clamp(-155.0, 155.0);
+                    let err_minus = eval_err(rig);
+                    if err_plus < base_err && err_plus <= err_minus {
+                        rig.bones[bi].rot[axis] = (orig + step).clamp(-155.0, 155.0);
+                    } else if err_minus < base_err {
+                        rig.bones[bi].rot[axis] = (orig - step).clamp(-155.0, 155.0);
+                    } else {
+                        rig.bones[bi].rot[axis] = orig;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

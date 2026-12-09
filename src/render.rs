@@ -9,7 +9,8 @@ use std::thread;
 
 use crate::math::{clamp01, lerp_f32, Mat4, Vec3};
 use crate::scene::{MaterialDef, SceneEngine};
-use crate::textures::{encode_png, generate_texture_maps, hex_to_rgb_f32, TextureMaps};
+use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
+use crate::vfx::{evaluate_vfx_frame, VfxFrame};
 
 #[inline]
 fn srgb_to_lin(c: [f32; 3]) -> [f32; 3] {
@@ -131,9 +132,43 @@ struct PreparedMat {
     em_int: f32,
     rough: f32,
     metal: f32,
+    opacity: f32,
+    blend: u8, // 0=opaque, 1=alpha, 2=add
     bump_scale: f32,
     uv_scale: [f32; 2],
     tex: Option<Arc<TextureMaps>>,
+    vfx: Option<Arc<VfxFrame>>,
+}
+
+fn sample_vfx_bilinear(frame: &VfxFrame, u: f32, v: f32) -> ([f32; 3], f32) {
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let fu = u.clamp(0.0, 0.9999) * (w - 1) as f32;
+    let fv = v.clamp(0.0, 0.9999) * (h - 1) as f32;
+    let x0 = fu.floor() as usize;
+    let y0 = fv.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fu - x0 as f32;
+    let ty = fv - y0 as f32;
+
+    let p00 = y0 * w + x0;
+    let p10 = y0 * w + x1;
+    let p01 = y1 * w + x0;
+    let p11 = y1 * w + x1;
+
+    let mut rgb = [0.0f32; 3];
+    for c in 0..3 {
+        let top = lerp_f32(frame.hdr_emissive[p00][c], frame.hdr_emissive[p10][c], tx);
+        let bot = lerp_f32(frame.hdr_emissive[p01][c], frame.hdr_emissive[p11][c], tx);
+        rgb[c] = lerp_f32(top, bot, ty);
+    }
+    let a00 = frame.rgba[p00 * 4 + 3] as f32 / 255.0;
+    let a10 = frame.rgba[p10 * 4 + 3] as f32 / 255.0;
+    let a01 = frame.rgba[p01 * 4 + 3] as f32 / 255.0;
+    let a11 = frame.rgba[p11 * 4 + 3] as f32 / 255.0;
+    let a = lerp_f32(lerp_f32(a00, a10, tx), lerp_f32(a01, a11, tx), ty);
+    (rgb, a)
 }
 
 struct ShadowMap {
@@ -153,8 +188,7 @@ fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat4 {
     }
 }
 
-fn build_shadow_map(world_tris: &[(Vec3, Vec3, Vec3)], light_dir: Vec3, center: Vec3, radius: f32) -> ShadowMap {
-    let size = 768usize;
+fn build_shadow_map(world_tris: &[(Vec3, Vec3, Vec3)], light_dir: Vec3, center: Vec3, radius: f32, size: usize) -> ShadowMap {
     let mut depth = vec![f32::INFINITY; size * size];
     let r = radius.max(2.2) * 1.4;
     let ldir = light_dir.norm();
@@ -280,6 +314,8 @@ fn render_hdr_internal(
     eye: Vec3,
     target: Vec3,
     fov: f32,
+    min_tex_res: u32,
+    shadow_res: usize,
 ) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<f32>) {
     let view = Mat4::look_at(eye, target, Vec3::new(0.0, 1.0, 0.0));
     let proj = Mat4::perspective(fov, w as f32 / h as f32, 0.1, 200.0);
@@ -295,17 +331,35 @@ fn render_hdr_internal(
     let mut mats: Vec<PreparedMat> = Vec::new();
     let mut mat_map: HashMap<String, usize> = HashMap::new();
 
+    let cur_t = engine.state.timeline.time;
     for (id, mat) in &engine.state.materials {
         mat_map.insert(id.clone(), mats.len());
+        let vfx_frame = mat
+            .vfx
+            .as_ref()
+            .and_then(|vid| engine.state.vfx_stacks.get(vid))
+            .map(|stack| Arc::new(evaluate_vfx_frame(stack, cur_t, 256)));
+        let blend = if vfx_frame.is_some() {
+            if mat.blend == "alpha" { 1 } else { 2 }
+        } else if mat.blend == "add" {
+            2
+        } else if mat.blend == "alpha" || mat.opacity < 0.99 {
+            1
+        } else {
+            0
+        };
         mats.push(PreparedMat {
             base_lin: srgb_to_lin(hex_to_rgb_f32(&mat.color)),
             em_lin: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
             em_int: mat.emissive_intensity,
             rough: mat.roughness.clamp(0.06, 1.0),
             metal: mat.metallic.clamp(0.0, 1.0),
+            opacity: mat.opacity.clamp(0.0, 1.0),
+            blend,
             bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
             uv_scale: mat.uv_scale,
-            tex: mat.texture.as_ref().map(generate_texture_maps),
+            tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
+            vfx: vfx_frame,
         });
     }
     let def_idx = *mat_map.get("default").unwrap_or(&0);
@@ -313,7 +367,7 @@ fn render_hdr_internal(
         mats.push(PreparedMat {
             base_lin: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
             em_lin: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1,
-            bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None,
+            opacity: 1.0, blend: 0, bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None, vfx: None,
         });
     }
 
@@ -326,6 +380,7 @@ fn render_hdr_internal(
 
     let built = engine.build_all_meshes();
     let mut tris: Vec<PreparedTri> = Vec::new();
+    let mut fx_tris: Vec<PreparedTri> = Vec::new();
     let mut shadow_tris: Vec<(Vec3, Vec3, Vec3)> = Vec::new();
     let mut bmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
     let mut bmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
@@ -336,6 +391,7 @@ fn render_hdr_internal(
             has_explicit_ground = true;
         }
         let mat_idx = *mat_map.get(&obj.material).unwrap_or(&def_idx);
+        let is_fx = mats[mat_idx].blend != 0;
         let wpos: Vec<Vec3> = mesh_arc.positions.iter().map(|&p| wm.transform_point(Vec3::from_arr(p))).collect();
         let wnrm: Vec<Vec3> = mesh_arc.normals.iter().map(|&n| wm.transform_normal(Vec3::from_arr(n))).collect();
 
@@ -344,7 +400,9 @@ fn render_hdr_internal(
         for t in mesh_arc.indices.chunks_exact(3) {
             let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
             let (p0, p1, p2) = (wpos[i0], wpos[i1], wpos[i2]);
-            shadow_tris.push((p0, p1, p2));
+            if !is_fx {
+                shadow_tris.push((p0, p1, p2));
+            }
 
             let c0 = vp.transform_vec4(p0.x, p0.y, p0.z, 1.0);
             let c1 = vp.transform_vec4(p1.x, p1.y, p1.z, 1.0);
@@ -385,19 +443,20 @@ fn render_hdr_internal(
                 up.cross(fn_v).norm()
             };
 
-            tris.push(PreparedTri {
+            let prepared = PreparedTri {
                 sx: [sx0, sx1, sx2], sy: [sy0, sy1, sy2], sz: [c0[2] * iw0, c1[2] * iw1, c2[2] * iw2],
                 inv_w: [iw0, iw1, iw2], inv_area: 1.0 / area,
                 min_x, max_x, min_y, max_y,
                 wp: [p0, p1, p2], wn: [wnrm[i0], wnrm[i1], wnrm[i2]], wt, uv: [uv0, uv1, uv2], mat_idx,
-            });
+            };
+            if is_fx { fx_tris.push(prepared); } else { tris.push(prepared); }
         }
     }
 
     let key_dir = lights.first().map(|l| l.1).unwrap_or(Vec3::new(5.0, 9.0, 6.0));
     let scenter = if shadow_tris.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
     let srad = if shadow_tris.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
-    let shadow_map = build_shadow_map(&shadow_tris, key_dir, scenter, srad);
+    let shadow_map = build_shadow_map(&shadow_tris, key_dir, scenter, srad, shadow_res);
     let floor_y = if shadow_tris.is_empty() { 0.0 } else { bmin.y.min(0.0) };
     let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty();
     let env_name = engine.state.env.as_str();
@@ -409,6 +468,7 @@ fn render_hdr_internal(
     let mut depth = vec![f32::INFINITY; w * h];
 
     let tris_ref = &tris;
+    let fx_tris_ref = &fx_tris;
     let mats_ref = &mats;
     let lights_ref = &lights;
     let sm_ref = &shadow_map;
@@ -603,6 +663,71 @@ fn render_hdr_internal(
                         }
                     }
                 }
+
+                // Pass 1C: AAA Layered VFX Additive & Alpha Blending Pass (depth-tested, no depth write + bloom!)
+                for tri in fx_tris_ref {
+                    if tri.max_y < y_start || tri.min_y >= y_end { continue; }
+                    let mat = &mats_ref[tri.mat_idx];
+                    let y0 = tri.min_y.max(y_start);
+                    let y1 = tri.max_y.min(y_end - 1);
+
+                    for py in y0..=y1 {
+                        let ly = py - y_start;
+                        let fy = py as f32 + 0.5;
+                        for px in tri.min_x..=tri.max_x {
+                            let fx = px as f32 + 0.5;
+                            let w0 = ((tri.sx[1] - fx) * (tri.sy[2] - fy) - (tri.sx[2] - fx) * (tri.sy[1] - fy)) * tri.inv_area;
+                            let w1 = ((tri.sx[2] - fx) * (tri.sy[0] - fy) - (tri.sx[0] - fx) * (tri.sy[2] - fy)) * tri.inv_area;
+                            let w2 = 1.0 - w0 - w1;
+                            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 { continue; }
+
+                            let z = w0 * tri.sz[0] + w1 * tri.sz[1] + w2 * tri.sz[2];
+                            let lidx = ly * w + px;
+                            if z >= z_chunk[lidx] || z < -1.0 { continue; }
+
+                            let pc0 = w0 * tri.inv_w[0];
+                            let pc1 = w1 * tri.inv_w[1];
+                            let pc2 = w2 * tri.inv_w[2];
+                            let inv_pc = 1.0 / (pc0 + pc1 + pc2).max(1e-8);
+                            let (b0, b1, b2) = (pc0 * inv_pc, pc1 * inv_pc, pc2 * inv_pc);
+
+                            let u = (tri.uv[0][0] * b0 + tri.uv[1][0] * b1 + tri.uv[2][0] * b2) * mat.uv_scale[0];
+                            let v = (tri.uv[0][1] * b0 + tri.uv[1][1] * b1 + tri.uv[2][1] * b2) * mat.uv_scale[1];
+
+                            let (rgb, alpha) = if let Some(ref vf) = mat.vfx {
+                                sample_vfx_bilinear(vf, u, v)
+                            } else {
+                                let e_rgb = [
+                                    mat.base_lin[0] + mat.em_lin[0] * mat.em_int * 2.0,
+                                    mat.base_lin[1] + mat.em_lin[1] * mat.em_int * 2.0,
+                                    mat.base_lin[2] + mat.em_lin[2] * mat.em_int * 2.0,
+                                ];
+                                (e_rgb, mat.opacity)
+                            };
+                            let a = clamp01(alpha * mat.opacity);
+                            if a <= 0.004 || !rgb[0].is_finite() || !rgb[1].is_finite() || !rgb[2].is_finite() { continue; }
+                            let rgb = [rgb[0].clamp(0.0, 20.0), rgb[1].clamp(0.0, 20.0), rgb[2].clamp(0.0, 20.0)];
+
+                            if mat.blend == 2 {
+                                // Additive HDR glow
+                                hdr_chunk[lidx][0] += rgb[0] * a;
+                                hdr_chunk[lidx][1] += rgb[1] * a;
+                                hdr_chunk[lidx][2] += rgb[2] * a;
+                                em_chunk[lidx][0] += rgb[0] * a * 0.85;
+                                em_chunk[lidx][1] += rgb[1] * a * 0.85;
+                                em_chunk[lidx][2] += rgb[2] * a * 0.85;
+                            } else {
+                                // Alpha-over translucent VFX
+                                hdr_chunk[lidx][0] = lerp_f32(hdr_chunk[lidx][0], rgb[0], a);
+                                hdr_chunk[lidx][1] = lerp_f32(hdr_chunk[lidx][1], rgb[1], a);
+                                hdr_chunk[lidx][2] = lerp_f32(hdr_chunk[lidx][2], rgb[2], a);
+                                em_chunk[lidx][0] += rgb[0] * a * 0.5;
+                                em_chunk[lidx][1] += rgb[1] * a * 0.5;
+                                em_chunk[lidx][2] += rgb[2] * a * 0.5;
+                            }
+                        }
+                    }
+                }
             });
         }
     });
@@ -744,13 +869,27 @@ pub fn render_rgba_with_cam(
     fov: f32,
     ssaa: bool,
 ) -> Vec<u8> {
-    let out_w = width.clamp(64, 1024) as usize;
-    let out_h = height.clamp(64, 1024) as usize;
-    let scale = if ssaa && out_w <= 768 { 2 } else { 1 };
+    render_rgba_with_cam_ex(engine, width, height, eye, target, fov, ssaa, 512, 768)
+}
+
+pub fn render_rgba_with_cam_ex(
+    engine: &SceneEngine,
+    width: u32,
+    height: u32,
+    eye: Vec3,
+    target: Vec3,
+    fov: f32,
+    ssaa: bool,
+    min_tex_res: u32,
+    shadow_res: usize,
+) -> Vec<u8> {
+    let out_w = width.clamp(64, 3840) as usize;
+    let out_h = height.clamp(64, 2160) as usize;
+    let scale = if ssaa && out_w <= 1600 { 2 } else { 1 };
     let rw = out_w * scale;
     let rh = out_h * scale;
 
-    let (mut hdr, em_buf, depth) = render_hdr_internal(engine, rw, rh, eye, target, fov);
+    let (mut hdr, em_buf, depth) = render_hdr_internal(engine, rw, rh, eye, target, fov, min_tex_res, shadow_res);
     apply_ssao(&mut hdr, &depth, rw, rh);
     apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
 
@@ -781,15 +920,24 @@ pub fn render_rgba_with_cam(
     fb
 }
 
+#[allow(dead_code)]
 pub fn render_png(engine: &SceneEngine, width: u32, height: u32) -> Vec<u8> {
-    let rgba = render_rgba_with_cam(
-        engine, width, height,
+    render_png_ex(engine, width, height, 512, 768)
+}
+
+pub fn render_png_ex(engine: &SceneEngine, width: u32, height: u32, min_tex_res: u32, shadow_res: usize) -> Vec<u8> {
+    let w = width.clamp(64, 3840);
+    let h = height.clamp(64, 2160);
+    let rgba = render_rgba_with_cam_ex(
+        engine, w, h,
         Vec3::from_arr(engine.state.camera.pos),
         Vec3::from_arr(engine.state.camera.target),
         engine.state.camera.fov,
         true,
+        min_tex_res,
+        shadow_res,
     );
-    encode_png(width.clamp(64, 1024), height.clamp(64, 1024), &rgba)
+    encode_png(w, h, &rgba)
 }
 
 // Auto-Framed 4-View AI Contact Sheet (computes exact bounding sphere -> ZERO clipped edges!)

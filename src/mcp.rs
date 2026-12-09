@@ -7,11 +7,12 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::TcpStream;
 
 use crate::export::{export_glb, export_obj, export_stl};
-use crate::pathtrace::pathtrace_png;
+use crate::pathtrace::pathtrace_png_ex;
 use crate::presets::list_presets;
-use crate::render::{render_png, render_sheet_png};
+use crate::render::{render_png_ex, render_sheet_png};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{encode_png, generate_texture_maps, TextureRecipe};
+use crate::vfx::{render_vfx_flipbook_png, vfx_template_stack};
 
 // Minimal HTTP client for bidirectional --live sync (zero crate deps)
 fn http_call(live_addr: &str, method: &str, path: &str, body: Option<&[u8]>) -> Option<Vec<u8>> {
@@ -103,7 +104,23 @@ fn tools_list() -> Value {
                         "height": { "type": "integer", "description": "Height in px (default 384)" },
                         "sheet": { "type": "boolean", "description": "Render 2x2 4-view contact sheet in 1 PNG" },
                         "pathtrace": { "type": "boolean", "description": "Use BVH Monte Carlo Path Tracer (Cycles-style GI + reflections)" },
-                        "samples": { "type": "integer", "description": "Path tracer samples per pixel (default 32)" }
+                        "samples": { "type": "integer", "description": "Path tracer samples per pixel (default 32 draft / 56 high / 96 ultra)" },
+                        "quality": { "type": "string", "description": "draft (fast AI preview) | high (1280px + 1K PBR textures) | ultra (1920px + 2K textures + 96spp path trace)" }
+                    },
+                    "required": ["path"]
+                }
+            },
+            {
+                "name": "scene_vfx_flipbook",
+                "description": "Export a layered AAA VFX stack (from scene or template: fireball|slash|portal|shockwave|lightning|aura) as a game-ready spritesheet/flipbook PNG atlas.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "VFX stack id in scene or template name" },
+                        "path": { "type": "string", "description": "Output PNG file path" },
+                        "cols": { "type": "integer", "description": "Atlas columns (default 4)" },
+                        "rows": { "type": "integer", "description": "Atlas rows (default 4)" },
+                        "cell": { "type": "integer", "description": "Cell pixel size (default 128)" }
                     },
                     "required": ["path"]
                 }
@@ -219,25 +236,48 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
         }
         "scene_render" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("render.png");
-            let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(512) as u32;
-            let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or(384) as u32;
+            let quality = args.get("quality").and_then(|v| v.as_str()).unwrap_or("draft");
+            let def_w = match quality { "ultra" => 1920, "high" => 1280, _ => 512 };
+            let def_spp = match quality { "ultra" => 96, "high" => 56, _ => 32 };
+            let min_tex = match quality { "ultra" => 2048, "high" => 1024, _ => 256 };
+            let sh_res = match quality { "ultra" => 2048, "high" => 1536, _ => 768 };
+            let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(def_w) as u32;
+            let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or((w as u64 * 3 / 4).max(64)) as u32;
             let sheet = args.get("sheet").and_then(|v| v.as_bool()).unwrap_or(false);
-            let pt = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(false);
-            let spp = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(32) as u32;
+            let pt = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(quality == "ultra");
+            let spp = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(def_spp) as u32;
             let live_png = live_addr.and_then(|addr| {
                 let ep = if sheet { format!("/api/render-sheet.png?res={}", w) }
-                    else if pt { format!("/api/pathtrace.png?res={}&samples={}", w, spp) }
-                    else { format!("/api/render.png?res={}", w) };
+                    else if pt { format!("/api/pathtrace.png?res={}&samples={}&quality={}", w, spp, quality) }
+                    else { format!("/api/render.png?res={}&quality={}", w, quality) };
                 http_call(addr, "GET", &ep, None)
             });
             let png = live_png.unwrap_or_else(|| {
                 if sheet { render_sheet_png(engine, w) }
-                else if pt { pathtrace_png(engine, w, h, spp) }
-                else { render_png(engine, w, h) }
+                else if pt { pathtrace_png_ex(engine, w, h, spp, min_tex) }
+                else { render_png_ex(engine, w, h, min_tex, sh_res) }
             });
             match fs::write(path, &png) {
                 Ok(_) => format!("Rendered {} ({} bytes{})", path, png.len(), if sheet { ", 4-view sheet" } else { "" }),
                 Err(e) => format!("Render error: {}", e),
+            }
+        }
+        "scene_vfx_flipbook" => {
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("fireball");
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("vfx_flipbook.png");
+            let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
+            let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
+            let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(128) as u32;
+            let live_png = live_addr.and_then(|addr| {
+                http_call(addr, "GET", &format!("/api/vfx/flipbook.png?name={}&cols={}&rows={}&cell={}", name, cols, rows, cell), None)
+            });
+            let png = live_png.unwrap_or_else(|| {
+                let stack = engine.state.vfx_stacks.get(name).cloned().unwrap_or_else(|| vfx_template_stack(name, name));
+                render_vfx_flipbook_png(&stack, cols, rows, cell, stack.duration)
+            });
+            match fs::write(path, &png) {
+                Ok(_) => format!("Exported VFX flipbook {} ({}x{} @ {}px, {} bytes)", path, cols, rows, cell, png.len()),
+                Err(e) => format!("Flipbook error: {}", e),
             }
         }
         _ => format!("Unknown tool '{}'", name),

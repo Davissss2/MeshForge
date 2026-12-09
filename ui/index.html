@@ -37,6 +37,11 @@
         <option value="lathe">Lathe (Vase)</option>
         <option value="tube">Tube (Curve)</option>
         <option value="text">3D Text</option>
+        <option value="vfx_quad">VFX Quad / Billboard</option>
+        <option value="vfx_arc">VFX Slash Arc</option>
+        <option value="vfx_dome">VFX Energy Dome</option>
+        <option value="vfx_cone">VFX Beam / Cone</option>
+        <option value="vfx_ring">VFX Ground Ring</option>
       </select>
 
       <select id="presetSelect" title="Load Parametric Preset">
@@ -72,6 +77,7 @@
       <button id="btnExpObj">OBJ</button>
       <button id="btnExpStl">STL</button>
       <button id="btnExpPng">PNG</button>
+      <button id="btnExpHd" title="High-Quality Path-Traced HD Render (1280px + 1K PBR textures)">HD PT</button>
       <button id="btnExpSheet" title="4-View AI Contact Sheet">4-View</button>
       <button id="btnExpDsl">.mforge</button>
     </div>
@@ -110,6 +116,7 @@
           <button class="hud-btn" data-cam="side">Side</button>
           <button class="hud-btn" data-cam="top">Top</button>
           <button class="hud-btn" id="btnFocus">Focus [F]</button>
+          <button class="hud-btn active" id="btnShowBones" title="Toggle X-Ray Rig Skeleton">Bones</button>
           <button class="hud-btn" id="btnPlay">Play</button>
           <button class="hud-btn" id="btnSpin">Spin</button>
         </div>
@@ -119,6 +126,17 @@
           <span id="statsText">Verts: 0 | Tris: 0</span>
           <span class="muted">Click: Pick | G/R/S + X/Y/Z: Transform | LMB: Orbit | RMB: Pan | Z: Wire</span>
         </div>
+      </div>
+
+      <div class="timeline-dock">
+        <button class="btn-mini btn-accent" id="tlPlay" title="Play / Pause Timeline">Pause</button>
+        <button class="btn-mini" id="tlStop" title="Reset to t=0">0s</button>
+        <select id="tlClipSelect" title="Active Animation Clip"></select>
+        <input type="range" id="tlScrub" min="0" max="1000" value="0" />
+        <span class="tl-time" id="tlTimeLabel">0.00 / 2.40s</span>
+        <label class="tl-mini-lbl">Dur<input type="number" id="tlDur" step="0.2" min="0.2" max="30" value="2.4" /></label>
+        <button class="btn-mini" id="btnKeyObj" title="Insert keyframe for selected object">+Key Obj</button>
+        <button class="btn-mini" id="btnKeyBone" title="Insert keyframe for selected bone">+Key Bone</button>
       </div>
 
       <div class="console-dock">
@@ -141,9 +159,11 @@
     <!-- Right Inspector -->
     <aside class="panel right-panel">
       <div class="tabs">
-        <button class="tab active" data-tab="obj">Object</button>
-        <button class="tab" data-tab="mod">Mods &amp; CSG</button>
-        <button class="tab" data-tab="mat">Texture Lab</button>
+        <button class="tab active" data-tab="obj">Obj</button>
+        <button class="tab" data-tab="mod">Mods</button>
+        <button class="tab" data-tab="mat">PBR</button>
+        <button class="tab" data-tab="vfx">VFX</button>
+        <button class="tab" data-tab="rig">Rig</button>
       </div>
 
       <div class="tab-content active" id="tab-obj">
@@ -264,6 +284,8 @@
           <select id="texKind">
             <option value="none">None (Solid PBR)</option>
             <option value="brick">Brick</option>
+            <option value="bark">Tree Bark</option>
+            <option value="foliage">Painterly Foliage</option>
             <option value="wood">Wood</option>
             <option value="marble">Marble</option>
             <option value="noise">Noise / Stone</option>
@@ -306,6 +328,178 @@
           <div class="tex-box"><span>Albedo</span><img id="prevAlbedo" alt="" /></div>
           <div class="tex-box"><span>Normal</span><img id="prevNormal" alt="" /></div>
           <div class="tex-box"><span>Rough</span><img id="prevRough" alt="" /></div>
+        </div>
+      </div>
+
+      <!-- AAA VFX Layered Studio Tab -->
+      <div class="tab-content" id="tab-vfx">
+        <div class="field-row">
+          <select id="vfxStackSelect" title="Active VFX Stack"></select>
+          <button class="btn-mini btn-accent" id="btnVfxNew">+ VFX</button>
+        </div>
+        <div class="field-row">
+          <select id="vfxTplSelect">
+            <option value="fireball">AAA Fireball</option>
+            <option value="slash">AAA Sword Slash</option>
+            <option value="portal">AAA Arcane Portal</option>
+            <option value="shockwave">AAA Shockwave</option>
+            <option value="lightning">AAA Lightning Arc</option>
+            <option value="aura">AAA Hex Shield Aura</option>
+          </select>
+          <button class="btn-mini" id="btnVfxLoadTpl">Load</button>
+          <button class="btn-mini" id="btnVfxBind" title="Apply VFX stack to selected object">Bind Sel</button>
+        </div>
+
+        <div class="vfx-preview-wrap">
+          <img id="vfxPreviewImg" alt="VFX Composite" />
+          <div class="vfx-preview-meta">
+            <div class="field-row">
+              <label>Blend</label>
+              <select id="vfxStackBlend">
+                <option value="add">Additive</option>
+                <option value="alpha">Alpha</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label>Loop (s)</label>
+              <input type="number" id="vfxStackDur" step="0.2" min="0.2" value="2.2" />
+            </div>
+            <button class="btn-mini btn-accent" id="btnVfxFlipbook" style="width:100%;">Export Flipbook 4x4</button>
+          </div>
+        </div>
+
+        <div class="section-label">Texture Layers (Bottom -> Top)</div>
+        <div class="field-row">
+          <select id="vfxNewPat">
+            <option value="fbm">FBM Turbulence</option>
+            <option value="flames">Fire Flames</option>
+            <option value="voronoi">Voronoi Caustics</option>
+            <option value="ridged">Lightning / Ridged</option>
+            <option value="ring">Shockwave Ring</option>
+            <option value="slash">Slash Crescent</option>
+            <option value="swirl">Portal Swirl</option>
+            <option value="sparks">Ember Sparks</option>
+            <option value="hex">Sci-Fi Hex</option>
+            <option value="radial">Radial Mask</option>
+            <option value="gradient">Gradient Mask</option>
+            <option value="scanline">Scanlines</option>
+          </select>
+          <button class="btn-mini btn-accent" id="btnVfxAddLayer">+ Layer</button>
+        </div>
+        <div id="vfxLayerList" class="vfx-layer-list"></div>
+
+        <div id="vfxLayerEditor" class="hidden">
+          <div class="section-label">Layer Settings: <span id="vfxEditLid" class="badge"></span></div>
+          <div class="field-row">
+            <label>Pattern</label>
+            <select id="vfxPat">
+              <option value="fbm">FBM</option>
+              <option value="flames">Flames</option>
+              <option value="voronoi">Voronoi</option>
+              <option value="ridged">Ridged</option>
+              <option value="ring">Ring</option>
+              <option value="slash">Slash</option>
+              <option value="swirl">Swirl</option>
+              <option value="sparks">Sparks</option>
+              <option value="hex">Hex</option>
+              <option value="radial">Radial</option>
+              <option value="gradient">Gradient</option>
+              <option value="scanline">Scanline</option>
+            </select>
+            <select id="vfxBlend" title="Layer Blend Mode">
+              <option value="add">Add</option>
+              <option value="alpha">Alpha</option>
+              <option value="mul">Mask/Mul</option>
+              <option value="screen">Screen</option>
+              <option value="erode">Sub/Erode</option>
+              <option value="distort">Distort UV</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label>Colors</label>
+            <input type="color" id="vfxC1" value="#ff3300" />
+            <input type="color" id="vfxC2" value="#ffee66" />
+            <label style="min-width:34px;">Polar</label>
+            <input type="checkbox" id="vfxPolar" />
+          </div>
+          <div class="vec2-grid">
+            <label>Scale U<input type="number" step="0.5" id="vfxSu" value="3" /></label>
+            <label>Scale V<input type="number" step="0.5" id="vfxSv" value="3" /></label>
+            <label>Pan U/s<input type="number" step="0.1" id="vfxPu" value="0.2" /></label>
+            <label>Pan V/s<input type="number" step="0.1" id="vfxPv" value="-0.8" /></label>
+            <label>Rot/s<input type="number" step="5" id="vfxRot" value="0" /></label>
+            <label>Warp<input type="number" step="0.05" id="vfxWarp" value="0.15" /></label>
+          </div>
+          <div class="section-label">Interval &amp; Alpha Dissolve</div>
+          <div class="vec2-grid">
+            <label>Start (s)<input type="number" step="0.1" min="0" id="vfxStart" value="0" /></label>
+            <label>Dur (s)<input type="number" step="0.1" min="0" id="vfxDur" value="0" /></label>
+            <label>Interval (s)<input type="number" step="0.1" min="0" id="vfxInterval" value="0" /></label>
+            <label>Erode<input type="number" step="0.05" min="0" max="1" id="vfxErode" value="0.2" /></label>
+            <label>Edge Glow<input type="number" step="0.1" min="0" max="3" id="vfxEdge" value="0.6" /></label>
+            <label>HDR Int<input type="number" step="0.1" min="0" max="8" id="vfxInt" value="2.4" /></label>
+            <label>Opacity<input type="number" step="0.05" min="0" max="1" id="vfxOp" value="1" /></label>
+            <label>Seed<input type="number" step="1" id="vfxSeed" value="1" /></label>
+          </div>
+          <button class="btn-accent" id="btnVfxApplyLayer" style="width:100%;margin-top:6px;">Apply Layer Changes</button>
+        </div>
+      </div>
+
+      <!-- Character Rigging & Animation Studio Tab -->
+      <div class="tab-content" id="tab-rig">
+        <div class="btn-row" style="margin-top:0;">
+          <button class="btn-mini btn-accent" id="btnRigHuman">+ Humanoid</button>
+          <button class="btn-mini" id="btnRigQuad">+ Quadruped</button>
+        </div>
+        <div class="field-row" style="margin-top:6px;">
+          <label>Rig</label>
+          <select id="rigSelect"></select>
+          <button class="btn-mini" id="btnRigReset">Reset</button>
+        </div>
+        <div class="btn-row" style="margin-top:4px;">
+          <button class="btn-mini" id="btnBindSel">Bind Sel</button>
+          <button class="btn-mini" id="btnBindAll">Bind All</button>
+          <button class="btn-mini" id="btnAttachSel" title="Rigidly attach selected object to selected bone">Attach Bone</button>
+        </div>
+
+        <div class="section-label">AAA Animation Presets</div>
+        <div class="anim-preset-grid">
+          <button class="btn-mini" data-anim-preset="idle">Idle</button>
+          <button class="btn-mini" data-anim-preset="walk">Walk</button>
+          <button class="btn-mini" data-anim-preset="run">Run</button>
+          <button class="btn-mini btn-accent" data-anim-preset="slash">Slash</button>
+          <button class="btn-mini" data-anim-preset="jump">Jump</button>
+          <button class="btn-mini" data-anim-preset="wave">Wave</button>
+        </div>
+
+        <div class="section-label">Skeleton Bones</div>
+        <div id="boneList" class="bone-list"></div>
+
+        <div id="boneEditor" class="hidden">
+          <div class="section-label">Pose Bone: <span id="poseBoneName" class="badge"></span></div>
+          <div class="slider-row">
+            <label>Rot X <span id="valBoneRx">0</span></label>
+            <input type="range" id="boneRx" min="-150" max="150" step="1" value="0" />
+          </div>
+          <div class="slider-row">
+            <label>Rot Y <span id="valBoneRy">0</span></label>
+            <input type="range" id="boneRy" min="-150" max="150" step="1" value="0" />
+          </div>
+          <div class="slider-row">
+            <label>Rot Z <span id="valBoneRz">0</span></label>
+            <input type="range" id="boneRz" min="-150" max="150" step="1" value="0" />
+          </div>
+          <div class="btn-row" style="margin-top:4px;">
+            <button class="btn-mini btn-accent" id="btnApplyPose">Apply Pose</button>
+            <button class="btn-mini" id="btnPoseKey">+ Keyframe</button>
+          </div>
+          <div class="section-label">2-Bone IK Target (X, Y, Z)</div>
+          <div class="vec3-row">
+            <input type="number" step="0.1" id="ikX" value="-0.4" />
+            <input type="number" step="0.1" id="ikY" value="1.3" />
+            <input type="number" step="0.1" id="ikZ" value="0.5" />
+          </div>
+          <button class="btn-mini" id="btnSolveIk" style="width:100%;">Solve 2-Bone IK</button>
         </div>
       </div>
     </aside>

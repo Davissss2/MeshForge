@@ -1,3 +1,4 @@
+mod anim;
 mod export;
 mod math;
 mod mcp;
@@ -5,21 +6,24 @@ mod mesh;
 mod pathtrace;
 mod presets;
 mod render;
+mod rig;
 mod scene;
 mod sdf;
 mod server;
 mod textures;
+mod vfx;
 
 use std::env;
 use std::fs;
 use std::process;
 
 use export::{export_glb, export_obj, export_stl};
-use pathtrace::pathtrace_png;
+use pathtrace::pathtrace_png_ex;
 use presets::list_presets;
-use render::{render_png, render_sheet_png};
+use render::{render_png_ex, render_sheet_png};
 use scene::{SceneEngine, AI_COMPACT_SPEC};
 use textures::{encode_png, generate_texture_maps, TextureRecipe};
+use vfx::{render_vfx_flipbook_png, vfx_template_stack};
 
 fn print_help() {
     println!(
@@ -29,18 +33,57 @@ Single binary: CSG Booleans + AI Layout + Headless CLI + MCP + Software PBR Rend
 USAGE:
   meshforge                                 Launch Desktop Studio window (default port 3131)
   meshforge ui [--port 3131] [--no-open]    Start Studio HTTP/SSE server (+ optional app window)
-  meshforge exec "<dsl>" [-i in.mforge] [-o out.glb|obj|stl|png|mforge] [--res 512] [--sheet] [--pathtrace] [--samples 32]
-                                            Headless one-shot 3D model build & export
-  meshforge tex "<recipe>" -o prefix        Headless procedural PBR texture set (_albedo/_normal/_roughness.png)
-  meshforge render [-i in.mforge] -o out.png [--res 512] [--sheet] [--pathtrace] [--samples 32]
-                                            Headless multithreaded GGX rasterizer or BVH Monte Carlo Path Tracer (--pathtrace)
+  meshforge exec "<dsl>" [-i in.mforge] [-o out.glb|obj|stl|png|mforge] [--res 512] [--quality draft|high|ultra] [--sheet] [--pathtrace] [--samples 32]
+                                            Headless one-shot 3D model build & export (up to 4K + 2K textures)
+  meshforge tex "<recipe>" [--res 1024] -o prefix
+                                            Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
+  meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--dur 2.0]
+                                            Export AAA layered VFX spritesheet / flipbook atlas PNG
+  meshforge render [-i in.mforge] -o out.png [--time 0.5] [--res 512] [--quality draft|high|ultra] [--sheet] [--pathtrace] [--samples 32]
+                                            Headless GGX rasterizer or BVH Monte Carlo Path Tracer (--pathtrace)
   meshforge mcp [--live 127.0.0.1:3131]     Run MCP JSON-RPC 2.0 stdio server (bidirectional --live sync)
   meshforge presets                         List built-in parametric 3D presets
   meshforge spec                            Print compact ~290-token Micro-DSL spec for LLMs"#
     );
 }
 
-fn export_by_ext(engine: &SceneEngine, out_path: &str, res: u32, sheet: bool, pathtrace: bool, samples: u32) -> Result<usize, String> {
+fn quality_settings(quality: &str, res_opt: Option<u32>, pt_flag: bool, spp_opt: Option<u32>) -> (u32, bool, u32, u32, usize) {
+    // returns (width, pathtrace, samples, min_tex_res, shadow_res)
+    match quality.to_lowercase().as_str() {
+        "ultra" | "4k" | "prod" => (
+            res_opt.unwrap_or(1920),
+            true,
+            spp_opt.unwrap_or(96),
+            2048,
+            2048,
+        ),
+        "high" | "hd" => (
+            res_opt.unwrap_or(1280),
+            pt_flag,
+            spp_opt.unwrap_or(56),
+            1024,
+            1536,
+        ),
+        _ => (
+            res_opt.unwrap_or(512),
+            pt_flag,
+            spp_opt.unwrap_or(32),
+            256,
+            768,
+        ),
+    }
+}
+
+fn export_by_ext(
+    engine: &SceneEngine,
+    out_path: &str,
+    res: u32,
+    sheet: bool,
+    pathtrace: bool,
+    samples: u32,
+    min_tex_res: u32,
+    shadow_res: usize,
+) -> Result<usize, String> {
     let ext = out_path.rsplit('.').next().unwrap_or("glb").to_lowercase();
     match ext.as_str() {
         "obj" => {
@@ -59,9 +102,9 @@ fn export_by_ext(engine: &SceneEngine, out_path: &str, res: u32, sheet: bool, pa
             let b = if sheet {
                 render_sheet_png(engine, res)
             } else if pathtrace {
-                pathtrace_png(engine, res, (res * 3 / 4).max(64), samples)
+                pathtrace_png_ex(engine, res, (res * 3 / 4).max(64), samples, min_tex_res)
             } else {
-                render_png(engine, res, (res * 3 / 4).max(64))
+                render_png_ex(engine, res, (res * 3 / 4).max(64), min_tex_res, shadow_res)
             };
             let n = b.len();
             fs::write(out_path, b).map_err(|e| e.to_string())?;
@@ -124,23 +167,28 @@ fn main() {
             let mut dsl_parts: Vec<String> = Vec::new();
             let mut in_file: Option<String> = None;
             let mut out_files: Vec<String> = Vec::new();
-            let mut res = 512u32;
+            let mut res_opt: Option<u32> = None;
+            let mut quality = "draft".to_string();
             let mut sheet = false;
             let mut pt = false;
-            let mut samples = 32u32;
+            let mut spp_opt: Option<u32> = None;
+            let mut time_opt: Option<f32> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
                     "-i" => { i += 1; in_file = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_files.push(o.clone()); } }
-                    "--res" => { i += 1; if let Some(r) = args.get(i) { res = r.parse().unwrap_or(512); } }
+                    "--res" => { i += 1; if let Some(r) = args.get(i) { res_opt = r.parse().ok(); } }
+                    "--quality" | "-q" => { i += 1; if let Some(q) = args.get(i) { quality = q.clone(); } }
                     "--sheet" => sheet = true,
                     "--pathtrace" | "--pt" | "--cycles" => pt = true,
-                    "--samples" | "--spp" => { i += 1; if let Some(s) = args.get(i) { samples = s.parse().unwrap_or(32); } }
+                    "--samples" | "--spp" => { i += 1; if let Some(s) = args.get(i) { spp_opt = s.parse().ok(); } }
+                    "--time" | "-t" => { i += 1; if let Some(tv) = args.get(i) { time_opt = tv.parse().ok(); } }
                     other => dsl_parts.push(other.to_string()),
                 }
                 i += 1;
             }
+            let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt, spp_opt);
             let mut engine = SceneEngine::empty();
             if let Some(path) = in_file {
                 match fs::read_to_string(&path) {
@@ -153,9 +201,12 @@ fn main() {
                 let rep = engine.exec(&script);
                 if !rep.errors.is_empty() { eprintln!("Errors: {}", rep.errors.join(" | ")); }
             }
+            if let Some(t) = time_opt {
+                engine.state.timeline.time = t.max(0.0);
+            }
             println!("{}", engine.summarize());
             for out in out_files {
-                match export_by_ext(&engine, &out, res, sheet, pt, samples) {
+                match export_by_ext(&engine, &out, res, sheet, use_pt, samples, min_tex, sh_res) {
                     Ok(n) => println!("EXPORTED {} ({} bytes)", out, n),
                     Err(e) => { eprintln!("Export {} failed: {}", out, e); process::exit(1); }
                 }
@@ -164,53 +215,108 @@ fn main() {
         "tex" => {
             let recipe_str = args.get(2).map(|s| s.as_str()).unwrap_or("brick:#a64432,#d6cfc2,s=4,b=0.7");
             let mut prefix = "texture".to_string();
+            let mut res_override: Option<u32> = None;
             let mut i = 3;
             while i < args.len() {
-                if args[i] == "-o" { i += 1; if let Some(p) = args.get(i) { prefix = p.clone(); } }
+                match args[i].as_str() {
+                    "-o" => { i += 1; if let Some(p) = args.get(i) { prefix = p.clone(); } }
+                    "--res" => { i += 1; if let Some(r) = args.get(i) { res_override = r.parse().ok(); } }
+                    _ => {}
+                }
                 i += 1;
             }
-            let rec = TextureRecipe::parse(recipe_str);
+            let mut rec = TextureRecipe::parse(recipe_str);
+            if let Some(r) = res_override { rec.res = r.clamp(32, 2048); }
             let maps = generate_texture_maps(&rec);
             let p_a = format!("{}_albedo.png", prefix);
             let p_n = format!("{}_normal.png", prefix);
             let p_r = format!("{}_roughness.png", prefix);
+            if let Some(parent) = std::path::Path::new(&p_a).parent() {
+                if !parent.as_os_str().is_empty() { let _ = fs::create_dir_all(parent); }
+            }
             fs::write(&p_a, encode_png(maps.width, maps.height, &maps.albedo)).unwrap();
             fs::write(&p_n, encode_png(maps.width, maps.height, &maps.normal)).unwrap();
             fs::write(&p_r, encode_png(maps.width, maps.height, &maps.roughness)).unwrap();
             println!("GENERATED {}x{} -> {}, {}, {}", maps.width, maps.height, p_a, p_n, p_r);
         }
+        "vfx" => {
+            let src = args.get(2).map(|s| s.as_str()).unwrap_or("fireball");
+            let mut out_file = "vfx_flipbook.png".to_string();
+            let mut stack_name: Option<String> = None;
+            let mut cols = 4u32;
+            let mut rows = 4u32;
+            let mut cell_res = 128u32;
+            let mut dur_opt: Option<f32> = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" => { i += 1; if let Some(o) = args.get(i) { out_file = o.clone(); } }
+                    "--stack" => { i += 1; stack_name = args.get(i).cloned(); }
+                    "--cols" => { i += 1; if let Some(v) = args.get(i) { cols = v.parse().unwrap_or(4); } }
+                    "--rows" => { i += 1; if let Some(v) = args.get(i) { rows = v.parse().unwrap_or(4); } }
+                    "--res" => { i += 1; if let Some(v) = args.get(i) { cell_res = v.parse().unwrap_or(128); } }
+                    "--dur" => { i += 1; if let Some(v) = args.get(i) { dur_opt = v.parse().ok(); } }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let stack = if std::path::Path::new(src).exists() {
+                let mut eng = SceneEngine::empty();
+                let dsl = fs::read_to_string(src).expect("failed reading scene file");
+                eng.exec(&dsl);
+                if let Some(ref sn) = stack_name {
+                    eng.state.vfx_stacks.get(sn).cloned().unwrap_or_else(|| vfx_template_stack("fireball", sn))
+                } else {
+                    eng.state.vfx_stacks.values().next().cloned().unwrap_or_else(|| vfx_template_stack("fireball", "fx"))
+                }
+            } else {
+                vfx_template_stack(src, src)
+            };
+            let dur = dur_opt.unwrap_or(stack.duration);
+            let png = render_vfx_flipbook_png(&stack, cols, rows, cell_res, dur);
+            fs::write(&out_file, &png).expect("failed writing flipbook PNG");
+            println!("EXPORTED VFX FLIPBOOK {} ({}x{} cells @ {}px, {} bytes)", out_file, cols, rows, cell_res, png.len());
+        }
         "render" => {
             let mut in_file: Option<String> = None;
             let mut out_file = "render.png".to_string();
-            let mut res = 512u32;
+            let mut res_opt: Option<u32> = None;
+            let mut quality = "draft".to_string();
             let mut sheet = false;
             let mut pt = false;
-            let mut samples = 32u32;
+            let mut spp_opt: Option<u32> = None;
+            let mut time_opt: Option<f32> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
                     "-i" => { i += 1; in_file = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_file = o.clone(); } }
-                    "--res" => { i += 1; if let Some(r) = args.get(i) { res = r.parse().unwrap_or(512); } }
+                    "--res" => { i += 1; if let Some(r) = args.get(i) { res_opt = r.parse().ok(); } }
+                    "--quality" | "-q" => { i += 1; if let Some(q) = args.get(i) { quality = q.clone(); } }
                     "--sheet" => sheet = true,
                     "--pathtrace" | "--pt" | "--cycles" => pt = true,
-                    "--samples" | "--spp" => { i += 1; if let Some(s) = args.get(i) { samples = s.parse().unwrap_or(32); } }
+                    "--samples" | "--spp" => { i += 1; if let Some(s) = args.get(i) { spp_opt = s.parse().ok(); } }
+                    "--time" | "-t" => { i += 1; if let Some(tv) = args.get(i) { time_opt = tv.parse().ok(); } }
                     _ => {}
                 }
                 i += 1;
             }
+            let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt, spp_opt);
             let mut engine = SceneEngine::default();
             if let Some(path) = in_file {
                 engine = SceneEngine::empty();
                 let content = fs::read_to_string(&path).expect("failed reading input file");
                 engine.exec(&content);
             }
+            if let Some(t) = time_opt {
+                engine.state.timeline.time = t.max(0.0);
+            }
             let png = if sheet {
                 render_sheet_png(&engine, res)
-            } else if pt {
-                pathtrace_png(&engine, res, (res * 3 / 4).max(64), samples)
+            } else if use_pt {
+                pathtrace_png_ex(&engine, res, (res * 3 / 4).max(64), samples, min_tex)
             } else {
-                render_png(&engine, res, (res * 3 / 4).max(64))
+                render_png_ex(&engine, res, (res * 3 / 4).max(64), min_tex, sh_res)
             };
             fs::write(&out_file, &png).expect("failed writing PNG");
             println!("RENDERED {} ({} bytes{})", out_file, png.len(), if sheet { ", 4-view sheet" } else { "" });

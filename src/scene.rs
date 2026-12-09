@@ -5,10 +5,13 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
+use crate::anim::{build_rig_anim_preset, AnimClip, TimelineState};
 use crate::math::{Mat4, Vec3};
 use crate::mesh::{apply_modifiers, create_primitive, csg_boolean, Mesh};
 use crate::presets::get_preset_dsl;
+use crate::rig::{apply_lbs_skinning_world, compute_auto_skin_weights, solve_two_bone_ik, BoneDef, RigDef};
 use crate::textures::TextureRecipe;
+use crate::vfx::{vfx_template_stack, VfxLayer, VfxStack};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MaterialDef {
@@ -25,6 +28,14 @@ pub struct MaterialDef {
     pub sss: f32,
     pub texture: Option<TextureRecipe>,
     pub uv_scale: [f32; 2],
+    #[serde(default)]
+    pub vfx: Option<String>,
+    #[serde(default = "default_blend")]
+    pub blend: String, // opaque | alpha | add
+}
+
+fn default_blend() -> String {
+    "opaque".into()
 }
 
 impl MaterialDef {
@@ -41,6 +52,8 @@ impl MaterialDef {
             sss: 0.0,
             texture: None,
             uv_scale: [1.0, 1.0],
+            vfx: None,
+            blend: "opaque".into(),
         }
     }
 }
@@ -67,6 +80,8 @@ pub struct SceneObject {
     pub mods: Vec<String>,
     pub visible: bool,
     pub anim: Option<AnimDef>,
+    #[serde(default)]
+    pub rig_attach: Option<String>, // e.g. "hero:hand_r"
 }
 
 impl SceneObject {
@@ -103,6 +118,14 @@ pub struct SceneState {
     pub lights: Vec<LightDef>,
     pub camera: CameraDef,
     pub version: u64,
+    #[serde(default)]
+    pub vfx_stacks: BTreeMap<String, VfxStack>,
+    #[serde(default)]
+    pub rigs: BTreeMap<String, RigDef>,
+    #[serde(default)]
+    pub clips: BTreeMap<String, AnimClip>,
+    #[serde(default)]
+    pub timeline: TimelineState,
 }
 
 impl Default for SceneState {
@@ -135,6 +158,10 @@ impl Default for SceneState {
                 fov: 45.0,
             },
             version: 1,
+            vfx_stacks: BTreeMap::new(),
+            rigs: BTreeMap::new(),
+            clips: BTreeMap::new(),
+            timeline: TimelineState::default(),
         }
     }
 }
@@ -268,7 +295,8 @@ impl SceneEngine {
             "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
             | "ring" | "lathe" | "extrude" | "tube" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
-            | "terrain" | "gear" | "arch" | "stairs" | "text" => {
+            | "terrain" | "gear" | "arch" | "stairs" | "text"
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
                 }
@@ -317,6 +345,23 @@ impl SceneEngine {
             "light" => self.cmd_light(&tokens[1..]),
             "cam" | "camera" => self.cmd_cam(&tokens[1..]),
             "anim" => self.cmd_anim(&tokens[1..]),
+            // --- AAA VFX, KEYFRAME TIMELINE & CHARACTER RIGGING ---
+            "vfx" => self.cmd_vfx(&tokens[1..]),
+            "timeline" => self.cmd_timeline(&tokens[1..]),
+            "time" => {
+                if let Some(t) = tokens.get(1).and_then(|s| s.parse::<f32>().ok()) {
+                    self.state.timeline.time = t.max(0.0);
+                }
+                Ok(())
+            }
+            "clip" => self.cmd_clip(&tokens[1..]),
+            "key" | "kf" => self.cmd_key(&tokens[1..]),
+            "anim_preset" | "animclip" => self.cmd_anim_preset(&tokens[1..]),
+            "rig" | "armature" => self.cmd_rig(&tokens[1..]),
+            "bind" | "skin" => self.cmd_bind(&tokens[1..]),
+            "attach" => self.cmd_attach(&tokens[1..]),
+            "pose" => self.cmd_pose(&tokens[1..]),
+            "ik" => self.cmd_ik(&tokens[1..]),
             // --- AI-SUPERPOWER & PRO BLENDER COMMANDS ---
             "bool" | "csg" => self.cmd_bool(&tokens[1..]),
             "ground" | "drop" => self.cmd_ground(&tokens[1..]),
@@ -380,6 +425,7 @@ impl SceneEngine {
             mods: Vec::new(),
             visible: true,
             anim: None,
+            rig_attach: None,
         });
         Ok(())
     }
@@ -526,6 +572,7 @@ impl SceneEngine {
             mods: Vec::new(),
             visible: true,
             anim: None,
+            rig_attach: None,
         });
         Ok(())
     }
@@ -630,6 +677,7 @@ impl SceneEngine {
             mods: Vec::new(),
             visible: true,
             anim: None,
+            rig_attach: None,
         });
         Ok(())
     }
@@ -692,6 +740,7 @@ impl SceneEngine {
             mods,
             visible: true,
             anim: None,
+            rig_attach: None,
         };
 
         if let Some(existing) = self.state.objects.iter_mut().find(|o| o.id == id) {
@@ -725,6 +774,24 @@ impl SceneEngine {
                         let parts: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
                         if parts.len() == 1 { entry.uv_scale = [parts[0], parts[0]]; }
                         else if parts.len() >= 2 { entry.uv_scale = [parts[0], parts[1]]; }
+                    }
+                    "vfx" => {
+                        if v == "none" || v == "-" {
+                            entry.vfx = None;
+                            entry.blend = "opaque".into();
+                        } else {
+                            entry.vfx = Some(v.to_string());
+                            if entry.blend == "opaque" {
+                                entry.blend = "add".into();
+                            }
+                        }
+                    }
+                    "blend" => {
+                        entry.blend = match v.to_lowercase().as_str() {
+                            "add" | "additive" => "add".into(),
+                            "alpha" | "blend" => "alpha".into(),
+                            _ => "opaque".into(),
+                        };
                     }
                     _ => {}
                 }
@@ -866,7 +933,405 @@ impl SceneEngine {
         Ok(())
     }
 
+    // --- AAA VFX Layered Stack Command ---
+    fn apply_vfx_layer_props(layer: &mut VfxLayer, toks: &[String]) {
+        for tok in toks {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "pattern" | "pat" | "p" => layer.pattern = v.to_lowercase(),
+                    "blend" | "b" => layer.blend = v.to_lowercase(),
+                    "c1" => layer.c1 = v.to_string(),
+                    "c2" => layer.c2 = v.to_string(),
+                    "scale" | "s" => {
+                        let parts: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                        if parts.len() == 1 { layer.scale = [parts[0], parts[0]]; }
+                        else if parts.len() >= 2 { layer.scale = [parts[0], parts[1]]; }
+                    }
+                    "pan" | "uv" => {
+                        let parts: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                        if parts.len() >= 2 { layer.pan = [parts[0], parts[1]]; }
+                        else if parts.len() == 1 { layer.pan = [parts[0], parts[0]]; }
+                    }
+                    "rot" | "r" => layer.rot = v.parse().unwrap_or(0.0),
+                    "polar" => layer.polar = v == "1" || v.eq_ignore_ascii_case("true"),
+                    "warp" | "w" => layer.warp = v.parse().unwrap_or(0.0),
+                    "start" | "delay" => layer.start = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                    "dur" | "life" => layer.dur = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                    "interval" | "int" | "every" => layer.interval = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                    "fi" | "fade_in" => layer.fade_in = v.parse::<f32>().unwrap_or(0.1).clamp(0.0, 0.5),
+                    "fo" | "fade_out" => layer.fade_out = v.parse::<f32>().unwrap_or(0.25).clamp(0.0, 0.5),
+                    "erode" | "dissolve" => layer.erode = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
+                    "edge" | "edge_glow" => layer.edge_glow = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 3.0),
+                    "i" | "int_hdr" | "intensity" => layer.intensity = v.parse::<f32>().unwrap_or(2.0).clamp(0.0, 8.0),
+                    "o" | "opacity" => layer.opacity = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0),
+                    "seed" => layer.seed = v.parse().unwrap_or(1),
+                    "on" | "enabled" => layer.enabled = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn cmd_vfx(&mut self, args: &[String]) -> Result<(), String> {
+        let id = args.first().ok_or("usage: vfx <id> template|new|add|set|del|toggle|move|bind|clear ...")?.clone();
+        let sub = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "new".into());
+        match sub.as_str() {
+            "template" | "tpl" | "preset" => {
+                let tpl = args.get(2).map(|s| s.as_str()).unwrap_or("fireball");
+                let stack = vfx_template_stack(tpl, &id);
+                let dur = stack.duration;
+                self.state.vfx_stacks.insert(id.clone(), stack);
+                if self.state.timeline.duration < dur {
+                    self.state.timeline.duration = dur;
+                }
+                Ok(())
+            }
+            "new" | "config" => {
+                let entry = self.state.vfx_stacks.entry(id.clone()).or_insert_with(|| VfxStack::new(&id));
+                for tok in &args[2..] {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        match k.to_lowercase().as_str() {
+                            "blend" | "b" => entry.blend = if v.eq_ignore_ascii_case("alpha") { "alpha".into() } else { "add".into() },
+                            "dur" | "duration" => entry.duration = v.parse::<f32>().unwrap_or(2.4).max(0.2),
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(())
+            }
+            "add" | "layer" => {
+                let lid = args.get(2).ok_or("usage: vfx <id> add <layerId> <pattern> [opts...]")?.clone();
+                let pat = args.get(3).map(|s| s.as_str()).unwrap_or("fbm");
+                let entry = self.state.vfx_stacks.entry(id.clone()).or_insert_with(|| VfxStack::new(&id));
+                let mut layer = VfxLayer::default_for(&lid, pat);
+                if args.len() > 4 {
+                    Self::apply_vfx_layer_props(&mut layer, &args[4..]);
+                }
+                if let Some(ex) = entry.layers.iter_mut().find(|l| l.id == lid) {
+                    *ex = layer;
+                } else {
+                    entry.layers.push(layer);
+                }
+                Ok(())
+            }
+            "set" => {
+                let lid = args.get(2).ok_or("usage: vfx <id> set <layerId> key=val ...")?;
+                let stack = self.state.vfx_stacks.get_mut(&id).ok_or("vfx stack not found")?;
+                let layer = stack.layers.iter_mut().find(|l| l.id == *lid).ok_or("vfx layer not found")?;
+                if args.len() > 3 {
+                    Self::apply_vfx_layer_props(layer, &args[3..]);
+                }
+                Ok(())
+            }
+            "del" | "rm" => {
+                if let Some(lid) = args.get(2) {
+                    if let Some(stack) = self.state.vfx_stacks.get_mut(&id) {
+                        stack.layers.retain(|l| l.id != *lid);
+                    }
+                } else {
+                    self.state.vfx_stacks.remove(&id);
+                }
+                Ok(())
+            }
+            "toggle" => {
+                let lid = args.get(2).ok_or("missing layer id")?;
+                if let Some(stack) = self.state.vfx_stacks.get_mut(&id) {
+                    if let Some(l) = stack.layers.iter_mut().find(|l| l.id == *lid) {
+                        l.enabled = !l.enabled;
+                    }
+                }
+                Ok(())
+            }
+            "move" => {
+                let lid = args.get(2).ok_or("missing layer id")?;
+                let dir = args.get(3).map(|s| s.as_str()).unwrap_or("up");
+                if let Some(stack) = self.state.vfx_stacks.get_mut(&id) {
+                    if let Some(pos) = stack.layers.iter().position(|l| l.id == *lid) {
+                        if dir == "up" && pos > 0 {
+                            stack.layers.swap(pos, pos - 1);
+                        } else if dir == "down" && pos + 1 < stack.layers.len() {
+                            stack.layers.swap(pos, pos + 1);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            "bind" | "mat" => {
+                let mat_id = args.get(2).ok_or("usage: vfx <id> bind <matId>")?.clone();
+                let blend = self.state.vfx_stacks.get(&id).map(|s| s.blend.clone()).unwrap_or_else(|| "add".into());
+                let m = self.state.materials.entry(mat_id.clone()).or_insert_with(|| MaterialDef::default_mat(&mat_id));
+                m.vfx = Some(id);
+                m.blend = blend;
+                Ok(())
+            }
+            "clear" => {
+                if let Some(stack) = self.state.vfx_stacks.get_mut(&id) {
+                    stack.layers.clear();
+                }
+                Ok(())
+            }
+            _ => Err(format!("unknown vfx subcommand '{}'", sub)),
+        }
+    }
+
+    // --- Timeline, Keyframe Animation & Clips ---
+    fn cmd_timeline(&mut self, args: &[String]) -> Result<(), String> {
+        for tok in args {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "t" | "time" => self.state.timeline.time = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                    "dur" | "duration" => self.state.timeline.duration = v.parse::<f32>().unwrap_or(2.4).max(0.1),
+                    "fps" => self.state.timeline.fps = v.parse::<f32>().unwrap_or(30.0).clamp(5.0, 120.0),
+                    "loop" => self.state.timeline.looping = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "clip" => self.state.timeline.active_clip = v.to_string(),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn cmd_clip(&mut self, args: &[String]) -> Result<(), String> {
+        let name = args.first().ok_or("usage: clip <name> [dur=2.4] | clip del <name>")?.clone();
+        if name == "del" {
+            if let Some(target) = args.get(1) {
+                self.state.clips.remove(target);
+            }
+            return Ok(());
+        }
+        let mut dur = self.state.timeline.duration;
+        for tok in &args[1..] {
+            if let Some((k, v)) = tok.split_once('=') {
+                if k == "dur" || k == "duration" {
+                    dur = v.parse::<f32>().unwrap_or(2.4).max(0.1);
+                }
+            }
+        }
+        let clip = self.state.clips.entry(name.clone()).or_insert_with(|| AnimClip::new(&name, dur));
+        clip.duration = dur;
+        self.state.timeline.active_clip = name;
+        self.state.timeline.duration = dur;
+        Ok(())
+    }
+
+    fn cmd_key(&mut self, args: &[String]) -> Result<(), String> {
+        let target = args.first().ok_or("usage: key <obj|rig:bone> <pos|rot|scale> <time> <x,y,z> [ease=smooth]")?;
+        if args.get(1).map(|s| s.as_str()) == Some("clear") {
+            let cname = self.state.timeline.active_clip.clone();
+            if let Some(c) = self.state.clips.get_mut(&cname) {
+                c.tracks.retain(|tr| tr.target != *target);
+            }
+            return Ok(());
+        }
+        let prop = args.get(1).ok_or("missing property pos|rot|scale")?;
+        let t: f32 = args.get(2).ok_or("missing time")?.parse().map_err(|_| "invalid time")?;
+        let val = parse_vec3(args.get(3).ok_or("missing x,y,z value")?);
+        let mut ease = "smooth".to_string();
+        for tok in args.get(4..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                if k == "ease" || k == "e" { ease = v.to_lowercase(); }
+            }
+        }
+        let cname = self.state.timeline.active_clip.clone();
+        let def_dur = self.state.timeline.duration;
+        let clip = self.state.clips.entry(cname).or_insert_with(|| AnimClip::new(&self.state.timeline.active_clip, def_dur));
+        clip.set_key(target, prop, t, val, &ease);
+        if clip.duration > self.state.timeline.duration {
+            self.state.timeline.duration = clip.duration;
+        }
+        Ok(())
+    }
+
+    fn cmd_anim_preset(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args.first().ok_or("usage: anim_preset <rigId> <idle|walk|run|slash|jump|wave>")?;
+        let preset = args.get(1).map(|s| s.as_str()).unwrap_or("walk");
+        if !self.state.rigs.contains_key(rig_id) {
+            return Err(format!("rig '{}' not found", rig_id));
+        }
+        let clip = build_rig_anim_preset(rig_id, preset);
+        let dur = clip.duration;
+        let cname = clip.name.clone();
+        self.state.clips.insert(cname.clone(), clip);
+        self.state.timeline.active_clip = cname;
+        self.state.timeline.duration = dur;
+        Ok(())
+    }
+
+    // --- Character Rigging, Auto-Skinning & 2-Bone IK ---
+    fn cmd_rig(&mut self, args: &[String]) -> Result<(), String> {
+        let id = args.first().ok_or("usage: rig <id> humanoid|quadruped [h=1.8] [@x,y,z] | bone <name> <parent|none> <hx,hy,hz> <tx,ty,tz>")?.clone();
+        let sub = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "humanoid".into());
+        match sub.as_str() {
+            "humanoid" | "biped" | "quadruped" | "quad" => {
+                let mut h = if sub.starts_with("quad") { 1.1f32 } else { 1.8f32 };
+                let mut origin = [0.0f32; 3];
+                for tok in &args[2..] {
+                    if let Some(rest) = tok.strip_prefix('@') { origin = parse_vec3(rest); }
+                    else if let Some((k, v)) = tok.split_once('=') {
+                        if k == "h" || k == "height" { h = v.parse().unwrap_or(h); }
+                    } else if let Ok(v) = tok.parse::<f32>() {
+                        h = v;
+                    }
+                }
+                let rig = if sub.starts_with("quad") {
+                    RigDef::quadruped(&id, h, origin)
+                } else {
+                    RigDef::humanoid(&id, h, origin)
+                };
+                self.state.rigs.insert(id, rig);
+                Ok(())
+            }
+            "bone" => {
+                let bname = args.get(2).ok_or("missing bone name")?.clone();
+                let par_raw = args.get(3).map(|s| s.as_str()).unwrap_or("none");
+                let head = parse_vec3(args.get(4).map(|s| s.as_str()).unwrap_or("0,0,0"));
+                let tail = parse_vec3(args.get(5).map(|s| s.as_str()).unwrap_or("0,0.4,0"));
+                let parent = if par_raw == "none" || par_raw == "-" { None } else { Some(par_raw.to_string()) };
+                let rig = self.state.rigs.entry(id.clone()).or_insert_with(|| RigDef::empty(&id, [0.0; 3]));
+                let bone = BoneDef { name: bname.clone(), parent, head, tail, rot: [0.0; 3], pos_offset: [0.0; 3] };
+                if let Some(ex) = rig.bones.iter_mut().find(|b| b.name == bname) { *ex = bone; }
+                else { rig.bones.push(bone); }
+                Ok(())
+            }
+            "del" | "rm" => {
+                self.state.rigs.remove(&id);
+                Ok(())
+            }
+            _ => Err(format!("unknown rig command '{}'", sub)),
+        }
+    }
+
+    fn cmd_bind(&mut self, args: &[String]) -> Result<(), String> {
+        let target = args.first().ok_or("usage: bind <objId|all> <rigId> [smooth=2.8]")?;
+        let rig_id = args.get(1).ok_or("missing rig id")?;
+        let mut smooth = None;
+        for tok in args.get(2..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                if k == "smooth" || k == "s" { smooth = v.parse::<f32>().ok(); }
+            }
+        }
+        let ids: Vec<String> = if target == "all" {
+            self.state.objects.iter().filter(|o| o.rig_attach.is_none()).map(|o| o.id.clone()).collect()
+        } else {
+            if !self.state.objects.iter().any(|o| o.id == *target) {
+                return Err(format!("object '{}' not found", target));
+            }
+            vec![target.clone()]
+        };
+        let rig = self.state.rigs.get_mut(rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
+        if let Some(sp) = smooth { rig.smooth_power = sp.clamp(1.2, 8.0); }
+        for oid in ids {
+            if !rig.bindings.contains(&oid) {
+                rig.bindings.push(oid);
+            }
+        }
+        Ok(())
+    }
+
+    fn cmd_attach(&mut self, args: &[String]) -> Result<(), String> {
+        let obj_id = args.first().ok_or("usage: attach <objId> <rigId:boneName|none>")?;
+        let target = args.get(1).map(|s| s.as_str()).unwrap_or("none");
+        let obj = self.state.objects.iter_mut().find(|o| o.id == *obj_id).ok_or("object not found")?;
+        obj.rig_attach = if target == "none" || target == "-" { None } else { Some(target.to_string()) };
+        // Remove from skinned bindings if rigidly attached
+        for rig in self.state.rigs.values_mut() {
+            rig.bindings.retain(|b| b != obj_id);
+        }
+        Ok(())
+    }
+
+    fn cmd_pose(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args.first().ok_or("usage: pose <rigId> <boneName> r=rx,ry,rz [p=dx,dy,dz] | pose <rigId> reset")?;
+        let bone_name = args.get(1).ok_or("missing bone name or 'reset'")?;
+        let rig = self.state.rigs.get_mut(rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
+        if bone_name == "reset" {
+            for b in &mut rig.bones {
+                b.rot = [0.0; 3];
+                b.pos_offset = [0.0; 3];
+            }
+            return Ok(());
+        }
+        let bone = rig.bones.iter_mut().find(|b| b.name == *bone_name).ok_or_else(|| format!("bone '{}' not found", bone_name))?;
+        for tok in args.get(2..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "r" | "rot" => bone.rot = parse_vec3(v),
+                    "p" | "pos" => bone.pos_offset = parse_vec3(v),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn cmd_ik(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args.first().ok_or("usage: ik <rigId> <endBone> @tx,ty,tz")?;
+        let bone_name = args.get(1).ok_or("missing end bone name")?;
+        let tgt_str = args.get(2).ok_or("missing @tx,ty,tz target")?.trim_start_matches('@');
+        let target = parse_vec3(tgt_str);
+        let rig = self.state.rigs.get_mut(rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
+        solve_two_bone_ik(rig, bone_name, target)
+    }
+
+    pub fn active_clip(&self) -> Option<&AnimClip> {
+        self.state.clips.get(&self.state.timeline.active_clip)
+    }
+
+    pub fn find_rig_for_obj(&self, obj_id: &str) -> Option<&RigDef> {
+        self.state.rigs.values().find(|r| r.bindings.iter().any(|b| b == obj_id))
+    }
+
     pub fn world_matrix(&self, obj_id: &str) -> Mat4 {
+        self.world_matrix_at(obj_id, self.state.timeline.time)
+    }
+
+    pub fn world_matrix_at(&self, obj_id: &str, t: f32) -> Mat4 {
+        let clip = self.active_clip();
+        let map: HashMap<&str, &SceneObject> = self.state.objects.iter().map(|o| (o.id.as_str(), o)).collect();
+        let mut chain = Vec::new();
+        let mut curr = Some(obj_id);
+        let mut guard = 0;
+        while let Some(id) = curr {
+            if guard > 16 { break; }
+            guard += 1;
+            if let Some(o) = map.get(id) {
+                chain.push(*o);
+                curr = o.parent.as_deref();
+            } else {
+                break;
+            }
+        }
+        let mut mat = Mat4::identity();
+        // If root of chain is rigidly attached to a rig bone ("rigId:boneName"), start from animated bone matrix!
+        if let Some(root_obj) = chain.last() {
+            if let Some(ref attach) = root_obj.rig_attach {
+                if let Some((rid, bname)) = attach.split_once(':') {
+                    if let Some(rig) = self.state.rigs.get(rid) {
+                        if let Some(bi) = rig.bone_index(bname) {
+                            let (world_pose, _, _) = rig.compute_pose_matrices(clip, t);
+                            mat = world_pose[bi];
+                        }
+                    }
+                }
+            }
+        }
+        for o in chain.into_iter().rev() {
+            let mut pos = clip.and_then(|c| c.sample_target(&o.id, "pos", t)).unwrap_or(o.pos);
+            let mut rot = clip.and_then(|c| c.sample_target(&o.id, "rot", t)).unwrap_or(o.rot);
+            let scl = clip.and_then(|c| c.sample_target(&o.id, "scale", t)).unwrap_or(o.scale);
+            if let Some(ref a) = o.anim {
+                let at = t * a.speed;
+                pos[1] += (at * 2.5).sin() * a.bob;
+                rot[0] += a.rx * at;
+                rot[1] += a.ry * at;
+                rot[2] += a.rz * at;
+            }
+            mat = mat.mul(Mat4::from_trs(pos, rot, scl));
+        }
+        mat
+    }
+
+    pub fn rest_world_matrix(&self, obj_id: &str) -> Mat4 {
         let map: HashMap<&str, &SceneObject> = self.state.objects.iter().map(|o| (o.id.as_str(), o)).collect();
         let mut chain = Vec::new();
         let mut curr = Some(obj_id);
@@ -917,12 +1382,30 @@ impl SceneEngine {
     }
 
     pub fn build_all_meshes(&self) -> Vec<(&SceneObject, Arc<Mesh>, Mat4)> {
+        self.build_all_meshes_at(self.state.timeline.time)
+    }
+
+    pub fn build_all_meshes_at(&self, t: f32) -> Vec<(&SceneObject, Arc<Mesh>, Mat4)> {
+        let clip = self.active_clip();
+        let mut rig_skins: HashMap<&str, Vec<Mat4>> = HashMap::new();
+        for (rid, rig) in &self.state.rigs {
+            let (_, _, skin_mats) = rig.compute_pose_matrices(clip, t);
+            rig_skins.insert(rid.as_str(), skin_mats);
+        }
         let mut out = Vec::new();
         for obj in &self.state.objects {
             if !obj.visible { continue; }
             let m = self.get_object_mesh(obj);
-            let wm = self.world_matrix(&obj.id);
-            out.push((obj, m, wm));
+            if let Some(rig) = self.find_rig_for_obj(&obj.id) {
+                let rest_wm = self.rest_world_matrix(&obj.id);
+                let sw = compute_auto_skin_weights(&m, rest_wm, rig);
+                let skins = &rig_skins[rig.id.as_str()];
+                let deformed = apply_lbs_skinning_world(&m, rest_wm, skins, &sw);
+                out.push((obj, Arc::new(deformed), Mat4::identity()));
+            } else {
+                let wm = self.world_matrix_at(&obj.id, t);
+                out.push((obj, m, wm));
+            }
         }
         out
     }
@@ -940,7 +1423,20 @@ impl SceneEngine {
             if mat.clearcoat > 0.01 { s.push_str(&format!(" cc={}", fmt_f(mat.clearcoat))); }
             if mat.sss > 0.01 { s.push_str(&format!(" sss={}", fmt_f(mat.sss))); }
             if let Some(ref tex) = mat.texture { s.push_str(&format!(" tex={}", tex.format_compact())); }
+            if let Some(ref vfx) = mat.vfx { s.push_str(&format!(" vfx={} blend={}", vfx, mat.blend)); }
             lines.push(s);
+        }
+        for (vid, stack) in &self.state.vfx_stacks {
+            lines.push(format!("vfx {} new blend={} dur={}", vid, stack.blend, fmt_f(stack.duration)));
+            for l in &stack.layers {
+                lines.push(format!(
+                    "vfx {} add {} {} blend={} c1={} c2={} scale={},{} pan={},{} rot={} polar={} warp={} start={} dur={} interval={} erode={} edge={} i={} o={} seed={}",
+                    vid, l.id, l.pattern, l.blend, l.c1, l.c2, fmt_f(l.scale[0]), fmt_f(l.scale[1]),
+                    fmt_f(l.pan[0]), fmt_f(l.pan[1]), fmt_f(l.rot), if l.polar { 1 } else { 0 }, fmt_f(l.warp),
+                    fmt_f(l.start), fmt_f(l.dur), fmt_f(l.interval), fmt_f(l.erode), fmt_f(l.edge_glow),
+                    fmt_f(l.intensity), fmt_f(l.opacity), l.seed
+                ));
+            }
         }
         for o in &self.state.objects {
             if o.kind == "custom" {
@@ -966,6 +1462,32 @@ impl SceneEngine {
             if let Some(ref par) = o.parent { s.push_str(&format!(" parent={}", par)); }
             for m in &o.mods { s.push_str(&format!(" mod={}", m)); }
             lines.push(s);
+            if let Some(ref att) = o.rig_attach {
+                lines.push(format!("attach {} {}", o.id, att));
+            }
+        }
+        for (rid, rig) in &self.state.rigs {
+            for b in &rig.bones {
+                let par = b.parent.as_deref().unwrap_or("none");
+                lines.push(format!("rig {} bone {} {} {} {}", rid, b.name, par, fmt_v3(b.head), fmt_v3(b.tail)));
+                if b.rot.iter().any(|&v| v.abs() > 1e-3) || b.pos_offset.iter().any(|&v| v.abs() > 1e-4) {
+                    lines.push(format!("pose {} {} r={} p={}", rid, b.name, fmt_v3(b.rot), fmt_v3(b.pos_offset)));
+                }
+            }
+            for bid in &rig.bindings {
+                lines.push(format!("bind {} {} smooth={}", bid, rid, fmt_f(rig.smooth_power)));
+            }
+        }
+        for (cname, clip) in &self.state.clips {
+            lines.push(format!("clip {} dur={}", cname, fmt_f(clip.duration)));
+            for tr in &clip.tracks {
+                for k in &tr.keys {
+                    lines.push(format!("key {} {} {} {} ease={}", tr.target, tr.prop, fmt_f(k.time), fmt_v3(k.value), k.ease));
+                }
+            }
+        }
+        if !self.state.clips.is_empty() || !self.state.vfx_stacks.is_empty() {
+            lines.push(format!("timeline dur={} t={} clip={}", fmt_f(self.state.timeline.duration), fmt_f(self.state.timeline.time), self.state.timeline.active_clip));
         }
         lines.push(format!(
             "cam @{} -> {} fov={}",
@@ -996,8 +1518,10 @@ impl SceneEngine {
         let est_obj_tokens = (verts * 28 + tris * 16) / 4;
 
         let mut out = format!(
-            "SCENE v={} env={} objs={} mats={} verts={} tris={} dsl~{}tok (vs OBJ~{}tok)\n",
-            self.state.version, self.state.env, self.state.objects.len(), self.state.materials.len(), verts, tris, dsl_tokens, est_obj_tokens
+            "SCENE v={} env={} objs={} mats={} vfx={} rigs={} clips={} t={:.2}s verts={} tris={} dsl~{}tok (vs OBJ~{}tok)\n",
+            self.state.version, self.state.env, self.state.objects.len(), self.state.materials.len(),
+            self.state.vfx_stacks.len(), self.state.rigs.len(), self.state.clips.len(), self.state.timeline.time,
+            verts, tris, dsl_tokens, est_obj_tokens
         );
         if !built.is_empty() {
             out.push_str(&format!("BOUNDS min=({}) max=({})\n", fmt_v3(bmin.to_arr()), fmt_v3(bmax.to_arr())));
@@ -1026,16 +1550,16 @@ impl SceneEngine {
     }
 }
 
-pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~290 tokens)
+pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~340 tokens)
 Commands separated by `;` or newline.
-Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|capsule|ico|dodeca|ring|lathe|extrude|tube|spring|loft|sdf|terrain|gear|arch|stairs|text
+Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|capsule|ico|dodeca|ring|lathe|extrude|tube|spring|loft|sdf|terrain|gear|arch|stairs|text|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring
 Syntax: `<prim> <id> [params] [@x,y,z] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
-Special: `lathe "x0,y0;x1,y1;..." seg` | `extrude "x0,y0;..." depth` (concave OK) | `tube "x,y,z;..." r seg` | `text id "HI" depth size` | `terrain w,d,amp,scale,seg,seed` | `import id path.obj`
 Modifiers (`mod <id> <spec>`): `subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|uv:box,1|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
-CSG & AI Layout: `bool union|sub|inter <idA> <idB> [outId]`, `ground <id|all> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz|center]`, `fit <id> w,h,d`, `join <outId> id1,id2`, `scatter <src> on <surf> count [seed] [smin,smax]`
-Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2,s=4,b=0.6,seed=1,res=256]`
-Textures: `noise|brick|wood|marble|voronoi|grid|circuit|rust|fabric|checker|stripes|brushed|carbon|tiles|plaster|scales|gradient|solid`
-Scene: `move|rot|scale <id> x,y,z`, `clone <src> <new> [@x,y,z]`, `del|hide|show <id>`, `parent <c> <p>`, `light <id> dir|point @x,y,z c=#hex i=1.5`, `cam @x,y,z -> tx,ty,tz fov=45`, `env studio|sunset|night|day|clay|neon`, `preset <name>`, `anim <id> ry=45 bob=0.1`, `clear`, `undo`, `redo`."#;
+CSG & Layout: `bool union|sub|inter <A> <B> [out]`, `ground <id|all> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz]`, `fit <id> w,h,d`, `join <out> a,b`, `scatter <src> on <surf> N [seed]`
+Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2,s=4,b=0.6] [vfx=stackId blend=add|alpha]`
+VFX Stack (AAA layered): `vfx <id> template fireball|slash|portal|shockwave|lightning|aura`, `vfx <id> add <lid> <fbm|voronoi|ridged|ring|radial|slash|swirl|flames|sparks|hex> [blend=add|alpha|mul|screen|erode|distort] [c1=#hex c2=#hex pan=u,v rot=deg polar=1 warp=0.2 start=0 dur=1.2 interval=1.8 erode=0.6 edge=1.2 i=2.5]`, `vfx <id> bind <matId>`
+Rig & Anim: `rig <id> humanoid|quadruped [h=1.8] [@x,y,z]`, `bind <obj|all> <rigId>`, `attach <obj> <rig:bone>`, `pose <rig> <bone> r=rx,ry,rz`, `ik <rig> <bone> @x,y,z`, `anim_preset <rig> idle|walk|run|slash|jump|wave`, `clip <name> dur=2`, `key <obj|rig:bone> pos|rot|scale <t> x,y,z [ease=smooth]`, `time <sec>`
+Scene: `move|rot|scale <id> x,y,z`, `clone <src> <new> [@x,y,z]`, `del|hide|show <id>`, `parent <c> <p>`, `light <id> dir|point @x,y,z c=#hex i=1.5`, `cam @x,y,z -> tx,ty,tz fov=45`, `env studio|sunset|night|day|clay|neon`, `preset <name>`, `clear`, `undo`, `redo`."#;
 
 fn split_statements(script: &str) -> Vec<String> {
     let mut out = Vec::new();

@@ -19,6 +19,10 @@ pub fn list_presets() -> Vec<(&'static str, &'static str)> {
         ("lamp", "Articulated brass desk lamp with warm glowing bulb"),
         ("mug", "Lathe-turned ceramic coffee mug with smooth Catmull-Rom handle"),
         ("chess_pawn", "Lathe-turned polished marble chess pawn"),
+        ("vfx_fireball", "AAA layered VFX inferno fireball: flowmap distortion + flames + Voronoi plasma + interval shockwave"),
+        ("vfx_slash", "AAA action-RPG sword slash VFX: layered crescent ribbon + dissolve edge glow + interval impact ring"),
+        ("vfx_portal", "AAA arcane dimensional portal: polar-UV vortex + Voronoi caustics + interval energy rings"),
+        ("hero_rig", "Rigged AAA warrior character with 19-bone humanoid skeleton, auto-skinning, slash anim & sword VFX"),
     ]
 }
 
@@ -133,7 +137,7 @@ light rim dir @-6,3,-5 c=#ff4da6 i=1.0
 light cyan_pt point @0,1.62,1.5 c=#00e8ff i=1.5
 light rear_pt point @0,1.62,-1.1 c=#ff6622 i=1.4
 mat hull #ccd6e2 r=0.24 m=0.86 tex=brushed:#d8e2ee,#9aa6b6,s=3,b=0.14
-mat carbon #222731 r=0.36 m=0.58 tex=carbon:#282f3b,#191e26,s=2,b=0.12
+mat carbon #242b38 r=0.34 m=0.58 tex=carbon:#364052,#161b23,s=3,b=0.16
 mat gold #e5b646 r=0.2 m=0.95
 mat cyan #00f0ff r=0.08 m=0.1 e=#00e8ff ei=3.2
 mat orange #ff6a22 r=0.1 m=0.1 e=#ff5500 ei=2.8
@@ -294,19 +298,19 @@ cam @5.6,3.4,6.4 -> 0,1.4,0"#),
         "tree" => Some(r#"clear; env day
 light sun dir @6,9,5 c=#fff4d6 i=1.55
 light sky dir @-5,6,-6 c=#88c4ff i=0.7
-mat bark #6b4528 r=0.92 m=0.0 tex=wood:#784e2e,#4a2d18,s=4,b=0.25
-mat leaf_deep #246b31 r=0.92 m=0.0 sss=0.45
-mat leaf_mid #3fa638 r=0.9 m=0.0 sss=0.58
-mat leaf_hi #79cc3e r=0.88 m=0.0 sss=0.68
-mat grass #4e9638 r=0.92 m=0.0 sss=0.25
-mat soil #5c432d r=0.95 m=0.0
-mat rock #888f96 r=0.88 m=0.02
+mat bark #754a2b r=0.92 m=0.0 tex=bark:#885734,#291509,s=2,b=0.65
+mat leaf_deep #246b31 r=0.92 m=0.0 sss=0.45 tex=foliage:#1a4f23,#3c943a,s=2,b=0.28
+mat leaf_mid #3fa638 r=0.9 m=0.0 sss=0.58 tex=foliage:#28732b,#68c744,s=2,b=0.26
+mat leaf_hi #79cc3e r=0.88 m=0.0 sss=0.68 tex=foliage:#459936,#9be653,s=2,b=0.24
+mat grass #4e9638 r=0.92 m=0.0 sss=0.25 tex=noise:#347026,#64b842,s=9,b=0.26
+mat soil #5c432d r=0.95 m=0.0 tex=plaster:#724f32,#352113,s=4,b=0.55
+mat rock #888f96 r=0.88 m=0.02 tex=plaster:#a0a8b0,#494f57,s=4,b=0.55
 mat mush_cap #d92e28 r=0.55 m=0.0 cc=0.25
 mat cream #f2ead8 r=0.88 m=0.0
 mat blossom #ffd659 r=0.65 e=#ffcc33 ei=0.5
 # Sculpted Stylized Meadow Island Base (Grass Cap + Brown Earth Underside!)
-rcyl earth_base 2.25,2.05,0.3,0.08,48 @0,0.15,0 m=soil
-sdf mound "ell:0,0.32,0,2.35,0.22,2.35|s+0.2:ell:0.75,0.36,0.45,0.95,0.16,0.85|s+0.2:ell:-0.8,0.35,-0.5,1.0,0.15,0.9" 42 @0,0,0 m=grass
+rcyl earth_base 2.12,1.94,0.34,0.08,48 @0,0.17,0 m=soil
+sdf mound "ell:0,0.35,0,2.36,0.22,2.36|s+0.2:ell:0.75,0.39,0.45,0.95,0.16,0.85|s+0.2:ell:-0.8,0.38,-0.5,1.0,0.15,0.9" 42 @0,0,0 m=grass
 # Seamless Sculpted SDF Curved Trunk + 5 Flared Organic Roots + 4 Curving Boughs!
 sdf trunk "cap:0,0.42,0,-0.08,1.45,0.04,0.36,0.23|s+0.18:cap:-0.08,1.45,0.04,0.04,2.35,-0.05,0.23,0.15|s+0.16:cap:0,0.52,0,0.88,0.36,0.38,0.19,0.07|s+0.16:cap:0,0.52,0,-0.84,0.34,0.44,0.18,0.07|s+0.16:cap:0,0.52,0,0.28,0.34,-0.82,0.18,0.07|s+0.16:cap:0,0.52,0,-0.62,0.36,-0.64,0.17,0.07|s+0.16:cap:0,0.52,0,0.55,0.36,0.75,0.16,0.06|s+0.18:cap:-0.02,1.85,0,0.88,2.65,0.35,0.15,0.08|s+0.18:cap:-0.02,1.92,0,-0.92,2.72,0.22,0.15,0.08|s+0.18:cap:0.02,2.0,-0.04,0.18,2.75,-0.88,0.14,0.07|s+0.16:cap:-0.04,2.15,0.02,-0.32,2.98,-0.45,0.12,0.07" 48 @0,0,0 m=bark
 # Layered Ghibli/Pixar Stylized Puffy Cloud Foliage Canopy (3 vibrant harmonious matte tones!)
@@ -329,15 +333,15 @@ cam @5.2,3.05,6.8 -> 0,2.08,0 fov=38"#),
         "forest" => Some(r#"clear; env day
 light sun dir @6,9,5 c=#fff2d4 i=1.55
 light sky dir @-5,6,-6 c=#84c0ff i=0.72
-mat grass #4d9638 r=0.92 m=0.0 sss=0.22
-mat dirt #6e4b30 r=0.95 m=0.0
-mat bark #694226 r=0.92 m=0.0 tex=wood:#784c2c,#472b16,s=4,b=0.22
-mat oak_d #236830 r=0.92 m=0.0 sss=0.45
-mat oak_l #4bb33c r=0.9 m=0.0 sss=0.58
-mat pine_m #1c5936 r=0.92 m=0.0 sss=0.35
-mat sakura_d #db5c8f r=0.9 m=0.0 sss=0.55
-mat sakura_l #f28eb5 r=0.88 m=0.0 sss=0.65
-mat stone #857f75 r=0.9 m=0.0
+mat grass #4d9638 r=0.92 m=0.0 sss=0.22 tex=noise:#347026,#63b642,s=10,b=0.26
+mat dirt #6e4b30 r=0.95 m=0.0 tex=plaster:#7a5334,#3a2415,s=4,b=0.55
+mat bark #694226 r=0.92 m=0.0 tex=bark:#865532,#281408,s=2,b=0.65
+mat oak_d #236830 r=0.92 m=0.0 sss=0.45 tex=foliage:#194e23,#3d943a,s=2,b=0.28
+mat oak_l #4bb33c r=0.9 m=0.0 sss=0.58 tex=foliage:#2e7d2e,#77d44a,s=2,b=0.26
+mat pine_m #1c5936 r=0.92 m=0.0 sss=0.35 tex=foliage:#113b22,#32824d,s=3,b=0.30
+mat sakura_d #db5c8f r=0.9 m=0.0 sss=0.55 tex=foliage:#b53b6e,#f588b3,s=2,b=0.26
+mat sakura_l #f28eb5 r=0.88 m=0.0 sss=0.65 tex=foliage:#d66594,#ffc6dc,s=2,b=0.24
+mat stone #857f75 r=0.9 m=0.0 tex=plaster:#9f998e,#4d4841,s=4,b=0.52
 mat mush #db2d26 r=0.55 m=0.0 cc=0.25
 mat cream #f0e8d6 r=0.88 m=0.0
 # Stylized Diorama Meadow Island (Visible Brown Earth Cliff + Lush Grass Turf Cap!)
@@ -418,8 +422,8 @@ cam @3.0,2.0,3.2 -> 0,0.75,0"#),
         "island" => Some(r#"clear; env day
 mat grass #4e8a3e r=0.85 tex=noise:#5a9c48,#336129,s=4,b=0.4
 mat rock #69635d r=0.92 tex=voronoi:#7a736c,#3d3935,s=4,b=0.6
-mat bark #5c3a21 r=0.9 tex=wood:#664126,#3b2312,s=4,b=0.5
-mat leaf #347832 r=0.8
+mat bark #5c3a21 r=0.9 tex=bark:#6e4628,#341d0e,s=3,b=0.5
+mat leaf #347832 r=0.88 tex=foliage:#246026,#52a442,s=2,b=0.3
 terrain top 5.5,5.5,0.65,0.55,28,3 @0,0.1,0 m=grass
 cone base 2.75,2.6,14 @0,-1.25,0 r=180,0,0 m=rock; mod base noise:0.25,1.8,7
 cyl t1 0.1,0.15,1.0 @-0.8,0.7,0.4 m=bark
@@ -451,6 +455,98 @@ cam @2.2,1.5,2.5 -> 0,0.58,0"#),
 mat marble #d8d2c6 r=0.18 m=0.04 tex=marble:#e2dcd0,#9c9486,s=3,b=0.18
 lathe pawn 0,0;0.55,0;0.55,0.14;0.42,0.24;0.24,0.4;0.17,1.05;0.3,1.12;0.16,1.22;0.3,1.42;0.32,1.6;0.2,1.78;0,1.82 40 @0,0,0 m=marble
 cam @2.4,1.8,2.9 -> 0,0.9,0"#),
+
+        "vfx_fireball" => Some(r#"clear; env night
+light key dir @5,8,6 c=#ffd0a0 i=0.9
+light fire_pt point @0,1.35,0 c=#ff6611 i=3.2
+mat obsidian #1d2028 r=0.45 m=0.3 tex=plaster:#282d38,#151820,s=4,b=0.25
+mat core_mat #ffaa22 r=0.1 e=#ff6600 ei=2.4
+vfx inferno template fireball
+vfx shock template shockwave
+mat fx_inferno #ff5500 vfx=inferno blend=add
+mat fx_shock #ff4400 vfx=shock blend=add
+rcyl altar 1.55,1.75,0.16,0.04,40 @0,0.08,0 m=obsidian
+sphere core 0.42,32,22 @0,1.32,0 r=0,180,0 m=core_mat
+vfx_dome aura_shell 0.92,1.15,32,16 @0,0.92,0 m=fx_inferno
+vfx_ring impact_ring 0.0,1.85,40 @0,0.19,0 m=fx_shock
+vfx_quad ember_a 2.1,2.2 @0,1.42,0 r=0,35,0 m=fx_inferno
+vfx_quad ember_b 2.1,2.2 @0,1.42,0 r=0,-55,0 m=fx_inferno
+anim aura_shell ry=48 bob=0.06 speed=1.0
+timeline dur=2.2 t=0.48
+cam @4.1,2.6,4.8 -> 0,1.08,0 fov=40"#),
+
+        "vfx_slash" => Some(r#"clear; env night
+light key dir @5,8,6 c=#cce6ff i=1.0
+light slash_pt point @0,1.2,0.5 c=#00d4ff i=2.8
+mat dark_stone #202530 r=0.55 m=0.2 tex=plaster:#29303e,#171b24,s=4,b=0.2
+mat steel #d8e4f0 r=0.18 m=0.95 tex=brushed:#e4eef8,#9cb0c4,s=3,b=0.12
+mat rune_glow #00f0ff r=0.1 e=#00ddff ei=3.4
+vfx blade_fx template slash
+vfx impact_fx template shockwave
+vfx impact_fx set ring_primary c1=#0055ff c2=#aaf8ff
+vfx impact_fx set ring_echo c1=#0033cc c2=#00eeff
+vfx impact_fx set cracks c1=#0066ff c2=#88ffff
+mat fx_slash #00ccff vfx=blade_fx blend=add
+mat fx_ring #00aaff vfx=impact_fx blend=add
+rcyl base 1.65,1.8,0.12,0.03,40 @0,0.06,0 m=dark_stone
+# Floating Energy Greatsword + Sweeping AAA Layered Slash Ribbon
+rbox blade 0.14,1.35,0.035,0.012,2 @-0.75,1.25,0.2 r=12,18,-58 m=steel
+rbox blade_core 0.04,1.18,0.042,0.008,2 @-0.75,1.25,0.2 r=12,18,-58 m=rune_glow
+rbox guard 0.42,0.07,0.09,0.02,2 @-1.32,0.9,0.32 r=12,18,-58 m=steel
+vfx_arc slash_main 0.62,1.92,235,34,40 @0,1.22,0 r=18,-15,-12 m=fx_slash
+vfx_arc slash_echo 0.85,1.55,190,-20,32 @0,1.08,0 r=-10,12,8 m=fx_slash
+vfx_ring ground_wave 0.0,1.72,40 @0,0.15,0 m=fx_ring
+timeline dur=1.6 t=0.45
+cam @4.0,2.7,4.7 -> 0,0.95,0 fov=40"#),
+
+        "vfx_portal" => Some(r#"clear; env neon
+light key dir @5,8,6 c=#d8ccff i=0.95
+light portal_pt point @0,1.7,0.6 c=#66aaff i=3.0
+mat rune_stone #2c3140 r=0.62 m=0.18 tex=brick:#394054,#1e222d,s=5,b=0.35
+mat gold #e0b44a r=0.22 m=0.94
+vfx portal_fx template portal
+vfx shield_fx template aura
+mat fx_portal #6622ff vfx=portal_fx blend=add
+mat fx_aura #00ccff vfx=shield_fx blend=add
+rcyl dais 1.85,2.05,0.18,0.04,44 @0,0.09,0 m=rune_stone
+arch gate 2.5,2.95,0.42,0.36 @0,0.18,0 m=rune_stone
+torus frame_ring 0.86,0.055,16,44 @0,1.62,0 r=90,0,0 m=gold
+vfx_quad portal_disc 1.78,1.78 @0,1.62,0.02 m=fx_portal
+vfx_ring ground_sigil 0.0,1.78,44 @0,0.2,0 m=fx_aura
+anim ground_sigil ry=22 speed=1.0
+timeline dur=3.0 t=0.65
+cam @4.1,2.4,5.2 -> 0,1.4,0 fov=40"#),
+
+        "hero_rig" => Some(r#"clear; env studio
+light key dir @5,9,6 c=#fff4e4 i=1.45
+light rim dir @-6,4,-5 c=#66b8ff i=1.0
+light blade_pt point @-0.7,1.25,0.6 c=#00e8ff i=1.6
+mat armor #3b4b63 r=0.28 m=0.82 tex=brushed:#4c5e7a,#2b374a,s=3,b=0.14
+mat undersuit #1f242d r=0.65 m=0.15 tex=carbon:#282e3a,#181c24,s=3,b=0.12
+mat accent #e66824 r=0.26 m=0.35
+mat gold #e2b444 r=0.2 m=0.95
+mat visor #00f0ff r=0.08 e=#00e8ff ei=3.2
+vfx slash_fx template slash
+mat fx_slash #00ccff vfx=slash_fx blend=add
+# Sculpted Stylized AAA Hero Body (aligned to 1.8m humanoid rig!)
+sdf hero_body "ell:0,1.28,0,0.23,0.26,0.15|s+0.07:ell:0,0.98,0,0.18,0.14,0.13|s+0.05:cap:0,1.42,0,0,1.56,0,0.07,0.06|s+0.04:sph:0,1.68,0,0.145|s+0.06:cap:0.18,1.40,0,0.41,1.18,0,0.075,0.06|s+0.05:cap:0.41,1.18,0,0.56,0.96,0.04,0.058,0.048|s+0.04:sph:0.61,0.90,0.05,0.055|s+0.06:cap:-0.18,1.40,0,-0.41,1.18,0,0.075,0.06|s+0.05:cap:-0.41,1.18,0,-0.56,0.96,0.04,0.058,0.048|s+0.04:sph:-0.61,0.90,0.05,0.055|s+0.06:cap:0.11,0.92,0,0.12,0.49,0.02,0.095,0.072|s+0.05:cap:0.12,0.49,0.02,0.12,0.09,-0.02,0.068,0.052|s+0.04:box:0.12,0.05,0.05,0.06,0.045,0.11,0.02|s+0.06:cap:-0.11,0.92,0,-0.12,0.49,0.02,0.095,0.072|s+0.05:cap:-0.12,0.49,0.02,-0.12,0.09,-0.02,0.068,0.052|s+0.04:box:-0.12,0.05,0.05,0.06,0.045,0.11,0.02" 42 m=armor
+rbox chest_core 0.16,0.16,0.06,0.02,2 @0,1.32,0.14 m=visor
+rbox visor_bar 0.18,0.05,0.06,0.015,2 @0,1.69,0.13 m=visor
+# 19-Bone Game Humanoid Rig + Smooth Auto-Skinning (with L/R limb isolation)
+rig hero humanoid h=1.8 @0,0,0
+bind hero_body hero smooth=4.8
+bind chest_core hero smooth=5.5
+bind visor_bar hero smooth=5.5
+# Energy Greatsword rigidly attached to right hand bone!
+rbox sword_blade 0.08,0.92,0.024,0.008,2 @0,-0.46,0.04 r=0,0,0 m=visor
+rbox sword_guard 0.24,0.05,0.06,0.012,2 @0,-0.02,0.04 m=gold
+attach sword_blade hero:hand_r
+attach sword_guard hero:hand_r
+# Sweeping Layered AAA Slash VFX aligned with the forward sword swing
+vfx_arc slash_arc 0.52,1.48,205,26,36 @-0.08,1.15,0.42 r=22,-32,-18 m=fx_slash
+anim_preset hero slash
+timeline dur=1.6 t=0.58 clip=slash
+cam @3.1,2.0,4.2 -> -0.1,0.95,0.1 fov=40"#),
 
         _ => None,
     }

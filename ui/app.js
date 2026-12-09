@@ -1,5 +1,4 @@
-// AIBlend Pro — Zero-Dependency Native WebGL2 PBR Viewport
-// Features: 3D Click Picking, Blender G/R/S (+ X/Y/Z) Modal Transforms, 6 Dynamic Lights, Live Animation, SSE Sync
+// MeshForge Studio — Zero-Dependency Native WebGL2 PBR + AAA Layered VFX + GPU Skinning & Rigging Viewport
 (() => {
   const $ = (id) => document.getElementById(id);
 
@@ -10,6 +9,11 @@
     spec: "",
     meshes: [],
     selectedId: null,
+    selectedVfx: null,
+    selectedVfxLayer: null,
+    selectedRig: null,
+    selectedBone: null,
+    showBones: true,
     shadeMode: "pbr",
     turntable: false,
     playing: true,
@@ -20,7 +24,9 @@
     texCache: new Map(),
     objCounter: 1,
     matCounter: 1,
-    modal: null, // { mode: 'G'|'R'|'S', axis: null|'x'|'y'|'z', startX, startY, origPos, origRot, origScale, curPos, curRot, curScale }
+    vfxCounter: 1,
+    rigCounter: 1,
+    modal: null,
   };
 
   // --- Matrix & Ray Math ---
@@ -52,6 +58,14 @@
       -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
       1,
     ]);
+  }
+
+  function identMat4() {
+    return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+  }
+
+  function fromTrans(t) {
+    return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, t[0],t[1],t[2],1]);
   }
 
   function mulMat4(a, b) {
@@ -138,6 +152,75 @@
     return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
   }
 
+  // --- Keyframe Clip Sampling & Skeleton Evaluation (Matches Rust 1:1) ---
+  function evalEase(ease, u) {
+    const x = Math.max(0, Math.min(1, u));
+    if (ease === "step") return x < 1 ? 0 : 1;
+    if (ease === "ease_in" || ease === "in") return x * x * x;
+    if (ease === "ease_out" || ease === "out") return 1 - Math.pow(1 - x, 3);
+    if (ease === "smooth" || ease === "ease" || ease === "cubic") return x * x * (3 - 2 * x);
+    return x;
+  }
+
+  function sampleClipTarget(clip, target, prop, t) {
+    if (!clip || !clip.tracks) return null;
+    const tr = clip.tracks.find((x) => x.target === target && x.prop === prop);
+    if (!tr || !tr.keys || !tr.keys.length) return null;
+    const keys = tr.keys;
+    if (keys.length === 1 || t <= keys[0].time) return keys[0].value;
+    const last = keys[keys.length - 1];
+    if (t >= last.time) return last.value;
+    for (let i = 0; i < keys.length - 1; i++) {
+      const k0 = keys[i], k1 = keys[i + 1];
+      if (t >= k0.time && t <= k1.time) {
+        const u = (t - k0.time) / Math.max(1e-6, k1.time - k0.time);
+        const e = evalEase(k0.ease, u);
+        return [
+          k0.value[0] + (k1.value[0] - k0.value[0]) * e,
+          k0.value[1] + (k1.value[1] - k0.value[1]) * e,
+          k0.value[2] + (k1.value[2] - k0.value[2]) * e,
+        ];
+      }
+    }
+    return last.value;
+  }
+
+  function computeRigPose(rig, clip, t) {
+    const bones = rig.bones || [];
+    const n = bones.length;
+    const idxMap = new Map(bones.map((b, i) => [b.name, i]));
+    const worldPose = new Array(n);
+    const skinFlat = new Float32Array(32 * 16);
+    for (let k = 0; k < 32; k++) { skinFlat.set(identMat4(), k * 16); }
+    const computed = new Array(n).fill(false);
+
+    for (let pass = 0; pass < n; pass++) {
+      let prog = false;
+      for (let i = 0; i < n; i++) {
+        if (computed[i]) continue;
+        const b = bones[i];
+        const pi = b.parent != null && idxMap.has(b.parent) ? idxMap.get(b.parent) : -1;
+        if (pi >= 0 && !computed[pi]) continue;
+        const tk = `${rig.id}:${b.name}`;
+        const aRot = sampleClipTarget(clip, tk, "rot", t) || [0, 0, 0];
+        const aPos = sampleClipTarget(clip, tk, "pos", t) || [0, 0, 0];
+        const rot = [b.rot[0] + aRot[0], b.rot[1] + aRot[1], b.rot[2] + aRot[2]];
+        const poff = [b.pos_offset[0] + aPos[0], b.pos_offset[1] + aPos[1], b.pos_offset[2] + aPos[2]];
+        const base = pi >= 0
+          ? [b.head[0] - bones[pi].head[0], b.head[1] - bones[pi].head[1], b.head[2] - bones[pi].head[2]]
+          : b.head;
+        const local = fromTRS([base[0] + poff[0], base[1] + poff[1], base[2] + poff[2]], rot, [1, 1, 1]);
+        worldPose[i] = pi >= 0 ? mulMat4(worldPose[pi], local) : local;
+        const invBind = fromTrans([-b.head[0], -b.head[1], -b.head[2]]);
+        if (i < 32) skinFlat.set(mulMat4(worldPose[i], invBind), i * 16);
+        computed[i] = true;
+        prog = true;
+      }
+      if (!prog) break;
+    }
+    return { worldPose, skinFlat, idxMap };
+  }
+
   // --- WebGL2 Setup ---
   const canvas = $("glCanvas");
   const gl = canvas.getContext("webgl2", { antialias: true, preserveDrawingBuffer: true });
@@ -158,20 +241,36 @@
     return p;
   }
 
+  // Vertex Shader with GPU Linear Blend Skinning (up to 32 bones!)
   const meshVS = `#version 300 es
   precision highp float;
   layout(location=0) in vec3 aPos;
   layout(location=1) in vec3 aNorm;
   layout(location=2) in vec2 aUv;
+  layout(location=3) in vec4 aJoints;
+  layout(location=4) in vec4 aWeights;
   uniform mat4 uVP;
   uniform mat4 uModel;
+  uniform int uSkinned;
+  uniform mat4 uBoneMats[32];
   out vec3 vWorldPos;
   out vec3 vNorm;
   out vec2 vUv;
   void main() {
     vec4 wp = uModel * vec4(aPos, 1.0);
+    vec3 wn = normalize(mat3(uModel) * aNorm);
+    if (uSkinned == 1) {
+      int j0 = int(aJoints.x + 0.5);
+      int j1 = int(aJoints.y + 0.5);
+      int j2 = int(aJoints.z + 0.5);
+      int j3 = int(aJoints.w + 0.5);
+      mat4 skinM = uBoneMats[j0] * aWeights.x + uBoneMats[j1] * aWeights.y
+                 + uBoneMats[j2] * aWeights.z + uBoneMats[j3] * aWeights.w;
+      wp = skinM * wp;
+      wn = normalize(mat3(skinM) * wn);
+    }
     vWorldPos = wp.xyz;
-    vNorm = normalize(mat3(uModel) * aNorm);
+    vNorm = wn;
     vUv = aUv;
     gl_Position = uVP * wp;
   }`;
@@ -197,8 +296,8 @@
   uniform vec3 uSkyTop;
   uniform vec3 uSkyBot;
   uniform int uLightCount;
-  uniform vec4 uLightPos[6];  // xyz, w=1 dir / 0 point
-  uniform vec4 uLightCol[6];  // rgb, w=intensity
+  uniform vec4 uLightPos[6];
+  uniform vec4 uLightCol[6];
   out vec4 fragColor;
 
   void main() {
@@ -231,7 +330,6 @@
     vec3 R = reflect(-V, N);
     vec3 F0 = mix(vec3(0.04), albedo, metal);
 
-    // Studio IBL approximation
     float hemi = N.y * 0.5 + 0.5;
     vec3 envDiff = mix(uSkyBot * 0.25, uSkyTop * 0.75 + 0.18, hemi);
     float specLobe = pow(max(dot(R, normalize(vec3(0.55, 0.72, 0.42))), 0.0), mix(36.0, 2.5, rough));
@@ -267,11 +365,234 @@
     if (uShadeMode == 0) col += pow(uEmissive, vec3(2.2)) * uEmissiveInt * 2.2;
     if (uSelected == 1) col += vec3(1.0, 0.45, 0.05) * (0.14 + pow(1.0 - ndv, 3.0) * 0.6);
 
-    // ACES Filmic Tone Mapping + Gamma
     col *= 1.1;
     col = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), 0.0, 1.0);
     col = pow(col, vec3(1.0 / 2.2));
     fragColor = vec4(col, uOpacity);
+  }`;
+
+  // AAA Real-Time GPU Multi-Layer VFX Shader (up to 8 stacked procedural textures + flowmap distortion + intervals!)
+  const vfxFS = `#version 300 es
+  precision highp float;
+  in vec3 vWorldPos;
+  in vec3 vNorm;
+  in vec2 vUv;
+  uniform float uTime;
+  uniform float uStackDur;
+  uniform int uLayerCount;
+  uniform int uPat[8];       // 0:fbm 1:voronoi 2:ridged 3:ring 4:radial 5:slash 6:swirl 7:flames 8:sparks 9:hex 10:scanline 11:gradient
+  uniform int uBlend[8];     // 0:add 1:alpha 2:mul 3:screen 4:erode 5:distort
+  uniform vec3 uC1[8];
+  uniform vec3 uC2[8];
+  uniform vec4 uScalePan[8]; // sx, sy, px, py
+  uniform vec4 uRpwSeed[8];  // rot, polar, warp, seed
+  uniform vec4 uTimeEnv[8];  // start, dur, interval, fadeInOut(packed)
+  uniform vec4 uEio[8];      // erode, edgeGlow, intensity, opacity
+  uniform int uSelected;
+  out vec4 fragColor;
+
+  float hash21(vec2 p, float seed) {
+    p = fract(p * vec2(123.34 + seed * 1.17, 456.21 - seed * 0.73));
+    p += dot(p, p + 45.32 + seed);
+    return fract(p.x * p.y);
+  }
+  float vnoise(vec2 p, float seed) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i, seed);
+    float b = hash21(i + vec2(1.0, 0.0), seed);
+    float c = hash21(i + vec2(0.0, 1.0), seed);
+    float d = hash21(i + vec2(1.0, 1.0), seed);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+  float fbm(vec2 p, float seed) {
+    float s = 0.0, a = 0.5;
+    for (int i = 0; i < 4; i++) {
+      s += vnoise(p, seed + float(i) * 19.0) * a;
+      p = p * 2.03 + vec2(11.7, -7.3);
+      a *= 0.5;
+    }
+    return s / 0.9375;
+  }
+  float ridged(vec2 p, float seed) {
+    float s = 0.0, a = 0.55, norm = 0.0;
+    for (int i = 0; i < 4; i++) {
+      float n = 1.0 - abs(vnoise(p, seed + float(i) * 29.0) * 2.0 - 1.0);
+      s += n * n * a;
+      norm += a;
+      p = p * 2.1 + vec2(5.3, 9.1);
+      a *= 0.5;
+    }
+    return s / norm;
+  }
+  vec2 voronoi(vec2 x, float seed) {
+    vec2 n = floor(x);
+    float d1 = 8.0, d2 = 8.0;
+    for (int j = -1; j <= 1; j++) {
+      for (int i = -1; i <= 1; i++) {
+        vec2 g = n + vec2(float(i), float(j));
+        vec2 o = vec2(hash21(g, seed), hash21(g, seed + 17.0));
+        float d = length(g + o - x);
+        if (d < d1) { d2 = d1; d1 = d; }
+        else if (d < d2) { d2 = d; }
+      }
+    }
+    return vec2(d1, d2 - d1);
+  }
+
+  float evalPattern(int pat, vec2 rawUv, vec2 sp, vec2 pan, float rot, float polar, float warp, float seed, float t, float localU, float hasDur, vec2 extWarp) {
+    vec2 uv = rawUv + extWarp;
+    if (abs(rot) > 0.001) {
+      float ang = radians(rot * t);
+      float ca = cos(ang), sa = sin(ang);
+      vec2 d = uv - 0.5;
+      uv = vec2(0.5 + d.x * ca - d.y * sa, 0.5 + d.x * sa + d.y * ca);
+    }
+    vec2 puv = uv;
+    if (polar > 0.5) {
+      vec2 d = uv - 0.5;
+      puv = vec2(fract(atan(d.y, d.x) / 6.2831853), length(d) * 2.0);
+    }
+    vec2 s = puv * sp + pan * t;
+    if (abs(warp) > 0.001) {
+      vec2 wv = vec2(fbm(s + vec2(2.3, -1.7), seed + 101.0) - 0.5, fbm(s + vec2(-4.1, 3.1), seed + 211.0) - 0.5);
+      s += wv * warp * 2.2;
+    }
+    if (pat == 1) { // voronoi
+      vec2 v = voronoi(s, seed);
+      return clamp((1.0 - smoothstep(0.02, 0.24, v.y)) * 0.85 + pow(clamp(1.0 - v.x, 0.0, 1.0), 2.0) * 0.45, 0.0, 1.0);
+    } else if (pat == 2) { // ridged / lightning
+      return pow(smoothstep(0.42, 0.92, ridged(s, seed)), 1.5);
+    } else if (pat == 3) { // shockwave ring
+      float r = length(uv - 0.5) * 2.0;
+      float rad = 0.14 + (hasDur > 0.5 ? localU : fract(t * 0.65)) * 0.78;
+      float wn = (fbm(s * 2.5, seed) - 0.5) * 0.08 * (0.2 + warp);
+      return clamp((1.0 - smoothstep(0.015, 0.14, abs(r + wn - rad))) * (1.0 - smoothstep(0.85, 1.0, r)), 0.0, 1.0);
+    } else if (pat == 4) { // radial
+      return pow(1.0 - smoothstep(0.0, 0.98, length(uv - 0.5) * 2.0), 1.8);
+    } else if (pat == 5) { // slash
+      float vm = smoothstep(0.0, 0.75, 1.0 - abs(uv.y - 0.52) * 2.15);
+      float hp = (hasDur > 0.5 ? localU : fract(t * 0.9)) * 1.15;
+      float tail = smoothstep(hp - 0.72, hp - 0.06, rawUv.x) * (1.0 - smoothstep(hp - 0.04, hp + 0.08, rawUv.x));
+      float streak = ridged(s * vec2(2.2, 1.4), seed);
+      float core = pow(clamp(1.0 - abs(uv.y - 0.62) * 6.0, 0.0, 1.0), 2.0);
+      return clamp((vm * (0.35 + 0.85 * streak) + core * 0.6) * (0.25 + 0.95 * tail), 0.0, 1.0);
+    } else if (pat == 6) { // swirl
+      vec2 d = uv - 0.5;
+      float r = length(d) * 2.0;
+      float ang = atan(d.y, d.x) + r * 4.2 - t * 2.6;
+      float arms = sin(ang * max(sp.x, 2.0)) * 0.5 + 0.5;
+      float n = fbm(vec2(ang * 0.8, r * 3.0 - t * 1.4), seed);
+      float m = smoothstep(0.06, 0.28, r) * (1.0 - smoothstep(0.68, 0.98, r));
+      return clamp((arms * 0.65 + n * 0.55) * m, 0.0, 1.0);
+    } else if (pat == 7) { // flames
+      float n = fbm(s, seed);
+      float n2 = ridged(s * vec2(1.7, 1.5) + vec2(3.1, -t * 1.2), seed + 7.0);
+      float vert = pow(1.0 - smoothstep(0.15, 0.96, rawUv.y), 0.85);
+      float side = 1.0 - smoothstep(0.25, 0.52, abs(rawUv.x - 0.5));
+      return clamp((n * 0.72 + n2 * 0.45) * vert * (0.35 + 0.65 * side) * 1.35, 0.0, 1.0);
+    } else if (pat == 8) { // sparks
+      vec2 v = voronoi(s, seed);
+      float spk = pow(1.0 - smoothstep(0.0, 0.16, v.x), 3.0);
+      float flk = 0.55 + 0.45 * vnoise(s * 0.7 + vec2(0.0, t * 5.0), seed + 53.0);
+      return clamp(spk * flk * 1.4, 0.0, 1.0);
+    } else if (pat == 9) { // hex
+      vec2 h = vec2(s.x, s.y * 1.1547);
+      vec2 g = h - floor(h + 0.5);
+      float d = max(abs(g.x), abs(g.x) * 0.5 + abs(g.y) * 0.866);
+      float pulse = 0.65 + 0.35 * sin(rawUv.y * 6.283 - t * 4.0);
+      return clamp(smoothstep(0.41, 0.49, d) * pulse, 0.0, 1.0);
+    } else if (pat == 10) { // scanline
+      return clamp(0.25 + 0.75 * pow(sin(s.y * 6.28318) * 0.5 + 0.5, 2.0), 0.0, 1.0);
+    } else if (pat == 11) { // gradient
+      return clamp(1.0 - rawUv.y, 0.0, 1.0);
+    }
+    return smoothstep(0.22, 0.82, fbm(s, seed));
+  }
+
+  void main() {
+    vec3 accRgb = vec3(0.0);
+    float accA = 0.0;
+    vec2 extWarp = vec2(0.0);
+    float t = uTime;
+
+    for (int i = 0; i < 8; i++) {
+      if (i >= uLayerCount) break;
+      float startT = uTimeEnv[i].x;
+      float dur = uTimeEnv[i].y;
+      float interval = uTimeEnv[i].z;
+      float op = uEio[i].w;
+      if (op <= 0.001 || t < startT) continue;
+
+      float elapsed = t - startT;
+      float localU = 0.0;
+      float envA = 1.0;
+      float hasDur = (dur > 0.001 || interval > 0.001) ? 1.0 : 0.0;
+      if (interval > 0.001) {
+        float lt = mod(elapsed, interval);
+        float ad = dur > 0.001 ? dur : interval;
+        if (lt > ad) continue;
+        localU = clamp(lt / ad, 0.0, 1.0);
+        envA = smoothstep(0.0, 0.12, localU) * (1.0 - smoothstep(0.75, 1.0, localU));
+      } else if (dur > 0.001) {
+        float cyc = max(uStackDur, dur);
+        float lt = mod(elapsed, cyc);
+        if (lt > dur) continue;
+        localU = clamp(lt / dur, 0.0, 1.0);
+        envA = smoothstep(0.0, 0.12, localU) * (1.0 - smoothstep(0.75, 1.0, localU));
+      } else {
+        localU = mod(elapsed, max(uStackDur, 1.0)) / max(uStackDur, 1.0);
+      }
+
+      float val = evalPattern(uPat[i], vUv, uScalePan[i].xy, uScalePan[i].zw, uRpwSeed[i].x, uRpwSeed[i].y, uRpwSeed[i].z, uRpwSeed[i].w, t, localU, hasDur, extWarp);
+      if (uBlend[i] == 5) { // distort flowmap
+        float val2 = evalPattern(uPat[i], vUv + vec2(0.17, 0.29), uScalePan[i].xy, uScalePan[i].zw, uRpwSeed[i].x, uRpwSeed[i].y, uRpwSeed[i].z, uRpwSeed[i].w, t, localU, hasDur, vec2(0.0));
+        extWarp += (vec2(val, val2) - 0.5) * op * envA * 0.22;
+        continue;
+      }
+
+      float erode = uEio[i].x;
+      float edgeGlow = uEio[i].y;
+      float la = val;
+      float eb = 0.0;
+      if (erode > 0.001) {
+        float th = localU * erode * 0.92;
+        la = smoothstep(th, th + 0.14, val);
+        eb = smoothstep(th - 0.03, th + 0.06, val) * (1.0 - smoothstep(th + 0.06, th + 0.18, val)) * edgeGlow;
+      }
+      la = clamp(la * op * envA, 0.0, 1.0);
+
+      vec3 c1 = pow(max(uC1[i], vec3(0.0)), vec3(2.2));
+      vec3 c2 = pow(max(uC2[i], vec3(0.0)), vec3(2.2));
+      vec3 lrgb = mix(c1, c2, clamp(val * 1.15, 0.0, 1.0)) * uEio[i].z * (1.0 + eb * 2.2);
+
+      int bl = uBlend[i];
+      if (bl == 2) { // mul/mask
+        float m = mix(1.0, val * envA, op);
+        accRgb *= m; accA *= m;
+      } else if (bl == 4) { // sub/erode
+        float sk = clamp(val * op * envA, 0.0, 1.0);
+        accA = max(0.0, accA - sk);
+        accRgb *= (1.0 - sk * 0.85);
+      } else if (bl == 1) { // alpha
+        accRgb = mix(accRgb, lrgb, la);
+        accA = clamp(accA + la * (1.0 - accA), 0.0, 1.0);
+      } else if (bl == 3) { // screen
+        vec3 s = clamp(lrgb * la, 0.0, 1.0);
+        accRgb += s * (1.0 - clamp(accRgb, 0.0, 1.0));
+        accA = clamp(accA + la * (1.0 - accA), 0.0, 1.0);
+      } else { // add
+        accRgb += lrgb * la;
+        accA = clamp(accA + la * 0.85, 0.0, 1.0);
+      }
+    }
+
+    if (accA < 0.01 && uSelected == 0) discard;
+    vec3 col = accRgb;
+    if (uSelected == 1) col += vec3(0.5, 0.25, 0.05) * 0.25;
+    col = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), 0.0, 1.0);
+    col = pow(col, vec3(1.0 / 2.2));
+    fragColor = vec4(col, max(accA, uSelected == 1 ? 0.18 : 0.0));
   }`;
 
   const gridVS = `#version 300 es
@@ -285,9 +606,10 @@
   precision highp float;
   in vec3 vCol;
   out vec4 fragColor;
-  void main() { fragColor = vec4(vCol, 0.85); }`;
+  void main() { fragColor = vec4(vCol, 0.92); }`;
 
   const progMesh = makeProgram(meshVS, meshFS);
+  const progVfx = makeProgram(meshVS, vfxFS);
   const progGrid = makeProgram(gridVS, gridFS);
 
   function buildGridVao() {
@@ -306,17 +628,26 @@
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     const bp = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, bp);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bp); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
     const bc = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, bc);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(col), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bc); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(col), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
     return { vao, count: pos.length / 3 };
   }
   const gridObj = buildGridVao();
+
+  // Dynamic X-Ray Skeleton Line Buffer
+  const boneVao = gl.createVertexArray();
+  const bonePosBuf = gl.createBuffer();
+  const boneColBuf = gl.createBuffer();
+  gl.bindVertexArray(boneVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bonePosBuf);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, boneColBuf);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
 
   function loadGlTexture(url) {
     const tex = gl.createTexture();
@@ -357,6 +688,8 @@
     for (const m of state.meshes) {
       gl.deleteVertexArray(m.vao);
       gl.deleteBuffer(m.vboPos); gl.deleteBuffer(m.vboNorm); gl.deleteBuffer(m.vboUv);
+      if (m.vboJoints) gl.deleteBuffer(m.vboJoints);
+      if (m.vboWeights) gl.deleteBuffer(m.vboWeights);
       gl.deleteBuffer(m.ibo); if (m.wireIbo) gl.deleteBuffer(m.wireIbo);
     }
     state.meshes = [];
@@ -364,7 +697,7 @@
     const dv = new DataView(buf);
     const bytes = new Uint8Array(buf);
     const td = new TextDecoder();
-    let off = 4; // skip version
+    let off = 4;
     const count = dv.getUint32(off, true); off += 4;
     let totalVerts = 0, totalTris = 0;
 
@@ -373,6 +706,8 @@
       const id = td.decode(bytes.subarray(off, off + idLen)); off += idLen;
       const matLen = dv.getUint32(off, true); off += 4;
       const material = td.decode(bytes.subarray(off, off + matLen)); off += matLen;
+      const rigLen = dv.getUint32(off, true); off += 4;
+      const rigName = rigLen > 0 ? td.decode(bytes.subarray(off, off + rigLen)) : ""; off += rigLen;
       while (off % 4 !== 0) off++;
 
       const worldMat = new Float32Array(buf, off, 16); off += 64;
@@ -384,7 +719,12 @@
       const uv = new Float32Array(buf, off, vCount * 2); off += vCount * 8;
       const idx = new Uint32Array(buf, off, iCount); off += iCount * 4;
 
-      // Compute world AABB for instant 3D click picking
+      let joints = null, weights = null;
+      if (rigLen > 0) {
+        joints = new Uint8Array(buf, off, vCount * 4); off += vCount * 4;
+        weights = new Float32Array(buf, off, vCount * 4); off += vCount * 16;
+      }
+
       const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
       for (let k = 0; k < vCount; k++) {
         const wp = transformPoint(worldMat, pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]);
@@ -411,6 +751,19 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, vboUv); gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
 
+      let vboJoints = null, vboWeights = null;
+      if (joints && weights) {
+        vboJoints = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vboJoints); gl.bufferData(gl.ARRAY_BUFFER, joints, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, false, 0, 0);
+        vboWeights = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vboWeights); gl.bufferData(gl.ARRAY_BUFFER, weights, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 0, 0);
+      } else {
+        gl.disableVertexAttribArray(3); gl.vertexAttrib4f(3, 0, 0, 0, 0);
+        gl.disableVertexAttribArray(4); gl.vertexAttrib4f(4, 1, 0, 0, 0);
+      }
+
       const ibo = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
 
@@ -426,8 +779,8 @@
       gl.bindVertexArray(null);
 
       state.meshes.push({
-        id, material, worldMat: new Float32Array(worldMat), aabbMin: mn, aabbMax: mx,
-        vao, vboPos, vboNorm, vboUv, ibo, wireIbo, iCount, wireCount: wire.length,
+        id, material, rigName, worldMat: new Float32Array(worldMat), aabbMin: mn, aabbMax: mx,
+        vao, vboPos, vboNorm, vboUv, vboJoints, vboWeights, ibo, wireIbo, iCount, wireCount: wire.length,
       });
     }
     $("statsText").textContent = `Objects: ${count} | Verts: ${totalVerts} | Tris: ${totalTris}`;
@@ -444,13 +797,93 @@
     }
   }
 
-  // --- Render Loop ---
+  const PAT_MAP = { fbm:0, noise:0, voronoi:1, cells:1, ridged:2, lightning:2, ring:3, shockwave:3, radial:4, glow:4, slash:5, arc:5, swirl:6, vortex:6, flames:7, fire:7, sparks:8, stars:8, hex:9, rune:9, scanline:10, gradient:11 };
+  const BLEND_MAP = { add:0, alpha:1, over:1, mul:2, mask:2, screen:3, erode:4, sub:4, distort:5 };
+
+  function uploadVfxUniforms(stack, t, selected) {
+    const layers = (stack.layers || []).filter((l) => l.enabled !== false).slice(0, 8);
+    const n = layers.length;
+    const pat = new Int32Array(8), bl = new Int32Array(8);
+    const c1 = new Float32Array(24), c2 = new Float32Array(24);
+    const sp = new Float32Array(32), rpw = new Float32Array(32), tenv = new Float32Array(32), eio = new Float32Array(32);
+    for (let i = 0; i < n; i++) {
+      const l = layers[i];
+      pat[i] = PAT_MAP[l.pattern] ?? 0;
+      bl[i] = BLEND_MAP[l.blend] ?? 0;
+      const rgb1 = hexToRgb(l.c1), rgb2 = hexToRgb(l.c2);
+      c1[i*3] = rgb1[0]; c1[i*3+1] = rgb1[1]; c1[i*3+2] = rgb1[2];
+      c2[i*3] = rgb2[0]; c2[i*3+1] = rgb2[1]; c2[i*3+2] = rgb2[2];
+      sp[i*4] = l.scale?.[0] ?? 3; sp[i*4+1] = l.scale?.[1] ?? 3; sp[i*4+2] = l.pan?.[0] ?? 0; sp[i*4+3] = l.pan?.[1] ?? 0;
+      rpw[i*4] = l.rot ?? 0; rpw[i*4+1] = l.polar ? 1 : 0; rpw[i*4+2] = l.warp ?? 0; rpw[i*4+3] = l.seed ?? 1;
+      tenv[i*4] = l.start ?? 0; tenv[i*4+1] = l.dur ?? 0; tenv[i*4+2] = l.interval ?? 0; tenv[i*4+3] = 0;
+      eio[i*4] = l.erode ?? 0; eio[i*4+1] = l.edge_glow ?? 0; eio[i*4+2] = l.intensity ?? 2.0; eio[i*4+3] = l.opacity ?? 1.0;
+    }
+    gl.uniform1f(gl.getUniformLocation(progVfx, "uTime"), t);
+    gl.uniform1f(gl.getUniformLocation(progVfx, "uStackDur"), stack.duration || 2.4);
+    gl.uniform1i(gl.getUniformLocation(progVfx, "uLayerCount"), n);
+    gl.uniform1iv(gl.getUniformLocation(progVfx, "uPat"), pat);
+    gl.uniform1iv(gl.getUniformLocation(progVfx, "uBlend"), bl);
+    gl.uniform3fv(gl.getUniformLocation(progVfx, "uC1"), c1);
+    gl.uniform3fv(gl.getUniformLocation(progVfx, "uC2"), c2);
+    gl.uniform4fv(gl.getUniformLocation(progVfx, "uScalePan"), sp);
+    gl.uniform4fv(gl.getUniformLocation(progVfx, "uRpwSeed"), rpw);
+    gl.uniform4fv(gl.getUniformLocation(progVfx, "uTimeEnv"), tenv);
+    gl.uniform4fv(gl.getUniformLocation(progVfx, "uEio"), eio);
+    gl.uniform1i(gl.getUniformLocation(progVfx, "uSelected"), selected ? 1 : 0);
+  }
+
+  function resolveObjectMatrix(m, obj, objMap, clip, rigPoses, t) {
+    if (state.modal && m.id === state.selectedId) {
+      return fromTRS(state.modal.curPos, state.modal.curRot, state.modal.curScale);
+    }
+    if (!obj || m.rigName) return m.worldMat;
+    // Build parent chain with keyframe + legacy anim + rig_attach support
+    const chain = [];
+    let cur = obj;
+    for (let g = 0; g < 16 && cur; g++) {
+      chain.push(cur);
+      cur = cur.parent ? objMap.get(cur.parent) : null;
+    }
+    let mat = identMat4();
+    const root = chain[chain.length - 1];
+    if (root?.rig_attach) {
+      const [rid, bname] = root.rig_attach.split(":");
+      const rp = rigPoses.get(rid);
+      if (rp && rp.idxMap.has(bname)) {
+        mat = rp.worldPose[rp.idxMap.get(bname)];
+      }
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const o = chain[i];
+      let pos = [...(sampleClipTarget(clip, o.id, "pos", t) || o.pos)];
+      let rot = [...(sampleClipTarget(clip, o.id, "rot", t) || o.rot)];
+      const scl = sampleClipTarget(clip, o.id, "scale", t) || o.scale;
+      if (o.anim) {
+        const at = t * (o.anim.speed || 1);
+        pos[1] += Math.sin(at * 2.5) * (o.anim.bob || 0);
+        rot[0] += (o.anim.rx || 0) * at;
+        rot[1] += (o.anim.ry || 0) * at;
+        rot[2] += (o.anim.rz || 0) * at;
+      }
+      mat = mulMat4(mat, fromTRS(pos, rot, scl));
+    }
+    return mat;
+  }
+
+  // --- Render Loop (60 FPS PBR + GPU Skinning + Real-Time Multi-Layer AAA VFX + X-Ray Bones) ---
   let lastT = performance.now();
   function renderFrame(now) {
     const dt = Math.min(0.05, (now - lastT) / 1000);
     lastT = now;
+    const tl = state.scene?.timeline;
+    const dur = Math.max(0.2, tl?.duration || 2.4);
     if (state.turntable) state.cam.yaw += dt * 0.65;
-    if (state.playing) state.animTime += dt;
+    if (state.playing) {
+      state.animTime = (state.animTime + dt) % dur;
+      const scrub = $("tlScrub");
+      if (scrub && document.activeElement !== scrub) scrub.value = Math.round((state.animTime / dur) * 1000);
+      if ($("tlTimeLabel")) $("tlTimeLabel").textContent = `${state.animTime.toFixed(2)} / ${dur.toFixed(2)}s`;
+    }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
@@ -462,6 +895,7 @@
     gl.clearColor(env.bg[0], env.bg[1], env.bg[2], 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
@@ -475,27 +909,33 @@
     state.lastVP = vp;
     state.lastEye = eye;
 
+    // 1. Floor Grid
     gl.useProgram(progGrid);
     gl.uniformMatrix4fv(gl.getUniformLocation(progGrid, "uVP"), false, vp);
     gl.bindVertexArray(gridObj.vao);
     gl.drawArrays(gl.LINES, 0, gridObj.count);
 
+    // 2. Evaluate all Rig Skeletons at state.animTime
+    const activeClip = state.scene?.clips?.[tl?.active_clip];
+    const rigPoses = new Map();
+    for (const [rid, rig] of Object.entries(state.scene?.rigs || {})) {
+      rigPoses.set(rid, computeRigPose(rig, activeClip, state.animTime));
+    }
+
+    // 3. Opaque PBR Pass (with GPU Skinning!)
     gl.useProgram(progMesh);
     gl.uniformMatrix4fv(gl.getUniformLocation(progMesh, "uVP"), false, vp);
     gl.uniform3fv(gl.getUniformLocation(progMesh, "uCamPos"), eye);
     gl.uniform3fv(gl.getUniformLocation(progMesh, "uSkyTop"), env.top);
     gl.uniform3fv(gl.getUniformLocation(progMesh, "uSkyBot"), env.bot);
 
-    // Upload up to 6 dynamic lights from SceneState
     const lights = state.scene?.lights || [];
     const lCount = Math.min(6, lights.length);
-    const lPos = new Float32Array(24);
-    const lCol = new Float32Array(24);
+    const lPos = new Float32Array(24), lCol = new Float32Array(24);
     for (let i = 0; i < lCount; i++) {
-      const l = lights[i];
-      const rgb = hexToRgb(l.color);
-      lPos[i * 4] = l.pos[0]; lPos[i * 4 + 1] = l.pos[1]; lPos[i * 4 + 2] = l.pos[2]; lPos[i * 4 + 3] = l.kind === "dir" ? 1 : 0;
-      lCol[i * 4] = rgb[0]; lCol[i * 4 + 1] = rgb[1]; lCol[i * 4 + 2] = rgb[2]; lCol[i * 4 + 3] = l.intensity ?? 1.2;
+      const l = lights[i], rgb = hexToRgb(l.color);
+      lPos[i*4] = l.pos[0]; lPos[i*4+1] = l.pos[1]; lPos[i*4+2] = l.pos[2]; lPos[i*4+3] = l.kind === "dir" ? 1 : 0;
+      lCol[i*4] = rgb[0]; lCol[i*4+1] = rgb[1]; lCol[i*4+2] = rgb[2]; lCol[i*4+3] = l.intensity ?? 1.2;
     }
     gl.uniform1i(gl.getUniformLocation(progMesh, "uLightCount"), lCount);
     gl.uniform4fv(gl.getUniformLocation(progMesh, "uLightPos"), lPos);
@@ -503,23 +943,23 @@
 
     const shadeIdx = { pbr: 0, clay: 1, wire: 2, normal: 3 }[state.shadeMode] ?? 0;
     const mats = state.scene?.materials || {};
+    const vfxStacks = state.scene?.vfx_stacks || {};
     const objMap = new Map((state.scene?.objects || []).map((o) => [o.id, o]));
+    const vfxQueue = [];
 
     for (const m of state.meshes) {
       const mat = mats[m.material] || { color: "#b8c0cc", roughness: 0.55, metallic: 0.1, emissive: "#000000", emissive_intensity: 0, opacity: 1, uv_scale: [1, 1] };
-      let modelMat = m.worldMat;
       const obj = objMap.get(m.id);
+      const modelMat = resolveObjectMatrix(m, obj, objMap, activeClip, rigPoses, state.animTime);
 
-      // Live modal G/R/S preview override
-      if (state.modal && m.id === state.selectedId) {
-        modelMat = fromTRS(state.modal.curPos, state.modal.curRot, state.modal.curScale);
-      } else if (obj?.anim && state.playing) {
-        const a = obj.anim;
-        const t = state.animTime * (a.speed || 1);
-        const pos = [obj.pos[0], obj.pos[1] + Math.sin(t * 2.5) * (a.bob || 0), obj.pos[2]];
-        const rot = [obj.rot[0] + (a.rx || 0) * t, obj.rot[1] + (a.ry || 0) * t, obj.rot[2] + (a.rz || 0) * t];
-        modelMat = fromTRS(pos, rot, obj.scale);
+      if (mat.vfx && vfxStacks[mat.vfx] && shadeIdx === 0) {
+        vfxQueue.push({ m, mat, stack: vfxStacks[mat.vfx], modelMat });
+        continue;
       }
+
+      const rp = m.rigName ? rigPoses.get(m.rigName) : null;
+      gl.uniform1i(gl.getUniformLocation(progMesh, "uSkinned"), rp ? 1 : 0);
+      if (rp) gl.uniformMatrix4fv(gl.getUniformLocation(progMesh, "uBoneMats"), false, rp.skinFlat);
 
       gl.uniformMatrix4fv(gl.getUniformLocation(progMesh, "uModel"), false, modelMat);
       gl.uniform3fv(gl.getUniformLocation(progMesh, "uColor"), hexToRgb(mat.color));
@@ -552,6 +992,64 @@
         gl.drawElements(gl.TRIANGLES, m.iCount, gl.UNSIGNED_INT, 0);
       }
     }
+
+    // 4. AAA Layered VFX Pass (Additive / Alpha, Depth-Tested, No Depth Write!)
+    if (vfxQueue.length > 0) {
+      gl.useProgram(progVfx);
+      gl.uniformMatrix4fv(gl.getUniformLocation(progVfx, "uVP"), false, vp);
+      gl.depthMask(false);
+      for (const item of vfxQueue) {
+        const isAdd = (item.mat.blend || item.stack.blend) !== "alpha";
+        gl.blendFunc(gl.SRC_ALPHA, isAdd ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+        const rp = item.m.rigName ? rigPoses.get(item.m.rigName) : null;
+        gl.uniform1i(gl.getUniformLocation(progVfx, "uSkinned"), rp ? 1 : 0);
+        if (rp) gl.uniformMatrix4fv(gl.getUniformLocation(progVfx, "uBoneMats"), false, rp.skinFlat);
+        gl.uniformMatrix4fv(gl.getUniformLocation(progVfx, "uModel"), false, item.modelMat);
+        uploadVfxUniforms(item.stack, state.animTime, item.m.id === state.selectedId);
+        gl.bindVertexArray(item.m.vao);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, item.m.ibo);
+        gl.drawElements(gl.TRIANGLES, item.m.iCount, gl.UNSIGNED_INT, 0);
+      }
+      gl.depthMask(true);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    }
+
+    // 5. X-Ray Skeleton Bone Overlay
+    if (state.showBones && rigPoses.size > 0) {
+      const bPos = [], bCol = [];
+      for (const [rid, rig] of Object.entries(state.scene?.rigs || {})) {
+        const rp = rigPoses.get(rid);
+        if (!rp) continue;
+        for (let i = 0; i < rig.bones.length; i++) {
+          const b = rig.bones[i];
+          const wm = rp.worldPose[i];
+          if (!wm) continue;
+          const hPt = transformPoint(wm, 0, 0, 0);
+          const tLocal = [b.tail[0] - b.head[0], b.tail[1] - b.head[1], b.tail[2] - b.head[2]];
+          const tPt = transformPoint(wm, tLocal[0], tLocal[1], tLocal[2]);
+          const sel = rid === state.selectedRig && b.name === state.selectedBone;
+          const col = sel ? [1.0, 0.55, 0.1] : [0.15, 0.92, 1.0];
+          bPos.push(...hPt, ...tPt);
+          bCol.push(...col, sel ? 1.0 : 0.95, sel ? 0.85 : 0.98, sel ? 0.2 : 0.45);
+          // Cross tick at joint head
+          const s = 0.032;
+          bPos.push(hPt[0]-s, hPt[1], hPt[2], hPt[0]+s, hPt[1], hPt[2]);
+          bPos.push(hPt[0], hPt[1]-s, hPt[2], hPt[0], hPt[1]+s, hPt[2]);
+          bCol.push(...col, ...col, ...col, ...col);
+        }
+      }
+      if (bPos.length > 0) {
+        gl.disable(gl.DEPTH_TEST);
+        gl.useProgram(progGrid);
+        gl.uniformMatrix4fv(gl.getUniformLocation(progGrid, "uVP"), false, vp);
+        gl.bindVertexArray(boneVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, bonePosBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(bPos), gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, boneColBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(bCol), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.LINES, 0, bPos.length / 3);
+        gl.enable(gl.DEPTH_TEST);
+      }
+    }
+
     gl.bindVertexArray(null);
     requestAnimationFrame(renderFrame);
   }
@@ -572,12 +1070,10 @@
       const w = invVP[3]*nx + invVP[7]*ny + invVP[11]*z + invVP[15];
       return [x / w, y / w, zz / w];
     };
-    const pNear = unproj(-1);
-    const pFar = unproj(1);
+    const pNear = unproj(-1), pFar = unproj(1);
     let dx = pFar[0] - pNear[0], dy = pFar[1] - pNear[1], dz = pFar[2] - pNear[2];
     const l = Math.hypot(dx, dy, dz) || 1;
     const dir = [dx / l, dy / l, dz / l];
-
     let bestId = null, bestT = 1e9;
     for (const m of state.meshes) {
       const t = rayAABB(pNear, dir, m.aabbMin, m.aabbMax);
@@ -598,7 +1094,6 @@
     };
     updateModalBanner();
   }
-
   function updateModalBanner() {
     const b = $("modalBanner");
     if (!state.modal) { b.classList.add("hidden"); return; }
@@ -609,13 +1104,10 @@
     b.textContent = `${label}${ax} (${vals.map((v) => v.toFixed(2)).join(", ")})  |  Click/Enter: OK · Esc: Cancel`;
     b.classList.remove("hidden");
   }
-
   function commitModal() {
     if (!state.modal || !state.selectedId) return;
-    const m = state.modal;
-    const id = state.selectedId;
-    state.modal = null;
-    updateModalBanner();
+    const m = state.modal, id = state.selectedId;
+    state.modal = null; updateModalBanner();
     const cmd = m.mode === "G"
       ? `move ${id} ${m.curPos.map((v) => v.toFixed(3)).join(",")}`
       : m.mode === "R"
@@ -623,35 +1115,25 @@
       : `scale ${id} ${m.curScale.map((v) => v.toFixed(3)).join(",")}`;
     execDsl(cmd, false);
   }
-
-  function cancelModal() {
-    state.modal = null;
-    updateModalBanner();
-  }
+  function cancelModal() { state.modal = null; updateModalBanner(); }
 
   // --- Mouse & Camera Controls ---
   let dragMode = null, prevX = 0, prevY = 0, downX = 0, downY = 0, lastMouseX = 0, lastMouseY = 0;
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   canvas.addEventListener("mousedown", (e) => {
-    if (state.modal) {
-      if (e.button === 0) commitModal(); else cancelModal();
-      return;
-    }
+    if (state.modal) { if (e.button === 0) commitModal(); else cancelModal(); return; }
     downX = prevX = e.clientX; downY = prevY = e.clientY;
     dragMode = (e.button === 2 || e.button === 1 || e.shiftKey) ? "pan" : "orbit";
   });
   window.addEventListener("mouseup", (e) => {
-    if (dragMode && Math.hypot(e.clientX - downX, e.clientY - downY) < 4 && e.button === 0) {
-      pickAt(e.clientX, e.clientY);
-    }
+    if (dragMode && Math.hypot(e.clientX - downX, e.clientY - downY) < 4 && e.button === 0) pickAt(e.clientX, e.clientY);
     dragMode = null;
   });
   window.addEventListener("mousemove", (e) => {
     lastMouseX = e.clientX; lastMouseY = e.clientY;
     if (state.modal) {
       const m = state.modal;
-      const dx = (e.clientX - m.startX) * 0.012;
-      const dy = -(e.clientY - m.startY) * 0.012;
+      const dx = (e.clientX - m.startX) * 0.012, dy = -(e.clientY - m.startY) * 0.012;
       if (m.mode === "G") {
         m.curPos = [...m.origPos];
         if (m.axis === "x") m.curPos[0] += dx;
@@ -661,19 +1143,14 @@
       } else if (m.mode === "R") {
         const deg = (e.clientX - m.startX) * 0.6;
         m.curRot = [...m.origRot];
-        if (m.axis === "x") m.curRot[0] += deg;
-        else if (m.axis === "z") m.curRot[2] += deg;
-        else m.curRot[1] += deg;
+        if (m.axis === "x") m.curRot[0] += deg; else if (m.axis === "z") m.curRot[2] += deg; else m.curRot[1] += deg;
       } else if (m.mode === "S") {
         const f = Math.max(0.05, 1 + dx * 0.8);
         m.curScale = [...m.origScale];
-        if (m.axis === "x") m.curScale[0] *= f;
-        else if (m.axis === "y") m.curScale[1] *= f;
-        else if (m.axis === "z") m.curScale[2] *= f;
+        if (m.axis === "x") m.curScale[0] *= f; else if (m.axis === "y") m.curScale[1] *= f; else if (m.axis === "z") m.curScale[2] *= f;
         else { m.curScale[0] *= f; m.curScale[1] *= f; m.curScale[2] *= f; }
       }
-      updateModalBanner();
-      return;
+      updateModalBanner(); return;
     }
     if (!dragMode) return;
     const dx = e.clientX - prevX, dy = e.clientY - prevY;
@@ -684,9 +1161,7 @@
     } else {
       const sp = state.cam.dist * 0.0018;
       const rx = Math.cos(state.cam.yaw), rz = -Math.sin(state.cam.yaw);
-      state.cam.target[0] -= dx * rx * sp;
-      state.cam.target[2] -= dx * rz * sp;
-      state.cam.target[1] += dy * sp;
+      state.cam.target[0] -= dx * rx * sp; state.cam.target[2] -= dx * rz * sp; state.cam.target[1] += dy * sp;
     }
   });
   canvas.addEventListener("wheel", (e) => {
@@ -731,6 +1206,17 @@
       $("tokenPill").textContent = `DSL ~${d} tok vs OBJ ~${o} tok (-${Math.max(0, (1 - d / o) * 100).toFixed(1)}%)`;
     }
 
+    // Timeline bar sync
+    const tl = s.timeline || { duration: 2.4, active_clip: "main" };
+    $("tlDur").value = Number(tl.duration || 2.4).toFixed(1);
+    const clipKeys = Object.keys(s.clips || {});
+    const clipSel = $("tlClipSelect");
+    clipSel.innerHTML = clipKeys.length
+      ? clipKeys.map((k) => `<option value="${k}">${k}</option>`).join("")
+      : `<option value="main">main</option>`;
+    if (clipKeys.includes(tl.active_clip)) clipSel.value = tl.active_clip;
+
+    // Outliner
     const out = $("outlinerList");
     out.innerHTML = "";
     for (const obj of s.objects) {
@@ -746,6 +1232,7 @@
       out.appendChild(div);
     }
 
+    // Materials list
     const mlist = $("materialList");
     const matKeys = Object.keys(s.materials || {});
     mlist.innerHTML = "";
@@ -753,8 +1240,12 @@
       const mat = s.materials[mk];
       const div = document.createElement("div");
       div.className = "list-item";
-      div.innerHTML = `<span class="swatch" style="background:${mat.color}"></span><span class="name">${mk}</span><span class="kind">${mat.texture ? mat.texture.kind : "pbr"}</span>`;
-      div.onclick = () => { $("texMatSelect").value = mk; loadMatEditor(mk); switchTab("mat"); };
+      const tag = mat.vfx ? `vfx:${mat.vfx}` : (mat.texture ? mat.texture.kind : "pbr");
+      div.innerHTML = `<span class="swatch" style="background:${mat.color}"></span><span class="name">${mk}</span><span class="kind">${tag}</span>`;
+      div.onclick = () => {
+        if (mat.vfx) { state.selectedVfx = mat.vfx; renderVfxUI(); switchTab("vfx"); }
+        else { $("texMatSelect").value = mk; loadMatEditor(mk); switchTab("mat"); }
+      };
       mlist.appendChild(div);
     }
 
@@ -784,6 +1275,116 @@
       $("modEmpty").classList.remove("hidden"); $("modPanel").classList.add("hidden");
     }
     if ($("texMatSelect").value) loadMatEditor($("texMatSelect").value);
+    renderVfxUI();
+    renderRigUI();
+  }
+
+  // --- AAA VFX Layer Stack Studio UI ---
+  function renderVfxUI() {
+    const stacks = state.scene?.vfx_stacks || {};
+    const keys = Object.keys(stacks);
+    const sel = $("vfxStackSelect");
+    sel.innerHTML = keys.length
+      ? keys.map((k) => `<option value="${k}">${k}</option>`).join("")
+      : `<option value="">(no VFX stack)</option>`;
+    if (!keys.includes(state.selectedVfx)) state.selectedVfx = keys[0] || null;
+    if (state.selectedVfx) sel.value = state.selectedVfx;
+
+    const stack = state.selectedVfx ? stacks[state.selectedVfx] : null;
+    const list = $("vfxLayerList");
+    list.innerHTML = "";
+    if (!stack) {
+      $("vfxPreviewImg").removeAttribute("src");
+      $("vfxLayerEditor").classList.add("hidden");
+      list.innerHTML = `<div class="empty-msg">Click + VFX or Load a template.</div>`;
+      return;
+    }
+
+    $("vfxStackBlend").value = stack.blend || "add";
+    $("vfxStackDur").value = Number(stack.duration || 2.2).toFixed(1);
+    $("vfxPreviewImg").src = `/api/vfx/preview.png?name=${encodeURIComponent(stack.id)}&t=${(state.animTime % (stack.duration || 2.2)).toFixed(2)}&res=128&v=${state.scene.version}`;
+
+    const layers = stack.layers || [];
+    if (!layers.some((l) => l.id === state.selectedVfxLayer)) state.selectedVfxLayer = layers[0]?.id || null;
+
+    for (const l of layers) {
+      const row = document.createElement("div");
+      row.className = "vfx-layer-row" + (l.id === state.selectedVfxLayer ? " selected" : "") + (l.enabled === false ? " off" : "");
+      const intTag = l.interval > 0 ? `@${l.interval}s` : (l.dur > 0 ? `${l.dur}s` : "loop");
+      row.innerHTML = `<span class="ltag">${l.blend}</span><span class="lname">${l.id} (${l.pattern})</span><span class="ltag">${intTag}</span>`;
+      const mkBtn = (txt, fn) => {
+        const b = document.createElement("button");
+        b.className = "icon-btn"; b.textContent = txt;
+        b.onclick = (e) => { e.stopPropagation(); fn(); };
+        row.appendChild(b);
+      };
+      mkBtn(l.enabled === false ? "-" : "O", () => execDsl(`vfx ${stack.id} toggle ${l.id}`, false));
+      mkBtn("^", () => execDsl(`vfx ${stack.id} move ${l.id} up`, false));
+      mkBtn("x", () => execDsl(`vfx ${stack.id} del ${l.id}`, false));
+      row.onclick = () => { state.selectedVfxLayer = l.id; renderVfxUI(); };
+      list.appendChild(row);
+    }
+
+    const editL = layers.find((l) => l.id === state.selectedVfxLayer);
+    if (editL) {
+      $("vfxLayerEditor").classList.remove("hidden");
+      $("vfxEditLid").textContent = editL.id;
+      $("vfxPat").value = editL.pattern;
+      $("vfxBlend").value = editL.blend;
+      $("vfxC1").value = editL.c1.slice(0, 7);
+      $("vfxC2").value = editL.c2.slice(0, 7);
+      $("vfxPolar").checked = !!editL.polar;
+      $("vfxSu").value = editL.scale[0]; $("vfxSv").value = editL.scale[1];
+      $("vfxPu").value = editL.pan[0]; $("vfxPv").value = editL.pan[1];
+      $("vfxRot").value = editL.rot; $("vfxWarp").value = editL.warp;
+      $("vfxStart").value = editL.start; $("vfxDur").value = editL.dur;
+      $("vfxInterval").value = editL.interval; $("vfxErode").value = editL.erode;
+      $("vfxEdge").value = editL.edge_glow; $("vfxInt").value = editL.intensity;
+      $("vfxOp").value = editL.opacity; $("vfxSeed").value = editL.seed;
+    } else {
+      $("vfxLayerEditor").classList.add("hidden");
+    }
+  }
+
+  // --- Character Rig & Pose Studio UI ---
+  function renderRigUI() {
+    const rigs = state.scene?.rigs || {};
+    const keys = Object.keys(rigs);
+    const sel = $("rigSelect");
+    sel.innerHTML = keys.length
+      ? keys.map((k) => `<option value="${k}">${k} (${rigs[k].bones.length}b)</option>`).join("")
+      : `<option value="">(no rig)</option>`;
+    if (!keys.includes(state.selectedRig)) state.selectedRig = keys[0] || null;
+    if (state.selectedRig) sel.value = state.selectedRig;
+
+    const rig = state.selectedRig ? rigs[state.selectedRig] : null;
+    const blist = $("boneList");
+    blist.innerHTML = "";
+    if (!rig) {
+      $("boneEditor").classList.add("hidden");
+      blist.innerHTML = `<div class="empty-msg">Click + Humanoid or + Quadruped.</div>`;
+      return;
+    }
+    if (!rig.bones.some((b) => b.name === state.selectedBone)) state.selectedBone = rig.bones[0]?.name || null;
+
+    for (const b of rig.bones) {
+      const div = document.createElement("div");
+      div.className = "bone-item" + (b.name === state.selectedBone ? " selected" : "");
+      div.innerHTML = `<span>${b.parent ? "  |- " : ""}${b.name}</span><span class="muted">${b.rot.map((v) => Math.round(v)).join(",")}</span>`;
+      div.onclick = () => { state.selectedBone = b.name; renderRigUI(); };
+      blist.appendChild(div);
+    }
+
+    const bone = rig.bones.find((b) => b.name === state.selectedBone);
+    if (bone) {
+      $("boneEditor").classList.remove("hidden");
+      $("poseBoneName").textContent = bone.name;
+      $("boneRx").value = bone.rot[0]; $("valBoneRx").textContent = Math.round(bone.rot[0]);
+      $("boneRy").value = bone.rot[1]; $("valBoneRy").textContent = Math.round(bone.rot[1]);
+      $("boneRz").value = bone.rot[2]; $("valBoneRz").textContent = Math.round(bone.rot[2]);
+    } else {
+      $("boneEditor").classList.add("hidden");
+    }
   }
 
   function loadMatEditor(matId) {
@@ -841,6 +1442,7 @@
     if (kind === "lathe") cmd = `lathe ${id} 0,0;0.45,0;0.3,0.4;0.5,0.9;0.38,1.15;0,1.15 24 @0,0,0`;
     if (kind === "tube") cmd = `tube ${id} -1,0.2,0;0,0.9,0.4;1,0.2,0 0.1 12 @0,0,0`;
     if (kind === "text") cmd = `text ${id} "MESHFORGE" 0.25 1.0 @0,0.5,0`;
+    if (kind.startsWith("vfx_")) cmd = `${kind} ${id} @0,1.0,0`;
     state.selectedId = id;
     execDsl(cmd);
     e.target.value = "";
@@ -848,8 +1450,14 @@
 
   $("presetSelect").addEventListener("change", (e) => {
     if (!e.target.value) return;
+    const pname = e.target.value;
     state.selectedId = null;
-    execDsl(`preset ${e.target.value}`).then(() => { $("dslInput").value = state.dsl; syncCameraFromScene(); });
+    execDsl(`preset ${pname}`).then(() => {
+      $("dslInput").value = state.dsl;
+      syncCameraFromScene();
+      if (pname.startsWith("vfx_")) switchTab("vfx");
+      if (pname.includes("rig")) switchTab("rig");
+    });
     e.target.value = "";
   });
 
@@ -862,16 +1470,52 @@
   $("btnExpGlb").onclick = () => window.open("/api/export/glb");
   $("btnExpObj").onclick = () => window.open("/api/export/obj");
   $("btnExpStl").onclick = () => window.open("/api/export/stl");
-  $("btnExpPng").onclick = () => window.open("/api/render.png?res=768");
+  $("btnExpPng").onclick = () => window.open("/api/render.png?res=1024&quality=high");
+  $("btnExpHd").onclick = () => window.open("/api/pathtrace.png?res=1280&samples=56&quality=high");
   $("btnExpSheet").onclick = () => window.open("/api/render-sheet.png?res=768");
   $("btnExpDsl").onclick = () => window.open("/api/export/mforge");
 
   $("btnRunDsl").onclick = () => { const code = $("dslInput").value.trim(); if (code) execDsl(code); };
   $("dslInput").addEventListener("keydown", (e) => { if (e.ctrlKey && e.key === "Enter") { e.preventDefault(); $("btnRunDsl").click(); } });
   $("btnLoadDsl").onclick = () => { $("dslInput").value = state.dsl; };
-  $("btnCopySpec").onclick = () => { navigator.clipboard?.writeText(state.spec); $("dslLog").textContent = "Copied MeshForge Micro-DSL Spec (~290 tokens)!"; };
+  $("btnCopySpec").onclick = () => { navigator.clipboard?.writeText(state.spec); $("dslLog").textContent = "Copied MeshForge Micro-DSL Spec!"; };
   $("btnCopySummary").onclick = () => { navigator.clipboard?.writeText(state.summary); $("dslLog").textContent = "Copied compact scene summary!"; };
 
+  // Timeline Bar Events
+  function togglePlay() {
+    state.playing = !state.playing;
+    $("btnPlay").classList.toggle("active", state.playing);
+    $("tlPlay").textContent = state.playing ? "Pause" : "Play";
+  }
+  $("btnPlay").classList.add("active");
+  $("btnPlay").onclick = togglePlay;
+  $("tlPlay").onclick = togglePlay;
+  $("tlStop").onclick = () => { state.animTime = 0; $("tlScrub").value = 0; execDsl("time 0", false); };
+  $("tlScrub").addEventListener("input", (e) => {
+    const dur = Math.max(0.2, state.scene?.timeline?.duration || 2.4);
+    state.playing = false;
+    $("tlPlay").textContent = "Play";
+    $("btnPlay").classList.remove("active");
+    state.animTime = (Number(e.target.value) / 1000) * dur;
+    $("tlTimeLabel").textContent = `${state.animTime.toFixed(2)} / ${dur.toFixed(2)}s`;
+  });
+  $("tlScrub").addEventListener("change", () => execDsl(`time ${state.animTime.toFixed(3)}`, false));
+  $("tlDur").addEventListener("change", (e) => execDsl(`timeline dur=${e.target.value}`, false));
+  $("tlClipSelect").addEventListener("change", (e) => execDsl(`timeline clip=${e.target.value}`, false));
+  $("btnKeyObj").onclick = () => {
+    if (!state.selectedId) return;
+    const o = state.scene?.objects?.find((x) => x.id === state.selectedId);
+    if (!o) return;
+    const t = state.animTime.toFixed(2);
+    execDsl(`key ${o.id} pos ${t} ${o.pos.join(",")}; key ${o.id} rot ${t} ${o.rot.join(",")}; key ${o.id} scale ${t} ${o.scale.join(",")}`);
+  };
+  $("btnKeyBone").onclick = () => {
+    if (!state.selectedRig || !state.selectedBone) return;
+    const rx = $("boneRx").value, ry = $("boneRy").value, rz = $("boneRz").value;
+    execDsl(`key ${state.selectedRig}:${state.selectedBone} rot ${state.animTime.toFixed(2)} ${rx},${ry},${rz}`);
+  };
+
+  // Object & Modifiers Events
   $("btnObjApply").onclick = () => {
     if (!state.selectedId) return;
     const id = state.selectedId;
@@ -890,19 +1534,11 @@
     state.selectedId = nid;
   };
   $("btnObjDel").onclick = () => { if (state.selectedId) { execDsl(`del ${state.selectedId}`, false); state.selectedId = null; } };
-
-  document.querySelectorAll("[data-mod]").forEach((b) => {
-    b.addEventListener("click", () => { if (state.selectedId) execDsl(`mod ${state.selectedId} ${b.dataset.mod}`, false); });
-  });
+  document.querySelectorAll("[data-mod]").forEach((b) => b.addEventListener("click", () => { if (state.selectedId) execDsl(`mod ${state.selectedId} ${b.dataset.mod}`, false); }));
   $("btnAddCustomMod").onclick = () => { const v = $("inpCustomMod").value.trim(); if (state.selectedId && v) execDsl(`mod ${state.selectedId} ${v}`, false); };
+  document.querySelectorAll("[data-csg]").forEach((b) => b.addEventListener("click", () => { const tgt = $("csgTargetSelect").value; if (state.selectedId && tgt) execDsl(`bool ${b.dataset.csg} ${state.selectedId} ${tgt}`); }));
 
-  document.querySelectorAll("[data-csg]").forEach((b) => {
-    b.addEventListener("click", () => {
-      const tgt = $("csgTargetSelect").value;
-      if (state.selectedId && tgt) execDsl(`bool ${b.dataset.csg} ${state.selectedId} ${tgt}`);
-    });
-  });
-
+  // Material Lab Events
   $("btnNewMat").onclick = () => {
     const id = `mat_${state.matCounter++}`;
     execDsl(`mat ${id} #77aaff r=0.4 m=0.3`, false).then(() => { $("texMatSelect").value = id; loadMatEditor(id); switchTab("mat"); });
@@ -924,6 +1560,92 @@
     execDsl(`mat ${id} ${$("matColor").value} r=${$("matRough").value} m=${$("matMetal").value} e=${$("matEmissive").value} ei=${$("matEmInt").value} tex=${buildTexRecipeFromUI()}`, false);
   };
 
+  // AAA VFX Studio Events
+  $("vfxStackSelect").addEventListener("change", (e) => { state.selectedVfx = e.target.value; state.selectedVfxLayer = null; renderVfxUI(); });
+  $("btnVfxNew").onclick = () => {
+    const id = `fx_${state.vfxCounter++}`;
+    state.selectedVfx = id;
+    execDsl(`vfx ${id} template fireball; mat m_${id} #ff6600 vfx=${id} blend=add; vfx_quad ${id}_mesh 2.0,2.0 @0,1.2,0 m=m_${id}`);
+  };
+  $("btnVfxLoadTpl").onclick = () => {
+    const tpl = $("vfxTplSelect").value;
+    const id = state.selectedVfx || `fx_${tpl}`;
+    state.selectedVfx = id;
+    execDsl(`vfx ${id} template ${tpl}`);
+  };
+  $("btnVfxBind").onclick = () => {
+    if (!state.selectedVfx || !state.selectedId) return;
+    const matId = `m_${state.selectedVfx}`;
+    execDsl(`vfx ${state.selectedVfx} bind ${matId}; set ${state.selectedId} m=${matId}`);
+  };
+  $("vfxStackBlend").addEventListener("change", (e) => { if (state.selectedVfx) execDsl(`vfx ${state.selectedVfx} new blend=${e.target.value}`, false); });
+  $("vfxStackDur").addEventListener("change", (e) => { if (state.selectedVfx) execDsl(`vfx ${state.selectedVfx} new dur=${e.target.value}`, false); });
+  $("btnVfxFlipbook").onclick = () => { if (state.selectedVfx) window.open(`/api/vfx/flipbook.png?name=${encodeURIComponent(state.selectedVfx)}&cols=4&rows=4&cell=128`); };
+  $("btnVfxAddLayer").onclick = () => {
+    if (!state.selectedVfx) return;
+    const pat = $("vfxNewPat").value;
+    const lid = `${pat}_${Math.floor(Math.random() * 900 + 100)}`;
+    state.selectedVfxLayer = lid;
+    execDsl(`vfx ${state.selectedVfx} add ${lid} ${pat}`);
+  };
+  $("btnVfxApplyLayer").onclick = () => {
+    if (!state.selectedVfx || !state.selectedVfxLayer) return;
+    const cmd = `vfx ${state.selectedVfx} set ${state.selectedVfxLayer} pattern=${$("vfxPat").value} blend=${$("vfxBlend").value} c1=${$("vfxC1").value} c2=${$("vfxC2").value} polar=${$("vfxPolar").checked ? 1 : 0} scale=${$("vfxSu").value},${$("vfxSv").value} pan=${$("vfxPu").value},${$("vfxPv").value} rot=${$("vfxRot").value} warp=${$("vfxWarp").value} start=${$("vfxStart").value} dur=${$("vfxDur").value} interval=${$("vfxInterval").value} erode=${$("vfxErode").value} edge=${$("vfxEdge").value} i=${$("vfxInt").value} o=${$("vfxOp").value} seed=${$("vfxSeed").value}`;
+    execDsl(cmd, false);
+  };
+
+  // Character Rig & Pose Events
+  $("btnShowBones").onclick = (e) => { state.showBones = !state.showBones; e.target.classList.toggle("active", state.showBones); };
+  $("rigSelect").addEventListener("change", (e) => { state.selectedRig = e.target.value; state.selectedBone = null; renderRigUI(); });
+  $("btnRigHuman").onclick = () => {
+    const rid = `hero_${state.rigCounter++}`;
+    state.selectedRig = rid;
+    execDsl(`rig ${rid} humanoid h=1.8 @0,0,0`);
+  };
+  $("btnRigQuad").onclick = () => {
+    const rid = `quad_${state.rigCounter++}`;
+    state.selectedRig = rid;
+    execDsl(`rig ${rid} quadruped h=1.1 @0,0,0`);
+  };
+  $("btnRigReset").onclick = () => { if (state.selectedRig) execDsl(`pose ${state.selectedRig} reset`, false); };
+  $("btnBindSel").onclick = () => { if (state.selectedRig && state.selectedId) execDsl(`bind ${state.selectedId} ${state.selectedRig}`); };
+  $("btnBindAll").onclick = () => { if (state.selectedRig) execDsl(`bind all ${state.selectedRig}`); };
+  $("btnAttachSel").onclick = () => {
+    if (state.selectedRig && state.selectedBone && state.selectedId) {
+      execDsl(`attach ${state.selectedId} ${state.selectedRig}:${state.selectedBone}`);
+    }
+  };
+  document.querySelectorAll("[data-anim-preset]").forEach((b) => {
+    b.addEventListener("click", () => {
+      if (!state.selectedRig) return;
+      state.playing = true;
+      $("tlPlay").textContent = "Pause";
+      $("btnPlay").classList.add("active");
+      execDsl(`anim_preset ${state.selectedRig} ${b.dataset.animPreset}`);
+    });
+  });
+  ["boneRx", "boneRy", "boneRz"].forEach((id) => {
+    $(id).addEventListener("input", () => {
+      $("valBoneRx").textContent = $("boneRx").value;
+      $("valBoneRy").textContent = $("boneRy").value;
+      $("valBoneRz").textContent = $("boneRz").value;
+      // Instant live preview on local scene state before committing!
+      const rig = state.scene?.rigs?.[state.selectedRig];
+      const bone = rig?.bones?.find((b) => b.name === state.selectedBone);
+      if (bone) bone.rot = [Number($("boneRx").value), Number($("boneRy").value), Number($("boneRz").value)];
+    });
+  });
+  $("btnApplyPose").onclick = () => {
+    if (!state.selectedRig || !state.selectedBone) return;
+    execDsl(`pose ${state.selectedRig} ${state.selectedBone} r=${$("boneRx").value},${$("boneRy").value},${$("boneRz").value}`, false);
+  };
+  $("btnPoseKey").onclick = () => $("btnKeyBone").click();
+  $("btnSolveIk").onclick = () => {
+    if (!state.selectedRig || !state.selectedBone) return;
+    execDsl(`ik ${state.selectedRig} ${state.selectedBone} @${$("ikX").value},${$("ikY").value},${$("ikZ").value}`);
+  };
+
+  // Camera & Shortcuts
   document.querySelectorAll("[data-cam]").forEach((b) => {
     b.addEventListener("click", () => {
       const m = b.dataset.cam;
@@ -934,11 +1656,8 @@
     });
   });
   $("btnFocus").onclick = () => { state.cam.target = [0, 1.0, 0]; state.cam.dist = 5.5; };
-  $("btnPlay").classList.add("active");
-  $("btnPlay").onclick = (e) => { state.playing = !state.playing; e.target.classList.toggle("active", state.playing); };
   $("btnSpin").onclick = (e) => { state.turntable = !state.turntable; e.target.classList.toggle("active", state.turntable); };
 
-  // Blender Keyboard Shortcuts: G/R/S + X/Y/Z + Enter/Esc + Z + F + Delete + Ctrl+Z/Y
   window.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
     const k = e.key.toLowerCase();
@@ -952,6 +1671,7 @@
     else if (k === "r" && state.selectedId) startModal("R");
     else if (k === "s" && state.selectedId) startModal("S");
     else if ((k === "x" || e.key === "Delete") && state.selectedId) { execDsl(`del ${state.selectedId}`, false); state.selectedId = null; }
+    else if (k === " ") { e.preventDefault(); togglePlay(); }
     else if (k === "z" && !e.ctrlKey) {
       state.shadeMode = state.shadeMode === "wire" ? "pbr" : "wire";
       document.querySelectorAll(".btn-seg").forEach((x) => x.classList.toggle("active", x.dataset.shade === state.shadeMode));

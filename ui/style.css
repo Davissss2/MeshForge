@@ -73,7 +73,7 @@ button:hover { background: var(--bg-3); border-color: #555c6a; }
 
 .workspace {
   display: grid;
-  grid-template-columns: 220px 1fr 270px;
+  grid-template-columns: 210px 1fr 295px;
   height: calc(100vh - 40px);
 }
 
@@ -185,8 +185,23 @@ button:hover { background: var(--bg-3); border-color: #555c6a; }
 .live-dot { color: var(--ok); font-weight: 700; font-size: 10px; }
 .live-dot.off { color: var(--danger); }
 
+.timeline-dock {
+  height: 32px;
+  background: var(--bg-2);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+}
+.timeline-dock #tlScrub { flex: 1; accent-color: var(--accent); padding: 0; }
+.timeline-dock #tlClipSelect { width: 96px; padding: 2px 4px; }
+.timeline-dock .tl-time { font-family: var(--mono); font-size: 10.5px; color: var(--cyan); min-width: 82px; text-align: right; }
+.timeline-dock .tl-mini-lbl { display: flex; align-items: center; gap: 3px; color: var(--muted); font-size: 10px; }
+.timeline-dock #tlDur { width: 46px; padding: 2px 4px; font-family: var(--mono); }
+
 .console-dock {
-  height: 175px;
+  height: 155px;
   border-top: 1px solid var(--border);
   background: var(--bg-1);
   display: flex;
@@ -234,7 +249,7 @@ button:hover { background: var(--bg-3); border-color: #555c6a; }
 
 .tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: repeat(5, 1fr);
   background: var(--bg-2);
   border-bottom: 1px solid var(--border);
 }
@@ -297,3 +312,25 @@ button:hover { background: var(--bg-3); border-color: #555c6a; }
 .empty-msg { color: var(--muted); padding: 16px 4px; text-align: center; }
 .muted { color: var(--muted); }
 .hidden { display: none !important; }
+
+/* AAA VFX & Rig Studio Styles */
+.vfx-preview-wrap { display: flex; gap: 8px; align-items: stretch; margin: 6px 0; }
+.vfx-preview-wrap img { width: 92px; height: 92px; border-radius: 6px; border: 1px solid var(--border); background: #090b0f; object-fit: cover; flex-shrink: 0; }
+.vfx-preview-meta { flex: 1; display: flex; flex-direction: column; justify-content: space-between; }
+.vfx-layer-list { display: flex; flex-direction: column; gap: 3px; max-height: 145px; overflow-y: auto; margin-bottom: 6px; }
+.vfx-layer-row {
+  display: flex; align-items: center; gap: 4px; padding: 4px 5px;
+  background: var(--bg-2); border: 1px solid var(--border); border-radius: 4px; cursor: pointer;
+}
+.vfx-layer-row.selected { border-color: var(--accent); background: #362818; }
+.vfx-layer-row.off { opacity: 0.45; }
+.vfx-layer-row .lname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.vfx-layer-row .ltag { font-size: 9px; padding: 1px 4px; border-radius: 3px; background: var(--bg-0); color: var(--cyan); }
+.vec2-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.vec2-grid label { display: flex; flex-direction: column; gap: 2px; font-size: 10px; color: var(--muted); }
+.vec2-grid input { font-family: var(--mono); padding: 3px 5px; }
+.anim-preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.bone-list { max-height: 145px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--border); border-radius: 4px; padding: 3px; background: var(--bg-0); }
+.bone-item { display: flex; align-items: center; justify-content: space-between; padding: 3px 6px; border-radius: 3px; cursor: pointer; font-family: var(--mono); font-size: 10.5px; }
+.bone-item:hover { background: var(--bg-2); }
+.bone-item.selected { background: #3b2d1d; border: 1px solid var(--accent); color: var(--accent-hi); }

@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use crate::export::{export_glb, export_obj, export_stl, pack_viewport_binary};
-use crate::pathtrace::pathtrace_png;
+use crate::pathtrace::pathtrace_png_ex;
 use crate::presets::list_presets;
-use crate::render::{render_png, render_sheet_png};
+use crate::render::{render_png_ex, render_sheet_png};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{get_cached_texture_png, TextureRecipe};
+use crate::vfx::{render_vfx_flipbook_png, render_vfx_layer_png, render_vfx_preview_png, vfx_template_stack};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const STYLE_CSS: &str = include_str!("../ui/style.css");
@@ -193,10 +194,52 @@ fn handle_client(mut stream: TcpStream, engine: Arc<RwLock<SceneEngine>>, client
             let png = get_cached_texture_png(&recipe, map_kind);
             send_response(&mut stream, "200 OK", "image/png", &png);
         }
-        ("GET", "/api/render.png") => {
-            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(512);
+        ("GET", "/api/vfx/preview.png") => {
+            let name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("");
+            let t = query.iter().find(|(k, _)| k == "t").and_then(|(_, v)| v.parse::<f32>().ok()).unwrap_or(0.45);
+            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(192);
             let eng = engine.read().unwrap();
-            let png = render_png(&eng, res, (res * 3 / 4).max(64));
+            let stack = eng.state.vfx_stacks.get(name).cloned().unwrap_or_else(|| vfx_template_stack("fireball", "preview"));
+            drop(eng);
+            let png = render_vfx_preview_png(&stack, t, res);
+            send_response(&mut stream, "200 OK", "image/png", &png);
+        }
+        ("GET", "/api/vfx/layer.png") => {
+            let name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("");
+            let lid = query.iter().find(|(k, _)| k == "layer").map(|(_, v)| v.as_str()).unwrap_or("");
+            let t = query.iter().find(|(k, _)| k == "t").and_then(|(_, v)| v.parse::<f32>().ok()).unwrap_or(0.45);
+            let eng = engine.read().unwrap();
+            let layer_opt = eng.state.vfx_stacks.get(name).and_then(|s| s.layers.iter().find(|l| l.id == lid)).cloned();
+            drop(eng);
+            let png = if let Some(l) = layer_opt {
+                render_vfx_layer_png(&l, t, 96)
+            } else {
+                render_vfx_preview_png(&vfx_template_stack("fireball", "p"), t, 96)
+            };
+            send_response(&mut stream, "200 OK", "image/png", &png);
+        }
+        ("GET", "/api/vfx/flipbook.png") => {
+            let name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("");
+            let cols = query.iter().find(|(k, _)| k == "cols").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(4);
+            let rows = query.iter().find(|(k, _)| k == "rows").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(4);
+            let cell = query.iter().find(|(k, _)| k == "cell").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(128);
+            let eng = engine.read().unwrap();
+            let stack = eng.state.vfx_stacks.get(name).cloned()
+                .or_else(|| eng.state.vfx_stacks.values().next().cloned())
+                .unwrap_or_else(|| vfx_template_stack("fireball", "fx"));
+            drop(eng);
+            let fname = format!("{}_flipbook_{}x{}.png", stack.id, cols, rows);
+            let png = render_vfx_flipbook_png(&stack, cols, rows, cell, stack.duration);
+            send_download(&mut stream, &fname, "image/png", &png);
+        }
+        ("GET", "/api/render.png") => {
+            let q = query.iter().find(|(k, _)| k == "quality").map(|(_, v)| v.as_str()).unwrap_or("draft");
+            let def_res = match q { "ultra" => 1920, "high" => 1280, _ => 768 };
+            let min_tex = match q { "ultra" => 2048, "high" => 1024, _ => 512 };
+            let sh_res = match q { "ultra" => 2048, "high" => 1536, _ => 768 };
+            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_res);
+            let eng = engine.read().unwrap();
+            let png = render_png_ex(&eng, res, (res * 3 / 4).max(64), min_tex, sh_res);
             drop(eng);
             send_response(&mut stream, "200 OK", "image/png", &png);
         }
@@ -208,10 +251,14 @@ fn handle_client(mut stream: TcpStream, engine: Arc<RwLock<SceneEngine>>, client
             send_response(&mut stream, "200 OK", "image/png", &png);
         }
         ("GET", "/api/pathtrace.png") => {
-            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(512);
-            let spp = query.iter().find(|(k, _)| k == "samples").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(32);
+            let q = query.iter().find(|(k, _)| k == "quality").map(|(_, v)| v.as_str()).unwrap_or("draft");
+            let def_res = match q { "ultra" => 1920, "high" => 1280, _ => 640 };
+            let def_spp = match q { "ultra" => 96, "high" => 56, _ => 32 };
+            let min_tex = match q { "ultra" => 2048, "high" => 1024, _ => 512 };
+            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_res);
+            let spp = query.iter().find(|(k, _)| k == "samples").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_spp);
             let eng = engine.read().unwrap();
-            let png = pathtrace_png(&eng, res, (res * 3 / 4).max(64), spp);
+            let png = pathtrace_png_ex(&eng, res, (res * 3 / 4).max(64), spp, min_tex);
             drop(eng);
             send_response(&mut stream, "200 OK", "image/png", &png);
         }
