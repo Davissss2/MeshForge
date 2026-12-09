@@ -686,6 +686,41 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
             l3.intensity = 3.2;
             s.layers = vec![l0, l1, l2, l3];
         }
+        "poison" | "toxic" => {
+            s.duration = 2.4;
+            s.blend = "add".into();
+            let mut l0 = VfxLayer::default_for("acid_warp", "fbm");
+            l0.blend = "distort".into();
+            l0.scale = [3.5, 3.5]; l0.pan = [0.18, -0.65]; l0.opacity = 0.8;
+            let mut l1 = VfxLayer::default_for("toxic_cells", "voronoi");
+            l1.c1 = "#1a5500".into(); l1.c2 = "#77ff22".into();
+            l1.scale = [4.0, 4.0]; l1.pan = [0.1, -0.8]; l1.erode = 0.4; l1.edge_glow = 0.8; l1.intensity = 1.9;
+            let mut l2 = VfxLayer::default_for("venom_mist", "fbm");
+            l2.c1 = "#330066".into(); l2.c2 = "#44ee66".into();
+            l2.scale = [2.8, 2.5]; l2.pan = [-0.2, -0.6]; l2.intensity = 1.5; l2.opacity = 0.7;
+            let mut l3 = VfxLayer::default_for("acid_ring", "ring");
+            l3.c1 = "#22aa00".into(); l3.c2 = "#ccff55".into();
+            l3.dur = 1.1; l3.interval = 1.2; l3.intensity = 1.8;
+            let mut l4 = VfxLayer::default_for("radial_cut", "radial");
+            l4.blend = "mul".into(); l4.opacity = 1.0;
+            s.layers = vec![l0, l1, l2, l3, l4];
+        }
+        "blackhole" | "void" => {
+            s.duration = 3.0;
+            s.blend = "add".into();
+            let mut l0 = VfxLayer::default_for("grav_warp", "fbm");
+            l0.blend = "distort".into();
+            l0.scale = [4.0, 4.0]; l0.rot = -60.0; l0.opacity = 0.9;
+            let mut l1 = VfxLayer::default_for("accretion", "swirl");
+            l1.c1 = "#3b0099".into(); l1.c2 = "#ff66ff".into();
+            l1.scale = [5.0, 2.5]; l1.rot = 85.0; l1.intensity = 2.2;
+            let mut l2 = VfxLayer::default_for("void_ring", "ring");
+            l2.c1 = "#8800ff".into(); l2.c2 = "#ffffff".into();
+            l2.dur = 1.4; l2.interval = 1.5; l2.intensity = 2.6;
+            let mut l3 = VfxLayer::default_for("void_mask", "radial");
+            l3.blend = "mul".into(); l3.opacity = 1.0;
+            s.layers = vec![l0, l1, l2, l3];
+        }
         "aura" | "shield" => {
             s.duration = 3.0;
             s.blend = "add".into();

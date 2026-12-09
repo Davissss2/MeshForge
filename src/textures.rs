@@ -513,6 +513,54 @@ fn eval_pattern(kind: &str, u: f32, v: f32, scale: f32, seed: i32) -> (f32, f32,
             let grain = fbm(u, v, scale * 4.0, 3, seed) * 0.12;
             (clamp01(edge + grain), clamp01(0.2 + edge * 0.78), clamp01(0.35 + (1.0 - edge) * 0.42))
         }
+        "lava" | "magma" => {
+            // Molten glowing fissures over dark cracked basalt crust (c1=basalt, c2=molten orange-yellow)
+            let w = fbm(u, v, scale * 1.5, 4, seed + 13) * 0.09;
+            let (_, edge, _) = tile_voronoi(u + w, v - w, scale * 1.4, seed);
+            let crack = 1.0 - smoothstep(0.015, 0.16, edge);
+            let rock = fbm(u, v, scale * 5.0, 4, seed + 31);
+            let t = clamp01(crack * 0.92 + rock * 0.16 * (1.0 - crack));
+            let h = clamp01((1.0 - crack) * (0.55 + rock * 0.42));
+            let r = clamp01(0.88 - crack * 0.65);
+            (t, h, r)
+        }
+        "ice" | "crystal" => {
+            // Faceted glacial ice & crystalline Voronoi fractures (c1=deep cyan-blue, c2=bright frost)
+            let w = fbm(u, v, scale * 2.0, 3, seed + 11) * 0.04;
+            let (d1, edge, cid) = tile_voronoi(u + w, v + w, scale * 1.8, seed);
+            let facet = 1.0 - smoothstep(0.01, 0.08, edge);
+            let frost = fbm(u, v, scale * 8.0, 4, seed + 29) * 0.25;
+            let t = clamp01(facet * 0.75 + cid * 0.22 + frost * 0.65);
+            let h = clamp01(0.75 - facet * 0.35 + (1.0 - d1) * 0.22);
+            let r = clamp01(0.08 + facet * 0.32 + frost * 0.18);
+            (t, h, r)
+        }
+        "cobble" | "cobblestone" => {
+            // Fantasy RPG rounded cobblestones with deep mossy mortar joints (c1=stone, c2=mortar)
+            let (d1, edge, cid) = tile_voronoi(u, v, scale * 1.6, seed);
+            let mortar = 1.0 - smoothstep(0.03, 0.14, edge);
+            let dome = (1.0 - d1 * 1.15).clamp(0.0, 1.0).powf(0.65);
+            let speck = fbm(u, v, scale * 8.0, 4, seed + 19) * 0.22;
+            let t = clamp01(mortar * 0.95 + (1.0 - mortar) * (cid * 0.28 + speck));
+            let h = clamp01((1.0 - mortar) * (0.35 + dome * 0.62) + speck * 0.08);
+            let r = clamp01(0.68 + mortar * 0.28);
+            (t, h, r)
+        }
+        "hex_armor" | "scifi_panel" => {
+            // Beveled hexagonal sci-fi armor plating with metallic panel variation
+            let sx = u * scale * 2.0;
+            let sy = v * scale * 2.0 * 1.1547;
+            let gx = sx - (sx + 0.5).floor();
+            let gy = sy - (sy + 0.5).floor();
+            let d = gx.abs().max(gx.abs() * 0.5 + gy.abs() * 0.866);
+            let seam = smoothstep(0.42, 0.48, d);
+            let bevel = smoothstep(0.35, 0.42, d) * (1.0 - seam);
+            let grain = tile_noise(u, v, scale * 18.0, seed + 41) * 0.12;
+            let t = clamp01(seam * 0.9 + bevel * 0.35 + grain);
+            let h = clamp01((1.0 - seam) * (0.85 - bevel * 0.28));
+            let r = clamp01(0.24 + seam * 0.6 + grain * 0.4);
+            (t, h, r)
+        }
         "gradient" => (clamp01(v), 0.5, 0.5),
         "solid" => (0.0, 0.5, 0.5),
         _ => {
