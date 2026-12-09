@@ -10,11 +10,12 @@
 
 **Headless 3D Modeling Studio, Balanced-BSP CSG Engine, Procedural PBR Texture Lab & MCP Server Built for AI Agents.**
 
-*Blender-class modeling & GGX PBR rendering in a single ~1.2 MB Rust binary — 99%+ fewer LLM tokens, ~7 MB RAM, zero runtime dependencies.*
+*Blender-class SDF sculpting, Catmull-Rom lofting, CSG booleans & BVH path tracing in a single ~1.3 MB Rust binary — 99%+ fewer LLM tokens, ~7 MB RAM, zero runtime dependencies.*
 
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
-[![Binary Size](https://img.shields.io/badge/Binary-~1.2%20MB-22d3ee)](#benchmarks)
+[![Binary Size](https://img.shields.io/badge/Binary-~1.3%20MB-22d3ee)](#benchmarks)
 [![RAM](https://img.shields.io/badge/Headless%20RAM-~7%20MB-3ddc84)](#benchmarks)
+[![Path Tracer](https://img.shields.io/badge/Renderer-GGX%20%2B%20BVH%20Path%20Tracer-f39c12)](#visual-showcase)
 [![MCP Ready](https://img.shields.io/badge/MCP-JSON--RPC%202.0-e67e22)](#mcp-integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -26,17 +27,27 @@
 
 ## Visual Showcase
 
-*Every render below was generated 100% headlessly by MeshForge's pure-Rust CPU PBR renderer (Cook-Torrance GGX + Studio Softbox HDRI IBL + 768px 5x5 PCF Soft Shadows + SSAO + Dedicated Emissive Bloom + ACES Filmic + 2x SSAA — **zero GPU, zero Blender, zero external textures**):*
+*Every render below was generated 100% headlessly by MeshForge in pure Rust (**zero GPU, zero Blender, zero external assets**):*
+
+### BVH Path-Traced Organic SDF & Aerodynamic Lofting (`--pathtrace`)
+
+| Aerodynamic Lofted GT Supercar (`preset car`) | Stylized Cartoon Oak (`preset tree`) | Cartoon Forest Diorama (`preset forest`) |
+| :---: | :---: | :---: |
+| <img src="docs/demo-car.png" width="290" alt="MeshForge Path-Traced Lofted GT Supercar" /> | <img src="docs/demo-tree.png" width="290" alt="MeshForge Path-Traced Stylized Cartoon Tree" /> | <img src="docs/demo-forest.png" width="290" alt="MeshForge Path-Traced Cartoon Forest Diorama" /> |
+| *Single Catmull-Rom loft monocoque + clearcoat lacquer* | *SDF Surface Nets roots/boughs + SSS canopy clouds* | *Oak + Sakura + SDF Pine + mushrooms (~631 tok vs ~190k OBJ)* |
+
+### Hard-Surface PBR, Balanced-BSP CSG & 4-View AI Contact Sheets
 
 | Vanguard Mech (`preset robot`) | Sanctuary Rotunda (`preset temple`) | Recon Drone (`preset drone`) |
 | :---: | :---: | :---: |
 | <img src="docs/demo-robot.png" width="290" alt="MeshForge Vanguard Robot Render" /> | <img src="docs/demo-temple.png" width="290" alt="MeshForge Marble Temple Render" /> | <img src="docs/demo-drone.png" width="290" alt="MeshForge Recon Drone Render" /> |
-| *~719 tok DSL vs ~129k tok OBJ (-99.4%)* | *~662 tok DSL vs ~118k tok OBJ (-99.4%)* | *Catmull-Rom conduits + colored point bounce* |
+| *45 beveled parts (~719 tok vs ~129k OBJ)* | *Pantheon dome + capitals + golden astrolabe* | *Catmull-Rom conduits + colored bounce lights* |
 
-| Cyber GT Coupe (`preset car` — CSG Wheel Arches) | 3-Axis CSG Quantum Vault (`preset csg_vault` — 4-View Sheet) |
-| :---: | :---: |
-| <img src="docs/demo-car.png" width="430" alt="MeshForge Cyber GT Coupe with CSG Wheel Arches" /> | <img src="docs/demo-csg-sheet.png" width="430" alt="MeshForge 3-Axis CSG Quantum Vault 4-View Contact Sheet" /> |
-| *4 real CSG-subtracted wheel wells + tapered canopy (~540 tok)* | *3-axis BSP CSG bores + crease-angle normals (~176 tok vs ~257k OBJ, -99.93%)* |
+<div align="center">
+<img src="docs/demo-csg-sheet.png" width="560" alt="MeshForge 3-Axis CSG Quantum Vault 4-View Contact Sheet" />
+<br />
+<em>3-Axis Balanced-BSP CSG Quantum Vault (<code>preset csg_vault</code>) — auto-framed 4-View AI Contact Sheet (~176 tok vs ~257k OBJ, -99.93%)</em>
+</div>
 
 ---
 
@@ -46,13 +57,13 @@ Traditional 3D tools (Blender, Maya, Three.js scripts) burn tens of thousands of
 
 - **Ultra-Low-Token Micro-DSL**: Build beveled, CSG-carved, PBR-textured 3D models in **100–700 tokens** instead of 100,000+ tokens of raw geometry (**99.4%–99.93% token reduction**).
 - **Single ~1.2 MB Native Binary**: Zero Python, zero Node.js, zero Electron, zero Blender install, zero CDN. Runs identically on desktop and headless servers.
-- **Blender-Class Modeling + AI Superpowers**:
-  - **24 Primitives & Generators**: `box`, beveled `rbox`, `sphere`, `cyl`, beveled `rcyl`, `cone`, `pyramid`, `torus`, `knot`, `spring`, `plane`, `capsule`, `ico`, `dodeca`, `ring`, `lathe`, concave ear-clipped `extrude`, smooth Catmull-Rom `tube`, `terrain`, `gear`, `arch`, `stairs`, 3D `text`, and `.obj` `import`.
-  - **Balanced-BSP CSG Booleans + Crease-Angle Normals**: `bool union | sub | inter` carves clean multi-axis circular bores, wheel arches, and pockets with smooth interior shading and razor-sharp edges.
-  - **15 Non-Destructive Modifiers**: Welded smooth `subdiv`, `solidify`, 3D `wireframe`, `voxelize`, triplanar `uv`, `twist`, `bend`, `taper`, 3D `noise` sculpt, `inflate`, `spherify`, `flatten`, `mirror`, `array`, `flat`/`smooth`.
-  - **Zero-Math AI Layout Ops**: `ground` (flush to Y=0), `stack <A> on <B>`, `align`, `fit <w,h,d>`, `join`, and Geometry-Nodes-style `scatter <src> on <surface>`.
-- **18 Procedural PBR Textures (0 External APIs)**: `brushed`, `carbon`, `marble`, `brick`, `wood`, `tiles`, `plaster`, `scales`, `noise`, `voronoi`, `grid`, `circuit`, `rust`, `fabric`, `checker`, `stripes`, `gradient`, `solid` — generating cached **Albedo + Tangent-Space Sobel Normal + Roughness** maps in memory.
-- **Pure-Rust Multithreaded Studio PBR Renderer**: Cook-Torrance GGX BRDF, procedural HDR studio softbox IBL, seamless cyclorama shadow-catcher floor, 768px 5x5 PCF soft shadows, SSAO, dedicated emissive-only bloom (0 specular fireflies), ACES filmic tone mapping, 2x SSAA, and auto-framed **2x2 4-View Contact Sheets** for Vision-LLMs.
+- **Blender-Class Modeling + Organic Sculpting + AI Superpowers**:
+  - **26 Primitives & Sculpt Generators**: **Implicit SDF Surface Nets Sculpting (`sdf`)** with smooth-union/sub for organic clay & cartoon forms, **Catmull-Rom Multi-Section `loft`** for aerodynamic car/ship bodies, `box`, beveled `rbox`, `sphere`, `cyl`, beveled `rcyl`, `cone`, `pyramid`, `torus`, `knot`, `spring`, `plane`, `capsule`, `ico`, `dodeca`, `ring`, `lathe`, concave ear-clipped `extrude`, smooth Catmull-Rom `tube`, `terrain`, `gear`, `arch`, `stairs`, 3D `text`, and `.obj` `import`.
+  - **Balanced-BSP CSG Booleans + Crease-Angle Normals**: `bool union | sub | inter` carves clean multi-axis circular bores and pockets with smooth interior shading and razor-sharp edges.
+  - **Principled BSDF Materials**: Metallic/Roughness + **Clearcoat (`cc`)** automotive lacquer + **Subsurface Scattering (`sss`)** backlit foliage/wax glow + **18 Procedural PBR Textures** cached in memory.
+  - **Dual Pure-Rust CPU Renderers (0 GPU)**:
+    - **Fast GGX Studio Rasterizer** (~480 ms/frame at 720p 2x SSAA + SSAO + Soft Shadows + Emissive Bloom + Auto-Framed 4-View Sheets)
+    - **Mini-Cycles BVH Monte Carlo Path Tracer (`--pathtrace`)** with multi-bounce GI, true ray-traced clearcoat/metallic reflections, soft area-light penumbras, and Joint-Bilateral À-Trous Edge-Preserving Denoiser!
 - **Embedded Blender-Style Desktop Studio**: Run `meshforge` for an instant native desktop window with GGX/ACES WebGL2 PBR viewport, 3D click picking, Blender `G`/`R`/`S` + `X`/`Y`/`Z` modal shortcuts, 6 dynamic lights, animation playback, and real-time bidirectional SSE sync from MCP.
 - **Production Exports**: Instanced binary **`.glb` (glTF 2.0)** with embedded PNG PBR textures, **`.obj`**, binary **`.stl`** (3D printing), **`.png`**, and reversible **`.mforge`**.
 
@@ -96,8 +107,11 @@ cargo build --release
 # Build 3-axis CSG machined quantum vault + export instanced GLB + 4-view contact sheet:
 ./target/release/meshforge exec "preset csg_vault" -o vault.glb -o vault_sheet.png --res 720 --sheet
 
-# Render any preset at 720p with 2x SSAA + GGX + SSAO + Bloom:
-./target/release/meshforge exec "preset robot" -o robot.png --res 720
+# Path-traced stylized cartoon tree (SDF Surface Nets + BVH Path Tracer + À-Trous Denoiser):
+./target/release/meshforge exec "preset tree" -o cartoon_tree.png --res 720 --pathtrace --samples 40
+
+# Path-traced aerodynamic lofted GT Supercar with clearcoat reflections:
+./target/release/meshforge exec "preset car" -o supercar.png -o supercar.glb --res 720 --pathtrace --samples 40
 ```
 
 ### 3. Generate Standalone Procedural PBR Textures

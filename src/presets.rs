@@ -5,11 +5,12 @@ pub fn list_presets() -> Vec<(&'static str, &'static str)> {
         ("robot", "Vanguard articulated mech with beveled armor, hands, joints & cyan core"),
         ("temple", "Classical marble rotunda with column capitals, dome & golden astrolabe"),
         ("drone", "Sci-fi recon drone with turbine pods, optic lens & colored light bounce"),
-        ("car", "Cyber GT coupe with CSG wheel arches, spoked rims & tapered canopy"),
+        ("car", "Aerodynamic Catmull-Rom lofted GT supercar with clearcoat & alloy wheels"),
+        ("tree", "Ghibli/Pixar stylized cartoon oak tree with SDF roots, boughs & puffy canopy"),
+        ("forest", "Stylized cartoon diorama with oak, sakura blossom tree, pine & mushrooms"),
         ("csg_vault", "Precision CSG-carved titanium quantum core block (multi-axis booleans)"),
         ("sword", "Runic broadsword with golden crossguard, leather hilt & brushed steel blade"),
         ("house", "Stylized brick cottage with pitched roof, chimney and warm glowing windows"),
-        ("tree", "Organic stylized tree with sculpted foliage and bark"),
         ("chair", "Beveled oak & fabric studio chair"),
         ("table", "Walnut & brushed steel modern desk"),
         ("rocket", "Retro metallic space rocket with porthole, fins & thruster bloom"),
@@ -167,59 +168,68 @@ sphere ant_orb 0.065 @0,2.82,-0.22 m=cyan
 cam @3.5,2.3,4.2 -> 0,1.68,0 fov=38"#),
 
         "car" => Some(r#"clear; env studio
-light key dir @5,9,6 c=#fff6eb i=1.55
-light rim dir @-6,4,-6 c=#70b8ff i=0.95
-mat paint #c81e30 r=0.14 m=0.72
-mat carbon #1c2028 r=0.34 m=0.45 tex=carbon:#242933,#161a20,s=2,b=0.1
-mat glass #0e1722 r=0.06 m=0.4
-mat tire #17191d r=0.86
-mat rim #dce3ed r=0.16 m=0.96
-mat brake #ff4d1a r=0.28 m=0.5
-mat head #eef9ff r=0.1 e=#ddf6ff ei=3.0
-mat tail #ff1a2c r=0.1 e=#ff1122 ei=2.8
-# Sculpted Body with Clean Balanced-BSP CSG Wheel Arches!
-box body 1.94,0.52,4.34 @0,0.62,0 m=paint
-cyl arch_fl 0.45,0.45,0.62,20 @-0.88,0.38,1.32 r=0,0,90
-cyl arch_fr 0.45,0.45,0.62,20 @0.88,0.38,1.32 r=0,0,90
-cyl arch_rl 0.47,0.47,0.62,20 @-0.88,0.4,-1.32 r=0,0,90
-cyl arch_rr 0.47,0.47,0.62,20 @0.88,0.4,-1.32 r=0,0,90
-bool sub body arch_fl
-bool sub body arch_fr
-bool sub body arch_rl
-bool sub body arch_rr
-# Sleek Beveled Hood Deck + Tapered Greenhouse Canopy + Flush Roof + Rear Wing
-rbox hood 1.88,0.12,4.28,0.05,3 @0,0.88,0 m=paint
-rbox cabin 1.56,0.52,2.14,0.16,3 @0,1.1,-0.24 m=glass; mod cabin taper:0.74
-rbox roof_cap 1.18,0.07,1.42,0.03,2 @0,1.34,-0.26 m=paint
-rbox splitter 2.02,0.08,4.46,0.025,2 @0,0.34,0 m=carbon
-rbox grille 1.18,0.2,0.1,0.03,2 @0,0.52,2.14 m=carbon
-rbox mir_l 0.22,0.09,0.14,0.03,2 @-0.96,0.98,0.46 m=paint
-rbox mir_r 0.22,0.09,0.14,0.03,2 @0.96,0.98,0.46 m=paint
-rbox wing 1.9,0.06,0.34,0.02,2 @0,1.26,-1.96 r=7,0,0 m=carbon
-rbox strut_l 0.06,0.36,0.22,0.01,2 @-0.62,1.06,-1.92 m=carbon
-rbox strut_r 0.06,0.36,0.22,0.01,2 @0.62,1.06,-1.92 m=carbon
-# 4 Deep Tires + Concave Metallic Rim Barrels + Spokes + Brake Calipers
-rcyl w1 0.37,0.37,0.28,0.06,28 @-0.93,0.37,1.32 r=0,0,90 m=tire
-rcyl w2 0.37,0.37,0.28,0.06,28 @0.93,0.37,1.32 r=0,0,90 m=tire
-rcyl w3 0.39,0.39,0.32,0.06,28 @-0.94,0.39,-1.32 r=0,0,90 m=tire
-rcyl w4 0.39,0.39,0.32,0.06,28 @0.94,0.39,-1.32 r=0,0,90 m=tire
-torus rb1 0.23,0.035,12,28 @-1.06,0.37,1.32 r=0,0,90 m=rim
-torus rb2 0.23,0.035,12,28 @1.06,0.37,1.32 r=0,0,90 m=rim
-torus rb3 0.25,0.035,12,28 @-1.09,0.39,-1.32 r=0,0,90 m=rim
-torus rb4 0.25,0.035,12,28 @1.09,0.39,-1.32 r=0,0,90 m=rim
-rcyl hub1 0.08,0.08,0.3,0.02,16 @-0.95,0.37,1.32 r=0,0,90 m=rim
-rcyl hub2 0.08,0.08,0.3,0.02,16 @0.95,0.37,1.32 r=0,0,90 m=rim
-rcyl hub3 0.08,0.08,0.34,0.02,16 @-0.96,0.39,-1.32 r=0,0,90 m=rim
-rcyl hub4 0.08,0.08,0.34,0.02,16 @0.96,0.39,-1.32 r=0,0,90 m=rim
-rcyl br1 0.16,0.16,0.16,0.02,20 @-0.98,0.37,1.32 r=0,0,90 m=brake
-rcyl br2 0.16,0.16,0.16,0.02,20 @0.98,0.37,1.32 r=0,0,90 m=brake
-rcyl br3 0.17,0.17,0.18,0.02,20 @-0.99,0.39,-1.32 r=0,0,90 m=brake
-rcyl br4 0.17,0.17,0.18,0.02,20 @0.99,0.39,-1.32 r=0,0,90 m=brake
-# Flush LED Lightbars
-rbox hl_l 0.4,0.08,0.08,0.025,2 @-0.66,0.72,2.14 m=head
-rbox hl_r 0.4,0.08,0.08,0.025,2 @0.66,0.72,2.14 m=head
-rbox tl_bar 1.72,0.08,0.08,0.025,2 @0,0.74,-2.15 m=tail
-cam @4.6,1.95,5.2 -> 0,0.68,0 fov=38"#),
+light key dir @5,9,6 c=#fff7ec i=1.6
+light rim dir @-6,4,-5 c=#6eb6ff i=1.0
+mat paint #920b1a r=0.12 m=0.78 cc=1.0
+mat glass #080d14 r=0.04 m=0.35 cc=1.0
+mat carbon #1c2028 r=0.35 m=0.45 tex=carbon:#242933,#161a20,s=2,b=0.1
+mat dark #0c0e12 r=0.85 m=0.1
+mat tire #15171b r=0.84 m=0.05
+mat rim #e4eaf2 r=0.12 m=0.96 cc=0.6
+mat rotor #8f98a4 r=0.32 m=0.9
+mat caliper #ff4518 r=0.25 m=0.4 cc=0.8
+mat head #eef9ff r=0.08 e=#ddf6ff ei=3.4
+mat tail #ff1828 r=0.08 e=#ff1022 ei=3.2
+# Single Continuous Aerodynamic Catmull-Rom Lofted GT Supercar Monocoque!
+loft body "-2.22:0,0.34;0.58,0.36;0.84,0.52;0.88,0.74;0.66,0.86;0,0.88;-0.66,0.86;-0.88,0.74;-0.84,0.52;-0.58,0.36|-1.85:0,0.28;0.78,0.3;0.98,0.48;1.02,0.76;0.74,0.92;0,0.94;-0.74,0.92;-1.02,0.76;-0.98,0.48;-0.78,0.3|-1.20:0,0.26;0.84,0.28;1.02,0.5;1.03,0.78;0.76,0.9;0,0.91;-0.76,0.9;-1.03,0.78;-1.02,0.5;-0.84,0.28|-0.25:0,0.25;0.78,0.27;0.91,0.46;0.93,0.74;0.72,0.84;0,0.85;-0.72,0.84;-0.93,0.74;-0.91,0.46;-0.78,0.27|0.65:0,0.25;0.8,0.27;0.94,0.46;0.96,0.74;0.72,0.82;0,0.81;-0.72,0.82;-0.96,0.74;-0.94,0.46;-0.8,0.27|1.38:0,0.26;0.8,0.28;0.97,0.46;0.96,0.72;0.7,0.76;0,0.68;-0.7,0.76;-0.96,0.72;-0.97,0.46;-0.8,0.28|1.98:0,0.27;0.68,0.29;0.85,0.42;0.82,0.58;0.58,0.62;0,0.56;-0.58,0.62;-0.82,0.58;-0.85,0.42;-0.68,0.29|2.26:0,0.28;0.42,0.3;0.58,0.36;0.56,0.44;0.38,0.46;0,0.44;-0.38,0.46;-0.56,0.44;-0.58,0.36;-0.42,0.3" 5 @0,0,0 m=paint
+# Flowing Teardrop Coupe Glass Canopy (Lofted smoothly into hood & fastback!)
+loft canopy "-1.62:0,0.88;0.52,0.9;0.56,0.94;0.38,0.98;0,0.99;-0.38,0.98;-0.56,0.94;-0.52,0.9|-0.85:0,0.84;0.72,0.88;0.74,1.02;0.56,1.22;0,1.26;-0.56,1.22;-0.74,1.02;-0.72,0.88|-0.05:0,0.82;0.74,0.85;0.75,1.02;0.56,1.24;0,1.28;-0.56,1.24;-0.75,1.02;-0.74,0.85|0.55:0,0.8;0.72,0.82;0.7,0.92;0.52,1.06;0,1.09;-0.52,1.06;-0.7,0.92;-0.72,0.82|1.02:0,0.74;0.58,0.76;0.58,0.79;0.4,0.82;0,0.82;-0.4,0.82;-0.58,0.79;-0.58,0.76" 5 @0,0,0 m=glass
+# Carbon Aerodynamics: Flush Splitter, Grille, Attached Mirrors & GT Wing
+rbox splitter 1.72,0.055,4.28,0.025,2 @0,0.26,0.02 m=carbon
+rbox grille 1.08,0.14,0.14,0.03,2 @0,0.39,2.14 m=dark
+rbox vent_l 0.1,0.2,0.62,0.03,2 @-0.9,0.54,-0.32 m=dark
+rbox vent_r 0.1,0.2,0.62,0.03,2 @0.9,0.54,-0.32 m=dark
+rbox mstalk_l 0.2,0.04,0.07,0.015,2 @-0.84,0.88,0.46 r=0,0,16 m=carbon
+rbox mstalk_r 0.2,0.04,0.07,0.015,2 @0.84,0.88,0.46 r=0,0,-16 m=carbon
+rbox mir_l 0.2,0.08,0.13,0.03,2 @-0.96,0.92,0.45 r=0,-14,6 m=paint
+rbox mir_r 0.2,0.08,0.13,0.03,2 @0.96,0.92,0.45 r=0,14,-6 m=paint
+rbox wing 1.84,0.05,0.3,0.02,2 @0,1.16,-2.02 r=6,0,0 m=carbon
+rbox strut_l 0.05,0.28,0.2,0.01,2 @-0.58,0.98,-1.96 m=carbon
+rbox strut_r 0.05,0.28,0.2,0.01,2 @0.58,0.98,-1.96 m=carbon
+# Tucked Inner Wheel Tubs + 4 Detailed Multi-Piece Alloy Wheels + Calipers
+cyl well_fl 0.4,0.4,0.24,28 @-0.82,0.37,1.34 r=0,0,90 m=dark
+cyl well_fr 0.4,0.4,0.24,28 @0.82,0.37,1.34 r=0,0,90 m=dark
+cyl well_rl 0.42,0.42,0.26,28 @-0.84,0.39,-1.28 r=0,0,90 m=dark
+cyl well_rr 0.42,0.42,0.26,28 @0.84,0.39,-1.28 r=0,0,90 m=dark
+# Tires (plump rounded rubber) + Concave Alloy Rim Barrels + Brake Rotors + Spokes
+rcyl t_fl 0.37,0.37,0.28,0.07,32 @-0.95,0.37,1.34 r=0,0,90 m=tire
+rcyl t_fr 0.37,0.37,0.28,0.07,32 @0.95,0.37,1.34 r=0,0,90 m=tire
+rcyl t_rl 0.39,0.39,0.32,0.07,32 @-0.98,0.39,-1.28 r=0,0,90 m=tire
+rcyl t_rr 0.39,0.39,0.32,0.07,32 @0.98,0.39,-1.28 r=0,0,90 m=tire
+torus lip_fl 0.24,0.032,12,32 @-1.08,0.37,1.34 r=0,0,90 m=rim
+torus lip_fr 0.24,0.032,12,32 @1.08,0.37,1.34 r=0,0,90 m=rim
+torus lip_rl 0.26,0.032,12,32 @-1.13,0.39,-1.28 r=0,0,90 m=rim
+torus lip_rr 0.26,0.032,12,32 @1.13,0.39,-1.28 r=0,0,90 m=rim
+rcyl rot_fl 0.2,0.2,0.26,0.015,24 @-0.96,0.37,1.34 r=0,0,90 m=rotor
+rcyl rot_fr 0.2,0.2,0.26,0.015,24 @0.96,0.37,1.34 r=0,0,90 m=rotor
+rcyl rot_rl 0.21,0.21,0.3,0.015,24 @-0.99,0.39,-1.28 r=0,0,90 m=rotor
+rcyl rot_rr 0.21,0.21,0.3,0.015,24 @0.99,0.39,-1.28 r=0,0,90 m=rotor
+# 5-Spoke Star Alloy Bars on Visible Wheels (FR & RR) + Center Hubs + Calipers
+rbox s_fr1 0.04,0.44,0.045,0.01,2 @1.08,0.37,1.34 r=0,0,0 m=rim
+rbox s_fr2 0.04,0.44,0.045,0.01,2 @1.08,0.37,1.34 r=60,0,0 m=rim
+rbox s_fr3 0.04,0.44,0.045,0.01,2 @1.08,0.37,1.34 r=120,0,0 m=rim
+rbox s_rr1 0.04,0.48,0.045,0.01,2 @1.13,0.39,-1.28 r=15,0,0 m=rim
+rbox s_rr2 0.04,0.48,0.045,0.01,2 @1.13,0.39,-1.28 r=75,0,0 m=rim
+rbox s_rr3 0.04,0.48,0.045,0.01,2 @1.13,0.39,-1.28 r=135,0,0 m=rim
+rcyl hub_fr 0.065,0.065,0.06,0.015,16 @1.09,0.37,1.34 r=0,0,90 m=rim
+rcyl hub_rr 0.065,0.065,0.06,0.015,16 @1.14,0.39,-1.28 r=0,0,90 m=rim
+rbox cal_fr 0.06,0.14,0.09,0.02,2 @1.03,0.42,1.22 m=caliper
+rbox cal_rr 0.06,0.15,0.09,0.02,2 @1.08,0.44,-1.4 m=caliper
+# Sharp LED Headlights & Rear Lightbar
+rbox hl_l 0.36,0.055,0.16,0.02,2 @-0.62,0.56,2.02 r=12,-18,0 m=head
+rbox hl_r 0.36,0.055,0.16,0.02,2 @0.62,0.56,2.02 r=12,18,0 m=head
+rbox tl_bar 1.54,0.06,0.08,0.02,2 @0,0.74,-2.16 m=tail
+cam @4.2,1.65,4.6 -> 0,0.62,0.05 fov=36"#),
 
         "csg_vault" => Some(r#"clear; env studio
 light key dir @5,9,6 c=#fff4e6 i=1.45
@@ -282,15 +292,79 @@ rbox win_r 0.55,0.55,0.1,0.03,2 @0.95,1.25,1.32 m=glow
 cam @5.6,3.4,6.4 -> 0,1.4,0"#),
 
         "tree" => Some(r#"clear; env day
-mat bark #5e3d24 r=0.88 tex=wood:#664328,#382212,s=5,b=0.6
-mat leaf #3b7d36 r=0.78 tex=noise:#4a9442,#255723,s=4,b=0.4
-mat soil #59442f r=0.95 tex=noise:#634c35,#3d2e1f,s=4,b=0.4
-rcyl ground 2.4,2.6,0.25,0.05,32 @0,-0.12,0 m=soil
-cyl trunk 0.18,0.3,1.8,16,6 @0,0.9,0 m=bark; mod trunk noise:0.04,3,2
-ico crown1 1.15,2 @0,2.35,0 m=leaf; mod crown1 noise:0.18,2.2,4
-ico crown2 0.88,2 @0.65,2.0,0.3 m=leaf; mod crown2 noise:0.15,2.4,9
-ico crown3 0.82,2 @-0.6,2.15,-0.25 m=leaf; mod crown3 noise:0.15,2.5,13
-cam @4.6,2.8,5.2 -> 0,1.6,0"#),
+light sun dir @6,9,5 c=#fff4d6 i=1.55
+light sky dir @-5,6,-6 c=#88c4ff i=0.7
+mat bark #6b4528 r=0.92 m=0.0 tex=wood:#784e2e,#4a2d18,s=4,b=0.25
+mat leaf_deep #246b31 r=0.92 m=0.0 sss=0.45
+mat leaf_mid #3fa638 r=0.9 m=0.0 sss=0.58
+mat leaf_hi #79cc3e r=0.88 m=0.0 sss=0.68
+mat grass #4e9638 r=0.92 m=0.0 sss=0.25
+mat soil #5c432d r=0.95 m=0.0
+mat rock #888f96 r=0.88 m=0.02
+mat mush_cap #d92e28 r=0.55 m=0.0 cc=0.25
+mat cream #f2ead8 r=0.88 m=0.0
+mat blossom #ffd659 r=0.65 e=#ffcc33 ei=0.5
+# Sculpted Stylized Meadow Island Base (Grass Cap + Brown Earth Underside!)
+rcyl earth_base 2.25,2.05,0.3,0.08,48 @0,0.15,0 m=soil
+sdf mound "ell:0,0.32,0,2.35,0.22,2.35|s+0.2:ell:0.75,0.36,0.45,0.95,0.16,0.85|s+0.2:ell:-0.8,0.35,-0.5,1.0,0.15,0.9" 42 @0,0,0 m=grass
+# Seamless Sculpted SDF Curved Trunk + 5 Flared Organic Roots + 4 Curving Boughs!
+sdf trunk "cap:0,0.42,0,-0.08,1.45,0.04,0.36,0.23|s+0.18:cap:-0.08,1.45,0.04,0.04,2.35,-0.05,0.23,0.15|s+0.16:cap:0,0.52,0,0.88,0.36,0.38,0.19,0.07|s+0.16:cap:0,0.52,0,-0.84,0.34,0.44,0.18,0.07|s+0.16:cap:0,0.52,0,0.28,0.34,-0.82,0.18,0.07|s+0.16:cap:0,0.52,0,-0.62,0.36,-0.64,0.17,0.07|s+0.16:cap:0,0.52,0,0.55,0.36,0.75,0.16,0.06|s+0.18:cap:-0.02,1.85,0,0.88,2.65,0.35,0.15,0.08|s+0.18:cap:-0.02,1.92,0,-0.92,2.72,0.22,0.15,0.08|s+0.18:cap:0.02,2.0,-0.04,0.18,2.75,-0.88,0.14,0.07|s+0.16:cap:-0.04,2.15,0.02,-0.32,2.98,-0.45,0.12,0.07" 48 @0,0,0 m=bark
+# Layered Ghibli/Pixar Stylized Puffy Cloud Foliage Canopy (3 vibrant harmonious matte tones!)
+sdf crown_deep "sph:0,2.75,0,0.92|s+0.35:sph:0.95,2.62,0.35,0.78|s+0.35:sph:-0.98,2.68,0.25,0.8|s+0.35:sph:0.25,2.72,-0.92,0.78|s+0.35:sph:-0.55,2.78,-0.68,0.72|s+0.35:sph:0.65,2.58,-0.55,0.68|s+0.35:sph:-0.15,2.62,0.85,0.72" 46 @0,0,0 m=leaf_deep
+sdf crown_mid "sph:0.08,3.32,0.12,0.95|s+0.38:sph:0.92,3.05,0.42,0.68|s+0.38:sph:-0.88,3.12,0.32,0.72|s+0.38:sph:0.32,3.18,-0.75,0.68|s+0.38:sph:-0.45,3.35,-0.38,0.72|s+0.38:sph:-0.12,3.02,0.82,0.65" 46 @0,0,0 m=leaf_mid
+sdf crown_hi "sph:0.22,3.78,0.22,0.64|s+0.32:sph:0.82,3.45,0.48,0.46|s+0.32:sph:-0.52,3.58,0.28,0.5|s+0.32:sph:0.35,3.58,-0.45,0.44" 40 @0,0,0 m=leaf_hi
+# Stylized Mossy Boulders + Cute Stemmed Red Mushrooms + Wildflowers
+sdf rock1 "ell:0,0,0,0.44,0.28,0.36|s+0.15:ell:0.26,-0.04,0.14,0.24,0.18,0.22" 28 @-1.18,0.54,0.78 m=rock
+sdf rock2 "ell:0,0,0,0.34,0.22,0.28|s+0.12:ell:-0.18,-0.02,0.1,0.2,0.15,0.18" 24 @1.25,0.52,0.52 m=rock
+cyl ms1 0.06,0.08,0.34,14 @0.78,0.62,1.05 m=cream
+sphere mc1 0.19,20,14 @0.78,0.8,1.05 s=1.1,0.62,1.1 m=mush_cap
+sphere md1 0.032 @0.84,0.88,1.16 m=cream; sphere md2 0.028 @0.68,0.86,1.12 m=cream
+cyl ms2 0.045,0.06,0.24,14 @1.04,0.56,1.22 m=cream
+sphere mc2 0.13,18,12 @1.04,0.69,1.22 s=1.1,0.62,1.1 m=mush_cap
+sphere fl1 0.065 @-0.55,0.58,1.25 m=blossom
+sphere fl2 0.055 @-0.38,0.58,1.38 m=blossom
+sphere fl3 0.06 @1.12,0.56,-0.45 m=blossom
+cam @5.2,3.05,6.8 -> 0,2.08,0 fov=38"#),
+
+        "forest" => Some(r#"clear; env day
+light sun dir @6,9,5 c=#fff2d4 i=1.55
+light sky dir @-5,6,-6 c=#84c0ff i=0.72
+mat grass #4d9638 r=0.92 m=0.0 sss=0.22
+mat dirt #6e4b30 r=0.95 m=0.0
+mat bark #694226 r=0.92 m=0.0 tex=wood:#784c2c,#472b16,s=4,b=0.22
+mat oak_d #236830 r=0.92 m=0.0 sss=0.45
+mat oak_l #4bb33c r=0.9 m=0.0 sss=0.58
+mat pine_m #1c5936 r=0.92 m=0.0 sss=0.35
+mat sakura_d #db5c8f r=0.9 m=0.0 sss=0.55
+mat sakura_l #f28eb5 r=0.88 m=0.0 sss=0.65
+mat stone #857f75 r=0.9 m=0.0
+mat mush #db2d26 r=0.55 m=0.0 cc=0.25
+mat cream #f0e8d6 r=0.88 m=0.0
+# Stylized Diorama Meadow Island (Visible Brown Earth Cliff + Lush Grass Turf Cap!)
+rcyl earth 3.86,3.52,0.62,0.1,56 @0,0.31,0 m=dirt
+rcyl turf 3.92,3.96,0.22,0.09,56 @0,0.72,0 m=grass
+# 1) Hero Stylized Cartoon Oak (Left)
+sdf oak_tr "cap:0,0.2,0,-0.08,1.5,0.04,0.3,0.18|s+0.15:cap:0,0.25,0,0.62,0.14,0.28,0.15,0.06|s+0.15:cap:0,0.25,0,-0.58,0.14,0.32,0.14,0.06|s+0.15:cap:0,0.25,0,0.12,0.14,-0.6,0.14,0.06|s+0.16:cap:-0.05,1.2,0,0.68,1.95,0.25,0.13,0.07|s+0.16:cap:-0.05,1.25,0,-0.72,2.0,0.18,0.13,0.07" 40 @-1.55,0.66,0.55 m=bark
+sdf oak_c1 "sph:0,2.25,0,0.88|s+0.34:sph:0.78,2.12,0.28,0.68|s+0.34:sph:-0.82,2.18,0.22,0.7|s+0.34:sph:0.15,2.22,-0.75,0.68|s+0.34:sph:-0.1,2.15,0.72,0.64" 38 @-1.55,0.66,0.55 m=oak_d
+sdf oak_c2 "sph:0.14,2.85,0.14,0.78|s+0.32:sph:0.72,2.58,0.35,0.52|s+0.32:sph:-0.58,2.68,0.24,0.55" 36 @-1.55,0.66,0.55 m=oak_l
+# 2) Stylized Cartoon Sakura Cherry Blossom Tree (Right)
+sdf sak_tr "cap:0,0.2,0,0.12,1.35,-0.06,0.24,0.14|s+0.14:cap:0,0.24,0,0.48,0.14,0.25,0.12,0.05|s+0.14:cap:0,0.24,0,-0.45,0.14,-0.25,0.12,0.05|s+0.15:cap:0.08,1.1,-0.04,-0.62,1.8,0.22,0.11,0.06|s+0.15:cap:0.1,1.15,-0.04,0.65,1.85,-0.15,0.11,0.06" 38 @1.75,0.66,-0.15 m=bark
+sdf sak_c1 "sph:0.08,2.05,0,0.78|s+0.32:sph:-0.72,1.95,0.24,0.62|s+0.32:sph:0.74,2.0,-0.16,0.64|s+0.32:sph:0.05,2.02,-0.62,0.58|s+0.32:sph:0.08,1.96,0.6,0.58" 36 @1.75,0.66,-0.15 m=sakura_d
+sdf sak_c2 "sph:0.18,2.55,0.12,0.64|s+0.28:sph:-0.5,2.35,0.28,0.46|s+0.28:sph:0.62,2.4,-0.1,0.46" 34 @1.75,0.66,-0.15 m=sakura_l
+# 3) Stylized Sculpted Rounded Cartoon Pine (Centered cleanly between Oak & Sakura!)
+cyl p_tr 0.13,0.2,1.1,14 @-0.25,1.25,-1.75 m=bark
+sdf pine_body "ell:0,1.5,0,1.08,0.58,1.08|s+0.18:ell:0,2.2,0,0.85,0.52,0.85|s+0.18:ell:0,2.85,0,0.6,0.48,0.6|s+0.15:sph:0,3.35,0,0.36" 38 @-0.25,0.66,-1.75 m=pine_m
+# Warm Stepping Stones + Cute Red Mushrooms + Boulders
+rcyl st1 0.34,0.38,0.09,0.03,18 @-0.1,0.85,1.95 m=stone
+rcyl st2 0.28,0.32,0.09,0.03,18 @0.22,0.85,1.22 m=stone
+rcyl st3 0.32,0.36,0.09,0.03,18 @0.05,0.85,0.45 m=stone
+rcyl st4 0.26,0.3,0.09,0.03,18 @0.32,0.85,-0.28 m=stone
+cyl ms1 0.06,0.08,0.28,14 @-0.55,0.96,1.35 m=cream
+sphere mc1 0.17,20,14 @-0.55,1.12,1.35 s=1.1,0.62,1.1 m=mush
+cyl ms2 0.045,0.06,0.2,14 @1.15,0.92,0.95 m=cream
+sphere mc2 0.13,18,12 @1.15,1.03,0.95 s=1.1,0.62,1.1 m=mush
+sdf rk1 "ell:0,0,0,0.46,0.3,0.38|s+0.15:ell:0.28,-0.04,0.12,0.24,0.2,0.24" 24 @-2.1,0.9,-0.95 m=stone
+cam @5.6,3.8,8.2 -> 0.05,1.95,-0.15 fov=38"#),
 
         "chair" => Some(r#"clear; env studio
 mat oak #9e6b3b r=0.52 tex=wood:#ab7442,#69411e,s=4,b=0.35

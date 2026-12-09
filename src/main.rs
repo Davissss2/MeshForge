@@ -2,9 +2,11 @@ mod export;
 mod math;
 mod mcp;
 mod mesh;
+mod pathtrace;
 mod presets;
 mod render;
 mod scene;
+mod sdf;
 mod server;
 mod textures;
 
@@ -13,6 +15,7 @@ use std::fs;
 use std::process;
 
 use export::{export_glb, export_obj, export_stl};
+use pathtrace::pathtrace_png;
 use presets::list_presets;
 use render::{render_png, render_sheet_png};
 use scene::{SceneEngine, AI_COMPACT_SPEC};
@@ -26,18 +29,18 @@ Single binary: CSG Booleans + AI Layout + Headless CLI + MCP + Software PBR Rend
 USAGE:
   meshforge                                 Launch Desktop Studio window (default port 3131)
   meshforge ui [--port 3131] [--no-open]    Start Studio HTTP/SSE server (+ optional app window)
-  meshforge exec "<dsl>" [-i in.mforge] [-o out.glb|obj|stl|png|mforge] [--res 512] [--sheet]
+  meshforge exec "<dsl>" [-i in.mforge] [-o out.glb|obj|stl|png|mforge] [--res 512] [--sheet] [--pathtrace] [--samples 32]
                                             Headless one-shot 3D model build & export
   meshforge tex "<recipe>" -o prefix        Headless procedural PBR texture set (_albedo/_normal/_roughness.png)
-  meshforge render [-i in.mforge] -o out.png [--res 512] [--sheet]
-                                            Headless multithreaded shadow-mapped PBR render (or 4-view --sheet)
+  meshforge render [-i in.mforge] -o out.png [--res 512] [--sheet] [--pathtrace] [--samples 32]
+                                            Headless multithreaded GGX rasterizer or BVH Monte Carlo Path Tracer (--pathtrace)
   meshforge mcp [--live 127.0.0.1:3131]     Run MCP JSON-RPC 2.0 stdio server (bidirectional --live sync)
   meshforge presets                         List built-in parametric 3D presets
   meshforge spec                            Print compact ~290-token Micro-DSL spec for LLMs"#
     );
 }
 
-fn export_by_ext(engine: &SceneEngine, out_path: &str, res: u32, sheet: bool) -> Result<usize, String> {
+fn export_by_ext(engine: &SceneEngine, out_path: &str, res: u32, sheet: bool, pathtrace: bool, samples: u32) -> Result<usize, String> {
     let ext = out_path.rsplit('.').next().unwrap_or("glb").to_lowercase();
     match ext.as_str() {
         "obj" => {
@@ -55,6 +58,8 @@ fn export_by_ext(engine: &SceneEngine, out_path: &str, res: u32, sheet: bool) ->
         "png" => {
             let b = if sheet {
                 render_sheet_png(engine, res)
+            } else if pathtrace {
+                pathtrace_png(engine, res, (res * 3 / 4).max(64), samples)
             } else {
                 render_png(engine, res, (res * 3 / 4).max(64))
             };
@@ -121,6 +126,8 @@ fn main() {
             let mut out_files: Vec<String> = Vec::new();
             let mut res = 512u32;
             let mut sheet = false;
+            let mut pt = false;
+            let mut samples = 32u32;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -128,6 +135,8 @@ fn main() {
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_files.push(o.clone()); } }
                     "--res" => { i += 1; if let Some(r) = args.get(i) { res = r.parse().unwrap_or(512); } }
                     "--sheet" => sheet = true,
+                    "--pathtrace" | "--pt" | "--cycles" => pt = true,
+                    "--samples" | "--spp" => { i += 1; if let Some(s) = args.get(i) { samples = s.parse().unwrap_or(32); } }
                     other => dsl_parts.push(other.to_string()),
                 }
                 i += 1;
@@ -146,7 +155,7 @@ fn main() {
             }
             println!("{}", engine.summarize());
             for out in out_files {
-                match export_by_ext(&engine, &out, res, sheet) {
+                match export_by_ext(&engine, &out, res, sheet, pt, samples) {
                     Ok(n) => println!("EXPORTED {} ({} bytes)", out, n),
                     Err(e) => { eprintln!("Export {} failed: {}", out, e); process::exit(1); }
                 }
@@ -175,6 +184,8 @@ fn main() {
             let mut out_file = "render.png".to_string();
             let mut res = 512u32;
             let mut sheet = false;
+            let mut pt = false;
+            let mut samples = 32u32;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -182,6 +193,8 @@ fn main() {
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_file = o.clone(); } }
                     "--res" => { i += 1; if let Some(r) = args.get(i) { res = r.parse().unwrap_or(512); } }
                     "--sheet" => sheet = true,
+                    "--pathtrace" | "--pt" | "--cycles" => pt = true,
+                    "--samples" | "--spp" => { i += 1; if let Some(s) = args.get(i) { samples = s.parse().unwrap_or(32); } }
                     _ => {}
                 }
                 i += 1;
@@ -192,7 +205,13 @@ fn main() {
                 let content = fs::read_to_string(&path).expect("failed reading input file");
                 engine.exec(&content);
             }
-            let png = if sheet { render_sheet_png(&engine, res) } else { render_png(&engine, res, (res * 3 / 4).max(64)) };
+            let png = if sheet {
+                render_sheet_png(&engine, res)
+            } else if pt {
+                pathtrace_png(&engine, res, (res * 3 / 4).max(64), samples)
+            } else {
+                render_png(&engine, res, (res * 3 / 4).max(64))
+            };
             fs::write(&out_file, &png).expect("failed writing PNG");
             println!("RENDERED {} ({} bytes{})", out_file, png.len(), if sheet { ", 4-view sheet" } else { "" });
         }

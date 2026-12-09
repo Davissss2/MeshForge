@@ -7,6 +7,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::TcpStream;
 
 use crate::export::{export_glb, export_obj, export_stl};
+use crate::pathtrace::pathtrace_png;
 use crate::presets::list_presets;
 use crate::render::{render_png, render_sheet_png};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
@@ -100,7 +101,9 @@ fn tools_list() -> Value {
                         "path": { "type": "string", "description": "Output PNG path" },
                         "width": { "type": "integer", "description": "Width in px (default 512)" },
                         "height": { "type": "integer", "description": "Height in px (default 384)" },
-                        "sheet": { "type": "boolean", "description": "Render 2x2 4-view contact sheet in 1 PNG" }
+                        "sheet": { "type": "boolean", "description": "Render 2x2 4-view contact sheet in 1 PNG" },
+                        "pathtrace": { "type": "boolean", "description": "Use BVH Monte Carlo Path Tracer (Cycles-style GI + reflections)" },
+                        "samples": { "type": "integer", "description": "Path tracer samples per pixel (default 32)" }
                     },
                     "required": ["path"]
                 }
@@ -219,12 +222,18 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(512) as u32;
             let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or(384) as u32;
             let sheet = args.get("sheet").and_then(|v| v.as_bool()).unwrap_or(false);
+            let pt = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(false);
+            let spp = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(32) as u32;
             let live_png = live_addr.and_then(|addr| {
-                let ep = if sheet { format!("/api/render-sheet.png?res={}", w) } else { format!("/api/render.png?res={}", w) };
+                let ep = if sheet { format!("/api/render-sheet.png?res={}", w) }
+                    else if pt { format!("/api/pathtrace.png?res={}&samples={}", w, spp) }
+                    else { format!("/api/render.png?res={}", w) };
                 http_call(addr, "GET", &ep, None)
             });
             let png = live_png.unwrap_or_else(|| {
-                if sheet { render_sheet_png(engine, w) } else { render_png(engine, w, h) }
+                if sheet { render_sheet_png(engine, w) }
+                else if pt { pathtrace_png(engine, w, h, spp) }
+                else { render_png(engine, w, h) }
             });
             match fs::write(path, &png) {
                 Ok(_) => format!("Rendered {} ({} bytes{})", path, png.len(), if sheet { ", 4-view sheet" } else { "" }),

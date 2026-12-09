@@ -19,6 +19,10 @@ pub struct MaterialDef {
     pub emissive: String,
     pub emissive_intensity: f32,
     pub opacity: f32,
+    #[serde(default)]
+    pub clearcoat: f32,
+    #[serde(default)]
+    pub sss: f32,
     pub texture: Option<TextureRecipe>,
     pub uv_scale: [f32; 2],
 }
@@ -33,6 +37,8 @@ impl MaterialDef {
             emissive: "#000000".into(),
             emissive_intensity: 0.0,
             opacity: 1.0,
+            clearcoat: 0.0,
+            sss: 0.0,
             texture: None,
             uv_scale: [1.0, 1.0],
         }
@@ -261,7 +267,7 @@ impl SceneEngine {
             }
             "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
-            | "ring" | "lathe" | "extrude" | "tube" | "spring" | "helix"
+            | "ring" | "lathe" | "extrude" | "tube" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
             | "terrain" | "gear" | "arch" | "stairs" | "text" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
@@ -651,7 +657,7 @@ impl SceneEngine {
                     "mod" => mods.push(v.to_string()),
                     _ => {}
                 }
-            } else if tok.contains(';') || kind.eq_ignore_ascii_case("text") {
+            } else if tok.contains(';') || tok.contains('|') || kind.eq_ignore_ascii_case("text") {
                 params.push(tok.clone());
             } else if tok.contains(',') {
                 for p in tok.split(',') {
@@ -710,6 +716,8 @@ impl SceneEngine {
                     "e" | "emissive" => entry.emissive = v.to_string(),
                     "ei" => entry.emissive_intensity = v.parse::<f32>().unwrap_or(1.0).max(0.0),
                     "o" | "opacity" => entry.opacity = v.parse::<f32>().unwrap_or(1.0).clamp(0.05, 1.0),
+                    "cc" | "clearcoat" => entry.clearcoat = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
+                    "sss" => entry.sss = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
                     "tex" | "texture" => {
                         entry.texture = if v == "none" || v == "-" { None } else { Some(TextureRecipe::parse(v)) };
                     }
@@ -929,6 +937,8 @@ impl SceneEngine {
             if (mat.metallic - 0.1).abs() > 0.01 { s.push_str(&format!(" m={}", fmt_f(mat.metallic))); }
             if mat.emissive_intensity > 0.01 { s.push_str(&format!(" e={} ei={}", mat.emissive, fmt_f(mat.emissive_intensity))); }
             if mat.opacity < 0.99 { s.push_str(&format!(" o={}", fmt_f(mat.opacity))); }
+            if mat.clearcoat > 0.01 { s.push_str(&format!(" cc={}", fmt_f(mat.clearcoat))); }
+            if mat.sss > 0.01 { s.push_str(&format!(" sss={}", fmt_f(mat.sss))); }
             if let Some(ref tex) = mat.texture { s.push_str(&format!(" tex={}", tex.format_compact())); }
             lines.push(s);
         }
@@ -1018,12 +1028,12 @@ impl SceneEngine {
 
 pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~290 tokens)
 Commands separated by `;` or newline.
-Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|capsule|ico|dodeca|ring|lathe|extrude|tube|spring|terrain|gear|arch|stairs|text
+Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|capsule|ico|dodeca|ring|lathe|extrude|tube|spring|loft|sdf|terrain|gear|arch|stairs|text
 Syntax: `<prim> <id> [params] [@x,y,z] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
 Special: `lathe "x0,y0;x1,y1;..." seg` | `extrude "x0,y0;..." depth` (concave OK) | `tube "x,y,z;..." r seg` | `text id "HI" depth size` | `terrain w,d,amp,scale,seg,seed` | `import id path.obj`
 Modifiers (`mod <id> <spec>`): `subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|uv:box,1|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
 CSG & AI Layout: `bool union|sub|inter <idA> <idB> [outId]`, `ground <id|all> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz|center]`, `fit <id> w,h,d`, `join <outId> id1,id2`, `scatter <src> on <surf> count [seed] [smin,smax]`
-Materials: `mat <id> #hex [r=0..1] [m=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2,s=4,b=0.6,seed=1,res=256]`
+Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2,s=4,b=0.6,seed=1,res=256]`
 Textures: `noise|brick|wood|marble|voronoi|grid|circuit|rust|fabric|checker|stripes|brushed|carbon|tiles|plaster|scales|gradient|solid`
 Scene: `move|rot|scale <id> x,y,z`, `clone <src> <new> [@x,y,z]`, `del|hide|show <id>`, `parent <c> <p>`, `light <id> dir|point @x,y,z c=#hex i=1.5`, `cam @x,y,z -> tx,ty,tz fov=45`, `env studio|sunset|night|day|clay|neon`, `preset <name>`, `anim <id> ry=45 bob=0.1`, `clear`, `undo`, `redo`."#;
 

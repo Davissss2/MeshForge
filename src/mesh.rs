@@ -1283,6 +1283,97 @@ fn make_spring(r: f32, tube: f32, turns: f32, height: f32) -> Mesh {
     make_tube_from_points(&pts, tube, 10, false)
 }
 
+// Smooth Catmull-Rom Multi-Section Loft (for aerodynamic cars, fuselages, hulls, organic shells!)
+// Format: "z0:x0,y0;x1,y1;...|z1:x0,y0;..." — every cross-section has matching ring vertex count
+fn make_loft(spec: &str, subdiv_z: u32) -> Mesh {
+    let mut rings: Vec<Vec<Vec3>> = Vec::new();
+    for sec in spec.split('|').filter(|s| !s.trim().is_empty()) {
+        let Some((z_str, pts_str)) = sec.trim().split_once(':') else { continue };
+        let z: f32 = z_str.trim().parse().unwrap_or(0.0);
+        let mut ring = Vec::new();
+        for pair in pts_str.split(';').filter(|p| !p.trim().is_empty()) {
+            let mut it = pair.split(',');
+            let x: f32 = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+            let y: f32 = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+            ring.push(Vec3::new(x, y, z));
+        }
+        if ring.len() >= 3 {
+            rings.push(ring);
+        }
+    }
+    if rings.len() < 2 {
+        return make_box(1.0, 1.0, 2.0, 2);
+    }
+    let ring_len = rings[0].len();
+    rings.retain(|r| r.len() == ring_len);
+    if rings.len() < 2 {
+        return make_box(1.0, 1.0, 2.0, 2);
+    }
+
+    // Smoothly interpolate rings along Z using Catmull-Rom splines
+    let steps = subdiv_z.clamp(1, 8) as usize;
+    let n_sec = rings.len();
+    let mut smooth_rings: Vec<Vec<Vec3>> = Vec::new();
+    for s in 0..(n_sec - 1) {
+        let r0 = &rings[s.saturating_sub(1)];
+        let r1 = &rings[s];
+        let r2 = &rings[s + 1];
+        let r3 = &rings[(s + 2).min(n_sec - 1)];
+        for k in 0..steps {
+            let t = k as f32 / steps as f32;
+            let mut interp = Vec::with_capacity(ring_len);
+            for vi in 0..ring_len {
+                interp.push(catmull_rom(r0[vi], r1[vi], r2[vi], r3[vi], t));
+            }
+            smooth_rings.push(interp);
+        }
+    }
+    smooth_rings.push(rings[n_sec - 1].clone());
+
+    let mut m = Mesh::new();
+    let nr = smooth_rings.len();
+    for (ri, ring) in smooth_rings.iter().enumerate() {
+        let v = ri as f32 / (nr - 1).max(1) as f32;
+        for (vi, &p) in ring.iter().enumerate() {
+            let u = vi as f32 / ring_len as f32;
+            m.push_vert(p, Vec3::new(0.0, 1.0, 0.0), Vec2::new(u, v));
+        }
+        // Duplicate seam vertex for clean UV wrap
+        m.push_vert(ring[0], Vec3::new(0.0, 1.0, 0.0), Vec2::new(1.0, v));
+    }
+    let stride = (ring_len + 1) as u32;
+    for ri in 0..(nr - 1) as u32 {
+        for vi in 0..ring_len as u32 {
+            let a = ri * stride + vi;
+            let b = a + 1;
+            let c = a + stride + 1;
+            let d = a + stride;
+            m.push_quad(a, b, c, d);
+        }
+    }
+
+    // Front & back end caps
+    for &(ring_idx, flip) in &[(0usize, true), (nr - 1, false)] {
+        let ring = &smooth_rings[ring_idx];
+        let mut c = Vec3::ZERO;
+        for &p in ring { c = c + p; }
+        c = c / ring_len as f32;
+        let cn = if flip { Vec3::new(0.0, 0.0, -1.0) } else { Vec3::new(0.0, 0.0, 1.0) };
+        let ci = m.push_vert(c, cn, Vec2::new(0.5, 0.5));
+        let base = m.positions.len() as u32;
+        for &p in ring { m.push_vert(p, cn, Vec2::new(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5)); }
+        for vi in 0..ring_len as u32 {
+            let nxt = (vi + 1) % ring_len as u32;
+            if flip { m.push_tri(ci, base + nxt, base + vi); }
+            else { m.push_tri(ci, base + vi, base + nxt); }
+        }
+    }
+
+    m.compute_smooth_normals();
+    m.project_uv("box", 0.5);
+    m
+}
+
 fn make_tube_from_points(pts: &[Vec3], radius: f32, rseg: u32, closed: bool) -> Mesh {
     let mut m = Mesh::new();
     let n = pts.len();
@@ -1481,6 +1572,12 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         }
         "spring" | "helix" => {
             make_spring(param_f(params, 0, 0.5), param_f(params, 1, 0.08), param_f(params, 2, 4.0), param_f(params, 3, 1.6))
+        }
+        "loft" => {
+            make_loft(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 4, 1, 8))
+        }
+        "sdf" | "sculpt" | "meta" => {
+            crate::sdf::build_sdf_mesh(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 42, 16, 72))
         }
         "sphere" | "ball" => make_sphere(param_f(params, 0, 0.5), param_u(params, 1, 24, 6, 48), param_u(params, 2, 16, 4, 32)),
         "cyl" | "cylinder" => {

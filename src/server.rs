@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use crate::export::{export_glb, export_obj, export_stl, pack_viewport_binary};
+use crate::pathtrace::pathtrace_png;
 use crate::presets::list_presets;
 use crate::render::{render_png, render_sheet_png};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
@@ -203,6 +204,14 @@ fn handle_client(mut stream: TcpStream, engine: Arc<RwLock<SceneEngine>>, client
             let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(640);
             let eng = engine.read().unwrap();
             let png = render_sheet_png(&eng, res);
+            drop(eng);
+            send_response(&mut stream, "200 OK", "image/png", &png);
+        }
+        ("GET", "/api/pathtrace.png") => {
+            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(512);
+            let spp = query.iter().find(|(k, _)| k == "samples").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(32);
+            let eng = engine.read().unwrap();
+            let png = pathtrace_png(&eng, res, (res * 3 / 4).max(64), spp);
             drop(eng);
             send_response(&mut stream, "200 OK", "image/png", &png);
         }
