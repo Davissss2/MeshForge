@@ -324,10 +324,12 @@ fn eval_pattern_value(layer: &VfxLayer, raw_u: f32, raw_v: f32, t: f32, local_u:
             clamp01((n * 0.72 + n2 * 0.45) * vertical * (0.2 + 0.8 * side) * 1.25)
         }
         "sparks" | "stars" => {
-            let (d1, _) = voronoi(su, sv, layer.seed);
-            let spark = (1.0 - smoothstep(0.0, 0.16, d1)).powf(3.0);
-            let flicker = 0.55 + 0.45 * vnoise(su * 0.7, sv * 0.7 + t * 5.0, layer.seed + 53);
-            clamp01(spark * flicker * 1.4)
+            // Anisotropic razor-sharp velocity streak glints (ZERO circular bokeh dots!)
+            let streak = ridged(su * 2.2, sv * 0.45 - t * 1.4, 3, layer.seed);
+            let fine = ridged(su * 5.2 + 1.7, sv * 0.8 - t * 2.2, 2, layer.seed + 31);
+            let mask = smoothstep(0.66, 0.96, streak) * smoothstep(0.45, 0.9, fine);
+            let flicker = 0.65 + 0.35 * vnoise(su * 0.9, sv * 0.9 + t * 4.5, layer.seed + 53);
+            clamp01(mask * flicker * 1.55)
         }
         "bolt" | "arc_bolt" => {
             // Jagged branching electric lightning bolt with hot plasma core + secondary fork!

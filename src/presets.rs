@@ -25,10 +25,10 @@ pub fn list_presets() -> Vec<(&'static str, &'static str)> {
         ("hero_rig", "Rigged AAA warrior character with 19-bone humanoid skeleton, auto-skinning, slash anim & sword VFX"),
         ("roblox_r15", "Roblox-ready R15 Cyber-Ninja avatar with exact 15 R15 bones, katana on RightHand, walk anim & aura"),
         ("boss_dragon", "Rigged SDF lava drake boss with quadruped skeleton, molten core, fire breath & shockwave VFX"),
-        ("sci_fi_rifle", "FPS plasma rifle with beveled chassis, holo-sight, glowing coils, muzzle socket & spark burst"),
-        ("dungeon_kit", "Modular AAA dungeon room with navmesh floor, pillars, twin fire/smoke torches, chest & rune altar"),
-        ("vfx_lightning", "AAA thunderstrike VFX column: flowmap distortion + twin lightning bolts + interval shockwave + sparks"),
-        ("vfx_heal", "AAA RPG healing sanctuary aura: emerald-gold rune circle + light beam + shield dome + rising motes"),
+        ("sci_fi_rifle", "FPS plasma rifle with beveled chassis, holo-sight, glowing coils, muzzle socket & plasma flare"),
+        ("dungeon_kit", "Modular AAA dungeon room with navmesh floor, pillars, twin shader-flame torches, chest & rune altar"),
+        ("vfx_lightning", "AAA thunderstrike VFX column: flowmap distortion + branching 3D lightning bolts + interval shockwave"),
+        ("vfx_heal", "AAA RPG healing sanctuary aura: emerald-gold rune circle + light beam + shield dome + energy ribbons"),
         ("crystal_potion", "Path-traced physical refractive glass RPG mana potion (tr=0.92, IOR=1.52, DoF) + glowing elixir"),
         ("knight_banner", "Medieval war banner with Verlet cloth wind simulation, gold spear pole & blazing brazier"),
         ("pixel_cannon", "Pixel-art triangular sci-fi plasma cannon with px: GL_NEAREST textures, unlit cel-ink outline & icon drop-shadow"),
@@ -481,8 +481,11 @@ vfx_dome aura_shell 0.92,1.15,32,16 @0,0.92,0 m=fx_inferno
 vfx_ring impact_ring 0.0,1.85,40 @0,0.19,0 m=fx_shock
 vfx_quad ember_a 2.1,2.2 @0,1.42,0 r=0,35,0 m=fx_inferno
 vfx_quad ember_b 2.1,2.2 @0,1.42,0 r=0,-55,0 m=fx_inferno
-emitter fire_sparks burst @0,1.3,0 count=56 interval=1.1 life=1.0 speed=2.6 grav=-3.5 size=0.11,0.015 c1=#ffee88 c2=#ff3300 i=3.2
+vfx_arc fire_whirl 0.56,1.42,225,28,36 @0,1.26,0 r=24,-18,14 m=fx_inferno
+vfx_arc fire_whirl2 0.48,1.24,195,-24,32 @0,1.38,0 r=-22,38,-14 m=fx_inferno
 anim aura_shell ry=48 bob=0.06 speed=1.0
+anim fire_whirl ry=95 speed=1.0
+anim fire_whirl2 ry=-115 speed=1.0
 timeline dur=2.2 t=0.48
 cam @4.1,2.6,4.8 -> 0,1.08,0 fov=40"#),
 
@@ -523,8 +526,8 @@ rcyl dais 1.85,2.05,0.18,0.04,44 @0,0.09,0 m=rune_stone
 arch gate 2.5,2.95,0.42,0.36 @0,0.18,0 m=rune_stone
 torus frame_ring 0.86,0.055,16,44 @0,1.62,0 r=90,0,0 m=gold
 vfx_quad portal_disc 1.78,1.78 @0,1.62,0.02 m=fx_portal
+vfx_ring portal_halo 0.78,1.38,44 @0,1.62,0.08 r=90,0,0 m=fx_aura
 vfx_ring ground_sigil 0.0,1.78,44 @0,0.2,0 m=fx_aura
-emitter portal_motes magic @0,0.35,0 rad=1.35 count=52 life=1.8 speed=1.0 grav=0.45 size=0.11,0.02 c1=#00f0ff c2=#8844ff i=3.0
 anim ground_sigil ry=22 speed=1.0
 timeline dur=3.0 t=0.65
 cam @4.1,2.4,5.2 -> 0,1.4,0 fov=40"#),
@@ -601,7 +604,8 @@ socket HeadTop @0,0.26,0 parent=r15_hero:Head
 vfx aura_fx template aura
 mat fx_aura #00f0ff vfx=aura_fx blend=add
 vfx_ring feet_aura 0.0,1.25,36 @0,0.05,0 m=fx_aura
-emitter cyber_motes magic @0,0.2,0 rad=0.95 count=42 life=1.6 speed=0.9 grav=0.4 c1=#00f5ff c2=#ff2a6d i=3.0
+vfx_arc cyber_ribbon 0.68,1.18,210,16,32 @0,0.24,0 r=8,0,0 m=fx_aura
+anim cyber_ribbon ry=65 speed=1.0
 anim_preset r15_hero walk
 timeline dur=1.2 t=0.25 clip=walk
 cam @2.8,1.8,3.6 -> 0,0.95,0 fov=38"#),
@@ -630,8 +634,8 @@ vfx ring_fx template shockwave
 mat fx_breath #ff4400 vfx=breath_fx blend=add
 mat fx_ring #ff3300 vfx=ring_fx blend=add
 vfx_cone flame_breath 0.14,0.58,1.45,28 @0,0.88,1.62 r=90,0,0 m=fx_breath
+vfx_cone flame_core 0.07,0.28,1.52,24 @0,0.88,1.64 r=90,0,0 m=fx_breath
 vfx_ring lava_ring 0.0,1.95,40 @0,0.06,0 m=fx_ring
-emitter breath_sparks burst @0,0.88,1.25 count=54 interval=1.2 life=0.9 speed=3.0 spread=45 grav=-1.8 size=0.14,0.02 c1=#ffee88 c2=#ff2200 i=3.4
 timeline dur=2.2 t=0.55
 cam @3.4,2.1,3.9 -> 0,0.75,0.25 fov=40"#),
 
@@ -660,7 +664,9 @@ collider receiver box
 socket socket_muzzle @0,0.77,1.45 parent=barrel
 socket socket_grip @0,0.46,-0.22 parent=grip
 socket socket_scope @0,1.01,-0.02 parent=scope_body
-emitter muzzle_flash burst @0,0.77,1.46 shape=sphere rad=0.05 count=26 interval=0.8 life=0.35 speed=0.85 spread=180 grav=0.0 size=0.065,0.01 c1=#ffffff c2=#00ccff i=2.4
+vfx muzzle_fx template lightning
+mat fx_muzzle #00e8ff vfx=muzzle_fx blend=add
+vfx_cone muzzle_flare 0.02,0.16,0.34,18 @0,0.77,1.60 r=90,0,0 m=fx_muzzle
 timeline dur=1.6 t=0.14
 cam @2.2,1.22,2.35 -> 0,0.74,0.18 fov=36"#),
 
@@ -683,11 +689,13 @@ rcyl pil_fr 0.24,0.28,2.7,0.04,16 @2.4,1.35,1.5 m=stone_wall
 rcyl pil_bl 0.24,0.28,2.7,0.04,16 @-2.4,1.35,-1.75 m=stone_wall
 rcyl pil_br 0.24,0.28,2.7,0.04,16 @2.4,1.35,-1.75 m=stone_wall
 collider pil_fl capsule; collider pil_fr capsule; collider pil_bl capsule; collider pil_br capsule
-# Twin Wall Torches with Crisp 3D Fire Emitters
+# Twin Wall Torches with 3D Volumetric Shader Flames
+vfx torch_fx template fireball
+mat fx_torch #ff6611 vfx=torch_fx blend=add
 cyl torch_stick_l 0.04,0.05,0.55,12 @-1.55,1.55,-1.92 r=22,0,0 m=wood
 cyl torch_stick_r 0.04,0.05,0.55,12 @1.55,1.55,-1.92 r=22,0,0 m=wood
-emitter torch_fire_l fire @-1.55,1.84,-1.78 rad=0.14 count=28 life=0.75 speed=0.85 grav=1.1 size=0.13,0.025 c1=#ffee66 c2=#ff3300 i=2.4
-emitter torch_fire_r fire @1.55,1.84,-1.78 rad=0.14 count=28 life=0.75 speed=0.85 grav=1.1 size=0.13,0.025 c1=#ffee66 c2=#ff3300 i=2.4
+vfx_cone torch_flame_l 0.13,0.01,0.44,18 @-1.55,1.98,-1.78 m=fx_torch
+vfx_cone torch_flame_r 0.13,0.01,0.44,18 @1.55,1.98,-1.78 m=fx_torch
 # Loot Chest with Collider & Morph Target + Arcane Rune Pad
 rbox chest_base 0.96,0.52,0.60,0.04,2 @0,0.26,-0.95 m=wood
 rbox chest_trim 1.00,0.09,0.64,0.02,2 @0,0.48,-0.95 m=gold
@@ -700,7 +708,7 @@ vfx rune_fx set hex_grid i=1.2
 vfx rune_fx set energy_flow i=1.0
 mat fx_rune #00d8ff vfx=rune_fx blend=add
 vfx_ring altar_sigil 0.0,1.28,40 @0,0.04,0.65 m=fx_rune
-emitter rune_motes magic @0,0.15,0.65 rad=1.05 count=30 life=1.8 speed=0.75 grav=0.35 size=0.08,0.015 c1=#00f0ff c2=#7744ff i=2.4
+vfx_cone altar_beam 0.72,0.42,1.15,28 @0,0.60,0.65 m=fx_rune
 timeline dur=2.4 t=0.6
 cam @1.25,2.65,5.1 -> 0,0.92,-0.35 fov=42"#),
 
@@ -725,9 +733,11 @@ rcyl plinth 1.6,1.8,0.14,0.03,40 @0,0.07,0 m=basalt
 tube bolt_main_3d 0.12,2.85,-0.08;-0.24,2.22,0.18;0.28,1.62,-0.14;-0.22,1.02,0.22;0.14,0.52,-0.06;0,0.16,0 0.042 10 @0,0,0 m=bolt_core_mat
 tube bolt_branch_a -0.24,2.22,0.18;-0.68,1.72,0.38;-0.42,1.22,0.52;-0.85,0.68,0.45 0.022 8 @0,0,0 m=bolt_arc_mat
 tube bolt_branch_b 0.28,1.62,-0.14;0.74,1.24,-0.32;0.52,0.76,0.18;0.88,0.28,0.12 0.022 8 @0,0,0 m=bolt_arc_mat
+tube bolt_branch_c -0.22,1.02,0.22;-0.56,0.74,-0.22;-0.34,0.42,-0.48;-0.72,0.18,-0.36 0.018 8 @0,0,0 m=bolt_arc_mat
 vfx_cone bolt_aura 0.25,0.62,2.55,24 @0,1.45,0 m=fx_bolt
+vfx_arc arc_corona 0.35,1.25,240,22,36 @0,0.34,0 r=14,25,-10 m=fx_bolt
 vfx_ring shock_base 0.0,1.82,40 @0,0.17,0 m=fx_impact
-emitter thunder_sparks burst @0,0.24,0 shape=ring rad=0.22 count=34 interval=0.75 life=0.7 speed=2.8 spread=110 grav=-5.5 size=0.065,0.01 c1=#ffffff c2=#3388ff i=2.8
+anim arc_corona ry=140 speed=1.0
 timeline dur=1.5 t=0.28
 cam @4.0,2.45,4.8 -> 0,1.25,0 fov=40"#),
 
@@ -751,8 +761,11 @@ rcyl shrine 1.55,1.72,0.14,0.03,40 @0,0.07,0 m=marble
 vfx_ring heal_circle 0.0,1.62,44 @0,0.16,0 m=fx_heal_floor
 vfx_cone light_pillar 0.96,0.58,2.25,32 @0,1.28,0 m=fx_heal_beam
 vfx_dome sanctuary_dome 1.25,1.15,32,16 @0,0.16,0 m=fx_heal_beam
-emitter heal_motes magic @0,0.22,0 rad=1.05 count=42 life=2.0 speed=0.95 grav=0.45 size=0.085,0.015 c1=#ffee77 c2=#11cc77 i=2.4
+vfx_arc heal_ribbon_a 0.72,1.28,230,28,36 @0,0.72,0 r=18,0,10 m=fx_heal_beam
+vfx_arc heal_ribbon_b 0.58,1.08,210,-26,32 @0,1.28,0 r=-16,120,-12 m=fx_heal_beam
 anim heal_circle ry=24 speed=1.0
+anim heal_ribbon_a ry=54 bob=0.14 speed=1.0
+anim heal_ribbon_b ry=-48 bob=0.12 speed=1.0
 timeline dur=3.0 t=0.6
 cam @4.0,2.45,4.8 -> 0,1.12,0 fov=40"#),
 
@@ -771,10 +784,6 @@ lathe flask 0,0.12;0.38,0.12;0.54,0.24;0.63,0.42;0.66,0.62;0.63,0.84;0.54,1.04;0
 lathe liquid 0,0.20;0.34,0.20;0.47,0.32;0.54,0.48;0.55,0.66;0.52,0.84;0.44,0.96;0.26,0.94;0,0.95 44 @0,0,0 m=elixir
 torus collar 0.23,0.038,16,40 @0,1.34,0 m=gold
 rcyl stopper 0.16,0.13,0.28,0.02,28 @0,1.74,0 m=cork
-sphere mote1 0.035 @-0.78,1.18,0.32 m=elixir
-sphere mote2 0.028 @0.84,1.42,-0.15 m=elixir
-sphere mote3 0.032 @0.68,0.72,0.65 m=elixir
-sphere mote4 0.025 @-0.62,1.58,-0.25 m=elixir
 cam @2.55,1.62,3.15 -> 0,0.90,0 fov=38 dof=0.024"#),
 
         "knight_banner" => Some(r#"clear; env sunset
@@ -794,7 +803,6 @@ sphere finial_l 0.065 @-0.78,2.95,0.06 m=gold
 sphere finial_r 0.065 @0.78,2.95,0.06 m=gold
 plane banner_cloth 1.32,2.05,18,24 @0,1.92,0.08 r=90,0,0 m=cloth_red
 mod banner_cloth cloth:2.4,9.8,36,0.5
-emitter war_embers fire @0.65,0.25,0.45 rad=0.35 count=32 life=1.4 speed=1.15 grav=0.8 size=0.055,0.012 c1=#ffee66 c2=#ff3300 i=2.2
 cam @3.48,2.22,4.48 -> 0,1.72,0.15 fov=40"#),
 
         "pixel_cannon" => Some(r#"clear; env icon

@@ -630,10 +630,16 @@
   out vec4 fragColor;
   void main() {
     vec2 d = gl_PointCoord * 2.0 - 1.0;
-    float r2 = dot(d, d);
-    if (r2 >= 1.0) discard;
-    float fall = (1.0 - r2) * (1.0 - r2);
-    vec3 c = vCol.rgb;
+    // Razor-sharp 4-point diamond star glint (ZERO circular blobs!)
+    float ax = abs(d.x), ay = abs(d.y);
+    float star = max(
+      clamp(1.0 - ax * 4.2, 0.0, 1.0) * clamp(1.0 - ay * 1.1, 0.0, 1.0),
+      clamp(1.0 - ay * 4.2, 0.0, 1.0) * clamp(1.0 - ax * 1.1, 0.0, 1.0)
+    );
+    float diamond = clamp(1.0 - (ax + ay) * 1.65, 0.0, 1.0);
+    float fall = max(star * star, diamond * diamond);
+    if (fall <= 0.015) discard;
+    vec3 c = vCol.rgb * (0.8 + 0.9 * diamond);
     c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
     c = pow(c, vec3(1.0 / 2.2));
     fragColor = vec4(c, vCol.a * fall);

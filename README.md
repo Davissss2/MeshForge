@@ -16,7 +16,7 @@
 [![Binary](https://img.shields.io/badge/Single%20Binary-~2.0%20MB-22d3ee)](#benchmarks)
 [![RAM](https://img.shields.io/badge/Headless%20RAM-~8%20MB-3ddc84)](#benchmarks)
 [![Engines](https://img.shields.io/badge/Export-Godot%204%20%7C%20Unreal%205%20%7C%20Roblox-ff6600)](#multi-engine-game-export-godot-4--unreal-5--roblox)
-[![Presets](https://img.shields.io/badge/Presets-30%20Built--In-f39c12)](#visual-showcase)
+[![Presets](https://img.shields.io/badge/Presets-31%20Built--In-f39c12)](#visual-showcase)
 [![PBR](https://img.shields.io/badge/PBR%20Textures-22%20Procedural%202K-a855f7)](#procedural-pbr-texture-lab-22-materials)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-e67e22)](#mcp-integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -36,12 +36,12 @@
 | Inferno Fireball (`preset vfx_fireball`) | Action-RPG Slash (`preset vfx_slash`) | Arcane Portal (`preset vfx_portal`) |
 | :---: | :---: | :---: |
 | <img src="docs/demo-vfx-fireball.gif" width="290" alt="AAA Layered Fireball VFX" /> | <img src="docs/demo-vfx-slash.gif" width="290" alt="AAA Sword Slash VFX" /> | <img src="docs/demo-vfx-portal.gif" width="290" alt="AAA Arcane Portal VFX" /> |
-| *Flowmap distortion + flames + 1.1s shockwave + burst sparks* | *3D curved `vfx_arc` ribbon + alpha dissolve + HDR edge glow* | *Polar-UV vortex + Voronoi caustics + rising magic motes* |
+| *Flowmap distortion + flames + 1.1s shockwave + 3D flame arcs* | *3D curved `vfx_arc` ribbon + alpha dissolve + HDR edge glow* | *Polar-UV vortex + Voronoi caustics + arcane halo ring* |
 
 | Thunderstrike Storm (`preset vfx_lightning`) | Healing Sanctuary (`preset vfx_heal`) | 4x4 Engine Flipbook (`meshforge vfx`) |
 | :---: | :---: | :---: |
 | <img src="docs/demo-vfx-lightning.gif" width="290" alt="AAA Thunderstrike VFX" /> | <img src="docs/demo-vfx-heal.gif" width="290" alt="AAA Healing Sanctuary VFX" /> | <img src="docs/demo-vfx-flipbook.png" width="290" alt="4x4 VFX Flipbook Atlas" /> |
-| *3D branching lightning bolts + interval shockwave + sparks* | *Emerald-gold hex dome + vertical fade beam + healing motes* | *16-frame additive spritesheet for Godot / UE5 / Roblox* |
+| *3D branching lightning bolts + interval shockwave + corona* | *Emerald-gold rune dome + light beam + spiral energy ribbons* | *16-frame additive spritesheet for Godot / UE5 / Roblox* |
 
 ### 2. Character Rigging, Auto-Skinning, 2-Bone IK & Game Kits
 
@@ -64,21 +64,20 @@
 
 ### 4. BVH Path-Traced Organic SDF, Catmull-Rom Lofting & Balanced-BSP CSG
 
-| Lofted GT Supercar (`preset car`) | Stylized Cartoon Oak (`preset tree`) | Cartoon Forest Diorama (`preset forest`) |
+| SEAT Ibiza FR (`preset seat_ibiza`) | Lofted GT Supercar (`preset car`) | Stylized Cartoon Oak (`preset tree`) |
 | :---: | :---: | :---: |
-| <img src="docs/demo-car.png" width="290" alt="Path-Traced GT Supercar" /> | <img src="docs/demo-tree.png" width="290" alt="Path-Traced Cartoon Oak" /> | <img src="docs/demo-forest.png" width="290" alt="Path-Traced Cartoon Forest" /> |
-| *Single Catmull-Rom loft monocoque + clearcoat lacquer* | *SDF Surface Nets roots/boughs + SSS canopy clouds* | *Oak + Sakura + Pine + mushrooms (~631 tok vs ~190k OBJ)* |
+| <img src="docs/demo-seat-ibiza.png" width="290" alt="Path-Traced SEAT Ibiza FR 2021" /> | <img src="docs/demo-car.png" width="290" alt="Path-Traced GT Supercar" /> | <img src="docs/demo-tree.png" width="290" alt="Path-Traced Cartoon Oak" /> |
+| *Bi-cubic smooth loft + `!` creases + LED DRLs + `2021 IFR` plate* | *Single Catmull-Rom loft monocoque + clearcoat lacquer* | *SDF Surface Nets roots/boughs + SSS canopy clouds* |
 
-| Vanguard Mech (`preset robot`) | Sanctuary Rotunda (`preset temple`) | Recon Drone (`preset drone`) |
+| Cartoon Forest Diorama (`preset forest`) | Vanguard Mech (`preset robot`) | Sanctuary Rotunda (`preset temple`) |
 | :---: | :---: | :---: |
-| <img src="docs/demo-robot.png" width="290" alt="Vanguard Mech" /> | <img src="docs/demo-temple.png" width="290" alt="Marble Temple" /> | <img src="docs/demo-drone.png" width="290" alt="Recon Drone" /> |
-| *45 beveled parts (~719 tok vs ~129k OBJ)* | *Pantheon dome + capitals + golden astrolabe* | *Catmull-Rom conduits + colored bounce lights* |
+| <img src="docs/demo-forest.png" width="290" alt="Path-Traced Cartoon Forest" /> | <img src="docs/demo-robot.png" width="290" alt="Vanguard Mech" /> | <img src="docs/demo-temple.png" width="290" alt="Marble Temple" /> |
+| *Oak + Sakura + Pine + mushrooms (~631 tok vs ~190k OBJ)* | *45 beveled parts (~719 tok vs ~129k OBJ)* | *Pantheon dome + capitals + golden astrolabe* |
 
-<div align="center">
-<img src="docs/demo-csg-sheet.png" width="600" alt="3-Axis Balanced-BSP CSG Quantum Vault 4-View Sheet" />
-<br />
-<em>3-Axis Balanced-BSP CSG Quantum Vault (<code>preset csg_vault</code>) — auto-framed 4-View AI Contact Sheet (~176 tok vs ~257k OBJ, <b>-99.93%</b>)</em>
-</div>
+| Recon Drone (`preset drone`) | 3-Axis CSG Quantum Vault (`preset csg_vault`) |
+| :---: | :---: |
+| <img src="docs/demo-drone.png" width="290" alt="Recon Drone" /> | <img src="docs/demo-csg-sheet.png" width="460" alt="3-Axis Balanced-BSP CSG Quantum Vault 4-View Sheet" /> |
+| *Catmull-Rom conduits + colored bounce lights* | *Auto-framed 4-View AI Contact Sheet (~176 tok vs ~257k OBJ, **-99.93%**)* |
 
 ---
 
