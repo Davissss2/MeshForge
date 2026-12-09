@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use crate::math::{clamp01, lerp_f32, Mat4, Vec3};
@@ -15,7 +15,21 @@ use crate::vfx::{evaluate_vfx_frame, VfxFrame};
 
 #[inline]
 fn srgb_to_lin(c: [f32; 3]) -> [f32; 3] {
-    [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2)]
+    let f = |x: f32| x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878);
+    [f(c[0]), f(c[1]), f(c[2])]
+}
+
+#[inline]
+fn lin_to_srgb_u8(x: f32) -> u8 {
+    static LUT: OnceLock<[u8; 1025]> = OnceLock::new();
+    let lut = LUT.get_or_init(|| {
+        let mut t = [0u8; 1025];
+        for i in 0..=1024 {
+            t[i] = ((i as f32 / 1024.0).powf(1.0 / 2.2) * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        t
+    });
+    lut[(clamp01(x) * 1024.0) as usize]
 }
 
 #[inline]
@@ -145,6 +159,7 @@ struct PreparedMat {
     em_int: f32,
     rough: f32,
     metal: f32,
+    clearcoat: f32,
     opacity: f32,
     blend: u8, // 0=opaque, 1=alpha, 2=add
     shade: u8, // 0=pbr, 1=toon, 2=unlit
@@ -379,6 +394,7 @@ fn render_hdr_internal(
             em_int: mat.emissive_intensity,
             rough: mat.roughness.clamp(0.06, 1.0),
             metal: mat.metallic.clamp(0.0, 1.0),
+            clearcoat: mat.clearcoat.clamp(0.0, 1.0),
             opacity: eff_opacity,
             blend,
             shade,
@@ -394,7 +410,7 @@ fn render_hdr_internal(
     if mats.is_empty() {
         mats.push(PreparedMat {
             base_lin: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
-            em_lin: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1,
+            em_lin: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1, clearcoat: 0.0,
             opacity: 1.0, blend: 0, shade: 0, outline: 0.0, bloom: 1.0,
             bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None, vfx: None,
         });
@@ -416,7 +432,8 @@ fn render_hdr_internal(
     let mut has_explicit_ground = false;
 
     for (obj, mesh_arc, wm) in built {
-        if obj.kind == "plane" || obj.kind == "terrain" || obj.kind == "floor" {
+        let is_ground_obj = obj.kind == "plane" || obj.kind == "terrain" || obj.kind == "floor";
+        if is_ground_obj {
             has_explicit_ground = true;
         }
         let mat_idx = *mat_map.get(&obj.material).unwrap_or(&def_idx);
@@ -424,7 +441,9 @@ fn render_hdr_internal(
         let wpos: Vec<Vec3> = mesh_arc.positions.iter().map(|&p| wm.transform_point(Vec3::from_arr(p))).collect();
         let wnrm: Vec<Vec3> = mesh_arc.normals.iter().map(|&n| wm.transform_normal(Vec3::from_arr(n))).collect();
 
-        for &p in &wpos { bmin = bmin.min(p); bmax = bmax.max(p); }
+        if !is_ground_obj {
+            for &p in &wpos { bmin = bmin.min(p); bmax = bmax.max(p); }
+        }
 
         for t in mesh_arc.indices.chunks_exact(3) {
             let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
@@ -547,7 +566,7 @@ fn render_hdr_internal(
     let is_white_env = env_name == "white" || env_name == "icon";
     let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty() && !is_white_env;
 
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
     let rows_per_band = (h + threads - 1) / threads;
     let mut hdr = vec![[0.0f32; 3]; w * h];
     let mut em_buf = vec![[0.0f32; 3]; w * h];
@@ -560,8 +579,8 @@ fn render_hdr_internal(
     let lights_ref = &lights;
     let sm_ref = &shadow_map;
 
-    // Pre-project 3D physics particles to screen-space sprites for multithreaded billboard pass
-    let mut screen_particles: Vec<(f32, f32, f32, f32, [f32; 3], f32, bool)> = Vec::new();
+    // Pre-project 3D physics particles with screen-space velocity vectors for AAA stylized shapes (ZERO circular blobs!)
+    let mut screen_particles: Vec<(f32, f32, f32, f32, f32, f32, [f32; 3], f32, bool, u8, f32)> = Vec::new();
     for em in &engine.state.emitters {
         for p in evaluate_emitter(em, cur_t) {
             let clip = vp.transform_vec4(p.pos[0], p.pos[1], p.pos[2], 1.0);
@@ -570,9 +589,17 @@ fn render_hdr_internal(
             let sx = (clip[0] * iw * 0.5 + 0.5) * w as f32;
             let sy = (0.5 - clip[1] * iw * 0.5) * h as f32;
             let sz = clip[2] * iw;
-            let rad_px = ((p.size * h as f32) / (2.0 * clip[3] * tan_half_fov)).clamp(1.5, w as f32 * 0.18);
-            if sx + rad_px < 0.0 || sx - rad_px >= w as f32 || sy + rad_px < 0.0 || sy - rad_px >= h as f32 { continue; }
-            screen_particles.push((sx, sy, sz, rad_px, p.rgb_lin, p.alpha, p.additive));
+            let clip2 = vp.transform_vec4(p.pos[0] + p.vel[0] * 0.05, p.pos[1] + p.vel[1] * 0.05, p.pos[2] + p.vel[2] * 0.05, 1.0);
+            let (mut dir_x, mut dir_y) = if clip2[3] > 0.1 {
+                let iw2 = 1.0 / clip2[3];
+                ((clip2[0] * iw2 * 0.5 + 0.5) * w as f32 - sx, (0.5 - clip2[1] * iw2 * 0.5) * h as f32 - sy)
+            } else { (0.0, -1.0) };
+            let dl = dir_x.hypot(dir_y);
+            if dl > 1e-3 { dir_x /= dl; dir_y /= dl; } else { dir_x = 0.0; dir_y = -1.0; }
+            let rad_px = ((p.size * h as f32) / (2.0 * clip[3] * tan_half_fov)).clamp(2.0, w as f32 * 0.16);
+            let bound = if p.style == 0 { rad_px * 2.6 } else { rad_px * 1.5 };
+            if sx + bound < 0.0 || sx - bound >= w as f32 || sy + bound < 0.0 || sy - bound >= h as f32 { continue; }
+            screen_particles.push((sx, sy, sz, rad_px, dir_x, dir_y, p.rgb_lin, p.alpha, p.additive, p.style, p.rot));
         }
     }
     let particles_ref = &screen_particles;
@@ -838,6 +865,21 @@ fn render_hdr_internal(
                                 r += contrib[0];
                                 g += contrib[1];
                                 b += contrib[2];
+                                if mat.clearcoat > 0.01 {
+                                    let hvec = (ldir + view_dir).norm();
+                                    let ndh = n.dot(hvec).max(0.0);
+                                    let cc_s = ndh.powf(180.0) * mat.clearcoat * (0.14 + 0.86 * (1.0 - hvec.dot(view_dir).max(0.0)).powi(5)) * atten * ndl * 2.4;
+                                    r += lcol[0] * cc_s;
+                                    g += lcol[1] * cc_s;
+                                    b += lcol[2] * cc_s;
+                                }
+                            }
+                            if mat.clearcoat > 0.01 {
+                                let cc_env = sample_ibl(refl, 0.06, env_name);
+                                let cc_f = (0.04 + 0.96 * fres) * mat.clearcoat * 0.55;
+                                r += cc_env[0] * cc_f;
+                                g += cc_env[1] * cc_f;
+                                b += cc_env[2] * cc_f;
                             }
 
                             // Write ONLY true emissive energy to dedicated bloom buffer (0 specular fireflies!)
@@ -927,32 +969,75 @@ fn render_hdr_internal(
                     }
                 }
 
-                // Pass 1D: 3D Physics Particle Billboards (soft radial falloff + depth test + bloom!)
-                for &(sx, sy, sz, rad, rgb, alpha, additive) in particles_ref {
-                    let min_y = (sy - rad).floor().max(y_start as f32) as usize;
-                    let max_y = (sy + rad).ceil().min((y_end - 1) as f32) as usize;
-                    if min_y > max_y || (sy + rad) < y_start as f32 || (sy - rad) >= y_end as f32 { continue; }
-                    let min_x = (sx - rad).floor().max(0.0) as usize;
-                    let max_x = (sx + rad).ceil().min((w - 1) as f32) as usize;
-                    let inv_r2 = 1.0 / (rad * rad).max(1.0);
+                // Pass 1D: AAA Stylized 3D Physics Particles (velocity streaks, 4-point star glints, wispy smoke & shards!)
+                for &(sx, sy, sz, rad, dir_x, dir_y, rgb, alpha, additive, style, rot) in particles_ref {
+                    let bound = if style == 0 { rad * 2.6 } else { rad * 1.45 };
+                    let min_y = (sy - bound).floor().max(y_start as f32) as usize;
+                    let max_y = (sy + bound).ceil().min((y_end - 1) as f32) as usize;
+                    if min_y > max_y || (sy + bound) < y_start as f32 || (sy - bound) >= y_end as f32 { continue; }
+                    let min_x = (sx - bound).floor().max(0.0) as usize;
+                    let max_x = (sx + bound).ceil().min((w - 1) as f32) as usize;
+                    let inv_r = 1.0 / rad.max(1.0);
+                    let (sr, cr) = rot.sin_cos();
                     for py in min_y..=max_y {
                         let ly = py - y_start;
                         let dy = py as f32 + 0.5 - sy;
                         for px in min_x..=max_x {
                             let dx = px as f32 + 0.5 - sx;
-                            let d2 = (dx * dx + dy * dy) * inv_r2;
-                            if d2 >= 1.0 { continue; }
                             let lidx = ly * w + px;
                             if sz >= z_chunk[lidx] { continue; }
-                            let fall = (1.0 - d2) * (1.0 - d2);
-                            let a = clamp01(alpha * fall);
+
+                            let shape_v = match style {
+                                0 => {
+                                    // Velocity-aligned sharp diamond spark/ember streak (length 2.5x, narrow tapered tail!)
+                                    let along = (dx * dir_x + dy * dir_y) * inv_r;
+                                    let across = (-dx * dir_y + dy * dir_x) * inv_r;
+                                    let len_t = (along / 2.4).abs();
+                                    let wid_t = (across / (0.28 * (1.0 - len_t * 0.75).max(0.1))).abs();
+                                    let d = len_t + wid_t;
+                                    if d >= 1.0 { 0.0 } else { (1.0 - d).powf(1.5) }
+                                }
+                                1 => {
+                                    // Crisp 4-point anime/RPG magic star glint + sharp diamond center
+                                    let rx = (dx * cr - dy * sr) * inv_r;
+                                    let ry = (dx * sr + dy * cr) * inv_r;
+                                    let ax = rx.abs();
+                                    let ay = ry.abs();
+                                    let star_h = (1.0 - (ax * 0.72 + ay * 4.4)).max(0.0);
+                                    let star_v = (1.0 - (ay * 0.72 + ax * 4.4)).max(0.0);
+                                    let core = (1.0 - (ax + ay) * 2.1).max(0.0);
+                                    clamp01(star_h.max(star_v).powf(1.35) + core * 0.9)
+                                }
+                                2 => {
+                                    // Organic multi-lobe wispy smoke cloud (non-circular!)
+                                    let rx = (dx * cr - dy * sr) * inv_r;
+                                    let ry = (dx * sr + dy * cr) * inv_r;
+                                    let r = rx.hypot(ry);
+                                    if r >= 1.35 { 0.0 } else {
+                                        let ang = ry.atan2(rx);
+                                        let lobe = 0.82 + 0.24 * (ang * 3.0 + rot).sin() + 0.14 * (ang * 5.0 - rot * 1.3).cos();
+                                        let wisp = (1.0 - (r / lobe)).max(0.0);
+                                        wisp * wisp * 0.65
+                                    }
+                                }
+                                _ => {
+                                    // Faceted diamond crystal shard
+                                    let rx = (dx * cr - dy * sr) * inv_r;
+                                    let ry = (dx * sr + dy * cr) * inv_r;
+                                    let d = rx.abs() * 1.15 + ry.abs() * 0.85;
+                                    if d >= 1.0 { 0.0 } else { (1.0 - d).powf(1.2) }
+                                }
+                            };
+                            if shape_v <= 0.004 { continue; }
+                            let a = clamp01(alpha * shape_v);
+                            let hot = if additive && shape_v > 0.62 { (shape_v - 0.62) * 1.6 } else { 0.0 };
                             if additive {
-                                hdr_chunk[lidx][0] += rgb[0] * a;
-                                hdr_chunk[lidx][1] += rgb[1] * a;
-                                hdr_chunk[lidx][2] += rgb[2] * a;
-                                em_chunk[lidx][0] += rgb[0] * a * 0.9;
-                                em_chunk[lidx][1] += rgb[1] * a * 0.9;
-                                em_chunk[lidx][2] += rgb[2] * a * 0.9;
+                                hdr_chunk[lidx][0] += (rgb[0] + hot) * a;
+                                hdr_chunk[lidx][1] += (rgb[1] + hot) * a;
+                                hdr_chunk[lidx][2] += (rgb[2] + hot * 0.9) * a;
+                                em_chunk[lidx][0] += rgb[0] * a * 0.75;
+                                em_chunk[lidx][1] += rgb[1] * a * 0.75;
+                                em_chunk[lidx][2] += rgb[2] * a * 0.75;
                             } else {
                                 hdr_chunk[lidx][0] = lerp_f32(hdr_chunk[lidx][0], rgb[0], a);
                                 hdr_chunk[lidx][1] = lerp_f32(hdr_chunk[lidx][1], rgb[1], a);
@@ -969,32 +1054,35 @@ fn render_hdr_internal(
 }
 
 fn apply_ssao(hdr: &mut [[f32; 3]], depth: &[f32], flags: &[u8], w: usize, h: usize) {
-    let offsets: [(i32, i32); 12] = [
+    let aw = (w / 2).max(32);
+    let ah = (h / 2).max(32);
+    let offsets: [(i32, i32); 8] = [
         (2, 0), (-2, 0), (0, 2), (0, -2),
-        (5, 3), (-5, 3), (5, -3), (-5, -3),
-        (8, 2), (-8, -2), (2, 8), (-2, -8),
+        (4, 3), (-4, 3), (4, -3), (-4, -3),
     ];
-    let radius_scale = (w as f32 / 720.0).max(0.8);
-    let mut ao = vec![1.0f32; w * h];
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
-    let rows_per_band = (h + threads - 1) / threads;
+    let radius_scale = (aw as f32 / 360.0).max(0.8);
+    let mut ao = vec![1.0f32; aw * ah];
+    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
+    let rows_per_band = (ah + threads - 1) / threads;
 
     thread::scope(|scope| {
         let mut y0 = 0usize;
-        for chunk in ao.chunks_mut(rows_per_band * w) {
+        for chunk in ao.chunks_mut(rows_per_band * aw) {
             let start_y = y0;
-            let band_h = chunk.len() / w;
+            let band_h = chunk.len() / aw;
             y0 += band_h;
             scope.spawn(move || {
                 for ly in 0..band_h {
-                    let y = start_y + ly;
-                    for x in 0..w {
-                        let zc = depth[y * w + x];
+                    let ay = start_y + ly;
+                    let fy = (ay * h / ah).min(h - 1);
+                    for ax in 0..aw {
+                        let fx = (ax * w / aw).min(w - 1);
+                        let zc = depth[fy * w + fx];
                         if !zc.is_finite() { continue; }
                         let mut occ = 0.0f32;
                         for &(ox, oy) in &offsets {
-                            let sx = (x as i32 + (ox as f32 * radius_scale) as i32).clamp(0, w as i32 - 1) as usize;
-                            let sy = (y as i32 + (oy as f32 * radius_scale) as i32).clamp(0, h as i32 - 1) as usize;
+                            let sx = (fx as i32 + (ox as f32 * 2.0 * radius_scale) as i32).clamp(0, w as i32 - 1) as usize;
+                            let sy = (fy as i32 + (oy as f32 * 2.0 * radius_scale) as i32).clamp(0, h as i32 - 1) as usize;
                             let zs = depth[sy * w + sx];
                             if zs.is_finite() {
                                 let diff = zc - zs;
@@ -1003,17 +1091,22 @@ fn apply_ssao(hdr: &mut [[f32; 3]], depth: &[f32], flags: &[u8], w: usize, h: us
                                 }
                             }
                         }
-                        chunk[ly * w + x] = (1.0 - (occ / 12.0) * 0.68).clamp(0.35, 1.0);
+                        chunk[ly * aw + ax] = (1.0 - (occ / 8.0) * 0.68).clamp(0.35, 1.0);
                     }
                 }
             });
         }
     });
 
-    for i in 0..hdr.len() {
-        if (flags[i] & 1) != 0 { continue; }
-        let a = ao[i];
-        hdr[i][0] *= a; hdr[i][1] *= a; hdr[i][2] *= a;
+    for y in 0..h {
+        let ay = (y * ah / h).min(ah - 1);
+        for x in 0..w {
+            let i = y * w + x;
+            if (flags[i] & 1) != 0 { continue; }
+            let ax = (x * aw / w).min(aw - 1);
+            let a = ao[ay * aw + ax];
+            hdr[i][0] *= a; hdr[i][1] *= a; hdr[i][2] *= a;
+        }
     }
 }
 
@@ -1088,8 +1181,11 @@ fn apply_icon_drop_shadow(hdr: &mut [[f32; 3]], flags: &[u8], w: usize, h: usize
     }
 }
 
-// Dedicated Emissive-Only Bloom (zero fireflies on non-emissive specular edges!)
+// Dedicated Emissive-Only Bloom (skips cleanly if zero emissive pixels!)
 fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w: usize, h: usize) {
+    if !em_buf.iter().any(|p| p[0] > 0.002 || p[1] > 0.002 || p[2] > 0.002) {
+        return;
+    }
     let bw = (w / 4).max(16);
     let bh = (h / 4).max(16);
     let mut bright = vec![[0.0f32; 3]; bw * bh];
@@ -1223,25 +1319,18 @@ pub fn render_rgba_with_cam_ex(
                 }
             }
             let total_s = (scale * scale) as f32;
-            let (r, g, b) = if direct_cnt * 2 >= scale * scale {
+            let p4 = (y * out_w + x) * 4;
+            if direct_cnt * 2 >= scale * scale {
                 let inv = 1.0 / total_s;
-                (
-                    clamp01(avg[0] * inv).powf(1.0 / 2.2),
-                    clamp01(avg[1] * inv).powf(1.0 / 2.2),
-                    clamp01(avg[2] * inv).powf(1.0 / 2.2),
-                )
+                fb[p4] = lin_to_srgb_u8(avg[0] * inv);
+                fb[p4 + 1] = lin_to_srgb_u8(avg[1] * inv);
+                fb[p4 + 2] = lin_to_srgb_u8(avg[2] * inv);
             } else {
                 let inv = vig / total_s;
-                (
-                    clamp01(aces_tonemap(avg[0] * inv * 1.08)).powf(1.0 / 2.2),
-                    clamp01(aces_tonemap(avg[1] * inv * 1.08)).powf(1.0 / 2.2),
-                    clamp01(aces_tonemap(avg[2] * inv * 1.08)).powf(1.0 / 2.2),
-                )
-            };
-            let p4 = (y * out_w + x) * 4;
-            fb[p4] = (r * 255.0) as u8;
-            fb[p4 + 1] = (g * 255.0) as u8;
-            fb[p4 + 2] = (b * 255.0) as u8;
+                fb[p4] = lin_to_srgb_u8(aces_tonemap(avg[0] * inv * 1.08));
+                fb[p4 + 1] = lin_to_srgb_u8(aces_tonemap(avg[1] * inv * 1.08));
+                fb[p4 + 2] = lin_to_srgb_u8(aces_tonemap(avg[2] * inv * 1.08));
+            }
             fb[p4 + 3] = 255;
         }
     }

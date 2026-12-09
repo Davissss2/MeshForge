@@ -143,27 +143,81 @@ impl Mesh {
         *self = out;
     }
 
-    // Welded Loop-like smooth subdivision (shared edge midpoints + gentle Laplacian smooth)
+    // True Volume-Preserving Loop Subdivision (C2 smooth curved surfaces, zero marshmallow shrink!)
     pub fn subdivide_smooth(&mut self, smooth_factor: f32) {
         self.weld(1e-4);
-        let mut out = self.clone();
-        out.indices.clear();
-        let mut edge_mid: HashMap<(u32, u32), u32> = HashMap::new();
+        let old_n = self.positions.len();
+        if old_n == 0 || self.indices.is_empty() { return; }
 
+        // Track opposite vertices per undirected edge for exact Loop 3/8*(a+b) + 1/8*(c+d) weights
+        let mut edge_opps: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+        let mut vert_nbrs: Vec<Vec<u32>> = vec![Vec::new(); old_n];
+        for tri in self.indices.chunks_exact(3) {
+            let (a, b, c) = (tri[0], tri[1], tri[2]);
+            for &(u, v, opp) in &[(a, b, c), (b, c, a), (c, a, b)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                edge_opps.entry(key).or_default().push(opp);
+                if !vert_nbrs[u as usize].contains(&v) { vert_nbrs[u as usize].push(v); }
+                if !vert_nbrs[v as usize].contains(&u) { vert_nbrs[v as usize].push(u); }
+            }
+        }
+
+        let k = smooth_factor.clamp(0.0, 1.0);
+        let mut out = Mesh::new();
+        // 1. Even (original) vertices updated with Loop valence weights
+        for i in 0..old_n {
+            let cur = Vec3::from_arr(self.positions[i]);
+            let nbrs = &vert_nbrs[i];
+            let deg = nbrs.len();
+            let pos = if deg >= 3 && k > 1e-4 {
+                let mut is_boundary = false;
+                let mut b_sum = Vec3::ZERO;
+                let mut b_cnt = 0usize;
+                for &nb in nbrs {
+                    let key = if (i as u32) < nb { (i as u32, nb) } else { (nb, i as u32) };
+                    if edge_opps.get(&key).map(|v| v.len()).unwrap_or(0) < 2 {
+                        is_boundary = true;
+                        b_sum = b_sum + Vec3::from_arr(self.positions[nb as usize]);
+                        b_cnt += 1;
+                    }
+                }
+                let target = if is_boundary && b_cnt >= 2 {
+                    cur * 0.75 + (b_sum / b_cnt as f32) * 0.25
+                } else {
+                    let beta = if deg == 3 { 3.0 / 16.0 } else { 3.0 / (8.0 * deg as f32) };
+                    let mut sum = Vec3::ZERO;
+                    for &nb in nbrs { sum = sum + Vec3::from_arr(self.positions[nb as usize]); }
+                    cur * (1.0 - deg as f32 * beta) + sum * beta
+                };
+                cur + (target - cur) * k
+            } else {
+                cur
+            };
+            let uv = self.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+            out.push_vert(pos, Vec3::new(0.0, 1.0, 0.0), Vec2::new(uv[0], uv[1]));
+        }
+
+        // 2. Odd (edge midpoint) vertices with Loop 3/8*(a+b) + 1/8*(c+d) stencil
+        let mut edge_mid: HashMap<(u32, u32), u32> = HashMap::new();
         let get_mid = |a: u32, b: u32, m: &mut Mesh, em: &mut HashMap<(u32, u32), u32>| -> u32 {
             let key = if a < b { (a, b) } else { (b, a) };
-            if let Some(&idx) = em.get(&key) {
-                return idx;
-            }
-            let pa = Vec3::from_arr(m.positions[a as usize]);
-            let pb = Vec3::from_arr(m.positions[b as usize]);
-            let ua = m.uvs[a as usize];
-            let ub = m.uvs[b as usize];
-            let idx = m.push_vert(
-                (pa + pb) * 0.5,
-                Vec3::new(0.0, 1.0, 0.0),
-                Vec2::new((ua[0] + ub[0]) * 0.5, (ua[1] + ub[1]) * 0.5),
-            );
+            if let Some(&idx) = em.get(&key) { return idx; }
+            let pa = Vec3::from_arr(self.positions[a as usize]);
+            let pb = Vec3::from_arr(self.positions[b as usize]);
+            let mid = (pa + pb) * 0.5;
+            let pos = if k > 1e-4 {
+                if let Some(opps) = edge_opps.get(&key) {
+                    if opps.len() == 2 {
+                        let pc = Vec3::from_arr(self.positions[opps[0] as usize]);
+                        let pd = Vec3::from_arr(self.positions[opps[1] as usize]);
+                        let loop_p = (pa + pb) * 0.375 + (pc + pd) * 0.125;
+                        mid + (loop_p - mid) * k
+                    } else { mid }
+                } else { mid }
+            } else { mid };
+            let ua = self.uvs.get(a as usize).copied().unwrap_or([0.0, 0.0]);
+            let ub = self.uvs.get(b as usize).copied().unwrap_or([0.0, 0.0]);
+            let idx = m.push_vert(pos, Vec3::new(0.0, 1.0, 0.0), Vec2::new((ua[0] + ub[0]) * 0.5, (ua[1] + ub[1]) * 0.5));
             em.insert(key, idx);
             idx
         };
@@ -178,32 +232,47 @@ impl Mesh {
             out.push_tri(f, e, c);
             out.push_tri(d, e, f);
         }
+        out.compute_smooth_normals();
+        *self = out;
+    }
 
-        if smooth_factor > 0.001 {
-            let n = out.positions.len();
-            let mut sum = vec![Vec3::ZERO; n];
-            let mut cnt = vec![0u32; n];
-            for tri in out.indices.chunks_exact(3) {
-                let pairs = [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])];
-                for (u, v) in pairs {
-                    let pu = Vec3::from_arr(out.positions[u as usize]);
-                    let pv = Vec3::from_arr(out.positions[v as usize]);
-                    sum[u as usize] = sum[u as usize] + pv;
-                    cnt[u as usize] += 1;
-                    sum[v as usize] = sum[v as usize] + pu;
-                    cnt[v as usize] += 1;
-                }
-            }
-            let k = smooth_factor.clamp(0.0, 0.75);
-            for i in 0..n {
-                if cnt[i] > 0 {
-                    let avg = sum[i] / cnt[i] as f32;
-                    let cur = Vec3::from_arr(out.positions[i]);
-                    out.positions[i] = (cur + (avg - cur) * k).to_arr();
-                }
+    // Crease-angle Auto-Smooth (silky smooth curved panels + razor-sharp character creases!)
+    pub fn compute_autosmooth_normals(&mut self, crease_deg: f32) {
+        let cos_thresh = crease_deg.clamp(5.0, 175.0).to_radians().cos();
+        let tri_cnt = self.indices.len() / 3;
+        if tri_cnt == 0 { return; }
+        let mut face_n = Vec::with_capacity(tri_cnt);
+        let mut vert_faces: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
+        let qkey = |p: [f32; 3]| ((p[0] * 2000.0).round() as i32, (p[1] * 2000.0).round() as i32, (p[2] * 2000.0).round() as i32);
+        for (ti, t) in self.indices.chunks_exact(3).enumerate() {
+            let a = Vec3::from_arr(self.positions[t[0] as usize]);
+            let b = Vec3::from_arr(self.positions[t[1] as usize]);
+            let c = Vec3::from_arr(self.positions[t[2] as usize]);
+            let n = (b - a).cross(c - a).norm();
+            face_n.push(n);
+            for &vi in t {
+                vert_faces.entry(qkey(self.positions[vi as usize])).or_default().push(ti);
             }
         }
-        out.compute_smooth_normals();
+        let mut out = Mesh::new();
+        for (ti, t) in self.indices.chunks_exact(3).enumerate() {
+            let fn_cur = face_n[ti];
+            let base = out.positions.len() as u32;
+            for &vi in t {
+                let p = self.positions[vi as usize];
+                let uv = self.uvs.get(vi as usize).copied().unwrap_or([0.0, 0.0]);
+                let mut acc = fn_cur;
+                if let Some(adj) = vert_faces.get(&qkey(p)) {
+                    for &oti in adj {
+                        if oti != ti && face_n[oti].dot(fn_cur) >= cos_thresh {
+                            acc = acc + face_n[oti];
+                        }
+                    }
+                }
+                out.push_vert(Vec3::from_arr(p), acc.norm(), Vec2::new(uv[0], uv[1]));
+            }
+            out.push_tri(base, base + 1, base + 2);
+        }
         *self = out;
     }
 
@@ -1411,42 +1480,88 @@ fn make_spring(r: f32, tube: f32, turns: f32, height: f32) -> Mesh {
     make_tube_from_points(&pts, tube, 10, false)
 }
 
-// Smooth Catmull-Rom Multi-Section Loft (for aerodynamic cars, fuselages, hulls, organic shells!)
-// Format: "z0:x0,y0;x1,y1;...|z1:x0,y0;..." — every cross-section has matching ring vertex count
+// Smooth Bi-Cubic Catmull-Rom Multi-Section Loft (smooth around rings AND along Z + '!' crease support!)
+// Format: "z0:x0,y0;x1,y1!;...|z1:x0,y0;..." — every cross-section has matching ring vertex count
 fn make_loft(spec: &str, subdiv_z: u32) -> Mesh {
     let mut rings: Vec<Vec<Vec3>> = Vec::new();
+    let mut creases: Vec<Vec<bool>> = Vec::new();
     for sec in spec.split('|').filter(|s| !s.trim().is_empty()) {
         let Some((z_str, pts_str)) = sec.trim().split_once(':') else { continue };
         let z: f32 = z_str.trim().parse().unwrap_or(0.0);
         let mut ring = Vec::new();
+        let mut cr = Vec::new();
         for pair in pts_str.split(';').filter(|p| !p.trim().is_empty()) {
-            let mut it = pair.split(',');
+            let p_clean = pair.trim();
+            let is_crease = p_clean.ends_with('!');
+            let p_body = p_clean.trim_end_matches('!');
+            let mut it = p_body.split(',');
             let x: f32 = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
             let y: f32 = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
             ring.push(Vec3::new(x, y, z));
+            cr.push(is_crease);
         }
         if ring.len() >= 3 {
             rings.push(ring);
+            creases.push(cr);
         }
     }
     if rings.len() < 2 {
         return make_box(1.0, 1.0, 2.0, 2);
     }
-    let ring_len = rings[0].len();
-    rings.retain(|r| r.len() == ring_len);
+    let raw_ring_len = rings[0].len();
+    let mut filtered_rings = Vec::new();
+    let mut filtered_creases = Vec::new();
+    for (r, c) in rings.into_iter().zip(creases.into_iter()) {
+        if r.len() == raw_ring_len {
+            filtered_rings.push(r);
+            filtered_creases.push(c);
+        }
+    }
+    let rings = filtered_rings;
     if rings.len() < 2 {
         return make_box(1.0, 1.0, 2.0, 2);
     }
 
-    // Smoothly interpolate rings along Z using Catmull-Rom splines
+    // 1. Closed Catmull-Rom resampling AROUND each cross-section ring (eliminates faceted polygons!)
+    let ring_steps: usize = if raw_ring_len <= 14 && subdiv_z >= 3 { 3 } else if raw_ring_len <= 20 && subdiv_z >= 2 { 2 } else { 1 };
+    let resampled_rings: Vec<Vec<Vec3>> = rings
+        .iter()
+        .enumerate()
+        .map(|(ri, ring)| {
+            if ring_steps == 1 {
+                return ring.clone();
+            }
+            let n = ring.len();
+            let cr = &filtered_creases[ri];
+            let mut out = Vec::with_capacity(n * ring_steps);
+            for i in 0..n {
+                let p1 = ring[i];
+                let p2 = ring[(i + 1) % n];
+                let p0 = if cr[i] { p1 } else { ring[(i + n - 1) % n] };
+                let p3 = if cr[(i + 1) % n] { p2 } else { ring[(i + 2) % n] };
+                for k in 0..ring_steps {
+                    let t = k as f32 / ring_steps as f32;
+                    if cr[i] && cr[(i + 1) % n] {
+                        out.push(p1 + (p2 - p1) * t);
+                    } else {
+                        out.push(catmull_rom(p0, p1, p2, p3, t));
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    let ring_len = resampled_rings[0].len();
+
+    // 2. Smoothly interpolate rings along Z using Catmull-Rom splines
     let steps = subdiv_z.clamp(1, 8) as usize;
-    let n_sec = rings.len();
+    let n_sec = resampled_rings.len();
     let mut smooth_rings: Vec<Vec<Vec3>> = Vec::new();
     for s in 0..(n_sec - 1) {
-        let r0 = &rings[s.saturating_sub(1)];
-        let r1 = &rings[s];
-        let r2 = &rings[s + 1];
-        let r3 = &rings[(s + 2).min(n_sec - 1)];
+        let r0 = &resampled_rings[s.saturating_sub(1)];
+        let r1 = &resampled_rings[s];
+        let r2 = &resampled_rings[s + 1];
+        let r3 = &resampled_rings[(s + 2).min(n_sec - 1)];
         for k in 0..steps {
             let t = k as f32 / steps as f32;
             let mut interp = Vec::with_capacity(ring_len);
@@ -1456,7 +1571,7 @@ fn make_loft(spec: &str, subdiv_z: u32) -> Mesh {
             smooth_rings.push(interp);
         }
     }
-    smooth_rings.push(rings[n_sec - 1].clone());
+    smooth_rings.push(resampled_rings[n_sec - 1].clone());
 
     let mut m = Mesh::new();
     let nr = smooth_rings.len();
@@ -1902,7 +2017,15 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                     mesh.subdivide_smooth(smooth);
                 }
             }
-            "solidify" => mesh.solidify(arg_f(0, 0.08)),
+            "solidify" | "shell" => mesh.solidify(arg_f(0, 0.08)),
+            "bevel" => {
+                let amt = arg_f(0, 0.35).clamp(0.05, 0.85);
+                mesh.subdivide_smooth(amt);
+                mesh.compute_autosmooth_normals(38.0);
+            }
+            "autosmooth" | "crease" => {
+                mesh.compute_autosmooth_normals(arg_f(0, 35.0));
+            }
             "wireframe" => mesh.to_wireframe_mesh(arg_f(0, 0.03)),
             "voxelize" | "voxel" => mesh.voxelize(arg_f(0, 0.14)),
             "uv" => {

@@ -1873,9 +1873,21 @@ fn split_statements(script: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
+    let mut in_comment = false;
     let chars: Vec<char> = script.chars().collect();
     for i in 0..chars.len() {
         let ch = chars[i];
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+            }
+            continue;
+        }
+        if !in_quotes && ch == '#' && cur.trim().is_empty() {
+            in_comment = true;
+            cur.clear();
+            continue;
+        }
         if ch == '"' {
             in_quotes = !in_quotes;
             cur.push(ch);

@@ -45,7 +45,12 @@ impl VfxLayer {
             "slash" | "arc" => ("#00aaff", "#e0ffff", "add", [0.85, 0.0], [2.0, 1.0], false, 0.55, 1.2, 2.8),
             "swirl" | "vortex" => ("#7722ff", "#00f0ff", "add", [0.0, -0.5], [3.0, 2.0], true, 0.15, 0.4, 2.4),
             "sparks" | "stars" => ("#ff8800", "#ffffdd", "add", [0.15, -0.9], [6.0, 6.0], false, 0.25, 0.5, 3.2),
-            "hex" | "rune" => ("#00aaff", "#88ffff", "add", [0.0, 0.0], [6.0, 6.0], false, 0.0, 0.4, 2.2),
+            "bolt" | "arc_bolt" => ("#2266ff", "#ffffff", "add", [0.2, -1.8], [3.0, 2.0], false, 0.15, 1.4, 3.8),
+            "rune" | "magic_circle" => ("#6622ff", "#66ffff", "add", [0.0, 0.0], [1.0, 1.0], false, 0.0, 0.8, 2.8),
+            "trail" => ("#0088ff", "#ffffff", "add", [1.4, 0.0], [3.0, 1.5], false, 0.65, 1.6, 3.4),
+            "smoke" | "cloud" => ("#181822", "#686278", "alpha", [0.15, -0.55], [3.2, 3.2], false, 0.45, 0.0, 1.1),
+            "caustic" => ("#0066cc", "#88ffff", "add", [0.3, -0.5], [5.0, 5.0], false, 0.2, 0.7, 2.5),
+            "hex" => ("#00aaff", "#88ffff", "add", [0.0, 0.0], [6.0, 6.0], false, 0.0, 0.4, 2.2),
             "scanline" => ("#00ffaa", "#ffffff", "mul", [0.0, -0.4], [1.0, 16.0], false, 0.0, 0.0, 1.2),
             "gradient" => ("#000000", "#ffffff", "mul", [0.0, 0.0], [1.0, 1.0], false, 0.0, 0.0, 1.0),
             _ => ("#ff4400", "#ffdd66", "add", [0.25, -0.45], [3.0, 3.0], false, 0.2, 0.5, 2.0),
@@ -324,8 +329,60 @@ fn eval_pattern_value(layer: &VfxLayer, raw_u: f32, raw_v: f32, t: f32, local_u:
             let flicker = 0.55 + 0.45 * vnoise(su * 0.7, sv * 0.7 + t * 5.0, layer.seed + 53);
             clamp01(spark * flicker * 1.4)
         }
-        "hex" | "rune" => {
-            // Sci-fi hexagonal shield / arcane rune ring
+        "bolt" | "arc_bolt" => {
+            // Jagged branching electric lightning bolt with hot plasma core + secondary fork!
+            let jitter = (fbm(raw_v * 5.0 - t * 6.0, layer.seed as f32 * 0.7, 4, layer.seed) - 0.5) * 0.42;
+            let jitter2 = (ridged(raw_v * 11.0 - t * 9.0, 2.3, 3, layer.seed + 19) - 0.5) * 0.14;
+            let d_main = (raw_u - 0.5 + jitter + jitter2).abs();
+            let fork_x = 0.5 + jitter * 0.7 + (raw_v - 0.35).max(0.0) * 0.45 * if layer.seed % 2 == 0 { 1.0 } else { -1.0 };
+            let d_fork = (raw_u - fork_x + jitter2 * 1.4).abs();
+            let main_core = (1.0 - smoothstep(0.004, 0.042, d_main)).powf(1.8);
+            let main_halo = (1.0 - smoothstep(0.015, 0.17, d_main)).powf(2.2) * 0.55;
+            let fork_val = (1.0 - smoothstep(0.003, 0.024, d_fork)) * smoothstep(0.32, 0.48, raw_v) * (1.0 - smoothstep(0.75, 0.96, raw_v)) * 0.75;
+            let end_fade = smoothstep(0.02, 0.12, raw_v) * (1.0 - smoothstep(0.88, 0.98, raw_v));
+            clamp01((main_core + main_halo + fork_val) * end_fade)
+        }
+        "rune" | "magic_circle" => {
+            // Multi-ring rotating arcane magic circle with radial star geometry & ticks!
+            let dx = u - 0.5;
+            let dy = v - 0.5;
+            let r = dx.hypot(dy) * 2.0;
+            let ang = dy.atan2(dx) + t * 0.85;
+            let ring_outer = 1.0 - smoothstep(0.008, 0.036, (r - 0.84).abs());
+            let ring_mid = 1.0 - smoothstep(0.006, 0.028, (r - 0.62).abs());
+            let ring_in = 1.0 - smoothstep(0.006, 0.026, (r - 0.34).abs());
+            let ticks = smoothstep(0.68, 0.94, (ang * 12.0).cos().abs()) * smoothstep(0.62, 0.68, r) * (1.0 - smoothstep(0.79, 0.84, r));
+            let star6 = 1.0 - smoothstep(0.02, 0.09, (r - 0.48 - 0.14 * (ang * 6.0).cos()).abs());
+            let core_pulse = (1.0 - smoothstep(0.0, 0.28, r)).powf(2.0) * (0.65 + 0.35 * (t * 4.5).sin());
+            clamp01((ring_outer + ring_mid * 0.85 + ring_in * 0.9 + ticks * 0.75 + star6 * 0.85 + core_pulse * 0.8) * (1.0 - smoothstep(0.92, 1.0, r)))
+        }
+        "trail" => {
+            // Stylized AAA tapered weapon slash ribbon with sharp leading edge & high-speed streaks!
+            let head = if layer.dur > 0.001 || layer.interval > 0.001 { local_u * 1.18 } else { (t * 1.05).fract() * 1.18 };
+            let tail_mask = smoothstep(head - 0.78, head - 0.05, raw_u) * (1.0 - smoothstep(head - 0.03, head + 0.06, raw_u));
+            let taper_w = 0.08 + 0.36 * smoothstep(head - 0.78, head - 0.08, raw_u);
+            let dist_v = (raw_v - 0.56).abs();
+            let blade = 1.0 - smoothstep(taper_w * 0.25, taper_w, dist_v);
+            let sharp_lead = (1.0 - smoothstep(0.005, 0.055, (raw_v - (0.56 + taper_w * 0.55)).abs())).powf(1.4);
+            let streaks = smoothstep(0.32, 0.82, ridged(su * 3.0, sv * 1.8, 3, layer.seed));
+            clamp01((blade * (0.45 + 0.75 * streaks) + sharp_lead * 0.9) * tail_mask)
+        }
+        "smoke" | "cloud" => {
+            // Billowing curl-warped volumetric smoke puffs
+            let n1 = fbm(su, sv, 4, layer.seed);
+            let n2 = fbm(su * 2.1 + n1 * 1.4, sv * 2.1 - t * 0.7, 3, layer.seed + 37);
+            let dx = raw_u - 0.5;
+            let dy = raw_v - 0.5;
+            let rad = 1.0 - smoothstep(0.28, 0.92, dx.hypot(dy) * 2.0);
+            clamp01(smoothstep(0.26, 0.76, n1 * 0.55 + n2 * 0.55) * rad)
+        }
+        "caustic" => {
+            let (_, e1) = voronoi(su, sv, layer.seed);
+            let (_, e2) = voronoi(su * 1.35 + 1.7, sv * 1.35 - t * 0.6, layer.seed + 29);
+            let web = (1.0 - smoothstep(0.01, 0.14, e1)) * 0.7 + (1.0 - smoothstep(0.01, 0.14, e2)) * 0.7;
+            clamp01(web.powf(1.25))
+        }
+        "hex" => {
             let hx = su;
             let hy = sv * 1.1547;
             let gx = hx - (hx + 0.5).floor();
@@ -348,8 +405,10 @@ fn eval_pattern_value(layer: &VfxLayer, raw_u: f32, raw_v: f32, t: f32, local_u:
     }
 }
 
+#[inline]
 fn srgb_to_lin_c(c: [f32; 3]) -> [f32; 3] {
-    [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2)]
+    let f = |x: f32| x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878);
+    [f(c[0]), f(c[1]), f(c[2])]
 }
 
 // Evaluate stacked AAA VFX layers at (u, v, t) -> (linear HDR RGB, alpha 0..1)
@@ -374,11 +433,11 @@ pub fn eval_vfx_pixel(stack: &VfxStack, u: f32, v: f32, t: f32) -> ([f32; 3], f3
             continue;
         }
 
-        // Animated alpha erosion / dissolve + hot HDR edge glow
+        // Crisp Stylized AAA Alpha Erosion / Dissolve + Molten Incandescent Edge Glow
         let (mut la, edge_boost) = if layer.erode > 0.001 {
-            let thresh = local_u * layer.erode * 0.92;
-            let cut = smoothstep(thresh, thresh + 0.14, val);
-            let edge = smoothstep(thresh - 0.03, thresh + 0.06, val) * (1.0 - smoothstep(thresh + 0.06, thresh + 0.18, val));
+            let thresh = local_u * layer.erode * 0.90;
+            let cut = smoothstep(thresh, thresh + 0.075, val);
+            let edge = smoothstep(thresh - 0.025, thresh + 0.035, val) * (1.0 - smoothstep(thresh + 0.035, thresh + 0.12, val));
             (cut, edge * layer.edge_glow)
         } else {
             (val, 0.0)
@@ -386,14 +445,17 @@ pub fn eval_vfx_pixel(stack: &VfxStack, u: f32, v: f32, t: f32) -> ([f32; 3], f3
 
         la = clamp01(la * layer.opacity * env_a);
 
+        // 4-Stop AAA Incandescent Color Ramp (deep outer -> c1 -> c2 -> blazing white-hot core!)
         let c1 = srgb_to_lin_c(hex_to_rgb_f32(&layer.c1));
         let c2 = srgb_to_lin_c(hex_to_rgb_f32(&layer.c2));
-        let grad = clamp01(val * 1.15);
-        let mult = layer.intensity * (1.0 + edge_boost * 2.2);
+        let heat = clamp01(val * 1.18 + edge_boost * 0.45);
+        let core_hot = smoothstep(0.76, 1.0, heat);
+        let mid_t = smoothstep(0.18, 0.78, heat);
+        let mult = layer.intensity * (1.0 + edge_boost * 2.4);
         let lrgb = [
-            lerp_f32(c1[0], c2[0], grad) * mult,
-            lerp_f32(c1[1], c2[1], grad) * mult,
-            lerp_f32(c1[2], c2[2], grad) * mult,
+            lerp_f32(lerp_f32(c1[0] * 0.55, c2[0], mid_t), 1.45, core_hot * 0.65) * mult,
+            lerp_f32(lerp_f32(c1[1] * 0.55, c2[1], mid_t), 1.40, core_hot * 0.65) * mult,
+            lerp_f32(lerp_f32(c1[2] * 0.55, c2[2], mid_t), 1.35, core_hot * 0.65) * mult,
         ];
 
         match layer.blend.as_str() {
@@ -451,7 +513,7 @@ pub fn evaluate_vfx_frame(stack: &VfxStack, t: f32, res: u32) -> VfxFrame {
     let size = res.clamp(32, 1024) as usize;
     let mut rgba = vec![0u8; size * size * 4];
     let mut hdr = vec![[0.0f32; 3]; size * size];
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
     let rows_per = (size + threads - 1) / threads;
 
     thread::scope(|scope| {
@@ -554,14 +616,14 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
             l0.scale = [3.0, 2.0];
             l0.pan = [1.6, 0.2];
             l0.opacity = 0.75;
-            let mut l1 = VfxLayer::default_for("blade_arc", "slash");
-            l1.c1 = "#0066ff".into();
+            let mut l1 = VfxLayer::default_for("blade_arc", "trail");
+            l1.c1 = "#0055ff".into();
             l1.c2 = "#aaf8ff".into();
             l1.pan = [1.4, 0.0];
             l1.dur = 1.1;
             l1.interval = 1.6;
-            l1.erode = 0.75;
-            l1.edge_glow = 1.5;
+            l1.erode = 0.72;
+            l1.edge_glow = 1.8;
             l1.intensity = 3.2;
             let mut l2 = VfxLayer::default_for("energy_veins", "ridged");
             l2.c1 = "#4400ff".into();
@@ -659,23 +721,23 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
             l0.scale = [5.0, 3.0];
             l0.pan = [1.8, -1.2];
             l0.opacity = 0.9;
-            let mut l1 = VfxLayer::default_for("bolt_main", "ridged");
+            let mut l1 = VfxLayer::default_for("bolt_main", "bolt");
             l1.c1 = "#1155ff".into();
-            l1.c2 = "#ffffff".into();
+            l1.c2 = "#aaffff".into();
             l1.scale = [3.5, 2.5];
             l1.pan = [0.8, -2.0];
             l1.dur = 0.55;
             l1.interval = 0.75;
-            l1.fade_in = 0.05;
-            l1.fade_out = 0.4;
-            l1.intensity = 3.8;
-            let mut l2 = VfxLayer::default_for("bolt_secondary", "ridged");
-            l2.c1 = "#6622ff".into();
+            l1.fade_in = 0.04;
+            l1.fade_out = 0.35;
+            l1.intensity = 3.6;
+            let mut l2 = VfxLayer::default_for("bolt_secondary", "bolt");
+            l2.c1 = "#7722ff".into();
             l2.c2 = "#88ffff".into();
-            l2.scale = [6.0, 4.0];
+            l2.scale = [5.0, 3.5];
             l2.pan = [-1.1, -1.6];
             l2.seed = 9;
-            l2.start = 0.15;
+            l2.start = 0.14;
             l2.dur = 0.45;
             l2.interval = 0.75;
             l2.intensity = 2.8;
@@ -724,16 +786,16 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
         "aura" | "shield" => {
             s.duration = 3.0;
             s.blend = "add".into();
-            let mut l1 = VfxLayer::default_for("hex_grid", "hex");
+            let mut l1 = VfxLayer::default_for("hex_grid", "rune");
             l1.c1 = "#0088ff".into();
             l1.c2 = "#88ffff".into();
-            l1.scale = [8.0, 6.0];
-            l1.pan = [0.0, -0.35];
-            l1.intensity = 2.2;
-            let mut l2 = VfxLayer::default_for("energy_flow", "fbm");
+            l1.scale = [1.0, 1.0];
+            l1.rot = 28.0;
+            l1.intensity = 2.4;
+            let mut l2 = VfxLayer::default_for("energy_flow", "caustic");
             l2.c1 = "#0033cc".into();
             l2.c2 = "#00ffdd".into();
-            l2.scale = [3.0, 4.0];
+            l2.scale = [4.0, 4.0];
             l2.pan = [0.25, -0.75];
             l2.intensity = 1.9;
             l2.opacity = 0.65;

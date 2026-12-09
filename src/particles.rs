@@ -76,10 +76,13 @@ impl EmitterDef {
 #[derive(Clone, Copy, Debug)]
 pub struct ParticleSample {
     pub pos: [f32; 3],
+    pub vel: [f32; 3],
     pub size: f32,
     pub rgb_lin: [f32; 3],
     pub alpha: f32,
     pub additive: bool,
+    pub style: u8, // 0=velocity spark streak, 1=4-point magic star glint, 2=wispy smoke cloud, 3=crystal shard
+    pub rot: f32,
 }
 
 fn hash_u32(mut x: u32) -> f32 {
@@ -175,12 +178,25 @@ pub fn evaluate_emitter(em: &EmitterDef, t: f32) -> Vec<ParticleSample> {
             lerp_f32(c1[2], c2[2], u) * em.intensity,
         ];
 
+        let v_cur = [vx * (1.0 - 0.28 * u), vy * (1.0 - 0.28 * u) + em.gravity * age, vz * (1.0 - 0.28 * u)];
+        let style = if !additive {
+            if em.gravity > 0.0 { 2 } else { 3 }
+        } else if em.shape == "ring" {
+            1
+        } else {
+            0
+        };
+        let rot = ang + age * (1.4 + r4 * 2.2);
+
         out.push(ParticleSample {
             pos: [px, py, pz],
+            vel: v_cur,
             size,
             rgb_lin,
             alpha,
             additive,
+            style,
+            rot,
         });
     }
     out

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod anim;
 mod export;
 mod game_export;
@@ -134,6 +136,18 @@ fn export_by_ext(
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("ui");
+
+    // Windows: GUI subsystem prevents black CMD window on double-click;
+    // attach parent console cleanly when invoked with CLI commands from a terminal.
+    #[cfg(all(windows, not(test)))]
+    if args.len() > 1 && cmd != "ui" {
+        extern "system" {
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        unsafe {
+            let _ = AttachConsole(0xFFFF_FFFF);
+        }
+    }
 
     match cmd {
         "-h" | "--help" | "help" => print_help(),

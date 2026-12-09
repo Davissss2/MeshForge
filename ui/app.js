@@ -1775,12 +1775,14 @@
     execDsl(`mat ${id} #77aaff r=0.4 m=0.3`, false).then(() => { $("texMatSelect").value = id; loadMatEditor(id); switchTab("mat"); });
   };
   $("texMatSelect").addEventListener("change", (e) => loadMatEditor(e.target.value));
-  ["matRough", "matMetal", "matEmInt", "matTransm", "texScale", "texBump"].forEach((id) => {
+  ["matRough", "matMetal", "matCC", "matEmInt", "matTransm", "matOutline", "texScale", "texBump"].forEach((id) => {
     $(id)?.addEventListener("input", () => {
       $("valRough").textContent = Number($("matRough").value).toFixed(2);
       $("valMetal").textContent = Number($("matMetal").value).toFixed(2);
+      if ($("valCC")) $("valCC").textContent = Number($("matCC").value).toFixed(2);
       $("valEmInt").textContent = Number($("matEmInt").value).toFixed(2);
       if ($("valTransm")) $("valTransm").textContent = Number($("matTransm").value).toFixed(2);
+      if ($("valOutline")) $("valOutline").textContent = Number($("matOutline").value).toFixed(3);
       $("valTexScale").textContent = $("texScale").value;
       $("valTexBump").textContent = Number($("texBump").value).toFixed(2);
     });
@@ -1789,8 +1791,11 @@
   $("btnApplyMat").onclick = () => {
     const id = $("texMatSelect").value;
     if (!id) return;
+    const cc = $("matCC") ? ` cc=${$("matCC").value}` : "";
     const tr = $("matTransm") ? ` tr=${$("matTransm").value}` : "";
-    execDsl(`mat ${id} ${$("matColor").value} r=${$("matRough").value} m=${$("matMetal").value} e=${$("matEmissive").value} ei=${$("matEmInt").value}${tr} tex=${buildTexRecipeFromUI()}`, false);
+    const sh = $("matShade") ? ` shade=${$("matShade").value}` : "";
+    const ol = $("matOutline") && Number($("matOutline").value) > 0 ? ` outline=${$("matOutline").value}` : "";
+    execDsl(`mat ${id} ${$("matColor").value} r=${$("matRough").value} m=${$("matMetal").value}${cc}${tr}${sh}${ol} e=${$("matEmissive").value} ei=${$("matEmInt").value} tex=${buildTexRecipeFromUI()}`, false);
   };
 
   // AAA VFX Studio Events
@@ -1950,13 +1955,137 @@
     ev.onerror = () => { $("liveBadge").textContent = "OFFLINE"; $("liveBadge").classList.add("off"); };
   }
 
+  // === Modern Personal-Use Studio Controls ===
+  // 1. Quick-Create Primitive Grid
+  document.querySelectorAll("[data-qadd]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const kind = btn.dataset.qadd;
+      const sel = $("addPrimSelect");
+      if (sel) { sel.value = kind; sel.dispatchEvent(new Event("change")); }
+    });
+  });
+
+  // 2. Outliner Live Search Filter
+  $("outlinerFilter")?.addEventListener("input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll("#outlinerList .list-item").forEach((el) => {
+      el.style.display = !q || el.textContent.toLowerCase().includes(q) ? "" : "none";
+    });
+  });
+
+  // 3. Collapsible Micro-DSL Console Toggle
+  $("btnToggleConsole")?.addEventListener("click", () => {
+    $("consoleDock")?.classList.toggle("collapsed");
+  });
+
+  // 4. Sculpt Brush Quick-Stamp Buttons
+  document.querySelectorAll("[data-brush]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!state.selectedId) return;
+      const obj = state.scene?.objects?.find((o) => o.id === state.selectedId);
+      const p = obj ? obj.pos : [0, 0.5, 0];
+      execDsl(`brush ${state.selectedId} ${btn.dataset.brush} @${p[0].toFixed(2)},${(p[1] + 0.25).toFixed(2)},${p[2].toFixed(2)} r=0.45 s=0.09`, false);
+    });
+  });
+
+  // 5. Interactive 8x8 Pixel-Art Texture Painter (generates live px: GL_NEAREST texture!)
+  const pxPalColors = ["#07060d", "#dce0f8", "#8482b2", "#545082", "!#24f4ff", "#8a4c82", "#e03030", "#f5c542"];
+  let pxActiveIdx = 4;
+  let pxCells = Array.from({ length: 64 }, (_, i) => {
+    const x = i % 8, y = Math.floor(i / 8);
+    return (x === 0 || x === 7 || y === 0 || y === 7) ? 0 : 2;
+  });
+  let pxDrawing = false;
+  window.addEventListener("mouseup", () => { pxDrawing = false; });
+
+  function renderPxPainter() {
+    const palEl = $("pxPalette");
+    const gridEl = $("pxGrid");
+    if (!palEl || !gridEl) return;
+    palEl.innerHTML = "";
+    pxPalColors.forEach((c, idx) => {
+      const sw = document.createElement("div");
+      sw.className = "px-sw" + (idx === pxActiveIdx ? " active" : "");
+      sw.style.background = c.replace(/^!/, "");
+      sw.title = c.startsWith("!") ? `${c} (Emissive Glow)` : c;
+      sw.onclick = () => { pxActiveIdx = idx; renderPxPainter(); };
+      palEl.appendChild(sw);
+    });
+    gridEl.innerHTML = "";
+    pxCells.forEach((ci, idx) => {
+      const cell = document.createElement("div");
+      cell.className = "px-cell";
+      cell.style.background = pxPalColors[ci].replace(/^!/, "");
+      const paint = () => { pxCells[idx] = pxActiveIdx; cell.style.background = pxPalColors[pxActiveIdx].replace(/^!/, ""); };
+      cell.onmousedown = () => { pxDrawing = true; paint(); };
+      cell.onmouseenter = () => { if (pxDrawing) paint(); };
+      gridEl.appendChild(cell);
+    });
+  }
+  renderPxPainter();
+  $("btnClearPx")?.addEventListener("click", () => {
+    pxCells = pxCells.map((_, i) => ((i % 8 === 0 || i % 8 === 7 || Math.floor(i / 8) === 0 || Math.floor(i / 8) === 7) ? 0 : 2));
+    renderPxPainter();
+  });
+  $("btnApplyPx")?.addEventListener("click", () => {
+    const id = $("texMatSelect")?.value;
+    if (!id) return;
+    const rows = [];
+    for (let y = 0; y < 8; y++) rows.push(pxCells.slice(y * 8, y * 8 + 8).join(""));
+    const recipe = `px:${pxPalColors.join(",")}|${rows.join("/")}`;
+    execDsl(`mat ${id} shade=unlit bloom=0 tex=${recipe}`, false);
+  });
+
+  // 6. Visual Preset Gallery Modal
+  $("btnOpenGallery")?.addEventListener("click", () => $("presetModal")?.classList.remove("hidden"));
+  $("btnCloseGallery")?.addEventListener("click", () => $("presetModal")?.classList.add("hidden"));
+  $("presetModal")?.addEventListener("click", (e) => { if (e.target.id === "presetModal") $("presetModal").classList.add("hidden"); });
+
+  // 7. Live In-App HD Render Studio Modal
+  async function runInAppRender(pt) {
+    const status = $("renderStatus");
+    const img = $("renderModalImg");
+    const dl = $("btnRenderDownload");
+    if (!status || !img) return;
+    status.textContent = pt ? "Path Tracing 720p (24 spp, BVH + Denoiser)..." : "Rendering Fast GGX + Clearcoat (720p)...";
+    const t0 = performance.now();
+    const url = pt ? `/api/render.png?res=720&pathtrace=1&samples=24&_=${Date.now()}` : `/api/render.png?res=720&_=${Date.now()}`;
+    try {
+      const resp = await fetch(url);
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      img.src = objUrl;
+      img.classList.remove("hidden");
+      if (dl) dl.href = objUrl;
+      status.textContent = `Rendered in ${((performance.now() - t0) / 1000).toFixed(2)}s (${(blob.size / 1024).toFixed(1)} KB)`;
+    } catch (err) {
+      status.textContent = `Render failed: ${err}`;
+    }
+  }
+  $("btnOpenRender")?.addEventListener("click", () => { $("renderModal")?.classList.remove("hidden"); runInAppRender(false); });
+  $("btnCloseRender")?.addEventListener("click", () => $("renderModal")?.classList.add("hidden"));
+  $("renderModal")?.addEventListener("click", (e) => { if (e.target.id === "renderModal") $("renderModal").classList.add("hidden"); });
+  $("btnRenderFastGo")?.addEventListener("click", () => runInAppRender(false));
+  $("btnRenderPtGo")?.addEventListener("click", () => runInAppRender(true));
+
   fetch("/api/presets").then((r) => r.json()).then((list) => {
     const sel = $("presetSelect");
+    const grid = $("presetCardsGrid");
     for (const p of list) {
       const opt = document.createElement("option");
       opt.value = p.name;
       opt.textContent = `${p.name} — ${p.desc.slice(0, 32)}`;
       sel.appendChild(opt);
+      if (grid) {
+        const card = document.createElement("div");
+        card.className = "preset-card";
+        card.innerHTML = `<div class="pc-name">${p.name}</div><div class="pc-desc">${p.desc}</div>`;
+        card.onclick = () => {
+          $("presetModal")?.classList.add("hidden");
+          execDsl(`preset ${p.name}`).then(() => syncCameraFromScene());
+        };
+        grid.appendChild(card);
+      }
     }
   });
   refreshScene().then(() => { $("dslInput").value = state.dsl; syncCameraFromScene(); });

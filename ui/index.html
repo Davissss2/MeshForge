@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MeshForge — Headless 3D Studio &amp; PBR Engine for AI Agents</title>
+  <title>MeshForge Studio — 3D Modeling, VFX, Rigging &amp; Game Export</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -11,17 +11,23 @@
     <div class="brand">
       <span class="dot"></span>
       <strong>MeshForge</strong>
-      <span class="tag">RUST · MCP</span>
+      <span class="tag">STUDIO</span>
     </div>
 
+    <div class="toolbar-sep"></div>
+
     <div class="toolbar-group">
-      <select id="addPrimSelect" title="Add 3D Primitive">
-        <option value="">+ Add Mesh...</option>
+      <button class="btn-soft" id="btnOpenGallery" title="Browse all 30+ 3D Presets">Presets</button>
+      <select id="presetSelect" title="Quick Preset Switcher" style="max-width:150px;">
+        <option value="">Quick Preset...</option>
+      </select>
+      <select id="addPrimSelect" title="Add 3D Primitive" style="max-width:130px;">
+        <option value="">+ More Meshes...</option>
         <option value="box">Box</option>
-        <option value="rbox">Beveled Box (rbox)</option>
+        <option value="rbox">Beveled Box</option>
         <option value="sphere">Sphere</option>
         <option value="cyl">Cylinder</option>
-        <option value="rcyl">Beveled Cyl (rcyl)</option>
+        <option value="rcyl">Beveled Cyl</option>
         <option value="cone">Cone</option>
         <option value="pyramid">Pyramid</option>
         <option value="torus">Torus</option>
@@ -30,31 +36,30 @@
         <option value="capsule">Capsule</option>
         <option value="ico">Icosphere</option>
         <option value="plane">Plane</option>
+        <option value="quad">Textured Quad</option>
+        <option value="pivot">Group Pivot</option>
         <option value="terrain">Terrain</option>
         <option value="gear">Gear</option>
         <option value="arch">Arch</option>
         <option value="stairs">Stairs</option>
-        <option value="lathe">Lathe (Vase)</option>
-        <option value="tube">Tube (Curve)</option>
+        <option value="lathe">Lathe</option>
+        <option value="tube">Tube Curve</option>
         <option value="text">3D Text</option>
-        <option value="vfx_quad">VFX Quad / Billboard</option>
+        <option value="vfx_quad">VFX Billboard</option>
         <option value="vfx_arc">VFX Slash Arc</option>
-        <option value="vfx_dome">VFX Energy Dome</option>
-        <option value="vfx_cone">VFX Beam / Cone</option>
-        <option value="vfx_ring">VFX Ground Ring</option>
+        <option value="vfx_dome">VFX Dome</option>
+        <option value="vfx_cone">VFX Beam</option>
+        <option value="vfx_ring">VFX Ring</option>
       </select>
-
-      <select id="presetSelect" title="Load Parametric Preset">
-        <option value="">Presets...</option>
-      </select>
-
       <select id="envSelect" title="Lighting Environment">
-        <option value="studio">Env: Studio</option>
-        <option value="day">Env: Day</option>
-        <option value="sunset">Env: Sunset</option>
-        <option value="night">Env: Night</option>
-        <option value="neon">Env: Neon</option>
-        <option value="clay">Env: Clay</option>
+        <option value="studio">Studio</option>
+        <option value="day">Daylight</option>
+        <option value="sunset">Sunset</option>
+        <option value="night">Night</option>
+        <option value="neon">Neon</option>
+        <option value="clay">Clay</option>
+        <option value="white">White</option>
+        <option value="icon">Icon Card</option>
       </select>
     </div>
 
@@ -72,16 +77,19 @@
       <button id="btnClear" title="Clear Scene">Clear</button>
     </div>
 
+    <div class="toolbar-sep"></div>
+
     <div class="toolbar-group export-group">
-      <button class="btn-accent" id="btnExpGodot" title="Export Godot 4 Pack (.glb + -col + .gdshader + .tscn + ORM + Flipbook)">Godot 4</button>
-      <button class="btn-accent" id="btnExpUnreal" title="Export Unreal Engine 5 Pack (.glb + UBX/UCX + LODs + HLSL + import_ue5.py + ORM)">UE5</button>
-      <button class="btn-accent" id="btnExpRoblox" title="Export Roblox Studio Pack (<=20k-tri .glb + .rbxmx + Luau + SurfaceAppearance + Flipbook)">Roblox</button>
+      <button class="btn-accent" id="btnOpenRender" title="Open Live HD Render Studio">Render HD</button>
+      <button class="btn-soft" id="btnExpGodot" title="Export Godot 4 Pack">Godot 4</button>
+      <button class="btn-soft" id="btnExpUnreal" title="Export Unreal Engine 5 Pack">UE5</button>
+      <button class="btn-soft" id="btnExpRoblox" title="Export Roblox Studio Pack">Roblox</button>
       <button id="btnExpGlb">GLB</button>
       <button id="btnExpObj">OBJ</button>
       <button id="btnExpStl">STL</button>
       <button id="btnExpPng">PNG</button>
-      <button id="btnExpHd" title="High-Quality Path-Traced HD Render (1280px + 1K PBR textures)">HD PT</button>
-      <button id="btnExpSheet" title="4-View AI Contact Sheet">4-View</button>
+      <button id="btnExpHd" class="hidden">HD PT</button>
+      <button id="btnExpSheet" title="4-View Contact Sheet">4-View</button>
       <button id="btnExpDsl">.mforge</button>
     </div>
 
@@ -91,22 +99,37 @@
   </header>
 
   <main class="workspace">
-    <!-- Left Outliner -->
+    <!-- Left Dock: Quick Create + Outliner + Materials -->
     <aside class="panel left-panel">
+      <div class="panel-header"><span>Quick Create</span></div>
+      <div class="quick-create-grid">
+        <button class="qc-btn" data-qadd="rbox"><span class="qc-ico">[]</span>Box</button>
+        <button class="qc-btn" data-qadd="sphere"><span class="qc-ico">()</span>Sphere</button>
+        <button class="qc-btn" data-qadd="rcyl"><span class="qc-ico">||</span>Cyl</button>
+        <button class="qc-btn" data-qadd="torus"><span class="qc-ico">O</span>Torus</button>
+        <button class="qc-btn" data-qadd="lathe"><span class="qc-ico">{}</span>Lathe</button>
+        <button class="qc-btn" data-qadd="tube"><span class="qc-ico">~</span>Tube</button>
+        <button class="qc-btn" data-qadd="quad"><span class="qc-ico">##</span>Quad</button>
+        <button class="qc-btn" data-qadd="pivot"><span class="qc-ico">+</span>Group</button>
+      </div>
+
       <div class="panel-header">
         <span>Scene Outliner</span>
-        <span class="muted" id="objCount">0</span>
+        <span class="badge" id="objCount">0</span>
+      </div>
+      <div class="search-wrap">
+        <input id="outlinerFilter" type="text" placeholder="Filter objects..." />
       </div>
       <div class="list-scroll" id="outlinerList"></div>
 
       <div class="panel-header">
         <span>Materials</span>
-        <button class="btn-mini" id="btnNewMat">+ Mat</button>
+        <button class="btn-mini btn-soft" id="btnNewMat">+ New</button>
       </div>
       <div class="list-scroll mat-list" id="materialList"></div>
     </aside>
 
-    <!-- Center 3D Viewport + Bottom AI Console -->
+    <!-- Center 3D Viewport + Timeline + Collapsible Console -->
     <section class="center-col">
       <div class="viewport-wrap">
         <canvas id="glCanvas"></canvas>
@@ -114,13 +137,13 @@
         <div id="modalBanner" class="modal-banner hidden">GRAB</div>
 
         <div class="vp-hud-top">
-          <button class="hud-btn" data-cam="persp">Persp</button>
+          <button class="hud-btn" data-cam="persp">3/4</button>
           <button class="hud-btn" data-cam="front">Front</button>
           <button class="hud-btn" data-cam="side">Side</button>
           <button class="hud-btn" data-cam="top">Top</button>
-          <button class="hud-btn" id="btnFocus">Focus [F]</button>
+          <button class="hud-btn" id="btnFocus">Focus</button>
           <button class="hud-btn active" id="btnShowBones" title="Toggle X-Ray Rig Skeleton">Bones</button>
-          <button class="hud-btn active" id="btnShowGizmos" title="Toggle 3D Colliders, Sockets & RGB Gizmo">Gizmos</button>
+          <button class="hud-btn active" id="btnShowGizmos" title="Toggle 3D Colliders, Sockets &amp; Gizmos">Gizmos</button>
           <button class="hud-btn" id="btnPlay">Play</button>
           <button class="hud-btn" id="btnSpin">Spin</button>
         </div>
@@ -128,7 +151,7 @@
         <div class="vp-hud-bottom">
           <span id="liveBadge" class="live-dot">LIVE SYNC</span>
           <span id="statsText">Verts: 0 | Tris: 0</span>
-          <span class="muted">Click: Pick | G/R/S + X/Y/Z: Transform | LMB: Orbit | RMB: Pan | Z: Wire</span>
+          <span class="muted">Click: Pick · G/R/S + X/Y/Z: Transform · LMB: Orbit · RMB: Pan · Z: Wire</span>
         </div>
       </div>
 
@@ -143,26 +166,29 @@
         <button class="btn-mini" id="btnKeyBone" title="Insert keyframe for selected bone">+Key Bone</button>
       </div>
 
-      <div class="console-dock">
+      <div class="console-dock collapsed" id="consoleDock">
         <div class="console-bar">
-          <strong>AI Micro-DSL Console</strong>
+          <div class="console-actions">
+            <button class="btn-mini" id="btnToggleConsole">DSL Console</button>
+            <strong class="muted">Micro-DSL &amp; Direct Engine Sync</strong>
+          </div>
           <div class="console-actions">
             <select id="syncEngine" title="Target Engine for Direct Folder Sync">
               <option value="godot">Godot 4</option>
               <option value="unreal">Unreal 5</option>
               <option value="roblox">Roblox</option>
             </select>
-            <input id="syncDir" type="text" placeholder="Game folder (e.g. C:\MyGame\assets\hero)" style="width:190px;padding:2px 5px;" />
-            <button class="btn-mini btn-accent" id="btnSyncGame" title="Write game pack directly into folder (hot-reload)">Sync</button>
-            <button class="btn-accent btn-mini" id="btnRunDsl">Run (Ctrl+Enter)</button>
-            <button class="btn-mini" id="btnLoadDsl">Pull DSL</button>
+            <input id="syncDir" type="text" placeholder="Game folder (hot-reload)..." style="width:175px;padding:3px 6px;" />
+            <button class="btn-mini btn-soft" id="btnSyncGame">Sync</button>
+            <button class="btn-accent btn-mini" id="btnRunDsl">Run</button>
+            <button class="btn-mini" id="btnLoadDsl">Pull</button>
             <button class="btn-mini" id="btnCopySpec">Spec</button>
             <button class="btn-mini" id="btnCopySummary">Summary</button>
           </div>
         </div>
         <div class="console-body">
-          <textarea id="dslInput" spellcheck="false" placeholder="box wall 3,2,0.4 @0,1,0; box hole 1,1,1 @0,1,0; bool sub wall hole"></textarea>
-          <pre id="dslLog" class="console-log">Ready. Click any 3D object to pick, press G/R/S (+ X/Y/Z) to transform, or run Micro-DSL.</pre>
+          <textarea id="dslInput" spellcheck="false" placeholder="rbox body 1.4,0.8,2.2,0.12,3 @0,0.6,0; mod body subdiv:1,0.5"></textarea>
+          <pre id="dslLog" class="console-log">MeshForge Studio ready. Pick objects, sculpt, paint pixel-art textures, or run Micro-DSL.</pre>
         </div>
       </div>
     </section>
@@ -170,28 +196,31 @@
     <!-- Right Inspector -->
     <aside class="panel right-panel">
       <div class="tabs">
-        <button class="tab active" data-tab="obj">Obj</button>
-        <button class="tab" data-tab="mod">Mods</button>
-        <button class="tab" data-tab="mat">PBR</button>
+        <button class="tab active" data-tab="obj">Object</button>
+        <button class="tab" data-tab="mod">Sculpt</button>
+        <button class="tab" data-tab="mat">Surface</button>
         <button class="tab" data-tab="vfx">VFX</button>
         <button class="tab" data-tab="rig">Rig</button>
       </div>
 
+      <!-- TAB 1: OBJECT & TRANSFORM -->
       <div class="tab-content active" id="tab-obj">
-        <div id="objInspectorEmpty" class="empty-msg">Click an object in Viewport or Outliner.</div>
+        <div id="objInspectorEmpty" class="empty-msg">Select an object in the 3D Viewport or Scene Outliner to inspect transforms, materials &amp; game metadata.</div>
         <div id="objInspector" class="hidden">
-          <div class="field-row">
-            <label>ID</label>
-            <input id="inpObjId" type="text" readonly />
-            <span class="badge" id="inpObjKind">box</span>
-          </div>
-          <div class="field-row">
-            <label>Material</label>
-            <select id="inpObjMat"></select>
-          </div>
-          <div class="field-row">
-            <label>Params</label>
-            <input id="inpObjParams" type="text" placeholder="w,h,d" />
+          <div class="card-box">
+            <div class="field-row">
+              <label>ID</label>
+              <input id="inpObjId" type="text" readonly />
+              <span class="badge" id="inpObjKind">box</span>
+            </div>
+            <div class="field-row">
+              <label>Material</label>
+              <select id="inpObjMat"></select>
+            </div>
+            <div class="field-row">
+              <label>Params</label>
+              <input id="inpObjParams" type="text" placeholder="w,h,d" />
+            </div>
           </div>
 
           <div class="section-label">Location (X, Y, Z)</div>
@@ -218,11 +247,11 @@
           <div class="btn-row">
             <button id="btnObjApply" class="btn-accent">Apply</button>
             <button id="btnObjGround">Ground</button>
-            <button id="btnObjClone">Dup</button>
-            <button id="btnObjDel" class="btn-danger">Del</button>
+            <button id="btnObjClone">Duplicate</button>
+            <button id="btnObjDel" class="btn-danger">Delete</button>
           </div>
 
-          <div class="section-label">Game-Ready (Godot / UE5 / Roblox)</div>
+          <div class="section-label">Game-Engine Metadata (Godot / UE5 / Roblox)</div>
           <div class="field-row">
             <label>Collider</label>
             <select id="inpObjCol">
@@ -237,36 +266,46 @@
             </select>
           </div>
           <div class="btn-row" style="margin-top:4px;">
-            <button class="btn-mini" id="btnMorphInflate" title="Add Inflate Blendshape / Morph Target">+Morph</button>
-            <button class="btn-mini" id="btnMorphDamage" title="Add Battle Damage Morph Target">+Damage</button>
-            <button class="btn-mini" id="btnAddSocket" title="Add Socket / Attachment at Object">+Socket</button>
+            <button class="btn-mini" id="btnMorphInflate">+ Morph</button>
+            <button class="btn-mini" id="btnMorphDamage">+ Damage</button>
+            <button class="btn-mini" id="btnAddSocket">+ Socket</button>
           </div>
-          <div id="objMorphList" class="mod-stack" style="margin-top:5px;"></div>
+          <div id="objMorphList" class="mod-stack" style="margin-top:6px;"></div>
         </div>
       </div>
 
+      <!-- TAB 2: SCULPT, MODIFIERS & BOOLEANS -->
       <div class="tab-content" id="tab-mod">
-        <div id="modEmpty" class="empty-msg">Select an object for Modifiers &amp; CSG Booleans.</div>
+        <div id="modEmpty" class="empty-msg">Select an object for Loop Subdivision, AutoSmooth, Bevel, Cloth Physics, Sculpt Brushes &amp; CSG Booleans.</div>
         <div id="modPanel" class="hidden">
-          <div class="section-label">Non-Destructive Modifiers</div>
+          <div class="section-label">Smooth &amp; Hard-Surface Modifiers</div>
           <div class="mod-grid">
-            <button class="btn-mini" data-mod="subdiv:1,0.35">Subdiv Smooth</button>
-            <button class="btn-mini" data-mod="decimate:0.5">Decimate 50% (LOD)</button>
+            <button class="btn-mini btn-soft" data-mod="subdiv:1,0.75">Loop Subdiv</button>
+            <button class="btn-mini btn-soft" data-mod="autosmooth:35">AutoSmooth 35°</button>
+            <button class="btn-mini" data-mod="bevel:0.35">Smooth Bevel</button>
+            <button class="btn-mini" data-mod="shell:0.06">Shell / Solidify</button>
             <button class="btn-mini" data-mod="cloth:2.0,9.8,32,0">Cloth Wind Sim</button>
-            <button class="btn-mini" data-mod="solidify:0.08">Solidify</button>
-            <button class="btn-mini" data-mod="wireframe:0.03">Wireframe 3D</button>
-            <button class="btn-mini" data-mod="voxelize:0.14">Voxelize</button>
-            <button class="btn-mini" data-mod="noise:0.12,2.4,1">Noise Sculpt</button>
-            <button class="btn-mini" data-mod="twist:60">Twist 60</button>
-            <button class="btn-mini" data-mod="bend:45">Bend 45</button>
-            <button class="btn-mini" data-mod="taper:0.45">Taper</button>
+            <button class="btn-mini" data-mod="decimate:0.5">Auto-LOD 50%</button>
             <button class="btn-mini" data-mod="mirror:x">Mirror X</button>
             <button class="btn-mini" data-mod="array:4,1.2,0,0">Array x4</button>
-            <button class="btn-mini" data-mod="uv:box,1">UV Box Auto</button>
-            <button class="btn-mini" data-mod="spherify:0.5">Spherify</button>
-            <button class="btn-mini" data-mod="flat">Flat Facets</button>
+            <button class="btn-mini" data-mod="wireframe:0.03">Wireframe 3D</button>
+            <button class="btn-mini" data-mod="voxelize:0.14">Voxelize</button>
+            <button class="btn-mini" data-mod="noise:0.10,2.4,1">Organic Noise</button>
+            <button class="btn-mini" data-mod="twist:60">Twist 60°</button>
+            <button class="btn-mini" data-mod="bend:45">Bend 45°</button>
+            <button class="btn-mini" data-mod="taper:0.45">Taper</button>
+            <button class="btn-mini" data-mod="uv:box,1">Auto UV Box</button>
             <button class="btn-mini btn-danger" data-mod="clear">Clear Mods</button>
           </div>
+
+          <div class="section-label">3D Sculpt Brush (Quick Stamp)</div>
+          <div class="mod-grid">
+            <button class="btn-mini" data-brush="inflate">Brush: Inflate</button>
+            <button class="btn-mini" data-brush="dent">Brush: Dent</button>
+            <button class="btn-mini" data-brush="smooth">Brush: Smooth</button>
+            <button class="btn-mini" data-brush="grab">Brush: Pull Up</button>
+          </div>
+
           <div class="section-label">Custom Modifier</div>
           <div class="field-row">
             <input id="inpCustomMod" type="text" placeholder="e.g. array:6,0,0,0,0,60,0" />
@@ -274,82 +313,97 @@
           </div>
 
           <div class="section-label">CSG Boolean with Target</div>
-          <div class="field-row">
-            <select id="csgTargetSelect"></select>
-          </div>
+          <div class="field-row"><select id="csgTargetSelect"></select></div>
           <div class="btn-row" style="margin-top:4px;">
             <button class="btn-mini" data-csg="union">Union</button>
             <button class="btn-mini btn-accent" data-csg="sub">Subtract</button>
             <button class="btn-mini" data-csg="inter">Intersect</button>
           </div>
 
-          <div class="section-label">Active Modifier Stack</div>
+          <div class="section-label">Active Stack</div>
           <div id="activeModList" class="mod-stack"></div>
         </div>
       </div>
 
+      <!-- TAB 3: SURFACE, PBR & PIXEL-ART PAINTER -->
       <div class="tab-content" id="tab-mat">
         <div class="field-row">
           <label>Material</label>
           <select id="texMatSelect"></select>
         </div>
         <div class="field-row">
-          <label>Base Color</label>
+          <label>Base</label>
           <input type="color" id="matColor" value="#b8c0cc" />
-          <label>Emissive</label>
+          <label style="min-width:52px;">Emissive</label>
           <input type="color" id="matEmissive" value="#000000" />
+        </div>
+        <div class="field-row">
+          <label>Shading</label>
+          <select id="matShade">
+            <option value="pbr">Photoreal PBR</option>
+            <option value="toon">Stylized Toon / Cel</option>
+            <option value="unlit">Crisp Pixel Unlit</option>
+          </select>
         </div>
         <div class="slider-row">
           <label>Roughness <span id="valRough">0.55</span></label>
-          <input type="range" id="matRough" min="0.05" max="1" step="0.01" value="0.55" />
+          <input type="range" id="matRough" min="0.03" max="1" step="0.01" value="0.55" />
         </div>
         <div class="slider-row">
           <label>Metallic <span id="valMetal">0.10</span></label>
           <input type="range" id="matMetal" min="0" max="1" step="0.01" value="0.10" />
         </div>
         <div class="slider-row">
-          <label>Emissive Int <span id="valEmInt">0.00</span></label>
-          <input type="range" id="matEmInt" min="0" max="3" step="0.1" value="0" />
+          <label>Clearcoat <span id="valCC">0.00</span></label>
+          <input type="range" id="matCC" min="0" max="1" step="0.05" value="0" />
         </div>
         <div class="slider-row">
           <label>Glass Transm <span id="valTransm">0.00</span></label>
           <input type="range" id="matTransm" min="0" max="1" step="0.02" value="0" />
         </div>
+        <div class="slider-row">
+          <label>Emissive Int <span id="valEmInt">0.00</span></label>
+          <input type="range" id="matEmInt" min="0" max="4" step="0.1" value="0" />
+        </div>
+        <div class="slider-row">
+          <label>Ink Outline <span id="valOutline">0.000</span></label>
+          <input type="range" id="matOutline" min="0" max="0.08" step="0.004" value="0" />
+        </div>
 
-        <div class="section-label">Procedural PBR Texture Generator</div>
+        <div class="section-label">Procedural 2K PBR Textures (22)</div>
         <div class="field-row">
           <label>Pattern</label>
           <select id="texKind">
-            <option value="none">None (Solid PBR)</option>
-            <option value="brick">Brick</option>
-            <option value="bark">Tree Bark</option>
-            <option value="foliage">Painterly Foliage</option>
-            <option value="wood">Wood</option>
-            <option value="marble">Marble</option>
-            <option value="noise">Noise / Stone</option>
-            <option value="voronoi">Voronoi / Scales</option>
-            <option value="grid">Sci-Fi Grid</option>
-            <option value="circuit">Circuit Board</option>
-            <option value="rust">Oxidized Rust</option>
-            <option value="fabric">Woven Fabric</option>
-            <option value="checker">Checker</option>
-            <option value="stripes">Hazard Stripes</option>
+            <option value="none">None (Solid Surface)</option>
             <option value="brushed">Brushed Metal</option>
             <option value="carbon">Carbon Fiber</option>
-            <option value="tiles">Ceramic / Sci-Fi Tiles</option>
-            <option value="plaster">Plaster / Concrete</option>
-            <option value="scales">Scales / Shingles</option>
-            <option value="lava">Molten Lava / Magma</option>
-            <option value="ice">Glacial Ice / Crystal</option>
-            <option value="cobble">Fantasy Cobblestone</option>
             <option value="hex_armor">Sci-Fi Hex Armor</option>
+            <option value="lava">Molten Lava</option>
+            <option value="ice">Glacial Ice</option>
+            <option value="cobble">Cobblestone</option>
+            <option value="marble">Carrara Marble</option>
+            <option value="wood">Wood Grain</option>
+            <option value="bark">Tree Bark</option>
+            <option value="foliage">Painterly Foliage</option>
+            <option value="brick">Beveled Brick</option>
+            <option value="fabric">Woven Fabric</option>
+            <option value="plaster">Concrete / Plaster</option>
+            <option value="scales">Dragon Scales</option>
+            <option value="rust">Oxidized Rust</option>
+            <option value="circuit">Circuit Board</option>
+            <option value="tiles">Ceramic Tiles</option>
+            <option value="grid">Sci-Fi Grid</option>
+            <option value="voronoi">Voronoi Cells</option>
+            <option value="checker">Checker</option>
+            <option value="stripes">Hazard Stripes</option>
+            <option value="noise">Noise / Stone</option>
             <option value="gradient">Gradient</option>
           </select>
         </div>
         <div class="field-row">
           <label>Color 1</label>
           <input type="color" id="texC1" value="#a64432" />
-          <label>Color 2</label>
+          <label style="min-width:52px;">Color 2</label>
           <input type="color" id="texC2" value="#d6cfc2" />
         </div>
         <div class="slider-row">
@@ -357,13 +411,13 @@
           <input type="range" id="texScale" min="1" max="12" step="1" value="4" />
         </div>
         <div class="slider-row">
-          <label>Bump / Normal <span id="valTexBump">0.60</span></label>
+          <label>Normal Bump <span id="valTexBump">0.60</span></label>
           <input type="range" id="texBump" min="0" max="1.5" step="0.05" value="0.6" />
         </div>
         <div class="field-row">
           <label>Seed</label>
           <input type="number" id="texSeed" value="1" min="1" max="999" />
-          <button class="btn-accent" id="btnApplyMat">Apply PBR</button>
+          <button class="btn-accent" id="btnApplyMat">Apply Surface</button>
         </div>
 
         <div class="tex-preview-row">
@@ -371,56 +425,71 @@
           <div class="tex-box"><span>Normal</span><img id="prevNormal" alt="" /></div>
           <div class="tex-box"><span>Rough</span><img id="prevRough" alt="" /></div>
         </div>
+
+        <!-- Interactive 8x8 Pixel-Art Texture Painter -->
+        <div class="section-label">Pixel-Art Texture Painter (GL_NEAREST)</div>
+        <div class="px-painter">
+          <div class="px-palette" id="pxPalette"></div>
+          <div class="px-grid" id="pxGrid"></div>
+          <div class="btn-row" style="margin-top:4px;">
+            <button class="btn-mini btn-accent" id="btnApplyPx">Apply Pixel Tex</button>
+            <button class="btn-mini" id="btnClearPx">Reset Grid</button>
+          </div>
+        </div>
       </div>
 
-      <!-- AAA VFX Layered Studio Tab -->
+      <!-- TAB 4: AAA VFX STUDIO -->
       <div class="tab-content" id="tab-vfx">
         <div class="field-row">
           <select id="vfxStackSelect" title="Active VFX Stack"></select>
-          <button class="btn-mini btn-accent" id="btnVfxNew">+ VFX</button>
+          <button class="btn-mini btn-accent" id="btnVfxNew">+ New VFX</button>
         </div>
         <div class="field-row">
           <select id="vfxTplSelect">
-            <option value="fireball">AAA Fireball</option>
-            <option value="slash">AAA Sword Slash</option>
+            <option value="fireball">AAA Inferno Fireball</option>
+            <option value="slash">AAA Sword Slash Trail</option>
             <option value="portal">AAA Arcane Portal</option>
-            <option value="shockwave">AAA Shockwave</option>
-            <option value="lightning">AAA Lightning Arc</option>
-            <option value="aura">AAA Hex Shield Aura</option>
-            <option value="poison">AAA Toxic Poison</option>
+            <option value="shockwave">AAA Impact Shockwave</option>
+            <option value="lightning">AAA Branching Lightning</option>
+            <option value="aura">AAA Magic Rune Aura</option>
+            <option value="poison">AAA Toxic Acid Cloud</option>
             <option value="blackhole">AAA Void Blackhole</option>
           </select>
-          <button class="btn-mini" id="btnVfxLoadTpl">Load</button>
-          <button class="btn-mini" id="btnVfxBind" title="Apply VFX stack to selected object">Bind Sel</button>
+          <button class="btn-mini btn-soft" id="btnVfxLoadTpl">Load</button>
+          <button class="btn-mini" id="btnVfxBind">Bind Sel</button>
         </div>
 
         <div class="vfx-preview-wrap">
           <img id="vfxPreviewImg" alt="VFX Composite" />
           <div class="vfx-preview-meta">
             <div class="field-row">
-              <label>Blend</label>
+              <label style="min-width:44px;">Blend</label>
               <select id="vfxStackBlend">
                 <option value="add">Additive</option>
                 <option value="alpha">Alpha</option>
               </select>
             </div>
             <div class="field-row">
-              <label>Loop (s)</label>
+              <label style="min-width:44px;">Loop</label>
               <input type="number" id="vfxStackDur" step="0.2" min="0.2" value="2.2" />
             </div>
-            <button class="btn-mini btn-accent" id="btnVfxFlipbook" style="width:100%;">Export Flipbook 4x4</button>
+            <button class="btn-mini btn-accent" id="btnVfxFlipbook" style="width:100%;">Export 4x4 Flipbook</button>
           </div>
         </div>
 
-        <div class="section-label">Texture Layers (Bottom -> Top)</div>
+        <div class="section-label">Layered Textures (Bottom -> Top)</div>
         <div class="field-row">
           <select id="vfxNewPat">
-            <option value="fbm">FBM Turbulence</option>
+            <option value="bolt">Branching Lightning Bolt</option>
+            <option value="rune">Arcane Magic Circle</option>
+            <option value="trail">Tapered Slash Trail</option>
+            <option value="smoke">Volumetric Smoke</option>
+            <option value="caustic">Energy Caustics</option>
             <option value="flames">Fire Flames</option>
-            <option value="voronoi">Voronoi Caustics</option>
-            <option value="ridged">Lightning / Ridged</option>
+            <option value="fbm">FBM Turbulence</option>
+            <option value="voronoi">Voronoi Cells</option>
+            <option value="ridged">Ridged Plasma</option>
             <option value="ring">Shockwave Ring</option>
-            <option value="slash">Slash Crescent</option>
             <option value="swirl">Portal Swirl</option>
             <option value="sparks">Ember Sparks</option>
             <option value="hex">Sci-Fi Hex</option>
@@ -433,10 +502,15 @@
         <div id="vfxLayerList" class="vfx-layer-list"></div>
 
         <div id="vfxLayerEditor" class="hidden">
-          <div class="section-label">Layer Settings: <span id="vfxEditLid" class="badge"></span></div>
+          <div class="section-label">Layer: <span id="vfxEditLid" class="badge"></span></div>
           <div class="field-row">
-            <label>Pattern</label>
+            <label style="min-width:48px;">Pattern</label>
             <select id="vfxPat">
+              <option value="bolt">Bolt</option>
+              <option value="rune">Rune</option>
+              <option value="trail">Trail</option>
+              <option value="smoke">Smoke</option>
+              <option value="caustic">Caustic</option>
               <option value="fbm">FBM</option>
               <option value="flames">Flames</option>
               <option value="voronoi">Voronoi</option>
@@ -450,17 +524,17 @@
               <option value="gradient">Gradient</option>
               <option value="scanline">Scanline</option>
             </select>
-            <select id="vfxBlend" title="Layer Blend Mode">
+            <select id="vfxBlend">
               <option value="add">Add</option>
               <option value="alpha">Alpha</option>
               <option value="mul">Mask/Mul</option>
               <option value="screen">Screen</option>
               <option value="erode">Sub/Erode</option>
-              <option value="distort">Distort UV</option>
+              <option value="distort">Flow Distort</option>
             </select>
           </div>
           <div class="field-row">
-            <label>Colors</label>
+            <label style="min-width:48px;">Colors</label>
             <input type="color" id="vfxC1" value="#ff3300" />
             <input type="color" id="vfxC2" value="#ffee66" />
             <label style="min-width:34px;">Polar</label>
@@ -485,48 +559,50 @@
             <label>Opacity<input type="number" step="0.05" min="0" max="1" id="vfxOp" value="1" /></label>
             <label>Seed<input type="number" step="1" id="vfxSeed" value="1" /></label>
           </div>
-          <button class="btn-accent" id="btnVfxApplyLayer" style="width:100%;margin-top:6px;">Apply Layer Changes</button>
+          <button class="btn-accent" id="btnVfxApplyLayer" style="width:100%;margin-top:6px;">Apply Layer</button>
         </div>
 
         <div class="section-label">3D Physics Particle Emitters</div>
         <div class="anim-preset-grid">
-          <button class="btn-mini" data-add-em="sparks">+ Sparks</button>
-          <button class="btn-mini" data-add-em="fire">+ Fire</button>
-          <button class="btn-mini" data-add-em="smoke">+ Smoke</button>
-          <button class="btn-mini" data-add-em="magic">+ Magic</button>
-          <button class="btn-mini" data-add-em="burst">+ Burst</button>
-          <button class="btn-mini" data-add-em="snow">+ Snow</button>
+          <button class="btn-mini" data-add-em="sparks">Sparks</button>
+          <button class="btn-mini" data-add-em="fire">Fire</button>
+          <button class="btn-mini" data-add-em="smoke">Smoke</button>
+          <button class="btn-mini" data-add-em="magic">Magic</button>
+          <button class="btn-mini" data-add-em="burst">Burst</button>
+          <button class="btn-mini" data-add-em="snow">Snow</button>
         </div>
-        <div id="emitterList" class="vfx-layer-list" style="margin-top:5px;"></div>
+        <div id="emitterList" class="vfx-layer-list" style="margin-top:6px;"></div>
       </div>
 
-      <!-- Character Rigging & Animation Studio Tab -->
+      <!-- TAB 5: CHARACTER RIGGING & BIOMECHANICAL ANIMATION -->
       <div class="tab-content" id="tab-rig">
         <div class="btn-row" style="margin-top:0;">
           <button class="btn-mini btn-accent" id="btnRigHuman">+ Human</button>
-          <button class="btn-mini" id="btnRigR15" title="Exact 15-bone Roblox R15 Skeleton">+ R15</button>
-          <button class="btn-mini" id="btnRigMixamo" title="Exact 19-bone Mixamo / UE5 Skeleton">+ Mixamo</button>
+          <button class="btn-mini btn-soft" id="btnRigR15">+ R15</button>
+          <button class="btn-mini btn-soft" id="btnRigMixamo">+ Mixamo</button>
           <button class="btn-mini" id="btnRigQuad">+ Quad</button>
         </div>
-        <div class="field-row" style="margin-top:6px;">
-          <label>Rig</label>
+        <div class="field-row" style="margin-top:8px;">
+          <label style="min-width:44px;">Rig</label>
           <select id="rigSelect"></select>
           <button class="btn-mini" id="btnRigReset">Reset</button>
         </div>
         <div class="btn-row" style="margin-top:4px;">
           <button class="btn-mini" id="btnBindSel">Bind Sel</button>
           <button class="btn-mini" id="btnBindAll">Bind All</button>
-          <button class="btn-mini" id="btnAttachSel" title="Rigidly attach selected object to selected bone">Attach Bone</button>
-          <button class="btn-mini" id="btnRootMotion" title="Add ground root bone for UE5/Godot Root Motion">Root</button>
+          <button class="btn-mini" id="btnAttachSel">Attach</button>
+          <button class="btn-mini" id="btnRootMotion">Root</button>
         </div>
 
-        <div class="section-label">AAA Animation Presets</div>
+        <div class="section-label">Biomechanical Animation Presets</div>
         <div class="anim-preset-grid">
           <button class="btn-mini" data-anim-preset="idle">Idle</button>
           <button class="btn-mini" data-anim-preset="walk">Walk</button>
           <button class="btn-mini" data-anim-preset="run">Run</button>
           <button class="btn-mini btn-accent" data-anim-preset="slash">Slash</button>
+          <button class="btn-mini btn-soft" data-anim-preset="combo">Combo</button>
           <button class="btn-mini" data-anim-preset="jump">Jump</button>
+          <button class="btn-mini btn-soft" data-anim-preset="cast">Cast</button>
           <button class="btn-mini" data-anim-preset="wave">Wave</button>
         </div>
 
@@ -557,11 +633,43 @@
             <input type="number" step="0.1" id="ikY" value="1.3" />
             <input type="number" step="0.1" id="ikZ" value="0.5" />
           </div>
-          <button class="btn-mini" id="btnSolveIk" style="width:100%;">Solve 2-Bone IK</button>
+          <button class="btn-mini btn-soft" id="btnSolveIk" style="width:100%;">Solve 2-Bone IK</button>
         </div>
       </div>
     </aside>
   </main>
+
+  <!-- Visual Preset Gallery Modal -->
+  <div id="presetModal" class="studio-modal hidden">
+    <div class="studio-modal-card">
+      <div class="studio-modal-head">
+        <h3>MeshForge 3D Preset Gallery</h3>
+        <button class="btn-mini" id="btnCloseGallery">Close</button>
+      </div>
+      <div class="studio-modal-body">
+        <div id="presetCardsGrid" class="preset-cards-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live In-App HD Render Studio Modal -->
+  <div id="renderModal" class="studio-modal hidden">
+    <div class="studio-modal-card">
+      <div class="studio-modal-head">
+        <h3>HD Render Studio</h3>
+        <div class="toolbar-group">
+          <button class="btn-mini btn-soft" id="btnRenderFastGo">Fast GGX (720p)</button>
+          <button class="btn-mini btn-accent" id="btnRenderPtGo">Path Trace (24 spp)</button>
+          <a id="btnRenderDownload" class="btn-mini" style="text-decoration:none;background:var(--bg-3);border:1px solid var(--border-hi);color:var(--text);padding:4px 8px;border-radius:6px;" download="meshforge_render.png">Save PNG</a>
+          <button class="btn-mini" id="btnCloseRender">Close</button>
+        </div>
+      </div>
+      <div class="studio-modal-body" style="text-align:center;">
+        <div id="renderStatus" class="muted" style="margin-bottom:8px;">Click Fast GGX (~0.5s) or Path Trace (~7s) to render current scene.</div>
+        <img id="renderModalImg" class="render-modal-img hidden" alt="HD Render Preview" />
+      </div>
+    </div>
+  </div>
 
   <script src="/app.js"></script>
 </body>
