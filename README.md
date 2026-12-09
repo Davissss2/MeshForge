@@ -8,13 +8,14 @@
 
 # MeshForge
 
-**Headless 3D Modeling Studio, Balanced-BSP CSG Engine, Procedural PBR Texture Lab & MCP Server Built for AI Agents.**
+**Headless 3D Modeling Studio, AAA Layered VFX Compositor, Character Rigging & Animation Engine, Balanced-BSP CSG & MCP Server Built for AI Agents.**
 
-*Blender-class SDF sculpting, Catmull-Rom lofting, CSG booleans & BVH path tracing in a single ~1.3 MB Rust binary — 99%+ fewer LLM tokens, ~7 MB RAM, zero runtime dependencies.*
+*Blender-class SDF sculpting, Catmull-Rom lofting, AAA multi-layer VFX, 19-bone character rigging + glTF 2.0 skinning & BVH path tracing in a single ~1.8 MB Rust binary — 99%+ fewer LLM tokens, ~8 MB RAM, zero runtime dependencies.*
 
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
-[![Binary Size](https://img.shields.io/badge/Binary-~1.3%20MB-22d3ee)](#benchmarks)
-[![RAM](https://img.shields.io/badge/Headless%20RAM-~7%20MB-3ddc84)](#benchmarks)
+[![Binary Size](https://img.shields.io/badge/Binary-~1.8%20MB-22d3ee)](#benchmarks)
+[![RAM](https://img.shields.io/badge/Headless%20RAM-~8%20MB-3ddc84)](#benchmarks)
+[![VFX & Rigging](https://img.shields.io/badge/AAA%20VFX%20%2B%20Rigging-glTF%20Skins%20%26%20Flipbooks-ff6600)](#aaa-layered-vfx-character-rigging--animations)
 [![Path Tracer](https://img.shields.io/badge/Renderer-GGX%20%2B%20BVH%20Path%20Tracer-f39c12)](#visual-showcase)
 [![MCP Ready](https://img.shields.io/badge/MCP-JSON--RPC%202.0-e67e22)](#mcp-integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -27,7 +28,19 @@
 
 ## Visual Showcase
 
-*Every render below was generated 100% headlessly by MeshForge in pure Rust (**zero GPU, zero Blender, zero external assets**):*
+*Every render and animated GIF below was generated 100% headlessly by MeshForge in pure Rust (**zero GPU, zero Blender, zero external assets**):*
+
+### AAA Layered VFX, Character Rigging & Animations
+
+| Inferno Fireball VFX (`preset vfx_fireball`) | Sword Slash VFX (`preset vfx_slash`) | Arcane Portal VFX (`preset vfx_portal`) |
+| :---: | :---: | :---: |
+| <img src="docs/demo-vfx-fireball.gif" width="290" alt="MeshForge AAA Layered Fireball VFX Animation" /> | <img src="docs/demo-vfx-slash.gif" width="290" alt="MeshForge AAA Sword Slash VFX Animation" /> | <img src="docs/demo-vfx-portal.gif" width="290" alt="MeshForge AAA Arcane Portal VFX Animation" /> |
+| *Flowmap distortion + flames + Voronoi + 1.1s shockwave interval* | *Curved 3D `vfx_arc` ribbon + alpha dissolve + HDR edge glow* | *Polar-UV vortex + Voronoi caustics + rotating hex sigil* |
+
+| Rigged Hero — Combat Slash (`preset hero_rig`) | Rigged Hero — Walk Cycle (`anim_preset hero walk`) | 4x4 Game-Engine Flipbook Atlas (`meshforge vfx`) |
+| :---: | :---: | :---: |
+| <img src="docs/demo-hero-rig.gif" width="290" alt="MeshForge Rigged Hero Slash Animation" /> | <img src="docs/demo-hero-walk.gif" width="290" alt="MeshForge Rigged Hero Walk Cycle Animation" /> | <img src="docs/demo-vfx-flipbook.png" width="290" alt="MeshForge 4x4 VFX Spritesheet Flipbook Atlas" /> |
+| *19-bone humanoid rig + LBS skinning + attached blade + slash VFX* | *Same rig + smooth locomotion clip + glTF 2.0 `skins` & `animations`* | *16-frame additive spritesheet ready for Unreal / Unity / Godot* |
 
 ### BVH Path-Traced Organic SDF & Aerodynamic Lofting (`--pathtrace`)
 
@@ -65,7 +78,9 @@ Traditional 3D tools (Blender, Maya, Three.js scripts) burn tens of thousands of
     - **Fast GGX Studio Rasterizer** (~480 ms/frame at 720p 2x SSAA + SSAO + Soft Shadows + Emissive Bloom + Auto-Framed 4-View Sheets)
     - **Mini-Cycles BVH Monte Carlo Path Tracer (`--pathtrace`)** with multi-bounce GI, true ray-traced clearcoat/metallic reflections, soft area-light penumbras, and Joint-Bilateral À-Trous Edge-Preserving Denoiser!
 - **Embedded Blender-Style Desktop Studio**: Run `meshforge` for an instant native desktop window with GGX/ACES WebGL2 PBR viewport, 3D click picking, Blender `G`/`R`/`S` + `X`/`Y`/`Z` modal shortcuts, 6 dynamic lights, animation playback, and real-time bidirectional SSE sync from MCP.
-- **Production Exports**: Instanced binary **`.glb` (glTF 2.0)** with embedded PNG PBR textures, **`.obj`**, binary **`.stl`** (3D printing), **`.png`**, and reversible **`.mforge`**.
+- **AAA Layered VFX Studio ("Texture-on-Texture" + Intervals)**: Stack up to 12 procedural animated patterns (`fbm`, `flames`, `voronoi`, `ridged`, `ring`, `slash`, `swirl`, `sparks`, `hex`, `radial`, `gradient`, `scanline`) with UV panning, rotation, Polar UV mapping, flowmap distortion (`blend=distort`), interval/lifetime triggers (`start`, `dur`, `interval`), animated alpha dissolve (`erode` + HDR `edge_glow`), real-time 60 FPS WebGL2 VFX shaders, CPU bloom rendering, and **4x4/8x8 PNG Flipbook Atlas export**.
+- **Character Rigging, Auto-Skinning, 2-Bone IK & Keyframe Animations**: Auto-generate 19-bone `humanoid` or 15-bone `quadruped` skeletons, smooth L/R-isolated Linear Blend Skinning (`bind`), rigid bone prop attachments (`attach`), 2-bone CCD IK (`ik`), keyframe clips (`clip`, `key`, `timeline`), built-in game locomotion/combat presets (`idle`, `walk`, `run`, `slash`, `jump`, `wave`), 60 FPS GPU vertex skinning + X-Ray bone overlay in Studio, and **real glTF 2.0 `.glb` export (`skins`, `JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`, `animations`)**.
+- **Production Exports**: Instanced binary **`.glb` (glTF 2.0)** with embedded PBR/VFX textures + **skeletons & animations**, **`.obj`**, binary **`.stl`** (3D printing), **`.png`** + **VFX flipbook atlases**, and reversible **`.mforge`**.
 
 ---
 
@@ -112,6 +127,12 @@ cargo build --release
 
 # Path-traced aerodynamic lofted GT Supercar with clearcoat reflections:
 ./target/release/meshforge exec "preset car" -o supercar.png -o supercar.glb --res 720 --pathtrace --samples 40
+
+# Export a 4x4 game-engine-ready AAA VFX Flipbook spritesheet:
+./target/release/meshforge vfx fireball -o fireball_flipbook.png --cols 4 --rows 4 --res 128
+
+# Build a 19-bone rigged warrior with slash animation + export glTF 2.0 (.glb with skins + animations):
+./target/release/meshforge exec "preset hero_rig" -o hero_rigged.glb -o hero_frame.png --time 0.58 --res 720
 ```
 
 ### 3. Generate Standalone Procedural PBR Textures
@@ -141,7 +162,8 @@ MeshForge speaks standard **Model Context Protocol (MCP) JSON-RPC 2.0 over stdio
 | `scene_preset` | Load or list 16 built-in parametric presets (`robot`, `temple`, `drone`, `car`, `csg_vault`, ...) |
 | `scene_export` | Export instanced `.glb`, `.obj`, `.stl`, or `.mforge` |
 | `scene_render` | Render multithreaded GGX+SSAO+Bloom PNG (`sheet: true` for auto-framed 4-view sheet) |
-| `scene_spec` | Fetch the complete ~290-token Micro-DSL reference |
+| `scene_vfx_flipbook` | Export any layered AAA VFX stack or template as a 4x4/8x8 spritesheet atlas PNG |
+| `scene_spec` | Fetch the complete ~340-token Micro-DSL reference |
 
 ### Headless Mode (Antigravity / Claude Desktop / Cursor)
 
@@ -202,6 +224,20 @@ mod mesh array:6,1.2,0,0,0,15,0
 # Procedural PBR Materials:
 mat steel #c8d2de r=0.26 m=0.86 tex=brushed:#d2dce8,#9aa6b4,s=3,b=0.14
 mat visor #00f2ff r=0.08 e=#00e8ff ei=3.0
+
+# AAA Layered VFX (Texture-on-Texture + Flowmap Distortion + Intervals):
+vfx fx template fireball
+vfx fx add ring_hit ring blend=add c1=#ff4400 c2=#ffee88 dur=1.0 interval=1.5 i=2.5
+vfx fx bind fx_mat
+vfx_arc slash_mesh 0.6,1.8,220,30,36 @0,1.2,0 m=fx_mat
+
+# Character Rigging, 2-Bone IK & Keyframe Animations:
+rig hero humanoid h=1.8 @0,0,0
+bind hero_body hero smooth=4.8
+attach sword hero:hand_r
+ik hero hand_r @-0.3,1.45,0.5
+anim_preset hero slash
+key hero:head rot 0.5 0,25,0 ease=smooth
 ```
 
 ---
