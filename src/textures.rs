@@ -310,10 +310,10 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
                     (tv, clamp01(0.4 + ring * 0.35 + fiber * 0.25), clamp01(0.45 + (1.0 - ring) * 0.35))
                 }
                 "marble" => {
-                    let turb = fbm(u, v, scale, 5, seed);
-                    let vein = ((u * scale + v * scale * 0.6 + turb * 3.5) * std::f32::consts::PI).sin().abs();
-                    let tv = clamp01((1.0 - vein).powi(3));
-                    (tv, clamp01(0.6 - tv * 0.25), clamp01(0.15 + tv * 0.35))
+                    let turb = fbm(u, v, scale, 4, seed);
+                    let vein = ((u * scale + v * scale * 0.5 + turb * 2.8) * std::f32::consts::PI).sin().abs();
+                    let fine = clamp01((1.0 - vein).powi(4)) * 0.72 + fbm(u, v, scale * 2.0, 3, seed + 13) * 0.14;
+                    (clamp01(fine), clamp01(0.55 - fine * 0.15), clamp01(0.18 + fine * 0.22))
                 }
                 "voronoi" => {
                     let (_, edge) = tile_voronoi(u, v, scale * 2.0, seed);
@@ -365,6 +365,52 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
                     let tv = if ((u + v) * scale).fract() < 0.5 { 0.0 } else { 1.0 };
                     (tv, 0.5, if tv > 0.5 { 0.35 } else { 0.55 })
                 }
+                "brushed" => {
+                    let streak = fbm(u * 0.25, v * 3.0, scale, 3, seed);
+                    let fine = tile_noise(u * 0.5, v * 6.0, scale * 3.0, seed + 7) * 0.18;
+                    let tv = clamp01(streak * 0.65 + fine);
+                    (tv, clamp01(0.48 + tv * 0.12), clamp01(0.22 + tv * 0.16))
+                }
+                "carbon" => {
+                    // Satin anti-aliased twill weave (no glittery high-frequency aliasing)
+                    let cs = (scale * 3.0).clamp(3.0, 14.0);
+                    let ix = (u * cs).floor() as i32;
+                    let iy = (v * cs).floor() as i32;
+                    let fx = (u * cs).fract();
+                    let fy = (v * cs).fract();
+                    let diag = ((ix + iy) & 1) != 0;
+                    let w = if diag { (fx * std::f32::consts::PI).sin() } else { (fy * std::f32::consts::PI).sin() };
+                    let tv = clamp01(0.2 + w * 0.55 + if diag { 0.12 } else { 0.0 });
+                    (tv, clamp01(0.45 + w * 0.14), clamp01(0.28 + (1.0 - w) * 0.22))
+                }
+                "tiles" => {
+                    let fx = (u * scale).fract();
+                    let fy = (v * scale).fract();
+                    let groove = fx < 0.04 || fx > 0.96 || fy < 0.04 || fy > 0.96;
+                    let bevel = fx < 0.09 || fx > 0.91 || fy < 0.09 || fy > 0.91;
+                    let n = fbm(u, v, scale * 2.0, 3, seed) * 0.14;
+                    if groove { (1.0, 0.12, 0.9) }
+                    else if bevel { (0.35 + n, 0.55, 0.45) }
+                    else { (clamp01(n), 0.85, 0.22 + n) }
+                }
+                "plaster" => {
+                    let n1 = fbm(u, v, scale * 2.0, 5, seed);
+                    let n2 = fbm(u, v, scale * 6.0, 3, seed + 23);
+                    let tv = clamp01(n1 * 0.65 + n2 * 0.35);
+                    (tv, clamp01(0.4 + tv * 0.5), clamp01(0.75 + n2 * 0.2))
+                }
+                "scales" => {
+                    let cols = scale * 2.0;
+                    let rows = scale * 2.0;
+                    let ry = v * rows;
+                    let row = ry.floor() as i32;
+                    let rx = u * cols + (row & 1) as f32 * 0.5;
+                    let fx = rx.fract() - 0.5;
+                    let fy = ry.fract();
+                    let d = (fx * fx + fy * fy).sqrt();
+                    let edge = clamp01(1.0 - d * 1.45);
+                    (clamp01(edge), clamp01(0.2 + edge * 0.8), clamp01(0.35 + (1.0 - edge) * 0.4))
+                }
                 "gradient" => (clamp01(v), 0.5, 0.5),
                 "solid" => (0.0, 0.5, 0.5),
                 _ => {
@@ -390,7 +436,7 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     }
 
     let mut normal = vec![0u8; size * size * 4];
-    let strength = recipe.bump.max(0.0) * 4.0;
+    let strength = recipe.bump.clamp(0.0, 1.2) * 1.85;
     for y in 0..size {
         let ym = (y + size - 1) % size;
         let yp = (y + 1) % size;

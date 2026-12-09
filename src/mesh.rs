@@ -548,14 +548,34 @@ impl BspNode {
 
     fn build(&mut self, polygons: Vec<Polygon>, depth: usize) {
         if polygons.is_empty() { return; }
-        if depth > 48 {
+        if depth > 220 {
             self.polygons.extend(polygons);
             return;
         }
         if self.plane.is_none() {
-            // Pick middle polygon to reduce worst-case unbalanced trees
-            let pick = polygons[polygons.len() / 2].plane.clone();
-            self.plane = Some(pick);
+            // Choose balanced splitting plane among up to 8 sampled candidates
+            let n = polygons.len();
+            let step = (n / 8).max(1);
+            let mut best_idx = n / 2;
+            let mut best_score = usize::MAX;
+            for cand in (0..n).step_by(step).take(8) {
+                let pl = &polygons[cand].plane;
+                let (mut fc, mut bc, mut sc) = (0usize, 0usize, 0usize);
+                for other in polygons.iter().step_by((n / 24).max(1)) {
+                    let mut ptype = 0u8;
+                    for v in &other.verts {
+                        let d = pl.normal.dot(v.pos) - pl.w;
+                        if d > CSG_EPS { ptype |= 1; } else if d < -CSG_EPS { ptype |= 2; }
+                    }
+                    match ptype { 1 => fc += 1, 2 => bc += 1, 3 => sc += 1, _ => {} }
+                }
+                let score = sc * 4 + fc.abs_diff(bc);
+                if score < best_score {
+                    best_score = score;
+                    best_idx = cand;
+                }
+            }
+            self.plane = Some(polygons[best_idx].plane.clone());
         }
         let plane = self.plane.as_ref().unwrap().clone();
         let mut front = Vec::new();
@@ -645,6 +665,30 @@ fn polys_to_mesh(polys: Vec<Polygon>) -> Mesh {
         }
         for i in 1..(poly.verts.len() as u32 - 1) {
             m.push_tri(base, base + i, base + i + 1);
+        }
+    }
+    // Crease-angle normal smoothing (<36 deg smooth for curved CSG bores, sharp on 90 deg corners!)
+    let inv = 1000.0f32;
+    let mut buckets: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
+    for (i, &p) in m.positions.iter().enumerate() {
+        let key = ((p[0] * inv).round() as i32, (p[1] * inv).round() as i32, (p[2] * inv).round() as i32);
+        buckets.entry(key).or_default().push(i);
+    }
+    let orig_n = m.normals.clone();
+    let cos_thresh = 36.0f32.to_radians().cos();
+    for indices in buckets.values() {
+        if indices.len() <= 1 { continue; }
+        for &i in indices {
+            let ni = Vec3::from_arr(orig_n[i]);
+            let mut acc = ni;
+            for &j in indices {
+                if i == j { continue; }
+                let nj = Vec3::from_arr(orig_n[j]);
+                if ni.dot(nj) >= cos_thresh {
+                    acc = acc + nj;
+                }
+            }
+            m.normals[i] = acc.norm().to_arr();
         }
     }
     m
@@ -1136,6 +1180,109 @@ fn make_extrude(pts: &[Vec2], depth: f32) -> Mesh {
     m
 }
 
+fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let c0 = p1 * 2.0;
+    let c1 = p2 - p0;
+    let c2 = p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3;
+    let c3 = -p0 + p1 * 3.0 - p2 * 3.0 + p3;
+    (c0 + c1 * t + c2 * t2 + c3 * t3) * 0.5
+}
+
+fn resample_catmull(pts: &[Vec3], steps_per_seg: usize, closed: bool) -> Vec<Vec3> {
+    let n = pts.len();
+    if n < 3 { return pts.to_vec(); }
+    let segs = if closed { n } else { n - 1 };
+    let mut out = Vec::with_capacity(segs * steps_per_seg + 1);
+    for i in 0..segs {
+        let p0 = if closed { pts[(i + n - 1) % n] } else { pts[i.saturating_sub(1)] };
+        let p1 = pts[i % n];
+        let p2 = pts[(i + 1) % n];
+        let p3 = if closed { pts[(i + 2) % n] } else { pts[(i + 2).min(n - 1)] };
+        for s in 0..steps_per_seg {
+            out.push(catmull_rom(p0, p1, p2, p3, s as f32 / steps_per_seg as f32));
+        }
+    }
+    if !closed { out.push(pts[n - 1]); }
+    out
+}
+
+fn make_rounded_box(w: f32, h: f32, d: f32, bevel: f32, seg: u32) -> Mesh {
+    let r = bevel.clamp(0.005, w.min(h).min(d) * 0.45);
+    let s = seg.clamp(2, 6);
+    let mut m = make_box(w, h, d, s * 2);
+    let ix = (w * 0.5 - r).max(0.0);
+    let iy = (h * 0.5 - r).max(0.0);
+    let iz = (d * 0.5 - r).max(0.0);
+    for i in 0..m.positions.len() {
+        let p = Vec3::from_arr(m.positions[i]);
+        let clamped = Vec3::new(p.x.clamp(-ix, ix), p.y.clamp(-iy, iy), p.z.clamp(-iz, iz));
+        let diff = p - clamped;
+        let len = diff.len();
+        if len > 1e-6 {
+            let n = diff / len;
+            m.positions[i] = (clamped + n * r).to_arr();
+            m.normals[i] = n.to_arr();
+        }
+    }
+    m.weld(1e-4);
+    m.project_uv("box", 1.0);
+    m
+}
+
+// Beveled Cylinder — separate crisp flat caps (ZERO radial star-pinching!) + smooth chamfered rim
+fn make_rounded_cylinder(rt: f32, rb: f32, h: f32, bevel: f32, seg: u32) -> Mesh {
+    let b = bevel.clamp(0.004, (rt.min(rb) * 0.45).min(h * 0.35));
+    let hh = h * 0.5;
+    let r_top_in = (rt - b).max(0.001);
+    let r_bot_in = (rb - b).max(0.001);
+
+    // Side wall + beveled rings only (no flat center poles in lathe)
+    let pts = vec![
+        Vec2::new(r_bot_in, -hh),
+        Vec2::new((rb - b * 0.29).max(0.001), -hh + b * 0.29),
+        Vec2::new(rb, -hh + b),
+        Vec2::new(rt, hh - b),
+        Vec2::new((rt - b * 0.29).max(0.001), hh - b * 0.29),
+        Vec2::new(r_top_in, hh),
+    ];
+    let mut m = make_lathe(&pts, seg);
+
+    // Clean separate top flat cap with exact (0,1,0) normals
+    let nt = Vec3::new(0.0, 1.0, 0.0);
+    let ct = m.push_vert(Vec3::new(0.0, hh, 0.0), nt, Vec2::new(0.5, 0.5));
+    let st = m.positions.len() as u32;
+    for ix in 0..=seg {
+        let (s, c) = ((ix as f32 / seg as f32) * TAU).sin_cos();
+        m.push_vert(Vec3::new(c * r_top_in, hh, s * r_top_in), nt, Vec2::new(c * 0.5 + 0.5, s * 0.5 + 0.5));
+    }
+    for ix in 0..seg { m.push_tri(ct, st + ix + 1, st + ix); }
+
+    // Clean separate bottom flat cap with exact (0,-1,0) normals
+    let nb = Vec3::new(0.0, -1.0, 0.0);
+    let cb = m.push_vert(Vec3::new(0.0, -hh, 0.0), nb, Vec2::new(0.5, 0.5));
+    let sb = m.positions.len() as u32;
+    for ix in 0..=seg {
+        let (s, c) = ((ix as f32 / seg as f32) * TAU).sin_cos();
+        m.push_vert(Vec3::new(c * r_bot_in, -hh, s * r_bot_in), nb, Vec2::new(c * 0.5 + 0.5, s * 0.5 + 0.5));
+    }
+    for ix in 0..seg { m.push_tri(cb, sb + ix, sb + ix + 1); }
+
+    m
+}
+
+fn make_spring(r: f32, tube: f32, turns: f32, height: f32) -> Mesh {
+    let steps = ((turns.max(0.5) * 24.0) as usize).clamp(16, 240);
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let a = t * turns * TAU;
+        pts.push(Vec3::new(a.cos() * r, (t - 0.5) * height, a.sin() * r));
+    }
+    make_tube_from_points(&pts, tube, 10, false)
+}
+
 fn make_tube_from_points(pts: &[Vec3], radius: f32, rseg: u32, closed: bool) -> Mesh {
     let mut m = Mesh::new();
     let n = pts.len();
@@ -1316,6 +1463,25 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
             let seg = param_u(params, 3, 1, 1, 16);
             make_box(w, h, d, seg)
         }
+        "rbox" | "bbox" => {
+            let w = param_f(params, 0, 1.0);
+            let h = param_f(params, 1, w);
+            let d = param_f(params, 2, w);
+            let bev = param_f(params, 3, w.min(h).min(d) * 0.12);
+            let seg = param_u(params, 4, 3, 2, 6);
+            make_rounded_box(w, h, d, bev, seg)
+        }
+        "rcyl" | "bcyl" => {
+            let rt = param_f(params, 0, 0.5);
+            let rb = param_f(params, 1, rt);
+            let h = param_f(params, 2, 1.0);
+            let bev = param_f(params, 3, rt.min(rb).min(h) * 0.1);
+            let seg = param_u(params, 4, 28, 8, 64);
+            make_rounded_cylinder(rt, rb, h, bev, seg)
+        }
+        "spring" | "helix" => {
+            make_spring(param_f(params, 0, 0.5), param_f(params, 1, 0.08), param_f(params, 2, 4.0), param_f(params, 3, 1.6))
+        }
         "sphere" | "ball" => make_sphere(param_f(params, 0, 0.5), param_u(params, 1, 24, 6, 48), param_u(params, 2, 16, 4, 32)),
         "cyl" | "cylinder" => {
             let rt = param_f(params, 0, 0.5);
@@ -1344,7 +1510,11 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "ring" => make_ring(param_f(params, 0, 0.3), param_f(params, 1, 0.6), param_u(params, 2, 24, 6, 48)),
         "lathe" => make_lathe(&parse_points_2d(params.first().map(|s| s.as_str()).unwrap_or("")), param_u(params, 1, 24, 6, 48)),
         "extrude" => make_extrude(&parse_points_2d(params.first().map(|s| s.as_str()).unwrap_or("")), param_f(params, 1, 0.4)),
-        "tube" => make_tube_from_points(&parse_points_3d(params.first().map(|s| s.as_str()).unwrap_or("")), param_f(params, 1, 0.1), param_u(params, 2, 12, 4, 24), false),
+        "tube" => {
+            let raw = parse_points_3d(params.first().map(|s| s.as_str()).unwrap_or(""));
+            let smooth = resample_catmull(&raw, 6, false);
+            make_tube_from_points(&smooth, param_f(params, 1, 0.1), param_u(params, 2, 14, 4, 24), false)
+        }
         "terrain" => make_terrain(
             param_f(params, 0, 8.0), param_f(params, 1, param_f(params, 0, 8.0)),
             param_f(params, 2, 1.2), param_f(params, 3, 0.45), param_u(params, 4, 32, 4, 64), param_f(params, 5, 1.0) as i32

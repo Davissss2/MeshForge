@@ -259,10 +259,10 @@ impl SceneEngine {
                 }
                 self.cmd_add(&tokens[1], &tokens[2..])
             }
-            "box" | "cube" | "sphere" | "ball" | "cyl" | "cylinder" | "cone" | "pyramid"
-            | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
-            | "ring" | "lathe" | "extrude" | "tube" | "terrain" | "gear" | "arch" | "stairs"
-            | "text" => {
+            "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
+            | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
+            | "ring" | "lathe" | "extrude" | "tube" | "spring" | "helix"
+            | "terrain" | "gear" | "arch" | "stairs" | "text" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
                 }
@@ -1018,13 +1018,13 @@ impl SceneEngine {
 
 pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~290 tokens)
 Commands separated by `;` or newline.
-Primitives: box|sphere|cyl|cone|pyramid|torus|knot|plane|capsule|ico|dodeca|ring|lathe|extrude|tube|terrain|gear|arch|stairs|text
+Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|capsule|ico|dodeca|ring|lathe|extrude|tube|spring|terrain|gear|arch|stairs|text
 Syntax: `<prim> <id> [params] [@x,y,z] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
 Special: `lathe "x0,y0;x1,y1;..." seg` | `extrude "x0,y0;..." depth` (concave OK) | `tube "x,y,z;..." r seg` | `text id "HI" depth size` | `terrain w,d,amp,scale,seg,seed` | `import id path.obj`
 Modifiers (`mod <id> <spec>`): `subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|uv:box,1|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
 CSG & AI Layout: `bool union|sub|inter <idA> <idB> [outId]`, `ground <id|all> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz|center]`, `fit <id> w,h,d`, `join <outId> id1,id2`, `scatter <src> on <surf> count [seed] [smin,smax]`
 Materials: `mat <id> #hex [r=0..1] [m=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2,s=4,b=0.6,seed=1,res=256]`
-Textures: `noise|brick|wood|marble|voronoi|grid|circuit|rust|fabric|checker|stripes|gradient|solid`
+Textures: `noise|brick|wood|marble|voronoi|grid|circuit|rust|fabric|checker|stripes|brushed|carbon|tiles|plaster|scales|gradient|solid`
 Scene: `move|rot|scale <id> x,y,z`, `clone <src> <new> [@x,y,z]`, `del|hide|show <id>`, `parent <c> <p>`, `light <id> dir|point @x,y,z c=#hex i=1.5`, `cam @x,y,z -> tx,ty,tz fov=45`, `env studio|sunset|night|day|clay|neon`, `preset <name>`, `anim <id> ry=45 bob=0.1`, `clear`, `undo`, `redo`."#;
 
 fn split_statements(script: &str) -> Vec<String> {

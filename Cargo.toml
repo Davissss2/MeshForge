@@ -1,6 +1,6 @@
 [package]
 name = "meshforge"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "MeshForge — Ultra-lightweight headless 3D studio, CSG engine, procedural PBR texture generator, and MCP server for AI agents"
 license = "MIT"

@@ -224,43 +224,53 @@
     }
 
     vec3 V = normalize(uCamPos - vWorldPos);
-    float rough = uShadeMode == 1 ? 0.65 : clamp(uRough, 0.05, 1.0);
-    float metal = uShadeMode == 1 ? 0.05 : clamp(uMetal, 0.0, 1.0);
-    float shininess = mix(128.0, 6.0, rough);
-    float specStr = mix(0.95, 0.06, rough) * mix(0.4, 1.35, metal);
+    float rough = uShadeMode == 1 ? 0.62 : clamp(uRough, 0.05, 1.0);
+    float metal = uShadeMode == 1 ? 0.04 : clamp(uMetal, 0.0, 1.0);
+    albedo = pow(max(albedo, vec3(0.0)), vec3(2.2));
+    float ndv = max(dot(N, V), 0.001);
+    vec3 R = reflect(-V, N);
+    vec3 F0 = mix(vec3(0.04), albedo, metal);
 
+    // Studio IBL approximation
     float hemi = N.y * 0.5 + 0.5;
-    vec3 amb = mix(uSkyBot * 0.32, uSkyTop * 0.65 + 0.25, hemi);
-    vec3 col = albedo * amb * (1.0 - metal * 0.55);
-    vec3 specTint = mix(vec3(1.0), albedo, metal);
+    vec3 envDiff = mix(uSkyBot * 0.25, uSkyTop * 0.75 + 0.18, hemi);
+    float specLobe = pow(max(dot(R, normalize(vec3(0.55, 0.72, 0.42))), 0.0), mix(36.0, 2.5, rough));
+    vec3 envSpec = mix(uSkyBot * 0.4, uSkyTop * 0.9, clamp(R.y * 0.5 + 0.5, 0.0, 1.0)) + vec3(1.8, 1.7, 1.55) * specLobe * mix(1.0, 0.25, rough);
+    vec3 F_ibl = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
+    vec3 col = (vec3(1.0) - F_ibl) * (1.0 - metal) * albedo * envDiff + F_ibl * envSpec * mix(1.0, 0.3, rough);
+
+    float a = max(rough * rough, 0.003);
+    float a2 = a * a;
+    float kG = (rough + 1.0) * (rough + 1.0) * 0.125;
 
     for (int i = 0; i < 6; i++) {
       if (i >= uLightCount) break;
       vec3 lp = uLightPos[i].xyz;
-      float isDir = uLightPos[i].w;
       vec3 L;
-      float atten = uLightCol[i].w;
-      if (isDir > 0.5) {
-        L = normalize(lp);
-      } else {
-        vec3 dv = lp - vWorldPos;
-        float d2 = dot(dv, dv);
-        L = normalize(dv);
-        atten /= (1.0 + d2 * 0.12);
-      }
+      float atten = uLightCol[i].w * 2.2;
+      if (uLightPos[i].w > 0.5) { L = normalize(lp); }
+      else { vec3 dv = lp - vWorldPos; L = normalize(dv); atten /= (1.0 + dot(dv, dv) * 0.14); }
       float ndl = max(dot(N, L), 0.0);
+      if (ndl <= 0.0) continue;
       vec3 H = normalize(L + V);
-      float spec = pow(max(dot(N, H), 0.0), shininess) * specStr;
-      col += (albedo * ndl * (1.0 - metal * 0.6) + specTint * spec) * uLightCol[i].rgb * atten;
+      float ndh = max(dot(N, H), 0.0);
+      float hdv = max(dot(H, V), 0.0);
+      float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+      float D = a2 / max(3.14159 * denom * denom, 0.0001);
+      float G = (ndv / (ndv * (1.0 - kG) + kG)) * (ndl / (ndl * (1.0 - kG) + kG));
+      vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - hdv, 5.0);
+      vec3 spec = (D * G * F) / max(4.0 * ndv * ndl, 0.001);
+      vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
+      col += (kD * albedo / 3.14159 + spec) * pow(uLightCol[i].rgb, vec3(2.2)) * atten * ndl;
     }
 
-    float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-    col += fres * mix(uSkyBot, albedo, metal) * (0.14 + metal * 0.35);
-    if (uShadeMode == 0) col += uEmissive * uEmissiveInt;
-    if (uSelected == 1) col += vec3(1.0, 0.52, 0.08) * (0.15 + fres * 0.6);
+    if (uShadeMode == 0) col += pow(uEmissive, vec3(2.2)) * uEmissiveInt * 2.2;
+    if (uSelected == 1) col += vec3(1.0, 0.45, 0.05) * (0.14 + pow(1.0 - ndv, 3.0) * 0.6);
 
-    col = col / (vec3(1.0) + col);
-    col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+    // ACES Filmic Tone Mapping + Gamma
+    col *= 1.1;
+    col = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), 0.0, 1.0);
+    col = pow(col, vec3(1.0 / 2.2));
     fragColor = vec4(col, uOpacity);
   }`;
 

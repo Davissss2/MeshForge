@@ -1,8 +1,9 @@
-// Pure-Rust Multithreaded Software 3D PBR Renderer (Zero GPU / Zero Browser needed!)
-// Features: std::thread::scope parallel scanline bands, backface & frustum culling,
-// directional shadow mapping, procedural PBR textures, and 4-View Contact Sheet!
+// MeshForge v0.3.1 — Blender-Class Multithreaded CPU PBR Renderer (0 GPU required)
+// Cook-Torrance GGX BRDF + Studio Softbox HDRI IBL + 768px PCF Soft Shadows
+// + Smooth Cyclorama Shadow-Catcher Floor + SSAO + Dedicated Emissive Bloom + ACES + 2x SSAA
 
 use std::collections::HashMap;
+use std::f32::consts::PI;
 use std::sync::Arc;
 use std::thread;
 
@@ -10,25 +11,101 @@ use crate::math::{clamp01, lerp_f32, Mat4, Vec3};
 use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{encode_png, generate_texture_maps, hex_to_rgb_f32, TextureMaps};
 
-fn env_palette(env: &str) -> ([f32; 3], [f32; 3], [f32; 3]) {
-    match env {
-        "sunset" => ([0.16, 0.14, 0.32], [0.92, 0.48, 0.28], [0.24, 0.16, 0.14]),
-        "night" => ([0.03, 0.05, 0.12], [0.09, 0.13, 0.22], [0.05, 0.06, 0.10]),
-        "day" => ([0.26, 0.56, 0.90], [0.76, 0.87, 0.96], [0.24, 0.30, 0.22]),
-        "neon" => ([0.04, 0.02, 0.10], [0.14, 0.05, 0.24], [0.06, 0.12, 0.18]),
-        "clay" => ([0.24, 0.24, 0.26], [0.34, 0.34, 0.36], [0.20, 0.20, 0.22]),
-        _ => ([0.11, 0.13, 0.16], [0.20, 0.23, 0.28], [0.12, 0.13, 0.15]),
-    }
+#[inline]
+fn srgb_to_lin(c: [f32; 3]) -> [f32; 3] {
+    [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2)]
 }
 
 #[inline]
-fn sample_rgba(buf: &[u8], w: u32, h: u32, u: f32, v: f32) -> [f32; 3] {
-    let uu = u.rem_euclid(1.0);
-    let vv = (1.0 - v).rem_euclid(1.0);
-    let x = ((uu * w as f32) as u32).min(w - 1) as usize;
-    let y = ((vv * h as f32) as u32).min(h - 1) as usize;
-    let i = (y * w as usize + x) * 4;
-    [buf[i] as f32 / 255.0, buf[i + 1] as f32 / 255.0, buf[i + 2] as f32 / 255.0]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn aces_tonemap(x: f32) -> f32 {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    ((x * (a * x + b)) / (x * (c * x + d) + e)).clamp(0.0, 1.0)
+}
+
+// Smooth C1 Studio Backdrop (ZERO horizon seam!)
+#[inline]
+fn sample_backdrop(dir: Vec3, env: &str) -> [f32; 3] {
+    let d = dir.norm();
+    let t = smoothstep(-0.35, 0.72, d.y);
+    let (low, mid, high) = match env {
+        "sunset" => ([0.14, 0.08, 0.09], [0.58, 0.28, 0.16], [0.09, 0.11, 0.24]),
+        "night" => ([0.015, 0.02, 0.04], [0.04, 0.065, 0.12], [0.015, 0.025, 0.06]),
+        "day" => ([0.22, 0.26, 0.30], [0.52, 0.68, 0.85], [0.16, 0.38, 0.78]),
+        "neon" => ([0.025, 0.02, 0.055], [0.085, 0.042, 0.14], [0.02, 0.015, 0.06]),
+        "clay" => ([0.18, 0.185, 0.20], [0.30, 0.31, 0.33], [0.22, 0.23, 0.25]),
+        _ => ([0.065, 0.072, 0.085], [0.145, 0.158, 0.182], [0.075, 0.085, 0.105]),
+    };
+    let h_band = (-((d.y - 0.04) * 3.2).powi(2)).exp();
+    let mut r = lerp_f32(low[0], high[0], t);
+    let mut g = lerp_f32(low[1], high[1], t);
+    let mut b = lerp_f32(low[2], high[2], t);
+    r = lerp_f32(r, mid[0], h_band * 0.65);
+    g = lerp_f32(g, mid[1], h_band * 0.65);
+    b = lerp_f32(b, mid[2], h_band * 0.65);
+    [r, g, b]
+}
+
+// Studio HDRI Softbox Reflections (IBL) — wide overhead strip + warm key panel + cool rim strip!
+#[inline]
+fn sample_ibl(dir: Vec3, rough: f32, env: &str) -> [f32; 3] {
+    let d = dir.norm();
+    let mut base = sample_backdrop(d, env);
+
+    let (key_col, rim_col, strip_col) = match env {
+        "sunset" => ([2.6, 1.35, 0.65], [0.55, 0.68, 1.2], [1.4, 0.95, 0.65]),
+        "night" => ([1.0, 1.25, 1.8], [1.3, 0.48, 1.05], [0.7, 0.9, 1.3]),
+        "day" => ([2.2, 2.05, 1.8], [0.65, 0.9, 1.35], [1.6, 1.7, 1.85]),
+        "neon" => ([0.45, 1.85, 2.3], [2.1, 0.38, 1.35], [0.85, 1.15, 1.6]),
+        "clay" => ([1.5, 1.48, 1.45], [0.75, 0.8, 0.88], [1.1, 1.12, 1.15]),
+        _ => ([2.4, 2.25, 2.05], [0.75, 1.05, 1.6], [1.9, 1.95, 2.05]),
+    };
+
+    // Soft rectangular overhead studio lightbar (produces crisp glossy ribbon on cars, helmets & bevels!)
+    let soft = lerp_f32(0.06, 0.45, rough);
+    let overhead = smoothstep(0.62 - soft, 0.92, d.y) * smoothstep(0.65 + soft, 0.15, d.x.abs());
+    let key_panel = d.dot(Vec3::new(0.58, 0.68, 0.45).norm()).max(0.0).powf(lerp_f32(28.0, 3.0, rough));
+    let rim_panel = d.dot(Vec3::new(-0.72, 0.44, -0.52).norm()).max(0.0).powf(lerp_f32(22.0, 3.0, rough));
+
+    let att = lerp_f32(1.0, 0.28, rough);
+    base[0] += (strip_col[0] * overhead * 0.95 + key_col[0] * key_panel + rim_col[0] * rim_panel) * att;
+    base[1] += (strip_col[1] * overhead * 0.95 + key_col[1] * key_panel + rim_col[1] * rim_panel) * att;
+    base[2] += (strip_col[2] * overhead * 0.95 + key_col[2] * key_panel + rim_col[2] * rim_panel) * att;
+    base
+}
+
+#[inline]
+fn sample_rgba_bilinear(buf: &[u8], w: u32, h: u32, u: f32, v: f32) -> [f32; 3] {
+    let uu = u.rem_euclid(1.0) * w as f32;
+    let vv = (1.0 - v).rem_euclid(1.0) * h as f32;
+    let x0 = (uu.floor() as u32) % w;
+    let y0 = (vv.floor() as u32) % h;
+    let x1 = (x0 + 1) % w;
+    let y1 = (y0 + 1) % h;
+    let fx = uu.fract();
+    let fy = vv.fract();
+    let get = |x: u32, y: u32| {
+        let i = (y as usize * w as usize + x as usize) * 4;
+        [buf[i] as f32 / 255.0, buf[i + 1] as f32 / 255.0, buf[i + 2] as f32 / 255.0]
+    };
+    let c00 = get(x0, y0);
+    let c10 = get(x1, y0);
+    let c01 = get(x0, y1);
+    let c11 = get(x1, y1);
+    [
+        lerp_f32(lerp_f32(c00[0], c10[0], fx), lerp_f32(c01[0], c11[0], fx), fy),
+        lerp_f32(lerp_f32(c00[1], c10[1], fx), lerp_f32(c01[1], c11[1], fx), fy),
+        lerp_f32(lerp_f32(c00[2], c10[2], fx), lerp_f32(c01[2], c11[2], fx), fy),
+    ]
 }
 
 struct PreparedTri {
@@ -43,17 +120,18 @@ struct PreparedTri {
     max_y: usize,
     wp: [Vec3; 3],
     wn: [Vec3; 3],
+    wt: Vec3,
     uv: [[f32; 2]; 3],
     mat_idx: usize,
 }
 
 struct PreparedMat {
-    base_col: [f32; 3],
-    em_col: [f32; 3],
+    base_lin: [f32; 3],
+    em_lin: [f32; 3],
     em_int: f32,
+    rough: f32,
     metal: f32,
-    shininess: f32,
-    spec_str: f32,
+    bump_scale: f32,
     uv_scale: [f32; 2],
     tex: Option<Arc<TextureMaps>>,
 }
@@ -76,14 +154,14 @@ fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat4 {
 }
 
 fn build_shadow_map(world_tris: &[(Vec3, Vec3, Vec3)], light_dir: Vec3, center: Vec3, radius: f32) -> ShadowMap {
-    let size = 384usize;
+    let size = 768usize;
     let mut depth = vec![f32::INFINITY; size * size];
-    let r = radius.max(2.5) * 1.35;
+    let r = radius.max(2.2) * 1.4;
     let ldir = light_dir.norm();
-    let eye = center + ldir * (r * 2.2);
+    let eye = center + ldir * (r * 2.5);
     let up = if ldir.y.abs() > 0.95 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
     let view = Mat4::look_at(eye, center, up);
-    let proj = ortho(-r, r, -r, r, 0.1, r * 5.0);
+    let proj = ortho(-r, r, -r, r, 0.1, r * 6.0);
     let light_vp = proj.mul(view);
 
     for &(p0, p1, p2) in world_tris {
@@ -126,55 +204,106 @@ fn build_shadow_map(world_tris: &[(Vec3, Vec3, Vec3)], light_dir: Vec3, center: 
 
 impl ShadowMap {
     #[inline]
-    fn visibility(&self, wp: Vec3) -> f32 {
+    fn visibility(&self, wp: Vec3, ndl: f32) -> f32 {
         let c = self.light_vp.transform_vec4(wp.x, wp.y, wp.z, 1.0);
         let u = c[0] * 0.5 + 0.5;
         let v = 0.5 - c[1] * 0.5;
-        if u <= 0.01 || u >= 0.99 || v <= 0.01 || v >= 0.99 {
-            return 1.0;
-        }
+        if u <= 0.01 || u >= 0.99 || v <= 0.01 || v >= 0.99 { return 1.0; }
         let cx = (u * self.size as f32) as i32;
         let cy = (v * self.size as f32) as i32;
-        let bias = 0.018;
-        // 3x3 PCF soft shadow filter
+        let bias = (0.005 + 0.011 * (1.0 - ndl)).clamp(0.004, 0.018);
         let mut lit = 0.0f32;
-        for dy in -1..=1 {
+        for dy in -2..=2 {
             let y = (cy + dy).clamp(0, self.size as i32 - 1) as usize;
-            for dx in -1..=1 {
+            for dx in -2..=2 {
                 let x = (cx + dx).clamp(0, self.size as i32 - 1) as usize;
-                if c[2] - bias <= self.depth[y * self.size + x] {
-                    lit += 1.0;
-                }
+                if c[2] - bias <= self.depth[y * self.size + x] { lit += 1.0; }
             }
         }
-        0.28 + 0.72 * (lit / 9.0)
+        0.18 + 0.82 * (lit / 25.0)
     }
 }
 
-pub fn render_rgba_with_cam(engine: &SceneEngine, width: u32, height: u32, eye: Vec3, target: Vec3, fov: f32) -> Vec<u8> {
-    let w = width.clamp(64, 1024) as usize;
-    let h = height.clamp(64, 1024) as usize;
-    let (sky_top, sky_bot, ground_amb) = env_palette(&engine.state.env);
+#[inline]
+fn eval_pbr_light(
+    n: Vec3,
+    v: Vec3,
+    l: Vec3,
+    albedo: [f32; 3],
+    rough: f32,
+    metal: f32,
+    lcol: [f32; 3],
+    atten: f32,
+) -> [f32; 3] {
+    let ndl = n.dot(l).max(0.0);
+    if ndl <= 0.0 { return [0.0; 3]; }
+    let ndv = n.dot(v).max(0.001);
+    let h = (l + v).norm();
+    let ndh = n.dot(h).max(0.0);
+    let hdv = h.dot(v).max(0.0);
 
+    let a = (rough * rough).max(0.003);
+    let a2 = a * a;
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d_ggx = a2 / (PI * denom * denom).max(1e-6);
+
+    let k = (rough + 1.0) * (rough + 1.0) * 0.125;
+    let g = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+
+    let f_pow = (1.0 - hdv).powi(5);
+    let f0 = [
+        lerp_f32(0.04, albedo[0], metal),
+        lerp_f32(0.04, albedo[1], metal),
+        lerp_f32(0.04, albedo[2], metal),
+    ];
+    let f = [
+        f0[0] + (1.0 - f0[0]) * f_pow,
+        f0[1] + (1.0 - f0[1]) * f_pow,
+        f0[2] + (1.0 - f0[2]) * f_pow,
+    ];
+
+    let spec_k = ((d_ggx * g) / (4.0 * ndv * ndl).max(0.001)).min(2.8);
+    let rad = [lcol[0] * atten * ndl, lcol[1] * atten * ndl, lcol[2] * atten * ndl];
+
+    let mut out = [0.0f32; 3];
+    for c in 0..3 {
+        let kd = (1.0 - f[c]) * (1.0 - metal);
+        out[c] = (kd * albedo[c] / PI + f[c] * spec_k) * rad[c];
+    }
+    out
+}
+
+fn render_hdr_internal(
+    engine: &SceneEngine,
+    w: usize,
+    h: usize,
+    eye: Vec3,
+    target: Vec3,
+    fov: f32,
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<f32>) {
     let view = Mat4::look_at(eye, target, Vec3::new(0.0, 1.0, 0.0));
     let proj = Mat4::perspective(fov, w as f32 / h as f32, 0.1, 200.0);
     let vp = proj.mul(view);
+
+    let cam_fwd = (target - eye).norm();
+    let cam_right = cam_fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
+    let cam_up = cam_right.cross(cam_fwd).norm();
+    let tan_half_fov = (fov.to_radians() * 0.5).tan();
+    let aspect = w as f32 / h as f32;
 
     let default_mat = MaterialDef::default_mat("default");
     let mut mats: Vec<PreparedMat> = Vec::new();
     let mut mat_map: HashMap<String, usize> = HashMap::new();
 
     for (id, mat) in &engine.state.materials {
-        let rough = mat.roughness.clamp(0.05, 1.0);
-        let metal = mat.metallic.clamp(0.0, 1.0);
         mat_map.insert(id.clone(), mats.len());
         mats.push(PreparedMat {
-            base_col: hex_to_rgb_f32(&mat.color),
-            em_col: hex_to_rgb_f32(&mat.emissive),
+            base_lin: srgb_to_lin(hex_to_rgb_f32(&mat.color)),
+            em_lin: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
             em_int: mat.emissive_intensity,
-            metal,
-            shininess: lerp_f32(96.0, 4.0, rough),
-            spec_str: lerp_f32(0.85, 0.08, rough) * lerp_f32(0.45, 1.2, metal),
+            rough: mat.roughness.clamp(0.06, 1.0),
+            metal: mat.metallic.clamp(0.0, 1.0),
+            bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
             uv_scale: mat.uv_scale,
             tex: mat.texture.as_ref().map(generate_texture_maps),
         });
@@ -182,14 +311,9 @@ pub fn render_rgba_with_cam(engine: &SceneEngine, width: u32, height: u32, eye: 
     let def_idx = *mat_map.get("default").unwrap_or(&0);
     if mats.is_empty() {
         mats.push(PreparedMat {
-            base_col: hex_to_rgb_f32(&default_mat.color),
-            em_col: [0.0; 3],
-            em_int: 0.0,
-            metal: 0.1,
-            shininess: 32.0,
-            spec_str: 0.35,
-            uv_scale: [1.0, 1.0],
-            tex: None,
+            base_lin: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
+            em_lin: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1,
+            bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None,
         });
     }
 
@@ -197,7 +321,7 @@ pub fn render_rgba_with_cam(engine: &SceneEngine, width: u32, height: u32, eye: 
         .state
         .lights
         .iter()
-        .map(|l| (l.kind == "dir", Vec3::from_arr(l.pos), hex_to_rgb_f32(&l.color), l.intensity))
+        .map(|l| (l.kind == "dir", Vec3::from_arr(l.pos), srgb_to_lin(hex_to_rgb_f32(&l.color)), l.intensity * 2.1))
         .collect();
 
     let built = engine.build_all_meshes();
@@ -205,16 +329,17 @@ pub fn render_rgba_with_cam(engine: &SceneEngine, width: u32, height: u32, eye: 
     let mut shadow_tris: Vec<(Vec3, Vec3, Vec3)> = Vec::new();
     let mut bmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
     let mut bmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+    let mut has_explicit_ground = false;
 
     for (obj, mesh_arc, wm) in built {
+        if obj.kind == "plane" || obj.kind == "terrain" || obj.kind == "floor" {
+            has_explicit_ground = true;
+        }
         let mat_idx = *mat_map.get(&obj.material).unwrap_or(&def_idx);
         let wpos: Vec<Vec3> = mesh_arc.positions.iter().map(|&p| wm.transform_point(Vec3::from_arr(p))).collect();
         let wnrm: Vec<Vec3> = mesh_arc.normals.iter().map(|&n| wm.transform_normal(Vec3::from_arr(n))).collect();
 
-        for &p in &wpos {
-            bmin = bmin.min(p);
-            bmax = bmax.max(p);
-        }
+        for &p in &wpos { bmin = bmin.min(p); bmax = bmax.max(p); }
 
         for t in mesh_arc.indices.chunks_exact(3) {
             let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
@@ -234,7 +359,6 @@ pub fn render_rgba_with_cam(engine: &SceneEngine, width: u32, height: u32, eye: 
             let sx2 = (c2[0] * iw2 * 0.5 + 0.5) * w as f32;
             let sy2 = (0.5 - c2[1] * iw2 * 0.5) * h as f32;
 
-            // Frustum screen-bounds cull
             if sx0.max(sx1).max(sx2) < 0.0 || sx0.min(sx1).min(sx2) >= w as f32 { continue; }
             if sy0.max(sy1).max(sy2) < 0.0 || sy0.min(sy1).min(sy2) >= h as f32 { continue; }
 
@@ -247,31 +371,42 @@ pub fn render_rgba_with_cam(engine: &SceneEngine, width: u32, height: u32, eye: 
             let max_y = sy0.max(sy1).max(sy2).ceil().min((h - 1) as f32) as usize;
             if min_x > max_x || min_y > max_y { continue; }
 
+            let e1 = p1 - p0;
+            let e2 = p2 - p0;
+            let (uv0, uv1, uv2) = (mesh_arc.uvs[i0], mesh_arc.uvs[i1], mesh_arc.uvs[i2]);
+            let (du1, dv1) = (uv1[0] - uv0[0], uv1[1] - uv0[1]);
+            let (du2, dv2) = (uv2[0] - uv0[0], uv2[1] - uv0[1]);
+            let det = du1 * dv2 - du2 * dv1;
+            let wt = if det.abs() > 1e-6 {
+                ((e1 * dv2 - e2 * dv1) * (1.0 / det)).norm()
+            } else {
+                let fn_v = wnrm[i0];
+                let up = if fn_v.y.abs() < 0.95 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+                up.cross(fn_v).norm()
+            };
+
             tris.push(PreparedTri {
-                sx: [sx0, sx1, sx2],
-                sy: [sy0, sy1, sy2],
-                sz: [c0[2] * iw0, c1[2] * iw1, c2[2] * iw2],
-                inv_w: [iw0, iw1, iw2],
-                inv_area: 1.0 / area,
+                sx: [sx0, sx1, sx2], sy: [sy0, sy1, sy2], sz: [c0[2] * iw0, c1[2] * iw1, c2[2] * iw2],
+                inv_w: [iw0, iw1, iw2], inv_area: 1.0 / area,
                 min_x, max_x, min_y, max_y,
-                wp: [p0, p1, p2],
-                wn: [wnrm[i0], wnrm[i1], wnrm[i2]],
-                uv: [mesh_arc.uvs[i0], mesh_arc.uvs[i1], mesh_arc.uvs[i2]],
-                mat_idx,
+                wp: [p0, p1, p2], wn: [wnrm[i0], wnrm[i1], wnrm[i2]], wt, uv: [uv0, uv1, uv2], mat_idx,
             });
         }
     }
 
-    // Build real directional shadow map for primary light
     let key_dir = lights.first().map(|l| l.1).unwrap_or(Vec3::new(5.0, 9.0, 6.0));
     let scenter = if shadow_tris.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
     let srad = if shadow_tris.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
     let shadow_map = build_shadow_map(&shadow_tris, key_dir, scenter, srad);
+    let floor_y = if shadow_tris.is_empty() { 0.0 } else { bmin.y.min(0.0) };
+    let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty();
+    let env_name = engine.state.env.as_str();
 
-    // Parallel scanline-band rasterization using std::thread::scope (0 external deps!)
     let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
     let rows_per_band = (h + threads - 1) / threads;
-    let mut fb = vec![0u8; w * h * 4];
+    let mut hdr = vec![[0.0f32; 3]; w * h];
+    let mut em_buf = vec![[0.0f32; 3]; w * h];
+    let mut depth = vec![f32::INFINITY; w * h];
 
     let tris_ref = &tris;
     let mats_ref = &mats;
@@ -280,29 +415,86 @@ pub fn render_rgba_with_cam(engine: &SceneEngine, width: u32, height: u32, eye: 
 
     thread::scope(|scope| {
         let mut band_y = 0usize;
-        for chunk in fb.chunks_mut(rows_per_band * w * 4) {
+        for ((hdr_chunk, em_chunk), z_chunk) in hdr
+            .chunks_mut(rows_per_band * w)
+            .zip(em_buf.chunks_mut(rows_per_band * w))
+            .zip(depth.chunks_mut(rows_per_band * w))
+        {
             let y_start = band_y;
-            let band_h = chunk.len() / (w * 4);
+            let band_h = hdr_chunk.len() / w;
             let y_end = y_start + band_h;
             band_y = y_end;
 
             scope.spawn(move || {
-                let mut zbuf = vec![f32::INFINITY; w * band_h];
-
-                // Sky gradient
+                // Pass 1A: Smooth Blender Studio Cyclorama Backdrop + Seamless Reflective Shadow-Catcher Floor
                 for ly in 0..band_h {
-                    let t = (y_start + ly) as f32 / h as f32;
-                    let r = (lerp_f32(sky_top[0], sky_bot[0], t) * 255.0) as u8;
-                    let g = (lerp_f32(sky_top[1], sky_bot[1], t) * 255.0) as u8;
-                    let b = (lerp_f32(sky_top[2], sky_bot[2], t) * 255.0) as u8;
-                    let row_off = ly * w * 4;
-                    for x in 0..w {
-                        let p = row_off + x * 4;
-                        chunk[p] = r; chunk[p + 1] = g; chunk[p + 2] = b; chunk[p + 3] = 255;
+                    let py = y_start + ly;
+                    let ndc_y = 1.0 - 2.0 * (py as f32 + 0.5) / h as f32;
+                    for px in 0..w {
+                        let ndc_x = 2.0 * (px as f32 + 0.5) / w as f32 - 1.0;
+                        let ray_dir = (cam_fwd + cam_right * (ndc_x * aspect * tan_half_fov) + cam_up * (ndc_y * tan_half_fov)).norm();
+                        let bg = sample_backdrop(ray_dir, env_name);
+                        let mut col = bg;
+                        let mut z_val = f32::INFINITY;
+
+                        if show_studio_floor && ray_dir.y < -0.002 && eye.y > floor_y {
+                            let t_hit = (floor_y - eye.y) / ray_dir.y;
+                            if t_hit > 0.05 && t_hit < 80.0 {
+                                let hp = eye + ray_dir * t_hit;
+                                let dist_xz = (hp.x - scenter.x).hypot(hp.z - scenter.z);
+                                let fade = 1.0 - smoothstep(srad * 1.1, srad * 4.2 + 3.0, dist_xz);
+                                if fade > 0.002 {
+                                    let sh = sm_ref.visibility(hp, 0.82);
+                                    let floor_base = match env_name {
+                                        "day" => [0.22, 0.24, 0.26],
+                                        "sunset" => [0.16, 0.11, 0.11],
+                                        "neon" => [0.038, 0.042, 0.072],
+                                        "night" => [0.032, 0.04, 0.06],
+                                        _ => [0.095, 0.104, 0.12],
+                                    };
+                                    let refl_dir = Vec3::new(ray_dir.x, -ray_dir.y, ray_dir.z);
+                                    let refl = sample_ibl(refl_dir, 0.42, env_name);
+                                    let fres = (1.0 - (-ray_dir.y).max(0.0)).powi(4) * 0.24;
+
+                                    // Add colored point-light pool onto studio floor!
+                                    let mut pt_r = 0.0f32;
+                                    let mut pt_g = 0.0f32;
+                                    let mut pt_b = 0.0f32;
+                                    for &(is_dir, lpos, lcol, lint) in lights_ref {
+                                        if !is_dir {
+                                            let dv = lpos - hp;
+                                            let d2 = dv.len_sq().max(0.35);
+                                            let ndl = dv.norm().y.max(0.0);
+                                            let a = (lint * ndl) / (1.0 + d2 * 0.22);
+                                            pt_r += lcol[0] * a * 0.35;
+                                            pt_g += lcol[1] * a * 0.35;
+                                            pt_b += lcol[2] * a * 0.35;
+                                        }
+                                    }
+
+                                    let lit = [
+                                        floor_base[0] * (0.38 + 0.85 * sh) + refl[0] * fres * sh + pt_r,
+                                        floor_base[1] * (0.38 + 0.85 * sh) + refl[1] * fres * sh + pt_g,
+                                        floor_base[2] * (0.38 + 0.85 * sh) + refl[2] * fres * sh + pt_b,
+                                    ];
+                                    col = [
+                                        lerp_f32(bg[0], lit[0], fade),
+                                        lerp_f32(bg[1], lit[1], fade),
+                                        lerp_f32(bg[2], lit[2], fade),
+                                    ];
+                                    let clip = vp.transform_vec4(hp.x, hp.y, hp.z, 1.0);
+                                    if clip[3] > 0.05 { z_val = clip[2] / clip[3]; }
+                                }
+                            }
+                        }
+
+                        let idx = ly * w + px;
+                        hdr_chunk[idx] = col;
+                        z_chunk[idx] = z_val;
                     }
                 }
 
-                // Rasterize triangles intersecting this horizontal band
+                // Pass 1B: GGX Cook-Torrance Mesh Rasterization
                 for tri in tris_ref {
                     if tri.max_y < y_start || tri.min_y >= y_end { continue; }
                     let mat = &mats_ref[tri.mat_idx];
@@ -321,8 +513,8 @@ pub fn render_rgba_with_cam(engine: &SceneEngine, width: u32, height: u32, eye: 
 
                             let z = w0 * tri.sz[0] + w1 * tri.sz[1] + w2 * tri.sz[2];
                             let lidx = ly * w + px;
-                            if z >= zbuf[lidx] || z < -1.0 { continue; }
-                            zbuf[lidx] = z;
+                            if z >= z_chunk[lidx] || z < -1.0 { continue; }
+                            z_chunk[lidx] = z;
 
                             let pc0 = w0 * tri.inv_w[0];
                             let pc1 = w1 * tri.inv_w[1];
@@ -335,55 +527,79 @@ pub fn render_rgba_with_cam(engine: &SceneEngine, width: u32, height: u32, eye: 
                             let u = (tri.uv[0][0] * b0 + tri.uv[1][0] * b1 + tri.uv[2][0] * b2) * mat.uv_scale[0];
                             let v = (tri.uv[0][1] * b0 + tri.uv[1][1] * b1 + tri.uv[2][1] * b2) * mat.uv_scale[1];
 
+                            let mut rough = mat.rough;
                             let albedo = if let Some(ref tm) = mat.tex {
-                                let c = sample_rgba(&tm.albedo, tm.width, tm.height, u, v);
-                                let ns = sample_rgba(&tm.normal, tm.width, tm.height, u, v);
-                                n = Vec3::new(n.x + (ns[0] * 2.0 - 1.0) * 0.45, n.y + (ns[1] * 2.0 - 1.0) * 0.45, n.z).norm();
+                                let c = srgb_to_lin(sample_rgba_bilinear(&tm.albedo, tm.width, tm.height, u, v));
+                                let r_map = sample_rgba_bilinear(&tm.roughness, tm.width, tm.height, u, v)[0];
+                                rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.06, 1.0);
+                                if mat.bump_scale > 0.01 {
+                                    let ns = sample_rgba_bilinear(&tm.normal, tm.width, tm.height, u, v);
+                                    let amp = (mat.bump_scale * 0.42).min(0.45);
+                                    let tx = (ns[0] * 2.0 - 1.0) * amp;
+                                    let ty = (ns[1] * 2.0 - 1.0) * amp;
+                                    let t_vec = (tri.wt - n * tri.wt.dot(n)).norm();
+                                    let b_vec = n.cross(t_vec);
+                                    n = (n + t_vec * tx + b_vec * ty).norm();
+                                }
                                 c
                             } else {
-                                mat.base_col
+                                mat.base_lin
                             };
 
                             let view_dir = (eye - wp).norm();
                             if n.dot(view_dir) < 0.0 { n = -n; }
 
-                            let hemi = n.y * 0.5 + 0.5;
-                            let amb_k = 1.0 - mat.metal * 0.5;
-                            let mut r = albedo[0] * lerp_f32(ground_amb[0], sky_bot[0] * 0.65 + 0.25, hemi) * amb_k;
-                            let mut g = albedo[1] * lerp_f32(ground_amb[1], sky_bot[1] * 0.65 + 0.25, hemi) * amb_k;
-                            let mut b = albedo[2] * lerp_f32(ground_amb[2], sky_bot[2] * 0.65 + 0.25, hemi) * amb_k;
-
-                            let shadow = sm_ref.visibility(wp);
+                            let ndv = n.dot(view_dir).max(0.001);
+                            let refl = (n * (2.0 * ndv) - view_dir).norm();
+                            let env_diff = sample_ibl(n, 0.95, env_name);
+                            let env_spec = sample_ibl(refl, rough, env_name);
+                            let fres = (1.0 - ndv).powi(5);
+                            let f0 = [
+                                lerp_f32(0.04, albedo[0], mat.metal),
+                                lerp_f32(0.04, albedo[1], mat.metal),
+                                lerp_f32(0.04, albedo[2], mat.metal),
+                            ];
+                            let mut r = 0.0f32;
+                            let mut g = 0.0f32;
+                            let mut b = 0.0f32;
+                            let spec_ibl_k = lerp_f32(1.0, 0.25, rough);
+                            for c in 0..3 {
+                                let f_ibl = f0[c] + (lerp_f32(1.0, f0[c], rough) - f0[c]) * fres;
+                                let kd = (1.0 - f_ibl) * (1.0 - mat.metal);
+                                let val = kd * albedo[c] * env_diff[c] * 0.68 + f_ibl * env_spec[c] * spec_ibl_k;
+                                if c == 0 { r = val; } else if c == 1 { g = val; } else { b = val; }
+                            }
 
                             for (li, &(is_dir, lpos, lcol, lint)) in lights_ref.iter().enumerate() {
-                                let (ldir, atten) = if is_dir {
-                                    (lpos.norm(), lint * if li == 0 { shadow } else { 1.0 })
+                                let (ldir, mut atten) = if is_dir {
+                                    (lpos.norm(), lint)
                                 } else {
                                     let dvec = lpos - wp;
-                                    (dvec.norm(), lint / (1.0 + dvec.len_sq().max(0.5) * 0.12))
+                                    (dvec.norm(), lint / (1.0 + dvec.len_sq().max(0.25) * 0.16))
                                 };
                                 let ndl = n.dot(ldir).max(0.0);
                                 if ndl <= 0.0 { continue; }
-                                let half = (ldir + view_dir).norm();
-                                let spec = n.dot(half).max(0.0).powf(mat.shininess) * mat.spec_str;
-                                let diff_k = ndl * (1.0 - mat.metal * 0.65);
-
-                                r += (albedo[0] * diff_k + lerp_f32(1.0, albedo[0], mat.metal) * spec) * lcol[0] * atten;
-                                g += (albedo[1] * diff_k + lerp_f32(1.0, albedo[1], mat.metal) * spec) * lcol[1] * atten;
-                                b += (albedo[2] * diff_k + lerp_f32(1.0, albedo[2], mat.metal) * spec) * lcol[2] * atten;
+                                if li == 0 && is_dir {
+                                    atten *= sm_ref.visibility(wp, ndl);
+                                }
+                                let contrib = eval_pbr_light(n, view_dir, ldir, albedo, rough, mat.metal, lcol, atten);
+                                r += contrib[0];
+                                g += contrib[1];
+                                b += contrib[2];
                             }
 
-                            let rim = (1.0 - n.dot(view_dir).max(0.0)).powi(3) * (0.12 + mat.metal * 0.25);
-                            r += mat.em_col[0] * mat.em_int + rim * sky_bot[0];
-                            g += mat.em_col[1] * mat.em_int + rim * sky_bot[1];
-                            b += mat.em_col[2] * mat.em_int + rim * sky_bot[2];
+                            // Write ONLY true emissive energy to dedicated bloom buffer (0 specular fireflies!)
+                            if mat.em_int > 0.01 {
+                                let er = mat.em_lin[0] * mat.em_int * 2.0;
+                                let eg = mat.em_lin[1] * mat.em_int * 2.0;
+                                let eb = mat.em_lin[2] * mat.em_int * 2.0;
+                                r += er; g += eg; b += eb;
+                                em_chunk[lidx] = [er, eg, eb];
+                            } else {
+                                em_chunk[lidx] = [0.0; 3];
+                            }
 
-                            let tm = |c: f32| clamp01((c / (1.0 + c)).powf(1.0 / 2.2));
-                            let p4 = lidx * 4;
-                            chunk[p4] = (tm(r) * 255.0) as u8;
-                            chunk[p4 + 1] = (tm(g) * 255.0) as u8;
-                            chunk[p4 + 2] = (tm(b) * 255.0) as u8;
-                            chunk[p4 + 3] = 255;
+                            hdr_chunk[lidx] = [r, g, b];
                         }
                     }
                 }
@@ -391,41 +607,226 @@ pub fn render_rgba_with_cam(engine: &SceneEngine, width: u32, height: u32, eye: 
         }
     });
 
+    (hdr, em_buf, depth)
+}
+
+fn apply_ssao(hdr: &mut [[f32; 3]], depth: &[f32], w: usize, h: usize) {
+    let offsets: [(i32, i32); 12] = [
+        (2, 0), (-2, 0), (0, 2), (0, -2),
+        (5, 3), (-5, 3), (5, -3), (-5, -3),
+        (8, 2), (-8, -2), (2, 8), (-2, -8),
+    ];
+    let radius_scale = (w as f32 / 720.0).max(0.8);
+    let mut ao = vec![1.0f32; w * h];
+    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    let rows_per_band = (h + threads - 1) / threads;
+
+    thread::scope(|scope| {
+        let mut y0 = 0usize;
+        for chunk in ao.chunks_mut(rows_per_band * w) {
+            let start_y = y0;
+            let band_h = chunk.len() / w;
+            y0 += band_h;
+            scope.spawn(move || {
+                for ly in 0..band_h {
+                    let y = start_y + ly;
+                    for x in 0..w {
+                        let zc = depth[y * w + x];
+                        if !zc.is_finite() { continue; }
+                        let mut occ = 0.0f32;
+                        for &(ox, oy) in &offsets {
+                            let sx = (x as i32 + (ox as f32 * radius_scale) as i32).clamp(0, w as i32 - 1) as usize;
+                            let sy = (y as i32 + (oy as f32 * radius_scale) as i32).clamp(0, h as i32 - 1) as usize;
+                            let zs = depth[sy * w + sx];
+                            if zs.is_finite() {
+                                let diff = zc - zs;
+                                if diff > 0.0003 && diff < 0.028 {
+                                    occ += 1.0 - (diff / 0.028);
+                                }
+                            }
+                        }
+                        chunk[ly * w + x] = (1.0 - (occ / 12.0) * 0.68).clamp(0.35, 1.0);
+                    }
+                }
+            });
+        }
+    });
+
+    for i in 0..hdr.len() {
+        let a = ao[i];
+        hdr[i][0] *= a; hdr[i][1] *= a; hdr[i][2] *= a;
+    }
+}
+
+// Dedicated Emissive-Only Bloom (zero fireflies on non-emissive specular edges!)
+fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w: usize, h: usize) {
+    let bw = (w / 4).max(16);
+    let bh = (h / 4).max(16);
+    let mut bright = vec![[0.0f32; 3]; bw * bh];
+
+    for by in 0..bh {
+        let sy0 = by * h / bh;
+        let sy1 = ((by + 1) * h / bh).min(h).max(sy0 + 1);
+        for bx in 0..bw {
+            let sx0 = bx * w / bw;
+            let sx1 = ((bx + 1) * w / bw).min(w).max(sx0 + 1);
+            let mut acc = [0.0f32; 3];
+            let mut n = 0.0f32;
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let p = em_buf[sy * w + sx];
+                    acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2];
+                    n += 1.0;
+                }
+            }
+            if n > 0.0 {
+                bright[by * bw + bx] = [acc[0] / n, acc[1] / n, acc[2] / n];
+            }
+        }
+    }
+
+    let mut tmp = vec![[0.0f32; 3]; bw * bh];
+    let weights = [0.10f32, 0.22, 0.36, 0.22, 0.10];
+    for _ in 0..3 {
+        for y in 0..bh {
+            for x in 0..bw {
+                let mut acc = [0.0f32; 3];
+                for (k, &wt) in weights.iter().enumerate() {
+                    let sx = (x as i32 + k as i32 - 2).clamp(0, bw as i32 - 1) as usize;
+                    let c = bright[y * bw + sx];
+                    acc[0] += c[0] * wt; acc[1] += c[1] * wt; acc[2] += c[2] * wt;
+                }
+                tmp[y * bw + x] = acc;
+            }
+        }
+        for y in 0..bh {
+            for x in 0..bw {
+                let mut acc = [0.0f32; 3];
+                for (k, &wt) in weights.iter().enumerate() {
+                    let sy = (y as i32 + k as i32 - 2).clamp(0, bh as i32 - 1) as usize;
+                    let c = tmp[sy * bw + x];
+                    acc[0] += c[0] * wt; acc[1] += c[1] * wt; acc[2] += c[2] * wt;
+                }
+                bright[y * bw + x] = acc;
+            }
+        }
+    }
+
+    for y in 0..h {
+        let fy = (y as f32 / h as f32) * (bh - 1) as f32;
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(bh - 1);
+        let ty = fy - y0 as f32;
+        for x in 0..w {
+            let fx = (x as f32 / w as f32) * (bw - 1) as f32;
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(bw - 1);
+            let tx = fx - x0 as f32;
+            let c00 = bright[y0 * bw + x0];
+            let c10 = bright[y0 * bw + x1];
+            let c01 = bright[y1 * bw + x0];
+            let c11 = bright[y1 * bw + x1];
+            let p = &mut hdr[y * w + x];
+            for c in 0..3 {
+                let bval = lerp_f32(lerp_f32(c00[c], c10[c], tx), lerp_f32(c01[c], c11[c], tx), ty);
+                p[c] += bval * 0.95;
+            }
+        }
+    }
+}
+
+pub fn render_rgba_with_cam(
+    engine: &SceneEngine,
+    width: u32,
+    height: u32,
+    eye: Vec3,
+    target: Vec3,
+    fov: f32,
+    ssaa: bool,
+) -> Vec<u8> {
+    let out_w = width.clamp(64, 1024) as usize;
+    let out_h = height.clamp(64, 1024) as usize;
+    let scale = if ssaa && out_w <= 768 { 2 } else { 1 };
+    let rw = out_w * scale;
+    let rh = out_h * scale;
+
+    let (mut hdr, em_buf, depth) = render_hdr_internal(engine, rw, rh, eye, target, fov);
+    apply_ssao(&mut hdr, &depth, rw, rh);
+    apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
+
+    let mut fb = vec![0u8; out_w * out_h * 4];
+    for y in 0..out_h {
+        let ny = (y as f32 / out_h as f32) * 2.0 - 1.0;
+        for x in 0..out_w {
+            let nx = (x as f32 / out_w as f32) * 2.0 - 1.0;
+            let vig = 1.0 - (nx * nx + ny * ny) * 0.06;
+            let mut avg = [0.0f32; 3];
+            for sy in 0..scale {
+                for sx in 0..scale {
+                    let p = hdr[(y * scale + sy) * rw + (x * scale + sx)];
+                    avg[0] += p[0]; avg[1] += p[1]; avg[2] += p[2];
+                }
+            }
+            let inv = vig / (scale * scale) as f32;
+            let r = clamp01(aces_tonemap(avg[0] * inv * 1.08)).powf(1.0 / 2.2);
+            let g = clamp01(aces_tonemap(avg[1] * inv * 1.08)).powf(1.0 / 2.2);
+            let b = clamp01(aces_tonemap(avg[2] * inv * 1.08)).powf(1.0 / 2.2);
+            let p4 = (y * out_w + x) * 4;
+            fb[p4] = (r * 255.0) as u8;
+            fb[p4 + 1] = (g * 255.0) as u8;
+            fb[p4 + 2] = (b * 255.0) as u8;
+            fb[p4 + 3] = 255;
+        }
+    }
     fb
 }
 
 pub fn render_png(engine: &SceneEngine, width: u32, height: u32) -> Vec<u8> {
     let rgba = render_rgba_with_cam(
-        engine,
-        width,
-        height,
+        engine, width, height,
         Vec3::from_arr(engine.state.camera.pos),
         Vec3::from_arr(engine.state.camera.target),
         engine.state.camera.fov,
+        true,
     );
     encode_png(width.clamp(64, 1024), height.clamp(64, 1024), &rgba)
 }
 
-// 4-View AI Inspection Contact Sheet (2x2: 3/4 Persp, Front, Side, Top) in 1 single PNG!
-// Cuts Vision-AI token cost by 75% while showing all sides of a 3D asset.
+// Auto-Framed 4-View AI Contact Sheet (computes exact bounding sphere -> ZERO clipped edges!)
 pub fn render_sheet_png(engine: &SceneEngine, total_size: u32) -> Vec<u8> {
     let half = (total_size / 2).clamp(128, 512);
-    let tgt = Vec3::from_arr(engine.state.camera.target);
-    let cam = Vec3::from_arr(engine.state.camera.pos);
-    let dist = (cam - tgt).len().max(2.5);
-    let fov = engine.state.camera.fov;
+    let fov = engine.state.camera.fov.clamp(35.0, 50.0);
+
+    let mut bmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+    let mut bmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+    let built = engine.build_all_meshes();
+    for (_, m, wm) in &built {
+        for &p in &m.positions {
+            let wp = wm.transform_point(Vec3::from_arr(p));
+            bmin = bmin.min(wp);
+            bmax = bmax.max(wp);
+        }
+    }
+    let (tgt, radius) = if built.is_empty() {
+        (Vec3::from_arr(engine.state.camera.target), 2.0)
+    } else {
+        ((bmin + bmax) * 0.5, ((bmax - bmin).len() * 0.5).max(0.8))
+    };
+
+    // Exact distance so full bounding sphere fits comfortably with ~20% margin
+    let dist = (radius / (fov.to_radians() * 0.5).sin()) * 1.24;
 
     let views = [
-        (0, 0, cam),                                                          // Top-Left: Persp
-        (1, 0, Vec3::new(tgt.x, tgt.y + dist * 0.15, tgt.z + dist)),          // Top-Right: Front
-        (0, 1, Vec3::new(tgt.x + dist, tgt.y + dist * 0.15, tgt.z)),          // Bot-Left: Side
-        (1, 1, Vec3::new(tgt.x, tgt.y + dist * 1.15, tgt.z + 0.08)),          // Bot-Right: Top
+        (0, 0, Vec3::new(tgt.x + dist * 0.62, tgt.y + dist * 0.34, tgt.z + dist * 0.72)), // 3/4 Persp
+        (1, 0, Vec3::new(tgt.x, tgt.y + dist * 0.08, tgt.z + dist)),                      // Front
+        (0, 1, Vec3::new(tgt.x + dist, tgt.y + dist * 0.08, tgt.z)),                      // Side
+        (1, 1, Vec3::new(tgt.x, tgt.y + dist * 1.04, tgt.z + 0.08)),                      // Top
     ];
 
     let full = (half * 2) as usize;
     let mut canvas = vec![24u8; full * full * 4];
     for (gx, gy, eye) in views {
-        let tile = render_rgba_with_cam(engine, half, half, eye, tgt, fov);
+        let tile = render_rgba_with_cam(engine, half, half, eye, tgt, fov, true);
         let ox = gx * half as usize;
         let oy = gy * half as usize;
         for y in 0..half as usize {
@@ -434,14 +835,13 @@ pub fn render_sheet_png(engine: &SceneEngine, total_size: u32) -> Vec<u8> {
             canvas[dst..dst + half as usize * 4].copy_from_slice(&tile[src..src + half as usize * 4]);
         }
     }
-    // Thin 2px divider cross
     let mid = half as usize;
     for i in 0..full {
         for d in 0..2 {
             let p1 = ((mid + d - 1) * full + i) * 4;
             let p2 = (i * full + (mid + d - 1)) * 4;
             for p in [p1, p2] {
-                canvas[p] = 70; canvas[p + 1] = 75; canvas[p + 2] = 85; canvas[p + 3] = 255;
+                canvas[p] = 48; canvas[p + 1] = 54; canvas[p + 2] = 64; canvas[p + 3] = 255;
             }
         }
     }
