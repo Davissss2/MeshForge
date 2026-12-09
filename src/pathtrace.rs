@@ -219,11 +219,23 @@ struct PtMat {
     metal: f32,
     clearcoat: f32,
     sss: f32,
+    transmission: f32,
+    ior: f32,
     bump_scale: f32,
     uv_scale: [f32; 2],
     tex: Option<Arc<TextureMaps>>,
     vfx: Option<Arc<VfxFrame>>,
     vfx_add: bool,
+}
+
+#[inline]
+fn sample_nearest_raw(buf: &[u8], w: u32, h: u32, u: f32, v: f32) -> [f32; 3] {
+    let uu = u.rem_euclid(1.0) * w as f32;
+    let vv = (1.0 - v).rem_euclid(1.0) * h as f32;
+    let x = (uu.floor() as u32).min(w.saturating_sub(1));
+    let y = (vv.floor() as u32).min(h.saturating_sub(1));
+    let i = (y as usize * w as usize + x as usize) * 4;
+    [buf[i] as f32 / 255.0, buf[i + 1] as f32 / 255.0, buf[i + 2] as f32 / 255.0]
 }
 
 #[inline]
@@ -449,6 +461,8 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
             metal: mat.metallic.clamp(0.0, 1.0),
             clearcoat: mat.clearcoat.clamp(0.0, 1.0),
             sss: mat.sss.clamp(0.0, 1.0),
+            transmission: mat.transmission.clamp(0.0, 1.0),
+            ior: mat.ior.clamp(1.0, 2.6),
             bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
             uv_scale: mat.uv_scale,
             tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
@@ -461,7 +475,7 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
         mats.push(PtMat {
             base: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
             emissive: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1,
-            clearcoat: 0.0, sss: 0.0, bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None, vfx: None, vfx_add: true,
+            clearcoat: 0.0, sss: 0.0, transmission: 0.0, ior: 1.5, bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None, vfx: None, vfx_add: true,
         });
     }
 
@@ -511,9 +525,14 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
     let eye = Vec3::from_arr(engine.state.camera.pos);
     let target = Vec3::from_arr(engine.state.camera.target);
     let fwd = (target - eye).norm();
-    let right = fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
-    let up = right.cross(fwd).norm();
+    let base_r = fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
+    let base_u = base_r.cross(fwd).norm();
+    let (rs, rc) = engine.state.camera.roll.to_radians().sin_cos();
+    let right = (base_r * rc + base_u * rs).norm();
+    let up = (base_u * rc - base_r * rs).norm();
     let tan_hf = (engine.state.camera.fov.to_radians() * 0.5).tan();
+    let focus_dist = (target - eye).len().max(0.2);
+    let dof_aperture = engine.state.camera.dof.clamp(0.0, 0.35);
     let aspect = w as f32 / h as f32;
     let env_name = engine.state.env.as_str();
 
@@ -567,11 +586,18 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
                             let ny = 1.0 - 2.0 * (py as f32 + rng.next_f32()) / h as f32;
                             let mut ro = eye;
                             let mut rd = (fwd + right * (nx * aspect * tan_hf) + up * (ny * tan_hf)).norm();
+                            if dof_aperture > 0.0005 {
+                                let ang = rng.next_f32() * std::f32::consts::TAU;
+                                let rad = rng.next_f32().sqrt() * dof_aperture;
+                                let focal_pt = eye + rd * focus_dist;
+                                ro = eye + right * (ang.cos() * rad) + up * (ang.sin() * rad);
+                                rd = (focal_pt - ro).norm();
+                            }
 
                             let mut throughput = [1.0f32; 3];
                             let mut rad = [0.0f32; 3];
 
-                            for bounce in 0..4u32 {
+                            for bounce in 0..6u32 {
                                 let mesh_hit = bvh_ref.intersect(ro, rd, 1e6);
                                 let mut floor_t = f32::INFINITY;
                                 if show_floor && rd.y < -1e-4 && ro.y > floor_y {
@@ -642,8 +668,9 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
                                 let tr = &bvh_ref.tris[ti];
                                 let w_b = 1.0 - u_b - v_b;
                                 let hp = ro + rd * t_hit;
-                                let mut gn = (tr.n0 * w_b + tr.n1 * u_b + tr.n2 * v_b).norm();
-                                if gn.dot(rd) > 0.0 { gn = -gn; }
+                                let raw_gn = (tr.n0 * w_b + tr.n1 * u_b + tr.n2 * v_b).norm();
+                                let front_face = raw_gn.dot(rd) < 0.0;
+                                let gn = if front_face { raw_gn } else { -raw_gn };
                                 let mut n = gn;
 
                                 let mat = &mats_ref[tr.mat_idx];
@@ -674,9 +701,27 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
                                 }
 
                                 let mut rough = mat.rough;
+                                let mut px_em = [0.0f32; 3];
                                 let albedo = if let Some(ref tm) = mat.tex {
-                                    let alb = srgb_to_lin(sample_bilinear_raw(&tm.albedo, tm.width, tm.height, uu, vv));
-                                    let r_map = sample_bilinear_raw(&tm.roughness, tm.width, tm.height, uu, vv)[0];
+                                    let raw_a = if tm.nearest {
+                                        sample_nearest_raw(&tm.albedo, tm.width, tm.height, uu, vv)
+                                    } else {
+                                        sample_bilinear_raw(&tm.albedo, tm.width, tm.height, uu, vv)
+                                    };
+                                    let alb = srgb_to_lin(raw_a);
+                                    if let Some(ref em_map) = tm.emissive {
+                                        let raw_e = if tm.nearest {
+                                            sample_nearest_raw(em_map, tm.width, tm.height, uu, vv)
+                                        } else {
+                                            sample_bilinear_raw(em_map, tm.width, tm.height, uu, vv)
+                                        };
+                                        px_em = srgb_to_lin(raw_e);
+                                    }
+                                    let r_map = if tm.nearest {
+                                        sample_nearest_raw(&tm.roughness, tm.width, tm.height, uu, vv)[0]
+                                    } else {
+                                        sample_bilinear_raw(&tm.roughness, tm.width, tm.height, uu, vv)[0]
+                                    };
                                     rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.05, 1.0);
                                     if mat.bump_scale > 0.01 {
                                         let ns = sample_bilinear_raw(&tm.normal, tm.width, tm.height, uu, vv);
@@ -701,7 +746,13 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
                                     alb_hits += 1.0;
                                 }
 
-                                if mat.em_int > 0.01 {
+                                if px_em[0] > 0.005 || px_em[1] > 0.005 || px_em[2] > 0.005 {
+                                    let er = px_em[0] * 2.2;
+                                    let eg = px_em[1] * 2.2;
+                                    let eb = px_em[2] * 2.2;
+                                    rad[0] += throughput[0] * er; rad[1] += throughput[1] * eg; rad[2] += throughput[2] * eb;
+                                    if bounce == 0 { em_acc[0] += er; em_acc[1] += eg; em_acc[2] += eb; }
+                                } else if mat.em_int > 0.01 {
                                     let er = mat.emissive[0] * mat.em_int * 2.2;
                                     let eg = mat.emissive[1] * mat.em_int * 2.2;
                                     let eb = mat.emissive[2] * mat.em_int * 2.2;
@@ -733,7 +784,7 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
                                             let cc_spec = if mat.clearcoat > 0.01 {
                                                 ndh.powf(260.0) * mat.clearcoat * (0.12 + 0.88 * (1.0 - hdv).powi(5)) * 2.2
                                             } else { 0.0 };
-                                            let diff_k = (1.0 - mat.metal * 0.88) / PI;
+                                            let diff_k = (1.0 - mat.metal * 0.88) * (1.0 - mat.transmission) / PI;
                                             for c in 0..3 {
                                                 let st = lerp_f32(1.0, albedo[c], mat.metal);
                                                 let brdf = albedo[c] * diff_k + st * spec + cc_spec;
@@ -744,6 +795,26 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
                                         let wrap = ((-ndl_raw) * 0.55 + 0.25) * mat.sss * 0.55;
                                         for c in 0..3 { rad[c] += throughput[c] * albedo[c] * lcol[c] * atten * wrap; }
                                     }
+                                }
+
+                                // Physical Dielectric Refraction (Snell's Law + Schlick Fresnel + Tinted Absorption)
+                                if mat.transmission > 0.01 && rng.next_f32() < mat.transmission {
+                                    let eta = if front_face { 1.0 / mat.ior } else { mat.ior };
+                                    let cos_t = (-rd.dot(n)).clamp(0.0, 1.0);
+                                    let sin2_t = eta * eta * (1.0 - cos_t * cos_t);
+                                    let r0 = ((1.0 - mat.ior) / (1.0 + mat.ior)).powi(2);
+                                    let schlick = r0 + (1.0 - r0) * (1.0 - cos_t).powi(5);
+                                    if sin2_t > 1.0 || rng.next_f32() < schlick {
+                                        let refl = (rd - n * (2.0 * rd.dot(n))).norm();
+                                        rd = sample_cone(refl, rough * rough * 0.35, &mut rng);
+                                        ro = hp + gn * 0.0025;
+                                    } else {
+                                        let refr = (rd * eta + n * (eta * cos_t - (1.0 - sin2_t).sqrt())).norm();
+                                        rd = sample_cone(refr, rough * rough * 0.35, &mut rng);
+                                        for c in 0..3 { throughput[c] *= lerp_f32(0.98, albedo[c].max(0.2), 0.32); }
+                                        ro = hp - gn * 0.0025;
+                                    }
+                                    continue;
                                 }
 
                                 let fres = (1.0 - ndv).powi(5);

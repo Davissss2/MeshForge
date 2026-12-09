@@ -162,8 +162,14 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
         });
 
         let mut mat_obj = json!({ "name": mat.id, "doubleSided": true });
-        if mat.opacity < 0.99 || mat.blend != "opaque" || mat.vfx.is_some() {
+        if mat.opacity < 0.99 || mat.blend != "opaque" || mat.vfx.is_some() || mat.transmission > 0.01 {
             mat_obj["alphaMode"] = json!("BLEND");
+        }
+        if mat.transmission > 0.01 {
+            mat_obj["extensions"] = json!({
+                "KHR_materials_transmission": { "transmissionFactor": mat.transmission },
+                "KHR_materials_ior": { "ior": mat.ior }
+            });
         }
         if mat.emissive_intensity > 0.01 {
             let s = mat.emissive_intensity.min(1.0);
@@ -197,9 +203,31 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             let img_a = images_json.len();
             images_json.push(json!({ "bufferView": bv_a, "mimeType": "image/png" }));
             let tex_a = textures_json.len();
-            textures_json.push(json!({ "source": img_a }));
+            let mut tex_obj = json!({ "source": img_a });
+            if recipe.nearest {
+                tex_obj["sampler"] = json!(0);
+            }
+            textures_json.push(tex_obj);
             pbr["baseColorFactor"] = json!([1.0, 1.0, 1.0, mat.opacity]);
             pbr["baseColorTexture"] = json!({ "index": tex_a });
+
+            let maps = crate::textures::get_cached_texture_maps(recipe);
+            if maps.emissive.is_some() {
+                let png_e = get_cached_texture_png(recipe, "emissive");
+                pad4(&mut bin, 0);
+                let bv_e = buffer_views.len();
+                let off_e = bin.len();
+                bin.extend_from_slice(&png_e);
+                buffer_views.push(json!({ "buffer": 0, "byteOffset": off_e, "byteLength": png_e.len() }));
+                let img_e = images_json.len();
+                images_json.push(json!({ "bufferView": bv_e, "mimeType": "image/png" }));
+                let tex_e = textures_json.len();
+                let mut em_tex_obj = json!({ "source": img_e });
+                if recipe.nearest { em_tex_obj["sampler"] = json!(0); }
+                textures_json.push(em_tex_obj);
+                mat_obj["emissiveFactor"] = json!([1.0, 1.0, 1.0]);
+                mat_obj["emissiveTexture"] = json!({ "index": tex_e });
+            }
 
             if recipe.bump > 0.01 {
                 let png_n = get_cached_texture_png(recipe, "normal");
@@ -674,12 +702,18 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
     if !textures_json.is_empty() {
         gltf["textures"] = json!(textures_json);
         gltf["images"] = json!(images_json);
+        if engine.state.materials.values().any(|m| m.texture.as_ref().map(|t| t.nearest).unwrap_or(false)) {
+            gltf["samplers"] = json!([{ "magFilter": 9728, "minFilter": 9728, "wrapS": 10497, "wrapT": 10497 }]);
+        }
     }
     if !skins_json.is_empty() {
         gltf["skins"] = json!(skins_json);
     }
     if !animations_json.is_empty() {
         gltf["animations"] = json!(animations_json);
+    }
+    if engine.state.materials.values().any(|m| m.transmission > 0.01) {
+        gltf["extensionsUsed"] = json!(["KHR_materials_transmission", "KHR_materials_ior"]);
     }
 
     let mut json_bytes = serde_json::to_vec(&gltf).unwrap_or_default();

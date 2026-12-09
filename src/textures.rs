@@ -21,6 +21,10 @@ pub struct TextureRecipe {
     pub bump: f32,
     pub seed: i32,
     pub res: u32,
+    #[serde(default)]
+    pub data: String,
+    #[serde(default)]
+    pub nearest: bool,
 }
 
 impl Default for TextureRecipe {
@@ -33,6 +37,8 @@ impl Default for TextureRecipe {
             bump: 0.6,
             seed: 1,
             res: 512,
+            data: String::new(),
+            nearest: false,
         }
     }
 }
@@ -48,6 +54,16 @@ impl TextureRecipe {
         if !kind_part.is_empty() {
             r.kind = kind_part.to_lowercase();
         }
+        if r.kind == "px" || r.kind == "pixel" {
+            r.kind = "px".into();
+            r.nearest = true;
+            r.bump = 0.0;
+            r.res = 0;
+            if let Some(params) = rest {
+                r.data = params.trim().to_string();
+            }
+            return r;
+        }
         if let Some(params) = rest {
             let mut color_idx = 0;
             for part in params.split(',').filter(|s| !s.is_empty()) {
@@ -56,9 +72,11 @@ impl TextureRecipe {
                         "s" | "scale" => r.scale = v.parse().unwrap_or(4.0),
                         "b" | "bump" => r.bump = v.parse().unwrap_or(0.6),
                         "seed" => r.seed = v.parse().unwrap_or(1),
-                        "res" => r.res = v.parse::<u32>().unwrap_or(512).clamp(32, 2048),
+                        "res" => r.res = v.parse::<u32>().unwrap_or(512).clamp(16, 2048),
                         "c1" => r.c1 = v.trim().to_string(),
                         "c2" => r.c2 = v.trim().to_string(),
+                        "filter" => r.nearest = v.trim().eq_ignore_ascii_case("nearest"),
+                        "nearest" | "px" => r.nearest = v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"),
                         _ => {}
                     }
                 } else {
@@ -75,12 +93,18 @@ impl TextureRecipe {
     }
 
     pub fn with_min_res(&self, min_res: u32) -> Self {
+        if self.kind == "px" {
+            return self.clone();
+        }
         let mut c = self.clone();
-        c.res = c.res.max(min_res).clamp(32, 2048);
+        c.res = c.res.max(min_res).clamp(16, 2048);
         c
     }
 
     pub fn format_compact(&self) -> String {
+        if self.kind == "px" {
+            return format!("px:{}", self.data);
+        }
         let mut out = format!("{}:{},{}", self.kind, self.c1, self.c2);
         if (self.scale - 4.0).abs() > 1e-3 {
             out.push_str(&format!(",s={}", fmt_num(self.scale)));
@@ -94,13 +118,19 @@ impl TextureRecipe {
         if self.res != 512 {
             out.push_str(&format!(",res={}", self.res));
         }
+        if self.nearest {
+            out.push_str(",filter=nearest");
+        }
         out
     }
 
     pub fn cache_key(&self) -> String {
+        if self.kind == "px" {
+            return format!("px|{}", self.data);
+        }
         format!(
-            "{}|{}|{}|{:.3}|{:.3}|{}|{}",
-            self.kind, self.c1, self.c2, self.scale, self.bump, self.seed, self.res
+            "{}|{}|{}|{:.3}|{:.3}|{}|{}|{}",
+            self.kind, self.c1, self.c2, self.scale, self.bump, self.seed, self.res, self.nearest
         )
     }
 }
@@ -116,6 +146,8 @@ pub struct TextureMaps {
     pub albedo: Vec<u8>,
     pub roughness: Vec<u8>,
     pub normal: Vec<u8>,
+    pub emissive: Option<Vec<u8>>,
+    pub nearest: bool,
 }
 
 static TEX_CACHE: OnceLock<Mutex<HashMap<String, Arc<TextureMaps>>>> = OnceLock::new();
@@ -153,6 +185,7 @@ pub fn get_cached_texture_png(recipe: &TextureRecipe, map_kind: &str) -> Arc<Vec
     let buf = match map_kind {
         "normal" => &maps.normal,
         "roughness" => &maps.roughness,
+        "emissive" => maps.emissive.as_deref().unwrap_or(&maps.albedo),
         _ => &maps.albedo,
     };
     let png = Arc::new(encode_png(maps.width, maps.height, buf));
@@ -574,8 +607,101 @@ fn eval_pattern(kind: &str, u: f32, v: f32, scale: f32, seed: i32) -> (f32, f32,
     }
 }
 
+fn generate_pixel_art_maps(data: &str) -> TextureMaps {
+    let (pal_str, grid_str) = match data.split_once('|') {
+        Some((p, g)) => (p, g),
+        None => (data, "0"),
+    };
+    let mut palette: Vec<([u8; 3], bool)> = Vec::new();
+    for tok in pal_str.split(',').filter(|s| !s.trim().is_empty()) {
+        let t = tok.trim();
+        let (em, hex) = if let Some(rest) = t.strip_prefix('!') {
+            (true, rest)
+        } else {
+            (false, t)
+        };
+        palette.push((hex_to_rgb(hex), em));
+    }
+    if palette.is_empty() {
+        palette.push(([180, 180, 180], false));
+    }
+    let has_emissive = palette.iter().any(|(_, em)| *em);
+
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for raw_row in grid_str.split('/').filter(|s| !s.is_empty()) {
+        let (row_body, repeat) = match raw_row.rsplit_once('*') {
+            Some((body, cnt)) if cnt.chars().all(|c| c.is_ascii_digit()) && !cnt.is_empty() => {
+                (body, cnt.parse::<usize>().unwrap_or(1).clamp(1, 128))
+            }
+            _ => (raw_row, 1),
+        };
+        let mut parsed = Vec::with_capacity(row_body.len());
+        for ch in row_body.chars() {
+            let idx = match ch {
+                '0'..='9' => (ch as u8 - b'0') as usize,
+                'a'..='z' => (ch as u8 - b'a' + 10) as usize,
+                'A'..='Z' => (ch as u8 - b'A' + 10) as usize,
+                _ => 0,
+            };
+            parsed.push(idx.min(palette.len() - 1));
+        }
+        if !parsed.is_empty() {
+            for _ in 0..repeat {
+                rows.push(parsed.clone());
+            }
+        }
+    }
+    if rows.is_empty() {
+        rows.push(vec![0]);
+    }
+    let w = rows.iter().map(|r| r.len()).max().unwrap_or(1).clamp(1, 512);
+    let h = rows.len().clamp(1, 512);
+
+    let mut albedo = vec![0u8; w * h * 4];
+    let mut roughness = vec![190u8; w * h * 4];
+    let mut normal = vec![128u8; w * h * 4];
+    let mut emissive = if has_emissive { Some(vec![0u8; w * h * 4]) } else { None };
+
+    for y in 0..h {
+        let row = &rows[y];
+        for x in 0..w {
+            let pidx = row[x.min(row.len() - 1)];
+            let (rgb, is_em) = palette[pidx];
+            let p4 = (y * w + x) * 4;
+            albedo[p4] = rgb[0];
+            albedo[p4 + 1] = rgb[1];
+            albedo[p4 + 2] = rgb[2];
+            albedo[p4 + 3] = 255;
+            roughness[p4 + 3] = 255;
+            normal[p4 + 2] = 255;
+            normal[p4 + 3] = 255;
+            if let Some(ref mut em_buf) = emissive {
+                if is_em {
+                    em_buf[p4] = rgb[0];
+                    em_buf[p4 + 1] = rgb[1];
+                    em_buf[p4 + 2] = rgb[2];
+                }
+                em_buf[p4 + 3] = 255;
+            }
+        }
+    }
+
+    TextureMaps {
+        width: w as u32,
+        height: h as u32,
+        albedo,
+        roughness,
+        normal,
+        emissive,
+        nearest: true,
+    }
+}
+
 fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
-    let size = recipe.res.clamp(32, 2048) as usize;
+    if recipe.kind == "px" {
+        return generate_pixel_art_maps(&recipe.data);
+    }
+    let size = recipe.res.clamp(16, 2048) as usize;
     let c1 = hex_to_rgb(&recipe.c1);
     let c2 = hex_to_rgb(&recipe.c2);
     let scale = recipe.scale.max(1.0);
@@ -669,7 +795,15 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
         }
     });
 
-    TextureMaps { width: size as u32, height: size as u32, albedo, roughness, normal }
+    TextureMaps {
+        width: size as u32,
+        height: size as u32,
+        albedo,
+        roughness,
+        normal,
+        emissive: None,
+        nearest: recipe.nearest,
+    }
 }
 
 fn crc32(bytes: &[u8]) -> u32 {

@@ -45,6 +45,7 @@ fn sample_backdrop(dir: Vec3, env: &str) -> [f32; 3] {
         "day" => ([0.22, 0.26, 0.30], [0.52, 0.68, 0.85], [0.16, 0.38, 0.78]),
         "neon" => ([0.025, 0.02, 0.055], [0.085, 0.042, 0.14], [0.02, 0.015, 0.06]),
         "clay" => ([0.18, 0.185, 0.20], [0.30, 0.31, 0.33], [0.22, 0.23, 0.25]),
+        "white" | "icon" => return [1.0, 1.0, 1.0],
         _ => ([0.065, 0.072, 0.085], [0.145, 0.158, 0.182], [0.075, 0.085, 0.105]),
     };
     let h_band = (-((d.y - 0.04) * 3.2).powi(2)).exp();
@@ -83,6 +84,16 @@ fn sample_ibl(dir: Vec3, rough: f32, env: &str) -> [f32; 3] {
     base[1] += (strip_col[1] * overhead * 0.95 + key_col[1] * key_panel + rim_col[1] * rim_panel) * att;
     base[2] += (strip_col[2] * overhead * 0.95 + key_col[2] * key_panel + rim_col[2] * rim_panel) * att;
     base
+}
+
+#[inline]
+fn sample_rgba_nearest(buf: &[u8], w: u32, h: u32, u: f32, v: f32) -> [f32; 3] {
+    let uu = u.rem_euclid(1.0) * w as f32;
+    let vv = (1.0 - v).rem_euclid(1.0) * h as f32;
+    let x = (uu.floor() as u32).min(w.saturating_sub(1));
+    let y = (vv.floor() as u32).min(h.saturating_sub(1));
+    let i = (y as usize * w as usize + x as usize) * 4;
+    [buf[i] as f32 / 255.0, buf[i + 1] as f32 / 255.0, buf[i + 2] as f32 / 255.0]
 }
 
 #[inline]
@@ -125,6 +136,7 @@ struct PreparedTri {
     wt: Vec3,
     uv: [[f32; 2]; 3],
     mat_idx: usize,
+    is_outline: bool,
 }
 
 struct PreparedMat {
@@ -135,6 +147,9 @@ struct PreparedMat {
     metal: f32,
     opacity: f32,
     blend: u8, // 0=opaque, 1=alpha, 2=add
+    shade: u8, // 0=pbr, 1=toon, 2=unlit
+    outline: f32,
+    bloom: f32,
     bump_scale: f32,
     uv_scale: [f32; 2],
     tex: Option<Arc<TextureMaps>>,
@@ -317,14 +332,17 @@ fn render_hdr_internal(
     fov: f32,
     min_tex_res: u32,
     shadow_res: usize,
-) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<f32>) {
-    let view = Mat4::look_at(eye, target, Vec3::new(0.0, 1.0, 0.0));
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<f32>, Vec<u8>) {
+    let cam_fwd = (target - eye).norm();
+    let base_right = cam_fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
+    let base_up = base_right.cross(cam_fwd).norm();
+    let (rs, rc) = engine.state.camera.roll.to_radians().sin_cos();
+    let cam_right = (base_right * rc + base_up * rs).norm();
+    let cam_up = (base_up * rc - base_right * rs).norm();
+
+    let view = Mat4::look_at(eye, target, cam_up);
     let proj = Mat4::perspective(fov, w as f32 / h as f32, 0.1, 200.0);
     let vp = proj.mul(view);
-
-    let cam_fwd = (target - eye).norm();
-    let cam_right = cam_fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
-    let cam_up = cam_right.cross(cam_fwd).norm();
     let tan_half_fov = (fov.to_radians() * 0.5).tan();
     let aspect = w as f32 / h as f32;
 
@@ -344,10 +362,16 @@ fn render_hdr_internal(
             if mat.blend == "alpha" { 1 } else { 2 }
         } else if mat.blend == "add" {
             2
-        } else if mat.blend == "alpha" || mat.opacity < 0.99 {
+        } else if mat.blend == "alpha" || mat.opacity < 0.99 || mat.transmission > 0.05 {
             1
         } else {
             0
+        };
+        let eff_opacity = if mat.transmission > 0.05 { (1.0 - mat.transmission * 0.72).clamp(0.18, 0.92) } else { mat.opacity.clamp(0.0, 1.0) };
+        let shade = match mat.shade.as_str() {
+            "unlit" | "flat" | "pixel" => 2,
+            "toon" | "cel" => 1,
+            _ => 0,
         };
         mats.push(PreparedMat {
             base_lin: srgb_to_lin(hex_to_rgb_f32(&mat.color)),
@@ -355,8 +379,11 @@ fn render_hdr_internal(
             em_int: mat.emissive_intensity,
             rough: mat.roughness.clamp(0.06, 1.0),
             metal: mat.metallic.clamp(0.0, 1.0),
-            opacity: mat.opacity.clamp(0.0, 1.0),
+            opacity: eff_opacity,
             blend,
+            shade,
+            outline: mat.outline.max(0.0),
+            bloom: mat.bloom.clamp(0.0, 3.0),
             bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
             uv_scale: mat.uv_scale,
             tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
@@ -368,7 +395,8 @@ fn render_hdr_internal(
         mats.push(PreparedMat {
             base_lin: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
             em_lin: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1,
-            opacity: 1.0, blend: 0, bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None, vfx: None,
+            opacity: 1.0, blend: 0, shade: 0, outline: 0.0, bloom: 1.0,
+            bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None, vfx: None,
         });
     }
 
@@ -449,8 +477,64 @@ fn render_hdr_internal(
                 inv_w: [iw0, iw1, iw2], inv_area: 1.0 / area,
                 min_x, max_x, min_y, max_y,
                 wp: [p0, p1, p2], wn: [wnrm[i0], wnrm[i1], wnrm[i2]], wt, uv: [uv0, uv1, uv2], mat_idx,
+                is_outline: false,
             };
             if is_fx { fx_tris.push(prepared); } else { tris.push(prepared); }
+        }
+
+        // Watertight Inverted-Hull Ink Outline (welded smooth normals -> zero corner gaps!)
+        let outline_w = mats[mat_idx].outline;
+        if outline_w > 0.0005 && !is_fx && !wpos.is_empty() {
+            let mut weld_n: HashMap<(i32, i32, i32), Vec3> = HashMap::new();
+            let qkey = |v: Vec3| ((v.x * 500.0).round() as i32, (v.y * 500.0).round() as i32, (v.z * 500.0).round() as i32);
+            for t in mesh_arc.indices.chunks_exact(3) {
+                let (p0, p1, p2) = (wpos[t[0] as usize], wpos[t[1] as usize], wpos[t[2] as usize]);
+                let fn_raw = (p1 - p0).cross(p2 - p0);
+                let l = fn_raw.len();
+                if l > 1e-7 {
+                    let fn_u = fn_raw * (1.0 / l);
+                    for p in [p0, p1, p2] {
+                        let e = weld_n.entry(qkey(p)).or_insert(Vec3::ZERO);
+                        *e = *e + fn_u;
+                    }
+                }
+            }
+            for t in mesh_arc.indices.chunks_exact(3) {
+                let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+                let (p0, p1, p2) = (wpos[i0], wpos[i1], wpos[i2]);
+                let n0 = weld_n.get(&qkey(p0)).copied().unwrap_or(wnrm[i0]).norm();
+                let n1 = weld_n.get(&qkey(p1)).copied().unwrap_or(wnrm[i1]).norm();
+                let n2 = weld_n.get(&qkey(p2)).copied().unwrap_or(wnrm[i2]).norm();
+                let (op0, op1, op2) = (p0 + n0 * outline_w, p1 + n1 * outline_w, p2 + n2 * outline_w);
+                let c0 = vp.transform_vec4(op0.x, op0.y, op0.z, 1.0);
+                let c1 = vp.transform_vec4(op1.x, op1.y, op1.z, 1.0);
+                let c2 = vp.transform_vec4(op2.x, op2.y, op2.z, 1.0);
+                if c0[3] <= 0.05 || c1[3] <= 0.05 || c2[3] <= 0.05 { continue; }
+                let (iw0, iw1, iw2) = (1.0 / c0[3], 1.0 / c1[3], 1.0 / c2[3]);
+                let sx0 = (c0[0] * iw0 * 0.5 + 0.5) * w as f32;
+                let sy0 = (0.5 - c0[1] * iw0 * 0.5) * h as f32;
+                let sx1 = (c1[0] * iw1 * 0.5 + 0.5) * w as f32;
+                let sy1 = (0.5 - c1[1] * iw1 * 0.5) * h as f32;
+                let sx2 = (c2[0] * iw2 * 0.5 + 0.5) * w as f32;
+                let sy2 = (0.5 - c2[1] * iw2 * 0.5) * h as f32;
+                let area = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
+                // Backfaces ONLY (in screen Y-down coords, CCW frontfaces have area < 0, backfaces have area > 0!)
+                if area <= 1e-4 { continue; }
+                if sx0.max(sx1).max(sx2) < 0.0 || sx0.min(sx1).min(sx2) >= w as f32 { continue; }
+                if sy0.max(sy1).max(sy2) < 0.0 || sy0.min(sy1).min(sy2) >= h as f32 { continue; }
+                let min_x = sx0.min(sx1).min(sx2).floor().max(0.0) as usize;
+                let max_x = sx0.max(sx1).max(sx2).ceil().min((w - 1) as f32) as usize;
+                let min_y = sy0.min(sy1).min(sy2).floor().max(0.0) as usize;
+                let max_y = sy0.max(sy1).max(sy2).ceil().min((h - 1) as f32) as usize;
+                if min_x > max_x || min_y > max_y { continue; }
+                tris.push(PreparedTri {
+                    sx: [sx0, sx1, sx2], sy: [sy0, sy1, sy2], sz: [c0[2] * iw0, c1[2] * iw1, c2[2] * iw2],
+                    inv_w: [iw0, iw1, iw2], inv_area: 1.0 / area,
+                    min_x, max_x, min_y, max_y,
+                    wp: [op0, op1, op2], wn: [n0, n1, n2], wt: Vec3::new(1.0, 0.0, 0.0),
+                    uv: [[0.0; 2]; 3], mat_idx, is_outline: true,
+                });
+            }
         }
     }
 
@@ -459,14 +543,16 @@ fn render_hdr_internal(
     let srad = if shadow_tris.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
     let shadow_map = build_shadow_map(&shadow_tris, key_dir, scenter, srad, shadow_res);
     let floor_y = if shadow_tris.is_empty() { 0.0 } else { bmin.y.min(0.0) };
-    let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty();
     let env_name = engine.state.env.as_str();
+    let is_white_env = env_name == "white" || env_name == "icon";
+    let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty() && !is_white_env;
 
     let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
     let rows_per_band = (h + threads - 1) / threads;
     let mut hdr = vec![[0.0f32; 3]; w * h];
     let mut em_buf = vec![[0.0f32; 3]; w * h];
     let mut depth = vec![f32::INFINITY; w * h];
+    let mut flags = vec![0u8; w * h];
 
     let tris_ref = &tris;
     let fx_tris_ref = &fx_tris;
@@ -493,10 +579,11 @@ fn render_hdr_internal(
 
     thread::scope(|scope| {
         let mut band_y = 0usize;
-        for ((hdr_chunk, em_chunk), z_chunk) in hdr
+        for (((hdr_chunk, em_chunk), z_chunk), fl_chunk) in hdr
             .chunks_mut(rows_per_band * w)
             .zip(em_buf.chunks_mut(rows_per_band * w))
             .zip(depth.chunks_mut(rows_per_band * w))
+            .zip(flags.chunks_mut(rows_per_band * w))
         {
             let y_start = band_y;
             let band_h = hdr_chunk.len() / w;
@@ -594,6 +681,13 @@ fn render_hdr_internal(
                             if z >= z_chunk[lidx] || z < -1.0 { continue; }
                             z_chunk[lidx] = z;
 
+                            if tri.is_outline {
+                                hdr_chunk[lidx] = [0.0006, 0.0005, 0.0014];
+                                em_chunk[lidx] = [0.0; 3];
+                                fl_chunk[lidx] = 3; // UNLIT | OBJECT
+                                continue;
+                            }
+
                             let pc0 = w0 * tri.inv_w[0];
                             let pc1 = w1 * tri.inv_w[1];
                             let pc2 = w2 * tri.inv_w[2];
@@ -606,18 +700,42 @@ fn render_hdr_internal(
                             let v = (tri.uv[0][1] * b0 + tri.uv[1][1] * b1 + tri.uv[2][1] * b2) * mat.uv_scale[1];
 
                             let mut rough = mat.rough;
+                            let mut px_em_lin = [0.0f32; 3];
+                            let mut has_px_em = false;
                             let albedo = if let Some(ref tm) = mat.tex {
-                                let c = srgb_to_lin(sample_rgba_bilinear(&tm.albedo, tm.width, tm.height, u, v));
-                                let r_map = sample_rgba_bilinear(&tm.roughness, tm.width, tm.height, u, v)[0];
-                                rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.06, 1.0);
-                                if mat.bump_scale > 0.01 {
-                                    let ns = sample_rgba_bilinear(&tm.normal, tm.width, tm.height, u, v);
-                                    let amp = (mat.bump_scale * 0.42).min(0.45);
-                                    let tx = (ns[0] * 2.0 - 1.0) * amp;
-                                    let ty = (ns[1] * 2.0 - 1.0) * amp;
-                                    let t_vec = (tri.wt - n * tri.wt.dot(n)).norm();
-                                    let b_vec = n.cross(t_vec);
-                                    n = (n + t_vec * tx + b_vec * ty).norm();
+                                let raw_c = if tm.nearest {
+                                    sample_rgba_nearest(&tm.albedo, tm.width, tm.height, u, v)
+                                } else {
+                                    sample_rgba_bilinear(&tm.albedo, tm.width, tm.height, u, v)
+                                };
+                                let c = srgb_to_lin(raw_c);
+                                if let Some(ref em_map) = tm.emissive {
+                                    let raw_em = if tm.nearest {
+                                        sample_rgba_nearest(em_map, tm.width, tm.height, u, v)
+                                    } else {
+                                        sample_rgba_bilinear(em_map, tm.width, tm.height, u, v)
+                                    };
+                                    if raw_em[0] > 0.01 || raw_em[1] > 0.01 || raw_em[2] > 0.01 {
+                                        px_em_lin = srgb_to_lin(raw_em);
+                                        has_px_em = true;
+                                    }
+                                }
+                                if mat.shade != 2 {
+                                    let r_map = if tm.nearest {
+                                        sample_rgba_nearest(&tm.roughness, tm.width, tm.height, u, v)[0]
+                                    } else {
+                                        sample_rgba_bilinear(&tm.roughness, tm.width, tm.height, u, v)[0]
+                                    };
+                                    rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.06, 1.0);
+                                    if mat.bump_scale > 0.01 {
+                                        let ns = sample_rgba_bilinear(&tm.normal, tm.width, tm.height, u, v);
+                                        let amp = (mat.bump_scale * 0.42).min(0.45);
+                                        let tx = (ns[0] * 2.0 - 1.0) * amp;
+                                        let ty = (ns[1] * 2.0 - 1.0) * amp;
+                                        let t_vec = (tri.wt - n * tri.wt.dot(n)).norm();
+                                        let b_vec = n.cross(t_vec);
+                                        n = (n + t_vec * tx + b_vec * ty).norm();
+                                    }
                                 }
                                 c
                             } else {
@@ -626,6 +744,62 @@ fn render_hdr_internal(
 
                             let view_dir = (eye - wp).norm();
                             if n.dot(view_dir) < 0.0 { n = -n; }
+
+                            if mat.shade == 2 {
+                                // Exact crisp pixel-art / unlit shading (preserves exact palette & jet-black ink!)
+                                let kdir = key_dir.norm();
+                                let face_shade = if has_px_em || mat.em_int > 0.01 {
+                                    1.0
+                                } else {
+                                    let ndl = n.dot(kdir);
+                                    if ndl > 0.35 { 1.0 } else if ndl > -0.15 { 0.88 } else { 0.72 }
+                                };
+                                let mut r = albedo[0] * face_shade;
+                                let mut g = albedo[1] * face_shade;
+                                let mut b = albedo[2] * face_shade;
+                                if has_px_em {
+                                    r = px_em_lin[0]; g = px_em_lin[1]; b = px_em_lin[2];
+                                    em_chunk[lidx] = [px_em_lin[0] * mat.bloom, px_em_lin[1] * mat.bloom, px_em_lin[2] * mat.bloom];
+                                } else if mat.em_int > 0.01 {
+                                    let er = mat.em_lin[0] * mat.em_int;
+                                    let eg = mat.em_lin[1] * mat.em_int;
+                                    let eb = mat.em_lin[2] * mat.em_int;
+                                    r = (r + er).min(1.0); g = (g + eg).min(1.0); b = (b + eb).min(1.0);
+                                    em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
+                                } else {
+                                    em_chunk[lidx] = [0.0; 3];
+                                }
+                                hdr_chunk[lidx] = [r, g, b];
+                                fl_chunk[lidx] = 3; // UNLIT | OBJECT
+                                continue;
+                            }
+
+                            fl_chunk[lidx] = 2; // OBJECT (lit)
+
+                            if mat.shade == 1 {
+                                // Crisp 3-band Cel/Toon shading
+                                let kdir = key_dir.norm();
+                                let ndl = n.dot(kdir);
+                                let band = if ndl > 0.45 { 1.06 } else if ndl > 0.02 { 0.78 } else { 0.50 };
+                                let mut r = albedo[0] * band;
+                                let mut g = albedo[1] * band;
+                                let mut b = albedo[2] * band;
+                                if has_px_em {
+                                    r = px_em_lin[0] * 1.15; g = px_em_lin[1] * 1.15; b = px_em_lin[2] * 1.15;
+                                    em_chunk[lidx] = [px_em_lin[0] * mat.bloom, px_em_lin[1] * mat.bloom, px_em_lin[2] * mat.bloom];
+                                } else if mat.em_int > 0.01 {
+                                    let er = mat.em_lin[0] * mat.em_int * 1.4;
+                                    let eg = mat.em_lin[1] * mat.em_int * 1.4;
+                                    let eb = mat.em_lin[2] * mat.em_int * 1.4;
+                                    r += er; g += eg; b += eb;
+                                    em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
+                                } else {
+                                    em_chunk[lidx] = [0.0; 3];
+                                }
+                                hdr_chunk[lidx] = [r, g, b];
+                                fl_chunk[lidx] = 3; // crisp cel display curve
+                                continue;
+                            }
 
                             let ndv = n.dot(view_dir).max(0.001);
                             let refl = (n * (2.0 * ndv) - view_dir).norm();
@@ -667,12 +841,18 @@ fn render_hdr_internal(
                             }
 
                             // Write ONLY true emissive energy to dedicated bloom buffer (0 specular fireflies!)
-                            if mat.em_int > 0.01 {
+                            if has_px_em {
+                                let er = px_em_lin[0] * 1.8;
+                                let eg = px_em_lin[1] * 1.8;
+                                let eb = px_em_lin[2] * 1.8;
+                                r += er; g += eg; b += eb;
+                                em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
+                            } else if mat.em_int > 0.01 {
                                 let er = mat.em_lin[0] * mat.em_int * 2.0;
                                 let eg = mat.em_lin[1] * mat.em_int * 2.0;
                                 let eb = mat.em_lin[2] * mat.em_int * 2.0;
                                 r += er; g += eg; b += eb;
-                                em_chunk[lidx] = [er, eg, eb];
+                                em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
                             } else {
                                 em_chunk[lidx] = [0.0; 3];
                             }
@@ -785,10 +965,10 @@ fn render_hdr_internal(
         }
     });
 
-    (hdr, em_buf, depth)
+    (hdr, em_buf, depth, flags)
 }
 
-fn apply_ssao(hdr: &mut [[f32; 3]], depth: &[f32], w: usize, h: usize) {
+fn apply_ssao(hdr: &mut [[f32; 3]], depth: &[f32], flags: &[u8], w: usize, h: usize) {
     let offsets: [(i32, i32); 12] = [
         (2, 0), (-2, 0), (0, 2), (0, -2),
         (5, 3), (-5, 3), (5, -3), (-5, -3),
@@ -831,8 +1011,80 @@ fn apply_ssao(hdr: &mut [[f32; 3]], depth: &[f32], w: usize, h: usize) {
     });
 
     for i in 0..hdr.len() {
+        if (flags[i] & 1) != 0 { continue; }
         let a = ao[i];
         hdr[i][0] *= a; hdr[i][1] *= a; hdr[i][2] *= a;
+    }
+}
+
+// Soft 2D UI drop-shadow for `env icon` (pure white studio card with crisp silhouette shadow!)
+fn apply_icon_drop_shadow(hdr: &mut [[f32; 3]], flags: &[u8], w: usize, h: usize) {
+    let bw = (w / 4).max(32);
+    let bh = (h / 4).max(32);
+    let mut mask = vec![0.0f32; bw * bh];
+    for by in 0..bh {
+        let sy0 = by * h / bh;
+        let sy1 = ((by + 1) * h / bh).min(h).max(sy0 + 1);
+        for bx in 0..bw {
+            let sx0 = bx * w / bw;
+            let sx1 = ((bx + 1) * w / bw).min(w).max(sx0 + 1);
+            let mut acc = 0.0f32;
+            let mut n = 0.0f32;
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    if (flags[sy * w + sx] & 2) != 0 { acc += 1.0; }
+                    n += 1.0;
+                }
+            }
+            mask[by * bw + bx] = if n > 0.0 { acc / n } else { 0.0 };
+        }
+    }
+    let mut tmp = vec![0.0f32; bw * bh];
+    let weights = [0.10f32, 0.22, 0.36, 0.22, 0.10];
+    for _ in 0..3 {
+        for y in 0..bh {
+            for x in 0..bw {
+                let mut a = 0.0f32;
+                for (k, &wt) in weights.iter().enumerate() {
+                    let sx = (x as i32 + k as i32 - 2).clamp(0, bw as i32 - 1) as usize;
+                    a += mask[y * bw + sx] * wt;
+                }
+                tmp[y * bw + x] = a;
+            }
+        }
+        for y in 0..bh {
+            for x in 0..bw {
+                let mut a = 0.0f32;
+                for (k, &wt) in weights.iter().enumerate() {
+                    let sy = (y as i32 + k as i32 - 2).clamp(0, bh as i32 - 1) as usize;
+                    a += tmp[sy * bw + x] * wt;
+                }
+                mask[y * bw + x] = a;
+            }
+        }
+    }
+    let off_x = (bw as f32 * 0.022).max(1.5);
+    let off_y = (bh as f32 * 0.032).max(2.0);
+    for y in 0..h {
+        let fy = ((y as f32 / h as f32) * (bh - 1) as f32 - off_y).clamp(0.0, (bh - 1) as f32);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(bh - 1);
+        let ty = fy - y0 as f32;
+        for x in 0..w {
+            let idx = y * w + x;
+            if (flags[idx] & 2) != 0 { continue; }
+            let fx = ((x as f32 / w as f32) * (bw - 1) as f32 - off_x).clamp(0.0, (bw - 1) as f32);
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(bw - 1);
+            let tx = fx - x0 as f32;
+            let s = lerp_f32(
+                lerp_f32(mask[y0 * bw + x0], mask[y0 * bw + x1], tx),
+                lerp_f32(mask[y1 * bw + x0], mask[y1 * bw + x1], tx),
+                ty,
+            );
+            let shade = (1.0 - s * 0.24).clamp(0.72, 1.0);
+            hdr[idx] = [shade, shade, (shade + s * 0.015).min(1.0)];
+        }
     }
 }
 
@@ -942,27 +1194,50 @@ pub fn render_rgba_with_cam_ex(
     let rw = out_w * scale;
     let rh = out_h * scale;
 
-    let (mut hdr, em_buf, depth) = render_hdr_internal(engine, rw, rh, eye, target, fov, min_tex_res, shadow_res);
-    apply_ssao(&mut hdr, &depth, rw, rh);
+    let env_name = engine.state.env.as_str();
+    let is_white_env = env_name == "white" || env_name == "icon";
+    let (mut hdr, em_buf, depth, flags) = render_hdr_internal(engine, rw, rh, eye, target, fov, min_tex_res, shadow_res);
+    apply_ssao(&mut hdr, &depth, &flags, rw, rh);
     apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
+    if env_name == "icon" {
+        apply_icon_drop_shadow(&mut hdr, &flags, rw, rh);
+    }
 
     let mut fb = vec![0u8; out_w * out_h * 4];
     for y in 0..out_h {
         let ny = (y as f32 / out_h as f32) * 2.0 - 1.0;
         for x in 0..out_w {
             let nx = (x as f32 / out_w as f32) * 2.0 - 1.0;
-            let vig = 1.0 - (nx * nx + ny * ny) * 0.06;
+            let vig = if is_white_env { 1.0 } else { 1.0 - (nx * nx + ny * ny) * 0.06 };
             let mut avg = [0.0f32; 3];
+            let mut direct_cnt = 0usize;
             for sy in 0..scale {
                 for sx in 0..scale {
-                    let p = hdr[(y * scale + sy) * rw + (x * scale + sx)];
+                    let sidx = (y * scale + sy) * rw + (x * scale + sx);
+                    let p = hdr[sidx];
+                    let fl = flags[sidx];
+                    if (fl & 1) != 0 || (is_white_env && (fl & 2) == 0) {
+                        direct_cnt += 1;
+                    }
                     avg[0] += p[0]; avg[1] += p[1]; avg[2] += p[2];
                 }
             }
-            let inv = vig / (scale * scale) as f32;
-            let r = clamp01(aces_tonemap(avg[0] * inv * 1.08)).powf(1.0 / 2.2);
-            let g = clamp01(aces_tonemap(avg[1] * inv * 1.08)).powf(1.0 / 2.2);
-            let b = clamp01(aces_tonemap(avg[2] * inv * 1.08)).powf(1.0 / 2.2);
+            let total_s = (scale * scale) as f32;
+            let (r, g, b) = if direct_cnt * 2 >= scale * scale {
+                let inv = 1.0 / total_s;
+                (
+                    clamp01(avg[0] * inv).powf(1.0 / 2.2),
+                    clamp01(avg[1] * inv).powf(1.0 / 2.2),
+                    clamp01(avg[2] * inv).powf(1.0 / 2.2),
+                )
+            } else {
+                let inv = vig / total_s;
+                (
+                    clamp01(aces_tonemap(avg[0] * inv * 1.08)).powf(1.0 / 2.2),
+                    clamp01(aces_tonemap(avg[1] * inv * 1.08)).powf(1.0 / 2.2),
+                    clamp01(aces_tonemap(avg[2] * inv * 1.08)).powf(1.0 / 2.2),
+                )
+            };
             let p4 = (y * out_w + x) * 4;
             fb[p4] = (r * 255.0) as u8;
             fb[p4 + 1] = (g * 255.0) as u8;

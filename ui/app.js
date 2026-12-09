@@ -743,7 +743,7 @@
   gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
   gl.bindVertexArray(null);
 
-  function loadGlTexture(url) {
+  function loadGlTexture(url, nearest = false) {
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([180, 180, 180, 255]));
@@ -751,28 +751,36 @@
     img.onload = () => {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-      gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      if (nearest) {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      } else {
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      }
     };
     img.src = url;
     return tex;
   }
 
   function recipeToStr(r) {
-    return r ? `${r.kind}:${r.c1},${r.c2},s=${r.scale},b=${r.bump},seed=${r.seed},res=${r.res || 256}` : "";
+    if (!r) return "";
+    if (r.kind === "px") return `px:${r.data || ""}`;
+    return `${r.kind}:${r.c1},${r.c2},s=${r.scale},b=${r.bump},seed=${r.seed},res=${r.res || 256}${r.nearest ? ",filter=nearest" : ""}`;
   }
 
   function getMatTextures(mat) {
     if (!mat || !mat.texture) return null;
     const key = recipeToStr(mat.texture);
+    const isNearest = !!mat.texture.nearest || mat.texture.kind === "px";
     if (!state.texCache.has(key)) {
       const enc = encodeURIComponent(key);
       state.texCache.set(key, {
-        albedo: loadGlTexture(`/api/tex?r=${enc}&map=albedo`),
-        normal: loadGlTexture(`/api/tex?r=${enc}&map=normal`),
+        albedo: loadGlTexture(`/api/tex?r=${enc}&map=albedo`, isNearest),
+        normal: loadGlTexture(`/api/tex?r=${enc}&map=normal`, isNearest),
       });
     }
     return state.texCache.get(key);
@@ -1061,7 +1069,8 @@
       gl.uniform1f(gl.getUniformLocation(progMesh, "uEmissiveInt"), mat.emissive_intensity || 0);
       gl.uniform1f(gl.getUniformLocation(progMesh, "uRough"), mat.roughness ?? 0.55);
       gl.uniform1f(gl.getUniformLocation(progMesh, "uMetal"), mat.metallic ?? 0.1);
-      gl.uniform1f(gl.getUniformLocation(progMesh, "uOpacity"), mat.opacity ?? 1.0);
+      const effOp = (mat.transmission || 0) > 0.05 ? Math.max(0.22, 1.0 - mat.transmission * 0.72) : (mat.opacity ?? 1.0);
+      gl.uniform1f(gl.getUniformLocation(progMesh, "uOpacity"), effOp);
       gl.uniform2fv(gl.getUniformLocation(progMesh, "uUvScale"), mat.uv_scale || [1, 1]);
       gl.uniform1i(gl.getUniformLocation(progMesh, "uShadeMode"), shadeIdx);
       gl.uniform1i(gl.getUniformLocation(progMesh, "uSelected"), m.id === state.selectedId ? 1 : 0);
@@ -1593,6 +1602,7 @@
     $("matRough").value = mat.roughness; $("valRough").textContent = Number(mat.roughness).toFixed(2);
     $("matMetal").value = mat.metallic; $("valMetal").textContent = Number(mat.metallic).toFixed(2);
     $("matEmInt").value = mat.emissive_intensity; $("valEmInt").textContent = Number(mat.emissive_intensity).toFixed(2);
+    if ($("matTransm")) { $("matTransm").value = mat.transmission || 0; $("valTransm").textContent = Number(mat.transmission || 0).toFixed(2); }
     if (mat.texture) {
       $("texKind").value = mat.texture.kind;
       $("texC1").value = mat.texture.c1.slice(0, 7); $("texC2").value = mat.texture.c2.slice(0, 7);
@@ -1765,11 +1775,12 @@
     execDsl(`mat ${id} #77aaff r=0.4 m=0.3`, false).then(() => { $("texMatSelect").value = id; loadMatEditor(id); switchTab("mat"); });
   };
   $("texMatSelect").addEventListener("change", (e) => loadMatEditor(e.target.value));
-  ["matRough", "matMetal", "matEmInt", "texScale", "texBump"].forEach((id) => {
-    $(id).addEventListener("input", () => {
+  ["matRough", "matMetal", "matEmInt", "matTransm", "texScale", "texBump"].forEach((id) => {
+    $(id)?.addEventListener("input", () => {
       $("valRough").textContent = Number($("matRough").value).toFixed(2);
       $("valMetal").textContent = Number($("matMetal").value).toFixed(2);
       $("valEmInt").textContent = Number($("matEmInt").value).toFixed(2);
+      if ($("valTransm")) $("valTransm").textContent = Number($("matTransm").value).toFixed(2);
       $("valTexScale").textContent = $("texScale").value;
       $("valTexBump").textContent = Number($("texBump").value).toFixed(2);
     });
@@ -1778,7 +1789,8 @@
   $("btnApplyMat").onclick = () => {
     const id = $("texMatSelect").value;
     if (!id) return;
-    execDsl(`mat ${id} ${$("matColor").value} r=${$("matRough").value} m=${$("matMetal").value} e=${$("matEmissive").value} ei=${$("matEmInt").value} tex=${buildTexRecipeFromUI()}`, false);
+    const tr = $("matTransm") ? ` tr=${$("matTransm").value}` : "";
+    execDsl(`mat ${id} ${$("matColor").value} r=${$("matRough").value} m=${$("matMetal").value} e=${$("matEmissive").value} ei=${$("matEmInt").value}${tr} tex=${buildTexRecipeFromUI()}`, false);
   };
 
   // AAA VFX Studio Events

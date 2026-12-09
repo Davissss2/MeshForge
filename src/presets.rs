@@ -29,6 +29,9 @@ pub fn list_presets() -> Vec<(&'static str, &'static str)> {
         ("dungeon_kit", "Modular AAA dungeon room with navmesh floor, pillars, twin fire/smoke torches, chest & rune altar"),
         ("vfx_lightning", "AAA thunderstrike VFX column: flowmap distortion + twin lightning bolts + interval shockwave + sparks"),
         ("vfx_heal", "AAA RPG healing sanctuary aura: emerald-gold rune circle + light beam + shield dome + rising motes"),
+        ("crystal_potion", "Path-traced physical refractive glass RPG mana potion (tr=0.92, IOR=1.52, DoF) + glowing elixir"),
+        ("knight_banner", "Medieval war banner with Verlet cloth wind simulation, gold spear pole & blazing brazier"),
+        ("pixel_cannon", "Pixel-art triangular sci-fi plasma cannon with px: GL_NEAREST textures, unlit cel-ink outline & icon drop-shadow"),
     ]
 }
 
@@ -751,6 +754,96 @@ emitter heal_motes magic @0,0.22,0 rad=1.05 count=42 life=2.0 speed=0.95 grav=0.
 anim heal_circle ry=24 speed=1.0
 timeline dur=3.0 t=0.6
 cam @4.0,2.45,4.8 -> 0,1.12,0 fov=40"#),
+
+        "crystal_potion" => Some(r#"clear; env night
+light key dir @5,8,6 c=#fff4e4 i=1.45
+light rim dir @-5,4,-4 c=#55ccff i=1.15
+light potion_pt point @0,0.75,0.45 c=#00d4ff i=1.6
+mat oak #4e331f r=0.68 m=0.05 tex=wood:#5c3c24,#331e10,s=4,b=0.3
+mat glass #dcf8ff r=0.03 m=0.0 cc=1.0 tr=0.96 ior=1.50
+mat elixir #0098ee r=0.08 m=0.0 e=#00aaff ei=1.15 tr=0.35 ior=1.33
+mat cork #a87b4b r=0.88 m=0.0 tex=noise:#b88a58,#7d5630,s=6,b=0.45
+mat gold #e0b44a r=0.2 m=0.95
+# Carved Pedestal + Smooth Refractive Crystal Flask + Deep Glowing Mana Elixir + Gold Collar + Cork
+rcyl coaster 0.85,0.95,0.12,0.03,44 @0,0.06,0 m=oak
+lathe flask 0,0.12;0.38,0.12;0.54,0.24;0.63,0.42;0.66,0.62;0.63,0.84;0.54,1.04;0.38,1.20;0.24,1.34;0.22,1.62;0.29,1.69;0.22,1.72;0.17,1.62;0.18,1.34;0.33,1.18;0.48,1.02;0.56,0.82;0.58,0.62;0.56,0.44;0.48,0.28;0.34,0.18;0,0.18 48 @0,0,0 m=glass
+lathe liquid 0,0.20;0.34,0.20;0.47,0.32;0.54,0.48;0.55,0.66;0.52,0.84;0.44,0.96;0.26,0.94;0,0.95 44 @0,0,0 m=elixir
+torus collar 0.23,0.038,16,40 @0,1.34,0 m=gold
+rcyl stopper 0.16,0.13,0.28,0.02,28 @0,1.74,0 m=cork
+sphere mote1 0.035 @-0.78,1.18,0.32 m=elixir
+sphere mote2 0.028 @0.84,1.42,-0.15 m=elixir
+sphere mote3 0.032 @0.68,0.72,0.65 m=elixir
+sphere mote4 0.025 @-0.62,1.58,-0.25 m=elixir
+cam @2.55,1.62,3.15 -> 0,0.90,0 fov=38 dof=0.024"#),
+
+        "knight_banner" => Some(r#"clear; env sunset
+light key dir @5,8,6 c=#ffdfb8 i=1.45
+light rim dir @-6,4,-4 c=#7799ff i=0.9
+light ember_pt point @0.6,0.7,0.6 c=#ff6611 i=1.8
+mat stone #3e424c r=0.82 m=0.05 tex=cobble:#525866,#292d34,s=4,b=0.65
+mat gold #e0b244 r=0.22 m=0.95
+mat steel #b8c4d2 r=0.26 m=0.9 tex=brushed:#cfdbe8,#8b98a8,s=3,b=0.16
+mat cloth_red #a61420 r=0.84 m=0.04 tex=fabric:#b81826,#7a0c14,s=6,b=0.25
+# Stone Pedestal + Steel Pole + Gold Spearhead + Verlet Cloth Wind-Simulated Banner!
+rcyl base 0.72,0.88,0.22,0.04,32 @0,0.11,0 m=stone
+cyl pole 0.045,0.055,3.2,20 @0,1.72,0 m=steel
+cone spear 0.11,0.38,16 @0,3.45,0 m=gold
+cyl crossbar 0.032,0.032,1.55,16 @0,2.95,0.06 r=0,0,90 m=gold
+sphere finial_l 0.065 @-0.78,2.95,0.06 m=gold
+sphere finial_r 0.065 @0.78,2.95,0.06 m=gold
+plane banner_cloth 1.32,2.05,18,24 @0,1.92,0.08 r=90,0,0 m=cloth_red
+mod banner_cloth cloth:2.4,9.8,36,0.5
+emitter war_embers fire @0.65,0.25,0.45 rad=0.35 count=32 life=1.4 speed=1.15 grav=0.8 size=0.055,0.012 c1=#ffee66 c2=#ff3300 i=2.2
+cam @3.48,2.22,4.48 -> 0,1.72,0.15 fov=40"#),
+
+        "pixel_cannon" => Some(r#"clear; env icon
+mat ink #07060d shade=unlit bloom=0 outline=0.034
+mat ink_heavy #07060d shade=unlit bloom=0 outline=0.044
+mat muz_left #8482b2 shade=unlit bloom=0 tex=px:#07060d,#eaecff,#c8cce8,#8684b4,#6a6696,#484470,#120e1e|00000000000000/02222222222220/02444444444420/02446446446420/02445445445420/02444444444420/02446446446420/02445445445420/02444444444420/02333333332220/02222221111110/01111111111110/02222222222220/00000000000000
+mat muz_bot #605c8e shade=unlit bloom=0 tex=px:#07060d,#7c78aa,#605c8e,#484472,#2c284c,#100c1c|00000000000000/01111111111110/01222222222210/01235223522310/01234223422310/01222222222210/01235223522310/01234223422310/01222222222210/01235223522310/01234223422310/01222222222210/01333333333310/00000000000000
+mat muz_front_face #8c8ebc shade=unlit bloom=0 tex=px:#b0b4e0,#8c8ebc,#6a6898|00001111/00011122/00111222/01112222/11122222/11222222
+mat cyan_glow #24f4ff e=#24f4ff ei=1.0 shade=unlit bloom=0
+mat cyan_collar #24f4ff shade=unlit bloom=0 outline=0.026 tex=px:#07060d,!#80fcff,!#24f2ff,!#04c6e4|000000/111111/222222*5/333333*2/000000
+mat body_left #8c8cb8 shade=unlit bloom=0 tex=px:#07060d,!#68fbff,!#1eeeff,#064866,#dce0f8,#a6a8d2,#7876a4,#262242|0000000000000000000000000000/0000000000000000000000000000/0013131313131313131313131300/0023232323232323232323232300*4/0013131313131313131313131300/0000000000000000000000000000/0057657657657657657657657500*3/0000000000000000000000000000/0444444444444444444444444440/0555555555555555555555555550/0000000000000000000000000000
+mat body_bot #545082 shade=unlit bloom=0 tex=px:#07060d,#6e6aa0,#565284,#403c6a,#2a264c|000000000000/011111111110/022222222220/044444444440/033333333330/044444444440/022222222220/044444444440/033333333330/044444444440/022222222220/044444444440/033333333330/044444444440/022222222220/044444444440/033333333330/044444444440/022222222220/044444444440/033333333330/044444444440/022222222220/044444444440/033333333330/044444444440/022222222220/044444444440/033333333330/044444444440/022222222220/000000000000
+mat rear_bot #8480b4 shade=unlit bloom=0 tex=px:#07060d,#b2b2dc,#8682b6,#625e92|0000000000/0111111110/0222222220*6/0333333330/0000000000
+mat breech_left #8480b0 shade=unlit bloom=0 tex=px:#07060d,#dce0f8,#a6a8d2,#7c78aa,#201c38|00000000000000/02222222222220/03434343434330*3/03333333333330/02424242424220*2/00000000000000/01111111111110/02222222222220/00000000000000
+mat canister_mat #9698c2 shade=unlit bloom=0 outline=0.028 tex=px:#07060d,#d4d8f2,#9a9cc6,!#78fcff,!#1ceeff,#26223e,#9a9ac4|00000000/11111111*2/22222222/00000000/33333333/44444444*3/00000000/55555555*2/00000000/66666666*2/00000000
+mat can_cap #302e48 shade=unlit bloom=0 outline=0.028 tex=px:#07060d,#6a6a92,#2c2a44|000000/011110/012210/012210/011110/000000
+mat stock_body #70346a shade=unlit bloom=0 outline=0.028 tex=px:#07060d,#9c5892,#72366c,#4a1e46,#2c102a|00000000/01111110/02222220*5/03333330*2/04444440/00000000
+mat stock_left #70346a shade=unlit bloom=0 tex=px:#07060d,#a6609c,#763a70,#4c2048,#2e122c,!#2ef7ff|000000000000/011111111110/012200222220/012050222220*6/012200222220/023333333330/034444444440/000000000000
+mat grip_mat #642c60 shade=unlit bloom=0 outline=0.024 tex=px:#07060d,#94508a,#662e62,#3e183c,#200a20|00000000/01111110/04444440/02222220/04444440/01111110/04444440/02222220/04444440/03333330/00000000
+mat pommel_mat #5c325e shade=unlit bloom=0 outline=0.026 tex=px:#07060d,#9a94be,#7a74a2,#4c244a,#2a1028|00000000/03333330/01111110/02222220/04444440/00000000
+mat trig_mat #1c0c20 shade=unlit bloom=0 outline=0.020
+pivot gun @0,0,0 r=-28,0,0
+extrude muz_core -0.57,-0.35;0.57,-0.35;0.0,0.63 0.86 @0,0,1.42 m=ink_heavy parent=gun
+quad muz_l 0.84,1.12 @-0.294,0.145,1.42 r=0,-90,-30 m=muz_left parent=gun
+quad muz_b 1.12,0.84 @0,-0.358,1.42 r=90,0,0 m=muz_bot parent=gun
+extrude muz_front_lav -0.43,-0.26;0.43,-0.26;0.0,0.48 0.03 @0,0,1.855 m=muz_front_face parent=gun
+extrude muz_front_blk -0.29,-0.17;0.29,-0.17;0.0,0.33 0.03 @0,0,1.870 m=ink parent=gun
+extrude muz_front_cyan -0.19,-0.11;0.19,-0.11;0.0,0.22 0.03 @0,0,1.882 m=cyan_glow parent=gun
+extrude collar_tri -0.54,-0.33;0.54,-0.33;0.0,0.60 0.23 @0,0,0.88 m=cyan_collar parent=gun
+extrude body_front_lip -0.61,-0.37;0.61,-0.37;0.0,0.68 0.14 @0,0,0.72 m=ink_heavy parent=gun
+extrude body_core -0.59,-0.35;0.59,-0.35;0.0,0.66 1.40 @0,0,0.02 m=ink parent=gun
+quad body_l 1.56,1.14 @-0.304,0.158,-0.10 r=0,-90,-30 m=body_left parent=gun
+quad body_b 1.14,1.32 @0,-0.359,0.02 r=90,0,0 m=body_bot parent=gun
+extrude body_rear_lip -0.59,-0.35;0.59,-0.35;0.0,0.65 0.18 @0,0,-0.72 m=ink_heavy parent=gun
+extrude rear_belly -0.51,-0.26;0.51,-0.26;0.0,0.55 0.72 @0,0.0,-1.08 m=ink parent=gun
+quad rear_belly_b 0.98,0.72 @0,-0.275,-1.04 r=90,0,0 m=rear_bot parent=gun
+extrude breech_core -0.49,-0.27;0.49,-0.27;0.0,0.54 0.64 @0,0.0,-1.36 m=ink parent=gun
+quad breech_l 0.64,0.94 @-0.253,0.138,-1.36 r=0,-90,-30 m=breech_left parent=gun
+cyl can_front 0.195,0.195,0.75,10 @-0.44,0.39,-1.18 r=0,0,60 m=canister_mat parent=gun
+cyl can_front_cap 0.205,0.205,0.055,10 @-0.77,0.58,-1.18 r=0,0,60 m=can_cap parent=gun
+cyl can_rear  0.195,0.195,0.75,10 @-0.44,0.39,-1.60 r=0,0,60 m=canister_mat parent=gun
+cyl can_rear_cap  0.205,0.205,0.055,10 @-0.77,0.58,-1.60 r=0,0,60 m=can_cap parent=gun
+box stock 0.44,0.96,0.58 @0,-0.41,-1.92 m=stock_body parent=gun
+quad stock_l 0.56,0.94 @-0.228,-0.41,-1.92 r=0,-90,0 m=stock_left parent=gun
+box trig_box 0.36,0.20,0.42 @0,-0.35,-1.40 m=trig_mat parent=gun
+quad trig_dot_l 0.10,0.08 @-0.188,-0.33,-1.34 r=0,-90,0 m=cyan_glow parent=gun
+box grip 0.27,0.54,0.30 @0,-0.70,-1.42 r=0,0,0 m=grip_mat parent=gun
+box pommel 0.42,0.22,0.48 @0,-1.05,-1.42 r=0,0,0 m=pommel_mat parent=gun
+light key dir @-3,4,6 c=#ffffff i=1.2
+cam @-2.96,0.48,3.82 -> -0.06,-0.10,0.02 fov=43 roll=3"#),
 
         _ => None,
     }

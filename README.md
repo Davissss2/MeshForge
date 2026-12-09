@@ -16,7 +16,7 @@
 [![Binary](https://img.shields.io/badge/Single%20Binary-~2.0%20MB-22d3ee)](#benchmarks)
 [![RAM](https://img.shields.io/badge/Headless%20RAM-~8%20MB-3ddc84)](#benchmarks)
 [![Engines](https://img.shields.io/badge/Export-Godot%204%20%7C%20Unreal%205%20%7C%20Roblox-ff6600)](#multi-engine-game-export-godot-4--unreal-5--roblox)
-[![Presets](https://img.shields.io/badge/Presets-27%20Built--In-f39c12)](#visual-showcase)
+[![Presets](https://img.shields.io/badge/Presets-30%20Built--In-f39c12)](#visual-showcase)
 [![PBR](https://img.shields.io/badge/PBR%20Textures-22%20Procedural%202K-a855f7)](#procedural-pbr-texture-lab-22-materials)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-e67e22)](#mcp-integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -55,7 +55,14 @@
 | <img src="docs/demo-boss-dragon.gif" width="290" alt="Rigged Lava Drake Boss" /> | <img src="docs/demo-sci-fi-rifle.png" width="290" alt="FPS Plasma Rifle" /> | <img src="docs/demo-dungeon-kit.png" width="290" alt="Modular Fantasy Dungeon Kit" /> |
 | *Quadruped SDF rig + molten breath VFX + burst embers* | *Beveled chassis + holo-sight + `socket_muzzle` + flash* | *NavMesh floor + twin fire torches + morph loot chest* |
 
-### 3. BVH Path-Traced Organic SDF, Catmull-Rom Lofting & Balanced-BSP CSG
+### 3. Pixel-Art `GL_NEAREST` + Cel-Ink Outlines, Physical Glass Refraction & Verlet Cloth Physics
+
+| Pixel-Art Plasma Cannon (`preset pixel_cannon`) | Refractive Mana Potion (`preset crystal_potion`) | Verlet Cloth Banner (`preset knight_banner`) |
+| :---: | :---: | :---: |
+| <img src="docs/demo-pixel-cannon.png" width="290" alt="Pixel-Art Triangular Plasma Cannon" /> | <img src="docs/demo-crystal-potion.png" width="290" alt="Path-Traced Refractive Crystal Mana Potion" /> | <img src="docs/demo-knight-banner.png" width="290" alt="Verlet Cloth Wind-Simulated Knight Banner" /> |
+| *`px:` nearest-neighbor bitmaps + watertight `outline` ink + `env icon`* | *Snell dielectric glass (`tr=0.96 ior=1.5`) + thin-lens `dof` + `KHR_materials_transmission`* | *Verlet PBD `cloth` wind sim + cobble PBR + 3D embers* |
+
+### 4. BVH Path-Traced Organic SDF, Catmull-Rom Lofting & Balanced-BSP CSG
 
 | Lofted GT Supercar (`preset car`) | Stylized Cartoon Oak (`preset tree`) | Cartoon Forest Diorama (`preset forest`) |
 | :---: | :---: | :---: |
@@ -108,10 +115,11 @@ Click **Godot 4**, **UE5**, **Roblox**, or **Sync** in the Desktop Studio — or
 - **Ultra-Compact Micro-DSL**: Author beveled, CSG-carved, rigged, animated, VFX-layered assets in **100–900 tokens** instead of 100,000+ raw OBJ tokens (**99%+ token savings**).
 - **AAA Layered VFX Compositor**: Stack unlimited procedural layers (`fbm`, `flames`, `voronoi`, `ridged`, `ring`, `slash`, `swirl`, `sparks`, `hex`, `radial`, `gradient`, `scanline`) with `add` / `alpha` / `mul` / `screen` / `erode` / **`distort` (flowmap)** blending, UV pan/rotate/polar mapping, `start`/`dur`/`interval` loop triggers, alpha dissolve + HDR `edge_glow`, 8 built-in templates (`fireball`, `slash`, `portal`, `shockwave`, `lightning`, `aura`, `poison`, `blackhole`), and 4x4/8x8 flipbook export.
 - **Character Rigging & Animation**: 1-command `humanoid` (19 bones), **`r15`** (exact 15 Roblox R15 bones), **`mixamo`** (19 `mixamorig:*` bones), and `quadruped` (15 bones) skeletons, `root_motion` bone, L/R-isolated smooth Linear Blend Skinning (`bind`), rigid bone prop attachments (`attach`), 2-bone CCD IK (`ik`), Morph Targets (`morph`), keyframe timeline (`clip`, `key`, `event`), and 6 universal animation presets (`idle`, `walk`, `run`, `slash`, `jump`, `wave`).
-- **31 Procedural Primitives + `.glb`/`.obj` Import**: Implicit **SDF Surface Nets** (`sdf`), **Catmull-Rom `loft`**, **Balanced-BSP CSG** (`bool`), VFX meshes (`vfx_quad`, `vfx_arc`, `vfx_dome`, `vfx_cone`, `vfx_ring`), `decimate` Auto-LOD modifier, and **native `.glb`/`.obj` import** to rig/optimize external models.
+- **33 Procedural Primitives + `.glb`/`.obj` Import + 3D Sculpt Brushes & Cloth**: Implicit **SDF Surface Nets** (`sdf`), **Catmull-Rom `loft`**, **Balanced-BSP CSG** (`bool`), VFX meshes, `quad`/`pivot` group nodes, `decimate` Auto-LOD, **Verlet PBD `cloth` physics**, **3D sculpt `brush`** (`inflate`/`dent`/`smooth`/`grab`), and **native `.glb`/`.obj` import**.
+- **Stylized Pixel-Art & Cel-Ink Pipeline**: Inline `px:<palette>|<rows>` bitmap textures with per-pixel emissive masks and native **`GL_NEAREST`** sampling (CPU, WebGL2 & glTF 2.0 `samplers`), watertight welded-normal **inverted-hull `outline` ink**, `shade=unlit|toon|pbr`, zero-bleed `bloom=0`, and pure-white soft-shadow `env icon` renders.
 - **Dual Pure-Rust CPU Renderers + Live 60 FPS WebGL2 Studio**:
-  - **Fast GGX Studio Rasterizer** (2x SSAA + PCF Soft Shadows + SSAO + Additive VFX + 3D Particles + Gaussian Bloom + 4-View Sheets)
-  - **Mini-Cycles BVH Path Tracer (`--pathtrace`)** (4-bounce GI + Clearcoat + SSS + Joint-Bilateral À-Trous Denoiser)
+  - **Fast GGX Studio Rasterizer** (2x SSAA + PCF Soft Shadows + SSAO + Inverted-Hull Ink Outlines + Additive VFX + 3D Particles + Gaussian Bloom + 4-View Sheets)
+  - **Mini-Cycles BVH Path Tracer (`--pathtrace`)** (6-bounce GI + Physical Snell Glass Refraction `tr`/`ior` + Thin-Lens `dof` + Clearcoat + SSS + Joint-Bilateral À-Trous Denoiser)
   - **Embedded Zero-Dep Desktop Studio (`meshforge`)**: 60 FPS GPU multi-layer VFX shader, 32-bone GPU vertex skinning, 3D physics particles, X-Ray skeleton & hitbox/socket/RGB gizmo overlays, Blender `G`/`R`/`S` + `X`/`Y`/`Z` modal transforms, interactive Timeline scrubber, VFX/Rig tabs, Direct Folder **Sync**, and live bidirectional SSE sync with MCP.
 
 ---

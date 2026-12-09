@@ -453,4 +453,34 @@ mod tests {
         assert!(rep.errors.is_empty());
         assert!(eng.state.rigs["m"].bones.iter().any(|b| b.name == "mixamorig:Hips"));
     }
+
+    #[test]
+    fn test_glass_cloth_and_sculpt_brush() {
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec("preset crystal_potion");
+        assert!(rep.errors.is_empty());
+        let glb = export_glb(&eng);
+        let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let gstr = std::str::from_utf8(&glb[20..20 + jlen]).unwrap();
+        assert!(gstr.contains("KHR_materials_transmission"));
+
+        let mut eng2 = SceneEngine::empty();
+        let rep2 = eng2.exec("preset knight_banner; brush banner_cloth inflate @0,1.8,0.2 r=0.4 s=0.1");
+        assert!(rep2.errors.is_empty(), "errors: {:?}", rep2.errors);
+    }
+
+    #[test]
+    fn test_pixel_art_outline_and_cannon_preset() {
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec("preset pixel_cannon");
+        assert!(rep.errors.is_empty(), "pixel_cannon errors: {:?}", rep.errors);
+        assert_eq!(eng.state.env, "icon");
+        let glb = export_glb(&eng);
+        let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let gstr = std::str::from_utf8(&glb[20..20 + jlen]).unwrap();
+        assert!(gstr.contains("\"magFilter\":9728"), "expected GL_NEAREST sampler in GLB");
+        assert!(gstr.contains("emissiveTexture"), "expected per-pixel emissiveTexture in GLB");
+        let png = crate::render::render_png(&eng, 256, 256);
+        assert!(png.len() > 2000 && &png[0..4] == b"\x89PNG");
+    }
 }

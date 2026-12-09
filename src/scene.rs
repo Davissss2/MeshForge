@@ -27,16 +27,38 @@ pub struct MaterialDef {
     pub clearcoat: f32,
     #[serde(default)]
     pub sss: f32,
+    #[serde(default)]
+    pub transmission: f32, // 0..1 physical dielectric glass/water refraction
+    #[serde(default = "default_ior")]
+    pub ior: f32,
     pub texture: Option<TextureRecipe>,
     pub uv_scale: [f32; 2],
     #[serde(default)]
     pub vfx: Option<String>,
     #[serde(default = "default_blend")]
     pub blend: String, // opaque | alpha | add
+    #[serde(default = "default_shade")]
+    pub shade: String, // pbr | toon | unlit
+    #[serde(default)]
+    pub outline: f32, // >0 inverted-hull ink outline width
+    #[serde(default = "default_one")]
+    pub bloom: f32, // emissive bloom multiplier (0=crisp no-bleed)
 }
 
 fn default_blend() -> String {
     "opaque".into()
+}
+
+fn default_shade() -> String {
+    "pbr".into()
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+fn default_ior() -> f32 {
+    1.5
 }
 
 impl MaterialDef {
@@ -51,10 +73,15 @@ impl MaterialDef {
             opacity: 1.0,
             clearcoat: 0.0,
             sss: 0.0,
+            transmission: 0.0,
+            ior: 1.5,
             texture: None,
             uv_scale: [1.0, 1.0],
             vfx: None,
             blend: "opaque".into(),
+            shade: "pbr".into(),
+            outline: 0.0,
+            bloom: 1.0,
         }
     }
 }
@@ -128,6 +155,10 @@ pub struct CameraDef {
     pub pos: [f32; 3],
     pub target: [f32; 3],
     pub fov: f32,
+    #[serde(default)]
+    pub dof: f32,
+    #[serde(default)]
+    pub roll: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -180,6 +211,8 @@ impl Default for SceneState {
                 pos: [4.2, 3.0, 4.8],
                 target: [0.0, 0.8, 0.0],
                 fov: 45.0,
+                dof: 0.0,
+                roll: 0.0,
             },
             version: 1,
             vfx_stacks: BTreeMap::new(),
@@ -321,7 +354,7 @@ impl SceneEngine {
             "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
             | "ring" | "lathe" | "extrude" | "tube" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
-            | "terrain" | "gear" | "arch" | "stairs" | "text"
+            | "terrain" | "gear" | "arch" | "stairs" | "text" | "quad" | "empty" | "pivot" | "group"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
@@ -394,6 +427,7 @@ impl SceneEngine {
             "morph" | "blendshape" => self.cmd_morph(&tokens[1..]),
             "event" | "notify" => self.cmd_event(&tokens[1..]),
             "emitter" | "particles" => self.cmd_emitter(&tokens[1..]),
+            "brush" => self.cmd_brush(&tokens[1..]),
             // --- AI-SUPERPOWER & PRO BLENDER COMMANDS ---
             "bool" | "csg" => self.cmd_bool(&tokens[1..]),
             "ground" | "drop" => self.cmd_ground(&tokens[1..]),
@@ -811,6 +845,8 @@ impl SceneEngine {
                     "o" | "opacity" => entry.opacity = v.parse::<f32>().unwrap_or(1.0).clamp(0.05, 1.0),
                     "cc" | "clearcoat" => entry.clearcoat = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
                     "sss" => entry.sss = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
+                    "tr" | "transmission" | "glass" => entry.transmission = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
+                    "ior" => entry.ior = v.parse::<f32>().unwrap_or(1.5).clamp(1.0, 2.6),
                     "tex" | "texture" => {
                         entry.texture = if v == "none" || v == "-" { None } else { Some(TextureRecipe::parse(v)) };
                     }
@@ -837,6 +873,21 @@ impl SceneEngine {
                             _ => "opaque".into(),
                         };
                     }
+                    "shade" => {
+                        entry.shade = match v.to_lowercase().as_str() {
+                            "unlit" | "flat" | "pixel" => "unlit".into(),
+                            "toon" | "cel" => "toon".into(),
+                            _ => "pbr".into(),
+                        };
+                    }
+                    "unlit" => {
+                        if v != "0" && !v.eq_ignore_ascii_case("false") { entry.shade = "unlit".into(); }
+                    }
+                    "toon" | "cel" => {
+                        if v != "0" && !v.eq_ignore_ascii_case("false") { entry.shade = "toon".into(); }
+                    }
+                    "outline" | "ink" => entry.outline = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.25),
+                    "bloom" => entry.bloom = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 3.0),
                     _ => {}
                 }
             }
@@ -949,6 +1000,8 @@ impl SceneEngine {
                 match k.to_lowercase().as_str() {
                     "fov" => self.state.camera.fov = v.parse::<f32>().unwrap_or(45.0).clamp(15.0, 110.0),
                     "target" | "t" => self.state.camera.target = parse_vec3(v),
+                    "dof" | "aperture" => self.state.camera.dof = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.35),
+                    "roll" => self.state.camera.roll = v.parse::<f32>().unwrap_or(0.0).clamp(-180.0, 180.0),
                     _ => {}
                 }
             }
@@ -1463,6 +1516,41 @@ impl SceneEngine {
         Ok(())
     }
 
+    // Local 3D Sculpt Brush: `brush <objId> <inflate|dent|smooth|grab> @x,y,z [r=0.35] [s=0.08] [dir=dx,dy,dz]`
+    fn cmd_brush(&mut self, args: &[String]) -> Result<(), String> {
+        let obj_id = args.first().ok_or("usage: brush <objId> <inflate|dent|smooth|grab> @x,y,z [r=0.35] [s=0.08]")?;
+        let mode = args.get(1).map(|s| s.as_str()).unwrap_or("inflate");
+        let mut world_pt = [0.0f32; 3];
+        let mut radius = 0.35f32;
+        let mut strength = 0.08f32;
+        let mut dir = [0.0f32, 1.0, 0.0];
+        for tok in args.get(2..).unwrap_or(&[]) {
+            if let Some(rest) = tok.strip_prefix('@') { world_pt = parse_vec3(rest); }
+            else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "r" | "rad" | "radius" => radius = v.parse::<f32>().unwrap_or(0.35).max(0.02),
+                    "s" | "str" | "strength" => strength = v.parse::<f32>().unwrap_or(0.08),
+                    "dir" | "d" => dir = parse_vec3(v),
+                    _ => {}
+                }
+            }
+        }
+        let obj_idx = self.state.objects.iter().position(|o| o.id == *obj_id).ok_or("object not found")?;
+        let obj_clone = self.state.objects[obj_idx].clone();
+        let wm = self.rest_world_matrix(obj_id);
+        let inv_wm = wm.inverse();
+        let center_local = inv_wm.transform_point(Vec3::from_arr(world_pt));
+        let dir_local = inv_wm.transform_normal(Vec3::from_arr(dir));
+        let mut m = (*self.get_object_mesh(&obj_clone)).clone();
+        crate::mesh::apply_sculpt_brush(&mut m, mode, center_local, radius, strength, dir_local);
+        let ckey = self.register_custom_mesh(m);
+        let obj = &mut self.state.objects[obj_idx];
+        obj.kind = "custom".into();
+        obj.params = vec![ckey];
+        obj.mods.clear();
+        Ok(())
+    }
+
     pub fn active_clip(&self) -> Option<&AnimClip> {
         self.state.clips.get(&self.state.timeline.active_clip)
     }
@@ -1612,6 +1700,10 @@ impl SceneEngine {
             if mat.opacity < 0.99 { s.push_str(&format!(" o={}", fmt_f(mat.opacity))); }
             if mat.clearcoat > 0.01 { s.push_str(&format!(" cc={}", fmt_f(mat.clearcoat))); }
             if mat.sss > 0.01 { s.push_str(&format!(" sss={}", fmt_f(mat.sss))); }
+            if mat.transmission > 0.01 { s.push_str(&format!(" tr={} ior={}", fmt_f(mat.transmission), fmt_f(mat.ior))); }
+            if mat.shade != "pbr" { s.push_str(&format!(" shade={}", mat.shade)); }
+            if mat.outline > 0.0005 { s.push_str(&format!(" outline={}", fmt_f(mat.outline))); }
+            if (mat.bloom - 1.0).abs() > 0.01 { s.push_str(&format!(" bloom={}", fmt_f(mat.bloom))); }
             if let Some(ref tex) = mat.texture { s.push_str(&format!(" tex={}", tex.format_compact())); }
             if let Some(ref vfx) = mat.vfx { s.push_str(&format!(" vfx={} blend={}", vfx, mat.blend)); }
             lines.push(s);
@@ -1700,12 +1792,15 @@ impl SceneEngine {
         if !self.state.clips.is_empty() || !self.state.vfx_stacks.is_empty() {
             lines.push(format!("timeline dur={} t={} clip={}", fmt_f(self.state.timeline.duration), fmt_f(self.state.timeline.time), self.state.timeline.active_clip));
         }
-        lines.push(format!(
+        let mut cam_line = format!(
             "cam @{} -> {} fov={}",
             fmt_v3(self.state.camera.pos),
             fmt_v3(self.state.camera.target),
             fmt_f(self.state.camera.fov)
-        ));
+        );
+        if self.state.camera.dof > 0.001 { cam_line.push_str(&format!(" dof={}", fmt_f(self.state.camera.dof))); }
+        if self.state.camera.roll.abs() > 0.01 { cam_line.push_str(&format!(" roll={}", fmt_f(self.state.camera.roll))); }
+        lines.push(cam_line);
         lines.join("\n")
     }
 
@@ -1763,15 +1858,16 @@ impl SceneEngine {
 
 pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~340 tokens)
 Commands separated by `;` or newline.
-Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|capsule|ico|dodeca|ring|lathe|extrude|tube|spring|loft|sdf|terrain|gear|arch|stairs|text|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring
+Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|quad|pivot|capsule|ico|dodeca|ring|lathe|extrude|tube|spring|loft|sdf|terrain|gear|arch|stairs|text|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring
 Syntax: `<prim> <id> [params] [@x,y,z] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
-Modifiers (`mod <id> <spec>`): `subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|decimate:0.5|uv:box,1|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
+Modifiers (`mod <id> <spec>`): `subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|decimate:0.5|cloth:1.4,9.8,28|uv:box,1|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
+Sculpt Brush: `brush <id> inflate|dent|smooth|grab @x,y,z [r=0.35 s=0.08]`
 Game Ready (Godot/UE5/Roblox): `collider <id|all> box|convex|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `event <clip> <t> <name> [arg]`, `emitter <id> sparks|fire|smoke|magic|burst|snow @x,y,z [count=52 interval=1.2]`, `import <id> path.glb|path.obj`, `rig <id> root_motion`
 CSG & Layout: `bool union|sub|inter <A> <B> [out]`, `ground <id|all> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz]`, `fit <id> w,h,d`, `join <out> a,b`, `scatter <src> on <surf> N [seed]`
-Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2,s=4,b=0.6] [vfx=stackId blend=add|alpha]`
+Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [tr=0..1 ior=1.5] [shade=pbr|toon|unlit] [outline=0.03] [bloom=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2|px:#pal|rows] [vfx=stackId blend=add|alpha]`
 VFX Stack (AAA layered): `vfx <id> template fireball|slash|portal|shockwave|lightning|aura`, `vfx <id> add <lid> <fbm|voronoi|ridged|ring|radial|slash|swirl|flames|sparks|hex> [blend=add|alpha|mul|screen|erode|distort] [c1=#hex c2=#hex pan=u,v rot=deg polar=1 warp=0.2 start=0 dur=1.2 interval=1.8 erode=0.6 edge=1.2 i=2.5]`, `vfx <id> bind <matId>`
 Rig & Anim: `rig <id> humanoid|r15|mixamo|quadruped [h=1.8] [@x,y,z]`, `bind <obj|all> <rigId>`, `attach <obj> <rig:bone>`, `pose <rig> <bone> r=rx,ry,rz`, `ik <rig> <bone> @x,y,z`, `anim_preset <rig> idle|walk|run|slash|jump|wave`, `clip <name> dur=2`, `key <obj|rig:bone> pos|rot|scale <t> x,y,z [ease=smooth]`, `time <sec>`
-Scene: `move|rot|scale <id> x,y,z`, `clone <src> <new> [@x,y,z]`, `del|hide|show <id>`, `parent <c> <p>`, `light <id> dir|point @x,y,z c=#hex i=1.5`, `cam @x,y,z -> tx,ty,tz fov=45`, `env studio|sunset|night|day|clay|neon`, `preset <name>`, `clear`, `undo`, `redo`."#;
+Scene: `move|rot|scale <id> x,y,z`, `clone <src> <new> [@x,y,z]`, `del|hide|show <id>`, `parent <c> <p>`, `light <id> dir|point @x,y,z c=#hex i=1.5`, `cam @x,y,z -> tx,ty,tz fov=45 [dof=0.04 roll=0]`, `env studio|sunset|night|day|clay|neon|white|icon`, `preset <name>`, `clear`, `undo`, `redo`."#;
 
 fn split_statements(script: &str) -> Vec<String> {
     let mut out = Vec::new();
