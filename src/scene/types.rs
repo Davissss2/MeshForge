@@ -165,6 +165,8 @@ pub struct SceneObject {
     pub collider: Option<String>, // box|convex|trimesh|capsule|hitbox|hurtbox|navmesh
     #[serde(default)]
     pub morphs: Vec<MorphDef>,
+    #[serde(default)]
+    pub is_ref: bool, // ghost visual guide (e.g. ref_rig roblox_r6) -> rendered but skipped on export/audit
 }
 
 impl SceneObject {
@@ -245,6 +247,8 @@ pub struct SceneState {
     pub emitters: Vec<EmitterDef>,
     #[serde(default)]
     pub fog: Option<FogDef>,
+    #[serde(default)]
+    pub groups: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for SceneState {
@@ -293,6 +297,7 @@ impl Default for SceneState {
             sockets: Vec::new(),
             emitters: Vec::new(),
             fog: None,
+            groups: BTreeMap::new(),
         }
     }
 }

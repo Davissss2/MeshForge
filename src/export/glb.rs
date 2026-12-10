@@ -36,7 +36,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
     let mut pending_obj_parents: Vec<(usize, Option<String>)> = Vec::new();
 
     for obj in &engine.state.objects {
-        if !obj.visible { continue; }
+        if !obj.visible || obj.is_ref { continue; }
         let raw_mesh = engine.get_object_mesh(obj);
         if raw_mesh.positions.is_empty() || raw_mesh.indices.is_empty() { continue; }
         let mat_idx = *mat_index_map.get(&obj.material).unwrap_or(&0);

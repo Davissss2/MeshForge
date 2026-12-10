@@ -103,6 +103,37 @@ impl SceneEngine {
         (color_override, em_int, opacity)
     }
 
+    /// Resolve animated `(color_override, emissive_intensity, opacity)` for a specific object at time `t`.
+    /// Checks object-level tracks (`key <obj> opacity|emissive|color`) first, then falls back to `mat:<mat.id>`.
+    pub fn resolved_object_mat_at(&self, obj: &SceneObject, mat: &MaterialDef, t: f32) -> (Option<[f32; 3]>, f32, f32) {
+        let (mut col_ov, mut em_i, mut op) = self.resolved_material_at(mat, t);
+        if let Some(clip) = self.active_clip() {
+            if let Some(v) = clip.sample_target(&obj.id, "emissive", t).or_else(|| clip.sample_target(&obj.id, "intensity", t)) {
+                em_i = v[0].max(0.0);
+            }
+            if let Some(v) = clip.sample_target(&obj.id, "opacity", t) {
+                op = v[0].clamp(0.0, 1.0);
+            }
+            if let Some(v) = clip.sample_target(&obj.id, "color", t) {
+                col_ov = Some([v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]);
+            }
+        }
+        (col_ov, em_i, op)
+    }
+
+    /// Returns true if an object's animated opacity (via `key <obj> opacity` or `key mat:<m> opacity`) is `<= 0.01` at `t`.
+    pub fn is_object_hidden_by_opacity_at(&self, obj: &SceneObject, t: f32) -> bool {
+        let Some(clip) = self.active_clip() else { return false; };
+        if let Some(v) = clip.sample_target(&obj.id, "opacity", t) {
+            return v[0] <= 0.01;
+        }
+        let mkey = format!("mat:{}", obj.material);
+        if let Some(v) = clip.sample_target(&mkey, "opacity", t) {
+            return v[0] <= 0.01;
+        }
+        false
+    }
+
     /// Resolve animated light properties (`key light:<id> pos|intensity|color`).
     pub fn resolved_light_at(&self, l: &LightDef, t: f32) -> ([f32; 3], Option<[f32; 3]>, f32) {
         let mut pos = l.pos;
@@ -219,6 +250,31 @@ impl SceneEngine {
                                 mat = world_pose[bi];
                             }
                         }
+                    }
+                }
+            } else if let Some(ref pname) = root_obj.parent {
+                // Support attaching objects to a SocketDef by socket ID (which itself may be attached to a rig bone!)
+                if !map.contains_key(pname.as_str()) {
+                    if let Some(sk) = self.state.sockets.iter().find(|s| s.id == *pname) {
+                        let base_mat = if let Some(ref spar) = sk.parent {
+                            if let Some((rid, bname)) = spar.split_once(':') {
+                                self.state.rigs.get(rid).and_then(|rig| {
+                                    rig.bone_index(bname).map(|bi| {
+                                        rig_world_poses
+                                            .and_then(|m| m.get(rid))
+                                            .and_then(|poses| poses.get(bi).copied())
+                                            .unwrap_or_else(|| rig.compute_pose_matrices(clip, t).0[bi])
+                                    })
+                                }).unwrap_or_else(Mat4::identity)
+                            } else if map.contains_key(spar.as_str()) {
+                                self.world_matrix_with_map(spar, t, clip, map, rig_world_poses)
+                            } else {
+                                Mat4::identity()
+                            }
+                        } else {
+                            Mat4::identity()
+                        };
+                        mat = base_mat.mul(mat4_from_tqs(sk.pos, euler_deg_to_quat(sk.rot), [1.0, 1.0, 1.0]));
                     }
                 }
             }
@@ -367,7 +423,76 @@ impl SceneEngine {
         }
         let mut out = Vec::with_capacity(self.state.objects.len());
         for obj in &self.state.objects {
-            if !obj.visible { continue; }
+            if !obj.visible || self.is_object_hidden_by_opacity_at(obj, t) { continue; }
+            // Time-evaluated Roblox anime VFX primitives (vfx_beam, vfx_trail, vfx_lightning, vfx_ring, vfx_burst, vfx_ribbon)
+            if obj.kind == "vfx_beam" {
+                let w_ov = clip.and_then(|c| c.sample_target(&obj.id, "width", t));
+                let m = Arc::new(crate::mesh::make_vfx_beam_ex(&obj.params, t, w_ov));
+                let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
+                out.push((obj, m, wm));
+                continue;
+            }
+            if obj.kind == "vfx_lightning" {
+                let w_ov = clip.and_then(|c| c.sample_target(&obj.id, "width", t));
+                let m = Arc::new(crate::mesh::make_vfx_lightning_ex(&obj.params, t, w_ov));
+                let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
+                out.push((obj, m, wm));
+                continue;
+            }
+            if obj.kind == "vfx_burst" {
+                let m = Arc::new(crate::mesh::make_vfx_burst(&obj.params, t));
+                if !m.positions.is_empty() {
+                    let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
+                    out.push((obj, m, wm));
+                }
+                continue;
+            }
+            if obj.kind == "vfx_ring" && obj.params.iter().any(|p| p.starts_with("expand_from=") || p.starts_with("expand_to=")) {
+                let dur = self.state.timeline.duration.max(0.2);
+                let m = Arc::new(crate::mesh::make_vfx_ring_animated(&obj.params, t, dur));
+                let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
+                out.push((obj, m, wm));
+                continue;
+            }
+            if matches!(obj.kind.as_str(), "vfx_ribbon" | "ribbon")
+                && obj.params.iter().any(|p| p.starts_with("orbit_speed=") || p.starts_with("orbit=") || p.starts_with("taper="))
+            {
+                let m = Arc::new(crate::mesh::make_vfx_trail_helix(&obj.params, t));
+                let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
+                out.push((obj, m, wm));
+                continue;
+            }
+            if obj.kind == "vfx_trail" {
+                let has_orbit = obj.params.iter().any(|p| p.to_lowercase().starts_with("orbit="));
+                if !has_orbit {
+                    let anchor_ref = obj.rig_attach.as_deref()
+                        .or(obj.parent.as_deref())
+                        .or_else(|| obj.params.iter().find_map(|p| p.strip_prefix("target=")));
+                    if let Some(aref) = anchor_ref {
+                        let w0 = obj.params.iter().find_map(|p| p.strip_prefix("w0=").or_else(|| p.strip_prefix("w=")).and_then(|v| v.parse::<f32>().ok())).unwrap_or(0.28);
+                        let w1 = obj.params.iter().find_map(|p| p.strip_prefix("w1=").and_then(|v| v.parse::<f32>().ok())).unwrap_or(0.02);
+                        let life = obj.params.iter().find_map(|p| p.strip_prefix("life=").and_then(|v| v.parse::<f32>().ok())).unwrap_or(0.45).clamp(0.05, 3.0);
+                        let tex_spd = obj.params.iter().find_map(|p| p.strip_prefix("tex_speed=").and_then(|v| v.parse::<f32>().ok())).unwrap_or(1.2);
+                        let steps = 16usize;
+                        let mut pts = Vec::with_capacity(steps);
+                        for si in 0..steps {
+                            let st = (t - life * (1.0 - si as f32 / (steps - 1) as f32)).max(0.0);
+                            if let Some(wp) = self.resolve_anchor_world_pos_at(aref, st) {
+                                pts.push(wp + Vec3::from_arr(obj.pos));
+                            }
+                        }
+                        if pts.len() >= 2 && pts.windows(2).any(|w| (w[1] - w[0]).len_sq() > 1e-5) {
+                            let rib = crate::mesh::make_vfx_trail_points(&pts, w0, w1, tex_spd, t);
+                            out.push((obj, Arc::new(rib), Mat4::identity()));
+                            continue;
+                        }
+                    }
+                }
+                let m = Arc::new(crate::mesh::make_vfx_trail_helix(&obj.params, t));
+                let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
+                out.push((obj, m, wm));
+                continue;
+            }
             // Dynamic bone/object motion ribbon (`vfx_ribbon <id> <objId|rig:bone> [width] [trail_sec]`)
             if matches!(obj.kind.as_str(), "vfx_ribbon" | "ribbon") {
                 if let Some(target_ref) = obj.params.first() {
@@ -674,7 +799,12 @@ impl SceneEngine {
 
 pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~470 tokens)
 Commands separated by `;` or newline. Supports `let x=expr`, `repeat N [i] { ... }` (`$i`, `$t`, `sin/cos/sqrt`), `macro name p1,p2 { ... }` + `call name ...`, wildcard IDs (`set wing_* m=gold`, `del tmp_*`), and relative anchors (`@body.top+0,0.2,0` for top|bottom|left|right|front|back|center).
-Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|quad|pivot|capsule|ico|dodeca|ring|lathe|extrude|tube|spline|spring|loft|sdf|terrain|gear|arch|stairs|text|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring|vfx_sphere|vfx_ribbon
+Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|quad|pivot|capsule|ico|dodeca|ring|lathe|extrude|tube|spline|spring|loft|sdf|terrain|gear|arch|stairs|text|hair_lock|ribbon_curve|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring|vfx_sphere|vfx_ribbon|vfx_beam|vfx_trail|vfx_lightning|vfx_orb|vfx_burst
+Anime Roblox VFX: `vfx_beam <id> a0=0,1,0 a1=0,1,3 curve0=0.8 curve1=-0.6 w0=0.4 w1=0.05 texture=rbxassetid://... texture_file=p.png tex_speed=2 blend=add|alpha c=#hex`, `vfx_ribbon <id> orbit_speed=4 r=0.7 taper=0.02 texture=... texture_file=...`, `vfx_ring <id> expand_from=0.3 expand_to=4.0 tilt=15,0,0`, `vfx_burst <id> count=32 speed=8 spread=65 velocity_parallel=true flipbook=4x4`, `vfx_trail <id> parent=r6_noob:RightArm|orbit=0.7,1.5,3,0.5`, `vfx_lightning <id> a0=... a1=... w=0.05 jag=0.25 branches=3 flicker=18`, `vfx_orb <id> r=0.35 halo=1.45 parent=r6_noob:RightArm`
+Timeline Superpowers: `import_poses <rig> <clip> '<poses_json>'`, `group @fx id1 id2...`, `key <id|pat|@group> <pos|rot|scale|width|opacity|color|intensity> <t> <v> [ease=quad_in|expo_out|back_out|step|smooth]`, `cam_fov <t> <fov> [dur]`, `sfx <t> <name>`, `event <clip> <t> impact_frame #ffffff 0.065`
+Orientation: +Y up, +Z front in MeshForge (auto-flipped to Roblox -Z front on export). torus/ring/vfx_ring spawn horizontal in XZ plane (r=90,0,0 for vertical).
+Ref Guide: `ref_rig roblox_r6|roblox_r15|clear|fit` loads semi-transparent non-exportable R6/R15 body guide & reports exact Roblox `offsetCF` relative to Head/Torso/Arms.
+Anime Hair/Ribbon: `hair_lock <id> "x0,y0,z0;x1,y1,z1;..." [w=0.14 t=0.07 sec=diamond|star|blade|tri tip=0.05 segs=16]`, `ribbon_curve <id> "pts..." [w=0.25 twist=0 taper=1]`
 Cyl/Rcyl Params: `cyl <id> r h` (2 args = radius, height) OR `cyl <id> r_top,r_bot,h[,seg]` OR named `r=.. rt=.. rb=.. h=..`
 SDF Extras: `"sym=x|ell:...|s+0.2:cone:x,y,z,r,h@rx,ry,rz|s-0.1:plane:nx,ny,nz,d|noise:0.03,4"`
 Syntax: `<prim> <id> [params] [@x,y,z|@obj.top+dx,dy,dz] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
@@ -684,7 +814,7 @@ Sculpt Brush: `brush <id> inflate|dent|smooth|grab @x,y,z [r=0.35 s=0.08 sym=x]`
 Game Ready: `collider <id|all> box|convex|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `event <clip> <t> <name> [arg]`, `emitter <id> sparks|fire|smoke|magic|vortex|burst|debris|snow @x,y,z [count=64 turb=0.4 vortex=2 bounce=0.5 parent=obj|rig:bone vfx=stk mesh=shard|rock|ember light=2]`, `import <id> path.glb|path.obj`
 CSG & Layout: `bool union|sub|inter <A> <B> [out]`, `ground <id|all|group|scene|each> [y]` (all/group/scene shifts rigidly by global min_y), `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz]`, `fit <id> w,h,d`, `join <out> a,b`, `scatter <src> on <surf> N [seed]`
 Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [tr=0..1 ior=1.5] [shade=pbr|toon|unlit] [outline=0.03] [bloom=0..3] [e=#hex ei=2] [o=0..1] [tri=1] [top=moss|snow|#hex:0.7] [cavity=#hex:0.5] [em_mask=high|low|edge:0.55] [tex=kind:#c1,#c2|px:#pal|rows|img:file.png,n=norm.png] [vfx=stk blend=add|alpha|refract soft=0.4 fresnel=1.8 refract=0.5 disp=0.05]`
-VFX & Rig: `vfx <id> template fireball|slash|portal|shockwave|lightning|aura|poison|blackhole|beam|holy_aura|ice_shatter|ground_slam`, `rig <id> humanoid|r15|mixamo|quadruped|dragon|winged|serpent|mech|auto_fit|skin dqs|lbs [h=1.8]`, `bind <obj|all> <rig>`, `weight <obj|pat> <rig:bone|auto>`, `attach <obj> <rig:bone> [keep]`, `pose <rig> <bone|mirror|reset> [r=rx,ry,rz]`, `ik <rig> <bone> @x,y,z [pole=px,py,pz]`, `ik_track <rig> <id> <bone> @x,y,z [pole=..]`, `foot_lock <rig> [y=0]`, `spring_bone <rig> <bone|pat> [stiff=1.2 damp=0.45 grav=0.3]`, `look_at <rig> <bone> <@pos|obj> [w=0.85]`, `follow_path <obj|cam> <spline> [t0=0 t1=2.4 bank=20]`
+VFX & Rig: `vfx <id> template fireball|slash|portal|shockwave|lightning|aura|poison|blackhole|beam|holy_aura|ice_shatter|ground_slam|anime_tendrils|spatial_tear|black_flash`, `rig <id> humanoid|r15|mixamo|quadruped|dragon|winged|serpent|mech|auto_fit|skin dqs|lbs [h=1.8]`, `bind <obj|all> <rig>`, `weight <obj|pat> <rig:bone|auto>`, `attach <obj> <rig:bone> [keep]`, `pose <rig> <bone|mirror|reset> [r=rx,ry,rz]`, `ik <rig> <bone> @x,y,z [pole=px,py,pz]`, `ik_track <rig> <id> <bone> @x,y,z [pole=..]`, `foot_lock <rig> [y=0]`, `spring_bone <rig> <bone|pat> [stiff=1.2 damp=0.45 grav=0.3]`, `look_at <rig> <bone> <@pos|obj> [w=0.85]`, `follow_path <obj|cam> <spline> [t0=0 t1=2.4 bank=20]`
 AAA Anim & Choreo: `act <rig> cleave|combo|cast|leap|roar|breath|fly|hover|stomp|tail_whip|patrol|duel|finisher [dur=1.6 hitstop=0.06]`, `pose_key <rig> ready|guard|crouch|coil|strike|follow_through|roar|victory|hover|dive|tpose <t> [ease=smooth]`, `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave|fly|roar`, `seq <out> <c1->c2->c3> [blend=0.25]`, `clip_blend <out> <base> <over> [mask=upper_body|lower_body|wings|tail|all]`, `hitstop <clip> <t> <dur> [scale=0.05]`, `event <clip> <t> cam_shake|mat_pulse|spawn_vfx|footstep <arg>`, `key <obj|rig:bone|rig:ik:id|cam|mat:id|light:id> <pos|rot|scale|target|fov|roll|emissive|opacity|color|intensity|morph:name> <t> <v>`
 Scene: `move|rot|scale <id|pat> x,y,z`, `clone <src> <new> [@pos]`, `del|hide|show <id|pat>`, `parent <c|pat> <p>`, `light <id> dir|point|area|spot @x,y,z [-> tx,ty,tz] [c=#hex i=1.5 size=1.4 angle=38]`, `fog <density|off> [c=#hex h=3.5]`, `cam @x,y,z -> tx,ty,tz fov=45 [dof=0.04]`, `cam shake [amp=0.14 freq=26 start=0 dur=0.5 | off]`, `env studio|sunset|night|day|clay|neon|white|icon|void`, `preset <name>`, `clear`, `undo`, `redo`."#;
 
@@ -692,7 +822,7 @@ Scene: `move|rot|scale <id|pat> x,y,z`, `clone <src> <new> [@pos]`, `del|hide|sh
 pub(super) fn split_statements(script: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut in_quotes = false;
+    let mut quote_char: Option<char> = None;
     let mut in_comment = false;
     let chars: Vec<char> = script.chars().collect();
     for i in 0..chars.len() {
@@ -703,17 +833,22 @@ pub(super) fn split_statements(script: &str) -> Vec<String> {
             }
             continue;
         }
-        if !in_quotes && ch == '#' && cur.trim().is_empty() {
+        if quote_char.is_none() && ch == '#' && cur.trim().is_empty() {
             in_comment = true;
             cur.clear();
             continue;
         }
-        if ch == '"' {
-            in_quotes = !in_quotes;
+        if let Some(q) = quote_char {
+            if ch == q {
+                quote_char = None;
+            }
             cur.push(ch);
-        } else if !in_quotes && ch == '\n' {
+        } else if ch == '"' || ch == '\'' {
+            quote_char = Some(ch);
+            cur.push(ch);
+        } else if ch == '\n' {
             out.push(std::mem::take(&mut cur));
-        } else if !in_quotes && ch == ';' {
+        } else if ch == ';' {
             let prev = if i > 0 { chars[i - 1] } else { ' ' };
             let next = if i + 1 < chars.len() { chars[i + 1] } else { ' ' };
             if (prev.is_ascii_digit() || prev == '.') && (next.is_ascii_digit() || next == '-' || next == '.') {
@@ -732,10 +867,17 @@ pub(super) fn split_statements(script: &str) -> Vec<String> {
 pub(super) fn tokenize(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut in_quotes = false;
+    let mut quote_char: Option<char> = None;
     for ch in line.chars() {
-        if ch == '"' { in_quotes = !in_quotes; }
-        else if ch.is_whitespace() && !in_quotes {
+        if let Some(q) = quote_char {
+            if ch == q {
+                quote_char = None;
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote_char = Some(ch);
+        } else if ch.is_whitespace() {
             if !cur.is_empty() { out.push(std::mem::take(&mut cur)); }
         } else {
             cur.push(ch);

@@ -441,21 +441,32 @@ pub(super) fn render_hdr_from_scene(
 
                                         let a = clamp01((alpha + fres_rim * mat.fresnel * 0.25) * mat.opacity * soft_k);
                                         if a > 0.004 && rgb[0].is_finite() && rgb[1].is_finite() && rgb[2].is_finite() {
-                                            let rgb = [rgb[0].clamp(0.0, 20.0), rgb[1].clamp(0.0, 20.0), rgb[2].clamp(0.0, 20.0)];
+                                            let rgb = [rgb[0].clamp(0.0, 24.0), rgb[1].clamp(0.0, 24.0), rgb[2].clamp(0.0, 24.0)];
                                             if mat.blend == 2 {
+                                                let bloom_k = mat.bloom.max(1.25);
                                                 hdr_chunk[lidx][0] += rgb[0] * a;
                                                 hdr_chunk[lidx][1] += rgb[1] * a;
                                                 hdr_chunk[lidx][2] += rgb[2] * a;
-                                                em_chunk[lidx][0] += rgb[0] * a * 0.85;
-                                                em_chunk[lidx][1] += rgb[1] * a * 0.85;
-                                                em_chunk[lidx][2] += rgb[2] * a * 0.85;
+                                                em_chunk[lidx][0] += rgb[0] * a * bloom_k;
+                                                em_chunk[lidx][1] += rgb[1] * a * bloom_k;
+                                                em_chunk[lidx][2] += rgb[2] * a * bloom_k;
                                             } else {
                                                 hdr_chunk[lidx][0] = lerp_f32(hdr_chunk[lidx][0], rgb[0], a);
                                                 hdr_chunk[lidx][1] = lerp_f32(hdr_chunk[lidx][1], rgb[1], a);
                                                 hdr_chunk[lidx][2] = lerp_f32(hdr_chunk[lidx][2], rgb[2], a);
-                                                em_chunk[lidx][0] += rgb[0] * a * 0.5;
-                                                em_chunk[lidx][1] += rgb[1] * a * 0.5;
-                                                em_chunk[lidx][2] += rgb[2] * a * 0.5;
+                                                let lum = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114;
+                                                let keep = 1.0 - a;
+                                                if lum < 0.25 {
+                                                    // Ink-black alpha cuts through underlying additive bloom cleanly
+                                                    em_chunk[lidx][0] *= keep;
+                                                    em_chunk[lidx][1] *= keep;
+                                                    em_chunk[lidx][2] *= keep;
+                                                } else if mat.em_int > 1.0 {
+                                                    let ek = ((mat.em_int - 0.8) * 0.4 * mat.bloom).min(0.95) * a;
+                                                    em_chunk[lidx][0] = em_chunk[lidx][0] * keep + rgb[0] * ek;
+                                                    em_chunk[lidx][1] = em_chunk[lidx][1] * keep + rgb[1] * ek;
+                                                    em_chunk[lidx][2] = em_chunk[lidx][2] * keep + rgb[2] * ek;
+                                                }
                                             }
                                         }
                                     }

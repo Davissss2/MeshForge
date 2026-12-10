@@ -8,18 +8,23 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::export::{export_fbx, export_glb, export_obj, export_stl};
+use crate::export::{export_fbx, export_fbx_binary, export_glb, export_obj, export_stl, FbxExportOptions};
 use crate::game_export::{
-    build_roblox_vfx_pack_luau, export_game_dir_ex, export_game_zip_ex, GameExportOptions,
-    RobloxVfxPackOptions,
+    build_roblox_skill_luau_split, build_roblox_vfx_pack_luau, export_game_dir_ex, export_game_zip_ex,
+    GameExportOptions, RobloxSkillExportOptions, RobloxVfxPackOptions,
+};
+use crate::mcp_roblox::{
+    handle_roblox_anim_batch, handle_roblox_model_batch, handle_roblox_vfx_batch,
+    import_poses_into_scene, load_cloud_cfg, write_file_auto,
 };
 use crate::pathtrace::pathtrace_png_full;
 use crate::presets::list_presets;
 use crate::render::{
-    render_anim_gif_ex, render_anim_spritesheet_png, render_filmstrip_png, render_png_ex,
-    render_png_motion_blur, render_sheet_png, render_vfx_time_sheet_png,
+    render_anim_gif_opts, render_anim_spritesheet_png, render_filmstrip_png_ex, render_png_ex,
+    render_png_motion_blur, render_sheet_png, render_vfx_time_sheet_png, FilmstripOptions,
+    GifOptions,
 };
-use crate::roblox_cloud::{upload_file_to_roblox, RobloxCloudConfig};
+use crate::roblox_cloud::upload_file_to_roblox;
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{encode_png, generate_pbr_from_albedo_png, generate_texture_maps, TextureRecipe};
 use crate::ui_maker::{
@@ -29,7 +34,8 @@ use crate::ui_maker::{
     merge_and_write_asset_ids_luau, RobloxUiExportOptions,
 };
 use crate::vfx::{
-    render_vfx_flipbook_maps_ex, render_vfx_flipbook_png_ex, vfx_template_stack, FlipbookMode,
+    render_vfx_flipbook_maps_styled, render_vfx_flipbook_png_styled, vfx_template_stack,
+    FlipbookMode, FlipbookStyle,
 };
 
 fn url_encode(s: &str) -> String {
@@ -174,6 +180,7 @@ fn tools_list() -> &'static Value {
                         "rows": { "type": "integer", "description": "Atlas rows (default 4)" },
                         "cell": { "type": "integer", "description": "Cell pixel size (default 128)" },
                         "mode": { "type": "string", "description": "Flipbook color/alpha mode: neutral_rgba (default, #FFFFFF on transparent RGBA for Roblox ParticleEmitter) | neutral_black (#FFFFFF on #000000) | color_rgba" },
+                        "style": { "type": "string", "description": "Flipbook style: default | anime_sakuga (razor-clean calligraphic strokes, hollow shockwave rings, crisp branched bolts, guaranteed 16/16 active frames)" },
                         "maps": { "type": "boolean", "description": "Also write _normal.png and _motion.png flipbooks for lit smoke + optical-flow blending (default false)" }
                     },
                     "required": ["path"]
@@ -251,7 +258,9 @@ fn tools_list() -> &'static Value {
                         "out_rbxmx": { "type": "string", "description": "Optional drag-and-drop .rbxmx ScreenGui output path (100% Scale-only)" },
                         "out_plugin": { "type": "string", "description": "Optional path to also write MeshForgeUIImporter.luau Roblox Studio Live-Sync Plugin" },
                         "upload_assets": { "type": "boolean", "description": "Upload img PNGs and 3D icons to Roblox Open Cloud API and embed live rbxassetid:// URLs (default false)" },
-                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID env)" },
+                        "api_key": { "type": "string", "description": "Optional Roblox Open Cloud API key (auto-loads from env / .env ROBLOX_API_KEY)" },
+                        "env_path": { "type": "string", "description": "Optional explicit .env file path containing ROBLOX_API_KEY & ROBLOX_USER_ID/ROBLOX_CREATOR_ID" },
+                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID / ROBLOX_USER_ID in env or .env)" },
                         "is_group": { "type": "boolean", "description": "Use groupId instead of userId (default false)" }
                     }
                 }
@@ -267,7 +276,9 @@ fn tools_list() -> &'static Value {
                         "asset_key": { "type": "string", "description": "Optional key name to upsert into AssetIds.luau (defaults to display_name or file stem)" },
                         "out_assets": { "type": "string", "description": "Optional AssetIds.luau path to safely merge this uploaded asset into" },
                         "polaris_root": { "type": "string", "description": "Optional Polaris project root (safely merges into src/Shared/AssetIds.luau without clobbering existing keys)" },
-                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID env)" },
+                        "api_key": { "type": "string", "description": "Optional Roblox Open Cloud API key (auto-loads from env / .env ROBLOX_API_KEY)" },
+                        "env_path": { "type": "string", "description": "Optional explicit .env file path containing ROBLOX_API_KEY & ROBLOX_USER_ID/ROBLOX_CREATOR_ID" },
+                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID / ROBLOX_USER_ID in env or .env)" },
                         "is_group": { "type": "boolean", "description": "Use groupId instead of userId (default false)" }
                     },
                     "required": ["path"]
@@ -291,7 +302,7 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "scene_gif",
-                "description": "Export pure-Rust animated GIF89a loop or 360-degree turntable (adaptive Median-Cut palette + optional motion blur).",
+                "description": "Export pure-Rust animated GIF89a (24-30fps) synced with VFX, cam_shake, cam_fov, real impact_frame B&W/invert flash, bloom, auto-framing camera, and dark VFX backdrop.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -299,9 +310,12 @@ fn tools_list() -> &'static Value {
                         "width": { "type": "integer", "description": "Width in px (default 360, max 960)" },
                         "height": { "type": "integer", "description": "Height in px (default 270, max 960)" },
                         "frames": { "type": "integer", "description": "Frame count (default 24, max 128)" },
-                        "fps": { "type": "integer", "description": "Frames per second (default 18)" },
+                        "fps": { "type": "integer", "description": "Frames per second (default 24, max 30)" },
                         "turntable": { "type": "boolean", "description": "360-degree turntable orbit (default false)" },
-                        "motion_blur": { "type": "boolean", "description": "Enable sub-frame temporal motion blur (default false)" }
+                        "motion_blur": { "type": "boolean", "description": "Enable sub-frame temporal motion blur (default false)" },
+                        "camera": { "type": "string", "description": "Auto-framing camera mode: current | hero_3q | side | front | auto_bounds" },
+                        "bg": { "type": "string", "description": "Optional backdrop hex (e.g. '#0a0b10') or env preset ('vfx', 'studio', 'cyber'); defaults to dark VFX backdrop when VFX present" },
+                        "grid": { "type": "boolean", "description": "Overlay 2-stud reference grid at y=0 (default false)" }
                     },
                     "required": ["path"]
                 }
@@ -316,9 +330,13 @@ fn tools_list() -> &'static Value {
                         "target": { "type": "string", "description": "Target NPC/Skinned Model name in Workspace (empty = auto-detect)" },
                         "dest": { "type": "string", "description": "Destination: 'npc' (default, AnimSaves) | 'replicated' (direct ReplicatedStorage.<dest_folder> without manual selection)" },
                         "dest_folder": { "type": "string", "description": "Custom ReplicatedStorage folder/path when dest='replicated' (default 'Animations', e.g. 'AnimationSources' or 'Shared.AnimationSources')" },
-                        "rig_type": { "type": "string", "description": "Optional rig type override when importing poses_json: auto | r6 | r15" },
+                        "rig_type": { "type": "string", "description": "Optional rig type override: auto | r6 | r15 (embeds static R6_C0_ROT / R15_C0_ROT fallback when dest='replicated')" },
                         "ease": { "type": "string", "description": "Default easing curve: cubic_in_out | elastic | constant | linear" },
-                        "poses_json": { "type": "string", "description": "Optional reference/video keyframe pose JSON array to import directly before exporting" },
+                        "poses_json": { "type": "string", "description": "Optional keyframe pose JSON array/object to import & activate in scene before exporting. Exact schema: [{\"t\":0.0,\"ease\":\"cubic_in_out\",\"bones\":{\"Torso\":[0,15,0],\"Right Arm\":[-90,0,0]},\"pos\":{\"Torso\":[0,0.1,0]},\"events\":[{\"name\":\"Hit\",\"value\":\"1\"}]}] (accepts 'time'|'t', 'bones'|'poses', 'marker'|'markers'|'events'; returns error if 0 animated bones)" },
+                        "clips_batch": { "type": "array", "description": "Batch export N clips in 1 unified installer Luau script (ReplicatedStorage.<dest_folder> + optional ServerStorage.Animations): [{\"name\":\"Slash1\",\"looping\":false,\"fps\":30,\"rig_type\":\"r6\",\"poses_json\":[...]}]" },
+                        "out_bundle_luau": { "type": "string", "description": "Output path for unified batch animation bundle .luau installer (used with clips_batch, defaults to out_luau)" },
+                        "mirror_server_storage": { "type": "boolean", "description": "When using clips_batch, also clone every KeyframeSequence into ServerStorage.<mirror_folder> (default true)" },
+                        "mirror_folder": { "type": "string", "description": "ServerStorage subfolder for batch clones (default 'Animations')" },
                         "polaris_module": { "type": "boolean", "description": "Emit --!strict Luau ModuleScript ready for `polaris push` (default false)" },
                         "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/Animations/<Clip>.luau)" },
                         "fps": { "type": "number", "description": "Sample FPS (default 30)" },
@@ -335,7 +353,10 @@ fn tools_list() -> &'static Value {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "template": { "type": "string", "description": "Optional VFX template: aura|fireball|slash|portal|lightning|heal|ice|ground_slam" },
+                        "template": { "type": "string", "description": "Optional VFX template: aura|fireball|slash|portal|lightning|heal|ice|ground_slam|blackhole|shockwave|anime_tendrils|spatial_tear|black_flash" },
+                        "templates": { "type": "array", "items": { "type": "string" }, "description": "1-click batch list of VFX templates (e.g. [\"blackhole\",\"shockwave\",\"lightning\",\"portal\",\"black_flash\"]) -> generates all 4x4 PNG flipbooks + optional Open Cloud upload + VfxPack.luau + AssetIds.luau merge in 1 call" },
+                        "out_dir": { "type": "string", "description": "Output directory for batch 4x4 flipbook PNGs (used with templates)" },
+                        "out_assets": { "type": "string", "description": "Optional AssetIds.luau path to safely merge uploaded VFX texture IDs into (defaults to <polaris_root>/src/Shared/AssetIds.luau)" },
                         "target": { "type": "string", "description": "Target NPC/Part name in Workspace (e.g. 'Noob')" },
                         "texture": { "type": "string", "description": "Optional Grid4x4 Flipbook asset id (bare ID, rbxassetid://, or decal:<id>)" },
                         "textures": { "type": "object", "description": "Optional per-effect external flipbook asset map for VfxPack.Play (e.g. {\"fireball\": \"rbxassetid://...\"})" },
@@ -343,12 +364,34 @@ fn tools_list() -> &'static Value {
                         "polaris_module": { "type": "boolean", "description": "Emit --!strict Polaris VfxPack.Play(name, cframe, scale) module (default false)" },
                         "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/VfxPack.luau)" },
                         "upload_assets": { "type": "boolean", "description": "Auto-generate & upload neutral 4x4 flipbook via Roblox Open Cloud API when texture is omitted (default false)" },
+                        "from_timeline": { "type": "boolean", "description": "Compile the REAL active scene timeline (R6/R15 clip + events + animated vfx_beam/vfx_trail/vfx_lightning/vfx_orb/emitters) 1:1 into a Polaris --!strict Skill.Play module (default false)" },
+                        "name": { "type": "string", "description": "Skill name when from_timeline=true (defaults to active clip name)" },
+                        "style": { "type": "string", "description": "Flipbook style: default | anime_sakuga (16/16 active frames, clean anime linework)" },
                         "flipbook_mode": { "type": "string", "description": "Flipbook output format: neutral_rgba (default) | neutral_black | color_rgba" },
                         "out_flipbook": { "type": "string", "description": "Optional path to save generated neutral 4x4 flipbook PNG" },
                         "scale": { "type": "number", "description": "VFX scale multiplier (default 1.0)" },
                         "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_vfx_import.luau')" },
-                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId" },
+                        "api_key": { "type": "string", "description": "Optional Roblox Open Cloud API key (auto-loads from env / .env ROBLOX_API_KEY)" },
+                        "env_path": { "type": "string", "description": "Optional explicit .env file path" },
+                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID / ROBLOX_USER_ID in env or .env)" },
                         "is_group": { "type": "boolean", "description": "Use groupId instead of userId" }
+                    }
+                }
+            },
+            {
+                "name": "roblox_skill_export",
+                "description": "1:1 Timeline -> Roblox Polaris --!strict Skill Compiler (`Skill.Play(character, originCF, targetPos, opts)`): compressed R6/R15 keyframes (<250 lines, optional split_data), auto HRP->feet ground parity (origin_mode), direct live bone Attachments, full easings (quad_in/expo_out/back_out/step), cam_fov Tween, sfx markers, impact_frame, and vfx_beam/vfx_ribbon/vfx_trail/vfx_lightning/vfx_orb/vfx_ring/vfx_burst.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Skill module name (defaults to active clip name or 'Skill')" },
+                        "polaris_module": { "type": "boolean", "description": "Emit --!strict Luau ModuleScript returning Skill (default true)" },
+                        "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/Skills/<Name>.luau)" },
+                        "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_skill.luau')" },
+                        "fps": { "type": "number", "description": "Animation sample FPS with <0.5deg deduplication (default 20)" },
+                        "split_data": { "type": "boolean", "description": "Split static timeline/keyframe tables into sibling <Name>Data.luau required by runtime (default false)" },
+                        "origin_mode": { "type": "string", "description": "Default origin mode in Skill.Play: 'hrp' (default, auto-subtracts HRP/2 + HipHeight so y=0 lands at feet) | 'feet'" },
+                        "textures": { "type": "object", "description": "Optional map of object/emitter id or img:path -> rbxassetid://..." }
                     }
                 }
             },
@@ -369,7 +412,11 @@ fn tools_list() -> &'static Value {
                         "metalness_map": { "type": "string", "description": "Optional SurfaceAppearance MetalnessMap rbxassetid://..." },
                         "alpha_mode": { "type": "string", "description": "SurfaceAppearance AlphaMode: Overlay (default) | Transparency" },
                         "pbr_prefix": { "type": "string", "description": "Optional prefix from pbr_from_albedo (<prefix>_Color/_Normal/_Roughness/_Metalness.png) to auto-upload and wire into SurfaceAppearance" },
-                        "upload_mesh": { "type": "boolean", "description": "Upload exported .glb via Roblox Open Cloud Assets API (SHA-256 cached) and embed live rbxassetid://" },
+                        "upload_mesh": { "type": "boolean", "description": "Upload exported Binary FBX 7.4 via Roblox Open Cloud Assets API v1 (SHA-256 cached) and embed live rbxassetid://" },
+                        "merge_meshes": { "type": "boolean", "description": "Merge all non-reference scene meshes into 1 unified MeshPart in Binary FBX 7.4 with Transform Apply + axis_forward=-Z / axis_up=Y (default true)" },
+                        "roblox_axes": { "type": "boolean", "description": "Bake MeshForge (+Z front) -> Roblox (-Z front, +Y up) orientation into Binary FBX 7.4 (default true)" },
+                        "models_batch": { "type": "array", "description": "Batch export N models in 1 call: [{\"name\":\"Helm\",\"dsl\":\"...\",\"merge_meshes\":true,\"out_fbx\":\"...\"}]" },
+                        "out_dir": { "type": "string", "description": "Output directory when using models_batch" },
                         "upload_textures": { "type": "boolean", "description": "Upload pbr_prefix maps (if provided) or generate & upload 1024x1024 Color/Normal/Roughness/Metalness PBR maps for SurfaceAppearance" },
                         "polaris_module": { "type": "boolean", "description": "Emit --!strict Luau ModuleScript (AssetBuilder.Spawn + ApplyPBR) ready for `polaris push` (default false)" },
                         "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/Models/<Name>.luau + safely merges src/Shared/AssetIds.luau)" },
@@ -377,9 +424,11 @@ fn tools_list() -> &'static Value {
                         "legacy_editable_mesh": { "type": "boolean", "description": "Force legacy EditableMesh script instead of persistent MeshPart+SurfaceAppearance (default false)" },
                         "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_model_import.luau')" },
                         "out_glb": { "type": "string", "description": "Output Roblox-validated .glb path (defaults to <out_luau_stem>.glb)" },
-                        "out_fbx": { "type": "string", "description": "Output Roblox Studio Import-3D .fbx path (defaults to <out_luau_stem>.fbx)" },
+                        "out_fbx": { "type": "string", "description": "Output Binary FBX 7.4 path for Roblox Open Cloud v1 / Studio Import-3D (defaults to <out_luau_stem>.fbx)" },
                         "out_blender_py": { "type": "string", "description": "Optional MeshForge -> Blender 5.2 refinement/bake bridge script path (.py)" },
-                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId" },
+                        "api_key": { "type": "string", "description": "Optional Roblox Open Cloud API key (auto-loads from env / .env ROBLOX_API_KEY)" },
+                        "env_path": { "type": "string", "description": "Optional explicit .env file path" },
+                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID / ROBLOX_USER_ID in env or .env)" },
                         "is_group": { "type": "boolean", "description": "Use groupId instead of userId" }
                     }
                 }
@@ -402,7 +451,7 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "scene_filmstrip",
-                "description": "Render a timestamped multi-frame animation filmstrip PNG (default 4x2 = 8 key moments with [HIT]/[FX]/[SHK] tags) for 1-shot AI animation visual QA.",
+                "description": "Render timestamped multi-frame animation/VFX filmstrip PNG (default 4x2 = 8 tiles) forcing marker & impact_frame timestamps into grid, with burn-in badges (t=0.42s [FIRE]), emissive bloom, dark VFX backdrop, auto-framing camera, dual_view (top 3/4 hero, bottom side/wide), and 2-stud y=0 grid.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -411,18 +460,40 @@ fn tools_list() -> &'static Value {
                         "rows": { "type": "integer", "description": "Rows (default 2)" },
                         "cell": { "type": "integer", "description": "Tile size in px (default 256)" },
                         "motion_blur": { "type": "boolean", "description": "Enable sub-frame motion blur per tile (default false)" },
-                        "inline_image": { "type": "boolean", "description": "Also return the filmstrip PNG inline as a base64 MCP image block (default false)" }
+                        "include_markers": { "type": "boolean", "description": "Force impact_frame & marker timestamps into filmstrip cells with burn-in labels (default true)" },
+                        "camera": { "type": "string", "description": "Auto-framing camera mode: current | hero_3q | side | front | auto_bounds (default 'current')" },
+                        "dual_view": { "type": "boolean", "description": "Top row 3/4 hero camera + bottom row wide/side view at matching timestamps (default false)" },
+                        "bg": { "type": "string", "description": "Optional backdrop hex (e.g. '#0a0b10') or env preset ('vfx', 'studio'); defaults to dark '#0a0b10' when VFX present" },
+                        "grid": { "type": "boolean", "description": "Overlay 2-stud reference grid at y=0 (default false)" },
+                        "inline_image": { "type": "boolean", "description": "Also return the filmstrip PNG inline as a base64 MCP image block (default false)" },
+                        "poses_json": { "type": "string", "description": "Optional keyframe pose JSON to import and activate in scene before rendering filmstrip" },
+                        "clip": { "type": "string", "description": "Optional clip name when importing poses_json or switching active clip" },
+                        "rig_type": { "type": "string", "description": "Optional rig type override for poses_json: auto | r6 | r15" }
                     },
                     "required": ["path"]
                 }
             },
             {
-                "name": "scene_anim_audit",
-                "description": "Temporal animation quality audit across the active clip: detects foot-sliding, ground penetration, velocity spikes, dead tracks, and returns exact Micro-DSL fixes.",
+                "name": "scene_vfx_audit",
+                "description": "Audit active VFX timeline & flipbooks before Roblox export: detects additive overdraw / whiteout soup, pose-vs-VFX timing desync, leaked_at_t0 (discharge VFX visible at t=0), dangling_key_target (non-existent IDs), impact_frame_sync (>0.12s or desynced), empty/dirty flipbook frames, and silhouette occlusion.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "samples": { "type": "integer", "description": "Number of timeline frames to audit (default 16)" }
+                        "samples": { "type": "integer", "description": "Number of timeline frames to audit (default 12)" },
+                        "flipbook_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional external PNG flipbook/sprite paths to inspect for empty cells & dirty alpha borders" }
+                    }
+                }
+            },
+            {
+                "name": "scene_anim_audit",
+                "description": "Temporal animation quality audit across the active clip (or provided poses_json): detects foot-sliding, ground penetration, velocity spikes, dead tracks, and returns exact Micro-DSL fixes.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "samples": { "type": "integer", "description": "Number of timeline frames to audit (default 16)" },
+                        "poses_json": { "type": "string", "description": "Optional keyframe pose JSON to import & activate before auditing" },
+                        "clip": { "type": "string", "description": "Optional clip name when importing poses_json or switching active clip" },
+                        "rig_type": { "type": "string", "description": "Optional rig type override for poses_json: auto | r6 | r15" }
                     }
                 }
             },
@@ -438,11 +509,13 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "scene_audit",
-                "description": "Spatial audit of the current 3D scene: detects floating objects, disconnected parts, degenerate UVs, out-of-camera objects, unbound rig parts, Roblox 20k-tri budget violations, exact per-object anchors, and optional autofix=true.",
+                "description": "Spatial audit of the current 3D scene (compact summary by default: totals, bounds_global, bad_uvs, floating, inverted_winding, ref_fit offsets; pass verbose=true for per-object anchors).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "autofix": { "type": "boolean", "description": "Automatically run ground all / cam auto hero to fix floating or out-of-view objects (default false)" }
+                        "autofix": { "type": "boolean", "description": "Automatically run fix_winding / uv:smart / ground all / cam auto hero (default false)" },
+                        "summary": { "type": "boolean", "description": "Compact summary mode omitting per-object anchor list (default true)" },
+                        "verbose": { "type": "boolean", "description": "Include full per-object bounds & anchors array (default false)" }
                     }
                 }
             },
@@ -602,7 +675,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 let p_n = format!("{}_normal.png", prefix);
                 let p_r = format!("{}_roughness.png", prefix);
                 for (p, buf) in [(&p_a, &maps.albedo), (&p_n, &maps.normal), (&p_r, &maps.roughness)] {
-                    if let Err(e) = fs::write(p, encode_png(maps.width, maps.height, buf)) {
+                    if let Err(e) = write_file_auto(p, encode_png(maps.width, maps.height, buf)) {
                         return tool_err(format!("Failed writing {}: {}", p, e));
                     }
                 }
@@ -631,21 +704,18 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             } else {
                 match ext.as_str() {
                     "obj" => export_obj(engine).into_bytes(),
-                    "fbx" => export_fbx(engine).into_bytes(),
+                    "fbx" => export_fbx(engine),
                     "stl" => export_stl(engine),
                     "mforge" | "aiblend" | "dsl" => engine.to_dsl().into_bytes(),
                     _ => export_glb(engine),
                 }
             };
-            if let Some(par) = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
-                let _ = fs::create_dir_all(par);
-            }
-            match fs::write(path, &data) {
+            match write_file_auto(path, &data) {
                 Ok(_) => {
                     let mut extra = String::new();
                     if let Some(bpy) = args.get("out_blender_py").and_then(|v| v.as_str()) {
                         let stem = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("MeshForgeModel");
-                        let _ = fs::write(bpy, crate::game_export::build_blender_bridge_py(path, stem));
+                        let _ = write_file_auto(bpy, crate::game_export::build_blender_bridge_py(path, stem));
                         extra = format!(" + Blender bridge {}", bpy);
                     }
                     tool_ok(format!("Exported {} ({} bytes){}", path, data.len(), extra))
@@ -690,7 +760,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             } else {
                 render_png_ex(engine, w, h, min_tex, sh_res)
             };
-            match fs::write(path, &png) {
+            match write_file_auto(path, &png) {
                 Ok(_) => {
                     let msg = format!(
                         "Rendered {} ({} bytes{}{})",
@@ -720,19 +790,20 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
             let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(128) as u32;
             let mode = FlipbookMode::parse(args.get("mode").and_then(|v| v.as_str()).unwrap_or("neutral_rgba"));
+            let style = FlipbookStyle::parse(args.get("style").and_then(|v| v.as_str()).unwrap_or("default"));
             let maps = args.get("maps").and_then(|v| v.as_bool()).unwrap_or(false);
             if maps && live_addr.is_none() {
                 let stack = engine.state.vfx_stacks.get(name).cloned().unwrap_or_else(|| vfx_template_stack(name, name));
-                let (alb, nrm, mot) = render_vfx_flipbook_maps_ex(&stack, cols, rows, cell, stack.duration, mode);
+                let (alb, nrm, mot) = render_vfx_flipbook_maps_styled(&stack, cols, rows, cell, stack.duration, mode, style);
                 let stem = path.strip_suffix(".png").unwrap_or(path);
                 let p_nrm = format!("{}_normal.png", stem);
                 let p_mot = format!("{}_motion.png", stem);
-                if let Err(e) = fs::write(path, &alb).and_then(|_| fs::write(&p_nrm, &nrm)).and_then(|_| fs::write(&p_mot, &mot)) {
+                if let Err(e) = write_file_auto(path, &alb).and_then(|_| write_file_auto(&p_nrm, &nrm)).and_then(|_| write_file_auto(&p_mot, &mot)) {
                     return tool_err(format!("Flipbook maps write error: {}", e));
                 }
                 return tool_ok(format!(
-                    "Exported seamless VFX flipbook suite ({}x{} @ {}px, {:?}): {}, {}, {}",
-                    cols, rows, cell, mode, path, p_nrm, p_mot
+                    "Exported seamless VFX flipbook suite ({}x{} @ {}px, {:?}, {:?}): {}, {}, {}",
+                    cols, rows, cell, mode, style, path, p_nrm, p_mot
                 ));
             }
             let png = if let Some(addr) = live_addr {
@@ -743,10 +814,10 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 }
             } else {
                 let stack = engine.state.vfx_stacks.get(name).cloned().unwrap_or_else(|| vfx_template_stack(name, name));
-                render_vfx_flipbook_png_ex(&stack, cols, rows, cell, stack.duration, mode)
+                render_vfx_flipbook_png_styled(&stack, cols, rows, cell, stack.duration, mode, style)
             };
-            match fs::write(path, &png) {
-                Ok(_) => tool_ok(format!("Exported seamless VFX flipbook {} ({}x{} @ {}px, {:?}, {} bytes)", path, cols, rows, cell, mode, png.len())),
+            match write_file_auto(path, &png) {
+                Ok(_) => tool_ok(format!("Exported seamless VFX flipbook {} ({}x{} @ {}px, {:?}, {:?}, {} bytes)", path, cols, rows, cell, mode, style, png.len())),
                 Err(e) => tool_err(format!("Flipbook error: {}", e)),
             }
         }
@@ -765,7 +836,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             } else {
                 render_vfx_time_sheet_png(engine, cols, rows, cell)
             };
-            match fs::write(path, &png) {
+            match write_file_auto(path, &png) {
                 Ok(_) => {
                     let msg = format!("Rendered VFX time sheet {}x{} @ {}px -> {} ({} bytes)", cols, rows, cell, path, png.len());
                     if inline {
@@ -800,7 +871,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 } else {
                     export_game_zip_ex(engine, target, name, &gopts)
                 };
-                match fs::write(path, &bytes) {
+                match write_file_auto(path, &bytes) {
                     Ok(_) => tool_ok(format!("Exported {} game pack {} ({} bytes, pbr={}px, bake_ao={})", target, path, bytes.len(), gopts.pbr_res, gopts.bake_ao)),
                     Err(e) => tool_err(format!("Export error: {}", e)),
                 }
@@ -859,9 +930,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 }
             }
             let (luau, uploaded_map) = if upload {
-                let cid = args.get("creator_id").and_then(|v| v.as_str());
-                let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
-                let cfg = match RobloxCloudConfig::from_env_or(None, cid, is_grp) {
+                let cfg = match load_cloud_cfg(args) {
                     Ok(c) => c,
                     Err(e) => return tool_err(e),
                 };
@@ -888,10 +957,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     let _ = http_call(addr, "POST", "/api/ui/roblox.luau", "application/json", Some(&body));
                 }
             }
-            if let Some(par) = std::path::Path::new(out_luau).parent().filter(|p| !p.as_os_str().is_empty()) {
-                let _ = fs::create_dir_all(par);
-            }
-            if let Err(e) = fs::write(out_luau, &luau) {
+            if let Err(e) = write_file_auto(out_luau, &luau) {
                 return tool_err(format!("Failed writing {}: {}", out_luau, e));
             }
             let default_assets = polaris_root.map(|pr| {
@@ -902,10 +968,10 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &merged_assets);
             }
             if let Some(rpath) = args.get("out_rbxmx").and_then(|v| v.as_str()) {
-                let _ = fs::write(rpath, export_roblox_rbxmx_with_options(&spec, &merged_assets, &export_opts));
+                let _ = write_file_auto(rpath, export_roblox_rbxmx_with_options(&spec, &merged_assets, &export_opts));
             }
             if let Some(ppath) = args.get("out_plugin").and_then(|v| v.as_str()) {
-                let _ = fs::write(ppath, build_roblox_studio_plugin_luau());
+                let _ = write_file_auto(ppath, build_roblox_studio_plugin_luau());
             }
             let st = analyze_roblox_transform(&spec);
             let lines = luau.lines().count();
@@ -925,9 +991,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let out_assets = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
                 polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())
             });
-            let cid = args.get("creator_id").and_then(|v| v.as_str());
-            let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
-            let cfg = match RobloxCloudConfig::from_env_or(None, cid, is_grp) {
+            let cfg = match load_cloud_cfg(args) {
                 Ok(c) => c,
                 Err(e) => return tool_err(e),
             };
@@ -951,9 +1015,12 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                             merged_note = format!(", merged '{}' into {} ({} total keys)", key, apath, total_keys);
                         }
                     }
+                    let mut id_extra = String::new();
+                    if let Some(ref did) = res.decal_id { id_extra.push_str(&format!(", decalId={}", did)); }
+                    if let Some(ref iid) = res.image_id { id_extra.push_str(&format!(", imageId={}", iid)); }
                     tool_ok(format!(
-                        "Uploaded {} -> {} (assetId={}, sha256={}, cached={}){}",
-                        path, res.rbx_url, res.asset_id, &res.sha256[..12], res.cached, merged_note
+                        "Uploaded {} -> {} (assetId={}{}, sha256={}, cached={}){}",
+                        path, res.rbx_url, res.asset_id, id_extra, &res.sha256[..12], res.cached, merged_note
                     ))
                 }
                 Err(e) => tool_err(e),
@@ -978,7 +1045,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             } else {
                 render_anim_spritesheet_png(engine, cols, rows, cell, alpha, turntable)
             };
-            match fs::write(path, &bytes) {
+            match write_file_auto(path, &bytes) {
                 Ok(_) => tool_ok(format!("Rendered spritesheet {}x{} -> {} ({} bytes)", cols, rows, path, bytes.len())),
                 Err(e) => tool_err(format!("Write error: {}", e)),
             }
@@ -988,10 +1055,14 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(360) as u32;
             let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or((w as u64 * 3 / 4).max(96)) as u32;
             let frames = args.get("frames").and_then(|v| v.as_u64()).unwrap_or(24) as u32;
-            let fps = args.get("fps").and_then(|v| v.as_u64()).unwrap_or(18) as u32;
+            let fps = args.get("fps").and_then(|v| v.as_u64()).unwrap_or(24) as u32;
             let turntable = args.get("turntable").and_then(|v| v.as_bool()).unwrap_or(false);
             let mblur = args.get("motion_blur").and_then(|v| v.as_bool()).unwrap_or(false);
-            let bytes = if let Some(addr) = live_addr {
+            let camera = args.get("camera").and_then(|v| v.as_str()).unwrap_or("current").to_string();
+            let bg = args.get("bg").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let grid = args.get("grid").and_then(|v| v.as_bool()).unwrap_or(false);
+            let use_custom = camera != "current" || bg.is_some() || grid;
+            let bytes = if let Some(addr) = live_addr.filter(|_| !use_custom) {
                 let q = format!(
                     "/api/anim/loop.gif?res={}&h={}&frames={}&fps={}&turntable={}&motion_blur={}",
                     w, h, frames, fps, if turntable { 1 } else { 0 }, if mblur { 1 } else { 0 }
@@ -1001,10 +1072,13 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     Err(e) => return tool_err(format!("LIVE gif error: {}", e)),
                 }
             } else {
-                render_anim_gif_ex(engine, w, h, frames, fps, turntable, mblur)
+                render_anim_gif_opts(engine, &GifOptions {
+                    width: w, height: h, frames, fps, turntable, motion_blur: mblur,
+                    camera: camera.clone(), bg, grid,
+                })
             };
-            match fs::write(path, &bytes) {
-                Ok(_) => tool_ok(format!("Rendered GIF {}x{} ({}f{}) -> {} ({} bytes)", w, h, frames, if mblur { ", motion_blur" } else { "" }, path, bytes.len())),
+            match write_file_auto(path, &bytes) {
+                Ok(_) => tool_ok(format!("Rendered GIF {}x{} ({}f@{}fps, cam={}{}) -> {} ({} bytes)", w, h, frames, fps, camera, if mblur { ", motion_blur" } else { "" }, path, bytes.len())),
                 Err(e) => tool_err(format!("Write error: {}", e)),
             }
         }
@@ -1034,124 +1108,57 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_anim_path);
             let out_rbxmx = args.get("out_rbxmx").and_then(|v| v.as_str());
 
+            // Batch animation bundle export (1 call -> N clips in 1 unified installer Luau script)
+            if let Some(batch_val) = args.get("clips_batch") {
+                let bundle_path = args.get("out_bundle_luau").and_then(|v| v.as_str()).unwrap_or(out_luau);
+                let df = dest_folder.as_deref().unwrap_or("AnimationSources");
+                return match handle_roblox_anim_batch(
+                    engine, args, batch_val, fps, looping, df, default_ease.as_deref(), bundle_path,
+                ) {
+                    Ok(msg) => tool_ok(msg),
+                    Err(e) => tool_err(e),
+                };
+            }
+
             let anim_opts = crate::game_export::RobloxAnimExportOptions {
                 dest_replicated: dest_rep,
                 dest_folder: dest_folder.clone(),
                 polaris_module: polaris,
                 default_ease,
+                rig_type: if rig_type_hint == "auto" { None } else { Some(rig_type_hint.clone()) },
             };
 
-            let mut synth_override: Option<(crate::rig::RigDef, crate::anim::AnimClip)> = None;
             let mut imported_clip_name: Option<String> = None;
-            if let Some(pjson) = args.get("poses_json").and_then(|v| v.as_str()) {
-                // Inspect bone names in poses_json so R6/R15 poses never silently bind to an unrelated rig (e.g. boss_dragon)!
-                let mut pose_bones: Vec<String> = Vec::new();
-                if let Ok(val) = serde_json::from_str::<Value>(pjson) {
-                    let arr = val.as_array().or_else(|| val.get("frames").and_then(|v| v.as_array()));
-                    if let Some(frames) = arr {
-                        for fr in frames {
-                            for key in ["bones", "pos"] {
-                                if let Some(obj) = fr.get(key).and_then(|v| v.as_object()) {
-                                    for bname in obj.keys() {
-                                        if !pose_bones.contains(bname) { pose_bones.push(bname.clone()); }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                let scene_rig_matches = engine.state.rigs.values().next().map(|r| {
-                    pose_bones.is_empty() || pose_bones.iter().any(|bn| r.bone_index(bn).is_some())
-                }).unwrap_or(false);
-
+            if let Some(pv) = args.get("poses_json") {
+                let pjson = if let Some(s) = pv.as_str() { s.to_string() } else { pv.to_string() };
                 let cname = clip.unwrap_or("ref_imported");
-                if scene_rig_matches && rig_type_hint == "auto" {
-                    let rig_name = engine.state.rigs.keys().next().cloned().unwrap_or_else(|| "r".into());
-                    match crate::anim::import_poses_from_json(cname, &rig_name, pjson) {
-                        Ok(c) => {
-                            engine.state.clips.insert(cname.to_string(), c);
-                            engine.state.timeline.active_clip = cname.to_string();
-                            imported_clip_name = Some(cname.to_string());
-                        }
-                        Err(e) => return tool_err(e),
-                    }
-                } else {
-                    let looks_r15 = rig_type_hint == "r15" || pose_bones.iter().any(|b| {
-                        matches!(b.as_str(), "UpperTorso" | "LowerTorso" | "RightUpperArm" | "LeftUpperArm" | "RightUpperLeg" | "LeftUpperLeg")
-                    });
-                    let looks_r6 = rig_type_hint == "r6" || pose_bones.iter().any(|b| {
-                        matches!(b.as_str(), "Torso" | "Right Arm" | "Left Arm" | "Right Leg" | "Left Leg" | "Head")
-                    });
-                    let rig_id = "__poses_rig";
-                    let mut rig = if looks_r15 {
-                        crate::rig::RigDef::r15(rig_id, 1.75, [0.0, 0.0, 0.0])
-                    } else if looks_r6 {
-                        crate::rig::RigDef::r6(rig_id, 1.75, [0.0, 0.0, 0.0])
-                    } else {
-                        let mut custom = crate::rig::RigDef::empty(rig_id, [0.0, 0.0, 0.0]);
-                        custom.bones.push(crate::rig::BoneDef {
-                            name: "HumanoidRootPart".into(), parent: None,
-                            head: [0.0, 0.9, 0.0], tail: [0.0, 1.1, 0.0], rot: [0.0; 3],
-                            pos_offset: [0.0; 3],
-                        });
-                        custom
-                    };
-                    // Ensure any extra custom Skinned Mesh bone names in poses_json also exist in the rig
-                    for bn in &pose_bones {
-                        if rig.bone_index(bn).is_none() {
-                            let par = rig.bones.first().map(|b| b.name.clone());
-                            rig.bones.push(crate::rig::BoneDef {
-                                name: bn.clone(), parent: par,
-                                head: [0.0, 1.0, 0.0], tail: [0.0, 1.2, 0.0], rot: [0.0; 3],
-                                pos_offset: [0.0; 3],
-                            });
-                        }
-                    }
-                    match crate::anim::import_poses_from_json(cname, rig_id, pjson) {
-                        Ok(c) => {
-                            synth_override = Some((rig, c));
-                        }
-                        Err(e) => return tool_err(e),
-                    }
+                match import_poses_into_scene(engine, cname, &pjson, &rig_type_hint) {
+                    Ok((_, imported)) => imported_clip_name = Some(imported),
+                    Err(e) => return tool_err(e),
                 }
             }
             let eff_clip = imported_clip_name.as_deref().or(clip);
-            let luau_res = if let Some((ref srig, ref sclip)) = synth_override {
-                Ok((
-                    sclip.name.clone(),
-                    crate::game_export::build_roblox_anim_luau_ex(srig, sclip, fps, looping, target, auto_play, &anim_opts),
-                ))
-            } else {
-                match live_addr {
-                    Some(addr) if !dest_rep && !polaris && imported_clip_name.is_none() => {
-                        let q = format!(
-                            "/api/anim/roblox.luau?target={}&fps={}&loop={}&play={}{}",
-                            target, fps, if looping { 1 } else { 0 }, if auto_play { 1 } else { 0 },
-                            eff_clip.map(|c| format!("&clip={}", c)).unwrap_or_default()
-                        );
-                        http_call(addr, "GET", &q, "text/plain", None)
-                            .map(|b| (eff_clip.unwrap_or("active").to_string(), String::from_utf8_lossy(&b).to_string()))
-                    }
-                    _ => crate::game_export::export_scene_roblox_anim_luau_ex(engine, eff_clip, fps, looping, target, auto_play, &anim_opts),
+            let luau_res = match live_addr {
+                Some(addr) if !dest_rep && !polaris && imported_clip_name.is_none() => {
+                    let q = format!(
+                        "/api/anim/roblox.luau?target={}&fps={}&loop={}&play={}{}",
+                        target, fps, if looping { 1 } else { 0 }, if auto_play { 1 } else { 0 },
+                        eff_clip.map(|c| format!("&clip={}", c)).unwrap_or_default()
+                    );
+                    http_call(addr, "GET", &q, "text/plain", None)
+                        .map(|b| (eff_clip.unwrap_or("active").to_string(), String::from_utf8_lossy(&b).to_string()))
                 }
+                _ => crate::game_export::export_scene_roblox_anim_luau_ex(engine, eff_clip, fps, looping, target, auto_play, &anim_opts),
             };
             match luau_res {
                 Ok((cname, luau)) => {
-                    if let Some(par) = std::path::Path::new(out_luau).parent().filter(|p| !p.as_os_str().is_empty()) {
-                        let _ = fs::create_dir_all(par);
-                    }
-                    if let Err(e) = fs::write(out_luau, &luau) {
+                    if let Err(e) = write_file_auto(out_luau, &luau) {
                         return tool_err(format!("Write error {}: {}", out_luau, e));
                     }
                     let mut extra = String::new();
                     if let Some(rxp) = out_rbxmx {
-                        let xml_res = if let Some((ref srig, ref sclip)) = synth_override {
-                            Ok((sclip.name.clone(), crate::game_export::build_keyframe_sequence_rbxmx(srig, sclip, fps)))
-                        } else {
-                            crate::game_export::export_scene_roblox_anim_rbxmx(engine, eff_clip, fps)
-                        };
-                        if let Ok((_, xml)) = xml_res {
-                            let _ = fs::write(rxp, &xml);
+                        if let Ok((_, xml)) = crate::game_export::export_scene_roblox_anim_rbxmx(engine, eff_clip, fps) {
+                            let _ = write_file_auto(rxp, &xml);
                             extra = format!(" + {}", rxp);
                         }
                     }
@@ -1168,7 +1175,72 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 Err(e) => tool_err(e),
             }
         }
+        "roblox_skill_export" => {
+            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let polaris = args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(true);
+            let sname = args.get("name").and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    let ac = engine.state.timeline.active_clip.as_str();
+                    if ac.is_empty() || ac == "main" { "Skill" } else { ac }
+                });
+            let default_path = if let Some(pr) = polaris_root {
+                std::path::Path::new(pr).join("src/Shared/Skills").join(format!("{}.luau", sname)).to_string_lossy().to_string()
+            } else {
+                "roblox_skill.luau".to_string()
+            };
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_path);
+            let fps = args.get("fps").and_then(|v| v.as_f64()).unwrap_or(20.0) as f32;
+            let split_data = args.get("split_data").and_then(|v| v.as_bool()).unwrap_or(false);
+            let origin_mode = args.get("origin_mode").and_then(|v| v.as_str()).unwrap_or("hrp").to_string();
+            let data_mod_name = if split_data {
+                let stem = std::path::Path::new(out_luau).file_stem().and_then(|s| s.to_str()).unwrap_or(sname);
+                let clean: String = stem.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                Some(format!("{}Data", if clean.is_empty() { "Skill" } else { &clean }))
+            } else {
+                None
+            };
+            let mut textures = std::collections::HashMap::new();
+            if let Some(obj) = args.get("textures").and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() { textures.insert(k.clone(), s.to_string()); }
+                }
+            }
+            let (luau, data_opt) = build_roblox_skill_luau_split(engine, &RobloxSkillExportOptions {
+                skill_name: sname.to_string(),
+                polaris_module: polaris,
+                fps,
+                split_data,
+                data_module_name: data_mod_name.clone(),
+                origin_mode: origin_mode.clone(),
+                textures,
+            });
+            let mut extra = String::new();
+            if let (Some(data_src), Some(mod_name)) = (data_opt, data_mod_name) {
+                let data_path = std::path::Path::new(out_luau)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(|p| p.join(format!("{}.luau", mod_name)))
+                    .unwrap_or_else(|| std::path::PathBuf::from(format!("{}.luau", mod_name)));
+                let data_str = data_path.to_string_lossy().to_string();
+                if let Err(e) = write_file_auto(&data_str, &data_src) {
+                    return tool_err(format!("Write skill data error {}: {}", data_str, e));
+                }
+                extra = format!(" + {} ({} lines)", data_str, data_src.lines().count());
+            }
+            match write_file_auto(out_luau, &luau) {
+                Ok(_) => tool_ok(format!(
+                    "Exported 1:1 Roblox Skill '{}' -> {}{} ({} lines, {} bytes, dur={:.2}s, fps={:.0}, origin={}, polaris={}, objects={}, emitters={})",
+                    sname, out_luau, extra, luau.lines().count(), luau.len(), engine.state.timeline.duration,
+                    fps, origin_mode, polaris, engine.state.objects.len(), engine.state.emitters.len()
+                )),
+                Err(e) => tool_err(format!("Write skill error {}: {}", out_luau, e)),
+            }
+        }
         "roblox_vfx_export" => {
+            if args.get("from_timeline").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return call_tool(engine, live_addr, "roblox_skill_export", args);
+            }
             let tpl = args.get("template").and_then(|v| v.as_str());
             let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
             let mut tex = args.get("texture").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1183,6 +1255,19 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_luau);
             let upload = args.get("upload_assets").and_then(|v| v.as_bool()).unwrap_or(false);
             let fb_mode = crate::vfx::FlipbookMode::parse(args.get("flipbook_mode").and_then(|v| v.as_str()).unwrap_or("neutral_rgba"));
+            let fb_style = crate::vfx::FlipbookStyle::parse(args.get("style").and_then(|v| v.as_str()).unwrap_or("default"));
+
+            // 1-click batch VFX templates -> N 4x4 PNG flipbooks + Open Cloud upload + VfxPack.luau + AssetIds.luau!
+            if let Some(tpls_arr) = args.get("templates").and_then(|v| v.as_array()) {
+                let tpls: Vec<String> = tpls_arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).filter(|s| !s.trim().is_empty()).collect();
+                if !tpls.is_empty() {
+                    return match handle_roblox_vfx_batch(engine, args, &tpls, out_luau, polaris_root, upload, fb_mode, fb_style) {
+                        Ok(msg) => tool_ok(msg),
+                        Err(e) => tool_err(e),
+                    };
+                }
+            }
+
             let default_fb = format!("{}_flipbook_4x4.png", std::path::Path::new(out_luau).with_extension("").to_string_lossy());
             let out_fb = args.get("out_flipbook").and_then(|v| v.as_str()).unwrap_or(&default_fb);
 
@@ -1195,16 +1280,11 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 } else {
                     vfx_template_stack("aura", "aura")
                 };
-                let fb_png = crate::vfx::render_vfx_flipbook_png_ex(&stack, 4, 4, 128, stack.duration, fb_mode);
-                if let Some(par) = std::path::Path::new(out_fb).parent().filter(|p| !p.as_os_str().is_empty()) {
-                    let _ = fs::create_dir_all(par);
-                }
-                let _ = fs::write(out_fb, &fb_png);
+                let fb_png = render_vfx_flipbook_png_styled(&stack, 4, 4, 128, stack.duration, fb_mode, fb_style);
+                let _ = write_file_auto(out_fb, &fb_png);
                 fb_note = format!(" + flipbook {}", out_fb);
                 if upload {
-                    let cid = args.get("creator_id").and_then(|v| v.as_str());
-                    let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let cfg = match RobloxCloudConfig::from_env_or(None, cid, is_grp) {
+                    let cfg = match load_cloud_cfg(args) {
                         Ok(c) => c,
                         Err(e) => return tool_err(e),
                     };
@@ -1245,28 +1325,33 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             } else {
                 crate::game_export::export_scene_roblox_vfx_luau(engine, tpl, target, &tex, [0.0, 4.0, 0.0], scale)
             };
-            if let Some(par) = std::path::Path::new(out_luau).parent().filter(|p| !p.as_os_str().is_empty()) {
-                let _ = fs::create_dir_all(par);
-            }
-            if let Some(pr) = polaris_root {
+            let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
+                polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())
+            });
+            if let Some(apath) = assets_out {
                 if !tex.is_empty() {
                     let mut vfx_assets = std::collections::HashMap::new();
                     vfx_assets.insert(format!("Vfx_{}", vname), tex.clone());
-                    let apath = std::path::Path::new(pr).join("src/Shared/AssetIds.luau");
-                    let _ = merge_and_write_asset_ids_luau(&apath, &vfx_assets);
+                    let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &vfx_assets);
                 }
             }
-            match fs::write(out_luau, &luau) {
+            match write_file_auto(out_luau, &luau) {
                 Ok(_) => tool_ok(format!("Exported Roblox VFX '{}' -> {}{} ({} bytes, polaris={}, zero stock .dds)", vname, out_luau, fb_note, luau.len(), polaris)),
                 Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
             }
         }
         "roblox_model_export" => {
+            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            if let Some(mbatch) = args.get("models_batch") {
+                return match handle_roblox_model_batch(engine, args, mbatch, polaris_root) {
+                    Ok(msg) => tool_ok(msg),
+                    Err(e) => tool_err(e),
+                };
+            }
             let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("MeshForgeModel");
             let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
             let attach = args.get("attach").and_then(|v| v.as_str()).unwrap_or("");
             let scale = args.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             let polaris = args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some());
             let default_luau = if let Some(pr) = polaris_root {
                 std::path::Path::new(pr).join("src/Shared/Models").join(format!("{}.luau", name)).to_string_lossy().to_string()
@@ -1277,14 +1362,13 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let legacy = args.get("legacy_editable_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
             let upload_mesh = args.get("upload_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
             let upload_tex = args.get("upload_textures").and_then(|v| v.as_bool()).unwrap_or(false);
+            let merge_meshes = args.get("merge_meshes").and_then(|v| v.as_bool()).unwrap_or(true);
+            let roblox_axes = args.get("roblox_axes").and_then(|v| v.as_bool()).unwrap_or(true);
             let default_glb = std::path::Path::new(out_luau).with_extension("glb").to_string_lossy().to_string();
             let out_glb = args.get("out_glb").and_then(|v| v.as_str()).unwrap_or(&default_glb);
             let default_fbx = std::path::Path::new(out_luau).with_extension("fbx").to_string_lossy().to_string();
             let out_fbx = args.get("out_fbx").and_then(|v| v.as_str()).unwrap_or(&default_fbx);
 
-            if let Some(par) = std::path::Path::new(out_luau).parent().filter(|p| !p.as_os_str().is_empty()) {
-                let _ = fs::create_dir_all(par);
-            }
             if legacy {
                 let (mname, luau) = if let Some(addr) = live_addr {
                     let q = format!("/api/model/roblox.luau?name={}&target={}&attach={}&scale={}", name, target, attach, scale);
@@ -1295,13 +1379,13 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 } else {
                     crate::game_export::export_scene_roblox_model_luau(engine, name, target, attach, [0.0, 0.5, 0.0], scale)
                 };
-                return match fs::write(out_luau, &luau) {
+                return match write_file_auto(out_luau, &luau) {
                     Ok(_) => tool_ok(format!("Exported legacy Roblox 3D model '{}' -> {} ({} bytes)", mname, out_luau, luau.len())),
                     Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
                 };
             }
 
-            // Always export clean Roblox-validated GLB + FBX (outward normals + Smart UV pack <= 18k tris)
+            // Always export clean Roblox-validated GLB + Binary FBX 7.4 (Transform Apply + -Z forward + optional 1-MeshPart merge)
             let glb_bytes = crate::export::export_glb_ex(
                 engine,
                 &crate::export::GlbExportOptions {
@@ -1311,20 +1395,19 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     embed_textures: true,
                 },
             );
-            if let Some(par) = std::path::Path::new(out_glb).parent().filter(|p| !p.as_os_str().is_empty()) {
-                let _ = fs::create_dir_all(par);
-            }
-            if let Err(e) = fs::write(out_glb, &glb_bytes) {
+            if let Err(e) = write_file_auto(out_glb, &glb_bytes) {
                 return tool_err(format!("Write GLB error {}: {}", out_glb, e));
             }
-            if let Some(par) = std::path::Path::new(out_fbx).parent().filter(|p| !p.as_os_str().is_empty()) {
-                let _ = fs::create_dir_all(par);
-            }
-            let fbx_str = export_fbx(engine);
-            if let Err(e) = fs::write(out_fbx, &fbx_str) {
+            let fbx_bytes = export_fbx_binary(engine, &FbxExportOptions {
+                merge_meshes,
+                roblox_axes,
+                model_name: name.to_string(),
+                include_rigs: !merge_meshes && !engine.state.rigs.is_empty(),
+            });
+            if let Err(e) = write_file_auto(out_fbx, &fbx_bytes) {
                 return tool_err(format!("Write FBX error {}: {}", out_fbx, e));
             }
-            let mut extra = format!(" + FBX {} ({} B)", out_fbx, fbx_str.len());
+            let mut extra = format!(" + Binary FBX 7.4 {} ({} B, merge_meshes={})", out_fbx, fbx_bytes.len(), merge_meshes);
             let mut pbr = crate::game_export::PbrAssetIds {
                 mesh_id: args.get("mesh_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 color_map: args.get("color_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
@@ -1336,16 +1419,15 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             };
             let pbr_prefix = args.get("pbr_prefix").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             if upload_mesh || upload_tex {
-                let cid = args.get("creator_id").and_then(|v| v.as_str());
-                let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
-                let cfg = match RobloxCloudConfig::from_env_or(None, cid, is_grp) {
+                let cfg = match load_cloud_cfg(args) {
                     Ok(c) => c,
                     Err(e) => return tool_err(e),
                 };
                 if upload_mesh && pbr.mesh_id.is_empty() {
-                    match crate::roblox_cloud::upload_asset_bytes(&cfg, name, "Model", &format!("{}.glb", name), "model/gltf-binary", &glb_bytes) {
+                    // Roblox Open Cloud Assets API v1 requires Binary FBX 7.4 for Model/Mesh ingestion!
+                    match crate::roblox_cloud::upload_asset_bytes(&cfg, name, "Model", &format!("{}.fbx", name), "model/fbx", &fbx_bytes) {
                         Ok(res) => pbr.mesh_id = res.rbx_url,
-                        Err(e) => return tool_err(format!("GLB Open Cloud upload failed: {}", e)),
+                        Err(e) => return tool_err(format!("Binary FBX Open Cloud upload failed: {}", e)),
                     }
                 }
                 if upload_tex {
@@ -1390,12 +1472,12 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let luau = crate::game_export::build_roblox_meshpart_luau(
                 engine, name, out_glb, &pbr, target, attach, [0.0, 0.5, 0.0], scale, polaris,
             );
-            if let Err(e) = fs::write(out_luau, &luau) {
+            if let Err(e) = write_file_auto(out_luau, &luau) {
                 return tool_err(format!("Write error {}: {}", out_luau, e));
             }
             if let Some(bpy) = args.get("out_blender_py").and_then(|v| v.as_str()) {
                 let py_src = crate::game_export::build_blender_bridge_py(out_glb, name);
-                let _ = fs::write(bpy, &py_src);
+                let _ = write_file_auto(bpy, &py_src);
                 extra.push_str(&format!(" + Blender bridge {}", bpy));
             }
             tool_ok(format!(
@@ -1430,19 +1512,46 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
             let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(256) as u32;
             let mblur = args.get("motion_blur").and_then(|v| v.as_bool()).unwrap_or(false);
+            let include_markers = args.get("include_markers").and_then(|v| v.as_bool()).unwrap_or(true);
+            let camera = args.get("camera").and_then(|v| v.as_str()).unwrap_or("current").to_string();
+            let dual_view = args.get("dual_view").and_then(|v| v.as_bool()).unwrap_or(false);
+            let bg = args.get("bg").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let grid = args.get("grid").and_then(|v| v.as_bool()).unwrap_or(false);
             let inline_img = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
-            let bytes = if let Some(addr) = live_addr {
+            let mut used_local_poses = false;
+            if let Some(pv) = args.get("poses_json") {
+                let pjson = if let Some(s) = pv.as_str() { s.to_string() } else { pv.to_string() };
+                let cname = args.get("clip").and_then(|v| v.as_str()).unwrap_or("ref_imported");
+                let rhint = args.get("rig_type").and_then(|v| v.as_str()).unwrap_or("auto");
+                if let Err(e) = import_poses_into_scene(engine, cname, &pjson, rhint) {
+                    return tool_err(e);
+                }
+                used_local_poses = true;
+            } else if let Some(cname) = args.get("clip").and_then(|v| v.as_str()) {
+                if let Some(c) = engine.state.clips.get(cname) {
+                    engine.state.timeline.active_clip = cname.to_string();
+                    engine.state.timeline.duration = c.duration;
+                }
+            }
+            let use_custom = used_local_poses || camera != "current" || dual_view || bg.is_some() || grid || !include_markers;
+            let bytes = if let Some(addr) = live_addr.filter(|_| !use_custom) {
                 let q = format!("/api/anim/filmstrip.png?cols={}&rows={}&cell={}&motion_blur={}", cols, rows, cell, if mblur { 1 } else { 0 });
                 match http_call(addr, "GET", &q, "application/octet-stream", None) {
                     Ok(b) => b,
                     Err(e) => return tool_err(format!("LIVE filmstrip error: {}", e)),
                 }
             } else {
-                render_filmstrip_png(engine, cols, rows, cell, mblur)
+                render_filmstrip_png_ex(engine, &FilmstripOptions {
+                    cols, rows, cell, motion_blur: mblur, include_markers,
+                    camera: camera.clone(), dual_view, bg, grid,
+                })
             };
-            match fs::write(path, &bytes) {
+            match write_file_auto(path, &bytes) {
                 Ok(_) => {
-                    let msg = format!("Rendered animation filmstrip {}x{} ({}px) -> {} ({} bytes)", cols, rows, cell, path, bytes.len());
+                    let msg = format!(
+                        "Rendered animation filmstrip {}x{} ({}px, clip='{}', cam={}, dual_view={}, markers={}) -> {} ({} bytes)",
+                        cols, rows, cell, engine.state.timeline.active_clip, camera, dual_view, include_markers, path, bytes.len()
+                    );
                     if inline_img {
                         json!({
                             "content": [
@@ -1457,9 +1566,40 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 Err(e) => tool_err(format!("Write error: {}", e)),
             }
         }
+        "scene_vfx_audit" => {
+            let samples = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(12) as usize;
+            let fb_paths: Vec<String> = args.get("flipbook_paths")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            if let Some(addr) = live_addr.filter(|_| fb_paths.is_empty()) {
+                let ep = format!("/api/vfx/audit?samples={}", samples);
+                match http_call(addr, "GET", &ep, "application/json", None) {
+                    Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
+                    Err(e) => tool_err(format!("LIVE vfx_audit error: {}", e)),
+                }
+            } else {
+                tool_ok(serde_json::to_string_pretty(&engine.audit_vfx(samples, &fb_paths)).unwrap_or_default())
+            }
+        }
         "scene_anim_audit" => {
             let samples = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(16) as usize;
-            if let Some(addr) = live_addr {
+            let mut used_local_poses = false;
+            if let Some(pv) = args.get("poses_json") {
+                let pjson = if let Some(s) = pv.as_str() { s.to_string() } else { pv.to_string() };
+                let cname = args.get("clip").and_then(|v| v.as_str()).unwrap_or("ref_imported");
+                let rhint = args.get("rig_type").and_then(|v| v.as_str()).unwrap_or("auto");
+                if let Err(e) = import_poses_into_scene(engine, cname, &pjson, rhint) {
+                    return tool_err(e);
+                }
+                used_local_poses = true;
+            } else if let Some(cname) = args.get("clip").and_then(|v| v.as_str()) {
+                if let Some(c) = engine.state.clips.get(cname) {
+                    engine.state.timeline.active_clip = cname.to_string();
+                    engine.state.timeline.duration = c.duration;
+                }
+            }
+            if let Some(addr) = live_addr.filter(|_| !used_local_poses) {
                 let ep = format!("/api/anim/audit?samples={}", samples);
                 match http_call(addr, "GET", &ep, "application/json", None) {
                     Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
@@ -1486,14 +1626,17 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
         }
         "scene_audit" => {
             let autofix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(false);
+            let verbose = args.get("verbose").and_then(|v| v.as_bool())
+                .unwrap_or_else(|| !args.get("summary").and_then(|v| v.as_bool()).unwrap_or(true));
             if let Some(addr) = live_addr {
-                let ep = if autofix { "/api/audit?autofix=1" } else { "/api/audit" };
-                match http_call(addr, "GET", ep, "application/json", None) {
+                let ep = format!("/api/audit?autofix={}&verbose={}", if autofix { 1 } else { 0 }, if verbose { 1 } else { 0 });
+                let method = if autofix { "POST" } else { "GET" };
+                match http_call(addr, method, &ep, "application/json", None) {
                     Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
                     Err(e) => tool_err(format!("LIVE audit error: {}", e)),
                 }
             } else {
-                let rep = if autofix { engine.audit_scene_autofix() } else { engine.audit_scene() };
+                let rep = if autofix { engine.audit_scene_autofix_ex(verbose) } else { engine.audit_scene_ex(verbose) };
                 tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
             }
         }

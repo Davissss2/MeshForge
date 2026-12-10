@@ -482,15 +482,28 @@ impl SceneEngine {
                 }));
             }
         }
+        if let Some(rf) = self.compute_ref_fit_json() {
+            map.insert("_ref_fit".into(), rf);
+        }
         Value::Object(map)
     }
 
+    #[allow(dead_code)]
     pub fn audit_scene(&self) -> Value {
-        self.audit_scene_internal(&[])
+        self.audit_scene_internal(&[], true)
     }
 
+    pub fn audit_scene_ex(&self, verbose: bool) -> Value {
+        self.audit_scene_internal(&[], verbose)
+    }
+
+    #[allow(dead_code)]
     pub fn audit_scene_autofix(&mut self) -> Value {
-        let initial = self.audit_scene_internal(&[]);
+        self.audit_scene_autofix_ex(true)
+    }
+
+    pub fn audit_scene_autofix_ex(&mut self, verbose: bool) -> Value {
+        let initial = self.audit_scene_internal(&[], false);
         let mut applied: Vec<String> = Vec::new();
         // 1. Safe auto-fix inverted closed winding (`fix_winding`)
         if let Some(inv) = initial.get("inverted_winding").and_then(|v| v.as_array()) {
@@ -529,10 +542,10 @@ impl SceneEngine {
             let _ = self.exec("cam auto hero");
             applied.push("cam auto hero".into());
         }
-        self.audit_scene_internal(&applied)
+        self.audit_scene_internal(&applied, verbose)
     }
 
-    fn audit_scene_internal(&self, applied_fixes: &[String]) -> Value {
+    fn audit_scene_internal(&self, applied_fixes: &[String], verbose: bool) -> Value {
         let built = self.build_all_meshes();
         let (eye, tgt, fov) = self.resolved_camera_at(self.state.timeline.time);
         let view = Mat4::look_at(eye, tgt, Vec3::new(0.0, 1.0, 0.0));
@@ -540,6 +553,9 @@ impl SceneEngine {
         let vp = proj.mul(view);
 
         let mut total_tris = 0usize;
+        let mut total_non_ref = 0usize;
+        let mut g_min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+        let mut g_max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
         let mut floating: Vec<String> = Vec::new();
         let mut disconnected: Vec<String> = Vec::new();
         let mut out_of_view: Vec<String> = Vec::new();
@@ -547,7 +563,7 @@ impl SceneEngine {
         let mut bad_uvs: Vec<String> = Vec::new();
         let mut inverted_winding: Vec<String> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
-        let mut objects_info: Vec<Value> = Vec::with_capacity(built.len());
+        let mut objects_info: Vec<Value> = if verbose { Vec::with_capacity(built.len()) } else { Vec::new() };
         struct AuditNode {
             id: String,
             parent: Option<String>,
@@ -562,6 +578,8 @@ impl SceneEngine {
         let bound_ids: HashSet<&str> = self.state.rigs.values().flat_map(|r| r.bindings.iter().map(|s| s.as_str())).collect();
 
         for (o, m, wm) in &built {
+            if o.is_ref { continue; }
+            total_non_ref += 1;
             let tris = m.indices.len() / 3;
             total_tris += tris;
             if m.positions.is_empty() { continue; }
@@ -578,6 +596,10 @@ impl SceneEngine {
             let clip_w = vp.m[3]*c.x + vp.m[7]*c.y + vp.m[11]*c.z + vp.m[15];
             let in_view = clip_w > 0.05 && (clip_x / clip_w).abs() <= 1.05 && (clip_y / clip_w).abs() <= 1.05;
             let is_env = o.kind == "plane" || o.kind == "floor" || o.kind == "terrain" || o.kind.starts_with("vfx_");
+            if !is_env {
+                g_min = g_min.min(mn);
+                g_max = g_max.max(mx);
+            }
             if !in_view && !is_env { out_of_view.push(o.id.clone()); }
             if has_rig_anim && mn.y > 0.12 && o.parent.is_none() && o.rig_attach.is_none() && !bound_ids.contains(o.id.as_str()) && !is_env {
                 unbound_animated.push(o.id.clone());
@@ -612,18 +634,20 @@ impl SceneEngine {
                 mx,
                 is_env,
             });
-            objects_info.push(json!({
-                "id": o.id, "kind": o.kind, "tris": tris, "in_view": in_view,
-                "signed_volume": svol, "closed": closed,
-                "uv_fill_pct": uv_fill_pct,
-                "texel_density_1024_px_per_stud": texel_density_1024,
-                "min": [mn.x, mn.y, mn.z], "max": [mx.x, mx.y, mx.z],
-                "anchors": {
-                    "top": [c.x, mx.y, c.z], "bottom": [c.x, mn.y, c.z],
-                    "left": [mn.x, c.y, c.z], "right": [mx.x, c.y, c.z],
-                    "front": [c.x, c.y, mx.z], "back": [c.x, c.y, mn.z], "center": [c.x, c.y, c.z]
-                }
-            }));
+            if verbose {
+                objects_info.push(json!({
+                    "id": o.id, "kind": o.kind, "tris": tris, "in_view": in_view,
+                    "signed_volume": svol, "closed": closed,
+                    "uv_fill_pct": uv_fill_pct,
+                    "texel_density_1024_px_per_stud": texel_density_1024,
+                    "min": [mn.x, mn.y, mn.z], "max": [mx.x, mx.y, mx.z],
+                    "anchors": {
+                        "top": [c.x, mx.y, c.z], "bottom": [c.x, mn.y, c.z],
+                        "left": [mn.x, c.y, c.z], "right": [mx.x, c.y, c.z],
+                        "front": [c.x, c.y, mx.z], "back": [c.x, c.y, mn.z], "center": [c.x, c.y, c.z]
+                    }
+                }));
+            }
         }
 
         // Build AABB contact + parent-child graph before flagging floating/disconnected objects!
@@ -679,21 +703,39 @@ impl SceneEngine {
         if !unbound_animated.is_empty() { warnings.push(format!("Unbound parts will detach during rig animation: {:?} -> fix: `bind <id> <rig>` or `attach <id> <rig:bone> keep`", unbound_animated)); }
         if total_tris > 20000 { warnings.push(format!("Total tris {} exceeds Roblox 20k budget -> fix: `mod <id> decimate:0.5`", total_tris)); }
 
-        json!({
-            "ok": warnings.is_empty(),
-            "total_objects": built.len(),
-            "total_tris": total_tris,
-            "roblox_budget_ok": total_tris <= 20000,
-            "out_of_view": out_of_view,
-            "floating": floating,
-            "disconnected": disconnected,
-            "bad_uvs": bad_uvs,
-            "inverted_winding": inverted_winding,
-            "unbound_animated": unbound_animated,
-            "applied_fixes": applied_fixes,
-            "warnings": warnings,
-            "objects": objects_info
-        })
+        let bounds_global = if g_min.x.is_finite() {
+            let r3 = |v: f32| (v * 1000.0).round() / 1000.0;
+            json!({
+                "min": [r3(g_min.x), r3(g_min.y), r3(g_min.z)],
+                "max": [r3(g_max.x), r3(g_max.y), r3(g_max.z)],
+                "size": [r3(g_max.x - g_min.x), r3(g_max.y - g_min.y), r3(g_max.z - g_min.z)]
+            })
+        } else {
+            json!(null)
+        };
+
+        let mut report = serde_json::Map::new();
+        report.insert("ok".into(), json!(warnings.is_empty()));
+        report.insert("total_objects".into(), json!(total_non_ref));
+        report.insert("total_tris".into(), json!(total_tris));
+        report.insert("tris_total".into(), json!(total_tris));
+        report.insert("roblox_budget_ok".into(), json!(total_tris <= 20000));
+        report.insert("bounds_global".into(), bounds_global);
+        report.insert("out_of_view".into(), json!(out_of_view));
+        report.insert("floating".into(), json!(floating));
+        report.insert("disconnected".into(), json!(disconnected));
+        report.insert("bad_uvs".into(), json!(bad_uvs));
+        report.insert("inverted_winding".into(), json!(inverted_winding));
+        report.insert("unbound_animated".into(), json!(unbound_animated));
+        report.insert("applied_fixes".into(), json!(applied_fixes));
+        report.insert("warnings".into(), json!(warnings));
+        if let Some(rf) = self.compute_ref_fit_json() {
+            report.insert("ref_fit".into(), rf);
+        }
+        if verbose {
+            report.insert("objects".into(), json!(objects_info));
+        }
+        Value::Object(report)
     }
 
     /// Return exact rig hierarchy, rest head/tail, live world-space bone positions at `t`, constraints & bindings for AI!

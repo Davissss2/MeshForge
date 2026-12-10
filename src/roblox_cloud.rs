@@ -19,19 +19,110 @@ pub struct RobloxCloudConfig {
     pub is_group: bool,
 }
 
+fn parse_dotenv_file(path: &Path, out: &mut HashMap<String, String>) {
+    let Ok(raw) = fs::read_to_string(path) else { return; };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
+        let body = trimmed.strip_prefix("export ").map(|s| s.trim()).unwrap_or(trimmed);
+        let Some((k, v)) = body.split_once('=') else { continue; };
+        let key = k.trim();
+        if key.is_empty() || out.contains_key(key) { continue; }
+        let mut val = v.trim();
+        if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+        {
+            val = &val[1..val.len() - 1];
+        } else if let Some((before_comment, _)) = val.split_once(" #") {
+            val = before_comment.trim();
+        }
+        if !val.is_empty() {
+            out.insert(key.to_string(), val.to_string());
+        }
+    }
+}
+
+/// Auto-load Roblox Open Cloud credentials from `.env` files (explicit path, env var, cwd/parents, exe dir, home dir).
+pub fn load_dotenv_candidates(explicit_env_path: Option<&str>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(p) = explicit_env_path.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        paths.push(std::path::PathBuf::from(p));
+    }
+    for ev in ["ROBLOX_ENV_PATH", "MESHFORGE_ENV_PATH"] {
+        if let Ok(p) = std::env::var(ev) {
+            if !p.trim().is_empty() { paths.push(std::path::PathBuf::from(p.trim())); }
+        }
+    }
+    if let Ok(mut dir) = std::env::current_dir() {
+        for _ in 0..4 {
+            paths.push(dir.join(".env"));
+            if !dir.pop() { break; }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            paths.push(dir.join(".env"));
+        }
+    }
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok();
+    if let Some(h) = home {
+        let hp = std::path::PathBuf::from(h);
+        paths.push(hp.join(".meshforge").join(".env"));
+        paths.push(hp.join(".gemini").join(".env"));
+        paths.push(hp.join(".env"));
+    }
+    for p in paths {
+        if p.is_file() {
+            parse_dotenv_file(&p, &mut map);
+        }
+    }
+    map
+}
+
+fn env_or_dotenv(names: &[&str], dotenv: &HashMap<String, String>) -> Option<(String, String)> {
+    for &n in names {
+        if let Ok(v) = std::env::var(n) {
+            let t = v.trim();
+            if !t.is_empty() { return Some((n.to_string(), t.to_string())); }
+        }
+    }
+    for &n in names {
+        if let Some(v) = dotenv.get(n) {
+            let t = v.trim();
+            if !t.is_empty() { return Some((n.to_string(), t.to_string())); }
+        }
+    }
+    None
+}
+
 impl RobloxCloudConfig {
     pub fn from_env_or(api_key: Option<&str>, creator_id: Option<&str>, is_group: bool) -> Result<Self, String> {
+        Self::from_env_with_path(api_key, creator_id, is_group, None)
+    }
+
+    pub fn from_env_with_path(
+        api_key: Option<&str>,
+        creator_id: Option<&str>,
+        is_group: bool,
+        env_path: Option<&str>,
+    ) -> Result<Self, String> {
+        let dotenv = load_dotenv_candidates(env_path);
         let key = api_key
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| std::env::var("ROBLOX_API_KEY").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
-            .ok_or_else(|| "Missing Roblox Open Cloud API key (set ROBLOX_API_KEY or pass --api-key)".to_string())?;
-        let cid = creator_id
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| std::env::var("ROBLOX_CREATOR_ID").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
-            .ok_or_else(|| "Missing Roblox Creator User/Group ID (set ROBLOX_CREATOR_ID or pass --creator-id)".to_string())?;
-        Ok(Self { api_key: key, creator_id: cid, is_group })
+            .or_else(|| env_or_dotenv(&["ROBLOX_API_KEY", "ROBLOX_OPEN_CLOUD_API_KEY", "OPEN_CLOUD_API_KEY"], &dotenv).map(|(_, v)| v))
+            .ok_or_else(|| "Missing Roblox Open Cloud API key (set ROBLOX_API_KEY in env or .env, or pass api_key / env_path)".to_string())?;
+        let mut eff_group = is_group;
+        let cid = if let Some(c) = creator_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            c
+        } else if let Some((matched_key, val)) = env_or_dotenv(&["ROBLOX_CREATOR_ID", "ROBLOX_USER_ID", "ROBLOX_GROUP_ID"], &dotenv) {
+            if matched_key == "ROBLOX_GROUP_ID" { eff_group = true; }
+            val
+        } else {
+            return Err("Missing Roblox Creator User/Group ID (set ROBLOX_CREATOR_ID or ROBLOX_USER_ID in env or .env, or pass creator_id)".to_string());
+        };
+        Ok(Self { api_key: key, creator_id: cid, is_group: eff_group })
     }
 }
 
@@ -39,6 +130,8 @@ impl RobloxCloudConfig {
 pub struct RobloxUploadResult {
     pub asset_id: String,
     pub rbx_url: String,
+    pub decal_id: Option<String>,
+    pub image_id: Option<String>,
     pub sha256: String,
     pub cached: bool,
 }
@@ -167,9 +260,13 @@ pub fn upload_asset_bytes(
     let key_hash = format!("sha256:{}:{}:{}", cfg.creator_id, asset_type, digest);
     let mut cache = load_cache();
     if let Some(aid) = cache.get(&key_hash) {
+        let is_img = asset_type.eq_ignore_ascii_case("Image") || asset_type.eq_ignore_ascii_case("Decal");
+        let decal_id = cache.get(&format!("decal:{}", key_hash)).cloned();
         return Ok(RobloxUploadResult {
             asset_id: aid.clone(),
             rbx_url: format!("rbxassetid://{}", aid),
+            decal_id,
+            image_id: if is_img { Some(aid.clone()) } else { None },
             sha256: digest,
             cached: true,
         });
@@ -274,17 +371,35 @@ pub fn upload_asset_bytes(
         }
     }
 
-    let mut aid = asset_id.ok_or_else(|| format!("Roblox upload did not return assetId: {}", body))?;
-    if asset_type.eq_ignore_ascii_case("Decal") {
-        if let Some(real_img_id) = try_resolve_decal_image_id(&cfg.api_key, &aid) {
-            aid = real_img_id;
+    let raw_aid = asset_id.ok_or_else(|| format!("Roblox upload did not return assetId: {}", body))?;
+    let mut aid = raw_aid.clone();
+    let mut decal_id: Option<String> = None;
+    let mut image_id: Option<String> = None;
+    let is_tex = asset_type.eq_ignore_ascii_case("Decal") || asset_type.eq_ignore_ascii_case("Image");
+    if is_tex {
+        if asset_type.eq_ignore_ascii_case("Decal") {
+            decal_id = Some(raw_aid.clone());
+        }
+        if let Some(real_img_id) = try_resolve_decal_image_id(&cfg.api_key, &raw_aid) {
+            if decal_id.is_none() {
+                decal_id = Some(raw_aid.clone());
+            }
+            aid = real_img_id.clone();
+            image_id = Some(real_img_id);
+        } else {
+            image_id = Some(raw_aid.clone());
         }
     }
-    cache.insert(key_hash, aid.clone());
+    cache.insert(key_hash.clone(), aid.clone());
+    if let Some(ref did) = decal_id {
+        cache.insert(format!("decal:{}", key_hash), did.clone());
+    }
     save_cache(&cache);
     Ok(RobloxUploadResult {
         rbx_url: format!("rbxassetid://{}", aid),
         asset_id: aid,
+        decal_id,
+        image_id,
         sha256: digest,
         cached: false,
     })

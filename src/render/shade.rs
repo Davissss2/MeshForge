@@ -155,11 +155,28 @@ pub(super) fn shade_opaque_strip(
                                         pt_b += l.col[2] * a;
                                     }
                                 }
-                                let lit = [
+                                let mut lit = [
                                     floor_base[0] * (0.38 + 0.85 * sh) + refl[0] * fres * sh + pt_r,
                                     floor_base[1] * (0.38 + 0.85 * sh) + refl[1] * fres * sh + pt_g,
                                     floor_base[2] * (0.38 + 0.85 * sh) + refl[2] * fres * sh + pt_b,
                                 ];
+                                if env_ref.show_stud_grid {
+                                    // Crisp 2-stud (0.5602m) measurement grid on y=0 with 10-stud major lines
+                                    const TWO_STUDS_M: f32 = 2.0 / 3.57;
+                                    let gx = (hp.x / TWO_STUDS_M).fract().abs();
+                                    let gz = (hp.z / TWO_STUDS_M).fract().abs();
+                                    let dx_g = gx.min(1.0 - gx);
+                                    let dz_g = gz.min(1.0 - gz);
+                                    let minor = (dx_g < 0.032 || dz_g < 0.032) as u8;
+                                    let mx = (hp.x / (TWO_STUDS_M * 5.0)).fract().abs();
+                                    let mz = (hp.z / (TWO_STUDS_M * 5.0)).fract().abs();
+                                    let major = (mx.min(1.0 - mx) < 0.012 || mz.min(1.0 - mz) < 0.012) as u8;
+                                    if major != 0 {
+                                        lit[0] += 0.055; lit[1] += 0.075; lit[2] += 0.115;
+                                    } else if minor != 0 {
+                                        lit[0] += 0.020; lit[1] += 0.028; lit[2] += 0.046;
+                                    }
+                                }
                                 col = [
                                     lerp_f32(bg[0], lit[0], fade),
                                     lerp_f32(bg[1], lit[1], fade),

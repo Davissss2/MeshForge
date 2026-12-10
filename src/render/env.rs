@@ -56,13 +56,29 @@ pub(super) struct RenderEnv {
     pub(super) floor_base: [f32; 3],
     pub(super) is_white: bool,
     pub(super) is_icon: bool,
+    pub(super) show_stud_grid: bool,
 }
 
 impl RenderEnv {
     pub(super) fn from_name(env: &str) -> Self {
         let key_panel_dir = Vec3::new(0.58, 0.68, 0.45).norm();
         let rim_panel_dir = Vec3::new(-0.72, 0.44, -0.52).norm();
-        let (low, mid, high, is_white) = match env {
+        let raw_clean = env.strip_suffix("+grid").unwrap_or(env);
+        let has_grid_flag = env.ends_with("+grid") || raw_clean == "vfx";
+        if let Some(hex) = raw_clean.strip_prefix('#') {
+            let srgb = crate::textures::hex_to_rgb_f32(&format!("#{}", hex));
+            let lin = srgb_to_lin(srgb);
+            let hi = [(lin[0] * 1.25).min(1.0), (lin[1] * 1.25).min(1.0), (lin[2] * 1.25).min(1.0)];
+            let fl = [(lin[0] * 1.6 + 0.005).min(1.0), (lin[1] * 1.6 + 0.006).min(1.0), (lin[2] * 1.6 + 0.009).min(1.0)];
+            return Self {
+                low: lin, mid: lin, high: hi,
+                key_col: [1.65, 1.72, 1.95], rim_col: [1.2, 0.85, 1.55], strip_col: [1.0, 1.1, 1.35],
+                key_panel_dir, rim_panel_dir, floor_base: fl,
+                is_white: false, is_icon: false, show_stud_grid: has_grid_flag,
+            };
+        }
+        let (low, mid, high, is_white) = match raw_clean {
+            "vfx" => ([0.0024, 0.0029, 0.0058], [0.0042, 0.0052, 0.011], [0.0020, 0.0025, 0.0052], false),
             "sunset" => ([0.14, 0.08, 0.09], [0.58, 0.28, 0.16], [0.09, 0.11, 0.24], false),
             "night" => ([0.015, 0.02, 0.04], [0.04, 0.065, 0.12], [0.015, 0.025, 0.06], false),
             "void" | "abyss" => ([0.0008, 0.002, 0.006], [0.0012, 0.003, 0.009], [0.0005, 0.0012, 0.004], false),
@@ -72,7 +88,8 @@ impl RenderEnv {
             "white" | "icon" => ([1.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0], true),
             _ => ([0.065, 0.072, 0.085], [0.145, 0.158, 0.182], [0.075, 0.085, 0.105], false),
         };
-        let (key_col, rim_col, strip_col) = match env {
+        let (key_col, rim_col, strip_col) = match raw_clean {
+            "vfx" => ([1.55, 1.62, 1.85], [1.15, 0.85, 1.55], [0.95, 1.05, 1.30]),
             "sunset" => ([2.6, 1.35, 0.65], [0.55, 0.68, 1.2], [1.4, 0.95, 0.65]),
             "night" => ([1.0, 1.25, 1.8], [1.3, 0.48, 1.05], [0.7, 0.9, 1.3]),
             "void" | "abyss" => ([0.55, 1.35, 2.2], [0.4, 1.1, 2.0], [0.3, 0.7, 1.3]),
@@ -81,7 +98,8 @@ impl RenderEnv {
             "clay" => ([1.5, 1.48, 1.45], [0.75, 0.8, 0.88], [1.1, 1.12, 1.15]),
             _ => ([2.4, 2.25, 2.05], [0.75, 1.05, 1.6], [1.9, 1.95, 2.05]),
         };
-        let floor_base = match env {
+        let floor_base = match raw_clean {
+            "vfx" => [0.009, 0.011, 0.018],
             "day" => [0.22, 0.24, 0.26],
             "sunset" => [0.16, 0.11, 0.11],
             "neon" => [0.038, 0.042, 0.072],
@@ -91,7 +109,7 @@ impl RenderEnv {
         };
         Self {
             low, mid, high, key_col, rim_col, strip_col, key_panel_dir, rim_panel_dir, floor_base,
-            is_white, is_icon: env == "icon",
+            is_white, is_icon: raw_clean == "icon", show_stud_grid: has_grid_flag,
         }
     }
 }

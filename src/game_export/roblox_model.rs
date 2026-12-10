@@ -171,10 +171,10 @@ pub fn export_scene_roblox_model_luau(
         .state
         .objects
         .iter()
-        .filter(|o| o.visible && !o.kind.starts_with("vfx_") && o.kind != "plane" && o.kind != "floor")
+        .filter(|o| o.visible && !o.is_ref && !o.kind.starts_with("vfx_") && o.kind != "plane" && o.kind != "floor")
         .collect();
     if objs.is_empty() {
-        objs = engine.state.objects.iter().filter(|o| o.visible).collect();
+        objs = engine.state.objects.iter().filter(|o| o.visible && !o.is_ref).collect();
     }
 
     // Compute scene bounding box in studs so model's bottom-center sits cleanly at origin (0, 0, 0)

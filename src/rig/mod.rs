@@ -95,9 +95,25 @@ pub struct SkinWeights {
     pub weights: Vec<[f32; 4]>,
 }
 
+fn normalize_bone_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 impl RigDef {
     pub fn bone_index(&self, name: &str) -> Option<usize> {
-        self.bones.iter().position(|b| b.name == name)
+        if let Some(i) = self.bones.iter().position(|b| b.name == name) {
+            return Some(i);
+        }
+        let norm = normalize_bone_key(name);
+        if norm.is_empty() { return None; }
+        self.bones.iter().position(|b| normalize_bone_key(&b.name) == norm)
+    }
+
+    pub fn canonical_bone_name(&self, name: &str) -> Option<&str> {
+        self.bone_index(name).map(|i| self.bones[i].name.as_str())
     }
 
     // Add ground-level `root` bone above `hips` for Unreal Engine 5 & Godot 4 Root Motion
@@ -177,11 +193,16 @@ impl RigDef {
                 let base_q = euler_deg_to_quat(b.rot);
                 let (rot_q, anim_pos) = if let Some(c) = clip {
                     let target_key = format!("{}:{}", self.id, b.name);
+                    let alt_key = format!("{}:{}", self.id, b.name.replace(' ', ""));
                     let q = c
                         .sample_target_quat(&target_key, "rot", t)
+                        .or_else(|| c.sample_target_quat(&alt_key, "rot", t))
                         .map(|aq| quat_mul(base_q, aq))
                         .unwrap_or(base_q);
-                    let p = c.sample_target(&target_key, "pos", t).unwrap_or([0.0; 3]);
+                    let p = c
+                        .sample_target(&target_key, "pos", t)
+                        .or_else(|| c.sample_target(&alt_key, "pos", t))
+                        .unwrap_or([0.0; 3]);
                     (q, p)
                 } else {
                     (base_q, [0.0; 3])

@@ -7,6 +7,7 @@ mod game_export;
 mod lod;
 mod math;
 mod mcp;
+mod mcp_roblox;
 mod mcp_ui;
 mod mesh;
 mod particles;
@@ -124,6 +125,7 @@ fn export_by_ext(
         .to_lowercase();
     let res = res.clamp(64, 3840);
     let h = (res * 3 / 4).max(64).clamp(64, 2160);
+    mcp_roblox::ensure_parent_dir(out_path);
     match ext.as_str() {
         "obj" => {
             let s = export_obj(engine);

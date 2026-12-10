@@ -62,6 +62,7 @@ impl SceneEngine {
             rig_attach: None,
             collider: None,
             morphs: Vec::new(),
+            is_ref: false,
         });
         Ok(())
     }
@@ -311,6 +312,7 @@ impl SceneEngine {
             rig_attach: None,
             collider: None,
             morphs: Vec::new(),
+            is_ref: false,
         });
         Ok(())
     }
@@ -437,6 +439,7 @@ impl SceneEngine {
             rig_attach: None,
             collider: None,
             morphs: Vec::new(),
+            is_ref: false,
         });
         Ok(())
     }
@@ -475,6 +478,7 @@ impl SceneEngine {
             rig_attach: None,
             collider: None,
             morphs: Vec::new(),
+            is_ref: false,
         });
         self.state.version += 1;
         Ok((id, verts, tris, self.state.version))
