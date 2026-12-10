@@ -17,9 +17,10 @@ use crate::roblox_cloud::{upload_file_to_roblox, RobloxCloudConfig};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{encode_png, generate_texture_maps, TextureRecipe};
 use crate::ui_maker::{
-    build_roblox_studio_plugin_luau, decode_png_rgba, export_roblox_luau,
-    export_roblox_luau_with_cloud_upload, export_ui_pack_zip, get_ui_template,
-    render_ui_animated_gif, render_ui_grid_png, UiGridSpec, UiTheme,
+    analyze_roblox_transform, build_roblox_studio_plugin_luau, decode_png_rgba,
+    export_roblox_luau, export_roblox_luau_with_cloud_upload, export_roblox_rbxmx,
+    export_ui_pack_zip, get_ui_template, render_ui_animated_gif, render_ui_grid_png, UiGridSpec,
+    UiTheme,
 };
 use crate::vfx::{render_vfx_flipbook_png, vfx_template_stack};
 
@@ -201,8 +202,9 @@ fn tools_list() -> &'static Value {
                     "properties": {
                         "template": { "type": "string", "description": "UI template: roblox_store | anime_inventory | armory_shop_hud | boss_hud | rpg_bag | item_card_hero" },
                         "spec_json": { "type": "string", "description": "Optional custom UiGridSpec JSON" },
-                        "out_luau": { "type": "string", "description": "Output .luau path (default roblox_import.luau)" },
-                        "out_plugin": { "type": "string", "description": "Optional path to also write MeshForgeUIImporter.luau Roblox Studio Plugin" },
+                        "out_luau": { "type": "string", "description": "Output transformed .luau path (default roblox_import.luau)" },
+                        "out_rbxmx": { "type": "string", "description": "Optional drag-and-drop .rbxmx ScreenGui output path (with nested hierarchy + UIAnimator)" },
+                        "out_plugin": { "type": "string", "description": "Optional path to also write MeshForgeUIImporter.luau Roblox Studio Live-Sync Plugin" },
                         "upload_assets": { "type": "boolean", "description": "Upload 3D icons to Roblox Open Cloud API and embed live rbxassetid:// URLs (default false)" },
                         "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID env)" },
                         "is_group": { "type": "boolean", "description": "Use groupId instead of userId (default false)" }
@@ -595,12 +597,16 @@ pub(crate) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
             if let Err(e) = fs::write(out_luau, &luau) {
                 return tool_err(format!("Failed writing {}: {}", out_luau, e));
             }
+            if let Some(rpath) = args.get("out_rbxmx").and_then(|v| v.as_str()) {
+                let _ = fs::write(rpath, export_roblox_rbxmx(&spec));
+            }
             if let Some(ppath) = args.get("out_plugin").and_then(|v| v.as_str()) {
                 let _ = fs::write(ppath, build_roblox_studio_plugin_luau());
             }
+            let st = analyze_roblox_transform(&spec);
             tool_ok(format!(
-                "Exported responsive animated Roblox Luau -> {} ({} bytes, uploaded_icons={})",
-                out_luau, luau.len(), uploaded_count
+                "Transformed to responsive animated Roblox UI -> {} ({} bytes, nodes={}, nested={}, depth={}, scrolls={}, anims={}, uploaded_icons={})",
+                out_luau, luau.len(), st.total_nodes, st.nested_nodes, st.max_depth, st.scroll_frames, st.animated_nodes, uploaded_count
             ))
         }
         "roblox_upload_asset" => {

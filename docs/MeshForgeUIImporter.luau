@@ -1,31 +1,31 @@
 -- =====================================================================
--- MeshForge Figma-Style UI Importer — Roblox Studio Plugin
+-- MeshForge UI Transformer — Roblox Studio Live-Sync Plugin
 -- Install: Save as %LOCALAPPDATA%\Roblox\Plugins\MeshForgeUIImporter.luau
--- Enable:  Game Settings -> Security -> Allow HTTP Requests (for Live Sync)
+-- Enable:  Game Settings -> Security -> Allow HTTP Requests
 -- =====================================================================
 local HttpService = game:GetService("HttpService")
 local toolbar = plugin:CreateToolbar("MeshForge UI")
 
 local liveBtn = toolbar:CreateButton(
-    "Import Live UI",
-    "Pull the active animated UI directly from MeshForge Studio (127.0.0.1:3131)",
+    "Transform Live UI",
+    "Pull & compile the active MeshForge UI directly into responsive animated Roblox StarterGui",
     "rbxassetid://6031280882"
 )
 local panelBtn = toolbar:CreateButton(
-    "UI Templates",
-    "Open MeshForge UI Template Importer Panel",
+    "Transformer Panel",
+    "Open MeshForge -> Roblox UI Transformer & Live Auto-Sync Panel",
     "rbxassetid://6031094678"
 )
 
 local widgetInfo = DockWidgetPluginGuiInfo.new(
-    Enum.InitialDockState.Float, false, false, 280, 320, 240, 260
+    Enum.InitialDockState.Float, false, false, 290, 380, 250, 280
 )
 local widget = plugin:CreateDockWidgetPluginGui("MeshForgeUIWidget", widgetInfo)
-widget.Title = "MeshForge UI Importer"
+widget.Title = "MeshForge -> Roblox UI Transformer"
 
 local bg = Instance.new("Frame", widget)
 bg.Size = UDim2.fromScale(1, 1)
-bg.BackgroundColor3 = Color3.fromRGB(20, 23, 31)
+bg.BackgroundColor3 = Color3.fromRGB(18, 21, 28)
 bg.BorderSizePixel = 0
 
 local layout = Instance.new("UIListLayout", bg)
@@ -39,7 +39,7 @@ pad.PaddingRight = UDim.new(0, 12)
 
 local urlBox = Instance.new("TextBox", bg)
 urlBox.Size = UDim2.new(1, 0, 0, 30)
-urlBox.BackgroundColor3 = Color3.fromRGB(30, 35, 48)
+urlBox.BackgroundColor3 = Color3.fromRGB(28, 33, 45)
 urlBox.TextColor3 = Color3.fromRGB(235, 242, 255)
 urlBox.Text = "http://127.0.0.1:3131"
 urlBox.Font = Enum.Font.Code
@@ -47,46 +47,46 @@ urlBox.TextSize = 13
 Instance.new("UICorner", urlBox).CornerRadius = UDim.new(0, 6)
 
 local statusLbl = Instance.new("TextLabel", bg)
-statusLbl.Size = UDim2.new(1, 0, 0, 36)
+statusLbl.Size = UDim2.new(1, 0, 0, 38)
 statusLbl.BackgroundTransparency = 1
 statusLbl.TextColor3 = Color3.fromRGB(148, 163, 184)
 statusLbl.TextWrapped = true
 statusLbl.Font = Enum.Font.Gotham
 statusLbl.TextSize = 12
-statusLbl.Text = "Run `meshforge serve` and click any template to import animated UI!"
+statusLbl.Text = "Run `meshforge` (port 3131) -> transform ANY AI UI into native responsive Roblox StarterGui!"
 
 local function pullAndRun(endpoint)
     local url = urlBox.Text .. endpoint
-    statusLbl.Text = "Fetching " .. url .. " ..."
+    statusLbl.Text = "Transforming " .. endpoint .. " ..."
     local ok, src = pcall(function() return HttpService:GetAsync(url) end)
     if not ok then
-        statusLbl.Text = "HTTP error (enable HttpRequests & start meshforge serve): " .. tostring(src)
-        warn("[MeshForge Plugin]", src)
+        statusLbl.Text = "HTTP error (enable HttpRequests & start meshforge): " .. tostring(src)
+        warn("[MeshForge Transformer]", src)
         return
     end
     local fn, err = loadstring(src)
     if not fn then
         statusLbl.Text = "Luau compile error: " .. tostring(err)
-        warn("[MeshForge Plugin]", err)
+        warn("[MeshForge Transformer]", err)
         return
     end
     local rok, rerr = pcall(fn)
     if rok then
-        statusLbl.Text = "Imported into StarterGui! Press Play (F5) to test animations."
+        statusLbl.Text = "Transformed into StarterGui! Press Play (F5) & tap G to preview animations."
     else
         statusLbl.Text = "Runtime error: " .. tostring(rerr)
-        warn("[MeshForge Plugin]", rerr)
+        warn("[MeshForge Transformer]", rerr)
     end
 end
 
 liveBtn.Click:Connect(function() pullAndRun("/api/ui/roblox.luau") end)
 panelBtn.Click:Connect(function() widget.Enabled = not widget.Enabled end)
 
--- Figma-Style Live Auto-Sync Watch Loop (auto-imports whenever AI or Studio updates the UI!)
+-- Figma-Style Live Auto-Sync Watch Loop
 local autoSync = false
 local lastVer = ""
 local syncBtn = Instance.new("TextButton", bg)
-syncBtn.Size = UDim2.new(1, 0, 0, 32)
+syncBtn.Size = UDim2.new(1, 0, 0, 34)
 syncBtn.BackgroundColor3 = Color3.fromRGB(36, 46, 66)
 syncBtn.TextColor3 = Color3.fromRGB(220, 235, 255)
 syncBtn.Font = Enum.Font.GothamBold
@@ -112,12 +112,12 @@ task.spawn(function()
 end)
 
 local templates = {
-    { id = "roblox_store", label = "Import Roblox Store (Animated)", col = Color3.fromRGB(234, 138, 12) },
-    { id = "anime_inventory", label = "Import Anime Emerald Inventory", col = Color3.fromRGB(46, 204, 34) },
-    { id = "armory_shop_hud", label = "Import Armory Shop HUD", col = Color3.fromRGB(22, 122, 208) },
-    { id = "boss_hud", label = "Import Action Boss HUD", col = Color3.fromRGB(220, 38, 84) },
-    { id = "rpg_bag", label = "Import RPG Inventory Bag", col = Color3.fromRGB(168, 108, 38) },
-    { id = "item_card_hero", label = "Import Hero Loot Card", col = Color3.fromRGB(14, 165, 233) },
+    { id = "roblox_store", label = "Transform: Roblox Store (Animated)", col = Color3.fromRGB(234, 138, 12) },
+    { id = "anime_inventory", label = "Transform: Anime Emerald Inventory", col = Color3.fromRGB(46, 204, 34) },
+    { id = "armory_shop_hud", label = "Transform: Armory Shop HUD", col = Color3.fromRGB(22, 122, 208) },
+    { id = "boss_hud", label = "Transform: Action Boss HUD", col = Color3.fromRGB(220, 38, 84) },
+    { id = "rpg_bag", label = "Transform: RPG Inventory Bag", col = Color3.fromRGB(168, 108, 38) },
+    { id = "item_card_hero", label = "Transform: Hero Loot Card", col = Color3.fromRGB(14, 165, 233) },
 }
 
 for _, tpl in ipairs(templates) do

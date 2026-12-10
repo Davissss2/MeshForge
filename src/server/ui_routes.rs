@@ -8,10 +8,10 @@ use std::sync::{Arc, OnceLock, RwLock};
 use crate::render::{render_anim_gif, render_anim_spritesheet_png, render_icon_png_alpha};
 use crate::scene::SceneEngine;
 use crate::ui_maker::{
-    build_roblox_studio_plugin_luau, export_roblox_luau, export_ui_pack_zip, get_ui_template,
-    list_ui_templates, list_ui_themes, render_cached_dsl_icon_png_ex,
-    render_cached_preset_icon_png_ex, render_ui_animated_gif, render_ui_grid_png, UiGridSpec,
-    UiTheme,
+    analyze_roblox_transform, build_roblox_studio_plugin_luau, export_roblox_luau,
+    export_roblox_rbxmx, export_ui_pack_zip, get_ui_template, list_ui_templates, list_ui_themes,
+    render_cached_dsl_icon_png_ex, render_cached_preset_icon_png_ex, render_ui_animated_gif,
+    render_ui_grid_png, UiGridSpec, UiTheme,
 };
 
 fn active_ui_spec() -> &'static RwLock<Option<UiGridSpec>> {
@@ -210,6 +210,34 @@ pub(super) fn try_handle_ui_route(
             set_active_ui(spec.clone());
             let luau = export_roblox_luau(&spec);
             send_response(stream, "200 OK", "text/plain; charset=utf-8", luau.as_bytes(), origin);
+            true
+        }
+        ("POST", "/api/ui/roblox.rbxmx") => {
+            let spec: UiGridSpec = match serde_json::from_slice(body) {
+                Ok(s) => s,
+                Err(e) => {
+                    let msg = format!("Invalid UiGridSpec JSON: {}", e);
+                    send_response(stream, "400 Bad Request", "text/plain", msg.as_bytes(), origin);
+                    return true;
+                }
+            };
+            set_active_ui(spec.clone());
+            let rbxmx = export_roblox_rbxmx(&spec);
+            send_download(stream, "meshforge_ui.rbxmx", "application/xml", rbxmx.as_bytes(), origin);
+            true
+        }
+        ("POST", "/api/ui/roblox-analyze") => {
+            let spec: UiGridSpec = match serde_json::from_slice(body) {
+                Ok(s) => s,
+                Err(e) => {
+                    let msg = format!("Invalid UiGridSpec JSON: {}", e);
+                    send_response(stream, "400 Bad Request", "text/plain", msg.as_bytes(), origin);
+                    return true;
+                }
+            };
+            let stats = analyze_roblox_transform(&spec);
+            let bytes = serde_json::to_vec(&stats).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
             true
         }
         ("GET", "/api/ui/version") => {

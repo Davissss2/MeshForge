@@ -4,11 +4,15 @@ mod draw;
 mod engine_export;
 mod font;
 mod img_decode;
+mod roblox_runtime;
 mod roblox_script;
 mod templates;
 mod types;
 
-pub use roblox_script::{build_roblox_import_luau, build_roblox_import_luau_with_assets, build_roblox_studio_plugin_luau};
+pub use roblox_script::{
+    analyze_roblox_transform, build_roblox_import_luau, build_roblox_import_luau_with_assets,
+    build_roblox_studio_plugin_luau,
+};
 pub use templates::{get_ui_template, list_ui_templates};
 pub use types::{list_ui_themes, UiGridSpec, UiTheme};
 pub(crate) use img_decode::decode_png_rgba;
@@ -215,6 +219,11 @@ pub fn compute_ui_dimensions(spec: &UiGridSpec) -> (u32, u32) {
 pub fn export_roblox_luau(spec: &UiGridSpec) -> String {
     let (w, h) = compute_ui_dimensions(spec);
     build_roblox_import_luau(spec, w, h)
+}
+
+pub fn export_roblox_rbxmx(spec: &UiGridSpec) -> String {
+    let (w, h) = compute_ui_dimensions(spec);
+    build_roblox_ui_rbxmx_animated(spec, w, h)
 }
 
 pub fn export_roblox_luau_with_cloud_upload(

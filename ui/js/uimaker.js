@@ -40,8 +40,9 @@ function mountUiMakerDom() {
           <button class="btn-mini btn-soft" id="btnUiExpJson">Save JSON</button>
           <button class="btn-mini btn-accent" id="btnUiRenderPng">Render PNG</button>
           <button class="btn-mini btn-soft" id="btnUiAnimGif" title="Render Animated GIF Preview">Anim GIF</button>
-          <button class="btn-mini btn-soft" id="btnUiCopyRoblox" title="Copy 1-Click Roblox Studio Command Bar Script">Copy Roblox Luau</button>
-          <button class="btn-mini btn-soft" id="btnUiRobloxPlugin" title="Download Roblox Studio Live-Sync Plugin">Roblox Plugin</button>
+          <button class="btn-mini btn-accent" id="btnUiCopyRoblox" title="Transform ANY UI into nested responsive animated Roblox Luau + Live Sync">Transform -> Roblox</button>
+          <button class="btn-mini btn-soft" id="btnUiRobloxRbxmx" title="Download drag-and-drop nested animated Roblox .rbxmx">Roblox .rbxmx</button>
+          <button class="btn-mini btn-soft" id="btnUiRobloxPlugin" title="Download Roblox Studio Live Auto-Sync Plugin">Roblox Plugin</button>
           <button class="btn-mini btn-soft" id="btnUiExportZip">Export Pack (.zip)</button>
           <button class="btn-mini" id="btnCloseUiMaker">Close</button>
         </div>
@@ -486,15 +487,28 @@ function wireUiMakerEvents(modal) {
   };
   $("btnUiCopyRoblox").onclick = async () => {
     const s = uiMakerState.spec; if (!s) return;
-    const res = await fetch("/api/ui/roblox.luau", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) });
+    const [res, rStat] = await Promise.all([
+      fetch("/api/ui/roblox.luau", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) }),
+      fetch("/api/ui/roblox-analyze", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) }),
+    ]);
     if (!res.ok) return;
     const code = await res.text();
-    try { await navigator.clipboard.writeText(code); $("uiMakerStatus").textContent = `Copied Roblox Luau (${code.length} chars) -> Paste in Roblox Studio Command Bar & press Enter!`; }
+    const st = rStat.ok ? await rStat.json() : null;
+    const info = st ? `${st.total_nodes} nodes (${st.nested_nodes} nested, depth ${st.max_depth}, ${st.animated_nodes} anims)` : `${code.length} chars`;
+    try { await navigator.clipboard.writeText(code); $("uiMakerStatus").textContent = `Transformed -> Roblox (${info})! Copied Luau & pushed to Live Auto-Sync Plugin.`; }
     catch (_) {
       const blob = new Blob([code], { type: "text/plain" }); const a = document.createElement("a"); const u = URL.createObjectURL(blob);
       a.href = u; a.download = "roblox_import.luau"; a.click(); setTimeout(() => URL.revokeObjectURL(u), 3000);
-      $("uiMakerStatus").textContent = "Downloaded roblox_import.luau (paste into Roblox Studio Command Bar)";
+      $("uiMakerStatus").textContent = `Transformed -> Roblox (${info}) -> Downloaded roblox_import.luau`;
     }
+  };
+  $("btnUiRobloxRbxmx").onclick = async () => {
+    const s = uiMakerState.spec; if (!s) return;
+    const res = await fetch("/api/ui/roblox.rbxmx", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) });
+    if (!res.ok) return;
+    const blob = await res.blob(); const a = document.createElement("a"); const u = URL.createObjectURL(blob);
+    a.href = u; a.download = "meshforge_ui.rbxmx"; a.click(); setTimeout(() => URL.revokeObjectURL(u), 4000);
+    $("uiMakerStatus").textContent = `Downloaded nested animated meshforge_ui.rbxmx -> Drag & drop straight into Roblox Studio StarterGui!`;
   };
   $("btnUiRobloxPlugin").onclick = () => {
     const a = document.createElement("a"); a.href = "/api/ui/roblox-plugin.luau"; a.download = "MeshForgeUIImporter.luau"; a.click();

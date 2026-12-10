@@ -577,10 +577,14 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         assert!(gif.len() > 8000 && &gif[0..6] == b"GIF89a" && *gif.last().unwrap() == 0x3B);
 
         let luau = crate::ui_maker::export_roblox_luau(&spec);
-        assert!(luau.contains("TweenService") && luau.contains("UIGradient") && luau.contains("UIStroke") && luau.contains("ColorSequenceKeypoint") && luau.contains("UIAnimator"));
+        assert!(luau.contains("CanvasGroup") && luau.contains("UISizeConstraint") && luau.contains("ShineSweep") && luau.contains("TweenService") && luau.contains("UIAnimator"));
+        let st = crate::ui_maker::analyze_roblox_transform(&spec);
+        assert!(st.nested_nodes >= 25 && st.max_depth >= 3, "spatial transformer must build real nested tree: {:?}", st);
+        let rbxmx = crate::ui_maker::export_roblox_rbxmx(&spec);
+        assert!(rbxmx.contains("CanvasGroup") && rbxmx.contains("UIAnimator"));
 
         let plugin = crate::ui_maker::build_roblox_studio_plugin_luau();
-        assert!(plugin.contains("CreateToolbar") && plugin.contains("/api/ui/roblox.luau"));
+        assert!(plugin.contains("CreateToolbar") && plugin.contains("/api/ui/roblox.luau") && plugin.contains("/api/ui/version"));
 
         let zip = crate::ui_maker::export_ui_pack_zip(&spec);
         let ztxt = String::from_utf8_lossy(&zip);
