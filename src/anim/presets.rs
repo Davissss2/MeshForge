@@ -271,8 +271,11 @@ pub fn build_rig_anim_preset_for(rig_id: &str, preset: &str, bone_names: &[Strin
         format!("{}:{}", rig_id, mapped)
     };
     let p = preset.to_lowercase();
-    let mut clip = AnimClip::new(&p, 2.0);
     let b = |name: &str| map_bone(name);
+    if let Some(ext) = super::game_presets::try_build_extended_preset(&p, &b) {
+        return ext;
+    }
+    let mut clip = AnimClip::new(&p, 2.0);
 
     match p.as_str() {
         "walk" | "stomp" => {

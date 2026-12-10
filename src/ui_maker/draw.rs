@@ -103,8 +103,8 @@ impl Canvas {
     }
 }
 
-pub(super) fn y0_center(y: i32, h: i32, sc: i32) -> i32 {
-    let text_h = (super::font::ttf_px_h(sc) * 0.88).round() as i32;
+pub(super) fn y0_center_styled(y: i32, h: i32, sc: i32, font_style: &str) -> i32 {
+    let text_h = super::font::text_visual_h(sc, font_style);
     y + (h - text_h) / 2
 }
 
@@ -196,7 +196,7 @@ pub(super) fn draw_bevel_button(
     canvas.draw_border(x0, y0, rw, rh, 2, border);
     let sc = (rh / 18).clamp(2, 4);
     let tw = super::font::styled_text_width(label, sc, font_style);
-    draw_styled_text(canvas, x0 + (rw - tw) / 2, y0 + (rh - 7 * sc) / 2, label, sc, font_style, fg, [8, 10, 16]);
+    draw_styled_text(canvas, x0 + (rw - tw) / 2, y0_center_styled(y0, rh, sc, font_style), label, sc, font_style, fg, [8, 10, 16]);
 }
 
 pub(super) fn draw_stat_bar(
@@ -216,8 +216,9 @@ pub(super) fn draw_stat_bar(
         }
     }
     if !label.is_empty() {
-        let sc = (rh / 12).clamp(1, 3);
-        draw_styled_text(canvas, x0 + 8, y0 + (rh - 7 * sc) / 2, label, sc, font_style, fg, [6, 8, 14]);
+        let sc = (rh / 14).clamp(1, 3);
+        let tw = super::font::styled_text_width(label, sc, font_style);
+        draw_styled_text(canvas, x0 + (rw - tw) / 2, y0_center_styled(y0, rh, sc, font_style), label, sc, font_style, fg, [6, 8, 14]);
     }
 }
 

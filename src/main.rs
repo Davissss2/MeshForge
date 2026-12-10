@@ -26,7 +26,7 @@ use std::env;
 use std::fs;
 use std::process;
 
-use export::{export_glb, export_obj, export_stl};
+use export::{export_fbx, export_glb, export_obj, export_stl};
 use game_export::{export_game_dir_ex, export_game_zip_ex, GameExportOptions};
 use pathtrace::pathtrace_png_full;
 use presets::list_presets;
@@ -127,6 +127,12 @@ fn export_by_ext(
     match ext.as_str() {
         "obj" => {
             let s = export_obj(engine);
+            let n = s.len();
+            fs::write(out_path, s).map_err(|e| e.to_string())?;
+            Ok(n)
+        }
+        "fbx" => {
+            let s = export_fbx(engine);
             let n = s.len();
             fs::write(out_path, s).map_err(|e| e.to_string())?;
             Ok(n)

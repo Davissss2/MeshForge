@@ -140,6 +140,28 @@ pub fn ui_tool_schemas() -> Vec<Value> {
                 "required": ["ref_path"]
             }
         }),
+        json!({
+            "name": "prep_icons",
+            "description": "1-Click Nano Banana Icon Sheet Pipeline: slice 2x2/3x3 sheet, clean exterior chroma + interior enclosed holes, despill edges, normalize to 512x512 1:1 PNGs, optionally upload to Roblox Open Cloud (SHA-256 cached) & write --!strict AssetIds.luau.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sheet_path": { "type": "string", "description": "Input PNG icon sheet (2x2, 3x3, etc.)" },
+                    "cols": { "type": "integer", "description": "Grid columns (default 2)" },
+                    "rows": { "type": "integer", "description": "Grid rows (default 2)" },
+                    "names": { "type": "array", "items": { "type": "string" }, "description": "Optional icon output names" },
+                    "out_dir": { "type": "string", "description": "Output directory for 512x512 PNGs (default icons_512)" },
+                    "target_size": { "type": "integer", "description": "Output square pixel size (default 512)" },
+                    "chroma_tol": { "type": "number", "description": "Chroma color distance tolerance (default 46)" },
+                    "upload": { "type": "boolean", "description": "Upload normalized icons to Roblox Open Cloud (default false)" },
+                    "creator_id": { "type": "string", "description": "Optional Roblox Creator UserId or GroupId" },
+                    "is_group": { "type": "boolean", "description": "True if creator_id is GroupId" },
+                    "out_assets": { "type": "string", "description": "Optional path to write AssetIds.luau" },
+                    "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/AssetIds.luau)" }
+                },
+                "required": ["sheet_path"]
+            }
+        }),
     ]
 }
 
@@ -228,6 +250,34 @@ pub fn try_call_ui_tool(
                     }
                     Some(write_ui_output(&spec, path, inline))
                 }
+                Err(e) => Some(tool_err(e)),
+            }
+        }
+        "prep_icons" => {
+            let sheet_path = match args.get("sheet_path").and_then(|v| v.as_str()) {
+                Some(p) => p.to_string(),
+                None => return Some(tool_err("Missing required 'sheet_path'".into())),
+            };
+            let names: Vec<String> = args.get("names").and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            let opts = crate::ui_maker::PrepIconsOptions {
+                sheet_path,
+                cols: args.get("cols").and_then(|v| v.as_u64()).unwrap_or(2) as u32,
+                rows: args.get("rows").and_then(|v| v.as_u64()).unwrap_or(2) as u32,
+                names,
+                out_dir: args.get("out_dir").and_then(|v| v.as_str()).unwrap_or("icons_512").into(),
+                target_size: args.get("target_size").and_then(|v| v.as_u64()).unwrap_or(512) as u32,
+                chroma_tol: args.get("chroma_tol").and_then(|v| v.as_f64()).unwrap_or(46.0) as f32,
+                margin_ratio: 0.06,
+                upload: args.get("upload").and_then(|v| v.as_bool()).unwrap_or(false),
+                creator_id: args.get("creator_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                is_group: args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false),
+                out_assets: args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                polaris_root: args.get("polaris_root").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            };
+            match crate::ui_maker::run_prep_icons(&opts) {
+                Ok(v) => Some(tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default())),
                 Err(e) => Some(tool_err(e)),
             }
         }

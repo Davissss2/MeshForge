@@ -1,7 +1,9 @@
+mod fbx;
 mod glb;
 mod glb_aux;
 mod viewport;
 
+pub use fbx::export_fbx;
 pub use glb::export_glb_ex;
 pub use viewport::pack_viewport_binary;
 
@@ -39,26 +41,32 @@ pub fn export_obj(engine: &SceneEngine) -> String {
     let mut v_off = 1usize;
 
     for (obj, mesh_arc, wm) in built {
+        let fixed_opt = if crate::mesh::is_mostly_closed(&mesh_arc) && crate::mesh::signed_volume(&mesh_arc) < -1e-6 {
+            let mut c = (*mesh_arc).clone();
+            crate::mesh::ensure_outward_winding(&mut c);
+            Some(c)
+        } else { None };
+        let mesh_ref = fixed_opt.as_ref().unwrap_or(&*mesh_arc);
         let nm = wm.normal_matrix();
         let _ = writeln!(out, "\no {}\nusemtl {}", obj.id, obj.material);
-        for &p in &mesh_arc.positions {
+        for &p in &mesh_ref.positions {
             let wp = wm.transform_point(Vec3::from_arr(p));
             let _ = writeln!(out, "v {:.5} {:.5} {:.5}", wp.x, wp.y, wp.z);
         }
-        for uv in &mesh_arc.uvs {
+        for uv in &mesh_ref.uvs {
             let _ = writeln!(out, "vt {:.5} {:.5}", uv[0], uv[1]);
         }
-        for &n in &mesh_arc.normals {
+        for &n in &mesh_ref.normals {
             let wn = Mat4::transform_normal_with(&nm, Vec3::from_arr(n));
             let _ = writeln!(out, "vn {:.5} {:.5} {:.5}", wn.x, wn.y, wn.z);
         }
-        for tri in mesh_arc.indices.chunks_exact(3) {
+        for tri in mesh_ref.indices.chunks_exact(3) {
             let a = tri[0] as usize + v_off;
             let b = tri[1] as usize + v_off;
             let c = tri[2] as usize + v_off;
             let _ = writeln!(out, "f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}", a, b, c);
         }
-        v_off += mesh_arc.positions.len();
+        v_off += mesh_ref.positions.len();
     }
     out
 }
@@ -75,10 +83,12 @@ pub fn export_stl(engine: &SceneEngine) -> Vec<u8> {
     out.extend_from_slice(&(total_tris as u32).to_le_bytes());
 
     for (_, mesh_arc, wm) in built {
+        let flip = crate::mesh::is_mostly_closed(&mesh_arc) && crate::mesh::signed_volume(&mesh_arc) < -1e-6;
         for t in mesh_arc.indices.chunks_exact(3) {
+            let (i1, i2) = if flip { (t[2] as usize, t[1] as usize) } else { (t[1] as usize, t[2] as usize) };
             let p0 = wm.transform_point(Vec3::from_arr(mesh_arc.positions[t[0] as usize]));
-            let p1 = wm.transform_point(Vec3::from_arr(mesh_arc.positions[t[1] as usize]));
-            let p2 = wm.transform_point(Vec3::from_arr(mesh_arc.positions[t[2] as usize]));
+            let p1 = wm.transform_point(Vec3::from_arr(mesh_arc.positions[i1]));
+            let p2 = wm.transform_point(Vec3::from_arr(mesh_arc.positions[i2]));
             let n = (p1 - p0).cross(p2 - p0).norm();
             for v in [n, p0, p1, p2] {
                 out.extend_from_slice(&v.x.to_le_bytes());

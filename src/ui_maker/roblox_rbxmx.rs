@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use crate::textures::hex_to_rgb_f32;
 use super::roblox_runtime::UI_ANIMATOR_LUAU;
 use super::roblox_script::{
-    build_spatial_tree, is_modal_spec, layer_corner_scale, layer_stroke_scale, safe_ident, TreeNode,
+    build_rpath_rect_map, build_spatial_tree, is_modal_spec, layer_corner_scale, layer_stroke_scale,
+    resolve_rpath_parent_rect, safe_ident, TreeNode,
 };
 use super::types::UiGridSpec;
 
@@ -34,6 +35,7 @@ fn emit_rbxmx_node(
     nodes: &[TreeNode],
     ni: usize,
     parent_rect: (f32, f32, f32, f32),
+    rpath_rects: &HashMap<String, (f32, f32, f32, f32)>,
     asset_map: &HashMap<String, String>,
     indent: &str,
 ) {
@@ -48,7 +50,7 @@ fn emit_rbxmx_node(
         "icon3d" | "image" => "ImageLabel",
         _ => "Frame",
     };
-    let (px, py, pw, ph) = parent_rect;
+    let (px, py, pw, ph) = resolve_rpath_parent_rect(l.roblox_path.as_deref(), rpath_rects, parent_rect);
     let ws = l.w as f32 / pw.max(1.0);
     let hs = l.h as f32 / ph.max(1.0);
     // AnchorPoint = (0.5, 0.5) center-aligned Scale-only Position
@@ -59,7 +61,12 @@ fn emit_rbxmx_node(
     let fg = if l.fg.is_empty() { "#ffffff" } else { &l.fg };
     let r_scale = layer_corner_scale(l);
     let st_scale = layer_stroke_scale(l);
-    let bg_trans = if matches!(l.kind.as_str(), "text" | "icon3d" | "image" | "icon2d") { 1.0 } else { 0.0 };
+    let invisible = l.opacity <= 0.001;
+    let bg_trans = if invisible || matches!(l.kind.as_str(), "text" | "icon3d" | "image" | "icon2d") {
+        1.0
+    } else {
+        1.0 - l.opacity.clamp(0.0, 1.0)
+    };
     let is_active = l.active.unwrap_or(matches!(cls, "TextButton" | "TextBox" | "ScrollingFrame"));
 
     let mut extra_props = String::new();
@@ -111,7 +118,7 @@ fn emit_rbxmx_node(
             ind = indent
         ));
     }
-    if matches!(l.kind.as_str(), "panel" | "button" | "badge" | "slot" | "input" | "tooltip" | "dialogue" | "bar" | "toggle" | "slider" | "minimap" | "skill_node") {
+    if !invisible && matches!(l.kind.as_str(), "panel" | "button" | "badge" | "slot" | "input" | "tooltip" | "dialogue" | "bar" | "toggle" | "slider" | "minimap" | "skill_node") {
         out.push_str(&format!(
             "{ind}  <Item class=\"UICorner\"><Properties><UDim name=\"CornerRadius\"><S>{cs:.4}</S><O>0</O></UDim></Properties></Item>\n\
              {ind}  <Item class=\"UIStroke\"><Properties><Color3 name=\"Color\">{bc}</Color3><float name=\"Thickness\">{st:.4}</float><token name=\"ApplyStrokeMode\">1</token><token name=\"StrokeSizingMode\">1</token></Properties></Item>\n",
@@ -120,7 +127,7 @@ fn emit_rbxmx_node(
     }
     let child_ind = format!("{}  ", indent);
     for &ci in &node.children {
-        emit_rbxmx_node(out, spec, nodes, ci, (l.x as f32, l.y as f32, l.w as f32, l.h as f32), asset_map, &child_ind);
+        emit_rbxmx_node(out, spec, nodes, ci, (l.x as f32, l.y as f32, l.w as f32, l.h as f32), rpath_rects, asset_map, &child_ind);
     }
     out.push_str(&format!("{}</Item>\n", indent));
 }
@@ -150,10 +157,11 @@ pub(super) fn build_roblox_ui_rbxmx_with_options(
     let aspect = sw / sh;
     let is_modal = is_modal_spec(spec, opts.layout_mode.as_deref());
     let (nodes, roots, _) = build_spatial_tree(&spec.layers);
+    let rpath_rects = build_rpath_rect_map(&spec.layers);
     let mut children = String::new();
 
     for &ri in &roots {
-        emit_rbxmx_node(&mut children, spec, &nodes, ri, (0.0, 0.0, sw, sh), asset_map, "      ");
+        emit_rbxmx_node(&mut children, spec, &nodes, ri, (0.0, 0.0, sw, sh), &rpath_rects, asset_map, "      ");
     }
 
     let (root_cls, root_sz, root_trans, backdrop_xml, modal_constraints) = if is_modal {

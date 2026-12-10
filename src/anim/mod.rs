@@ -1,7 +1,10 @@
 // MeshForge Keyframe Animation, Quaternion SLERP, Hitstop & Choreography Engine (0 external deps)
 
+mod game_presets;
 mod presets;
 
+#[allow(unused_imports)]
+pub use game_presets::ALL_GAME_ANIM_PRESETS;
 pub use presets::{apply_semantic_pose_key, build_choreo_action, build_rig_anim_preset_for};
 
 use serde::{Deserialize, Serialize};
@@ -183,10 +186,23 @@ pub fn eval_ease(ease: &str, u: f32) -> f32 {
                 2.0f32.powf(-10.0 * x) * ((x * 10.0 - 0.75) * c4).sin() + 1.0
             }
         }
-        "overshoot" | "back" => {
+        "overshoot" | "back" | "back_out" => {
             let c1 = 1.70158;
             let c3 = c1 + 1.0;
             1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
+        }
+        "back_in" => {
+            let c1 = 1.70158;
+            let c3 = c1 + 1.0;
+            c3 * x * x * x - c1 * x * x
+        }
+        "back_in_out" => {
+            let c2 = 1.70158 * 1.525;
+            if x < 0.5 {
+                ((2.0 * x).powi(2) * ((c2 + 1.0) * 2.0 * x - c2)) * 0.5
+            } else {
+                ((2.0 * x - 2.0).powi(2) * ((c2 + 1.0) * (x * 2.0 - 2.0) + c2) + 2.0) * 0.5
+            }
         }
         "smooth" | "ease" | "cubic" | "spline" => x * x * (3.0 - 2.0 * x),
         "bounce" => {

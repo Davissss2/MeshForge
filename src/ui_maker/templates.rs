@@ -84,6 +84,12 @@ fn mk_layer(
         asset_id: None,
         roblox_path: None,
         active: None,
+        scroll: String::new(),
+        layout_kind: String::new(),
+        layout_cols: 0,
+        layout_gap: 0,
+        layout_pad: 0,
+        component_name: None,
     }
 }
 

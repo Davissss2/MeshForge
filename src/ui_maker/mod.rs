@@ -11,6 +11,8 @@ mod food_store_tpl;
 mod fx;
 mod icons2d;
 mod img_decode;
+mod prep_icons;
+mod roblox_prod;
 mod roblox_rbxmx;
 mod roblox_runtime;
 mod roblox_script;
@@ -20,10 +22,11 @@ mod types;
 
 pub use audit::{audit_ui_spec, diff_ui_vs_ref};
 pub use dsl::{build_ui_from_dsl, exec_ui_dsl, UI_COMPACT_SPEC};
+pub use prep_icons::{run_prep_icons, PrepIconsOptions};
 pub use roblox_script::{
     analyze_roblox_transform, build_asset_ids_luau, build_roblox_import_luau,
     build_roblox_import_luau_with_assets, build_roblox_import_luau_with_options,
-    build_roblox_studio_plugin_luau, RobloxUiExportOptions,
+    build_roblox_studio_plugin_luau, collect_spec_asset_map, RobloxUiExportOptions,
 };
 pub use templates::{get_ui_template, list_ui_templates};
 pub use types::{list_ui_formats, list_ui_themes, UiGridSpec, UiLayer, UiTheme};

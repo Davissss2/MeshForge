@@ -99,15 +99,18 @@ for _, obj in ipairs(root:GetDescendants()) do
             obj.Activated:Connect(function()
                 local chk = not (obj:GetAttribute("Checked") == true)
                 obj:SetAttribute("Checked", chk)
-                local kn = obj:FindFirstChild("Knob")
+                local trk = obj:FindFirstChild("Track") or obj
+                local kn = trk:FindFirstChild("Knob")
                 if kn then
                     TweenService:Create(kn, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                        Position = UDim2.fromScale(chk and 0.52 or 0.06, 0.12)
+                        Position = UDim2.fromScale(chk and 0.73 or 0.27, 0.5)
                     }):Play()
                 end
-                TweenService:Create(obj, TweenInfo.new(0.16), {
-                    BackgroundColor3 = chk and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(51, 65, 85)
-                }):Play()
+                if trk:IsA("GuiObject") then
+                    TweenService:Create(trk, TweenInfo.new(0.16), {
+                        BackgroundColor3 = chk and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(51, 65, 85)
+                    }):Play()
+                end
                 events.ActionTriggered:Fire(obj.Name)
             end)
         else
