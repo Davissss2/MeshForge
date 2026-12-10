@@ -203,23 +203,77 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
             l3.intensity = 2.8;
             s.layers = vec![l1, l2, l3];
         }
+        "beam" | "laser" => {
+            s.duration = 1.8;
+            s.blend = "add".into();
+            let mut l0 = VfxLayer::default_for("beam_warp", "fbm");
+            l0.blend = "distort".into();
+            l0.tile = true; l0.scale = [4.0, 2.0]; l0.pan = [0.0, -2.4]; l0.opacity = 0.65;
+            let mut l1 = VfxLayer::default_for("beam_core", "plasma");
+            l1.c1 = "#0044ff".into(); l1.c2 = "#38e8ff".into(); l1.c3 = Some("#ffffff".into());
+            l1.tile = true; l1.scale = [4.0, 2.5]; l1.pan = [0.0, -3.2]; l1.intensity = 3.2;
+            let mut l2 = VfxLayer::default_for("beam_bolts", "ridged");
+            l2.c1 = "#6622ff".into(); l2.c2 = "#ccffff".into();
+            l2.tile = true; l2.scale = [6.0, 3.0]; l2.pan = [0.3, -4.5]; l2.intensity = 2.8; l2.opacity = 0.85;
+            s.layers = vec![l0, l1, l2];
+        }
+        "holy" | "holy_aura" => {
+            s.duration = 2.6;
+            s.blend = "add".into();
+            let mut l1 = VfxLayer::default_for("holy_rune", "rune");
+            l1.c1 = "#ff9900".into(); l1.c2 = "#fff2aa".into(); l1.c3 = Some("#ffffff".into());
+            l1.rot = 22.0; l1.intensity = 2.6;
+            let mut l2 = VfxLayer::default_for("holy_rays", "starburst");
+            l2.c1 = "#ffaa22".into(); l2.c2 = "#ffffff".into(); l2.scale = [10.0, 1.0]; l2.intensity = 2.2; l2.opacity = 0.72;
+            let mut l3 = VfxLayer::default_for("holy_ring", "ring");
+            l3.c1 = "#ffcc44".into(); l3.c2 = "#ffffff".into(); l3.dur = 1.3; l3.interval = 1.3; l3.intensity = 2.9;
+            s.layers = vec![l1, l2, l3];
+        }
+        "ice" | "ice_shatter" | "frost" => {
+            s.duration = 2.0;
+            s.blend = "add".into();
+            let mut l1 = VfxLayer::default_for("frost_cracks", "cracks");
+            l1.c1 = "#0055cc".into(); l1.c2 = "#77eeff".into(); l1.c3 = Some("#ffffff".into());
+            l1.scale = [5.0, 5.0]; l1.erode = 0.45; l1.edge_glow = 1.4; l1.intensity = 2.6;
+            let mut l2 = VfxLayer::default_for("frost_burst", "starburst");
+            l2.c1 = "#22aaff".into(); l2.c2 = "#e8ffff".into(); l2.scale = [8.0, 1.0]; l2.dur = 1.2; l2.interval = 2.0; l2.intensity = 2.8;
+            let mut l3 = VfxLayer::default_for("frost_mask", "radial");
+            l3.blend = "mul".into(); l3.opacity = 1.0;
+            s.layers = vec![l1, l2, l3];
+        }
+        "ground_slam" | "crater" => {
+            s.duration = 1.8;
+            s.blend = "add".into();
+            let mut l1 = VfxLayer::default_for("molten_cracks", "cracks");
+            l1.c1 = "#991100".into(); l1.c2 = "#ff6600".into(); l1.c3 = Some("#ffee99".into());
+            l1.blackbody = true; l1.scale = [6.0, 6.0]; l1.erode = 0.55; l1.edge_glow = 1.6; l1.intensity = 2.8;
+            let mut l2 = VfxLayer::default_for("slam_ring", "ring");
+            l2.c1 = "#ff4400".into(); l2.c2 = "#fff0aa".into(); l2.dur = 1.1; l2.interval = 1.8; l2.intensity = 3.2;
+            let mut l3 = VfxLayer::default_for("slam_mask", "radial");
+            l3.blend = "mul".into(); l3.opacity = 1.0;
+            s.layers = vec![l1, l2, l3];
+        }
         _ => {
-            // "fireball" | "fire" (default AAA stacked inferno with crisp radial mask & rich contrast)
+            // "fireball" | "fire" (default AAA stacked inferno with blackbody ramp & tiled seams)
             s.duration = 2.2;
             s.blend = "add".into();
             let mut l0 = VfxLayer::default_for("heat_distort", "fbm");
             l0.blend = "distort".into();
+            l0.tile = true;
             l0.scale = [3.0, 3.0];
             l0.pan = [0.25, -0.85];
             l0.opacity = 0.75;
             let mut l1 = VfxLayer::default_for("base_fire", "flames");
             l1.c1 = "#880800".into();
             l1.c2 = "#ff6a00".into();
-            l1.scale = [3.2, 2.4];
+            l1.c3 = Some("#fff0aa".into());
+            l1.blackbody = true;
+            l1.tile = true;
+            l1.scale = [3.0, 2.4];
             l1.pan = [0.15, -1.1];
             l1.erode = 0.35;
             l1.edge_glow = 0.7;
-            l1.intensity = 1.55;
+            l1.intensity = 1.65;
             let mut l2 = VfxLayer::default_for("plasma_veins", "voronoi");
             l2.c1 = "#cc2200".into();
             l2.c2 = "#ffcc33".into();

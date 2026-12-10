@@ -6,6 +6,7 @@ mod game_export;
 mod lod;
 mod math;
 mod mcp;
+mod mcp_ui;
 mod mesh;
 mod particles;
 mod pathtrace;
@@ -26,7 +27,7 @@ use std::process;
 
 use export::{export_glb, export_obj, export_stl};
 use game_export::{export_game_dir, export_game_zip};
-use pathtrace::pathtrace_png_ex;
+use pathtrace::pathtrace_png_full;
 use presets::list_presets;
 use render::{render_anim_gif, render_anim_spritesheet_png, render_png_ex, render_sheet_png};
 use scene::{SceneEngine, AI_COMPACT_SPEC};
@@ -47,7 +48,9 @@ USAGE:
                                             Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
   meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--dur 2.0]
                                             Export AAA layered VFX spritesheet / flipbook atlas PNG
-  meshforge ui-grid [template|spec.json] [-o out.png] [--gif anim.gif] [--roblox import.luau] [--roblox-plugin plugin.luau] [--theme roblox_sim|anime_emerald|...] [--cols 6] [--cell 224] [--zip pack.zip]
+  meshforge ui-grid [template|spec.json] [-o out.png] [--svg out.svg] [--html out.html] [--gif anim.gif] [--roblox import.luau] [--roblox-plugin plugin.luau] [--theme roblox_sim|anime_emerald|...] [--format mobile_portrait|desktop_16_9|...] [--cols 6] [--cell 224] [--zip pack.zip] [--audit]
+  meshforge ui-dsl "<dsl>" [-i in.json] [-o out.png|svg|html|gif|zip] [--format mobile_portrait|...] [--audit]
+  meshforge ui-spec                         Print compact UI Micro-DSL syntax reference for LLMs
   meshforge roblox-push <template|spec.json|file.png|file.glb> [--out import.luau] [--api-key KEY] [--creator-id ID] [--group]
                                             Headless Figma-style Game UI composer & icon pack exporter (armory_18|armory_shop_hud|rpg_bag|sci_fi_armory|boss_hud|item_card_hero)
   meshforge spritesheet [-i in.mforge | --preset hero_rig] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]
@@ -100,6 +103,7 @@ fn export_by_ext(
     samples: u32,
     min_tex_res: u32,
     shadow_res: usize,
+    alpha: bool,
 ) -> Result<usize, String> {
     let ext = std::path::Path::new(out_path)
         .extension()
@@ -125,7 +129,7 @@ fn export_by_ext(
             let b = if sheet {
                 render_sheet_png(engine, res)
             } else if pathtrace {
-                pathtrace_png_ex(engine, res, h, samples, min_tex_res)
+                pathtrace_png_full(engine, res, h, samples, min_tex_res, alpha)
             } else {
                 render_png_ex(engine, res, h, min_tex_res, shadow_res)
             };
@@ -214,6 +218,7 @@ fn main() {
             let mut pt = false;
             let mut spp_opt: Option<u32> = None;
             let mut time_opt: Option<f32> = None;
+            let mut alpha = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -223,13 +228,14 @@ fn main() {
                     "--quality" | "-q" => { i += 1; if let Some(q) = args.get(i) { quality = q.clone(); } }
                     "--sheet" => sheet = true,
                     "--pathtrace" | "--pt" | "--cycles" => pt = true,
+                    "--alpha" | "--transparent" => alpha = true,
                     "--samples" | "--spp" => { i += 1; if let Some(s) = args.get(i) { spp_opt = s.parse().ok(); } }
                     "--time" | "-t" => { i += 1; if let Some(tv) = args.get(i) { time_opt = tv.parse().ok(); } }
                     other => dsl_parts.push(other.to_string()),
                 }
                 i += 1;
             }
-            let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt, spp_opt);
+            let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt || alpha, spp_opt);
             let mut engine = SceneEngine::empty();
             if let Some(path) = in_file {
                 match fs::read_to_string(&path) {
@@ -247,7 +253,7 @@ fn main() {
             }
             println!("{}", engine.summarize());
             for out in out_files {
-                match export_by_ext(&engine, &out, res, sheet, use_pt, samples, min_tex, sh_res) {
+                match export_by_ext(&engine, &out, res, sheet, use_pt, samples, min_tex, sh_res, alpha) {
                     Ok(n) => println!("EXPORTED {} ({} bytes)", out, n),
                     Err(e) => { eprintln!("Export {} failed: {}", out, e); process::exit(1); }
                 }
@@ -380,6 +386,7 @@ fn main() {
             let mut pt = false;
             let mut spp_opt: Option<u32> = None;
             let mut time_opt: Option<f32> = None;
+            let mut alpha = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -389,13 +396,14 @@ fn main() {
                     "--quality" | "-q" => { i += 1; if let Some(q) = args.get(i) { quality = q.clone(); } }
                     "--sheet" => sheet = true,
                     "--pathtrace" | "--pt" | "--cycles" => pt = true,
+                    "--alpha" | "--transparent" => alpha = true,
                     "--samples" | "--spp" => { i += 1; if let Some(s) = args.get(i) { spp_opt = s.parse().ok(); } }
                     "--time" | "-t" => { i += 1; if let Some(tv) = args.get(i) { time_opt = tv.parse().ok(); } }
                     _ => {}
                 }
                 i += 1;
             }
-            let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt, spp_opt);
+            let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt || alpha, spp_opt);
             let res = res.clamp(64, 3840);
             let h = (res * 3 / 4).max(64).clamp(64, 2160);
             let mut engine = SceneEngine::default();
@@ -413,7 +421,7 @@ fn main() {
             let png = if sheet {
                 render_sheet_png(&engine, res)
             } else if use_pt {
-                pathtrace_png_ex(&engine, res, h, samples, min_tex)
+                pathtrace_png_full(&engine, res, h, samples, min_tex, alpha)
             } else {
                 render_png_ex(&engine, res, h, min_tex, sh_res)
             };
@@ -423,9 +431,60 @@ fn main() {
             }
             println!("RENDERED {} ({} bytes{})", out_file, png.len(), if sheet { ", 4-view sheet" } else { "" });
         }
+        "ui-spec" => {
+            println!("{}", ui_maker::UI_COMPACT_SPEC);
+        }
+        "ui-dsl" => {
+            let dsl_src = args.get(2).map(|s| s.as_str()).unwrap_or("");
+            let mut in_json: Option<String> = None;
+            let mut outs: Vec<String> = Vec::new();
+            let mut fmt_opt: Option<String> = None;
+            let mut run_audit = false;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-i" => { i += 1; in_json = args.get(i).cloned(); }
+                    "-o" => { i += 1; if let Some(v) = args.get(i) { outs.push(v.clone()); } }
+                    "--format" => { i += 1; fmt_opt = args.get(i).cloned(); }
+                    "--audit" => { run_audit = true; }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let dsl_text = if std::path::Path::new(dsl_src).exists() {
+                fs::read_to_string(dsl_src).unwrap_or_default()
+            } else {
+                dsl_src.to_string()
+            };
+            let mut spec = if let Some(ref ip) = in_json {
+                let raw = fs::read_to_string(ip).unwrap_or_else(|e| { eprintln!("Read error {}: {}", ip, e); process::exit(1); });
+                serde_json::from_str::<ui_maker::UiGridSpec>(&raw).unwrap_or_else(|e| { eprintln!("Invalid JSON: {}", e); process::exit(1); })
+            } else {
+                ui_maker::build_ui_from_dsl("").0
+            };
+            let rep = ui_maker::exec_ui_dsl(&mut spec, &dsl_text);
+            if let Some(ref fmt) = fmt_opt { spec.apply_format(fmt); }
+            if outs.is_empty() { outs.push("ui_dsl.png".into()); }
+            for path in outs {
+                let low = path.to_lowercase();
+                let bytes = if low.ends_with(".zip") { ui_maker::export_ui_pack_zip(&spec) }
+                    else if low.ends_with(".gif") { ui_maker::render_ui_animated_gif(&spec, 16, 12) }
+                    else if low.ends_with(".svg") { ui_maker::export_ui_svg(&spec).into_bytes() }
+                    else if low.ends_with(".html") { ui_maker::export_ui_html(&spec).into_bytes() }
+                    else if low.ends_with(".json") { serde_json::to_vec_pretty(&spec).unwrap_or_default() }
+                    else { ui_maker::render_ui_grid_png(&spec) };
+                if let Err(e) = fs::write(&path, &bytes) { eprintln!("Failed writing {}: {}", path, e); process::exit(1); }
+                println!("UI-DSL {} ({} bytes, {} cmds, {} layers)", path, bytes.len(), rep.commands, spec.layers.len());
+            }
+            if run_audit {
+                println!("{}", serde_json::to_string_pretty(&ui_maker::audit_ui_spec(&spec)).unwrap_or_default());
+            }
+        }
         "ui-grid" | "uimaker" => {
             let src = args.get(2).map(|s| s.as_str()).unwrap_or("armory_18");
             let mut out_png: Option<String> = None;
+            let mut out_svg: Option<String> = None;
+            let mut out_html: Option<String> = None;
             let mut out_zip: Option<String> = None;
             let mut out_gif: Option<String> = None;
             let mut out_luau: Option<String> = None;
@@ -433,10 +492,14 @@ fn main() {
             let mut cols_opt: Option<u32> = None;
             let mut cell_opt: Option<u32> = None;
             let mut theme_opt: Option<String> = None;
+            let mut fmt_opt: Option<String> = None;
+            let mut run_audit = false;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
                     "-o" => { i += 1; out_png = args.get(i).cloned(); }
+                    "--svg" => { i += 1; out_svg = args.get(i).cloned(); }
+                    "--html" => { i += 1; out_html = args.get(i).cloned(); }
                     "--zip" => { i += 1; out_zip = args.get(i).cloned(); }
                     "--gif" => { i += 1; out_gif = args.get(i).cloned(); }
                     "--roblox" => { i += 1; out_luau = args.get(i).cloned(); }
@@ -444,6 +507,8 @@ fn main() {
                     "--cols" => { i += 1; if let Some(v) = args.get(i) { cols_opt = v.parse().ok(); } }
                     "--cell" => { i += 1; if let Some(v) = args.get(i) { cell_opt = v.parse().ok(); } }
                     "--theme" => { i += 1; theme_opt = args.get(i).cloned(); }
+                    "--format" => { i += 1; fmt_opt = args.get(i).cloned(); }
+                    "--audit" => { run_audit = true; }
                     _ => {}
                 }
                 i += 1;
@@ -468,7 +533,10 @@ fn main() {
             if let Some(ref tn) = theme_opt {
                 if let Some(th) = ui_maker::UiTheme::by_name(tn) { spec.theme = th; }
             }
-            if out_png.is_none() && out_zip.is_none() && out_gif.is_none() && out_luau.is_none() && out_plugin.is_none() {
+            if let Some(ref fmt) = fmt_opt {
+                if !spec.apply_format(fmt) { eprintln!("Warning: unknown UI format '{}'", fmt); }
+            }
+            if out_png.is_none() && out_svg.is_none() && out_html.is_none() && out_zip.is_none() && out_gif.is_none() && out_luau.is_none() && out_plugin.is_none() {
                 out_png = Some("ui_grid.png".into());
             }
             if let Some(path) = out_png {
@@ -510,6 +578,19 @@ fn main() {
                     process::exit(1);
                 }
                 println!("UI-PACK {} ({} bytes)", zpath, zip.len());
+            }
+            if let Some(spath) = out_svg {
+                let svg = ui_maker::export_ui_svg(&spec);
+                if let Err(e) = fs::write(&spath, &svg) { eprintln!("Failed writing {}: {}", spath, e); process::exit(1); }
+                println!("UI-SVG {} ({} bytes)", spath, svg.len());
+            }
+            if let Some(hpath) = out_html {
+                let html = ui_maker::export_ui_html(&spec);
+                if let Err(e) = fs::write(&hpath, &html) { eprintln!("Failed writing {}: {}", hpath, e); process::exit(1); }
+                println!("UI-HTML {} ({} bytes)", hpath, html.len());
+            }
+            if run_audit {
+                println!("{}", serde_json::to_string_pretty(&ui_maker::audit_ui_spec(&spec)).unwrap_or_default());
             }
         }
         "spritesheet" | "turntable" => {

@@ -1,3 +1,4 @@
+mod img_tex;
 mod noise;
 mod patterns;
 mod pixel_png;
@@ -66,6 +67,25 @@ impl TextureRecipe {
             }
             return r;
         }
+        if r.kind == "img" || r.kind == "image" || r.kind == "file" {
+            r.kind = "img".into();
+            r.bump = 0.45;
+            r.res = 0;
+            if let Some(params) = rest {
+                r.data = params.trim().to_string();
+                for part in params.split(',') {
+                    if let Some((k, v)) = part.split_once('=') {
+                        match k.trim().to_lowercase().as_str() {
+                            "b" | "bump" => r.bump = v.parse().unwrap_or(0.45),
+                            "filter" => r.nearest = v.trim().eq_ignore_ascii_case("nearest"),
+                            "nearest" => r.nearest = v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            return r;
+        }
         if let Some(params) = rest {
             let mut color_idx = 0;
             for part in params.split(',').filter(|s| !s.is_empty()) {
@@ -95,7 +115,7 @@ impl TextureRecipe {
     }
 
     pub fn with_min_res(&self, min_res: u32) -> Self {
-        if self.kind == "px" {
+        if self.kind == "px" || self.kind == "img" {
             return self.clone();
         }
         let mut c = self.clone();
@@ -106,6 +126,9 @@ impl TextureRecipe {
     pub fn format_compact(&self) -> String {
         if self.kind == "px" {
             return format!("px:{}", self.data);
+        }
+        if self.kind == "img" {
+            return format!("img:{}", self.data);
         }
         let mut out = format!("{}:{},{}", self.kind, self.c1, self.c2);
         if (self.scale - 4.0).abs() > 1e-3 {
@@ -127,8 +150,8 @@ impl TextureRecipe {
     }
 
     pub fn cache_key(&self) -> String {
-        if self.kind == "px" {
-            return format!("px|{}", self.data);
+        if self.kind == "px" || self.kind == "img" {
+            return format!("{}|{}|{:.3}|{}", self.kind, self.data, self.bump, self.nearest);
         }
         format!(
             "{}|{}|{}|{:.3}|{:.3}|{}|{}|{}",
@@ -253,6 +276,9 @@ pub fn generate_texture_maps_min_res(recipe: &TextureRecipe, min_res: u32) -> Ar
 fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     if recipe.kind == "px" {
         return generate_pixel_art_maps(&recipe.data);
+    }
+    if recipe.kind == "img" {
+        return img_tex::load_external_image_maps(recipe);
     }
     let size = recipe.res.clamp(16, 2048) as usize;
     let c1 = hex_to_rgb(&recipe.c1);

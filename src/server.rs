@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use crate::export::{export_glb, export_obj, export_stl, pack_viewport_binary};
 use crate::game_export::{export_game_dir, export_game_zip};
-use crate::pathtrace::pathtrace_png_ex;
+use crate::pathtrace::pathtrace_png_full;
 use crate::presets::list_presets;
-use crate::render::{render_png_ex, render_sheet_png};
+use crate::render::{render_png_ex, render_sheet_png, render_vfx_time_sheet_png};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{get_cached_texture_png, TextureRecipe};
 use crate::vfx::{render_vfx_flipbook_png, render_vfx_layer_png, render_vfx_preview_png, vfx_template_stack};
@@ -122,7 +122,7 @@ fn handle_client(
     mut stream: TcpStream,
     engine: Arc<RwLock<SceneEngine>>,
     clients: SseClients,
-    sse_tx: mpsc::Sender<u64>,
+    sse_tx: mpsc::Sender<String>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
@@ -253,7 +253,7 @@ fn handle_client(
             };
             match res {
                 Ok((id, verts, tris, ver)) => {
-                    let _ = sse_tx.send(ver);
+                    let _ = sse_tx.send(format!("{{\"version\":{}}}", ver));
                     let b = serde_json::to_vec(&json!({ "ok": true, "id": id, "verts": verts, "tris": tris, "version": ver })).unwrap_or_default();
                     send_response(&mut stream, "200 OK", "application/json", &b, origin);
                 }
@@ -277,7 +277,7 @@ fn handle_client(
                 let mut eng = write_eng(&engine);
                 eng.exec(&script)
             };
-            let _ = sse_tx.send(report.version);
+            let _ = sse_tx.send(format!("{{\"version\":{}}}", report.version));
             let bytes = serde_json::to_vec(&report).unwrap_or_default();
             send_response(&mut stream, "200 OK", "application/json", &bytes, origin);
         }
@@ -329,6 +329,14 @@ fn handle_client(
             let png = render_vfx_flipbook_png(&stack, cols, rows, cell, stack.duration);
             send_download(&mut stream, &fname, "image/png", &png, origin);
         }
+        ("GET", "/api/vfx/sheet.png") => {
+            let cols = query.iter().find(|(k, _)| k == "cols").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(2);
+            let rows = query.iter().find(|(k, _)| k == "rows").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(2);
+            let cell = query.iter().find(|(k, _)| k == "cell").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(320);
+            let snap = read_eng(&engine).snapshot_for_read();
+            let png = render_vfx_time_sheet_png(&snap, cols, rows, cell);
+            send_response(&mut stream, "200 OK", "image/png", &png, origin);
+        }
         ("GET", "/api/render.png") => {
             let q = query.iter().find(|(k, _)| k == "quality").map(|(_, v)| v.as_str()).unwrap_or("draft");
             let def_res = match q { "ultra" => 1920, "high" => 1280, _ => 768 };
@@ -354,8 +362,9 @@ fn handle_client(
             let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_res).clamp(64, 3840);
             let h = query.iter().find(|(k, _)| k == "h").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or((res * 3 / 4).max(64)).clamp(64, 2160);
             let spp = query.iter().find(|(k, _)| k == "samples").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_spp).clamp(8, 512);
+            let alpha = query.iter().find(|(k, _)| k == "alpha").map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
             let snap = read_eng(&engine).snapshot_for_read();
-            let png = pathtrace_png_ex(&snap, res, h, spp, min_tex);
+            let png = pathtrace_png_full(&snap, res, h, spp, min_tex, alpha);
             send_response(&mut stream, "200 OK", "image/png", &png, origin);
         }
         ("GET", "/api/export/glb") => {
@@ -406,7 +415,7 @@ fn handle_client(
             }
         }
         _ => {
-            if !ui_routes::try_handle_ui_route(&mut stream, method, path, &query, &body, origin, &engine) {
+            if !ui_routes::try_handle_ui_route(&mut stream, method, path, &query, &body, origin, &engine, &sse_tx) {
                 send_response(&mut stream, "404 Not Found", "text/plain", b"Not Found", origin);
             }
         }
@@ -430,15 +439,21 @@ pub fn run_server(port: u16, mut engine: SceneEngine, open_app: bool) -> std::io
     let active_conns = Arc::new(AtomicUsize::new(0));
 
     // Dedicated async SSE broadcaster thread so stalled tabs never block POST /api/exec
-    let (sse_tx, sse_rx) = mpsc::channel::<u64>();
+    let (sse_tx, sse_rx) = mpsc::channel::<String>();
     let sse_clients_bg = Arc::clone(&clients);
     thread::spawn(move || {
-        while let Ok(mut ver) = sse_rx.recv() {
-            // Coalesce burst updates to latest version
+        while let Ok(mut payload) = sse_rx.recv() {
+            // Coalesce burst scene updates to latest payload (preserving UI events)
             while let Ok(newer) = sse_rx.try_recv() {
-                ver = newer;
+                if payload.contains("ui_version") && !newer.contains("ui_version") {
+                    let msg = format!("data: {}\n\n", payload);
+                    if let Ok(mut guard) = sse_clients_bg.lock() {
+                        guard.retain_mut(|stream| stream.write_all(msg.as_bytes()).is_ok() && stream.flush().is_ok());
+                    }
+                }
+                payload = newer;
             }
-            let msg = format!("data: {{\"version\":{}}}\n\n", ver);
+            let msg = format!("data: {}\n\n", payload);
             if let Ok(mut guard) = sse_clients_bg.lock() {
                 guard.retain_mut(|stream| stream.write_all(msg.as_bytes()).is_ok() && stream.flush().is_ok());
             }

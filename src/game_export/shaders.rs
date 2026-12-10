@@ -14,6 +14,9 @@ render_mode unshaded, cull_disabled, {blend}, depth_draw_never;
 uniform float speed : hint_range(0.0, 4.0) = 1.0;
 uniform float master_intensity : hint_range(0.0, 5.0) = 1.0;
 uniform float loop_duration = {dur:.3};
+uniform float soft_fade : hint_range(0.0, 2.0) = 0.4;
+uniform float fresnel_boost : hint_range(0.0, 4.0) = 1.2;
+uniform sampler2D depth_texture : hint_depth_texture, filter_linear_mipmap;
 
 float hash21(vec2 p, float seed) {{
 	p = fract(p * vec2(123.34 + seed * 1.17, 456.21 - seed * 0.73));
@@ -80,6 +83,9 @@ void fragment() {{
         let c2 = hex_to_rgb_f32(&l.c2);
         let pat_expr = match l.pattern.as_str() {
             "voronoi" | "cells" => "{ vec2 vor = voronoi(s, seed); val = clamp((1.0 - smoothstep(0.02, 0.24, vor.y)) * 0.85 + pow(clamp(1.0 - vor.x, 0.0, 1.0), 2.0) * 0.45, 0.0, 1.0); }",
+            "cracks" | "shatter" => "{ vec2 v1 = voronoi(s, seed); vec2 v2 = voronoi(s * 2.0, seed + 41.0); val = clamp(pow((1.0 - smoothstep(0.008, 0.11, v1.y)) + (1.0 - smoothstep(0.005, 0.08, v2.y)) * 0.55, 1.25), 0.0, 1.0); }",
+            "plasma" => "{ float qx = fbm(s, seed); float qy = fbm(s + vec2(2.0, 1.3 - t * 0.8), seed + 19.0); val = smoothstep(0.28, 0.88, fbm(s + vec2(qx, qy) * 1.8, seed + 43.0) * 0.6 + ridged(s + vec2(qx, qy) * 1.4, seed + 71.0) * 0.55); }",
+            "starburst" | "nova" => "{ float r = length(uv - 0.5) * 2.0; float a = atan(uv.y - 0.5, uv.x - 0.5) + t * 0.6; float r1 = pow(cos(a * max(sc.x, 4.0)) * 0.5 + 0.5, 4.0); val = clamp(pow(1.0 - smoothstep(0.0, 0.34, r), 1.8) + r1 * pow(1.0 - smoothstep(0.05, 0.96, r), 1.3), 0.0, 1.0); }",
             "ridged" | "lightning" => "val = pow(smoothstep(0.42, 0.92, ridged(s, seed)), 1.5);",
             "ring" | "shockwave" => "{ float r = length(uv - 0.5) * 2.0; val = clamp((1.0 - smoothstep(0.015, 0.14, abs(r - (0.14 + lu * 0.78)))) * (1.0 - smoothstep(0.85, 1.0, r)), 0.0, 1.0); }",
             "radial" | "glow" => "val = pow(max(1.0 - smoothstep(0.08, 0.92, length(uv - 0.5) * 2.0), 0.0), 1.65);",
@@ -149,9 +155,15 @@ void fragment() {{
     }
 
     s.push_str(
-        r#"	ALBEDO = acc_rgb * master_intensity;
-	EMISSION = acc_rgb * master_intensity;
-	ALPHA = clamp(acc_a, 0.0, 1.0);
+        r#"	float fres = pow(1.0 - abs(dot(normalize(NORMAL), normalize(VIEW))), 2.4);
+	vec3 final_rgb = acc_rgb * master_intensity * (1.0 + fres * fresnel_boost);
+	float depth_raw = texture(depth_texture, SCREEN_UV).x;
+	vec4 bg_view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth_raw, 1.0);
+	float bg_z = -bg_view.z / max(bg_view.w, 1e-5);
+	float soft_k = (soft_fade > 0.001) ? smoothstep(0.0, soft_fade, max(bg_z + VERTEX.z, 0.0)) : 1.0;
+	ALBEDO = final_rgb;
+	EMISSION = final_rgb;
+	ALPHA = clamp(acc_a * soft_k, 0.0, 1.0);
 }
 "#,
     );

@@ -81,6 +81,7 @@ fn decimate_mesh_grid(mesh: &Mesh, grid_n: f32) -> Mesh {
         normals: vec![[0.0, 1.0, 0.0]; list.len()],
         uvs: Vec::with_capacity(list.len()),
         indices: Vec::with_capacity((est_v * 6).min(mesh.indices.len())),
+        colors: Vec::new(),
     };
     for c in &list {
         let inv = 1.0 / (c.count.max(1) as f64);

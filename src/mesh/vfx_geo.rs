@@ -129,6 +129,70 @@ pub fn make_vfx_ring(inner_r: f32, outer_r: f32, seg: u32) -> Mesh {
     m
 }
 
+/// Seamless closed VFX energy sphere / distortion shell (clean spherical UV 0..1)
+pub fn make_vfx_sphere(radius: f32, seg: u32, rings: u32) -> Mesh {
+    make_sphere(radius.max(0.05), seg.clamp(12, 48), rings.clamp(8, 32))
+}
+
+/// Dynamic tapered 3D motion ribbon swept along a sequence of world-space trail points
+pub fn make_vfx_ribbon(pts: &[Vec3], width: f32, twist_deg: f32) -> Mesh {
+    let mut m = Mesh::new();
+    if pts.len() < 2 {
+        return make_vfx_arc(0.4, 1.2, 160.0, twist_deg, 24);
+    }
+    let n = pts.len();
+    let half_w = width.max(0.02) * 0.5;
+    let twist = twist_deg.to_radians();
+    for i in 0..n {
+        let u = i as f32 / (n - 1) as f32;
+        let tangent = if i == 0 {
+            (pts[1] - pts[0]).norm()
+        } else if i + 1 == n {
+            (pts[n - 1] - pts[n - 2]).norm()
+        } else {
+            (pts[i + 1] - pts[i - 1]).norm()
+        };
+        let up_ref = if tangent.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let mut side = tangent.cross(up_ref).norm();
+        let mut normal = side.cross(tangent).norm();
+        if twist.abs() > 1e-4 {
+            let (st, ct) = ((u - 0.5) * twist).sin_cos();
+            let ns = side * ct + normal * st;
+            let nn = normal * ct - side * st;
+            side = ns;
+            normal = nn;
+        }
+        // Taper tail smoothly to 0 and keep head crisp
+        let taper = (u.powf(0.55) * (1.0 - (u - 0.96).max(0.0) * 12.0)).clamp(0.06, 1.0);
+        let w = half_w * taper;
+        m.push_vert(pts[i] - side * w, normal, Vec2::new(u, 0.0));
+        m.push_vert(pts[i] + side * w, normal, Vec2::new(u, 1.0));
+    }
+    for i in 0..(n - 1) {
+        let b = (i * 2) as u32;
+        m.push_quad(b, b + 1, b + 3, b + 2);
+    }
+    m.compute_smooth_normals();
+    m
+}
+
+/// Animated procedural normal displacement for pulsing energy shells, portals, and beams
+pub fn displace_vfx_mesh_at_time(mesh: &mut Mesh, t: f32, amp: f32, freq: f32) {
+    if amp.abs() <= 1e-5 || mesh.positions.is_empty() {
+        return;
+    }
+    let f = freq.max(0.5);
+    for (p, n) in mesh.positions.iter_mut().zip(mesh.normals.iter()) {
+        let w1 = (p[0] * f + t * 4.2).sin() * (p[1] * f * 1.15 - t * 3.6).cos();
+        let w2 = (p[2] * f * 1.3 + t * 5.1).sin();
+        let d = (w1 * 0.65 + w2 * 0.35) * amp;
+        p[0] += n[0] * d;
+        p[1] += n[1] * d;
+        p[2] += n[2] * d;
+    }
+    mesh.compute_smooth_normals();
+}
+
 pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
     match kind.to_lowercase().as_str() {
         "box" | "cube" => {
@@ -213,6 +277,16 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "vfx_dome" | "dome" => make_vfx_dome(param_f(params, 0, 1.2), param_f(params, 1, param_f(params, 0, 1.2)), param_u(params, 2, 28, 12, 48), param_u(params, 3, 14, 6, 24)),
         "vfx_cone" | "beam" => make_vfx_cone(param_f(params, 0, 0.45), param_f(params, 1, 1.1), param_f(params, 2, 2.2), param_u(params, 3, 28, 12, 48)),
         "vfx_ring" | "disc" => make_vfx_ring(param_f(params, 0, 0.0), param_f(params, 1, 1.6), param_u(params, 2, 36, 12, 64)),
+        "vfx_sphere" | "vfx_shell" | "orb" => make_vfx_sphere(param_f(params, 0, 0.85), param_u(params, 1, 24, 12, 48), param_u(params, 2, 16, 8, 32)),
+        "vfx_ribbon" | "ribbon" => {
+            let pts = parse_points_3d(params.first().map(|s| s.as_str()).unwrap_or(""));
+            if pts.len() >= 2 {
+                let smooth = resample_catmull(&pts, 5, false);
+                make_vfx_ribbon(&smooth, param_f(params, 1, 0.45), param_f(params, 2, 18.0))
+            } else {
+                make_vfx_arc(0.55, 1.45, 195.0, param_f(params, 2, 20.0), 28)
+            }
+        }
         _ => make_box(1.0, 1.0, 1.0, 1),
     }
 }

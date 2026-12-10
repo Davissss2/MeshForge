@@ -1,6 +1,6 @@
 use crate::textures::TextureRecipe;
 use crate::vfx::{vfx_template_stack, VfxLayer, VfxStack};
-use super::{AnimDef, LightDef, MaterialDef, SceneEngine, SceneObject};
+use super::{AnimDef, CameraShakeDef, FogDef, LightDef, MaterialDef, SceneEngine, SceneObject};
 use super::eval::{parse_scale3, parse_vec3};
 
 impl SceneEngine {
@@ -16,11 +16,13 @@ impl SceneEngine {
         let mut mods = Vec::new();
 
         for tok in &args[1..] {
-            if let Some(rest) = tok.strip_prefix('@') {
-                pos = parse_vec3(rest);
+            if tok.contains(';') || tok.contains('|') {
+                params.push(tok.clone());
+            } else if let Some(rest) = tok.strip_prefix('@') {
+                pos = self.resolve_pos_expr(rest);
             } else if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
-                    "pos" | "p" => pos = parse_vec3(v),
+                    "pos" | "p" => pos = self.resolve_pos_expr(v),
                     "rot" | "r" => rot = parse_vec3(v),
                     "scale" | "s" => scale = parse_scale3(v),
                     "mat" | "m" => material = v.to_string(),
@@ -28,7 +30,7 @@ impl SceneEngine {
                     "mod" => mods.push(v.to_string()),
                     _ => {}
                 }
-            } else if tok.contains(';') || tok.contains('|') || kind.eq_ignore_ascii_case("text") {
+            } else if kind.eq_ignore_ascii_case("text") {
                 params.push(tok.clone());
             } else if tok.contains(',') {
                 for p in tok.split(',') {
@@ -117,9 +119,22 @@ impl SceneEngine {
                         entry.blend = match v.to_lowercase().as_str() {
                             "add" | "additive" => "add".into(),
                             "alpha" | "blend" => "alpha".into(),
+                            "refract" | "distort" | "heat" => {
+                                if entry.refract <= 0.001 { entry.refract = 0.35; }
+                                "refract".into()
+                            }
                             _ => "opaque".into(),
                         };
                     }
+                    "soft" | "soft_fade" | "depth_fade" => entry.soft_fade = v.parse::<f32>().unwrap_or(0.38).clamp(0.0, 3.0),
+                    "fresnel" | "rim" => entry.fresnel = v.parse::<f32>().unwrap_or(1.2).clamp(0.0, 5.0),
+                    "refract" | "heat" => {
+                        entry.refract = v.parse::<f32>().unwrap_or(0.35).clamp(0.0, 2.0);
+                        if entry.refract > 0.001 && entry.blend == "opaque" {
+                            entry.blend = "refract".into();
+                        }
+                    }
+                    "disp" | "vfx_disp" => entry.vfx_disp = v.parse::<f32>().unwrap_or(0.06).clamp(0.0, 1.0),
                     "shade" => {
                         entry.shade = match v.to_lowercase().as_str() {
                             "unlit" | "flat" | "pixel" => "unlit".into(),
@@ -135,6 +150,52 @@ impl SceneEngine {
                     }
                     "outline" | "ink" => entry.outline = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.25),
                     "bloom" => entry.bloom = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 3.0),
+                    "tri" | "triplanar" => entry.triplanar = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "top" => {
+                        if v == "none" || v == "-" {
+                            entry.top_color = None;
+                            entry.top_amount = 0.0;
+                        } else {
+                            let (c_raw, amt) = match v.split_once(':') {
+                                Some((a, b)) => (a, b.parse::<f32>().unwrap_or(0.65).clamp(0.0, 1.0)),
+                                None => (v, 0.65),
+                            };
+                            entry.top_color = Some(match c_raw.to_lowercase().as_str() {
+                                "moss" => "#3b6e32".into(),
+                                "snow" => "#e8f2fc".into(),
+                                "dust" | "sand" => "#b89c74".into(),
+                                "rust" => "#7a3b22".into(),
+                                "ash" => "#565a62".into(),
+                                _ => c_raw.to_string(),
+                            });
+                            entry.top_amount = amt;
+                        }
+                    }
+                    "cavity" | "dirt" => {
+                        if v == "none" || v == "-" {
+                            entry.cavity_color = None;
+                            entry.cavity_amount = 0.0;
+                        } else {
+                            let (c_raw, amt) = match v.split_once(':') {
+                                Some((a, b)) => (a, b.parse::<f32>().unwrap_or(0.55).clamp(0.0, 1.0)),
+                                None => (v, 0.55),
+                            };
+                            entry.cavity_color = Some(c_raw.to_string());
+                            entry.cavity_amount = amt;
+                        }
+                    }
+                    "em_mask" | "emmask" => {
+                        if v == "none" || v == "-" {
+                            entry.em_mask = None;
+                        } else {
+                            let (mode, thr) = match v.split_once(':') {
+                                Some((a, b)) => (a.to_lowercase(), b.parse::<f32>().unwrap_or(0.55).clamp(0.05, 0.98)),
+                                None => (v.to_lowercase(), 0.55),
+                            };
+                            entry.em_mask = Some(mode);
+                            entry.em_thresh = thr;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -151,41 +212,64 @@ impl SceneEngine {
     }
 
     pub(super) fn cmd_mod(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: mod <objId> <modifier|clear>")?;
+        let pat = args.first().ok_or("usage: mod <objId|pattern> <modifier|clear>")?;
         let spec = args.get(1).ok_or("missing modifier spec")?;
-        let obj = self.state.objects.iter_mut().find(|o| o.id == *id).ok_or("object not found")?;
-        if spec == "clear" { obj.mods.clear(); } else { obj.mods.push(spec.clone()); }
+        let idxs = self.matching_indices(pat);
+        if idxs.is_empty() { return Err("object not found".into()); }
+        for idx in idxs {
+            let obj = &mut self.state.objects[idx];
+            if spec == "clear" { obj.mods.clear(); } else { obj.mods.push(spec.clone()); }
+        }
         Ok(())
     }
 
     pub(super) fn cmd_transform(&mut self, field: &str, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("missing object id")?;
+        let pat = args.first().ok_or("missing object id")?;
         let vals = args.get(1).ok_or("missing x,y,z")?;
-        let obj = self.state.objects.iter_mut().find(|o| o.id == *id).ok_or("object not found")?;
-        match field {
-            "pos" => obj.pos = parse_vec3(vals.trim_start_matches('@')),
-            "rot" => obj.rot = parse_vec3(vals),
-            "scale" => obj.scale = parse_scale3(vals),
-            _ => {}
+        let resolved_pos = if field == "pos" { Some(self.resolve_pos_expr(vals)) } else { None };
+        let idxs = self.matching_indices(pat);
+        if idxs.is_empty() { return Err("object not found".into()); }
+        for idx in idxs {
+            let obj = &mut self.state.objects[idx];
+            match field {
+                "pos" => obj.pos = resolved_pos.unwrap_or_else(|| parse_vec3(vals.trim_start_matches('@'))),
+                "rot" => obj.rot = parse_vec3(vals),
+                "scale" => obj.scale = parse_scale3(vals),
+                _ => {}
+            }
         }
         Ok(())
     }
 
     pub(super) fn cmd_set(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: set <objId> key=val ...")?;
-        let obj = self.state.objects.iter_mut().find(|o| o.id == *id).ok_or("object not found")?;
-        for tok in &args[1..] {
+        let pat = args.first().ok_or("usage: set <objId|pattern> key=val ...")?;
+        let idxs = self.matching_indices(pat);
+        if idxs.is_empty() { return Err("object not found".into()); }
+        let mut resolved_positions: Vec<(usize, [f32; 3])> = Vec::new();
+        for (ti, tok) in args[1..].iter().enumerate() {
             if let Some(rest) = tok.strip_prefix('@') {
-                obj.pos = parse_vec3(rest);
+                resolved_positions.push((ti, self.resolve_pos_expr(rest)));
             } else if let Some((k, v)) = tok.split_once('=') {
-                match k.to_lowercase().as_str() {
-                    "pos" | "p" => obj.pos = parse_vec3(v),
-                    "rot" | "r" => obj.rot = parse_vec3(v),
-                    "scale" | "s" => obj.scale = parse_scale3(v),
-                    "mat" | "m" => obj.material = v.to_string(),
-                    "vis" | "visible" => obj.visible = v != "0" && v != "false",
-                    "params" => obj.params = v.split(',').map(|x| x.to_string()).collect(),
-                    _ => {}
+                if k.eq_ignore_ascii_case("pos") || k.eq_ignore_ascii_case("p") {
+                    resolved_positions.push((ti, self.resolve_pos_expr(v)));
+                }
+            }
+        }
+        for idx in idxs {
+            let obj = &mut self.state.objects[idx];
+            for (ti, tok) in args[1..].iter().enumerate() {
+                if tok.starts_with('@') {
+                    if let Some((_, p)) = resolved_positions.iter().find(|(i, _)| *i == ti) { obj.pos = *p; }
+                } else if let Some((k, v)) = tok.split_once('=') {
+                    match k.to_lowercase().as_str() {
+                        "pos" | "p" => if let Some((_, p)) = resolved_positions.iter().find(|(i, _)| *i == ti) { obj.pos = *p; },
+                        "rot" | "r" => obj.rot = parse_vec3(v),
+                        "scale" | "s" => obj.scale = parse_scale3(v),
+                        "mat" | "m" => obj.material = v.to_string(),
+                        "vis" | "visible" => obj.visible = v != "0" && v != "false",
+                        "params" => obj.params = v.split(',').map(|x| x.to_string()).collect(),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -198,7 +282,7 @@ impl SceneEngine {
         let mut copy = self.state.objects.iter().find(|o| o.id == *src_id).ok_or("source object not found")?.clone();
         copy.id = new_id.clone();
         for tok in &args[2..] {
-            if let Some(rest) = tok.strip_prefix('@') { copy.pos = parse_vec3(rest); }
+            if let Some(rest) = tok.strip_prefix('@') { copy.pos = self.resolve_pos_expr(rest); }
             else if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
                     "rot" | "r" => copy.rot = parse_vec3(v),
@@ -214,32 +298,90 @@ impl SceneEngine {
     }
 
     pub(super) fn cmd_light(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: light <id> <dir|point> [@x,y,z] [c=#hex] [i=1.5]")?.clone();
+        let id = args.first().ok_or("usage: light <id> <dir|point|area|spot|ambient> [@x,y,z] [-> tx,ty,tz] [c=#hex] [i=1.5] [size=1.4] [angle=38]")?.clone();
         if id == "clear" { self.state.lights.clear(); return Ok(()); }
         let mut kind = "point".to_string();
         let mut pos = [3.0, 5.0, 3.0];
+        let mut target = [0.0, 0.5, 0.0];
         let mut color = "#ffffff".to_string();
         let mut intensity = 1.5f32;
+        let mut size = 1.4f32;
+        let mut angle = 38.0f32;
+        let mut next_is_target = false;
         for tok in &args[1..] {
-            if *tok == "dir" || *tok == "point" || *tok == "ambient" { kind = tok.clone(); }
-            else if let Some(rest) = tok.strip_prefix('@') { pos = parse_vec3(rest); }
+            if tok == "->" { next_is_target = true; }
+            else if next_is_target { target = self.resolve_pos_expr(tok); next_is_target = false; }
+            else if matches!(tok.as_str(), "dir" | "point" | "area" | "spot" | "ambient") { kind = tok.clone(); }
+            else if let Some(rest) = tok.strip_prefix('@') { pos = self.resolve_pos_expr(rest); }
             else if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
                     "c" | "color" => color = v.to_string(),
                     "i" | "intensity" => intensity = v.parse().unwrap_or(1.5),
+                    "t" | "target" => target = self.resolve_pos_expr(v),
+                    "size" | "r" | "radius" => size = v.parse::<f32>().unwrap_or(1.4).clamp(0.1, 12.0),
+                    "angle" | "cone" => angle = v.parse::<f32>().unwrap_or(38.0).clamp(5.0, 140.0),
                     _ => {}
                 }
             }
         }
-        let light = LightDef { id: id.clone(), kind, pos, color, intensity };
+        let light = LightDef { id: id.clone(), kind, pos, color, intensity, target, size, angle };
         if let Some(ex) = self.state.lights.iter_mut().find(|l| l.id == id) { *ex = light; }
         else { self.state.lights.push(light); }
+        Ok(())
+    }
+
+    pub(super) fn cmd_fog(&mut self, args: &[String]) -> Result<(), String> {
+        let first = args.first().map(|s| s.to_lowercase()).unwrap_or_else(|| "0.04".into());
+        if first == "off" || first == "none" || first == "0" || first == "clear" {
+            self.state.fog = None;
+            return Ok(());
+        }
+        let mut density = first.parse::<f32>().unwrap_or(0.045).clamp(0.0, 1.0);
+        let mut color = "#7a94b8".to_string();
+        let mut height = 3.5f32;
+        for tok in args {
+            if tok.starts_with('#') {
+                color = tok.clone();
+            } else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "c" | "color" => color = v.to_string(),
+                    "d" | "density" => density = v.parse::<f32>().unwrap_or(0.045).clamp(0.0, 1.0),
+                    "h" | "height" => height = v.parse::<f32>().unwrap_or(3.5).clamp(0.2, 50.0),
+                    _ => {}
+                }
+            }
+        }
+        self.state.fog = Some(FogDef { color, density, height });
         Ok(())
     }
 
     pub(super) fn cmd_cam(&mut self, args: &[String]) -> Result<(), String> {
         if args.first().map(|s| s.eq_ignore_ascii_case("auto")).unwrap_or(false) {
             return self.cmd_cam_auto(args);
+        }
+        if args.first().map(|s| s.eq_ignore_ascii_case("shake")).unwrap_or(false) {
+            if args.get(1).map(|s| matches!(s.to_lowercase().as_str(), "off" | "none" | "clear" | "0")).unwrap_or(false) {
+                self.state.camera.shake = None;
+                return Ok(());
+            }
+            let mut sh = self.state.camera.shake.clone().unwrap_or(CameraShakeDef {
+                amp: 0.14, freq: 26.0, start: 0.0, dur: 0.55,
+            });
+            for tok in &args[1..] {
+                if let Some((k, v)) = tok.split_once('=') {
+                    match k.to_lowercase().as_str() {
+                        "amp" | "a" | "i" => sh.amp = v.parse::<f32>().unwrap_or(0.14).clamp(0.0, 1.5),
+                        "freq" | "f" => sh.freq = v.parse::<f32>().unwrap_or(26.0).clamp(2.0, 90.0),
+                        "start" | "t" => sh.start = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                        "dur" | "d" => sh.dur = v.parse::<f32>().unwrap_or(0.55).clamp(0.05, 10.0),
+                        _ => {}
+                    }
+                } else if let Ok(a) = tok.parse::<f32>() {
+                    sh.amp = a.clamp(0.0, 1.5);
+                }
+            }
+            self.state.camera.shake = Some(sh);
+            return Ok(());
         }
         let mut next_is_target = false;
         for tok in args {
@@ -289,6 +431,9 @@ impl SceneEngine {
                     "blend" | "b" => layer.blend = v.to_lowercase(),
                     "c1" => layer.c1 = v.to_string(),
                     "c2" => layer.c2 = v.to_string(),
+                    "c3" => layer.c3 = if v == "none" || v == "-" { None } else { Some(v.to_string()) },
+                    "blackbody" | "bb" => layer.blackbody = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "tile" | "seamless" => layer.tile = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "scale" | "s" => {
                         let parts: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
                         if parts.len() == 1 { layer.scale = [parts[0], parts[0]]; }

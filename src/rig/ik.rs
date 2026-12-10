@@ -1,0 +1,264 @@
+// Analytic 2-Bone Law-of-Cosines IK with Pole Vector + Timeline IK & Foot-Lock Solver
+
+use crate::math::{
+    mat4_from_tqs, mat4_to_quat_trans, quat_from_axis_angle, quat_from_two_vecs, quat_mul,
+    quat_rotate_vec3, quat_slerp, quat_to_euler_deg, Mat4, Vec3,
+};
+use super::{IkConstraint, RigDef};
+
+/// Compute default natural pole vector for a limb if none is supplied (knees bend +Z, elbows bend -Z).
+fn default_pole_for(end_bone_name: &str, root_pos: Vec3, end_pos: Vec3) -> Vec3 {
+    let low = end_bone_name.to_lowercase();
+    let mid = (root_pos + end_pos) * 0.5;
+    if low.contains("foot") || low.contains("shin") || low.contains("leg") || low.contains("lower_l") || low.contains("lower_r") {
+        mid + Vec3::new(0.0, 0.0, 1.2)
+    } else if low.contains("hand") || low.contains("arm") {
+        mid + Vec3::new(0.0, 0.0, -1.2)
+    } else {
+        mid + Vec3::new(0.0, 0.6, 0.6)
+    }
+}
+
+/// Pure analytic 2-bone IK solver operating directly on world-space joint positions & matrices.
+/// Updates `world_pose[gp_idx]`, `world_pose[mid_idx]`, `world_pose[end_idx]`, and all descendant bones!
+pub fn apply_world_two_bone_ik(
+    rig: &RigDef,
+    parent_indices: &[Option<usize>],
+    world_pose: &mut [Mat4],
+    end_idx: usize,
+    target_world: Vec3,
+    pole_world: Option<Vec3>,
+    weight: f32,
+) {
+    let w = weight.clamp(0.0, 1.0);
+    if w <= 1e-4 {
+        return;
+    }
+    let Some(mid_idx) = parent_indices[end_idx] else { return; };
+    let Some(gp_idx) = parent_indices[mid_idx] else { return; };
+
+    let a_pos = world_pose[gp_idx].transform_point(Vec3::ZERO);
+    let b_pos = world_pose[mid_idx].transform_point(Vec3::ZERO);
+    let c_pos = world_pose[end_idx].transform_point(Vec3::ZERO);
+
+    let ab = b_pos - a_pos;
+    let bc = c_pos - b_pos;
+    let l1 = ab.len();
+    let l2 = bc.len();
+    if l1 < 1e-4 || l2 < 1e-4 {
+        return;
+    }
+
+    // Soft-extension clamping (prevents knee/elbow popping near 100% stretch)
+    let to_tgt = target_world - a_pos;
+    let raw_d = to_tgt.len().max(1e-4);
+    let max_reach = (l1 + l2) * 0.996;
+    let min_reach = (l1 - l2).abs().max(0.02);
+    let d = raw_d.clamp(min_reach, max_reach);
+    let dir = to_tgt / raw_d;
+
+    // Law of cosines for upper-bone elevation angle from `dir`
+    let cos_alpha = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
+    let sin_alpha = (1.0 - cos_alpha * cos_alpha).max(0.0).sqrt();
+
+    // Determine bend plane normal from pole vector
+    let pole = pole_world.unwrap_or_else(|| default_pole_for(&rig.bones[end_idx].name, a_pos, c_pos));
+    let to_pole = pole - a_pos;
+    let proj = to_pole - dir * to_pole.dot(dir);
+    let bend_dir = if proj.len_sq() > 1e-6 {
+        proj.norm()
+    } else {
+        let cur_proj = ab - dir * ab.dot(dir);
+        if cur_proj.len_sq() > 1e-6 {
+            cur_proj.norm()
+        } else {
+            let ortho = if dir.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+            dir.cross(ortho).norm()
+        }
+    };
+
+    // Desired world positions of knee/elbow (b_new) and end joint (c_new)
+    let b_new = a_pos + dir * (l1 * cos_alpha) + bend_dir * (l1 * sin_alpha);
+    let c_new = a_pos + dir * d;
+
+    // Compute world delta rotations for grandparent (gp) and mid bone
+    let (gp_q_orig, _) = mat4_to_quat_trans(world_pose[gp_idx]);
+    let dq_gp_full = quat_from_two_vecs(ab, b_new - a_pos);
+    let dq_gp = quat_slerp([0.0, 0.0, 0.0, 1.0], dq_gp_full, w);
+    let gp_q_new = quat_mul(dq_gp, gp_q_orig);
+
+    // Preserve local transform of mid relative to gp, then rotate mid so bc -> (c_new - b_new)
+    let (mid_q_orig, _) = mat4_to_quat_trans(world_pose[mid_idx]);
+    let mid_q_after_gp = quat_mul(dq_gp, mid_q_orig);
+    let bc_after_gp = quat_rotate_vec3(dq_gp, bc);
+    let b_pos_cur = a_pos + quat_rotate_vec3(dq_gp, ab);
+    let c_target_cur = c_pos.lerp(c_new, w);
+    let dq_mid_full = quat_from_two_vecs(bc_after_gp, c_target_cur - b_pos_cur);
+    let dq_mid = quat_slerp([0.0, 0.0, 0.0, 1.0], dq_mid_full, w);
+    let mid_q_new = quat_mul(dq_mid, mid_q_after_gp);
+
+    // Apply updated matrices to gp and mid, then propagate cleanly to end_idx and any children of mid/end
+    let old_mid_inv = world_pose[mid_idx].inverse();
+    world_pose[gp_idx] = mat4_from_tqs(a_pos.to_arr(), gp_q_new, [1.0, 1.0, 1.0]);
+    world_pose[mid_idx] = mat4_from_tqs(b_pos_cur.to_arr(), mid_q_new, [1.0, 1.0, 1.0]);
+    let mid_delta = world_pose[mid_idx].mul(old_mid_inv);
+
+    // Propagate delta to descendants of mid_idx (end_idx and its children like toes/weapons)
+    let n = rig.bones.len();
+    let mut is_desc = vec![false; n];
+    for _ in 0..n {
+        let mut changed = false;
+        for i in 0..n {
+            if is_desc[i] { continue; }
+            if let Some(pi) = parent_indices[i] {
+                if pi == mid_idx || is_desc[pi] {
+                    is_desc[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed { break; }
+    }
+    for i in 0..n {
+        if is_desc[i] {
+            world_pose[i] = mid_delta.mul(world_pose[i]);
+        }
+    }
+}
+
+/// Apply foot-locking constraint: prevents end bone from dipping below `floor_y` and blends target smoothly.
+pub fn apply_ik_constraint(
+    rig: &RigDef,
+    parent_indices: &[Option<usize>],
+    world_pose: &mut [Mat4],
+    ik: &IkConstraint,
+    animated_target: Option<[f32; 3]>,
+) {
+    let Some(end_idx) = rig.bone_index(&ik.end_bone) else { return; };
+    if let Some(floor_y) = ik.foot_lock_y {
+        // Foot-lock mode: clamp end joint Y >= floor_y + heel height, softly pull toward floor when in stance
+        let cur = world_pose[end_idx].transform_point(Vec3::ZERO);
+        let min_y = floor_y + 0.04;
+        if cur.y < min_y {
+            let clamped = Vec3::new(cur.x, min_y, cur.z);
+            apply_world_two_bone_ik(rig, parent_indices, world_pose, end_idx, clamped, ik.pole.map(Vec3::from_arr), ik.weight);
+        }
+        return;
+    }
+    let tgt = Vec3::from_arr(animated_target.unwrap_or(ik.target));
+    let pole = ik.pole.map(Vec3::from_arr);
+    apply_world_two_bone_ik(rig, parent_indices, world_pose, end_idx, tgt, pole, ik.weight);
+}
+
+/// One-shot 2-bone IK command (`ik <rig> <endBone> @tx,ty,tz [pole=px,py,pz]`):
+/// Solves analytic IK with pole vector and writes clean local Euler angles back into `rig.bones`.
+pub fn solve_two_bone_ik_pole(
+    rig: &mut RigDef,
+    end_bone_name: &str,
+    target: [f32; 3],
+    pole: Option<[f32; 3]>,
+) -> Result<(), String> {
+    let end_idx = rig.bone_index(end_bone_name).ok_or_else(|| format!("bone '{}' not found", end_bone_name))?;
+    let parent_name = rig.bones[end_idx].parent.clone().ok_or("end bone has no parent")?;
+    let mid_idx = rig.bone_index(&parent_name).ok_or("parent bone not found")?;
+    let gp_idx = rig.bones[mid_idx].parent.as_deref().and_then(|n| rig.bone_index(n));
+
+    let parent_indices: Vec<Option<usize>> = rig
+        .bones
+        .iter()
+        .map(|b| b.parent.as_deref().and_then(|pn| rig.bone_index(pn)))
+        .collect();
+
+    // Compute current rest+pose world matrices (no clip)
+    let (mut world_pose, _, _) = rig.compute_pose_matrices(None, 0.0);
+
+    // Adjust target from end_bone tail to end_bone head so the tip reaches `target`
+    let end_tail_local = Vec3::from_arr(rig.bones[end_idx].tail) - Vec3::from_arr(rig.bones[end_idx].head);
+    let end_head_cur = world_pose[end_idx].transform_point(Vec3::ZERO);
+    let end_tip_cur = world_pose[end_idx].transform_point(end_tail_local);
+    let tip_offset = end_tip_cur - end_head_cur;
+    let head_target = Vec3::from_arr(target) - tip_offset;
+
+    if let Some(gp) = gp_idx {
+        apply_world_two_bone_ik(rig, &parent_indices, &mut world_pose, end_idx, head_target, pole.map(Vec3::from_arr), 1.0);
+        // Extract updated local Euler rotations for gp and mid back into rig.bones
+        let gp_parent_inv = parent_indices[gp].map(|pi| world_pose[pi].inverse()).unwrap_or_else(Mat4::identity);
+        let gp_local = gp_parent_inv.mul(world_pose[gp]);
+        let (gq, _) = mat4_to_quat_trans(gp_local);
+        rig.bones[gp].rot = quat_to_euler_deg(gq);
+
+        let mid_local = world_pose[gp].inverse().mul(world_pose[mid_idx]);
+        let (mq, _) = mat4_to_quat_trans(mid_local);
+        rig.bones[mid_idx].rot = quat_to_euler_deg(mq);
+    } else {
+        // 1-bone aim fallback
+        let a_pos = world_pose[mid_idx].transform_point(Vec3::ZERO);
+        let cur_dir = end_tip_cur - a_pos;
+        let des_dir = Vec3::from_arr(target) - a_pos;
+        let dq = quat_from_two_vecs(cur_dir, des_dir);
+        let (orig_q, _) = mat4_to_quat_trans(world_pose[mid_idx]);
+        let new_q = quat_mul(dq, orig_q);
+        rig.bones[mid_idx].rot = quat_to_euler_deg(new_q);
+    }
+    Ok(())
+}
+
+/// Backward-compatible 2-bone IK entrypoint without explicit pole vector.
+pub fn solve_two_bone_ik(rig: &mut RigDef, end_bone_name: &str, target: [f32; 3]) -> Result<(), String> {
+    solve_two_bone_ik_pole(rig, end_bone_name, target, None)
+}
+
+/// Aim a bone's forward axis (+Z or bone head->tail) smoothly toward `target_world`, clamped to `max_deg`.
+pub fn apply_world_look_at(
+    rig: &RigDef,
+    parent_indices: &[Option<usize>],
+    world_pose: &mut [Mat4],
+    bone_idx: usize,
+    target_world: Vec3,
+    weight: f32,
+    max_deg: f32,
+) {
+    let w = weight.clamp(0.0, 1.0);
+    if w <= 1e-4 { return; }
+    let origin = world_pose[bone_idx].transform_point(Vec3::ZERO);
+    let to_tgt = target_world - origin;
+    if to_tgt.len_sq() < 1e-6 { return; }
+    let (cur_q, _) = mat4_to_quat_trans(world_pose[bone_idx]);
+    // Forward direction: +Z in bone local space
+    let cur_fwd = quat_rotate_vec3(cur_q, Vec3::new(0.0, 0.0, 1.0)).norm();
+    let des_fwd = to_tgt.norm();
+    let dot = cur_fwd.dot(des_fwd).clamp(-1.0, 1.0);
+    let angle = dot.acos();
+    if angle < 1e-4 { return; }
+    let max_rad = max_deg.clamp(5.0, 160.0).to_radians();
+    let clamped_ang = (angle * w).min(max_rad);
+    let axis = cur_fwd.cross(des_fwd);
+    if axis.len_sq() < 1e-8 { return; }
+    let dq = quat_from_axis_angle(axis, clamped_ang);
+    let new_q = quat_mul(dq, cur_q);
+
+    let old_inv = world_pose[bone_idx].inverse();
+    world_pose[bone_idx] = mat4_from_tqs(origin.to_arr(), new_q, [1.0, 1.0, 1.0]);
+    let delta = world_pose[bone_idx].mul(old_inv);
+
+    let n = rig.bones.len();
+    let mut is_desc = vec![false; n];
+    for _ in 0..n {
+        let mut changed = false;
+        for i in 0..n {
+            if is_desc[i] { continue; }
+            if let Some(pi) = parent_indices[i] {
+                if pi == bone_idx || is_desc[pi] {
+                    is_desc[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed { break; }
+    }
+    for i in 0..n {
+        if is_desc[i] {
+            world_pose[i] = delta.mul(world_pose[i]);
+        }
+    }
+}

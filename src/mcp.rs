@@ -10,19 +10,18 @@ use std::time::Duration;
 
 use crate::export::{export_glb, export_obj, export_stl};
 use crate::game_export::{export_game_dir, export_game_zip};
-use crate::pathtrace::pathtrace_png_ex;
+use crate::pathtrace::pathtrace_png_full;
 use crate::presets::list_presets;
-use crate::render::{render_anim_gif, render_anim_spritesheet_png, render_png_ex, render_sheet_png};
+use crate::render::{render_anim_gif, render_anim_spritesheet_png, render_png_ex, render_sheet_png, render_vfx_time_sheet_png};
 use crate::roblox_cloud::{upload_file_to_roblox, RobloxCloudConfig};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{encode_png, generate_texture_maps, TextureRecipe};
 use crate::ui_maker::{
-    analyze_roblox_transform, build_roblox_studio_plugin_luau, decode_png_rgba,
+    analyze_roblox_transform, build_roblox_studio_plugin_luau, decode_png_rgba, encode_base64,
     export_roblox_luau, export_roblox_luau_with_cloud_upload, export_roblox_rbxmx,
-    export_ui_pack_zip, get_ui_template, render_ui_animated_gif, render_ui_grid_png, UiGridSpec,
-    UiTheme,
+    get_ui_template, UiGridSpec,
 };
-use crate::vfx::{render_vfx_flipbook_png, vfx_template_stack};
+use crate::vfx::{render_vfx_flipbook_maps, render_vfx_flipbook_png, vfx_template_stack};
 
 fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -75,7 +74,7 @@ fn http_call(live_addr: &str, method: &str, path: &str, content_type: &str, body
 fn tools_list() -> &'static Value {
     static TOOLS: OnceLock<Value> = OnceLock::new();
     TOOLS.get_or_init(|| {
-        json!({
+        let base = json!({
         "tools": [
             {
                 "name": "scene_exec",
@@ -145,6 +144,8 @@ fn tools_list() -> &'static Value {
                         "sheet": { "type": "boolean", "description": "Render 2x2 4-view contact sheet in 1 PNG" },
                         "pathtrace": { "type": "boolean", "description": "Use BVH Monte Carlo Path Tracer (Cycles-style GI + reflections)" },
                         "samples": { "type": "integer", "description": "Path tracer samples per pixel (default 32 draft / 56 high / 96 ultra)" },
+                        "alpha": { "type": "boolean", "description": "Transparent RGBA background (supported with pathtrace=true)" },
+                        "inline_image": { "type": "boolean", "description": "Also return the rendered PNG inline as a base64 MCP image block for immediate vision self-check (default false)" },
                         "quality": { "type": "string", "description": "draft (fast AI preview) | high (1280px + 1K PBR textures) | ultra (1920px + 2K textures + 96spp path trace)" }
                     },
                     "required": ["path"]
@@ -152,7 +153,7 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "scene_vfx_flipbook",
-                "description": "Export a layered AAA VFX stack (from scene or template: fireball|slash|portal|shockwave|lightning|aura) as a game-ready spritesheet/flipbook PNG atlas.",
+                "description": "Export a layered AAA VFX stack (from scene or template: fireball|slash|portal|shockwave|lightning|aura|poison|blackhole|beam|holy_aura|ice_shatter|ground_slam) as a game-ready spritesheet/flipbook PNG atlas (with optional _normal.png and _motion.png maps).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -160,7 +161,23 @@ fn tools_list() -> &'static Value {
                         "path": { "type": "string", "description": "Output PNG file path" },
                         "cols": { "type": "integer", "description": "Atlas columns (default 4)" },
                         "rows": { "type": "integer", "description": "Atlas rows (default 4)" },
-                        "cell": { "type": "integer", "description": "Cell pixel size (default 128)" }
+                        "cell": { "type": "integer", "description": "Cell pixel size (default 128)" },
+                        "maps": { "type": "boolean", "description": "Also write _normal.png and _motion.png flipbooks for lit smoke + optical-flow blending (default false)" }
+                    },
+                    "required": ["path"]
+                }
+            },
+            {
+                "name": "scene_vfx_sheet",
+                "description": "Render a 2x2 (or cols x rows) time-evolution contact sheet of the 3D scene across timeline moments in 1 PNG so AI can verify VFX timing, camera shake, particles, and lighting in one glance.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Output PNG file path" },
+                        "cols": { "type": "integer", "description": "Grid columns (default 2)" },
+                        "rows": { "type": "integer", "description": "Grid rows (default 2)" },
+                        "cell": { "type": "integer", "description": "Per-frame cell size in px (default 320)" },
+                        "inline_image": { "type": "boolean", "description": "Return inline base64 PNG image content directly (default false)" }
                     },
                     "required": ["path"]
                 }
@@ -180,16 +197,19 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "scene_ui_grid",
-                "description": "Render Figma-style Game UI PNG/GIF or complete pack ZIP (templates: roblox_store | anime_inventory | armory_18 | armory_shop_hud | rpg_bag | sci_fi_armory | boss_hud | item_card_hero, or custom spec_json).",
+                "description": "Render Figma-style Game UI PNG/GIF/SVG/HTML or complete multi-engine pack ZIP (supports template, compact UI Micro-DSL 'dsl', aspect 'format', or custom spec_json).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "template": { "type": "string", "description": "UI template: roblox_store | anime_inventory | armory_18 | armory_shop_hud | rpg_bag | sci_fi_armory | boss_hud | item_card_hero" },
+                        "dsl": { "type": "string", "description": "Optional compact UI Micro-DSL string (auto-layout hstack/vstack/grid)" },
                         "theme": { "type": "string", "description": "Optional theme override: roblox_sim | anime_emerald | pixel_armory | rpg_bronze | cyber_hud | tactical_dark | pastel_arcade | clean_pro" },
+                        "format": { "type": "string", "description": "Optional aspect format: desktop_16_9 | hd_720 | mobile_portrait | mobile_landscape | tablet_4_3 | square_card | steam_capsule | roblox_thumb" },
                         "spec_json": { "type": "string", "description": "Optional full UiGridSpec JSON string for custom Figma-style UIs" },
-                        "path": { "type": "string", "description": "Output .png, .gif, or .zip file path" },
+                        "path": { "type": "string", "description": "Output .png, .svg, .html, .gif, or .zip file path" },
                         "cols": { "type": "integer", "description": "Optional column count override" },
-                        "cell": { "type": "integer", "description": "Optional card pixel size (default 224)" }
+                        "cell": { "type": "integer", "description": "Optional card pixel size (default 224)" },
+                        "inline_image": { "type": "boolean", "description": "Also return PNG inline for instant visual QA (default false)" }
                     },
                     "required": ["path"]
                 }
@@ -259,8 +279,23 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "scene_audit",
-                "description": "Spatial audit of the current 3D scene: detects floating objects, out-of-camera objects, Roblox 20k-tri budget violations, and returns exact Micro-DSL fix hints.",
-                "inputSchema": { "type": "object", "properties": {} }
+                "description": "Spatial audit of the current 3D scene: detects floating objects, disconnected parts, degenerate UVs, out-of-camera objects, unbound rig parts, Roblox 20k-tri budget violations, exact per-object anchors, and optional autofix=true.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "autofix": { "type": "boolean", "description": "Automatically run ground all / cam auto hero to fix floating or out-of-view objects (default false)" }
+                    }
+                }
+            },
+            {
+                "name": "scene_anchors",
+                "description": "Return exact world-space top/bottom/left/right/front/back/center/size coordinates for scene objects (supports wildcard filter like 'wing_*') for zero-math-error assembly.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "object": { "type": "string", "description": "Optional object id or wildcard pattern (omit for all objects)" }
+                    }
+                }
             },
             {
                 "name": "scene_diff",
@@ -280,7 +315,12 @@ fn tools_list() -> &'static Value {
                 "inputSchema": { "type": "object", "properties": {} }
             }
         ]
-    })
+    });
+        let mut val = base;
+        if let Some(arr) = val.get_mut("tools").and_then(|v| v.as_array_mut()) {
+            arr.extend(crate::mcp_ui::ui_tool_schemas());
+        }
+        val
     })
 }
 
@@ -292,7 +332,14 @@ fn tool_err(text: String) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": true })
 }
 
-pub(crate) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Value {
+pub(crate) fn http_post_helper(addr: &str, endpoint: &str, content_type: &str, body: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    http_call(addr, "POST", endpoint, content_type, body)
+}
+
+fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Value {
+    if let Some(ui_res) = crate::mcp_ui::try_call_ui_tool(name, args, live_addr, http_post_helper) {
+        return ui_res;
+    }
     match name {
         "scene_spec" => tool_ok(AI_COMPACT_SPEC.to_string()),
         "scene_exec" => {
@@ -438,14 +485,16 @@ pub(crate) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
             let w = (args.get("width").and_then(|v| v.as_u64()).unwrap_or(def_w) as u32).clamp(64, 3840);
             let h = (args.get("height").and_then(|v| v.as_u64()).unwrap_or((w as u64 * 3 / 4).max(64)) as u32).clamp(64, 2160);
             let sheet = args.get("sheet").and_then(|v| v.as_bool()).unwrap_or(false);
-            let pt = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(quality == "ultra");
+            let alpha = args.get("alpha").and_then(|v| v.as_bool()).unwrap_or(false);
+            let inline_img = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
+            let pt = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(quality == "ultra" || alpha);
             let spp = (args.get("samples").and_then(|v| v.as_u64()).unwrap_or(def_spp) as u32).clamp(8, 512);
             let png = if let Some(addr) = live_addr {
                 let q_enc = url_encode(quality);
                 let ep = if sheet {
                     format!("/api/render-sheet.png?res={}", w)
                 } else if pt {
-                    format!("/api/pathtrace.png?res={}&h={}&samples={}&quality={}", w, h, spp, q_enc)
+                    format!("/api/pathtrace.png?res={}&h={}&samples={}&quality={}&alpha={}", w, h, spp, q_enc, if alpha { 1 } else { 0 })
                 } else {
                     format!("/api/render.png?res={}&h={}&quality={}", w, h, q_enc)
                 };
@@ -456,12 +505,30 @@ pub(crate) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
             } else if sheet {
                 render_sheet_png(engine, w)
             } else if pt {
-                pathtrace_png_ex(engine, w, h, spp, min_tex)
+                pathtrace_png_full(engine, w, h, spp, min_tex, alpha)
             } else {
                 render_png_ex(engine, w, h, min_tex, sh_res)
             };
             match fs::write(path, &png) {
-                Ok(_) => tool_ok(format!("Rendered {} ({} bytes{})", path, png.len(), if sheet { ", 4-view sheet" } else { "" })),
+                Ok(_) => {
+                    let msg = format!(
+                        "Rendered {} ({} bytes{}{})",
+                        path,
+                        png.len(),
+                        if sheet { ", 4-view sheet" } else { "" },
+                        if alpha { ", alpha" } else { "" }
+                    );
+                    if inline_img {
+                        json!({
+                            "content": [
+                                { "type": "text", "text": msg },
+                                { "type": "image", "data": encode_base64(&png), "mimeType": "image/png" }
+                            ]
+                        })
+                    } else {
+                        tool_ok(msg)
+                    }
+                }
                 Err(e) => tool_err(format!("Render error: {}", e)),
             }
         }
@@ -471,6 +538,21 @@ pub(crate) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
             let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
             let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
             let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(128) as u32;
+            let maps = args.get("maps").and_then(|v| v.as_bool()).unwrap_or(false);
+            if maps && live_addr.is_none() {
+                let stack = engine.state.vfx_stacks.get(name).cloned().unwrap_or_else(|| vfx_template_stack(name, name));
+                let (alb, nrm, mot) = render_vfx_flipbook_maps(&stack, cols, rows, cell, stack.duration);
+                let stem = path.strip_suffix(".png").unwrap_or(path);
+                let p_nrm = format!("{}_normal.png", stem);
+                let p_mot = format!("{}_motion.png", stem);
+                if let Err(e) = fs::write(path, &alb).and_then(|_| fs::write(&p_nrm, &nrm)).and_then(|_| fs::write(&p_mot, &mot)) {
+                    return tool_err(format!("Flipbook maps write error: {}", e));
+                }
+                return tool_ok(format!(
+                    "Exported VFX flipbook suite ({}x{} @ {}px): {}, {}, {}",
+                    cols, rows, cell, path, p_nrm, p_mot
+                ));
+            }
             let png = if let Some(addr) = live_addr {
                 let ep = format!("/api/vfx/flipbook.png?name={}&cols={}&rows={}&cell={}", url_encode(name), cols, rows, cell);
                 match http_call(addr, "GET", &ep, "text/plain", None) {
@@ -484,6 +566,38 @@ pub(crate) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
             match fs::write(path, &png) {
                 Ok(_) => tool_ok(format!("Exported VFX flipbook {} ({}x{} @ {}px, {} bytes)", path, cols, rows, cell, png.len())),
                 Err(e) => tool_err(format!("Flipbook error: {}", e)),
+            }
+        }
+        "scene_vfx_sheet" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("vfx_sheet.png");
+            let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
+            let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
+            let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(320) as u32;
+            let inline = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
+            let png = if let Some(addr) = live_addr {
+                let ep = format!("/api/vfx/sheet.png?cols={}&rows={}&cell={}", cols, rows, cell);
+                match http_call(addr, "GET", &ep, "application/octet-stream", None) {
+                    Ok(b) => b,
+                    Err(e) => return tool_err(format!("LIVE vfx sheet error: {}", e)),
+                }
+            } else {
+                render_vfx_time_sheet_png(engine, cols, rows, cell)
+            };
+            match fs::write(path, &png) {
+                Ok(_) => {
+                    let msg = format!("Rendered VFX time sheet {}x{} @ {}px -> {} ({} bytes)", cols, rows, cell, path, png.len());
+                    if inline {
+                        json!({
+                            "content": [
+                                { "type": "text", "text": msg },
+                                { "type": "image", "data": encode_base64(&png), "mimeType": "image/png" }
+                            ]
+                        })
+                    } else {
+                        tool_ok(msg)
+                    }
+                }
+                Err(e) => tool_err(format!("VFX sheet error: {}", e)),
             }
         }
         "scene_export_game" => {
@@ -522,41 +636,6 @@ pub(crate) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
                     Ok(n) => tool_ok(format!("Exported {} game folder {} ({} bytes)", target, path, n)),
                     Err(e) => tool_err(format!("Export error: {}", e)),
                 }
-            }
-        }
-        "scene_ui_grid" => {
-            let tpl = args.get("template").and_then(|v| v.as_str()).unwrap_or("armory_18");
-            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("ui_grid.png");
-            let mut spec = if let Some(raw) = args.get("spec_json").and_then(|v| v.as_str()) {
-                match serde_json::from_str::<UiGridSpec>(raw) {
-                    Ok(s) => s,
-                    Err(e) => return tool_err(format!("Invalid spec_json: {}", e)),
-                }
-            } else {
-                match get_ui_template(tpl) {
-                    Some(s) => s,
-                    None => return tool_err(format!("Unknown UI template '{}'", tpl)),
-                }
-            };
-            if let Some(tn) = args.get("theme").and_then(|v| v.as_str()) {
-                if let Some(th) = UiTheme::by_name(tn) { spec.theme = th; }
-            }
-            if let Some(c) = args.get("cols").and_then(|v| v.as_u64()) { spec.cols = (c as u32).clamp(1, 12); }
-            if let Some(sz) = args.get("cell").and_then(|v| v.as_u64()) {
-                let s = (sz as u32).clamp(96, 512);
-                spec.cell_w = s;
-                spec.cell_h = s;
-            }
-            let bytes = if path.to_lowercase().ends_with(".zip") {
-                export_ui_pack_zip(&spec)
-            } else if path.to_lowercase().ends_with(".gif") {
-                render_ui_animated_gif(&spec, 16, 12)
-            } else {
-                render_ui_grid_png(&spec)
-            };
-            match fs::write(path, &bytes) {
-                Ok(_) => tool_ok(format!("Generated UI '{}' -> {} ({} bytes, {} cards, {} layers)", tpl, path, bytes.len(), spec.cards.len(), spec.layers.len())),
-                Err(e) => tool_err(format!("Write error: {}", e)),
             }
         }
         "roblox_ui_export" => {
@@ -675,13 +754,31 @@ pub(crate) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
             }
         }
         "scene_audit" => {
+            let autofix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some(addr) = live_addr {
-                match http_call(addr, "GET", "/api/audit", "application/json", None) {
+                let ep = if autofix { "/api/audit?autofix=1" } else { "/api/audit" };
+                match http_call(addr, "GET", ep, "application/json", None) {
                     Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
                     Err(e) => tool_err(format!("LIVE audit error: {}", e)),
                 }
             } else {
-                tool_ok(serde_json::to_string_pretty(&engine.audit_scene()).unwrap_or_default())
+                let rep = if autofix { engine.audit_scene_autofix() } else { engine.audit_scene() };
+                tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
+            }
+        }
+        "scene_anchors" => {
+            let obj_filter = args.get("object").and_then(|v| v.as_str());
+            if let Some(addr) = live_addr {
+                let ep = match obj_filter {
+                    Some(f) => format!("/api/anchors?id={}", url_encode(f)),
+                    None => "/api/anchors".to_string(),
+                };
+                match http_call(addr, "GET", &ep, "application/json", None) {
+                    Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
+                    Err(e) => tool_err(format!("LIVE anchors error: {}", e)),
+                }
+            } else {
+                tool_ok(serde_json::to_string_pretty(&engine.object_anchors_json(obj_filter)).unwrap_or_default())
             }
         }
         "scene_diff" => {

@@ -64,6 +64,25 @@ impl Rng {
 }
 
 
+#[derive(Clone, Copy)]
+pub(super) struct PtLight {
+    pub(super) kind: u8, // 0=dir, 1=point, 2=area, 3=spot
+    pub(super) pos: Vec3,
+    pub(super) dir: Vec3,
+    pub(super) col: [f32; 3],
+    pub(super) intensity: f32,
+    pub(super) size: f32,
+    pub(super) cos_outer: f32,
+    pub(super) cos_inner: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PtFog {
+    pub(super) col: [f32; 3],
+    pub(super) density: f32,
+    pub(super) height: f32,
+}
+
 pub(super) struct PtMat {
     pub(super) base: [f32; 3],
     pub(super) emissive: [f32; 3],
@@ -77,6 +96,13 @@ pub(super) struct PtMat {
     pub(super) ior: f32,
     pub(super) bump_scale: f32,
     pub(super) uv_scale: [f32; 2],
+    pub(super) triplanar: bool,
+    pub(super) top_lin: [f32; 3],
+    pub(super) top_amt: f32,
+    pub(super) cav_lin: [f32; 3],
+    pub(super) cav_amt: f32,
+    pub(super) em_mask: u8,
+    pub(super) em_thresh: f32,
     pub(super) tex: Option<Arc<TextureMaps>>,
     pub(super) vfx: Option<Arc<VfxFrame>>,
     pub(super) vfx_add: bool,
@@ -237,10 +263,15 @@ pub(super) fn sample_cone(dir: Vec3, spread: f32, rng: &mut Rng) -> Vec3 {
 
 #[allow(dead_code)]
 pub fn pathtrace_png(engine: &SceneEngine, width: u32, height: u32, samples: u32) -> Vec<u8> {
-    pathtrace_png_ex(engine, width, height, samples, 512)
+    pathtrace_png_full(engine, width, height, samples, 512, false)
 }
 
+#[allow(dead_code)]
 pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: u32, min_tex_res: u32) -> Vec<u8> {
+    pathtrace_png_full(engine, width, height, samples, min_tex_res, false)
+}
+
+pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples: u32, min_tex_res: u32, alpha: bool) -> Vec<u8> {
     let w = width.clamp(64, 3840) as usize;
     let h = height.clamp(64, 2160) as usize;
     let spp = samples.clamp(8, 512);
@@ -256,6 +287,12 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
             .as_ref()
             .and_then(|vid| engine.state.vfx_stacks.get(vid))
             .map(|stack| Arc::new(evaluate_vfx_frame(stack, cur_t, 256)));
+        let em_mask = match mat.em_mask.as_deref() {
+            Some("high") | Some("bright") => 1,
+            Some("low") | Some("dark") => 2,
+            Some("edge") | Some("rim") => 3,
+            _ => 0,
+        };
         mats.push(PtMat {
             base: srgb_to_lin(hex_to_rgb_f32(&mat.color)),
             emissive: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
@@ -269,6 +306,13 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
             ior: mat.ior.clamp(1.0, 2.6),
             bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
             uv_scale: mat.uv_scale,
+            triplanar: mat.triplanar,
+            top_lin: mat.top_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
+            top_amt: if mat.top_color.is_some() { mat.top_amount.clamp(0.0, 1.0) } else { 0.0 },
+            cav_lin: mat.cavity_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
+            cav_amt: if mat.cavity_color.is_some() { mat.cavity_amount.clamp(0.0, 1.0) } else { 0.0 },
+            em_mask,
+            em_thresh: mat.em_thresh.clamp(0.05, 0.98),
             tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
             vfx_add: mat.blend != "alpha",
             vfx: vfx_frame,
@@ -279,7 +323,9 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
         mats.push(PtMat {
             base: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
             emissive: [0.0; 3], em_int: 0.0, bloom: 1.0, rough: 0.55, metal: 0.1,
-            clearcoat: 0.0, sss: 0.0, transmission: 0.0, ior: 1.5, bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None, vfx: None, vfx_add: true,
+            clearcoat: 0.0, sss: 0.0, transmission: 0.0, ior: 1.5, bump_scale: 0.0, uv_scale: [1.0, 1.0],
+            triplanar: false, top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0,
+            em_mask: 0, em_thresh: 0.55, tex: None, vfx: None, vfx_add: true,
         });
     }
 
@@ -315,7 +361,11 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
                 up.cross(fn_v).norm()
             };
             let s_idx = shades.len() as u32;
-            shades.push(TriShade { n0: wnrm[i0], n1: wnrm[i1], n2: wnrm[i2], wt, uv0, uv1, uv2, mat_idx });
+            let has_vc = mesh_arc.colors.len() == mesh_arc.positions.len();
+            let vc0 = if has_vc { let c = mesh_arc.colors[i0]; [c[0], c[1], c[2]] } else { [1.0; 3] };
+            let vc1 = if has_vc { let c = mesh_arc.colors[i1]; [c[0], c[1], c[2]] } else { [1.0; 3] };
+            let vc2 = if has_vc { let c = mesh_arc.colors[i2]; [c[0], c[1], c[2]] } else { [1.0; 3] };
+            shades.push(TriShade { n0: wnrm[i0], n1: wnrm[i1], n2: wnrm[i2], wt, uv0, uv1, uv2, vc0, vc1, vc2, mat_idx });
             btris.push(BuildTri {
                 geom: TriGeom { p0, e1, e2 },
                 shade_idx: s_idx,
@@ -328,7 +378,7 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
     let scenter = if bvh.geoms.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
     let srad = if bvh.geoms.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
     let floor_y = if bvh.geoms.is_empty() { 0.0 } else { bmin.y.min(0.0) };
-    let show_floor = !has_ground && !bvh.geoms.is_empty();
+    let show_floor = !alpha && !has_ground && !bvh.geoms.is_empty();
     let floor_max_r = srad * 4.5 + 4.0;
     let floor_max_r2 = floor_max_r * floor_max_r;
 
@@ -346,17 +396,42 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
     let aspect = w as f32 / h as f32;
     let env_params = EnvParams::from_name(engine.state.env.as_str());
 
-    let lights: Vec<(bool, Vec3, [f32; 3], f32)> = engine
+    let lights: Vec<PtLight> = engine
         .state
         .lights
         .iter()
         .map(|l| {
-            let is_dir = l.kind == "dir";
+            let kind = match l.kind.as_str() {
+                "dir" => 0u8,
+                "area" => 2u8,
+                "spot" => 3u8,
+                _ => 1u8,
+            };
             let lp = Vec3::from_arr(l.pos);
-            let p_or_dir = if is_dir { lp.norm() } else { lp };
-            (is_dir, p_or_dir, srgb_to_lin(hex_to_rgb_f32(&l.color)), l.intensity * 2.4)
+            let lt = Vec3::from_arr(l.target);
+            let aim = (lt - lp).norm();
+            let half_a = (l.angle.clamp(5.0, 140.0) * 0.5).to_radians();
+            PtLight {
+                kind,
+                pos: if kind == 0 { lp.norm() } else { lp },
+                dir: if aim.len_sq() > 1e-4 { aim } else { Vec3::new(0.0, -1.0, 0.0) },
+                col: srgb_to_lin(hex_to_rgb_f32(&l.color)),
+                intensity: l.intensity * 2.4,
+                size: l.size.max(0.1),
+                cos_outer: half_a.cos(),
+                cos_inner: (half_a * 0.65).cos(),
+            }
         })
         .collect();
+    let fog = if alpha {
+        None
+    } else {
+        engine.state.fog.as_ref().map(|f| PtFog {
+            col: srgb_to_lin(hex_to_rgb_f32(&f.color)),
+            density: f.density.clamp(0.0, 1.0),
+            height: f.height.max(0.2),
+        })
+    };
 
     let scene_has_emissive = mats.iter().any(|m| {
         m.em_int > 0.01 || m.vfx.is_some() || m.tex.as_ref().map(|t| t.emissive.is_some()).unwrap_or(false)
@@ -364,7 +439,7 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
 
     trace_and_resolve(&TraceParams {
         w, h, spp, eye, fwd, right, up, aspect, tan_hf,
-        dof_aperture, focus_dist, floor_y, floor_max_r2, scenter, srad, show_floor, scene_has_emissive,
-        bvh: &bvh, mats: &mats, lights: &lights, env_params: &env_params,
+        dof_aperture, focus_dist, floor_y, floor_max_r2, scenter, srad, show_floor, scene_has_emissive, alpha,
+        bvh: &bvh, mats: &mats, lights: &lights, fog, env_params: &env_params,
     })
 }

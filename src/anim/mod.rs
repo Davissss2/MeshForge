@@ -1,0 +1,496 @@
+// MeshForge Keyframe Animation, Quaternion SLERP, Hitstop & Choreography Engine (0 external deps)
+
+mod presets;
+
+pub use presets::{apply_semantic_pose_key, build_choreo_action, build_rig_anim_preset_for};
+
+use serde::{Deserialize, Serialize};
+
+use crate::math::{euler_deg_to_quat, lerp_f32, quat_norm, quat_slerp, quat_to_euler_deg};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Keyframe {
+    pub time: f32,
+    pub value: [f32; 3],
+    pub ease: String, // linear | smooth | spline | ease_in | ease_out | snap | overshoot | step | bounce
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AnimTrack {
+    pub target: String, // "obj_id" | "rig_id:bone_name" | "rig_id:ik:chain_id" | "cam" | "mat:id" | "light:id"
+    pub prop: String,   // "pos" | "rot" | "scale" | "target" | "fov" | "roll" | "morph:name" | "emissive" | "opacity" | "color" | "intensity"
+    pub keys: Vec<Keyframe>,
+}
+
+impl AnimTrack {
+    pub fn sample(&self, t: f32) -> [f32; 3] {
+        let n = self.keys.len();
+        if n == 0 {
+            return [0.0, 0.0, 0.0];
+        }
+        if n == 1 || t <= self.keys[0].time {
+            return self.keys[0].value;
+        }
+        let last = &self.keys[n - 1];
+        if t >= last.time {
+            return last.value;
+        }
+        let is_loop = (self.keys[0].value[0] - last.value[0]).abs() < 1e-2
+            && (self.keys[0].value[1] - last.value[1]).abs() < 1e-2
+            && (self.keys[0].value[2] - last.value[2]).abs() < 1e-2;
+        for i in 0..(n - 1) {
+            let (k0, k1) = (&self.keys[i], &self.keys[i + 1]);
+            if t >= k0.time && t <= k1.time {
+                let dt = (k1.time - k0.time).max(1e-6);
+                let u = ((t - k0.time) / dt).clamp(0.0, 1.0);
+                // Continuous C1 Catmull-Rom spline for fluid natural motion
+                if n >= 3 && matches!(k0.ease.to_lowercase().as_str(), "smooth" | "spline" | "cubic") {
+                    let p0 = if i > 0 {
+                        self.keys[i - 1].value
+                    } else if is_loop && n >= 3 {
+                        self.keys[n - 2].value
+                    } else {
+                        k0.value
+                    };
+                    let p1 = k0.value;
+                    let p2 = k1.value;
+                    let p3 = if i + 2 < n {
+                        self.keys[i + 2].value
+                    } else if is_loop && n >= 3 {
+                        self.keys[1].value
+                    } else {
+                        k1.value
+                    };
+                    let u2 = u * u;
+                    let u3 = u2 * u;
+                    let cr = |a: f32, b: f32, c: f32, d: f32| {
+                        0.5 * ((2.0 * b)
+                            + (-a + c) * u
+                            + (2.0 * a - 5.0 * b + 4.0 * c - d) * u2
+                            + (-a + 3.0 * b - 3.0 * c + d) * u3)
+                    };
+                    return [
+                        cr(p0[0], p1[0], p2[0], p3[0]),
+                        cr(p0[1], p1[1], p2[1], p3[1]),
+                        cr(p0[2], p1[2], p2[2], p3[2]),
+                    ];
+                }
+                let e = eval_ease(&k0.ease, u);
+                return [
+                    lerp_f32(k0.value[0], k1.value[0], e),
+                    lerp_f32(k0.value[1], k1.value[1], e),
+                    lerp_f32(k0.value[2], k1.value[2], e),
+                ];
+            }
+        }
+        last.value
+    }
+
+    /// Gimbal-lock-free Quaternion SLERP / spherical Catmull-Rom sampling for `rot` tracks.
+    pub fn sample_quat(&self, t: f32) -> [f32; 4] {
+        let n = self.keys.len();
+        if n == 0 {
+            return [0.0, 0.0, 0.0, 1.0];
+        }
+        if n == 1 || t <= self.keys[0].time {
+            return euler_deg_to_quat(self.keys[0].value);
+        }
+        let last = &self.keys[n - 1];
+        if t >= last.time {
+            return euler_deg_to_quat(last.value);
+        }
+        let is_loop = (self.keys[0].value[0] - last.value[0]).abs() < 1e-2
+            && (self.keys[0].value[1] - last.value[1]).abs() < 1e-2
+            && (self.keys[0].value[2] - last.value[2]).abs() < 1e-2;
+        for i in 0..(n - 1) {
+            let (k0, k1) = (&self.keys[i], &self.keys[i + 1]);
+            if t >= k0.time && t <= k1.time {
+                let dt = (k1.time - k0.time).max(1e-6);
+                let u = ((t - k0.time) / dt).clamp(0.0, 1.0);
+                let q1 = euler_deg_to_quat(k0.value);
+                let mut q2 = euler_deg_to_quat(k1.value);
+                let dot12 = q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3];
+                if dot12 < 0.0 {
+                    q2 = [-q2[0], -q2[1], -q2[2], -q2[3]];
+                }
+                if n >= 3 && matches!(k0.ease.to_lowercase().as_str(), "smooth" | "spline" | "cubic") {
+                    let mut q0 = euler_deg_to_quat(if i > 0 {
+                        self.keys[i - 1].value
+                    } else if is_loop {
+                        self.keys[n - 2].value
+                    } else {
+                        k0.value
+                    });
+                    if q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3] < 0.0 {
+                        q0 = [-q0[0], -q0[1], -q0[2], -q0[3]];
+                    }
+                    let mut q3 = euler_deg_to_quat(if i + 2 < n {
+                        self.keys[i + 2].value
+                    } else if is_loop {
+                        self.keys[1].value
+                    } else {
+                        k1.value
+                    });
+                    if q3[0] * q2[0] + q3[1] * q2[1] + q3[2] * q2[2] + q3[3] * q2[3] < 0.0 {
+                        q3 = [-q3[0], -q3[1], -q3[2], -q3[3]];
+                    }
+                    // Normalized Catmull-Rom in aligned hemisphere (fast SQUAD equivalent, C1 smooth)
+                    let u2 = u * u;
+                    let u3 = u2 * u;
+                    let cr = |a: f32, b: f32, c: f32, d: f32| {
+                        0.5 * ((2.0 * b)
+                            + (-a + c) * u
+                            + (2.0 * a - 5.0 * b + 4.0 * c - d) * u2
+                            + (-a + 3.0 * b - 3.0 * c + d) * u3)
+                    };
+                    return quat_norm([
+                        cr(q0[0], q1[0], q2[0], q3[0]),
+                        cr(q0[1], q1[1], q2[1], q3[1]),
+                        cr(q0[2], q1[2], q2[2], q3[2]),
+                        cr(q0[3], q1[3], q2[3], q3[3]),
+                    ]);
+                }
+                let e = eval_ease(&k0.ease, u);
+                if e < 0.0 || e > 1.0 {
+                    // Preserve elastic/overshoot extrapolation beyond [0, 1] via un-clamped nlerp
+                    return quat_norm([
+                        q1[0] + (q2[0] - q1[0]) * e,
+                        q1[1] + (q2[1] - q1[1]) * e,
+                        q1[2] + (q2[2] - q1[2]) * e,
+                        q1[3] + (q2[3] - q1[3]) * e,
+                    ]);
+                }
+                return quat_slerp(q1, q2, e);
+            }
+        }
+        euler_deg_to_quat(last.value)
+    }
+}
+
+pub fn eval_ease(ease: &str, u: f32) -> f32 {
+    let x = u.clamp(0.0, 1.0);
+    match ease.to_lowercase().as_str() {
+        "step" => if x < 1.0 { 0.0 } else { 1.0 },
+        "ease_in" | "in" => x * x * x,
+        "ease_out" | "out" => 1.0 - (1.0 - x).powi(3),
+        "snap" => 1.0 - (1.0 - x).powi(5),
+        "overshoot" | "elastic" => {
+            let c1 = 1.70158;
+            let c3 = c1 + 1.0;
+            1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
+        }
+        "smooth" | "ease" | "cubic" | "spline" => x * x * (3.0 - 2.0 * x),
+        "bounce" => {
+            if x < 0.7 {
+                (x / 0.7).powi(2)
+            } else {
+                let b = (x - 0.85) / 0.15;
+                1.0 - 0.12 * (1.0 - b * b).max(0.0)
+            }
+        }
+        _ => x,
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AnimEvent {
+    pub time: f32,
+    pub name: String,
+    pub arg: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HitstopDef {
+    pub time: f32,  // start time in seconds
+    pub dur: f32,   // duration of freeze/slowmo window
+    pub scale: f32, // 0.0 = full impact freeze-frame, 0.15 = dramatic slow-motion
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AnimClip {
+    pub name: String,
+    pub duration: f32,
+    pub tracks: Vec<AnimTrack>,
+    #[serde(default)]
+    pub events: Vec<AnimEvent>,
+    #[serde(default)]
+    pub hitstops: Vec<HitstopDef>,
+}
+
+impl AnimClip {
+    pub fn new(name: &str, duration: f32) -> Self {
+        Self {
+            name: name.to_string(),
+            duration: duration.max(0.1),
+            tracks: Vec::new(),
+            events: Vec::new(),
+            hitstops: Vec::new(),
+        }
+    }
+
+    pub fn add_event(&mut self, time: f32, name: &str, arg: &str) {
+        self.events.push(AnimEvent {
+            time: time.max(0.0),
+            name: name.to_string(),
+            arg: arg.to_string(),
+        });
+        self.events.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+    }
+
+    pub fn add_hitstop(&mut self, time: f32, dur: f32, scale: f32) {
+        self.hitstops.push(HitstopDef {
+            time: time.max(0.0),
+            dur: dur.clamp(0.02, 2.0),
+            scale: scale.clamp(0.0, 2.5),
+        });
+        self.hitstops.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+    }
+
+    /// Remap wall-clock time `t` through any active hitstop/slow-mo windows.
+    /// Keeps total clip duration aligned by compressing post-hitstop drift smoothly.
+    pub fn remap_time(&self, t: f32) -> f32 {
+        if self.hitstops.is_empty() || t <= 0.0 {
+            return t.max(0.0);
+        }
+        let mut warped = t;
+        for h in &self.hitstops {
+            if t > h.time {
+                let inside = (t - h.time).min(h.dur);
+                warped -= inside * (1.0 - h.scale);
+            }
+        }
+        warped.clamp(0.0, self.duration)
+    }
+
+    pub fn set_key(&mut self, target: &str, prop: &str, time: f32, value: [f32; 3], ease: &str) {
+        let p = prop.to_lowercase();
+        let tr = if let Some(existing) = self.tracks.iter_mut().find(|tr| tr.target == target && tr.prop == p) {
+            existing
+        } else {
+            self.tracks.push(AnimTrack {
+                target: target.to_string(),
+                prop: p,
+                keys: Vec::new(),
+            });
+            self.tracks.last_mut().unwrap()
+        };
+        if let Some(k) = tr.keys.iter_mut().find(|k| (k.time - time).abs() < 1e-4) {
+            k.value = value;
+            k.ease = ease.to_string();
+        } else {
+            tr.keys.push(Keyframe {
+                time: time.max(0.0),
+                value,
+                ease: ease.to_string(),
+            });
+            tr.keys.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+        }
+        if time > self.duration {
+            self.duration = time;
+        }
+    }
+
+    pub fn remove_key(&mut self, target: &str, prop: &str, time: f32) -> bool {
+        let p = prop.to_lowercase();
+        let mut removed = false;
+        for tr in &mut self.tracks {
+            if tr.target == target && (p == "all" || tr.prop == p) {
+                let before = tr.keys.len();
+                tr.keys.retain(|k| (k.time - time).abs() >= 0.015);
+                if tr.keys.len() != before { removed = true; }
+            }
+        }
+        self.tracks.retain(|tr| !tr.keys.is_empty());
+        removed
+    }
+
+    pub fn remove_event(&mut self, time: f32, name: &str) -> bool {
+        let before = self.events.len();
+        self.events.retain(|ev| !((ev.time - time).abs() < 0.02 && (name == "*" || ev.name == name)));
+        self.events.len() != before
+    }
+
+    pub fn sample_target(&self, target: &str, prop: &str, t: f32) -> Option<[f32; 3]> {
+        let tr = self.tracks.iter().find(|tr| tr.target == target && tr.prop == prop)?;
+        Some(tr.sample(self.remap_time(t)))
+    }
+
+    pub fn sample_target_quat(&self, target: &str, prop: &str, t: f32) -> Option<[f32; 4]> {
+        let tr = self.tracks.iter().find(|tr| tr.target == target && tr.prop == prop)?;
+        Some(tr.sample_quat(self.remap_time(t)))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TimelineState {
+    pub time: f32,
+    pub duration: f32,
+    pub fps: f32,
+    pub looping: bool,
+    pub active_clip: String,
+}
+
+impl Default for TimelineState {
+    fn default() -> Self {
+        Self {
+            time: 0.0,
+            duration: 2.4,
+            fps: 30.0,
+            looping: true,
+            active_clip: "main".to_string(),
+        }
+    }
+}
+
+fn bone_matches_mask(target: &str, mask: &str) -> bool {
+    let m = mask.to_lowercase();
+    if m == "all" || m.is_empty() { return true; }
+    let bone = target.split_once(':').map(|(_, b)| b).unwrap_or(target).to_lowercase();
+    match m.as_str() {
+        "upper" | "upper_body" => {
+            bone.contains("spine") || bone.contains("chest") || bone.contains("neck") || bone.contains("head")
+                || bone.contains("shoulder") || bone.contains("arm") || bone.contains("hand")
+                || bone.contains("uppertorso") || bone.contains("front_") || bone.contains("wing") || bone.contains("jaw")
+        }
+        "lower" | "lower_body" => {
+            bone.contains("hip") || bone.contains("thigh") || bone.contains("shin") || bone.contains("foot")
+                || bone.contains("leg") || bone.contains("lowertorso") || bone.contains("back_") || bone.contains("tail")
+        }
+        "left_arm" => (bone.contains("arm") || bone.contains("hand") || bone.contains("shoulder")) && (bone.ends_with("_l") || bone.contains("left")),
+        "right_arm" => (bone.contains("arm") || bone.contains("hand") || bone.contains("shoulder")) && (bone.ends_with("_r") || bone.contains("right")),
+        "wings" => bone.contains("wing"),
+        "tail" => bone.contains("tail"),
+        _ => bone.contains(&m),
+    }
+}
+
+pub fn blend_clips(name: &str, base: &AnimClip, overlay: &AnimClip, mask: &str, weight: f32) -> AnimClip {
+    let dur = base.duration.max(overlay.duration).max(0.2);
+    let w = weight.clamp(0.0, 1.0);
+    let mut out = AnimClip::new(name, dur);
+
+    let mut targets: Vec<(String, String)> = Vec::new();
+    for tr in base.tracks.iter().chain(overlay.tracks.iter()) {
+        let key = (tr.target.clone(), tr.prop.clone());
+        if !targets.contains(&key) {
+            targets.push(key);
+        }
+    }
+
+    let steps = ((dur * 24.0).ceil() as usize).clamp(8, 96);
+    for (tgt, prop) in targets {
+        let has_base = base.tracks.iter().any(|t| t.target == tgt && t.prop == prop);
+        let has_over = overlay.tracks.iter().any(|t| t.target == tgt && t.prop == prop);
+        let use_over = has_over && bone_matches_mask(&tgt, mask);
+        if !has_base && !use_over { continue; }
+        for s in 0..=steps {
+            let t = dur * (s as f32 / steps as f32);
+            let tb = if base.duration > 0.05 { t % base.duration } else { 0.0 };
+            let to = if overlay.duration > 0.05 { t % overlay.duration } else { 0.0 };
+            let val = if prop == "rot" && use_over {
+                let qb = base.sample_target_quat(&tgt, &prop, tb).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                let qo = overlay.sample_target_quat(&tgt, &prop, to).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                quat_to_euler_deg(quat_slerp(qb, qo, w))
+            } else {
+                let vb = base.sample_target(&tgt, &prop, tb).unwrap_or([0.0; 3]);
+                if use_over {
+                    let vo = overlay.sample_target(&tgt, &prop, to).unwrap_or([0.0; 3]);
+                    [lerp_f32(vb[0], vo[0], w), lerp_f32(vb[1], vo[1], w), lerp_f32(vb[2], vo[2], w)]
+                } else {
+                    vb
+                }
+            };
+            out.set_key(&tgt, &prop, t, val, "linear");
+        }
+    }
+    for ev in &base.events { out.add_event(ev.time, &ev.name, &ev.arg); }
+    for ev in &overlay.events { out.add_event(ev.time, &ev.name, &ev.arg); }
+    for hs in &base.hitstops { out.add_hitstop(hs.time, hs.dur, hs.scale); }
+    for hs in &overlay.hitstops { out.add_hitstop(hs.time, hs.dur, hs.scale); }
+    out
+}
+
+/// Cross-fade sequence multiple clips in order: `clip1 -> clip2 -> clip3` with `blend_sec` overlap.
+pub fn sequence_clips(name: &str, clips: &[&AnimClip], blend_sec: f32) -> AnimClip {
+    if clips.is_empty() {
+        return AnimClip::new(name, 1.0);
+    }
+    if clips.len() == 1 {
+        let mut c = clips[0].clone();
+        c.name = name.to_string();
+        return c;
+    }
+    let b_dur = blend_sec.clamp(0.0, 1.0);
+    let mut starts: Vec<f32> = Vec::with_capacity(clips.len());
+    let mut cur_t = 0.0f32;
+    for (idx, c) in clips.iter().enumerate() {
+        if idx > 0 {
+            let ov = b_dur.min(c.duration * 0.4).min(clips[idx - 1].duration * 0.4);
+            cur_t = (cur_t - ov).max(0.0);
+        }
+        starts.push(cur_t);
+        cur_t += c.duration;
+    }
+    let total_dur = cur_t.max(0.2);
+    let mut out = AnimClip::new(name, total_dur);
+
+    let mut targets: Vec<(String, String)> = Vec::new();
+    for c in clips {
+        for tr in &c.tracks {
+            let key = (tr.target.clone(), tr.prop.clone());
+            if !targets.contains(&key) {
+                targets.push(key);
+            }
+        }
+    }
+
+    let steps = ((total_dur * 24.0).ceil() as usize).clamp(12, 160);
+    for (tgt, prop) in targets {
+        for s in 0..=steps {
+            let t = total_dur * (s as f32 / steps as f32);
+            // Collect active segments covering time `t`
+            let mut active: Vec<(usize, f32, f32)> = Vec::new();
+            for (ci, c) in clips.iter().enumerate() {
+                let st = starts[ci];
+                let en = st + c.duration;
+                if t >= st - 1e-4 && t <= en + 1e-4 {
+                    active.push((ci, (t - st).clamp(0.0, c.duration), en - t));
+                }
+            }
+            if active.is_empty() {
+                continue;
+            }
+            let val = if active.len() == 1 {
+                let (ci, lt, _) = active[0];
+                clips[ci].sample_target(&tgt, &prop, lt).unwrap_or([0.0; 3])
+            } else {
+                let (ci0, lt0, _) = active[0];
+                let (ci1, lt1, _) = active[1];
+                let ov = (starts[ci0] + clips[ci0].duration - starts[ci1]).max(1e-4);
+                let w = ((t - starts[ci1]) / ov).clamp(0.0, 1.0);
+                let sm = w * w * (3.0 - 2.0 * w);
+                if prop == "rot" {
+                    let q0 = clips[ci0].sample_target_quat(&tgt, &prop, lt0).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                    let q1 = clips[ci1].sample_target_quat(&tgt, &prop, lt1).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                    quat_to_euler_deg(quat_slerp(q0, q1, sm))
+                } else {
+                    let v0 = clips[ci0].sample_target(&tgt, &prop, lt0).unwrap_or([0.0; 3]);
+                    let v1 = clips[ci1].sample_target(&tgt, &prop, lt1).unwrap_or([0.0; 3]);
+                    [lerp_f32(v0[0], v1[0], sm), lerp_f32(v0[1], v1[1], sm), lerp_f32(v0[2], v1[2], sm)]
+                }
+            };
+            out.set_key(&tgt, &prop, t, val, "linear");
+        }
+    }
+
+    for (ci, c) in clips.iter().enumerate() {
+        let st = starts[ci];
+        for ev in &c.events {
+            out.add_event(st + ev.time, &ev.name, &ev.arg);
+        }
+        for hs in &c.hitstops {
+            out.add_hitstop(st + hs.time, hs.dur, hs.scale);
+        }
+    }
+    out
+}

@@ -4,10 +4,11 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::anim::AnimClip;
-use crate::math::{Mat4, Vec3};
-use crate::mesh::{apply_modifiers, compute_morph_deltas, create_primitive, Mesh};
-use crate::rig::{apply_lbs_skinning_world, compute_auto_skin_weights, RigDef, SkinWeights};
-use super::{MeshCacheKey, SceneEngine, SceneObject};
+use crate::math::{euler_deg_to_quat, mat4_from_tqs, quat_mul, Mat4, Vec3};
+use crate::mesh::{apply_modifiers, compute_morph_deltas, create_primitive, displace_vfx_mesh_at_time, make_vfx_ribbon, Mesh};
+use crate::particles::EmitterDef;
+use crate::rig::{apply_skinning_world, compute_auto_skin_weights_for, RigDef, SkinWeights};
+use super::{LightDef, MaterialDef, MeshCacheKey, SceneEngine, SceneObject};
 
 impl SceneEngine {
 
@@ -16,14 +17,156 @@ impl SceneEngine {
     }
 
     pub fn resolved_camera_at(&self, t: f32) -> (Vec3, Vec3, f32) {
+        let (eye, tgt, fov, _) = self.resolved_camera_full_at(t);
+        (eye, tgt, fov)
+    }
+
+    /// Resolve camera `(pos, target, fov, roll_deg)` at time `t`, including keyframed tracks,
+    /// `camera.shake`, AND live `cam_shake` AnimClip events!
+    pub fn resolved_camera_full_at(&self, t: f32) -> (Vec3, Vec3, f32, f32) {
         let clip = self.active_clip();
-        let pos = clip.and_then(|c| c.sample_target("cam", "pos", t)).unwrap_or(self.state.camera.pos);
-        let tgt = clip.and_then(|c| c.sample_target("cam", "target", t)).unwrap_or(self.state.camera.target);
+        let mut pos = clip.and_then(|c| c.sample_target("cam", "pos", t)).unwrap_or(self.state.camera.pos);
+        let mut tgt = clip.and_then(|c| c.sample_target("cam", "target", t)).unwrap_or(self.state.camera.target);
         let fov = clip
             .and_then(|c| c.sample_target("cam", "fov", t))
             .map(|v| v[0].clamp(15.0, 110.0))
             .unwrap_or(self.state.camera.fov);
-        (Vec3::from_arr(pos), Vec3::from_arr(tgt), fov)
+        let roll = clip
+            .and_then(|c| c.sample_target("cam", "roll", t))
+            .map(|v| v[0].clamp(-180.0, 180.0))
+            .unwrap_or(self.state.camera.roll);
+
+        let mut apply_shake = |start: f32, dur: f32, amp: f32, freq: f32| {
+            if t >= start && t <= start + dur && amp > 1e-4 {
+                let u = ((t - start) / dur.max(0.01)).clamp(0.0, 1.0);
+                let env = (1.0 - u) * (1.0 - u);
+                let w = (t - start) * freq;
+                let dx = (w * 1.13).sin() * 0.7 + (w * 2.31 + 1.2).cos() * 0.3;
+                let dy = (w * 1.47 + 0.7).cos() * 0.7 + (w * 2.89).sin() * 0.3;
+                let dz = (w * 0.91 + 2.1).sin() * 0.5;
+                let off = [dx * amp * env, dy * amp * env, dz * amp * env * 0.5];
+                for i in 0..3 {
+                    pos[i] += off[i];
+                    tgt[i] += off[i] * 0.72;
+                }
+            }
+        };
+
+        if let Some(ref sh) = self.state.camera.shake {
+            apply_shake(sh.start, sh.dur, sh.amp, sh.freq);
+        }
+        if let Some(c) = clip {
+            for ev in &c.events {
+                if ev.name.eq_ignore_ascii_case("cam_shake") {
+                    let nums: Vec<f32> = ev.arg.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                    let amp = nums.first().copied().unwrap_or(0.14).clamp(0.0, 1.5);
+                    let dur = nums.get(1).copied().unwrap_or(0.35).clamp(0.05, 5.0);
+                    let freq = nums.get(2).copied().unwrap_or(28.0).clamp(4.0, 90.0);
+                    apply_shake(ev.time, dur, amp, freq);
+                }
+            }
+        }
+        (Vec3::from_arr(pos), Vec3::from_arr(tgt), fov, roll)
+    }
+
+    /// Resolve animated material properties (`key mat:<id> emissive|opacity|color`) + live `mat_pulse` events!
+    pub fn resolved_material_at(&self, mat: &MaterialDef, t: f32) -> (Option<[f32; 3]>, f32, f32) {
+        let mut color_override: Option<[f32; 3]> = None;
+        let mut em_int = mat.emissive_intensity;
+        let mut opacity = mat.opacity;
+        if let Some(c) = self.active_clip() {
+            let key = format!("mat:{}", mat.id);
+            if let Some(v) = c.sample_target(&key, "emissive", t) {
+                em_int = v[0].max(0.0);
+            }
+            if let Some(v) = c.sample_target(&key, "opacity", t) {
+                opacity = v[0].clamp(0.0, 1.0);
+            }
+            if let Some(v) = c.sample_target(&key, "color", t) {
+                color_override = Some([v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]);
+            }
+            for ev in &c.events {
+                if ev.name.eq_ignore_ascii_case("mat_pulse") {
+                    let parts: Vec<&str> = ev.arg.split(',').map(|s| s.trim()).collect();
+                    if parts.first().copied().unwrap_or("") == mat.id {
+                        let boost = parts.get(1).and_then(|s| s.parse::<f32>().ok()).unwrap_or(2.5);
+                        let dur = parts.get(2).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.4).max(0.05);
+                        if t >= ev.time && t <= ev.time + dur {
+                            let u = (t - ev.time) / dur;
+                            let env = (1.0 - u) * (1.0 - u);
+                            em_int += boost * env;
+                        }
+                    }
+                }
+            }
+        }
+        (color_override, em_int, opacity)
+    }
+
+    /// Resolve animated light properties (`key light:<id> pos|intensity|color`).
+    pub fn resolved_light_at(&self, l: &LightDef, t: f32) -> ([f32; 3], Option<[f32; 3]>, f32) {
+        let mut pos = l.pos;
+        let mut col_ov: Option<[f32; 3]> = None;
+        let mut inten = l.intensity;
+        if let Some(c) = self.active_clip() {
+            let key = format!("light:{}", l.id);
+            if let Some(v) = c.sample_target(&key, "pos", t) { pos = v; }
+            if let Some(v) = c.sample_target(&key, "intensity", t) { inten = v[0].max(0.0); }
+            if let Some(v) = c.sample_target(&key, "color", t) {
+                col_ov = Some([v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]);
+            }
+        }
+        (pos, col_ov, inten)
+    }
+
+    /// Resolve emitter simulation time, syncing burst offset to matching `spawn_vfx` clip events if present.
+    pub fn resolved_emitter_time_at(&self, em: &EmitterDef, t: f32) -> Option<f32> {
+        if let Some(c) = self.active_clip() {
+            let mut matched_any = false;
+            let mut best_local: Option<f32> = None;
+            for ev in &c.events {
+                if ev.name.eq_ignore_ascii_case("spawn_vfx") && ev.arg == em.id {
+                    matched_any = true;
+                    if t >= ev.time {
+                        let lt = t - ev.time;
+                        if lt <= em.lifetime + 0.15 {
+                            best_local = Some(lt);
+                        }
+                    }
+                }
+            }
+            if matched_any {
+                return best_local;
+            }
+        }
+        Some(t)
+    }
+
+    /// Resolve world position of an object ID, socket ID, or `"rigId:boneName"` at time `t`.
+    pub fn resolve_anchor_world_pos_at(&self, target_ref: &str, t: f32) -> Option<Vec3> {
+        let clip = self.active_clip();
+        if let Some((rid, bname)) = target_ref.split_once(':') {
+            if let Some(rig) = self.state.rigs.get(rid) {
+                if let Some(bi) = rig.bone_index(bname) {
+                    let (world_pose, _, _) = rig.compute_pose_matrices(clip, t);
+                    return Some(world_pose[bi].transform_point(Vec3::ZERO));
+                }
+            }
+        }
+        if let Some(sk) = self.state.sockets.iter().find(|s| s.id == target_ref) {
+            let local = Vec3::from_arr(sk.pos);
+            if let Some(ref par) = sk.parent {
+                if let Some(p) = self.resolve_anchor_world_pos_at(par, t) {
+                    return Some(p + local);
+                }
+            }
+            return Some(local);
+        }
+        if self.state.objects.iter().any(|o| o.id == target_ref) {
+            let wm = self.world_matrix_at(target_ref, t);
+            return Some(wm.transform_point(Vec3::ZERO));
+        }
+        None
     }
 
     pub fn find_rig_for_obj(&self, obj_id: &str) -> Option<&RigDef> {
@@ -82,16 +225,17 @@ impl SceneEngine {
         }
         for o in chain.into_iter().rev() {
             let mut pos = clip.and_then(|c| c.sample_target(&o.id, "pos", t)).unwrap_or(o.pos);
-            let mut rot = clip.and_then(|c| c.sample_target(&o.id, "rot", t)).unwrap_or(o.rot);
             let scl = clip.and_then(|c| c.sample_target(&o.id, "scale", t)).unwrap_or(o.scale);
+            let mut rot_q = clip
+                .and_then(|c| c.sample_target_quat(&o.id, "rot", t))
+                .unwrap_or_else(|| euler_deg_to_quat(o.rot));
             if let Some(ref a) = o.anim {
                 let at = t * a.speed;
                 pos[1] += (at * 2.5).sin() * a.bob;
-                rot[0] += a.rx * at;
-                rot[1] += a.ry * at;
-                rot[2] += a.rz * at;
+                let spin_q = euler_deg_to_quat([a.rx * at, a.ry * at, a.rz * at]);
+                rot_q = quat_mul(rot_q, spin_q);
             }
-            mat = mat.mul(Mat4::from_trs(pos, rot, scl));
+            mat = mat.mul(mat4_from_tqs(pos, rot_q, scl));
         }
         mat
     }
@@ -175,13 +319,16 @@ impl SceneEngine {
             for f in b.head { f.to_bits().hash(&mut h); }
             for f in b.tail { f.to_bits().hash(&mut h); }
         }
+        if let Some(ov) = rig.weight_overrides.get(&obj.id) {
+            ov.hash(&mut h);
+        }
         let key = h.finish();
         if let Ok(c) = self.skin_cache.lock() {
             if let Some(hit) = c.get(&key) {
                 return Arc::clone(hit);
             }
         }
-        let sw = Arc::new(compute_auto_skin_weights(mesh, rest_wm, rig));
+        let sw = Arc::new(compute_auto_skin_weights_for(Some(&obj.id), mesh, rest_wm, rig));
         if let Ok(mut c) = self.skin_cache.lock() {
             if c.len() >= 128 {
                 c.clear();
@@ -203,7 +350,15 @@ impl SceneEngine {
         let mut rig_world_poses: HashMap<&str, Vec<Mat4>> = HashMap::with_capacity(self.state.rigs.len());
         let mut obj_to_rig: HashMap<&str, &RigDef> = HashMap::new();
         for (rid, rig) in &self.state.rigs {
-            let (world_pose, _, skin_mats) = rig.compute_pose_matrices(clip, t);
+            let mut look_targets: HashMap<String, Vec3> = HashMap::new();
+            for la in &rig.look_ats {
+                if let Some(rest) = la.target.strip_prefix('@') {
+                    look_targets.insert(la.target.clone(), Vec3::from_arr(parse_vec3(rest)));
+                } else if let Some(wp) = self.resolve_anchor_world_pos_at(&la.target, t) {
+                    look_targets.insert(la.target.clone(), wp);
+                }
+            }
+            let (world_pose, _, skin_mats) = rig.compute_pose_matrices_with_targets(clip, t, &look_targets);
             rig_world_poses.insert(rid.as_str(), world_pose);
             rig_skins.insert(rid.as_str(), skin_mats);
             for b in &rig.bindings {
@@ -213,7 +368,42 @@ impl SceneEngine {
         let mut out = Vec::with_capacity(self.state.objects.len());
         for obj in &self.state.objects {
             if !obj.visible { continue; }
+            // Dynamic bone/object motion ribbon (`vfx_ribbon <id> <objId|rig:bone> [width] [trail_sec]`)
+            if matches!(obj.kind.as_str(), "vfx_ribbon" | "ribbon") {
+                if let Some(target_ref) = obj.params.first() {
+                    if !target_ref.contains(';') && !target_ref.contains(',') {
+                        let width = obj.params.get(1).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.45);
+                        let trail_dur = obj.params.get(2).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.45).clamp(0.05, 3.0);
+                        let steps = 16usize;
+                        let mut pts = Vec::with_capacity(steps);
+                        for si in 0..steps {
+                            let st = (t - trail_dur * (1.0 - si as f32 / (steps - 1) as f32)).max(0.0);
+                            if let Some(wp) = self.resolve_anchor_world_pos_at(target_ref, st) {
+                                pts.push(wp);
+                            }
+                        }
+                        if pts.len() >= 2 {
+                            let mut moved = false;
+                            for w in pts.windows(2) {
+                                if (w[1] - w[0]).len_sq() > 1e-5 { moved = true; break; }
+                            }
+                            if moved {
+                                let rib = make_vfx_ribbon(&pts, width, 16.0);
+                                out.push((obj, Arc::new(rib), Mat4::identity()));
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
             let mut m = self.get_object_mesh(obj);
+            if let Some(mat) = self.state.materials.get(&obj.material) {
+                if mat.vfx_disp.abs() > 1e-4 {
+                    let mut deformed = (*m).clone();
+                    displace_vfx_mesh_at_time(&mut deformed, t, mat.vfx_disp, 4.5);
+                    m = Arc::new(deformed);
+                }
+            }
             if !obj.morphs.is_empty() {
                 if let Some(c) = clip {
                     let mut active_w: Vec<(usize, f32)> = Vec::new();
@@ -243,7 +433,7 @@ impl SceneEngine {
                 let rest_wm = self.rest_world_matrix_with_map(&obj.id, &obj_map);
                 let sw = self.get_skin_weights(obj, &m, rest_wm, rig);
                 let skins = &rig_skins[rig.id.as_str()];
-                let deformed = apply_lbs_skinning_world(&m, rest_wm, skins, &sw);
+                let deformed = apply_skinning_world(&rig.skin_mode, &m, rest_wm, skins, &sw);
                 out.push((obj, Arc::new(deformed), Mat4::identity()));
             } else {
                 let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
@@ -269,6 +459,10 @@ impl SceneEngine {
             if mat.shade != "pbr" { s.push_str(&format!(" shade={}", mat.shade)); }
             if mat.outline > 0.0005 { s.push_str(&format!(" outline={}", fmt_f(mat.outline))); }
             if (mat.bloom - 1.0).abs() > 0.01 { s.push_str(&format!(" bloom={}", fmt_f(mat.bloom))); }
+            if mat.triplanar { s.push_str(" tri=1"); }
+            if let Some(ref tc) = mat.top_color { s.push_str(&format!(" top={}:{}", tc, fmt_f(mat.top_amount))); }
+            if let Some(ref cc) = mat.cavity_color { s.push_str(&format!(" cavity={}:{}", cc, fmt_f(mat.cavity_amount))); }
+            if let Some(ref em) = mat.em_mask { s.push_str(&format!(" em_mask={}:{}", em, fmt_f(mat.em_thresh))); }
             if let Some(ref tex) = mat.texture { s.push_str(&format!(" tex={}", tex.format_compact())); }
             if let Some(ref vfx) = mat.vfx { s.push_str(&format!(" vfx={} blend={}", vfx, mat.blend)); }
             lines.push(s);
@@ -324,12 +518,20 @@ impl SceneEngine {
             lines.push(format!("socket {} @{} r={}{}", sk.id, fmt_v3(sk.pos), fmt_v3(sk.rot), par));
         }
         for em in &self.state.emitters {
-            lines.push(format!(
+            let mut s = format!(
                 "emitter {} @{} shape={} rad={} count={} interval={} life={} speed={} spread={} grav={} size={},{} c1={} c2={} i={} blend={}",
                 em.id, fmt_v3(em.pos), em.shape, fmt_f(em.radius), em.count, fmt_f(em.interval),
                 fmt_f(em.lifetime), fmt_f(em.speed), fmt_f(em.spread_deg), fmt_f(em.gravity),
                 fmt_f(em.size_start), fmt_f(em.size_end), em.c1, em.c2, fmt_f(em.intensity), em.blend
-            ));
+            );
+            if em.turbulence > 0.001 { s.push_str(&format!(" turb={}", fmt_f(em.turbulence))); }
+            if em.vortex.abs() > 0.001 { s.push_str(&format!(" vortex={}", fmt_f(em.vortex))); }
+            if em.bounce > 0.001 { s.push_str(&format!(" bounce={}", fmt_f(em.bounce))); }
+            if let Some(ref p) = em.parent { s.push_str(&format!(" parent={}", p)); }
+            if let Some(ref v) = em.vfx { s.push_str(&format!(" vfx={}", v)); }
+            if let Some(ref mk) = em.mesh_kind { s.push_str(&format!(" mesh={}", mk)); }
+            if em.light_intensity > 0.001 { s.push_str(&format!(" light={}", fmt_f(em.light_intensity))); }
+            lines.push(s);
         }
         for (rid, rig) in &self.state.rigs {
             for b in &rig.bones {
@@ -339,8 +541,28 @@ impl SceneEngine {
                     lines.push(format!("pose {} {} r={} p={}", rid, b.name, fmt_v3(b.rot), fmt_v3(b.pos_offset)));
                 }
             }
+            if rig.skin_mode != "dqs" {
+                lines.push(format!("rig {} skin {}", rid, rig.skin_mode));
+            }
             for bid in &rig.bindings {
                 lines.push(format!("bind {} {} smooth={}", bid, rid, fmt_f(rig.smooth_power)));
+            }
+            for (oid, bname) in &rig.weight_overrides {
+                lines.push(format!("weight {} {}:{}", oid, rid, bname));
+            }
+            for ik in &rig.ik_chains {
+                if let Some(fy) = ik.foot_lock_y {
+                    lines.push(format!("foot_lock {} y={}", rid, fmt_f(fy)));
+                } else {
+                    let pole_s = ik.pole.map(|p| format!(" pole={}", fmt_v3(p))).unwrap_or_default();
+                    lines.push(format!("ik_track {} {} {} @{}{} w={}", rid, ik.id, ik.end_bone, fmt_v3(ik.target), pole_s, fmt_f(ik.weight)));
+                }
+            }
+            for sp in &rig.springs {
+                lines.push(format!("spring_bone {} {} stiff={} damp={} grav={} max={}", rid, sp.bone, fmt_f(sp.stiffness), fmt_f(sp.damping), fmt_f(sp.gravity), fmt_f(sp.max_deg)));
+            }
+            for la in &rig.look_ats {
+                lines.push(format!("look_at {} {} {} w={} max={}", rid, la.bone, la.target, fmt_f(la.weight), fmt_f(la.max_deg)));
             }
         }
         for (cname, clip) in &self.state.clips {
@@ -353,9 +575,22 @@ impl SceneEngine {
             for ev in &clip.events {
                 lines.push(format!("event {} {} {} {}", cname, fmt_f(ev.time), ev.name, ev.arg));
             }
+            for hs in &clip.hitstops {
+                lines.push(format!("hitstop {} {} {} scale={}", cname, fmt_f(hs.time), fmt_f(hs.dur), fmt_f(hs.scale)));
+            }
         }
         if !self.state.clips.is_empty() || !self.state.vfx_stacks.is_empty() {
             lines.push(format!("timeline dur={} t={} clip={}", fmt_f(self.state.timeline.duration), fmt_f(self.state.timeline.time), self.state.timeline.active_clip));
+        }
+        for l in &self.state.lights {
+            let mut s = format!("light {} {} @{} c={} i={}", l.id, l.kind, fmt_v3(l.pos), l.color, fmt_f(l.intensity));
+            if l.kind == "area" || l.kind == "spot" {
+                s.push_str(&format!(" -> {} size={} angle={}", fmt_v3(l.target), fmt_f(l.size), fmt_f(l.angle)));
+            }
+            lines.push(s);
+        }
+        if let Some(ref fg) = self.state.fog {
+            lines.push(format!("fog {} c={} h={}", fmt_f(fg.density), fg.color, fmt_f(fg.height)));
         }
         let mut cam_line = format!(
             "cam @{} -> {} fov={}",
@@ -366,6 +601,9 @@ impl SceneEngine {
         if self.state.camera.dof > 0.001 { cam_line.push_str(&format!(" dof={}", fmt_f(self.state.camera.dof))); }
         if self.state.camera.roll.abs() > 0.01 { cam_line.push_str(&format!(" roll={}", fmt_f(self.state.camera.roll))); }
         lines.push(cam_line);
+        if let Some(ref sh) = self.state.camera.shake {
+            lines.push(format!("cam shake amp={} freq={} start={} dur={}", fmt_f(sh.amp), fmt_f(sh.freq), fmt_f(sh.start), fmt_f(sh.dur)));
+        }
         lines.join("\n")
     }
 
@@ -434,19 +672,20 @@ impl SceneEngine {
     }
 }
 
-pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~375 tokens)
-Commands separated by `;` or newline.
-Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|quad|pivot|capsule|ico|dodeca|ring|lathe|extrude|tube|spring|loft|sdf|terrain|gear|arch|stairs|text|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring
-Syntax: `<prim> <id> [params] [@x,y,z] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
-AI Superpowers: `palette cyber|fantasy|scifi|gold_royal|dark_souls|pastel` (adds p_main/p_sec/p_metal/p_dark/p_acc/p_glow), `forge sword|gun|shield|tower|tree [seed=42 style=fantasy]`, `snap <A> to <B> top|bottom|left|right|front|back|center [gap=0]`, `mirror_obj <src> <dst> [x|y|z]`, `ring_array <src> <N> [r=1.5] [@cx,cy,cz]`, `cam auto [hero|front|side|top|icon] [pad=1.28]`
-Modifiers (`mod <id> <spec>`): `subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|decimate:0.5|cloth:1.4,9.8,28|uv:box,1|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
+pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~470 tokens)
+Commands separated by `;` or newline. Supports `let x=expr`, `repeat N [i] { ... }` (`$i`, `$t`, `sin/cos/sqrt`), `macro name p1,p2 { ... }` + `call name ...`, wildcard IDs (`set wing_* m=gold`, `del tmp_*`), and relative anchors (`@body.top+0,0.2,0` for top|bottom|left|right|front|back|center).
+Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|quad|pivot|capsule|ico|dodeca|ring|lathe|extrude|tube|spline|spring|loft|sdf|terrain|gear|arch|stairs|text|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring|vfx_sphere|vfx_ribbon
+SDF Extras: `"sym=x|ell:...|s+0.2:cone:x,y,z,r,h@rx,ry,rz|s-0.1:plane:nx,ny,nz,d|noise:0.03,4"`
+Syntax: `<prim> <id> [params] [@x,y,z|@obj.top+dx,dy,dz] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
+AI Superpowers: `palette cyber|fantasy|scifi|gold_royal|dark_souls|pastel`, `forge sword|gun|shield|tower|tree|creature|character|building|vehicle|potion [seed=42 style=fantasy]`, `fx <id> fireball|slash_combo|portal|lightning_strike|ground_slam|laser_beam|holy_aura|blackhole|ice_nova [@x,y,z s=1 c1=#hex c2=#hex dur=2 shake=0.12]`, `snap <A> to <B> top|bottom|left|right|front|back|center [gap=0]`, `mirror_obj <src> <dst> [x]`, `mirror_group <pivot> <dst> [x]`, `along <spline> <src> <N> [align=1 scale_end=0.4]`, `ring_array <src> <N> [r=1.5]`, `cam auto [hero|front|side|top|icon]`
+Modifiers (`mod <id|pat> <spec>`): `ao:0.75|wear:0.6,#edge,#cav|grad:#bot,#top,y|subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|decimate:0.5|cloth:1.4,9.8,28|uv:box,1|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
 Sculpt Brush: `brush <id> inflate|dent|smooth|grab @x,y,z [r=0.35 s=0.08 sym=x]`
-Game Ready (Godot/UE5/Roblox): `collider <id|all> box|convex|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `event <clip> <t> <name> [arg]`, `emitter <id> sparks|fire|smoke|magic|burst|snow @x,y,z [count=52 interval=1.2]`, `import <id> path.glb|path.obj`, `rig <id> root_motion`
+Game Ready: `collider <id|all> box|convex|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `event <clip> <t> <name> [arg]`, `emitter <id> sparks|fire|smoke|magic|vortex|burst|debris|snow @x,y,z [count=64 turb=0.4 vortex=2 bounce=0.5 parent=obj|rig:bone vfx=stk mesh=shard|rock|ember light=2]`, `import <id> path.glb|path.obj`
 CSG & Layout: `bool union|sub|inter <A> <B> [out]`, `ground <id|all> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz]`, `fit <id> w,h,d`, `join <out> a,b`, `scatter <src> on <surf> N [seed]`
-Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [tr=0..1 ior=1.5] [shade=pbr|toon|unlit] [outline=0.03] [bloom=0..1] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2|px:#pal|rows] [vfx=stackId blend=add|alpha]`
-VFX Stack: `vfx <id> template fireball|slash|portal|shockwave|lightning|aura`, `vfx <id> add <lid> <pat> [blend=add|alpha|mul|screen|erode|distort c1=#hex c2=#hex pan=u,v rot=deg polar=1 warp=0.2 start=0 dur=1.2 interval=1.8 erode=0.6 edge=1.2 i=2.5]`, `vfx <id> bind <matId>`
-Rig & Anim: `rig <id> humanoid|r15|mixamo|quadruped [h=1.8] [@x,y,z]`, `bind <obj|all> <rigId>`, `attach <obj> <rig:bone>`, `pose <rig> <bone|mirror|reset> [r=rx,ry,rz]`, `ik <rig> <bone> @x,y,z`, `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave`, `clip_blend <out> <base> <over> [mask=upper_body|lower_body|all w=1]`, `key <obj|rig:bone|cam> <pos|rot|scale|target|fov|morph:name> <t> <v> [ease=spline|smooth|snap|overshoot]`, `key del <tgt> <prop|all> <t>`, `time <sec>`
-Scene: `move|rot|scale <id> x,y,z`, `clone <src> <new> [@x,y,z]`, `del|hide|show <id>`, `parent <c> <p>`, `light <id> dir|point @x,y,z c=#hex i=1.5`, `cam @x,y,z -> tx,ty,tz fov=45 [dof=0.04]`, `env studio|sunset|night|day|clay|neon|white|icon`, `preset <name>`, `clear`, `undo`, `redo`."#;
+Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [tr=0..1 ior=1.5] [shade=pbr|toon|unlit] [outline=0.03] [bloom=0..3] [e=#hex ei=2] [o=0..1] [tri=1] [top=moss|snow|#hex:0.7] [cavity=#hex:0.5] [em_mask=high|low|edge:0.55] [tex=kind:#c1,#c2|px:#pal|rows|img:file.png,n=norm.png] [vfx=stk blend=add|alpha|refract soft=0.4 fresnel=1.8 refract=0.5 disp=0.05]`
+VFX & Rig: `vfx <id> template fireball|slash|portal|shockwave|lightning|aura|poison|blackhole|beam|holy_aura|ice_shatter|ground_slam`, `rig <id> humanoid|r15|mixamo|quadruped|dragon|winged|serpent|mech|auto_fit|skin dqs|lbs [h=1.8]`, `bind <obj|all> <rig>`, `weight <obj|pat> <rig:bone|auto>`, `attach <obj> <rig:bone> [keep]`, `pose <rig> <bone|mirror|reset> [r=rx,ry,rz]`, `ik <rig> <bone> @x,y,z [pole=px,py,pz]`, `ik_track <rig> <id> <bone> @x,y,z [pole=..]`, `foot_lock <rig> [y=0]`, `spring_bone <rig> <bone|pat> [stiff=1.2 damp=0.45 grav=0.3]`, `look_at <rig> <bone> <@pos|obj> [w=0.85]`, `follow_path <obj|cam> <spline> [t0=0 t1=2.4 bank=20]`
+AAA Anim & Choreo: `act <rig> cleave|combo|cast|leap|roar|breath|fly|hover|stomp|tail_whip|patrol|duel|finisher [dur=1.6 hitstop=0.06]`, `pose_key <rig> ready|guard|crouch|coil|strike|follow_through|roar|victory|hover|dive|tpose <t> [ease=smooth]`, `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave|fly|roar`, `seq <out> <c1->c2->c3> [blend=0.25]`, `clip_blend <out> <base> <over> [mask=upper_body|lower_body|wings|tail|all]`, `hitstop <clip> <t> <dur> [scale=0.05]`, `event <clip> <t> cam_shake|mat_pulse|spawn_vfx|footstep <arg>`, `key <obj|rig:bone|rig:ik:id|cam|mat:id|light:id> <pos|rot|scale|target|fov|roll|emissive|opacity|color|intensity|morph:name> <t> <v>`
+Scene: `move|rot|scale <id|pat> x,y,z`, `clone <src> <new> [@pos]`, `del|hide|show <id|pat>`, `parent <c|pat> <p>`, `light <id> dir|point|area|spot @x,y,z [-> tx,ty,tz] [c=#hex i=1.5 size=1.4 angle=38]`, `fog <density|off> [c=#hex h=3.5]`, `cam @x,y,z -> tx,ty,tz fov=45 [dof=0.04]`, `cam shake [amp=0.14 freq=26 start=0 dur=0.5 | off]`, `env studio|sunset|night|day|clay|neon|white|icon|void`, `preset <name>`, `clear`, `undo`, `redo`."#;
 
 
 pub(super) fn split_statements(script: &str) -> Vec<String> {

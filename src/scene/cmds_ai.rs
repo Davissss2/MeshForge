@@ -1,17 +1,47 @@
-// AI Modeling Superpowers: cam auto, snap, mirror_obj, ring_array, palette, forge & spatial scene_audit
+// AI Modeling Superpowers: cam auto, snap, mirror_obj, mirror_group, along, ring_array, palette, anchors & spatial scene_audit
 
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::math::{Mat4, Vec3};
 use crate::textures::TextureRecipe;
 use super::eval::{fmt_f, parse_vec3};
 use super::{MaterialDef, SceneEngine, SceneObject};
 
-fn obj_world_aabb(engine: &SceneEngine, obj_id: &str) -> Option<(Vec3, Vec3)> {
+/// Simple `*` glob matcher (supports `all`, `wing_*`, `*_l`, `*horn*`).
+pub(super) fn matches_wildcard(text: &str, pattern: &str) -> bool {
+    if pattern == "*" || pattern.eq_ignore_ascii_case("all") {
+        return true;
+    }
+    if !pattern.contains('*') {
+        return text == pattern;
+    }
+    let parts: Vec<&str> = pattern.split('*').collect();
+    let mut rest = text;
+    for (idx, part) in parts.iter().enumerate() {
+        if part.is_empty() { continue; }
+        if idx == 0 {
+            if let Some(after) = rest.strip_prefix(part) { rest = after; } else { return false; }
+        } else if idx == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else if let Some(pos) = rest.find(part) {
+            rest = &rest[pos + part.len()..];
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn obj_world_aabb(engine: &SceneEngine, obj_id: &str) -> Option<(Vec3, Vec3)> {
     let obj = engine.state.objects.iter().find(|o| o.id == obj_id)?;
     let mesh = engine.get_object_mesh(obj);
-    if mesh.positions.is_empty() { return None; }
     let wm = engine.world_matrix(obj_id);
+    if mesh.positions.is_empty() {
+        let p = wm.transform_point(Vec3::ZERO);
+        return Some((p, p));
+    }
     let mut mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
     let mut mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
     for &p in &mesh.positions {
@@ -48,7 +78,57 @@ fn scene_subject_aabb(engine: &SceneEngine) -> Option<(Vec3, Vec3)> {
     if any { Some((mn, mx)) } else { None }
 }
 
+fn aabb_anchor_point(mn: Vec3, mx: Vec3, side: &str) -> Vec3 {
+    let c = (mn + mx) * 0.5;
+    match side {
+        "top" | "+y" => Vec3::new(c.x, mx.y, c.z),
+        "bottom" | "bot" | "-y" => Vec3::new(c.x, mn.y, c.z),
+        "right" | "+x" => Vec3::new(mx.x, c.y, c.z),
+        "left" | "-x" => Vec3::new(mn.x, c.y, c.z),
+        "front" | "+z" => Vec3::new(c.x, c.y, mx.z),
+        "back" | "-z" => Vec3::new(c.x, c.y, mn.z),
+        _ => c,
+    }
+}
+
+fn catmull_point(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    ((p1 * 2.0) + (p2 - p0) * t + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2 + (-p0 + p1 * 3.0 - p2 * 3.0 + p3) * t3) * 0.5
+}
+
 impl SceneEngine {
+    /// Resolve either `x,y,z` OR relative anchor `obj.top+dx,dy,dz` / `obj.center` / `obj.front-0,0.1,0`.
+    pub(super) fn resolve_pos_expr(&self, raw: &str) -> [f32; 3] {
+        let s = raw.trim().trim_start_matches('@');
+        if let Some(dot) = s.find('.') {
+            let obj_id = &s[..dot];
+            if !obj_id.is_empty() && obj_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                if let Some((mn, mx)) = obj_world_aabb(self, obj_id) {
+                    let after = &s[dot + 1..];
+                    let (side, off) = if let Some(p) = after.find('+') {
+                        (&after[..p], Vec3::from_arr(parse_vec3(&after[p + 1..])))
+                    } else if let Some(p) = after.find('-') {
+                        let o = Vec3::from_arr(parse_vec3(&after[p + 1..]));
+                        (&after[..p], Vec3::new(-o.x, -o.y, -o.z))
+                    } else {
+                        (after, Vec3::ZERO)
+                    };
+                    let base = aabb_anchor_point(mn, mx, &side.to_lowercase());
+                    return (base + off).to_arr();
+                }
+            }
+        }
+        parse_vec3(s)
+    }
+
+    pub(super) fn matching_indices(&self, pattern: &str) -> Vec<usize> {
+        self.state.objects.iter().enumerate()
+            .filter(|(_, o)| matches_wildcard(&o.id, pattern))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     // `cam auto [hero|3/4|front|side|top|icon] [pad=1.25] [fov=40]`
     pub(super) fn cmd_cam_auto(&mut self, args: &[String]) -> Result<(), String> {
         let mut angle = "hero".to_string();
@@ -78,7 +158,7 @@ impl SceneEngine {
             "left" => Vec3::new(-1.0, 0.12, 0.0),
             "top" => Vec3::new(0.0, 1.0, 0.08),
             "icon" => Vec3::new(0.58, 0.36, 0.73),
-            _ => Vec3::new(0.62, 0.34, 0.72), // hero / 3/4
+            _ => Vec3::new(0.62, 0.34, 0.72),
         }.norm();
         self.state.camera.pos = (center + dir * dist).to_arr();
         self.state.camera.target = center.to_arr();
@@ -141,6 +221,154 @@ impl SceneEngine {
         Ok(())
     }
 
+    // `mirror_group <srcRootId> <dstRootId> [x|y|z]` — recursively mirrors hierarchy AND asymmetric geometry!
+    pub(super) fn cmd_mirror_group(&mut self, args: &[String]) -> Result<(), String> {
+        let src_root = args.first().ok_or("usage: mirror_group <srcRootId> <dstRootId> [x|y|z]")?.clone();
+        let dst_root = args.get(1).ok_or("missing dstRootId")?.clone();
+        let axis = args.get(2).map(|s| s.to_lowercase()).unwrap_or_else(|| "x".into());
+        if !self.state.objects.iter().any(|o| o.id == src_root) {
+            return Err(format!("source '{}' not found", src_root));
+        }
+        // BFS collect subtree rooted at src_root
+        let mut subtree: Vec<SceneObject> = Vec::new();
+        let mut queue = vec![src_root.clone()];
+        let mut seen: HashSet<String> = HashSet::new();
+        while let Some(cur) = queue.pop() {
+            if !seen.insert(cur.clone()) { continue; }
+            if let Some(o) = self.state.objects.iter().find(|x| x.id == cur) {
+                subtree.push(o.clone());
+                for ch in self.state.objects.iter().filter(|x| x.parent.as_deref() == Some(cur.as_str())) {
+                    queue.push(ch.id.clone());
+                }
+            }
+        }
+        // Build ID mapping (if src ends with _l/_L and dst ends with _r/_R, mirror child suffixes cleanly!)
+        let mut id_map: HashMap<String, String> = HashMap::new();
+        id_map.insert(src_root.clone(), dst_root.clone());
+        let swap_lr = src_root.ends_with("_l") && dst_root.ends_with("_r");
+        let swap_rl = src_root.ends_with("_r") && dst_root.ends_with("_l");
+        for o in &subtree {
+            if o.id == src_root { continue; }
+            let nid = if swap_lr && o.id.ends_with("_l") {
+                format!("{}_r", &o.id[..o.id.len() - 2])
+            } else if swap_rl && o.id.ends_with("_r") {
+                format!("{}_l", &o.id[..o.id.len() - 2])
+            } else {
+                format!("{}_{}", dst_root, o.id)
+            };
+            id_map.insert(o.id.clone(), nid);
+        }
+
+        let ax_idx = match axis.as_str() { "y" => 1, "z" => 2, _ => 0 };
+        let mut created: Vec<SceneObject> = Vec::with_capacity(subtree.len());
+        for orig in &subtree {
+            let mut copy = orig.clone();
+            copy.id = id_map[&orig.id].clone();
+            if let Some(ref p) = orig.parent {
+                if let Some(mapped_p) = id_map.get(p) {
+                    copy.parent = Some(mapped_p.clone());
+                }
+            }
+            // Mirror local position and rotation
+            copy.pos[ax_idx] = -copy.pos[ax_idx];
+            match ax_idx {
+                1 => { copy.rot[0] = -copy.rot[0]; copy.rot[2] = -copy.rot[2]; }
+                2 => { copy.rot[0] = -copy.rot[0]; copy.rot[1] = -copy.rot[1]; }
+                _ => { copy.rot[1] = -copy.rot[1]; copy.rot[2] = -copy.rot[2]; }
+            }
+            // For asymmetric geometry kinds, bake truly mirrored local mesh with flipped winding & normals
+            let needs_geo_flip = matches!(
+                orig.kind.as_str(),
+                "spline" | "taper_tube" | "tube" | "loft" | "sdf" | "sculpt" | "meta" | "extrude" | "custom"
+            );
+            if needs_geo_flip {
+                let mut m = (*self.get_object_mesh(orig)).clone();
+                if !m.positions.is_empty() {
+                    for p in &mut m.positions { p[ax_idx] = -p[ax_idx]; }
+                    for n in &mut m.normals { n[ax_idx] = -n[ax_idx]; }
+                    for tri in m.indices.chunks_exact_mut(3) { tri.swap(1, 2); }
+                    let key = format!("mgrp_{}_{}", copy.id, self.custom_counter);
+                    self.custom_counter += 1;
+                    self.custom_meshes.insert(key.clone(), Arc::new(m));
+                    copy.kind = "custom".into();
+                    copy.params = vec![key];
+                    copy.mods.clear();
+                }
+            }
+            created.push(copy);
+        }
+        let new_ids: HashSet<String> = created.iter().map(|c| c.id.clone()).collect();
+        self.state.objects.retain(|o| !new_ids.contains(&o.id));
+        self.state.objects.extend(created);
+        Ok(())
+    }
+
+    // `along <splineOrTubeId> <srcObjId> <count> [align=1] [scale_end=1.0] [offset=x,y,z]`
+    pub(super) fn cmd_along(&mut self, args: &[String]) -> Result<(), String> {
+        let curve_id = args.first().ok_or("usage: along <splineId> <srcObjId> <count> [align=1] [scale_end=0.5]")?;
+        let src_id = args.get(1).ok_or("missing srcObjId")?;
+        let count: usize = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(6).clamp(2, 64);
+        let mut align = true;
+        let mut scale_end = 1.0f32;
+        let mut offset = Vec3::ZERO;
+        for tok in args.get(3..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "align" | "orient" => align = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "scale_end" | "taper" => scale_end = v.parse::<f32>().unwrap_or(1.0).clamp(0.05, 4.0),
+                    "offset" | "off" => offset = Vec3::from_arr(parse_vec3(v)),
+                    _ => {}
+                }
+            }
+        }
+        let curve_obj = self.state.objects.iter().find(|o| o.id == *curve_id).cloned().ok_or("curve object not found")?;
+        let src_obj = self.state.objects.iter().find(|o| o.id == *src_id).cloned().ok_or("source object not found")?;
+        let spec = curve_obj.params.first().map(|s| s.as_str()).unwrap_or("");
+        let sep = if spec.contains('|') { '|' } else { ';' };
+        let ctrl_local: Vec<Vec3> = spec.split(sep).filter(|s| !s.trim().is_empty()).filter_map(|part| {
+            let nums: Vec<f32> = part.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if nums.len() >= 3 { Some(Vec3::new(nums[0], nums[1], nums[2])) } else { None }
+        }).collect();
+        if ctrl_local.len() < 2 {
+            return Err("curve object needs at least 2 control points (spline/tube)".into());
+        }
+        let wm = self.world_matrix(curve_id);
+        let ctrl: Vec<Vec3> = ctrl_local.into_iter().map(|p| wm.transform_point(p)).collect();
+        let n = ctrl.len();
+        let sample_curve = |u: f32| -> Vec3 {
+            let scaled = u.clamp(0.0, 1.0) * (n - 1) as f32;
+            let seg = (scaled.floor() as usize).min(n - 2);
+            let lt = scaled - seg as f32;
+            let p0 = ctrl[seg.saturating_sub(1)];
+            let p1 = ctrl[seg];
+            let p2 = ctrl[(seg + 1).min(n - 1)];
+            let p3 = ctrl[(seg + 2).min(n - 1)];
+            catmull_point(p0, p1, p2, p3, lt)
+        };
+        for i in 0..count {
+            let u = i as f32 / (count - 1) as f32;
+            let pos = sample_curve(u) + offset;
+            let p_a = sample_curve((u - 0.02).max(0.0));
+            let p_b = sample_curve((u + 0.02).min(1.0));
+            let tang = (p_b - p_a).norm();
+            let nid = format!("{}_a{}", src_id, i + 1);
+            let mut inst = src_obj.clone();
+            inst.id = nid.clone();
+            inst.parent = None;
+            inst.pos = pos.to_arr();
+            let sc = 1.0 + (scale_end - 1.0) * u;
+            inst.scale = [src_obj.scale[0] * sc, src_obj.scale[1] * sc, src_obj.scale[2] * sc];
+            if align && tang.len_sq() > 1e-6 {
+                let yaw = tang.x.atan2(tang.z).to_degrees();
+                let pitch = (-tang.y.clamp(-1.0, 1.0)).asin().to_degrees();
+                inst.rot = [src_obj.rot[0] + pitch, src_obj.rot[1] + yaw, src_obj.rot[2]];
+            }
+            self.state.objects.retain(|o| o.id != nid);
+            self.state.objects.push(inst);
+        }
+        Ok(())
+    }
+
     // `ring_array <srcId> <count> [r=1.5] [@cx,cy,cz]`
     pub(super) fn cmd_ring_array(&mut self, args: &[String]) -> Result<(), String> {
         let src_id = args.first().ok_or("usage: ring_array <srcId> <count> [r=1.5] [@cx,cy,cz]")?;
@@ -149,7 +377,7 @@ impl SceneEngine {
         let mut center = [0.0f32, src.pos[1], 0.0];
         let mut radius = (src.pos[0].hypot(src.pos[2])).max(1.2);
         for tok in args.get(2..).unwrap_or(&[]) {
-            if let Some(rest) = tok.strip_prefix('@') { center = parse_vec3(rest); }
+            if let Some(rest) = tok.strip_prefix('@') { center = self.resolve_pos_expr(rest); }
             else if let Some((k, v)) = tok.split_once('=') {
                 if k == "r" || k == "rad" || k == "radius" { radius = v.parse::<f32>().unwrap_or(radius).max(0.05); }
             } else if let Ok(v) = tok.parse::<f32>() {
@@ -214,7 +442,6 @@ impl SceneEngine {
                 ("p_glow", "#00e5ff", 0.15, 0.0, 0.0, "#00e5ff", 3.2, None),
             ],
             _ => [
-                // cyber / neon default
                 ("p_main", "#1c2438", 0.34, 0.55, 0.3, "#000000", 0.0, Some("hex_armor:#1c2438,#0f1524,s=4,b=0.2")),
                 ("p_sec", "#2b1e48", 0.40, 0.35, 0.2, "#000000", 0.0, None),
                 ("p_metal", "#9eb0c8", 0.22, 0.90, 0.2, "#000000", 0.0, Some("brushed:#9eb0c8,#5c6b80,s=3,b=0.14")),
@@ -239,127 +466,46 @@ impl SceneEngine {
         Ok(())
     }
 
-    // Seeded parametric asset generator: `forge <sword|gun|shield|tower|tree> [seed=42] [style=cyber|fantasy|gold_royal|dark_souls|scifi|pastel]`
-    pub(super) fn cmd_forge(&mut self, args: &[String]) -> Result<(), String> {
-        let kind = args.first().map(|s| s.to_lowercase()).unwrap_or_else(|| "sword".into());
-        let mut seed: u32 = 42;
-        let mut style = "fantasy".to_string();
-        for tok in args.get(1..).unwrap_or(&[]) {
-            if let Some((k, v)) = tok.split_once('=') {
-                match k.to_lowercase().as_str() {
-                    "seed" | "s" => seed = v.parse().unwrap_or(42),
-                    "style" | "pal" | "palette" => style = v.to_lowercase(),
-                    _ => {}
-                }
-            } else if let Ok(v) = tok.parse::<u32>() {
-                seed = v;
+    pub fn object_anchors_json(&self, obj_id: Option<&str>) -> Value {
+        let mut map = serde_json::Map::new();
+        for o in &self.state.objects {
+            if let Some(filter) = obj_id {
+                if !matches_wildcard(&o.id, filter) { continue; }
+            }
+            if let Some((mn, mx)) = obj_world_aabb(self, &o.id) {
+                let c = (mn + mx) * 0.5;
+                map.insert(o.id.clone(), json!({
+                    "top": [c.x, mx.y, c.z], "bottom": [c.x, mn.y, c.z],
+                    "left": [mn.x, c.y, c.z], "right": [mx.x, c.y, c.z],
+                    "front": [c.x, c.y, mx.z], "back": [c.x, c.y, mn.z],
+                    "center": [c.x, c.y, c.z], "size": [mx.x - mn.x, mx.y - mn.y, mx.z - mn.z]
+                }));
             }
         }
-        let mut rng = seed.wrapping_mul(747796405).wrapping_add(2891336453);
-        let mut next_f = |lo: f32, hi: f32| -> f32 {
-            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-            let u = ((rng >> 8) as f32) / 16777215.0;
-            lo + (hi - lo) * u
-        };
-
-        let script = match kind.as_str() {
-            "gun" | "rifle" => {
-                let len = next_f(1.25, 1.85);
-                let brl = next_f(0.55, 0.95);
-                let glow_h = next_f(0.06, 0.11);
-                format!(
-                    "clear; env studio; palette {style}; \
-                    rbox body {len:.2},0.28,0.20,0.03,2 @0,0.65,0 m=p_main; \
-                    rcyl barrel 0.05,0.055,{brl:.2},0.01,14 @0,0.70,0 r=0,0,90 m=p_metal; snap barrel to body right gap=-0.04; \
-                    rbox grip 0.16,0.34,0.14,0.02,2 @-0.32,0.38,0 r=0,0,-16 m=p_dark; \
-                    rbox mag 0.18,0.32,0.12,0.02,2 @0.12,0.36,0 r=0,0,10 m=p_sec; \
-                    rbox scope 0.42,0.10,0.10,0.02,2 @0,0.88,0 m=p_dark; snap scope to body top gap=0.01; \
-                    rbox core {cl:.2},{glow_h:.2},0.22,0.01,1 @0.10,0.66,0 m=p_glow; \
-                    ground all; cam auto hero",
-                    style = style, len = len, brl = brl, glow_h = glow_h, cl = len * 0.45
-                )
-            }
-            "shield" => {
-                let w = next_f(0.95, 1.35);
-                let h = next_f(1.25, 1.65);
-                let studs = (next_f(6.0, 12.0).round() as u32).clamp(6, 12);
-                format!(
-                    "clear; env studio; palette {style}; \
-                    rbox plate {w:.2},{h:.2},0.12,0.05,3 @0,0.9,0 m=p_main; \
-                    rbox trim {tw:.2},{th:.2},0.08,0.04,2 @0,0.9,0.03 m=p_metal; \
-                    sphere boss 0.22,18,12 @0,0.9,0.10 s=1,1,0.5 m=p_acc; \
-                    rbox rune 0.14,{rh:.2},0.05,0.01,1 @0,0.9,0.09 m=p_glow; \
-                    rcyl stud 0.04,0.04,0.06,0.01,10 @0,0.9,0.09 r=90,0,0 m=p_metal; \
-                    ring_array stud {studs} r={sr:.2} @0,0.9,0.09; del stud; \
-                    ground all; cam auto hero",
-                    style = style, w = w, h = h, tw = w * 0.86, th = h * 0.86, rh = h * 0.58, studs = studs, sr = w * 0.36
-                )
-            }
-            "tower" => {
-                let h = next_f(2.6, 4.2);
-                let rad = next_f(0.65, 1.05);
-                let pillars = (next_f(5.0, 9.0).round() as u32).clamp(5, 9);
-                format!(
-                    "clear; env sunset; palette {style}; \
-                    rcyl base {rb:.2},{rb2:.2},0.35,0.04,20 @0,0.18,0 m=p_dark; \
-                    rcyl shaft {rad:.2},{rb:.2},{h:.2},0.04,20 @0,1.5,0 m=p_main; snap shaft to base top; \
-                    cone roof {rr:.2},{rh:.2},20 @0,3.5,0 m=p_sec; snap roof to shaft top gap=-0.05; \
-                    sphere beacon 0.22,16,12 @0,5,0 m=p_glow; snap beacon to roof top; \
-                    rcyl col 0.11,0.12,{ch:.2},0.02,12 @0,{cy:.2},0 m=p_metal; \
-                    ring_array col {pillars} r={cr:.2} @0,{cy:.2},0; del col; \
-                    ground all; cam auto hero",
-                    style = style, rb = rad * 1.15, rb2 = rad * 1.28, rad = rad, h = h,
-                    rr = rad * 1.32, rh = h * 0.42, ch = h * 0.9, cy = 0.35 + h * 0.45, pillars = pillars, cr = rad * 1.06
-                )
-            }
-            "tree" => {
-                let th = next_f(1.6, 2.5);
-                let cr = next_f(0.85, 1.35);
-                let ox = next_f(0.35, 0.65);
-                format!(
-                    "clear; env day; palette fantasy; \
-                    sdf trunk \"cap:0,0,0,0,{th:.2},0,0.28,0.14|s+0.15:cap:0,{b1:.2},0,{ox:.2},{b2:.2},0.2,0.13,0.06|s+0.15:cap:0,{b1:.2},0,-{ox:.2},{b2:.2},-0.15,0.12,0.06\" 28 m=p_main; \
-                    sdf canopy \"sph:0,{cy:.2},0,{cr:.2}|s+0.25:sph:{ox:.2},{cy2:.2},0.25,{cr2:.2}|s+0.25:sph:-{ox:.2},{cy2:.2},-0.2,{cr2:.2}|s+0.2:sph:0,{cy3:.2},0,{cr3:.2}\" 28 m=p_sec; \
-                    ground all; cam auto hero",
-                    th = th, b1 = th * 0.65, b2 = th * 1.05, ox = ox,
-                    cy = th + cr * 0.55, cr = cr, cy2 = th + cr * 0.35, cr2 = cr * 0.72, cy3 = th + cr * 1.15, cr3 = cr * 0.65
-                )
-            }
-            _ => {
-                // Heroic forged Runeblade on pedestal with beveled wings (mirror_obj), diamond bevel blade & rim lighting!
-                let bl = next_f(1.55, 2.05);
-                let bw = next_f(0.20, 0.28);
-                let gw = next_f(0.32, 0.44);
-                format!(
-                    "clear; env night; palette {style}; \
-                    light key dir @5,8,6 c=#fff2e0 i=1.5; light rim dir @-6,5,-4 c=#38c8ff i=1.1; \
-                    rcyl ped 0.62,0.72,0.16,0.03,24 @0,0.08,0 m=p_dark; \
-                    pivot root @0,1.25,0 r=0,18,-28; \
-                    rcyl grip 0.048,0.055,0.48,0.012,16 @0,-0.46,0 m=p_dark parent=root; \
-                    torus wrap1 0.058,0.012,14,8 @0,-0.34,0 r=90,0,0 m=p_acc parent=root; \
-                    torus wrap2 0.058,0.012,14,8 @0,-0.56,0 r=90,0,0 m=p_acc parent=root; \
-                    ico pommel 0.095,1 @0,-0.74,0 m=p_metal parent=root; \
-                    sphere pgem 0.055,14,10 @0,-0.74,0.06 m=p_glow parent=root; \
-                    rbox guard_c 0.26,0.13,0.15,0.03,2 @0,-0.19,0 m=p_metal parent=root; \
-                    rbox wing_l {gw:.2},0.09,0.11,0.025,2 @0.24,-0.15,0 r=0,0,22 m=p_metal parent=root; \
-                    mirror_obj wing_l wing_r x; \
-                    ico gem 0.075,1 @0,-0.19,0.085 s=0.9,1.2,0.5 m=p_glow parent=root; \
-                    rbox blade {bw:.2},{bl:.2},0.055,0.022,2 @0,{by:.2},0 m=p_metal parent=root; mod blade taper:0.62; \
-                    rbox fuller {fw:.2},{fl:.2},0.064,0.01,1 @0,{fy:.2},0 m=p_glow parent=root; \
-                    cam auto hero pad=1.18",
-                    style = style, gw = gw, bw = bw, bl = bl, by = -0.14 + bl * 0.5, fw = bw * 0.24, fl = bl * 0.62, fy = -0.04 + bl * 0.34
-                )
-            }
-        };
-        let rep = self.exec(&script);
-        if !rep.errors.is_empty() {
-            return Err(rep.errors.join(" | "));
-        }
-        Ok(())
+        Value::Object(map)
     }
 
-    // Spatial Scene Audit for AI self-correction (floating objects, out-of-frame, Roblox 20k budget, bounds)
     pub fn audit_scene(&self) -> Value {
+        self.audit_scene_internal(&[])
+    }
+
+    pub fn audit_scene_autofix(&mut self) -> Value {
+        let initial = self.audit_scene_internal(&[]);
+        let mut applied: Vec<String> = Vec::new();
+        let has_floating = initial.get("floating").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+        let has_oov = initial.get("out_of_view").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+        if has_floating {
+            let _ = self.exec("ground all");
+            applied.push("ground all".into());
+        }
+        if has_oov || has_floating {
+            let _ = self.exec("cam auto hero");
+            applied.push("cam auto hero".into());
+        }
+        self.audit_scene_internal(&applied)
+    }
+
+    fn audit_scene_internal(&self, applied_fixes: &[String]) -> Value {
         let built = self.build_all_meshes();
         let (eye, tgt, fov) = self.resolved_camera_at(self.state.timeline.time);
         let view = Mat4::look_at(eye, tgt, Vec3::new(0.0, 1.0, 0.0));
@@ -368,14 +514,16 @@ impl SceneEngine {
 
         let mut total_tris = 0usize;
         let mut floating: Vec<String> = Vec::new();
+        let mut disconnected: Vec<String> = Vec::new();
         let mut out_of_view: Vec<String> = Vec::new();
         let mut unbound_animated: Vec<String> = Vec::new();
+        let mut bad_uvs: Vec<String> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
         let mut objects_info: Vec<Value> = Vec::with_capacity(built.len());
+        let mut aabbs: Vec<(String, Vec3, Vec3, bool)> = Vec::with_capacity(built.len());
+
         let has_rig_anim = !self.state.rigs.is_empty() && !self.state.clips.is_empty();
-        let bound_ids: std::collections::HashSet<&str> = self.state.rigs.values()
-            .flat_map(|r| r.bindings.iter().map(|s| s.as_str()))
-            .collect();
+        let bound_ids: HashSet<&str> = self.state.rigs.values().flat_map(|r| r.bindings.iter().map(|s| s.as_str())).collect();
 
         for (o, m, wm) in &built {
             let tris = m.indices.len() / 3;
@@ -393,34 +541,66 @@ impl SceneEngine {
             let clip_y = vp.m[1]*c.x + vp.m[5]*c.y + vp.m[9]*c.z + vp.m[13];
             let clip_w = vp.m[3]*c.x + vp.m[7]*c.y + vp.m[11]*c.z + vp.m[15];
             let in_view = clip_w > 0.05 && (clip_x / clip_w).abs() <= 1.05 && (clip_y / clip_w).abs() <= 1.05;
-            if !in_view && o.kind != "plane" && o.kind != "terrain" {
-                out_of_view.push(o.id.clone());
-            }
-            if mn.y > 0.12 && o.parent.is_none() && o.rig_attach.is_none() && !o.kind.starts_with("vfx_") && o.kind != "plane" {
+            let is_env = o.kind == "plane" || o.kind == "terrain" || o.kind.starts_with("vfx_");
+            if !in_view && !is_env { out_of_view.push(o.id.clone()); }
+            if mn.y > 0.12 && o.parent.is_none() && o.rig_attach.is_none() && !is_env {
                 floating.push(format!("{} (min_y={})", o.id, fmt_f(mn.y)));
             }
-            if has_rig_anim && mn.y > 0.12 && o.parent.is_none() && o.rig_attach.is_none() && !bound_ids.contains(o.id.as_str()) && !o.kind.starts_with("vfx_") && o.kind != "plane" && o.kind != "terrain" {
+            if has_rig_anim && mn.y > 0.12 && o.parent.is_none() && o.rig_attach.is_none() && !bound_ids.contains(o.id.as_str()) && !is_env {
                 unbound_animated.push(o.id.clone());
             }
+            // Check degenerate UVs on textured materials
+            if let Some(mat) = self.state.materials.get(&o.material) {
+                if mat.texture.is_some() && !mat.triplanar && !m.uvs.is_empty() {
+                    let (mut umin, mut umax, mut vmin, mut vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                    for uv in &m.uvs {
+                        umin = umin.min(uv[0]); umax = umax.max(uv[0]);
+                        vmin = vmin.min(uv[1]); vmax = vmax.max(uv[1]);
+                    }
+                    if (umax - umin) < 1e-4 && (vmax - vmin) < 1e-4 {
+                        bad_uvs.push(o.id.clone());
+                    }
+                }
+            }
+            aabbs.push((o.id.clone(), mn, mx, is_env));
             objects_info.push(json!({
                 "id": o.id, "kind": o.kind, "tris": tris, "in_view": in_view,
-                "min": [mn.x, mn.y, mn.z], "max": [mx.x, mx.y, mx.z]
+                "min": [mn.x, mn.y, mn.z], "max": [mx.x, mx.y, mx.z],
+                "anchors": {
+                    "top": [c.x, mx.y, c.z], "bottom": [c.x, mn.y, c.z],
+                    "left": [mn.x, c.y, c.z], "right": [mx.x, c.y, c.z],
+                    "front": [c.x, c.y, mx.z], "back": [c.x, c.y, mn.z], "center": [c.x, c.y, c.z]
+                }
             }));
         }
 
+        // Detect disconnected floating parts (not touching ground AND separated > 0.08 from all other objects)
+        if aabbs.len() > 1 {
+            let eps = 0.08f32;
+            for (i, (id, mn, mx, is_env)) in aabbs.iter().enumerate() {
+                if *is_env || mn.y <= 0.12 { continue; }
+                let mut touches_any = false;
+                for (j, (_, omn, omx, _)) in aabbs.iter().enumerate() {
+                    if i == j { continue; }
+                    if mn.x <= omx.x + eps && mx.x >= omn.x - eps
+                        && mn.y <= omx.y + eps && mx.y >= omn.y - eps
+                        && mn.z <= omx.z + eps && mx.z >= omn.z - eps
+                    {
+                        touches_any = true;
+                        break;
+                    }
+                }
+                if !touches_any { disconnected.push(id.clone()); }
+            }
+        }
+
         if built.is_empty() { warnings.push("Scene has 0 visible meshes.".into()); }
-        if !out_of_view.is_empty() {
-            warnings.push(format!("Objects out of camera view: {:?} -> fix: `cam auto hero`", out_of_view));
-        }
-        if !floating.is_empty() {
-            warnings.push(format!("Floating objects above Y=0: {:?} -> fix: `ground all` or `snap <A> to <B> top`", floating));
-        }
-        if !unbound_animated.is_empty() {
-            warnings.push(format!("Unbound parts will detach during rig animation: {:?} -> fix: `bind <id> <rig>` or `attach <id> <rig:bone> keep`", unbound_animated));
-        }
-        if total_tris > 20000 {
-            warnings.push(format!("Total tris {} exceeds Roblox 20k budget -> fix: `mod <id> decimate:0.5`", total_tris));
-        }
+        if !out_of_view.is_empty() { warnings.push(format!("Objects out of camera view: {:?} -> fix: `cam auto hero`", out_of_view)); }
+        if !floating.is_empty() { warnings.push(format!("Floating objects above Y=0: {:?} -> fix: `ground all` or `snap <A> to <B> top`", floating)); }
+        if !disconnected.is_empty() { warnings.push(format!("Disconnected parts not touching any neighbor: {:?} -> fix: `snap <part> to <base> top`", disconnected)); }
+        if !bad_uvs.is_empty() { warnings.push(format!("Degenerate UVs on textured meshes: {:?} -> fix: `mod <id> uv:box,1` or `mat <m> tri=1`", bad_uvs)); }
+        if !unbound_animated.is_empty() { warnings.push(format!("Unbound parts will detach during rig animation: {:?} -> fix: `bind <id> <rig>` or `attach <id> <rig:bone> keep`", unbound_animated)); }
+        if total_tris > 20000 { warnings.push(format!("Total tris {} exceeds Roblox 20k budget -> fix: `mod <id> decimate:0.5`", total_tris)); }
 
         json!({
             "ok": warnings.is_empty(),
@@ -429,7 +609,10 @@ impl SceneEngine {
             "roblox_budget_ok": total_tris <= 20000,
             "out_of_view": out_of_view,
             "floating": floating,
+            "disconnected": disconnected,
+            "bad_uvs": bad_uvs,
             "unbound_animated": unbound_animated,
+            "applied_fixes": applied_fixes,
             "warnings": warnings,
             "objects": objects_info
         })

@@ -15,6 +15,8 @@ pub enum SdfShape {
     Capsule { a: Vec3, b: Vec3, r: f32 },
     TaperCap { a: Vec3, b: Vec3, ra: f32, rb: f32 },
     Torus { c: Vec3, r_maj: f32, r_min: f32 },
+    Cone { c: Vec3, r: f32, h: f32 },
+    Plane { n: Vec3, d: f32 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +32,15 @@ pub enum SdfOp {
 pub struct SdfNode {
     pub op: SdfOp,
     pub shape: SdfShape,
+    pub sym: u8, // bitmask: 1=X, 2=Y, 4=Z
+    pub rot_deg: [f32; 3],
+}
+
+#[derive(Clone, Copy, Default)]
+struct SdfNoise {
+    amp: f32,
+    freq: f32,
+    seed: i32,
 }
 
 #[inline]
@@ -52,21 +63,68 @@ enum CompiledShape {
     Capsule { a: Vec3, ba: Vec3, inv_ba2: f32, r: f32 },
     TaperCap { a: Vec3, ba: Vec3, inv_ba2: f32, ra: f32, dr: f32 },
     Torus { c: Vec3, r_maj: f32, r_min: f32 },
+    Cone { c: Vec3, r: f32, half_h: f32 },
+    Plane { n: Vec3, d: f32 },
 }
 
 #[derive(Clone, Copy)]
 struct CompiledNode {
     op: SdfOp,
     shape: CompiledShape,
+    sym: u8,
+    has_rot: bool,
+    pivot: Vec3,
+    inv_rot: [f32; 9],
     bmin: Vec3,
     bmax: Vec3,
+    unbounded: bool,
+}
+
+fn inv_euler_mat3(deg: [f32; 3]) -> [f32; 9] {
+    let (sx, cx) = deg[0].to_radians().sin_cos();
+    let (sy, cy) = deg[1].to_radians().sin_cos();
+    let (sz, cz) = deg[2].to_radians().sin_cos();
+    // Forward R = Ry * Rx * Rz (column-major); transpose is inverse!
+    let r00 = cy * cz + sy * sx * sz;
+    let r01 = -cy * sz + sy * sx * cz;
+    let r02 = sy * cx;
+    let r10 = cx * sz;
+    let r11 = cx * cz;
+    let r12 = -sx;
+    let r20 = -sy * cz + cy * sx * sz;
+    let r21 = sy * sz + cy * sx * cz;
+    let r22 = cy * cx;
+    [r00, r10, r20, r01, r11, r21, r02, r12, r22]
+}
+
+#[inline]
+fn mul_mat3_vec(m: &[f32; 9], v: Vec3) -> Vec3 {
+    Vec3::new(
+        m[0] * v.x + m[1] * v.y + m[2] * v.z,
+        m[3] * v.x + m[4] * v.y + m[5] * v.z,
+        m[6] * v.x + m[7] * v.y + m[8] * v.z,
+    )
 }
 
 fn compile_nodes(nodes: &[SdfNode]) -> Vec<CompiledNode> {
     nodes
         .iter()
         .map(|n| {
-            let (bmin, bmax) = shape_bounds(&n.shape);
+            let (mut bmin, mut bmax) = shape_bounds(&n.shape);
+            let unbounded = matches!(n.shape, SdfShape::Plane { .. });
+            let pivot = (bmin + bmax) * 0.5;
+            let has_rot = n.rot_deg.iter().any(|&a| a.abs() > 1e-3);
+            let inv_rot = if has_rot {
+                let rad = (bmax - bmin).len() * 0.5;
+                bmin = pivot - Vec3::new(rad, rad, rad);
+                bmax = pivot + Vec3::new(rad, rad, rad);
+                inv_euler_mat3(n.rot_deg)
+            } else {
+                [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+            };
+            if (n.sym & 1) != 0 { let m = bmin.x.abs().max(bmax.x.abs()); bmin.x = -m; bmax.x = m; }
+            if (n.sym & 2) != 0 { let m = bmin.y.abs().max(bmax.y.abs()); bmin.y = -m; bmax.y = m; }
+            if (n.sym & 4) != 0 { let m = bmin.z.abs().max(bmax.z.abs()); bmin.z = -m; bmax.z = m; }
             let shape = match n.shape {
                 SdfShape::Sphere { c, r } => CompiledShape::Sphere { c, r },
                 SdfShape::Ellipsoid { c, r } => CompiledShape::Ellipsoid {
@@ -89,8 +147,10 @@ fn compile_nodes(nodes: &[SdfNode]) -> Vec<CompiledNode> {
                     CompiledShape::TaperCap { a, ba, inv_ba2: 1.0 / ba.len_sq().max(1e-6), ra, dr: rb - ra }
                 }
                 SdfShape::Torus { c, r_maj, r_min } => CompiledShape::Torus { c, r_maj, r_min },
+                SdfShape::Cone { c, r, h } => CompiledShape::Cone { c, r: r.max(0.01), half_h: (h * 0.5).max(0.01) },
+                SdfShape::Plane { n, d } => CompiledShape::Plane { n: n.norm(), d },
             };
-            CompiledNode { op: n.op, shape, bmin, bmax }
+            CompiledNode { op: n.op, shape, sym: n.sym, has_rot, pivot, inv_rot, bmin, bmax, unbounded }
         })
         .collect()
 }
@@ -136,14 +196,58 @@ fn eval_compiled_shape(p: Vec3, shape: &CompiledShape) -> f32 {
             let qx = (q.x * q.x + q.z * q.z).sqrt() - r_maj;
             (qx * qx + q.y * q.y).sqrt() - r_min
         }
+        CompiledShape::Cone { c, r, half_h } => {
+            // Exact capped vertical cone (tip at +half_h, base radius r at -half_h)
+            let q = p - c;
+            let qx = (q.x * q.x + q.z * q.z).sqrt();
+            let k1x = 0.0f32;
+            let k1y = half_h;
+            let k2x = -r;
+            let k2y = 2.0 * half_h;
+            let ca_x = qx - qx.min(if q.y < 0.0 { r } else { 0.0 });
+            let ca_y = q.y.abs() - half_h;
+            let t = ((k1x - qx) * k2x + (k1y - q.y) * k2y) / (k2x * k2x + k2y * k2y).max(1e-6);
+            let tc = t.clamp(0.0, 1.0);
+            let cb_x = qx - k1x + k2x * tc;
+            let cb_y = q.y - k1y + k2y * tc;
+            let s = if cb_x < 0.0 && ca_y < 0.0 { -1.0 } else { 1.0 };
+            s * (ca_x * ca_x + ca_y * ca_y).min(cb_x * cb_x + cb_y * cb_y).sqrt()
+        }
+        CompiledShape::Plane { n, d } => p.dot(n) - d,
     }
 }
 
 #[inline]
-fn eval_sdf(p: Vec3, nodes: &[CompiledNode]) -> f32 {
+fn hash3_f(ix: i32, iy: i32, iz: i32, seed: i32) -> f32 {
+    let mut n = ix.wrapping_mul(374761393)
+        .wrapping_add(iy.wrapping_mul(668265263))
+        .wrapping_add(iz.wrapping_mul(2147483647))
+        .wrapping_add(seed.wrapping_mul(1597334677));
+    n = (n ^ (n >> 13)).wrapping_mul(1274126177);
+    ((n ^ (n >> 16)) & 0x7fffffff) as f32 / 2147483647.0
+}
+
+fn sdf_noise3(p: Vec3, seed: i32) -> f32 {
+    let ix = p.x.floor() as i32; let iy = p.y.floor() as i32; let iz = p.z.floor() as i32;
+    let fx = p.x - ix as f32; let fy = p.y - iy as f32; let fz = p.z - iz as f32;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let uz = fz * fz * (3.0 - 2.0 * fz);
+    let c000 = hash3_f(ix, iy, iz, seed);     let c100 = hash3_f(ix + 1, iy, iz, seed);
+    let c010 = hash3_f(ix, iy + 1, iz, seed); let c110 = hash3_f(ix + 1, iy + 1, iz, seed);
+    let c001 = hash3_f(ix, iy, iz + 1, seed); let c101 = hash3_f(ix + 1, iy, iz + 1, seed);
+    let c011 = hash3_f(ix, iy + 1, iz + 1, seed); let c111 = hash3_f(ix + 1, iy + 1, iz + 1, seed);
+    let x00 = c000 + (c100 - c000) * ux; let x10 = c010 + (c110 - c010) * ux;
+    let x01 = c001 + (c101 - c001) * ux; let x11 = c011 + (c111 - c011) * ux;
+    let y0 = x00 + (x10 - x00) * uy; let y1 = x01 + (x11 - x01) * uy;
+    (y0 + (y1 - y0) * uz) * 2.0 - 1.0
+}
+
+#[inline]
+fn eval_sdf(p: Vec3, nodes: &[CompiledNode], noise: SdfNoise) -> f32 {
     let mut d = 1e6f32;
     for (i, n) in nodes.iter().enumerate() {
-        if i > 0 {
+        if i > 0 && !n.unbounded {
             match n.op {
                 SdfOp::Union => {
                     if d > 0.0 && aabb_dist_sq(p, n.bmin, n.bmax) >= d * d { continue; }
@@ -153,15 +257,21 @@ fn eval_sdf(p: Vec3, nodes: &[CompiledNode]) -> f32 {
                     if lim > 0.0 && aabb_dist_sq(p, n.bmin, n.bmax) >= lim * lim { continue; }
                 }
                 SdfOp::Sub => {
-                    if aabb_dist_sq(p, n.bmin, n.bmax) > 0.0 {
-                        // Point outside sub shape AABB -> dn >= 0 -> -dn <= 0, can only increase d if d < 0
-                        if d >= 0.0 { continue; }
-                    }
+                    if aabb_dist_sq(p, n.bmin, n.bmax) > 0.0 && d >= 0.0 { continue; }
                 }
                 _ => {}
             }
         }
-        let dn = eval_compiled_shape(p, &n.shape);
+        let mut q = p;
+        if n.sym != 0 {
+            if (n.sym & 1) != 0 { q.x = q.x.abs(); }
+            if (n.sym & 2) != 0 { q.y = q.y.abs(); }
+            if (n.sym & 4) != 0 { q.z = q.z.abs(); }
+        }
+        if n.has_rot {
+            q = mul_mat3_vec(&n.inv_rot, q - n.pivot) + n.pivot;
+        }
+        let dn = eval_compiled_shape(q, &n.shape);
         if i == 0 {
             d = dn;
             continue;
@@ -174,28 +284,55 @@ fn eval_sdf(p: Vec3, nodes: &[CompiledNode]) -> f32 {
             SdfOp::Inter => d.max(dn),
         };
     }
+    if noise.amp.abs() > 1e-5 && d.abs() < noise.amp.abs() * 3.0 + 0.35 {
+        let f1 = sdf_noise3(p * noise.freq, noise.seed);
+        let f2 = sdf_noise3(p * (noise.freq * 2.07), noise.seed.wrapping_add(17)) * 0.5;
+        d += (f1 + f2) * 0.666 * noise.amp;
+    }
     d
 }
 
 // 4-sample tetrahedral gradient (-33% SDF evaluations vs 6-sample central diff)
 #[inline]
-fn sdf_normal(p: Vec3, nodes: &[CompiledNode], eps: f32) -> Vec3 {
+fn sdf_normal(p: Vec3, nodes: &[CompiledNode], noise: SdfNoise, eps: f32) -> Vec3 {
     let e = eps * 0.57735027;
-    let d0 = eval_sdf(p + Vec3::new( e, -e, -e), nodes);
-    let d1 = eval_sdf(p + Vec3::new(-e, -e,  e), nodes);
-    let d2 = eval_sdf(p + Vec3::new(-e,  e, -e), nodes);
-    let d3 = eval_sdf(p + Vec3::new( e,  e,  e), nodes);
+    let d0 = eval_sdf(p + Vec3::new( e, -e, -e), nodes, noise);
+    let d1 = eval_sdf(p + Vec3::new(-e, -e,  e), nodes, noise);
+    let d2 = eval_sdf(p + Vec3::new(-e,  e, -e), nodes, noise);
+    let d3 = eval_sdf(p + Vec3::new( e,  e,  e), nodes, noise);
     Vec3::new(d0 - d1 - d2 + d3, -d0 - d1 + d2 + d3, -d0 + d1 - d2 + d3).norm()
 }
 
 // Parse compact SDF recipe string, e.g.:
 // "cap:0,0,0,0,1.2,0,0.25,0.12|s+0.2:cap:0,0.9,0,0.6,1.6,0.2,0.12,0.06|s+0.3:sph:0,2.0,0,0.8"
+#[allow(dead_code)]
 pub fn parse_sdf_recipe(recipe: &str) -> Vec<SdfNode> {
+    parse_sdf_recipe_ex(recipe).0
+}
+
+fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfNoise) {
     let mut nodes = Vec::new();
+    let mut active_sym: u8 = 0;
+    let mut noise = SdfNoise::default();
     for raw in recipe.split('|').filter(|s| !s.trim().is_empty()) {
         let mut s = raw.trim();
-        let mut op = SdfOp::SmoothUnion(0.15);
+        let sl = s.to_lowercase();
+        if let Some(rest) = sl.strip_prefix("sym=").or_else(|| sl.strip_prefix("sym:")) {
+            active_sym = 0;
+            if rest.contains('x') { active_sym |= 1; }
+            if rest.contains('y') { active_sym |= 2; }
+            if rest.contains('z') { active_sym |= 4; }
+            continue;
+        }
+        if let Some(rest) = sl.strip_prefix("noise:") {
+            let a: Vec<f32> = rest.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            noise.amp = a.first().copied().unwrap_or(0.04).clamp(-0.35, 0.35);
+            noise.freq = a.get(1).copied().unwrap_or(3.0).clamp(0.2, 24.0);
+            noise.seed = a.get(2).copied().unwrap_or(7.0) as i32;
+            continue;
+        }
 
+        let mut op = SdfOp::SmoothUnion(0.15);
         if let Some(rest) = s.strip_prefix("s+") {
             if let Some((k_s, tail)) = rest.split_once(':') {
                 op = SdfOp::SmoothUnion(k_s.parse().unwrap_or(0.15));
@@ -217,7 +354,15 @@ pub fn parse_sdf_recipe(recipe: &str) -> Vec<SdfNode> {
             s = rest;
         }
 
-        let Some((kind, arg_s)) = s.split_once(':') else { continue };
+        // Optional rotation suffix `@rx,ry,rz`
+        let (shape_part, rot_deg) = if let Some((left, rstr)) = s.split_once('@') {
+            let r: Vec<f32> = rstr.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            (left, [r.first().copied().unwrap_or(0.0), r.get(1).copied().unwrap_or(0.0), r.get(2).copied().unwrap_or(0.0)])
+        } else {
+            (s, [0.0; 3])
+        };
+
+        let Some((kind, arg_s)) = shape_part.split_once(':') else { continue };
         let a: Vec<f32> = arg_s.split(',').filter_map(|v| v.trim().parse().ok()).collect();
         let g = |i: usize, def: f32| a.get(i).copied().unwrap_or(def);
 
@@ -256,11 +401,20 @@ pub fn parse_sdf_recipe(recipe: &str) -> Vec<SdfNode> {
                 r_maj: g(3, 0.5),
                 r_min: g(4, 0.12),
             },
+            "cone" => SdfShape::Cone {
+                c: Vec3::new(g(0, 0.0), g(1, 0.0), g(2, 0.0)),
+                r: g(3, 0.35),
+                h: g(4, 0.8),
+            },
+            "plane" | "cut" => SdfShape::Plane {
+                n: Vec3::new(g(0, 0.0), g(1, 1.0), g(2, 0.0)),
+                d: g(3, 0.0),
+            },
             _ => continue,
         };
-        nodes.push(SdfNode { op, shape });
+        nodes.push(SdfNode { op, shape, sym: active_sym, rot_deg });
     }
-    nodes
+    (nodes, noise)
 }
 
 fn shape_bounds(shape: &SdfShape) -> (Vec3, Vec3) {
@@ -277,12 +431,17 @@ fn shape_bounds(shape: &SdfShape) -> (Vec3, Vec3) {
             let ex = r_maj + r_min;
             (c - Vec3::new(ex, r_min, ex), c + Vec3::new(ex, r_min, ex))
         }
+        SdfShape::Cone { c, r, h } => {
+            let hh = h * 0.5;
+            (c - Vec3::new(r, hh, r), c + Vec3::new(r, hh, r))
+        }
+        SdfShape::Plane { .. } => (Vec3::ZERO, Vec3::ZERO),
     }
 }
 
 // Fast Surface Nets isosurface extraction with exact analytical SDF gradient normals!
 pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
-    let raw_nodes = parse_sdf_recipe(recipe);
+    let (raw_nodes, noise) = parse_sdf_recipe_ex(recipe);
     if raw_nodes.is_empty() {
         return Mesh::new();
     }
@@ -291,7 +450,7 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
     let mut bmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
     let mut bmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
     for n in &nodes {
-        if !matches!(n.op, SdfOp::Sub | SdfOp::SmoothSub(_)) {
+        if !n.unbounded && !matches!(n.op, SdfOp::Sub | SdfOp::SmoothSub(_)) {
             bmin = bmin.min(n.bmin);
             bmax = bmax.max(n.bmax);
         }
@@ -300,7 +459,7 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
         return Mesh::new();
     }
     let extent = bmax - bmin;
-    let pad = extent.len() * 0.12 + 0.18;
+    let pad = extent.len() * 0.12 + 0.18 + noise.amp.abs();
     bmin = bmin - Vec3::new(pad, pad, pad);
     bmax = bmax + Vec3::new(pad, pad, pad);
     let size = bmax - bmin;
@@ -339,7 +498,7 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
                             let row = z_off + y * sx;
                             for x in 0..sx {
                                 let px = bmin.x + x as f32 * step;
-                                chunk[row + x] = eval_sdf(Vec3::new(px, py, pz), nodes_ref);
+                                chunk[row + x] = eval_sdf(Vec3::new(px, py, pz), nodes_ref, noise);
                             }
                         }
                     }
@@ -354,7 +513,7 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
                 let row = (z * sy + y) * sx;
                 for x in 0..sx {
                     let px = bmin.x + x as f32 * step;
-                    field[row + x] = eval_sdf(Vec3::new(px, py, pz), nodes_ref);
+                    field[row + x] = eval_sdf(Vec3::new(px, py, pz), nodes_ref, noise);
                 }
             }
         }
@@ -406,8 +565,8 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
                 if cnt > 0.0 {
                     let mut p = sum / cnt;
                     // 1-step Newton projection directly onto exact zero isosurface!
-                    let d = eval_sdf(p, nodes_ref);
-                    let n = sdf_normal(p, nodes_ref, step * 0.35);
+                    let d = eval_sdf(p, nodes_ref, noise);
+                    let n = sdf_normal(p, nodes_ref, noise, step * 0.35);
                     p = p - n * d.clamp(-step * 0.6, step * 0.6);
                     let vi = mesh.push_vert(p, n, Vec2::new(p.x * 0.5, p.y * 0.5));
                     cell_vert[cidx(x, y, z)] = vi;
@@ -490,11 +649,11 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
                                 let cur = Vec3::from_arr(pos_c[li]);
                                 let avg = adj_sum_ref[i] / adj_cnt_ref[i] as f32;
                                 let mut p = cur + (avg - cur) * 0.35;
-                                let d = eval_sdf(p, nodes_ref);
-                                let n = sdf_normal(p, nodes_ref, step * 0.3);
+                                let d = eval_sdf(p, nodes_ref, noise);
+                                let n = sdf_normal(p, nodes_ref, noise, step * 0.3);
                                 p = p - n * d.clamp(-step * 0.4, step * 0.4);
                                 pos_c[li] = p.to_arr();
-                                nrm_c[li] = sdf_normal(p, nodes_ref, step * 0.25).to_arr();
+                                nrm_c[li] = sdf_normal(p, nodes_ref, noise, step * 0.25).to_arr();
                             }
                         }
                     });
@@ -506,11 +665,11 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
                     let cur = Vec3::from_arr(mesh.positions[i]);
                     let avg = adj_sum_ref[i] / adj_cnt_ref[i] as f32;
                     let mut p = cur + (avg - cur) * 0.35;
-                    let d = eval_sdf(p, nodes_ref);
-                    let n = sdf_normal(p, nodes_ref, step * 0.3);
+                    let d = eval_sdf(p, nodes_ref, noise);
+                    let n = sdf_normal(p, nodes_ref, noise, step * 0.3);
                     p = p - n * d.clamp(-step * 0.4, step * 0.4);
                     mesh.positions[i] = p.to_arr();
-                    mesh.normals[i] = sdf_normal(p, nodes_ref, step * 0.25).to_arr();
+                    mesh.normals[i] = sdf_normal(p, nodes_ref, noise, step * 0.25).to_arr();
                 }
             }
         }

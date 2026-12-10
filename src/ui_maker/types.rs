@@ -341,6 +341,104 @@ pub struct UiLayer {
     pub anim: String, // "" | "bob" | "pulse" | "rainbow" | "hover"
     #[serde(default)]
     pub skew_px: i32, // horizontal parallelogram slant (Anime/Comic UI ribbons & buttons)
+    #[serde(default = "default_scale")]
+    pub opacity: f32, // 0.0..1.0 layer opacity
+    #[serde(default)]
+    pub blur_px: u32, // >0 enables frosted glassmorphism backdrop blur
+    #[serde(default)]
+    pub shadow_blur: u32, // >0 enables soft Gaussian-like drop shadow blur
+    #[serde(default)]
+    pub grad_angle: f32, // 0=vertical, 90=horizontal, 45=diagonal, <0=radial
+    #[serde(default)]
+    pub icon: String, // built-in 2D vector icon name
+    #[serde(default)]
+    pub state: String, // "" | normal | hover | pressed | disabled | active
+    #[serde(default)]
+    pub align: String, // "" | left | center | right
+    #[serde(default)]
+    pub extra: String, // slot qty/cooldown, input placeholder, skill_node parent id
+}
+
+impl UiLayer {
+    pub fn new(id: &str, kind: &str, x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self {
+            id: id.into(),
+            kind: kind.into(),
+            visible: true,
+            x,
+            y,
+            w,
+            h,
+            text: String::new(),
+            bg_top: String::new(),
+            bg_bot: String::new(),
+            border: String::new(),
+            fg: "#ffffff".into(),
+            accent: String::new(),
+            cut_px: 0,
+            value: 0.75,
+            font_scale: 3,
+            preset: None,
+            dsl: None,
+            shadow: true,
+            radius_px: 8,
+            yaw: 0.0,
+            pitch: 0.0,
+            image_b64: None,
+            font_style: "sans".into(),
+            pattern: String::new(),
+            stroke_px: 2,
+            sub_text: String::new(),
+            anim: String::new(),
+            skew_px: 0,
+            opacity: 1.0,
+            blur_px: 0,
+            shadow_blur: 0,
+            grad_angle: 0.0,
+            icon: String::new(),
+            state: String::new(),
+            align: String::new(),
+            extra: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UiFormatPreset {
+    pub id: String,
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    pub safe_pad: u32,
+    pub recommended_cols: u32,
+}
+
+pub fn list_ui_formats() -> Vec<UiFormatPreset> {
+    vec![
+        UiFormatPreset { id: "desktop_16_9".into(), label: "Desktop 16:9 (1920x1080)".into(), width: 1920, height: 1080, safe_pad: 24, recommended_cols: 6 },
+        UiFormatPreset { id: "hd_720".into(), label: "HD Game HUD (1280x720)".into(), width: 1280, height: 720, safe_pad: 18, recommended_cols: 5 },
+        UiFormatPreset { id: "mobile_portrait".into(), label: "Mobile Portrait 9:16 (1080x1920)".into(), width: 1080, height: 1920, safe_pad: 44, recommended_cols: 3 },
+        UiFormatPreset { id: "mobile_landscape".into(), label: "Mobile Landscape (1600x720)".into(), width: 1600, height: 720, safe_pad: 48, recommended_cols: 5 },
+        UiFormatPreset { id: "tablet_4_3".into(), label: "Tablet 4:3 (1024x768)".into(), width: 1024, height: 768, safe_pad: 20, recommended_cols: 4 },
+        UiFormatPreset { id: "square_card".into(), label: "Square Card / Social (1024x1024)".into(), width: 1024, height: 1024, safe_pad: 20, recommended_cols: 3 },
+        UiFormatPreset { id: "steam_capsule".into(), label: "Steam Capsule (616x353)".into(), width: 616, height: 353, safe_pad: 14, recommended_cols: 3 },
+        UiFormatPreset { id: "roblox_thumb".into(), label: "Roblox Thumbnail (1280x720)".into(), width: 1280, height: 720, safe_pad: 24, recommended_cols: 4 },
+    ]
+}
+
+pub fn get_ui_format(name: &str) -> Option<UiFormatPreset> {
+    let key = name.trim().to_lowercase();
+    list_ui_formats().into_iter().find(|f| f.id == key || match key.as_str() {
+        "desktop" | "16:9" | "1080p" => f.id == "desktop_16_9",
+        "720p" | "hud" => f.id == "hd_720",
+        "mobile" | "portrait" | "9:16" => f.id == "mobile_portrait",
+        "landscape" | "phone_land" => f.id == "mobile_landscape",
+        "tablet" | "4:3" => f.id == "tablet_4_3",
+        "square" | "1:1" => f.id == "square_card",
+        "steam" | "capsule" => f.id == "steam_capsule",
+        "thumb" | "thumbnail" => f.id == "roblox_thumb",
+        _ => false,
+    })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -366,4 +464,39 @@ pub struct UiGridSpec {
     pub cards: Vec<UiCardSpec>,
     #[serde(default)]
     pub layers: Vec<UiLayer>,
+    #[serde(default)]
+    pub format: Option<String>,
+}
+
+impl UiGridSpec {
+    pub fn apply_format(&mut self, fmt_name: &str) -> bool {
+        let Some(fmt) = get_ui_format(fmt_name) else { return false; };
+        let (old_w, old_h) = super::compute_ui_dimensions(self);
+        let sx = fmt.width as f32 / old_w.max(1) as f32;
+        let sy = fmt.height as f32 / old_h.max(1) as f32;
+        let s_min = sx.min(sy);
+        self.canvas_w = Some(fmt.width);
+        self.canvas_h = Some(fmt.height);
+        self.format = Some(fmt.id.clone());
+        self.padding = fmt.safe_pad.clamp(8, 48);
+        if !self.cards.is_empty() {
+            self.cols = fmt.recommended_cols.min(self.cards.len().max(1) as u32).clamp(1, 12);
+            let avail_w = fmt.width.saturating_sub(self.padding * 2 + self.gap * self.cols.saturating_sub(1));
+            let cell = (avail_w / self.cols.max(1)).clamp(96, 360);
+            self.cell_w = cell;
+            self.cell_h = cell;
+        }
+        for l in &mut self.layers {
+            l.x = (l.x as f32 * sx).round() as i32;
+            l.y = (l.y as f32 * sy).round() as i32;
+            l.w = (l.w as f32 * sx).round().max(16.0) as i32;
+            l.h = (l.h as f32 * sy).round().max(12.0) as i32;
+            l.radius_px = (l.radius_px as f32 * s_min).round() as u32;
+            l.skew_px = (l.skew_px as f32 * sx).round() as i32;
+            if l.font_scale > 0 {
+                l.font_scale = ((l.font_scale as f32 * s_min).round() as u32).clamp(1, 6);
+            }
+        }
+        true
+    }
 }

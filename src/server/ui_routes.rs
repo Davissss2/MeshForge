@@ -3,15 +3,16 @@
 use serde_json::json;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{mpsc, Arc, OnceLock, RwLock};
 
 use crate::render::{render_anim_gif, render_anim_spritesheet_png, render_icon_png_alpha};
 use crate::scene::SceneEngine;
 use crate::ui_maker::{
-    analyze_roblox_transform, build_roblox_studio_plugin_luau, export_roblox_luau,
-    export_roblox_rbxmx, export_ui_pack_zip, get_ui_template, list_ui_templates, list_ui_themes,
+    analyze_roblox_transform, audit_ui_spec, build_roblox_studio_plugin_luau, build_ui_from_dsl,
+    exec_ui_dsl, export_roblox_luau, export_roblox_rbxmx, export_ui_html, export_ui_pack_zip,
+    export_ui_svg, get_ui_template, list_ui_formats, list_ui_templates, list_ui_themes,
     render_cached_dsl_icon_png_ex, render_cached_preset_icon_png_ex, render_ui_animated_gif,
-    render_ui_grid_png, UiGridSpec, UiTheme,
+    render_ui_grid_png, UiGridSpec, UiTheme, UI_COMPACT_SPEC,
 };
 
 fn active_ui_spec() -> &'static RwLock<Option<UiGridSpec>> {
@@ -21,14 +22,15 @@ fn active_ui_spec() -> &'static RwLock<Option<UiGridSpec>> {
 
 static UI_LIVE_VERSION: AtomicU64 = AtomicU64::new(1);
 
-fn set_active_ui(spec: UiGridSpec) {
+fn set_active_ui(spec: UiGridSpec, sse_tx: &mpsc::Sender<String>) {
     if let Ok(mut g) = active_ui_spec().write() {
         *g = Some(spec);
-        UI_LIVE_VERSION.fetch_add(1, Ordering::Relaxed);
+        let v = UI_LIVE_VERSION.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = sse_tx.send(format!("{{\"ui_version\":{}}}", v));
     }
 }
 
-use super::{read_eng, send_download, send_response};
+use super::{read_eng, send_download, send_response, write_eng};
 
 const CSS_BASE: &str = include_str!("../../ui/css/base.css");
 const CSS_PANELS: &str = include_str!("../../ui/css/panels.css");
@@ -53,6 +55,7 @@ pub(super) fn try_handle_ui_route(
     body: &[u8],
     origin: Option<&str>,
     engine: &Arc<RwLock<SceneEngine>>,
+    sse_tx: &mpsc::Sender<String>,
 ) -> bool {
     match (method, path) {
         ("GET", "/css/base.css") => { send_response(stream, "200 OK", "text/css; charset=utf-8", CSS_BASE.as_bytes(), origin); true }
@@ -85,7 +88,8 @@ pub(super) fn try_handle_ui_route(
                 .collect();
             let default_spec = get_ui_template("armory_18");
             let themes = list_ui_themes();
-            let bytes = serde_json::to_vec(&json!({ "templates": list, "themes": themes, "default": default_spec })).unwrap_or_default();
+            let formats = list_ui_formats();
+            let bytes = serde_json::to_vec(&json!({ "templates": list, "themes": themes, "formats": formats, "default": default_spec })).unwrap_or_default();
             send_response(stream, "200 OK", "application/json", &bytes, origin);
             true
         }
@@ -165,7 +169,7 @@ pub(super) fn try_handle_ui_route(
                     return true;
                 }
             };
-            set_active_ui(spec.clone());
+            set_active_ui(spec.clone(), sse_tx);
             let png = render_ui_grid_png(&spec);
             send_response(stream, "200 OK", "image/png", &png, origin);
             true
@@ -179,7 +183,7 @@ pub(super) fn try_handle_ui_route(
                     return true;
                 }
             };
-            set_active_ui(spec.clone());
+            set_active_ui(spec.clone(), sse_tx);
             let frames = query.iter().find(|(k, _)| k == "frames").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(16);
             let fps = query.iter().find(|(k, _)| k == "fps").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(12);
             let gif = render_ui_animated_gif(&spec, frames, fps);
@@ -207,7 +211,7 @@ pub(super) fn try_handle_ui_route(
                     return true;
                 }
             };
-            set_active_ui(spec.clone());
+            set_active_ui(spec.clone(), sse_tx);
             let luau = export_roblox_luau(&spec);
             send_response(stream, "200 OK", "text/plain; charset=utf-8", luau.as_bytes(), origin);
             true
@@ -221,7 +225,7 @@ pub(super) fn try_handle_ui_route(
                     return true;
                 }
             };
-            set_active_ui(spec.clone());
+            set_active_ui(spec.clone(), sse_tx);
             let rbxmx = export_roblox_rbxmx(&spec);
             send_download(stream, "meshforge_ui.rbxmx", "application/xml", rbxmx.as_bytes(), origin);
             true
@@ -275,8 +279,22 @@ pub(super) fn try_handle_ui_route(
             true
         }
         ("GET", "/api/audit") => {
+            let autofix = query.iter().find(|(k, _)| k == "autofix").map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
+            let val = if autofix {
+                let mut eng = write_eng(engine);
+                eng.audit_scene_autofix()
+            } else {
+                let snap = read_eng(engine).snapshot_for_read();
+                snap.audit_scene()
+            };
+            let bytes = serde_json::to_vec_pretty(&val).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
+            true
+        }
+        ("GET", "/api/anchors") => {
+            let filter = query.iter().find(|(k, _)| k == "id").map(|(_, v)| v.as_str());
             let snap = read_eng(engine).snapshot_for_read();
-            let bytes = serde_json::to_vec_pretty(&snap.audit_scene()).unwrap_or_default();
+            let bytes = serde_json::to_vec_pretty(&snap.object_anchors_json(filter)).unwrap_or_default();
             send_response(stream, "200 OK", "application/json", &bytes, origin);
             true
         }
@@ -342,9 +360,95 @@ pub(super) fn try_handle_ui_route(
                     return true;
                 }
             };
-            set_active_ui(spec.clone());
+            set_active_ui(spec.clone(), sse_tx);
             let zip = export_ui_pack_zip(&spec);
             send_download(stream, "meshforge_ui_pack.zip", "application/zip", &zip, origin);
+            true
+        }
+        ("GET", "/api/ui/spec") => {
+            send_response(stream, "200 OK", "text/plain; charset=utf-8", UI_COMPACT_SPEC.as_bytes(), origin);
+            true
+        }
+        ("GET", "/api/ui/active") => {
+            let spec = active_ui_spec().read().ok().and_then(|g| g.clone())
+                .unwrap_or_else(|| get_ui_template("armory_18").unwrap());
+            let bytes = serde_json::to_vec(&spec).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
+            true
+        }
+        ("POST", "/api/ui/dsl") => {
+            let raw = String::from_utf8_lossy(body);
+            let dsl = if raw.trim_start().starts_with('{') {
+                serde_json::from_str::<serde_json::Value>(&raw).ok()
+                    .and_then(|v| v.get("dsl").and_then(|s| s.as_str()).map(|s| s.to_string()))
+                    .unwrap_or_else(|| raw.to_string())
+            } else {
+                raw.to_string()
+            };
+            let reset = query.iter().find(|(k, _)| k == "reset").map(|(_, v)| v == "1" || v == "true").unwrap_or(false);
+            let (spec, rep) = if reset {
+                build_ui_from_dsl(&dsl)
+            } else {
+                let mut cur = active_ui_spec().read().ok().and_then(|g| g.clone())
+                    .unwrap_or_else(|| build_ui_from_dsl("").0);
+                let r = exec_ui_dsl(&mut cur, &dsl);
+                (cur, r)
+            };
+            let audit = audit_ui_spec(&spec);
+            set_active_ui(spec.clone(), sse_tx);
+            let out = json!({
+                "ok": true, "commands": rep.commands, "layers": rep.layers,
+                "cards": rep.cards, "canvas": [rep.canvas.0, rep.canvas.1],
+                "warnings": rep.warnings, "audit": audit, "spec": spec
+            });
+            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
+            true
+        }
+        ("POST", "/api/ui/audit") => {
+            let spec = if body.is_empty() {
+                active_ui_spec().read().ok().and_then(|g| g.clone())
+                    .unwrap_or_else(|| get_ui_template("armory_18").unwrap())
+            } else {
+                match serde_json::from_slice::<UiGridSpec>(body) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let msg = format!("Invalid UiGridSpec JSON: {}", e);
+                        send_response(stream, "400 Bad Request", "text/plain", msg.as_bytes(), origin);
+                        return true;
+                    }
+                }
+            };
+            let bytes = serde_json::to_vec_pretty(&audit_ui_spec(&spec)).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
+            true
+        }
+        ("POST", "/api/ui/export.svg") => {
+            let spec: UiGridSpec = match serde_json::from_slice(body) {
+                Ok(s) => s,
+                Err(e) => {
+                    let msg = format!("Invalid UiGridSpec JSON: {}", e);
+                    send_response(stream, "400 Bad Request", "text/plain", msg.as_bytes(), origin);
+                    return true;
+                }
+            };
+            set_active_ui(spec.clone(), sse_tx);
+            let svg = export_ui_svg(&spec);
+            send_download(stream, "meshforge_ui.svg", "image/svg+xml; charset=utf-8", svg.as_bytes(), origin);
+            true
+        }
+        ("POST", "/api/ui/export.html") => {
+            let spec: UiGridSpec = match serde_json::from_slice(body) {
+                Ok(s) => s,
+                Err(e) => {
+                    let msg = format!("Invalid UiGridSpec JSON: {}", e);
+                    send_response(stream, "400 Bad Request", "text/plain", msg.as_bytes(), origin);
+                    return true;
+                }
+            };
+            set_active_ui(spec.clone(), sse_tx);
+            let html = export_ui_html(&spec);
+            send_download(stream, "meshforge_ui.html", "text/html; charset=utf-8", html.as_bytes(), origin);
             true
         }
         _ => false,

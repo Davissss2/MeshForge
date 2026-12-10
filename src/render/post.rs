@@ -148,66 +148,104 @@ pub(super) fn apply_icon_drop_shadow(hdr: &mut [[f32; 3]], flags: &[u8], w: usiz
     }
 }
 
-// Dedicated Emissive-Only Bloom (skips cleanly if zero emissive pixels!)
-pub(super) fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w: usize, h: usize) {
-    if !em_buf.iter().any(|p| p[0] > 0.002 || p[1] > 0.002 || p[2] > 0.002) {
-        return;
-    }
-    let bw = (w / 4).max(16);
-    let bh = (h / 4).max(16);
-    let mut bright = vec![[0.0f32; 3]; bw * bh];
-
-    for by in 0..bh {
-        let sy0 = by * h / bh;
-        let sy1 = ((by + 1) * h / bh).min(h).max(sy0 + 1);
-        for bx in 0..bw {
-            let sx0 = bx * w / bw;
-            let sx1 = ((bx + 1) * w / bw).min(w).max(sx0 + 1);
+fn downsample_rgb(src: &[[f32; 3]], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<[f32; 3]> {
+    let mut dst = vec![[0.0f32; 3]; dw * dh];
+    for by in 0..dh {
+        let sy0 = by * sh / dh;
+        let sy1 = ((by + 1) * sh / dh).min(sh).max(sy0 + 1);
+        for bx in 0..dw {
+            let sx0 = bx * sw / dw;
+            let sx1 = ((bx + 1) * sw / dw).min(sw).max(sx0 + 1);
             let mut acc = [0.0f32; 3];
             let mut n = 0.0f32;
             for sy in sy0..sy1 {
                 for sx in sx0..sx1 {
-                    let p = em_buf[sy * w + sx];
+                    let p = src[sy * sw + sx];
                     acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2];
                     n += 1.0;
                 }
             }
             if n > 0.0 {
-                bright[by * bw + bx] = [acc[0] / n, acc[1] / n, acc[2] / n];
+                let inv = 1.0 / n;
+                dst[by * dw + bx] = [acc[0] * inv, acc[1] * inv, acc[2] * inv];
             }
         }
     }
+    dst
+}
 
-    let mut tmp = vec![[0.0f32; 3]; bw * bh];
+fn blur_separable_rgb(buf: &mut [[f32; 3]], w: usize, h: usize, passes: usize) {
+    let mut tmp = vec![[0.0f32; 3]; w * h];
     let weights = [0.10f32, 0.22, 0.36, 0.22, 0.10];
-    for _ in 0..3 {
-        for y in 0..bh {
-            for x in 0..bw {
+    for _ in 0..passes {
+        for y in 0..h {
+            let row = y * w;
+            for x in 0..w {
                 let mut acc = [0.0f32; 3];
                 for (k, &wt) in weights.iter().enumerate() {
-                    let sx = (x as i32 + k as i32 - 2).clamp(0, bw as i32 - 1) as usize;
-                    let c = bright[y * bw + sx];
+                    let sx = (x as i32 + k as i32 - 2).clamp(0, w as i32 - 1) as usize;
+                    let c = buf[row + sx];
                     acc[0] += c[0] * wt; acc[1] += c[1] * wt; acc[2] += c[2] * wt;
                 }
-                tmp[y * bw + x] = acc;
+                tmp[row + x] = acc;
             }
         }
-        for y in 0..bh {
-            for x in 0..bw {
+        for y in 0..h {
+            let row = y * w;
+            for x in 0..w {
                 let mut acc = [0.0f32; 3];
                 for (k, &wt) in weights.iter().enumerate() {
-                    let sy = (y as i32 + k as i32 - 2).clamp(0, bh as i32 - 1) as usize;
-                    let c = tmp[sy * bw + x];
+                    let sy = (y as i32 + k as i32 - 2).clamp(0, h as i32 - 1) as usize;
+                    let c = tmp[sy * w + x];
                     acc[0] += c[0] * wt; acc[1] += c[1] * wt; acc[2] += c[2] * wt;
                 }
-                bright[y * bw + x] = acc;
+                buf[row + x] = acc;
             }
         }
     }
+}
+
+#[inline]
+fn sample_bilinear_rgb(buf: &[[f32; 3]], bw: usize, bh: usize, fx: f32, fy: f32) -> [f32; 3] {
+    let x0 = (fx.floor() as usize).min(bw - 1);
+    let y0 = (fy.floor() as usize).min(bh - 1);
+    let x1 = (x0 + 1).min(bw - 1);
+    let y1 = (y0 + 1).min(bh - 1);
+    let tx = (fx - x0 as f32).clamp(0.0, 1.0);
+    let ty = (fy - y0 as f32).clamp(0.0, 1.0);
+    let c00 = buf[y0 * bw + x0];
+    let c10 = buf[y0 * bw + x1];
+    let c01 = buf[y1 * bw + x0];
+    let c11 = buf[y1 * bw + x1];
+    [
+        lerp_f32(lerp_f32(c00[0], c10[0], tx), lerp_f32(c01[0], c11[0], tx), ty),
+        lerp_f32(lerp_f32(c00[1], c10[1], tx), lerp_f32(c01[1], c11[1], tx), ty),
+        lerp_f32(lerp_f32(c00[2], c10[2], tx), lerp_f32(c01[2], c11[2], tx), ty),
+    ]
+}
+
+// 3-Level Multi-Scale Pyramid HDR Bloom + subtle radial chromatic fringe on intense VFX peaks!
+pub(super) fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w: usize, h: usize) {
+    if !em_buf.iter().any(|p| p[0] > 0.002 || p[1] > 0.002 || p[2] > 0.002) {
+        return;
+    }
+    let (w1, h1) = ((w / 2).max(16), (h / 2).max(16));
+    let (w2, h2) = ((w / 4).max(16), (h / 4).max(16));
+    let (w3, h3) = ((w / 8).max(8), (h / 8).max(8));
+
+    let mut mip1 = downsample_rgb(em_buf, w, h, w1, h1);
+    let mut mip2 = downsample_rgb(&mip1, w1, h1, w2, h2);
+    let mut mip3 = downsample_rgb(&mip2, w2, h2, w3, h3);
+
+    blur_separable_rgb(&mut mip1, w1, h1, 2);
+    blur_separable_rgb(&mut mip2, w2, h2, 3);
+    blur_separable_rgb(&mut mip3, w3, h3, 4);
 
     let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
     let rows_full = (h + threads - 1) / threads;
-    let bright_ref = &bright;
+    let m1_ref = &mip1;
+    let m2_ref = &mip2;
+    let m3_ref = &mip3;
     thread::scope(|scope| {
         let mut y0_row = 0usize;
         for h_chunk in hdr.chunks_mut(rows_full * w) {
@@ -215,29 +253,91 @@ pub(super) fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w:
             let band_h = h_chunk.len() / w;
             y0_row += band_h;
             scope.spawn(move || {
-                let inv_h = (bh - 1) as f32 / h as f32;
-                let inv_w = (bw - 1) as f32 / w as f32;
+                let (ih1, iw1) = ((h1 - 1) as f32 / h as f32, (w1 - 1) as f32 / w as f32);
+                let (ih2, iw2) = ((h2 - 1) as f32 / h as f32, (w2 - 1) as f32 / w as f32);
+                let (ih3, iw3) = ((h3 - 1) as f32 / h as f32, (w3 - 1) as f32 / w as f32);
+                let cx = w as f32 * 0.5;
+                let cy = h as f32 * 0.5;
                 for ly in 0..band_h {
                     let y = start_y + ly;
-                    let fy = y as f32 * inv_h;
-                    let y0 = fy.floor() as usize;
-                    let y1 = (y0 + 1).min(bh - 1);
-                    let ty = fy - y0 as f32;
+                    let fy1 = y as f32 * ih1;
+                    let fy2 = y as f32 * ih2;
+                    let fy3 = y as f32 * ih3;
+                    let ny = (y as f32 - cy) / cy.max(1.0);
                     let row = ly * w;
                     for x in 0..w {
-                        let fx = x as f32 * inv_w;
-                        let x0 = fx.floor() as usize;
-                        let x1 = (x0 + 1).min(bw - 1);
-                        let tx = fx - x0 as f32;
-                        let c00 = bright_ref[y0 * bw + x0];
-                        let c10 = bright_ref[y0 * bw + x1];
-                        let c01 = bright_ref[y1 * bw + x0];
-                        let c11 = bright_ref[y1 * bw + x1];
+                        let fx1 = x as f32 * iw1;
+                        let fx2 = x as f32 * iw2;
+                        let fx3 = x as f32 * iw3;
+                        let b1 = sample_bilinear_rgb(m1_ref, w1, h1, fx1, fy1);
+                        let b2 = sample_bilinear_rgb(m2_ref, w2, h2, fx2, fy2);
+                        let b3 = sample_bilinear_rgb(m3_ref, w3, h3, fx3, fy3);
+                        // Subtle chromatic dispersion on wide halo only (crisp center, cinematic fringe on HDR VFX)
+                        let nx = (x as f32 - cx) / cx.max(1.0);
+                        let ca_r = sample_bilinear_rgb(m2_ref, w2, h2, (fx2 + nx * 0.85).clamp(0.0, (w2 - 1) as f32), (fy2 + ny * 0.85).clamp(0.0, (h2 - 1) as f32))[0];
+                        let ca_b = sample_bilinear_rgb(m2_ref, w2, h2, (fx2 - nx * 0.85).clamp(0.0, (w2 - 1) as f32), (fy2 - ny * 0.85).clamp(0.0, (h2 - 1) as f32))[2];
                         let p = &mut h_chunk[row + x];
-                        for c in 0..3 {
-                            let bval = lerp_f32(lerp_f32(c00[c], c10[c], tx), lerp_f32(c01[c], c11[c], tx), ty);
-                            p[c] += bval * 0.95;
+                        p[0] += b1[0] * 0.42 + (b2[0] * 0.72 + ca_r * 0.28) * 0.56 + b3[0] * 0.62;
+                        p[1] += b1[1] * 0.42 + b2[1] * 0.56 + b3[1] * 0.62;
+                        p[2] += b1[2] * 0.42 + (b2[2] * 0.72 + ca_b * 0.28) * 0.56 + b3[2] * 0.62;
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Volumetric atmospheric light scattering / god-ray glow around active point/VFX lights when fog is enabled
+pub(super) fn apply_volumetric_light_glow(
+    hdr: &mut [[f32; 3]],
+    depth: &[f32],
+    w: usize,
+    h: usize,
+    screen_lights: &[(f32, f32, f32, [f32; 3], f32)], // (sx, sy, sz, col, strength)
+    fog_density: f32,
+) {
+    if screen_lights.is_empty() || fog_density <= 0.002 {
+        return;
+    }
+    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
+    let rows_full = (h + threads - 1) / threads;
+    let wf = w as f32;
+    let hf = h as f32;
+    let rad_norm = (wf.min(hf) * 0.32).max(24.0);
+    let inv_rad = 1.0 / rad_norm;
+    let dens = (fog_density * 5.0).clamp(0.08, 1.0);
+    thread::scope(|scope| {
+        let mut y0_row = 0usize;
+        for (h_chunk, z_chunk) in hdr.chunks_mut(rows_full * w).zip(depth.chunks(rows_full * w)) {
+            let start_y = y0_row;
+            let band_h = h_chunk.len() / w;
+            y0_row += band_h;
+            scope.spawn(move || {
+                for ly in 0..band_h {
+                    let y = (start_y + ly) as f32 + 0.5;
+                    let row = ly * w;
+                    for x in 0..w {
+                        let xf = x as f32 + 0.5;
+                        let lidx = row + x;
+                        let zbuf = z_chunk[lidx];
+                        let mut add = [0.0f32; 3];
+                        for &(lx, ly_s, lz, lcol, lstr) in screen_lights {
+                            let dx = (xf - lx) * inv_rad;
+                            let dy = (y - ly_s) * inv_rad;
+                            let d2 = dx * dx + dy * dy;
+                            if d2 > 2.2 { continue; }
+                            // Radial falloff + subtle angular shaft modulation
+                            let ang = dy.atan2(dx);
+                            let shafts = 0.78 + 0.22 * (ang * 7.0).sin().abs();
+                            let occ = if zbuf < lz { 0.35 } else { 1.0 };
+                            let g = (1.0 / (1.0 + d2 * 9.5) - 0.045).max(0.0) * lstr * dens * shafts * occ;
+                            add[0] += lcol[0] * g;
+                            add[1] += lcol[1] * g;
+                            add[2] += lcol[2] * g;
                         }
+                        h_chunk[lidx][0] += add[0];
+                        h_chunk[lidx][1] += add[1];
+                        h_chunk[lidx][2] += add[2];
                     }
                 }
             });

@@ -3,11 +3,27 @@ use std::sync::Mutex;
 use std::thread;
 
 use crate::math::{clamp01, lerp_f32, Mat4, Vec3};
-use crate::particles::evaluate_emitter;
+use crate::particles::evaluate_emitter_at;
 use crate::scene::SceneEngine;
+use crate::vfx::VfxFrame;
 use super::env::sample_vfx_bilinear;
 use super::shade::{shade_opaque_strip, StripShadeCtx};
 use super::{PreparedRenderScene, PreparedTri};
+
+#[inline]
+fn ndc_z_to_view_z(z: f32) -> f32 {
+    // Matches Mat4::perspective(near=0.1, far=200.0): z_ndc = (f+n)/(n-f) + 2fn/((n-f)*z_view)
+    // OpenGL clip z in [-1, 1] -> positive linear distance from camera
+    if !z.is_finite() { return 200.0; }
+    let denom = 200.1 - z * 199.9;
+    if denom.abs() < 1e-5 { 200.0 } else { (40.0 / denom).clamp(0.1, 200.0) }
+}
+
+#[inline]
+fn smoothstep01(t: f32) -> f32 {
+    let x = clamp01(t);
+    x * x * (3.0 - 2.0 * x)
+}
 
 pub(super) fn render_hdr_from_scene(
     engine: &SceneEngine,
@@ -88,11 +104,16 @@ pub(super) fn render_hdr_from_scene(
                 up.cross(fn_v).norm()
             };
 
+            let vc = if obj.vcols.len() == obj.wpos.len() {
+                [obj.vcols[i0], obj.vcols[i1], obj.vcols[i2]]
+            } else {
+                [[1.0; 3]; 3]
+            };
             let prepared = PreparedTri {
                 sx: [sx0, sx1, sx2], sy: [sy0, sy1, sy2], sz: [sz0, sz1, sz2],
                 inv_w: [iw0, iw1, iw2], inv_area: 1.0 / area,
                 min_x, max_x, min_y, max_y,
-                wp: [p0, p1, p2], wn: [obj.wnrm[i0], obj.wnrm[i1], obj.wnrm[i2]], wt, uv: [uv0, uv1, uv2], mat_idx,
+                wp: [p0, p1, p2], wn: [obj.wnrm[i0], obj.wnrm[i1], obj.wnrm[i2]], wt, uv: [uv0, uv1, uv2], vc, mat_idx,
                 is_outline: false,
             };
             if is_fx { fx_tris.push(prepared); } else { tris.push(prepared); }
@@ -145,7 +166,7 @@ pub(super) fn render_hdr_from_scene(
                     inv_w: [iw0, iw1, iw2], inv_area: 1.0 / area,
                     min_x, max_x, min_y, max_y,
                     wp: [op0, op1, op2], wn: [n0, n1, n2], wt: Vec3::new(1.0, 0.0, 0.0),
-                    uv: [[0.0; 2]; 3], mat_idx, is_outline: true,
+                    uv: [[0.0; 2]; 3], vc: [[1.0; 3]; 3], mat_idx, is_outline: true,
                 });
             }
         }
@@ -183,6 +204,7 @@ pub(super) fn render_hdr_from_scene(
     let fx_bins_ref = &fx_bins;
     let mats_ref = &scene.mats;
     let lights_ref = &scene.lights;
+    let fog_opt = scene.fog;
     let sm_ref = &scene.shadow_map;
     let env_ref = &scene.env;
     let key_dir = scene.key_dir;
@@ -193,10 +215,33 @@ pub(super) fn render_hdr_from_scene(
     let floor_max_r = srad * 4.2 + 3.0;
     let floor_max_r2 = floor_max_r * floor_max_r;
 
-    // Pre-project 3D physics particles with screen-space velocity vectors
-    let mut screen_particles: Vec<(f32, f32, f32, f32, f32, f32, [f32; 3], f32, bool, u8, f32)> = Vec::new();
+    // Pre-project 3D physics particles with screen-space velocity vectors & optional VFX texture
+    struct ScreenParticle<'a> {
+        sx: f32,
+        sy: f32,
+        sz: f32,
+        rad: f32,
+        dir_x: f32,
+        dir_y: f32,
+        rgb: [f32; 3],
+        alpha: f32,
+        additive: bool,
+        style: u8,
+        rot: f32,
+        vfx: Option<&'a VfxFrame>,
+    }
+    let mut screen_particles: Vec<ScreenParticle<'_>> = Vec::new();
     for em in &engine.state.emitters {
-        for p in evaluate_emitter(em, scene.cur_t) {
+        if em.mesh_kind.is_some() { continue; }
+        let origin = em
+            .parent
+            .as_deref()
+            .and_then(|p| engine.resolve_anchor_world_pos_at(p, scene.cur_t))
+            .map(|v| v.to_arr())
+            .unwrap_or(em.pos);
+        let Some(em_t) = engine.resolved_emitter_time_at(em, scene.cur_t) else { continue; };
+        let em_vfx = em.vfx.as_deref().and_then(|vid| scene.emitter_vfx.get(vid)).map(|a| a.as_ref());
+        for p in evaluate_emitter_at(em, em_t, origin) {
             let clip = vp.transform_vec4(p.pos[0], p.pos[1], p.pos[2], 1.0);
             if clip[3] <= 0.1 { continue; }
             let iw = 1.0 / clip[3];
@@ -210,10 +255,14 @@ pub(super) fn render_hdr_from_scene(
             } else { (0.0, -1.0) };
             let dl = (dir_x * dir_x + dir_y * dir_y).sqrt();
             if dl > 1e-3 { dir_x /= dl; dir_y /= dl; } else { dir_x = 0.0; dir_y = -1.0; }
-            let rad_px = ((p.size * hf) / (2.0 * clip[3] * tan_half_fov)).clamp(2.0, wf * 0.16);
-            let bound = if p.style == 0 { rad_px * 2.6 } else { rad_px * 1.5 };
+            let rad_px = ((p.size * hf) / (2.0 * clip[3] * tan_half_fov)).clamp(2.0, wf * 0.18);
+            let bound = if em_vfx.is_some() { rad_px * 1.45 } else if p.style == 0 { rad_px * 2.6 } else { rad_px * 1.5 };
             if sx + bound < 0.0 || sx - bound >= wf || sy + bound < 0.0 || sy - bound >= hf { continue; }
-            screen_particles.push((sx, sy, sz, rad_px, dir_x, dir_y, p.rgb_lin, p.alpha, p.additive, p.style, p.rot));
+            screen_particles.push(ScreenParticle {
+                sx, sy, sz, rad: rad_px, dir_x, dir_y,
+                rgb: p.rgb_lin, alpha: p.alpha, additive: p.additive, style: p.style, rot: p.rot,
+                vfx: em_vfx,
+            });
         }
     }
     let particles_ref = &screen_particles;
@@ -285,7 +334,7 @@ pub(super) fn render_hdr_from_scene(
                             w, y_start, band_h, inv_w_f, inv_h_f, aspect, tan_half_fov,
                             eye, cam_fwd, cam_right, cam_up, vp, key_dir,
                             show_studio_floor, floor_y, scenter, srad, floor_max_r, floor_max_r2,
-                            tris: tris_ref, mats: mats_ref, lights: lights_ref, env: env_ref, sm: sm_ref,
+                            tris: tris_ref, mats: mats_ref, lights: lights_ref, fog: fog_opt, env: env_ref, sm: sm_ref,
                         },
                         &tri_ids,
                         &bary0,
@@ -296,7 +345,9 @@ pub(super) fn render_hdr_from_scene(
                         fl_chunk,
                     );
 
-                    // Pass 1C: AAA Layered VFX Additive & Alpha Blending Pass (binned + incremental barycentrics!)
+                    // Pass 1C: AAA Layered VFX Additive, Alpha, Soft Depth-Fade, Fresnel Rim & Screen-Space Refraction!
+                    let has_refract = fx_bins_ref[strip_idx].iter().any(|&ti| mats_ref[fx_tris_ref[ti as usize].mat_idx].blend == 3);
+                    let hdr_bg_snap: Vec<[f32; 3]> = if has_refract { hdr_chunk.to_vec() } else { Vec::new() };
                     for &ti in &fx_bins_ref[strip_idx] {
                         let tri = &fx_tris_ref[ti as usize];
                         let mat = &mats_ref[tri.mat_idx];
@@ -317,17 +368,27 @@ pub(super) fn render_hdr_from_scene(
                                 if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
                                     let z = w0 * tri.sz[0] + w1 * tri.sz[1] + w2 * tri.sz[2];
                                     let lidx = row_off + px;
-                                    if z < z_chunk[lidx] && z >= -1.0 {
+                                    let z_bg = z_chunk[lidx];
+                                    if z < z_bg && z >= -1.0 {
                                         let pc0 = w0 * tri.inv_w[0];
                                         let pc1 = w1 * tri.inv_w[1];
                                         let pc2 = w2 * tri.inv_w[2];
                                         let inv_pc = 1.0 / (pc0 + pc1 + pc2).max(1e-8);
                                         let (b0, b1, b2) = (pc0 * inv_pc, pc1 * inv_pc, pc2 * inv_pc);
 
+                                        // Soft depth-fade against opaque geometry (eliminates ugly hard clipping seams!)
+                                        let soft_k = if mat.soft_fade > 0.005 && z_bg.is_finite() {
+                                            let dz = (ndc_z_to_view_z(z_bg) - ndc_z_to_view_z(z)).max(0.0);
+                                            smoothstep01(dz / mat.soft_fade)
+                                        } else {
+                                            1.0
+                                        };
+                                        if soft_k <= 0.003 { w0 += dw0_dx; w1 += dw1_dx; continue; }
+
                                         let u = (tri.uv[0][0] * b0 + tri.uv[1][0] * b1 + tri.uv[2][0] * b2) * mat.uv_scale[0];
                                         let v = (tri.uv[0][1] * b0 + tri.uv[1][1] * b1 + tri.uv[2][1] * b2) * mat.uv_scale[1];
 
-                                        let (rgb, alpha) = if let Some(ref vf) = mat.vfx {
+                                        let (mut rgb, alpha) = if let Some(ref vf) = mat.vfx {
                                             sample_vfx_bilinear(vf, u, v)
                                         } else {
                                             let e_rgb = [
@@ -337,7 +398,48 @@ pub(super) fn render_hdr_from_scene(
                                             ];
                                             (e_rgb, mat.opacity)
                                         };
-                                        let a = clamp01(alpha * mat.opacity);
+
+                                        // Fresnel rim glow for energy shields, plasma orbs, beams & distortion shells
+                                        let mut fres_rim = 0.0f32;
+                                        if mat.fresnel > 0.005 || mat.blend == 3 {
+                                            let wp = tri.wp[0] * b0 + tri.wp[1] * b1 + tri.wp[2] * b2;
+                                            let wn = (tri.wn[0] * b0 + tri.wn[1] * b1 + tri.wn[2] * b2).norm();
+                                            let vdir = (eye - wp).norm();
+                                            let ndv = wn.dot(vdir).abs().clamp(0.0, 1.0);
+                                            fres_rim = (1.0 - ndv).powf(2.4);
+                                            if mat.fresnel > 0.005 {
+                                                let boost = 1.0 + fres_rim * mat.fresnel * 2.2;
+                                                rgb[0] *= boost; rgb[1] *= boost; rgb[2] *= boost;
+                                            }
+                                        }
+
+                                        // Screen-space heat-haze / shockwave refraction pass!
+                                        if mat.blend == 3 {
+                                            let mask = clamp01((alpha.max(fres_rim * 0.85)) * mat.opacity * soft_k);
+                                            if mask > 0.01 && !hdr_bg_snap.is_empty() {
+                                                let wn = (tri.wn[0] * b0 + tri.wn[1] * b1 + tri.wn[2] * b2).norm();
+                                                let nx_s = wn.dot(cam_right);
+                                                let ny_s = -wn.dot(cam_up);
+                                                let rip = ((u * 18.0 + scene.cur_t * 6.0).sin() * 0.35 + (v * 18.0 - scene.cur_t * 5.0).cos() * 0.35) * 0.4;
+                                                let amp = mat.refract * (w as f32 * 0.032) * mask;
+                                                let sx = (px as i32 + ((nx_s + rip) * amp) as i32).clamp(0, w as i32 - 1) as usize;
+                                                let sy = (ly as i32 + ((ny_s - rip) * amp) as i32).clamp(0, band_h as i32 - 1) as usize;
+                                                let refr = hdr_bg_snap[sy * w + sx];
+                                                // Subtle glass/plasma rim tint on top of refracted background
+                                                let rim_tint = fres_rim * 0.35 * mask;
+                                                hdr_chunk[lidx][0] = lerp_f32(hdr_chunk[lidx][0], refr[0], mask) + rgb[0] * rim_tint;
+                                                hdr_chunk[lidx][1] = lerp_f32(hdr_chunk[lidx][1], refr[1], mask) + rgb[1] * rim_tint;
+                                                hdr_chunk[lidx][2] = lerp_f32(hdr_chunk[lidx][2], refr[2], mask) + rgb[2] * rim_tint;
+                                                if rim_tint > 0.02 {
+                                                    em_chunk[lidx][0] += rgb[0] * rim_tint * 0.6;
+                                                    em_chunk[lidx][1] += rgb[1] * rim_tint * 0.6;
+                                                    em_chunk[lidx][2] += rgb[2] * rim_tint * 0.6;
+                                                }
+                                            }
+                                            w0 += dw0_dx; w1 += dw1_dx; continue;
+                                        }
+
+                                        let a = clamp01((alpha + fres_rim * mat.fresnel * 0.25) * mat.opacity * soft_k);
                                         if a > 0.004 && rgb[0].is_finite() && rgb[1].is_finite() && rgb[2].is_finite() {
                                             let rgb = [rgb[0].clamp(0.0, 20.0), rgb[1].clamp(0.0, 20.0), rgb[2].clamp(0.0, 20.0)];
                                             if mat.blend == 2 {
@@ -364,28 +466,59 @@ pub(super) fn render_hdr_from_scene(
                         }
                     }
 
-                    // Pass 1D: AAA Stylized 3D Physics Particles
-                    for &(sx, sy, sz, rad, dir_x, dir_y, rgb, alpha, additive, style, rot) in particles_ref {
-                        let bound = if style == 0 { rad * 2.6 } else { rad * 1.45 };
-                        if (sy + bound) < y_start as f32 || (sy - bound) >= y_end as f32 { continue; }
-                        let min_y = (sy - bound).floor().max(y_start as f32) as usize;
-                        let max_y = (sy + bound).ceil().min((y_end - 1) as f32) as usize;
+                    // Pass 1D: AAA Stylized & Textured 3D Physics Particles (with Soft Depth-Fade!)
+                    for sp in particles_ref {
+                        let bound = if sp.vfx.is_some() { sp.rad * 1.45 } else if sp.style == 0 { sp.rad * 2.6 } else { sp.rad * 1.45 };
+                        if (sp.sy + bound) < y_start as f32 || (sp.sy - bound) >= y_end as f32 { continue; }
+                        let min_y = (sp.sy - bound).floor().max(y_start as f32) as usize;
+                        let max_y = (sp.sy + bound).ceil().min((y_end - 1) as f32) as usize;
                         if min_y > max_y { continue; }
-                        let min_x = (sx - bound).floor().max(0.0) as usize;
-                        let max_x = (sx + bound).ceil().min((w - 1) as f32) as usize;
-                        let inv_r = 1.0 / rad.max(1.0);
-                        let (sr, cr) = rot.sin_cos();
+                        let min_x = (sp.sx - bound).floor().max(0.0) as usize;
+                        let max_x = (sp.sx + bound).ceil().min((w - 1) as f32) as usize;
+                        let inv_r = 1.0 / sp.rad.max(1.0);
+                        let (sr, cr) = sp.rot.sin_cos();
+                        let p_vz = ndc_z_to_view_z(sp.sz);
                         for py in min_y..=max_y {
                             let ly = py - y_start;
-                            let dy = py as f32 + 0.5 - sy;
+                            let dy = py as f32 + 0.5 - sp.sy;
                             for px in min_x..=max_x {
-                                let dx = px as f32 + 0.5 - sx;
+                                let dx = px as f32 + 0.5 - sp.sx;
                                 let lidx = ly * w + px;
-                                if sz >= z_chunk[lidx] { continue; }
-                                let shape_v = match style {
+                                let z_bg = z_chunk[lidx];
+                                if sp.sz >= z_bg { continue; }
+                                let soft_k = if z_bg.is_finite() {
+                                    smoothstep01(((ndc_z_to_view_z(z_bg) - p_vz).max(0.0)) / 0.32)
+                                } else {
+                                    1.0
+                                };
+                                if soft_k <= 0.005 { continue; }
+
+                                if let Some(vf) = sp.vfx {
+                                    let rx = (dx * cr - dy * sr) * inv_r;
+                                    let ry = (dx * sr + dy * cr) * inv_r;
+                                    if rx.abs() > 1.0 || ry.abs() > 1.0 { continue; }
+                                    let (vrgb, va) = sample_vfx_bilinear(vf, rx * 0.5 + 0.5, ry * 0.5 + 0.5);
+                                    let a = clamp01(va * sp.alpha * soft_k);
+                                    if a <= 0.004 { continue; }
+                                    if sp.additive {
+                                        hdr_chunk[lidx][0] += vrgb[0] * a;
+                                        hdr_chunk[lidx][1] += vrgb[1] * a;
+                                        hdr_chunk[lidx][2] += vrgb[2] * a;
+                                        em_chunk[lidx][0] += vrgb[0] * a * 0.75;
+                                        em_chunk[lidx][1] += vrgb[1] * a * 0.75;
+                                        em_chunk[lidx][2] += vrgb[2] * a * 0.75;
+                                    } else {
+                                        hdr_chunk[lidx][0] = lerp_f32(hdr_chunk[lidx][0], vrgb[0], a);
+                                        hdr_chunk[lidx][1] = lerp_f32(hdr_chunk[lidx][1], vrgb[1], a);
+                                        hdr_chunk[lidx][2] = lerp_f32(hdr_chunk[lidx][2], vrgb[2], a);
+                                    }
+                                    continue;
+                                }
+
+                                let shape_v = match sp.style {
                                     0 => {
-                                        let along = (dx * dir_x + dy * dir_y) * inv_r;
-                                        let across = (-dx * dir_y + dy * dir_x) * inv_r;
+                                        let along = (dx * sp.dir_x + dy * sp.dir_y) * inv_r;
+                                        let across = (-dx * sp.dir_y + dy * sp.dir_x) * inv_r;
                                         let len_t = (along / 2.4).abs();
                                         let wid_t = (across / (0.28 * (1.0 - len_t * 0.75).max(0.1))).abs();
                                         let d = len_t + wid_t;
@@ -407,7 +540,7 @@ pub(super) fn render_hdr_from_scene(
                                         let r = (rx * rx + ry * ry).sqrt();
                                         if r >= 1.35 { 0.0 } else {
                                             let ang = ry.atan2(rx);
-                                            let lobe = 0.82 + 0.24 * (ang * 3.0 + rot).sin() + 0.14 * (ang * 5.0 - rot * 1.3).cos();
+                                            let lobe = 0.82 + 0.24 * (ang * 3.0 + sp.rot).sin() + 0.14 * (ang * 5.0 - sp.rot * 1.3).cos();
                                             let wisp = (1.0 - (r / lobe)).max(0.0);
                                             wisp * wisp * 0.65
                                         }
@@ -420,19 +553,19 @@ pub(super) fn render_hdr_from_scene(
                                     }
                                 };
                                 if shape_v <= 0.004 { continue; }
-                                let a = clamp01(alpha * shape_v);
-                                let hot = if additive && shape_v > 0.62 { (shape_v - 0.62) * 1.6 } else { 0.0 };
-                                if additive {
-                                    hdr_chunk[lidx][0] += (rgb[0] + hot) * a;
-                                    hdr_chunk[lidx][1] += (rgb[1] + hot) * a;
-                                    hdr_chunk[lidx][2] += (rgb[2] + hot * 0.9) * a;
-                                    em_chunk[lidx][0] += rgb[0] * a * 0.75;
-                                    em_chunk[lidx][1] += rgb[1] * a * 0.75;
-                                    em_chunk[lidx][2] += rgb[2] * a * 0.75;
+                                let a = clamp01(sp.alpha * shape_v * soft_k);
+                                let hot = if sp.additive && shape_v > 0.62 { (shape_v - 0.62) * 1.6 } else { 0.0 };
+                                if sp.additive {
+                                    hdr_chunk[lidx][0] += (sp.rgb[0] + hot) * a;
+                                    hdr_chunk[lidx][1] += (sp.rgb[1] + hot) * a;
+                                    hdr_chunk[lidx][2] += (sp.rgb[2] + hot * 0.9) * a;
+                                    em_chunk[lidx][0] += sp.rgb[0] * a * 0.75;
+                                    em_chunk[lidx][1] += sp.rgb[1] * a * 0.75;
+                                    em_chunk[lidx][2] += sp.rgb[2] * a * 0.75;
                                 } else {
-                                    hdr_chunk[lidx][0] = lerp_f32(hdr_chunk[lidx][0], rgb[0], a);
-                                    hdr_chunk[lidx][1] = lerp_f32(hdr_chunk[lidx][1], rgb[1], a);
-                                    hdr_chunk[lidx][2] = lerp_f32(hdr_chunk[lidx][2], rgb[2], a);
+                                    hdr_chunk[lidx][0] = lerp_f32(hdr_chunk[lidx][0], sp.rgb[0], a);
+                                    hdr_chunk[lidx][1] = lerp_f32(hdr_chunk[lidx][1], sp.rgb[1], a);
+                                    hdr_chunk[lidx][2] = lerp_f32(hdr_chunk[lidx][2], sp.rgb[2], a);
                                 }
                             }
                         }

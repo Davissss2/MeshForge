@@ -62,6 +62,9 @@ pub(super) struct TriShade {
     pub(super) uv0: [f32; 2],
     pub(super) uv1: [f32; 2],
     pub(super) uv2: [f32; 2],
+    pub(super) vc0: [f32; 3],
+    pub(super) vc1: [f32; 3],
+    pub(super) vc2: [f32; 3],
     pub(super) mat_idx: usize,
 }
 

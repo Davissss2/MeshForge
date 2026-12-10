@@ -5,18 +5,20 @@ mod raster;
 mod shade;
 mod shadow;
 
-pub use gif::{encode_animated_gif, render_anim_gif};
+pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex};
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::thread;
 
 use crate::math::{clamp01, Mat4, Vec3};
+use crate::mesh::create_primitive;
+use crate::particles::evaluate_emitter_at;
 use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
 use crate::vfx::{evaluate_vfx_frame, VfxFrame};
 use env::{aces_tonemap, srgb_lut, srgb_to_lin, RenderEnv};
-use post::{apply_emissive_bloom, apply_icon_drop_shadow, apply_ssao};
+use post::{apply_emissive_bloom, apply_icon_drop_shadow, apply_ssao, apply_volumetric_light_glow};
 use raster::render_hdr_from_scene;
 use shadow::{build_shadow_map, ShadowMap};
 
@@ -34,8 +36,28 @@ pub(super) struct PreparedTri {
     pub(super) wn: [Vec3; 3],
     pub(super) wt: Vec3,
     pub(super) uv: [[f32; 2]; 3],
+    pub(super) vc: [[f32; 3]; 3],
     pub(super) mat_idx: usize,
     pub(super) is_outline: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RenderLight {
+    pub(super) kind: u8, // 0=dir, 1=point, 2=area, 3=spot
+    pub(super) pos: Vec3, // dir vector if kind==0, world pos otherwise
+    pub(super) dir: Vec3, // aim direction (unit) for area/spot
+    pub(super) col: [f32; 3],
+    pub(super) intensity: f32,
+    pub(super) size: f32,
+    pub(super) cos_outer: f32,
+    pub(super) cos_inner: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RenderFog {
+    pub(super) col: [f32; 3],
+    pub(super) density: f32,
+    pub(super) height: f32,
 }
 
 pub(super) struct PreparedMat {
@@ -46,12 +68,22 @@ pub(super) struct PreparedMat {
     pub(super) metal: f32,
     pub(super) clearcoat: f32,
     pub(super) opacity: f32,
-    pub(super) blend: u8, // 0=opaque, 1=alpha, 2=add
+    pub(super) blend: u8, // 0=opaque, 1=alpha, 2=add, 3=refract
     pub(super) shade: u8, // 0=pbr, 1=toon, 2=unlit
     pub(super) outline: f32,
     pub(super) bloom: f32,
+    pub(super) soft_fade: f32,
+    pub(super) fresnel: f32,
+    pub(super) refract: f32,
     pub(super) bump_scale: f32,
     pub(super) uv_scale: [f32; 2],
+    pub(super) triplanar: bool,
+    pub(super) top_lin: [f32; 3],
+    pub(super) top_amt: f32,
+    pub(super) cav_lin: [f32; 3],
+    pub(super) cav_amt: f32,
+    pub(super) em_mask: u8, // 0=none, 1=high, 2=low, 3=edge
+    pub(super) em_thresh: f32,
     pub(super) tex: Option<Arc<TextureMaps>>,
     pub(super) vfx: Option<Arc<VfxFrame>>,
 }
@@ -61,6 +93,7 @@ struct PreparedWorldObj {
     wpos: Vec<Vec3>,
     wnrm: Vec<Vec3>,
     uvs: Vec<[f32; 2]>,
+    vcols: Vec<[f32; 3]>,
     indices: Vec<u32>,
     mat_idx: usize,
     is_fx: bool,
@@ -68,9 +101,11 @@ struct PreparedWorldObj {
 
 struct PreparedRenderScene {
     mats: Vec<PreparedMat>,
-    lights: Vec<(bool, Vec3, [f32; 3], f32)>,
+    lights: Vec<RenderLight>,
+    fog: Option<RenderFog>,
     key_dir: Vec3,
     objs: Vec<PreparedWorldObj>,
+    emitter_vfx: HashMap<String, Arc<VfxFrame>>,
     shadow_map: ShadowMap,
     bmin: Vec3,
     bmax: Vec3,
@@ -101,7 +136,9 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 arc
             })
         });
-        let blend = if vfx_frame.is_some() {
+        let blend = if mat.blend == "refract" || mat.refract > 0.001 {
+            3
+        } else if vfx_frame.is_some() {
             if mat.blend == "alpha" { 1 } else { 2 }
         } else if mat.blend == "add" {
             2
@@ -110,16 +147,24 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
         } else {
             0
         };
-        let eff_opacity = if mat.transmission > 0.05 { (1.0 - mat.transmission * 0.72).clamp(0.18, 0.92) } else { mat.opacity.clamp(0.0, 1.0) };
+        let (col_ov, anim_em_int, anim_opacity) = engine.resolved_material_at(mat, cur_t);
+        let eff_opacity = if mat.transmission > 0.05 { (1.0 - mat.transmission * 0.72).clamp(0.18, 0.92) } else { anim_opacity.clamp(0.0, 1.0) };
         let shade = match mat.shade.as_str() {
             "unlit" | "flat" | "pixel" => 2,
             "toon" | "cel" => 1,
             _ => 0,
         };
+        let em_mask = match mat.em_mask.as_deref() {
+            Some("high") | Some("bright") => 1,
+            Some("low") | Some("dark") => 2,
+            Some("edge") | Some("rim") => 3,
+            _ => 0,
+        };
+        let base_srgb = col_ov.unwrap_or_else(|| hex_to_rgb_f32(&mat.color));
         mats.push(PreparedMat {
-            base_lin: srgb_to_lin(hex_to_rgb_f32(&mat.color)),
+            base_lin: srgb_to_lin(base_srgb),
             em_lin: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
-            em_int: mat.emissive_intensity,
+            em_int: anim_em_int,
             rough: mat.roughness.clamp(0.06, 1.0),
             metal: mat.metallic.clamp(0.0, 1.0),
             clearcoat: mat.clearcoat.clamp(0.0, 1.0),
@@ -128,8 +173,18 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             shade,
             outline: mat.outline.max(0.0),
             bloom: mat.bloom.clamp(0.0, 3.0),
+            soft_fade: mat.soft_fade.clamp(0.0, 3.0),
+            fresnel: mat.fresnel.clamp(0.0, 5.0),
+            refract: mat.refract.clamp(0.0, 2.0),
             bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
             uv_scale: mat.uv_scale,
+            triplanar: mat.triplanar,
+            top_lin: mat.top_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
+            top_amt: if mat.top_color.is_some() { mat.top_amount.clamp(0.0, 1.0) } else { 0.0 },
+            cav_lin: mat.cavity_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
+            cav_amt: if mat.cavity_color.is_some() { mat.cavity_amount.clamp(0.0, 1.0) } else { 0.0 },
+            em_mask,
+            em_thresh: mat.em_thresh.clamp(0.05, 0.98),
             tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
             vfx: vfx_frame,
         });
@@ -140,22 +195,48 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             base_lin: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
             em_lin: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1, clearcoat: 0.0,
             opacity: 1.0, blend: 0, shade: 0, outline: 0.0, bloom: 1.0,
-            bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None, vfx: None,
+            soft_fade: 0.38, fresnel: 0.0, refract: 0.0,
+            bump_scale: 0.0, uv_scale: [1.0, 1.0], triplanar: false,
+            top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0,
+            em_mask: 0, em_thresh: 0.55, tex: None, vfx: None,
         });
     }
 
-    let lights: Vec<(bool, Vec3, [f32; 3], f32)> = engine
+    let mut lights: Vec<RenderLight> = engine
         .state
         .lights
         .iter()
         .map(|l| {
-            let is_dir = l.kind == "dir";
-            let lp = Vec3::from_arr(l.pos);
-            let p_or_dir = if is_dir { lp.norm() } else { lp };
-            (is_dir, p_or_dir, srgb_to_lin(hex_to_rgb_f32(&l.color)), l.intensity * 2.1)
+            let kind = match l.kind.as_str() {
+                "dir" => 0u8,
+                "area" => 2u8,
+                "spot" => 3u8,
+                _ => 1u8,
+            };
+            let (l_pos, l_col_ov, l_int) = engine.resolved_light_at(l, cur_t);
+            let lp = Vec3::from_arr(l_pos);
+            let lt = Vec3::from_arr(l.target);
+            let aim = (lt - lp).norm();
+            let half_a = (l.angle.clamp(5.0, 140.0) * 0.5).to_radians();
+            let col_srgb = l_col_ov.unwrap_or_else(|| hex_to_rgb_f32(&l.color));
+            RenderLight {
+                kind,
+                pos: if kind == 0 { lp.norm() } else { lp },
+                dir: if aim.len_sq() > 1e-4 { aim } else { Vec3::new(0.0, -1.0, 0.0) },
+                col: srgb_to_lin(col_srgb),
+                intensity: l_int * 2.1,
+                size: l.size.max(0.1),
+                cos_outer: half_a.cos(),
+                cos_inner: (half_a * 0.65).cos(),
+            }
         })
         .collect();
-    let key_dir = lights.first().map(|l| if l.0 { l.1 } else { l.1.norm() }).unwrap_or_else(|| Vec3::new(5.0, 9.0, 6.0).norm());
+    let fog = engine.state.fog.as_ref().map(|f| RenderFog {
+        col: srgb_to_lin(hex_to_rgb_f32(&f.color)),
+        density: f.density.clamp(0.0, 1.0),
+        height: f.height.max(0.2),
+    });
+    let key_dir = lights.first().map(|l| if l.kind == 0 { l.pos } else { l.pos.norm() }).unwrap_or_else(|| Vec3::new(5.0, 9.0, 6.0).norm());
 
     let built = engine.build_all_meshes();
     let est_tris: usize = built.iter().map(|(_, m, _)| m.indices.len() / 3).sum();
@@ -189,14 +270,175 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 shadow_tris.push((wpos[t[0] as usize], wpos[t[1] as usize], wpos[t[2] as usize]));
             }
         }
+        let vcols: Vec<[f32; 3]> = if mesh_arc.colors.len() == mesh_arc.positions.len() {
+            mesh_arc.colors.iter().map(|c| [c[0], c[1], c[2]]).collect()
+        } else {
+            Vec::new()
+        };
         objs.push(PreparedWorldObj {
             wpos,
             wnrm,
             uvs: mesh_arc.uvs.clone(),
+            vcols,
             indices: mesh_arc.indices.clone(),
             mat_idx,
             is_fx,
         });
+    }
+
+    // Auto-inject dynamic proxy point lights from active VFX meshes & emitters + instantiate 3D mesh debris particles
+    let mut emitter_vfx: HashMap<String, Arc<VfxFrame>> = HashMap::new();
+    let mut proxy_lights_added = 0usize;
+    for o in &objs {
+        if proxy_lights_added >= 6 { break; }
+        let m = &mats[o.mat_idx];
+        if o.is_fx && m.blend == 2 {
+            if let Some(ref vf) = m.vfx {
+                if !o.wpos.is_empty() {
+                    let mut csum = Vec3::ZERO;
+                    for &p in &o.wpos { csum = csum + p; }
+                    let center = csum * (1.0 / o.wpos.len() as f32);
+                    let mut rgb_acc = [0.0f32; 3];
+                    let step = (vf.hdr_emissive.len() / 64).max(1);
+                    let mut cnt = 0.0f32;
+                    for px in vf.hdr_emissive.iter().step_by(step) {
+                        rgb_acc[0] += px[0]; rgb_acc[1] += px[1]; rgb_acc[2] += px[2];
+                        cnt += 1.0;
+                    }
+                    if cnt > 0.0 {
+                        let avg = [rgb_acc[0] / cnt, rgb_acc[1] / cnt, rgb_acc[2] / cnt];
+                        let lum = (avg[0] * 0.3 + avg[1] * 0.59 + avg[2] * 0.11).min(3.0);
+                        if lum > 0.08 {
+                            let inv = 1.0 / lum.max(0.25);
+                            lights.push(RenderLight {
+                                kind: 1,
+                                pos: center,
+                                dir: Vec3::new(0.0, -1.0, 0.0),
+                                col: [(avg[0] * inv).min(1.5), (avg[1] * inv).min(1.5), (avg[2] * inv).min(1.5)],
+                                intensity: (lum * 1.45).clamp(0.35, 3.2),
+                                size: 0.6,
+                                cos_outer: 0.0,
+                                cos_inner: 0.5,
+                            });
+                            proxy_lights_added += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for em in &engine.state.emitters {
+        if !em.enabled { continue; }
+        let origin = em
+            .parent
+            .as_deref()
+            .and_then(|p| engine.resolve_anchor_world_pos_at(p, cur_t))
+            .map(|v| v.to_arr())
+            .unwrap_or(em.pos);
+        if let Some(ref vid) = em.vfx {
+            if !emitter_vfx.contains_key(vid) {
+                if let Some(cached) = vfx_dedup.get(vid.as_str()) {
+                    emitter_vfx.insert(vid.clone(), Arc::clone(cached));
+                } else if let Some(stack) = engine.state.vfx_stacks.get(vid) {
+                    let arc = Arc::new(evaluate_vfx_frame(stack, cur_t, 128));
+                    emitter_vfx.insert(vid.clone(), arc);
+                }
+            }
+        }
+        let Some(em_t) = engine.resolved_emitter_time_at(em, cur_t) else { continue; };
+        let samples = evaluate_emitter_at(em, em_t, origin);
+        if em.light_intensity > 0.02 && !samples.is_empty() && proxy_lights_added < 8 {
+            let c1 = srgb_to_lin(hex_to_rgb_f32(&em.c1));
+            let c2 = srgb_to_lin(hex_to_rgb_f32(&em.c2));
+            let col = [c1[0] * 0.6 + c2[0] * 0.4, c1[1] * 0.6 + c2[1] * 0.4, c1[2] * 0.6 + c2[2] * 0.4];
+            lights.push(RenderLight {
+                kind: 1,
+                pos: Vec3::from_arr(origin),
+                dir: Vec3::new(0.0, -1.0, 0.0),
+                col,
+                intensity: (em.light_intensity * 1.35).min(4.0),
+                size: 0.4,
+                cos_outer: 0.0,
+                cos_inner: 0.5,
+            });
+            proxy_lights_added += 1;
+        }
+        if let Some(ref mk) = em.mesh_kind {
+            if !samples.is_empty() {
+                let base_mesh = match mk.as_str() {
+                    "cube" | "box" => create_primitive("box", &["1".into(), "1".into(), "1".into()]),
+                    "ember" | "sphere" => create_primitive("ico", &["0.55".into(), "0".into()]),
+                    "rock" => create_primitive("ico", &["0.65".into(), "1".into()]),
+                    _ => create_primitive("pyramid", &["0.45".into(), "1.35".into(), "4".into()]),
+                };
+                let is_emissive = em.blend == "add";
+                let c1 = srgb_to_lin(hex_to_rgb_f32(&em.c1));
+                let m_idx = mats.len();
+                mats.push(PreparedMat {
+                    base_lin: c1,
+                    em_lin: if is_emissive { c1 } else { [0.0; 3] },
+                    em_int: if is_emissive { em.intensity * 0.7 } else { 0.0 },
+                    rough: if is_emissive { 0.25 } else { 0.72 },
+                    metal: 0.15,
+                    clearcoat: 0.0,
+                    opacity: 1.0,
+                    blend: 0,
+                    shade: 0,
+                    outline: 0.0,
+                    bloom: 1.0,
+                    soft_fade: 0.0,
+                    fresnel: 0.0,
+                    refract: 0.0,
+                    bump_scale: 0.0,
+                    uv_scale: [1.0, 1.0],
+                    triplanar: false,
+                    top_lin: [0.0; 3],
+                    top_amt: 0.0,
+                    cav_lin: [0.0; 3],
+                    cav_amt: 0.0,
+                    em_mask: 0,
+                    em_thresh: 0.55,
+                    tex: None,
+                    vfx: None,
+                });
+                let mut wpos = Vec::with_capacity(base_mesh.positions.len() * samples.len());
+                let mut wnrm = Vec::with_capacity(base_mesh.normals.len() * samples.len());
+                let mut uvs = Vec::with_capacity(base_mesh.uvs.len() * samples.len());
+                let mut indices = Vec::with_capacity(base_mesh.indices.len() * samples.len());
+                for p in samples.iter().take(96) {
+                    let wm = Mat4::from_trs(
+                        p.pos,
+                        [p.rot * 57.3, p.rot * 38.0, p.rot * 23.0],
+                        [p.size * 1.4, p.size * 1.4, p.size * 1.4],
+                    );
+                    let nm = wm.normal_matrix();
+                    let base_v = wpos.len() as u32;
+                    for &vp in &base_mesh.positions {
+                        let wp = wm.transform_point(Vec3::from_arr(vp));
+                        all_min = all_min.min(wp);
+                        all_max = all_max.max(wp);
+                        wpos.push(wp);
+                    }
+                    for &vn in &base_mesh.normals {
+                        wnrm.push(Mat4::transform_normal_with(&nm, Vec3::from_arr(vn)));
+                    }
+                    uvs.extend_from_slice(&base_mesh.uvs);
+                    for &idx in &base_mesh.indices {
+                        indices.push(base_v + idx);
+                    }
+                }
+                objs.push(PreparedWorldObj {
+                    wpos,
+                    wnrm,
+                    uvs,
+                    vcols: Vec::new(),
+                    indices,
+                    mat_idx: m_idx,
+                    is_fx: false,
+                });
+            }
+        }
     }
 
     let scenter = if shadow_tris.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
@@ -207,7 +449,7 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
     let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty() && !env.is_white;
 
     PreparedRenderScene {
-        mats, lights, key_dir, objs, shadow_map,
+        mats, lights, fog, key_dir, objs, emitter_vfx, shadow_map,
         bmin: if all_min.x <= all_max.x { all_min } else { Vec3::ZERO },
         bmax: if all_min.x <= all_max.x { all_max } else { Vec3::ZERO },
         scenter, srad, floor_y, show_studio_floor, env, cur_t,
@@ -233,6 +475,27 @@ fn render_rgba_from_scene(
     let is_white_env = scene.env.is_white;
     let (mut hdr, em_buf, depth, flags) = render_hdr_from_scene(engine, scene, rw, rh, eye, target, fov);
     apply_ssao(&mut hdr, &depth, &flags, rw, rh);
+    if let Some(fg) = scene.fog {
+        let cam_fwd = (target - eye).norm();
+        let base_right = cam_fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
+        let base_up = base_right.cross(cam_fwd).norm();
+        let view = Mat4::look_at(eye, target, base_up);
+        let proj = Mat4::perspective(fov, rw as f32 / rh as f32, 0.1, 200.0);
+        let vp = proj.mul(view);
+        let mut sl = Vec::new();
+        for l in &scene.lights {
+            if l.kind != 0 {
+                let c = vp.transform_vec4(l.pos.x, l.pos.y, l.pos.z, 1.0);
+                if c[3] > 0.1 {
+                    let iw = 1.0 / c[3];
+                    let sx = (c[0] * iw * 0.5 + 0.5) * rw as f32;
+                    let sy = (0.5 - c[1] * iw * 0.5) * rh as f32;
+                    sl.push((sx, sy, c[2] * iw, l.col, (l.intensity * 0.18).min(0.85)));
+                }
+            }
+        }
+        apply_volumetric_light_glow(&mut hdr, &depth, rw, rh, &sl, fg.density);
+    }
     apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
     if scene.env.is_icon {
         apply_icon_drop_shadow(&mut hdr, &flags, rw, rh);
@@ -334,14 +597,66 @@ pub fn render_png(engine: &SceneEngine, width: u32, height: u32) -> Vec<u8> {
 pub fn render_png_ex(engine: &SceneEngine, width: u32, height: u32, min_tex_res: u32, shadow_res: usize) -> Vec<u8> {
     let w = width.clamp(64, 3840);
     let h = height.clamp(64, 2160);
-    let (eye, tgt, fov) = engine.resolved_camera_at(engine.state.timeline.time);
+    let mut snap = engine.snapshot_for_read();
+    let (eye, tgt, fov, roll) = snap.resolved_camera_full_at(snap.state.timeline.time);
+    snap.state.camera.roll = roll;
     let rgba = render_rgba_with_cam_ex(
-        engine, w, h,
+        &snap, w, h,
         eye, tgt, fov,
         true,
         min_tex_res,
         shadow_res,
     );
+    encode_png(w, h, &rgba)
+}
+
+/// Sub-frame temporal motion blur accumulation (averages `sub_samples` across shutter window `[t - shutter_dt, t]`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_rgba_motion_blur_cam(
+    snap: &mut SceneEngine,
+    width: u32,
+    height: u32,
+    t_center: f32,
+    shutter_dt: f32,
+    sub_samples: usize,
+    turntable: bool,
+    base_ang: f32,
+    horiz: f32,
+    dur: f32,
+    min_tex_res: u32,
+    shadow_res: usize,
+) -> Vec<u8> {
+    let samples = sub_samples.clamp(2, 6);
+    let n_px = (width as usize) * (height as usize) * 4;
+    let mut acc = vec![0u32; n_px];
+    for s in 0..samples {
+        let f = s as f32 / (samples - 1) as f32;
+        let st = (t_center - shutter_dt * (1.0 - f)).max(0.0);
+        snap.state.timeline.time = st;
+        let (mut eye, tgt, fov, roll) = snap.resolved_camera_full_at(st);
+        snap.state.camera.roll = roll;
+        if turntable {
+            let u = (st / dur.max(0.1)).clamp(0.0, 1.0);
+            let ang = base_ang + u * std::f32::consts::TAU;
+            eye = Vec3::new(tgt.x + ang.cos() * horiz, eye.y, tgt.z + ang.sin() * horiz);
+        }
+        let rgba = render_rgba_with_cam_ex(snap, width, height, eye, tgt, fov, false, min_tex_res, shadow_res);
+        for (a, &v) in acc.iter_mut().zip(rgba.iter()) {
+            *a += v as u32;
+        }
+    }
+    let div = samples as u32;
+    acc.into_iter().map(|v| (v / div).min(255) as u8).collect()
+}
+
+pub fn render_png_motion_blur(engine: &SceneEngine, width: u32, height: u32, min_tex_res: u32, shadow_res: usize) -> Vec<u8> {
+    let w = width.clamp(64, 2048);
+    let h = height.clamp(64, 2048);
+    let mut snap = engine.snapshot_for_read();
+    let t = snap.state.timeline.time;
+    let fps = snap.state.timeline.fps.clamp(12.0, 60.0);
+    let dur = snap.state.timeline.duration.max(0.1);
+    let rgba = render_rgba_motion_blur_cam(&mut snap, w, h, t, 0.5 / fps, 4, false, 0.0, 1.0, dur, min_tex_res, shadow_res);
     encode_png(w, h, &rgba)
 }
 
@@ -529,4 +844,153 @@ pub fn render_anim_spritesheet_png(
         }
     }
     encode_png(full_w as u32, full_h as u32, &sheet)
+}
+
+fn glyph_3x5(ch: char) -> [u8; 5] {
+    match ch {
+        '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        '3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        '5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        '7' => [0b111, 0b001, 0b010, 0b010, 0b010],
+        '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        '.' => [0b000, 0b000, 0b000, 0b000, 0b010],
+        's' | 'S' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '#' => [0b101, 0b111, 0b101, 0b111, 0b101],
+        'F' => [0b111, 0b100, 0b110, 0b100, 0b100],
+        'X' => [0b101, 0b101, 0b010, 0b101, 0b101],
+        'H' => [0b101, 0b101, 0b111, 0b101, 0b101],
+        'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
+        'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
+        'K' => [0b101, 0b110, 0b100, 0b110, 0b101],
+        '[' => [0b110, 0b100, 0b100, 0b100, 0b110],
+        ']' => [0b011, 0b001, 0b001, 0b001, 0b011],
+        _ => [0; 5],
+    }
+}
+
+fn draw_filmstrip_badge(buf: &mut [u8], full_w: usize, full_h: usize, x0: usize, y0: usize, text: &str, accent: [u8; 3]) {
+    let sc = 2usize;
+    let bw = text.len() * (4 * sc) + 8;
+    let bh = 5 * sc + 6;
+    for dy in 0..bh {
+        let py = y0 + dy;
+        if py >= full_h { break; }
+        for dx in 0..bw {
+            let px = x0 + dx;
+            if px >= full_w { break; }
+            let idx = (py * full_w + px) * 4;
+            buf[idx] = ((buf[idx] as u16 * 3 + 12 * 7) / 10) as u8;
+            buf[idx + 1] = ((buf[idx + 1] as u16 * 3 + 16 * 7) / 10) as u8;
+            buf[idx + 2] = ((buf[idx + 2] as u16 * 3 + 24 * 7) / 10) as u8;
+            buf[idx + 3] = 255;
+        }
+    }
+    for (ci, ch) in text.chars().enumerate() {
+        let g = glyph_3x5(ch);
+        let gx0 = x0 + 4 + ci * 4 * sc;
+        let gy0 = y0 + 3;
+        for row in 0..5 {
+            for col in 0..3 {
+                if (g[row] >> (2 - col)) & 1 != 0 {
+                    for sy in 0..sc {
+                        for sx in 0..sc {
+                            let px = gx0 + col * sc + sx;
+                            let py = gy0 + row * sc + sy;
+                            if px < full_w && py < full_h {
+                                let idx = (py * full_w + px) * 4;
+                                buf[idx] = accent[0];
+                                buf[idx + 1] = accent[1];
+                                buf[idx + 2] = accent[2];
+                                buf[idx + 3] = 255;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Parallel Timestamped Animation Filmstrip Contact Sheet for 1-shot AI Animation QA!
+pub fn render_filmstrip_png(engine: &SceneEngine, cols: u32, rows: u32, cell: u32, motion_blur: bool) -> Vec<u8> {
+    let cols = cols.clamp(1, 6) as usize;
+    let rows = rows.clamp(1, 4) as usize;
+    let cell = cell.clamp(128, 512) as usize;
+    let total = cols * rows;
+    let dur = engine.state.timeline.duration.max(0.2);
+    let fps = engine.state.timeline.fps.clamp(12.0, 60.0);
+    let shutter_dt = (0.45 / fps).min(dur * 0.12);
+
+    let tiles: std::sync::Mutex<Vec<Option<(f32, Vec<u8>)>>> = std::sync::Mutex::new((0..total).map(|_| None).collect());
+    let next_i = std::sync::atomic::AtomicUsize::new(0);
+    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, total.min(12));
+    thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let idx = next_i.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if idx >= total { break; }
+                let mut snap = engine.snapshot_for_read();
+                let u = if total > 1 { idx as f32 / (total - 1) as f32 } else { 0.0 };
+                let t = u * dur;
+                let tile = if motion_blur {
+                    render_rgba_motion_blur_cam(&mut snap, cell as u32, cell as u32, t, shutter_dt, 3, false, 0.0, 1.0, dur, 256, 512)
+                } else {
+                    snap.state.timeline.time = t;
+                    let (ce, ct, cf, roll) = snap.resolved_camera_full_at(t);
+                    snap.state.camera.roll = roll;
+                    render_rgba_with_cam_ex(&snap, cell as u32, cell as u32, ce, ct, cf, true, 256, 512)
+                };
+                if let Ok(mut g) = tiles.lock() { g[idx] = Some((t, tile)); }
+            });
+        }
+    });
+
+    let full_w = cols * cell;
+    let full_h = rows * cell;
+    let mut full = vec![18u8; full_w * full_h * 4];
+    let step_dt = dur / total.max(1) as f32;
+    let clip_opt = engine.active_clip();
+    let built = tiles.into_inner().unwrap_or_default();
+    for (idx, item) in built.into_iter().enumerate() {
+        let Some((t, tile)) = item else { continue; };
+        let (gx, gy) = (idx % cols, idx / cols);
+        let (ox, oy) = (gx * cell, gy * cell);
+        for y in 0..cell {
+            let src = y * cell * 4;
+            let dst = ((oy + y) * full_w + ox) * 4;
+            full[dst..dst + cell * 4].copy_from_slice(&tile[src..src + cell * 4]);
+        }
+        // Subtle 1px divider border
+        for x in 0..cell {
+            let p = (oy * full_w + ox + x) * 4;
+            full[p] = 52; full[p + 1] = 60; full[p + 2] = 74; full[p + 3] = 255;
+        }
+        for y in 0..cell {
+            let p = ((oy + y) * full_w + ox) * 4;
+            full[p] = 52; full[p + 1] = 60; full[p + 2] = 74; full[p + 3] = 255;
+        }
+        // Burn timestamp + event/hitstop tag in top-left of tile
+        let mut tag = format!("#{} {:.2}s", idx + 1, t);
+        let mut accent = [235u8, 244, 255];
+        if let Some(c) = clip_opt {
+            let has_hs = c.hitstops.iter().any(|h| t >= h.time - step_dt * 0.4 && t <= h.time + h.dur + step_dt * 0.4);
+            let has_fx = c.events.iter().any(|e| (e.time - t).abs() <= step_dt * 0.55 && (e.name == "spawn_vfx" || e.name == "mat_pulse"));
+            let has_shk = c.events.iter().any(|e| (e.time - t).abs() <= step_dt * 0.55 && e.name == "cam_shake");
+            if has_hs { tag.push_str(" [HIT]"); accent = [255, 210, 70]; }
+            else if has_fx { tag.push_str(" [FX]"); accent = [90, 235, 255]; }
+            else if has_shk { tag.push_str(" [SHK]"); accent = [255, 130, 95]; }
+        }
+        draw_filmstrip_badge(&mut full, full_w, full_h, ox + 6, oy + 6, &tag, accent);
+    }
+    encode_png(full_w as u32, full_h as u32, &full)
+}
+
+#[allow(dead_code)]
+pub fn render_vfx_time_sheet_png(engine: &SceneEngine, cols: u32, rows: u32, cell: u32) -> Vec<u8> {
+    render_filmstrip_png(engine, cols, rows, cell, false)
 }

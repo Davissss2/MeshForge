@@ -4,7 +4,7 @@ use super::env::{
     sample_tap_r, sample_tap_rgb, smoothstep, srgb_to_lin, RenderEnv,
 };
 use super::shadow::ShadowMap;
-use super::{PreparedMat, PreparedTri};
+use super::{PreparedMat, PreparedTri, RenderFog, RenderLight};
 
 pub(super) struct StripShadeCtx<'a> {
     pub w: usize,
@@ -28,9 +28,52 @@ pub(super) struct StripShadeCtx<'a> {
     pub floor_max_r2: f32,
     pub tris: &'a [PreparedTri],
     pub mats: &'a [PreparedMat],
-    pub lights: &'a [(bool, Vec3, [f32; 3], f32)],
+    pub lights: &'a [RenderLight],
+    pub fog: Option<RenderFog>,
     pub env: &'a RenderEnv,
     pub sm: &'a ShadowMap,
+}
+
+#[inline]
+fn apply_height_fog(col: [f32; 3], dist: f32, wy: f32, fog: RenderFog) -> [f32; 3] {
+    let h_att = (-wy.max(0.0) / fog.height).exp();
+    let f = (1.0 - (-dist * fog.density * (0.35 + 0.65 * h_att)).exp()).clamp(0.0, 0.92);
+    [
+        lerp_f32(col[0], fog.col[0], f),
+        lerp_f32(col[1], fog.col[1], f),
+        lerp_f32(col[2], fog.col[2], f),
+    ]
+}
+
+#[inline]
+fn eval_light_vec(l: &RenderLight, wp: Vec3) -> (Vec3, f32) {
+    match l.kind {
+        0 => (l.pos, l.intensity),
+        2 => {
+            // Softbox area light: broader falloff & gentle directional bias toward aim target
+            let dv = l.pos - wp;
+            let ld2 = dv.len_sq().max(0.25);
+            let ldir = dv * (1.0 / ld2.sqrt());
+            let aim_k = ((-ldir).dot(l.dir)).clamp(0.15, 1.0);
+            let soft = (l.size * 0.5).max(0.25);
+            let att = l.intensity * aim_k * (1.0 + soft * 0.35) / (1.0 + ld2 * (0.11 / soft.min(2.5)));
+            (ldir, att)
+        }
+        3 => {
+            // Spotlight with smooth inner/outer cone falloff
+            let dv = l.pos - wp;
+            let ld2 = dv.len_sq().max(0.25);
+            let ldir = dv * (1.0 / ld2.sqrt());
+            let cos_t = (-ldir).dot(l.dir);
+            let cone = smoothstep(l.cos_outer, l.cos_inner, cos_t);
+            (ldir, l.intensity * cone * 1.45 / (1.0 + ld2 * 0.14))
+        }
+        _ => {
+            let dv = l.pos - wp;
+            let ld2 = dv.len_sq().max(0.25);
+            (dv * (1.0 / ld2.sqrt()), l.intensity / (1.0 + ld2 * 0.16))
+        }
+    }
 }
 
 pub(super) fn shade_opaque_strip(
@@ -65,6 +108,7 @@ pub(super) fn shade_opaque_strip(
     let tris_ref = ctx.tris;
     let mats_ref = ctx.mats;
     let lights_ref = ctx.lights;
+    let fog_opt = ctx.fog;
     let env_ref = ctx.env;
     let sm_ref = ctx.sm;
 
@@ -101,15 +145,14 @@ pub(super) fn shade_opaque_strip(
                                 let mut pt_r = 0.0f32;
                                 let mut pt_g = 0.0f32;
                                 let mut pt_b = 0.0f32;
-                                for &(is_dir, lpos, lcol, lint) in lights_ref {
-                                    if !is_dir {
-                                        let dv = lpos - hp;
-                                        let ld2 = dv.len_sq().max(0.35);
-                                        let ndl = (dv.y / ld2.sqrt()).max(0.0);
-                                        let a = (lint * ndl) / (1.0 + ld2 * 0.22);
-                                        pt_r += lcol[0] * a * 0.35;
-                                        pt_g += lcol[1] * a * 0.35;
-                                        pt_b += lcol[2] * a * 0.35;
+                                for l in lights_ref {
+                                    if l.kind != 0 {
+                                        let (ldir, att) = eval_light_vec(l, hp);
+                                        let ndl = ldir.y.max(0.0);
+                                        let a = att * ndl * 0.32;
+                                        pt_r += l.col[0] * a;
+                                        pt_g += l.col[1] * a;
+                                        pt_b += l.col[2] * a;
                                     }
                                 }
                                 let lit = [
@@ -124,9 +167,16 @@ pub(super) fn shade_opaque_strip(
                                 ];
                                 let clip = vp.transform_vec4(hp.x, hp.y, hp.z, 1.0);
                                 if clip[3] > 0.05 { z_chunk[lidx] = clip[2] / clip[3]; }
+                                if let Some(fg) = fog_opt {
+                                    col = apply_height_fog(col, t_hit, hp.y, fg);
+                                }
                             }
                         }
                     }
+                } else if let Some(fg) = fog_opt {
+                    let horizon = (1.0 - ray_dir.y.abs() * 2.2).clamp(0.0, 1.0);
+                    let f = (fg.density * 6.5 * horizon * horizon).clamp(0.0, 0.72);
+                    col = [lerp_f32(col[0], fg.col[0], f), lerp_f32(col[1], fg.col[1], f), lerp_f32(col[2], fg.col[2], f)];
                 }
                 hdr_chunk[lidx] = col;
                 continue;
@@ -153,12 +203,51 @@ pub(super) fn shade_opaque_strip(
             let mut n = (tri.wn[0] * b0 + tri.wn[1] * b1 + tri.wn[2] * b2).norm();
             let u = (tri.uv[0][0] * b0 + tri.uv[1][0] * b1 + tri.uv[2][0] * b2) * mat.uv_scale[0];
             let v = (tri.uv[0][1] * b0 + tri.uv[1][1] * b1 + tri.uv[2][1] * b2) * mat.uv_scale[1];
+            let vc = [
+                tri.vc[0][0] * b0 + tri.vc[1][0] * b1 + tri.vc[2][0] * b2,
+                tri.vc[0][1] * b0 + tri.vc[1][1] * b1 + tri.vc[2][1] * b2,
+                tri.vc[0][2] * b0 + tri.vc[1][2] * b1 + tri.vc[2][2] * b2,
+            ];
 
             let mut rough = mat.rough;
             let mut px_em_lin = [0.0f32; 3];
             let mut has_px_em = false;
-            let albedo = if let Some(ref tm) = mat.tex {
-                if tm.nearest {
+            let mut albedo = if let Some(ref tm) = mat.tex {
+                if mat.triplanar {
+                    // World-space normal-blended triplanar projection (0 UV stretching on SDF/splines!)
+                    let ax = n.x.abs().powi(4);
+                    let ay = n.y.abs().powi(4);
+                    let az = n.z.abs().powi(4);
+                    let inv_s = 1.0 / (ax + ay + az).max(1e-5);
+                    let (wx, wy, wz) = (ax * inv_s, ay * inv_s, az * inv_s);
+                    let (su, sv) = (mat.uv_scale[0] * 0.5, mat.uv_scale[1] * 0.5);
+                    let tx = bilinear_tap(tm.width, tm.height, wp.z * su, wp.y * sv);
+                    let ty = bilinear_tap(tm.width, tm.height, wp.x * su, wp.z * sv);
+                    let tz = bilinear_tap(tm.width, tm.height, wp.x * su, wp.y * sv);
+                    let cx = sample_tap_rgb(&tm.albedo, tx);
+                    let cy = sample_tap_rgb(&tm.albedo, ty);
+                    let cz = sample_tap_rgb(&tm.albedo, tz);
+                    let c = srgb_to_lin([
+                        cx[0] * wx + cy[0] * wy + cz[0] * wz,
+                        cx[1] * wx + cy[1] * wy + cz[1] * wz,
+                        cx[2] * wx + cy[2] * wy + cz[2] * wz,
+                    ]);
+                    if mat.shade != 2 {
+                        let r_map = sample_tap_r(&tm.roughness, tx) * wx + sample_tap_r(&tm.roughness, ty) * wy + sample_tap_r(&tm.roughness, tz) * wz;
+                        rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.06, 1.0);
+                        if mat.bump_scale > 0.01 {
+                            let amp = (mat.bump_scale * 0.52).min(0.55);
+                            let nx_s = sample_tap_rgb(&tm.normal, tx);
+                            let ny_s = sample_tap_rgb(&tm.normal, ty);
+                            let nz_s = sample_tap_rgb(&tm.normal, tz);
+                            let bx = Vec3::new(0.0, (nx_s[1] * 2.0 - 1.0) * amp, (nx_s[0] * 2.0 - 1.0) * amp) * wx;
+                            let by = Vec3::new((ny_s[0] * 2.0 - 1.0) * amp, 0.0, (ny_s[1] * 2.0 - 1.0) * amp) * wy;
+                            let bz = Vec3::new((nz_s[0] * 2.0 - 1.0) * amp, (nz_s[1] * 2.0 - 1.0) * amp, 0.0) * wz;
+                            n = (n + bx + by + bz).norm();
+                        }
+                    }
+                    c
+                } else if tm.nearest {
                     let idx = nearest_idx(tm.width, tm.height, u, v);
                     const INV255: f32 = 1.0 / 255.0;
                     let c = srgb_to_lin([tm.albedo[idx] as f32 * INV255, tm.albedo[idx + 1] as f32 * INV255, tm.albedo[idx + 2] as f32 * INV255]);
@@ -212,6 +301,35 @@ pub(super) fn shade_opaque_strip(
             } else {
                 mat.base_lin
             };
+
+            // Apply baked vertex colors (AO / edge-wear / axial gradient)
+            let vc_lum = vc[0] * 0.299 + vc[1] * 0.587 + vc[2] * 0.114;
+            albedo = [albedo[0] * vc[0], albedo[1] * vc[1], albedo[2] * vc[2]];
+            // Layered upward-facing normal mask (snow / moss / dust)
+            if mat.top_amt > 0.005 {
+                let top_m = smoothstep(0.42, 0.86, n.y) * mat.top_amt;
+                if top_m > 0.005 {
+                    albedo = [
+                        lerp_f32(albedo[0], mat.top_lin[0], top_m),
+                        lerp_f32(albedo[1], mat.top_lin[1], top_m),
+                        lerp_f32(albedo[2], mat.top_lin[2], top_m),
+                    ];
+                    rough = lerp_f32(rough, 0.85, top_m * 0.65);
+                }
+            }
+            // Layered cavity mask (dark crevices driven by vertex AO or low albedo luminance)
+            if mat.cav_amt > 0.005 {
+                let cav_driver = (1.0 - vc_lum).clamp(0.0, 1.0).max((0.28 - (albedo[0] + albedo[1] + albedo[2]) * 0.333).max(0.0) * 2.5);
+                let cm = (cav_driver * mat.cav_amt * 1.6).clamp(0.0, 0.9);
+                if cm > 0.005 {
+                    albedo = [
+                        lerp_f32(albedo[0], mat.cav_lin[0], cm),
+                        lerp_f32(albedo[1], mat.cav_lin[1], cm),
+                        lerp_f32(albedo[2], mat.cav_lin[2], cm),
+                    ];
+                    rough = lerp_f32(rough, 0.92, cm * 0.6);
+                }
+            }
 
             let view_dir = (eye - wp).norm();
             if n.dot(view_dir) < 0.0 { n = -n; }
@@ -285,26 +403,21 @@ pub(super) fn shade_opaque_strip(
                 if c == 0 { r = val; } else if c == 1 { g = val; } else { b = val; }
             }
 
-            for (li, &(is_dir, lpos, lcol, lint)) in lights_ref.iter().enumerate() {
-                let (ldir, mut atten) = if is_dir {
-                    (lpos, lint)
-                } else {
-                    let dvec = lpos - wp;
-                    let ld2 = dvec.len_sq().max(0.25);
-                    (dvec * (1.0 / ld2.sqrt()), lint / (1.0 + ld2 * 0.16))
-                };
+            for (li, l) in lights_ref.iter().enumerate() {
+                let (ldir, mut atten) = eval_light_vec(l, wp);
+                if atten <= 1e-4 { continue; }
                 let ndl = n.dot(ldir).max(0.0);
                 if ndl <= 0.0 { continue; }
-                if li == 0 && is_dir {
+                if li == 0 && l.kind == 0 {
                     atten *= sm_ref.visibility(wp, ndl);
                 }
-                let contrib = eval_pbr_light(n, view_dir, ldir, albedo, rough, mat.metal, lcol, atten);
+                let contrib = eval_pbr_light(n, view_dir, ldir, albedo, rough, mat.metal, l.col, atten);
                 r += contrib[0]; g += contrib[1]; b += contrib[2];
                 if mat.clearcoat > 0.01 {
                     let hvec = (ldir + view_dir).norm();
                     let ndh = n.dot(hvec).max(0.0);
                     let cc_s = pow_u32(ndh, 180) * mat.clearcoat * (0.14 + 0.86 * (1.0 - hvec.dot(view_dir).max(0.0)).powi(5)) * atten * ndl * 2.4;
-                    r += lcol[0] * cc_s; g += lcol[1] * cc_s; b += lcol[2] * cc_s;
+                    r += l.col[0] * cc_s; g += l.col[1] * cc_s; b += l.col[2] * cc_s;
                 }
             }
             if mat.clearcoat > 0.01 {
@@ -313,21 +426,37 @@ pub(super) fn shade_opaque_strip(
                 r += cc_env[0] * cc_f; g += cc_env[1] * cc_f; b += cc_env[2] * cc_f;
             }
 
+            let em_factor = if mat.em_mask != 0 && mat.em_int > 0.01 {
+                let alb_lum = (albedo[0] * 0.299 + albedo[1] * 0.587 + albedo[2] * 0.114).sqrt();
+                match mat.em_mask {
+                    1 => smoothstep(mat.em_thresh - 0.12, mat.em_thresh + 0.12, alb_lum),
+                    2 => smoothstep(mat.em_thresh + 0.12, mat.em_thresh - 0.12, alb_lum),
+                    3 => smoothstep(mat.em_thresh, (mat.em_thresh + 0.25).min(0.99), (1.0 - ndv).powf(1.8)) * 0.55,
+                    _ => 1.0,
+                }
+            } else {
+                1.0
+            };
+
             if has_px_em {
                 let er = px_em_lin[0] * 1.8;
                 let eg = px_em_lin[1] * 1.8;
                 let eb = px_em_lin[2] * 1.8;
                 r += er; g += eg; b += eb;
                 em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
-            } else if mat.em_int > 0.01 {
-                let er = mat.em_lin[0] * mat.em_int * 2.0;
-                let eg = mat.em_lin[1] * mat.em_int * 2.0;
-                let eb = mat.em_lin[2] * mat.em_int * 2.0;
+            } else if mat.em_int > 0.01 && em_factor > 0.005 {
+                let er = mat.em_lin[0] * mat.em_int * 2.0 * em_factor;
+                let eg = mat.em_lin[1] * mat.em_int * 2.0 * em_factor;
+                let eb = mat.em_lin[2] * mat.em_int * 2.0 * em_factor;
                 r += er; g += eg; b += eb;
                 em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
             }
 
-            hdr_chunk[lidx] = [r, g, b];
+            let mut out_col = [r, g, b];
+            if let Some(fg) = fog_opt {
+                out_col = apply_height_fog(out_col, (wp - eye).len(), wp.y, fg);
+            }
+            hdr_chunk[lidx] = out_col;
         }
     }
 }

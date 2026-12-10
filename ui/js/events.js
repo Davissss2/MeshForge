@@ -275,8 +275,13 @@ function connectSSE() {
   ev.onmessage = (msg) => {
     try {
       const d = JSON.parse(msg.data);
-      if (typeof d.version === "number" && d.version <= state.lastVersion) return;
-      refreshScene(d.version);
+      if (typeof d.ui_version === "number" && typeof window.refreshActiveUiFromServer === "function") {
+        window.refreshActiveUiFromServer(d.ui_version);
+      }
+      if (typeof d.version === "number") {
+        if (d.version <= state.lastVersion) return;
+        refreshScene(d.version);
+      }
     } catch {
       refreshScene();
     }

@@ -610,3 +610,262 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let vaud = vx_eng.audit_scene();
         assert!(vaud["total_tris"].as_u64().unwrap_or(0) > 2000, "voxel_dragon must generate rich culled voxel mesh");
     }
+
+    #[test]
+    fn test_dsl_macros_sdf_sym_vcolors_img_tex_lights_fog_alpha_and_mcp_inline() {
+        // 1. DSL let, repeat, macro, wildcards, relative @obj.top anchors, mirror_group & along
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(r#"
+            let h = 1.6
+            macro pillar id x { rbox $id 0.3,$h,0.3,0.03,2 @$x,$h*0.5,0 m=p_metal }
+            palette scifi
+            rbox base 2.0,0.4,2.0,0.04,2 @0,0.2,0 m=p_dark
+            call pillar p_a -0.8
+            repeat 4 i { sphere orb_$i 0.14,12,8 @$i*0.4-0.6,1.2+sin($i)*0.2,0 m=p_glow }
+            box cap_top 0.5,0.4,0.5 @base.top+0,0.2,0 m=p_acc
+            set orb_* m=p_acc
+            pivot wing_l @0.5,1.0,0
+            spline wspar_l "0,0,0,0.08|0.8,0.4,0,0.04|1.4,0.1,-0.3,0.02" 8 m=p_main parent=wing_l
+            mirror_group wing_l wing_r x
+            cone spk 0.05,0.18,8 @0,0,0 m=p_glow
+            along wspar_l spk 5 align=1 scale_end=0.4
+            del spk
+        "#);
+        assert!(rep.errors.is_empty(), "DSL macro/loop/anchor errors: {:?}", rep.errors);
+        assert!(eng.state.objects.iter().any(|o| o.id == "p_a"));
+        assert!(eng.state.objects.iter().any(|o| o.id == "wing_r"));
+        assert!(eng.state.objects.iter().any(|o| o.id == "wspar_r"));
+        assert_eq!(eng.state.objects.iter().filter(|o| o.id.starts_with("orb_")).count(), 4);
+        assert!(eng.state.objects.iter().filter(|o| o.id.starts_with("orb_")).all(|o| o.material == "p_acc"));
+        assert_eq!(eng.state.objects.iter().filter(|o| o.id.starts_with("spk_a")).count(), 5);
+        let cap = eng.state.objects.iter().find(|o| o.id == "cap_top").unwrap();
+        assert!((cap.pos[1] - 0.6).abs() < 0.05, "relative @base.top+0,0.2,0 expected y~0.6 got {}", cap.pos[1]);
+
+        // 2. SDF symmetry, rotated shapes, cone, plane cut, organic noise + vertex colors (ao/wear/grad) + GLB COLOR_0
+        let mut s_eng = SceneEngine::empty();
+        let srep = s_eng.exec(r#"
+            mat stone #6b7280 r=0.82 m=0.1 tri=1 top=moss:0.75 cavity=#1c1917:0.6 e=#22eeff ei=1.5 em_mask=edge:0.65 tex=cobble:#6b7280,#374151,s=3,b=0.4
+            sdf bust "sym=x|ell:0,1.0,0,0.5,0.6,0.45|s+0.12:cone:0.35,1.45,0,0.15,0.45@0,0,-25|s+0.1:box:0.3,0.9,0.2,0.18,0.15,0.18,0.04@15,20,0|s-0.05:plane:0,1,0,0.55|noise:0.025,4.0,7" 26 m=stone
+            mod bust ao:0.8; mod bust wear:0.6,#eef4ff,#151210; mod bust grad:#283044,#d8e4f0,y
+            light key area @4,6,5 -> 0,1,0 c=#fff0dd i=2.2 size=2.0
+            light rim spot @-4,3,-4 -> 0,1,0 c=#38ccff i=2.0 angle=40
+            fog 0.04 c=#223048 h=3.0
+            cam auto hero
+        "#);
+        assert!(srep.errors.is_empty(), "SDF/vcolor/light/fog errors: {:?}", srep.errors);
+        let bust = s_eng.state.objects.iter().find(|o| o.id == "bust").unwrap();
+        let bmesh = s_eng.get_object_mesh(bust);
+        assert!(bmesh.positions.len() > 100, "SDF bust must generate real geometry, got {}", bmesh.positions.len());
+        assert_eq!(bmesh.colors.len(), bmesh.positions.len(), "ao/wear/grad must populate vertex colors");
+        let glb = export_glb(&s_eng);
+        let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let gstr = std::str::from_utf8(&glb[20..20 + jlen]).unwrap();
+        assert!(gstr.contains("\"COLOR_0\""), "GLB must export COLOR_0 vertex colors");
+
+        // 3. External PNG image texture (`tex=img:...`) + Rasterizer + Pathtrace Alpha
+        let tmp_tex = std::env::temp_dir().join("mf_test_img_tex.png");
+        let raw_tex = crate::textures::encode_png(16, 16, &[180u8; 16 * 16 * 4]);
+        std::fs::write(&tmp_tex, &raw_tex).unwrap();
+        let mut t_eng = SceneEngine::empty();
+        let trep = t_eng.exec(&format!("mat pic #ffffff tri=1 tex=img:{}; sphere s 0.7,16,12 @0,0.7,0 m=pic; cam auto hero", tmp_tex.display()));
+        assert!(trep.errors.is_empty(), "img tex errors: {:?}", trep.errors);
+        let rast_png = crate::render::render_png_ex(&t_eng, 96, 72, 256, 512);
+        assert!(rast_png.len() > 200 && &rast_png[0..4] == b"\x89PNG");
+        let pt_alpha = crate::pathtrace::pathtrace_png_full(&t_eng, 64, 64, 8, 64, true);
+        let (pw, ph, rgba) = crate::ui_maker::decode_png_rgba(&pt_alpha).expect("valid alpha pathtrace PNG");
+        assert_eq!((pw, ph), (64, 64));
+        assert_eq!(rgba[3], 0, "corner pixel of pathtrace alpha must be transparent");
+        let _ = std::fs::remove_file(&tmp_tex);
+
+        // 4. MCP inline_image render, scene_audit autofix + disconnected, scene_anchors, and new forge archetypes
+        let mut f_eng = SceneEngine::empty();
+        for kind in ["creature", "character", "building", "vehicle", "potion"] {
+            let frep = f_eng.exec(&format!("forge {} seed=11 style=cyber", kind));
+            assert!(frep.errors.is_empty(), "forge {} errors: {:?}", kind, frep.errors);
+        }
+        let tmp_ren = std::env::temp_dir().join("mf_test_inline.png");
+        let rpc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 42, "method": "tools/call",
+            "params": { "name": "scene_render", "arguments": { "path": tmp_ren.to_string_lossy(), "width": 64, "height": 48, "inline_image": true } }
+        });
+        let resp = crate::mcp::handle_rpc_line(&mut f_eng, None, &rpc.to_string()).unwrap();
+        let content = resp["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2, "inline_image=true must return text + image blocks");
+        assert_eq!(content[1]["type"].as_str(), Some("image"));
+        assert!(!content[1]["data"].as_str().unwrap_or("").is_empty());
+        let _ = std::fs::remove_file(&tmp_ren);
+
+        // Audit autofix + anchors
+        let mut a_eng = SceneEngine::empty();
+        a_eng.exec("box a 1,1,1 @0,3,0; box b 0.5,0.5,0.5 @5,5,5");
+        let aud = a_eng.audit_scene();
+        assert!(!aud["disconnected"].as_array().unwrap().is_empty(), "audit must detect disconnected parts");
+        let fixed = a_eng.audit_scene_autofix();
+        assert!(!fixed["applied_fixes"].as_array().unwrap().is_empty(), "autofix must report applied fixes");
+        let anc = a_eng.object_anchors_json(Some("a"));
+        assert!(anc["a"]["top"].is_array(), "anchors must expose world top coordinate");
+    }
+
+    #[test]
+    fn test_aaa_vfx_blueprints_refract_ribbons_flipbook_maps_and_mcp() {
+        // 1. All 9 one-line `fx` blueprints build with 0 errors + soft/fresnel/refract/disp/shake
+        let mut eng = SceneEngine::empty();
+        for kind in [
+            "fireball", "slash_combo", "portal", "lightning_strike",
+            "ground_slam", "laser_beam", "holy_aura", "blackhole", "ice_nova",
+        ] {
+            let rep = eng.exec(&format!(
+                "clear; env night; fog 0.04 c=#223355 h=4; plane floor 8,8 @0,0,0 m=#20242c; fx hero {} @0,1.1,0 s=1.0 shake=0.12; time 0.35; cam auto hero",
+                kind
+            ));
+            assert!(rep.errors.is_empty(), "fx {} errors: {:?}", kind, rep.errors);
+            assert!(!eng.state.vfx_stacks.is_empty(), "fx {} must create VFX stack", kind);
+            assert!(!eng.state.emitters.is_empty(), "fx {} must create emitter", kind);
+        }
+
+        // Camera shake modifies resolved camera deterministically during active window
+        let (p0, _, _) = eng.resolved_camera_at(0.2);
+        let (p1, _, _) = eng.resolved_camera_at(2.5);
+        assert!((p0 - p1).len() > 0.005, "camera shake must perturb camera within shake window");
+
+        // Render full VFX pipeline (soft depth-fade + Fresnel + screen-space refract + Dual-Kawase bloom + volumetric fog + 3D debris)
+        let png = crate::render::render_png_ex(&eng, 128, 96, 256, 256);
+        assert!(png.len() > 400 && &png[0..4] == b"\x89PNG");
+
+        // 2. Dynamic `vfx_ribbon` sweeping an animated object + curl/vortex/bounce/textured emitter
+        let mut r_eng = SceneEngine::empty();
+        let rrep = r_eng.exec(
+            "clear; env night; sphere orb 0.2,10,8 @0,1,0; key orb pos 0 0,1,0; key orb pos 1 2,1.6,0.5; \
+             vfx tr template slash; mat trm #ffffff vfx=tr blend=add soft=0.4 fresnel=1.6 disp=0.04; \
+             vfx_ribbon trail orb 0.45 0.5 m=trm; \
+             emitter em magic @0,1,0 count=24 turb=0.5 vortex=3.0 bounce=0.5 parent=orb vfx=tr; \
+             time 0.7; cam auto hero",
+        );
+        assert!(rrep.errors.is_empty(), "ribbon/emitter errors: {:?}", rrep.errors);
+        let built = r_eng.build_all_meshes();
+        assert!(built.iter().any(|(o, m, _)| o.id == "trail" && !m.indices.is_empty()), "dynamic vfx_ribbon must generate geometry");
+        let rpng = crate::render::render_png_ex(&r_eng, 96, 72, 256, 256);
+        assert!(rpng.len() > 200 && &rpng[0..4] == b"\x89PNG");
+
+        // 3. Flipbook suite (albedo + normal + motion vector PNGs)
+        let stk = crate::vfx::vfx_template_stack("ground_slam", "slam");
+        let (alb, nrm, mot) = crate::vfx::render_vfx_flipbook_maps(&stk, 2, 2, 64, stk.duration);
+        assert!(&alb[0..4] == b"\x89PNG" && &nrm[0..4] == b"\x89PNG" && &mot[0..4] == b"\x89PNG");
+
+        // 4. Game exports include Normal/Motion flipbooks + Roblox Beam/PointLight/NumberSequence
+        let tmp_rbx_dir = std::env::temp_dir().join("mf_test_rbx_vfx");
+        let tmp_gd_dir = std::env::temp_dir().join("mf_test_gd_vfx");
+        let _ = std::fs::remove_dir_all(&tmp_rbx_dir);
+        let _ = std::fs::remove_dir_all(&tmp_gd_dir);
+        crate::game_export::export_game_dir(&r_eng, "roblox", "vfx_test", &tmp_rbx_dir.to_string_lossy()).unwrap();
+        assert!(tmp_rbx_dir.join("VFX/tr_Normal_4x4.png").exists());
+        assert!(tmp_rbx_dir.join("VFX/tr_Motion_4x4.png").exists());
+        let rbxmx = std::fs::read_to_string(tmp_rbx_dir.join("vfx_test.rbxmx")).unwrap();
+        assert!(rbxmx.contains("class=\"Beam\"") && rbxmx.contains("NumberSequence"));
+        crate::game_export::export_game_dir(&r_eng, "godot", "vfx_test", &tmp_gd_dir.to_string_lossy()).unwrap();
+        assert!(tmp_gd_dir.join("vfx/tr_normal_4x4.png").exists());
+        assert!(tmp_gd_dir.join("vfx/tr_motion_4x4.png").exists());
+        let gdshader = std::fs::read_to_string(tmp_gd_dir.join("shaders/tr.gdshader")).unwrap();
+        assert!(gdshader.contains("soft_fade") && gdshader.contains("fresnel_boost"));
+        let _ = std::fs::remove_dir_all(&tmp_rbx_dir);
+        let _ = std::fs::remove_dir_all(&tmp_gd_dir);
+
+        // 5. MCP `scene_vfx_sheet` (with inline_image) & `scene_vfx_flipbook(maps=true)`
+        let tmp_sheet = std::env::temp_dir().join("mf_test_vfx_sheet.png");
+        let rpc_sheet = serde_json::json!({
+            "jsonrpc": "2.0", "id": 77, "method": "tools/call",
+            "params": { "name": "scene_vfx_sheet", "arguments": { "path": tmp_sheet.to_string_lossy(), "cols": 2, "rows": 2, "cell": 128, "inline_image": true } }
+        });
+        let resp_sheet = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_sheet.to_string()).unwrap();
+        let content = resp_sheet["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[1]["type"].as_str(), Some("image"));
+        let _ = std::fs::remove_file(&tmp_sheet);
+
+        let tmp_fb = std::env::temp_dir().join("mf_test_fb_maps.png");
+        let rpc_fb = serde_json::json!({
+            "jsonrpc": "2.0", "id": 78, "method": "tools/call",
+            "params": { "name": "scene_vfx_flipbook", "arguments": { "name": "fireball", "path": tmp_fb.to_string_lossy(), "cols": 2, "rows": 2, "cell": 64, "maps": true } }
+        });
+        let resp_fb = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_fb.to_string()).unwrap();
+        assert!(!resp_fb["result"]["isError"].as_bool().unwrap_or(false));
+        let stem = tmp_fb.to_string_lossy().trim_end_matches(".png").to_string();
+        assert!(std::path::Path::new(&format!("{}_normal.png", stem)).exists());
+        assert!(std::path::Path::new(&format!("{}_motion.png", stem)).exists());
+        let _ = std::fs::remove_file(&tmp_fb);
+        let _ = std::fs::remove_file(format!("{}_normal.png", stem));
+        let _ = std::fs::remove_file(format!("{}_motion.png", stem));
+    }
+
+    #[test]
+    fn test_ui_dsl_autolayout_widgets_formats_audit_and_multi_exporters() {
+        let dsl = r#"
+            ui 1280x720 format=hd_720 theme=cyber_hud title="Cyber Armory HUD"
+            header "CYBER ARMORY" sub="SEASON 4" pills="12,500:#ffd43b,420:#22d3ee"
+            vstack vitals anchor=tl off=24,104 size=340,148 gap=8 pad=12 bg=#0b1728,#07101c border=#22d3ee rad=14 blur=6 sblur=8 {
+                bar hp "HP 850/1000" val=0.85 accent=#22c55e h=30 font=sans
+                bar sh "SHIELD 62%" val=0.62 accent=#38bdf8 h=26 font=sans
+                toggle sfx "Sound FX" val=1.0 accent=#22c55e h=28 font=sans
+            }
+            hstack hotbar anchor=bc off=0,-20 size=620,108 gap=10 pad=10 bg=#091321,#060b14 border=#38bdf8 rad=16 blur=8 {
+                slot s1 "1" preset=armory_263 accent=#f59e0b extra="x1"
+                slot s2 "2" preset=armory_089 accent=#22d3ee extra="CD:0.45"
+                input search "" icon=search extra="Search..." bg=#0d1828,#070e18 border=#38bdf8 w=160 h=44
+                btn play "PLAY" bg=#22c55e,#15803d border=#86efac icon=play anim=shine rad=12 w=130 h=56 font=black
+            }
+            minimap radar anchor=tr off=-24,104 size=140,140 bg=#081420,#040a12 border=#22d3ee accent=#38bdf8
+            dialogue npc "Welcome Hunter! Upgrade your blade." sub="MERCHANT" anchor=bl off=24,-146 size=360,92 bg=#0e1a2c,#08101c accent=#f59e0b rad=12 blur=4
+            skill_node sk_root "Core" rect=500,260,64,64 icon=bolt accent=#22d3ee state=active
+            skill_node sk_leaf "Nova" rect=620,260,64,64 icon=flame accent=#f59e0b extra="sk_root"
+            patch play text="LAUNCH"
+        "#;
+        let (mut spec, rep) = crate::ui_maker::build_ui_from_dsl(dsl);
+        assert!(rep.warnings.is_empty(), "UI DSL warnings: {:?}", rep.warnings);
+        assert!(spec.layers.len() >= 10, "expected >=10 laid-out layers, got {}", spec.layers.len());
+        assert_eq!(spec.layers.iter().find(|l| l.id == "play").unwrap().text, "LAUNCH");
+
+        // Render PNG (tests smooth AA sans/black font, glass blur, soft shadow, 2D icons, 3D slot icons, skill connectors)
+        let png = crate::ui_maker::render_ui_grid_png(&spec);
+        assert!(png.len() > 2000 && &png[0..4] == b"\x89PNG");
+
+        // SVG & Responsive HTML standalone exporters
+        let svg = crate::ui_maker::export_ui_svg(&spec);
+        assert!(svg.contains("<svg ") && svg.contains("id=\"hotbar\"") && svg.contains("<path ") && svg.contains("<line "));
+        let html = crate::ui_maker::export_ui_html(&spec);
+        assert!(html.contains("backdrop-filter:blur(") && html.contains("LAUNCH") && html.contains("type=\"checkbox\""));
+
+        // Full ZIP pack includes SVG, Design Tokens, UE5 UMG + Python, upgraded Godot StyleBoxFlat & Unity resource()
+        let zip = crate::ui_maker::export_ui_pack_zip(&spec);
+        let zstr = String::from_utf8_lossy(&zip);
+        assert!(zstr.contains("ui_vector.svg"));
+        assert!(zstr.contains("tokens.json") && zstr.contains("tokens.css"));
+        assert!(zstr.contains("ue5_umg.json") && zstr.contains("import_umg_ue5.py"));
+        let (gd, uxml, _uss, umg_json, umg_py) = crate::ui_maker::export_ui_engine_bundle(&spec);
+        assert!(gd.contains("StyleBoxFlat") && gd.contains("LineEdit") && gd.contains("CheckButton"));
+        assert!(uxml.contains("resource('icons/") && uxml.contains("ui:TextField") && uxml.contains("ui:Toggle"));
+        assert!(umg_json.contains("\"EditableTextBox\"") && umg_py.contains("WidgetBlueprintFactory"));
+
+        // Multi-format reflow to Mobile Portrait
+        assert!(spec.apply_format("mobile_portrait"));
+        assert_eq!(crate::ui_maker::compute_ui_dimensions(&spec), (1080, 1920));
+
+        // Audit catches off-canvas & unknown preset issues with exact fix hints
+        let mut bad = spec.clone();
+        bad.layers.push(crate::ui_maker::UiLayer::new("oob", "button", -40, 20, 30, 30));
+        let aud = crate::ui_maker::audit_ui_spec(&bad);
+        assert_eq!(aud["ok"].as_bool(), Some(false));
+        assert!(aud["issue_count"].as_u64().unwrap_or(0) >= 2);
+        assert!(!aud["fix_hints"].as_array().unwrap().is_empty());
+
+        // MCP JSON-RPC: ui_spec, ui_exec, ui_audit, ui_diff
+        let mut eng = SceneEngine::empty();
+        let list = crate::mcp::handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":101,"method":"tools/list"}"#).unwrap().to_string();
+        assert!(list.contains("ui_spec") && list.contains("ui_exec") && list.contains("ui_audit") && list.contains("ui_diff"));
+        let exec_rpc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+            "params": { "name": "ui_exec", "arguments": { "dsl": "ui 640x360 theme=cyber_hud; btn go \"GO\" anchor=c size=140,48 bg=#22c55e icon=play", "reset": true } }
+        });
+        let exec_res = crate::mcp::handle_rpc_line(&mut eng, None, &exec_rpc.to_string()).unwrap();
+        assert!(!exec_res["result"]["isError"].as_bool().unwrap_or(false));
+        assert!(exec_res["result"]["content"][0]["text"].as_str().unwrap_or("").contains("UI_EXEC ok"));
+    }

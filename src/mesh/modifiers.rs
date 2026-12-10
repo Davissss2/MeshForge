@@ -165,6 +165,19 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
             }
             "flat" => mesh.make_flat(),
             "smooth" => mesh.compute_smooth_normals(),
+            "ao" | "cavity" => super::vcolor::bake_vertex_ao(mesh, arg_f(0, 0.75)),
+            "wear" | "edge_wear" | "curvature" => {
+                let strength = arg_f(0, 0.65);
+                let edge_hex = args.get(1).copied().filter(|s| s.starts_with('#')).unwrap_or("#eef4ff");
+                let cav_hex = args.get(2).copied().filter(|s| s.starts_with('#')).unwrap_or("#1a1512");
+                super::vcolor::bake_vertex_wear(mesh, strength, edge_hex, cav_hex);
+            }
+            "grad" | "gradient" => {
+                let bot = args.first().copied().unwrap_or("#1b2338");
+                let top = args.get(1).copied().unwrap_or("#dceeff");
+                let axis = args.get(2).copied().unwrap_or("y");
+                super::vcolor::bake_vertex_gradient(mesh, bot, top, axis);
+            }
             _ => {}
         }
     }

@@ -292,10 +292,10 @@ pub(super) fn build_glb_sockets_and_anims(
 
             let (path, out_acc) = match tr.prop.as_str() {
                 "rot" => {
-                    let mut qdata = Vec::with_capacity(vals.len() * 4);
+                    let mut qdata = Vec::with_capacity(times.len() * 4);
                     let mut prev_q: Option<[f32; 4]> = None;
-                    for v in &vals {
-                        let mut q = euler_deg_to_quat(*v);
+                    for &tm in &times {
+                        let mut q = tr.sample_quat(tm);
                         if let Some(pq) = prev_q {
                             let dot = pq[0]*q[0] + pq[1]*q[1] + pq[2]*q[2] + pq[3]*q[3];
                             if dot < 0.0 { q = [-q[0], -q[1], -q[2], -q[3]]; }
@@ -303,7 +303,7 @@ pub(super) fn build_glb_sockets_and_anims(
                         prev_q = Some(q);
                         qdata.extend_from_slice(&q);
                     }
-                    ("rotation", push_f32_accessor(bin, buffer_views, accessors, &qdata, "VEC4", vals.len(), None))
+                    ("rotation", push_f32_accessor(bin, buffer_views, accessors, &qdata, "VEC4", times.len(), None))
                 }
                 "scale" => {
                     let mut vdata = Vec::with_capacity(vals.len() * 3);

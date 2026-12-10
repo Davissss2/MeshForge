@@ -3,11 +3,12 @@ mod io;
 mod modifiers;
 mod primitives;
 mod shapes;
+mod vcolor;
 mod vfx_geo;
 
 pub use csg::csg_boolean;
 pub use modifiers::{apply_modifiers, apply_sculpt_brush, compute_morph_deltas};
-pub use vfx_geo::create_primitive;
+pub use vfx_geo::{create_primitive, displace_vfx_mesh_at_time, make_vfx_ribbon};
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
@@ -20,6 +21,7 @@ pub struct Mesh {
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    pub colors: Vec<[f32; 4]>,
 }
 
 impl Mesh {
@@ -48,6 +50,16 @@ impl Mesh {
 
     pub fn merge(&mut self, other: &Mesh) {
         let base = self.positions.len() as u32;
+        if !self.colors.is_empty() || !other.colors.is_empty() {
+            if self.colors.len() != self.positions.len() {
+                self.colors.resize(self.positions.len(), [1.0, 1.0, 1.0, 1.0]);
+            }
+            if other.colors.len() == other.positions.len() {
+                self.colors.extend_from_slice(&other.colors);
+            } else {
+                self.colors.resize(self.colors.len() + other.positions.len(), [1.0, 1.0, 1.0, 1.0]);
+            }
+        }
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
         self.uvs.extend_from_slice(&other.uvs);
@@ -103,6 +115,7 @@ impl Mesh {
 
     pub fn make_flat(&mut self) {
         let mut out = Mesh::new();
+        let has_col = self.colors.len() == self.positions.len();
         for tri in self.indices.chunks_exact(3) {
             let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
             if i0 >= self.positions.len() || i1 >= self.positions.len() || i2 >= self.positions.len() {
@@ -118,6 +131,11 @@ impl Mesh {
             let a = out.push_vert(p0, n, Vec2::new(uv0[0], uv0[1]));
             let b = out.push_vert(p1, n, Vec2::new(uv1[0], uv1[1]));
             let c = out.push_vert(p2, n, Vec2::new(uv2[0], uv2[1]));
+            if has_col {
+                out.colors.push(self.colors[i0]);
+                out.colors.push(self.colors[i1]);
+                out.colors.push(self.colors[i2]);
+            }
             out.push_tri(a, b, c);
         }
         *self = out;
@@ -133,11 +151,13 @@ impl Mesh {
         let n_in = self.positions.len();
         let mut map: HashMap<(i32, i32, i32), u32> = HashMap::with_capacity(n_in);
         let mut remap = vec![0u32; n_in];
+        let has_col = self.colors.len() == n_in;
         let mut out = Mesh {
             positions: Vec::with_capacity(n_in),
             normals: Vec::with_capacity(n_in),
             uvs: Vec::with_capacity(n_in),
             indices: Vec::with_capacity(self.indices.len()),
+            colors: if has_col { Vec::with_capacity(n_in) } else { Vec::new() },
         };
 
         for (i, &p) in self.positions.iter().enumerate() {
@@ -149,6 +169,7 @@ impl Mesh {
             let idx = *map.entry(key).or_insert_with(|| {
                 let n = self.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
                 let uv = self.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                if has_col { out.colors.push(self.colors[i]); }
                 out.push_vert(Vec3::from_arr(p), Vec3::from_arr(n), Vec2::new(uv[0], uv[1]))
             });
             remap[i] = idx;
@@ -205,6 +226,7 @@ impl Mesh {
             normals: Vec::with_capacity(est_v),
             uvs: Vec::with_capacity(est_v),
             indices: Vec::with_capacity(self.indices.len() * 4),
+            colors: Vec::new(),
         };
         // 1. Even (original) vertices updated with Loop valence weights
         for i in 0..old_n {

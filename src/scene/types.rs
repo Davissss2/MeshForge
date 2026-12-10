@@ -38,6 +38,36 @@ pub struct MaterialDef {
     pub outline: f32, // >0 inverted-hull ink outline width
     #[serde(default = "default_one")]
     pub bloom: f32, // emissive bloom multiplier (0=crisp no-bleed)
+    #[serde(default)]
+    pub triplanar: bool, // world-space normal-blended texture projection (0 UV stretching)
+    #[serde(default)]
+    pub top_color: Option<String>, // layered up-facing surface tint (moss/snow/dust)
+    #[serde(default)]
+    pub top_amount: f32,
+    #[serde(default)]
+    pub cavity_color: Option<String>, // layered crevice/cavity tint
+    #[serde(default)]
+    pub cavity_amount: f32,
+    #[serde(default)]
+    pub em_mask: Option<String>, // emissive mask mode: high|low|edge
+    #[serde(default = "default_em_thresh")]
+    pub em_thresh: f32,
+    #[serde(default = "default_soft_fade")]
+    pub soft_fade: f32, // depth-fade distance in world units for soft VFX/particles
+    #[serde(default)]
+    pub fresnel: f32,   // Fresnel rim boost for energy shields, beams, orbs
+    #[serde(default)]
+    pub refract: f32,   // screen-space heat-haze / shockwave distortion strength
+    #[serde(default)]
+    pub vfx_disp: f32,  // animated vertex displacement amplitude along normals
+}
+
+fn default_soft_fade() -> f32 {
+    0.38
+}
+
+fn default_em_thresh() -> f32 {
+    0.55
 }
 
 fn default_blend() -> String {
@@ -77,6 +107,17 @@ impl MaterialDef {
             shade: "pbr".into(),
             outline: 0.0,
             bloom: 1.0,
+            triplanar: false,
+            top_color: None,
+            top_amount: 0.0,
+            cavity_color: None,
+            cavity_amount: 0.0,
+            em_mask: None,
+            em_thresh: 0.55,
+            soft_fade: 0.38,
+            fresnel: 0.0,
+            refract: 0.0,
+            vfx_disp: 0.0,
         }
     }
 }
@@ -139,10 +180,34 @@ impl SceneObject {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LightDef {
     pub id: String,
-    pub kind: String, // dir | point | ambient
+    pub kind: String, // dir | point | area | spot | ambient
     pub pos: [f32; 3],
     pub color: String,
     pub intensity: f32,
+    #[serde(default)]
+    pub target: [f32; 3],
+    #[serde(default = "default_light_size")]
+    pub size: f32, // area softbox radius
+    #[serde(default = "default_spot_angle")]
+    pub angle: f32, // spot cone full angle in degrees
+}
+
+fn default_light_size() -> f32 { 1.4 }
+fn default_spot_angle() -> f32 { 38.0 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FogDef {
+    pub color: String,
+    pub density: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CameraShakeDef {
+    pub amp: f32,
+    pub freq: f32,
+    pub start: f32,
+    pub dur: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -154,6 +219,8 @@ pub struct CameraDef {
     pub dof: f32,
     #[serde(default)]
     pub roll: f32,
+    #[serde(default)]
+    pub shake: Option<CameraShakeDef>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -176,6 +243,8 @@ pub struct SceneState {
     pub sockets: Vec<SocketDef>,
     #[serde(default)]
     pub emitters: Vec<EmitterDef>,
+    #[serde(default)]
+    pub fog: Option<FogDef>,
 }
 
 impl Default for SceneState {
@@ -193,6 +262,9 @@ impl Default for SceneState {
                     pos: [5.0, 9.0, 6.0],
                     color: "#fff8ee".into(),
                     intensity: 1.4,
+                    target: [0.0, 0.5, 0.0],
+                    size: 1.4,
+                    angle: 38.0,
                 },
                 LightDef {
                     id: "fill".into(),
@@ -200,6 +272,9 @@ impl Default for SceneState {
                     pos: [-6.0, 4.0, -4.0],
                     color: "#99bbff".into(),
                     intensity: 0.55,
+                    target: [0.0, 0.5, 0.0],
+                    size: 1.4,
+                    angle: 38.0,
                 },
             ],
             camera: CameraDef {
@@ -208,6 +283,7 @@ impl Default for SceneState {
                 fov: 45.0,
                 dof: 0.0,
                 roll: 0.0,
+                shake: None,
             },
             version: 1,
             vfx_stacks: BTreeMap::new(),
@@ -216,6 +292,7 @@ impl Default for SceneState {
             timeline: TimelineState::default(),
             sockets: Vec::new(),
             emitters: Vec::new(),
+            fog: None,
         }
     }
 }

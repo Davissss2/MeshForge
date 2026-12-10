@@ -2,7 +2,7 @@ use crate::export::{export_glb_ex, export_obj, GlbExportOptions};
 use crate::lod::{generate_metalness_png, ZipBuilder};
 use crate::scene::SceneEngine;
 use crate::textures::{get_cached_texture_png, hex_to_rgb_f32};
-use crate::vfx::render_vfx_flipbook_png;
+use crate::vfx::render_vfx_flipbook_maps;
 use super::{safe_name, xml_escape};
 
 // --- BUILD ROBLOX STUDIO PACK ---
@@ -27,11 +27,13 @@ pub fn build_roblox_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
         }
     }
 
-    // 3. Roblox ParticleEmitter Grid4x4 Flipbooks
+    // 3. Roblox ParticleEmitter Grid4x4 Flipbooks (Albedo + Normal + Motion Vector maps)
     for (vid, stack) in &engine.state.vfx_stacks {
         let sname = safe_name(vid);
-        let fb = render_vfx_flipbook_png(stack, 4, 4, 128, stack.duration);
+        let (fb, nrm, mot) = render_vfx_flipbook_maps(stack, 4, 4, 128, stack.duration);
         zip.add_bytes(format!("VFX/{}_Flipbook_4x4.png", sname), fb);
+        zip.add_bytes(format!("VFX/{}_Normal_4x4.png", sname), nrm);
+        zip.add_bytes(format!("VFX/{}_Motion_4x4.png", sname), mot);
     }
 
     // 4. Ready-to-paste Luau Setup Script (SurfaceAppearance + Flipbook ParticleEmitter + Interval Bursts + Anim Markers)
@@ -158,6 +160,8 @@ return MeshForgeAsset
     for em in &engine.state.emitters {
         let c1 = hex_to_rgb_f32(&em.c1);
         let c2 = hex_to_rgb_f32(&em.c2);
+        let s0 = (em.size_start * 3.57).clamp(0.05, 10.0);
+        let s1 = (em.size_end * 3.57).clamp(0.02, 10.0);
         rbx.push_str(&format!(
             r#"      <Item class="ParticleEmitter">
         <Properties>
@@ -165,8 +169,10 @@ return MeshForgeAsset
           <float name="LightEmission">{le}</float>
           <float name="Brightness">{br:.2}</float>
           <float name="Rate">{rate}</float>
+          <Vector2 name="SpreadAngle"><X>{spread:.1}</X><Y>{spread:.1}</Y></Vector2>
           <NumberRange name="Speed">{spd:.2} {spd:.2} </NumberRange>
           <NumberRange name="Lifetime">{life:.2} {life:.2} </NumberRange>
+          <NumberSequence name="Size">0 {s0:.3} 0 1 {s1:.3} 0 </NumberSequence>
           <Vector3 name="Acceleration"><X>0</X><Y>{grav:.2}</Y><Z>0</Z></Vector3>
           <ColorSequence name="Color">0 {r1:.3} {g1:.3} {b1:.3} 0 1 {r2:.3} {g2:.3} {b2:.3} 0 </ColorSequence>
         </Properties>
@@ -176,12 +182,73 @@ return MeshForgeAsset
             le = if em.blend == "alpha" { "0" } else { "1" },
             br = em.intensity,
             rate = if em.interval > 0.001 { 0 } else { (em.count / 2).max(4) },
+            spread = em.spread_deg * 0.5,
             spd = em.speed * 3.57,
             life = em.lifetime,
+            s0 = s0, s1 = s1,
             grav = em.gravity * 3.57,
             r1 = c1[0], g1 = c1[1], b1 = c1[2],
             r2 = c2[0], g2 = c2[1], b2 = c2[2]
         ));
+        if em.light_intensity > 0.05 {
+            rbx.push_str(&format!(
+                r#"      <Item class="PointLight">
+        <Properties>
+          <string name="Name">Light_{name}</string>
+          <Color3 name="Color"><R>{r1:.3}</R><G>{g1:.3}</G><B>{b1:.3}</B></Color3>
+          <float name="Brightness">{br:.2}</float>
+          <float name="Range">18</float>
+        </Properties>
+      </Item>
+"#,
+                name = xml_escape(&em.id),
+                r1 = c1[0], g1 = c1[1], b1 = c1[2],
+                br = (em.light_intensity * 1.4).min(6.0)
+            ));
+        }
+    }
+    // Native Roblox Beam instances for vfx_arc / vfx_cone / vfx_ribbon objects
+    let mut beam_idx = 0usize;
+    for obj in &engine.state.objects {
+        if matches!(obj.kind.as_str(), "vfx_arc" | "slash" | "vfx_cone" | "beam" | "vfx_ribbon" | "ribbon") {
+            let bname = safe_name(&obj.id);
+            let a0_ref = format!("RBX_A0_{}", beam_idx);
+            let a1_ref = format!("RBX_A1_{}", beam_idx);
+            beam_idx += 1;
+            let px = obj.pos[0] * 3.57;
+            let py = obj.pos[1] * 3.57;
+            let pz = obj.pos[2] * 3.57;
+            rbx.push_str(&format!(
+                r#"      <Item class="Attachment" referent="{a0}">
+        <Properties>
+          <string name="Name">{bname}_Start</string>
+          <CoordinateFrame name="CFrame"><X>{x0:.3}</X><Y>{py:.3}</Y><Z>{pz:.3}</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+        </Properties>
+      </Item>
+      <Item class="Attachment" referent="{a1}">
+        <Properties>
+          <string name="Name">{bname}_End</string>
+          <CoordinateFrame name="CFrame"><X>{x1:.3}</X><Y>{py:.3}</Y><Z>{pz:.3}</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+        </Properties>
+      </Item>
+      <Item class="Beam">
+        <Properties>
+          <string name="Name">Beam_{bname}</string>
+          <Ref name="Attachment0">{a0}</Ref>
+          <Ref name="Attachment1">{a1}</Ref>
+          <float name="LightEmission">1</float>
+          <float name="LightInfluence">0</float>
+          <float name="Width0">2.4</float>
+          <float name="Width1">1.2</float>
+          <float name="CurveSize0">{c0:.2}</float>
+        </Properties>
+      </Item>
+"#,
+                a0 = a0_ref, a1 = a1_ref, bname = xml_escape(&bname),
+                x0 = px - 3.5, x1 = px + 3.5, py = py, pz = pz,
+                c0 = if matches!(obj.kind.as_str(), "vfx_arc" | "slash") { 2.8 } else { 0.0 }
+            ));
+        }
     }
     rbx.push_str("    </Item>\n    <Item class=\"ModuleScript\">\n      <Properties>\n        <string name=\"Name\">MeshForgeController</string>\n        <ProtectedString name=\"Source\"><![CDATA[");
     rbx.push_str(&luau.replace("]]>", "]]]]><![CDATA[>"));

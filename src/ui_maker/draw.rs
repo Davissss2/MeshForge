@@ -1,10 +1,12 @@
-// Pure-Rust 2D Figma-Style Game UI Canvas & Layer Compositor (0 external deps)
+// Pure-Rust 2D Figma-Style Game UI Canvas & Core Compositor (0 external deps)
 
 use crate::math::lerp_f32;
 use crate::textures::hex_to_rgb;
 
-use super::font::{text_px_width, ui_glyph_5x7};
-use super::types::{UiFooterSpec, UiGridSpec, UiHeaderSpec, UiLayer, UiTabBarSpec, UiTheme};
+use super::draw_widgets::draw_freeform_layer;
+use super::font::{draw_styled_text, text_px_width, ui_glyph_5x7};
+use super::fx::{apply_pattern_rgb, apply_shine_rgb, blur_region, draw_corner_brackets, lerp_rgb, sample_gradient};
+use super::types::{UiFooterSpec, UiGridSpec, UiHeaderSpec, UiTabBarSpec, UiTheme};
 
 pub(super) struct RenderedIcon {
     pub w: u32,
@@ -12,14 +14,14 @@ pub(super) struct RenderedIcon {
     pub rgba: Vec<u8>,
 }
 
-struct Canvas {
-    w: usize,
-    h: usize,
-    px: Vec<u8>,
+pub(super) struct Canvas {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<u8>,
 }
 
 impl Canvas {
-    fn new(w: usize, h: usize, bg: [u8; 3]) -> Self {
+    pub(super) fn new(w: usize, h: usize, bg: [u8; 3]) -> Self {
         let mut px = vec![0u8; w * h * 4];
         for i in 0..(w * h) {
             let p = i * 4;
@@ -32,14 +34,14 @@ impl Canvas {
     }
 
     #[inline]
-    fn put(&mut self, x: i32, y: i32, rgb: [u8; 3]) {
+    pub(super) fn put(&mut self, x: i32, y: i32, rgb: [u8; 3]) {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 { return; }
         let i = (y as usize * self.w + x as usize) * 4;
         self.px[i] = rgb[0]; self.px[i + 1] = rgb[1]; self.px[i + 2] = rgb[2]; self.px[i + 3] = 255;
     }
 
     #[inline]
-    fn blend(&mut self, x: i32, y: i32, rgb: [u8; 3], a: f32) {
+    pub(super) fn blend(&mut self, x: i32, y: i32, rgb: [u8; 3], a: f32) {
         if a <= 0.001 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 { return; }
         let i = (y as usize * self.w + x as usize) * 4;
         let aa = a.clamp(0.0, 1.0);
@@ -50,7 +52,7 @@ impl Canvas {
         self.px[i + 3] = 255;
     }
 
-    fn fill_rect(&mut self, x0: i32, y0: i32, rw: i32, rh: i32, rgb: [u8; 3]) {
+    pub(super) fn fill_rect(&mut self, x0: i32, y0: i32, rw: i32, rh: i32, rgb: [u8; 3]) {
         let (sx, sy) = (x0.max(0), y0.max(0));
         let (ex, ey) = ((x0 + rw).min(self.w as i32), (y0 + rh).min(self.h as i32));
         for y in sy..ey {
@@ -62,7 +64,7 @@ impl Canvas {
         }
     }
 
-    fn fill_rect_alpha(&mut self, x0: i32, y0: i32, rw: i32, rh: i32, rgb: [u8; 3], a: f32) {
+    pub(super) fn fill_rect_alpha(&mut self, x0: i32, y0: i32, rw: i32, rh: i32, rgb: [u8; 3], a: f32) {
         let (sx, sy) = (x0.max(0), y0.max(0));
         let (ex, ey) = ((x0 + rw).min(self.w as i32), (y0 + rh).min(self.h as i32));
         for y in sy..ey {
@@ -70,26 +72,40 @@ impl Canvas {
         }
     }
 
-    fn draw_border(&mut self, x0: i32, y0: i32, rw: i32, rh: i32, thick: i32, rgb: [u8; 3]) {
+    pub(super) fn draw_border(&mut self, x0: i32, y0: i32, rw: i32, rh: i32, thick: i32, rgb: [u8; 3]) {
         self.fill_rect(x0, y0, rw, thick, rgb);
         self.fill_rect(x0, y0 + rh - thick, rw, thick, rgb);
         self.fill_rect(x0, y0, thick, rh, rgb);
         self.fill_rect(x0 + rw - thick, y0, thick, rh, rgb);
     }
+
+    pub(super) fn draw_line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, thick: f32, rgb: [u8; 3], alpha: f32) {
+        let pad = (thick + 2.0).ceil() as i32;
+        let min_x = x0.min(x1) - pad;
+        let max_x = x0.max(x1) + pad;
+        let min_y = y0.min(y1) - pad;
+        let max_y = y0.max(y1) + pad;
+        let (ax, ay, bx, by) = (x0 as f32, y0 as f32, x1 as f32, y1 as f32);
+        let (bax, bay) = (bx - ax, by - ay);
+        let denom = (bax * bax + bay * bay).max(1e-6);
+        let hr = thick * 0.5;
+        for py in min_y..=max_y {
+            for px in min_x..=max_x {
+                let (pax, pay) = (px as f32 - ax, py as f32 - ay);
+                let h = ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0);
+                let d = (pax - bax * h).hypot(pay - bay * h);
+                if d <= hr + 1.0 {
+                    let cov = ((hr + 0.8 - d) / 1.2).clamp(0.0, 1.0);
+                    self.blend(px, py, rgb, cov * alpha);
+                }
+            }
+        }
+    }
 }
 
-fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
-    let k = t.clamp(0.0, 1.0);
-    [
-        lerp_f32(a[0] as f32, b[0] as f32, k).round() as u8,
-        lerp_f32(a[1] as f32, b[1] as f32, k).round() as u8,
-        lerp_f32(a[2] as f32, b[2] as f32, k).round() as u8,
-    ]
-}
+pub(super) fn y0_center(y: i32, h: i32, sc: i32) -> i32 { y + (h - 7 * sc) / 2 }
 
-fn y0_center(y: i32, h: i32, sc: i32) -> i32 { y + (h - 7 * sc) / 2 }
-
-fn draw_pixel_text(canvas: &mut Canvas, x0: i32, y0: i32, text: &str, scale: i32, fg: [u8; 3], outline: [u8; 3]) {
+pub(super) fn draw_pixel_text(canvas: &mut Canvas, x0: i32, y0: i32, text: &str, scale: i32, fg: [u8; 3], outline: [u8; 3]) {
     let s = scale.max(1);
     let pad = (s / 2).max(1) + 1;
     let adv = 6 * s;
@@ -123,7 +139,7 @@ fn draw_pixel_text(canvas: &mut Canvas, x0: i32, y0: i32, text: &str, scale: i32
     }
 }
 
-fn draw_panel_box(
+pub(super) fn draw_panel_box(
     canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32,
     top: [u8; 3], bot: [u8; 3], border: [u8; 3], corner: [u8; 3],
     cut: i32, show_glow: bool, show_ribbon: bool,
@@ -162,7 +178,10 @@ fn draw_panel_box(
     canvas.draw_border(x0 + bw, y0 + bw, rw - bw * 2, rh - bw * 2, 1, lerp_rgb(bot, [0, 0, 0], 0.35));
 }
 
-fn draw_bevel_button(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, top: [u8; 3], bot: [u8; 3], border: [u8; 3], label: &str, fg: [u8; 3]) {
+pub(super) fn draw_bevel_button(
+    canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32,
+    top: [u8; 3], bot: [u8; 3], border: [u8; 3], label: &str, fg: [u8; 3], font_style: &str,
+) {
     canvas.fill_rect_alpha(x0 + 3, y0 + 5, rw, rh, [0, 0, 0], 0.42);
     for ly in 0..rh {
         let ty = ly as f32 / (rh - 1).max(1) as f32;
@@ -173,11 +192,14 @@ fn draw_bevel_button(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, to
     }
     canvas.draw_border(x0, y0, rw, rh, 2, border);
     let sc = (rh / 18).clamp(2, 4);
-    let tw = text_px_width(label, sc);
-    draw_pixel_text(canvas, x0 + (rw - tw) / 2, y0 + (rh - 7 * sc) / 2, label, sc, fg, [8, 10, 16]);
+    let tw = super::font::styled_text_width(label, sc, font_style);
+    draw_styled_text(canvas, x0 + (rw - tw) / 2, y0 + (rh - 7 * sc) / 2, label, sc, font_style, fg, [8, 10, 16]);
 }
 
-fn draw_stat_bar(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, label: &str, val: f32, fill_col: [u8; 3], fg: [u8; 3]) {
+pub(super) fn draw_stat_bar(
+    canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32,
+    label: &str, val: f32, fill_col: [u8; 3], fg: [u8; 3], font_style: &str,
+) {
     canvas.fill_rect(x0, y0, rw, rh, [10, 16, 28]);
     canvas.draw_border(x0, y0, rw, rh, 2, [40, 58, 86]);
     let fill_w = ((rw - 6) as f32 * val.clamp(0.0, 1.0)).round() as i32;
@@ -192,11 +214,11 @@ fn draw_stat_bar(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, label:
     }
     if !label.is_empty() {
         let sc = (rh / 12).clamp(1, 3);
-        draw_pixel_text(canvas, x0 + 8, y0 + (rh - 7 * sc) / 2, label, sc, fg, [6, 8, 14]);
+        draw_styled_text(canvas, x0 + 8, y0 + (rh - 7 * sc) / 2, label, sc, font_style, fg, [6, 8, 14]);
     }
 }
 
-fn composite_icon_rect(
+pub(super) fn composite_icon_rect(
     canvas: &mut Canvas, rx: i32, ry: i32, rw: i32, rh: i32,
     icon: &RenderedIcon, scale: f32, off_x: f32, off_y: f32, shadow_alpha: f32, top_pad_ratio: f32,
 ) {
@@ -277,6 +299,94 @@ fn composite_icon_rect(
     }
 }
 
+pub(super) struct RectStyle<'a> {
+    pub top: [u8; 3],
+    pub bot: [u8; 3],
+    pub border: [u8; 3],
+    pub corner: [u8; 3],
+    pub cut: i32,
+    pub radius: i32,
+    pub stroke_px: i32,
+    pub skew_px: i32,
+    pub pattern: &'a str,
+    pub anim_t: f32,
+    pub show_glow: bool,
+    pub glossy: bool,
+    pub opacity: f32,
+    pub blur_px: u32,
+    pub grad_angle: f32,
+    pub shine: bool,
+    pub brackets: bool,
+}
+
+pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, st: &RectStyle<'_>) {
+    let bw = st.stroke_px.max(2);
+    let alpha = st.opacity.clamp(0.05, 1.0);
+    if st.blur_px > 0 {
+        blur_region(canvas, x0, y0, rw, rh, st.blur_px);
+    }
+    if st.radius <= 0 && st.pattern.is_empty() && st.stroke_px <= 2 && st.skew_px == 0
+        && !st.glossy && alpha >= 0.99 && st.blur_px == 0 && st.grad_angle.abs() < 0.5 && !st.shine && !st.brackets
+    {
+        draw_panel_box(canvas, x0, y0, rw, rh, st.top, st.bot, st.border, st.corner, st.cut, st.show_glow, false);
+        return;
+    }
+    let rad = if st.skew_px != 0 { 0.0 } else { st.radius.min(rw / 2).min(rh / 2).max(0) as f32 };
+    let hw = rw as f32 * 0.5;
+    let hh = rh as f32 * 0.5;
+    let c = st.cut.min(rw.min(rh) / 3).max(0);
+    let sk_abs = st.skew_px.abs();
+    let fill_alpha = if st.blur_px > 0 && alpha >= 0.99 { 0.68 } else { alpha };
+
+    for ly in 0..rh {
+        let ty = ly as f32 / (rh - 1).max(1) as f32;
+        let row_shift = ((0.5 - ty) * st.skew_px as f32).round() as i32;
+        let py = (ly as f32 + 0.5 - hh).abs() - (hh - rad);
+        for lx in 0..rw {
+            let px = (lx as f32 + 0.5 - hw).abs() - (hw - rad);
+            let sd = if rad > 0.0 {
+                px.max(0.0).hypot(py.max(0.0)) + px.max(py).min(0.0) - rad
+            } else {
+                -((lx.min(rw - 1 - lx).min(ly).min(rh - 1 - ly)) as f32) - 0.5
+            };
+            if sd > 0.5 { continue; }
+            let is_border = sd > -(bw as f32);
+            let col = if is_border {
+                st.border
+            } else {
+                let tx = lx as f32 / (rw - 1).max(1) as f32;
+                let mut base = sample_gradient(st.top, st.bot, tx, ty, st.grad_angle);
+                if st.show_glow {
+                    let rad_g = (1.0 - (((tx - 0.5) * 2.0).hypot((ty - 0.5) * 2.0)) * 0.72).clamp(0.0, 1.0);
+                    base = lerp_rgb(base, [255, 255, 255], rad_g * 0.18);
+                }
+                if st.glossy {
+                    if ly < bw + (rh - bw * 2) / 5 {
+                        base = lerp_rgb(base, [255, 255, 255], 0.24);
+                    } else if ly > rh - bw - 5 {
+                        base = lerp_rgb(base, [0, 0, 0], 0.26);
+                    }
+                }
+                base = apply_pattern_rgb(base, st.pattern, lx + sk_abs, ly, rw, ty, st.anim_t);
+                if st.shine {
+                    base = apply_shine_rgb(base, tx, ty, st.anim_t);
+                }
+                if sd > -(bw as f32 + 2.0) && ly < rh / 2 {
+                    base = lerp_rgb(base, [255, 255, 255], 0.24);
+                }
+                let (fr, fb) = (rw - 1 - lx, rh - 1 - ly);
+                if c > 0 && fr + fb < c { st.corner } else { base }
+            };
+            let cov = (0.5 - sd).clamp(0.0, 1.0) * if is_border { alpha } else { fill_alpha };
+            if cov >= 0.99 { canvas.put(x0 + lx + row_shift, y0 + ly, col); }
+            else { canvas.blend(x0 + lx + row_shift, y0 + ly, col, cov); }
+        }
+    }
+    if st.brackets {
+        draw_corner_brackets(canvas, x0, y0, rw, rh, 14, st.corner);
+    }
+}
+
 fn draw_header(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, hdr: &UiHeaderSpec, theme: &UiTheme) {
     let top = if hdr.bg_top.is_empty() { hex_to_rgb(&theme.card_bg_top) } else { hex_to_rgb(&hdr.bg_top) };
     let bot = if hdr.bg_bot.is_empty() { hex_to_rgb(&theme.card_bg_bot) } else { hex_to_rgb(&hdr.bg_bot) };
@@ -324,366 +434,32 @@ fn draw_footer(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, ft: &UiF
     let bh = ((rh - 20) / n).clamp(16, 24);
     for (i, (lbl, val, hex)) in ft.stats.iter().enumerate() {
         let by = y0 + 10 + i as i32 * (bh + 4);
-        draw_stat_bar(canvas, x0 + 14, by, bar_area_w - 20, bh, lbl, *val, hex_to_rgb(hex), [255, 255, 255]);
+        draw_stat_bar(canvas, x0 + 14, by, bar_area_w - 20, bh, lbl, *val, hex_to_rgb(hex), [255, 255, 255], "pixel");
     }
     let mut bx = x0 + rw - 14;
     if !ft.cta_label.is_empty() {
         let bw = 188;
         bx -= bw;
         let c = if ft.cta_color.is_empty() { [34, 197, 94] } else { hex_to_rgb(&ft.cta_color) };
-        draw_bevel_button(canvas, bx, y0 + 14, bw, rh - 28, c, lerp_rgb(c, [0, 0, 0], 0.35), lerp_rgb(c, [255, 255, 255], 0.4), &ft.cta_label, [255, 255, 255]);
+        draw_bevel_button(canvas, bx, y0 + 14, bw, rh - 28, c, lerp_rgb(c, [0, 0, 0], 0.35), lerp_rgb(c, [255, 255, 255], 0.4), &ft.cta_label, [255, 255, 255], "pixel");
         bx -= 12;
     }
     if !ft.sec_label.is_empty() {
         let bw = 176;
         bx -= bw;
         let c = if ft.sec_color.is_empty() { [245, 158, 11] } else { hex_to_rgb(&ft.sec_color) };
-        draw_bevel_button(canvas, bx, y0 + 14, bw, rh - 28, c, lerp_rgb(c, [0, 0, 0], 0.35), lerp_rgb(c, [255, 255, 255], 0.4), &ft.sec_label, [255, 255, 255]);
-    }
-}
-
-fn draw_radial_gauge(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, val: f32, track: [u8; 3], accent: [u8; 3], fg: [u8; 3], label: &str, sc: i32) {
-    let cx = rw as f32 * 0.5;
-    let cy = rh as f32 * 0.5;
-    let outer_r = (cx.min(cy) - 2.0).max(8.0);
-    let thick = (outer_r * 0.24).clamp(6.0, 22.0);
-    let inner_r = (outer_r - thick).max(2.0);
-    let fill_ang = val.clamp(0.0, 1.0) * std::f32::consts::TAU;
-    for ly in 0..rh {
-        let dy = ly as f32 + 0.5 - cy;
-        for lx in 0..rw {
-            let dx = lx as f32 + 0.5 - cx;
-            let r = dx.hypot(dy);
-            if r < inner_r - 1.0 || r > outer_r + 1.0 { continue; }
-            let cov = (r - (inner_r - 0.5)).clamp(0.0, 1.0) * (outer_r + 0.5 - r).clamp(0.0, 1.0);
-            if cov <= 0.01 { continue; }
-            // Angle clockwise starting from 12 o'clock
-            let mut ang = dx.atan2(-dy);
-            if ang < 0.0 { ang += std::f32::consts::TAU; }
-            let col = if ang <= fill_ang {
-                let rim = ((r - inner_r) / thick).clamp(0.0, 1.0);
-                lerp_rgb(accent, [255, 255, 255], rim * 0.25)
-            } else {
-                track
-            };
-            canvas.blend(x0 + lx, y0 + ly, col, cov);
-        }
-    }
-    if !label.is_empty() {
-        let tw = text_px_width(label, sc);
-        draw_pixel_text(canvas, x0 + (rw - tw) / 2, y0_center(y0, rh, sc), label, sc, fg, [6, 8, 14]);
-    }
-}
-
-fn sample_rainbow(u: f32) -> [u8; 3] {
-    const STOPS: [[u8; 3]; 7] = [
-        [255, 42, 128],  // magenta-pink
-        [124, 58, 237],  // violet
-        [37, 99, 235],   // royal blue
-        [0, 236, 255],   // neon cyan
-        [52, 245, 76],   // bright lime
-        [255, 224, 36],  // sunny yellow
-        [255, 42, 128],  // wrap magenta
-    ];
-    let t = u.rem_euclid(1.0) * 6.0;
-    let i = (t.floor() as usize).min(5);
-    lerp_rgb(STOPS[i], STOPS[i + 1], t - i as f32)
-}
-
-fn apply_pattern_rgb(base: [u8; 3], pattern: &str, lx: i32, ly: i32, rw: i32, ty: f32, anim_t: f32) -> [u8; 3] {
-    match pattern {
-        "rainbow" => {
-            let u = (lx as f32 / rw.max(1) as f32) + ty * 0.14 - anim_t;
-            let mut c = sample_rainbow(u);
-            if ty < 0.22 {
-                c = lerp_rgb(c, [255, 255, 255], (0.22 - ty) * 0.9);
-            } else if ty > 0.78 {
-                c = lerp_rgb(c, [0, 0, 0], (ty - 0.78) * 0.85);
-            }
-            c
-        }
-        "studs" => {
-            const TILE: i32 = 22;
-            let (tx, ty_i) = (lx.rem_euclid(TILE), ly.rem_euclid(TILE));
-            let dx = tx as f32 + 0.5 - TILE as f32 * 0.5;
-            let dy = ty_i as f32 + 0.5 - TILE as f32 * 0.5;
-            let r = dx.hypot(dy);
-            if tx == 0 || ty_i == 0 {
-                lerp_rgb(base, [0, 0, 0], 0.06)
-            } else if (r - 6.2).abs() <= 1.1 {
-                if dy < 0.0 { lerp_rgb(base, [255, 255, 255], 0.07) } else { lerp_rgb(base, [0, 0, 0], 0.08) }
-            } else if r < 5.0 {
-                lerp_rgb(base, [255, 255, 255], 0.03)
-            } else {
-                base
-            }
-        }
-        "stripes" => {
-            let phase = (lx + ly + (anim_t * 28.0) as i32).rem_euclid(26);
-            if phase < 12 { lerp_rgb(base, [255, 255, 255], 0.16) } else { lerp_rgb(base, [0, 0, 0], 0.06) }
-        }
-        "halftone" => {
-            let gx = (lx % 10) - 5;
-            let gy = (ly % 10) - 5;
-            let r = (gx * gx + gy * gy) as f32;
-            if r < 6.0 { lerp_rgb(base, [255, 255, 255], 0.12) } else { base }
-        }
-        _ => base,
-    }
-}
-
-fn draw_styled_rect(
-    canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32,
-    top: [u8; 3], bot: [u8; 3], border: [u8; 3], corner: [u8; 3],
-    cut: i32, radius: i32, stroke_px: i32, skew_px: i32, pattern: &str, anim_t: f32,
-    show_glow: bool, glossy: bool,
-) {
-    let bw = stroke_px.max(2);
-    if radius <= 0 && pattern.is_empty() && stroke_px <= 2 && skew_px == 0 && !glossy {
-        draw_panel_box(canvas, x0, y0, rw, rh, top, bot, border, corner, cut, show_glow, false);
-        return;
-    }
-    let rad = if skew_px != 0 { 0.0 } else { radius.min(rw / 2).min(rh / 2).max(0) as f32 };
-    let hw = rw as f32 * 0.5;
-    let hh = rh as f32 * 0.5;
-    let c = cut.min(rw.min(rh) / 3).max(0);
-    let sk_abs = skew_px.abs();
-    for ly in 0..rh {
-        let ty = ly as f32 / (rh - 1).max(1) as f32;
-        let row_shift = ((0.5 - ty) * skew_px as f32).round() as i32;
-        let py = (ly as f32 + 0.5 - hh).abs() - (hh - rad);
-        for lx in 0..rw {
-            let px = (lx as f32 + 0.5 - hw).abs() - (hw - rad);
-            let sd = if rad > 0.0 {
-                px.max(0.0).hypot(py.max(0.0)) + px.max(py).min(0.0) - rad
-            } else {
-                -((lx.min(rw - 1 - lx).min(ly).min(rh - 1 - ly)) as f32) - 0.5
-            };
-            if sd > 0.5 { continue; }
-            let col = if sd > -(bw as f32) {
-                border
-            } else {
-                let mut base = lerp_rgb(top, bot, ty);
-                if show_glow {
-                    let tx = lx as f32 / (rw - 1).max(1) as f32;
-                    let rad_g = (1.0 - (((tx - 0.5) * 2.0).hypot((ty - 0.5) * 2.0)) * 0.72).clamp(0.0, 1.0);
-                    base = lerp_rgb(base, [255, 255, 255], rad_g * 0.18);
-                }
-                if glossy {
-                    if ly < bw + (rh - bw * 2) / 5 {
-                        base = lerp_rgb(base, [255, 255, 255], 0.24);
-                    } else if ly > rh - bw - 5 {
-                        base = lerp_rgb(base, [0, 0, 0], 0.26);
-                    }
-                }
-                base = apply_pattern_rgb(base, pattern, lx + sk_abs, ly, rw, ty, anim_t);
-                if sd > -(bw as f32 + 2.0) && ly < rh / 2 {
-                    base = lerp_rgb(base, [255, 255, 255], 0.24);
-                }
-                let (fr, fb) = (rw - 1 - lx, rh - 1 - ly);
-                if c > 0 && fr + fb < c { corner } else { base }
-            };
-            let cov = (0.5 - sd).clamp(0.0, 1.0);
-            if cov >= 0.99 { canvas.put(x0 + lx + row_shift, y0 + ly, col); }
-            else { canvas.blend(x0 + lx + row_shift, y0 + ly, col, cov); }
-        }
-    }
-}
-
-fn draw_robux_coin(canvas: &mut Canvas, cx: i32, cy: i32, r: i32) {
-    let rf = r as f32;
-    for dy in -(r + 3)..=(r + 3) {
-        for dx in -(r + 3)..=(r + 3) {
-            let d = (dx as f32).hypot(dy as f32);
-            if d <= rf + 2.2 {
-                let col = if d > rf {
-                    [16, 10, 6]
-                } else if d > rf * 0.62 {
-                    [255, 255, 255]
-                } else if d > rf * 0.34 {
-                    [58, 48, 34]
-                } else {
-                    [255, 255, 255]
-                };
-                canvas.put(cx + dx, cy + dy, col);
-            }
-        }
-    }
-}
-
-fn draw_four_point_star(canvas: &mut Canvas, cx: i32, cy: i32, r: i32, fg: [u8; 3], outline: [u8; 3]) {
-    let rf = r.max(8) as f32;
-    for dy in -(r + 3)..=(r + 3) {
-        for dx in -(r + 3)..=(r + 3) {
-            let ax = (dx as f32).abs() / rf;
-            let ay = (dy as f32).abs() / rf;
-            let k = ax.sqrt() + ay.sqrt();
-            if k <= 1.05 {
-                let col = if k > 0.84 { outline } else { fg };
-                canvas.put(cx + dx, cy + dy, col);
-            }
-        }
-    }
-}
-
-fn draw_freeform_layer(canvas: &mut Canvas, layer: &UiLayer, icon_opt: Option<&RenderedIcon>, theme: &UiTheme, anim_t: f32) {
-    if !layer.visible || layer.w <= 0 || layer.h <= 0 { return; }
-    let fg = if layer.fg.is_empty() { [255, 255, 255] } else { hex_to_rgb(&layer.fg) };
-    let top = if layer.bg_top.is_empty() { hex_to_rgb(&theme.card_bg_top) } else { hex_to_rgb(&layer.bg_top) };
-    let bot = if layer.bg_bot.is_empty() { hex_to_rgb(&theme.card_bg_bot) } else { hex_to_rgb(&layer.bg_bot) };
-    let border = if layer.border.is_empty() { hex_to_rgb(&theme.card_border) } else { hex_to_rgb(&layer.border) };
-    let accent = if layer.accent.is_empty() { border } else { hex_to_rgb(&layer.accent) };
-    let sc = layer.font_scale.clamp(1, 5) as i32;
-    let stroke = if layer.stroke_px > 0 { layer.stroke_px as i32 } else { 2 };
-    let phase = (anim_t * std::f32::consts::TAU).sin();
-    let bob_y = if layer.anim == "bob" { (phase * 4.5).round() as i32 } else { 0 };
-    let pulse = if layer.anim == "pulse" { (phase * 0.5 + 0.5) * 0.14 } else { 0.0 };
-
-    match layer.kind.as_str() {
-        "panel" => {
-            if layer.shadow && layer.radius_px == 0 && layer.skew_px == 0 { canvas.fill_rect_alpha(layer.x + 4, layer.y + 6, layer.w, layer.h, [0, 0, 0], 0.36); }
-            if layer.shadow && layer.skew_px != 0 {
-                draw_styled_rect(canvas, layer.x + 5, layer.y + 6, layer.w, layer.h, [4, 8, 4], [4, 8, 4], [4, 8, 4], [4, 8, 4], 0, 0, 2, layer.skew_px, "", anim_t, false, false);
-            }
-            let glow_box = theme.show_glow || layer.id.starts_with("ibox_");
-            draw_styled_rect(
-                canvas, layer.x, layer.y, layer.w, layer.h, top, bot, border, accent,
-                layer.cut_px as i32, layer.radius_px as i32, stroke, layer.skew_px, &layer.pattern, anim_t, glow_box, false,
-            );
-            if layer.id.starts_with("ibox_") {
-                let (cx, cy) = (layer.x + layer.w / 2, layer.y + layer.h / 2);
-                let mr = (layer.w.min(layer.h) as f32 * 0.44).max(8.0);
-                for ly in 4..(layer.h - 4) {
-                    for lx in 4..(layer.w - 4) {
-                        let d = ((layer.x + lx - cx) as f32).hypot((layer.y + ly - cy) as f32) / mr;
-                        if d < 1.0 {
-                            let a = (1.0 - d).powf(1.8) * 0.42;
-                            canvas.blend(layer.x + lx, layer.y + ly, [215, 255, 220], a);
-                        }
-                    }
-                }
-            }
-            if !layer.text.is_empty() {
-                for (li, line) in layer.text.split('\n').enumerate() {
-                    let ly = if layer.skew_px != 0 && !layer.text.contains('\n') {
-                        y0_center(layer.y, layer.h, sc)
-                    } else {
-                        layer.y + 10 + li as i32 * (7 * sc + 6)
-                    };
-                    let lx = if layer.skew_px != 0 && !layer.text.contains('\n') {
-                        layer.x + 18
-                    } else {
-                        layer.x + 12
-                    };
-                    draw_pixel_text(canvas, lx, ly, line, sc, fg, [12, 8, 6]);
-                    if layer.font_style == "bold" {
-                        draw_pixel_text(canvas, lx + (sc / 2).max(1), ly, line, sc, fg, [12, 8, 6]);
-                    }
-                }
-            }
-            if !layer.sub_text.is_empty() {
-                let ssc = (sc - 1).max(2);
-                let sw = text_px_width(&layer.sub_text, ssc);
-                draw_pixel_text(canvas, layer.x + layer.w - sw - 14, layer.y + 12, &layer.sub_text, ssc, fg, [10, 8, 6]);
-            }
-        }
-        "button" => {
-            let btop = if pulse > 0.001 { lerp_rgb(top, [255, 255, 255], pulse) } else { top };
-            let bbot = if pulse > 0.001 { lerp_rgb(bot, [255, 255, 255], pulse * 0.5) } else { bot };
-            if layer.shadow && layer.skew_px == 0 {
-                canvas.fill_rect_alpha(layer.x + 2, layer.y + 4, layer.w, layer.h, [0, 0, 0], 0.35);
-            } else if layer.shadow && layer.skew_px != 0 {
-                draw_styled_rect(canvas, layer.x + 4, layer.y + 5, layer.w, layer.h, [6, 10, 6], [6, 10, 6], [6, 10, 6], [6, 10, 6], 0, 0, 2, layer.skew_px, "", anim_t, false, false);
-            }
-            if layer.radius_px > 0 || layer.stroke_px > 2 || !layer.pattern.is_empty() || layer.skew_px != 0 {
-                draw_styled_rect(
-                    canvas, layer.x, layer.y, layer.w, layer.h, btop, bbot, border, accent,
-                    0, layer.radius_px as i32, stroke, layer.skew_px, &layer.pattern, anim_t, false, true,
-                );
-                let bsc = if layer.font_scale > 0 { sc.min((layer.h / 12).max(2)) } else { (layer.h / 18).clamp(2, 4) };
-                if let Some(rest) = layer.text.strip_prefix("⏣ ") {
-                    let coin_r = (layer.h / 4).clamp(7, 13);
-                    let tw = text_px_width(rest, bsc);
-                    let total_w = coin_r * 2 + 10 + tw;
-                    let sx = layer.x + (layer.w - total_w) / 2;
-                    draw_robux_coin(canvas, sx + coin_r, layer.y + layer.h / 2, coin_r);
-                    let tx = sx + coin_r * 2 + 10;
-                    let ty = y0_center(layer.y, layer.h, bsc);
-                    draw_pixel_text(canvas, tx, ty, rest, bsc, fg, [12, 8, 6]);
-                    if layer.font_style == "bold" {
-                        draw_pixel_text(canvas, tx + (bsc / 2).max(1), ty, rest, bsc, fg, [12, 8, 6]);
-                    }
-                } else {
-                    let tw = text_px_width(&layer.text, bsc);
-                    let tx = layer.x + (layer.w - tw) / 2;
-                    let ty = y0_center(layer.y, layer.h, bsc);
-                    draw_pixel_text(canvas, tx, ty, &layer.text, bsc, fg, [12, 8, 6]);
-                    if layer.font_style == "bold" {
-                        draw_pixel_text(canvas, tx + (bsc / 2).max(1), ty, &layer.text, bsc, fg, [12, 8, 6]);
-                    }
-                }
-            } else {
-                draw_bevel_button(canvas, layer.x, layer.y, layer.w, layer.h, btop, bbot, border, &layer.text, fg);
-            }
-        }
-        "bar" => {
-            draw_stat_bar(canvas, layer.x, layer.y, layer.w, layer.h, &layer.text, layer.value, accent, fg);
-        }
-        "radial" => {
-            draw_radial_gauge(canvas, layer.x, layer.y, layer.w, layer.h, layer.value, [18, 28, 44], accent, fg, &layer.text, sc);
-        }
-        "divider" => {
-            canvas.fill_rect(layer.x, layer.y, layer.w, layer.h.max(2), border);
-            if layer.h >= 3 { canvas.fill_rect(layer.x, layer.y, layer.w, 1, lerp_rgb(border, [255, 255, 255], 0.4)); }
-        }
-        "badge" => {
-            let mut bsc = layer.font_scale.clamp(1, 5) as i32;
-            while bsc > 1 && text_px_width(&layer.text, bsc) > layer.w - 16 { bsc -= 1; }
-            draw_styled_rect(
-                canvas, layer.x, layer.y, layer.w, layer.h, top, bot, border, accent,
-                layer.cut_px as i32, layer.radius_px as i32, stroke, layer.skew_px, &layer.pattern, anim_t, false, true,
-            );
-            let tw = text_px_width(&layer.text, bsc);
-            draw_pixel_text(canvas, layer.x + (layer.w - tw) / 2, y0_center(layer.y, layer.h, bsc), &layer.text, bsc, fg, [10, 8, 6]);
-        }
-        "text" => {
-            let out = if layer.accent.is_empty() { [12, 8, 6] } else { accent };
-            if layer.text == "✦" {
-                let r = (layer.w.min(layer.h) / 2).clamp(12, 34);
-                draw_four_point_star(canvas, layer.x + layer.w / 2, layer.y + layer.h / 2 + bob_y, r, fg, out);
-                return;
-            }
-            for (li, line) in layer.text.split('\n').enumerate() {
-                let ly = layer.y + li as i32 * (7 * sc + 6);
-                draw_pixel_text(canvas, layer.x, ly, line, sc, fg, out);
-                if layer.font_style == "bold" {
-                    draw_pixel_text(canvas, layer.x + (sc / 2).max(1), ly, line, sc, fg, out);
-                }
-            }
-        }
-        "icon3d" | "image" => {
-            if let Some(icon) = icon_opt {
-                let sh = if layer.shadow { theme.shadow_alpha } else { 0.0 };
-                composite_icon_rect(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, 1.0, 0.0, 0.0, sh, 0.02);
-            }
-        }
-        _ => {}
+        draw_bevel_button(canvas, bx, y0 + 14, bw, rh - 28, c, lerp_rgb(c, [0, 0, 0], 0.35), lerp_rgb(c, [255, 255, 255], 0.4), &ft.sec_label, [255, 255, 255], "pixel");
     }
 }
 
 pub(super) fn compose_ui_document(
-    spec: &UiGridSpec,
-    card_icons: &[RenderedIcon],
-    layer_icons: &[Option<RenderedIcon>],
+    spec: &UiGridSpec, card_icons: &[RenderedIcon], layer_icons: &[Option<RenderedIcon>],
 ) -> (u32, u32, Vec<u8>) {
     compose_ui_document_at(spec, card_icons, layer_icons, 0.0)
 }
 
 pub(super) fn compose_ui_document_at(
-    spec: &UiGridSpec,
-    card_icons: &[RenderedIcon],
-    layer_icons: &[Option<RenderedIcon>],
-    anim_t: f32,
+    spec: &UiGridSpec, card_icons: &[RenderedIcon], layer_icons: &[Option<RenderedIcon>], anim_t: f32,
 ) -> (u32, u32, Vec<u8>) {
     let cols = spec.cols.clamp(1, 12) as i32;
     let cw = spec.cell_w.clamp(96, 512) as i32;
@@ -715,13 +491,11 @@ pub(super) fn compose_ui_document_at(
             for x in 0..total_w { canvas.put(x, y, sky); }
         }
     } else if spec.theme.name == "anime_emerald" {
-        let dark_bg = hex_to_rgb(&spec.theme.outer_border);
         for y in 0..total_h {
             let ty = y as f32 / (total_h - 1).max(1) as f32;
             let row_c = lerp_rgb([46, 134, 206], [110, 178, 224], ty);
             for x in 0..total_w {
                 let c = if y > total_h * 72 / 100 { lerp_rgb([138, 146, 160], [108, 114, 128], (ty - 0.72) * 3.5) } else { row_c };
-                let _ = dark_bg;
                 canvas.put(x, y, c);
             }
         }
@@ -773,6 +547,18 @@ pub(super) fn compose_ui_document_at(
     if grid_h > 0 { cur_y += grid_h + gap; }
     if let Some(ref ft) = spec.footer {
         draw_footer(&mut canvas, pad, cur_y, inner_w, foot_h, ft, &spec.theme);
+    }
+
+    // First draw skill_node connector lines behind nodes
+    for layer in &spec.layers {
+        if layer.visible && layer.kind == "skill_node" && !layer.extra.is_empty() {
+            for parent_id in layer.extra.split(',') {
+                if let Some(p) = spec.layers.iter().find(|o| o.id == parent_id.trim()) {
+                    let lc = if layer.accent.is_empty() { hex_to_rgb(&spec.theme.card_corner_accent) } else { hex_to_rgb(&layer.accent) };
+                    canvas.draw_line(p.x + p.w / 2, p.y + p.h / 2, layer.x + layer.w / 2, layer.y + layer.h / 2, 4.0, lc, 0.85);
+                }
+            }
+        }
     }
 
     for (idx, layer) in spec.layers.iter().enumerate() {

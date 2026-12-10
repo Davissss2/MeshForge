@@ -35,10 +35,15 @@ function mountUiMakerDom() {
       <div class="studio-modal-head">
         <h3>MeshForge UI Studio — Figma-Style Game UI &amp; 3D Icon Composer</h3>
         <div class="toolbar-group">
-          <select id="uiTplSelect" title="UI Template" style="max-width:170px;"></select>
+          <select id="uiTplSelect" title="UI Template" style="max-width:155px;"></select>
+          <select id="uiFmtSelect" title="Reflow Aspect Format" style="max-width:135px;"><option value="">Format...</option></select>
+          <button class="btn-mini btn-soft" id="btnUiDslRun" title="Execute compact UI Micro-DSL (auto-layout)">UI DSL</button>
+          <button class="btn-mini btn-soft" id="btnUiAudit" title="Audit layout, overflow, contrast & overlaps">Audit</button>
           <button class="btn-mini btn-soft" id="btnUiImpJson">Load JSON</button>
           <button class="btn-mini btn-soft" id="btnUiExpJson">Save JSON</button>
           <button class="btn-mini btn-accent" id="btnUiRenderPng">Render PNG</button>
+          <button class="btn-mini btn-soft" id="btnUiExportSvg" title="Export editable vector SVG (Figma/Illustrator)">SVG</button>
+          <button class="btn-mini btn-soft" id="btnUiExportHtml" title="Export responsive standalone HTML+CSS">HTML</button>
           <button class="btn-mini btn-soft" id="btnUiAnimGif" title="Render Animated GIF Preview">Anim GIF</button>
           <button class="btn-mini btn-accent" id="btnUiCopyRoblox" title="Transform ANY UI into nested responsive animated Roblox Luau + Live Sync">Transform -> Roblox</button>
           <button class="btn-mini btn-soft" id="btnUiRobloxRbxmx" title="Download drag-and-drop nested animated Roblox .rbxmx">Roblox .rbxmx</button>
@@ -58,6 +63,9 @@ function mountUiMakerDom() {
         <button class="btn-mini" id="btnUiAddBadge">+ Badge</button>
         <button class="btn-mini" id="btnUiAddText">+ Text</button>
         <button class="btn-mini" id="btnUiAddIcon3d">+ 3D Icon</button>
+        <button class="btn-mini" id="btnUiAddSlot">+ Slot</button>
+        <button class="btn-mini" id="btnUiAddInput">+ Input</button>
+        <button class="btn-mini" id="btnUiAddToggle">+ Toggle</button>
         <button class="btn-mini" id="btnUiAddImg" title="Add Custom PNG Image/Logo">+ Image</button>
         <input id="uiImgFile" type="file" accept="image/png" class="hidden" />
         <div class="sep"></div>
@@ -144,8 +152,8 @@ function mountUiMakerDom() {
                 <label>Font/Cut</label><div style="display:flex;gap:4px;"><input id="uiLayFont" type="number" min="1" max="5" value="3" style="width:42px;" /><input id="uiLayCut" type="number" min="0" max="48" value="16" style="width:42px;" title="Chamfer px" /><input id="uiLayRad" type="number" min="0" max="96" value="0" style="width:42px;" title="Border Radius px" /></div>
                 <label>Top/Bot</label><div style="display:flex;gap:4px;"><input id="uiLayTop" type="color" value="#167ad0" /><input id="uiLayBot" type="color" value="#084b96" /></div>
                 <label>Brd/Acc</label><div style="display:flex;gap:4px;"><input id="uiLayBrd" type="color" value="#4cc0ff" /><input id="uiLayAcc" type="color" value="#22d3ee" /></div>
-                <label>Text Col</label><div style="display:flex;gap:6px;align-items:center;"><input id="uiLayFg" type="color" value="#ffffff" /><select id="uiLayStyle" style="width:62px;font-size:10px;"><option value="pixel">Pixel</option><option value="bold">Bold</option></select><label style="font-size:10px;"><input id="uiLayShad" type="checkbox" checked /> Sh</label></div>
-                <label>Pat/Anim</label><div style="display:flex;gap:4px;"><select id="uiLayPat" style="width:66px;font-size:10px;"><option value="">Flat</option><option value="studs">Studs</option><option value="rainbow">Rainbow</option><option value="stripes">Stripes</option></select><select id="uiLayAnim" style="width:64px;font-size:10px;"><option value="">Static</option><option value="bob">Bob</option><option value="pulse">Pulse</option><option value="rainbow">Rainbow</option><option value="hover">Hover</option></select></div>
+                <label>Text Col</label><div style="display:flex;gap:6px;align-items:center;"><input id="uiLayFg" type="color" value="#ffffff" /><select id="uiLayStyle" style="width:62px;font-size:10px;"><option value="sans">Sans AA</option><option value="black">Black AA</option><option value="pixel">Pixel</option><option value="bold">Bold</option></select><label style="font-size:10px;"><input id="uiLayShad" type="checkbox" checked /> Sh</label></div>
+                <label>Pat/Anim</label><div style="display:flex;gap:4px;"><select id="uiLayPat" style="width:66px;font-size:10px;"><option value="">Flat</option><option value="studs">Studs</option><option value="rainbow">Rainbow</option><option value="stripes">Stripes</option><option value="halftone">Halftone</option><option value="grid">Grid</option><option value="hex">Hex</option></select><select id="uiLayAnim" style="width:64px;font-size:10px;"><option value="">Static</option><option value="bob">Bob</option><option value="pulse">Pulse</option><option value="rainbow">Rainbow</option><option value="shine">Shine</option><option value="hover">Hover</option></select></div>
                 <label>Stroke/Tag</label><div style="display:flex;gap:4px;"><input id="uiLayStroke" type="number" min="0" max="8" value="0" style="width:46px;" title="Border Stroke px" /><input id="uiLaySub" type="text" placeholder="Secret / God" style="width:84px;" /></div>
               </div>
               <div class="toolbar-group" style="margin-top:6px;flex-wrap:wrap;gap:3px;">
@@ -186,13 +194,17 @@ function addFreeLayer(kind) {
     badge: { w: 150, h: 36, text: "MYTHIC", bg_top: "#0ea5e9", bg_bot: "#0369a1", border: "#7dd3fc", accent: "#38f2ff" },
     text: { w: 260, h: 36, text: "TITLE TEXT", bg_top: "", bg_bot: "", border: "", accent: "#080b12" },
     icon3d: { w: 180, h: 180, text: "", bg_top: "", bg_bot: "", border: "", accent: "", preset: "armory_263" },
+    slot: { w: 112, h: 112, text: "1", bg_top: "#10253a", bg_bot: "#091321", border: "#f59e0b", accent: "#f59e0b", preset: "armory_263", extra: "x1" },
+    input: { w: 260, h: 42, text: "", bg_top: "#0e1726", bg_bot: "#080e18", border: "#38bdf8", accent: "#38bdf8", icon: "search", extra: "Search items..." },
+    toggle: { w: 200, h: 36, text: "Sound FX", bg_top: "#0e1726", bg_bot: "#080e18", border: "#4cc0ff", accent: "#22c55e" },
   }[kind] || {};
   s.layers.push({
     id: `${kind}_${n}`, kind, visible: true, x: 40 + n * 16, y: 40 + n * 16,
     w: presets.w || 180, h: presets.h || 48, text: presets.text || "",
     bg_top: presets.bg_top || "#167ad0", bg_bot: presets.bg_bot || "#084b96",
     border: presets.border || "#4cc0ff", fg: "#ffffff", accent: presets.accent || "#38bdf8",
-    cut_px: 16, value: 0.8, font_scale: 3, preset: presets.preset || null, dsl: null, shadow: true, radius_px: 0, yaw: 0, pitch: 0,
+    cut_px: 0, value: 0.8, font_scale: 3, preset: presets.preset || null, dsl: null, shadow: true, radius_px: 10, yaw: 0, pitch: 0,
+    font_style: "sans", icon: presets.icon || "", extra: presets.extra || "", opacity: 1.0, blur_px: 0, shadow_blur: 0,
   });
   uiMakerState.selKind = "layer";
   uiMakerState.selectedIdx = s.layers.length - 1;
@@ -523,6 +535,57 @@ function wireUiMakerEvents(modal) {
     a.href = u; a.download = "meshforge_ui_pack.zip"; a.click(); setTimeout(() => URL.revokeObjectURL(u), 5000);
     $("uiMakerStatus").textContent = `Exported meshforge_ui_pack.zip (${(blob.size / 1024).toFixed(1)} KB)`;
   };
+  $("btnUiAddSlot")?.addEventListener("click", () => { pushUiHistory(); addFreeLayer("slot"); });
+  $("btnUiAddInput")?.addEventListener("click", () => { pushUiHistory(); addFreeLayer("input"); });
+  $("btnUiAddToggle")?.addEventListener("click", () => { pushUiHistory(); addFreeLayer("toggle"); });
+  $("uiFmtSelect")?.addEventListener("change", async (e) => {
+    const fmt = e.target.value;
+    if (!fmt || !uiMakerState.spec) return;
+    pushUiHistory();
+    await fetch("/api/ui/render.png", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(uiMakerState.spec) });
+    const res = await fetch("/api/ui/dsl", { method: "POST", headers: { "Content-Type": "text/plain" }, body: `format ${fmt}` });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.spec) { uiMakerState.spec = data.spec; renderUiMakerAll(); $("uiMakerStatus").textContent = `Reflowed UI to format '${fmt}' (${data.canvas?.[0]}x${data.canvas?.[1]})`; }
+    }
+    e.target.value = "";
+  });
+  $("btnUiDslRun")?.addEventListener("click", async () => {
+    const code = window.prompt("Enter UI Micro-DSL (e.g. 'format mobile_portrait' or 'hstack bar anchor=bc size=480,84 gap=8 { slot s1 preset=armory_263; btn go \"PLAY\" bg=#22c55e icon=play }'):", "");
+    if (!code || !code.trim()) return;
+    pushUiHistory();
+    const res = await fetch("/api/ui/dsl", { method: "POST", headers: { "Content-Type": "text/plain" }, body: code });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.spec) { uiMakerState.spec = data.spec; renderUiMakerAll(); }
+      $("uiMakerStatus").textContent = `UI DSL: ${data.commands} cmds -> ${data.layers} layers, audit issues: ${data.audit?.issue_count ?? 0}`;
+    }
+  });
+  $("btnUiAudit")?.addEventListener("click", async () => {
+    const s = uiMakerState.spec; if (!s) return;
+    const res = await fetch("/api/ui/audit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) });
+    if (!res.ok) return;
+    const a = await res.json();
+    $("uiMakerStatus").textContent = a.ok
+      ? `Audit OK (0 issues, ${a.canvas?.[0]}x${a.canvas?.[1]}, ${a.layer_count} layers)`
+      : `Audit found ${a.issue_count} issue(s): ${(a.issues || []).slice(0, 3).map((x) => `${x.kind}:${x.id || x.a}`).join(", ")}`;
+  });
+  $("btnUiExportSvg")?.addEventListener("click", async () => {
+    const s = uiMakerState.spec; if (!s) return;
+    const res = await fetch("/api/ui/export.svg", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) });
+    if (!res.ok) return;
+    const blob = await res.blob(); const a = document.createElement("a"); const u = URL.createObjectURL(blob);
+    a.href = u; a.download = "meshforge_ui.svg"; a.click(); setTimeout(() => URL.revokeObjectURL(u), 4000);
+    $("uiMakerStatus").textContent = `Exported editable vector SVG (${(blob.size / 1024).toFixed(1)} KB)`;
+  });
+  $("btnUiExportHtml")?.addEventListener("click", async () => {
+    const s = uiMakerState.spec; if (!s) return;
+    const res = await fetch("/api/ui/export.html", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) });
+    if (!res.ok) return;
+    const blob = await res.blob(); const a = document.createElement("a"); const u = URL.createObjectURL(blob);
+    a.href = u; a.download = "meshforge_ui.html"; a.click(); setTimeout(() => URL.revokeObjectURL(u), 4000);
+    $("uiMakerStatus").textContent = `Exported responsive HTML+CSS (${(blob.size / 1024).toFixed(1)} KB)`;
+  });
 
   const rRow = $("uiRarityRow");
   RARITY_SWATCHES.forEach(([label, col]) => {
@@ -557,6 +620,9 @@ async function openUiMaker() {
       uiMakerState.themes = data.themes || [];
       uiMakerState.spec = data.default;
       $("uiTplSelect").innerHTML = uiMakerState.templates.map((t) => `<option value="${escHtml(t.id)}">${escHtml(t.id)}</option>`).join("");
+      if ($("uiFmtSelect") && Array.isArray(data.formats)) {
+        $("uiFmtSelect").innerHTML = `<option value="">Format...</option>` + data.formats.map((f) => `<option value="${escHtml(f.id)}">${escHtml(f.label)}</option>`).join("");
+      }
       const tRow = $("uiThemeSwatches");
       tRow.innerHTML = "";
       uiMakerState.themes.forEach((th) => {
@@ -573,3 +639,14 @@ async function openUiMaker() {
 }
 
 $("btnOpenUiMaker")?.addEventListener("click", openUiMaker);
+
+window.refreshActiveUiFromServer = async function () {
+  const modal = $("uiMakerModal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  const res = await fetch("/api/ui/active");
+  if (!res.ok) return;
+  uiMakerState.spec = await res.json();
+  renderUiMakerAll();
+  const st = $("uiMakerStatus");
+  if (st) st.textContent = "Live-synced UI from AI / MCP!";
+};

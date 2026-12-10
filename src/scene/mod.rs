@@ -1,7 +1,11 @@
 mod cmds_ai;
+mod cmds_anim;
+mod cmds_forge;
+mod cmds_fx;
 mod cmds_geo;
 mod cmds_rig;
 mod cmds_scene;
+mod dsl_macro;
 mod eval;
 mod types;
 
@@ -150,7 +154,7 @@ impl SceneEngine {
     }
 
     pub fn exec(&mut self, script: &str) -> ExecReport {
-        let lines: Vec<String> = split_statements(script)
+        let lines: Vec<String> = dsl_macro::expand_dsl(script)
             .into_iter()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty() && !s.starts_with('#') && !s.starts_with("//"))
@@ -182,7 +186,14 @@ impl SceneEngine {
         for line in &lines {
             match self.exec_one(line) {
                 Ok(()) => executed += 1,
-                Err(e) => errors.push(format!("{}: {}", line, e)),
+                Err(e) => {
+                    let hint = self.error_hint(line, &e);
+                    if hint.is_empty() {
+                        errors.push(format!("{}: {}", line, e));
+                    } else {
+                        errors.push(format!("{}: {} ({})", line, e, hint));
+                    }
+                }
             }
         }
 
@@ -261,7 +272,7 @@ impl SceneEngine {
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
             | "ring" | "lathe" | "extrude" | "tube" | "spline" | "taper_tube" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "quad" | "empty" | "pivot" | "group"
-            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" => {
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
                 }
@@ -276,25 +287,31 @@ impl SceneEngine {
             "set" => self.cmd_set(&tokens[1..]),
             "clone" | "dup" => self.cmd_clone(&tokens[1..]),
             "del" | "rm" | "delete" => {
-                let id = tokens.get(1).ok_or("missing object id")?;
-                self.state.objects.retain(|o| o.id != *id);
+                let pat = tokens.get(1).ok_or("missing object id")?;
+                self.state.objects.retain(|o| !cmds_ai::matches_wildcard(&o.id, pat));
                 Ok(())
             }
             "hide" => {
-                let id = tokens.get(1).ok_or("missing object id")?;
-                if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *id) { o.visible = false; }
+                let pat = tokens.get(1).ok_or("missing object id")?;
+                for o in &mut self.state.objects {
+                    if cmds_ai::matches_wildcard(&o.id, pat) { o.visible = false; }
+                }
                 Ok(())
             }
             "show" => {
-                let id = tokens.get(1).ok_or("missing object id")?;
-                if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *id) { o.visible = true; }
+                let pat = tokens.get(1).ok_or("missing object id")?;
+                for o in &mut self.state.objects {
+                    if cmds_ai::matches_wildcard(&o.id, pat) { o.visible = true; }
+                }
                 Ok(())
             }
             "parent" => {
-                let child = tokens.get(1).ok_or("usage: parent <child> <parent|none>")?;
+                let child = tokens.get(1).ok_or("usage: parent <child|pattern> <parent|none>")?;
                 let par = tokens.get(2).map(|s| s.as_str()).unwrap_or("none");
-                if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *child) {
-                    o.parent = if par == "none" || par == "-" { None } else { Some(par.to_string()) };
+                for o in &mut self.state.objects {
+                    if cmds_ai::matches_wildcard(&o.id, child) && o.id != par {
+                        o.parent = if par == "none" || par == "-" { None } else { Some(par.to_string()) };
+                    }
                 }
                 Ok(())
             }
@@ -308,10 +325,12 @@ impl SceneEngine {
                 Ok(())
             }
             "light" => self.cmd_light(&tokens[1..]),
+            "fog" => self.cmd_fog(&tokens[1..]),
             "cam" | "camera" => self.cmd_cam(&tokens[1..]),
             "anim" => self.cmd_anim(&tokens[1..]),
             // --- AAA VFX, KEYFRAME TIMELINE & CHARACTER RIGGING ---
             "vfx" => self.cmd_vfx(&tokens[1..]),
+            "fx" | "vfx_fx" => self.cmd_fx(&tokens[1..]),
             "timeline" => self.cmd_timeline(&tokens[1..]),
             "time" => {
                 if let Some(t) = tokens.get(1).and_then(|s| s.parse::<f32>().ok()) {
@@ -321,6 +340,10 @@ impl SceneEngine {
             }
             "clip" => self.cmd_clip(&tokens[1..]),
             "clip_blend" | "blend_clips" => self.cmd_clip_blend(&tokens[1..]),
+            "hitstop" | "timescale" => self.cmd_hitstop(&tokens[1..]),
+            "seq" | "sequence" => self.cmd_seq(&tokens[1..]),
+            "pose_key" | "pkey" => self.cmd_pose_key(&tokens[1..]),
+            "act" | "choreo" => self.cmd_act(&tokens[1..]),
             "key" | "kf" => self.cmd_key(&tokens[1..]),
             "anim_preset" | "animclip" => self.cmd_anim_preset(&tokens[1..]),
             "rig" | "armature" => self.cmd_rig(&tokens[1..]),
@@ -328,6 +351,12 @@ impl SceneEngine {
             "attach" => self.cmd_attach(&tokens[1..]),
             "pose" => self.cmd_pose(&tokens[1..]),
             "ik" => self.cmd_ik(&tokens[1..]),
+            "ik_track" | "ik_chain" => self.cmd_ik_track(&tokens[1..]),
+            "foot_lock" | "footlock" => self.cmd_foot_lock(&tokens[1..]),
+            "spring_bone" | "jiggle" => self.cmd_spring_bone(&tokens[1..]),
+            "look_at" | "aim" => self.cmd_look_at(&tokens[1..]),
+            "weight" => self.cmd_weight(&tokens[1..]),
+            "follow_path" => self.cmd_follow_path(&tokens[1..]),
             // --- MULTI-ENGINE GAME DEV (GODOT 4 / UNREAL 5 / ROBLOX) ---
             "collider" | "col" => self.cmd_collider(&tokens[1..]),
             "socket" | "marker" => self.cmd_socket(&tokens[1..]),
@@ -345,6 +374,8 @@ impl SceneEngine {
             "scatter" => self.cmd_scatter(&tokens[1..]),
             "snap" => self.cmd_snap(&tokens[1..]),
             "mirror_obj" | "mclone" => self.cmd_mirror_obj(&tokens[1..]),
+            "mirror_group" | "mgroup" => self.cmd_mirror_group(&tokens[1..]),
+            "along" | "curve_array" => self.cmd_along(&tokens[1..]),
             "ring_array" | "ring_clone" => self.cmd_ring_array(&tokens[1..]),
             "palette" | "pal" => self.cmd_palette(&tokens[1..]),
             "forge" | "gen" => self.cmd_forge(&tokens[1..]),

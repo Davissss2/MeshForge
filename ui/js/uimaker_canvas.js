@@ -178,7 +178,11 @@ function renderFreeLayerEl(layer, idx, isSel, scale) {
     el.innerHTML = layer.image_b64
       ? `<img src="${layer.image_b64}" style="width:100%;height:100%;object-fit:contain;pointer-events:none;" />`
       : `<span class="muted">PNG</span>`;
-  } else if (layer.kind === "icon3d") {
+  } else if (layer.kind === "icon3d" || layer.kind === "slot") {
+    if (layer.kind === "slot") {
+      el.style.background = `linear-gradient(180deg, ${top}, ${bot})`;
+      el.style.border = `${Math.max(3, bw)}px solid ${acc}`;
+    }
     const url = getIconUrl(layer.preset, layer.dsl, layer.yaw, layer.pitch);
     el.style.display = "grid";
     el.style.placeItems = "center";
@@ -188,9 +192,16 @@ function renderFreeLayerEl(layer, idx, isSel, scale) {
       el.appendChild(img);
       requestDslIconBlob(layer.dsl, img);
     } else {
-      el.innerHTML = url ? `<img src="${url}" style="width:94%;height:94%;object-fit:contain;pointer-events:none;filter:drop-shadow(3px 5px 2px rgba(3,12,30,.5))" />` : `<span class="muted">3D</span>`;
+      el.innerHTML = url ? `<img src="${url}" style="width:94%;height:94%;object-fit:contain;pointer-events:none;filter:drop-shadow(3px 5px 2px rgba(3,12,30,.5))" />` : `<span class="muted">${layer.kind === "slot" ? escHtml(layer.text || "SLOT") : "3D"}</span>`;
     }
     el.ondblclick = (ev) => { ev.stopPropagation(); loadSelectedUi3dModel(); };
+  } else if (layer.kind === "input" || layer.kind === "toggle" || layer.kind === "slider" || layer.kind === "tooltip" || layer.kind === "dialogue" || layer.kind === "minimap" || layer.kind === "skill_node") {
+    el.style.background = `linear-gradient(180deg, ${top}, ${bot})`;
+    el.style.border = `${bw}px solid ${acc}`;
+    el.style.display = "flex";
+    el.style.alignItems = "center";
+    el.style.padding = "0 10px";
+    el.innerHTML = `<span style="color:${fg};font-weight:700;font-size:${Math.max(11, fsz - 2)}px">${escHtml(layer.text || layer.extra || layer.kind.toUpperCase())}</span>`;
   }
 
   if (isSel) {

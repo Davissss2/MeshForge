@@ -7,9 +7,9 @@ use crate::textures::encode_png;
 use super::bvh::Bvh;
 use super::denoise::denoise_atrous_demod;
 use super::{
-    aces, bilinear_tap, pow_u32, sample_cone, sample_cosine_hemisphere,
+    aces, bilinear_tap, make_basis, pow_u32, sample_cone, sample_cosine_hemisphere,
     sample_env, sample_nearest_idx, sample_tap_r, sample_tap_rgb, smoothstep, srgb_lut,
-    srgb_to_lin, EnvParams, PtMat, Rng,
+    srgb_to_lin, EnvParams, PtFog, PtLight, PtMat, Rng,
 };
 
 pub(super) struct TraceParams<'a> {
@@ -30,10 +30,44 @@ pub(super) struct TraceParams<'a> {
     pub srad: f32,
     pub show_floor: bool,
     pub scene_has_emissive: bool,
+    pub alpha: bool,
     pub bvh: &'a Bvh,
     pub mats: &'a [PtMat],
-    pub lights: &'a [(bool, Vec3, [f32; 3], f32)],
+    pub lights: &'a [PtLight],
+    pub fog: Option<PtFog>,
     pub env_params: &'a EnvParams,
+}
+
+#[inline]
+fn sample_pt_light(l: &PtLight, hp: Vec3, l_weight: f32, rng: &mut Rng) -> (Vec3, f32, f32) {
+    match l.kind {
+        0 => (sample_cone(l.pos, 0.085, rng), 1e5, l.intensity * l_weight),
+        2 => {
+            // Softbox disc jitter -> real soft shadows in path tracer!
+            let (lt, lb) = make_basis(l.dir);
+            let rad = rng.next_f32().sqrt() * l.size * 0.5;
+            let (sa, ca) = (rng.next_f32() * TAU).sin_cos();
+            let sample_pos = l.pos + lt * (rad * ca) + lb * (rad * sa);
+            let dv = sample_pos - hp;
+            let d = dv.len().max(0.1);
+            let ldir = dv / d;
+            let aim_k = ((-ldir).dot(l.dir)).clamp(0.18, 1.0);
+            (ldir, d - 0.05, l.intensity * l_weight * aim_k * 1.15 / (1.0 + d * d * 0.14))
+        }
+        3 => {
+            let dv = l.pos - hp;
+            let d = dv.len().max(0.1);
+            let ldir = dv / d;
+            let cos_t = (-ldir).dot(l.dir);
+            let cone = smoothstep(l.cos_outer, l.cos_inner, cos_t);
+            (ldir, d - 0.05, l.intensity * l_weight * cone * 1.55 / (1.0 + d * d * 0.14))
+        }
+        _ => {
+            let dv = l.pos - hp;
+            let d = dv.len().max(0.1);
+            (dv / d, d - 0.05, l.intensity * l_weight / (1.0 + d * d * 0.16))
+        }
+    }
 }
 
 pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
@@ -42,13 +76,14 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let aspect = p.aspect; let tan_hf = p.tan_hf;
     let dof_aperture = p.dof_aperture; let focus_dist = p.focus_dist;
     let floor_y = p.floor_y; let floor_max_r2 = p.floor_max_r2; let scenter = p.scenter; let srad = p.srad;
-    let show_floor = p.show_floor; let scene_has_emissive = p.scene_has_emissive;
-    let bvh = p.bvh; let mats = p.mats; let lights = p.lights; let env_params = p.env_params;
+    let show_floor = p.show_floor; let scene_has_emissive = p.scene_has_emissive; let alpha_mode = p.alpha;
+    let bvh = p.bvh; let mats = p.mats; let lights = p.lights; let fog_opt = p.fog; let env_params = p.env_params;
 
     let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
     let tile_rows = 4usize;
 
     let mut hdr = vec![[0.0f32; 3]; w * h];
+    let mut alpha_buf = if alpha_mode { vec![0.0f32; w * h] } else { Vec::new() };
     let mut em_buf = if scene_has_emissive { vec![[0.0f32; 3]; w * h] } else { Vec::new() };
     let mut guide_alb = vec![[1.0f32; 3]; w * h];
     let mut guide_n = vec![Vec3::new(0.0, 1.0, 0.0); w * h];
@@ -59,7 +94,8 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let lights_ref = &lights;
     let env_ref = &env_params;
 
-    let mut tile_list: Vec<(usize, &mut [[f32; 3]], Option<&mut [[f32; 3]]>, &mut [[f32; 3]], &mut [Vec3], &mut [f32])> = Vec::new();
+    let mut tile_list: Vec<(usize, &mut [[f32; 3]], Option<&mut [f32]>, Option<&mut [[f32; 3]]>, &mut [[f32; 3]], &mut [Vec3], &mut [f32])> = Vec::new();
+    let mut a_iter = if alpha_mode { Some(alpha_buf.chunks_mut(tile_rows * w)) } else { None };
     let mut em_iter = if scene_has_emissive { Some(em_buf.chunks_mut(tile_rows * w)) } else { None };
     for (i, (((hc, ga), gn), gz)) in hdr
         .chunks_mut(tile_rows * w)
@@ -68,8 +104,9 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
         .zip(guide_z.chunks_mut(tile_rows * w))
         .enumerate()
     {
+        let ac = a_iter.as_mut().and_then(|it| it.next());
         let ec = em_iter.as_mut().and_then(|it| it.next());
-        tile_list.push((i * tile_rows, hc, ec, ga, gn, gz));
+        tile_list.push((i * tile_rows, hc, ac, ec, ga, gn, gz));
     }
     let tiles = Mutex::new(tile_list);
     let tiles_ref = &tiles;
@@ -77,7 +114,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(move || {
-                while let Some((start_y, hdr_c, mut em_c_opt, ga_c, gn_c, gz_c)) =
+                while let Some((start_y, hdr_c, mut a_c_opt, mut em_c_opt, ga_c, gn_c, gz_c)) =
                     tiles_ref.lock().ok().and_then(|mut v| v.pop())
                 {
                     let band_h = hdr_c.len() / w;
@@ -92,6 +129,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                             let mut first_n = Vec3::new(0.0, 1.0, 0.0);
                             let mut first_z = f32::INFINITY;
                             let mut sky_misses = 0u32;
+                            let mut geo_hits = 0u32;
                             let mut actual_spp = 0u32;
 
                             for s in 0..spp {
@@ -154,18 +192,13 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                         } else {
                                             (0, n_lights, 1.0)
                                         };
-                                        for &(is_dir, lpos, lcol, lint) in &lights_ref[l_start..l_end] {
-                                            let (ldir, max_d, atten) = if is_dir {
-                                                (sample_cone(lpos, 0.11, &mut rng), 1e5, lint * l_weight)
-                                            } else {
-                                                let dv = lpos - hp;
-                                                let d = dv.len().max(0.1);
-                                                (dv / d, d - 0.05, lint * l_weight / (1.0 + d * d * 0.18))
-                                            };
+                                        for l in &lights_ref[l_start..l_end] {
+                                            let (ldir, max_d, atten) = sample_pt_light(l, hp, l_weight, &mut rng);
+                                            if atten <= 1e-4 { continue; }
                                             let ndl = n.dot(ldir).max(0.0);
                                             if ndl > 0.0 && !bvh_ref.occluded(hp + n * 0.002, ldir, max_d) {
                                                 let k = atten * ndl / PI;
-                                                for c in 0..3 { rad[c] += throughput[c] * floor_col[c] * lcol[c] * k; }
+                                                for c in 0..3 { rad[c] += throughput[c] * floor_col[c] * l.col[c] * k; }
                                             }
                                         }
                                         let fres = (1.0 - (-rd.y).max(0.0)).powi(4) * 0.26;
@@ -186,11 +219,15 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     }
 
                                     let Some((t_hit, ti, u_b, v_b)) = mesh_hit else {
-                                        if bounce == 0 { sky_misses += 1; }
+                                        if bounce == 0 {
+                                            sky_misses += 1;
+                                            if alpha_mode { break; }
+                                        }
                                         let bg = sample_env(rd, env_ref, bounce == 0);
                                         for c in 0..3 { rad[c] += throughput[c] * bg[c]; }
                                         break;
                                     };
+                                    if bounce == 0 { geo_hits += 1; }
 
                                 let tr = &bvh_ref.shades[bvh_ref.shade_idx[ti] as usize];
                                 let w_b = 1.0 - u_b - v_b;
@@ -229,8 +266,45 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
 
                                 let mut rough = mat.rough;
                                 let mut px_em = [0.0f32; 3];
-                                let albedo = if let Some(ref tm) = mat.tex {
-                                    if tm.nearest {
+                                let vc = [
+                                    tr.vc0[0] * w_b + tr.vc1[0] * u_b + tr.vc2[0] * v_b,
+                                    tr.vc0[1] * w_b + tr.vc1[1] * u_b + tr.vc2[1] * v_b,
+                                    tr.vc0[2] * w_b + tr.vc1[2] * u_b + tr.vc2[2] * v_b,
+                                ];
+                                let mut albedo = if let Some(ref tm) = mat.tex {
+                                    if mat.triplanar {
+                                        let ax = gn.x.abs().powi(4);
+                                        let ay = gn.y.abs().powi(4);
+                                        let az = gn.z.abs().powi(4);
+                                        let inv_s = 1.0 / (ax + ay + az).max(1e-5);
+                                        let (wx, wy, wz) = (ax * inv_s, ay * inv_s, az * inv_s);
+                                        let (su, sv) = (mat.uv_scale[0] * 0.5, mat.uv_scale[1] * 0.5);
+                                        let tx = bilinear_tap(tm.width, tm.height, hp.z * su, hp.y * sv);
+                                        let ty = bilinear_tap(tm.width, tm.height, hp.x * su, hp.z * sv);
+                                        let tz = bilinear_tap(tm.width, tm.height, hp.x * su, hp.y * sv);
+                                        let cx = sample_tap_rgb(&tm.albedo, tx);
+                                        let cy = sample_tap_rgb(&tm.albedo, ty);
+                                        let cz = sample_tap_rgb(&tm.albedo, tz);
+                                        let alb = srgb_to_lin([
+                                            cx[0] * wx + cy[0] * wy + cz[0] * wz,
+                                            cx[1] * wx + cy[1] * wy + cz[1] * wz,
+                                            cx[2] * wx + cy[2] * wy + cz[2] * wz,
+                                        ]);
+                                        let r_map = sample_tap_r(&tm.roughness, tx) * wx + sample_tap_r(&tm.roughness, ty) * wy + sample_tap_r(&tm.roughness, tz) * wz;
+                                        rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.008, 1.0);
+                                        if mat.bump_scale > 0.01 {
+                                            let amp = (mat.bump_scale * 0.58).min(0.65);
+                                            let nx_s = sample_tap_rgb(&tm.normal, tx);
+                                            let ny_s = sample_tap_rgb(&tm.normal, ty);
+                                            let nz_s = sample_tap_rgb(&tm.normal, tz);
+                                            let bx = Vec3::new(0.0, (nx_s[1] * 2.0 - 1.0) * amp, (nx_s[0] * 2.0 - 1.0) * amp) * wx;
+                                            let by = Vec3::new((ny_s[0] * 2.0 - 1.0) * amp, 0.0, (ny_s[1] * 2.0 - 1.0) * amp) * wy;
+                                            let bz = Vec3::new((nz_s[0] * 2.0 - 1.0) * amp, (nz_s[1] * 2.0 - 1.0) * amp, 0.0) * wz;
+                                            let perturbed = (gn + bx + by + bz).norm();
+                                            if perturbed.dot(-rd) > 0.02 { n = perturbed; }
+                                        }
+                                        alb
+                                    } else if tm.nearest {
                                         let i = sample_nearest_idx(tm.width, tm.height, uu, vv);
                                         const INV255: f32 = 1.0 / 255.0;
                                         let alb = srgb_to_lin([tm.albedo[i] as f32 * INV255, tm.albedo[i + 1] as f32 * INV255, tm.albedo[i + 2] as f32 * INV255]);
@@ -277,12 +351,51 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     mat.base
                                 };
 
+                                // Vertex colors + layered normal/cavity masks
+                                let vc_lum = vc[0] * 0.299 + vc[1] * 0.587 + vc[2] * 0.114;
+                                albedo = [albedo[0] * vc[0], albedo[1] * vc[1], albedo[2] * vc[2]];
+                                if mat.top_amt > 0.005 {
+                                    let tm_w = smoothstep(0.42, 0.86, n.y) * mat.top_amt;
+                                    if tm_w > 0.005 {
+                                        albedo = [
+                                            lerp_f32(albedo[0], mat.top_lin[0], tm_w),
+                                            lerp_f32(albedo[1], mat.top_lin[1], tm_w),
+                                            lerp_f32(albedo[2], mat.top_lin[2], tm_w),
+                                        ];
+                                        rough = lerp_f32(rough, 0.85, tm_w * 0.65);
+                                    }
+                                }
+                                if mat.cav_amt > 0.005 {
+                                    let cd = (1.0 - vc_lum).clamp(0.0, 1.0).max((0.28 - (albedo[0] + albedo[1] + albedo[2]) * 0.333).max(0.0) * 2.5);
+                                    let cm = (cd * mat.cav_amt * 1.6).clamp(0.0, 0.9);
+                                    if cm > 0.005 {
+                                        albedo = [
+                                            lerp_f32(albedo[0], mat.cav_lin[0], cm),
+                                            lerp_f32(albedo[1], mat.cav_lin[1], cm),
+                                            lerp_f32(albedo[2], mat.cav_lin[2], cm),
+                                        ];
+                                        rough = lerp_f32(rough, 0.92, cm * 0.6);
+                                    }
+                                }
+
                                 if bounce == 0 {
                                     if s == 0 { first_n = gn; first_z = t_hit; }
                                     let g_alb = if mat.tex.is_some() && mat.em_int <= 0.01 { albedo } else { [1.0, 1.0, 1.0] };
                                     for c in 0..3 { alb_acc[c] += g_alb[c]; }
                                     alb_hits += 1.0;
                                 }
+
+                                let view_d = -rd;
+                                let ndv = n.dot(view_d).max(0.001);
+                                let em_factor = if mat.em_mask != 0 && mat.em_int > 0.01 {
+                                    let alb_lum = (albedo[0] * 0.299 + albedo[1] * 0.587 + albedo[2] * 0.114).sqrt();
+                                    match mat.em_mask {
+                                        1 => smoothstep(mat.em_thresh - 0.12, mat.em_thresh + 0.12, alb_lum),
+                                        2 => smoothstep(mat.em_thresh + 0.12, mat.em_thresh - 0.12, alb_lum),
+                                        3 => smoothstep(mat.em_thresh, (mat.em_thresh + 0.25).min(0.99), (1.0 - ndv).powf(1.8)) * 0.55,
+                                        _ => 1.0,
+                                    }
+                                } else { 1.0 };
 
                                 if px_em[0] > 0.005 || px_em[1] > 0.005 || px_em[2] > 0.005 {
                                     let er = px_em[0] * 2.1;
@@ -292,18 +405,16 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     if bounce == 0 && mat.bloom > 0.005 {
                                         em_acc[0] += er * mat.bloom; em_acc[1] += eg * mat.bloom; em_acc[2] += eb * mat.bloom;
                                     }
-                                } else if mat.em_int > 0.01 {
-                                    let er = mat.emissive[0] * mat.em_int * 2.2;
-                                    let eg = mat.emissive[1] * mat.em_int * 2.2;
-                                    let eb = mat.emissive[2] * mat.em_int * 2.2;
+                                } else if mat.em_int > 0.01 && em_factor > 0.005 {
+                                    let er = mat.emissive[0] * mat.em_int * 2.2 * em_factor;
+                                    let eg = mat.emissive[1] * mat.em_int * 2.2 * em_factor;
+                                    let eb = mat.emissive[2] * mat.em_int * 2.2 * em_factor;
                                     rad[0] += throughput[0] * er; rad[1] += throughput[1] * eg; rad[2] += throughput[2] * eb;
                                     if bounce == 0 && mat.bloom > 0.005 {
                                         em_acc[0] += er * mat.bloom; em_acc[1] += eg * mat.bloom; em_acc[2] += eb * mat.bloom;
                                     }
                                 }
 
-                                let view_d = -rd;
-                                let ndv = n.dot(view_d).max(0.001);
                                 let n_lights = lights_ref.len();
                                 let (l_start, l_end, l_weight) = if bounce >= 1 && n_lights > 1 {
                                     let pick = ((rng.next_f32() * n_lights as f32) as usize).min(n_lights - 1);
@@ -311,14 +422,10 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                 } else {
                                     (0, n_lights, 1.0)
                                 };
-                                for &(is_dir, lpos, lcol, lint) in &lights_ref[l_start..l_end] {
-                                    let (ldir, max_d, atten) = if is_dir {
-                                        (sample_cone(lpos, 0.085, &mut rng), 1e5, lint * l_weight)
-                                    } else {
-                                        let dv = lpos - hp;
-                                        let d = dv.len().max(0.1);
-                                        (dv / d, d - 0.05, lint * l_weight / (1.0 + d * d * 0.16))
-                                    };
+                                for l in &lights_ref[l_start..l_end] {
+                                    let (ldir, max_d, atten) = sample_pt_light(l, hp, l_weight, &mut rng);
+                                    if atten <= 1e-4 { continue; }
+                                    let lcol = l.col;
                                     let ndl_raw = n.dot(ldir);
                                     if ndl_raw > 0.0 {
                                         if !bvh_ref.occluded(hp + gn * 0.0025, ldir, max_d) {
@@ -403,7 +510,28 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
 
                         let inv_s = 1.0 / actual_spp.max(1) as f32;
                         let idx = ly * w + px;
-                        hdr_c[idx] = [acc[0] * inv_s, acc[1] * inv_s, acc[2] * inv_s];
+                        let mut out_rgb = if alpha_mode && geo_hits > 0 {
+                            let inv_g = 1.0 / geo_hits as f32;
+                            [acc[0] * inv_g, acc[1] * inv_g, acc[2] * inv_g]
+                        } else {
+                            [acc[0] * inv_s, acc[1] * inv_s, acc[2] * inv_s]
+                        };
+                        if let Some(fg) = fog_opt {
+                            if first_z.is_finite() {
+                                let wy = (eye.y + (first_z * 0.35)).max(0.0);
+                                let h_att = (-wy / fg.height).exp();
+                                let f = (1.0 - (-first_z * fg.density * (0.35 + 0.65 * h_att)).exp()).clamp(0.0, 0.92);
+                                out_rgb = [
+                                    lerp_f32(out_rgb[0], fg.col[0], f),
+                                    lerp_f32(out_rgb[1], fg.col[1], f),
+                                    lerp_f32(out_rgb[2], fg.col[2], f),
+                                ];
+                            }
+                        }
+                        hdr_c[idx] = out_rgb;
+                        if let Some(ref mut a_c) = a_c_opt {
+                            a_c[idx] = geo_hits as f32 * inv_s;
+                        }
                         if let Some(ref mut em_c) = em_c_opt {
                             em_c[idx] = [em_acc[0] * inv_s, em_acc[1] * inv_s, em_acc[2] * inv_s];
                         }
@@ -464,6 +592,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     // Parallel ACES + sRGB LUT resolve
     let lut = srgb_lut();
     let hdr_ref = &hdr;
+    let alpha_ref = &alpha_buf;
     let bright_ref = &bright;
     let mut fb = vec![0u8; w * h * 4];
     let rows_per = (h + threads - 1) / threads;
@@ -504,10 +633,22 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                             (p[0] * vig, p[1] * vig, p[2] * vig)
                         };
                         let p4 = (ly * w + x) * 4;
-                        chunk[p4] = lut[(aces(r) * 1024.0) as usize];
-                        chunk[p4 + 1] = lut[(aces(g) * 1024.0) as usize];
-                        chunk[p4 + 2] = lut[(aces(b) * 1024.0) as usize];
-                        chunk[p4 + 3] = 255;
+                        if alpha_mode {
+                            let a = alpha_ref[y * w + x].clamp(0.0, 1.0);
+                            if a <= 0.002 {
+                                chunk[p4] = 0; chunk[p4 + 1] = 0; chunk[p4 + 2] = 0; chunk[p4 + 3] = 0;
+                            } else {
+                                chunk[p4] = lut[(aces(r) * 1024.0) as usize];
+                                chunk[p4 + 1] = lut[(aces(g) * 1024.0) as usize];
+                                chunk[p4 + 2] = lut[(aces(b) * 1024.0) as usize];
+                                chunk[p4 + 3] = (a * 255.0).round() as u8;
+                            }
+                        } else {
+                            chunk[p4] = lut[(aces(r) * 1024.0) as usize];
+                            chunk[p4 + 1] = lut[(aces(g) * 1024.0) as usize];
+                            chunk[p4 + 2] = lut[(aces(b) * 1024.0) as usize];
+                            chunk[p4 + 3] = 255;
+                        }
                     }
                 }
             });

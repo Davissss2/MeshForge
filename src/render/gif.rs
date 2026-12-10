@@ -1,4 +1,4 @@
-// Pure-Rust GIF89a Animated Encoder (0 external deps: 6x6x6+gray palette, Bayer 4x4 dither, LZW)
+// Pure-Rust GIF89a Animated Encoder (0 external deps: Adaptive Median-Cut 256-color palette, Bayer 4x4 dither, LZW, Motion Blur)
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -6,7 +6,7 @@ use std::thread;
 
 use crate::math::Vec3;
 use crate::scene::SceneEngine;
-use super::render_rgba_with_cam_ex;
+use super::{render_rgba_motion_blur_cam, render_rgba_with_cam_ex};
 
 const BAYER4: [[i16; 4]; 4] = [
     [-8, 0, -6, 2],
@@ -15,45 +15,148 @@ const BAYER4: [[i16; 4]; 4] = [
     [7, -1, 5, -3],
 ];
 
-fn build_global_palette() -> [u8; 768] {
+struct ColorBox {
+    cols: Vec<[u8; 3]>,
+}
+
+impl ColorBox {
+    fn bounds(&self) -> ([u8; 3], [u8; 3]) {
+        let mut mn = [255u8; 3];
+        let mut mx = [0u8; 3];
+        for c in &self.cols {
+            for k in 0..3 {
+                if c[k] < mn[k] { mn[k] = c[k]; }
+                if c[k] > mx[k] { mx[k] = c[k]; }
+            }
+        }
+        (mn, mx)
+    }
+
+    fn longest_axis(&self) -> (usize, u8) {
+        let (mn, mx) = self.bounds();
+        let dr = mx[0] - mn[0];
+        let dg = mx[1] - mn[1];
+        let db = mx[2] - mn[2];
+        if dg >= dr && dg >= db {
+            (1, dg)
+        } else if dr >= db {
+            (0, dr)
+        } else {
+            (2, db)
+        }
+    }
+
+    fn average(&self) -> [u8; 3] {
+        if self.cols.is_empty() {
+            return [0, 0, 0];
+        }
+        let (mut r, mut g, mut b) = (0u64, 0u64, 0u64);
+        for c in &self.cols {
+            r += c[0] as u64;
+            g += c[1] as u64;
+            b += c[2] as u64;
+        }
+        let n = self.cols.len() as u64;
+        [(r / n) as u8, (g / n) as u8, (b / n) as u8]
+    }
+}
+
+/// Build an adaptive 256-color palette via Median-Cut across all rendered frames (dramatically less banding than 6x6x6!).
+fn build_adaptive_palette(frames_rgba: &[Vec<u8>]) -> ([u8; 768], Vec<[u8; 3]>) {
+    let mut samples: Vec<[u8; 3]> = Vec::with_capacity(32768);
+    let total_px: usize = frames_rgba.iter().map(|f| f.len() / 4).sum();
+    let step = (total_px / 28000).max(1);
+    let mut counter = 0usize;
+    for rgba in frames_rgba {
+        for px in rgba.chunks_exact(4) {
+            if counter % step == 0 {
+                samples.push([px[0], px[1], px[2]]);
+            }
+            counter += 1;
+        }
+    }
+
+    let mut boxes: Vec<ColorBox> = if samples.is_empty() {
+        vec![ColorBox { cols: vec![[0, 0, 0], [255, 255, 255]] }]
+    } else {
+        vec![ColorBox { cols: samples }]
+    };
+
+    while boxes.len() < 256 {
+        // Pick box with largest (range * log_count) priority so both vivid accents & smooth gradients get buckets
+        let mut best_i = None;
+        let mut best_score = 0u64;
+        for (i, bx) in boxes.iter().enumerate() {
+            if bx.cols.len() < 2 { continue; }
+            let (_, span) = bx.longest_axis();
+            if span == 0 { continue; }
+            let score = (span as u64) * (bx.cols.len() as u64 + 64);
+            if score > best_score {
+                best_score = score;
+                best_i = Some(i);
+            }
+        }
+        let Some(bi) = best_i else { break; };
+        let mut bx = boxes.swap_remove(bi);
+        let (axis, _) = bx.longest_axis();
+        bx.cols.sort_unstable_by_key(|c| c[axis]);
+        let mid = bx.cols.len() / 2;
+        let right = bx.cols.split_off(mid);
+        boxes.push(ColorBox { cols: bx.cols });
+        boxes.push(ColorBox { cols: right });
+    }
+
     let mut pal = [0u8; 768];
-    // 0..215: 6x6x6 uniform RGB cube (levels 0, 51, 102, 153, 204, 255)
-    let mut idx = 0usize;
-    for r in 0..6u8 {
-        for g in 0..6u8 {
-            for b in 0..6u8 {
-                pal[idx * 3] = r * 51;
-                pal[idx * 3 + 1] = g * 51;
-                pal[idx * 3 + 2] = b * 51;
-                idx += 1;
+    let mut entries: Vec<[u8; 3]> = Vec::with_capacity(256);
+    for (i, bx) in boxes.iter().take(256).enumerate() {
+        let c = bx.average();
+        pal[i * 3] = c[0];
+        pal[i * 3 + 1] = c[1];
+        pal[i * 3 + 2] = c[2];
+        entries.push(c);
+    }
+    while entries.len() < 256 {
+        entries.push([0, 0, 0]);
+    }
+    (pal, entries)
+}
+
+/// 5x5x5 RGB lookup cube accelerating nearest-palette mapping to O(1) per pixel.
+fn build_palette_lut(entries: &[[u8; 3]]) -> Vec<u8> {
+    let mut lut = vec![0u8; 32 * 32 * 32];
+    for r5 in 0..32usize {
+        let r = (r5 * 255 / 31) as i32;
+        for g5 in 0..32usize {
+            let g = (g5 * 255 / 31) as i32;
+            for b5 in 0..32usize {
+                let b = (b5 * 255 / 31) as i32;
+                let mut best_i = 0u8;
+                let mut best_d = i32::MAX;
+                for (i, c) in entries.iter().enumerate() {
+                    let dr = r - c[0] as i32;
+                    let dg = g - c[1] as i32;
+                    let db = b - c[2] as i32;
+                    // Perceptual luma-weighted distance
+                    let d = dr * dr * 3 + dg * dg * 6 + db * db * 2;
+                    if d < best_d {
+                        best_d = d;
+                        best_i = i as u8;
+                    }
+                }
+                lut[(r5 << 10) | (g5 << 5) | b5] = best_i;
             }
         }
     }
-    // 216..255: 40-step smooth grayscale ramp
-    for i in 0..40usize {
-        let v = ((i * 255) / 39) as u8;
-        pal[(216 + i) * 3] = v;
-        pal[(216 + i) * 3 + 1] = v;
-        pal[(216 + i) * 3 + 2] = v;
-    }
-    pal
+    lut
 }
 
 #[inline]
-fn quantize_pixel(r: u8, g: u8, b: u8, x: usize, y: usize) -> u8 {
+fn quantize_pixel_lut(lut: &[u8], r: u8, g: u8, b: u8, x: usize, y: usize) -> u8 {
     let d = BAYER4[y & 3][x & 3] as i32;
-    // Use smooth grayscale ramp when pixel is nearly achromatic
-    let mx = r.max(g).max(b) as i32;
-    let mn = r.min(g).min(b) as i32;
-    if mx - mn <= 8 {
-        let lum = ((r as i32 * 77 + g as i32 * 150 + b as i32 * 29) >> 8) + (d >> 2);
-        let gi = ((lum.clamp(0, 255) * 39 + 127) / 255) as u8;
-        return 216 + gi;
-    }
-    let qr = (((r as i32 + d * 2).clamp(0, 255) * 5 + 127) / 255) as u8;
-    let qg = (((g as i32 + d * 2).clamp(0, 255) * 5 + 127) / 255) as u8;
-    let qb = (((b as i32 + d * 2).clamp(0, 255) * 5 + 127) / 255) as u8;
-    qr * 36 + qg * 6 + qb
+    let qr = ((r as i32 + d).clamp(0, 255) >> 3) as usize;
+    let qg = ((g as i32 + d).clamp(0, 255) >> 3) as usize;
+    let qb = ((b as i32 + d).clamp(0, 255) >> 3) as usize;
+    lut[(qr << 10) | (qg << 5) | qb]
 }
 
 fn lzw_encode_gif(indices: &[u8]) -> Vec<u8> {
@@ -110,28 +213,28 @@ fn lzw_encode_gif(indices: &[u8]) -> Vec<u8> {
         out_bytes.push((bit_buf & 0xFF) as u8);
     }
 
-    // Wrap into GIF sub-blocks (max 255 bytes each)
     let mut sub = Vec::with_capacity(out_bytes.len() + out_bytes.len() / 255 + 4);
     sub.push(MIN_CODE_SIZE);
     for chunk in out_bytes.chunks(255) {
         sub.push(chunk.len() as u8);
         sub.extend_from_slice(chunk);
     }
-    sub.push(0); // block terminator
+    sub.push(0);
     sub
 }
 
 pub fn encode_animated_gif(w: u16, h: u16, frames_rgba: &[Vec<u8>], delay_cs: u16) -> Vec<u8> {
-    let pal = build_global_palette();
+    let (pal, entries) = build_adaptive_palette(frames_rgba);
+    let lut = build_palette_lut(&entries);
     let mut gif = Vec::with_capacity(w as usize * h as usize * frames_rgba.len() / 3 + 1024);
 
-    // Header + Logical Screen Descriptor (Global Color Table 256 colors)
+    // Header + Logical Screen Descriptor (Global Color Table 256 adaptive colors)
     gif.extend_from_slice(b"GIF89a");
     gif.extend_from_slice(&w.to_le_bytes());
     gif.extend_from_slice(&h.to_le_bytes());
     gif.push(0b1111_0111); // GCT=1, color res=7, sort=0, size=7 (256)
-    gif.push(0);           // bg index
-    gif.push(0);           // pixel aspect ratio
+    gif.push(0);
+    gif.push(0);
     gif.extend_from_slice(&pal);
 
     // Netscape 2.0 Application Extension (infinite loop)
@@ -149,26 +252,23 @@ pub fn encode_animated_gif(w: u16, h: u16, frames_rgba: &[Vec<u8>], delay_cs: u1
             let row = y * wu;
             for x in 0..wu {
                 let p = (row + x) * 4;
-                idx_buf[row + x] = quantize_pixel(rgba[p], rgba[p + 1], rgba[p + 2], x, y);
+                idx_buf[row + x] = quantize_pixel_lut(&lut, rgba[p], rgba[p + 1], rgba[p + 2], x, y);
             }
         }
-        // Graphic Control Extension
         gif.extend_from_slice(&[0x21, 0xF9, 0x04, 0x04]);
         gif.extend_from_slice(&delay_cs.to_le_bytes());
         gif.extend_from_slice(&[0x00, 0x00]);
-        // Image Descriptor
         gif.push(0x2C);
         gif.extend_from_slice(&0u16.to_le_bytes());
         gif.extend_from_slice(&0u16.to_le_bytes());
         gif.extend_from_slice(&w.to_le_bytes());
         gif.extend_from_slice(&h.to_le_bytes());
-        gif.push(0x00); // no local color table
-        // LZW Data
+        gif.push(0x00);
         let lzw = lzw_encode_gif(&idx_buf);
         gif.extend_from_slice(&lzw);
     }
 
-    gif.push(0x3B); // GIF trailer
+    gif.push(0x3B);
     gif
 }
 
@@ -180,11 +280,25 @@ pub fn render_anim_gif(
     fps: u32,
     turntable: bool,
 ) -> Vec<u8> {
-    let w = width.clamp(96, 720);
-    let h = height.clamp(96, 720);
-    let n = frames.clamp(2, 60) as usize;
-    let delay_cs = (100 / fps.clamp(4, 30)).max(2) as u16;
+    render_anim_gif_ex(engine, width, height, frames, fps, turntable, false)
+}
+
+pub fn render_anim_gif_ex(
+    engine: &SceneEngine,
+    width: u32,
+    height: u32,
+    frames: u32,
+    fps: u32,
+    turntable: bool,
+    motion_blur: bool,
+) -> Vec<u8> {
+    let w = width.clamp(96, 960);
+    let h = height.clamp(96, 960);
+    let n = frames.clamp(2, 128) as usize;
+    let fps_c = fps.clamp(4, 30);
+    let delay_cs = (100 / fps_c).max(2) as u16;
     let dur = engine.state.timeline.duration.max(0.1);
+    let shutter_dt = (0.45 / fps_c as f32).min(dur * 0.15);
     let base_eye = Vec3::from_arr(engine.state.camera.pos);
     let base_tgt = Vec3::from_arr(engine.state.camera.target);
     let rel = base_eye - base_tgt;
@@ -202,13 +316,18 @@ pub fn render_anim_gif(
                 let mut snap = engine.snapshot_for_read();
                 let u = idx as f32 / n as f32;
                 let t = u * dur;
-                snap.state.timeline.time = t;
-                let (mut eye, tgt, fov) = snap.resolved_camera_at(t);
-                if turntable {
-                    let ang = base_ang + u * std::f32::consts::TAU;
-                    eye = Vec3::new(tgt.x + ang.cos() * horiz, eye.y, tgt.z + ang.sin() * horiz);
-                }
-                let rgba = render_rgba_with_cam_ex(&snap, w, h, eye, tgt, fov, false, 256, 384);
+                let rgba = if motion_blur {
+                    render_rgba_motion_blur_cam(&mut snap, w, h, t, shutter_dt, 3, turntable, base_ang, horiz, dur, 256, 384)
+                } else {
+                    snap.state.timeline.time = t;
+                    let (mut eye, tgt, fov, roll) = snap.resolved_camera_full_at(t);
+                    snap.state.camera.roll = roll;
+                    if turntable {
+                        let ang = base_ang + u * std::f32::consts::TAU;
+                        eye = Vec3::new(tgt.x + ang.cos() * horiz, eye.y, tgt.z + ang.sin() * horiz);
+                    }
+                    render_rgba_with_cam_ex(&snap, w, h, eye, tgt, fov, false, 256, 384)
+                };
                 if let Ok(mut g) = slots.lock() { g[idx] = Some(rgba); }
             });
         }

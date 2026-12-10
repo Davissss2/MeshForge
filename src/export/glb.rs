@@ -143,12 +143,20 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             let idx_acc = accessors.len();
             accessors.push(json!({ "bufferView": idx_bv, "componentType": 5125, "count": m_world.indices.len(), "type": "SCALAR" }));
 
+            let col_acc = if m_world.colors.len() == m_world.positions.len() {
+                let mut col_f = Vec::with_capacity(m_world.colors.len() * 4);
+                for c in &m_world.colors { col_f.extend_from_slice(c); }
+                Some(push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &col_f, "VEC4", m_world.colors.len(), None))
+            } else { None };
+
             let (morph_targets, morph_names) = build_morphs(&m_world, &mut bin, &mut buffer_views, &mut accessors);
+            let mut attrs = json!({
+                "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc,
+                "JOINTS_0": j_acc, "WEIGHTS_0": w_acc
+            });
+            if let Some(ca) = col_acc { attrs["COLOR_0"] = json!(ca); }
             let mut prim = json!({
-                "attributes": {
-                    "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc,
-                    "JOINTS_0": j_acc, "WEIGHTS_0": w_acc
-                },
+                "attributes": attrs,
                 "indices": idx_acc,
                 "material": mat_idx
             });
@@ -232,9 +240,17 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 let idx_acc = accessors.len();
                 accessors.push(json!({ "bufferView": idx_bv, "componentType": 5125, "count": mesh_arc.indices.len(), "type": "SCALAR" }));
 
+                let col_acc = if mesh_arc.colors.len() == mesh_arc.positions.len() {
+                    let mut col_f = Vec::with_capacity(mesh_arc.colors.len() * 4);
+                    for c in &mesh_arc.colors { col_f.extend_from_slice(c); }
+                    Some(push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &col_f, "VEC4", mesh_arc.colors.len(), None))
+                } else { None };
+
                 let (morph_targets, morph_names) = build_morphs(mesh_arc, &mut bin, &mut buffer_views, &mut accessors);
+                let mut attrs = json!({ "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc });
+                if let Some(ca) = col_acc { attrs["COLOR_0"] = json!(ca); }
                 let mut prim = json!({
-                    "attributes": { "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc },
+                    "attributes": attrs,
                     "indices": idx_acc,
                     "material": mat_idx
                 });

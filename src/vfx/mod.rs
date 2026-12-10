@@ -12,10 +12,16 @@ use crate::textures::encode_png;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VfxLayer {
     pub id: String,
-    pub pattern: String, // fbm|voronoi|ridged|ring|radial|slash|swirl|flames|sparks|hex|gradient|scanline
+    pub pattern: String, // fbm|voronoi|cracks|ridged|ring|radial|slash|swirl|flames|sparks|bolt|rune|trail|smoke|caustic|plasma|starburst|hex|gradient|scanline
     pub blend: String,   // add|alpha|mul|screen|erode|distort
     pub c1: String,
     pub c2: String,
+    #[serde(default)]
+    pub c3: Option<String>, // optional 3rd high-energy color stop
+    #[serde(default)]
+    pub blackbody: bool,    // physical temperature color ramp (ember -> orange -> yellow -> white)
+    #[serde(default)]
+    pub tile: bool,         // seamless periodic U tiling (zero seam on domes/cones/beams)
     pub scale: [f32; 2],
     pub pan: [f32; 2],
     pub rot: f32, // degrees/sec
@@ -51,17 +57,24 @@ impl VfxLayer {
             "trail" => ("#0088ff", "#ffffff", "add", [1.4, 0.0], [3.0, 1.5], false, 0.65, 1.6, 3.4),
             "smoke" | "cloud" => ("#181822", "#686278", "alpha", [0.15, -0.55], [3.2, 3.2], false, 0.45, 0.0, 1.1),
             "caustic" => ("#0066cc", "#88ffff", "add", [0.3, -0.5], [5.0, 5.0], false, 0.2, 0.7, 2.5),
+            "cracks" | "shatter" => ("#ff3300", "#ffee88", "add", [0.0, 0.0], [5.0, 5.0], false, 0.3, 1.2, 2.9),
+            "plasma" => ("#4400ff", "#00f4ff", "add", [0.35, -0.65], [3.5, 3.5], false, 0.2, 0.8, 2.8),
+            "starburst" | "nova" => ("#ffaa22", "#ffffff", "add", [0.0, 0.0], [8.0, 1.0], false, 0.15, 0.9, 3.2),
             "hex" => ("#00aaff", "#88ffff", "add", [0.0, 0.0], [6.0, 6.0], false, 0.0, 0.4, 2.2),
             "scanline" => ("#00ffaa", "#ffffff", "mul", [0.0, -0.4], [1.0, 16.0], false, 0.0, 0.0, 1.2),
             "gradient" => ("#000000", "#ffffff", "mul", [0.0, 0.0], [1.0, 1.0], false, 0.0, 0.0, 1.0),
             _ => ("#ff4400", "#ffdd66", "add", [0.25, -0.45], [3.0, 3.0], false, 0.2, 0.5, 2.0),
         };
+        let is_fire = matches!(p.as_str(), "flames" | "fire");
         Self {
             id: id.to_string(),
             pattern: p,
             blend: blend.to_string(),
             c1: c1.to_string(),
             c2: c2.to_string(),
+            c3: None,
+            blackbody: is_fire,
+            tile: false,
             scale: scale,
             pan,
             rot: 0.0,
@@ -241,5 +254,147 @@ pub fn render_vfx_flipbook_png(stack: &VfxStack, cols: u32, rows: u32, cell_res:
         }
     });
     encode_png(total_w as u32, total_h as u32, &atlas)
+}
+
+/// Export a complete VFX flipbook suite: (albedo_png, normal_png, motion_vector_png)
+/// for engine-lit smoke/fire + smooth optical-flow frame blending in Godot 4 / UE5 / Roblox.
+pub fn render_vfx_flipbook_maps(
+    stack: &VfxStack,
+    cols: u32,
+    rows: u32,
+    cell_res: u32,
+    duration: f32,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let cols = cols.clamp(1, 8) as usize;
+    let rows = rows.clamp(1, 8) as usize;
+    let cell = cell_res.clamp(32, 256) as usize;
+    let total_w = cols * cell;
+    let total_h = rows * cell;
+    let total_frames = (cols * rows).max(1);
+    let dur = duration.max(0.2);
+    let dt = dur / total_frames as f32;
+    let is_add = stack.blend != "alpha";
+    let lut = srgb_lut();
+    let inv_cell = 1.0 / cell as f32;
+
+    let mut albedo = vec![0u8; total_w * total_h * 4];
+    let mut normal = vec![0u8; total_w * total_h * 4];
+    let mut motion = vec![0u8; total_w * total_h * 4];
+
+    let frame_layers: Vec<(f32, Vec<PreparedVfxLayer>)> = (0..total_frames)
+        .map(|f| {
+            let t = (f as f32 / total_frames as f32) * dur;
+            (t, prepare_vfx_layers(stack, t))
+        })
+        .collect();
+    let fl_ref = &frame_layers;
+
+    let cell_row_bytes = cell * total_w * 4;
+    thread::scope(|scope| {
+        for (ry, ((alb_strip, nrm_strip), mot_strip)) in albedo
+            .chunks_mut(cell_row_bytes)
+            .zip(normal.chunks_mut(cell_row_bytes))
+            .zip(motion.chunks_mut(cell_row_bytes))
+            .enumerate()
+        {
+            scope.spawn(move || {
+                let mut height_buf = vec![0.0f32; cell * cell];
+                let mut next_h_buf = vec![0.0f32; cell * cell];
+                for cx_idx in 0..cols {
+                    let f = ry * cols + cx_idx;
+                    let f_next = (f + 1) % total_frames;
+                    let (t, ref layers) = fl_ref[f];
+                    let (t_next, ref layers_next) = fl_ref[f_next];
+                    let cx = cx_idx * cell;
+                    let mut bolt_rows: Vec<Option<BoltRowCache>> = vec![None; layers.len()];
+                    let mut bolt_rows_next: Vec<Option<BoltRowCache>> = vec![None; layers_next.len()];
+
+                    for y in 0..cell {
+                        let v = (y as f32 + 0.5) * inv_cell;
+                        for (li, l) in layers.iter().enumerate() {
+                            if matches!(l.pattern, VfxPattern::Bolt) { bolt_rows[li] = Some(eval_bolt_row(l, v, t)); }
+                        }
+                        for (li, l) in layers_next.iter().enumerate() {
+                            if matches!(l.pattern, VfxPattern::Bolt) { bolt_rows_next[li] = Some(eval_bolt_row(l, v, t_next)); }
+                        }
+                        let row_off = y * total_w;
+                        for x in 0..cell {
+                            let u = (x as f32 + 0.5) * inv_cell;
+                            let (rgb, a) = eval_prepared_pixel(layers, &bolt_rows, u, v, t);
+                            let (rgb2, a2) = eval_prepared_pixel(layers_next, &bolt_rows_next, u, v, t_next);
+                            let lum = (rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114).clamp(0.0, 2.5) * 0.5 + a * 0.5;
+                            let lum2 = (rgb2[0] * 0.299 + rgb2[1] * 0.587 + rgb2[2] * 0.114).clamp(0.0, 2.5) * 0.5 + a2 * 0.5;
+                            height_buf[y * cell + x] = lum;
+                            next_h_buf[y * cell + x] = lum2;
+
+                            let dst = (row_off + cx + x) * 4;
+                            if is_add {
+                                alb_strip[dst] = tonemap_u8_lut(rgb[0] * a, lut);
+                                alb_strip[dst + 1] = tonemap_u8_lut(rgb[1] * a, lut);
+                                alb_strip[dst + 2] = tonemap_u8_lut(rgb[2] * a, lut);
+                                alb_strip[dst + 3] = 255;
+                            } else {
+                                alb_strip[dst] = tonemap_u8_lut(rgb[0], lut);
+                                alb_strip[dst + 1] = tonemap_u8_lut(rgb[1], lut);
+                                alb_strip[dst + 2] = tonemap_u8_lut(rgb[2], lut);
+                                alb_strip[dst + 3] = (a * 255.0).round() as u8;
+                            }
+                        }
+                    }
+
+                    // Average pan hint from active non-mask layers for optical-flow regularization
+                    let mut pan_hint = [0.0f32; 2];
+                    let mut pan_cnt = 0.0f32;
+                    for l in &stack.layers {
+                        if l.enabled && l.blend != "mul" && l.blend != "distort" {
+                            pan_hint[0] += l.pan[0] * dt;
+                            pan_hint[1] += l.pan[1] * dt;
+                            pan_cnt += 1.0;
+                        }
+                    }
+                    if pan_cnt > 0.0 {
+                        pan_hint[0] /= pan_cnt;
+                        pan_hint[1] /= pan_cnt;
+                    }
+
+                    // Derive tangent-space Sobel normal + Horn-Schunck-style gradient motion vector per cell
+                    for y in 0..cell {
+                        let ym = y.saturating_sub(1);
+                        let yp = (y + 1).min(cell - 1);
+                        let row_off = y * total_w;
+                        for x in 0..cell {
+                            let xm = x.saturating_sub(1);
+                            let xp = (x + 1).min(cell - 1);
+                            let gx = height_buf[y * cell + xp] - height_buf[y * cell + xm];
+                            let gy = height_buf[yp * cell + x] - height_buf[ym * cell + x];
+                            let nx = -gx * 2.4;
+                            let ny = -gy * 2.4;
+                            let nz = 1.0f32;
+                            let inv_l = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+                            let dst = (row_off + cx + x) * 4;
+                            nrm_strip[dst] = ((nx * inv_l * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                            nrm_strip[dst + 1] = ((ny * inv_l * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                            nrm_strip[dst + 2] = ((nz * inv_l * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                            nrm_strip[dst + 3] = 255;
+
+                            let dh = next_h_buf[y * cell + x] - height_buf[y * cell + x];
+                            let g2 = gx * gx + gy * gy + 0.08;
+                            let vx = (-dh * gx / g2 + pan_hint[0] * 0.5).clamp(-1.0, 1.0);
+                            let vy = (-dh * gy / g2 + pan_hint[1] * 0.5).clamp(-1.0, 1.0);
+                            mot_strip[dst] = ((vx * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                            mot_strip[dst + 1] = ((vy * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                            mot_strip[dst + 2] = 128;
+                            mot_strip[dst + 3] = 255;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (
+        encode_png(total_w as u32, total_h as u32, &albedo),
+        encode_png(total_w as u32, total_h as u32, &normal),
+        encode_png(total_w as u32, total_h as u32, &motion),
+    )
 }
 

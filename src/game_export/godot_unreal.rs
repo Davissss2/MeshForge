@@ -4,7 +4,7 @@ use crate::export::{export_glb_ex, GlbExportOptions};
 use crate::lod::{generate_orm_png, ZipBuilder};
 use crate::scene::SceneEngine;
 use crate::textures::get_cached_texture_png;
-use crate::vfx::render_vfx_flipbook_png;
+use crate::vfx::render_vfx_flipbook_maps;
 use super::{bake_terrain_maps, collect_instanced_groups, gd_escape, safe_name};
 use super::shaders::{generate_godot_vfx_shader, generate_unreal_vfx_hlsl};
 
@@ -23,12 +23,14 @@ pub fn build_godot_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
     let glb2 = export_glb_ex(engine, &GlbExportOptions { target_engine: "godot".into(), lod_ratio: 0.25, max_tris: 0, embed_textures: false });
     zip.add_bytes(format!("lods/{}_LOD2.glb", name), glb2);
 
-    // 2. Native Godot 4 `.gdshader` + 4x4 Flipbook PNG for every VFX stack
+    // 2. Native Godot 4 `.gdshader` + 4x4 Flipbook Suite (Albedo + Normal + Motion Vector PNGs)
     for (vid, stack) in &engine.state.vfx_stacks {
         let sname = safe_name(vid);
         zip.add_text(format!("shaders/{}.gdshader", sname), generate_godot_vfx_shader(stack));
-        let fb = render_vfx_flipbook_png(stack, 4, 4, 128, stack.duration);
+        let (fb, nrm, mot) = render_vfx_flipbook_maps(stack, 4, 4, 128, stack.duration);
         zip.add_bytes(format!("vfx/{}_flipbook_4x4.png", sname), fb);
+        zip.add_bytes(format!("vfx/{}_normal_4x4.png", sname), nrm);
+        zip.add_bytes(format!("vfx/{}_motion_4x4.png", sname), mot);
     }
 
     // 3. Packed ORM + Albedo + Normal PBR textures for Godot StandardMaterial3D
@@ -109,12 +111,14 @@ pub fn build_unreal_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
     let glb2 = export_glb_ex(engine, &GlbExportOptions { target_engine: "unreal".into(), lod_ratio: 0.25, max_tris: 0, embed_textures: false });
     zip.add_bytes(format!("LODs/{}_LOD2.glb", name), glb2);
 
-    // 2. HLSL Custom Material Expressions + SubUV 4x4 Flipbooks for Niagara
+    // 2. HLSL Custom Material Expressions + SubUV 4x4 Flipbook Suite (Albedo + Normal + Motion Vector)
     for (vid, stack) in &engine.state.vfx_stacks {
         let sname = safe_name(vid);
         zip.add_text(format!("Materials/MF_{}.hlsl", sname), generate_unreal_vfx_hlsl(stack));
-        let fb = render_vfx_flipbook_png(stack, 4, 4, 128, stack.duration);
+        let (fb, nrm, mot) = render_vfx_flipbook_maps(stack, 4, 4, 128, stack.duration);
         zip.add_bytes(format!("Textures/T_{}_Flipbook_4x4.png", sname), fb);
+        zip.add_bytes(format!("Textures/T_{}_Normal_4x4.png", sname), nrm);
+        zip.add_bytes(format!("Textures/T_{}_Motion_4x4.png", sname), mot);
     }
 
     // 3. UE5 T_*_D / T_*_N / T_*_ORM Packed Textures

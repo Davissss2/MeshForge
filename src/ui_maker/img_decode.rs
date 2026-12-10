@@ -61,7 +61,7 @@ pub(crate) fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         }
         pos = d0 + len + 4;
     }
-    if w == 0 || h == 0 || w > 2048 || h > 2048 || depth != 8 {
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || depth != 8 {
         return None;
     }
     let bpp: usize = match ctype {
@@ -117,4 +117,22 @@ pub(crate) fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         }
     }
     Some((w, h, rgba))
+}
+
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i] as u32;
+        let b1 = if i + 1 < bytes.len() { bytes[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < bytes.len() { bytes[i + 2] as u32 } else { 0 };
+        let trip = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TBL[((trip >> 18) & 63) as usize] as char);
+        out.push(TBL[((trip >> 12) & 63) as usize] as char);
+        out.push(if i + 1 < bytes.len() { TBL[((trip >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if i + 2 < bytes.len() { TBL[(trip & 63) as usize] as char } else { '=' });
+        i += 3;
+    }
+    out
 }

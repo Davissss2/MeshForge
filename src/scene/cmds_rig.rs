@@ -1,7 +1,7 @@
 use crate::anim::{blend_clips, build_rig_anim_preset_for, AnimClip};
 use crate::math::Vec3;
 use crate::particles::EmitterDef;
-use crate::rig::{solve_two_bone_ik, BoneDef, RigDef};
+use crate::rig::{solve_two_bone_ik_pole, BoneDef, RigDef};
 use super::{MorphDef, SceneEngine, SocketDef};
 use super::eval::parse_vec3;
 
@@ -66,9 +66,9 @@ impl SceneEngine {
             }
             return Ok(());
         }
-        let prop = args.get(1).ok_or("missing property pos|rot|scale")?;
+        let prop = args.get(1).ok_or("missing property pos|rot|scale|fov|roll|emissive|opacity|color|intensity|morph:<name>")?;
         let t: f32 = args.get(2).ok_or("missing time")?.parse().map_err(|_| "invalid time")?;
-        let val = parse_vec3(args.get(3).ok_or("missing x,y,z value")?);
+        let val = Self::parse_vec3_or_scalar(args.get(3).ok_or("missing value (x,y,z | scalar | #hex)")?);
         let mut ease = "smooth".to_string();
         for tok in args.get(4..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
@@ -133,16 +133,22 @@ impl SceneEngine {
 
     // --- Character Rigging, Auto-Skinning & 2-Bone IK ---
     pub(super) fn cmd_rig(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: rig <id> humanoid|r15|mixamo|quadruped [h=1.8] [@x,y,z] | bone <name> <parent|none> <hx,hy,hz> <tx,ty,tz>")?.clone();
+        let id = args.first().ok_or("usage: rig <id> humanoid|r15|mixamo|quadruped|dragon|winged|serpent|mech|auto_fit|skin|root_motion|bone ...")?.clone();
         let sub = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "humanoid".into());
         match sub.as_str() {
-            "humanoid" | "biped" | "r15" | "roblox" | "mixamo" | "quadruped" | "quad" => {
-                let mut h = if sub.starts_with("quad") { 1.1f32 } else { 1.8f32 };
+            "humanoid" | "biped" | "r15" | "roblox" | "mixamo" | "quadruped" | "quad"
+            | "dragon" | "winged" | "serpent" | "tentacle" | "mech" => {
+                let mut h = match sub.as_str() {
+                    s if s.starts_with("quad") => 1.1f32,
+                    "dragon" | "winged" | "mech" => 2.4f32,
+                    "serpent" | "tentacle" => 2.8f32,
+                    _ => 1.8f32,
+                };
                 let mut origin = [0.0f32; 3];
                 for tok in &args[2..] {
                     if let Some(rest) = tok.strip_prefix('@') { origin = parse_vec3(rest); }
                     else if let Some((k, v)) = tok.split_once('=') {
-                        if k == "h" || k == "height" { h = v.parse().unwrap_or(h); }
+                        if k == "h" || k == "height" || k == "len" { h = v.parse().unwrap_or(h); }
                     } else if let Ok(v) = tok.parse::<f32>() {
                         h = v;
                     }
@@ -150,10 +156,49 @@ impl SceneEngine {
                 let rig = match sub.as_str() {
                     "r15" | "roblox" => RigDef::r15(&id, h, origin),
                     "mixamo" => RigDef::mixamo(&id, h, origin),
+                    "dragon" | "winged" => RigDef::dragon(&id, h, origin),
+                    "serpent" | "tentacle" => RigDef::serpent(&id, h, origin),
+                    "mech" => RigDef::mech(&id, h, origin),
                     s if s.starts_with("quad") => RigDef::quadruped(&id, h, origin),
                     _ => RigDef::humanoid(&id, h, origin),
                 };
                 self.state.rigs.insert(id, rig);
+                Ok(())
+            }
+            "auto_fit" | "autofit" | "fit" => {
+                let bound_ids: Vec<String> = self
+                    .state
+                    .rigs
+                    .get(&id)
+                    .ok_or_else(|| format!("rig '{}' not found", id))?
+                    .bindings
+                    .clone();
+                let mut mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+                let mut mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+                let mut any = false;
+                for o in &self.state.objects {
+                    if !o.visible { continue; }
+                    if o.kind == "plane" || o.kind == "floor" || o.kind == "terrain" || o.kind.starts_with("vfx_") { continue; }
+                    if !bound_ids.is_empty() && !bound_ids.contains(&o.id) { continue; }
+                    let m = self.get_object_mesh(o);
+                    let wm = self.rest_world_matrix(&o.id);
+                    for &p in &m.positions {
+                        let wp = wm.transform_point(Vec3::from_arr(p));
+                        mn = mn.min(wp);
+                        mx = mx.max(wp);
+                        any = true;
+                    }
+                }
+                if !any { return Err("no visible target meshes for rig auto_fit".into()); }
+                if let Some(rig) = self.state.rigs.get_mut(&id) {
+                    rig.auto_fit_to_bounds(mn, mx);
+                }
+                Ok(())
+            }
+            "skin" | "skin_mode" => {
+                let mode = args.get(2).map(|s| s.to_lowercase()).unwrap_or_else(|| "dqs".into());
+                let rig = self.state.rigs.get_mut(&id).ok_or_else(|| format!("rig '{}' not found", id))?;
+                rig.skin_mode = if mode == "lbs" { "lbs".into() } else { "dqs".into() };
                 Ok(())
             }
             "bone" => {
@@ -283,12 +328,18 @@ impl SceneEngine {
     }
 
     pub(super) fn cmd_ik(&mut self, args: &[String]) -> Result<(), String> {
-        let rig_id = args.first().ok_or("usage: ik <rigId> <endBone> @tx,ty,tz")?;
+        let rig_id = args.first().ok_or("usage: ik <rigId> <endBone> @tx,ty,tz [pole=px,py,pz]")?;
         let bone_name = args.get(1).ok_or("missing end bone name")?;
         let tgt_str = args.get(2).ok_or("missing @tx,ty,tz target")?.trim_start_matches('@');
-        let target = parse_vec3(tgt_str);
+        let target = self.resolve_pos_expr(tgt_str);
+        let mut pole = None;
+        for tok in args.get(3..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                if k == "pole" || k == "p" { pole = Some(self.resolve_pos_expr(v)); }
+            }
+        }
         let rig = self.state.rigs.get_mut(rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
-        solve_two_bone_ik(rig, bone_name, target)
+        solve_two_bone_ik_pole(rig, bone_name, target, pole)
     }
 
     // --- Game Engine Colliders, Sockets, Blendshapes & Anim Events ---
@@ -410,7 +461,7 @@ impl SceneEngine {
                 match k.to_lowercase().as_str() {
                     "shape" => em.shape = v.to_lowercase(),
                     "rad" | "radius" => em.radius = v.parse::<f32>().unwrap_or(0.3).max(0.0),
-                    "count" | "n" => em.count = v.parse::<u32>().unwrap_or(48).clamp(1, 256),
+                    "count" | "n" => em.count = v.parse::<u32>().unwrap_or(48).clamp(1, 512),
                     "interval" | "int" => em.interval = v.parse::<f32>().unwrap_or(0.0).max(0.0),
                     "life" | "lifetime" => em.lifetime = v.parse::<f32>().unwrap_or(1.2).max(0.1),
                     "speed" | "spd" => em.speed = v.parse().unwrap_or(2.0),
@@ -426,6 +477,13 @@ impl SceneEngine {
                     "i" | "intensity" => em.intensity = v.parse::<f32>().unwrap_or(2.5).clamp(0.1, 8.0),
                     "blend" => em.blend = if v.eq_ignore_ascii_case("alpha") { "alpha".into() } else { "add".into() },
                     "seed" => em.seed = v.parse().unwrap_or(1),
+                    "turb" | "turbulence" | "curl" => em.turbulence = v.parse::<f32>().unwrap_or(0.35).clamp(0.0, 4.0),
+                    "vortex" | "swirl" | "orbit" => em.vortex = v.parse::<f32>().unwrap_or(0.0).clamp(-15.0, 15.0),
+                    "bounce" | "restitution" => em.bounce = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.95),
+                    "parent" | "attach" => em.parent = if v == "none" || v == "-" { None } else { Some(v.to_string()) },
+                    "vfx" | "tex" => em.vfx = if v == "none" || v == "-" { None } else { Some(v.to_string()) },
+                    "mesh" | "debris" => em.mesh_kind = if v == "none" || v == "-" { None } else { Some(v.to_lowercase()) },
+                    "light" | "li" => em.light_intensity = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 8.0),
                     _ => {}
                 }
             }

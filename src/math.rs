@@ -288,8 +288,188 @@ pub fn euler_deg_to_quat(rot_deg: [f32; 3]) -> [f32; 4] {
     let y = cx * sy * cz + sx * cy * sz;
     let z = cx * cy * sz - sx * sy * cz;
     let w = cx * cy * cz + sx * sy * sz;
-    let len = (x * x + y * y + z * z + w * w).sqrt().max(1e-8);
-    [x / len, y / len, z / len, w / len]
+    quat_norm([x, y, z, w])
+}
+
+#[inline]
+pub fn quat_norm(q: [f32; 4]) -> [f32; 4] {
+    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if len > 1e-8 {
+        let inv = 1.0 / len;
+        [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+#[inline]
+pub fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+#[inline]
+pub fn quat_rotate_vec3(q: [f32; 4], v: Vec3) -> Vec3 {
+    let qv = Vec3::new(q[0], q[1], q[2]);
+    let t = qv.cross(v) * 2.0;
+    v + t * q[3] + qv.cross(t)
+}
+
+#[inline]
+pub fn quat_slerp(a: [f32; 4], mut b: [f32; 4], t: f32) -> [f32; 4] {
+    let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    if dot < 0.0 {
+        dot = -dot;
+        b = [-b[0], -b[1], -b[2], -b[3]];
+    }
+    let u = t.clamp(0.0, 1.0);
+    if dot > 0.9995 {
+        return quat_norm([
+            a[0] + (b[0] - a[0]) * u,
+            a[1] + (b[1] - a[1]) * u,
+            a[2] + (b[2] - a[2]) * u,
+            a[3] + (b[3] - a[3]) * u,
+        ]);
+    }
+    let theta0 = dot.clamp(-1.0, 1.0).acos();
+    let sin0 = theta0.sin();
+    let s0 = ((1.0 - u) * theta0).sin() / sin0;
+    let s1 = (u * theta0).sin() / sin0;
+    quat_norm([
+        a[0] * s0 + b[0] * s1,
+        a[1] * s0 + b[1] * s1,
+        a[2] * s0 + b[2] * s1,
+        a[3] * s0 + b[3] * s1,
+    ])
+}
+
+/// Shortest-arc rotation quaternion taking unit vector `from` to unit vector `to`.
+pub fn quat_from_two_vecs(from: Vec3, to: Vec3) -> [f32; 4] {
+    let a = from.norm();
+    let b = to.norm();
+    let d = a.dot(b).clamp(-1.0, 1.0);
+    if d > 0.9999 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    if d < -0.9999 {
+        let ortho = if a.x.abs() < 0.8 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+        let axis = a.cross(ortho).norm();
+        return [axis.x, axis.y, axis.z, 0.0];
+    }
+    let c = a.cross(b);
+    quat_norm([c.x, c.y, c.z, 1.0 + d])
+}
+
+/// Axis-angle (radians) to unit quaternion.
+pub fn quat_from_axis_angle(axis: Vec3, rad: f32) -> [f32; 4] {
+    let a = axis.norm();
+    let (s, c) = (rad * 0.5).sin_cos();
+    quat_norm([a.x * s, a.y * s, a.z * s, c])
+}
+
+/// Convert unit quaternion [x, y, z, w] back to intrinsic Rz * Ry * Rx Euler degrees.
+pub fn quat_to_euler_deg(q: [f32; 4]) -> [f32; 3] {
+    let [x, y, z, w] = quat_norm(q);
+    let m00 = 1.0 - 2.0 * (y * y + z * z);
+    let m10 = 2.0 * (x * y + z * w);
+    let m20 = 2.0 * (x * z - y * w);
+    let m21 = 2.0 * (y * z + x * w);
+    let m22 = 1.0 - 2.0 * (x * x + y * y);
+    let sy = (-m20).clamp(-1.0, 1.0);
+    let ry = sy.asin();
+    let (rx, rz) = if sy.abs() < 0.9999 {
+        (m21.atan2(m22), m10.atan2(m00))
+    } else {
+        let m01 = 2.0 * (x * y - z * w);
+        let m11 = 1.0 - 2.0 * (x * x + z * z);
+        ((-m01).atan2(m11), 0.0)
+    };
+    [rx.to_degrees(), ry.to_degrees(), rz.to_degrees()]
+}
+
+/// Build column-major Mat4 from translation, unit quaternion [x,y,z,w], and scale.
+pub fn mat4_from_tqs(pos: [f32; 3], q: [f32; 4], scale: [f32; 3]) -> Mat4 {
+    let [x, y, z, w] = quat_norm(q);
+    let xx = x * x; let yy = y * y; let zz = z * z;
+    let xy = x * y; let xz = x * z; let yz = y * z;
+    let wx = w * x; let wy = w * y; let wz = w * z;
+    let m00 = 1.0 - 2.0 * (yy + zz);
+    let m10 = 2.0 * (xy + wz);
+    let m20 = 2.0 * (xz - wy);
+    let m01 = 2.0 * (xy - wz);
+    let m11 = 1.0 - 2.0 * (xx + zz);
+    let m21 = 2.0 * (yz + wx);
+    let m02 = 2.0 * (xz + wy);
+    let m12 = 2.0 * (yz - wx);
+    let m22 = 1.0 - 2.0 * (xx + yy);
+    Mat4 {
+        m: [
+            m00 * scale[0], m10 * scale[0], m20 * scale[0], 0.0,
+            m01 * scale[1], m11 * scale[1], m21 * scale[1], 0.0,
+            m02 * scale[2], m12 * scale[2], m22 * scale[2], 0.0,
+            pos[0],         pos[1],         pos[2],         1.0,
+        ],
+    }
+}
+
+/// Extract rigid rotation quaternion + translation from a column-major Mat4 (assumes positive scale).
+pub fn mat4_to_quat_trans(mat: Mat4) -> ([f32; 4], [f32; 3]) {
+    let c0 = Vec3::new(mat.m[0], mat.m[1], mat.m[2]).norm();
+    let c1 = Vec3::new(mat.m[4], mat.m[5], mat.m[6]).norm();
+    let c2 = Vec3::new(mat.m[8], mat.m[9], mat.m[10]).norm();
+    let m00 = c0.x; let m01 = c1.x; let m02 = c2.x;
+    let m10 = c0.y; let m11 = c1.y; let m12 = c2.y;
+    let m20 = c0.z; let m21 = c1.z; let m22 = c2.z;
+    let tr = m00 + m11 + m22;
+    let q = if tr > 0.0 {
+        let s = (tr + 1.0).sqrt() * 2.0;
+        [(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s]
+    } else if m00 > m11 && m00 > m22 {
+        let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+        [0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s]
+    } else if m11 > m22 {
+        let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+        [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s]
+    } else {
+        let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+        [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s]
+    };
+    (quat_norm(q), [mat.m[12], mat.m[13], mat.m[14]])
+}
+
+/// Unit Dual Quaternion for volume-preserving Dual-Quaternion Skinning (DQS).
+#[derive(Clone, Copy, Debug)]
+pub struct DualQuat {
+    pub real: [f32; 4], // unit rotation quat [x, y, z, w]
+    pub dual: [f32; 4], // 0.5 * [tx, ty, tz, 0] * real
+}
+
+impl DualQuat {
+    pub fn from_rigid_mat4(mat: Mat4) -> Self {
+        let (r, t) = mat4_to_quat_trans(mat);
+        let tq = [t[0], t[1], t[2], 0.0];
+        let d = quat_mul(tq, r);
+        Self {
+            real: r,
+            dual: [d[0] * 0.5, d[1] * 0.5, d[2] * 0.5, d[3] * 0.5],
+        }
+    }
+
+    #[inline]
+    pub fn transform_point_normal(&self, p: Vec3, n: Vec3) -> (Vec3, Vec3) {
+        let r = self.real;
+        let d = self.dual;
+        let r_xyz = Vec3::new(r[0], r[1], r[2]);
+        let d_xyz = Vec3::new(d[0], d[1], d[2]);
+        let trans = (d_xyz * r[3] - r_xyz * d[3] + r_xyz.cross(d_xyz)) * 2.0;
+        let rp = quat_rotate_vec3(r, p) + trans;
+        let rn = quat_rotate_vec3(r, n).norm();
+        (rp, rn)
+    }
 }
 
 pub fn clamp01(v: f32) -> f32 {

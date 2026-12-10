@@ -69,6 +69,14 @@ fn mk_layer(
         sub_text: String::new(),
         anim: String::new(),
         skew_px: 0,
+        opacity: 1.0,
+        blur_px: 0,
+        shadow_blur: 0,
+        grad_angle: 0.0,
+        icon: String::new(),
+        state: String::new(),
+        align: String::new(),
+        extra: String::new(),
     }
 }
 
@@ -242,6 +250,7 @@ fn build_roblox_store_template() -> UiGridSpec {
         footer: None,
         cards: Vec::new(),
         layers,
+        format: None,
     }
 }
 
@@ -398,6 +407,7 @@ fn build_anime_inventory_template() -> UiGridSpec {
         footer: None,
         cards: Vec::new(),
         layers,
+        format: None,
     }
 }
 
@@ -418,6 +428,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             footer: None,
             cards: armory_18_cards(),
             layers: Vec::new(),
+            format: None,
         }),
         "armory_shop_hud" | "shop" => Some(UiGridSpec {
             title: "ARMORY LOADOUT".into(),
@@ -466,6 +477,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
                 UiCardSpec::preset_card("#390", "Rail Rifle", "armory_390").with_rarity("#d946ef").with_sub("EPIC"),
             ],
             layers: Vec::new(),
+            format: None,
         }),
         "rpg_bag" | "rpg" => Some(UiGridSpec {
             title: "ADVENTURER BAG".into(),
@@ -503,6 +515,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
                 UiCardSpec::preset_card("#08", "Brass Lamp", "lamp"),
             ],
             layers: Vec::new(),
+            format: None,
         }),
         "sci_fi_armory" | "scifi" | "cyber" => Some(UiGridSpec {
             title: "CYBER LOADOUT".into(),
@@ -540,6 +553,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
                 UiCardSpec::preset_card("#08", "Vanguard Mech", "robot"),
             ],
             layers: Vec::new(),
+            format: None,
         }),
         "boss_hud" | "hud" => {
             let mut hp = mk_layer("hp_bar", "bar", 28, 28, 320, 34, "HP 92/100", "#141a24", "#0c1018", "#334155", "#ffffff", "#ef4444");
@@ -588,6 +602,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
                 footer: None,
                 cards: Vec::new(),
                 layers: slots,
+                format: None,
             })
         }
         "item_card_hero" | "hero_card" => {
@@ -622,6 +637,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
                 footer: None,
                 cards: Vec::new(),
                 layers: vec![frame, rarity, hero_ic, title, s1, s2, s3, btn_eq, btn_up],
+                format: None,
             })
         }
         "roblox_store" | "roblox" | "store" | "grow_store" => Some(build_roblox_store_template()),
