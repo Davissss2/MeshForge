@@ -71,15 +71,21 @@ Design complete **Roblox Simulator stores, Anime slanted inventories, weapon arm
 
 **1-Click Figma-to-Roblox Workflow (Zero Slop, 100% Responsive):**
 ```powershell
-# 1) Generate responsive animated Roblox Studio Luau + Live Auto-Sync Studio Plugin + GIF preview
-meshforge ui-grid roblox_store -o store.png --gif store.gif --roblox roblox_import.luau --roblox-plugin MeshForgeUIImporter.luau
+# 1) Generate responsive animated Roblox Studio Luau + Unified 4-in-1 Studio Bridge Plugin (.lua)
+meshforge ui-grid roblox_store -o store.png --gif store.gif --roblox roblox_import.luau
+meshforge roblox-plugin -o "$env:LOCALAPPDATA\Roblox\Plugins\MeshForgeStudioBridge.lua"
 
 # 2) Auto-upload all 3D icons to Roblox Open Cloud Assets API v1 -> injects real rbxassetid:// URLs (hash-cached!)
 $env:ROBLOX_API_KEY="..."; $env:ROBLOX_CREATOR_ID="12345678"
 meshforge roblox-push roblox_store --out roblox_import.luau
+
+# 3) Zero-manual-Luau 1-command compilers for R6/R15 Anim (8-corner ground Foot-Clamp), Layered VFX & EditableMesh 3D Models
+meshforge roblox-anim  roblox_r6 dance -o anim.luau --target Noob
+meshforge roblox-vfx   aura -o vfx.luau --texture decal:116586280307487
+meshforge roblox-model sword -o sword.luau --name RunicSword --scale 0.85
 ```
 - **Paste & Run**: Paste `roblox_import.luau` into **Roblox Studio -> Command Bar** -> spawns responsive `ScreenGui` (`UIAspectRatioConstraint` + `UISizeConstraint` + `UIStroke` + `UICorner` + `UIGradient` + Studs tile overlay) with embedded `LocalScript` `UIAnimator` (`TweenService` pop-in, hover spring, click squish, rainbow shimmer, bobbing icons, live Search filter & `StoreEvents`).
-- **Live Auto-Sync Plugin**: Drop `MeshForgeUIImporter.luau` into `%LOCALAPPDATA%\Roblox\Plugins\` and enable **Live Auto-Sync: ON** — every edit from Studio or an AI agent via MCP (`roblox_ui_export`) updates inside Roblox Studio automatically!
+- **Unified 4-in-1 Roblox Studio Bridge Plugin (`MeshForgeStudioBridge.lua`)**: Drop `docs/MeshForgeStudioBridge.lua` (**`.lua` extension required** — Roblox Studio ignores `.luau` in local plugins) into `%LOCALAPPDATA%\Roblox\Plugins\` and restart Studio. Adds the branded **MeshForge** toolbar (`docs/meshforge_logo.png` -> `rbxassetid://102743370980034`) with 4 tabs (**UI**, **Anim**, **VFX**, **3D Model**) and **Live Auto-Sync: ON** polling `http://127.0.0.1:3131/api/roblox/version`!
 
 ### 2. AI Superpowers, Pure-Rust GIF89a & Animated Spritesheets
 

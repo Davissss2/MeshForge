@@ -1,49 +1,51 @@
 // Unified 4-in-1 MeshForge -> Roblox Studio Bridge Plugin (UI + Anim + VFX + 3D Models + Live Auto-Sync)
-// Install once: Save as %LOCALAPPDATA%\Roblox\Plugins\MeshForgeStudioBridge.luau
+// Install once: Save as %LOCALAPPDATA%\Roblox\Plugins\MeshForgeStudioBridge.lua (MUST be .lua for Studio!)
 
 pub fn build_unified_roblox_plugin_luau() -> String {
     r#"-- =====================================================================
--- MeshForge Studio Bridge — Unified Roblox Studio Plugin
+-- MeshForge Studio Bridge — Unified Roblox Studio Plugin (4-in-1)
 -- One plugin for EVERYTHING: UI + Animations + VFX + 3D Models + Auto-Sync
--- Install: Save as %LOCALAPPDATA%\Roblox\Plugins\MeshForgeStudioBridge.luau
+-- Install: Save as %LOCALAPPDATA%\Roblox\Plugins\MeshForgeStudioBridge.lua
+--          (IMPORTANT: Roblox Studio only auto-loads .lua / .rbxm local plugins!)
 -- Enable:  Game Settings -> Security -> Allow HTTP Requests
 -- =====================================================================
 local HttpService = game:GetService("HttpService")
+local LOGO_ID = "rbxassetid://102743370980034"
 local toolbar = plugin:CreateToolbar("MeshForge")
 
 local panelBtn = toolbar:CreateButton(
-    "Studio Bridge",
-    "Open unified MeshForge Bridge (UI, Animations, VFX & 3D Models)",
-    "rbxassetid://6031094678"
+    "MeshForge Bridge",
+    "Open unified MeshForge Studio Bridge (UI, Animations, VFX & 3D Models)",
+    LOGO_ID
 )
 local syncNowBtn = toolbar:CreateButton(
-    "Sync Active UI",
+    "Sync UI",
     "1-Click pull active MeshForge UI into StarterGui",
-    "rbxassetid://6031280882"
+    LOGO_ID
 )
 local syncAnimBtn = toolbar:CreateButton(
     "Sync Anim",
     "1-Click pull active MeshForge Animation onto selected/target NPC",
-    "rbxassetid://6034287594"
+    LOGO_ID
 )
 local syncModelBtn = toolbar:CreateButton(
-    "Sync 3D/VFX",
+    "Sync 3D",
     "1-Click pull active MeshForge 3D Model into Workspace",
-    "rbxassetid://6022668888"
+    LOGO_ID
 )
 
 local widgetInfo = DockWidgetPluginGuiInfo.new(
-    Enum.InitialDockState.Float, false, false, 310, 460, 270, 340
+    Enum.InitialDockState.Float, false, false, 320, 500, 280, 360
 )
 local widget = plugin:CreateDockWidgetPluginGui("MeshForgeStudioBridgeWidget", widgetInfo)
-widget.Title = "MeshForge Studio Bridge (4-in-1)"
+widget.Title = "MeshForge Studio Bridge"
 
 local bg = Instance.new("ScrollingFrame", widget)
 bg.Size = UDim2.fromScale(1, 1)
 bg.CanvasSize = UDim2.fromOffset(0, 0)
 bg.AutomaticCanvasSize = Enum.AutomaticSize.Y
 bg.ScrollBarThickness = 5
-bg.BackgroundColor3 = Color3.fromRGB(16, 19, 26)
+bg.BackgroundColor3 = Color3.fromRGB(14, 18, 26)
 bg.BorderSizePixel = 0
 
 local layout = Instance.new("UIListLayout", bg)
@@ -59,6 +61,45 @@ pad.PaddingRight = UDim.new(0, 10)
 
 local order = 0
 local function nextOrd() order += 1 return order end
+
+-- Branded Header Banner with 3D MeshForge Logo
+local header = Instance.new("Frame", bg)
+header.LayoutOrder = nextOrd()
+header.Size = UDim2.new(1, 0, 0, 52)
+header.BackgroundColor3 = Color3.fromRGB(22, 28, 42)
+header.BorderSizePixel = 0
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 8)
+local hStroke = Instance.new("UIStroke", header)
+hStroke.Color = Color3.fromRGB(0, 200, 255)
+hStroke.Transparency = 0.55
+hStroke.Thickness = 1.5
+
+local logoImg = Instance.new("ImageLabel", header)
+logoImg.Size = UDim2.fromOffset(42, 42)
+logoImg.Position = UDim2.new(0, 6, 0.5, -21)
+logoImg.BackgroundTransparency = 1
+logoImg.Image = LOGO_ID
+logoImg.ScaleType = Enum.ScaleType.Fit
+
+local titleLbl = Instance.new("TextLabel", header)
+titleLbl.Size = UDim2.new(1, -58, 0, 22)
+titleLbl.Position = UDim2.fromOffset(54, 6)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "MeshForge Studio Bridge"
+titleLbl.TextColor3 = Color3.fromRGB(240, 248, 255)
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = 14
+
+local subLbl = Instance.new("TextLabel", header)
+subLbl.Size = UDim2.new(1, -58, 0, 18)
+subLbl.Position = UDim2.fromOffset(54, 27)
+subLbl.BackgroundTransparency = 1
+subLbl.Text = "UI • Anim • VFX • 3D Models (1-Click)"
+subLbl.TextColor3 = Color3.fromRGB(56, 212, 255)
+subLbl.TextXAlignment = Enum.TextXAlignment.Left
+subLbl.Font = Enum.Font.Gotham
+subLbl.TextSize = 11
 
 local function mkInput(placeholder, defVal)
     local tb = Instance.new("TextBox", bg)
@@ -293,6 +334,8 @@ panelBtn.Click:Connect(function() widget.Enabled = not widget.Enabled end)
 syncNowBtn.Click:Connect(function() pullAndRun("/api/ui/roblox.luau", "Live UI synced!") end)
 syncAnimBtn.Click:Connect(function() pullAndRun("/api/anim/roblox.luau?target=" .. enc(targetBox.Text), "Live Anim synced!") end)
 syncModelBtn.Click:Connect(function() pullAndRun("/api/model/roblox.luau?target=" .. enc(targetBox.Text), "Live 3D Model synced!") end)
+
+print("[MeshForge Studio Bridge] Loaded in Plugins toolbar -> MeshForge")
 "#
     .to_string()
 }
