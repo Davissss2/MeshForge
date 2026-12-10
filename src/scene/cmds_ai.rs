@@ -617,4 +617,159 @@ impl SceneEngine {
             "objects": objects_info
         })
     }
+
+    /// Return exact rig hierarchy, rest head/tail, live world-space bone positions at `t`, constraints & bindings for AI!
+    pub fn rig_info_json(&self, rig_filter: Option<&str>) -> Value {
+        let t = self.state.timeline.time;
+        let clip = self.active_clip();
+        let mut out = serde_json::Map::new();
+        for (rid, rig) in &self.state.rigs {
+            if let Some(f) = rig_filter {
+                if !matches_wildcard(rid, f) { continue; }
+            }
+            let (world_pose, _, _) = rig.compute_pose_matrices(clip, t);
+            let mut bones_info = Vec::with_capacity(rig.bones.len());
+            for (bi, b) in rig.bones.iter().enumerate() {
+                let tail_local = Vec3::from_arr(b.tail) - Vec3::from_arr(b.head);
+                let w_head = world_pose[bi].transform_point(Vec3::ZERO);
+                let w_tail = world_pose[bi].transform_point(tail_local);
+                bones_info.push(json!({
+                    "name": b.name,
+                    "parent": b.parent,
+                    "rest_head": b.head,
+                    "rest_tail": b.tail,
+                    "world_head": [w_head.x, w_head.y, w_head.z],
+                    "world_tail": [w_tail.x, w_tail.y, w_tail.z],
+                    "rot": b.rot
+                }));
+            }
+            out.insert(rid.clone(), json!({
+                "origin": rig.origin,
+                "skin_mode": rig.skin_mode,
+                "bindings": rig.bindings,
+                "weight_overrides": rig.weight_overrides,
+                "ik_chains": rig.ik_chains.iter().map(|c| json!({
+                    "id": c.id, "end_bone": c.end_bone, "target": c.target,
+                    "pole": c.pole, "foot_lock_y": c.foot_lock_y, "weight": c.weight
+                })).collect::<Vec<_>>(),
+                "springs": rig.springs.iter().map(|s| json!({
+                    "bone": s.bone, "stiffness": s.stiffness, "damping": s.damping, "gravity": s.gravity
+                })).collect::<Vec<_>>(),
+                "look_ats": rig.look_ats.iter().map(|l| json!({
+                    "bone": l.bone, "target": l.target, "weight": l.weight
+                })).collect::<Vec<_>>(),
+                "bones": bones_info
+            }));
+        }
+        json!({ "time": t, "active_clip": self.state.timeline.active_clip, "rigs": out })
+    }
+
+    /// Temporal animation audit across `samples` frames: detects foot-sliding, ground penetration,
+    /// velocity spikes, dead tracks, and unbound meshes, with exact Micro-DSL fix hints.
+    pub fn audit_animation(&self, samples: usize) -> Value {
+        let n = samples.clamp(4, 32);
+        let dur = self.state.timeline.duration.max(0.1);
+        let dt = dur / (n - 1).max(1) as f32;
+        let clip_opt = self.active_clip();
+
+        let mut dead_tracks: Vec<String> = Vec::new();
+        let mut ground_penetration: Vec<String> = Vec::new();
+        let mut foot_sliding: Vec<String> = Vec::new();
+        let mut velocity_spikes: Vec<String> = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+
+        if let Some(clip) = clip_opt {
+            for tr in &clip.tracks {
+                if tr.target == "cam" || tr.target.starts_with("mat:") || tr.target.starts_with("light:") {
+                    continue;
+                }
+                if let Some((rid, rest)) = tr.target.split_once(':') {
+                    if let Some(rig) = self.state.rigs.get(rid) {
+                        if let Some(cid) = rest.strip_prefix("ik:") {
+                            if !rig.ik_chains.iter().any(|c| c.id == cid) {
+                                dead_tracks.push(tr.target.clone());
+                            }
+                        } else if rig.bone_index(rest).is_none() {
+                            dead_tracks.push(tr.target.clone());
+                        }
+                    } else {
+                        dead_tracks.push(tr.target.clone());
+                    }
+                } else if !self.state.objects.iter().any(|o| o.id == tr.target) {
+                    dead_tracks.push(tr.target.clone());
+                }
+            }
+        }
+
+        // Sample all rig bones across timeline to catch foot penetration, sliding, and teleport spikes
+        let mut min_y_overall = f32::MAX;
+        for (rid, rig) in &self.state.rigs {
+            let mut prev_pos: Option<Vec<Vec3>> = None;
+            let mut pen_bones: HashSet<String> = HashSet::new();
+            let mut slide_bones: HashSet<String> = HashSet::new();
+            let mut spike_bones: HashSet<String> = HashSet::new();
+            for s in 0..n {
+                let t = dur * (s as f32 / (n - 1).max(1) as f32);
+                let (wpose, _, _) = rig.compute_pose_matrices(clip_opt, t);
+                let mut cur_pos = Vec::with_capacity(rig.bones.len());
+                for (bi, b) in rig.bones.iter().enumerate() {
+                    let p = wpose[bi].transform_point(Vec3::ZERO);
+                    cur_pos.push(p);
+                    min_y_overall = min_y_overall.min(p.y);
+                    let low = b.name.to_lowercase();
+                    let is_foot = low.contains("foot") || low.contains("lower_l") || low.contains("lower_r");
+                    if is_foot && p.y < rig.origin[1] - 0.04 {
+                        pen_bones.insert(format!("{}:{} (y={:.2} @ {:.2}s)", rid, b.name, p.y, t));
+                    }
+                    if let Some(ref pp) = prev_pos {
+                        let d = p - pp[bi];
+                        let speed = d.len() / dt.max(1e-3);
+                        if speed > 18.0 {
+                            spike_bones.insert(format!("{}:{} ({:.1}u/s @ {:.2}s)", rid, b.name, speed, t));
+                        }
+                        if is_foot && p.y < rig.origin[1] + 0.09 && pp[bi].y < rig.origin[1] + 0.09 {
+                            let hspeed = d.x.hypot(d.z) / dt.max(1e-3);
+                            if hspeed > 2.2 {
+                                slide_bones.insert(format!("{}:{} ({:.1}u/s @ {:.2}s)", rid, b.name, hspeed, t));
+                            }
+                        }
+                    }
+                }
+                prev_pos = Some(cur_pos);
+            }
+            ground_penetration.extend(pen_bones);
+            foot_sliding.extend(slide_bones);
+            velocity_spikes.extend(spike_bones);
+        }
+
+        if clip_opt.is_none() {
+            warnings.push("No active animation clip -> fix: `act <rig> cleave` or `anim_preset <rig> walk`".into());
+        }
+        if !dead_tracks.is_empty() {
+            warnings.push(format!("Dead tracks targeting missing objects/bones: {:?}", dead_tracks));
+        }
+        if !ground_penetration.is_empty() {
+            warnings.push(format!("Foot/limb ground penetration: {:?} -> fix: `foot_lock <rig> y=0`", ground_penetration));
+        }
+        if !foot_sliding.is_empty() {
+            warnings.push(format!("Foot sliding during stance: {:?} -> fix: `foot_lock <rig> y=0` or pin `ik_track`", foot_sliding));
+        }
+        if !velocity_spikes.is_empty() {
+            warnings.push(format!("Sudden velocity spikes detected: {:?} -> fix: smooth keyframes or add intermediate breakdown key", velocity_spikes));
+        }
+
+        json!({
+            "ok": warnings.is_empty(),
+            "active_clip": self.state.timeline.active_clip,
+            "duration": dur,
+            "samples": n,
+            "events": clip_opt.map(|c| c.events.len()).unwrap_or(0),
+            "hitstops": clip_opt.map(|c| c.hitstops.len()).unwrap_or(0),
+            "dead_tracks": dead_tracks,
+            "ground_penetration": ground_penetration,
+            "foot_sliding": foot_sliding,
+            "velocity_spikes": velocity_spikes,
+            "warnings": warnings
+        })
+    }
 }

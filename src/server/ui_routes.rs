@@ -5,7 +5,9 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, OnceLock, RwLock};
 
-use crate::render::{render_anim_gif, render_anim_spritesheet_png, render_icon_png_alpha};
+use crate::render::{
+    render_anim_gif_ex, render_anim_spritesheet_png, render_filmstrip_png, render_icon_png_alpha,
+};
 use crate::scene::SceneEngine;
 use crate::ui_maker::{
     analyze_roblox_transform, audit_ui_spec, build_roblox_studio_plugin_luau, build_ui_from_dsl,
@@ -267,15 +269,40 @@ pub(super) fn try_handle_ui_route(
             true
         }
         ("GET", "/api/anim/loop.gif") => {
-            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(360).clamp(96, 720);
-            let h = query.iter().find(|(k, _)| k == "h").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or((res * 3 / 4).max(96)).clamp(96, 720);
-            let frames = query.iter().find(|(k, _)| k == "frames").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(20);
-            let fps = query.iter().find(|(k, _)| k == "fps").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(15);
+            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(360).clamp(96, 960);
+            let h = query.iter().find(|(k, _)| k == "h").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or((res * 3 / 4).max(96)).clamp(96, 960);
+            let frames = query.iter().find(|(k, _)| k == "frames").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(24);
+            let fps = query.iter().find(|(k, _)| k == "fps").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(18);
             let turntable = query.iter().find(|(k, _)| k == "turntable").map(|(_, v)| v == "1" || v == "true").unwrap_or(false);
+            let mblur = query.iter().find(|(k, _)| k == "motion_blur").map(|(_, v)| v == "1" || v == "true").unwrap_or(false);
             let snap = read_eng(engine).snapshot_for_read();
-            let gif = render_anim_gif(&snap, res, h, frames, fps, turntable);
+            let gif = render_anim_gif_ex(&snap, res, h, frames, fps, turntable, mblur);
             let fname = if turntable { "turntable.gif" } else { "animation.gif" };
             send_download(stream, fname, "image/gif", &gif, origin);
+            true
+        }
+        ("GET", "/api/anim/filmstrip.png") => {
+            let cols = query.iter().find(|(k, _)| k == "cols").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(4);
+            let rows = query.iter().find(|(k, _)| k == "rows").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(2);
+            let cell = query.iter().find(|(k, _)| k == "cell").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(256);
+            let mblur = query.iter().find(|(k, _)| k == "motion_blur").map(|(_, v)| v == "1" || v == "true").unwrap_or(false);
+            let snap = read_eng(engine).snapshot_for_read();
+            let png = render_filmstrip_png(&snap, cols, rows, cell, mblur);
+            send_download(stream, "filmstrip.png", "image/png", &png, origin);
+            true
+        }
+        ("GET", "/api/anim/audit") => {
+            let samples = query.iter().find(|(k, _)| k == "samples").and_then(|(_, v)| v.parse::<usize>().ok()).unwrap_or(16);
+            let snap = read_eng(engine).snapshot_for_read();
+            let bytes = serde_json::to_vec_pretty(&snap.audit_animation(samples)).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
+            true
+        }
+        ("GET", "/api/rig/info") => {
+            let filter = query.iter().find(|(k, _)| k == "id").map(|(_, v)| v.as_str());
+            let snap = read_eng(engine).snapshot_for_read();
+            let bytes = serde_json::to_vec_pretty(&snap.rig_info_json(filter)).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
             true
         }
         ("GET", "/api/audit") => {

@@ -29,7 +29,10 @@ use export::{export_glb, export_obj, export_stl};
 use game_export::{export_game_dir, export_game_zip};
 use pathtrace::pathtrace_png_full;
 use presets::list_presets;
-use render::{render_anim_gif, render_anim_spritesheet_png, render_png_ex, render_sheet_png};
+use render::{
+    render_anim_gif_ex, render_anim_spritesheet_png, render_filmstrip_png, render_png_ex,
+    render_png_motion_blur, render_sheet_png,
+};
 use scene::{SceneEngine, AI_COMPACT_SPEC};
 use textures::{encode_png, generate_texture_maps, TextureRecipe};
 use vfx::{render_vfx_flipbook_png, vfx_template_stack};
@@ -387,6 +390,7 @@ fn main() {
             let mut spp_opt: Option<u32> = None;
             let mut time_opt: Option<f32> = None;
             let mut alpha = false;
+            let mut mblur = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -397,6 +401,7 @@ fn main() {
                     "--sheet" => sheet = true,
                     "--pathtrace" | "--pt" | "--cycles" => pt = true,
                     "--alpha" | "--transparent" => alpha = true,
+                    "--motion-blur" | "--blur" => mblur = true,
                     "--samples" | "--spp" => { i += 1; if let Some(s) = args.get(i) { spp_opt = s.parse().ok(); } }
                     "--time" | "-t" => { i += 1; if let Some(tv) = args.get(i) { time_opt = tv.parse().ok(); } }
                     _ => {}
@@ -422,6 +427,8 @@ fn main() {
                 render_sheet_png(&engine, res)
             } else if use_pt {
                 pathtrace_png_full(&engine, res, h, samples, min_tex, alpha)
+            } else if mblur {
+                render_png_motion_blur(&engine, res, h, min_tex, sh_res)
             } else {
                 render_png_ex(&engine, res, h, min_tex, sh_res)
             };
@@ -632,14 +639,52 @@ fn main() {
             }
             println!("SPRITESHEET {} ({}x{} @ {}px, {} bytes)", out_png, cols, rows, cell, png.len());
         }
+        "filmstrip" => {
+            let mut in_file: Option<String> = None;
+            let mut preset_opt: Option<String> = None;
+            let mut out_png = "filmstrip.png".to_string();
+            let mut cols = 4u32;
+            let mut rows = 2u32;
+            let mut cell = 256u32;
+            let mut mblur = false;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--preset" => { i += 1; preset_opt = args.get(i).cloned(); }
+                    "-o" => { i += 1; if let Some(v) = args.get(i) { out_png = v.clone(); } }
+                    "--cols" => { i += 1; if let Some(v) = args.get(i) { cols = v.parse().unwrap_or(4); } }
+                    "--rows" => { i += 1; if let Some(v) = args.get(i) { rows = v.parse().unwrap_or(2); } }
+                    "--cell" => { i += 1; if let Some(v) = args.get(i) { cell = v.parse().unwrap_or(256); } }
+                    "--motion-blur" | "--blur" => mblur = true,
+                    _ => {}
+                }
+                i += 1;
+            }
+            let mut engine = SceneEngine::empty();
+            if let Some(ref p) = in_file {
+                if let Ok(code) = fs::read_to_string(p) { engine.exec(&code); }
+            } else if let Some(ref pr) = preset_opt {
+                engine.exec(&format!("preset {}", pr));
+            } else {
+                engine = SceneEngine::default();
+            }
+            let png = render_filmstrip_png(&engine, cols, rows, cell, mblur);
+            if let Err(e) = fs::write(&out_png, &png) {
+                eprintln!("Failed writing {}: {}", out_png, e);
+                process::exit(1);
+            }
+            println!("FILMSTRIP {} ({}x{} @ {}px, {} bytes)", out_png, cols, rows, cell, png.len());
+        }
         "gif" => {
             let mut in_file: Option<String> = None;
             let mut preset_opt: Option<String> = None;
             let mut out_gif = "animation.gif".to_string();
             let mut res = 360u32;
-            let mut frames = 20u32;
-            let mut fps = 15u32;
+            let mut frames = 24u32;
+            let mut fps = 18u32;
             let mut turntable = false;
+            let mut mblur = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -647,9 +692,10 @@ fn main() {
                     "--preset" => { i += 1; preset_opt = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(v) = args.get(i) { out_gif = v.clone(); } }
                     "--res" => { i += 1; if let Some(v) = args.get(i) { res = v.parse().unwrap_or(360); } }
-                    "--frames" => { i += 1; if let Some(v) = args.get(i) { frames = v.parse().unwrap_or(20); } }
-                    "--fps" => { i += 1; if let Some(v) = args.get(i) { fps = v.parse().unwrap_or(15); } }
+                    "--frames" => { i += 1; if let Some(v) = args.get(i) { frames = v.parse().unwrap_or(24); } }
+                    "--fps" => { i += 1; if let Some(v) = args.get(i) { fps = v.parse().unwrap_or(18); } }
                     "--turntable" => turntable = true,
+                    "--motion-blur" | "--blur" => mblur = true,
                     _ => {}
                 }
                 i += 1;
@@ -663,12 +709,12 @@ fn main() {
                 engine = SceneEngine::default();
             }
             let h = (res * 3 / 4).max(96);
-            let gif = render_anim_gif(&engine, res, h, frames, fps, turntable);
+            let gif = render_anim_gif_ex(&engine, res, h, frames, fps, turntable, mblur);
             if let Err(e) = fs::write(&out_gif, &gif) {
                 eprintln!("Failed writing {}: {}", out_gif, e);
                 process::exit(1);
             }
-            println!("GIF {} ({}x{}, {}f @ {}fps, {} bytes)", out_gif, res, h, frames, fps, gif.len());
+            println!("GIF {} ({}x{}, {}f @ {}fps{}, {} bytes)", out_gif, res, h, frames, fps, if mblur { ", blur" } else { "" }, gif.len());
         }
         "roblox-push" => {
             let target = args.get(2).map(|s| s.as_str()).unwrap_or("roblox_store");
