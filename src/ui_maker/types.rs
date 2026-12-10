@@ -155,6 +155,24 @@ impl UiTheme {
         }
     }
 
+    pub fn anime_emerald() -> Self {
+        Self {
+            name: "anime_emerald".into(),
+            outer_bg: "#071f07".into(),
+            outer_border: "#0e4d0e".into(),
+            outer_border_hi: "#44f224".into(),
+            card_bg_top: "#d4f536".into(),
+            card_bg_bot: "#24a818".into(),
+            card_border: "#58f52c".into(),
+            card_corner_accent: "#f0ff2e".into(),
+            badge_fg: "#ffffff".into(),
+            badge_outline: "#071606".into(),
+            shadow_alpha: 0.46,
+            corner_cut_px: 0,
+            show_glow: true,
+        }
+    }
+
     pub fn by_name(name: &str) -> Option<Self> {
         match name.to_lowercase().as_str() {
             "pixel_armory" | "armory" => Some(Self::pixel_armory()),
@@ -164,6 +182,7 @@ impl UiTheme {
             "pastel_arcade" | "arcade" => Some(Self::pastel_arcade()),
             "clean_pro" | "minimal" => Some(Self::clean_pro()),
             "roblox_sim" | "roblox" | "sim" => Some(Self::roblox_sim()),
+            "anime_emerald" | "anime" | "emerald" => Some(Self::anime_emerald()),
             _ => None,
         }
     }
@@ -178,6 +197,7 @@ pub fn list_ui_themes() -> Vec<UiTheme> {
         UiTheme::pastel_arcade(),
         UiTheme::clean_pro(),
         UiTheme::roblox_sim(),
+        UiTheme::anime_emerald(),
     ]
 }
 
@@ -319,6 +339,8 @@ pub struct UiLayer {
     pub sub_text: String, // optional top-right tag (e.g. "Secret", "God")
     #[serde(default)]
     pub anim: String, // "" | "bob" | "pulse" | "rainbow" | "hover"
+    #[serde(default)]
+    pub skew_px: i32, // horizontal parallelogram slant (Anime/Comic UI ribbons & buttons)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

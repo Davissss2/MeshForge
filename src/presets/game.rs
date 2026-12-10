@@ -145,33 +145,143 @@ timeline dur=1.2 t=0.25 clip=walk
 cam @2.8,1.8,3.6 -> 0,0.95,0 fov=38"#),
 
         "boss_dragon" => Some(r#"clear; env night
-light key dir @5,9,6 c=#ffd2a8 i=1.25
-light rim dir @-6,4,-5 c=#ff5511 i=1.2
-light mouth_pt point @0,1.0,1.25 c=#ff6600 i=2.8
-mat scales #2b2226 r=0.42 m=0.35 tex=scales:#3d2b30,#181216,s=5,b=0.35
-mat lava #ff5500 r=0.1 e=#ff4400 ei=3.4
-mat horn #c8bba4 r=0.55 m=0.05
-# Sculpted SDF Lava Drake Boss (aligned to quadruped rig!)
-sdf drake "ell:0,0.72,0.05,0.34,0.28,0.58|s+0.09:cap:0,0.74,0.42,0,0.94,0.68,0.16,0.12|s+0.07:ell:0,0.92,0.84,0.17,0.14,0.24|s+0.08:cap:0,0.68,-0.35,0,0.52,-1.08,0.14,0.04|s+0.07:cap:0.22,0.64,0.36,0.22,0.06,0.38,0.11,0.07|s+0.07:cap:-0.22,0.64,0.36,-0.22,0.06,0.38,0.11,0.07|s+0.07:cap:0.22,0.62,-0.32,0.22,0.06,-0.34,0.12,0.07|s+0.07:cap:-0.22,0.62,-0.32,-0.22,0.06,-0.34,0.12,0.07|s+0.05:ell:0.65,1.06,0.05,0.52,0.05,0.28|s+0.05:ell:-0.65,1.06,0.05,0.52,0.05,0.28" 44 m=scales
-sphere core_heart 0.22 @0,0.74,0.42 m=lava
-cone horn_l 0.045,0.28,12 @0.11,1.08,0.74 r=-32,0,-18 m=horn
-cone horn_r 0.045,0.28,12 @-0.11,1.08,0.74 r=-32,0,18 m=horn
-rig beast quadruped h=1.1 @0,0,0
-bind drake beast smooth=4.0
-bind core_heart beast smooth=4.0
-bind horn_l beast smooth=4.0
-bind horn_r beast smooth=4.0
+light key dir @5,9,6 c=#ffe8d0 i=1.55
+light rim dir @-6,5,-4 c=#ff4808 i=2.0
+light cool dir @-5,2,6 c=#5c8ee0 i=0.85
+light core_pt point @0,1.05,0.85 c=#ff6a14 i=1.7
+mat obsidian #23212e r=0.30 m=0.48 tex=scales:#3e384e,#15131d,s=8,b=0.45
+mat belly #583124 r=0.38 m=0.22 tex=scales:#784230,#2c1610,s=6,b=0.35
+mat magma #ff5500 r=0.14 e=#ff4800 ei=2.1
+mat magma_hot #ffcc22 r=0.10 e=#ff9d00 ei=2.8
+mat wing_mem #64180b r=0.44 m=0.08 e=#e82c08 ei=0.72 tex=scales:#96220c,#280704,s=5,b=0.25
+mat horn #e8dcc2 r=0.34 m=0.06
+mat basalt #1e1d26 r=0.80 m=0.10 tex=stone:#2e2c3a,#121118,s=6,b=0.42
+# Sculpted Volcanic Basalt Pedestal (top flush at y=0.0 beneath claws)
+cyl rock_base 1.65,1.95,0.28,11 @0,-0.16,0.0 m=basalt
+cyl rock_top 1.25,1.48,0.12,10 @0,-0.06,0.05 m=basalt
+torus magma_moat 1.48,0.075,20,12 @0,-0.04,0.0 m=magma
+box rock_crag1 0.54,0.32,0.46 @-1.36,-0.06,0.52 r=8,24,-14 m=basalt
+box rock_crag2 0.48,0.38,0.50 @1.34,-0.02,-0.46 r=-10,-18,16 m=basalt
+box rock_crag3 0.58,0.26,0.42 @0.24,-0.08,-1.38 r=12,15,6 m=basalt
+# Bi-Cubic Catmull-Rom Lofted Muscular Elder Dragon Body, Arched Neck & Sweeping S-Tail
+loft drake "-1.52:0.38,0.68;0.41,0.69;0.42,0.72;0.41,0.75;0.38,0.76;0.35,0.75;0.34,0.72;0.35,0.69|-1.16:0.16,0.65;0.23,0.68;0.25,0.74;0.22,0.80;0.16,0.83;0.10,0.80;0.07,0.74;0.09,0.68|-0.76:0.04,0.66;0.16,0.71;0.21,0.82;0.15,0.93;0.04,0.98;-0.07,0.93;-0.13,0.82;-0.08,0.71|-0.38:0,0.64;0.23,0.72;0.31,0.88;0.21,1.08;0,1.16;-0.21,1.08;-0.31,0.88;-0.23,0.72|0.04:0,0.66;0.25,0.74;0.34,0.92;0.23,1.14;0,1.22;-0.23,1.14;-0.34,0.92;-0.25,0.74|0.44:0,0.66;0.30,0.76;0.40,0.96;0.27,1.20;0,1.30;-0.27,1.20;-0.40,0.96;-0.30,0.76|0.66:0,0.88;0.17,0.95;0.23,1.08;0.16,1.23;0,1.30;-0.16,1.23;-0.23,1.08;-0.17,0.95|0.84:0,1.04;0.14,1.09;0.18,1.20;0.12,1.32;0,1.38;-0.12,1.32;-0.18,1.20;-0.14,1.09|0.96:0,1.08;0.12,1.12;0.16,1.22;0.11,1.33;0,1.38;-0.11,1.33;-0.16,1.22;-0.12,1.12" 8 m=obsidian
+# Four Muscular Armored Limbs & Splayed Ivory Talons
+cyl leg_fl_u 0.14,0.11,0.48,12 @0.28,0.68,0.44 r=6,0,-10 m=obsidian
+cyl leg_fl_l 0.105,0.085,0.46,12 @0.32,0.26,0.47 r=-6,0,4 m=obsidian
+rbox paw_fl 0.20,0.09,0.24,0.03,2 @0.32,0.05,0.52 m=obsidian
+cyl leg_fr_u 0.14,0.11,0.48,12 @-0.28,0.68,0.44 r=6,0,10 m=obsidian
+cyl leg_fr_l 0.105,0.085,0.46,12 @-0.32,0.26,0.47 r=-6,0,-4 m=obsidian
+rbox paw_fr 0.20,0.09,0.24,0.03,2 @-0.32,0.05,0.52 m=obsidian
+cyl leg_bl_u 0.15,0.11,0.50,12 @0.26,0.64,-0.38 r=-12,0,-10 m=obsidian
+cyl leg_bl_l 0.105,0.085,0.46,12 @0.30,0.25,-0.44 r=10,0,4 m=obsidian
+rbox paw_bl 0.20,0.09,0.24,0.03,2 @0.30,0.05,-0.39 m=obsidian
+cyl leg_br_u 0.15,0.11,0.50,12 @-0.26,0.64,-0.38 r=-12,0,10 m=obsidian
+cyl leg_br_l 0.105,0.085,0.46,12 @-0.30,0.25,-0.44 r=10,0,-4 m=obsidian
+rbox paw_br 0.20,0.09,0.24,0.03,2 @-0.30,0.05,-0.39 m=obsidian
+cone cl_fl1 0.028,0.14,8 @0.25,0.04,0.65 r=84,-14,0 m=horn
+cone cl_fl2 0.032,0.16,8 @0.32,0.04,0.67 r=84,0,0 m=horn
+cone cl_fl3 0.028,0.14,8 @0.39,0.04,0.65 r=84,14,0 m=horn
+cone cl_fr1 0.028,0.14,8 @-0.25,0.04,0.65 r=84,14,0 m=horn
+cone cl_fr2 0.032,0.16,8 @-0.32,0.04,0.67 r=84,0,0 m=horn
+cone cl_fr3 0.028,0.14,8 @-0.39,0.04,0.65 r=84,-14,0 m=horn
+cone cl_bl1 0.028,0.14,8 @0.24,0.04,-0.26 r=84,-12,0 m=horn
+cone cl_bl2 0.032,0.16,8 @0.32,0.04,-0.25 r=84,0,0 m=horn
+cone cl_br1 0.028,0.14,8 @-0.24,0.04,-0.26 r=84,12,0 m=horn
+cone cl_br2 0.032,0.16,8 @-0.32,0.04,-0.25 r=84,0,0 m=horn
+# Chest Magma Core, Underbelly Armor & Dorsal Spine Crest (attached at spine head 0,0.91,0)
+pivot chest_grp @0,0,0
+sphere core_heart 0.24 @0,0.02,0.46 s=1.08,1.0,0.82 m=magma parent=chest_grp
+rbox belly1 0.42,0.10,0.24,0.03,2 @0,-0.24,0.34 r=12,0,0 m=belly parent=chest_grp
+rbox belly2 0.38,0.10,0.24,0.03,2 @0,-0.25,0.06 r=4,0,0 m=belly parent=chest_grp
+rbox belly3 0.32,0.09,0.22,0.03,2 @0,-0.23,-0.22 r=-8,0,0 m=belly parent=chest_grp
+cone sp_s1 0.054,0.28,8 @0,0.42,0.44 r=-20,0,0 m=magma parent=chest_grp
+cone sp_s2 0.058,0.32,8 @0,0.36,0.14 r=-16,0,0 m=magma parent=chest_grp
+cone sp_s3 0.052,0.28,8 @0,0.30,-0.16 r=-18,0,0 m=magma parent=chest_grp
+cone sp_s4 0.046,0.24,8 @0,0.24,-0.44 r=-22,0,0 m=horn parent=chest_grp
+# Ferocious Dragon Skull, Crown Horns, Brows, Fangs & Glowing Eyes (attached at head 0,1.20,0.81)
+pivot head_grp @0,0,0
+rbox skull 0.32,0.24,0.36,0.05,2 @0,0.04,0.16 r=6,0,0 m=obsidian parent=head_grp
+rbox snout_up 0.22,0.13,0.40,0.03,2 @0,0.02,0.44 r=8,0,0 m=obsidian parent=head_grp
+rbox brow_l 0.13,0.065,0.22,0.02,2 @0.12,0.14,0.24 r=10,-14,-18 m=obsidian parent=head_grp
+rbox brow_r 0.13,0.065,0.22,0.02,2 @-0.12,0.14,0.24 r=10,14,18 m=obsidian parent=head_grp
+sphere eye_l 0.048,10 @0.12,0.08,0.29 s=0.9,0.62,1.2 m=magma_hot parent=head_grp
+sphere eye_r 0.048,10 @-0.12,0.08,0.29 s=0.9,0.62,1.2 m=magma_hot parent=head_grp
+rbox jaw_low 0.18,0.085,0.36,0.02,2 @0,-0.12,0.38 r=24,0,0 m=obsidian parent=head_grp
+sphere throat_glow 0.062,10 @0,-0.04,0.32 m=magma_hot parent=head_grp
+cone fang_ul 0.024,0.10,8 @0.075,-0.04,0.56 r=175,0,0 m=horn parent=head_grp
+cone fang_ur 0.024,0.10,8 @-0.075,-0.04,0.56 r=175,0,0 m=horn parent=head_grp
+cone fang_ll 0.020,0.085,8 @0.065,-0.10,0.50 r=22,0,0 m=horn parent=head_grp
+cone fang_lr 0.020,0.085,8 @-0.065,-0.10,0.50 r=22,0,0 m=horn parent=head_grp
+cone horn_l1 0.062,0.42,10 @0.11,0.18,0.02 r=-46,12,-18 m=horn parent=head_grp
+cone horn_l2 0.040,0.32,10 @0.18,0.36,-0.18 r=-64,18,-14 m=horn parent=head_grp
+cone horn_r1 0.062,0.42,10 @-0.11,0.18,0.02 r=-46,-12,18 m=horn parent=head_grp
+cone horn_r2 0.040,0.32,10 @-0.18,0.36,-0.18 r=-64,-18,14 m=horn parent=head_grp
+cone cheek_l 0.032,0.20,8 @0.17,-0.02,0.06 r=-26,34,-62 m=horn parent=head_grp
+cone cheek_r 0.032,0.20,8 @-0.17,-0.02,0.06 r=-26,-34,62 m=horn parent=head_grp
+cone sp_h1 0.046,0.22,8 @0,0.18,-0.06 r=-30,0,0 m=magma parent=head_grp
+# Sweeping Bladed Tail Crest (attached at tail_2 head 0,0.81,-0.86)
+pivot tail_grp @0,0,0
+extrude tail_blade 0.0,0.0;0.18,0.16;0.0,0.44;-0.18,0.16 0.034 @0.38,-0.09,-0.66 r=-86,-32,0 m=magma parent=tail_grp
+cone sp_t1 0.038,0.20,8 @0.08,0.06,-0.04 r=-26,-10,0 m=horn parent=tail_grp
+cone sp_t2 0.032,0.18,8 @0.20,-0.01,-0.32 r=-32,-22,0 m=magma parent=tail_grp
+# Massive Co-Planar Scalloped Bat-Wyvern Wings (attached at wing_l/r heads ±0.26,1.06,0.24)
+pivot wing_l @0,0,0 r=10,-24,4
+extrude w_mem_l 0.0,0.0;0.56,0.44;1.22,0.78;1.84,0.36;1.46,0.15;1.30,-0.20;1.00,0.02;0.76,-0.24;0.46,-0.05;0.16,-0.22 0.024 @0,0,0 m=wing_mem parent=wing_l
+extrude w_lead_l -0.02,-0.04;0.58,0.40;1.24,0.74;1.86,0.34;1.82,0.40;1.22,0.83;0.54,0.49;-0.04,0.05 0.072 @0,0,0 m=obsidian parent=wing_l
+extrude w_rib1_l 1.19,0.77;1.28,-0.20;1.33,-0.20;1.25,0.77 0.052 @0,0,0 m=obsidian parent=wing_l
+extrude w_rib2_l 1.20,0.77;0.74,-0.24;0.79,-0.24;1.26,0.76 0.052 @0,0,0 m=obsidian parent=wing_l
+extrude w_rib3_l 0.54,0.44;0.14,-0.22;0.19,-0.22;0.59,0.43 0.052 @0,0,0 m=obsidian parent=wing_l
+cone w_claw_l 0.042,0.22,8 @1.23,0.90,0.0 r=0,0,-24 m=horn parent=wing_l
+pivot wing_r @0,0,0 r=10,24,-4
+extrude w_mem_r 0.0,0.0;-0.56,0.44;-1.22,0.78;-1.84,0.36;-1.46,0.15;-1.30,-0.20;-1.00,0.02;-0.76,-0.24;-0.46,-0.05;-0.16,-0.22 0.024 @0,0,0 m=wing_mem parent=wing_r
+extrude w_lead_r 0.02,-0.04;-0.58,0.40;-1.24,0.74;-1.86,0.34;-1.82,0.40;-1.22,0.83;-0.54,0.49;0.04,0.05 0.072 @0,0,0 m=obsidian parent=wing_r
+extrude w_rib1_r -1.19,0.77;-1.28,-0.20;-1.33,-0.20;-1.25,0.77 0.052 @0,0,0 m=obsidian parent=wing_r
+extrude w_rib2_r -1.20,0.77;-0.74,-0.24;-0.79,-0.24;-1.26,0.76 0.052 @0,0,0 m=obsidian parent=wing_r
+extrude w_rib3_r -0.54,0.44;-0.14,-0.22;-0.19,-0.22;-0.59,0.43 0.052 @0,0,0 m=obsidian parent=wing_r
+cone w_claw_r 0.042,0.22,8 @-1.23,0.90,0.0 r=0,0,24 m=horn parent=wing_r
+# Quadruped + Wing Bones Skeleton, Zero-Offset Rigid Attachments & Smooth Skinning
+rig beast quadruped h=1.43 @0,0,0
+rig beast bone wing_l spine 0.26,1.06,0.24 1.38,1.76,-0.16
+rig beast bone wing_r spine -0.26,1.06,0.24 -1.38,1.76,-0.16
+bind drake beast smooth=3.6
+bind leg_fl_u beast smooth=3.6
+bind leg_fl_l beast smooth=3.6
+bind paw_fl beast smooth=3.6
+bind leg_fr_u beast smooth=3.6
+bind leg_fr_l beast smooth=3.6
+bind paw_fr beast smooth=3.6
+bind leg_bl_u beast smooth=3.6
+bind leg_bl_l beast smooth=3.6
+bind paw_bl beast smooth=3.6
+bind leg_br_u beast smooth=3.6
+bind leg_br_l beast smooth=3.6
+bind paw_br beast smooth=3.6
+bind cl_fl1 beast smooth=3.6
+bind cl_fl2 beast smooth=3.6
+bind cl_fl3 beast smooth=3.6
+bind cl_fr1 beast smooth=3.6
+bind cl_fr2 beast smooth=3.6
+bind cl_fr3 beast smooth=3.6
+bind cl_bl1 beast smooth=3.6
+bind cl_bl2 beast smooth=3.6
+bind cl_br1 beast smooth=3.6
+bind cl_br2 beast smooth=3.6
+attach chest_grp beast:spine
+attach head_grp beast:head
+attach tail_grp beast:tail_2
+attach wing_l beast:wing_l
+attach wing_r beast:wing_r
 collider drake convex
-socket socket_mouth @0,0.88,1.08 parent=beast:head
-vfx breath_fx template fireball
-vfx ring_fx template shockwave
-mat fx_breath #ff4400 vfx=breath_fx blend=add
-mat fx_ring #ff3300 vfx=ring_fx blend=add
-vfx_cone flame_breath 0.14,0.58,1.45,28 @0,0.88,1.62 r=90,0,0 m=fx_breath
-vfx_cone flame_core 0.07,0.28,1.52,24 @0,0.88,1.64 r=90,0,0 m=fx_breath
-vfx_ring lava_ring 0.0,1.95,40 @0,0.06,0 m=fx_ring
-timeline dur=2.2 t=0.55
-cam @3.4,2.1,3.9 -> 0,0.75,0.25 fov=40"#),
+socket socket_mouth @0,1.20,1.42 parent=beast:head
+anim_preset beast walk
+key beast:wing_l rot 0.0 0,0,12 ease=smooth
+key beast:wing_l rot 0.5 0,0,-10 ease=smooth
+key beast:wing_l rot 1.0 0,0,12 ease=smooth
+key beast:wing_r rot 0.0 0,0,-12 ease=smooth
+key beast:wing_r rot 0.5 0,0,10 ease=smooth
+key beast:wing_r rot 1.0 0,0,-12 ease=smooth
+timeline dur=1.0 t=0.20
+cam @3.35,1.88,4.15 -> 0.0,1.02,0.06 fov=42"#),
 
         "sci_fi_rifle" => Some(r#"clear; env studio
 light key dir @5,8,6 c=#fff5ea i=1.45

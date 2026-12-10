@@ -120,7 +120,8 @@ function renderFreeLayerEl(layer, idx, isSel, scale) {
   if (anim === "pulse") el.classList.add("ui-anim-pulse");
   if (anim === "hover" || layer.kind === "button") el.classList.add("ui-anim-hover");
 
-  if (layer.radius_px > 0) el.style.borderRadius = `${layer.radius_px}px`;
+  if (layer.radius_px > 0 && !layer.skew_px) el.style.borderRadius = `${layer.radius_px}px`;
+  if (layer.skew_px) el.style.transform = `skewX(${Math.round(-layer.skew_px * 0.65)}deg)`;
   if (layer.kind === "panel") {
     el.style.setProperty("--ui-layer-grad", `linear-gradient(180deg, ${top}, ${bot})`);
     el.style.background = `linear-gradient(180deg, ${top}, ${bot})`;

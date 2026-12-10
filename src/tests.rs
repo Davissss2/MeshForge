@@ -364,8 +364,8 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let zip = crate::ui_maker::export_ui_pack_zip(&mini);
         assert!(zip.len() > 1000 && &zip[0..4] == b"PK\x03\x04");
 
-        // Verify all 7 Figma templates and 7 themes
-        assert_eq!(crate::ui_maker::list_ui_themes().len(), 7);
+        // Verify all 8 Figma templates and 8 themes
+        assert_eq!(crate::ui_maker::list_ui_themes().len(), 8);
         for tpl in ["armory_shop_hud", "boss_hud", "item_card_hero"] {
             let mut s = crate::ui_maker::get_ui_template(tpl).expect(tpl);
             s.cell_w = 112;
@@ -585,4 +585,11 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let zip = crate::ui_maker::export_ui_pack_zip(&spec);
         let ztxt = String::from_utf8_lossy(&zip);
         assert!(ztxt.contains("roblox_import.luau") && ztxt.contains("MeshForgeRobloxPlugin.luau") && ztxt.contains("roblox_ui.rbxmx"));
+
+        // 3. Verify anime_inventory slanted emerald template
+        let anime = crate::ui_maker::get_ui_template("anime_inventory").expect("anime_inventory template");
+        assert_eq!(anime.theme.name, "anime_emerald");
+        assert!(anime.layers.iter().any(|l| l.skew_px > 0));
+        let apng = crate::ui_maker::render_ui_grid_png(&anime);
+        assert!(apng.len() > 20_000 && &apng[0..4] == b"\x89PNG");
     }

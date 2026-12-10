@@ -117,24 +117,26 @@ box scope_b 0.24,0.24,0.82 @0,0.48,-0.24 m=navy parent=gun
 box scope_f 0.30,0.30,0.22 @0,0.48,0.22 m=optic_blue parent=gun
 cam @-3.65,0.46,3.55 -> 0.0,0.06,0.18 fov=38 roll=4"#),
 
-        "lucky_clover" => Some(r#"clear; env icon
-mat leaf_hi #4aff26 e=#44ff20 ei=0.55 shade=unlit bloom=0.30 outline=0.042 tex=px:#082806,#b8ff58,#4aff26,#1ed414,#0d880a|00000000/11111111/22222222*2/33333333*2/44444444/00000000
-mat leaf_mid #24e216 e=#22d814 ei=0.40 shade=unlit bloom=0.20 outline=0.040
-mat leaf_core #d8ff64 e=#d8ff64 ei=0.95 shade=unlit bloom=0.40 outline=0.014
-mat stem #169810 shade=unlit bloom=0 outline=0.036
-pivot cl @0,0.06,0 r=0,0,8
-sphere l1a 0.56,14 @-0.46,0.52,0.0 s=1.0,1.08,0.48 m=leaf_hi parent=cl
-sphere l1b 0.44,12 @-0.18,0.68,0.02 s=1.0,1.0,0.46 m=leaf_hi parent=cl
-sphere l2a 0.56,14 @0.46,0.52,0.0 s=1.0,1.08,0.48 m=leaf_hi parent=cl
-sphere l2b 0.44,12 @0.18,0.68,0.02 s=1.0,1.0,0.46 m=leaf_hi parent=cl
-sphere l3a 0.56,14 @-0.48,-0.32,0.0 s=1.08,0.96,0.48 m=leaf_mid parent=cl
-sphere l3b 0.44,12 @-0.22,-0.54,0.02 s=1.0,1.0,0.46 m=leaf_mid parent=cl
-sphere l4a 0.56,14 @0.48,-0.32,0.0 s=1.08,0.96,0.48 m=leaf_mid parent=cl
-sphere l4b 0.44,12 @0.22,-0.54,0.02 s=1.0,1.0,0.46 m=leaf_mid parent=cl
-sphere core 0.36,12 @0,0.08,0.12 s=1.0,1.0,0.52 m=leaf_core parent=cl
-box stem_a 0.20,0.62,0.20 @0.02,-0.88,-0.04 r=0,0,-12 m=stem parent=cl
-box stem_b 0.22,0.34,0.20 @0.16,-1.18,-0.04 r=0,0,-32 m=stem parent=cl
-cam @0.0,0.06,3.55 -> 0.0,0.0,0.0 fov=38 roll=0"#),
+        "lucky_clover" => Some(r#"clear; env studio
+light key dir @4,7,6 c=#ffffff i=1.45
+light rim dir @-4,-2,5 c=#76ff48 i=0.75
+mat leaf_hi #3af21c r=0.28 m=0.05 e=#22c810 ei=0.22 outline=0.044
+mat leaf_lo #12a80e r=0.34 m=0.05 e=#0c7208 ei=0.14 outline=0.044
+mat crease #085606 r=0.50 m=0.02 outline=0.016
+mat stem #169a10 r=0.38 m=0.04 outline=0.040
+pivot cl @0,0.10,0 r=0,0,6
+sphere l1a 0.44,16 @-0.52,0.58,0.0 s=1.0,1.12,0.52 m=leaf_hi parent=cl
+sphere l1b 0.36,14 @-0.20,0.74,0.03 s=1.0,1.0,0.48 m=leaf_hi parent=cl
+sphere l2a 0.44,16 @0.52,0.58,0.0 s=1.0,1.12,0.52 m=leaf_hi parent=cl
+sphere l2b 0.36,14 @0.20,0.74,0.03 s=1.0,1.0,0.48 m=leaf_hi parent=cl
+sphere l3a 0.44,16 @-0.54,-0.28,0.0 s=1.10,0.96,0.52 m=leaf_lo parent=cl
+sphere l3b 0.36,14 @-0.24,-0.52,0.03 s=1.0,1.0,0.48 m=leaf_lo parent=cl
+sphere l4a 0.44,16 @0.54,-0.28,0.0 s=1.10,0.96,0.52 m=leaf_lo parent=cl
+sphere l4b 0.36,14 @0.24,-0.52,0.03 s=1.0,1.0,0.48 m=leaf_lo parent=cl
+sphere core 0.20,12 @0,0.14,0.10 s=1.0,1.0,0.40 m=crease parent=cl
+box stem_a 0.18,0.68,0.18 @-0.06,-0.88,-0.04 r=0,0,18 m=stem parent=cl
+box stem_b 0.20,0.42,0.18 @-0.26,-1.22,-0.04 r=0,0,38 m=stem parent=cl
+cam @0.0,0.04,3.70 -> 0.0,-0.02,0.0 fov=38 roll=0"#),
 
         "shop_basket" => Some(r#"clear; env icon
 mat red_body #ef202c shade=unlit bloom=0 outline=0.044 tex=px:#20060a,#ff585c,#ef202c,#b8121c,#740810|00000000/11111111/22222222*2/33333333*2/44444444/00000000

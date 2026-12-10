@@ -11,6 +11,7 @@ pub fn list_ui_templates() -> Vec<(&'static str, &'static str)> {
         ("boss_hud", "In-Game FPS/Action HUD Canvas (HP/Shield/Energy bars, wave badge & 4 hotbar 3D weapon slots)"),
         ("item_card_hero", "Single Hero Loot / Inspect Modal (giant 3D Ice Broadsword, MYTHIC badge, stat bars & CTA buttons)"),
         ("roblox_store", "Roblox Simulator Store UI (wooden stud frame, golden header, Server Luck 2x2 + Rainbow card, Seeds & TweenService animations)"),
+        ("anime_inventory", "Anime Emerald Slanted Inventory UI (skewed neon-lime ANIME ribbon, 5x3 striped 3D item grid, stats panel, EquipBest & PickUpAll)"),
     ]
 }
 
@@ -67,6 +68,7 @@ fn mk_layer(
         stroke_px: 0,
         sub_text: String::new(),
         anim: String::new(),
+        skew_px: 0,
     }
 }
 
@@ -84,25 +86,32 @@ fn build_roblox_store_template() -> UiGridSpec {
         l
     };
 
+    // Centered wooden stud outer modal frame floating over Roblox cyan sky
+    let ox = 48;
+    let oy = 30;
+    let mut modal_bg = mk_box("store_modal_frame", "panel", ox, oy, 1024, 660, "", "#683a1b", "#45240e", "studs", 6, 4);
+    modal_bg.shadow = true;
+    layers.push(modal_bg);
+
     // Golden studded Store header bar
-    layers.push(mk_box("store_header", "panel", 10, 10, 1004, 66, "", "#ffcf2b", "#ef820a", "studs", 6, 4));
-    let mut basket = mk_layer("header_basket", "icon3d", 16, 12, 62, 62, "", "", "", "", "", "");
+    layers.push(mk_box("store_header", "panel", ox + 8, oy + 8, 1008, 66, "", "#ffcf2b", "#ef820a", "studs", 6, 4));
+    let mut basket = mk_layer("header_basket", "icon3d", ox + 14, oy + 10, 62, 62, "", "", "", "", "", "");
     basket.preset = Some("shop_basket".into());
     basket.anim = "bob".into();
     layers.push(basket);
-    let mut h_title = mk_layer("header_title", "text", 86, 26, 220, 40, "Store", "", "", "", "#ffffff", ink);
+    let mut h_title = mk_layer("header_title", "text", ox + 84, oy + 24, 220, 40, "Store", "", "", "", "#ffffff", ink);
     h_title.font_scale = 5;
     h_title.font_style = "bold".into();
     layers.push(h_title);
 
     // Header navigation tabs + Close X
     for (id, lbl, x, w, top, bot) in [
-        ("tab_seeds", "Seeds", 464, 150, "#d454ff", "#8d1ed4"),
-        ("tab_gears", "Gears", 622, 150, "#38c8ff", "#1278dc"),
-        ("tab_sheckles", "Sheckles", 780, 166, "#ffd22b", "#e87808"),
-        ("btn_close", "X", 954, 52, "#ff3d32", "#b91c1c"),
+        ("tab_seeds", "Seeds", ox + 448, 148, "#d454ff", "#8d1ed4"),
+        ("tab_gears", "Gears", ox + 604, 148, "#38c8ff", "#1278dc"),
+        ("tab_sheckles", "Sheckles", ox + 760, 186, "#ffd22b", "#e87808"),
+        ("btn_close", "X", ox + 954, 52, "#ff3d32", "#b91c1c"),
     ] {
-        let mut b = mk_box(id, "button", x, 19, w, 48, lbl, top, bot, "", 6, 3);
+        let mut b = mk_box(id, "button", x, oy + 17, w, 48, lbl, top, bot, "", 6, 3);
         b.font_scale = 3;
         b.font_style = "bold".into();
         b.anim = "hover".into();
@@ -111,26 +120,26 @@ fn build_roblox_store_template() -> UiGridSpec {
     }
 
     // Main wooden inner tray
-    layers.push(mk_box("inner_tray", "panel", 18, 84, 988, 562, "", "#562e14", "#3d1e0b", "studs", 6, 3));
+    layers.push(mk_box("inner_tray", "panel", ox + 18, oy + 82, 988, 566, "", "#562e14", "#3d1e0b", "studs", 6, 3));
 
     // Section 1: Server Luck banner
-    layers.push(mk_box("sec_luck_bg", "panel", 30, 96, 964, 52, "", "#d2ff2b", "#6fd400", "studs", 5, 3));
-    let mut sec1_t = mk_layer("sec_luck_title", "text", 46, 110, 360, 32, "Server Luck", "", "", "", "#ffffff", ink);
+    layers.push(mk_box("sec_luck_bg", "panel", ox + 28, oy + 94, 960, 52, "", "#d2ff2b", "#6fd400", "studs", 5, 3));
+    let mut sec1_t = mk_layer("sec_luck_title", "text", ox + 44, oy + 108, 360, 32, "Server Luck", "", "", "", "#ffffff", ink);
     sec1_t.font_scale = 4;
     sec1_t.font_style = "bold".into();
     layers.push(sec1_t);
 
     // 2x2 Server Luck Offer Grid container
-    layers.push(mk_box("luck_grid_bg", "panel", 30, 156, 964, 240, "", "#42210e", "#2d1609", "studs", 4, 3));
+    layers.push(mk_box("luck_grid_bg", "panel", ox + 28, oy + 154, 960, 240, "", "#42210e", "#2d1609", "studs", 4, 3));
 
     let luck_cards = [
-        ("luck_1", 40, 165, "Server Luck", "1x > 2x", "#cfff2e", "#4bc400", "studs", "", "#ffe033", "#ef8608"),
-        ("luck_2", 518, 165, "Gold Server Luck", "1x > 4x", "#ffe22b", "#f57c08", "studs", "", "#c2ff2b", "#45bf00"),
-        ("luck_3", 40, 281, "Void Server Luck", "1x > 6x", "#e044ff", "#7c1ad4", "studs", "", "#c2ff2b", "#45bf00"),
-        ("luck_4", 518, 281, "Rainbow Server Luck", "1x > 8x", "#ff2a78", "#00e8ff", "rainbow", "rainbow", "#ffe033", "#ef8608"),
+        ("luck_1", ox + 38, oy + 163, "Server Luck", "1x > 2x", "#cfff2e", "#4bc400", "studs", "", "#ffe033", "#ef8608"),
+        ("luck_2", ox + 514, oy + 163, "Gold Server Luck", "1x > 4x", "#ffe22b", "#f57c08", "studs", "", "#c2ff2b", "#45bf00"),
+        ("luck_3", ox + 38, oy + 279, "Void Server Luck", "1x > 6x", "#e044ff", "#7c1ad4", "studs", "", "#c2ff2b", "#45bf00"),
+        ("luck_4", ox + 514, oy + 279, "Rainbow Server Luck", "1x > 8x", "#ff2a78", "#00e8ff", "rainbow", "rainbow", "#c2ff2b", "#45bf00"),
     ];
     for (cid, cx, cy, title, mult, ctop, cbot, pat, anim, btop, bbot) in luck_cards {
-        let mut card = mk_box(&format!("card_{}", cid), "panel", cx, cy, 468, 108, "", ctop, cbot, pat, 5, 3);
+        let mut card = mk_box(&format!("card_{}", cid), "panel", cx, cy, 464, 108, "", ctop, cbot, pat, 5, 3);
         card.anim = anim.into();
         layers.push(card);
 
@@ -142,13 +151,14 @@ fn build_roblox_store_template() -> UiGridSpec {
         ic.anim = "bob".into();
         layers.push(ic);
 
-        let mut ct = mk_layer(&format!("title_{}", cid), "text", cx + 108, cy + 14, 352, 26, title, "", "", "", "#ffffff", ink);
-        ct.font_scale = if title.len() > 16 { 3 } else { 3 };
+        let mut ct = mk_layer(&format!("title_{}", cid), "text", cx + 108, cy + 14, 348, 26, title, "", "", "", "#ffffff", ink);
+        ct.font_scale = 3;
         ct.font_style = "bold".into();
         layers.push(ct);
 
-        let mut dur = mk_layer(&format!("dur_{}", cid), "text", cx + 108, cy + 48, 160, 18, "(10 mins)", "", "", "", "#f4f6fa", ink);
+        let mut dur = mk_layer(&format!("dur_{}", cid), "text", cx + 108, cy + 48, 160, 18, "(10 mins)", "", "", "", "#ffffff", ink);
         dur.font_scale = 2;
+        dur.font_style = "bold".into();
         layers.push(dur);
 
         let mut mx = mk_layer(&format!("mult_{}", cid), "text", cx + 108, cy + 74, 160, 22, mult, "", "", "", "#ffffff", ink);
@@ -156,7 +166,7 @@ fn build_roblox_store_template() -> UiGridSpec {
         mx.font_style = "bold".into();
         layers.push(mx);
 
-        let mut buy = mk_box(&format!("btn_buy_{}", cid), "button", cx + 314, cy + 52, 142, 44, "⏣ 500", btop, bbot, "", 5, 3);
+        let mut buy = mk_box(&format!("btn_buy_{}", cid), "button", cx + 310, cy + 52, 142, 44, "⏣ 500", btop, bbot, "", 5, 3);
         buy.font_scale = 3;
         buy.font_style = "bold".into();
         buy.anim = "pulse".into();
@@ -165,42 +175,42 @@ fn build_roblox_store_template() -> UiGridSpec {
     }
 
     // Section 2: Seeds banner
-    layers.push(mk_box("sec_seeds_bg", "panel", 30, 408, 964, 52, "", "#e044ff", "#9b14d4", "studs", 5, 3));
-    let mut sec2_t = mk_layer("sec_seeds_title", "text", 46, 422, 240, 32, "Seeds", "", "", "", "#ffffff", ink);
+    layers.push(mk_box("sec_seeds_bg", "panel", ox + 28, oy + 406, 960, 52, "", "#e044ff", "#9b14d4", "studs", 5, 3));
+    let mut sec2_t = mk_layer("sec_seeds_title", "text", ox + 44, oy + 420, 240, 32, "Seeds", "", "", "", "#ffffff", ink);
     sec2_t.font_scale = 4;
     sec2_t.font_style = "bold".into();
     layers.push(sec2_t);
 
     // 2 Dark Obsidian Seed Cards
-    layers.push(mk_box("seeds_grid_bg", "panel", 30, 468, 964, 122, "", "#42210e", "#2d1609", "studs", 4, 3));
+    layers.push(mk_box("seeds_grid_bg", "panel", ox + 28, oy + 466, 960, 122, "", "#42210e", "#2d1609", "studs", 4, 3));
     for (sid, sx, tag, sub_bot) in [
-        ("seed_secret", 40, "Secret", ""),
-        ("seed_god", 518, "God", "1x Seed"),
+        ("seed_secret", ox + 38, "Secret", ""),
+        ("seed_god", ox + 514, "God", "1x Seed"),
     ] {
-        let mut scard = mk_box(&format!("card_{}", sid), "panel", sx, 476, 468, 106, "", "#3c3e47", "#17181f", "", 5, 3);
+        let mut scard = mk_box(&format!("card_{}", sid), "panel", sx, oy + 474, 464, 106, "", "#3c3e47", "#17181f", "", 5, 3);
         scard.sub_text = tag.into();
         scard.font_scale = 3;
         layers.push(scard);
 
-        layers.push(mk_box(&format!("ibox_{}", sid), "panel", sx + 10, 486, 86, 86, "", "#140b06", "#080402", "", 4, 3));
-        let mut ic = mk_layer(&format!("clover_{}", sid), "icon3d", sx + 14, 490, 78, 78, "", "", "", "", "", "");
+        layers.push(mk_box(&format!("ibox_{}", sid), "panel", sx + 10, oy + 484, 86, 86, "", "#140b06", "#080402", "", 4, 3));
+        let mut ic = mk_layer(&format!("clover_{}", sid), "icon3d", sx + 14, oy + 488, 78, 78, "", "", "", "", "", "");
         ic.preset = Some("lucky_clover".into());
         ic.anim = "bob".into();
         layers.push(ic);
 
-        let mut st = mk_layer(&format!("title_{}", sid), "text", sx + 108, 490, 220, 26, "Seed Name", "", "", "", "#ffffff", ink);
+        let mut st = mk_layer(&format!("title_{}", sid), "text", sx + 108, oy + 488, 220, 26, "Seed Name", "", "", "", "#ffffff", ink);
         st.font_scale = 3;
         st.font_style = "bold".into();
         layers.push(st);
 
         if !sub_bot.is_empty() {
-            let mut sb = mk_layer(&format!("sub_{}", sid), "text", sx + 108, 550, 160, 20, sub_bot, "", "", "", "#ffffff", ink);
+            let mut sb = mk_layer(&format!("sub_{}", sid), "text", sx + 108, oy + 548, 160, 20, sub_bot, "", "", "", "#ffffff", ink);
             sb.font_scale = 2;
             sb.font_style = "bold".into();
             layers.push(sb);
         }
 
-        let mut buy = mk_box(&format!("btn_buy_{}", sid), "button", sx + 314, 526, 142, 44, "⏣ 500", "#ffe033", "#ef8608", "", 5, 3);
+        let mut buy = mk_box(&format!("btn_buy_{}", sid), "button", sx + 310, oy + 524, 142, 44, "⏣ 500", "#ffe033", "#ef8608", "", 5, 3);
         buy.font_scale = 3;
         buy.font_style = "bold".into();
         buy.anim = "pulse".into();
@@ -208,12 +218,14 @@ fn build_roblox_store_template() -> UiGridSpec {
         layers.push(buy);
     }
 
-    // Bottom Gamepasses golden peek bar
-    layers.push(mk_box("sec_gamepasses_bg", "panel", 30, 598, 964, 42, "", "#ffe22b", "#f2920a", "studs", 5, 3));
-    let mut gp_t = mk_layer("sec_gamepasses_title", "text", 46, 610, 320, 26, "Gamepasses", "", "", "", "#ffffff", ink);
+    // Bottom Gamepasses golden peek bar (flush width=960) + thin vertical scrollbar on right
+    layers.push(mk_box("sec_gamepasses_bg", "panel", ox + 28, oy + 596, 960, 44, "", "#ffe22b", "#f2920a", "studs", 5, 3));
+    let mut gp_t = mk_layer("sec_gamepasses_title", "text", ox + 44, oy + 608, 320, 26, "Gamepasses", "", "", "", "#ffffff", ink);
     gp_t.font_scale = 3;
     gp_t.font_style = "bold".into();
     layers.push(gp_t);
+    layers.push(mk_box("scroll_track", "panel", ox + 994, oy + 96, 8, 540, "", "#2a1408", "#1c0d04", "", 3, 2));
+    layers.push(mk_box("scroll_thumb", "panel", ox + 994, oy + 106, 8, 210, "", "#b07442", "#7c4820", "", 3, 1));
 
     UiGridSpec {
         title: "Roblox Simulator Store".into(),
@@ -223,8 +235,164 @@ fn build_roblox_store_template() -> UiGridSpec {
         gap: 8,
         padding: 12,
         theme: UiTheme::roblox_sim(),
+        canvas_w: Some(1120),
+        canvas_h: Some(720),
+        header: None,
+        tab_bar: None,
+        footer: None,
+        cards: Vec::new(),
+        layers,
+    }
+}
+
+fn build_anime_inventory_template() -> UiGridSpec {
+    let mut layers: Vec<UiLayer> = Vec::new();
+    let neon = "#46f524";
+    let dark_ink = "#061606";
+
+    let mk_a = |id: &str, kind: &str, x: i32, y: i32, w: i32, h: i32, text: &str, top: &str, bot: &str, brd: &str, pat: &str, skew: i32, stroke: u32| -> UiLayer {
+        let mut l = mk_layer(id, kind, x, y, w, h, text, top, bot, brd, "#ffffff", dark_ink);
+        l.cut_px = 0;
+        l.radius_px = if skew == 0 { 8 } else { 0 };
+        l.stroke_px = stroke;
+        l.pattern = pat.into();
+        l.skew_px = skew;
+        l.shadow = false;
+        l
+    };
+
+    // Clean offset comic drop-backing behind main window (bottom-left neon lime + dark slab, flush right)
+    layers.push(mk_a("back_neon_edge", "panel", 72, 540, 460, 28, "", "#3ef01e", "#1eb810", "#061606", "", 16, 2));
+    layers.push(mk_a("back_dark_slab", "panel", 68, 534, 480, 26, "", "#070c07", "#030603", "#070c07", "", 14, 2));
+
+    // Main dark emerald frame
+    layers.push(mk_a("main_window", "panel", 56, 68, 902, 476, "", "#145410", "#072007", neon, "halftone", 0, 4));
+
+    // Slanted top-left ANIME yellow-lime comic ribbon + 4-point star sparkle
+    let mut ribbon = mk_a("anime_ribbon", "panel", 26, 36, 408, 72, "", "#f6ff28", "#2ee818", dark_ink, "stripes", 30, 4);
+    ribbon.shadow = true;
+    layers.push(ribbon);
+    let mut r_title = mk_layer("anime_title", "text", 136, 54, 240, 42, "ANIME", "", "", "", "#ffffff", dark_ink);
+    r_title.font_scale = 5;
+    r_title.font_style = "bold".into();
+    layers.push(r_title);
+    let mut sparkle = mk_layer("ribbon_sparkle", "text", 424, 22, 48, 48, "✦", "", "", "", "#ffffff", "#1e3a5f");
+    sparkle.font_scale = 5;
+    sparkle.anim = "bob".into();
+    layers.push(sparkle);
+
+    // Top bar icons ($ + Lock + Slanted Search + Crimson X)
+    let mut dol = mk_layer("ico_money", "text", 482, 82, 30, 32, "$", "", "", "", "#ffffff", dark_ink);
+    dol.font_scale = 4;
+    dol.font_style = "bold".into();
+    layers.push(dol);
+    let mut lck = mk_layer("ico_lock", "text", 518, 82, 34, 32, "🔒", "", "", "", "#ffffff", dark_ink);
+    lck.font_scale = 4;
+    layers.push(lck);
+    let mut srch = mk_a("search_box", "panel", 566, 78, 280, 40, "Search......", "#082208", "#041204", "#28881e", "", 14, 2);
+    srch.fg = "#749c74".into();
+    srch.font_scale = 2;
+    layers.push(srch);
+    let mut btn_x = mk_a("btn_close", "button", 914, 28, 76, 62, "X", "#ff2a54", "#c40d2e", "#14040a", "", 20, 3);
+    btn_x.font_scale = 4;
+    btn_x.font_style = "bold".into();
+    btn_x.anim = "hover".into();
+    btn_x.shadow = true;
+    layers.push(btn_x);
+
+    // Left Hero Unit Inspect Column
+    layers.push(mk_a("inspect_box", "panel", 74, 134, 266, 346, "", "#082408", "#041204", "#24861a", "", 0, 3));
+    let mut hero_ic = mk_layer("inspect_3d", "icon3d", 104, 140, 206, 152, "", "", "", "", "", "");
+    hero_ic.preset = Some("armory_263".into());
+    hero_ic.anim = "bob".into();
+    layers.push(hero_ic);
+
+    for (si, (lbl, val)) in [
+        ("Attack", "9,420"),
+        ("Power", "S+"),
+        ("Speed", "185"),
+        ("Crit", "42%"),
+        ("Luck", "2.5x"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let sy = 296 + si as i32 * 24;
+        let mut l_txt = mk_layer(&format!("stat_l_{}", si), "text", 92, sy, 130, 20, lbl, "", "", "", "#f2fff2", dark_ink);
+        l_txt.font_scale = 2;
+        l_txt.font_style = "bold".into();
+        layers.push(l_txt);
+        let mut v_txt = mk_layer(&format!("stat_v_{}", si), "text", 242, sy, 86, 20, val, "", "", "", "#d8ff66", dark_ink);
+        v_txt.font_scale = 2;
+        v_txt.font_style = "bold".into();
+        layers.push(v_txt);
+    }
+
+    let mut btn_disp = mk_a("btn_display", "button", 124, 424, 166, 44, "Display", "#eeff28", "#62e210", "#0e3806", "stripes", 14, 3);
+    btn_disp.font_scale = 3;
+    btn_disp.font_style = "bold".into();
+    btn_disp.anim = "pulse".into();
+    btn_disp.shadow = true;
+    layers.push(btn_disp);
+
+    // Bottom-left Inventory count bar
+    let mut inv_bar = mk_a("inv_counter", "panel", 74, 490, 266, 40, "Inventory: 15/75", "#082208", "#041104", "#227818", "", 0, 2);
+    inv_bar.font_scale = 2;
+    inv_bar.font_style = "bold".into();
+    layers.push(inv_bar);
+
+    // Right 5x3 + 4th Clipped Peek Row Diagonal-Striped Emerald Inventory Grid
+    layers.push(mk_a("grid_tray", "panel", 356, 134, 584, 346, "", "#041304", "#020902", "#1c6e14", "", 0, 3));
+    let slot_icons = [
+        "armory_263", "armory_56", "armory_78", "armory_35", "armory_43",
+        "armory_33", "armory_41", "armory_75", "armory_345", "armory_342",
+        "armory_212", "armory_218", "armory_134", "armory_390", "pixel_cannon",
+    ];
+    for (idx, preset) in slot_icons.iter().enumerate() {
+        let col = (idx % 5) as i32;
+        let row = (idx / 5) as i32;
+        let sx = 370 + col * 112;
+        let sy = 144 + row * 98;
+        let mut sl = mk_a(&format!("slot_{:02}", idx + 1), "panel", sx, sy, 102, 88, "", "#d8f63a", "#1e9616", "#58f52c", "stripes", 0, 2);
+        sl.radius_px = 4;
+        layers.push(sl);
+        let mut ic = mk_layer(&format!("slot_ic_{:02}", idx + 1), "icon3d", sx + 10, sy + 5, 82, 78, "", "", "", "", "", "");
+        ic.preset = Some((*preset).into());
+        layers.push(ic);
+    }
+    // 4th partial scroll-peek row at bottom of grid_tray
+    for col in 0..5 {
+        let sx = 370 + col * 112;
+        let mut peek = mk_a(&format!("slot_peek_{}", col + 1), "panel", sx, 438, 102, 34, "", "#86a828", "#185810", "#389820", "stripes", 0, 2);
+        peek.radius_px = 3;
+        layers.push(peek);
+    }
+
+    // Bottom-right slanted CTA buttons: Equip Best & Pick Up All
+    let mut btn_eq = mk_a("btn_equip_best", "button", 566, 488, 180, 44, "Equip Best", "#ecff28", "#5ee010", "#0e3806", "stripes", 14, 3);
+    btn_eq.font_scale = 2;
+    btn_eq.font_style = "bold".into();
+    btn_eq.anim = "pulse".into();
+    btn_eq.shadow = true;
+    layers.push(btn_eq);
+
+    let mut btn_pu = mk_a("btn_pickup_all", "button", 760, 488, 180, 44, "Pick Up All", "#ff3040", "#c20e1e", "#2c060a", "stripes", 14, 3);
+    btn_pu.font_scale = 2;
+    btn_pu.font_style = "bold".into();
+    btn_pu.anim = "hover".into();
+    btn_pu.shadow = true;
+    layers.push(btn_pu);
+
+    UiGridSpec {
+        title: "Anime Emerald Inventory".into(),
+        cols: 5,
+        cell_w: 102,
+        cell_h: 98,
+        gap: 10,
+        padding: 12,
+        theme: UiTheme::anime_emerald(),
         canvas_w: Some(1024),
-        canvas_h: Some(660),
+        canvas_h: Some(600),
         header: None,
         tab_bar: None,
         footer: None,
@@ -457,6 +625,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             })
         }
         "roblox_store" | "roblox" | "store" | "grow_store" => Some(build_roblox_store_template()),
+        "anime_inventory" | "anime" | "anime_inv" => Some(build_anime_inventory_template()),
         _ => None,
     }
 }

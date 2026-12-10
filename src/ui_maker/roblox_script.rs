@@ -502,6 +502,7 @@ panelBtn.Click:Connect(function() widget.Enabled = not widget.Enabled end)
 
 local templates = {
     { id = "roblox_store", label = "Import Roblox Store (Animated)", col = Color3.fromRGB(234, 138, 12) },
+    { id = "anime_inventory", label = "Import Anime Emerald Inventory", col = Color3.fromRGB(46, 204, 34) },
     { id = "armory_shop_hud", label = "Import Armory Shop HUD", col = Color3.fromRGB(22, 122, 208) },
     { id = "boss_hud", label = "Import Action Boss HUD", col = Color3.fromRGB(220, 38, 84) },
     { id = "rpg_bag", label = "Import RPG Inventory Bag", col = Color3.fromRGB(168, 108, 38) },
