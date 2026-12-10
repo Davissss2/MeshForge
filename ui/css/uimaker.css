@@ -160,3 +160,28 @@
 .ui-snap-guide { position: absolute; pointer-events: none; z-index: 38; background: #f43f5e; opacity: 0.9; }
 .ui-snap-guide.v { top: 0; bottom: 0; width: 1px; }
 .ui-snap-guide.h { left: 0; right: 0; height: 1px; }
+
+/* Roblox Simulator patterns & live Studio animations */
+.ui-pat-studs {
+  background-image:
+    radial-gradient(circle at 11px 11px, rgba(255,255,255,0.16) 4px, rgba(0,0,0,0.16) 5.5px, transparent 6.5px),
+    var(--ui-layer-grad, none) !important;
+  background-size: 22px 22px, 100% 100% !important;
+}
+.ui-pat-rainbow {
+  background: linear-gradient(90deg, #ff2a78, #7c3aed, #2563eb, #00ecff, #34f54c, #ffe024, #ff2a78) !important;
+  background-size: 200% 100% !important;
+  animation: mf-rainbow-slide 2.8s linear infinite;
+}
+.ui-pat-stripes {
+  background-image:
+    repeating-linear-gradient(135deg, rgba(255,255,255,0.12) 0 10px, transparent 10px 20px),
+    var(--ui-layer-grad, none) !important;
+}
+.ui-anim-bob { animation: mf-bob 2.2s ease-in-out infinite; }
+.ui-anim-pulse { animation: mf-pulse 2.0s ease-in-out infinite; }
+.ui-anim-hover { transition: transform 0.14s cubic-bezier(.2,1.6,.4,1); }
+.ui-anim-hover:hover { transform: scale(1.05); }
+@keyframes mf-rainbow-slide { from { background-position: 0% 50%; } to { background-position: 200% 50%; } }
+@keyframes mf-bob { 0%, 100% { transform: translateY(0px) rotate(-2deg); } 50% { transform: translateY(-4px) rotate(2.5deg); } }
+@keyframes mf-pulse { 0%, 100% { transform: scale(1); filter: brightness(1); } 50% { transform: scale(1.03); filter: brightness(1.09); } }

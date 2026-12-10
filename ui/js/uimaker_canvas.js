@@ -110,22 +110,38 @@ function renderFreeLayerEl(layer, idx, isSel, scale) {
   const fg = safeCssColor(layer.fg || "#ffffff");
   const acc = safeCssColor(layer.accent || brd);
   const fsz = Math.max(10, (layer.font_scale || 3) * 6);
+  const bw = Math.max(2, layer.stroke_px || 2);
+  const pat = layer.pattern || "";
+  const anim = layer.anim || "";
+  if (pat === "studs") el.classList.add("ui-pat-studs");
+  if (pat === "rainbow") el.classList.add("ui-pat-rainbow");
+  if (pat === "stripes") el.classList.add("ui-pat-stripes");
+  if (anim === "bob") el.classList.add("ui-anim-bob");
+  if (anim === "pulse") el.classList.add("ui-anim-pulse");
+  if (anim === "hover" || layer.kind === "button") el.classList.add("ui-anim-hover");
 
   if (layer.radius_px > 0) el.style.borderRadius = `${layer.radius_px}px`;
   if (layer.kind === "panel") {
+    el.style.setProperty("--ui-layer-grad", `linear-gradient(180deg, ${top}, ${bot})`);
     el.style.background = `linear-gradient(180deg, ${top}, ${bot})`;
-    el.style.border = `2px solid ${brd}`;
+    el.style.border = `${bw}px solid ${brd}`;
     if (layer.shadow) el.style.boxShadow = "4px 6px 12px rgba(0,0,0,0.42)";
+    let inner = "";
     if (layer.text) {
-      el.innerHTML = `<div style="padding:8px 10px;color:${fg};font-weight:900;font-size:${fsz}px;text-shadow:0 2px 0 #080b12">${escHtml(layer.text)}</div>`;
+      inner += `<div style="padding:8px 10px;color:${fg};font-weight:900;font-size:${fsz}px;text-shadow:-2px -2px 0 #140b06,2px 2px 0 #140b06">${escHtml(layer.text).replace(/\n/g, "<br>")}</div>`;
     }
+    if (layer.sub_text) {
+      inner += `<div style="position:absolute;top:10px;right:14px;color:${fg};font-weight:900;font-size:${Math.max(12, fsz - 2)}px;text-shadow:-2px -2px 0 #140b06,2px 2px 0 #140b06">${escHtml(layer.sub_text)}</div>`;
+    }
+    if (inner) el.innerHTML = inner;
   } else if (layer.kind === "button") {
+    el.style.setProperty("--ui-layer-grad", `linear-gradient(180deg, ${top}, ${bot})`);
     el.style.background = `linear-gradient(180deg, ${top}, ${bot})`;
-    el.style.border = `2px solid ${brd}`;
-    el.style.boxShadow = "inset 0 -4px 0 rgba(0,0,0,0.35), 3px 5px 10px rgba(0,0,0,0.45)";
+    el.style.border = `${bw}px solid ${brd}`;
+    el.style.boxShadow = "inset 0 3px 0 rgba(255,255,255,0.28), inset 0 -4px 0 rgba(0,0,0,0.32), 2px 4px 8px rgba(0,0,0,0.38)";
     el.style.display = "grid";
     el.style.placeItems = "center";
-    el.innerHTML = `<span style="color:${fg};font-weight:900;font-size:${fsz}px;text-shadow:0 2px 0 #080b12">${escHtml(layer.text || "BUTTON")}</span>`;
+    el.innerHTML = `<span style="color:${fg};font-weight:900;font-size:${fsz}px;text-shadow:-2px -2px 0 #140b06,2px -2px 0 #140b06,-2px 2px 0 #140b06,2px 2px 0 #140b06">${escHtml(layer.text || "BUTTON")}</span>`;
   } else if (layer.kind === "bar") {
     const pct = Math.round(Math.max(0, Math.min(1, layer.value ?? 0.75)) * 100);
     el.style.background = "#0a101c";
@@ -210,6 +226,8 @@ function renderUiMakerCanvas() {
   board.style.width = `${d.totalW}px`;
   board.style.height = `${d.totalH}px`;
   board.style.padding = `${d.pad}px`;
+  board.classList.toggle("ui-pat-studs", s.theme.name === "roblox_sim");
+  board.style.setProperty("--ui-layer-grad", `linear-gradient(180deg, ${safeCssColor(s.theme.outer_bg)}, ${safeCssColor(s.theme.outer_border)})`);
   board.style.setProperty("--ui-outer-bg", safeCssColor(s.theme.outer_bg));
   board.style.setProperty("--ui-outer-border", safeCssColor(s.theme.outer_border));
   board.style.setProperty("--ui-outer-hi", safeCssColor(s.theme.outer_border_hi));

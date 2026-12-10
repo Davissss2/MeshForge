@@ -364,8 +364,8 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let zip = crate::ui_maker::export_ui_pack_zip(&mini);
         assert!(zip.len() > 1000 && &zip[0..4] == b"PK\x03\x04");
 
-        // Verify all 6 Figma templates and 6 themes
-        assert_eq!(crate::ui_maker::list_ui_themes().len(), 6);
+        // Verify all 7 Figma templates and 7 themes
+        assert_eq!(crate::ui_maker::list_ui_themes().len(), 7);
         for tpl in ["armory_shop_hud", "boss_hud", "item_card_hero"] {
             let mut s = crate::ui_maker::get_ui_template(tpl).expect(tpl);
             s.cell_w = 112;
@@ -552,4 +552,37 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let diff_res = crate::mcp::handle_rpc_line(&mut eng, None, &diff_req).unwrap();
         let _ = std::fs::remove_file(&tmp);
         assert!(diff_res["result"]["content"][0]["text"].as_str().unwrap().contains("100.0"));
+    }
+
+    #[test]
+    fn test_roblox_store_ui_luau_plugin_and_anim_gif() {
+        // 1. Verify lucky_clover & shop_basket 3D icon presets parse cleanly
+        for pname in ["lucky_clover", "shop_basket"] {
+            let mut eng = SceneEngine::empty();
+            let rep = eng.exec(&format!("preset {}", pname));
+            assert!(rep.errors.is_empty(), "preset {} errors: {:?}", pname, rep.errors);
+            assert!(!eng.state.objects.is_empty());
+        }
+
+        // 2. Verify roblox_store template PNG + animated GIF89a + Roblox Luau + Plugin + ZIP
+        let spec = crate::ui_maker::get_ui_template("roblox_store").expect("roblox_store template");
+        assert_eq!(spec.theme.name, "roblox_sim");
+        assert!(spec.layers.iter().any(|l| l.pattern == "rainbow"));
+        assert!(spec.layers.iter().any(|l| l.anim == "bob"));
+
+        let png = crate::ui_maker::render_ui_grid_png(&spec);
+        assert!(png.len() > 20_000 && &png[0..4] == b"\x89PNG");
+
+        let gif = crate::ui_maker::render_ui_animated_gif(&spec, 4, 10);
+        assert!(gif.len() > 8000 && &gif[0..6] == b"GIF89a" && *gif.last().unwrap() == 0x3B);
+
+        let luau = crate::ui_maker::export_roblox_luau(&spec);
+        assert!(luau.contains("TweenService") && luau.contains("UIGradient") && luau.contains("UIStroke") && luau.contains("ColorSequenceKeypoint") && luau.contains("UIAnimator"));
+
+        let plugin = crate::ui_maker::build_roblox_studio_plugin_luau();
+        assert!(plugin.contains("CreateToolbar") && plugin.contains("/api/ui/roblox.luau"));
+
+        let zip = crate::ui_maker::export_ui_pack_zip(&spec);
+        let ztxt = String::from_utf8_lossy(&zip);
+        assert!(ztxt.contains("roblox_import.luau") && ztxt.contains("MeshForgeRobloxPlugin.luau") && ztxt.contains("roblox_ui.rbxmx"));
     }

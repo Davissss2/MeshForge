@@ -46,7 +46,7 @@ USAGE:
                                             Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
   meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--dur 2.0]
                                             Export AAA layered VFX spritesheet / flipbook atlas PNG
-  meshforge ui-grid [template|spec.json] [-o armory.png] [--theme pixel_armory|rpg_bronze|cyber_hud|tactical_dark|pastel_arcade|clean_pro] [--cols 6] [--cell 224] [--zip pack.zip]
+  meshforge ui-grid [template|spec.json] [-o out.png] [--gif anim.gif] [--roblox import.luau] [--roblox-plugin plugin.luau] [--theme roblox_sim|pixel_armory|...] [--cols 6] [--cell 224] [--zip pack.zip]
                                             Headless Figma-style Game UI composer & icon pack exporter (armory_18|armory_shop_hud|rpg_bag|sci_fi_armory|boss_hud|item_card_hero)
   meshforge spritesheet [-i in.mforge | --preset hero_rig] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]
                                             Export animated clip spritesheet or 360-degree turntable PNG (alpha transparent by default)
@@ -425,6 +425,9 @@ fn main() {
             let src = args.get(2).map(|s| s.as_str()).unwrap_or("armory_18");
             let mut out_png: Option<String> = None;
             let mut out_zip: Option<String> = None;
+            let mut out_gif: Option<String> = None;
+            let mut out_luau: Option<String> = None;
+            let mut out_plugin: Option<String> = None;
             let mut cols_opt: Option<u32> = None;
             let mut cell_opt: Option<u32> = None;
             let mut theme_opt: Option<String> = None;
@@ -433,6 +436,9 @@ fn main() {
                 match args[i].as_str() {
                     "-o" => { i += 1; out_png = args.get(i).cloned(); }
                     "--zip" => { i += 1; out_zip = args.get(i).cloned(); }
+                    "--gif" => { i += 1; out_gif = args.get(i).cloned(); }
+                    "--roblox" => { i += 1; out_luau = args.get(i).cloned(); }
+                    "--roblox-plugin" => { i += 1; out_plugin = args.get(i).cloned(); }
                     "--cols" => { i += 1; if let Some(v) = args.get(i) { cols_opt = v.parse().ok(); } }
                     "--cell" => { i += 1; if let Some(v) = args.get(i) { cell_opt = v.parse().ok(); } }
                     "--theme" => { i += 1; theme_opt = args.get(i).cloned(); }
@@ -452,7 +458,7 @@ fn main() {
             } else {
                 match ui_maker::get_ui_template(src) {
                     Some(s) => s,
-                    None => { eprintln!("Unknown UI template '{}'. Try: armory_18, rpg_bag, sci_fi_armory", src); process::exit(1); }
+                    None => { eprintln!("Unknown UI template '{}'. Try: roblox_store, armory_18, armory_shop_hud, rpg_bag, sci_fi_armory, boss_hud, item_card_hero", src); process::exit(1); }
                 }
             };
             if let Some(c) = cols_opt { spec.cols = c.clamp(1, 12); }
@@ -460,7 +466,7 @@ fn main() {
             if let Some(ref tn) = theme_opt {
                 if let Some(th) = ui_maker::UiTheme::by_name(tn) { spec.theme = th; }
             }
-            if out_png.is_none() && out_zip.is_none() {
+            if out_png.is_none() && out_zip.is_none() && out_gif.is_none() && out_luau.is_none() && out_plugin.is_none() {
                 out_png = Some("ui_grid.png".into());
             }
             if let Some(path) = out_png {
@@ -469,7 +475,31 @@ fn main() {
                     eprintln!("Failed writing {}: {}", path, e);
                     process::exit(1);
                 }
-                println!("UI-GRID {} ({} bytes, {} cards)", path, png.len(), spec.cards.len());
+                println!("UI-GRID {} ({} bytes, {} cards, {} layers)", path, png.len(), spec.cards.len(), spec.layers.len());
+            }
+            if let Some(gpath) = out_gif {
+                let gif = ui_maker::render_ui_animated_gif(&spec, 16, 12);
+                if let Err(e) = fs::write(&gpath, &gif) {
+                    eprintln!("Failed writing {}: {}", gpath, e);
+                    process::exit(1);
+                }
+                println!("UI-GIF {} ({} bytes)", gpath, gif.len());
+            }
+            if let Some(lpath) = out_luau {
+                let luau = ui_maker::export_roblox_luau(&spec);
+                if let Err(e) = fs::write(&lpath, luau) {
+                    eprintln!("Failed writing {}: {}", lpath, e);
+                    process::exit(1);
+                }
+                println!("ROBLOX-LUAU {}", lpath);
+            }
+            if let Some(ppath) = out_plugin {
+                let plug = ui_maker::build_roblox_studio_plugin_luau();
+                if let Err(e) = fs::write(&ppath, plug) {
+                    eprintln!("Failed writing {}: {}", ppath, e);
+                    process::exit(1);
+                }
+                println!("ROBLOX-PLUGIN {}", ppath);
             }
             if let Some(zpath) = out_zip {
                 let zip = ui_maker::export_ui_pack_zip(&spec);

@@ -39,6 +39,9 @@ function mountUiMakerDom() {
           <button class="btn-mini btn-soft" id="btnUiImpJson">Load JSON</button>
           <button class="btn-mini btn-soft" id="btnUiExpJson">Save JSON</button>
           <button class="btn-mini btn-accent" id="btnUiRenderPng">Render PNG</button>
+          <button class="btn-mini btn-soft" id="btnUiAnimGif" title="Render Animated GIF Preview">Anim GIF</button>
+          <button class="btn-mini btn-soft" id="btnUiCopyRoblox" title="Copy 1-Click Roblox Studio Command Bar Script">Copy Roblox Luau</button>
+          <button class="btn-mini btn-soft" id="btnUiRobloxPlugin" title="Download Roblox Studio Live-Sync Plugin">Roblox Plugin</button>
           <button class="btn-mini btn-soft" id="btnUiExportZip">Export Pack (.zip)</button>
           <button class="btn-mini" id="btnCloseUiMaker">Close</button>
         </div>
@@ -141,6 +144,8 @@ function mountUiMakerDom() {
                 <label>Top/Bot</label><div style="display:flex;gap:4px;"><input id="uiLayTop" type="color" value="#167ad0" /><input id="uiLayBot" type="color" value="#084b96" /></div>
                 <label>Brd/Acc</label><div style="display:flex;gap:4px;"><input id="uiLayBrd" type="color" value="#4cc0ff" /><input id="uiLayAcc" type="color" value="#22d3ee" /></div>
                 <label>Text Col</label><div style="display:flex;gap:6px;align-items:center;"><input id="uiLayFg" type="color" value="#ffffff" /><select id="uiLayStyle" style="width:62px;font-size:10px;"><option value="pixel">Pixel</option><option value="bold">Bold</option></select><label style="font-size:10px;"><input id="uiLayShad" type="checkbox" checked /> Sh</label></div>
+                <label>Pat/Anim</label><div style="display:flex;gap:4px;"><select id="uiLayPat" style="width:66px;font-size:10px;"><option value="">Flat</option><option value="studs">Studs</option><option value="rainbow">Rainbow</option><option value="stripes">Stripes</option></select><select id="uiLayAnim" style="width:64px;font-size:10px;"><option value="">Static</option><option value="bob">Bob</option><option value="pulse">Pulse</option><option value="rainbow">Rainbow</option><option value="hover">Hover</option></select></div>
+                <label>Stroke/Tag</label><div style="display:flex;gap:4px;"><input id="uiLayStroke" type="number" min="0" max="8" value="0" style="width:46px;" title="Border Stroke px" /><input id="uiLaySub" type="text" placeholder="Secret / God" style="width:84px;" /></div>
               </div>
               <div class="toolbar-group" style="margin-top:6px;flex-wrap:wrap;gap:3px;">
                 <button class="btn-mini" data-align="left" title="Align Left">L</button>
@@ -268,6 +273,10 @@ function syncUiMakerInspector() {
     $("uiLayBrd").value = safeCssColor(l.border || "#4cc0ff"); $("uiLayAcc").value = safeCssColor(l.accent || "#22d3ee");
     $("uiLayFg").value = safeCssColor(l.fg || "#ffffff"); $("uiLayShad").checked = l.shadow !== false;
     if ($("uiLayStyle")) $("uiLayStyle").value = l.font_style || "pixel";
+    if ($("uiLayPat")) $("uiLayPat").value = l.pattern || "";
+    if ($("uiLayAnim")) $("uiLayAnim").value = l.anim || "";
+    if ($("uiLayStroke")) $("uiLayStroke").value = l.stroke_px ?? 0;
+    if ($("uiLaySub")) $("uiLaySub").value = l.sub_text || "";
   } else if (!isChrome && s.cards[uiMakerState.selectedIdx]) {
     const c = s.cards[uiMakerState.selectedIdx];
     $("uiCardBadge").value = c.badge || ""; $("uiCardSub").value = c.sub_badge || "";
@@ -411,9 +420,13 @@ function wireUiMakerEvents(modal) {
     l.bg_top = $("uiLayTop").value; l.bg_bot = $("uiLayBot").value; l.border = $("uiLayBrd").value; l.accent = $("uiLayAcc").value;
     l.fg = $("uiLayFg").value; l.shadow = $("uiLayShad").checked;
     l.font_style = $("uiLayStyle")?.value || "pixel";
+    l.pattern = $("uiLayPat")?.value || "";
+    l.anim = $("uiLayAnim")?.value || "";
+    l.stroke_px = Math.max(0, Math.min(8, Number($("uiLayStroke")?.value) || 0));
+    l.sub_text = $("uiLaySub")?.value || "";
     renderUiMakerCanvas();
   };
-  for (const id of ["uiLayX", "uiLayY", "uiLayW", "uiLayH", "uiLayText", "uiLayPreset", "uiLayVal", "uiLayFont", "uiLayCut", "uiLayRad", "uiLayTop", "uiLayBot", "uiLayBrd", "uiLayAcc", "uiLayFg", "uiLayStyle", "uiLayShad"]) $(id).oninput = bindLayer;
+  for (const id of ["uiLayX", "uiLayY", "uiLayW", "uiLayH", "uiLayText", "uiLayPreset", "uiLayVal", "uiLayFont", "uiLayCut", "uiLayRad", "uiLayTop", "uiLayBot", "uiLayBrd", "uiLayAcc", "uiLayFg", "uiLayStyle", "uiLayPat", "uiLayAnim", "uiLayStroke", "uiLaySub", "uiLayShad"]) $(id).oninput = bindLayer;
 
   $("btnUiLoad3d").onclick = loadSelectedUi3dModel;
   $("btnUiDupCard").onclick = () => {
@@ -459,6 +472,33 @@ function wireUiMakerEvents(modal) {
     uiMakerState.sheetBlobUrl = URL.createObjectURL(blob);
     const img = $("uiSheetPreview"); img.src = uiMakerState.sheetBlobUrl; img.classList.remove("hidden");
     $("uiMakerStatus").textContent = `Rendered in ${((performance.now() - t0) / 1000).toFixed(2)}s (${(blob.size / 1024).toFixed(1)} KB)`;
+  };
+  $("btnUiAnimGif").onclick = async () => {
+    const s = uiMakerState.spec; if (!s) return;
+    $("uiMakerStatus").textContent = "Rendering animated UI GIF89a...";
+    const res = await fetch("/api/ui/preview.gif?frames=16&fps=12", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    if (uiMakerState.sheetBlobUrl) URL.revokeObjectURL(uiMakerState.sheetBlobUrl);
+    uiMakerState.sheetBlobUrl = URL.createObjectURL(blob);
+    const img = $("uiSheetPreview"); img.src = uiMakerState.sheetBlobUrl; img.classList.remove("hidden");
+    $("uiMakerStatus").textContent = `Animated UI GIF ready (${(blob.size / 1024).toFixed(1)} KB)`;
+  };
+  $("btnUiCopyRoblox").onclick = async () => {
+    const s = uiMakerState.spec; if (!s) return;
+    const res = await fetch("/api/ui/roblox.luau", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) });
+    if (!res.ok) return;
+    const code = await res.text();
+    try { await navigator.clipboard.writeText(code); $("uiMakerStatus").textContent = `Copied Roblox Luau (${code.length} chars) -> Paste in Roblox Studio Command Bar & press Enter!`; }
+    catch (_) {
+      const blob = new Blob([code], { type: "text/plain" }); const a = document.createElement("a"); const u = URL.createObjectURL(blob);
+      a.href = u; a.download = "roblox_import.luau"; a.click(); setTimeout(() => URL.revokeObjectURL(u), 3000);
+      $("uiMakerStatus").textContent = "Downloaded roblox_import.luau (paste into Roblox Studio Command Bar)";
+    }
+  };
+  $("btnUiRobloxPlugin").onclick = () => {
+    const a = document.createElement("a"); a.href = "/api/ui/roblox-plugin.luau"; a.download = "MeshForgeUIImporter.luau"; a.click();
+    $("uiMakerStatus").textContent = "Downloaded MeshForgeUIImporter.luau -> Drop into %LOCALAPPDATA%\\Roblox\\Plugins\\ for 1-click Live Sync!";
   };
   $("btnUiExportZip").onclick = async () => {
     const s = uiMakerState.spec; if (!s) return;

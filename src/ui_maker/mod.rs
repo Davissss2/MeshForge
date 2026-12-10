@@ -4,9 +4,11 @@ mod draw;
 mod engine_export;
 mod font;
 mod img_decode;
+mod roblox_script;
 mod templates;
 mod types;
 
+pub use roblox_script::{build_roblox_import_luau, build_roblox_studio_plugin_luau};
 pub use templates::{get_ui_template, list_ui_templates};
 pub use types::{list_ui_themes, UiGridSpec, UiTheme};
 pub(crate) use img_decode::decode_png_rgba;
@@ -18,11 +20,12 @@ use std::thread;
 
 use crate::lod::ZipBuilder;
 use crate::presets::get_preset_dsl;
-use crate::render::{render_icon_png_alpha, render_icon_rgba_alpha};
+use crate::render::{encode_animated_gif, render_icon_png_alpha, render_icon_rgba_alpha};
 use crate::scene::SceneEngine;
 use crate::textures::encode_png;
-use draw::{compose_ui_document, RenderedIcon};
-use engine_export::{build_godot_ui_tscn, build_roblox_ui_rbxmx, build_unity_ui_uxml_uss, grid_start_y};
+use draw::{compose_ui_document, compose_ui_document_at, RenderedIcon};
+use engine_export::{build_godot_ui_tscn, build_unity_ui_uxml_uss, grid_start_y};
+use roblox_script::build_roblox_ui_rbxmx_animated;
 
 struct IconCache {
     map: HashMap<(String, u32), Arc<Vec<u8>>>,
@@ -188,6 +191,49 @@ pub fn render_ui_grid_png(spec: &UiGridSpec) -> Vec<u8> {
     encode_png(w, h, &rgba)
 }
 
+pub fn compute_ui_dimensions(spec: &UiGridSpec) -> (u32, u32) {
+    let cols = spec.cols.clamp(1, 12);
+    let cw = spec.cell_w.clamp(96, 512);
+    let ch = spec.cell_h.clamp(96, 512);
+    let gap = spec.gap.clamp(2, 32);
+    let pad = spec.padding.clamp(6, 48);
+    let hdr_h = if spec.header.is_some() { 64 } else { 0 };
+    let tab_h = if spec.tab_bar.is_some() { 44 } else { 0 };
+    let foot_h = if spec.footer.is_some() { 96 } else { 0 };
+    let grid_rows = if spec.cards.is_empty() { 0 } else { (spec.cards.len() as u32 + cols - 1) / cols };
+    let grid_h = if grid_rows > 0 { grid_rows * ch + (grid_rows - 1) * gap } else { 0 };
+    let auto_w = pad * 2 + cols * cw + (cols - 1) * gap;
+    let mut auto_h = pad * 2 + grid_h;
+    if hdr_h > 0 { auto_h += hdr_h + gap; }
+    if tab_h > 0 { auto_h += tab_h + gap; }
+    if foot_h > 0 { auto_h += foot_h + gap; }
+    let w = spec.canvas_w.map(|v| v.clamp(256, 3840)).unwrap_or(auto_w);
+    let h = spec.canvas_h.map(|v| v.clamp(256, 2160)).unwrap_or(auto_h.max(256));
+    (w, h)
+}
+
+pub fn export_roblox_luau(spec: &UiGridSpec) -> String {
+    let (w, h) = compute_ui_dimensions(spec);
+    build_roblox_import_luau(spec, w, h)
+}
+
+pub fn render_ui_animated_gif(spec: &UiGridSpec, frames: u32, fps: u32) -> Vec<u8> {
+    let n = frames.clamp(4, 32);
+    let delay_cs = (100 / fps.clamp(4, 24)).max(4) as u16;
+    let (card_icons, layer_icons) = render_all_icons(spec);
+    let mut w = 0u32;
+    let mut h = 0u32;
+    let mut frames_rgba = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let (fw, fh, rgba) = compose_ui_document_at(spec, &card_icons, &layer_icons, t);
+        w = fw;
+        h = fh;
+        frames_rgba.push(rgba);
+    }
+    encode_animated_gif(w as u16, h as u16, &frames_rgba, delay_cs)
+}
+
 pub fn export_ui_pack_zip(spec: &UiGridSpec) -> Vec<u8> {
     let (card_icons, layer_icons) = render_all_icons(spec);
     let (sheet_w, sheet_h, sheet_rgba) = compose_ui_document(spec, &card_icons, &layer_icons);
@@ -249,7 +295,9 @@ pub fn export_ui_pack_zip(spec: &UiGridSpec) -> Vec<u8> {
     });
     zb.add_text("atlas.json", serde_json::to_string_pretty(&atlas).unwrap_or_default());
     zb.add_text("godot_ui.tscn", build_godot_ui_tscn(spec, sheet_w, sheet_h, &card_files, &layer_files));
-    zb.add_text("roblox_ui.rbxmx", build_roblox_ui_rbxmx(spec, sheet_w, sheet_h));
+    zb.add_text("roblox_ui.rbxmx", build_roblox_ui_rbxmx_animated(spec, sheet_w, sheet_h));
+    zb.add_text("roblox_import.luau", build_roblox_import_luau(spec, sheet_w, sheet_h));
+    zb.add_text("MeshForgeRobloxPlugin.luau", build_roblox_studio_plugin_luau());
     let (uxml, uss) = build_unity_ui_uxml_uss(spec, sheet_w, sheet_h);
     zb.add_text("unity_ui.uxml", uxml);
     zb.add_text("unity_ui.uss", uss);

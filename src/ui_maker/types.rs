@@ -137,6 +137,24 @@ impl UiTheme {
         }
     }
 
+    pub fn roblox_sim() -> Self {
+        Self {
+            name: "roblox_sim".into(),
+            outer_bg: "#633619".into(),
+            outer_border: "#3b1e0c".into(),
+            outer_border_hi: "#140b06".into(),
+            card_bg_top: "#c4ff2a".into(),
+            card_bg_bot: "#4bc600".into(),
+            card_border: "#140b06".into(),
+            card_corner_accent: "#ffcb2b".into(),
+            badge_fg: "#ffffff".into(),
+            badge_outline: "#100804".into(),
+            shadow_alpha: 0.44,
+            corner_cut_px: 0,
+            show_glow: false,
+        }
+    }
+
     pub fn by_name(name: &str) -> Option<Self> {
         match name.to_lowercase().as_str() {
             "pixel_armory" | "armory" => Some(Self::pixel_armory()),
@@ -145,6 +163,7 @@ impl UiTheme {
             "tactical_dark" | "tactical" => Some(Self::tactical_dark()),
             "pastel_arcade" | "arcade" => Some(Self::pastel_arcade()),
             "clean_pro" | "minimal" => Some(Self::clean_pro()),
+            "roblox_sim" | "roblox" | "sim" => Some(Self::roblox_sim()),
             _ => None,
         }
     }
@@ -158,6 +177,7 @@ pub fn list_ui_themes() -> Vec<UiTheme> {
         UiTheme::tactical_dark(),
         UiTheme::pastel_arcade(),
         UiTheme::clean_pro(),
+        UiTheme::roblox_sim(),
     ]
 }
 
@@ -291,6 +311,14 @@ pub struct UiLayer {
     pub image_b64: Option<String>,
     #[serde(default)]
     pub font_style: String, // "pixel" | "bold"
+    #[serde(default)]
+    pub pattern: String, // "" | "studs" | "stripes" | "rainbow"
+    #[serde(default)]
+    pub stroke_px: u32, // 0 = default 2px, 3..6 = thick cartoon outline
+    #[serde(default)]
+    pub sub_text: String, // optional top-right tag (e.g. "Secret", "God")
+    #[serde(default)]
+    pub anim: String, // "" | "bob" | "pulse" | "rainbow" | "hover"
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
