@@ -85,7 +85,7 @@ meshforge roblox-vfx   aura -o vfx.luau --texture decal:116586280307487
 meshforge roblox-model sword -o sword.luau --name RunicSword --scale 0.85
 ```
 - **Paste & Run**: Paste `roblox_import.luau` into **Roblox Studio -> Command Bar** -> spawns responsive `ScreenGui` (`UIAspectRatioConstraint` + `UISizeConstraint` + `UIStroke` + `UICorner` + `UIGradient` + Studs tile overlay) with embedded `LocalScript` `UIAnimator` (`TweenService` pop-in, hover spring, click squish, rainbow shimmer, bobbing icons, live Search filter & `StoreEvents`).
-- **Unified 4-in-1 Roblox Studio Bridge Plugin (`MeshForgeStudioBridge.lua`)**: Drop `docs/MeshForgeStudioBridge.lua` (**`.lua` extension required** — Roblox Studio ignores `.luau` in local plugins) into `%LOCALAPPDATA%\Roblox\Plugins\` and restart Studio. Adds the branded **MeshForge** toolbar (`docs/meshforge_logo.png` -> `rbxassetid://102743370980034`) with 4 tabs (**UI**, **Anim**, **VFX**, **3D Model**) and **Live Auto-Sync: ON** polling `http://127.0.0.1:3131/api/roblox/version`!
+- **Unified 4-in-1 Roblox Studio Bridge Plugin (`MeshForgeStudioBridge.lua`)**: Drop `docs/MeshForgeStudioBridge.lua` (**`.lua` extension required** — Roblox Studio ignores `.luau` in local plugins) into `%LOCALAPPDATA%\Roblox\Plugins\` and restart Studio. Adds the branded **MeshForge** toolbar (`docs/meshforge_logo.png` -> `rbxassetid://111614394913691`) with 4 tabs (**UI**, **Anim**, **VFX**, **3D Model**) and **Live Auto-Sync: ON** polling `http://127.0.0.1:3131/api/roblox/version`!
 
 ### 2. AI Superpowers, Pure-Rust GIF89a & Animated Spritesheets
 

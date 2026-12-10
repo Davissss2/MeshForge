@@ -6,7 +6,7 @@
 -- Enable:  Game Settings -> Security -> Allow HTTP Requests
 -- =====================================================================
 local HttpService = game:GetService("HttpService")
-local LOGO_ID = "rbxassetid://102743370980034"
+local LOGO_ID = "rbxassetid://111614394913691"
 local toolbar = plugin:CreateToolbar("MeshForge")
 
 local panelBtn = toolbar:CreateButton(
