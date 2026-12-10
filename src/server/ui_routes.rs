@@ -387,7 +387,7 @@ pub(super) fn try_handle_ui_route(
         }
         ("GET", "/api/roblox/plugin.luau") => {
             let luau = crate::game_export::build_unified_roblox_plugin_luau();
-            send_download(stream, "MeshForgeStudioBridge.luau", "text/plain; charset=utf-8", luau.as_bytes(), origin);
+            send_download(stream, "MeshForgeStudioBridge.lua", "text/plain; charset=utf-8", luau.as_bytes(), origin);
             true
         }
         ("GET", "/api/roblox/version") => {

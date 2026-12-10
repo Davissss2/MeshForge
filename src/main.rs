@@ -1001,7 +1001,7 @@ fn main() {
             }
         }
         "roblox-plugin" => {
-            let mut out_path = "docs/MeshForgeStudioBridge.luau".to_string();
+            let mut out_path = "docs/MeshForgeStudioBridge.lua".to_string();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
