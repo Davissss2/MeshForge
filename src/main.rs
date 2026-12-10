@@ -56,6 +56,14 @@ USAGE:
   meshforge ui-spec                         Print compact UI Micro-DSL syntax reference for LLMs
   meshforge roblox-push <template|spec.json|file.png|file.glb> [--out import.luau] [--api-key KEY] [--creator-id ID] [--group]
                                             Headless Figma-style Game UI composer & icon pack exporter (armory_18|armory_shop_hud|rpg_bag|sci_fi_armory|boss_hud|item_card_hero)
+  meshforge roblox-anim [-i in.mforge | --preset roblox_r6 | --dsl "<dsl>"] [--anim dance|combo|slash|walk|run|jump|wave] [--clip name] [--target Noob] [--fps 30] [--loop 1] [-o anim_import.luau|-] [--rbxmx anim.rbxmx] [--filmstrip preview.png] [--gif preview.gif]
+                                            1-command Roblox Studio R6/R15 Animation Importer (.luau KeyframeSequence + live Player + optional visual QA filmstrip/GIF)
+  meshforge roblox-vfx [aura|fireball|slash|portal|lightning|heal | -i in.mforge] [--target Noob] [--texture rbxassetid://...|decal:123] [--scale 1.0] [--flipbook out.png] [-o vfx_import.luau|-]
+                                            1-command Roblox Studio Multi-Layer VFX Importer (Grid4x4 Flipbook + VelocityParallel Sparks + Orbiting Beams + PointLight)
+  meshforge roblox-model [--preset sword | -i in.mforge | --dsl "<dsl>"] [--name RunicSword] [--target Noob] [--attach "Right Arm"] [--scale 1.0] [--preview out.png] [-o model_import.luau|-]
+                                            1-command Roblox Studio 3D Model Importer (Native Parts + EditableMesh + Auto-Weld + Optional NPC Equip)
+  meshforge roblox-plugin [-o MeshForgeStudioBridge.luau]
+                                            Export unified 4-in-1 Roblox Studio Bridge Plugin (UI + Anim + VFX + 3D Models + Live Auto-Sync)
   meshforge spritesheet [-i in.mforge | --preset hero_rig] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]
                                             Export animated clip spritesheet or 360-degree turntable PNG (alpha transparent by default)
   meshforge gif [-i in.mforge | --preset hero_rig] [-o loop.gif] [--res 360] [--frames 20] [--fps 15] [--turntable]
@@ -775,6 +783,239 @@ fn main() {
                     }
                     Err(e) => { eprintln!("Roblox push error: {}", e); process::exit(1); }
                 }
+            }
+        }
+        "roblox-anim" | "anim-roblox" => {
+            let mut in_file: Option<String> = None;
+            let mut preset_opt: Option<String> = None;
+            let mut dsl_opt: Option<String> = None;
+            let mut anim_opt: Option<String> = None;
+            let mut clip_opt: Option<String> = None;
+            let mut target_npc = String::new();
+            let mut fps = 30.0f32;
+            let mut looping = true;
+            let mut auto_play = true;
+            let mut out_luau = "roblox_anim_import.luau".to_string();
+            let mut out_rbxmx: Option<String> = None;
+            let mut out_filmstrip: Option<String> = None;
+            let mut out_gif: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--preset" | "-p" => { i += 1; preset_opt = args.get(i).cloned(); }
+                    "--dsl" => { i += 1; dsl_opt = args.get(i).cloned(); }
+                    "--anim" | "-a" => { i += 1; anim_opt = args.get(i).cloned(); }
+                    "--clip" => { i += 1; clip_opt = args.get(i).cloned(); }
+                    "--target" => { i += 1; if let Some(v) = args.get(i) { target_npc = v.clone(); } }
+                    "--fps" => { i += 1; if let Some(v) = args.get(i) { fps = v.parse().unwrap_or(30.0); } }
+                    "--loop" => { i += 1; if let Some(v) = args.get(i) { looping = v != "0" && !v.eq_ignore_ascii_case("false"); } }
+                    "--no-play" => auto_play = false,
+                    "-o" | "--out" | "--luau" => { i += 1; if let Some(v) = args.get(i) { out_luau = v.clone(); } }
+                    "--rbxmx" => { i += 1; out_rbxmx = args.get(i).cloned(); }
+                    "--filmstrip" | "--sheet" => { i += 1; out_filmstrip = args.get(i).cloned(); }
+                    "--gif" => { i += 1; out_gif = args.get(i).cloned(); }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let mut engine = SceneEngine::empty();
+            if let Some(ref p) = preset_opt {
+                engine.exec(&format!("preset {}", p));
+            } else if let Some(ref path) = in_file {
+                let content = fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("Read error {}: {}", path, e); process::exit(1); });
+                engine.exec(&content);
+            } else if let Some(ref d) = dsl_opt {
+                engine.exec(d);
+            } else {
+                engine.exec("preset roblox_r6");
+            }
+            if let Some(ref a) = anim_opt {
+                if let Some(rig_id) = engine.state.rigs.keys().next().cloned() {
+                    engine.exec(&format!("anim_preset {} {}", rig_id, a));
+                    if clip_opt.is_none() { clip_opt = Some(a.clone()); }
+                }
+            }
+            if let Some(ref d) = dsl_opt {
+                if preset_opt.is_some() || in_file.is_some() {
+                    engine.exec(d);
+                }
+            }
+            if let Some(ref fs_path) = out_filmstrip {
+                let png = render::render_filmstrip_png(&engine, 4, 2, 256, false);
+                if let Err(e) = fs::write(fs_path, &png) { eprintln!("Filmstrip write error: {}", e); process::exit(1); }
+                println!("EXPORTED ANIM FILMSTRIP {} ({} bytes)", fs_path, png.len());
+            }
+            if let Some(ref g_path) = out_gif {
+                let gif = render::render_anim_gif_ex(&engine, 360, 270, 24, 18, false, false);
+                if let Err(e) = fs::write(g_path, &gif) { eprintln!("GIF write error: {}", e); process::exit(1); }
+                println!("EXPORTED ANIM GIF {} ({} bytes)", g_path, gif.len());
+            }
+            if let Some(ref rx_path) = out_rbxmx {
+                match game_export::export_scene_roblox_anim_rbxmx(&engine, clip_opt.as_deref(), fps) {
+                    Ok((cname, xml)) => {
+                        if let Err(e) = fs::write(rx_path, &xml) { eprintln!("RBXMX write error: {}", e); process::exit(1); }
+                        println!("EXPORTED ROBLOX ANIM RBXMX {} (clip={}, {} bytes)", rx_path, cname, xml.len());
+                    }
+                    Err(e) => { eprintln!("{}", e); process::exit(1); }
+                }
+            }
+            match game_export::export_scene_roblox_anim_luau(&engine, clip_opt.as_deref(), fps, looping, &target_npc, auto_play) {
+                Ok((cname, luau)) => {
+                    if out_luau == "-" {
+                        print!("{}", luau);
+                    } else {
+                        if let Err(e) = fs::write(&out_luau, &luau) { eprintln!("Luau write error: {}", e); process::exit(1); }
+                        println!("EXPORTED ROBLOX ANIM LUAU {} (clip={}, target='{}', {} bytes)", out_luau, cname, target_npc, luau.len());
+                    }
+                }
+                Err(e) => { eprintln!("Roblox anim export error: {}", e); process::exit(1); }
+            }
+        }
+        "roblox-vfx" | "vfx-roblox" => {
+            let mut template_opt: Option<String> = None;
+            let mut in_file: Option<String> = None;
+            let mut target_npc = String::new();
+            let mut texture = String::new();
+            let mut scale = 1.0f32;
+            let mut spawn_pos = [-6.5f32, 3.2, 0.0];
+            let mut out_luau = "roblox_vfx_import.luau".to_string();
+            let mut out_fb: Option<String> = None;
+            let mut i = 2;
+            if let Some(arg2) = args.get(2) {
+                if !arg2.starts_with('-') {
+                    template_opt = Some(arg2.clone());
+                    i = 3;
+                }
+            }
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--template" | "-t" => { i += 1; template_opt = args.get(i).cloned(); }
+                    "--target" => { i += 1; if let Some(v) = args.get(i) { target_npc = v.clone(); } }
+                    "--texture" => { i += 1; if let Some(v) = args.get(i) { texture = v.clone(); } }
+                    "--scale" => { i += 1; if let Some(v) = args.get(i) { scale = v.parse().unwrap_or(1.0); } }
+                    "--pos" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            let nums: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                            if nums.len() >= 3 { spawn_pos = [nums[0], nums[1], nums[2]]; }
+                        }
+                    }
+                    "--flipbook" => { i += 1; out_fb = args.get(i).cloned(); }
+                    "-o" | "--out" | "--luau" => { i += 1; if let Some(v) = args.get(i) { out_luau = v.clone(); } }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let mut engine = SceneEngine::empty();
+            if let Some(ref path) = in_file {
+                let content = fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("Read error {}: {}", path, e); process::exit(1); });
+                engine.exec(&content);
+            }
+            if let Some(ref fb_path) = out_fb {
+                let stack = if let Some(ref t) = template_opt {
+                    vfx::vfx_template_stack(t, t)
+                } else if let Some(st) = engine.state.vfx_stacks.values().next() {
+                    st.clone()
+                } else {
+                    vfx::vfx_template_stack("aura", "aura")
+                };
+                let (png, _, _) = vfx::render_vfx_flipbook_maps(&stack, 4, 4, 128, stack.duration);
+                if let Err(e) = fs::write(fb_path, &png) { eprintln!("Flipbook write error: {}", e); process::exit(1); }
+                println!("EXPORTED ROBLOX VFX FLIPBOOK {} ({} bytes)", fb_path, png.len());
+            }
+            let (vname, luau) = game_export::export_scene_roblox_vfx_luau(
+                &engine, template_opt.as_deref(), &target_npc, &texture, spawn_pos, scale
+            );
+            if out_luau == "-" {
+                print!("{}", luau);
+            } else {
+                if let Err(e) = fs::write(&out_luau, &luau) { eprintln!("Luau write error: {}", e); process::exit(1); }
+                println!("EXPORTED ROBLOX VFX LUAU {} (vfx={}, target='{}', {} bytes)", out_luau, vname, target_npc, luau.len());
+            }
+        }
+        "roblox-model" | "model-roblox" => {
+            let mut in_file: Option<String> = None;
+            let mut preset_opt: Option<String> = None;
+            let mut dsl_opt: Option<String> = None;
+            let mut model_name = String::new();
+            let mut target_npc = String::new();
+            let mut attach_part = String::new();
+            let mut scale = 1.0f32;
+            let mut spawn_pos = [6.5f32, 0.0, 0.0];
+            let mut out_luau = "roblox_model_import.luau".to_string();
+            let mut out_preview: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--preset" | "-p" => { i += 1; preset_opt = args.get(i).cloned(); }
+                    "--dsl" => { i += 1; dsl_opt = args.get(i).cloned(); }
+                    "--name" => { i += 1; if let Some(v) = args.get(i) { model_name = v.clone(); } }
+                    "--target" => { i += 1; if let Some(v) = args.get(i) { target_npc = v.clone(); } }
+                    "--attach" => { i += 1; if let Some(v) = args.get(i) { attach_part = v.clone(); } }
+                    "--scale" => { i += 1; if let Some(v) = args.get(i) { scale = v.parse().unwrap_or(1.0); } }
+                    "--pos" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            let nums: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                            if nums.len() >= 3 { spawn_pos = [nums[0], nums[1], nums[2]]; }
+                        }
+                    }
+                    "--preview" => { i += 1; out_preview = args.get(i).cloned(); }
+                    "-o" | "--out" | "--luau" => { i += 1; if let Some(v) = args.get(i) { out_luau = v.clone(); } }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let mut engine = SceneEngine::empty();
+            if let Some(ref p) = preset_opt {
+                engine.exec(&format!("preset {}", p));
+                if model_name.is_empty() { model_name = p.clone(); }
+            } else if let Some(ref path) = in_file {
+                let content = fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("Read error {}: {}", path, e); process::exit(1); });
+                engine.exec(&content);
+            } else if let Some(ref d) = dsl_opt {
+                engine.exec(d);
+            } else {
+                engine.exec("preset sword");
+                if model_name.is_empty() { model_name = "RunicSword".into(); }
+            }
+            if let Some(ref d) = dsl_opt {
+                if preset_opt.is_some() || in_file.is_some() { engine.exec(d); }
+            }
+            if let Some(ref pv) = out_preview {
+                let png = render::render_png(&engine, 512, 512);
+                if let Err(e) = fs::write(pv, &png) { eprintln!("Preview write error: {}", e); process::exit(1); }
+                println!("EXPORTED MODEL PREVIEW {} ({} bytes)", pv, png.len());
+            }
+            let (mname, luau) = game_export::export_scene_roblox_model_luau(
+                &engine, &model_name, &target_npc, &attach_part, spawn_pos, scale
+            );
+            if out_luau == "-" {
+                print!("{}", luau);
+            } else {
+                if let Err(e) = fs::write(&out_luau, &luau) { eprintln!("Luau write error: {}", e); process::exit(1); }
+                println!("EXPORTED ROBLOX MODEL LUAU {} (model={}, target='{}', attach='{}', {} bytes)", out_luau, mname, target_npc, attach_part, luau.len());
+            }
+        }
+        "roblox-plugin" => {
+            let mut out_path = "docs/MeshForgeStudioBridge.luau".to_string();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" | "--out" => { i += 1; if let Some(v) = args.get(i) { out_path = v.clone(); } }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let src = game_export::build_unified_roblox_plugin_luau();
+            if out_path == "-" {
+                print!("{}", src);
+            } else {
+                if let Err(e) = fs::write(&out_path, &src) { eprintln!("Write error: {}", e); process::exit(1); }
+                println!("EXPORTED UNIFIED ROBLOX STUDIO PLUGIN {} ({} bytes)", out_path, src.len());
             }
         }
         "mcp" => {

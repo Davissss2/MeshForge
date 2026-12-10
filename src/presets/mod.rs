@@ -31,6 +31,7 @@ pub fn list_presets() -> Vec<(&'static str, &'static str)> {
         ("vfx_slash", "AAA action-RPG sword slash VFX: layered crescent ribbon + dissolve edge glow + interval impact ring"),
         ("vfx_portal", "AAA arcane dimensional portal: polar-UV vortex + Voronoi caustics + interval energy rings"),
         ("hero_rig", "Rigged AAA warrior character with 19-bone humanoid skeleton, auto-skinning, slash anim & sword VFX"),
+        ("roblox_r6", "Classic Roblox R6 Noob avatar with exact 7 R6 bones (HumanoidRootPart/Torso/Head/Arms/Legs) & dance anim"),
         ("roblox_r15", "Roblox-ready R15 Cyber-Ninja avatar with exact 15 R15 bones, katana on RightHand, walk anim & aura"),
         ("boss_dragon", "Rigged SDF lava drake boss with quadruped skeleton, molten core, fire breath & shockwave VFX"),
         ("sci_fi_rifle", "FPS plasma rifle with beveled chassis, holo-sight, glowing coils, muzzle socket & plasma flare"),

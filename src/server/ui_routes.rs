@@ -327,6 +327,76 @@ pub(super) fn try_handle_ui_route(
             send_response(stream, "200 OK", "application/json", &bytes, origin);
             true
         }
+        ("GET", "/api/anim/roblox.luau") => {
+            let preset = query.iter().find(|(k, _)| k == "preset").map(|(_, v)| v.as_str());
+            let anim_p = query.iter().find(|(k, _)| k == "anim").map(|(_, v)| v.as_str());
+            let mut clip = query.iter().find(|(k, _)| k == "clip").map(|(_, v)| v.as_str());
+            let target = query.iter().find(|(k, _)| k == "target").map(|(_, v)| v.as_str()).unwrap_or("");
+            let fps = query.iter().find(|(k, _)| k == "fps").and_then(|(_, v)| v.parse::<f32>().ok()).unwrap_or(30.0);
+            let looping = query.iter().find(|(k, _)| k == "loop").map(|(_, v)| v != "0" && v != "false").unwrap_or(true);
+            let auto_play = query.iter().find(|(k, _)| k == "play").map(|(_, v)| v != "0" && v != "false").unwrap_or(true);
+            let mut snap = if let Some(p) = preset {
+                let mut e = SceneEngine::empty();
+                e.exec(&format!("preset {}", p));
+                e
+            } else {
+                read_eng(engine).snapshot_for_read()
+            };
+            if let Some(a) = anim_p {
+                if let Some(rid) = snap.state.rigs.keys().next().cloned() {
+                    snap.exec(&format!("anim_preset {} {}", rid, a));
+                    if clip.is_none() { clip = Some(a); }
+                }
+            }
+            match crate::game_export::export_scene_roblox_anim_luau(&snap, clip, fps, looping, target, auto_play) {
+                Ok((cname, luau)) => {
+                    let fname = format!("{}_anim_import.luau", cname);
+                    send_download(stream, &fname, "text/plain; charset=utf-8", luau.as_bytes(), origin);
+                }
+                Err(e) => send_response(stream, "400 Bad Request", "text/plain; charset=utf-8", e.as_bytes(), origin),
+            }
+            true
+        }
+        ("GET", "/api/vfx/roblox.luau") => {
+            let tpl = query.iter().find(|(k, _)| k == "template").map(|(_, v)| v.as_str());
+            let target = query.iter().find(|(k, _)| k == "target").map(|(_, v)| v.as_str()).unwrap_or("");
+            let tex = query.iter().find(|(k, _)| k == "texture").map(|(_, v)| v.as_str()).unwrap_or("");
+            let scale = query.iter().find(|(k, _)| k == "scale").and_then(|(_, v)| v.parse::<f32>().ok()).unwrap_or(1.0);
+            let snap = read_eng(engine).snapshot_for_read();
+            let (vname, luau) = crate::game_export::export_scene_roblox_vfx_luau(&snap, tpl, target, tex, [0.0, 4.0, 0.0], scale);
+            send_download(stream, &format!("{}_vfx_import.luau", vname), "text/plain; charset=utf-8", luau.as_bytes(), origin);
+            true
+        }
+        ("GET", "/api/model/roblox.luau") => {
+            let preset = query.iter().find(|(k, _)| k == "preset").map(|(_, v)| v.as_str());
+            let name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("");
+            let target = query.iter().find(|(k, _)| k == "target").map(|(_, v)| v.as_str()).unwrap_or("");
+            let attach = query.iter().find(|(k, _)| k == "attach").map(|(_, v)| v.as_str()).unwrap_or("");
+            let scale = query.iter().find(|(k, _)| k == "scale").and_then(|(_, v)| v.parse::<f32>().ok()).unwrap_or(1.0);
+            let snap = if let Some(p) = preset {
+                let mut e = SceneEngine::empty();
+                e.exec(&format!("preset {}", p));
+                e
+            } else {
+                read_eng(engine).snapshot_for_read()
+            };
+            let mname = if !name.is_empty() { name } else { preset.unwrap_or("MeshForgeModel") };
+            let (out_name, luau) = crate::game_export::export_scene_roblox_model_luau(&snap, mname, target, attach, [0.0, 0.5, 0.0], scale);
+            send_download(stream, &format!("{}_model_import.luau", out_name), "text/plain; charset=utf-8", luau.as_bytes(), origin);
+            true
+        }
+        ("GET", "/api/roblox/plugin.luau") => {
+            let luau = crate::game_export::build_unified_roblox_plugin_luau();
+            send_download(stream, "MeshForgeStudioBridge.luau", "text/plain; charset=utf-8", luau.as_bytes(), origin);
+            true
+        }
+        ("GET", "/api/roblox/version") => {
+            let ui_v = UI_LIVE_VERSION.load(Ordering::Relaxed);
+            let sc_v = read_eng(engine).state.objects.len() + read_eng(engine).state.clips.len() * 17;
+            let body = format!("{{\"ui\":{},\"scene\":{}}}", ui_v, sc_v);
+            send_response(stream, "200 OK", "application/json", body.as_bytes(), origin);
+            true
+        }
         ("GET", "/api/rig/info") => {
             let filter = query.iter().find(|(k, _)| k == "id").map(|(_, v)| v.as_str());
             let snap = read_eng(engine).snapshot_for_read();

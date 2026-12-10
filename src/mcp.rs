@@ -283,6 +283,50 @@ fn tools_list() -> &'static Value {
                 }
             },
             {
+                "name": "roblox_anim_export",
+                "description": "Compile the active (or named) rig animation clip into a 1-command self-contained Roblox Studio Luau Importer (auto R6/R15 Motor6D C0 retargeting, genuine AnimSaves KeyframeSequence + MeshForgeAnimPlayer) and optional standalone .rbxmx.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "clip": { "type": "string", "description": "Clip name (defaults to active timeline clip)" },
+                        "target": { "type": "string", "description": "Target NPC name in Workspace (e.g. 'Noob'; empty = auto-detect)" },
+                        "fps": { "type": "number", "description": "Sample FPS (default 30)" },
+                        "looping": { "type": "boolean", "description": "Loop animation (default true)" },
+                        "auto_play": { "type": "boolean", "description": "Install runtime MeshForgeAnimPlayer Script (default true)" },
+                        "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_anim_import.luau')" },
+                        "out_rbxmx": { "type": "string", "description": "Optional standalone KeyframeSequence .rbxmx output path" }
+                    }
+                }
+            },
+            {
+                "name": "roblox_vfx_export",
+                "description": "Compile active VFX stack or VFX template (aura|fireball|slash|portal|lightning|heal) into a 1-command self-contained Roblox Studio Multi-Layer VFX Importer (.luau).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "template": { "type": "string", "description": "Optional VFX template: aura|fireball|slash|portal|lightning|heal" },
+                        "target": { "type": "string", "description": "Target NPC/Part name in Workspace (e.g. 'Noob')" },
+                        "texture": { "type": "string", "description": "Optional Grid4x4 Flipbook asset id (bare ID, rbxassetid://, or decal:<id>)" },
+                        "scale": { "type": "number", "description": "VFX scale multiplier (default 1.0)" },
+                        "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_vfx_import.luau')" }
+                    }
+                }
+            },
+            {
+                "name": "roblox_model_export",
+                "description": "Compile active 3D scene or preset into a 1-command self-contained Roblox Studio 3D Model Importer (.luau with native Parts + EditableMesh + Auto-Weld + optional NPC limb equip).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Model name in Roblox Workspace" },
+                        "target": { "type": "string", "description": "Optional target NPC/Part in Workspace (e.g. 'Noob')" },
+                        "attach": { "type": "string", "description": "Optional NPC limb to weld/equip onto (e.g. 'Right Arm')" },
+                        "scale": { "type": "number", "description": "Scale multiplier (default 1.0)" },
+                        "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_model_import.luau')" }
+                    }
+                }
+            },
+            {
                 "name": "scene_filmstrip",
                 "description": "Render a timestamped multi-frame animation filmstrip PNG (default 4x2 = 8 key moments with [HIT]/[FX]/[SHK] tags) for 1-shot AI animation visual QA.",
                 "inputSchema": {
@@ -815,6 +859,85 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             match fs::write(path, &bytes) {
                 Ok(_) => tool_ok(format!("Rendered GIF {}x{} ({}f{}) -> {} ({} bytes)", w, h, frames, if mblur { ", motion_blur" } else { "" }, path, bytes.len())),
                 Err(e) => tool_err(format!("Write error: {}", e)),
+            }
+        }
+        "roblox_anim_export" => {
+            let clip = args.get("clip").and_then(|v| v.as_str());
+            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
+            let fps = args.get("fps").and_then(|v| v.as_f64()).unwrap_or(30.0) as f32;
+            let looping = args.get("looping").and_then(|v| v.as_bool()).unwrap_or(true);
+            let auto_play = args.get("auto_play").and_then(|v| v.as_bool()).unwrap_or(true);
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or("roblox_anim_import.luau");
+            let out_rbxmx = args.get("out_rbxmx").and_then(|v| v.as_str());
+            let luau_res = if let Some(addr) = live_addr {
+                let q = format!(
+                    "/api/anim/roblox.luau?target={}&fps={}&loop={}&play={}{}",
+                    target, fps, if looping { 1 } else { 0 }, if auto_play { 1 } else { 0 },
+                    clip.map(|c| format!("&clip={}", c)).unwrap_or_default()
+                );
+                http_call(addr, "GET", &q, "text/plain", None)
+                    .map(|b| (clip.unwrap_or("active").to_string(), String::from_utf8_lossy(&b).to_string()))
+            } else {
+                crate::game_export::export_scene_roblox_anim_luau(engine, clip, fps, looping, target, auto_play)
+            };
+            match luau_res {
+                Ok((cname, luau)) => {
+                    if let Err(e) = fs::write(out_luau, &luau) {
+                        return tool_err(format!("Write error {}: {}", out_luau, e));
+                    }
+                    let mut extra = String::new();
+                    if let Some(rxp) = out_rbxmx {
+                        if let Ok((_, xml)) = crate::game_export::export_scene_roblox_anim_rbxmx(engine, clip, fps) {
+                            let _ = fs::write(rxp, &xml);
+                            extra = format!(" + {}", rxp);
+                        }
+                    }
+                    tool_ok(format!("Exported Roblox anim '{}' -> {}{} ({} bytes)", cname, out_luau, extra, luau.len()))
+                }
+                Err(e) => tool_err(e),
+            }
+        }
+        "roblox_vfx_export" => {
+            let tpl = args.get("template").and_then(|v| v.as_str());
+            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
+            let tex = args.get("texture").and_then(|v| v.as_str()).unwrap_or("");
+            let scale = args.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or("roblox_vfx_import.luau");
+            let (vname, luau) = if let Some(addr) = live_addr {
+                let q = format!(
+                    "/api/vfx/roblox.luau?target={}&texture={}&scale={}{}",
+                    target, tex, scale, tpl.map(|t| format!("&template={}", t)).unwrap_or_default()
+                );
+                match http_call(addr, "GET", &q, "text/plain", None) {
+                    Ok(b) => (tpl.unwrap_or("vfx").to_string(), String::from_utf8_lossy(&b).to_string()),
+                    Err(e) => return tool_err(format!("LIVE VFX error: {}", e)),
+                }
+            } else {
+                crate::game_export::export_scene_roblox_vfx_luau(engine, tpl, target, tex, [0.0, 4.0, 0.0], scale)
+            };
+            match fs::write(out_luau, &luau) {
+                Ok(_) => tool_ok(format!("Exported Roblox VFX '{}' -> {} ({} bytes)", vname, out_luau, luau.len())),
+                Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
+            }
+        }
+        "roblox_model_export" => {
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("MeshForgeModel");
+            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
+            let attach = args.get("attach").and_then(|v| v.as_str()).unwrap_or("");
+            let scale = args.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or("roblox_model_import.luau");
+            let (mname, luau) = if let Some(addr) = live_addr {
+                let q = format!("/api/model/roblox.luau?name={}&target={}&attach={}&scale={}", name, target, attach, scale);
+                match http_call(addr, "GET", &q, "text/plain", None) {
+                    Ok(b) => (name.to_string(), String::from_utf8_lossy(&b).to_string()),
+                    Err(e) => return tool_err(format!("LIVE model error: {}", e)),
+                }
+            } else {
+                crate::game_export::export_scene_roblox_model_luau(engine, name, target, attach, [0.0, 0.5, 0.0], scale)
+            };
+            match fs::write(out_luau, &luau) {
+                Ok(_) => tool_ok(format!("Exported Roblox 3D model '{}' -> {} ({} bytes)", mname, out_luau, luau.len())),
+                Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
             }
         }
         "scene_filmstrip" => {

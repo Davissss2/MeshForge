@@ -50,7 +50,7 @@ Never stack raw sharp `box` primitives for realistic or stylized assets:
 4. **Pixel-Art / Voxel Icon Assets (`env icon`)**: Use `shade=unlit bloom=0 outline=0.032..0.042` + `tex=px:#pal0,#pal1,...|row0/row1...` (prefix `!#hex` for emissive pixels), orient diagonally on a root `pivot`, and verify with `meshforge exec "preset <name>" -o test.png --res 512` or `meshforge ui-grid armory_18 -o armory.png`.
 
 ## Animation, Rigging & Sculpting Commands
-- **Quadruped & Humanoid Presets**: `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave` (auto-adapts to humanoid, Roblox R15, Mixamo, and Quadruped skeletons).
+- **Humanoid, R6, R15 & Quadruped Presets**: `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave|dance` (auto-adapts to humanoid, Roblox R6, Roblox R15, Mixamo, and Quadruped skeletons). For Roblox R6 characters (`rig <id> r6`), attach every rigid limb with `attach <part> "<rig>:<bone>" keep` (never soft `bind all` which stretches blocky limbs). Roblox exports (`roblox-anim`) automatically run an **8-corner Ground-Plane Foot-Clamp solver** so feet never sink underground during grooves, squats, or walks while preserving airborne jumps!
 - **Clip Blending (Bone Masks)**: `clip_blend <out> <baseClip> <overlayClip> [mask=upper_body|lower_body|left_arm|right_arm|all] [w=1.0]` — merges clips & events (e.g. `walk` legs + `slash` torso).
 - **Morph & Camera Keyframes**: `key <obj> morph:<name> <t> <weight>` (exports glTF `weights` channel + live CPU deform) and `key cam pos|target|fov <t> <x,y,z>`.
 - **Pose Mirror & Key/Event Delete**: `pose <rig> mirror [l2r|r2l]`, `key del <target> <prop|all> <time>`, `event del <clip> <time> [name]`.

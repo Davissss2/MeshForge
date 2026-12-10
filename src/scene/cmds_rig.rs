@@ -133,10 +133,10 @@ impl SceneEngine {
 
     // --- Character Rigging, Auto-Skinning & 2-Bone IK ---
     pub(super) fn cmd_rig(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: rig <id> humanoid|r15|mixamo|quadruped|dragon|winged|serpent|mech|auto_fit|skin|root_motion|bone ...")?.clone();
+        let id = args.first().ok_or("usage: rig <id> humanoid|r6|r15|mixamo|quadruped|dragon|winged|serpent|mech|auto_fit|skin|root_motion|bone ...")?.clone();
         let sub = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "humanoid".into());
         match sub.as_str() {
-            "humanoid" | "biped" | "r15" | "roblox" | "mixamo" | "quadruped" | "quad"
+            "humanoid" | "biped" | "r6" | "roblox_r6" | "r15" | "roblox" | "mixamo" | "quadruped" | "quad"
             | "dragon" | "winged" | "serpent" | "tentacle" | "mech" => {
                 let mut h = match sub.as_str() {
                     s if s.starts_with("quad") => 1.1f32,
@@ -154,6 +154,7 @@ impl SceneEngine {
                     }
                 }
                 let rig = match sub.as_str() {
+                    "r6" | "roblox_r6" => RigDef::r6(&id, h, origin),
                     "r15" | "roblox" => RigDef::r15(&id, h, origin),
                     "mixamo" => RigDef::mixamo(&id, h, origin),
                     "dragon" | "winged" => RigDef::dragon(&id, h, origin),
