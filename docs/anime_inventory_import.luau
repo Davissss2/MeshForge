@@ -1,5 +1,5 @@
 -- =====================================================================
--- MeshForge 1-Click Roblox Studio UI Importer (Paste in Command Bar & Run)
+-- MeshForge 1-Click Responsive Roblox Studio UI Importer (Zero-Slop)
 -- UI: Anime Emerald Inventory (1024x600) | Press Play (F5) & tap G to toggle animations!
 -- =====================================================================
 local StarterGui = game:GetService("StarterGui")
@@ -21,8 +21,9 @@ local root = Instance.new("Frame")
 root.Name = "RootCanvas"
 root.AnchorPoint = Vector2.new(0.5, 0.5)
 root.Position = UDim2.fromScale(0.5, 0.5)
-root.Size = UDim2.fromScale(0.76, 0.82)
+root.Size = UDim2.fromScale(0.78, 0.84)
 root.BackgroundColor3 = Color3.fromRGB(7, 31, 7)
+root.BackgroundTransparency = 1
 root.BorderSizePixel = 0
 root.Parent = gui
 
@@ -30,15 +31,14 @@ local aspect = Instance.new("UIAspectRatioConstraint")
 aspect.AspectRatio = 1.7067
 aspect.Parent = root
 
+local sizeLim = Instance.new("UISizeConstraint")
+sizeLim.MinSize = Vector2.new(340, 220)
+sizeLim.MaxSize = Vector2.new(1240, 820)
+sizeLim.Parent = root
+
 local rootCorner = Instance.new("UICorner")
 rootCorner.CornerRadius = UDim.new(0, 10)
 rootCorner.Parent = root
-
-local rootStroke = Instance.new("UIStroke")
-rootStroke.Color = Color3.fromRGB(68, 242, 36)
-rootStroke.Thickness = 4
-rootStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-rootStroke.Parent = root
 
 local function addCorner(parent, px)
     if px and px > 0 then
@@ -57,10 +57,35 @@ local function addStroke(parent, col, thick, mode)
     s.Parent = parent
 end
 
+local function addStudOverlay(parent)
+    local ov = Instance.new("ImageLabel")
+    ov.Name = "StudTexture"
+    ov.Size = UDim2.fromScale(1, 1)
+    ov.BackgroundTransparency = 1
+    ov.Image = "rbxassetid://6372755229"
+    ov.ImageTransparency = 0.84
+    ov.ScaleType = Enum.ScaleType.Tile
+    ov.TileSize = UDim2.fromOffset(22, 22)
+    ov.ZIndex = parent.ZIndex
+    ov.Parent = parent
+end
+
+local function addGloss(parent)
+    local gl = Instance.new("Frame")
+    gl.Name = "TopGloss"
+    gl.Size = UDim2.fromScale(1, 0.26)
+    gl.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    gl.BackgroundTransparency = 0.82
+    gl.BorderSizePixel = 0
+    gl.ZIndex = parent.ZIndex
+    gl.Parent = parent
+    addCorner(gl, 5)
+end
+
 local function addGrad(parent, topCol, botCol, isRainbow)
     local g = Instance.new("UIGradient")
     if isRainbow then
-        g.Rotation = 0
+        g.Rotation = 12
         g.Color = ColorSequence.new({
             ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 42, 128)),
             ColorSequenceKeypoint.new(0.20, Color3.fromRGB(124, 58, 237)),
@@ -158,11 +183,20 @@ do
   addStroke(t, Color3.fromRGB(6, 22, 6), 2.5)
 end
 do
-  local f = makeEl("Frame", "search_box", 0.55273, 0.13000, 0.27344, 0.06667, 18)
-  f.BackgroundColor3 = Color3.fromRGB(255,255,255)
-  addCorner(f, 4)
-  addStroke(f, Color3.fromRGB(40, 136, 30), 2, Enum.ApplyStrokeMode.Border)
-  addGrad(f, Color3.fromRGB(8, 34, 8), Color3.fromRGB(4, 18, 4), false)
+  local tb = makeEl("TextBox", "search_box", 0.55273, 0.13000, 0.27344, 0.06667, 18)
+  tb.BackgroundColor3 = Color3.fromRGB(8, 34, 8)
+  tb.PlaceholderText = "Search......"
+  tb.Text = ""
+  tb.Font = Enum.Font.FredokaOne
+  tb.TextColor3 = Color3.fromRGB(235, 255, 235)
+  tb.PlaceholderColor3 = Color3.fromRGB(116, 156, 116)
+  tb.TextScaled = true
+  tb.TextXAlignment = Enum.TextXAlignment.Left
+  tb.ClearTextOnFocus = false
+  addCorner(tb, 4)
+  addStroke(tb, Color3.fromRGB(40, 136, 30), 2, Enum.ApplyStrokeMode.Border)
+  local pad = Instance.new("UIPadding", tb)
+  pad.PaddingLeft = UDim.new(0, 10); pad.PaddingRight = UDim.new(0, 8)
 end
 do
   local b = makeEl("TextButton", "btn_close", 0.89258, 0.04667, 0.07422, 0.10333, 19)
@@ -175,6 +209,7 @@ do
   addCorner(b, 4)
   addStroke(b, Color3.fromRGB(20, 4, 10), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(255, 42, 84), Color3.fromRGB(196, 13, 46), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "hover")
@@ -192,8 +227,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_263")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_12_inspect_3d.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_12_inspect_3d.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -316,6 +351,7 @@ do
   addCorner(b, 4)
   addStroke(b, Color3.fromRGB(14, 56, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(238, 255, 40), Color3.fromRGB(98, 226, 16), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "pulse")
@@ -326,6 +362,18 @@ do
   addCorner(f, 8)
   addStroke(f, Color3.fromRGB(34, 120, 24), 2, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(8, 34, 8), Color3.fromRGB(4, 17, 4), false)
+  local lbl = Instance.new("TextLabel", f)
+  lbl.Name = "Label"
+  lbl.Position = UDim2.fromScale(0.05, 0.14)
+  lbl.Size = UDim2.fromScale(0.90, 0.72)
+  lbl.BackgroundTransparency = 1
+  lbl.Text = "Inventory: 15/75"
+  lbl.Font = Enum.Font.FredokaOne
+  lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+  lbl.TextScaled = true
+  lbl.TextXAlignment = Enum.TextXAlignment.Left
+  lbl.ZIndex = 34
+  addStroke(lbl, Color3.fromRGB(16,8,4), 2)
 end
 do
   local f = makeEl("Frame", "grid_tray", 0.34766, 0.22333, 0.57031, 0.57667, 34)
@@ -348,8 +396,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_263")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_27_slot_ic_01.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_27_slot_ic_01.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -374,8 +422,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_56")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_29_slot_ic_02.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_29_slot_ic_02.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -400,8 +448,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_78")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_31_slot_ic_03.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_31_slot_ic_03.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -426,8 +474,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_35")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_33_slot_ic_04.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_33_slot_ic_04.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -452,8 +500,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_43")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_35_slot_ic_05.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_35_slot_ic_05.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -478,8 +526,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_33")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_37_slot_ic_06.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_37_slot_ic_06.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -504,8 +552,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_41")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_39_slot_ic_07.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_39_slot_ic_07.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -530,8 +578,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_75")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_41_slot_ic_08.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_41_slot_ic_08.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -556,8 +604,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_345")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_43_slot_ic_09.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_43_slot_ic_09.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -582,8 +630,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_342")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_45_slot_ic_10.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_45_slot_ic_10.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -608,8 +656,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_212")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_47_slot_ic_11.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_47_slot_ic_11.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -634,8 +682,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_218")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_49_slot_ic_12.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_49_slot_ic_12.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -660,8 +708,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_134")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_51_slot_ic_13.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_51_slot_ic_13.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -686,8 +734,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "armory_390")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_53_slot_ic_14.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_53_slot_ic_14.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -712,8 +760,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "pixel_cannon")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_55_slot_ic_15.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_55_slot_ic_15.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -775,6 +823,7 @@ do
   addCorner(b, 4)
   addStroke(b, Color3.fromRGB(14, 56, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(236, 255, 40), Color3.fromRGB(94, 224, 16), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "pulse")
@@ -790,6 +839,7 @@ do
   addCorner(b, 4)
   addStroke(b, Color3.fromRGB(44, 6, 10), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(255, 48, 64), Color3.fromRGB(194, 14, 30), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "hover")
@@ -900,11 +950,14 @@ for _, obj in ipairs(root:GetDescendants()) do
                 end
                 events.TabChanged:Fire(obj.Name)
             end)
-        elseif string.sub(obj.Name, 1, 8) == "btn_buy_" then
+        elseif string.sub(obj.Name, 1, 8) == "btn_buy_" or obj.Name == "btn_equip_best" or obj.Name == "btn_pickup_all" or obj.Name == "btn_display" then
             local origText = obj.Text
             obj.Activated:Connect(function()
                 events.PurchaseRequested:Fire(obj.Name)
-                obj.Text = "BOUGHT!"
+                obj.Text = (obj.Name == "btn_equip_best" and "EQUIPPED!")
+                    or (obj.Name == "btn_pickup_all" and "CLAIMED!")
+                    or (obj.Name == "btn_display" and "SHOWN!")
+                    or "BOUGHT!"
                 TweenService:Create(sc, TweenInfo.new(0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.12 }):Play()
                 task.delay(0.65, function()
                     obj.Text = origText
@@ -912,6 +965,16 @@ for _, obj in ipairs(root:GetDescendants()) do
                 end)
             end)
         end
+    elseif obj:IsA("TextBox") and string.find(string.lower(obj.Name), "search") then
+        obj:GetPropertyChangedSignal("Text"):Connect(function()
+            local q = string.lower(obj.Text or "")
+            for _, child in ipairs(root:GetChildren()) do
+                if string.sub(child.Name, 1, 5) == "slot_" or string.sub(child.Name, 1, 5) == "card_" then
+                    local nm = string.lower(child.Name .. " " .. tostring(child:GetAttribute("MeshForgePreset") or ""))
+                    child.Visible = (q == "" or string.find(nm, q, 1, true) ~= nil)
+                end
+            end
+        end)
     end
 end
 

@@ -1,5 +1,5 @@
 -- =====================================================================
--- MeshForge 1-Click Roblox Studio UI Importer (Paste in Command Bar & Run)
+-- MeshForge 1-Click Responsive Roblox Studio UI Importer (Zero-Slop)
 -- UI: Roblox Simulator Store (1120x720) | Press Play (F5) & tap G to toggle animations!
 -- =====================================================================
 local StarterGui = game:GetService("StarterGui")
@@ -21,8 +21,9 @@ local root = Instance.new("Frame")
 root.Name = "RootCanvas"
 root.AnchorPoint = Vector2.new(0.5, 0.5)
 root.Position = UDim2.fromScale(0.5, 0.5)
-root.Size = UDim2.fromScale(0.76, 0.82)
+root.Size = UDim2.fromScale(0.78, 0.84)
 root.BackgroundColor3 = Color3.fromRGB(99, 54, 25)
+root.BackgroundTransparency = 1
 root.BorderSizePixel = 0
 root.Parent = gui
 
@@ -30,15 +31,14 @@ local aspect = Instance.new("UIAspectRatioConstraint")
 aspect.AspectRatio = 1.5556
 aspect.Parent = root
 
+local sizeLim = Instance.new("UISizeConstraint")
+sizeLim.MinSize = Vector2.new(340, 220)
+sizeLim.MaxSize = Vector2.new(1240, 820)
+sizeLim.Parent = root
+
 local rootCorner = Instance.new("UICorner")
 rootCorner.CornerRadius = UDim.new(0, 10)
 rootCorner.Parent = root
-
-local rootStroke = Instance.new("UIStroke")
-rootStroke.Color = Color3.fromRGB(20, 11, 6)
-rootStroke.Thickness = 4
-rootStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-rootStroke.Parent = root
 
 local function addCorner(parent, px)
     if px and px > 0 then
@@ -57,10 +57,35 @@ local function addStroke(parent, col, thick, mode)
     s.Parent = parent
 end
 
+local function addStudOverlay(parent)
+    local ov = Instance.new("ImageLabel")
+    ov.Name = "StudTexture"
+    ov.Size = UDim2.fromScale(1, 1)
+    ov.BackgroundTransparency = 1
+    ov.Image = "rbxassetid://6372755229"
+    ov.ImageTransparency = 0.84
+    ov.ScaleType = Enum.ScaleType.Tile
+    ov.TileSize = UDim2.fromOffset(22, 22)
+    ov.ZIndex = parent.ZIndex
+    ov.Parent = parent
+end
+
+local function addGloss(parent)
+    local gl = Instance.new("Frame")
+    gl.Name = "TopGloss"
+    gl.Size = UDim2.fromScale(1, 0.26)
+    gl.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    gl.BackgroundTransparency = 0.82
+    gl.BorderSizePixel = 0
+    gl.ZIndex = parent.ZIndex
+    gl.Parent = parent
+    addCorner(gl, 5)
+end
+
 local function addGrad(parent, topCol, botCol, isRainbow)
     local g = Instance.new("UIGradient")
     if isRainbow then
-        g.Rotation = 0
+        g.Rotation = 12
         g.Color = ColorSequence.new({
             ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 42, 128)),
             ColorSequenceKeypoint.new(0.20, Color3.fromRGB(124, 58, 237)),
@@ -93,6 +118,7 @@ do
   addCorner(f, 6)
   addStroke(f, Color3.fromRGB(20, 11, 6), 4, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(104, 58, 27), Color3.fromRGB(69, 36, 14), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -101,6 +127,7 @@ do
   addCorner(f, 6)
   addStroke(f, Color3.fromRGB(20, 11, 6), 4, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(255, 207, 43), Color3.fromRGB(239, 130, 10), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -109,8 +136,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "shop_basket")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_03_header_basket.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_03_header_basket.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -143,6 +170,7 @@ do
   addCorner(b, 6)
   addStroke(b, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(212, 84, 255), Color3.fromRGB(141, 30, 212), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "hover")
@@ -158,6 +186,7 @@ do
   addCorner(b, 6)
   addStroke(b, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(56, 200, 255), Color3.fromRGB(18, 120, 220), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "hover")
@@ -173,6 +202,7 @@ do
   addCorner(b, 6)
   addStroke(b, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(255, 210, 43), Color3.fromRGB(232, 120, 8), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "hover")
@@ -188,6 +218,7 @@ do
   addCorner(b, 6)
   addStroke(b, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(255, 61, 50), Color3.fromRGB(185, 28, 28), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "hover")
@@ -198,6 +229,7 @@ do
   addCorner(f, 6)
   addStroke(f, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(86, 46, 20), Color3.fromRGB(61, 30, 11), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -206,6 +238,7 @@ do
   addCorner(f, 5)
   addStroke(f, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(210, 255, 43), Color3.fromRGB(111, 212, 0), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -224,6 +257,7 @@ do
   addCorner(f, 4)
   addStroke(f, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(66, 33, 14), Color3.fromRGB(45, 22, 9), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -232,6 +266,7 @@ do
   addCorner(f, 5)
   addStroke(f, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(207, 255, 46), Color3.fromRGB(75, 196, 0), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -247,8 +282,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "lucky_clover")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_15_clover_luck_1.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_15_clover_luck_1.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -301,6 +336,7 @@ do
   addCorner(b, 5)
   addStroke(b, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(255, 224, 51), Color3.fromRGB(239, 134, 8), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "pulse")
@@ -311,6 +347,7 @@ do
   addCorner(f, 5)
   addStroke(f, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(255, 226, 43), Color3.fromRGB(245, 124, 8), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -326,8 +363,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "lucky_clover")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_22_clover_luck_2.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_22_clover_luck_2.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -380,6 +417,7 @@ do
   addCorner(b, 5)
   addStroke(b, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(194, 255, 43), Color3.fromRGB(69, 191, 0), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "pulse")
@@ -390,6 +428,7 @@ do
   addCorner(f, 5)
   addStroke(f, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(224, 68, 255), Color3.fromRGB(124, 26, 212), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -405,8 +444,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "lucky_clover")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_29_clover_luck_3.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_29_clover_luck_3.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -459,6 +498,7 @@ do
   addCorner(b, 5)
   addStroke(b, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(194, 255, 43), Color3.fromRGB(69, 191, 0), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "pulse")
@@ -485,8 +525,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "lucky_clover")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_36_clover_luck_4.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_36_clover_luck_4.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -539,6 +579,7 @@ do
   addCorner(b, 5)
   addStroke(b, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(194, 255, 43), Color3.fromRGB(69, 191, 0), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "pulse")
@@ -549,6 +590,7 @@ do
   addCorner(f, 5)
   addStroke(f, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(224, 68, 255), Color3.fromRGB(155, 20, 212), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -567,6 +609,7 @@ do
   addCorner(f, 4)
   addStroke(f, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(66, 33, 14), Color3.fromRGB(45, 22, 9), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -602,8 +645,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "lucky_clover")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_46_clover_seed_secret.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_46_clover_seed_secret.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -636,6 +679,7 @@ do
   addCorner(b, 5)
   addStroke(b, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(255, 224, 51), Color3.fromRGB(239, 134, 8), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "pulse")
@@ -673,8 +717,8 @@ do
   ic.ScaleType = Enum.ScaleType.Fit
   ic:SetAttribute("MeshForgePreset", "lucky_clover")
   ic:SetAttribute("MeshForgeIconFile", "icons/layer_51_clover_seed_god.png")
-  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/icons/layer_51_clover_seed_god.png
   ic.Image = ""
+  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!
   local dot = Instance.new("Frame", ic)
   dot.Name = "PlaceholderGlow"
   dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -717,6 +761,7 @@ do
   addCorner(b, 5)
   addStroke(b, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(b, Color3.fromRGB(255, 224, 51), Color3.fromRGB(239, 134, 8), false)
+  addGloss(b)
   local pad = Instance.new("UIPadding", b)
   pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)
   b:SetAttribute("Anim", "pulse")
@@ -727,6 +772,7 @@ do
   addCorner(f, 5)
   addStroke(f, Color3.fromRGB(20, 11, 6), 3, Enum.ApplyStrokeMode.Border)
   addGrad(f, Color3.fromRGB(255, 226, 43), Color3.fromRGB(242, 146, 10), false)
+  addStudOverlay(f)
   f:SetAttribute("Pattern", "studs")
 end
 do
@@ -859,11 +905,14 @@ for _, obj in ipairs(root:GetDescendants()) do
                 end
                 events.TabChanged:Fire(obj.Name)
             end)
-        elseif string.sub(obj.Name, 1, 8) == "btn_buy_" then
+        elseif string.sub(obj.Name, 1, 8) == "btn_buy_" or obj.Name == "btn_equip_best" or obj.Name == "btn_pickup_all" or obj.Name == "btn_display" then
             local origText = obj.Text
             obj.Activated:Connect(function()
                 events.PurchaseRequested:Fire(obj.Name)
-                obj.Text = "BOUGHT!"
+                obj.Text = (obj.Name == "btn_equip_best" and "EQUIPPED!")
+                    or (obj.Name == "btn_pickup_all" and "CLAIMED!")
+                    or (obj.Name == "btn_display" and "SHOWN!")
+                    or "BOUGHT!"
                 TweenService:Create(sc, TweenInfo.new(0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.12 }):Play()
                 task.delay(0.65, function()
                     obj.Text = origText
@@ -871,6 +920,16 @@ for _, obj in ipairs(root:GetDescendants()) do
                 end)
             end)
         end
+    elseif obj:IsA("TextBox") and string.find(string.lower(obj.Name), "search") then
+        obj:GetPropertyChangedSignal("Text"):Connect(function()
+            local q = string.lower(obj.Text or "")
+            for _, child in ipairs(root:GetChildren()) do
+                if string.sub(child.Name, 1, 5) == "slot_" or string.sub(child.Name, 1, 5) == "card_" then
+                    local nm = string.lower(child.Name .. " " .. tostring(child:GetAttribute("MeshForgePreset") or ""))
+                    child.Visible = (q == "" or string.find(nm, q, 1, true) ~= nil)
+                end
+            end
+        end)
     end
 end
 

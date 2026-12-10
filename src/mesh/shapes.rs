@@ -275,6 +275,97 @@ pub(super) fn make_tube_from_points(pts: &[Vec3], radius: f32, rseg: u32, closed
     m
 }
 
+// Smooth Catmull-Rom 3D Tapered Spline Tube ("x,y,z,r|x,y,z,r|...") with parallel-transport frames & sealed caps
+pub(super) fn make_tapered_spline(spec: &str, rseg: u32) -> Mesh {
+    let mut raw_p: Vec<Vec3> = Vec::new();
+    let mut raw_r: Vec<f32> = Vec::new();
+    for tok in spec.split('|').filter(|s| !s.trim().is_empty()) {
+        let vals: Vec<f32> = tok.trim().split(',').filter_map(|v| v.trim().parse::<f32>().ok()).collect();
+        if vals.len() >= 3 {
+            raw_p.push(Vec3::new(vals[0], vals[1], vals[2]));
+            raw_r.push(vals.get(3).copied().unwrap_or(0.08).max(0.002));
+        }
+    }
+    if raw_p.len() < 2 {
+        return make_cylinder(0.05, 0.1, 1.0, rseg, 1);
+    }
+    let steps = 5usize;
+    let n_in = raw_p.len();
+    let mut pts: Vec<Vec3> = Vec::with_capacity((n_in - 1) * steps + 1);
+    let mut rads: Vec<f32> = Vec::with_capacity((n_in - 1) * steps + 1);
+    for i in 0..(n_in - 1) {
+        let p0 = raw_p[i.saturating_sub(1)];
+        let p1 = raw_p[i];
+        let p2 = raw_p[i + 1];
+        let p3 = raw_p[(i + 2).min(n_in - 1)];
+        let r0 = raw_r[i.saturating_sub(1)];
+        let r1 = raw_r[i];
+        let r2 = raw_r[i + 1];
+        let r3 = raw_r[(i + 2).min(n_in - 1)];
+        for s in 0..steps {
+            let t = s as f32 / steps as f32;
+            pts.push(catmull_rom(p0, p1, p2, p3, t));
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let rv = 0.5 * ((2.0 * r1) + (r2 - r0) * t + (2.0 * r0 - 5.0 * r1 + 4.0 * r2 - r3) * t2 + (-r0 + 3.0 * r1 - 3.0 * r2 + r3) * t3);
+            rads.push(rv.max(0.002));
+        }
+    }
+    pts.push(raw_p[n_in - 1]);
+    rads.push(raw_r[n_in - 1]);
+
+    let mut m = Mesh::new();
+    let n = pts.len();
+    let rs = rseg.clamp(6, 28);
+    let mut prev_tan = (pts[1] - pts[0]).norm();
+    let init_up = if prev_tan.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+    let mut side = prev_tan.cross(init_up).norm();
+
+    for i in 0..n {
+        let prev = pts[i.saturating_sub(1)];
+        let next = pts[(i + 1).min(n - 1)];
+        let tan = (next - prev).norm();
+        // Parallel-transport side vector to eliminate sudden flipping
+        let proj = side - tan * side.dot(tan);
+        if proj.len() > 1e-4 {
+            side = proj.norm();
+        } else {
+            let up = if tan.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+            side = tan.cross(up).norm();
+        }
+        prev_tan = tan;
+        let _ = prev_tan;
+        let binorm = side.cross(tan).norm();
+        let v = i as f32 / (n - 1).max(1) as f32;
+        let r = rads[i];
+        for j in 0..=rs {
+            let u = j as f32 / rs as f32;
+            let (sa, ca) = (u * TAU).sin_cos();
+            let dir = (side * ca + binorm * sa).norm();
+            m.push_vert(pts[i] + dir * r, dir, Vec2::new(u, v * 3.0));
+        }
+    }
+    let stride = rs + 1;
+    for i in 0..(n - 1) as u32 {
+        for j in 0..rs {
+            let a = i * stride + j;
+            m.push_quad(a, a + 1, a + stride + 1, a + stride);
+        }
+    }
+    // Seal start & end caps cleanly
+    for &(ring_i, flip) in &[(0usize, true), (n - 1, false)] {
+        let tan = if flip { (pts[0] - pts[1]).norm() } else { (pts[n - 1] - pts[n - 2]).norm() };
+        let ci = m.push_vert(pts[ring_i], tan, Vec2::new(0.5, 0.5));
+        let base = ring_i as u32 * stride;
+        for j in 0..rs {
+            if flip { m.push_tri(ci, base + j + 1, base + j); }
+            else { m.push_tri(ci, base + j, base + j + 1); }
+        }
+    }
+    m.compute_smooth_normals();
+    m
+}
+
 pub(super) fn make_terrain(w: f32, d: f32, amp: f32, scale: f32, seg: u32, seed: i32) -> Mesh {
     let mut m = make_plane(w, d, seg, seg);
     for p in &mut m.positions {

@@ -13,7 +13,8 @@ Never stack raw sharp `box` primitives for realistic or stylized assets:
 - **Hard-surface / Mechanical / Architecture**: Use `rbox w,h,d,bevel,seg` and `rcyl rt,rb,h,bevel,seg`. Chamfered edges catch specular highlights and separate parts visually.
 - **Vehicles / Fuselages / Curved Shells**: Use `loft "z0:x0,y0;...|z1:x0,y0;..." subdivZ` with 5–8 cross-section rings.
 - **Organic / Cartoon / Characters / Trees / Rocks**: Use `sdf "shape|s+k:shape|..." res` (Surface Nets with smooth-union `s+k` and smooth-subtract `s-k`).
-- **Cables / Handles / Pipes**: Use `tube "x0,y0,z0;x1,y1,z1;..." r seg` (auto-smoothed via Catmull-Rom).
+- **Curved Horns / Tails / Digitigrade Limbs / Wing Spars / Tentacles / Organic Branches**: Use `spline "x0,y0,z0,r0|x1,y1,z1,r1|..." [rseg]` (parallel-transport Catmull-Rom variable-radius tapered 3D tube with sealed caps — ZERO elbow seams, ZERO floating flat cone bases!).
+- **Cables / Handles / Pipes**: Use `tube "x0,y0,z0;x1,y1,z1;..." r seg` (constant radius).
 - **Precision Cutouts / Bores / Holes**: Use `bool sub <target> <cutter>` on clean `box`/`cyl` meshes, then frame cavities with `torus`/`rcyl` collars.
 - **Layout Without Math Errors**: Always use `palette <cyber|fantasy|scifi|gold_royal|dark_souls|pastel>` (6 coordinated PBR materials), `snap <A> to <B> <top|bottom|left|right|front|back|center> [gap=0]`, `mirror_obj <src> <dst> [x]`, `ring_array <src> <N> [r=1.5]`, `ground <id|all>`, `stack <top> on <base> [gap]`, `align <id> <tgt> xz`, `fit <id> w,h,d`, `scatter <src> on <surf> N seed smin,smax`, `forge <sword|gun|shield|tower|tree> [seed=42 style=fantasy]`, and finish with `cam auto [hero|front|side|top|icon]`.
 
@@ -52,4 +53,5 @@ Never stack raw sharp `box` primitives for realistic or stylized assets:
 - **Clip Blending (Bone Masks)**: `clip_blend <out> <baseClip> <overlayClip> [mask=upper_body|lower_body|left_arm|right_arm|all] [w=1.0]` — merges clips & events (e.g. `walk` legs + `slash` torso).
 - **Morph & Camera Keyframes**: `key <obj> morph:<name> <t> <weight>` (exports glTF `weights` channel + live CPU deform) and `key cam pos|target|fov <t> <x,y,z>`.
 - **Pose Mirror & Key/Event Delete**: `pose <rig> mirror [l2r|r2l]`, `key del <target> <prop|all> <time>`, `event del <clip> <time> [name]`.
+- **Rigid Bone Attachment Without Double-Offset**: Build accessories/heads/wings in world coordinates on a `pivot`, then run `attach <pivot> <rig:bone> keep` (auto-converts world `pos` to bone-local offset!). Always verify with `scene_audit` — it reports `unbound_animated` if any part was forgotten and would detach during rig animation!
 - **Symmetrical Sculpting**: `brush <obj> inflate|dent|smooth|grab @x,y,z r=0.4 s=0.08 sym=x`.

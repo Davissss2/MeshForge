@@ -8,7 +8,7 @@ mod roblox_script;
 mod templates;
 mod types;
 
-pub use roblox_script::{build_roblox_import_luau, build_roblox_studio_plugin_luau};
+pub use roblox_script::{build_roblox_import_luau, build_roblox_import_luau_with_assets, build_roblox_studio_plugin_luau};
 pub use templates::{get_ui_template, list_ui_templates};
 pub use types::{list_ui_themes, UiGridSpec, UiTheme};
 pub(crate) use img_decode::decode_png_rgba;
@@ -215,6 +215,54 @@ pub fn compute_ui_dimensions(spec: &UiGridSpec) -> (u32, u32) {
 pub fn export_roblox_luau(spec: &UiGridSpec) -> String {
     let (w, h) = compute_ui_dimensions(spec);
     build_roblox_import_luau(spec, w, h)
+}
+
+pub fn export_roblox_luau_with_cloud_upload(
+    spec: &UiGridSpec,
+    cfg: &crate::roblox_cloud::RobloxCloudConfig,
+) -> Result<(String, HashMap<String, String>), String> {
+    let (card_icons, layer_icons) = render_all_icons(spec);
+    let mut uploaded: HashMap<String, String> = HashMap::new();
+    for (idx, layer) in spec.layers.iter().enumerate() {
+        if !layer.visible || (layer.kind != "icon3d" && layer.kind != "image") { continue; }
+        let cache_key = layer.preset.clone().unwrap_or_else(|| layer.id.clone());
+        if let Some(existing_url) = uploaded.get(&cache_key).cloned() {
+            uploaded.insert(layer.id.clone(), existing_url);
+            continue;
+        }
+        if let Some(Some(icon)) = layer_icons.get(idx) {
+            let png = encode_png(icon.w, icon.h, &icon.rgba);
+            let res = crate::roblox_cloud::upload_asset_bytes(
+                cfg,
+                &format!("MeshForge_{}", cache_key),
+                "Image",
+                &format!("{}.png", cache_key),
+                "image/png",
+                &png,
+            )?;
+            uploaded.insert(cache_key, res.rbx_url.clone());
+            uploaded.insert(layer.id.clone(), res.rbx_url);
+        }
+    }
+    for (idx, card) in spec.cards.iter().enumerate() {
+        let key = card.preset.clone().unwrap_or_else(|| format!("card_{}", idx + 1));
+        if uploaded.contains_key(&key) { continue; }
+        if let Some(icon) = card_icons.get(idx) {
+            let png = encode_png(icon.w, icon.h, &icon.rgba);
+            let res = crate::roblox_cloud::upload_asset_bytes(
+                cfg,
+                &format!("MeshForge_{}", key),
+                "Image",
+                &format!("{}.png", key),
+                "image/png",
+                &png,
+            )?;
+            uploaded.insert(key, res.rbx_url);
+        }
+    }
+    let (w, h) = compute_ui_dimensions(spec);
+    let luau = build_roblox_import_luau_with_assets(spec, w, h, &uploaded);
+    Ok((luau, uploaded))
 }
 
 pub fn render_ui_animated_gif(spec: &UiGridSpec, frames: u32, fps: u32) -> Vec<u8> {

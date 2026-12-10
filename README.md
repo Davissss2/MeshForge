@@ -50,9 +50,14 @@ Raw 3D formats (`.obj`, `.gltf`, Blender scripts) explode LLM context windows an
 
 > **100% Pure Rust · 0 GPU · 0 Blender · 0 Figma · 0 External Assets.** Every UI screen, icon sheet, animated GIF, spritesheet, VFX flipbook, rigged character, PBR sphere, and path-traced render below was generated directly by `meshforge.exe`.
 
-### 1. Figma-Style Game UI Maker & Live 3D Icon Sheets
+### 1. Figma-to-Roblox Zero-Slop Game UI Maker & 3D Icon Sheets
 
-Design complete **inventories, armory shops, HUDs, and hero loot cards** with **real transparent-alpha 3D models** rendered in parallel by Rust — with smart magenta snap guides, `HBox`/`VBox` auto-layout, `radial` cooldown gauges, rounded SDF panels, custom PNG `image` layers, 1:1 reference onion-skin overlay, and 1-click export to **Godot 4 (`godot_ui.tscn`)**, **Roblox (`roblox_ui.rbxmx`)**, and **Unity (`unity_ui.uxml` + `unity_ui.uss`)**:
+Design complete **Roblox Simulator stores, Anime slanted inventories, weapon armories, HUDs, and hero loot cards** with **real transparent-alpha 3D models**, Lego-stud & diagonal-stripe patterns, live rainbow spectrum animations, `skew_px` comic ribbons, and **1-Click Roblox Studio Import** (Command Bar `.luau` + **Live Auto-Sync Roblox Studio Plugin** + **Roblox Open Cloud Assets API v1** auto-uploader that injects live `rbxassetid://` URLs directly into responsive `ScreenGui` + `TweenService` `UIAnimator`!), plus **Godot 4 (`.tscn`)** and **Unity (`.uxml`/`.uss`)**:
+
+| Roblox Simulator Store (`ui-grid roblox_store`) | Anime Emerald Inventory (`ui-grid anime_inventory`) |
+| :---: | :---: |
+| <img src="docs/demo-ui-roblox-store.png" width="440" alt="Roblox Simulator Store UI with 3D Clovers, Studs & Rainbow Card" /> | <img src="docs/demo-ui-anime-inventory.png" width="440" alt="Anime Emerald Slanted Inventory UI with 15 3D Icons" /> |
+| *Wooden stud frame + 3D basket & clovers + animated Rainbow card + `TweenService` Luau* | *Skewed `ANIME` ribbon + halftone frame + 5x3 striped 3D slots + working `TextBox` search* |
 
 | 6x3 Pixel Armory Grid (`ui-grid armory_18`) | Complete Armory Shop HUD (`ui-grid armory_shop_hud`) |
 | :---: | :---: |
@@ -63,6 +68,18 @@ Design complete **inventories, armory shops, HUDs, and hero loot cards** with **
 | :---: | :---: |
 | <img src="docs/demo-ui-boss-hud.png" width="520" alt="1280x720 In-Game Action Boss HUD" /> | <img src="docs/demo-ui-hero-card.png" width="275" alt="Hero Loot Card Modal with 3D Ice Broadsword" /> |
 | *1280x720 HUD with HP/Shield/Ult bars, Wave/Score badge & 4 hotbar 3D slots* | *Freeform `panel` + `badge` + giant `icon3d` + stat `bar`s + glossy CTA `button`s* |
+
+**1-Click Figma-to-Roblox Workflow (Zero Slop, 100% Responsive):**
+```powershell
+# 1) Generate responsive animated Roblox Studio Luau + Live Auto-Sync Studio Plugin + GIF preview
+meshforge ui-grid roblox_store -o store.png --gif store.gif --roblox roblox_import.luau --roblox-plugin MeshForgeUIImporter.luau
+
+# 2) Auto-upload all 3D icons to Roblox Open Cloud Assets API v1 -> injects real rbxassetid:// URLs (hash-cached!)
+$env:ROBLOX_API_KEY="..."; $env:ROBLOX_CREATOR_ID="12345678"
+meshforge roblox-push roblox_store --out roblox_import.luau
+```
+- **Paste & Run**: Paste `roblox_import.luau` into **Roblox Studio -> Command Bar** -> spawns responsive `ScreenGui` (`UIAspectRatioConstraint` + `UISizeConstraint` + `UIStroke` + `UICorner` + `UIGradient` + Studs tile overlay) with embedded `LocalScript` `UIAnimator` (`TweenService` pop-in, hover spring, click squish, rainbow shimmer, bobbing icons, live Search filter & `StoreEvents`).
+- **Live Auto-Sync Plugin**: Drop `MeshForgeUIImporter.luau` into `%LOCALAPPDATA%\Roblox\Plugins\` and enable **Live Auto-Sync: ON** — every edit from Studio or an AI agent via MCP (`roblox_ui_export`) updates inside Roblox Studio automatically!
 
 ### 2. AI Superpowers, Pure-Rust GIF89a & Animated Spritesheets
 

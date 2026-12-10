@@ -1,5 +1,6 @@
-// Direct Figma-Style Roblox Studio UI Importer (.luau Command Bar + Studio Plugin + Animated .rbxmx)
+// Direct Figma-Style Roblox Studio UI Importer (.luau Command Bar + Live-Sync Studio Plugin + Animated .rbxmx)
 
+use std::collections::HashMap;
 use crate::textures::hex_to_rgb_f32;
 use super::engine_export::grid_start_y;
 use super::types::UiGridSpec;
@@ -151,11 +152,14 @@ for _, obj in ipairs(root:GetDescendants()) do
                 end
                 events.TabChanged:Fire(obj.Name)
             end)
-        elseif string.sub(obj.Name, 1, 8) == "btn_buy_" then
+        elseif string.sub(obj.Name, 1, 8) == "btn_buy_" or obj.Name == "btn_equip_best" or obj.Name == "btn_pickup_all" or obj.Name == "btn_display" then
             local origText = obj.Text
             obj.Activated:Connect(function()
                 events.PurchaseRequested:Fire(obj.Name)
-                obj.Text = "BOUGHT!"
+                obj.Text = (obj.Name == "btn_equip_best" and "EQUIPPED!")
+                    or (obj.Name == "btn_pickup_all" and "CLAIMED!")
+                    or (obj.Name == "btn_display" and "SHOWN!")
+                    or "BOUGHT!"
                 TweenService:Create(sc, TweenInfo.new(0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.12 }):Play()
                 task.delay(0.65, function()
                     obj.Text = origText
@@ -163,6 +167,16 @@ for _, obj in ipairs(root:GetDescendants()) do
                 end)
             end)
         end
+    elseif obj:IsA("TextBox") and string.find(string.lower(obj.Name), "search") then
+        obj:GetPropertyChangedSignal("Text"):Connect(function()
+            local q = string.lower(obj.Text or "")
+            for _, child in ipairs(root:GetChildren()) do
+                if string.sub(child.Name, 1, 5) == "slot_" or string.sub(child.Name, 1, 5) == "card_" then
+                    local nm = string.lower(child.Name .. " " .. tostring(child:GetAttribute("MeshForgePreset") or ""))
+                    child.Visible = (q == "" or string.find(nm, q, 1, true) ~= nil)
+                end
+            end
+        end)
     end
 end
 
@@ -188,14 +202,23 @@ end)
 "#;
 
 pub fn build_roblox_import_luau(spec: &UiGridSpec, sheet_w: u32, sheet_h: u32) -> String {
+    build_roblox_import_luau_with_assets(spec, sheet_w, sheet_h, &HashMap::new())
+}
+
+pub fn build_roblox_import_luau_with_assets(
+    spec: &UiGridSpec,
+    sheet_w: u32,
+    sheet_h: u32,
+    asset_map: &HashMap<String, String>,
+) -> String {
     let sw = sheet_w.max(1) as f32;
     let sh = sheet_h.max(1) as f32;
     let aspect = sw / sh;
-    let mut out = String::with_capacity(8192);
+    let mut out = String::with_capacity(9600);
 
     out.push_str(&format!(
         r#"-- =====================================================================
--- MeshForge 1-Click Roblox Studio UI Importer (Paste in Command Bar & Run)
+-- MeshForge 1-Click Responsive Roblox Studio UI Importer (Zero-Slop)
 -- UI: {title} ({w}x{h}) | Press Play (F5) & tap G to toggle animations!
 -- =====================================================================
 local StarterGui = game:GetService("StarterGui")
@@ -217,8 +240,9 @@ local root = Instance.new("Frame")
 root.Name = "RootCanvas"
 root.AnchorPoint = Vector2.new(0.5, 0.5)
 root.Position = UDim2.fromScale(0.5, 0.5)
-root.Size = UDim2.fromScale(0.76, 0.82)
+root.Size = UDim2.fromScale(0.78, 0.84)
 root.BackgroundColor3 = {root_bg}
+root.BackgroundTransparency = {root_trans}
 root.BorderSizePixel = 0
 root.Parent = gui
 
@@ -226,15 +250,14 @@ local aspect = Instance.new("UIAspectRatioConstraint")
 aspect.AspectRatio = {aspect:.4}
 aspect.Parent = root
 
+local sizeLim = Instance.new("UISizeConstraint")
+sizeLim.MinSize = Vector2.new(340, 220)
+sizeLim.MaxSize = Vector2.new(1240, 820)
+sizeLim.Parent = root
+
 local rootCorner = Instance.new("UICorner")
 rootCorner.CornerRadius = UDim.new(0, 10)
 rootCorner.Parent = root
-
-local rootStroke = Instance.new("UIStroke")
-rootStroke.Color = {root_brd}
-rootStroke.Thickness = 4
-rootStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-rootStroke.Parent = root
 
 local function addCorner(parent, px)
     if px and px > 0 then
@@ -253,10 +276,35 @@ local function addStroke(parent, col, thick, mode)
     s.Parent = parent
 end
 
+local function addStudOverlay(parent)
+    local ov = Instance.new("ImageLabel")
+    ov.Name = "StudTexture"
+    ov.Size = UDim2.fromScale(1, 1)
+    ov.BackgroundTransparency = 1
+    ov.Image = "rbxassetid://6372755229"
+    ov.ImageTransparency = 0.84
+    ov.ScaleType = Enum.ScaleType.Tile
+    ov.TileSize = UDim2.fromOffset(22, 22)
+    ov.ZIndex = parent.ZIndex
+    ov.Parent = parent
+end
+
+local function addGloss(parent)
+    local gl = Instance.new("Frame")
+    gl.Name = "TopGloss"
+    gl.Size = UDim2.fromScale(1, 0.26)
+    gl.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    gl.BackgroundTransparency = 0.82
+    gl.BorderSizePixel = 0
+    gl.ZIndex = parent.ZIndex
+    gl.Parent = parent
+    addCorner(gl, 5)
+end
+
 local function addGrad(parent, topCol, botCol, isRainbow)
     local g = Instance.new("UIGradient")
     if isRainbow then
-        g.Rotation = 0
+        g.Rotation = 12
         g.Color = ColorSequence.new({{
             ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 42, 128)),
             ColorSequenceKeypoint.new(0.20, Color3.fromRGB(124, 58, 237)),
@@ -289,7 +337,7 @@ end
         h = sheet_h,
         gui_name = luau_str(&spec.title),
         root_bg = luau_c3(&spec.theme.outer_bg, "#5c3318"),
-        root_brd = luau_c3(&spec.theme.outer_border_hi, "#140b06"),
+        root_trans = if matches!(spec.theme.name.as_str(), "roblox_sim" | "anime_emerald") { "1" } else { "0" },
         aspect = aspect,
     ));
 
@@ -328,6 +376,14 @@ end
         let is_rb = l.pattern == "rainbow";
 
         match l.kind.as_str() {
+            "panel" if l.id.to_lowercase().contains("search") => {
+                out.push_str(&format!(
+                    "do\n  local tb = makeEl(\"TextBox\", {}, {:.5}, {:.5}, {:.5}, {:.5}, {})\n  tb.BackgroundColor3 = {}\n  tb.PlaceholderText = {}\n  tb.Text = \"\"\n  tb.Font = Enum.Font.FredokaOne\n  tb.TextColor3 = Color3.fromRGB(235, 255, 235)\n  tb.PlaceholderColor3 = {}\n  tb.TextScaled = true\n  tb.TextXAlignment = Enum.TextXAlignment.Left\n  tb.ClearTextOnFocus = false\n  addCorner(tb, {})\n  addStroke(tb, {}, {}, Enum.ApplyStrokeMode.Border)\n  local pad = Instance.new(\"UIPadding\", tb)\n  pad.PaddingLeft = UDim.new(0, 10); pad.PaddingRight = UDim.new(0, 8)\nend\n",
+                    luau_str(&lname), xs, ys, ws, hs, z,
+                    luau_c3(&l.bg_top, "#082208"), luau_str(&l.text), luau_c3(&l.fg, "#749c74"),
+                    rad, luau_c3(&l.border, "#28881e"), stroke
+                ));
+            }
             "panel" => {
                 out.push_str(&format!(
                     "do\n  local f = makeEl(\"Frame\", {}, {:.5}, {:.5}, {:.5}, {:.5}, {})\n  f.BackgroundColor3 = Color3.fromRGB(255,255,255)\n  addCorner(f, {})\n  addStroke(f, {}, {}, Enum.ApplyStrokeMode.Border)\n  addGrad(f, {}, {}, {})\n",
@@ -336,11 +392,20 @@ end
                     luau_c3(&l.bg_top, &spec.theme.card_bg_top), luau_c3(&l.bg_bot, &spec.theme.card_bg_bot),
                     if is_rb { "true" } else { "false" },
                 ));
+                if l.pattern == "studs" {
+                    out.push_str("  addStudOverlay(f)\n");
+                }
                 if !l.pattern.is_empty() {
                     out.push_str(&format!("  f:SetAttribute(\"Pattern\", {})\n", luau_str(&l.pattern)));
                 }
                 if !l.anim.is_empty() {
                     out.push_str(&format!("  f:SetAttribute(\"Anim\", {})\n", luau_str(&l.anim)));
+                }
+                if !l.text.is_empty() {
+                    out.push_str(&format!(
+                        "  local lbl = Instance.new(\"TextLabel\", f)\n  lbl.Name = \"Label\"\n  lbl.Position = UDim2.fromScale(0.05, 0.14)\n  lbl.Size = UDim2.fromScale(0.90, 0.72)\n  lbl.BackgroundTransparency = 1\n  lbl.Text = {}\n  lbl.Font = Enum.Font.FredokaOne\n  lbl.TextColor3 = {}\n  lbl.TextScaled = true\n  lbl.TextXAlignment = Enum.TextXAlignment.Left\n  lbl.ZIndex = {}\n  addStroke(lbl, Color3.fromRGB(16,8,4), 2)\n",
+                        luau_str(&l.text), luau_c3(&l.fg, "#ffffff"), z + 1
+                    ));
                 }
                 if !l.sub_text.is_empty() {
                     out.push_str(&format!(
@@ -352,7 +417,7 @@ end
             }
             "button" => {
                 out.push_str(&format!(
-                    "do\n  local b = makeEl(\"TextButton\", {}, {:.5}, {:.5}, {:.5}, {:.5}, {})\n  b.BackgroundColor3 = Color3.fromRGB(255,255,255)\n  b.AutoButtonColor = false\n  b.Text = {}\n  b.Font = Enum.Font.FredokaOne\n  b.TextColor3 = {}\n  b.TextScaled = true\n  addCorner(b, {})\n  addStroke(b, {}, {}, Enum.ApplyStrokeMode.Border)\n  addGrad(b, {}, {}, {})\n  local pad = Instance.new(\"UIPadding\", b)\n  pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)\n",
+                    "do\n  local b = makeEl(\"TextButton\", {}, {:.5}, {:.5}, {:.5}, {:.5}, {})\n  b.BackgroundColor3 = Color3.fromRGB(255,255,255)\n  b.AutoButtonColor = false\n  b.Text = {}\n  b.Font = Enum.Font.FredokaOne\n  b.TextColor3 = {}\n  b.TextScaled = true\n  addCorner(b, {})\n  addStroke(b, {}, {}, Enum.ApplyStrokeMode.Border)\n  addGrad(b, {}, {}, {})\n  addGloss(b)\n  local pad = Instance.new(\"UIPadding\", b)\n  pad.PaddingLeft = UDim.new(0, 6); pad.PaddingRight = UDim.new(0, 6); pad.PaddingTop = UDim.new(0, 4); pad.PaddingBottom = UDim.new(0, 4)\n",
                     luau_str(&lname), xs, ys, ws, hs, z,
                     luau_str(&l.text), luau_c3(&l.fg, "#ffffff"), rad,
                     luau_c3(&l.border, "#140b06"), stroke,
@@ -393,12 +458,23 @@ end
             "icon3d" | "image" => {
                 let preset_name = l.preset.as_deref().unwrap_or("icon");
                 let icon_file = format!("icons/layer_{:02}_{}.png", idx + 1, lname);
+                let live_rbx = asset_map
+                    .get(&l.id)
+                    .or_else(|| asset_map.get(preset_name))
+                    .map(|s| s.as_str())
+                    .unwrap_or("");
                 let fallback_col = if preset_name.contains("clover") { "Color3.fromRGB(72, 245, 38)" } else if preset_name.contains("basket") { "Color3.fromRGB(239, 32, 44)" } else { "Color3.fromRGB(56, 189, 248)" };
                 out.push_str(&format!(
-                    "do\n  local ic = makeEl(\"ImageLabel\", {}, {:.5}, {:.5}, {:.5}, {:.5}, {})\n  ic.BackgroundTransparency = 1\n  ic.ScaleType = Enum.ScaleType.Fit\n  ic:SetAttribute(\"MeshForgePreset\", {})\n  ic:SetAttribute(\"MeshForgeIconFile\", {})\n  -- Replace Image below with your uploaded rbxassetid:// from meshforge_ui_pack.zip/{}\n  ic.Image = \"\"\n  local dot = Instance.new(\"Frame\", ic)\n  dot.Name = \"PlaceholderGlow\"\n  dot.AnchorPoint = Vector2.new(0.5, 0.5)\n  dot.Position = UDim2.fromScale(0.5, 0.5)\n  dot.Size = UDim2.fromScale(0.72, 0.72)\n  dot.BackgroundColor3 = {}\n  dot.BorderSizePixel = 0\n  addCorner(dot, 99)\n  addStroke(dot, Color3.fromRGB(12, 24, 8), 2, Enum.ApplyStrokeMode.Border)\n",
+                    "do\n  local ic = makeEl(\"ImageLabel\", {}, {:.5}, {:.5}, {:.5}, {:.5}, {})\n  ic.BackgroundTransparency = 1\n  ic.ScaleType = Enum.ScaleType.Fit\n  ic:SetAttribute(\"MeshForgePreset\", {})\n  ic:SetAttribute(\"MeshForgeIconFile\", {})\n  ic.Image = {}\n",
                     luau_str(&lname), xs, ys, ws, hs, z,
-                    luau_str(preset_name), luau_str(&icon_file), icon_file, fallback_col
+                    luau_str(preset_name), luau_str(&icon_file), luau_str(live_rbx)
                 ));
+                if live_rbx.is_empty() {
+                    out.push_str(&format!(
+                        "  -- Tip: run `meshforge roblox-push` with ROBLOX_API_KEY to auto-populate rbxassetid:// here!\n  local dot = Instance.new(\"Frame\", ic)\n  dot.Name = \"PlaceholderGlow\"\n  dot.AnchorPoint = Vector2.new(0.5, 0.5)\n  dot.Position = UDim2.fromScale(0.5, 0.5)\n  dot.Size = UDim2.fromScale(0.72, 0.72)\n  dot.BackgroundColor3 = {}\n  dot.BorderSizePixel = 0\n  addCorner(dot, 99)\n  addStroke(dot, Color3.fromRGB(12, 24, 8), 2, Enum.ApplyStrokeMode.Border)\n",
+                        fallback_col
+                    ));
+                }
                 if !l.anim.is_empty() {
                     out.push_str(&format!("  ic:SetAttribute(\"Anim\", {})\n", luau_str(&l.anim)));
                 }
@@ -499,6 +575,35 @@ end
 
 liveBtn.Click:Connect(function() pullAndRun("/api/ui/roblox.luau") end)
 panelBtn.Click:Connect(function() widget.Enabled = not widget.Enabled end)
+
+-- Figma-Style Live Auto-Sync Watch Loop (auto-imports whenever AI or Studio updates the UI!)
+local autoSync = false
+local lastVer = ""
+local syncBtn = Instance.new("TextButton", bg)
+syncBtn.Size = UDim2.new(1, 0, 0, 32)
+syncBtn.BackgroundColor3 = Color3.fromRGB(36, 46, 66)
+syncBtn.TextColor3 = Color3.fromRGB(220, 235, 255)
+syncBtn.Font = Enum.Font.GothamBold
+syncBtn.TextSize = 13
+syncBtn.Text = "Live Auto-Sync: OFF"
+Instance.new("UICorner", syncBtn).CornerRadius = UDim.new(0, 6)
+syncBtn.Activated:Connect(function()
+    autoSync = not autoSync
+    syncBtn.Text = autoSync and "Live Auto-Sync: ON (Watching AI)" or "Live Auto-Sync: OFF"
+    syncBtn.BackgroundColor3 = autoSync and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(36, 46, 66)
+end)
+task.spawn(function()
+    while true do
+        task.wait(1.5)
+        if autoSync then
+            local ok, ver = pcall(function() return HttpService:GetAsync(urlBox.Text .. "/api/ui/version") end)
+            if ok and ver ~= "" and ver ~= lastVer then
+                lastVer = ver
+                pullAndRun("/api/ui/roblox.luau")
+            end
+        end
+    end
+end)
 
 local templates = {
     { id = "roblox_store", label = "Import Roblox Store (Animated)", col = Color3.fromRGB(234, 138, 12) },

@@ -13,9 +13,14 @@ use crate::game_export::{export_game_dir, export_game_zip};
 use crate::pathtrace::pathtrace_png_ex;
 use crate::presets::list_presets;
 use crate::render::{render_anim_gif, render_anim_spritesheet_png, render_png_ex, render_sheet_png};
+use crate::roblox_cloud::{upload_file_to_roblox, RobloxCloudConfig};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{encode_png, generate_texture_maps, TextureRecipe};
-use crate::ui_maker::{decode_png_rgba, export_ui_pack_zip, get_ui_template, render_ui_grid_png, UiGridSpec, UiTheme};
+use crate::ui_maker::{
+    build_roblox_studio_plugin_luau, decode_png_rgba, export_roblox_luau,
+    export_roblox_luau_with_cloud_upload, export_ui_pack_zip, get_ui_template,
+    render_ui_animated_gif, render_ui_grid_png, UiGridSpec, UiTheme,
+};
 use crate::vfx::{render_vfx_flipbook_png, vfx_template_stack};
 
 fn url_encode(s: &str) -> String {
@@ -174,16 +179,46 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "scene_ui_grid",
-                "description": "Render a Figma-style Game UI screen/grid PNG or complete UI icon pack ZIP (templates: armory_18 | armory_shop_hud | rpg_bag | sci_fi_armory | boss_hud | item_card_hero, or custom spec_json with header/tabs/footer/cards/layers).",
+                "description": "Render Figma-style Game UI PNG/GIF or complete pack ZIP (templates: roblox_store | anime_inventory | armory_18 | armory_shop_hud | rpg_bag | sci_fi_armory | boss_hud | item_card_hero, or custom spec_json).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "template": { "type": "string", "description": "UI template: armory_18 | armory_shop_hud | rpg_bag | sci_fi_armory | boss_hud | item_card_hero" },
-                        "theme": { "type": "string", "description": "Optional theme override: pixel_armory | rpg_bronze | cyber_hud | tactical_dark | pastel_arcade | clean_pro" },
+                        "template": { "type": "string", "description": "UI template: roblox_store | anime_inventory | armory_18 | armory_shop_hud | rpg_bag | sci_fi_armory | boss_hud | item_card_hero" },
+                        "theme": { "type": "string", "description": "Optional theme override: roblox_sim | anime_emerald | pixel_armory | rpg_bronze | cyber_hud | tactical_dark | pastel_arcade | clean_pro" },
                         "spec_json": { "type": "string", "description": "Optional full UiGridSpec JSON string for custom Figma-style UIs" },
-                        "path": { "type": "string", "description": "Output .png or .zip file path" },
+                        "path": { "type": "string", "description": "Output .png, .gif, or .zip file path" },
                         "cols": { "type": "integer", "description": "Optional column count override" },
                         "cell": { "type": "integer", "description": "Optional card pixel size (default 224)" }
+                    },
+                    "required": ["path"]
+                }
+            },
+            {
+                "name": "roblox_ui_export",
+                "description": "Zero-slop Roblox UI exporter: generates responsive animated ScreenGui (.luau + TweenService UIAnimator), optionally uploads all 3D icons via Roblox Open Cloud API (ROBLOX_API_KEY + ROBLOX_CREATOR_ID) to inject live rbxassetid:// URLs, and pushes live to Roblox Studio Plugin Auto-Sync when --live is active.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "template": { "type": "string", "description": "UI template: roblox_store | anime_inventory | armory_shop_hud | boss_hud | rpg_bag | item_card_hero" },
+                        "spec_json": { "type": "string", "description": "Optional custom UiGridSpec JSON" },
+                        "out_luau": { "type": "string", "description": "Output .luau path (default roblox_import.luau)" },
+                        "out_plugin": { "type": "string", "description": "Optional path to also write MeshForgeUIImporter.luau Roblox Studio Plugin" },
+                        "upload_assets": { "type": "boolean", "description": "Upload 3D icons to Roblox Open Cloud API and embed live rbxassetid:// URLs (default false)" },
+                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID env)" },
+                        "is_group": { "type": "boolean", "description": "Use groupId instead of userId (default false)" }
+                    }
+                }
+            },
+            {
+                "name": "roblox_upload_asset",
+                "description": "Upload a local .png/.jpg (UI icon/decal/spritesheet) or .glb/.fbx (3D model/rig) directly to Roblox Open Cloud Assets API v1 and return its live rbxassetid://<ID> (content-hash cached).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Local file path (.png, .jpg, .glb, .fbx)" },
+                        "display_name": { "type": "string", "description": "Optional Roblox asset display name" },
+                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID env)" },
+                        "is_group": { "type": "boolean", "description": "Use groupId instead of userId (default false)" }
                     },
                     "required": ["path"]
                 }
@@ -512,12 +547,77 @@ pub(crate) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
             }
             let bytes = if path.to_lowercase().ends_with(".zip") {
                 export_ui_pack_zip(&spec)
+            } else if path.to_lowercase().ends_with(".gif") {
+                render_ui_animated_gif(&spec, 16, 12)
             } else {
                 render_ui_grid_png(&spec)
             };
             match fs::write(path, &bytes) {
                 Ok(_) => tool_ok(format!("Generated UI '{}' -> {} ({} bytes, {} cards, {} layers)", tpl, path, bytes.len(), spec.cards.len(), spec.layers.len())),
                 Err(e) => tool_err(format!("Write error: {}", e)),
+            }
+        }
+        "roblox_ui_export" => {
+            let tpl = args.get("template").and_then(|v| v.as_str()).unwrap_or("roblox_store");
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or("roblox_import.luau");
+            let upload = args.get("upload_assets").and_then(|v| v.as_bool()).unwrap_or(false);
+            let spec = if let Some(raw) = args.get("spec_json").and_then(|v| v.as_str()) {
+                match serde_json::from_str::<UiGridSpec>(raw) {
+                    Ok(s) => s,
+                    Err(e) => return tool_err(format!("Invalid spec_json: {}", e)),
+                }
+            } else {
+                match get_ui_template(tpl) {
+                    Some(s) => s,
+                    None => return tool_err(format!("Unknown UI template '{}'", tpl)),
+                }
+            };
+            // Push to running MeshForge Studio --live server so Roblox Plugin Auto-Sync picks it up immediately
+            if let Some(addr) = live_addr {
+                if let Ok(body) = serde_json::to_vec(&spec) {
+                    let _ = http_call(addr, "POST", "/api/ui/roblox.luau", "application/json", Some(&body));
+                }
+            }
+            let (luau, uploaded_count) = if upload {
+                let cid = args.get("creator_id").and_then(|v| v.as_str());
+                let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
+                let cfg = match RobloxCloudConfig::from_env_or(None, cid, is_grp) {
+                    Ok(c) => c,
+                    Err(e) => return tool_err(e),
+                };
+                match export_roblox_luau_with_cloud_upload(&spec, &cfg) {
+                    Ok((code, map)) => (code, map.len()),
+                    Err(e) => return tool_err(format!("Roblox cloud upload failed: {}", e)),
+                }
+            } else {
+                (export_roblox_luau(&spec), 0)
+            };
+            if let Err(e) = fs::write(out_luau, &luau) {
+                return tool_err(format!("Failed writing {}: {}", out_luau, e));
+            }
+            if let Some(ppath) = args.get("out_plugin").and_then(|v| v.as_str()) {
+                let _ = fs::write(ppath, build_roblox_studio_plugin_luau());
+            }
+            tool_ok(format!(
+                "Exported responsive animated Roblox Luau -> {} ({} bytes, uploaded_icons={})",
+                out_luau, luau.len(), uploaded_count
+            ))
+        }
+        "roblox_upload_asset" => {
+            let path = match args.get("path").and_then(|v| v.as_str()) {
+                Some(p) => p,
+                None => return tool_err("Missing required 'path'".into()),
+            };
+            let display_name = args.get("display_name").and_then(|v| v.as_str());
+            let cid = args.get("creator_id").and_then(|v| v.as_str());
+            let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
+            let cfg = match RobloxCloudConfig::from_env_or(None, cid, is_grp) {
+                Ok(c) => c,
+                Err(e) => return tool_err(e),
+            };
+            match upload_file_to_roblox(&cfg, std::path::Path::new(path), display_name) {
+                Ok(res) => tool_ok(format!("Uploaded {} -> {} (assetId={}, cached={})", path, res.rbx_url, res.asset_id, res.cached)),
+                Err(e) => tool_err(e),
             }
         }
         "scene_spritesheet" => {

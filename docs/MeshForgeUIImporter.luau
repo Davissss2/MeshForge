@@ -82,6 +82,35 @@ end
 liveBtn.Click:Connect(function() pullAndRun("/api/ui/roblox.luau") end)
 panelBtn.Click:Connect(function() widget.Enabled = not widget.Enabled end)
 
+-- Figma-Style Live Auto-Sync Watch Loop (auto-imports whenever AI or Studio updates the UI!)
+local autoSync = false
+local lastVer = ""
+local syncBtn = Instance.new("TextButton", bg)
+syncBtn.Size = UDim2.new(1, 0, 0, 32)
+syncBtn.BackgroundColor3 = Color3.fromRGB(36, 46, 66)
+syncBtn.TextColor3 = Color3.fromRGB(220, 235, 255)
+syncBtn.Font = Enum.Font.GothamBold
+syncBtn.TextSize = 13
+syncBtn.Text = "Live Auto-Sync: OFF"
+Instance.new("UICorner", syncBtn).CornerRadius = UDim.new(0, 6)
+syncBtn.Activated:Connect(function()
+    autoSync = not autoSync
+    syncBtn.Text = autoSync and "Live Auto-Sync: ON (Watching AI)" or "Live Auto-Sync: OFF"
+    syncBtn.BackgroundColor3 = autoSync and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(36, 46, 66)
+end)
+task.spawn(function()
+    while true do
+        task.wait(1.5)
+        if autoSync then
+            local ok, ver = pcall(function() return HttpService:GetAsync(urlBox.Text .. "/api/ui/version") end)
+            if ok and ver ~= "" and ver ~= lastVer then
+                lastVer = ver
+                pullAndRun("/api/ui/roblox.luau")
+            end
+        end
+    end
+end)
+
 local templates = {
     { id = "roblox_store", label = "Import Roblox Store (Animated)", col = Color3.fromRGB(234, 138, 12) },
     { id = "anime_inventory", label = "Import Anime Emerald Inventory", col = Color3.fromRGB(46, 204, 34) },

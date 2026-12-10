@@ -209,9 +209,20 @@ impl SceneEngine {
     }
 
     pub(super) fn cmd_attach(&mut self, args: &[String]) -> Result<(), String> {
-        let obj_id = args.first().ok_or("usage: attach <objId> <rigId:boneName|none>")?;
+        let obj_id = args.first().ok_or("usage: attach <objId> <rigId:boneName|none> [keep]")?;
         let target = args.get(1).map(|s| s.as_str()).unwrap_or("none");
+        let keep_world = args.get(2).map(|s| s.eq_ignore_ascii_case("keep") || s.eq_ignore_ascii_case("world")).unwrap_or(false);
+        let bone_head = if keep_world && target != "none" && target != "-" {
+            target.split_once(':').and_then(|(rid, bname)| {
+                self.state.rigs.get(rid).and_then(|r| r.bones.iter().find(|b| b.name == bname).map(|b| b.head))
+            })
+        } else {
+            None
+        };
         let obj = self.state.objects.iter_mut().find(|o| o.id == *obj_id).ok_or("object not found")?;
+        if let Some(bh) = bone_head {
+            obj.pos = [obj.pos[0] - bh[0], obj.pos[1] - bh[1], obj.pos[2] - bh[2]];
+        }
         obj.rig_attach = if target == "none" || target == "-" { None } else { Some(target.to_string()) };
         // Remove from skinned bindings if rigidly attached
         for rig in self.state.rigs.values_mut() {

@@ -2,6 +2,7 @@
 
 use serde_json::json;
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::render::{render_anim_gif, render_anim_spritesheet_png, render_icon_png_alpha};
@@ -16,6 +17,15 @@ use crate::ui_maker::{
 fn active_ui_spec() -> &'static RwLock<Option<UiGridSpec>> {
     static ACTIVE: OnceLock<RwLock<Option<UiGridSpec>>> = OnceLock::new();
     ACTIVE.get_or_init(|| RwLock::new(None))
+}
+
+static UI_LIVE_VERSION: AtomicU64 = AtomicU64::new(1);
+
+fn set_active_ui(spec: UiGridSpec) {
+    if let Ok(mut g) = active_ui_spec().write() {
+        *g = Some(spec);
+        UI_LIVE_VERSION.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 use super::{read_eng, send_download, send_response};
@@ -155,7 +165,7 @@ pub(super) fn try_handle_ui_route(
                     return true;
                 }
             };
-            if let Ok(mut g) = active_ui_spec().write() { *g = Some(spec.clone()); }
+            set_active_ui(spec.clone());
             let png = render_ui_grid_png(&spec);
             send_response(stream, "200 OK", "image/png", &png, origin);
             true
@@ -169,7 +179,7 @@ pub(super) fn try_handle_ui_route(
                     return true;
                 }
             };
-            if let Ok(mut g) = active_ui_spec().write() { *g = Some(spec.clone()); }
+            set_active_ui(spec.clone());
             let frames = query.iter().find(|(k, _)| k == "frames").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(16);
             let fps = query.iter().find(|(k, _)| k == "fps").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(12);
             let gif = render_ui_animated_gif(&spec, frames, fps);
@@ -197,9 +207,14 @@ pub(super) fn try_handle_ui_route(
                     return true;
                 }
             };
-            if let Ok(mut g) = active_ui_spec().write() { *g = Some(spec.clone()); }
+            set_active_ui(spec.clone());
             let luau = export_roblox_luau(&spec);
             send_response(stream, "200 OK", "text/plain; charset=utf-8", luau.as_bytes(), origin);
+            true
+        }
+        ("GET", "/api/ui/version") => {
+            let v = UI_LIVE_VERSION.load(Ordering::Relaxed).to_string();
+            send_response(stream, "200 OK", "text/plain; charset=utf-8", v.as_bytes(), origin);
             true
         }
         ("GET", "/api/ui/roblox-plugin.luau") => {
@@ -299,7 +314,7 @@ pub(super) fn try_handle_ui_route(
                     return true;
                 }
             };
-            if let Ok(mut g) = active_ui_spec().write() { *g = Some(spec.clone()); }
+            set_active_ui(spec.clone());
             let zip = export_ui_pack_zip(&spec);
             send_download(stream, "meshforge_ui_pack.zip", "application/zip", &zip, origin);
             true

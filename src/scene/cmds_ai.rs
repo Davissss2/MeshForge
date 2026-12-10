@@ -369,8 +369,13 @@ impl SceneEngine {
         let mut total_tris = 0usize;
         let mut floating: Vec<String> = Vec::new();
         let mut out_of_view: Vec<String> = Vec::new();
+        let mut unbound_animated: Vec<String> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
         let mut objects_info: Vec<Value> = Vec::with_capacity(built.len());
+        let has_rig_anim = !self.state.rigs.is_empty() && !self.state.clips.is_empty();
+        let bound_ids: std::collections::HashSet<&str> = self.state.rigs.values()
+            .flat_map(|r| r.bindings.iter().map(|s| s.as_str()))
+            .collect();
 
         for (o, m, wm) in &built {
             let tris = m.indices.len() / 3;
@@ -394,6 +399,9 @@ impl SceneEngine {
             if mn.y > 0.12 && o.parent.is_none() && o.rig_attach.is_none() && !o.kind.starts_with("vfx_") && o.kind != "plane" {
                 floating.push(format!("{} (min_y={})", o.id, fmt_f(mn.y)));
             }
+            if has_rig_anim && mn.y > 0.12 && o.parent.is_none() && o.rig_attach.is_none() && !bound_ids.contains(o.id.as_str()) && !o.kind.starts_with("vfx_") && o.kind != "plane" && o.kind != "terrain" {
+                unbound_animated.push(o.id.clone());
+            }
             objects_info.push(json!({
                 "id": o.id, "kind": o.kind, "tris": tris, "in_view": in_view,
                 "min": [mn.x, mn.y, mn.z], "max": [mx.x, mx.y, mx.z]
@@ -407,6 +415,9 @@ impl SceneEngine {
         if !floating.is_empty() {
             warnings.push(format!("Floating objects above Y=0: {:?} -> fix: `ground all` or `snap <A> to <B> top`", floating));
         }
+        if !unbound_animated.is_empty() {
+            warnings.push(format!("Unbound parts will detach during rig animation: {:?} -> fix: `bind <id> <rig>` or `attach <id> <rig:bone> keep`", unbound_animated));
+        }
         if total_tris > 20000 {
             warnings.push(format!("Total tris {} exceeds Roblox 20k budget -> fix: `mod <id> decimate:0.5`", total_tris));
         }
@@ -418,6 +429,7 @@ impl SceneEngine {
             "roblox_budget_ok": total_tris <= 20000,
             "out_of_view": out_of_view,
             "floating": floating,
+            "unbound_animated": unbound_animated,
             "warnings": warnings,
             "objects": objects_info
         })

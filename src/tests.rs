@@ -586,10 +586,16 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let ztxt = String::from_utf8_lossy(&zip);
         assert!(ztxt.contains("roblox_import.luau") && ztxt.contains("MeshForgeRobloxPlugin.luau") && ztxt.contains("roblox_ui.rbxmx"));
 
-        // 3. Verify anime_inventory slanted emerald template
+        // 3. Verify anime_inventory slanted emerald template + spline + attach keep + MCP roblox tools
         let anime = crate::ui_maker::get_ui_template("anime_inventory").expect("anime_inventory template");
         assert_eq!(anime.theme.name, "anime_emerald");
         assert!(anime.layers.iter().any(|l| l.skew_px > 0));
         let apng = crate::ui_maker::render_ui_grid_png(&anime);
         assert!(apng.len() > 20_000 && &apng[0..4] == b"\x89PNG");
+
+        let mut sp_eng = SceneEngine::empty();
+        let rep = sp_eng.exec("spline horn \"0,0,0,0.1|0.2,0.4,-0.2,0.05|0.3,0.7,-0.4,0.005\" 10; rig q quadruped; pivot g @0,1.2,0.8; attach g q:head keep");
+        assert!(rep.errors.is_empty(), "spline/attach keep errors: {:?}", rep.errors);
+        let list = crate::mcp::handle_rpc_line(&mut sp_eng, None, r#"{"jsonrpc":"2.0","id":19,"method":"tools/list"}"#).unwrap().to_string();
+        assert!(list.contains("roblox_ui_export") && list.contains("roblox_upload_asset"));
     }

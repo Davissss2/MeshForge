@@ -12,6 +12,7 @@ mod pathtrace;
 mod presets;
 mod render;
 mod rig;
+mod roblox_cloud;
 mod scene;
 mod sdf;
 mod server;
@@ -46,7 +47,8 @@ USAGE:
                                             Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
   meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--dur 2.0]
                                             Export AAA layered VFX spritesheet / flipbook atlas PNG
-  meshforge ui-grid [template|spec.json] [-o out.png] [--gif anim.gif] [--roblox import.luau] [--roblox-plugin plugin.luau] [--theme roblox_sim|pixel_armory|...] [--cols 6] [--cell 224] [--zip pack.zip]
+  meshforge ui-grid [template|spec.json] [-o out.png] [--gif anim.gif] [--roblox import.luau] [--roblox-plugin plugin.luau] [--theme roblox_sim|anime_emerald|...] [--cols 6] [--cell 224] [--zip pack.zip]
+  meshforge roblox-push <template|spec.json|file.png|file.glb> [--out import.luau] [--api-key KEY] [--creator-id ID] [--group]
                                             Headless Figma-style Game UI composer & icon pack exporter (armory_18|armory_shop_hud|rpg_bag|sci_fi_armory|boss_hud|item_card_hero)
   meshforge spritesheet [-i in.mforge | --preset hero_rig] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]
                                             Export animated clip spritesheet or 360-degree turntable PNG (alpha transparent by default)
@@ -586,6 +588,50 @@ fn main() {
                 process::exit(1);
             }
             println!("GIF {} ({}x{}, {}f @ {}fps, {} bytes)", out_gif, res, h, frames, fps, gif.len());
+        }
+        "roblox-push" => {
+            let target = args.get(2).map(|s| s.as_str()).unwrap_or("roblox_store");
+            let mut out_luau = "roblox_import.luau".to_string();
+            let mut api_key: Option<String> = None;
+            let mut creator_id: Option<String> = None;
+            let mut is_group = false;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" | "--out" => { i += 1; if let Some(v) = args.get(i) { out_luau = v.clone(); } }
+                    "--api-key" => { i += 1; api_key = args.get(i).cloned(); }
+                    "--creator-id" => { i += 1; creator_id = args.get(i).cloned(); }
+                    "--group" => is_group = true,
+                    _ => {}
+                }
+                i += 1;
+            }
+            let cfg = match roblox_cloud::RobloxCloudConfig::from_env_or(api_key.as_deref(), creator_id.as_deref(), is_group) {
+                Ok(c) => c,
+                Err(e) => { eprintln!("{}", e); process::exit(1); }
+            };
+            let p = std::path::Path::new(target);
+            let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+            if p.exists() && matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "glb" | "fbx") {
+                match roblox_cloud::upload_file_to_roblox(&cfg, p, None) {
+                    Ok(res) => println!("ROBLOX-UPLOAD {} -> {} (cached={})", target, res.rbx_url, res.cached),
+                    Err(e) => { eprintln!("Roblox upload error: {}", e); process::exit(1); }
+                }
+            } else {
+                let spec = if p.exists() {
+                    let raw = fs::read_to_string(p).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1); });
+                    serde_json::from_str::<ui_maker::UiGridSpec>(&raw).unwrap_or_else(|e| { eprintln!("{}", e); process::exit(1); })
+                } else {
+                    ui_maker::get_ui_template(target).unwrap_or_else(|| { eprintln!("Unknown UI template '{}'", target); process::exit(1); })
+                };
+                match ui_maker::export_roblox_luau_with_cloud_upload(&spec, &cfg) {
+                    Ok((luau, map)) => {
+                        if let Err(e) = fs::write(&out_luau, &luau) { eprintln!("{}", e); process::exit(1); }
+                        println!("ROBLOX-PUSH {} ({} uploaded icons -> {})", target, map.len(), out_luau);
+                    }
+                    Err(e) => { eprintln!("Roblox push error: {}", e); process::exit(1); }
+                }
+            }
         }
         "mcp" => {
             let mut live_addr: Option<String> = None;

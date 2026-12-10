@@ -196,6 +196,9 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
             let smooth = resample_catmull(&raw, 6, false);
             make_tube_from_points(&smooth, param_f(params, 1, 0.1), param_u(params, 2, 14, 4, 24), false)
         }
+        "spline" | "taper_tube" => {
+            make_tapered_spline(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 12, 6, 28))
+        }
         "terrain" => make_terrain(
             param_f(params, 0, 8.0), param_f(params, 1, param_f(params, 0, 8.0)),
             param_f(params, 2, 1.2), param_f(params, 3, 0.45), param_u(params, 4, 32, 4, 64), param_f(params, 5, 1.0) as i32
