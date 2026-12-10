@@ -308,7 +308,9 @@ fn tools_list() -> &'static Value {
                     "properties": {
                         "clip": { "type": "string", "description": "Clip name (defaults to active timeline clip)" },
                         "target": { "type": "string", "description": "Target NPC/Skinned Model name in Workspace (empty = auto-detect)" },
-                        "dest": { "type": "string", "description": "Destination: 'npc' (default, AnimSaves) | 'replicated' (direct ReplicatedStorage.Animations without manual selection)" },
+                        "dest": { "type": "string", "description": "Destination: 'npc' (default, AnimSaves) | 'replicated' (direct ReplicatedStorage.<dest_folder> without manual selection)" },
+                        "dest_folder": { "type": "string", "description": "Custom ReplicatedStorage folder/path when dest='replicated' (default 'Animations', e.g. 'AnimationSources' or 'Shared.AnimationSources')" },
+                        "rig_type": { "type": "string", "description": "Optional rig type override when importing poses_json: auto | r6 | r15" },
                         "ease": { "type": "string", "description": "Default easing curve: cubic_in_out | elastic | constant | linear" },
                         "poses_json": { "type": "string", "description": "Optional reference/video keyframe pose JSON array to import directly before exporting" },
                         "polaris_module": { "type": "boolean", "description": "Emit --!strict Luau ModuleScript ready for `polaris push` (default false)" },
@@ -976,9 +978,16 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let looping = args.get("looping").and_then(|v| v.as_bool()).unwrap_or(true);
             let auto_play = args.get("auto_play").and_then(|v| v.as_bool()).unwrap_or(true);
             let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
-            let dest_rep = args.get("dest").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("replicated")).unwrap_or(polaris_root.is_some());
+            let dest_folder = args.get("dest_folder")
+                .or_else(|| args.get("folder"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string());
+            let dest_rep = args.get("dest").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("replicated"))
+                .unwrap_or(polaris_root.is_some() || dest_folder.is_some());
             let polaris = args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some());
             let default_ease = args.get("ease").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let rig_type_hint = args.get("rig_type").and_then(|v| v.as_str()).unwrap_or("auto").to_lowercase();
             let default_anim_path = if let Some(pr) = polaris_root {
                 let cn = clip.filter(|s| !s.is_empty()).unwrap_or("ActiveClip");
                 std::path::Path::new(pr).join("src/Shared/Animations").join(format!("{}.luau", cn)).to_string_lossy().to_string()
@@ -988,36 +997,106 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_anim_path);
             let out_rbxmx = args.get("out_rbxmx").and_then(|v| v.as_str());
 
-            let mut imported_clip_name: Option<String> = None;
-            if let Some(pjson) = args.get("poses_json").and_then(|v| v.as_str()) {
-                let rig_name = engine.state.rigs.keys().next().cloned().unwrap_or_else(|| "r".into());
-                let cname = clip.unwrap_or("ref_imported");
-                match crate::anim::import_poses_from_json(cname, &rig_name, pjson) {
-                    Ok(c) => {
-                        engine.state.clips.insert(cname.to_string(), c);
-                        engine.state.timeline.active_clip = cname.to_string();
-                        imported_clip_name = Some(cname.to_string());
-                    }
-                    Err(e) => return tool_err(e),
-                }
-            }
-            let eff_clip = imported_clip_name.as_deref().or(clip);
             let anim_opts = crate::game_export::RobloxAnimExportOptions {
                 dest_replicated: dest_rep,
+                dest_folder: dest_folder.clone(),
                 polaris_module: polaris,
                 default_ease,
             };
-            let luau_res = match live_addr {
-                Some(addr) if !dest_rep && !polaris && imported_clip_name.is_none() => {
-                    let q = format!(
-                        "/api/anim/roblox.luau?target={}&fps={}&loop={}&play={}{}",
-                        target, fps, if looping { 1 } else { 0 }, if auto_play { 1 } else { 0 },
-                        eff_clip.map(|c| format!("&clip={}", c)).unwrap_or_default()
-                    );
-                    http_call(addr, "GET", &q, "text/plain", None)
-                        .map(|b| (eff_clip.unwrap_or("active").to_string(), String::from_utf8_lossy(&b).to_string()))
+
+            let mut synth_override: Option<(crate::rig::RigDef, crate::anim::AnimClip)> = None;
+            let mut imported_clip_name: Option<String> = None;
+            if let Some(pjson) = args.get("poses_json").and_then(|v| v.as_str()) {
+                // Inspect bone names in poses_json so R6/R15 poses never silently bind to an unrelated rig (e.g. boss_dragon)!
+                let mut pose_bones: Vec<String> = Vec::new();
+                if let Ok(val) = serde_json::from_str::<Value>(pjson) {
+                    let arr = val.as_array().or_else(|| val.get("frames").and_then(|v| v.as_array()));
+                    if let Some(frames) = arr {
+                        for fr in frames {
+                            for key in ["bones", "pos"] {
+                                if let Some(obj) = fr.get(key).and_then(|v| v.as_object()) {
+                                    for bname in obj.keys() {
+                                        if !pose_bones.contains(bname) { pose_bones.push(bname.clone()); }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                _ => crate::game_export::export_scene_roblox_anim_luau_ex(engine, eff_clip, fps, looping, target, auto_play, &anim_opts),
+                let scene_rig_matches = engine.state.rigs.values().next().map(|r| {
+                    pose_bones.is_empty() || pose_bones.iter().any(|bn| r.bone_index(bn).is_some())
+                }).unwrap_or(false);
+
+                let cname = clip.unwrap_or("ref_imported");
+                if scene_rig_matches && rig_type_hint == "auto" {
+                    let rig_name = engine.state.rigs.keys().next().cloned().unwrap_or_else(|| "r".into());
+                    match crate::anim::import_poses_from_json(cname, &rig_name, pjson) {
+                        Ok(c) => {
+                            engine.state.clips.insert(cname.to_string(), c);
+                            engine.state.timeline.active_clip = cname.to_string();
+                            imported_clip_name = Some(cname.to_string());
+                        }
+                        Err(e) => return tool_err(e),
+                    }
+                } else {
+                    let looks_r15 = rig_type_hint == "r15" || pose_bones.iter().any(|b| {
+                        matches!(b.as_str(), "UpperTorso" | "LowerTorso" | "RightUpperArm" | "LeftUpperArm" | "RightUpperLeg" | "LeftUpperLeg")
+                    });
+                    let looks_r6 = rig_type_hint == "r6" || pose_bones.iter().any(|b| {
+                        matches!(b.as_str(), "Torso" | "Right Arm" | "Left Arm" | "Right Leg" | "Left Leg" | "Head")
+                    });
+                    let rig_id = "__poses_rig";
+                    let mut rig = if looks_r15 {
+                        crate::rig::RigDef::r15(rig_id, 1.75, [0.0, 0.0, 0.0])
+                    } else if looks_r6 {
+                        crate::rig::RigDef::r6(rig_id, 1.75, [0.0, 0.0, 0.0])
+                    } else {
+                        let mut custom = crate::rig::RigDef::empty(rig_id, [0.0, 0.0, 0.0]);
+                        custom.bones.push(crate::rig::BoneDef {
+                            name: "HumanoidRootPart".into(), parent: None,
+                            head: [0.0, 0.9, 0.0], tail: [0.0, 1.1, 0.0], rot: [0.0; 3],
+                            pos_offset: [0.0; 3],
+                        });
+                        custom
+                    };
+                    // Ensure any extra custom Skinned Mesh bone names in poses_json also exist in the rig
+                    for bn in &pose_bones {
+                        if rig.bone_index(bn).is_none() {
+                            let par = rig.bones.first().map(|b| b.name.clone());
+                            rig.bones.push(crate::rig::BoneDef {
+                                name: bn.clone(), parent: par,
+                                head: [0.0, 1.0, 0.0], tail: [0.0, 1.2, 0.0], rot: [0.0; 3],
+                                pos_offset: [0.0; 3],
+                            });
+                        }
+                    }
+                    match crate::anim::import_poses_from_json(cname, rig_id, pjson) {
+                        Ok(c) => {
+                            synth_override = Some((rig, c));
+                        }
+                        Err(e) => return tool_err(e),
+                    }
+                }
+            }
+            let eff_clip = imported_clip_name.as_deref().or(clip);
+            let luau_res = if let Some((ref srig, ref sclip)) = synth_override {
+                Ok((
+                    sclip.name.clone(),
+                    crate::game_export::build_roblox_anim_luau_ex(srig, sclip, fps, looping, target, auto_play, &anim_opts),
+                ))
+            } else {
+                match live_addr {
+                    Some(addr) if !dest_rep && !polaris && imported_clip_name.is_none() => {
+                        let q = format!(
+                            "/api/anim/roblox.luau?target={}&fps={}&loop={}&play={}{}",
+                            target, fps, if looping { 1 } else { 0 }, if auto_play { 1 } else { 0 },
+                            eff_clip.map(|c| format!("&clip={}", c)).unwrap_or_default()
+                        );
+                        http_call(addr, "GET", &q, "text/plain", None)
+                            .map(|b| (eff_clip.unwrap_or("active").to_string(), String::from_utf8_lossy(&b).to_string()))
+                    }
+                    _ => crate::game_export::export_scene_roblox_anim_luau_ex(engine, eff_clip, fps, looping, target, auto_play, &anim_opts),
+                }
             };
             match luau_res {
                 Ok((cname, luau)) => {
@@ -1029,14 +1108,24 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     }
                     let mut extra = String::new();
                     if let Some(rxp) = out_rbxmx {
-                        if let Ok((_, xml)) = crate::game_export::export_scene_roblox_anim_rbxmx(engine, eff_clip, fps) {
+                        let xml_res = if let Some((ref srig, ref sclip)) = synth_override {
+                            Ok((sclip.name.clone(), crate::game_export::build_keyframe_sequence_rbxmx(srig, sclip, fps)))
+                        } else {
+                            crate::game_export::export_scene_roblox_anim_rbxmx(engine, eff_clip, fps)
+                        };
+                        if let Ok((_, xml)) = xml_res {
                             let _ = fs::write(rxp, &xml);
                             extra = format!(" + {}", rxp);
                         }
                     }
+                    let dest_lbl = if dest_rep {
+                        format!("ReplicatedStorage.{}", dest_folder.as_deref().unwrap_or("Animations"))
+                    } else {
+                        "AnimSaves".to_string()
+                    };
                     tool_ok(format!(
                         "Exported Roblox anim '{}' -> {}{} ({} bytes, dest={}, polaris={})",
-                        cname, out_luau, extra, luau.len(), if dest_rep { "ReplicatedStorage.Animations" } else { "AnimSaves" }, polaris
+                        cname, out_luau, extra, luau.len(), dest_lbl, polaris
                     ))
                 }
                 Err(e) => tool_err(e),

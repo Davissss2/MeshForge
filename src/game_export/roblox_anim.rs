@@ -362,7 +362,8 @@ fn luau_str(s: &str) -> String {
 
 #[derive(Clone, Debug, Default)]
 pub struct RobloxAnimExportOptions {
-    pub dest_replicated: bool, // true -> export KeyframeSequence straight to ReplicatedStorage.Animations
+    pub dest_replicated: bool, // true -> export KeyframeSequence straight to ReplicatedStorage.<dest_folder>
+    pub dest_folder: Option<String>, // custom ReplicatedStorage subfolder/path (default "Animations", e.g. "AnimationSources")
     pub polaris_module: bool,  // true -> emit --!strict ModuleScript ready for `polaris push`
     pub default_ease: Option<String>,
 }
@@ -397,6 +398,10 @@ pub fn build_roblox_anim_luau_ex(
     if opts.polaris_module {
         out.push_str("--!strict\n-- MeshForge Polaris Animation Module (Motor6D + Skinned Mesh Bone.Transform + Real Easing)\nlocal AnimAsset = {}\n\nfunction AnimAsset.Build(targetParent: Instance?): KeyframeSequence\n");
     }
+    let dest_folder = opts.dest_folder.as_deref()
+        .map(|s| s.trim().trim_start_matches("ReplicatedStorage.").trim_start_matches("ReplicatedStorage/"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Animations");
     out.push_str(&format!(
         "-- MeshForge Roblox Animation Importer (R6/R15 Motor6D + Skinned Mesh Bone.Transform + CubicInOut/Elastic/Constant Easing)\n\
          -- Clip: {} | Duration: {:.2}s | Frames: {} | Target: {} | ReplicatedStorage: {}\n\
@@ -405,17 +410,19 @@ pub fn build_roblox_anim_luau_ex(
          local LOOPED = {}\n\
          local AUTO_PLAY = {}\n\
          local DEST_REPLICATED = {}\n\
+         local DEST_FOLDER = {}\n\
          local POLARIS_MODE = {}\n\
          local DURATION = {:.4}\n\n\
          local FRAMES = {{\n",
         safe_clip, dur, times.len(),
-        if opts.dest_replicated { "ReplicatedStorage.Animations" } else if target_npc.is_empty() { "<auto>" } else { target_npc },
+        if opts.dest_replicated { format!("ReplicatedStorage.{}", dest_folder) } else if target_npc.is_empty() { "<auto>".to_string() } else { target_npc.to_string() },
         opts.dest_replicated,
         luau_str(&safe_clip),
         luau_str(target_npc),
         if looping { "true" } else { "false" },
         if auto_play && !opts.dest_replicated && !opts.polaris_module { "true" } else { "false" },
         if opts.dest_replicated { "true" } else { "false" },
+        luau_str(dest_folder),
         if opts.polaris_module { "true" } else { "false" },
         dur,
     ));
@@ -602,16 +609,22 @@ if not allParts[rootName] then
     end
 end
 
--- Destination: ReplicatedStorage.Animations (direct/Polaris) OR npc.AnimSaves
+-- Destination: ReplicatedStorage.<DEST_FOLDER> (supports dotted paths e.g. "AnimationSources" or "Shared.AnimationSources") OR npc.AnimSaves
 local destContainer
 if DEST_REPLICATED or not npc then
-    local animFolder = ReplicatedStorage:FindFirstChild("Animations")
-    if not animFolder then
-        animFolder = Instance.new("Folder")
-        animFolder.Name = "Animations"
-        animFolder.Parent = ReplicatedStorage
+    local cur = ReplicatedStorage
+    for _, seg in ipairs(string.split(string.gsub(DEST_FOLDER ~= "" and DEST_FOLDER or "Animations", "/", "."), ".")) do
+        if seg ~= "" then
+            local nxt = cur:FindFirstChild(seg)
+            if not nxt then
+                nxt = Instance.new("Folder")
+                nxt.Name = seg
+                nxt.Parent = cur
+            end
+            cur = nxt
+        end
     end
-    destContainer = animFolder
+    destContainer = cur
 else
     local animSaves = npc:FindFirstChild("AnimSaves")
     if not animSaves then

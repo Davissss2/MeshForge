@@ -229,7 +229,11 @@ pub fn import_poses_from_json(clip_name: &str, rig_name: &str, raw_json: &str) -
     let mut max_t = 0.5f32;
     let mut clip = AnimClip::new(clip_name, 1.0);
     for fr in frames {
-        let t = fr.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        let t = fr
+            .get("time")
+            .or_else(|| fr.get("t"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as f32;
         max_t = max_t.max(t);
         let ease = fr.get("ease").and_then(|v| v.as_str()).unwrap_or("cubic_in_out");
         if let Some(bones) = fr.get("bones").and_then(|v| v.as_object()) {

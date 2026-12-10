@@ -119,22 +119,24 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             let plank_off_u = hash2(col_mod + 19, row_mod + 3, seed + 47) * 3.7;
             let plank_off_v = hash2(col_mod + 5, row_mod + 23, seed + 59) * 2.9;
 
-            // Organic elliptical knots per plank that deflect grain & darken knot heartwood
-            let has_knot = hash2(col_mod + 11, row_mod + 41, seed + 73) > 0.36;
+            // Organic elliptical knots (~78% of planks) with symmetric grain wrapping around the knot + dark heartwood rings
+            let has_knot = hash2(col_mod + 11, row_mod + 41, seed + 73) > 0.22;
             let kx = 0.24 + hash2(col_mod + 29, row_mod + 13, seed + 83) * 0.52;
-            let ky = 0.22 + hash2(col_mod + 37, row_mod + 17, seed + 97) * 0.56;
-            let dx_k = (fx - kx) * 1.0;
-            let dy_k = (fy - ky) * 0.28;
+            let ky = 0.20 + hash2(col_mod + 37, row_mod + 17, seed + 97) * 0.60;
+            let dx_k = fx - kx;
+            let dy_k = (fy - ky) * 0.34;
             let kd = (dx_k * dx_k + dy_k * dy_k).sqrt();
-            let knot_deflect = if has_knot { (-kd * 13.0).exp() * 0.50 } else { 0.0 };
-            let knot_core = if has_knot { 1.0 - smoothstep(0.03, 0.12, kd) } else { 0.0 };
-            let knot_ring = if has_knot { smoothstep(0.04, 0.10, kd) * (1.0 - smoothstep(0.10, 0.18, kd)) } else { 0.0 };
+            // Symmetric outward grain deflection so wood fibers visibly flow AROUND both sides of the knot
+            let knot_wrap = if has_knot { dx_k * (-kd * 8.5).exp() * 3.4 } else { 0.0 };
+            let knot_core = if has_knot { 1.0 - smoothstep(0.025, 0.105, kd) } else { 0.0 };
+            let knot_halo = if has_knot { smoothstep(0.03, 0.09, kd) * (1.0 - smoothstep(0.09, 0.24, kd)) } else { 0.0 };
+            let knot_rings = if has_knot { ((kd * 52.0).sin() * 0.5 + 0.5) * knot_halo } else { 0.0 };
 
             // High-contrast cathedral growth rings + multi-frequency anisotropic wood fibers & fine pores
             let lu = (u + plank_off_u).rem_euclid(1.0);
             let lv = (v + plank_off_v).rem_euclid(1.0);
             let warp = fbm_xy(lu, lv, scale * 2.0, scale * 0.6, 3, seed + 3) - 0.5;
-            let ring_phase = (fx * 2.8 + warp * 1.75 + knot_deflect * 3.6) * std::f32::consts::TAU;
+            let ring_phase = ((fx - knot_wrap) * 3.1 + warp * 1.65) * std::f32::consts::TAU;
             let raw_ring = ring_phase.sin() * 0.5 + 0.5;
             let ring = raw_ring.powf(0.55) * 0.68 + (ring_phase * 2.0).sin().abs() * 0.32;
 
@@ -142,16 +144,16 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             let fiber_hi = fbm_xy(lu, lv, (scale * 24.0).max(18.0), (scale * 2.5).max(2.0), 4, seed + 19);
             let pores = smoothstep(0.58, 0.82, tile_noise(lu, lv, (scale * 42.0).max(24.0), seed + 61));
 
-            // tv = 0.0 (darkest seam/knot/groove) .. 1.0 (brightest sapwood)
+            // tv = 0.0 (darkest seam/knot/groove) .. 1.0 (brightest sapwood) with bold per-plank tone spread
             let board_tv = clamp01(
-                0.22 + (plank_tone - 0.5) * 0.44 + (ring - 0.5) * 0.48 + (fiber_hi - 0.5) * 0.34
-                - pores * 0.18 - knot_core * 0.56 - knot_ring * 0.26
+                0.56 + (plank_tone - 0.5) * 0.68 + (ring - 0.5) * 0.44 + (fiber_hi - 0.5) * 0.30
+                - pores * 0.16 - knot_core * 0.72 - knot_rings * 0.34 - knot_halo * 0.18
             );
             let tv = lerp_f32(0.02, board_tv, plank_mask);
             // Recessed V-groove height (0.03 in joints vs 0.62..0.92 on beveled plank surface)
-            let board_h = clamp01(0.66 + (ring - 0.5) * 0.26 + (fiber_hi - 0.5) * 0.24 - pores * 0.16 - knot_core * 0.22 + knot_ring * 0.14);
+            let board_h = clamp01(0.68 + (ring - 0.5) * 0.24 + (fiber_hi - 0.5) * 0.22 - pores * 0.14 - knot_core * 0.26 + knot_rings * 0.14);
             let h = lerp_f32(0.03, board_h, plank_mask);
-            let board_rough = clamp01(0.44 + (1.0 - ring) * 0.28 + pores * 0.18 + knot_core * 0.18);
+            let board_rough = clamp01(0.44 + (1.0 - ring) * 0.28 + pores * 0.18 + knot_core * 0.22);
             let rough = lerp_f32(0.95, board_rough, plank_mask);
             (tv, h, rough)
         }

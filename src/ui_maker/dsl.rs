@@ -271,7 +271,14 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "align" => layer.align = v.clone(),
             "extra" | "qty" | "placeholder" | "parent" => layer.extra = v.clone(),
             "img" | "image" | "src" | "image_path" => {
-                layer.image_path = if v.is_empty() || v == "none" { None } else { Some(v.clone()) };
+                if v.is_empty() || v == "none" {
+                    layer.image_path = None;
+                } else if v.starts_with("rbxassetid://") || v.starts_with("decal:") {
+                    layer.asset_id = Some(v.clone());
+                    layer.image_path = None;
+                } else {
+                    layer.image_path = Some(v.clone());
+                }
             }
             "slice" | "slice_center" | "9slice" => {
                 if let Some((x0, y0, x1, y1)) = parse_rect_i32(v) {
@@ -405,6 +412,8 @@ fn layout_container(
         || get_attr(&parsed.kv, "bg_top").is_some()
         || get_attr(&parsed.kv, "border").is_some()
         || get_attr(&parsed.kv, "blur").is_some()
+        || get_attr(&parsed.kv, "asset").is_some()
+        || get_attr(&parsed.kv, "img").is_some()
         || parsed.text.is_some();
     let has_chrome = has_visual_chrome || is_dynamic || get_attr(&parsed.kv, "rpath").is_some();
     let mut top_extra = 0;
