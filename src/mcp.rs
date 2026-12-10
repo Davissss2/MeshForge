@@ -12,7 +12,10 @@ use crate::export::{export_glb, export_obj, export_stl};
 use crate::game_export::{export_game_dir, export_game_zip};
 use crate::pathtrace::pathtrace_png_full;
 use crate::presets::list_presets;
-use crate::render::{render_anim_gif, render_anim_spritesheet_png, render_png_ex, render_sheet_png, render_vfx_time_sheet_png};
+use crate::render::{
+    render_anim_gif_ex, render_anim_spritesheet_png, render_filmstrip_png, render_png_ex,
+    render_png_motion_blur, render_sheet_png, render_vfx_time_sheet_png,
+};
 use crate::roblox_cloud::{upload_file_to_roblox, RobloxCloudConfig};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{encode_png, generate_texture_maps, TextureRecipe};
@@ -146,6 +149,7 @@ fn tools_list() -> &'static Value {
                         "samples": { "type": "integer", "description": "Path tracer samples per pixel (default 32 draft / 56 high / 96 ultra)" },
                         "alpha": { "type": "boolean", "description": "Transparent RGBA background (supported with pathtrace=true)" },
                         "inline_image": { "type": "boolean", "description": "Also return the rendered PNG inline as a base64 MCP image block for immediate vision self-check (default false)" },
+                        "motion_blur": { "type": "boolean", "description": "Enable sub-frame temporal motion blur on animated frames (default false)" },
                         "quality": { "type": "string", "description": "draft (fast AI preview) | high (1280px + 1K PBR textures) | ultra (1920px + 2K textures + 96spp path trace)" }
                     },
                     "required": ["path"]
@@ -263,18 +267,55 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "scene_gif",
-                "description": "Export pure-Rust animated GIF89a loop or 360-degree turntable of the current scene.",
+                "description": "Export pure-Rust animated GIF89a loop or 360-degree turntable (adaptive Median-Cut palette + optional motion blur).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": "Output .gif path" },
-                        "width": { "type": "integer", "description": "Width in px (default 360)" },
-                        "height": { "type": "integer", "description": "Height in px (default 270)" },
-                        "frames": { "type": "integer", "description": "Frame count (default 20)" },
-                        "fps": { "type": "integer", "description": "Frames per second (default 15)" },
-                        "turntable": { "type": "boolean", "description": "360-degree turntable orbit (default false)" }
+                        "width": { "type": "integer", "description": "Width in px (default 360, max 960)" },
+                        "height": { "type": "integer", "description": "Height in px (default 270, max 960)" },
+                        "frames": { "type": "integer", "description": "Frame count (default 24, max 128)" },
+                        "fps": { "type": "integer", "description": "Frames per second (default 18)" },
+                        "turntable": { "type": "boolean", "description": "360-degree turntable orbit (default false)" },
+                        "motion_blur": { "type": "boolean", "description": "Enable sub-frame temporal motion blur (default false)" }
                     },
                     "required": ["path"]
+                }
+            },
+            {
+                "name": "scene_filmstrip",
+                "description": "Render a timestamped multi-frame animation filmstrip PNG (default 4x2 = 8 key moments with [HIT]/[FX]/[SHK] tags) for 1-shot AI animation visual QA.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Output PNG path" },
+                        "cols": { "type": "integer", "description": "Columns (default 4)" },
+                        "rows": { "type": "integer", "description": "Rows (default 2)" },
+                        "cell": { "type": "integer", "description": "Tile size in px (default 256)" },
+                        "motion_blur": { "type": "boolean", "description": "Enable sub-frame motion blur per tile (default false)" },
+                        "inline_image": { "type": "boolean", "description": "Also return the filmstrip PNG inline as a base64 MCP image block (default false)" }
+                    },
+                    "required": ["path"]
+                }
+            },
+            {
+                "name": "scene_anim_audit",
+                "description": "Temporal animation quality audit across the active clip: detects foot-sliding, ground penetration, velocity spikes, dead tracks, and returns exact Micro-DSL fixes.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "samples": { "type": "integer", "description": "Number of timeline frames to audit (default 16)" }
+                    }
+                }
+            },
+            {
+                "name": "scene_rig_info",
+                "description": "Return exact rig bone hierarchy, rest head/tail, live world-space bone positions at current time, IK chains, springs, and bindings so the AI never guesses bone coordinates.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "rig": { "type": "string", "description": "Optional rig id or wildcard filter (omit for all rigs)" }
+                    }
                 }
             },
             {
@@ -487,6 +528,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let sheet = args.get("sheet").and_then(|v| v.as_bool()).unwrap_or(false);
             let alpha = args.get("alpha").and_then(|v| v.as_bool()).unwrap_or(false);
             let inline_img = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mblur = args.get("motion_blur").and_then(|v| v.as_bool()).unwrap_or(false);
             let pt = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(quality == "ultra" || alpha);
             let spp = (args.get("samples").and_then(|v| v.as_u64()).unwrap_or(def_spp) as u32).clamp(8, 512);
             let png = if let Some(addr) = live_addr {
@@ -506,6 +548,8 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 render_sheet_png(engine, w)
             } else if pt {
                 pathtrace_png_full(engine, w, h, spp, min_tex, alpha)
+            } else if mblur {
+                render_png_motion_blur(engine, w, h, min_tex, sh_res)
             } else {
                 render_png_ex(engine, w, h, min_tex, sh_res)
             };
@@ -733,24 +777,85 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("animation.gif");
             let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(360) as u32;
             let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or((w as u64 * 3 / 4).max(96)) as u32;
-            let frames = args.get("frames").and_then(|v| v.as_u64()).unwrap_or(20) as u32;
-            let fps = args.get("fps").and_then(|v| v.as_u64()).unwrap_or(15) as u32;
+            let frames = args.get("frames").and_then(|v| v.as_u64()).unwrap_or(24) as u32;
+            let fps = args.get("fps").and_then(|v| v.as_u64()).unwrap_or(18) as u32;
             let turntable = args.get("turntable").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mblur = args.get("motion_blur").and_then(|v| v.as_bool()).unwrap_or(false);
             let bytes = if let Some(addr) = live_addr {
                 let q = format!(
-                    "/api/anim/loop.gif?res={}&h={}&frames={}&fps={}&turntable={}",
-                    w, h, frames, fps, if turntable { 1 } else { 0 }
+                    "/api/anim/loop.gif?res={}&h={}&frames={}&fps={}&turntable={}&motion_blur={}",
+                    w, h, frames, fps, if turntable { 1 } else { 0 }, if mblur { 1 } else { 0 }
                 );
                 match http_call(addr, "GET", &q, "application/octet-stream", None) {
                     Ok(b) => b,
                     Err(e) => return tool_err(format!("LIVE gif error: {}", e)),
                 }
             } else {
-                render_anim_gif(engine, w, h, frames, fps, turntable)
+                render_anim_gif_ex(engine, w, h, frames, fps, turntable, mblur)
             };
             match fs::write(path, &bytes) {
-                Ok(_) => tool_ok(format!("Rendered GIF {}x{} ({}f) -> {} ({} bytes)", w, h, frames, path, bytes.len())),
+                Ok(_) => tool_ok(format!("Rendered GIF {}x{} ({}f{}) -> {} ({} bytes)", w, h, frames, if mblur { ", motion_blur" } else { "" }, path, bytes.len())),
                 Err(e) => tool_err(format!("Write error: {}", e)),
+            }
+        }
+        "scene_filmstrip" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("filmstrip.png");
+            let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
+            let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
+            let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(256) as u32;
+            let mblur = args.get("motion_blur").and_then(|v| v.as_bool()).unwrap_or(false);
+            let inline_img = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
+            let bytes = if let Some(addr) = live_addr {
+                let q = format!("/api/anim/filmstrip.png?cols={}&rows={}&cell={}&motion_blur={}", cols, rows, cell, if mblur { 1 } else { 0 });
+                match http_call(addr, "GET", &q, "application/octet-stream", None) {
+                    Ok(b) => b,
+                    Err(e) => return tool_err(format!("LIVE filmstrip error: {}", e)),
+                }
+            } else {
+                render_filmstrip_png(engine, cols, rows, cell, mblur)
+            };
+            match fs::write(path, &bytes) {
+                Ok(_) => {
+                    let msg = format!("Rendered animation filmstrip {}x{} ({}px) -> {} ({} bytes)", cols, rows, cell, path, bytes.len());
+                    if inline_img {
+                        json!({
+                            "content": [
+                                { "type": "text", "text": msg },
+                                { "type": "image", "data": encode_base64(&bytes), "mimeType": "image/png" }
+                            ]
+                        })
+                    } else {
+                        tool_ok(msg)
+                    }
+                }
+                Err(e) => tool_err(format!("Write error: {}", e)),
+            }
+        }
+        "scene_anim_audit" => {
+            let samples = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(16) as usize;
+            if let Some(addr) = live_addr {
+                let ep = format!("/api/anim/audit?samples={}", samples);
+                match http_call(addr, "GET", &ep, "application/json", None) {
+                    Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
+                    Err(e) => tool_err(format!("LIVE anim_audit error: {}", e)),
+                }
+            } else {
+                tool_ok(serde_json::to_string_pretty(&engine.audit_animation(samples)).unwrap_or_default())
+            }
+        }
+        "scene_rig_info" => {
+            let rig_filter = args.get("rig").and_then(|v| v.as_str());
+            if let Some(addr) = live_addr {
+                let ep = match rig_filter {
+                    Some(f) => format!("/api/rig/info?id={}", url_encode(f)),
+                    None => "/api/rig/info".to_string(),
+                };
+                match http_call(addr, "GET", &ep, "application/json", None) {
+                    Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
+                    Err(e) => tool_err(format!("LIVE rig_info error: {}", e)),
+                }
+            } else {
+                tool_ok(serde_json::to_string_pretty(&engine.rig_info_json(rig_filter)).unwrap_or_default())
             }
         }
         "scene_audit" => {
