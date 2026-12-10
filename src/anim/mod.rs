@@ -385,12 +385,21 @@ pub fn blend_clips(name: &str, base: &AnimClip, overlay: &AnimClip, mask: &str, 
         if !has_base && !use_over { continue; }
         for s in 0..=steps {
             let t = dur * (s as f32 / steps as f32);
-            let tb = if base.duration > 0.05 { t % base.duration } else { 0.0 };
-            let to = if overlay.duration > 0.05 { t % overlay.duration } else { 0.0 };
+            let sample_time = |clip_dur: f32| {
+                if clip_dur <= 0.05 { 0.0 }
+                else if s == steps && (t - clip_dur).abs() < 1e-3 { clip_dur }
+                else if t >= clip_dur && (t % clip_dur).abs() < 1e-4 && s == steps { clip_dur }
+                else { t % clip_dur }
+            };
+            let tb = sample_time(base.duration);
+            let to = sample_time(overlay.duration);
             let val = if prop == "rot" && use_over {
                 let qb = base.sample_target_quat(&tgt, &prop, tb).unwrap_or([0.0, 0.0, 0.0, 1.0]);
                 let qo = overlay.sample_target_quat(&tgt, &prop, to).unwrap_or([0.0, 0.0, 0.0, 1.0]);
                 quat_to_euler_deg(quat_slerp(qb, qo, w))
+            } else if prop == "rot" {
+                let qb = base.sample_target_quat(&tgt, &prop, tb).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                quat_to_euler_deg(qb)
             } else {
                 let vb = base.sample_target(&tgt, &prop, tb).unwrap_or([0.0; 3]);
                 if use_over {
@@ -405,8 +414,7 @@ pub fn blend_clips(name: &str, base: &AnimClip, overlay: &AnimClip, mask: &str, 
     }
     for ev in &base.events { out.add_event(ev.time, &ev.name, &ev.arg); }
     for ev in &overlay.events { out.add_event(ev.time, &ev.name, &ev.arg); }
-    for hs in &base.hitstops { out.add_hitstop(hs.time, hs.dur, hs.scale); }
-    for hs in &overlay.hitstops { out.add_hitstop(hs.time, hs.dur, hs.scale); }
+    // Hitstops are already baked into sampled keyframes via sample_target/sample_target_quat -> do not double-apply!
     out
 }
 
@@ -462,7 +470,12 @@ pub fn sequence_clips(name: &str, clips: &[&AnimClip], blend_sec: f32) -> AnimCl
             }
             let val = if active.len() == 1 {
                 let (ci, lt, _) = active[0];
-                clips[ci].sample_target(&tgt, &prop, lt).unwrap_or([0.0; 3])
+                if prop == "rot" {
+                    let q0 = clips[ci].sample_target_quat(&tgt, &prop, lt).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                    quat_to_euler_deg(q0)
+                } else {
+                    clips[ci].sample_target(&tgt, &prop, lt).unwrap_or([0.0; 3])
+                }
             } else {
                 let (ci0, lt0, _) = active[0];
                 let (ci1, lt1, _) = active[1];
@@ -488,9 +501,7 @@ pub fn sequence_clips(name: &str, clips: &[&AnimClip], blend_sec: f32) -> AnimCl
         for ev in &c.events {
             out.add_event(st + ev.time, &ev.name, &ev.arg);
         }
-        for hs in &c.hitstops {
-            out.add_hitstop(st + hs.time, hs.dur, hs.scale);
-        }
+        // Hitstops are already baked into sampled tracks above -> omit raw hitstops to prevent double-freeze
     }
     out
 }

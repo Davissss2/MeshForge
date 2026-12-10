@@ -16,6 +16,7 @@ gui.Name = GUI_NAME
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui:SetAttribute("IsModal", true)
 gui.Parent = StarterGui
 
 local root = Instance.new("CanvasGroup")
@@ -35,7 +36,13 @@ sizeLim.MaxSize = Vector2.new(1260, 840)
 Instance.new("UICorner", root).CornerRadius = UDim.new(0, 10)
 
 local function addCorner(parent, px)
-    if px and px > 0 then Instance.new("UICorner", parent).CornerRadius = UDim.new(0, px) end
+    if px and px > 0 then
+        if px >= 99 then
+            Instance.new("UICorner", parent).CornerRadius = UDim.new(0.5, 0)
+        else
+            Instance.new("UICorner", parent).CornerRadius = UDim.new(0, px)
+        end
+    end
 end
 local function addStroke(parent, col, thick, mode)
     local s = Instance.new("UIStroke", parent)
@@ -56,7 +63,7 @@ end
 local function addGloss(parent)
     local gl = Instance.new("Frame", parent)
     gl.Name = "TopGloss"; gl.Size = UDim2.fromScale(1, 0.28); gl.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    gl.BackgroundTransparency = 0.82; gl.BorderSizePixel = 0; gl.ZIndex = parent.ZIndex; addCorner(gl, 5)
+    gl.BackgroundTransparency = 0.82; gl.BorderSizePixel = 0; gl.ZIndex = parent.ZIndex + 1; addCorner(gl, 5)
 end
 local function addShine(parent)
     local sh = Instance.new("Frame", parent)
@@ -90,28 +97,28 @@ local function makeEl(cls, name, parent, x, y, w, h, z)
 end
 
 do
-  local n_0 = makeEl("Frame", "back_neon_edge", root, 0.07031, 0.90000, 0.44922, 0.04667, 10)
+  local n_0 = makeEl("Frame", "back_neon_edge", root, 0.07031, 0.90000, 0.44922, 0.04667, 1)
   n_0.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
   addCorner(n_0, 4)
   addStroke(n_0, Color3.fromRGB(6, 22, 6), 2, Enum.ApplyStrokeMode.Border)
   addGrad(n_0, Color3.fromRGB(62, 240, 30), Color3.fromRGB(30, 184, 16), false)
 end
 do
-  local n_1 = makeEl("Frame", "back_dark_slab", root, 0.06641, 0.89000, 0.46875, 0.04333, 11)
+  local n_1 = makeEl("Frame", "back_dark_slab", root, 0.06641, 0.89000, 0.46875, 0.04333, 2)
   n_1.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
   addCorner(n_1, 4)
   addStroke(n_1, Color3.fromRGB(7, 12, 7), 2, Enum.ApplyStrokeMode.Border)
   addGrad(n_1, Color3.fromRGB(7, 12, 7), Color3.fromRGB(3, 6, 3), false)
 end
 do
-  local n_2 = makeEl("Frame", "main_window", root, 0.05469, 0.11333, 0.88086, 0.79333, 12)
+  local n_2 = makeEl("Frame", "main_window", root, 0.05469, 0.11333, 0.88086, 0.79333, 3)
   n_2.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
   addCorner(n_2, 8)
   addStroke(n_2, Color3.fromRGB(70, 245, 36), 4, Enum.ApplyStrokeMode.Border)
   addGrad(n_2, Color3.fromRGB(20, 84, 16), Color3.fromRGB(7, 32, 7), false)
   n_2:SetAttribute("Pattern", "halftone")
   do
-    local n_6 = makeEl("TextLabel", "ico_money", n_2, 0.47228, 0.02941, 0.03326, 0.06723, 26)
+    local n_6 = makeEl("TextLabel", "ico_money", n_2, 0.47228, 0.02941, 0.03326, 0.06723, 7)
     n_6.BackgroundTransparency = 1
     n_6.Text = "$"
     n_6.Font = Enum.Font.FredokaOne
@@ -121,7 +128,7 @@ do
     addStroke(n_6, Color3.fromRGB(6, 22, 6), 2.2)
   end
   do
-    local n_7 = makeEl("TextLabel", "ico_lock", n_2, 0.51220, 0.02941, 0.03769, 0.06723, 27)
+    local n_7 = makeEl("TextLabel", "ico_lock", n_2, 0.51220, 0.02941, 0.03769, 0.06723, 8)
     n_7.BackgroundTransparency = 1
     n_7.Text = "🔒"
     n_7.Font = Enum.Font.FredokaOne
@@ -131,7 +138,7 @@ do
     addStroke(n_7, Color3.fromRGB(6, 22, 6), 2.2)
   end
   do
-    local n_8 = makeEl("TextBox", "search_box", n_2, 0.56541, 0.02101, 0.31042, 0.08403, 28)
+    local n_8 = makeEl("TextBox", "search_box", n_2, 0.56541, 0.02101, 0.31042, 0.08403, 9)
     n_8.BackgroundColor3 = Color3.fromRGB(8, 34, 8)
     n_8.PlaceholderText = "Search......"
     n_8.Text = ""
@@ -146,23 +153,23 @@ do
     addPad(n_8, 10, 4)
   end
   do
-    local n_10 = makeEl("Frame", "inspect_box", n_2, 0.01996, 0.13866, 0.29490, 0.72689, 30)
+    local n_10 = makeEl("Frame", "inspect_box", n_2, 0.01996, 0.13866, 0.29490, 0.72689, 11)
     n_10.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
     addCorner(n_10, 8)
     addStroke(n_10, Color3.fromRGB(36, 134, 26), 3, Enum.ApplyStrokeMode.Border)
     addGrad(n_10, Color3.fromRGB(8, 36, 8), Color3.fromRGB(4, 18, 4), false)
     do
-      local n_11 = makeEl("ImageLabel", "inspect_3d", n_10, 0.11278, 0.01734, 0.77444, 0.43931, 41)
+      local n_11 = makeEl("ImageLabel", "inspect_3d", n_10, 0.11278, 0.01734, 0.77444, 0.43931, 12)
       n_11.BackgroundTransparency = 1; n_11.ScaleType = Enum.ScaleType.Fit
       Instance.new("UIAspectRatioConstraint", n_11).AspectRatio = 1
       n_11:SetAttribute("MeshForgePreset", "armory_263"); n_11:SetAttribute("MeshForgeIconFile", "icons/layer_12_inspect_3d.png")
       n_11.Image = ""
-      local dot = makeEl("Frame", "IconPlaceholder", n_11, 0.14, 0.14, 0.72, 0.72, 41)
+      local dot = makeEl("Frame", "IconPlaceholder", n_11, 0.14, 0.14, 0.72, 0.72, 12)
       dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       n_11:SetAttribute("Anim", "bob")
     end
     do
-      local n_12 = makeEl("TextLabel", "stat_l_0", n_10, 0.06767, 0.46821, 0.48872, 0.05780, 42)
+      local n_12 = makeEl("TextLabel", "stat_l_0", n_10, 0.06767, 0.46821, 0.48872, 0.05780, 13)
       n_12.BackgroundTransparency = 1
       n_12.Text = "Attack"
       n_12.Font = Enum.Font.FredokaOne
@@ -172,7 +179,7 @@ do
       addStroke(n_12, Color3.fromRGB(6, 22, 6), 2.2)
     end
     do
-      local n_13 = makeEl("TextLabel", "stat_v_0", n_10, 0.63158, 0.46821, 0.32331, 0.05780, 43)
+      local n_13 = makeEl("TextLabel", "stat_v_0", n_10, 0.63158, 0.46821, 0.32331, 0.05780, 14)
       n_13.BackgroundTransparency = 1
       n_13.Text = "9,420"
       n_13.Font = Enum.Font.FredokaOne
@@ -182,7 +189,7 @@ do
       addStroke(n_13, Color3.fromRGB(6, 22, 6), 2.2)
     end
     do
-      local n_14 = makeEl("TextLabel", "stat_l_1", n_10, 0.06767, 0.53757, 0.48872, 0.05780, 44)
+      local n_14 = makeEl("TextLabel", "stat_l_1", n_10, 0.06767, 0.53757, 0.48872, 0.05780, 15)
       n_14.BackgroundTransparency = 1
       n_14.Text = "Power"
       n_14.Font = Enum.Font.FredokaOne
@@ -192,7 +199,7 @@ do
       addStroke(n_14, Color3.fromRGB(6, 22, 6), 2.2)
     end
     do
-      local n_15 = makeEl("TextLabel", "stat_v_1", n_10, 0.63158, 0.53757, 0.32331, 0.05780, 45)
+      local n_15 = makeEl("TextLabel", "stat_v_1", n_10, 0.63158, 0.53757, 0.32331, 0.05780, 16)
       n_15.BackgroundTransparency = 1
       n_15.Text = "S+"
       n_15.Font = Enum.Font.FredokaOne
@@ -202,7 +209,7 @@ do
       addStroke(n_15, Color3.fromRGB(6, 22, 6), 2.2)
     end
     do
-      local n_16 = makeEl("TextLabel", "stat_l_2", n_10, 0.06767, 0.60694, 0.48872, 0.05780, 46)
+      local n_16 = makeEl("TextLabel", "stat_l_2", n_10, 0.06767, 0.60694, 0.48872, 0.05780, 17)
       n_16.BackgroundTransparency = 1
       n_16.Text = "Speed"
       n_16.Font = Enum.Font.FredokaOne
@@ -212,7 +219,7 @@ do
       addStroke(n_16, Color3.fromRGB(6, 22, 6), 2.2)
     end
     do
-      local n_17 = makeEl("TextLabel", "stat_v_2", n_10, 0.63158, 0.60694, 0.32331, 0.05780, 47)
+      local n_17 = makeEl("TextLabel", "stat_v_2", n_10, 0.63158, 0.60694, 0.32331, 0.05780, 18)
       n_17.BackgroundTransparency = 1
       n_17.Text = "185"
       n_17.Font = Enum.Font.FredokaOne
@@ -222,7 +229,7 @@ do
       addStroke(n_17, Color3.fromRGB(6, 22, 6), 2.2)
     end
     do
-      local n_18 = makeEl("TextLabel", "stat_l_3", n_10, 0.06767, 0.67630, 0.48872, 0.05780, 48)
+      local n_18 = makeEl("TextLabel", "stat_l_3", n_10, 0.06767, 0.67630, 0.48872, 0.05780, 19)
       n_18.BackgroundTransparency = 1
       n_18.Text = "Crit"
       n_18.Font = Enum.Font.FredokaOne
@@ -232,7 +239,7 @@ do
       addStroke(n_18, Color3.fromRGB(6, 22, 6), 2.2)
     end
     do
-      local n_19 = makeEl("TextLabel", "stat_v_3", n_10, 0.63158, 0.67630, 0.32331, 0.05780, 49)
+      local n_19 = makeEl("TextLabel", "stat_v_3", n_10, 0.63158, 0.67630, 0.32331, 0.05780, 20)
       n_19.BackgroundTransparency = 1
       n_19.Text = "42%"
       n_19.Font = Enum.Font.FredokaOne
@@ -242,7 +249,7 @@ do
       addStroke(n_19, Color3.fromRGB(6, 22, 6), 2.2)
     end
     do
-      local n_20 = makeEl("TextLabel", "stat_l_4", n_10, 0.06767, 0.74566, 0.48872, 0.05780, 30)
+      local n_20 = makeEl("TextLabel", "stat_l_4", n_10, 0.06767, 0.74566, 0.48872, 0.05780, 21)
       n_20.BackgroundTransparency = 1
       n_20.Text = "Luck"
       n_20.Font = Enum.Font.FredokaOne
@@ -252,7 +259,7 @@ do
       addStroke(n_20, Color3.fromRGB(6, 22, 6), 2.2)
     end
     do
-      local n_21 = makeEl("TextLabel", "stat_v_4", n_10, 0.63158, 0.74566, 0.32331, 0.05780, 31)
+      local n_21 = makeEl("TextLabel", "stat_v_4", n_10, 0.63158, 0.74566, 0.32331, 0.05780, 22)
       n_21.BackgroundTransparency = 1
       n_21.Text = "2.5x"
       n_21.Font = Enum.Font.FredokaOne
@@ -262,301 +269,302 @@ do
       addStroke(n_21, Color3.fromRGB(6, 22, 6), 2.2)
     end
     do
-      local n_22 = makeEl("TextButton", "btn_display", n_10, 0.18797, 0.83815, 0.62406, 0.12717, 32)
+      local n_22 = makeEl("TextButton", "btn_display", n_10, 0.18797, 0.83815, 0.62406, 0.12717, 23)
       n_22.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       n_22.AutoButtonColor = false
       n_22.ClipsDescendants = true
-      n_22.Text = "Display"
-      n_22.Font = Enum.Font.FredokaOne
-      n_22.TextColor3 = Color3.fromRGB(255, 255, 255)
-      n_22.TextScaled = true
+      n_22.Text = ""
       addCorner(n_22, 4)
       addStroke(n_22, Color3.fromRGB(14, 56, 6), 3, Enum.ApplyStrokeMode.Border)
       addGrad(n_22, Color3.fromRGB(238, 255, 40), Color3.fromRGB(98, 226, 16), false)
       addGloss(n_22)
       addShine(n_22)
-      addPad(n_22, 6, 4)
+      local blbl = makeEl("TextLabel", "Label", n_22, 0.06, 0.12, 0.88, 0.76, 25)
+      blbl.BackgroundTransparency = 1; blbl.Text = "Display"; blbl.Font = Enum.Font.FredokaOne
+      blbl.TextColor3 = Color3.fromRGB(16, 22, 32); blbl.TextScaled = true
+      addStroke(blbl, Color3.fromRGB(16,8,4), 1.8)
       n_22:SetAttribute("Anim", "pulse")
     end
   end
   do
-    local n_23 = makeEl("Frame", "inv_counter", n_2, 0.01996, 0.88655, 0.29490, 0.08403, 23)
+    local n_23 = makeEl("Frame", "inv_counter", n_2, 0.01996, 0.88655, 0.29490, 0.08403, 24)
     n_23.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
     addCorner(n_23, 8)
     addStroke(n_23, Color3.fromRGB(34, 120, 24), 2, Enum.ApplyStrokeMode.Border)
     addGrad(n_23, Color3.fromRGB(8, 34, 8), Color3.fromRGB(4, 17, 4), false)
-    local lbl = makeEl("TextLabel", "Label", n_23, 0.05, 0.14, 0.90, 0.72, 24)
+    local lbl = makeEl("TextLabel", "Label", n_23, 0.05, 0.14, 0.90, 0.72, 25)
     lbl.BackgroundTransparency = 1; lbl.Text = "Inventory: 15/75"; lbl.Font = Enum.Font.FredokaOne
     lbl.TextColor3 = Color3.fromRGB(255, 255, 255); lbl.TextScaled = true; lbl.TextXAlignment = Enum.TextXAlignment.Left
     addStroke(lbl, Color3.fromRGB(16,8,4), 2)
   end
   do
-    local n_24 = makeEl("ScrollingFrame", "grid_tray", n_2, 0.33259, 0.13866, 0.64745, 0.72689, 24)
+    local n_24 = makeEl("ScrollingFrame", "grid_tray", n_2, 0.33259, 0.13866, 0.64745, 0.72689, 25)
     n_24.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
     addCorner(n_24, 8)
     addStroke(n_24, Color3.fromRGB(28, 110, 20), 3, Enum.ApplyStrokeMode.Border)
     addGrad(n_24, Color3.fromRGB(4, 19, 4), Color3.fromRGB(2, 9, 2), false)
-    n_24.CanvasSize = UDim2.fromScale(0, 1.15)
+    n_24.CanvasSize = UDim2.fromScale(0, 0)
+    n_24.AutomaticCanvasSize = Enum.AutomaticSize.Y
     n_24.ScrollBarThickness = 6
     n_24.ScrollBarImageColor3 = Color3.fromRGB(28, 110, 20)
     n_24.ClipsDescendants = true
     do
-      local n_25 = makeEl("Frame", "slot_01", n_24, 0.02397, 0.02890, 0.17466, 0.25434, 35)
+      local n_25 = makeEl("Frame", "slot_01", n_24, 0.02397, 0.02890, 0.17466, 0.25434, 26)
       n_25.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_25, 4)
       addStroke(n_25, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_25, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_25:SetAttribute("Pattern", "stripes")
       do
-        local n_26 = makeEl("ImageLabel", "slot_ic_01", n_25, 0.09804, 0.05682, 0.80392, 0.88636, 46)
+        local n_26 = makeEl("ImageLabel", "slot_ic_01", n_25, 0.09804, 0.05682, 0.80392, 0.88636, 27)
         n_26.BackgroundTransparency = 1; n_26.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_26).AspectRatio = 1
         n_26:SetAttribute("MeshForgePreset", "armory_263"); n_26:SetAttribute("MeshForgeIconFile", "icons/layer_27_slot_ic_01.png")
         n_26.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_26, 0.14, 0.14, 0.72, 0.72, 46)
+        local dot = makeEl("Frame", "IconPlaceholder", n_26, 0.14, 0.14, 0.72, 0.72, 27)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_27 = makeEl("Frame", "slot_02", n_24, 0.21575, 0.02890, 0.17466, 0.25434, 37)
+      local n_27 = makeEl("Frame", "slot_02", n_24, 0.21575, 0.02890, 0.17466, 0.25434, 28)
       n_27.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_27, 4)
       addStroke(n_27, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_27, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_27:SetAttribute("Pattern", "stripes")
       do
-        local n_28 = makeEl("ImageLabel", "slot_ic_02", n_27, 0.09804, 0.05682, 0.80392, 0.88636, 48)
+        local n_28 = makeEl("ImageLabel", "slot_ic_02", n_27, 0.09804, 0.05682, 0.80392, 0.88636, 29)
         n_28.BackgroundTransparency = 1; n_28.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_28).AspectRatio = 1
         n_28:SetAttribute("MeshForgePreset", "armory_56"); n_28:SetAttribute("MeshForgeIconFile", "icons/layer_29_slot_ic_02.png")
         n_28.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_28, 0.14, 0.14, 0.72, 0.72, 48)
+        local dot = makeEl("Frame", "IconPlaceholder", n_28, 0.14, 0.14, 0.72, 0.72, 29)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_29 = makeEl("Frame", "slot_03", n_24, 0.40753, 0.02890, 0.17466, 0.25434, 39)
+      local n_29 = makeEl("Frame", "slot_03", n_24, 0.40753, 0.02890, 0.17466, 0.25434, 30)
       n_29.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_29, 4)
       addStroke(n_29, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_29, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_29:SetAttribute("Pattern", "stripes")
       do
-        local n_30 = makeEl("ImageLabel", "slot_ic_03", n_29, 0.09804, 0.05682, 0.80392, 0.88636, 50)
+        local n_30 = makeEl("ImageLabel", "slot_ic_03", n_29, 0.09804, 0.05682, 0.80392, 0.88636, 31)
         n_30.BackgroundTransparency = 1; n_30.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_30).AspectRatio = 1
         n_30:SetAttribute("MeshForgePreset", "armory_78"); n_30:SetAttribute("MeshForgeIconFile", "icons/layer_31_slot_ic_03.png")
         n_30.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_30, 0.14, 0.14, 0.72, 0.72, 50)
+        local dot = makeEl("Frame", "IconPlaceholder", n_30, 0.14, 0.14, 0.72, 0.72, 31)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_31 = makeEl("Frame", "slot_04", n_24, 0.59932, 0.02890, 0.17466, 0.25434, 41)
+      local n_31 = makeEl("Frame", "slot_04", n_24, 0.59932, 0.02890, 0.17466, 0.25434, 32)
       n_31.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_31, 4)
       addStroke(n_31, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_31, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_31:SetAttribute("Pattern", "stripes")
       do
-        local n_32 = makeEl("ImageLabel", "slot_ic_04", n_31, 0.09804, 0.05682, 0.80392, 0.88636, 52)
+        local n_32 = makeEl("ImageLabel", "slot_ic_04", n_31, 0.09804, 0.05682, 0.80392, 0.88636, 33)
         n_32.BackgroundTransparency = 1; n_32.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_32).AspectRatio = 1
         n_32:SetAttribute("MeshForgePreset", "armory_35"); n_32:SetAttribute("MeshForgeIconFile", "icons/layer_33_slot_ic_04.png")
         n_32.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_32, 0.14, 0.14, 0.72, 0.72, 52)
+        local dot = makeEl("Frame", "IconPlaceholder", n_32, 0.14, 0.14, 0.72, 0.72, 33)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_33 = makeEl("Frame", "slot_05", n_24, 0.79110, 0.02890, 0.17466, 0.25434, 43)
+      local n_33 = makeEl("Frame", "slot_05", n_24, 0.79110, 0.02890, 0.17466, 0.25434, 34)
       n_33.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_33, 4)
       addStroke(n_33, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_33, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_33:SetAttribute("Pattern", "stripes")
       do
-        local n_34 = makeEl("ImageLabel", "slot_ic_05", n_33, 0.09804, 0.05682, 0.80392, 0.88636, 54)
+        local n_34 = makeEl("ImageLabel", "slot_ic_05", n_33, 0.09804, 0.05682, 0.80392, 0.88636, 35)
         n_34.BackgroundTransparency = 1; n_34.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_34).AspectRatio = 1
         n_34:SetAttribute("MeshForgePreset", "armory_43"); n_34:SetAttribute("MeshForgeIconFile", "icons/layer_35_slot_ic_05.png")
         n_34.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_34, 0.14, 0.14, 0.72, 0.72, 54)
+        local dot = makeEl("Frame", "IconPlaceholder", n_34, 0.14, 0.14, 0.72, 0.72, 35)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_35 = makeEl("Frame", "slot_06", n_24, 0.02397, 0.31214, 0.17466, 0.25434, 45)
+      local n_35 = makeEl("Frame", "slot_06", n_24, 0.02397, 0.31214, 0.17466, 0.25434, 36)
       n_35.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_35, 4)
       addStroke(n_35, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_35, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_35:SetAttribute("Pattern", "stripes")
       do
-        local n_36 = makeEl("ImageLabel", "slot_ic_06", n_35, 0.09804, 0.05682, 0.80392, 0.88636, 56)
+        local n_36 = makeEl("ImageLabel", "slot_ic_06", n_35, 0.09804, 0.05682, 0.80392, 0.88636, 37)
         n_36.BackgroundTransparency = 1; n_36.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_36).AspectRatio = 1
         n_36:SetAttribute("MeshForgePreset", "armory_33"); n_36:SetAttribute("MeshForgeIconFile", "icons/layer_37_slot_ic_06.png")
         n_36.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_36, 0.14, 0.14, 0.72, 0.72, 56)
+        local dot = makeEl("Frame", "IconPlaceholder", n_36, 0.14, 0.14, 0.72, 0.72, 37)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_37 = makeEl("Frame", "slot_07", n_24, 0.21575, 0.31214, 0.17466, 0.25434, 47)
+      local n_37 = makeEl("Frame", "slot_07", n_24, 0.21575, 0.31214, 0.17466, 0.25434, 38)
       n_37.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_37, 4)
       addStroke(n_37, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_37, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_37:SetAttribute("Pattern", "stripes")
       do
-        local n_38 = makeEl("ImageLabel", "slot_ic_07", n_37, 0.09804, 0.05682, 0.80392, 0.88636, 58)
+        local n_38 = makeEl("ImageLabel", "slot_ic_07", n_37, 0.09804, 0.05682, 0.80392, 0.88636, 39)
         n_38.BackgroundTransparency = 1; n_38.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_38).AspectRatio = 1
         n_38:SetAttribute("MeshForgePreset", "armory_41"); n_38:SetAttribute("MeshForgeIconFile", "icons/layer_39_slot_ic_07.png")
         n_38.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_38, 0.14, 0.14, 0.72, 0.72, 58)
+        local dot = makeEl("Frame", "IconPlaceholder", n_38, 0.14, 0.14, 0.72, 0.72, 39)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_39 = makeEl("Frame", "slot_08", n_24, 0.40753, 0.31214, 0.17466, 0.25434, 49)
+      local n_39 = makeEl("Frame", "slot_08", n_24, 0.40753, 0.31214, 0.17466, 0.25434, 40)
       n_39.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_39, 4)
       addStroke(n_39, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_39, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_39:SetAttribute("Pattern", "stripes")
       do
-        local n_40 = makeEl("ImageLabel", "slot_ic_08", n_39, 0.09804, 0.05682, 0.80392, 0.88636, 40)
+        local n_40 = makeEl("ImageLabel", "slot_ic_08", n_39, 0.09804, 0.05682, 0.80392, 0.88636, 41)
         n_40.BackgroundTransparency = 1; n_40.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_40).AspectRatio = 1
         n_40:SetAttribute("MeshForgePreset", "armory_75"); n_40:SetAttribute("MeshForgeIconFile", "icons/layer_41_slot_ic_08.png")
         n_40.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_40, 0.14, 0.14, 0.72, 0.72, 40)
+        local dot = makeEl("Frame", "IconPlaceholder", n_40, 0.14, 0.14, 0.72, 0.72, 41)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_41 = makeEl("Frame", "slot_09", n_24, 0.59932, 0.31214, 0.17466, 0.25434, 31)
+      local n_41 = makeEl("Frame", "slot_09", n_24, 0.59932, 0.31214, 0.17466, 0.25434, 42)
       n_41.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_41, 4)
       addStroke(n_41, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_41, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_41:SetAttribute("Pattern", "stripes")
       do
-        local n_42 = makeEl("ImageLabel", "slot_ic_09", n_41, 0.09804, 0.05682, 0.80392, 0.88636, 42)
+        local n_42 = makeEl("ImageLabel", "slot_ic_09", n_41, 0.09804, 0.05682, 0.80392, 0.88636, 43)
         n_42.BackgroundTransparency = 1; n_42.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_42).AspectRatio = 1
         n_42:SetAttribute("MeshForgePreset", "armory_345"); n_42:SetAttribute("MeshForgeIconFile", "icons/layer_43_slot_ic_09.png")
         n_42.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_42, 0.14, 0.14, 0.72, 0.72, 42)
+        local dot = makeEl("Frame", "IconPlaceholder", n_42, 0.14, 0.14, 0.72, 0.72, 43)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_43 = makeEl("Frame", "slot_10", n_24, 0.79110, 0.31214, 0.17466, 0.25434, 33)
+      local n_43 = makeEl("Frame", "slot_10", n_24, 0.79110, 0.31214, 0.17466, 0.25434, 44)
       n_43.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_43, 4)
       addStroke(n_43, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_43, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_43:SetAttribute("Pattern", "stripes")
       do
-        local n_44 = makeEl("ImageLabel", "slot_ic_10", n_43, 0.09804, 0.05682, 0.80392, 0.88636, 44)
+        local n_44 = makeEl("ImageLabel", "slot_ic_10", n_43, 0.09804, 0.05682, 0.80392, 0.88636, 45)
         n_44.BackgroundTransparency = 1; n_44.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_44).AspectRatio = 1
         n_44:SetAttribute("MeshForgePreset", "armory_342"); n_44:SetAttribute("MeshForgeIconFile", "icons/layer_45_slot_ic_10.png")
         n_44.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_44, 0.14, 0.14, 0.72, 0.72, 44)
+        local dot = makeEl("Frame", "IconPlaceholder", n_44, 0.14, 0.14, 0.72, 0.72, 45)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_45 = makeEl("Frame", "slot_11", n_24, 0.02397, 0.59538, 0.17466, 0.25434, 35)
+      local n_45 = makeEl("Frame", "slot_11", n_24, 0.02397, 0.59538, 0.17466, 0.25434, 46)
       n_45.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_45, 4)
       addStroke(n_45, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_45, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_45:SetAttribute("Pattern", "stripes")
       do
-        local n_46 = makeEl("ImageLabel", "slot_ic_11", n_45, 0.09804, 0.05682, 0.80392, 0.88636, 46)
+        local n_46 = makeEl("ImageLabel", "slot_ic_11", n_45, 0.09804, 0.05682, 0.80392, 0.88636, 47)
         n_46.BackgroundTransparency = 1; n_46.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_46).AspectRatio = 1
         n_46:SetAttribute("MeshForgePreset", "armory_212"); n_46:SetAttribute("MeshForgeIconFile", "icons/layer_47_slot_ic_11.png")
         n_46.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_46, 0.14, 0.14, 0.72, 0.72, 46)
+        local dot = makeEl("Frame", "IconPlaceholder", n_46, 0.14, 0.14, 0.72, 0.72, 47)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_47 = makeEl("Frame", "slot_12", n_24, 0.21575, 0.59538, 0.17466, 0.25434, 37)
+      local n_47 = makeEl("Frame", "slot_12", n_24, 0.21575, 0.59538, 0.17466, 0.25434, 48)
       n_47.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_47, 4)
       addStroke(n_47, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_47, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_47:SetAttribute("Pattern", "stripes")
       do
-        local n_48 = makeEl("ImageLabel", "slot_ic_12", n_47, 0.09804, 0.05682, 0.80392, 0.88636, 48)
+        local n_48 = makeEl("ImageLabel", "slot_ic_12", n_47, 0.09804, 0.05682, 0.80392, 0.88636, 49)
         n_48.BackgroundTransparency = 1; n_48.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_48).AspectRatio = 1
         n_48:SetAttribute("MeshForgePreset", "armory_218"); n_48:SetAttribute("MeshForgeIconFile", "icons/layer_49_slot_ic_12.png")
         n_48.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_48, 0.14, 0.14, 0.72, 0.72, 48)
+        local dot = makeEl("Frame", "IconPlaceholder", n_48, 0.14, 0.14, 0.72, 0.72, 49)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_49 = makeEl("Frame", "slot_13", n_24, 0.40753, 0.59538, 0.17466, 0.25434, 39)
+      local n_49 = makeEl("Frame", "slot_13", n_24, 0.40753, 0.59538, 0.17466, 0.25434, 50)
       n_49.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_49, 4)
       addStroke(n_49, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_49, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_49:SetAttribute("Pattern", "stripes")
       do
-        local n_50 = makeEl("ImageLabel", "slot_ic_13", n_49, 0.09804, 0.05682, 0.80392, 0.88636, 50)
+        local n_50 = makeEl("ImageLabel", "slot_ic_13", n_49, 0.09804, 0.05682, 0.80392, 0.88636, 51)
         n_50.BackgroundTransparency = 1; n_50.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_50).AspectRatio = 1
         n_50:SetAttribute("MeshForgePreset", "armory_134"); n_50:SetAttribute("MeshForgeIconFile", "icons/layer_51_slot_ic_13.png")
         n_50.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_50, 0.14, 0.14, 0.72, 0.72, 50)
+        local dot = makeEl("Frame", "IconPlaceholder", n_50, 0.14, 0.14, 0.72, 0.72, 51)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_51 = makeEl("Frame", "slot_14", n_24, 0.59932, 0.59538, 0.17466, 0.25434, 41)
+      local n_51 = makeEl("Frame", "slot_14", n_24, 0.59932, 0.59538, 0.17466, 0.25434, 52)
       n_51.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_51, 4)
       addStroke(n_51, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_51, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_51:SetAttribute("Pattern", "stripes")
       do
-        local n_52 = makeEl("ImageLabel", "slot_ic_14", n_51, 0.09804, 0.05682, 0.80392, 0.88636, 52)
+        local n_52 = makeEl("ImageLabel", "slot_ic_14", n_51, 0.09804, 0.05682, 0.80392, 0.88636, 53)
         n_52.BackgroundTransparency = 1; n_52.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_52).AspectRatio = 1
         n_52:SetAttribute("MeshForgePreset", "armory_390"); n_52:SetAttribute("MeshForgeIconFile", "icons/layer_53_slot_ic_14.png")
         n_52.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_52, 0.14, 0.14, 0.72, 0.72, 52)
+        local dot = makeEl("Frame", "IconPlaceholder", n_52, 0.14, 0.14, 0.72, 0.72, 53)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_53 = makeEl("Frame", "slot_15", n_24, 0.79110, 0.59538, 0.17466, 0.25434, 43)
+      local n_53 = makeEl("Frame", "slot_15", n_24, 0.79110, 0.59538, 0.17466, 0.25434, 54)
       n_53.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_53, 4)
       addStroke(n_53, Color3.fromRGB(88, 245, 44), 2, Enum.ApplyStrokeMode.Border)
       addGrad(n_53, Color3.fromRGB(216, 246, 58), Color3.fromRGB(30, 150, 22), false)
       n_53:SetAttribute("Pattern", "stripes")
       do
-        local n_54 = makeEl("ImageLabel", "slot_ic_15", n_53, 0.09804, 0.05682, 0.80392, 0.88636, 54)
+        local n_54 = makeEl("ImageLabel", "slot_ic_15", n_53, 0.09804, 0.05682, 0.80392, 0.88636, 55)
         n_54.BackgroundTransparency = 1; n_54.ScaleType = Enum.ScaleType.Fit
         Instance.new("UIAspectRatioConstraint", n_54).AspectRatio = 1
         n_54:SetAttribute("MeshForgePreset", "pixel_cannon"); n_54:SetAttribute("MeshForgeIconFile", "icons/layer_55_slot_ic_15.png")
         n_54.Image = ""
-        local dot = makeEl("Frame", "IconPlaceholder", n_54, 0.14, 0.14, 0.72, 0.72, 54)
+        local dot = makeEl("Frame", "IconPlaceholder", n_54, 0.14, 0.14, 0.72, 0.72, 55)
         dot.BackgroundColor3 = Color3.fromRGB(56, 189, 248); addCorner(dot, 99); addStroke(dot, Color3.fromRGB(12,24,8), 2, Enum.ApplyStrokeMode.Border)
       end
     end
     do
-      local n_55 = makeEl("Frame", "slot_peek_1", n_24, 0.02397, 0.87861, 0.17466, 0.09827, 45)
+      local n_55 = makeEl("Frame", "slot_peek_1", n_24, 0.02397, 0.87861, 0.17466, 0.09827, 56)
       n_55.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_55, 3)
       addStroke(n_55, Color3.fromRGB(56, 152, 32), 2, Enum.ApplyStrokeMode.Border)
@@ -564,7 +572,7 @@ do
       n_55:SetAttribute("Pattern", "stripes")
     end
     do
-      local n_56 = makeEl("Frame", "slot_peek_2", n_24, 0.21575, 0.87861, 0.17466, 0.09827, 46)
+      local n_56 = makeEl("Frame", "slot_peek_2", n_24, 0.21575, 0.87861, 0.17466, 0.09827, 57)
       n_56.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_56, 3)
       addStroke(n_56, Color3.fromRGB(56, 152, 32), 2, Enum.ApplyStrokeMode.Border)
@@ -572,7 +580,7 @@ do
       n_56:SetAttribute("Pattern", "stripes")
     end
     do
-      local n_57 = makeEl("Frame", "slot_peek_3", n_24, 0.40753, 0.87861, 0.17466, 0.09827, 47)
+      local n_57 = makeEl("Frame", "slot_peek_3", n_24, 0.40753, 0.87861, 0.17466, 0.09827, 58)
       n_57.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_57, 3)
       addStroke(n_57, Color3.fromRGB(56, 152, 32), 2, Enum.ApplyStrokeMode.Border)
@@ -580,7 +588,7 @@ do
       n_57:SetAttribute("Pattern", "stripes")
     end
     do
-      local n_58 = makeEl("Frame", "slot_peek_4", n_24, 0.59932, 0.87861, 0.17466, 0.09827, 48)
+      local n_58 = makeEl("Frame", "slot_peek_4", n_24, 0.59932, 0.87861, 0.17466, 0.09827, 59)
       n_58.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_58, 3)
       addStroke(n_58, Color3.fromRGB(56, 152, 32), 2, Enum.ApplyStrokeMode.Border)
@@ -588,7 +596,7 @@ do
       n_58:SetAttribute("Pattern", "stripes")
     end
     do
-      local n_59 = makeEl("Frame", "slot_peek_5", n_24, 0.79110, 0.87861, 0.17466, 0.09827, 49)
+      local n_59 = makeEl("Frame", "slot_peek_5", n_24, 0.79110, 0.87861, 0.17466, 0.09827, 60)
       n_59.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
       addCorner(n_59, 3)
       addStroke(n_59, Color3.fromRGB(56, 152, 32), 2, Enum.ApplyStrokeMode.Border)
@@ -597,49 +605,49 @@ do
     end
   end
   do
-    local n_60 = makeEl("TextButton", "btn_equip_best", n_2, 0.56541, 0.88235, 0.19956, 0.09244, 20)
+    local n_60 = makeEl("TextButton", "btn_equip_best", n_2, 0.56541, 0.88235, 0.19956, 0.09244, 61)
     n_60.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
     n_60.AutoButtonColor = false
     n_60.ClipsDescendants = true
-    n_60.Text = "Equip Best"
-    n_60.Font = Enum.Font.FredokaOne
-    n_60.TextColor3 = Color3.fromRGB(255, 255, 255)
-    n_60.TextScaled = true
+    n_60.Text = ""
     addCorner(n_60, 4)
     addStroke(n_60, Color3.fromRGB(14, 56, 6), 3, Enum.ApplyStrokeMode.Border)
     addGrad(n_60, Color3.fromRGB(236, 255, 40), Color3.fromRGB(94, 224, 16), false)
     addGloss(n_60)
     addShine(n_60)
-    addPad(n_60, 6, 4)
+    local blbl = makeEl("TextLabel", "Label", n_60, 0.06, 0.12, 0.88, 0.76, 63)
+    blbl.BackgroundTransparency = 1; blbl.Text = "Equip Best"; blbl.Font = Enum.Font.FredokaOne
+    blbl.TextColor3 = Color3.fromRGB(16, 22, 32); blbl.TextScaled = true
+    addStroke(blbl, Color3.fromRGB(16,8,4), 1.8)
     n_60:SetAttribute("Anim", "pulse")
   end
   do
-    local n_61 = makeEl("TextButton", "btn_pickup_all", n_2, 0.78049, 0.88235, 0.19956, 0.09244, 21)
+    local n_61 = makeEl("TextButton", "btn_pickup_all", n_2, 0.78049, 0.88235, 0.19956, 0.09244, 62)
     n_61.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
     n_61.AutoButtonColor = false
     n_61.ClipsDescendants = true
-    n_61.Text = "Pick Up All"
-    n_61.Font = Enum.Font.FredokaOne
-    n_61.TextColor3 = Color3.fromRGB(255, 255, 255)
-    n_61.TextScaled = true
+    n_61.Text = ""
     addCorner(n_61, 4)
     addStroke(n_61, Color3.fromRGB(44, 6, 10), 3, Enum.ApplyStrokeMode.Border)
     addGrad(n_61, Color3.fromRGB(255, 48, 64), Color3.fromRGB(194, 14, 30), false)
     addGloss(n_61)
     addShine(n_61)
-    addPad(n_61, 6, 4)
+    local blbl = makeEl("TextLabel", "Label", n_61, 0.06, 0.12, 0.88, 0.76, 64)
+    blbl.BackgroundTransparency = 1; blbl.Text = "Pick Up All"; blbl.Font = Enum.Font.FredokaOne
+    blbl.TextColor3 = Color3.fromRGB(255, 255, 255); blbl.TextScaled = true
+    addStroke(blbl, Color3.fromRGB(16,8,4), 1.8)
     n_61:SetAttribute("Anim", "hover")
   end
 end
 do
-  local n_3 = makeEl("Frame", "anime_ribbon", root, 0.02539, 0.06000, 0.39844, 0.12000, 13)
+  local n_3 = makeEl("Frame", "anime_ribbon", root, 0.02539, 0.06000, 0.39844, 0.12000, 4)
   n_3.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
   addCorner(n_3, 4)
   addStroke(n_3, Color3.fromRGB(6, 22, 6), 4, Enum.ApplyStrokeMode.Border)
   addGrad(n_3, Color3.fromRGB(246, 255, 40), Color3.fromRGB(46, 232, 24), false)
   n_3:SetAttribute("Pattern", "stripes")
   do
-    local n_4 = makeEl("TextLabel", "anime_title", n_3, 0.26961, 0.25000, 0.58824, 0.58333, 24)
+    local n_4 = makeEl("TextLabel", "anime_title", n_3, 0.26961, 0.25000, 0.58824, 0.58333, 5)
     n_4.BackgroundTransparency = 1
     n_4.Text = "ANIME"
     n_4.Font = Enum.Font.FredokaOne
@@ -650,7 +658,7 @@ do
   end
 end
 do
-  local n_5 = makeEl("TextLabel", "ribbon_sparkle", root, 0.41406, 0.03667, 0.04688, 0.08000, 15)
+  local n_5 = makeEl("TextLabel", "ribbon_sparkle", root, 0.41406, 0.03667, 0.04688, 0.08000, 6)
   n_5.BackgroundTransparency = 1
   n_5.Text = "✦"
   n_5.Font = Enum.Font.FredokaOne
@@ -661,20 +669,20 @@ do
   n_5:SetAttribute("Anim", "bob")
 end
 do
-  local n_9 = makeEl("TextButton", "btn_close", root, 0.89258, 0.04667, 0.07422, 0.10333, 19)
+  local n_9 = makeEl("TextButton", "btn_close", root, 0.89258, 0.04667, 0.07422, 0.10333, 10)
   n_9.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
   n_9.AutoButtonColor = false
   n_9.ClipsDescendants = true
-  n_9.Text = "X"
-  n_9.Font = Enum.Font.FredokaOne
-  n_9.TextColor3 = Color3.fromRGB(255, 255, 255)
-  n_9.TextScaled = true
+  n_9.Text = ""
   addCorner(n_9, 4)
   addStroke(n_9, Color3.fromRGB(20, 4, 10), 3, Enum.ApplyStrokeMode.Border)
   addGrad(n_9, Color3.fromRGB(255, 42, 84), Color3.fromRGB(196, 13, 46), false)
   addGloss(n_9)
   addShine(n_9)
-  addPad(n_9, 6, 4)
+  local blbl = makeEl("TextLabel", "Label", n_9, 0.06, 0.12, 0.88, 0.76, 12)
+  blbl.BackgroundTransparency = 1; blbl.Text = "X"; blbl.Font = Enum.Font.FredokaOne
+  blbl.TextColor3 = Color3.fromRGB(255, 255, 255); blbl.TextScaled = true
+  addStroke(blbl, Color3.fromRGB(16,8,4), 1.8)
   n_9:SetAttribute("Anim", "hover")
 end
 
@@ -710,9 +718,7 @@ local function updateResponsiveScale()
     if not cam then return end
     local vp = cam.ViewportSize
     local baseScale = 1.0
-    if vp.X < 640 or vp.Y < 420 then
-        baseScale = 1.08 -- boost readability & mobile tap targets
-    elseif vp.X > 2200 then
+    if vp.X > 2200 then
         baseScale = 1.06
     end
     root:SetAttribute("BaseScale", baseScale)
@@ -751,8 +757,11 @@ for _, obj in ipairs(root:GetDescendants()) do
         local sc = obj:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", obj)
         local shine = obj:FindFirstChild("ShineSweep")
         if shine then table.insert(shines, { frame = shine, phase = #shines * 0.9 }) end
+        local hovered = false
 
         obj.MouseEnter:Connect(function()
+            hovered = true
+            obj:SetAttribute("_Hovered", true)
             TweenService:Create(sc, TweenInfo.new(0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.06 }):Play()
             if shine then
                 shine.Position = UDim2.fromScale(-0.6, 0)
@@ -760,52 +769,76 @@ for _, obj in ipairs(root:GetDescendants()) do
             end
         end)
         obj.MouseLeave:Connect(function()
+            hovered = false
+            obj:SetAttribute("_Hovered", false)
             TweenService:Create(sc, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1.0 }):Play()
         end)
         obj.MouseButton1Down:Connect(function()
             TweenService:Create(sc, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 0.92 }):Play()
         end)
         obj.MouseButton1Up:Connect(function()
-            TweenService:Create(sc, TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.04 }):Play()
+            TweenService:Create(sc, TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = hovered and 1.04 or 1.0 }):Play()
         end)
 
         if anim == "pulse" then
-            table.insert(pulsers, { scale = sc, phase = #pulsers * 0.65 })
+            table.insert(pulsers, { obj = obj, scale = sc, phase = #pulsers * 0.65 })
         end
 
-        local lname = string.lower(obj.Name)
-        if lname == "btn_close" or lname == "close" then
-            obj.Activated:Connect(function() gui:SetAttribute("Open", false) end)
-        elseif string.sub(lname, 1, 4) == "tab_" then
-            table.insert(tabButtons, obj)
+        if kind == "toggle" then
             obj.Activated:Connect(function()
-                for _, tb in ipairs(tabButtons) do
-                    local st = tb:FindFirstChildOfClass("UIStroke")
-                    if st then
-                        TweenService:Create(st, TweenInfo.new(0.18), {
-                            Color = (tb == obj) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(20, 11, 6),
-                            Thickness = (tb == obj) and 4 or 3,
-                        }):Play()
-                    end
+                local chk = not (obj:GetAttribute("Checked") == true)
+                obj:SetAttribute("Checked", chk)
+                local kn = obj:FindFirstChild("Knob")
+                if kn then
+                    TweenService:Create(kn, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                        Position = UDim2.fromScale(chk and 0.52 or 0.06, 0.12)
+                    }):Play()
                 end
-                events.TabChanged:Fire(obj.Name)
+                TweenService:Create(obj, TweenInfo.new(0.16), {
+                    BackgroundColor3 = chk and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(51, 65, 85)
+                }):Play()
+                events.ActionTriggered:Fire(obj.Name)
             end)
         else
-            local origText = obj.Text
-            obj.Activated:Connect(function()
-                events.ActionTriggered:Fire(obj.Name)
-                if string.find(lname, "buy") or string.find(lname, "equip") or string.find(lname, "pickup") or string.find(lname, "display") then
-                    obj.Text = string.find(lname, "equip") and "EQUIPPED!"
-                        or (string.find(lname, "pickup") and "CLAIMED!")
-                        or (string.find(lname, "display") and "ACTIVE!")
-                        or "BOUGHT!"
-                    TweenService:Create(sc, TweenInfo.new(0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.12 }):Play()
-                    task.delay(0.65, function()
-                        obj.Text = origText
-                        TweenService:Create(sc, TweenInfo.new(0.15), { Scale = 1.0 }):Play()
-                    end)
-                end
-            end)
+            local lname = string.lower(obj.Name)
+            if lname == "btn_close" or lname == "close" then
+                obj.Activated:Connect(function() gui:SetAttribute("Open", false) end)
+            elseif string.sub(lname, 1, 4) == "tab_" then
+                table.insert(tabButtons, obj)
+                obj.Activated:Connect(function()
+                    for _, tb in ipairs(tabButtons) do
+                        local st = tb:FindFirstChildOfClass("UIStroke")
+                        if st then
+                            TweenService:Create(st, TweenInfo.new(0.18), {
+                                Color = (tb == obj) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(20, 11, 6),
+                                Thickness = (tb == obj) and 4 or 3,
+                            }):Play()
+                        end
+                    end
+                    events.TabChanged:Fire(obj.Name)
+                end)
+            else
+                local lblObj = obj:FindFirstChild("Label")
+                local function getBtnText() return (lblObj and lblObj:IsA("TextLabel")) and lblObj.Text or obj.Text end
+                local function setBtnText(s) if lblObj and lblObj:IsA("TextLabel") then lblObj.Text = s else obj.Text = s end end
+                local origText = getBtnText()
+                obj.Activated:Connect(function()
+                    events.ActionTriggered:Fire(obj.Name)
+                    if string.find(lname, "buy") or string.find(lname, "equip") or string.find(lname, "pickup") or string.find(lname, "display") then
+                        setBtnText(string.find(lname, "equip") and "EQUIPPED!"
+                            or (string.find(lname, "pickup") and "CLAIMED!")
+                            or (string.find(lname, "display") and "ACTIVE!")
+                            or "BOUGHT!")
+                        TweenService:Create(sc, TweenInfo.new(0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.12 }):Play()
+                        task.delay(0.65, function()
+                            if obj.Parent then
+                                setBtnText(origText)
+                                TweenService:Create(sc, TweenInfo.new(0.15), { Scale = 1.0 }):Play()
+                            end
+                        end)
+                    end
+                end)
+            end
         end
     elseif obj:IsA("TextBox") and string.find(string.lower(obj.Name), "search") then
         obj:GetPropertyChangedSignal("Text"):Connect(function()
@@ -848,6 +881,7 @@ for _, obj in ipairs(root:GetDescendants()) do
 end
 
 -- Modal Open / Close with CanvasGroup Fade + Back.Out Pop + Staggered Card Cascade + Optional Blur
+local isModal = gui:GetAttribute("IsModal") ~= false
 local isOpen = true
 local function setOpen(openState)
     isOpen = openState
@@ -861,24 +895,28 @@ local function setOpen(openState)
             TweenService:Create(root, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
         end
         TweenService:Create(rootScale, TweenInfo.new(0.36, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = base }):Play()
-        if not blur then
-            blur = Instance.new("BlurEffect")
-            blur.Name = "MeshForgeUIBlur"
-            blur.Size = 0
-            blur.Parent = Lighting
+        if isModal then
+            if not blur then
+                blur = Instance.new("BlurEffect")
+                blur.Name = "MeshForgeUIBlur"
+                blur.Size = 0
+                blur.Parent = Lighting
+            end
+            TweenService:Create(blur, TweenInfo.new(0.25), { Size = 10 }):Play()
         end
-        TweenService:Create(blur, TweenInfo.new(0.25), { Size = 10 }):Play()
         -- Staggered card entrance cascade
         for i, entry in ipairs(cascadeCards) do
             if i <= 20 then
                 entry.scale.Scale = 0.86
                 task.delay(i * 0.025, function()
-                    TweenService:Create(entry.scale, TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.0 }):Play()
+                    if entry.obj.Parent then
+                        TweenService:Create(entry.scale, TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.0 }):Play()
+                    end
                 end)
             end
         end
     else
-        if blur then TweenService:Create(blur, TweenInfo.new(0.18), { Size = 0 }):Play() end
+        if isModal and blur then TweenService:Create(blur, TweenInfo.new(0.18), { Size = 0 }):Play() end
         if root:IsA("CanvasGroup") then
             TweenService:Create(root, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { GroupTransparency = 1 }):Play()
         end
@@ -896,18 +934,19 @@ gui:GetAttributeChangedSignal("Open"):Connect(function()
 end)
 task.defer(function() setOpen(true) end)
 
--- Press G in Playtest to toggle Open/Close animation
-UserInputService.InputBegan:Connect(function(input, gp)
-    if gp then return end
+-- Press G in Playtest to toggle Open/Close animation (modal UIs)
+local inputConn = UserInputService.InputBegan:Connect(function(input, gp)
+    if gp or not isModal then return end
     if input.KeyCode == Enum.KeyCode.G then
         gui:SetAttribute("Open", not isOpen)
     end
 end)
 
--- 60 FPS Ambient Juice Loop (Rainbow Shimmer, Floating 3D Icons, Pulsing CTAs, Periodic Shine Sweep)
+-- 60 FPS Ambient Juice Loop (skips work when closed/hidden; cleans up on Destroy)
 local t = 0
 local nextShine = 2.2
-RunService.RenderStepped:Connect(function(dt)
+local renderConn = RunService.RenderStepped:Connect(function(dt)
+    if not gui.Parent or not root.Visible then return end
     t += dt
     for _, grad in ipairs(rainbows) do
         local u = (t * 0.42) % 1
@@ -919,8 +958,8 @@ RunService.RenderStepped:Connect(function(dt)
         b.obj.Rotation = math.sin(t * 2.0 + b.phase) * 3.5
     end
     for _, p in ipairs(pulsers) do
-        local s = 1.0 + math.max(0, math.sin(t * 2.4 + p.phase)) * 0.025
-        if p.scale.Scale >= 0.99 and p.scale.Scale <= 1.035 then
+        if not p.obj:GetAttribute("_Hovered") then
+            local s = 1.0 + math.max(0, math.sin(t * 2.4 + p.phase)) * 0.025
             p.scale.Scale = s
         end
     end
@@ -928,10 +967,21 @@ RunService.RenderStepped:Connect(function(dt)
         nextShine = t + 3.2
         for i, sh in ipairs(shines) do
             task.delay(i * 0.12, function()
-                sh.frame.Position = UDim2.fromScale(-0.6, 0)
-                TweenService:Create(sh.frame, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = UDim2.fromScale(1.4, 0) }):Play()
+                if sh.frame.Parent and root.Visible then
+                    sh.frame.Position = UDim2.fromScale(-0.6, 0)
+                    TweenService:Create(sh.frame, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = UDim2.fromScale(1.4, 0) }):Play()
+                end
             end)
         end
+    end
+end)
+
+gui.Destroying:Connect(function()
+    if renderConn then renderConn:Disconnect() end
+    if inputConn then inputConn:Disconnect() end
+    if isModal then
+        local blur = Lighting:FindFirstChild("MeshForgeUIBlur")
+        if blur then blur:Destroy() end
     end
 end)
 ]]

@@ -4,8 +4,9 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -67,6 +68,30 @@ fn curl_bin() -> &'static str {
     if cfg!(windows) { "curl.exe" } else { "curl" }
 }
 
+fn run_curl_with_key(api_key: &str, args: &[&str]) -> Result<(u16, String, String), String> {
+    let mut child = Command::new(curl_bin())
+        .args(["-sS", "--connect-timeout", "10", "--max-time", "45", "-w", "\n%{http_code}", "-K", "-"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed invoking {}: {}", curl_bin(), e))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let safe_key: String = api_key.chars().filter(|&c| c != '"' && c != '\n' && c != '\r').collect();
+        let _ = writeln!(stdin, "header = \"x-api-key: {}\"", safe_key);
+    }
+    let out = child.wait_with_output().map_err(|e| format!("curl wait failed: {}", e))?;
+    let raw = String::from_utf8_lossy(&out.stdout).to_string();
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    if !out.status.success() {
+        return Err(format!("Roblox upload curl error: {} {}", err, raw));
+    }
+    let (body, code_str) = raw.rsplit_once('\n').unwrap_or((raw.as_str(), "0"));
+    let status = code_str.trim().parse::<u16>().unwrap_or(0);
+    Ok((status, body.to_string(), err))
+}
+
 pub fn upload_asset_bytes(
     cfg: &RobloxCloudConfig,
     display_name: &str,
@@ -75,7 +100,7 @@ pub fn upload_asset_bytes(
     mime: &str,
     bytes: &[u8],
 ) -> Result<RobloxUploadResult, String> {
-    let key_hash = format!("{}:{}", asset_type, fnv1a_hex(bytes));
+    let key_hash = format!("{}:{}:{}", cfg.creator_id, asset_type, fnv1a_hex(bytes));
     let mut cache = load_cache();
     if let Some(aid) = cache.get(&key_hash) {
         return Ok(RobloxUploadResult {
@@ -103,24 +128,39 @@ pub fn upload_asset_bytes(
     })
     .to_string();
 
+    let req_arg = format!("request={}", req_json);
     let file_arg = format!("fileContent=@{};type={}", tmp_path.to_string_lossy(), mime);
-    let out = Command::new(curl_bin())
-        .args([
-            "-sS",
-            "-X", "POST",
-            "https://apis.roblox.com/assets/v1/assets",
-            "-H", &format!("x-api-key: {}", cfg.api_key),
-            "-F", &format!("request={}", req_json),
-            "-F", &file_arg,
-        ])
-        .output();
-    let _ = fs::remove_file(&tmp_path);
-
-    let out = out.map_err(|e| format!("Failed invoking {}: {}", curl_bin(), e))?;
-    let body = String::from_utf8_lossy(&out.stdout).to_string();
-    if !out.status.success() {
-        return Err(format!("Roblox upload curl error: {} {}", String::from_utf8_lossy(&out.stderr), body));
+    let mut body = String::new();
+    let mut last_err = String::new();
+    for attempt in 0..3u32 {
+        match run_curl_with_key(
+            &cfg.api_key,
+            &["-X", "POST", "https://apis.roblox.com/assets/v1/assets", "-F", &req_arg, "-F", &file_arg],
+        ) {
+            Ok((status, b, _)) if status == 429 || status >= 500 => {
+                last_err = format!("HTTP {}: {}", status, b);
+                thread::sleep(Duration::from_millis(800 * (1u64 << attempt)));
+            }
+            Ok((status, b, _)) if status >= 400 => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("Roblox Open Cloud HTTP {}: {}", status, b));
+            }
+            Ok((_, b, _)) => {
+                body = b;
+                last_err.clear();
+                break;
+            }
+            Err(e) => {
+                last_err = e;
+                thread::sleep(Duration::from_millis(600 * (1u64 << attempt)));
+            }
+        }
     }
+    let _ = fs::remove_file(&tmp_path);
+    if !last_err.is_empty() {
+        return Err(last_err);
+    }
+
     let val: Value = serde_json::from_str(&body)
         .map_err(|e| format!("Invalid Roblox API JSON ({}): {}", e, body))?;
 
@@ -128,7 +168,7 @@ pub fn upload_asset_bytes(
         return Err(format!("Roblox Open Cloud error: {}", msg));
     }
 
-    // Immediate response or async operation polling
+    // Immediate response or async operation polling (up to ~40s for GLB/FBX assets)
     let mut asset_id = val
         .pointer("/response/assetId")
         .and_then(|v| v.as_str())
@@ -147,13 +187,12 @@ pub fn upload_asset_bytes(
             } else {
                 format!("https://apis.roblox.com/assets/v1/{}", op)
             };
-            for _ in 0..16 {
-                thread::sleep(Duration::from_millis(900));
-                let poll = Command::new(curl_bin())
-                    .args(["-sS", &poll_url, "-H", &format!("x-api-key: {}", cfg.api_key)])
-                    .output();
-                if let Ok(po) = poll {
-                    if let Ok(pv) = serde_json::from_slice::<Value>(&po.stdout) {
+            for step in 0..28u32 {
+                let wait_ms = if step < 8 { 900 } else { 1500 };
+                thread::sleep(Duration::from_millis(wait_ms));
+                if let Ok((status, pbody, _)) = run_curl_with_key(&cfg.api_key, &[&poll_url]) {
+                    if status == 429 || status >= 500 { continue; }
+                    if let Ok(pv) = serde_json::from_str::<Value>(&pbody) {
                         if pv.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
                             if let Some(err) = pv.get("error") {
                                 return Err(format!("Roblox operation failed: {}", err));

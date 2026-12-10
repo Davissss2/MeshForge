@@ -116,7 +116,7 @@ function renderVfxUI() {
 
   $("vfxStackBlend").value = stack.blend || "add";
   $("vfxStackDur").value = Number(stack.duration || 2.2).toFixed(1);
-  const vfxTabVisible = !$("tab-vfx")?.classList.contains("hidden");
+  const vfxTabVisible = $("tab-vfx")?.classList.contains("active");
   const previewKey = `${stack.id}:${state.scene.version}`;
   if (vfxTabVisible && previewKey !== state.lastVfxPreviewKey) {
     state.lastVfxPreviewKey = previewKey;

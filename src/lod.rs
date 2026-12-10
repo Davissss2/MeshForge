@@ -38,10 +38,12 @@ fn decimate_mesh_grid(mesh: &Mesh, grid_n: f32) -> Mesh {
     struct Cluster {
         pos: [f64; 3],
         uv: [f32; 2],
+        col: [f64; 4],
         count: u32,
         new_idx: u32,
     }
 
+    let has_colors = mesh.colors.len() == mesh.positions.len();
     let est_v = ((grid_n * grid_n * 3.0) as usize).clamp(16, mesh.positions.len());
     let mut clusters: HashMap<(i32, i32, i32), usize> = HashMap::with_capacity(est_v);
     let mut list: Vec<Cluster> = Vec::with_capacity(est_v);
@@ -63,6 +65,7 @@ fn decimate_mesh_grid(mesh: &Mesh, grid_n: f32) -> Mesh {
             list.push(Cluster {
                 pos: [0.0; 3],
                 uv,
+                col: [0.0; 4],
                 count: 0,
                 new_idx: idx as u32,
             });
@@ -72,6 +75,13 @@ fn decimate_mesh_grid(mesh: &Mesh, grid_n: f32) -> Mesh {
         c.pos[0] += p[0] as f64;
         c.pos[1] += p[1] as f64;
         c.pos[2] += p[2] as f64;
+        if has_colors {
+            let vc = mesh.colors[i];
+            c.col[0] += vc[0] as f64;
+            c.col[1] += vc[1] as f64;
+            c.col[2] += vc[2] as f64;
+            c.col[3] += vc[3] as f64;
+        }
         c.count += 1;
         remap[i] = c.new_idx;
     }
@@ -81,12 +91,15 @@ fn decimate_mesh_grid(mesh: &Mesh, grid_n: f32) -> Mesh {
         normals: vec![[0.0, 1.0, 0.0]; list.len()],
         uvs: Vec::with_capacity(list.len()),
         indices: Vec::with_capacity((est_v * 6).min(mesh.indices.len())),
-        colors: Vec::new(),
+        colors: if has_colors { Vec::with_capacity(list.len()) } else { Vec::new() },
     };
     for c in &list {
         let inv = 1.0 / (c.count.max(1) as f64);
         out.positions.push([(c.pos[0] * inv) as f32, (c.pos[1] * inv) as f32, (c.pos[2] * inv) as f32]);
         out.uvs.push(c.uv);
+        if has_colors {
+            out.colors.push([(c.col[0] * inv) as f32, (c.col[1] * inv) as f32, (c.col[2] * inv) as f32, (c.col[3] * inv) as f32]);
+        }
     }
 
     let mut seen_tris: HashSet<(u32, u32, u32)> = HashSet::with_capacity(orig_tris / 2);

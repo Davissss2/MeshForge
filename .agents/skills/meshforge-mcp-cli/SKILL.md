@@ -13,7 +13,8 @@ description: >-
 - `meshforge exec "<dsl>" [-i in.mforge] [-o out.glb|obj|stl|png|mforge ...] [--res 512] [--sheet] [--pathtrace] [--samples 32]`: Headless batch execution + multi-format export.
 - `meshforge tex "<recipe>" [--res 1024] -o prefix`: Writes `<prefix>_albedo.png`, `<prefix>_normal.png`, `<prefix>_roughness.png`.
 - `meshforge vfx <template|in.mforge> [-o flipbook.png] [--cols 4] [--rows 4] [--res 128]`: Headless layered VFX flipbook atlas.
-- `meshforge ui-grid [template|spec.json] [-o out.png] [--gif anim.gif] [--roblox import.luau] [--roblox-plugin plugin.luau] [--theme roblox_sim|anime_emerald|pixel_armory|...] [--zip pack.zip]`: Headless Figma-style Game UI composer, animated GIF89a preview, responsive Roblox Luau + Live Auto-Sync Plugin, and multi-engine ZIP pack.
+- `meshforge ui-grid [template|spec.json] [-o out.png] [--audit] [--gif anim.gif] [--assets "k=id,k2=decal:123" | --assets-json map.json] [--roblox import.luau|-] [--roblox-rbxmx out.rbxmx] [--roblox-plugin plugin.luau] [--theme roblox_sim|anime_emerald|...] [--zip pack.zip]`: Headless Figma-style Game UI composer, WCAG contrast/overlap auditor, animated GIF89a preview, compact zero-manual-Luau Roblox importer (`--roblox -` writes to stdout; `decal:<id>` auto-resolves inside Studio), and multi-engine ZIP pack.
+- `meshforge ui-dsl "<dsl>" [-o out.png] [--audit] [--assets ...] [--roblox out.luau|-] [--roblox-rbxmx out.rbxmx]`: Compact UI Micro-DSL compiler with identical `--audit`, `--assets`, and Roblox export flags.
 - `meshforge roblox-push <template|spec.json|file.png|file.glb> [--out import.luau] [--api-key KEY] [--creator-id ID] [--group]`: Direct Roblox Open Cloud Assets API v1 uploader (content-hash deduplicated in `.meshforge_roblox_cache.json`) injecting real `rbxassetid://` URLs into responsive animated `roblox_import.luau`.
 - `meshforge spritesheet [-i in.mforge | --preset hero_rig] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]`: Parallel animated clip spritesheet or 360 turntable PNG (alpha transparent by default).
 - `meshforge gif [-i in.mforge | --preset hero_rig] [-o loop.gif] [--res 360] [--frames 20] [--fps 15] [--turntable]`: Pure-Rust GIF89a LZW animated loop or 360 turntable (0 deps).
@@ -36,12 +37,13 @@ description: >-
 - `POST /api/import?name=mesh.glb`: Direct Drag & Drop `.glb`/`.obj` import into live scene.
 - `GET /api/audit`: Spatial scene audit JSON (floating objects, out-of-camera objects, Roblox 20k-tri budget + fix hints).
 - `GET/POST /api/library` (`?name=...`): Local prefab/UI library in `./library/`.
-- `GET /api/ui/templates` (`?name=...`) | `GET/POST /api/ui/render.png` | `POST /api/ui/preview.gif` | `GET/POST /api/ui/roblox.luau` | `GET /api/ui/roblox-plugin.luau` | `GET /api/ui/version` | `POST /api/ui/export.zip`: Figma-style Game UI Maker & Roblox Live Auto-Sync endpoints.
+- `GET /api/ui/templates` (`?name=...`) | `POST /api/ui/assets` (stores active `preset -> rbxassetid://|decal:<id>` map applied automatically by Roblox routes) | `GET/POST /api/ui/render.png` | `POST /api/ui/preview.gif` | `GET/POST /api/ui/roblox.luau` | `GET/POST /api/ui/roblox.rbxmx` | `GET /api/ui/roblox-plugin.luau` | `GET /api/ui/version` | `POST /api/ui/export.zip`: Figma-style Game UI Maker & Roblox Live Auto-Sync endpoints.
 - `GET /api/export/glb|obj|stl|mforge|godot|unreal|roblox` & `POST /api/export/sync`: Direct downloads & folder sync.
 
 ## MCP Server (`src/mcp.rs`)
 - Protocol: `2024-11-05` JSON-RPC 2.0 over line-delimited stdio (`handle_rpc_line` with `-32700` parse / `-32601` unknown method errors, cached `tools_list()`).
-- Tools (16): `scene_exec`, `scene_state`, `scene_texture`, `scene_preset`, `scene_export`, `scene_render`, `scene_vfx_flipbook`, `scene_export_game`, `scene_ui_grid`, `roblox_ui_export`, `roblox_upload_asset`, `scene_spritesheet`, `scene_gif`, `scene_audit` (now detects `unbound_animated` rig parts!), `scene_diff`, `scene_spec`.
+- Tools (16): `scene_exec`, `scene_state`, `scene_texture`, `scene_preset`, `scene_export`, `scene_render`, `scene_vfx_flipbook`, `scene_export_game`, `scene_ui_grid`, `roblox_ui_export` (accepts `assets` JSON/CSV map + pushes `/api/ui/assets` to `--live`), `roblox_upload_asset`, `scene_spritesheet`, `scene_gif`, `scene_audit` (detects `unbound_animated` rig parts!), `scene_diff`, `scene_spec`.
+- **Automation-First / Zero-Manual-Patch Rule**: Never hand-patch exported engine scripts (Roblox Luau, Godot, Unity, Unreal) per task. When testing reveals an export defect or manual bottleneck, fix and automate the Rust exporter/CLI/HTTP/MCP once so future runs take 1 command and minimal tokens.
 - **Strict `--live` proxy**: When `--live <host:port>` is passed, returns explicit `isError: true` if Studio is unreachable (no silent local fallback split-brain).
 
 ## Exporters (`src/export.rs`)

@@ -5,6 +5,7 @@ mod raster;
 mod shade;
 mod shadow;
 
+#[allow(unused_imports)]
 pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex};
 
 use std::collections::HashMap;

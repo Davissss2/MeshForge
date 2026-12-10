@@ -8,7 +8,7 @@ description: MeshForge project invariants, architecture map, build/test commands
 ## Core Invariants
 - **Single standalone Rust binary**: Keep crate deps minimal (`serde`, `serde_json`, `flate2`). Target release binary `< 2 MB`, live server RAM `< 15 MB`, zero Node/Python/Blender/CDN runtime dependencies.
 - **License**: Clean-room MIT only. Never copy GPLv3 code from `blender/blender`; implement standard graphics algorithms cleanly in Rust.
-- **Token efficiency**: Every new DSL feature must stay compact (single-line shorthand, batchable with `;`), keep `AI_COMPACT_SPEC` under ~350 tokens, and return dense `summarize()` output.
+- **Token efficiency & Automation-First (Fix the Tool, Never Patch Manually)**: Every new DSL feature must stay compact (single-line shorthand, batchable with `;`), keep `AI_COMPACT_SPEC` under ~350 tokens, and return dense `summarize()` output. NEVER hand-write or patch target engine scripts (e.g., Roblox UI Luau) manually per task. Always author/verify inside MeshForge and import its **raw unmodified output**. If a Studio/engine test fails, looks off, or requires repetitive manual work, fix and automate MeshForge's own exporter/runtime/CLI/MCP once so every future run costs minimal tokens.
 - **Zero compiler warnings**: Always verify `cargo build --release` exits 0 with 0 warnings and update root `meshforge.exe` (gitignored) when testing locally.
 - **File modularity (`<= ~500` lines)**: Keep source files under ~500 lines (`src/<mod>/*.rs`, `ui/js/*.js`, `ui/css/*.css`). Split growing subsystems into clean submodules instead of creating monolithic files.
 

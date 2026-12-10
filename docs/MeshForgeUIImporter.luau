@@ -55,8 +55,25 @@ statusLbl.Font = Enum.Font.Gotham
 statusLbl.TextSize = 12
 statusLbl.Text = "Run `meshforge` (port 3131) -> transform ANY AI UI into native responsive Roblox StarterGui!"
 
+local function cleanBaseUrl()
+    local u = string.gsub(urlBox.Text or "", "%s+", "")
+    u = string.gsub(u, "/+$", "")
+    return u
+end
+
+local function isLoopbackUrl(u)
+    return string.match(u, "^http://127%.0%.0%.1[:/]?%d*$") ~= nil
+        or string.match(u, "^http://localhost[:/]?%d*$") ~= nil
+end
+
 local function pullAndRun(endpoint)
-    local url = urlBox.Text .. endpoint
+    local base = cleanBaseUrl()
+    if not isLoopbackUrl(base) then
+        statusLbl.Text = "Blocked: only local 127.0.0.1 / localhost MeshForge server is allowed."
+        warn("[MeshForge Transformer] Refusing non-loopback URL:", base)
+        return
+    end
+    local url = base .. endpoint
     statusLbl.Text = "Transforming " .. endpoint .. " ..."
     local ok, src = pcall(function() return HttpService:GetAsync(url) end)
     if not ok then
@@ -82,7 +99,9 @@ end
 liveBtn.Click:Connect(function() pullAndRun("/api/ui/roblox.luau") end)
 panelBtn.Click:Connect(function() widget.Enabled = not widget.Enabled end)
 
--- Figma-Style Live Auto-Sync Watch Loop
+-- Figma-Style Live Auto-Sync Watch Loop (cleanly stopped on plugin.Unloading)
+local pluginAlive = true
+plugin.Unloading:Connect(function() pluginAlive = false end)
 local autoSync = false
 local lastVer = ""
 local syncBtn = Instance.new("TextButton", bg)
@@ -99,19 +118,24 @@ syncBtn.Activated:Connect(function()
     syncBtn.BackgroundColor3 = autoSync and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(36, 46, 66)
 end)
 task.spawn(function()
-    while true do
+    while pluginAlive do
         task.wait(1.5)
+        if not pluginAlive then break end
         if autoSync then
-            local ok, ver = pcall(function() return HttpService:GetAsync(urlBox.Text .. "/api/ui/version") end)
-            if ok and ver ~= "" and ver ~= lastVer then
-                lastVer = ver
-                pullAndRun("/api/ui/roblox.luau")
+            local base = cleanBaseUrl()
+            if isLoopbackUrl(base) then
+                local ok, ver = pcall(function() return HttpService:GetAsync(base .. "/api/ui/version") end)
+                if ok and ver ~= "" and ver ~= lastVer then
+                    lastVer = ver
+                    pullAndRun("/api/ui/roblox.luau")
+                end
             end
         end
     end
 end)
 
 local templates = {
+    { id = "food_store", label = "Transform: Food Simulator Store", col = Color3.fromRGB(18, 178, 240) },
     { id = "roblox_store", label = "Transform: Roblox Store (Animated)", col = Color3.fromRGB(234, 138, 12) },
     { id = "anime_inventory", label = "Transform: Anime Emerald Inventory", col = Color3.fromRGB(46, 204, 34) },
     { id = "armory_shop_hud", label = "Transform: Armory Shop HUD", col = Color3.fromRGB(22, 122, 208) },

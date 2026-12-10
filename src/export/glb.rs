@@ -33,6 +33,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
     // Export Meshes & Object Nodes (skinned meshes include JOINTS_0 + WEIGHTS_0, morph targets, and engine colliders!)
     let mut mesh_instance_map: HashMap<(u64, usize), usize> = HashMap::new();
     let mut obj_node_map: HashMap<String, usize> = HashMap::new();
+    let mut pending_obj_parents: Vec<(usize, Option<String>)> = Vec::new();
 
     for obj in &engine.state.objects {
         if !obj.visible { continue; }
@@ -322,7 +323,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 "scale": obj.scale
             }));
             obj_node_map.insert(obj.id.clone(), node_idx);
-            scene_nodes.push(node_idx);
+            pending_obj_parents.push((node_idx, obj.parent.clone()));
 
             // Unreal Engine 5 official collision naming proxy (UBX_/UCX_/USP_<id>)
             if opts.target_engine == "unreal" {
@@ -340,9 +341,27 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                         "rotation": euler_deg_to_quat(obj.rot),
                         "scale": obj.scale
                     }));
-                    scene_nodes.push(col_node);
+                    pending_obj_parents.push((col_node, obj.parent.clone()));
                 }
             }
+        }
+    }
+
+    // Wire non-rig object parent-child hierarchy cleanly into glTF node children
+    for (node_idx, parent_opt) in pending_obj_parents {
+        let attached = parent_opt
+            .as_deref()
+            .and_then(|p| obj_node_map.get(p).copied())
+            .filter(|&pn| pn != node_idx);
+        if let Some(pn) = attached {
+            let ch = nodes_json[pn].get_mut("children").and_then(|v| v.as_array_mut());
+            if let Some(arr) = ch {
+                arr.push(json!(node_idx));
+            } else {
+                nodes_json[pn]["children"] = json!([node_idx]);
+            }
+        } else {
+            scene_nodes.push(node_idx);
         }
     }
 

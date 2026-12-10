@@ -3,6 +3,7 @@
 mod archetypes;
 mod ik;
 
+#[allow(unused_imports)]
 pub use ik::{solve_two_bone_ik, solve_two_bone_ik_pole};
 
 use serde::{Deserialize, Serialize};
@@ -262,16 +263,21 @@ impl RigDef {
         // 3. Deterministic Temporal Spring-Bone Secondary Physics (follow-through & overlap on tails/capes/wings/hair!)
         if !self.springs.is_empty() {
             let dt = 0.06f32;
-            let pose_prev1 = self.compute_fk_only(clip, (t - dt).max(0.0), &parent_indices);
-            let pose_prev2 = self.compute_fk_only(clip, (t - dt * 2.0).max(0.0), &parent_indices);
+            let t1 = (t - dt).max(0.0);
+            let t2 = (t - dt * 2.0).max(0.0);
+            let dt1 = (t - t1).max(1e-3);
+            let dt2 = (t1 - t2).max(1e-3);
+            let pose_prev1 = self.compute_fk_only(clip, t1, &parent_indices);
+            let pose_prev2 = self.compute_fk_only(clip, t2, &parent_indices);
             for sp in &self.springs {
                 let Some(bi) = idx_map.get(sp.bone.as_str()).copied() else { continue; };
                 let p_now = world_pose[bi].transform_point(Vec3::ZERO);
                 let p_1 = pose_prev1[bi].transform_point(Vec3::ZERO);
                 let p_2 = pose_prev2[bi].transform_point(Vec3::ZERO);
                 // Inertial velocity + acceleration lag + subtle damped harmonic trail + gravity sag
-                let vel = (p_now - p_1) / dt;
-                let acc = (p_now - p_1 * 2.0 + p_2) / (dt * dt);
+                let vel = if t > 1e-4 { (p_now - p_1) / dt1 } else { Vec3::ZERO };
+                let prev_vel = if t1 > 1e-4 { (p_1 - p_2) / dt2 } else { vel };
+                let acc = if t > 1e-4 { (vel - prev_vel) / dt1 } else { Vec3::ZERO };
                 let drag_world = -(vel * 0.32 + acc * 0.045) * sp.stiffness.clamp(0.05, 5.0) * (1.0 - sp.damping.clamp(0.0, 0.92) * 0.45)
                     + Vec3::new(0.0, -sp.gravity * 0.25, 0.0);
                 let bone_rest_dir = (Vec3::from_arr(self.bones[bi].tail) - Vec3::from_arr(self.bones[bi].head)).norm();
@@ -328,6 +334,7 @@ fn dist_point_to_segment_precomp(p: Vec3, a: Vec3, ab: Vec3, inv_len2: f32) -> f
 }
 
 // Automatic smooth bone weight binding (respects explicit `weight_overrides` per object!)
+#[allow(dead_code)]
 pub fn compute_auto_skin_weights(mesh: &Mesh, obj_world: Mat4, rig: &RigDef) -> SkinWeights {
     compute_auto_skin_weights_for(None, mesh, obj_world, rig)
 }

@@ -1,5 +1,6 @@
 mod godot_unreal;
 mod roblox;
+mod roblox_anim;
 mod shaders;
 
 pub use godot_unreal::{build_godot_pack, build_unreal_pack};

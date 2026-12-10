@@ -877,8 +877,12 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         clip.set_key("b", "rot", 0.0, [0.0, 170.0, 0.0], "linear");
         clip.set_key("b", "rot", 1.0, [0.0, -170.0, 0.0], "linear");
         let q_mid = clip.sample_target_quat("b", "rot", 0.5).unwrap();
+        let fwd_mid = crate::math::quat_rotate_vec3(q_mid, crate::math::Vec3::new(0.0, 0.0, 1.0));
+        assert!(fwd_mid.z < -0.99, "SLERP midpoint between +170 and -170 must pass through +-180 (-Z), got {:?}", fwd_mid);
         let e_mid = crate::math::quat_to_euler_deg(q_mid);
-        assert!(e_mid[1].abs() > 170.0, "SLERP midpoint between +170 and -170 must pass through +-180, got {:?}", e_mid);
+        let q_rt = crate::math::euler_deg_to_quat(e_mid);
+        let fwd_rt = crate::math::quat_rotate_vec3(q_rt, crate::math::Vec3::new(0.0, 0.0, 1.0));
+        assert!(fwd_rt.z < -0.99, "quat_to_euler_deg roundtrip must preserve 180-deg Y rotation, got {:?}", e_mid);
 
         // 2. Hitstop time-remapping freezes progress cleanly inside the impact window
         clip.add_hitstop(0.4, 0.2, 0.0);
@@ -888,10 +892,10 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         //    live IK + pole + foot_lock, spring_bone, look_at, choreography `act`, `pose_key`, `seq`, `follow_path`
         let mut eng = SceneEngine::empty();
         let rep = eng.exec(
-            "clear; env night; palette cyber; \
+            "forge creature seed=42 style=cyber; \
+             env night; palette cyber; \
              light key area @5,7,6 -> 0,1.2,0 c=#ffe8cc i=2.0 size=2.0; \
              fog 0.03 c=#1a2438 h=4; \
-             forge creature seed=42 style=cyber; \
              rig drg dragon h=2.4; bind all drg; rig drg auto_fit; \
              weight eye_l drg:head; \
              foot_lock drg y=0; \
@@ -972,4 +976,100 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let res_ri = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_ri.to_string()).unwrap();
         let ri_txt = res_ri["result"]["content"][0]["text"].as_str().unwrap();
         assert!(ri_txt.contains("world_head") && ri_txt.contains("wing_base_l"));
+    }
+
+    #[test]
+    fn test_audit_fixes_security_gltf_roblox_anim_and_ui_widgets() {
+        // 1. CORS loopback origin boundary check
+        assert!(crate::server::is_loopback_origin("http://127.0.0.1:3131"));
+        assert!(crate::server::is_loopback_origin("http://localhost:3131"));
+        assert!(crate::server::is_loopback_origin("http://[::1]:3131"));
+        assert!(!crate::server::is_loopback_origin("http://localhost.evil.com"));
+        assert!(!crate::server::is_loopback_origin("http://127.0.0.1.attacker.tld"));
+
+        // 2. glTF parent hierarchy, raw R15 bone names & skipping non-TRS tracks
+        let mut eng = SceneEngine::empty();
+        eng.exec(
+            "preset roblox_r15; \
+             box turret 0.5,0.5,0.5 @0,1,0; box barrel 0.1,0.1,0.8 @0,0,0.4; parent barrel turret; \
+             key turret emissive 0.0 1.0; key turret emissive 1.0 5.0",
+        );
+        let glb = export_glb(&eng);
+        let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let gjson: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+        let nodes = gjson["nodes"].as_array().unwrap();
+        assert!(nodes.iter().any(|n| n["name"] == "HumanoidRootPart"), "R15 glTF must contain raw HumanoidRootPart");
+        assert!(nodes.iter().any(|n| n["name"] == "LowerTorso"), "R15 glTF must contain raw LowerTorso");
+        let turret = nodes.iter().find(|n| n["name"] == "turret").unwrap();
+        assert!(turret["children"].as_array().map(|a| !a.is_empty()).unwrap_or(false), "glTF parent must nest barrel child");
+        // Non-TRS emissive track must not be exported as translation
+        let turret_idx = nodes.iter().position(|n| n["name"] == "turret").unwrap();
+        if let Some(anims) = gjson["animations"].as_array() {
+            for a in anims {
+                for ch in a["channels"].as_array().unwrap() {
+                    if ch["target"]["node"].as_u64() == Some(turret_idx as u64) {
+                        assert_ne!(ch["target"]["path"].as_str(), Some("translation"), "emissive track must not emit translation");
+                    }
+                }
+            }
+        }
+
+        // 3. Roblox game export: Grid4x4 FlipbookLayout=2 + KeyframeSequence + Pose + KeyframeMarker
+        let tmp_dir = std::env::temp_dir().join("mf_test_rbx_anim_fix");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        crate::game_export::export_game_dir(&eng, "roblox", "ninja", tmp_dir.to_str().unwrap()).unwrap();
+        let rbxmx = std::fs::read_to_string(tmp_dir.join("ninja.rbxmx")).unwrap();
+        assert!(rbxmx.contains("<token name=\"FlipbookLayout\">2</token>"), "Roblox flipbook must use Grid4x4 (2)");
+        assert!(rbxmx.contains("class=\"KeyframeSequence\"") && rbxmx.contains("HumanoidRootPart"), "Roblox .rbxmx must embed KeyframeSequence");
+        assert!(tmp_dir.join("Animations").exists(), "Roblox pack must include Animations/*.rbxmx");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // 4. UE5 HLSL syntax (no static struct methods or MF::)
+        let stack = vfx_template_stack("fireball", "fb");
+        let hlsl = crate::game_export::generate_unreal_vfx_hlsl(&stack);
+        assert!(!hlsl.contains("static float") && !hlsl.contains("MF::") && hlsl.contains("MF mf;"));
+
+        // 5. All 9 built-in UI templates pass audit_ui_spec with 0 issues
+        for tpl in ["roblox_store", "anime_inventory", "armory_18", "armory_shop_hud", "rpg_bag", "sci_fi_armory", "boss_hud", "item_card_hero", "food_store"] {
+            let spec = crate::ui_maker::get_ui_template(tpl).unwrap();
+            let aud = crate::ui_maker::audit_ui_spec(&spec);
+            assert_eq!(aud["ok"].as_bool(), Some(true), "template {} failed audit: {}", tpl, aud);
+        }
+
+        // 5b. Compact Roblox importer (--assets map, Asset_* attrs, decal: auto-resolve, watermarks)
+        let amap = crate::ui_maker::parse_asset_map_arg("food_apple=121482999237760,cartoon_sword=decal:75448754677463");
+        assert_eq!(amap.get("food_apple").map(|s| s.as_str()), Some("rbxassetid://121482999237760"));
+        assert_eq!(amap.get("cartoon_sword").map(|s| s.as_str()), Some("decal:75448754677463"));
+        let fs_spec = crate::ui_maker::get_ui_template("food_store").unwrap();
+        let fs_luau = crate::ui_maker::export_roblox_luau_with_assets(&fs_spec, &amap);
+        assert!(fs_luau.contains("Asset_food_apple") && fs_luau.contains("rbxassetid://121482999237760"));
+        assert!(fs_luau.contains("addWatermark(") && fs_luau.contains("resolveImg("));
+
+        // 6. All Roblox UI widgets (radial RightClip/LeftClip, toggle, slider, slot, input, ZIndexBehavior=1, ApplyStrokeMode=1)
+        let (mut spec, dsl_rep) = crate::ui_maker::build_ui_from_dsl(
+            "ui 800x500 theme=cyber_hud; \
+             radial ult \"80%\" at=20,20 size=80,80 val=0.8; \
+             toggle sfx \"SFX\" at=120,20 size=70,32 val=1; \
+             slider vol \"Vol\" at=210,20 size=180,24 val=0.6; \
+             slot inv1 \"x5\" at=20,120 size=72,72; \
+             input search \"Find...\" at=120,120 size=200,36",
+        );
+        assert!(dsl_rep.warnings.is_empty(), "ui dsl warnings: {:?}", dsl_rep.warnings);
+        spec.title = "WidgetTest".into();
+        let luau = crate::ui_maker::export_roblox_luau(&spec);
+        assert!(luau.contains("RightClip") && luau.contains("LeftClip"), "radial must emit RightClip/LeftClip");
+        assert!(luau.contains("\"toggle\"") && luau.contains("\"slider\"") && luau.contains("\"slot\""));
+        let ui_rbxmx = crate::ui_maker::export_roblox_rbxmx(&spec);
+        assert!(ui_rbxmx.contains("<token name=\"ZIndexBehavior\">1</token>"));
+        assert!(ui_rbxmx.contains("<token name=\"ApplyStrokeMode\">1</token>"));
+
+        // 7. blend_clips does not double-apply hitstops or wrap end frame to 0
+        let mut c1 = crate::anim::AnimClip::new("a", 1.0);
+        c1.set_key("b", "pos", 0.0, [0.0, 0.0, 0.0], "linear");
+        c1.set_key("b", "pos", 1.0, [1.0, 0.0, 0.0], "linear");
+        c1.add_hitstop(0.5, 0.1, 0.0);
+        let blended = crate::anim::blend_clips("ab", &c1, &c1, "all", 0.5);
+        assert!(blended.hitstops.is_empty(), "blended clip must not duplicate baked hitstops");
+        let end_v = blended.sample_target("b", "pos", 1.0).unwrap();
+        assert!((end_v[0] - 0.9).abs() < 1e-3, "blend_clips final frame must bake single 0.1s hitstop (0.9) without wrapping to 0.0, got {:?}", end_v);
     }

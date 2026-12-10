@@ -177,28 +177,28 @@ pub fn generate_unreal_vfx_hlsl(stack: &VfxStack) -> String {
 // Inputs in UE5 Custom Node: UV (float2), Time (float) -> Output: CMOT Float4 (RGB=HDR Emissive, A=Opacity)
 // Stack: {id} ({n} layers, loop={dur:.2}s, Blend={blend})
 struct MF {{
-    static float hash21(float2 p, float seed) {{
+    float hash21(float2 p, float seed) {{
         p = frac(p * float2(123.34 + seed * 1.17, 456.21 - seed * 0.73));
         p += dot(p, p + 45.32 + seed);
         return frac(p.x * p.y);
     }}
-    static float vnoise(float2 p, float seed) {{
+    float vnoise(float2 p, float seed) {{
         float2 i = floor(p); float2 f = frac(p);
         float2 u = f * f * (3.0 - 2.0 * f);
         return lerp(lerp(hash21(i, seed), hash21(i + float2(1,0), seed), u.x),
                     lerp(hash21(i + float2(0,1), seed), hash21(i + float2(1,1), seed), u.x), u.y);
     }}
-    static float fbm(float2 p, float seed) {{
+    float fbm(float2 p, float seed) {{
         float sum = 0.0; float a = 0.5;
         for (int i = 0; i < 4; i++) {{ sum += vnoise(p, seed + i * 19.0) * a; p = p * 2.03 + float2(11.7, -7.3); a *= 0.5; }}
         return sum / 0.9375;
     }}
-    static float ridged(float2 p, float seed) {{
+    float ridged(float2 p, float seed) {{
         float sum = 0.0; float a = 0.5;
         for (int i = 0; i < 4; i++) {{ float n = 1.0 - abs(vnoise(p, seed + i * 23.0) * 2.0 - 1.0); sum += n * n * a; p = p * 2.05 + float2(-5.3, 9.1); a *= 0.5; }}
         return sum / 0.9375;
     }}
-    static float2 voronoi(float2 p, float seed) {{
+    float2 voronoi(float2 p, float seed) {{
         float2 n = floor(p); float2 f = frac(p);
         float md = 8.0; float md2 = 8.0;
         for (int j = -1; j <= 1; j++) {{
@@ -212,6 +212,7 @@ struct MF {{
         return float2(md, md2 - md);
     }}
 }};
+MF mf;
 float3 accRgb = float3(0, 0, 0);
 float accA = 0.0;
 float2 extWarp = float2(0, 0);
@@ -225,21 +226,21 @@ float loopDur = {dur:.3};
         let c1 = hex_to_rgb_f32(&l.c1);
         let c2 = hex_to_rgb_f32(&l.c2);
         let pat_code = match l.pattern.as_str() {
-            "voronoi" | "cells" => "{ float2 vor = MF::voronoi(st, seed); val = saturate((1.0 - smoothstep(0.02, 0.24, vor.y)) * 0.85 + pow(saturate(1.0 - vor.x), 2.0) * 0.45); }",
-            "ridged" | "lightning" => "val = pow(smoothstep(0.42, 0.92, MF::ridged(st, seed)), 1.5);",
+            "voronoi" | "cells" => "{ float2 vor = mf.voronoi(st, seed); val = saturate((1.0 - smoothstep(0.02, 0.24, vor.y)) * 0.85 + pow(saturate(1.0 - vor.x), 2.0) * 0.45); }",
+            "ridged" | "lightning" => "val = pow(smoothstep(0.42, 0.92, mf.ridged(st, seed)), 1.5);",
             "ring" | "shockwave" => "{ float r = length(uv - 0.5) * 2.0; val = saturate((1.0 - smoothstep(0.015, 0.14, abs(r - (0.14 + lu * 0.78)))) * (1.0 - smoothstep(0.85, 1.0, r))); }",
             "radial" | "glow" => "val = pow(max(1.0 - smoothstep(0.08, 0.92, length(uv - 0.5) * 2.0), 0.0), 1.65);",
-            "slash" | "arc" => "val = saturate((smoothstep(0.0, 0.75, 1.0 - abs(uv.y - 0.52) * 2.15) * (0.35 + 0.85 * MF::ridged(st * float2(2.2, 1.4), seed))) * (0.25 + 0.95 * smoothstep(lu * 1.15 - 0.72, lu * 1.15 - 0.06, UV.x)));",
+            "slash" | "arc" => "val = saturate((smoothstep(0.0, 0.75, 1.0 - abs(uv.y - 0.52) * 2.15) * (0.35 + 0.85 * mf.ridged(st * float2(2.2, 1.4), seed))) * (0.25 + 0.95 * smoothstep(lu * 1.15 - 0.72, lu * 1.15 - 0.06, UV.x)));",
             "swirl" | "vortex" => "{ float r = length(uv - 0.5) * 2.0; val = saturate((sin((atan2(uv.y - 0.5, uv.x - 0.5) + r * 4.2 - Time * 2.6) * max(sc.x, 2.0)) * 0.5 + 0.5) * smoothstep(0.06, 0.28, r) * (1.0 - smoothstep(0.68, 0.98, r))); }",
-            "flames" | "fire" => "val = saturate((MF::fbm(st, seed) * 0.72 + MF::ridged(st * float2(1.7, 1.5), seed + 7.0) * 0.45) * pow(max(1.0 - smoothstep(0.12, 0.92, UV.y), 0.0), 0.95) * (1.0 - smoothstep(0.22, 0.48, abs(UV.x - 0.5))) * 1.25);",
-            "sparks" | "stars" => "val = saturate(pow(1.0 - smoothstep(0.0, 0.16, MF::voronoi(st, seed).x), 3.0) * 1.3);",
+            "flames" | "fire" => "val = saturate((mf.fbm(st, seed) * 0.72 + mf.ridged(st * float2(1.7, 1.5), seed + 7.0) * 0.45) * pow(max(1.0 - smoothstep(0.12, 0.92, UV.y), 0.0), 0.95) * (1.0 - smoothstep(0.22, 0.48, abs(UV.x - 0.5))) * 1.25);",
+            "sparks" | "stars" => "val = saturate(pow(1.0 - smoothstep(0.0, 0.16, mf.voronoi(st, seed).x), 3.0) * 1.3);",
             "hex" | "rune" => "{ float fx = abs(frac(st.x + 0.5) - 0.5); val = saturate(smoothstep(0.41, 0.49, max(fx, fx * 0.5 + abs(frac(st.y * 1.1547 + 0.5) - 0.5) * 0.866))); }",
             "scanline" => "val = saturate(0.25 + 0.75 * pow(sin(st.y * 6.28318) * 0.5 + 0.5, 2.0));",
             "gradient" => "val = saturate(1.0 - UV.y);",
-            _ => "val = smoothstep(0.22, 0.82, MF::fbm(st, seed));",
+            _ => "val = smoothstep(0.22, 0.82, mf.fbm(st, seed));",
         };
         let apply = match l.blend.as_str() {
-            "distort" => format!("extWarp += float2(val - 0.5, MF::fbm(st + float2(3.1, 1.7), seed) - 0.5) * {:.3} * envA * 0.22;", l.opacity),
+            "distort" => format!("extWarp += float2(val - 0.5, mf.fbm(st + float2(3.1, 1.7), seed) - 0.5) * {:.3} * envA * 0.22;", l.opacity),
             "mul" | "mask" => format!("float m = lerp(1.0, val * envA, {:.3}); accRgb *= m; accA *= m;", l.opacity),
             "erode" | "sub" => format!("float sk = saturate(val * {:.3} * envA); accA = max(0.0, accA - sk); accRgb *= (1.0 - sk * 0.85);", l.opacity),
             "alpha" | "over" => "accRgb = lerp(accRgb, lrgb, la); accA = saturate(accA + la * (1.0 - accA));".into(),
@@ -260,7 +261,7 @@ float loopDur = {dur:.3};
     float2 baseUv = ({polar}) ? float2(atan2(pr.y - 0.5, pr.x - 0.5) / 6.28318 + 0.5, length(pr - 0.5) * 2.0) : pr;
     float2 st = baseUv * sc + float2({px:.3}, {py:.3}) * Time;
     if ({warp:.3} > 0.001) {{
-        st += float2(MF::fbm(st * 0.85, seed + 13.0) - 0.5, MF::fbm(st * 0.85 + float2(4.2, 2.9), seed + 29.0) - 0.5) * {warp:.3} * 2.0;
+        st += float2(mf.fbm(st * 0.85, seed + 13.0) - 0.5, mf.fbm(st * 0.85 + float2(4.2, 2.9), seed + 29.0) - 0.5) * {warp:.3} * 2.0;
     }}
     float val = 0.0;
     {pat_code}
