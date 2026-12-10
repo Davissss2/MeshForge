@@ -673,7 +673,8 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
                 }
             }
         }
-        mesh.project_uv("box", 0.5);
+        crate::mesh::ensure_outward_winding(&mut mesh);
+        crate::mesh::smart_uv_unwrap(&mut mesh, 66.0, 0.012);
     }
 
     mesh

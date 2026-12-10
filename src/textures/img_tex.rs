@@ -3,12 +3,12 @@
 
 use std::fs;
 
-use crate::ui_maker::decode_png_rgba;
+use crate::ui_maker::decode_image_rgba;
 use super::{TextureMaps, TextureRecipe};
 
 fn load_png_file(path: &str) -> Option<(u32, u32, Vec<u8>)> {
     let bytes = fs::read(path.trim()).ok()?;
-    decode_png_rgba(&bytes)
+    decode_image_rgba(&bytes)
 }
 
 fn resample_rgba_nn(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {

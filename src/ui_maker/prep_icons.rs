@@ -13,8 +13,8 @@ use std::path::Path;
 
 use crate::roblox_cloud::{upload_file_to_roblox, RobloxCloudConfig};
 use crate::textures::encode_png;
-use super::img_decode::decode_png_rgba;
-use super::roblox_script::build_asset_ids_luau;
+use super::img_decode::decode_image_rgba;
+use super::roblox_script::merge_and_write_asset_ids_luau;
 
 #[derive(Clone, Debug)]
 pub struct PrepIconsOptions {
@@ -159,37 +159,113 @@ pub fn clean_icon_chroma(rgba: &mut [u8], w: usize, h: usize, tol: f32) {
         }
     }
 
-    // 3. Edge chroma despill & AA alpha feathering on boundary pixels touching removed background
+    // 3. Exact color-line chroma decontamination over 1-3px border band (eliminates JPEG cyan/green/magenta halo!)
+    // For any rim pixel P = (1 - t)*I + t*K between solid interior color I and chroma key K:
+    //   t = dot(P - I, K - I) / |K - I|^2  ->  unblends RGB cleanly to I and feathers alpha to (1 - t).
+    let mut bg_dist = vec![255u8; w * h];
+    for i in 0..(w * h) {
+        if is_bg[i] { bg_dist[i] = 0; }
+    }
+    for ring in 1u8..=3u8 {
+        let prev = ring - 1;
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if bg_dist[idx] != 255 { continue; }
+                let mut adj = false;
+                for dy in -1isize..=1 {
+                    let ny = y as isize + dy;
+                    if ny < 0 || ny >= h as isize { continue; }
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 { continue; }
+                        let nx = x as isize + dx;
+                        if nx >= 0 && nx < w as isize && bg_dist[ny as usize * w + nx as usize] == prev {
+                            adj = true;
+                            break;
+                        }
+                    }
+                    if adj { break; }
+                }
+                if adj { bg_dist[idx] = ring; }
+            }
+        }
+    }
+
+    let key_f = [key[0] as f32, key[1] as f32, key[2] as f32];
     let snap = rgba.to_vec();
-    for y in 1..(h - 1) {
-        for x in 1..(w - 1) {
+    for y in 0..h {
+        for x in 0..w {
             let idx = y * w + x;
-            if is_bg[idx] { continue; }
-            let touches_bg = is_bg[idx - 1] || is_bg[idx + 1] || is_bg[idx - w] || is_bg[idx + w];
-            if !touches_bg { continue; }
+            let ring = bg_dist[idx];
             let p = idx * 4;
-            let px = [snap[p], snap[p + 1], snap[p + 2]];
-            let d = rgb_dist(px, key);
-            if d < tol * 1.85 {
-                let frac = ((d - tol * 0.75) / (tol * 1.1)).clamp(0.0, 1.0);
-                // Pull RGB away from chroma key toward average of solid interior neighbors
-                let mut nr = 0u32; let mut ng = 0u32; let mut nb = 0u32; let mut nc = 0u32;
-                for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
-                    let ni = ny * w + nx;
-                    if !is_bg[ni] && rgb_dist([snap[ni * 4], snap[ni * 4 + 1], snap[ni * 4 + 2]], key) > tol * 1.3 {
-                        nr += snap[ni * 4] as u32;
-                        ng += snap[ni * 4 + 1] as u32;
-                        nb += snap[ni * 4 + 2] as u32;
-                        nc += 1;
+            if ring == 0 || snap[p + 3] == 0 { continue; }
+            let is_semi = snap[p + 3] < 245;
+            if ring > 3 && !is_semi { continue; }
+
+            let px = [snap[p] as f32, snap[p + 1] as f32, snap[p + 2] as f32];
+            // Prefer pure deep interior pixels (bg_dist == 255) first so 4:2:0 JPEG ringing in ring 3 never pollutes I
+            let mut nr = 0.0f32; let mut ng = 0.0f32; let mut nb = 0.0f32; let mut nw = 0.0f32;
+            for min_ring in [255u8, 3u8, 2u8] {
+                for dy in -4isize..=4 {
+                    let ny = y as isize + dy;
+                    if ny < 0 || ny >= h as isize { continue; }
+                    for dx in -4isize..=4 {
+                        let nx = x as isize + dx;
+                        if nx < 0 || nx >= w as isize { continue; }
+                        let ni = ny as usize * w + nx as usize;
+                        if bg_dist[ni] >= min_ring && snap[ni * 4 + 3] > 220 {
+                            let nd = rgb_dist([snap[ni * 4], snap[ni * 4 + 1], snap[ni * 4 + 2]], key);
+                            if nd > tol * 1.4 {
+                                let wt = (if bg_dist[ni] == 255 { 3.0 } else { 1.0 }) / (1.0 + (dx * dx + dy * dy) as f32 * 0.45);
+                                nr += snap[ni * 4] as f32 * wt;
+                                ng += snap[ni * 4 + 1] as f32 * wt;
+                                nb += snap[ni * 4 + 2] as f32 * wt;
+                                nw += wt;
+                            }
+                        }
                     }
                 }
-                if nc > 0 {
-                    let k = 1.0 - frac;
-                    rgba[p] = (px[0] as f32 * frac + (nr / nc) as f32 * k).round().clamp(0.0, 255.0) as u8;
-                    rgba[p + 1] = (px[1] as f32 * frac + (ng / nc) as f32 * k).round().clamp(0.0, 255.0) as u8;
-                    rgba[p + 2] = (px[2] as f32 * frac + (nb / nc) as f32 * k).round().clamp(0.0, 255.0) as u8;
+                if nw > 0.0 { break; }
+            }
+
+            if nw > 0.0 {
+                let ir = nr / nw; let ig = ng / nw; let ib = nb / nw;
+                let ki = [key_f[0] - ir, key_f[1] - ig, key_f[2] - ib];
+                let ki_len2 = ki[0] * ki[0] + ki[1] * ki[1] + ki[2] * ki[2];
+                if ki_len2 > 400.0 {
+                    let pi = [px[0] - ir, px[1] - ig, px[2] - ib];
+                    let t = ((pi[0] * ki[0] + pi[1] * ki[1] + pi[2] * ki[2]) / ki_len2).clamp(0.0, 1.0);
+                    // On 4:2:0 JPEGs, Cb/Cr chroma leaks 1-2px past luma, so any positive projection t toward key K
+                    // in rings 1..=3 is chroma bleed (even when perp_d is larger due to 4:2:0 subsampling).
+                    let is_bleed = t > 0.035;
+                    if is_bleed {
+                        if ring == 1 && t > 0.65 {
+                            // Pure halo fringe pixel -> remove cleanly
+                            rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0; rgba[p + 3] = 0;
+                            continue;
+                        }
+                        // Un-premultiply: replace RGB 100% back to solid interior color I on rings 1-2 (zero olive/cyan tint!)
+                        let pull = if ring == 1 {
+                            1.0
+                        } else if ring == 2 {
+                            (t * 3.5).clamp(0.65, 1.0)
+                        } else {
+                            (t * 2.2).clamp(0.35, 0.92)
+                        };
+                        rgba[p]     = (px[0] * (1.0 - pull) + ir * pull).round().clamp(0.0, 255.0) as u8;
+                        rgba[p + 1] = (px[1] * (1.0 - pull) + ig * pull).round().clamp(0.0, 255.0) as u8;
+                        rgba[p + 2] = (px[2] * (1.0 - pull) + ib * pull).round().clamp(0.0, 255.0) as u8;
+                        if ring == 1 {
+                            let new_a = ((1.0 - t) / 0.72).clamp(0.0, 1.0);
+                            rgba[p + 3] = ((snap[p + 3] as f32) * new_a).round().clamp(0.0, 255.0) as u8;
+                        } else if ring == 2 && t > 0.30 {
+                            let new_a = (1.0 - (t - 0.30) * 0.85).clamp(0.25, 1.0);
+                            rgba[p + 3] = ((snap[p + 3] as f32) * new_a).round().clamp(0.0, 255.0) as u8;
+                        }
+                    }
                 }
-                rgba[p + 3] = ((snap[p + 3] as f32) * (0.25 + 0.75 * frac)).round().clamp(0.0, 255.0) as u8;
+            } else if ring == 1 && rgb_dist([snap[p], snap[p + 1], snap[p + 2]], key) < tol * 1.65 {
+                rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0; rgba[p + 3] = 0;
             }
         }
     }
@@ -263,7 +339,7 @@ pub fn normalize_icon_square(rgba: &[u8], w: usize, h: usize, target: u32, margi
 
 pub fn run_prep_icons(opts: &PrepIconsOptions) -> Result<Value, String> {
     let raw = fs::read(&opts.sheet_path).map_err(|e| format!("Failed reading sheet {}: {}", opts.sheet_path, e))?;
-    let (sw, sh, srgba) = decode_png_rgba(&raw).ok_or_else(|| format!("Invalid PNG: {}", opts.sheet_path))?;
+    let (sw, sh, srgba) = decode_image_rgba(&raw).ok_or_else(|| format!("Unsupported or invalid image (expected PNG, JPEG, or WebP): {}", opts.sheet_path))?;
     let cols = opts.cols.clamp(1, 8) as usize;
     let rows = opts.rows.clamp(1, 8) as usize;
     let cw = (sw as usize) / cols;
@@ -325,11 +401,7 @@ pub fn run_prep_icons(opts: &PrepIconsOptions) -> Result<Value, String> {
         })
     });
     if let Some(apath) = assets_target {
-        if let Some(parent) = Path::new(&apath).parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let code = build_asset_ids_luau(&asset_map);
-        fs::write(&apath, code).map_err(|e| format!("Failed writing {}: {}", apath, e))?;
+        let _ = merge_and_write_asset_ids_luau(Path::new(&apath), &asset_map)?;
         assets_written = Some(apath);
     }
 

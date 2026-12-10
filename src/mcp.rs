@@ -23,9 +23,10 @@ use crate::roblox_cloud::{upload_file_to_roblox, RobloxCloudConfig};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{encode_png, generate_pbr_from_albedo_png, generate_texture_maps, TextureRecipe};
 use crate::ui_maker::{
-    analyze_roblox_transform, build_asset_ids_luau, build_roblox_studio_plugin_luau,
+    analyze_roblox_transform, build_roblox_studio_plugin_luau,
     decode_png_rgba, encode_base64, export_roblox_luau_with_cloud_upload_ex,
-    export_roblox_luau_with_options, export_roblox_rbxmx_with_options, RobloxUiExportOptions,
+    export_roblox_luau_with_options, export_roblox_rbxmx_with_options,
+    merge_and_write_asset_ids_luau, RobloxUiExportOptions,
 };
 use crate::vfx::{
     render_vfx_flipbook_maps_ex, render_vfx_flipbook_png_ex, vfx_template_stack, FlipbookMode,
@@ -238,6 +239,8 @@ fn tools_list() -> &'static Value {
                         "spec_json": { "type": "string", "description": "Optional custom UiGridSpec JSON" },
                         "layout_mode": { "type": "string", "description": "Optional layout mode: hud | modal | prompt | surface_gui (default auto)" },
                         "mode": { "type": "string", "description": "Alias for layout_mode: hud | modal | prompt | surface_gui" },
+                        "face": { "type": "string", "description": "Optional SurfaceGui face (Front | Back | Left | Right | Top | Bottom) when mode=surface_gui" },
+                        "compact": { "type": "boolean", "description": "Compact single-row layout when mode=prompt (default false, auto when ObjectText empty)" },
                         "theme": { "type": "string", "description": "Optional theme override: cozy_choco | cartoon_sim | anime_jjs | horror_diegetic | ..." },
                         "patch_mode": { "type": "boolean", "description": "Non-destructive patch mode: restyle existing StarterGui ScreenGui in-place preserving existing hierarchy & controller scripts (default false)" },
                         "patch_target": { "type": "string", "description": "Optional existing ScreenGui name in StarterGui when patch_mode=true" },
@@ -255,12 +258,15 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "roblox_upload_asset",
-                "description": "Upload a local .png/.jpg (UI icon/decal/spritesheet) or .glb/.fbx (3D model/rig) directly to Roblox Open Cloud Assets API v1 and return its live rbxassetid://<ID> (content-hash cached).",
+                "description": "Upload a local .png/.jpg/.webp (UI icon/decal/spritesheet) or .glb/.fbx (3D model/rig) directly to Roblox Open Cloud Assets API v1, return its live rbxassetid://<ID> (content-hash cached), and optionally safely merge into src/Shared/AssetIds.luau.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Local file path (.png, .jpg, .glb, .fbx)" },
+                        "path": { "type": "string", "description": "Local file path (.png, .jpg, .webp, .glb, .fbx)" },
                         "display_name": { "type": "string", "description": "Optional Roblox asset display name" },
+                        "asset_key": { "type": "string", "description": "Optional key name to upsert into AssetIds.luau (defaults to display_name or file stem)" },
+                        "out_assets": { "type": "string", "description": "Optional AssetIds.luau path to safely merge this uploaded asset into" },
+                        "polaris_root": { "type": "string", "description": "Optional Polaris project root (safely merges into src/Shared/AssetIds.luau without clobbering existing keys)" },
                         "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID env)" },
                         "is_group": { "type": "boolean", "description": "Use groupId instead of userId (default false)" }
                     },
@@ -348,7 +354,7 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "roblox_model_export",
-                "description": "Export AAA Roblox 3D model: writes Roblox-validated .glb + optional .fbx (outward normals + Smart UV pack), optional 1024px SurfaceAppearance PBR maps, optional Open Cloud upload, persistent MeshPart + SurfaceAppearance Luau assembler, Polaris --!strict module / polaris_root, and optional Blender 5.2 bridge .py.",
+                "description": "Export AAA Roblox 3D model: writes Roblox-validated .fbx + .glb (outward normals + Smart UV pack), connects pbr_from_albedo / procedural 1024px SurfaceAppearance PBR maps, optional Open Cloud upload + safe AssetIds.luau merge, persistent MeshPart + SurfaceAppearance Luau/Polaris assembler, and optional Blender 5.2 bridge .py.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -357,14 +363,21 @@ fn tools_list() -> &'static Value {
                         "attach": { "type": "string", "description": "Optional NPC limb to weld/equip onto (e.g. 'Right Arm')" },
                         "scale": { "type": "number", "description": "Scale multiplier (default 1.0)" },
                         "mesh_id": { "type": "string", "description": "Optional pre-uploaded Mesh/Model rbxassetid://..." },
+                        "color_map": { "type": "string", "description": "Optional SurfaceAppearance ColorMap rbxassetid://..." },
+                        "normal_map": { "type": "string", "description": "Optional SurfaceAppearance NormalMap rbxassetid://..." },
+                        "roughness_map": { "type": "string", "description": "Optional SurfaceAppearance RoughnessMap rbxassetid://..." },
+                        "metalness_map": { "type": "string", "description": "Optional SurfaceAppearance MetalnessMap rbxassetid://..." },
+                        "alpha_mode": { "type": "string", "description": "SurfaceAppearance AlphaMode: Overlay (default) | Transparency" },
+                        "pbr_prefix": { "type": "string", "description": "Optional prefix from pbr_from_albedo (<prefix>_Color/_Normal/_Roughness/_Metalness.png) to auto-upload and wire into SurfaceAppearance" },
                         "upload_mesh": { "type": "boolean", "description": "Upload exported .glb via Roblox Open Cloud Assets API (SHA-256 cached) and embed live rbxassetid://" },
-                        "upload_textures": { "type": "boolean", "description": "Also generate & upload 1024x1024 Color/Normal/Roughness/Metalness PBR maps for SurfaceAppearance" },
-                        "polaris_module": { "type": "boolean", "description": "Emit --!strict Luau ModuleScript ready for `polaris push` (default false)" },
-                        "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/Models/<Name>.luau)" },
+                        "upload_textures": { "type": "boolean", "description": "Upload pbr_prefix maps (if provided) or generate & upload 1024x1024 Color/Normal/Roughness/Metalness PBR maps for SurfaceAppearance" },
+                        "polaris_module": { "type": "boolean", "description": "Emit --!strict Luau ModuleScript (AssetBuilder.Spawn + ApplyPBR) ready for `polaris push` (default false)" },
+                        "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/Models/<Name>.luau + safely merges src/Shared/AssetIds.luau)" },
+                        "out_assets": { "type": "string", "description": "Optional AssetIds.luau path to safely merge model/PBR asset IDs into" },
                         "legacy_editable_mesh": { "type": "boolean", "description": "Force legacy EditableMesh script instead of persistent MeshPart+SurfaceAppearance (default false)" },
                         "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_model_import.luau')" },
                         "out_glb": { "type": "string", "description": "Output Roblox-validated .glb path (defaults to <out_luau_stem>.glb)" },
-                        "out_fbx": { "type": "string", "description": "Optional .fbx output path for Blender / Roblox Skinned Mesh compatibility" },
+                        "out_fbx": { "type": "string", "description": "Output Roblox Studio Import-3D .fbx path (defaults to <out_luau_stem>.fbx)" },
                         "out_blender_py": { "type": "string", "description": "Optional MeshForge -> Blender 5.2 refinement/bake bridge script path (.py)" },
                         "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId" },
                         "is_group": { "type": "boolean", "description": "Use groupId instead of userId" }
@@ -833,6 +846,8 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 patch_mode: args.get("patch_mode").and_then(|v| v.as_bool()).unwrap_or(false),
                 patch_target: args.get("target_gui").or_else(|| args.get("patch_target")).and_then(|v| v.as_str()).map(|s| s.to_string()),
                 polaris_module: args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some()),
+                surface_face: args.get("face").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                compact: args.get("compact").and_then(|v| v.as_bool()).unwrap_or(false),
             };
             let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
             if let Some(obj) = args.get("assets").and_then(|v| v.as_object()) {
@@ -884,10 +899,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             });
             let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or(default_assets);
             if let Some(apath) = assets_out {
-                if let Some(par) = std::path::Path::new(&apath).parent().filter(|p| !p.as_os_str().is_empty()) {
-                    let _ = fs::create_dir_all(par);
-                }
-                let _ = fs::write(&apath, build_asset_ids_luau(&merged_assets));
+                let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &merged_assets);
             }
             if let Some(rpath) = args.get("out_rbxmx").and_then(|v| v.as_str()) {
                 let _ = fs::write(rpath, export_roblox_rbxmx_with_options(&spec, &merged_assets, &export_opts));
@@ -908,6 +920,11 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 None => return tool_err("Missing required 'path'".into()),
             };
             let display_name = args.get("display_name").and_then(|v| v.as_str());
+            let asset_key = args.get("asset_key").and_then(|v| v.as_str());
+            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let out_assets = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
+                polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())
+            });
             let cid = args.get("creator_id").and_then(|v| v.as_str());
             let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
             let cfg = match RobloxCloudConfig::from_env_or(None, cid, is_grp) {
@@ -915,10 +932,30 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 Err(e) => return tool_err(e),
             };
             match upload_file_to_roblox(&cfg, std::path::Path::new(path), display_name) {
-                Ok(res) => tool_ok(format!(
-                    "Uploaded {} -> {} (assetId={}, sha256={}, cached={})",
-                    path, res.rbx_url, res.asset_id, &res.sha256[..12], res.cached
-                )),
+                Ok(res) => {
+                    let mut merged_note = String::new();
+                    if let Some(apath) = out_assets {
+                        let key = asset_key
+                            .or(display_name)
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| {
+                                std::path::Path::new(path)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("Asset")
+                                    .to_string()
+                            });
+                        let mut up = std::collections::HashMap::new();
+                        up.insert(key.clone(), res.rbx_url.clone());
+                        if let Ok(total_keys) = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &up) {
+                            merged_note = format!(", merged '{}' into {} ({} total keys)", key, apath, total_keys);
+                        }
+                    }
+                    tool_ok(format!(
+                        "Uploaded {} -> {} (assetId={}, sha256={}, cached={}){}",
+                        path, res.rbx_url, res.asset_id, &res.sha256[..12], res.cached, merged_note
+                    ))
+                }
                 Err(e) => tool_err(e),
             }
         }
@@ -1211,6 +1248,14 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             if let Some(par) = std::path::Path::new(out_luau).parent().filter(|p| !p.as_os_str().is_empty()) {
                 let _ = fs::create_dir_all(par);
             }
+            if let Some(pr) = polaris_root {
+                if !tex.is_empty() {
+                    let mut vfx_assets = std::collections::HashMap::new();
+                    vfx_assets.insert(format!("Vfx_{}", vname), tex.clone());
+                    let apath = std::path::Path::new(pr).join("src/Shared/AssetIds.luau");
+                    let _ = merge_and_write_asset_ids_luau(&apath, &vfx_assets);
+                }
+            }
             match fs::write(out_luau, &luau) {
                 Ok(_) => tool_ok(format!("Exported Roblox VFX '{}' -> {}{} ({} bytes, polaris={}, zero stock .dds)", vname, out_luau, fb_note, luau.len(), polaris)),
                 Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
@@ -1234,6 +1279,8 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let upload_tex = args.get("upload_textures").and_then(|v| v.as_bool()).unwrap_or(false);
             let default_glb = std::path::Path::new(out_luau).with_extension("glb").to_string_lossy().to_string();
             let out_glb = args.get("out_glb").and_then(|v| v.as_str()).unwrap_or(&default_glb);
+            let default_fbx = std::path::Path::new(out_luau).with_extension("fbx").to_string_lossy().to_string();
+            let out_fbx = args.get("out_fbx").and_then(|v| v.as_str()).unwrap_or(&default_fbx);
 
             if let Some(par) = std::path::Path::new(out_luau).parent().filter(|p| !p.as_os_str().is_empty()) {
                 let _ = fs::create_dir_all(par);
@@ -1254,7 +1301,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 };
             }
 
-            // Always export clean Roblox-validated GLB (outward normals + Smart UV pack <= 18k tris)
+            // Always export clean Roblox-validated GLB + FBX (outward normals + Smart UV pack <= 18k tris)
             let glb_bytes = crate::export::export_glb_ex(
                 engine,
                 &crate::export::GlbExportOptions {
@@ -1270,16 +1317,24 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             if let Err(e) = fs::write(out_glb, &glb_bytes) {
                 return tool_err(format!("Write GLB error {}: {}", out_glb, e));
             }
-            let mut extra = String::new();
-            if let Some(fbx_p) = args.get("out_fbx").and_then(|v| v.as_str()) {
-                let fbx_str = export_fbx(engine);
-                let _ = fs::write(fbx_p, &fbx_str);
-                extra.push_str(&format!(" + FBX {}", fbx_p));
+            if let Some(par) = std::path::Path::new(out_fbx).parent().filter(|p| !p.as_os_str().is_empty()) {
+                let _ = fs::create_dir_all(par);
             }
+            let fbx_str = export_fbx(engine);
+            if let Err(e) = fs::write(out_fbx, &fbx_str) {
+                return tool_err(format!("Write FBX error {}: {}", out_fbx, e));
+            }
+            let mut extra = format!(" + FBX {} ({} B)", out_fbx, fbx_str.len());
             let mut pbr = crate::game_export::PbrAssetIds {
                 mesh_id: args.get("mesh_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                ..Default::default()
+                color_map: args.get("color_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                normal_map: args.get("normal_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                roughness_map: args.get("roughness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                metalness_map: args.get("metalness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                fbx_path: out_fbx.to_string(),
+                alpha_mode: args.get("alpha_mode").and_then(|v| v.as_str()).unwrap_or("Overlay").to_string(),
             };
+            let pbr_prefix = args.get("pbr_prefix").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             if upload_mesh || upload_tex {
                 let cid = args.get("creator_id").and_then(|v| v.as_str());
                 let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1294,13 +1349,42 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     }
                 }
                 if upload_tex {
-                    if let Some((mid, mat)) = engine.state.materials.iter().find(|(k, _)| k.as_str() != "default").or_else(|| engine.state.materials.iter().next()) {
+                    if let Some(pref) = pbr_prefix {
+                        let up_map = |suffix: &str, label: &str| -> Option<String> {
+                            let p = format!("{}_{}.png", pref, suffix);
+                            if std::path::Path::new(&p).exists() {
+                                upload_file_to_roblox(&cfg, std::path::Path::new(&p), Some(&format!("{}_{}", name, label)))
+                                    .ok()
+                                    .map(|r| r.rbx_url)
+                            } else {
+                                None
+                            }
+                        };
+                        if pbr.color_map.is_empty() { if let Some(u) = up_map("Color", "Color") { pbr.color_map = u; } }
+                        if pbr.normal_map.is_empty() { if let Some(u) = up_map("Normal", "Normal") { pbr.normal_map = u; } }
+                        if pbr.roughness_map.is_empty() { if let Some(u) = up_map("Roughness", "Roughness") { pbr.roughness_map = u; } }
+                        if pbr.metalness_map.is_empty() { if let Some(u) = up_map("Metalness", "Metalness") { pbr.metalness_map = u; } }
+                    } else if let Some((mid, mat)) = engine.state.materials.iter().find(|(k, _)| k.as_str() != "default").or_else(|| engine.state.materials.iter().next()) {
                         let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps(mat, 1024, None);
-                        if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Color", name, mid), "Image", "color.png", "image/png", &c_png) { pbr.color_map = r.rbx_url; }
-                        if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Normal", name, mid), "Image", "normal.png", "image/png", &n_png) { pbr.normal_map = r.rbx_url; }
-                        if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Rough", name, mid), "Image", "rough.png", "image/png", &r_png) { pbr.roughness_map = r.rbx_url; }
-                        if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Metal", name, mid), "Image", "metal.png", "image/png", &m_png) { pbr.metalness_map = r.rbx_url; }
+                        if pbr.color_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Color", name, mid), "Image", "color.png", "image/png", &c_png) { pbr.color_map = r.rbx_url; } }
+                        if pbr.normal_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Normal", name, mid), "Image", "normal.png", "image/png", &n_png) { pbr.normal_map = r.rbx_url; } }
+                        if pbr.roughness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Rough", name, mid), "Image", "rough.png", "image/png", &r_png) { pbr.roughness_map = r.rbx_url; } }
+                        if pbr.metalness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Metal", name, mid), "Image", "metal.png", "image/png", &m_png) { pbr.metalness_map = r.rbx_url; } }
                     }
+                }
+            }
+            let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
+                polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())
+            });
+            if let Some(apath) = assets_out {
+                let mut m_assets = std::collections::HashMap::new();
+                if !pbr.mesh_id.is_empty() { m_assets.insert(format!("{}_Mesh", name), pbr.mesh_id.clone()); }
+                if !pbr.color_map.is_empty() { m_assets.insert(format!("{}_Color", name), pbr.color_map.clone()); }
+                if !pbr.normal_map.is_empty() { m_assets.insert(format!("{}_Normal", name), pbr.normal_map.clone()); }
+                if !pbr.roughness_map.is_empty() { m_assets.insert(format!("{}_Roughness", name), pbr.roughness_map.clone()); }
+                if !pbr.metalness_map.is_empty() { m_assets.insert(format!("{}_Metalness", name), pbr.metalness_map.clone()); }
+                if !m_assets.is_empty() {
+                    let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &m_assets);
                 }
             }
             let luau = crate::game_export::build_roblox_meshpart_luau(

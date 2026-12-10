@@ -646,7 +646,15 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
                     spec.title = title.into();
                 }
                 if let Some(lm) = get_attr(&pa.kv, "layout").or_else(|| get_attr(&pa.kv, "mode")) {
-                    spec.layout_mode = lm.to_lowercase();
+                    let mut mode_s = lm.to_lowercase();
+                    if let Some(fc) = get_attr(&pa.kv, "face") {
+                        mode_s = format!("{}:{}", mode_s, fc.trim());
+                    } else if get_attr(&pa.kv, "compact").map(|s| s == "true" || s == "1").unwrap_or(false) {
+                        mode_s = format!("{}:compact", mode_s);
+                    }
+                    spec.layout_mode = mode_s;
+                } else if let Some(fc) = get_attr(&pa.kv, "face") {
+                    spec.layout_mode = format!("surface_gui:{}", fc.trim());
                 }
                 if let Some(cols) = get_attr(&pa.kv, "cols").and_then(|s| s.parse().ok()) {
                     spec.cols = cols;

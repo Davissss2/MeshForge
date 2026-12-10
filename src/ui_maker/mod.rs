@@ -11,6 +11,7 @@ mod food_store_tpl;
 mod fx;
 mod icons2d;
 mod img_decode;
+mod jpeg_decode;
 mod prep_icons;
 mod roblox_prod;
 mod roblox_rbxmx;
@@ -19,18 +20,26 @@ mod roblox_script;
 mod templates;
 mod ttf;
 mod types;
+mod webp_decode;
+mod webp_vp8;
+mod webp_vp8_tables;
 
 pub use audit::{audit_ui_spec, diff_ui_vs_ref};
 pub use dsl::{build_ui_from_dsl, exec_ui_dsl, UI_COMPACT_SPEC};
+#[cfg(test)]
+pub use prep_icons::clean_icon_chroma;
 pub use prep_icons::{run_prep_icons, PrepIconsOptions};
+#[cfg(test)]
+pub use roblox_script::build_asset_ids_luau;
 pub use roblox_script::{
-    analyze_roblox_transform, build_asset_ids_luau, build_roblox_import_luau,
+    analyze_roblox_transform, build_roblox_import_luau,
     build_roblox_import_luau_with_assets, build_roblox_import_luau_with_options,
-    build_roblox_studio_plugin_luau, collect_spec_asset_map, RobloxUiExportOptions,
+    build_roblox_studio_plugin_luau, collect_spec_asset_map, merge_and_write_asset_ids_luau,
+    RobloxUiExportOptions,
 };
 pub use templates::{get_ui_template, list_ui_templates};
 pub use types::{list_ui_formats, list_ui_themes, UiGridSpec, UiLayer, UiTheme};
-pub(crate) use img_decode::{decode_png_rgba, encode_base64};
+pub(crate) use img_decode::{decode_image_rgba, decode_png_rgba, encode_base64};
 
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
@@ -161,7 +170,7 @@ fn render_all_icons(spec: &UiGridSpec) -> (Vec<RenderedIcon>, Vec<Option<Rendere
         if !l.visible { continue; }
         if let Some(ref p) = l.image_path {
             if let Ok(bytes) = std::fs::read(p.trim()) {
-                if let Some((w, h, rgba)) = img_decode::decode_png_rgba(&bytes) {
+                if let Some((w, h, rgba)) = img_decode::decode_image_rgba(&bytes) {
                     if let Ok(mut g) = layer_slots.lock() { g[i] = Some(RenderedIcon { w, h, rgba }); }
                     continue;
                 }
@@ -169,7 +178,7 @@ fn render_all_icons(spec: &UiGridSpec) -> (Vec<RenderedIcon>, Vec<Option<Rendere
         }
         if let Some(ref b64) = l.image_b64 {
             if let Some(bytes) = img_decode::decode_base64(b64) {
-                if let Some((w, h, rgba)) = img_decode::decode_png_rgba(&bytes) {
+                if let Some((w, h, rgba)) = img_decode::decode_image_rgba(&bytes) {
                     if let Ok(mut g) = layer_slots.lock() { g[i] = Some(RenderedIcon { w, h, rgba }); }
                 }
             }

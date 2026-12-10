@@ -186,7 +186,8 @@ end
     out
 }
 
-/// Compile `mode=prompt` into an ultra-compact `--!strict` ProximityPromptService custom prompt module/script.
+/// Compile `mode=prompt` into an ultra-compact `--!strict` ProximityPromptService custom prompt module/script
+/// with full Keyboard + Touch (tap/hold button) + Gamepad glyph support and compact single-row sizing.
 pub(super) fn build_roblox_prompt_luau(spec: &UiGridSpec, opts: &RobloxUiExportOptions) -> String {
     let (font_url, font_weight) = spec.theme.roblox_font_face();
     let card_l = spec.layers.first();
@@ -197,11 +198,12 @@ pub(super) fn build_roblox_prompt_luau(spec: &UiGridSpec, opts: &RobloxUiExportO
     let fg_hex = card_l.map(|l| l.fg.as_str()).filter(|s| !s.is_empty()).unwrap_or(&spec.theme.badge_fg);
     let [fr, fg_c, fb] = hex_to_rgb_f32(fg_hex);
     let fg_dark = (0.299 * fr + 0.587 * fg_c + 0.114 * fb) < 0.35;
+    let compact_mode = opts.compact || spec.layout_mode.to_lowercase().contains("compact");
 
     let header = if opts.polaris_module {
-        "--!strict\n-- MeshForge Custom ProximityPrompt Controller (Scale-Only, Polaris Module)\nlocal PromptUI = {}\n\nfunction PromptUI.Init()\n"
+        "--!strict\n-- MeshForge Custom ProximityPrompt Controller (Scale-Only, Touch+Gamepad+Compact, Polaris Module)\nlocal PromptUI = {}\n\nfunction PromptUI.Init()\n"
     } else {
-        "--!strict\n-- MeshForge Custom ProximityPrompt Controller (Scale-Only)\n"
+        "--!strict\n-- MeshForge Custom ProximityPrompt Controller (Scale-Only, Touch+Gamepad+Compact)\n"
     };
     let footer = if opts.polaris_module {
         "\nend\n\nreturn PromptUI\n"
@@ -211,6 +213,7 @@ pub(super) fn build_roblox_prompt_luau(spec: &UiGridSpec, opts: &RobloxUiExportO
 
     format!(
         r#"{header}local ProximityPromptService = game:GetService("ProximityPromptService")
+local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local Players = game:GetService("Players")
 
@@ -221,42 +224,69 @@ local BORDER_COL = {brd}
 local ACCENT_COL = {acc}
 local FG_COL = {fg}
 local SKIP_TEXT_STROKE = {skip_stroke}
+local FORCE_COMPACT = {compact}
+
+local GAMEPAD_GLYPHS: {{ [Enum.KeyCode]: string }} = {{
+	[Enum.KeyCode.ButtonX] = "X",
+	[Enum.KeyCode.ButtonY] = "Y",
+	[Enum.KeyCode.ButtonA] = "A",
+	[Enum.KeyCode.ButtonB] = "B",
+	[Enum.KeyCode.ButtonR1] = "RB",
+	[Enum.KeyCode.ButtonL1] = "LB",
+	[Enum.KeyCode.ButtonR2] = "RT",
+	[Enum.KeyCode.ButtonL2] = "LT",
+}}
+
+local function resolveKeyText(prompt: ProximityPrompt, inputType: Enum.ProximityPromptInputType?): string
+	local isTouch = inputType == Enum.ProximityPromptInputType.Touch or (inputType == nil and UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled)
+	if isTouch then
+		return if prompt.HoldDuration > 0 then "HOLD" else "TAP"
+	end
+	local isGamepad = inputType == Enum.ProximityPromptInputType.Gamepad or (inputType == nil and UserInputService.GamepadEnabled and not UserInputService.KeyboardEnabled)
+	if isGamepad then
+		return GAMEPAD_GLYPHS[prompt.GamepadKeyCode] or string.gsub(prompt.GamepadKeyCode.Name, "^Button", "")
+	end
+	return prompt.KeyboardKeyCode.Name
+end
 
 local activeGuis: {{ [ProximityPrompt]: BillboardGui }} = {{}}
 
-local function makePromptGui(prompt: ProximityPrompt): BillboardGui
+local function makePromptGui(prompt: ProximityPrompt, inputType: Enum.ProximityPromptInputType?): BillboardGui
+	local isCompact = FORCE_COMPACT or prompt.ObjectText == ""
 	local bb = Instance.new("BillboardGui")
 	bb.Name = "MeshForgePrompt"
 	bb.AlwaysOnTop = true
-	bb.Size = UDim2.fromScale(4.6, 1.35)
-	bb.StudsOffset = Vector3.new(0, 2.2, 0)
+	bb.Active = true
+	bb.ClipsDescendants = false
+	bb.Size = if isCompact then UDim2.fromScale(3.55, 0.98) else UDim2.fromScale(4.35, 1.24)
+	bb.StudsOffset = Vector3.new(0, 2.1, 0)
 	bb.Adornee = prompt.Parent
 
 	local card = Instance.new("Frame")
 	card.Name = "Card"; card.AnchorPoint = Vector2.new(0.5, 0.5); card.Position = UDim2.fromScale(0.5, 0.5)
 	card.Size = UDim2.fromScale(0.94, 0.88); card.BackgroundColor3 = Color3.fromRGB(255, 255, 255); card.BorderSizePixel = 0; card.Parent = bb
-	local cr = Instance.new("UICorner"); cr.CornerRadius = UDim.new(0.26, 0); cr.Parent = card
+	local cr = Instance.new("UICorner"); cr.CornerRadius = UDim.new(if isCompact then 0.34 else 0.26, 0); cr.Parent = card
 	local st = Instance.new("UIStroke"); st.Color = BORDER_COL; st.Thickness = 0.05; st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	pcall(function() st.StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize end); st.Parent = card
 	local gr = Instance.new("UIGradient"); gr.Rotation = 90; gr.Color = ColorSequence.new(BG_TOP, BG_BOT); gr.Parent = card
 	local sc = Instance.new("UIScale"); sc.Scale = 0.72; sc.Parent = card
 
 	local key = Instance.new("Frame")
-	key.Name = "Keycap"; key.AnchorPoint = Vector2.new(0.5, 0.5); key.Position = UDim2.fromScale(0.17, 0.5)
-	key.Size = UDim2.fromScale(0.22, 0.68); key.BackgroundColor3 = ACCENT_COL; key.BorderSizePixel = 0; key.Parent = card
+	key.Name = "Keycap"; key.AnchorPoint = Vector2.new(0.5, 0.5); key.Position = UDim2.fromScale(if isCompact then 0.16 else 0.17, 0.5)
+	key.Size = UDim2.fromScale(if isCompact then 0.24 else 0.22, 0.70); key.BackgroundColor3 = ACCENT_COL; key.BorderSizePixel = 0; key.Parent = card
 	Instance.new("UIAspectRatioConstraint", key).AspectRatio = 1
 	local kcr = Instance.new("UICorner"); kcr.CornerRadius = UDim.new(0.28, 0); kcr.Parent = key
 	local kst = Instance.new("UIStroke"); kst.Color = BORDER_COL; kst.Thickness = 0.06; kst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	pcall(function() kst.StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize end); kst.Parent = key
 
 	local klbl = Instance.new("TextLabel")
-	klbl.AnchorPoint = Vector2.new(0.5, 0.5); klbl.Position = UDim2.fromScale(0.5, 0.5); klbl.Size = UDim2.fromScale(0.8, 0.78)
-	klbl.BackgroundTransparency = 1; klbl.FontFace = THEME_FONT; klbl.Text = prompt.KeyboardKeyCode.Name
+	klbl.Name = "KeyLabel"; klbl.AnchorPoint = Vector2.new(0.5, 0.5); klbl.Position = UDim2.fromScale(0.5, 0.5); klbl.Size = UDim2.fromScale(0.84, 0.78)
+	klbl.BackgroundTransparency = 1; klbl.FontFace = THEME_FONT; klbl.Text = resolveKeyText(prompt, inputType)
 	klbl.TextColor3 = FG_COL; klbl.TextScaled = true; klbl.Parent = key
 
 	local act = Instance.new("TextLabel")
-	act.Name = "Action"; act.AnchorPoint = Vector2.new(0.5, 0.5); act.Position = UDim2.fromScale(0.62, 0.38)
-	act.Size = UDim2.fromScale(0.66, 0.42); act.BackgroundTransparency = 1; act.FontFace = THEME_FONT
+	act.Name = "Action"; act.AnchorPoint = Vector2.new(0.5, 0.5); act.Position = UDim2.fromScale(0.62, if isCompact then 0.50 else 0.37)
+	act.Size = UDim2.fromScale(0.66, if isCompact then 0.58 else 0.42); act.BackgroundTransparency = 1; act.FontFace = THEME_FONT
 	act.Text = if prompt.ActionText ~= "" then prompt.ActionText else "Interact"
 	act.TextColor3 = FG_COL; act.TextScaled = true; act.TextXAlignment = Enum.TextXAlignment.Left; act.Parent = card
 	if not SKIP_TEXT_STROKE then
@@ -264,27 +294,47 @@ local function makePromptGui(prompt: ProximityPrompt): BillboardGui
 		pcall(function() ts.StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize end); ts.Parent = act
 	end
 
-	local obj = Instance.new("TextLabel")
-	obj.Name = "Object"; obj.AnchorPoint = Vector2.new(0.5, 0.5); obj.Position = UDim2.fromScale(0.62, 0.72)
-	obj.Size = UDim2.fromScale(0.66, 0.28); obj.BackgroundTransparency = 1; obj.FontFace = THEME_FONT
-	obj.Text = prompt.ObjectText; obj.TextColor3 = FG_COL; obj.TextTransparency = 0.2; obj.TextScaled = true
-	obj.TextXAlignment = Enum.TextXAlignment.Left; obj.Parent = card
+	if not isCompact then
+		local obj = Instance.new("TextLabel")
+		obj.Name = "Object"; obj.AnchorPoint = Vector2.new(0.5, 0.5); obj.Position = UDim2.fromScale(0.62, 0.73)
+		obj.Size = UDim2.fromScale(0.66, 0.28); obj.BackgroundTransparency = 1; obj.FontFace = THEME_FONT
+		obj.Text = prompt.ObjectText; obj.TextColor3 = FG_COL; obj.TextTransparency = 0.2; obj.TextScaled = true
+		obj.TextXAlignment = Enum.TextXAlignment.Left; obj.Parent = card
+	end
 
 	local holdBar = Instance.new("Frame")
 	holdBar.Name = "HoldFill"; holdBar.AnchorPoint = Vector2.new(0, 1); holdBar.Position = UDim2.fromScale(0.04, 0.96)
 	holdBar.Size = UDim2.fromScale(0, 0.09); holdBar.BackgroundColor3 = ACCENT_COL; holdBar.BorderSizePixel = 0; holdBar.Parent = card
 	local hcr = Instance.new("UICorner"); hcr.CornerRadius = UDim.new(0.5, 0); hcr.Parent = holdBar
 
+	-- Interactive Touch / Click hit-target so mobile & mouse users can tap/hold the custom prompt
+	local hitBtn = Instance.new("TextButton")
+	hitBtn.Name = "TouchHit"; hitBtn.AnchorPoint = Vector2.new(0.5, 0.5); hitBtn.Position = UDim2.fromScale(0.5, 0.5)
+	hitBtn.Size = UDim2.fromScale(1, 1); hitBtn.BackgroundTransparency = 1; hitBtn.Text = ""; hitBtn.Active = true; hitBtn.ZIndex = 10; hitBtn.Parent = card
+	local holding = false
+	hitBtn.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			holding = true
+			prompt:InputHoldBegin()
+		end
+	end)
+	hitBtn.InputEnded:Connect(function(inp)
+		if holding and (inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1) then
+			holding = false
+			prompt:InputHoldEnd()
+		end
+	end)
+
 	local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	bb.Parent = pg or game:GetService("StarterGui")
-	TweenService:Create(sc, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {{ Scale = 1.0 }}):Play()
+	TweenService:Create(sc, TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {{ Scale = 1.0 }}):Play()
 	return bb
 end
 
-ProximityPromptService.PromptShown:Connect(function(prompt)
+ProximityPromptService.PromptShown:Connect(function(prompt, inputType)
 	if prompt.Style ~= Enum.ProximityPromptStyle.Custom then return end
 	if activeGuis[prompt] then activeGuis[prompt]:Destroy() end
-	activeGuis[prompt] = makePromptGui(prompt)
+	activeGuis[prompt] = makePromptGui(prompt, inputType)
 end)
 
 ProximityPromptService.PromptHidden:Connect(function(prompt)
@@ -318,5 +368,6 @@ end)
         acc = luau_c3(acc_hex, "#ffb830"),
         fg = luau_c3(fg_hex, "#3a1c0e"),
         skip_stroke = if fg_dark { "true" } else { "false" },
+        compact = if compact_mode { "true" } else { "false" },
     )
 }
