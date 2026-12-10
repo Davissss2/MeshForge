@@ -6,7 +6,7 @@ mod shade;
 mod shadow;
 
 #[allow(unused_imports)]
-pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex};
+pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex, render_anim_gif_opts, GifOptions};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -118,6 +118,86 @@ struct PreparedRenderScene {
     cur_t: f32,
 }
 
+fn load_image_as_vfx_frame(path: &str, tint_lin: [f32; 3], em_int: f32, t: f32, dur: f32) -> Option<Arc<VfxFrame>> {
+    let raw_path = path.trim().strip_prefix("img:").unwrap_or(path.trim());
+    let mut clean_path = raw_path;
+    let mut fb_grid: Option<(u32, u32)> = None;
+    if let Some((p, rest)) = raw_path.split_once(',') {
+        clean_path = p.trim();
+        for kv in rest.split(',') {
+            if let Some((k, v)) = kv.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("fb") || k.trim().eq_ignore_ascii_case("flipbook") {
+                    if let Some((cs, rs)) = v.trim().split_once('x') {
+                        if let (Ok(c), Ok(r)) = (cs.parse::<u32>(), rs.parse::<u32>()) {
+                            fb_grid = Some((c.clamp(1, 8), r.clamp(1, 8)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let bytes = std::fs::read(clean_path).ok()?;
+    let (w, h, full_rgba) = crate::ui_maker::decode_image_rgba(&bytes)?;
+    let (out_w, out_h, rgba) = if let Some((cols, rows)) = fb_grid {
+        let total = (cols * rows).max(1);
+        let u = (t / dur.max(0.1)).fract().abs();
+        let fi = ((u * total as f32).floor() as u32).min(total - 1);
+        let cw = (w / cols).max(1);
+        let ch = (h / rows).max(1);
+        let ox = (fi % cols) * cw;
+        let oy = (fi / cols) * ch;
+        let mut cell = vec![0u8; (cw * ch * 4) as usize];
+        for y in 0..ch {
+            let src = (((oy + y) * w + ox) * 4) as usize;
+            let dst = (y * cw * 4) as usize;
+            let len = (cw * 4) as usize;
+            if src + len <= full_rgba.len() {
+                cell[dst..dst + len].copy_from_slice(&full_rgba[src..src + len]);
+            }
+        }
+        (cw, ch, cell)
+    } else {
+        (w, h, full_rgba)
+    };
+    let n = (out_w as usize) * (out_h as usize);
+    let mut hdr = Vec::with_capacity(n);
+    let gain = em_int.max(0.25);
+    for px in rgba.chunks_exact(4) {
+        let srgb = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0];
+        let lin = srgb_to_lin(srgb);
+        hdr.push([lin[0] * tint_lin[0] * gain, lin[1] * tint_lin[1] * gain, lin[2] * tint_lin[2] * gain]);
+    }
+    Some(Arc::new(VfxFrame { width: out_w, height: out_h, rgba, hdr_emissive: hdr }))
+}
+
+pub(super) fn apply_impact_frame_rgba(rgba: &mut [u8], hex_tint: &str) {
+    let tc = hex_to_rgb_f32(hex_tint);
+    let is_dark = (tc[0] + tc[1] + tc[2]) < 0.45;
+    for px in rgba.chunks_exact_mut(4) {
+        let lum = (px[0] as f32 * 0.299 + px[1] as f32 * 0.587 + px[2] as f32 * 0.114) / 255.0;
+        let bw = if is_dark {
+            if lum > 0.42 { 0.08 } else { 0.96 }
+        } else if lum > 0.36 {
+            1.0
+        } else {
+            0.04
+        };
+        let r = (bw * (0.35 + 0.65 * tc[0])).clamp(0.0, 1.0);
+        let g = (bw * (0.35 + 0.65 * tc[1])).clamp(0.0, 1.0);
+        let b = (bw * (0.35 + 0.65 * tc[2])).clamp(0.0, 1.0);
+        px[0] = (r * 255.0).round() as u8;
+        px[1] = (g * 255.0).round() as u8;
+        px[2] = (b * 255.0).round() as u8;
+    }
+}
+
+pub(super) fn parse_impact_event_arg(arg: &str) -> (&str, f32) {
+    let mut parts = arg.split(|c| c == ',' || c == ' ').filter(|s| !s.is_empty());
+    let hex = parts.next().filter(|s| s.starts_with('#')).unwrap_or("#ffffff");
+    let dur = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.065).clamp(0.015, 0.5);
+    (hex, dur)
+}
+
 fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usize) -> PreparedRenderScene {
     let default_mat = MaterialDef::default_mat("default");
     let mut mats: Vec<PreparedMat> = Vec::with_capacity(engine.state.materials.len().max(1));
@@ -127,15 +207,30 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
     let cur_t = engine.state.timeline.time;
     for (id, mat) in &engine.state.materials {
         mat_map.insert(id.clone(), mats.len());
+        let (col_ov, anim_em_int, anim_opacity) = engine.resolved_material_at(mat, cur_t);
+        let base_srgb = col_ov.unwrap_or_else(|| hex_to_rgb_f32(&mat.color));
+        let base_lin_pre = srgb_to_lin(base_srgb);
         let vfx_frame = mat.vfx.as_deref().and_then(|vid| {
             if let Some(cached) = vfx_dedup.get(vid) {
                 return Some(Arc::clone(cached));
+            }
+            if vid.starts_with("img:") {
+                let arc = load_image_as_vfx_frame(vid, base_lin_pre, anim_em_int.max(1.0), cur_t, engine.state.timeline.duration)?;
+                vfx_dedup.insert(vid, Arc::clone(&arc));
+                return Some(arc);
             }
             engine.state.vfx_stacks.get(vid).map(|stack| {
                 let arc = Arc::new(evaluate_vfx_frame(stack, cur_t, 256));
                 vfx_dedup.insert(vid, Arc::clone(&arc));
                 arc
             })
+        }).or_else(|| {
+            if (mat.blend == "add" || mat.blend == "alpha") && mat.texture.as_ref().map(|t| t.kind == "img").unwrap_or(false) {
+                let data = &mat.texture.as_ref().unwrap().data;
+                load_image_as_vfx_frame(data, base_lin_pre, anim_em_int.max(1.0), cur_t, engine.state.timeline.duration)
+            } else {
+                None
+            }
         });
         let blend = if mat.blend == "refract" || mat.refract > 0.001 {
             3
@@ -148,7 +243,6 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
         } else {
             0
         };
-        let (col_ov, anim_em_int, anim_opacity) = engine.resolved_material_at(mat, cur_t);
         let eff_opacity = if mat.transmission > 0.05 { (1.0 - mat.transmission * 0.72).clamp(0.18, 0.92) } else { anim_opacity.clamp(0.0, 1.0) };
         let shade = match mat.shade.as_str() {
             "unlit" | "flat" | "pixel" => 2,
@@ -161,9 +255,8 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             Some("edge") | Some("rim") => 3,
             _ => 0,
         };
-        let base_srgb = col_ov.unwrap_or_else(|| hex_to_rgb_f32(&mat.color));
         mats.push(PreparedMat {
-            base_lin: srgb_to_lin(base_srgb),
+            base_lin: base_lin_pre,
             em_lin: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
             em_int: anim_em_int,
             rough: mat.roughness.clamp(0.06, 1.0),
@@ -252,7 +345,48 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
     for (obj, mesh_arc, wm) in built {
         let is_ground_obj = obj.kind == "plane" || obj.kind == "terrain" || obj.kind == "floor";
         if is_ground_obj { has_explicit_ground = true; }
-        let mat_idx = *mat_map.get(&obj.material).unwrap_or(&def_idx);
+        let base_mat_idx = *mat_map.get(&obj.material).unwrap_or(&def_idx);
+        let mut mat_idx = base_mat_idx;
+        if let Some(src_mat) = engine.state.materials.get(&obj.material) {
+            let (col_ov, em_i, op) = engine.resolved_object_mat_at(obj, src_mat, cur_t);
+            let base = &mats[base_mat_idx];
+            if col_ov.is_some() || (em_i - base.em_int).abs() > 1e-3 || (op - base.opacity).abs() > 1e-3 {
+                let mut cloned = PreparedMat {
+                    base_lin: col_ov.map(srgb_to_lin).unwrap_or(base.base_lin),
+                    em_lin: base.em_lin,
+                    em_int: em_i,
+                    rough: base.rough,
+                    metal: base.metal,
+                    clearcoat: base.clearcoat,
+                    opacity: op,
+                    blend: if base.blend == 0 && op < 0.99 { 1 } else { base.blend },
+                    shade: base.shade,
+                    outline: base.outline,
+                    bloom: base.bloom,
+                    soft_fade: base.soft_fade,
+                    fresnel: base.fresnel,
+                    refract: base.refract,
+                    bump_scale: base.bump_scale,
+                    uv_scale: base.uv_scale,
+                    triplanar: base.triplanar,
+                    top_lin: base.top_lin,
+                    top_amt: base.top_amt,
+                    cav_lin: base.cav_lin,
+                    cav_amt: base.cav_amt,
+                    em_mask: base.em_mask,
+                    em_thresh: base.em_thresh,
+                    tex: base.tex.clone(),
+                    vfx: base.vfx.clone(),
+                };
+                if let Some(c) = col_ov {
+                    if src_mat.blend == "add" || src_mat.shade == "unlit" {
+                        cloned.em_lin = srgb_to_lin(c);
+                    }
+                }
+                mat_idx = mats.len();
+                mats.push(cloned);
+            }
+        }
         let is_fx = mats[mat_idx].blend != 0;
         let nm = wm.normal_matrix();
         let wpos: Vec<Vec3> = mesh_arc.positions.iter().map(|&p| wm.transform_point(Vec3::from_arr(p))).collect();
@@ -341,6 +475,11 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             if !emitter_vfx.contains_key(vid) {
                 if let Some(cached) = vfx_dedup.get(vid.as_str()) {
                     emitter_vfx.insert(vid.clone(), Arc::clone(cached));
+                } else if vid.starts_with("img:") {
+                    let c1 = srgb_to_lin(hex_to_rgb_f32(&em.c1));
+                    if let Some(arc) = load_image_as_vfx_frame(vid, c1, em.intensity.max(1.0), cur_t, engine.state.timeline.duration) {
+                        emitter_vfx.insert(vid.clone(), arc);
+                    }
                 } else if let Some(stack) = engine.state.vfx_stacks.get(vid) {
                     let arc = Arc::new(evaluate_vfx_frame(stack, cur_t, 128));
                     emitter_vfx.insert(vid.clone(), arc);
@@ -917,28 +1056,207 @@ fn draw_filmstrip_badge(buf: &mut [u8], full_w: usize, full_h: usize, x0: usize,
     }
 }
 
-/// Parallel Timestamped Animation Filmstrip Contact Sheet for 1-shot AI Animation QA!
+pub struct FilmstripOptions {
+    pub cols: u32,
+    pub rows: u32,
+    pub cell: u32,
+    pub motion_blur: bool,
+    pub include_markers: bool,
+    pub camera: String, // "current" | "hero_3q" | "side" | "front" | "auto_bounds"
+    pub dual_view: bool,
+    pub bg: Option<String>,
+    pub grid: bool,
+}
+
+impl Default for FilmstripOptions {
+    fn default() -> Self {
+        Self {
+            cols: 4,
+            rows: 2,
+            cell: 256,
+            motion_blur: false,
+            include_markers: true,
+            camera: "current".into(),
+            dual_view: false,
+            bg: None,
+            grid: false,
+        }
+    }
+}
+
+pub(super) fn has_scene_vfx(engine: &SceneEngine) -> bool {
+    !engine.state.emitters.is_empty()
+        || engine.state.objects.iter().any(|o| {
+            o.visible && (o.kind.starts_with("vfx_") || engine.state.materials.get(&o.material).map(|m| m.blend == "add" || m.vfx.is_some()).unwrap_or(false))
+        })
+}
+
+pub(super) fn apply_preview_env(snap: &mut SceneEngine, bg: Option<&str>, force_grid: bool) {
+    let base_env = if let Some(b) = bg.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        b.to_string()
+    } else if has_scene_vfx(snap) && snap.state.env == "studio" {
+        "vfx".to_string()
+    } else {
+        snap.state.env.clone()
+    };
+    snap.state.env = if force_grid && !base_env.ends_with("+grid") && base_env != "vfx" {
+        format!("{}+grid", base_env)
+    } else {
+        base_env
+    };
+}
+
+/// Compute global timeline AABB across key moments so auto_bounds / side / hero_3q never clip long beams/projectiles!
+pub(super) fn compute_timeline_camera(engine: &SceneEngine, mode: &str, sample_times: &[f32]) -> Option<(Vec3, Vec3, f32)> {
+    let m = mode.to_lowercase();
+    if m.is_empty() || m == "current" {
+        return None;
+    }
+    let mut mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+    let mut mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+    for &t in sample_times {
+        for (o, mesh, wm) in engine.build_all_meshes_at(t) {
+            if o.is_ref || o.kind == "plane" || o.kind == "floor" || o.kind == "terrain" { continue; }
+            for &p in &mesh.positions {
+                let wp = wm.transform_point(Vec3::from_arr(p));
+                mn = mn.min(wp);
+                mx = mx.max(wp);
+            }
+        }
+    }
+    if !mn.x.is_finite() {
+        mn = Vec3::new(-0.8, 0.0, -0.8);
+        mx = Vec3::new(0.8, 1.8, 0.8);
+    }
+    let center = (mn + mx) * 0.5;
+    let sz = mx - mn;
+    let rad = (sz.len() * 0.5).max(0.9);
+    let fov = 42.0f32;
+    let dist = (rad / (fov * 0.5).to_radians().tan()) * 1.18;
+    let (eye, tgt) = match m.as_str() {
+        "side" => (center + Vec3::new(dist * 1.05, sz.y * 0.18 + 0.35, 0.0), center),
+        "front" => (center + Vec3::new(0.0, sz.y * 0.12 + 0.25, dist * 1.05), center),
+        "auto_bounds" => (center + Vec3::new(dist * 0.68, dist * 0.34 + 0.35, dist * 0.72), center),
+        _ => (center + Vec3::new(dist * 0.62, dist * 0.28 + 0.32, dist * 0.78), center),
+    };
+    Some((eye, tgt, fov))
+}
+
+/// Build smart filmstrip timestamps: always includes `impact_frame` & combat markers when `include_markers=true`!
+pub fn build_filmstrip_timestamps(engine: &SceneEngine, count: usize, include_markers: bool) -> Vec<f32> {
+    let n = count.max(1);
+    let dur = engine.state.timeline.duration.max(0.2);
+    if !include_markers || n <= 2 {
+        return (0..n).map(|i| if n > 1 { dur * i as f32 / (n - 1) as f32 } else { 0.0 }).collect();
+    }
+    let mut pinned: Vec<f32> = vec![0.0, dur];
+    if let Some(c) = engine.active_clip() {
+        for ev in &c.events {
+            if ev.name.eq_ignore_ascii_case("impact_frame") {
+                let t = ev.time.clamp(0.0, dur);
+                if !pinned.iter().any(|&x| (x - t).abs() < 0.015) && pinned.len() < n {
+                    pinned.push(t);
+                }
+            }
+        }
+        for ev in &c.events {
+            if !ev.name.eq_ignore_ascii_case("impact_frame") {
+                let t = ev.time.clamp(0.0, dur);
+                if !pinned.iter().any(|&x| (x - t).abs() < 0.025) && pinned.len() < n {
+                    pinned.push(t);
+                }
+            }
+        }
+        for hs in &c.hitstops {
+            let t = hs.time.clamp(0.0, dur);
+            if !pinned.iter().any(|&x| (x - t).abs() < 0.025) && pinned.len() < n {
+                pinned.push(t);
+            }
+        }
+    }
+    pinned.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    while pinned.len() < n {
+        let mut best_i = 0usize;
+        let mut best_gap = -1.0f32;
+        for i in 0..pinned.len().saturating_sub(1) {
+            let g = pinned[i + 1] - pinned[i];
+            if g > best_gap {
+                best_gap = g;
+                best_i = i;
+            }
+        }
+        let mid = 0.5 * (pinned[best_i] + pinned[best_i + 1]);
+        pinned.insert(best_i + 1, mid);
+    }
+    pinned.truncate(n);
+    pinned
+}
+
+/// Parallel Timestamped Animation Filmstrip Contact Sheet for 1-shot AI Animation/VFX QA!
 pub fn render_filmstrip_png(engine: &SceneEngine, cols: u32, rows: u32, cell: u32, motion_blur: bool) -> Vec<u8> {
-    let cols = cols.clamp(1, 6) as usize;
-    let rows = rows.clamp(1, 4) as usize;
-    let cell = cell.clamp(128, 512) as usize;
+    render_filmstrip_png_ex(engine, &FilmstripOptions {
+        cols, rows, cell, motion_blur, ..Default::default()
+    })
+}
+
+pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) -> Vec<u8> {
+    let cols = opts.cols.clamp(1, 6) as usize;
+    let rows = opts.rows.clamp(1, 4) as usize;
+    let cell = opts.cell.clamp(128, 512) as usize;
     let total = cols * rows;
     let dur = engine.state.timeline.duration.max(0.2);
     let fps = engine.state.timeline.fps.clamp(12.0, 60.0);
     let shutter_dt = (0.45 / fps).min(dur * 0.12);
 
-    let tiles: std::sync::Mutex<Vec<Option<(f32, Vec<u8>)>>> = std::sync::Mutex::new((0..total).map(|_| None).collect());
+    let dual = opts.dual_view && rows >= 2;
+    let unique_count = if dual { cols } else { total };
+    let base_times = build_filmstrip_timestamps(engine, unique_count, opts.include_markers);
+    let mut tile_times: Vec<(f32, &str)> = Vec::with_capacity(total);
+    if dual {
+        let top_cam = if opts.camera == "current" { "hero_3q" } else { opts.camera.as_str() };
+        let bot_cam = "side";
+        for r in 0..rows {
+            let cm = if r < rows / 2 { top_cam } else { bot_cam };
+            for c in 0..cols {
+                tile_times.push((base_times[c.min(base_times.len() - 1)], cm));
+            }
+        }
+    } else {
+        for &t in &base_times {
+            tile_times.push((t, opts.camera.as_str()));
+        }
+    }
+
+    let cam_hero = compute_timeline_camera(engine, if opts.camera == "current" { "hero_3q" } else { &opts.camera }, &base_times);
+    let cam_side = if dual { compute_timeline_camera(engine, "side", &base_times) } else { None };
+    let show_grid = opts.grid || opts.camera != "current" || dual || has_scene_vfx(engine);
+
+    let tiles: std::sync::Mutex<Vec<Option<(f32, String, Vec<u8>)>>> = std::sync::Mutex::new((0..total).map(|_| None).collect());
     let next_i = std::sync::atomic::AtomicUsize::new(0);
     let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, total.min(12));
+    let tt_ref = &tile_times;
+    let bg_ref = opts.bg.as_deref();
     thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| loop {
                 let idx = next_i.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if idx >= total { break; }
+                let (t, cam_mode) = tt_ref[idx];
                 let mut snap = engine.snapshot_for_read();
-                let u = if total > 1 { idx as f32 / (total - 1) as f32 } else { 0.0 };
-                let t = u * dur;
-                let tile = if motion_blur {
+                apply_preview_env(&mut snap, bg_ref, show_grid);
+                let cam_ov = if dual && cam_mode == "side" {
+                    cam_side
+                } else if cam_mode != "current" {
+                    cam_hero
+                } else {
+                    None
+                };
+                if let Some((oe, ot, ofov)) = cam_ov {
+                    snap.state.camera.pos = oe.to_arr();
+                    snap.state.camera.target = ot.to_arr();
+                    snap.state.camera.fov = ofov;
+                }
+                let tile = if opts.motion_blur {
                     render_rgba_motion_blur_cam(&mut snap, cell as u32, cell as u32, t, shutter_dt, 3, false, 0.0, 1.0, dur, 256, 512)
                 } else {
                     snap.state.timeline.time = t;
@@ -946,27 +1264,50 @@ pub fn render_filmstrip_png(engine: &SceneEngine, cols: u32, rows: u32, cell: u3
                     snap.state.camera.roll = roll;
                     render_rgba_with_cam_ex(&snap, cell as u32, cell as u32, ce, ct, cf, true, 256, 512)
                 };
-                if let Ok(mut g) = tiles.lock() { g[idx] = Some((t, tile)); }
+                let view_lbl = if dual { if cam_mode == "side" { "SIDE " } else { "3/4 " } } else { "" };
+                if let Ok(mut g) = tiles.lock() { g[idx] = Some((t, view_lbl.to_string(), tile)); }
             });
         }
     });
 
     let full_w = cols * cell;
     let full_h = rows * cell;
-    let mut full = vec![18u8; full_w * full_h * 4];
-    let step_dt = dur / total.max(1) as f32;
+    let mut full = vec![12u8; full_w * full_h * 4];
+    let step_dt = dur / unique_count.max(1) as f32;
     let clip_opt = engine.active_clip();
     let built = tiles.into_inner().unwrap_or_default();
     for (idx, item) in built.into_iter().enumerate() {
-        let Some((t, tile)) = item else { continue; };
+        let Some((t, view_lbl, mut tile)) = item else { continue; };
         let (gx, gy) = (idx % cols, idx / cols);
         let (ox, oy) = (gx * cell, gy * cell);
+        let mut impact_hit: Option<&str> = None;
+        let mut marker_name: Option<String> = None;
+        if let Some(c) = clip_opt {
+            for ev in &c.events {
+                if ev.name.eq_ignore_ascii_case("impact_frame") {
+                    let (hex, idur) = parse_impact_event_arg(&ev.arg);
+                    let tol = idur.max(0.03);
+                    if t >= ev.time - 0.015 && t <= ev.time + tol {
+                        impact_hit = Some(hex);
+                        break;
+                    }
+                }
+            }
+            for ev in &c.events {
+                if !ev.name.eq_ignore_ascii_case("impact_frame") && (ev.time - t).abs() <= (step_dt * 0.35).min(0.04) {
+                    marker_name = Some(ev.name.to_uppercase());
+                    break;
+                }
+            }
+        }
+        if let Some(hex) = impact_hit {
+            apply_impact_frame_rgba(&mut tile, hex);
+        }
         for y in 0..cell {
             let src = y * cell * 4;
             let dst = ((oy + y) * full_w + ox) * 4;
             full[dst..dst + cell * 4].copy_from_slice(&tile[src..src + cell * 4]);
         }
-        // Subtle 1px divider border
         for x in 0..cell {
             let p = (oy * full_w + ox + x) * 4;
             full[p] = 52; full[p + 1] = 60; full[p + 2] = 74; full[p + 3] = 255;
@@ -975,16 +1316,18 @@ pub fn render_filmstrip_png(engine: &SceneEngine, cols: u32, rows: u32, cell: u3
             let p = ((oy + y) * full_w + ox) * 4;
             full[p] = 52; full[p + 1] = 60; full[p + 2] = 74; full[p + 3] = 255;
         }
-        // Burn timestamp + event/hitstop tag in top-left of tile
-        let mut tag = format!("#{} {:.2}s", idx + 1, t);
+        let mut tag = format!("{}T={:.2}S", view_lbl, t);
         let mut accent = [235u8, 244, 255];
-        if let Some(c) = clip_opt {
+        if impact_hit.is_some() {
+            tag.push_str(" [IMP]");
+            accent = [255, 80, 120];
+        } else if let Some(ref mk) = marker_name {
+            let short: String = mk.chars().take(10).collect();
+            tag.push_str(&format!(" [{}]", short));
+            accent = [90, 235, 255];
+        } else if let Some(c) = clip_opt {
             let has_hs = c.hitstops.iter().any(|h| t >= h.time - step_dt * 0.4 && t <= h.time + h.dur + step_dt * 0.4);
-            let has_fx = c.events.iter().any(|e| (e.time - t).abs() <= step_dt * 0.55 && (e.name == "spawn_vfx" || e.name == "mat_pulse"));
-            let has_shk = c.events.iter().any(|e| (e.time - t).abs() <= step_dt * 0.55 && e.name == "cam_shake");
             if has_hs { tag.push_str(" [HIT]"); accent = [255, 210, 70]; }
-            else if has_fx { tag.push_str(" [FX]"); accent = [90, 235, 255]; }
-            else if has_shk { tag.push_str(" [SHK]"); accent = [255, 130, 95]; }
         }
         draw_filmstrip_badge(&mut full, full_w, full_h, ox + 6, oy + 6, &tag, accent);
     }

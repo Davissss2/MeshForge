@@ -3,8 +3,10 @@ mod cmds_anim;
 mod cmds_forge;
 mod cmds_fx;
 mod cmds_geo;
+mod cmds_ref;
 mod cmds_rig;
 mod cmds_scene;
+mod cmds_vfx_audit;
 mod dsl_macro;
 mod eval;
 mod types;
@@ -271,12 +273,31 @@ impl SceneEngine {
             "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
             | "ring" | "lathe" | "extrude" | "tube" | "spline" | "taper_tube" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
-            | "terrain" | "gear" | "arch" | "stairs" | "text" | "quad" | "empty" | "pivot" | "group"
-            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon" => {
+            | "terrain" | "gear" | "arch" | "stairs" | "text" | "quad" | "empty" | "pivot"
+            | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
+            | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
                 }
                 self.cmd_add(&cmd, &tokens[1..])
+            }
+            "group" => {
+                // `group @name id1 id2...` OR `group name id1 id2...` (selection group for key/ops);
+                // falls back to empty pivot if 1 arg or @pos/key=val syntax (`group my_pivot @0,0,0`)
+                let is_sel_group = tokens.get(1).map(|s| s.starts_with('@')).unwrap_or(false)
+                    || (tokens.len() >= 3
+                        && !tokens[2].starts_with('@')
+                        && !tokens[2].contains('=')
+                        && self.state.objects.iter().any(|o| o.id == tokens[2] || cmds_ai::matches_wildcard(&o.id, &tokens[2])));
+                if is_sel_group {
+                    self.cmd_group(&tokens[1..])
+                } else {
+                    if tokens.len() < 2 {
+                        return Err("usage: group <@name> <id1> <id2>... | group <pivotId> [@x,y,z]".into());
+                    }
+                    self.cmd_add("group", &tokens[1..])
+                }
             }
             "mat" | "material" => self.cmd_mat(&tokens[1..]),
             "tex" | "texture" => self.cmd_tex(&tokens[1..]),
@@ -346,7 +367,9 @@ impl SceneEngine {
             "act" | "choreo" => self.cmd_act(&tokens[1..]),
             "key" | "kf" => self.cmd_key(&tokens[1..]),
             "anim_preset" | "animclip" => self.cmd_anim_preset(&tokens[1..]),
+            "import_poses" | "poses_import" => self.cmd_import_poses(&tokens[1..]),
             "rig" | "armature" => self.cmd_rig(&tokens[1..]),
+            "ref_rig" | "ref" => self.cmd_ref_rig(&tokens[1..]),
             "bind" | "skin" => self.cmd_bind(&tokens[1..]),
             "attach" => self.cmd_attach(&tokens[1..]),
             "pose" => self.cmd_pose(&tokens[1..]),
@@ -362,6 +385,8 @@ impl SceneEngine {
             "socket" | "marker" => self.cmd_socket(&tokens[1..]),
             "morph" | "blendshape" => self.cmd_morph(&tokens[1..]),
             "event" | "notify" => self.cmd_event(&tokens[1..]),
+            "cam_fov" | "fov_punch" => self.cmd_cam_fov(&tokens[1..]),
+            "sfx" | "sound" => self.cmd_sfx(&tokens[1..]),
             "emitter" | "particles" => self.cmd_emitter(&tokens[1..]),
             "brush" => self.cmd_brush(&tokens[1..]),
             // --- AI-SUPERPOWER & PRO BLENDER COMMANDS ---

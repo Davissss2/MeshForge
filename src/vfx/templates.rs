@@ -77,73 +77,80 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
             s.layers = vec![l0, l1, l2, l3, l4];
         }
         "shockwave" | "impact" => {
-            s.duration = 1.8;
+            // Clean hollow-center anime shockwave rings (ZERO Voronoi grid, 16/16 active frames!)
+            s.duration = 1.6;
             s.blend = "add".into();
-            let mut l0 = VfxLayer::default_for("heat_warp", "fbm");
-            l0.blend = "distort".into();
-            l0.scale = [4.0, 4.0];
-            l0.pan = [0.4, -0.4];
-            l0.opacity = 0.7;
             let mut l1 = VfxLayer::default_for("ring_primary", "ring");
             l1.c1 = "#ff4400".into();
             l1.c2 = "#fff2aa".into();
-            l1.dur = 1.2;
-            l1.interval = 1.8;
+            l1.c3 = Some("#ffffff".into());
+            l1.warp = 0.22;
+            l1.dur = 1.6;
+            l1.interval = 1.6;
+            l1.fade_in = 0.04;
+            l1.fade_out = 0.16;
             l1.intensity = 3.4;
             let mut l2 = VfxLayer::default_for("ring_echo", "ring");
-            l2.c1 = "#ff0055".into();
-            l2.c2 = "#ffaa33".into();
-            l2.start = 0.28;
-            l2.dur = 1.1;
-            l2.interval = 1.8;
-            l2.intensity = 2.5;
-            let mut l3 = VfxLayer::default_for("cracks", "voronoi");
-            l3.c1 = "#ff3300".into();
-            l3.c2 = "#ffffcc".into();
-            l3.polar = true;
-            l3.scale = [8.0, 2.5];
-            l3.pan = [0.0, -0.9];
-            l3.dur = 1.0;
-            l3.interval = 1.8;
-            l3.erode = 0.7;
-            l3.edge_glow = 1.2;
-            l3.opacity = 0.8;
-            s.layers = vec![l0, l1, l2, l3];
+            l2.c1 = "#ff1155".into();
+            l2.c2 = "#ffaa44".into();
+            l2.warp = 0.12;
+            l2.seed = 17;
+            l2.start = 0.0;
+            l2.dur = 1.6;
+            l2.interval = 1.6;
+            l2.fade_in = 0.08;
+            l2.fade_out = 0.12;
+            l2.intensity = 2.2;
+            l2.opacity = 0.72;
+            let mut l3 = VfxLayer::default_for("cracks", "sparks");
+            l3.c1 = "#ff8822".into();
+            l3.c2 = "#ffffff".into();
+            l3.scale = [6.0, 6.0];
+            l3.pan = [0.0, -1.2];
+            l3.dur = 1.6;
+            l3.interval = 1.6;
+            l3.fade_in = 0.05;
+            l3.fade_out = 0.18;
+            l3.intensity = 2.6;
+            l3.opacity = 0.65;
+            s.layers = vec![l1, l2, l3];
         }
         "lightning" | "plasma" => {
-            s.duration = 1.5;
+            // Razor-sharp branched anime lightning (16/16 active frames, zero fat blurry vertical bands!)
+            s.duration = 1.6;
             s.blend = "add".into();
-            let mut l0 = VfxLayer::default_for("arc_warp", "fbm");
-            l0.blend = "distort".into();
-            l0.scale = [5.0, 3.0];
-            l0.pan = [1.8, -1.2];
-            l0.opacity = 0.9;
             let mut l1 = VfxLayer::default_for("bolt_main", "bolt");
-            l1.c1 = "#1155ff".into();
-            l1.c2 = "#aaffff".into();
+            l1.c1 = "#2266ff".into();
+            l1.c2 = "#aaf8ff".into();
+            l1.c3 = Some("#ffffff".into());
             l1.scale = [3.5, 2.5];
-            l1.pan = [0.8, -2.0];
-            l1.dur = 0.55;
-            l1.interval = 0.75;
-            l1.fade_in = 0.04;
-            l1.fade_out = 0.35;
-            l1.intensity = 3.6;
+            l1.dur = 0.0;
+            l1.interval = 0.0;
+            l1.fade_in = 0.0;
+            l1.fade_out = 0.0;
+            l1.intensity = 3.8;
             let mut l2 = VfxLayer::default_for("bolt_secondary", "bolt");
-            l2.c1 = "#7722ff".into();
+            l2.c1 = "#8833ff".into();
             l2.c2 = "#88ffff".into();
-            l2.scale = [5.0, 3.5];
-            l2.pan = [-1.1, -1.6];
+            l2.c3 = Some("#ffffff".into());
+            l2.scale = [4.5, 3.0];
             l2.seed = 9;
-            l2.start = 0.14;
-            l2.dur = 0.45;
-            l2.interval = 0.75;
+            l2.rot = 24.0;
+            l2.dur = 0.0;
+            l2.interval = 0.0;
+            l2.fade_in = 0.0;
+            l2.fade_out = 0.0;
             l2.intensity = 2.8;
+            l2.opacity = 0.78;
             let mut l3 = VfxLayer::default_for("sparks", "sparks");
             l3.c1 = "#44ccff".into();
             l3.c2 = "#ffffff".into();
             l3.pan = [0.3, -1.5];
-            l3.intensity = 3.2;
-            s.layers = vec![l0, l1, l2, l3];
+            l3.dur = 0.0;
+            l3.interval = 0.0;
+            l3.intensity = 2.6;
+            l3.opacity = 0.55;
+            s.layers = vec![l1, l2, l3];
         }
         "poison" | "toxic" => {
             s.duration = 2.4;
@@ -241,6 +248,55 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
             let mut l3 = VfxLayer::default_for("frost_mask", "radial");
             l3.blend = "mul".into(); l3.opacity = 1.0;
             s.layers = vec![l1, l2, l3];
+        }
+        "anime_tendrils" | "cursed_tendrils" | "tendrils" => {
+            s.duration = 1.8;
+            s.blend = "add".into();
+            let mut l0 = VfxLayer::default_for("cursed_warp", "fbm");
+            l0.blend = "distort".into(); l0.tile = true; l0.scale = [3.6, 3.6]; l0.pan = [0.45, -1.4]; l0.opacity = 0.85;
+            let mut l1 = VfxLayer::default_for("void_tendrils", "plasma");
+            l1.c1 = "#2a0066".into(); l1.c2 = "#9d2bff".into(); l1.c3 = Some("#d8b4ff".into());
+            l1.warp = 1.25; l1.scale = [4.5, 2.4]; l1.pan = [0.6, -1.8]; l1.erode = 0.65; l1.edge_glow = 1.35; l1.intensity = 2.9;
+            l1.dur = 1.8; l1.fade_in = 0.05; l1.fade_out = 0.25;
+            let mut l2 = VfxLayer::default_for("cyan_wisps", "lightning");
+            l2.c1 = "#5500ff".into(); l2.c2 = "#66f7ff".into(); l2.c3 = Some("#ffffff".into());
+            l2.scale = [5.0, 2.5]; l2.pan = [-0.5, -2.1]; l2.seed = 31; l2.intensity = 2.6;
+            l2.dur = 1.8; l2.fade_in = 0.08; l2.fade_out = 0.28;
+            let mut l3 = VfxLayer::default_for("soft_mask", "radial");
+            l3.blend = "mul".into(); l3.opacity = 0.92;
+            s.layers = vec![l0, l1, l2, l3];
+        }
+        "spatial_tear" | "limitless_tear" | "dimension_tear" => {
+            s.duration = 1.6;
+            s.blend = "add".into();
+            let mut l0 = VfxLayer::default_for("rift_distort", "fbm");
+            l0.blend = "distort".into(); l0.scale = [5.0, 2.0]; l0.pan = [1.2, 0.0]; l0.opacity = 0.9;
+            let mut l1 = VfxLayer::default_for("space_cracks", "cracks");
+            l1.c1 = "#2d007a".into(); l1.c2 = "#00e1ff".into(); l1.c3 = Some("#ffffff".into());
+            l1.scale = [4.2, 2.2]; l1.warp = 0.8; l1.erode = 0.58; l1.edge_glow = 1.85; l1.intensity = 3.2;
+            l1.dur = 1.6; l1.fade_in = 0.04; l1.fade_out = 0.25;
+            let mut l2 = VfxLayer::default_for("rift_slash", "arc");
+            l2.c1 = "#7700ff".into(); l2.c2 = "#88ffff".into(); l2.c3 = Some("#ffffff".into());
+            l2.intensity = 3.4; l2.dur = 1.2; l2.interval = 1.6;
+            let mut l3 = VfxLayer::default_for("rift_mask", "radial");
+            l3.blend = "mul".into(); l3.opacity = 0.95;
+            s.layers = vec![l0, l1, l2, l3];
+        }
+        "black_flash" | "kokusen" => {
+            s.duration = 1.4;
+            s.blend = "add".into();
+            let mut l1 = VfxLayer::default_for("crimson_bolts", "lightning");
+            l1.c1 = "#aa0014".into(); l1.c2 = "#ff1830".into(); l1.c3 = Some("#ffffff".into());
+            l1.scale = [6.5, 3.0]; l1.warp = 1.15; l1.pan = [0.0, -2.4]; l1.erode = 0.52; l1.edge_glow = 1.9; l1.intensity = 3.6;
+            l1.dur = 1.4; l1.fade_in = 0.03; l1.fade_out = 0.25;
+            let mut l2 = VfxLayer::default_for("impact_ring", "ring");
+            l2.c1 = "#cc0018".into(); l2.c2 = "#ff4455".into(); l2.c3 = Some("#ffffff".into());
+            l2.dur = 0.95; l2.interval = 1.4; l2.intensity = 3.4;
+            let mut l3 = VfxLayer::default_for("void_sparks", "sparks");
+            l3.c1 = "#ff0022".into(); l3.c2 = "#ff99aa".into(); l3.scale = [7.0, 1.0]; l3.dur = 1.1; l3.interval = 1.4; l3.intensity = 3.0;
+            let mut l4 = VfxLayer::default_for("flash_mask", "radial");
+            l4.blend = "mul".into(); l4.opacity = 0.95;
+            s.layers = vec![l1, l2, l3, l4];
         }
         "ground_slam" | "crater" => {
             s.duration = 1.8;

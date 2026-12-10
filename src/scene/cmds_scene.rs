@@ -15,6 +15,22 @@ impl SceneEngine {
         let mut parent = None;
         let mut mods = Vec::new();
 
+        let kind_l = kind.to_lowercase();
+        let is_vfx_prim = matches!(
+            kind_l.as_str(),
+            "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
+                | "vfx_quad" | "vfx_arc" | "vfx_dome" | "vfx_cone" | "vfx_ring" | "vfx_sphere" | "vfx_ribbon" | "ribbon"
+        );
+        let mut explicit_mat = false;
+        let mut inline_color: Option<String> = None;
+        let mut inline_blend: Option<String> = None;
+        let mut inline_tex: Option<String> = None;
+        let mut inline_flipbook: Option<String> = None;
+        let mut inline_fresnel: Option<f32> = None;
+        let mut inline_ei: Option<f32> = None;
+        let mut inline_op: Option<f32> = None;
+        let mut rig_attach: Option<String> = None;
+
         for tok in &args[1..] {
             if tok.contains(';') || tok.contains('|') {
                 params.push(tok.clone());
@@ -22,12 +38,12 @@ impl SceneEngine {
                 pos = self.resolve_pos_expr(rest);
             } else if let Some((k, v)) = tok.split_once('=') {
                 let kl = k.to_lowercase();
-                let kind_l = kind.to_lowercase();
                 let r_is_radius = kl == "r"
                     && !v.contains(',')
                     && matches!(
                         kind_l.as_str(),
                         "cyl" | "cylinder" | "rcyl" | "bcyl" | "sphere" | "ball" | "cone" | "pyramid" | "capsule" | "ico" | "dodeca"
+                            | "vfx_orb" | "vfx_trail" | "vfx_ring" | "vfx_sphere" | "vfx_dome" | "vfx_ribbon" | "ribbon"
                     );
                 if r_is_radius {
                     params.push(tok.clone());
@@ -36,9 +52,39 @@ impl SceneEngine {
                         "pos" | "p" => pos = self.resolve_pos_expr(v),
                         "rot" | "r" => rot = parse_vec3(v),
                         "scale" | "s" => scale = parse_scale3(v),
-                        "mat" | "m" => material = v.to_string(),
-                        "parent" | "par" => parent = Some(v.to_string()),
+                        "mat" | "m" => { material = v.to_string(); explicit_mat = true; }
+                        "parent" | "par" => {
+                            if v.contains(':') {
+                                rig_attach = Some(self.resolve_rig_target(v));
+                            } else {
+                                parent = Some(v.to_string());
+                            }
+                        }
                         "mod" => mods.push(v.to_string()),
+                        "c" | "color" if is_vfx_prim => { inline_color = Some(v.to_string()); params.push(tok.clone()); }
+                        "blend" if is_vfx_prim => {
+                            let norm_b = if v.eq_ignore_ascii_case("additive") { "add".to_string() } else { v.to_lowercase() };
+                            inline_blend = Some(norm_b);
+                            params.push(tok.clone());
+                        }
+                        "tex" if is_vfx_prim => { inline_tex = Some(v.to_string()); params.push(tok.clone()); }
+                        "texture_file" | "tex_file" if is_vfx_prim => {
+                            let img_spec = if v.starts_with("img:") { v.to_string() } else { format!("img:{}", v) };
+                            inline_tex = Some(img_spec);
+                            params.push(tok.clone());
+                        }
+                        "texture" if is_vfx_prim => {
+                            // Keep rbxassetid:// in params for roblox_skill_export; if local file path, also preview it!
+                            if !v.starts_with("rbxassetid://") && (v.ends_with(".png") || v.ends_with(".jpg") || v.ends_with(".webp") || v.starts_with("img:")) {
+                                let img_spec = if v.starts_with("img:") { v.to_string() } else { format!("img:{}", v) };
+                                if inline_tex.is_none() { inline_tex = Some(img_spec); }
+                            }
+                            params.push(tok.clone());
+                        }
+                        "flipbook" if is_vfx_prim => { inline_flipbook = Some(v.to_lowercase()); params.push(tok.clone()); }
+                        "fresnel" if is_vfx_prim => { inline_fresnel = v.parse().ok(); params.push(tok.clone()); }
+                        "ei" | "emissive_intensity" | "intensity" if is_vfx_prim => { inline_ei = v.parse().ok(); params.push(tok.clone()); }
+                        "o" | "opacity" if is_vfx_prim => { inline_op = v.parse().ok(); params.push(tok.clone()); }
                         _ => params.push(tok.clone()),
                     }
                 }
@@ -53,7 +99,43 @@ impl SceneEngine {
             }
         }
 
-        if material.starts_with('#') {
+        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring")) {
+            let mat_id = format!("__vfx_{}", id);
+            let mut m = MaterialDef::default_mat(&mat_id);
+            let col = inline_color.clone().unwrap_or_else(|| match kind_l.as_str() {
+                "vfx_lightning" => "#b466ff".into(),
+                "vfx_orb" => "#ff1e3c".into(),
+                "vfx_trail" | "vfx_ribbon" => "#ff3355".into(),
+                "vfx_burst" => "#ffaa33".into(),
+                _ => "#22ccff".into(),
+            });
+            let blend = inline_blend.clone().unwrap_or_else(|| "add".into());
+            m.color = col.clone();
+            m.emissive = if blend == "alpha" && col.eq_ignore_ascii_case("#000000") { "#000000".into() } else { col };
+            m.emissive_intensity = inline_ei.unwrap_or_else(|| if blend == "alpha" { 0.35 } else if kind_l == "vfx_lightning" { 3.2 } else { 2.4 });
+            m.blend = blend;
+            m.shade = "unlit".into();
+            m.opacity = inline_op.unwrap_or(0.92);
+            m.fresnel = inline_fresnel.unwrap_or_else(|| if kind_l == "vfx_orb" { 2.6 } else { 0.3 });
+            m.bloom = if m.blend == "alpha" { 0.05 } else { 1.55 };
+            if let Some(ref tx) = inline_tex {
+                if tx.starts_with("img:") {
+                    let vfx_spec = if let Some(ref fb) = inline_flipbook {
+                        format!("{},fb={}", tx, fb)
+                    } else {
+                        tx.clone()
+                    };
+                    m.vfx = Some(vfx_spec);
+                    m.texture = Some(TextureRecipe::parse(tx));
+                } else if self.state.vfx_stacks.contains_key(tx) {
+                    m.vfx = Some(tx.clone());
+                } else {
+                    m.texture = Some(TextureRecipe::parse(tx));
+                }
+            }
+            self.state.materials.insert(mat_id.clone(), m);
+            material = mat_id;
+        } else if material.starts_with('#') {
             let mat_id = format!("c_{}", material.trim_start_matches('#'));
             self.state.materials.entry(mat_id.clone()).or_insert_with(|| {
                 let mut m = MaterialDef::default_mat(&mat_id);
@@ -67,7 +149,7 @@ impl SceneEngine {
 
         let obj = SceneObject {
             id: id.clone(),
-            kind: kind.to_lowercase(),
+            kind: kind_l,
             params,
             pos,
             rot,
@@ -77,9 +159,10 @@ impl SceneEngine {
             mods,
             visible: true,
             anim: None,
-            rig_attach: None,
+            rig_attach,
             collider: None,
             morphs: Vec::new(),
+            is_ref: false,
         };
 
         if let Some(existing) = self.state.objects.iter_mut().find(|o| o.id == id) {

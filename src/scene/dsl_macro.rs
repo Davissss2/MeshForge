@@ -19,7 +19,7 @@ struct MacroDef {
 fn split_top_level(script: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut in_quotes = false;
+    let mut quote_char: Option<char> = None;
     let mut in_comment = false;
     let mut brace_depth = 0usize;
     let chars: Vec<char> = script.chars().collect();
@@ -32,17 +32,24 @@ fn split_top_level(script: &str) -> Vec<String> {
             }
             continue;
         }
-        if !in_quotes && brace_depth == 0 && ch == '#' && cur.trim().is_empty() {
+        if quote_char.is_none() && brace_depth == 0 && ch == '#' && cur.trim().is_empty() {
             in_comment = true;
             cur.clear();
             continue;
         }
-        if ch == '"' {
-            in_quotes = !in_quotes;
+        if let Some(q) = quote_char {
+            if ch == q {
+                quote_char = None;
+            }
             cur.push(ch);
             continue;
         }
-        if !in_quotes {
+        if ch == '"' || ch == '\'' {
+            quote_char = Some(ch);
+            cur.push(ch);
+            continue;
+        }
+        if quote_char.is_none() {
             if ch == '{' {
                 brace_depth += 1;
                 cur.push(ch);

@@ -86,7 +86,7 @@ pub(crate) fn mat3_to_quat(r: &[f32; 9]) -> [f32; 4] {
     [qx / len, qy / len, qz / len, qw / len]
 }
 
-fn sample_clip_deltas(rig: &RigDef, clip: &AnimClip, fps: f32) -> (Vec<f32>, Vec<Vec<Mat4>>, Vec<Vec<usize>>, Vec<usize>) {
+pub(crate) fn sample_clip_deltas(rig: &RigDef, clip: &AnimClip, fps: f32) -> (Vec<f32>, Vec<Vec<Mat4>>, Vec<Vec<usize>>, Vec<usize>) {
     let n = rig.bones.len();
     let idx_map: HashMap<&str, usize> = rig.bones.iter().enumerate().map(|(i, b)| (b.name.as_str(), i)).collect();
     let mut parent_indices: Vec<Option<usize>> = vec![None; n];
@@ -200,7 +200,7 @@ fn sample_clip_deltas(rig: &RigDef, clip: &AnimClip, fps: f32) -> (Vec<f32>, Vec
 /// Returns `(style_name, dir_name, xml_style_token, xml_dir_token)`.
 /// Roblox PoseEasingStyle tokens: 0=Linear, 1=Constant, 2=Elastic, 3=Cubic, 4=Bounce
 /// Roblox PoseEasingDirection tokens: 0=In, 1=Out, 2=InOut
-fn frame_roblox_easing(clip: &AnimClip, t: f32, default_ease: Option<&str>) -> (&'static str, &'static str, u8, u8) {
+pub(crate) fn frame_roblox_easing(clip: &AnimClip, t: f32, default_ease: Option<&str>) -> (&'static str, &'static str, u8, u8) {
     for hs in &clip.hitstops {
         if t >= hs.time - 0.002 && t <= hs.time + hs.dur + 0.002 && hs.scale <= 0.05 {
             return ("Constant", "InOut", 1, 2);
@@ -344,7 +344,7 @@ pub fn build_keyframe_sequence_rbxmx(rig: &RigDef, clip: &AnimClip, fps: f32) ->
     xml
 }
 
-fn luau_str(s: &str) -> String {
+pub(crate) fn luau_str(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     o.push('"');
     for c in s.chars() {
@@ -366,6 +366,23 @@ pub struct RobloxAnimExportOptions {
     pub dest_folder: Option<String>, // custom ReplicatedStorage subfolder/path (default "Animations", e.g. "AnimationSources")
     pub polaris_module: bool,  // true -> emit --!strict ModuleScript ready for `polaris push`
     pub default_ease: Option<String>,
+    pub rig_type: Option<String>, // optional explicit "r6" | "r15" | "custom"
+}
+
+pub(crate) fn detect_rig_type(rig: &RigDef, hint: Option<&str>) -> &'static str {
+    if let Some(h) = hint {
+        let low = h.to_lowercase();
+        if low == "r6" { return "r6"; }
+        if low == "r15" { return "r15"; }
+    }
+    let has = |name: &str| rig.bones.iter().any(|b| b.name == name);
+    if has("UpperTorso") || has("LowerTorso") || has("RightUpperArm") || has("LeftUpperArm") {
+        "r15"
+    } else if has("Torso") && (has("Right Arm") || has("Left Arm") || has("Right Leg") || has("Left Leg")) {
+        "r6"
+    } else {
+        "custom"
+    }
 }
 
 /// Emit a 1-command, self-contained Roblox Studio Luau Animation Importer + Player.
@@ -402,11 +419,13 @@ pub fn build_roblox_anim_luau_ex(
         .map(|s| s.trim().trim_start_matches("ReplicatedStorage.").trim_start_matches("ReplicatedStorage/"))
         .filter(|s| !s.is_empty())
         .unwrap_or("Animations");
+    let rig_type = detect_rig_type(rig, opts.rig_type.as_deref());
     out.push_str(&format!(
         "-- MeshForge Roblox Animation Importer (R6/R15 Motor6D + Skinned Mesh Bone.Transform + CubicInOut/Elastic/Constant Easing)\n\
-         -- Clip: {} | Duration: {:.2}s | Frames: {} | Target: {} | ReplicatedStorage: {}\n\
+         -- Clip: {} | Duration: {:.2}s | Frames: {} | Rig: {} | Target: {} | ReplicatedStorage: {}\n\
          local CLIP_NAME = {}\n\
          local TARGET_NPC = {}\n\
+         local RIG_TYPE = {}\n\
          local LOOPED = {}\n\
          local AUTO_PLAY = {}\n\
          local DEST_REPLICATED = {}\n\
@@ -414,11 +433,12 @@ pub fn build_roblox_anim_luau_ex(
          local POLARIS_MODE = {}\n\
          local DURATION = {:.4}\n\n\
          local FRAMES = {{\n",
-        safe_clip, dur, times.len(),
+        safe_clip, dur, times.len(), rig_type,
         if opts.dest_replicated { format!("ReplicatedStorage.{}", dest_folder) } else if target_npc.is_empty() { "<auto>".to_string() } else { target_npc.to_string() },
         opts.dest_replicated,
         luau_str(&safe_clip),
         luau_str(target_npc),
+        luau_str(rig_type),
         if looping { "true" } else { "false" },
         if auto_play && !opts.dest_replicated && !opts.polaris_module { "true" } else { "false" },
         if opts.dest_replicated { "true" } else { "false" },
@@ -657,12 +677,50 @@ local function resolveEaseDir(name)
     return Enum.PoseEasingDirection.InOut
 end
 
+-- Static fallback Motor6D.C0.Rotation tables for dest="replicated" / POLARIS_MODE (when motorOf[partName] == nil)
+local R6_ROOT = CFrame.new(0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 1, 0)
+local R6_R    = CFrame.new(0, 0, 0,  0, 0, 1, 0, 1, 0, -1, 0, 0)
+local R6_L    = CFrame.new(0, 0, 0,  0, 0, -1, 0, 1, 0, 1, 0, 0)
+local R6_C0_ROT = {
+    ["Torso"] = R6_ROOT,
+    ["Head"] = R6_ROOT,
+    ["Right Arm"] = R6_R,
+    ["Right Leg"] = R6_R,
+    ["Left Arm"] = R6_L,
+    ["Left Leg"] = R6_L,
+}
+local R15_C0_ROT = {
+    ["LowerTorso"] = CFrame.identity,
+    ["UpperTorso"] = CFrame.identity,
+    ["Head"] = CFrame.identity,
+    ["LeftUpperArm"] = CFrame.identity,
+    ["LeftLowerArm"] = CFrame.identity,
+    ["LeftHand"] = CFrame.identity,
+    ["RightUpperArm"] = CFrame.identity,
+    ["RightLowerArm"] = CFrame.identity,
+    ["RightHand"] = CFrame.identity,
+    ["LeftUpperLeg"] = CFrame.identity,
+    ["LeftLowerLeg"] = CFrame.identity,
+    ["LeftFoot"] = CFrame.identity,
+    ["RightUpperLeg"] = CFrame.identity,
+    ["RightLowerLeg"] = CFrame.identity,
+    ["RightFoot"] = CFrame.identity,
+}
+
 local function buildPoseNode(partName, boneMap, esStyle, esDir, parentInst)
     local pose = Instance.new("Pose")
     pose.Name = partName
     local m = motorOf[partName]
     local bn = boneOf[partName]
     local charCF = lookupDelta(partName, boneMap)
+    local fallbackC0 = nil
+    if not m and not bn then
+        if RIG_TYPE == "r6" then
+            fallbackC0 = R6_C0_ROT[partName]
+        elseif RIG_TYPE == "r15" then
+            fallbackC0 = R15_C0_ROT[partName]
+        end
+    end
     if m and charCF then
         local rc0 = m.C0.Rotation
         pose.CFrame = rc0:Inverse() * charCF * rc0
@@ -670,6 +728,10 @@ local function buildPoseNode(partName, boneMap, esStyle, esDir, parentInst)
     elseif bn and charCF then
         -- Direct Skinned Mesh Bone local delta
         pose.CFrame = charCF
+        pose.Weight = 1
+    elseif fallbackC0 and charCF and partName ~= "HumanoidRootPart" then
+        -- Exact R6/R15 Motor6D.C0.Rotation retargeting even when exporting directly to ReplicatedStorage
+        pose.CFrame = fallbackC0:Inverse() * charCF * fallbackC0
         pose.Weight = 1
     elseif not npc and charCF and partName ~= "HumanoidRootPart" then
         pose.CFrame = charCF
@@ -720,7 +782,8 @@ if AUTO_PLAY and npc then
     scr.RunContext = Enum.RunContext.Client
     scr.Source = [[-- MeshForge Runtime Roblox Animation Player (Animator + Motor6D + Skinned Mesh Bone.Transform + Easing)
 local RunService = game:GetService("RunService")
-local KSP = game:GetService("KeyframeSequenceProvider")
+local AnimationClipProvider = game:GetService("AnimationClipProvider")
+local animHashCache = {}
 
 local npc = script.Parent
 local ctrl = npc:FindFirstChildOfClass("Humanoid") or npc:FindFirstChildOfClass("AnimationController")
@@ -803,8 +866,15 @@ local function playClip(name)
     local kfs = animSaves:FindFirstChild(name)
     if not kfs or not kfs:IsA("KeyframeSequence") then return end
     if animator then
-        local ok, hashId = pcall(function() return KSP:RegisterKeyframeSequence(kfs) end)
-        if ok and type(hashId) == "string" and #hashId > 0 then
+        local hashId = animHashCache[name]
+        if not hashId then
+            local ok, regId = pcall(function() return AnimationClipProvider:RegisterAnimationClip(kfs) end)
+            if ok and type(regId) == "string" and #regId > 0 then
+                hashId = regId
+                animHashCache[name] = regId
+            end
+        end
+        if type(hashId) == "string" and #hashId > 0 then
             local anim = Instance.new("Animation")
             anim.AnimationId = hashId
             local okLoad, tr = pcall(function() return animator:LoadAnimation(anim) end)

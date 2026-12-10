@@ -3,7 +3,7 @@ mod glb;
 mod glb_aux;
 mod viewport;
 
-pub use fbx::export_fbx;
+pub use fbx::{export_fbx, export_fbx_binary, FbxExportOptions};
 pub use glb::export_glb_ex;
 pub use viewport::pack_viewport_binary;
 
@@ -41,6 +41,7 @@ pub fn export_obj(engine: &SceneEngine) -> String {
     let mut v_off = 1usize;
 
     for (obj, mesh_arc, wm) in built {
+        if obj.is_ref { continue; }
         let fixed_opt = if crate::mesh::is_mostly_closed(&mesh_arc) && crate::mesh::signed_volume(&mesh_arc) < -1e-6 {
             let mut c = (*mesh_arc).clone();
             crate::mesh::ensure_outward_winding(&mut c);
@@ -82,7 +83,8 @@ pub fn export_stl(engine: &SceneEngine) -> Vec<u8> {
     out.extend_from_slice(&header);
     out.extend_from_slice(&(total_tris as u32).to_le_bytes());
 
-    for (_, mesh_arc, wm) in built {
+    for (obj, mesh_arc, wm) in built {
+        if obj.is_ref { continue; }
         let flip = crate::mesh::is_mostly_closed(&mesh_arc) && crate::mesh::signed_volume(&mesh_arc) < -1e-6;
         for t in mesh_arc.indices.chunks_exact(3) {
             let (i1, i2) = if flip { (t[2] as usize, t[1] as usize) } else { (t[1] as usize, t[2] as usize) };

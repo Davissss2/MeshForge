@@ -6,7 +6,10 @@ use std::thread;
 
 use crate::math::Vec3;
 use crate::scene::SceneEngine;
-use super::{render_rgba_motion_blur_cam, render_rgba_with_cam_ex};
+use super::{
+    apply_impact_frame_rgba, apply_preview_env, compute_timeline_camera, has_scene_vfx,
+    parse_impact_event_arg, render_rgba_motion_blur_cam, render_rgba_with_cam_ex,
+};
 
 const BAYER4: [[i16; 4]; 4] = [
     [-8, 0, -6, 2],
@@ -284,6 +287,34 @@ pub fn render_anim_gif(
     render_anim_gif_ex(engine, width, height, frames, fps, turntable, false)
 }
 
+pub struct GifOptions {
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub fps: u32,
+    pub turntable: bool,
+    pub motion_blur: bool,
+    pub camera: String,
+    pub bg: Option<String>,
+    pub grid: bool,
+}
+
+impl Default for GifOptions {
+    fn default() -> Self {
+        Self {
+            width: 360,
+            height: 270,
+            frames: 24,
+            fps: 24,
+            turntable: false,
+            motion_blur: false,
+            camera: "current".into(),
+            bg: None,
+            grid: false,
+        }
+    }
+}
+
 pub fn render_anim_gif_ex(
     engine: &SceneEngine,
     width: u32,
@@ -293,18 +324,29 @@ pub fn render_anim_gif_ex(
     turntable: bool,
     motion_blur: bool,
 ) -> Vec<u8> {
-    let w = width.clamp(96, 960);
-    let h = height.clamp(96, 960);
-    let n = frames.clamp(2, 128) as usize;
-    let fps_c = fps.clamp(4, 30);
+    render_anim_gif_opts(engine, &GifOptions {
+        width, height, frames, fps, turntable, motion_blur, ..Default::default()
+    })
+}
+
+pub fn render_anim_gif_opts(engine: &SceneEngine, opts: &GifOptions) -> Vec<u8> {
+    let w = opts.width.clamp(96, 960);
+    let h = opts.height.clamp(96, 960);
+    let n = opts.frames.clamp(2, 128) as usize;
+    let fps_c = opts.fps.clamp(4, 30);
     let delay_cs = (100 / fps_c).max(2) as u16;
     let dur = engine.state.timeline.duration.max(0.1);
+    let frame_dt = dur / n.max(1) as f32;
     let shutter_dt = (0.45 / fps_c as f32).min(dur * 0.15);
-    let base_eye = Vec3::from_arr(engine.state.camera.pos);
-    let base_tgt = Vec3::from_arr(engine.state.camera.target);
+    let sample_ts = [0.0, dur * 0.35, dur * 0.7, dur];
+    let cam_ov = compute_timeline_camera(engine, &opts.camera, &sample_ts);
+    let base_eye = cam_ov.map(|c| c.0).unwrap_or_else(|| Vec3::from_arr(engine.state.camera.pos));
+    let base_tgt = cam_ov.map(|c| c.1).unwrap_or_else(|| Vec3::from_arr(engine.state.camera.target));
     let rel = base_eye - base_tgt;
     let horiz = (rel.x * rel.x + rel.z * rel.z).sqrt().max(0.2);
     let base_ang = rel.z.atan2(rel.x);
+    let show_grid = opts.grid || opts.camera != "current" || has_scene_vfx(engine);
+    let bg_ref = opts.bg.as_deref();
 
     let slots: Mutex<Vec<Option<Vec<u8>>>> = Mutex::new((0..n).map(|_| None).collect());
     let next_i = std::sync::atomic::AtomicUsize::new(0);
@@ -315,20 +357,39 @@ pub fn render_anim_gif_ex(
                 let idx = next_i.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if idx >= n { break; }
                 let mut snap = engine.snapshot_for_read();
+                apply_preview_env(&mut snap, bg_ref, show_grid);
+                if let Some((oe, ot, ofov)) = cam_ov {
+                    snap.state.camera.pos = oe.to_arr();
+                    snap.state.camera.target = ot.to_arr();
+                    snap.state.camera.fov = ofov;
+                }
                 let u = idx as f32 / n as f32;
                 let t = u * dur;
-                let rgba = if motion_blur {
-                    render_rgba_motion_blur_cam(&mut snap, w, h, t, shutter_dt, 3, turntable, base_ang, horiz, dur, 256, 384)
+                let mut rgba = if opts.motion_blur {
+                    render_rgba_motion_blur_cam(&mut snap, w, h, t, shutter_dt, 3, opts.turntable, base_ang, horiz, dur, 256, 384)
                 } else {
                     snap.state.timeline.time = t;
                     let (mut eye, tgt, fov, roll) = snap.resolved_camera_full_at(t);
                     snap.state.camera.roll = roll;
-                    if turntable {
+                    if opts.turntable {
                         let ang = base_ang + u * std::f32::consts::TAU;
                         eye = Vec3::new(tgt.x + ang.cos() * horiz, eye.y, tgt.z + ang.sin() * horiz);
                     }
                     render_rgba_with_cam_ex(&snap, w, h, eye, tgt, fov, false, 256, 384)
                 };
+                // Apply real impact_frame flash synchronized with timeline in GIF preview!
+                if let Some(c) = snap.active_clip() {
+                    for ev in &c.events {
+                        if ev.name.eq_ignore_ascii_case("impact_frame") {
+                            let (hex, idur) = parse_impact_event_arg(&ev.arg);
+                            let tol = idur.max(frame_dt * 0.55);
+                            if t >= ev.time - frame_dt * 0.25 && t <= ev.time + tol {
+                                apply_impact_frame_rgba(&mut rgba, hex);
+                                break;
+                            }
+                        }
+                    }
+                }
                 if let Ok(mut g) = slots.lock() { g[idx] = Some(rgba); }
             });
         }

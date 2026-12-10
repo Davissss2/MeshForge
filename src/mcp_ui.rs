@@ -70,6 +70,9 @@ fn write_ui_output(spec: &UiGridSpec, path: &str, inline_image: bool) -> Value {
     } else {
         (render_ui_grid_png(spec), "PNG", true)
     };
+    if let Some(par) = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = fs::create_dir_all(par);
+    }
     match fs::write(path, &bytes) {
         Ok(_) => {
             let msg = format!(

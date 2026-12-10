@@ -174,21 +174,51 @@ pub(super) fn prepare_vfx_layers(stack: &VfxStack, t: f32) -> Vec<PreparedVfxLay
 
 #[derive(Clone, Copy)]
 pub(super) struct BoltRowCache {
-    jitter: f32,
-    jitter2: f32,
-    fork_x: f32,
-    fork_mask: f32,
+    main_x: f32,
+    fork1_x: f32,
+    fork1_mask: f32,
+    fork2_x: f32,
+    fork2_mask: f32,
     end_fade: f32,
 }
 
 #[inline]
+fn bolt_zigzag(v: f32, segs: f32, seed: i32) -> f32 {
+    let s = v * segs;
+    let i0 = s.floor() as i32;
+    let f = s - i0 as f32;
+    let h0 = hash2(i0, 17, seed) * 2.0 - 1.0;
+    let h1 = hash2(i0 + 1, 17, seed) * 2.0 - 1.0;
+    h0 + (h1 - h0) * f
+}
+
+#[inline]
 pub(super) fn eval_bolt_row(layer: &PreparedVfxLayer, raw_v: f32, t: f32) -> BoltRowCache {
-    let jitter = (fbm(raw_v * 5.0 - t * 6.0, layer.seed as f32 * 0.7, 4, layer.seed) - 0.5) * 0.42;
-    let jitter2 = (ridged(raw_v * 11.0 - t * 9.0, 2.3, 3, layer.seed + 19) - 0.5) * 0.14;
-    let fork_x = 0.5 + jitter * 0.7 + (raw_v - 0.35).max(0.0) * 0.45 * layer.bolt_sign;
-    let fork_mask = smoothstep(0.32, 0.48, raw_v) * (1.0 - smoothstep(0.75, 0.96, raw_v)) * 0.75;
-    let end_fade = smoothstep(0.02, 0.12, raw_v) * (1.0 - smoothstep(0.88, 0.98, raw_v));
-    BoltRowCache { jitter, jitter2, fork_x, fork_mask, end_fade }
+    // Discrete per-frame flicker seed so each flipbook frame shows a crisp jagged anime bolt
+    let tick = (t * 14.0).floor() as i32;
+    let s_base = layer.seed.wrapping_mul(31).wrapping_add(tick.wrapping_mul(17));
+    let zig_big = bolt_zigzag(raw_v, 7.0, s_base) * 0.16;
+    let zig_mid = bolt_zigzag(raw_v, 17.0, s_base + 53) * 0.055;
+    let zig_fine = bolt_zigzag(raw_v, 31.0, s_base + 97) * 0.018;
+    let pin = (raw_v * std::f32::consts::PI).sin().clamp(0.0, 1.0);
+    let main_x = 0.5 + (zig_big + zig_mid + zig_fine) * (0.25 + 0.75 * pin);
+
+    let fork1_start = 0.24 + hash2(tick, 3, layer.seed + 3) * 0.16;
+    let fork1_u = ((raw_v - fork1_start) / 0.42).clamp(0.0, 1.0);
+    let fork1_x = main_x + fork1_u * 0.26 * layer.bolt_sign + bolt_zigzag(raw_v, 19.0, s_base + 131) * 0.045 * fork1_u;
+    let fork1_mask = smoothstep(fork1_start, fork1_start + 0.03, raw_v)
+        * (1.0 - smoothstep(fork1_start + 0.30, fork1_start + 0.44, raw_v))
+        * 0.85;
+
+    let fork2_start = 0.46 + hash2(tick + 7, 11, layer.seed + 11) * 0.16;
+    let fork2_u = ((raw_v - fork2_start) / 0.34).clamp(0.0, 1.0);
+    let fork2_x = main_x - fork2_u * 0.22 * layer.bolt_sign + bolt_zigzag(raw_v, 23.0, s_base + 199) * 0.038 * fork2_u;
+    let fork2_mask = smoothstep(fork2_start, fork2_start + 0.03, raw_v)
+        * (1.0 - smoothstep(fork2_start + 0.22, fork2_start + 0.35, raw_v))
+        * 0.72;
+
+    let end_fade = smoothstep(0.04, 0.14, raw_v) * (1.0 - smoothstep(0.86, 0.96, raw_v));
+    BoltRowCache { main_x, fork1_x, fork1_mask, fork2_x, fork2_mask, end_fade }
 }
 
 #[inline]
@@ -205,12 +235,15 @@ pub(super) fn eval_prepared_pattern(
     }
     if matches!(layer.pattern, VfxPattern::Bolt) {
         let br = bolt_row.unwrap_or_else(|| eval_bolt_row(layer, raw_v, t));
-        let d_main = (raw_u - 0.5 + br.jitter + br.jitter2).abs();
-        let d_fork = (raw_u - br.fork_x + br.jitter2 * 1.4).abs();
-        let main_core = (1.0 - smoothstep(0.004, 0.042, d_main)).powf(1.8);
-        let main_halo = (1.0 - smoothstep(0.015, 0.17, d_main)).powf(2.2) * 0.55;
-        let fork_val = (1.0 - smoothstep(0.003, 0.024, d_fork)) * br.fork_mask;
-        return clamp01((main_core + main_halo + fork_val) * br.end_fade);
+        let d_main = (raw_u - br.main_x).abs();
+        let d_fork1 = (raw_u - br.fork1_x).abs();
+        let d_fork2 = (raw_u - br.fork2_x).abs();
+        // Crisp razor-thin anime lightning core + tight electric rim (zero fat blurry vertical bands)
+        let main_core = (1.0 - smoothstep(0.002, 0.015, d_main)).powf(1.6);
+        let main_halo = (1.0 - smoothstep(0.008, 0.048, d_main)).powf(2.4) * 0.42;
+        let fork1_val = (1.0 - smoothstep(0.002, 0.011, d_fork1)) * br.fork1_mask;
+        let fork2_val = (1.0 - smoothstep(0.002, 0.009, d_fork2)) * br.fork2_mask;
+        return clamp01((main_core + main_halo + fork1_val + fork2_val) * br.end_fade);
     }
 
     let mut u = raw_u + ext_warp[0];
@@ -269,11 +302,21 @@ pub(super) fn eval_prepared_pattern(
             let dx = u - 0.5;
             let dy = v - 0.5;
             let r = (dx * dx + dy * dy).sqrt() * 2.0;
-            let w_noise = (fbm(su * 2.5, sv * 2.5, 3, layer.seed) - 0.5) * 0.08 * (0.2 + layer.warp);
-            let dist = (r + w_noise - layer.ring_radius).abs();
-            let ring_val = 1.0 - smoothstep(0.015, 0.14, dist);
-            let outer_cut = 1.0 - smoothstep(0.85, 1.0, r);
-            clamp01(ring_val * outer_cut)
+            // Clean hollow-center shockwave ring with crisp anime leading edge (zero muddy Voronoi grid)
+            let ang = dy.atan2(dx);
+            let w_noise = if layer.warp > 0.05 {
+                ((ang * 6.0 + t * 3.0).sin() * 0.5 + (fbm(su * 2.0, sv * 2.0, 2, layer.seed) - 0.5)) * 0.032 * layer.warp
+            } else {
+                0.0
+            };
+            let rr = layer.ring_radius.clamp(0.14, 0.86);
+            let delta = r + w_noise - rr;
+            // Sharp outer shock front, slender inner taper, strictly hollow center
+            let width = if delta >= 0.0 { 0.055 } else { 0.095 };
+            let ring_val = (1.0 - smoothstep(0.006, width, delta.abs())).powf(1.35);
+            let hollow = smoothstep((rr - 0.18).max(0.02), (rr - 0.04).max(0.05), r);
+            let outer_cut = 1.0 - smoothstep(0.84, 0.98, r);
+            clamp01(ring_val * hollow * outer_cut)
         }
         VfxPattern::Radial => {
             let dx = u - 0.5;

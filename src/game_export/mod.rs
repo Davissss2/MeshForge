@@ -2,8 +2,11 @@ mod blender_bridge;
 mod godot_unreal;
 mod roblox;
 mod roblox_anim;
+mod roblox_anim_batch;
 mod roblox_model;
 mod roblox_plugin;
+mod roblox_skill;
+mod roblox_skill_runtime;
 mod roblox_vfx;
 mod roblox_vfx_pack;
 mod shaders;
@@ -18,8 +21,11 @@ pub use roblox_anim::{
     build_keyframe_sequence_rbxmx, build_roblox_anim_luau, build_roblox_anim_luau_ex,
     RobloxAnimExportOptions,
 };
+pub use roblox_anim_batch::{build_roblox_anim_bundle_luau, BatchAnimClip};
 pub use roblox_model::export_scene_roblox_model_luau;
 pub use roblox_plugin::build_unified_roblox_plugin_luau;
+#[allow(unused_imports)]
+pub use roblox_skill::{build_roblox_skill_luau, build_roblox_skill_luau_split, RobloxSkillExportOptions};
 pub use roblox_vfx::export_scene_roblox_vfx_luau;
 pub use roblox_vfx_pack::{build_roblox_vfx_pack_luau, RobloxVfxPackOptions};
 #[cfg(test)]

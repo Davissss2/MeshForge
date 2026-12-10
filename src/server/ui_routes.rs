@@ -404,22 +404,31 @@ pub(super) fn try_handle_ui_route(
             send_response(stream, "200 OK", "application/json", &bytes, origin);
             true
         }
-        ("GET", "/api/audit") => {
+        ("GET", "/api/vfx/audit") => {
+            let samples = query.iter().find(|(k, _)| k == "samples").and_then(|(_, v)| v.parse::<usize>().ok()).unwrap_or(12);
             let snap = read_eng(engine).snapshot_for_read();
-            let val = snap.audit_scene();
+            let bytes = serde_json::to_vec_pretty(&snap.audit_vfx(samples, &[])).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
+            true
+        }
+        ("GET", "/api/audit") => {
+            let verbose = query.iter().find(|(k, _)| k == "verbose").map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
+            let snap = read_eng(engine).snapshot_for_read();
+            let val = snap.audit_scene_ex(verbose);
             let bytes = serde_json::to_vec_pretty(&val).unwrap_or_default();
             send_response(stream, "200 OK", "application/json", &bytes, origin);
             true
         }
         ("POST", "/api/audit") => {
             let autofix = query.iter().find(|(k, _)| k == "autofix").map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(true);
+            let verbose = query.iter().find(|(k, _)| k == "verbose").map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
             let (val, ver) = if autofix {
                 let mut eng = write_eng(engine);
-                let v = eng.audit_scene_autofix();
+                let v = eng.audit_scene_autofix_ex(verbose);
                 (v, Some(eng.state.version))
             } else {
                 let snap = read_eng(engine).snapshot_for_read();
-                (snap.audit_scene(), None)
+                (snap.audit_scene_ex(verbose), None)
             };
             if let Some(version) = ver {
                 let _ = sse_tx.send(format!("{{\"version\":{}}}", version));

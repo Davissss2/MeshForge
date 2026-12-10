@@ -46,31 +46,210 @@ impl SceneEngine {
         Ok(())
     }
 
+    pub(super) fn resolve_rig_target(&self, raw: &str) -> String {
+        if let Some((rid, bname)) = raw.split_once(':') {
+            if let Some(rig) = self.state.rigs.get(rid) {
+                if let Some(canon) = rig.canonical_bone_name(bname) {
+                    return format!("{}:{}", rid, canon);
+                }
+            }
+        }
+        raw.to_string()
+    }
+
+    fn is_key_prop(s: &str) -> bool {
+        let low = s.to_lowercase();
+        matches!(
+            low.as_str(),
+            "pos" | "rot" | "scale" | "width" | "w" | "target" | "fov" | "roll"
+                | "emissive" | "opacity" | "color" | "intensity" | "ei" | "clear" | "all"
+        ) || low.starts_with("morph:")
+    }
+
+    fn expand_key_targets(&self, raw_target: &str) -> Result<Vec<String>, String> {
+        // 1. Named selection group (`@red_fx`)
+        if let Some(gname) = raw_target.strip_prefix('@') {
+            let members = self.state.groups.get(gname)
+                .ok_or_else(|| format!("group '@{}' not found (define with `group @{} id1 id2...`)", gname, gname))?;
+            if members.is_empty() {
+                return Err(format!("group '@{}' is empty", gname));
+            }
+            return Ok(members.clone());
+        }
+        // 2. Wildcard pattern (`red_ribbon_*`, `mat:glow_*`, `light:*`)
+        if raw_target.contains('*') {
+            let mut matched = Vec::new();
+            if let Some(mpat) = raw_target.strip_prefix("mat:") {
+                for mid in self.state.materials.keys() {
+                    if super::cmds_ai::matches_wildcard(mid, mpat) {
+                        matched.push(format!("mat:{}", mid));
+                    }
+                }
+            } else if let Some(lpat) = raw_target.strip_prefix("light:") {
+                for l in &self.state.lights {
+                    if super::cmds_ai::matches_wildcard(&l.id, lpat) {
+                        matched.push(format!("light:{}", l.id));
+                    }
+                }
+            } else {
+                for o in &self.state.objects {
+                    if super::cmds_ai::matches_wildcard(&o.id, raw_target) {
+                        matched.push(o.id.clone());
+                    }
+                }
+            }
+            if matched.is_empty() {
+                return Err(format!("key wildcard '{}' matched 0 targets in scene", raw_target));
+            }
+            return Ok(matched);
+        }
+        // 3. Direct target with strict existence validation!
+        let resolved = self.resolve_rig_target(raw_target);
+        if resolved == "cam" {
+            return Ok(vec![resolved]);
+        }
+        if let Some(mid) = resolved.strip_prefix("mat:") {
+            if self.state.materials.contains_key(mid) {
+                return Ok(vec![resolved]);
+            }
+            return Err(format!("key target material 'mat:{}' not found in scene", mid));
+        }
+        if let Some(lid) = resolved.strip_prefix("light:") {
+            if self.state.lights.iter().any(|l| l.id == lid) {
+                return Ok(vec![resolved]);
+            }
+            return Err(format!("key target light 'light:{}' not found in scene", lid));
+        }
+        if let Some((rid, rest)) = resolved.split_once(':') {
+            if let Some(rig) = self.state.rigs.get(rid) {
+                if rest.starts_with("ik:") || rig.bone_index(rest).is_some() {
+                    return Ok(vec![resolved]);
+                }
+                return Err(format!("key target bone '{}:{}' not found on rig '{}'", rid, rest, rid));
+            }
+            return Err(format!("key target rig '{}' not found in scene", rid));
+        }
+        if self.state.objects.iter().any(|o| o.id == resolved) {
+            return Ok(vec![resolved]);
+        }
+        Err(format!("key target '{}' not found in scene (check object ID or wildcard)", raw_target))
+    }
+
+    pub(super) fn cmd_group(&mut self, args: &[String]) -> Result<(), String> {
+        let raw_name = args.first().ok_or("usage: group <@name> <id1|pat> [id2...]")?;
+        let gname = raw_name.trim_start_matches('@').to_string();
+        if gname.is_empty() {
+            return Err("missing group name".into());
+        }
+        let mut members: Vec<String> = Vec::new();
+        for tok in args.get(1..).unwrap_or(&[]) {
+            if tok.contains('*') {
+                for o in &self.state.objects {
+                    if super::cmds_ai::matches_wildcard(&o.id, tok) && !members.contains(&o.id) {
+                        members.push(o.id.clone());
+                    }
+                }
+            } else if !members.contains(tok) {
+                members.push(tok.clone());
+            }
+        }
+        if members.is_empty() {
+            return Err(format!("group '@{}' matched 0 objects", gname));
+        }
+        self.state.groups.insert(gname, members);
+        Ok(())
+    }
+
+    pub(super) fn cmd_cam_fov(&mut self, args: &[String]) -> Result<(), String> {
+        // `cam_fov <t> <fov> [dur=0.12] [ease=expo_out]`
+        let t: f32 = args.first().ok_or("usage: cam_fov <time> <fov> [dur=0.12] [ease=expo_out]")?.parse().map_err(|_| "invalid time")?;
+        let fov: f32 = args.get(1).ok_or("missing fov")?.parse().map_err(|_| "invalid fov")?;
+        let mut dur = 0.12f32;
+        let mut ease = "expo_out".to_string();
+        for tok in args.get(2..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "dur" | "d" => if let Ok(x) = v.parse::<f32>() { dur = x.clamp(0.02, 2.0); },
+                    "ease" | "e" => ease = v.to_lowercase(),
+                    _ => {}
+                }
+            } else if let Ok(x) = tok.parse::<f32>() {
+                dur = x.clamp(0.02, 2.0);
+            }
+        }
+        let cname = self.state.timeline.active_clip.clone();
+        let def_dur = self.state.timeline.duration;
+        let clip = self.state.clips.entry(cname).or_insert_with(|| AnimClip::new(&self.state.timeline.active_clip, def_dur));
+        clip.set_key("cam", "fov", t, [fov.clamp(15.0, 120.0), 0.0, 0.0], &ease);
+        clip.add_event(t, "cam_fov", &format!("{:.2},{:.3},{}", fov.clamp(15.0, 120.0), dur, ease));
+        if t + dur > self.state.timeline.duration {
+            self.state.timeline.duration = t + dur;
+        }
+        Ok(())
+    }
+
+    pub(super) fn cmd_sfx(&mut self, args: &[String]) -> Result<(), String> {
+        // `sfx <t> <name> [arg]` -> adds `sfx:<name>` marker event to active clip
+        let t: f32 = args.first().ok_or("usage: sfx <time> <soundName> [vol=1]")?.parse().map_err(|_| "invalid time")?;
+        let name = args.get(1).ok_or("missing sound name")?;
+        let arg = args.get(2..).map(|s| s.join(",")).unwrap_or_default();
+        let cname = self.state.timeline.active_clip.clone();
+        let def_dur = self.state.timeline.duration;
+        let clip = self.state.clips.entry(cname).or_insert_with(|| AnimClip::new(&self.state.timeline.active_clip, def_dur));
+        clip.add_event(t, &format!("sfx:{}", name), &arg);
+        Ok(())
+    }
+
     pub(super) fn cmd_key(&mut self, args: &[String]) -> Result<(), String> {
-        let first = args.first().ok_or("usage: key <obj|rig:bone> <pos|rot|scale> <time> <x,y,z> [ease=smooth] | key del <target> <prop|all> <time>")?;
+        let first = args.first().ok_or("usage: key <obj|pat|@group|rig:bone> <pos|rot|scale|width|opacity|color|intensity> <time> <val> [ease=expo_out]")?;
         if first == "del" || first == "rm" {
-            let target = args.get(1).ok_or("missing target")?;
-            let prop = args.get(2).map(|s| s.as_str()).unwrap_or("all");
-            let t: f32 = args.get(3).ok_or("missing time")?.parse().map_err(|_| "invalid time")?;
+            let (raw_target, rest_idx) = if args.len() >= 4
+                && args[1].contains(':')
+                && !Self::is_key_prop(&args[2])
+                && Self::is_key_prop(&args[3])
+            {
+                (format!("{} {}", args[1], args[2]), 3usize)
+            } else {
+                (args.get(1).ok_or("missing target")?.clone(), 2usize)
+            };
+            let targets = self.expand_key_targets(&raw_target).unwrap_or_else(|_| vec![self.resolve_rig_target(&raw_target)]);
+            let prop = args.get(rest_idx).map(|s| s.as_str()).unwrap_or("all");
+            let t: f32 = args.get(rest_idx + 1).ok_or("missing time")?.parse().map_err(|_| "invalid time")?;
             let cname = self.state.timeline.active_clip.clone();
             if let Some(c) = self.state.clips.get_mut(&cname) {
-                c.remove_key(target, prop, t);
+                for target in targets {
+                    c.remove_key(&target, prop, t);
+                }
             }
             return Ok(());
         }
-        let target = first;
-        if args.get(1).map(|s| s.as_str()) == Some("clear") {
+        let (raw_target, prop_idx) = if args.len() >= 3
+            && first.contains(':')
+            && !Self::is_key_prop(&args[1])
+            && Self::is_key_prop(&args[2])
+        {
+            (format!("{} {}", first, args[1]), 2usize)
+        } else {
+            (first.clone(), 1usize)
+        };
+        let targets = self.expand_key_targets(&raw_target)?;
+        if args.get(prop_idx).map(|s| s.as_str()) == Some("clear") {
             let cname = self.state.timeline.active_clip.clone();
             if let Some(c) = self.state.clips.get_mut(&cname) {
-                c.tracks.retain(|tr| tr.target != *target);
+                c.tracks.retain(|tr| !targets.contains(&tr.target));
             }
             return Ok(());
         }
-        let prop = args.get(1).ok_or("missing property pos|rot|scale|fov|roll|emissive|opacity|color|intensity|morph:<name>")?;
-        let t: f32 = args.get(2).ok_or("missing time")?.parse().map_err(|_| "invalid time")?;
-        let val = Self::parse_vec3_or_scalar(args.get(3).ok_or("missing value (x,y,z | scalar | #hex)")?);
+        let raw_prop = args.get(prop_idx).ok_or("missing property pos|rot|scale|width|fov|roll|emissive|intensity|opacity|color|morph:<name>")?;
+        let prop = match raw_prop.to_lowercase().as_str() {
+            "w" => "width",
+            "ei" => "intensity",
+            _ => raw_prop.as_str(),
+        };
+        let t: f32 = args.get(prop_idx + 1).ok_or("missing time")?.parse().map_err(|_| "invalid time")?;
+        let val = Self::parse_vec3_or_scalar(args.get(prop_idx + 2).ok_or("missing value (x,y,z | scalar | #hex)")?);
         let mut ease = "smooth".to_string();
-        for tok in args.get(4..).unwrap_or(&[]) {
+        for tok in args.get(prop_idx + 3..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
                 if k == "ease" || k == "e" { ease = v.to_lowercase(); }
             }
@@ -78,7 +257,9 @@ impl SceneEngine {
         let cname = self.state.timeline.active_clip.clone();
         let def_dur = self.state.timeline.duration;
         let clip = self.state.clips.entry(cname).or_insert_with(|| AnimClip::new(&self.state.timeline.active_clip, def_dur));
-        clip.set_key(target, prop, t, val, &ease);
+        for target in targets {
+            clip.set_key(&target, prop, t, val, &ease);
+        }
         if clip.duration > self.state.timeline.duration {
             self.state.timeline.duration = clip.duration;
         }
@@ -103,6 +284,32 @@ impl SceneEngine {
         self.state.clips.insert(cname.clone(), clip);
         self.state.timeline.active_clip = cname;
         self.state.timeline.duration = dur;
+        Ok(())
+    }
+
+    /// DSL: `import_poses <rigId> <clipName> '<poses_json>'`
+    /// Imports keyframe poses (accepts "bones" or "poses", space-free R6 aliases like RightArm) directly into active clip.
+    pub(super) fn cmd_import_poses(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args.first().ok_or("usage: import_poses <rigId> <clipName> '<poses_json>'")?;
+        let clip_name = args.get(1).ok_or("missing clipName")?;
+        let raw_json = args.get(2).ok_or("missing poses_json string")?;
+        let eff_rig = if self.state.rigs.contains_key(rig_id) {
+            rig_id.clone()
+        } else if rig_id.eq_ignore_ascii_case("r6") || rig_id.eq_ignore_ascii_case("roblox_r6") {
+            let _ = self.exec("preset roblox_r6");
+            self.state.rigs.keys().next().cloned().unwrap_or_else(|| "r6_noob".into())
+        } else if rig_id.eq_ignore_ascii_case("r15") || rig_id.eq_ignore_ascii_case("roblox_r15") {
+            let _ = self.exec("preset roblox_r15");
+            self.state.rigs.keys().next().cloned().unwrap_or_else(|| "r15_hero".into())
+        } else {
+            return Err(format!("rig '{}' not found (load e.g. `preset roblox_r6` first)", rig_id));
+        };
+        let clip = crate::anim::import_poses_from_json(clip_name, &eff_rig, raw_json)?;
+        let dur = clip.duration;
+        self.state.clips.insert(clip_name.clone(), clip);
+        self.state.timeline.active_clip = clip_name.clone();
+        self.state.timeline.duration = dur;
+        self.state.timeline.time = 0.0;
         Ok(())
     }
 
@@ -256,11 +463,16 @@ impl SceneEngine {
 
     pub(super) fn cmd_attach(&mut self, args: &[String]) -> Result<(), String> {
         let obj_id = args.first().ok_or("usage: attach <objId> <rigId:boneName|none> [keep]")?;
-        let target = args.get(1).map(|s| s.as_str()).unwrap_or("none");
+        let raw_target = args.get(1).map(|s| s.as_str()).unwrap_or("none");
+        let target = if raw_target == "none" || raw_target == "-" {
+            raw_target.to_string()
+        } else {
+            self.resolve_rig_target(raw_target)
+        };
         let keep_world = args.get(2).map(|s| s.eq_ignore_ascii_case("keep") || s.eq_ignore_ascii_case("world")).unwrap_or(false);
         let bone_head = if keep_world && target != "none" && target != "-" {
             target.split_once(':').and_then(|(rid, bname)| {
-                self.state.rigs.get(rid).and_then(|r| r.bones.iter().find(|b| b.name == bname).map(|b| b.head))
+                self.state.rigs.get(rid).and_then(|r| r.bone_index(bname).map(|i| r.bones[i].head))
             })
         } else {
             None
@@ -269,7 +481,7 @@ impl SceneEngine {
         if let Some(bh) = bone_head {
             obj.pos = [obj.pos[0] - bh[0], obj.pos[1] - bh[1], obj.pos[2] - bh[2]];
         }
-        obj.rig_attach = if target == "none" || target == "-" { None } else { Some(target.to_string()) };
+        obj.rig_attach = if target == "none" || target == "-" { None } else { Some(target) };
         // Remove from skinned bindings if rigidly attached
         for rig in self.state.rigs.values_mut() {
             rig.bindings.retain(|b| b != obj_id);
@@ -315,7 +527,8 @@ impl SceneEngine {
             }
             return Ok(());
         }
-        let bone = rig.bones.iter_mut().find(|b| b.name == *bone_name).ok_or_else(|| format!("bone '{}' not found", bone_name))?;
+        let bi = rig.bone_index(bone_name).ok_or_else(|| format!("bone '{}' not found", bone_name))?;
+        let bone = &mut rig.bones[bi];
         for tok in args.get(2..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
@@ -422,10 +635,15 @@ impl SceneEngine {
         let cname = first.clone();
         let t: f32 = args.get(1).ok_or("missing event time")?.parse().map_err(|_| "invalid time")?;
         let ename = args.get(2).ok_or("missing event name")?;
-        let arg = args.get(3).map(|s| s.as_str()).unwrap_or("");
+        // Join extra args with `,` so `event slash 0.25 impact_frame #ffffff 0.065` stores `#ffffff,0.065`
+        let arg = if args.len() > 4 {
+            args[3..].join(",")
+        } else {
+            args.get(3).cloned().unwrap_or_default()
+        };
         let def_dur = self.state.timeline.duration;
         let clip = self.state.clips.entry(cname.clone()).or_insert_with(|| AnimClip::new(&cname, def_dur));
-        clip.add_event(t, ename, arg);
+        clip.add_event(t, ename, &arg);
         Ok(())
     }
 
@@ -481,7 +699,7 @@ impl SceneEngine {
                     "turb" | "turbulence" | "curl" => em.turbulence = v.parse::<f32>().unwrap_or(0.35).clamp(0.0, 4.0),
                     "vortex" | "swirl" | "orbit" => em.vortex = v.parse::<f32>().unwrap_or(0.0).clamp(-15.0, 15.0),
                     "bounce" | "restitution" => em.bounce = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.95),
-                    "parent" | "attach" => em.parent = if v == "none" || v == "-" { None } else { Some(v.to_string()) },
+                    "parent" | "attach" => em.parent = if v == "none" || v == "-" { None } else { Some(self.resolve_rig_target(v)) },
                     "vfx" | "tex" => em.vfx = if v == "none" || v == "-" { None } else { Some(v.to_string()) },
                     "mesh" | "debris" => em.mesh_kind = if v == "none" || v == "-" { None } else { Some(v.to_lowercase()) },
                     "light" | "li" => em.light_intensity = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 8.0),

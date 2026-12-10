@@ -174,6 +174,16 @@ pub fn eval_ease(ease: &str, u: f32) -> f32 {
     let x = u.clamp(0.0, 1.0);
     match ease.to_lowercase().as_str() {
         "step" | "constant" | "impact" => if x < 1.0 { 0.0 } else { 1.0 },
+        "quad_in" | "quadin" => x * x,
+        "quad_out" | "quadout" => 1.0 - (1.0 - x) * (1.0 - x),
+        "quad_in_out" | "quadinout" => if x < 0.5 { 2.0 * x * x } else { 1.0 - (-2.0 * x + 2.0).powi(2) * 0.5 },
+        "expo_in" | "expoin" => if x <= 0.0 { 0.0 } else { 2.0f32.powf(10.0 * x - 10.0) },
+        "expo_out" | "expoout" => if x >= 1.0 { 1.0 } else { 1.0 - 2.0f32.powf(-10.0 * x) },
+        "expo_in_out" | "expoinout" => {
+            if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 }
+            else if x < 0.5 { 2.0f32.powf(20.0 * x - 10.0) * 0.5 }
+            else { (2.0 - 2.0f32.powf(-20.0 * x + 10.0)) * 0.5 }
+        }
         "ease_in" | "in" | "cubicin" | "cubic_in" => x * x * x,
         "ease_out" | "out" | "cubicout" | "cubic_out" => 1.0 - (1.0 - x).powi(3),
         "cubic_in_out" | "cubicinout" => {
@@ -236,7 +246,7 @@ pub fn import_poses_from_json(clip_name: &str, rig_name: &str, raw_json: &str) -
             .unwrap_or(0.0) as f32;
         max_t = max_t.max(t);
         let ease = fr.get("ease").and_then(|v| v.as_str()).unwrap_or("cubic_in_out");
-        if let Some(bones) = fr.get("bones").and_then(|v| v.as_object()) {
+        if let Some(bones) = fr.get("bones").or_else(|| fr.get("poses")).and_then(|v| v.as_object()) {
             for (bname, arr) in bones {
                 if let Some(a) = arr.as_array() {
                     if a.len() >= 3 {
@@ -245,7 +255,8 @@ pub fn import_poses_from_json(clip_name: &str, rig_name: &str, raw_json: &str) -
                             a[1].as_f64().unwrap_or(0.0) as f32,
                             a[2].as_f64().unwrap_or(0.0) as f32,
                         ];
-                        let target = format!("{}:{}", rig_name, bname);
+                        let canon = normalize_r6_alias(bname);
+                        let target = format!("{}:{}", rig_name, canon);
                         clip.set_key(&target, "rot", t, v3, ease);
                     }
                 }
@@ -260,7 +271,8 @@ pub fn import_poses_from_json(clip_name: &str, rig_name: &str, raw_json: &str) -
                             a[1].as_f64().unwrap_or(0.0) as f32,
                             a[2].as_f64().unwrap_or(0.0) as f32,
                         ];
-                        let target = format!("{}:{}", rig_name, bname);
+                        let canon = normalize_r6_alias(bname);
+                        let target = format!("{}:{}", rig_name, canon);
                         clip.set_key(&target, "pos", t, v3, ease);
                     }
                 }
@@ -311,8 +323,25 @@ pub fn import_poses_from_json(clip_name: &str, rig_name: &str, raw_json: &str) -
             }
         }
     }
+    if clip.tracks.is_empty() {
+        return Err(
+            "poses_json produced 0 animated bone tracks. Expected format: \
+             [{\"t\":0.0,\"bones\":{\"Torso\":[0,15,0],\"Right Arm\":[-90,0,0]},\"events\":[\"Hit\"]}] \
+             (accepts 'bones' or 'poses' with [rx,ry,rz] degree arrays)".to_string()
+        );
+    }
     clip.duration = max_t.max(0.1);
     Ok(clip)
+}
+
+pub fn normalize_r6_alias(name: &str) -> &str {
+    match name {
+        "RightArm" | "right_arm" => "Right Arm",
+        "LeftArm" | "left_arm" => "Left Arm",
+        "RightLeg" | "right_leg" => "Right Leg",
+        "LeftLeg" | "left_leg" => "Left Leg",
+        _ => name,
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

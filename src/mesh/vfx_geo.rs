@@ -369,6 +369,13 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "vfx_cone" | "beam" => make_vfx_cone(param_f(params, 0, 0.45), param_f(params, 1, 1.1), param_f(params, 2, 2.2), param_u(params, 3, 28, 12, 48)),
         "vfx_ring" | "disc" => make_vfx_ring(param_f(params, 0, 0.0), param_f(params, 1, 1.6), param_u(params, 2, 36, 12, 64)),
         "vfx_sphere" | "vfx_shell" | "orb" => make_vfx_sphere(param_f(params, 0, 0.85), param_u(params, 1, 24, 12, 48), param_u(params, 2, 16, 8, 32)),
+        "hair_lock" | "hair" | "hair_strand" => super::anime_geo::make_hair_lock(params),
+        "ribbon_curve" => super::anime_geo::make_ribbon_curve(params),
+        "vfx_beam" => super::roblox_vfx_geo::make_vfx_beam(params, 0.0),
+        "vfx_trail" => super::roblox_vfx_geo::make_vfx_trail_helix(params, 0.0),
+        "vfx_lightning" => super::roblox_vfx_geo::make_vfx_lightning(params, 0.0),
+        "vfx_orb" => super::roblox_vfx_geo::make_vfx_orb(params),
+        "vfx_burst" => super::roblox_vfx_geo::make_vfx_burst(params, 0.15),
         "vfx_ribbon" | "ribbon" => {
             let pts = parse_points_3d(params.first().map(|s| s.as_str()).unwrap_or(""));
             if pts.len() >= 2 {

@@ -59,6 +59,9 @@ pub fn build_roblox_vfx_pack_luau(
     for k in engine.state.vfx_stacks.keys() {
         if !names.contains(k) { names.push(k.clone()); }
     }
+    for k in opts.textures.keys() {
+        if !names.contains(k) { names.push(k.clone()); }
+    }
     if let Some(pt) = primary_template.filter(|s| !s.is_empty()) {
         if !names.iter().any(|n| n == pt) { names.push(pt.to_string()); }
     }

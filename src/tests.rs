@@ -1298,7 +1298,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         aeng.state.clips.insert("slash_ref".into(), imp);
         let (_, anim_luau) = crate::game_export::export_scene_roblox_anim_luau_ex(
             &aeng, Some("slash_ref"), 24.0, false, "", false,
-            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: None, polaris_module: true, default_ease: Some("cubic_in_out".into()) },
+            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: None, polaris_module: true, default_ease: Some("cubic_in_out".into()), rig_type: None },
         ).unwrap();
         assert!(anim_luau.contains("--!strict") && anim_luau.contains("ReplicatedStorage") && anim_luau.contains("b.Transform ="));
         assert!(anim_luau.contains("Enum.PoseEasingStyle.Constant") && anim_luau.contains("Enum.PoseEasingStyle.Elastic"));
@@ -1623,7 +1623,9 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         }
 
         let fbx = crate::export::export_fbx(&anim_eng);
-        assert!(fbx.contains("FBXVersion: 7400") && fbx.contains("PolygonVertexIndex") && fbx.contains("LimbNode"));
+        assert!(fbx.starts_with(b"Kaydara FBX Binary  \x00\x1a\x00"), "FBX must be Binary 7.4");
+        assert_eq!(u32::from_le_bytes([fbx[23], fbx[24], fbx[25], fbx[26]]), 7400);
+        assert!(fbx.windows(18).any(|w| w == b"PolygonVertexIndex") && fbx.windows(8).any(|w| w == b"LimbNode"));
 
         let mut af_eng = SceneEngine::empty();
         af_eng.exec("box floating_crate 1,1,1 @0,4.0,0");
@@ -1804,7 +1806,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let r6 = crate::rig::RigDef::r6("__r6", 1.75, [0.0; 3]);
         let anim_luau = crate::game_export::build_roblox_anim_luau_ex(
             &r6, &mclip, 30.0, false, "", false,
-            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: Some("AnimationSources".into()), polaris_module: true, default_ease: None },
+            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: Some("AnimationSources".into()), polaris_module: true, default_ease: None, rig_type: None },
         );
         assert!(anim_luau.contains("\"Cast\"") && anim_luau.contains("\"Blue\"") && anim_luau.contains("\"Hit\""), "v7 #2: EVENTS must emit Cast/Hit markers");
         assert!(anim_luau.contains("KeyframeMarker"), "v7 #2: Luau runtime must instantiate KeyframeMarker");
@@ -1875,4 +1877,451 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let dr_audit = eng_dr.audit_scene();
         let bad_uvs = dr_audit["bad_uvs"].as_array().unwrap();
         assert!(bad_uvs.is_empty(), "v7 #6b: boss_dragon must have 0 meshes below 55% UV fill, got {:?}", bad_uvs);
+    }
+
+    #[test]
+    fn test_v8_p0_p1_p2_full() {
+        let tmp_dir = std::env::temp_dir().join("mf_v8_full_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // P0.1: Binary FBX 7.4 with merge_meshes=true (1 unified MeshPart + Transform Apply + -Z forward)
+        let mut eng = SceneEngine::empty();
+        eng.exec("box b1 0.5,0.5,0.5 @0,0.25,0; sphere s1 0.3 @0.5,0.8,0.2");
+        let fbx_merged = crate::export::export_fbx_binary(&eng, &crate::export::FbxExportOptions {
+            merge_meshes: true,
+            roblox_axes: true,
+            model_name: "UnifiedHelm".into(),
+            include_rigs: false,
+        });
+        assert!(fbx_merged.starts_with(b"Kaydara FBX Binary  \x00\x1a\x00"));
+        assert_eq!(u32::from_le_bytes([fbx_merged[23], fbx_merged[24], fbx_merged[25], fbx_merged[26]]), 7400);
+        assert!(fbx_merged.windows(11).any(|w| w == b"UnifiedHelm"));
+        assert!(fbx_merged.windows(18).any(|w| w == b"PolygonVertexIndex"));
+        assert!(fbx_merged.windows(20).any(|w| w == b"LayerElementMaterial"));
+
+        // P0.2: Auto-load .env with ROBLOX_API_KEY + ROBLOX_USER_ID
+        let env_file = tmp_dir.join("nested_env").join(".env");
+        std::fs::create_dir_all(env_file.parent().unwrap()).unwrap();
+        std::fs::write(&env_file, "# comment\nROBLOX_API_KEY=\"test_key_v8_abc\"\nROBLOX_USER_ID=987654321\n").unwrap();
+        let cfg = crate::roblox_cloud::RobloxCloudConfig::from_env_with_path(None, None, false, Some(env_file.to_str().unwrap())).unwrap();
+        assert_eq!(cfg.api_key, "test_key_v8_abc");
+        assert_eq!(cfg.creator_id, "987654321");
+        assert!(!cfg.is_group);
+
+        // P0.3: roblox_anim_export dest="replicated" emits static R6_C0_ROT / R15_C0_ROT fallback
+        let r6 = crate::rig::RigDef::r6("r6_noob", 1.75, [0.0; 3]);
+        let pjson_poses_alias = r#"[{"t":0.0,"poses":{"Torso":[0,10,0],"RightArm":[-60,0,0]}},{"t":0.4,"poses":{"Torso":[0,-20,0],"RightArm":[-110,15,0]},"events":["Hit","TrailOn"]}]"#;
+        let clip_alias = crate::anim::import_poses_from_json("SlashAlias", "r6_noob", pjson_poses_alias).unwrap();
+        assert_eq!(clip_alias.events.len(), 2);
+        let luau_rep = crate::game_export::build_roblox_anim_luau_ex(
+            &r6, &clip_alias, 30.0, false, "", false,
+            &crate::game_export::RobloxAnimExportOptions {
+                dest_replicated: true, dest_folder: Some("AnimationSources".into()),
+                polaris_module: false, default_ease: None, rig_type: Some("r6".into()),
+            },
+        );
+        assert!(luau_rep.contains("local RIG_TYPE = \"r6\""));
+        assert!(luau_rep.contains("local R6_C0_ROT =") && luau_rep.contains("fallbackC0:Inverse() * charCF * fallbackC0"));
+        assert!(luau_rep.contains("[\"Right Arm\"]="), "RightArm alias must normalize to 'Right Arm'");
+
+        // P1.4: DSL tokenizer quotes + space-free alias + unquoted two-word bone in `key`
+        let mut keng = SceneEngine::empty();
+        keng.exec("preset roblox_r6");
+        let rep = keng.exec(
+            "clip test_keys dur=1.0; \
+             key \"r6_noob:Right Arm\" rot 0.0 0,0,0; \
+             key r6_noob:RightArm rot 0.5 -90,10,0; \
+             key r6_noob:Left Arm rot 0.5 45,0,0"
+        );
+        assert!(rep.errors.is_empty(), "P1.4 DSL bone key errors: {:?}", rep.errors);
+        let tc = keng.state.clips.get("test_keys").unwrap();
+        assert!(tc.tracks.iter().any(|t| t.target == "r6_noob:Right Arm" && t.keys.len() == 2));
+        assert!(tc.tracks.iter().any(|t| t.target == "r6_noob:Left Arm" && t.keys.len() == 1));
+
+        // P1.5: Silent empty frames guard -> explicit error on 0 animated bones
+        let bad_poses = r#"[{"t":0.0,"wrong_key":{"Torso":[10,0,0]}}]"#;
+        let err = crate::anim::import_poses_from_json("EmptyErr", "r6_noob", bad_poses).unwrap_err();
+        assert!(err.contains("0 animated bone tracks"), "Expected explicit empty-tracks error, got: {}", err);
+
+        // P1.6: Auto create_dir_all in scene_vfx_flipbook / scene_render / etc.
+        let deep_fb = tmp_dir.join("a/b/c/flipbook.png");
+        let fb_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 801, "method": "tools/call",
+            "params": { "name": "scene_vfx_flipbook", "arguments": { "name": "black_flash", "path": deep_fb.to_string_lossy(), "cell": 32 } }
+        }).to_string();
+        let fb_out = crate::mcp::handle_rpc_line(&mut keng, None, &fb_req).unwrap().to_string();
+        assert!(!fb_out.contains("isError\":true"), "P1.6 auto-mkdir failed: {}", fb_out);
+        assert!(deep_fb.exists(), "P1.6 flipbook PNG must be written inside auto-created parent dirs");
+
+        // P1.7: Compact scene_audit by default (no giant "objects" array), verbose=true includes "objects"
+        let aud_compact_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 802, "method": "tools/call",
+            "params": { "name": "scene_audit", "arguments": {} }
+        }).to_string();
+        let aud_compact = crate::mcp::handle_rpc_line(&mut keng, None, &aud_compact_req).unwrap();
+        let aud_txt = aud_compact["result"]["content"][0]["text"].as_str().unwrap();
+        let aud_val: serde_json::Value = serde_json::from_str(aud_txt).unwrap();
+        assert!(aud_val.get("objects").is_none(), "P1.7 default scene_audit must be compact without objects[]");
+        assert!(aud_val.get("bounds_global").is_some() && aud_val.get("tris_total").is_some());
+
+        let aud_verb_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 803, "method": "tools/call",
+            "params": { "name": "scene_audit", "arguments": { "verbose": true } }
+        }).to_string();
+        let aud_verb = crate::mcp::handle_rpc_line(&mut keng, None, &aud_verb_req).unwrap();
+        let aud_vval: serde_json::Value = serde_json::from_str(aud_verb["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(aud_vval.get("objects").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false));
+
+        // P1.8: Batch animation export (clips_batch -> 1 bundle installer script with ReplicatedStorage + ServerStorage + markers)
+        let bundle_path = tmp_dir.join("batch/all_anims.luau");
+        let batch_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 804, "method": "tools/call",
+            "params": { "name": "roblox_anim_export", "arguments": {
+                "dest_folder": "AnimationSources",
+                "out_bundle_luau": bundle_path.to_string_lossy(),
+                "clips_batch": [
+                    { "name": "M1_Slash", "looping": false, "rig_type": "r6", "poses_json": [
+                        {"t": 0.0, "bones": {"Right Arm": [-40, 0, 0]}},
+                        {"t": 0.2, "marker": "Hit", "bones": {"Right Arm": [-130, 20, 0], "Torso": [0, 30, 0]}}
+                    ]},
+                    { "name": "DomainExpand", "looping": false, "rig_type": "r6", "poses_json": [
+                        {"t": 0.0, "bones": {"Left Arm": [-60, 0, 0]}},
+                        {"t": 0.35, "events": ["Cast", "Expand"], "bones": {"Left Arm": [-95, -25, 0], "Right Arm": [-95, 25, 0]}}
+                    ]}
+                ]
+            }}
+        }).to_string();
+        let batch_res = crate::mcp::handle_rpc_line(&mut keng, None, &batch_req).unwrap().to_string();
+        assert!(batch_res.contains("2 clips"), "P1.8 batch response: {}", batch_res);
+        let bundle_src = std::fs::read_to_string(&bundle_path).unwrap();
+        assert!(bundle_src.contains("M1_Slash") && bundle_src.contains("DomainExpand"));
+        assert!(bundle_src.contains("ServerStorage") && bundle_src.contains("R6_C0_ROT") && bundle_src.contains("\"Expand\""));
+
+        // P1.9: Orientation convention documented in scene_spec
+        assert!(crate::scene::AI_COMPACT_SPEC.contains("-Z front") && crate::scene::AI_COMPACT_SPEC.contains("XZ plane"));
+
+        // P2.10: Ghost ref_rig roblox_r6 (non-exportable + exact offsetCF relative to Head)
+        let mut ref_eng = SceneEngine::empty();
+        let rrep = ref_eng.exec("ref_rig roblox_r6; hair_lock spike_1 \"0,1.82,0;0,1.90,0.12;0,1.72,0.22\" w=0.14 t=0.07 sec=diamond; ribbon_curve scarf \"-0.2,1.45,0;0,1.42,0.22;0.2,1.45,0\" w=0.12");
+        assert!(rrep.errors.is_empty(), "P2.10/P2.12 DSL errors: {:?}", rrep.errors);
+        let ref_audit = ref_eng.audit_scene_ex(false);
+        assert_eq!(ref_audit["total_objects"].as_u64(), Some(2), "ref_rig ghost parts must be excluded from total_objects");
+        let fit = &ref_audit["ref_fit"]["parts"]["spike_1"];
+        assert_eq!(fit["attach_limb"].as_str(), Some("Head"));
+        assert!(fit["offset_cf_luau"].as_str().unwrap().starts_with("CFrame.new("));
+        let obj_export = crate::export::export_obj(&ref_eng);
+        assert!(!obj_export.contains("__ref_"), "ref_rig ghost parts must NEVER be exported!");
+
+        // P2.11 + P2.12: Batch VFX templates incl. JJK anime_tendrils / spatial_tear / black_flash
+        let vfx_dir = tmp_dir.join("vfx_pack");
+        let vfx_luau = vfx_dir.join("VfxPack.luau");
+        let vfx_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 805, "method": "tools/call",
+            "params": { "name": "roblox_vfx_export", "arguments": {
+                "templates": ["blackhole", "anime_tendrils", "spatial_tear", "black_flash"],
+                "out_dir": vfx_dir.to_string_lossy(),
+                "out_luau": vfx_luau.to_string_lossy()
+            }}
+        }).to_string();
+        let vfx_res = crate::mcp::handle_rpc_line(&mut ref_eng, None, &vfx_req).unwrap().to_string();
+        assert!(!vfx_res.contains("isError\":true"), "P2.11 batch VFX error: {}", vfx_res);
+        for t in ["blackhole", "anime_tendrils", "spatial_tear", "black_flash"] {
+            assert!(vfx_dir.join(format!("{}_flipbook_4x4.png", t)).exists(), "Missing batch flipbook {}", t);
+        }
+        let vfx_src = std::fs::read_to_string(&vfx_luau).unwrap();
+        assert!(vfx_src.contains("[\"black_flash\"]") && vfx_src.contains("[\"spatial_tear\"]") && vfx_src.contains("[\"anime_tendrils\"]"));
+
+        // P2.13: poses_json in roblox_anim_export updates active_clip for scene_anim_audit & scene_filmstrip
+        let mut sync_eng = SceneEngine::empty();
+        sync_eng.exec("preset boss_dragon");
+        let sync_luau = tmp_dir.join("sync_anim.luau");
+        let sync_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 806, "method": "tools/call",
+            "params": { "name": "roblox_anim_export", "arguments": {
+                "clip": "BlackFlashKick",
+                "dest": "replicated",
+                "poses_json": "[{\"t\":0.0,\"bones\":{\"Right Leg\":[-30,0,0]}},{\"t\":0.3,\"bones\":{\"Right Leg\":[-115,0,0],\"Torso\":[15,-25,0]}}]",
+                "out_luau": sync_luau.to_string_lossy()
+            }}
+        }).to_string();
+        let _ = crate::mcp::handle_rpc_line(&mut sync_eng, None, &sync_req).unwrap();
+        assert_eq!(sync_eng.state.timeline.active_clip, "BlackFlashKick", "P2.13 active_clip must switch to imported poses_json clip");
+        let aa_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 807, "method": "tools/call",
+            "params": { "name": "scene_anim_audit", "arguments": { "samples": 8 } }
+        }).to_string();
+        let aa_out = crate::mcp::handle_rpc_line(&mut sync_eng, None, &aa_req).unwrap().to_string();
+        assert!(aa_out.contains("BlackFlashKick"), "P2.13 scene_anim_audit must audit BlackFlashKick, got: {}", aa_out);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_v9_skill_vfx_parity() {
+        let tmp_dir = std::env::temp_dir().join("mf_v9_skill_parity");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // 1. Flipbook 16/16 active frames for shockwave & lightning + style=anime_sakuga (zero blank row 4!)
+        for tpl in ["shockwave", "lightning"] {
+            let stk = vfx_template_stack(tpl, tpl);
+            let png = crate::vfx::render_vfx_flipbook_png_styled(
+                &stk, 4, 4, 48, stk.duration,
+                crate::vfx::FlipbookMode::NeutralRgba,
+                crate::vfx::FlipbookStyle::AnimeSakuga,
+            );
+            let (w, h, rgba) = crate::ui_maker::decode_png_rgba(&png).unwrap();
+            assert_eq!((w, h), (192, 192));
+            let mut active = 0usize;
+            for f in 0..16usize {
+                let (cx, cy) = ((f % 4) * 48, (f / 4) * 48);
+                let mut mx = 0u8;
+                for y in 0..48 {
+                    for x in 0..48 {
+                        mx = mx.max(rgba[((cy + y) * 192 + cx + x) * 4 + 3]);
+                    }
+                }
+                if mx >= 20 { active += 1; }
+            }
+            assert_eq!(active, 16, "v9 #4: {} 4x4 flipbook must have 16/16 active frames, got {}/16", tpl, active);
+        }
+
+        // Write a real 32x32 alpha sprite PNG to test tex=img:ruta.png on vfx_beam / vfx_trail / emitter
+        let mut sprite_rgba = vec![0u8; 32 * 32 * 4];
+        for y in 4..28 {
+            for x in 4..28 {
+                let i = (y * 32 + x) * 4;
+                sprite_rgba[i] = 255; sprite_rgba[i + 1] = 220; sprite_rgba[i + 2] = 255; sprite_rgba[i + 3] = 255;
+            }
+        }
+        let sprite_path = tmp_dir.join("anime_streak.png");
+        std::fs::write(&sprite_path, crate::textures::encode_png(32, 32, &sprite_rgba)).unwrap();
+
+        // 2 & 3. import_poses + 5 anime VFX primitives + parent=r6_noob:RightArm + impact_frame + tex=img:...
+        let mut eng = SceneEngine::empty();
+        let dsl = format!(
+            "preset roblox_r6; \
+             import_poses r6_noob HollowPurple '[{{\"t\":0.0,\"bones\":{{\"RightArm\":[-40,0,0],\"Torso\":[0,15,0]}}}},{{\"t\":0.35,\"bones\":{{\"RightArm\":[-110,10,0],\"Torso\":[0,-20,0]}},\"marker\":\"Cast\"}}]'; \
+             vfx_orb red_orb r=0.22 halo=1.45 @0,-0.32,0 parent=r6_noob:RightArm c=#ff1a33; \
+             vfx_trail red_ribbon orbit=0.65,1.5,4.0,0.4 w0=0.18 w1=0.02 parent=r6_noob:RightArm c=#ff3355 tex=img:{sp}; \
+             vfx_beam blue_tear a0=0,1.1,0.4 a1=0,1.2,3.2 curve0=0.7 curve1=-0.5 w0=0.35 w1=0.04 blend=alpha c=#000000 tex=img:{sp} tex_speed=2.2; \
+             vfx_lightning purple_bolt a0=0,1.1,0.4 a1=0,1.2,3.4 w=0.05 jag=0.24 branches=3 flicker=18 c=#b84dff; \
+             key red_orb scale 0.0 0.2,0.2,0.2; key red_orb scale 0.35 1.3,1.3,1.3; \
+             key blue_tear opacity 0.0 0.0; key blue_tear opacity 0.35 1.0; \
+             emitter sparks_hand sparks @0,-0.3,0 parent=r6_noob:RightArm tex=img:{sp} count=24; \
+             event HollowPurple 0.35 impact_frame #ffffff 0.065",
+            sp = sprite_path.to_string_lossy().replace('\\', "/"),
+        );
+        let rep = eng.exec(&dsl);
+        assert!(rep.errors.is_empty(), "v9 DSL errors: {:?}", rep.errors);
+        assert_eq!(eng.state.timeline.active_clip, "HollowPurple");
+        let orb_obj = eng.state.objects.iter().find(|o| o.id == "red_orb").unwrap();
+        assert_eq!(orb_obj.rig_attach.as_deref(), Some("r6_noob:Right Arm"), "parent=r6_noob:RightArm must resolve to rig_attach");
+        // Verify key <obj> opacity hides blue_tear at t=0.0 and shows it at t=0.35!
+        assert!(!eng.build_all_meshes_at(0.0).iter().any(|(o, _, _)| o.id == "blue_tear"), "blue_tear must be hidden at t=0 when opacity=0");
+        assert!(eng.build_all_meshes_at(0.35).iter().any(|(o, _, _)| o.id == "blue_tear"), "blue_tear must be visible at t=0.35 when opacity=1");
+
+        // Verify unified scene_filmstrip renders R6 + attached VFX + impact_frame cleanly
+        let film_path = tmp_dir.join("skill_filmstrip.png");
+        let film_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 901, "method": "tools/call",
+            "params": { "name": "scene_filmstrip", "arguments": { "path": film_path.to_string_lossy(), "cols": 2, "rows": 2, "cell": 128 } }
+        }).to_string();
+        let film_res = crate::mcp::handle_rpc_line(&mut eng, None, &film_req).unwrap().to_string();
+        assert!(!film_res.contains("isError\":true"), "v9 filmstrip error: {}", film_res);
+        assert!(film_path.exists() && std::fs::metadata(&film_path).unwrap().len() > 1000);
+
+        // 5. scene_vfx_audit via MCP (checks overdraw, pose sync, camera occlusion, flipbook/sprite alpha)
+        let vaud_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 902, "method": "tools/call",
+            "params": { "name": "scene_vfx_audit", "arguments": { "samples": 8, "flipbook_paths": [sprite_path.to_string_lossy()] } }
+        }).to_string();
+        let vaud_res = crate::mcp::handle_rpc_line(&mut eng, None, &vaud_req).unwrap();
+        let vaud_val: serde_json::Value = serde_json::from_str(vaud_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(vaud_val["clip"].as_str(), Some("HollowPurple"));
+        assert!(vaud_val.get("overdraw").is_some() && vaud_val.get("pose_vfx_sync").is_some() && vaud_val.get("camera_occlusion").is_some());
+        assert_eq!(vaud_val["flipbooks"][0]["clean"].as_bool(), Some(true));
+
+        // 1. roblox_skill_export (and roblox_vfx_export from_timeline=true) compiles 1:1 Polaris --!strict module!
+        let skill_path = tmp_dir.join("HollowPurple.luau");
+        let sk_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 903, "method": "tools/call",
+            "params": { "name": "roblox_vfx_export", "arguments": {
+                "from_timeline": true,
+                "name": "HollowPurple",
+                "out_luau": skill_path.to_string_lossy()
+            }}
+        }).to_string();
+        let sk_res = crate::mcp::handle_rpc_line(&mut eng, None, &sk_req).unwrap().to_string();
+        assert!(!sk_res.contains("isError\":true"), "v9 skill export error: {}", sk_res);
+        let sk_luau = std::fs::read_to_string(&skill_path).unwrap();
+        assert!(sk_luau.contains("--!strict") && sk_luau.contains("function Skill.Play("));
+        assert!(sk_luau.contains("AnimationClipProvider") && sk_luau.contains("RegisterAnimationClip") && sk_luau.contains("animHashCache"));
+        assert!(!sk_luau.contains("KeyframeSequenceProvider"), "Must not emit deprecated KeyframeSequenceProvider");
+        assert!(sk_luau.contains("k_opacity={{t=0,v=0"), "key <obj> opacity must populate k_opacity");
+        assert!(sk_luau.contains("R6_C0_ROT") && sk_luau.contains("ColorCorrectionEffect") && sk_luau.contains("impact_frame"));
+        assert!(sk_luau.contains("\"vfx_orb\"") && sk_luau.contains("\"vfx_beam\"") && sk_luau.contains("\"vfx_trail\"") && sk_luau.contains("\"vfx_lightning\""));
+        assert!(sk_luau.contains("Enum.Material.ForceField") && sk_luau.contains("attach=\"Right Arm\""));
+
+        // Verify Binary FBX 7.4 footer 16-byte alignment & Autodesk SDK required sections
+        let mut fbx_eng = SceneEngine::empty();
+        fbx_eng.exec("box cube 1,1,1");
+        let fbx_bin = crate::export::export_fbx_binary(&fbx_eng, &crate::export::FbxExportOptions {
+            merge_meshes: true, roblox_axes: true, model_name: "Cube".into(), include_rigs: false,
+        });
+        let ver_off = fbx_bin.len() - 140;
+        assert_eq!(ver_off % 16, 0, "FBX 7.4 footer version must be 16-byte aligned (len={}, ver_off={})", fbx_bin.len(), ver_off);
+        assert_eq!(u32::from_le_bytes([fbx_bin[ver_off], fbx_bin[ver_off+1], fbx_bin[ver_off+2], fbx_bin[ver_off+3]]), 7400);
+        assert!(fbx_bin.windows(6).any(|w| w == b"FileId") && fbx_bin.windows(5).any(|w| w == b"Takes") && fbx_bin.windows(16).any(|w| w == b"PropertyTemplate"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_v10_anime_vfx_director() {
+        let mut eng = SceneEngine::empty();
+        eng.exec("preset roblox_r6");
+
+        let tmp_dir = std::env::temp_dir().join("mf_test_v10_director");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // Create local 4x4 flipbook texture for texture_file + flipbook="4x4"
+        let fb_path = tmp_dir.join("mappa_bolt_4x4.png");
+        let fb_stk = vfx_template_stack("lightning", "lightning");
+        let fb_png = crate::vfx::render_vfx_flipbook_png_styled(
+            &fb_stk,
+            4, 4, 32, fb_stk.duration,
+            crate::vfx::FlipbookMode::NeutralRgba,
+            crate::vfx::FlipbookStyle::AnimeSakuga,
+        );
+        std::fs::write(&fb_path, &fb_png).unwrap();
+        let fb_str = fb_path.to_string_lossy().replace('\\', "/");
+
+        // P1: import_poses + new anime primitives (vfx_ribbon, vfx_ring, vfx_burst) + texture/texture_file/flipbook
+        //     + group @red_fx + wildcards + easings (quad_in, expo_out, back_out, step) + width/color/intensity
+        //     + cam_fov + sfx + impact_frame
+        let poses = r#"[
+            {"t":0.0,"bones":{"Torso":[0,-20,0],"RightArm":[-45,0,0]}},
+            {"t":0.42,"bones":{"Torso":[0,25,0],"RightArm":[-115,0,0]},"events":[{"name":"FIRE","value":"1"}]},
+            {"t":0.9,"bones":{"Torso":[0,5,0],"RightArm":[-80,0,0]}}
+        ]"#;
+        let r_setup = eng.exec(&format!(
+            "import_poses r6_noob ReversalRed '{}';\
+             vfx_orb red_core r=0.22 halo=1.45 color=#ff1e3c parent=r6_noob:RightArm texture=rbxassetid://111111;\
+             vfx_ribbon red_ribbon_1 a0=0,0,0 a1=0,0,1.6 curve0=0.45 curve1=-0.45 w0=0.22 taper=0.12 orbit_speed=5.0 color=#ff2244 blend=additive texture=rbxassetid://222222 texture_file={};\
+             vfx_ribbon red_ribbon_2 a0=0,0,0 a1=0,0,1.6 curve0=-0.45 curve1=0.45 w0=0.22 taper=0.12 orbit_speed=-5.0 color=#08080c blend=alpha;\
+             vfx_ring red_shock expand_from=0.25 expand_to=2.4 tilt=15,0,0 color=#ff3355 texture=rbxassetid://333333;\
+             vfx_burst red_sparks count=36 speed=6.5 spread=55 velocity_parallel=true flipbook=4x4 texture=rbxassetid://444444 texture_file={} color=#ffaa44 parent=r6_noob:RightArm;\
+             group @red_discharge red_shock red_sparks;\
+             key red_ribbon_* opacity 0.0 0.0 ease=step;\
+             key red_ribbon_* opacity 0.42 1.0 ease=expo_out;\
+             key red_ribbon_1 width 0.42 0.45 ease=back_out;\
+             key red_ribbon_1 width 0.85 0.04 ease=quad_in;\
+             key @red_discharge opacity 0.0 0.0 ease=step;\
+             key @red_discharge opacity 0.42 1.0 ease=expo_out;\
+             key red_core intensity 0.0 1.2 ease=quad_in;\
+             key red_core intensity 0.42 4.5 ease=expo_out;\
+             key red_core color 0.42 #ffffff ease=expo_out;\
+             cam_fov 0.0 70 0.08 ease=quad_in;\
+             cam_fov 0.42 58 0.08 ease=expo_out;\
+             cam_fov 0.50 84 0.14 ease=back_out;\
+             sfx 0.0 red_charge;\
+             sfx 0.42 red_fire;\
+             event ReversalRed 0.42 impact_frame #ffffff,0.065;\
+             event ReversalRed 0.42 cam_shake 0.5",
+            poses, fb_str, fb_str
+        ));
+        assert!(r_setup.errors.is_empty(), "v10 setup errors: {:?}", r_setup.errors);
+
+        // P1: Explicit error if key points to non-existent ID
+        let r_bad = eng.exec("key nonexistent_beam_xyz opacity 0.0 0.0");
+        assert!(!r_bad.errors.is_empty(), "key to non-existent target must return explicit error");
+
+        // P0: scene_filmstrip with include_markers=true, dual_view=true, camera=auto_bounds, bg=#0a0b10, grid=true
+        let strip_path = tmp_dir.join("red_dual_strip.png");
+        let strip_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1001, "method": "tools/call",
+            "params": { "name": "scene_filmstrip", "arguments": {
+                "path": strip_path.to_string_lossy(),
+                "cols": 4, "rows": 2, "cell": 128,
+                "include_markers": true, "dual_view": true,
+                "camera": "auto_bounds", "bg": "#0a0b10", "grid": true
+            }}
+        }).to_string();
+        let strip_res = crate::mcp::handle_rpc_line(&mut eng, None, &strip_req).unwrap().to_string();
+        assert!(!strip_res.contains("isError\":true"), "v10 filmstrip error: {}", strip_res);
+        let strip_bytes = std::fs::read(&strip_path).unwrap();
+        assert_eq!(&strip_bytes[..4], b"\x89PNG");
+        let (sw, sh, _) = crate::ui_maker::decode_png_rgba(&strip_bytes).unwrap();
+        assert_eq!((sw, sh), (128 * 4, 128 * 2));
+
+        // P0: scene_gif synced with VFX + cam_shake + cam_fov + impact_frame
+        let gif_path = tmp_dir.join("red_anim.gif");
+        let gif_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1002, "method": "tools/call",
+            "params": { "name": "scene_gif", "arguments": {
+                "path": gif_path.to_string_lossy(),
+                "width": 120, "height": 90, "frames": 8, "fps": 24,
+                "camera": "hero_3q", "bg": "#0a0b10", "grid": true
+            }}
+        }).to_string();
+        let gif_res = crate::mcp::handle_rpc_line(&mut eng, None, &gif_req).unwrap().to_string();
+        assert!(!gif_res.contains("isError\":true"), "v10 gif error: {}", gif_res);
+        let gif_bytes = std::fs::read(&gif_path).unwrap();
+        assert_eq!(&gif_bytes[..6], b"GIF89a");
+
+        // P2: roblox_skill_export single-file compressed (< 260 lines) + split_data=true + originMode + live attach
+        let skill_path = tmp_dir.join("ReversalRed.luau");
+        let sk_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1003, "method": "tools/call",
+            "params": { "name": "roblox_skill_export", "arguments": {
+                "name": "ReversalRed",
+                "out_luau": skill_path.to_string_lossy(),
+                "fps": 20, "origin_mode": "hrp"
+            }}
+        }).to_string();
+        let sk_res = crate::mcp::handle_rpc_line(&mut eng, None, &sk_req).unwrap().to_string();
+        assert!(!sk_res.contains("isError\":true"), "v10 skill export error: {}", sk_res);
+        let sk_luau = std::fs::read_to_string(&skill_path).unwrap();
+        let line_count = sk_luau.lines().count();
+        assert!(line_count <= 250, "Compressed skill must be <= 250 lines, got {}", line_count);
+        assert!(sk_luau.contains("originMode") && sk_luau.contains("hum.HipHeight"), "Must auto-compute HRP ground offset");
+        assert!(sk_luau.contains("VelocityParallel") && sk_luau.contains("Grid4x4"), "vfx_burst must emit VelocityParallel + FlipbookLayout");
+        assert!(sk_luau.contains("TweenService:Create(cam") && sk_luau.contains("FieldOfView"), "cam_fov must compile to TweenService");
+        assert!(sk_luau.contains("sfx:red_fire") && sk_luau.contains("expo_out") && sk_luau.contains("back_out") && sk_luau.contains("quad_in"));
+        assert!(sk_luau.contains("k_width=") && sk_luau.contains("k_intensity=") && sk_luau.contains("k_color="));
+        assert!(sk_luau.contains("rbxassetid://222222") && sk_luau.contains("rbxassetid://444444"));
+        assert!(sk_luau.contains("vfx_ribbon") && sk_luau.contains("vfx_ring") && sk_luau.contains("vfx_burst"));
+
+        // Verify split_data=true writes sibling *Data.luau
+        let split_path = tmp_dir.join("ReversalRedSplit.luau");
+        let sp_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1004, "method": "tools/call",
+            "params": { "name": "roblox_skill_export", "arguments": {
+                "name": "ReversalRedSplit",
+                "out_luau": split_path.to_string_lossy(),
+                "split_data": true
+            }}
+        }).to_string();
+        let sp_res = crate::mcp::handle_rpc_line(&mut eng, None, &sp_req).unwrap().to_string();
+        assert!(!sp_res.contains("isError\":true"), "v10 split_data error: {}", sp_res);
+        let split_main = std::fs::read_to_string(&split_path).unwrap();
+        let split_data = std::fs::read_to_string(tmp_dir.join("ReversalRedSplitData.luau")).unwrap();
+        assert!(split_main.contains("require(script.Parent.ReversalRedSplitData)"));
+        assert!(split_data.contains("ANIM_DATA =") && split_data.contains("VFX_OBJECTS ="));
+
+        // P3: scene_vfx_audit catches leaked_at_t0, dangling_key_target, and impact_frame_sync
+        eng.exec("vfx_beam leaked_cannon a0=0,0,0 a1=0,0,3 color=#ff2244; event ReversalRed 0.78 impact_frame #ffffff,0.22");
+        if let Some(c) = eng.state.clips.get_mut("ReversalRed") {
+            c.set_key("deleted_ghost_obj", "opacity", 0.2, [1.0, 0.0, 0.0], "linear");
+        }
+        let aud = eng.audit_vfx(8, &[]);
+        let leaked = aud["leaked_at_t0"].as_array().unwrap();
+        assert!(leaked.iter().any(|v| v.as_str() == Some("leaked_cannon")), "Must detect leaked_at_t0: {:?}", aud);
+        let dangling = aud["dangling_key_target"].as_array().unwrap();
+        assert!(dangling.iter().any(|v| v.as_str() == Some("deleted_ghost_obj")), "Must detect dangling_key_target: {:?}", aud);
+        assert_eq!(aud["impact_frame_sync"]["ok"].as_bool(), Some(false), "Must detect impact_frame_sync issue (dur=0.22 > 0.12 & desynced): {:?}", aud);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }

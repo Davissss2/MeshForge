@@ -1,11 +1,18 @@
+mod anime_geo;
 mod csg;
 mod io;
 mod modifiers;
 mod primitives;
+mod roblox_vfx_geo;
 mod shapes;
 mod uv_bake;
 mod vcolor;
 mod vfx_geo;
+
+pub use roblox_vfx_geo::{
+    make_vfx_beam_ex, make_vfx_burst, make_vfx_lightning_ex, make_vfx_ring_animated,
+    make_vfx_trail_helix, make_vfx_trail_points,
+};
 
 pub use csg::csg_boolean;
 pub use modifiers::{apply_modifiers, apply_sculpt_brush, compute_morph_deltas};

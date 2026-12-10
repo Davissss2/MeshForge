@@ -211,6 +211,21 @@ impl FlipbookMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlipbookStyle {
+    Default,
+    AnimeSakuga,
+}
+
+impl FlipbookStyle {
+    pub fn parse(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "anime_sakuga" | "sakuga" | "anime" | "clean" => Self::AnimeSakuga,
+            _ => Self::Default,
+        }
+    }
+}
+
 #[inline]
 fn radial_cell_mask(u: f32, v: f32) -> f32 {
     let rad = ((u - 0.5).hypot(v - 0.5) * 2.0).clamp(0.0, 1.0);
@@ -226,12 +241,18 @@ fn write_flipbook_pixel(
     a: f32,
     edge_mask: f32,
     mode: FlipbookMode,
+    style: FlipbookStyle,
     lut: &[u8; 4097],
 ) {
     let lum = (rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114).max(0.0);
     let lum_boost = (lum * 1.18).max(0.0);
     let lum_tm = ((lum_boost * (2.51 * lum_boost + 0.03)) / (lum_boost * (2.43 * lum_boost + 0.59) + 0.14)).clamp(0.0, 1.0);
-    let mask = (lum_tm.powf(0.86).max(a * 0.90) * edge_mask).clamp(0.0, 1.0);
+    let mut mask = (lum_tm.powf(0.86).max(a * 0.90) * edge_mask).clamp(0.0, 1.0);
+    if style == FlipbookStyle::AnimeSakuga {
+        // Calligraphic sakuga cel-threshold: strips muddy haze and sharpens linework/rings/bolts
+        let t = ((mask - 0.16) / 0.42).clamp(0.0, 1.0);
+        mask = t * t * (3.0 - 2.0 * t);
+    }
     let mask_u8 = (mask * 255.0).round() as u8;
     match mode {
         FlipbookMode::NeutralRgba => {
@@ -267,13 +288,15 @@ struct LoopFrameSample {
     blend_b: f32, // 0..1 smoothstep weight for seamless loop crossfade (0 when oneshot/progressive fade)
 }
 
-fn prepare_loop_frames(stack: &VfxStack, total_frames: usize, dur: f32) -> Vec<LoopFrameSample> {
-    let is_oneshot = stack.layers.iter().any(|l| l.start > 0.01 || (l.dur > 0.001 && l.fade_out > 0.05));
+fn prepare_loop_frames(stack: &VfxStack, total_frames: usize, dur: f32, style: FlipbookStyle) -> Vec<LoopFrameSample> {
+    let is_dissolve_oneshot = style != FlipbookStyle::AnimeSakuga
+        && stack.layers.iter().any(|l| l.erode >= 0.65 && l.dur > 0.001 && l.fade_out >= 0.25);
+    let is_progressive = stack.layers.iter().any(|l| l.start > 0.01 || (l.dur > 0.001 && l.fade_out > 0.05));
     (0..total_frames)
         .map(|f| {
             let p = f as f32 / total_frames as f32;
-            if is_oneshot {
-                // Start frame 0 at u=0.055 (lively ignition, never blank black!) and guarantee clean alpha=0.0 on the final frame
+            if is_dissolve_oneshot {
+                // Full-dissolve oneshot (e.g. fireball): frame 0 lively ignition, final frame exact alpha=0
                 let last_idx = total_frames.saturating_sub(1);
                 if total_frames >= 4 && f == last_idx {
                     return LoopFrameSample {
@@ -293,9 +316,19 @@ fn prepare_loop_frames(stack: &VfxStack, total_frames: usize, dur: f32) -> Vec<L
                     layers_b: Vec::new(),
                     blend_b: 0.0,
                 }
+            } else if is_progressive || style == FlipbookStyle::AnimeSakuga {
+                // 16/16 active frames across full duration (zero dead trailing row!)
+                let frac = (f as f32 + 0.35) / total_frames.max(1) as f32;
+                let t = (frac * 0.92 + 0.04) * dur;
+                LoopFrameSample {
+                    t_a: t,
+                    layers_a: prepare_vfx_layers(stack, t),
+                    t_b: t,
+                    layers_b: Vec::new(),
+                    blend_b: 0.0,
+                }
             } else {
                 // Exact mathematically seamless loop: L(p) = (1-w)*F((p+1)*D) + w*F(p*D)
-                // At p=0: L(0)=F(D); as p->1: L(1)->F(D). Zero seam/pop between frame N-1 and frame 0!
                 let w = p * p * (3.0 - 2.0 * p);
                 let t_a = (p + 1.0) * dur;
                 let t_b = p * dur;
@@ -349,6 +382,18 @@ pub fn render_vfx_flipbook_png_ex(
     duration: f32,
     mode: FlipbookMode,
 ) -> Vec<u8> {
+    render_vfx_flipbook_png_styled(stack, cols, rows, cell_res, duration, mode, FlipbookStyle::Default)
+}
+
+pub fn render_vfx_flipbook_png_styled(
+    stack: &VfxStack,
+    cols: u32,
+    rows: u32,
+    cell_res: u32,
+    duration: f32,
+    mode: FlipbookMode,
+    style: FlipbookStyle,
+) -> Vec<u8> {
     let cols = cols.clamp(1, 8) as usize;
     let rows = rows.clamp(1, 8) as usize;
     let cell = cell_res.clamp(32, 256) as usize;
@@ -360,7 +405,7 @@ pub fn render_vfx_flipbook_png_ex(
     let lut = srgb_lut();
     let inv_cell = 1.0 / cell as f32;
     let mut atlas = vec![0u8; total_w * total_h * 4];
-    let frame_samples = prepare_loop_frames(stack, total_frames, dur);
+    let frame_samples = prepare_loop_frames(stack, total_frames, dur, style);
     let fs_ref = &frame_samples;
 
     let cell_row_bytes = cell * total_w * 4;
@@ -387,7 +432,7 @@ pub fn render_vfx_flipbook_png_ex(
                             let (rgb, a) = eval_loop_pixel(fr, &bolts_a, &bolts_b, u, v);
                             let edge_mask = radial_cell_mask(u, v);
                             let dst = (row_off + cx + x) * 4;
-                            write_flipbook_pixel(&mut strip[dst..dst + 4], rgb, a, edge_mask, mode, lut);
+                            write_flipbook_pixel(&mut strip[dst..dst + 4], rgb, a, edge_mask, mode, style, lut);
                         }
                     }
                 }
@@ -417,6 +462,18 @@ pub fn render_vfx_flipbook_maps_ex(
     duration: f32,
     mode: FlipbookMode,
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    render_vfx_flipbook_maps_styled(stack, cols, rows, cell_res, duration, mode, FlipbookStyle::Default)
+}
+
+pub fn render_vfx_flipbook_maps_styled(
+    stack: &VfxStack,
+    cols: u32,
+    rows: u32,
+    cell_res: u32,
+    duration: f32,
+    mode: FlipbookMode,
+    style: FlipbookStyle,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let cols = cols.clamp(1, 8) as usize;
     let rows = rows.clamp(1, 8) as usize;
     let cell = cell_res.clamp(32, 256) as usize;
@@ -432,7 +489,7 @@ pub fn render_vfx_flipbook_maps_ex(
     let mut normal = vec![0u8; total_w * total_h * 4];
     let mut motion = vec![0u8; total_w * total_h * 4];
 
-    let frame_samples = prepare_loop_frames(stack, total_frames, dur);
+    let frame_samples = prepare_loop_frames(stack, total_frames, dur, style);
     let fs_ref = &frame_samples;
 
     let cell_row_bytes = cell * total_w * 4;
@@ -483,7 +540,7 @@ pub fn render_vfx_flipbook_maps_ex(
                             next_h_buf[y * cell + x] = lum2 * edge_mask;
 
                             let dst = (row_off + cx + x) * 4;
-                            write_flipbook_pixel(&mut alb_strip[dst..dst + 4], rgb, a, edge_mask, mode, lut);
+                            write_flipbook_pixel(&mut alb_strip[dst..dst + 4], rgb, a, edge_mask, mode, style, lut);
                         }
                     }
 
