@@ -142,11 +142,11 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "prep_icons",
-            "description": "1-Click Nano Banana Icon Sheet Pipeline: slice 2x2/3x3 sheet, clean exterior chroma + interior enclosed holes, despill edges, normalize to 512x512 1:1 PNGs, optionally upload to Roblox Open Cloud (SHA-256 cached) & write --!strict AssetIds.luau.",
+            "description": "1-Click Nano Banana Icon Sheet Pipeline: slice 2x2/3x3 PNG/JPG/WebP sheet, clean exterior chroma + interior enclosed holes, 1-2px edge despill, normalize to 512x512 1:1 PNGs, optionally upload to Roblox Open Cloud (SHA-256 cached) & safely merge into --!strict AssetIds.luau.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "sheet_path": { "type": "string", "description": "Input PNG icon sheet (2x2, 3x3, etc.)" },
+                    "sheet_path": { "type": "string", "description": "Input PNG, JPG, or WebP icon sheet (2x2, 3x3, etc.)" },
                     "cols": { "type": "integer", "description": "Grid columns (default 2)" },
                     "rows": { "type": "integer", "description": "Grid rows (default 2)" },
                     "names": { "type": "array", "items": { "type": "string" }, "description": "Optional icon output names" },

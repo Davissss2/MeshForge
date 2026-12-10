@@ -273,9 +273,19 @@ fn prepare_loop_frames(stack: &VfxStack, total_frames: usize, dur: f32) -> Vec<L
         .map(|f| {
             let p = f as f32 / total_frames as f32;
             if is_oneshot {
-                // Start frame 0 at u=0.055 (lively ignition, never blank black!) and end frame N-1 at u=0.975 (smooth fade)
-                let frac = f as f32 / (total_frames.saturating_sub(1).max(1)) as f32;
-                let t = (0.055 + frac * 0.92) * dur;
+                // Start frame 0 at u=0.055 (lively ignition, never blank black!) and guarantee clean alpha=0.0 on the final frame
+                let last_idx = total_frames.saturating_sub(1);
+                if total_frames >= 4 && f == last_idx {
+                    return LoopFrameSample {
+                        t_a: dur,
+                        layers_a: Vec::new(),
+                        t_b: dur,
+                        layers_b: Vec::new(),
+                        blend_b: 0.0,
+                    };
+                }
+                let frac = f as f32 / (last_idx.max(1)) as f32;
+                let t = (0.055 + frac * 0.945) * dur;
                 LoopFrameSample {
                     t_a: t,
                     layers_a: prepare_vfx_layers(stack, t),

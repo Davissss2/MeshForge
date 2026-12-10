@@ -266,6 +266,50 @@ pub fn import_poses_from_json(clip_name: &str, rig_name: &str, raw_json: &str) -
                 }
             }
         }
+        let frame_arg = fr
+            .get("marker_value")
+            .or_else(|| fr.get("value"))
+            .or_else(|| fr.get("arg"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let push_marker_val = |mv: &serde_json::Value, clip: &mut AnimClip| {
+            if let Some(name) = mv.as_str() {
+                if !name.trim().is_empty() {
+                    clip.add_event(t, name.trim(), frame_arg);
+                }
+            } else if let Some(obj) = mv.as_object() {
+                if let Some(name) = obj.get("name").or_else(|| obj.get("marker")).and_then(|v| v.as_str()) {
+                    let arg = obj
+                        .get("value")
+                        .or_else(|| obj.get("arg"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(frame_arg);
+                    if !name.trim().is_empty() {
+                        clip.add_event(t, name.trim(), arg);
+                    }
+                }
+            }
+        };
+        if let Some(m) = fr.get("marker").or_else(|| fr.get("event")) {
+            push_marker_val(m, &mut clip);
+        }
+        if let Some(arr) = fr.get("markers").or_else(|| fr.get("events")).and_then(|v| v.as_array()) {
+            for m in arr {
+                push_marker_val(m, &mut clip);
+            }
+        }
+    }
+    if let Some(top_evs) = val.get("events").or_else(|| val.get("markers")).and_then(|v| v.as_array()) {
+        for ev in top_evs {
+            let et = ev.get("time").or_else(|| ev.get("t")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            max_t = max_t.max(et);
+            if let Some(name) = ev.get("name").or_else(|| ev.get("marker")).and_then(|v| v.as_str()) {
+                let arg = ev.get("value").or_else(|| ev.get("arg")).and_then(|v| v.as_str()).unwrap_or("");
+                if !name.trim().is_empty() {
+                    clip.add_event(et, name.trim(), arg);
+                }
+            }
+        }
     }
     clip.duration = max_t.max(0.1);
     Ok(clip)

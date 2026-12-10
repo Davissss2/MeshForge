@@ -1257,6 +1257,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
                 patch_mode: true,
                 patch_target: Some("LiveShopGui".into()),
                 polaris_module: true,
+                ..Default::default()
             },
         );
         assert!(luau.contains("--!strict") && luau.contains("Builder.Mount") && luau.contains("ModalBackdrop"));
@@ -1278,6 +1279,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
             normal_map: "rbxassetid://111224".into(),
             roughness_map: "rbxassetid://111225".into(),
             metalness_map: "rbxassetid://111226".into(),
+            ..Default::default()
         };
         let mp_luau = crate::game_export::build_roblox_meshpart_luau(&eng, "CoffeeCup", "cup.glb", &pbr, "", "", [0.0, 1.0, 0.0], 1.0, true);
         assert!(mp_luau.contains("--!strict") && mp_luau.contains("SurfaceAppearance") && !mp_luau.contains("EditableMesh"));
@@ -1439,6 +1441,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
                 patch_mode: false,
                 patch_target: None,
                 polaris_module: true,
+                ..Default::default()
             },
         );
         // P0 #1: CoinsRow must be sized relative to HUD.Currencies (308/320 = 0.96250, 50/120 = 0.41667), NOT 1920x1080!
@@ -1723,4 +1726,153 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         }
         let spread = plank_lums.iter().cloned().fold(f32::MIN, f32::max) - plank_lums.iter().cloned().fold(f32::MAX, f32::min);
         assert!(spread > 10.0, "v5 #5: wood planks must have visible tone variation across boards, spread={:.1}", spread);
+    }
+
+    #[test]
+    fn test_v7_production_upgrades() {
+        // 1. Pure-Rust JPEG (minimal valid 8x8 baseline SOF0) + WebP (VP8L) decoders & 1-2px cyan chroma despill
+        let mut min_jpg: Vec<u8> = vec![0xFF, 0xD8];
+        min_jpg.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
+        min_jpg.extend_from_slice(&[1u8; 64]);
+        min_jpg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x08, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00]);
+        min_jpg.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x00, 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0x00]);
+        min_jpg.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x10, 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0x00]);
+        min_jpg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x00, 0xFF, 0xD9]);
+        let (jw, jh, jrgba) = crate::ui_maker::decode_image_rgba(&min_jpg).expect("v7 #1: decode baseline JPEG");
+        assert_eq!((jw, jh), (8, 8));
+        assert_eq!(jrgba.len(), 8 * 8 * 4);
+        assert!((jrgba[0] as i32 - 128).abs() <= 2, "JPEG DC=0 must decode to ~128 gray, got {}", jrgba[0]);
+
+        let mut bits_val: u128 = 0;
+        let mut bpos = 0u32;
+        let mut push_b = |v: u32, n: u32| { bits_val |= (v as u128) << bpos; bpos += n; };
+        push_b(0x2F, 8); push_b(1, 14); push_b(1, 14); push_b(1, 1); push_b(0, 3);
+        push_b(0, 1); push_b(0, 1); push_b(0, 1);
+        for sym in [180u32, 240, 40, 255] {
+            push_b(1, 1); push_b(0, 1); push_b(1, 1); push_b(sym, 8);
+        }
+        push_b(1, 1); push_b(0, 1); push_b(0, 1); push_b(0, 1);
+        let vp8l_len = ((bpos + 7) / 8) as usize;
+        let mut vp8l = Vec::with_capacity(vp8l_len);
+        for i in 0..vp8l_len { vp8l.push(((bits_val >> (i * 8)) & 0xFF) as u8); }
+        let pad = vp8l.len() & 1;
+        let riff_sz = (4 + 8 + vp8l.len() + pad) as u32;
+        let mut min_webp = Vec::new();
+        min_webp.extend_from_slice(b"RIFF");
+        min_webp.extend_from_slice(&riff_sz.to_le_bytes());
+        min_webp.extend_from_slice(b"WEBP");
+        min_webp.extend_from_slice(b"VP8L");
+        min_webp.extend_from_slice(&(vp8l.len() as u32).to_le_bytes());
+        min_webp.extend_from_slice(&vp8l);
+        if pad == 1 { min_webp.push(0); }
+        let (ww, wh, wrgba) = crate::ui_maker::decode_image_rgba(&min_webp).expect("v7 #1: decode VP8L WebP");
+        assert_eq!((ww, wh), (2, 2));
+        assert_eq!(&wrgba[0..4], &[240, 180, 40, 255]);
+
+        let (cw, ch) = (32usize, 32usize);
+        let mut cell = vec![0u8; cw * ch * 4];
+        for y in 0..ch {
+            for x in 0..cw {
+                let dx = x as i32 - 16;
+                let dy = y as i32 - 16;
+                let d2 = dx * dx + dy * dy;
+                let p = (y * cw + x) * 4;
+                if d2 <= 49 {
+                    cell[p..p + 4].copy_from_slice(&[220, 60, 40, 255]);
+                } else if d2 <= 81 {
+                    cell[p..p + 4].copy_from_slice(&[90, 200, 205, 255]);
+                } else {
+                    cell[p..p + 4].copy_from_slice(&[0, 245, 255, 255]);
+                }
+            }
+        }
+        crate::ui_maker::clean_icon_chroma(&mut cell, cw, ch, 46.0);
+        let hp = (16 * cw + 24) * 4;
+        if cell[hp + 3] > 0 {
+            let cyan_excess = cell[hp + 2] as i32 - cell[hp] as i32;
+            assert!(cyan_excess < 45, "v7 #1: 1-2px edge despill must suppress cyan halo, got rgba={:?}", &cell[hp..hp + 4]);
+        }
+
+        // 2. roblox_anim_export poses_json "marker" -> EVENTS + KeyframeMarker
+        let poses_with_markers = r#"[
+            {"t": 0.0, "bones": {"Torso": [0, 10, 0], "Right Arm": [30, 0, 0]}},
+            {"t": 0.18, "marker": "Cast", "value": "Blue", "bones": {"Torso": [0, -10, 0], "Right Arm": [95, 10, 0]}},
+            {"t": 0.35, "marker": "Hit", "bones": {"Torso": [0, -25, 0], "Right Arm": [135, 0, 0]}}
+        ]"#;
+        let mclip = crate::anim::import_poses_from_json("GojoBlue", "__r6", poses_with_markers).unwrap();
+        assert_eq!(mclip.events.len(), 2, "v7 #2: poses_json must parse marker entries");
+        let r6 = crate::rig::RigDef::r6("__r6", 1.75, [0.0; 3]);
+        let anim_luau = crate::game_export::build_roblox_anim_luau_ex(
+            &r6, &mclip, 30.0, false, "", false,
+            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: Some("AnimationSources".into()), polaris_module: true, default_ease: None },
+        );
+        assert!(anim_luau.contains("\"Cast\"") && anim_luau.contains("\"Blue\"") && anim_luau.contains("\"Hit\""), "v7 #2: EVENTS must emit Cast/Hit markers");
+        assert!(anim_luau.contains("KeyframeMarker"), "v7 #2: Luau runtime must instantiate KeyframeMarker");
+        let anim_rbxmx = crate::game_export::build_keyframe_sequence_rbxmx(&r6, &mclip, 30.0);
+        assert!(anim_rbxmx.contains("<Item class=\"KeyframeMarker\">") && anim_rbxmx.contains("Cast") && anim_rbxmx.contains("Hit"));
+
+        // 3. mode=prompt (Touch/Gamepad + compact) & mode=surface_gui (PlayerGui + Adornee + face + tree-shaking)
+        let (prompt_spec, _) = crate::ui_maker::build_ui_from_dsl("ui 480x160 mode=prompt compact=true theme=cozy_choco; panel card rect=0,0,480,160 bg=#fff6e5");
+        let prompt_luau = crate::ui_maker::export_roblox_luau_with_options(
+            &prompt_spec, &std::collections::HashMap::new(),
+            &crate::ui_maker::RobloxUiExportOptions { polaris_module: true, ..Default::default() },
+        );
+        assert!(prompt_luau.contains("UserInputService") && prompt_luau.contains("TouchHit") && prompt_luau.contains("InputHoldBegin") && prompt_luau.contains("GAMEPAD_GLYPHS") && prompt_luau.contains("FORCE_COMPACT = true"));
+
+        let (surf_spec, _) = crate::ui_maker::build_ui_from_dsl("ui 800x480 mode=surface_gui face=Back theme=cozy_choco title=\"KDSBoard\"; text title \"ORDERS\" rect=40,40,300,60 fg=#ffffff");
+        let surf_luau = crate::ui_maker::export_roblox_luau_with_options(
+            &surf_spec, &std::collections::HashMap::new(),
+            &crate::ui_maker::RobloxUiExportOptions { polaris_module: true, ..Default::default() },
+        );
+        assert!(surf_luau.contains("Enum.NormalId.Back"), "v7 #3: surface_gui must honor face=Back");
+        assert!(surf_luau.contains("PlayerGui") && surf_luau.contains("gui.Adornee = ADORNEE_PART"), "v7 #3: surface_gui must mount in PlayerGui + Adornee");
+        assert!(!surf_luau.contains("local function mkBtn(") && !surf_luau.contains("local function mkBar("), "v7 #3: tree-shaking must omit unused mkBtn/mkBar helpers");
+
+        // 4. Safe AssetIds.luau merge preserves existing keys
+        let tmp_aid = std::env::temp_dir().join("mf_v7_asset_merge_test.luau");
+        let _ = std::fs::remove_file(&tmp_aid);
+        let mut init_map = std::collections::HashMap::new();
+        init_map.insert("ExistingSword".into(), "rbxassetid://111".into());
+        init_map.insert("CoinIcon".into(), "rbxassetid://222".into());
+        crate::ui_maker::merge_and_write_asset_ids_luau(&tmp_aid, &init_map).unwrap();
+        let mut upd_map = std::collections::HashMap::new();
+        upd_map.insert("CoinIcon".into(), "rbxassetid://999".into());
+        upd_map.insert("NewFireball".into(), "rbxassetid://333".into());
+        let total = crate::ui_maker::merge_and_write_asset_ids_luau(&tmp_aid, &upd_map).unwrap();
+        assert_eq!(total, 3);
+        let merged_src = std::fs::read_to_string(&tmp_aid).unwrap();
+        assert!(merged_src.contains("ExistingSword = \"rbxassetid://111\"") && merged_src.contains("CoinIcon = \"rbxassetid://999\"") && merged_src.contains("NewFireball = \"rbxassetid://333\""));
+        let _ = std::fs::remove_file(&tmp_aid);
+
+        // 5. roblox_model_export FBX + MeshPart + SurfaceAppearance PBR (ApplyPBR + ImportFBX)
+        let mut eng_m = SceneEngine::empty();
+        eng_m.exec("add mug rbox 0.3,0.4,0.3,0.03,2; mat ceramic #f5ede0 r=0.3 m=0.0; use mug ceramic");
+        let pbr = crate::game_export::PbrAssetIds {
+            fbx_path: "mug.fbx".into(),
+            color_map: "rbxassetid://501".into(),
+            normal_map: "rbxassetid://502".into(),
+            roughness_map: "rbxassetid://503".into(),
+            ..Default::default()
+        };
+        let mluau = crate::game_export::build_roblox_meshpart_luau(&eng_m, "Mug", "mug.glb", &pbr, "", "", [0.0; 3], 1.0, true);
+        assert!(mluau.contains("AssetBuilder.ApplyPBR") && mluau.contains("ImportFBX") && mluau.contains("SurfaceAppearance") && mluau.contains("rbxassetid://501"));
+
+        // 6a. vfx_fireball frame 15 MUST have exact alpha == 0 (0% residue)
+        let fb = vfx_template_stack("fireball", "fb_v7");
+        let fb_png = crate::vfx::render_vfx_flipbook_png_ex(&fb, 4, 4, 64, fb.duration, crate::vfx::FlipbookMode::NeutralRgba);
+        let (_, _, frgba) = crate::ui_maker::decode_png_rgba(&fb_png).unwrap();
+        let mut f15_max = 0u8;
+        for y in 0..64 {
+            for x in 0..64 {
+                f15_max = f15_max.max(frgba[((3 * 64 + y) * 256 + 3 * 64 + x) * 4 + 3]);
+            }
+        }
+        assert_eq!(f15_max, 0, "v7 #6a: fireball frame 15 must have clean alpha=0, got max={}", f15_max);
+
+        // 6b. boss_dragon ALL non-env meshes must achieve uv_fill >= 55% (0 bad_uvs!)
+        let mut eng_dr = SceneEngine::empty();
+        eng_dr.exec("preset boss_dragon");
+        let dr_audit = eng_dr.audit_scene();
+        let bad_uvs = dr_audit["bad_uvs"].as_array().unwrap();
+        assert!(bad_uvs.is_empty(), "v7 #6b: boss_dragon must have 0 meshes below 55% UV fill, got {:?}", bad_uvs);
     }

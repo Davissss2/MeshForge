@@ -134,9 +134,16 @@ struct Island {
 }
 
 /// MaxRects Best-Short-Side-Fit (BSSF) 2D packer for dense >= 60% UV island utilization.
-fn try_maxrects_pack(islands: &[Island], order: &[usize], scale: f32, margin: f32) -> Option<Vec<(f32, f32, bool)>> {
+fn try_maxrects_pack(
+    islands: &[Island],
+    order: &[usize],
+    scale: f32,
+    margin: f32,
+    bin_w: f32,
+    bin_h: f32,
+) -> Option<Vec<(f32, f32, bool)>> {
     let mut placements = vec![(0.0f32, 0.0f32, false); islands.len()];
-    let mut free: Vec<[f32; 4]> = vec![[margin, margin, 1.0 - margin, 1.0 - margin]];
+    let mut free: Vec<[f32; 4]> = vec![[margin, margin, bin_w - margin, bin_h - margin]];
     for &idx in order {
         let isl = &islands[idx];
         let bw = isl.w * scale + margin;
@@ -168,7 +175,7 @@ fn try_maxrects_pack(islands: &[Island], order: &[usize], scale: f32, margin: f3
             }
         }
         let placed = best_rect?;
-        if placed[0] + placed[2] > 1.0 + 1e-4 || placed[1] + placed[3] > 1.0 + 1e-4 {
+        if placed[0] + placed[2] > bin_w + 1e-4 || placed[1] + placed[3] > bin_h + 1e-4 {
             return None;
         }
         placements[idx] = (placed[0], placed[1], best_rot);
@@ -304,6 +311,41 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
             area_2d += (du1 * dv2 - dv1 * du2).abs() * 0.5;
             raw_uvs.push(tuv);
         }
+        // Minimum-area oriented bounding box (12 rigid 2D rotation steps in [0, pi/2)) to eliminate diagonal UV waste!
+        let mut best_ang = 0.0f32;
+        let mut best_area = (umax - umin).max(1e-5) * (vmax - vmin).max(1e-5);
+        for step in 1..12 {
+            let ang = (step as f32 / 12.0) * std::f32::consts::FRAC_PI_2;
+            let (sa, ca) = ang.sin_cos();
+            let (mut r_umin, mut r_umax, mut r_vmin, mut r_vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+            for tuv in &raw_uvs {
+                for uv in tuv {
+                    let ru = uv[0] * ca - uv[1] * sa;
+                    let rv = uv[0] * sa + uv[1] * ca;
+                    r_umin = r_umin.min(ru); r_umax = r_umax.max(ru);
+                    r_vmin = r_vmin.min(rv); r_vmax = r_vmax.max(rv);
+                }
+            }
+            let a = (r_umax - r_umin).max(1e-5) * (r_vmax - r_vmin).max(1e-5);
+            if a < best_area {
+                best_area = a;
+                best_ang = ang;
+            }
+        }
+        if best_ang > 0.0 {
+            let (sa, ca) = best_ang.sin_cos();
+            umin = f32::MAX; umax = f32::MIN; vmin = f32::MAX; vmax = f32::MIN;
+            for tuv in &mut raw_uvs {
+                for uv in tuv.iter_mut() {
+                    let ru = uv[0] * ca - uv[1] * sa;
+                    let rv = uv[0] * sa + uv[1] * ca;
+                    uv[0] = ru;
+                    uv[1] = rv;
+                    umin = umin.min(ru); umax = umax.max(ru);
+                    vmin = vmin.min(rv); vmax = vmax.max(rv);
+                }
+            }
+        }
         for tuv in &mut raw_uvs {
             for uv in tuv.iter_mut() {
                 uv[0] -= umin;
@@ -315,7 +357,8 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
         islands.push(Island { tris, uv_local: raw_uvs, w, h, area_2d });
     }
 
-    // 3. Try two packing sort orders (max-side desc & area desc) with MaxRects BSSF binary search
+    // 3. Try three packing sort orders (max-side, area, perimeter) with MaxRects BSSF binary search
+    let eff_margin = if islands.len() >= 8 { margin.min(0.011) } else { margin.min(0.015) };
     let mut order_side: Vec<usize> = (0..islands.len()).collect();
     order_side.sort_by(|&a, &b| {
         let sa = islands[a].w.max(islands[a].h);
@@ -328,53 +371,73 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
         let ab = islands[b].w * islands[b].h;
         ab.partial_cmp(&aa).unwrap_or(std::cmp::Ordering::Equal)
     });
+    let mut order_perim: Vec<usize> = (0..islands.len()).collect();
+    order_perim.sort_by(|&a, &b| {
+        let pa = islands[a].w + islands[a].h;
+        let pb = islands[b].w + islands[b].h;
+        pb.partial_cmp(&pa).unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     let total_box_area: f32 = islands.iter().map(|i| i.w * i.h).sum::<f32>().max(1e-6);
+    let total_tri_area: f32 = islands.iter().map(|i| i.area_2d).sum::<f32>().max(1e-6);
+    let mut best_fill = -1.0f32;
     let mut best_scale = 0.0f32;
+    let mut best_bin = (1.0f32, 1.0f32);
     let mut best_place = vec![(0.0, 0.0, false); islands.len()];
-    for ord in [&order_side, &order_area] {
-        let mut lo = 0.0001f32;
-        let mut hi = (1.0 / total_box_area.sqrt()) * 1.6;
-        while try_maxrects_pack(&islands, ord, lo, margin).is_none() && lo > 1e-7 {
-            lo *= 0.5;
+
+    // Pack into 1:1 square first; if real UV fill < 62% (e.g. 2-disc mounds or thin 10:1 bars), also evaluate rectangular bins
+    let bins = [(1.0f32, 1.0f32), (1.0, 0.72), (1.0, 0.52)];
+    for &(bw, bh) in &bins {
+        if bw != bh && best_fill >= 0.62 {
+            break;
         }
-        while try_maxrects_pack(&islands, ord, hi, margin).is_some() && hi < 1e5 {
-            hi *= 1.5;
-        }
-        let mut cur_s = lo;
-        let mut cur_p = try_maxrects_pack(&islands, ord, lo, margin)
-            .unwrap_or_else(|| vec![(0.0, 0.0, false); islands.len()]);
-        for _ in 0..20 {
-            let mid = 0.5 * (lo + hi);
-            if let Some(pl) = try_maxrects_pack(&islands, ord, mid, margin) {
-                cur_s = mid;
-                cur_p = pl;
-                lo = mid;
-            } else {
-                hi = mid;
+        for ord in [&order_side, &order_area, &order_perim] {
+            let mut lo = 0.0001f32;
+            let mut hi = ((bw * bh) / total_box_area).sqrt() * 1.6;
+            while try_maxrects_pack(&islands, ord, lo, eff_margin, bw, bh).is_none() && lo > 1e-7 {
+                lo *= 0.5;
             }
-        }
-        if cur_s > best_scale {
-            best_scale = cur_s;
-            best_place = cur_p;
+            while try_maxrects_pack(&islands, ord, hi, eff_margin, bw, bh).is_some() && hi < 1e5 {
+                hi *= 1.5;
+            }
+            let mut cur_s = lo;
+            let mut cur_p = try_maxrects_pack(&islands, ord, lo, eff_margin, bw, bh)
+                .unwrap_or_else(|| vec![(0.0, 0.0, false); islands.len()]);
+            for _ in 0..18 {
+                let mid = 0.5 * (lo + hi);
+                if let Some(pl) = try_maxrects_pack(&islands, ord, mid, eff_margin, bw, bh) {
+                    cur_s = mid;
+                    cur_p = pl;
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let fill = (total_tri_area * cur_s * cur_s) / (bw * bh);
+            if fill > best_fill {
+                best_fill = fill;
+                best_scale = cur_s;
+                best_bin = (bw, bh);
+                best_place = cur_p;
+            }
         }
     }
 
-    // Bounded atlas-fill normalization: if one axis is underfilled (e.g. elongated rbox/loft),
-    // gently expand along the underfilled axis (capped to <= 1.55x aspect ratio to preserve crisp texels).
-    let (mut max_u, mut max_v) = (margin, margin);
+    // Normalize chosen bin (bw, bh) cleanly into [0, 1]^2 (plus bounded slack fill)
+    let (mut max_u, mut max_v) = (eff_margin, eff_margin);
     for (isl_idx, isl) in islands.iter().enumerate() {
         let (ox, oy, rot) = best_place[isl_idx];
         let (rw, rh) = if rot { (isl.h * best_scale, isl.w * best_scale) } else { (isl.w * best_scale, isl.h * best_scale) };
         max_u = max_u.max(ox + rw);
         max_v = max_v.max(oy + rh);
     }
-    let avail = (1.0 - margin).max(0.5);
-    let raw_su = if max_u > margin + 1e-4 { avail / max_u } else { 1.0 };
-    let raw_sv = if max_v > margin + 1e-4 { avail / max_v } else { 1.0 };
-    let min_s = raw_su.min(raw_sv).max(1.0);
-    let su = raw_su.clamp(1.0, min_s * 1.55);
-    let sv = raw_sv.clamp(1.0, min_s * 1.55);
+    let avail = (1.0 - eff_margin).max(0.5);
+    let su_bin = avail / max_u.max(best_bin.0 * 0.5).max(1e-4);
+    let sv_bin = avail / max_v.max(best_bin.1 * 0.5).max(1e-4);
+    let min_s = su_bin.min(sv_bin).max(1.0);
+    let ratio_cap = if best_fill < 0.60 { 2.25 } else { 1.65 };
+    let su = su_bin.clamp(1.0, min_s * ratio_cap);
+    let sv = sv_bin.clamp(1.0, min_s * ratio_cap);
 
     // 4. Rebuild vertex buffer with clean per-island UVs (zero seam stretch!)
     let mut out = Mesh::new();

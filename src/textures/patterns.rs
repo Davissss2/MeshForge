@@ -119,18 +119,19 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             let plank_off_u = hash2(col_mod + 19, row_mod + 3, seed + 47) * 3.7;
             let plank_off_v = hash2(col_mod + 5, row_mod + 23, seed + 59) * 2.9;
 
-            // Organic elliptical knots (~78% of planks) with symmetric grain wrapping around the knot + dark heartwood rings
+            // Organic elliptical knots (~78% of planks) with C-infinity Gaussian grain deflection (zero NormalMap pinch!)
             let has_knot = hash2(col_mod + 11, row_mod + 41, seed + 73) > 0.22;
             let kx = 0.24 + hash2(col_mod + 29, row_mod + 13, seed + 83) * 0.52;
             let ky = 0.20 + hash2(col_mod + 37, row_mod + 17, seed + 97) * 0.60;
             let dx_k = fx - kx;
-            let dy_k = (fy - ky) * 0.34;
-            let kd = (dx_k * dx_k + dy_k * dy_k).sqrt();
-            // Symmetric outward grain deflection so wood fibers visibly flow AROUND both sides of the knot
-            let knot_wrap = if has_knot { dx_k * (-kd * 8.5).exp() * 3.4 } else { 0.0 };
-            let knot_core = if has_knot { 1.0 - smoothstep(0.025, 0.105, kd) } else { 0.0 };
-            let knot_halo = if has_knot { smoothstep(0.03, 0.09, kd) * (1.0 - smoothstep(0.09, 0.24, kd)) } else { 0.0 };
-            let knot_rings = if has_knot { ((kd * 52.0).sin() * 0.5 + 0.5) * knot_halo } else { 0.0 };
+            let dy_k = (fy - ky) * 0.36;
+            let kd2 = dx_k * dx_k + dy_k * dy_k;
+            let kd = (kd2 + 0.0005).sqrt(); // softened core radius eliminates C0 derivative cusp at knot center
+            // Smooth Gaussian outward grain deflection so fibers flow gently AROUND the knot without folding/pinching
+            let knot_wrap = if has_knot { dx_k * (-kd2 * 38.0).exp() * 2.2 } else { 0.0 };
+            let knot_core = if has_knot { 1.0 - smoothstep(0.032, 0.115, kd) } else { 0.0 };
+            let knot_halo = if has_knot { smoothstep(0.035, 0.095, kd) * (1.0 - smoothstep(0.095, 0.24, kd)) } else { 0.0 };
+            let knot_rings = if has_knot { ((kd * 46.0).sin() * 0.5 + 0.5) * knot_halo } else { 0.0 };
 
             // High-contrast cathedral growth rings + multi-frequency anisotropic wood fibers & fine pores
             let lu = (u + plank_off_u).rem_euclid(1.0);
@@ -150,8 +151,9 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
                 - pores * 0.16 - knot_core * 0.72 - knot_rings * 0.34 - knot_halo * 0.18
             );
             let tv = lerp_f32(0.02, board_tv, plank_mask);
-            // Recessed V-groove height (0.03 in joints vs 0.62..0.92 on beveled plank surface)
-            let board_h = clamp01(0.68 + (ring - 0.5) * 0.24 + (fiber_hi - 0.5) * 0.22 - pores * 0.14 - knot_core * 0.26 + knot_rings * 0.14);
+            // Smooth height around knots (damp high-freq ring relief inside knot core so NormalMap never pinches!)
+            let smooth_ring = lerp_f32(ring, 0.5, knot_core * 0.85);
+            let board_h = clamp01(0.68 + (smooth_ring - 0.5) * 0.22 + (fiber_hi - 0.5) * 0.20 - pores * 0.13 - knot_core * 0.14 + knot_rings * 0.025);
             let h = lerp_f32(0.03, board_h, plank_mask);
             let board_rough = clamp01(0.44 + (1.0 - ring) * 0.28 + pores * 0.18 + knot_core * 0.22);
             let rough = lerp_f32(0.95, board_rough, plank_mask);

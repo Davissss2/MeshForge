@@ -26,10 +26,12 @@ pub struct PbrAssetIds {
     pub normal_map: String,
     pub roughness_map: String,
     pub metalness_map: String,
+    pub fbx_path: String,
+    pub alpha_mode: String, // "Overlay" (default) | "Transparency"
 }
 
 /// Generates a production-ready Roblox Studio Luau script that instantiates a persistent
-/// MeshPart/Model (via uploaded GLB Model AssetId or Studio Import 3D) and binds a full
+/// MeshPart/Model (via uploaded FBX/GLB Model AssetId or Studio Import 3D `.fbx`) and binds a full
 /// PBR `SurfaceAppearance` (ColorMap, NormalMap, RoughnessMap, MetalnessMap) — zero EditableMesh!
 pub fn build_roblox_meshpart_luau(
     engine: &SceneEngine,
@@ -45,20 +47,38 @@ pub fn build_roblox_meshpart_luau(
     let mname = safe_name(if model_name.is_empty() { "MeshForgeModel" } else { model_name });
     let sc = scale.clamp(0.1, 10.0);
     let obj_cnt = engine.state.objects.iter().filter(|o| o.visible).count();
+    let alpha_enum = match pbr.alpha_mode.trim().to_lowercase().as_str() {
+        "transparency" | "alpha" => "Enum.AlphaMode.Transparency",
+        _ => "Enum.AlphaMode.Overlay",
+    };
 
     let header = if polaris_module {
-        "--!strict\n-- MeshForge AAA Roblox MeshPart + SurfaceAppearance Polaris Module\nlocal AssetBuilder = {}\n\nfunction AssetBuilder.Spawn(parent: Instance?): Model\n"
+        "--!strict\n-- MeshForge AAA Roblox FBX/MeshPart + SurfaceAppearance PBR Polaris Module\nlocal AssetBuilder = {}\n\nlocal function _applyPbr(part: MeshPart, col: string, nrm: string, rgh: string, met: string)\n\tif col == \"\" and nrm == \"\" and rgh == \"\" and met == \"\" then return end\n\tlocal sa = part:FindFirstChildOfClass(\"SurfaceAppearance\") or Instance.new(\"SurfaceAppearance\")\n\tsa.Name = \"MeshForgePBR\"\n\tsa.AlphaMode = "
+            .to_string()
+            + alpha_enum
+            + "\n\tif col ~= \"\" then sa.ColorMap = col end\n\tif nrm ~= \"\" then sa.NormalMap = nrm end\n\tif rgh ~= \"\" then sa.RoughnessMap = rgh end\n\tif met ~= \"\" then sa.MetalnessMap = met end\n\tsa.Parent = part\nend\n\nfunction AssetBuilder.ApplyPBR(target: Instance, overrides: { ColorMap: string?, NormalMap: string?, RoughnessMap: string?, MetalnessMap: string? }?): number\n\tlocal c = (overrides and overrides.ColorMap) or "
+            + &luau_str(&pbr.color_map)
+            + "\n\tlocal n = (overrides and overrides.NormalMap) or "
+            + &luau_str(&pbr.normal_map)
+            + "\n\tlocal r = (overrides and overrides.RoughnessMap) or "
+            + &luau_str(&pbr.roughness_map)
+            + "\n\tlocal m = (overrides and overrides.MetalnessMap) or "
+            + &luau_str(&pbr.metalness_map)
+            + "\n\tlocal count = 0\n\tif target:IsA(\"MeshPart\") then _applyPbr(target, c, n, r, m); return 1 end\n\tfor _, d in ipairs(target:GetDescendants()) do\n\t\tif d:IsA(\"MeshPart\") then _applyPbr(d, c, n, r, m); count += 1 end\n\tend\n\treturn count\nend\n\nfunction AssetBuilder.Spawn(parent: Instance?): Model\n"
     } else {
-        "-- MeshForge AAA Roblox 3D Model Assembler (Persistent MeshPart + SurfaceAppearance PBR)\n"
+        "-- MeshForge AAA Roblox 3D Model Assembler (Persistent FBX/MeshPart + SurfaceAppearance PBR)\n".to_string()
     };
 
     let body = format!(
-        r#"{header}-- Model: {mname} | Objects: {obj_cnt} | GLB: {glb}
+        r#"{header}-- Model: {mname} | Objects: {obj_cnt} | FBX: {fbx} | GLB: {glb}
 local InsertService = game:GetService("InsertService")
 local AssetService = game:GetService("AssetService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Selection = game:GetService("Selection")
 
 local MODEL_NAME = {mname_q}
+local FBX_PATH = {fbx_q}
+local GLB_PATH = {glb_q}
 local MESH_ASSET_ID = {mesh_q}
 local COLOR_MAP = {col_q}
 local NORMAL_MAP = {nrm_q}
@@ -68,6 +88,22 @@ local TARGET_NAME = {tgt_q}
 local ATTACH_PART = {att_q}
 local SPAWN_POS = Vector3.new({px:.2}, {py:.2}, {pz:.2})
 local SCALE = {sc:.3}
+
+-- Optional fallback lookup in Polaris Shared/AssetIds.luau when IDs are managed centrally
+do
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local aidMod = shared and shared:FindFirstChild("AssetIds")
+    if aidMod and aidMod:IsA("ModuleScript") then
+        local ok, tbl = pcall(require, aidMod)
+        if ok and type(tbl) == "table" then
+            if MESH_ASSET_ID == "" and type(tbl[MODEL_NAME .. "_Mesh"]) == "string" then MESH_ASSET_ID = tbl[MODEL_NAME .. "_Mesh"] end
+            if COLOR_MAP == "" and type(tbl[MODEL_NAME .. "_Color"]) == "string" then COLOR_MAP = tbl[MODEL_NAME .. "_Color"] end
+            if NORMAL_MAP == "" and type(tbl[MODEL_NAME .. "_Normal"]) == "string" then NORMAL_MAP = tbl[MODEL_NAME .. "_Normal"] end
+            if ROUGHNESS_MAP == "" and type(tbl[MODEL_NAME .. "_Roughness"]) == "string" then ROUGHNESS_MAP = tbl[MODEL_NAME .. "_Roughness"] end
+            if METALNESS_MAP == "" and type(tbl[MODEL_NAME .. "_Metalness"]) == "string" then METALNESS_MAP = tbl[MODEL_NAME .. "_Metalness"] end
+        end
+    end
+end
 
 local function extractNumericId(raw: string): number?
     local digits = string.match(raw, "%d+")
@@ -80,7 +116,7 @@ local function applySurfaceAppearance(part: MeshPart)
     end
     local sa = part:FindFirstChildOfClass("SurfaceAppearance") or Instance.new("SurfaceAppearance")
     sa.Name = "MeshForgePBR"
-    sa.AlphaMode = Enum.AlphaMode.Overlay
+    sa.AlphaMode = {alpha_enum}
     if COLOR_MAP ~= "" then sa.ColorMap = COLOR_MAP end
     if NORMAL_MAP ~= "" then sa.NormalMap = NORMAL_MAP end
     if ROUGHNESS_MAP ~= "" then sa.RoughnessMap = ROUGHNESS_MAP end
@@ -89,12 +125,11 @@ local function applySurfaceAppearance(part: MeshPart)
 end
 
 local mountParent = {mount_parent}
-local existing = mountParent:FindFirstChild(MODEL_NAME)
-if existing then existing:Destroy() end
-
 local model: Model
 local numId = extractNumericId(MESH_ASSET_ID)
 if numId then
+    local existing = mountParent:FindFirstChild(MODEL_NAME)
+    if existing then existing:Destroy() end
     local ok, loaded = pcall(function() return InsertService:LoadAsset(numId) end)
     if ok and loaded then
         loaded.Name = MODEL_NAME
@@ -112,11 +147,30 @@ if numId then
         end
     end
 else
-    -- Locate already-imported GLB Model in Workspace/Selection or create placeholder container
-    model = Instance.new("Model")
-    model.Name = MODEL_NAME
-    model:SetAttribute("ImportGLB", {glb_q})
-    warn("[MeshForge] No uploaded mesh_id yet. Import " .. {glb_q} .. " via Studio Import 3D or pass upload_mesh=true.")
+    -- Locate already-imported FBX/GLB Model or MeshPart in Selection / Workspace / ReplicatedStorage
+    local found: Instance? = nil
+    for _, sel in ipairs(Selection:Get()) do
+        if sel.Name == MODEL_NAME and (sel:IsA("Model") or sel:IsA("MeshPart")) then found = sel; break end
+    end
+    if not found then
+        found = mountParent:FindFirstChild(MODEL_NAME)
+            or workspace:FindFirstChild(MODEL_NAME, true)
+            or ReplicatedStorage:FindFirstChild(MODEL_NAME, true)
+    end
+    if found and found:IsA("Model") then
+        model = if found.Parent == mountParent then found else found:Clone()
+    elseif found and found:IsA("MeshPart") then
+        model = Instance.new("Model")
+        model.Name = MODEL_NAME
+        local mp = found:Clone()
+        mp.Parent = model
+    else
+        model = Instance.new("Model")
+        model.Name = MODEL_NAME
+        model:SetAttribute("ImportFBX", FBX_PATH)
+        model:SetAttribute("ImportGLB", GLB_PATH)
+        warn("[MeshForge] No uploaded mesh_id yet. Import " .. (if FBX_PATH ~= "" then FBX_PATH else GLB_PATH) .. " via Studio Import 3D or pass upload_mesh=true.")
+    end
 end
 
 local meshParts: {{ MeshPart }} = {{}}
@@ -168,7 +222,9 @@ end
         header = header,
         mname = mname,
         obj_cnt = obj_cnt,
+        fbx = pbr.fbx_path,
         glb = glb_path,
+        fbx_q = luau_str(&pbr.fbx_path),
         glb_q = luau_str(glb_path),
         mname_q = luau_str(&mname),
         mesh_q = luau_str(&pbr.mesh_id),
@@ -176,6 +232,7 @@ end
         nrm_q = luau_str(&pbr.normal_map),
         rgh_q = luau_str(&pbr.roughness_map),
         met_q = luau_str(&pbr.metalness_map),
+        alpha_enum = alpha_enum,
         tgt_q = luau_str(target_npc),
         att_q = luau_str(attach_part),
         px = spawn_pos[0], py = spawn_pos[1], pz = spawn_pos[2],
