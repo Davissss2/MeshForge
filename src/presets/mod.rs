@@ -58,6 +58,8 @@ pub fn list_presets() -> Vec<(&'static str, &'static str)> {
         ("armory_342", "Pixel Armory #342: Precision railgun sniper with crimson rails & scope"),
         ("armory_345", "Pixel Armory #345: Royal red & gold ornate siege cannon"),
         ("armory_390", "Pixel Armory #390: Sleek navy/silver anti-materiel sniper rifle"),
+        ("lucky_clover", "Glowing 4-leaf emerald clover 3D icon for Roblox Simulator stores & buffs"),
+        ("shop_basket", "Chunky red 3D shopping basket icon for game store headers"),
     ]
 }
 

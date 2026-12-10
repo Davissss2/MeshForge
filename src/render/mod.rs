@@ -5,7 +5,7 @@ mod raster;
 mod shade;
 mod shadow;
 
-pub use gif::render_anim_gif;
+pub use gif::{encode_animated_gif, render_anim_gif};
 
 use std::collections::HashMap;
 use std::sync::Arc;

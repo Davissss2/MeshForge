@@ -117,6 +117,41 @@ box scope_b 0.24,0.24,0.82 @0,0.48,-0.24 m=navy parent=gun
 box scope_f 0.30,0.30,0.22 @0,0.48,0.22 m=optic_blue parent=gun
 cam @-3.65,0.46,3.55 -> 0.0,0.06,0.18 fov=38 roll=4"#),
 
+        "lucky_clover" => Some(r#"clear; env icon
+mat leaf_hi #4aff26 e=#44ff20 ei=0.55 shade=unlit bloom=0.30 outline=0.042 tex=px:#082806,#b8ff58,#4aff26,#1ed414,#0d880a|00000000/11111111/22222222*2/33333333*2/44444444/00000000
+mat leaf_mid #24e216 e=#22d814 ei=0.40 shade=unlit bloom=0.20 outline=0.040
+mat leaf_core #d8ff64 e=#d8ff64 ei=0.95 shade=unlit bloom=0.40 outline=0.014
+mat stem #169810 shade=unlit bloom=0 outline=0.036
+pivot cl @0,0.06,0 r=0,0,8
+sphere l1a 0.56,14 @-0.46,0.52,0.0 s=1.0,1.08,0.48 m=leaf_hi parent=cl
+sphere l1b 0.44,12 @-0.18,0.68,0.02 s=1.0,1.0,0.46 m=leaf_hi parent=cl
+sphere l2a 0.56,14 @0.46,0.52,0.0 s=1.0,1.08,0.48 m=leaf_hi parent=cl
+sphere l2b 0.44,12 @0.18,0.68,0.02 s=1.0,1.0,0.46 m=leaf_hi parent=cl
+sphere l3a 0.56,14 @-0.48,-0.32,0.0 s=1.08,0.96,0.48 m=leaf_mid parent=cl
+sphere l3b 0.44,12 @-0.22,-0.54,0.02 s=1.0,1.0,0.46 m=leaf_mid parent=cl
+sphere l4a 0.56,14 @0.48,-0.32,0.0 s=1.08,0.96,0.48 m=leaf_mid parent=cl
+sphere l4b 0.44,12 @0.22,-0.54,0.02 s=1.0,1.0,0.46 m=leaf_mid parent=cl
+sphere core 0.36,12 @0,0.08,0.12 s=1.0,1.0,0.52 m=leaf_core parent=cl
+box stem_a 0.20,0.62,0.20 @0.02,-0.88,-0.04 r=0,0,-12 m=stem parent=cl
+box stem_b 0.22,0.34,0.20 @0.16,-1.18,-0.04 r=0,0,-32 m=stem parent=cl
+cam @0.0,0.06,3.55 -> 0.0,0.0,0.0 fov=38 roll=0"#),
+
+        "shop_basket" => Some(r#"clear; env icon
+mat red_body #ef202c shade=unlit bloom=0 outline=0.044 tex=px:#20060a,#ff585c,#ef202c,#b8121c,#740810|00000000/11111111/22222222*2/33333333*2/44444444/00000000
+mat red_rim #ff4048 shade=unlit bloom=0 outline=0.042
+mat slit #6e0a12 shade=unlit bloom=0 outline=0.016
+mat handle_dark #3a4052 shade=unlit bloom=0 outline=0.038
+pivot bk @0,-0.08,0 r=10,-28,4
+box base 1.32,0.84,0.94 @0,-0.22,0 m=red_body parent=bk
+box rim 1.56,0.24,1.14 @0,0.28,0 m=red_rim parent=bk
+box slit1 0.14,0.48,0.98 @-0.38,-0.20,0 m=slit parent=bk
+box slit2 0.14,0.48,0.98 @0.0,-0.20,0 m=slit parent=bk
+box slit3 0.14,0.48,0.98 @0.38,-0.20,0 m=slit parent=bk
+box h_l 0.16,0.66,0.16 @-0.56,0.62,0.0 r=0,0,-16 m=handle_dark parent=bk
+box h_r 0.16,0.66,0.16 @0.56,0.62,0.0 r=0,0,16 m=handle_dark parent=bk
+box h_top 0.96,0.18,0.18 @0,0.92,0.0 m=handle_dark parent=bk
+cam @0.0,0.42,3.45 -> 0.0,0.10,0.0 fov=38 roll=0"#),
+
         _ => None,
     }
 }
