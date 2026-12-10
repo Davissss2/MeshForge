@@ -140,3 +140,91 @@ pub(super) fn load_external_image_maps(recipe: &TextureRecipe) -> TextureMaps {
         nearest: recipe.nearest,
     }
 }
+
+/// Auto-PBR generator from 1 seamless Nano Banana PNG (`pbr_from_albedo`):
+/// Generates Color (with optional baked mesh AO), NormalMap (Sobel), RoughnessMap, and AO PNGs in <0.2s.
+pub fn generate_pbr_from_albedo_png(
+    albedo_path: &str,
+    out_prefix: &str,
+    bump: f32,
+    rough_min: f32,
+    rough_max: f32,
+    mesh_for_ao: Option<&crate::mesh::Mesh>,
+) -> Result<serde_json::Value, String> {
+    let (w, h, mut albedo) = load_png_file(albedo_path)
+        .ok_or_else(|| format!("Failed decoding PNG albedo: {}", albedo_path))?;
+    let normal = sobel_normal_from_albedo(&albedo, w, h, bump);
+
+    // Roughness from local luminance + micro-contrast variance
+    let (wu, hu) = (w as usize, h as usize);
+    let rmin = rough_min.clamp(0.05, 0.98);
+    let rmax = rough_max.clamp(rmin + 0.02, 1.0);
+    let mut roughness = vec![0u8; wu * hu * 4];
+    let mut cavity_ao = vec![0u8; wu * hu * 4];
+    for y in 0..hu {
+        let ym = if y == 0 { hu - 1 } else { y - 1 };
+        let yp = if y + 1 == hu { 0 } else { y + 1 };
+        for x in 0..wu {
+            let xm = if x == 0 { wu - 1 } else { x - 1 };
+            let xp = if x + 1 == wu { 0 } else { x + 1 };
+            let lum_at = |ix: usize, iy: usize| -> f32 {
+                let p = (iy * wu + ix) * 4;
+                (albedo[p] as f32 * 0.299 + albedo[p + 1] as f32 * 0.587 + albedo[p + 2] as f32 * 0.114) / 255.0
+            };
+            let lc = lum_at(x, y);
+            let lavg = 0.25 * (lum_at(xm, y) + lum_at(xp, y) + lum_at(x, ym) + lum_at(x, yp));
+            let detail = (lc - lavg).abs() * 2.5;
+            let r_f = (rmax - lc * (rmax - rmin) + detail * 0.18).clamp(rmin, rmax);
+            let rv = (r_f * 255.0).round() as u8;
+            let p = (y * wu + x) * 4;
+            roughness[p] = rv; roughness[p + 1] = rv; roughness[p + 2] = rv; roughness[p + 3] = 255;
+
+            // Cavity AO: darker recessed regions relative to local neighborhood
+            let cav = (0.72 + (lc - lavg + 0.14) * 1.4).clamp(0.35, 1.0);
+            let av = (cav * 255.0).round() as u8;
+            cavity_ao[p] = av; cavity_ao[p + 1] = av; cavity_ao[p + 2] = av; cavity_ao[p + 3] = 255;
+        }
+    }
+
+    // Optional UV-space 3D mesh AO bake multiplied into AO & subtly into Albedo
+    let mut baked_mesh_ao = false;
+    if let Some(mesh) = mesh_for_ao {
+        if !mesh.positions.is_empty() && !mesh.uvs.is_empty() {
+            let ao_res = w.min(h).clamp(128, 1024);
+            let raw_ao = crate::mesh::bake_mesh_ao_rgba(mesh, ao_res);
+            let mesh_ao = resample_rgba_nn(&raw_ao, ao_res, ao_res, w, h);
+            for i in (0..cavity_ao.len()).step_by(4) {
+                let comb = ((cavity_ao[i] as f32 / 255.0) * (mesh_ao[i] as f32 / 255.0)).clamp(0.15, 1.0);
+                let cv = (comb * 255.0).round() as u8;
+                cavity_ao[i] = cv; cavity_ao[i + 1] = cv; cavity_ao[i + 2] = cv;
+                let a_mul = 0.65 + 0.35 * (mesh_ao[i] as f32 / 255.0);
+                albedo[i] = (albedo[i] as f32 * a_mul).round().clamp(0.0, 255.0) as u8;
+                albedo[i + 1] = (albedo[i + 1] as f32 * a_mul).round().clamp(0.0, 255.0) as u8;
+                albedo[i + 2] = (albedo[i + 2] as f32 * a_mul).round().clamp(0.0, 255.0) as u8;
+            }
+            baked_mesh_ao = true;
+        }
+    }
+
+    let p_col = format!("{}_Color.png", out_prefix);
+    let p_nrm = format!("{}_Normal.png", out_prefix);
+    let p_rgh = format!("{}_Roughness.png", out_prefix);
+    let p_ao = format!("{}_AO.png", out_prefix);
+    if let Some(par) = std::path::Path::new(&p_col).parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = fs::create_dir_all(par);
+    }
+    fs::write(&p_col, super::encode_png(w, h, &albedo)).map_err(|e| e.to_string())?;
+    fs::write(&p_nrm, super::encode_png(w, h, &normal)).map_err(|e| e.to_string())?;
+    fs::write(&p_rgh, super::encode_png(w, h, &roughness)).map_err(|e| e.to_string())?;
+    fs::write(&p_ao, super::encode_png(w, h, &cavity_ao)).map_err(|e| e.to_string())?;
+
+    Ok(serde_json::json!({
+        "width": w,
+        "height": h,
+        "color": p_col,
+        "normal": p_nrm,
+        "roughness": p_rgh,
+        "ao": p_ao,
+        "baked_mesh_ao": baked_mesh_ao,
+    }))
+}

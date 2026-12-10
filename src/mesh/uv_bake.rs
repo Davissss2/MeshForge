@@ -133,35 +133,79 @@ struct Island {
     area_2d: f32,
 }
 
-fn try_shelf_pack(islands: &[Island], order: &[usize], scale: f32, margin: f32) -> Option<Vec<(f32, f32, bool)>> {
+/// MaxRects Best-Short-Side-Fit (BSSF) 2D packer for dense >= 60% UV island utilization.
+fn try_maxrects_pack(islands: &[Island], order: &[usize], scale: f32, margin: f32) -> Option<Vec<(f32, f32, bool)>> {
     let mut placements = vec![(0.0f32, 0.0f32, false); islands.len()];
-    let mut cx = margin;
-    let mut cy = margin;
-    let mut row_h = 0.0f32;
+    let mut free: Vec<[f32; 4]> = vec![[margin, margin, 1.0 - margin, 1.0 - margin]];
     for &idx in order {
         let isl = &islands[idx];
-        let mut rw = isl.w * scale;
-        let mut rh = isl.h * scale;
-        let mut rotated = false;
-        // Prefer horizontal orientation (wider than tall) for tighter shelf packing
-        if rh > rw && rw <= 1.0 - 2.0 * margin {
-            std::mem::swap(&mut rw, &mut rh);
-            rotated = true;
+        let bw = isl.w * scale + margin;
+        let bh = isl.h * scale + margin;
+        let mut best_score = (f32::MAX, f32::MAX);
+        let mut best_rect: Option<[f32; 4]> = None;
+        let mut best_rot = false;
+
+        for &fr in &free {
+            if bw <= fr[2] + 1e-5 && bh <= fr[3] + 1e-5 {
+                let l1 = (fr[2] - bw).abs();
+                let l2 = (fr[3] - bh).abs();
+                let score = (l1.min(l2), l1.max(l2));
+                if score < best_score {
+                    best_score = score;
+                    best_rect = Some([fr[0], fr[1], bw, bh]);
+                    best_rot = false;
+                }
+            }
+            if bh <= fr[2] + 1e-5 && bw <= fr[3] + 1e-5 {
+                let l1 = (fr[2] - bh).abs();
+                let l2 = (fr[3] - bw).abs();
+                let score = (l1.min(l2), l1.max(l2));
+                if score < best_score {
+                    best_score = score;
+                    best_rect = Some([fr[0], fr[1], bh, bw]);
+                    best_rot = true;
+                }
+            }
         }
-        if rw + 2.0 * margin > 1.0 || rh + 2.0 * margin > 1.0 {
+        let placed = best_rect?;
+        if placed[0] + placed[2] > 1.0 + 1e-4 || placed[1] + placed[3] > 1.0 + 1e-4 {
             return None;
         }
-        if cx + rw + margin > 1.0 {
-            cx = margin;
-            cy += row_h + margin;
-            row_h = 0.0;
+        placements[idx] = (placed[0], placed[1], best_rot);
+
+        // Split all intersecting free rectangles
+        let mut next_free = Vec::with_capacity(free.len() + 4);
+        let (px0, py0, px1, py1) = (placed[0], placed[1], placed[0] + placed[2], placed[1] + placed[3]);
+        for fr in free {
+            let (fx0, fy0, fx1, fy1) = (fr[0], fr[1], fr[0] + fr[2], fr[1] + fr[3]);
+            if px0 >= fx1 - 1e-6 || px1 <= fx0 + 1e-6 || py0 >= fy1 - 1e-6 || py1 <= fy0 + 1e-6 {
+                next_free.push(fr);
+                continue;
+            }
+            if px0 > fx0 + 1e-5 { next_free.push([fx0, fy0, px0 - fx0, fy1 - fy0]); }
+            if px1 < fx1 - 1e-5 { next_free.push([px1, fy0, fx1 - px1, fy1 - fy0]); }
+            if py0 > fy0 + 1e-5 { next_free.push([fx0, fy0, fx1 - fx0, py0 - fy0]); }
+            if py1 < fy1 - 1e-5 { next_free.push([fx0, py1, fx1 - fx0, fy1 - py1]); }
         }
-        if cy + rh + margin > 1.0 {
-            return None;
+        // Prune free rects completely contained inside another free rect
+        let mut pruned = Vec::with_capacity(next_free.len());
+        for i in 0..next_free.len() {
+            let a = next_free[i];
+            let mut contained = false;
+            for j in 0..next_free.len() {
+                if i == j { continue; }
+                let b = next_free[j];
+                if a[0] >= b[0] - 1e-5 && a[1] >= b[1] - 1e-5
+                    && a[0] + a[2] <= b[0] + b[2] + 1e-5
+                    && a[1] + a[3] <= b[1] + b[3] + 1e-5
+                {
+                    contained = true;
+                    break;
+                }
+            }
+            if !contained { pruned.push(a); }
         }
-        placements[idx] = (cx, cy, rotated);
-        cx += rw + margin;
-        row_h = row_h.max(rh);
+        free = pruned;
     }
     Some(placements)
 }
@@ -271,37 +315,66 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
         islands.push(Island { tris, uv_local: raw_uvs, w, h, area_2d });
     }
 
-    // 3. Sort islands by packed height descending & binary-search optimal packing scale
-    let mut order: Vec<usize> = (0..islands.len()).collect();
-    order.sort_by(|&a, &b| {
-        let ha = islands[a].w.min(islands[a].h);
-        let hb = islands[b].w.min(islands[b].h);
-        hb.partial_cmp(&ha).unwrap_or(std::cmp::Ordering::Equal)
+    // 3. Try two packing sort orders (max-side desc & area desc) with MaxRects BSSF binary search
+    let mut order_side: Vec<usize> = (0..islands.len()).collect();
+    order_side.sort_by(|&a, &b| {
+        let sa = islands[a].w.max(islands[a].h);
+        let sb = islands[b].w.max(islands[b].h);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut order_area: Vec<usize> = (0..islands.len()).collect();
+    order_area.sort_by(|&a, &b| {
+        let aa = islands[a].w * islands[a].h;
+        let ab = islands[b].w * islands[b].h;
+        ab.partial_cmp(&aa).unwrap_or(std::cmp::Ordering::Equal)
     });
 
     let total_box_area: f32 = islands.iter().map(|i| i.w * i.h).sum::<f32>().max(1e-6);
-    let mut lo = 0.0001f32;
-    let mut hi = (1.0 / total_box_area.sqrt()) * 1.4;
-    // Ensure lo fits
-    while try_shelf_pack(&islands, &order, lo, margin).is_none() && lo > 1e-7 {
-        lo *= 0.5;
-    }
-    while try_shelf_pack(&islands, &order, hi, margin).is_some() && hi < 1e5 {
-        hi *= 1.5;
-    }
-    let mut best_scale = lo;
-    let mut best_place = try_shelf_pack(&islands, &order, lo, margin)
-        .unwrap_or_else(|| vec![(0.0, 0.0, false); islands.len()]);
-    for _ in 0..22 {
-        let mid = 0.5 * (lo + hi);
-        if let Some(pl) = try_shelf_pack(&islands, &order, mid, margin) {
-            best_scale = mid;
-            best_place = pl;
-            lo = mid;
-        } else {
-            hi = mid;
+    let mut best_scale = 0.0f32;
+    let mut best_place = vec![(0.0, 0.0, false); islands.len()];
+    for ord in [&order_side, &order_area] {
+        let mut lo = 0.0001f32;
+        let mut hi = (1.0 / total_box_area.sqrt()) * 1.6;
+        while try_maxrects_pack(&islands, ord, lo, margin).is_none() && lo > 1e-7 {
+            lo *= 0.5;
+        }
+        while try_maxrects_pack(&islands, ord, hi, margin).is_some() && hi < 1e5 {
+            hi *= 1.5;
+        }
+        let mut cur_s = lo;
+        let mut cur_p = try_maxrects_pack(&islands, ord, lo, margin)
+            .unwrap_or_else(|| vec![(0.0, 0.0, false); islands.len()]);
+        for _ in 0..20 {
+            let mid = 0.5 * (lo + hi);
+            if let Some(pl) = try_maxrects_pack(&islands, ord, mid, margin) {
+                cur_s = mid;
+                cur_p = pl;
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        if cur_s > best_scale {
+            best_scale = cur_s;
+            best_place = cur_p;
         }
     }
+
+    // Bounded atlas-fill normalization: if one axis is underfilled (e.g. elongated rbox/loft),
+    // gently expand along the underfilled axis (capped to <= 1.55x aspect ratio to preserve crisp texels).
+    let (mut max_u, mut max_v) = (margin, margin);
+    for (isl_idx, isl) in islands.iter().enumerate() {
+        let (ox, oy, rot) = best_place[isl_idx];
+        let (rw, rh) = if rot { (isl.h * best_scale, isl.w * best_scale) } else { (isl.w * best_scale, isl.h * best_scale) };
+        max_u = max_u.max(ox + rw);
+        max_v = max_v.max(oy + rh);
+    }
+    let avail = (1.0 - margin).max(0.5);
+    let raw_su = if max_u > margin + 1e-4 { avail / max_u } else { 1.0 };
+    let raw_sv = if max_v > margin + 1e-4 { avail / max_v } else { 1.0 };
+    let min_s = raw_su.min(raw_sv).max(1.0);
+    let su = raw_su.clamp(1.0, min_s * 1.55);
+    let sv = raw_sv.clamp(1.0, min_s * 1.55);
 
     // 4. Rebuild vertex buffer with clean per-island UVs (zero seam stretch!)
     let mut out = Mesh::new();
@@ -309,14 +382,14 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
     let mut packed_tri_area = 0.0f32;
     for (isl_idx, isl) in islands.iter().enumerate() {
         let (ox, oy, rot) = best_place[isl_idx];
-        packed_tri_area += isl.area_2d * best_scale * best_scale;
+        packed_tri_area += isl.area_2d * best_scale * best_scale * su * sv;
         for (local_ti, &ti) in isl.tris.iter().enumerate() {
             let base = out.positions.len() as u32;
             for k in 0..3 {
                 let vi = mesh.indices[ti * 3 + k] as usize;
                 let lu = isl.uv_local[local_ti][k][0] * best_scale;
                 let lv = isl.uv_local[local_ti][k][1] * best_scale;
-                let (u, v) = if rot { (ox + lv, oy + lu) } else { (ox + lu, oy + lv) };
+                let (u, v) = if rot { ((ox + lv) * su, (oy + lu) * sv) } else { ((ox + lu) * su, (oy + lv) * sv) };
                 out.positions.push(mesh.positions[vi]);
                 out.normals.push(mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]));
                 out.uvs.push([u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)]);

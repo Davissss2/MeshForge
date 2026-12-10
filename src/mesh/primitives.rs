@@ -108,8 +108,8 @@ pub(super) fn make_sphere(r: f32, ws: u32, hs: u32) -> Mesh {
             let b = a + stride;
             let c = b + 1;
             let d = a + 1;
-            if iy != 0 { m.push_tri(a, b, d); }
-            if iy != hs - 1 { m.push_tri(b, c, d); }
+            if iy != 0 { m.push_tri(a, d, b); }
+            if iy != hs - 1 { m.push_tri(b, d, c); }
         }
     }
     m
@@ -178,7 +178,7 @@ pub(super) fn make_torus(r: f32, tube: f32, rseg: u32, tseg: u32) -> Mesh {
     for j in 0..rseg {
         for i in 0..tseg {
             let a = j * stride + i;
-            m.push_quad(a, a + 1, a + stride + 1, a + stride);
+            m.push_quad(a, a + stride, a + stride + 1, a + 1);
         }
     }
     m
@@ -325,6 +325,7 @@ pub(super) fn make_lathe(pts: &[Vec2], seg: u32) -> Mesh {
         }
     }
     m.compute_smooth_normals();
+    super::ensure_outward_winding(&mut m);
     m
 }
 

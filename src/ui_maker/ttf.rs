@@ -22,6 +22,7 @@ struct GlyphContours {
 pub struct TtfFont {
     data: Vec<u8>,
     units_per_em: f32,
+    #[allow(dead_code)]
     ascent: f32,
     loca_is_long: bool,
     num_glyphs: u16,
@@ -306,9 +307,39 @@ impl TtfFont {
         }
     }
 
+    fn cap_height_ratio(&self) -> f32 {
+        let gid = self.glyph_index('H');
+        if gid != 0 {
+            if let Some((start, end)) = self.glyph_range(gid) {
+                if end >= start + 10 {
+                    let ymax = r_i16(&self.data, start + 8).unwrap_or(0) as f32;
+                    if ymax > 10.0 {
+                        return (ymax / self.units_per_em).clamp(0.64, 0.78);
+                    }
+                }
+            }
+        }
+        0.72
+    }
+
     pub fn measure_text(&self, text: &str, px_size: f32) -> i32 {
         let s = px_size / self.units_per_em;
-        let w: f32 = text.chars().map(|ch| self.advance_width(self.glyph_index(ch)) * s).sum();
+        let sym_font = resolve_symbol_fallback_ttf();
+        let w: f32 = text.chars().map(|ch| {
+            let gid = self.glyph_index(ch);
+            if gid != 0 || ch == ' ' {
+                self.advance_width(gid) * s
+            } else if let Some(ref sf) = sym_font {
+                let sgid = sf.glyph_index(ch);
+                if sgid != 0 {
+                    sf.advance_width(sgid) * (px_size / sf.units_per_em)
+                } else {
+                    super::font::unicode_symbol_advance(ch, px_size)
+                }
+            } else {
+                super::font::unicode_symbol_advance(ch, px_size)
+            }
+        }).sum();
         w.round() as i32
     }
 
@@ -322,15 +353,33 @@ impl TtfFont {
         fg: [u8; 3],
         outline: [u8; 3],
     ) {
-        let s = px_size / self.units_per_em;
-        let baseline_y = y0 as f32 + self.ascent * s * 0.92;
+        let cap_h = self.cap_height_ratio() * px_size;
+        let baseline_y = y0 as f32 + cap_h;
         let mut cursor_x = x0 as f32;
-        let stroke_r = (px_size * 0.065).clamp(1.2, 3.2);
+        let sym_font = resolve_symbol_fallback_ttf();
 
         for ch in text.chars() {
             let gid = self.glyph_index(ch);
-            let adv = self.advance_width(gid) * s;
-            if let Some(gc) = self.decode_glyph(gid, 0) {
+            if ch == ' ' {
+                cursor_x += self.advance_width(gid) * (px_size / self.units_per_em);
+                continue;
+            }
+            let (font_ref, use_gid) = if gid != 0 {
+                (Some(self), gid)
+            } else if let Some(ref sf) = sym_font {
+                let sgid = sf.glyph_index(ch);
+                if sgid != 0 { (Some(sf.as_ref()), sgid) } else { (None, 0) }
+            } else {
+                (None, 0)
+            };
+            let Some(f) = font_ref else {
+                cursor_x += super::font::draw_unicode_symbol_fallback(canvas, cursor_x, y0 as f32, cap_h, px_size, ch, fg, outline);
+                continue;
+            };
+            let s = px_size / f.units_per_em;
+            let stroke_r = (px_size * 0.065).clamp(1.2, 3.2);
+            let adv = f.advance_width(use_gid) * s;
+            if let Some(gc) = f.decode_glyph(use_gid, 0) {
                 let mut edges: Vec<(f32, f32, f32, f32)> = Vec::new();
                 let (mut mn_x, mut mx_x, mut mn_y, mut mx_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
                 let mut push_seg = |ax: f32, ay: f32, bx: f32, by: f32| {
@@ -545,4 +594,26 @@ pub(super) fn resolve_ttf_font(style: &str) -> Option<Arc<TtfFont>> {
         g.insert(key.to_string(), loaded.clone());
     }
     loaded
+}
+
+fn resolve_symbol_fallback_ttf() -> Option<Arc<TtfFont>> {
+    static SYM_FONT: OnceLock<Option<Arc<TtfFont>>> = OnceLock::new();
+    SYM_FONT.get_or_init(|| {
+        let candidates = [
+            r"C:\Windows\Fonts\seguisym.ttf",
+            r"C:\Windows\Fonts\arialuni.ttf",
+            r"C:\Windows\Fonts\seguiemj.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/System/Library/Fonts/Apple Symbols.ttf",
+        ];
+        for p in candidates {
+            if let Ok(bytes) = std::fs::read(p) {
+                if let Some(f) = TtfFont::from_bytes(bytes) {
+                    return Some(Arc::new(f));
+                }
+            }
+        }
+        None
+    }).clone()
 }

@@ -5,6 +5,7 @@ mod roblox_anim;
 mod roblox_model;
 mod roblox_plugin;
 mod roblox_vfx;
+mod roblox_vfx_pack;
 mod shaders;
 
 pub use blender_bridge::{build_blender_bridge_py, build_roblox_meshpart_luau, PbrAssetIds};
@@ -20,6 +21,7 @@ pub use roblox_anim::{
 pub use roblox_model::export_scene_roblox_model_luau;
 pub use roblox_plugin::build_unified_roblox_plugin_luau;
 pub use roblox_vfx::export_scene_roblox_vfx_luau;
+pub use roblox_vfx_pack::{build_roblox_vfx_pack_luau, RobloxVfxPackOptions};
 #[cfg(test)]
 pub use shaders::generate_unreal_vfx_hlsl;
 

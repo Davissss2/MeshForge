@@ -485,6 +485,18 @@ pub struct UiLayer {
     pub roblox_path: Option<String>, // exact dotted path for patch/restyle mode (e.g. "HUD.Currencies.CoinsRow")
     #[serde(default)]
     pub active: Option<bool>, // explicit Roblox GuiObject.Active override (non-interactive panels default false)
+    #[serde(default)]
+    pub scroll: String, // "" | "y" | "x" | "xy" -> native ScrollingFrame with AutomaticCanvasSize
+    #[serde(default)]
+    pub layout_kind: String, // "" | "hstack" | "vstack" | "grid" -> native UIListLayout / UIGridLayout
+    #[serde(default)]
+    pub layout_cols: u32, // column count for UIGridLayout
+    #[serde(default)]
+    pub layout_gap: u32, // gap px converted to Scale padding in UIListLayout/UIGridLayout
+    #[serde(default)]
+    pub layout_pad: u32, // inner pad px converted to UIPadding Scale
+    #[serde(default)]
+    pub component_name: Option<String>, // reusable component factory name (`component <Name>`)
 }
 
 impl UiLayer {
@@ -533,6 +545,12 @@ impl UiLayer {
             asset_id: None,
             roblox_path: None,
             active: None,
+            scroll: String::new(),
+            layout_kind: String::new(),
+            layout_cols: 0,
+            layout_gap: 0,
+            layout_pad: 0,
+            component_name: None,
         }
     }
 }

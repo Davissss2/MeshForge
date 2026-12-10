@@ -155,7 +155,7 @@ pub(super) fn prepare_vfx_layers(stack: &VfxStack, t: f32) -> Vec<PreparedVfxLay
             polar: layer.polar,
             warp: if blend == VfxBlend::Distort { 0.0 } else { layer.warp },
             erode: layer.erode,
-            thresh: local_u * layer.erode * 0.90,
+            thresh: smoothstep(0.42, 1.0, local_u) * layer.erode * 0.92,
             edge_glow: layer.edge_glow,
             intensity: layer.intensity,
             opacity: layer.opacity,
@@ -301,17 +301,22 @@ pub(super) fn eval_prepared_pattern(
             clamp01((arms * 0.65 + n * 0.55) * mask)
         }
         VfxPattern::Flames => {
-            // Double-domain curl-fluid warp for silky stylized anime flames & smoke wisps (zero rigid cells!)
-            let qx = fbm(su + 1.3, sv + 0.7 - t * 0.6, 3, layer.seed + 19) - 0.5;
-            let qy = fbm(su - 2.1, sv + 1.9 - t * 0.8, 3, layer.seed + 37) - 0.5;
-            let wx = su + qx * 1.45;
-            let wy = sv + qy * 1.45;
+            // Double-domain curl-fluid warp for organic turbulent flames filling 60-75% of cell
+            let qx = fbm(su + 1.3, sv + 0.7 - t * 0.9, 3, layer.seed + 19) - 0.5;
+            let qy = fbm(su - 2.1, sv + 1.9 - t * 1.1, 3, layer.seed + 37) - 0.5;
+            let wx = su + qx * 1.65;
+            let wy = sv + qy * 1.65;
             let n = if tx > 0 { fbm_tile(wx, wy, tx, 0, 4, layer.seed) } else { fbm(wx, wy, 4, layer.seed) };
-            let wisp = fbm(wx * 1.85 + qy * 0.9, wy * 1.4 - t * 1.15, 3, layer.seed + 7);
-            let billow = smoothstep(0.24, 0.86, n * 0.68 + wisp * 0.44);
-            let vertical = (1.0 - smoothstep(0.10, 0.94, raw_v)).max(0.0).powf(0.88) * smoothstep(0.02, 0.18, raw_v);
-            let side = if tx > 0 { 1.0 } else { 1.0 - smoothstep(0.18, 0.48, (raw_u - 0.5).abs()) };
-            clamp01(billow * vertical * (0.18 + 0.82 * side) * 1.32)
+            let wisp = fbm(wx * 2.1 + qy * 1.1, wy * 1.6 - t * 1.45, 3, layer.seed + 7);
+            let billow = smoothstep(0.18, 0.80, n * 0.65 + wisp * 0.48);
+            // Turbulent organic radial envelope (replaces static smooth Gaussian disc!)
+            let dx = raw_u - 0.5;
+            let dy = raw_v - 0.54;
+            let r = (dx * dx + dy * dy).sqrt() * 2.0;
+            let turb_r = r + (n - 0.5) * 0.48 + (wisp - 0.5) * 0.34;
+            let env = (1.0 - smoothstep(0.28, 0.96, turb_r)).max(0.0);
+            let core_boost = (1.0 - smoothstep(0.0, 0.55, turb_r)).powf(1.35) * 0.55;
+            clamp01((billow * 0.92 + core_boost) * env * 1.45)
         }
         VfxPattern::Sparks => {
             let streak = ridged(su * 2.2, sv * 0.45 - t * 1.4, 3, layer.seed);
@@ -359,11 +364,11 @@ pub(super) fn eval_prepared_pattern(
             clamp01(web.powf(1.25))
         }
         VfxPattern::Plasma => {
-            let qx = fbm_tile(su, sv, tx, 0, 3, layer.seed);
-            let qy = fbm_tile(su + 2.0, sv + 1.3 - t * 0.8, tx, 0, 3, layer.seed + 19);
-            let p = fbm_tile(su + qx * 1.8, sv + qy * 1.8 - t * 0.5, tx, 0, 4, layer.seed + 43);
-            let r = ridged_tile(su + qx * 1.4, sv + qy * 1.4, tx, 0, 3, layer.seed + 71);
-            clamp01(smoothstep(0.28, 0.88, p * 0.6 + r * 0.55))
+            let qx = if tx > 0 { fbm_tile(su, sv, tx, 0, 3, layer.seed) } else { fbm(su, sv, 3, layer.seed) };
+            let qy = if tx > 0 { fbm_tile(su + 2.0, sv + 1.3 - t * 0.8, tx, 0, 3, layer.seed + 19) } else { fbm(su + 2.0, sv + 1.3 - t * 0.8, 3, layer.seed + 19) };
+            let p = if tx > 0 { fbm_tile(su + qx * 1.8, sv + qy * 1.8 - t * 0.5, tx, 0, 4, layer.seed + 43) } else { fbm(su + qx * 1.8, sv + qy * 1.8 - t * 0.5, 4, layer.seed + 43) };
+            let r = if tx > 0 { ridged_tile(su + qx * 1.4, sv + qy * 1.4, tx, 0, 3, layer.seed + 71) } else { ridged(su + qx * 1.4, sv + qy * 1.4, 3, layer.seed + 71) };
+            clamp01(smoothstep(0.24, 0.84, p * 0.6 + r * 0.55))
         }
         VfxPattern::Starburst => {
             let dx = u - 0.5;

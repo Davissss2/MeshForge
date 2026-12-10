@@ -492,6 +492,33 @@ impl SceneEngine {
     pub fn audit_scene_autofix(&mut self) -> Value {
         let initial = self.audit_scene_internal(&[]);
         let mut applied: Vec<String> = Vec::new();
+        // 1. Safe auto-fix inverted closed winding (`fix_winding`)
+        if let Some(inv) = initial.get("inverted_winding").and_then(|v| v.as_array()) {
+            for item in inv {
+                if let Some(s) = item.as_str() {
+                    let oid = s.split_whitespace().next().unwrap_or("");
+                    if !oid.is_empty() {
+                        let cmd = format!("mod {} fix_winding", oid);
+                        let _ = self.exec(&cmd);
+                        applied.push(cmd);
+                    }
+                }
+            }
+        }
+        // 2. Safe auto-fix poor/degenerate UVs (`uv:smart` >= 60%)
+        if let Some(buvs) = initial.get("bad_uvs").and_then(|v| v.as_array()) {
+            for item in buvs {
+                if let Some(s) = item.as_str() {
+                    let oid = s.split_whitespace().next().unwrap_or("");
+                    if !oid.is_empty() {
+                        let cmd = format!("mod {} uv:smart", oid);
+                        let _ = self.exec(&cmd);
+                        applied.push(cmd);
+                    }
+                }
+            }
+        }
+        // 3. Safe rigid group ground & camera framing
         let has_floating = initial.get("floating").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
         let has_oov = initial.get("out_of_view").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
         if has_floating {

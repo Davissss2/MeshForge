@@ -3,6 +3,7 @@ mod noise;
 mod patterns;
 mod pixel_png;
 
+pub use img_tex::generate_pbr_from_albedo_png;
 pub use noise::{hex_to_rgb, hex_to_rgb_f32};
 pub use pixel_png::{crc32, encode_png};
 
@@ -318,10 +319,22 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
                         let lidx = ly * size + x;
                         h_c[lidx] = h;
                         let p4 = lidx * 4;
-                        alb_c[p4] = lerp_f32(c1[0] as f32, c2[0] as f32, t).round() as u8;
-                        alb_c[p4 + 1] = lerp_f32(c1[1] as f32, c2[1] as f32, t).round() as u8;
-                        alb_c[p4 + 2] = lerp_f32(c1[2] as f32, c2[2] as f32, t).round() as u8;
-                        alb_c[p4 + 3] = 255;
+                        if matches!(kind, TexPattern::Wood) {
+                            let l1 = 0.299 * c1[0] as f32 + 0.587 * c1[1] as f32 + 0.114 * c1[2] as f32;
+                            let l2 = 0.299 * c2[0] as f32 + 0.587 * c2[1] as f32 + 0.114 * c2[2] as f32;
+                            let (dark_c, light_c) = if l1 <= l2 { (c1, c2) } else { (c2, c1) };
+                            // Real crevice AO in recessed plank V-grooves so joints are always dark
+                            let ao = 0.24 + 0.76 * clamp01((h - 0.03) / 0.30);
+                            alb_c[p4] = (lerp_f32(dark_c[0] as f32, light_c[0] as f32, t) * ao).round().clamp(0.0, 255.0) as u8;
+                            alb_c[p4 + 1] = (lerp_f32(dark_c[1] as f32, light_c[1] as f32, t) * ao).round().clamp(0.0, 255.0) as u8;
+                            alb_c[p4 + 2] = (lerp_f32(dark_c[2] as f32, light_c[2] as f32, t) * ao).round().clamp(0.0, 255.0) as u8;
+                            alb_c[p4 + 3] = 255;
+                        } else {
+                            alb_c[p4] = lerp_f32(c1[0] as f32, c2[0] as f32, t).round() as u8;
+                            alb_c[p4 + 1] = lerp_f32(c1[1] as f32, c2[1] as f32, t).round() as u8;
+                            alb_c[p4 + 2] = lerp_f32(c1[2] as f32, c2[2] as f32, t).round() as u8;
+                            alb_c[p4 + 3] = 255;
+                        }
 
                         let rv = (clamp01(rough) * 255.0).round() as u8;
                         rgh_c[p4] = rv; rgh_c[p4 + 1] = rv; rgh_c[p4 + 2] = rv; rgh_c[p4 + 3] = 255;

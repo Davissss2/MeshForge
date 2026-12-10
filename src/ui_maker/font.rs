@@ -81,6 +81,10 @@ pub(super) fn ui_glyph_5x7(ch: char) -> [u8; 7] {
         '⏣' | '¤' => [0b01110, 0b11011, 0b10101, 0b10101, 0b10101, 0b11011, 0b01110],
         '🔒' => [0b01110, 0b10001, 0b10001, 0b11111, 0b11011, 0b11011, 0b11111],
         '✦' => [0b00100, 0b00100, 0b01110, 0b11111, 0b01110, 0b00100, 0b00100],
+        '★' | '☆' => [0b00100, 0b00100, 0b11111, 0b01110, 0b01110, 0b10001, 0b00000],
+        '•' | '·' => [0b00000, 0b00000, 0b01110, 0b01110, 0b01110, 0b00000, 0b00000],
+        '¡' => [0b00100, 0b00000, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        '¿' => [0b00100, 0b00000, 0b00100, 0b01100, 0b10000, 0b10001, 0b01110],
         _ => [0; 7],
     }
 }
@@ -89,9 +93,10 @@ pub(super) fn ui_glyph_5x7(ch: char) -> [u8; 7] {
 fn vector_advance(ch: char) -> f32 {
     match ch {
         ' ' => 0.38,
-        'i' | 'l' | '!' | '|' | '.' | ',' | ':' | '\'' => 0.34,
+        'i' | 'l' | '!' | '¡' | '|' | '.' | ',' | ':' | '\'' | '·' => 0.36,
+        '•' => 0.50,
         'I' | '1' | 't' | 'f' | 'r' | 'j' | '(' | ')' | '[' | ']' => 0.48,
-        'm' | 'w' | 'M' | 'W' | '%' | '#' => 0.88,
+        'm' | 'w' | 'M' | 'W' | '%' | '#' | '★' | '☆' => 0.88,
         _ if ch.is_ascii_lowercase() => 0.64,
         _ => 0.72,
     }
@@ -112,6 +117,106 @@ pub(super) fn ttf_px_h(scale: i32) -> f32 {
     }
 }
 
+/// Visual glyph cap-height in pixels for exact 50% vertical centering across pixel, TTF, and vector fonts.
+pub(super) fn text_visual_h(scale: i32, font_style: &str) -> i32 {
+    if font_style == "pixel" {
+        7 * scale.max(1)
+    } else {
+        (ttf_px_h(scale) * 0.72).round() as i32
+    }
+}
+
+pub(super) fn unicode_symbol_advance(ch: char, px_size: f32) -> f32 {
+    match ch {
+        '★' | '☆' | '✦' | '◆' | '♥' | '✓' | '✕' => px_size * 0.82,
+        '•' | '·' => px_size * 0.46,
+        '¡' => px_size * 0.36,
+        '¿' => px_size * 0.56,
+        _ => px_size * 0.62,
+    }
+}
+
+/// Anti-aliased procedural Unicode symbol fallback (guarantees zero tofu □ for ★, •, ✦, ¡, ¿, etc.).
+pub(super) fn draw_unicode_symbol_fallback(
+    canvas: &mut Canvas,
+    x0: f32,
+    y0: f32,
+    cap_h: f32,
+    px_size: f32,
+    ch: char,
+    fg: [u8; 3],
+    outline: [u8; 3],
+) -> f32 {
+    let adv = unicode_symbol_advance(ch, px_size);
+    let cx = x0 + adv * 0.5;
+    let cy = y0 + cap_h * 0.5;
+    let fg_luma = (0.2126 * fg[0] as f32 + 0.7152 * fg[1] as f32 + 0.0722 * fg[2] as f32) / 255.0;
+    let use_halo = fg_luma >= 0.42;
+    match ch {
+        '★' | '☆' => {
+            let outer_r = (cap_h * 0.54).max(5.0);
+            let inner_r = outer_r * 0.42;
+            let mut verts = [(0.0f32, 0.0f32); 10];
+            for i in 0..10 {
+                let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * (std::f32::consts::PI / 5.0);
+                let r = if i % 2 == 0 { outer_r } else { inner_r };
+                verts[i] = (cx + ang.cos() * r, cy + ang.sin() * r);
+            }
+            let pad = outer_r.ceil() as i32 + 3;
+            for py in (cy as i32 - pad)..=(cy as i32 + pad) {
+                for px in (cx as i32 - pad)..=(cx as i32 + pad) {
+                    let fx = px as f32 + 0.5;
+                    let fy = py as f32 + 0.5;
+                    let mut inside = false;
+                    let mut min_d = f32::MAX;
+                    for i in 0..10 {
+                        let a = verts[i];
+                        let b = verts[(i + 1) % 10];
+                        min_d = min_d.min(seg_dist(fx, fy, a.0, a.1, b.0, b.1));
+                        if ((a.1 > fy) != (b.1 > fy))
+                            && (fx < (b.0 - a.0) * (fy - a.1) / (b.1 - a.1) + a.0)
+                        {
+                            inside = !inside;
+                        }
+                    }
+                    let fill_cov = if ch == '★' {
+                        if inside { 1.0 } else { (1.0 - min_d).clamp(0.0, 1.0) }
+                    } else {
+                        (1.6 - min_d).clamp(0.0, 1.0)
+                    };
+                    if use_halo && !inside && min_d < 2.2 {
+                        let oc = ((2.2 - min_d) / 1.4).clamp(0.0, 1.0);
+                        canvas.blend(px, py, outline, oc * 0.82);
+                    }
+                    if fill_cov > 0.02 {
+                        canvas.blend(px, py, fg, fill_cov);
+                    }
+                }
+            }
+        }
+        '•' | '·' => {
+            let r = if ch == '•' { (cap_h * 0.19).max(2.2) } else { (cap_h * 0.12).max(1.6) };
+            let pad = r.ceil() as i32 + 3;
+            for py in (cy as i32 - pad)..=(cy as i32 + pad) {
+                for px in (cx as i32 - pad)..=(cx as i32 + pad) {
+                    let d = (px as f32 + 0.5 - cx).hypot(py as f32 + 0.5 - cy);
+                    if use_halo && d > r && d < r + 2.0 {
+                        canvas.blend(px, py, outline, ((r + 2.0 - d) / 1.5).clamp(0.0, 1.0) * 0.8);
+                    }
+                    if d < r + 0.8 {
+                        canvas.blend(px, py, fg, ((r + 0.8 - d) / 1.2).clamp(0.0, 1.0));
+                    }
+                }
+            }
+        }
+        _ => {
+            let sc = ((px_size / 14.0).round() as i32).clamp(1, 6);
+            draw_vector_text(canvas, x0.round() as i32, y0.round() as i32, &ch.to_string(), sc, 0.11, fg, outline);
+        }
+    }
+    adv
+}
+
 pub(super) fn styled_text_width(text: &str, scale: i32, font_style: &str) -> i32 {
     if text.is_empty() { return 0; }
     if font_style == "pixel" {
@@ -121,7 +226,7 @@ pub(super) fn styled_text_width(text: &str, scale: i32, font_style: &str) -> i32
     if let Some(ttf) = super::ttf::resolve_ttf_font(font_style) {
         return ttf.measure_text(text, px_h);
     }
-    let total: f32 = text.chars().map(|c| vector_advance(c) * px_h).sum();
+    let total: f32 = text.chars().map(|c| vector_advance(c) * px_h * 0.72).sum();
     total.round() as i32
 }
 
@@ -217,6 +322,10 @@ fn glyph_strokes(ch: char) -> &'static [(u8, u8, u8, u8)] {
         '<' => &[(7, 2, 3, 5), (3, 5, 7, 8)],
         '>' => &[(3, 2, 7, 5), (7, 5, 3, 8)],
         '|' => &[(5, 1, 5, 9)],
+        '¡' => &[(5, 1, 5, 2), (5, 4, 5, 9)],
+        '¿' => &[(5, 1, 5, 2), (5, 4, 5, 5), (5, 5, 2, 7), (2, 7, 3, 9), (3, 9, 6, 9), (6, 9, 8, 7)],
+        '•' | '·' => &[(4, 5, 6, 5), (5, 4, 5, 6)],
+        '★' | '☆' => &[(5, 1, 2, 9), (2, 9, 9, 4), (9, 4, 1, 4), (1, 4, 8, 9), (8, 9, 5, 1)],
         _ => &[],
     }
 }
@@ -239,13 +348,17 @@ fn draw_vector_text(
     fg: [u8; 3],
     outline: [u8; 3],
 ) {
-    let h = (scale.max(1) * 7) as f32;
+    let h = ttf_px_h(scale) * 0.72;
     let stroke_r = (h * weight).clamp(1.1, 6.0);
     let out_r = stroke_r + (h * 0.085).clamp(1.0, 3.2);
     let pad = (out_r + 2.5).ceil() as i32;
     let mut cursor_x = x0 as f32;
 
     for ch in text.chars() {
+        if matches!(ch, '★' | '☆' | '•' | '·') {
+            cursor_x += draw_unicode_symbol_fallback(canvas, cursor_x, y0 as f32, h, ttf_px_h(scale), ch, fg, outline);
+            continue;
+        }
         let adv = vector_advance(ch) * h;
         let base_ch = match ch {
             'á' | 'à' | 'ä' | 'â' => 'a',

@@ -7,20 +7,21 @@ use super::types::{
     UiTheme,
 };
 
-pub const UI_COMPACT_SPEC: &str = r#"MeshForge UI Micro-DSL (AI-first, newline or ';' separated, supports auto-layout & 9-slice PNG art):
+pub const UI_COMPACT_SPEC: &str = r#"MeshForge UI Micro-DSL (AI-first, newline or ';' separated, supports auto-layout, dynamic Roblox layouts & 9-slice PNG art):
 INIT/GLOBAL:
-  ui [WxH] [mode=hud|modal] [format=desktop_16_9|hd_720|mobile_portrait|mobile_landscape|tablet_4_3|square_card|steam_capsule|roblox_thumb] [theme=cozy_choco|cartoon_sim|anime_jjs|horror_diegetic|cyber_hud|roblox_sim|anime_emerald|pixel_armory|rpg_bronze|tactical_dark|pastel_arcade|clean_pro] [title="..."]
-  template <name> | theme <name> | format <fmt> | mode hud|modal | clear
+  ui [WxH] [mode=hud|modal|prompt|surface_gui] [format=desktop_16_9|hd_720|mobile_portrait|mobile_landscape|tablet_4_3|square_card|steam_capsule|roblox_thumb] [theme=cozy_choco|cartoon_sim|anime_jjs|horror_diegetic|cyber_hud|roblox_sim|anime_emerald|pixel_armory|rpg_bronze|tactical_dark|pastel_arcade|clean_pro] [title="..."]
+  template <name> | theme <name> | format <fmt> | mode hud|modal|prompt|surface_gui | clear
   header "Title" [sub="..."] [pills="12k:#ffd43b,45:#22d3ee"]
   tabs "Tab1,Tab2,Tab3" [active=0]
   footer [cta="EQUIP"] [sec="SELL"] [stats="ATK:0.8:#ef4444,DEF:0.6:#38bdf8"]
   card "<badge>" "<title>" preset=<p> [rarity=#hex] [sub="..."]
-AUTO-LAYOUT CONTAINERS (no manual child pixel math needed!):
-  hstack|vstack <id> [anchor=tl|tc|tr|ml|c|mr|bl|bc|br|fill] [off=dx,dy] [size=w,h] [rect=x,y,w,h] [gap=10] [pad=12] [bg=#top,#bot] [border=#hex] [rad=12] [blur=8] { ... }
-  grid <id> cols=4 [anchor=c] [size=w,h] [gap=10] [pad=12] [bg=#top,#bot] { ... }
+  component <Name> ["Title"] [sub="..."] [bg=#top,#bot] [border=#hex] [fg=#hex]
+AUTO-LAYOUT CONTAINERS (native Roblox UIListLayout/UIGridLayout/ScrollingFrame via scroll=y|x|xy or dynamic=true):
+  hstack|vstack <id> [scroll=y|x|xy] [dynamic=true] [anchor=tl|tc|tr|ml|c|mr|bl|bc|br|fill] [off=dx,dy] [size=w,h] [rect=x,y,w,h] [gap=10] [pad=12] [bg=#top,#bot] [border=#hex] [rad=12] [blur=8] { ... }
+  grid <id> cols=4 [scroll=y] [dynamic=true] [anchor=c] [size=w,h] [gap=10] [pad=12] [bg=#top,#bot] { ... }
 WIDGETS (standalone with rect=/anchor= OR inside containers with optional w=/h=/flex=):
   panel|btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node <id> ["Text"]
-  attrs: img="path.png" asset="rbxassetid://..." slice=x0,y0,x1,y1 rpath="HUD.Coins.ValueLabel" active=false bg=#top[,#bot] border=#hex fg=#hex accent=#hex rad=N cut=N stroke=N skew=N val=0..1 scale=1..6 font=nunito|montserrat|buildersans|sans|black|pixel|bold font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
+  attrs: img="path.png" asset="rbxassetid://..." slice=x0,y0,x1,y1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy dynamic=true bg=#top[,#bot] border=#hex fg=#hex accent=#hex rad=N cut=N stroke=N skew=N val=0..1 scale=1..6 font=nunito|montserrat|buildersans|sans|black|pixel|bold font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
 INCREMENTAL PATCH:
   patch <id> [any attr] | move <id> dx,dy | del <id> | z <id> top|bot|up|down"#;
 
@@ -294,6 +295,15 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "active" => {
                 layer.active = Some(v != "0" && !v.eq_ignore_ascii_case("false"));
             }
+            "scroll" => {
+                let sv = v.to_lowercase();
+                layer.scroll = if matches!(sv.as_str(), "y" | "x" | "xy" | "true" | "1") {
+                    if sv == "true" || sv == "1" { "y".into() } else { sv }
+                } else { String::new() };
+            }
+            "component" => {
+                layer.component_name = if v.is_empty() || v == "none" { None } else { Some(v.clone()) };
+            }
             "visible" => layer.visible = v != "0" && v != "false",
             _ => {}
         }
@@ -386,16 +396,32 @@ fn layout_container(
     let gap: i32 = get_attr(&parsed.kv, "gap").and_then(|s| s.parse().ok()).unwrap_or(10).clamp(0, 64);
     let cols: i32 = get_attr(&parsed.kv, "cols").and_then(|s| s.parse().ok()).unwrap_or(3).clamp(1, 12);
 
-    let has_chrome = get_attr(&parsed.kv, "bg").is_some()
+    let scroll_attr = get_attr(&parsed.kv, "scroll").unwrap_or("").to_lowercase();
+    let is_scroll = matches!(scroll_attr.as_str(), "y" | "x" | "xy" | "true" | "1");
+    let is_dynamic = is_scroll
+        || get_attr(&parsed.kv, "dynamic").map(|v| v != "0" && !v.eq_ignore_ascii_case("false")).unwrap_or(false)
+        || get_attr(&parsed.kv, "layout").map(|v| matches!(v.to_lowercase().as_str(), "list" | "grid" | "auto" | "dynamic")).unwrap_or(false);
+    let has_visual_chrome = get_attr(&parsed.kv, "bg").is_some()
         || get_attr(&parsed.kv, "bg_top").is_some()
         || get_attr(&parsed.kv, "border").is_some()
         || get_attr(&parsed.kv, "blur").is_some()
         || parsed.text.is_some();
+    let has_chrome = has_visual_chrome || is_dynamic || get_attr(&parsed.kv, "rpath").is_some();
     let mut top_extra = 0;
     if has_chrome {
         let mut bg = UiLayer::new(&id, "panel", rx, ry, rw, rh);
+        if !has_visual_chrome {
+            bg.opacity = 0.0;
+            bg.shadow = false;
+        }
         apply_layer_attrs(&mut bg, &parsed);
         bg.x = rx; bg.y = ry; bg.w = rw; bg.h = rh;
+        if is_dynamic {
+            bg.layout_kind = kind.to_string();
+            bg.layout_cols = cols as u32;
+            bg.layout_gap = gap as u32;
+            bg.layout_pad = pad as u32;
+        }
         if !bg.text.is_empty() {
             top_extra = (bg.font_scale as i32 * 9 + 18).min(rh / 3);
         }
@@ -705,6 +731,15 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
                     sec_label: get_attr(&pa.kv, "sec").unwrap_or("").to_string(),
                     sec_color: get_attr(&pa.kv, "sec_color").unwrap_or("#f59e0b").to_string(),
                 });
+            }
+            "component" => {
+                let comp_name = rest.first().map(|s| unquote(s)).unwrap_or_else(|| format!("Comp_{}", spec.layers.len() + 1));
+                let pa = parse_attrs(if rest.len() > 1 { &rest[1..] } else { &[] });
+                let mut layer = UiLayer::new(&comp_name, "panel", 0, 0, 240, 280);
+                layer.visible = false; // template-only: emitted as Builder.Create<Name>(parent, opts)
+                layer.component_name = Some(comp_name);
+                apply_layer_attrs(&mut layer, &pa);
+                spec.layers.push(layer);
             }
             "card" => {
                 let badge = rest.first().map(|s| unquote(s)).unwrap_or_default();

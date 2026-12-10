@@ -1413,3 +1413,231 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let rb_fill = rb_audit["objects"][0]["uv_fill_pct"].as_f64().unwrap();
         assert!(rb_fill >= 55.0, "rbox default UVs must have uv_fill >= 55%, got {:.1}%", rb_fill);
     }
+
+    #[test]
+    fn test_v4_bugs_and_part2_production_compiler() {
+        // --- P0 #1..#6: Roblox UI Export Bugs ---
+        let (spec, _) = crate::ui_maker::build_ui_from_dsl(
+            "ui 1920x1080 mode=hud theme=cozy_choco title=\"CafeHUD\"; \
+             panel currencies rect=20,20,320,120 bg=#000000 op=0 rpath=\"HUD.Currencies\"; \
+             panel coins_row rect=26,28,308,50 bg=#fff6e5,#f3dec0 border=#2c150b rad=16 rpath=\"HUD.Currencies.CoinsRow\"; \
+             btn gold_btn \"COMPRAR ★ • ¡Sí!\" rect=400,200,260,68 bg=#ffd54f,#f59e0b fg=#421e0c border=#2c150b rad=18 asset=\"rbxassetid://999111\"; \
+             toggle sfx_tog \"Música Ñ\" rect=400,300,260,44 fg=#442110 accent=#22c55e val=1; \
+             slider vol_sld \"Volumen\" rect=400,360,260,52 fg=#442110 accent=#38bdf8 val=0.65; \
+             text dark_title \"Título Oscuro\" rect=400,430,260,40 fg=#442110",
+        );
+        let merged = crate::ui_maker::collect_spec_asset_map(&spec, &std::collections::HashMap::new());
+        assert_eq!(merged.get("gold_btn").map(|s| s.as_str()), Some("rbxassetid://999111"), "P0 #6: DSL asset must populate AssetIds");
+        let assets_luau = crate::ui_maker::build_asset_ids_luau(&merged);
+        assert!(assets_luau.contains("gold_btn = \"rbxassetid://999111\""));
+
+        let luau = crate::ui_maker::export_roblox_luau_with_options(
+            &spec,
+            &std::collections::HashMap::new(),
+            &crate::ui_maker::RobloxUiExportOptions {
+                layout_mode: Some("hud".into()),
+                patch_mode: false,
+                patch_target: None,
+                polaris_module: true,
+            },
+        );
+        // P0 #1: CoinsRow must be sized relative to HUD.Currencies (308/320 = 0.96250, 50/120 = 0.41667), NOT 1920x1080!
+        assert!(luau.contains("0.96250, 0.41667"), "P0 #1: rpath child must use parent-local scale, got:\n{}", luau);
+        // P0 #2: Invisible container (op=0) must NOT emit shadow/stroke/grad/bevel
+        assert!(!luau.contains("\"Currencies\" .. \"_Shadow\""), "P0 #2: op=0 panel must not emit drop shadow");
+        // P0 #3: mkBtn must pass fg Color3.fromRGB(66, 30, 12) for #421e0c
+        assert!(luau.contains("Color3.fromRGB(66, 30, 12)"), "P0 #3: mkBtn must honor DSL fg color");
+        // P0 #4: toggle & slider must emit Label with THEME_FONT
+        assert!(luau.contains("\"Música Ñ\"") && luau.contains("\"Volumen\""), "P0 #4: toggle & slider must emit labels");
+        // P0 #5: dark text stroke guard (colorLuma < 0.35)
+        assert!(luau.contains("colorLuma") && luau.contains("addTextStroke"), "P0 #5: dark text must guard dark UIStroke");
+        // P0 #6: RunService:IsEdit() guard around ChangeHistoryService:SetWaypoint
+        assert!(luau.contains("if RunService:IsEdit() then"), "P0 #6: ChangeHistoryService must be guarded with RunService:IsEdit()");
+        // P1 #10: Clean UTF-8 in Luau (zero mojibake)
+        assert!(luau.contains("COMPRAR ★ • ¡Sí!") && !luau.contains("â€¢"), "P1 #10: clean UTF-8 without mojibake");
+
+        // --- P0 #7: sphere, spline, torus, and boss_dragon outward winding (0 inverted meshes!) ---
+        for (kind, params) in [
+            ("sphere", vec!["1".into(), "16".into(), "12".into()]),
+            ("torus", vec!["1".into(), "0.3".into(), "16".into(), "12".into()]),
+            ("spline", vec!["0,0,0,0.2|0,1,0,0.15|0,2,0,0.05".into(), "12".into()]),
+            ("loft", vec!["0:-0.5,-0.5;0.5,-0.5;0.5,0.5;-0.5,0.5|1.2:-0.3,-0.3;0.3,-0.3;0.3,0.3;-0.3,0.3".into(), "2".into()]),
+        ] {
+            let m = create_primitive(kind, &params);
+            let sv = crate::mesh::signed_volume(&m);
+            assert!(sv > 0.0, "P0 #7: primitive '{}' must have signed_volume > 0, got {}", kind, sv);
+        }
+        let mut drag = SceneEngine::empty();
+        drag.exec("preset boss_dragon");
+        let da = drag.audit_scene();
+        let inv = da["inverted_winding"].as_array().unwrap();
+        assert!(inv.is_empty(), "P0 #7: boss_dragon must have 0 inverted meshes, got {:?}", inv);
+
+        // --- P0 #8: loft & elongated rbox default UV fill >= 60% ---
+        let mut uv_eng = SceneEngine::empty();
+        uv_eng.exec(
+            "loft wing \"0:-0.5,-0.15;0.5,-0.15;0.5,0.15;-0.5,0.15|1.8:-0.25,-0.08;0.25,-0.08;0.25,0.08;-0.25,0.08\" 2 @0,0.5,0; \
+             rbox bar 2.2,0.35,0.35,0.04,2 @0,1.5,0",
+        );
+        let uva = uv_eng.audit_scene();
+        for o in uva["objects"].as_array().unwrap() {
+            let fill = o["uv_fill_pct"].as_f64().unwrap();
+            assert!(fill >= 60.0, "P0 #8: {} must achieve default uv_fill >= 60%, got {:.1}%", o["id"], fill);
+        }
+
+        // --- P1 #9 & #10: UI PNG render with rounded bar + Unicode ★ • ¡ ¿ ñ ---
+        let (uspec, _) = crate::ui_maker::build_ui_from_dsl(
+            "ui 640x360 theme=cozy_choco; \
+             hstack top anchor=tc size=600,64 gap=10 bg=#4a2515,#3a1c0e rad=14 { \
+               text t1 \"★ ¡Hola! • Ñoño ¿Listo?\" fg=#fff6e5 scale=2; \
+               bar hp \"HP 80%\" val=0.8 accent=#22c55e border=#2c150b rad=14 fg=#ffffff \
+             }",
+        );
+        let upng = crate::ui_maker::render_ui_grid_png(&uspec);
+        let (uw, uh, _) = crate::ui_maker::decode_png_rgba(&upng).unwrap();
+        assert_eq!((uw, uh), (640, 360));
+
+        // --- P1 #12: wood PBR seams are DARKER than plank face regardless of c1/c2 order ---
+        for rec_s in ["wood:#ab7442,#69411e,s=4,res=256", "wood:#69411e,#ab7442,s=4,res=256"] {
+            let maps = crate::textures::generate_texture_maps(&crate::textures::TextureRecipe::parse(rec_s));
+            let w = maps.width as usize;
+            let lum = |x: usize, y: usize| -> f32 {
+                let p = (y * w + x) * 4;
+                0.299 * maps.albedo[p] as f32 + 0.587 * maps.albedo[p + 1] as f32 + 0.114 * maps.albedo[p + 2] as f32
+            };
+            // x=0 is vertical plank seam (fx=0.0); x=w/8 is center of plank 0 (fx=0.5)
+            let mut seam_avg = 0.0f32;
+            let mut plank_avg = 0.0f32;
+            for y in 20..220 {
+                seam_avg += lum(0, y);
+                plank_avg += lum(w / 8, y);
+            }
+            assert!(seam_avg < plank_avg * 0.72, "P1 #12: wood seams must be dark AO crevices ({:.1} vs plank {:.1}) for {}", seam_avg / 200.0, plank_avg / 200.0, rec_s);
+        }
+
+        // --- Part 2.1: Dynamic UIListLayout/UIGridLayout/ScrollingFrame, Component Factory, mode=prompt, mode=surface_gui ---
+        let (dyn_spec, _) = crate::ui_maker::build_ui_from_dsl(
+            "ui 1280x720 mode=modal theme=cozy_choco title=\"ShopDyn\"; \
+             component ItemCard \"Latte\" sub=\"$50\" bg=#fff6e5,#f3dec0 fg=#3a1c0e; \
+             grid ItemsGrid cols=2 scroll=y anchor=c size=800,480 gap=12 pad=16 bg=#4a2515,#3a1c0e { \
+               panel c1 \"Latte\" bg=#fff6e5,#f3dec0 fg=#3a1c0e; \
+               panel c2 \"Mocha\" bg=#fff6e5,#f3dec0 fg=#3a1c0e \
+             }",
+        );
+        let dyn_luau = crate::ui_maker::export_roblox_luau_with_options(
+            &dyn_spec,
+            &std::collections::HashMap::new(),
+            &crate::ui_maker::RobloxUiExportOptions { polaris_module: true, ..Default::default() },
+        );
+        assert!(dyn_luau.contains("ScrollingFrame") && dyn_luau.contains("UIGridLayout") && dyn_luau.contains("AutomaticCanvasSize = Enum.AutomaticSize.Y"));
+        assert!(dyn_luau.contains("Builder.CreateCard") && dyn_luau.contains("Builder.CreatePill") && dyn_luau.contains("Builder.ShowToast") && dyn_luau.contains("Builder.BindMotion") && dyn_luau.contains("Builder.CreateItemCard"));
+
+        let prompt_luau = crate::ui_maker::export_roblox_luau_with_options(
+            &dyn_spec,
+            &std::collections::HashMap::new(),
+            &crate::ui_maker::RobloxUiExportOptions { layout_mode: Some("prompt".into()), polaris_module: true, ..Default::default() },
+        );
+        assert!(prompt_luau.contains("ProximityPromptService") && prompt_luau.contains("BillboardGui"));
+
+        let surf_luau = crate::ui_maker::export_roblox_luau_with_options(
+            &dyn_spec,
+            &std::collections::HashMap::new(),
+            &crate::ui_maker::RobloxUiExportOptions { layout_mode: Some("surface_gui".into()), polaris_module: true, ..Default::default() },
+        );
+        assert!(surf_luau.contains("SurfaceGui") && surf_luau.contains("Enum.NormalId.Front"));
+
+        // --- Part 2.1: prep_icons 1-click Nano Banana sheet cutter + exterior/interior chroma cleanup ---
+        let tmp_pi = std::env::temp_dir().join("mf_prep_icons_test");
+        let _ = std::fs::remove_dir_all(&tmp_pi);
+        let _ = std::fs::create_dir_all(&tmp_pi);
+        let sw = 128usize;
+        let mut sheet = vec![0u8; sw * sw * 4];
+        for y in 0..sw {
+            for x in 0..sw {
+                let p = (y * sw + x) * 4;
+                // Magenta studio chroma bg (#FF00FF)
+                sheet[p] = 255; sheet[p + 1] = 0; sheet[p + 2] = 255; sheet[p + 3] = 255;
+                // Draw golden ring (with enclosed magenta hole!) in each 64x64 cell
+                let lx = (x % 64) as f32 - 32.0;
+                let ly = (y % 64) as f32 - 32.0;
+                let d = lx.hypot(ly);
+                if d >= 10.0 && d <= 22.0 {
+                    sheet[p] = 245; sheet[p + 1] = 190; sheet[p + 2] = 40; sheet[p + 3] = 255;
+                }
+            }
+        }
+        let sheet_p = tmp_pi.join("sheet.png");
+        std::fs::write(&sheet_p, crate::textures::encode_png(sw as u32, sw as u32, &sheet)).unwrap();
+        let pi_res = crate::ui_maker::run_prep_icons(&crate::ui_maker::PrepIconsOptions {
+            sheet_path: sheet_p.to_string_lossy().into(),
+            cols: 2, rows: 2,
+            names: vec!["coin".into(), "ring".into(), "cup".into(), "star".into()],
+            out_dir: tmp_pi.join("out").to_string_lossy().into(),
+            target_size: 128,
+            out_assets: Some(tmp_pi.join("AssetIds.luau").to_string_lossy().into()),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(pi_res["icons"].as_array().unwrap().len(), 4);
+        let coin_bytes = std::fs::read(tmp_pi.join("out/coin.png")).unwrap();
+        let (cw, ch, crgba) = crate::ui_maker::decode_png_rgba(&coin_bytes).unwrap();
+        assert_eq!((cw, ch), (128, 128));
+        assert_eq!(crgba[3], 0, "Exterior chroma corner must be transparent");
+        assert_eq!(crgba[(64 * 128 + 64) * 4 + 3], 0, "Interior enclosed chroma hole must be transparent");
+        let _ = std::fs::remove_dir_all(&tmp_pi);
+
+        // --- Part 2.2: 30+ animation presets ---
+        assert!(crate::anim::ALL_GAME_ANIM_PRESETS.len() >= 30, "Must provide 30+ game animation presets");
+        let mut anim_eng = SceneEngine::empty();
+        anim_eng.exec("preset roblox_r6");
+        let bones: Vec<String> = anim_eng.state.rigs.values().next().unwrap().bones.iter().map(|b| b.name.clone()).collect();
+        for p in ["m1_combo", "dash", "block", "hit_react", "barista_brew", "sit_eat", "carry_box", "celebrate", "boss_slam"] {
+            let c = crate::anim::build_rig_anim_preset_for("r", p, &bones);
+            assert!(!c.tracks.is_empty(), "Preset '{}' must produce tracks", p);
+        }
+
+        // --- Part 2.3: Hybrid VfxPack.Play Polaris module ---
+        let mut pack_opts = crate::game_export::RobloxVfxPackOptions::default();
+        pack_opts.accent_meshes.insert("vfx_arc".into(), "rbxassetid://555001".into());
+        let pack_luau = crate::game_export::build_roblox_vfx_pack_luau(&anim_eng, Some("fireball"), "rbxassetid://555002", &pack_opts);
+        assert!(pack_luau.contains("VfxPack.Play") && pack_luau.contains("SurfaceAppearance") && pack_luau.contains("AlphaMode.Transparency") && pack_luau.contains("VelocityParallel") && !pack_luau.contains("fire_main.dds"));
+
+        // --- Part 2.4: pbr_from_albedo + autofix=true + FBX export + polaris_root ---
+        let tmp_p4 = std::env::temp_dir().join("mf_part2_p4_test");
+        let _ = std::fs::remove_dir_all(&tmp_p4);
+        let _ = std::fs::create_dir_all(&tmp_p4);
+        let alb_p = tmp_p4.join("tile.png");
+        let tex_maps = crate::textures::generate_texture_maps(&crate::textures::TextureRecipe::parse("wood:#ab7442,#69411e,s=4,res=128"));
+        std::fs::write(&alb_p, crate::textures::encode_png(128, 128, &tex_maps.albedo)).unwrap();
+        let pbr_res = crate::textures::generate_pbr_from_albedo_png(
+            alb_p.to_str().unwrap(),
+            tmp_p4.join("tile_pbr").to_str().unwrap(),
+            0.8, 0.25, 0.85,
+            Some(&create_primitive("box", &["1".into(), "1".into(), "1".into()])),
+        ).unwrap();
+        assert_eq!(pbr_res["baked_mesh_ao"].as_bool(), Some(true));
+        for k in ["color", "normal", "roughness", "ao"] {
+            assert!(std::path::Path::new(pbr_res[k].as_str().unwrap()).exists(), "Missing pbr_from_albedo {}", k);
+        }
+
+        let fbx = crate::export::export_fbx(&anim_eng);
+        assert!(fbx.contains("FBXVersion: 7400") && fbx.contains("PolygonVertexIndex") && fbx.contains("LimbNode"));
+
+        let mut af_eng = SceneEngine::empty();
+        af_eng.exec("box floating_crate 1,1,1 @0,4.0,0");
+        let af_rep = af_eng.audit_scene_autofix();
+        assert!(af_rep["floating"].as_array().unwrap().is_empty(), "autofix=true must ground floating scene");
+
+        // polaris_root end-to-end via MCP handle_rpc_line
+        let pr_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 301, "method": "tools/call",
+            "params": { "name": "roblox_ui_export", "arguments": {
+                "dsl": "ui 1280x720 theme=cozy_choco title=\"CafeShop\"; btn buy \"BUY\" rect=100,100,200,60 bg=#ffb830 fg=#421e0c asset=\"rbxassetid://123456\"",
+                "polaris_root": tmp_p4.to_string_lossy()
+            }}
+        }).to_string();
+        let pr_out = crate::mcp::handle_rpc_line(&mut af_eng, None, &pr_req).unwrap().to_string();
+        assert!(pr_out.contains("CafeShop.luau"), "polaris_root response: {}", pr_out);
+        assert!(tmp_p4.join("src/Client/UI/CafeShop.luau").exists());
+        assert!(tmp_p4.join("src/Shared/AssetIds.luau").exists());
+        let _ = std::fs::remove_dir_all(&tmp_p4);
+    }

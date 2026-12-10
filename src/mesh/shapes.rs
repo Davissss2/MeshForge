@@ -51,7 +51,8 @@ pub(super) fn make_rounded_box(w: f32, h: f32, d: f32, bevel: f32, seg: u32) -> 
         }
     }
     m.weld(1e-4);
-    super::smart_uv_unwrap(&mut m, 66.0, 0.012);
+    super::ensure_outward_winding(&mut m);
+    super::smart_uv_unwrap(&mut m, 66.0, 0.008);
     m
 }
 
@@ -240,7 +241,8 @@ pub(super) fn make_loft(spec: &str, subdiv_z: u32) -> Mesh {
     }
 
     m.compute_smooth_normals();
-    m.project_uv("box", 0.5);
+    super::ensure_outward_winding(&mut m);
+    super::smart_uv_unwrap(&mut m, 66.0, 0.008);
     m
 }
 
@@ -269,7 +271,7 @@ pub(super) fn make_tube_from_points(pts: &[Vec3], radius: f32, rseg: u32, closed
     for i in 0..(total - 1) as u32 {
         for j in 0..rseg {
             let a = i * stride + j;
-            m.push_quad(a, a + 1, a + stride + 1, a + stride);
+            m.push_quad(a, a + stride, a + stride + 1, a + 1);
         }
     }
     m
@@ -349,20 +351,21 @@ pub(super) fn make_tapered_spline(spec: &str, rseg: u32) -> Mesh {
     for i in 0..(n - 1) as u32 {
         for j in 0..rs {
             let a = i * stride + j;
-            m.push_quad(a, a + 1, a + stride + 1, a + stride);
+            m.push_quad(a, a + stride, a + stride + 1, a + 1);
         }
     }
-    // Seal start & end caps cleanly
+    // Seal start & end caps cleanly with outward CCW winding
     for &(ring_i, flip) in &[(0usize, true), (n - 1, false)] {
         let tan = if flip { (pts[0] - pts[1]).norm() } else { (pts[n - 1] - pts[n - 2]).norm() };
         let ci = m.push_vert(pts[ring_i], tan, Vec2::new(0.5, 0.5));
         let base = ring_i as u32 * stride;
         for j in 0..rs {
-            if flip { m.push_tri(ci, base + j + 1, base + j); }
-            else { m.push_tri(ci, base + j, base + j + 1); }
+            if flip { m.push_tri(ci, base + j, base + j + 1); }
+            else { m.push_tri(ci, base + j + 1, base + j); }
         }
     }
     m.compute_smooth_normals();
+    super::ensure_outward_winding(&mut m);
     m
 }
 

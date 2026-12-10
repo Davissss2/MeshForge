@@ -229,9 +229,9 @@ fn write_flipbook_pixel(
     lut: &[u8; 4097],
 ) {
     let lum = (rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114).max(0.0);
-    let lum_boost = (lum * 1.45).max(0.0);
+    let lum_boost = (lum * 1.18).max(0.0);
     let lum_tm = ((lum_boost * (2.51 * lum_boost + 0.03)) / (lum_boost * (2.43 * lum_boost + 0.59) + 0.14)).clamp(0.0, 1.0);
-    let mask = (lum_tm.powf(0.75).max(a * 0.95) * edge_mask).clamp(0.0, 1.0);
+    let mask = (lum_tm.powf(0.86).max(a * 0.90) * edge_mask).clamp(0.0, 1.0);
     let mask_u8 = (mask * 255.0).round() as u8;
     match mode {
         FlipbookMode::NeutralRgba => {
@@ -273,7 +273,7 @@ fn prepare_loop_frames(stack: &VfxStack, total_frames: usize, dur: f32) -> Vec<L
         .map(|f| {
             let p = f as f32 / total_frames as f32;
             if is_oneshot {
-                let t = ((f as f32 + 0.5) / total_frames as f32) * dur;
+                let t = (f as f32 / (total_frames.saturating_sub(1).max(1)) as f32) * dur * 0.985;
                 LoopFrameSample {
                     t_a: t,
                     layers_a: prepare_vfx_layers(stack, t),
