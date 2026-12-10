@@ -1,0 +1,512 @@
+use std::f32::consts::{PI, TAU};
+use std::sync::Mutex;
+use std::thread;
+
+use crate::math::{lerp_f32, Vec3};
+use crate::textures::encode_png;
+use super::bvh::Bvh;
+use super::denoise::denoise_atrous_demod;
+use super::{
+    aces, bilinear_tap, pow_u32, sample_cone, sample_cosine_hemisphere,
+    sample_env, sample_nearest_idx, sample_tap_r, sample_tap_rgb, smoothstep, srgb_lut,
+    srgb_to_lin, EnvParams, PtMat, Rng,
+};
+
+pub(super) struct TraceParams<'a> {
+    pub w: usize,
+    pub h: usize,
+    pub spp: u32,
+    pub eye: Vec3,
+    pub fwd: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+    pub aspect: f32,
+    pub tan_hf: f32,
+    pub dof_aperture: f32,
+    pub focus_dist: f32,
+    pub floor_y: f32,
+    pub floor_max_r2: f32,
+    pub scenter: Vec3,
+    pub srad: f32,
+    pub show_floor: bool,
+    pub scene_has_emissive: bool,
+    pub bvh: &'a Bvh,
+    pub mats: &'a [PtMat],
+    pub lights: &'a [(bool, Vec3, [f32; 3], f32)],
+    pub env_params: &'a EnvParams,
+}
+
+pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
+    let w = p.w; let h = p.h; let spp = p.spp;
+    let eye = p.eye; let fwd = p.fwd; let right = p.right; let up = p.up;
+    let aspect = p.aspect; let tan_hf = p.tan_hf;
+    let dof_aperture = p.dof_aperture; let focus_dist = p.focus_dist;
+    let floor_y = p.floor_y; let floor_max_r2 = p.floor_max_r2; let scenter = p.scenter; let srad = p.srad;
+    let show_floor = p.show_floor; let scene_has_emissive = p.scene_has_emissive;
+    let bvh = p.bvh; let mats = p.mats; let lights = p.lights; let env_params = p.env_params;
+
+    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
+    let tile_rows = 4usize;
+
+    let mut hdr = vec![[0.0f32; 3]; w * h];
+    let mut em_buf = if scene_has_emissive { vec![[0.0f32; 3]; w * h] } else { Vec::new() };
+    let mut guide_alb = vec![[1.0f32; 3]; w * h];
+    let mut guide_n = vec![Vec3::new(0.0, 1.0, 0.0); w * h];
+    let mut guide_z = vec![f32::INFINITY; w * h];
+
+    let bvh_ref = &bvh;
+    let mats_ref = &mats;
+    let lights_ref = &lights;
+    let env_ref = &env_params;
+
+    let mut tile_list: Vec<(usize, &mut [[f32; 3]], Option<&mut [[f32; 3]]>, &mut [[f32; 3]], &mut [Vec3], &mut [f32])> = Vec::new();
+    let mut em_iter = if scene_has_emissive { Some(em_buf.chunks_mut(tile_rows * w)) } else { None };
+    for (i, (((hc, ga), gn), gz)) in hdr
+        .chunks_mut(tile_rows * w)
+        .zip(guide_alb.chunks_mut(tile_rows * w))
+        .zip(guide_n.chunks_mut(tile_rows * w))
+        .zip(guide_z.chunks_mut(tile_rows * w))
+        .enumerate()
+    {
+        let ec = em_iter.as_mut().and_then(|it| it.next());
+        tile_list.push((i * tile_rows, hc, ec, ga, gn, gz));
+    }
+    let tiles = Mutex::new(tile_list);
+    let tiles_ref = &tiles;
+
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(move || {
+                while let Some((start_y, hdr_c, mut em_c_opt, ga_c, gn_c, gz_c)) =
+                    tiles_ref.lock().ok().and_then(|mut v| v.pop())
+                {
+                    let band_h = hdr_c.len() / w;
+                    for ly in 0..band_h {
+                        let py = start_y + ly;
+                        for px in 0..w {
+                            let mut rng = Rng(((py * 73856093) ^ (px * 19349663) ^ 0x9e3779b9) as u32);
+                            let mut acc = [0.0f32; 3];
+                            let mut em_acc = [0.0f32; 3];
+                            let mut alb_acc = [0.0f32; 3];
+                            let mut alb_hits = 0.0f32;
+                            let mut first_n = Vec3::new(0.0, 1.0, 0.0);
+                            let mut first_z = f32::INFINITY;
+                            let mut sky_misses = 0u32;
+                            let mut actual_spp = 0u32;
+
+                            for s in 0..spp {
+                                actual_spp += 1;
+                                let nx = 2.0 * (px as f32 + rng.next_f32()) / w as f32 - 1.0;
+                                let ny = 1.0 - 2.0 * (py as f32 + rng.next_f32()) / h as f32;
+                                let mut ro = eye;
+                                let mut rd = (fwd + right * (nx * aspect * tan_hf) + up * (ny * tan_hf)).norm();
+                                if dof_aperture > 0.0005 {
+                                    let (sa, ca) = (rng.next_f32() * TAU).sin_cos();
+                                    let rad = rng.next_f32().sqrt() * dof_aperture;
+                                    let focal_pt = eye + rd * focus_dist;
+                                    ro = eye + right * (ca * rad) + up * (sa * rad);
+                                    rd = (focal_pt - ro).norm();
+                                }
+
+                                let mut throughput = [1.0f32; 3];
+                                let mut rad = [0.0f32; 3];
+
+                                for bounce in 0..6u32 {
+                                    let mesh_hit = bvh_ref.intersect(ro, rd, 1e6);
+                                    let mut floor_t = f32::INFINITY;
+                                    let mut floor_d2 = 0.0f32;
+                                    if show_floor && rd.y < -1e-4 && ro.y > floor_y {
+                                        let tf = (floor_y - ro.y) / rd.y;
+                                        if tf > 1e-4 && tf < mesh_hit.map(|h| h.0).unwrap_or(1e6) {
+                                            let fx = ro.x + rd.x * tf - scenter.x;
+                                            let fz = ro.z + rd.z * tf - scenter.z;
+                                            let d2 = fx * fx + fz * fz;
+                                            if d2 < floor_max_r2 {
+                                                floor_t = tf;
+                                                floor_d2 = d2;
+                                            }
+                                        }
+                                    }
+
+                                    if floor_t.is_finite() {
+                                        let hp = ro + rd * floor_t;
+                                        let n = Vec3::new(0.0, 1.0, 0.0);
+                                        let dist_xz = floor_d2.sqrt();
+                                        let fade = 1.0 - smoothstep(srad * 1.15, srad * 3.8 + 2.5, dist_xz);
+                                        if bounce == 0 {
+                                            let bg = sample_env(rd, env_ref, true);
+                                            for c in 0..3 { rad[c] += throughput[c] * (1.0 - fade) * bg[c]; }
+                                            if fade < 0.005 { sky_misses += 1; break; }
+                                            for c in 0..3 { throughput[c] *= fade; }
+                                            if s == 0 { first_n = n; first_z = floor_t; }
+                                            for c in 0..3 { alb_acc[c] += 1.0; }
+                                            alb_hits += 1.0;
+                                        } else if fade < 0.01 {
+                                            let bg = sample_env(rd, env_ref, false);
+                                            for c in 0..3 { rad[c] += throughput[c] * bg[c]; }
+                                            break;
+                                        }
+                                        let floor_col = env_ref.floor_col;
+                                        let n_lights = lights_ref.len();
+                                        let (l_start, l_end, l_weight) = if bounce >= 1 && n_lights > 1 {
+                                            let pick = ((rng.next_f32() * n_lights as f32) as usize).min(n_lights - 1);
+                                            (pick, pick + 1, n_lights as f32)
+                                        } else {
+                                            (0, n_lights, 1.0)
+                                        };
+                                        for &(is_dir, lpos, lcol, lint) in &lights_ref[l_start..l_end] {
+                                            let (ldir, max_d, atten) = if is_dir {
+                                                (sample_cone(lpos, 0.11, &mut rng), 1e5, lint * l_weight)
+                                            } else {
+                                                let dv = lpos - hp;
+                                                let d = dv.len().max(0.1);
+                                                (dv / d, d - 0.05, lint * l_weight / (1.0 + d * d * 0.18))
+                                            };
+                                            let ndl = n.dot(ldir).max(0.0);
+                                            if ndl > 0.0 && !bvh_ref.occluded(hp + n * 0.002, ldir, max_d) {
+                                                let k = atten * ndl / PI;
+                                                for c in 0..3 { rad[c] += throughput[c] * floor_col[c] * lcol[c] * k; }
+                                            }
+                                        }
+                                        let fres = (1.0 - (-rd.y).max(0.0)).powi(4) * 0.26;
+                                        if rng.next_f32() < fres {
+                                            rd = sample_cone(Vec3::new(rd.x, -rd.y, rd.z), 0.14, &mut rng);
+                                            for c in 0..3 { throughput[c] *= 0.6; }
+                                        } else {
+                                            rd = sample_cosine_hemisphere(n, &mut rng);
+                                            for c in 0..3 { throughput[c] *= floor_col[c]; }
+                                        }
+                                        ro = hp + n * 0.002;
+                                        if bounce >= 2 {
+                                            let p = throughput[0].max(throughput[1]).max(throughput[2]).clamp(0.15, 0.92);
+                                            if rng.next_f32() > p { break; }
+                                            for c in 0..3 { throughput[c] /= p; }
+                                        }
+                                        continue;
+                                    }
+
+                                    let Some((t_hit, ti, u_b, v_b)) = mesh_hit else {
+                                        if bounce == 0 { sky_misses += 1; }
+                                        let bg = sample_env(rd, env_ref, bounce == 0);
+                                        for c in 0..3 { rad[c] += throughput[c] * bg[c]; }
+                                        break;
+                                    };
+
+                                let tr = &bvh_ref.shades[bvh_ref.shade_idx[ti] as usize];
+                                let w_b = 1.0 - u_b - v_b;
+                                let hp = ro + rd * t_hit;
+                                let raw_gn = (tr.n0 * w_b + tr.n1 * u_b + tr.n2 * v_b).norm();
+                                let front_face = raw_gn.dot(rd) < 0.0;
+                                let gn = if front_face { raw_gn } else { -raw_gn };
+                                let mut n = gn;
+
+                                let mat = &mats_ref[tr.mat_idx];
+                                let uu = (tr.uv0[0] * w_b + tr.uv1[0] * u_b + tr.uv2[0] * v_b) * mat.uv_scale[0];
+                                let vv = (tr.uv0[1] * w_b + tr.uv1[1] * u_b + tr.uv2[1] * v_b) * mat.uv_scale[1];
+
+                                // Translucent / Additive AAA VFX pass-through emission
+                                if let Some(ref vf) = mat.vfx {
+                                    let fw = vf.width as usize;
+                                    let fh = vf.height as usize;
+                                    let ix = ((uu.clamp(0.0, 0.9999)) * (fw - 1) as f32) as usize;
+                                    let iy = ((vv.clamp(0.0, 0.9999)) * (fh - 1) as f32) as usize;
+                                    let p = iy * fw + ix;
+                                    let rgb = vf.hdr_emissive[p];
+                                    let a = vf.rgba[p * 4 + 3] as f32 / 255.0;
+                                    if a > 0.004 {
+                                        for c in 0..3 {
+                                            let contrib = throughput[c] * rgb[c] * a;
+                                            rad[c] += contrib;
+                                            if bounce == 0 { em_acc[c] += contrib * 0.7; }
+                                        }
+                                        if !mat.vfx_add {
+                                            for c in 0..3 { throughput[c] *= 1.0 - a; }
+                                        }
+                                    }
+                                    ro = hp + rd * 0.0025;
+                                    continue;
+                                }
+
+                                let mut rough = mat.rough;
+                                let mut px_em = [0.0f32; 3];
+                                let albedo = if let Some(ref tm) = mat.tex {
+                                    if tm.nearest {
+                                        let i = sample_nearest_idx(tm.width, tm.height, uu, vv);
+                                        const INV255: f32 = 1.0 / 255.0;
+                                        let alb = srgb_to_lin([tm.albedo[i] as f32 * INV255, tm.albedo[i + 1] as f32 * INV255, tm.albedo[i + 2] as f32 * INV255]);
+                                        if let Some(ref em_map) = tm.emissive {
+                                            px_em = srgb_to_lin([em_map[i] as f32 * INV255, em_map[i + 1] as f32 * INV255, em_map[i + 2] as f32 * INV255]);
+                                        }
+                                        let r_map = tm.roughness[i] as f32 * INV255;
+                                        rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.05, 1.0);
+                                        if mat.bump_scale > 0.01 {
+                                            let tap = bilinear_tap(tm.width, tm.height, uu, vv);
+                                            let ns = sample_tap_rgb(&tm.normal, tap);
+                                            let amp = (mat.bump_scale * 0.55).min(0.65);
+                                            let tx = (ns[0] * 2.0 - 1.0) * amp;
+                                            let ty = (ns[1] * 2.0 - 1.0) * amp;
+                                            let t_vec = (tr.wt - gn * tr.wt.dot(gn)).norm();
+                                            let b_vec = gn.cross(t_vec);
+                                            let perturbed = (gn + t_vec * tx + b_vec * ty).norm();
+                                            if perturbed.dot(-rd) > 0.02 { n = perturbed; }
+                                        }
+                                        alb
+                                    } else {
+                                        let tap = bilinear_tap(tm.width, tm.height, uu, vv);
+                                        let alb = srgb_to_lin(sample_tap_rgb(&tm.albedo, tap));
+                                        if let Some(ref em_map) = tm.emissive {
+                                            px_em = srgb_to_lin(sample_tap_rgb(em_map, tap));
+                                        }
+                                        let r_map = sample_tap_r(&tm.roughness, tap);
+                                        rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.05, 1.0);
+                                        if mat.bump_scale > 0.01 {
+                                            let ns = sample_tap_rgb(&tm.normal, tap);
+                                            let amp = (mat.bump_scale * 0.55).min(0.65);
+                                            let tx = (ns[0] * 2.0 - 1.0) * amp;
+                                            let ty = (ns[1] * 2.0 - 1.0) * amp;
+                                            let t_vec = (tr.wt - gn * tr.wt.dot(gn)).norm();
+                                            let b_vec = gn.cross(t_vec);
+                                            let perturbed = (gn + t_vec * tx + b_vec * ty).norm();
+                                            if perturbed.dot(-rd) > 0.02 { n = perturbed; }
+                                        }
+                                        alb
+                                    }
+                                } else {
+                                    mat.base
+                                };
+
+                                if bounce == 0 {
+                                    if s == 0 { first_n = gn; first_z = t_hit; }
+                                    let g_alb = if mat.tex.is_some() && mat.em_int <= 0.01 { albedo } else { [1.0, 1.0, 1.0] };
+                                    for c in 0..3 { alb_acc[c] += g_alb[c]; }
+                                    alb_hits += 1.0;
+                                }
+
+                                if px_em[0] > 0.005 || px_em[1] > 0.005 || px_em[2] > 0.005 {
+                                    let er = px_em[0] * 2.2;
+                                    let eg = px_em[1] * 2.2;
+                                    let eb = px_em[2] * 2.2;
+                                    rad[0] += throughput[0] * er; rad[1] += throughput[1] * eg; rad[2] += throughput[2] * eb;
+                                    if bounce == 0 { em_acc[0] += er; em_acc[1] += eg; em_acc[2] += eb; }
+                                } else if mat.em_int > 0.01 {
+                                    let er = mat.emissive[0] * mat.em_int * 2.2;
+                                    let eg = mat.emissive[1] * mat.em_int * 2.2;
+                                    let eb = mat.emissive[2] * mat.em_int * 2.2;
+                                    rad[0] += throughput[0] * er; rad[1] += throughput[1] * eg; rad[2] += throughput[2] * eb;
+                                    if bounce == 0 { em_acc[0] += er; em_acc[1] += eg; em_acc[2] += eb; }
+                                }
+
+                                let view_d = -rd;
+                                let ndv = n.dot(view_d).max(0.001);
+                                let n_lights = lights_ref.len();
+                                let (l_start, l_end, l_weight) = if bounce >= 1 && n_lights > 1 {
+                                    let pick = ((rng.next_f32() * n_lights as f32) as usize).min(n_lights - 1);
+                                    (pick, pick + 1, n_lights as f32)
+                                } else {
+                                    (0, n_lights, 1.0)
+                                };
+                                for &(is_dir, lpos, lcol, lint) in &lights_ref[l_start..l_end] {
+                                    let (ldir, max_d, atten) = if is_dir {
+                                        (sample_cone(lpos, 0.085, &mut rng), 1e5, lint * l_weight)
+                                    } else {
+                                        let dv = lpos - hp;
+                                        let d = dv.len().max(0.1);
+                                        (dv / d, d - 0.05, lint * l_weight / (1.0 + d * d * 0.16))
+                                    };
+                                    let ndl_raw = n.dot(ldir);
+                                    if ndl_raw > 0.0 {
+                                        if !bvh_ref.occluded(hp + gn * 0.0025, ldir, max_d) {
+                                            let half = (ldir + view_d).norm();
+                                            let ndh = n.dot(half).max(0.0);
+                                            let hdv = half.dot(view_d).max(0.0);
+                                            let spec_exp = lerp_f32(180.0, 4.0, rough).round() as u32;
+                                            let smoothness = (1.0 - rough).max(0.0);
+                                            let f5 = (1.0 - hdv).powi(5);
+                                            let f_die = 0.04 + 0.96 * f5;
+                                            let spec_amp = lerp_f32(f_die * smoothness * smoothness * 2.2, 1.35 * smoothness, mat.metal);
+                                            let spec = pow_u32(ndh, spec_exp) * spec_amp;
+                                            let cc_spec = if mat.clearcoat > 0.01 {
+                                                pow_u32(ndh, 260) * mat.clearcoat * (0.12 + 0.88 * f5) * 2.2
+                                            } else { 0.0 };
+                                            let diff_k = (1.0 - mat.metal * 0.88) * (1.0 - mat.transmission) / PI;
+                                            for c in 0..3 {
+                                                let st = lerp_f32(1.0, albedo[c], mat.metal);
+                                                let brdf = albedo[c] * diff_k + st * spec + cc_spec;
+                                                rad[c] += throughput[c] * brdf * lcol[c] * atten * ndl_raw;
+                                            }
+                                        }
+                                    } else if mat.sss > 0.01 {
+                                        let wrap = ((-ndl_raw) * 0.55 + 0.25) * mat.sss * 0.55;
+                                        for c in 0..3 { rad[c] += throughput[c] * albedo[c] * lcol[c] * atten * wrap; }
+                                    }
+                                }
+
+                                // Physical Dielectric Refraction (Snell's Law + Schlick Fresnel + Tinted Absorption)
+                                if mat.transmission > 0.01 && rng.next_f32() < mat.transmission {
+                                    let eta = if front_face { 1.0 / mat.ior } else { mat.ior };
+                                    let cos_t = (-rd.dot(n)).clamp(0.0, 1.0);
+                                    let sin2_t = eta * eta * (1.0 - cos_t * cos_t);
+                                    let r0 = ((1.0 - mat.ior) / (1.0 + mat.ior)).powi(2);
+                                    let schlick = r0 + (1.0 - r0) * (1.0 - cos_t).powi(5);
+                                    if sin2_t > 1.0 || rng.next_f32() < schlick {
+                                        let refl = (rd - n * (2.0 * rd.dot(n))).norm();
+                                        rd = sample_cone(refl, rough * rough * 0.35, &mut rng);
+                                        ro = hp + gn * 0.0025;
+                                    } else {
+                                        let refr = (rd * eta + n * (eta * cos_t - (1.0 - sin2_t).sqrt())).norm();
+                                        rd = sample_cone(refr, rough * rough * 0.35, &mut rng);
+                                        for c in 0..3 { throughput[c] *= lerp_f32(0.98, albedo[c].max(0.2), 0.32); }
+                                        ro = hp - gn * 0.0025;
+                                    }
+                                    continue;
+                                }
+
+                                let fres = (1.0 - ndv).powi(5);
+                                let smooth_k = (1.0 - rough).max(0.0);
+                                let cc_prob = mat.clearcoat * (0.06 + 0.84 * fres);
+                                let die_spec = (0.04 + 0.5 * fres) * smooth_k * smooth_k;
+                                let spec_prob = lerp_f32(die_spec, 0.88, mat.metal).clamp(0.0, 0.94);
+
+                                let r_choice = rng.next_f32();
+                                if r_choice < cc_prob {
+                                    let refl = (rd - n * (2.0 * rd.dot(n))).norm();
+                                    rd = sample_cone(refl, 0.03, &mut rng);
+                                    for c in 0..3 { throughput[c] *= 0.92; }
+                                } else if r_choice < cc_prob + spec_prob * (1.0 - cc_prob) {
+                                    let refl = (rd - n * (2.0 * rd.dot(n))).norm();
+                                    rd = sample_cone(refl, rough * rough * 0.85, &mut rng);
+                                    if rd.dot(gn) <= 0.0 { rd = sample_cosine_hemisphere(n, &mut rng); }
+                                    for c in 0..3 { throughput[c] *= lerp_f32(1.0, albedo[c], mat.metal); }
+                                } else {
+                                    rd = sample_cosine_hemisphere(n, &mut rng);
+                                    for c in 0..3 { throughput[c] *= albedo[c] * (1.0 - mat.metal * 0.5); }
+                                }
+                                ro = hp + gn * 0.0025;
+                                for c in 0..3 { throughput[c] = throughput[c].min(1.5); }
+                                if bounce >= 2 {
+                                    let p = throughput[0].max(throughput[1]).max(throughput[2]);
+                                    if p < 0.02 { break; }
+                                    let surv = p.clamp(0.15, 0.92);
+                                    if rng.next_f32() > surv { break; }
+                                    for c in 0..3 { throughput[c] /= surv; }
+                                }
+                            }
+                            for c in 0..3 { acc[c] += rad[c].min(10.0); }
+                            if s == 3 && sky_misses == 4 && dof_aperture <= 0.0005 { break; }
+                        }
+
+                        let inv_s = 1.0 / actual_spp.max(1) as f32;
+                        let idx = ly * w + px;
+                        hdr_c[idx] = [acc[0] * inv_s, acc[1] * inv_s, acc[2] * inv_s];
+                        if let Some(ref mut em_c) = em_c_opt {
+                            em_c[idx] = [em_acc[0] * inv_s, em_acc[1] * inv_s, em_acc[2] * inv_s];
+                        }
+                        ga_c[idx] = if alb_hits > 0.0 {
+                            [alb_acc[0] / alb_hits, alb_acc[1] / alb_hits, alb_acc[2] / alb_hits]
+                        } else { [1.0; 3] };
+                        gn_c[idx] = first_n;
+                        gz_c[idx] = first_z;
+                    }
+                }
+            }
+            });
+        }
+    });
+
+    // Albedo-Demodulated Edge-Preserving Denoiser -> keeps 100% razor-sharp texture detail!
+    denoise_atrous_demod(&mut hdr, &guide_alb, &guide_n, &guide_z, w, h);
+
+    // Smooth Emissive Bloom (skipped entirely when scene has zero emissive pixels!)
+    let bw = (w / 4).max(16);
+    let bh = (h / 4).max(16);
+    let has_bloom = scene_has_emissive && em_buf.iter().any(|e| e[0] > 0.01 || e[1] > 0.01 || e[2] > 0.01);
+    let mut bright = if has_bloom { vec![[0.0f32; 3]; bw * bh] } else { Vec::new() };
+    if has_bloom {
+        for by in 0..bh {
+            let sy = (by * h / bh).min(h - 1);
+            for bx in 0..bw {
+                let sx = (bx * w / bw).min(w - 1);
+                bright[by * bw + bx] = em_buf[sy * w + sx];
+            }
+        }
+        let mut tmp = vec![[0.0f32; 3]; bw * bh];
+        let wts = [0.12f32, 0.22, 0.32, 0.22, 0.12];
+        for _ in 0..2 {
+            for y in 0..bh {
+                for x in 0..bw {
+                    let mut a = [0.0f32; 3];
+                    for (k, &wt) in wts.iter().enumerate() {
+                        let c = bright[y * bw + (x as i32 + k as i32 - 2).clamp(0, bw as i32 - 1) as usize];
+                        a[0] += c[0] * wt; a[1] += c[1] * wt; a[2] += c[2] * wt;
+                    }
+                    tmp[y * bw + x] = a;
+                }
+            }
+            for y in 0..bh {
+                for x in 0..bw {
+                    let mut a = [0.0f32; 3];
+                    for (k, &wt) in wts.iter().enumerate() {
+                        let c = tmp[(y as i32 + k as i32 - 2).clamp(0, bh as i32 - 1) as usize * bw + x];
+                        a[0] += c[0] * wt; a[1] += c[1] * wt; a[2] += c[2] * wt;
+                    }
+                    bright[y * bw + x] = a;
+                }
+            }
+        }
+    }
+
+    // Parallel ACES + sRGB LUT resolve
+    let lut = srgb_lut();
+    let hdr_ref = &hdr;
+    let bright_ref = &bright;
+    let mut fb = vec![0u8; w * h * 4];
+    let rows_per = (h + threads - 1) / threads;
+    thread::scope(|scope| {
+        let mut y0_row = 0usize;
+        for chunk in fb.chunks_mut(rows_per * w * 4) {
+            let start_y = y0_row;
+            let band_h = chunk.len() / (w * 4);
+            y0_row += band_h;
+            scope.spawn(move || {
+                let inv_h = 1.0 / h as f32;
+                let inv_w = 1.0 / w as f32;
+                for ly in 0..band_h {
+                    let y = start_y + ly;
+                    let ny = y as f32 * inv_h * 2.0 - 1.0;
+                    let ny2 = ny * ny;
+                    let (y0, y1, ty) = if has_bloom {
+                        let fy = (y as f32 * inv_h) * (bh - 1) as f32;
+                        let y0 = fy.floor() as usize;
+                        (y0, (y0 + 1).min(bh - 1), fy - y0 as f32)
+                    } else { (0, 0, 0.0) };
+                    for x in 0..w {
+                        let nx = x as f32 * inv_w * 2.0 - 1.0;
+                        let vig = 1.0 - (nx * nx + ny2) * 0.05;
+                        let p = hdr_ref[y * w + x];
+                        let (r, g, b) = if has_bloom {
+                            let fx = (x as f32 * inv_w) * (bw - 1) as f32;
+                            let x0 = fx.floor() as usize;
+                            let x1 = (x0 + 1).min(bw - 1);
+                            let tx = fx - x0 as f32;
+                            let c00 = bright_ref[y0 * bw + x0]; let c10 = bright_ref[y0 * bw + x1];
+                            let c01 = bright_ref[y1 * bw + x0]; let c11 = bright_ref[y1 * bw + x1];
+                            let br = lerp_f32(lerp_f32(c00[0], c10[0], tx), lerp_f32(c01[0], c11[0], tx), ty);
+                            let bg = lerp_f32(lerp_f32(c00[1], c10[1], tx), lerp_f32(c01[1], c11[1], tx), ty);
+                            let bb = lerp_f32(lerp_f32(c00[2], c10[2], tx), lerp_f32(c01[2], c11[2], tx), ty);
+                            ((p[0] + br * 0.75) * vig, (p[1] + bg * 0.75) * vig, (p[2] + bb * 0.75) * vig)
+                        } else {
+                            (p[0] * vig, p[1] * vig, p[2] * vig)
+                        };
+                        let p4 = (ly * w + x) * 4;
+                        chunk[p4] = lut[(aces(r) * 1024.0) as usize];
+                        chunk[p4 + 1] = lut[(aces(g) * 1024.0) as usize];
+                        chunk[p4 + 2] = lut[(aces(b) * 1024.0) as usize];
+                        chunk[p4 + 3] = 255;
+                    }
+                }
+            });
+        }
+    });
+    encode_png(w as u32, h as u32, &fb)
+
+}

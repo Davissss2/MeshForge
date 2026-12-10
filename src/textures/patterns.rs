@@ -1,0 +1,277 @@
+use crate::math::{clamp01, lerp_f32};
+use super::noise::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum TexPattern {
+    Checker, Brick, Bark, Foliage, Wood, Marble, Voronoi, Grid, Circuit, Rust,
+    Fabric, Stripes, Brushed, Carbon, Tiles, Plaster, Scales, Lava, Ice, Cobble,
+    HexArmor, Gradient, Solid, Noise,
+}
+
+impl TexPattern {
+    pub(super) fn from_str(kind: &str) -> Self {
+        match kind {
+            "checker" => Self::Checker,
+            "brick" => Self::Brick,
+            "bark" => Self::Bark,
+            "foliage" | "leaves" => Self::Foliage,
+            "wood" => Self::Wood,
+            "marble" => Self::Marble,
+            "voronoi" => Self::Voronoi,
+            "grid" => Self::Grid,
+            "circuit" => Self::Circuit,
+            "rust" => Self::Rust,
+            "fabric" => Self::Fabric,
+            "stripes" => Self::Stripes,
+            "brushed" => Self::Brushed,
+            "carbon" => Self::Carbon,
+            "tiles" => Self::Tiles,
+            "plaster" => Self::Plaster,
+            "scales" => Self::Scales,
+            "lava" | "magma" => Self::Lava,
+            "ice" | "crystal" => Self::Ice,
+            "cobble" | "cobblestone" => Self::Cobble,
+            "hex_armor" | "scifi_panel" => Self::HexArmor,
+            "gradient" => Self::Gradient,
+            "solid" => Self::Solid,
+            _ => Self::Noise,
+        }
+    }
+}
+
+#[inline]
+pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i32) -> (f32, f32, f32) {
+    match kind {
+        TexPattern::Checker => {
+            let cx = (u * scale * 2.0).floor() as i32 & 1;
+            let cy = (v * scale * 2.0).floor() as i32 & 1;
+            let tv = if (cx ^ cy) != 0 { 1.0 } else { 0.0 };
+            (tv, if tv > 0.5 { 0.65 } else { 0.35 }, if tv > 0.5 { 0.3 } else { 0.6 })
+        }
+        TexPattern::Brick => {
+            let rows = scale * 2.0;
+            let cols = scale;
+            let w_u = u + fbm(u, v, scale * 2.0, 2, seed + 9) * 0.008;
+            let w_v = v + fbm(u, v, scale * 2.0, 2, seed + 19) * 0.008;
+            let ry = w_v * rows;
+            let row = ry.floor() as i32;
+            let rx = w_u * cols + (row & 1) as f32 * 0.5;
+            let fx = rx.fract();
+            let fy = ry.fract();
+            let bx = smoothstep(0.035, 0.09, fx) * smoothstep(0.035, 0.09, 1.0 - fx);
+            let by = smoothstep(0.06, 0.14, fy) * smoothstep(0.06, 0.14, 1.0 - fy);
+            let mask = bx * by;
+            let fine = fbm(u, v, scale * 8.0, 4, seed + 3);
+            let micro = tile_noise(u, v, scale * 24.0, seed + 51);
+            let tone = hash2((rx.floor() as i32).rem_euclid(cols.max(1.0) as i32), row.rem_euclid(rows.max(1.0) as i32), seed);
+            let brick_t = clamp01(tone * 0.38 + fine * 0.28 + micro * 0.08);
+            let tv = lerp_f32(0.95 - fine * 0.15, brick_t, mask);
+            let h = lerp_f32(0.12 + fine * 0.14, 0.72 + fine * 0.2 + micro * 0.08, mask);
+            let rough = lerp_f32(0.94, 0.62 + fine * 0.25, mask);
+            (tv, h, rough)
+        }
+        TexPattern::Bark => {
+            let warp = (fbm_xy(u, v, scale * 3.0, scale * 1.5, 3, seed) - 0.5) * 0.045;
+            let ridge = ridged_fbm_xy(u + warp, v, scale * 20.0, (scale * 3.0).max(2.0), 5, seed + 11);
+            let fine = ridged_fbm_xy(u + warp * 0.5, v, scale * 44.0, (scale * 8.0).max(4.0), 4, seed + 29);
+            let crack = smoothstep(0.34, 0.62, ridge);
+            let micro = smoothstep(0.30, 0.72, fine);
+            let tv = clamp01((1.0 - crack) * 0.72 + (1.0 - micro) * 0.28);
+            let h = clamp01(crack * 0.75 + micro * 0.25);
+            let rough = clamp01(0.86 + (1.0 - crack) * 0.12);
+            (tv, h, rough)
+        }
+        TexPattern::Foliage => {
+            let wx = (fbm(u, v, scale * 4.0, 3, seed + 5) - 0.5) * 0.07;
+            let wy = (fbm(u + 0.37, v + 0.19, scale * 4.0, 3, seed + 19) - 0.5) * 0.07;
+            let macro_dapple = smoothstep(0.28, 0.72, fbm(u + wx, v + wy, scale * 6.0, 4, seed));
+            let leaf_tufts = smoothstep(0.30, 0.70, fbm(u + wx * 0.5, v + wy * 0.5, scale * 18.0, 4, seed + 31));
+            let micro_stipple = smoothstep(0.25, 0.75, tile_noise(u, v, scale * 40.0, seed + 67));
+            let t = clamp01(macro_dapple * 0.35 + leaf_tufts * 0.45 + micro_stipple * 0.20);
+            let h = clamp01(macro_dapple * 0.25 + leaf_tufts * 0.50 + micro_stipple * 0.25);
+            let rough = clamp01(0.88 + (1.0 - leaf_tufts) * 0.10);
+            (t, h, rough)
+        }
+        TexPattern::Wood => {
+            let qx = fbm(u, v, scale, 4, seed);
+            let qy = fbm(u + 0.31, v + 0.17, scale, 4, seed + 13);
+            let ring_coord = (u * scale * 2.2 + qx * 1.45 + qy * 0.35) * std::f32::consts::TAU;
+            let ring = (ring_coord.sin() * 0.5 + 0.5).powf(0.75);
+            let fiber = fbm(u * 0.4, v * 5.0, scale * 4.0, 4, seed + 5);
+            let micro = tile_noise(u, v * 10.0, scale * 12.0, seed + 61) * 0.14;
+            let tv = clamp01(ring * 0.68 + fiber * 0.24 + micro);
+            let h = clamp01(0.35 + ring * 0.38 + fiber * 0.2 + micro);
+            let rough = clamp01(0.42 + (1.0 - ring) * 0.35 + fiber * 0.12);
+            (tv, h, rough)
+        }
+        TexPattern::Marble => {
+            let w1 = fbm(u, v, scale, 5, seed);
+            let w2 = fbm(u + w1 * 0.35, v + w1 * 0.25, scale * 2.0, 4, seed + 17);
+            let vein1 = ((u * scale + v * scale * 0.55 + w1 * 2.6 + w2 * 1.2) * std::f32::consts::PI).sin().abs();
+            let vein2 = ((u * scale * 2.1 - v * scale * 1.3 + w2 * 3.4) * std::f32::consts::PI).sin().abs();
+            let v_sharp = clamp01((1.0 - vein1).powi(5)) * 0.72 + clamp01((1.0 - vein2).powi(7)) * 0.35;
+            let cloud = fbm(u, v, scale * 2.0, 4, seed + 41) * 0.18;
+            let tv = clamp01(v_sharp + cloud);
+            let h = clamp01(0.62 - v_sharp * 0.24 + cloud * 0.1);
+            let rough = clamp01(0.14 + v_sharp * 0.26 + cloud * 0.1);
+            (tv, h, rough)
+        }
+        TexPattern::Voronoi => {
+            let (_, edge, cid) = tile_voronoi(u, v, scale * 2.0, seed);
+            let grain = fbm(u, v, scale * 6.0, 4, seed + 11);
+            let gap = smoothstep(0.04, 0.18, edge);
+            let tv = clamp01(lerp_f32(0.92, cid * 0.45 + grain * 0.35, gap));
+            let h = clamp01(lerp_f32(0.1, 0.68 + grain * 0.3, gap));
+            let rough = clamp01(lerp_f32(0.95, 0.58 + grain * 0.28, gap));
+            (tv, h, rough)
+        }
+        TexPattern::Grid => {
+            let gx = (u * scale).fract();
+            let gy = (v * scale).fract();
+            let line = gx < 0.04 || gy < 0.04 || gx > 0.96 || gy > 0.96;
+            let sub = (u * scale * 4.0).fract() < 0.025 || (v * scale * 4.0).fract() < 0.025;
+            let grain = fbm(u, v, scale * 4.0, 3, seed) * 0.12;
+            let tv = if line { 1.0 } else if sub { 0.32 + grain } else { grain };
+            let hv = if line { 0.18 } else if sub { 0.48 } else { 0.78 + grain * 0.5 };
+            (clamp01(tv), clamp01(hv), if line { 0.8 } else { 0.32 + grain })
+        }
+        TexPattern::Circuit => {
+            let cells = scale * 4.0;
+            let cx = (u * cells).floor() as i32;
+            let cy = (v * cells).floor() as i32;
+            let fx = (u * cells).fract();
+            let fy = (v * cells).fract();
+            let r = hash2(cx, cy, seed);
+            let trace_h = r > 0.45 && (fy - 0.5).abs() < 0.1;
+            let trace_v = r < 0.55 && (fx - 0.5).abs() < 0.1;
+            let dfx = fx - 0.5;
+            let dfy = fy - 0.5;
+            let pad = r > 0.75 && (dfx * dfx + dfy * dfy) < 0.26 * 0.26;
+            if pad { (1.0, 0.95, 0.22) }
+            else if trace_h || trace_v { (0.82, 0.74, 0.26) }
+            else { (0.05, 0.22, 0.68) }
+        }
+        TexPattern::Rust => {
+            let n1 = fbm(u, v, scale, 6, seed);
+            let n2 = fbm(u + n1 * 0.2, v + n1 * 0.2, scale * 4.0, 4, seed + 41);
+            let tv = clamp01((n1 - 0.32) * 2.2 + n2 * 0.3);
+            let h = clamp01(0.76 - tv * 0.48 + n2 * 0.18);
+            let rough = clamp01(0.28 + tv * 0.68);
+            (tv, h, rough)
+        }
+        TexPattern::Fabric => {
+            let cs = scale * 14.0;
+            let wx = (u * cs * std::f32::consts::PI).sin() * 0.5 + 0.5;
+            let wy = (v * cs * std::f32::consts::PI).sin() * 0.5 + 0.5;
+            let alt = (((u * cs).floor() as i32 + (v * cs).floor() as i32) & 1) != 0;
+            let weave = if alt { wx } else { wy };
+            let n = fbm(u, v, scale * 3.0, 3, seed) * 0.16;
+            (clamp01(weave * 0.68 + n), clamp01(0.3 + weave * 0.55), 0.88)
+        }
+        TexPattern::Stripes => {
+            let tv = if ((u + v) * scale).fract() < 0.5 { 0.0 } else { 1.0 };
+            (tv, 0.5, if tv > 0.5 { 0.35 } else { 0.55 })
+        }
+        TexPattern::Brushed => {
+            let streak = fbm(u * 0.25, v * 3.5, scale * 2.0, 4, seed);
+            let fine = tile_noise(u * 0.5, v * 8.0, scale * 4.0, seed + 7) * 0.16;
+            let tv = clamp01(streak * 0.65 + fine);
+            (tv, clamp01(0.48 + tv * 0.14), clamp01(0.2 + tv * 0.18))
+        }
+        TexPattern::Carbon => {
+            let cs = (scale * 12.0).clamp(12.0, 96.0);
+            let ix = (u * cs).floor() as i32;
+            let iy = (v * cs).floor() as i32;
+            let fx = (u * cs).fract();
+            let fy = (v * cs).fract();
+            let diag = ((ix + iy) & 1) != 0;
+            let w = if diag { (fx * std::f32::consts::PI).sin() } else { (fy * std::f32::consts::PI).sin() };
+            let tv = clamp01(0.2 + w * 0.55 + if diag { 0.12 } else { 0.0 });
+            (tv, clamp01(0.45 + w * 0.14), clamp01(0.26 + (1.0 - w) * 0.24))
+        }
+        TexPattern::Tiles => {
+            let fx = (u * scale).fract();
+            let fy = (v * scale).fract();
+            let groove = fx < 0.035 || fx > 0.965 || fy < 0.035 || fy > 0.965;
+            let bevel = fx < 0.085 || fx > 0.915 || fy < 0.085 || fy > 0.915;
+            let n = fbm(u, v, scale * 3.0, 4, seed) * 0.16;
+            if groove { (1.0, 0.12, 0.9) }
+            else if bevel { (0.35 + n, 0.55, 0.45) }
+            else { (clamp01(n), 0.85 + n * 0.1, 0.22 + n) }
+        }
+        TexPattern::Plaster => {
+            let w = fbm(u, v, scale * 2.0, 4, seed) * 0.06;
+            let n1 = smoothstep(0.24, 0.76, fbm(u + w, v + w, scale * 3.0, 5, seed + 5));
+            let n2 = smoothstep(0.22, 0.78, fbm(u, v, scale * 12.0, 4, seed + 23));
+            let speck = tile_noise(u, v, scale * 34.0, seed + 53);
+            let tv = clamp01(n1 * 0.42 + n2 * 0.36 + speck * 0.22);
+            (tv, clamp01(0.25 + n1 * 0.32 + n2 * 0.28 + speck * 0.15), clamp01(0.76 + n2 * 0.2))
+        }
+        TexPattern::Scales => {
+            let cols = scale * 2.0;
+            let rows = scale * 2.0;
+            let ry = v * rows;
+            let row = ry.floor() as i32;
+            let rx = u * cols + (row & 1) as f32 * 0.5;
+            let fx = rx.fract() - 0.5;
+            let fy = ry.fract();
+            let d = (fx * fx + fy * fy).sqrt();
+            let edge = clamp01(1.0 - d * 1.45);
+            let grain = fbm(u, v, scale * 4.0, 3, seed) * 0.12;
+            (clamp01(edge + grain), clamp01(0.2 + edge * 0.78), clamp01(0.35 + (1.0 - edge) * 0.42))
+        }
+        TexPattern::Lava => {
+            let w = fbm(u, v, scale * 1.5, 4, seed + 13) * 0.09;
+            let (_, edge, _) = tile_voronoi(u + w, v - w, scale * 1.4, seed);
+            let crack = 1.0 - smoothstep(0.015, 0.16, edge);
+            let rock = fbm(u, v, scale * 5.0, 4, seed + 31);
+            let t = clamp01(crack * 0.92 + rock * 0.16 * (1.0 - crack));
+            let h = clamp01((1.0 - crack) * (0.55 + rock * 0.42));
+            let r = clamp01(0.88 - crack * 0.65);
+            (t, h, r)
+        }
+        TexPattern::Ice => {
+            let w = fbm(u, v, scale * 2.0, 3, seed + 11) * 0.04;
+            let (d1, edge, cid) = tile_voronoi(u + w, v + w, scale * 1.8, seed);
+            let facet = 1.0 - smoothstep(0.01, 0.08, edge);
+            let frost = fbm(u, v, scale * 8.0, 4, seed + 29) * 0.25;
+            let t = clamp01(facet * 0.75 + cid * 0.22 + frost * 0.65);
+            let h = clamp01(0.75 - facet * 0.35 + (1.0 - d1) * 0.22);
+            let r = clamp01(0.08 + facet * 0.32 + frost * 0.18);
+            (t, h, r)
+        }
+        TexPattern::Cobble => {
+            let (d1, edge, cid) = tile_voronoi(u, v, scale * 1.6, seed);
+            let mortar = 1.0 - smoothstep(0.03, 0.14, edge);
+            let dome = (1.0 - d1 * 1.15).clamp(0.0, 1.0).powf(0.65);
+            let speck = fbm(u, v, scale * 8.0, 4, seed + 19) * 0.22;
+            let t = clamp01(mortar * 0.95 + (1.0 - mortar) * (cid * 0.28 + speck));
+            let h = clamp01((1.0 - mortar) * (0.35 + dome * 0.62) + speck * 0.08);
+            let r = clamp01(0.68 + mortar * 0.28);
+            (t, h, r)
+        }
+        TexPattern::HexArmor => {
+            let sx = u * scale * 2.0;
+            let sy = v * scale * 2.0 * 1.1547;
+            let gx = sx - (sx + 0.5).floor();
+            let gy = sy - (sy + 0.5).floor();
+            let d = gx.abs().max(gx.abs() * 0.5 + gy.abs() * 0.866);
+            let seam = smoothstep(0.42, 0.48, d);
+            let bevel = smoothstep(0.35, 0.42, d) * (1.0 - seam);
+            let grain = tile_noise(u, v, scale * 18.0, seed + 41) * 0.12;
+            let t = clamp01(seam * 0.9 + bevel * 0.35 + grain);
+            let h = clamp01((1.0 - seam) * (0.85 - bevel * 0.28));
+            let r = clamp01(0.24 + seam * 0.6 + grain * 0.4);
+            (t, h, r)
+        }
+        TexPattern::Gradient => (clamp01(v), 0.5, 0.5),
+        TexPattern::Solid => (0.0, 0.5, 0.5),
+        TexPattern::Noise => {
+            let w = fbm(u, v, scale, 3, seed + 7) * 0.1;
+            let n1 = fbm(u + w, v - w, scale * 2.0, 6, seed);
+            let micro = tile_noise(u, v, scale * 16.0, seed + 37) * 0.14;
+            let tv = clamp01(n1 * 0.86 + micro);
+            (tv, tv, clamp01(0.5 + tv * 0.45))
+        }
+    }
+}

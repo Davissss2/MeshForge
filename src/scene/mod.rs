@@ -1,0 +1,355 @@
+mod cmds_ai;
+mod cmds_geo;
+mod cmds_rig;
+mod cmds_scene;
+mod eval;
+mod types;
+
+pub use eval::AI_COMPACT_SPEC;
+pub use types::*;
+
+use serde::Serialize;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use crate::mesh::Mesh;
+use crate::presets::get_preset_dsl;
+use crate::rig::SkinWeights;
+use eval::{split_statements, tokenize};
+
+#[derive(Clone, Eq, PartialEq, Hash)]
+struct MeshCacheKey {
+    kind: String,
+    params: Vec<String>,
+    mods: Vec<String>,
+}
+
+#[derive(Default)]
+struct MeshLruCache {
+    map: HashMap<MeshCacheKey, (Arc<Mesh>, u64)>,
+    tick: u64,
+}
+
+impl MeshLruCache {
+    fn get(&mut self, key: &MeshCacheKey) -> Option<Arc<Mesh>> {
+        self.tick = self.tick.wrapping_add(1);
+        let t = self.tick;
+        self.map.get_mut(key).map(|(m, last)| {
+            *last = t;
+            Arc::clone(m)
+        })
+    }
+
+    fn insert(&mut self, key: MeshCacheKey, mesh: Arc<Mesh>) {
+        self.tick = self.tick.wrapping_add(1);
+        let t = self.tick;
+        if self.map.len() >= 256 && !self.map.contains_key(&key) {
+            // Evict oldest 64 entries instead of cliff-clearing the whole cache
+            let mut entries: Vec<(u64, MeshCacheKey)> = self
+                .map
+                .iter()
+                .map(|(k, (_, ts))| (*ts, k.clone()))
+                .collect();
+            entries.sort_unstable_by_key(|(ts, _)| *ts);
+            for (_, k) in entries.into_iter().take(64) {
+                self.map.remove(&k);
+            }
+        }
+        self.map.insert(key, (mesh, t));
+    }
+}
+
+pub struct SceneEngine {
+    pub state: SceneState,
+    undo_stack: VecDeque<SceneState>,
+    redo_stack: Vec<SceneState>,
+    mesh_cache: Arc<Mutex<MeshLruCache>>,
+    skin_cache: Arc<Mutex<HashMap<u64, Arc<SkinWeights>>>>,
+    custom_meshes: HashMap<String, Arc<Mesh>>,
+    custom_counter: u64,
+    pub restrict_fs_import: bool,
+}
+
+impl Default for SceneEngine {
+    fn default() -> Self {
+        let mut eng = Self::empty();
+        let _ = eng.exec(get_preset_dsl("robot").unwrap_or(""));
+        eng.undo_stack.clear();
+        eng.redo_stack.clear();
+        eng
+    }
+}
+
+#[derive(Serialize)]
+pub struct ExecReport {
+    pub ok: bool,
+    pub executed: usize,
+    pub errors: Vec<String>,
+    pub version: u64,
+    pub summary: String,
+}
+
+impl SceneEngine {
+    pub fn empty() -> Self {
+        Self {
+            state: SceneState::default(),
+            undo_stack: VecDeque::new(),
+            redo_stack: Vec::new(),
+            mesh_cache: Arc::new(Mutex::new(MeshLruCache::default())),
+            skin_cache: Arc::new(Mutex::new(HashMap::new())),
+            custom_meshes: HashMap::new(),
+            custom_counter: 1,
+            restrict_fs_import: false,
+        }
+    }
+
+    /// Cheap read-only snapshot sharing Arc caches so HTTP renders/exports drop RwLock immediately.
+    pub fn snapshot_for_read(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+            undo_stack: VecDeque::new(),
+            redo_stack: Vec::new(),
+            mesh_cache: Arc::clone(&self.mesh_cache),
+            skin_cache: Arc::clone(&self.skin_cache),
+            custom_meshes: self.custom_meshes.clone(),
+            custom_counter: self.custom_counter,
+            restrict_fs_import: self.restrict_fs_import,
+        }
+    }
+
+    fn snapshot_for_undo(&mut self) {
+        self.undo_stack.push_back(self.state.clone());
+        if self.undo_stack.len() > 40 {
+            self.undo_stack.pop_front();
+        }
+        self.redo_stack.clear();
+    }
+
+    fn gc_custom_meshes(&mut self) {
+        if self.custom_meshes.len() <= 32 {
+            return;
+        }
+        let mut live: HashSet<String> = HashSet::new();
+        let mut mark = |st: &SceneState| {
+            for o in &st.objects {
+                if o.kind == "custom" {
+                    if let Some(k) = o.params.first() {
+                        live.insert(k.clone());
+                    }
+                }
+            }
+        };
+        mark(&self.state);
+        for st in &self.undo_stack {
+            mark(st);
+        }
+        for st in &self.redo_stack {
+            mark(st);
+        }
+        self.custom_meshes.retain(|k, _| live.contains(k));
+    }
+
+    pub fn exec(&mut self, script: &str) -> ExecReport {
+        let lines: Vec<String> = split_statements(script)
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.starts_with('#') && !s.starts_with("//"))
+            .collect();
+
+        if lines.is_empty() {
+            return ExecReport {
+                ok: true,
+                executed: 0,
+                errors: Vec::new(),
+                version: self.state.version,
+                summary: self.summarize(),
+            };
+        }
+
+        let skip_snapshot = lines.len() == 1 && {
+            let first = lines[0].split_whitespace().next().unwrap_or("").to_lowercase();
+            matches!(first.as_str(), "undo" | "redo" | "time")
+        };
+
+        let mut pushed_snapshot = false;
+        if !skip_snapshot {
+            self.snapshot_for_undo();
+            pushed_snapshot = true;
+        }
+
+        let mut executed = 0usize;
+        let mut errors = Vec::new();
+        for line in &lines {
+            match self.exec_one(line) {
+                Ok(()) => executed += 1,
+                Err(e) => errors.push(format!("{}: {}", line, e)),
+            }
+        }
+
+        if executed == 0 && pushed_snapshot {
+            self.undo_stack.pop_back();
+        } else if executed > 0 {
+            self.state.version += 1;
+            self.gc_custom_meshes();
+        }
+
+        ExecReport {
+            ok: errors.is_empty(),
+            executed,
+            errors,
+            version: self.state.version,
+            summary: self.summarize(),
+        }
+    }
+
+    fn exec_one(&mut self, line: &str) -> Result<(), String> {
+        let tokens = tokenize(line);
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let cmd = tokens[0].to_lowercase();
+
+        match cmd.as_str() {
+            "clear" | "reset" => {
+                let ver = self.state.version;
+                self.state = SceneState::default();
+                self.state.version = ver;
+                // Keep custom_meshes alive for undo; gc_custom_meshes cleans unreachable entries
+                Ok(())
+            }
+            "undo" => {
+                if let Some(prev) = self.undo_stack.pop_back() {
+                    self.redo_stack.push(self.state.clone());
+                    self.state = prev;
+                }
+                Ok(())
+            }
+            "redo" => {
+                if let Some(next) = self.redo_stack.pop() {
+                    self.undo_stack.push_back(self.state.clone());
+                    if self.undo_stack.len() > 40 {
+                        self.undo_stack.pop_front();
+                    }
+                    self.state = next;
+                }
+                Ok(())
+            }
+            "env" => {
+                if let Some(e) = tokens.get(1) {
+                    self.state.env = e.to_lowercase();
+                }
+                Ok(())
+            }
+            "preset" | "load" => {
+                let name = tokens.get(1).ok_or("missing preset name")?;
+                let dsl = get_preset_dsl(name).ok_or_else(|| format!("unknown preset '{}'", name))?;
+                for sub in split_statements(dsl) {
+                    let s = sub.trim();
+                    if !s.is_empty() && !s.starts_with('#') {
+                        self.exec_one(s)?;
+                    }
+                }
+                Ok(())
+            }
+            "add" => {
+                if tokens.len() < 3 {
+                    return Err("usage: add <type> <id> [params] [@x,y,z]".into());
+                }
+                self.cmd_add(&tokens[1], &tokens[2..])
+            }
+            "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
+            | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
+            | "ring" | "lathe" | "extrude" | "tube" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
+            | "terrain" | "gear" | "arch" | "stairs" | "text" | "quad" | "empty" | "pivot" | "group"
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" => {
+                if tokens.len() < 2 {
+                    return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
+                }
+                self.cmd_add(&cmd, &tokens[1..])
+            }
+            "mat" | "material" => self.cmd_mat(&tokens[1..]),
+            "tex" | "texture" => self.cmd_tex(&tokens[1..]),
+            "mod" | "modifier" => self.cmd_mod(&tokens[1..]),
+            "move" | "pos" | "t" => self.cmd_transform("pos", &tokens[1..]),
+            "rot" | "rotate" | "r" => self.cmd_transform("rot", &tokens[1..]),
+            "scale" | "s" => self.cmd_transform("scale", &tokens[1..]),
+            "set" => self.cmd_set(&tokens[1..]),
+            "clone" | "dup" => self.cmd_clone(&tokens[1..]),
+            "del" | "rm" | "delete" => {
+                let id = tokens.get(1).ok_or("missing object id")?;
+                self.state.objects.retain(|o| o.id != *id);
+                Ok(())
+            }
+            "hide" => {
+                let id = tokens.get(1).ok_or("missing object id")?;
+                if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *id) { o.visible = false; }
+                Ok(())
+            }
+            "show" => {
+                let id = tokens.get(1).ok_or("missing object id")?;
+                if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *id) { o.visible = true; }
+                Ok(())
+            }
+            "parent" => {
+                let child = tokens.get(1).ok_or("usage: parent <child> <parent|none>")?;
+                let par = tokens.get(2).map(|s| s.as_str()).unwrap_or("none");
+                if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *child) {
+                    o.parent = if par == "none" || par == "-" { None } else { Some(par.to_string()) };
+                }
+                Ok(())
+            }
+            "rename" => {
+                let old_id = tokens.get(1).ok_or("usage: rename <old> <new>")?;
+                let new_id = tokens.get(2).ok_or("usage: rename <old> <new>")?;
+                for o in &mut self.state.objects {
+                    if o.id == *old_id { o.id = new_id.clone(); }
+                    if o.parent.as_deref() == Some(old_id.as_str()) { o.parent = Some(new_id.clone()); }
+                }
+                Ok(())
+            }
+            "light" => self.cmd_light(&tokens[1..]),
+            "cam" | "camera" => self.cmd_cam(&tokens[1..]),
+            "anim" => self.cmd_anim(&tokens[1..]),
+            // --- AAA VFX, KEYFRAME TIMELINE & CHARACTER RIGGING ---
+            "vfx" => self.cmd_vfx(&tokens[1..]),
+            "timeline" => self.cmd_timeline(&tokens[1..]),
+            "time" => {
+                if let Some(t) = tokens.get(1).and_then(|s| s.parse::<f32>().ok()) {
+                    self.state.timeline.time = t.max(0.0);
+                }
+                Ok(())
+            }
+            "clip" => self.cmd_clip(&tokens[1..]),
+            "clip_blend" | "blend_clips" => self.cmd_clip_blend(&tokens[1..]),
+            "key" | "kf" => self.cmd_key(&tokens[1..]),
+            "anim_preset" | "animclip" => self.cmd_anim_preset(&tokens[1..]),
+            "rig" | "armature" => self.cmd_rig(&tokens[1..]),
+            "bind" | "skin" => self.cmd_bind(&tokens[1..]),
+            "attach" => self.cmd_attach(&tokens[1..]),
+            "pose" => self.cmd_pose(&tokens[1..]),
+            "ik" => self.cmd_ik(&tokens[1..]),
+            // --- MULTI-ENGINE GAME DEV (GODOT 4 / UNREAL 5 / ROBLOX) ---
+            "collider" | "col" => self.cmd_collider(&tokens[1..]),
+            "socket" | "marker" => self.cmd_socket(&tokens[1..]),
+            "morph" | "blendshape" => self.cmd_morph(&tokens[1..]),
+            "event" | "notify" => self.cmd_event(&tokens[1..]),
+            "emitter" | "particles" => self.cmd_emitter(&tokens[1..]),
+            "brush" => self.cmd_brush(&tokens[1..]),
+            // --- AI-SUPERPOWER & PRO BLENDER COMMANDS ---
+            "bool" | "csg" => self.cmd_bool(&tokens[1..]),
+            "ground" | "drop" => self.cmd_ground(&tokens[1..]),
+            "stack" => self.cmd_stack(&tokens[1..]),
+            "align" => self.cmd_align(&tokens[1..]),
+            "fit" => self.cmd_fit(&tokens[1..]),
+            "join" | "merge" => self.cmd_join(&tokens[1..]),
+            "scatter" => self.cmd_scatter(&tokens[1..]),
+            "snap" => self.cmd_snap(&tokens[1..]),
+            "mirror_obj" | "mclone" => self.cmd_mirror_obj(&tokens[1..]),
+            "ring_array" | "ring_clone" => self.cmd_ring_array(&tokens[1..]),
+            "palette" | "pal" => self.cmd_palette(&tokens[1..]),
+            "forge" | "gen" => self.cmd_forge(&tokens[1..]),
+            "import" => self.cmd_import(&tokens[1..]),
+            _ => Err(format!("unknown command '{}'", cmd)),
+        }
+    }
+}

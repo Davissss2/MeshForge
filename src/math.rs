@@ -175,29 +175,36 @@ impl Mat4 {
         ]
     }
 
-    // Transform normal using cofactor (inverse transpose of upper 3x3)
-    pub fn transform_normal(self, n: Vec3) -> Vec3 {
+    // Precompute 3x3 cofactor matrix (inverse transpose of upper 3x3) for batch normal transforms
+    pub fn normal_matrix(self) -> [f32; 9] {
         let a00 = self.m[0]; let a01 = self.m[4]; let a02 = self.m[8];
         let a10 = self.m[1]; let a11 = self.m[5]; let a12 = self.m[9];
         let a20 = self.m[2]; let a21 = self.m[6]; let a22 = self.m[10];
+        [
+            a11 * a22 - a12 * a21, -(a10 * a22 - a12 * a20), a10 * a21 - a11 * a20,
+            -(a01 * a22 - a02 * a21), a00 * a22 - a02 * a20, -(a00 * a21 - a01 * a20),
+            a01 * a12 - a02 * a11, -(a00 * a12 - a02 * a10), a00 * a11 - a01 * a10,
+        ]
+    }
 
-        let c00 = a11 * a22 - a12 * a21;
-        let c01 = -(a10 * a22 - a12 * a20);
-        let c02 = a10 * a21 - a11 * a20;
-
-        let c10 = -(a01 * a22 - a02 * a21);
-        let c11 = a00 * a22 - a02 * a20;
-        let c12 = -(a00 * a21 - a01 * a20);
-
-        let c20 = a01 * a12 - a02 * a11;
-        let c21 = -(a00 * a12 - a02 * a10);
-        let c22 = a00 * a11 - a01 * a10;
-
+    #[inline]
+    pub fn transform_normal_unnorm(nm: &[f32; 9], n: Vec3) -> Vec3 {
         Vec3::new(
-            c00 * n.x + c01 * n.y + c02 * n.z,
-            c10 * n.x + c11 * n.y + c12 * n.z,
-            c20 * n.x + c21 * n.y + c22 * n.z,
-        ).norm()
+            nm[0] * n.x + nm[1] * n.y + nm[2] * n.z,
+            nm[3] * n.x + nm[4] * n.y + nm[5] * n.z,
+            nm[6] * n.x + nm[7] * n.y + nm[8] * n.z,
+        )
+    }
+
+    #[inline]
+    pub fn transform_normal_with(nm: &[f32; 9], n: Vec3) -> Vec3 {
+        Self::transform_normal_unnorm(nm, n).norm()
+    }
+
+    // Transform normal using cofactor (inverse transpose of upper 3x3)
+    pub fn transform_normal(self, n: Vec3) -> Vec3 {
+        let nm = self.normal_matrix();
+        Self::transform_normal_with(&nm, n)
     }
 
     pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Self {

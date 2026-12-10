@@ -1,0 +1,264 @@
+use std::f32::consts::PI;
+use std::sync::OnceLock;
+use crate::math::{lerp_f32, Vec3};
+use crate::vfx::VfxFrame;
+
+
+#[inline]
+pub(super) fn srgb_to_lin(c: [f32; 3]) -> [f32; 3] {
+    let f = |x: f32| x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878);
+    [f(c[0]), f(c[1]), f(c[2])]
+}
+
+pub(super) fn srgb_lut() -> &'static [u8; 1025] {
+    static LUT: OnceLock<[u8; 1025]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut t = [0u8; 1025];
+        for i in 0..=1024 {
+            t[i] = ((i as f32 / 1024.0).powf(1.0 / 2.2) * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        t
+    })
+}
+
+#[inline]
+pub(super) fn pow_u32(mut base: f32, mut exp: u32) -> f32 {
+    let mut acc = 1.0f32;
+    while exp > 0 {
+        if (exp & 1) != 0 { acc *= base; }
+        base *= base;
+        exp >>= 1;
+    }
+    acc
+}
+
+#[inline]
+pub(super) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+pub(super) fn aces_tonemap(x: f32) -> f32 {
+    ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RenderEnv {
+    low: [f32; 3],
+    mid: [f32; 3],
+    high: [f32; 3],
+    key_col: [f32; 3],
+    rim_col: [f32; 3],
+    strip_col: [f32; 3],
+    key_panel_dir: Vec3,
+    rim_panel_dir: Vec3,
+    pub(super) floor_base: [f32; 3],
+    pub(super) is_white: bool,
+    pub(super) is_icon: bool,
+}
+
+impl RenderEnv {
+    pub(super) fn from_name(env: &str) -> Self {
+        let key_panel_dir = Vec3::new(0.58, 0.68, 0.45).norm();
+        let rim_panel_dir = Vec3::new(-0.72, 0.44, -0.52).norm();
+        let (low, mid, high, is_white) = match env {
+            "sunset" => ([0.14, 0.08, 0.09], [0.58, 0.28, 0.16], [0.09, 0.11, 0.24], false),
+            "night" => ([0.015, 0.02, 0.04], [0.04, 0.065, 0.12], [0.015, 0.025, 0.06], false),
+            "day" => ([0.22, 0.26, 0.30], [0.52, 0.68, 0.85], [0.16, 0.38, 0.78], false),
+            "neon" => ([0.025, 0.02, 0.055], [0.085, 0.042, 0.14], [0.02, 0.015, 0.06], false),
+            "clay" => ([0.18, 0.185, 0.20], [0.30, 0.31, 0.33], [0.22, 0.23, 0.25], false),
+            "white" | "icon" => ([1.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0], true),
+            _ => ([0.065, 0.072, 0.085], [0.145, 0.158, 0.182], [0.075, 0.085, 0.105], false),
+        };
+        let (key_col, rim_col, strip_col) = match env {
+            "sunset" => ([2.6, 1.35, 0.65], [0.55, 0.68, 1.2], [1.4, 0.95, 0.65]),
+            "night" => ([1.0, 1.25, 1.8], [1.3, 0.48, 1.05], [0.7, 0.9, 1.3]),
+            "day" => ([2.2, 2.05, 1.8], [0.65, 0.9, 1.35], [1.6, 1.7, 1.85]),
+            "neon" => ([0.45, 1.85, 2.3], [2.1, 0.38, 1.35], [0.85, 1.15, 1.6]),
+            "clay" => ([1.5, 1.48, 1.45], [0.75, 0.8, 0.88], [1.1, 1.12, 1.15]),
+            _ => ([2.4, 2.25, 2.05], [0.75, 1.05, 1.6], [1.9, 1.95, 2.05]),
+        };
+        let floor_base = match env {
+            "day" => [0.22, 0.24, 0.26],
+            "sunset" => [0.16, 0.11, 0.11],
+            "neon" => [0.038, 0.042, 0.072],
+            "night" => [0.032, 0.04, 0.06],
+            _ => [0.095, 0.104, 0.12],
+        };
+        Self {
+            low, mid, high, key_col, rim_col, strip_col, key_panel_dir, rim_panel_dir, floor_base,
+            is_white, is_icon: env == "icon",
+        }
+    }
+}
+
+// Smooth C1 Studio Backdrop (ZERO horizon seam!)
+#[inline]
+pub(super) fn sample_backdrop(d: Vec3, env: &RenderEnv) -> [f32; 3] {
+    if env.is_white { return [1.0, 1.0, 1.0]; }
+    let t = smoothstep(-0.35, 0.72, d.y);
+    let dy = (d.y - 0.04) * 3.2;
+    let hb = (-dy * dy).exp() * 0.65;
+    [
+        lerp_f32(lerp_f32(env.low[0], env.high[0], t), env.mid[0], hb),
+        lerp_f32(lerp_f32(env.low[1], env.high[1], t), env.mid[1], hb),
+        lerp_f32(lerp_f32(env.low[2], env.high[2], t), env.mid[2], hb),
+    ]
+}
+
+// Studio HDRI Softbox Reflections (IBL) — wide overhead strip + warm key panel + cool rim strip!
+#[inline]
+pub(super) fn sample_ibl(d: Vec3, rough: f32, env: &RenderEnv) -> [f32; 3] {
+    let mut base = sample_backdrop(d, env);
+    let soft = lerp_f32(0.06, 0.45, rough);
+    let overhead = smoothstep(0.62 - soft, 0.92, d.y) * smoothstep(0.65 + soft, 0.15, d.x.abs());
+    let key_exp = lerp_f32(28.0, 3.0, rough).round() as u32;
+    let rim_exp = lerp_f32(22.0, 3.0, rough).round() as u32;
+    let key_panel = pow_u32(d.dot(env.key_panel_dir).max(0.0), key_exp);
+    let rim_panel = pow_u32(d.dot(env.rim_panel_dir).max(0.0), rim_exp);
+
+    let att = lerp_f32(1.0, 0.28, rough);
+    base[0] += (env.strip_col[0] * overhead * 0.95 + env.key_col[0] * key_panel + env.rim_col[0] * rim_panel) * att;
+    base[1] += (env.strip_col[1] * overhead * 0.95 + env.key_col[1] * key_panel + env.rim_col[1] * rim_panel) * att;
+    base[2] += (env.strip_col[2] * overhead * 0.95 + env.key_col[2] * key_panel + env.rim_col[2] * rim_panel) * att;
+    base
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BilinearTap {
+    i00: usize,
+    i10: usize,
+    i01: usize,
+    i11: usize,
+    fx: f32,
+    fy: f32,
+}
+
+#[inline]
+pub(super) fn bilinear_tap(w: u32, h: u32, u: f32, v: f32) -> BilinearTap {
+    let uu = (u - u.floor()) * w as f32;
+    let vv = (1.0 - v - (1.0 - v).floor()) * h as f32;
+    let x0f = uu.floor();
+    let y0f = vv.floor();
+    let x0 = (x0f as u32) % w;
+    let y0 = (y0f as u32) % h;
+    let x1 = if x0 + 1 == w { 0 } else { x0 + 1 };
+    let y1 = if y0 + 1 == h { 0 } else { y0 + 1 };
+    let ws = w as usize;
+    BilinearTap {
+        i00: (y0 as usize * ws + x0 as usize) * 4,
+        i10: (y0 as usize * ws + x1 as usize) * 4,
+        i01: (y1 as usize * ws + x0 as usize) * 4,
+        i11: (y1 as usize * ws + x1 as usize) * 4,
+        fx: uu - x0f,
+        fy: vv - y0f,
+    }
+}
+
+#[inline]
+pub(super) fn nearest_idx(w: u32, h: u32, u: f32, v: f32) -> usize {
+    let uu = (u - u.floor()) * w as f32;
+    let vv = (1.0 - v - (1.0 - v).floor()) * h as f32;
+    let x = (uu.floor() as u32).min(w.saturating_sub(1)) as usize;
+    let y = (vv.floor() as u32).min(h.saturating_sub(1)) as usize;
+    (y * w as usize + x) * 4
+}
+
+#[inline]
+pub(super) fn sample_tap_rgb(buf: &[u8], t: BilinearTap) -> [f32; 3] {
+    const INV255: f32 = 1.0 / 255.0;
+    [
+        lerp_f32(lerp_f32(buf[t.i00] as f32, buf[t.i10] as f32, t.fx), lerp_f32(buf[t.i01] as f32, buf[t.i11] as f32, t.fx), t.fy) * INV255,
+        lerp_f32(lerp_f32(buf[t.i00 + 1] as f32, buf[t.i10 + 1] as f32, t.fx), lerp_f32(buf[t.i01 + 1] as f32, buf[t.i11 + 1] as f32, t.fx), t.fy) * INV255,
+        lerp_f32(lerp_f32(buf[t.i00 + 2] as f32, buf[t.i10 + 2] as f32, t.fx), lerp_f32(buf[t.i01 + 2] as f32, buf[t.i11 + 2] as f32, t.fx), t.fy) * INV255,
+    ]
+}
+
+#[inline]
+pub(super) fn sample_tap_r(buf: &[u8], t: BilinearTap) -> f32 {
+    lerp_f32(lerp_f32(buf[t.i00] as f32, buf[t.i10] as f32, t.fx), lerp_f32(buf[t.i01] as f32, buf[t.i11] as f32, t.fx), t.fy) * (1.0 / 255.0)
+}
+
+
+pub(super) fn sample_vfx_bilinear(frame: &VfxFrame, u: f32, v: f32) -> ([f32; 3], f32) {
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let fu = u.clamp(0.0, 0.9999) * (w - 1) as f32;
+    let fv = v.clamp(0.0, 0.9999) * (h - 1) as f32;
+    let x0 = fu.floor() as usize;
+    let y0 = fv.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fu - x0 as f32;
+    let ty = fv - y0 as f32;
+
+    let p00 = y0 * w + x0;
+    let p10 = y0 * w + x1;
+    let p01 = y1 * w + x0;
+    let p11 = y1 * w + x1;
+
+    let mut rgb = [0.0f32; 3];
+    for c in 0..3 {
+        let top = lerp_f32(frame.hdr_emissive[p00][c], frame.hdr_emissive[p10][c], tx);
+        let bot = lerp_f32(frame.hdr_emissive[p01][c], frame.hdr_emissive[p11][c], tx);
+        rgb[c] = lerp_f32(top, bot, ty);
+    }
+    let a00 = frame.rgba[p00 * 4 + 3] as f32 / 255.0;
+    let a10 = frame.rgba[p10 * 4 + 3] as f32 / 255.0;
+    let a01 = frame.rgba[p01 * 4 + 3] as f32 / 255.0;
+    let a11 = frame.rgba[p11 * 4 + 3] as f32 / 255.0;
+    let a = lerp_f32(lerp_f32(a00, a10, tx), lerp_f32(a01, a11, tx), ty);
+    (rgb, a)
+}
+
+
+#[inline]
+pub(super) fn eval_pbr_light(
+    n: Vec3,
+    v: Vec3,
+    l: Vec3,
+    albedo: [f32; 3],
+    rough: f32,
+    metal: f32,
+    lcol: [f32; 3],
+    atten: f32,
+) -> [f32; 3] {
+    let ndl = n.dot(l).max(0.0);
+    if ndl <= 0.0 { return [0.0; 3]; }
+    let ndv = n.dot(v).max(0.001);
+    let h = (l + v).norm();
+    let ndh = n.dot(h).max(0.0);
+    let hdv = h.dot(v).max(0.0);
+
+    let a = (rough * rough).max(0.003);
+    let a2 = a * a;
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d_ggx = a2 / (PI * denom * denom).max(1e-6);
+
+    let k = (rough + 1.0) * (rough + 1.0) * 0.125;
+    let g = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+
+    let f_pow = (1.0 - hdv).powi(5);
+    let f0 = [
+        lerp_f32(0.04, albedo[0], metal),
+        lerp_f32(0.04, albedo[1], metal),
+        lerp_f32(0.04, albedo[2], metal),
+    ];
+    let f = [
+        f0[0] + (1.0 - f0[0]) * f_pow,
+        f0[1] + (1.0 - f0[1]) * f_pow,
+        f0[2] + (1.0 - f0[2]) * f_pow,
+    ];
+
+    let spec_k = ((d_ggx * g) / (4.0 * ndv * ndl).max(0.001)).min(2.8);
+    let rad = [lcol[0] * atten * ndl, lcol[1] * atten * ndl, lcol[2] * atten * ndl];
+
+    let mut out = [0.0f32; 3];
+    for c in 0..3 {
+        let kd = (1.0 - f[c]) * (1.0 - metal);
+        out[c] = (kd * albedo[c] / PI + f[c] * spec_k) * rad[c];
+    }
+    out
+}
+

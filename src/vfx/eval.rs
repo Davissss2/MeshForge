@@ -1,0 +1,474 @@
+use std::sync::OnceLock;
+
+use crate::math::{clamp01, lerp_f32};
+use crate::textures::hex_to_rgb_f32;
+use super::{VfxLayer, VfxStack};
+use super::noise::*;
+
+// Compute active state, normalized lifetime [0..1], and fade envelope for a layer at time `t`
+pub fn eval_layer_envelope(layer: &VfxLayer, t: f32, stack_dur: f32) -> (bool, f32, f32) {
+    if !layer.enabled || layer.opacity <= 1e-4 {
+        return (false, 0.0, 0.0);
+    }
+    if t < layer.start {
+        return (false, 0.0, 0.0);
+    }
+    let elapsed = t - layer.start;
+    if layer.interval > 0.001 {
+        let local_t = elapsed % layer.interval;
+        let active_dur = if layer.dur > 0.001 { layer.dur } else { layer.interval };
+        if local_t > active_dur {
+            return (false, 1.0, 0.0);
+        }
+        let u = (local_t / active_dur).clamp(0.0, 1.0);
+        let fin = if layer.fade_in > 1e-4 { smoothstep(0.0, layer.fade_in, u) } else { 1.0 };
+        let fout = if layer.fade_out > 1e-4 { 1.0 - smoothstep(1.0 - layer.fade_out, 1.0, u) } else { 1.0 };
+        (true, u, fin * fout)
+    } else if layer.dur > 0.001 {
+        let cycle = stack_dur.max(layer.dur);
+        let local_t = elapsed % cycle;
+        if local_t > layer.dur {
+            return (false, 1.0, 0.0);
+        }
+        let u = (local_t / layer.dur).clamp(0.0, 1.0);
+        let fin = if layer.fade_in > 1e-4 { smoothstep(0.0, layer.fade_in, u) } else { 1.0 };
+        let fout = if layer.fade_out > 1e-4 { 1.0 - smoothstep(1.0 - layer.fade_out, 1.0, u) } else { 1.0 };
+        (true, u, fin * fout)
+    } else {
+        let cycle = stack_dur.max(1.0);
+        let u = (elapsed % cycle) / cycle;
+        (true, u, 1.0)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum VfxPattern {
+    Voronoi, Ridged, Ring, Radial, Slash, Swirl, Flames, Sparks,
+    Bolt, Rune, Trail, Smoke, Caustic, Hex, Scanline, Gradient, Fbm,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VfxBlend {
+    Add, Alpha, Mul, Erode, Screen, Distort,
+}
+
+pub(super) struct PreparedVfxLayer {
+    pub(super) pattern: VfxPattern,
+    blend: VfxBlend,
+    c1_lin: [f32; 3],
+    c2_lin: [f32; 3],
+    scale: [f32; 2],
+    pan_t: [f32; 2],
+    has_rot: bool,
+    sin_a: f32,
+    cos_a: f32,
+    polar: bool,
+    warp: f32,
+    erode: f32,
+    thresh: f32,
+    edge_glow: f32,
+    intensity: f32,
+    opacity: f32,
+    env_a: f32,
+    seed: i32,
+    needs_su_sv: bool,
+    ring_radius: f32,
+    slash_head: f32,
+    trail_head: f32,
+    rune_pulse: f32,
+    bolt_sign: f32,
+}
+
+pub(super) fn prepare_vfx_layers(stack: &VfxStack, t: f32) -> Vec<PreparedVfxLayer> {
+    let mut out = Vec::with_capacity(stack.layers.len());
+    for layer in &stack.layers {
+        let (active, local_u, env_a) = eval_layer_envelope(layer, t, stack.duration);
+        if !active || env_a <= 1e-4 {
+            continue;
+        }
+        let pattern = match layer.pattern.as_str() {
+            "voronoi" | "cells" => VfxPattern::Voronoi,
+            "ridged" | "lightning" => VfxPattern::Ridged,
+            "ring" | "shockwave" => VfxPattern::Ring,
+            "radial" | "glow" => VfxPattern::Radial,
+            "slash" | "arc" => VfxPattern::Slash,
+            "swirl" | "vortex" => VfxPattern::Swirl,
+            "flames" | "fire" => VfxPattern::Flames,
+            "sparks" | "stars" => VfxPattern::Sparks,
+            "bolt" | "arc_bolt" => VfxPattern::Bolt,
+            "rune" | "magic_circle" => VfxPattern::Rune,
+            "trail" => VfxPattern::Trail,
+            "smoke" | "cloud" => VfxPattern::Smoke,
+            "caustic" => VfxPattern::Caustic,
+            "hex" => VfxPattern::Hex,
+            "scanline" => VfxPattern::Scanline,
+            "gradient" => VfxPattern::Gradient,
+            _ => VfxPattern::Fbm,
+        };
+        let blend = match layer.blend.as_str() {
+            "distort" => VfxBlend::Distort,
+            "mul" | "mask" => VfxBlend::Mul,
+            "erode" | "sub" => VfxBlend::Erode,
+            "alpha" | "over" => VfxBlend::Alpha,
+            "screen" => VfxBlend::Screen,
+            _ => VfxBlend::Add,
+        };
+        let needs_su_sv = !matches!(
+            pattern,
+            VfxPattern::Radial | VfxPattern::Swirl | VfxPattern::Bolt | VfxPattern::Rune | VfxPattern::Gradient
+        );
+        let has_rot = layer.rot.abs() > 1e-4;
+        let (sin_a, cos_a) = if has_rot { (layer.rot * t).to_radians().sin_cos() } else { (0.0, 1.0) };
+        let has_dur = layer.dur > 0.001 || layer.interval > 0.001;
+        let c1_lin = if matches!(blend, VfxBlend::Distort | VfxBlend::Mul | VfxBlend::Erode) {
+            [0.0; 3]
+        } else {
+            srgb_to_lin_c(hex_to_rgb_f32(&layer.c1))
+        };
+        let c2_lin = if matches!(blend, VfxBlend::Distort | VfxBlend::Mul | VfxBlend::Erode) {
+            [0.0; 3]
+        } else {
+            srgb_to_lin_c(hex_to_rgb_f32(&layer.c2))
+        };
+        out.push(PreparedVfxLayer {
+            pattern,
+            blend,
+            c1_lin,
+            c2_lin,
+            scale: layer.scale,
+            pan_t: [layer.pan[0] * t, layer.pan[1] * t],
+            has_rot,
+            sin_a,
+            cos_a,
+            polar: layer.polar,
+            warp: if blend == VfxBlend::Distort { 0.0 } else { layer.warp },
+            erode: layer.erode,
+            thresh: local_u * layer.erode * 0.90,
+            edge_glow: layer.edge_glow,
+            intensity: layer.intensity,
+            opacity: layer.opacity,
+            env_a,
+            seed: layer.seed,
+            needs_su_sv,
+            ring_radius: if has_dur { 0.14 + local_u * 0.78 } else { 0.14 + (t * 0.65).fract() * 0.78 },
+            slash_head: if has_dur { local_u * 1.15 } else { (t * 0.9).fract() * 1.15 },
+            trail_head: if has_dur { local_u * 1.18 } else { (t * 1.05).fract() * 1.18 },
+            rune_pulse: 0.65 + 0.35 * (t * 4.5).sin(),
+            bolt_sign: if layer.seed % 2 == 0 { 1.0 } else { -1.0 },
+        });
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BoltRowCache {
+    jitter: f32,
+    jitter2: f32,
+    fork_x: f32,
+    fork_mask: f32,
+    end_fade: f32,
+}
+
+#[inline]
+pub(super) fn eval_bolt_row(layer: &PreparedVfxLayer, raw_v: f32, t: f32) -> BoltRowCache {
+    let jitter = (fbm(raw_v * 5.0 - t * 6.0, layer.seed as f32 * 0.7, 4, layer.seed) - 0.5) * 0.42;
+    let jitter2 = (ridged(raw_v * 11.0 - t * 9.0, 2.3, 3, layer.seed + 19) - 0.5) * 0.14;
+    let fork_x = 0.5 + jitter * 0.7 + (raw_v - 0.35).max(0.0) * 0.45 * layer.bolt_sign;
+    let fork_mask = smoothstep(0.32, 0.48, raw_v) * (1.0 - smoothstep(0.75, 0.96, raw_v)) * 0.75;
+    let end_fade = smoothstep(0.02, 0.12, raw_v) * (1.0 - smoothstep(0.88, 0.98, raw_v));
+    BoltRowCache { jitter, jitter2, fork_x, fork_mask, end_fade }
+}
+
+#[inline]
+pub(super) fn eval_prepared_pattern(
+    layer: &PreparedVfxLayer,
+    raw_u: f32,
+    raw_v: f32,
+    t: f32,
+    ext_warp: [f32; 2],
+    bolt_row: Option<BoltRowCache>,
+) -> f32 {
+    if matches!(layer.pattern, VfxPattern::Gradient) {
+        return clamp01(1.0 - raw_v);
+    }
+    if matches!(layer.pattern, VfxPattern::Bolt) {
+        let br = bolt_row.unwrap_or_else(|| eval_bolt_row(layer, raw_v, t));
+        let d_main = (raw_u - 0.5 + br.jitter + br.jitter2).abs();
+        let d_fork = (raw_u - br.fork_x + br.jitter2 * 1.4).abs();
+        let main_core = (1.0 - smoothstep(0.004, 0.042, d_main)).powf(1.8);
+        let main_halo = (1.0 - smoothstep(0.015, 0.17, d_main)).powf(2.2) * 0.55;
+        let fork_val = (1.0 - smoothstep(0.003, 0.024, d_fork)) * br.fork_mask;
+        return clamp01((main_core + main_halo + fork_val) * br.end_fade);
+    }
+
+    let mut u = raw_u + ext_warp[0];
+    let mut v = raw_v + ext_warp[1];
+
+    if layer.has_rot {
+        let dx = u - 0.5;
+        let dy = v - 0.5;
+        u = 0.5 + dx * layer.cos_a - dy * layer.sin_a;
+        v = 0.5 + dx * layer.sin_a + dy * layer.cos_a;
+    }
+
+    let (su, sv) = if layer.needs_su_sv {
+        let (pu, pv) = if layer.polar {
+            let dx = u - 0.5;
+            let dy = v - 0.5;
+            let ang = (dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.0);
+            let rad = (dx * dx + dy * dy).sqrt() * 2.0;
+            (ang, rad)
+        } else {
+            (u, v)
+        };
+        let mut su = pu * layer.scale[0] + layer.pan_t[0];
+        let mut sv = pv * layer.scale[1] + layer.pan_t[1];
+        if layer.warp.abs() > 1e-4 {
+            let wx = fbm(su + 2.3, sv - 1.7, 3, layer.seed + 101) - 0.5;
+            let wy = fbm(su - 4.1, sv + 3.1, 3, layer.seed + 211) - 0.5;
+            su += wx * layer.warp * 2.2;
+            sv += wy * layer.warp * 2.2;
+        }
+        (su, sv)
+    } else {
+        (0.0, 0.0)
+    };
+
+    match layer.pattern {
+        VfxPattern::Voronoi => {
+            let (d1, edge) = voronoi(su, sv, layer.seed);
+            let ridge = 1.0 - smoothstep(0.02, 0.24, edge);
+            let c0 = (1.0 - d1).clamp(0.0, 1.0);
+            clamp01(ridge * 0.85 + c0 * c0 * 0.45)
+        }
+        VfxPattern::Ridged => {
+            let r = ridged(su, sv, 4, layer.seed);
+            smoothstep(0.42, 0.92, r).powf(1.5)
+        }
+        VfxPattern::Ring => {
+            let dx = u - 0.5;
+            let dy = v - 0.5;
+            let r = (dx * dx + dy * dy).sqrt() * 2.0;
+            let w_noise = (fbm(su * 2.5, sv * 2.5, 3, layer.seed) - 0.5) * 0.08 * (0.2 + layer.warp);
+            let dist = (r + w_noise - layer.ring_radius).abs();
+            let ring_val = 1.0 - smoothstep(0.015, 0.14, dist);
+            let outer_cut = 1.0 - smoothstep(0.85, 1.0, r);
+            clamp01(ring_val * outer_cut)
+        }
+        VfxPattern::Radial => {
+            let dx = u - 0.5;
+            let dy = v - 0.5;
+            let r = (dx * dx + dy * dy).sqrt() * 2.0;
+            clamp01((1.0 - smoothstep(0.08, 0.92, r)).max(0.0).powf(1.65))
+        }
+        VfxPattern::Slash => {
+            let edge_v = 1.0 - (v - 0.52).abs() * 2.15;
+            let v_mask = smoothstep(0.0, 0.75, edge_v);
+            let head_pos = layer.slash_head;
+            let tail = smoothstep(head_pos - 0.72, head_pos - 0.06, raw_u) * (1.0 - smoothstep(head_pos - 0.04, head_pos + 0.08, raw_u));
+            let streak = ridged(su * 2.2, sv * 1.4, 3, layer.seed);
+            let cl = (1.0 - (v - 0.62).abs() * 6.0).clamp(0.0, 1.0);
+            clamp01((v_mask * (0.35 + 0.85 * streak) + cl * cl * 0.6) * (0.25 + 0.95 * tail))
+        }
+        VfxPattern::Swirl => {
+            let dx = u - 0.5;
+            let dy = v - 0.5;
+            let r = (dx * dx + dy * dy).sqrt() * 2.0;
+            let ang = dy.atan2(dx) + r * 4.2 - t * 2.6;
+            let arms = (ang * layer.scale[0].max(2.0)).sin() * 0.5 + 0.5;
+            let n = fbm(ang * 0.8, r * 3.0 - t * 1.4, 3, layer.seed);
+            let mask = smoothstep(0.06, 0.28, r) * (1.0 - smoothstep(0.68, 0.98, r));
+            clamp01((arms * 0.65 + n * 0.55) * mask)
+        }
+        VfxPattern::Flames => {
+            let n = fbm(su, sv, 4, layer.seed);
+            let n2 = ridged(su * 1.7 + 3.1, sv * 1.5 - t * 1.2, 3, layer.seed + 7);
+            let vertical = (1.0 - smoothstep(0.12, 0.92, raw_v)).max(0.0).powf(0.95) * smoothstep(0.02, 0.16, raw_v);
+            let side = 1.0 - smoothstep(0.22, 0.48, (raw_u - 0.5).abs());
+            clamp01((n * 0.72 + n2 * 0.45) * vertical * (0.2 + 0.8 * side) * 1.25)
+        }
+        VfxPattern::Sparks => {
+            let streak = ridged(su * 2.2, sv * 0.45 - t * 1.4, 3, layer.seed);
+            let fine = ridged(su * 5.2 + 1.7, sv * 0.8 - t * 2.2, 2, layer.seed + 31);
+            let mask = smoothstep(0.66, 0.96, streak) * smoothstep(0.45, 0.9, fine);
+            let flicker = 0.65 + 0.35 * vnoise(su * 0.9, sv * 0.9 + t * 4.5, layer.seed + 53);
+            clamp01(mask * flicker * 1.55)
+        }
+        VfxPattern::Rune => {
+            let dx = u - 0.5;
+            let dy = v - 0.5;
+            let r = (dx * dx + dy * dy).sqrt() * 2.0;
+            let ang = dy.atan2(dx) + t * 0.85;
+            let ring_outer = 1.0 - smoothstep(0.008, 0.036, (r - 0.84).abs());
+            let ring_mid = 1.0 - smoothstep(0.006, 0.028, (r - 0.62).abs());
+            let ring_in = 1.0 - smoothstep(0.006, 0.026, (r - 0.34).abs());
+            let ticks = smoothstep(0.68, 0.94, (ang * 12.0).cos().abs()) * smoothstep(0.62, 0.68, r) * (1.0 - smoothstep(0.79, 0.84, r));
+            let star6 = 1.0 - smoothstep(0.02, 0.09, (r - 0.48 - 0.14 * (ang * 6.0).cos()).abs());
+            let cp = 1.0 - smoothstep(0.0, 0.28, r);
+            let core_pulse = cp * cp * layer.rune_pulse;
+            clamp01((ring_outer + ring_mid * 0.85 + ring_in * 0.9 + ticks * 0.75 + star6 * 0.85 + core_pulse * 0.8) * (1.0 - smoothstep(0.92, 1.0, r)))
+        }
+        VfxPattern::Trail => {
+            let head = layer.trail_head;
+            let tail_mask = smoothstep(head - 0.78, head - 0.05, raw_u) * (1.0 - smoothstep(head - 0.03, head + 0.06, raw_u));
+            let taper_w = 0.08 + 0.36 * smoothstep(head - 0.78, head - 0.08, raw_u);
+            let dist_v = (raw_v - 0.56).abs();
+            let blade = 1.0 - smoothstep(taper_w * 0.25, taper_w, dist_v);
+            let sharp_lead = (1.0 - smoothstep(0.005, 0.055, (raw_v - (0.56 + taper_w * 0.55)).abs())).powf(1.4);
+            let streaks = smoothstep(0.32, 0.82, ridged(su * 3.0, sv * 1.8, 3, layer.seed));
+            clamp01((blade * (0.45 + 0.75 * streaks) + sharp_lead * 0.9) * tail_mask)
+        }
+        VfxPattern::Smoke => {
+            let n1 = fbm(su, sv, 4, layer.seed);
+            let n2 = fbm(su * 2.1 + n1 * 1.4, sv * 2.1 - t * 0.7, 3, layer.seed + 37);
+            let dx = raw_u - 0.5;
+            let dy = raw_v - 0.5;
+            let rad = 1.0 - smoothstep(0.28, 0.92, (dx * dx + dy * dy).sqrt() * 2.0);
+            clamp01(smoothstep(0.26, 0.76, n1 * 0.55 + n2 * 0.55) * rad)
+        }
+        VfxPattern::Caustic => {
+            let (_, e1) = voronoi(su, sv, layer.seed);
+            let (_, e2) = voronoi(su * 1.35 + 1.7, sv * 1.35 - t * 0.6, layer.seed + 29);
+            let web = (1.0 - smoothstep(0.01, 0.14, e1)) * 0.7 + (1.0 - smoothstep(0.01, 0.14, e2)) * 0.7;
+            clamp01(web.powf(1.25))
+        }
+        VfxPattern::Hex => {
+            let hx = su;
+            let hy = sv * 1.1547;
+            let gx = hx - (hx + 0.5).floor();
+            let gy = hy - (hy + 0.5).floor();
+            let d = gx.abs().max(gx.abs() * 0.5 + gy.abs() * 0.866);
+            let border = smoothstep(0.41, 0.49, d);
+            let pulse = 0.65 + 0.35 * ((raw_v * 6.28 - t * 4.0).sin());
+            clamp01(border * pulse)
+        }
+        VfxPattern::Scanline => {
+            let s0 = (sv * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+            clamp01(0.25 + 0.75 * s0 * s0)
+        }
+        VfxPattern::Fbm => {
+            let n = fbm(su, sv, 4, layer.seed);
+            smoothstep(0.22, 0.82, n)
+        }
+        VfxPattern::Bolt | VfxPattern::Gradient => 0.0,
+    }
+}
+
+#[inline]
+pub(super) fn srgb_to_lin_c(c: [f32; 3]) -> [f32; 3] {
+    let f = |x: f32| x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878);
+    [f(c[0]), f(c[1]), f(c[2])]
+}
+
+#[inline]
+pub(super) fn eval_prepared_pixel(
+    layers: &[PreparedVfxLayer],
+    bolt_rows: &[Option<BoltRowCache>],
+    u: f32,
+    v: f32,
+    t: f32,
+) -> ([f32; 3], f32) {
+    let mut acc_rgb = [0.0f32; 3];
+    let mut acc_a = 0.0f32;
+    let mut ext_warp = [0.0f32; 2];
+
+    for (li, layer) in layers.iter().enumerate() {
+        let br = bolt_rows.get(li).copied().flatten();
+        let val = eval_prepared_pattern(layer, u, v, t, ext_warp, br);
+
+        if layer.blend == VfxBlend::Distort {
+            let v2 = eval_prepared_pattern(layer, u + 0.17, v + 0.29, t, [0.0, 0.0], None);
+            let strength = layer.opacity * layer.env_a * 0.22;
+            ext_warp[0] += (val - 0.5) * strength;
+            ext_warp[1] += (v2 - 0.5) * strength;
+            continue;
+        }
+
+        if layer.blend == VfxBlend::Mul {
+            let m = lerp_f32(1.0, val * layer.env_a, layer.opacity);
+            acc_rgb[0] *= m; acc_rgb[1] *= m; acc_rgb[2] *= m; acc_a *= m;
+            continue;
+        }
+
+        if layer.blend == VfxBlend::Erode {
+            let sub_k = clamp01(val * layer.opacity * layer.env_a);
+            acc_a = (acc_a - sub_k).max(0.0);
+            let keep = 1.0 - sub_k * 0.85;
+            acc_rgb[0] *= keep; acc_rgb[1] *= keep; acc_rgb[2] *= keep;
+            continue;
+        }
+
+        let (mut la, edge_boost) = if layer.erode > 0.001 {
+            let thresh = layer.thresh;
+            let cut = smoothstep(thresh, thresh + 0.075, val);
+            let edge = smoothstep(thresh - 0.025, thresh + 0.035, val) * (1.0 - smoothstep(thresh + 0.035, thresh + 0.12, val));
+            (cut, edge * layer.edge_glow)
+        } else {
+            (val, 0.0)
+        };
+        la = clamp01(la * layer.opacity * layer.env_a);
+
+        let c1 = layer.c1_lin;
+        let c2 = layer.c2_lin;
+        let heat = clamp01(val * 1.18 + edge_boost * 0.45);
+        let core_hot = smoothstep(0.76, 1.0, heat);
+        let mid_t = smoothstep(0.18, 0.78, heat);
+        let mult = layer.intensity * (1.0 + edge_boost * 2.4);
+        let lrgb = [
+            lerp_f32(lerp_f32(c1[0] * 0.55, c2[0], mid_t), 1.45, core_hot * 0.65) * mult,
+            lerp_f32(lerp_f32(c1[1] * 0.55, c2[1], mid_t), 1.40, core_hot * 0.65) * mult,
+            lerp_f32(lerp_f32(c1[2] * 0.55, c2[2], mid_t), 1.35, core_hot * 0.65) * mult,
+        ];
+
+        match layer.blend {
+            VfxBlend::Alpha => {
+                acc_rgb[0] = lerp_f32(acc_rgb[0], lrgb[0], la);
+                acc_rgb[1] = lerp_f32(acc_rgb[1], lrgb[1], la);
+                acc_rgb[2] = lerp_f32(acc_rgb[2], lrgb[2], la);
+                acc_a = clamp01(acc_a + la * (1.0 - acc_a));
+            }
+            VfxBlend::Screen => {
+                let s0 = clamp01(lrgb[0] * la);
+                let s1 = clamp01(lrgb[1] * la);
+                let s2 = clamp01(lrgb[2] * la);
+                acc_rgb[0] += s0 * (1.0 - clamp01(acc_rgb[0]));
+                acc_rgb[1] += s1 * (1.0 - clamp01(acc_rgb[1]));
+                acc_rgb[2] += s2 * (1.0 - clamp01(acc_rgb[2]));
+                acc_a = clamp01(acc_a + la * (1.0 - acc_a));
+            }
+            _ => {
+                acc_rgb[0] += lrgb[0] * la;
+                acc_rgb[1] += lrgb[1] * la;
+                acc_rgb[2] += lrgb[2] * la;
+                acc_a = clamp01(acc_a + la * 0.85);
+            }
+        }
+    }
+
+    (acc_rgb, clamp01(acc_a))
+}
+
+// Evaluate stacked AAA VFX layers at (u, v, t) -> (linear HDR RGB, alpha 0..1)
+#[allow(dead_code)]
+pub fn eval_vfx_pixel(stack: &VfxStack, u: f32, v: f32, t: f32) -> ([f32; 3], f32) {
+    let layers = prepare_vfx_layers(stack, t);
+    eval_prepared_pixel(&layers, &[], u, v, t)
+}
+
+pub(super) fn srgb_lut() -> &'static [u8; 4097] {
+    static LUT: OnceLock<[u8; 4097]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut t = [0u8; 4097];
+        for i in 0..=4096 {
+            t[i] = ((i as f32 / 4096.0).powf(1.0 / 2.2) * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        t
+    })
+}
+
+#[inline]
+pub(super) fn tonemap_u8_lut(v: f32, lut: &[u8; 4097]) -> u8 {
+    let x = v.max(0.0);
+    let mapped = ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0);
+    lut[(mapped * 4096.0) as usize]
+}

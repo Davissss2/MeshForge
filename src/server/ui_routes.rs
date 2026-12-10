@@ -1,0 +1,253 @@
+// HTTP API routes for Game UI Maker (templates, cached transparent 3D icons, sheet PNG & ZIP pack)
+
+use serde_json::json;
+use std::net::TcpStream;
+use std::sync::{Arc, RwLock};
+
+use crate::render::{render_anim_gif, render_anim_spritesheet_png, render_icon_png_alpha};
+use crate::scene::SceneEngine;
+use crate::ui_maker::{
+    export_ui_pack_zip, get_ui_template, list_ui_templates, list_ui_themes,
+    render_cached_dsl_icon_png_ex, render_cached_preset_icon_png_ex, render_ui_grid_png, UiGridSpec, UiTheme,
+};
+
+use super::{read_eng, send_download, send_response};
+
+const CSS_BASE: &str = include_str!("../../ui/css/base.css");
+const CSS_PANELS: &str = include_str!("../../ui/css/panels.css");
+const CSS_UIMAKER: &str = include_str!("../../ui/css/uimaker.css");
+const JS_MATH: &str = include_str!("../../ui/js/math.js");
+const JS_SHADERS: &str = include_str!("../../ui/js/shaders.js");
+const JS_VIEWPORT: &str = include_str!("../../ui/js/viewport.js");
+const JS_RENDER: &str = include_str!("../../ui/js/render.js");
+const JS_INTERACT: &str = include_str!("../../ui/js/interact.js");
+const JS_PANELS: &str = include_str!("../../ui/js/panels.js");
+const JS_EVENTS: &str = include_str!("../../ui/js/events.js");
+const JS_DOPESHEET: &str = include_str!("../../ui/js/dopesheet.js");
+const JS_UIMAKER_CANVAS: &str = include_str!("../../ui/js/uimaker_canvas.js");
+const JS_UIMAKER_CHROME: &str = include_str!("../../ui/js/uimaker_chrome.js");
+const JS_UIMAKER: &str = include_str!("../../ui/js/uimaker.js");
+
+pub(super) fn try_handle_ui_route(
+    stream: &mut TcpStream,
+    method: &str,
+    path: &str,
+    query: &[(String, String)],
+    body: &[u8],
+    origin: Option<&str>,
+    engine: &Arc<RwLock<SceneEngine>>,
+) -> bool {
+    match (method, path) {
+        ("GET", "/css/base.css") => { send_response(stream, "200 OK", "text/css; charset=utf-8", CSS_BASE.as_bytes(), origin); true }
+        ("GET", "/css/panels.css") => { send_response(stream, "200 OK", "text/css; charset=utf-8", CSS_PANELS.as_bytes(), origin); true }
+        ("GET", "/css/uimaker.css") => { send_response(stream, "200 OK", "text/css; charset=utf-8", CSS_UIMAKER.as_bytes(), origin); true }
+        ("GET", "/js/math.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_MATH.as_bytes(), origin); true }
+        ("GET", "/js/shaders.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_SHADERS.as_bytes(), origin); true }
+        ("GET", "/js/viewport.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_VIEWPORT.as_bytes(), origin); true }
+        ("GET", "/js/render.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_RENDER.as_bytes(), origin); true }
+        ("GET", "/js/interact.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_INTERACT.as_bytes(), origin); true }
+        ("GET", "/js/panels.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_PANELS.as_bytes(), origin); true }
+        ("GET", "/js/events.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_EVENTS.as_bytes(), origin); true }
+        ("GET", "/js/dopesheet.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_DOPESHEET.as_bytes(), origin); true }
+        ("GET", "/js/uimaker_canvas.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_UIMAKER_CANVAS.as_bytes(), origin); true }
+        ("GET", "/js/uimaker_chrome.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_UIMAKER_CHROME.as_bytes(), origin); true }
+        ("GET", "/js/uimaker.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_UIMAKER.as_bytes(), origin); true }
+        ("GET", "/api/ui/templates") => {
+            if let Some(name) = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()) {
+                if let Some(spec) = get_ui_template(name) {
+                    let bytes = serde_json::to_vec(&spec).unwrap_or_default();
+                    send_response(stream, "200 OK", "application/json", &bytes, origin);
+                    return true;
+                }
+                send_response(stream, "404 Not Found", "application/json", b"{\"error\":\"unknown template\"}", origin);
+                return true;
+            }
+            let list: Vec<_> = list_ui_templates()
+                .into_iter()
+                .map(|(id, desc)| json!({ "id": id, "description": desc }))
+                .collect();
+            let default_spec = get_ui_template("armory_18");
+            let themes = list_ui_themes();
+            let bytes = serde_json::to_vec(&json!({ "templates": list, "themes": themes, "default": default_spec })).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
+            true
+        }
+        ("GET", "/api/icon.png") => {
+            let res: u32 = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse().ok()).unwrap_or(224).clamp(64, 512);
+            let yaw: f32 = query.iter().find(|(k, _)| k == "yaw").and_then(|(_, v)| v.parse().ok()).unwrap_or(0.0);
+            let pitch: f32 = query.iter().find(|(k, _)| k == "pitch").and_then(|(_, v)| v.parse().ok()).unwrap_or(0.0);
+            if let Some(dsl) = query.iter().find(|(k, _)| k == "dsl").map(|(_, v)| v.as_str()) {
+                if !dsl.trim().is_empty() {
+                    let png = render_cached_dsl_icon_png_ex(dsl, res, yaw, pitch);
+                    send_response(stream, "200 OK", "image/png", &png, origin);
+                    return true;
+                }
+            }
+            if let Some(preset) = query.iter().find(|(k, _)| k == "preset").map(|(_, v)| v.as_str()) {
+                if !preset.is_empty() {
+                    let png = render_cached_preset_icon_png_ex(preset, res, yaw, pitch);
+                    send_response(stream, "200 OK", "image/png", &png, origin);
+                    return true;
+                }
+            }
+            let snap = read_eng(engine).snapshot_for_read();
+            let png = render_icon_png_alpha(&snap, res, res);
+            send_response(stream, "200 OK", "image/png", &png, origin);
+            true
+        }
+        ("POST", "/api/icon.png") => {
+            let res: u32 = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse().ok()).unwrap_or(224).clamp(64, 512);
+            let yaw: f32 = query.iter().find(|(k, _)| k == "yaw").and_then(|(_, v)| v.parse().ok()).unwrap_or(0.0);
+            let pitch: f32 = query.iter().find(|(k, _)| k == "pitch").and_then(|(_, v)| v.parse().ok()).unwrap_or(0.0);
+            let raw = String::from_utf8_lossy(body);
+            let dsl = if raw.trim_start().starts_with('{') {
+                serde_json::from_str::<serde_json::Value>(&raw)
+                    .ok()
+                    .and_then(|v| v.get("dsl").and_then(|s| s.as_str()).map(|s| s.to_string()))
+                    .unwrap_or_else(|| raw.to_string())
+            } else {
+                raw.to_string()
+            };
+            let png = render_cached_dsl_icon_png_ex(&dsl, res, yaw, pitch);
+            send_response(stream, "200 OK", "image/png", &png, origin);
+            true
+        }
+        ("GET", "/api/ui/render.png") => {
+            let tpl = query
+                .iter()
+                .find(|(k, _)| k == "template")
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("armory_18");
+            let mut spec = match get_ui_template(tpl) {
+                Some(s) => s,
+                None => {
+                    send_response(stream, "404 Not Found", "text/plain", b"Unknown template", origin);
+                    return true;
+                }
+            };
+            if let Some(c) = query.iter().find(|(k, _)| k == "cols").and_then(|(_, v)| v.parse().ok()) {
+                spec.cols = c;
+            }
+            if let Some(sz) = query.iter().find(|(k, _)| k == "cell").and_then(|(_, v)| v.parse().ok()) {
+                spec.cell_w = sz;
+                spec.cell_h = sz;
+            }
+            if let Some(th) = query.iter().find(|(k, _)| k == "theme").and_then(|(_, v)| UiTheme::by_name(v)) {
+                spec.theme = th;
+            }
+            let png = render_ui_grid_png(&spec);
+            send_response(stream, "200 OK", "image/png", &png, origin);
+            true
+        }
+        ("POST", "/api/ui/render.png") => {
+            let spec: UiGridSpec = match serde_json::from_slice(body) {
+                Ok(s) => s,
+                Err(e) => {
+                    let msg = format!("Invalid UiGridSpec JSON: {}", e);
+                    send_response(stream, "400 Bad Request", "text/plain", msg.as_bytes(), origin);
+                    return true;
+                }
+            };
+            let png = render_ui_grid_png(&spec);
+            send_response(stream, "200 OK", "image/png", &png, origin);
+            true
+        }
+        ("GET", "/api/anim/spritesheet.png") => {
+            let cols = query.iter().find(|(k, _)| k == "cols").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(4);
+            let rows = query.iter().find(|(k, _)| k == "rows").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(2);
+            let cell = query.iter().find(|(k, _)| k == "cell").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(192);
+            let alpha = query.iter().find(|(k, _)| k == "alpha").map(|(_, v)| v != "0" && v != "false").unwrap_or(true);
+            let turntable = query.iter().find(|(k, _)| k == "turntable").map(|(_, v)| v == "1" || v == "true").unwrap_or(false);
+            let snap = read_eng(engine).snapshot_for_read();
+            let png = render_anim_spritesheet_png(&snap, cols, rows, cell, alpha, turntable);
+            let fname = if turntable { format!("turntable_{}x{}.png", cols, rows) } else { format!("spritesheet_{}x{}.png", cols, rows) };
+            send_download(stream, &fname, "image/png", &png, origin);
+            true
+        }
+        ("GET", "/api/anim/loop.gif") => {
+            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(360).clamp(96, 720);
+            let h = query.iter().find(|(k, _)| k == "h").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or((res * 3 / 4).max(96)).clamp(96, 720);
+            let frames = query.iter().find(|(k, _)| k == "frames").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(20);
+            let fps = query.iter().find(|(k, _)| k == "fps").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(15);
+            let turntable = query.iter().find(|(k, _)| k == "turntable").map(|(_, v)| v == "1" || v == "true").unwrap_or(false);
+            let snap = read_eng(engine).snapshot_for_read();
+            let gif = render_anim_gif(&snap, res, h, frames, fps, turntable);
+            let fname = if turntable { "turntable.gif" } else { "animation.gif" };
+            send_download(stream, fname, "image/gif", &gif, origin);
+            true
+        }
+        ("GET", "/api/audit") => {
+            let snap = read_eng(engine).snapshot_for_read();
+            let bytes = serde_json::to_vec_pretty(&snap.audit_scene()).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
+            true
+        }
+        ("GET", "/api/library") => {
+            let dir = std::path::Path::new("library");
+            if let Some(name) = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()) {
+                let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect();
+                if safe.is_empty() || safe.contains("..") {
+                    send_response(stream, "400 Bad Request", "text/plain", b"Invalid library name", origin);
+                    return true;
+                }
+                match std::fs::read(dir.join(&safe)) {
+                    Ok(data) => {
+                        let ct = if safe.ends_with(".json") { "application/json" } else { "text/plain; charset=utf-8" };
+                        send_response(stream, "200 OK", ct, &data, origin);
+                    }
+                    Err(_) => send_response(stream, "404 Not Found", "text/plain", b"Not found", origin),
+                }
+                return true;
+            }
+            let mut items: Vec<String> = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for ent in rd.flatten() {
+                    if let Some(s) = ent.file_name().to_str() {
+                        if s.ends_with(".mforge") || s.ends_with(".json") {
+                            items.push(s.to_string());
+                        }
+                    }
+                }
+            }
+            items.sort();
+            let bytes = serde_json::to_vec(&items).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
+            true
+        }
+        ("POST", "/api/library") => {
+            let raw_name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("asset.mforge");
+            let safe: String = raw_name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect();
+            if safe.is_empty() || safe.contains("..") || (!safe.ends_with(".mforge") && !safe.ends_with(".json")) {
+                send_response(stream, "400 Bad Request", "application/json", b"{\"ok\":false,\"error\":\"invalid name\"}", origin);
+                return true;
+            }
+            let dir = std::path::Path::new("library");
+            let _ = std::fs::create_dir_all(dir);
+            match std::fs::write(dir.join(&safe), body) {
+                Ok(_) => {
+                    let b = serde_json::to_vec(&json!({ "ok": true, "name": safe, "bytes": body.len() })).unwrap_or_default();
+                    send_response(stream, "200 OK", "application/json", &b, origin);
+                }
+                Err(e) => {
+                    let b = serde_json::to_vec(&json!({ "ok": false, "error": e.to_string() })).unwrap_or_default();
+                    send_response(stream, "500 Internal Server Error", "application/json", &b, origin);
+                }
+            }
+            true
+        }
+        ("POST", "/api/ui/export.zip") => {
+            let spec: UiGridSpec = match serde_json::from_slice(body) {
+                Ok(s) => s,
+                Err(e) => {
+                    let msg = format!("Invalid UiGridSpec JSON: {}", e);
+                    send_response(stream, "400 Bad Request", "text/plain", msg.as_bytes(), origin);
+                    return true;
+                }
+            };
+            let zip = export_ui_pack_zip(&spec);
+            send_download(stream, "meshforge_ui_pack.zip", "application/zip", &zip, origin);
+            true
+        }
+        _ => false,
+    }
+}

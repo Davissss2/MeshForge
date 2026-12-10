@@ -16,6 +16,7 @@ mod scene;
 mod sdf;
 mod server;
 mod textures;
+mod ui_maker;
 mod vfx;
 
 use std::env;
@@ -26,14 +27,14 @@ use export::{export_glb, export_obj, export_stl};
 use game_export::{export_game_dir, export_game_zip};
 use pathtrace::pathtrace_png_ex;
 use presets::list_presets;
-use render::{render_png_ex, render_sheet_png};
+use render::{render_anim_gif, render_anim_spritesheet_png, render_png_ex, render_sheet_png};
 use scene::{SceneEngine, AI_COMPACT_SPEC};
 use textures::{encode_png, generate_texture_maps, TextureRecipe};
 use vfx::{render_vfx_flipbook_png, vfx_template_stack};
 
 fn print_help() {
     println!(
-        r#"MeshForge 0.2 - Ultra-lightweight Headless 3D Studio & PBR Engine for AI Agents
+        r#"MeshForge 0.5 - Ultra-lightweight Headless 3D Studio & PBR Engine for AI Agents
 Single binary: CSG Booleans + AI Layout + Headless CLI + MCP + Software PBR Renderer + Embedded WebGL2 UI
 
 USAGE:
@@ -45,6 +46,12 @@ USAGE:
                                             Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
   meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--dur 2.0]
                                             Export AAA layered VFX spritesheet / flipbook atlas PNG
+  meshforge ui-grid [template|spec.json] [-o armory.png] [--theme pixel_armory|rpg_bronze|cyber_hud|tactical_dark|pastel_arcade|clean_pro] [--cols 6] [--cell 224] [--zip pack.zip]
+                                            Headless Figma-style Game UI composer & icon pack exporter (armory_18|armory_shop_hud|rpg_bag|sci_fi_armory|boss_hud|item_card_hero)
+  meshforge spritesheet [-i in.mforge | --preset hero_rig] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]
+                                            Export animated clip spritesheet or 360-degree turntable PNG (alpha transparent by default)
+  meshforge gif [-i in.mforge | --preset hero_rig] [-o loop.gif] [--res 360] [--frames 20] [--fps 15] [--turntable]
+                                            Export pure-Rust animated GIF89a loop or 360 turntable (0 external deps)
   meshforge export-game <godot|unreal|roblox> [-i in.mforge | --preset hero_rig] -o <pack.zip|out_dir> [--name asset]
                                             Export complete game-engine bundle (.glb + LODs + shaders/HLSL/Luau/rbxmx + ORM + flipbooks)
   meshforge render [-i in.mforge] -o out.png [--time 0.5] [--res 512] [--quality draft|high|ultra] [--sheet] [--pathtrace] [--samples 32]
@@ -92,7 +99,13 @@ fn export_by_ext(
     min_tex_res: u32,
     shadow_res: usize,
 ) -> Result<usize, String> {
-    let ext = out_path.rsplit('.').next().unwrap_or("glb").to_lowercase();
+    let ext = std::path::Path::new(out_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("glb")
+        .to_lowercase();
+    let res = res.clamp(64, 3840);
+    let h = (res * 3 / 4).max(64).clamp(64, 2160);
     match ext.as_str() {
         "obj" => {
             let s = export_obj(engine);
@@ -110,9 +123,9 @@ fn export_by_ext(
             let b = if sheet {
                 render_sheet_png(engine, res)
             } else if pathtrace {
-                pathtrace_png_ex(engine, res, (res * 3 / 4).max(64), samples, min_tex_res)
+                pathtrace_png_ex(engine, res, h, samples, min_tex_res)
             } else {
-                render_png_ex(engine, res, (res * 3 / 4).max(64), min_tex_res, shadow_res)
+                render_png_ex(engine, res, h, min_tex_res, shadow_res)
             };
             let n = b.len();
             fs::write(out_path, b).map_err(|e| e.to_string())?;
@@ -173,9 +186,15 @@ fn main() {
             }
             let mut engine = SceneEngine::default();
             if let Some(path) = in_file {
-                if let Ok(dsl) = fs::read_to_string(&path) {
-                    engine = SceneEngine::empty();
-                    engine.exec(&dsl);
+                match fs::read_to_string(&path) {
+                    Ok(dsl) => {
+                        engine = SceneEngine::empty();
+                        engine.exec(&dsl);
+                    }
+                    Err(e) => {
+                        eprintln!("Failed reading {}: {}", path, e);
+                        process::exit(1);
+                    }
                 }
             }
             if let Err(e) = server::run_server(port, engine, open_app) {
@@ -254,9 +273,12 @@ fn main() {
             if let Some(parent) = std::path::Path::new(&p_a).parent() {
                 if !parent.as_os_str().is_empty() { let _ = fs::create_dir_all(parent); }
             }
-            fs::write(&p_a, encode_png(maps.width, maps.height, &maps.albedo)).unwrap();
-            fs::write(&p_n, encode_png(maps.width, maps.height, &maps.normal)).unwrap();
-            fs::write(&p_r, encode_png(maps.width, maps.height, &maps.roughness)).unwrap();
+            for (p, buf) in [(&p_a, &maps.albedo), (&p_n, &maps.normal), (&p_r, &maps.roughness)] {
+                if let Err(e) = fs::write(p, encode_png(maps.width, maps.height, buf)) {
+                    eprintln!("Failed writing {}: {}", p, e);
+                    process::exit(1);
+                }
+            }
             println!("GENERATED {}x{} -> {}, {}, {}", maps.width, maps.height, p_a, p_n, p_r);
         }
         "vfx" => {
@@ -282,7 +304,10 @@ fn main() {
             }
             let stack = if std::path::Path::new(src).exists() {
                 let mut eng = SceneEngine::empty();
-                let dsl = fs::read_to_string(src).expect("failed reading scene file");
+                let dsl = match fs::read_to_string(src) {
+                    Ok(s) => s,
+                    Err(e) => { eprintln!("Failed reading {}: {}", src, e); process::exit(1); }
+                };
                 eng.exec(&dsl);
                 if let Some(ref sn) = stack_name {
                     eng.state.vfx_stacks.get(sn).cloned().unwrap_or_else(|| vfx_template_stack("fireball", sn))
@@ -294,7 +319,10 @@ fn main() {
             };
             let dur = dur_opt.unwrap_or(stack.duration);
             let png = render_vfx_flipbook_png(&stack, cols, rows, cell_res, dur);
-            fs::write(&out_file, &png).expect("failed writing flipbook PNG");
+            if let Err(e) = fs::write(&out_file, &png) {
+                eprintln!("Failed writing {}: {}", out_file, e);
+                process::exit(1);
+            }
             println!("EXPORTED VFX FLIPBOOK {} ({}x{} cells @ {}px, {} bytes)", out_file, cols, rows, cell_res, png.len());
         }
         "export-game" | "game" => {
@@ -321,12 +349,18 @@ fn main() {
                 if asset_name == "meshforge_asset" { asset_name = p.clone(); }
             } else if let Some(ref path) = in_file {
                 engine = SceneEngine::empty();
-                let content = fs::read_to_string(path).expect("failed reading input file");
+                let content = match fs::read_to_string(path) {
+                    Ok(s) => s,
+                    Err(e) => { eprintln!("Failed reading {}: {}", path, e); process::exit(1); }
+                };
                 engine.exec(&content);
             }
             if out_path.to_lowercase().ends_with(".zip") {
                 let bytes = export_game_zip(&engine, target, &asset_name);
-                fs::write(&out_path, &bytes).expect("failed writing game pack zip");
+                if let Err(e) = fs::write(&out_path, &bytes) {
+                    eprintln!("Failed writing {}: {}", out_path, e);
+                    process::exit(1);
+                }
                 println!("EXPORTED {} GAME PACK {} ({} bytes)", target.to_uppercase(), out_path, bytes.len());
             } else {
                 match export_game_dir(&engine, target, &asset_name, &out_path) {
@@ -360,10 +394,15 @@ fn main() {
                 i += 1;
             }
             let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt, spp_opt);
+            let res = res.clamp(64, 3840);
+            let h = (res * 3 / 4).max(64).clamp(64, 2160);
             let mut engine = SceneEngine::default();
             if let Some(path) = in_file {
                 engine = SceneEngine::empty();
-                let content = fs::read_to_string(&path).expect("failed reading input file");
+                let content = match fs::read_to_string(&path) {
+                    Ok(s) => s,
+                    Err(e) => { eprintln!("Failed reading {}: {}", path, e); process::exit(1); }
+                };
                 engine.exec(&content);
             }
             if let Some(t) = time_opt {
@@ -372,12 +411,151 @@ fn main() {
             let png = if sheet {
                 render_sheet_png(&engine, res)
             } else if use_pt {
-                pathtrace_png_ex(&engine, res, (res * 3 / 4).max(64), samples, min_tex)
+                pathtrace_png_ex(&engine, res, h, samples, min_tex)
             } else {
-                render_png_ex(&engine, res, (res * 3 / 4).max(64), min_tex, sh_res)
+                render_png_ex(&engine, res, h, min_tex, sh_res)
             };
-            fs::write(&out_file, &png).expect("failed writing PNG");
+            if let Err(e) = fs::write(&out_file, &png) {
+                eprintln!("Failed writing {}: {}", out_file, e);
+                process::exit(1);
+            }
             println!("RENDERED {} ({} bytes{})", out_file, png.len(), if sheet { ", 4-view sheet" } else { "" });
+        }
+        "ui-grid" | "uimaker" => {
+            let src = args.get(2).map(|s| s.as_str()).unwrap_or("armory_18");
+            let mut out_png: Option<String> = None;
+            let mut out_zip: Option<String> = None;
+            let mut cols_opt: Option<u32> = None;
+            let mut cell_opt: Option<u32> = None;
+            let mut theme_opt: Option<String> = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" => { i += 1; out_png = args.get(i).cloned(); }
+                    "--zip" => { i += 1; out_zip = args.get(i).cloned(); }
+                    "--cols" => { i += 1; if let Some(v) = args.get(i) { cols_opt = v.parse().ok(); } }
+                    "--cell" => { i += 1; if let Some(v) = args.get(i) { cell_opt = v.parse().ok(); } }
+                    "--theme" => { i += 1; theme_opt = args.get(i).cloned(); }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let mut spec = if std::path::Path::new(src).exists() {
+                let raw = match fs::read_to_string(src) {
+                    Ok(s) => s,
+                    Err(e) => { eprintln!("Failed reading {}: {}", src, e); process::exit(1); }
+                };
+                match serde_json::from_str::<ui_maker::UiGridSpec>(&raw) {
+                    Ok(s) => s,
+                    Err(e) => { eprintln!("Invalid UI spec {}: {}", src, e); process::exit(1); }
+                }
+            } else {
+                match ui_maker::get_ui_template(src) {
+                    Some(s) => s,
+                    None => { eprintln!("Unknown UI template '{}'. Try: armory_18, rpg_bag, sci_fi_armory", src); process::exit(1); }
+                }
+            };
+            if let Some(c) = cols_opt { spec.cols = c.clamp(1, 12); }
+            if let Some(sz) = cell_opt { spec.cell_w = sz.clamp(96, 512); spec.cell_h = sz.clamp(96, 512); }
+            if let Some(ref tn) = theme_opt {
+                if let Some(th) = ui_maker::UiTheme::by_name(tn) { spec.theme = th; }
+            }
+            if out_png.is_none() && out_zip.is_none() {
+                out_png = Some("ui_grid.png".into());
+            }
+            if let Some(path) = out_png {
+                let png = ui_maker::render_ui_grid_png(&spec);
+                if let Err(e) = fs::write(&path, &png) {
+                    eprintln!("Failed writing {}: {}", path, e);
+                    process::exit(1);
+                }
+                println!("UI-GRID {} ({} bytes, {} cards)", path, png.len(), spec.cards.len());
+            }
+            if let Some(zpath) = out_zip {
+                let zip = ui_maker::export_ui_pack_zip(&spec);
+                if let Err(e) = fs::write(&zpath, &zip) {
+                    eprintln!("Failed writing {}: {}", zpath, e);
+                    process::exit(1);
+                }
+                println!("UI-PACK {} ({} bytes)", zpath, zip.len());
+            }
+        }
+        "spritesheet" | "turntable" => {
+            let mut in_file: Option<String> = None;
+            let mut preset_opt: Option<String> = None;
+            let mut out_png = "spritesheet.png".to_string();
+            let mut cols = 4u32;
+            let mut rows = 2u32;
+            let mut cell = 192u32;
+            let mut alpha = true;
+            let mut turntable = cmd == "turntable";
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--preset" => { i += 1; preset_opt = args.get(i).cloned(); }
+                    "-o" => { i += 1; if let Some(v) = args.get(i) { out_png = v.clone(); } }
+                    "--cols" => { i += 1; if let Some(v) = args.get(i) { cols = v.parse().unwrap_or(4); } }
+                    "--rows" => { i += 1; if let Some(v) = args.get(i) { rows = v.parse().unwrap_or(2); } }
+                    "--cell" => { i += 1; if let Some(v) = args.get(i) { cell = v.parse().unwrap_or(192); } }
+                    "--opaque" => alpha = false,
+                    "--turntable" => turntable = true,
+                    _ => {}
+                }
+                i += 1;
+            }
+            let mut engine = SceneEngine::empty();
+            if let Some(ref p) = in_file {
+                if let Ok(code) = fs::read_to_string(p) { engine.exec(&code); }
+            } else if let Some(ref pr) = preset_opt {
+                engine.exec(&format!("preset {}", pr));
+            } else {
+                engine = SceneEngine::default();
+            }
+            let png = render_anim_spritesheet_png(&engine, cols, rows, cell, alpha, turntable);
+            if let Err(e) = fs::write(&out_png, &png) {
+                eprintln!("Failed writing {}: {}", out_png, e);
+                process::exit(1);
+            }
+            println!("SPRITESHEET {} ({}x{} @ {}px, {} bytes)", out_png, cols, rows, cell, png.len());
+        }
+        "gif" => {
+            let mut in_file: Option<String> = None;
+            let mut preset_opt: Option<String> = None;
+            let mut out_gif = "animation.gif".to_string();
+            let mut res = 360u32;
+            let mut frames = 20u32;
+            let mut fps = 15u32;
+            let mut turntable = false;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--preset" => { i += 1; preset_opt = args.get(i).cloned(); }
+                    "-o" => { i += 1; if let Some(v) = args.get(i) { out_gif = v.clone(); } }
+                    "--res" => { i += 1; if let Some(v) = args.get(i) { res = v.parse().unwrap_or(360); } }
+                    "--frames" => { i += 1; if let Some(v) = args.get(i) { frames = v.parse().unwrap_or(20); } }
+                    "--fps" => { i += 1; if let Some(v) = args.get(i) { fps = v.parse().unwrap_or(15); } }
+                    "--turntable" => turntable = true,
+                    _ => {}
+                }
+                i += 1;
+            }
+            let mut engine = SceneEngine::empty();
+            if let Some(ref p) = in_file {
+                if let Ok(code) = fs::read_to_string(p) { engine.exec(&code); }
+            } else if let Some(ref pr) = preset_opt {
+                engine.exec(&format!("preset {}", pr));
+            } else {
+                engine = SceneEngine::default();
+            }
+            let h = (res * 3 / 4).max(96);
+            let gif = render_anim_gif(&engine, res, h, frames, fps, turntable);
+            if let Err(e) = fs::write(&out_gif, &gif) {
+                eprintln!("Failed writing {}: {}", out_gif, e);
+                process::exit(1);
+            }
+            println!("GIF {} ({}x{}, {}f @ {}fps, {} bytes)", out_gif, res, h, frames, fps, gif.len());
         }
         "mcp" => {
             let mut live_addr: Option<String> = None;
@@ -392,109 +570,6 @@ fn main() {
     }
 }
 
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::lod::decimate_mesh;
-    use crate::mesh::{create_primitive, Mesh};
-    use crate::particles::{evaluate_emitter, EmitterDef};
-    use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack};
-
-    #[test]
-    fn test_glb_roundtrip_import_export() {
-        let mut eng = SceneEngine::empty();
-        eng.exec("rbox crate 1,1,1,0.1,3 @0,0.5,0; collider crate convex; morph crate puff inflate 0.1");
-        let glb = export_glb(&eng);
-        assert!(glb.len() > 100 && &glb[0..4] == b"glTF");
-        let imported = Mesh::from_glb(&glb).expect("GLB import should succeed");
-        assert!(imported.positions.len() >= 24);
-        assert!(imported.indices.len() >= 36);
-    }
-
-    #[test]
-    fn test_decimate_reduces_triangles() {
-        let sph = create_primitive("sphere", &["1".into(), "32".into(), "20".into()]);
-        let orig_tris = sph.indices.len() / 3;
-        let lod = decimate_mesh(&sph, 0.35);
-        let new_tris = lod.indices.len() / 3;
-        assert!(new_tris > 12 && new_tris < orig_tris);
-    }
-
-    #[test]
-    fn test_rig_ik_root_motion_and_skinning() {
-        let mut eng = SceneEngine::empty();
-        let rep = eng.exec("preset hero_rig; rig hero root_motion; ik hero hand_r @-0.3,1.5,0.5");
-        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
-        let rig = eng.state.rigs.get("hero").expect("hero rig exists");
-        assert_eq!(rig.bones[0].name, "root");
-        let built = eng.build_all_meshes();
-        assert!(!built.is_empty());
-    }
-
-    #[test]
-    fn test_vfx_compositor_flipbook_and_particles() {
-        let stack = vfx_template_stack("fireball", "fb");
-        let frame = evaluate_vfx_frame(&stack, 0.5, 64);
-        assert_eq!(frame.rgba.len(), 64 * 64 * 4);
-        let png = render_vfx_flipbook_png(&stack, 2, 2, 32, 2.0);
-        assert_eq!(&png[0..4], b"\x89PNG");
-        let em = EmitterDef::template("sp", "burst", [0.0, 1.0, 0.0]);
-        let pts = evaluate_emitter(&em, 0.25);
-        assert!(!pts.is_empty());
-    }
-
-    #[test]
-    fn test_multi_engine_game_packs() {
-        let mut eng = SceneEngine::empty();
-        eng.exec("preset hero_rig; emitter sp sparks @0,1,0; terrain ground 8,8,1,0.5,16,1");
-        for target in ["godot", "unreal", "roblox"] {
-            let zip = export_game_zip(&eng, target, "hero_test");
-            assert!(zip.len() > 2048, "{} zip too small", target);
-            assert_eq!(&zip[0..4], b"PK\x03\x04", "{} invalid ZIP magic", target);
-        }
-    }
-
-    #[test]
-    fn test_r15_mixamo_and_all_new_presets() {
-        for pname in ["roblox_r15", "boss_dragon", "sci_fi_rifle", "dungeon_kit", "vfx_lightning", "vfx_heal"] {
-            let mut eng = SceneEngine::empty();
-            let rep = eng.exec(&format!("preset {}", pname));
-            assert!(rep.errors.is_empty(), "preset {} errors: {:?}", pname, rep.errors);
-            assert!(!eng.build_all_meshes().is_empty(), "preset {} built 0 meshes", pname);
-        }
-        let mut eng = SceneEngine::empty();
-        let rep = eng.exec("rig m mixamo h=1.8; anim_preset m slash");
-        assert!(rep.errors.is_empty());
-        assert!(eng.state.rigs["m"].bones.iter().any(|b| b.name == "mixamorig:Hips"));
-    }
-
-    #[test]
-    fn test_glass_cloth_and_sculpt_brush() {
-        let mut eng = SceneEngine::empty();
-        let rep = eng.exec("preset crystal_potion");
-        assert!(rep.errors.is_empty());
-        let glb = export_glb(&eng);
-        let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
-        let gstr = std::str::from_utf8(&glb[20..20 + jlen]).unwrap();
-        assert!(gstr.contains("KHR_materials_transmission"));
-
-        let mut eng2 = SceneEngine::empty();
-        let rep2 = eng2.exec("preset knight_banner; brush banner_cloth inflate @0,1.8,0.2 r=0.4 s=0.1");
-        assert!(rep2.errors.is_empty(), "errors: {:?}", rep2.errors);
-    }
-
-    #[test]
-    fn test_pixel_art_outline_and_cannon_preset() {
-        let mut eng = SceneEngine::empty();
-        let rep = eng.exec("preset pixel_cannon");
-        assert!(rep.errors.is_empty(), "pixel_cannon errors: {:?}", rep.errors);
-        assert_eq!(eng.state.env, "icon");
-        let glb = export_glb(&eng);
-        let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
-        let gstr = std::str::from_utf8(&glb[20..20 + jlen]).unwrap();
-        assert!(gstr.contains("\"magFilter\":9728"), "expected GL_NEAREST sampler in GLB");
-        assert!(gstr.contains("emissiveTexture"), "expected per-pixel emissiveTexture in GLB");
-        let png = crate::render::render_png(&eng, 256, 256);
-        assert!(png.len() > 2000 && &png[0..4] == b"\x89PNG");
-    }
-}
+mod tests;

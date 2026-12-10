@@ -8,29 +8,34 @@ description: >-
 
 # MeshForge Architecture & Modification Guide
 
-## Module Map (`src/` + `ui/`)
+## Module Map (`src/` + `ui/`, all files `<= ~525` lines)
 
-| File | Responsibility | Key Types / Entry Points |
+| Module / Path | Responsibility | Key Types / Entry Points |
 | :--- | :--- | :--- |
-| `src/math.rs` | Zero-dep 3D math (column-major OpenGL/glTF) | `Vec2`, `Vec3`, `Mat4` (`from_trs`, `look_at`, `perspective`, `transform_normal`) |
-| `src/mesh.rs` | Procedural geometry, modifiers, BSP CSG, OBJ import | `Mesh`, `create_primitive`, `apply_modifiers`, `csg_boolean`, `make_loft`, `Mesh::from_obj` |
-| `src/sdf.rs` | Implicit SDF organic sculpting + Surface Nets | `SdfShape`, `SdfOp`, `parse_sdf_recipe`, `build_sdf_mesh` |
-| `src/textures.rs` | 18 tileable PBR procedural textures + Sobel normals + PNG + LRU cache | `TextureRecipe`, `TextureMaps`, `generate_texture_maps`, `get_cached_texture_png`, `encode_png` |
-| `src/scene.rs` | Scene graph, Micro-DSL parser/serializer, mesh cache, AI layout ops | `SceneEngine`, `SceneState`, `SceneObject`, `MaterialDef`, `AI_COMPACT_SPEC` |
-| `src/presets.rs` | 16 parametric showcase presets in Micro-DSL | `list_presets`, `get_preset_dsl` |
-| `src/export.rs` | Instanced `.glb`, `.obj`, binary `.stl`, viewport binary stream | `export_glb`, `export_obj`, `export_stl`, `pack_viewport_binary` |
-| `src/render.rs` | Fast multithreaded GGX+IBL+SSAO+Bloom+2x SSAA rasterizer + 4-view sheet | `render_png`, `render_sheet_png` |
-| `src/pathtrace.rs` | Pure-Rust BVH Monte Carlo Path Tracer + À-Trous denoiser | `pathtrace_png`, `Bvh`, `denoise_atrous` |
-| `src/server.rs` | Threaded HTTP/1.1 + SSE live-sync server + embedded UI (`include_str!`) | `run_server`, `handle_client` |
-| `src/mcp.rs` | Standard MCP stdio JSON-RPC 2.0 server + bidirectional `--live` HTTP proxy | `run_mcp_stdio`, `tools_list`, `call_tool` |
-| `src/main.rs` | CLI dispatcher (`ui`, `exec`, `tex`, `render`, `mcp`, `presets`, `spec`) | `main`, `export_by_ext` |
-| `ui/index.html`, `ui/style.css`, `ui/app.js` | Embedded zero-dep Blender-style WebGL2 Studio (embedded at compile time) | GGX/ACES shader, 3D ray-AABB picking, `G`/`R`/`S` modal transforms, SSE |
+| `src/math.rs` | Zero-dep 3D math (column-major OpenGL/glTF) | `Vec2`, `Vec3`, `Mat4` (`from_trs`, `normal_matrix`, `transform_normal_with`) |
+| `src/mesh/` (`mod`, `io`, `csg`, `primitives`, `shapes`, `vfx_geo`, `modifiers`) | Procedural geometry, modifiers, BSP CSG, OBJ/GLB import | `Mesh`, `create_primitive`, `apply_modifiers`, `csg_boolean`, `subdivide_smooth_ex`, `Mesh::from_obj` |
+| `src/sdf.rs` | Parallel SDF organic sculpting + Surface Nets (AABB pruning, flat cell index) | `SdfShape`, `SdfOp`, `parse_sdf_recipe`, `build_sdf_mesh` |
+| `src/textures/` (`mod`, `noise`, `patterns`, `pixel_png`) | 18 tileable PBR textures + `px:` pixel-art + LUT CRC32 + streaming PNG + byte-budgeted LRU | `TextureRecipe`, `TextureMaps`, `generate_texture_maps`, `get_cached_texture_png`, `crc32`, `encode_png` |
+| `src/scene/` (`mod`, `types`, `cmds_geo`, `cmds_scene`, `cmds_rig`, `eval`) | Scene graph, Micro-DSL parser/serializer, `MeshLruCache`, skin cache, `snapshot_for_read` | `SceneEngine`, `SceneState`, `SceneObject`, `MaterialDef`, `AI_COMPACT_SPEC` |
+| `src/presets/` (`mod`, `classic`, `game`, `showcase`, `armory_a`, `armory_b`, `armory_c`) | 49 parametric 3D presets (including 18 pixel-art armory weapons `#33`..`#390`) | `list_presets`, `get_preset_dsl` |
+| `src/rig.rs`, `src/anim.rs`, `src/particles.rs`, `src/lod.rs` | Skeletons/IK/LBS skinning, keyframe clips, particle emitters, budget decimation & ZIP | `RigDef`, `solve_two_bone_ik`, `decimate_to_budget`, `ZipBuilder` |
+| `src/vfx/` (`mod`, `noise`, `eval`, `templates`) | Precompiled layered VFX compositor + parallel flipbook atlas | `VfxStack`, `evaluate_vfx_frame`, `render_vfx_flipbook_png` |
+| `src/export/` (`mod`, `glb`, `glb_aux`, `viewport`) | Instanced `.glb`, zero-clone `.obj`/`.stl`, WebGL2 binary stream | `export_glb_ex`, `export_obj`, `export_stl`, `pack_viewport_binary` |
+| `src/game_export/` (`mod`, `shaders`, `godot_unreal`, `roblox`) | Godot 4 / UE5 / Roblox packs, barycentric terrain bake, GDScript/HLSL VFX shaders | `export_game_zip`, `export_game_dir`, `generate_unreal_vfx_hlsl` |
+| `src/render/` (`mod`, `env`, `shadow`, `raster`, `shade`, `post`) | Strip-binned Z+TriID GGX rasterizer, shared 4-view sheet & transparent alpha icon renderer | `render_png_ex`, `render_sheet_png`, `render_icon_rgba_alpha`, `render_icon_png_alpha` |
+| `src/pathtrace/` (`mod`, `bvh`, `trace`, `denoise`) | 32B SAH BVH Monte Carlo Path Tracer + in-place albedo-demodulated À-Trous denoiser | `pathtrace_png_ex`, `Bvh`, `denoise_atrous_demod` |
+| `src/ui_maker/` (`mod`, `types`, `templates`, `draw`) | Figma-style Game UI composer (6 themes, 6 templates, headers/tabs/footer/freeform layers) | `UiGridSpec`, `UiTheme`, `get_ui_template`, `render_ui_grid_png`, `export_ui_pack_zip` |
+| `src/server.rs`, `src/server/ui_routes.rs` | Hardened HTTP/1.1 + dedicated SSE broadcaster + UI Maker & modular asset routes | `run_server`, `try_handle_ui_route` |
+| `src/mcp.rs` | MCP stdio JSON-RPC 2.0 server (`handle_rpc_line`) + strict `--live` proxy | `run_mcp_stdio`, `handle_rpc_line` |
+| `src/main.rs`, `src/tests.rs` | CLI dispatcher + 19 unit & integration tests | `main`, `export_by_ext` |
+| `ui/index.html`, `ui/css/{base,panels,uimaker}.css`, `ui/js/*.js` | Embedded modular WebGL2 Studio + interactive Figma-style UI Maker | `math`, `shaders`, `viewport`, `render`, `interact`, `panels`, `events`, `uimaker_canvas`, `uimaker` |
 
 ## Caching & Concurrency Architecture
-- **Mesh cache** (`SceneEngine::mesh_cache`): `Mutex<HashMap<u64, Arc<Mesh>>>` keyed by hash of `(kind, params, mods)`. Moving/rotating/cloning/recoloring objects hits cache in O(1).
-- **Custom baked meshes** (`SceneEngine::custom_meshes`): Stores results of `bool` CSG, `join`, and `import` (referenced via `kind = "custom"`, `params = [key]`).
-- **Texture & PNG caches** (`src/textures.rs`): Global `OnceLock<Mutex<HashMap<...>>>` (`TEX_CACHE` max 48, `PNG_CACHE` max 96) keyed by normalized recipe string.
-- **Server concurrency** (`src/server.rs`): `Arc<RwLock<SceneEngine>>` allows concurrent reads (`/api/state`, `/api/meshes.bin`, `/api/render.png`, `/api/export/*`) without blocking on renders/exports.
+- **Mesh LRU cache** (`SceneEngine::mesh_cache`): `Arc<Mutex<MeshLruCache>>` (cap 256, evicts oldest 64) keyed by exact `(kind, params, mods)`.
+- **Skinning cache** (`SceneEngine::skin_cache`): `Arc<Mutex<HashMap<u64, Arc<SkinWeights>>>>` shared across snapshots & exports.
+- **Custom baked meshes** (`SceneEngine::custom_meshes`): Preserved across `clear` for reliable `undo`/`redo`, reclaimed by `gc_custom_meshes()`.
+- **Texture, PNG & Icon caches**: Byte-budgeted LRU `TEX_CACHE` (192 MB / 32), `PNG_CACHE` (64 MB / 64) in `src/textures/mod.rs`, and `ICON_CACHE` (96 entries) in `src/ui_maker/mod.rs`.
+- **Lock-free heavy HTTP routes** (`src/server.rs`): Heavy render/pathtrace/export/viewport handlers clone a lightweight `snapshot_for_read()` (sharing `Arc` caches) and drop the `RwLock` immediately. SSE fans out via a dedicated `mpsc` thread.
 
 ## Checklists for Common Changes
 
@@ -50,6 +55,6 @@ description: >-
 2. Add pattern name to `AI_COMPACT_SPEC` (`src/scene.rs`) and `<select id="texKind">` in `ui/index.html`.
 
 ### Important Implementation Details
-- **Embedded UI**: `ui/index.html`, `ui/style.css`, and `ui/app.js` are compiled into the binary via `include_str!("../ui/...")` in `src/server.rs`. Rebuilding `cargo build --release` is required after editing `ui/*`.
-- **BSP CSG (`src/mesh.rs`)**: `BspNode::build` samples up to 8 candidate planes to keep trees balanced up to depth 220; `polys_to_mesh` smooths normals across creases < 36 deg and preserves sharp > 36 deg corners. Prefer clean `box`/`cyl` inputs for CSG rather than ultra-dense high-segment rounded boxes.
-- **Binary viewport protocol (`/api/meshes.bin`)**: Header `[u32 version, u32 meshCount]`, then per mesh `[u32 idLen, utf8, u32 matLen, utf8, pad4, 16*f32 worldMat, u32 vCount, u32 iCount, f32*3 pos, f32*3 norm, f32*2 uv, u32 idx]`. Keep `pack_viewport_binary()` (`src/export.rs`) and `uploadBinaryMeshes()` (`ui/app.js`) strictly synchronized.
+- **Embedded Modular UI**: `ui/index.html`, `ui/css/*.css`, and `ui/js/*.js` are compiled into the binary via `include_str!` in `src/server.rs` and `src/server/ui_routes.rs`. Rebuilding `cargo build --release` is required after editing `ui/*`.
+- **BSP CSG (`src/mesh/csg.rs`)**: Disjoint mesh AABBs short-circuit in O(N); overlapping AABBs run balanced BSP (`BspNode::build`) and crease-aware smoothing.
+- **Binary viewport protocol (`/api/meshes.bin`)**: Keep `pack_viewport_binary()` (`src/export/viewport.rs`) and `uploadBinaryMeshes()` (`ui/js/viewport.js`) strictly synchronized.

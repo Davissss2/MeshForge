@@ -1,0 +1,179 @@
+mod godot_unreal;
+mod roblox;
+mod shaders;
+
+pub use godot_unreal::{build_godot_pack, build_unreal_pack};
+pub use roblox::build_roblox_pack;
+#[cfg(test)]
+pub use shaders::generate_unreal_vfx_hlsl;
+
+use serde_json::json;
+use std::fs;
+use std::path::Path;
+
+use crate::scene::SceneEngine;
+use crate::textures::encode_png;
+
+// Collect repeated/scattered mesh groups for Godot MultiMeshInstance3D / Unreal HISM GPU instancing
+pub(crate) fn collect_instanced_groups(engine: &SceneEngine) -> serde_json::Value {
+    let mut groups: std::collections::BTreeMap<String, Vec<serde_json::Value>> = std::collections::BTreeMap::new();
+    for o in &engine.state.objects {
+        if !o.visible || o.kind == "terrain" || o.kind == "plane" { continue; }
+        let key = format!("{}_{}_{:016x}", o.kind, o.material, o.mesh_cache_key());
+        groups.entry(key).or_default().push(json!({
+            "id": o.id, "pos": o.pos, "rot": o.rot, "scale": o.scale
+        }));
+    }
+    let multi: serde_json::Map<String, serde_json::Value> = groups
+        .into_iter()
+        .filter(|(_, list)| list.len() >= 2)
+        .map(|(k, v)| (k, json!(v)))
+        .collect();
+    json!(multi)
+}
+
+// Bake Heightmap (grayscale PNG) + RGBA Splatmap (R=grass, G=rock/slope, B=sand/low, A=snow/peak) for any `terrain` object
+pub(crate) fn bake_terrain_maps(engine: &SceneEngine) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+    let mut out = Vec::new();
+    for o in &engine.state.objects {
+        if o.kind != "terrain" { continue; }
+        let m = engine.get_object_mesh(o);
+        if m.positions.len() < 9 || m.indices.len() < 3 { continue; }
+        let (mn, mx) = m.bounds();
+        let res = 128usize;
+        let rf = (res - 1) as f32;
+        let dx = (mx.x - mn.x).max(0.01);
+        let dy = (mx.y - mn.y).max(0.01);
+        let dz = (mx.z - mn.z).max(0.01);
+        let mut hgrid = vec![f32::NEG_INFINITY; res * res];
+
+        // Rasterize every terrain triangle onto the 128x128 grid via barycentric interpolation (0 holes)
+        for tri in m.indices.chunks_exact(3) {
+            let (Some(&p0), Some(&p1), Some(&p2)) = (
+                m.positions.get(tri[0] as usize),
+                m.positions.get(tri[1] as usize),
+                m.positions.get(tri[2] as usize),
+            ) else {
+                continue;
+            };
+            let x0 = ((p0[0] - mn.x) / dx) * rf;
+            let z0 = ((p0[2] - mn.z) / dz) * rf;
+            let h0 = ((p0[1] - mn.y) / dy).clamp(0.0, 1.0);
+            let x1 = ((p1[0] - mn.x) / dx) * rf;
+            let z1 = ((p1[2] - mn.z) / dz) * rf;
+            let h1 = ((p1[1] - mn.y) / dy).clamp(0.0, 1.0);
+            let x2 = ((p2[0] - mn.x) / dx) * rf;
+            let z2 = ((p2[2] - mn.z) / dz) * rf;
+            let h2 = ((p2[1] - mn.y) / dy).clamp(0.0, 1.0);
+
+            let area = (x1 - x0) * (z2 - z0) - (x2 - x0) * (z1 - z0);
+            if area.abs() < 1e-6 { continue; }
+            let inv_area = 1.0 / area;
+
+            let min_x = x0.min(x1).min(x2).floor().max(0.0) as usize;
+            let max_x = (x0.max(x1).max(x2).ceil() as usize).min(res - 1);
+            let min_z = z0.min(z1).min(z2).floor().max(0.0) as usize;
+            let max_z = (z0.max(z1).max(z2).ceil() as usize).min(res - 1);
+
+            for iz in min_z..=max_z {
+                let pz = iz as f32;
+                for ix in min_x..=max_x {
+                    let px = ix as f32;
+                    let w0 = ((x1 - px) * (z2 - pz) - (x2 - px) * (z1 - pz)) * inv_area;
+                    let w1 = ((x2 - px) * (z0 - pz) - (x0 - px) * (z2 - pz)) * inv_area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                        let h = (w0 * h0 + w1 * h1 + w2 * h2).clamp(0.0, 1.0);
+                        let cell = iz * res + ix;
+                        if h > hgrid[cell] {
+                            hgrid[cell] = h;
+                        }
+                    }
+                }
+            }
+        }
+        for v in &mut hgrid {
+            if !v.is_finite() { *v = 0.0; }
+        }
+
+        let mut h_rgba = vec![255u8; res * res * 4];
+        let mut s_rgba = vec![0u8; res * res * 4];
+        for z in 0..res {
+            for x in 0..res {
+                let i = z * res + x;
+                let h = hgrid[i];
+                let hl = hgrid[z * res + x.saturating_sub(1)];
+                let hr = hgrid[z * res + (x + 1).min(res - 1)];
+                let hu = hgrid[z.saturating_sub(1) * res + x];
+                let hd = hgrid[(z + 1).min(res - 1) * res + x];
+                let gx = hr - hl;
+                let gz = hd - hu;
+                let slope = ((gx * gx + gz * gz).sqrt() * 4.5).clamp(0.0, 1.0);
+                let hb = (h * 255.0).round() as u8;
+                h_rgba[i * 4] = hb; h_rgba[i * 4 + 1] = hb; h_rgba[i * 4 + 2] = hb; h_rgba[i * 4 + 3] = 255;
+
+                let sand = (1.0 - (h / 0.25).clamp(0.0, 1.0)) * (1.0 - slope);
+                let snow = ((h - 0.72) / 0.25).clamp(0.0, 1.0) * (1.0 - slope * 0.6);
+                let rock = slope;
+                let grass = (1.0 - sand - snow - rock).max(0.0);
+                let sum = (grass + rock + sand + snow).max(1e-4);
+                s_rgba[i * 4] = ((grass / sum) * 255.0).round() as u8;
+                s_rgba[i * 4 + 1] = ((rock / sum) * 255.0).round() as u8;
+                s_rgba[i * 4 + 2] = ((sand / sum) * 255.0).round() as u8;
+                s_rgba[i * 4 + 3] = ((snow / sum) * 255.0).round() as u8;
+            }
+        }
+        out.push((safe_name(&o.id), encode_png(res as u32, res as u32, &h_rgba), encode_png(res as u32, res as u32, &s_rgba)));
+    }
+    out
+}
+
+pub(super) fn gd_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+pub(super) fn safe_name(s: &str) -> String {
+    let clean: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    if clean.is_empty() { "asset".into() } else { clean }
+}
+
+pub(super) fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+
+
+pub fn export_game_zip(engine: &SceneEngine, target: &str, asset_name: &str) -> Vec<u8> {
+    let zip = match target.to_lowercase().as_str() {
+        "unreal" | "ue" | "ue5" => build_unreal_pack(engine, asset_name),
+        "roblox" | "rbx" => build_roblox_pack(engine, asset_name),
+        _ => build_godot_pack(engine, asset_name),
+    };
+    zip.finish()
+}
+
+pub fn export_game_dir(engine: &SceneEngine, target: &str, asset_name: &str, out_dir: &str) -> Result<usize, String> {
+    let zip = match target.to_lowercase().as_str() {
+        "unreal" | "ue" | "ue5" => build_unreal_pack(engine, asset_name),
+        "roblox" | "rbx" => build_roblox_pack(engine, asset_name),
+        _ => build_godot_pack(engine, asset_name),
+    };
+    let root = Path::new(out_dir);
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let mut total = 0usize;
+    for e in zip.entries() {
+        let p = root.join(&e.name);
+        if let Some(par) = p.parent() {
+            fs::create_dir_all(par).map_err(|err| err.to_string())?;
+        }
+        fs::write(&p, &e.data).map_err(|err| err.to_string())?;
+        total += e.data.len();
+    }
+    Ok(total)
+}

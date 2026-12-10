@@ -1,0 +1,418 @@
+use std::f32::consts::{PI, TAU};
+use crate::math::{Mat4, Vec2, Vec3};
+use super::Mesh;
+use super::primitives::{fbm3, make_box, make_cylinder, make_extrude, make_lathe, make_plane};
+
+
+pub(super) fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let c0 = p1 * 2.0;
+    let c1 = p2 - p0;
+    let c2 = p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3;
+    let c3 = -p0 + p1 * 3.0 - p2 * 3.0 + p3;
+    (c0 + c1 * t + c2 * t2 + c3 * t3) * 0.5
+}
+
+pub(super) fn resample_catmull(pts: &[Vec3], steps_per_seg: usize, closed: bool) -> Vec<Vec3> {
+    let n = pts.len();
+    if n < 3 { return pts.to_vec(); }
+    let segs = if closed { n } else { n - 1 };
+    let mut out = Vec::with_capacity(segs * steps_per_seg + 1);
+    for i in 0..segs {
+        let p0 = if closed { pts[(i + n - 1) % n] } else { pts[i.saturating_sub(1)] };
+        let p1 = pts[i % n];
+        let p2 = pts[(i + 1) % n];
+        let p3 = if closed { pts[(i + 2) % n] } else { pts[(i + 2).min(n - 1)] };
+        for s in 0..steps_per_seg {
+            out.push(catmull_rom(p0, p1, p2, p3, s as f32 / steps_per_seg as f32));
+        }
+    }
+    if !closed { out.push(pts[n - 1]); }
+    out
+}
+
+pub(super) fn make_rounded_box(w: f32, h: f32, d: f32, bevel: f32, seg: u32) -> Mesh {
+    let r = bevel.clamp(0.005, w.min(h).min(d) * 0.45);
+    let s = seg.clamp(2, 6);
+    let mut m = make_box(w, h, d, s * 2);
+    let ix = (w * 0.5 - r).max(0.0);
+    let iy = (h * 0.5 - r).max(0.0);
+    let iz = (d * 0.5 - r).max(0.0);
+    for i in 0..m.positions.len() {
+        let p = Vec3::from_arr(m.positions[i]);
+        let clamped = Vec3::new(p.x.clamp(-ix, ix), p.y.clamp(-iy, iy), p.z.clamp(-iz, iz));
+        let diff = p - clamped;
+        let len = diff.len();
+        if len > 1e-6 {
+            let n = diff / len;
+            m.positions[i] = (clamped + n * r).to_arr();
+            m.normals[i] = n.to_arr();
+        }
+    }
+    m.weld(1e-4);
+    m.project_uv("box", 1.0);
+    m
+}
+
+// Beveled Cylinder — separate crisp flat caps (ZERO radial star-pinching!) + smooth chamfered rim
+pub(super) fn make_rounded_cylinder(rt: f32, rb: f32, h: f32, bevel: f32, seg: u32) -> Mesh {
+    let b = bevel.clamp(0.004, (rt.min(rb) * 0.45).min(h * 0.35));
+    let hh = h * 0.5;
+    let r_top_in = (rt - b).max(0.001);
+    let r_bot_in = (rb - b).max(0.001);
+
+    // Side wall + beveled rings only (no flat center poles in lathe)
+    let pts = vec![
+        Vec2::new(r_bot_in, -hh),
+        Vec2::new((rb - b * 0.29).max(0.001), -hh + b * 0.29),
+        Vec2::new(rb, -hh + b),
+        Vec2::new(rt, hh - b),
+        Vec2::new((rt - b * 0.29).max(0.001), hh - b * 0.29),
+        Vec2::new(r_top_in, hh),
+    ];
+    let mut m = make_lathe(&pts, seg);
+
+    // Clean separate top flat cap with exact (0,1,0) normals
+    let nt = Vec3::new(0.0, 1.0, 0.0);
+    let ct = m.push_vert(Vec3::new(0.0, hh, 0.0), nt, Vec2::new(0.5, 0.5));
+    let st = m.positions.len() as u32;
+    for ix in 0..=seg {
+        let (s, c) = ((ix as f32 / seg as f32) * TAU).sin_cos();
+        m.push_vert(Vec3::new(c * r_top_in, hh, s * r_top_in), nt, Vec2::new(c * 0.5 + 0.5, s * 0.5 + 0.5));
+    }
+    for ix in 0..seg { m.push_tri(ct, st + ix + 1, st + ix); }
+
+    // Clean separate bottom flat cap with exact (0,-1,0) normals
+    let nb = Vec3::new(0.0, -1.0, 0.0);
+    let cb = m.push_vert(Vec3::new(0.0, -hh, 0.0), nb, Vec2::new(0.5, 0.5));
+    let sb = m.positions.len() as u32;
+    for ix in 0..=seg {
+        let (s, c) = ((ix as f32 / seg as f32) * TAU).sin_cos();
+        m.push_vert(Vec3::new(c * r_bot_in, -hh, s * r_bot_in), nb, Vec2::new(c * 0.5 + 0.5, s * 0.5 + 0.5));
+    }
+    for ix in 0..seg { m.push_tri(cb, sb + ix, sb + ix + 1); }
+
+    m
+}
+
+pub(super) fn make_spring(r: f32, tube: f32, turns: f32, height: f32) -> Mesh {
+    let steps = ((turns.max(0.5) * 24.0) as usize).clamp(16, 240);
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let a = t * turns * TAU;
+        pts.push(Vec3::new(a.cos() * r, (t - 0.5) * height, a.sin() * r));
+    }
+    make_tube_from_points(&pts, tube, 10, false)
+}
+
+// Smooth Bi-Cubic Catmull-Rom Multi-Section Loft (smooth around rings AND along Z + '!' crease support!)
+// Format: "z0:x0,y0;x1,y1!;...|z1:x0,y0;..." — every cross-section has matching ring vertex count
+pub(super) fn make_loft(spec: &str, subdiv_z: u32) -> Mesh {
+    let mut rings: Vec<Vec<Vec3>> = Vec::new();
+    let mut creases: Vec<Vec<bool>> = Vec::new();
+    for sec in spec.split('|').filter(|s| !s.trim().is_empty()) {
+        let Some((z_str, pts_str)) = sec.trim().split_once(':') else { continue };
+        let z: f32 = z_str.trim().parse().unwrap_or(0.0);
+        let mut ring = Vec::new();
+        let mut cr = Vec::new();
+        for pair in pts_str.split(';').filter(|p| !p.trim().is_empty()) {
+            let p_clean = pair.trim();
+            let is_crease = p_clean.ends_with('!');
+            let p_body = p_clean.trim_end_matches('!');
+            let mut it = p_body.split(',');
+            let x: f32 = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+            let y: f32 = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+            ring.push(Vec3::new(x, y, z));
+            cr.push(is_crease);
+        }
+        if ring.len() >= 3 {
+            rings.push(ring);
+            creases.push(cr);
+        }
+    }
+    if rings.len() < 2 {
+        return make_box(1.0, 1.0, 2.0, 2);
+    }
+    let raw_ring_len = rings[0].len();
+    let mut filtered_rings = Vec::new();
+    let mut filtered_creases = Vec::new();
+    for (r, c) in rings.into_iter().zip(creases.into_iter()) {
+        if r.len() == raw_ring_len {
+            filtered_rings.push(r);
+            filtered_creases.push(c);
+        }
+    }
+    let rings = filtered_rings;
+    if rings.len() < 2 {
+        return make_box(1.0, 1.0, 2.0, 2);
+    }
+
+    // 1. Closed Catmull-Rom resampling AROUND each cross-section ring (eliminates faceted polygons!)
+    let ring_steps: usize = if raw_ring_len <= 14 && subdiv_z >= 3 { 3 } else if raw_ring_len <= 20 && subdiv_z >= 2 { 2 } else { 1 };
+    let resampled_rings: Vec<Vec<Vec3>> = rings
+        .iter()
+        .enumerate()
+        .map(|(ri, ring)| {
+            if ring_steps == 1 {
+                return ring.clone();
+            }
+            let n = ring.len();
+            let cr = &filtered_creases[ri];
+            let mut out = Vec::with_capacity(n * ring_steps);
+            for i in 0..n {
+                let p1 = ring[i];
+                let p2 = ring[(i + 1) % n];
+                let p0 = if cr[i] { p1 } else { ring[(i + n - 1) % n] };
+                let p3 = if cr[(i + 1) % n] { p2 } else { ring[(i + 2) % n] };
+                for k in 0..ring_steps {
+                    let t = k as f32 / ring_steps as f32;
+                    if cr[i] && cr[(i + 1) % n] {
+                        out.push(p1 + (p2 - p1) * t);
+                    } else {
+                        out.push(catmull_rom(p0, p1, p2, p3, t));
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    let ring_len = resampled_rings[0].len();
+
+    // 2. Smoothly interpolate rings along Z using Catmull-Rom splines
+    let steps = subdiv_z.clamp(1, 8) as usize;
+    let n_sec = resampled_rings.len();
+    let mut smooth_rings: Vec<Vec<Vec3>> = Vec::new();
+    for s in 0..(n_sec - 1) {
+        let r0 = &resampled_rings[s.saturating_sub(1)];
+        let r1 = &resampled_rings[s];
+        let r2 = &resampled_rings[s + 1];
+        let r3 = &resampled_rings[(s + 2).min(n_sec - 1)];
+        for k in 0..steps {
+            let t = k as f32 / steps as f32;
+            let mut interp = Vec::with_capacity(ring_len);
+            for vi in 0..ring_len {
+                interp.push(catmull_rom(r0[vi], r1[vi], r2[vi], r3[vi], t));
+            }
+            smooth_rings.push(interp);
+        }
+    }
+    smooth_rings.push(resampled_rings[n_sec - 1].clone());
+
+    let mut m = Mesh::new();
+    let nr = smooth_rings.len();
+    for (ri, ring) in smooth_rings.iter().enumerate() {
+        let v = ri as f32 / (nr - 1).max(1) as f32;
+        for (vi, &p) in ring.iter().enumerate() {
+            let u = vi as f32 / ring_len as f32;
+            m.push_vert(p, Vec3::new(0.0, 1.0, 0.0), Vec2::new(u, v));
+        }
+        // Duplicate seam vertex for clean UV wrap
+        m.push_vert(ring[0], Vec3::new(0.0, 1.0, 0.0), Vec2::new(1.0, v));
+    }
+    let stride = (ring_len + 1) as u32;
+    for ri in 0..(nr - 1) as u32 {
+        for vi in 0..ring_len as u32 {
+            let a = ri * stride + vi;
+            let b = a + 1;
+            let c = a + stride + 1;
+            let d = a + stride;
+            m.push_quad(a, b, c, d);
+        }
+    }
+
+    // Front & back end caps
+    for &(ring_idx, flip) in &[(0usize, true), (nr - 1, false)] {
+        let ring = &smooth_rings[ring_idx];
+        let mut c = Vec3::ZERO;
+        for &p in ring { c = c + p; }
+        c = c / ring_len as f32;
+        let cn = if flip { Vec3::new(0.0, 0.0, -1.0) } else { Vec3::new(0.0, 0.0, 1.0) };
+        let ci = m.push_vert(c, cn, Vec2::new(0.5, 0.5));
+        let base = m.positions.len() as u32;
+        for &p in ring { m.push_vert(p, cn, Vec2::new(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5)); }
+        for vi in 0..ring_len as u32 {
+            let nxt = (vi + 1) % ring_len as u32;
+            if flip { m.push_tri(ci, base + nxt, base + vi); }
+            else { m.push_tri(ci, base + vi, base + nxt); }
+        }
+    }
+
+    m.compute_smooth_normals();
+    m.project_uv("box", 0.5);
+    m
+}
+
+pub(super) fn make_tube_from_points(pts: &[Vec3], radius: f32, rseg: u32, closed: bool) -> Mesh {
+    let mut m = Mesh::new();
+    let n = pts.len();
+    if n < 2 { return make_cylinder(radius, radius, 1.0, rseg, 1); }
+    let total = if closed { n + 1 } else { n };
+    for i in 0..total {
+        let idx = i % n;
+        let prev = if i == 0 { if closed { pts[n - 1] } else { pts[0] } } else { pts[(i - 1) % n] };
+        let next = if i + 1 >= total { if closed { pts[0] } else { pts[n - 1] } } else { pts[(i + 1) % n] };
+        let tan = (next - prev).norm();
+        let up = if tan.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let side = tan.cross(up).norm();
+        let binorm = side.cross(tan).norm();
+        let v = i as f32 / (total - 1).max(1) as f32;
+        for j in 0..=rseg {
+            let u = j as f32 / rseg as f32;
+            let (sa, ca) = (u * TAU).sin_cos();
+            let dir = (side * ca + binorm * sa).norm();
+            m.push_vert(pts[idx] + dir * radius, dir, Vec2::new(u, v * 4.0));
+        }
+    }
+    let stride = rseg + 1;
+    for i in 0..(total - 1) as u32 {
+        for j in 0..rseg {
+            let a = i * stride + j;
+            m.push_quad(a, a + 1, a + stride + 1, a + stride);
+        }
+    }
+    m
+}
+
+pub(super) fn make_terrain(w: f32, d: f32, amp: f32, scale: f32, seg: u32, seed: i32) -> Mesh {
+    let mut m = make_plane(w, d, seg, seg);
+    for p in &mut m.positions {
+        p[1] = fbm3(p[0] * scale, 0.5, p[2] * scale, seed) * amp;
+    }
+    m.compute_smooth_normals();
+    m
+}
+
+pub(super) fn make_gear(teeth: u32, radius: f32, height: f32) -> Mesh {
+    let n = teeth.clamp(4, 48);
+    let inner = radius * 0.78;
+    let mut pts = Vec::with_capacity((n * 4) as usize);
+    for i in 0..n {
+        let a0 = (i as f32 / n as f32) * TAU;
+        let a1 = ((i as f32 + 0.25) / n as f32) * TAU;
+        let a2 = ((i as f32 + 0.45) / n as f32) * TAU;
+        let a3 = ((i as f32 + 0.75) / n as f32) * TAU;
+        pts.push(Vec2::new(a0.cos() * inner, a0.sin() * inner));
+        pts.push(Vec2::new(a1.cos() * radius, a1.sin() * radius));
+        pts.push(Vec2::new(a2.cos() * radius, a2.sin() * radius));
+        pts.push(Vec2::new(a3.cos() * inner, a3.sin() * inner));
+    }
+    make_extrude(&pts, height)
+}
+
+pub(super) fn make_arch(w: f32, h: f32, d: f32, thick: f32) -> Mesh {
+    let mut m = Mesh::new();
+    let hw = w * 0.5;
+    let t = thick.clamp(0.05, hw * 0.8);
+    let r_out = hw;
+    let r_in = (hw - t).max(0.05);
+    let wall_h = (h - r_out).max(0.1);
+    let mut lp = make_box(t, wall_h, d, 1);
+    lp.transform(Mat4::from_trs([-hw + t * 0.5, wall_h * 0.5, 0.0], [0.0; 3], [1.0; 3]));
+    m.merge(&lp);
+    let mut rp = make_box(t, wall_h, d, 1);
+    rp.transform(Mat4::from_trs([hw - t * 0.5, wall_h * 0.5, 0.0], [0.0; 3], [1.0; 3]));
+    m.merge(&rp);
+    let segs = 12u32;
+    let r_mid = (r_out + r_in) * 0.5;
+    let seg_len = (PI * r_out / segs as f32) * 1.08;
+    for i in 0..segs {
+        let ang = ((i as f32 + 0.5) / segs as f32) * PI;
+        let x = ang.cos() * r_mid;
+        let y = wall_h + ang.sin() * r_mid;
+        let mut blk = make_box(seg_len, t, d, 1);
+        blk.transform(Mat4::from_trs([x, y, 0.0], [0.0, 0.0, (ang - PI * 0.5).to_degrees()], [1.0; 3]));
+        m.merge(&blk);
+    }
+    m
+}
+
+pub(super) fn make_stairs(steps: u32, w: f32, h: f32, d: f32) -> Mesh {
+    let n = steps.clamp(2, 32);
+    let step_h = h / n as f32;
+    let step_d = d / n as f32;
+    let mut m = Mesh::new();
+    for i in 0..n {
+        let ch = step_h * (i + 1) as f32;
+        let mut blk = make_box(w, ch, step_d, 1);
+        blk.transform(Mat4::from_trs([0.0, ch * 0.5, -d * 0.5 + step_d * (i as f32 + 0.5)], [0.0; 3], [1.0; 3]));
+        m.merge(&blk);
+    }
+    m
+}
+
+// Compact 5x7 bitmap 3D typography (zero font files needed!)
+pub fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        'A' => [0b01110,0b10001,0b10001,0b11111,0b10001,0b10001,0b10001],
+        'B' => [0b11110,0b10001,0b10001,0b11110,0b10001,0b10001,0b11110],
+        'C' => [0b01110,0b10001,0b10000,0b10000,0b10000,0b10001,0b01110],
+        'D' => [0b11100,0b10010,0b10001,0b10001,0b10001,0b10010,0b11100],
+        'E' => [0b11111,0b10000,0b10000,0b11110,0b10000,0b10000,0b11111],
+        'F' => [0b11111,0b10000,0b10000,0b11110,0b10000,0b10000,0b10000],
+        'G' => [0b01110,0b10001,0b10000,0b10111,0b10001,0b10001,0b01110],
+        'H' => [0b10001,0b10001,0b10001,0b11111,0b10001,0b10001,0b10001],
+        'I' => [0b01110,0b00100,0b00100,0b00100,0b00100,0b00100,0b01110],
+        'J' => [0b00111,0b00010,0b00010,0b00010,0b10010,0b10010,0b01100],
+        'K' => [0b10001,0b10010,0b10100,0b11000,0b10100,0b10010,0b10001],
+        'L' => [0b10000,0b10000,0b10000,0b10000,0b10000,0b10000,0b11111],
+        'M' => [0b10001,0b11011,0b10101,0b10101,0b10001,0b10001,0b10001],
+        'N' => [0b10001,0b11001,0b10101,0b10011,0b10001,0b10001,0b10001],
+        'O' | '0' => [0b01110,0b10001,0b10001,0b10001,0b10001,0b10001,0b01110],
+        'P' => [0b11110,0b10001,0b10001,0b11110,0b10000,0b10000,0b10000],
+        'Q' => [0b01110,0b10001,0b10001,0b10001,0b10101,0b10010,0b01101],
+        'R' => [0b11110,0b10001,0b10001,0b11110,0b10100,0b10010,0b10001],
+        'S' => [0b01111,0b10000,0b10000,0b01110,0b00001,0b00001,0b11110],
+        'T' => [0b11111,0b00100,0b00100,0b00100,0b00100,0b00100,0b00100],
+        'U' => [0b10001,0b10001,0b10001,0b10001,0b10001,0b10001,0b01110],
+        'V' => [0b10001,0b10001,0b10001,0b10001,0b10001,0b01010,0b00100],
+        'W' => [0b10001,0b10001,0b10001,0b10101,0b10101,0b11011,0b10001],
+        'X' => [0b10001,0b10001,0b01010,0b00100,0b01010,0b10001,0b10001],
+        'Y' => [0b10001,0b10001,0b01010,0b00100,0b00100,0b00100,0b00100],
+        'Z' => [0b11111,0b00001,0b00010,0b00100,0b01000,0b10000,0b11111],
+        '1' => [0b00100,0b01100,0b00100,0b00100,0b00100,0b00100,0b01110],
+        '2' => [0b01110,0b10001,0b00001,0b00110,0b01000,0b10000,0b11111],
+        '3' => [0b11110,0b00001,0b00001,0b01110,0b00001,0b00001,0b11110],
+        '4' => [0b10010,0b10010,0b10010,0b11111,0b00010,0b00010,0b00010],
+        '5' => [0b11111,0b10000,0b11110,0b00001,0b00001,0b10001,0b01110],
+        '6' => [0b01110,0b10000,0b11110,0b10001,0b10001,0b10001,0b01110],
+        '7' => [0b11111,0b00001,0b00010,0b00100,0b01000,0b01000,0b01000],
+        '8' => [0b01110,0b10001,0b10001,0b01110,0b10001,0b10001,0b01110],
+        '9' => [0b01110,0b10001,0b10001,0b01111,0b00001,0b00001,0b01110],
+        '-' => [0,0,0,0b11111,0,0,0],
+        '!' => [0b00100,0b00100,0b00100,0b00100,0b00100,0,0b00100],
+        '.' => [0,0,0,0,0,0,0b00100],
+        _ => [0; 7],
+    }
+}
+
+pub(super) fn make_text3d(text: &str, depth: f32, size: f32) -> Mesh {
+    let mut m = Mesh::new();
+    let s = (size / 7.0).max(0.04);
+    let chars: Vec<char> = text.chars().take(32).collect();
+    let total_w = chars.len() as f32 * 6.0 * s;
+    let start_x = -total_w * 0.5;
+    let cell = make_box(s * 1.02, s * 1.02, depth.max(0.05), 1);
+
+    for (ci, ch) in chars.into_iter().enumerate() {
+        let rows = glyph_5x7(ch);
+        let cx = start_x + ci as f32 * 6.0 * s;
+        for (ry, &bits) in rows.iter().enumerate() {
+            for rx in 0..5 {
+                if (bits & (1 << (4 - rx))) != 0 {
+                    let mut b = cell.clone();
+                    b.transform(Mat4::from_trs(
+                        [cx + rx as f32 * s, (6 - ry) as f32 * s, 0.0],
+                        [0.0; 3],
+                        [1.0; 3],
+                    ));
+                    m.merge(&b);
+                }
+            }
+        }
+    }
+    m
+}
+
+// --- AAA VFX Geometry Primitives (clean continuous UVs for scrolling/polar shaders) ---

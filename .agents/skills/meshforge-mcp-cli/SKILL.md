@@ -11,25 +11,37 @@ description: >-
 ## CLI Reference (`src/main.rs`)
 - `meshforge` / `meshforge ui [--port 3131] [--no-open] [-i scene.mforge]`: Launches embedded HTTP/SSE server and opens native borderless desktop window (`msedge --app=...` on Windows).
 - `meshforge exec "<dsl>" [-i in.mforge] [-o out.glb|obj|stl|png|mforge ...] [--res 512] [--sheet] [--pathtrace] [--samples 32]`: Headless batch execution + multi-format export.
-- `meshforge tex "<recipe>" -o prefix`: Writes `<prefix>_albedo.png`, `<prefix>_normal.png`, `<prefix>_roughness.png`.
+- `meshforge tex "<recipe>" [--res 1024] -o prefix`: Writes `<prefix>_albedo.png`, `<prefix>_normal.png`, `<prefix>_roughness.png`.
+- `meshforge vfx <template|in.mforge> [-o flipbook.png] [--cols 4] [--rows 4] [--res 128]`: Headless layered VFX flipbook atlas.
+- `meshforge ui-grid [template|spec.json] [-o out.png] [--theme pixel_armory|rpg_bronze|cyber_hud|tactical_dark|pastel_arcade|clean_pro] [--cols 6] [--cell 224] [--zip pack.zip]`: Headless Figma-style Game UI composer & ZIP pack exporter (includes Godot `.tscn`, Roblox `.rbxmx`, Unity `.uxml`/`.uss`).
+- `meshforge spritesheet [-i in.mforge | --preset hero_rig] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]`: Parallel animated clip spritesheet or 360 turntable PNG (alpha transparent by default).
+- `meshforge gif [-i in.mforge | --preset hero_rig] [-o loop.gif] [--res 360] [--frames 20] [--fps 15] [--turntable]`: Pure-Rust GIF89a LZW animated loop or 360 turntable (0 deps).
+- `meshforge export-game <godot|unreal|roblox> [-i in.mforge | --preset hero_rig] -o <pack.zip|dir>`: Complete engine asset bundle.
 - `meshforge render [-i in.mforge] -o out.png [--res 512] [--sheet] [--pathtrace] [--samples 32]`: Headless render.
 - `meshforge mcp [--live 127.0.0.1:3131]`: Stdio JSON-RPC 2.0 MCP server.
-- `meshforge presets` / `meshforge spec`: List presets or print ~290-token LLM spec.
+- `meshforge presets` / `meshforge spec`: List 49 presets or print ~340-token LLM spec.
 
-## HTTP / SSE Server (`src/server.rs`)
-- `GET /`, `/style.css`, `/app.js`: Embedded WebGL2 Studio UI.
+## HTTP / SSE Server (`src/server.rs` + `src/server/ui_routes.rs`)
+- Hardened against DoS/CSRF: loopback-only CORS, cross-origin POST `403`, `MAX_CONCURRENT_CONNS = 32` (`503`), header/body caps (`413`/`431`), socket timeouts, `restrict_fs_import = true`, dedicated SSE broadcaster thread.
+- `GET /`, `/css/{base,panels,uimaker}.css`, `/js/*.js`: Embedded modular WebGL2 Studio + Figma UI Maker.
 - `GET /api/events`: Server-Sent Events stream pushing `data: {"version": N}` after every `POST /api/exec`.
 - `POST /api/exec`: Accepts raw Micro-DSL text OR JSON `{"dsl": "..."}`; returns `ExecReport` JSON.
 - `GET /api/state` / `GET /api/summary` / `GET /api/presets`: Full state + DSL + compact summary + spec.
 - `GET /api/meshes.bin`: Binary packed geometry buffers for WebGL2.
 - `GET /api/tex?r=<recipe>&map=albedo|normal|roughness`: Cached procedural PNG map.
-- `GET /api/render.png?res=512` | `/api/render-sheet.png?res=640` | `/api/pathtrace.png?res=512&samples=32`.
-- `GET /api/export/glb|obj|stl|mforge`: Direct file downloads.
+- `GET /api/render.png?res=512&h=384` | `/api/render-sheet.png?res=640` | `/api/pathtrace.png?res=512&h=384&samples=32`.
+- `GET/POST /api/icon.png?preset=armory_263&res=224&yaw=0&pitch=0`: Cached transparent-alpha 3D icon PNG (supports `?dsl=...` or POST body DSL).
+- `GET /api/anim/spritesheet.png?cols=4&rows=2&cell=192&alpha=1&turntable=0` | `GET /api/anim/loop.gif?res=360&frames=20&fps=15&turntable=0`.
+- `POST /api/import?name=mesh.glb`: Direct Drag & Drop `.glb`/`.obj` import into live scene.
+- `GET /api/audit`: Spatial scene audit JSON (floating objects, out-of-camera objects, Roblox 20k-tri budget + fix hints).
+- `GET/POST /api/library` (`?name=...`): Local prefab/UI library in `./library/`.
+- `GET /api/ui/templates` (`?name=...`) | `GET/POST /api/ui/render.png` | `POST /api/ui/export.zip`: Figma-style Game UI Maker endpoints.
+- `GET /api/export/glb|obj|stl|mforge|godot|unreal|roblox` & `POST /api/export/sync`: Direct downloads & folder sync.
 
 ## MCP Server (`src/mcp.rs`)
-- Protocol: `2024-11-05` JSON-RPC 2.0 over line-delimited stdio (`initialize`, `tools/list`, `tools/call`, `ping`).
-- 7 Tools: `scene_exec`, `scene_state`, `scene_texture`, `scene_preset`, `scene_export`, `scene_render` (`sheet`, `pathtrace`, `samples`), `scene_spec`.
-- **Bidirectional `--live` proxy**: When `--live <host:port>` is passed, `call_tool()` proxies reads, writes, exports, and renders over raw `TcpStream` HTTP to the running Studio server so manual UI edits and AI edits share 100% single state.
+- Protocol: `2024-11-05` JSON-RPC 2.0 over line-delimited stdio (`handle_rpc_line` with `-32700` parse / `-32601` unknown method errors, cached `tools_list()`).
+- Tools: `scene_exec`, `scene_state`, `scene_texture`, `scene_preset`, `scene_export`, `scene_render`, `scene_vfx_flipbook`, `scene_export_game`, `scene_ui_grid`, `scene_spritesheet`, `scene_gif`, `scene_audit`, `scene_diff`, `scene_spec`.
+- **Strict `--live` proxy**: When `--live <host:port>` is passed, returns explicit `isError: true` if Studio is unreachable (no silent local fallback split-brain).
 
 ## Exporters (`src/export.rs`)
 - **`.glb` (glTF 2.0 binary)**: Uses true **mesh instancing** keyed by `(mesh_cache_key, mat_idx)` + node `matrix` transforms + cached embedded PNG albedo & normal textures. Validated header: `magic="glTF"`, `version=2`, `total_len == file.len()`.

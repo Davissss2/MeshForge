@@ -1,0 +1,215 @@
+use crate::math::{Vec2, Vec3};
+use super::Mesh;
+use super::primitives::*;
+use super::shapes::*;
+
+
+pub fn make_vfx_quad(w: f32, h: f32) -> Mesh {
+    let mut m = Mesh::new();
+    let hw = w * 0.5;
+    let hh = h * 0.5;
+    let n = Vec3::new(0.0, 0.0, 1.0);
+    let a = m.push_vert(Vec3::new(-hw, -hh, 0.0), n, Vec2::new(0.0, 0.0));
+    let b = m.push_vert(Vec3::new(hw, -hh, 0.0), n, Vec2::new(1.0, 0.0));
+    let c = m.push_vert(Vec3::new(hw, hh, 0.0), n, Vec2::new(1.0, 1.0));
+    let d = m.push_vert(Vec3::new(-hw, hh, 0.0), n, Vec2::new(0.0, 1.0));
+    m.push_quad(a, b, c, d);
+    m
+}
+
+// Curved tapered 3D sword-slash ribbon mesh (U along arc 0..1, V inner->outer 0..1)
+pub fn make_vfx_arc(inner_r: f32, outer_r: f32, sweep_deg: f32, twist_deg: f32, seg: u32) -> Mesh {
+    let mut m = Mesh::new();
+    let s = seg.max(8) as usize;
+    let sweep = sweep_deg.to_radians();
+    let twist = twist_deg.to_radians();
+    let start = -sweep * 0.5;
+    let up = Vec3::new(0.0, 1.0, 0.0);
+    for i in 0..=s {
+        let u = i as f32 / s as f32;
+        let ang = start + u * sweep;
+        let (sa, ca) = ang.sin_cos();
+        let taper = (u * std::f32::consts::PI).sin().max(0.0).powf(0.45);
+        let r0 = inner_r + (outer_r - inner_r) * (1.0 - taper) * 0.35;
+        let r1 = outer_r;
+        let lift = (u - 0.5) * twist * (outer_r - inner_r) * 0.6;
+        m.push_vert(Vec3::new(ca * r0, -lift * 0.35, sa * r0), up, Vec2::new(u, 0.0));
+        m.push_vert(Vec3::new(ca * r1, lift, sa * r1), up, Vec2::new(u, 1.0));
+    }
+    for i in 0..s {
+        let base = (i * 2) as u32;
+        m.push_quad(base, base + 1, base + 3, base + 2);
+    }
+    m.compute_smooth_normals();
+    m
+}
+
+// Energy dome / forcefield hemisphere (open bottom, clean spherical UVs)
+pub fn make_vfx_dome(radius: f32, height: f32, seg: u32, rings: u32) -> Mesh {
+    let mut m = Mesh::new();
+    let s = seg.max(12) as usize;
+    let r = rings.max(6) as usize;
+    for j in 0..=r {
+        let v = j as f32 / r as f32;
+        let phi = v * std::f32::consts::FRAC_PI_2;
+        let ring_r = radius * phi.cos();
+        let y = height * phi.sin();
+        for i in 0..=s {
+            let u = i as f32 / s as f32;
+            let theta = u * std::f32::consts::TAU;
+            let (st, ct) = theta.sin_cos();
+            let p = Vec3::new(ct * ring_r, y, st * ring_r);
+            let n = Vec3::new(ct * phi.cos(), phi.sin(), st * phi.cos()).norm();
+            m.push_vert(p, n, Vec2::new(u, v));
+        }
+    }
+    let row = (s + 1) as u32;
+    for j in 0..r {
+        for i in 0..s {
+            let a = j as u32 * row + i as u32;
+            let b = a + 1;
+            let c = a + row + 1;
+            let d = a + row;
+            m.push_quad(a, b, c, d);
+        }
+    }
+    m
+}
+
+// Hollow open-ended tapered cone/beam/vortex funnel (continuous wrap U, bottom->top V)
+pub fn make_vfx_cone(r_bot: f32, r_top: f32, height: f32, seg: u32) -> Mesh {
+    let mut m = Mesh::new();
+    let s = seg.max(12) as usize;
+    let rings = 6usize;
+    for j in 0..=rings {
+        let v = j as f32 / rings as f32;
+        let rad = r_bot + (r_top - r_bot) * v;
+        let y = (v - 0.5) * height;
+        for i in 0..=s {
+            let u = i as f32 / s as f32;
+            let theta = u * std::f32::consts::TAU;
+            let (st, ct) = theta.sin_cos();
+            let n = Vec3::new(ct, (r_bot - r_top) / height.max(0.01), st).norm();
+            m.push_vert(Vec3::new(ct * rad, y, st * rad), n, Vec2::new(u, v));
+        }
+    }
+    let row = (s + 1) as u32;
+    for j in 0..rings {
+        for i in 0..s {
+            let a = j as u32 * row + i as u32;
+            let b = a + 1;
+            let c = a + row + 1;
+            let d = a + row;
+            m.push_quad(a, b, c, d);
+        }
+    }
+    m
+}
+
+// Flat radial disc/ring for ground AoE, magic circles, shockwaves (centered UV 0..1)
+pub fn make_vfx_ring(inner_r: f32, outer_r: f32, seg: u32) -> Mesh {
+    let mut m = Mesh::new();
+    let s = seg.max(16) as usize;
+    let up = Vec3::new(0.0, 1.0, 0.0);
+    for i in 0..=s {
+        let u = i as f32 / s as f32;
+        let theta = u * std::f32::consts::TAU;
+        let (st, ct) = theta.sin_cos();
+        let r0 = inner_r.max(0.0);
+        let r1 = outer_r.max(r0 + 0.01);
+        let uv0 = Vec2::new(0.5 + ct * (r0 / r1) * 0.5, 0.5 + st * (r0 / r1) * 0.5);
+        let uv1 = Vec2::new(0.5 + ct * 0.5, 0.5 + st * 0.5);
+        m.push_vert(Vec3::new(ct * r0, 0.0, st * r0), up, uv0);
+        m.push_vert(Vec3::new(ct * r1, 0.0, st * r1), up, uv1);
+    }
+    for i in 0..s {
+        let base = (i * 2) as u32;
+        m.push_quad(base, base + 1, base + 3, base + 2);
+    }
+    m
+}
+
+pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
+    match kind.to_lowercase().as_str() {
+        "box" | "cube" => {
+            let w = param_f(params, 0, 1.0);
+            let h = param_f(params, 1, w);
+            let d = param_f(params, 2, w);
+            let seg = param_u(params, 3, 1, 1, 16);
+            make_box(w, h, d, seg)
+        }
+        "rbox" | "bbox" => {
+            let w = param_f(params, 0, 1.0);
+            let h = param_f(params, 1, w);
+            let d = param_f(params, 2, w);
+            let bev = param_f(params, 3, w.min(h).min(d) * 0.12);
+            let seg = param_u(params, 4, 3, 2, 6);
+            make_rounded_box(w, h, d, bev, seg)
+        }
+        "rcyl" | "bcyl" => {
+            let rt = param_f(params, 0, 0.5);
+            let rb = param_f(params, 1, rt);
+            let h = param_f(params, 2, 1.0);
+            let bev = param_f(params, 3, rt.min(rb).min(h) * 0.1);
+            let seg = param_u(params, 4, 28, 8, 64);
+            make_rounded_cylinder(rt, rb, h, bev, seg)
+        }
+        "spring" | "helix" => {
+            make_spring(param_f(params, 0, 0.5), param_f(params, 1, 0.08), param_f(params, 2, 4.0), param_f(params, 3, 1.6))
+        }
+        "loft" => {
+            make_loft(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 4, 1, 8))
+        }
+        "sdf" | "sculpt" | "meta" => {
+            crate::sdf::build_sdf_mesh(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 42, 16, 72))
+        }
+        "sphere" | "ball" => make_sphere(param_f(params, 0, 0.5), param_u(params, 1, 24, 6, 48), param_u(params, 2, 16, 4, 32)),
+        "cyl" | "cylinder" => {
+            let rt = param_f(params, 0, 0.5);
+            make_cylinder(rt, param_f(params, 1, rt), param_f(params, 2, 1.0), param_u(params, 3, 20, 3, 48), param_u(params, 4, 1, 1, 16))
+        }
+        "cone" => make_cylinder(0.0, param_f(params, 0, 0.5), param_f(params, 1, 1.0), param_u(params, 2, 20, 3, 48), 1),
+        "pyramid" => {
+            let mut m = make_cylinder(0.0, param_f(params, 0, 0.6), param_f(params, 1, 1.0), param_u(params, 2, 4, 3, 16), 1);
+            m.make_flat();
+            m
+        }
+        "torus" | "donut" => make_torus(param_f(params, 0, 0.6), param_f(params, 1, 0.2), param_u(params, 2, 14, 6, 32), param_u(params, 3, 28, 8, 48)),
+        "knot" => make_torus_knot(param_f(params, 0, 0.6), param_f(params, 1, 0.16), param_f(params, 2, 2.0), param_f(params, 3, 3.0)),
+        "plane" | "floor" => {
+            let w = param_f(params, 0, 4.0);
+            let ws = param_u(params, 2, 1, 1, 48);
+            make_plane(w, param_f(params, 1, w), ws, param_u(params, 3, ws, 1, 48))
+        }
+        "capsule" => make_capsule(param_f(params, 0, 0.35), param_f(params, 1, 0.8), param_u(params, 2, 18, 6, 36)),
+        "ico" => make_icosahedron(param_f(params, 0, 0.6), param_u(params, 1, 1, 0, 3)),
+        "dodeca" => {
+            let mut m = make_icosahedron(param_f(params, 0, 0.6), 0);
+            m.make_flat();
+            m
+        }
+        "ring" => make_ring(param_f(params, 0, 0.3), param_f(params, 1, 0.6), param_u(params, 2, 24, 6, 48)),
+        "lathe" => make_lathe(&parse_points_2d(params.first().map(|s| s.as_str()).unwrap_or("")), param_u(params, 1, 24, 6, 48)),
+        "extrude" => make_extrude(&parse_points_2d(params.first().map(|s| s.as_str()).unwrap_or("")), param_f(params, 1, 0.4)),
+        "tube" => {
+            let raw = parse_points_3d(params.first().map(|s| s.as_str()).unwrap_or(""));
+            let smooth = resample_catmull(&raw, 6, false);
+            make_tube_from_points(&smooth, param_f(params, 1, 0.1), param_u(params, 2, 14, 4, 24), false)
+        }
+        "terrain" => make_terrain(
+            param_f(params, 0, 8.0), param_f(params, 1, param_f(params, 0, 8.0)),
+            param_f(params, 2, 1.2), param_f(params, 3, 0.45), param_u(params, 4, 32, 4, 64), param_f(params, 5, 1.0) as i32
+        ),
+        "gear" => make_gear(param_u(params, 0, 12, 4, 48), param_f(params, 1, 0.8), param_f(params, 2, 0.25)),
+        "arch" => make_arch(param_f(params, 0, 2.0), param_f(params, 1, 2.4), param_f(params, 2, 0.5), param_f(params, 3, 0.35)),
+        "stairs" => make_stairs(param_u(params, 0, 8, 2, 32), param_f(params, 1, 1.4), param_f(params, 2, 2.0), param_f(params, 3, 2.4)),
+        "text" => make_text3d(params.first().map(|s| s.as_str()).unwrap_or("MESHFORGE"), param_f(params, 1, 0.25), param_f(params, 2, 1.0)),
+        "vfx_quad" | "billboard" | "quad" => make_vfx_quad(param_f(params, 0, 1.6), param_f(params, 1, param_f(params, 0, 1.6))),
+        "empty" | "pivot" | "group" => Mesh::new(),
+        "vfx_arc" | "slash" => make_vfx_arc(param_f(params, 0, 0.65), param_f(params, 1, 1.65), param_f(params, 2, 210.0), param_f(params, 3, 25.0), param_u(params, 4, 32, 8, 64)),
+        "vfx_dome" | "dome" => make_vfx_dome(param_f(params, 0, 1.2), param_f(params, 1, param_f(params, 0, 1.2)), param_u(params, 2, 28, 12, 48), param_u(params, 3, 14, 6, 24)),
+        "vfx_cone" | "beam" => make_vfx_cone(param_f(params, 0, 0.45), param_f(params, 1, 1.1), param_f(params, 2, 2.2), param_u(params, 3, 28, 12, 48)),
+        "vfx_ring" | "disc" => make_vfx_ring(param_f(params, 0, 0.0), param_f(params, 1, 1.6), param_u(params, 2, 36, 12, 64)),
+        _ => make_box(1.0, 1.0, 1.0, 1),
+    }
+}

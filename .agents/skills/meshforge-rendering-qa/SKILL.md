@@ -10,29 +10,23 @@ description: >-
 
 ## Dual Pure-Rust CPU Renderers (0 GPU)
 
-### 1. Fast Studio GGX Rasterizer (`src/render.rs`)
-- **Best for**: Rapid iteration (~450 ms per 720p 2x-SSAA frame), hard-surface previews, 4-view contact sheets (`--sheet`).
+### 1. Fast Studio GGX Rasterizer & Alpha Icon Renderer (`src/render/`)
+- **Best for**: Rapid iteration (~200 ms per 720p 2x-SSAA frame), 4-view contact sheets (`--sheet`, ~200 ms with shared `PreparedRenderScene` & shadow map), and transparent UI icons (`render_icon_rgba_alpha`).
 - **Pipeline**:
-  1. 768x768 directional shadow map (`build_shadow_map`) with slope-scaled bias + 5x5 PCF soft filter.
-  2. Multithreaded scanline bands (`std::thread::scope`): smooth C1 cyclorama backdrop + reflective shadow-catcher floor (auto-disabled if scene has `plane`/`terrain`/`floor`) + Cook-Torrance GGX direct lights + procedural 3-softbox HDRI IBL + tangent-space normal maps + roughness modulation.
-  3. Dedicated `emissive_buf` (ONLY `mat.em_int > 0.01` writes here -> **zero specular fireflies**).
-  4. 12-tap depth-buffer SSAO (`apply_ssao`).
-  5. Separable 1/4-res Gaussian bloom over `emissive_buf` with bilinear upsample (`apply_emissive_bloom`).
-  6. 2x2 SSAA downsample + Narkowicz ACES filmic tone map + subtle vignette + gamma 2.2.
-- **4-View Contact Sheet (`render_sheet_png`)**: Auto-computes exact world bounding sphere `(center, radius)` and sets camera distance `(radius / sin(fov/2)) * 1.24` for 4 views (3/4 Persp, Front, Side, Top) with ~20% margin.
+  1. Parallel culled directional shadow map (`src/render/shadow.rs`) with slope-scaled bias + 5x5 PCF.
+  2. 16-row strip-binned dynamic work queue (`src/render/raster.rs`, `src/render/shade.rs`): per-strip L2-hot Z+TriID visibility prepass with incremental barycentrics (1x shading/pixel; backdrop & reflective shadow-catcher floor evaluated ONLY on uncovered pixels).
+  3. Dedicated `em_buf` (`mat.em_int > 0.01` only -> zero specular fireflies), parallel SSAO, emissive bloom, and 2x2 SSAA + ACES + sRGB LUT resolve (`src/render/post.rs`).
+  4. **Transparent Alpha Icons (`render_icon_rgba_alpha`)**: 2x SSAA averaging ONLY covered geometry/outline samples (`(flags & 2) != 0`) -> crisp anti-aliased alpha edges with zero white background halo on cel outlines.
 
-### 2. Mini-Cycles BVH Path Tracer (`src/pathtrace.rs`)
-- **Best for**: Hero renders (`--pathtrace --samples 36..48`), clearcoat automotive lacquer, organic SDF cartoon trees with `sss`, real inter-object reflections & multi-bounce GI.
+### 2. Mini-Cycles BVH Path Tracer (`src/pathtrace/`)
+- **Best for**: Hero renders (`--pathtrace --samples 32..48`), refractive glass, clearcoat lacquer, organic SDF trees with `sss`, real GI.
 - **Pipeline**:
-  1. Midpoint/median BVH (`Bvh::build`) over all world-space triangles.
-  2. Multithreaded Monte Carlo tracing (4 bounces) with Next-Event Estimation (soft cone area-light shadows), physical dielectric Fresnel (`F0 = 0.04`), metallic GGX, dual-lobe `clearcoat`, and backlit `sss` wrap.
-  3. Seamless cyclorama floor fade (stochastic backdrop blend near outer edge -> zero dark horizon crease).
-  4. 3-step Joint-Bilateral À-Trous edge-preserving denoiser (`denoise_atrous`) guided by first-hit world normal + depth + color.
-  5. Bilinear emissive bloom + ACES filmic tone map + gamma 2.2.
+  1. Cache-hot `TriGeom` (36B) + cold `TriShade` + 32B `BvhNode` with 8-bin centroid SAH splits (`src/pathtrace/bvh.rs`).
+  2. Multithreaded Monte Carlo tracing (`src/pathtrace/trace.rs`) with NEE, GGX, clearcoat, dielectric refraction, and skipped bloom when scene has zero emissives.
+  3. In-place ping-pong albedo-demodulated Joint-Bilateral À-Trous denoiser (`src/pathtrace/denoise.rs`).
 
-### 3. Live WebGL2 Viewport (`ui/app.js`)
-- Uses Cook-Torrance GGX + Studio IBL + ACES Filmic + up to 6 dynamic scene lights (`dir` + `point`).
-- Supports click-to-pick ray-AABB selection, Blender modal `G`/`R`/`S` + `X`/`Y`/`Z` transforms, shading modes (`PBR`, `Clay`, `Wire` `[Z]`, `Normals`), and live `anim` playback.
+### 3. Live WebGL2 Viewport (`ui/js/shaders.js`, `ui/js/viewport.js`, `ui/js/render.js`)
+- Cached uniform locations, reused dynamic buffers (`uploadDynBuf`), lazy wireframes, VRAM texture eviction, hidden-tab pause, accurate inverse-matrix `pickAt`, and Blender modal `G`/`R`/`S` + `X`/`Y`/`Z` transforms.
 
 ## Mandatory Visual QA Workflow
 Never trust headless stdout alone when changing shaders, presets, or CSG:

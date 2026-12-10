@@ -4,39 +4,72 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use crate::export::{export_glb, export_obj, export_stl};
 use crate::game_export::{export_game_dir, export_game_zip};
 use crate::pathtrace::pathtrace_png_ex;
 use crate::presets::list_presets;
-use crate::render::{render_png_ex, render_sheet_png};
+use crate::render::{render_anim_gif, render_anim_spritesheet_png, render_png_ex, render_sheet_png};
 use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{encode_png, generate_texture_maps, TextureRecipe};
+use crate::ui_maker::{decode_png_rgba, export_ui_pack_zip, get_ui_template, render_ui_grid_png, UiGridSpec, UiTheme};
 use crate::vfx::{render_vfx_flipbook_png, vfx_template_stack};
 
-// Minimal HTTP client for bidirectional --live sync (zero crate deps)
-fn http_call(live_addr: &str, method: &str, path: &str, body: Option<&[u8]>) -> Option<Vec<u8>> {
-    let addr = live_addr.trim_start_matches("http://").trim_end_matches('/');
-    let mut stream = TcpStream::connect(addr).ok()?;
-    let body_bytes = body.unwrap_or(&[]);
-    let req = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        method, path, addr, body_bytes.len()
-    );
-    stream.write_all(req.as_bytes()).ok()?;
-    if !body_bytes.is_empty() {
-        stream.write_all(body_bytes).ok()?;
+fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{:02X}", b);
+        }
     }
-    stream.flush().ok()?;
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).ok()?;
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-    Some(raw[split + 4..].to_vec())
+    out
 }
 
-fn tools_list() -> Value {
-    json!({
+// Hardened HTTP client for bidirectional --live sync (timeouts + 2xx status check, zero crate deps)
+fn http_call(live_addr: &str, method: &str, path: &str, content_type: &str, body: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let addr_str = live_addr.trim_start_matches("http://").trim_end_matches('/');
+    let sock_addr = addr_str
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {}: {}", addr_str, e))?
+        .next()
+        .ok_or_else(|| format!("no address for {}", addr_str))?;
+    let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5))
+        .map_err(|e| format!("connect {}: {}", addr_str, e))?;
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+
+    let body_bytes = body.unwrap_or(&[]);
+    let req = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        method, path, addr_str, content_type, body_bytes.len()
+    );
+    stream.write_all(req.as_bytes()).map_err(|e| format!("write header: {}", e))?;
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).map_err(|e| format!("write body: {}", e))?;
+    }
+    stream.flush().map_err(|e| format!("flush: {}", e))?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).map_err(|e| format!("read response: {}", e))?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("malformed HTTP response")?;
+    let status_line = std::str::from_utf8(&raw[..split]).unwrap_or("").lines().next().unwrap_or("");
+    let status_code: u16 = status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    if !(200..300).contains(&status_code) {
+        let msg = String::from_utf8_lossy(&raw[split + 4..]);
+        return Err(format!("HTTP {} from {}: {}", status_code, path, msg.trim()));
+    }
+    Ok(raw[split + 4..].to_vec())
+}
+
+fn tools_list() -> &'static Value {
+    static TOOLS: OnceLock<Value> = OnceLock::new();
+    TOOLS.get_or_init(|| {
+        json!({
         "tools": [
             {
                 "name": "scene_exec",
@@ -140,59 +173,157 @@ fn tools_list() -> Value {
                 }
             },
             {
+                "name": "scene_ui_grid",
+                "description": "Render a Figma-style Game UI screen/grid PNG or complete UI icon pack ZIP (templates: armory_18 | armory_shop_hud | rpg_bag | sci_fi_armory | boss_hud | item_card_hero, or custom spec_json with header/tabs/footer/cards/layers).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "template": { "type": "string", "description": "UI template: armory_18 | armory_shop_hud | rpg_bag | sci_fi_armory | boss_hud | item_card_hero" },
+                        "theme": { "type": "string", "description": "Optional theme override: pixel_armory | rpg_bronze | cyber_hud | tactical_dark | pastel_arcade | clean_pro" },
+                        "spec_json": { "type": "string", "description": "Optional full UiGridSpec JSON string for custom Figma-style UIs" },
+                        "path": { "type": "string", "description": "Output .png or .zip file path" },
+                        "cols": { "type": "integer", "description": "Optional column count override" },
+                        "cell": { "type": "integer", "description": "Optional card pixel size (default 224)" }
+                    },
+                    "required": ["path"]
+                }
+            },
+            {
+                "name": "scene_spritesheet",
+                "description": "Export animated clip spritesheet or 360-degree turntable PNG (transparent alpha by default).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Output PNG path" },
+                        "cols": { "type": "integer", "description": "Columns (default 4)" },
+                        "rows": { "type": "integer", "description": "Rows (default 2)" },
+                        "cell": { "type": "integer", "description": "Cell size in px (default 192)" },
+                        "alpha": { "type": "boolean", "description": "Transparent background (default true)" },
+                        "turntable": { "type": "boolean", "description": "360-degree camera turntable (default false)" }
+                    },
+                    "required": ["path"]
+                }
+            },
+            {
+                "name": "scene_gif",
+                "description": "Export pure-Rust animated GIF89a loop or 360-degree turntable of the current scene.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Output .gif path" },
+                        "width": { "type": "integer", "description": "Width in px (default 360)" },
+                        "height": { "type": "integer", "description": "Height in px (default 270)" },
+                        "frames": { "type": "integer", "description": "Frame count (default 20)" },
+                        "fps": { "type": "integer", "description": "Frames per second (default 15)" },
+                        "turntable": { "type": "boolean", "description": "360-degree turntable orbit (default false)" }
+                    },
+                    "required": ["path"]
+                }
+            },
+            {
+                "name": "scene_audit",
+                "description": "Spatial audit of the current 3D scene: detects floating objects, out-of-camera objects, Roblox 20k-tri budget violations, and returns exact Micro-DSL fix hints.",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "scene_diff",
+                "description": "Compare a reference PNG against a rendered PNG (or live current scene) and return overall similarity % + per-quadrant (TL/TR/BL/BR) mismatch for 1:1 iterative AI refinement.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "ref_path": { "type": "string", "description": "Path to reference PNG image" },
+                        "render_path": { "type": "string", "description": "Optional path to rendered PNG (omit to render current scene at reference resolution)" }
+                    },
+                    "required": ["ref_path"]
+                }
+            },
+            {
                 "name": "scene_spec",
                 "description": "Return ultra-compact ~290-token MeshForge Micro-DSL syntax reference.",
                 "inputSchema": { "type": "object", "properties": {} }
             }
         ]
     })
+    })
 }
 
-fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Value {
-    let text = match name {
-        "scene_spec" => AI_COMPACT_SPEC.to_string(),
+fn tool_ok(text: String) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }] })
+}
+
+fn tool_err(text: String) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }], "isError": true })
+}
+
+pub(crate) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Value {
+    match name {
+        "scene_spec" => tool_ok(AI_COMPACT_SPEC.to_string()),
         "scene_exec" => {
             let dsl = args.get("dsl").and_then(|v| v.as_str()).unwrap_or("");
             if let Some(addr) = live_addr {
-                if let Some(body) = http_call(addr, "POST", "/api/exec", Some(dsl.as_bytes())) {
-                    if let Ok(v) = serde_json::from_slice::<Value>(&body) {
-                        let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
-                        let exec_n = v.get("executed").and_then(|x| x.as_u64()).unwrap_or(0);
-                        let sum = v.get("summary").and_then(|x| x.as_str()).unwrap_or("");
-                        let errs = v.get("errors").and_then(|x| x.as_array()).map(|a| {
-                            a.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join(" | ")
-                        }).unwrap_or_default();
-                        return json!({ "content": [{ "type": "text", "text": if ok { format!("OK [LIVE] ({} ops)\n{}", exec_n, sum) } else { format!("PARTIAL [LIVE] ({} ops, errors: {})\n{}", exec_n, errs, sum) } }] });
-                    }
+                match http_call(addr, "POST", "/api/exec", "text/plain", Some(dsl.as_bytes())) {
+                    Ok(body) => match serde_json::from_slice::<Value>(&body) {
+                        Ok(v) => {
+                            let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+                            let exec_n = v.get("executed").and_then(|x| x.as_u64()).unwrap_or(0);
+                            let sum = v.get("summary").and_then(|x| x.as_str()).unwrap_or("");
+                            let errs = v.get("errors").and_then(|x| x.as_array()).map(|a| {
+                                a.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join(" | ")
+                            }).unwrap_or_default();
+                            if ok {
+                                tool_ok(format!("OK [LIVE] ({} ops)\n{}", exec_n, sum))
+                            } else {
+                                tool_err(format!("PARTIAL [LIVE] ({} ops, errors: {})\n{}", exec_n, errs, sum))
+                            }
+                        }
+                        Err(e) => tool_err(format!("LIVE invalid JSON: {}", e)),
+                    },
+                    Err(e) => tool_err(format!("LIVE server unreachable ({}): {}", addr, e)),
                 }
-            }
-            let rep = engine.exec(dsl);
-            if rep.errors.is_empty() {
-                format!("OK ({} ops)\n{}", rep.executed, rep.summary)
             } else {
-                format!("PARTIAL ({} ops, errors: {})\n{}", rep.executed, rep.errors.join(" | "), rep.summary)
+                let rep = engine.exec(dsl);
+                if rep.errors.is_empty() {
+                    tool_ok(format!("OK ({} ops)\n{}", rep.executed, rep.summary))
+                } else {
+                    tool_err(format!("PARTIAL ({} ops, errors: {})\n{}", rep.executed, rep.errors.join(" | "), rep.summary))
+                }
             }
         }
         "scene_state" => {
             let inc = args.get("include_dsl").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some(addr) = live_addr {
-                if let Some(body) = http_call(addr, "GET", "/api/state", None) {
-                    if let Ok(v) = serde_json::from_slice::<Value>(&body) {
-                        let sum = v.get("summary").and_then(|x| x.as_str()).unwrap_or("");
-                        let dsl = v.get("dsl").and_then(|x| x.as_str()).unwrap_or("");
-                        return json!({ "content": [{ "type": "text", "text": if inc { format!("{}\n---DSL---\n{}", sum, dsl) } else { sum.to_string() } }] });
+                if !inc {
+                    match http_call(addr, "GET", "/api/summary", "text/plain", None) {
+                        Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
+                        Err(e) => tool_err(format!("LIVE server error: {}", e)),
+                    }
+                } else {
+                    match http_call(addr, "GET", "/api/state", "text/plain", None) {
+                        Ok(body) => match serde_json::from_slice::<Value>(&body) {
+                            Ok(v) => {
+                                let sum = v.get("summary").and_then(|x| x.as_str()).unwrap_or("");
+                                let dsl = v.get("dsl").and_then(|x| x.as_str()).unwrap_or("");
+                                tool_ok(format!("{}\n---DSL---\n{}", sum, dsl))
+                            }
+                            Err(e) => tool_err(format!("LIVE invalid JSON: {}", e)),
+                        },
+                        Err(e) => tool_err(format!("LIVE server error: {}", e)),
                     }
                 }
+            } else if inc {
+                let dsl = engine.to_dsl();
+                tool_ok(format!("{}\n---DSL---\n{}", engine.summarize_with_dsl_len(Some(dsl.len())), dsl))
+            } else {
+                tool_ok(engine.summarize())
             }
-            if inc { format!("{}\n---DSL---\n{}", engine.summarize(), engine.to_dsl()) } else { engine.summarize() }
         }
         "scene_preset" => {
             let pname = args.get("name").and_then(|v| v.as_str()).unwrap_or("list");
             if pname == "list" {
-                list_presets().into_iter().map(|(n, d)| format!("- {}: {}", n, d)).collect::<Vec<_>>().join("\n")
+                tool_ok(list_presets().into_iter().map(|(n, d)| format!("- {}: {}", n, d)).collect::<Vec<_>>().join("\n"))
             } else {
                 let cmd = format!("preset {}", pname);
-                return call_tool(engine, live_addr, "scene_exec", &json!({ "dsl": cmd }));
+                call_tool(engine, live_addr, "scene_exec", &json!({ "dsl": cmd }))
             }
         }
         "scene_texture" => {
@@ -203,9 +334,14 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             if let Some(m) = mat {
                 let cmd = format!("tex {} {}", m, recipe_str);
                 if let Some(addr) = live_addr {
-                    let _ = http_call(addr, "POST", "/api/exec", Some(cmd.as_bytes()));
+                    if let Err(e) = http_call(addr, "POST", "/api/exec", "text/plain", Some(cmd.as_bytes())) {
+                        return tool_err(format!("LIVE texture assign failed: {}", e));
+                    }
                 } else {
-                    let _ = engine.exec(&cmd);
+                    let rep = engine.exec(&cmd);
+                    if !rep.ok {
+                        return tool_err(format!("Texture assign error: {}", rep.errors.join(" | ")));
+                    }
                 }
                 msgs.push(format!("Assigned {} to mat '{}'", recipe_str, m));
             }
@@ -215,37 +351,44 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 let p_a = format!("{}_albedo.png", prefix);
                 let p_n = format!("{}_normal.png", prefix);
                 let p_r = format!("{}_roughness.png", prefix);
-                let _ = fs::write(&p_a, encode_png(maps.width, maps.height, &maps.albedo));
-                let _ = fs::write(&p_n, encode_png(maps.width, maps.height, &maps.normal));
-                let _ = fs::write(&p_r, encode_png(maps.width, maps.height, &maps.roughness));
+                for (p, buf) in [(&p_a, &maps.albedo), (&p_n, &maps.normal), (&p_r, &maps.roughness)] {
+                    if let Err(e) = fs::write(p, encode_png(maps.width, maps.height, buf)) {
+                        return tool_err(format!("Failed writing {}: {}", p, e));
+                    }
+                }
                 msgs.push(format!("Saved {}, {}, {} ({}x{})", p_a, p_n, p_r, maps.width, maps.height));
             }
-            if msgs.is_empty() { format!("Parsed recipe: {}", TextureRecipe::parse(recipe_str).format_compact()) }
-            else { msgs.join("\n") }
+            if msgs.is_empty() {
+                tool_ok(format!("Parsed recipe: {}", TextureRecipe::parse(recipe_str).format_compact()))
+            } else {
+                tool_ok(msgs.join("\n"))
+            }
         }
         "scene_export" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("scene.glb");
-            let ext = path.rsplit('.').next().unwrap_or("glb").to_lowercase();
-            let bytes = if let Some(addr) = live_addr {
+            let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("glb").to_lowercase();
+            let data = if let Some(addr) = live_addr {
                 let ep = match ext.as_str() {
                     "obj" => "/api/export/obj",
                     "stl" => "/api/export/stl",
                     "mforge" | "aiblend" | "dsl" => "/api/export/mforge",
                     _ => "/api/export/glb",
                 };
-                http_call(addr, "GET", ep, None)
+                match http_call(addr, "GET", ep, "text/plain", None) {
+                    Ok(b) => b,
+                    Err(e) => return tool_err(format!("LIVE export error: {}", e)),
+                }
             } else {
-                None
+                match ext.as_str() {
+                    "obj" => export_obj(engine).into_bytes(),
+                    "stl" => export_stl(engine),
+                    "mforge" | "aiblend" | "dsl" => engine.to_dsl().into_bytes(),
+                    _ => export_glb(engine),
+                }
             };
-            let data = bytes.unwrap_or_else(|| match ext.as_str() {
-                "obj" => export_obj(engine).into_bytes(),
-                "stl" => export_stl(engine),
-                "mforge" | "aiblend" | "dsl" => engine.to_dsl().into_bytes(),
-                _ => export_glb(engine),
-            });
             match fs::write(path, &data) {
-                Ok(_) => format!("Exported {} ({} bytes)", path, data.len()),
-                Err(e) => format!("Export error: {}", e),
+                Ok(_) => tool_ok(format!("Exported {} ({} bytes)", path, data.len())),
+                Err(e) => tool_err(format!("Export error: {}", e)),
             }
         }
         "scene_render" => {
@@ -255,25 +398,34 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let def_spp = match quality { "ultra" => 96, "high" => 56, _ => 32 };
             let min_tex = match quality { "ultra" => 2048, "high" => 1024, _ => 256 };
             let sh_res = match quality { "ultra" => 2048, "high" => 1536, _ => 768 };
-            let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(def_w) as u32;
-            let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or((w as u64 * 3 / 4).max(64)) as u32;
+            let w = (args.get("width").and_then(|v| v.as_u64()).unwrap_or(def_w) as u32).clamp(64, 3840);
+            let h = (args.get("height").and_then(|v| v.as_u64()).unwrap_or((w as u64 * 3 / 4).max(64)) as u32).clamp(64, 2160);
             let sheet = args.get("sheet").and_then(|v| v.as_bool()).unwrap_or(false);
             let pt = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(quality == "ultra");
-            let spp = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(def_spp) as u32;
-            let live_png = live_addr.and_then(|addr| {
-                let ep = if sheet { format!("/api/render-sheet.png?res={}", w) }
-                    else if pt { format!("/api/pathtrace.png?res={}&samples={}&quality={}", w, spp, quality) }
-                    else { format!("/api/render.png?res={}&quality={}", w, quality) };
-                http_call(addr, "GET", &ep, None)
-            });
-            let png = live_png.unwrap_or_else(|| {
-                if sheet { render_sheet_png(engine, w) }
-                else if pt { pathtrace_png_ex(engine, w, h, spp, min_tex) }
-                else { render_png_ex(engine, w, h, min_tex, sh_res) }
-            });
+            let spp = (args.get("samples").and_then(|v| v.as_u64()).unwrap_or(def_spp) as u32).clamp(8, 512);
+            let png = if let Some(addr) = live_addr {
+                let q_enc = url_encode(quality);
+                let ep = if sheet {
+                    format!("/api/render-sheet.png?res={}", w)
+                } else if pt {
+                    format!("/api/pathtrace.png?res={}&h={}&samples={}&quality={}", w, h, spp, q_enc)
+                } else {
+                    format!("/api/render.png?res={}&h={}&quality={}", w, h, q_enc)
+                };
+                match http_call(addr, "GET", &ep, "text/plain", None) {
+                    Ok(b) => b,
+                    Err(e) => return tool_err(format!("LIVE render error: {}", e)),
+                }
+            } else if sheet {
+                render_sheet_png(engine, w)
+            } else if pt {
+                pathtrace_png_ex(engine, w, h, spp, min_tex)
+            } else {
+                render_png_ex(engine, w, h, min_tex, sh_res)
+            };
             match fs::write(path, &png) {
-                Ok(_) => format!("Rendered {} ({} bytes{})", path, png.len(), if sheet { ", 4-view sheet" } else { "" }),
-                Err(e) => format!("Render error: {}", e),
+                Ok(_) => tool_ok(format!("Rendered {} ({} bytes{})", path, png.len(), if sheet { ", 4-view sheet" } else { "" })),
+                Err(e) => tool_err(format!("Render error: {}", e)),
             }
         }
         "scene_vfx_flipbook" => {
@@ -282,16 +434,19 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
             let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
             let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(128) as u32;
-            let live_png = live_addr.and_then(|addr| {
-                http_call(addr, "GET", &format!("/api/vfx/flipbook.png?name={}&cols={}&rows={}&cell={}", name, cols, rows, cell), None)
-            });
-            let png = live_png.unwrap_or_else(|| {
+            let png = if let Some(addr) = live_addr {
+                let ep = format!("/api/vfx/flipbook.png?name={}&cols={}&rows={}&cell={}", url_encode(name), cols, rows, cell);
+                match http_call(addr, "GET", &ep, "text/plain", None) {
+                    Ok(b) => b,
+                    Err(e) => return tool_err(format!("LIVE flipbook error: {}", e)),
+                }
+            } else {
                 let stack = engine.state.vfx_stacks.get(name).cloned().unwrap_or_else(|| vfx_template_stack(name, name));
                 render_vfx_flipbook_png(&stack, cols, rows, cell, stack.duration)
-            });
+            };
             match fs::write(path, &png) {
-                Ok(_) => format!("Exported VFX flipbook {} ({}x{} @ {}px, {} bytes)", path, cols, rows, cell, png.len()),
-                Err(e) => format!("Flipbook error: {}", e),
+                Ok(_) => tool_ok(format!("Exported VFX flipbook {} ({}x{} @ {}px, {} bytes)", path, cols, rows, cell, png.len())),
+                Err(e) => tool_err(format!("Flipbook error: {}", e)),
             }
         }
         "scene_export_game" => {
@@ -299,24 +454,234 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("asset_pack.zip");
             let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("meshforge_asset");
             if path.to_lowercase().ends_with(".zip") {
-                let bytes = live_addr
-                    .and_then(|addr| http_call(addr, "GET", &format!("/api/export/{}?name={}", target, name), None))
-                    .unwrap_or_else(|| export_game_zip(engine, target, name));
+                let bytes = if let Some(addr) = live_addr {
+                    let ep = format!("/api/export/{}?name={}", url_encode(target), url_encode(name));
+                    match http_call(addr, "GET", &ep, "text/plain", None) {
+                        Ok(b) => b,
+                        Err(e) => return tool_err(format!("LIVE game export error: {}", e)),
+                    }
+                } else {
+                    export_game_zip(engine, target, name)
+                };
                 match fs::write(path, &bytes) {
-                    Ok(_) => format!("Exported {} game pack {} ({} bytes)", target, path, bytes.len()),
-                    Err(e) => format!("Export error: {}", e),
+                    Ok(_) => tool_ok(format!("Exported {} game pack {} ({} bytes)", target, path, bytes.len())),
+                    Err(e) => tool_err(format!("Export error: {}", e)),
+                }
+            } else if let Some(addr) = live_addr {
+                let payload = json!({ "engine": target, "dir": path, "name": name }).to_string();
+                match http_call(addr, "POST", "/api/export/sync", "application/json", Some(payload.as_bytes())) {
+                    Ok(body) => match serde_json::from_slice::<Value>(&body) {
+                        Ok(v) if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) => {
+                            let n = v.get("bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+                            tool_ok(format!("Exported {} game folder {} [LIVE] ({} bytes)", target, path, n))
+                        }
+                        Ok(v) => tool_err(format!("LIVE export error: {}", v.get("error").and_then(|x| x.as_str()).unwrap_or("unknown"))),
+                        Err(e) => tool_err(format!("LIVE invalid JSON: {}", e)),
+                    },
+                    Err(e) => tool_err(format!("LIVE export sync error: {}", e)),
                 }
             } else {
                 match export_game_dir(engine, target, name, path) {
-                    Ok(n) => format!("Exported {} game folder {} ({} bytes)", target, path, n),
-                    Err(e) => format!("Export error: {}", e),
+                    Ok(n) => tool_ok(format!("Exported {} game folder {} ({} bytes)", target, path, n)),
+                    Err(e) => tool_err(format!("Export error: {}", e)),
                 }
             }
         }
-        _ => format!("Unknown tool '{}'", name),
+        "scene_ui_grid" => {
+            let tpl = args.get("template").and_then(|v| v.as_str()).unwrap_or("armory_18");
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("ui_grid.png");
+            let mut spec = if let Some(raw) = args.get("spec_json").and_then(|v| v.as_str()) {
+                match serde_json::from_str::<UiGridSpec>(raw) {
+                    Ok(s) => s,
+                    Err(e) => return tool_err(format!("Invalid spec_json: {}", e)),
+                }
+            } else {
+                match get_ui_template(tpl) {
+                    Some(s) => s,
+                    None => return tool_err(format!("Unknown UI template '{}'", tpl)),
+                }
+            };
+            if let Some(tn) = args.get("theme").and_then(|v| v.as_str()) {
+                if let Some(th) = UiTheme::by_name(tn) { spec.theme = th; }
+            }
+            if let Some(c) = args.get("cols").and_then(|v| v.as_u64()) { spec.cols = (c as u32).clamp(1, 12); }
+            if let Some(sz) = args.get("cell").and_then(|v| v.as_u64()) {
+                let s = (sz as u32).clamp(96, 512);
+                spec.cell_w = s;
+                spec.cell_h = s;
+            }
+            let bytes = if path.to_lowercase().ends_with(".zip") {
+                export_ui_pack_zip(&spec)
+            } else {
+                render_ui_grid_png(&spec)
+            };
+            match fs::write(path, &bytes) {
+                Ok(_) => tool_ok(format!("Generated UI '{}' -> {} ({} bytes, {} cards, {} layers)", tpl, path, bytes.len(), spec.cards.len(), spec.layers.len())),
+                Err(e) => tool_err(format!("Write error: {}", e)),
+            }
+        }
+        "scene_spritesheet" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("spritesheet.png");
+            let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
+            let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
+            let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(192) as u32;
+            let alpha = args.get("alpha").and_then(|v| v.as_bool()).unwrap_or(true);
+            let turntable = args.get("turntable").and_then(|v| v.as_bool()).unwrap_or(false);
+            let bytes = if let Some(addr) = live_addr {
+                let q = format!(
+                    "/api/anim/spritesheet.png?cols={}&rows={}&cell={}&alpha={}&turntable={}",
+                    cols, rows, cell, if alpha { 1 } else { 0 }, if turntable { 1 } else { 0 }
+                );
+                match http_call(addr, "GET", &q, "application/octet-stream", None) {
+                    Ok(b) => b,
+                    Err(e) => return tool_err(format!("LIVE spritesheet error: {}", e)),
+                }
+            } else {
+                render_anim_spritesheet_png(engine, cols, rows, cell, alpha, turntable)
+            };
+            match fs::write(path, &bytes) {
+                Ok(_) => tool_ok(format!("Rendered spritesheet {}x{} -> {} ({} bytes)", cols, rows, path, bytes.len())),
+                Err(e) => tool_err(format!("Write error: {}", e)),
+            }
+        }
+        "scene_gif" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("animation.gif");
+            let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(360) as u32;
+            let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or((w as u64 * 3 / 4).max(96)) as u32;
+            let frames = args.get("frames").and_then(|v| v.as_u64()).unwrap_or(20) as u32;
+            let fps = args.get("fps").and_then(|v| v.as_u64()).unwrap_or(15) as u32;
+            let turntable = args.get("turntable").and_then(|v| v.as_bool()).unwrap_or(false);
+            let bytes = if let Some(addr) = live_addr {
+                let q = format!(
+                    "/api/anim/loop.gif?res={}&h={}&frames={}&fps={}&turntable={}",
+                    w, h, frames, fps, if turntable { 1 } else { 0 }
+                );
+                match http_call(addr, "GET", &q, "application/octet-stream", None) {
+                    Ok(b) => b,
+                    Err(e) => return tool_err(format!("LIVE gif error: {}", e)),
+                }
+            } else {
+                render_anim_gif(engine, w, h, frames, fps, turntable)
+            };
+            match fs::write(path, &bytes) {
+                Ok(_) => tool_ok(format!("Rendered GIF {}x{} ({}f) -> {} ({} bytes)", w, h, frames, path, bytes.len())),
+                Err(e) => tool_err(format!("Write error: {}", e)),
+            }
+        }
+        "scene_audit" => {
+            if let Some(addr) = live_addr {
+                match http_call(addr, "GET", "/api/audit", "application/json", None) {
+                    Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
+                    Err(e) => tool_err(format!("LIVE audit error: {}", e)),
+                }
+            } else {
+                tool_ok(serde_json::to_string_pretty(&engine.audit_scene()).unwrap_or_default())
+            }
+        }
+        "scene_diff" => {
+            let ref_path = args.get("ref_path").and_then(|v| v.as_str()).unwrap_or("");
+            let Ok(ref_bytes) = fs::read(ref_path) else {
+                return tool_err(format!("Cannot read ref_path '{}'", ref_path));
+            };
+            let Some((rw, rh, ref_rgba)) = decode_png_rgba(&ref_bytes) else {
+                return tool_err("ref_path must be a valid 8-bit PNG".into());
+            };
+            let cand_bytes = if let Some(rp) = args.get("render_path").and_then(|v| v.as_str()) {
+                match fs::read(rp) {
+                    Ok(b) => b,
+                    Err(e) => return tool_err(format!("Cannot read render_path '{}': {}", rp, e)),
+                }
+            } else if let Some(addr) = live_addr {
+                let q = format!("/api/render.png?res={}&h={}", rw.clamp(64, 1024), rh.clamp(64, 1024));
+                match http_call(addr, "GET", &q, "application/octet-stream", None) {
+                    Ok(b) => b,
+                    Err(e) => return tool_err(format!("LIVE render error: {}", e)),
+                }
+            } else {
+                render_png_ex(engine, rw.clamp(64, 1024), rh.clamp(64, 1024), 256, 512)
+            };
+            let Some((cw, ch, cand_rgba)) = decode_png_rgba(&cand_bytes) else {
+                return tool_err("Candidate image is not a valid 8-bit PNG".into());
+            };
+            let (mut sum_sq, mut q_sq, mut q_cnt) = (0.0f64, [0.0f64; 4], [0u64; 4]);
+            let (hw, hh) = (rw / 2, rh / 2);
+            for y in 0..rh {
+                let cy = ((y as u64 * ch as u64) / rh.max(1) as u64).min(ch as u64 - 1) as usize;
+                for x in 0..rw {
+                    let cx = ((x as u64 * cw as u64) / rw.max(1) as u64).min(cw as u64 - 1) as usize;
+                    let ri = (y as usize * rw as usize + x as usize) * 4;
+                    let ci = (cy * cw as usize + cx) * 4;
+                    let dr = (ref_rgba[ri] as f64 - cand_rgba[ci] as f64) / 255.0;
+                    let dg = (ref_rgba[ri + 1] as f64 - cand_rgba[ci + 1] as f64) / 255.0;
+                    let db = (ref_rgba[ri + 2] as f64 - cand_rgba[ci + 2] as f64) / 255.0;
+                    let e2 = (dr * dr + dg * dg + db * db) / 3.0;
+                    let qi = (if y >= hh { 2 } else { 0 }) + (if x >= hw { 1 } else { 0 });
+                    sum_sq += e2;
+                    q_sq[qi] += e2;
+                    q_cnt[qi] += 1;
+                }
+            }
+            let total = (rw as u64 * rh as u64).max(1) as f64;
+            let rmse = (sum_sq / total).sqrt();
+            let sim = ((1.0 - rmse) * 100.0).clamp(0.0, 100.0);
+            let qrmse = |i: usize| (q_sq[i] / q_cnt[i].max(1) as f64).sqrt() * 100.0;
+            let out = json!({
+                "similarity_pct": (sim * 10.0).round() / 10.0,
+                "rmse_pct": (rmse * 1000.0).round() / 10.0,
+                "quadrant_diff_pct": {
+                    "TL": (qrmse(0) * 10.0).round() / 10.0,
+                    "TR": (qrmse(1) * 10.0).round() / 10.0,
+                    "BL": (qrmse(2) * 10.0).round() / 10.0,
+                    "BR": (qrmse(3) * 10.0).round() / 10.0
+                },
+                "ref_size": [rw, rh],
+                "candidate_size": [cw, ch]
+            });
+            tool_ok(serde_json::to_string_pretty(&out).unwrap_or_default())
+        }
+        _ => tool_err(format!("Unknown tool '{}'", name)),
+    }
+}
+
+pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>, trimmed: &str) -> Option<Value> {
+    let req: Value = match serde_json::from_str(trimmed) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": format!("Parse error: {}", e) }
+            }));
+        }
+    };
+    let id = req.get("id");
+    let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    let empty_obj = json!({});
+    let params = req.get("params").unwrap_or(&empty_obj);
+
+    let outcome: Result<Option<Value>, (i32, String)> = match method {
+        "initialize" => Ok(Some(json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "meshforge", "version": env!("CARGO_PKG_VERSION") }
+        }))),
+        "notifications/initialized" => Ok(None),
+        "ping" => Ok(Some(json!({}))),
+        "tools/list" => Ok(Some(tools_list().clone())),
+        "tools/call" => {
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").unwrap_or(&empty_obj);
+            Ok(Some(call_tool(engine, live_addr, name, args)))
+        }
+        _ => Err((-32601, format!("Method not found: {}", method))),
     };
 
-    json!({ "content": [{ "type": "text", "text": text }] })
+    let req_id = id?;
+    match outcome {
+        Ok(Some(res)) => Some(json!({ "jsonrpc": "2.0", "id": req_id, "result": res })),
+        Ok(None) => None,
+        Err((code, msg)) => Some(json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": code, "message": msg } })),
+    }
 }
 
 pub fn run_mcp_stdio(live_addr: Option<String>) {
@@ -328,30 +693,7 @@ pub fn run_mcp_stdio(live_addr: Option<String>) {
         let Ok(raw) = line else { break };
         let trimmed = raw.trim();
         if trimmed.is_empty() { continue; }
-        let Ok(req) = serde_json::from_str::<Value>(trimmed) else { continue };
-        let id = req.get("id").cloned();
-        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
-        let params = req.get("params").cloned().unwrap_or(json!({}));
-
-        let result = match method {
-            "initialize" => Some(json!({
-                "protocolVersion": "2024-11-05",
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "meshforge", "version": "0.2.0" }
-            })),
-            "notifications/initialized" => None,
-            "ping" => Some(json!({})),
-            "tools/list" => Some(tools_list()),
-            "tools/call" => {
-                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                Some(call_tool(&mut engine, live_addr.as_deref(), name, &args))
-            }
-            _ => Some(json!({})),
-        };
-
-        if let (Some(req_id), Some(res)) = (id, result) {
-            let resp = json!({ "jsonrpc": "2.0", "id": req_id, "result": res });
+        if let Some(resp) = handle_rpc_line(&mut engine, live_addr.as_deref(), trimmed) {
             let _ = writeln!(stdout, "{}", resp);
             let _ = stdout.flush();
         }

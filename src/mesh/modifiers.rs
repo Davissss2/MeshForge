@@ -1,0 +1,356 @@
+use crate::math::{lerp_f32, Mat4, Vec3};
+use super::Mesh;
+use super::primitives::fbm3;
+
+
+pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
+    for raw in mods {
+        let (kind, arg_str) = match raw.split_once(':') {
+            Some((k, a)) => (k.trim().to_lowercase(), a),
+            None => (raw.trim().to_lowercase(), ""),
+        };
+        let args: Vec<&str> = arg_str.split(',').filter(|s| !s.is_empty()).collect();
+        let arg_f = |i: usize, def: f32| args.get(i).and_then(|s| s.trim().parse().ok()).unwrap_or(def);
+
+        match kind.as_str() {
+            "subdiv" => {
+                let iters = (arg_f(0, 1.0).round() as u32).clamp(1, 3);
+                let smooth = arg_f(1, 0.35);
+                for it in 0..iters {
+                    mesh.subdivide_smooth_ex(smooth, it == 0);
+                }
+            }
+            "solidify" | "shell" => mesh.solidify(arg_f(0, 0.08)),
+            "bevel" => {
+                let amt = arg_f(0, 0.35).clamp(0.05, 0.85);
+                mesh.subdivide_smooth(amt);
+                mesh.compute_autosmooth_normals(38.0);
+            }
+            "autosmooth" | "crease" => {
+                mesh.compute_autosmooth_normals(arg_f(0, 35.0));
+            }
+            "wireframe" => mesh.to_wireframe_mesh(arg_f(0, 0.03)),
+            "voxelize" | "voxel" => mesh.voxelize(arg_f(0, 0.14)),
+            "uv" => {
+                let mode = args.first().copied().unwrap_or("box");
+                let scale = arg_f(1, 1.0);
+                mesh.project_uv(mode, scale);
+            }
+            "twist" => {
+                let deg = arg_f(0, 90.0);
+                let (mn, mx) = mesh.bounds();
+                let h = (mx.y - mn.y).max(1e-4);
+                for p in &mut mesh.positions {
+                    let (s, c) = (((p[1] - mn.y) / h - 0.5) * deg.to_radians()).sin_cos();
+                    let (x, z) = (p[0], p[2]);
+                    p[0] = x * c - z * s;
+                    p[2] = x * s + z * c;
+                }
+                mesh.compute_smooth_normals();
+            }
+            "bend" => {
+                let rad = arg_f(0, 45.0).to_radians();
+                if rad.abs() > 1e-3 {
+                    let (mn, mx) = mesh.bounds();
+                    let h = (mx.y - mn.y).max(1e-4);
+                    let r = h / rad;
+                    for p in &mut mesh.positions {
+                        let theta = ((p[1] - mn.y) / h) * rad;
+                        let x = p[0];
+                        p[0] = r - theta.cos() * (r - x);
+                        p[1] = mn.y + theta.sin() * (r - x);
+                    }
+                    mesh.compute_smooth_normals();
+                }
+            }
+            "taper" => {
+                let factor = arg_f(0, 0.5);
+                let (mn, mx) = mesh.bounds();
+                let h = (mx.y - mn.y).max(1e-4);
+                for p in &mut mesh.positions {
+                    let sc = lerp_f32(1.0, factor, (p[1] - mn.y) / h);
+                    p[0] *= sc;
+                    p[2] *= sc;
+                }
+                mesh.compute_smooth_normals();
+            }
+            "noise" | "displace" => {
+                let (amp, freq, seed) = (arg_f(0, 0.12), arg_f(1, 2.2), arg_f(2, 1.0) as i32);
+                for i in 0..mesh.positions.len() {
+                    let (p, n) = (mesh.positions[i], mesh.normals[i]);
+                    let d = fbm3(p[0] * freq, p[1] * freq, p[2] * freq, seed) * amp;
+                    mesh.positions[i] = [p[0] + n[0] * d, p[1] + n[1] * d, p[2] + n[2] * d];
+                }
+                mesh.compute_smooth_normals();
+            }
+            "inflate" => {
+                let amt = arg_f(0, 0.08);
+                for i in 0..mesh.positions.len() {
+                    let (p, n) = (mesh.positions[i], mesh.normals[i]);
+                    mesh.positions[i] = [p[0] + n[0] * amt, p[1] + n[1] * amt, p[2] + n[2] * amt];
+                }
+                mesh.compute_smooth_normals();
+            }
+            "spherify" => {
+                let amt = arg_f(0, 0.5).clamp(0.0, 1.0);
+                let (mn, mx) = mesh.bounds();
+                let center = (mn + mx) * 0.5;
+                let rad = ((mx - mn).len() * 0.5).max(1e-4);
+                for p in &mut mesh.positions {
+                    let v = Vec3::from_arr(*p) - center;
+                    let l = v.len().max(1e-5);
+                    *p = (center + v * (lerp_f32(l, rad, amt) / l)).to_arr();
+                }
+                mesh.compute_smooth_normals();
+            }
+            "flatten" => {
+                let axis = args.first().copied().unwrap_or("y").trim().to_lowercase();
+                let lim = arg_f(1, 0.0);
+                for p in &mut mesh.positions {
+                    match axis.as_str() {
+                        "y" => if p[1] < lim { p[1] = lim; },
+                        "-y" => if p[1] > lim { p[1] = lim; },
+                        "x" => if p[0] < lim { p[0] = lim; },
+                        "z" => if p[2] < lim { p[2] = lim; },
+                        _ => {}
+                    }
+                }
+                mesh.compute_smooth_normals();
+            }
+            "mirror" => {
+                let axis = args.first().copied().unwrap_or("x").trim().to_lowercase();
+                let off = arg_f(1, 0.0);
+                let mut clone = mesh.clone();
+                for p in &mut clone.positions {
+                    match axis.as_str() {
+                        "y" => p[1] = -p[1] + off * 2.0,
+                        "z" => p[2] = -p[2] + off * 2.0,
+                        _ => p[0] = -p[0] + off * 2.0,
+                    }
+                }
+                for n in &mut clone.normals {
+                    match axis.as_str() {
+                        "y" => n[1] = -n[1],
+                        "z" => n[2] = -n[2],
+                        _ => n[0] = -n[0],
+                    }
+                }
+                for tri in clone.indices.chunks_exact_mut(3) { tri.swap(1, 2); }
+                mesh.merge(&clone);
+            }
+            "array" => {
+                let count = (arg_f(0, 3.0).round() as usize).clamp(2, 32);
+                let (dx, dy, dz) = (arg_f(1, 1.2), arg_f(2, 0.0), arg_f(3, 0.0));
+                let (rx, ry, rz) = (arg_f(4, 0.0), arg_f(5, 0.0), arg_f(6, 0.0));
+                let orig = mesh.clone();
+                let mut combined = Mesh::new();
+                for i in 0..count {
+                    let f = i as f32;
+                    let mut inst = orig.clone();
+                    inst.transform(Mat4::from_trs([dx * f, dy * f, dz * f], [rx * f, ry * f, rz * f], [1.0; 3]));
+                    combined.merge(&inst);
+                }
+                *mesh = combined;
+            }
+            "decimate" | "lod" => {
+                let ratio = arg_f(0, 0.5).clamp(0.08, 0.98);
+                *mesh = crate::lod::decimate_mesh(mesh, ratio);
+            }
+            "cloth" | "drape" => {
+                let wind = arg_f(0, 1.4);
+                let grav = arg_f(1, 9.8);
+                let steps = (arg_f(2, 28.0).round() as usize).clamp(4, 80);
+                let phase = arg_f(3, 0.0);
+                simulate_cloth_pbd(mesh, wind, grav, steps, phase);
+            }
+            "flat" => mesh.make_flat(),
+            "smooth" => mesh.compute_smooth_normals(),
+            _ => {}
+        }
+    }
+}
+
+// Compute vertex POSITION deltas for glTF 2.0 Morph Targets / Blendshapes (Godot / UE5 / Roblox)
+pub fn compute_morph_deltas(mesh: &Mesh, kind: &str, amount: f32) -> Vec<[f32; 3]> {
+    let (bmin, bmax) = mesh.bounds();
+    let center = (bmin + bmax) * 0.5;
+    let size = (bmax - bmin).max(Vec3::new(0.01, 0.01, 0.01));
+    let k = kind.to_lowercase();
+    let mut out = Vec::with_capacity(mesh.positions.len());
+
+    for (i, &p) in mesh.positions.iter().enumerate() {
+        let v = Vec3::from_arr(p);
+        let n = Vec3::from_arr(mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]));
+        let rel = v - center;
+        let d = match k.as_str() {
+            "inflate" | "puff" => n * amount,
+            "squash" => Vec3::new(rel.x * amount * 0.65, -rel.y * amount * 0.65, rel.z * amount * 0.65),
+            "stretch" => Vec3::new(-rel.x * amount * 0.45, rel.y * amount * 0.75, -rel.z * amount * 0.45),
+            "twist" => {
+                let ang = (rel.y / size.y) * amount * 1.8;
+                let (sa, ca) = ang.sin_cos();
+                let nx = rel.x * ca - rel.z * sa;
+                let nz = rel.x * sa + rel.z * ca;
+                Vec3::new(nx - rel.x, 0.0, nz - rel.z)
+            }
+            "smile" | "expr" => {
+                // Pulls upper front cheek/mouth region smoothly upward & outward
+                let front = ((rel.z / (size.z * 0.5)).clamp(0.0, 1.0)).powi(2);
+                let side = (rel.x.abs() / (size.x * 0.5)).clamp(0.0, 1.0);
+                Vec3::new(rel.x.signum() * side * front * amount * 0.3, side * front * amount * 0.45, front * amount * 0.2)
+            }
+            "damage" | "dent" => {
+                let h = fbm3(v.x * 5.0 + 1.3, v.y * 5.0 - 2.1, v.z * 5.0 + 0.7, 19) - 0.5;
+                let side = if rel.x > 0.0 { 1.0 } else { 0.25 };
+                -n * (h.abs() * amount * 1.8 * side)
+            }
+            _ => {
+                // noise / organic pulse
+                let h = fbm3(v.x * 3.5, v.y * 3.5, v.z * 3.5, 7) - 0.5;
+                n * (h * amount * 2.0)
+            }
+        };
+        out.push(d.to_arr());
+    }
+    out
+}
+
+// Fast Position-Based Verlet Cloth Physics (zero-dep, <2ms, pins top-most edge!)
+pub fn simulate_cloth_pbd(mesh: &mut Mesh, wind: f32, grav: f32, steps: usize, phase: f32) {
+    let n = mesh.positions.len();
+    if n < 4 || mesh.indices.len() < 6 {
+        return;
+    }
+    let (bmin, bmax) = mesh.bounds();
+    let height = bmax.y - bmin.y;
+    let depth = (bmax.z - bmin.z).max(0.05);
+    let is_xz_plane = height < 0.02;
+
+    let mut pos: Vec<Vec3> = mesh.positions.iter().map(|&p| Vec3::from_arr(p)).collect();
+    let mut prev = pos.clone();
+    let pinned: Vec<bool> = if is_xz_plane {
+        let pin_z = bmin.z + depth * 0.04;
+        pos.iter().map(|p| p.z <= pin_z).collect()
+    } else {
+        let pin_y = bmax.y - height.max(0.05) * 0.04;
+        pos.iter().map(|p| p.y >= pin_y).collect()
+    };
+
+    let mut edge_set = std::collections::HashSet::new();
+    let mut edges: Vec<(usize, usize, f32)> = Vec::new();
+    for tri in mesh.indices.chunks_exact(3) {
+        let pairs = [(tri[0] as usize, tri[1] as usize), (tri[1] as usize, tri[2] as usize), (tri[2] as usize, tri[0] as usize)];
+        for (a, b) in pairs {
+            let k = if a < b { (a, b) } else { (b, a) };
+            if edge_set.insert(k) {
+                let rest = (pos[a] - pos[b]).len().max(1e-4);
+                edges.push((a, b, rest));
+            }
+        }
+    }
+
+    let dt = 0.024f32;
+    let dt2 = dt * dt;
+    let damp = 0.965f32;
+
+    for step in 0..steps {
+        let t = phase + step as f32 * dt * 4.5;
+        for i in 0..n {
+            if pinned[i] { continue; }
+            let vel = (pos[i] - prev[i]) * damp;
+            prev[i] = pos[i];
+            let acc = if is_xz_plane {
+                let wave = (pos[i].x * 3.2 + pos[i].z * 2.4 + t).sin() * 0.55 + (pos[i].x * 6.0 - t * 1.4).cos() * 0.45;
+                let fy = wind * (0.55 + 0.65 * wave);
+                let fx = wind * 0.18 * (pos[i].z * 3.0 + t * 0.8).cos();
+                Vec3::new(fx, fy, grav * 0.18)
+            } else {
+                let wave = (pos[i].x * 3.2 + pos[i].y * 2.1 + t).sin() * 0.55 + (pos[i].x * 6.5 - t * 1.4).cos() * 0.45;
+                let fz = wind * (0.65 + 0.55 * wave);
+                let fx = wind * 0.18 * (pos[i].y * 3.0 + t * 0.8).cos();
+                Vec3::new(fx, -grav * 0.18, fz)
+            };
+            pos[i] = pos[i] + vel + acc * dt2;
+        }
+        for _ in 0..4 {
+            for &(a, b, rest) in &edges {
+                let diff = pos[b] - pos[a];
+                let d = diff.len();
+                if d < 1e-6 { continue; }
+                let corr = diff * ((d - rest) / d);
+                match (pinned[a], pinned[b]) {
+                    (true, true) => {}
+                    (true, false) => pos[b] = pos[b] - corr,
+                    (false, true) => pos[a] = pos[a] + corr,
+                    (false, false) => {
+                        pos[a] = pos[a] + corr * 0.5;
+                        pos[b] = pos[b] - corr * 0.5;
+                    }
+                }
+            }
+        }
+    }
+
+    for i in 0..n {
+        mesh.positions[i] = pos[i].to_arr();
+    }
+    mesh.compute_smooth_normals();
+}
+
+// Fast Local 3D Sculpt Brush (Grab / Inflate / Dent / Smooth) for both AI DSL & Interactive Studio!
+pub fn apply_sculpt_brush(mesh: &mut Mesh, brush: &str, center_local: Vec3, radius: f32, strength: f32, dir_local: Vec3) {
+    let r = radius.max(0.02);
+    let r2 = r * r;
+    let b = brush.to_lowercase();
+    if b == "smooth" {
+        let vn = mesh.positions.len();
+        let mut inside = vec![false; vn];
+        let mut any_in = false;
+        for (i, &p) in mesh.positions.iter().enumerate() {
+            if (Vec3::from_arr(p) - center_local).len_sq() < r2 {
+                inside[i] = true;
+                any_in = true;
+            }
+        }
+        if any_in {
+            let mut sum = vec![Vec3::ZERO; vn];
+            let mut cnt = vec![0u32; vn];
+            for tri in mesh.indices.chunks_exact(3) {
+                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                if inside[i0] || inside[i1] || inside[i2] {
+                    let p0 = Vec3::from_arr(mesh.positions[i0]);
+                    let p1 = Vec3::from_arr(mesh.positions[i1]);
+                    let p2 = Vec3::from_arr(mesh.positions[i2]);
+                    if inside[i0] { sum[i0] = sum[i0] + p1 + p2; cnt[i0] += 2; }
+                    if inside[i1] { sum[i1] = sum[i1] + p0 + p2; cnt[i1] += 2; }
+                    if inside[i2] { sum[i2] = sum[i2] + p0 + p1; cnt[i2] += 2; }
+                }
+            }
+            let st = strength.clamp(0.0, 1.0);
+            for i in 0..vn {
+                if !inside[i] || cnt[i] == 0 { continue; }
+                let p = Vec3::from_arr(mesh.positions[i]);
+                let d2 = (p - center_local).len_sq();
+                let fall = (1.0 - (d2 / r2).sqrt()).powi(2) * st;
+                let avg = sum[i] / (cnt[i] as f32);
+                mesh.positions[i] = p.lerp(avg, fall).to_arr();
+            }
+        }
+    } else {
+        for i in 0..mesh.positions.len() {
+            let p = Vec3::from_arr(mesh.positions[i]);
+            let d2 = (p - center_local).len_sq();
+            if d2 >= r2 { continue; }
+            let u = 1.0 - (d2 / r2).sqrt();
+            let fall = u * u * (3.0 - 2.0 * u);
+            let n = Vec3::from_arr(mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]));
+            let delta = match b.as_str() {
+                "dent" | "carve" | "pinch" => -n * (strength * fall),
+                "grab" | "pull" => dir_local * (strength * fall),
+                _ => n * (strength * fall),
+            };
+            mesh.positions[i] = (p + delta).to_arr();
+        }
+    }
+    mesh.compute_smooth_normals();
+}

@@ -1,0 +1,138 @@
+mod glb;
+mod glb_aux;
+mod viewport;
+
+pub use glb::export_glb_ex;
+pub use viewport::pack_viewport_binary;
+
+use serde_json::{json, Value};
+use std::fmt::Write as FmtWrite;
+
+use crate::math::{Mat4, Vec3};
+use crate::scene::SceneEngine;
+
+#[derive(Clone, Debug)]
+pub struct GlbExportOptions {
+    pub target_engine: String, // "generic" | "godot" | "unreal" | "roblox"
+    pub lod_ratio: f32,        // 1.0 = full LOD0, 0.5 = LOD1, 0.25 = LOD2
+    pub max_tris: usize,       // 0 = unlimited; e.g. 18000 for Roblox Studio
+    pub embed_textures: bool,  // false on LOD1/LOD2 packs to avoid duplicating PNGs
+}
+
+impl Default for GlbExportOptions {
+    fn default() -> Self {
+        Self {
+            target_engine: "generic".into(),
+            lod_ratio: 1.0,
+            max_tris: 0,
+            embed_textures: true,
+        }
+    }
+}
+
+pub fn export_obj(engine: &SceneEngine) -> String {
+    let built = engine.build_all_meshes();
+    let est_verts: usize = built.iter().map(|(_, m, _)| m.positions.len()).sum();
+    let est_tris: usize = built.iter().map(|(_, m, _)| m.indices.len() / 3).sum();
+    let mut out = String::with_capacity(64 + est_verts * 72 + est_tris * 32);
+    out.push_str("# Exported by MeshForge (Rust)\n");
+    let mut v_off = 1usize;
+
+    for (obj, mesh_arc, wm) in built {
+        let nm = wm.normal_matrix();
+        let _ = writeln!(out, "\no {}\nusemtl {}", obj.id, obj.material);
+        for &p in &mesh_arc.positions {
+            let wp = wm.transform_point(Vec3::from_arr(p));
+            let _ = writeln!(out, "v {:.5} {:.5} {:.5}", wp.x, wp.y, wp.z);
+        }
+        for uv in &mesh_arc.uvs {
+            let _ = writeln!(out, "vt {:.5} {:.5}", uv[0], uv[1]);
+        }
+        for &n in &mesh_arc.normals {
+            let wn = Mat4::transform_normal_with(&nm, Vec3::from_arr(n));
+            let _ = writeln!(out, "vn {:.5} {:.5} {:.5}", wn.x, wn.y, wn.z);
+        }
+        for tri in mesh_arc.indices.chunks_exact(3) {
+            let a = tri[0] as usize + v_off;
+            let b = tri[1] as usize + v_off;
+            let c = tri[2] as usize + v_off;
+            let _ = writeln!(out, "f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}", a, b, c);
+        }
+        v_off += mesh_arc.positions.len();
+    }
+    out
+}
+
+pub fn export_stl(engine: &SceneEngine) -> Vec<u8> {
+    let built = engine.build_all_meshes();
+    let total_tris: usize = built.iter().map(|(_, m, _)| m.indices.len() / 3).sum();
+
+    let mut out = Vec::with_capacity(84 + total_tris * 50);
+    let mut header = [0u8; 80];
+    let tag = b"MeshForge Binary STL";
+    header[..tag.len()].copy_from_slice(tag);
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&(total_tris as u32).to_le_bytes());
+
+    for (_, mesh_arc, wm) in built {
+        for t in mesh_arc.indices.chunks_exact(3) {
+            let p0 = wm.transform_point(Vec3::from_arr(mesh_arc.positions[t[0] as usize]));
+            let p1 = wm.transform_point(Vec3::from_arr(mesh_arc.positions[t[1] as usize]));
+            let p2 = wm.transform_point(Vec3::from_arr(mesh_arc.positions[t[2] as usize]));
+            let n = (p1 - p0).cross(p2 - p0).norm();
+            for v in [n, p0, p1, p2] {
+                out.extend_from_slice(&v.x.to_le_bytes());
+                out.extend_from_slice(&v.y.to_le_bytes());
+                out.extend_from_slice(&v.z.to_le_bytes());
+            }
+            out.extend_from_slice(&0u16.to_le_bytes());
+        }
+    }
+    out
+}
+
+pub(super) fn pad4(buf: &mut Vec<u8>, byte: u8) {
+    while buf.len() % 4 != 0 {
+        buf.push(byte);
+    }
+}
+
+pub(super) fn push_f32_accessor(
+    bin: &mut Vec<u8>,
+    buffer_views: &mut Vec<Value>,
+    accessors: &mut Vec<Value>,
+    data: &[f32],
+    acc_type: &str,
+    count: usize,
+    min_max: Option<(Vec<f32>, Vec<f32>)>,
+) -> usize {
+    pad4(bin, 0);
+    let off = bin.len();
+    for &f in data {
+        bin.extend_from_slice(&f.to_le_bytes());
+    }
+    let bv = buffer_views.len();
+    buffer_views.push(json!({ "buffer": 0, "byteOffset": off, "byteLength": bin.len() - off }));
+    let acc = accessors.len();
+    let mut obj = json!({ "bufferView": bv, "componentType": 5126, "count": count, "type": acc_type });
+    if let Some((mn, mx)) = min_max {
+        obj["min"] = json!(mn);
+        obj["max"] = json!(mx);
+    }
+    accessors.push(obj);
+    acc
+}
+
+// Genuine glTF 2.0 Binary (.glb) exporter with:
+// - Mesh Instancing + PBR Textures + Embedded VFX Emissive/Alpha Textures
+// - Full Skeleton Hierarchy (`skins`, `JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`)
+// - Keyframe `animations` (object TRS + bone quaternion rotations & translations)
+pub fn export_glb(engine: &SceneEngine) -> Vec<u8> {
+    export_glb_ex(engine, &GlbExportOptions::default())
+}
+
+// Genuine glTF 2.0 Binary (.glb) exporter with:
+// - Mesh Instancing + PBR/VFX Textures + Auto-LOD / Roblox 20k-tri Budget Guard
+// - Full Skeleton Hierarchy (`skins`, `JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`)
+// - Morph Targets / Blendshapes (`targets`, `weights`, `extras.targetNames`)
+// - Engine-Specific Colliders (Godot `-col`/`-convcol`/`-colonly`/`-navmesh`, UE5 `UBX_`/`UCX_`/`USP_`)

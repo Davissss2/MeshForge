@@ -15,7 +15,7 @@ Never stack raw sharp `box` primitives for realistic or stylized assets:
 - **Organic / Cartoon / Characters / Trees / Rocks**: Use `sdf "shape|s+k:shape|..." res` (Surface Nets with smooth-union `s+k` and smooth-subtract `s-k`).
 - **Cables / Handles / Pipes**: Use `tube "x0,y0,z0;x1,y1,z1;..." r seg` (auto-smoothed via Catmull-Rom).
 - **Precision Cutouts / Bores / Holes**: Use `bool sub <target> <cutter>` on clean `box`/`cyl` meshes, then frame cavities with `torus`/`rcyl` collars.
-- **Layout Without Math Errors**: Always use `ground <id|all>`, `stack <top> on <base> [gap]`, `align <id> <tgt> xz`, `fit <id> w,h,d`, and `scatter <src> on <surf> N seed smin,smax`.
+- **Layout Without Math Errors**: Always use `palette <cyber|fantasy|scifi|gold_royal|dark_souls|pastel>` (6 coordinated PBR materials), `snap <A> to <B> <top|bottom|left|right|front|back|center> [gap=0]`, `mirror_obj <src> <dst> [x]`, `ring_array <src> <N> [r=1.5]`, `ground <id|all>`, `stack <top> on <base> [gap]`, `align <id> <tgt> xz`, `fit <id> w,h,d`, `scatter <src> on <surf> N seed smin,smax`, `forge <sword|gun|shield|tower|tree> [seed=42 style=fantasy]`, and finish with `cam auto [hero|front|side|top|icon]`.
 
 ## Critical Geometry Rules
 
@@ -41,7 +41,15 @@ Never stack raw sharp `box` primitives for realistic or stylized assets:
 - **Marble / stone on cylinders & domes**: apply `mod <id> uv:box,0.4` and rotate repeated columns (`r=0,17,0`, `r=0,73,0`...) so veins never stretch or repeat identically.
 - **Emissive glow**: `e=#00e8ff ei=2.8..3.4` + optionally place a matching `light <id> point @x,y,z c=#00e8ff i=1.4` nearby for real colored bounce on surrounding surfaces and studio floor.
 
-## Adding a New Preset (`src/presets.rs`)
-1. Add `(name, description)` entry to `list_presets()`.
-2. Add match arm in `get_preset_dsl()` starting with `clear; env <env>` and ending with a well-margined `cam @x,y,z -> tx,ty,tz fov=38`.
-3. Test via `.\target\release\meshforge.exe exec "preset <name>" -o test.png --res 720` (or `--pathtrace --samples 40`).
+## Adding a New Preset (`src/presets/`)
+1. Place preset DSL in the fitting submodule (`classic.rs`, `game.rs`, `showcase.rs`, or `armory_{a,b,c}.rs`, keeping every file `<= 500` lines).
+2. Add `(name, description)` entry to `list_presets()` in `src/presets/mod.rs` and dispatch in `get_preset_dsl()`.
+3. Start scripts with `clear; env <env>` and end with well-margined `cam @x,y,z -> tx,ty,tz fov=38`.
+4. **Pixel-Art / Voxel Icon Assets (`env icon`)**: Use `shade=unlit bloom=0 outline=0.032..0.042` + `tex=px:#pal0,#pal1,...|row0/row1...` (prefix `!#hex` for emissive pixels), orient diagonally on a root `pivot`, and verify with `meshforge exec "preset <name>" -o test.png --res 512` or `meshforge ui-grid armory_18 -o armory.png`.
+
+## Animation, Rigging & Sculpting Commands
+- **Quadruped & Humanoid Presets**: `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave` (auto-adapts to humanoid, Roblox R15, Mixamo, and Quadruped skeletons).
+- **Clip Blending (Bone Masks)**: `clip_blend <out> <baseClip> <overlayClip> [mask=upper_body|lower_body|left_arm|right_arm|all] [w=1.0]` — merges clips & events (e.g. `walk` legs + `slash` torso).
+- **Morph & Camera Keyframes**: `key <obj> morph:<name> <t> <weight>` (exports glTF `weights` channel + live CPU deform) and `key cam pos|target|fov <t> <x,y,z>`.
+- **Pose Mirror & Key/Event Delete**: `pose <rig> mirror [l2r|r2l]`, `key del <target> <prop|all> <time>`, `event del <clip> <time> [name]`.
+- **Symmetrical Sculpting**: `brush <obj> inflate|dent|smooth|grab @x,y,z r=0.4 s=0.08 sym=x`.

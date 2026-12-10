@@ -1,0 +1,382 @@
+use std::fs;
+use std::path::{Component, Path};
+use std::sync::Arc;
+
+use crate::math::{Mat4, Vec3};
+use crate::mesh::{csg_boolean, Mesh};
+use super::{SceneEngine, SceneObject};
+use super::eval::{parse_scale3, parse_vec3};
+
+impl SceneEngine {
+
+    pub(super) fn register_custom_mesh(&mut self, mesh: Mesh) -> String {
+        let key = format!("custom_{}", self.custom_counter);
+        self.custom_counter += 1;
+        self.custom_meshes.insert(key.clone(), Arc::new(mesh));
+        key
+    }
+
+    pub(super) fn cmd_bool(&mut self, args: &[String]) -> Result<(), String> {
+        if args.len() < 3 {
+            return Err("usage: bool <union|sub|inter> <idA> <idB> [outId]".into());
+        }
+        let op = args[0].to_lowercase();
+        let id_a = &args[1];
+        let id_b = &args[2];
+        let out_id = args.get(3).cloned().unwrap_or_else(|| id_a.clone());
+
+        let obj_a = self.state.objects.iter().find(|o| o.id == *id_a).ok_or("object A not found")?.clone();
+        let obj_b = self.state.objects.iter().find(|o| o.id == *id_b).ok_or("object B not found")?.clone();
+
+        let mut ma = (*self.get_object_mesh(&obj_a)).clone();
+        ma.transform(self.world_matrix(id_a));
+        let mut mb = (*self.get_object_mesh(&obj_b)).clone();
+        mb.transform(self.world_matrix(id_b));
+
+        let mut res = csg_boolean(&op, &ma, &mb);
+        // Re-center pivot around mesh bounding center so future transforms feel natural
+        let (mn, mx) = res.bounds();
+        let center = (mn + mx) * 0.5;
+        res.transform(Mat4::from_trs([-center.x, -center.y, -center.z], [0.0; 3], [1.0; 3]));
+        let ckey = self.register_custom_mesh(res);
+
+        // Remove consumed inputs if outId replaces idA
+        if out_id == *id_a {
+            self.state.objects.retain(|o| o.id != *id_a && o.id != *id_b);
+        } else {
+            self.state.objects.retain(|o| o.id != out_id);
+        }
+
+        self.state.objects.push(SceneObject {
+            id: out_id,
+            kind: "custom".into(),
+            params: vec![ckey],
+            pos: center.to_arr(),
+            rot: [0.0; 3],
+            scale: [1.0; 3],
+            material: obj_a.material,
+            parent: None,
+            mods: Vec::new(),
+            visible: true,
+            anim: None,
+            rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
+        });
+        Ok(())
+    }
+
+    fn world_bounds(&self, obj: &SceneObject) -> (Vec3, Vec3) {
+        let m = self.get_object_mesh(obj);
+        let wm = self.world_matrix(&obj.id);
+        if m.positions.is_empty() {
+            return (Vec3::from_arr(obj.pos), Vec3::from_arr(obj.pos));
+        }
+        let mut mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+        let mut mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+        for &p in &m.positions {
+            let wp = wm.transform_point(Vec3::from_arr(p));
+            mn = mn.min(wp);
+            mx = mx.max(wp);
+        }
+        (mn, mx)
+    }
+
+    pub(super) fn cmd_ground(&mut self, args: &[String]) -> Result<(), String> {
+        let target = args.first().map(|s| s.as_str()).unwrap_or("all");
+        let y_floor = args.get(1).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+        let ids: Vec<String> = if target == "all" {
+            self.state.objects.iter().map(|o| o.id.clone()).collect()
+        } else {
+            vec![target.to_string()]
+        };
+        for id in ids {
+            if let Some(obj) = self.state.objects.iter().find(|o| o.id == id).cloned() {
+                let (mn, _) = self.world_bounds(&obj);
+                let dy = y_floor - mn.y;
+                if let Some(mut_o) = self.state.objects.iter_mut().find(|o| o.id == id) {
+                    mut_o.pos[1] += dy;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn cmd_stack(&mut self, args: &[String]) -> Result<(), String> {
+        // stack <topId> on <baseId> [gap]  OR  stack <topId> <baseId> [gap]
+        if args.len() < 2 {
+            return Err("usage: stack <topId> [on] <baseId> [gap]".into());
+        }
+        let top_id = &args[0];
+        let (base_id, gap_idx) = if args[1].eq_ignore_ascii_case("on") && args.len() >= 3 {
+            (&args[2], 3)
+        } else {
+            (&args[1], 2)
+        };
+        let gap = args.get(gap_idx).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+
+        let top = self.state.objects.iter().find(|o| o.id == *top_id).ok_or("top object not found")?.clone();
+        let base = self.state.objects.iter().find(|o| o.id == *base_id).ok_or("base object not found")?.clone();
+        let (tmn, tmx) = self.world_bounds(&top);
+        let (bmn, bmx) = self.world_bounds(&base);
+        let tc = (tmn + tmx) * 0.5;
+        let bc = (bmn + bmx) * 0.5;
+
+        let dx = bc.x - tc.x;
+        let dy = (bmx.y + gap) - tmn.y;
+        let dz = bc.z - tc.z;
+        if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *top_id) {
+            o.pos[0] += dx;
+            o.pos[1] += dy;
+            o.pos[2] += dz;
+        }
+        Ok(())
+    }
+
+    pub(super) fn cmd_align(&mut self, args: &[String]) -> Result<(), String> {
+        if args.len() < 2 {
+            return Err("usage: align <id> <targetId> [x|y|z|xy|xz|center]".into());
+        }
+        let id = &args[0];
+        let tid = &args[1];
+        let mode = args.get(2).map(|s| s.to_lowercase()).unwrap_or_else(|| "xz".into());
+        let obj = self.state.objects.iter().find(|o| o.id == *id).ok_or("object not found")?.clone();
+        let tgt = self.state.objects.iter().find(|o| o.id == *tid).ok_or("target not found")?.clone();
+        let (omn, omx) = self.world_bounds(&obj);
+        let (tmn, tmx) = self.world_bounds(&tgt);
+        let oc = (omn + omx) * 0.5;
+        let tc = (tmn + tmx) * 0.5;
+
+        if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *id) {
+            if mode.contains('x') || mode == "center" { o.pos[0] += tc.x - oc.x; }
+            if mode.contains('y') || mode == "center" { o.pos[1] += tc.y - oc.y; }
+            if mode.contains('z') || mode == "center" { o.pos[2] += tc.z - oc.z; }
+        }
+        Ok(())
+    }
+
+    pub(super) fn cmd_fit(&mut self, args: &[String]) -> Result<(), String> {
+        if args.len() < 2 {
+            return Err("usage: fit <id> <w,h,d>".into());
+        }
+        let id = &args[0];
+        let dims = parse_scale3(&args[1]);
+        let obj = self.state.objects.iter().find(|o| o.id == *id).ok_or("object not found")?.clone();
+        let (mn, mx) = self.world_bounds(&obj);
+        let cur = mx - mn;
+        if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *id) {
+            if cur.x > 1e-4 && dims[0] > 0.0 { o.scale[0] *= dims[0] / cur.x; }
+            if cur.y > 1e-4 && dims[1] > 0.0 { o.scale[1] *= dims[1] / cur.y; }
+            if cur.z > 1e-4 && dims[2] > 0.0 { o.scale[2] *= dims[2] / cur.z; }
+        }
+        Ok(())
+    }
+
+    pub(super) fn cmd_join(&mut self, args: &[String]) -> Result<(), String> {
+        if args.len() < 2 {
+            return Err("usage: join <newId> <id1,id2,...>".into());
+        }
+        let new_id = args[0].clone();
+        let list: Vec<String> = args[1..].iter().flat_map(|a| a.split(',').map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect();
+        let mut combined = Mesh::new();
+        let mut mat = "default".to_string();
+        for (idx, id) in list.iter().enumerate() {
+            if let Some(o) = self.state.objects.iter().find(|o| o.id == *id) {
+                if idx == 0 { mat = o.material.clone(); }
+                let mut m = (*self.get_object_mesh(o)).clone();
+                m.transform(self.world_matrix(id));
+                combined.merge(&m);
+            }
+        }
+        if combined.positions.is_empty() {
+            return Err("no valid objects to join".into());
+        }
+        let (mn, mx) = combined.bounds();
+        let center = (mn + mx) * 0.5;
+        combined.transform(Mat4::from_trs([-center.x, -center.y, -center.z], [0.0; 3], [1.0; 3]));
+        let ckey = self.register_custom_mesh(combined);
+        self.state.objects.retain(|o| !list.contains(&o.id) && o.id != new_id);
+        self.state.objects.push(SceneObject {
+            id: new_id,
+            kind: "custom".into(),
+            params: vec![ckey],
+            pos: center.to_arr(),
+            rot: [0.0; 3],
+            scale: [1.0; 3],
+            material: mat,
+            parent: None,
+            mods: Vec::new(),
+            visible: true,
+            anim: None,
+            rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
+        });
+        Ok(())
+    }
+
+    pub(super) fn cmd_scatter(&mut self, args: &[String]) -> Result<(), String> {
+        // scatter <srcId> [on] <surfId> <count> [seed] [smin,smax]
+        if args.len() < 3 {
+            return Err("usage: scatter <srcId> on <surfId> <count> [seed] [smin,smax]".into());
+        }
+        let src_id = &args[0];
+        let (surf_id, off) = if args[1].eq_ignore_ascii_case("on") && args.len() >= 4 {
+            (&args[2], 3)
+        } else {
+            (&args[1], 2)
+        };
+        let count: usize = args.get(off).and_then(|s| s.parse().ok()).unwrap_or(10).clamp(1, 120);
+        let seed: u64 = args.get(off + 1).and_then(|s| s.parse().ok()).unwrap_or(42);
+        let (smin, smax) = args
+            .get(off + 2)
+            .map(|s| {
+                let p: Vec<f32> = s.split(',').filter_map(|x| x.parse().ok()).collect();
+                (p.first().copied().unwrap_or(0.7), p.get(1).copied().unwrap_or(1.3))
+            })
+            .unwrap_or((0.75, 1.25));
+
+        let src = self.state.objects.iter().find(|o| o.id == *src_id).ok_or("source object not found")?.clone();
+        let surf = self.state.objects.iter().find(|o| o.id == *surf_id).ok_or("surface object not found")?.clone();
+
+        let (src_mn, _) = self.world_bounds(&src);
+        let src_base_offset = src.pos[1] - src_mn.y;
+
+        let mut sm = (*self.get_object_mesh(&surf)).clone();
+        sm.transform(self.world_matrix(surf_id));
+        if sm.indices.len() < 3 {
+            return Err("surface has no triangles".into());
+        }
+        let tri_count = sm.indices.len() / 3;
+        let mut rng = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mut next_f = || -> f32 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((rng >> 33) as f32) / (u32::MAX as f32 * 0.5)
+        };
+
+        for i in 0..count {
+            let t_idx = ((next_f() * tri_count as f32) as usize).min(tri_count - 1);
+            let i0 = sm.indices[t_idx * 3] as usize;
+            let i1 = sm.indices[t_idx * 3 + 1] as usize;
+            let i2 = sm.indices[t_idx * 3 + 2] as usize;
+            let (Some(&a0), Some(&a1), Some(&a2)) = (sm.positions.get(i0), sm.positions.get(i1), sm.positions.get(i2)) else {
+                continue;
+            };
+            let p0 = Vec3::from_arr(a0);
+            let p1 = Vec3::from_arr(a1);
+            let p2 = Vec3::from_arr(a2);
+            let mut r1 = next_f();
+            let mut r2 = next_f();
+            if r1 + r2 > 1.0 { r1 = 1.0 - r1; r2 = 1.0 - r2; }
+            let pt = p0 + (p1 - p0) * r1 + (p2 - p0) * r2;
+
+            let sc = smin + (smax - smin) * next_f();
+            let rot_y = next_f() * 360.0;
+            let mut inst = src.clone();
+            inst.id = format!("{}_sc{}", src_id, i + 1);
+            inst.scale = [src.scale[0] * sc, src.scale[1] * sc, src.scale[2] * sc];
+            inst.rot = [src.rot[0], rot_y, src.rot[2]];
+            inst.pos = [pt.x, pt.y + src_base_offset * sc, pt.z];
+            inst.parent = None;
+            self.state.objects.push(inst);
+        }
+        Ok(())
+    }
+
+    pub(super) fn cmd_import(&mut self, args: &[String]) -> Result<(), String> {
+        if args.len() < 2 {
+            return Err("usage: import <id> <path.obj|path.glb> [@x,y,z] [m=mat]".into());
+        }
+        let id = args[0].clone();
+        let path = &args[1];
+        if self.restrict_fs_import {
+            let p = Path::new(path);
+            if p.is_absolute()
+                || p.components()
+                    .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_) | Component::RootDir))
+            {
+                return Err("import path must be relative to workspace without '..'".into());
+            }
+        }
+        let mesh = if path.to_lowercase().ends_with(".glb") {
+            let bytes = fs::read(path).map_err(|e| format!("read {}: {}", path, e))?;
+            Mesh::from_glb(&bytes)?
+        } else {
+            let content = fs::read_to_string(path).map_err(|e| format!("read {}: {}", path, e))?;
+            let m = Mesh::from_obj(&content);
+            if m.positions.is_empty() { return Err("OBJ file had 0 vertices".into()); }
+            m
+        };
+        let ckey = self.register_custom_mesh(mesh);
+        let mut pos = [0.0f32; 3];
+        let mut scale = [1.0f32; 3];
+        let mut mat = "default".to_string();
+        for tok in &args[2..] {
+            if let Some(rest) = tok.strip_prefix('@') { pos = parse_vec3(rest); }
+            else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "s" | "scale" => scale = parse_scale3(v),
+                    "m" | "mat" => mat = v.to_string(),
+                    _ => {}
+                }
+            }
+        }
+        self.state.objects.retain(|o| o.id != id);
+        self.state.objects.push(SceneObject {
+            id,
+            kind: "custom".into(),
+            params: vec![ckey],
+            pos,
+            rot: [0.0; 3],
+            scale,
+            material: mat,
+            parent: None,
+            mods: Vec::new(),
+            visible: true,
+            anim: None,
+            rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
+        });
+        Ok(())
+    }
+
+    pub fn import_mesh_bytes(&mut self, raw_name: &str, ext: &str, bytes: &[u8]) -> Result<(String, usize, usize, u64), String> {
+        let mesh = if ext.eq_ignore_ascii_case("glb") {
+            Mesh::from_glb(bytes)?
+        } else {
+            let txt = std::str::from_utf8(bytes).map_err(|_| "OBJ must be valid UTF-8")?;
+            let m = Mesh::from_obj(txt);
+            if m.positions.is_empty() { return Err("OBJ file had 0 vertices".into()); }
+            m
+        };
+        let verts = mesh.positions.len();
+        let tris = mesh.indices.len() / 3;
+        let clean: String = raw_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_lowercase() } else { '_' })
+            .collect();
+        let id = if clean.trim_matches('_').is_empty() { "imported_mesh".into() } else { clean.trim_matches('_').to_string() };
+        self.snapshot_for_undo();
+        let ckey = self.register_custom_mesh(mesh);
+        self.state.objects.retain(|o| o.id != id);
+        self.state.objects.push(SceneObject {
+            id: id.clone(),
+            kind: "custom".into(),
+            params: vec![ckey],
+            pos: [0.0; 3],
+            rot: [0.0; 3],
+            scale: [1.0, 1.0, 1.0],
+            material: "default".into(),
+            parent: None,
+            mods: Vec::new(),
+            visible: true,
+            anim: None,
+            rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
+        });
+        self.state.version += 1;
+        Ok((id, verts, tris, self.state.version))
+    }
+}

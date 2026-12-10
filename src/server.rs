@@ -1,8 +1,12 @@
+mod ui_routes;
+
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
+use std::time::Duration;
 
 use crate::export::{export_glb, export_obj, export_stl, pack_viewport_binary};
 use crate::game_export::{export_game_dir, export_game_zip};
@@ -14,39 +18,67 @@ use crate::textures::{get_cached_texture_png, TextureRecipe};
 use crate::vfx::{render_vfx_flipbook_png, render_vfx_layer_png, render_vfx_preview_png, vfx_template_stack};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
-const STYLE_CSS: &str = include_str!("../ui/style.css");
-const APP_JS: &str = include_str!("../ui/app.js");
+const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_HEADERS: usize = 64;
+const MAX_SSE_CLIENTS: usize = 32;
+const MAX_CONCURRENT_CONNS: usize = 32;
 
 type SseClients = Arc<Mutex<Vec<TcpStream>>>;
 
-fn notify_sse(clients: &SseClients, version: u64) {
-    let msg = format!("data: {{\"version\":{}}}\n\n", version);
-    if let Ok(mut guard) = clients.lock() {
-        guard.retain_mut(|stream| stream.write_all(msg.as_bytes()).is_ok() && stream.flush().is_ok());
+fn read_eng(lock: &RwLock<SceneEngine>) -> RwLockReadGuard<'_, SceneEngine> {
+    lock.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write_eng(lock: &RwLock<SceneEngine>) -> RwLockWriteGuard<'_, SceneEngine> {
+    lock.write().unwrap_or_else(|e| e.into_inner())
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+        .collect();
+    if clean.is_empty() { "download.bin".into() } else { clean }
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    let o = origin.trim().to_ascii_lowercase();
+    o.starts_with("http://127.0.0.1")
+        || o.starts_with("http://localhost")
+        || o.starts_with("http://[::1]")
+}
+
+fn cors_header(origin: Option<&str>) -> String {
+    match origin {
+        Some(o) if is_loopback_origin(o) => format!("Access-Control-Allow-Origin: {}\r\nVary: Origin\r\n", o.trim()),
+        _ => String::new(),
     }
 }
 
-fn send_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+fn send_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8], origin: Option<&str>) {
+    let cors = cors_header(origin);
     let header = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-        status, content_type, body.len()
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        status, content_type, body.len(), cors
     );
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
 }
 
-fn send_download(stream: &mut TcpStream, filename: &str, content_type: &str, body: &[u8]) {
+fn send_download(stream: &mut TcpStream, filename: &str, content_type: &str, body: &[u8], origin: Option<&str>) {
+    let safe = sanitize_filename(filename);
+    let cors = cors_header(origin);
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-        content_type, filename, body.len()
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
+        content_type, safe, body.len(), cors
     );
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
 }
 
-fn parse_query(path: &str) -> (&str, Vec<(String, String)>) {
+pub(crate) fn parse_query(path: &str) -> (&str, Vec<(String, String)>) {
     match path.split_once('?') {
         Some((p, q)) => {
             let pairs = q
@@ -62,113 +94,174 @@ fn parse_query(path: &str) -> (&str, Vec<(String, String)>) {
     }
 }
 
-fn url_decode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+pub(crate) fn url_decode(s: &str) -> String {
     let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
                 if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val as char);
+                    out.push(val);
                     i += 3;
                     continue;
                 }
             }
         } else if bytes[i] == b'+' {
-            out.push(' ');
+            out.push(b' ');
             i += 1;
             continue;
         }
-        out.push(bytes[i] as char);
+        out.push(bytes[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
-fn handle_client(mut stream: TcpStream, engine: Arc<RwLock<SceneEngine>>, clients: SseClients) {
+fn handle_client(
+    mut stream: TcpStream,
+    engine: Arc<RwLock<SceneEngine>>,
+    clients: SseClients,
+    sse_tx: mpsc::Sender<u64>,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     });
 
     let mut req_line = String::new();
-    if reader.read_line(&mut req_line).unwrap_or(0) == 0 { return; }
+    if reader.read_line(&mut req_line).unwrap_or(0) == 0 || req_line.len() > 16384 { return; }
     let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 2 { return; }
     let method = parts[0];
     let full_path = parts[1];
 
     let mut content_len = 0usize;
-    loop {
+    let mut origin_hdr: Option<String> = None;
+    for _ in 0..MAX_HEADERS {
         let mut hline = String::new();
         if reader.read_line(&mut hline).unwrap_or(0) == 0 { break; }
+        if hline.len() > 16384 {
+            send_response(&mut stream, "431 Request Header Fields Too Large", "text/plain", b"Header too large", None);
+            return;
+        }
         let tr = hline.trim();
         if tr.is_empty() { break; }
         if let Some((k, v)) = tr.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
                 content_len = v.trim().parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("origin") {
+                origin_hdr = Some(v.trim().to_string());
             }
         }
     }
 
-    let mut body = vec![0u8; content_len.min(8 * 1024 * 1024)];
-    if content_len > 0 {
-        let _ = reader.read_exact(&mut body);
+    let origin = origin_hdr.as_deref();
+    if content_len > MAX_BODY_BYTES {
+        send_response(&mut stream, "413 Payload Too Large", "text/plain", b"Body exceeds 8MB limit", origin);
+        return;
+    }
+
+    let mut body = vec![0u8; content_len];
+    if content_len > 0 && reader.read_exact(&mut body).is_err() {
+        send_response(&mut stream, "400 Bad Request", "text/plain", b"Truncated request body", origin);
+        return;
     }
 
     if method == "OPTIONS" {
-        let hdr = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n";
+        let cors = cors_header(origin);
+        let hdr = format!(
+            "HTTP/1.1 204 No Content\r\n{}Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n",
+            cors
+        );
         let _ = stream.write_all(hdr.as_bytes());
         return;
+    }
+
+    // Block cross-origin browser mutations (prevents malicious websites hitting localhost POST endpoints)
+    if method == "POST" {
+        if let Some(o) = origin {
+            if !is_loopback_origin(o) {
+                send_response(&mut stream, "403 Forbidden", "text/plain", b"Cross-origin POST denied", None);
+                return;
+            }
+        }
     }
 
     let (path, query) = parse_query(full_path);
 
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
-            send_response(&mut stream, "200 OK", "text/html; charset=utf-8", INDEX_HTML.as_bytes());
-        }
-        ("GET", "/style.css") => {
-            send_response(&mut stream, "200 OK", "text/css; charset=utf-8", STYLE_CSS.as_bytes());
-        }
-        ("GET", "/app.js") => {
-            send_response(&mut stream, "200 OK", "application/javascript; charset=utf-8", APP_JS.as_bytes());
+            send_response(&mut stream, "200 OK", "text/html; charset=utf-8", INDEX_HTML.as_bytes(), origin);
         }
         ("GET", "/api/events") => {
-            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\nretry: 1500\n\n";
+            let cors = cors_header(origin);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n{}\r\nretry: 1500\n\n",
+                cors
+            );
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
             if stream.write_all(hdr.as_bytes()).is_ok() && stream.flush().is_ok() {
-                if let Ok(mut g) = clients.lock() { g.push(stream); }
+                if let Ok(mut g) = clients.lock() {
+                    if g.len() >= MAX_SSE_CLIENTS {
+                        g.remove(0);
+                    }
+                    g.push(stream);
+                }
             }
         }
         ("GET", "/api/state") => {
-            let eng = engine.read().unwrap();
+            let snap = read_eng(&engine).snapshot_for_read();
+            let dsl = snap.to_dsl();
+            let summary = snap.summarize_with_dsl_len(Some(dsl.len()));
             let payload = json!({
-                "state": eng.state,
-                "dsl": eng.to_dsl(),
-                "summary": eng.summarize(),
+                "state": snap.state,
+                "dsl": dsl,
+                "summary": summary,
                 "spec": AI_COMPACT_SPEC
             });
-            drop(eng);
             let bytes = serde_json::to_vec(&payload).unwrap_or_default();
-            send_response(&mut stream, "200 OK", "application/json", &bytes);
+            send_response(&mut stream, "200 OK", "application/json", &bytes, origin);
         }
         ("GET", "/api/summary") => {
-            let eng = engine.read().unwrap();
-            let s = eng.summarize();
-            drop(eng);
-            send_response(&mut stream, "200 OK", "text/plain; charset=utf-8", s.as_bytes());
+            let snap = read_eng(&engine).snapshot_for_read();
+            let s = snap.summarize();
+            send_response(&mut stream, "200 OK", "text/plain; charset=utf-8", s.as_bytes(), origin);
         }
         ("GET", "/api/presets") => {
             let list: Vec<_> = list_presets().into_iter().map(|(n, d)| json!({"name": n, "desc": d})).collect();
             let bytes = serde_json::to_vec(&list).unwrap_or_default();
-            send_response(&mut stream, "200 OK", "application/json", &bytes);
+            send_response(&mut stream, "200 OK", "application/json", &bytes, origin);
         }
         ("GET", "/api/meshes.bin") => {
-            let eng = engine.read().unwrap();
-            let bin = pack_viewport_binary(&eng);
-            drop(eng);
-            send_response(&mut stream, "200 OK", "application/octet-stream", &bin);
+            let snap = read_eng(&engine).snapshot_for_read();
+            let bin = pack_viewport_binary(&snap);
+            send_response(&mut stream, "200 OK", "application/octet-stream", &bin, origin);
+        }
+        ("POST", "/api/import") => {
+            let raw_name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("imported.glb");
+            let (stem, ext) = match raw_name.rsplit_once('.') {
+                Some((s, e)) => (s, e),
+                None => (raw_name, "glb"),
+            };
+            let res = {
+                let mut eng = write_eng(&engine);
+                eng.import_mesh_bytes(stem, ext, &body)
+            };
+            match res {
+                Ok((id, verts, tris, ver)) => {
+                    let _ = sse_tx.send(ver);
+                    let b = serde_json::to_vec(&json!({ "ok": true, "id": id, "verts": verts, "tris": tris, "version": ver })).unwrap_or_default();
+                    send_response(&mut stream, "200 OK", "application/json", &b, origin);
+                }
+                Err(e) => {
+                    let b = serde_json::to_vec(&json!({ "ok": false, "error": e })).unwrap_or_default();
+                    send_response(&mut stream, "400 Bad Request", "application/json", &b, origin);
+                }
+            }
         }
         ("POST", "/api/exec") => {
             let text = String::from_utf8_lossy(&body);
@@ -181,120 +274,116 @@ fn handle_client(mut stream: TcpStream, engine: Arc<RwLock<SceneEngine>>, client
                 text.to_string()
             };
             let report = {
-                let mut eng = engine.write().unwrap();
+                let mut eng = write_eng(&engine);
                 eng.exec(&script)
             };
-            notify_sse(&clients, report.version);
+            let _ = sse_tx.send(report.version);
             let bytes = serde_json::to_vec(&report).unwrap_or_default();
-            send_response(&mut stream, "200 OK", "application/json", &bytes);
+            send_response(&mut stream, "200 OK", "application/json", &bytes, origin);
         }
         ("GET", "/api/tex") => {
             let recipe_str = query.iter().find(|(k, _)| k == "r").map(|(_, v)| v.as_str()).unwrap_or("noise");
             let map_kind = query.iter().find(|(k, _)| k == "map").map(|(_, v)| v.as_str()).unwrap_or("albedo");
             let recipe = TextureRecipe::parse(recipe_str);
             let png = get_cached_texture_png(&recipe, map_kind);
-            send_response(&mut stream, "200 OK", "image/png", &png);
+            send_response(&mut stream, "200 OK", "image/png", &png, origin);
         }
         ("GET", "/api/vfx/preview.png") => {
             let name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("");
             let t = query.iter().find(|(k, _)| k == "t").and_then(|(_, v)| v.parse::<f32>().ok()).unwrap_or(0.45);
             let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(192);
-            let eng = engine.read().unwrap();
-            let stack = eng.state.vfx_stacks.get(name).cloned().unwrap_or_else(|| vfx_template_stack("fireball", "preview"));
-            drop(eng);
+            let stack = {
+                let eng = read_eng(&engine);
+                eng.state.vfx_stacks.get(name).cloned().unwrap_or_else(|| vfx_template_stack("fireball", "preview"))
+            };
             let png = render_vfx_preview_png(&stack, t, res);
-            send_response(&mut stream, "200 OK", "image/png", &png);
+            send_response(&mut stream, "200 OK", "image/png", &png, origin);
         }
         ("GET", "/api/vfx/layer.png") => {
             let name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("");
             let lid = query.iter().find(|(k, _)| k == "layer").map(|(_, v)| v.as_str()).unwrap_or("");
             let t = query.iter().find(|(k, _)| k == "t").and_then(|(_, v)| v.parse::<f32>().ok()).unwrap_or(0.45);
-            let eng = engine.read().unwrap();
-            let layer_opt = eng.state.vfx_stacks.get(name).and_then(|s| s.layers.iter().find(|l| l.id == lid)).cloned();
-            drop(eng);
+            let layer_opt = {
+                let eng = read_eng(&engine);
+                eng.state.vfx_stacks.get(name).and_then(|s| s.layers.iter().find(|l| l.id == lid)).cloned()
+            };
             let png = if let Some(l) = layer_opt {
                 render_vfx_layer_png(&l, t, 96)
             } else {
                 render_vfx_preview_png(&vfx_template_stack("fireball", "p"), t, 96)
             };
-            send_response(&mut stream, "200 OK", "image/png", &png);
+            send_response(&mut stream, "200 OK", "image/png", &png, origin);
         }
         ("GET", "/api/vfx/flipbook.png") => {
             let name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("");
             let cols = query.iter().find(|(k, _)| k == "cols").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(4);
             let rows = query.iter().find(|(k, _)| k == "rows").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(4);
             let cell = query.iter().find(|(k, _)| k == "cell").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(128);
-            let eng = engine.read().unwrap();
-            let stack = eng.state.vfx_stacks.get(name).cloned()
-                .or_else(|| eng.state.vfx_stacks.values().next().cloned())
-                .unwrap_or_else(|| vfx_template_stack("fireball", "fx"));
-            drop(eng);
+            let stack = {
+                let eng = read_eng(&engine);
+                eng.state.vfx_stacks.get(name).cloned()
+                    .or_else(|| eng.state.vfx_stacks.values().next().cloned())
+                    .unwrap_or_else(|| vfx_template_stack("fireball", "fx"))
+            };
             let fname = format!("{}_flipbook_{}x{}.png", stack.id, cols, rows);
             let png = render_vfx_flipbook_png(&stack, cols, rows, cell, stack.duration);
-            send_download(&mut stream, &fname, "image/png", &png);
+            send_download(&mut stream, &fname, "image/png", &png, origin);
         }
         ("GET", "/api/render.png") => {
             let q = query.iter().find(|(k, _)| k == "quality").map(|(_, v)| v.as_str()).unwrap_or("draft");
             let def_res = match q { "ultra" => 1920, "high" => 1280, _ => 768 };
             let min_tex = match q { "ultra" => 2048, "high" => 1024, _ => 512 };
             let sh_res = match q { "ultra" => 2048, "high" => 1536, _ => 768 };
-            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_res);
-            let eng = engine.read().unwrap();
-            let png = render_png_ex(&eng, res, (res * 3 / 4).max(64), min_tex, sh_res);
-            drop(eng);
-            send_response(&mut stream, "200 OK", "image/png", &png);
+            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_res).clamp(64, 3840);
+            let h = query.iter().find(|(k, _)| k == "h").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or((res * 3 / 4).max(64)).clamp(64, 2160);
+            let snap = read_eng(&engine).snapshot_for_read();
+            let png = render_png_ex(&snap, res, h, min_tex, sh_res);
+            send_response(&mut stream, "200 OK", "image/png", &png, origin);
         }
         ("GET", "/api/render-sheet.png") => {
-            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(640);
-            let eng = engine.read().unwrap();
-            let png = render_sheet_png(&eng, res);
-            drop(eng);
-            send_response(&mut stream, "200 OK", "image/png", &png);
+            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(640).clamp(256, 2048);
+            let snap = read_eng(&engine).snapshot_for_read();
+            let png = render_sheet_png(&snap, res);
+            send_response(&mut stream, "200 OK", "image/png", &png, origin);
         }
         ("GET", "/api/pathtrace.png") => {
             let q = query.iter().find(|(k, _)| k == "quality").map(|(_, v)| v.as_str()).unwrap_or("draft");
             let def_res = match q { "ultra" => 1920, "high" => 1280, _ => 640 };
             let def_spp = match q { "ultra" => 96, "high" => 56, _ => 32 };
             let min_tex = match q { "ultra" => 2048, "high" => 1024, _ => 512 };
-            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_res);
-            let spp = query.iter().find(|(k, _)| k == "samples").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_spp);
-            let eng = engine.read().unwrap();
-            let png = pathtrace_png_ex(&eng, res, (res * 3 / 4).max(64), spp, min_tex);
-            drop(eng);
-            send_response(&mut stream, "200 OK", "image/png", &png);
+            let res = query.iter().find(|(k, _)| k == "res").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_res).clamp(64, 3840);
+            let h = query.iter().find(|(k, _)| k == "h").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or((res * 3 / 4).max(64)).clamp(64, 2160);
+            let spp = query.iter().find(|(k, _)| k == "samples").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(def_spp).clamp(8, 512);
+            let snap = read_eng(&engine).snapshot_for_read();
+            let png = pathtrace_png_ex(&snap, res, h, spp, min_tex);
+            send_response(&mut stream, "200 OK", "image/png", &png, origin);
         }
         ("GET", "/api/export/glb") => {
-            let eng = engine.read().unwrap();
-            let glb = export_glb(&eng);
-            drop(eng);
-            send_download(&mut stream, "scene.glb", "model/gltf-binary", &glb);
+            let snap = read_eng(&engine).snapshot_for_read();
+            let glb = export_glb(&snap);
+            send_download(&mut stream, "scene.glb", "model/gltf-binary", &glb, origin);
         }
         ("GET", "/api/export/obj") => {
-            let eng = engine.read().unwrap();
-            let obj = export_obj(&eng);
-            drop(eng);
-            send_download(&mut stream, "scene.obj", "text/plain; charset=utf-8", obj.as_bytes());
+            let snap = read_eng(&engine).snapshot_for_read();
+            let obj = export_obj(&snap);
+            send_download(&mut stream, "scene.obj", "text/plain; charset=utf-8", obj.as_bytes(), origin);
         }
         ("GET", "/api/export/stl") => {
-            let eng = engine.read().unwrap();
-            let stl = export_stl(&eng);
-            drop(eng);
-            send_download(&mut stream, "scene.stl", "application/sla", &stl);
+            let snap = read_eng(&engine).snapshot_for_read();
+            let stl = export_stl(&snap);
+            send_download(&mut stream, "scene.stl", "application/sla", &stl, origin);
         }
         ("GET", "/api/export/mforge") | ("GET", "/api/export/aiblend") => {
-            let eng = engine.read().unwrap();
-            let dsl = eng.to_dsl();
-            drop(eng);
-            send_download(&mut stream, "scene.mforge", "text/plain; charset=utf-8", dsl.as_bytes());
+            let dsl = read_eng(&engine).to_dsl();
+            send_download(&mut stream, "scene.mforge", "text/plain; charset=utf-8", dsl.as_bytes(), origin);
         }
         ("GET", "/api/export/godot") | ("GET", "/api/export/unreal") | ("GET", "/api/export/roblox") => {
             let target = path.rsplit('/').next().unwrap_or("godot");
             let name = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()).unwrap_or("meshforge_asset");
-            let eng = engine.read().unwrap();
-            let zip = export_game_zip(&eng, target, name);
-            drop(eng);
+            let snap = read_eng(&engine).snapshot_for_read();
+            let zip = export_game_zip(&snap, target, name);
             let fname = format!("{}_{}.zip", name, target);
-            send_download(&mut stream, &fname, "application/zip", &zip);
+            send_download(&mut stream, &fname, "application/zip", &zip, origin);
         }
         ("POST", "/api/export/sync") => {
             let text = String::from_utf8_lossy(&body);
@@ -302,28 +391,30 @@ fn handle_client(mut stream: TcpStream, engine: Arc<RwLock<SceneEngine>>, client
             let target = v.get("engine").and_then(|x| x.as_str()).unwrap_or("godot");
             let dir = v.get("dir").and_then(|x| x.as_str()).unwrap_or("").trim();
             let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("meshforge_asset");
-            if dir.is_empty() {
-                let b = serde_json::to_vec(&json!({"ok": false, "error": "missing target directory"})).unwrap_or_default();
-                send_response(&mut stream, "400 Bad Request", "application/json", &b);
+            if dir.is_empty() || dir.contains("..") {
+                let b = serde_json::to_vec(&json!({"ok": false, "error": "invalid or missing target directory"})).unwrap_or_default();
+                send_response(&mut stream, "400 Bad Request", "application/json", &b, origin);
             } else {
-                let eng = engine.read().unwrap();
-                let res = export_game_dir(&eng, target, name, dir);
-                drop(eng);
+                let snap = read_eng(&engine).snapshot_for_read();
+                let res = export_game_dir(&snap, target, name, dir);
                 let resp = match res {
                     Ok(n) => json!({"ok": true, "engine": target, "dir": dir, "bytes": n}),
                     Err(e) => json!({"ok": false, "error": e}),
                 };
                 let b = serde_json::to_vec(&resp).unwrap_or_default();
-                send_response(&mut stream, "200 OK", "application/json", &b);
+                send_response(&mut stream, "200 OK", "application/json", &b, origin);
             }
         }
         _ => {
-            send_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");
+            if !ui_routes::try_handle_ui_route(&mut stream, method, path, &query, &body, origin, &engine) {
+                send_response(&mut stream, "404 Not Found", "text/plain", b"Not Found", origin);
+            }
         }
     }
 }
 
-pub fn run_server(port: u16, engine: SceneEngine, open_app: bool) -> std::io::Result<()> {
+pub fn run_server(port: u16, mut engine: SceneEngine, open_app: bool) -> std::io::Result<()> {
+    engine.restrict_fs_import = true;
     let addr = format!("127.0.0.1:{}", port);
     let listener = TcpListener::bind(&addr)?;
     let url = format!("http://{}", addr);
@@ -336,12 +427,39 @@ pub fn run_server(port: u16, engine: SceneEngine, open_app: bool) -> std::io::Re
 
     let shared_eng = Arc::new(RwLock::new(engine));
     let clients: SseClients = Arc::new(Mutex::new(Vec::new()));
+    let active_conns = Arc::new(AtomicUsize::new(0));
+
+    // Dedicated async SSE broadcaster thread so stalled tabs never block POST /api/exec
+    let (sse_tx, sse_rx) = mpsc::channel::<u64>();
+    let sse_clients_bg = Arc::clone(&clients);
+    thread::spawn(move || {
+        while let Ok(mut ver) = sse_rx.recv() {
+            // Coalesce burst updates to latest version
+            while let Ok(newer) = sse_rx.try_recv() {
+                ver = newer;
+            }
+            let msg = format!("data: {{\"version\":{}}}\n\n", ver);
+            if let Ok(mut guard) = sse_clients_bg.lock() {
+                guard.retain_mut(|stream| stream.write_all(msg.as_bytes()).is_ok() && stream.flush().is_ok());
+            }
+        }
+    });
 
     for conn in listener.incoming() {
-        if let Ok(stream) = conn {
+        if let Ok(mut stream) = conn {
+            if active_conns.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNS {
+                send_response(&mut stream, "503 Service Unavailable", "text/plain", b"Server busy", None);
+                continue;
+            }
+            active_conns.fetch_add(1, Ordering::Relaxed);
             let eng = Arc::clone(&shared_eng);
             let cl = Arc::clone(&clients);
-            thread::spawn(move || handle_client(stream, eng, cl));
+            let tx = sse_tx.clone();
+            let counter = Arc::clone(&active_conns);
+            thread::spawn(move || {
+                handle_client(stream, eng, cl, tx);
+                counter.fetch_sub(1, Ordering::Relaxed);
+            });
         }
     }
     Ok(())

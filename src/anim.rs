@@ -168,6 +168,26 @@ impl AnimClip {
         }
     }
 
+    pub fn remove_key(&mut self, target: &str, prop: &str, time: f32) -> bool {
+        let p = prop.to_lowercase();
+        let mut removed = false;
+        for tr in &mut self.tracks {
+            if tr.target == target && (p == "all" || tr.prop == p) {
+                let before = tr.keys.len();
+                tr.keys.retain(|k| (k.time - time).abs() >= 0.015);
+                if tr.keys.len() != before { removed = true; }
+            }
+        }
+        self.tracks.retain(|tr| !tr.keys.is_empty());
+        removed
+    }
+
+    pub fn remove_event(&mut self, time: f32, name: &str) -> bool {
+        let before = self.events.len();
+        self.events.retain(|ev| !((ev.time - time).abs() < 0.02 && (name == "*" || ev.name == name)));
+        self.events.len() != before
+    }
+
     pub fn sample_target(&self, target: &str, prop: &str, t: f32) -> Option<[f32; 3]> {
         let tr = self.tracks.iter().find(|tr| tr.target == target && tr.prop == prop)?;
         Some(tr.sample(t))
@@ -195,8 +215,83 @@ impl Default for TimelineState {
     }
 }
 
-// Generate rich multi-bone AAA character animation clips (auto-adapts to humanoid, Roblox R15, and Mixamo bone names!)
+// Generate rich multi-bone AAA character animation clips (humanoid, Roblox R15, Mixamo, AND Quadruped!)
+fn build_quadruped_anim_preset(rig_id: &str, preset: &str) -> AnimClip {
+    let p = preset.to_lowercase();
+    let mut clip = AnimClip::new(&p, 1.4);
+    let b = |name: &str| format!("{}:{}", rig_id, name);
+    let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3])]| {
+        for &(t, v) in pts { clip.set_key(&b(bone), prop, t, v, "spline"); }
+    };
+    match p.as_str() {
+        "walk" => {
+            clip.duration = 1.2;
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, -0.02, 0.0]), (0.3, [0.015, 0.025, 0.0]), (0.6, [0.0, -0.02, 0.0]), (0.9, [-0.015, 0.025, 0.0]), (1.2, [0.0, -0.02, 0.0])]);
+            k(&mut clip, "spine", "rot", &[(0.0, [2.0, -4.0, 0.0]), (0.6, [2.0, 4.0, 0.0]), (1.2, [2.0, -4.0, 0.0])]);
+            k(&mut clip, "neck", "rot", &[(0.0, [-4.0, 3.0, 0.0]), (0.6, [2.0, -3.0, 0.0]), (1.2, [-4.0, 3.0, 0.0])]);
+            k(&mut clip, "tail_1", "rot", &[(0.0, [8.0, -14.0, 0.0]), (0.6, [12.0, 14.0, 0.0]), (1.2, [8.0, -14.0, 0.0])]);
+            k(&mut clip, "tail_2", "rot", &[(0.0, [6.0, -18.0, 0.0]), (0.6, [6.0, 18.0, 0.0]), (1.2, [6.0, -18.0, 0.0])]);
+            k(&mut clip, "front_upper_l", "rot", &[(0.0, [-26.0, 0.0, 0.0]), (0.6, [24.0, 0.0, 0.0]), (1.2, [-26.0, 0.0, 0.0])]);
+            k(&mut clip, "front_lower_l", "rot", &[(0.0, [10.0, 0.0, 0.0]), (0.3, [38.0, 0.0, 0.0]), (0.6, [8.0, 0.0, 0.0]), (1.2, [10.0, 0.0, 0.0])]);
+            k(&mut clip, "front_upper_r", "rot", &[(0.0, [24.0, 0.0, 0.0]), (0.6, [-26.0, 0.0, 0.0]), (1.2, [24.0, 0.0, 0.0])]);
+            k(&mut clip, "front_lower_r", "rot", &[(0.0, [8.0, 0.0, 0.0]), (0.9, [38.0, 0.0, 0.0]), (1.2, [8.0, 0.0, 0.0])]);
+            k(&mut clip, "back_upper_l", "rot", &[(0.0, [22.0, 0.0, 0.0]), (0.6, [-24.0, 0.0, 0.0]), (1.2, [22.0, 0.0, 0.0])]);
+            k(&mut clip, "back_lower_l", "rot", &[(0.0, [-12.0, 0.0, 0.0]), (0.9, [-42.0, 0.0, 0.0]), (1.2, [-12.0, 0.0, 0.0])]);
+            k(&mut clip, "back_upper_r", "rot", &[(0.0, [-24.0, 0.0, 0.0]), (0.6, [22.0, 0.0, 0.0]), (1.2, [-24.0, 0.0, 0.0])]);
+            k(&mut clip, "back_lower_r", "rot", &[(0.0, [-12.0, 0.0, 0.0]), (0.3, [-42.0, 0.0, 0.0]), (1.2, [-12.0, 0.0, 0.0])]);
+            clip.add_event(0.1, "footstep", "front_l");
+            clip.add_event(0.7, "footstep", "front_r");
+        }
+        "run" => {
+            clip.duration = 0.72;
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, -0.06, 0.0]), (0.36, [0.0, 0.10, 0.0]), (0.72, [0.0, -0.06, 0.0])]);
+            k(&mut clip, "hips", "rot", &[(0.0, [14.0, 0.0, 0.0]), (0.36, [-14.0, 0.0, 0.0]), (0.72, [14.0, 0.0, 0.0])]);
+            k(&mut clip, "spine", "rot", &[(0.0, [-16.0, 0.0, 0.0]), (0.36, [18.0, 0.0, 0.0]), (0.72, [-16.0, 0.0, 0.0])]);
+            k(&mut clip, "neck", "rot", &[(0.0, [-10.0, 0.0, 0.0]), (0.36, [8.0, 0.0, 0.0]), (0.72, [-10.0, 0.0, 0.0])]);
+            k(&mut clip, "tail_1", "rot", &[(0.0, [20.0, 0.0, 0.0]), (0.36, [-12.0, 0.0, 0.0]), (0.72, [20.0, 0.0, 0.0])]);
+            k(&mut clip, "front_upper_l", "rot", &[(0.0, [-48.0, 0.0, 0.0]), (0.36, [44.0, 0.0, 0.0]), (0.72, [-48.0, 0.0, 0.0])]);
+            k(&mut clip, "front_upper_r", "rot", &[(0.0, [-40.0, 0.0, 0.0]), (0.36, [50.0, 0.0, 0.0]), (0.72, [-40.0, 0.0, 0.0])]);
+            k(&mut clip, "back_upper_l", "rot", &[(0.0, [46.0, 0.0, 0.0]), (0.36, [-44.0, 0.0, 0.0]), (0.72, [46.0, 0.0, 0.0])]);
+            k(&mut clip, "back_upper_r", "rot", &[(0.0, [40.0, 0.0, 0.0]), (0.36, [-50.0, 0.0, 0.0]), (0.72, [40.0, 0.0, 0.0])]);
+            clip.add_event(0.05, "footstep", "gallop_front");
+            clip.add_event(0.42, "footstep", "gallop_back");
+        }
+        "slash" | "attack" => {
+            clip.duration = 1.2;
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, 0.0, 0.0]), (0.35, [0.0, -0.10, -0.10]), (0.62, [0.0, 0.14, 0.24]), (1.2, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "spine", "rot", &[(0.0, [0.0, 0.0, 0.0]), (0.35, [-18.0, 0.0, 0.0]), (0.62, [24.0, 0.0, 0.0]), (1.2, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "neck", "rot", &[(0.0, [0.0, 0.0, 0.0]), (0.35, [-26.0, 0.0, 0.0]), (0.62, [30.0, 0.0, 0.0]), (1.2, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "head", "rot", &[(0.0, [0.0, 0.0, 0.0]), (0.35, [-18.0, 0.0, 0.0]), (0.62, [22.0, 0.0, 0.0]), (1.2, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "front_upper_r", "rot", &[(0.0, [0.0, 0.0, 0.0]), (0.35, [-65.0, 0.0, 12.0]), (0.62, [42.0, 0.0, -10.0]), (1.2, [0.0, 0.0, 0.0])]);
+            clip.add_event(0.50, "hitbox_on", "bite_claw");
+            clip.add_event(0.78, "hitbox_off", "bite_claw");
+        }
+        "jump" => {
+            clip.duration = 1.3;
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, 0.0, 0.0]), (0.28, [0.0, -0.18, 0.0]), (0.65, [0.0, 0.56, 0.08]), (1.02, [0.0, -0.14, 0.0]), (1.3, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "spine", "rot", &[(0.0, [0.0, 0.0, 0.0]), (0.28, [-14.0, 0.0, 0.0]), (0.65, [16.0, 0.0, 0.0]), (1.3, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "front_upper_l", "rot", &[(0.0, [0.0, 0.0, 0.0]), (0.65, [-52.0, 0.0, 0.0]), (1.3, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "front_upper_r", "rot", &[(0.0, [0.0, 0.0, 0.0]), (0.65, [-52.0, 0.0, 0.0]), (1.3, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "back_upper_l", "rot", &[(0.0, [0.0, 0.0, 0.0]), (0.65, [54.0, 0.0, 0.0]), (1.3, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "back_upper_r", "rot", &[(0.0, [0.0, 0.0, 0.0]), (0.65, [54.0, 0.0, 0.0]), (1.3, [0.0, 0.0, 0.0])]);
+        }
+        _ => {
+            clip.duration = 2.4;
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, 0.0, 0.0]), (1.2, [0.0, -0.025, 0.0]), (2.4, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "spine", "rot", &[(0.0, [2.0, 0.0, 0.0]), (1.2, [-3.0, 0.0, 0.0]), (2.4, [2.0, 0.0, 0.0])]);
+            k(&mut clip, "neck", "rot", &[(0.0, [-3.0, -6.0, 0.0]), (1.2, [3.0, 6.0, 0.0]), (2.4, [-3.0, -6.0, 0.0])]);
+            k(&mut clip, "head", "rot", &[(0.0, [2.0, -8.0, 0.0]), (1.2, [-2.0, 8.0, 0.0]), (2.4, [2.0, -8.0, 0.0])]);
+            k(&mut clip, "tail_1", "rot", &[(0.0, [8.0, -16.0, 0.0]), (1.2, [12.0, 16.0, 0.0]), (2.4, [8.0, -16.0, 0.0])]);
+            k(&mut clip, "tail_2", "rot", &[(0.0, [10.0, -24.0, 0.0]), (1.2, [6.0, 24.0, 0.0]), (2.4, [10.0, -24.0, 0.0])]);
+        }
+    }
+    clip
+}
+
 pub fn build_rig_anim_preset_for(rig_id: &str, preset: &str, bone_names: &[String]) -> AnimClip {
+    if bone_names.iter().any(|n| n == "front_upper_l") {
+        return build_quadruped_anim_preset(rig_id, preset);
+    }
     let is_r15 = bone_names.iter().any(|n| n == "LowerTorso");
     let is_mixamo = bone_names.iter().any(|n| n.starts_with("mixamorig:"));
     let map_bone = |logical: &str| -> String {
@@ -406,4 +501,66 @@ pub fn build_rig_anim_preset_for(rig_id: &str, preset: &str, bone_names: &[Strin
         }
     }
     clip
+}
+
+fn bone_matches_mask(target: &str, mask: &str) -> bool {
+    let m = mask.to_lowercase();
+    if m == "all" || m.is_empty() { return true; }
+    let bone = target.split_once(':').map(|(_, b)| b).unwrap_or(target).to_lowercase();
+    match m.as_str() {
+        "upper" | "upper_body" => {
+            bone.contains("spine") || bone.contains("chest") || bone.contains("neck") || bone.contains("head")
+                || bone.contains("shoulder") || bone.contains("arm") || bone.contains("hand")
+                || bone.contains("uppertorso") || bone.contains("front_")
+        }
+        "lower" | "lower_body" => {
+            bone.contains("hip") || bone.contains("thigh") || bone.contains("shin") || bone.contains("foot")
+                || bone.contains("leg") || bone.contains("lowertorso") || bone.contains("back_")
+        }
+        "left_arm" => (bone.contains("arm") || bone.contains("hand") || bone.contains("shoulder")) && (bone.ends_with("_l") || bone.contains("left")),
+        "right_arm" => (bone.contains("arm") || bone.contains("hand") || bone.contains("shoulder")) && (bone.ends_with("_r") || bone.contains("right")),
+        _ => bone.contains(&m),
+    }
+}
+
+pub fn blend_clips(name: &str, base: &AnimClip, overlay: &AnimClip, mask: &str, weight: f32) -> AnimClip {
+    let dur = base.duration.max(overlay.duration).max(0.2);
+    let w = weight.clamp(0.0, 1.0);
+    let mut out = AnimClip::new(name, dur);
+
+    let mut targets: Vec<(String, String)> = Vec::new();
+    for tr in base.tracks.iter().chain(overlay.tracks.iter()) {
+        let key = (tr.target.clone(), tr.prop.clone());
+        if !targets.contains(&key) {
+            targets.push(key);
+        }
+    }
+
+    let steps = ((dur * 24.0).ceil() as usize).clamp(8, 96);
+    for (tgt, prop) in targets {
+        let has_base = base.tracks.iter().any(|t| t.target == tgt && t.prop == prop);
+        let has_over = overlay.tracks.iter().any(|t| t.target == tgt && t.prop == prop);
+        let use_over = has_over && bone_matches_mask(&tgt, mask);
+        if !has_base && !use_over { continue; }
+        for s in 0..=steps {
+            let t = dur * (s as f32 / steps as f32);
+            let tb = if base.duration > 0.05 { t % base.duration } else { 0.0 };
+            let to = if overlay.duration > 0.05 { t % overlay.duration } else { 0.0 };
+            let vb = base.sample_target(&tgt, &prop, tb).unwrap_or([0.0; 3]);
+            let val = if use_over {
+                let vo = overlay.sample_target(&tgt, &prop, to).unwrap_or([0.0; 3]);
+                [lerp_f32(vb[0], vo[0], w), lerp_f32(vb[1], vo[1], w), lerp_f32(vb[2], vo[2], w)]
+            } else {
+                vb
+            };
+            out.set_key(&tgt, &prop, t, val, "linear");
+        }
+    }
+    for ev in &base.events {
+        out.add_event(ev.time, &ev.name, &ev.arg);
+    }
+    for ev in &overlay.events {
+        out.add_event(ev.time, &ev.name, &ev.arg);
+    }
+    out
 }

@@ -1,0 +1,281 @@
+// MeshForge Figma-Style Game UI Maker — Parallel 3D Icon Renderer & Pack Exporter
+
+mod draw;
+mod engine_export;
+mod font;
+mod img_decode;
+mod templates;
+mod types;
+
+pub use templates::{get_ui_template, list_ui_templates};
+pub use types::{list_ui_themes, UiGridSpec, UiTheme};
+pub(crate) use img_decode::decode_png_rgba;
+
+use serde_json::json;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+
+use crate::lod::ZipBuilder;
+use crate::presets::get_preset_dsl;
+use crate::render::{render_icon_png_alpha, render_icon_rgba_alpha};
+use crate::scene::SceneEngine;
+use crate::textures::encode_png;
+use draw::{compose_ui_document, RenderedIcon};
+use engine_export::{build_godot_ui_tscn, build_roblox_ui_rbxmx, build_unity_ui_uxml_uss, grid_start_y};
+
+struct IconCache {
+    map: HashMap<(String, u32), Arc<Vec<u8>>>,
+    order: VecDeque<(String, u32)>,
+}
+
+fn icon_png_cache() -> &'static Mutex<IconCache> {
+    static CACHE: OnceLock<Mutex<IconCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(IconCache { map: HashMap::new(), order: VecDeque::new() }))
+}
+
+fn apply_icon_orbit(eng: &mut SceneEngine, yaw_deg: f32, pitch_deg: f32) {
+    if yaw_deg.abs() < 0.05 && pitch_deg.abs() < 0.05 { return; }
+    let t = eng.state.camera.target;
+    let p = eng.state.camera.pos;
+    let dx = p[0] - t[0];
+    let dy = p[1] - t[1];
+    let dz = p[2] - t[2];
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.2);
+    let yaw = dx.atan2(dz) + yaw_deg.to_radians();
+    let pitch = ((dy / dist).clamp(-0.98, 0.98).asin() + pitch_deg.to_radians()).clamp(-1.45, 1.45);
+    let cp = pitch.cos();
+    eng.state.camera.pos = [t[0] + yaw.sin() * cp * dist, t[1] + pitch.sin() * dist, t[2] + yaw.cos() * cp * dist];
+}
+
+fn build_card_engine(preset: Option<&str>, dsl: Option<&str>, yaw: f32, pitch: f32) -> SceneEngine {
+    let mut eng = SceneEngine::empty();
+    if let Some(code) = dsl {
+        if !code.trim().is_empty() {
+            eng.exec(code);
+            apply_icon_orbit(&mut eng, yaw, pitch);
+            return eng;
+        }
+    }
+    if let Some(pname) = preset {
+        if let Some(pdsl) = get_preset_dsl(pname) {
+            eng.exec(pdsl);
+        }
+    }
+    apply_icon_orbit(&mut eng, yaw, pitch);
+    eng
+}
+
+#[allow(dead_code)]
+pub fn render_cached_preset_icon_png(preset: &str, res: u32) -> Arc<Vec<u8>> {
+    render_cached_preset_icon_png_ex(preset, res, 0.0, 0.0)
+}
+
+pub fn render_cached_preset_icon_png_ex(preset: &str, res: u32, yaw: f32, pitch: f32) -> Arc<Vec<u8>> {
+    let r = res.clamp(64, 512);
+    let key = (format!("p:{}:{:.0}:{:.0}", preset, yaw, pitch), r);
+    if let Ok(g) = icon_png_cache().lock() {
+        if let Some(hit) = g.map.get(&key) {
+            return Arc::clone(hit);
+        }
+    }
+    let eng = build_card_engine(Some(preset), None, yaw, pitch);
+    let png = Arc::new(render_icon_png_alpha(&eng, r, r));
+    if let Ok(mut g) = icon_png_cache().lock() {
+        if g.map.len() >= 96 {
+            if let Some(old) = g.order.pop_front() {
+                g.map.remove(&old);
+            }
+        }
+        g.order.push_back(key.clone());
+        g.map.insert(key, Arc::clone(&png));
+    }
+    png
+}
+
+#[allow(dead_code)]
+pub fn render_cached_dsl_icon_png(dsl: &str, res: u32) -> Arc<Vec<u8>> {
+    render_cached_dsl_icon_png_ex(dsl, res, 0.0, 0.0)
+}
+
+pub fn render_cached_dsl_icon_png_ex(dsl: &str, res: u32, yaw: f32, pitch: f32) -> Arc<Vec<u8>> {
+    let r = res.clamp(64, 512);
+    let trimmed = dsl.trim();
+    let key = (format!("d:{}:{:.0}:{:.0}", trimmed, yaw, pitch), r);
+    if let Ok(g) = icon_png_cache().lock() {
+        if let Some(hit) = g.map.get(&key) {
+            return Arc::clone(hit);
+        }
+    }
+    let eng = build_card_engine(None, Some(trimmed), yaw, pitch);
+    let png = Arc::new(render_icon_png_alpha(&eng, r, r));
+    if let Ok(mut g) = icon_png_cache().lock() {
+        if g.map.len() >= 96 {
+            if let Some(old) = g.order.pop_front() {
+                g.map.remove(&old);
+            }
+        }
+        g.order.push_back(key.clone());
+        g.map.insert(key, Arc::clone(&png));
+    }
+    png
+}
+
+fn render_all_icons(spec: &UiGridSpec) -> (Vec<RenderedIcon>, Vec<Option<RenderedIcon>>) {
+    let card_res = (spec.cell_w.max(spec.cell_h) as f32 * 1.15).round().clamp(128.0, 448.0) as u32;
+    let mut jobs: Vec<(bool, usize, Option<String>, Option<String>, u32, f32, f32)> = Vec::new();
+    for (i, c) in spec.cards.iter().enumerate() {
+        jobs.push((true, i, c.preset.clone(), c.dsl.clone(), card_res, c.yaw, c.pitch));
+    }
+    for (i, l) in spec.layers.iter().enumerate() {
+        if l.visible && l.kind == "icon3d" {
+            let res = (l.w.max(l.h) as u32).clamp(128, 512);
+            jobs.push((false, i, l.preset.clone(), l.dsl.clone(), res, l.yaw, l.pitch));
+        }
+    }
+
+    let card_slots: Mutex<Vec<Option<RenderedIcon>>> = Mutex::new((0..spec.cards.len()).map(|_| None).collect());
+    let layer_slots: Mutex<Vec<Option<RenderedIcon>>> = Mutex::new((0..spec.layers.len()).map(|_| None).collect());
+    for (i, l) in spec.layers.iter().enumerate() {
+        if l.visible && l.kind == "image" {
+            if let Some(ref b64) = l.image_b64 {
+                if let Some(bytes) = img_decode::decode_base64(b64) {
+                    if let Some((w, h, rgba)) = img_decode::decode_png_rgba(&bytes) {
+                        if let Ok(mut g) = layer_slots.lock() {
+                            g[i] = Some(RenderedIcon { w, h, rgba });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let n = jobs.len();
+    if n > 0 {
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let threads = thread::available_parallelism().map(|t| t.get()).unwrap_or(4).clamp(1, n.min(12));
+        thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| loop {
+                    let j = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if j >= n { break; }
+                    let (is_card, idx, ref preset, ref dsl, res, yaw, pitch) = jobs[j];
+                    let eng = build_card_engine(preset.as_deref(), dsl.as_deref(), yaw, pitch);
+                    let rgba = render_icon_rgba_alpha(&eng, res, res);
+                    let icon = RenderedIcon { w: res, h: res, rgba };
+                    if is_card {
+                        if let Ok(mut g) = card_slots.lock() { g[idx] = Some(icon); }
+                    } else if let Ok(mut g) = layer_slots.lock() {
+                        g[idx] = Some(icon);
+                    }
+                });
+            }
+        });
+    }
+
+    let cards = card_slots
+        .into_inner()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|o| o.unwrap_or(RenderedIcon { w: 1, h: 1, rgba: vec![0, 0, 0, 0] }))
+        .collect();
+    let layers = layer_slots.into_inner().unwrap_or_default();
+    (cards, layers)
+}
+
+pub fn render_ui_grid_png(spec: &UiGridSpec) -> Vec<u8> {
+    let (card_icons, layer_icons) = render_all_icons(spec);
+    let (w, h, rgba) = compose_ui_document(spec, &card_icons, &layer_icons);
+    encode_png(w, h, &rgba)
+}
+
+pub fn export_ui_pack_zip(spec: &UiGridSpec) -> Vec<u8> {
+    let (card_icons, layer_icons) = render_all_icons(spec);
+    let (sheet_w, sheet_h, sheet_rgba) = compose_ui_document(spec, &card_icons, &layer_icons);
+    let sheet_png = encode_png(sheet_w, sheet_h, &sheet_rgba);
+
+    let mut zb = ZipBuilder::new();
+    zb.add_bytes("ui_sheet.png", sheet_png);
+    zb.add_text("ui_spec.json", serde_json::to_string_pretty(spec).unwrap_or_default());
+
+    let cols = spec.cols.clamp(1, 12);
+    let cw = spec.cell_w.clamp(96, 512);
+    let ch = spec.cell_h.clamp(96, 512);
+    let gap = spec.gap.clamp(2, 32);
+    let pad = spec.padding.clamp(6, 48);
+    let gy0 = grid_start_y(spec);
+    let mut atlas_cards = Vec::with_capacity(spec.cards.len());
+    let mut card_files = Vec::with_capacity(spec.cards.len());
+    let mut layer_files = Vec::new();
+    let mut html_cards = String::new();
+
+    for (idx, card) in spec.cards.iter().enumerate() {
+        let safe_id: String = card.badge.chars().chain(std::iter::once('_')).chain(card.title.chars())
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+            .collect();
+        let fname = format!("icons/{:02}_{}.png", idx + 1, safe_id.trim_matches('_'));
+        if let Some(icon) = card_icons.get(idx) {
+            zb.add_bytes(&fname, encode_png(icon.w, icon.h, &icon.rgba));
+        }
+        card_files.push(fname.clone());
+        let (c, r) = (idx as u32 % cols, idx as u32 / cols);
+        let x = pad + c * (cw + gap);
+        let y = gy0 + r * (ch + gap);
+        atlas_cards.push(json!({
+            "index": idx, "badge": card.badge, "title": card.title,
+            "preset": card.preset, "icon_file": fname, "rect": [x, y, cw, ch]
+        }));
+        html_cards.push_str(&format!(
+            "  <div class=\"card\"><span class=\"badge\">{}</span><img src=\"{}\" alt=\"{}\"></div>\n",
+            card.badge, fname, card.title
+        ));
+    }
+
+    for (idx, layer) in spec.layers.iter().enumerate() {
+        if layer.kind == "icon3d" || layer.kind == "image" {
+            if let Some(Some(icon)) = layer_icons.get(idx) {
+                let fname = format!("icons/layer_{:02}_{}.png", idx + 1, layer.id);
+                zb.add_bytes(&fname, encode_png(icon.w, icon.h, &icon.rgba));
+                layer_files.push((idx, fname));
+            }
+        }
+    }
+
+    let atlas = json!({
+        "title": spec.title, "sheet": "ui_sheet.png",
+        "width": sheet_w, "height": sheet_h, "cols": cols,
+        "grid_origin_y": gy0,
+        "nine_slice": [14, 14, 14, 14],
+        "cards": atlas_cards, "layers": spec.layers
+    });
+    zb.add_text("atlas.json", serde_json::to_string_pretty(&atlas).unwrap_or_default());
+    zb.add_text("godot_ui.tscn", build_godot_ui_tscn(spec, sheet_w, sheet_h, &card_files, &layer_files));
+    zb.add_text("roblox_ui.rbxmx", build_roblox_ui_rbxmx(spec, sheet_w, sheet_h));
+    let (uxml, uss) = build_unity_ui_uxml_uss(spec, sheet_w, sheet_h);
+    zb.add_text("unity_ui.uxml", uxml);
+    zb.add_text("unity_ui.uss", uss);
+
+    let html = format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{title}</title>
+<style>
+body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#050a12;font-family:monospace;color:#fff}}
+.wrap{{display:flex;flex-direction:column;align-items:center;gap:14px;padding:18px}}
+.sheet{{max-width:96vw;border:2px solid #334155;border-radius:6px}}
+.grid{{display:grid;grid-template-columns:repeat({cols},{cw}px);gap:{gap}px;padding:{pad}px;background:{obg};border:4px solid {ohi}}}
+.card{{position:relative;width:{cw}px;height:{ch}px;background:linear-gradient(180deg,{ctop},{cbot});border:2px solid {cb};display:grid;place-items:center}}
+.card::after{{content:"";position:absolute;right:0;bottom:0;border-left:{cut}px solid transparent;border-bottom:{cut}px solid {ca}}}
+.badge{{position:absolute;top:8px;left:10px;color:{bfg};font-weight:900;font-size:24px;text-shadow:-2px -2px 0 {bo},2px -2px 0 {bo},-2px 2px 0 {bo},2px 2px 0 {bo}}}
+.card img{{max-width:86%;max-height:82%;object-fit:contain;filter:drop-shadow(4px 6px 2px rgba(0,8,24,.48))}}
+</style></head><body><div class="wrap">
+<img class="sheet" src="ui_sheet.png" alt="{title}">
+{grid_block}</div></body></html>"#,
+        title = spec.title,
+        cols = cols, cw = spec.cell_w, ch = spec.cell_h, gap = spec.gap, pad = spec.padding,
+        obg = spec.theme.outer_bg, ohi = spec.theme.outer_border_hi,
+        ctop = spec.theme.card_bg_top, cbot = spec.theme.card_bg_bot,
+        cb = spec.theme.card_border, ca = spec.theme.card_corner_accent,
+        cut = spec.theme.corner_cut_px, bfg = spec.theme.badge_fg, bo = spec.theme.badge_outline,
+        grid_block = if html_cards.is_empty() { String::new() } else { format!("<div class=\"grid\">\n{}</div>", html_cards) },
+    );
+    zb.add_text("ui_preview.html", html);
+    zb.finish()
+}

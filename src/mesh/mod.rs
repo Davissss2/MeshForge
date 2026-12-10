@@ -1,0 +1,464 @@
+mod csg;
+mod io;
+mod modifiers;
+mod primitives;
+mod shapes;
+mod vfx_geo;
+
+pub use csg::csg_boolean;
+pub use modifiers::{apply_modifiers, apply_sculpt_brush, compute_morph_deltas};
+pub use primitives::make_box;
+pub use vfx_geo::create_primitive;
+
+use std::collections::{HashMap, HashSet};
+use std::f32::consts::{PI, TAU};
+
+use crate::math::{Mat4, Vec2, Vec3};
+
+#[derive(Clone, Debug, Default)]
+pub struct Mesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
+}
+
+impl Mesh {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_vert(&mut self, p: Vec3, n: Vec3, uv: Vec2) -> u32 {
+        let idx = self.positions.len() as u32;
+        self.positions.push(p.to_arr());
+        self.normals.push(n.to_arr());
+        self.uvs.push([uv.x, uv.y]);
+        idx
+    }
+
+    pub fn push_tri(&mut self, a: u32, b: u32, c: u32) {
+        self.indices.push(a);
+        self.indices.push(b);
+        self.indices.push(c);
+    }
+
+    pub fn push_quad(&mut self, a: u32, b: u32, c: u32, d: u32) {
+        self.push_tri(a, b, c);
+        self.push_tri(a, c, d);
+    }
+
+    pub fn merge(&mut self, other: &Mesh) {
+        let base = self.positions.len() as u32;
+        self.positions.extend_from_slice(&other.positions);
+        self.normals.extend_from_slice(&other.normals);
+        self.uvs.extend_from_slice(&other.uvs);
+        for &i in &other.indices {
+            self.indices.push(base + i);
+        }
+    }
+
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        if self.positions.is_empty() {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
+        let mut mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+        let mut mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+        for &p in &self.positions {
+            let v = Vec3::from_arr(p);
+            mn = mn.min(v);
+            mx = mx.max(v);
+        }
+        (mn, mx)
+    }
+
+    pub fn transform(&mut self, mat: Mat4) {
+        let nm = mat.normal_matrix();
+        for p in &mut self.positions {
+            *p = mat.transform_point(Vec3::from_arr(*p)).to_arr();
+        }
+        for n in &mut self.normals {
+            *n = Mat4::transform_normal_with(&nm, Vec3::from_arr(*n)).to_arr();
+        }
+    }
+
+    pub fn compute_smooth_normals(&mut self) {
+        let mut acc = vec![Vec3::ZERO; self.positions.len()];
+        for tri in self.indices.chunks_exact(3) {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if i0 >= self.positions.len() || i1 >= self.positions.len() || i2 >= self.positions.len() {
+                continue;
+            }
+            let p0 = Vec3::from_arr(self.positions[i0]);
+            let p1 = Vec3::from_arr(self.positions[i1]);
+            let p2 = Vec3::from_arr(self.positions[i2]);
+            let fnrm = (p1 - p0).cross(p2 - p0);
+            acc[i0] = acc[i0] + fnrm;
+            acc[i1] = acc[i1] + fnrm;
+            acc[i2] = acc[i2] + fnrm;
+        }
+        self.normals.resize(self.positions.len(), [0.0, 1.0, 0.0]);
+        for (i, n) in acc.into_iter().enumerate() {
+            self.normals[i] = n.norm().to_arr();
+        }
+    }
+
+    pub fn make_flat(&mut self) {
+        let mut out = Mesh::new();
+        for tri in self.indices.chunks_exact(3) {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if i0 >= self.positions.len() || i1 >= self.positions.len() || i2 >= self.positions.len() {
+                continue;
+            }
+            let p0 = Vec3::from_arr(self.positions[i0]);
+            let p1 = Vec3::from_arr(self.positions[i1]);
+            let p2 = Vec3::from_arr(self.positions[i2]);
+            let n = (p1 - p0).cross(p2 - p0).norm();
+            let uv0 = self.uvs.get(i0).copied().unwrap_or([0.0, 0.0]);
+            let uv1 = self.uvs.get(i1).copied().unwrap_or([1.0, 0.0]);
+            let uv2 = self.uvs.get(i2).copied().unwrap_or([0.5, 1.0]);
+            let a = out.push_vert(p0, n, Vec2::new(uv0[0], uv0[1]));
+            let b = out.push_vert(p1, n, Vec2::new(uv1[0], uv1[1]));
+            let c = out.push_vert(p2, n, Vec2::new(uv2[0], uv2[1]));
+            out.push_tri(a, b, c);
+        }
+        *self = out;
+    }
+
+    // Deduplicate vertices by quantized position (spatial weld)
+    pub fn weld(&mut self, eps: f32) {
+        self.weld_ex(eps, true);
+    }
+
+    fn weld_ex(&mut self, eps: f32, recompute_normals: bool) {
+        let inv = 1.0 / eps.max(1e-6);
+        let n_in = self.positions.len();
+        let mut map: HashMap<(i32, i32, i32), u32> = HashMap::with_capacity(n_in);
+        let mut remap = vec![0u32; n_in];
+        let mut out = Mesh {
+            positions: Vec::with_capacity(n_in),
+            normals: Vec::with_capacity(n_in),
+            uvs: Vec::with_capacity(n_in),
+            indices: Vec::with_capacity(self.indices.len()),
+        };
+
+        for (i, &p) in self.positions.iter().enumerate() {
+            let key = (
+                (p[0] * inv).round() as i32,
+                (p[1] * inv).round() as i32,
+                (p[2] * inv).round() as i32,
+            );
+            let idx = *map.entry(key).or_insert_with(|| {
+                let n = self.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+                let uv = self.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                out.push_vert(Vec3::from_arr(p), Vec3::from_arr(n), Vec2::new(uv[0], uv[1]))
+            });
+            remap[i] = idx;
+        }
+        for tri in self.indices.chunks_exact(3) {
+            let a = remap[tri[0] as usize];
+            let b = remap[tri[1] as usize];
+            let c = remap[tri[2] as usize];
+            if a != b && b != c && c != a {
+                out.push_tri(a, b, c);
+            }
+        }
+        if recompute_normals {
+            out.compute_smooth_normals();
+        }
+        *self = out;
+    }
+
+    // True Volume-Preserving Loop Subdivision (C2 smooth curved surfaces, zero marshmallow shrink!)
+    pub fn subdivide_smooth(&mut self, smooth_factor: f32) {
+        self.subdivide_smooth_ex(smooth_factor, true);
+    }
+
+    pub fn subdivide_smooth_ex(&mut self, smooth_factor: f32, need_weld: bool) {
+        if need_weld {
+            self.weld_ex(1e-4, false);
+        }
+        let old_n = self.positions.len();
+        if old_n == 0 || self.indices.is_empty() { return; }
+
+        let tri_cnt = self.indices.len() / 3;
+        // Track up to 2 opposite vertices per undirected edge on stack (zero Vec alloc per edge!)
+        let mut edge_opps: HashMap<(u32, u32), [u32; 2]> = HashMap::with_capacity(tri_cnt * 2);
+        let mut vert_nbrs: Vec<Vec<u32>> = vec![Vec::new(); old_n];
+        for tri in self.indices.chunks_exact(3) {
+            let (a, b, c) = (tri[0], tri[1], tri[2]);
+            for &(u, v, opp) in &[(a, b, c), (b, c, a), (c, a, b)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                let entry = edge_opps.entry(key).or_insert([u32::MAX, u32::MAX]);
+                if entry[0] == u32::MAX {
+                    entry[0] = opp;
+                    vert_nbrs[u as usize].push(v);
+                    vert_nbrs[v as usize].push(u);
+                } else if entry[1] == u32::MAX {
+                    entry[1] = opp;
+                }
+            }
+        }
+
+        let k = smooth_factor.clamp(0.0, 1.0);
+        let est_v = old_n + edge_opps.len();
+        let mut out = Mesh {
+            positions: Vec::with_capacity(est_v),
+            normals: Vec::with_capacity(est_v),
+            uvs: Vec::with_capacity(est_v),
+            indices: Vec::with_capacity(self.indices.len() * 4),
+        };
+        // 1. Even (original) vertices updated with Loop valence weights
+        for i in 0..old_n {
+            let cur = Vec3::from_arr(self.positions[i]);
+            let nbrs = &vert_nbrs[i];
+            let deg = nbrs.len();
+            let pos = if deg >= 3 && k > 1e-4 {
+                let mut is_boundary = false;
+                let mut b_sum = Vec3::ZERO;
+                let mut b_cnt = 0usize;
+                for &nb in nbrs {
+                    let key = if (i as u32) < nb { (i as u32, nb) } else { (nb, i as u32) };
+                    if edge_opps.get(&key).map(|e| e[1] == u32::MAX).unwrap_or(true) {
+                        is_boundary = true;
+                        b_sum = b_sum + Vec3::from_arr(self.positions[nb as usize]);
+                        b_cnt += 1;
+                    }
+                }
+                let target = if is_boundary && b_cnt >= 2 {
+                    cur * 0.75 + (b_sum / b_cnt as f32) * 0.25
+                } else {
+                    let beta = if deg == 3 { 3.0 / 16.0 } else { 3.0 / (8.0 * deg as f32) };
+                    let mut sum = Vec3::ZERO;
+                    for &nb in nbrs { sum = sum + Vec3::from_arr(self.positions[nb as usize]); }
+                    cur * (1.0 - deg as f32 * beta) + sum * beta
+                };
+                cur + (target - cur) * k
+            } else {
+                cur
+            };
+            let uv = self.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+            out.push_vert(pos, Vec3::new(0.0, 1.0, 0.0), Vec2::new(uv[0], uv[1]));
+        }
+
+        // 2. Odd (edge midpoint) vertices with Loop 3/8*(a+b) + 1/8*(c+d) stencil
+        let mut edge_mid: HashMap<(u32, u32), u32> = HashMap::with_capacity(edge_opps.len());
+        let get_mid = |a: u32, b: u32, m: &mut Mesh, em: &mut HashMap<(u32, u32), u32>| -> u32 {
+            let key = if a < b { (a, b) } else { (b, a) };
+            if let Some(&idx) = em.get(&key) { return idx; }
+            let pa = Vec3::from_arr(self.positions[a as usize]);
+            let pb = Vec3::from_arr(self.positions[b as usize]);
+            let mid = (pa + pb) * 0.5;
+            let pos = if k > 1e-4 {
+                if let Some(&[o0, o1]) = edge_opps.get(&key) {
+                    if o1 != u32::MAX {
+                        let pc = Vec3::from_arr(self.positions[o0 as usize]);
+                        let pd = Vec3::from_arr(self.positions[o1 as usize]);
+                        let loop_p = (pa + pb) * 0.375 + (pc + pd) * 0.125;
+                        mid + (loop_p - mid) * k
+                    } else { mid }
+                } else { mid }
+            } else { mid };
+            let ua = self.uvs.get(a as usize).copied().unwrap_or([0.0, 0.0]);
+            let ub = self.uvs.get(b as usize).copied().unwrap_or([0.0, 0.0]);
+            let idx = m.push_vert(pos, Vec3::new(0.0, 1.0, 0.0), Vec2::new((ua[0] + ub[0]) * 0.5, (ua[1] + ub[1]) * 0.5));
+            em.insert(key, idx);
+            idx
+        };
+
+        for tri in self.indices.chunks_exact(3) {
+            let (a, b, c) = (tri[0], tri[1], tri[2]);
+            let d = get_mid(a, b, &mut out, &mut edge_mid);
+            let e = get_mid(b, c, &mut out, &mut edge_mid);
+            let f = get_mid(c, a, &mut out, &mut edge_mid);
+            out.push_tri(a, d, f);
+            out.push_tri(d, b, e);
+            out.push_tri(f, e, c);
+            out.push_tri(d, e, f);
+        }
+        out.compute_smooth_normals();
+        *self = out;
+    }
+
+    // Crease-angle Auto-Smooth (silky smooth curved panels + razor-sharp character creases!)
+    pub fn compute_autosmooth_normals(&mut self, crease_deg: f32) {
+        let cos_thresh = crease_deg.clamp(5.0, 175.0).to_radians().cos();
+        let tri_cnt = self.indices.len() / 3;
+        if tri_cnt == 0 { return; }
+        let mut face_n = Vec::with_capacity(tri_cnt);
+        let mut vert_faces: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
+        let qkey = |p: [f32; 3]| ((p[0] * 2000.0).round() as i32, (p[1] * 2000.0).round() as i32, (p[2] * 2000.0).round() as i32);
+        for (ti, t) in self.indices.chunks_exact(3).enumerate() {
+            let a = Vec3::from_arr(self.positions[t[0] as usize]);
+            let b = Vec3::from_arr(self.positions[t[1] as usize]);
+            let c = Vec3::from_arr(self.positions[t[2] as usize]);
+            let n = (b - a).cross(c - a).norm();
+            face_n.push(n);
+            for &vi in t {
+                vert_faces.entry(qkey(self.positions[vi as usize])).or_default().push(ti);
+            }
+        }
+        let mut out = Mesh::new();
+        for (ti, t) in self.indices.chunks_exact(3).enumerate() {
+            let fn_cur = face_n[ti];
+            let base = out.positions.len() as u32;
+            for &vi in t {
+                let p = self.positions[vi as usize];
+                let uv = self.uvs.get(vi as usize).copied().unwrap_or([0.0, 0.0]);
+                let mut acc = fn_cur;
+                if let Some(adj) = vert_faces.get(&qkey(p)) {
+                    for &oti in adj {
+                        if oti != ti && face_n[oti].dot(fn_cur) >= cos_thresh {
+                            acc = acc + face_n[oti];
+                        }
+                    }
+                }
+                out.push_vert(Vec3::from_arr(p), acc.norm(), Vec2::new(uv[0], uv[1]));
+            }
+            out.push_tri(base, base + 1, base + 2);
+        }
+        *self = out;
+    }
+
+    // Automatic UV projection (box/triplanar, cylinder, sphere)
+    pub fn project_uv(&mut self, mode: &str, scale: f32) {
+        let s = if scale.abs() < 1e-4 { 1.0 } else { scale };
+        self.uvs.resize(self.positions.len(), [0.0, 0.0]);
+        for i in 0..self.positions.len() {
+            let p = Vec3::from_arr(self.positions[i]);
+            let n = Vec3::from_arr(self.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]));
+            let uv = match mode {
+                "cyl" | "cylinder" => {
+                    let u = 0.5 + p.z.atan2(p.x) / TAU;
+                    [u * s, p.y * s]
+                }
+                "sphere" => {
+                    let d = p.norm();
+                    [(0.5 + d.z.atan2(d.x) / TAU) * s, (0.5 - d.y.asin() / PI) * s]
+                }
+                _ => {
+                    // Triplanar box projection based on dominant normal axis
+                    let ax = n.x.abs();
+                    let ay = n.y.abs();
+                    let az = n.z.abs();
+                    if ay >= ax && ay >= az {
+                        [p.x * s, p.z * s]
+                    } else if ax >= ay && ax >= az {
+                        [p.z * s, p.y * s]
+                    } else {
+                        [p.x * s, p.y * s]
+                    }
+                }
+            };
+            self.uvs[i] = uv;
+        }
+    }
+
+    // Solidify modifier: adds inner shell + rim walls for open/thin meshes
+    pub fn solidify(&mut self, thickness: f32) {
+        if self.positions.is_empty() {
+            return;
+        }
+        let orig_n = self.positions.len() as u32;
+        let orig_tris: Vec<[u32; 3]> = self.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+
+        // Find boundary edges (edges appearing only once)
+        let mut edge_count: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut dir_edges: Vec<(u32, u32)> = Vec::new();
+        for &[a, b, c] in &orig_tris {
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                *edge_count.entry(key).or_insert(0) += 1;
+                dir_edges.push((u, v));
+            }
+        }
+
+        // Push inner vertices
+        for i in 0..orig_n as usize {
+            let p = Vec3::from_arr(self.positions[i]);
+            let n = Vec3::from_arr(self.normals[i]);
+            let uv = self.uvs[i];
+            self.push_vert(p - n * thickness, -n, Vec2::new(uv[0], uv[1]));
+        }
+        // Push inner flipped triangles
+        for &[a, b, c] in &orig_tris {
+            self.push_tri(orig_n + a, orig_n + c, orig_n + b);
+        }
+        // Stitch rim on boundary edges
+        for (u, v) in dir_edges {
+            let key = if u < v { (u, v) } else { (v, u) };
+            if edge_count.get(&key).copied().unwrap_or(0) == 1 {
+                self.push_quad(u, orig_n + u, orig_n + v, v);
+            }
+        }
+        self.compute_smooth_normals();
+    }
+
+    // Wireframe modifier: converts every unique mesh edge into a 3D strut
+    pub fn to_wireframe_mesh(&mut self, thickness: f32) {
+        let r = thickness.clamp(0.005, 0.5);
+        let mut edges: HashSet<(u32, u32)> = HashSet::new();
+        for tri in self.indices.chunks_exact(3) {
+            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                edges.insert(if a < b { (a, b) } else { (b, a) });
+            }
+        }
+        let mut out = Mesh::new();
+        let segs = 6u32;
+        for (a, b) in edges {
+            let p0 = Vec3::from_arr(self.positions[a as usize]);
+            let p1 = Vec3::from_arr(self.positions[b as usize]);
+            let dir = p1 - p0;
+            let len = dir.len();
+            if len < 1e-4 { continue; }
+            let tan = dir / len;
+            let up = if tan.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+            let side = tan.cross(up).norm();
+            let binorm = side.cross(tan).norm();
+            let base = out.positions.len() as u32;
+            for i in 0..=segs {
+                let u = i as f32 / segs as f32;
+                let (sa, ca) = (u * TAU).sin_cos();
+                let n = (side * ca + binorm * sa).norm();
+                out.push_vert(p0 + n * r, n, Vec2::new(u, 0.0));
+                out.push_vert(p1 + n * r, n, Vec2::new(u, len));
+            }
+            for i in 0..segs {
+                let k = base + i * 2;
+                out.push_quad(k, k + 2, k + 3, k + 1);
+            }
+        }
+        *self = out;
+    }
+
+    // Voxelize modifier: turns any mesh surface into stylized voxels
+    pub fn voxelize(&mut self, cell_size: f32) {
+        let cs = cell_size.clamp(0.04, 1.0);
+        let mut cells: HashSet<(i32, i32, i32)> = HashSet::new();
+        for tri in self.indices.chunks_exact(3) {
+            let p0 = Vec3::from_arr(self.positions[tri[0] as usize]);
+            let p1 = Vec3::from_arr(self.positions[tri[1] as usize]);
+            let p2 = Vec3::from_arr(self.positions[tri[2] as usize]);
+            let e1 = (p1 - p0).len();
+            let e2 = (p2 - p0).len();
+            let steps = ((e1.max(e2) / cs).ceil() as i32).clamp(1, 20);
+            for iu in 0..=steps {
+                for iv in 0..=(steps - iu) {
+                    let u = iu as f32 / steps as f32;
+                    let v = iv as f32 / steps as f32;
+                    let w = 1.0 - u - v;
+                    let p = p0 * w + p1 * u + p2 * v;
+                    cells.insert(((p.x / cs).round() as i32, (p.y / cs).round() as i32, (p.z / cs).round() as i32));
+                }
+            }
+        }
+        let mut out = Mesh::new();
+        let unit = make_box(cs * 0.98, cs * 0.98, cs * 0.98, 1);
+        for (gx, gy, gz) in cells.into_iter().take(4000) {
+            let mut b = unit.clone();
+            b.transform(Mat4::from_trs([gx as f32 * cs, gy as f32 * cs, gz as f32 * cs], [0.0; 3], [1.0; 3]));
+            out.merge(&b);
+        }
+        *self = out;
+    }
+
+}

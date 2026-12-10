@@ -1,0 +1,363 @@
+mod bvh;
+mod denoise;
+mod trace;
+
+use std::collections::HashMap;
+use std::f32::consts::TAU;
+use std::sync::{Arc, OnceLock};
+
+use crate::math::{lerp_f32, Mat4, Vec3};
+use crate::scene::{MaterialDef, SceneEngine};
+use crate::textures::{generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
+use crate::vfx::{evaluate_vfx_frame, VfxFrame};
+use bvh::{BuildTri, Bvh, TriGeom, TriShade};
+use trace::{trace_and_resolve, TraceParams};
+
+#[inline]
+pub(super) fn srgb_to_lin(c: [f32; 3]) -> [f32; 3] {
+    let f = |x: f32| x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878);
+    [f(c[0]), f(c[1]), f(c[2])]
+}
+
+pub(super) fn srgb_lut() -> &'static [u8; 1025] {
+    static LUT: OnceLock<[u8; 1025]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut t = [0u8; 1025];
+        for i in 0..=1024 {
+            t[i] = ((i as f32 / 1024.0).powf(1.0 / 2.2) * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        t
+    })
+}
+
+#[inline]
+pub(super) fn pow_u32(mut base: f32, mut exp: u32) -> f32 {
+    let mut acc = 1.0f32;
+    while exp > 0 {
+        if (exp & 1) != 0 { acc *= base; }
+        base *= base;
+        exp >>= 1;
+    }
+    acc
+}
+
+#[inline]
+pub(super) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+pub(super) fn aces(x: f32) -> f32 {
+    ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
+}
+
+pub(super) struct Rng(u32);
+impl Rng {
+    #[inline]
+    pub(super) fn next_f32(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(747796405).wrapping_add(2891336453);
+        let word = ((self.0 >> ((self.0 >> 28).wrapping_add(4))) ^ self.0).wrapping_mul(277803737);
+        let res = (word >> 22) ^ word;
+        (res as f32) * (1.0 / 4294967296.0)
+    }
+}
+
+
+pub(super) struct PtMat {
+    pub(super) base: [f32; 3],
+    pub(super) emissive: [f32; 3],
+    pub(super) em_int: f32,
+    pub(super) rough: f32,
+    pub(super) metal: f32,
+    pub(super) clearcoat: f32,
+    pub(super) sss: f32,
+    pub(super) transmission: f32,
+    pub(super) ior: f32,
+    pub(super) bump_scale: f32,
+    pub(super) uv_scale: [f32; 2],
+    pub(super) tex: Option<Arc<TextureMaps>>,
+    pub(super) vfx: Option<Arc<VfxFrame>>,
+    pub(super) vfx_add: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BilinearTap {
+    pub(super) i00: usize,
+    pub(super) i10: usize,
+    pub(super) i01: usize,
+    pub(super) i11: usize,
+    pub(super) fx: f32,
+    pub(super) fy: f32,
+}
+
+#[inline]
+pub(super) fn bilinear_tap(w: u32, h: u32, u: f32, v: f32) -> BilinearTap {
+    let uu = (u - u.floor()) * w as f32;
+    let vv = (1.0 - v - (1.0 - v).floor()) * h as f32;
+    let x0f = uu.floor();
+    let y0f = vv.floor();
+    let x0 = (x0f as u32) % w;
+    let y0 = (y0f as u32) % h;
+    let x1 = if x0 + 1 == w { 0 } else { x0 + 1 };
+    let y1 = if y0 + 1 == h { 0 } else { y0 + 1 };
+    let ws = w as usize;
+    BilinearTap {
+        i00: (y0 as usize * ws + x0 as usize) * 4,
+        i10: (y0 as usize * ws + x1 as usize) * 4,
+        i01: (y1 as usize * ws + x0 as usize) * 4,
+        i11: (y1 as usize * ws + x1 as usize) * 4,
+        fx: uu - x0f,
+        fy: vv - y0f,
+    }
+}
+
+#[inline]
+pub(super) fn sample_nearest_idx(w: u32, h: u32, u: f32, v: f32) -> usize {
+    let uu = (u - u.floor()) * w as f32;
+    let vv = (1.0 - v - (1.0 - v).floor()) * h as f32;
+    let x = (uu.floor() as u32).min(w.saturating_sub(1)) as usize;
+    let y = (vv.floor() as u32).min(h.saturating_sub(1)) as usize;
+    (y * w as usize + x) * 4
+}
+
+#[inline]
+pub(super) fn sample_tap_rgb(buf: &[u8], t: BilinearTap) -> [f32; 3] {
+    const INV255: f32 = 1.0 / 255.0;
+    [
+        lerp_f32(lerp_f32(buf[t.i00] as f32, buf[t.i10] as f32, t.fx), lerp_f32(buf[t.i01] as f32, buf[t.i11] as f32, t.fx), t.fy) * INV255,
+        lerp_f32(lerp_f32(buf[t.i00 + 1] as f32, buf[t.i10 + 1] as f32, t.fx), lerp_f32(buf[t.i01 + 1] as f32, buf[t.i11 + 1] as f32, t.fx), t.fy) * INV255,
+        lerp_f32(lerp_f32(buf[t.i00 + 2] as f32, buf[t.i10 + 2] as f32, t.fx), lerp_f32(buf[t.i01 + 2] as f32, buf[t.i11 + 2] as f32, t.fx), t.fy) * INV255,
+    ]
+}
+
+#[inline]
+pub(super) fn sample_tap_r(buf: &[u8], t: BilinearTap) -> f32 {
+    lerp_f32(lerp_f32(buf[t.i00] as f32, buf[t.i10] as f32, t.fx), lerp_f32(buf[t.i01] as f32, buf[t.i11] as f32, t.fx), t.fy) * (1.0 / 255.0)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct EnvParams {
+    pub(super) low: [f32; 3],
+    pub(super) mid: [f32; 3],
+    pub(super) high: [f32; 3],
+    pub(super) sun_dir: Vec3,
+    pub(super) sun_col: [f32; 3],
+    pub(super) strip_col: [f32; 3],
+    pub(super) rim_dir: Vec3,
+    pub(super) floor_col: [f32; 3],
+}
+
+impl EnvParams {
+    pub(super) fn from_name(env: &str) -> Self {
+        let rim_dir = Vec3::new(-0.72, 0.45, -0.52).norm();
+        match env {
+            "day" => Self {
+                low: [0.24, 0.30, 0.28], mid: [0.58, 0.78, 0.96], high: [0.16, 0.44, 0.88],
+                sun_dir: Vec3::new(0.55, 0.72, 0.42).norm(), sun_col: [6.5, 5.8, 4.6], strip_col: [1.2, 1.35, 1.55],
+                rim_dir, floor_col: [0.22, 0.28, 0.24],
+            },
+            "sunset" => Self {
+                low: [0.14, 0.08, 0.09], mid: [0.72, 0.34, 0.16], high: [0.09, 0.13, 0.28],
+                sun_dir: Vec3::new(0.65, 0.42, 0.55).norm(), sun_col: [7.2, 3.6, 1.4], strip_col: [1.3, 0.85, 0.55],
+                rim_dir, floor_col: [0.18, 0.12, 0.11],
+            },
+            "neon" => Self {
+                low: [0.025, 0.02, 0.055], mid: [0.09, 0.045, 0.16], high: [0.02, 0.018, 0.065],
+                sun_dir: Vec3::new(0.5, 0.7, 0.5).norm(), sun_col: [1.6, 3.8, 4.8], strip_col: [1.4, 0.5, 1.8],
+                rim_dir, floor_col: [0.04, 0.045, 0.075],
+            },
+            "night" => Self {
+                low: [0.015, 0.02, 0.04], mid: [0.045, 0.07, 0.13], high: [0.015, 0.025, 0.06],
+                sun_dir: Vec3::new(0.5, 0.7, 0.5).norm(), sun_col: [2.0, 2.4, 3.4], strip_col: [0.8, 1.0, 1.5],
+                rim_dir, floor_col: [0.11, 0.12, 0.14],
+            },
+            _ => Self {
+                low: [0.075, 0.082, 0.096], mid: [0.165, 0.178, 0.202], high: [0.085, 0.095, 0.115],
+                sun_dir: Vec3::new(0.55, 0.75, 0.45).norm(), sun_col: [4.2, 3.9, 3.5], strip_col: [3.6, 3.7, 3.9],
+                rim_dir, floor_col: [0.11, 0.12, 0.14],
+            },
+        }
+    }
+}
+
+#[inline]
+pub(super) fn sample_env(d: Vec3, env: &EnvParams, for_bg: bool) -> [f32; 3] {
+    let t = smoothstep(-0.35, 0.72, d.y);
+    let dy = (d.y - 0.05) * 3.0;
+    let h_band = (-dy * dy).exp();
+    let hb = h_band * 0.65;
+    let mut r = lerp_f32(lerp_f32(env.low[0], env.high[0], t), env.mid[0], hb);
+    let mut g = lerp_f32(lerp_f32(env.low[1], env.high[1], t), env.mid[1], hb);
+    let mut b = lerp_f32(lerp_f32(env.low[2], env.high[2], t), env.mid[2], hb);
+
+    if !for_bg {
+        let overhead = smoothstep(0.68, 0.88, d.y) * smoothstep(0.58, 0.22, d.x.abs());
+        let key_box = pow_u32(d.dot(env.sun_dir).max(0.0), 18);
+        let rim_box = pow_u32(d.dot(env.rim_dir).max(0.0), 14);
+        r += env.strip_col[0] * overhead + env.sun_col[0] * key_box + 0.75 * rim_box;
+        g += env.strip_col[1] * overhead + env.sun_col[1] * key_box + 1.05 * rim_box;
+        b += env.strip_col[2] * overhead + env.sun_col[2] * key_box + 1.65 * rim_box;
+    }
+    [r, g, b]
+}
+
+#[inline]
+pub(super) fn make_basis(n: Vec3) -> (Vec3, Vec3) {
+    let up = if n.y.abs() < 0.95 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+    let t = up.cross(n).norm();
+    let b = n.cross(t);
+    (t, b)
+}
+
+#[inline]
+pub(super) fn sample_cosine_hemisphere(n: Vec3, rng: &mut Rng) -> Vec3 {
+    let r1 = rng.next_f32();
+    let r2 = rng.next_f32();
+    let (sp, cp) = (TAU * r1).sin_cos();
+    let rad = r2.sqrt();
+    let (t, b) = make_basis(n);
+    t * (rad * cp) + b * (rad * sp) + n * (1.0 - r2).max(0.0).sqrt()
+}
+
+#[inline]
+pub(super) fn sample_cone(dir: Vec3, spread: f32, rng: &mut Rng) -> Vec3 {
+    let (t, b) = make_basis(dir);
+    let r = rng.next_f32().sqrt() * spread;
+    let (sa, ca) = (rng.next_f32() * TAU).sin_cos();
+    (dir + t * (r * ca) + b * (r * sa)).norm()
+}
+
+
+#[allow(dead_code)]
+pub fn pathtrace_png(engine: &SceneEngine, width: u32, height: u32, samples: u32) -> Vec<u8> {
+    pathtrace_png_ex(engine, width, height, samples, 512)
+}
+
+pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: u32, min_tex_res: u32) -> Vec<u8> {
+    let w = width.clamp(64, 3840) as usize;
+    let h = height.clamp(64, 2160) as usize;
+    let spp = samples.clamp(8, 512);
+
+    let default_mat = MaterialDef::default_mat("default");
+    let mut mats: Vec<PtMat> = Vec::new();
+    let mut mat_map: HashMap<String, usize> = HashMap::new();
+    let cur_t = engine.state.timeline.time;
+    for (id, mat) in &engine.state.materials {
+        mat_map.insert(id.clone(), mats.len());
+        let vfx_frame = mat
+            .vfx
+            .as_ref()
+            .and_then(|vid| engine.state.vfx_stacks.get(vid))
+            .map(|stack| Arc::new(evaluate_vfx_frame(stack, cur_t, 256)));
+        mats.push(PtMat {
+            base: srgb_to_lin(hex_to_rgb_f32(&mat.color)),
+            emissive: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
+            em_int: mat.emissive_intensity,
+            rough: mat.roughness.clamp(0.04, 1.0),
+            metal: mat.metallic.clamp(0.0, 1.0),
+            clearcoat: mat.clearcoat.clamp(0.0, 1.0),
+            sss: mat.sss.clamp(0.0, 1.0),
+            transmission: mat.transmission.clamp(0.0, 1.0),
+            ior: mat.ior.clamp(1.0, 2.6),
+            bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
+            uv_scale: mat.uv_scale,
+            tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
+            vfx_add: mat.blend != "alpha",
+            vfx: vfx_frame,
+        });
+    }
+    let def_idx = *mat_map.get("default").unwrap_or(&0);
+    if mats.is_empty() {
+        mats.push(PtMat {
+            base: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
+            emissive: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1,
+            clearcoat: 0.0, sss: 0.0, transmission: 0.0, ior: 1.5, bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None, vfx: None, vfx_add: true,
+        });
+    }
+
+    let built = engine.build_all_meshes();
+    let est_tris: usize = built.iter().map(|(_, m, _)| m.indices.len() / 3).sum();
+    let mut btris = Vec::with_capacity(est_tris);
+    let mut shades = Vec::with_capacity(est_tris);
+    let mut bmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+    let mut bmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+    let mut has_ground = false;
+
+    for (obj, mesh_arc, wm) in built {
+        if obj.kind == "plane" || obj.kind == "terrain" || obj.kind == "floor" { has_ground = true; }
+        let mat_idx = *mat_map.get(&obj.material).unwrap_or(&def_idx);
+        let nm = wm.normal_matrix();
+        let wpos: Vec<Vec3> = mesh_arc.positions.iter().map(|&p| wm.transform_point(Vec3::from_arr(p))).collect();
+        let wnrm: Vec<Vec3> = mesh_arc.normals.iter().map(|&n| Mat4::transform_normal_with(&nm, Vec3::from_arr(n))).collect();
+        for &p in &wpos { bmin = bmin.min(p); bmax = bmax.max(p); }
+        for t in mesh_arc.indices.chunks_exact(3) {
+            let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+            let (p0, p1, p2) = (wpos[i0], wpos[i1], wpos[i2]);
+            let e1 = p1 - p0;
+            let e2 = p2 - p0;
+            let (uv0, uv1, uv2) = (mesh_arc.uvs[i0], mesh_arc.uvs[i1], mesh_arc.uvs[i2]);
+            let (du1, dv1) = (uv1[0] - uv0[0], uv1[1] - uv0[1]);
+            let (du2, dv2) = (uv2[0] - uv0[0], uv2[1] - uv0[1]);
+            let det = du1 * dv2 - du2 * dv1;
+            let wt = if det.abs() > 1e-6 {
+                ((e1 * dv2 - e2 * dv1) * (1.0 / det)).norm()
+            } else {
+                let fn_v = wnrm[i0];
+                let up = if fn_v.y.abs() < 0.95 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+                up.cross(fn_v).norm()
+            };
+            let s_idx = shades.len() as u32;
+            shades.push(TriShade { n0: wnrm[i0], n1: wnrm[i1], n2: wnrm[i2], wt, uv0, uv1, uv2, mat_idx });
+            btris.push(BuildTri {
+                geom: TriGeom { p0, e1, e2 },
+                shade_idx: s_idx,
+                centroid: (p0 + p1 + p2) * (1.0 / 3.0),
+            });
+        }
+    }
+
+    let bvh = Bvh::build(btris, shades);
+    let scenter = if bvh.geoms.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
+    let srad = if bvh.geoms.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
+    let floor_y = if bvh.geoms.is_empty() { 0.0 } else { bmin.y.min(0.0) };
+    let show_floor = !has_ground && !bvh.geoms.is_empty();
+    let floor_max_r = srad * 4.5 + 4.0;
+    let floor_max_r2 = floor_max_r * floor_max_r;
+
+    let eye = Vec3::from_arr(engine.state.camera.pos);
+    let target = Vec3::from_arr(engine.state.camera.target);
+    let fwd = (target - eye).norm();
+    let base_r = fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
+    let base_u = base_r.cross(fwd).norm();
+    let (rs, rc) = engine.state.camera.roll.to_radians().sin_cos();
+    let right = (base_r * rc + base_u * rs).norm();
+    let up = (base_u * rc - base_r * rs).norm();
+    let tan_hf = (engine.state.camera.fov.to_radians() * 0.5).tan();
+    let focus_dist = (target - eye).len().max(0.2);
+    let dof_aperture = engine.state.camera.dof.clamp(0.0, 0.35);
+    let aspect = w as f32 / h as f32;
+    let env_params = EnvParams::from_name(engine.state.env.as_str());
+
+    let lights: Vec<(bool, Vec3, [f32; 3], f32)> = engine
+        .state
+        .lights
+        .iter()
+        .map(|l| {
+            let is_dir = l.kind == "dir";
+            let lp = Vec3::from_arr(l.pos);
+            let p_or_dir = if is_dir { lp.norm() } else { lp };
+            (is_dir, p_or_dir, srgb_to_lin(hex_to_rgb_f32(&l.color)), l.intensity * 2.4)
+        })
+        .collect();
+
+    let scene_has_emissive = mats.iter().any(|m| {
+        m.em_int > 0.01 || m.vfx.is_some() || m.tex.as_ref().map(|t| t.emissive.is_some()).unwrap_or(false)
+    });
+
+    trace_and_resolve(&TraceParams {
+        w, h, spp, eye, fwd, right, up, aspect, tan_hf,
+        dof_aperture, focus_dist, floor_y, floor_max_r2, scenter, srad, show_floor, scene_has_emissive,
+        bvh: &bvh, mats: &mats, lights: &lights, env_params: &env_params,
+    })
+}

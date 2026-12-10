@@ -1,0 +1,381 @@
+use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use crate::lod::{decimate_mesh, decimate_to_budget};
+use crate::math::euler_deg_to_quat;
+use crate::mesh::compute_morph_deltas;
+use crate::scene::SceneEngine;
+use super::glb_aux::{build_glb_materials, build_glb_skeletons, build_glb_sockets_and_anims};
+use super::{pad4, push_f32_accessor, GlbExportOptions};
+
+pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
+    let mut bin: Vec<u8> = Vec::new();
+    let mut buffer_views: Vec<Value> = Vec::new();
+    let mut accessors: Vec<Value> = Vec::new();
+    let mut meshes_json: Vec<Value> = Vec::new();
+    let mut nodes_json: Vec<Value> = Vec::new();
+    let mut materials_json: Vec<Value> = Vec::new();
+    let mut textures_json: Vec<Value> = Vec::new();
+    let mut images_json: Vec<Value> = Vec::new();
+    let mut skins_json: Vec<Value> = Vec::new();
+    let mut animations_json: Vec<Value> = Vec::new();
+
+    let mat_index_map = build_glb_materials(
+        engine, opts, &mut bin, &mut buffer_views, &mut images_json,
+        &mut textures_json, &mut materials_json,
+    );
+    let mut scene_nodes: Vec<usize> = Vec::new();
+    let (rig_skin_map, bone_node_map, bone_base_pos) = build_glb_skeletons(
+        engine, &mut bin, &mut buffer_views, &mut accessors,
+        &mut nodes_json, &mut skins_json, &mut scene_nodes,
+    );
+    // Export Meshes & Object Nodes (skinned meshes include JOINTS_0 + WEIGHTS_0, morph targets, and engine colliders!)
+    let mut mesh_instance_map: HashMap<(u64, usize), usize> = HashMap::new();
+    let mut obj_node_map: HashMap<String, usize> = HashMap::new();
+
+    for obj in &engine.state.objects {
+        if !obj.visible { continue; }
+        let raw_mesh = engine.get_object_mesh(obj);
+        if raw_mesh.positions.is_empty() || raw_mesh.indices.is_empty() { continue; }
+        let mat_idx = *mat_index_map.get(&obj.material).unwrap_or(&0);
+        let bound_rig = engine.find_rig_for_obj(&obj.id);
+        let can_inst = bound_rig.is_none() && obj.morphs.is_empty();
+        let inst_key = (obj.mesh_cache_key(), mat_idx);
+        let cached_mesh_idx = if can_inst { mesh_instance_map.get(&inst_key).copied() } else { None };
+
+        let proc_mesh: Cow<crate::mesh::Mesh> = if cached_mesh_idx.is_some() {
+            Cow::Borrowed(&*raw_mesh)
+        } else if opts.lod_ratio < 0.99 || opts.max_tris > 0 {
+            let mut m = if opts.lod_ratio < 0.99 {
+                decimate_mesh(&raw_mesh, opts.lod_ratio)
+            } else {
+                (*raw_mesh).clone()
+            };
+            if opts.max_tris > 0 {
+                m = decimate_to_budget(&m, opts.max_tris);
+            }
+            Cow::Owned(m)
+        } else {
+            Cow::Borrowed(&*raw_mesh)
+        };
+        let mesh_arc: &crate::mesh::Mesh = &proc_mesh;
+
+        // Engine-specific node naming (Godot 4 auto-collision suffixes)
+        let node_name = if opts.target_engine == "godot" {
+            match obj.collider.as_deref() {
+                Some("trimesh") => format!("{}-col", obj.id),
+                Some("convex") | Some("box") | Some("capsule") => format!("{}-convcol", obj.id),
+                Some("hitbox") | Some("hurtbox") => format!("{}-colonly", obj.id),
+                Some("navmesh") => format!("{}-navmesh", obj.id),
+                _ => obj.id.clone(),
+            }
+        } else {
+            obj.id.clone()
+        };
+
+        // Helper closure to build glTF Morph Targets (`primitives[].targets`)
+        let build_morphs = |m_ref: &crate::mesh::Mesh,
+                            bin: &mut Vec<u8>,
+                            bvs: &mut Vec<Value>,
+                            accs: &mut Vec<Value>|
+         -> (Vec<Value>, Vec<String>) {
+            let mut targets = Vec::new();
+            let mut names = Vec::new();
+            for mp in &obj.morphs {
+                let deltas = compute_morph_deltas(m_ref, &mp.kind, mp.amount);
+                let mut dmn = [f32::MAX; 3];
+                let mut dmx = [f32::MIN; 3];
+                let mut flat = Vec::with_capacity(deltas.len() * 3);
+                for d in &deltas {
+                    for a in 0..3 {
+                        dmn[a] = dmn[a].min(d[a]);
+                        dmx[a] = dmx[a].max(d[a]);
+                    }
+                    flat.extend_from_slice(d);
+                }
+                let acc = push_f32_accessor(bin, bvs, accs, &flat, "VEC3", deltas.len(), Some((dmn.to_vec(), dmx.to_vec())));
+                targets.push(json!({ "POSITION": acc }));
+                names.push(mp.name.clone());
+            }
+            (targets, names)
+        };
+
+        if let Some(rig) = bound_rig {
+            // Skinned mesh: bake rest_world_matrix into vertices so bind space == rig world space!
+            let rest_wm = engine.rest_world_matrix(&obj.id);
+            let sw = engine.get_skin_weights(obj, mesh_arc, rest_wm, rig);
+            let mut m_world = mesh_arc.clone();
+            m_world.transform(rest_wm);
+            let (mn, mx) = m_world.bounds();
+
+            let mut pos_f = Vec::with_capacity(m_world.positions.len() * 3);
+            for p in &m_world.positions { pos_f.extend_from_slice(p); }
+            let pos_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &pos_f, "VEC3", m_world.positions.len(), Some((vec![mn.x, mn.y, mn.z], vec![mx.x, mx.y, mx.z])));
+
+            let mut norm_f = Vec::with_capacity(m_world.normals.len() * 3);
+            for n in &m_world.normals { norm_f.extend_from_slice(n); }
+            let norm_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &norm_f, "VEC3", m_world.normals.len(), None);
+
+            let mut uv_f = Vec::with_capacity(m_world.uvs.len() * 2);
+            for uv in &m_world.uvs { uv_f.extend_from_slice(uv); }
+            let uv_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &uv_f, "VEC2", m_world.uvs.len(), None);
+
+            pad4(&mut bin, 0);
+            let j_off = bin.len();
+            for js in &sw.joints {
+                for &j in js { bin.extend_from_slice(&j.to_le_bytes()); }
+            }
+            let j_bv = buffer_views.len();
+            buffer_views.push(json!({ "buffer": 0, "byteOffset": j_off, "byteLength": bin.len() - j_off, "target": 34962 }));
+            let j_acc = accessors.len();
+            accessors.push(json!({ "bufferView": j_bv, "componentType": 5123, "count": sw.joints.len(), "type": "VEC4" }));
+
+            let mut w_f = Vec::with_capacity(sw.weights.len() * 4);
+            for ws in &sw.weights { w_f.extend_from_slice(ws); }
+            let w_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &w_f, "VEC4", sw.weights.len(), None);
+
+            pad4(&mut bin, 0);
+            let idx_off = bin.len();
+            for &ix in &m_world.indices { bin.extend_from_slice(&ix.to_le_bytes()); }
+            let idx_bv = buffer_views.len();
+            buffer_views.push(json!({ "buffer": 0, "byteOffset": idx_off, "byteLength": bin.len() - idx_off, "target": 34963 }));
+            let idx_acc = accessors.len();
+            accessors.push(json!({ "bufferView": idx_bv, "componentType": 5125, "count": m_world.indices.len(), "type": "SCALAR" }));
+
+            let (morph_targets, morph_names) = build_morphs(&m_world, &mut bin, &mut buffer_views, &mut accessors);
+            let mut prim = json!({
+                "attributes": {
+                    "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc,
+                    "JOINTS_0": j_acc, "WEIGHTS_0": w_acc
+                },
+                "indices": idx_acc,
+                "material": mat_idx
+            });
+            if !morph_targets.is_empty() {
+                prim["targets"] = json!(morph_targets);
+            }
+            let mesh_idx = meshes_json.len();
+            let mut mobj = json!({
+                "name": format!("{}_skinned", obj.id),
+                "primitives": [prim]
+            });
+            if !morph_names.is_empty() {
+                mobj["weights"] = json!(vec![0.0f32; morph_names.len()]);
+                mobj["extras"] = json!({ "targetNames": morph_names });
+            }
+            meshes_json.push(mobj);
+
+            let node_idx = nodes_json.len();
+            let mut node_obj = json!({ "name": node_name, "mesh": mesh_idx });
+            if let Some(&sk) = rig_skin_map.get(&rig.id) {
+                node_obj["skin"] = json!(sk);
+            }
+            nodes_json.push(node_obj);
+            obj_node_map.insert(obj.id.clone(), node_idx);
+            scene_nodes.push(node_idx);
+
+            if opts.target_engine == "unreal" {
+                if let Some(ref col) = obj.collider {
+                    let prefix = match col.as_str() {
+                        "box" | "hitbox" | "hurtbox" => "UBX",
+                        "capsule" => "USP",
+                        _ => "UCX",
+                    };
+                    let col_node = nodes_json.len();
+                    nodes_json.push(json!({ "name": format!("{}_{}", prefix, obj.id), "mesh": mesh_idx }));
+                    scene_nodes.push(col_node);
+                }
+            }
+        } else {
+            let mesh_idx = if let Some(hit) = cached_mesh_idx {
+                hit
+            } else {
+                let (mn, mx) = mesh_arc.bounds();
+                bin.reserve(mesh_arc.positions.len() * 32 + mesh_arc.indices.len() * 4 + 32);
+
+                pad4(&mut bin, 0);
+                let pos_off = bin.len();
+                for p in &mesh_arc.positions { for c in p { bin.extend_from_slice(&c.to_le_bytes()); } }
+                let pos_bv = buffer_views.len();
+                buffer_views.push(json!({ "buffer": 0, "byteOffset": pos_off, "byteLength": bin.len() - pos_off, "target": 34962 }));
+                let pos_acc = accessors.len();
+                accessors.push(json!({
+                    "bufferView": pos_bv, "componentType": 5126, "count": mesh_arc.positions.len(),
+                    "type": "VEC3", "min": [mn.x, mn.y, mn.z], "max": [mx.x, mx.y, mx.z]
+                }));
+
+                pad4(&mut bin, 0);
+                let norm_off = bin.len();
+                for n in &mesh_arc.normals { for c in n { bin.extend_from_slice(&c.to_le_bytes()); } }
+                let norm_bv = buffer_views.len();
+                buffer_views.push(json!({ "buffer": 0, "byteOffset": norm_off, "byteLength": bin.len() - norm_off, "target": 34962 }));
+                let norm_acc = accessors.len();
+                accessors.push(json!({ "bufferView": norm_bv, "componentType": 5126, "count": mesh_arc.normals.len(), "type": "VEC3" }));
+
+                pad4(&mut bin, 0);
+                let uv_off = bin.len();
+                for uv in &mesh_arc.uvs {
+                    bin.extend_from_slice(&uv[0].to_le_bytes());
+                    bin.extend_from_slice(&uv[1].to_le_bytes());
+                }
+                let uv_bv = buffer_views.len();
+                buffer_views.push(json!({ "buffer": 0, "byteOffset": uv_off, "byteLength": bin.len() - uv_off, "target": 34962 }));
+                let uv_acc = accessors.len();
+                accessors.push(json!({ "bufferView": uv_bv, "componentType": 5126, "count": mesh_arc.uvs.len(), "type": "VEC2" }));
+
+                pad4(&mut bin, 0);
+                let idx_off = bin.len();
+                for &ix in &mesh_arc.indices { bin.extend_from_slice(&ix.to_le_bytes()); }
+                let idx_bv = buffer_views.len();
+                buffer_views.push(json!({ "buffer": 0, "byteOffset": idx_off, "byteLength": bin.len() - idx_off, "target": 34963 }));
+                let idx_acc = accessors.len();
+                accessors.push(json!({ "bufferView": idx_bv, "componentType": 5125, "count": mesh_arc.indices.len(), "type": "SCALAR" }));
+
+                let (morph_targets, morph_names) = build_morphs(mesh_arc, &mut bin, &mut buffer_views, &mut accessors);
+                let mut prim = json!({
+                    "attributes": { "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc },
+                    "indices": idx_acc,
+                    "material": mat_idx
+                });
+                if !morph_targets.is_empty() {
+                    prim["targets"] = json!(morph_targets);
+                }
+                let new_idx = meshes_json.len();
+                let mut mobj = json!({
+                    "name": format!("{}_mesh", obj.id),
+                    "primitives": [prim]
+                });
+                if !morph_names.is_empty() {
+                    mobj["weights"] = json!(vec![0.0f32; morph_names.len()]);
+                    mobj["extras"] = json!({ "targetNames": morph_names });
+                }
+                meshes_json.push(mobj);
+                if can_inst {
+                    mesh_instance_map.insert(inst_key, new_idx);
+                }
+                new_idx
+            };
+
+            let node_idx = nodes_json.len();
+            // If rigidly attached to a bone, parent under that joint node with local TRS!
+            if let Some(ref attach) = obj.rig_attach {
+                if let Some(&bone_node) = bone_node_map.get(attach) {
+                    nodes_json.push(json!({
+                        "name": node_name,
+                        "mesh": mesh_idx,
+                        "translation": obj.pos,
+                        "rotation": euler_deg_to_quat(obj.rot),
+                        "scale": obj.scale
+                    }));
+                    let ch = nodes_json[bone_node].get_mut("children").and_then(|v| v.as_array_mut());
+                    if let Some(arr) = ch {
+                        arr.push(json!(node_idx));
+                    } else {
+                        nodes_json[bone_node]["children"] = json!([node_idx]);
+                    }
+                    obj_node_map.insert(obj.id.clone(), node_idx);
+                    if opts.target_engine == "unreal" {
+                        if let Some(ref col) = obj.collider {
+                            let prefix = match col.as_str() {
+                                "box" | "hitbox" | "hurtbox" => "UBX",
+                                "capsule" => "USP",
+                                _ => "UCX",
+                            };
+                            let col_node = nodes_json.len();
+                            nodes_json.push(json!({
+                                "name": format!("{}_{}", prefix, obj.id),
+                                "mesh": mesh_idx,
+                                "translation": obj.pos,
+                                "rotation": euler_deg_to_quat(obj.rot),
+                                "scale": obj.scale
+                            }));
+                            if let Some(arr) = nodes_json[bone_node].get_mut("children").and_then(|v| v.as_array_mut()) {
+                                arr.push(json!(col_node));
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            nodes_json.push(json!({
+                "name": node_name,
+                "mesh": mesh_idx,
+                "translation": obj.pos,
+                "rotation": euler_deg_to_quat(obj.rot),
+                "scale": obj.scale
+            }));
+            obj_node_map.insert(obj.id.clone(), node_idx);
+            scene_nodes.push(node_idx);
+
+            // Unreal Engine 5 official collision naming proxy (UBX_/UCX_/USP_<id>)
+            if opts.target_engine == "unreal" {
+                if let Some(ref col) = obj.collider {
+                    let prefix = match col.as_str() {
+                        "box" | "hitbox" | "hurtbox" => "UBX",
+                        "capsule" => "USP",
+                        _ => "UCX",
+                    };
+                    let col_node = nodes_json.len();
+                    nodes_json.push(json!({
+                        "name": format!("{}_{}", prefix, obj.id),
+                        "mesh": mesh_idx,
+                        "translation": obj.pos,
+                        "rotation": euler_deg_to_quat(obj.rot),
+                        "scale": obj.scale
+                    }));
+                    scene_nodes.push(col_node);
+                }
+            }
+        }
+    }
+
+    build_glb_sockets_and_anims(
+        engine, &mut bin, &mut buffer_views, &mut accessors, &mut nodes_json,
+        &mut animations_json, &mut scene_nodes, &bone_node_map, &bone_base_pos, &obj_node_map,
+    );
+    let mut gltf = json!({
+        "asset": { "version": "2.0", "generator": "MeshForge 0.6 (Rust)" },
+        "scene": 0,
+        "scenes": [{ "nodes": scene_nodes }],
+        "nodes": nodes_json,
+        "meshes": meshes_json,
+        "materials": materials_json,
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": buffer_views,
+        "accessors": accessors
+    });
+    if !textures_json.is_empty() {
+        gltf["textures"] = json!(textures_json);
+        gltf["images"] = json!(images_json);
+        if engine.state.materials.values().any(|m| m.texture.as_ref().map(|t| t.nearest).unwrap_or(false)) {
+            gltf["samplers"] = json!([{ "magFilter": 9728, "minFilter": 9728, "wrapS": 10497, "wrapT": 10497 }]);
+        }
+    }
+    if !skins_json.is_empty() {
+        gltf["skins"] = json!(skins_json);
+    }
+    if !animations_json.is_empty() {
+        gltf["animations"] = json!(animations_json);
+    }
+    if engine.state.materials.values().any(|m| m.transmission > 0.01) {
+        gltf["extensionsUsed"] = json!(["KHR_materials_transmission", "KHR_materials_ior"]);
+    }
+
+    let mut json_bytes = serde_json::to_vec(&gltf).unwrap_or_default();
+    pad4(&mut json_bytes, 0x20);
+
+    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total_len);
+    glb.extend_from_slice(&0x46546C67u32.to_le_bytes());
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
+    glb.extend_from_slice(&bin);
+    glb
+}
+
