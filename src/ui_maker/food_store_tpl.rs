@@ -219,5 +219,6 @@ pub fn build_food_store_template() -> UiGridSpec {
         cards: Vec::new(),
         layers,
         format: None,
+        layout_mode: "hud_fullscreen".into(),
     }
 }

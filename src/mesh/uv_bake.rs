@@ -1,0 +1,530 @@
+// Smart UV Unwrapping (angle-based charts + optimal shelf packing >=55%),
+// Signed Volume winding check, Vertex-to-Texture Ambient Occlusion baker (--bake-ao),
+// and 1024x1024 Roblox SurfaceAppearance PBR map generator.
+
+use std::collections::{HashMap, VecDeque};
+
+use crate::math::Vec3;
+use crate::scene::MaterialDef;
+use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32};
+use super::Mesh;
+
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub struct UvPackStats {
+    pub islands: usize,
+    pub coverage: f32,
+}
+
+/// Exact signed volume of a triangle mesh: V = (1/6) * sum(v0 . (v1 x v2)).
+/// Positive for closed outward-facing CCW meshes; negative indicates inverted winding!
+pub fn signed_volume(mesh: &Mesh) -> f32 {
+    let mut sum = 0.0f64;
+    for tri in mesh.indices.chunks_exact(3) {
+        let a = mesh.positions[tri[0] as usize];
+        let b = mesh.positions[tri[1] as usize];
+        let c = mesh.positions[tri[2] as usize];
+        let cx = (b[1] as f64) * (c[2] as f64) - (b[2] as f64) * (c[1] as f64);
+        let cy = (b[2] as f64) * (c[0] as f64) - (b[0] as f64) * (c[2] as f64);
+        let cz = (b[0] as f64) * (c[1] as f64) - (b[1] as f64) * (c[0] as f64);
+        sum += (a[0] as f64) * cx + (a[1] as f64) * cy + (a[2] as f64) * cz;
+    }
+    (sum / 6.0) as f32
+}
+
+/// Returns true if the mesh is approximately closed (>=85% edges shared by 2 tris).
+pub fn is_mostly_closed(mesh: &Mesh) -> bool {
+    let n_tris = mesh.indices.len() / 3;
+    if n_tris < 4 { return false; }
+    let q = |p: [f32; 3]| -> [i32; 3] {
+        [(p[0] * 2000.0).round() as i32, (p[1] * 2000.0).round() as i32, (p[2] * 2000.0).round() as i32]
+    };
+    let mut edge_cnt: HashMap<([i32; 3], [i32; 3]), u32> = HashMap::with_capacity(n_tris * 2);
+    for tri in mesh.indices.chunks_exact(3) {
+        let pts = [q(mesh.positions[tri[0] as usize]), q(mesh.positions[tri[1] as usize]), q(mesh.positions[tri[2] as usize])];
+        for (a, b) in [(pts[0], pts[1]), (pts[1], pts[2]), (pts[2], pts[0])] {
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_cnt.entry(key).or_insert(0) += 1;
+        }
+    }
+    if edge_cnt.is_empty() { return false; }
+    let paired = edge_cnt.values().filter(|&&c| c >= 2).count();
+    (paired as f32 / edge_cnt.len() as f32) >= 0.85
+}
+
+/// Flips inverted closed meshes so signed_volume > 0 and normals point outward.
+pub fn ensure_outward_winding(mesh: &mut Mesh) -> bool {
+    if is_mostly_closed(mesh) && signed_volume(mesh) < -1e-6 {
+        for tri in mesh.indices.chunks_exact_mut(3) {
+            tri.swap(1, 2);
+        }
+        for n in &mut mesh.normals {
+            n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2];
+        }
+        return true;
+    }
+    false
+}
+
+/// Checks if a mesh has missing or degenerate UVs (all UV coords collapsed or out-of-range overlap).
+pub fn has_degenerate_uvs(mesh: &Mesh) -> bool {
+    if mesh.uvs.len() != mesh.positions.len() || mesh.uvs.is_empty() {
+        return true;
+    }
+    let (mut umin, mut umax, mut vmin, mut vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for uv in &mesh.uvs {
+        if !uv[0].is_finite() || !uv[1].is_finite() { return true; }
+        umin = umin.min(uv[0]); umax = umax.max(uv[0]);
+        vmin = vmin.min(uv[1]); vmax = vmax.max(uv[1]);
+    }
+    (umax - umin) < 1e-4 || (vmax - vmin) < 1e-4
+}
+
+/// Computes `(uv_fill_pct, texel_density_1024_px_per_stud)` in Roblox world space (1m = 3.57 studs).
+pub fn uv_fill_and_texel_density(mesh: &Mesh, wm: &crate::math::Mat4, meters_to_studs: f32) -> (f32, f32) {
+    if mesh.uvs.len() != mesh.positions.len() || mesh.indices.len() < 3 {
+        return (0.0, 0.0);
+    }
+    const G: usize = 64;
+    let mut grid = [0u8; G * G];
+    let mut world_area = 0.0f64;
+    let mut uv_area = 0.0f64;
+    for tri in mesh.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= mesh.positions.len() || i1 >= mesh.positions.len() || i2 >= mesh.positions.len() { continue; }
+        let p0 = wm.transform_point(Vec3::from_arr(mesh.positions[i0])) * meters_to_studs;
+        let p1 = wm.transform_point(Vec3::from_arr(mesh.positions[i1])) * meters_to_studs;
+        let p2 = wm.transform_point(Vec3::from_arr(mesh.positions[i2])) * meters_to_studs;
+        world_area += 0.5 * (p1 - p0).cross(p2 - p0).len() as f64;
+        let (u0, u1, u2) = (mesh.uvs[i0], mesh.uvs[i1], mesh.uvs[i2]);
+        uv_area += 0.5 * ((u1[0] - u0[0]) as f64 * (u2[1] - u0[1]) as f64 - (u2[0] - u0[0]) as f64 * (u1[1] - u0[1]) as f64).abs();
+        let (ax, ay) = (u0[0].clamp(0.0, 1.0) * G as f32, u0[1].clamp(0.0, 1.0) * G as f32);
+        let (bx, by) = (u1[0].clamp(0.0, 1.0) * G as f32, u1[1].clamp(0.0, 1.0) * G as f32);
+        let (cx, cy) = (u2[0].clamp(0.0, 1.0) * G as f32, u2[1].clamp(0.0, 1.0) * G as f32);
+        let denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+        if denom.abs() < 1e-6 { continue; }
+        let inv_d = 1.0 / denom;
+        let x0 = (ax.min(bx).min(cx).floor() as i32).clamp(0, G as i32 - 1) as usize;
+        let x1 = (ax.max(bx).max(cx).ceil() as i32).clamp(0, G as i32 - 1) as usize;
+        let y0 = (ay.min(by).min(cy).floor() as i32).clamp(0, G as i32 - 1) as usize;
+        let y1 = (ay.max(by).max(cy).ceil() as i32).clamp(0, G as i32 - 1) as usize;
+        for py in y0..=y1 {
+            let fy = py as f32 + 0.5;
+            for px in x0..=x1 {
+                let fx = px as f32 + 0.5;
+                let w0 = ((by - cy) * (fx - cx) + (cx - bx) * (fy - cy)) * inv_d;
+                let w1 = ((cy - ay) * (fx - cx) + (ax - cx) * (fy - cy)) * inv_d;
+                if w0 >= -0.02 && w1 >= -0.02 && (1.0 - w0 - w1) >= -0.02 {
+                    grid[py * G + px] = 1;
+                }
+            }
+        }
+    }
+    let fill = (grid.iter().filter(|&&v| v != 0).count() as f32 / (G * G) as f32) * 100.0;
+    let td = if world_area > 1e-6 { ((uv_area * 1024.0 * 1024.0) / world_area).sqrt() as f32 } else { 0.0 };
+    ((fill * 10.0).round() / 10.0, (td * 10.0).round() / 10.0)
+}
+
+struct Island {
+    tris: Vec<usize>,
+    uv_local: Vec<[[f32; 2]; 3]>, // per-tri 3 UV corners, shifted to (0,0)
+    w: f32,
+    h: f32,
+    area_2d: f32,
+}
+
+fn try_shelf_pack(islands: &[Island], order: &[usize], scale: f32, margin: f32) -> Option<Vec<(f32, f32, bool)>> {
+    let mut placements = vec![(0.0f32, 0.0f32, false); islands.len()];
+    let mut cx = margin;
+    let mut cy = margin;
+    let mut row_h = 0.0f32;
+    for &idx in order {
+        let isl = &islands[idx];
+        let mut rw = isl.w * scale;
+        let mut rh = isl.h * scale;
+        let mut rotated = false;
+        // Prefer horizontal orientation (wider than tall) for tighter shelf packing
+        if rh > rw && rw <= 1.0 - 2.0 * margin {
+            std::mem::swap(&mut rw, &mut rh);
+            rotated = true;
+        }
+        if rw + 2.0 * margin > 1.0 || rh + 2.0 * margin > 1.0 {
+            return None;
+        }
+        if cx + rw + margin > 1.0 {
+            cx = margin;
+            cy += row_h + margin;
+            row_h = 0.0;
+        }
+        if cy + rh + margin > 1.0 {
+            return None;
+        }
+        placements[idx] = (cx, cy, rotated);
+        cx += rw + margin;
+        row_h = row_h.max(rh);
+    }
+    Some(placements)
+}
+
+/// Real Smart UV Unwrapping (angle-based chart clustering + optimal shelf packing into [0,1]^2).
+/// Splits vertices along UV seams cleanly so zero triangles stretch across islands.
+pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> UvPackStats {
+    let n_tris = mesh.indices.len() / 3;
+    if n_tris == 0 || mesh.positions.is_empty() {
+        return UvPackStats { islands: 0, coverage: 0.0 };
+    }
+    let cos_lim = angle_limit_deg.clamp(15.0, 89.0).to_radians().cos();
+    let margin = margin.clamp(0.002, 0.04);
+
+    // 1. Face normals & quantized edge adjacency
+    let mut fnorm = vec![Vec3::new(0.0, 1.0, 0.0); n_tris];
+    let mut farea = vec![0.0f32; n_tris];
+    let q = |p: [f32; 3]| -> [i32; 3] {
+        [(p[0] * 2000.0).round() as i32, (p[1] * 2000.0).round() as i32, (p[2] * 2000.0).round() as i32]
+    };
+    let mut edge_tris: HashMap<([i32; 3], [i32; 3]), Vec<usize>> = HashMap::with_capacity(n_tris * 2);
+    for ti in 0..n_tris {
+        let i0 = mesh.indices[ti * 3] as usize;
+        let i1 = mesh.indices[ti * 3 + 1] as usize;
+        let i2 = mesh.indices[ti * 3 + 2] as usize;
+        let p0 = Vec3::from_arr(mesh.positions[i0]);
+        let p1 = Vec3::from_arr(mesh.positions[i1]);
+        let p2 = Vec3::from_arr(mesh.positions[i2]);
+        let cr = (p1 - p0).cross(p2 - p0);
+        let len = cr.len();
+        farea[ti] = len * 0.5;
+        fnorm[ti] = if len > 1e-9 { cr * (1.0 / len) } else { Vec3::new(0.0, 1.0, 0.0) };
+        let qp = [q(mesh.positions[i0]), q(mesh.positions[i1]), q(mesh.positions[i2])];
+        for (a, b) in [(qp[0], qp[1]), (qp[1], qp[2]), (qp[2], qp[0])] {
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_tris.entry(key).or_default().push(ti);
+        }
+    }
+
+    let mut adj = vec![Vec::<usize>::new(); n_tris];
+    for list in edge_tris.values() {
+        for a in 0..list.len() {
+            for b in (a + 1)..list.len() {
+                let (u, v) = (list[a], list[b]);
+                if fnorm[u].dot(fnorm[v]) >= cos_lim {
+                    adj[u].push(v);
+                    adj[v].push(u);
+                }
+            }
+        }
+    }
+
+    // 2. BFS island extraction (guard against normal drift from seed normal too)
+    let mut visited = vec![false; n_tris];
+    let mut islands: Vec<Island> = Vec::new();
+    for seed in 0..n_tris {
+        if visited[seed] { continue; }
+        let seed_n = fnorm[seed];
+        let mut tris = Vec::new();
+        let mut queue = VecDeque::new();
+        visited[seed] = true;
+        queue.push_back(seed);
+        let mut avg_n = Vec3::ZERO;
+        while let Some(u) = queue.pop_front() {
+            tris.push(u);
+            avg_n = avg_n + fnorm[u] * farea[u].max(1e-6);
+            for &v in &adj[u] {
+                if !visited[v] && fnorm[v].dot(seed_n) >= cos_lim * 0.85 {
+                    visited[v] = true;
+                    queue.push_back(v);
+                }
+            }
+        }
+        let n = if avg_n.len() > 1e-8 { avg_n.norm() } else { seed_n };
+        let up = if n.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let t_axis = up.cross(n).norm();
+        let b_axis = n.cross(t_axis).norm();
+
+        let mut raw_uvs: Vec<[[f32; 2]; 3]> = Vec::with_capacity(tris.len());
+        let (mut umin, mut umax, mut vmin, mut vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        let mut area_2d = 0.0f32;
+        for &ti in &tris {
+            let mut tuv = [[0.0f32; 2]; 3];
+            for k in 0..3 {
+                let p = Vec3::from_arr(mesh.positions[mesh.indices[ti * 3 + k] as usize]);
+                let u = p.dot(t_axis);
+                let v = p.dot(b_axis);
+                tuv[k] = [u, v];
+                umin = umin.min(u); umax = umax.max(u);
+                vmin = vmin.min(v); vmax = vmax.max(v);
+            }
+            let du1 = tuv[1][0] - tuv[0][0];
+            let dv1 = tuv[1][1] - tuv[0][1];
+            let du2 = tuv[2][0] - tuv[0][0];
+            let dv2 = tuv[2][1] - tuv[0][1];
+            area_2d += (du1 * dv2 - dv1 * du2).abs() * 0.5;
+            raw_uvs.push(tuv);
+        }
+        for tuv in &mut raw_uvs {
+            for uv in tuv.iter_mut() {
+                uv[0] -= umin;
+                uv[1] -= vmin;
+            }
+        }
+        let w = (umax - umin).max(1e-5);
+        let h = (vmax - vmin).max(1e-5);
+        islands.push(Island { tris, uv_local: raw_uvs, w, h, area_2d });
+    }
+
+    // 3. Sort islands by packed height descending & binary-search optimal packing scale
+    let mut order: Vec<usize> = (0..islands.len()).collect();
+    order.sort_by(|&a, &b| {
+        let ha = islands[a].w.min(islands[a].h);
+        let hb = islands[b].w.min(islands[b].h);
+        hb.partial_cmp(&ha).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let total_box_area: f32 = islands.iter().map(|i| i.w * i.h).sum::<f32>().max(1e-6);
+    let mut lo = 0.0001f32;
+    let mut hi = (1.0 / total_box_area.sqrt()) * 1.4;
+    // Ensure lo fits
+    while try_shelf_pack(&islands, &order, lo, margin).is_none() && lo > 1e-7 {
+        lo *= 0.5;
+    }
+    while try_shelf_pack(&islands, &order, hi, margin).is_some() && hi < 1e5 {
+        hi *= 1.5;
+    }
+    let mut best_scale = lo;
+    let mut best_place = try_shelf_pack(&islands, &order, lo, margin)
+        .unwrap_or_else(|| vec![(0.0, 0.0, false); islands.len()]);
+    for _ in 0..22 {
+        let mid = 0.5 * (lo + hi);
+        if let Some(pl) = try_shelf_pack(&islands, &order, mid, margin) {
+            best_scale = mid;
+            best_place = pl;
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+
+    // 4. Rebuild vertex buffer with clean per-island UVs (zero seam stretch!)
+    let mut out = Mesh::new();
+    let has_vcols = mesh.colors.len() == mesh.positions.len();
+    let mut packed_tri_area = 0.0f32;
+    for (isl_idx, isl) in islands.iter().enumerate() {
+        let (ox, oy, rot) = best_place[isl_idx];
+        packed_tri_area += isl.area_2d * best_scale * best_scale;
+        for (local_ti, &ti) in isl.tris.iter().enumerate() {
+            let base = out.positions.len() as u32;
+            for k in 0..3 {
+                let vi = mesh.indices[ti * 3 + k] as usize;
+                let lu = isl.uv_local[local_ti][k][0] * best_scale;
+                let lv = isl.uv_local[local_ti][k][1] * best_scale;
+                let (u, v) = if rot { (ox + lv, oy + lu) } else { (ox + lu, oy + lv) };
+                out.positions.push(mesh.positions[vi]);
+                out.normals.push(mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]));
+                out.uvs.push([u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)]);
+                if has_vcols {
+                    out.colors.push(mesh.colors[vi]);
+                }
+            }
+            out.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+    }
+    *mesh = out;
+    UvPackStats {
+        islands: islands.len(),
+        coverage: packed_tri_area.clamp(0.0, 1.0),
+    }
+}
+
+/// Bake Ambient Occlusion into a `res x res` RGBA buffer using UV rasterization + seam gutter dilation.
+pub fn bake_mesh_ao_rgba(mesh: &Mesh, res: u32) -> Vec<u8> {
+    let r = res.clamp(64, 2048) as usize;
+    let n_verts = mesh.positions.len();
+    if n_verts == 0 || mesh.uvs.len() != n_verts {
+        return vec![255u8; r * r * 4];
+    }
+
+    // Fast hemisphere + cavity AO per vertex using mesh centroids & normals
+    let n_tris = mesh.indices.len() / 3;
+    let mut tri_centers = Vec::with_capacity(n_tris);
+    let mut tri_areas = Vec::with_capacity(n_tris);
+    for tri in mesh.indices.chunks_exact(3) {
+        let a = Vec3::from_arr(mesh.positions[tri[0] as usize]);
+        let b = Vec3::from_arr(mesh.positions[tri[1] as usize]);
+        let c = Vec3::from_arr(mesh.positions[tri[2] as usize]);
+        tri_centers.push((a + b + c) * (1.0 / 3.0));
+        tri_areas.push((b - a).cross(c - a).len() * 0.5);
+    }
+    let (mn, mx) = mesh.bounds();
+    let diag = (mx - mn).len().max(0.1);
+    let step = (n_tris / 192).max(1);
+    let mut vert_ao = vec![1.0f32; n_verts];
+    for vi in 0..n_verts {
+        let p = Vec3::from_arr(mesh.positions[vi]);
+        let n = Vec3::from_arr(mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0])).norm();
+        // Ground bounce + self-occlusion from triangles in positive hemisphere
+        let ground_ao = ((p.y - mn.y) / (diag * 0.35)).clamp(0.0, 1.0);
+        let mut occ = (1.0 - ground_ao) * 0.22 * (0.5 - 0.5 * n.y).clamp(0.0, 1.0);
+        let mut ti = 0;
+        while ti < n_tris {
+            let d = tri_centers[ti] - p;
+            let dist2 = d.dot(d);
+            if dist2 > 1e-5 {
+                let dist = dist2.sqrt();
+                let dir = d * (1.0 / dist);
+                let nd = n.dot(dir);
+                if nd > 0.08 {
+                    let form = (tri_areas[ti] * step as f32 * nd) / (dist2 + 0.06 * diag * diag);
+                    occ += form * 0.85;
+                }
+            }
+            ti += step;
+        }
+        vert_ao[vi] = (1.0 - occ.clamp(0.0, 0.72)).clamp(0.28, 1.0);
+    }
+
+    // Rasterize triangles in UV space
+    let mut buf = vec![0u8; r * r * 4];
+    let mut mask = vec![false; r * r];
+    let rf = (r - 1) as f32;
+    for tri in mesh.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let (u0, v0) = (mesh.uvs[i0][0] * rf, mesh.uvs[i0][1] * rf);
+        let (u1, v1) = (mesh.uvs[i1][0] * rf, mesh.uvs[i1][1] * rf);
+        let (u2, v2) = (mesh.uvs[i2][0] * rf, mesh.uvs[i2][1] * rf);
+        let denom = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2);
+        if denom.abs() < 1e-5 { continue; }
+        let inv_d = 1.0 / denom;
+        let x0 = u0.min(u1).min(u2).floor().max(0.0) as usize;
+        let x1 = u0.max(u1).max(u2).ceil().min(rf) as usize;
+        let y0 = v0.min(v1).min(v2).floor().max(0.0) as usize;
+        let y1 = v0.max(v1).max(v2).ceil().min(rf) as usize;
+        let (a0, a1, a2) = (vert_ao[i0], vert_ao[i1], vert_ao[i2]);
+        for y in y0..=y1 {
+            let py = y as f32 + 0.5;
+            for x in x0..=x1 {
+                let px = x as f32 + 0.5;
+                let w0 = ((v1 - v2) * (px - u2) + (u2 - u1) * (py - v2)) * inv_d;
+                let w1 = ((v2 - v0) * (px - u2) + (u0 - u2) * (py - v2)) * inv_d;
+                let w2 = 1.0 - w0 - w1;
+                if w0 >= -0.02 && w1 >= -0.02 && w2 >= -0.02 {
+                    let ao = (w0 * a0 + w1 * a1 + w2 * a2).clamp(0.25, 1.0);
+                    let v = (ao * 255.0).round() as u8;
+                    let idx = y * r + x;
+                    buf[idx * 4] = v; buf[idx * 4 + 1] = v; buf[idx * 4 + 2] = v; buf[idx * 4 + 3] = 255;
+                    mask[idx] = true;
+                }
+            }
+        }
+    }
+
+    // 4-pass UV gutter dilation so mipmaps never bleed dark seams
+    for _ in 0..4 {
+        let prev_buf = buf.clone();
+        let prev_mask = mask.clone();
+        for y in 0..r {
+            for x in 0..r {
+                let idx = y * r + x;
+                if prev_mask[idx] { continue; }
+                let mut sum = 0u32;
+                let mut cnt = 0u32;
+                for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nx = x as isize + dx;
+                    let ny = y as isize + dy;
+                    if nx >= 0 && nx < r as isize && ny >= 0 && ny < r as isize {
+                        let ni = ny as usize * r + nx as usize;
+                        if prev_mask[ni] {
+                            sum += prev_buf[ni * 4] as u32;
+                            cnt += 1;
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    let v = (sum / cnt) as u8;
+                    buf[idx * 4] = v; buf[idx * 4 + 1] = v; buf[idx * 4 + 2] = v; buf[idx * 4 + 3] = 255;
+                    mask[idx] = true;
+                }
+            }
+        }
+    }
+    for i in 0..(r * r) {
+        if !mask[i] {
+            buf[i * 4] = 235; buf[i * 4 + 1] = 235; buf[i * 4 + 2] = 235; buf[i * 4 + 3] = 255;
+        }
+    }
+    buf
+}
+
+/// Generate full-resolution (default 1024x1024) Roblox SurfaceAppearance PBR maps:
+/// `(ColorMap, NormalMap, RoughnessMap, MetalnessMap)` — NEVER 512px or 4x4 84B stubs!
+pub fn generate_pbr_1024_maps(
+    mat: &MaterialDef,
+    res: u32,
+    ao_rgba: Option<&[u8]>,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let sz = res.clamp(256, 2048);
+    let n = (sz * sz) as usize;
+    let [cr, cg, cb] = hex_to_rgb_f32(&mat.color);
+    let r_base = (mat.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
+    let m_base = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
+
+    let (mut col, nrm, rough) = if let Some(ref rec) = mat.texture {
+        let maps = generate_texture_maps_min_res(rec, sz);
+        let (mw, mh) = (maps.width as usize, maps.height as usize);
+        if mw == sz as usize && mh == sz as usize {
+            (maps.albedo.clone(), maps.normal.clone(), maps.roughness.clone())
+        } else {
+            // Resample cleanly to exact `sz x sz`
+            let mut c_out = vec![255u8; n * 4];
+            let mut n_out = vec![255u8; n * 4];
+            let mut r_out = vec![255u8; n * 4];
+            for y in 0..(sz as usize) {
+                let sy = (y * mh) / sz as usize;
+                for x in 0..(sz as usize) {
+                    let sx = (x * mw) / sz as usize;
+                    let si = (sy * mw + sx) * 4;
+                    let di = (y * sz as usize + x) * 4;
+                    c_out[di..di + 4].copy_from_slice(&maps.albedo[si..si + 4]);
+                    n_out[di..di + 4].copy_from_slice(&maps.normal[si..si + 4]);
+                    r_out[di..di + 4].copy_from_slice(&maps.roughness[si..si + 4]);
+                }
+            }
+            (c_out, n_out, r_out)
+        }
+    } else {
+        let c0 = (cr * 255.0).round() as u8;
+        let c1 = (cg * 255.0).round() as u8;
+        let c2 = (cb * 255.0).round() as u8;
+        let mut c_buf = vec![255u8; n * 4];
+        let mut n_buf = vec![255u8; n * 4];
+        let mut r_buf = vec![255u8; n * 4];
+        for i in 0..n {
+            c_buf[i * 4] = c0; c_buf[i * 4 + 1] = c1; c_buf[i * 4 + 2] = c2; c_buf[i * 4 + 3] = 255;
+            n_buf[i * 4] = 128; n_buf[i * 4 + 1] = 128; n_buf[i * 4 + 2] = 255; n_buf[i * 4 + 3] = 255;
+            r_buf[i * 4] = r_base; r_buf[i * 4 + 1] = r_base; r_buf[i * 4 + 2] = r_base; r_buf[i * 4 + 3] = 255;
+        }
+        (c_buf, n_buf, r_buf)
+    };
+
+    // Multiply baked AO into ColorMap when `--bake-ao` is active
+    if let Some(ao) = ao_rgba {
+        if ao.len() == col.len() {
+            for i in 0..n {
+                let k = ao[i * 4] as f32 / 255.0;
+                col[i * 4] = (col[i * 4] as f32 * k).round().clamp(0.0, 255.0) as u8;
+                col[i * 4 + 1] = (col[i * 4 + 1] as f32 * k).round().clamp(0.0, 255.0) as u8;
+                col[i * 4 + 2] = (col[i * 4 + 2] as f32 * k).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    let mut metal = vec![255u8; n * 4];
+    for px in metal.chunks_exact_mut(4) {
+        px[0] = m_base; px[1] = m_base; px[2] = m_base; px[3] = 255;
+    }
+
+    (
+        encode_png(sz, sz, &col),
+        encode_png(sz, sz, &nrm),
+        encode_png(sz, sz, &rough),
+        encode_png(sz, sz, &metal),
+    )
+}

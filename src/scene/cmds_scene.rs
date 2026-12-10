@@ -21,14 +21,26 @@ impl SceneEngine {
             } else if let Some(rest) = tok.strip_prefix('@') {
                 pos = self.resolve_pos_expr(rest);
             } else if let Some((k, v)) = tok.split_once('=') {
-                match k.to_lowercase().as_str() {
-                    "pos" | "p" => pos = self.resolve_pos_expr(v),
-                    "rot" | "r" => rot = parse_vec3(v),
-                    "scale" | "s" => scale = parse_scale3(v),
-                    "mat" | "m" => material = v.to_string(),
-                    "parent" | "par" => parent = Some(v.to_string()),
-                    "mod" => mods.push(v.to_string()),
-                    _ => {}
+                let kl = k.to_lowercase();
+                let kind_l = kind.to_lowercase();
+                let r_is_radius = kl == "r"
+                    && !v.contains(',')
+                    && matches!(
+                        kind_l.as_str(),
+                        "cyl" | "cylinder" | "rcyl" | "bcyl" | "sphere" | "ball" | "cone" | "pyramid" | "capsule" | "ico" | "dodeca"
+                    );
+                if r_is_radius {
+                    params.push(tok.clone());
+                } else {
+                    match kl.as_str() {
+                        "pos" | "p" => pos = self.resolve_pos_expr(v),
+                        "rot" | "r" => rot = parse_vec3(v),
+                        "scale" | "s" => scale = parse_scale3(v),
+                        "mat" | "m" => material = v.to_string(),
+                        "parent" | "par" => parent = Some(v.to_string()),
+                        "mod" => mods.push(v.to_string()),
+                        _ => params.push(tok.clone()),
+                    }
                 }
             } else if kind.eq_ignore_ascii_case("text") {
                 params.push(tok.clone());

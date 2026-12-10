@@ -5,8 +5,8 @@
 use crate::textures::hex_to_rgb;
 
 use super::draw::{
-    composite_icon_rect, draw_bevel_button, draw_stat_bar, draw_styled_rect, y0_center, Canvas,
-    RectStyle, RenderedIcon,
+    composite_9slice_rect, composite_icon_rect, draw_bevel_button, draw_stat_bar, draw_styled_rect,
+    y0_center, Canvas, RectStyle, RenderedIcon,
 };
 use super::font::{draw_styled_text, styled_text_width};
 use super::fx::{draw_soft_shadow, lerp_rgb};
@@ -143,7 +143,7 @@ pub(super) fn draw_freeform_layer(
     let bob_y = if layer.anim == "bob" { (phase * 4.5).round() as i32 } else { 0 };
     let pulse = if layer.anim == "pulse" { (phase * 0.5 + 0.5) * 0.14 } else { 0.0 };
     let eff_opacity = (layer.opacity.clamp(0.05, 1.0) * state_alpha).clamp(0.05, 1.0);
-    let fstyle = layer.font_style.as_str();
+    let fstyle = layer.font_path.as_deref().unwrap_or(layer.font_style.as_str());
     let shine = layer.anim == "shine";
 
     let base_rect = |t_c: [u8; 3], b_c: [u8; 3], glossy: bool, glow: bool, brackets: bool| RectStyle {
@@ -156,17 +156,26 @@ pub(super) fn draw_freeform_layer(
 
     match layer.kind.as_str() {
         "panel" => {
-            draw_layer_shadow(canvas, layer, anim_t);
-            let glow_box = theme.show_glow || layer.id.starts_with("ibox_");
-            draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &base_rect(top, bot, false, glow_box, layer.extra == "brackets"));
-            if layer.id.starts_with("ibox_") {
-                let (cx, cy) = (layer.x + layer.w / 2, layer.y + layer.h / 2);
-                let mr = (layer.w.min(layer.h) as f32 * 0.44).max(8.0);
-                for ly in 4..(layer.h - 4) {
-                    for lx in 4..(layer.w - 4) {
-                        let d = ((layer.x + lx - cx) as f32).hypot((layer.y + ly - cy) as f32) / mr;
-                        if d < 1.0 {
-                            canvas.blend(layer.x + lx, layer.y + ly, [215, 255, 220], (1.0 - d).powf(1.8) * 0.42);
+            let has_img = icon_opt.is_some() && (layer.image_path.is_some() || layer.image_b64.is_some());
+            if let (true, Some(icon)) = (has_img, icon_opt) {
+                if let Some(sl) = layer.slice_center {
+                    composite_9slice_rect(canvas, layer.x, layer.y, layer.w, layer.h, icon, sl, eff_opacity);
+                } else {
+                    composite_icon_rect(canvas, layer.x, layer.y, layer.w, layer.h, icon, 1.0, 0.0, 0.0, 0.0, 0.0);
+                }
+            } else {
+                draw_layer_shadow(canvas, layer, anim_t);
+                let glow_box = theme.show_glow || layer.id.starts_with("ibox_");
+                draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &base_rect(top, bot, false, glow_box, layer.extra == "brackets"));
+                if layer.id.starts_with("ibox_") {
+                    let (cx, cy) = (layer.x + layer.w / 2, layer.y + layer.h / 2);
+                    let mr = (layer.w.min(layer.h) as f32 * 0.44).max(8.0);
+                    for ly in 4..(layer.h - 4) {
+                        for lx in 4..(layer.w - 4) {
+                            let d = ((layer.x + lx - cx) as f32).hypot((layer.y + ly - cy) as f32) / mr;
+                            if d < 1.0 {
+                                canvas.blend(layer.x + lx, layer.y + ly, [215, 255, 220], (1.0 - d).powf(1.8) * 0.42);
+                            }
                         }
                     }
                 }
@@ -177,14 +186,18 @@ pub(super) fn draw_freeform_layer(
             }
             if !layer.text.is_empty() {
                 let ix_off = if layer.icon.is_empty() { 0 } else { (layer.h / 3).clamp(8, 20) * 2 + 12 };
-                for (li, line) in layer.text.split('\n').enumerate() {
-                    let ly = if layer.skew_px != 0 && !layer.text.contains('\n') {
+                let lines: Vec<&str> = layer.text.split('\n').collect();
+                let line_step = (super::font::ttf_px_h(sc) * 1.24).round() as i32;
+                let pad_x = if layer.skew_px != 0 { 22 } else { 20 };
+                let single_bar = lines.len() == 1 && (layer.skew_px != 0 || layer.h <= 108);
+                for (li, line) in lines.iter().enumerate() {
+                    let ly = if single_bar {
                         y0_center(layer.y, layer.h, sc)
                     } else {
-                        layer.y + 10 + li as i32 * (7 * sc + 6)
+                        layer.y + 18 + li as i32 * line_step
                     };
                     let tw = styled_text_width(line, sc, fstyle);
-                    let lx = align_x(layer.x + ix_off, layer.w - ix_off, tw, if layer.skew_px != 0 { 18 } else { 12 }, &layer.align, false);
+                    let lx = align_x(layer.x + ix_off, layer.w - ix_off, tw, pad_x, &layer.align, false);
                     draw_styled_text(canvas, lx, ly, line, sc, fstyle, fg, [12, 8, 6]);
                 }
             }
@@ -198,6 +211,21 @@ pub(super) fn draw_freeform_layer(
             let btop = if pulse > 0.001 { lerp_rgb(top, [255, 255, 255], pulse) } else { top };
             let bbot = if pulse > 0.001 { lerp_rgb(bot, [255, 255, 255], pulse * 0.5) } else { bot };
             let press_dy = if layer.state == "pressed" { 2 } else { 0 };
+            let has_img = icon_opt.is_some() && (layer.image_path.is_some() || layer.image_b64.is_some());
+            if let (true, Some(icon)) = (has_img, icon_opt) {
+                if let Some(sl) = layer.slice_center {
+                    composite_9slice_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, icon, sl, eff_opacity);
+                } else {
+                    composite_icon_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, icon, 1.0, 0.0, 0.0, 0.0, 0.0);
+                }
+                if !layer.text.is_empty() {
+                    let bsc = if layer.font_scale > 0 { sc.min((layer.h / 11).max(2)) } else { (layer.h / 18).clamp(2, 4) };
+                    let tw = styled_text_width(&layer.text, bsc, fstyle);
+                    let tx = align_x(layer.x, layer.w, tw, 12, &layer.align, true);
+                    draw_styled_text(canvas, tx, y0_center(layer.y + press_dy, layer.h, bsc), &layer.text, bsc, fstyle, fg, [12, 8, 6]);
+                }
+                return;
+            }
             draw_layer_shadow(canvas, layer, anim_t);
             let use_styled = layer.radius_px > 0 || layer.stroke_px > 2 || !layer.pattern.is_empty()
                 || layer.skew_px != 0 || !layer.icon.is_empty() || layer.blur_px > 0 || shine || layer.grad_angle.abs() > 0.5;
@@ -263,8 +291,12 @@ pub(super) fn draw_freeform_layer(
         }
         "icon3d" | "image" => {
             if let Some(icon) = icon_opt {
-                let sh = if layer.shadow { theme.shadow_alpha } else { 0.0 };
-                composite_icon_rect(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, 1.0, 0.0, 0.0, sh, 0.02);
+                if let Some(sl) = layer.slice_center {
+                    composite_9slice_rect(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, sl, eff_opacity);
+                } else {
+                    let sh = if layer.shadow && layer.image_path.is_none() { theme.shadow_alpha } else { 0.0 };
+                    composite_icon_rect(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, 1.0, 0.0, 0.0, sh, 0.02);
+                }
             }
         }
         "icon2d" => {

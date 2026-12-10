@@ -11,16 +11,19 @@ mod food_store_tpl;
 mod fx;
 mod icons2d;
 mod img_decode;
+mod roblox_rbxmx;
 mod roblox_runtime;
 mod roblox_script;
 mod templates;
+mod ttf;
 mod types;
 
 pub use audit::{audit_ui_spec, diff_ui_vs_ref};
 pub use dsl::{build_ui_from_dsl, exec_ui_dsl, UI_COMPACT_SPEC};
 pub use roblox_script::{
-    analyze_roblox_transform, build_roblox_import_luau, build_roblox_import_luau_with_assets,
-    build_roblox_studio_plugin_luau,
+    analyze_roblox_transform, build_asset_ids_luau, build_roblox_import_luau,
+    build_roblox_import_luau_with_assets, build_roblox_import_luau_with_options,
+    build_roblox_studio_plugin_luau, RobloxUiExportOptions,
 };
 pub use templates::{get_ui_template, list_ui_templates};
 pub use types::{list_ui_formats, list_ui_themes, UiGridSpec, UiLayer, UiTheme};
@@ -39,7 +42,7 @@ use crate::textures::encode_png;
 use draw::{compose_ui_document, compose_ui_document_at, RenderedIcon};
 use engine_export::{build_godot_ui_tscn, build_ue5_umg_export, build_unity_ui_uxml_uss, grid_start_y};
 use export_web::{build_design_tokens, build_ui_responsive_html, build_ui_svg};
-use roblox_script::build_roblox_ui_rbxmx_animated;
+use roblox_rbxmx::build_roblox_ui_rbxmx_animated;
 
 struct IconCache {
     map: HashMap<(String, u32), Arc<Vec<u8>>>,
@@ -152,12 +155,19 @@ fn render_all_icons(spec: &UiGridSpec) -> (Vec<RenderedIcon>, Vec<Option<Rendere
     let card_slots: Mutex<Vec<Option<RenderedIcon>>> = Mutex::new((0..spec.cards.len()).map(|_| None).collect());
     let layer_slots: Mutex<Vec<Option<RenderedIcon>>> = Mutex::new((0..spec.layers.len()).map(|_| None).collect());
     for (i, l) in spec.layers.iter().enumerate() {
-        if l.visible && l.kind == "image" {
-            if let Some(ref b64) = l.image_b64 {
-                if let Some(bytes) = img_decode::decode_base64(b64) {
-                    if let Some((w, h, rgba)) = img_decode::decode_png_rgba(&bytes) {
-                        if let Ok(mut g) = layer_slots.lock() { g[i] = Some(RenderedIcon { w, h, rgba }); }
-                    }
+        if !l.visible { continue; }
+        if let Some(ref p) = l.image_path {
+            if let Ok(bytes) = std::fs::read(p.trim()) {
+                if let Some((w, h, rgba)) = img_decode::decode_png_rgba(&bytes) {
+                    if let Ok(mut g) = layer_slots.lock() { g[i] = Some(RenderedIcon { w, h, rgba }); }
+                    continue;
+                }
+            }
+        }
+        if let Some(ref b64) = l.image_b64 {
+            if let Some(bytes) = img_decode::decode_base64(b64) {
+                if let Some((w, h, rgba)) = img_decode::decode_png_rgba(&bytes) {
+                    if let Ok(mut g) = layer_slots.lock() { g[i] = Some(RenderedIcon { w, h, rgba }); }
                 }
             }
         }
@@ -293,6 +303,15 @@ pub fn export_roblox_luau_with_assets(spec: &UiGridSpec, asset_map: &HashMap<Str
     build_roblox_import_luau_with_assets(spec, w, h, asset_map)
 }
 
+pub fn export_roblox_luau_with_options(
+    spec: &UiGridSpec,
+    asset_map: &HashMap<String, String>,
+    opts: &RobloxUiExportOptions,
+) -> String {
+    let (w, h) = compute_ui_dimensions(spec);
+    build_roblox_import_luau_with_options(spec, w, h, asset_map, opts)
+}
+
 #[allow(dead_code)]
 pub fn export_roblox_rbxmx(spec: &UiGridSpec) -> String {
     let (w, h) = compute_ui_dimensions(spec);
@@ -301,17 +320,63 @@ pub fn export_roblox_rbxmx(spec: &UiGridSpec) -> String {
 
 pub fn export_roblox_rbxmx_with_assets(spec: &UiGridSpec, asset_map: &HashMap<String, String>) -> String {
     let (w, h) = compute_ui_dimensions(spec);
-    roblox_script::build_roblox_ui_rbxmx_with_assets(spec, w, h, asset_map)
+    roblox_rbxmx::build_roblox_ui_rbxmx_with_assets(spec, w, h, asset_map)
+}
+
+pub fn export_roblox_rbxmx_with_options(
+    spec: &UiGridSpec,
+    asset_map: &HashMap<String, String>,
+    opts: &RobloxUiExportOptions,
+) -> String {
+    let (w, h) = compute_ui_dimensions(spec);
+    roblox_rbxmx::build_roblox_ui_rbxmx_with_options(spec, w, h, asset_map, opts)
 }
 
 pub fn export_roblox_luau_with_cloud_upload(
     spec: &UiGridSpec,
     cfg: &crate::roblox_cloud::RobloxCloudConfig,
 ) -> Result<(String, HashMap<String, String>), String> {
+    export_roblox_luau_with_cloud_upload_ex(spec, cfg, &RobloxUiExportOptions::default())
+}
+
+pub fn export_roblox_luau_with_cloud_upload_ex(
+    spec: &UiGridSpec,
+    cfg: &crate::roblox_cloud::RobloxCloudConfig,
+    opts: &RobloxUiExportOptions,
+) -> Result<(String, HashMap<String, String>), String> {
     let (card_icons, layer_icons) = render_all_icons(spec);
     let mut uploaded: HashMap<String, String> = HashMap::new();
     for (idx, layer) in spec.layers.iter().enumerate() {
-        if !layer.visible || (!layer_needs_3d_icon(layer) && layer.kind != "image") { continue; }
+        if !layer.visible { continue; }
+        if let Some(ref direct) = layer.asset_id {
+            if !direct.is_empty() {
+                uploaded.insert(layer.id.clone(), direct.clone());
+                continue;
+            }
+        }
+        // Native Nano Banana / FigCraft PNG files (`img="path.png"`): upload raw lossless PNG bytes!
+        if let Some(ref img_path) = layer.image_path {
+            let trimmed = img_path.trim();
+            if !trimmed.is_empty() {
+                if let Some(existing_url) = uploaded.get(trimmed).cloned() {
+                    uploaded.insert(layer.id.clone(), existing_url);
+                    continue;
+                }
+                if let Ok(raw_png) = std::fs::read(trimmed) {
+                    let fname = std::path::Path::new(trimmed)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("ui_piece.png");
+                    let res = crate::roblox_cloud::upload_asset_bytes(
+                        cfg, &format!("MeshForge_{}", layer.id), "Image", fname, "image/png", &raw_png,
+                    )?;
+                    uploaded.insert(trimmed.to_string(), res.rbx_url.clone());
+                    uploaded.insert(layer.id.clone(), res.rbx_url);
+                    continue;
+                }
+            }
+        }
+        if !layer_needs_3d_icon(layer) && layer.kind != "image" { continue; }
         let cache_key = if let Some(ref p) = layer.preset {
             format!("{}_{:.0}_{:.0}", p, layer.yaw, layer.pitch)
         } else {
@@ -342,7 +407,7 @@ pub fn export_roblox_luau_with_cloud_upload(
         }
     }
     let (w, h) = compute_ui_dimensions(spec);
-    let luau = build_roblox_import_luau_with_assets(spec, w, h, &uploaded);
+    let luau = build_roblox_import_luau_with_options(spec, w, h, &uploaded, opts);
     Ok((luau, uploaded))
 }
 

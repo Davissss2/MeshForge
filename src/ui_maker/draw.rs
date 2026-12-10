@@ -103,7 +103,10 @@ impl Canvas {
     }
 }
 
-pub(super) fn y0_center(y: i32, h: i32, sc: i32) -> i32 { y + (h - 7 * sc) / 2 }
+pub(super) fn y0_center(y: i32, h: i32, sc: i32) -> i32 {
+    let text_h = (super::font::ttf_px_h(sc) * 0.88).round() as i32;
+    y + (h - text_h) / 2
+}
 
 pub(super) fn draw_pixel_text(canvas: &mut Canvas, x0: i32, y0: i32, text: &str, scale: i32, fg: [u8; 3], outline: [u8; 3]) {
     let s = scale.max(1);
@@ -294,6 +297,70 @@ pub(super) fn composite_icon_rect(
                 if px >= rx + 2 && px < rx + rw - 2 && py >= ry + 2 && py < ry + rh - 2 {
                     canvas.blend(px, py, [s[0].clamp(0.0, 255.0) as u8, s[1].clamp(0.0, 255.0) as u8, s[2].clamp(0.0, 255.0) as u8], s[3]);
                 }
+            }
+        }
+    }
+}
+
+/// True 9-slice image compositor (`slice = [x0, y0, x1, y1]` in source PNG pixel coords)
+/// Matches Roblox `ScaleType.Slice` + `SliceCenter = Rect.new(x0, y0, x1, y1)` 1:1.
+pub(super) fn composite_9slice_rect(
+    canvas: &mut Canvas, rx: i32, ry: i32, rw: i32, rh: i32,
+    icon: &RenderedIcon, slice: [i32; 4], opacity: f32,
+) {
+    let (iw, ih) = (icon.w as usize, icon.h as usize);
+    if iw == 0 || ih == 0 || rw <= 0 || rh <= 0 || icon.rgba.len() < iw * ih * 4 { return; }
+    let x0 = (slice[0].max(0) as usize).min(iw - 1);
+    let y0 = (slice[1].max(0) as usize).min(ih - 1);
+    let x1 = (slice[2].max(x0 as i32 + 1) as usize).min(iw);
+    let y1 = (slice[3].max(y0 as i32 + 1) as usize).min(ih);
+    let right_src = iw.saturating_sub(x1);
+    let bot_src = ih.saturating_sub(y1);
+    let dl = x0.min(rw as usize / 2);
+    let dr = right_src.min(rw as usize - dl);
+    let dt = y0.min(rh as usize / 2);
+    let db = bot_src.min(rh as usize - dt);
+    let map_axis = |d: usize, dst_len: usize, l_d: usize, r_d: usize, s0: usize, s1: usize, src_len: usize| -> f32 {
+        if d < l_d {
+            if l_d == 0 { 0.0 } else { d as f32 * (s0 as f32 / l_d as f32) }
+        } else if d >= dst_len.saturating_sub(r_d) {
+            let off = d - (dst_len - r_d);
+            let rs = src_len - s1;
+            s1 as f32 + if r_d == 0 { 0.0 } else { off as f32 * (rs as f32 / r_d as f32) }
+        } else {
+            let mid_d = dst_len.saturating_sub(l_d + r_d).max(1) as f32;
+            let t = (d - l_d) as f32 / mid_d;
+            s0 as f32 + t * (s1.saturating_sub(s0)) as f32
+        }
+    };
+    let op = opacity.clamp(0.0, 1.0);
+    for dy in 0..(rh as usize) {
+        let sy = map_axis(dy, rh as usize, dt, db, y0, y1, ih).clamp(0.0, (ih - 1) as f32);
+        let sy0 = (sy.floor() as usize).min(ih - 1);
+        let sy1 = (sy0 + 1).min(ih - 1);
+        let fy = (sy - sy0 as f32).clamp(0.0, 1.0);
+        for dx in 0..(rw as usize) {
+            let sx = map_axis(dx, rw as usize, dl, dr, x0, x1, iw).clamp(0.0, (iw - 1) as f32);
+            let sx0 = (sx.floor() as usize).min(iw - 1);
+            let sx1 = (sx0 + 1).min(iw - 1);
+            let fx = (sx - sx0 as f32).clamp(0.0, 1.0);
+            let p = |x: usize, y: usize| {
+                let i = (y * iw + x) * 4;
+                let a = icon.rgba[i + 3] as f32 / 255.0;
+                [icon.rgba[i] as f32 * a, icon.rgba[i + 1] as f32 * a, icon.rgba[i + 2] as f32 * a, a]
+            };
+            let (p00, p10, p01, p11) = (p(sx0, sy0), p(sx1, sy0), p(sx0, sy1), p(sx1, sy1));
+            let mut o = [0.0f32; 4];
+            for c in 0..4 { o[c] = lerp_f32(lerp_f32(p00[c], p10[c], fx), lerp_f32(p01[c], p11[c], fx), fy); }
+            let a = o[3] * op;
+            if a > 0.01 {
+                let inv = if o[3] > 1e-4 { 1.0 / o[3] } else { 0.0 };
+                canvas.blend(
+                    rx + dx as i32,
+                    ry + dy as i32,
+                    [(o[0] * inv).clamp(0.0, 255.0) as u8, (o[1] * inv).clamp(0.0, 255.0) as u8, (o[2] * inv).clamp(0.0, 255.0) as u8],
+                    a,
+                );
             }
         }
     }

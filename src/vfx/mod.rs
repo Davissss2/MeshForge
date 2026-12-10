@@ -190,8 +190,153 @@ pub fn render_vfx_layer_png(layer: &VfxLayer, t: f32, res: u32) -> Vec<u8> {
     render_vfx_preview_png(&tmp, t, res)
 }
 
-// Game-engine-ready Flipbook / Spritesheet PNG atlas (parallelized per atlas row-band, 0 intermediate buffers!)
+/// Flipbook output format:
+/// - `NeutralRgba` (default): Pure neutral `#FFFFFF` mask on true transparent RGBA (0 opaque white background, ideal for Roblox ParticleEmitter tinting).
+/// - `NeutralBlack`: Pure neutral `#FFFFFF` luminance over pure `#000000` black (ideal for additive shaders).
+/// - `ColorRgba`: HDR colored VFX over true transparent RGBA (0 opaque background).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlipbookMode {
+    NeutralRgba,
+    NeutralBlack,
+    ColorRgba,
+}
+
+impl FlipbookMode {
+    pub fn parse(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "neutral_black" | "black" | "additive_black" => Self::NeutralBlack,
+            "color_rgba" | "color" | "colored" => Self::ColorRgba,
+            _ => Self::NeutralRgba,
+        }
+    }
+}
+
+#[inline]
+fn radial_cell_mask(u: f32, v: f32) -> f32 {
+    let rad = ((u - 0.5).hypot(v - 0.5) * 2.0).clamp(0.0, 1.0);
+    // Fills 65-75% of the cell cleanly before feathering smoothly to 0 at cell border (0 hard square edges)
+    let e_lin = 1.0 - ((rad - 0.72) / 0.26).clamp(0.0, 1.0);
+    e_lin * e_lin * (3.0 - 2.0 * e_lin)
+}
+
+#[inline]
+fn write_flipbook_pixel(
+    dst: &mut [u8],
+    rgb: [f32; 3],
+    a: f32,
+    edge_mask: f32,
+    mode: FlipbookMode,
+    lut: &[u8; 4097],
+) {
+    let lum = (rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114).max(0.0);
+    let lum_boost = (lum * 1.45).max(0.0);
+    let lum_tm = ((lum_boost * (2.51 * lum_boost + 0.03)) / (lum_boost * (2.43 * lum_boost + 0.59) + 0.14)).clamp(0.0, 1.0);
+    let mask = (lum_tm.powf(0.75).max(a * 0.95) * edge_mask).clamp(0.0, 1.0);
+    let mask_u8 = (mask * 255.0).round() as u8;
+    match mode {
+        FlipbookMode::NeutralRgba => {
+            if mask_u8 == 0 {
+                dst[0] = 0; dst[1] = 0; dst[2] = 0; dst[3] = 0;
+            } else {
+                // Pure neutral #FFFFFF straight-alpha mask with hot core ~1.0 -> clean ColorSequence tinting in Roblox
+                dst[0] = 255; dst[1] = 255; dst[2] = 255; dst[3] = mask_u8;
+            }
+        }
+        FlipbookMode::NeutralBlack => {
+            let v = mask_u8;
+            dst[0] = v; dst[1] = v; dst[2] = v; dst[3] = 255;
+        }
+        FlipbookMode::ColorRgba => {
+            if mask_u8 == 0 {
+                dst[0] = 0; dst[1] = 0; dst[2] = 0; dst[3] = 0;
+            } else {
+                dst[0] = tonemap_u8_lut(rgb[0], lut);
+                dst[1] = tonemap_u8_lut(rgb[1], lut);
+                dst[2] = tonemap_u8_lut(rgb[2], lut);
+                dst[3] = mask_u8;
+            }
+        }
+    }
+}
+
+struct LoopFrameSample {
+    t_a: f32,
+    layers_a: Vec<PreparedVfxLayer>,
+    t_b: f32,
+    layers_b: Vec<PreparedVfxLayer>,
+    blend_b: f32, // 0..1 smoothstep weight for seamless loop crossfade (0 when oneshot/progressive fade)
+}
+
+fn prepare_loop_frames(stack: &VfxStack, total_frames: usize, dur: f32) -> Vec<LoopFrameSample> {
+    let is_oneshot = stack.layers.iter().any(|l| l.start > 0.01 || (l.dur > 0.001 && l.fade_out > 0.05));
+    (0..total_frames)
+        .map(|f| {
+            let p = f as f32 / total_frames as f32;
+            if is_oneshot {
+                let t = ((f as f32 + 0.5) / total_frames as f32) * dur;
+                LoopFrameSample {
+                    t_a: t,
+                    layers_a: prepare_vfx_layers(stack, t),
+                    t_b: t,
+                    layers_b: Vec::new(),
+                    blend_b: 0.0,
+                }
+            } else {
+                // Exact mathematically seamless loop: L(p) = (1-w)*F((p+1)*D) + w*F(p*D)
+                // At p=0: L(0)=F(D); as p->1: L(1)->F(D). Zero seam/pop between frame N-1 and frame 0!
+                let w = p * p * (3.0 - 2.0 * p);
+                let t_a = (p + 1.0) * dur;
+                let t_b = p * dur;
+                LoopFrameSample {
+                    t_a,
+                    layers_a: prepare_vfx_layers(stack, t_a),
+                    t_b,
+                    layers_b: prepare_vfx_layers(stack, t_b),
+                    blend_b: w,
+                }
+            }
+        })
+        .collect()
+}
+
+#[inline]
+fn eval_loop_pixel(
+    fr: &LoopFrameSample,
+    bolts_a: &[Option<BoltRowCache>],
+    bolts_b: &[Option<BoltRowCache>],
+    u: f32,
+    v: f32,
+) -> ([f32; 3], f32) {
+    let (rgb_a, a_a) = eval_prepared_pixel(&fr.layers_a, bolts_a, u, v, fr.t_a);
+    if fr.blend_b <= 1e-4 || fr.layers_b.is_empty() {
+        return (rgb_a, a_a);
+    }
+    let (rgb_b, a_b) = eval_prepared_pixel(&fr.layers_b, bolts_b, u, v, fr.t_b);
+    let wb = fr.blend_b;
+    let wa = 1.0 - wb;
+    (
+        [
+            rgb_a[0] * wa + rgb_b[0] * wb,
+            rgb_a[1] * wa + rgb_b[1] * wb,
+            rgb_a[2] * wa + rgb_b[2] * wb,
+        ],
+        (a_a * wa + a_b * wb).clamp(0.0, 1.0),
+    )
+}
+
+// Game-engine-ready Flipbook / Spritesheet PNG atlas (neutral #FFFFFF RGBA + seamless loop by default)
 pub fn render_vfx_flipbook_png(stack: &VfxStack, cols: u32, rows: u32, cell_res: u32, duration: f32) -> Vec<u8> {
+    render_vfx_flipbook_png_ex(stack, cols, rows, cell_res, duration, FlipbookMode::NeutralRgba)
+}
+
+pub fn render_vfx_flipbook_png_ex(
+    stack: &VfxStack,
+    cols: u32,
+    rows: u32,
+    cell_res: u32,
+    duration: f32,
+    mode: FlipbookMode,
+) -> Vec<u8> {
     let cols = cols.clamp(1, 8) as usize;
     let rows = rows.clamp(1, 8) as usize;
     let cell = cell_res.clamp(32, 256) as usize;
@@ -200,53 +345,37 @@ pub fn render_vfx_flipbook_png(stack: &VfxStack, cols: u32, rows: u32, cell_res:
     let total_frames = (cols * rows).max(1);
     let dur = duration.max(0.2);
 
-    let is_add = stack.blend != "alpha";
     let lut = srgb_lut();
     let inv_cell = 1.0 / cell as f32;
     let mut atlas = vec![0u8; total_w * total_h * 4];
+    let frame_samples = prepare_loop_frames(stack, total_frames, dur);
+    let fs_ref = &frame_samples;
 
-    // Precompile layers for every frame once on main thread
-    let frame_layers: Vec<(f32, Vec<PreparedVfxLayer>)> = (0..total_frames)
-        .map(|f| {
-            let t = (f as f32 / total_frames as f32) * dur;
-            (t, prepare_vfx_layers(stack, t))
-        })
-        .collect();
-    let fl_ref = &frame_layers;
-
-    // Parallelize across row-strips of cells (one cell-row per chunk, zero per-frame Vec allocs!)
     let cell_row_bytes = cell * total_w * 4;
     thread::scope(|scope| {
         for (ry, strip) in atlas.chunks_mut(cell_row_bytes).enumerate() {
             scope.spawn(move || {
                 for cx_idx in 0..cols {
                     let f = ry * cols + cx_idx;
-                    let (t, ref layers) = fl_ref[f];
+                    let fr = &fs_ref[f];
                     let cx = cx_idx * cell;
-                    let mut bolt_rows: Vec<Option<BoltRowCache>> = vec![None; layers.len()];
+                    let mut bolts_a: Vec<Option<BoltRowCache>> = vec![None; fr.layers_a.len()];
+                    let mut bolts_b: Vec<Option<BoltRowCache>> = vec![None; fr.layers_b.len()];
                     for y in 0..cell {
                         let v = (y as f32 + 0.5) * inv_cell;
-                        for (li, l) in layers.iter().enumerate() {
-                            if matches!(l.pattern, VfxPattern::Bolt) {
-                                bolt_rows[li] = Some(eval_bolt_row(l, v, t));
-                            }
+                        for (li, l) in fr.layers_a.iter().enumerate() {
+                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_a[li] = Some(eval_bolt_row(l, v, fr.t_a)); }
+                        }
+                        for (li, l) in fr.layers_b.iter().enumerate() {
+                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_b[li] = Some(eval_bolt_row(l, v, fr.t_b)); }
                         }
                         let row_off = y * total_w;
                         for x in 0..cell {
                             let u = (x as f32 + 0.5) * inv_cell;
-                            let (rgb, a) = eval_prepared_pixel(layers, &bolt_rows, u, v, t);
+                            let (rgb, a) = eval_loop_pixel(fr, &bolts_a, &bolts_b, u, v);
+                            let edge_mask = radial_cell_mask(u, v);
                             let dst = (row_off + cx + x) * 4;
-                            if is_add {
-                                strip[dst] = tonemap_u8_lut(rgb[0] * a, lut);
-                                strip[dst + 1] = tonemap_u8_lut(rgb[1] * a, lut);
-                                strip[dst + 2] = tonemap_u8_lut(rgb[2] * a, lut);
-                                strip[dst + 3] = 255;
-                            } else {
-                                strip[dst] = tonemap_u8_lut(rgb[0], lut);
-                                strip[dst + 1] = tonemap_u8_lut(rgb[1], lut);
-                                strip[dst + 2] = tonemap_u8_lut(rgb[2], lut);
-                                strip[dst + 3] = (a * 255.0).round() as u8;
-                            }
+                            write_flipbook_pixel(&mut strip[dst..dst + 4], rgb, a, edge_mask, mode, lut);
                         }
                     }
                 }
@@ -257,13 +386,24 @@ pub fn render_vfx_flipbook_png(stack: &VfxStack, cols: u32, rows: u32, cell_res:
 }
 
 /// Export a complete VFX flipbook suite: (albedo_png, normal_png, motion_vector_png)
-/// for engine-lit smoke/fire + smooth optical-flow frame blending in Godot 4 / UE5 / Roblox.
+/// with seamless temporal looping and neutral #FFFFFF RGBA alpha (0 opaque white background).
 pub fn render_vfx_flipbook_maps(
     stack: &VfxStack,
     cols: u32,
     rows: u32,
     cell_res: u32,
     duration: f32,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    render_vfx_flipbook_maps_ex(stack, cols, rows, cell_res, duration, FlipbookMode::NeutralRgba)
+}
+
+pub fn render_vfx_flipbook_maps_ex(
+    stack: &VfxStack,
+    cols: u32,
+    rows: u32,
+    cell_res: u32,
+    duration: f32,
+    mode: FlipbookMode,
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let cols = cols.clamp(1, 8) as usize;
     let rows = rows.clamp(1, 8) as usize;
@@ -273,7 +413,6 @@ pub fn render_vfx_flipbook_maps(
     let total_frames = (cols * rows).max(1);
     let dur = duration.max(0.2);
     let dt = dur / total_frames as f32;
-    let is_add = stack.blend != "alpha";
     let lut = srgb_lut();
     let inv_cell = 1.0 / cell as f32;
 
@@ -281,13 +420,8 @@ pub fn render_vfx_flipbook_maps(
     let mut normal = vec![0u8; total_w * total_h * 4];
     let mut motion = vec![0u8; total_w * total_h * 4];
 
-    let frame_layers: Vec<(f32, Vec<PreparedVfxLayer>)> = (0..total_frames)
-        .map(|f| {
-            let t = (f as f32 / total_frames as f32) * dur;
-            (t, prepare_vfx_layers(stack, t))
-        })
-        .collect();
-    let fl_ref = &frame_layers;
+    let frame_samples = prepare_loop_frames(stack, total_frames, dur);
+    let fs_ref = &frame_samples;
 
     let cell_row_bytes = cell * total_w * 4;
     thread::scope(|scope| {
@@ -303,50 +437,44 @@ pub fn render_vfx_flipbook_maps(
                 for cx_idx in 0..cols {
                     let f = ry * cols + cx_idx;
                     let f_next = (f + 1) % total_frames;
-                    let (t, ref layers) = fl_ref[f];
-                    let (t_next, ref layers_next) = fl_ref[f_next];
+                    let fr = &fs_ref[f];
+                    let fr_next = &fs_ref[f_next];
                     let cx = cx_idx * cell;
-                    let mut bolt_rows: Vec<Option<BoltRowCache>> = vec![None; layers.len()];
-                    let mut bolt_rows_next: Vec<Option<BoltRowCache>> = vec![None; layers_next.len()];
+                    let mut bolts_a: Vec<Option<BoltRowCache>> = vec![None; fr.layers_a.len()];
+                    let mut bolts_b: Vec<Option<BoltRowCache>> = vec![None; fr.layers_b.len()];
+                    let mut bolts_na: Vec<Option<BoltRowCache>> = vec![None; fr_next.layers_a.len()];
+                    let mut bolts_nb: Vec<Option<BoltRowCache>> = vec![None; fr_next.layers_b.len()];
 
                     for y in 0..cell {
                         let v = (y as f32 + 0.5) * inv_cell;
-                        for (li, l) in layers.iter().enumerate() {
-                            if matches!(l.pattern, VfxPattern::Bolt) { bolt_rows[li] = Some(eval_bolt_row(l, v, t)); }
+                        for (li, l) in fr.layers_a.iter().enumerate() {
+                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_a[li] = Some(eval_bolt_row(l, v, fr.t_a)); }
                         }
-                        for (li, l) in layers_next.iter().enumerate() {
-                            if matches!(l.pattern, VfxPattern::Bolt) { bolt_rows_next[li] = Some(eval_bolt_row(l, v, t_next)); }
+                        for (li, l) in fr.layers_b.iter().enumerate() {
+                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_b[li] = Some(eval_bolt_row(l, v, fr.t_b)); }
+                        }
+                        for (li, l) in fr_next.layers_a.iter().enumerate() {
+                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_na[li] = Some(eval_bolt_row(l, v, fr_next.t_a)); }
+                        }
+                        for (li, l) in fr_next.layers_b.iter().enumerate() {
+                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_nb[li] = Some(eval_bolt_row(l, v, fr_next.t_b)); }
                         }
                         let row_off = y * total_w;
                         for x in 0..cell {
                             let u = (x as f32 + 0.5) * inv_cell;
-                            let (rgb, a) = eval_prepared_pixel(layers, &bolt_rows, u, v, t);
-                            let (rgb2, a2) = eval_prepared_pixel(layers_next, &bolt_rows_next, u, v, t_next);
+                            let (rgb, a) = eval_loop_pixel(fr, &bolts_a, &bolts_b, u, v);
+                            let (rgb2, a2) = eval_loop_pixel(fr_next, &bolts_na, &bolts_nb, u, v);
+                            let edge_mask = radial_cell_mask(u, v);
                             let lum = (rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114).clamp(0.0, 2.5) * 0.5 + a * 0.5;
                             let lum2 = (rgb2[0] * 0.299 + rgb2[1] * 0.587 + rgb2[2] * 0.114).clamp(0.0, 2.5) * 0.5 + a2 * 0.5;
-                            height_buf[y * cell + x] = lum;
-                            next_h_buf[y * cell + x] = lum2;
+                            height_buf[y * cell + x] = lum * edge_mask;
+                            next_h_buf[y * cell + x] = lum2 * edge_mask;
 
                             let dst = (row_off + cx + x) * 4;
-                            let rad = ((u - 0.5).hypot(v - 0.5) * 2.0).clamp(0.0, 1.0);
-                            let e_lin = 1.0 - ((rad - 0.66) / 0.30).clamp(0.0, 1.0);
-                            let edge_mask = e_lin * e_lin * (3.0 - 2.0 * e_lin);
-                            let out_a = (a * edge_mask).clamp(0.0, 1.0);
-                            if is_add {
-                                alb_strip[dst] = tonemap_u8_lut(rgb[0] * out_a, lut);
-                                alb_strip[dst + 1] = tonemap_u8_lut(rgb[1] * out_a, lut);
-                                alb_strip[dst + 2] = tonemap_u8_lut(rgb[2] * out_a, lut);
-                                alb_strip[dst + 3] = (out_a * 255.0).round() as u8;
-                            } else {
-                                alb_strip[dst] = tonemap_u8_lut(rgb[0], lut);
-                                alb_strip[dst + 1] = tonemap_u8_lut(rgb[1], lut);
-                                alb_strip[dst + 2] = tonemap_u8_lut(rgb[2], lut);
-                                alb_strip[dst + 3] = (out_a * 255.0).round() as u8;
-                            }
+                            write_flipbook_pixel(&mut alb_strip[dst..dst + 4], rgb, a, edge_mask, mode, lut);
                         }
                     }
 
-                    // Average pan hint from active non-mask layers for optical-flow regularization
                     let mut pan_hint = [0.0f32; 2];
                     let mut pan_cnt = 0.0f32;
                     for l in &stack.layers {
@@ -361,7 +489,6 @@ pub fn render_vfx_flipbook_maps(
                         pan_hint[1] /= pan_cnt;
                     }
 
-                    // Derive tangent-space Sobel normal + Horn-Schunck-style gradient motion vector per cell
                     for y in 0..cell {
                         let ym = y.saturating_sub(1);
                         let yp = (y + 1).min(cell - 1);

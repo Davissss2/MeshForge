@@ -51,7 +51,7 @@ pub(super) fn make_rounded_box(w: f32, h: f32, d: f32, bevel: f32, seg: u32) -> 
         }
     }
     m.weld(1e-4);
-    m.project_uv("box", 1.0);
+    super::smart_uv_unwrap(&mut m, 66.0, 0.012);
     m
 }
 

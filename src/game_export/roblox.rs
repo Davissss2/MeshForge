@@ -1,10 +1,11 @@
 use crate::export::{export_glb_ex, export_obj, GlbExportOptions};
-use crate::lod::{generate_metalness_png, ZipBuilder};
+use crate::lod::ZipBuilder;
+use crate::mesh::{bake_mesh_ao_rgba, ensure_outward_winding, generate_pbr_1024_maps, smart_uv_unwrap};
 use crate::scene::SceneEngine;
-use crate::textures::{get_cached_texture_png, hex_to_rgb_f32};
+use crate::textures::{encode_png, hex_to_rgb_f32};
 use crate::vfx::render_vfx_flipbook_maps;
 use super::roblox_anim::{build_keyframe_sequence_item, build_keyframe_sequence_rbxmx};
-use super::{safe_name, xml_escape};
+use super::{safe_name, xml_escape, GameExportOptions};
 
 fn luau_field_key(raw: &str) -> String {
     let s = safe_name(raw);
@@ -15,29 +16,55 @@ fn luau_field_key(raw: &str) -> String {
     }
 }
 
-// --- BUILD ROBLOX STUDIO PACK ---
+// --- BUILD ROBLOX STUDIO PACK (1024px SurfaceAppearance PBR + Smart UV + Optional AO Bake) ---
+#[allow(dead_code)]
 pub fn build_roblox_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
+    build_roblox_pack_ex(engine, asset_name, &GameExportOptions::roblox_default())
+}
+
+pub fn build_roblox_pack_ex(engine: &SceneEngine, asset_name: &str, opts: &GameExportOptions) -> ZipBuilder {
     let name = safe_name(asset_name);
     let mut zip = ZipBuilder::new();
+    let pbr_res = opts.pbr_res.clamp(256, 2048);
 
-    // 1. Roblox-validated GLB (hard <= 18,000 tris/mesh auto-decimation so Roblox 20k limit NEVER fails!) + OBJ fallback
+    // 1. Roblox-validated GLB (<= 18k tris/mesh, outward signed_volume, Smart UV >=55% pack) + OBJ fallback
     let glb = export_glb_ex(engine, &GlbExportOptions { target_engine: "roblox".into(), lod_ratio: 1.0, max_tris: 18000, embed_textures: true });
     zip.add_bytes(format!("{}.glb", name), glb);
     zip.add_text(format!("{}.obj", name), export_obj(engine));
 
-    // 2. Roblox SurfaceAppearance PBR Maps (Color, Normal, Roughness, Metalness)
-    for (mid, mat) in &engine.state.materials {
-        if mid == "default" && mat.texture.is_none() { continue; }
-        let mname = safe_name(mid);
-        zip.add_bytes(format!("Textures/{}_Metalness.png", mname), generate_metalness_png(mat));
-        if let Some(ref rec) = mat.texture {
-            zip.add_bytes(format!("Textures/{}_Color.png", mname), (*get_cached_texture_png(rec, "albedo")).clone());
-            zip.add_bytes(format!("Textures/{}_Normal.png", mname), (*get_cached_texture_png(rec, "normal")).clone());
-            zip.add_bytes(format!("Textures/{}_Roughness.png", mname), (*get_cached_texture_png(rec, "roughness")).clone());
+    // Optional per-material AO bake (`--bake-ao`): merges meshes using each material, runs Smart UV + AO rasterizer
+    let mut mat_ao_rgba: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    if opts.bake_ao {
+        let mut by_mat: std::collections::HashMap<String, crate::mesh::Mesh> = std::collections::HashMap::new();
+        for (o, m, wm) in engine.build_all_meshes() {
+            if m.positions.is_empty() { continue; }
+            let mut world_m = (*m).clone();
+            world_m.transform(wm);
+            ensure_outward_winding(&mut world_m);
+            by_mat.entry(o.material.clone()).or_default().merge(&world_m);
+        }
+        for (mid, mut combined) in by_mat {
+            smart_uv_unwrap(&mut combined, 66.0, 0.008);
+            let ao = bake_mesh_ao_rgba(&combined, pbr_res);
+            let mname = safe_name(&mid);
+            zip.add_bytes(format!("Textures/{}_AO.png", mname), encode_png(pbr_res, pbr_res, &ao));
+            mat_ao_rgba.insert(mid, ao);
         }
     }
 
-    // 3. Roblox ParticleEmitter Grid4x4 Flipbooks (Albedo + Normal + Motion Vector maps)
+    // 2. Full 1024x1024 Roblox SurfaceAppearance PBR Maps (Color, Normal, Roughness, Metalness — NEVER 84B stubs!)
+    for (mid, mat) in &engine.state.materials {
+        if mid == "default" && mat.texture.is_none() && !opts.bake_ao { continue; }
+        let mname = safe_name(mid);
+        let ao_opt = mat_ao_rgba.get(mid).map(|v| v.as_slice());
+        let (col_png, nrm_png, rgh_png, met_png) = generate_pbr_1024_maps(mat, pbr_res, ao_opt);
+        zip.add_bytes(format!("Textures/{}_Color.png", mname), col_png);
+        zip.add_bytes(format!("Textures/{}_Normal.png", mname), nrm_png);
+        zip.add_bytes(format!("Textures/{}_Roughness.png", mname), rgh_png);
+        zip.add_bytes(format!("Textures/{}_Metalness.png", mname), met_png);
+    }
+
+    // 3. Roblox ParticleEmitter Grid4x4 Flipbooks (Neutral #FFFFFF RGBA + Normal + Motion Vector maps, seamless loop)
     for (vid, stack) in &engine.state.vfx_stacks {
         let sname = safe_name(vid);
         let (fb, nrm, mot) = render_vfx_flipbook_maps(stack, 4, 4, 128, stack.duration);

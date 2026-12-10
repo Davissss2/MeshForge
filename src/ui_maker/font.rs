@@ -101,16 +101,28 @@ pub(super) fn text_px_width(text: &str, scale: i32) -> i32 {
     if text.is_empty() { 0 } else { (text.chars().count() as i32 * 6 - 1) * scale.max(1) }
 }
 
+pub(super) fn ttf_px_h(scale: i32) -> f32 {
+    match scale.clamp(1, 6) {
+        1 => 18.0,
+        2 => 22.0,
+        3 => 28.0,
+        4 => 38.0,
+        5 => 48.0,
+        _ => 60.0,
+    }
+}
+
 pub(super) fn styled_text_width(text: &str, scale: i32, font_style: &str) -> i32 {
     if text.is_empty() { return 0; }
-    match font_style {
-        "sans" | "black" | "smooth" | "comic" => {
-            let h = (scale.max(1) * 7) as f32;
-            let total: f32 = text.chars().map(|c| vector_advance(c) * h).sum();
-            total.round() as i32
-        }
-        _ => text_px_width(text, scale),
+    if font_style == "pixel" {
+        return text_px_width(text, scale);
     }
+    let px_h = ttf_px_h(scale);
+    if let Some(ttf) = super::ttf::resolve_ttf_font(font_style) {
+        return ttf.measure_text(text, px_h);
+    }
+    let total: f32 = text.chars().map(|c| vector_advance(c) * px_h).sum();
+    total.round() as i32
 }
 
 /// Polyline strokes in normalized [0..1] x [0..1] glyph box for smooth AA SDF rendering.
@@ -261,6 +273,8 @@ fn draw_vector_text(
         let min_y = (gy0 - pad as f32).floor() as i32;
         let max_y = (gy0 + h + pad as f32).ceil() as i32;
 
+        let fg_luma = (0.2126 * fg[0] as f32 + 0.7152 * fg[1] as f32 + 0.0722 * fg[2] as f32) / 255.0;
+        let use_halo = fg_luma >= 0.42;
         for py in min_y..=max_y {
             let fy = py as f32 + 0.5;
             for px in min_x..=max_x {
@@ -282,11 +296,13 @@ fn draw_vector_text(
                     if cov >= 0.99 {
                         canvas.put(px, py, fg);
                     } else {
-                        let ocov = ((out_r + 0.8 - d) / 1.4).clamp(0.0, 1.0);
-                        canvas.blend(px, py, outline, ocov * 0.85);
+                        if use_halo {
+                            let ocov = ((out_r + 0.8 - d) / 1.4).clamp(0.0, 1.0);
+                            canvas.blend(px, py, outline, ocov * 0.85);
+                        }
                         canvas.blend(px, py, fg, cov);
                     }
-                } else {
+                } else if use_halo {
                     let ocov = ((out_r + 0.8 - d) / 1.4).clamp(0.0, 1.0);
                     canvas.blend(px, py, outline, ocov * 0.85);
                 }
@@ -306,14 +322,21 @@ pub(super) fn draw_styled_text(
     fg: [u8; 3],
     outline: [u8; 3],
 ) {
+    if font_style == "pixel" {
+        super::draw::draw_pixel_text(canvas, x0, y0, text, scale, fg, outline);
+        return;
+    }
+    let px_h = ttf_px_h(scale);
+    if let Some(ttf) = super::ttf::resolve_ttf_font(font_style) {
+        ttf.draw_text(canvas, x0, y0, text, px_h, fg, outline);
+        return;
+    }
     match font_style {
-        "sans" | "smooth" => draw_vector_text(canvas, x0, y0, text, scale, 0.085, fg, outline),
-        "black" | "comic" => draw_vector_text(canvas, x0, y0, text, scale, 0.135, fg, outline),
+        "sans" | "smooth" | "nunito" | "montserrat" | "buildersans" => {
+            draw_vector_text(canvas, x0, y0, text, scale, 0.085, fg, outline);
+        }
         _ => {
-            super::draw::draw_pixel_text(canvas, x0, y0, text, scale, fg, outline);
-            if font_style == "bold" {
-                super::draw::draw_pixel_text(canvas, x0 + (scale / 2).max(1), y0, text, scale, fg, outline);
-            }
+            draw_vector_text(canvas, x0, y0, text, scale, 0.135, fg, outline);
         }
     }
 }

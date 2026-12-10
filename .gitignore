@@ -1,5 +1,6 @@
 /target
 *.exe
+*.exe.old
 *.pdb
 *.log
 out_test/

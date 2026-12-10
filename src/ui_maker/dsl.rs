@@ -7,10 +7,10 @@ use super::types::{
     UiTheme,
 };
 
-pub const UI_COMPACT_SPEC: &str = r#"MeshForge UI Micro-DSL (AI-first, newline or ';' separated, supports auto-layout):
+pub const UI_COMPACT_SPEC: &str = r#"MeshForge UI Micro-DSL (AI-first, newline or ';' separated, supports auto-layout & 9-slice PNG art):
 INIT/GLOBAL:
-  ui [WxH] [format=desktop_16_9|hd_720|mobile_portrait|mobile_landscape|tablet_4_3|square_card|steam_capsule|roblox_thumb] [theme=cyber_hud|roblox_sim|anime_emerald|pixel_armory|rpg_bronze|tactical_dark|pastel_arcade|clean_pro] [title="..."]
-  template <name> | theme <name> | format <fmt> | clear
+  ui [WxH] [mode=hud|modal] [format=desktop_16_9|hd_720|mobile_portrait|mobile_landscape|tablet_4_3|square_card|steam_capsule|roblox_thumb] [theme=cozy_choco|cartoon_sim|anime_jjs|horror_diegetic|cyber_hud|roblox_sim|anime_emerald|pixel_armory|rpg_bronze|tactical_dark|pastel_arcade|clean_pro] [title="..."]
+  template <name> | theme <name> | format <fmt> | mode hud|modal | clear
   header "Title" [sub="..."] [pills="12k:#ffd43b,45:#22d3ee"]
   tabs "Tab1,Tab2,Tab3" [active=0]
   footer [cta="EQUIP"] [sec="SELL"] [stats="ATK:0.8:#ef4444,DEF:0.6:#38bdf8"]
@@ -19,8 +19,8 @@ AUTO-LAYOUT CONTAINERS (no manual child pixel math needed!):
   hstack|vstack <id> [anchor=tl|tc|tr|ml|c|mr|bl|bc|br|fill] [off=dx,dy] [size=w,h] [rect=x,y,w,h] [gap=10] [pad=12] [bg=#top,#bot] [border=#hex] [rad=12] [blur=8] { ... }
   grid <id> cols=4 [anchor=c] [size=w,h] [gap=10] [pad=12] [bg=#top,#bot] { ... }
 WIDGETS (standalone with rect=/anchor= OR inside containers with optional w=/h=/flex=):
-  panel|btn|bar|radial|divider|badge|text|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node <id> ["Text"]
-  attrs: bg=#top[,#bot] border=#hex fg=#hex accent=#hex rad=N cut=N stroke=N skew=N val=0..1 scale=1..6 font=sans|black|pixel|bold pat=studs|stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg icon=gem|coin|robux|star|heart|shield|sword|gear|search|close|crown|lock|check|play|bag|bolt|flame|trophy|plus|minus|arrow_r|arrow_l preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
+  panel|btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node <id> ["Text"]
+  attrs: img="path.png" asset="rbxassetid://..." slice=x0,y0,x1,y1 rpath="HUD.Coins.ValueLabel" active=false bg=#top[,#bot] border=#hex fg=#hex accent=#hex rad=N cut=N stroke=N skew=N val=0..1 scale=1..6 font=nunito|montserrat|buildersans|sans|black|pixel|bold font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
 INCREMENTAL PATCH:
   patch <id> [any attr] | move <id> dx,dy | del <id> | z <id> top|bot|up|down"#;
 
@@ -155,6 +155,21 @@ fn parse_rect_i32(s: &str) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+fn default_anchor_offset(anchor: &str) -> (i32, i32) {
+    match anchor.to_lowercase().as_str() {
+        "c" | "center" | "mid" | "fill" => (0, 0),
+        "tc" | "top_center" | "top" => (0, 24),
+        "bc" | "bot_center" | "bottom_center" | "bottom" => (0, -24),
+        "ml" | "mid_left" | "left" => (24, 0),
+        "mr" | "mid_right" | "right" => (-24, 0),
+        "tl" | "top_left" => (24, 24),
+        "tr" | "top_right" => (-24, 24),
+        "bl" | "bot_left" | "bottom_left" => (24, -24),
+        "br" | "bot_right" | "bottom_right" => (-24, -24),
+        _ => (0, 0),
+    }
+}
+
 fn resolve_anchor(
     anchor: &str,
     off: (i32, i32),
@@ -254,6 +269,31 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "state" => layer.state = v.clone(),
             "align" => layer.align = v.clone(),
             "extra" | "qty" | "placeholder" | "parent" => layer.extra = v.clone(),
+            "img" | "image" | "src" | "image_path" => {
+                layer.image_path = if v.is_empty() || v == "none" { None } else { Some(v.clone()) };
+            }
+            "slice" | "slice_center" | "9slice" => {
+                if let Some((x0, y0, x1, y1)) = parse_rect_i32(v) {
+                    layer.slice_center = Some([x0, y0, x1, y1]);
+                }
+            }
+            "font_path" | "ttf" | "otf" => {
+                layer.font_path = if v.is_empty() || v == "none" { None } else { Some(v.clone()) };
+            }
+            "asset" | "asset_id" | "rbx" => {
+                let norm = if v.chars().all(|c| c.is_ascii_digit()) && !v.is_empty() {
+                    format!("rbxassetid://{}", v)
+                } else {
+                    v.clone()
+                };
+                layer.asset_id = if norm.is_empty() || norm == "none" { None } else { Some(norm) };
+            }
+            "rpath" | "roblox_path" | "target_path" => {
+                layer.roblox_path = if v.is_empty() || v == "none" { None } else { Some(v.clone()) };
+            }
+            "active" => {
+                layer.active = Some(v != "0" && !v.eq_ignore_ascii_case("false"));
+            }
             "visible" => layer.visible = v != "0" && v != "false",
             _ => {}
         }
@@ -301,6 +341,7 @@ fn default_spec() -> UiGridSpec {
         cards: Vec::new(),
         layers: Vec::new(),
         format: Some("hd_720".into()),
+        layout_mode: String::new(),
     }
 }
 
@@ -309,6 +350,7 @@ fn layout_container(
     header_tokens: &[String],
     inner_body: &str,
     box_rect: (i32, i32, i32, i32),
+    is_nested: bool,
     spec: &mut UiGridSpec,
     warnings: &mut Vec<String>,
 ) {
@@ -324,21 +366,26 @@ fn layout_container(
         rw = sz.0;
         rh = sz.1;
     }
-    if let Some(r) = get_attr(&parsed.kv, "rect").and_then(parse_rect_i32) {
+    if is_nested {
+        // Strictly stay within parent container's allocated slot so nested grid/hstack NEVER overflows or collides!
+        rw = rw.min(bw).max(16);
+        rh = rh.min(bh).max(12);
+        rx = bx;
+        ry = by;
+    } else if let Some(r) = get_attr(&parsed.kv, "rect").and_then(parse_rect_i32) {
         rx = r.0; ry = r.1; rw = r.2; rh = r.3;
     } else if let Some(anc) = get_attr(&parsed.kv, "anchor") {
-        let off = get_attr(&parsed.kv, "off").and_then(parse_pair_i32).unwrap_or((24, 24));
+        let off = get_attr(&parsed.kv, "off").and_then(parse_pair_i32).unwrap_or_else(|| default_anchor_offset(anc));
         let (ax, ay, aw, ah) = resolve_anchor(anc, off, rw, rh, bx, by, bw, bh);
         rx = ax; ry = ay; rw = aw; rh = ah;
     } else if let Some(p) = get_attr(&parsed.kv, "pos").and_then(parse_pair_i32) {
         rx = p.0; ry = p.1;
     }
 
-    let pad: i32 = get_attr(&parsed.kv, "pad").and_then(|s| s.parse().ok()).unwrap_or(12).clamp(0, 64);
+    let pad: i32 = get_attr(&parsed.kv, "pad").and_then(|s| s.parse().ok()).unwrap_or(if is_nested { 4 } else { 12 }).clamp(0, 64);
     let gap: i32 = get_attr(&parsed.kv, "gap").and_then(|s| s.parse().ok()).unwrap_or(10).clamp(0, 64);
     let cols: i32 = get_attr(&parsed.kv, "cols").and_then(|s| s.parse().ok()).unwrap_or(3).clamp(1, 12);
 
-    // Emit container backdrop panel if bg/border/blur/text is provided
     let has_chrome = get_attr(&parsed.kv, "bg").is_some()
         || get_attr(&parsed.kv, "bg_top").is_some()
         || get_attr(&parsed.kv, "border").is_some()
@@ -350,7 +397,7 @@ fn layout_container(
         apply_layer_attrs(&mut bg, &parsed);
         bg.x = rx; bg.y = ry; bg.w = rw; bg.h = rh;
         if !bg.text.is_empty() {
-            top_extra = (bg.font_scale as i32 * 7 + 16).min(rh / 3);
+            top_extra = (bg.font_scale as i32 * 9 + 18).min(rh / 3);
         }
         spec.layers.push(bg);
     }
@@ -363,7 +410,6 @@ fn layout_container(
     let iw = (rw - pad * 2).max(16);
     let ih = (rh - pad * 2 - top_extra).max(16);
 
-    // Parse children specs (either nested container or leaf widget)
     struct ChildItem {
         is_container: bool,
         cmd: String,
@@ -382,17 +428,28 @@ fn layout_container(
             if toks.is_empty() { continue; }
             let cmd = toks[0].to_lowercase();
             let pa = parse_attrs(if toks.len() > 2 { &toks[2..] } else { &[] });
-            let req_w = get_attr(&pa.kv, "w").and_then(|s| s.parse().ok());
-            let req_h = get_attr(&pa.kv, "h").and_then(|s| s.parse().ok());
-            let flex = get_attr(&pa.kv, "flex").and_then(|s| s.parse().ok()).unwrap_or(1.0f32).max(0.1);
+            let sz_pair = get_attr(&pa.kv, "size").and_then(parse_pair_i32);
+            let req_w = get_attr(&pa.kv, "w").and_then(|s| s.parse().ok()).or_else(|| sz_pair.map(|p| p.0));
+            let req_h = get_attr(&pa.kv, "h").and_then(|s| s.parse().ok()).or_else(|| sz_pair.map(|p| p.1));
+            // Give nested grids generous default flex based on row count so cards don't get squeezed or overflow
+            let default_flex = if cmd == "grid" {
+                let gcols = get_attr(&pa.kv, "cols").and_then(|s| s.parse::<usize>().ok()).unwrap_or(2).max(1);
+                let gkids = split_statements(&body).len().max(1);
+                let grows = ((gkids + gcols - 1) / gcols).max(1);
+                (grows as f32 * 1.6).max(2.0)
+            } else {
+                1.0f32
+            };
+            let flex = get_attr(&pa.kv, "flex").and_then(|s| s.parse().ok()).unwrap_or(default_flex).max(0.1);
             items.push(ChildItem { is_container: true, cmd, tokens: toks, body, req_w, req_h, flex });
         } else {
             let toks = tokenize_line(&st);
             if toks.is_empty() { continue; }
             let cmd = toks[0].to_lowercase();
             let pa = parse_attrs(if toks.len() > 2 { &toks[2..] } else { &[] });
-            let req_w = get_attr(&pa.kv, "w").and_then(|s| s.parse().ok());
-            let req_h = get_attr(&pa.kv, "h").and_then(|s| s.parse().ok());
+            let sz_pair = get_attr(&pa.kv, "size").and_then(parse_pair_i32);
+            let req_w = get_attr(&pa.kv, "w").and_then(|s| s.parse().ok()).or_else(|| sz_pair.map(|p| p.0));
+            let req_h = get_attr(&pa.kv, "h").and_then(|s| s.parse().ok()).or_else(|| sz_pair.map(|p| p.1));
             let flex = get_attr(&pa.kv, "flex").and_then(|s| s.parse().ok()).unwrap_or(1.0f32).max(0.1);
             items.push(ChildItem { is_container: false, cmd, tokens: toks, body: String::new(), req_w, req_h, flex });
         }
@@ -403,12 +460,28 @@ fn layout_container(
     let mut rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(items.len());
     match kind {
         "hstack" => {
+            let total_gap = gap * (n - 1).max(0);
+            let avail_w = (iw - total_gap).max(n * 16);
             let fixed_w: i32 = items.iter().filter_map(|c| c.req_w).sum();
+            let flex_cnt = items.iter().filter(|c| c.req_w.is_none()).count() as i32;
+            let flex_reserve = flex_cnt * 24;
+            let fixed_scale = if fixed_w > 0 && fixed_w + flex_reserve > avail_w {
+                ((avail_w - flex_reserve).max(16) as f32) / (fixed_w as f32)
+            } else {
+                1.0
+            };
+            let scaled_fixed: i32 = items.iter().filter_map(|c| c.req_w).map(|w| ((w as f32 * fixed_scale).round() as i32).max(16)).sum();
             let flex_sum: f32 = items.iter().filter(|c| c.req_w.is_none()).map(|c| c.flex).sum::<f32>().max(0.1);
-            let rem_w = (iw - gap * (n - 1) - fixed_w).max(16);
+            let rem_w = (avail_w - scaled_fixed).max(16);
             let mut cx = ix;
-            for c in &items {
-                let cw = c.req_w.unwrap_or_else(|| ((rem_w as f32) * (c.flex / flex_sum)).round() as i32).max(16);
+            for (idx, c) in items.iter().enumerate() {
+                let mut cw = match c.req_w {
+                    Some(rw_i) => ((rw_i as f32 * fixed_scale).round() as i32).max(16),
+                    None => ((rem_w as f32) * (c.flex / flex_sum)).round().max(16.0) as i32,
+                };
+                if idx + 1 == items.len() && cx + cw > ix + iw {
+                    cw = (ix + iw - cx).max(16);
+                }
                 let ch = c.req_h.unwrap_or(ih).min(ih).max(12);
                 let cy = iy + (ih - ch) / 2;
                 rects.push((cx, cy, cw, ch));
@@ -416,12 +489,28 @@ fn layout_container(
             }
         }
         "vstack" => {
+            let total_gap = gap * (n - 1).max(0);
+            let avail_h = (ih - total_gap).max(n * 16);
             let fixed_h: i32 = items.iter().filter_map(|c| c.req_h).sum();
+            let flex_cnt = items.iter().filter(|c| c.req_h.is_none()).count() as i32;
+            let flex_reserve = flex_cnt * 32;
+            let fixed_scale = if fixed_h > 0 && fixed_h + flex_reserve > avail_h {
+                ((avail_h - flex_reserve).max(16) as f32) / (fixed_h as f32)
+            } else {
+                1.0
+            };
+            let scaled_fixed: i32 = items.iter().filter_map(|c| c.req_h).map(|h| ((h as f32 * fixed_scale).round() as i32).max(14)).sum();
             let flex_sum: f32 = items.iter().filter(|c| c.req_h.is_none()).map(|c| c.flex).sum::<f32>().max(0.1);
-            let rem_h = (ih - gap * (n - 1) - fixed_h).max(16);
+            let rem_h = (avail_h - scaled_fixed).max(16);
             let mut cy = iy;
-            for c in &items {
-                let ch = c.req_h.unwrap_or_else(|| ((rem_h as f32) * (c.flex / flex_sum)).round() as i32).max(12);
+            for (idx, c) in items.iter().enumerate() {
+                let mut ch = match c.req_h {
+                    Some(rh_i) => ((rh_i as f32 * fixed_scale).round() as i32).max(14),
+                    None => ((rem_h as f32) * (c.flex / flex_sum)).round().max(14.0) as i32,
+                };
+                if idx + 1 == items.len() && cy + ch > iy + ih {
+                    ch = (iy + ih - cy).max(14);
+                }
                 let cw = c.req_w.unwrap_or(iw).min(iw).max(16);
                 rects.push((ix, cy, cw, ch));
                 cy += ch + gap;
@@ -442,20 +531,28 @@ fn layout_container(
 
     for (item, crect) in items.into_iter().zip(rects.into_iter()) {
         if item.is_container && matches!(item.cmd.as_str(), "hstack" | "vstack" | "grid") {
-            layout_container(&item.cmd, &item.tokens, &item.body, crect, spec, warnings);
+            layout_container(&item.cmd, &item.tokens, &item.body, crect, true, spec, warnings);
         } else if let Some(wkind) = canonical_widget_kind(&item.cmd) {
             let wid = item.tokens.get(1).map(|s| unquote(s)).unwrap_or_else(|| format!("{}_{}", wkind, spec.layers.len() + 1));
             let pa = parse_attrs(if item.tokens.len() > 2 { &item.tokens[2..] } else { &[] });
             let mut layer = UiLayer::new(&wid, wkind, crect.0, crect.1, crect.2, crect.3);
             apply_layer_attrs(&mut layer, &pa);
-            // Keep container-computed bounds unless explicit rect/pos was set
+            // Always honor container-allocated slot unless explicit rect/pos was set, and clamp size to slot!
             if get_attr(&pa.kv, "rect").is_none() && get_attr(&pa.kv, "pos").is_none() {
                 layer.x = crect.0;
                 layer.y = crect.1;
             }
-            if get_attr(&pa.kv, "rect").is_none() && get_attr(&pa.kv, "size").is_none() {
-                if get_attr(&pa.kv, "w").is_none() { layer.w = crect.2; }
-                if get_attr(&pa.kv, "h").is_none() { layer.h = crect.3; }
+            if get_attr(&pa.kv, "rect").is_none() {
+                layer.w = if get_attr(&pa.kv, "w").is_some() || get_attr(&pa.kv, "size").is_some() {
+                    layer.w.min(crect.2).max(12)
+                } else {
+                    crect.2
+                };
+                layer.h = if get_attr(&pa.kv, "h").is_some() || get_attr(&pa.kv, "size").is_some() {
+                    layer.h.min(crect.3).max(12)
+                } else {
+                    crect.3
+                };
             }
             spec.layers.push(layer);
         } else {
@@ -480,7 +577,7 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
             let cmd = toks[0].to_lowercase();
             if matches!(cmd.as_str(), "hstack" | "vstack" | "grid") {
                 let (cw, ch) = compute_ui_dimensions(spec);
-                layout_container(&cmd, &toks, body, (0, 0, cw as i32, ch as i32), spec, &mut warnings);
+                layout_container(&cmd, &toks, body, (0, 0, cw as i32, ch as i32), false, spec, &mut warnings);
                 continue;
             }
         }
@@ -513,6 +610,9 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
                 if let Some(title) = get_attr(&pa.kv, "title") {
                     spec.title = title.into();
                 }
+                if let Some(lm) = get_attr(&pa.kv, "layout").or_else(|| get_attr(&pa.kv, "mode")) {
+                    spec.layout_mode = lm.to_lowercase();
+                }
                 if let Some(cols) = get_attr(&pa.kv, "cols").and_then(|s| s.parse().ok()) {
                     spec.cols = cols;
                 }
@@ -521,6 +621,11 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
                 }
                 if get_attr(&pa.kv, "clear").is_some() {
                     spec.layers.clear(); spec.cards.clear();
+                }
+            }
+            "layout" | "mode" => {
+                if let Some(lm) = rest.first().map(|s| unquote(s).to_lowercase()) {
+                    spec.layout_mode = lm;
                 }
             }
             "template" => {
@@ -661,7 +766,7 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
                     let mut layer = UiLayer::new(&wid, wkind, 32, 32, 220, 64);
                     apply_layer_attrs(&mut layer, &pa);
                     if let Some(anc) = get_attr(&pa.kv, "anchor") {
-                        let off = get_attr(&pa.kv, "off").and_then(parse_pair_i32).unwrap_or((24, 24));
+                        let off = get_attr(&pa.kv, "off").and_then(parse_pair_i32).unwrap_or_else(|| default_anchor_offset(anc));
                         let (ax, ay, aw, ah) = resolve_anchor(anc, off, layer.w, layer.h, 0, 0, cw as i32, ch as i32);
                         layer.x = ax; layer.y = ay; layer.w = aw; layer.h = ah;
                     }
