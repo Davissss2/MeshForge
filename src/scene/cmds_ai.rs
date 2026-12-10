@@ -717,9 +717,22 @@ impl SceneEngine {
                     cur_pos.push(p);
                     min_y_overall = min_y_overall.min(p.y);
                     let low = b.name.to_lowercase();
-                    let is_foot = low.contains("foot") || low.contains("lower_l") || low.contains("lower_r");
-                    if is_foot && p.y < rig.origin[1] - 0.04 {
-                        pen_bones.insert(format!("{}:{} (y={:.2} @ {:.2}s)", rid, b.name, p.y, t));
+                    let is_r6_leg = low == "left leg" || low == "right leg";
+                    let is_foot = is_r6_leg || low.contains("foot") || low.contains("lower_l") || low.contains("lower_r");
+                    let sole_y = if is_r6_leg {
+                        let drop = (b.head[1] - rig.origin[1]).max(0.0);
+                        let mut my = f32::MAX;
+                        for &sx in &[-0.17f32, 0.17] {
+                            for &sz in &[-0.17f32, 0.17] {
+                                my = my.min(wpose[bi].transform_point(Vec3::new(sx, -drop, sz)).y);
+                            }
+                        }
+                        my
+                    } else {
+                        p.y
+                    };
+                    if is_foot && sole_y < rig.origin[1] - 0.04 {
+                        pen_bones.insert(format!("{}:{} (y={:.2} @ {:.2}s)", rid, b.name, sole_y, t));
                     }
                     if let Some(ref pp) = prev_pos {
                         let d = p - pp[bi];

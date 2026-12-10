@@ -1,12 +1,71 @@
 mod godot_unreal;
 mod roblox;
 mod roblox_anim;
+mod roblox_model;
+mod roblox_plugin;
+mod roblox_vfx;
 mod shaders;
 
 pub use godot_unreal::{build_godot_pack, build_unreal_pack};
 pub use roblox::build_roblox_pack;
+pub use roblox_anim::{build_keyframe_sequence_rbxmx, build_roblox_anim_luau};
+pub use roblox_model::export_scene_roblox_model_luau;
+pub use roblox_plugin::build_unified_roblox_plugin_luau;
+pub use roblox_vfx::export_scene_roblox_vfx_luau;
 #[cfg(test)]
 pub use shaders::generate_unreal_vfx_hlsl;
+
+/// Resolve active (or named) clip + primary rig from a SceneEngine and compile a self-contained Roblox Luau importer.
+pub fn export_scene_roblox_anim_luau(
+    engine: &SceneEngine,
+    clip_name: Option<&str>,
+    fps: f32,
+    looping: bool,
+    target_npc: &str,
+    auto_play: bool,
+) -> Result<(String, String), String> {
+    let rig = engine
+        .state
+        .rigs
+        .values()
+        .next()
+        .ok_or_else(|| "Scene has no rig (add e.g. `rig r r6` or `preset roblox_r6`)".to_string())?;
+    let wanted = clip_name
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&engine.state.timeline.active_clip);
+    let clip = engine
+        .state
+        .clips
+        .get(wanted)
+        .or_else(|| engine.state.clips.values().next())
+        .ok_or_else(|| "Scene has no animation clip (add e.g. `anim_preset r dance`)".to_string())?;
+    let luau = build_roblox_anim_luau(rig, clip, fps, looping, target_npc, auto_play);
+    Ok((clip.name.clone(), luau))
+}
+
+/// Resolve active (or named) clip + primary rig from a SceneEngine and compile a standalone Roblox `.rbxmx` KeyframeSequence.
+pub fn export_scene_roblox_anim_rbxmx(
+    engine: &SceneEngine,
+    clip_name: Option<&str>,
+    fps: f32,
+) -> Result<(String, String), String> {
+    let rig = engine
+        .state
+        .rigs
+        .values()
+        .next()
+        .ok_or_else(|| "Scene has no rig".to_string())?;
+    let wanted = clip_name
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&engine.state.timeline.active_clip);
+    let clip = engine
+        .state
+        .clips
+        .get(wanted)
+        .or_else(|| engine.state.clips.values().next())
+        .ok_or_else(|| "Scene has no animation clip".to_string())?;
+    Ok((clip.name.clone(), build_keyframe_sequence_rbxmx(rig, clip, fps)))
+}
 
 use serde_json::json;
 use std::fs;

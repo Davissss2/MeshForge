@@ -16,6 +16,10 @@ description: >-
 - `meshforge ui-grid [template|spec.json] [-o out.png] [--audit] [--gif anim.gif] [--assets "k=id,k2=decal:123" | --assets-json map.json] [--roblox import.luau|-] [--roblox-rbxmx out.rbxmx] [--roblox-plugin plugin.luau] [--theme roblox_sim|anime_emerald|...] [--zip pack.zip]`: Headless Figma-style Game UI composer, WCAG contrast/overlap auditor, animated GIF89a preview, compact zero-manual-Luau Roblox importer (`--roblox -` writes to stdout; `decal:<id>` auto-resolves inside Studio), and multi-engine ZIP pack.
 - `meshforge ui-dsl "<dsl>" [-o out.png] [--audit] [--assets ...] [--roblox out.luau|-] [--roblox-rbxmx out.rbxmx]`: Compact UI Micro-DSL compiler with identical `--audit`, `--assets`, and Roblox export flags.
 - `meshforge roblox-push <template|spec.json|file.png|file.glb> [--out import.luau] [--api-key KEY] [--creator-id ID] [--group]`: Direct Roblox Open Cloud Assets API v1 uploader (content-hash deduplicated in `.meshforge_roblox_cache.json`) injecting real `rbxassetid://` URLs into responsive animated `roblox_import.luau`.
+- `meshforge roblox-anim [-i in.mforge | --preset roblox_r6 | --dsl "<dsl>"] [--anim dance|combo|slash|walk|run|jump|wave] [--clip name] [--target Noob] [--fps 30] [--loop 1] [-o anim_import.luau|-] [--rbxmx anim.rbxmx] [--filmstrip preview.png] [--gif preview.gif]`: 1-command Roblox Studio R6/R15/Custom animation exporter (auto `Motor6D` `C0.Rotation` retargeting, genuine `AnimSaves` `KeyframeSequence` + `KeyframeMarker`s + `MeshForgeAnimPlayer` runtime Script).
+- `meshforge roblox-vfx [aura|fireball|slash|portal|lightning|heal | -i in.mforge] [--target Noob] [--texture rbxassetid://...|decal:123] [--scale 1.0] [--flipbook out.png] [-o vfx_import.luau|-]`: 1-command Roblox Studio multi-layer VFX exporter (`Grid4x4` Flipbook + `VelocityParallel` sparks + `GroundAuraRing` + orbiting `Beam`s + `PointLight` + Client controller).
+- `meshforge roblox-model [--preset sword | -i in.mforge | --dsl "<dsl>"] [--name RunicSword] [--target Noob] [--attach "Right Arm"] [--scale 1.0] [--preview out.png] [-o model_import.luau|-]`: 1-command Roblox Studio 3D Model exporter (hybrid native Parts + `EditableMesh`/`CreateMeshPartAsync`, PBR material map, auto-weld & optional NPC hand equip).
+- `meshforge roblox-plugin [-o docs/MeshForgeStudioBridge.luau]`: Generates the unified 4-in-1 Roblox Studio Bridge Plugin (UI + Anim + VFX + 3D Models + Live Auto-Sync).
 - `meshforge spritesheet [-i in.mforge | --preset hero_rig] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]`: Parallel animated clip spritesheet or 360 turntable PNG (alpha transparent by default).
 - `meshforge gif [-i in.mforge | --preset hero_rig] [-o loop.gif] [--res 360] [--frames 20] [--fps 15] [--turntable]`: Pure-Rust GIF89a LZW animated loop or 360 turntable (0 deps).
 - `meshforge export-game <godot|unreal|roblox> [-i in.mforge | --preset hero_rig] -o <pack.zip|dir>`: Complete engine asset bundle.
@@ -33,7 +37,7 @@ description: >-
 - `GET /api/tex?r=<recipe>&map=albedo|normal|roughness`: Cached procedural PNG map.
 - `GET /api/render.png?res=512&h=384` | `/api/render-sheet.png?res=640` | `/api/pathtrace.png?res=512&h=384&samples=32`.
 - `GET/POST /api/icon.png?preset=armory_263&res=224&yaw=0&pitch=0`: Cached transparent-alpha 3D icon PNG (supports `?dsl=...` or POST body DSL).
-- `GET /api/anim/spritesheet.png?cols=4&rows=2&cell=192&alpha=1&turntable=0` | `GET /api/anim/loop.gif?res=360&frames=20&fps=15&turntable=0`.
+- `GET /api/anim/spritesheet.png?cols=4&rows=2&cell=192&alpha=1&turntable=0` | `GET /api/anim/loop.gif?res=360&frames=20&fps=15&turntable=0` | `GET /api/anim/roblox.luau?preset=roblox_r6&anim=dance&target=Noob` | `GET /api/vfx/roblox.luau?template=aura&target=Noob` | `GET /api/model/roblox.luau?preset=sword&target=Noob&attach=Right%20Arm` | `GET /api/roblox/plugin.luau` | `GET /api/roblox/version`.
 - `POST /api/import?name=mesh.glb`: Direct Drag & Drop `.glb`/`.obj` import into live scene.
 - `GET /api/audit`: Spatial scene audit JSON (floating objects, out-of-camera objects, Roblox 20k-tri budget + fix hints).
 - `GET/POST /api/library` (`?name=...`): Local prefab/UI library in `./library/`.
@@ -42,7 +46,16 @@ description: >-
 
 ## MCP Server (`src/mcp.rs`)
 - Protocol: `2024-11-05` JSON-RPC 2.0 over line-delimited stdio (`handle_rpc_line` with `-32700` parse / `-32601` unknown method errors, cached `tools_list()`).
-- Tools (16): `scene_exec`, `scene_state`, `scene_texture`, `scene_preset`, `scene_export`, `scene_render`, `scene_vfx_flipbook`, `scene_export_game`, `scene_ui_grid`, `roblox_ui_export` (accepts `assets` JSON/CSV map + pushes `/api/ui/assets` to `--live`), `roblox_upload_asset`, `scene_spritesheet`, `scene_gif`, `scene_audit` (detects `unbound_animated` rig parts!), `scene_diff`, `scene_spec`.
+- Tools (19): `scene_exec`, `scene_state`, `scene_texture`, `scene_preset`, `scene_export`, `scene_render`, `scene_vfx_flipbook`, `scene_export_game`, `scene_ui_grid`, `roblox_ui_export` (accepts `assets` JSON/CSV map + pushes `/api/ui/assets` to `--live`), `roblox_anim_export`, `roblox_vfx_export`, `roblox_model_export`, `roblox_upload_asset`, `scene_spritesheet`, `scene_gif`, `scene_audit`, `scene_diff`, `scene_spec`.
+- **Zero-Token Live Studio Bridge (All 4 Asset Types in ONE Plugin)**:
+  1. Run `meshforge ui --no-open` (port `3131`) and install ONE plugin: copy `docs/MeshForgeStudioBridge.luau` to `%LOCALAPPDATA%\Roblox\Plugins\MeshForgeStudioBridge.luau` (and enable `Game Settings -> Security -> Allow HTTP Requests`).
+  2. **UI, Anim, VFX & 3D Models** all pull directly over `127.0.0.1:3131` with 1 click or Live Auto-Sync (`GET /api/roblox/version`) — or from AI via a single ~25-token line:
+     `loadstring(game:GetService("HttpService"):GetAsync("http://127.0.0.1:3131/api/<ui|anim|vfx|model>/roblox.luau?..."))()`
+  3. **Built-in Roblox Safeguards (already automated in Rust)**:
+     - **UI**: `--assets` / `decal:<id>` auto-resolution, `Asset_*` tab icon swapping, WCAG `--audit`.
+     - **Anim**: Automatic R6/R15/Custom `Motor6D.C0.Rotation` retargeting (`rc0:Inverse() * charCF * rc0`) + **8-corner Ground-Plane Foot-Clamp** (0.00 studs underground foot clipping) + genuine `AnimSaves` `KeyframeSequence` + `MeshForgeAnimPlayer`.
+     - **VFX**: Radial-alpha `Grid4x4` flipbooks (zero square quad borders) + calibrated non-whiteout additive lighting + `VelocityParallel` sparks + orbiting `Beam`s + `PointLight`.
+     - **3D Models**: Native Parts (`Block`/`Ball`/`Cylinder`/`Wedge`) + `AssetService:CreateEditableMesh()` / `CreateMeshPartAsync` (`DoubleSided=true`, `_G._MF_EDITABLE_MESHES` keepalive + `MeshForgeMeshHydrator` Client Script so geometry persists in Edit & Play mode).
 - **Automation-First / Zero-Manual-Patch Rule**: Never hand-patch exported engine scripts (Roblox Luau, Godot, Unity, Unreal) per task. When testing reveals an export defect or manual bottleneck, fix and automate the Rust exporter/CLI/HTTP/MCP once so future runs take 1 command and minimal tokens.
 - **Strict `--live` proxy**: When `--live <host:port>` is passed, returns explicit `isError: true` if Studio is unreachable (no silent local fallback split-brain).
 

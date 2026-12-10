@@ -584,7 +584,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         assert!(rbxmx.contains("CanvasGroup") && rbxmx.contains("UIAnimator"));
 
         let plugin = crate::ui_maker::build_roblox_studio_plugin_luau();
-        assert!(plugin.contains("CreateToolbar") && plugin.contains("/api/ui/roblox.luau") && plugin.contains("/api/ui/version"));
+        assert!(plugin.contains("CreateToolbar") && plugin.contains("/api/ui/roblox.luau") && plugin.contains("/api/roblox/version"));
 
         let zip = crate::ui_maker::export_ui_pack_zip(&spec);
         let ztxt = String::from_utf8_lossy(&zip);
@@ -1072,4 +1072,29 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         assert!(blended.hitstops.is_empty(), "blended clip must not duplicate baked hitstops");
         let end_v = blended.sample_target("b", "pos", 1.0).unwrap();
         assert!((end_v[0] - 0.9).abs() < 1e-3, "blend_clips final frame must bake single 0.1s hitstop (0.9) without wrapping to 0.0, got {:?}", end_v);
+
+        // 8. Native Roblox R6 rig + 1-command Luau anim importer (C0 retargeting + KeyframeSequence + MeshForgeAnimPlayer)
+        let mut r6eng = SceneEngine::empty();
+        let r6rep = r6eng.exec("preset roblox_r6");
+        assert!(r6rep.ok && r6rep.errors.is_empty(), "roblox_r6 errors: {:?}", r6rep.errors);
+        let (cname, anim_luau) = crate::game_export::export_scene_roblox_anim_luau(&r6eng, None, 24.0, true, "Noob", true).unwrap();
+        assert_eq!(cname, "dance");
+        assert!(anim_luau.contains("KeyframeSequence") && anim_luau.contains("rc0:Inverse() * charCF * rc0") && anim_luau.contains("MeshForgeAnimPlayer"));
+        assert!(anim_luau.contains("[\"Left Arm\"]") && anim_luau.contains("[\"Right Arm\"]") && anim_luau.contains("[\"Torso\"]"));
+        // Verify Ground-Plane Foot-Clamp lifts Torso cleanly so no Torso Y drops negative on stiff R6 dance
+        assert!(!anim_luau.contains("[\"Torso\"]={-0.1785,-0.2499"), "R6 dance Torso must never sink -0.25 studs underground");
+
+        // 9. 1-command Roblox VFX, 3D Model & Unified 4-in-1 Studio Bridge Plugin compilers
+        let (vname, vfx_luau) = crate::game_export::export_scene_roblox_vfx_luau(&r6eng, Some("fireball"), "Noob", "decal:12345", [0.0, 4.0, 0.0], 1.0);
+        assert_eq!(vname, "fireball");
+        assert!(vfx_luau.contains("CoreFlipbook") && vfx_luau.contains("EnergySparks") && vfx_luau.contains("EnergyRibbonA") && vfx_luau.contains("resolveImg"));
+
+        let mut sw_eng = SceneEngine::empty();
+        sw_eng.exec("preset sword");
+        let (mname, mdl_luau) = crate::game_export::export_scene_roblox_model_luau(&sw_eng, "RunicSword", "Noob", "Right Arm", [0.0, 0.5, 0.0], 0.85);
+        assert_eq!(mname, "RunicSword");
+        assert!(mdl_luau.contains("CreateEditableMesh") && mdl_luau.contains("WeldConstraint") && mdl_luau.contains("Right Arm"));
+
+        let plugin_src = crate::game_export::build_unified_roblox_plugin_luau();
+        assert!(plugin_src.contains("MeshForge Studio Bridge") && plugin_src.contains("/api/ui/roblox.luau") && plugin_src.contains("/api/anim/roblox.luau") && plugin_src.contains("/api/vfx/roblox.luau") && plugin_src.contains("/api/model/roblox.luau"));
     }

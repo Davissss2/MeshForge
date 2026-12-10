@@ -328,16 +328,20 @@ pub fn render_vfx_flipbook_maps(
                             next_h_buf[y * cell + x] = lum2;
 
                             let dst = (row_off + cx + x) * 4;
+                            let rad = ((u - 0.5).hypot(v - 0.5) * 2.0).clamp(0.0, 1.0);
+                            let e_lin = 1.0 - ((rad - 0.66) / 0.30).clamp(0.0, 1.0);
+                            let edge_mask = e_lin * e_lin * (3.0 - 2.0 * e_lin);
+                            let out_a = (a * edge_mask).clamp(0.0, 1.0);
                             if is_add {
-                                alb_strip[dst] = tonemap_u8_lut(rgb[0] * a, lut);
-                                alb_strip[dst + 1] = tonemap_u8_lut(rgb[1] * a, lut);
-                                alb_strip[dst + 2] = tonemap_u8_lut(rgb[2] * a, lut);
-                                alb_strip[dst + 3] = 255;
+                                alb_strip[dst] = tonemap_u8_lut(rgb[0] * out_a, lut);
+                                alb_strip[dst + 1] = tonemap_u8_lut(rgb[1] * out_a, lut);
+                                alb_strip[dst + 2] = tonemap_u8_lut(rgb[2] * out_a, lut);
+                                alb_strip[dst + 3] = (out_a * 255.0).round() as u8;
                             } else {
                                 alb_strip[dst] = tonemap_u8_lut(rgb[0], lut);
                                 alb_strip[dst + 1] = tonemap_u8_lut(rgb[1], lut);
                                 alb_strip[dst + 2] = tonemap_u8_lut(rgb[2], lut);
-                                alb_strip[dst + 3] = (a * 255.0).round() as u8;
+                                alb_strip[dst + 3] = (out_a * 255.0).round() as u8;
                             }
                         }
                     }

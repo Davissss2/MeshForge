@@ -7,9 +7,20 @@ fn resolve_semantic_bone(logical: &str, bone_names: &[String]) -> Option<String>
     if bone_names.iter().any(|n| n == logical) {
         return Some(logical.to_string());
     }
+    let is_r6 = bone_names.iter().any(|n| n == "Torso") && bone_names.iter().any(|n| n == "Left Arm");
     let is_r15 = bone_names.iter().any(|n| n == "LowerTorso");
     let is_mixamo = bone_names.iter().any(|n| n.starts_with("mixamorig:"));
-    let candidate = if is_r15 {
+    let candidate = if is_r6 {
+        match logical {
+            "hips" => "Torso",
+            "head" => "Head",
+            "upper_arm_l" => "Left Arm",
+            "upper_arm_r" => "Right Arm",
+            "thigh_l" => "Left Leg",
+            "thigh_r" => "Right Leg",
+            _ => return None,
+        }
+    } else if is_r15 {
         match logical {
             "hips" => "LowerTorso",
             "spine" | "chest" => "UpperTorso",
@@ -356,6 +367,9 @@ pub fn build_rig_anim_preset_for(rig_id: &str, preset: &str, bone_names: &[Strin
             k(&mut clip, "upper_arm_r", "rot", &[(0.0, [-30.0, 10.0, 24.0], "smooth"), (0.20, [-130.0, -40.0, 48.0], "ease_in"), (0.42, [42.0, 72.0, -42.0], "snap"), (1.00, [-50.0, -68.0, 58.0], "snap"), (1.46, [-165.0, 0.0, 12.0], "ease_out"), (1.78, [58.0, 14.0, -16.0], "snap"), (2.4, [-30.0, 10.0, 24.0], "smooth")]);
             k(&mut clip, "lower_arm_r", "rot", &[(0.0, [-42.0, 0.0, 0.0], "smooth"), (0.42, [-10.0, 0.0, 0.0], "snap"), (1.00, [-20.0, 0.0, 0.0], "snap"), (1.46, [-55.0, 0.0, 0.0], "ease_out"), (1.78, [-8.0, 0.0, 0.0], "snap"), (2.4, [-42.0, 0.0, 0.0], "smooth")]);
             k(&mut clip, "upper_arm_l", "rot", &[(0.0, [-20.0, -10.0, -18.0], "smooth"), (0.42, [38.0, -28.0, -48.0], "snap"), (1.00, [-40.0, 32.0, -28.0], "snap"), (1.46, [-145.0, 0.0, -20.0], "ease_out"), (1.78, [44.0, 0.0, -32.0], "snap"), (2.4, [-20.0, -10.0, -18.0], "smooth")]);
+            k(&mut clip, "head", "rot", &[(0.0, [-4.0, 20.0, 0.0], "smooth"), (0.42, [-8.0, -34.0, 0.0], "snap"), (1.00, [-6.0, 36.0, 0.0], "snap"), (1.46, [-16.0, 0.0, 0.0], "ease_out"), (1.78, [14.0, -12.0, 0.0], "snap"), (2.4, [-4.0, 20.0, 0.0], "smooth")]);
+            k(&mut clip, "thigh_l", "rot", &[(0.0, [-14.0, 0.0, 0.0], "smooth"), (0.42, [-38.0, 0.0, -6.0], "snap"), (1.00, [26.0, 0.0, 0.0], "snap"), (1.46, [-42.0, 0.0, 0.0], "ease_out"), (1.78, [-46.0, 0.0, -8.0], "snap"), (2.4, [-14.0, 0.0, 0.0], "smooth")]);
+            k(&mut clip, "thigh_r", "rot", &[(0.0, [14.0, 0.0, 0.0], "smooth"), (0.42, [28.0, 0.0, 6.0], "snap"), (1.00, [-36.0, 0.0, 0.0], "snap"), (1.46, [18.0, 0.0, 0.0], "ease_out"), (1.78, [34.0, 0.0, 8.0], "snap"), (2.4, [14.0, 0.0, 0.0], "smooth")]);
             clip.add_event(0.36, "spawn_vfx", "slash_1");
             clip.add_event(0.94, "spawn_vfx", "slash_2");
             clip.add_event(1.72, "spawn_vfx", "impact_finisher");
@@ -395,6 +409,24 @@ pub fn build_rig_anim_preset_for(rig_id: &str, preset: &str, bone_names: &[Strin
             clip.add_event(0.32, "play_sfx", "jump_launch");
             clip.add_event(1.08, "play_sfx", "land_impact");
             clip.add_event(1.08, "cam_shake", "0.10,0.22");
+        }
+        "dance" | "emote" => {
+            clip.duration = 1.6;
+            let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3])]| {
+                for &(t, v) in pts { clip.set_key(&b(bone), prop, t, v, "spline"); }
+            };
+            // Grounded groove: planted foot stays flush on floor (y >= 0), alternating leg step/kick, hop on beat 4
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, 0.0, 0.0]), (0.2, [0.04, 0.02, 0.0]), (0.4, [0.02, 0.06, 0.0]), (0.6, [-0.04, 0.02, 0.0]), (0.8, [-0.02, 0.06, 0.0]), (1.0, [0.04, 0.02, 0.0]), (1.2, [0.0, 0.22, 0.0]), (1.4, [-0.03, 0.02, 0.0]), (1.6, [0.0, 0.0, 0.0])]);
+            k(&mut clip, "hips", "rot", &[(0.0, [0.0, -12.0, -5.0]), (0.4, [3.0, 12.0, 6.0]), (0.8, [0.0, -12.0, -6.0]), (1.2, [-6.0, 16.0, 6.0]), (1.6, [0.0, -12.0, -5.0])]);
+            k(&mut clip, "head", "rot", &[(0.0, [-6.0, 12.0, 10.0]), (0.4, [8.0, -12.0, -10.0]), (0.8, [-6.0, 12.0, 10.0]), (1.2, [-12.0, -14.0, -8.0]), (1.6, [-6.0, 12.0, 10.0])]);
+            k(&mut clip, "upper_arm_l", "rot", &[(0.0, [-135.0, 0.0, -32.0]), (0.4, [-32.0, 0.0, -18.0]), (0.8, [-142.0, 0.0, -38.0]), (1.2, [-158.0, 0.0, -24.0]), (1.6, [-135.0, 0.0, -32.0])]);
+            k(&mut clip, "upper_arm_r", "rot", &[(0.0, [-32.0, 0.0, 18.0]), (0.4, [-138.0, 0.0, 34.0]), (0.8, [-32.0, 0.0, 18.0]), (1.2, [-158.0, 0.0, 24.0]), (1.6, [-32.0, 0.0, 18.0])]);
+            k(&mut clip, "thigh_l", "rot", &[(0.0, [-26.0, 0.0, 8.0]), (0.4, [4.0, 0.0, 3.0]), (0.8, [-30.0, 0.0, 10.0]), (1.2, [-22.0, 0.0, 12.0]), (1.6, [-26.0, 0.0, 8.0])]);
+            k(&mut clip, "thigh_r", "rot", &[(0.0, [4.0, 0.0, -3.0]), (0.4, [-28.0, 0.0, -10.0]), (0.8, [4.0, 0.0, -3.0]), (1.2, [-22.0, 0.0, -12.0]), (1.6, [4.0, 0.0, -3.0])]);
+            clip.add_event(0.2, "beat", "1");
+            clip.add_event(0.6, "beat", "2");
+            clip.add_event(1.0, "beat", "3");
+            clip.add_event(1.2, "beat", "jump");
         }
         "wave" => {
             clip.duration = 1.6;

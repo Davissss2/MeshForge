@@ -62,6 +62,22 @@ impl RigDef {
         new_rig(id, origin, bones, 2.8)
     }
 
+    // Exact Roblox R6 Avatar Skeleton (HumanoidRootPart -> Torso + 5 limbs, 1:1 5-stud Roblox R6 ratios)
+    pub fn r6(id: &str, height: f32, origin: [f32; 3]) -> Self {
+        let s = (height / 1.8).max(0.2);
+        let p = |x: f32, y: f32, z: f32| [origin[0] + x * s, origin[1] + y * s, origin[2] + z * s];
+        let bones = vec![
+            make_bone("HumanoidRootPart", None, p(0.0, 1.08, 0.0), p(0.0, 1.14, 0.0)),
+            make_bone("Torso", Some("HumanoidRootPart"), p(0.0, 1.08, 0.0), p(0.0, 1.44, 0.0)),
+            make_bone("Head", Some("Torso"), p(0.0, 1.44, 0.0), p(0.0, 1.80, 0.0)),
+            make_bone("Left Arm", Some("Torso"), p(0.36, 1.26, 0.0), p(0.54, 0.72, 0.0)),
+            make_bone("Right Arm", Some("Torso"), p(-0.36, 1.26, 0.0), p(-0.54, 0.72, 0.0)),
+            make_bone("Left Leg", Some("Torso"), p(0.18, 0.72, 0.0), p(0.18, 0.02, 0.0)),
+            make_bone("Right Leg", Some("Torso"), p(-0.18, 0.72, 0.0), p(-0.18, 0.02, 0.0)),
+        ];
+        new_rig(id, origin, bones, 6.0)
+    }
+
     // Exact Roblox R15 Avatar Skeleton (HumanoidRootPart -> LowerTorso + 14 limbs)
     pub fn r15(id: &str, height: f32, origin: [f32; 3]) -> Self {
         let s = (height / 1.8).max(0.2);

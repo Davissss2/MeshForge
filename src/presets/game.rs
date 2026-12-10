@@ -105,6 +105,38 @@ anim_preset hero slash
 timeline dur=1.6 t=0.58 clip=slash
 cam @3.1,2.0,4.2 -> -0.1,0.95,0.1 fov=40"#),
 
+        "roblox_r6" => Some(r#"clear; env studio
+light key dir @5,9,6 c=#fff7ea i=1.45
+light rim dir @-6,5,-5 c=#7cc8ff i=0.95
+mat noob_yellow #f5cd30 r=0.38 m=0.05
+mat noob_blue #0d69ac r=0.42 m=0.06
+mat noob_green #a4bd47 r=0.45 m=0.05
+mat noob_ink #181a20 r=0.30 m=0.10
+# Classic Roblox R6 Noob Character (Exact 5-Stud 2:2:1 Blocky Proportions)
+rbox Torso 0.72,0.72,0.36,0.025,2 @0,1.08,0 m=noob_blue
+rbox Head 0.42,0.38,0.42,0.07,3 @0,1.63,0 m=noob_yellow
+box eye_l 0.045,0.08,0.02 @0.08,1.67,0.21 m=noob_ink
+box eye_r 0.045,0.08,0.02 @-0.08,1.67,0.21 m=noob_ink
+box smile 0.16,0.032,0.02 @0,1.56,0.21 m=noob_ink
+rbox LeftArm 0.34,0.72,0.34,0.025,2 @0.54,1.08,0 m=noob_yellow
+rbox RightArm 0.34,0.72,0.34,0.025,2 @-0.54,1.08,0 m=noob_yellow
+rbox LeftLeg 0.34,0.72,0.34,0.025,2 @0.18,0.36,0 m=noob_green
+rbox RightLeg 0.34,0.72,0.34,0.025,2 @-0.18,0.36,0 m=noob_green
+# Exact 7-Bone Roblox R6 Skeleton + 100% Rigid Per-Limb Attachment (Zero Taffy Skinning)
+rig r6_noob r6 h=1.8 @0,0,0
+attach Torso r6_noob:Torso keep
+attach Head r6_noob:Head keep
+attach eye_l r6_noob:Head keep
+attach eye_r r6_noob:Head keep
+attach smile r6_noob:Head keep
+attach LeftArm "r6_noob:Left Arm" keep
+attach RightArm "r6_noob:Right Arm" keep
+attach LeftLeg "r6_noob:Left Leg" keep
+attach RightLeg "r6_noob:Right Leg" keep
+anim_preset r6_noob dance
+timeline dur=1.6 t=0.4 clip=dance
+cam @2.4,1.6,3.2 -> 0,0.95,0 fov=38"#),
+
         "roblox_r15" => Some(r#"clear; env neon
 light key dir @5,9,6 c=#fff2e6 i=1.4
 light rim dir @-6,4,-5 c=#ff44aa i=1.1
