@@ -63,7 +63,13 @@ pub(super) fn luau_c3(hex: &str, fallback: &str) -> String {
 
 pub(super) fn safe_ident(s: &str, idx: usize) -> String {
     let clean: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-    if clean.is_empty() { format!("Layer_{}", idx + 1) } else { clean }
+    if clean.is_empty() {
+        format!("Layer_{}", idx + 1)
+    } else if clean.as_bytes()[0].is_ascii_digit() {
+        format!("_{}", clean)
+    } else {
+        clean
+    }
 }
 
 fn clean_comment(s: &str) -> String {
@@ -225,19 +231,33 @@ pub(super) fn resolve_rpath_parent_rect(
     fallback
 }
 
-/// Merge uploaded/manual asset map with all `asset="rbxassetid://..."` declared in the UI spec.
+/// Merge uploaded/manual asset map with all `asset="rbxassetid://..."` (or `img`/`icon`/`text` rbxassetid/decal) declared in the UI spec.
 pub fn collect_spec_asset_map(spec: &UiGridSpec, extra: &HashMap<String, String>) -> HashMap<String, String> {
     let mut merged = extra.clone();
-    for l in &spec.layers {
-        if let Some(ref aid) = l.asset_id {
-            let t = aid.trim();
+    let is_rbx_url = |s: &str| s.starts_with("rbxassetid://") || s.starts_with("decal:");
+    for (idx, l) in spec.layers.iter().enumerate() {
+        let cand = l.asset_id.as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| l.image_path.as_deref().filter(|s| is_rbx_url(s.trim())))
+            .or_else(|| if is_rbx_url(l.icon.trim()) { Some(l.icon.as_str()) } else { None })
+            .or_else(|| if is_rbx_url(l.text.trim()) { Some(l.text.as_str()) } else { None });
+        if let Some(raw) = cand {
+            let t = raw.trim();
             if !t.is_empty() {
                 let norm = if t.chars().all(|c| c.is_ascii_digit()) {
                     format!("rbxassetid://{}", t)
                 } else {
                     t.to_string()
                 };
-                merged.entry(l.id.clone()).or_insert(norm);
+                let key = if !l.id.is_empty() {
+                    l.id.clone()
+                } else {
+                    l.roblox_path.as_deref()
+                        .and_then(|p| p.rsplit(['.', '/']).next())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("Asset_{}", idx + 1))
+                };
+                merged.entry(key).or_insert(norm);
             }
         }
     }
@@ -572,8 +592,8 @@ fn emit_luau_node(
                 out.push_str(&format!(
                     "{ind}local {var} = makeEl(\"Frame\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                      {ind}{var}.BackgroundTransparency = 1; {var}:SetAttribute(\"MFKind\", \"slider\"); {var}:SetAttribute(\"Value\", {pct:.3})\n\
-                     {ind}mkLabel(\"Label\", {var}, 0.5, 0.26, 1.0, 0.48, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Left)\n\
-                     {ind}local trk = makeEl(\"Frame\", \"Track\", {var}, 0.5, 0.76, 1.0, 0.34, {z2}, true); trk.BackgroundColor3 = {bg}; addCorner(trk, 0.5); addStroke(trk, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
+                     {ind}mkLabel(\"Label\", {var}, 0.5, 0.34, 1.0, 0.42, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Left)\n\
+                     {ind}local trk = makeEl(\"Frame\", \"Track\", {var}, 0.5, 0.72, 1.0, 0.24, {z2}, true); trk.BackgroundColor3 = {bg}; addCorner(trk, 0.5); addStroke(trk, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
                      {ind}local fl = makeEl(\"Frame\", \"Fill\", trk, {hp:.3}, 0.5, {pct:.3}, 1, {z3}, false); fl.BackgroundColor3 = {acc}; addCorner(fl, 0.5)\n\
                      {ind}local kn = makeEl(\"Frame\", \"Knob\", trk, {pct:.3}, 0.5, 0.08, 1.5, {z4}, false); kn.BackgroundColor3 = Color3.fromRGB(255,255,255); Instance.new(\"UIAspectRatioConstraint\", kn).AspectRatio = 1; addCorner(kn, 0.5)\n",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,

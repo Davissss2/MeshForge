@@ -8,7 +8,7 @@ use super::draw::{
     composite_9slice_rect, composite_icon_rect, draw_bevel_button, draw_styled_rect,
     y0_center_styled, Canvas, RectStyle, RenderedIcon,
 };
-use super::font::{draw_styled_text, styled_text_width};
+use super::font::{draw_styled_text, draw_styled_text_fit, styled_text_width};
 use super::fx::{draw_soft_shadow, lerp_rgb};
 use super::icons2d::draw_vector_icon;
 use super::types::{UiLayer, UiTheme};
@@ -320,9 +320,7 @@ pub(super) fn draw_freeform_layer(
             let start_y = if layer.h > block_h { layer.y + (layer.h - block_h) / 2 } else { layer.y };
             for (li, line) in lines.iter().enumerate() {
                 let ly = start_y + li as i32 * step;
-                let tw = styled_text_width(line, sc, fstyle);
-                let lx = align_x(layer.x, layer.w, tw, 0, &layer.align, false);
-                draw_styled_text(canvas, lx, ly, line, sc, fstyle, fg, out);
+                draw_styled_text_fit(canvas, layer.x, ly, layer.w, &layer.align, line, sc, fstyle, fg, out);
             }
         }
         "icon3d" | "image" => {
@@ -419,7 +417,16 @@ pub(super) fn draw_freeform_layer(
         }
         "slider" => {
             let track_h = 10.min(layer.h / 2).max(6);
-            let ty = layer.y + layer.h - track_h - 4;
+            let lsc = sc.min(2);
+            let lh = if layer.text.is_empty() { 0 } else { super::font::text_visual_h(lsc, fstyle) };
+            let gap = if layer.text.is_empty() { 0 } else { 6 };
+            let total_h = lh + gap + track_h;
+            let top_y = layer.y + ((layer.h - total_h) / 2).max(0);
+            let ty = if layer.text.is_empty() {
+                layer.y + (layer.h - track_h) / 2
+            } else {
+                (top_y + lh + gap).min(layer.y + layer.h - track_h - 2)
+            };
             let st_bg = RectStyle {
                 top: [20, 28, 42], bot: [12, 18, 28], border, corner: accent,
                 cut: 0, radius: track_h / 2, stroke_px: 1, skew_px: 0, pattern: "", anim_t,
@@ -444,7 +451,7 @@ pub(super) fn draw_freeform_layer(
                 }
             }
             if !layer.text.is_empty() {
-                draw_styled_text(canvas, layer.x, layer.y + 2, &layer.text, sc.min(2), fstyle, fg, [8, 10, 16]);
+                draw_styled_text_fit(canvas, layer.x, top_y, layer.w, "left", &layer.text, lsc, fstyle, fg, [8, 10, 16]);
             }
         }
         "tooltip" | "dialogue" => {

@@ -326,6 +326,9 @@ impl TtfFont {
         let s = px_size / self.units_per_em;
         let sym_font = resolve_symbol_fallback_ttf();
         let w: f32 = text.chars().map(|ch| {
+            if matches!(ch, '★' | '☆' | '✦' | '•' | '·') {
+                return super::font::unicode_symbol_advance(ch, px_size);
+            }
             let gid = self.glyph_index(ch);
             if gid != 0 || ch == ' ' {
                 self.advance_width(gid) * s
@@ -359,11 +362,17 @@ impl TtfFont {
         let sym_font = resolve_symbol_fallback_ttf();
 
         for ch in text.chars() {
-            let gid = self.glyph_index(ch);
             if ch == ' ' {
+                let gid = self.glyph_index(ch);
                 cursor_x += self.advance_width(gid) * (px_size / self.units_per_em);
                 continue;
             }
+            // Crisp procedural AA symbols for game-UI icons (never omitted or thin-stroked by missing TTF tables)
+            if matches!(ch, '★' | '☆' | '✦' | '•' | '·') {
+                cursor_x += super::font::draw_unicode_symbol_fallback(canvas, cursor_x, y0 as f32, cap_h, px_size, ch, fg, outline);
+                continue;
+            }
+            let gid = self.glyph_index(ch);
             let (font_ref, use_gid) = if gid != 0 {
                 (Some(self), gid)
             } else if let Some(ref sf) = sym_font {
@@ -379,7 +388,12 @@ impl TtfFont {
             let s = px_size / f.units_per_em;
             let stroke_r = (px_size * 0.065).clamp(1.2, 3.2);
             let adv = f.advance_width(use_gid) * s;
-            if let Some(gc) = f.decode_glyph(use_gid, 0) {
+            let decoded = f.decode_glyph(use_gid, 0).filter(|gc| !gc.contours.is_empty());
+            let Some(gc) = decoded else {
+                cursor_x += super::font::draw_unicode_symbol_fallback(canvas, cursor_x, y0 as f32, cap_h, px_size, ch, fg, outline);
+                continue;
+            };
+            {
                 let mut edges: Vec<(f32, f32, f32, f32)> = Vec::new();
                 let (mut mn_x, mut mx_x, mut mn_y, mut mx_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
                 let mut push_seg = |ax: f32, ay: f32, bx: f32, by: f32| {

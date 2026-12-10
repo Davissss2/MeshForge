@@ -1296,7 +1296,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         aeng.state.clips.insert("slash_ref".into(), imp);
         let (_, anim_luau) = crate::game_export::export_scene_roblox_anim_luau_ex(
             &aeng, Some("slash_ref"), 24.0, false, "", false,
-            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, polaris_module: true, default_ease: Some("cubic_in_out".into()) },
+            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: None, polaris_module: true, default_ease: Some("cubic_in_out".into()) },
         ).unwrap();
         assert!(anim_luau.contains("--!strict") && anim_luau.contains("ReplicatedStorage") && anim_luau.contains("b.Transform ="));
         assert!(anim_luau.contains("Enum.PoseEasingStyle.Constant") && anim_luau.contains("Enum.PoseEasingStyle.Elastic"));
@@ -1640,4 +1640,87 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         assert!(tmp_p4.join("src/Client/UI/CafeShop.luau").exists());
         assert!(tmp_p4.join("src/Shared/AssetIds.luau").exists());
         let _ = std::fs::remove_dir_all(&tmp_p4);
+    }
+
+    #[test]
+    fn test_v5_micro_details() {
+        // 1. ★ glyph renders visible pixels (never omitted or tofu) & hstack text auto-fits without spilling onto sibling
+        let (star_spec, _) = crate::ui_maker::build_ui_from_dsl(
+            "ui 256x128 theme=cozy_choco; panel bg rect=0,0,256,128 bg=#101010,#101010 border=#101010 stroke=0; \
+             text st \"★\" rect=64,32,128,64 fg=#ffdd00 scale=4 align=center",
+        );
+        let spng = crate::ui_maker::render_ui_grid_png(&star_spec);
+        let (_, _, srgba) = crate::ui_maker::decode_png_rgba(&spng).unwrap();
+        let gold_px = srgba.chunks_exact(4).filter(|p| p[0] > 200 && p[1] > 180 && p[2] < 60).count();
+        assert!(gold_px >= 60, "v5 #1: ★ glyph must render visible golden pixels, got {}", gold_px);
+
+        // 2. out_assets captures BOTH asset="rbxassetid://..." AND img="rbxassetid://..." when upload_assets=false
+        let (aspec, _) = crate::ui_maker::build_ui_from_dsl(
+            "ui 1280x720; image ico1 img=\"rbxassetid://11111\" rect=10,10,48,48; btn b1 \"GO\" asset=\"rbxassetid://22222\" rect=80,10,120,48",
+        );
+        let amap = crate::ui_maker::collect_spec_asset_map(&aspec, &std::collections::HashMap::new());
+        assert_eq!(amap.get("ico1").map(|s| s.as_str()), Some("rbxassetid://11111"));
+        assert_eq!(amap.get("b1").map(|s| s.as_str()), Some("rbxassetid://22222"));
+
+        // 3. roblox_anim_export with boss_dragon loaded + R6 poses_json + dest_folder="AnimationSources" emits NON-EMPTY FRAMES!
+        let mut deng = SceneEngine::empty();
+        deng.exec("preset boss_dragon");
+        let tmp_anim = std::env::temp_dir().join("mf_v5_r6_over_dragon.luau");
+        let anim_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 401, "method": "tools/call",
+            "params": { "name": "roblox_anim_export", "arguments": {
+                "clip": "GojoHollowPurple",
+                "dest": "replicated",
+                "dest_folder": "AnimationSources",
+                "poses_json": "[{\"time\":0.0,\"ease\":\"cubic_in_out\",\"bones\":{\"Right Arm\":[0,0,0]}},{\"time\":0.4,\"ease\":\"constant\",\"bones\":{\"Right Arm\":[-110,15,0],\"Torso\":[0,25,0]}}]",
+                "out_luau": tmp_anim.to_string_lossy()
+            }}
+        }).to_string();
+        let ares = crate::mcp::handle_rpc_line(&mut deng, None, &anim_req).unwrap().to_string();
+        assert!(ares.contains("AnimationSources"), "v5 #3 response: {}", ares);
+        let aluau = std::fs::read_to_string(&tmp_anim).unwrap();
+        assert!(aluau.contains("DEST_FOLDER = \"AnimationSources\""), "v5 #3: custom dest_folder must be emitted");
+        assert!(aluau.contains("[\"Right Arm\"]=") && aluau.contains("[\"Torso\"]="), "v5 #3: R6 FRAMES must NOT be empty when boss_dragon is loaded!");
+        let _ = std::fs::remove_file(&tmp_anim);
+
+        // 4. vfx_fireball frame 0 must NOT be empty black, AND late frames (frame 10) must stay turbulent (not flat circle)
+        let fb = vfx_template_stack("fireball", "fb");
+        let fb_png = crate::vfx::render_vfx_flipbook_png_ex(&fb, 4, 4, 64, fb.duration, crate::vfx::FlipbookMode::NeutralRgba);
+        let (_, _, frgba) = crate::ui_maker::decode_png_rgba(&fb_png).unwrap();
+        let mut f0_peak = 0u8;
+        let mut f0_sum = 0u64;
+        for y in 0..64 {
+            for x in 0..64 {
+                let a = frgba[(y * 256 + x) * 4 + 3];
+                f0_peak = f0_peak.max(a);
+                f0_sum += a as u64;
+            }
+        }
+        assert!(f0_peak >= 140 && f0_sum > 64 * 64 * 12, "v5 #4: fireball frame 0 must not be black/empty (peak={}, mean={:.1})", f0_peak, f0_sum as f32 / 4096.0);
+        // Check angular alpha variance on a ring r=18 in frame 10 (cx=2, cy=2) to verify turbulence survives erosion
+        let mut ring_vals = Vec::new();
+        for k in 0..24 {
+            let ang = (k as f32 / 24.0) * std::f32::consts::TAU;
+            let px = (2 * 64 + 32 + (ang.cos() * 18.0).round() as usize).min(255);
+            let py = (2 * 64 + 32 + (ang.sin() * 18.0).round() as usize).min(255);
+            ring_vals.push(frgba[(py * 256 + px) * 4 + 3] as f32);
+        }
+        let rmean = ring_vals.iter().sum::<f32>() / ring_vals.len() as f32;
+        let rstd = (ring_vals.iter().map(|v| (v - rmean).powi(2)).sum::<f32>() / ring_vals.len() as f32).sqrt();
+        assert!(rstd > 10.0, "v5 #4: frame 10 must retain angular turbulence (not smooth circle), std={:.1}", rstd);
+
+        // 5. wood PBR must have strong plank-to-plank tone variation
+        let wmaps = crate::textures::generate_texture_maps(&crate::textures::TextureRecipe::parse("wood:#ab7442,#69411e,s=4,res=256"));
+        let mut plank_lums = Vec::new();
+        for col in 0..4 {
+            let x = col * 64 + 32;
+            let mut sum = 0.0f32;
+            for y in 40..120 {
+                let p = (y * 256 + x) * 4;
+                sum += 0.299 * wmaps.albedo[p] as f32 + 0.587 * wmaps.albedo[p + 1] as f32 + 0.114 * wmaps.albedo[p + 2] as f32;
+            }
+            plank_lums.push(sum / 80.0);
+        }
+        let spread = plank_lums.iter().cloned().fold(f32::MIN, f32::max) - plank_lums.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(spread > 10.0, "v5 #5: wood planks must have visible tone variation across boards, spread={:.1}", spread);
     }

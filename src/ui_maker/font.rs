@@ -453,3 +453,50 @@ pub(super) fn draw_styled_text(
         }
     }
 }
+
+/// Auto-fit text inside `max_w` (smooth proportional TTF downscaling so sibling widgets in `hstack` never collide).
+pub(super) fn draw_styled_text_fit(
+    canvas: &mut Canvas,
+    box_x: i32,
+    y0: i32,
+    max_w: i32,
+    align: &str,
+    text: &str,
+    scale: i32,
+    font_style: &str,
+    fg: [u8; 3],
+    outline: [u8; 3],
+) {
+    let safe_w = max_w.max(16);
+    if font_style != "pixel" {
+        if let Some(ttf) = super::ttf::resolve_ttf_font(font_style) {
+            let base_px = ttf_px_h(scale);
+            let raw_w = ttf.measure_text(text, base_px);
+            let (eff_px, eff_w, dy) = if raw_w > safe_w {
+                let p = (base_px * (safe_w as f32 / raw_w as f32)).clamp(9.0, base_px);
+                let w = ttf.measure_text(text, p);
+                (p, w, ((base_px - p) * 0.36).round() as i32)
+            } else {
+                (base_px, raw_w, 0)
+            };
+            let lx = match align {
+                "right" => box_x + safe_w - eff_w,
+                "center" => box_x + (safe_w - eff_w) / 2,
+                _ => box_x,
+            };
+            ttf.draw_text(canvas, lx, y0 + dy, text, eff_px, fg, outline);
+            return;
+        }
+    }
+    let mut sc = scale.clamp(1, 6);
+    while sc > 1 && styled_text_width(text, sc, font_style) > safe_w {
+        sc -= 1;
+    }
+    let tw = styled_text_width(text, sc, font_style);
+    let lx = match align {
+        "right" => box_x + safe_w - tw,
+        "center" => box_x + (safe_w - tw) / 2,
+        _ => box_x,
+    };
+    draw_styled_text(canvas, lx, y0, text, sc, font_style, fg, outline);
+}

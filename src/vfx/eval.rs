@@ -155,7 +155,7 @@ pub(super) fn prepare_vfx_layers(stack: &VfxStack, t: f32) -> Vec<PreparedVfxLay
             polar: layer.polar,
             warp: if blend == VfxBlend::Distort { 0.0 } else { layer.warp },
             erode: layer.erode,
-            thresh: smoothstep(0.42, 1.0, local_u) * layer.erode * 0.92,
+            thresh: smoothstep(0.42, 1.0, local_u) * layer.erode * 0.78,
             edge_glow: layer.edge_glow,
             intensity: layer.intensity,
             opacity: layer.opacity,
@@ -301,22 +301,22 @@ pub(super) fn eval_prepared_pattern(
             clamp01((arms * 0.65 + n * 0.55) * mask)
         }
         VfxPattern::Flames => {
-            // Double-domain curl-fluid warp for organic turbulent flames filling 60-75% of cell
-            let qx = fbm(su + 1.3, sv + 0.7 - t * 0.9, 3, layer.seed + 19) - 0.5;
-            let qy = fbm(su - 2.1, sv + 1.9 - t * 1.1, 3, layer.seed + 37) - 0.5;
-            let wx = su + qx * 1.65;
-            let wy = sv + qy * 1.65;
+            // Double-domain curl-fluid warp for organic turbulent flames from frame 0 through frame 15 (no smooth circular fallback!)
+            let qx = fbm(su + 1.3, sv + 0.7 - t * 1.15, 3, layer.seed + 19) - 0.5;
+            let qy = fbm(su - 2.1, sv + 1.9 - t * 1.35, 3, layer.seed + 37) - 0.5;
+            let wx = su + qx * 1.85;
+            let wy = sv + qy * 1.85;
             let n = if tx > 0 { fbm_tile(wx, wy, tx, 0, 4, layer.seed) } else { fbm(wx, wy, 4, layer.seed) };
-            let wisp = fbm(wx * 2.1 + qy * 1.1, wy * 1.6 - t * 1.45, 3, layer.seed + 7);
-            let billow = smoothstep(0.18, 0.80, n * 0.65 + wisp * 0.48);
-            // Turbulent organic radial envelope (replaces static smooth Gaussian disc!)
+            let wisp = fbm(wx * 2.25 + qy * 1.25, wy * 1.85 - t * 1.65, 3, layer.seed + 7);
+            let ridge = ridged(wx * 1.6 + qx * 0.8, wy * 1.5 - t * 1.25, 3, layer.seed + 53);
+            let billow = smoothstep(0.14, 0.86, n * 0.50 + wisp * 0.35 + ridge * 0.32);
+            // Strongly warped organic radial envelope so erosion ALWAYS breaks into jagged flame wisps (never a smooth disc!)
             let dx = raw_u - 0.5;
-            let dy = raw_v - 0.54;
+            let dy = raw_v - 0.52;
             let r = (dx * dx + dy * dy).sqrt() * 2.0;
-            let turb_r = r + (n - 0.5) * 0.48 + (wisp - 0.5) * 0.34;
-            let env = (1.0 - smoothstep(0.28, 0.96, turb_r)).max(0.0);
-            let core_boost = (1.0 - smoothstep(0.0, 0.55, turb_r)).powf(1.35) * 0.55;
-            clamp01((billow * 0.92 + core_boost) * env * 1.45)
+            let turb_r = r + (n - 0.5) * 0.62 + (wisp - 0.5) * 0.44 + (ridge - 0.5) * 0.28;
+            let env = (1.0 - smoothstep(0.24, 0.98, turb_r)).max(0.0);
+            clamp01(billow * (0.45 + 0.85 * ridge) * env * 1.55)
         }
         VfxPattern::Sparks => {
             let streak = ridged(su * 2.2, sv * 0.45 - t * 1.4, 3, layer.seed);
@@ -450,8 +450,8 @@ pub(super) fn eval_prepared_pixel(
 
         let (mut la, edge_boost) = if layer.erode > 0.001 {
             let thresh = layer.thresh;
-            let cut = smoothstep(thresh, thresh + 0.075, val);
-            let edge = smoothstep(thresh - 0.025, thresh + 0.035, val) * (1.0 - smoothstep(thresh + 0.035, thresh + 0.12, val));
+            let cut = smoothstep(thresh, thresh + 0.16, val);
+            let edge = smoothstep(thresh - 0.03, thresh + 0.05, val) * (1.0 - smoothstep(thresh + 0.05, thresh + 0.18, val));
             (cut, edge * layer.edge_glow)
         } else {
             (val, 0.0)
