@@ -364,8 +364,8 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let zip = crate::ui_maker::export_ui_pack_zip(&mini);
         assert!(zip.len() > 1000 && &zip[0..4] == b"PK\x03\x04");
 
-        // Verify all 8 Figma templates and 8 themes
-        assert_eq!(crate::ui_maker::list_ui_themes().len(), 8);
+        // Verify Figma templates and built-in themes
+        assert!(crate::ui_maker::list_ui_themes().len() >= 8);
         for tpl in ["armory_shop_hud", "boss_hud", "item_card_hero"] {
             let mut s = crate::ui_maker::get_ui_template(tpl).expect(tpl);
             s.cell_w = 112;
@@ -577,11 +577,19 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         assert!(gif.len() > 8000 && &gif[0..6] == b"GIF89a" && *gif.last().unwrap() == 0x3B);
 
         let luau = crate::ui_maker::export_roblox_luau(&spec);
-        assert!(luau.contains("CanvasGroup") && luau.contains("UISizeConstraint") && luau.contains("ShineSweep") && luau.contains("TweenService") && luau.contains("UIAnimator"));
+        assert!(
+            !luau.contains("makeEl(\"CanvasGroup\"")
+                && !luau.contains("Instance.new(\"CanvasGroup\")")
+                && !luau.contains("6372755229")
+                && luau.contains("StrokeSizingMode.ScaledSize")
+                && luau.contains("TweenService")
+                && luau.contains("UIAnimator"),
+            "Roblox UI export must be 100% Scale-only Frame root with no CanvasGroup or stock stud"
+        );
         let st = crate::ui_maker::analyze_roblox_transform(&spec);
         assert!(st.nested_nodes >= 25 && st.max_depth >= 3, "spatial transformer must build real nested tree: {:?}", st);
         let rbxmx = crate::ui_maker::export_roblox_rbxmx(&spec);
-        assert!(rbxmx.contains("CanvasGroup") && rbxmx.contains("UIAnimator"));
+        assert!(!rbxmx.contains("class=\"CanvasGroup\"") && rbxmx.contains("class=\"Frame\"") && rbxmx.contains("UIAnimator"));
 
         let plugin = crate::ui_maker::build_roblox_studio_plugin_luau();
         assert!(plugin.contains("CreateToolbar") && plugin.contains("/api/ui/roblox.luau") && plugin.contains("/api/roblox/version"));
@@ -1097,4 +1105,311 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
 
         let plugin_src = crate::game_export::build_unified_roblox_plugin_luau();
         assert!(plugin_src.contains("MeshForge Studio Bridge") && plugin_src.contains("/api/ui/roblox.luau") && plugin_src.contains("/api/anim/roblox.luau") && plugin_src.contains("/api/vfx/roblox.luau") && plugin_src.contains("/api/model/roblox.luau"));
+    }
+
+    #[test]
+    fn test_p0_and_p1_roblox_compiler_upgrades() {
+        // P0.1: ui_exec active canvas -> roblox_ui_export (no template passed exports active canvas!)
+        let mut eng = SceneEngine::empty();
+        let ui_req = r#"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"ui_exec","arguments":{"reset":true,"dsl":"ui 1280x720 layout=hud_fullscreen title=\"ActiveHudTest\"; btn my_custom_hud_btn \"PLAY\" rect=40,40,220,64 bg=#22c55e,#15803d"}}}"#;
+        let ui_res = crate::mcp::handle_rpc_line(&mut eng, None, ui_req).unwrap().to_string();
+        assert!(ui_res.contains("UI_EXEC ok"), "ui_exec failed: {}", ui_res);
+
+        let out_luau = std::env::temp_dir().join("mf_p0_active_hud.luau");
+        let out_rbxmx = std::env::temp_dir().join("mf_p0_active_hud.rbxmx");
+        let exp_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+            "params": { "name": "roblox_ui_export", "arguments": {
+                "out_luau": out_luau.to_string_lossy(),
+                "out_rbxmx": out_rbxmx.to_string_lossy()
+            }}
+        }).to_string();
+        let exp_res = crate::mcp::handle_rpc_line(&mut eng, None, &exp_req).unwrap().to_string();
+        assert!(exp_res.contains("Transformed"), "roblox_ui_export failed: {}", exp_res);
+        let luau_code = std::fs::read_to_string(&out_luau).unwrap();
+        let rbxmx_code = std::fs::read_to_string(&out_rbxmx).unwrap();
+        let _ = std::fs::remove_file(&out_luau);
+        let _ = std::fs::remove_file(&out_rbxmx);
+
+        // P0.1 + P0.2 assertions: active canvas exported, 100% Scale-only, no forced CanvasGroup, no 6372755229
+        assert!(luau_code.contains("my_custom_hud_btn") && luau_code.contains("ActiveHudTest"), "P0.1 must export active ui_exec canvas");
+        assert!(!luau_code.contains("makeEl(\"CanvasGroup\"") && !luau_code.contains("Instance.new(\"CanvasGroup\")") && !luau_code.contains("6372755229") && !luau_code.contains("UDim2.fromOffset"));
+        assert!(luau_code.contains("StrokeSizingMode.ScaledSize") && luau_code.contains("hud_fullscreen"));
+        assert!(!rbxmx_code.contains("class=\"CanvasGroup\"") && rbxmx_code.contains("<XO>0</XO>") && rbxmx_code.contains("<O>0</O>"));
+
+        // P1.1 + P1.3: native img="path.png" + slice=x0,y0,x1,y1 + patch_mode=true
+        let tmp_btn_png = std::env::temp_dir().join("mf_p1_btn_9slice.png");
+        let rgba = vec![255u8; 32 * 32 * 4];
+        std::fs::write(&tmp_btn_png, crate::textures::encode_png(32, 32, &rgba)).unwrap();
+        let dsl_9s = format!(
+            "ui 1280x720 title=\"ShopHud\"; panel bg_card rect=100,100,400,240 img=\"{}\" slice=8,8,24,24; btn btn_buy \"BUY\" rect=140,260,180,56 img=\"{}\" slice=6,6,26,26",
+            tmp_btn_png.to_string_lossy().replace('\\', "/"),
+            tmp_btn_png.to_string_lossy().replace('\\', "/")
+        );
+        let (spec_9s, _) = crate::ui_maker::build_ui_from_dsl(&dsl_9s);
+        let preview_png = crate::ui_maker::render_ui_grid_png(&spec_9s);
+        assert!(preview_png.len() > 2000 && &preview_png[0..4] == b"\x89PNG");
+        let mut amap = std::collections::HashMap::new();
+        amap.insert("bg_card".into(), "rbxassetid://999111".into());
+        amap.insert("btn_buy".into(), "rbxassetid://999222".into());
+        let patch_luau = crate::ui_maker::export_roblox_luau_with_options(
+            &spec_9s,
+            &amap,
+            &crate::ui_maker::RobloxUiExportOptions {
+                layout_mode: None,
+                patch_mode: true,
+                patch_target: Some("ExistingShopGui".into()),
+                ..Default::default()
+            },
+        );
+        let _ = std::fs::remove_file(&tmp_btn_png);
+        assert!(patch_luau.contains("Rect.new(8, 8, 24, 24)") && patch_luau.contains("ScaleType.Slice"), "P1.1 must emit 9-slice Rect.new + ScaleType.Slice");
+        assert!(patch_luau.contains("PATCH_MODE = true") && patch_luau.contains("ExistingShopGui"), "P1.3 patch mode must preserve existing ScreenGui");
+
+        // P0.3a: cyl 2-arg (radius, height) and named r=/h= produce REAL height!
+        let mut ceng = SceneEngine::empty();
+        ceng.exec("cyl pole1 0.25,4.0; cyl pole2 r=0.3 h=3.5");
+        let b1 = ceng.audit_scene();
+        let objs = b1["objects"].as_array().unwrap();
+        let p1 = objs.iter().find(|o| o["id"] == "pole1").unwrap();
+        let p2 = objs.iter().find(|o| o["id"] == "pole2").unwrap();
+        let h1 = p1["max"][1].as_f64().unwrap() - p1["min"][1].as_f64().unwrap();
+        let h2 = p2["max"][1].as_f64().unwrap() - p2["min"][1].as_f64().unwrap();
+        assert!((h1 - 4.0).abs() < 0.05, "cyl 2-arg height must be 4.0, got {}", h1);
+        assert!((h2 - 3.5).abs() < 0.05, "cyl named h= height must be 3.5, got {}", h2);
+
+        // P0.3b + P0.3c: ground group shifts rigidly without squashing sub-objects & scene_audit contact graph
+        let mut geng = SceneEngine::empty();
+        geng.exec("box leg 0.4,2.0,0.4 @0,3.0,0; box top 2.0,0.4,2.0 @0,4.2,0; ground group 0");
+        let aud = geng.audit_scene();
+        assert!(aud["floating"].as_array().unwrap().is_empty(), "Supported tabletop via AABB contact graph must NOT be flagged floating: {}", aud);
+        let gobjs = aud["objects"].as_array().unwrap();
+        let leg = gobjs.iter().find(|o| o["id"] == "leg").unwrap();
+        let top = gobjs.iter().find(|o| o["id"] == "top").unwrap();
+        assert!(leg["min"][1].as_f64().unwrap().abs() < 0.02, "leg min_y must sit at 0.0");
+        assert!((top["min"][1].as_f64().unwrap() - 2.0).abs() < 0.05, "ground group must NOT squash tabletop onto Y=0, got {}", top["min"][1]);
+
+        // P0.4: VFX flipbook neutral #FFFFFF on transparent RGBA (0 opaque white background) & seamless loop
+        let stack = vfx_template_stack("fireball", "fb");
+        let fb_png = crate::vfx::render_vfx_flipbook_png_ex(&stack, 4, 4, 64, stack.duration, crate::vfx::FlipbookMode::NeutralRgba);
+        let (fw, fh, frgba) = crate::ui_maker::decode_png_rgba(&fb_png).expect("decode flipbook");
+        assert_eq!((fw, fh), (256, 256));
+        // Corner pixel of cell (0,0) must be strictly transparent (alpha=0, ZERO opaque white background!)
+        assert_eq!(frgba[3], 0, "Flipbook corner must have alpha=0 (no opaque white background)");
+        // Any visible pixel in NeutralRgba must be pure neutral #FFFFFF (R==255, G==255, B==255)
+        let mut visible_px = 0usize;
+        for px in frgba.chunks_exact(4) {
+            if px[3] > 0 {
+                assert_eq!((px[0], px[1], px[2]), (255, 255, 255), "NeutralRgba visible pixel must be #FFFFFF");
+                visible_px += 1;
+            }
+        }
+        assert!(visible_px > 500, "Flipbook must contain visible VFX pixels");
+
+        // P1.2: Smart UV pack (>=55%), signed_volume check, 1024x1024 PBR maps & --bake-ao
+        let mut cube = crate::mesh::create_primitive("box", &["1".into(), "1".into(), "1".into()]);
+        assert!(crate::mesh::signed_volume(&cube) > 0.9, "Unit box signed_volume must be ~1.0");
+        // Flip winding and verify ensure_outward_winding fixes it
+        for tri in cube.indices.chunks_exact_mut(3) { tri.swap(1, 2); }
+        assert!(crate::mesh::signed_volume(&cube) < -0.9);
+        assert!(crate::mesh::ensure_outward_winding(&mut cube));
+        assert!(crate::mesh::signed_volume(&cube) > 0.9);
+        let stats = crate::mesh::smart_uv_unwrap(&mut cube, 66.0, 0.008);
+        assert!(stats.coverage >= 0.55, "Smart UV coverage must be >= 55%, got {:.2}%", stats.coverage * 100.0);
+
+        let mut peng = SceneEngine::empty();
+        peng.exec("mat gold #e8b844 r=0.25 m=0.9; box ingot 1,0.5,2 @0,0.25,0 m=gold");
+        let pdir = std::env::temp_dir().join("mf_p1_roblox_1024");
+        let _ = std::fs::remove_dir_all(&pdir);
+        crate::game_export::export_game_dir_ex(
+            &peng, "roblox", "ingot", pdir.to_str().unwrap(),
+            &crate::game_export::GameExportOptions { pbr_res: 1024, bake_ao: true },
+        ).unwrap();
+        for suffix in ["Color", "Normal", "Roughness", "Metalness", "AO"] {
+            let p = pdir.join(format!("Textures/gold_{}.png", suffix));
+            let b = std::fs::read(&p).unwrap_or_else(|_| panic!("missing {:?}", p));
+            let (tw, th, _) = crate::ui_maker::decode_png_rgba(&b).unwrap();
+            assert_eq!((tw, th), (1024, 1024), "{} map must be 1024x1024", suffix);
+        }
+        let _ = std::fs::remove_dir_all(&pdir);
+    }
+
+    #[test]
+    fn test_workflow_weapon_abcde_upgrades() {
+        // A: Cozy/Cartoon themes, FontFace, DropShadow + InnerBevel, zero TopGloss/6372755229, mode=modal, AssetIds.luau, Polaris module, audit_ui compat
+        for tn in ["cozy_choco", "cartoon_sim", "anime_jjs", "horror_diegetic"] {
+            assert!(crate::ui_maker::UiTheme::by_name(tn).is_some(), "Missing modern theme {}", tn);
+        }
+        let (spec, _) = crate::ui_maker::build_ui_from_dsl(
+            "ui 1280x720 mode=modal theme=cozy_choco title=\"CozyShop\"; \
+             panel win rect=240,120,800,480 bg=#fff6e5,#f3dec0 border=#2c150b rad=20; \
+             btn buy_btn \"BUY\" rect=480,460,320,76 bg=#ffb830,#e07b00 border=#2c150b rad=18 rpath=\"HUD.Shop.BuyBtn\"",
+        );
+        let audit = crate::ui_maker::audit_ui_spec(&spec);
+        assert!(audit.pointer("/roblox_audit/offset_zero_ok").and_then(|v| v.as_bool()) == Some(true));
+        assert!(audit.pointer("/roblox_audit/scaled_stroke_ok").and_then(|v| v.as_bool()) == Some(true));
+        let mut amap = std::collections::HashMap::new();
+        amap.insert("buy_btn".into(), "rbxassetid://777888".into());
+        let luau = crate::ui_maker::export_roblox_luau_with_options(
+            &spec, &amap,
+            &crate::ui_maker::RobloxUiExportOptions {
+                layout_mode: Some("modal".into()),
+                patch_mode: true,
+                patch_target: Some("LiveShopGui".into()),
+                polaris_module: true,
+            },
+        );
+        assert!(luau.contains("--!strict") && luau.contains("Builder.Mount") && luau.contains("ModalBackdrop"));
+        assert!(luau.contains("Nunito.json") && luau.contains("InnerBevel") && luau.contains("addDropShadow"));
+        assert!(luau.contains("HUD.Shop.BuyBtn") && !luau.contains("TopGloss") && !luau.contains("6372755229"));
+        let asset_mod = crate::ui_maker::build_asset_ids_luau(&amap);
+        assert!(asset_mod.contains("--!strict") && asset_mod.contains("buy_btn = \"rbxassetid://777888\""));
+
+        // B: scene_audit uv_fill_pct + texel_density_1024 + MeshPart/SurfaceAppearance + Blender 5.2 Bridge
+        let mut eng = SceneEngine::empty();
+        eng.exec("mat ceramic #f8f1e5 r=0.25; cyl saucer 0.78 0.06 @0,0.03,0 m=ceramic; cyl cup 0.35 0.55 @0,0.33,0 m=ceramic");
+        let sa = eng.audit_scene();
+        let objs = sa.get("objects").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(objs.len(), 2);
+        assert!(objs[0].get("uv_fill_pct").is_some() && objs[0].get("texel_density_1024_px_per_stud").is_some());
+        let pbr = crate::game_export::PbrAssetIds {
+            mesh_id: "rbxassetid://111222".into(),
+            color_map: "rbxassetid://111223".into(),
+            normal_map: "rbxassetid://111224".into(),
+            roughness_map: "rbxassetid://111225".into(),
+            metalness_map: "rbxassetid://111226".into(),
+        };
+        let mp_luau = crate::game_export::build_roblox_meshpart_luau(&eng, "CoffeeCup", "cup.glb", &pbr, "", "", [0.0, 1.0, 0.0], 1.0, true);
+        assert!(mp_luau.contains("--!strict") && mp_luau.contains("SurfaceAppearance") && !mp_luau.contains("EditableMesh"));
+        let bpy = crate::game_export::build_blender_bridge_py("cup.glb", "CoffeeCup");
+        assert!(bpy.contains("import_scene.gltf") && bpy.contains("smart_project") && bpy.contains("BAKE_RES = 1024"));
+
+        // C: Zero stock .dds fallbacks in roblox_vfx_export
+        let (_, vfx_luau) = crate::game_export::export_scene_roblox_vfx_luau(&eng, Some("fireball"), "", "", [0.0, 2.0, 0.0], 1.0);
+        assert!(!vfx_luau.contains("fire_main.dds") && !vfx_luau.contains("sparkles_main.dds"));
+
+        // D: Skinned Mesh Bone.Transform + CubicInOut/Elastic/Constant easing + poses_json import + ReplicatedStorage.Animations
+        let mut aeng = SceneEngine::empty();
+        aeng.exec("preset roblox_r6");
+        let poses = r#"[{"time":0.0,"ease":"cubic_in_out","bones":{"Right Arm":[0,0,0]}},{"time":0.25,"ease":"constant","bones":{"Right Arm":[-90,0,0]}},{"time":0.6,"ease":"elastic","bones":{"Right Arm":[25,0,0]}}]"#;
+        let imp = crate::anim::import_poses_from_json("slash_ref", "r", poses).unwrap();
+        aeng.state.clips.insert("slash_ref".into(), imp);
+        let (_, anim_luau) = crate::game_export::export_scene_roblox_anim_luau_ex(
+            &aeng, Some("slash_ref"), 24.0, false, "", false,
+            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, polaris_module: true, default_ease: Some("cubic_in_out".into()) },
+        ).unwrap();
+        assert!(anim_luau.contains("--!strict") && anim_luau.contains("ReplicatedStorage") && anim_luau.contains("b.Transform ="));
+        assert!(anim_luau.contains("Enum.PoseEasingStyle.Constant") && anim_luau.contains("Enum.PoseEasingStyle.Elastic"));
+
+        // E: FIPS 180-4 SHA-256 test vector ("abc")
+        assert_eq!(
+            crate::roblox_cloud::sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn test_user_reported_v2_regressions() {
+        // 1. Nested grid inside vstack (ShopModal -> Tabs -> ItemsGrid 2x2 -> BottomRow): zero overflow & zero overlap
+        let (spec, rep) = crate::ui_maker::build_ui_from_dsl(
+            "ui 1920x1080 theme=cozy_choco title=\"CafeRushUI\"; \
+             vstack ShopModal anchor=c size=960,640 pad=20 gap=14 bg=#4a2515,#3a1c0e border=#2c150b rad=20 { \
+               hstack Tabs h=56 gap=10 { btn TabStock \"STOCK\" bg=#ffb830,#d97706 fg=#2c150b scale=1; btn TabUp \"UPGRADES\" bg=#6b3e26,#4a2515 fg=#fff6e5 scale=1 }; \
+               grid ItemsGrid cols=2 gap=14 { \
+                 panel Card1 \"Latte\" bg=#fff6e5,#f3dec0 fg=#3a1c0e h=220; \
+                 panel Card2 \"Mocha\" bg=#fff6e5,#f3dec0 fg=#3a1c0e h=220; \
+                 panel Card3 \"Donut\" bg=#fff6e5,#f3dec0 fg=#3a1c0e h=220; \
+                 panel Card4 \"Cake\" bg=#fff6e5,#f3dec0 fg=#3a1c0e h=220 \
+               }; \
+               hstack BottomRow h=64 gap=12 { btn Ambience \"AMBIENCE\" bg=#5c321e,#3a1c0e fg=#fff6e5 scale=1; btn OpenBuild \"BUILD\" bg=#22c55e,#15803d fg=#ffffff scale=1 } \
+             }",
+        );
+        assert!(rep.warnings.is_empty(), "nested dsl warnings: {:?}", rep.warnings);
+        let modal = spec.layers.iter().find(|l| l.id == "ShopModal").unwrap();
+        let bottom_btn = spec.layers.iter().find(|l| l.id == "Ambience").unwrap();
+        for cid in ["Card1", "Card2", "Card3", "Card4"] {
+            let c = spec.layers.iter().find(|l| l.id == cid).unwrap();
+            assert!(c.y + c.h <= modal.y + modal.h, "{} overflowed ShopModal bottom ({} > {})", cid, c.y + c.h, modal.y + modal.h);
+            assert!(c.y + c.h <= bottom_btn.y, "{} overlapped BottomRow ({} > {})", cid, c.y + c.h, bottom_btn.y);
+        }
+        let audit_ok = crate::ui_maker::audit_ui_spec(&spec);
+        let kinds: Vec<&str> = audit_ok["issues"].as_array().unwrap().iter().filter_map(|v| v["kind"].as_str()).collect();
+        assert!(!kinds.contains(&"overlap") && !kinds.contains(&"container_overflow"), "clean nested layout should have 0 overlaps/overflows, got {:?}", kinds);
+
+        // 2. ui_audit MUST catch deliberate container_overflow AND sibling panel/button overlap (no false negatives!)
+        let (bad_spec, _) = crate::ui_maker::build_ui_from_dsl(
+            "ui 1280x720; panel ShopModal rect=200,100,600,300 bg=#4a2515,#3a1c0e; \
+             panel CardOut rect=220,280,260,220 bg=#fff6e5,#f3dec0; \
+             btn BottomOver \"BUILD\" rect=220,340,260,60 bg=#22c55e,#15803d",
+        );
+        let bad_audit = crate::ui_maker::audit_ui_spec(&bad_spec);
+        let bad_kinds: Vec<&str> = bad_audit["issues"].as_array().unwrap().iter().filter_map(|v| v["kind"].as_str()).collect();
+        assert!(bad_kinds.contains(&"container_overflow"), "ui_audit must catch CardOut overflowing ShopModal, got {:?}", bad_kinds);
+        assert!(bad_kinds.contains(&"overlap"), "ui_audit must catch BottomOver overlapping CardOut, got {:?}", bad_kinds);
+
+        // 3. cyl id 0.48 0.72 -> exact height 0.72, radius 0.48; ground all 0 shifts disconnected choco_bar rigidly!
+        let mut eng = SceneEngine::empty();
+        eng.exec("cyl cup 0.48 0.72 @0,2.0,0; box choco_bar 0.2,0.06,0.5 @0.9,2.5,0; ground all 0");
+        let a = eng.audit_scene();
+        let objs = a["objects"].as_array().unwrap();
+        let cup = objs.iter().find(|o| o["id"] == "cup").unwrap();
+        let choco = objs.iter().find(|o| o["id"] == "choco_bar").unwrap();
+        let cup_h = cup["max"][1].as_f64().unwrap() - cup["min"][1].as_f64().unwrap();
+        let cup_r = (cup["max"][0].as_f64().unwrap() - cup["min"][0].as_f64().unwrap()) * 0.5;
+        assert!((cup_h - 0.72).abs() < 0.02, "cyl 0.48 0.72 height must be 0.72, got {}", cup_h);
+        assert!((cup_r - 0.48).abs() < 0.02, "cyl 0.48 0.72 radius must be 0.48, got {}", cup_r);
+        assert!(choco["min"][1].as_f64().unwrap() > 0.7, "ground all 0 must shift rigidly without dropping choco_bar to y=0, got {}", choco["min"][1]);
+
+        // 4. scene_texture defaults to 1024x1024 (and honors explicit res=1024)
+        let prefix = std::env::temp_dir().join("mf_tex1024_test");
+        let tex_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 201, "method": "tools/call",
+            "params": { "name": "scene_texture", "arguments": {
+                "recipe": "wood:#8b5a2b,#5c3a1e",
+                "res": 1024,
+                "save_prefix": prefix.to_string_lossy()
+            }}
+        }).to_string();
+        let tex_res = crate::mcp::handle_rpc_line(&mut eng, None, &tex_req).unwrap().to_string();
+        assert!(tex_res.contains("1024x1024"), "scene_texture must save 1024x1024, got {}", tex_res);
+        for sfx in ["_albedo.png", "_normal.png", "_roughness.png"] {
+            let p = format!("{}{}", prefix.to_string_lossy(), sfx);
+            let b = std::fs::read(&p).unwrap();
+            let (tw, th, _) = crate::ui_maker::decode_png_rgba(&b).unwrap();
+            assert_eq!((tw, th), (1024, 1024));
+            let _ = std::fs::remove_file(&p);
+        }
+
+        // 5. fireball template has ZERO voronoi/ring, bright white core (~1.0) in mid frames & progressive fade in row 4
+        let fb = crate::vfx::vfx_template_stack("fireball", "fb");
+        assert!(!fb.layers.iter().any(|l| l.pattern == "voronoi" || l.pattern == "ring"), "fireball must use organic flames/fbm without voronoi or ring");
+        let fb_png = crate::vfx::render_vfx_flipbook_png_ex(&fb, 4, 4, 64, fb.duration, crate::vfx::FlipbookMode::NeutralRgba);
+        let (fw, fh, frgba) = crate::ui_maker::decode_png_rgba(&fb_png).unwrap();
+        assert_eq!((fw, fh), (256, 256));
+        let cell_stats = |cx: usize, cy: usize| -> (u8, f32) {
+            let mut mx = 0u8;
+            let mut sum = 0u64;
+            for y in 0..64 {
+                for x in 0..64 {
+                    let a = frgba[((cy * 64 + y) * 256 + cx * 64 + x) * 4 + 3];
+                    if a > mx { mx = a; }
+                    sum += a as u64;
+                }
+            }
+            (mx, sum as f32 / (64.0 * 64.0))
+        };
+        let (peak_mid, mean_mid) = cell_stats(1, 1); // frame 5
+        let (_, mean_end) = cell_stats(3, 3); // frame 15
+        assert!(peak_mid >= 230 && mean_mid > 45.0, "fireball mid-frame must have bright core ~1.0 & strong fill, got peak={} mean={:.1}", peak_mid, mean_mid);
+        assert!(mean_end < mean_mid * 0.75, "fireball must fade progressively in frames 13-15 (mid={:.1}, end={:.1})", mean_mid, mean_end);
+
+        // 6. ShopModal anchor=c on 1920x1080 size=960,640 MUST be dead center (480, 220), NOT shifted +24,+24!
+        assert_eq!((modal.x, modal.y), (480, 220), "anchor=c must center exactly without default +24,+24 shift");
+
+        // 7. rbox default UVs MUST achieve uv_fill >= 55% WITHOUT calling mod uv:smart!
+        let mut rb_eng = SceneEngine::empty();
+        rb_eng.exec("rbox choco_bar 0.2,0.06,0.5 @0,0.03,0");
+        let rb_audit = rb_eng.audit_scene();
+        let rb_fill = rb_audit["objects"][0]["uv_fill_pct"].as_f64().unwrap();
+        assert!(rb_fill >= 55.0, "rbox default UVs must have uv_fill >= 55%, got {:.1}%", rb_fill);
     }

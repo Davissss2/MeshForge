@@ -78,6 +78,12 @@ fn mk_layer(
         state: String::new(),
         align: String::new(),
         extra: String::new(),
+        image_path: None,
+        slice_center: None,
+        font_path: None,
+        asset_id: None,
+        roblox_path: None,
+        active: None,
     }
 }
 
@@ -255,6 +261,7 @@ fn build_roblox_store_template() -> UiGridSpec {
         cards: Vec::new(),
         layers,
         format: None,
+        layout_mode: "modal_centered".into(),
     }
 }
 
@@ -391,7 +398,7 @@ fn build_anime_inventory_template() -> UiGridSpec {
     btn_eq.shadow = true;
     layers.push(btn_eq);
 
-    let mut btn_pu = mk_a("btn_pickup_all", "button", 760, 488, 180, 44, "Pick Up All", "#ff3040", "#c20e1e", "#2c060a", "stripes", 14, 3);
+    let mut btn_pu = mk_a("btn_pickup_all", "button", 760, 488, 180, 44, "Pick Up All", "#c81422", "#8e0c16", "#2c060a", "stripes", 14, 3);
     btn_pu.font_scale = 2;
     btn_pu.font_style = "bold".into();
     btn_pu.anim = "hover".into();
@@ -414,6 +421,7 @@ fn build_anime_inventory_template() -> UiGridSpec {
         cards: Vec::new(),
         layers,
         format: None,
+        layout_mode: "modal_centered".into(),
     }
 }
 
@@ -435,6 +443,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             cards: armory_18_cards(),
             layers: Vec::new(),
             format: None,
+            layout_mode: "modal_centered".into(),
         }),
         "armory_shop_hud" | "shop" => Some(UiGridSpec {
             title: "ARMORY LOADOUT".into(),
@@ -484,6 +493,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             ],
             layers: Vec::new(),
             format: None,
+            layout_mode: "modal_centered".into(),
         }),
         "rpg_bag" | "rpg" => Some(UiGridSpec {
             title: "ADVENTURER BAG".into(),
@@ -522,6 +532,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             ],
             layers: Vec::new(),
             format: None,
+            layout_mode: "modal_centered".into(),
         }),
         "sci_fi_armory" | "scifi" | "cyber" => Some(UiGridSpec {
             title: "CYBER LOADOUT".into(),
@@ -560,6 +571,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             ],
             layers: Vec::new(),
             format: None,
+            layout_mode: "modal_centered".into(),
         }),
         "boss_hud" | "hud" => {
             let mut hp = mk_layer("hp_bar", "bar", 28, 28, 320, 34, "HP 92/100", "#141a24", "#0c1018", "#334155", "#ffffff", "#ef4444");
@@ -609,12 +621,13 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
                 cards: Vec::new(),
                 layers: slots,
                 format: None,
+                layout_mode: "hud_fullscreen".into(),
             })
         }
         "item_card_hero" | "hero_card" => {
             let mut frame = mk_layer("card_bg", "panel", 24, 24, 472, 652, "", "#1468bd", "#07346d", "#ffd43b", "#ffffff", "#4cc0ff");
             frame.cut_px = 34;
-            let mut rarity = mk_layer("rarity_pill", "badge", 48, 44, 232, 40, "MYTHIC #263", "#0ea5e9", "#0369a1", "#7dd3fc", "#ffffff", "#38f2ff");
+            let mut rarity = mk_layer("rarity_pill", "badge", 48, 44, 232, 40, "MYTHIC #263", "#0369a1", "#075985", "#7dd3fc", "#ffffff", "#38f2ff");
             rarity.font_scale = 3;
             let mut hero_ic = mk_layer("hero_3d", "icon3d", 64, 96, 392, 310, "", "", "", "", "", "");
             hero_ic.preset = Some("armory_263".into());
@@ -644,6 +657,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
                 cards: Vec::new(),
                 layers: vec![frame, rarity, hero_ic, title, s1, s2, s3, btn_eq, btn_up],
                 format: None,
+                layout_mode: "modal_centered".into(),
             })
         }
         "roblox_store" | "roblox" | "store" | "grow_store" => Some(build_roblox_store_template()),

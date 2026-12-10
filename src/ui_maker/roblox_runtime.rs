@@ -121,8 +121,8 @@ for _, obj in ipairs(root:GetDescendants()) do
                         local st = tb:FindFirstChildOfClass("UIStroke")
                         if st then
                             TweenService:Create(st, TweenInfo.new(0.18), {
-                                Color = (tb == obj) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(20, 11, 6),
-                                Thickness = (tb == obj) and 4 or 3,
+                                Color = (tb == obj) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(44, 21, 11),
+                                Thickness = (tb == obj) and 0.052 or 0.04,
                             }):Play()
                         end
                     end
@@ -234,7 +234,9 @@ local function spawnToast(msg, col, anchorObj)
     end
     toast.ZIndex = 200
     local st = Instance.new("UIStroke", toast)
-    st.Color = Color3.fromRGB(11, 18, 32); st.Thickness = 3
+    st.Color = Color3.fromRGB(20, 16, 14)
+    pcall(function() st.StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize end)
+    st.Thickness = 0.045
     toast.Parent = root
     TweenService:Create(toast, TweenInfo.new(0.75, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
         Position = UDim2.fromScale(toast.Position.X.Scale, toast.Position.Y.Scale - 0.09),
@@ -391,6 +393,7 @@ end)
 -- Modal Open / Close with CanvasGroup Fade + Back.Out Pop + Staggered Card Cascade + Optional Blur
 local isModal = gui:GetAttribute("IsModal") ~= false
 local isOpen = true
+local backdrop = gui:FindFirstChild("ModalBackdrop")
 local modalScale = modalFrame and (modalFrame:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", modalFrame)) or rootScale
 local function setOpen(openState)
     isOpen = openState
@@ -400,14 +403,15 @@ local function setOpen(openState)
     local targetScale = (hasHudDock and modalFrame) and modalScale or rootScale
     local targetBase = (hasHudDock and modalFrame) and 1.0 or base
     if openState then
+        if backdrop and backdrop:IsA("GuiObject") then backdrop.Visible = isModal end
         targetPanel.Visible = true
         for _, tb in ipairs(tabButtons) do if hasHudDock then tb.Visible = true end end
-        targetScale.Scale = targetBase * 0.80
+        targetScale.Scale = targetBase * 0.92
         if targetPanel:IsA("CanvasGroup") then
             targetPanel.GroupTransparency = 1
-            TweenService:Create(targetPanel, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
+            TweenService:Create(targetPanel, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
         end
-        TweenService:Create(targetScale, TweenInfo.new(0.36, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = targetBase }):Play()
+        TweenService:Create(targetScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = targetBase }):Play()
         if isModal then
             if not blur then
                 blur = Instance.new("BlurEffect")
@@ -420,10 +424,10 @@ local function setOpen(openState)
         -- Staggered card entrance cascade
         for i, entry in ipairs(cascadeCards) do
             if i <= 20 then
-                entry.scale.Scale = 0.86
-                task.delay(i * 0.03, function()
+                entry.scale.Scale = 0.92
+                task.delay(i * 0.025, function()
                     if entry.obj.Parent then
-                        TweenService:Create(entry.scale, TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.0 }):Play()
+                        TweenService:Create(entry.scale, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.0 }):Play()
                     end
                 end)
             end
@@ -431,12 +435,13 @@ local function setOpen(openState)
     else
         if isModal and blur then TweenService:Create(blur, TweenInfo.new(0.18), { Size = 0 }):Play() end
         if targetPanel:IsA("CanvasGroup") then
-            TweenService:Create(targetPanel, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { GroupTransparency = 1 }):Play()
+            TweenService:Create(targetPanel, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { GroupTransparency = 1 }):Play()
         end
-        local tw = TweenService:Create(targetScale, TweenInfo.new(0.20, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = targetBase * 0.80 })
+        local tw = TweenService:Create(targetScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = targetBase * 0.92 })
         tw:Play()
         tw.Completed:Connect(function()
             if not isOpen then
+                if backdrop and backdrop:IsA("GuiObject") then backdrop.Visible = false end
                 targetPanel.Visible = false
                 for _, tb in ipairs(tabButtons) do if hasHudDock then tb.Visible = false end end
             end
@@ -486,7 +491,7 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
     end
     for _, b in ipairs(bobbers) do
         local dy = math.sin(t * 2.8 + b.phase) * 0.032
-        b.obj.Position = UDim2.new(b.basePos.X.Scale, b.basePos.X.Offset, b.basePos.Y.Scale + dy, b.basePos.Y.Offset)
+        b.obj.Position = UDim2.fromScale(b.basePos.X.Scale, b.basePos.Y.Scale + dy)
         b.obj.Rotation = math.sin(t * 2.0 + b.phase) * 3.5
     end
     for _, p in ipairs(pulsers) do

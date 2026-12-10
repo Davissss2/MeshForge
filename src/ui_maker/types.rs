@@ -173,6 +173,114 @@ impl UiTheme {
         }
     }
 
+    pub fn cozy_choco() -> Self {
+        Self {
+            name: "cozy_choco".into(),
+            outer_bg: "#4a2515".into(),
+            outer_border: "#2c150b".into(),
+            outer_border_hi: "#ffb830".into(),
+            card_bg_top: "#fff6e5".into(),
+            card_bg_bot: "#f3dec0".into(),
+            card_border: "#2c150b".into(),
+            card_corner_accent: "#ff9d2e".into(),
+            badge_fg: "#3a1c0e".into(),
+            badge_outline: "#2c150b".into(),
+            shadow_alpha: 0.40,
+            corner_cut_px: 0,
+            show_glow: false,
+        }
+    }
+
+    pub fn cartoon_sim() -> Self {
+        Self {
+            name: "cartoon_sim".into(),
+            outer_bg: "#2668d4".into(),
+            outer_border: "#1d2a4d".into(),
+            outer_border_hi: "#ffda3a".into(),
+            card_bg_top: "#5ae846".into(),
+            card_bg_bot: "#1fb82e".into(),
+            card_border: "#24140b".into(),
+            card_corner_accent: "#ffcb2b".into(),
+            badge_fg: "#ffffff".into(),
+            badge_outline: "#24140b".into(),
+            shadow_alpha: 0.42,
+            corner_cut_px: 0,
+            show_glow: false,
+        }
+    }
+
+    pub fn anime_jjs() -> Self {
+        Self {
+            name: "anime_jjs".into(),
+            outer_bg: "#12101a".into(),
+            outer_border: "#2a1b3d".into(),
+            outer_border_hi: "#a855f7".into(),
+            card_bg_top: "#221a33".into(),
+            card_bg_bot: "#140f21".into(),
+            card_border: "#3b235a".into(),
+            card_corner_accent: "#22d3ee".into(),
+            badge_fg: "#f5f3ff".into(),
+            badge_outline: "#120a1c".into(),
+            shadow_alpha: 0.52,
+            corner_cut_px: 8,
+            show_glow: true,
+        }
+    }
+
+    pub fn horror_diegetic() -> Self {
+        Self {
+            name: "horror_diegetic".into(),
+            outer_bg: "#141210".into(),
+            outer_border: "#362b25".into(),
+            outer_border_hi: "#991b1b".into(),
+            card_bg_top: "#26201b".into(),
+            card_bg_bot: "#171310".into(),
+            card_border: "#453830".into(),
+            card_corner_accent: "#b91c1c".into(),
+            badge_fg: "#e7dccb".into(),
+            badge_outline: "#120e0c".into(),
+            shadow_alpha: 0.62,
+            corner_cut_px: 4,
+            show_glow: false,
+        }
+    }
+
+    /// Official Roblox FontFace family URL + weight for modern non-slop typography.
+    pub fn roblox_font_face(&self) -> (&'static str, &'static str) {
+        match self.name.as_str() {
+            "cozy_choco" | "cartoon_sim" | "roblox_sim" | "pastel_arcade" => {
+                ("rbxasset://fonts/families/Nunito.json", "Enum.FontWeight.ExtraBold")
+            }
+            "anime_jjs" | "anime_emerald" | "cyber_hud" | "clean_pro" => {
+                ("rbxasset://fonts/families/Montserrat.json", "Enum.FontWeight.ExtraBold")
+            }
+            "horror_diegetic" | "tactical_dark" | "rpg_bronze" | "pixel_armory" => {
+                ("rbxasset://fonts/families/BuilderSans.json", "Enum.FontWeight.ExtraBold")
+            }
+            _ => ("rbxasset://fonts/families/Nunito.json", "Enum.FontWeight.ExtraBold"),
+        }
+    }
+
+    /// Harmonic dark stroke color (never thick pure black #000000).
+    pub fn harmonic_stroke_hex(&self) -> &str {
+        match self.name.as_str() {
+            "cozy_choco" | "roblox_sim" | "cartoon_sim" => "#2c150b",
+            "anime_jjs" => "#1a1026",
+            "horror_diegetic" => "#1c1613",
+            _ => &self.badge_outline,
+        }
+    }
+
+    /// Warm/harmonic drop-shadow hex for cartoon double-layer buttons/cards.
+    pub fn cartoon_shadow_hex(&self) -> &str {
+        match self.name.as_str() {
+            "cozy_choco" | "roblox_sim" | "cartoon_sim" => "#3a1c0e",
+            "anime_jjs" => "#0b0714",
+            "horror_diegetic" => "#0d0a08",
+            _ => "#181d2b",
+        }
+    }
+
     pub fn by_name(name: &str) -> Option<Self> {
         match name.to_lowercase().as_str() {
             "pixel_armory" | "armory" => Some(Self::pixel_armory()),
@@ -183,6 +291,10 @@ impl UiTheme {
             "clean_pro" | "minimal" => Some(Self::clean_pro()),
             "roblox_sim" | "roblox" | "sim" => Some(Self::roblox_sim()),
             "anime_emerald" | "anime" | "emerald" => Some(Self::anime_emerald()),
+            "cozy_choco" | "cozy" | "choco" => Some(Self::cozy_choco()),
+            "cartoon_sim" | "cartoon" | "frontpage" => Some(Self::cartoon_sim()),
+            "anime_jjs" | "jjs" | "jjk" => Some(Self::anime_jjs()),
+            "horror_diegetic" | "horror" | "diegetic" => Some(Self::horror_diegetic()),
             _ => None,
         }
     }
@@ -190,6 +302,10 @@ impl UiTheme {
 
 pub fn list_ui_themes() -> Vec<UiTheme> {
     vec![
+        UiTheme::cozy_choco(),
+        UiTheme::cartoon_sim(),
+        UiTheme::anime_jjs(),
+        UiTheme::horror_diegetic(),
         UiTheme::pixel_armory(),
         UiTheme::rpg_bronze(),
         UiTheme::cyber_hud(),
@@ -357,6 +473,18 @@ pub struct UiLayer {
     pub align: String, // "" | left | center | right
     #[serde(default)]
     pub extra: String, // slot qty/cooldown, input placeholder, skill_node parent id
+    #[serde(default)]
+    pub image_path: Option<String>, // local PNG path (e.g. Nano Banana / FigCraft piece)
+    #[serde(default)]
+    pub slice_center: Option<[i32; 4]>, // 9-slice [x0, y0, x1, y1] in source image pixels
+    #[serde(default)]
+    pub font_path: Option<String>, // optional local TTF/OTF vector font file
+    #[serde(default)]
+    pub asset_id: Option<String>, // direct rbxassetid://... or decal:... URL
+    #[serde(default)]
+    pub roblox_path: Option<String>, // exact dotted path for patch/restyle mode (e.g. "HUD.Currencies.CoinsRow")
+    #[serde(default)]
+    pub active: Option<bool>, // explicit Roblox GuiObject.Active override (non-interactive panels default false)
 }
 
 impl UiLayer {
@@ -399,6 +527,12 @@ impl UiLayer {
             state: String::new(),
             align: String::new(),
             extra: String::new(),
+            image_path: None,
+            slice_center: None,
+            font_path: None,
+            asset_id: None,
+            roblox_path: None,
+            active: None,
         }
     }
 }
@@ -466,6 +600,8 @@ pub struct UiGridSpec {
     pub layers: Vec<UiLayer>,
     #[serde(default)]
     pub format: Option<String>,
+    #[serde(default)]
+    pub layout_mode: String, // "" (auto) | "hud_fullscreen" | "modal_centered"
 }
 
 impl UiGridSpec {

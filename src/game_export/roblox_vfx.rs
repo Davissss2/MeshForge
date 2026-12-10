@@ -225,17 +225,17 @@ local colorSeq = ColorSequence.new({
 })
 
 local resolvedTex = resolveImg(TEXTURE_RAW)
-local useFlipbook = resolvedTex ~= ""
+if resolvedTex == "" then
+    warn("[MeshForge VFX] Missing Grid4x4 Flipbook texture ID (stock Roblox .dds fallbacks are disabled). Upload the generated *_flipbook_4x4.png or pass upload_assets=true.")
+end
 
--- Layer 1: Core Energy / Flame / Flipbook 4x4 ParticleEmitter (calibrated to avoid additive whiteout)
+-- Layer 1: Core Energy / Flame / Flipbook 4x4 ParticleEmitter (Neutral #FFFFFF flipbook tinted by ColorSequence)
 local core = Instance.new("ParticleEmitter")
 core.Name = "CoreFlipbook"
-core.Texture = useFlipbook and resolvedTex or (FLAVOR == "fire" and "rbxasset://textures/particles/fire_main.dds" or "rbxasset://textures/particles/sparkles_main.dds")
-if useFlipbook then
-    core.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid4x4
-    core.FlipbookMode = Enum.ParticleFlipbookMode.Loop
-    core.FlipbookFramerate = NumberRange.new(14, 18)
-end
+core.Texture = resolvedTex
+core.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid4x4
+core.FlipbookMode = Enum.ParticleFlipbookMode.Loop
+core.FlipbookFramerate = NumberRange.new(14, 18)
 core.Color = colorSeq
 core.LightEmission = math.min(LIGHT_EMISSION, 0.85)
 core.LightInfluence = 0
@@ -261,10 +261,12 @@ core.Transparency = NumberSequence.new({
 })
 core.Parent = anchor
 
--- Layer 2: VelocityParallel Anime Energy Sparks
+-- Layer 2: VelocityParallel Anime Energy Sparks (uses real flipbook/custom asset — zero stock .dds fallback!)
 local sparks = Instance.new("ParticleEmitter")
 sparks.Name = "EnergySparks"
-sparks.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+sparks.Texture = resolvedTex
+sparks.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid4x4
+sparks.FlipbookMode = Enum.ParticleFlipbookMode.OneShot
 sparks.Orientation = Enum.ParticleOrientation.VelocityParallel
 sparks.Color = ColorSequence.new(C3, C1)
 sparks.LightEmission = 1
@@ -299,11 +301,9 @@ feetAtt.Parent = anchor
 
 local ring = Instance.new("ParticleEmitter")
 ring.Name = "GroundAuraRing"
-ring.Texture = useFlipbook and resolvedTex or "rbxasset://textures/particles/sparkles_main.dds"
-if useFlipbook then
-    ring.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid4x4
-    ring.FlipbookMode = Enum.ParticleFlipbookMode.OneShot
-end
+ring.Texture = resolvedTex
+ring.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid4x4
+ring.FlipbookMode = Enum.ParticleFlipbookMode.OneShot
 ring.Orientation = Enum.ParticleOrientation.VelocityPerpendicular
 ring.Color = ColorSequence.new(C2, C1)
 ring.LightEmission = 0.85
@@ -430,7 +430,7 @@ anchor.Destroying:Connect(function() if conn then conn:Disconnect() end end)
 ctrl.Parent = anchor
 
 print(string.format(
-    "MESHFORGE VFX IMPORT OK -> %s (flavor=%s, flipbook=%s, host=%s)",
-    anchor:GetFullName(), FLAVOR, tostring(useFlipbook), hostPart and hostPart:GetFullName() or "Workspace"
+    "MESHFORGE VFX IMPORT OK -> %s (flavor=%s, texture=%s, host=%s)",
+    anchor:GetFullName(), FLAVOR, resolvedTex ~= "" and resolvedTex or "<MISSING>", hostPart and hostPart:GetFullName() or "Workspace"
 ))
 "#;

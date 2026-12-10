@@ -196,6 +196,39 @@ fn sample_clip_deltas(rig: &RigDef, clip: &AnimClip, fps: f32) -> (Vec<f32>, Vec
     (times, all_deltas, children, roots)
 }
 
+/// Map MeshForge track easing + hitstops to real Roblox PoseEasingStyle / PoseEasingDirection.
+/// Returns `(style_name, dir_name, xml_style_token, xml_dir_token)`.
+/// Roblox PoseEasingStyle tokens: 0=Linear, 1=Constant, 2=Elastic, 3=Cubic, 4=Bounce
+/// Roblox PoseEasingDirection tokens: 0=In, 1=Out, 2=InOut
+fn frame_roblox_easing(clip: &AnimClip, t: f32, default_ease: Option<&str>) -> (&'static str, &'static str, u8, u8) {
+    for hs in &clip.hitstops {
+        if t >= hs.time - 0.002 && t <= hs.time + hs.dur + 0.002 && hs.scale <= 0.05 {
+            return ("Constant", "InOut", 1, 2);
+        }
+    }
+    let mut best_ease: Option<&str> = None;
+    let mut best_dt = f32::MAX;
+    for tr in &clip.tracks {
+        for kf in &tr.keys {
+            let dt = (kf.time - t).abs();
+            if dt < best_dt && dt < 0.06 {
+                best_dt = dt;
+                best_ease = Some(kf.ease.as_str());
+            }
+        }
+    }
+    let e = best_ease.or(default_ease).unwrap_or("cubic_in_out").to_lowercase();
+    match e.as_str() {
+        "step" | "constant" | "impact" => ("Constant", "InOut", 1, 2),
+        "elastic" | "elastic_out" | "overshoot" | "back" => ("Elastic", "Out", 2, 1),
+        "bounce" => ("Bounce", "Out", 4, 1),
+        "cubic_in" | "cubicin" | "ease_in" | "in" => ("Cubic", "In", 3, 0),
+        "cubic_out" | "cubicout" | "ease_out" | "out" | "snap" => ("Cubic", "Out", 3, 1),
+        "cubic" | "cubic_in_out" | "cubicinout" | "smooth" | "ease" | "spline" => ("Cubic", "InOut", 3, 2),
+        _ => ("Linear", "InOut", 0, 2),
+    }
+}
+
 fn emit_pose_tree(
     out: &mut String,
     rig: &RigDef,
@@ -203,6 +236,7 @@ fn emit_pose_tree(
     children: &[Vec<usize>],
     deltas: &[Mat4],
     bone_idx: usize,
+    ease_tokens: (u8, u8),
     indent: &str,
 ) {
     let b = &rig.bones[bone_idx];
@@ -220,8 +254,8 @@ fn emit_pose_tree(
          {ind}  <Properties>\n\
          {ind}    <string name=\"Name\">{name}</string>\n\
          {ind}    <float name=\"Weight\">{w}</float>\n\
-         {ind}    <token name=\"EasingStyle\">0</token>\n\
-         {ind}    <token name=\"EasingDirection\">1</token>\n\
+         {ind}    <token name=\"EasingStyle\">{es}</token>\n\
+         {ind}    <token name=\"EasingDirection\">{ed}</token>\n\
          {ind}    <CoordinateFrame name=\"CFrame\"><X>{tx:.4}</X><Y>{ty:.4}</Y><Z>{tz:.4}</Z>\
          <R00>{r00:.5}</R00><R01>{r01:.5}</R01><R02>{r02:.5}</R02>\
          <R10>{r10:.5}</R10><R11>{r11:.5}</R11><R12>{r12:.5}</R12>\
@@ -230,6 +264,8 @@ fn emit_pose_tree(
         ind = indent,
         name = xml_escape(&b.name),
         w = weight,
+        es = ease_tokens.0,
+        ed = ease_tokens.1,
         tx = t[0], ty = t[1], tz = t[2],
         r00 = r[0], r01 = r[1], r02 = r[2],
         r10 = r[3], r11 = r[4], r12 = r[5],
@@ -237,7 +273,7 @@ fn emit_pose_tree(
     ));
     let child_ind = format!("{}  ", indent);
     for &ci in &children[bone_idx] {
-        emit_pose_tree(out, rig, is_r6, children, deltas, ci, &child_ind);
+        emit_pose_tree(out, rig, is_r6, children, deltas, ci, ease_tokens, &child_ind);
     }
     out.push_str(&format!("{}</Item>\n", indent));
 }
@@ -276,8 +312,9 @@ pub fn build_keyframe_sequence_item(rig: &RigDef, clip: &AnimClip, fps: f32, bas
             ind = kf_ind,
             t = t,
         ));
+        let (_, _, es_tok, ed_tok) = frame_roblox_easing(clip, t, None);
         for &ri in &roots {
-            emit_pose_tree(&mut out, rig, is_r6, &children, deltas, ri, &pose_ind);
+            emit_pose_tree(&mut out, rig, is_r6, &children, deltas, ri, (es_tok, ed_tok), &pose_ind);
         }
         for ev in &clip.events {
             if (ev.time.clamp(0.0, dur) - t).abs() < 1e-3 {
@@ -323,9 +360,15 @@ fn luau_str(s: &str) -> String {
     o
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct RobloxAnimExportOptions {
+    pub dest_replicated: bool, // true -> export KeyframeSequence straight to ReplicatedStorage.Animations
+    pub polaris_module: bool,  // true -> emit --!strict ModuleScript ready for `polaris push`
+    pub default_ease: Option<String>,
+}
+
 /// Emit a 1-command, self-contained Roblox Studio Luau Animation Importer + Player.
-/// Automatically detects R6/R15/Custom Motor6D C0.Rotation on the target NPC, retargets bones,
-/// saves a genuine `KeyframeSequence` into `npc.AnimSaves.<clip>`, and installs `MeshForgeAnimPlayer`.
+#[allow(dead_code)]
 pub fn build_roblox_anim_luau(
     rig: &RigDef,
     clip: &AnimClip,
@@ -334,46 +377,62 @@ pub fn build_roblox_anim_luau(
     target_npc: &str,
     auto_play: bool,
 ) -> String {
+    build_roblox_anim_luau_ex(rig, clip, fps, looping, target_npc, auto_play, &RobloxAnimExportOptions::default())
+}
+
+pub fn build_roblox_anim_luau_ex(
+    rig: &RigDef,
+    clip: &AnimClip,
+    fps: f32,
+    looping: bool,
+    target_npc: &str,
+    auto_play: bool,
+    opts: &RobloxAnimExportOptions,
+) -> String {
     let (times, all_deltas, _, _) = sample_clip_deltas(rig, clip, fps);
     let dur = clip.duration.max(0.1);
     let safe_clip = clip.name.replace(['\r', '\n'], " ");
 
-    let mut out = String::with_capacity(8192);
+    let mut out = String::with_capacity(9216);
+    if opts.polaris_module {
+        out.push_str("--!strict\n-- MeshForge Polaris Animation Module (Motor6D + Skinned Mesh Bone.Transform + Real Easing)\nlocal AnimAsset = {}\n\nfunction AnimAsset.Build(targetParent: Instance?): KeyframeSequence\n");
+    }
     out.push_str(&format!(
-        "-- MeshForge Roblox Animation Importer (Auto R6/R15 Motor6D C0 Retargeting + KeyframeSequence)\n\
-         -- Clip: {} | Duration: {:.2}s | Frames: {} | Target: {}\n\
+        "-- MeshForge Roblox Animation Importer (R6/R15 Motor6D + Skinned Mesh Bone.Transform + CubicInOut/Elastic/Constant Easing)\n\
+         -- Clip: {} | Duration: {:.2}s | Frames: {} | Target: {} | ReplicatedStorage: {}\n\
          local CLIP_NAME = {}\n\
          local TARGET_NPC = {}\n\
          local LOOPED = {}\n\
          local AUTO_PLAY = {}\n\
+         local DEST_REPLICATED = {}\n\
+         local POLARIS_MODE = {}\n\
          local DURATION = {:.4}\n\n\
          local FRAMES = {{\n",
-        safe_clip, dur, times.len(), if target_npc.is_empty() { "<auto>" } else { target_npc },
+        safe_clip, dur, times.len(),
+        if opts.dest_replicated { "ReplicatedStorage.Animations" } else if target_npc.is_empty() { "<auto>" } else { target_npc },
+        opts.dest_replicated,
         luau_str(&safe_clip),
         luau_str(target_npc),
         if looping { "true" } else { "false" },
-        if auto_play { "true" } else { "false" },
+        if auto_play && !opts.dest_replicated && !opts.polaris_module { "true" } else { "false" },
+        if opts.dest_replicated { "true" } else { "false" },
+        if opts.polaris_module { "true" } else { "false" },
         dur,
     ));
 
     for (ti, &t) in times.iter().enumerate() {
         let deltas = &all_deltas[ti];
+        let (es_name, ed_name, _, _) = frame_roblox_easing(clip, t, opts.default_ease.as_deref());
         out.push_str(&format!("  {{{:.4}, {{", t));
         let mut first = true;
         for (bi, b) in rig.bones.iter().enumerate() {
-            if b.name == "HumanoidRootPart" {
-                continue;
-            }
+            if b.name == "HumanoidRootPart" { continue; }
             let (tr, rot) = mf_delta_to_roblox_char(&deltas[bi].m);
             let q = mat3_to_quat(&rot);
             let has_pos = tr[0].abs() > 1e-4 || tr[1].abs() > 1e-4 || tr[2].abs() > 1e-4;
             let has_rot = (1.0 - q[3].abs()) > 1e-5;
-            if !has_pos && !has_rot {
-                continue;
-            }
-            if !first {
-                out.push_str(", ");
-            }
+            if !has_pos && !has_rot { continue; }
+            if !first { out.push_str(", "); }
             first = false;
             if has_pos {
                 out.push_str(&format!(
@@ -387,7 +446,7 @@ pub fn build_roblox_anim_luau(
                 ));
             }
         }
-        out.push_str("}},\n");
+        out.push_str(&format!("}}, {}, {}}},\n", luau_str(es_name), luau_str(ed_name)));
     }
     out.push_str("}\n\nlocal EVENTS = {\n");
     for ev in &clip.events {
@@ -398,36 +457,58 @@ pub fn build_roblox_anim_luau(
             luau_str(&ev.arg),
         ));
     }
+    out.push_str("}\n\nlocal RIG_HIERARCHY = {\n");
+    for b in &rig.bones {
+        out.push_str(&format!(
+            "  {{ {}, {} }},\n",
+            luau_str(&b.name),
+            luau_str(b.parent.as_deref().unwrap_or("")),
+        ));
+    }
     out.push_str("}\n\n");
     out.push_str(ROBLOX_ANIM_IMPORTER_RUNTIME);
+    if opts.polaris_module {
+        out.push_str("\n\treturn kfs\nend\n\nreturn AnimAsset\n");
+    }
     out
 }
 
-const ROBLOX_ANIM_IMPORTER_RUNTIME: &str = r#"-- Auto-locate target NPC (named -> Selection -> first Humanoid Model in Workspace)
+const ROBLOX_ANIM_IMPORTER_RUNTIME: &str = r#"-- Auto-locate target NPC (Motor6D Humanoid OR Skinned Mesh Bone Model) OR export straight to ReplicatedStorage.Animations
 local Selection = game:GetService("Selection")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local function isRigModel(m)
+    if not m or not m:IsA("Model") then return false end
+    return m:FindFirstChildOfClass("Humanoid") ~= nil
+        or m:FindFirstChildOfClass("AnimationController") ~= nil
+        or m:FindFirstChildWhichIsA("Bone", true) ~= nil
+end
+
 local function findTargetNpc()
+    if DEST_REPLICATED or POLARIS_MODE then return nil end
     if TARGET_NPC ~= "" then
         local exact = workspace:FindFirstChild(TARGET_NPC, true)
-        if exact and exact:IsA("Model") and exact:FindFirstChildOfClass("Humanoid") then
-            return exact
-        end
+        if isRigModel(exact) then return exact end
     end
     for _, sel in ipairs(Selection:Get()) do
-        if sel:IsA("Model") and sel:FindFirstChildOfClass("Humanoid") then
-            return sel
+        if isRigModel(sel) then return sel end
+    end
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if (obj:IsA("Humanoid") or obj:IsA("AnimationController")) and obj.Parent and obj.Parent:IsA("Model") then
+            return obj.Parent
         end
     end
     for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Humanoid") and obj.Parent and obj.Parent:IsA("Model") then
-            return obj.Parent
+        if obj:IsA("Bone") then
+            local m = obj:FindFirstAncestorOfClass("Model")
+            if m then return m end
         end
     end
     return nil
 end
 
 local npc = findTargetNpc()
-assert(npc, "[MeshForge] No Humanoid NPC found in Workspace. Insert an R6 or R15 rig first.")
-local hum = npc:FindFirstChildOfClass("Humanoid")
+local hum = npc and npc:FindFirstChildOfClass("Humanoid") or nil
 
 -- Cross-archetype bone alias map so R6, R15, Humanoid & Mixamo clips work on ANY Roblox NPC
 local ALIASES = {
@@ -471,22 +552,49 @@ local function lookupDelta(partName, boneMap)
     return nil
 end
 
--- Introspect the NPC's exact Motor6D hierarchy & C0.Rotation
+-- Introspect Motor6D hierarchy + Skinned Mesh Bone hierarchy (or fallback to RIG_HIERARCHY for ReplicatedStorage.Animations)
 local childrenOf = {}
 local motorOf = {}
+local boneOf = {}
 local hasParent = {}
 local allParts = {}
-for _, d in ipairs(npc:GetDescendants()) do
-    if d:IsA("Motor6D") and d.Part0 and d.Part1 then
-        local p0, p1 = d.Part0.Name, d.Part1.Name
-        motorOf[p1] = d
-        hasParent[p1] = true
-        allParts[p0] = true
-        allParts[p1] = true
-        childrenOf[p0] = childrenOf[p0] or {}
-        table.insert(childrenOf[p0], p1)
+
+if npc then
+    for _, d in ipairs(npc:GetDescendants()) do
+        if d:IsA("Motor6D") and d.Part0 and d.Part1 then
+            local p0, p1 = d.Part0.Name, d.Part1.Name
+            motorOf[p1] = d
+            hasParent[p1] = true
+            allParts[p0] = true
+            allParts[p1] = true
+            childrenOf[p0] = childrenOf[p0] or {}
+            table.insert(childrenOf[p0], p1)
+        elseif d:IsA("Bone") then
+            boneOf[d.Name] = d
+            allParts[d.Name] = true
+            local p = d.Parent
+            if p and (p:IsA("Bone") or p:IsA("BasePart")) then
+                hasParent[d.Name] = true
+                allParts[p.Name] = true
+                childrenOf[p.Name] = childrenOf[p.Name] or {}
+                table.insert(childrenOf[p.Name], d.Name)
+            end
+        end
     end
 end
+if next(allParts) == nil then
+    for _, entry in ipairs(RIG_HIERARCHY) do
+        local bn, pn = entry[1], entry[2]
+        allParts[bn] = true
+        if pn ~= "" then
+            hasParent[bn] = true
+            allParts[pn] = true
+            childrenOf[pn] = childrenOf[pn] or {}
+            table.insert(childrenOf[pn], bn)
+        end
+    end
+end
+
 local rootName = "HumanoidRootPart"
 if not allParts[rootName] then
     for pname in pairs(allParts) do
@@ -494,14 +602,26 @@ if not allParts[rootName] then
     end
 end
 
--- Build genuine Roblox KeyframeSequence inside npc.AnimSaves
-local animSaves = npc:FindFirstChild("AnimSaves")
-if not animSaves then
-    animSaves = Instance.new("Model")
-    animSaves.Name = "AnimSaves"
-    animSaves.Parent = npc
+-- Destination: ReplicatedStorage.Animations (direct/Polaris) OR npc.AnimSaves
+local destContainer
+if DEST_REPLICATED or not npc then
+    local animFolder = ReplicatedStorage:FindFirstChild("Animations")
+    if not animFolder then
+        animFolder = Instance.new("Folder")
+        animFolder.Name = "Animations"
+        animFolder.Parent = ReplicatedStorage
+    end
+    destContainer = animFolder
+else
+    local animSaves = npc:FindFirstChild("AnimSaves")
+    if not animSaves then
+        animSaves = Instance.new("Model")
+        animSaves.Name = "AnimSaves"
+        animSaves.Parent = npc
+    end
+    destContainer = animSaves
 end
-local oldKfs = animSaves:FindFirstChild(CLIP_NAME)
+local oldKfs = destContainer:FindFirstChild(CLIP_NAME)
 if oldKfs then oldKfs:Destroy() end
 
 local kfs = Instance.new("KeyframeSequence")
@@ -509,45 +629,62 @@ kfs.Name = CLIP_NAME
 kfs.Loop = LOOPED
 kfs.Priority = Enum.AnimationPriority.Action4
 kfs:SetAttribute("MeshForgeDuration", DURATION)
-kfs.Parent = animSaves
+kfs.Parent = destContainer
 
-local function buildPoseNode(partName, boneMap, parentInst)
+local function resolveEaseStyle(name)
+    if name == "Constant" then return Enum.PoseEasingStyle.Constant end
+    if name == "Elastic" then return Enum.PoseEasingStyle.Elastic end
+    if name == "Cubic" then return Enum.PoseEasingStyle.Cubic end
+    if name == "Bounce" then return Enum.PoseEasingStyle.Bounce end
+    return Enum.PoseEasingStyle.Linear
+end
+local function resolveEaseDir(name)
+    if name == "In" then return Enum.PoseEasingDirection.In end
+    if name == "Out" then return Enum.PoseEasingDirection.Out end
+    return Enum.PoseEasingDirection.InOut
+end
+
+local function buildPoseNode(partName, boneMap, esStyle, esDir, parentInst)
     local pose = Instance.new("Pose")
     pose.Name = partName
     local m = motorOf[partName]
-    if m then
-        local charCF = lookupDelta(partName, boneMap)
-        if charCF then
-            -- Exact Motor6D C0.Rotation compensation: T = R_C0^-1 * D_char * R_C0
-            local rc0 = m.C0.Rotation
-            pose.CFrame = rc0:Inverse() * charCF * rc0
-            pose.Weight = 1
-        else
-            pose.CFrame = CFrame.identity
-            pose.Weight = 0
-        end
+    local bn = boneOf[partName]
+    local charCF = lookupDelta(partName, boneMap)
+    if m and charCF then
+        local rc0 = m.C0.Rotation
+        pose.CFrame = rc0:Inverse() * charCF * rc0
+        pose.Weight = 1
+    elseif bn and charCF then
+        -- Direct Skinned Mesh Bone local delta
+        pose.CFrame = charCF
+        pose.Weight = 1
+    elseif not npc and charCF and partName ~= "HumanoidRootPart" then
+        pose.CFrame = charCF
+        pose.Weight = 1
     else
         pose.CFrame = CFrame.identity
         pose.Weight = 0
     end
-    pose.EasingStyle = Enum.PoseEasingStyle.Linear
-    pose.EasingDirection = Enum.PoseEasingDirection.InOut
+    pose.EasingStyle = esStyle
+    pose.EasingDirection = esDir
     pose.Parent = parentInst
     local kids = childrenOf[partName]
     if kids then
         for _, cname in ipairs(kids) do
-            buildPoseNode(cname, boneMap, pose)
+            buildPoseNode(cname, boneMap, esStyle, esDir, pose)
         end
     end
 end
 
 for _, fr in ipairs(FRAMES) do
     local t, boneMap = fr[1], fr[2]
+    local esStyle = resolveEaseStyle(fr[3] or "Cubic")
+    local esDir = resolveEaseDir(fr[4] or "InOut")
     local kf = Instance.new("Keyframe")
     kf.Name = "Keyframe"
     kf.Time = t
     kf.Parent = kfs
-    buildPoseNode(rootName, boneMap, kf)
+    buildPoseNode(rootName, boneMap, esStyle, esDir, kf)
     for _, ev in ipairs(EVENTS) do
         if math.abs(ev[1] - t) < 0.002 then
             local mk = Instance.new("KeyframeMarker")
@@ -558,8 +695,8 @@ for _, fr in ipairs(FRAMES) do
     end
 end
 
--- Install lightweight runtime player Script (uses KeyframeSequenceProvider in Studio + Motor6D fallback)
-if AUTO_PLAY then
+-- Install lightweight runtime player Script (Native Animator + Motor6D + Skinned Mesh Bone.Transform + real Easing!)
+if AUTO_PLAY and npc then
     npc:SetAttribute("MFAnimClip", CLIP_NAME)
     npc:SetAttribute("MFAnimSpeed", 1.0)
     npc:SetAttribute("MFAnimPlaying", true)
@@ -568,14 +705,14 @@ if AUTO_PLAY then
     local scr = Instance.new("Script")
     scr.Name = "MeshForgeAnimPlayer"
     scr.RunContext = Enum.RunContext.Client
-    scr.Source = [[-- MeshForge Runtime Roblox Animation Player (Native Animator + Motor6D Fallback)
+    scr.Source = [[-- MeshForge Runtime Roblox Animation Player (Animator + Motor6D + Skinned Mesh Bone.Transform + Easing)
 local RunService = game:GetService("RunService")
 local KSP = game:GetService("KeyframeSequenceProvider")
 
 local npc = script.Parent
-local hum = npc:WaitForChild("Humanoid")
-local animator = hum:FindFirstChildOfClass("Animator") or Instance.new("Animator", hum)
-local animSaves = npc:WaitForChild("AnimSaves")
+local ctrl = npc:FindFirstChildOfClass("Humanoid") or npc:FindFirstChildOfClass("AnimationController")
+local animator = ctrl and (ctrl:FindFirstChildOfClass("Animator") or Instance.new("Animator", ctrl)) or nil
+local animSaves = npc:FindFirstChild("AnimSaves") or game:GetService("ReplicatedStorage"):FindFirstChild("Animations")
 
 local currentTrack = nil
 local fallbackConn = nil
@@ -585,19 +722,35 @@ local function stopAll()
     if fallbackConn then fallbackConn:Disconnect() fallbackConn = nil end
 end
 
-local function playViaMotor6D(kfs)
-    local motors = {}
+local function shapeAlpha(a, style)
+    if style == Enum.PoseEasingStyle.Constant then return 0 end
+    if style == Enum.PoseEasingStyle.Cubic then
+        return a < 0.5 and (4 * a * a * a) or (1 - ((-2 * a + 2) ^ 3) * 0.5)
+    end
+    if style == Enum.PoseEasingStyle.Elastic then
+        if a <= 0 or a >= 1 then return a end
+        return (2 ^ (-10 * a)) * math.sin((a * 10 - 0.75) * (2 * math.pi / 3)) + 1
+    end
+    return a
+end
+
+local function playViaRigTransform(kfs)
+    local motors, bones = {}, {}
     for _, d in ipairs(npc:GetDescendants()) do
-        if d:IsA("Motor6D") and d.Part1 then motors[d.Part1.Name] = d end
+        if d:IsA("Motor6D") and d.Part1 then motors[d.Part1.Name] = d
+        elseif d:IsA("Bone") then bones[d.Name] = d end
     end
     local frames = {}
     for _, ch in ipairs(kfs:GetChildren()) do
         if ch:IsA("Keyframe") then
-            local poses = {}
+            local poses, styles = {}, {}
             for _, p in ipairs(ch:GetDescendants()) do
-                if p:IsA("Pose") and p.Weight > 0 then poses[p.Name] = p.CFrame end
+                if p:IsA("Pose") and p.Weight > 0 then
+                    poses[p.Name] = p.CFrame
+                    styles[p.Name] = p.EasingStyle
+                end
             end
-            table.insert(frames, { t = ch.Time, poses = poses })
+            table.insert(frames, { t = ch.Time, poses = poses, styles = styles })
         end
     end
     table.sort(frames, function(a, b) return a.t < b.t end)
@@ -617,50 +770,57 @@ local function playViaMotor6D(kfs)
             end
         end
         local span = math.max(f1.t - f0.t, 1e-4)
-        local alpha = math.clamp((elapsed - f0.t) / span, 0, 1)
+        local rawAlpha = math.clamp((elapsed - f0.t) / span, 0, 1)
         for name, m in pairs(motors) do
             local c0 = f0.poses[name] or CFrame.identity
             local c1 = f1.poses[name] or CFrame.identity
-            m.Transform = c0:Lerp(c1, alpha)
+            m.Transform = c0:Lerp(c1, shapeAlpha(rawAlpha, f0.styles[name]))
+        end
+        for name, b in pairs(bones) do
+            local c0 = f0.poses[name] or CFrame.identity
+            local c1 = f1.poses[name] or CFrame.identity
+            b.Transform = c0:Lerp(c1, shapeAlpha(rawAlpha, f0.styles[name]))
         end
     end)
 end
 
 local function playClip(name)
     stopAll()
+    if not animSaves then return end
     local kfs = animSaves:FindFirstChild(name)
     if not kfs or not kfs:IsA("KeyframeSequence") then return end
-    local ok, hashId = pcall(function() return KSP:RegisterKeyframeSequence(kfs) end)
-    if ok and type(hashId) == "string" and #hashId > 0 then
-        local anim = Instance.new("Animation")
-        anim.AnimationId = hashId
-        local okLoad, tr = pcall(function() return animator:LoadAnimation(anim) end)
-        if okLoad and tr then
-            tr.Looped = kfs.Loop
-            tr.Priority = kfs.Priority
-            tr:Play(0.1)
-            tr:AdjustSpeed(tonumber(npc:GetAttribute("MFAnimSpeed")) or 1.0)
-            currentTrack = tr
-            return
+    if animator then
+        local ok, hashId = pcall(function() return KSP:RegisterKeyframeSequence(kfs) end)
+        if ok and type(hashId) == "string" and #hashId > 0 then
+            local anim = Instance.new("Animation")
+            anim.AnimationId = hashId
+            local okLoad, tr = pcall(function() return animator:LoadAnimation(anim) end)
+            if okLoad and tr then
+                tr.Looped = kfs.Loop
+                tr.Priority = kfs.Priority
+                tr:Play(0.1)
+                tr:AdjustSpeed(tonumber(npc:GetAttribute("MFAnimSpeed")) or 1.0)
+                currentTrack = tr
+                return
+            end
         end
     end
-    playViaMotor6D(kfs)
+    playViaRigTransform(kfs)
 end
 
-npc:GetAttributeChangedSignal("MFAnimClip"):Connect(function()
-    playClip(tostring(npc:GetAttribute("MFAnimClip") or ""))
-end)
+npc:GetAttributeChangedSignal("MFAnimClip"):Connect(function() playClip(tostring(npc:GetAttribute("MFAnimClip") or "")) end)
 npc:GetAttributeChangedSignal("MFAnimSpeed"):Connect(function()
     if currentTrack then currentTrack:AdjustSpeed(tonumber(npc:GetAttribute("MFAnimSpeed")) or 1.0) end
 end)
-
 playClip(tostring(npc:GetAttribute("MFAnimClip") or ""))
 ]]
     scr.Parent = npc
 end
 
-print(string.format(
-    "MESHFORGE ANIM IMPORT OK -> %s.AnimSaves.%s (RigType=%s, keyframes=%d, events=%d, duration=%.2fs)",
-    npc:GetFullName(), CLIP_NAME, hum and tostring(hum.RigType) or "?", #FRAMES, #EVENTS, DURATION
-))
+if not POLARIS_MODE then
+    print(string.format(
+        "MESHFORGE ANIM IMPORT OK -> %s.%s (Motor6D+SkinnedBone, keyframes=%d, events=%d, duration=%.2fs)",
+        destContainer:GetFullName(), CLIP_NAME, #FRAMES, #EVENTS, DURATION
+    ))
+end
 "#;

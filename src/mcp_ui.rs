@@ -10,7 +10,7 @@ use crate::ui_maker::{
     UiGridSpec, UiTheme, UI_COMPACT_SPEC,
 };
 
-fn session_ui_spec() -> &'static Mutex<Option<UiGridSpec>> {
+pub(crate) fn session_ui_spec() -> &'static Mutex<Option<UiGridSpec>> {
     static SPEC: OnceLock<Mutex<Option<UiGridSpec>>> = OnceLock::new();
     SPEC.get_or_init(|| Mutex::new(None))
 }
@@ -23,17 +23,17 @@ fn tool_err(text: String) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": true })
 }
 
-fn resolve_spec(args: &Value) -> Result<UiGridSpec, String> {
+pub(crate) fn resolve_ui_spec(args: &Value, default_tpl: &str) -> Result<UiGridSpec, String> {
     let mut spec = if let Some(raw) = args.get("spec_json").and_then(|v| v.as_str()) {
         serde_json::from_str::<UiGridSpec>(raw).map_err(|e| format!("Invalid spec_json: {}", e))?
     } else if let Some(dsl) = args.get("dsl").and_then(|v| v.as_str()) {
         build_ui_from_dsl(dsl).0
-    } else if let Some(tpl) = args.get("template").and_then(|v| v.as_str()) {
+    } else if let Some(tpl) = args.get("template").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         get_ui_template(tpl).ok_or_else(|| format!("Unknown UI template '{}'", tpl))?
     } else if let Ok(g) = session_ui_spec().lock() {
-        g.clone().unwrap_or_else(|| get_ui_template("armory_18").unwrap())
+        g.clone().unwrap_or_else(|| get_ui_template(default_tpl).unwrap())
     } else {
-        get_ui_template("armory_18").unwrap()
+        get_ui_template(default_tpl).unwrap()
     };
 
     if let Some(tn) = args.get("theme").and_then(|v| v.as_str()) {
@@ -51,6 +51,10 @@ fn resolve_spec(args: &Value) -> Result<UiGridSpec, String> {
         spec.cell_h = s;
     }
     Ok(spec)
+}
+
+fn resolve_spec(args: &Value) -> Result<UiGridSpec, String> {
+    resolve_ui_spec(args, "armory_18")
 }
 
 fn write_ui_output(spec: &UiGridSpec, path: &str, inline_image: bool) -> Value {

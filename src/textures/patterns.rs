@@ -94,15 +94,62 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             (t, h, rough)
         }
         TexPattern::Wood => {
-            let qx = fbm(u, v, scale, 4, seed);
-            let qy = fbm(u + 0.31, v + 0.17, scale, 4, seed + 13);
-            let ring_coord = (u * scale * 2.2 + qx * 1.45 + qy * 0.35) * std::f32::consts::TAU;
-            let ring = (ring_coord.sin() * 0.5 + 0.5).powf(0.75);
-            let fiber = fbm(u * 0.4, v * 5.0, scale * 4.0, 4, seed + 5);
-            let micro = tile_noise(u, v * 10.0, scale * 12.0, seed + 61) * 0.14;
-            let tv = clamp01(ring * 0.68 + fiber * 0.24 + micro);
-            let h = clamp01(0.35 + ring * 0.38 + fiber * 0.2 + micro);
-            let rough = clamp01(0.42 + (1.0 - ring) * 0.35 + fiber * 0.12);
+            // Realistic seamless planked wood: staggered plank seams, per-plank tone shift, deflected knots, cathedral grain & fine high-frequency wood fibers
+            let planks_x = scale.max(2.0).round();
+            let planks_y = (scale * 0.5).max(2.0).round();
+            let px_f = u * planks_x;
+            let col = px_f.floor() as i32;
+            let col_mod = col.rem_euclid(planks_x as i32);
+            let fx = px_f.fract();
+
+            // Stagger horizontal butt joints per plank column
+            let stagger = hash2(col_mod, 7, seed + 17);
+            let py_f = v * planks_y + stagger;
+            let row = py_f.floor() as i32;
+            let row_mod = row.rem_euclid(planks_y as i32);
+            let fy = py_f.fract();
+
+            // Plank beveled V-grooves (vertical seams + staggered end joints)
+            let gx_edge = smoothstep(0.012, 0.036, fx) * smoothstep(0.012, 0.036, 1.0 - fx);
+            let gy_edge = smoothstep(0.008, 0.024, fy) * smoothstep(0.008, 0.024, 1.0 - fy);
+            let plank_mask = gx_edge * gy_edge;
+
+            // Per-plank unique tone, grain offset & frequency so boards never bleed across seams
+            let plank_tone = hash2(col_mod, row_mod, seed + 31);
+            let plank_off_u = hash2(col_mod + 19, row_mod + 3, seed + 47) * 3.7;
+            let plank_off_v = hash2(col_mod + 5, row_mod + 23, seed + 59) * 2.9;
+
+            // Sparse organic elliptical knots per plank that deflect grain & darken knot heartwood
+            let has_knot = hash2(col_mod + 11, row_mod + 41, seed + 73) > 0.42;
+            let kx = 0.24 + hash2(col_mod + 29, row_mod + 13, seed + 83) * 0.52;
+            let ky = 0.22 + hash2(col_mod + 37, row_mod + 17, seed + 97) * 0.56;
+            let dx_k = (fx - kx) * 1.0;
+            let dy_k = (fy - ky) * 0.28; // elongated along grain
+            let kd = (dx_k * dx_k + dy_k * dy_k).sqrt();
+            let knot_deflect = if has_knot { (-kd * 14.0).exp() * 0.42 } else { 0.0 };
+            let knot_core = if has_knot { 1.0 - smoothstep(0.03, 0.11, kd) } else { 0.0 };
+            let knot_ring = if has_knot { smoothstep(0.04, 0.09, kd) * (1.0 - smoothstep(0.09, 0.16, kd)) } else { 0.0 };
+
+            // Cathedral growth rings + multi-frequency anisotropic wood fibers & fine pores
+            let lu = (u + plank_off_u).rem_euclid(1.0);
+            let lv = (v + plank_off_v).rem_euclid(1.0);
+            let warp = fbm_xy(lu, lv, scale * 2.0, scale * 0.6, 3, seed + 3) - 0.5;
+            let ring_phase = (fx * 2.6 + warp * 1.65 + knot_deflect * 3.2) * std::f32::consts::TAU;
+            let raw_ring = ring_phase.sin() * 0.5 + 0.5;
+            let ring = raw_ring.powf(0.65) * 0.72 + (ring_phase * 2.0).sin().abs() * 0.28;
+
+            // High-frequency stretched wood fibers (crisp along V, fine across U) + micro pores
+            let fiber_hi = fbm_xy(lu, lv, (scale * 22.0).max(16.0), (scale * 2.5).max(2.0), 4, seed + 19);
+            let pores = smoothstep(0.62, 0.84, tile_noise(lu, lv, (scale * 42.0).max(24.0), seed + 61));
+
+            let board_tv = clamp01(
+                0.18 + plank_tone * 0.28 + ring * 0.36 + (fiber_hi - 0.5) * 0.24 - pores * 0.12 - knot_core * 0.42 - knot_ring * 0.18
+            );
+            let tv = lerp_f32(0.06, board_tv, plank_mask);
+            let board_h = clamp01(0.52 + ring * 0.24 + (fiber_hi - 0.5) * 0.22 - pores * 0.14 - knot_core * 0.18 + knot_ring * 0.12);
+            let h = lerp_f32(0.08, board_h, plank_mask);
+            let board_rough = clamp01(0.46 + (1.0 - ring) * 0.24 + pores * 0.18 + knot_core * 0.16);
+            let rough = lerp_f32(0.92, board_rough, plank_mask);
             (tv, h, rough)
         }
         TexPattern::Marble => {

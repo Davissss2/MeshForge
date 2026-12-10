@@ -82,23 +82,107 @@ impl SceneEngine {
         (mn, mx)
     }
 
-    pub(super) fn cmd_ground(&mut self, args: &[String]) -> Result<(), String> {
-        let target = args.first().map(|s| s.as_str()).unwrap_or("all");
-        let y_floor = args.get(1).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
-        let ids: Vec<String> = if target == "all" {
-            self.state.objects.iter().map(|o| o.id.clone()).collect()
-        } else {
-            vec![target.to_string()]
-        };
-        for id in ids {
-            if let Some(obj) = self.state.objects.iter().find(|o| o.id == id).cloned() {
-                let (mn, _) = self.world_bounds(&obj);
-                let dy = y_floor - mn.y;
-                if let Some(mut_o) = self.state.objects.iter_mut().find(|o| o.id == id) {
-                    mut_o.pos[1] += dy;
+    fn expand_descendants(&self, seed_ids: &std::collections::HashSet<String>) -> std::collections::HashSet<String> {
+        let mut set = seed_ids.clone();
+        loop {
+            let mut added = false;
+            for o in &self.state.objects {
+                if !set.contains(&o.id) {
+                    if let Some(ref p) = o.parent {
+                        if set.contains(p) {
+                            set.insert(o.id.clone());
+                            added = true;
+                        }
+                    }
                 }
             }
+            if !added { break; }
         }
+        set
+    }
+
+    fn shift_group_rigidly(&mut self, ids: &std::collections::HashSet<String>, y_floor: f32) {
+        let mut group_min_y = f32::MAX;
+        for o in &self.state.objects {
+            if !ids.contains(&o.id) || !o.visible { continue; }
+            let m = self.get_object_mesh(o);
+            if m.positions.is_empty() { continue; }
+            let (mn, _) = self.world_bounds(o);
+            if mn.y < group_min_y { group_min_y = mn.y; }
+        }
+        if !group_min_y.is_finite() || group_min_y == f32::MAX { return; }
+        let dy = y_floor - group_min_y;
+        // Translate ONLY roots inside `ids` (whose parent is None or outside `ids`) so sub-objects are never squashed!
+        for o in &mut self.state.objects {
+            if !ids.contains(&o.id) { continue; }
+            let parent_in_group = o.parent.as_ref().map(|p| ids.contains(p)).unwrap_or(false);
+            if !parent_in_group {
+                o.pos[1] += dy;
+            }
+        }
+    }
+
+    pub(super) fn cmd_ground(&mut self, args: &[String]) -> Result<(), String> {
+        use std::collections::HashSet;
+        let target = args.first().map(|s| s.as_str()).unwrap_or("all");
+        let is_env = |o: &SceneObject| o.kind == "plane" || o.kind == "floor" || o.kind == "terrain" || o.kind.starts_with("vfx_");
+
+        if target.eq_ignore_ascii_case("group") {
+            // `ground group [y_floor]` OR `ground group <pattern> [y_floor]`
+            let (pat_opt, y_floor) = match args.get(1) {
+                None => (None, 0.0f32),
+                Some(a1) => match a1.parse::<f32>() {
+                    Ok(y) => (None, y),
+                    Err(_) => (Some(a1.as_str()), args.get(2).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0)),
+                },
+            };
+            let seed: HashSet<String> = self.state.objects.iter()
+                .filter(|o| o.visible && !is_env(o))
+                .filter(|o| pat_opt.map(|p| super::cmds_ai::matches_wildcard(&o.id, p)).unwrap_or(true))
+                .map(|o| o.id.clone())
+                .collect();
+            let full = self.expand_descendants(&seed);
+            self.shift_group_rigidly(&full, y_floor);
+            return Ok(());
+        }
+
+        let y_floor = args.get(1).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+
+        if target.eq_ignore_ascii_case("each") || target.eq_ignore_ascii_case("individual") {
+            let ids: Vec<String> = self.state.objects.iter().filter(|o| o.visible && !is_env(o)).map(|o| o.id.clone()).collect();
+            for id in ids {
+                if let Some(obj) = self.state.objects.iter().find(|o| o.id == id).cloned() {
+                    let (mn, _) = self.world_bounds(&obj);
+                    let dy = y_floor - mn.y;
+                    if let Some(mut_o) = self.state.objects.iter_mut().find(|o| o.id == id) {
+                        mut_o.pos[1] += dy;
+                    }
+                }
+            }
+            return Ok(());
+        }
+
+        if target.eq_ignore_ascii_case("all") || target.eq_ignore_ascii_case("scene") {
+            // Translate the entire non-environment scene rigidly by global min_y so multi-part props NEVER get squashed individually!
+            let all_non_env: HashSet<String> = self.state.objects.iter()
+                .filter(|o| o.visible && !is_env(o))
+                .map(|o| o.id.clone())
+                .collect();
+            let full = self.expand_descendants(&all_non_env);
+            self.shift_group_rigidly(&full, y_floor);
+            return Ok(());
+        }
+
+        // Single object or wildcard pattern: include entire child subtree and shift rigidly!
+        let seed: HashSet<String> = self.state.objects.iter()
+            .filter(|o| super::cmds_ai::matches_wildcard(&o.id, target))
+            .map(|o| o.id.clone())
+            .collect();
+        if seed.is_empty() {
+            return Err(format!("ground: object '{}' not found", target));
+        }
+        let full = self.expand_descendants(&seed);
+        self.shift_group_rigidly(&full, y_floor);
         Ok(())
     }
 

@@ -39,7 +39,7 @@ impl Default for TextureRecipe {
             scale: 4.0,
             bump: 0.6,
             seed: 1,
-            res: 512,
+            res: 1024,
             data: String::new(),
             nearest: false,
         }
@@ -94,7 +94,7 @@ impl TextureRecipe {
                         "s" | "scale" => r.scale = v.parse().unwrap_or(4.0),
                         "b" | "bump" => r.bump = v.parse().unwrap_or(0.6),
                         "seed" => r.seed = v.parse().unwrap_or(1),
-                        "res" => r.res = v.parse::<u32>().unwrap_or(512).clamp(16, 2048),
+                        "res" => r.res = v.parse::<u32>().unwrap_or(1024).clamp(16, 2048),
                         "c1" => r.c1 = v.trim().to_string(),
                         "c2" => r.c2 = v.trim().to_string(),
                         "filter" => r.nearest = v.trim().eq_ignore_ascii_case("nearest"),
@@ -140,7 +140,7 @@ impl TextureRecipe {
         if self.seed != 1 {
             out.push_str(&format!(",seed={}", self.seed));
         }
-        if self.res != 512 {
+        if self.res != 1024 {
             out.push_str(&format!(",res={}", self.res));
         }
         if self.nearest {

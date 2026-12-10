@@ -1,3 +1,4 @@
+mod blender_bridge;
 mod godot_unreal;
 mod roblox;
 mod roblox_anim;
@@ -6,9 +7,16 @@ mod roblox_plugin;
 mod roblox_vfx;
 mod shaders;
 
+pub use blender_bridge::{build_blender_bridge_py, build_roblox_meshpart_luau, PbrAssetIds};
+
 pub use godot_unreal::{build_godot_pack, build_unreal_pack};
+#[allow(unused_imports)]
 pub use roblox::build_roblox_pack;
-pub use roblox_anim::{build_keyframe_sequence_rbxmx, build_roblox_anim_luau};
+#[allow(unused_imports)]
+pub use roblox_anim::{
+    build_keyframe_sequence_rbxmx, build_roblox_anim_luau, build_roblox_anim_luau_ex,
+    RobloxAnimExportOptions,
+};
 pub use roblox_model::export_scene_roblox_model_luau;
 pub use roblox_plugin::build_unified_roblox_plugin_luau;
 pub use roblox_vfx::export_scene_roblox_vfx_luau;
@@ -23,6 +31,20 @@ pub fn export_scene_roblox_anim_luau(
     looping: bool,
     target_npc: &str,
     auto_play: bool,
+) -> Result<(String, String), String> {
+    export_scene_roblox_anim_luau_ex(
+        engine, clip_name, fps, looping, target_npc, auto_play, &RobloxAnimExportOptions::default(),
+    )
+}
+
+pub fn export_scene_roblox_anim_luau_ex(
+    engine: &SceneEngine,
+    clip_name: Option<&str>,
+    fps: f32,
+    looping: bool,
+    target_npc: &str,
+    auto_play: bool,
+    opts: &RobloxAnimExportOptions,
 ) -> Result<(String, String), String> {
     let rig = engine
         .state
@@ -39,7 +61,7 @@ pub fn export_scene_roblox_anim_luau(
         .get(wanted)
         .or_else(|| engine.state.clips.values().next())
         .ok_or_else(|| "Scene has no animation clip (add e.g. `anim_preset r dance`)".to_string())?;
-    let luau = build_roblox_anim_luau(rig, clip, fps, looping, target_npc, auto_play);
+    let luau = build_roblox_anim_luau_ex(rig, clip, fps, looping, target_npc, auto_play, opts);
     Ok((clip.name.clone(), luau))
 }
 
@@ -209,19 +231,50 @@ pub(super) fn xml_escape(s: &str) -> String {
 
 
 
+#[derive(Clone, Debug)]
+pub struct GameExportOptions {
+    pub pbr_res: u32,
+    pub bake_ao: bool,
+}
+
+impl GameExportOptions {
+    pub fn roblox_default() -> Self {
+        Self { pbr_res: 1024, bake_ao: false }
+    }
+}
+
 pub fn export_game_zip(engine: &SceneEngine, target: &str, asset_name: &str) -> Vec<u8> {
+    export_game_zip_ex(engine, target, asset_name, &GameExportOptions::roblox_default())
+}
+
+pub fn export_game_zip_ex(
+    engine: &SceneEngine,
+    target: &str,
+    asset_name: &str,
+    opts: &GameExportOptions,
+) -> Vec<u8> {
     let zip = match target.to_lowercase().as_str() {
         "unreal" | "ue" | "ue5" => build_unreal_pack(engine, asset_name),
-        "roblox" | "rbx" => build_roblox_pack(engine, asset_name),
+        "roblox" | "rbx" => roblox::build_roblox_pack_ex(engine, asset_name, opts),
         _ => build_godot_pack(engine, asset_name),
     };
     zip.finish()
 }
 
 pub fn export_game_dir(engine: &SceneEngine, target: &str, asset_name: &str, out_dir: &str) -> Result<usize, String> {
+    export_game_dir_ex(engine, target, asset_name, out_dir, &GameExportOptions::roblox_default())
+}
+
+pub fn export_game_dir_ex(
+    engine: &SceneEngine,
+    target: &str,
+    asset_name: &str,
+    out_dir: &str,
+    opts: &GameExportOptions,
+) -> Result<usize, String> {
     let zip = match target.to_lowercase().as_str() {
         "unreal" | "ue" | "ue5" => build_unreal_pack(engine, asset_name),
-        "roblox" | "rbx" => build_roblox_pack(engine, asset_name),
+        "roblox" | "rbx" => roblox::build_roblox_pack_ex(engine, asset_name, opts),
         _ => build_godot_pack(engine, asset_name),
     };
     let root = Path::new(out_dir);

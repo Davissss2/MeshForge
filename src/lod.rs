@@ -182,6 +182,7 @@ pub fn generate_orm_png(mat: &MaterialDef, res: u32) -> Vec<u8> {
 }
 
 // Solid/tinted grayscale Metalness map PNG for Roblox SurfaceAppearance.MetalnessMap
+#[allow(dead_code)]
 pub fn generate_metalness_png(mat: &MaterialDef) -> Vec<u8> {
     let m = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
     let sz = 4usize;

@@ -33,8 +33,17 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
             "voxelize" | "voxel" => mesh.voxelize_ex(arg_f(0, 0.14), arg_f(1, 0.0), arg_f(2, 7.0) as u32),
             "uv" => {
                 let mode = args.first().copied().unwrap_or("box");
-                let scale = arg_f(1, 1.0);
-                mesh.project_uv(mode, scale);
+                if mode.eq_ignore_ascii_case("smart") || mode.eq_ignore_ascii_case("unwrap") {
+                    let angle = arg_f(1, 66.0);
+                    let margin = arg_f(2, 0.008);
+                    super::smart_uv_unwrap(mesh, angle, margin);
+                } else {
+                    let scale = arg_f(1, 1.0);
+                    mesh.project_uv(mode, scale);
+                }
+            }
+            "fix_winding" | "recalc_normals" => {
+                super::ensure_outward_winding(mesh);
             }
             "twist" => {
                 let deg = arg_f(0, 90.0);

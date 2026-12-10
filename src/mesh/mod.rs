@@ -3,11 +3,16 @@ mod io;
 mod modifiers;
 mod primitives;
 mod shapes;
+mod uv_bake;
 mod vcolor;
 mod vfx_geo;
 
 pub use csg::csg_boolean;
 pub use modifiers::{apply_modifiers, apply_sculpt_brush, compute_morph_deltas};
+pub use uv_bake::{
+    bake_mesh_ao_rgba, ensure_outward_winding, generate_pbr_1024_maps, has_degenerate_uvs,
+    is_mostly_closed, signed_volume, smart_uv_unwrap, uv_fill_and_texel_density,
+};
 pub use vfx_geo::{create_primitive, displace_vfx_mesh_at_time, make_vfx_ribbon};
 
 use std::collections::{HashMap, HashSet};

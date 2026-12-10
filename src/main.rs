@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#![recursion_limit = "256"]
 
 mod anim;
 mod export;
@@ -26,7 +27,7 @@ use std::fs;
 use std::process;
 
 use export::{export_glb, export_obj, export_stl};
-use game_export::{export_game_dir, export_game_zip};
+use game_export::{export_game_dir_ex, export_game_zip_ex, GameExportOptions};
 use pathtrace::pathtrace_png_full;
 use presets::list_presets;
 use render::{
@@ -350,6 +351,8 @@ fn main() {
             let mut preset_opt: Option<String> = None;
             let mut out_path = format!("meshforge_{}.zip", target);
             let mut asset_name = "meshforge_asset".to_string();
+            let mut bake_ao = false;
+            let mut pbr_res = 1024u32;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
@@ -357,10 +360,13 @@ fn main() {
                     "--preset" | "-p" => { i += 1; preset_opt = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_path = o.clone(); } }
                     "--name" => { i += 1; if let Some(n) = args.get(i) { asset_name = n.clone(); } }
+                    "--bake-ao" => { bake_ao = true; }
+                    "--pbr-res" => { i += 1; if let Some(r) = args.get(i).and_then(|s| s.parse::<u32>().ok()) { pbr_res = r.clamp(256, 2048); } }
                     _ => {}
                 }
                 i += 1;
             }
+            let gopts = GameExportOptions { pbr_res, bake_ao };
             let mut engine = SceneEngine::default();
             if let Some(ref p) = preset_opt {
                 engine = SceneEngine::empty();
@@ -375,15 +381,15 @@ fn main() {
                 engine.exec(&content);
             }
             if out_path.to_lowercase().ends_with(".zip") {
-                let bytes = export_game_zip(&engine, target, &asset_name);
+                let bytes = export_game_zip_ex(&engine, target, &asset_name, &gopts);
                 if let Err(e) = fs::write(&out_path, &bytes) {
                     eprintln!("Failed writing {}: {}", out_path, e);
                     process::exit(1);
                 }
-                println!("EXPORTED {} GAME PACK {} ({} bytes)", target.to_uppercase(), out_path, bytes.len());
+                println!("EXPORTED {} GAME PACK {} ({} bytes, pbr={}px, bake_ao={})", target.to_uppercase(), out_path, bytes.len(), pbr_res, bake_ao);
             } else {
-                match export_game_dir(&engine, target, &asset_name, &out_path) {
-                    Ok(n) => println!("EXPORTED {} GAME FOLDER {} ({} bytes)", target.to_uppercase(), out_path, n),
+                match export_game_dir_ex(&engine, target, &asset_name, &out_path, &gopts) {
+                    Ok(n) => println!("EXPORTED {} GAME FOLDER {} ({} bytes, pbr={}px, bake_ao={})", target.to_uppercase(), out_path, n, pbr_res, bake_ao),
                     Err(e) => { eprintln!("Export failed: {}", e); process::exit(1); }
                 }
             }

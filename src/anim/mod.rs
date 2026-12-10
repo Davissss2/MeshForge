@@ -170,11 +170,20 @@ impl AnimTrack {
 pub fn eval_ease(ease: &str, u: f32) -> f32 {
     let x = u.clamp(0.0, 1.0);
     match ease.to_lowercase().as_str() {
-        "step" => if x < 1.0 { 0.0 } else { 1.0 },
-        "ease_in" | "in" => x * x * x,
-        "ease_out" | "out" => 1.0 - (1.0 - x).powi(3),
+        "step" | "constant" | "impact" => if x < 1.0 { 0.0 } else { 1.0 },
+        "ease_in" | "in" | "cubicin" | "cubic_in" => x * x * x,
+        "ease_out" | "out" | "cubicout" | "cubic_out" => 1.0 - (1.0 - x).powi(3),
+        "cubic_in_out" | "cubicinout" => {
+            if x < 0.5 { 4.0 * x * x * x } else { 1.0 - (-2.0 * x + 2.0).powi(3) * 0.5 }
+        }
         "snap" => 1.0 - (1.0 - x).powi(5),
-        "overshoot" | "elastic" => {
+        "elastic" | "elastic_out" => {
+            if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else {
+                let c4 = (2.0 * std::f32::consts::PI) / 3.0;
+                2.0f32.powf(-10.0 * x) * ((x * 10.0 - 0.75) * c4).sin() + 1.0
+            }
+        }
+        "overshoot" | "back" => {
             let c1 = 1.70158;
             let c3 = c1 + 1.0;
             1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
@@ -190,6 +199,56 @@ pub fn eval_ease(ease: &str, u: f32) -> f32 {
         }
         _ => x,
     }
+}
+
+/// Import timestamped bone pose keyframes from reference/video pose JSON:
+/// `[{"time": 0.0, "ease": "cubic_in_out", "bones": {"Right Arm": [rx, ry, rz]}, "pos": {"Torso": [x,y,z]}}]`
+#[allow(dead_code)]
+pub fn import_poses_from_json(clip_name: &str, rig_name: &str, raw_json: &str) -> Result<AnimClip, String> {
+    let val: serde_json::Value = serde_json::from_str(raw_json)
+        .map_err(|e| format!("Invalid poses_json: {}", e))?;
+    let frames = val.as_array()
+        .or_else(|| val.get("frames").and_then(|v| v.as_array()))
+        .ok_or_else(|| "poses_json must be a JSON array or {\"frames\": [...]}".to_string())?;
+    let mut max_t = 0.5f32;
+    let mut clip = AnimClip::new(clip_name, 1.0);
+    for fr in frames {
+        let t = fr.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        max_t = max_t.max(t);
+        let ease = fr.get("ease").and_then(|v| v.as_str()).unwrap_or("cubic_in_out");
+        if let Some(bones) = fr.get("bones").and_then(|v| v.as_object()) {
+            for (bname, arr) in bones {
+                if let Some(a) = arr.as_array() {
+                    if a.len() >= 3 {
+                        let v3 = [
+                            a[0].as_f64().unwrap_or(0.0) as f32,
+                            a[1].as_f64().unwrap_or(0.0) as f32,
+                            a[2].as_f64().unwrap_or(0.0) as f32,
+                        ];
+                        let target = format!("{}:{}", rig_name, bname);
+                        clip.set_key(&target, "rot", t, v3, ease);
+                    }
+                }
+            }
+        }
+        if let Some(pos_map) = fr.get("pos").and_then(|v| v.as_object()) {
+            for (bname, arr) in pos_map {
+                if let Some(a) = arr.as_array() {
+                    if a.len() >= 3 {
+                        let v3 = [
+                            a[0].as_f64().unwrap_or(0.0) as f32,
+                            a[1].as_f64().unwrap_or(0.0) as f32,
+                            a[2].as_f64().unwrap_or(0.0) as f32,
+                        ];
+                        let target = format!("{}:{}", rig_name, bname);
+                        clip.set_key(&target, "pos", t, v3, ease);
+                    }
+                }
+            }
+        }
+    }
+    clip.duration = max_t.max(0.1);
+    Ok(clip)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

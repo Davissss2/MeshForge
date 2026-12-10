@@ -45,9 +45,12 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
         let inst_key = (obj.mesh_cache_key(), mat_idx);
         let cached_mesh_idx = if can_inst { mesh_instance_map.get(&inst_key).copied() } else { None };
 
+        let needs_pbr_prep = matches!(opts.target_engine.as_str(), "roblox" | "blender")
+            && (crate::mesh::has_degenerate_uvs(&raw_mesh)
+                || (crate::mesh::is_mostly_closed(&raw_mesh) && crate::mesh::signed_volume(&raw_mesh) < -1e-6));
         let proc_mesh: Cow<crate::mesh::Mesh> = if cached_mesh_idx.is_some() {
             Cow::Borrowed(&*raw_mesh)
-        } else if opts.lod_ratio < 0.99 || opts.max_tris > 0 {
+        } else if opts.lod_ratio < 0.99 || opts.max_tris > 0 || needs_pbr_prep {
             let mut m = if opts.lod_ratio < 0.99 {
                 decimate_mesh(&raw_mesh, opts.lod_ratio)
             } else {
@@ -55,6 +58,12 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             };
             if opts.max_tris > 0 {
                 m = decimate_to_budget(&m, opts.max_tris);
+            }
+            if matches!(opts.target_engine.as_str(), "roblox" | "blender") {
+                crate::mesh::ensure_outward_winding(&mut m);
+                if crate::mesh::has_degenerate_uvs(&m) {
+                    crate::mesh::smart_uv_unwrap(&mut m, 66.0, 0.008);
+                }
             }
             Cow::Owned(m)
         } else {

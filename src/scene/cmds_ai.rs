@@ -518,9 +518,18 @@ impl SceneEngine {
         let mut out_of_view: Vec<String> = Vec::new();
         let mut unbound_animated: Vec<String> = Vec::new();
         let mut bad_uvs: Vec<String> = Vec::new();
+        let mut inverted_winding: Vec<String> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
         let mut objects_info: Vec<Value> = Vec::with_capacity(built.len());
-        let mut aabbs: Vec<(String, Vec3, Vec3, bool)> = Vec::with_capacity(built.len());
+        struct AuditNode {
+            id: String,
+            parent: Option<String>,
+            rig_attached: bool,
+            mn: Vec3,
+            mx: Vec3,
+            is_env: bool,
+        }
+        let mut nodes: Vec<AuditNode> = Vec::with_capacity(built.len());
 
         let has_rig_anim = !self.state.rigs.is_empty() && !self.state.clips.is_empty();
         let bound_ids: HashSet<&str> = self.state.rigs.values().flat_map(|r| r.bindings.iter().map(|s| s.as_str())).collect();
@@ -541,11 +550,8 @@ impl SceneEngine {
             let clip_y = vp.m[1]*c.x + vp.m[5]*c.y + vp.m[9]*c.z + vp.m[13];
             let clip_w = vp.m[3]*c.x + vp.m[7]*c.y + vp.m[11]*c.z + vp.m[15];
             let in_view = clip_w > 0.05 && (clip_x / clip_w).abs() <= 1.05 && (clip_y / clip_w).abs() <= 1.05;
-            let is_env = o.kind == "plane" || o.kind == "terrain" || o.kind.starts_with("vfx_");
+            let is_env = o.kind == "plane" || o.kind == "floor" || o.kind == "terrain" || o.kind.starts_with("vfx_");
             if !in_view && !is_env { out_of_view.push(o.id.clone()); }
-            if mn.y > 0.12 && o.parent.is_none() && o.rig_attach.is_none() && !is_env {
-                floating.push(format!("{} (min_y={})", o.id, fmt_f(mn.y)));
-            }
             if has_rig_anim && mn.y > 0.12 && o.parent.is_none() && o.rig_attach.is_none() && !bound_ids.contains(o.id.as_str()) && !is_env {
                 unbound_animated.push(o.id.clone());
             }
@@ -562,9 +568,28 @@ impl SceneEngine {
                     }
                 }
             }
-            aabbs.push((o.id.clone(), mn, mx, is_env));
+            let svol = crate::mesh::signed_volume(m);
+            let closed = crate::mesh::is_mostly_closed(m);
+            let (uv_fill_pct, texel_density_1024) = crate::mesh::uv_fill_and_texel_density(m, wm, 3.57);
+            if closed && svol < -1e-5 {
+                inverted_winding.push(format!("{} (signed_volume={})", o.id, fmt_f(svol)));
+            }
+            if !is_env && uv_fill_pct < 55.0 && !bad_uvs.contains(&o.id) {
+                bad_uvs.push(format!("{} (uv_fill={:.1}%)", o.id, uv_fill_pct));
+            }
+            nodes.push(AuditNode {
+                id: o.id.clone(),
+                parent: o.parent.clone(),
+                rig_attached: o.rig_attach.is_some(),
+                mn,
+                mx,
+                is_env,
+            });
             objects_info.push(json!({
                 "id": o.id, "kind": o.kind, "tris": tris, "in_view": in_view,
+                "signed_volume": svol, "closed": closed,
+                "uv_fill_pct": uv_fill_pct,
+                "texel_density_1024_px_per_stud": texel_density_1024,
                 "min": [mn.x, mn.y, mn.z], "max": [mx.x, mx.y, mx.z],
                 "anchors": {
                     "top": [c.x, mx.y, c.z], "bottom": [c.x, mn.y, c.z],
@@ -574,31 +599,56 @@ impl SceneEngine {
             }));
         }
 
-        // Detect disconnected floating parts (not touching ground AND separated > 0.08 from all other objects)
-        if aabbs.len() > 1 {
-            let eps = 0.08f32;
-            for (i, (id, mn, mx, is_env)) in aabbs.iter().enumerate() {
-                if *is_env || mn.y <= 0.12 { continue; }
-                let mut touches_any = false;
-                for (j, (_, omn, omx, _)) in aabbs.iter().enumerate() {
-                    if i == j { continue; }
-                    if mn.x <= omx.x + eps && mx.x >= omn.x - eps
-                        && mn.y <= omx.y + eps && mx.y >= omn.y - eps
-                        && mn.z <= omx.z + eps && mx.z >= omn.z - eps
-                    {
-                        touches_any = true;
-                        break;
-                    }
+        // Build AABB contact + parent-child graph before flagging floating/disconnected objects!
+        let n = nodes.len();
+        let eps = 0.08f32;
+        let mut adj = vec![Vec::<usize>::new(); n];
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let par_link = nodes[i].parent.as_deref() == Some(nodes[j].id.as_str())
+                    || nodes[j].parent.as_deref() == Some(nodes[i].id.as_str());
+                let aabb_touch = nodes[i].mn.x <= nodes[j].mx.x + eps && nodes[i].mx.x >= nodes[j].mn.x - eps
+                    && nodes[i].mn.y <= nodes[j].mx.y + eps && nodes[i].mx.y >= nodes[j].mn.y - eps
+                    && nodes[i].mn.z <= nodes[j].mx.z + eps && nodes[i].mx.z >= nodes[j].mn.z - eps;
+                if par_link || aabb_touch {
+                    adj[i].push(j);
+                    adj[j].push(i);
                 }
-                if !touches_any { disconnected.push(id.clone()); }
+            }
+        }
+        // BFS from all grounded / env / rig-attached nodes to find every supported part
+        let mut supported = vec![false; n];
+        let mut q = std::collections::VecDeque::new();
+        for i in 0..n {
+            if nodes[i].is_env || nodes[i].rig_attached || nodes[i].mn.y <= 0.12 {
+                supported[i] = true;
+                q.push_back(i);
+            }
+        }
+        while let Some(u) = q.pop_front() {
+            for &v in &adj[u] {
+                if !supported[v] {
+                    supported[v] = true;
+                    q.push_back(v);
+                }
+            }
+        }
+        for i in 0..n {
+            if nodes[i].is_env || nodes[i].rig_attached { continue; }
+            if !supported[i] {
+                floating.push(format!("{} (min_y={})", nodes[i].id, fmt_f(nodes[i].mn.y)));
+            }
+            if n > 1 && nodes[i].mn.y > 0.12 && adj[i].is_empty() {
+                disconnected.push(nodes[i].id.clone());
             }
         }
 
         if built.is_empty() { warnings.push("Scene has 0 visible meshes.".into()); }
         if !out_of_view.is_empty() { warnings.push(format!("Objects out of camera view: {:?} -> fix: `cam auto hero`", out_of_view)); }
-        if !floating.is_empty() { warnings.push(format!("Floating objects above Y=0: {:?} -> fix: `ground all` or `snap <A> to <B> top`", floating)); }
+        if !floating.is_empty() { warnings.push(format!("Floating objects above Y=0 (not supported by ground contact graph): {:?} -> fix: `ground group` or `ground all`", floating)); }
         if !disconnected.is_empty() { warnings.push(format!("Disconnected parts not touching any neighbor: {:?} -> fix: `snap <part> to <base> top`", disconnected)); }
-        if !bad_uvs.is_empty() { warnings.push(format!("Degenerate UVs on textured meshes: {:?} -> fix: `mod <id> uv:box,1` or `mat <m> tri=1`", bad_uvs)); }
+        if !bad_uvs.is_empty() { warnings.push(format!("Degenerate UVs on textured meshes: {:?} -> fix: `mod <id> uv:smart` or `mat <m> tri=1`", bad_uvs)); }
+        if !inverted_winding.is_empty() { warnings.push(format!("Inverted winding (negative signed_volume): {:?} -> fix: `mod <id> fix_winding`", inverted_winding)); }
         if !unbound_animated.is_empty() { warnings.push(format!("Unbound parts will detach during rig animation: {:?} -> fix: `bind <id> <rig>` or `attach <id> <rig:bone> keep`", unbound_animated)); }
         if total_tris > 20000 { warnings.push(format!("Total tris {} exceeds Roblox 20k budget -> fix: `mod <id> decimate:0.5`", total_tris)); }
 
@@ -611,6 +661,7 @@ impl SceneEngine {
             "floating": floating,
             "disconnected": disconnected,
             "bad_uvs": bad_uvs,
+            "inverted_winding": inverted_winding,
             "unbound_animated": unbound_animated,
             "applied_fixes": applied_fixes,
             "warnings": warnings,

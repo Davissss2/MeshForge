@@ -1,0 +1,548 @@
+// Pure-Rust TrueType (.ttf) Vector Font Parser & 4x4 Supersampled AA Scanline Rasterizer
+// Zero external dependencies! Supports Nunito / Montserrat / Fredoka / system TTFs + custom font_path.
+// Decodes SFNT tables (head, hhea, maxp, cmap fmt 4/12, loca, glyf simple & compound, hmtx).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use super::draw::Canvas;
+
+#[derive(Clone, Copy)]
+struct TableEntry {
+    offset: usize,
+    length: usize,
+}
+
+#[derive(Clone)]
+struct GlyphContours {
+    contours: Vec<Vec<(f32, f32, bool)>>, // (x, y, on_curve) in font units
+}
+
+pub struct TtfFont {
+    data: Vec<u8>,
+    units_per_em: f32,
+    ascent: f32,
+    loca_is_long: bool,
+    num_glyphs: u16,
+    num_h_metrics: u16,
+    cmap_off: usize,
+    loca_off: usize,
+    glyf_off: usize,
+    glyf_len: usize,
+    hmtx_off: usize,
+}
+
+#[inline]
+fn r_u16(b: &[u8], o: usize) -> Option<u16> {
+    if o + 2 > b.len() { return None; }
+    Some(u16::from_be_bytes([b[o], b[o + 1]]))
+}
+#[inline]
+fn r_i16(b: &[u8], o: usize) -> Option<i16> {
+    r_u16(b, o).map(|v| v as i16)
+}
+#[inline]
+fn r_u32(b: &[u8], o: usize) -> Option<u32> {
+    if o + 4 > b.len() { return None; }
+    Some(u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]))
+}
+
+impl TtfFont {
+    pub fn from_bytes(data: Vec<u8>) -> Option<Self> {
+        let sfnt = r_u32(&data, 0)?;
+        // Accept TrueType outlines (0x00010000 or 'true')
+        if sfnt != 0x0001_0000 && sfnt != 0x7472_7565 {
+            return None;
+        }
+        let num_tables = r_u16(&data, 4)? as usize;
+        let mut tables: HashMap<[u8; 4], TableEntry> = HashMap::with_capacity(num_tables);
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            if rec + 16 > data.len() { break; }
+            let tag = [data[rec], data[rec + 1], data[rec + 2], data[rec + 3]];
+            let offset = r_u32(&data, rec + 8)? as usize;
+            let length = r_u32(&data, rec + 12)? as usize;
+            if offset + length <= data.len() {
+                tables.insert(tag, TableEntry { offset, length });
+            }
+        }
+        let head = *tables.get(b"head")?;
+        let hhea = *tables.get(b"hhea")?;
+        let maxp = *tables.get(b"maxp")?;
+        let cmap = *tables.get(b"cmap")?;
+        let loca = *tables.get(b"loca")?;
+        let glyf = *tables.get(b"glyf")?;
+        let hmtx = *tables.get(b"hmtx")?;
+
+        let units_per_em = r_u16(&data, head.offset + 18)?.max(64) as f32;
+        let loca_is_long = r_i16(&data, head.offset + 50)? != 0;
+        let ascent = (r_i16(&data, hhea.offset + 4)? as f32).max(units_per_em * 0.65);
+        let num_h_metrics = r_u16(&data, hhea.offset + 34)?.max(1);
+        let num_glyphs = r_u16(&data, maxp.offset + 4)?.max(1);
+
+        Some(Self {
+            data,
+            units_per_em,
+            ascent,
+            loca_is_long,
+            num_glyphs,
+            num_h_metrics,
+            cmap_off: cmap.offset,
+            loca_off: loca.offset,
+            glyf_off: glyf.offset,
+            glyf_len: glyf.length,
+            hmtx_off: hmtx.offset,
+        })
+    }
+
+    pub fn glyph_index(&self, ch: char) -> u16 {
+        let cp = ch as u32;
+        let Some(num_sub) = r_u16(&self.data, self.cmap_off + 2) else { return 0; };
+        let mut best_fmt4: Option<usize> = None;
+        let mut best_fmt12: Option<usize> = None;
+        for i in 0..num_sub as usize {
+            let rec = self.cmap_off + 4 + i * 8;
+            let Some(pid) = r_u16(&self.data, rec) else { continue; };
+            let Some(eid) = r_u16(&self.data, rec + 2) else { continue; };
+            let Some(rel) = r_u32(&self.data, rec + 4) else { continue; };
+            let sub = self.cmap_off + rel as usize;
+            let Some(fmt) = r_u16(&self.data, sub) else { continue; };
+            if fmt == 12 && (pid == 3 && eid == 10 || pid == 0) {
+                best_fmt12 = Some(sub);
+            } else if fmt == 4 && (pid == 3 && eid == 1 || pid == 0) {
+                best_fmt4 = Some(sub);
+            }
+        }
+        if let Some(sub) = best_fmt12 {
+            if let Some(ng) = r_u32(&self.data, sub + 12) {
+                for g in 0..ng as usize {
+                    let o = sub + 16 + g * 12;
+                    let (Some(s), Some(e), Some(sg)) = (r_u32(&self.data, o), r_u32(&self.data, o + 4), r_u32(&self.data, o + 8)) else { break; };
+                    if cp >= s && cp <= e {
+                        return ((sg + (cp - s)) as u16).min(self.num_glyphs - 1);
+                    }
+                }
+            }
+        }
+        if let Some(sub) = best_fmt4 {
+            if cp <= 0xFFFF {
+                let c16 = cp as u16;
+                let seg_count = (r_u16(&self.data, sub + 6).unwrap_or(0) / 2) as usize;
+                let end_arr = sub + 14;
+                let start_arr = end_arr + seg_count * 2 + 2;
+                let delta_arr = start_arr + seg_count * 2;
+                let range_arr = delta_arr + seg_count * 2;
+                for s in 0..seg_count {
+                    let Some(end_c) = r_u16(&self.data, end_arr + s * 2) else { break; };
+                    if c16 > end_c { continue; }
+                    let Some(start_c) = r_u16(&self.data, start_arr + s * 2) else { break; };
+                    if c16 < start_c { return 0; }
+                    let delta = r_i16(&self.data, delta_arr + s * 2).unwrap_or(0);
+                    let ro_pos = range_arr + s * 2;
+                    let ro = r_u16(&self.data, ro_pos).unwrap_or(0);
+                    let gid = if ro == 0 {
+                        (c16 as i32 + delta as i32).rem_euclid(65536) as u16
+                    } else {
+                        let gpos = ro_pos + ro as usize + (c16 - start_c) as usize * 2;
+                        let g = r_u16(&self.data, gpos).unwrap_or(0);
+                        if g == 0 { 0 } else { (g as i32 + delta as i32).rem_euclid(65536) as u16 }
+                    };
+                    return gid.min(self.num_glyphs - 1);
+                }
+            }
+        }
+        0
+    }
+
+    pub fn advance_width(&self, gid: u16) -> f32 {
+        let idx = (gid as usize).min(self.num_h_metrics as usize - 1);
+        r_u16(&self.data, self.hmtx_off + idx * 4).unwrap_or((self.units_per_em * 0.55) as u16) as f32
+    }
+
+    fn glyph_range(&self, gid: u16) -> Option<(usize, usize)> {
+        if gid >= self.num_glyphs { return None; }
+        let (a, b) = if self.loca_is_long {
+            let p = self.loca_off + (gid as usize) * 4;
+            (r_u32(&self.data, p)? as usize, r_u32(&self.data, p + 4)? as usize)
+        } else {
+            let p = self.loca_off + (gid as usize) * 2;
+            (r_u16(&self.data, p)? as usize * 2, r_u16(&self.data, p + 2)? as usize * 2)
+        };
+        if b <= a || b > self.glyf_len { return None; }
+        Some((self.glyf_off + a, self.glyf_off + b))
+    }
+
+    fn decode_glyph(&self, gid: u16, depth: u8) -> Option<GlyphContours> {
+        if depth > 4 { return None; }
+        let (start, end) = self.glyph_range(gid)?;
+        if start + 10 > end { return None; }
+        let n_contours = r_i16(&self.data, start)?;
+        if n_contours >= 0 {
+            let nc = n_contours as usize;
+            if nc == 0 { return Some(GlyphContours { contours: Vec::new() }); }
+            let mut end_pts = Vec::with_capacity(nc);
+            for i in 0..nc {
+                end_pts.push(r_u16(&self.data, start + 10 + i * 2)? as usize);
+            }
+            let n_pts = *end_pts.last()? + 1;
+            let ins_off = start + 10 + nc * 2;
+            let ins_len = r_u16(&self.data, ins_off)? as usize;
+            let mut cur = ins_off + 2 + ins_len;
+            let mut flags = Vec::with_capacity(n_pts);
+            while flags.len() < n_pts && cur < end {
+                let fl = self.data[cur];
+                cur += 1;
+                flags.push(fl);
+                if (fl & 0x08) != 0 && cur < end {
+                    let rep = self.data[cur] as usize;
+                    cur += 1;
+                    for _ in 0..rep {
+                        if flags.len() < n_pts { flags.push(fl); }
+                    }
+                }
+            }
+            if flags.len() != n_pts { return None; }
+            let mut xs = vec![0i32; n_pts];
+            let mut x_acc = 0i32;
+            for i in 0..n_pts {
+                let fl = flags[i];
+                let dx = if (fl & 0x02) != 0 {
+                    if cur >= end { return None; }
+                    let v = self.data[cur] as i32;
+                    cur += 1;
+                    if (fl & 0x10) != 0 { v } else { -v }
+                } else if (fl & 0x10) != 0 {
+                    0
+                } else {
+                    let v = r_i16(&self.data, cur)? as i32;
+                    cur += 2;
+                    v
+                };
+                x_acc += dx;
+                xs[i] = x_acc;
+            }
+            let mut ys = vec![0i32; n_pts];
+            let mut y_acc = 0i32;
+            for i in 0..n_pts {
+                let fl = flags[i];
+                let dy = if (fl & 0x04) != 0 {
+                    if cur >= end { return None; }
+                    let v = self.data[cur] as i32;
+                    cur += 1;
+                    if (fl & 0x20) != 0 { v } else { -v }
+                } else if (fl & 0x20) != 0 {
+                    0
+                } else {
+                    let v = r_i16(&self.data, cur)? as i32;
+                    cur += 2;
+                    v
+                };
+                y_acc += dy;
+                ys[i] = y_acc;
+            }
+            let mut contours = Vec::with_capacity(nc);
+            let mut p0 = 0usize;
+            for pe in end_pts {
+                let pe = pe.min(n_pts - 1);
+                let mut pts = Vec::with_capacity(pe.saturating_sub(p0) + 1);
+                for i in p0..=pe {
+                    pts.push((xs[i] as f32, ys[i] as f32, (flags[i] & 0x01) != 0));
+                }
+                contours.push(pts);
+                p0 = pe + 1;
+            }
+            Some(GlyphContours { contours })
+        } else {
+            // Compound glyph (e.g. accented Spanish characters á, é, í, ó, ú, ñ)
+            let mut cur = start + 10;
+            let mut all = Vec::new();
+            loop {
+                if cur + 4 > end { break; }
+                let fl = r_u16(&self.data, cur)?;
+                let sub_gid = r_u16(&self.data, cur + 2)?;
+                cur += 4;
+                let (arg1, arg2) = if (fl & 0x0001) != 0 {
+                    let a = r_i16(&self.data, cur)? as f32;
+                    let b = r_i16(&self.data, cur + 2)? as f32;
+                    cur += 4;
+                    (a, b)
+                } else {
+                    if cur + 2 > end { break; }
+                    let a = (self.data[cur] as i8) as f32;
+                    let b = (self.data[cur + 1] as i8) as f32;
+                    cur += 2;
+                    (a, b)
+                };
+                let (mut sx, mut s01, mut s10, mut sy) = (1.0f32, 0.0f32, 0.0f32, 1.0f32);
+                if (fl & 0x0008) != 0 {
+                    let s = r_i16(&self.data, cur)? as f32 / 16384.0;
+                    cur += 2;
+                    sx = s; sy = s;
+                } else if (fl & 0x0040) != 0 {
+                    sx = r_i16(&self.data, cur)? as f32 / 16384.0;
+                    sy = r_i16(&self.data, cur + 2)? as f32 / 16384.0;
+                    cur += 4;
+                } else if (fl & 0x0080) != 0 {
+                    sx = r_i16(&self.data, cur)? as f32 / 16384.0;
+                    s01 = r_i16(&self.data, cur + 2)? as f32 / 16384.0;
+                    s10 = r_i16(&self.data, cur + 4)? as f32 / 16384.0;
+                    sy = r_i16(&self.data, cur + 6)? as f32 / 16384.0;
+                    cur += 8;
+                }
+                let (dx, dy) = if (fl & 0x0002) != 0 { (arg1, arg2) } else { (0.0, 0.0) };
+                if let Some(sub) = self.decode_glyph(sub_gid, depth + 1) {
+                    for c in sub.contours {
+                        let tc: Vec<(f32, f32, bool)> = c
+                            .into_iter()
+                            .map(|(x, y, on)| (x * sx + y * s01 + dx, x * s10 + y * sy + dy, on))
+                            .collect();
+                        all.push(tc);
+                    }
+                }
+                if (fl & 0x0020) == 0 { break; }
+            }
+            Some(GlyphContours { contours: all })
+        }
+    }
+
+    pub fn measure_text(&self, text: &str, px_size: f32) -> i32 {
+        let s = px_size / self.units_per_em;
+        let w: f32 = text.chars().map(|ch| self.advance_width(self.glyph_index(ch)) * s).sum();
+        w.round() as i32
+    }
+
+    pub fn draw_text(
+        &self,
+        canvas: &mut Canvas,
+        x0: i32,
+        y0: i32,
+        text: &str,
+        px_size: f32,
+        fg: [u8; 3],
+        outline: [u8; 3],
+    ) {
+        let s = px_size / self.units_per_em;
+        let baseline_y = y0 as f32 + self.ascent * s * 0.92;
+        let mut cursor_x = x0 as f32;
+        let stroke_r = (px_size * 0.065).clamp(1.2, 3.2);
+
+        for ch in text.chars() {
+            let gid = self.glyph_index(ch);
+            let adv = self.advance_width(gid) * s;
+            if let Some(gc) = self.decode_glyph(gid, 0) {
+                let mut edges: Vec<(f32, f32, f32, f32)> = Vec::new();
+                let (mut mn_x, mut mx_x, mut mn_y, mut mx_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                let mut push_seg = |ax: f32, ay: f32, bx: f32, by: f32| {
+                    mn_x = mn_x.min(ax).min(bx);
+                    mx_x = mx_x.max(ax).max(bx);
+                    mn_y = mn_y.min(ay).min(by);
+                    mx_y = mx_y.max(ay).max(by);
+                    if (ay - by).abs() > 1e-4 {
+                        edges.push((ax, ay, bx, by));
+                    }
+                };
+                for c in &gc.contours {
+                    if c.len() < 2 { continue; }
+                    // Normalize contour so every off-curve pair gets its implied midpoint
+                    let mut pts: Vec<(f32, f32, bool)> = Vec::with_capacity(c.len() * 2);
+                    for &(fx, fy, on) in c {
+                        pts.push((cursor_x + fx * s, baseline_y - fy * s, on));
+                    }
+                    let start_pt = if pts[0].2 {
+                        (pts[0].0, pts[0].1)
+                    } else if pts.last().unwrap().2 {
+                        (pts.last().unwrap().0, pts.last().unwrap().1)
+                    } else {
+                        let last = pts.last().unwrap();
+                        ((pts[0].0 + last.0) * 0.5, (pts[0].1 + last.1) * 0.5)
+                    };
+                    let mut cur = start_pt;
+                    let n = pts.len();
+                    let mut i = if pts[0].2 { 1 } else { 0 };
+                    let mut steps = 0;
+                    while steps < n {
+                        let p = pts[i % n];
+                        if p.2 {
+                            push_seg(cur.0, cur.1, p.0, p.1);
+                            cur = (p.0, p.1);
+                            i += 1;
+                            steps += 1;
+                        } else {
+                            let next = pts[(i + 1) % n];
+                            let end_p = if next.2 {
+                                i += 2;
+                                steps += 2;
+                                (next.0, next.1)
+                            } else {
+                                i += 1;
+                                steps += 1;
+                                ((p.0 + next.0) * 0.5, (p.1 + next.1) * 0.5)
+                            };
+                            // Adaptive quadratic Bezier subdivision (6 segments)
+                            let mut prev = cur;
+                            for k in 1..=6 {
+                                let t = k as f32 / 6.0;
+                                let u = 1.0 - t;
+                                let qx = u * u * cur.0 + 2.0 * u * t * p.0 + t * t * end_p.0;
+                                let qy = u * u * cur.1 + 2.0 * u * t * p.1 + t * t * end_p.1;
+                                push_seg(prev.0, prev.1, qx, qy);
+                                prev = (qx, qy);
+                            }
+                            cur = end_p;
+                        }
+                    }
+                    if (cur.0 - start_pt.0).hypot(cur.1 - start_pt.1) > 1e-3 {
+                        push_seg(cur.0, cur.1, start_pt.0, start_pt.1);
+                    }
+                }
+                if !edges.is_empty() && mn_x.is_finite() {
+                    let pad = stroke_r.ceil() as i32 + 1;
+                    let gx0 = mn_x.floor() as i32 - pad;
+                    let gx1 = mx_x.ceil() as i32 + pad;
+                    let gy0 = mn_y.floor() as i32 - pad;
+                    let gy1 = mx_y.ceil() as i32 + pad;
+                    let bw = (gx1 - gx0 + 1).max(1) as usize;
+                    let bh = (gy1 - gy0 + 1).max(1) as usize;
+                    let mut cov = vec![0.0f32; bw * bh];
+
+                    // 4x4 supersampled non-zero winding coverage
+                    let sub_y = [0.125f32, 0.375, 0.625, 0.875];
+                    let sub_x = [0.125f32, 0.375, 0.625, 0.875];
+                    let mut xs_hits: Vec<(f32, i32)> = Vec::with_capacity(32);
+                    for by in 0..bh {
+                        let py_base = (gy0 + by as i32) as f32;
+                        for &sy in &sub_y {
+                            let y = py_base + sy;
+                            xs_hits.clear();
+                            for &(ax, ay, bx, by2) in &edges {
+                                if (ay <= y && by2 > y) || (by2 <= y && ay > y) {
+                                    let t = (y - ay) / (by2 - ay);
+                                    let x_int = ax + t * (bx - ax);
+                                    let dir = if by2 > ay { 1 } else { -1 };
+                                    xs_hits.push((x_int, dir));
+                                }
+                            }
+                            if xs_hits.is_empty() { continue; }
+                            xs_hits.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                            for bx in 0..bw {
+                                let px_base = (gx0 + bx as i32) as f32;
+                                let mut hits = 0u32;
+                                for &sx in &sub_x {
+                                    let x = px_base + sx;
+                                    let mut w = 0i32;
+                                    for &(hx, dir) in &xs_hits {
+                                        if hx >= x { break; }
+                                        w += dir;
+                                    }
+                                    if w != 0 { hits += 1; }
+                                }
+                                cov[by * bw + bx] += hits as f32 * (1.0 / 16.0);
+                            }
+                        }
+                    }
+
+                    // Only draw dark drop shadow & dark outline when fg is bright (never muddy dark text on light cream/yellow backgrounds!)
+                    let fg_luma = (0.2126 * fg[0] as f32 + 0.7152 * fg[1] as f32 + 0.0722 * fg[2] as f32) / 255.0;
+                    let out_luma = (0.2126 * outline[0] as f32 + 0.7152 * outline[1] as f32 + 0.0722 * outline[2] as f32) / 255.0;
+                    let use_dark_halo = fg_luma >= 0.42 || out_luma >= 0.72;
+                    let sr = stroke_r.ceil() as i32;
+                    for by in 0..bh {
+                        for bx in 0..bw {
+                            let c = cov[by * bw + bx];
+                            let px = gx0 + bx as i32;
+                            let py = gy0 + by as i32;
+                            if use_dark_halo {
+                                let mut max_n = c;
+                                if c < 0.99 {
+                                    for oy in -sr..=sr {
+                                        for ox in -sr..=sr {
+                                            let d = (ox as f32).hypot(oy as f32);
+                                            if d > stroke_r + 0.5 { continue; }
+                                            let nx = bx as i32 + ox;
+                                            let ny = by as i32 + oy;
+                                            if nx >= 0 && nx < bw as i32 && ny >= 0 && ny < bh as i32 {
+                                                let nc = cov[ny as usize * bw + nx as usize];
+                                                let w = ((stroke_r + 0.5 - d) / 1.2).clamp(0.0, 1.0);
+                                                max_n = max_n.max(nc * w);
+                                            }
+                                        }
+                                    }
+                                }
+                                if max_n > 0.02 {
+                                    canvas.blend(px + 1, py + 2, [0, 0, 0], max_n * 0.32);
+                                    canvas.blend(px, py, outline, max_n * 0.86);
+                                }
+                            }
+                            if c > 0.02 {
+                                canvas.blend(px, py, fg, c);
+                            }
+                        }
+                    }
+                }
+            }
+            cursor_x += adv;
+        }
+    }
+}
+
+fn font_cache() -> &'static Mutex<HashMap<String, Option<Arc<TtfFont>>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<TtfFont>>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn candidate_paths_for_style(style: &str) -> Vec<PathBuf> {
+    let low = style.to_lowercase();
+    let names: &[&str] = match low.as_str() {
+        "nunito" => &["Nunito-ExtraBold.ttf", "Nunito-Black.ttf", "Nunito-Bold.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"],
+        "montserrat" => &["Montserrat-ExtraBold.ttf", "Montserrat-Black.ttf", "Montserrat-Bold.ttf", "ariblk.ttf", "seguibl.ttf", "arialbd.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"],
+        "fredoka" | "comic" => &["Fredoka-Bold.ttf", "FredokaOne-Regular.ttf", "comicbd.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"],
+        "buildersans" => &["BuilderSans-ExtraBold.ttf", "seguibl.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"],
+        _ => &["Nunito-ExtraBold.ttf", "Montserrat-ExtraBold.ttf", "Fredoka-Bold.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "trebucbd.ttf", "DejaVuSans-Bold.ttf"],
+    };
+    let mut dirs: Vec<PathBuf> = vec![
+        PathBuf::from("fonts"),
+        PathBuf::from("assets/fonts"),
+        PathBuf::from(r"C:\Windows\Fonts"),
+        PathBuf::from("/usr/share/fonts/truetype/dejavu"),
+        PathBuf::from("/usr/share/fonts/TTF"),
+        PathBuf::from("/System/Library/Fonts/Supplemental"),
+        PathBuf::from("/Library/Fonts"),
+    ];
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        dirs.insert(2, PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
+    }
+    let mut out = Vec::new();
+    if low.ends_with(".ttf") || low.ends_with(".otf") {
+        out.push(PathBuf::from(style));
+    }
+    for n in names {
+        for d in &dirs {
+            out.push(d.join(n));
+        }
+    }
+    out
+}
+
+pub(super) fn resolve_ttf_font(style: &str) -> Option<Arc<TtfFont>> {
+    if style == "pixel" { return None; }
+    let key = if style.is_empty() { "nunito" } else { style };
+    if let Ok(g) = font_cache().lock() {
+        if let Some(hit) = g.get(key) {
+            return hit.clone();
+        }
+    }
+    let mut loaded: Option<Arc<TtfFont>> = None;
+    for p in candidate_paths_for_style(key) {
+        if let Ok(bytes) = std::fs::read(&p) {
+            if let Some(f) = TtfFont::from_bytes(bytes) {
+                loaded = Some(Arc::new(f));
+                break;
+            }
+        }
+    }
+    if let Ok(mut g) = font_cache().lock() {
+        g.insert(key.to_string(), loaded.clone());
+    }
+    loaded
+}

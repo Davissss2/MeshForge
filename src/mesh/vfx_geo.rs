@@ -211,11 +211,39 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
             make_rounded_box(w, h, d, bev, seg)
         }
         "rcyl" | "bcyl" => {
-            let rt = param_f(params, 0, 0.5);
-            let rb = param_f(params, 1, rt);
-            let h = param_f(params, 2, 1.0);
-            let bev = param_f(params, 3, rt.min(rb).min(h) * 0.1);
-            let seg = param_u(params, 4, 28, 8, 64);
+            let (mut rt, mut rb, mut h, mut bev, mut seg) = (0.5f32, 0.5f32, 1.0f32, -1.0f32, 28u32);
+            let pos: Vec<&String> = params.iter().filter(|p| !p.contains('=')).collect();
+            match pos.len() {
+                0 => {}
+                1 => { rt = pos[0].parse().unwrap_or(0.5); rb = rt; }
+                2 => {
+                    // 2 positional params: radius, height (real height!)
+                    rt = pos[0].parse().unwrap_or(0.5);
+                    rb = rt;
+                    h = pos[1].parse().unwrap_or(1.0);
+                }
+                _ => {
+                    rt = pos[0].parse().unwrap_or(0.5);
+                    rb = pos[1].parse().unwrap_or(rt);
+                    h = pos[2].parse().unwrap_or(1.0);
+                    if let Some(p3) = pos.get(3) { bev = p3.parse().unwrap_or(-1.0); }
+                    if let Some(p4) = pos.get(4) { seg = p4.parse::<u32>().unwrap_or(28).clamp(8, 64); }
+                }
+            }
+            for p in params {
+                if let Some((k, v)) = p.split_once('=') {
+                    match k.to_lowercase().as_str() {
+                        "r" | "rad" | "radius" => if let Ok(x) = v.parse() { rt = x; rb = x; },
+                        "rt" | "r_top" | "top" => if let Ok(x) = v.parse() { rt = x; },
+                        "rb" | "r_bot" | "bot" => if let Ok(x) = v.parse() { rb = x; },
+                        "h" | "height" => if let Ok(x) = v.parse() { h = x; },
+                        "bev" | "bevel" => if let Ok(x) = v.parse() { bev = x; },
+                        "seg" | "segs" => if let Ok(x) = v.parse::<u32>() { seg = x.clamp(8, 64); },
+                        _ => {}
+                    }
+                }
+            }
+            if bev < 0.0 { bev = rt.min(rb).min(h) * 0.1; }
             make_rounded_cylinder(rt, rb, h, bev, seg)
         }
         "spring" | "helix" => {
@@ -227,12 +255,75 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "sdf" | "sculpt" | "meta" => {
             crate::sdf::build_sdf_mesh(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 42, 16, 72))
         }
-        "sphere" | "ball" => make_sphere(param_f(params, 0, 0.5), param_u(params, 1, 24, 6, 48), param_u(params, 2, 16, 4, 32)),
-        "cyl" | "cylinder" => {
-            let rt = param_f(params, 0, 0.5);
-            make_cylinder(rt, param_f(params, 1, rt), param_f(params, 2, 1.0), param_u(params, 3, 20, 3, 48), param_u(params, 4, 1, 1, 16))
+        "sphere" | "ball" => {
+            let pos: Vec<&String> = params.iter().filter(|p| !p.contains('=')).collect();
+            let mut r = pos.first().and_then(|s| s.parse().ok()).unwrap_or(0.5);
+            let mut seg = pos.get(1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(24).clamp(6, 48);
+            let mut rings = pos.get(2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(16).clamp(4, 32);
+            for p in params {
+                if let Some((k, v)) = p.split_once('=') {
+                    match k.to_lowercase().as_str() {
+                        "r" | "rad" | "radius" => if let Ok(x) = v.parse() { r = x; },
+                        "seg" | "segs" => if let Ok(x) = v.parse::<u32>() { seg = x.clamp(6, 48); },
+                        "rings" => if let Ok(x) = v.parse::<u32>() { rings = x.clamp(4, 32); },
+                        _ => {}
+                    }
+                }
+            }
+            make_sphere(r, seg, rings)
         }
-        "cone" => make_cylinder(0.0, param_f(params, 0, 0.5), param_f(params, 1, 1.0), param_u(params, 2, 20, 3, 48), 1),
+        "cyl" | "cylinder" => {
+            let (mut rt, mut rb, mut h, mut seg, mut hseg) = (0.5f32, 0.5f32, 1.0f32, 20u32, 1u32);
+            let pos: Vec<&String> = params.iter().filter(|p| !p.contains('=')).collect();
+            match pos.len() {
+                0 => {}
+                1 => { rt = pos[0].parse().unwrap_or(0.5); rb = rt; }
+                2 => {
+                    // 2 positional params: radius, height (real height!)
+                    rt = pos[0].parse().unwrap_or(0.5);
+                    rb = rt;
+                    h = pos[1].parse().unwrap_or(1.0);
+                }
+                _ => {
+                    rt = pos[0].parse().unwrap_or(0.5);
+                    rb = pos[1].parse().unwrap_or(rt);
+                    h = pos[2].parse().unwrap_or(1.0);
+                    if let Some(p3) = pos.get(3) { seg = p3.parse::<u32>().unwrap_or(20).clamp(3, 48); }
+                    if let Some(p4) = pos.get(4) { hseg = p4.parse::<u32>().unwrap_or(1).clamp(1, 16); }
+                }
+            }
+            for p in params {
+                if let Some((k, v)) = p.split_once('=') {
+                    match k.to_lowercase().as_str() {
+                        "r" | "rad" | "radius" => if let Ok(x) = v.parse() { rt = x; rb = x; },
+                        "rt" | "r_top" | "top" => if let Ok(x) = v.parse() { rt = x; },
+                        "rb" | "r_bot" | "bot" => if let Ok(x) = v.parse() { rb = x; },
+                        "h" | "height" => if let Ok(x) = v.parse() { h = x; },
+                        "seg" | "segs" => if let Ok(x) = v.parse::<u32>() { seg = x.clamp(3, 48); },
+                        "hseg" | "hsegs" => if let Ok(x) = v.parse::<u32>() { hseg = x.clamp(1, 16); },
+                        _ => {}
+                    }
+                }
+            }
+            make_cylinder(rt, rb, h, seg, hseg)
+        }
+        "cone" => {
+            let pos: Vec<&String> = params.iter().filter(|p| !p.contains('=')).collect();
+            let mut rb = pos.first().and_then(|s| s.parse().ok()).unwrap_or(0.5);
+            let mut h = pos.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+            let mut seg = pos.get(2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(20).clamp(3, 48);
+            for p in params {
+                if let Some((k, v)) = p.split_once('=') {
+                    match k.to_lowercase().as_str() {
+                        "r" | "rad" | "radius" | "rb" => if let Ok(x) = v.parse() { rb = x; },
+                        "h" | "height" => if let Ok(x) = v.parse() { h = x; },
+                        "seg" | "segs" => if let Ok(x) = v.parse::<u32>() { seg = x.clamp(3, 48); },
+                        _ => {}
+                    }
+                }
+            }
+            make_cylinder(0.0, rb, h, seg, 1)
+        }
         "pyramid" => {
             let mut m = make_cylinder(0.0, param_f(params, 0, 0.6), param_f(params, 1, 1.0), param_u(params, 2, 4, 3, 16), 1);
             m.make_flat();
