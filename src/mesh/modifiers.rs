@@ -30,7 +30,7 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                 mesh.compute_autosmooth_normals(arg_f(0, 35.0));
             }
             "wireframe" => mesh.to_wireframe_mesh(arg_f(0, 0.03)),
-            "voxelize" | "voxel" => mesh.voxelize(arg_f(0, 0.14)),
+            "voxelize" | "voxel" => mesh.voxelize_ex(arg_f(0, 0.14), arg_f(1, 0.0), arg_f(2, 7.0) as u32),
             "uv" => {
                 let mode = args.first().copied().unwrap_or("box");
                 let scale = arg_f(1, 1.0);

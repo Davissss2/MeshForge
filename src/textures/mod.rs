@@ -355,13 +355,44 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
         });
     }
 
+    let emissive = if matches!(kind, TexPattern::VoxCube) {
+        let mut em = vec![0u8; size * size * 4];
+        for y in 0..size {
+            let vf = y as f32 / size as f32;
+            let gy = (vf * 4.0).floor() as i32;
+            let sv = (vf * 4.0).fract();
+            for x in 0..size {
+                let uf = x as f32 / size as f32;
+                let gx = (uf * 4.0).floor() as i32;
+                let su = (uf * 4.0).fract();
+                let tile_id = ((gx.wrapping_mul(7) ^ gy.wrapping_mul(13) ^ seed) & 15) as f32 / 15.0;
+                // Razor-sharp cyan internal-reflection rim + smooth sapphire-cobalt tile depth (no polka-dot spikes!)
+                let edge_d = su.min(1.0 - su).min(sv).min(1.0 - sv);
+                let seam_mask = ((edge_d - 0.010) / 0.014).clamp(0.0, 1.0);
+                let rim = seam_mask * (1.0 - ((edge_d - 0.018) / 0.062).clamp(0.0, 1.0)).powf(1.8);
+                let hi_rim = seam_mask * (1.0 - ((su.min(1.0 - sv) - 0.018) / 0.085).clamp(0.0, 1.0)).powf(1.6);
+                let inner = (0.08 + (1.0 - tile_id) * 0.24) * (0.62 + 0.38 * (1.0 - sv)) * seam_mask;
+                let glow_c1 = (hi_rim * 0.68 + rim * 0.42 + (1.0 - tile_id) * 0.14 * seam_mask).clamp(0.0, 1.0);
+                let glow_c2 = (inner + rim * 0.22).clamp(0.0, 1.0);
+                let p4 = (y * size + x) * 4;
+                em[p4] = (c1[0] as f32 * glow_c1 + c2[0] as f32 * glow_c2).round().clamp(0.0, 255.0) as u8;
+                em[p4 + 1] = (c1[1] as f32 * glow_c1 + c2[1] as f32 * glow_c2).round().clamp(0.0, 255.0) as u8;
+                em[p4 + 2] = (c1[2] as f32 * glow_c1 + c2[2] as f32 * glow_c2).round().clamp(0.0, 255.0) as u8;
+                em[p4 + 3] = 255;
+            }
+        }
+        Some(em)
+    } else {
+        None
+    };
+
     TextureMaps {
         width: size as u32,
         height: size as u32,
         albedo,
         roughness,
         normal,
-        emissive: None,
+        emissive,
         nearest: recipe.nearest,
     }
 }

@@ -174,18 +174,34 @@ impl SceneEngine {
 
     pub(super) fn cmd_join(&mut self, args: &[String]) -> Result<(), String> {
         if args.len() < 2 {
-            return Err("usage: join <newId> <id1,id2,...>".into());
+            return Err("usage: join <newId> <id1|prefix*,...> [m=mat]".into());
         }
         let new_id = args[0].clone();
-        let list: Vec<String> = args[1..].iter().flat_map(|a| a.split(',').map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect();
+        let mut mat_opt: Option<String> = None;
+        let mut pats: Vec<String> = Vec::new();
+        for a in &args[1..] {
+            if let Some((k, v)) = a.split_once('=') {
+                if k == "m" || k == "mat" { mat_opt = Some(v.to_string()); continue; }
+            }
+            for s in a.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                pats.push(s.to_string());
+            }
+        }
+        let mut matched: Vec<String> = Vec::new();
         let mut combined = Mesh::new();
         let mut mat = "default".to_string();
-        for (idx, id) in list.iter().enumerate() {
-            if let Some(o) = self.state.objects.iter().find(|o| o.id == *id) {
-                if idx == 0 { mat = o.material.clone(); }
-                let mut m = (*self.get_object_mesh(o)).clone();
-                m.transform(self.world_matrix(id));
+        let ids: Vec<(String, String)> = self.state.objects.iter().map(|o| (o.id.clone(), o.material.clone())).collect();
+        for (oid, omat) in ids {
+            let hit = pats.iter().any(|p| {
+                if let Some(pref) = p.strip_suffix('*') { oid.starts_with(pref) } else { oid == *p }
+            });
+            if !hit { continue; }
+            if let Some(o) = self.state.objects.iter().find(|o| o.id == oid).cloned() {
+                if matched.is_empty() { mat = omat; }
+                let mut m = (*self.get_object_mesh(&o)).clone();
+                m.transform(self.world_matrix(&oid));
                 combined.merge(&m);
+                matched.push(oid);
             }
         }
         if combined.positions.is_empty() {
@@ -195,7 +211,7 @@ impl SceneEngine {
         let center = (mn + mx) * 0.5;
         combined.transform(Mat4::from_trs([-center.x, -center.y, -center.z], [0.0; 3], [1.0; 3]));
         let ckey = self.register_custom_mesh(combined);
-        self.state.objects.retain(|o| !list.contains(&o.id) && o.id != new_id);
+        self.state.objects.retain(|o| !matched.contains(&o.id) && o.id != new_id);
         self.state.objects.push(SceneObject {
             id: new_id,
             kind: "custom".into(),
@@ -203,7 +219,7 @@ impl SceneEngine {
             pos: center.to_arr(),
             rot: [0.0; 3],
             scale: [1.0; 3],
-            material: mat,
+            material: mat_opt.unwrap_or(mat),
             parent: None,
             mods: Vec::new(),
             visible: true,

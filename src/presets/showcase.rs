@@ -175,6 +175,115 @@ cyl barrel_rl 0.238,0.238,0.14,32 @0.05,0,0 r=0,0,90 m=rim_black parent=w_rl
 torus lip_rl 0.244,0.014,12,40 @-0.086,0,0 r=0,0,90 m=rim_silver parent=w_rl
 cam @4.65,0.80,5.05 -> -0.05,0.68,-0.05 fov=28"#),
 
+        "voxel_dragon" => Some(r#"clear; env void
+light key dir @-3.5,8.5,5.5 c=#6eeeff i=2.15
+light rim dir @4.5,5.5,-5.0 c=#0858ff i=2.60
+light chest_pt point @-1.15,1.55,1.75 c=#1ceeff i=2.4
+light wing_pt point @2.2,2.4,1.8 c=#0a64ff i=1.8
+light floor_pt point @0.0,0.32,1.6 c=#00b8ff i=1.7
+mat vox_front #0644e8 r=0.04 m=0.14 bloom=0.14 tr=0.28 ior=1.45 tex=voxcube:#78f6ff,#031988,s=1,b=0.28
+mat vox_cyan #1ce6ff r=0.03 m=0.10 bloom=0.24 tr=0.22 ior=1.42 tex=voxcube:#d2ffff,#086eff,s=1,b=0.24
+mat vox_back #0424a8 r=0.06 m=0.16 bloom=0.10 tr=0.24 ior=1.42 tex=voxcube:#3ec8ff,#020b52,s=1,b=0.26
+mat eye_glow #ffffff r=0.02 e=#88ffff ei=5.8 bloom=0.60
+mat mirror_floor #020a1c r=0.018 m=0.96 cc=1.0 tex=brushed:#04163c,#010510,s=3,b=0.012
+# Ultra-Glossy Rippled Midnight Obsidian Mirror Floor
+plane floor 72,72 @0,0,0 m=mirror_floor
+# Hero 3D Cyber-Ice Crystal Dragon (0.082 faceted sapphire voxels + deep scalloped bat wings!)
+# Muscular Diagonal Torso & S-Curved Neck
+spline d_torso "-0.88,1.22,0.52,0.40|-0.20,1.14,0.30,0.38|0.48,1.04,0.12,0.34|0.96,0.92,0.02,0.25" 14 m=vox_front
+spline d_neck "-0.86,1.28,0.54,0.32|-0.92,1.78,0.62,0.25|-1.14,2.30,0.68,0.22|-1.42,2.60,0.74,0.20" 14 m=vox_front
+# Ferocious Roaring Open-Jaw Head + Fangs + Twin Swept Crystal Horns (100% clear dark sky behind open mouth!)
+spline d_snout "-1.42,2.68,0.74,0.165|-1.86,2.62,0.82,0.135|-2.30,2.54,0.88,0.10" 10 m=vox_front
+spline d_jaw "-1.42,2.34,0.74,0.12|-1.68,2.04,0.82,0.105|-2.00,1.82,0.88,0.085" 10 m=vox_front
+spline d_fang1 "-2.22,2.44,0.88,0.045|-2.22,2.22,0.88,0.032" 6 m=vox_front
+spline d_fang2 "-1.92,2.46,0.86,0.042|-1.92,2.26,0.86,0.030" 6 m=vox_front
+spline d_horn1 "-1.34,2.82,0.82,0.10|-0.88,3.26,0.76,0.075|-0.42,3.62,0.70,0.042" 10 m=vox_front
+spline d_horn2 "-1.32,2.80,0.62,0.10|-0.82,3.24,0.48,0.075|-0.36,3.58,0.36,0.042" 10 m=vox_front
+spline d_horn3 "-1.14,2.60,0.72,0.08|-0.68,2.86,0.66,0.055|-0.30,2.98,0.62,0.036" 8 m=vox_front
+spline d_mane1 "-0.98,2.28,0.64,0.07|-0.62,2.40,0.58,0.04" 6 m=vox_front
+spline d_mane2 "-0.84,1.94,0.56,0.07|-0.50,2.06,0.50,0.04" 6 m=vox_front
+# Four Muscular Planted Legs + Bold 3-Toed Clawed Paws Resting Squarely on Mirror Floor
+# Front-Left Leg (extended forward-left)
+spline d_leg_fl "-1.02,1.16,0.52,0.22|-1.38,0.68,0.56,0.17|-1.74,0.24,0.58,0.15|-1.90,0.10,0.58,0.14" 12 m=vox_front
+spline d_toe_fl1 "-1.90,0.09,0.68,0.068|-2.24,0.05,0.80,0.050" 6 m=vox_front
+spline d_toe_fl2 "-1.90,0.09,0.58,0.072|-2.30,0.05,0.58,0.050" 6 m=vox_front
+spline d_toe_fl3 "-1.90,0.09,0.48,0.068|-2.20,0.05,0.36,0.050" 6 m=vox_front
+# Front-Right Hero Foreground Leg (planted boldly down in front of chest)
+spline d_leg_fr "-0.34,1.14,0.68,0.24|-0.18,0.66,0.78,0.19|-0.32,0.24,0.82,0.16|-0.44,0.10,0.84,0.15" 12 m=vox_front
+spline d_toe_fr1 "-0.44,0.09,0.96,0.072|-0.82,0.05,1.10,0.052" 6 m=vox_front
+spline d_toe_fr2 "-0.44,0.09,0.84,0.076|-0.88,0.05,0.84,0.052" 6 m=vox_front
+spline d_toe_fr3 "-0.44,0.09,0.72,0.072|-0.78,0.05,0.60,0.052" 6 m=vox_front
+# Back-Left Shadow Leg (tucked firmly under belly)
+spline d_leg_bl "0.02,0.98,-0.06,0.20|-0.22,0.56,-0.10,0.16|-0.42,0.22,-0.10,0.14|-0.54,0.10,-0.10,0.13" 10 m=vox_front
+spline d_toe_bl1 "-0.54,0.09,0.00,0.065|-0.86,0.05,0.10,0.048" 6 m=vox_front
+spline d_toe_bl2 "-0.54,0.09,-0.10,0.068|-0.90,0.05,-0.10,0.048" 6 m=vox_front
+# Back-Right Muscular Haunch & Hind Leg
+spline d_leg_br "0.62,1.02,0.22,0.25|0.96,0.58,0.26,0.19|1.04,0.24,0.28,0.16|0.94,0.10,0.28,0.15" 12 m=vox_front
+spline d_toe_br1 "0.94,0.09,0.40,0.070|0.58,0.05,0.52,0.050" 6 m=vox_front
+spline d_toe_br2 "0.94,0.09,0.28,0.074|0.54,0.05,0.28,0.050" 6 m=vox_front
+spline d_toe_br3 "0.94,0.09,0.16,0.070|0.62,0.05,0.06,0.050" 6 m=vox_front
+# Massive Near-Right Sweeping Bat Wing (Tall Thumb Peak + 3 Deep Concave Scalloped Bat Arches!)
+pivot wr_piv @-0.02,1.52,0.06 r=6,10,0
+spline d_wr_arm "0.0,0.0,0.0,0.14|0.68,0.62,0.02,0.13|1.12,1.88,0.04,0.12|2.38,1.52,0.06,0.095|3.58,0.74,0.08,0.065|3.86,0.34,0.08,0.045" 10 m=vox_front parent=wr_piv
+spline d_wr_thumb "1.12,1.88,0.04,0.08|1.28,2.14,0.04,0.04" 5 m=vox_front parent=wr_piv
+spline d_wr_f1 "1.12,1.88,0.04,0.085|1.42,0.42,0.04,0.055" 8 m=vox_front parent=wr_piv
+spline d_wr_f2 "2.38,1.52,0.06,0.085|2.54,-0.08,0.06,0.055" 8 m=vox_front parent=wr_piv
+# Bay 1 (convex-split concave scallop arch: shoulder -> arch peak -> F1 tip)
+extrude d_wr_b1a 0.30,0.24;0.88,0.82;1.12,1.88 0.14 @0,0,0.02 m=vox_front parent=wr_piv
+extrude d_wr_b1b 0.88,0.82;1.42,0.46;1.12,1.88 0.14 @0,0,0.02 m=vox_front parent=wr_piv
+# Bay 2 (deep scalloped arch between F1 and F2)
+extrude d_wr_b2a 1.42,0.46;1.98,0.74;1.12,1.88 0.14 @0,0,0.04 m=vox_front parent=wr_piv
+extrude d_wr_b2b 1.98,0.74;2.54,-0.04;2.38,1.52;1.12,1.88 0.14 @0,0,0.04 m=vox_front parent=wr_piv
+# Bay 3 (sweeping outer bat-wing arch between F2 and outer tip)
+extrude d_wr_b3a 2.54,-0.04;3.16,0.58;2.38,1.52 0.13 @0,0,0.06 m=vox_front parent=wr_piv
+extrude d_wr_b3b 3.16,0.58;3.84,0.34;3.58,0.74;2.38,1.52 0.13 @0,0,0.06 m=vox_front parent=wr_piv
+# Graceful Sweeping S-Curved Tail + Jagged Dorsal Crests (clean dark sky gap below right wing!)
+spline d_tail "0.94,0.92,0.02,0.23|1.72,0.52,-0.06,0.17|2.66,0.48,-0.12,0.125|3.34,0.76,-0.10,0.088|3.14,1.22,-0.06,0.048" 14 m=vox_front
+spline d_crest1 "-0.42,1.46,0.36,0.09|-0.14,1.86,0.28,0.045" 6 m=vox_front
+spline d_crest2 "0.14,1.38,0.18,0.10|0.48,1.88,0.12,0.045" 6 m=vox_front
+spline d_crest3 "0.78,1.18,0.04,0.09|1.14,1.54,0.00,0.042" 6 m=vox_front
+spline d_crest4 "1.46,0.80,-0.04,0.08|1.80,1.14,-0.06,0.040" 6 m=vox_front
+spline d_crest5 "2.18,0.68,-0.10,0.075|2.50,0.98,-0.10,0.038" 6 m=vox_front
+# Far-Left Sweeping Bat Wing (lifted & angled behind horns so pure black sky frames the roaring open jaw!)
+pivot wl_piv @-1.12,2.24,-0.78 r=4,-18,0
+spline w_arm "0.0,0.0,0.0,0.12|-0.78,1.10,0.0,0.11|-1.82,0.82,0.0,0.09|-2.68,0.08,0.0,0.06|-2.84,-0.28,0.0,0.045" 8 m=vox_back parent=wl_piv
+spline w_f1 "-0.78,1.10,0.0,0.075|-1.16,-0.12,0.0,0.05" 6 m=vox_back parent=wl_piv
+spline w_f2 "-1.82,0.82,0.0,0.075|-1.92,-0.62,0.0,0.05" 6 m=vox_back parent=wl_piv
+extrude w_b1a -0.24,0.34;-0.74,0.48;-0.78,1.10 0.13 @0,0,0 m=vox_back parent=wl_piv
+extrude w_b1b -0.74,0.48;-1.16,-0.08;-0.78,1.10 0.13 @0,0,0 m=vox_back parent=wl_piv
+extrude w_b2a -1.16,-0.08;-1.58,0.14;-0.78,1.10 0.13 @0,0,0 m=vox_back parent=wl_piv
+extrude w_b2b -1.58,0.14;-1.92,-0.58;-1.82,0.82;-0.78,1.10 0.13 @0,0,0 m=vox_back parent=wl_piv
+extrude w_b3a -1.92,-0.58;-2.40,0.04;-1.82,0.82 0.12 @0,0,0 m=vox_back parent=wl_piv
+extrude w_b3b -2.40,0.04;-2.82,-0.24;-2.68,0.08;-1.82,0.82 0.12 @0,0,0 m=vox_back parent=wl_piv
+# Luminous Cyan Glowing Chest/Throat Core + Glowing Foreground Claws + Delicate 1-Voxel Ice Splash Flecks!
+spline c_chest "-0.98,1.18,0.72,0.18|-1.02,1.68,0.76,0.16|-1.20,2.14,0.78,0.13" 10 m=vox_cyan
+spline c_claw_fr1 "-0.66,0.08,1.04,0.058|-0.86,0.05,1.12,0.048" 5 m=vox_cyan
+spline c_claw_fr2 "-0.68,0.08,0.84,0.062|-0.92,0.05,0.84,0.048" 5 m=vox_cyan
+spline c_claw_fr3 "-0.64,0.08,0.66,0.058|-0.82,0.05,0.58,0.048" 5 m=vox_cyan
+spline c_claw_fl1 "-2.10,0.07,0.74,0.055|-2.28,0.05,0.82,0.045" 5 m=vox_cyan
+spline c_claw_fl2 "-2.12,0.07,0.58,0.058|-2.34,0.05,0.58,0.045" 5 m=vox_cyan
+box c_sp1 0.14,0.03,0.10 @-2.58,0.02,0.68 m=vox_cyan
+box c_sp2 0.18,0.03,0.12 @-2.42,0.02,0.28 m=vox_cyan
+box c_sp3 0.16,0.03,0.12 @-1.36,0.02,0.92 m=vox_cyan
+box c_sp4 0.22,0.03,0.14 @-0.28,0.02,1.16 m=vox_cyan
+box c_sp5 0.14,0.03,0.10 @0.16,0.02,0.76 m=vox_cyan
+box c_sp6 0.18,0.03,0.12 @1.28,0.02,0.42 m=vox_cyan
+box c_sp7 0.20,0.03,0.12 @2.48,0.02,-0.02 m=vox_cyan
+box c_sp8 0.14,0.03,0.10 @2.92,0.02,-0.16 m=vox_cyan
+box c_sp9 0.12,0.03,0.09 @3.26,0.02,0.04 m=vox_cyan
+# UNIFY & VOXELIZE ON CRISP 0.082 3D SAPPHIRE CRYSTAL GRID + FLOATING EMBER CUBES!
+join dragon d_* m=vox_front
+mod dragon voxelize:0.082,0.24,23
+join far_wing w_* m=vox_back
+mod far_wing voxelize:0.082,0.24,41
+join chest_gl c_* m=vox_cyan
+mod chest_gl voxelize:0.082,0.14,7
+# Blazing White-Cyan Crystal Eye
+box eye_l 0.13,0.075,0.08 @-1.64,2.72,0.92 m=eye_glow
+box eye_r 0.13,0.075,0.08 @-1.64,2.72,0.58 m=eye_glow
+# Wide Cinematic 3/4 Hero Camera (full wingspan + horns + crisp rippled floor reflection!)
+cam @-1.75,1.52,9.35 -> 0.18,1.52,0.05 fov=35"#),
+
         _ => None,
     }
 }

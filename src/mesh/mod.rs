@@ -7,7 +7,6 @@ mod vfx_geo;
 
 pub use csg::csg_boolean;
 pub use modifiers::{apply_modifiers, apply_sculpt_brush, compute_morph_deltas};
-pub use primitives::make_box;
 pub use vfx_geo::create_primitive;
 
 use std::collections::{HashMap, HashSet};
@@ -430,9 +429,14 @@ impl Mesh {
         *self = out;
     }
 
-    // Voxelize modifier: turns any mesh surface into stylized voxels
+    // Face-culled cubic voxelize modifier with per-face unit UVs & optional floating crystal ember cubes
+    #[allow(dead_code)]
     pub fn voxelize(&mut self, cell_size: f32) {
-        let cs = cell_size.clamp(0.04, 1.0);
+        self.voxelize_ex(cell_size, 0.0, 7);
+    }
+
+    pub fn voxelize_ex(&mut self, cell_size: f32, spark_ratio: f32, seed: u32) {
+        let cs = cell_size.clamp(0.025, 1.0);
         let mut cells: HashSet<(i32, i32, i32)> = HashSet::new();
         for tri in self.indices.chunks_exact(3) {
             let p0 = Vec3::from_arr(self.positions[tri[0] as usize]);
@@ -440,7 +444,8 @@ impl Mesh {
             let p2 = Vec3::from_arr(self.positions[tri[2] as usize]);
             let e1 = (p1 - p0).len();
             let e2 = (p2 - p0).len();
-            let steps = ((e1.max(e2) / cs).ceil() as i32).clamp(1, 20);
+            let e3 = (p2 - p1).len();
+            let steps = ((e1.max(e2).max(e3) / cs).ceil() as i32).clamp(1, 48);
             for iu in 0..=steps {
                 for iv in 0..=(steps - iu) {
                     let u = iu as f32 / steps as f32;
@@ -451,12 +456,88 @@ impl Mesh {
                 }
             }
         }
+        let mut cell_list: Vec<(i32, i32, i32)> = cells.iter().copied().collect();
+        cell_list.sort_unstable();
+        if cell_list.len() > 20000 {
+            cell_list.truncate(20000);
+            cells = cell_list.iter().copied().collect();
+        }
+
+        const FACES: [([i32; 3], [f32; 3], [[f32; 3]; 4]); 6] = [
+            ([1, 0, 0], [1.0, 0.0, 0.0], [[0.5, -0.5, 0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [0.5, 0.5, 0.5]]),
+            ([-1, 0, 0], [-1.0, 0.0, 0.0], [[-0.5, -0.5, -0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [-0.5, 0.5, -0.5]]),
+            ([0, 1, 0], [0.0, 1.0, 0.0], [[-0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5]]),
+            ([0, -1, 0], [0.0, -1.0, 0.0], [[-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [-0.5, -0.5, 0.5]]),
+            ([0, 0, 1], [0.0, 0.0, 1.0], [[-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5]]),
+            ([0, 0, -1], [0.0, 0.0, -1.0], [[0.5, -0.5, -0.5], [-0.5, -0.5, -0.5], [-0.5, 0.5, -0.5], [0.5, 0.5, -0.5]]),
+        ];
         let mut out = Mesh::new();
-        let unit = make_box(cs * 0.98, cs * 0.98, cs * 0.98, 1);
-        for (gx, gy, gz) in cells.into_iter().take(4000) {
-            let mut b = unit.clone();
-            b.transform(Mat4::from_trs([gx as f32 * cs, gy as f32 * cs, gz as f32 * cs], [0.0; 3], [1.0; 3]));
-            out.merge(&b);
+        let tile_uvs = |gx: i32, gy: i32, gz: i32| -> [[f32; 2]; 4] {
+            let h = ((gx.wrapping_mul(73856093) ^ gy.wrapping_mul(19349663) ^ gz.wrapping_mul(83492791)) as u32) & 15;
+            let tx = (h & 3) as f32 * 0.25;
+            let ty = ((h >> 2) & 3) as f32 * 0.25;
+            let pad = 0.008;
+            [
+                [tx + pad, ty + pad],
+                [tx + 0.25 - pad, ty + pad],
+                [tx + 0.25 - pad, ty + 0.25 - pad],
+                [tx + pad, ty + 0.25 - pad],
+            ]
+        };
+        let emit_cube = |m: &mut Mesh, c: Vec3, sz: f32, uvs: [[f32; 2]; 4]| {
+            for &(_, n, corners) in &FACES {
+                let base = m.positions.len() as u32;
+                let nv = Vec3::from_arr(n);
+                for ci in 0..4 {
+                    let p = Vec3::new(c.x + corners[ci][0] * sz, c.y + corners[ci][1] * sz, c.z + corners[ci][2] * sz);
+                    m.push_vert(p, nv, Vec2::new(uvs[ci][0], uvs[ci][1]));
+                }
+                m.push_quad(base, base + 1, base + 2, base + 3);
+            }
+        };
+
+        let min_y_local = cell_list.iter().map(|c| c.1).min().unwrap_or(0) as f32 * cs;
+        let max_y_local = cell_list.iter().map(|c| c.1).max().unwrap_or(1) as f32 * cs;
+        let span_y = (max_y_local - min_y_local).max(cs);
+        let mut sparks_added = 0usize;
+        let spark_prob = spark_ratio.clamp(0.0, 0.35);
+        for &(gx, gy, gz) in &cell_list {
+            let cx = gx as f32 * cs;
+            let cy = gy as f32 * cs;
+            let cz = gz as f32 * cs;
+            let uvs = tile_uvs(gx, gy, gz);
+            for (fi, &(dir, n, corners)) in FACES.iter().enumerate() {
+                let nb = (gx + dir[0], gy + dir[1], gz + dir[2]);
+                if cells.contains(&nb) { continue; }
+                let base = out.positions.len() as u32;
+                let nv = Vec3::from_arr(n);
+                for ci in 0..4 {
+                    let p = Vec3::new(cx + corners[ci][0] * cs, cy + corners[ci][1] * cs, cz + corners[ci][2] * cs);
+                    out.push_vert(p, nv, Vec2::new(uvs[ci][0], uvs[ci][1]));
+                }
+                out.push_quad(base, base + 1, base + 2, base + 3);
+
+                if spark_prob > 0.0 && sparks_added < 190 {
+                    let mut h = (gx.wrapping_mul(73856093) ^ gy.wrapping_mul(19349663) ^ gz.wrapping_mul(83492791) ^ ((fi as i32 + 1) * 265443576) ^ (seed as i32)) as u32;
+                    h ^= h >> 16;
+                    h = h.wrapping_mul(0x7feb352d);
+                    h ^= h >> 15;
+                    let r01 = (h & 0xFFFF) as f32 / 65535.0;
+                    // Favor crisp floating crystal ember cubes around wingtips, horns, tail, and feet
+                    let yn = ((cy - min_y_local) / span_y).clamp(0.0, 1.0);
+                    let edge_boost = if yn < 0.15 || yn > 0.68 { 1.9 } else { 0.65 };
+                    if r01 < spark_prob * 0.12 * edge_boost {
+                        let dist = 1.6 + ((h >> 16) & 0xFF) as f32 / 255.0 * 3.8;
+                        let sz = cs * (0.58 + ((h >> 24) & 0xFF) as f32 / 255.0 * 0.34);
+                        let sx = cx + n[0] * dist * cs;
+                        let sy = (cy + n[1] * dist * cs).max(min_y_local + sz * 0.5);
+                        let szp = cz + n[2] * dist * cs;
+                        let suvs = tile_uvs(gx + 3, gy + 7, gz + 11);
+                        emit_cube(&mut out, Vec3::new(sx, sy, szp), sz, suvs);
+                        sparks_added += 1;
+                    }
+                }
+            }
         }
         *self = out;
     }

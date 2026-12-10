@@ -131,10 +131,10 @@ meshforge roblox-push roblox_store --out roblox_import.luau
 | <img src="docs/demo-forest.png" width="290" alt="Path-Traced Cartoon Forest" /> | <img src="docs/demo-robot.png" width="290" alt="Vanguard Mech" /> | <img src="docs/demo-temple.png" width="290" alt="Marble Temple" /> |
 | *Oak + Sakura + Pine + mushrooms (`~707 tok`, **763x smaller**)* | *45 beveled parts (`~719 tok`, **498x smaller**)* | *Pantheon dome + capitals + golden astrolabe* |
 
-| Recon Drone (`preset drone`) | 3-Axis CSG Quantum Vault (`preset csg_vault`) |
-| :---: | :---: |
-| <img src="docs/demo-drone.png" width="290" alt="Recon Drone" /> | <img src="docs/demo-csg-sheet.png" width="460" alt="3-Axis Balanced-BSP CSG Quantum Vault 4-View Sheet" /> |
-| *Catmull-Rom conduits + colored bounce lights* | *Auto-framed 4-View AI Contact Sheet (`~176 tok`, **-99.98%**)* |
+| Recon Drone (`preset drone`) | Cyber-Ice Voxel Dragon (`preset voxel_dragon`) | 3-Axis CSG Quantum Vault (`preset csg_vault`) |
+| :---: | :---: | :---: |
+| <img src="docs/demo-drone.png" width="290" alt="Recon Drone" /> | <img src="docs/demo-voxel-dragon.png" width="290" alt="Path-Traced Cyber-Ice Crystal Voxel Dragon" /> | <img src="docs/demo-csg-sheet.png" width="290" alt="3-Axis Balanced-BSP CSG Quantum Vault 4-View Sheet" /> |
+| *Catmull-Rom conduits + colored bounce lights* | *`join d_*` + face-culled `voxelize` + `voxcube` rim glow + mirror floor* | *Auto-framed 4-View AI Contact Sheet (`~176 tok`, **-99.98%**)* |
 
 ---
 

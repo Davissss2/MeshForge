@@ -238,7 +238,8 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                             px_em = srgb_to_lin([em_map[i] as f32 * INV255, em_map[i + 1] as f32 * INV255, em_map[i + 2] as f32 * INV255]);
                                         }
                                         let r_map = tm.roughness[i] as f32 * INV255;
-                                        rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.05, 1.0);
+                                        let r_blend = if mat.rough < 0.06 { r_map * (mat.rough / 0.06) } else { r_map };
+                                        rough = (mat.rough * 0.65 + r_blend * 0.35).clamp(0.008, 1.0);
                                         if mat.bump_scale > 0.01 {
                                             let tap = bilinear_tap(tm.width, tm.height, uu, vv);
                                             let ns = sample_tap_rgb(&tm.normal, tap);
@@ -258,7 +259,8 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                             px_em = srgb_to_lin(sample_tap_rgb(em_map, tap));
                                         }
                                         let r_map = sample_tap_r(&tm.roughness, tap);
-                                        rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.05, 1.0);
+                                        let r_blend = if mat.rough < 0.06 { r_map * (mat.rough / 0.06) } else { r_map };
+                                        rough = (mat.rough * 0.65 + r_blend * 0.35).clamp(0.008, 1.0);
                                         if mat.bump_scale > 0.01 {
                                             let ns = sample_tap_rgb(&tm.normal, tap);
                                             let amp = (mat.bump_scale * 0.55).min(0.65);
@@ -283,17 +285,21 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                 }
 
                                 if px_em[0] > 0.005 || px_em[1] > 0.005 || px_em[2] > 0.005 {
-                                    let er = px_em[0] * 2.2;
-                                    let eg = px_em[1] * 2.2;
-                                    let eb = px_em[2] * 2.2;
+                                    let er = px_em[0] * 2.1;
+                                    let eg = px_em[1] * 2.1;
+                                    let eb = px_em[2] * 2.1;
                                     rad[0] += throughput[0] * er; rad[1] += throughput[1] * eg; rad[2] += throughput[2] * eb;
-                                    if bounce == 0 { em_acc[0] += er; em_acc[1] += eg; em_acc[2] += eb; }
+                                    if bounce == 0 && mat.bloom > 0.005 {
+                                        em_acc[0] += er * mat.bloom; em_acc[1] += eg * mat.bloom; em_acc[2] += eb * mat.bloom;
+                                    }
                                 } else if mat.em_int > 0.01 {
                                     let er = mat.emissive[0] * mat.em_int * 2.2;
                                     let eg = mat.emissive[1] * mat.em_int * 2.2;
                                     let eb = mat.emissive[2] * mat.em_int * 2.2;
                                     rad[0] += throughput[0] * er; rad[1] += throughput[1] * eg; rad[2] += throughput[2] * eb;
-                                    if bounce == 0 { em_acc[0] += er; em_acc[1] += eg; em_acc[2] += eb; }
+                                    if bounce == 0 && mat.bloom > 0.005 {
+                                        em_acc[0] += er * mat.bloom; em_acc[1] += eg * mat.bloom; em_acc[2] += eb * mat.bloom;
+                                    }
                                 }
 
                                 let view_d = -rd;

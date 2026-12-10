@@ -5,7 +5,7 @@ use super::noise::*;
 pub(super) enum TexPattern {
     Checker, Brick, Bark, Foliage, Wood, Marble, Voronoi, Grid, Circuit, Rust,
     Fabric, Stripes, Brushed, Carbon, Tiles, Plaster, Scales, Lava, Ice, Cobble,
-    HexArmor, Gradient, Solid, Noise,
+    HexArmor, VoxCube, Gradient, Solid, Noise,
 }
 
 impl TexPattern {
@@ -32,6 +32,7 @@ impl TexPattern {
             "ice" | "crystal" => Self::Ice,
             "cobble" | "cobblestone" => Self::Cobble,
             "hex_armor" | "scifi_panel" => Self::HexArmor,
+            "voxcube" | "voxel_crystal" | "voxel" => Self::VoxCube,
             "gradient" => Self::Gradient,
             "solid" => Self::Solid,
             _ => Self::Noise,
@@ -262,6 +263,25 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             let t = clamp01(seam * 0.9 + bevel * 0.35 + grain);
             let h = clamp01((1.0 - seam) * (0.85 - bevel * 0.28));
             let r = clamp01(0.24 + seam * 0.6 + grain * 0.4);
+            (t, h, r)
+        }
+        TexPattern::VoxCube => {
+            // 4x4 faceted sapphire crystal atlas: crisp chamfer seam + luminous cyan inner rim + smooth sapphire depth!
+            let gx = (u * 4.0).floor() as i32;
+            let gy = (v * 4.0).floor() as i32;
+            let tile_id = ((gx.wrapping_mul(7) ^ gy.wrapping_mul(13) ^ seed) & 15) as f32 / 15.0;
+            let su = (u * 4.0).fract();
+            let sv = (v * 4.0).fract();
+            let edge_d = su.min(1.0 - su).min(sv).min(1.0 - sv);
+            let outer_seam = 1.0 - smoothstep(0.008, 0.022, edge_d);
+            let rim = smoothstep(0.010, 0.024, edge_d) * (1.0 - smoothstep(0.024, 0.082, edge_d));
+            let hi_bevel = smoothstep(0.010, 0.024, su.min(1.0 - sv)) * (1.0 - smoothstep(0.024, 0.11, su.min(1.0 - sv))) * 0.90;
+            let lo_bevel = (1.0 - smoothstep(0.015, 0.095, (1.0 - su).min(sv))) * 0.50;
+            let glass_grad = (1.0 - sv) * 0.16 + su * 0.10;
+            let core_var = 0.36 + tile_id * 0.56;
+            let t = clamp01(core_var + glass_grad + lo_bevel * 0.35 + outer_seam * 0.25 - hi_bevel * 0.92 - rim * 0.55);
+            let h = clamp01(0.76 + hi_bevel * 0.22 - lo_bevel * 0.45 - outer_seam * 0.50);
+            let r = clamp01(0.025 + tile_id * 0.07 + rim * 0.04);
             (t, h, r)
         }
         TexPattern::Gradient => (clamp01(v), 0.5, 0.5),

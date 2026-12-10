@@ -68,6 +68,7 @@ pub(super) struct PtMat {
     pub(super) base: [f32; 3],
     pub(super) emissive: [f32; 3],
     pub(super) em_int: f32,
+    pub(super) bloom: f32,
     pub(super) rough: f32,
     pub(super) metal: f32,
     pub(super) clearcoat: f32,
@@ -172,6 +173,11 @@ impl EnvParams {
                 sun_dir: Vec3::new(0.5, 0.7, 0.5).norm(), sun_col: [2.0, 2.4, 3.4], strip_col: [0.8, 1.0, 1.5],
                 rim_dir, floor_col: [0.11, 0.12, 0.14],
             },
+            "void" | "abyss" => Self {
+                low: [0.0008, 0.002, 0.006], mid: [0.0012, 0.003, 0.009], high: [0.0005, 0.0012, 0.004],
+                sun_dir: Vec3::new(0.45, 0.72, 0.55).norm(), sun_col: [0.9, 2.2, 3.6], strip_col: [0.25, 0.85, 1.65],
+                rim_dir, floor_col: [0.002, 0.005, 0.014],
+            },
             _ => Self {
                 low: [0.075, 0.082, 0.096], mid: [0.165, 0.178, 0.202], high: [0.085, 0.095, 0.115],
                 sun_dir: Vec3::new(0.55, 0.75, 0.45).norm(), sun_col: [4.2, 3.9, 3.5], strip_col: [3.6, 3.7, 3.9],
@@ -191,7 +197,7 @@ pub(super) fn sample_env(d: Vec3, env: &EnvParams, for_bg: bool) -> [f32; 3] {
     let mut g = lerp_f32(lerp_f32(env.low[1], env.high[1], t), env.mid[1], hb);
     let mut b = lerp_f32(lerp_f32(env.low[2], env.high[2], t), env.mid[2], hb);
 
-    if !for_bg {
+    if !for_bg && env.low[0] >= 0.002 {
         let overhead = smoothstep(0.68, 0.88, d.y) * smoothstep(0.58, 0.22, d.x.abs());
         let key_box = pow_u32(d.dot(env.sun_dir).max(0.0), 18);
         let rim_box = pow_u32(d.dot(env.rim_dir).max(0.0), 14);
@@ -254,7 +260,8 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
             base: srgb_to_lin(hex_to_rgb_f32(&mat.color)),
             emissive: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
             em_int: mat.emissive_intensity,
-            rough: mat.roughness.clamp(0.04, 1.0),
+            bloom: mat.bloom.clamp(0.0, 3.0),
+            rough: mat.roughness.clamp(0.008, 1.0),
             metal: mat.metallic.clamp(0.0, 1.0),
             clearcoat: mat.clearcoat.clamp(0.0, 1.0),
             sss: mat.sss.clamp(0.0, 1.0),
@@ -271,7 +278,7 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
     if mats.is_empty() {
         mats.push(PtMat {
             base: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
-            emissive: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1,
+            emissive: [0.0; 3], em_int: 0.0, bloom: 1.0, rough: 0.55, metal: 0.1,
             clearcoat: 0.0, sss: 0.0, transmission: 0.0, ior: 1.5, bump_scale: 0.0, uv_scale: [1.0, 1.0], tex: None, vfx: None, vfx_add: true,
         });
     }

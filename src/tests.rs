@@ -602,4 +602,11 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         assert!(rep.errors.is_empty(), "spline/attach keep errors: {:?}", rep.errors);
         let list = crate::mcp::handle_rpc_line(&mut sp_eng, None, r#"{"jsonrpc":"2.0","id":19,"method":"tools/list"}"#).unwrap().to_string();
         assert!(list.contains("roblox_ui_export") && list.contains("roblox_upload_asset"));
+
+        // 4. Verify Cyber-Ice voxel_dragon preset (join wildcard + face-culled voxelize + sparks + voxcube texture)
+        let mut vx_eng = SceneEngine::empty();
+        let vrep = vx_eng.exec("preset voxel_dragon");
+        assert!(vrep.errors.is_empty(), "voxel_dragon errors: {:?}", vrep.errors);
+        let vaud = vx_eng.audit_scene();
+        assert!(vaud["total_tris"].as_u64().unwrap_or(0) > 2000, "voxel_dragon must generate rich culled voxel mesh");
     }
