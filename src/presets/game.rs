@@ -145,32 +145,28 @@ timeline dur=1.2 t=0.25 clip=walk
 cam @2.8,1.8,3.6 -> 0,0.95,0 fov=38"#),
 
         "boss_dragon" => Some(r#"clear; env night
-light key dir @5,9,6 c=#ffe8d4 i=1.55
-light rim dir @-6,5,-4 c=#ff4408 i=1.85
-light cool dir @-5,2,6 c=#588ce8 i=0.90
-light core_pt point @0,1.05,0.75 c=#ff6818 i=1.25
-mat obsidian #22202d r=0.28 m=0.52 tex=scales:#3f3a52,#14121c,s=9,b=0.42
-mat armor #2c2838 r=0.24 m=0.62 tex=scales:#4a4460,#181622,s=7,b=0.32
-mat belly #4e2a1e r=0.38 m=0.24 tex=scales:#6c3b2a,#28140e,s=6,b=0.30
-mat magma #e84808 r=0.18 e=#ff4a08 ei=1.55 bloom=0.35
-mat magma_eye #ffbe28 r=0.12 e=#ffaa10 ei=1.85 bloom=0.30
-mat wing_mem #42100a r=0.42 m=0.10 e=#c42408 ei=0.45 bloom=0.15 tex=scales:#761a0c,#1c0604,s=6,b=0.25
-mat horn #dfd2b6 r=0.36 m=0.06
-mat basalt #1c1b24 r=0.82 m=0.10 tex=stone:#2e2c3a,#111018,s=6,b=0.45
-# Craggy Volcanic Basalt Mound with Subtle Recessed Magma Crevice (top flush at y=0.0)
-cyl rock_base 1.55,1.95,0.28,11 @0,-0.15,0.0 m=basalt
-cyl rock_top 1.18,1.42,0.12,10 @0,-0.06,0.04 m=basalt
-box crag_1 0.62,0.34,0.52 @-1.18,-0.08,0.48 r=10,28,-16 m=basalt
-box crag_2 0.56,0.38,0.56 @1.22,-0.05,-0.38 r=-12,-22,14 m=basalt
-box crag_3 0.68,0.28,0.48 @0.24,-0.09,-1.24 r=14,18,6 m=basalt
-box crag_4 0.52,0.24,0.44 @-0.78,-0.10,-0.98 r=-8,34,-10 m=basalt
-box lava_crack1 0.06,0.04,0.72 @0.68,-0.01,0.52 r=0,38,0 m=magma
-box lava_crack2 0.06,0.04,0.68 @-0.72,-0.01,-0.28 r=0,-46,0 m=magma
-# Sculpted Bi-Cubic Armored Torso + Seamless Curved S-Neck & Coiling Tail (zero rings!)
+light key dir @5,8,6 c=#ffd9b4 i=1.55
+light rim dir @-6,5,-4 c=#ff4408 i=2.35
+light cool dir @-5,2,6 c=#3e68b8 i=0.44
+light core_pt point @0,0.96,0.82 c=#ff5808 i=2.1
+mat obsidian #1d1b24 r=0.52 m=0.22 tex=scales:#343042,#0f0e15,s=9,b=0.45
+mat armor #282432 r=0.42 m=0.44 tex=scales:#443e54,#14121b,s=7,b=0.36
+mat belly #48261a r=0.54 m=0.14 tex=scales:#663626,#22110b,s=6,b=0.30
+mat magma #ff4808 r=0.16 e=#ff4400 ei=2.35 bloom=0.45
+mat magma_eye #ffc424 r=0.12 e=#ffaa08 ei=2.4 bloom=0.35
+mat wing_mem #2a0907 r=0.62 m=0.05 e=#681406 ei=0.22 bloom=0.05 tex=scales:#5e140a,#140403,s=7,b=0.35
+mat horn #d8cab0 r=0.46 m=0.04
+mat basalt #1a1921 r=0.86 m=0.06 tex=stone:#2b2936,#0e0d14,s=6,b=0.48
+# Organic Sculpted Volcanic Basalt Crag Pedestal with Branching Spline Lava Fissures
+sdf rock_mound "ell:0,-0.22,0,1.72,0.28,1.64|s+0.12:ell:-1.02,-0.14,0.48,0.58,0.22,0.52|s+0.12:ell:1.08,-0.12,-0.38,0.54,0.24,0.54|s+0.12:ell:0.18,-0.16,-1.12,0.68,0.20,0.50|s+0.10:ell:-0.62,-0.15,-0.92,0.50,0.18,0.44" 38 m=basalt
+spline lava_v1 "0.52,0.01,0.12,0.045|0.76,0.00,0.46,0.036|1.08,-0.04,0.62,0.022|1.34,-0.09,0.88,0.008" 8 m=magma
+spline lava_v2 "-0.58,0.00,-0.08,0.042|-0.82,-0.02,0.22,0.030|-1.14,-0.06,0.16,0.018|-1.42,-0.12,0.34,0.008" 8 m=magma
+spline lava_v3 "0.10,0.00,-0.62,0.040|0.34,-0.02,-0.92,0.028|0.18,-0.05,-1.28,0.014" 8 m=magma
+# Sculpted Bi-Cubic Armored Torso + Seamless Curved S-Neck & Coiling Tail
 loft drake "-0.46:0,0.66;0.22,0.73;0.30,0.88;0.20,1.06;0,1.14;-0.20,1.06;-0.30,0.88;-0.22,0.73|-0.04:0,0.66;0.24,0.74;0.33,0.90;0.22,1.12;0,1.20;-0.22,1.12;-0.33,0.90;-0.24,0.74|0.42:0,0.64;0.30,0.76;0.41,0.96;0.28,1.22;0,1.32;-0.28,1.22;-0.41,0.96;-0.30,0.76|0.62:0,0.84;0.18,0.92;0.24,1.06;0.16,1.20;0,1.28;-0.16,1.20;-0.24,1.06;-0.18,0.92" 6 m=obsidian
-spline neck "0,0.98,0.36,0.26|0,1.18,0.58,0.19|0,1.42,0.74,0.155|0,1.52,0.92,0.14" 14 m=obsidian
-spline tail "0,0.86,-0.34,0.22|0.10,0.74,-0.80,0.145|0.36,0.68,-1.22,0.09|0.68,0.82,-1.44,0.048|0.82,1.04,-1.30,0.012" 14 m=obsidian
-# Muscular 3-Segment Digitigrade Beast Legs (Seamless Curved Splines, Zero Tube Seams!)
+spline neck "0,0.94,0.22,0.30|0,1.14,0.52,0.21|0,1.38,0.72,0.16|0,1.50,0.94,0.145" 14 m=obsidian
+spline tail "0,0.86,-0.32,0.23|0.10,0.74,-0.80,0.145|0.36,0.68,-1.22,0.09|0.68,0.82,-1.44,0.048|0.82,1.06,-1.28,0.012" 14 m=obsidian
+# Muscular 3-Segment Digitigrade Beast Legs (Seamless Curved Splines)
 spline leg_fl "0.26,0.92,0.38,0.16|0.38,0.62,0.50,0.12|0.32,0.34,0.36,0.095|0.34,0.07,0.52,0.085" 12 m=obsidian
 spline leg_fr "-0.26,0.92,0.38,0.16|-0.38,0.62,0.50,0.12|-0.32,0.34,0.36,0.095|-0.34,0.07,0.52,0.085" 12 m=obsidian
 spline leg_bl "0.24,0.86,-0.34,0.17|0.36,0.56,-0.26,0.125|0.30,0.30,-0.46,0.092|0.32,0.07,-0.34,0.082" 12 m=obsidian
@@ -189,52 +185,48 @@ spline cl_bl1 "0.27,0.05,-0.22,0.026|0.24,0.03,-0.10,0.004" 8 m=horn
 spline cl_bl2 "0.34,0.05,-0.20,0.030|0.34,0.03,-0.08,0.004" 8 m=horn
 spline cl_br1 "-0.27,0.05,-0.22,0.026|-0.24,0.03,-0.10,0.004" 8 m=horn
 spline cl_br2 "-0.34,0.05,-0.20,0.030|-0.34,0.03,-0.08,0.004" 8 m=horn
-# Recessed Molten Heart Caged Behind Obsidian Chest Ribs + Dorsal Spine Crest
+# Visible Glowing Molten Heart Behind Spaced Obsidian Chest Ribs + Dorsal Spine Crest
 pivot chest_grp @0,0.91,0.0
-sphere core_heart 0.21 @0,0.01,0.40 s=1.0,0.95,0.78 m=magma parent=chest_grp
-rbox rib_c1 0.44,0.055,0.16,0.02,2 @0,0.08,0.49 r=18,0,0 m=armor parent=chest_grp
-rbox rib_c2 0.40,0.055,0.16,0.02,2 @0,-0.05,0.48 r=12,0,0 m=armor parent=chest_grp
-rbox rib_c3 0.34,0.055,0.16,0.02,2 @0,-0.17,0.42 r=8,0,0 m=armor parent=chest_grp
+sphere core_heart 0.24 @0,0.01,0.45 s=1.08,0.96,0.80 m=magma parent=chest_grp
+rbox rib_c1 0.42,0.038,0.10,0.015,2 @0,0.12,0.56 r=18,0,0 m=armor parent=chest_grp
+rbox rib_c2 0.38,0.038,0.10,0.015,2 @0,-0.02,0.58 r=10,0,0 m=armor parent=chest_grp
+rbox rib_c3 0.32,0.038,0.10,0.015,2 @0,-0.16,0.52 r=4,0,0 m=armor parent=chest_grp
 rbox belly1 0.38,0.09,0.22,0.03,2 @0,-0.24,0.16 r=4,0,0 m=belly parent=chest_grp
 rbox belly2 0.32,0.08,0.22,0.03,2 @0,-0.23,-0.14 r=-6,0,0 m=belly parent=chest_grp
-spline sp_s1 "0,0.34,0.36,0.044|0,0.52,0.24,0.006" 8 m=magma parent=chest_grp
-spline sp_s2 "0,0.30,0.10,0.048|0,0.50,-0.04,0.006" 8 m=magma parent=chest_grp
-spline sp_s3 "0,0.26,-0.16,0.042|0,0.42,-0.28,0.006" 8 m=magma parent=chest_grp
-spline sp_s4 "0,0.22,-0.40,0.038|0,0.36,-0.52,0.006" 8 m=horn parent=chest_grp
-# Ferocious Sculpted Dragon Skull, Swept Curved Spline Horns, Fangs & Glowing Eyes
+spline sp_s1 "0,0.34,0.36,0.044|0,0.54,0.24,0.006" 8 m=magma parent=chest_grp
+spline sp_s2 "0,0.30,0.10,0.048|0,0.52,-0.04,0.006" 8 m=magma parent=chest_grp
+spline sp_s3 "0,0.26,-0.16,0.044|0,0.44,-0.28,0.006" 8 m=magma parent=chest_grp
+spline sp_s4 "0,0.22,-0.40,0.040|0,0.38,-0.52,0.006" 8 m=magma parent=chest_grp
+# Tapered Lofted Dragon Skull & Snout, Swept Curved Spline Horns, Fangs & Glowing Eyes
 pivot head_grp @0,1.48,0.94
-rbox skull 0.30,0.22,0.34,0.05,2 @0,0.04,0.04 r=6,0,0 m=armor parent=head_grp
-rbox snout_up 0.20,0.12,0.38,0.03,2 @0,0.02,0.32 r=8,0,0 m=obsidian parent=head_grp
-rbox nose_crest 0.08,0.07,0.22,0.02,2 @0,0.10,0.34 r=14,0,0 m=armor parent=head_grp
-rbox brow_l 0.12,0.06,0.22,0.02,2 @0.11,0.14,0.12 r=10,-14,-18 m=armor parent=head_grp
-rbox brow_r 0.12,0.06,0.22,0.02,2 @-0.11,0.14,0.12 r=10,14,18 m=armor parent=head_grp
-sphere eye_l 0.042,10 @0.11,0.08,0.17 s=0.85,0.55,1.15 m=magma_eye parent=head_grp
-sphere eye_r 0.042,10 @-0.11,0.08,0.17 s=0.85,0.55,1.15 m=magma_eye parent=head_grp
-rbox jaw_low 0.17,0.075,0.34,0.02,2 @0,-0.11,0.26 r=22,0,0 m=obsidian parent=head_grp
-spline fang_ul "0.07,0.00,0.44,0.020|0.07,-0.09,0.45,0.003" 8 m=horn parent=head_grp
-spline fang_ur "-0.07,0.00,0.44,0.020|-0.07,-0.09,0.45,0.003" 8 m=horn parent=head_grp
-spline fang_ll "0.06,-0.10,0.38,0.018|0.06,-0.03,0.40,0.003" 8 m=horn parent=head_grp
-spline fang_lr "-0.06,-0.10,0.38,0.018|-0.06,-0.03,0.40,0.003" 8 m=horn parent=head_grp
-spline horn_l "0.08,0.09,-0.02,0.056|0.16,0.24,-0.22,0.042|0.24,0.44,-0.40,0.022|0.20,0.58,-0.52,0.004" 10 m=horn parent=head_grp
-spline horn_r "-0.08,0.09,-0.02,0.056|-0.16,0.24,-0.22,0.042|-0.24,0.44,-0.40,0.022|-0.20,0.58,-0.52,0.004" 10 m=horn parent=head_grp
-spline cheek_l "0.11,-0.02,0.02,0.032|0.22,0.04,-0.12,0.018|0.28,0.10,-0.24,0.004" 8 m=horn parent=head_grp
-spline cheek_r "-0.11,-0.02,0.02,0.032|-0.22,0.04,-0.12,0.018|-0.28,0.10,-0.24,0.004" 8 m=horn parent=head_grp
-# Articulated 3D Curved Bat-Wyvern Wings (Spline Bone Spars + Scalloped Glowing Membrane!)
+loft skull_loft "-0.12:0,-0.08;0.13,-0.04;0.17,0.06;0.11,0.17;0,0.20;-0.11,0.17;-0.17,0.06;-0.13,-0.04|0.12:0,-0.06;0.14,-0.02;0.18,0.07;0.12,0.18;0,0.21;-0.12,0.18;-0.18,0.07;-0.14,-0.02|0.34:0,-0.03;0.09,0.00;0.11,0.05;0.07,0.12;0,0.14;-0.07,0.12;-0.11,0.05;-0.09,0.00|0.54:0,-0.02;0.05,0.00;0.06,0.03;0.04,0.07;0,0.08;-0.04,0.07;-0.06,0.03;-0.05,0.00" 5 m=armor parent=head_grp
+sphere eye_l 0.044,10 @0.12,0.09,0.18 s=0.82,0.52,1.2 m=magma_eye parent=head_grp
+sphere eye_r 0.044,10 @-0.12,0.09,0.18 s=0.82,0.52,1.2 m=magma_eye parent=head_grp
+loft jaw_loft "0.02:0,-0.12;0.10,-0.10;0.11,-0.04;0.07,-0.02;0,-0.02;-0.07,-0.02;-0.11,-0.04;-0.10,-0.10|0.26:0,-0.15;0.07,-0.13;0.08,-0.08;0.05,-0.06;0,-0.06;-0.05,-0.06;-0.08,-0.08;-0.07,-0.13|0.48:0,-0.17;0.04,-0.15;0.05,-0.12;0.03,-0.10;0,-0.10;-0.03,-0.10;-0.05,-0.12;-0.04,-0.15" 4 m=obsidian parent=head_grp
+spline fang_ul "0.06,0.00,0.44,0.020|0.06,-0.09,0.46,0.003" 8 m=horn parent=head_grp
+spline fang_ur "-0.06,0.00,0.44,0.020|-0.06,-0.09,0.46,0.003" 8 m=horn parent=head_grp
+spline fang_ll "0.05,-0.12,0.38,0.018|0.05,-0.04,0.40,0.003" 8 m=horn parent=head_grp
+spline fang_lr "-0.05,-0.12,0.38,0.018|-0.05,-0.04,0.40,0.003" 8 m=horn parent=head_grp
+spline horn_l "0.09,0.10,-0.02,0.056|0.17,0.25,-0.22,0.042|0.25,0.45,-0.40,0.022|0.21,0.59,-0.52,0.004" 10 m=horn parent=head_grp
+spline horn_r "-0.09,0.10,-0.02,0.056|-0.17,0.25,-0.22,0.042|-0.25,0.45,-0.40,0.022|-0.21,0.59,-0.52,0.004" 10 m=horn parent=head_grp
+spline cheek_l "0.12,-0.01,0.02,0.032|0.22,0.05,-0.12,0.018|0.28,0.11,-0.24,0.004" 8 m=horn parent=head_grp
+spline cheek_r "-0.12,-0.01,0.02,0.032|-0.22,0.05,-0.12,0.018|-0.28,0.11,-0.24,0.004" 8 m=horn parent=head_grp
+# Articulated 3D Curved Bat-Wyvern Wings (Spline Bone Spars + Dark Veined Leathery Membrane)
 pivot wing_l @0.24,1.08,0.24 r=10,-24,4
-extrude w_mem_l 0.0,0.0;0.54,0.44;1.18,0.78;1.76,0.36;1.42,0.14;1.26,-0.20;0.96,0.02;0.74,-0.24;0.44,-0.04;0.14,-0.22 0.022 @0,0,0 m=wing_mem parent=wing_l
+extrude w_mem_l 0.0,0.0;0.54,0.44;1.18,0.78;1.76,0.36;1.42,0.14;1.26,-0.20;0.96,0.02;0.74,-0.24;0.44,-0.04;0.14,-0.22 0.024 @0,0,0 m=wing_mem parent=wing_l
 spline w_lead_l "0.0,0.0,0.0,0.068|0.54,0.44,0.0,0.052|1.18,0.78,0.0,0.040|1.78,0.35,0.0,0.012" 10 m=armor parent=wing_l
 spline w_rib1_l "1.18,0.78,0.0,0.032|1.24,0.26,0.0,0.022|1.26,-0.21,0.0,0.008" 8 m=armor parent=wing_l
 spline w_rib2_l "1.18,0.78,0.0,0.030|0.96,0.24,0.0,0.020|0.74,-0.25,0.0,0.008" 8 m=armor parent=wing_l
 spline w_rib3_l "0.54,0.44,0.0,0.028|0.36,0.10,0.0,0.018|0.14,-0.23,0.0,0.008" 8 m=armor parent=wing_l
 spline w_claw_l "1.18,0.78,0.0,0.036|1.24,0.92,0.04,0.022|1.30,1.02,0.08,0.004" 8 m=horn parent=wing_l
 pivot wing_r @-0.24,1.08,0.24 r=10,24,-4
-extrude w_mem_r 0.0,0.0;-0.54,0.44;-1.18,0.78;-1.76,0.36;-1.42,0.14;-1.26,-0.20;-0.96,0.02;-0.74,-0.24;-0.44,-0.04;-0.14,-0.22 0.022 @0,0,0 m=wing_mem parent=wing_r
+extrude w_mem_r 0.0,0.0;-0.54,0.44;-1.18,0.78;-1.76,0.36;-1.42,0.14;-1.26,-0.20;-0.96,0.02;-0.74,-0.24;-0.44,-0.04;-0.14,-0.22 0.024 @0,0,0 m=wing_mem parent=wing_r
 spline w_lead_r "0.0,0.0,0.0,0.068|-0.54,0.44,0.0,0.052|-1.18,0.78,0.0,0.040|-1.78,0.35,0.0,0.012" 10 m=armor parent=wing_r
 spline w_rib1_r "-1.18,0.78,0.0,0.032|-1.24,0.26,0.0,0.022|-1.26,-0.21,0.0,0.008" 8 m=armor parent=wing_r
 spline w_rib2_r "-1.18,0.78,0.0,0.030|-0.96,0.24,0.0,0.020|-0.74,-0.25,0.0,0.008" 8 m=armor parent=wing_r
 spline w_rib3_r "-0.54,0.44,0.0,0.028|-0.36,0.10,0.0,0.018|-0.14,-0.23,0.0,0.008" 8 m=armor parent=wing_r
 spline w_claw_r "-1.18,0.78,0.0,0.036|-1.24,0.92,0.04,0.022|-1.30,1.02,0.08,0.004" 8 m=horn parent=wing_r
-# Quadruped + Wing Bones Rig (EVERY dragon mesh bound or bone-attached via `keep`!)
+# Quadruped + Wing Bones Rig (100% bound or bone-attached via `keep`!)
 rig beast quadruped h=1.43 @0,0,0
 rig beast bone wing_l spine 0.24,1.08,0.24 1.38,1.76,-0.16
 rig beast bone wing_r spine -0.24,1.08,0.24 -1.38,1.76,-0.16
@@ -264,7 +256,7 @@ attach head_grp beast:head keep
 attach wing_l beast:wing_l keep
 attach wing_r beast:wing_r keep
 collider drake convex
-socket socket_mouth @0,1.44,1.38 parent=beast:head
+socket socket_mouth @0,1.44,1.44 parent=beast:head
 anim_preset beast walk
 key beast:wing_l rot 0.0 0,0,10 ease=smooth
 key beast:wing_l rot 0.5 0,0,-10 ease=smooth
@@ -273,7 +265,7 @@ key beast:wing_r rot 0.0 0,0,-10 ease=smooth
 key beast:wing_r rot 0.5 0,0,10 ease=smooth
 key beast:wing_r rot 1.0 0,0,-10 ease=smooth
 timeline dur=1.0 t=0.20
-cam @3.35,1.88,4.05 -> 0.0,1.08,0.05 fov=42"#),
+cam @3.15,1.78,3.85 -> 0.0,1.04,0.08 fov=41"#),
 
         "sci_fi_rifle" => Some(r#"clear; env studio
 light key dir @5,8,6 c=#fff5ea i=1.45
