@@ -111,9 +111,13 @@ fn eval_icon_sdf(name: &str, x: f32, y: f32) -> f32 {
             a.min(b).min(c)
         }
         "flame" | "fire" => {
-            let base = (x * 1.15).hypot(y - 0.22) - 0.60;
-            let tip = sd_seg(x, y, 0.0, 0.20, 0.05, -0.78) - 0.24 * (1.0 - ((-y).max(0.0) * 0.72));
-            base.min(tip)
+            let sway = 0.14 * (-y * 2.4).sin() * ((-y).max(0.0));
+            let fx = x - sway;
+            let body = (fx * 1.25).hypot(y - 0.18) - 0.58 * (1.0 - ((-y).max(0.0) * 0.55));
+            let tip = sd_seg(fx, y, 0.0, 0.12, 0.06, -0.84) - 0.22 * (1.0 - ((-y).max(0.0) * 0.78));
+            let lick = sd_seg(x, y, -0.26, 0.20, -0.44, -0.34) - 0.11;
+            let hole = ((x - 0.02) * 1.6).hypot(y - 0.28) - 0.22;
+            body.min(tip).min(lick).max(-hole)
         }
         "trophy" => {
             let cup = sd_box(x, y + 0.24, 0.46, 0.42) - 0.08;

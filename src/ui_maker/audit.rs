@@ -63,7 +63,7 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
         }
 
         // 2. Text overflow check
-        if !l.text.is_empty() && matches!(l.kind.as_str(), "button" | "badge" | "panel" | "input") {
+        if !l.text.is_empty() && matches!(l.kind.as_str(), "button" | "badge" | "panel" | "input" | "tooltip" | "dialogue") {
             let sc = l.font_scale.clamp(1, 6) as i32;
             let max_line_w = l.text.split('\n').map(|ln| styled_text_width(ln, sc, &l.font_style)).max().unwrap_or(0);
             let pad = if l.icon.is_empty() { 20 } else { 52 };

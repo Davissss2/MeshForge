@@ -869,3 +869,107 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         assert!(!exec_res["result"]["isError"].as_bool().unwrap_or(false));
         assert!(exec_res["result"]["content"][0]["text"].as_str().unwrap_or("").contains("UI_EXEC ok"));
     }
+
+    #[test]
+    fn test_aaa_anim_slerp_dqs_ik_springs_choreo_filmstrip_and_mcp() {
+        // 1. Quaternion SLERP shortest-arc (no 340-deg Euler wraparound between +170 and -170 deg!)
+        let mut clip = crate::anim::AnimClip::new("spin", 1.0);
+        clip.set_key("b", "rot", 0.0, [0.0, 170.0, 0.0], "linear");
+        clip.set_key("b", "rot", 1.0, [0.0, -170.0, 0.0], "linear");
+        let q_mid = clip.sample_target_quat("b", "rot", 0.5).unwrap();
+        let e_mid = crate::math::quat_to_euler_deg(q_mid);
+        assert!(e_mid[1].abs() > 170.0, "SLERP midpoint between +170 and -170 must pass through +-180, got {:?}", e_mid);
+
+        // 2. Hitstop time-remapping freezes progress cleanly inside the impact window
+        clip.add_hitstop(0.4, 0.2, 0.0);
+        assert!((clip.remap_time(0.5) - 0.4).abs() < 1e-4, "full freeze hitstop must hold time at 0.4s");
+
+        // 3. New creature rig archetypes (dragon, serpent, mech), auto_fit, weight overrides, DQS vs LBS,
+        //    live IK + pole + foot_lock, spring_bone, look_at, choreography `act`, `pose_key`, `seq`, `follow_path`
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(
+            "clear; env night; palette cyber; \
+             light key area @5,7,6 -> 0,1.2,0 c=#ffe8cc i=2.0 size=2.0; \
+             fog 0.03 c=#1a2438 h=4; \
+             forge creature seed=42 style=cyber; \
+             rig drg dragon h=2.4; bind all drg; rig drg auto_fit; \
+             weight eye_l drg:head; \
+             foot_lock drg y=0; \
+             spring_bone drg tail_* stiff=1.4 damp=0.4 grav=0.25; \
+             look_at drg head @0,1.8,4.0 w=0.75 max=45; \
+             act drg roar dur=1.8 hitstop=0.06; \
+             anim_preset drg fly; \
+             seq boss_combo fly->roar blend=0.2; \
+             key mat:p_glow emissive 0.0 2.0; key mat:p_glow emissive 0.9 5.0; \
+             key light:key intensity 0.0 1.5; key light:key intensity 0.9 3.2; \
+             key cam roll 0.0 0; key cam roll 0.9 8; \
+             time 0.9; cam auto hero",
+        );
+        assert!(rep.errors.is_empty(), "dragon AAA anim errors: {:?}", rep.errors);
+        assert!(eng.state.rigs["drg"].bones.len() >= 20, "dragon rig must have articulated wings/neck/jaw/tail");
+        assert!(!eng.state.rigs["drg"].springs.is_empty());
+        assert!(!eng.state.rigs["drg"].ik_chains.is_empty());
+        assert_eq!(eng.state.rigs["drg"].skin_mode, "dqs");
+
+        // Verify animated material, light, and camera roll resolve properly
+        let (_, em_i, _) = eng.resolved_material_at(&eng.state.materials["p_glow"], 0.9);
+        assert!(em_i >= 4.5, "animated mat emissive should reach ~5.0, got {}", em_i);
+        let (_, _, l_i) = eng.resolved_light_at(&eng.state.lights[0], 0.9);
+        assert!(l_i >= 2.8, "animated light intensity should reach ~3.2, got {}", l_i);
+        let (_, _, _, roll) = eng.resolved_camera_full_at(0.9);
+        assert!((roll - 8.0).abs() < 0.5, "animated camera roll should be ~8 deg, got {}", roll);
+
+        // Verify serpent + mech rigs + pose_key + follow_path
+        let mut sm = SceneEngine::empty();
+        let srep = sm.exec(
+            "clear; rig s serpent len=3.0; anim_preset s strike; \
+             rig m mech h=2.4; pose_key m coil 0.0; pose_key m strike 0.5 ease=snap; \
+             ik m foot_r @-0.3,0.4,0.3 pole=-0.3,0.6,1.2; \
+             spline path \"0,1,0|2,1.5,1|4,1,-1\" 8; box drone 0.4,0.4,0.4; follow_path drone path t0=0 t1=1.2 bank=25",
+        );
+        assert!(srep.errors.is_empty(), "serpent/mech/follow_path errors: {:?}", srep.errors);
+
+        // 4. `to_dsl()` round-trip preserves lights, fog, shake, hitstops, springs, IK chains
+        let dsl_out = eng.to_dsl();
+        assert!(dsl_out.contains("light key "), "to_dsl must serialize lights");
+        assert!(dsl_out.contains("fog "), "to_dsl must serialize fog");
+        assert!(dsl_out.contains("spring_bone drg "), "to_dsl must serialize spring_bone");
+        assert!(dsl_out.contains("foot_lock drg "), "to_dsl must serialize foot_lock");
+        assert!(dsl_out.contains("hitstop "), "to_dsl must serialize hitstops");
+
+        // 5. Fuzzy Levenshtein self-corrective error hints
+        let err_rep = eng.exec("posse drg head r=10,0,0");
+        assert!(!err_rep.ok);
+        assert!(err_rep.errors[0].contains("did you mean 'pose'"), "expected fuzzy hint, got {:?}", err_rep.errors);
+
+        // 6. Adaptive Median-Cut GIF (with motion blur) + Filmstrip + MCP tools (`scene_filmstrip`, `scene_anim_audit`, `scene_rig_info`)
+        let gif = crate::render::render_anim_gif_ex(&eng, 128, 96, 6, 12, false, true);
+        assert!(gif.len() > 500 && &gif[0..6] == b"GIF89a");
+
+        let tmp_fs = std::env::temp_dir().join("mf_test_filmstrip.png");
+        let rpc_fs = serde_json::json!({
+            "jsonrpc": "2.0", "id": 201, "method": "tools/call",
+            "params": { "name": "scene_filmstrip", "arguments": { "path": tmp_fs.to_string_lossy(), "cols": 2, "rows": 2, "cell": 128, "inline_image": true } }
+        });
+        let res_fs = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_fs.to_string()).unwrap();
+        let fs_content = res_fs["result"]["content"].as_array().unwrap();
+        assert_eq!(fs_content.len(), 2, "scene_filmstrip inline_image must return text + image");
+        assert_eq!(fs_content[1]["type"].as_str(), Some("image"));
+        let _ = std::fs::remove_file(&tmp_fs);
+
+        let rpc_aa = serde_json::json!({
+            "jsonrpc": "2.0", "id": 202, "method": "tools/call",
+            "params": { "name": "scene_anim_audit", "arguments": { "samples": 8 } }
+        });
+        let res_aa = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_aa.to_string()).unwrap();
+        let aa_txt = res_aa["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(aa_txt.contains("foot_sliding") && aa_txt.contains("velocity_spikes"));
+
+        let rpc_ri = serde_json::json!({
+            "jsonrpc": "2.0", "id": 203, "method": "tools/call",
+            "params": { "name": "scene_rig_info", "arguments": { "rig": "drg" } }
+        });
+        let res_ri = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_ri.to_string()).unwrap();
+        let ri_txt = res_ri["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(ri_txt.contains("world_head") && ri_txt.contains("wing_base_l"));
+    }

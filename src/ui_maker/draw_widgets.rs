@@ -289,8 +289,14 @@ pub(super) fn draw_freeform_layer(
             // Cooldown overlay when extra starts with "CD:" (e.g. "CD:0.45")
             if let Some(cd_s) = layer.extra.strip_prefix("CD:").or_else(|| layer.extra.strip_prefix("cd:")) {
                 if let Ok(frac) = cd_s.trim().parse::<f32>() {
-                    let fh = (layer.h as f32 * frac.clamp(0.0, 1.0)).round() as i32;
-                    canvas.fill_rect_alpha(layer.x + 3, layer.y + layer.h - fh - 3, layer.w - 6, fh, [4, 8, 18], 0.62);
+                    let f = frac.clamp(0.0, 1.0);
+                    let fh = ((layer.h - 6) as f32 * f).round() as i32;
+                    let cy = layer.y + layer.h - fh - 3;
+                    canvas.fill_rect_alpha(layer.x + 3, cy, layer.w - 6, fh, [2, 6, 16], 0.74);
+                    canvas.fill_rect(layer.x + 3, cy, layer.w - 6, 2, accent);
+                    let lbl = format!("{}%", (f * 100.0).round() as i32);
+                    let lw = styled_text_width(&lbl, 2, fstyle);
+                    draw_styled_text(canvas, layer.x + (layer.w - lw) / 2, y0_center(layer.y, layer.h, 2), &lbl, 2, fstyle, [255, 255, 255], [4, 8, 16]);
                 }
             }
             if !layer.text.is_empty() {
@@ -390,8 +396,25 @@ pub(super) fn draw_freeform_layer(
                 draw_styled_text(canvas, layer.x + 25, layer.y - 9, &layer.sub_text, 2, fstyle, [255, 255, 255], [10, 12, 16]);
             }
             let tsc = sc.min(3);
-            for (li, line) in layer.text.split('\n').enumerate() {
-                draw_styled_text(canvas, layer.x + 16, layer.y + 18 + li as i32 * (7 * tsc + 7), line, tsc, fstyle, fg, [8, 10, 16]);
+            let max_w = (layer.w - 32).max(48);
+            let mut wrapped: Vec<String> = Vec::new();
+            for para in layer.text.split('\n') {
+                let mut cur = String::new();
+                for word in para.split_whitespace() {
+                    let cand = if cur.is_empty() { word.to_string() } else { format!("{} {}", cur, word) };
+                    if !cur.is_empty() && styled_text_width(&cand, tsc, fstyle) > max_w {
+                        wrapped.push(cur);
+                        cur = word.to_string();
+                    } else {
+                        cur = cand;
+                    }
+                }
+                if !cur.is_empty() { wrapped.push(cur); }
+            }
+            for (li, line) in wrapped.iter().enumerate() {
+                let ly = layer.y + 18 + li as i32 * (7 * tsc + 7);
+                if ly + 7 * tsc > layer.y + layer.h - 6 { break; }
+                draw_styled_text(canvas, layer.x + 16, ly, line, tsc, fstyle, fg, [8, 10, 16]);
             }
         }
         "minimap" => {
