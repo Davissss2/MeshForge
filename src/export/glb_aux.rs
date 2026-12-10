@@ -190,8 +190,12 @@ pub(super) fn build_glb_skeletons(
 
             let trans = [local_base[0] + b.pos_offset[0], local_base[1] + b.pos_offset[1], local_base[2] + b.pos_offset[2]];
             let rot_q = euler_deg_to_quat(b.rot);
+            let use_raw_name = engine.state.rigs.len() == 1
+                || b.name.starts_with("mixamorig:")
+                || matches!(b.name.as_str(), "HumanoidRootPart" | "LowerTorso" | "UpperTorso" | "Head");
+            let jname = if use_raw_name { b.name.clone() } else { format!("{}_{}", rid, b.name) };
             let mut jnode = json!({
-                "name": format!("{}_{}", rid, b.name),
+                "name": jname,
                 "translation": trans,
                 "rotation": rot_q
             });
@@ -262,24 +266,26 @@ pub(super) fn build_glb_sockets_and_anims(
         let mut samplers: Vec<Value> = Vec::new();
         let mut channels: Vec<Value> = Vec::new();
         for tr in &clip.tracks {
-            if tr.keys.is_empty() || tr.prop.starts_with("morph:") { continue; }
+            if tr.keys.is_empty() || !matches!(tr.prop.as_str(), "pos" | "rot" | "scale") { continue; }
             let is_bone = tr.target.contains(':');
             let Some(&node_idx) = (if is_bone { bone_node_map.get(&tr.target) } else { obj_node_map.get(&tr.target) }) else {
                 continue;
             };
             let all_step = tr.keys.iter().all(|k| k.ease.eq_ignore_ascii_case("step"));
             let all_linear = tr.keys.iter().all(|k| k.ease.eq_ignore_ascii_case("linear"));
+            let has_hitstops = !clip.hitstops.is_empty();
             let t_start = tr.keys.first().map(|k| k.time).unwrap_or(0.0);
             let t_end = tr.keys.last().map(|k| k.time).unwrap_or(0.0);
 
-            let (times, vals): (Vec<f32>, Vec<[f32; 3]>) = if tr.keys.len() >= 2 && !all_step && !all_linear && (t_end - t_start) > 1e-3 {
+            let (times, vals): (Vec<f32>, Vec<[f32; 3]>) = if tr.keys.len() >= 2 && (has_hitstops || (!all_step && !all_linear)) && (t_end - t_start) > 1e-3 {
                 let steps = (((t_end - t_start) * bake_fps).ceil() as usize).clamp(2, 240);
                 let mut ts = Vec::with_capacity(steps + 1);
                 let mut vs = Vec::with_capacity(steps + 1);
                 for s in 0..=steps {
                     let t = t_start + (t_end - t_start) * (s as f32 / steps as f32);
+                    let rt = clip.remap_time(t);
                     ts.push(t);
-                    vs.push(tr.sample(t));
+                    vs.push(tr.sample(rt));
                 }
                 (ts, vs)
             } else {
@@ -295,7 +301,7 @@ pub(super) fn build_glb_sockets_and_anims(
                     let mut qdata = Vec::with_capacity(times.len() * 4);
                     let mut prev_q: Option<[f32; 4]> = None;
                     for &tm in &times {
-                        let mut q = tr.sample_quat(tm);
+                        let mut q = tr.sample_quat(clip.remap_time(tm));
                         if let Some(pq) = prev_q {
                             let dot = pq[0]*q[0] + pq[1]*q[1] + pq[2]*q[2] + pq[3]*q[3];
                             if dot < 0.0 { q = [-q[0], -q[1], -q[2], -q[3]]; }
@@ -310,7 +316,7 @@ pub(super) fn build_glb_sockets_and_anims(
                     for v in &vals { vdata.extend_from_slice(v); }
                     ("scale", push_f32_accessor(bin, buffer_views, accessors, &vdata, "VEC3", vals.len(), None))
                 }
-                _ => {
+                "pos" => {
                     let base = if is_bone { bone_base_pos.get(&tr.target).copied().unwrap_or([0.0; 3]) } else { [0.0; 3] };
                     let mut vdata = Vec::with_capacity(vals.len() * 3);
                     for v in &vals {
@@ -320,6 +326,7 @@ pub(super) fn build_glb_sockets_and_anims(
                     }
                     ("translation", push_f32_accessor(bin, buffer_views, accessors, &vdata, "VEC3", vals.len(), None))
                 }
+                _ => continue,
             };
             let smp_idx = samplers.len();
             let interp = if all_step { "STEP" } else { "LINEAR" };

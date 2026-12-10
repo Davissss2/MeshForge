@@ -62,12 +62,13 @@ impl RigDef {
         new_rig(id, origin, bones, 2.8)
     }
 
-    // Exact 15-bone Roblox R15 Avatar Skeleton
+    // Exact Roblox R15 Avatar Skeleton (HumanoidRootPart -> LowerTorso + 14 limbs)
     pub fn r15(id: &str, height: f32, origin: [f32; 3]) -> Self {
         let s = (height / 1.8).max(0.2);
         let p = |x: f32, y: f32, z: f32| [origin[0] + x * s, origin[1] + y * s, origin[2] + z * s];
         let bones = vec![
-            make_bone("LowerTorso", None, p(0.0, 0.94, 0.0), p(0.0, 1.10, 0.0)),
+            make_bone("HumanoidRootPart", None, p(0.0, 0.94, 0.0), p(0.0, 0.98, 0.0)),
+            make_bone("LowerTorso", Some("HumanoidRootPart"), p(0.0, 0.94, 0.0), p(0.0, 1.10, 0.0)),
             make_bone("UpperTorso", Some("LowerTorso"), p(0.0, 1.10, 0.0), p(0.0, 1.46, 0.0)),
             make_bone("Head", Some("UpperTorso"), p(0.0, 1.46, 0.0), p(0.0, 1.78, 0.0)),
             make_bone("LeftUpperArm", Some("UpperTorso"), p(0.22, 1.40, 0.0), p(0.42, 1.16, 0.0)),

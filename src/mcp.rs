@@ -21,8 +21,8 @@ use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
 use crate::textures::{encode_png, generate_texture_maps, TextureRecipe};
 use crate::ui_maker::{
     analyze_roblox_transform, build_roblox_studio_plugin_luau, decode_png_rgba, encode_base64,
-    export_roblox_luau, export_roblox_luau_with_cloud_upload, export_roblox_rbxmx,
-    get_ui_template, UiGridSpec,
+    export_roblox_luau_with_assets, export_roblox_luau_with_cloud_upload,
+    export_roblox_rbxmx_with_assets, get_ui_template, UiGridSpec,
 };
 use crate::vfx::{render_vfx_flipbook_maps, render_vfx_flipbook_png, vfx_template_stack};
 
@@ -697,13 +697,16 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     None => return tool_err(format!("Unknown UI template '{}'", tpl)),
                 }
             };
-            // Push to running MeshForge Studio --live server so Roblox Plugin Auto-Sync picks it up immediately
-            if let Some(addr) = live_addr {
-                if let Ok(body) = serde_json::to_vec(&spec) {
-                    let _ = http_call(addr, "POST", "/api/ui/roblox.luau", "application/json", Some(&body));
+            let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            if let Some(obj) = args.get("assets").and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() {
+                        let norm = if s.chars().all(|c| c.is_ascii_digit()) && !s.is_empty() { format!("rbxassetid://{}", s) } else { s.to_string() };
+                        manual_assets.insert(k.clone(), norm);
+                    }
                 }
             }
-            let (luau, uploaded_count) = if upload {
+            let (luau, uploaded_map) = if upload {
                 let cid = args.get("creator_id").and_then(|v| v.as_str());
                 let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
                 let cfg = match RobloxCloudConfig::from_env_or(None, cid, is_grp) {
@@ -711,17 +714,33 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     Err(e) => return tool_err(e),
                 };
                 match export_roblox_luau_with_cloud_upload(&spec, &cfg) {
-                    Ok((code, map)) => (code, map.len()),
+                    Ok((code, mut map)) => {
+                        for (k, v) in manual_assets { map.entry(k).or_insert(v); }
+                        (code, map)
+                    }
                     Err(e) => return tool_err(format!("Roblox cloud upload failed: {}", e)),
                 }
             } else {
-                (export_roblox_luau(&spec), 0)
+                let code = export_roblox_luau_with_assets(&spec, &manual_assets);
+                (code, manual_assets)
             };
+            let uploaded_count = uploaded_map.len();
+            // Push asset map + UI spec to running MeshForge Studio --live server so Plugin Auto-Sync receives live icons!
+            if let Some(addr) = live_addr {
+                if !uploaded_map.is_empty() {
+                    if let Ok(abody) = serde_json::to_vec(&uploaded_map) {
+                        let _ = http_call(addr, "POST", "/api/ui/assets", "application/json", Some(&abody));
+                    }
+                }
+                if let Ok(body) = serde_json::to_vec(&spec) {
+                    let _ = http_call(addr, "POST", "/api/ui/roblox.luau", "application/json", Some(&body));
+                }
+            }
             if let Err(e) = fs::write(out_luau, &luau) {
                 return tool_err(format!("Failed writing {}: {}", out_luau, e));
             }
             if let Some(rpath) = args.get("out_rbxmx").and_then(|v| v.as_str()) {
-                let _ = fs::write(rpath, export_roblox_rbxmx(&spec));
+                let _ = fs::write(rpath, export_roblox_rbxmx_with_assets(&spec, &uploaded_map));
             }
             if let Some(ppath) = args.get("out_plugin").and_then(|v| v.as_str()) {
                 let _ = fs::write(ppath, build_roblox_studio_plugin_luau());
@@ -911,6 +930,9 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let Some((cw, ch, cand_rgba)) = decode_png_rgba(&cand_bytes) else {
                 return tool_err("Candidate image is not a valid 8-bit PNG".into());
             };
+            if rw == 0 || rh == 0 || cw == 0 || ch == 0 {
+                return tool_err("Image dimensions must be non-zero".into());
+            }
             let (mut sum_sq, mut q_sq, mut q_cnt) = (0.0f64, [0.0f64; 4], [0u64; 4]);
             let (hw, hh) = (rw / 2, rh / 2);
             for y in 0..rh {
@@ -968,11 +990,18 @@ pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>,
     let params = req.get("params").unwrap_or(&empty_obj);
 
     let outcome: Result<Option<Value>, (i32, String)> = match method {
-        "initialize" => Ok(Some(json!({
-            "protocolVersion": "2024-11-05",
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "meshforge", "version": env!("CARGO_PKG_VERSION") }
-        }))),
+        "initialize" => {
+            let client_ver = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("2024-11-05");
+            let ver = match client_ver {
+                "2025-03-26" | "2024-11-05" | "2024-10-07" => client_ver,
+                _ => "2024-11-05",
+            };
+            Ok(Some(json!({
+                "protocolVersion": ver,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "meshforge", "version": env!("CARGO_PKG_VERSION") }
+            })))
+        }
         "notifications/initialized" => Ok(None),
         "ping" => Ok(Some(json!({}))),
         "tools/list" => Ok(Some(tools_list().clone())),

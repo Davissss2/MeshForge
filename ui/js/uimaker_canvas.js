@@ -121,7 +121,10 @@ function renderFreeLayerEl(layer, idx, isSel, scale) {
   if (anim === "hover" || layer.kind === "button") el.classList.add("ui-anim-hover");
 
   if (layer.radius_px > 0 && !layer.skew_px) el.style.borderRadius = `${layer.radius_px}px`;
-  if (layer.skew_px) el.style.transform = `skewX(${Math.round(-layer.skew_px * 0.65)}deg)`;
+  if (layer.skew_px) {
+    const skewDeg = (Math.atan2(-layer.skew_px, Math.max(1, layer.h || 40)) * 180) / Math.PI;
+    el.style.transform = `skewX(${skewDeg.toFixed(2)}deg)`;
+  }
   if (layer.kind === "panel") {
     el.style.setProperty("--ui-layer-grad", `linear-gradient(180deg, ${top}, ${bot})`);
     el.style.background = `linear-gradient(180deg, ${top}, ${bot})`;
@@ -175,9 +178,16 @@ function renderFreeLayerEl(layer, idx, isSel, scale) {
   } else if (layer.kind === "image") {
     el.style.display = "grid";
     el.style.placeItems = "center";
-    el.innerHTML = layer.image_b64
-      ? `<img src="${layer.image_b64}" style="width:100%;height:100%;object-fit:contain;pointer-events:none;" />`
-      : `<span class="muted">PNG</span>`;
+    const safeB64 = typeof layer.image_b64 === "string"
+      && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/.test(layer.image_b64.trim());
+    if (safeB64) {
+      const img = document.createElement("img");
+      img.src = layer.image_b64.trim();
+      img.style.cssText = "width:100%;height:100%;object-fit:contain;pointer-events:none;";
+      el.appendChild(img);
+    } else {
+      el.innerHTML = `<span class="muted">PNG</span>`;
+    }
   } else if (layer.kind === "icon3d" || layer.kind === "slot") {
     if (layer.kind === "slot") {
       el.style.background = `linear-gradient(180deg, ${top}, ${bot})`;

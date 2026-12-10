@@ -7,6 +7,7 @@ mod dsl;
 mod engine_export;
 mod export_web;
 mod font;
+mod food_store_tpl;
 mod fx;
 mod icons2d;
 mod img_decode;
@@ -252,14 +253,55 @@ pub fn compute_ui_dimensions(spec: &UiGridSpec) -> (u32, u32) {
     (w, h)
 }
 
+pub fn parse_asset_map_arg(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { return map; }
+    let text = if std::path::Path::new(trimmed).exists() {
+        std::fs::read_to_string(trimmed).unwrap_or_default()
+    } else {
+        trimmed.to_string()
+    };
+    if let Ok(json_map) = serde_json::from_str::<HashMap<String, String>>(&text) {
+        for (k, v) in json_map {
+            let norm = if v.chars().all(|c| c.is_ascii_digit()) && !v.is_empty() { format!("rbxassetid://{}", v) } else { v };
+            map.insert(k, norm);
+        }
+        return map;
+    }
+    for part in text.split([',', ';']) {
+        if let Some((k, v)) = part.split_once('=') {
+            let kt = k.trim();
+            let vt = v.trim();
+            if !kt.is_empty() && !vt.is_empty() {
+                let norm = if vt.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{}", vt) } else { vt.to_string() };
+                map.insert(kt.to_string(), norm);
+            }
+        }
+    }
+    map
+}
+
+#[allow(dead_code)]
 pub fn export_roblox_luau(spec: &UiGridSpec) -> String {
     let (w, h) = compute_ui_dimensions(spec);
     build_roblox_import_luau(spec, w, h)
 }
 
+pub fn export_roblox_luau_with_assets(spec: &UiGridSpec, asset_map: &HashMap<String, String>) -> String {
+    let (w, h) = compute_ui_dimensions(spec);
+    build_roblox_import_luau_with_assets(spec, w, h, asset_map)
+}
+
+#[allow(dead_code)]
 pub fn export_roblox_rbxmx(spec: &UiGridSpec) -> String {
     let (w, h) = compute_ui_dimensions(spec);
     build_roblox_ui_rbxmx_animated(spec, w, h)
+}
+
+pub fn export_roblox_rbxmx_with_assets(spec: &UiGridSpec, asset_map: &HashMap<String, String>) -> String {
+    let (w, h) = compute_ui_dimensions(spec);
+    roblox_script::build_roblox_ui_rbxmx_with_assets(spec, w, h, asset_map)
 }
 
 pub fn export_roblox_luau_with_cloud_upload(
@@ -270,7 +312,11 @@ pub fn export_roblox_luau_with_cloud_upload(
     let mut uploaded: HashMap<String, String> = HashMap::new();
     for (idx, layer) in spec.layers.iter().enumerate() {
         if !layer.visible || (!layer_needs_3d_icon(layer) && layer.kind != "image") { continue; }
-        let cache_key = layer.preset.clone().unwrap_or_else(|| layer.id.clone());
+        let cache_key = if let Some(ref p) = layer.preset {
+            format!("{}_{:.0}_{:.0}", p, layer.yaw, layer.pitch)
+        } else {
+            layer.id.clone()
+        };
         if let Some(existing_url) = uploaded.get(&cache_key).cloned() {
             uploaded.insert(layer.id.clone(), existing_url);
             continue;

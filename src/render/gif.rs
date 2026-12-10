@@ -272,6 +272,7 @@ pub fn encode_animated_gif(w: u16, h: u16, frames_rgba: &[Vec<u8>], delay_cs: u1
     gif
 }
 
+#[allow(dead_code)]
 pub fn render_anim_gif(
     engine: &SceneEngine,
     width: u32,

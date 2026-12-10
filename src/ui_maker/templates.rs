@@ -11,6 +11,7 @@ pub fn list_ui_templates() -> Vec<(&'static str, &'static str)> {
         ("boss_hud", "In-Game FPS/Action HUD Canvas (HP/Shield/Energy bars, wave badge & 4 hotbar 3D weapon slots)"),
         ("item_card_hero", "Single Hero Loot / Inspect Modal (giant 3D Ice Broadsword, MYTHIC badge, stat bars & CTA buttons)"),
         ("roblox_store", "Roblox Simulator Store UI (wooden stud frame, golden header, Server Luck 2x2 + Rainbow card, Seeds & TweenService animations)"),
+        ("food_store", "Cartoon Food Simulator Store HUD (Sell/Base/Buy nav, cyan Store 2x2 Apple/Bananas/Cookie/Blueberries, Food/Swords/Boosts tabs, 6-slot hotbar & XP bar)"),
         ("anime_inventory", "Anime Emerald Slanted Inventory UI (skewed neon-lime ANIME ribbon, 5x3 striped 3D item grid, stats panel, EquipBest & PickUpAll)"),
     ]
 }
@@ -113,13 +114,14 @@ fn build_roblox_store_template() -> UiGridSpec {
     layers.push(h_title);
 
     // Header navigation tabs + Close X
-    for (id, lbl, x, w, top, bot) in [
-        ("tab_seeds", "Seeds", ox + 448, 148, "#d454ff", "#8d1ed4"),
-        ("tab_gears", "Gears", ox + 604, 148, "#38c8ff", "#1278dc"),
-        ("tab_sheckles", "Sheckles", ox + 760, 186, "#ffd22b", "#e87808"),
-        ("btn_close", "X", ox + 954, 52, "#ff3d32", "#b91c1c"),
+    for (id, lbl, x, w, top, bot, fg) in [
+        ("tab_seeds", "Seeds", ox + 448, 148, "#b032e6", "#7a14bd", "#ffffff"),
+        ("tab_gears", "Gears", ox + 604, 148, "#0c7ec2", "#084e8a", "#ffffff"),
+        ("tab_sheckles", "Sheckles", ox + 760, 186, "#ffd22b", "#e87808", "#101620"),
+        ("btn_close", "X", ox + 954, 52, "#e02424", "#991b1b", "#ffffff"),
     ] {
         let mut b = mk_box(id, "button", x, oy + 17, w, 48, lbl, top, bot, "", 6, 3);
+        b.fg = fg.into();
         b.font_scale = 3;
         b.font_style = "bold".into();
         b.anim = "hover".into();
@@ -175,6 +177,7 @@ fn build_roblox_store_template() -> UiGridSpec {
         layers.push(mx);
 
         let mut buy = mk_box(&format!("btn_buy_{}", cid), "button", cx + 310, cy + 52, 142, 44, "⏣ 500", btop, bbot, "", 5, 3);
+        buy.fg = "#101620".into();
         buy.font_scale = 3;
         buy.font_style = "bold".into();
         buy.anim = "pulse".into();
@@ -219,6 +222,7 @@ fn build_roblox_store_template() -> UiGridSpec {
         }
 
         let mut buy = mk_box(&format!("btn_buy_{}", sid), "button", sx + 310, oy + 524, 142, 44, "⏣ 500", "#ffe033", "#ef8608", "", 5, 3);
+        buy.fg = "#101620".into();
         buy.font_scale = 3;
         buy.font_style = "bold".into();
         buy.anim = "pulse".into();
@@ -338,6 +342,7 @@ fn build_anime_inventory_template() -> UiGridSpec {
     }
 
     let mut btn_disp = mk_a("btn_display", "button", 124, 424, 166, 44, "Display", "#eeff28", "#62e210", "#0e3806", "stripes", 14, 3);
+    btn_disp.fg = "#101620".into();
     btn_disp.font_scale = 3;
     btn_disp.font_style = "bold".into();
     btn_disp.anim = "pulse".into();
@@ -379,6 +384,7 @@ fn build_anime_inventory_template() -> UiGridSpec {
 
     // Bottom-right slanted CTA buttons: Equip Best & Pick Up All
     let mut btn_eq = mk_a("btn_equip_best", "button", 566, 488, 180, 44, "Equip Best", "#ecff28", "#5ee010", "#0e3806", "stripes", 14, 3);
+    btn_eq.fg = "#101620".into();
     btn_eq.font_scale = 2;
     btn_eq.font_style = "bold".into();
     btn_eq.anim = "pulse".into();
@@ -620,8 +626,8 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             s2.value = 0.88;
             let mut s3 = mk_layer("stat_crit", "bar", 48, 546, 424, 30, "CRIT 74", "#0b1a30", "#071020", "#38bdf8", "#ffffff", "#ffd43b");
             s3.value = 0.74;
-            let btn_eq = mk_layer("btn_equip", "button", 48, 594, 204, 58, "EQUIP", "#22c55e", "#15803d", "#86efac", "#ffffff", "#14532d");
-            let btn_up = mk_layer("btn_forge", "button", 268, 594, 204, 58, "UPGRADE", "#f59e0b", "#b45309", "#fde047", "#ffffff", "#78350f");
+            let btn_eq = mk_layer("btn_equip", "button", 48, 594, 204, 58, "EQUIP", "#15803d", "#0d5c2b", "#86efac", "#ffffff", "#14532d");
+            let btn_up = mk_layer("btn_forge", "button", 268, 594, 204, 58, "UPGRADE", "#b45309", "#78350f", "#fde047", "#ffffff", "#78350f");
             Some(UiGridSpec {
                 title: "HERO INSPECT CARD".into(),
                 cols: 1,
@@ -641,6 +647,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             })
         }
         "roblox_store" | "roblox" | "store" | "grow_store" => Some(build_roblox_store_template()),
+        "food_store" | "food" | "sim_store" => Some(super::food_store_tpl::build_food_store_template()),
         "anime_inventory" | "anime" | "anime_inv" => Some(build_anime_inventory_template()),
         _ => None,
     }

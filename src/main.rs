@@ -446,18 +446,22 @@ fn main() {
             let mut in_json: Option<String> = None;
             let mut outs: Vec<String> = Vec::new();
             let mut fmt_opt: Option<String> = None;
+            let mut assets_arg: Option<String> = None;
             let mut run_audit = false;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
                     "-i" => { i += 1; in_json = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(v) = args.get(i) { outs.push(v.clone()); } }
+                    "--roblox" => { i += 1; if let Some(v) = args.get(i) { outs.push(v.clone()); } }
+                    "--assets" | "--assets-json" => { i += 1; assets_arg = args.get(i).cloned(); }
                     "--format" => { i += 1; fmt_opt = args.get(i).cloned(); }
                     "--audit" => { run_audit = true; }
                     _ => {}
                 }
                 i += 1;
             }
+            let asset_map = assets_arg.as_deref().map(ui_maker::parse_asset_map_arg).unwrap_or_default();
             let dsl_text = if std::path::Path::new(dsl_src).exists() {
                 fs::read_to_string(dsl_src).unwrap_or_default()
             } else {
@@ -473,8 +477,14 @@ fn main() {
             if let Some(ref fmt) = fmt_opt { spec.apply_format(fmt); }
             if outs.is_empty() { outs.push("ui_dsl.png".into()); }
             for path in outs {
+                if path == "-" {
+                    print!("{}", ui_maker::export_roblox_luau_with_assets(&spec, &asset_map));
+                    continue;
+                }
                 let low = path.to_lowercase();
                 let bytes = if low.ends_with(".zip") { ui_maker::export_ui_pack_zip(&spec) }
+                    else if low.ends_with(".luau") || low.ends_with(".lua") { ui_maker::export_roblox_luau_with_assets(&spec, &asset_map).into_bytes() }
+                    else if low.ends_with(".rbxmx") { ui_maker::export_roblox_rbxmx_with_assets(&spec, &asset_map).into_bytes() }
                     else if low.ends_with(".gif") { ui_maker::render_ui_animated_gif(&spec, 16, 12) }
                     else if low.ends_with(".svg") { ui_maker::export_ui_svg(&spec).into_bytes() }
                     else if low.ends_with(".html") { ui_maker::export_ui_html(&spec).into_bytes() }
@@ -500,6 +510,7 @@ fn main() {
             let mut cell_opt: Option<u32> = None;
             let mut theme_opt: Option<String> = None;
             let mut fmt_opt: Option<String> = None;
+            let mut assets_arg: Option<String> = None;
             let mut run_audit = false;
             let mut i = 3;
             while i < args.len() {
@@ -511,6 +522,7 @@ fn main() {
                     "--gif" => { i += 1; out_gif = args.get(i).cloned(); }
                     "--roblox" => { i += 1; out_luau = args.get(i).cloned(); }
                     "--roblox-plugin" => { i += 1; out_plugin = args.get(i).cloned(); }
+                    "--assets" | "--assets-json" => { i += 1; assets_arg = args.get(i).cloned(); }
                     "--cols" => { i += 1; if let Some(v) = args.get(i) { cols_opt = v.parse().ok(); } }
                     "--cell" => { i += 1; if let Some(v) = args.get(i) { cell_opt = v.parse().ok(); } }
                     "--theme" => { i += 1; theme_opt = args.get(i).cloned(); }
@@ -520,6 +532,7 @@ fn main() {
                 }
                 i += 1;
             }
+            let asset_map = assets_arg.as_deref().map(ui_maker::parse_asset_map_arg).unwrap_or_default();
             let mut spec = if std::path::Path::new(src).exists() {
                 let raw = match fs::read_to_string(src) {
                     Ok(s) => s,
@@ -532,7 +545,7 @@ fn main() {
             } else {
                 match ui_maker::get_ui_template(src) {
                     Some(s) => s,
-                    None => { eprintln!("Unknown UI template '{}'. Try: roblox_store, armory_18, armory_shop_hud, rpg_bag, sci_fi_armory, boss_hud, item_card_hero", src); process::exit(1); }
+                    None => { eprintln!("Unknown UI template '{}'. Try: food_store, roblox_store, anime_inventory, armory_18, armory_shop_hud, rpg_bag, sci_fi_armory, boss_hud, item_card_hero", src); process::exit(1); }
                 }
             };
             if let Some(c) = cols_opt { spec.cols = c.clamp(1, 12); }
@@ -563,12 +576,16 @@ fn main() {
                 println!("UI-GIF {} ({} bytes)", gpath, gif.len());
             }
             if let Some(lpath) = out_luau {
-                let luau = ui_maker::export_roblox_luau(&spec);
-                if let Err(e) = fs::write(&lpath, luau) {
-                    eprintln!("Failed writing {}: {}", lpath, e);
-                    process::exit(1);
+                let luau = ui_maker::export_roblox_luau_with_assets(&spec, &asset_map);
+                if lpath == "-" {
+                    print!("{}", luau);
+                } else {
+                    if let Err(e) = fs::write(&lpath, luau) {
+                        eprintln!("Failed writing {}: {}", lpath, e);
+                        process::exit(1);
+                    }
+                    println!("ROBLOX-LUAU {}", lpath);
                 }
-                println!("ROBLOX-LUAU {}", lpath);
             }
             if let Some(ppath) = out_plugin {
                 let plug = ui_maker::build_roblox_studio_plugin_luau();

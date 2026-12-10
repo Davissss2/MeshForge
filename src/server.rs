@@ -41,11 +41,16 @@ fn sanitize_filename(name: &str) -> String {
     if clean.is_empty() { "download.bin".into() } else { clean }
 }
 
-fn is_loopback_origin(origin: &str) -> bool {
+pub(crate) fn is_loopback_origin(origin: &str) -> bool {
     let o = origin.trim().to_ascii_lowercase();
-    o.starts_with("http://127.0.0.1")
-        || o.starts_with("http://localhost")
-        || o.starts_with("http://[::1]")
+    for prefix in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
+        if let Some(rest) = o.strip_prefix(prefix) {
+            if rest.is_empty() || rest.starts_with(':') || rest.starts_with('/') {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn cors_header(origin: Option<&str>) -> String {
@@ -141,15 +146,22 @@ fn handle_client(
 
     let mut content_len = 0usize;
     let mut origin_hdr: Option<String> = None;
+    let mut saw_header_end = false;
     for _ in 0..MAX_HEADERS {
         let mut hline = String::new();
-        if reader.read_line(&mut hline).unwrap_or(0) == 0 { break; }
+        if reader.read_line(&mut hline).unwrap_or(0) == 0 {
+            saw_header_end = true;
+            break;
+        }
         if hline.len() > 16384 {
             send_response(&mut stream, "431 Request Header Fields Too Large", "text/plain", b"Header too large", None);
             return;
         }
         let tr = hline.trim();
-        if tr.is_empty() { break; }
+        if tr.is_empty() {
+            saw_header_end = true;
+            break;
+        }
         if let Some((k, v)) = tr.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
                 content_len = v.trim().parse().unwrap_or(0);
@@ -157,6 +169,10 @@ fn handle_client(
                 origin_hdr = Some(v.trim().to_string());
             }
         }
+    }
+    if !saw_header_end {
+        send_response(&mut stream, "431 Request Header Fields Too Large", "text/plain", b"Too many headers", None);
+        return;
     }
 
     let origin = origin_hdr.as_deref();
@@ -283,6 +299,10 @@ fn handle_client(
         }
         ("GET", "/api/tex") => {
             let recipe_str = query.iter().find(|(k, _)| k == "r").map(|(_, v)| v.as_str()).unwrap_or("noise");
+            if recipe_str.trim().to_ascii_lowercase().starts_with("img:") {
+                send_response(&mut stream, "403 Forbidden", "text/plain", b"External img: texture reads disabled over HTTP", origin);
+                return;
+            }
             let map_kind = query.iter().find(|(k, _)| k == "map").map(|(_, v)| v.as_str()).unwrap_or("albedo");
             let recipe = TextureRecipe::parse(recipe_str);
             let png = get_cached_texture_png(&recipe, map_kind);
@@ -400,8 +420,14 @@ fn handle_client(
             let target = v.get("engine").and_then(|x| x.as_str()).unwrap_or("godot");
             let dir = v.get("dir").and_then(|x| x.as_str()).unwrap_or("").trim();
             let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("meshforge_asset");
-            if dir.is_empty() || dir.contains("..") {
-                let b = serde_json::to_vec(&json!({"ok": false, "error": "invalid or missing target directory"})).unwrap_or_default();
+            let invalid_dir = dir.is_empty()
+                || dir.contains("..")
+                || dir.starts_with('/')
+                || dir.starts_with('\\')
+                || dir.contains(':')
+                || std::path::Path::new(dir).is_absolute();
+            if invalid_dir {
+                let b = serde_json::to_vec(&json!({"ok": false, "error": "invalid target directory (must be a safe relative path without '..')"})).unwrap_or_default();
                 send_response(&mut stream, "400 Bad Request", "application/json", &b, origin);
             } else {
                 let snap = read_eng(&engine).snapshot_for_read();

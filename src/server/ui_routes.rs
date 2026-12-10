@@ -11,15 +11,20 @@ use crate::render::{
 use crate::scene::SceneEngine;
 use crate::ui_maker::{
     analyze_roblox_transform, audit_ui_spec, build_roblox_studio_plugin_luau, build_ui_from_dsl,
-    exec_ui_dsl, export_roblox_luau, export_roblox_rbxmx, export_ui_html, export_ui_pack_zip,
-    export_ui_svg, get_ui_template, list_ui_formats, list_ui_templates, list_ui_themes,
-    render_cached_dsl_icon_png_ex, render_cached_preset_icon_png_ex, render_ui_animated_gif,
-    render_ui_grid_png, UiGridSpec, UiTheme, UI_COMPACT_SPEC,
+    exec_ui_dsl, export_roblox_luau_with_assets, export_roblox_rbxmx_with_assets, export_ui_html,
+    export_ui_pack_zip, export_ui_svg, get_ui_template, list_ui_formats, list_ui_templates,
+    list_ui_themes, render_cached_dsl_icon_png_ex, render_cached_preset_icon_png_ex,
+    render_ui_animated_gif, render_ui_grid_png, UiGridSpec, UiTheme, UI_COMPACT_SPEC,
 };
 
 fn active_ui_spec() -> &'static RwLock<Option<UiGridSpec>> {
     static ACTIVE: OnceLock<RwLock<Option<UiGridSpec>>> = OnceLock::new();
     ACTIVE.get_or_init(|| RwLock::new(None))
+}
+
+fn active_ui_assets() -> &'static RwLock<std::collections::HashMap<String, String>> {
+    static ASSETS: OnceLock<RwLock<std::collections::HashMap<String, String>>> = OnceLock::new();
+    ASSETS.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
 }
 
 static UI_LIVE_VERSION: AtomicU64 = AtomicU64::new(1);
@@ -192,6 +197,27 @@ pub(super) fn try_handle_ui_route(
             send_download(stream, "meshforge_ui_anim.gif", "image/gif", &gif, origin);
             true
         }
+        ("POST", "/api/ui/assets") => {
+            let map: std::collections::HashMap<String, String> = match serde_json::from_slice(body) {
+                Ok(m) => m,
+                Err(e) => {
+                    let msg = format!("Invalid assets JSON: {}", e);
+                    send_response(stream, "400 Bad Request", "text/plain", msg.as_bytes(), origin);
+                    return true;
+                }
+            };
+            if let Ok(mut g) = active_ui_assets().write() {
+                for (k, v) in map {
+                    let norm = if v.chars().all(|c| c.is_ascii_digit()) && !v.is_empty() { format!("rbxassetid://{}", v) } else { v };
+                    g.insert(k, norm);
+                }
+            }
+            let v = UI_LIVE_VERSION.fetch_add(1, Ordering::Relaxed) + 1;
+            let _ = sse_tx.send(format!("{{\"ui_version\":{}}}", v));
+            let resp = serde_json::to_vec(&json!({ "ok": true, "ui_version": v })).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &resp, origin);
+            true
+        }
         ("GET", "/api/ui/roblox.luau") => {
             let spec = if let Some(tpl) = query.iter().find(|(k, _)| k == "template").map(|(_, v)| v.as_str()) {
                 get_ui_template(tpl).unwrap_or_else(|| get_ui_template("roblox_store").unwrap())
@@ -200,7 +226,8 @@ pub(super) fn try_handle_ui_route(
             } else {
                 get_ui_template("roblox_store").unwrap()
             };
-            let luau = export_roblox_luau(&spec);
+            let assets = active_ui_assets().read().map(|g| g.clone()).unwrap_or_default();
+            let luau = export_roblox_luau_with_assets(&spec, &assets);
             send_response(stream, "200 OK", "text/plain; charset=utf-8", luau.as_bytes(), origin);
             true
         }
@@ -214,7 +241,8 @@ pub(super) fn try_handle_ui_route(
                 }
             };
             set_active_ui(spec.clone(), sse_tx);
-            let luau = export_roblox_luau(&spec);
+            let assets = active_ui_assets().read().map(|g| g.clone()).unwrap_or_default();
+            let luau = export_roblox_luau_with_assets(&spec, &assets);
             send_response(stream, "200 OK", "text/plain; charset=utf-8", luau.as_bytes(), origin);
             true
         }
@@ -228,7 +256,8 @@ pub(super) fn try_handle_ui_route(
                 }
             };
             set_active_ui(spec.clone(), sse_tx);
-            let rbxmx = export_roblox_rbxmx(&spec);
+            let assets = active_ui_assets().read().map(|g| g.clone()).unwrap_or_default();
+            let rbxmx = export_roblox_rbxmx_with_assets(&spec, &assets);
             send_download(stream, "meshforge_ui.rbxmx", "application/xml", rbxmx.as_bytes(), origin);
             true
         }
@@ -306,14 +335,25 @@ pub(super) fn try_handle_ui_route(
             true
         }
         ("GET", "/api/audit") => {
-            let autofix = query.iter().find(|(k, _)| k == "autofix").map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
-            let val = if autofix {
+            let snap = read_eng(engine).snapshot_for_read();
+            let val = snap.audit_scene();
+            let bytes = serde_json::to_vec_pretty(&val).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &bytes, origin);
+            true
+        }
+        ("POST", "/api/audit") => {
+            let autofix = query.iter().find(|(k, _)| k == "autofix").map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(true);
+            let (val, ver) = if autofix {
                 let mut eng = write_eng(engine);
-                eng.audit_scene_autofix()
+                let v = eng.audit_scene_autofix();
+                (v, Some(eng.state.version))
             } else {
                 let snap = read_eng(engine).snapshot_for_read();
-                snap.audit_scene()
+                (snap.audit_scene(), None)
             };
+            if let Some(version) = ver {
+                let _ = sse_tx.send(format!("{{\"version\":{}}}", version));
+            }
             let bytes = serde_json::to_vec_pretty(&val).unwrap_or_default();
             send_response(stream, "200 OK", "application/json", &bytes, origin);
             true

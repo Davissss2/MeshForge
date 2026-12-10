@@ -2,6 +2,7 @@ mod armory_a;
 mod armory_b;
 mod armory_c;
 mod classic;
+mod food_icons;
 mod game;
 mod showcase;
 
@@ -60,6 +61,12 @@ pub fn list_presets() -> Vec<(&'static str, &'static str)> {
         ("armory_390", "Pixel Armory #390: Sleek navy/silver anti-materiel sniper rifle"),
         ("lucky_clover", "Glowing 4-leaf emerald clover 3D icon for Roblox Simulator stores & buffs"),
         ("shop_basket", "Chunky red 3D shopping basket icon for game store headers"),
+        ("food_apple", "Glossy cartoon 3D red apple icon with leaf & cel-ink outline"),
+        ("food_bananas", "Glossy cartoon 3D banana bunch icon with green crown & cel-ink outline"),
+        ("food_cookie", "Chunky cartoon 3D chocolate chip cookie icon with cel-ink outline"),
+        ("food_blueberries", "Glossy cartoon 3D blueberry cluster icon with emerald leaves & cel-ink outline"),
+        ("cartoon_coin", "Chunky golden cartoon 3D coin icon with star emblem & cel-ink outline"),
+        ("cartoon_sword", "Bright sky-blue & gold cartoon 3D hotbar sword icon with cel-ink outline"),
         ("voxel_dragon", "Glowing Cyber-Ice Crystal Voxel Dragon with face-culled voxcube bevels, floating voxel embers & mirror floor"),
     ]
 }
@@ -73,4 +80,5 @@ pub fn get_preset_dsl(name: &str) -> Option<&'static str> {
         .or_else(|| armory_a::get_dsl(&k))
         .or_else(|| armory_b::get_dsl(&k))
         .or_else(|| armory_c::get_dsl(&k))
+        .or_else(|| food_icons::get_dsl(&k))
 }

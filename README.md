@@ -13,12 +13,12 @@
 *Create beveled hard-surface props, SDF organic creatures, 2K procedural PBR materials, AAA layered VFX, rigged & blended character animations, pure-Rust animated GIFs/spritesheets, and full Game UI screens with live transparent 3D icons — exporting straight to **Godot 4, Unreal Engine 5, Unity & Roblox Studio** with **zero runtime dependencies** and **up to 99.98% fewer LLM tokens**.*
 
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
-[![Single Binary](https://img.shields.io/badge/Single%20Binary-1.72%20MB-22d3ee)](#benchmarks)
+[![Single Binary](https://img.shields.io/badge/Single%20Binary-2.51%20MB-22d3ee)](#benchmarks)
 [![RAM](https://img.shields.io/badge/Live%20RAM-~8%20MB-3ddc84)](#benchmarks)
 [![Token Savings](https://img.shields.io/badge/LLM%20Tokens--99.98%25%20vs%20OBJ-f59e0b)](#token-economics--why-ai-agents-love-meshforge)
 [![Engines](https://img.shields.io/badge/Export-Godot%204%20%7C%20UE5%20%7C%20Unity%20%7C%20Roblox-ff6600)](#multi-engine-game-export-godot-4--unreal-5--unity--roblox)
-[![Presets](https://img.shields.io/badge/Presets-49%20Built--In-a855f7)](#visual-showcase)
-[![MCP](https://img.shields.io/badge/MCP-14%20Tools%20JSON--RPC%202.0-e67e22)](#mcp-integration-14-ai-tools)
+[![Presets](https://img.shields.io/badge/Presets-52%20Built--In-a855f7)](#visual-showcase)
+[![MCP](https://img.shields.io/badge/MCP-25%20Tools%20JSON--RPC%202.0-e67e22)](#mcp-integration-14-ai-tools)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [Token Savings](#-token-economics--why-ai-agents-love-meshforge) • [Game UI Maker](#1-figma-style-game-ui-maker--live-3d-icon-sheets) • [AI Superpowers](#2-ai-superpowers-pure-rust-gif89a--spritesheets) • [AAA VFX](#3-aaa-layered-vfx-studio) • [Rigging & Anims](#4-character-rigging-clip-blending-2-bone-ik--game-kits) • [Multi-Engine Export](#multi-engine-game-export-godot-4--unreal-5--unity--roblox) • [Quickstart](#quickstart) • [MCP](#mcp-integration-14-ai-tools)
@@ -172,18 +172,18 @@ Double-click `meshforge.exe` (or run `./meshforge`) to launch the full-featured 
 - **Real-Time 60 FPS WebGL2 Viewport**: 1024×1024 PCF soft directional shadows + studio shadow-catcher floor, `pbr`/`toon`/`unlit` + backface cel-ink `outline` shader parity, 32-bone GPU skinning, live 8-layer VFX shader, 3D physics particles & triangle budget indicator (`>20k Roblox` alert).
 - **Direct 3D Manipulation**: Interactive draggable RGB axis gizmo, Blender `G`/`R`/`S` + `X`/`Y`/`Z` modal transforms, direct 3D bone picking, `Alt+Click` live 2-bone IK solver, exact Möller-Trumbore triangle-raycast **Symmetrical X Sculpting**, and **Drag & Drop** import (`.glb`, `.obj`, `.mforge`, `.json` UI specs).
 - **Animation Dope Sheet & Curve Graph Editor**: Clickable keyframe diamonds & `AnimEvent` pins (right-click to delete), live X/Y/Z Curve Graph Editor, 3D **Onion Skinning** (`t-0.12s` / `t+0.12s`), `0.25x–2x` speed, `Loop`, `Auto-Key`, `Pose Mirror L->R`, **Clip Blending** (`upper_body`/`lower_body` masks), and 1-click **GIF** & **Spritesheet** export.
-- **Figma-Style UI Maker**: Live WYSIWYG 3-pane workspace with 6 templates, 6 themes, smart magenta snap guides, `HBox`/`VBox` auto-layout, Chrome block editor (`Header`/`Tabs`/`Footer`), `+ Radial` / `+ Image` (PNG) / `+ Text` (`pixel`/`bold`), per-card `Yaw`/`Pitch`, `Ctrl+Z/Y`, and 1:1 Reference Onion-Skin (`Overlay` / `Diff 1:1`).
-- **Productivity & AI Tools**: Visual 3D Thumbnail Preset Gallery (49 presets + instant search), 1-click **`Forge`** parametric generator, **`Auto`** camera framing, **`AI Prompt`** clipboard copier (spec + live scene summary), local **`library/`** prefab manager, and automatic `localStorage` session recovery.
+- **Figma-Style UI Maker**: Live WYSIWYG 3-pane workspace with 8 templates, 8 themes, 18 widgets, smart magenta snap guides, `HBox`/`VBox` auto-layout, Chrome block editor (`Header`/`Tabs`/`Footer`), `+ Radial` / `+ Image` (PNG) / `+ Text` (`pixel`/`bold`), per-card `Yaw`/`Pitch`, `Ctrl+Z/Y`, and 1:1 Reference Onion-Skin (`Overlay` / `Diff 1:1`).
+- **Productivity & AI Tools**: Visual 3D Thumbnail Preset Gallery (52 presets + instant search), 1-click **`Forge`** parametric generator, **`Auto`** camera framing, **`AI Prompt`** clipboard copier (spec + live scene summary), local **`library/`** prefab manager, and automatic `localStorage` session recovery.
 
 ---
 
 ## Benchmarks
 
-Measured on Windows x64 (`cargo build --release`, 3 minimal crates: `serde`, `serde_json`, `flate2`, **0 warnings**, **24/24 unit tests passing**):
+Measured on Windows x64 (`cargo build --release`, 3 minimal crates: `serde`, `serde_json`, `flate2`, **0 warnings**, **30/30 unit tests passing**):
 
 | Metric | MeshForge | Typical Blender / Electron / Engine Stack |
 | :--- | :---: | :---: |
-| **Standalone Native Binary** | **1.72 MB** | 300 MB – 2+ GB |
+| **Standalone Native Binary** | **2.51 MB** | 300 MB – 2+ GB |
 | **Live Server RAM** | **~8 MB** | 500 MB – 4 GB |
 | **720p 2x-SSAA GGX + SSAO + Bloom** | **~450 ms (CPU, 0 GPU)** | 10–45 s |
 | **Pure-Rust Animated GIF89a (20f)** | **~1.1 s (0 ffmpeg)** | External ffmpeg / render queue |

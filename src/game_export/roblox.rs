@@ -3,7 +3,17 @@ use crate::lod::{generate_metalness_png, ZipBuilder};
 use crate::scene::SceneEngine;
 use crate::textures::{get_cached_texture_png, hex_to_rgb_f32};
 use crate::vfx::render_vfx_flipbook_maps;
+use super::roblox_anim::{build_keyframe_sequence_item, build_keyframe_sequence_rbxmx};
 use super::{safe_name, xml_escape};
+
+fn luau_field_key(raw: &str) -> String {
+    let s = safe_name(raw);
+    if s.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(true) {
+        format!("[\"{}\"]", s)
+    } else {
+        s
+    }
+}
 
 // --- BUILD ROBLOX STUDIO PACK ---
 pub fn build_roblox_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
@@ -44,12 +54,12 @@ pub fn build_roblox_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
     for sk in &engine.state.sockets {
         luau.push_str(&format!(
             "\t{} = {{ Position = Vector3.new({:.3}, {:.3}, {:.3}), Parent = {:?} }},\n",
-            safe_name(&sk.id), sk.pos[0] * 3.57, sk.pos[1] * 3.57, sk.pos[2] * 3.57, sk.parent.as_deref().unwrap_or("Root")
+            luau_field_key(&sk.id), sk.pos[0] * 3.57, sk.pos[1] * 3.57, sk.pos[2] * 3.57, sk.parent.as_deref().unwrap_or("Root")
         ));
     }
     luau.push_str("}\n\nMeshForgeAsset.AnimEvents = {\n");
     for (cname, clip) in &engine.state.clips {
-        luau.push_str(&format!("\t{} = {{\n", safe_name(cname)));
+        luau.push_str(&format!("\t{} = {{\n", luau_field_key(cname)));
         for ev in &clip.events {
             luau.push_str(&format!("\t\t{{ Time = {:.3}, Name = {:?}, Arg = {:?} }},\n", ev.time, ev.name, ev.arg));
         }
@@ -142,7 +152,7 @@ return MeshForgeAsset
           <float name="LightInfluence">0</float>
           <float name="Brightness">2.5</float>
           <float name="Rate">6</float>
-          <token name="FlipbookLayout">1</token>
+          <token name="FlipbookLayout">2</token>
           <token name="FlipbookMode">0</token>
           <NumberRange name="FlipbookFramerate">16 20 </NumberRange>
           <NumberRange name="Lifetime">{dur:.2} {dur:.2} </NumberRange>
@@ -252,13 +262,29 @@ return MeshForgeAsset
     }
     rbx.push_str("    </Item>\n    <Item class=\"ModuleScript\">\n      <Properties>\n        <string name=\"Name\">MeshForgeController</string>\n        <ProtectedString name=\"Source\"><![CDATA[");
     rbx.push_str(&luau.replace("]]>", "]]]]><![CDATA[>"));
-    rbx.push_str("]]></ProtectedString>\n      </Properties>\n    </Item>\n  </Item>\n</roblox>\n");
+    rbx.push_str("]]></ProtectedString>\n      </Properties>\n    </Item>\n");
+
+    // 6. Native Roblox Studio KeyframeSequence animations (AnimSaves Model + standalone Animations/*.rbxmx)
+    if let Some((_, first_rig)) = engine.state.rigs.iter().next() {
+        if !engine.state.clips.is_empty() && !first_rig.bones.is_empty() {
+            rbx.push_str("    <Item class=\"Model\">\n      <Properties><string name=\"Name\">AnimSaves</string></Properties>\n");
+            let fps = engine.state.timeline.fps.clamp(12.0, 60.0);
+            for (cname, clip) in &engine.state.clips {
+                let item_xml = build_keyframe_sequence_item(first_rig, clip, fps, "      ");
+                rbx.push_str(&item_xml);
+                let standalone = build_keyframe_sequence_rbxmx(first_rig, clip, fps);
+                zip.add_text(format!("Animations/{}.rbxmx", safe_name(cname)), standalone);
+            }
+            rbx.push_str("    </Item>\n");
+        }
+    }
+    rbx.push_str("  </Item>\n</roblox>\n");
     zip.add_text(format!("{}.rbxmx", name), rbx);
 
     zip.add_text(
         "README_ROBLOX.txt",
         format!(
-            "MeshForge -> Roblox Studio Asset Pack ({name})\n==============================================\n1. In Roblox Studio -> Avatar/Home -> Import 3D -> select {name}.glb (auto-validated <= 18,000 tris/mesh with rig & animations!).\n2. Drag {name}.rbxmx directly into Workspace for pre-built Attachments, Grid4x4 Flipbook ParticleEmitters & Luau controller.\n3. Upload VFX/*_Flipbook_4x4.png as an Image Asset and paste its rbxassetid:// into each ParticleEmitter.Texture.\n4. Apply Textures/*_Color/_Normal/_Roughness/_Metalness onto SurfaceAppearance for full PBR.\n",
+            "MeshForge -> Roblox Studio Asset Pack ({name})\n==============================================\n1. In Roblox Studio -> Avatar/Home -> Import 3D -> select {name}.glb (auto-validated <= 18,000 tris/mesh with R15/rig & animations!).\n2. Drag {name}.rbxmx directly into Workspace for pre-built Attachments, Grid4x4 Flipbook ParticleEmitters, AnimSaves KeyframeSequences & Luau controller.\n3. Drag Animations/*.rbxmx into any R15 rig's AnimSaves to preview/publish native Roblox KeyframeSequence animations with KeyframeMarkers.\n4. Upload VFX/*_Flipbook_4x4.png as an Image Asset and paste its rbxassetid:// into each ParticleEmitter.Texture.\n5. Apply Textures/*_Color/_Normal/_Roughness/_Metalness onto SurfaceAppearance for full PBR.\n",
             name = name
         ),
     );

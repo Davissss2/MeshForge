@@ -87,32 +87,36 @@ pub fn apply_world_two_bone_ik(
     let dq_gp = quat_slerp([0.0, 0.0, 0.0, 1.0], dq_gp_full, w);
     let gp_q_new = quat_mul(dq_gp, gp_q_orig);
 
-    // Preserve local transform of mid relative to gp, then rotate mid so bc -> (c_new - b_new)
+    // Preserve local transform of mid relative to gp, then rotate mid so bc -> (c_new - b_pos_cur)
     let (mid_q_orig, _) = mat4_to_quat_trans(world_pose[mid_idx]);
     let mid_q_after_gp = quat_mul(dq_gp, mid_q_orig);
     let bc_after_gp = quat_rotate_vec3(dq_gp, bc);
     let b_pos_cur = a_pos + quat_rotate_vec3(dq_gp, ab);
-    let c_target_cur = c_pos.lerp(c_new, w);
-    let dq_mid_full = quat_from_two_vecs(bc_after_gp, c_target_cur - b_pos_cur);
+    let dq_mid_full = quat_from_two_vecs(bc_after_gp, c_new - b_pos_cur);
     let dq_mid = quat_slerp([0.0, 0.0, 0.0, 1.0], dq_mid_full, w);
     let mid_q_new = quat_mul(dq_mid, mid_q_after_gp);
 
-    // Apply updated matrices to gp and mid, then propagate cleanly to end_idx and any children of mid/end
+    // Apply updated matrices to gp and mid, then propagate cleanly to descendants of both gp and mid
+    let old_gp_inv = world_pose[gp_idx].inverse();
     let old_mid_inv = world_pose[mid_idx].inverse();
     world_pose[gp_idx] = mat4_from_tqs(a_pos.to_arr(), gp_q_new, [1.0, 1.0, 1.0]);
     world_pose[mid_idx] = mat4_from_tqs(b_pos_cur.to_arr(), mid_q_new, [1.0, 1.0, 1.0]);
+    let gp_delta = world_pose[gp_idx].mul(old_gp_inv);
     let mid_delta = world_pose[mid_idx].mul(old_mid_inv);
 
-    // Propagate delta to descendants of mid_idx (end_idx and its children like toes/weapons)
     let n = rig.bones.len();
-    let mut is_desc = vec![false; n];
+    let mut is_mid_desc = vec![false; n];
+    let mut is_gp_desc = vec![false; n];
     for _ in 0..n {
         let mut changed = false;
         for i in 0..n {
-            if is_desc[i] { continue; }
             if let Some(pi) = parent_indices[i] {
-                if pi == mid_idx || is_desc[pi] {
-                    is_desc[i] = true;
+                if !is_mid_desc[i] && (pi == mid_idx || is_mid_desc[pi]) {
+                    is_mid_desc[i] = true;
+                    changed = true;
+                }
+                if !is_gp_desc[i] && i != mid_idx && (pi == gp_idx || is_gp_desc[pi]) {
+                    is_gp_desc[i] = true;
                     changed = true;
                 }
             }
@@ -120,8 +124,10 @@ pub fn apply_world_two_bone_ik(
         if !changed { break; }
     }
     for i in 0..n {
-        if is_desc[i] {
+        if is_mid_desc[i] {
             world_pose[i] = mid_delta.mul(world_pose[i]);
+        } else if is_gp_desc[i] {
+            world_pose[i] = gp_delta.mul(world_pose[i]);
         }
     }
 }
@@ -170,17 +176,25 @@ pub fn solve_two_bone_ik_pole(
         .collect();
 
     // Compute current rest+pose world matrices (no clip)
-    let (mut world_pose, _, _) = rig.compute_pose_matrices(None, 0.0);
+    let (base_world_pose, _, _) = rig.compute_pose_matrices(None, 0.0);
+    let mut world_pose = base_world_pose.clone();
 
-    // Adjust target from end_bone tail to end_bone head so the tip reaches `target`
+    // Iteratively adjust target from end_bone tail to end_bone head as the end bone rotates with mid
     let end_tail_local = Vec3::from_arr(rig.bones[end_idx].tail) - Vec3::from_arr(rig.bones[end_idx].head);
-    let end_head_cur = world_pose[end_idx].transform_point(Vec3::ZERO);
-    let end_tip_cur = world_pose[end_idx].transform_point(end_tail_local);
-    let tip_offset = end_tip_cur - end_head_cur;
-    let head_target = Vec3::from_arr(target) - tip_offset;
+    let target_v = Vec3::from_arr(target);
+    let mut tip_offset = world_pose[end_idx].transform_point(end_tail_local) - world_pose[end_idx].transform_point(Vec3::ZERO);
 
     if let Some(gp) = gp_idx {
-        apply_world_two_bone_ik(rig, &parent_indices, &mut world_pose, end_idx, head_target, pole.map(Vec3::from_arr), 1.0);
+        for _ in 0..4 {
+            world_pose = base_world_pose.clone();
+            let head_target = target_v - tip_offset;
+            apply_world_two_bone_ik(rig, &parent_indices, &mut world_pose, end_idx, head_target, pole.map(Vec3::from_arr), 1.0);
+            let new_tip_offset = world_pose[end_idx].transform_point(end_tail_local) - world_pose[end_idx].transform_point(Vec3::ZERO);
+            if (new_tip_offset - tip_offset).len() < 1e-4 {
+                break;
+            }
+            tip_offset = new_tip_offset;
+        }
         // Extract updated local Euler rotations for gp and mid back into rig.bones
         let gp_parent_inv = parent_indices[gp].map(|pi| world_pose[pi].inverse()).unwrap_or_else(Mat4::identity);
         let gp_local = gp_parent_inv.mul(world_pose[gp]);
@@ -192,9 +206,10 @@ pub fn solve_two_bone_ik_pole(
         rig.bones[mid_idx].rot = quat_to_euler_deg(mq);
     } else {
         // 1-bone aim fallback
+        let end_tip_cur = world_pose[end_idx].transform_point(end_tail_local);
         let a_pos = world_pose[mid_idx].transform_point(Vec3::ZERO);
         let cur_dir = end_tip_cur - a_pos;
-        let des_dir = Vec3::from_arr(target) - a_pos;
+        let des_dir = target_v - a_pos;
         let dq = quat_from_two_vecs(cur_dir, des_dir);
         let (orig_q, _) = mat4_to_quat_trans(world_pose[mid_idx]);
         let new_q = quat_mul(dq, orig_q);
@@ -204,6 +219,7 @@ pub fn solve_two_bone_ik_pole(
 }
 
 /// Backward-compatible 2-bone IK entrypoint without explicit pole vector.
+#[allow(dead_code)]
 pub fn solve_two_bone_ik(rig: &mut RigDef, end_bone_name: &str, target: [f32; 3]) -> Result<(), String> {
     solve_two_bone_ik_pole(rig, end_bone_name, target, None)
 }
@@ -232,8 +248,15 @@ pub fn apply_world_look_at(
     if angle < 1e-4 { return; }
     let max_rad = max_deg.clamp(5.0, 160.0).to_radians();
     let clamped_ang = (angle * w).min(max_rad);
-    let axis = cur_fwd.cross(des_fwd);
-    if axis.len_sq() < 1e-8 { return; }
+    let axis_raw = cur_fwd.cross(des_fwd);
+    let axis = if axis_raw.len_sq() >= 1e-8 {
+        axis_raw
+    } else if dot < 0.0 {
+        let up = if cur_fwd.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        cur_fwd.cross(up)
+    } else {
+        return;
+    };
     let dq = quat_from_axis_angle(axis, clamped_ang);
     let new_q = quat_mul(dq, cur_q);
 
