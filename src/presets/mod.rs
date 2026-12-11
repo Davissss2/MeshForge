@@ -74,6 +74,7 @@ pub fn list_presets() -> Vec<(&'static str, &'static str)> {
         ("lich_warden", "Therizinosaurus Lich Warden dark-fantasy voxel boss with 3-ammonite halo, ruby ribcage core, triple scythe claws & tattered robes"),
         ("royal_knight", "Multi-color voxel Royal Knight with golden heraldic lion shield & chestplate (vox_merge + vox_stamp), cyan visor, crimson cape & broadsword"),
         ("gojo_voxel", "AAA Voxel Gojo Satoru (Hollow Purple) hero diorama with spiky voxel hair, open palm orb, swirling voxel energy ribbons, erupting plume & floating debris"),
+        ("yuji_black_flash", "AAA Voxel-Anime Yuji/Sukuna Black Flash cinematic scene with spiky pink voxel hair, smooth anime face, foreshortened voxel fist, dual-layer black/crimson lightning, giant glowing-eye statue, Japanese voxel pagoda & moonlit night sky"),
     ]
 }
 

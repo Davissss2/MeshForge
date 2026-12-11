@@ -22,6 +22,7 @@ impl SceneEngine {
                 | "vfx_quad" | "vfx_arc" | "vfx_dome" | "vfx_cone" | "vfx_ring" | "vfx_sphere" | "vfx_ribbon" | "ribbon"
                 | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
                 | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
+                | "vfx_black_flash" | "vfx_crimson_pools"
         );
         let mut explicit_mat = false;
         let mut inline_color: Option<String> = None;
@@ -45,6 +46,7 @@ impl SceneEngine {
                     && matches!(
                         kind_l.as_str(),
                         "cyl" | "cylinder" | "rcyl" | "bcyl" | "sphere" | "ball" | "cone" | "pyramid" | "capsule" | "ico" | "dodeca"
+                            | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
                             | "vfx_orb" | "vfx_trail" | "vfx_ring" | "vfx_sphere" | "vfx_dome" | "vfx_ribbon" | "ribbon"
                     );
                 if r_is_radius {
@@ -110,7 +112,20 @@ impl SceneEngine {
             }
         }
 
-        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring" | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_dome" | "vfx_debris" | "vfx_ground_crack" | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris")) {
+        if !explicit_mat && matches!(kind_l.as_str(), "vox_hair" | "vox_pagoda" | "vox_shrine") {
+            let mat_id = format!("__vox_{}", id);
+            let mut m = MaterialDef::default_mat(&mat_id);
+            m.color = "#ffffff".into();
+            m.roughness = if kind_l == "vox_hair" { 0.60 } else { 0.78 };
+            m.metallic = 0.06;
+            m.bloom = if kind_l == "vox_hair" { 0.0 } else { 0.72 };
+            m.fresnel = if kind_l == "vox_hair" { 0.65 } else { 0.0 };
+            self.state.materials.insert(mat_id.clone(), m);
+            material = mat_id;
+            explicit_mat = true;
+        }
+
+        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring" | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_dome" | "vfx_debris" | "vfx_ground_crack" | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" | "vfx_black_flash" | "vfx_crimson_pools")) {
             let mat_id = format!("__vfx_{}", id);
             let mut m = MaterialDef::default_mat(&mat_id);
             let col = inline_color.clone().unwrap_or_else(|| match kind_l.as_str() {
@@ -119,10 +134,10 @@ impl SceneEngine {
                 "vfx_trail" | "vfx_ribbon" => "#ff3355".into(),
                 "vfx_burst" => "#ffaa33".into(),
                 "vfx_debris" => "#3a3542".into(),
-                "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" => "#ffffff".into(),
+                "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" | "vfx_black_flash" | "vfx_crimson_pools" => "#ffffff".into(),
                 _ => "#22ccff".into(),
             });
-            let is_vox_emissive = matches!(kind_l.as_str(), "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume");
+            let is_vox_emissive = matches!(kind_l.as_str(), "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_black_flash" | "vfx_crimson_pools");
             let blend = inline_blend.clone().unwrap_or_else(|| {
                 if kind_l == "vfx_debris" || kind_l == "vfx_vox_debris" || is_vox_emissive { "opaque".into() } else { "add".into() }
             });

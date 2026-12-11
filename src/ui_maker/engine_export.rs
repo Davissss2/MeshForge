@@ -124,6 +124,37 @@ fn gd_safe_name(id: &str, idx: usize) -> String {
     if lname.is_empty() { format!("Layer_{}", idx + 1) } else { lname }
 }
 
+fn push_gd_stylebox(
+    sub_res: &mut String,
+    sbid: &mut usize,
+    bg: &str,
+    brd: &str,
+    rad: u32,
+    stroke: u32,
+    alpha: f32,
+    shadow: bool,
+) -> String {
+    let sid = format!("sb_{}", *sbid);
+    *sbid += 1;
+    let bw = stroke.max(2);
+    let sh = if shadow { "shadow_size = 6\nshadow_offset = Vector2(0, 4)\n" } else { "" };
+    sub_res.push_str(&format!(
+        "[sub_resource type=\"StyleBoxFlat\" id=\"{sid}\"]\nbg_color = {bgc}\nborder_width_left = {bw}\nborder_width_top = {bw}\nborder_width_right = {bw}\nborder_width_bottom = {bw}\nborder_color = {brdc}\ncorner_radius_top_left = {rad}\ncorner_radius_top_right = {rad}\ncorner_radius_bottom_right = {rad}\ncorner_radius_bottom_left = {rad}\n{sh}\n",
+        bgc = gd_color(bg, alpha), brdc = gd_color(brd, 1.0)
+    ));
+    sid
+}
+
+fn push_gd_stylebox_tex(sub_res: &mut String, sbid: &mut usize, tid: usize, m: (i32, i32, i32, i32)) -> String {
+    let sid = format!("sb_{}", *sbid);
+    *sbid += 1;
+    sub_res.push_str(&format!(
+        "[sub_resource type=\"StyleBoxTexture\" id=\"{sid}\"]\ntexture = ExtResource(\"{tid}\")\ntexture_margin_left = {}.0\ntexture_margin_top = {}.0\ntexture_margin_right = {}.0\ntexture_margin_bottom = {}.0\n\n",
+        m.0, m.1, m.2, m.3
+    ));
+    sid
+}
+
 pub(super) fn build_godot_ui_tscn(
     spec: &UiGridSpec,
     sheet_w: u32,
@@ -144,32 +175,10 @@ pub(super) fn build_godot_ui_tscn(
         id
     };
 
-    let mut add_stylebox = |bg: &str, brd: &str, rad: u32, stroke: u32, alpha: f32, shadow: bool| -> String {
-        let sid = format!("sb_{}", sbid);
-        sbid += 1;
-        let bw = stroke.max(2);
-        let sh = if shadow { "shadow_size = 6\nshadow_offset = Vector2(0, 4)\n" } else { "" };
-        sub_res.push_str(&format!(
-            "[sub_resource type=\"StyleBoxFlat\" id=\"{sid}\"]\nbg_color = {bgc}\nborder_width_left = {bw}\nborder_width_top = {bw}\nborder_width_right = {bw}\nborder_width_bottom = {bw}\nborder_color = {brdc}\ncorner_radius_top_left = {rad}\ncorner_radius_top_right = {rad}\ncorner_radius_bottom_right = {rad}\ncorner_radius_bottom_left = {rad}\n{sh}\n",
-            bgc = gd_color(bg, alpha), brdc = gd_color(brd, 1.0)
-        ));
-        sid
-    };
-
-    let mut add_stylebox_tex = |tid: usize, m: (i32, i32, i32, i32)| -> String {
-        let sid = format!("sb_{}", sbid);
-        sbid += 1;
-        sub_res.push_str(&format!(
-            "[sub_resource type=\"StyleBoxTexture\" id=\"{sid}\"]\ntexture = ExtResource(\"{tid}\")\ntexture_margin_left = {}.0\ntexture_margin_top = {}.0\ntexture_margin_right = {}.0\ntexture_margin_bottom = {}.0\n\n",
-            m.0, m.1, m.2, m.3
-        ));
-        sid
-    };
-
     let sheet_id = add_tex("ui_sheet.png");
     let card_ids: Vec<usize> = card_files.iter().map(|f| add_tex(f)).collect();
     let layer_tex: HashMap<usize, usize> = layer_files.iter().map(|(i, f)| (*i, add_tex(f))).collect();
-    let card_sb = add_stylebox(&spec.theme.card_bg_top, &spec.theme.card_border, 6, 2, 1.0, true);
+    let card_sb = push_gd_stylebox(&mut sub_res, &mut sbid, &spec.theme.card_bg_top, &spec.theme.card_border, 6, 2, 1.0, true);
 
     let cols = spec.cols.clamp(1, 12);
     let cw = spec.cell_w.clamp(96, 512);
@@ -193,7 +202,9 @@ pub(super) fn build_godot_ui_tscn(
 
     let mut cur_y = pad;
     if let Some(ref hdr) = spec.header {
-        let hsb = add_stylebox(
+        let hsb = push_gd_stylebox(
+            &mut sub_res,
+            &mut sbid,
             if hdr.bg_top.is_empty() { &spec.theme.card_bg_top } else { &hdr.bg_top },
             &spec.theme.outer_border_hi, 6, 2, 1.0, false,
         );
@@ -280,9 +291,9 @@ pub(super) fn build_godot_ui_tscn(
         match l.kind.as_str() {
             "button" => {
                 let sb = if let (Some(&tid), Some(m)) = (layer_tex.get(&idx), slice_margins(l)) {
-                    add_stylebox_tex(tid, m)
+                    push_gd_stylebox_tex(&mut sub_res, &mut sbid, tid, m)
                 } else {
-                    add_stylebox(bg, brd, l.radius_px, l.stroke_px, l.opacity, l.shadow)
+                    push_gd_stylebox(&mut sub_res, &mut sbid, bg, brd, l.radius_px, l.stroke_px, l.opacity, l.shadow)
                 };
                 nodes.push_str(&format!(
                     "[node name=\"{lname}\" type=\"Button\" parent=\"{parent_path}\"]\n{anc}{clip_prop}{font_prop}theme_override_styles/normal = SubResource(\"{sb}\")\ntext = \"{}\"\n\n",
@@ -294,7 +305,7 @@ pub(super) fn build_godot_ui_tscn(
                 l.value.clamp(0.0, 1.0) * 100.0
             )),
             "input" => {
-                let sb = add_stylebox(bg, brd, l.radius_px, l.stroke_px, l.opacity, false);
+                let sb = push_gd_stylebox(&mut sub_res, &mut sbid, bg, brd, l.radius_px, l.stroke_px, l.opacity, false);
                 nodes.push_str(&format!(
                     "[node name=\"{lname}\" type=\"LineEdit\" parent=\"{parent_path}\"]\n{anc}{clip_prop}{font_prop}theme_override_styles/normal = SubResource(\"{sb}\")\ntext = \"{}\"\nplaceholder_text = \"{}\"\n\n",
                     gd_esc(&l.text), gd_esc(&l.extra)
@@ -331,9 +342,9 @@ pub(super) fn build_godot_ui_tscn(
             }
             _ => {
                 let sb = if let (Some(&tid), Some(m)) = (layer_tex.get(&idx), slice_margins(l)) {
-                    add_stylebox_tex(tid, m)
+                    push_gd_stylebox_tex(&mut sub_res, &mut sbid, tid, m)
                 } else {
-                    add_stylebox(bg, brd, l.radius_px, l.stroke_px, l.opacity, l.shadow)
+                    push_gd_stylebox(&mut sub_res, &mut sbid, bg, brd, l.radius_px, l.stroke_px, l.opacity, l.shadow)
                 };
                 nodes.push_str(&format!(
                     "[node name=\"{lname}\" type=\"Panel\" parent=\"{parent_path}\"]\n{anc}{clip_prop}theme_override_styles/panel = SubResource(\"{sb}\")\n\n"

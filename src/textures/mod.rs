@@ -1,3 +1,4 @@
+mod anime_face;
 mod img_tex;
 mod noise;
 mod patterns;
@@ -57,6 +58,16 @@ impl TextureRecipe {
         if !kind_part.is_empty() {
             r.kind = kind_part.to_lowercase();
         }
+        if r.kind == "anime_face" || r.kind == "anime_eye" {
+            r.kind = "anime_face".into();
+            r.nearest = false;
+            r.bump = 0.0;
+            r.res = 512;
+            if let Some(params) = rest {
+                r.data = params.trim().to_string();
+            }
+            return r;
+        }
         if r.kind == "px" || r.kind == "pixel" {
             r.kind = "px".into();
             r.nearest = true;
@@ -115,7 +126,7 @@ impl TextureRecipe {
     }
 
     pub fn with_min_res(&self, min_res: u32) -> Self {
-        if self.kind == "px" || self.kind == "img" {
+        if self.kind == "px" || self.kind == "img" || self.kind == "anime_face" {
             return self.clone();
         }
         let mut c = self.clone();
@@ -129,6 +140,9 @@ impl TextureRecipe {
         }
         if self.kind == "img" {
             return format!("img:{}", self.data);
+        }
+        if self.kind == "anime_face" {
+            return format!("anime_face:{}", self.data);
         }
         let mut out = format!("{}:{},{}", self.kind, self.c1, self.c2);
         if (self.scale - 4.0).abs() > 1e-3 {
@@ -150,7 +164,7 @@ impl TextureRecipe {
     }
 
     pub fn cache_key(&self) -> String {
-        if self.kind == "px" || self.kind == "img" {
+        if self.kind == "px" || self.kind == "img" || self.kind == "anime_face" {
             return format!("{}|{}|{:.3}|{}", self.kind, self.data, self.bump, self.nearest);
         }
         format!(
@@ -342,6 +356,9 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     }
     if recipe.kind == "img" {
         return normalize_roughness_r8(img_tex::load_external_image_maps(recipe));
+    }
+    if recipe.kind == "anime_face" {
+        return normalize_roughness_r8(anime_face::generate_anime_face_maps(&recipe.data, recipe.res));
     }
     let size = recipe.res.clamp(16, 2048) as usize;
     let c1 = hex_to_rgb(&recipe.c1);

@@ -91,34 +91,34 @@ pub(super) struct PreparedMat {
 }
 
 
-pub(super) struct PreparedWorldObj {
-    pub(super) wpos: Vec<Vec3>,
-    pub(super) wnrm: Vec<Vec3>,
-    pub(super) mesh: Arc<Mesh>,
-    pub(super) mat_idx: usize,
-    pub(super) is_fx: bool,
-    pub(super) cull_mode: i8, // 0=double-sided, 1=cull CW (standard), -1=cull CCW (mirrored)
+struct PreparedWorldObj {
+    wpos: Vec<Vec3>,
+    wnrm: Vec<Vec3>,
+    mesh: Arc<Mesh>,
+    mat_idx: usize,
+    is_fx: bool,
+    cull_mode: i8, // 0=double-sided, 1=cull CW (standard), -1=cull CCW (mirrored)
 }
 
-pub(super) struct PreparedRenderScene {
-    pub(super) mats: Vec<PreparedMat>,
-    pub(super) lights: Vec<RenderLight>,
-    pub(super) fog: Option<RenderFog>,
-    pub(super) key_dir: Vec3,
-    pub(super) objs: Vec<PreparedWorldObj>,
-    pub(super) emitter_vfx: HashMap<String, Vec<Arc<VfxFrame>>>,
-    pub(super) shadow_map: ShadowMap,
-    pub(super) bmin: Vec3,
-    pub(super) bmax: Vec3,
-    pub(super) scenter: Vec3,
-    pub(super) srad: f32,
-    pub(super) floor_y: f32,
-    pub(super) show_studio_floor: bool,
-    pub(super) env: RenderEnv,
-    pub(super) cur_t: f32,
+struct PreparedRenderScene {
+    mats: Vec<PreparedMat>,
+    lights: Vec<RenderLight>,
+    fog: Option<RenderFog>,
+    key_dir: Vec3,
+    objs: Vec<PreparedWorldObj>,
+    emitter_vfx: HashMap<String, Vec<Arc<VfxFrame>>>,
+    shadow_map: ShadowMap,
+    bmin: Vec3,
+    bmax: Vec3,
+    scenter: Vec3,
+    srad: f32,
+    floor_y: f32,
+    show_studio_floor: bool,
+    env: RenderEnv,
+    cur_t: f32,
 }
 
-pub(super) fn is_scene_static_for_turntable(engine: &SceneEngine) -> bool {
+fn is_scene_static_for_turntable(engine: &SceneEngine) -> bool {
     if !engine.state.emitters.is_empty()
         || !engine.state.vfx_stacks.is_empty()
         || engine.state.camera.shake.is_some()
@@ -284,7 +284,7 @@ pub(super) fn parse_impact_event_arg(arg: &str) -> (&str, f32) {
     (hex, dur)
 }
 
-pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usize) -> PreparedRenderScene {
+fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usize) -> PreparedRenderScene {
     let default_mat = MaterialDef::default_mat("default");
     let mut mats: Vec<PreparedMat> = Vec::with_capacity(engine.state.materials.len().max(1));
     let mut mat_map: HashMap<String, usize> = HashMap::with_capacity(engine.state.materials.len());
@@ -742,7 +742,7 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
     }
 }
 
-pub(super) fn render_hdr_post_from_scene(
+fn render_hdr_post_from_scene(
     engine: &SceneEngine,
     scene: &PreparedRenderScene,
     rw: usize,
@@ -781,7 +781,7 @@ pub(super) fn render_hdr_post_from_scene(
     (hdr, flags)
 }
 
-pub(super) fn resolve_hdr_to_rgba(
+fn resolve_hdr_to_rgba(
     hdr: &[[f32; 3]],
     flags: &[u8],
     out_w: usize,
@@ -850,7 +850,7 @@ pub(super) fn resolve_hdr_to_rgba(
     fb
 }
 
-pub(super) fn render_rgba_from_scene(
+fn render_rgba_from_scene(
     engine: &SceneEngine,
     scene: &PreparedRenderScene,
     width: u32,
@@ -982,7 +982,7 @@ pub fn render_rgba_motion_blur_cam(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_rgba_motion_blur_static_scene(
+fn render_rgba_motion_blur_static_scene(
     engine: &SceneEngine,
     scene: &PreparedRenderScene,
     width: u32,
@@ -1048,7 +1048,7 @@ pub fn render_png_motion_blur(engine: &SceneEngine, width: u32, height: u32, min
 }
 
 // Crisp transparent-background 3D icon renderer (2x SSAA, zero background haloing on cel outlines)
-pub(super) fn render_icon_rgba_alpha_from_scene(
+fn render_icon_rgba_alpha_from_scene(
     engine: &SceneEngine,
     scene: &PreparedRenderScene,
     width: u32,

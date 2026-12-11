@@ -213,8 +213,16 @@ pub fn parallel_chunks<F: Fn(usize, usize) + Sync>(total: usize, chunk_size: usi
     });
 }
 
-#[derive(Clone, Copy)]
 struct SendMutPtr<T>(*mut T);
+
+impl<T> Clone for SendMutPtr<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for SendMutPtr<T> {}
 
 // SAFETY: Used strictly to index disjoint chunks across `parallel_for`.
 unsafe impl<T: Send> Send for SendMutPtr<T> {}

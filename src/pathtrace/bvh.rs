@@ -208,7 +208,7 @@ impl Bvh {
         Self::subdivide(li as usize + 1, nodes, tris);
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn intersect(&self, orig: Vec3, dir: Vec3, mut t_max: f32) -> Option<(f32, usize, f32, f32)> {
         if self.nodes.is_empty() { return None; }
         let inv_dir = Vec3::new(
@@ -270,7 +270,7 @@ impl Bvh {
         best
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn occluded_opaque(&self, orig: Vec3, dir: Vec3, t_max: f32) -> bool {
         if self.nodes.is_empty() { return false; }
         let inv_dir = Vec3::new(

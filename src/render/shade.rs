@@ -1,6 +1,6 @@
 use crate::math::{lerp_f32, Mat4, Vec3};
 use super::env::{
-    bilinear_tap, eval_pbr_light, nearest_idx, pow_u32, sample_backdrop, sample_ibl,
+    bilinear_tap, eval_pbr_light, nearest_idx, pow_u32, sample_backdrop_with_em, sample_ibl,
     sample_tap_r, sample_tap_rgb, smoothstep, srgb_to_lin, RenderEnv,
 };
 use super::shadow::ShadowMap;
@@ -123,8 +123,11 @@ pub(super) fn shade_opaque_strip(
                 // Backdrop + Reflective Shadow-Catcher Floor (never wasted under opaque geometry!)
                 let ndc_x = 2.0 * (px as f32 + 0.5) * inv_w_f - 1.0;
                 let ray_dir = (cam_fwd + cam_right * (ndc_x * aspect * tan_half_fov) + cam_up * (ndc_y * tan_half_fov)).norm();
-                let bg = sample_backdrop(ray_dir, env_ref);
+                let (bg, sky_em) = sample_backdrop_with_em(ray_dir, env_ref);
                 let mut col = bg;
+                if sky_em[0] > 0.001 || sky_em[1] > 0.001 || sky_em[2] > 0.001 {
+                    em_chunk[lidx] = sky_em;
+                }
 
                 if show_studio_floor && ray_dir.y < -0.002 && eye.y > floor_y {
                     let t_hit = (floor_y - eye.y) / ray_dir.y;
@@ -225,6 +228,7 @@ pub(super) fn shade_opaque_strip(
                 tri.vc[0][1] * b0 + tri.vc[1][1] * b1 + tri.vc[2][1] * b2,
                 tri.vc[0][2] * b0 + tri.vc[1][2] * b1 + tri.vc[2][2] * b2,
             ];
+            let vc_a = tri.vc[0][3] * b0 + tri.vc[1][3] * b1 + tri.vc[2][3] * b2;
 
             let mut rough = mat.rough;
             let mut px_em_lin = [0.0f32; 3];
@@ -383,8 +387,19 @@ pub(super) fn shade_opaque_strip(
                         (eb - min_c * 0.30).max(0.0) * bk,
                     ];
                 }
-                hdr_chunk[lidx] = [r, g, b];
-                fl_chunk[lidx] = 3;
+                let mut out_u = [r, g, b];
+                let is_hdr_em = has_px_em || mat.em_int > 0.01;
+                if is_hdr_em {
+                    if let Some(fg) = fog_opt {
+                        out_u = apply_height_fog(out_u, (wp - eye).len() * 0.55, wp.y, fg);
+                    }
+                    hdr_chunk[lidx] = out_u;
+                    // Route HDR emissive VFX through ACES tonemap for silky incandescent core roll-off!
+                    fl_chunk[lidx] = 2;
+                } else {
+                    hdr_chunk[lidx] = out_u;
+                    fl_chunk[lidx] = 3;
+                }
                 continue;
             }
 
@@ -467,12 +482,31 @@ pub(super) fn shade_opaque_strip(
                 1.0
             };
 
+            if mat.fresnel > 0.01 {
+                // Opaque PBR grazing-angle anime rim highlight (silver moonlight / crimson bounce edge separation!)
+                let rim_k = (1.0 - ndv).powf(2.6) * mat.fresnel * 0.42;
+                let rim_env = sample_ibl(n, 0.25, env_ref);
+                r += rim_env[0] * rim_k;
+                g += rim_env[1] * rim_k;
+                b += rim_env[2] * rim_k;
+            }
+
             if has_px_em {
-                let er = px_em_lin[0] * 1.8;
-                let eg = px_em_lin[1] * 1.8;
-                let eb = px_em_lin[2] * 1.8;
+                let mult = if mat.em_int > 0.01 { mat.em_int } else { 1.8 };
+                let er = px_em_lin[0] * mult;
+                let eg = px_em_lin[1] * mult;
+                let eb = px_em_lin[2] * mult;
                 r += er; g += eg; b += eb;
                 em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
+            } else if vc_a > 1.05 {
+                // Per-vertex PBR HDR emissive boost (e.g. glowing amber shoji windows inside a PBR voxel pagoda!)
+                let ve = (vc_a - 1.0).min(12.0);
+                let er = albedo[0] * ve;
+                let eg = albedo[1] * ve;
+                let eb = albedo[2] * ve;
+                r += er; g += eg; b += eb;
+                let bk = mat.bloom.max(0.65);
+                em_chunk[lidx] = [er * bk, eg * bk, eb * bk];
             } else if mat.em_int > 0.01 && em_factor > 0.005 {
                 let er = mat.em_lin[0] * vc[0] * mat.em_int * 2.0 * em_factor;
                 let eg = mat.em_lin[1] * vc[1] * mat.em_int * 2.0 * em_factor;

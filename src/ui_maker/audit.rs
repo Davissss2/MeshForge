@@ -1,5 +1,6 @@
 // AI-First UI Layout Auditor (Overflow, Overlap, Off-Canvas, Contrast, Touch Targets) & 1:1 Reference Image Diff
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::presets::get_preset_dsl;
@@ -10,6 +11,48 @@ use super::font::{styled_text_width_px, ttf_px_h};
 use super::img_decode::decode_image_rgba;
 use super::render_ui_grid_rgba;
 use super::types::{UiGridSpec, UiLayer};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UiAuditIssue {
+    pub kind: String,
+    pub id: String,
+    pub platform: String,
+    pub detail: String,
+    pub rect: [i32; 4],
+    pub safe_rect: [i32; 4],
+    pub fix_hint: String,
+}
+
+fn platform_safe_insets(platform: &str, cw: i32, ch: i32) -> Vec<(&'static str, (i32, i32, i32, i32))> {
+    let p = platform.trim().to_lowercase();
+    if p.is_empty() || p == "none" {
+        return Vec::new();
+    }
+    let tv_x = (cw as f32 * 0.05).round() as i32;
+    let tv_y = (ch as f32 * 0.05).round() as i32;
+    let mut out: Vec<(&'static str, (i32, i32, i32, i32))> = Vec::new();
+    let mut push_one = |name: &str| match name.trim() {
+        "roblox" | "rbx" => out.push(("roblox", (0, 58, 0, 0))),
+        "mobile" | "ios" | "android" | "phone" => out.push(("mobile", (0, 44, 0, 34))),
+        "tv" | "console" | "overscan" => out.push(("tv", (tv_x, tv_y, tv_x, tv_y))),
+        "all" => {
+            out.push(("roblox", (0, 58, 0, 0)));
+            out.push(("mobile", (0, 44, 0, 34)));
+            out.push(("tv", (tv_x, tv_y, tv_x, tv_y)));
+        }
+        _ => {}
+    };
+    for part in p.split([',', '+', '|']) {
+        push_one(part);
+    }
+    out
+}
+
+fn is_backdrop_layer(l: &UiLayer, cw: i32, ch: i32) -> bool {
+    l.opacity <= 0.001
+        || l.id.starts_with("back_")
+        || (l.kind == "panel" && l.x <= 2 && l.y <= 2 && l.w >= cw - 4 && l.h >= ch - 4)
+}
 
 fn rel_luminance(rgb: [u8; 3]) -> f32 {
     let lin = |c: u8| {
@@ -252,6 +295,178 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
         "issues": issues,
         "fix_hints": fix_hints,
     })
+}
+
+/// Audits `spec` against platform safe-area insets:
+/// - `"roblox"`: 58px TopBar inset at top
+/// - `"mobile"`: 44px top notch + 34px bottom home indicator
+/// - `"tv"`: 5% overscan margin on all 4 sides
+/// - `"all"`: checks all three platforms
+pub fn audit_ui_safe_areas(spec: &UiGridSpec, platform: &str) -> Vec<UiAuditIssue> {
+    let mut resolved = spec.clone();
+    super::layout::resolve_retained_layouts(&mut resolved);
+    let (cw_u, ch_u) = compute_ui_dimensions(&resolved);
+    let (cw, ch) = (cw_u as i32, ch_u as i32);
+    let checks = platform_safe_insets(platform, cw, ch);
+    if checks.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for (plat_name, (il, it, ir, ib)) in checks {
+        let sx0 = il.clamp(0, cw / 2);
+        let sy0 = it.clamp(0, ch / 2);
+        let sx1 = (cw - ir).max(sx0 + 16);
+        let sy1 = (ch - ib).max(sy0 + 16);
+        let sw = sx1 - sx0;
+        let sh = sy1 - sy0;
+
+        for l in &resolved.layers {
+            if !l.visible || l.w <= 0 || l.h <= 0 || is_backdrop_layer(l, cw, ch) {
+                continue;
+            }
+            if l.x < sx0 || l.y < sy0 || l.x + l.w > sx1 || l.y + l.h > sy1 {
+                let nw = l.w.min(sw).max(16);
+                let nh = l.h.min(sh).max(12);
+                let nx = l.x.clamp(sx0, (sx1 - nw).max(sx0));
+                let ny = l.y.clamp(sy0, (sy1 - nh).max(sy0));
+                let mut edges = Vec::new();
+                if l.y < sy0 { edges.push(format!("top by {}px", sy0 - l.y)); }
+                if l.y + l.h > sy1 { edges.push(format!("bottom by {}px", l.y + l.h - sy1)); }
+                if l.x < sx0 { edges.push(format!("left by {}px", sx0 - l.x)); }
+                if l.x + l.w > sx1 { edges.push(format!("right by {}px", l.x + l.w - sx1)); }
+                out.push(UiAuditIssue {
+                    kind: "safe_area_intrusion".into(),
+                    id: l.id.clone(),
+                    platform: plat_name.into(),
+                    detail: format!("Layer '{}' intrudes into {} safe area ({})", l.id, plat_name, edges.join(", ")),
+                    rect: [l.x, l.y, l.w, l.h],
+                    safe_rect: [sx0, sy0, sw, sh],
+                    fix_hint: format!("patch {} rect={},{},{},{}", l.id, nx, ny, nw, nh),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Deterministically auto-fixes off-canvas rects, safe-area intrusions, and font overflow in-place,
+/// returning a concise list of applied fixes.
+pub fn autofix_ui_spec(spec: &mut UiGridSpec, platform: &str) -> Vec<String> {
+    super::layout::resolve_retained_layouts(spec);
+    let (cw_u, ch_u) = compute_ui_dimensions(spec);
+    let (cw, ch) = (cw_u as i32, ch_u as i32);
+    let checks = platform_safe_insets(platform, cw, ch);
+
+    let (mut sx0, mut sy0, mut sx1, mut sy1) = (0i32, 0i32, cw, ch);
+    for (_, (il, it, ir, ib)) in &checks {
+        sx0 = sx0.max(*il);
+        sy0 = sy0.max(*it);
+        sx1 = sx1.min(cw - *ir);
+        sy1 = sy1.min(ch - *ib);
+    }
+    sx0 = sx0.clamp(0, cw / 2);
+    sy0 = sy0.clamp(0, ch / 2);
+    sx1 = sx1.max(sx0 + 16);
+    sy1 = sy1.max(sy0 + 16);
+    let sw = sx1 - sx0;
+    let sh = sy1 - sy0;
+    let has_safe = !checks.is_empty();
+
+    let mut fixes: Vec<String> = Vec::new();
+
+    // Pass 1: clamp off-canvas layers and shift safe-area intruders (skipping children of managed containers first so parents move cleanly)
+    let managed_containers: std::collections::HashSet<String> = spec
+        .layers
+        .iter()
+        .filter(|l| l.visible && !l.layout_kind.is_empty())
+        .map(|l| l.id.clone())
+        .collect();
+
+    for l in &mut spec.layers {
+        if !l.visible || l.w <= 0 || l.h <= 0 {
+            continue;
+        }
+        let is_managed_child = l
+            .parent_id
+            .as_deref()
+            .map(|pid| managed_containers.contains(pid))
+            .unwrap_or(false);
+        if is_managed_child {
+            continue;
+        }
+        // Off-canvas fix
+        if l.x < 0 || l.y < 0 || l.x + l.w > cw || l.y + l.h > ch {
+            let nw = l.w.min(cw).max(16);
+            let nh = l.h.min(ch).max(12);
+            let nx = l.x.clamp(0, (cw - nw).max(0));
+            let ny = l.y.clamp(0, (ch - nh).max(0));
+            if (l.x, l.y, l.w, l.h) != (nx, ny, nw, nh) {
+                l.x = nx; l.y = ny; l.w = nw; l.h = nh;
+                fixes.push(format!("clamped off-canvas '{}' -> rect={},{},{},{}", l.id, nx, ny, nw, nh));
+            }
+        }
+        // Safe-area fix (includes containers whose bounds intrude!)
+        let is_bg = l.id.starts_with("back_")
+            || (l.kind == "panel" && l.layout_kind.is_empty() && l.x <= 2 && l.y <= 2 && l.w >= cw - 4 && l.h >= ch - 4);
+        if has_safe && !is_bg && (l.x < sx0 || l.y < sy0 || l.x + l.w > sx1 || l.y + l.h > sy1) {
+            let nw = l.w.min(sw).max(16);
+            let nh = l.h.min(sh).max(12);
+            let nx = l.x.clamp(sx0, (sx1 - nw).max(sx0));
+            let ny = l.y.clamp(sy0, (sy1 - nh).max(sy0));
+            if (l.x, l.y, l.w, l.h) != (nx, ny, nw, nh) {
+                l.x = nx; l.y = ny; l.w = nw; l.h = nh;
+                fixes.push(format!("shifted '{}' into {} safe area -> rect={},{},{},{}", l.id, platform, nx, ny, nw, nh));
+            }
+        }
+    }
+
+    // Reflow retained layouts so children follow shifted containers
+    super::layout::resolve_retained_layouts(spec);
+
+    // Pass 2: clamp any remaining child safe-area / off-canvas intrusions + fix text overflow via font_px
+    for l in &mut spec.layers {
+        if !l.visible || l.w <= 0 || l.h <= 0 {
+            continue;
+        }
+        if !is_backdrop_layer(l, cw, ch) {
+            let (bx0, by0, bx1, by1) = if has_safe { (sx0, sy0, sx1, sy1) } else { (0, 0, cw, ch) };
+            if l.x < bx0 || l.y < by0 || l.x + l.w > bx1 || l.y + l.h > by1 {
+                let nw = l.w.min(bx1 - bx0).max(16);
+                let nh = l.h.min(by1 - by0).max(12);
+                let nx = l.x.clamp(bx0, (bx1 - nw).max(bx0));
+                let ny = l.y.clamp(by0, (by1 - nh).max(by0));
+                if (l.x, l.y, l.w, l.h) != (nx, ny, nw, nh) {
+                    l.x = nx; l.y = ny; l.w = nw; l.h = nh;
+                    fixes.push(format!("clamped '{}' -> rect={},{},{},{}", l.id, nx, ny, nw, nh));
+                }
+            }
+        }
+
+        if !l.text.is_empty() && matches!(l.kind.as_str(), "button" | "badge" | "panel" | "input" | "tooltip" | "dialogue" | "text") {
+            let fstyle = l.font_path.as_deref().unwrap_or(l.font_style.as_str());
+            let sc = l.font_scale.clamp(1, 6) as i32;
+            let eff_px = if l.font_px > 0.5 {
+                l.font_px.clamp(6.0, 240.0)
+            } else if fstyle == "pixel" {
+                (sc * 7) as f32
+            } else {
+                ttf_px_h(sc)
+            };
+            let max_line_w = l.text.split('\n').map(|ln| styled_text_width_px(ln, eff_px, fstyle)).max().unwrap_or(0);
+            let pad = if l.kind == "text" { 4 } else if l.icon.is_empty() { 20 } else { 52 };
+            let avail = (l.w - pad).max(16);
+            if max_line_w > avail {
+                let target_px = (eff_px * (avail as f32 / max_line_w.max(1) as f32)).floor().clamp(10.0, eff_px);
+                if target_px < eff_px - 0.5 {
+                    l.font_px = target_px;
+                    fixes.push(format!("clamped font_px on '{}' ({:.0} -> {:.0})", l.id, eff_px, target_px));
+                }
+            }
+        }
+    }
+
+    fixes
 }
 
 /// Renders `spec` directly to RGBA (no PNG round-trip) and runs quantitative perceptual QA diff vs PNG/JPEG/WebP reference.

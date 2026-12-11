@@ -786,3 +786,238 @@ pub fn bake_curvature_rgba(mesh: &Mesh, res: u32) -> Vec<u8> {
     dilate_rgba(&mut buf, &mut mask, r, 4, [128, 128, 128, 255]);
     buf
 }
+
+fn build_welded_cage_normals(mesh: &Mesh) -> Vec<Vec3> {
+    let mut cage_acc: HashMap<(i32, i32, i32), Vec3> = HashMap::with_capacity(mesh.positions.len());
+    for tri in mesh.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= mesh.positions.len() || i1 >= mesh.positions.len() || i2 >= mesh.positions.len() { continue; }
+        let p0 = Vec3::from_arr(mesh.positions[i0]);
+        let p1 = Vec3::from_arr(mesh.positions[i1]);
+        let p2 = Vec3::from_arr(mesh.positions[i2]);
+        let fnrm = (p1 - p0).cross(p2 - p0);
+        for &vi in &[i0, i1, i2] {
+            let entry = cage_acc.entry(qpos_bake(mesh.positions[vi])).or_insert(Vec3::ZERO);
+            *entry = *entry + fnrm;
+        }
+    }
+    (0..mesh.positions.len())
+        .map(|i| {
+            let acc = cage_acc.get(&qpos_bake(mesh.positions[i])).copied().unwrap_or(Vec3::ZERO);
+            if acc.len_sq() > 1e-12 {
+                acc.norm()
+            } else {
+                mesh.normals.get(i).map(|&n| Vec3::from_arr(n).norm()).unwrap_or(Vec3::new(0.0, 1.0, 0.0))
+            }
+        })
+        .collect()
+}
+
+struct TexelTri {
+    u0: f32, v0: f32,
+    u1: f32, v1: f32,
+    u2: f32, v2: f32,
+    inv_d: f32,
+    x0: usize, x1: usize,
+    p0: Vec3, p1: Vec3, p2: Vec3,
+    n0: Vec3, n1: Vec3, n2: Vec3,
+    cn0: Vec3, cn1: Vec3, cn2: Vec3,
+}
+
+fn bucket_low_uv_tris(low: &Mesh, r: usize) -> (Vec<TexelTri>, Vec<Vec<usize>>) {
+    let rf = (r - 1) as f32;
+    let cage_normals = build_welded_cage_normals(low);
+    let mut tris = Vec::with_capacity(low.indices.len() / 3);
+    let mut row_tris: Vec<Vec<usize>> = vec![Vec::new(); r];
+    for tri in low.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= low.positions.len() || i1 >= low.positions.len() || i2 >= low.positions.len() { continue; }
+        let (u0, v0) = (low.uvs[i0][0].clamp(0.0, 1.0) * rf, low.uvs[i0][1].clamp(0.0, 1.0) * rf);
+        let (u1, v1) = (low.uvs[i1][0].clamp(0.0, 1.0) * rf, low.uvs[i1][1].clamp(0.0, 1.0) * rf);
+        let (u2, v2) = (low.uvs[i2][0].clamp(0.0, 1.0) * rf, low.uvs[i2][1].clamp(0.0, 1.0) * rf);
+        let denom = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2);
+        if denom.abs() < 1e-5 { continue; }
+        let x0 = u0.min(u1).min(u2).floor().max(0.0) as usize;
+        let x1 = u0.max(u1).max(u2).ceil().min(rf) as usize;
+        let y0 = v0.min(v1).min(v2).floor().max(0.0) as usize;
+        let y1 = v0.max(v1).max(v2).ceil().min(rf) as usize;
+        let tid = tris.len();
+        tris.push(TexelTri {
+            u0, v0, u1, v1, u2, v2,
+            inv_d: 1.0 / denom,
+            x0, x1,
+            p0: Vec3::from_arr(low.positions[i0]),
+            p1: Vec3::from_arr(low.positions[i1]),
+            p2: Vec3::from_arr(low.positions[i2]),
+            n0: low.normals.get(i0).map(|&v| Vec3::from_arr(v)).unwrap_or(cage_normals[i0]),
+            n1: low.normals.get(i1).map(|&v| Vec3::from_arr(v)).unwrap_or(cage_normals[i1]),
+            n2: low.normals.get(i2).map(|&v| Vec3::from_arr(v)).unwrap_or(cage_normals[i2]),
+            cn0: cage_normals[i0],
+            cn1: cage_normals[i1],
+            cn2: cage_normals[i2],
+        });
+        for y in y0..=y1 {
+            row_tris[y].push(tid);
+        }
+    }
+    (tris, row_tris)
+}
+
+/// Multithreaded per-texel High-to-Low Cosine-Hemisphere Raytraced AO Baker (`res x res` RGBA).
+pub fn bake_high_to_low_ao_rgba(low: &Mesh, high: &Mesh, high_xform: Mat4, res: u32, samples: u32) -> Vec<u8> {
+    let r = res.clamp(64, 2048) as usize;
+    let mut buf = vec![0u8; r * r * 4];
+    let mut mask = vec![false; r * r];
+    if low.positions.is_empty() || low.uvs.len() != low.positions.len() || high.indices.len() < 3 {
+        for px in buf.chunks_exact_mut(4) { px.copy_from_slice(&[240, 240, 240, 255]); }
+        return buf;
+    }
+
+    let bvh = SimpleBvh::from_mesh_transformed(high, high_xform);
+    let (mn, mx) = low.bounds();
+    let diag = (mx - mn).len().max(0.1);
+    let cage = diag * 0.06;
+    let max_d = diag * 0.45;
+    let eps = (diag * 0.002).max(1e-4);
+    let spp = samples.clamp(4, 64);
+
+    let (tris, row_tris) = bucket_low_uv_tris(low, r);
+    let bvh_ref = &bvh;
+    let tris_ref = &tris;
+    let row_tris_ref = &row_tris;
+    let buf_ptr = SyncMutPtr(buf.as_mut_ptr());
+    let mask_ptr = SyncMutPtr(mask.as_mut_ptr());
+
+    crate::pool::parallel_for(r, |y| {
+        let tids = &row_tris_ref[y];
+        if tids.is_empty() { return; }
+        let py = y as f32 + 0.5;
+        let buf_base = buf_ptr.ptr();
+        let mask_base = mask_ptr.ptr();
+        for &tid in tids {
+            let t = &tris_ref[tid];
+            for x in t.x0..=t.x1 {
+                let px = x as f32 + 0.5;
+                let w0 = ((t.v1 - t.v2) * (px - t.u2) + (t.u2 - t.u1) * (py - t.v2)) * t.inv_d;
+                let w1 = ((t.v2 - t.v0) * (px - t.u2) + (t.u0 - t.u2) * (py - t.v2)) * t.inv_d;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < -0.02 || w1 < -0.02 || w2 < -0.02 { continue; }
+                let wp = t.p0 * w0 + t.p1 * w1 + t.p2 * w2;
+                let wn = (t.n0 * w0 + t.n1 * w1 + t.n2 * w2).norm();
+                let cage_n = (t.cn0 * w0 + t.cn1 * w1 + t.cn2 * w2).norm();
+
+                // Snap texel onto high-poly surface along welded cage normal when hit
+                let (surf_p, surf_n) = if let Some((ht, hn)) =
+                    bvh_ref.intersect_normal(wp + cage_n * cage, -cage_n, cage * 2.0)
+                {
+                    ((wp + cage_n * cage) - cage_n * ht, hn)
+                } else {
+                    (wp, wn)
+                };
+                let orig = surf_p + surf_n * eps;
+                let seed = ((y * r + x) as u32).wrapping_mul(1664525).wrapping_add(1013904223);
+                let mut hit = 0u32;
+                for si in 0..spp {
+                    let dir = cosine_hemisphere_sample(surf_n, si, spp, seed);
+                    if bvh_ref.occluded(orig, dir, max_d) {
+                        hit += 1;
+                    }
+                }
+                let ao = (1.0 - hit as f32 / spp as f32).clamp(0.08, 1.0);
+                let v = (ao * 255.0).round() as u8;
+                let idx = y * r + x;
+                let p4 = idx * 4;
+                // SAFETY: Each scanline `y` is processed by at most one worker thread.
+                unsafe {
+                    *buf_base.add(p4) = v;
+                    *buf_base.add(p4 + 1) = v;
+                    *buf_base.add(p4 + 2) = v;
+                    *buf_base.add(p4 + 3) = 255;
+                    *mask_base.add(idx) = true;
+                }
+            }
+        }
+    });
+    dilate_rgba(&mut buf, &mut mask, r, 4, [240, 240, 240, 255]);
+    buf
+}
+
+/// Multithreaded per-texel High-to-Low Interior Thickness Baker (`res x res` RGBA) for SSS shading.
+/// Casts inverted-normal hemisphere rays inward through the high-poly volume to measure local thickness.
+pub fn bake_high_to_low_thickness_rgba(low: &Mesh, high: &Mesh, high_xform: Mat4, res: u32, samples: u32) -> Vec<u8> {
+    let r = res.clamp(64, 2048) as usize;
+    let mut buf = vec![0u8; r * r * 4];
+    let mut mask = vec![false; r * r];
+    if low.positions.is_empty() || low.uvs.len() != low.positions.len() || high.indices.len() < 3 {
+        for px in buf.chunks_exact_mut(4) { px.copy_from_slice(&[200, 200, 200, 255]); }
+        return buf;
+    }
+
+    let bvh = SimpleBvh::from_mesh_transformed(high, high_xform);
+    let (mn, mx) = low.bounds();
+    let diag = (mx - mn).len().max(0.1);
+    let cage = diag * 0.06;
+    let max_d = diag * 0.60;
+    let eps = (diag * 0.0025).max(1e-4);
+    let spp = samples.clamp(4, 64);
+
+    let (tris, row_tris) = bucket_low_uv_tris(low, r);
+    let bvh_ref = &bvh;
+    let tris_ref = &tris;
+    let row_tris_ref = &row_tris;
+    let buf_ptr = SyncMutPtr(buf.as_mut_ptr());
+    let mask_ptr = SyncMutPtr(mask.as_mut_ptr());
+
+    crate::pool::parallel_for(r, |y| {
+        let tids = &row_tris_ref[y];
+        if tids.is_empty() { return; }
+        let py = y as f32 + 0.5;
+        let buf_base = buf_ptr.ptr();
+        let mask_base = mask_ptr.ptr();
+        for &tid in tids {
+            let t = &tris_ref[tid];
+            for x in t.x0..=t.x1 {
+                let px = x as f32 + 0.5;
+                let w0 = ((t.v1 - t.v2) * (px - t.u2) + (t.u2 - t.u1) * (py - t.v2)) * t.inv_d;
+                let w1 = ((t.v2 - t.v0) * (px - t.u2) + (t.u0 - t.u2) * (py - t.v2)) * t.inv_d;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < -0.02 || w1 < -0.02 || w2 < -0.02 { continue; }
+                let wp = t.p0 * w0 + t.p1 * w1 + t.p2 * w2;
+                let wn = (t.n0 * w0 + t.n1 * w1 + t.n2 * w2).norm();
+                let cage_n = (t.cn0 * w0 + t.cn1 * w1 + t.cn2 * w2).norm();
+
+                let (surf_p, surf_n) = if let Some((ht, hn)) =
+                    bvh_ref.intersect_normal(wp + cage_n * cage, -cage_n, cage * 2.0)
+                {
+                    ((wp + cage_n * cage) - cage_n * ht, hn)
+                } else {
+                    (wp, wn)
+                };
+                // Step slightly inward and shoot cosine-hemisphere rays along inverted normal `-surf_n`
+                let inv_n = -surf_n;
+                let orig = surf_p + inv_n * eps;
+                let seed = ((y * r + x) as u32).wrapping_mul(2246822519).wrapping_add(3266489917);
+                let mut sum_t = 0.0f32;
+                for si in 0..spp {
+                    let dir = cosine_hemisphere_sample(inv_n, si, spp, seed);
+                    let dist = bvh_ref.intersect_normal(orig, dir, max_d).map(|(ht, _)| ht).unwrap_or(max_d);
+                    sum_t += dist;
+                }
+                let thick = ((sum_t / (spp as f32 * max_d)).clamp(0.0, 1.0)).powf(0.75);
+                let v = (thick * 255.0).round() as u8;
+                let idx = y * r + x;
+                let p4 = idx * 4;
+                // SAFETY: Each scanline `y` is processed by at most one worker thread.
+                unsafe {
+                    *buf_base.add(p4) = v;
+                    *buf_base.add(p4 + 1) = v;
+                    *buf_base.add(p4 + 2) = v;
+                    *buf_base.add(p4 + 3) = 255;
+                    *mask_base.add(idx) = true;
+                }
+            }
+        }
+    });
+    dilate_rgba(&mut buf, &mut mask, r, 4, [200, 200, 200, 255]);
+    buf
+}

@@ -1260,6 +1260,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 polaris_module: polaris,
                 default_ease,
                 rig_type: if rig_type_hint == "auto" { None } else { Some(rig_type_hint.clone()) },
+                studs_scale: None,
             };
 
             let mut imported_clip_name: Option<String> = None;

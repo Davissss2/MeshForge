@@ -502,3 +502,124 @@ pub fn sculpt_stroke(
     }
     mesh.compute_smooth_normals();
 }
+
+/// Builds a subdivided surface-conforming decal mesh projected onto `target` via `SimpleBvh` raycasting
+/// and shifted outward along the hit surface normal by `offset` (zero Z-fighting on curved geometry).
+pub fn build_projected_decal_mesh(
+    target: &Mesh,
+    target_xform: Mat4,
+    origin: Vec3,
+    dir: Vec3,
+    size: f32,
+    offset: f32,
+) -> Mesh {
+    let ray_dir = if dir.len_sq() > 1e-8 { dir.norm() } else { Vec3::new(0.0, -1.0, 0.0) };
+    let ref_up = if ray_dir.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+    let right = ref_up.cross(ray_dir).norm();
+    let up = ray_dir.cross(right).norm();
+    let half = size.abs().max(0.02) * 0.5;
+    let off = offset.clamp(0.0005, 0.1);
+
+    let segs = 12usize;
+    let stride = segs + 1;
+    let mut grid_pos = vec![Vec3::ZERO; stride * stride];
+    let mut grid_nrm = vec![-ray_dir; stride * stride];
+    let mut grid_hit = vec![false; stride * stride];
+
+    if !target.positions.is_empty() && target.indices.len() >= 3 {
+        let bvh = super::bvh_bake::SimpleBvh::from_mesh_transformed(target, target_xform);
+        let back = (size.abs() * 2.0).max(1.5);
+        let max_cast = (size.abs() * 8.0).max(12.0);
+        for iy in 0..=segs {
+            let v = iy as f32 / segs as f32;
+            let dv = (v - 0.5) * 2.0 * half;
+            for ix in 0..=segs {
+                let u = ix as f32 / segs as f32;
+                let du = (u - 0.5) * 2.0 * half;
+                let gp = origin + right * du + up * dv;
+                let hit = bvh
+                    .intersect_normal(gp - ray_dir * back, ray_dir, back + max_cast)
+                    .map(|(ht, hn)| ((gp - ray_dir * back) + ray_dir * ht, hn))
+                    .or_else(|| {
+                        bvh.intersect_normal(gp + ray_dir * back, -ray_dir, back + max_cast)
+                            .map(|(ht, hn)| ((gp + ray_dir * back) - ray_dir * ht, hn))
+                    });
+                if let Some((hp, mut hn)) = hit {
+                    if hn.dot(ray_dir) > 0.0 {
+                        hn = -hn;
+                    }
+                    let idx = iy * stride + ix;
+                    grid_pos[idx] = hp + hn * off;
+                    grid_nrm[idx] = hn.norm();
+                    grid_hit[idx] = true;
+                }
+            }
+        }
+    }
+
+    let mut out = Mesh::new();
+    let mut vert_map = vec![u32::MAX; stride * stride];
+    let max_jump2 = (size.abs().max(0.05) * 0.75).powi(2);
+
+    for iy in 0..segs {
+        for ix in 0..segs {
+            let i00 = iy * stride + ix;
+            let i10 = iy * stride + (ix + 1);
+            let i11 = (iy + 1) * stride + (ix + 1);
+            let i01 = (iy + 1) * stride + ix;
+            if !(grid_hit[i00] && grid_hit[i10] && grid_hit[i11] && grid_hit[i01]) {
+                continue;
+            }
+            // Reject silhouette-spanning depth discontinuities so decals clip cleanly at object edges
+            if (grid_pos[i10] - grid_pos[i00]).len_sq() > max_jump2
+                || (grid_pos[i01] - grid_pos[i00]).len_sq() > max_jump2
+                || (grid_pos[i11] - grid_pos[i10]).len_sq() > max_jump2
+                || (grid_pos[i11] - grid_pos[i01]).len_sq() > max_jump2
+            {
+                continue;
+            }
+            let corners = [
+                (i00, ix, iy),
+                (i10, ix + 1, iy),
+                (i11, ix + 1, iy + 1),
+                (i01, ix, iy + 1),
+            ];
+            let mut ids = [0u32; 4];
+            for (k, &(gi, cx, cy)) in corners.iter().enumerate() {
+                if vert_map[gi] == u32::MAX {
+                    let u = cx as f32 / segs as f32;
+                    let v = cy as f32 / segs as f32;
+                    vert_map[gi] = out.push_vert(grid_pos[gi], grid_nrm[gi], Vec2::new(u, v));
+                }
+                ids[k] = vert_map[gi];
+            }
+            let avg_n = (grid_nrm[i00] + grid_nrm[i10] + grid_nrm[i11] + grid_nrm[i01]).norm();
+            let tri_n = (grid_pos[i10] - grid_pos[i00]).cross(grid_pos[i11] - grid_pos[i00]);
+            if tri_n.dot(avg_n) >= 0.0 {
+                out.push_quad(ids[0], ids[1], ids[2], ids[3]);
+            } else {
+                out.push_quad(ids[0], ids[3], ids[2], ids[1]);
+            }
+        }
+    }
+
+    // Fallback planar quad if raycast missed the target completely
+    if out.indices.is_empty() {
+        let n = -ray_dir;
+        let base = origin + n * off;
+        let p0 = base - right * half - up * half;
+        let p1 = base + right * half - up * half;
+        let p2 = base + right * half + up * half;
+        let p3 = base - right * half + up * half;
+        let v0 = out.push_vert(p0, n, Vec2::new(0.0, 0.0));
+        let v1 = out.push_vert(p1, n, Vec2::new(1.0, 0.0));
+        let v2 = out.push_vert(p2, n, Vec2::new(1.0, 1.0));
+        let v3 = out.push_vert(p3, n, Vec2::new(0.0, 1.0));
+        if (p1 - p0).cross(p2 - p0).dot(n) >= 0.0 {
+            out.push_quad(v0, v1, v2, v3);
+        } else {
+            out.push_quad(v0, v3, v2, v1);
+        }
+    }
+    out
+}

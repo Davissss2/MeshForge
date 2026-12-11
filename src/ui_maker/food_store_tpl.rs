@@ -220,5 +220,7 @@ pub fn build_food_store_template() -> UiGridSpec {
         layers,
         format: None,
         layout_mode: "hud_fullscreen".into(),
+        tokens: std::collections::HashMap::new(),
+        components: std::collections::HashMap::new(),
     }
 }

@@ -1304,7 +1304,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         aeng.state.clips.insert("slash_ref".into(), imp);
         let (_, anim_luau) = crate::game_export::export_scene_roblox_anim_luau_ex(
             &aeng, Some("slash_ref"), 24.0, false, "", false,
-            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: None, polaris_module: true, default_ease: Some("cubic_in_out".into()), rig_type: None },
+            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: None, polaris_module: true, default_ease: Some("cubic_in_out".into()), rig_type: None, studs_scale: None },
         ).unwrap();
         assert!(anim_luau.contains("--!strict") && anim_luau.contains("ReplicatedStorage") && anim_luau.contains("b.Transform ="));
         assert!(anim_luau.contains("Enum.PoseEasingStyle.Constant") && anim_luau.contains("Enum.PoseEasingStyle.Elastic"));
@@ -1812,7 +1812,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let r6 = crate::rig::RigDef::r6("__r6", 1.75, [0.0; 3]);
         let anim_luau = crate::game_export::build_roblox_anim_luau_ex(
             &r6, &mclip, 30.0, false, "", false,
-            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: Some("AnimationSources".into()), polaris_module: true, default_ease: None, rig_type: None },
+            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: Some("AnimationSources".into()), polaris_module: true, default_ease: None, rig_type: None, studs_scale: None },
         );
         assert!(anim_luau.contains("\"Cast\"") && anim_luau.contains("\"Blue\"") && anim_luau.contains("\"Hit\""), "v7 #2: EVENTS must emit Cast/Hit markers");
         assert!(anim_luau.contains("KeyframeMarker"), "v7 #2: Luau runtime must instantiate KeyframeMarker");
@@ -1924,6 +1924,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
             &crate::game_export::RobloxAnimExportOptions {
                 dest_replicated: true, dest_folder: Some("AnimationSources".into()),
                 polaris_module: false, default_ease: None, rig_type: Some("r6".into()),
+                studs_scale: None,
             },
         );
         assert!(luau_rep.contains("local RIG_TYPE = \"r6\""));

@@ -34,77 +34,40 @@ local function sampleNum(keys: {any}?, t: number, fb: number): number
 		if t >= a.t and t <= b.t then local ez = (a.e and a.e ~= "smooth") and a.e or (b.e or "smooth"); return a.v + (b.v - a.v) * evalEase(ez, (t - a.t) / math.max(b.t - a.t, 1e-4)) end
 	end; return last.v
 end
-local function hexColor(hex: string): Color3
-	local c = string.gsub(hex or "", "#", "")
-	return #c == 6 and Color3.fromRGB(tonumber(string.sub(c, 1, 2), 16) or 255, tonumber(string.sub(c, 3, 4), 16) or 255, tonumber(string.sub(c, 5, 6), 16) or 255) or Color3.new(1, 1, 1)
-end
-local function fbLayout(fb: string?): Enum.FlipbookLayout
-	return fb == "2x2" and Enum.FlipbookLayout.Grid2x2 or fb == "4x4" and Enum.FlipbookLayout.Grid4x4 or fb == "8x8" and Enum.FlipbookLayout.Grid8x8 or Enum.FlipbookLayout.None
-end
+local function hexColor(hex: string): Color3 local c = string.gsub(hex or "", "#", ""); return #c == 6 and Color3.fromRGB(tonumber(string.sub(c, 1, 2), 16) or 255, tonumber(string.sub(c, 3, 4), 16) or 255, tonumber(string.sub(c, 5, 6), 16) or 255) or Color3.new(1, 1, 1) end
+local function fbLayout(fb: string?): Enum.FlipbookLayout return fb == "2x2" and Enum.FlipbookLayout.Grid2x2 or fb == "4x4" and Enum.FlipbookLayout.Grid4x4 or fb == "8x8" and Enum.FlipbookLayout.Grid8x8 or Enum.FlipbookLayout.None end
 local function triggerImpact(arg: string)
-	local p = string.split(arg, ","); local cc = Instance.new("ColorCorrectionEffect")
-	cc.Name = "MFImpactFrame"; cc.Contrast = 1.65; cc.Saturation = -0.85; cc.Brightness = 0.12; cc.TintColor = hexColor(p[1] or "#ffffff"); cc.Parent = Lighting
+	local p = string.split(arg, ","); local cc = Instance.new("ColorCorrectionEffect"); cc.Name = "MFImpactFrame"; cc.Contrast = 1.65; cc.Saturation = -0.85; cc.Brightness = 0.12; cc.TintColor = hexColor(p[1] or "#ffffff"); cc.Parent = Lighting
 	task.delay(math.clamp(tonumber(p[2]) or 0.065, 0.016, 0.5), function() if cc.Parent then cc:Destroy() end end)
 end
 local function triggerFov(arg: string)
-	local cam = workspace.CurrentCamera; if not cam then return end
-	local p = string.split(arg, ","); local fov, d, e = math.clamp(tonumber(p[1]) or 70, 15, 120), math.clamp(tonumber(p[2]) or 0.12, 0.02, 2.0), p[3] or "expo_out"
+	local cam = workspace.CurrentCamera; if not cam then return end; local p = string.split(arg, ","); local fov, d, e = math.clamp(tonumber(p[1]) or 70, 15, 120), math.clamp(tonumber(p[2]) or 0.12, 0.02, 2.0), p[3] or "expo_out"
 	local st = (string.find(e, "expo") and Enum.EasingStyle.Exponential) or (string.find(e, "back") and Enum.EasingStyle.Back) or (string.find(e, "quad") and Enum.EasingStyle.Quad) or Enum.EasingStyle.Cubic
-	local dr = (string.find(e, "in_out") and Enum.EasingDirection.InOut) or (string.find(e, "in") and Enum.EasingDirection.In) or Enum.EasingDirection.Out
-	TweenService:Create(cam, TweenInfo.new(d, st, dr), { FieldOfView = fov }):Play()
+	TweenService:Create(cam, TweenInfo.new(d, st, (string.find(e, "in_out") and Enum.EasingDirection.InOut) or (string.find(e, "in") and Enum.EasingDirection.In) or Enum.EasingDirection.Out), { FieldOfView = fov }):Play()
 end
-local POSE_STYLE: {[string]: Enum.PoseEasingStyle} = {
-	Linear = Enum.PoseEasingStyle.Linear, Constant = Enum.PoseEasingStyle.Constant,
-	Cubic = Enum.PoseEasingStyle.Cubic, CubicV2 = Enum.PoseEasingStyle.CubicV2,
-	Bounce = Enum.PoseEasingStyle.Bounce, Elastic = Enum.PoseEasingStyle.Elastic,
-}
-local POSE_DIR: {[string]: Enum.PoseEasingDirection} = {
-	In = Enum.PoseEasingDirection.In, Out = Enum.PoseEasingDirection.Out, InOut = Enum.PoseEasingDirection.InOut,
-}
-local Skill: any = { AnimationIds = {} :: {[string]: string} }
-local animHashCache: {[string]: string} = {}
-local function resolveOverrideAnimId(opts: PlayOptions?, key: string, animName: string): string?
-	if opts and type(opts.animationId) == "string" and #opts.animationId > 0 then return opts.animationId end
-	local tbl = opts and opts.animationIds
-	if tbl then
-		local id = tbl[key] or tbl[animName] or tbl[SKILL_NAME]
-		if type(id) == "string" and #id > 0 then return id end
-	end
-	local m = Skill.AnimationIds
-	if type(m) == "table" then
-		local id = m[key] or m[animName] or m[SKILL_NAME]
-		if type(id) == "string" and #id > 0 then return id end
-	end
-	return nil
-end
+local POSE_STYLE: {[string]: Enum.PoseEasingStyle} = { Linear = Enum.PoseEasingStyle.Linear, Constant = Enum.PoseEasingStyle.Constant, Cubic = Enum.PoseEasingStyle.Cubic, CubicV2 = Enum.PoseEasingStyle.CubicV2, Bounce = Enum.PoseEasingStyle.Bounce, Elastic = Enum.PoseEasingStyle.Elastic }
+local POSE_DIR: {[string]: Enum.PoseEasingDirection} = { In = Enum.PoseEasingDirection.In, Out = Enum.PoseEasingDirection.Out, InOut = Enum.PoseEasingDirection.InOut }
+local Skill: any, animHashCache: {[string]: string} = { AnimationIds = {} :: {[string]: string} }, {}
 local function playAnim(character: Model, opts: PlayOptions?)
-	if not ANIM_DATA then return nil end
-	local ctrl = character:FindFirstChildOfClass("Humanoid") or character:FindFirstChildOfClass("AnimationController")
-	local animator = ctrl and (ctrl:FindFirstChildOfClass("Animator") or Instance.new("Animator", ctrl)) or nil
-	if not animator then return nil end
-	local animName = ANIM_DATA.name or SKILL_NAME
-	local key = animName .. ":" .. (ANIM_DATA.rig_type or "r6")
-	local hashId: string? = resolveOverrideAnimId(opts, key, animName) or animHashCache[key]
+	if not ANIM_DATA then return nil end; local ctrl = character:FindFirstChildOfClass("Humanoid") or character:FindFirstChildOfClass("AnimationController")
+	local animator = ctrl and (ctrl:FindFirstChildOfClass("Animator") or Instance.new("Animator", ctrl)) or nil; if not animator then return nil end
+	local animName = ANIM_DATA.name or SKILL_NAME; local key = animName .. ":" .. (ANIM_DATA.rig_type or "r6"); local ot, mt = opts and opts.animationIds, Skill.AnimationIds
+	local ov = (opts and opts.animationId) or (ot and (ot[key] or ot[animName] or ot[SKILL_NAME])) or (type(mt) == "table" and (mt[key] or mt[animName] or mt[SKILL_NAME]) or nil)
+	local hashId: string? = (type(ov) == "string" and #ov > 0) and ov or animHashCache[key]
 	if not hashId then
 		local kfs = Instance.new("KeyframeSequence"); kfs.Name = animName; kfs.Loop = false; kfs.Priority = Enum.AnimationPriority.Action4
 		local kids: {[string]: {string}} = {}
 		for _, h in ipairs(ANIM_DATA.hierarchy) do if h[2] ~= "" then kids[h[2]] = kids[h[2]] or {}; table.insert(kids[h[2]], h[1]) end end
 		local c0 = ANIM_DATA.rig_type == "r6" and R6_C0_ROT or nil
 		local function build(pn: string, bm: any, par: Instance, es: Enum.PoseEasingStyle, ed: Enum.PoseEasingDirection)
-			local pose = Instance.new("Pose"); pose.Name = pn; local d = bm[pn]
-			pose.EasingStyle = es; pose.EasingDirection = ed
+			local pose = Instance.new("Pose"); pose.Name = pn; pose.EasingStyle = es; pose.EasingDirection = ed; local d = bm[pn]
 			if d and pn ~= "HumanoidRootPart" then
 				local cf = #d == 7 and CFrame.new(d[1], d[2], d[3], d[4], d[5], d[6], d[7]) or CFrame.new(0, 0, 0, d[1], d[2], d[3], d[4])
 				local rc = c0 and c0[pn] or nil; pose.CFrame = rc and (rc:Inverse() * cf * rc) or cf; pose.Weight = 1
 			else pose.CFrame = CFrame.identity; pose.Weight = 0 end
 			pose.Parent = par; if kids[pn] then for _, cn in ipairs(kids[pn]) do build(cn, bm, pose, es, ed) end end
 		end
-		for _, fr in ipairs(ANIM_DATA.frames) do
-			local kf = Instance.new("Keyframe"); kf.Time = fr[1]; kf.Parent = kfs
-			local es = POSE_STYLE[fr[3] or ""] or Enum.PoseEasingStyle.Cubic
-			local ed = POSE_DIR[fr[4] or ""] or Enum.PoseEasingDirection.InOut
-			build("HumanoidRootPart", fr[2], kf, es, ed)
-		end
+		for _, fr in ipairs(ANIM_DATA.frames) do local kf = Instance.new("Keyframe"); kf.Time = fr[1]; kf.Parent = kfs; build("HumanoidRootPart", fr[2], kf, POSE_STYLE[fr[3] or ""] or Enum.PoseEasingStyle.Cubic, POSE_DIR[fr[4] or ""] or Enum.PoseEasingDirection.InOut) end
 		local ok, id = pcall(function() return AnimationClipProvider:RegisterAnimationClip(kfs) end)
 		if ok and type(id) == "string" and #id > 0 then hashId = id; animHashCache[key] = id end
 	end

@@ -25,7 +25,7 @@ mod webp_decode;
 mod webp_vp8;
 mod webp_vp8_tables;
 
-pub use audit::{audit_ui_spec, diff_ui_vs_ref};
+pub use audit::{audit_ui_safe_areas, audit_ui_spec, autofix_ui_spec, diff_ui_vs_ref, UiAuditIssue};
 pub use dsl::{build_ui_from_dsl, exec_ui_dsl, UI_COMPACT_SPEC};
 #[cfg(test)]
 pub use prep_icons::clean_icon_chroma;

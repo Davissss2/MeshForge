@@ -242,6 +242,90 @@ emitter vox_cubes_r sparks @1.64,2.20,-0.28 shape=sphere rad=0.82 count=12 speed
 timeline t=0.45 dur=2.4
 # Heroic Low-Angle 3/4 Worm's-Eye Camera (~15 deg upward pitch, ~15 deg yaw!)
 cam @-1.08,0.92,4.18 -> 0.04,2.16,0.02 fov=45"#),
+        "yuji_black_flash" | "black_flash_voxel" | "yuji_voxel" => Some(r#"clear; env night_moon
+fog 0.020 c=#0a0d18 h=8.0
+# Dramatic Moonlight + Crimson Black Flash Bounce Lighting
+light moon dir @6.5,5.0,-5.5 c=#b8d8ff i=1.75
+light bf_fist point @-1.05,0.95,2.30 c=#ff142c i=6.2
+light bf_left point @-2.05,1.55,1.55 c=#ff0e22 i=4.8
+light bf_chest point @-0.05,0.85,1.50 c=#ff1a32 i=2.4
+light face_key point @0.55,1.98,2.15 c=#ffe0d0 i=0.78
+light moon_rim spot @3.6,4.8,-2.2 -> 0.55,2.05,0.35 c=#d8eeff i=3.8 angle=56
+light temple_bounce point @2.8,-0.6,-3.8 c=#ff2230 i=2.4
+# Materials
+mat yuji_face #ffffff r=0.64 m=0.0 fresnel=0.55 tex=anime_face:yuji_sukuna,skin=#e8b9a2,iris=#962c22,res=512
+mat yuji_skin #e2ae98 r=0.62 m=0.0 fresnel=0.45
+mat yuji_skin_dk #c28a78 r=0.68 m=0.0
+mat hoodie_red #a81422 r=0.76 m=0.04
+mat hoodie_hi #cc1d2c r=0.70 m=0.04
+mat hoodie_dk #660a14 r=0.84 m=0.04
+mat uniform_navy #161b2a r=0.74 m=0.08
+mat uniform_hi #242d46 r=0.66 m=0.10
+mat uniform_dk #0c0f18 r=0.82 m=0.06
+mat gold_btn #9e7e34 r=0.26 m=0.86
+mat statue_dk #1a1720 r=0.84 m=0.08
+mat statue_mid #282330 r=0.78 m=0.08
+mat statue_br #322828 r=0.76 m=0.06
+mat giant_eye_mat #ffffff r=0.22 m=0.0 e=#ffffff ei=2.6 bloom=0.85 tex=anime_face:gojo_eye,skin=#201c24,iris=#78d8ff,glow=1,res=512
+mat ground_stone #14121a r=0.86 m=0.06 tex=stone:#1d1a24,#0d0b12,s=6,b=0.5
+# 1. Yuji / Sukuna Smooth Sculpted Anime Head + Voxel Ear + Dense Spiky Pink Voxel Hair Crown
+anime_head y_head r=0.38 h=0.49 jaw=0.58 seg=32 rings=24 @0.52,1.92,0.44 r=6,-16,-3 m=yuji_face
+rbox y_ear 0.10,0.19,0.12,0.01,1 @0.16,1.88,0.40 r=4,-16,8 m=yuji_skin
+vox_merge yuji_ear y_ear cell=0.026 ao=0.52 jitter=0.04 solid=1 greedy=0 bevel=0.05 r=0.64 m=0.0
+vox_hair yuji_hair r=0.59 h=0.64 vox=0.028 c1=#f0909a c2=#a64658 undercut=#181218 spikes=72 bevel=0.054 ao=0.64 jitter=0.12 seed=7 @0.55,2.14,0.34 r=8,-16,-4
+# 2. Chunky Red Voxel Hoodie Collar + Dark Navy Jujutsu High Uniform Torso & Brass Buttons
+rbox u_neck 0.24,0.22,0.24,0.02,1 @0.48,1.54,0.36 r=0,-14,0 m=yuji_skin_dk
+rbox u_hd_b 0.94,0.38,0.72,0.03,1 @0.46,1.52,0.20 r=10,-14,-4 m=hoodie_red
+rbox u_hd_l 0.42,0.44,0.58,0.03,1 @0.02,1.62,0.34 r=14,-10,20 m=hoodie_hi
+rbox u_hd_r 0.38,0.38,0.52,0.03,1 @0.84,1.52,0.18 r=10,-22,-18 m=hoodie_dk
+rbox u_hd_f 0.68,0.22,0.34,0.02,1 @0.48,1.44,0.62 r=8,-16,-2 m=hoodie_red
+rbox u_chest 1.06,1.02,0.72,0.03,1 @0.42,0.92,0.26 r=8,-16,-4 m=uniform_navy
+rbox u_lapel 0.36,0.88,0.76,0.02,1 @0.48,0.96,0.34 r=8,-16,-2 m=uniform_hi
+rbox u_sh_r 0.46,0.42,0.52,0.03,1 @-0.06,1.38,0.46 r=12,-14,18 m=uniform_hi
+rbox u_sh_l 0.46,0.46,0.50,0.03,1 @0.92,1.22,0.06 r=6,-22,-16 m=uniform_dk
+rbox u_waist 0.96,0.66,0.66,0.03,1 @0.38,0.22,0.24 r=4,-14,-2 m=uniform_dk
+rbox u_fold1 0.84,0.16,0.78,0.02,1 @0.40,1.06,0.36 r=10,-16,8 m=uniform_hi
+rbox u_fold2 0.80,0.18,0.78,0.02,1 @0.36,0.70,0.34 r=6,-16,-6 m=uniform_hi
+vox_merge yuji_torso u_* cell=0.042 ao=0.62 jitter=0.10 solid=1 greedy=0 bevel=0.052 r=0.72 m=0.08
+rcyl btn_1 0.045,0.045,0.03,0.008,1 @0.57,1.33,0.76 r=94,-16,0 m=gold_btn
+rcyl btn_2 0.045,0.045,0.03,0.008,1 @0.54,1.18,0.75 r=94,-16,0 m=gold_btn
+# 3. Massive Foreshortened Punching Right Arm + Chunky Detailed Voxel Fist (Bottom-Left Foreground!)
+rbox fa_ua 0.42,0.40,0.64,0.03,1 @-0.22,1.26,0.86 r=-10,-24,14 m=uniform_navy
+rbox fa_el 0.44,0.42,0.68,0.03,1 @-0.44,1.14,1.36 r=-8,-22,10 m=uniform_hi
+rbox fa_cuff 0.46,0.44,0.28,0.02,1 @-0.58,1.06,1.72 r=-6,-18,6 m=uniform_dk
+vox_merge yuji_arm fa_* cell=0.038 ao=0.60 jitter=0.10 solid=1 greedy=0 bevel=0.052 r=0.72 m=0.08
+# Chunky Voxel Fist thrust straight toward camera-left (4 curled finger blocks + thumb + knuckle plate!)
+rbox ff_palm 0.56,0.54,0.46,0.02,1 @-0.72,0.96,2.02 r=4,-14,6 m=yuji_skin
+rbox ff_f1 0.46,0.13,0.22,0.01,1 @-0.70,1.16,2.24 r=4,-14,6 m=yuji_skin
+rbox ff_f2 0.48,0.13,0.24,0.01,1 @-0.72,1.02,2.26 r=4,-14,6 m=yuji_skin
+rbox ff_f3 0.46,0.13,0.23,0.01,1 @-0.73,0.88,2.25 r=4,-14,6 m=yuji_skin
+rbox ff_f4 0.42,0.12,0.20,0.01,1 @-0.74,0.75,2.22 r=4,-14,6 m=yuji_skin_dk
+rbox ff_thumb 0.34,0.17,0.26,0.01,1 @-0.46,1.12,2.14 r=8,-14,-16 m=yuji_skin
+vox_merge yuji_fist ff_* cell=0.032 ao=0.58 jitter=0.06 solid=1 greedy=0 bevel=0.055 r=0.62 m=0.0
+# 4. Black Flash (Kokusen) Dual-Layer Jet-Black Ink Lightning + Blazing Crimson Energy!
+# Main dramatic Black Flash tendril sweeping from upper-left across fist & arm down across chest!
+vfx_black_flash bf_main pts="-2.25,2.35,0.65|-1.45,1.55,1.55|-0.82,1.06,2.15|-0.28,0.92,1.72|0.25,0.52,1.15|0.72,-0.10,0.65" r=1.8 bolts=18 w=0.058 jag=0.22 ink=0.62 sparks=64 c1=#fff0ee c2=#ff0e28 c3=#6e0214 seed=7 ei=1.45
+# Explosive Black Flash radial crackle right around the punching fist!
+vfx_black_flash bf_fist_burst r=1.45 bolts=16 w=0.052 jag=0.20 ink=0.56 sparks=52 c1=#ffe8e6 c2=#ff102c c3=#720214 seed=19 @-0.88,0.96,2.06 ei=1.50
+# Fiery blazing crimson voxel plasma aura billowing behind/left of the punching fist!
+vfx_vox_plume bf_glow_left r=1.35 rz=0.45 h=2.05 vox=0.058 c1=#ffeae8 c2=#ff122c c3=#980418 c4=#1a0208 seed=23 @-1.65,0.15,1.35 ei=1.40
+vfx_vox_spiral bf_arc_chest pts="-1.35,1.25,1.88|-0.68,1.22,2.12|-0.12,1.02,1.45|0.28,0.60,0.96|0.55,0.10,0.72" w=0.052 flat=0.45 vox=0.032 c1=#ffe8e6 c2=#ff142e c3=#840214 scatter=14 seed=31 @0,0,0 ei=1.35
+# 5. Upper-Left Background: Colossal Shadowy Voxel Monument Face with ONE Piercing Glowing Cyan Eye!
+rbox st_head 3.2,4.4,2.2,0.06,1 @-3.8,3.9,-6.2 r=6,24,-4 m=statue_dk
+rbox st_brow 3.5,0.85,2.6,0.05,1 @-3.6,5.0,-5.7 r=8,24,-4 m=statue_mid
+rbox st_hair1 1.4,2.8,2.4,0.05,1 @-2.3,4.9,-5.6 r=4,24,-14 m=statue_br
+rbox st_hair2 1.2,2.2,2.3,0.05,1 @-5.1,4.8,-6.0 r=4,24,10 m=statue_mid
+rbox st_cheek 2.8,1.6,2.3,0.05,1 @-3.9,2.8,-6.0 r=4,24,-4 m=statue_dk
+vox_merge giant_statue st_* cell=0.22 ao=0.66 jitter=0.14 solid=1 greedy=0 bevel=0.04 r=0.84 m=0.08
+quad giant_eye 2.1,1.35 @-3.18,4.08,-4.72 r=6,24,-4 m=giant_eye_mat
+# 6. Right Background: Multi-Story Traditional Japanese Voxel Pagoda / Shrine with Glowing Amber Shoji Windows!
+vox_pagoda shrine floors=3 w=16.5 d=8.0 h=11.8 vox=0.28 wall=#221d26 roof=#182030 wood=#2c1e18 glow=#ff9a38 glow_i=3.4 seed=13 @5.2,-1.6,-8.6 r=0,-26,0
+# 7. Dark Stone Courtyard Ground + Glowing Crimson Black Flash Energy Pools + Floating Red Embers!
+plane courtyard 42,32,2,2 @1.5,-1.55,-6.5 m=ground_stone
+vfx_crimson_pools ground_pools r=7.5 count=22 c1=#ffe6e4 c2=#ff1230 c3=#560210 seed=17 @2.2,-1.50,-4.2 ei=1.55
+emitter bf_embers sparks @-0.4,1.2,0.5 shape=sphere rad=3.6 count=24 speed=0.18 grav=0.02 size=0.055,0.022 c1=#ffe0e0 c2=#ff142c c3=#880216 orient=star i=3.2
+timeline t=0.45 dur=2.0
+cam @-0.55,1.42,3.45 -> 0.25,1.62,-0.35 fov=56"#),
         _ => None,
     }
 }
