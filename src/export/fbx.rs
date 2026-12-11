@@ -376,9 +376,10 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
     }
 
     let axis_sign = if opts.roblox_axes { -1.0f64 } else { 1.0f64 };
-    // Transform Apply + cm scale (UnitScaleFactor=1.0 -> 100 cm = 1m = ~3.57 Roblox studs)
+    // Transform Apply + cm scale (UnitScaleFactor=1.0 -> 100 cm = 1m = 3.57 Roblox studs; in `units studs`, 1 stud = 100/3.57 cm)
+    let cm_scale = (engine.studs_scale() as f64 / 3.57) * 100.0;
     let xform_pt = |wp: Vec3| -> [f64; 3] {
-        [wp.x as f64 * 100.0 * axis_sign, wp.y as f64 * 100.0, wp.z as f64 * 100.0 * axis_sign]
+        [wp.x as f64 * cm_scale * axis_sign, wp.y as f64 * cm_scale, wp.z as f64 * cm_scale * axis_sign]
     };
     let xform_nrm = |wn: Vec3| -> [f64; 3] {
         [wn.x as f64 * axis_sign, wn.y as f64, wn.z as f64 * axis_sign]
@@ -565,9 +566,9 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                 let mut p70 = FbxNode::block("Properties70");
                 p70.push(FbxNode::p_lcl(
                     "Lcl Translation",
-                    local_pos[0] as f64 * 100.0 * axis_sign,
-                    local_pos[1] as f64 * 100.0,
-                    local_pos[2] as f64 * 100.0 * axis_sign,
+                    local_pos[0] as f64 * cm_scale * axis_sign,
+                    local_pos[1] as f64 * cm_scale,
+                    local_pos[2] as f64 * cm_scale * axis_sign,
                 ));
                 bm.push(p70);
                 bm.push(FbxNode::with_props("MultiLayer", vec![FbxProp::I32(0)]));

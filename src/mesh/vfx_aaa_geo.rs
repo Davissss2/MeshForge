@@ -310,11 +310,28 @@ pub fn make_vfx_debris(params: &[String], t: f32, t0: f32) -> Mesh {
         let vy = speed * (0.75 + hash_f(s + 3) * 0.65);
         let sz = base_sz * (0.55 + hash_f(s + 4) * 0.95);
         let rad = r0 * (0.35 + hash_f(s + 5) * 0.65) + radial_spd * dt;
-        let raw_y = sz * 0.45 + vy * dt - 0.5 * grav * dt * dt;
-        // Analytical single bounce on floor
+        let y0 = sz * 0.45;
+        let raw_y = y0 + vy * dt - 0.5 * grav * dt * dt;
+        // True parabolic multi-bounce floor reflection with restitution damping
         let floor_y = sz * 0.35;
         let y = if raw_y < floor_y {
-            floor_y + ((floor_y - raw_y) * 0.32).min(sz * 1.4)
+            let disc = (vy * vy + 2.0 * grav * (y0 - floor_y)).max(0.0);
+            let t_hit = ((vy + disc.sqrt()) / grav).clamp(0.0, dt);
+            let v_hit = (vy - grav * t_hit).abs();
+            let mut rem = (dt - t_hit).max(0.0);
+            let mut v_b = v_hit * 0.38;
+            let mut by = floor_y;
+            for _ in 0..4 {
+                if v_b < 0.05 { break; }
+                let t_air = 2.0 * v_b / grav;
+                if rem <= t_air {
+                    by = (floor_y + v_b * rem - 0.5 * grav * rem * rem).max(floor_y);
+                    break;
+                }
+                rem -= t_air;
+                v_b *= 0.38;
+            }
+            by
         } else {
             raw_y
         };

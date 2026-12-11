@@ -98,27 +98,27 @@ pub fn ui_tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "ui_spec",
-            "description": "Return compact UI Micro-DSL spec (hstack/vstack/grid, anchors, 18 widgets, patch).",
+            "description": "UI Micro-DSL syntax spec.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
             "name": "ui_exec",
-            "description": "Run UI Micro-DSL to build/patch Game UI + optional export (.png/.svg/.html/.gif/.zip) + audit.",
+            "description": "Run UI DSL + opt export (.png/.svg/.html/.gif/.zip) + audit.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "dsl": { "type": "string", "description": "UI Micro-DSL" },
-                    "reset": { "type": "boolean", "description": "Blank canvas (def false)" },
-                    "format": { "type": "string", "description": "desktop_16_9|hd_720|mobile_portrait|mobile_landscape|tablet_4_3|square_card|steam_capsule|roblox_thumb" },
-                    "path": { "type": "string", "description": "Output .png|.svg|.html|.gif|.zip" },
-                    "inline_image": { "type": "boolean", "description": "Inline base64 PNG" }
+                    "dsl": { "type": "string" },
+                    "reset": { "type": "boolean" },
+                    "format": { "type": "string" },
+                    "path": { "type": "string" },
+                    "inline_image": { "type": "boolean" }
                 },
                 "required": ["dsl"]
             }
         }),
         json!({
             "name": "ui_audit",
-            "description": "Audit UI for overflow, clipping, overlap, WCAG contrast, touch targets & presets.",
+            "description": "Audit UI overflow/clipping/overlap/WCAG.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -131,17 +131,15 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_state",
-            "description": "Inspect resolved layer rects, parent containers, and canvas size of active UI without re-passing DSL.",
+            "description": "Inspect resolved UI layer rects & canvas.",
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "Optional layer ID filter" }
-                }
+                "properties": { "id": { "type": "string" } }
             }
         }),
         json!({
             "name": "ui_diff",
-            "description": "Compare active/given UI vs reference PNG (% similarity + quadrants).",
+            "description": "Compare UI vs ref PNG.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -155,17 +153,17 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "prep_icons",
-            "description": "Slice PNG/JPG/WebP icon sheet, chroma-clean, normalize 512px, opt Open Cloud upload & AssetIds.luau merge.",
+            "description": "Slice/clean icon sheet -> 512px PNGs + opt Roblox upload.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "sheet_path": { "type": "string" },
-                    "cols": { "type": "integer", "description": "Def 2" },
-                    "rows": { "type": "integer", "description": "Def 2" },
+                    "cols": { "type": "integer" },
+                    "rows": { "type": "integer" },
                     "names": { "type": "array", "items": { "type": "string" } },
-                    "out_dir": { "type": "string", "description": "Def icons_512" },
-                    "target_size": { "type": "integer", "description": "Def 512" },
-                    "chroma_tol": { "type": "number", "description": "Def 46" },
+                    "out_dir": { "type": "string" },
+                    "target_size": { "type": "integer" },
+                    "chroma_tol": { "type": "number" },
                     "upload": { "type": "boolean" },
                     "creator_id": { "type": "string" },
                     "is_group": { "type": "boolean" },

@@ -11,14 +11,14 @@ use super::xml_escape;
 
 const METERS_TO_STUDS: f32 = 3.57;
 
-/// Convert a MeshForge local bone delta (`+Z` forward, `+X` left, meters) into
+/// Convert a MeshForge local bone delta (`+Z` forward, `+X` left) into
 /// Roblox character-space delta (`-Z` forward, `+X` right, studs) via `rotY(180deg)` conjugation.
 /// Returns `(translation_studs, row_major_3x3)`.
-pub(crate) fn mf_delta_to_roblox_char(m: &[f32; 16]) -> ([f32; 3], [f32; 9]) {
+pub(crate) fn mf_delta_to_roblox_char_scaled(m: &[f32; 16], u_scale: f32) -> ([f32; 3], [f32; 9]) {
     let t = [
-        -m[12] * METERS_TO_STUDS,
-         m[13] * METERS_TO_STUDS,
-        -m[14] * METERS_TO_STUDS,
+        -m[12] * u_scale,
+         m[13] * u_scale,
+        -m[14] * u_scale,
     ];
     let r = [
          m[0], -m[4],  m[8],
@@ -26,6 +26,10 @@ pub(crate) fn mf_delta_to_roblox_char(m: &[f32; 16]) -> ([f32; 3], [f32; 9]) {
          m[2], -m[6],  m[10],
     ];
     (t, r)
+}
+
+pub(crate) fn mf_delta_to_roblox_char(m: &[f32; 16]) -> ([f32; 3], [f32; 9]) {
+    mf_delta_to_roblox_char_scaled(m, METERS_TO_STUDS)
 }
 
 fn mat3_mul(a: &[f32; 9], b: &[f32; 9]) -> [f32; 9] {
@@ -238,9 +242,10 @@ fn emit_pose_tree(
     bone_idx: usize,
     ease_tokens: (u8, u8),
     indent: &str,
+    u_scale: f32,
 ) {
     let b = &rig.bones[bone_idx];
-    let (mut t, mut r) = mf_delta_to_roblox_char(&deltas[bone_idx].m);
+    let (mut t, mut r) = mf_delta_to_roblox_char_scaled(&deltas[bone_idx].m, u_scale);
     if is_r6 {
         if let Some(rc0) = r6_c0_rotation(&b.name) {
             let rc0_inv = mat3_transpose(&rc0);
@@ -273,14 +278,19 @@ fn emit_pose_tree(
     ));
     let child_ind = format!("{}  ", indent);
     for &ci in &children[bone_idx] {
-        emit_pose_tree(out, rig, is_r6, children, deltas, ci, ease_tokens, &child_ind);
+        emit_pose_tree(out, rig, is_r6, children, deltas, ci, ease_tokens, &child_ind, u_scale);
     }
     out.push_str(&format!("{}</Item>\n", indent));
 }
 
 /// Emit a `<Item class="KeyframeSequence">...</Item>` XML fragment for embedding inside a Model (`AnimSaves`)
 /// or wrapping in a standalone `<roblox version="4">...</roblox>` `.rbxmx` file.
+#[allow(dead_code)]
 pub fn build_keyframe_sequence_item(rig: &RigDef, clip: &AnimClip, fps: f32, base_indent: &str) -> String {
+    build_keyframe_sequence_item_scaled(rig, clip, fps, base_indent, METERS_TO_STUDS)
+}
+
+pub fn build_keyframe_sequence_item_scaled(rig: &RigDef, clip: &AnimClip, fps: f32, base_indent: &str, u_scale: f32) -> String {
     if rig.bones.is_empty() {
         return String::new();
     }
@@ -314,7 +324,7 @@ pub fn build_keyframe_sequence_item(rig: &RigDef, clip: &AnimClip, fps: f32, bas
         ));
         let (_, _, es_tok, ed_tok) = frame_roblox_easing(clip, t, None);
         for &ri in &roots {
-            emit_pose_tree(&mut out, rig, is_r6, &children, deltas, ri, (es_tok, ed_tok), &pose_ind);
+            emit_pose_tree(&mut out, rig, is_r6, &children, deltas, ri, (es_tok, ed_tok), &pose_ind, u_scale);
         }
         for ev in &clip.events {
             if (ev.time.clamp(0.0, dur) - t).abs() < 1e-3 {
@@ -337,9 +347,14 @@ pub fn build_keyframe_sequence_item(rig: &RigDef, clip: &AnimClip, fps: f32, bas
     out
 }
 
+#[allow(dead_code)]
 pub fn build_keyframe_sequence_rbxmx(rig: &RigDef, clip: &AnimClip, fps: f32) -> String {
+    build_keyframe_sequence_rbxmx_scaled(rig, clip, fps, METERS_TO_STUDS)
+}
+
+pub fn build_keyframe_sequence_rbxmx_scaled(rig: &RigDef, clip: &AnimClip, fps: f32, u_scale: f32) -> String {
     let mut xml = String::from("<roblox version=\"4\">\n");
-    xml.push_str(&build_keyframe_sequence_item(rig, clip, fps, "  "));
+    xml.push_str(&build_keyframe_sequence_item_scaled(rig, clip, fps, "  ", u_scale));
     xml.push_str("</roblox>\n");
     xml
 }
@@ -367,6 +382,7 @@ pub struct RobloxAnimExportOptions {
     pub polaris_module: bool,  // true -> emit --!strict ModuleScript ready for `polaris push`
     pub default_ease: Option<String>,
     pub rig_type: Option<String>, // optional explicit "r6" | "r15" | "custom"
+    pub studs_scale: Option<f32>, // None -> 3.57 (meters), Some(engine.studs_scale()) -> 1.0 in `units studs`
 }
 
 pub(crate) fn detect_rig_type(rig: &RigDef, hint: Option<&str>) -> &'static str {
@@ -454,7 +470,7 @@ pub fn build_roblox_anim_luau_ex(
         let mut first = true;
         for (bi, b) in rig.bones.iter().enumerate() {
             if b.name == "HumanoidRootPart" { continue; }
-            let (tr, rot) = mf_delta_to_roblox_char(&deltas[bi].m);
+            let (tr, rot) = mf_delta_to_roblox_char_scaled(&deltas[bi].m, opts.studs_scale.unwrap_or(METERS_TO_STUDS));
             let q = mat3_to_quat(&rot);
             let has_pos = tr[0].abs() > 1e-4 || tr[1].abs() > 1e-4 || tr[2].abs() > 1e-4;
             let has_rot = (1.0 - q[3].abs()) > 1e-5;

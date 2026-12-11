@@ -1,6 +1,27 @@
 // MeshForge -> Roblox Responsive Animation Runtime (UIAnimator LocalScript + Live-Sync Studio Plugin)
 
-pub(super) const UI_ANIMATOR_LUAU: &str = r#"-- MeshForge Transformed Roblox UI Controller & Animator (Responsive + TweenService)
+use super::types::UiGridSpec;
+
+/// Returns true only when `spec` is the `food_store` simulator demo template.
+pub(super) fn is_food_store_spec(spec: &UiGridSpec) -> bool {
+    spec.title.eq_ignore_ascii_case("Food Simulator Store")
+        || spec.layers.iter().any(|l| l.id == "card_apple" || l.id == "tab_food")
+}
+
+/// Builds the UIAnimator LocalScript tailored to `spec`:
+/// - Clean declarative hover/press/open tween helpers on every UI
+/// - Gates the `food_store` demo catalog (Apple/Bananas/Cookie) strictly to `food_store` specs!
+pub(super) fn build_ui_animator_luau(spec: &UiGridSpec) -> String {
+    let mut out = String::with_capacity(UI_ANIMATOR_CORE_TOP.len() + UI_ANIMATOR_CORE_BOTTOM.len() + 256);
+    out.push_str(UI_ANIMATOR_CORE_TOP);
+    if is_food_store_spec(spec) {
+        out.push_str(UI_ANIMATOR_FOOD_STORE_ADDON);
+    }
+    out.push_str(UI_ANIMATOR_CORE_BOTTOM);
+    out
+}
+
+const UI_ANIMATOR_CORE_TOP: &str = r#"-- MeshForge Transformed Roblox UI Controller & Animator (Responsive + Declarative Tween Helpers)
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -9,6 +30,7 @@ local Lighting = game:GetService("Lighting")
 local gui = script.Parent
 local root = gui:WaitForChild("RootCanvas")
 local rootScale = root:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", root)
+local cleanupConns = {}
 
 local events = gui:FindFirstChild("StoreEvents")
 if not events then
@@ -21,6 +43,60 @@ if not events then
     local tabEv = Instance.new("BindableEvent")
     tabEv.Name = "TabChanged"
     tabEv.Parent = events
+end
+
+-- Declarative Motion & Tween Helpers (Hover / Press / Open)
+local function tweenScale(sc, target, dur, style)
+    local tw = TweenService:Create(sc, TweenInfo.new(dur or 0.14, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = target })
+    tw:Play()
+    return tw
+end
+
+local function bindHoverPress(btn, shine, hoverScale, pressScale)
+    local sc = btn:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", btn)
+    local hScale = hoverScale or 1.06
+    local pScale = pressScale or 0.92
+    local hovered = false
+    btn.MouseEnter:Connect(function()
+        hovered = true
+        btn:SetAttribute("_Hovered", true)
+        tweenScale(sc, hScale, 0.14, Enum.EasingStyle.Back)
+        if shine then
+            shine.Position = UDim2.fromScale(-0.6, 0)
+            TweenService:Create(shine, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = UDim2.fromScale(1.4, 0) }):Play()
+        end
+    end)
+    btn.MouseLeave:Connect(function()
+        hovered = false
+        btn:SetAttribute("_Hovered", false)
+        tweenScale(sc, 1.0, 0.16, Enum.EasingStyle.Quad)
+    end)
+    btn.MouseButton1Down:Connect(function()
+        tweenScale(sc, pScale, 0.08, Enum.EasingStyle.Quad)
+    end)
+    btn.MouseButton1Up:Connect(function()
+        tweenScale(sc, hovered and (hScale - 0.02) or 1.0, 0.16, Enum.EasingStyle.Back)
+    end)
+    return sc
+end
+
+local function playOpenTween(panel, sc, baseScale, openState)
+    if openState then
+        panel.Visible = true
+        sc.Scale = baseScale * 0.92
+        if panel:IsA("CanvasGroup") then
+            panel.GroupTransparency = 1
+            TweenService:Create(panel, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
+        end
+        return tweenScale(sc, baseScale, 0.28, Enum.EasingStyle.Back)
+    else
+        if panel:IsA("CanvasGroup") then
+            TweenService:Create(panel, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { GroupTransparency = 1 }):Play()
+        end
+        local tw = TweenService:Create(sc, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = baseScale * 0.92 })
+        tw:Play()
+        return tw
+    end
 end
 
 -- Responsive Viewport Breakpoint Scaling (Phone / Tablet / Desktop / 4K)
@@ -40,7 +116,7 @@ end
 task.defer(function()
     updateResponsiveScale()
     if workspace.CurrentCamera then
-        workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveScale)
+        table.insert(cleanupConns, workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveScale))
     end
 end)
 
@@ -65,31 +141,9 @@ for _, obj in ipairs(root:GetDescendants()) do
     end
 
     if obj:IsA("TextButton") then
-        local sc = obj:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", obj)
         local shine = obj:FindFirstChild("ShineSweep")
         if shine then table.insert(shines, { frame = shine, phase = #shines * 0.9 }) end
-        local hovered = false
-
-        obj.MouseEnter:Connect(function()
-            hovered = true
-            obj:SetAttribute("_Hovered", true)
-            TweenService:Create(sc, TweenInfo.new(0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.06 }):Play()
-            if shine then
-                shine.Position = UDim2.fromScale(-0.6, 0)
-                TweenService:Create(shine, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = UDim2.fromScale(1.4, 0) }):Play()
-            end
-        end)
-        obj.MouseLeave:Connect(function()
-            hovered = false
-            obj:SetAttribute("_Hovered", false)
-            TweenService:Create(sc, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1.0 }):Play()
-        end)
-        obj.MouseButton1Down:Connect(function()
-            TweenService:Create(sc, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 0.92 }):Play()
-        end)
-        obj.MouseButton1Up:Connect(function()
-            TweenService:Create(sc, TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = hovered and 1.04 or 1.0 }):Play()
-        end)
+        local sc = bindHoverPress(obj, shine, 1.06, 0.92)
 
         if anim == "pulse" then
             table.insert(pulsers, { obj = obj, scale = sc, phase = #pulsers * 0.65 })
@@ -143,11 +197,11 @@ for _, obj in ipairs(root:GetDescendants()) do
                             or (string.find(lname, "pickup") and "CLAIMED!")
                             or (string.find(lname, "display") and "ACTIVE!")
                             or "BOUGHT!")
-                        TweenService:Create(sc, TweenInfo.new(0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.12 }):Play()
+                        tweenScale(sc, 1.12, 0.14, Enum.EasingStyle.Back)
                         task.delay(0.65, function()
                             if obj.Parent then
                                 setBtnText(origText)
-                                TweenService:Create(sc, TweenInfo.new(0.15), { Scale = 1.0 }):Play()
+                                tweenScale(sc, 1.0, 0.15, Enum.EasingStyle.Quad)
                             end
                         end)
                     end
@@ -193,8 +247,10 @@ for _, obj in ipairs(root:GetDescendants()) do
         end)
     end
 end
+"#;
 
--- Interactive Simulator Store State (Coins, XP, Hotbar, Category Tabs, Floating Toasts)
+const UI_ANIMATOR_FOOD_STORE_ADDON: &str = r#"
+-- Food Store Template Interactive Simulator State (Coins, XP, Hotbar, Category Tabs, Floating Toasts)
 local coins = 633637.2
 local xpPct = 0.56
 local xpLevel = 29
@@ -203,8 +259,6 @@ local coinsLbl = root:FindFirstChild("header_coins_txt", true)
 local xpBar = root:FindFirstChild("xp_progress_bar", true)
 local xpPctLbl = root:FindFirstChild("xp_pct_lbl", true)
 local xpLvlLbl = root:FindFirstChild("xp_lvl_lbl", true)
-local modalFrame = root:FindFirstChild("store_modal_frame", true)
-local hasHudDock = root:FindFirstChild("hotbar_slot_1", true) ~= nil
 
 local function fmtCoins(n)
     local whole = math.floor(n)
@@ -255,7 +309,7 @@ local function addCoins(delta, anchorObj, tag)
         coinsLbl.Text = fmtCoins(coins)
         local cs = coinsLbl:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", coinsLbl)
         cs.Scale = 1.18
-        TweenService:Create(cs, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.0 }):Play()
+        tweenScale(cs, 1.0, 0.22, Enum.EasingStyle.Back)
     end
     if tag then
         spawnToast(tag, delta >= 0 and Color3.fromRGB(134, 255, 76) or Color3.fromRGB(255, 224, 56), anchorObj)
@@ -274,7 +328,6 @@ local function gainXp(amount)
     if xpLvlLbl and xpLvlLbl:IsA("TextLabel") then xpLvlLbl.Text = "lv. " .. tostring(xpLevel) end
 end
 
--- Category Tab Catalog (Food / Swords / Boosts — reads real uploaded Asset_* attributes from MeshForge!)
 local function getAsset(k) return gui:GetAttribute("Asset_" .. k) or "" end
 local tabCatalog = {
     tab_food = {
@@ -331,15 +384,27 @@ local function switchStoreCategory(tabName)
             cs.Scale = 0.90
             task.delay((i - 1) * 0.03, function()
                 if card.Parent then
-                    TweenService:Create(cs, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.0 }):Play()
+                    tweenScale(cs, 1.0, 0.22, Enum.EasingStyle.Back)
                 end
             end)
         end
     end
 end
 
--- Interactive 6-Slot Hotbar
 local hotbarSlots = {}
+local function selectHotbar(i)
+    selectedHotbar = i
+    for idx, s in ipairs(hotbarSlots) do
+        local g = s:FindFirstChildOfClass("UIGradient")
+        if g then
+            g.Color = (idx == i)
+                and ColorSequence.new(Color3.fromRGB(124, 240, 38), Color3.fromRGB(30, 184, 12))
+                or ColorSequence.new(Color3.fromRGB(200, 210, 222), Color3.fromRGB(134, 146, 162))
+        end
+        local sc = s:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", s)
+        tweenScale(sc, (idx == i) and 1.10 or 1.0, 0.18, Enum.EasingStyle.Back)
+    end
+end
 for i = 1, 6 do
     local sl = root:FindFirstChild("hotbar_slot_" .. tostring(i), true)
     if sl and sl:IsA("GuiObject") then
@@ -347,23 +412,22 @@ for i = 1, 6 do
         sl.Active = true
         sl.InputBegan:Connect(function(inp)
             if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-                selectedHotbar = i
-                for idx, s in ipairs(hotbarSlots) do
-                    local g = s:FindFirstChildOfClass("UIGradient")
-                    if g then
-                        g.Color = (idx == i)
-                            and ColorSequence.new(Color3.fromRGB(124, 240, 38), Color3.fromRGB(30, 184, 12))
-                            or ColorSequence.new(Color3.fromRGB(200, 210, 222), Color3.fromRGB(134, 146, 162))
-                    end
-                    local sc = s:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", s)
-                    TweenService:Create(sc, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = (idx == i) and 1.10 or 1.0 }):Play()
-                end
+                selectHotbar(i)
             end
         end)
     end
 end
 
--- Wire Store Nav, +, Buy & Category Tabs
+local numKeys = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four, Enum.KeyCode.Five, Enum.KeyCode.Six }
+table.insert(cleanupConns, UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    for i, kc in ipairs(numKeys) do
+        if input.KeyCode == kc and hotbarSlots[i] then
+            selectHotbar(i)
+        end
+    end
+end))
+
 events.TabChanged.Event:Connect(function(tname)
     switchStoreCategory(string.lower(tname))
 end)
@@ -392,11 +456,15 @@ events.ActionTriggered.Event:Connect(function(aname)
         end
     end
 end)
+"#;
 
--- Modal Open / Close with CanvasGroup Fade + Back.Out Pop + Staggered Card Cascade + Optional Blur
+const UI_ANIMATOR_CORE_BOTTOM: &str = r#"
+-- Modal Open / Close with Declarative Open Tween + Staggered Card Cascade + Optional Blur
 local isModal = gui:GetAttribute("IsModal") ~= false
 local isOpen = true
 local backdrop = gui:FindFirstChild("ModalBackdrop")
+local modalFrame = root:FindFirstChild("store_modal_frame", true)
+local hasHudDock = root:FindFirstChild("hotbar_slot_1", true) ~= nil
 local modalScale = modalFrame and (modalFrame:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", modalFrame)) or rootScale
 local function setOpen(openState)
     isOpen = openState
@@ -407,14 +475,8 @@ local function setOpen(openState)
     local targetBase = (hasHudDock and modalFrame) and 1.0 or base
     if openState then
         if backdrop and backdrop:IsA("GuiObject") then backdrop.Visible = isModal end
-        targetPanel.Visible = true
         for _, tb in ipairs(tabButtons) do if hasHudDock then tb.Visible = true end end
-        targetScale.Scale = targetBase * 0.92
-        if targetPanel:IsA("CanvasGroup") then
-            targetPanel.GroupTransparency = 1
-            TweenService:Create(targetPanel, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
-        end
-        TweenService:Create(targetScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = targetBase }):Play()
+        playOpenTween(targetPanel, targetScale, targetBase, true)
         if isModal then
             if not blur then
                 blur = Instance.new("BlurEffect")
@@ -424,24 +486,19 @@ local function setOpen(openState)
             end
             TweenService:Create(blur, TweenInfo.new(0.25), { Size = 10 }):Play()
         end
-        -- Staggered card entrance cascade
         for i, entry in ipairs(cascadeCards) do
             if i <= 20 then
                 entry.scale.Scale = 0.92
                 task.delay(i * 0.025, function()
                     if entry.obj.Parent then
-                        TweenService:Create(entry.scale, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1.0 }):Play()
+                        tweenScale(entry.scale, 1.0, 0.24, Enum.EasingStyle.Back)
                     end
                 end)
             end
         end
     else
         if isModal and blur then TweenService:Create(blur, TweenInfo.new(0.18), { Size = 0 }):Play() end
-        if targetPanel:IsA("CanvasGroup") then
-            TweenService:Create(targetPanel, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { GroupTransparency = 1 }):Play()
-        end
-        local tw = TweenService:Create(targetScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = targetBase * 0.92 })
-        tw:Play()
+        local tw = playOpenTween(targetPanel, targetScale, targetBase, false)
         tw.Completed:Connect(function()
             if not isOpen then
                 if backdrop and backdrop:IsA("GuiObject") then backdrop.Visible = false end
@@ -458,34 +515,18 @@ gui:GetAttributeChangedSignal("Open"):Connect(function()
 end)
 task.defer(function() setOpen(true) end)
 
--- Press G to toggle Store Open/Close, or keys 1-6 to switch Hotbar slot!
-local numKeys = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four, Enum.KeyCode.Five, Enum.KeyCode.Six }
-local inputConn = UserInputService.InputBegan:Connect(function(input, gp)
+-- Press G to toggle modal Open/Close
+table.insert(cleanupConns, UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if isModal and input.KeyCode == Enum.KeyCode.G then
         gui:SetAttribute("Open", not isOpen)
     end
-    for i, kc in ipairs(numKeys) do
-        if input.KeyCode == kc and hotbarSlots[i] then
-            selectedHotbar = i
-            for idx, s in ipairs(hotbarSlots) do
-                local g = s:FindFirstChildOfClass("UIGradient")
-                if g then
-                    g.Color = (idx == i)
-                        and ColorSequence.new(Color3.fromRGB(124, 240, 38), Color3.fromRGB(30, 184, 12))
-                        or ColorSequence.new(Color3.fromRGB(200, 210, 222), Color3.fromRGB(134, 146, 162))
-                end
-                local sc = s:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", s)
-                TweenService:Create(sc, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = (idx == i) and 1.10 or 1.0 }):Play()
-            end
-        end
-    end
-end)
+end))
 
 -- 60 FPS Ambient Juice Loop (skips work when closed/hidden; cleans up on Destroy)
 local t = 0
 local nextShine = 2.2
-local renderConn = RunService.RenderStepped:Connect(function(dt)
+table.insert(cleanupConns, RunService.RenderStepped:Connect(function(dt)
     if not gui.Parent or not root.Visible then return end
     t += dt
     for _, grad in ipairs(rainbows) do
@@ -514,11 +555,12 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
             end)
         end
     end
-end)
+end))
 
 gui.Destroying:Connect(function()
-    if renderConn then renderConn:Disconnect() end
-    if inputConn then inputConn:Disconnect() end
+    for _, c in ipairs(cleanupConns) do
+        if c and c.Connected then c:Disconnect() end
+    end
     if isModal then
         local blur = Lighting:FindFirstChild("MeshForgeUIBlur")
         if blur then blur:Destroy() end

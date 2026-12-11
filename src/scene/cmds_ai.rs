@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::math::{Mat4, Vec3};
+use crate::math::{mat4_to_quat_trans, quat_from_two_vecs, quat_mul, quat_to_euler_deg, Mat4, Vec3};
 use crate::textures::TextureRecipe;
 use super::eval::{fmt_f, parse_vec3};
 use super::{MaterialDef, SceneEngine, SceneObject};
@@ -115,8 +115,8 @@ impl SceneEngine {
         o1 - o0
     }
 
-    /// Ray-cast from outside `obj_id`'s world AABB along `-dir` to find exact outer surface contact point + offset.
-    fn raycast_surface_anchor(&self, obj_id: &str, dir_raw: Vec3, offset: f32) -> Option<[f32; 3]> {
+    /// Ray-cast from outside `obj_id`'s world AABB along `-dir` to find exact outer surface contact point + outward normal.
+    fn raycast_surface_hit(&self, obj_id: &str, dir_raw: Vec3, offset: f32) -> Option<([f32; 3], Vec3)> {
         let obj = self.state.objects.iter().find(|o| o.id == obj_id)?;
         let (mn, mx) = obj_world_aabb(self, obj_id)?;
         let center = (mn + mx) * 0.5;
@@ -158,81 +158,245 @@ impl SceneEngine {
             }
         }
         if best_t < f32::MAX {
-            Some((ro + rd * best_t + best_n * offset).to_arr())
+            Some(((ro + rd * best_t + best_n * offset).to_arr(), best_n))
         } else {
-            Some((center + dir * (radius + offset)).to_arr())
+            Some(((center + dir * (radius + offset)).to_arr(), dir))
         }
     }
 
-    /// Resolve `x,y,z`, `@obj.top+dx,dy,dz`, `@obj.frac(fx,fy,fz)`, `@surf(obj,nx,ny,nz[,off])`, or `@bone(rig:bone[,dx,dy,dz])`.
-    pub(super) fn resolve_pos_expr(&self, raw: &str) -> [f32; 3] {
+    /// Ray-cast from outside `obj_id`'s world AABB along `-dir` to find exact outer surface contact point + offset.
+    fn raycast_surface_anchor(&self, obj_id: &str, dir_raw: Vec3, offset: f32) -> Option<[f32; 3]> {
+        self.raycast_surface_hit(obj_id, dir_raw, offset).map(|(p, _)| p)
+    }
+
+    /// Strictly resolve `x,y,z`, `@socket[+/-dx,dy,dz]`, `@obj.top+dx,dy,dz`, `@obj.frac(fx,fy,fz)`,
+    /// `@surf(obj,nx,ny,nz[,off])`, or `@bone(rig:bone[,dx,dy,dz])`. Returns `Err` on unknown anchor/typo.
+    pub(super) fn try_resolve_pos_expr(&self, raw: &str) -> Result<[f32; 3], String> {
         let s = raw.trim().trim_start_matches('@');
+        if s.is_empty() {
+            return Err("empty position expression".into());
+        }
         // `@surf(obj, nx,ny,nz[,offset])`
         if let Some(inner) = s.strip_prefix("surf(").and_then(|r| r.strip_suffix(')')) {
             let parts: Vec<&str> = inner.split(',').map(|x| x.trim()).collect();
-            if parts.len() >= 4 {
-                let dir = Vec3::new(
-                    parts[1].parse().unwrap_or(0.0),
-                    parts[2].parse().unwrap_or(0.0),
-                    parts[3].parse().unwrap_or(1.0),
-                );
-                let off = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
-                if let Some(hit) = self.raycast_surface_anchor(parts[0], dir, off) {
-                    return hit;
-                }
+            if parts.len() < 4 {
+                return Err(format!("invalid @surf(...) syntax '{}': expected @surf(obj,nx,ny,nz[,off])", s));
             }
+            let dir = Vec3::new(
+                parts[1].parse().unwrap_or(0.0),
+                parts[2].parse().unwrap_or(0.0),
+                parts[3].parse().unwrap_or(1.0),
+            );
+            let off = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+            return self
+                .raycast_surface_anchor(parts[0], dir, off)
+                .ok_or_else(|| format!("unknown @surf target object '{}'", parts[0]));
         }
         // `@bone(rig:bone[,dx,dy,dz])`
         if let Some(inner) = s.strip_prefix("bone(").and_then(|r| r.strip_suffix(')')) {
             let parts: Vec<&str> = inner.split(',').map(|x| x.trim()).collect();
-            if let Some((rid, bname)) = parts.first().and_then(|p| p.split_once(':')) {
-                if let Some(rig) = self.state.rigs.get(rid) {
-                    let clip = self.active_clip();
-                    let poses = rig.compute_pose_matrices(clip, self.state.timeline.time);
-                    if let Some(bi) = rig.bone_index(bname) {
-                        let bm = poses.0.get(bi).copied().unwrap_or_else(crate::math::Mat4::identity);
-                        let p = bm.transform_point(Vec3::ZERO);
-                        let off = Vec3::new(
-                            parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0),
-                            parts.get(2).and_then(|v| v.parse().ok()).unwrap_or(0.0),
-                            parts.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.0),
-                        );
-                        return (p + off).to_arr();
-                    }
-                }
-            }
+            let Some((rid, bname)) = parts.first().and_then(|p| p.split_once(':')) else {
+                return Err(format!("invalid @bone(...) syntax '{}': expected @bone(rig:bone[,dx,dy,dz])", s));
+            };
+            let rig = self
+                .state
+                .rigs
+                .get(rid)
+                .ok_or_else(|| format!("unknown rig '{}' in '@{}'", rid, s))?;
+            let bi = rig
+                .bone_index(bname)
+                .ok_or_else(|| format!("unknown bone '{}' on rig '{}' in '@{}'", bname, rid, s))?;
+            let clip = self.active_clip();
+            let poses = rig.compute_pose_matrices(clip, self.state.timeline.time);
+            let bm = poses.0.get(bi).copied().unwrap_or_else(Mat4::identity);
+            let p = bm.transform_point(Vec3::ZERO);
+            let off = Vec3::new(
+                parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                parts.get(2).and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                parts.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.0),
+            );
+            return Ok((p + off).to_arr());
         }
+        // `@obj.side[+/-dx,dy,dz]` or `@obj.frac(fx,fy,fz)[+/-dx,dy,dz]`
         if let Some(dot) = s.find('.') {
             let obj_id = &s[..dot];
             if !obj_id.is_empty()
                 && (obj_id.as_bytes()[0].is_ascii_alphabetic() || obj_id.starts_with('_'))
                 && obj_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             {
-                if let Some((mn, mx)) = obj_world_aabb(self, obj_id) {
-                    let after = &s[dot + 1..];
-                    // `@obj.frac(fx,fy,fz)` proportional AABB anchor
-                    if let Some(inner) = after.strip_prefix("frac(").and_then(|r| r.strip_suffix(')')) {
+                let Some((mn, mx)) = obj_world_aabb(self, obj_id) else {
+                    return Err(format!("unknown anchor object '{}' in '@{}'", obj_id, s));
+                };
+                let after = &s[dot + 1..];
+                if let Some(frac_rest) = after.strip_prefix("frac(") {
+                    if let Some(close_idx) = frac_rest.find(')') {
+                        let inner = &frac_rest[..close_idx];
+                        let tail = &frac_rest[close_idx + 1..];
                         let f = parse_vec3(inner);
-                        return [
+                        let base = Vec3::new(
                             mn.x + (mx.x - mn.x) * f[0],
                             mn.y + (mx.y - mn.y) * f[1],
                             mn.z + (mx.z - mn.z) * f[2],
-                        ];
+                        );
+                        let off = if let Some(rest_off) = tail.strip_prefix('+') {
+                            Vec3::from_arr(parse_vec3(rest_off))
+                        } else if let Some(rest_off) = tail.strip_prefix('-') {
+                            let o = Vec3::from_arr(parse_vec3(rest_off));
+                            Vec3::new(-o.x, -o.y, -o.z)
+                        } else {
+                            Vec3::ZERO
+                        };
+                        return Ok((base + off).to_arr());
                     }
-                    let (side, off) = if let Some(p) = after.find('+') {
-                        (&after[..p], Vec3::from_arr(parse_vec3(&after[p + 1..])))
-                    } else if let Some(p) = after.find('-') {
-                        let o = Vec3::from_arr(parse_vec3(&after[p + 1..]));
-                        (&after[..p], Vec3::new(-o.x, -o.y, -o.z))
-                    } else {
-                        (after, Vec3::ZERO)
-                    };
-                    let base = aabb_anchor_point(mn, mx, &side.to_lowercase());
-                    return (base + off).to_arr();
+                    return Err(format!("invalid @obj.frac(...) anchor '@{}'", s));
+                }
+                let (side, off) = if let Some(p) = after.find('+') {
+                    (&after[..p], Vec3::from_arr(parse_vec3(&after[p + 1..])))
+                } else if let Some(p) = after.find('-') {
+                    let o = Vec3::from_arr(parse_vec3(&after[p + 1..]));
+                    (&after[..p], Vec3::new(-o.x, -o.y, -o.z))
+                } else {
+                    (after, Vec3::ZERO)
+                };
+                let side_l = side.to_lowercase();
+                if !matches!(
+                    side_l.as_str(),
+                    "top" | "+y" | "bottom" | "bot" | "-y" | "right" | "+x" | "left" | "-x"
+                        | "front" | "+z" | "back" | "-z" | "center" | "mid" | "c"
+                ) {
+                    return Err(format!("unknown anchor side '{}' on '{}' in '@{}'", side, obj_id, s));
+                }
+                let base = aabb_anchor_point(mn, mx, &side_l);
+                return Ok((base + off).to_arr());
+            }
+        }
+        // Named socket / rig:bone / bare object ID anchor: `@socket[+/-dx,dy,dz]`
+        if s.as_bytes()[0].is_ascii_alphabetic() || s.starts_with('_') {
+            let (base_id, off) = if let Some(p) = s.find('+') {
+                (&s[..p], Vec3::from_arr(parse_vec3(&s[p + 1..])))
+            } else if let Some(p) = s.find('-') {
+                let o = Vec3::from_arr(parse_vec3(&s[p + 1..]));
+                (&s[..p], Vec3::new(-o.x, -o.y, -o.z))
+            } else {
+                (s, Vec3::ZERO)
+            };
+            if self.state.sockets.iter().any(|sk| sk.id == base_id) {
+                if let Some(wp) = self.resolve_anchor_world_pos_at(base_id, self.state.timeline.time) {
+                    return Ok((wp + off).to_arr());
+                }
+            }
+            if base_id.contains(':') {
+                if let Some(wp) = self.resolve_anchor_world_pos_at(base_id, self.state.timeline.time) {
+                    return Ok((wp + off).to_arr());
+                }
+            }
+            if let Some((mn, mx)) = obj_world_aabb(self, base_id) {
+                let c = (mn + mx) * 0.5;
+                return Ok((c + off).to_arr());
+            }
+            return Err(format!("unknown anchor/socket '{}' in '@{}'", base_id, s));
+        }
+        // Numeric `x,y,z`
+        let parsed: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if parsed.is_empty() {
+            return Err(format!("invalid position expression '{}'", raw));
+        }
+        Ok([
+            parsed[0],
+            parsed.get(1).copied().unwrap_or(0.0),
+            parsed.get(2).copied().unwrap_or(0.0),
+        ])
+    }
+
+    /// Resolve `x,y,z`, `@socket`, `@obj.top+dx,dy,dz`, `@obj.frac(fx,fy,fz)`, `@surf(obj,nx,ny,nz[,off])`, or `@bone(rig:bone[,dx,dy,dz])`.
+    pub(super) fn resolve_pos_expr(&self, raw: &str) -> [f32; 3] {
+        self.try_resolve_pos_expr(raw)
+            .unwrap_or_else(|_| parse_vec3(raw.trim().trim_start_matches('@')))
+    }
+
+    // `attach_surface <obj|pat> on <target> dir=nx,ny,nz [off=0] [parent=1] [axis=y|z|-z]`
+    pub(super) fn cmd_attach_surface(&mut self, args: &[String]) -> Result<(), String> {
+        let obj_pat = args
+            .first()
+            .ok_or("usage: attach_surface <obj> on <target> dir=nx,ny,nz [off=0 parent=1]")?;
+        let mut idx = 1usize;
+        if args.get(idx).map(|s| s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("to")).unwrap_or(false) {
+            idx += 1;
+        }
+        let target_id = args
+            .get(idx)
+            .ok_or("usage: attach_surface <obj> on <target> dir=nx,ny,nz [off=0 parent=1]")?
+            .clone();
+        idx += 1;
+        let mut dir = Vec3::new(0.0, 0.0, 1.0);
+        let mut off = 0.0f32;
+        let mut do_parent = true;
+        let mut local_axis = Vec3::new(0.0, 1.0, 0.0);
+        for tok in args.get(idx..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "dir" | "d" | "n" | "normal" => dir = Vec3::from_arr(parse_vec3(v)),
+                    "off" | "offset" => off = v.parse::<f32>().unwrap_or(0.0),
+                    "parent" | "par" => do_parent = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "axis" | "up" => {
+                        local_axis = match v.to_lowercase().as_str() {
+                            "x" | "+x" => Vec3::new(1.0, 0.0, 0.0),
+                            "-x" => Vec3::new(-1.0, 0.0, 0.0),
+                            "-y" => Vec3::new(0.0, -1.0, 0.0),
+                            "z" | "+z" => Vec3::new(0.0, 0.0, 1.0),
+                            "-z" => Vec3::new(0.0, 0.0, -1.0),
+                            _ => Vec3::new(0.0, 1.0, 0.0),
+                        };
+                    }
+                    _ => {}
+                }
+            } else if tok.contains(',') {
+                dir = Vec3::from_arr(parse_vec3(tok));
+            }
+        }
+        let (hit_w, norm_w) = self
+            .raycast_surface_hit(&target_id, dir, off)
+            .ok_or_else(|| format!("attach_surface target '{}' not found", target_id))?;
+        let q_world = quat_from_two_vecs(local_axis, norm_w);
+        let idxs = self.matching_indices(obj_pat);
+        if idxs.is_empty() {
+            return Err(format!("attach_surface object '{}' not found", obj_pat));
+        }
+        let target_wm = self.world_matrix(&target_id);
+        let target_inv = target_wm.inverse();
+        let (target_q, _) = mat4_to_quat_trans(target_wm);
+        let inv_target_q = [-target_q[0], -target_q[1], -target_q[2], target_q[3]];
+
+        for oi in idxs {
+            let obj_id = self.state.objects[oi].id.clone();
+            if obj_id == target_id {
+                continue;
+            }
+            if do_parent {
+                let local_p = target_inv.transform_point(Vec3::from_arr(hit_w)).to_arr();
+                let local_q = quat_mul(inv_target_q, q_world);
+                let obj = &mut self.state.objects[oi];
+                obj.parent = Some(target_id.clone());
+                obj.pos = local_p;
+                obj.rot = quat_to_euler_deg(local_q);
+            } else {
+                let existing_par = self.state.objects[oi].parent.clone();
+                if let Some(pid) = existing_par {
+                    let p_wm = self.world_matrix(&pid);
+                    let p_inv = p_wm.inverse();
+                    let (pq, _) = mat4_to_quat_trans(p_wm);
+                    let inv_pq = [-pq[0], -pq[1], -pq[2], pq[3]];
+                    let obj = &mut self.state.objects[oi];
+                    obj.pos = p_inv.transform_point(Vec3::from_arr(hit_w)).to_arr();
+                    obj.rot = quat_to_euler_deg(quat_mul(inv_pq, q_world));
+                } else {
+                    let obj = &mut self.state.objects[oi];
+                    obj.pos = hit_w;
+                    obj.rot = quat_to_euler_deg(q_world);
                 }
             }
         }
-        parse_vec3(s)
+        Ok(())
     }
 
     pub(super) fn matching_indices(&self, pattern: &str) -> Vec<usize> {
@@ -515,7 +679,7 @@ impl SceneEngine {
         let mut center = [0.0f32, src.pos[1], 0.0];
         let mut radius = (src.pos[0].hypot(src.pos[2])).max(1.2);
         for tok in args.get(2..).unwrap_or(&[]) {
-            if let Some(rest) = tok.strip_prefix('@') { center = self.resolve_pos_expr(rest); }
+            if let Some(rest) = tok.strip_prefix('@') { center = self.try_resolve_pos_expr(rest)?; }
             else if let Some((k, v)) = tok.split_once('=') {
                 if k == "r" || k == "rad" || k == "radius" { radius = v.parse::<f32>().unwrap_or(radius).max(0.0); }
             } else if let Ok(v) = tok.parse::<f32>() {

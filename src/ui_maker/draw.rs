@@ -1,5 +1,8 @@
 // Pure-Rust 2D Figma-Style Game UI Canvas & Core Compositor (0 external deps)
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use crate::math::lerp_f32;
 use crate::textures::hex_to_rgb;
 
@@ -12,12 +15,43 @@ pub(super) struct RenderedIcon {
     pub w: u32,
     pub h: u32,
     pub rgba: Vec<u8>,
+    pub bbox: Option<(usize, usize, usize, usize)>,
+}
+
+impl RenderedIcon {
+    pub(super) fn from_rgba(w: u32, h: u32, rgba: Vec<u8>) -> Self {
+        let (iw, ih) = (w as usize, h as usize);
+        let mut bbox = None;
+        if iw > 0 && ih > 0 && rgba.len() >= iw * ih * 4 {
+            let (mut min_x, mut min_y, mut max_x, mut max_y) = (iw, ih, 0usize, 0usize);
+            for y in 0..ih {
+                let row = y * iw;
+                for x in 0..iw {
+                    if rgba[(row + x) * 4 + 3] > 16 {
+                        if x < min_x { min_x = x; }
+                        if y < min_y { min_y = y; }
+                        if x > max_x { max_x = x; }
+                        if y > max_y { max_y = y; }
+                    }
+                }
+            }
+            if min_x <= max_x && min_y <= max_y {
+                bbox = Some((min_x, min_y, max_x, max_y));
+            }
+        }
+        Self { w, h, rgba, bbox }
+    }
+
+    pub(super) fn empty() -> Self {
+        Self { w: 1, h: 1, rgba: vec![0, 0, 0, 0], bbox: None }
+    }
 }
 
 pub(super) struct Canvas {
     pub w: usize,
     pub h: usize,
     pub px: Vec<u8>,
+    pub clip: Option<(i32, i32, i32, i32)>,
 }
 
 impl Canvas {
@@ -30,19 +64,36 @@ impl Canvas {
             px[p + 2] = bg[2];
             px[p + 3] = 255;
         }
-        Self { w, h, px }
+        Self { w, h, px, clip: None }
+    }
+
+    #[inline]
+    pub(super) fn set_clip(&mut self, rect: Option<(i32, i32, i32, i32)>) {
+        self.clip = rect;
+    }
+
+    #[inline]
+    pub(super) fn effective_bounds(&self) -> (i32, i32, i32, i32) {
+        let (w, h) = (self.w as i32, self.h as i32);
+        match self.clip {
+            Some((x0, y0, x1, y1)) => (x0.max(0), y0.max(0), x1.min(w), y1.min(h)),
+            None => (0, 0, w, h),
+        }
     }
 
     #[inline]
     pub(super) fn put(&mut self, x: i32, y: i32, rgb: [u8; 3]) {
-        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 { return; }
+        let (cx0, cy0, cx1, cy1) = self.effective_bounds();
+        if x < cx0 || y < cy0 || x >= cx1 || y >= cy1 { return; }
         let i = (y as usize * self.w + x as usize) * 4;
         self.px[i] = rgb[0]; self.px[i + 1] = rgb[1]; self.px[i + 2] = rgb[2]; self.px[i + 3] = 255;
     }
 
     #[inline]
     pub(super) fn blend(&mut self, x: i32, y: i32, rgb: [u8; 3], a: f32) {
-        if a <= 0.001 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 { return; }
+        if a <= 0.001 { return; }
+        let (cx0, cy0, cx1, cy1) = self.effective_bounds();
+        if x < cx0 || y < cy0 || x >= cx1 || y >= cy1 { return; }
         let i = (y as usize * self.w + x as usize) * 4;
         let aa = a.clamp(0.0, 1.0);
         let inv = 1.0 - aa;
@@ -53,8 +104,9 @@ impl Canvas {
     }
 
     pub(super) fn fill_rect(&mut self, x0: i32, y0: i32, rw: i32, rh: i32, rgb: [u8; 3]) {
-        let (sx, sy) = (x0.max(0), y0.max(0));
-        let (ex, ey) = ((x0 + rw).min(self.w as i32), (y0 + rh).min(self.h as i32));
+        let (cx0, cy0, cx1, cy1) = self.effective_bounds();
+        let (sx, sy) = (x0.max(cx0), y0.max(cy0));
+        let (ex, ey) = ((x0 + rw).min(cx1), (y0 + rh).min(cy1));
         for y in sy..ey {
             let row = y as usize * self.w;
             for x in sx..ex {
@@ -65,8 +117,9 @@ impl Canvas {
     }
 
     pub(super) fn fill_rect_alpha(&mut self, x0: i32, y0: i32, rw: i32, rh: i32, rgb: [u8; 3], a: f32) {
-        let (sx, sy) = (x0.max(0), y0.max(0));
-        let (ex, ey) = ((x0 + rw).min(self.w as i32), (y0 + rh).min(self.h as i32));
+        let (cx0, cy0, cx1, cy1) = self.effective_bounds();
+        let (sx, sy) = (x0.max(cx0), y0.max(cy0));
+        let (ex, ey) = ((x0 + rw).min(cx1), (y0 + rh).min(cy1));
         for y in sy..ey {
             for x in sx..ex { self.blend(x, y, rgb, a); }
         }
@@ -105,6 +158,11 @@ impl Canvas {
 
 pub(super) fn y0_center_styled(y: i32, h: i32, sc: i32, font_style: &str) -> i32 {
     let text_h = super::font::text_visual_h(sc, font_style);
+    y + (h - text_h) / 2
+}
+
+pub(super) fn y0_center_px(y: i32, h: i32, px_h: f32, font_style: &str) -> i32 {
+    let text_h = super::font::text_visual_h_px(px_h, font_style);
     y + (h - text_h) / 2
 }
 
@@ -228,15 +286,7 @@ pub(super) fn composite_icon_rect(
 ) {
     let (iw, ih) = (icon.w as usize, icon.h as usize);
     if iw == 0 || ih == 0 || icon.rgba.len() < iw * ih * 4 { return; }
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (iw, ih, 0usize, 0usize);
-    for y in 0..ih {
-        for x in 0..iw {
-            if icon.rgba[(y * iw + x) * 4 + 3] > 16 {
-                min_x = min_x.min(x); min_y = min_y.min(y); max_x = max_x.max(x); max_y = max_y.max(y);
-            }
-        }
-    }
-    if min_x > max_x || min_y > max_y { return; }
+    let Some((min_x, min_y, max_x, max_y)) = icon.bbox else { return; };
 
     let bw = (max_x - min_x + 1) as f32;
     let bh = (max_y - min_y + 1) as f32;
@@ -390,8 +440,9 @@ pub(super) struct RectStyle<'a> {
 pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, st: &RectStyle<'_>) {
     let bw = st.stroke_px.max(2);
     let alpha = st.opacity.clamp(0.05, 1.0);
+    let rad = if st.skew_px != 0 { 0.0 } else { st.radius.min(rw / 2).min(rh / 2).max(0) as f32 };
     if st.blur_px > 0 {
-        blur_region(canvas, x0, y0, rw, rh, st.blur_px);
+        blur_region(canvas, x0, y0, rw, rh, st.blur_px, rad);
     }
     if st.radius <= 0 && st.pattern.is_empty() && st.stroke_px <= 2 && st.skew_px == 0
         && !st.glossy && alpha >= 0.99 && st.blur_px == 0 && st.grad_angle.abs() < 0.5 && !st.shine && !st.brackets
@@ -399,7 +450,6 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
         draw_panel_box(canvas, x0, y0, rw, rh, st.top, st.bot, st.border, st.corner, st.cut, st.show_glow, false);
         return;
     }
-    let rad = if st.skew_px != 0 { 0.0 } else { st.radius.min(rw / 2).min(rh / 2).max(0) as f32 };
     let hw = rw as f32 * 0.5;
     let hh = rh as f32 * 0.5;
     let c = st.cut.min(rw.min(rh) / 3).max(0);
@@ -521,13 +571,13 @@ fn draw_footer(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, ft: &UiF
 }
 
 pub(super) fn compose_ui_document(
-    spec: &UiGridSpec, card_icons: &[RenderedIcon], layer_icons: &[Option<RenderedIcon>],
+    spec: &UiGridSpec, card_icons: &[Arc<RenderedIcon>], layer_icons: &[Option<Arc<RenderedIcon>>],
 ) -> (u32, u32, Vec<u8>) {
     compose_ui_document_at(spec, card_icons, layer_icons, 0.0)
 }
 
 pub(super) fn compose_ui_document_at(
-    spec: &UiGridSpec, card_icons: &[RenderedIcon], layer_icons: &[Option<RenderedIcon>], anim_t: f32,
+    spec: &UiGridSpec, card_icons: &[Arc<RenderedIcon>], layer_icons: &[Option<Arc<RenderedIcon>>], anim_t: f32,
 ) -> (u32, u32, Vec<u8>) {
     let cols = spec.cols.clamp(1, 12) as i32;
     let cw = spec.cell_w.clamp(96, 512) as i32;
@@ -629,9 +679,39 @@ pub(super) fn compose_ui_document_at(
         }
     }
 
+    let id_to_idx: HashMap<&str, usize> = spec
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (l.id.as_str(), i))
+        .collect();
+
     for (idx, layer) in spec.layers.iter().enumerate() {
-        let icon_opt = layer_icons.get(idx).and_then(|o| o.as_ref());
+        // Intersect ancestor scissor rects for any parent with `clip_children == true`
+        let mut clip_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut cur_pid = layer.parent_id.as_deref();
+        for _ in 0..16 {
+            let Some(pid) = cur_pid else { break; };
+            let Some(&pidx) = id_to_idx.get(pid) else { break; };
+            let parent = &spec.layers[pidx];
+            if parent.clip_children {
+                let pr = (parent.x, parent.y, parent.x + parent.w, parent.y + parent.h);
+                clip_rect = Some(match clip_rect {
+                    Some((x0, y0, x1, y1)) => (x0.max(pr.0), y0.max(pr.1), x1.min(pr.2), y1.min(pr.3)),
+                    None => pr,
+                });
+            }
+            cur_pid = parent.parent_id.as_deref();
+        }
+        if let Some((x0, y0, x1, y1)) = clip_rect {
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+        }
+        canvas.set_clip(clip_rect);
+        let icon_opt = layer_icons.get(idx).and_then(|o| o.as_deref());
         draw_freeform_layer(&mut canvas, layer, icon_opt, &spec.theme, anim_t);
+        canvas.set_clip(None);
     }
 
     (total_w as u32, total_h as u32, canvas.px)

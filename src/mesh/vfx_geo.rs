@@ -1,4 +1,4 @@
-use crate::math::{Vec2, Vec3};
+use crate::math::{quat_from_two_vecs, quat_rotate_vec3, Vec2, Vec3};
 use super::Mesh;
 use super::primitives::*;
 use super::shapes::*;
@@ -143,25 +143,43 @@ pub fn make_vfx_ribbon(pts: &[Vec3], width: f32, twist_deg: f32) -> Mesh {
     let n = pts.len();
     let half_w = width.max(0.02) * 0.5;
     let twist = twist_deg.to_radians();
+    // Parallel-transport (Bishop) frame propagation eliminates vertical pinch/flip singularities
+    let raw_t0 = pts[1] - pts[0];
+    let mut prev_t = if raw_t0.len_sq() > 1e-8 { raw_t0.norm() } else { Vec3::new(0.0, 0.0, 1.0) };
+    let init_ref = if prev_t.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+    let mut base_side = prev_t.cross(init_ref).norm();
+
     for i in 0..n {
         let u = i as f32 / (n - 1) as f32;
-        let tangent = if i == 0 {
-            (pts[1] - pts[0]).norm()
+        let raw_t = if i == 0 {
+            pts[1] - pts[0]
         } else if i + 1 == n {
-            (pts[n - 1] - pts[n - 2]).norm()
+            pts[n - 1] - pts[n - 2]
         } else {
-            (pts[i + 1] - pts[i - 1]).norm()
+            pts[i + 1] - pts[i - 1]
         };
-        let up_ref = if tangent.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
-        let mut side = tangent.cross(up_ref).norm();
-        let mut normal = side.cross(tangent).norm();
-        if twist.abs() > 1e-4 {
-            let (st, ct) = ((u - 0.5) * twist).sin_cos();
-            let ns = side * ct + normal * st;
-            let nn = normal * ct - side * st;
-            side = ns;
-            normal = nn;
+        let tangent = if raw_t.len_sq() > 1e-8 { raw_t.norm() } else { prev_t };
+        if i > 0 {
+            if prev_t.cross(tangent).len_sq() > 1e-10 {
+                let dq = quat_from_two_vecs(prev_t, tangent);
+                base_side = quat_rotate_vec3(dq, base_side);
+            }
+            base_side = base_side - tangent * base_side.dot(tangent);
+            base_side = if base_side.len_sq() > 1e-8 {
+                base_side.norm()
+            } else {
+                let fb = if tangent.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+                tangent.cross(fb).norm()
+            };
+            prev_t = tangent;
         }
+        let base_normal = base_side.cross(tangent).norm();
+        let (side, normal) = if twist.abs() > 1e-4 {
+            let (st, ct) = ((u - 0.5) * twist).sin_cos();
+            (base_side * ct + base_normal * st, base_normal * ct - base_side * st)
+        } else {
+            (base_side, base_normal)
+        };
         // Taper tail smoothly to 0 and keep head crisp
         let taper = (u.powf(0.55) * (1.0 - (u - 0.96).max(0.0) * 12.0)).clamp(0.06, 1.0);
         let w = half_w * taper;

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::math::lerp_f32;
+use crate::math::{euler_deg_to_quat, lerp_f32, mat4_to_quat_trans, quat_mul, quat_rotate_vec3, Mat4, Vec3};
 use crate::textures::hex_to_rgb_f32;
 
 fn default_drag() -> f32 {
@@ -24,6 +24,8 @@ fn default_size_curve() -> String {
 pub struct EmitterDef {
     pub id: String,
     pub pos: [f32; 3],
+    #[serde(default)]
+    pub rot: [f32; 3],     // emitter Euler rotation in degrees (Rz * Ry * Rx)
     pub shape: String,     // point | sphere | cone | ring
     pub radius: f32,
     pub count: u32,        // max active particles
@@ -74,7 +76,7 @@ impl EmitterDef {
     pub fn template(id: &str, tpl: &str, pos: [f32; 3]) -> Self {
         let mut base = match tpl.to_lowercase().as_str() {
             "fire" | "flames" => Self {
-                id: id.into(), pos, shape: "cone".into(), radius: 0.35, count: 56,
+                id: id.into(), pos, rot: [0.0; 3], shape: "cone".into(), radius: 0.35, count: 56,
                 interval: 0.0, lifetime: 1.2, speed: 1.6, spread_deg: 24.0, gravity: 1.4,
                 size_start: 0.28, size_end: 0.04, c1: "#ffffcc".into(), c2: "#ff7711".into(),
                 c3: Some("#991100".into()),
@@ -83,7 +85,7 @@ impl EmitterDef {
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "auto".into(), size_curve: "pop".into(),
             },
             "smoke" => Self {
-                id: id.into(), pos, shape: "sphere".into(), radius: 0.3, count: 40,
+                id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.3, count: 40,
                 interval: 0.0, lifetime: 2.2, speed: 0.9, spread_deg: 35.0, gravity: 0.55,
                 size_start: 0.22, size_end: 0.72, c1: "#68707c".into(), c2: "#22262e".into(),
                 c3: None,
@@ -92,7 +94,7 @@ impl EmitterDef {
                 attractor: None, attract_strength: 0.0, drag: 0.8, stretch: 0.0, orient: "smoke".into(), size_curve: "bell".into(),
             },
             "charge" | "suction" | "gather" => Self {
-                id: id.into(), pos, shape: "sphere".into(), radius: 1.65, count: 72,
+                id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 1.65, count: 72,
                 interval: 0.0, lifetime: 0.95, speed: 0.35, spread_deg: 180.0, gravity: 0.0,
                 size_start: 0.14, size_end: 0.02, c1: "#ffffff".into(), c2: "#ff2255".into(),
                 c3: Some("#6600cc".into()),
@@ -101,7 +103,7 @@ impl EmitterDef {
                 attractor: None, attract_strength: 4.5, drag: 0.2, stretch: 2.6, orient: "vel".into(), size_curve: "pop".into(),
             },
             "magic" | "aura" | "vortex" => Self {
-                id: id.into(), pos, shape: "ring".into(), radius: 1.15, count: 64,
+                id: id.into(), pos, rot: [0.0; 3], shape: "ring".into(), radius: 1.15, count: 64,
                 interval: 0.0, lifetime: 1.8, speed: 0.85, spread_deg: 18.0, gravity: 0.4,
                 size_start: 0.14, size_end: 0.02, c1: "#ffffff".into(), c2: "#00f0ff".into(),
                 c3: Some("#7722ff".into()),
@@ -110,7 +112,7 @@ impl EmitterDef {
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "star".into(), size_curve: "bell".into(),
             },
             "burst" | "explosion" => Self {
-                id: id.into(), pos, shape: "sphere".into(), radius: 0.15, count: 72,
+                id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.15, count: 72,
                 interval: 1.4, lifetime: 1.1, speed: 3.8, spread_deg: 180.0, gravity: -4.2,
                 size_start: 0.16, size_end: 0.02, c1: "#ffffff".into(), c2: "#ffbb33".into(),
                 c3: Some("#ff2200".into()),
@@ -119,7 +121,7 @@ impl EmitterDef {
                 attractor: None, attract_strength: 0.0, drag: 2.2, stretch: 2.4, orient: "vel".into(), size_curve: "pop".into(),
             },
             "debris" | "shards" | "rocks" => Self {
-                id: id.into(), pos, shape: "sphere".into(), radius: 0.22, count: 28,
+                id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.22, count: 28,
                 interval: 1.6, lifetime: 1.35, speed: 3.1, spread_deg: 120.0, gravity: -6.8,
                 size_start: 0.13, size_end: 0.06, c1: "#9ea8b8".into(), c2: "#484e58".into(),
                 c3: None,
@@ -128,7 +130,7 @@ impl EmitterDef {
                 attractor: None, attract_strength: 0.0, drag: 0.3, stretch: 0.0, orient: "shard".into(), size_curve: "linear".into(),
             },
             "snow" | "dust" => Self {
-                id: id.into(), pos, shape: "ring".into(), radius: 2.2, count: 64,
+                id: id.into(), pos, rot: [0.0; 3], shape: "ring".into(), radius: 2.2, count: 64,
                 interval: 0.0, lifetime: 3.0, speed: 0.4, spread_deg: 25.0, gravity: -0.45,
                 size_start: 0.09, size_end: 0.07, c1: "#e8f4ff".into(), c2: "#99ccff".into(),
                 c3: None,
@@ -137,7 +139,7 @@ impl EmitterDef {
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "auto".into(), size_curve: "bell".into(),
             },
             _ => Self {
-                id: id.into(), pos, shape: "cone".into(), radius: 0.18, count: 56,
+                id: id.into(), pos, rot: [0.0; 3], shape: "cone".into(), radius: 0.18, count: 56,
                 interval: 1.2, lifetime: 1.0, speed: 2.6, spread_deg: 55.0, gravity: -4.8,
                 size_start: 0.11, size_end: 0.015, c1: "#ffffff".into(), c2: "#ff6600".into(),
                 c3: Some("#aa1100".into()),
@@ -182,27 +184,58 @@ fn srgb_lin(c: [f32; 3]) -> [f32; 3] {
     [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2)]
 }
 
-/// Multi-octave divergence-free 3D curl turbulence (organic swirling eddies for smoke/fire/magic)
-fn curl_offset_3d(x: f32, y: f32, z: f32, t: f32, seed: u32) -> [f32; 3] {
-    let s = (seed % 997) as f32 * 0.13;
-    let px = x * 1.35 + s + t * 0.72;
-    let py = y * 1.35 - s * 0.7 + t * 0.54;
-    let pz = z * 1.35 + s * 1.1 - t * 0.62;
-    let cx1 = (py * 1.3 + pz * 0.7).cos() - (pz * 1.5 - px * 0.6).sin();
-    let cy1 = (pz * 1.3 + px * 0.7).cos() - (px * 1.5 - py * 0.6).sin();
-    let cz1 = (px * 1.3 + py * 0.7).cos() - (py * 1.5 - pz * 0.6).sin();
-    // Octave 2 (2.1x frequency, rotated phase) for fine turbulent wisps
-    let qx = px * 2.1 + 3.7;
-    let qy = py * 2.1 - 5.1;
-    let qz = pz * 2.1 + 2.3;
-    let cx2 = (qy * 1.4 - qz * 0.9).sin() + (qz * 1.2 + qx * 0.8).cos();
-    let cy2 = (qz * 1.4 - qx * 0.9).sin() + (qx * 1.2 + qy * 0.8).cos();
-    let cz2 = (qx * 1.4 - qy * 0.9).sin() + (qy * 1.2 + qz * 0.8).cos();
-    [cx1 * 0.42 + cx2 * 0.18, cy1 * 0.42 + cy2 * 0.18, cz1 * 0.42 + cz2 * 0.18]
+/// Smooth 2-octave 3D vector potential Psi(x, y, z) for divergence-free curl turbulence.
+#[inline]
+fn curl_potential_3d(x: f32, y: f32, z: f32) -> [f32; 3] {
+    let px1 = (y * 1.13 + z * 0.79).sin() + (z * 1.41 - x * 0.67).cos() * 0.7;
+    let py1 = (z * 1.17 + x * 0.83).sin() + (x * 1.37 - y * 0.71).cos() * 0.7;
+    let pz1 = (x * 1.21 + y * 0.73).sin() + (y * 1.43 - z * 0.61).cos() * 0.7;
+    let qx = x * 2.05 + 3.7;
+    let qy = y * 2.05 - 5.1;
+    let qz = z * 2.05 + 2.3;
+    let px2 = (qy * 1.27 - qz * 0.89).sin() * 0.45 + (qz * 1.11 + qx * 0.77).cos() * 0.35;
+    let py2 = (qz * 1.31 - qx * 0.83).sin() * 0.45 + (qx * 1.19 + qy * 0.73).cos() * 0.35;
+    let pz2 = (qx * 1.23 - qy * 0.91).sin() * 0.45 + (qy * 1.13 + qz * 0.79).cos() * 0.35;
+    [px1 + px2, py1 + py2, pz1 + pz2]
 }
 
-fn eval_size_curve(curve: &str, s0: f32, s1: f32, u: f32) -> f32 {
-    // Support Niagara-style multi-keyframe curves: `0:0.1,0.2:1.2,0.8:0.7,1:0`
+/// True finite-difference divergence-free 3D curl velocity: curl(Psi) = (dPz/dy - dPy/dz, dPx/dz - dPz/dx, dPy/dx - dPx/dy).
+fn curl_velocity_3d(x: f32, y: f32, z: f32, t: f32, seed: u32) -> [f32; 3] {
+    const EPS: f32 = 0.04;
+    const INV_2EPS: f32 = 0.5 / EPS;
+    const SCALE: f32 = 0.22;
+    let s = (seed % 997) as f32 * 0.13;
+    let px = x * 1.15 + s + t * 0.65;
+    let py = y * 1.15 - s * 0.7 + t * 0.50;
+    let pz = z * 1.15 + s * 1.1 - t * 0.58;
+    let p_xp = curl_potential_3d(px + EPS, py, pz);
+    let p_xm = curl_potential_3d(px - EPS, py, pz);
+    let p_yp = curl_potential_3d(px, py + EPS, pz);
+    let p_ym = curl_potential_3d(px, py - EPS, pz);
+    let p_zp = curl_potential_3d(px, py, pz + EPS);
+    let p_zm = curl_potential_3d(px, py, pz - EPS);
+    let dpz_dy = (p_yp[2] - p_ym[2]) * INV_2EPS;
+    let dpy_dz = (p_zp[1] - p_zm[1]) * INV_2EPS;
+    let dpx_dz = (p_zp[0] - p_zm[0]) * INV_2EPS;
+    let dpz_dx = (p_xp[2] - p_xm[2]) * INV_2EPS;
+    let dpy_dx = (p_xp[1] - p_xm[1]) * INV_2EPS;
+    let dpx_dy = (p_yp[0] - p_ym[0]) * INV_2EPS;
+    [
+        (dpz_dy - dpy_dz) * SCALE,
+        (dpx_dz - dpz_dx) * SCALE,
+        (dpy_dx - dpx_dy) * SCALE,
+    ]
+}
+
+enum ParsedSizeCurve {
+    Keyframes(Vec<(f32, f32)>),
+    Pop,
+    Bell,
+    Pulse,
+    Linear,
+}
+
+fn parse_size_curve(curve: &str) -> ParsedSizeCurve {
     if curve.contains(':') {
         let mut pts: Vec<(f32, f32)> = curve
             .split(',')
@@ -213,34 +246,137 @@ fn eval_size_curve(curve: &str, s0: f32, s1: f32, u: f32) -> f32 {
             .collect();
         if !pts.is_empty() {
             pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            return ParsedSizeCurve::Keyframes(pts);
+        }
+    }
+    if curve.eq_ignore_ascii_case("pop") {
+        ParsedSizeCurve::Pop
+    } else if curve.eq_ignore_ascii_case("bell") {
+        ParsedSizeCurve::Bell
+    } else if curve.eq_ignore_ascii_case("pulse") {
+        ParsedSizeCurve::Pulse
+    } else {
+        ParsedSizeCurve::Linear
+    }
+}
+
+#[inline]
+fn eval_parsed_size_curve(curve: &ParsedSizeCurve, s0: f32, s1: f32, u: f32) -> f32 {
+    match curve {
+        ParsedSizeCurve::Keyframes(pts) => {
             let base = s0.max(s1).max(0.01);
-            if u <= pts[0].0 { return (base * pts[0].1).max(0.004); }
+            if u <= pts[0].0 {
+                return (base * pts[0].1).max(0.004);
+            }
             for w in pts.windows(2) {
                 if u <= w[1].0 {
                     let frac = ((u - w[0].0) / (w[1].0 - w[0].0).max(1e-4)).clamp(0.0, 1.0);
                     return (base * lerp_f32(w[0].1, w[1].1, frac)).max(0.004);
                 }
             }
-            return (base * pts.last().unwrap().1).max(0.004);
+            (base * pts.last().unwrap().1).max(0.004)
         }
-    }
-    let base = lerp_f32(s0, s1, u);
-    match curve {
-        "pop" => {
-            // Crisp anime pop-in (0->1.15 in first 12% of life) then taper
+        ParsedSizeCurve::Pop => {
+            let base = lerp_f32(s0, s1, u);
             let env = if u < 0.12 { (u / 0.12).sqrt() * 1.15 } else { 1.15 - (u - 0.12) * 0.17 };
             (base * env).max(0.005)
         }
-        "bell" => {
+        ParsedSizeCurve::Bell => {
             let env = (u * std::f32::consts::PI).sin().powf(0.55);
             (s0.max(s1) * env).max(0.005)
         }
-        "pulse" => {
+        ParsedSizeCurve::Pulse => {
+            let base = lerp_f32(s0, s1, u);
             let env = 0.78 + 0.28 * (u * std::f32::consts::TAU * 2.0).sin();
             (base * env).max(0.005)
         }
-        _ => base.max(0.005),
+        ParsedSizeCurve::Linear => lerp_f32(s0, s1, u).max(0.005),
     }
+}
+
+#[inline]
+fn resolve_particle_style(orient: &str, additive: bool, gravity: f32, shape: &str) -> u8 {
+    if orient.eq_ignore_ascii_case("vel") || orient.eq_ignore_ascii_case("streak") || orient.eq_ignore_ascii_case("spark") {
+        0
+    } else if orient.eq_ignore_ascii_case("star") || orient.eq_ignore_ascii_case("glint") {
+        1
+    } else if orient.eq_ignore_ascii_case("smoke") || orient.eq_ignore_ascii_case("cloud") {
+        2
+    } else if orient.eq_ignore_ascii_case("shard") || orient.eq_ignore_ascii_case("diamond") {
+        3
+    } else if orient.eq_ignore_ascii_case("ground") || orient.eq_ignore_ascii_case("ring") || orient.eq_ignore_ascii_case("flat") {
+        4
+    } else if orient.eq_ignore_ascii_case("cube")
+        || orient.eq_ignore_ascii_case("vox")
+        || orient.eq_ignore_ascii_case("voxel")
+        || orient.eq_ignore_ascii_case("square")
+    {
+        5
+    } else if orient.eq_ignore_ascii_case("frame") || orient.eq_ignore_ascii_case("vox_frame") || orient.eq_ignore_ascii_case("hollow") {
+        6
+    } else if !additive {
+        if gravity > 0.0 { 2 } else { 3 }
+    } else if shape == "ring" {
+        1
+    } else {
+        0
+    }
+}
+
+/// Solve analytical parabolic floor bounce at `floor_y` with restitution `damp` and downward `gravity < 0`.
+#[inline]
+fn solve_parabolic_floor_bounce(
+    y0: f32,
+    vy0: f32,
+    drag_k: f32,
+    gravity: f32,
+    age: f32,
+    floor_y: f32,
+    damp: f32,
+) -> (f32, f32) {
+    let eval_y = |tau: f32| -> f32 {
+        let dt_d = if drag_k > 0.02 { (1.0 - (-drag_k * tau).exp()) / drag_k } else { tau };
+        y0 + vy0 * dt_d + 0.5 * gravity * tau * tau - floor_y
+    };
+    if y0 < floor_y {
+        return (floor_y, 0.0);
+    }
+    // Find exact first floor impact time `t_hit` in [0, age]
+    let t_hit = if drag_k <= 0.02 {
+        let disc = (vy0 * vy0 - 2.0 * gravity * (y0 - floor_y)).max(0.0);
+        ((-vy0 - disc.sqrt()) / gravity).clamp(0.0, age)
+    } else {
+        let mut lo = 0.0f32;
+        let mut hi = age;
+        for _ in 0..8 {
+            let mid = 0.5 * (lo + hi);
+            if eval_y(mid) > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    let vel_decay_hit = if drag_k > 0.02 { (-drag_k * t_hit).exp() } else { 1.0 };
+    let v_hit = vy0 * vel_decay_hit + gravity * t_hit;
+    let mut rem = (age - t_hit).max(0.0);
+    let mut v_b = (-v_hit).max(0.0) * damp;
+    let neg_g = -gravity;
+    for _ in 0..8 {
+        if v_b < 0.04 {
+            return (floor_y, 0.0);
+        }
+        let t_air = 2.0 * v_b / neg_g;
+        if rem <= t_air {
+            let py = (floor_y + v_b * rem + 0.5 * gravity * rem * rem).max(floor_y);
+            let vy = v_b + gravity * rem;
+            return (py, vy);
+        }
+        rem -= t_air;
+        v_b *= damp;
+    }
+    (floor_y, 0.0)
 }
 
 // Deterministic physics evaluation at time `t` (exact parity between CPU renderer and WebGL2!)
@@ -250,6 +386,23 @@ pub fn evaluate_emitter(em: &EmitterDef, t: f32) -> Vec<ParticleSample> {
 }
 
 pub fn evaluate_emitter_at(em: &EmitterDef, t: f32, origin: [f32; 3]) -> Vec<ParticleSample> {
+    let q = euler_deg_to_quat(em.rot);
+    evaluate_emitter_with_basis(em, t, origin, q)
+}
+
+#[allow(dead_code)]
+pub fn evaluate_emitter_xform(em: &EmitterDef, t: f32, world: Mat4) -> Vec<ParticleSample> {
+    let (wq, wt) = mat4_to_quat_trans(world);
+    let q = quat_mul(wq, euler_deg_to_quat(em.rot));
+    evaluate_emitter_with_basis(em, t, wt, q)
+}
+
+pub fn evaluate_emitter_with_basis(
+    em: &EmitterDef,
+    t: f32,
+    origin: [f32; 3],
+    rot_quat: [f32; 4],
+) -> Vec<ParticleSample> {
     if !em.enabled || em.count == 0 || em.lifetime <= 0.01 {
         return Vec::new();
     }
@@ -261,8 +414,12 @@ pub fn evaluate_emitter_at(em: &EmitterDef, t: f32, origin: [f32; 3]) -> Vec<Par
     let drag_k = em.drag.clamp(0.0, 8.0);
     let attract_k = em.attract_strength.clamp(0.0, 12.0);
     let attract_target = em.attractor.unwrap_or(origin);
-    let curve_l = em.size_curve.to_lowercase();
-    let orient_l = em.orient.to_lowercase();
+    let parsed_curve = parse_size_curve(&em.size_curve);
+    let style = resolve_particle_style(&em.orient, additive, em.gravity, &em.shape);
+    let stretch = if em.stretch > 0.05 { em.stretch.clamp(0.4, 6.0) } else { 2.4 };
+    let has_rot = rot_quat[0].abs() > 1e-5 || rot_quat[1].abs() > 1e-5 || rot_quat[2].abs() > 1e-5;
+    let spread = em.spread_deg.to_radians().clamp(0.0, std::f32::consts::PI);
+    let cos_min = spread.cos();
     let mut out = Vec::with_capacity(n as usize);
 
     for i in 0..n {
@@ -294,7 +451,7 @@ pub fn evaluate_emitter_at(em: &EmitterDef, t: f32, origin: [f32; 3]) -> Vec<Par
         let elev_rand = hash_u32(s2 + 17);
         let spd = em.speed * (0.65 + 0.7 * r3);
 
-        // Spawn offset by shape
+        // Local spawn offset by shape (in emitter basis)
         let (sx, sy, sz) = match em.shape.as_str() {
             "ring" => (ang.cos() * em.radius, 0.0, ang.sin() * em.radius),
             "sphere" => {
@@ -309,14 +466,12 @@ pub fn evaluate_emitter_at(em: &EmitterDef, t: f32, origin: [f32; 3]) -> Vec<Par
             _ => (0.0, 0.0, 0.0),
         };
 
-        // Velocity direction by spread angle around +Y (or full sphere if spread >= 170)
-        let spread = em.spread_deg.to_radians().clamp(0.0, std::f32::consts::PI);
-        let cos_min = spread.cos();
+        // Local velocity direction by spread angle around local +Y (or full sphere if spread >= 170)
         let cos_t = lerp_f32(1.0, cos_min, elev_rand);
         let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
-        let vx = sin_t * ang.cos() * spd;
-        let vy = cos_t * spd;
-        let vz = sin_t * ang.sin() * spd;
+        let vx_l = sin_t * ang.cos() * spd;
+        let vy_l = cos_t * spd;
+        let vz_l = sin_t * ang.sin() * spd;
 
         // Exponential air drag integration: integral of e^(-k*t) = (1 - e^(-k*t)) / k
         let (drag_t, vel_decay) = if drag_k > 0.02 {
@@ -326,10 +481,12 @@ pub fn evaluate_emitter_at(em: &EmitterDef, t: f32, origin: [f32; 3]) -> Vec<Par
             (age, 1.0)
         };
 
-        let mut rx = sx + vx * drag_t;
-        let mut rz = sz + vz * drag_t;
+        let mut rx = sx + vx_l * drag_t;
+        let ry = sy + vy_l * drag_t;
+        let mut rz = sz + vz_l * drag_t;
+        let mut v_cur_l = Vec3::new(vx_l * vel_decay, vy_l * vel_decay, vz_l * vel_decay);
 
-        // Vortex orbital spin around emitter Y axis
+        // Vortex orbital spin around emitter local Y axis
         if em.vortex.abs() > 1e-4 {
             let theta = em.vortex * age;
             let (st, ct) = theta.sin_cos();
@@ -337,14 +494,29 @@ pub fn evaluate_emitter_at(em: &EmitterDef, t: f32, origin: [f32; 3]) -> Vec<Par
             let nz = rx * st + rz * ct;
             rx = nx;
             rz = nz;
+            let nvx = v_cur_l.x * ct - v_cur_l.z * st - em.vortex * rz;
+            let nvz = v_cur_l.x * st + v_cur_l.z * ct + em.vortex * rx;
+            v_cur_l.x = nvx;
+            v_cur_l.z = nvz;
         }
 
-        let mut px = origin[0] + rx;
-        let mut py = origin[1] + sy + vy * drag_t + 0.5 * em.gravity * age * age;
-        let mut pz = origin[2] + rz;
-        let mut vx_cur = vx * vel_decay;
-        let mut vy_cur = vy * vel_decay + em.gravity * age;
-        let mut vz_cur = vz * vel_decay;
+        // Rotate emitter-local spawn/displacement and velocity into world space
+        let (disp_w, vel_w, y0_world, vy0_world) = if has_rot {
+            let d = quat_rotate_vec3(rot_quat, Vec3::new(rx, ry, rz));
+            let v = quat_rotate_vec3(rot_quat, v_cur_l);
+            let s_w = quat_rotate_vec3(rot_quat, Vec3::new(sx, sy, sz));
+            let v0_w = quat_rotate_vec3(rot_quat, Vec3::new(vx_l, vy_l, vz_l));
+            (d, v, origin[1] + s_w.y, v0_w.y)
+        } else {
+            (Vec3::new(rx, ry, rz), v_cur_l, origin[1] + sy, vy_l)
+        };
+
+        let mut px = origin[0] + disp_w.x;
+        let mut py = origin[1] + disp_w.y + 0.5 * em.gravity * age * age;
+        let mut pz = origin[2] + disp_w.z;
+        let mut vx_cur = vel_w.x;
+        let mut vy_cur = vel_w.y + em.gravity * age;
+        let mut vz_cur = vel_w.z;
 
         // Point attractor / inward suction pull (Gojo charge orbs, blackholes, spirit gathers!)
         if attract_k > 0.01 {
@@ -355,38 +527,45 @@ pub fn evaluate_emitter_at(em: &EmitterDef, t: f32, origin: [f32; 3]) -> Vec<Par
             px += dx * pull_frac;
             py += dy * pull_frac;
             pz += dz * pull_frac;
-            // Align velocity streak toward attractor so suction lines shoot into the core!
             vx_cur += dx * attract_k * 0.85;
             vy_cur += dy * attract_k * 0.85;
             vz_cur += dz * attract_k * 0.85;
         }
 
-        // Analytical floor bounce at y = 0.02
-        if py < 0.02 {
-            if em.bounce > 0.02 && em.gravity < -0.1 {
-                let pen = 0.02 - py;
+        // True parabolic gravity floor bounce reflection at y = 0.02 with restitution damping
+        const FLOOR_Y: f32 = 0.02;
+        if py < FLOOR_Y {
+            if em.bounce > 0.02 && em.gravity < -0.1 && attract_k <= 0.01 {
                 let damp = em.bounce.clamp(0.0, 0.92);
-                py = 0.02 + (pen * damp).min(1.8);
-                vy_cur = vy_cur.abs() * damp;
+                let (by, bvy) = solve_parabolic_floor_bounce(y0_world, vy0_world, drag_k, em.gravity, age, FLOOR_Y, damp);
+                py = by;
+                vy_cur = bvy;
+            } else if em.bounce > 0.02 && vy_cur < 0.0 {
+                let damp = em.bounce.clamp(0.0, 0.92);
+                py = FLOOR_Y;
+                vy_cur = -vy_cur * damp;
             } else {
-                py = 0.02;
+                py = FLOOR_Y;
                 vy_cur = vy_cur.max(0.0);
             }
         }
 
-        // Divergence-free 3D curl-noise turbulence
+        // True finite-difference divergence-free 3D curl turbulence applied to velocity & position
         if em.turbulence > 1e-4 {
-            let c = curl_offset_3d(px, py, pz, t, s2);
+            let c = curl_velocity_3d(px, py, pz, t, s2);
             let k = em.turbulence * (0.25 + 0.75 * u);
+            vx_cur += c[0] * em.turbulence;
+            vy_cur += c[1] * em.turbulence * 0.65;
+            vz_cur += c[2] * em.turbulence;
             px += c[0] * k;
-            py = (py + c[1] * k * 0.65).max(0.02);
+            py = (py + c[1] * k * 0.65).max(FLOOR_Y);
             pz += c[2] * k;
         }
 
         let fin = (u / 0.10).clamp(0.0, 1.0);
         let fout = ((1.0 - u) / 0.30).clamp(0.0, 1.0);
         let alpha = (fin * fout * (0.75 + 0.25 * r4)).clamp(0.0, 1.0);
-        let size = eval_size_curve(&curve_l, em.size_start, em.size_end, u);
+        let size = eval_parsed_size_curve(&parsed_curve, em.size_start, em.size_end, u);
         let rgb_lin = if let Some(c3v) = c3 {
             if u < 0.45 {
                 let k = u / 0.45;
@@ -403,25 +582,6 @@ pub fn evaluate_emitter_at(em: &EmitterDef, t: f32, origin: [f32; 3]) -> Vec<Par
             ]
         };
 
-        let style = match orient_l.as_str() {
-            "vel" | "streak" | "spark" => 0,
-            "star" | "glint" => 1,
-            "smoke" | "cloud" => 2,
-            "shard" | "diamond" => 3,
-            "ground" | "ring" | "flat" => 4,
-            "cube" | "vox" | "voxel" | "square" => 5,
-            "frame" | "vox_frame" | "hollow" => 6,
-            _ => {
-                if !additive {
-                    if em.gravity > 0.0 { 2 } else { 3 }
-                } else if em.shape == "ring" {
-                    1
-                } else {
-                    0
-                }
-            }
-        };
-        let stretch = if em.stretch > 0.05 { em.stretch.clamp(0.4, 6.0) } else { 2.4 };
         let rot = ang + age * (1.4 + r4 * 2.2);
 
         out.push(ParticleSample {

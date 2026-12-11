@@ -6,16 +6,19 @@ use crate::textures::hex_to_rgb;
 
 use super::draw::{
     composite_9slice_rect, composite_icon_rect, draw_bevel_button, draw_styled_rect,
-    y0_center_styled, Canvas, RectStyle, RenderedIcon,
+    y0_center_px, Canvas, RectStyle, RenderedIcon,
 };
-use super::font::{draw_styled_text, draw_styled_text_fit, styled_text_width};
+use super::font::{
+    draw_styled_text_fit_px, draw_styled_text_px, styled_text_width_px, text_visual_h_px,
+    truncate_ellipsis_px, ttf_px_h, wrap_text_lines_px,
+};
 use super::fx::{draw_soft_shadow, lerp_rgb};
 use super::icons2d::draw_vector_icon;
 use super::types::{UiLayer, UiTheme};
 
 fn draw_radial_gauge(
     canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32,
-    val: f32, track: [u8; 3], accent: [u8; 3], fg: [u8; 3], label: &str, sc: i32, font_style: &str,
+    val: f32, track: [u8; 3], accent: [u8; 3], fg: [u8; 3], label: &str, px_h: f32, font_style: &str,
 ) {
     let cx = rw as f32 * 0.5;
     let cy = rh as f32 * 0.5;
@@ -43,8 +46,8 @@ fn draw_radial_gauge(
         }
     }
     if !label.is_empty() {
-        let tw = styled_text_width(label, sc, font_style);
-        draw_styled_text(canvas, x0 + (rw - tw) / 2, y0_center_styled(y0, rh, sc, font_style), label, sc, font_style, fg, [6, 8, 14]);
+        let tw = styled_text_width_px(label, px_h, font_style);
+        draw_styled_text_px(canvas, x0 + (rw - tw) / 2, y0_center_px(y0, rh, px_h, font_style), label, px_h, font_style, fg, [6, 8, 14]);
     }
 }
 
@@ -81,8 +84,13 @@ fn draw_four_point_star(canvas: &mut Canvas, cx: i32, cy: i32, r: i32, fg: [u8; 
 
 fn draw_layer_shadow(canvas: &mut Canvas, layer: &UiLayer, anim_t: f32) {
     if !layer.shadow { return; }
+    let opaque_fg = if layer.opacity >= 0.99 && layer.blur_px == 0 && layer.cut_px == 0 && layer.skew_px == 0 {
+        Some((layer.x, layer.y, layer.w, layer.h, layer.radius_px as i32))
+    } else {
+        None
+    };
     if layer.shadow_blur > 0 && layer.skew_px == 0 {
-        draw_soft_shadow(canvas, layer.x + 2, layer.y + 6, layer.w, layer.h, layer.radius_px as i32, layer.shadow_blur as i32, 0.44 * layer.opacity.clamp(0.1, 1.0));
+        draw_soft_shadow(canvas, layer.x + 2, layer.y + 6, layer.w, layer.h, layer.radius_px as i32, layer.shadow_blur as i32, 0.44 * layer.opacity.clamp(0.1, 1.0), opaque_fg);
     } else if layer.skew_px != 0 {
         let st = RectStyle {
             top: [4, 8, 4], bot: [4, 8, 4], border: [4, 8, 4], corner: [4, 8, 4],
@@ -93,7 +101,7 @@ fn draw_layer_shadow(canvas: &mut Canvas, layer: &UiLayer, anim_t: f32) {
     } else if layer.radius_px == 0 {
         canvas.fill_rect_alpha(layer.x + 4, layer.y + 6, layer.w, layer.h, [0, 0, 0], 0.36 * layer.opacity.clamp(0.1, 1.0));
     } else {
-        draw_soft_shadow(canvas, layer.x + 2, layer.y + 5, layer.w, layer.h, layer.radius_px as i32, 6, 0.32 * layer.opacity.clamp(0.1, 1.0));
+        draw_soft_shadow(canvas, layer.x + 2, layer.y + 5, layer.w, layer.h, layer.radius_px as i32, 6, 0.32 * layer.opacity.clamp(0.1, 1.0), opaque_fg);
     }
 }
 
@@ -145,6 +153,11 @@ pub(super) fn draw_freeform_layer(
     let invisible = layer.opacity <= 0.001;
     let eff_opacity = if invisible { 0.0 } else { (layer.opacity.clamp(0.05, 1.0) * state_alpha).clamp(0.05, 1.0) };
     let fstyle = layer.font_path.as_deref().unwrap_or(layer.font_style.as_str());
+    let has_font_px = layer.font_px > 0.5;
+    let scale_to_px = |s: i32| -> f32 {
+        if fstyle == "pixel" { (s.clamp(1, 12) * 7) as f32 } else { ttf_px_h(s) }
+    };
+    let base_px = if has_font_px { layer.font_px.clamp(6.0, 240.0) } else { scale_to_px(sc) };
     let shine = layer.anim == "shine";
 
     let base_rect = |t_c: [u8; 3], b_c: [u8; 3], glossy: bool, glow: bool, brackets: bool| RectStyle {
@@ -187,31 +200,50 @@ pub(super) fn draw_freeform_layer(
             }
             if !layer.text.is_empty() {
                 let ix_off = if layer.icon.is_empty() { 0 } else { (layer.h / 3).clamp(8, 20) * 2 + 12 };
-                let lines: Vec<&str> = layer.text.split('\n').collect();
-                let line_step = (super::font::ttf_px_h(sc) * 1.24).round() as i32;
+                let lh = text_visual_h_px(base_px, fstyle);
+                let line_step = (lh as f32 * 1.32).round().max(lh as f32 + 4.0) as i32;
                 let pad_x = if layer.skew_px != 0 { 22 } else { 20 };
-                let single_bar = lines.len() == 1 && (layer.skew_px != 0 || layer.h <= 108);
-                for (li, line) in lines.iter().enumerate() {
-                    let ly = if single_bar {
-                        y0_center_styled(layer.y, layer.h, sc, fstyle)
-                    } else {
-                        layer.y + 18 + li as i32 * line_step
-                    };
-                    let tw = styled_text_width(line, sc, fstyle);
+                let avail_w = (layer.w - ix_off - pad_x * 2).max(24);
+                let single_bar = !layer.text.contains('\n') && (layer.skew_px != 0 || layer.h <= 108);
+                if single_bar {
+                    let shown = truncate_ellipsis_px(&layer.text, base_px, fstyle, avail_w);
+                    let tw = styled_text_width_px(&shown, base_px, fstyle);
                     let lx = align_x(layer.x + ix_off, layer.w - ix_off, tw, pad_x, &layer.align, false);
-                    draw_styled_text(canvas, lx, ly, line, sc, fstyle, fg, [12, 8, 6]);
+                    let ly = y0_center_px(layer.y, layer.h, base_px, fstyle);
+                    draw_styled_text_px(canvas, lx, ly, &shown, base_px, fstyle, fg, [12, 8, 6]);
+                } else {
+                    let mut lines = wrap_text_lines_px(&layer.text, base_px, fstyle, avail_w);
+                    let max_lines = (((layer.h - 24 - lh).max(0)) / line_step.max(1) + 1).max(1) as usize;
+                    if lines.len() > max_lines {
+                        let tail = lines[max_lines - 1..].join(" ");
+                        lines.truncate(max_lines);
+                        lines[max_lines - 1] = truncate_ellipsis_px(&tail, base_px, fstyle, avail_w);
+                    }
+                    for (li, line) in lines.iter().enumerate() {
+                        let ly = layer.y + 18 + li as i32 * line_step;
+                        let shown = truncate_ellipsis_px(line, base_px, fstyle, avail_w);
+                        let tw = styled_text_width_px(&shown, base_px, fstyle);
+                        let lx = align_x(layer.x + ix_off, layer.w - ix_off, tw, pad_x, &layer.align, false);
+                        draw_styled_text_px(canvas, lx, ly, &shown, base_px, fstyle, fg, [12, 8, 6]);
+                    }
                 }
             }
             if !layer.sub_text.is_empty() {
-                let ssc = (sc - 1).max(2);
-                let sw = styled_text_width(&layer.sub_text, ssc, fstyle);
-                draw_styled_text(canvas, layer.x + layer.w - sw - 14, layer.y + 12, &layer.sub_text, ssc, fstyle, fg, [10, 8, 6]);
+                let sub_px = if has_font_px { (base_px * 0.78).max(10.0) } else { scale_to_px((sc - 1).max(2)) };
+                let sw = styled_text_width_px(&layer.sub_text, sub_px, fstyle);
+                draw_styled_text_px(canvas, layer.x + layer.w - sw - 14, layer.y + 12, &layer.sub_text, sub_px, fstyle, fg, [10, 8, 6]);
             }
         }
         "button" => {
             let btop = if pulse > 0.001 { lerp_rgb(top, [255, 255, 255], pulse) } else { top };
             let bbot = if pulse > 0.001 { lerp_rgb(bot, [255, 255, 255], pulse * 0.5) } else { bot };
             let press_dy = if layer.state == "pressed" { 2 } else { 0 };
+            let bpx = if has_font_px {
+                base_px
+            } else {
+                let bsc = if layer.font_scale > 0 { sc.min((layer.h / 11).max(2)) } else { (layer.h / 18).clamp(2, 4) };
+                scale_to_px(bsc)
+            };
             let has_img = icon_opt.is_some() && (layer.image_path.is_some() || layer.image_b64.is_some());
             if let (true, Some(icon)) = (has_img, icon_opt) {
                 if let Some(sl) = layer.slice_center {
@@ -220,38 +252,44 @@ pub(super) fn draw_freeform_layer(
                     composite_icon_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, icon, 1.0, 0.0, 0.0, 0.0, 0.0);
                 }
                 if !layer.text.is_empty() {
-                    let bsc = if layer.font_scale > 0 { sc.min((layer.h / 11).max(2)) } else { (layer.h / 18).clamp(2, 4) };
-                    let tw = styled_text_width(&layer.text, bsc, fstyle);
+                    let avail_w = (layer.w - 20).max(16);
+                    let shown = truncate_ellipsis_px(&layer.text, bpx, fstyle, avail_w);
+                    let tw = styled_text_width_px(&shown, bpx, fstyle);
                     let tx = align_x(layer.x, layer.w, tw, 12, &layer.align, true);
-                    draw_styled_text(canvas, tx, y0_center_styled(layer.y + press_dy, layer.h, bsc, fstyle), &layer.text, bsc, fstyle, fg, [12, 8, 6]);
+                    draw_styled_text_px(canvas, tx, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, [12, 8, 6]);
                 }
                 return;
             }
             draw_layer_shadow(canvas, layer, anim_t);
-            let use_styled = layer.radius_px > 0 || layer.stroke_px > 2 || !layer.pattern.is_empty()
+            let use_styled = has_font_px || layer.radius_px > 0 || layer.stroke_px > 2 || !layer.pattern.is_empty()
                 || layer.skew_px != 0 || !layer.icon.is_empty() || layer.blur_px > 0 || shine || layer.grad_angle.abs() > 0.5;
             if use_styled {
                 draw_styled_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, &base_rect(btop, bbot, true, false, false));
-                let bsc = if layer.font_scale > 0 { sc.min((layer.h / 11).max(2)) } else { (layer.h / 18).clamp(2, 4) };
                 if let Some(rest) = layer.text.strip_prefix("⏣ ") {
                     let coin_r = (layer.h / 4).clamp(7, 13);
-                    let tw = styled_text_width(rest, bsc, fstyle);
+                    let avail_w = (layer.w - coin_r * 2 - 26).max(16);
+                    let shown = truncate_ellipsis_px(rest, bpx, fstyle, avail_w);
+                    let tw = styled_text_width_px(&shown, bpx, fstyle);
                     let sx = layer.x + (layer.w - (coin_r * 2 + 10 + tw)) / 2;
                     draw_robux_coin(canvas, sx + coin_r, layer.y + press_dy + layer.h / 2, coin_r);
-                    draw_styled_text(canvas, sx + coin_r * 2 + 10, y0_center_styled(layer.y + press_dy, layer.h, bsc, fstyle), rest, bsc, fstyle, fg, [12, 8, 6]);
+                    draw_styled_text_px(canvas, sx + coin_r * 2 + 10, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, [12, 8, 6]);
                 } else if !layer.icon.is_empty() {
                     let ir = (layer.h / 4).clamp(7, 14);
-                    let tw = styled_text_width(&layer.text, bsc, fstyle);
                     let gap = if layer.text.is_empty() { 0 } else { 10 };
+                    let avail_w = (layer.w - ir * 2 - gap - 20).max(16);
+                    let shown = if layer.text.is_empty() { String::new() } else { truncate_ellipsis_px(&layer.text, bpx, fstyle, avail_w) };
+                    let tw = styled_text_width_px(&shown, bpx, fstyle);
                     let sx = layer.x + (layer.w - (ir * 2 + gap + tw)) / 2;
                     draw_vector_icon(canvas, &layer.icon, sx + ir, layer.y + press_dy + layer.h / 2, ir, fg, [12, 8, 6]);
-                    if !layer.text.is_empty() {
-                        draw_styled_text(canvas, sx + ir * 2 + gap, y0_center_styled(layer.y + press_dy, layer.h, bsc, fstyle), &layer.text, bsc, fstyle, fg, [12, 8, 6]);
+                    if !shown.is_empty() {
+                        draw_styled_text_px(canvas, sx + ir * 2 + gap, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, [12, 8, 6]);
                     }
                 } else {
-                    let tw = styled_text_width(&layer.text, bsc, fstyle);
+                    let avail_w = (layer.w - 20).max(16);
+                    let shown = truncate_ellipsis_px(&layer.text, bpx, fstyle, avail_w);
+                    let tw = styled_text_width_px(&shown, bpx, fstyle);
                     let tx = align_x(layer.x, layer.w, tw, 12, &layer.align, true);
-                    draw_styled_text(canvas, tx, y0_center_styled(layer.y + press_dy, layer.h, bsc, fstyle), &layer.text, bsc, fstyle, fg, [12, 8, 6]);
+                    draw_styled_text_px(canvas, tx, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, [12, 8, 6]);
                 }
             } else {
                 draw_bevel_button(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, btop, bbot, border, &layer.text, fg, fstyle);
@@ -284,14 +322,19 @@ pub(super) fn draw_freeform_layer(
                 draw_styled_rect(canvas, layer.x + inset, layer.y + inset, fill_w, inner_h, &fill_st);
             }
             if !layer.text.is_empty() {
-                let bsc = if layer.font_scale > 0 { sc.min((layer.h / 12).max(1)) } else { (layer.h / 16).clamp(1, 3) };
-                let tw = styled_text_width(&layer.text, bsc, fstyle);
+                let bpx = if has_font_px {
+                    base_px
+                } else {
+                    let bsc = if layer.font_scale > 0 { sc.min((layer.h / 12).max(1)) } else { (layer.h / 16).clamp(1, 3) };
+                    scale_to_px(bsc)
+                };
+                let tw = styled_text_width_px(&layer.text, bpx, fstyle);
                 let tx = align_x(layer.x, layer.w, tw, 12, &layer.align, true);
-                draw_styled_text(canvas, tx, y0_center_styled(layer.y, layer.h, bsc, fstyle), &layer.text, bsc, fstyle, fg, [8, 6, 4]);
+                draw_styled_text_px(canvas, tx, y0_center_px(layer.y, layer.h, bpx, fstyle), &layer.text, bpx, fstyle, fg, [8, 6, 4]);
             }
         }
         "radial" => {
-            draw_radial_gauge(canvas, layer.x, layer.y, layer.w, layer.h, layer.value, [18, 28, 44], accent, fg, &layer.text, sc, fstyle);
+            draw_radial_gauge(canvas, layer.x, layer.y, layer.w, layer.h, layer.value, [18, 28, 44], accent, fg, &layer.text, base_px, fstyle);
         }
         "divider" => {
             canvas.fill_rect_alpha(layer.x, layer.y, layer.w, layer.h.max(2), border, eff_opacity);
@@ -300,11 +343,17 @@ pub(super) fn draw_freeform_layer(
             }
         }
         "badge" => {
-            let mut bsc = layer.font_scale.clamp(1, 5) as i32;
-            while bsc > 1 && styled_text_width(&layer.text, bsc, fstyle) > layer.w - 16 { bsc -= 1; }
             draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &base_rect(top, bot, true, false, false));
-            let tw = styled_text_width(&layer.text, bsc, fstyle);
-            draw_styled_text(canvas, layer.x + (layer.w - tw) / 2, y0_center_styled(layer.y, layer.h, bsc, fstyle), &layer.text, bsc, fstyle, fg, [10, 8, 6]);
+            let bpx = if has_font_px {
+                base_px
+            } else {
+                let mut bsc = layer.font_scale.clamp(1, 5) as i32;
+                while bsc > 1 && styled_text_width_px(&layer.text, scale_to_px(bsc), fstyle) > layer.w - 16 { bsc -= 1; }
+                scale_to_px(bsc)
+            };
+            let shown = truncate_ellipsis_px(&layer.text, bpx, fstyle, (layer.w - 12).max(16));
+            let tw = styled_text_width_px(&shown, bpx, fstyle);
+            draw_styled_text_px(canvas, layer.x + (layer.w - tw) / 2, y0_center_px(layer.y, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, [10, 8, 6]);
         }
         "text" => {
             let out = if layer.accent.is_empty() { [12, 8, 6] } else { accent };
@@ -313,14 +362,31 @@ pub(super) fn draw_freeform_layer(
                 draw_four_point_star(canvas, layer.x + layer.w / 2, layer.y + layer.h / 2 + bob_y, r, fg, out);
                 return;
             }
-            let lines: Vec<&str> = layer.text.split('\n').collect();
-            let lh = super::font::text_visual_h(sc, fstyle);
-            let step = (lh as f32 * 1.28).round() as i32;
-            let block_h = lh + (lines.len().saturating_sub(1) as i32) * step;
-            let start_y = if layer.h > block_h { layer.y + (layer.h - block_h) / 2 } else { layer.y };
-            for (li, line) in lines.iter().enumerate() {
-                let ly = start_y + li as i32 * step;
-                draw_styled_text_fit(canvas, layer.x, ly, layer.w, &layer.align, line, sc, fstyle, fg, out);
+            let lh = text_visual_h_px(base_px, fstyle);
+            let step = (lh as f32 * 1.28).round().max(lh as f32 + 2.0) as i32;
+            let max_lines = if layer.h >= lh + step {
+                ((layer.h - lh) / step.max(1) + 1).max(1) as usize
+            } else {
+                1
+            };
+            let needs_wrap = layer.text.contains('\n')
+                || (max_lines > 1 && styled_text_width_px(&layer.text, base_px, fstyle) > layer.w.max(16));
+            if needs_wrap {
+                let mut lines = wrap_text_lines_px(&layer.text, base_px, fstyle, layer.w.max(16));
+                if lines.len() > max_lines {
+                    let tail = lines[max_lines - 1..].join(" ");
+                    lines.truncate(max_lines);
+                    lines[max_lines - 1] = truncate_ellipsis_px(&tail, base_px, fstyle, layer.w.max(16));
+                }
+                let block_h = lh + (lines.len().saturating_sub(1) as i32) * step;
+                let start_y = if layer.h > block_h { layer.y + (layer.h - block_h) / 2 } else { layer.y };
+                for (li, line) in lines.iter().enumerate() {
+                    let ly = start_y + li as i32 * step;
+                    draw_styled_text_fit_px(canvas, layer.x, ly, layer.w, &layer.align, line, base_px, fstyle, fg, out, !has_font_px);
+                }
+            } else {
+                let start_y = if layer.h > lh { layer.y + (layer.h - lh) / 2 } else { layer.y };
+                draw_styled_text_fit_px(canvas, layer.x, start_y, layer.w, &layer.align, &layer.text, base_px, fstyle, fg, out, !has_font_px);
             }
         }
         "icon3d" | "image" => {
@@ -361,17 +427,20 @@ pub(super) fn draw_freeform_layer(
                     canvas.fill_rect_alpha(layer.x + 3, cy, layer.w - 6, fh, [2, 6, 16], 0.74);
                     canvas.fill_rect(layer.x + 3, cy, layer.w - 6, 2, accent);
                     let lbl = format!("{}%", (f * 100.0).round() as i32);
-                    let lw = styled_text_width(&lbl, 2, fstyle);
-                    draw_styled_text(canvas, layer.x + (layer.w - lw) / 2, y0_center_styled(layer.y, layer.h, 2, fstyle), &lbl, 2, fstyle, [255, 255, 255], [4, 8, 16]);
+                    let cd_px = scale_to_px(2);
+                    let lw = styled_text_width_px(&lbl, cd_px, fstyle);
+                    draw_styled_text_px(canvas, layer.x + (layer.w - lw) / 2, y0_center_px(layer.y, layer.h, cd_px, fstyle), &lbl, cd_px, fstyle, [255, 255, 255], [4, 8, 16]);
                 }
             }
+            let slot_px = if has_font_px { base_px } else { scale_to_px(2) };
             if !layer.text.is_empty() {
-                draw_styled_text(canvas, layer.x + 8, layer.y + 6, &layer.text, 2, fstyle, fg, [8, 10, 16]);
+                draw_styled_text_px(canvas, layer.x + 8, layer.y + 6, &layer.text, slot_px, fstyle, fg, [8, 10, 16]);
             }
             let qty = if !layer.sub_text.is_empty() { layer.sub_text.as_str() } else if !layer.extra.starts_with("CD:") && !layer.extra.starts_with("cd:") { layer.extra.as_str() } else { "" };
             if !qty.is_empty() {
-                let qw = styled_text_width(qty, 2, fstyle);
-                draw_styled_text(canvas, layer.x + layer.w - qw - 8, layer.y + layer.h - 20, qty, 2, fstyle, accent, [6, 8, 14]);
+                let qw = styled_text_width_px(qty, slot_px, fstyle);
+                let qh = text_visual_h_px(slot_px, fstyle);
+                draw_styled_text_px(canvas, layer.x + layer.w - qw - 8, layer.y + layer.h - qh - 6, qty, slot_px, fstyle, accent, [6, 8, 14]);
             }
         }
         "input" => {
@@ -385,8 +454,10 @@ pub(super) fn draw_freeform_layer(
             let is_placeholder = layer.text.is_empty() && !layer.extra.is_empty();
             let shown = if is_placeholder { &layer.extra } else { &layer.text };
             let tcol = if is_placeholder { lerp_rgb(fg, [100, 115, 135], 0.55) } else { fg };
-            let isc = sc.min((layer.h / 12).max(2));
-            draw_styled_text(canvas, tx, y0_center_styled(layer.y, layer.h, isc, fstyle), shown, isc, fstyle, tcol, [8, 10, 16]);
+            let ipx = if has_font_px { base_px } else { scale_to_px(sc.min((layer.h / 12).max(2))) };
+            let avail_w = (layer.x + layer.w - tx - 10).max(16);
+            let fit_txt = truncate_ellipsis_px(shown, ipx, fstyle, avail_w);
+            draw_styled_text_px(canvas, tx, y0_center_px(layer.y, layer.h, ipx, fstyle), &fit_txt, ipx, fstyle, tcol, [8, 10, 16]);
         }
         "toggle" => {
             let on = layer.value >= 0.5;
@@ -412,13 +483,14 @@ pub(super) fn draw_freeform_layer(
                 }
             }
             if !layer.text.is_empty() {
-                draw_styled_text(canvas, layer.x, y0_center_styled(layer.y, layer.h, sc.min(3), fstyle), &layer.text, sc.min(3), fstyle, fg, [8, 10, 16]);
+                let tpx = if has_font_px { base_px } else { scale_to_px(sc.min(3)) };
+                draw_styled_text_px(canvas, layer.x, y0_center_px(layer.y, layer.h, tpx, fstyle), &layer.text, tpx, fstyle, fg, [8, 10, 16]);
             }
         }
         "slider" => {
             let track_h = 10.min(layer.h / 2).max(6);
-            let lsc = sc.min(2);
-            let lh = if layer.text.is_empty() { 0 } else { super::font::text_visual_h(lsc, fstyle) };
+            let lpx = if has_font_px { base_px } else { scale_to_px(sc.min(2)) };
+            let lh = if layer.text.is_empty() { 0 } else { text_visual_h_px(lpx, fstyle) };
             let gap = if layer.text.is_empty() { 0 } else { 6 };
             let total_h = lh + gap + track_h;
             let top_y = layer.y + ((layer.h - total_h) / 2).max(0);
@@ -451,7 +523,7 @@ pub(super) fn draw_freeform_layer(
                 }
             }
             if !layer.text.is_empty() {
-                draw_styled_text_fit(canvas, layer.x, top_y, layer.w, "left", &layer.text, lsc, fstyle, fg, [8, 10, 16]);
+                draw_styled_text_fit_px(canvas, layer.x, top_y, layer.w, "left", &layer.text, lpx, fstyle, fg, [8, 10, 16], !has_font_px);
             }
         }
         "tooltip" | "dialogue" => {
@@ -461,35 +533,32 @@ pub(super) fn draw_freeform_layer(
             draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &st);
             if !layer.sub_text.is_empty() {
                 // Speaker nameplate or rarity tag at top
-                let tag_w = styled_text_width(&layer.sub_text, 2, fstyle) + 22;
+                let tag_px = scale_to_px(2);
+                let tag_w = styled_text_width_px(&layer.sub_text, tag_px, fstyle) + 22;
                 let tag_st = RectStyle {
                     top: accent, bot: lerp_rgb(accent, [0, 0, 0], 0.25), border: [16, 18, 26], corner: accent,
                     cut: 0, radius: 6, stroke_px: 2, skew_px: 0, pattern: "", anim_t,
                     show_glow: false, glossy: true, opacity: eff_opacity, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
                 };
                 draw_styled_rect(canvas, layer.x + 14, layer.y - 16, tag_w, 28, &tag_st);
-                draw_styled_text(canvas, layer.x + 25, layer.y - 9, &layer.sub_text, 2, fstyle, [255, 255, 255], [10, 12, 16]);
+                draw_styled_text_px(canvas, layer.x + 25, y0_center_px(layer.y - 16, 28, tag_px, fstyle), &layer.sub_text, tag_px, fstyle, [255, 255, 255], [10, 12, 16]);
             }
-            let tsc = sc.min(3);
+            let tpx = if has_font_px { base_px } else { scale_to_px(sc.min(3)) };
+            let lh = text_visual_h_px(tpx, fstyle);
+            let step = (lh as f32 * 1.32).round().max(lh as f32 + 4.0) as i32;
             let max_w = (layer.w - 32).max(48);
-            let mut wrapped: Vec<String> = Vec::new();
-            for para in layer.text.split('\n') {
-                let mut cur = String::new();
-                for word in para.split_whitespace() {
-                    let cand = if cur.is_empty() { word.to_string() } else { format!("{} {}", cur, word) };
-                    if !cur.is_empty() && styled_text_width(&cand, tsc, fstyle) > max_w {
-                        wrapped.push(cur);
-                        cur = word.to_string();
-                    } else {
-                        cur = cand;
-                    }
-                }
-                if !cur.is_empty() { wrapped.push(cur); }
+            let mut wrapped = wrap_text_lines_px(&layer.text, tpx, fstyle, max_w);
+            let max_lines = (((layer.h - 24 - lh).max(0)) / step.max(1) + 1).max(1) as usize;
+            if wrapped.len() > max_lines {
+                let tail = wrapped[max_lines - 1..].join(" ");
+                wrapped.truncate(max_lines);
+                wrapped[max_lines - 1] = truncate_ellipsis_px(&tail, tpx, fstyle, max_w);
             }
             for (li, line) in wrapped.iter().enumerate() {
-                let ly = layer.y + 18 + li as i32 * (7 * tsc + 7);
-                if ly + 7 * tsc > layer.y + layer.h - 6 { break; }
-                draw_styled_text(canvas, layer.x + 16, ly, line, tsc, fstyle, fg, [8, 10, 16]);
+                let ly = layer.y + 18 + li as i32 * step;
+                if ly + lh > layer.y + layer.h - 4 { break; }
+                let shown = truncate_ellipsis_px(line, tpx, fstyle, max_w);
+                draw_styled_text_px(canvas, layer.x + 16, ly, &shown, tpx, fstyle, fg, [8, 10, 16]);
             }
         }
         "minimap" => {
@@ -507,7 +576,7 @@ pub(super) fn draw_freeform_layer(
             let sy = cy - (ang.cos() * r as f32) as i32;
             canvas.draw_line(cx, cy, sx, sy, 2.5, accent, 0.75);
             draw_vector_icon(canvas, "play", cx, cy, 8, accent, [8, 12, 18]);
-            draw_styled_text(canvas, cx - 5, layer.y + 6, "N", 2, fstyle, fg, [6, 8, 14]);
+            draw_styled_text_px(canvas, cx - 5, layer.y + 6, "N", scale_to_px(2), fstyle, fg, [6, 8, 14]);
         }
         "skill_node" => {
             draw_layer_shadow(canvas, layer, anim_t);
@@ -522,8 +591,9 @@ pub(super) fn draw_freeform_layer(
                 draw_vector_icon(canvas, &layer.icon, layer.x + layer.w / 2, layer.y + layer.h / 2, (layer.w.min(layer.h) / 3).clamp(8, 28), fg, [10, 12, 18]);
             }
             if !layer.text.is_empty() {
-                let tw = styled_text_width(&layer.text, 2, fstyle);
-                draw_styled_text(canvas, layer.x + (layer.w - tw) / 2, layer.y + layer.h + 4, &layer.text, 2, fstyle, fg, [8, 10, 16]);
+                let spx = if has_font_px { base_px } else { scale_to_px(2) };
+                let tw = styled_text_width_px(&layer.text, spx, fstyle);
+                draw_styled_text_px(canvas, layer.x + (layer.w - tw) / 2, layer.y + layer.h + 4, &layer.text, spx, fstyle, fg, [8, 10, 16]);
             }
         }
         _ => {}

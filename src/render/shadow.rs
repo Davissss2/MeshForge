@@ -1,5 +1,5 @@
-use std::thread;
 use crate::math::{Mat4, Vec3};
+use crate::pool::{parallel_for_chunks_mut, pool_threads};
 
 pub(super) struct ShadowMap {
     size: usize,
@@ -70,42 +70,36 @@ pub(super) fn build_shadow_map(world_tris: &[(Vec3, Vec3, Vec3)], light_dir: Vec
         });
     }
 
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
+    let threads = pool_threads().clamp(1, 16);
     let rows_per = (size + threads - 1) / threads;
     let ptris_ref = &proj_tris;
-    thread::scope(|scope| {
-        let mut y0_band = 0usize;
-        for band in depth.chunks_mut(rows_per * size) {
-            let y_start = y0_band;
-            let band_h = band.len() / size;
-            let y_end = y_start + band_h;
-            y0_band = y_end;
-            scope.spawn(move || {
-                for t in ptris_ref {
-                    if t.max_y < y_start || t.min_y >= y_end { continue; }
-                    let py0 = t.min_y.max(y_start);
-                    let py1 = t.max_y.min(y_end - 1);
-                    let dw0_dx = (t.sy[1] - t.sy[2]) * t.inv_a;
-                    let dw1_dx = (t.sy[2] - t.sy[0]) * t.inv_a;
-                    let fx0 = t.min_x as f32 + 0.5;
-                    for py in py0..=py1 {
-                        let fy = py as f32 + 0.5;
-                        let mut w0 = ((t.sx[1] - fx0) * (t.sy[2] - fy) - (t.sx[2] - fx0) * (t.sy[1] - fy)) * t.inv_a;
-                        let mut w1 = ((t.sx[2] - fx0) * (t.sy[0] - fy) - (t.sx[0] - fx0) * (t.sy[2] - fy)) * t.inv_a;
-                        let row_off = (py - y_start) * size;
-                        for px in t.min_x..=t.max_x {
-                            let w2 = 1.0 - w0 - w1;
-                            if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
-                                let z = w0 * t.sz[0] + w1 * t.sz[1] + w2 * t.sz[2];
-                                let idx = row_off + px;
-                                if z < band[idx] { band[idx] = z; }
-                            }
-                            w0 += dw0_dx;
-                            w1 += dw1_dx;
-                        }
+    parallel_for_chunks_mut(&mut depth, rows_per * size, |bi, band| {
+        let y_start = bi * rows_per;
+        let band_h = band.len() / size;
+        let y_end = y_start + band_h;
+        for t in ptris_ref {
+            if t.max_y < y_start || t.min_y >= y_end { continue; }
+            let py0 = t.min_y.max(y_start);
+            let py1 = t.max_y.min(y_end - 1);
+            let dw0_dx = (t.sy[1] - t.sy[2]) * t.inv_a;
+            let dw1_dx = (t.sy[2] - t.sy[0]) * t.inv_a;
+            let fx0 = t.min_x as f32 + 0.5;
+            for py in py0..=py1 {
+                let fy = py as f32 + 0.5;
+                let mut w0 = ((t.sx[1] - fx0) * (t.sy[2] - fy) - (t.sx[2] - fx0) * (t.sy[1] - fy)) * t.inv_a;
+                let mut w1 = ((t.sx[2] - fx0) * (t.sy[0] - fy) - (t.sx[0] - fx0) * (t.sy[2] - fy)) * t.inv_a;
+                let row_off = (py - y_start) * size;
+                for px in t.min_x..=t.max_x {
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                        let z = w0 * t.sz[0] + w1 * t.sz[1] + w2 * t.sz[2];
+                        let idx = row_off + px;
+                        if z < band[idx] { band[idx] = z; }
                     }
+                    w0 += dw0_dx;
+                    w1 += dw1_dx;
                 }
-            });
+            }
         }
     });
     ShadowMap { size, depth, light_vp }
@@ -114,22 +108,53 @@ pub(super) fn build_shadow_map(world_tris: &[(Vec3, Vec3, Vec3)], light_dir: Vec
 impl ShadowMap {
     #[inline]
     pub(super) fn visibility(&self, wp: Vec3, ndl: f32) -> f32 {
+        const POISSON9: [(f32, f32); 9] = [
+            (0.0, 0.0),
+            (-0.942, -0.399),
+            (0.946, -0.769),
+            (0.125, 0.923),
+            (-0.816, 0.558),
+            (0.767, 0.317),
+            (-0.094, -0.926),
+            (-0.432, 0.218),
+            (0.412, -0.354),
+        ];
+        const RAD: f32 = 2.1;
+
         let c = self.light_vp.transform_vec4(wp.x, wp.y, wp.z, 1.0);
         let u = c[0] * 0.5 + 0.5;
         let v = 0.5 - c[1] * 0.5;
         if u <= 0.01 || u >= 0.99 || v <= 0.01 || v >= 0.99 { return 1.0; }
-        let cx = (u * self.size as f32) as i32;
-        let cy = (v * self.size as f32) as i32;
+        let sf = self.size as f32;
+        let cx = u * sf;
+        let cy = v * sf;
+        let max_i = self.size as i32 - 1;
         let bias = (0.005 + 0.011 * (1.0 - ndl)).clamp(0.004, 0.018);
-        let mut lit = 0.0f32;
-        for dy in -2..=2 {
-            let y = (cy + dy).clamp(0, self.size as i32 - 1) as usize;
-            for dx in -2..=2 {
-                let x = (cx + dx).clamp(0, self.size as i32 - 1) as usize;
-                if c[2] - bias <= self.depth[y * self.size + x] { lit += 1.0; }
-            }
+        let z_ref = c[2] - bias;
+
+        let h = (wp.x * 12.9898 + wp.y * 78.233 + wp.z * 37.719).sin() * 43758.547;
+        let ang = (h - h.floor()) * std::f32::consts::TAU;
+        let (sa, ca) = ang.sin_cos();
+
+        let mut lit = 0u32;
+        for &(ox, oy) in &POISSON9[..4] {
+            let rx = (ox * ca - oy * sa) * RAD;
+            let ry = (ox * sa + oy * ca) * RAD;
+            let x = (cx + rx).round().clamp(0.0, max_i as f32) as usize;
+            let y = (cy + ry).round().clamp(0.0, max_i as f32) as usize;
+            if z_ref <= self.depth[y * self.size + x] { lit += 1; }
         }
-        0.18 + 0.82 * (lit / 25.0)
+        if lit == 4 { return 1.0; }
+        if lit == 0 { return 0.18; }
+
+        for &(ox, oy) in &POISSON9[4..] {
+            let rx = (ox * ca - oy * sa) * RAD;
+            let ry = (ox * sa + oy * ca) * RAD;
+            let x = (cx + rx).round().clamp(0.0, max_i as f32) as usize;
+            let y = (cy + ry).round().clamp(0.0, max_i as f32) as usize;
+            if z_ref <= self.depth[y * self.size + x] { lit += 1; }
+        }
+        0.18 + 0.82 * (lit as f32 * (1.0 / 9.0))
     }
 }
 

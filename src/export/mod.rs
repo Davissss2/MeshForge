@@ -76,7 +76,11 @@ pub fn export_obj(engine: &SceneEngine) -> String {
 
 pub fn export_stl(engine: &SceneEngine) -> Vec<u8> {
     let built = engine.build_all_meshes();
-    let total_tris: usize = built.iter().map(|(_, m, _)| m.indices.len() / 3).sum();
+    let total_tris: usize = built
+        .iter()
+        .filter(|(o, _, _)| !o.is_ref)
+        .map(|(_, m, _)| m.indices.len() / 3)
+        .sum();
 
     let mut out = Vec::with_capacity(84 + total_tris * 50);
     let mut header = [0u8; 80];

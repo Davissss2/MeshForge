@@ -3,9 +3,13 @@
 
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
+#[cfg(feature = "web-ui")]
+use std::io::Read;
+#[cfg(feature = "web-ui")]
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::OnceLock;
+#[cfg(feature = "web-ui")]
 use std::time::Duration;
 
 use crate::export::{export_fbx, export_fbx_binary, export_glb, export_obj, export_stl, export_vox, FbxExportOptions};
@@ -52,6 +56,7 @@ fn url_encode(s: &str) -> String {
 }
 
 // Hardened HTTP client for bidirectional --live sync (timeouts + 2xx status check, zero crate deps)
+#[cfg(feature = "web-ui")]
 fn http_call(live_addr: &str, method: &str, path: &str, content_type: &str, body: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let addr_str = live_addr.trim_start_matches("http://").trim_end_matches('/');
     let sock_addr = addr_str
@@ -86,157 +91,196 @@ fn http_call(live_addr: &str, method: &str, path: &str, content_type: &str, body
     Ok(raw[split + 4..].to_vec())
 }
 
+#[cfg(not(feature = "web-ui"))]
+fn http_call(live_addr: &str, _method: &str, _path: &str, _content_type: &str, _body: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    Err(format!("Live Studio HTTP ({}) unavailable in headless build (rebuild with --features web-ui)", live_addr))
+}
+
+fn tool_in_profile(name: &str, profile: &str) -> bool {
+    match profile.to_ascii_lowercase().as_str() {
+        "core" => !name.starts_with("roblox_") && !name.starts_with("ui_") && name != "scene_ui_grid" && name != "prep_icons",
+        "roblox" => name.starts_with("roblox_")
+            || matches!(
+                name,
+                "scene_spec" | "scene_exec" | "scene_state" | "scene_render" | "scene_filmstrip"
+                    | "scene_audit" | "scene_vfx_audit" | "scene_anim_audit" | "scene_save"
+                    | "scene_load" | "scene_export" | "scene_export_game" | "prep_vfx"
+                    | "prep_icons" | "pbr_from_albedo"
+            ),
+        "ui" => name.starts_with("ui_")
+            || matches!(name, "scene_ui_grid" | "prep_icons" | "roblox_ui_export" | "roblox_upload_asset"),
+        _ => true,
+    }
+}
+
+fn tools_list_for_profile(profile: &str) -> Value {
+    if profile.is_empty() || profile.eq_ignore_ascii_case("all") {
+        return tools_list().clone();
+    }
+    let all = tools_list();
+    let filtered: Vec<Value> = all["tools"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|t| t.get("name").and_then(|v| v.as_str()).map(|n| tool_in_profile(n, profile)).unwrap_or(false))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({ "tools": filtered })
+}
+
 fn tools_list() -> &'static Value {
     static TOOLS: OnceLock<Value> = OnceLock::new();
     TOOLS.get_or_init(|| {
-        let base = json!({
-        "tools": [
-            {
+        let mut tools = vec![
+            json!({
                 "name": "scene_exec",
-                "description": "Execute MeshForge Micro-DSL commands (3D, CSG, SDF, rigs, anims, anime VFX, lights, cam). Call scene_spec once if unsure.",
+                "description": "Run Micro-DSL (3D, CSG, SDF, rigs, anims, VFX). Call scene_spec if unsure.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": { "dsl": { "type": "string", "description": "Micro-DSL separated by ';' or newline" } },
+                    "properties": {
+                        "dsl": { "type": "string" },
+                        "atomic": { "type": "boolean" },
+                        "dry_run": { "type": "boolean" },
+                        "summary": { "type": "string", "description": "compact|full|none" }
+                    },
                     "required": ["dsl"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_state",
-                "description": "Return compact scene summary (bounds, verts, objects, mats) + opt full DSL.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "include_dsl": { "type": "boolean" } }
-                }
-            },
-            {
+                "description": "Scene summary + opt full DSL.",
+                "inputSchema": { "type": "object", "properties": { "include_dsl": { "type": "boolean" } } }
+            }),
+            json!({
                 "name": "scene_texture",
-                "description": "Generate procedural PBR maps (albedo/normal/rough, def 1024px) & assign to material or save PNGs.",
+                "description": "Procedural PBR maps -> assign mat or save PNGs.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "material": { "type": "string" },
-                        "recipe": { "type": "string", "description": "e.g. brick:#a64432,#d6cfc2,s=4,b=0.7" },
-                        "res": { "type": "integer", "description": "16..2048 (def 1024)" },
+                        "recipe": { "type": "string" },
+                        "res": { "type": "integer" },
                         "save_prefix": { "type": "string" }
                     },
                     "required": ["recipe"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_preset",
-                "description": "Load built-in 3D preset or 'list'.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "name": { "type": "string" } },
-                    "required": ["name"]
-                }
-            },
-            {
+                "description": "Load 3D preset or 'list'.",
+                "inputSchema": { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] }
+            }),
+            json!({
                 "name": "scene_export",
-                "description": "Export 3D scene to .glb, .fbx, .obj, .stl, .vox (MagicaVoxel), or .mforge.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "path": { "type": "string" } },
-                    "required": ["path"]
-                }
-            },
-            {
-                "name": "scene_render",
-                "description": "Headless CPU PBR PNG render (or 4-view sheet / BVH path trace / alpha).",
+                "description": "Export .glb/.fbx/.obj/.stl/.vox/.mforge + opt Blender bridge.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
-                        "width": { "type": "integer", "description": "Def 512" },
-                        "height": { "type": "integer", "description": "Def 384" },
-                        "sheet": { "type": "boolean", "description": "2x2 4-view sheet" },
-                        "pathtrace": { "type": "boolean" },
-                        "samples": { "type": "integer", "description": "Def 32/56/96" },
-                        "alpha": { "type": "boolean" },
-                        "inline_image": { "type": "boolean" },
-                        "motion_blur": { "type": "boolean" },
-                        "quality": { "type": "string", "description": "draft|high|ultra" }
+                        "out_blender_py": { "type": "string" }
                     },
                     "required": ["path"]
                 }
-            },
-            {
-                "name": "scene_vfx_flipbook",
-                "description": "Export VFX stack/template as NxN flipbook PNG (+ opt _normal/_motion).",
+            }),
+            json!({
+                "name": "scene_render",
+                "description": "Headless PBR PNG (opt sheet/pathtrace/alpha/motion_blur).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "name": { "type": "string", "description": "Stack id or fireball|slash|portal|shockwave|lightning|aura|poison|blackhole|beam|holy_aura|ice_shatter|ground_slam" },
                         "path": { "type": "string" },
-                        "cols": { "type": "integer", "description": "Def 4" },
-                        "rows": { "type": "integer", "description": "Def 4" },
-                        "cell": { "type": "integer", "description": "Def 128" },
-                        "mode": { "type": "string", "description": "neutral_rgba|neutral_black|color_rgba" },
-                        "style": { "type": "string", "description": "default|anime_sakuga" },
+                        "width": { "type": "integer" },
+                        "height": { "type": "integer" },
+                        "sheet": { "type": "boolean" },
+                        "pathtrace": { "type": "boolean" },
+                        "samples": { "type": "integer" },
+                        "alpha": { "type": "boolean" },
+                        "inline_image": { "type": "boolean" },
+                        "motion_blur": { "type": "boolean" },
+                        "quality": { "type": "string" }
+                    },
+                    "required": ["path"]
+                }
+            }),
+            json!({
+                "name": "scene_vfx_flipbook",
+                "description": "Export VFX stack/template NxN flipbook PNG (+ opt maps).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "path": { "type": "string" },
+                        "cols": { "type": "integer" },
+                        "rows": { "type": "integer" },
+                        "cell": { "type": "integer" },
+                        "mode": { "type": "string" },
+                        "style": { "type": "string" },
                         "maps": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_vfx_sheet",
-                "description": "Render cols x rows time-evolution sheet of 3D scene VFX/timeline.",
+                "description": "Render cols x rows VFX timeline sheet.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
-                        "cols": { "type": "integer", "description": "Def 2" },
-                        "rows": { "type": "integer", "description": "Def 2" },
-                        "cell": { "type": "integer", "description": "Def 320" },
+                        "cols": { "type": "integer" },
+                        "rows": { "type": "integer" },
+                        "cell": { "type": "integer" },
                         "inline_image": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_export_game",
-                "description": "Export full game asset pack (.zip/dir) for godot|unreal|roblox.",
+                "description": "Export game pack (.zip/dir) for godot|unreal|unity|roblox.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "engine": { "type": "string", "description": "godot|unreal|roblox" },
+                        "engine": { "type": "string", "description": "godot|unreal|unity|roblox" },
                         "path": { "type": "string" },
                         "name": { "type": "string" },
-                        "pbr_res": { "type": "integer", "description": "Def 1024" },
+                        "pbr_res": { "type": "integer" },
                         "bake_ao": { "type": "boolean" }
                     },
                     "required": ["engine", "path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_ui_grid",
-                "description": "Render Game UI (.png/.svg/.html/.gif/.zip) from template, UI DSL, or spec_json.",
+                "description": "Render Game UI (.png/.svg/.html/.gif/.zip).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "template": { "type": "string", "description": "roblox_store|food_store|anime_inventory|armory_18|armory_shop_hud|rpg_bag|sci_fi_armory|boss_hud|item_card_hero" },
+                        "template": { "type": "string" },
                         "dsl": { "type": "string" },
                         "theme": { "type": "string" },
                         "format": { "type": "string" },
                         "spec_json": { "type": "string" },
                         "path": { "type": "string" },
                         "cols": { "type": "integer" },
-                        "cell": { "type": "integer", "description": "Def 224" },
+                        "cell": { "type": "integer" },
                         "inline_image": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "roblox_ui_export",
-                "description": "Export Scale-only Roblox ScreenGui (.luau/.rbxmx/Polaris) from active UI/template/dsl + opt Open Cloud upload.",
+                "description": "Export Roblox ScreenGui (.luau/.rbxmx/Polaris) + opt upload.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "template": { "type": "string" },
                         "dsl": { "type": "string" },
                         "spec_json": { "type": "string" },
-                        "layout_mode": { "type": "string", "description": "hud|modal|prompt|surface_gui" },
+                        "layout_mode": { "type": "string" },
                         "mode": { "type": "string" },
                         "face": { "type": "string" },
                         "compact": { "type": "boolean" },
@@ -256,10 +300,10 @@ fn tools_list() -> &'static Value {
                         "is_group": { "type": "boolean" }
                     }
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "roblox_upload_asset",
-                "description": "Upload .png/.jpg/.webp/.glb/.fbx to Roblox Open Cloud v1 (cached) & opt merge AssetIds.luau.",
+                "description": "Upload .png/.jpg/.glb/.fbx to Roblox Open Cloud + opt AssetIds.luau.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -275,77 +319,77 @@ fn tools_list() -> &'static Value {
                     },
                     "required": ["path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_spritesheet",
-                "description": "Export animated clip spritesheet or 360 turntable PNG (alpha def true).",
+                "description": "Animated spritesheet or 360 turntable PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
-                        "cols": { "type": "integer", "description": "Def 4" },
-                        "rows": { "type": "integer", "description": "Def 2" },
-                        "cell": { "type": "integer", "description": "Def 192" },
-                        "alpha": { "type": "boolean", "description": "Def true" },
+                        "cols": { "type": "integer" },
+                        "rows": { "type": "integer" },
+                        "cell": { "type": "integer" },
+                        "alpha": { "type": "boolean" },
                         "turntable": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_gif",
-                "description": "Export pure-Rust GIF89a synced with VFX, cam_fov, cam_shake & impact_frame.",
+                "description": "Export animated GIF89a loop or turntable.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
-                        "width": { "type": "integer", "description": "Def 360" },
-                        "height": { "type": "integer", "description": "Def 270" },
-                        "frames": { "type": "integer", "description": "Def 24" },
-                        "fps": { "type": "integer", "description": "Def 24" },
+                        "width": { "type": "integer" },
+                        "height": { "type": "integer" },
+                        "frames": { "type": "integer" },
+                        "fps": { "type": "integer" },
                         "turntable": { "type": "boolean" },
                         "motion_blur": { "type": "boolean" },
-                        "camera": { "type": "string", "description": "current|hero_3q|side|front|auto_bounds" },
-                        "bg": { "type": "string", "description": "Hex or vfx|studio|cyber" },
+                        "camera": { "type": "string" },
+                        "bg": { "type": "string" },
                         "grid": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "roblox_anim_export",
-                "description": "Export R6/R15/Skinned animation(s) or poses_json to Roblox .luau/.rbxmx/Polaris (supports clips_batch).",
+                "description": "Export R6/R15/Skinned anim(s) or poses_json -> .luau/.rbxmx/Polaris.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "clip": { "type": "string" },
                         "target": { "type": "string" },
-                        "dest": { "type": "string", "description": "npc|replicated" },
-                        "dest_folder": { "type": "string", "description": "Def Animations" },
-                        "rig_type": { "type": "string", "description": "auto|r6|r15" },
-                        "ease": { "type": "string", "description": "cubic_in_out|elastic|constant|linear" },
-                        "poses_json": { "type": "string", "description": "[{t,ease,bones:{Bone:[rx,ry,rz]},pos,events}]" },
-                        "clips_batch": { "type": "array", "description": "[{name,looping,fps,rig_type,poses_json}]" },
+                        "dest": { "type": "string" },
+                        "dest_folder": { "type": "string" },
+                        "rig_type": { "type": "string" },
+                        "ease": { "type": "string" },
+                        "poses_json": { "type": "string" },
+                        "clips_batch": { "type": "array" },
                         "out_bundle_luau": { "type": "string" },
                         "mirror_server_storage": { "type": "boolean" },
                         "mirror_folder": { "type": "string" },
                         "polaris_module": { "type": "boolean" },
                         "polaris_root": { "type": "string" },
-                        "fps": { "type": "number", "description": "Def 30" },
+                        "fps": { "type": "number" },
                         "looping": { "type": "boolean" },
                         "auto_play": { "type": "boolean" },
                         "out_luau": { "type": "string" },
                         "out_rbxmx": { "type": "string" }
                     }
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "roblox_vfx_export",
-                "description": "Export Roblox VFX (.luau/Polaris VfxPack) or batch 4x4 flipbooks + AssetIds. Set from_timeline=true for Skill.Play.",
+                "description": "Export Roblox VFX (.luau/VfxPack/flipbooks). from_timeline=true -> Skill.Play.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "template": { "type": "string", "description": "aura|fireball|slash|portal|lightning|heal|ice|ground_slam|blackhole|shockwave|anime_tendrils|spatial_tear|black_flash" },
+                        "template": { "type": "string" },
                         "templates": { "type": "array", "items": { "type": "string" } },
                         "out_dir": { "type": "string" },
                         "out_assets": { "type": "string" },
@@ -358,10 +402,10 @@ fn tools_list() -> &'static Value {
                         "upload_assets": { "type": "boolean" },
                         "from_timeline": { "type": "boolean" },
                         "name": { "type": "string" },
-                        "style": { "type": "string", "description": "default|anime_sakuga" },
-                        "flipbook_mode": { "type": "string", "description": "neutral_rgba|neutral_black|color_rgba" },
+                        "style": { "type": "string" },
+                        "flipbook_mode": { "type": "string" },
                         "out_flipbook": { "type": "string" },
-                        "scale": { "type": "number", "description": "Def 1.0" },
+                        "scale": { "type": "number" },
                         "out_luau": { "type": "string" },
                         "api_key": { "type": "string" },
                         "env_path": { "type": "string" },
@@ -369,20 +413,20 @@ fn tools_list() -> &'static Value {
                         "is_group": { "type": "boolean" }
                     }
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "roblox_skill_export",
-                "description": "1:1 Timeline -> Polaris --!strict Skill.Play (R6/R15 anim, bone Attachments, HRP->feet, impact_frame, cam_fov/shake, VFX).",
+                "description": "1:1 Timeline -> Polaris --!strict Skill.Play (anim+VFX+events).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "name": { "type": "string" },
-                        "polaris_module": { "type": "boolean", "description": "Def true" },
+                        "polaris_module": { "type": "boolean" },
                         "polaris_root": { "type": "string" },
                         "out_luau": { "type": "string" },
-                        "fps": { "type": "number", "description": "Def 20" },
+                        "fps": { "type": "number" },
                         "split_data": { "type": "boolean" },
-                        "origin_mode": { "type": "string", "description": "hrp|feet" },
+                        "origin_mode": { "type": "string" },
                         "textures": { "type": "object" },
                         "meshes": { "type": "object" },
                         "export_vfx_meshes": { "type": "boolean" },
@@ -393,27 +437,27 @@ fn tools_list() -> &'static Value {
                         "is_group": { "type": "boolean" }
                     }
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "roblox_model_export",
-                "description": "Export Roblox 3D model: Binary FBX 7.4 + .glb + PBR SurfaceAppearance + Luau/Polaris (+ models_batch & Open Cloud).",
+                "description": "Export Roblox 3D model (FBX/GLB + SurfaceAppearance PBR + Luau/Polaris).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "name": { "type": "string" },
                         "target": { "type": "string" },
                         "attach": { "type": "string" },
-                        "scale": { "type": "number", "description": "Def 1.0" },
+                        "scale": { "type": "number" },
                         "mesh_id": { "type": "string" },
                         "color_map": { "type": "string" },
                         "normal_map": { "type": "string" },
                         "roughness_map": { "type": "string" },
                         "metalness_map": { "type": "string" },
-                        "alpha_mode": { "type": "string", "description": "Overlay|Transparency" },
+                        "alpha_mode": { "type": "string" },
                         "pbr_prefix": { "type": "string" },
                         "upload_mesh": { "type": "boolean" },
-                        "merge_meshes": { "type": "boolean", "description": "Def true" },
-                        "roblox_axes": { "type": "boolean", "description": "Def true" },
+                        "merge_meshes": { "type": "boolean" },
+                        "roblox_axes": { "type": "boolean" },
                         "models_batch": { "type": "array" },
                         "out_dir": { "type": "string" },
                         "upload_textures": { "type": "boolean" },
@@ -431,36 +475,36 @@ fn tools_list() -> &'static Value {
                         "is_group": { "type": "boolean" }
                     }
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "pbr_from_albedo",
-                "description": "Generate Color/Normal/Roughness/AO PNGs from 1 seamless albedo PNG (+ opt 3D UV AO bake).",
+                "description": "Derive Normal/Roughness/AO PNGs from albedo PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "albedo_path": { "type": "string" },
                         "out_prefix": { "type": "string" },
-                        "bump": { "type": "number", "description": "Def 0.75" },
-                        "rough_min": { "type": "number", "description": "Def 0.25" },
-                        "rough_max": { "type": "number", "description": "Def 0.88" },
+                        "bump": { "type": "number" },
+                        "rough_min": { "type": "number" },
+                        "rough_max": { "type": "number" },
                         "bake_mesh_ao": { "type": "boolean" }
                     },
                     "required": ["albedo_path", "out_prefix"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_filmstrip",
-                "description": "Render timestamped anim/VFX filmstrip PNG (def 4x2) with marker burn-in, dual_view, grid & ref_image.",
+                "description": "Timestamped anim/VFX filmstrip PNG (opt dual_view/ref_image).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
-                        "cols": { "type": "integer", "description": "Def 4" },
-                        "rows": { "type": "integer", "description": "Def 2" },
-                        "cell": { "type": "integer", "description": "Def 256" },
+                        "cols": { "type": "integer" },
+                        "rows": { "type": "integer" },
+                        "cell": { "type": "integer" },
                         "motion_blur": { "type": "boolean" },
-                        "include_markers": { "type": "boolean", "description": "Def true" },
-                        "camera": { "type": "string", "description": "current|hero_3q|side|front|auto_bounds" },
+                        "include_markers": { "type": "boolean" },
+                        "camera": { "type": "string" },
                         "dual_view": { "type": "boolean" },
                         "bg": { "type": "string" },
                         "grid": { "type": "boolean" },
@@ -468,82 +512,49 @@ fn tools_list() -> &'static Value {
                         "inline_image": { "type": "boolean" },
                         "poses_json": { "type": "string" },
                         "clip": { "type": "string" },
-                        "rig_type": { "type": "string", "description": "auto|r6|r15" }
+                        "rig_type": { "type": "string" }
                     },
                     "required": ["path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_vfx_audit",
-                "description": "Audit VFX timeline & flipbooks (overdraw, desync, leaked_at_t0, dangling keys, impact sync). Set auto_fix=true to auto-repair issues in 1 call.",
+                "description": "Audit VFX timeline/flipbooks (opt auto_fix).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "samples": { "type": "integer", "description": "Def 12" },
-                        "auto_fix": { "type": "boolean", "description": "Auto-fix leaked_at_t0, dangling keys, overdraw & sluggish impact_frame" },
+                        "samples": { "type": "integer" },
+                        "auto_fix": { "type": "boolean" },
                         "flipbook_paths": { "type": "array", "items": { "type": "string" } },
                         "workspace_root": { "type": "string" }
                     }
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_save",
-                "description": "Save full scene/skill/rig/timeline to .mf project file (supports optional project folder).",
+                "description": "Save scene to .mf JSON project.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "project": { "type": "string", "description": "Optional project folder slug under projects/" }
-                    },
+                    "properties": { "path": { "type": "string" }, "project": { "type": "string" } },
                     "required": ["path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_load",
-                "description": "Load .mf project file into active scene.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "path": { "type": "string" } },
-                    "required": ["path"]
-                }
-            },
-            {
-                "name": "studio_share",
-                "description": "Send a PNG/GIF file or live render/GIF to the human's AI Live Panel in Studio with a review message.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "Optional path to existing .png or .gif to show the human" },
-                        "capture": { "type": "string", "description": "If no path: png|sheet|gif from live scene" },
-                        "title": { "type": "string", "description": "Short title for the preview card" },
-                        "message": { "type": "string", "description": "Message to the human (e.g. 'Revisa esta imagen')" }
-                    }
-                }
-            },
-            {
-                "name": "studio_feedback",
-                "description": "Read or resolve human correction notes from live MeshForge Studio, or switch/create active project.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "description": "read|resolve|create_project|select_project" },
-                        "note_id": { "type": "integer" },
-                        "project": { "type": "string" },
-                        "description": { "type": "string" }
-                    }
-                }
-            },
-            {
+                "description": "Load .mf project file.",
+                "inputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }
+            }),
+            json!({
                 "name": "prep_vfx",
-                "description": "Clean VFX sprite/flipbook alpha (luma_alpha|chroma), feather borders, opt Open Cloud upload & AssetIds.luau merge.",
+                "description": "Clean VFX sprite alpha + opt Roblox upload.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
                         "out_path": { "type": "string" },
-                        "grid": { "type": "string", "description": "1x1|2x2|4x4|8x8" },
-                        "mode": { "type": "string", "description": "luma_alpha|chroma" },
-                        "feather": { "type": "integer", "description": "Def 2" },
+                        "grid": { "type": "string" },
+                        "mode": { "type": "string" },
+                        "feather": { "type": "integer" },
                         "upload": { "type": "boolean" },
                         "name": { "type": "string" },
                         "polaris_root": { "type": "string" },
@@ -555,67 +566,61 @@ fn tools_list() -> &'static Value {
                     },
                     "required": ["path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_anim_audit",
-                "description": "Audit clip/poses_json for foot-sliding, ground clip, velocity spikes, loop seams, joint limits & dead tracks (opt auto-fix).",
+                "description": "Audit clip/poses_json (foot-slide/ground/spikes/loops, opt fix).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "samples": { "type": "integer", "description": "Def 16" },
-                        "fix": { "type": "boolean", "description": "Auto-fix joint limits, foot_lock pin & loop seams" },
+                        "samples": { "type": "integer" },
+                        "fix": { "type": "boolean" },
                         "poses_json": { "type": "string" },
                         "clip": { "type": "string" },
-                        "rig_type": { "type": "string", "description": "auto|r6|r15" }
+                        "rig_type": { "type": "string" }
                     }
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_rig_info",
-                "description": "Return rig bone hierarchy, world bone positions, IK, springs & bindings.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "rig": { "type": "string" } }
-                }
-            },
-            {
+                "description": "Rig bones, world pos, IK, springs & bindings.",
+                "inputSchema": { "type": "object", "properties": { "rig": { "type": "string" } } }
+            }),
+            json!({
                 "name": "scene_bake_maps",
-                "description": "Bake BVH Raytraced AO, Signed Curvature, and optional High-to-Low Tangent Normal PNGs for a 3D object.",
+                "description": "Bake BVH AO, Curvature & opt High->Low Normal PNGs.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "object": { "type": "string", "description": "Target low-poly object ID" },
-                        "high_object": { "type": "string", "description": "Optional high-poly source object ID for normal baking" },
-                        "out_prefix": { "type": "string", "description": "Output prefix (writes _ao.png, _curvature.png, _normal.png)" },
-                        "res": { "type": "integer", "description": "Map resolution 128..2048 (def 512)" },
-                        "cage": { "type": "number", "description": "Cage ray distance ratio 0.01..0.25 (def 0.06)" }
+                        "object": { "type": "string" },
+                        "high_object": { "type": "string" },
+                        "out_prefix": { "type": "string" },
+                        "res": { "type": "integer" },
+                        "cage": { "type": "number" }
                     },
                     "required": ["object", "out_prefix"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_audit",
-                "description": "Spatial 3D audit (totals, bounds, bad_uvs, floating, winding, ref_fit offsets).",
+                "description": "Spatial 3D audit (bounds, UVs, floating, winding, ref_fit).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "autofix": { "type": "boolean" },
-                        "summary": { "type": "boolean", "description": "Def true" },
+                        "summary": { "type": "boolean" },
                         "verbose": { "type": "boolean" }
                     }
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_anchors",
-                "description": "Return world top/bottom/left/right/front/back/center/size anchors for objects.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "object": { "type": "string" } }
-                }
-            },
-            {
+                "description": "World AABB anchors for objects.",
+                "inputSchema": { "type": "object", "properties": { "object": { "type": "string" } } }
+            }),
+            json!({
                 "name": "scene_diff",
-                "description": "Quantitative perceptual QA diff vs reference image (SSIM, Delta-E, Silhouette IoU, Whiteout %, Palette Delta-E, optional heatmap PNG, fix_hints).",
+                "description": "Perceptual QA diff vs ref PNG (SSIM, Delta-E, IoU, hints).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -625,24 +630,44 @@ fn tools_list() -> &'static Value {
                     },
                     "required": ["ref_path"]
                 }
-            },
-            {
+            }),
+            json!({
                 "name": "scene_spec",
-                "description": "Return tiered Micro-DSL syntax reference (`topic`: core|geo|vfx|anim|ui|export|all; default `core` ~260 tok).",
+                "description": "Tiered Micro-DSL spec (core|geo|vfx|anim|ui|export|all).",
+                "inputSchema": { "type": "object", "properties": { "topic": { "type": "string" } } }
+            }),
+        ];
+        #[cfg(feature = "web-ui")]
+        {
+            tools.push(json!({
+                "name": "studio_share",
+                "description": "Push PNG/GIF or live capture to Studio AI panel.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "topic": { "type": "string", "description": "core|geo|vfx|anim|ui|export|all" }
+                        "path": { "type": "string" },
+                        "capture": { "type": "string" },
+                        "title": { "type": "string" },
+                        "message": { "type": "string" }
                     }
                 }
-            }
-        ]
-    });
-        let mut val = base;
-        if let Some(arr) = val.get_mut("tools").and_then(|v| v.as_array_mut()) {
-            arr.extend(crate::mcp_ui::ui_tool_schemas());
+            }));
+            tools.push(json!({
+                "name": "studio_feedback",
+                "description": "Read/resolve Studio notes or switch/create project.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string" },
+                        "note_id": { "type": "integer" },
+                        "project": { "type": "string" },
+                        "description": { "type": "string" }
+                    }
+                }
+            }));
         }
-        val
+        tools.extend(crate::mcp_ui::ui_tool_schemas());
+        json!({ "tools": tools })
     })
 }
 
@@ -690,11 +715,24 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     Err(e) => tool_err(format!("LIVE server unreachable ({}): {}", addr, e)),
                 }
             } else {
-                let rep = engine.exec(dsl);
+                let atomic = args.get("atomic").and_then(|v| v.as_bool()).unwrap_or(true);
+                let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+                let summary_mode = args.get("summary").and_then(|v| v.as_str()).unwrap_or("compact");
+                let rep = engine.exec_with_opts(dsl, atomic, dry_run, summary_mode);
+                let tag = if dry_run { "DRY_RUN " } else { "" };
                 if rep.errors.is_empty() {
-                    tool_ok(format!("OK ({} ops)\n{}", rep.executed, rep.summary))
+                    if rep.summary.is_empty() {
+                        tool_ok(format!("OK {}({} ops, v={})", tag, rep.executed, rep.version))
+                    } else {
+                        tool_ok(format!("OK {}({} ops)\n{}", tag, rep.executed, rep.summary))
+                    }
                 } else {
-                    tool_err(format!("PARTIAL ({} ops, errors: {})\n{}", rep.executed, rep.errors.join(" | "), rep.summary))
+                    let prefix = if atomic && !dry_run { "ROLLED_BACK" } else { "PARTIAL" };
+                    if rep.summary.is_empty() {
+                        tool_err(format!("{} {}({} ops, errors: {})", prefix, tag, rep.executed, rep.errors.join(" | ")))
+                    } else {
+                        tool_err(format!("{} {}({} ops, errors: {})\n{}", prefix, tag, rep.executed, rep.errors.join(" | "), rep.summary))
+                    }
                 }
             }
         }
@@ -767,7 +805,8 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 let p_a = format!("{}_albedo.png", prefix);
                 let p_n = format!("{}_normal.png", prefix);
                 let p_r = format!("{}_roughness.png", prefix);
-                for (p, buf) in [(&p_a, &maps.albedo), (&p_n, &maps.normal), (&p_r, &maps.roughness)] {
+                let rough_rgba = maps.roughness_rgba_bytes();
+                for (p, buf) in [(&p_a, &maps.albedo), (&p_n, &maps.normal), (&p_r, &rough_rgba)] {
                     if let Err(e) = write_file_auto(p, encode_png(maps.width, maps.height, buf)) {
                         return tool_err(format!("Failed writing {}: {}", p, e));
                     }
@@ -1805,6 +1844,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 Err(e) => tool_err(e),
             }
         }
+        #[cfg(feature = "web-ui")]
         "studio_share" => {
             let Some(addr) = live_addr else {
                 return tool_ok("Studio not running live (cannot push media to UI panel).".into());
@@ -1839,6 +1879,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 }
             }
         }
+        #[cfg(feature = "web-ui")]
         "studio_feedback" => {
             let Some(addr) = live_addr else {
                 return tool_ok("Studio not running live (headless MCP mode).".into());
@@ -2048,11 +2089,13 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
     }
 }
 
+#[cfg(feature = "web-ui")]
 fn fetch_studio_feedback_best_effort(addr: &str) -> Option<Value> {
     let bytes = http_call(addr, "GET", "/api/ai/feedback", "text/plain", None).ok()?;
     serde_json::from_slice::<Value>(&bytes).ok()
 }
 
+#[cfg(feature = "web-ui")]
 fn format_pending_notes(fb: &Value) -> String {
     let Some(arr) = fb.get("pending_notes").and_then(|v| v.as_array()) else { return String::new() };
     if arr.is_empty() { return String::new(); }
@@ -2070,6 +2113,7 @@ fn format_pending_notes(fb: &Value) -> String {
     lines.join("\n")
 }
 
+#[cfg(feature = "web-ui")]
 fn is_mutating_mcp_tool(name: &str) -> bool {
     matches!(
         name,
@@ -2077,6 +2121,7 @@ fn is_mutating_mcp_tool(name: &str) -> bool {
     )
 }
 
+#[cfg(feature = "web-ui")]
 fn post_ai_activity_best_effort(addr: &str, status: &str, tool: &str, summary: &str, detail: &str, duration_ms: u64, version: u64) {
     let addr_str = addr.trim_start_matches("http://").trim_end_matches('/');
     let Ok(mut addrs) = addr_str.to_socket_addrs() else { return };
@@ -2096,6 +2141,7 @@ fn post_ai_activity_best_effort(addr: &str, status: &str, tool: &str, summary: &
     let _ = stream.flush();
 }
 
+#[cfg(feature = "web-ui")]
 fn probe_live_studio_addr() -> Option<String> {
     // Headless-first: never stall 35ms per RPC line probing 127.0.0.1:3131 unless explicitly opted in.
     if std::env::var("MESHFORGE_NO_AUTOLIVE").is_ok() {
@@ -2120,6 +2166,12 @@ fn probe_live_studio_addr() -> Option<String> {
     }
 }
 
+#[cfg(not(feature = "web-ui"))]
+fn probe_live_studio_addr() -> Option<String> {
+    None
+}
+
+#[cfg(feature = "web-ui")]
 fn summarize_tool_args(name: &str, args: &Value) -> String {
     if let Some(dsl) = args.get("dsl").and_then(|v| v.as_str()) {
         let first = dsl.lines().map(|l| l.trim()).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or(dsl);
@@ -2136,7 +2188,17 @@ fn summarize_tool_args(name: &str, args: &Value) -> String {
     name.to_string()
 }
 
+#[allow(dead_code)]
 pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>, trimmed: &str) -> Option<Value> {
+    handle_rpc_line_with_profile(engine, live_addr, "all", trimmed)
+}
+
+pub(crate) fn handle_rpc_line_with_profile(
+    engine: &mut SceneEngine,
+    live_addr: Option<&str>,
+    profile: &str,
+    trimmed: &str,
+) -> Option<Value> {
     let req: Value = match serde_json::from_str(trimmed) {
         Ok(v) => v,
         Err(e) => {
@@ -2167,12 +2229,13 @@ pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>,
         }
         "notifications/initialized" => Ok(None),
         "ping" => Ok(Some(json!({}))),
-        "tools/list" => Ok(Some(tools_list().clone())),
+        "tools/list" => Ok(Some(tools_list_for_profile(profile))),
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").unwrap_or(&empty_obj);
-            let brief = summarize_tool_args(name, args);
-            let t0 = std::time::Instant::now();
+            #[cfg(feature = "web-ui")]
+            let (brief, t0) = (summarize_tool_args(name, args), std::time::Instant::now());
+            #[cfg(feature = "web-ui")]
             if let Some(addr) = live_addr {
                 if is_mutating_mcp_tool(name) {
                     if let Some(fb) = fetch_studio_feedback_best_effort(addr) {
@@ -2190,7 +2253,11 @@ pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>,
                 }
                 post_ai_activity_best_effort(addr, "running", name, &brief, "", 0, engine.state.version);
             }
+            #[cfg(feature = "web-ui")]
             let mut res = call_tool(engine, live_addr, name, args);
+            #[cfg(not(feature = "web-ui"))]
+            let res = call_tool(engine, live_addr, name, args);
+            #[cfg(feature = "web-ui")]
             if let Some(addr) = live_addr {
                 let is_err = res.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
                 // Auto-post generated PNG/GIF files into the human's AI Live Panel for instant review!
@@ -2248,10 +2315,11 @@ pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>,
     }
 }
 
-pub fn run_mcp_stdio(live_addr: Option<String>) {
+pub fn run_mcp_stdio(live_addr: Option<String>, profile: Option<String>) {
     let mut engine = SceneEngine::empty();
     let stdin = io::stdin();
     let mut stdout = io::stdout();
+    let eff_profile = profile.unwrap_or_else(|| "all".into());
 
     for line in stdin.lock().lines() {
         let Ok(raw) = line else { break };
@@ -2260,7 +2328,7 @@ pub fn run_mcp_stdio(live_addr: Option<String>) {
         // Auto-detect an open Desktop Studio instance on 127.0.0.1:3131 when --live wasn't explicitly passed
         let auto_live = if live_addr.is_none() { probe_live_studio_addr() } else { None };
         let eff_live = live_addr.as_deref().or(auto_live.as_deref());
-        if let Some(resp) = handle_rpc_line(&mut engine, eff_live, trimmed) {
+        if let Some(resp) = handle_rpc_line_with_profile(&mut engine, eff_live, &eff_profile, trimmed) {
             let _ = writeln!(stdout, "{}", resp);
             let _ = stdout.flush();
         }

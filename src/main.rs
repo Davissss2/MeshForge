@@ -12,6 +12,7 @@ mod mcp_ui;
 mod mesh;
 mod particles;
 mod pathtrace;
+mod pool;
 mod presets;
 mod render;
 mod rig;
@@ -48,7 +49,7 @@ Single binary: CSG Booleans + AI Layout + Headless CLI + MCP + Software PBR Rend
 USAGE:
   meshforge                                 Launch Desktop Studio window (default port 3131)
   meshforge ui [--port 3131] [--no-open]    Start Studio HTTP/SSE server (+ optional app window)
-  meshforge exec "<dsl>" [-i in.mforge] [-o out.glb|obj|stl|png|mforge] [--res 512] [--quality draft|high|ultra] [--sheet] [--pathtrace] [--samples 32]
+  meshforge exec "<dsl>" [-i in.mforge|in.mf] [-o out.glb|obj|stl|png|mforge] [--res 512] [--quality draft|high|ultra] [--sheet] [--pathtrace] [--samples 32]
                                             Headless one-shot 3D model build & export (up to 4K + 2K textures)
   meshforge tex "<recipe>" [--res 1024] -o prefix
                                             Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
@@ -71,11 +72,12 @@ USAGE:
                                             Export animated clip spritesheet or 360-degree turntable PNG (alpha transparent by default)
   meshforge gif [-i in.mforge | --preset hero_rig] [-o loop.gif] [--res 360] [--frames 20] [--fps 15] [--turntable]
                                             Export pure-Rust animated GIF89a loop or 360 turntable (0 external deps)
-  meshforge export-game <godot|unreal|roblox> [-i in.mforge | --preset hero_rig] -o <pack.zip|out_dir> [--name asset]
-                                            Export complete game-engine bundle (.glb + LODs + shaders/HLSL/Luau/rbxmx + ORM + flipbooks)
-  meshforge render [-i in.mforge] -o out.png [--time 0.5] [--res 512] [--quality draft|high|ultra] [--sheet] [--pathtrace] [--samples 32]
+  meshforge export-game <godot|unreal|unity|roblox> [-i in.mforge|in.mf | --preset hero_rig] -o <pack.zip|out_dir> [--name asset]
+                                            Export complete game-engine bundle (.glb + LODs + shaders/HLSL/C#/Luau/rbxmx + ORM + flipbooks)
+  meshforge render [-i in.mforge|in.mf] -o out.png [--time 0.5] [--res 512] [--quality draft|high|ultra] [--sheet] [--pathtrace] [--samples 32]
                                             Headless GGX rasterizer or BVH Monte Carlo Path Tracer (--pathtrace)
-  meshforge mcp [--live 127.0.0.1:3131]     Run MCP JSON-RPC 2.0 stdio server (bidirectional --live sync)
+  meshforge mcp [--profile core|roblox|ui|all] [--live 127.0.0.1:3131]
+                                            Run MCP JSON-RPC 2.0 stdio server (profile-filtered tools + optional --live sync)
   meshforge presets                         List built-in parametric 3D presets
   meshforge spec                            Print compact ~290-token Micro-DSL spec for LLMs"#
     );
@@ -261,15 +263,10 @@ fn main() {
                 }
                 let mut engine = SceneEngine::default();
                 if let Some(path) = in_file {
-                    match fs::read_to_string(&path) {
-                        Ok(dsl) => {
-                            engine = SceneEngine::empty();
-                            engine.exec(&dsl);
-                        }
-                        Err(e) => {
-                            eprintln!("Failed reading {}: {}", path, e);
-                            process::exit(1);
-                        }
+                    engine = SceneEngine::empty();
+                    if let Err(e) = engine.load_input_file(&path) {
+                        eprintln!("{}", e);
+                        process::exit(1);
                     }
                 }
                 if let Err(e) = server::run_server(port, engine, open_app) {
@@ -311,16 +308,28 @@ fn main() {
             }
             let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt || alpha, spp_opt);
             let mut engine = SceneEngine::empty();
+            let mut had_dsl_errors = false;
             if let Some(path) = in_file {
-                match fs::read_to_string(&path) {
-                    Ok(content) => { engine.exec(&content); }
-                    Err(e) => { eprintln!("Failed reading {}: {}", path, e); process::exit(1); }
+                match engine.load_input_file(&path) {
+                    Ok(rep) => {
+                        if !rep.errors.is_empty() {
+                            eprintln!("Errors: {}", rep.errors.join(" | "));
+                            had_dsl_errors = true;
+                        }
+                    }
+                    Err(e) => { eprintln!("{}", e); process::exit(1); }
                 }
             }
             let script = dsl_parts.join(" ");
             if !script.is_empty() {
                 let rep = engine.exec(&script);
-                if !rep.errors.is_empty() { eprintln!("Errors: {}", rep.errors.join(" | ")); }
+                if !rep.errors.is_empty() {
+                    eprintln!("Errors: {}", rep.errors.join(" | "));
+                    had_dsl_errors = true;
+                }
+            }
+            if had_dsl_errors {
+                process::exit(1);
             }
             if let Some(t) = time_opt {
                 engine.state.timeline.time = t.max(0.0);
@@ -356,7 +365,8 @@ fn main() {
             if let Some(parent) = std::path::Path::new(&p_a).parent() {
                 if !parent.as_os_str().is_empty() { let _ = fs::create_dir_all(parent); }
             }
-            for (p, buf) in [(&p_a, &maps.albedo), (&p_n, &maps.normal), (&p_r, &maps.roughness)] {
+            let rough_rgba = maps.roughness_rgba_bytes();
+            for (p, buf) in [(&p_a, &maps.albedo), (&p_n, &maps.normal), (&p_r, &rough_rgba)] {
                 if let Err(e) = fs::write(p, encode_png(maps.width, maps.height, buf)) {
                     eprintln!("Failed writing {}: {}", p, e);
                     process::exit(1);
@@ -443,11 +453,10 @@ fn main() {
                 if asset_name == "meshforge_asset" { asset_name = p.clone(); }
             } else if let Some(ref path) = in_file {
                 engine = SceneEngine::empty();
-                let content = match fs::read_to_string(path) {
-                    Ok(s) => s,
-                    Err(e) => { eprintln!("Failed reading {}: {}", path, e); process::exit(1); }
-                };
-                engine.exec(&content);
+                if let Err(e) = engine.load_input_file(path) {
+                    eprintln!("{}", e);
+                    process::exit(1);
+                }
             }
             if out_path.to_lowercase().ends_with(".zip") {
                 let bytes = export_game_zip_ex(&engine, target, &asset_name, &gopts);
@@ -501,11 +510,10 @@ fn main() {
             let mut engine = SceneEngine::default();
             if let Some(path) = in_file {
                 engine = SceneEngine::empty();
-                let content = match fs::read_to_string(&path) {
-                    Ok(s) => s,
-                    Err(e) => { eprintln!("Failed reading {}: {}", path, e); process::exit(1); }
-                };
-                engine.exec(&content);
+                if let Err(e) = engine.load_input_file(&path) {
+                    eprintln!("{}", e);
+                    process::exit(1);
+                }
             }
             if let Some(t) = time_opt {
                 engine.state.timeline.time = t.max(0.0);
@@ -733,7 +741,7 @@ fn main() {
             }
             let mut engine = SceneEngine::empty();
             if let Some(ref p) = in_file {
-                if let Ok(code) = fs::read_to_string(p) { engine.exec(&code); }
+                if let Err(e) = engine.load_input_file(p) { eprintln!("{}", e); process::exit(1); }
             } else if let Some(ref pr) = preset_opt {
                 engine.exec(&format!("preset {}", pr));
             } else {
@@ -778,7 +786,7 @@ fn main() {
             }
             let mut engine = SceneEngine::empty();
             if let Some(ref p) = in_file {
-                if let Ok(code) = fs::read_to_string(p) { engine.exec(&code); }
+                if let Err(e) = engine.load_input_file(p) { eprintln!("{}", e); process::exit(1); }
             } else if let Some(ref pr) = preset_opt {
                 engine.exec(&format!("preset {}", pr));
             } else if dsl_opt.is_none() {
@@ -822,7 +830,7 @@ fn main() {
             }
             let mut engine = SceneEngine::empty();
             if let Some(ref p) = in_file {
-                if let Ok(code) = fs::read_to_string(p) { engine.exec(&code); }
+                if let Err(e) = engine.load_input_file(p) { eprintln!("{}", e); process::exit(1); }
             } else if let Some(ref pr) = preset_opt {
                 engine.exec(&format!("preset {}", pr));
             } else {
@@ -918,8 +926,7 @@ fn main() {
             if let Some(ref p) = preset_opt {
                 engine.exec(&format!("preset {}", p));
             } else if let Some(ref path) = in_file {
-                let content = fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("Read error {}: {}", path, e); process::exit(1); });
-                engine.exec(&content);
+                if let Err(e) = engine.load_input_file(path) { eprintln!("{}", e); process::exit(1); }
             } else if let Some(ref d) = dsl_opt {
                 engine.exec(d);
             } else {
@@ -1005,8 +1012,7 @@ fn main() {
             }
             let mut engine = SceneEngine::empty();
             if let Some(ref path) = in_file {
-                let content = fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("Read error {}: {}", path, e); process::exit(1); });
-                engine.exec(&content);
+                if let Err(e) = engine.load_input_file(path) { eprintln!("{}", e); process::exit(1); }
             }
             if let Some(ref fb_path) = out_fb {
                 let stack = if let Some(ref t) = template_opt {
@@ -1072,8 +1078,7 @@ fn main() {
                 engine.exec(&format!("preset {}", p));
                 if model_name.is_empty() { model_name = p.clone(); }
             } else if let Some(ref path) = in_file {
-                let content = fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("Read error {}: {}", path, e); process::exit(1); });
-                engine.exec(&content);
+                if let Err(e) = engine.load_input_file(path) { eprintln!("{}", e); process::exit(1); }
             } else if let Some(ref d) = dsl_opt {
                 engine.exec(d);
             } else {
@@ -1118,12 +1123,17 @@ fn main() {
         }
         "mcp" => {
             let mut live_addr: Option<String> = None;
+            let mut profile: Option<String> = None;
             let mut i = 2;
             while i < args.len() {
-                if args[i] == "--live" { i += 1; live_addr = args.get(i).cloned(); }
+                match args[i].as_str() {
+                    "--live" => { i += 1; live_addr = args.get(i).cloned(); }
+                    "--profile" | "-p" => { i += 1; profile = args.get(i).cloned(); }
+                    _ => {}
+                }
                 i += 1;
             }
-            mcp::run_mcp_stdio(live_addr);
+            mcp::run_mcp_stdio(live_addr, profile);
         }
         _ => { print_help(); process::exit(1); }
     }

@@ -5,6 +5,7 @@
 
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::textures::encode_png;
 
@@ -55,8 +56,8 @@ pub(super) fn build_ui_svg(
     spec: &UiGridSpec,
     sheet_w: u32,
     sheet_h: u32,
-    card_icons: &[RenderedIcon],
-    layer_icons: &[Option<RenderedIcon>],
+    card_icons: &[Arc<RenderedIcon>],
+    layer_icons: &[Option<Arc<RenderedIcon>>],
 ) -> String {
     let mut defs = String::from(
         "  <filter id=\"mf_shadow\" x=\"-15%\" y=\"-15%\" width=\"130%\" height=\"140%\"><feDropShadow dx=\"0\" dy=\"5\" stdDeviation=\"5\" flood-color=\"#040814\" flood-opacity=\"0.45\"/></filter>\n",
@@ -148,6 +149,21 @@ pub(super) fn build_ui_svg(
         }
     }
 
+    let id_to_idx: HashMap<&str, usize> = spec
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (l.id.as_str(), i))
+        .collect();
+    for (idx, l) in spec.layers.iter().enumerate() {
+        if l.visible && l.clip_children {
+            defs.push_str(&format!(
+                "  <clipPath id=\"cp_{idx}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\"/></clipPath>\n",
+                l.x, l.y, l.w, l.h, l.radius_px
+            ));
+        }
+    }
+
     for (idx, l) in spec.layers.iter().enumerate() {
         if !l.visible { continue; }
         let top = non_empty(&l.bg_top, &spec.theme.card_bg_top);
@@ -165,10 +181,25 @@ pub(super) fn build_ui_svg(
         } else {
             String::new()
         };
-        let fsize = (l.font_scale.clamp(1, 6) * 7) as i32;
+        let mut clip_attr = String::new();
+        let mut cur_pid = l.parent_id.as_deref();
+        for _ in 0..16 {
+            let Some(pid) = cur_pid else { break; };
+            let Some(&pidx) = id_to_idx.get(pid) else { break; };
+            if spec.layers[pidx].clip_children {
+                clip_attr = format!(" clip-path=\"url(#cp_{pidx})\"");
+                break;
+            }
+            cur_pid = spec.layers[pidx].parent_id.as_deref();
+        }
+        let fsize = if l.font_px > 0.5 {
+            l.font_px.round().clamp(6.0, 240.0) as i32
+        } else {
+            (l.font_scale.clamp(1, 6) * 7) as i32
+        };
         let lid = esc(&l.id);
 
-        body.push_str(&format!("  <g id=\"{lid}\" opacity=\"{op:.2}\"{tf}>\n"));
+        body.push_str(&format!("  <g id=\"{lid}\" opacity=\"{op:.2}\"{tf}{clip_attr}>\n"));
         match l.kind.as_str() {
             "icon3d" | "image" => {
                 if let Some(Some(icon)) = layer_icons.get(idx) {
@@ -335,10 +366,17 @@ pub(super) fn build_ui_responsive_html(
             "shine" => " anim-shine",
             _ => "",
         };
+        let fsize = if l.font_px > 0.5 {
+            l.font_px.round().clamp(6.0, 240.0) as i32
+        } else {
+            (l.font_scale.clamp(1, 6) * 7) as i32
+        };
+        let font_css = if l.font_px > 0.5 { format!("font-size:{}px;", fsize) } else { String::new() };
+        let clip_css = if l.clip_children { "overflow:hidden;" } else { "" };
         let base_style = format!(
-            "left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;opacity:{:.2};border-radius:{}px;border:{}px solid {};color:{};background:{};{}{}",
+            "left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;opacity:{:.2};border-radius:{}px;border:{}px solid {};color:{};background:{};{}{}{}{}",
             pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), l.opacity.clamp(0.05, 1.0),
-            l.radius_px, l.stroke_px.max(2), esc(brd), esc(fg), bg, blur, skew
+            l.radius_px, l.stroke_px.max(2), esc(brd), esc(fg), bg, blur, skew, font_css, clip_css
         );
         let icon_html = layer_srcs.get(&idx).map(|s| format!("<img class=\"mf-ic\" src=\"{}\" alt=\"{}\">", esc(s), esc(&l.id))).unwrap_or_default();
         let vec_html = if !l.icon.is_empty() {
@@ -350,12 +388,12 @@ pub(super) fn build_ui_responsive_html(
         match l.kind.as_str() {
             "button" => nodes.push_str(&format!("  <button class=\"mf-el mf-btn{anim_cls}\" style=\"{base_style}\">{vec_html}{}</button>\n", esc(&l.text))),
             "input" => nodes.push_str(&format!("  <input class=\"mf-el mf-input\" style=\"{base_style}\" value=\"{}\" placeholder=\"{}\"/>\n", esc(&l.text), esc(&l.extra))),
-            "toggle" => nodes.push_str(&format!("  <label class=\"mf-el mf-toggle\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{}\"><span>{}</span><input type=\"checkbox\" {}/></label>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), esc(&l.text), if l.value >= 0.5 { "checked" } else { "" })),
-            "slider" => nodes.push_str(&format!("  <label class=\"mf-el mf-slider\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{}\"><span>{}</span><input type=\"range\" min=\"0\" max=\"100\" value=\"{:.0}\" style=\"accent-color:{}\"/></label>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), esc(&l.text), l.value * 100.0, esc(acc))),
-            "bar" => nodes.push_str(&format!("  <div class=\"mf-el mf-bar\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;border-radius:{}px\"><div class=\"mf-bar-fill\" style=\"width:{:.1}%;background:{}\"></div><span>{}</span></div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), l.radius_px, l.value.clamp(0.0, 1.0) * 100.0, esc(acc), esc(&l.text))),
-            "text" => nodes.push_str(&format!("  <div class=\"mf-el mf-text{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};font-size:{}px\">{}</div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), l.font_scale.clamp(1, 6) * 7, esc(&l.text))),
-            "icon3d" | "image" => nodes.push_str(&format!("  <div class=\"mf-el mf-icon3d{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%\">{icon_html}</div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h))),
-            "icon2d" => nodes.push_str(&format!("  <div class=\"mf-el mf-icon2d{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{}\"><svg viewBox=\"0 0 24 24\" width=\"100%\" height=\"100%\"><path d=\"{}\" fill=\"currentColor\"/></svg></div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), svg_icon_path(if l.icon.is_empty() { &l.text } else { &l.icon }))),
+            "toggle" => nodes.push_str(&format!("  <label class=\"mf-el mf-toggle\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};{font_css}{clip_css}\"><span>{}</span><input type=\"checkbox\" {}/></label>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), esc(&l.text), if l.value >= 0.5 { "checked" } else { "" })),
+            "slider" => nodes.push_str(&format!("  <label class=\"mf-el mf-slider\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};{font_css}{clip_css}\"><span>{}</span><input type=\"range\" min=\"0\" max=\"100\" value=\"{:.0}\" style=\"accent-color:{}\"/></label>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), esc(&l.text), l.value * 100.0, esc(acc))),
+            "bar" => nodes.push_str(&format!("  <div class=\"mf-el mf-bar\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;border-radius:{}px;{font_css}\"><div class=\"mf-bar-fill\" style=\"width:{:.1}%;background:{}\"></div><span>{}</span></div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), l.radius_px, l.value.clamp(0.0, 1.0) * 100.0, esc(acc), esc(&l.text))),
+            "text" => nodes.push_str(&format!("  <div class=\"mf-el mf-text{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};font-size:{}px;{clip_css}\">{}</div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), fsize, esc(&l.text))),
+            "icon3d" | "image" => nodes.push_str(&format!("  <div class=\"mf-el mf-icon3d{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;{clip_css}\">{icon_html}</div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h))),
+            "icon2d" => nodes.push_str(&format!("  <div class=\"mf-el mf-icon2d{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};{clip_css}\"><svg viewBox=\"0 0 24 24\" width=\"100%\" height=\"100%\"><path d=\"{}\" fill=\"currentColor\"/></svg></div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), svg_icon_path(if l.icon.is_empty() { &l.text } else { &l.icon }))),
             _ => nodes.push_str(&format!("  <div class=\"mf-el mf-{}{anim_cls}\" style=\"{base_style}\">{vec_html}{icon_html}<span>{}</span></div>\n", esc(&l.kind), esc(&l.text))),
         }
     }

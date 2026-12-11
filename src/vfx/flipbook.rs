@@ -1,9 +1,9 @@
-use std::thread;
+use std::sync::Mutex;
 
 use crate::textures::encode_png;
 use super::eval::{
     eval_bolt_row, eval_prepared_pixel, prepare_vfx_layers, srgb_lut, tonemap_u8_lut,
-    BoltRowCache, PreparedVfxLayer, VfxPattern,
+    BoltRowCache, PreparedVfxLayer,
 };
 use super::VfxStack;
 
@@ -134,9 +134,14 @@ struct LoopFrameSample {
     blend_b: f32,
 }
 
+#[inline]
+fn is_dissolve_oneshot_stack(stack: &VfxStack, style: FlipbookStyle) -> bool {
+    style != FlipbookStyle::AnimeSakuga
+        && stack.layers.iter().any(|l| l.erode >= 0.65 && l.dur > 0.001 && l.fade_out >= 0.25)
+}
+
 fn prepare_loop_frames(stack: &VfxStack, total_frames: usize, dur: f32, style: FlipbookStyle) -> Vec<LoopFrameSample> {
-    let is_dissolve_oneshot = style != FlipbookStyle::AnimeSakuga
-        && stack.layers.iter().any(|l| l.erode >= 0.65 && l.dur > 0.001 && l.fade_out >= 0.25);
+    let is_dissolve_oneshot = is_dissolve_oneshot_stack(stack, style);
     let is_progressive = stack.layers.iter().any(|l| l.start > 0.01 || (l.dur > 0.001 && l.fade_out > 0.05));
     (0..total_frames)
         .map(|f| {
@@ -260,41 +265,45 @@ pub fn render_vfx_flipbook_rgba_masked(
 
     let lut = srgb_lut();
     let inv_cell = 1.0 / cell as f32;
-    let mut atlas = vec![0u8; total_w * total_h * 4];
     let frame_samples = prepare_loop_frames(stack, total_frames, dur, style);
-    let fs_ref = &frame_samples;
+    let cell_slots: Vec<Mutex<Option<Vec<u8>>>> = (0..total_frames).map(|_| Mutex::new(None)).collect();
 
-    let cell_row_bytes = cell * total_w * 4;
-    thread::scope(|scope| {
-        for (ry, strip) in atlas.chunks_mut(cell_row_bytes).enumerate() {
-            scope.spawn(move || {
-                for cx_idx in 0..cols {
-                    let f = ry * cols + cx_idx;
-                    let fr = &fs_ref[f];
-                    let cx = cx_idx * cell;
-                    let mut bolts_a: Vec<Option<BoltRowCache>> = vec![None; fr.layers_a.len()];
-                    let mut bolts_b: Vec<Option<BoltRowCache>> = vec![None; fr.layers_b.len()];
-                    for y in 0..cell {
-                        let v = (y as f32 + 0.5) * inv_cell;
-                        for (li, l) in fr.layers_a.iter().enumerate() {
-                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_a[li] = Some(eval_bolt_row(l, v, fr.t_a)); }
-                        }
-                        for (li, l) in fr.layers_b.iter().enumerate() {
-                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_b[li] = Some(eval_bolt_row(l, v, fr.t_b)); }
-                        }
-                        let row_off = y * total_w;
-                        for x in 0..cell {
-                            let u = (x as f32 + 0.5) * inv_cell;
-                            let (rgb, a) = eval_loop_pixel(fr, &bolts_a, &bolts_b, u, v);
-                            let edge_mask = cell_edge_mask(u, v, mask);
-                            let dst = (row_off + cx + x) * 4;
-                            write_flipbook_pixel(&mut strip[dst..dst + 4], rgb, a, edge_mask, mode, style, lut);
-                        }
-                    }
-                }
-            });
+    crate::pool::parallel_for(total_frames, |f| {
+        let fr = &frame_samples[f];
+        let mut cell_buf = vec![0u8; cell * cell * 4];
+        let mut bolts_a: Vec<Option<BoltRowCache>> = vec![None; fr.layers_a.len()];
+        let mut bolts_b: Vec<Option<BoltRowCache>> = vec![None; fr.layers_b.len()];
+        for y in 0..cell {
+            let v = (y as f32 + 0.5) * inv_cell;
+            for (li, l) in fr.layers_a.iter().enumerate() {
+                if l.can_cache_bolt_row() { bolts_a[li] = Some(eval_bolt_row(l, v, fr.t_a)); }
+            }
+            for (li, l) in fr.layers_b.iter().enumerate() {
+                if l.can_cache_bolt_row() { bolts_b[li] = Some(eval_bolt_row(l, v, fr.t_b)); }
+            }
+            let row_off = y * cell;
+            for x in 0..cell {
+                let u = (x as f32 + 0.5) * inv_cell;
+                let (rgb, a) = eval_loop_pixel(fr, &bolts_a, &bolts_b, u, v);
+                let edge_mask = cell_edge_mask(u, v, mask);
+                let dst = (row_off + x) * 4;
+                write_flipbook_pixel(&mut cell_buf[dst..dst + 4], rgb, a, edge_mask, mode, style, lut);
+            }
         }
+        *cell_slots[f].lock().unwrap() = Some(cell_buf);
     });
+
+    let mut atlas = vec![0u8; total_w * total_h * 4];
+    for (f, slot) in cell_slots.into_iter().enumerate() {
+        let cell_buf = slot.into_inner().unwrap().unwrap();
+        let ry = f / cols;
+        let cx = (f % cols) * cell;
+        for y in 0..cell {
+            let src_off = y * cell * 4;
+            let dst_off = ((ry * cell + y) * total_w + cx) * 4;
+            atlas[dst_off..dst_off + cell * 4].copy_from_slice(&cell_buf[src_off..src_off + cell * 4]);
+        }
+    }
     (total_w as u32, total_h as u32, atlas)
 }
 
@@ -366,112 +375,120 @@ pub fn render_vfx_flipbook_maps_masked(
     let lut = srgb_lut();
     let inv_cell = 1.0 / cell as f32;
 
+    let frame_samples = prepare_loop_frames(stack, total_frames, dur, style);
+    let is_dissolve_oneshot = is_dissolve_oneshot_stack(stack, style);
+
+    let mut pan_hint = [0.0f32; 2];
+    let mut pan_cnt = 0.0f32;
+    for l in &stack.layers {
+        if l.enabled && l.blend != "mul" && l.blend != "distort" {
+            pan_hint[0] += l.pan[0] * dt;
+            pan_hint[1] += l.pan[1] * dt;
+            pan_cnt += 1.0;
+        }
+    }
+    if pan_cnt > 0.0 {
+        pan_hint[0] /= pan_cnt;
+        pan_hint[1] /= pan_cnt;
+    }
+
+    // Pass 1: Evaluate each cell's albedo + height buffer ONCE in parallel (2x-4x speedup vs re-evaluating fr_next!)
+    let pass1_slots: Vec<Mutex<Option<(Vec<u8>, Vec<f32>)>>> = (0..total_frames).map(|_| Mutex::new(None)).collect();
+    crate::pool::parallel_for(total_frames, |f| {
+        let fr = &frame_samples[f];
+        let mut alb_buf = vec![0u8; cell * cell * 4];
+        let mut height_buf = vec![0.0f32; cell * cell];
+        let mut bolts_a: Vec<Option<BoltRowCache>> = vec![None; fr.layers_a.len()];
+        let mut bolts_b: Vec<Option<BoltRowCache>> = vec![None; fr.layers_b.len()];
+        for y in 0..cell {
+            let v = (y as f32 + 0.5) * inv_cell;
+            for (li, l) in fr.layers_a.iter().enumerate() {
+                if l.can_cache_bolt_row() { bolts_a[li] = Some(eval_bolt_row(l, v, fr.t_a)); }
+            }
+            for (li, l) in fr.layers_b.iter().enumerate() {
+                if l.can_cache_bolt_row() { bolts_b[li] = Some(eval_bolt_row(l, v, fr.t_b)); }
+            }
+            let row_off = y * cell;
+            for x in 0..cell {
+                let u = (x as f32 + 0.5) * inv_cell;
+                let (rgb, a) = eval_loop_pixel(fr, &bolts_a, &bolts_b, u, v);
+                let edge_mask = cell_edge_mask(u, v, mask);
+                let lum = (rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114).clamp(0.0, 2.5) * 0.5 + a * 0.5;
+                height_buf[row_off + x] = lum * edge_mask;
+                let dst = (row_off + x) * 4;
+                write_flipbook_pixel(&mut alb_buf[dst..dst + 4], rgb, a, edge_mask, mode, style, lut);
+            }
+        }
+        *pass1_slots[f].lock().unwrap() = Some((alb_buf, height_buf));
+    });
+
+    let mut cell_albedos: Vec<Vec<u8>> = Vec::with_capacity(total_frames);
+    let mut cell_heights: Vec<Vec<f32>> = Vec::with_capacity(total_frames);
+    for slot in pass1_slots {
+        let (alb_buf, h_buf) = slot.into_inner().unwrap().unwrap();
+        cell_albedos.push(alb_buf);
+        cell_heights.push(h_buf);
+    }
+
+    // Pass 2: Derive tangent-space normals + motion vectors in parallel by reusing cell_heights[(f+1)%N]
+    let pass2_slots: Vec<Mutex<Option<(Vec<u8>, Vec<u8>)>>> = (0..total_frames).map(|_| Mutex::new(None)).collect();
+    crate::pool::parallel_for(total_frames, |f| {
+        let is_last_oneshot = is_dissolve_oneshot && f + 1 >= total_frames;
+        let f_next = if is_last_oneshot { f } else { (f + 1) % total_frames };
+        let height_buf = &cell_heights[f];
+        let next_h_buf = &cell_heights[f_next];
+        let cell_pan = if is_last_oneshot { [0.0, 0.0] } else { pan_hint };
+        let mut nrm_buf = vec![0u8; cell * cell * 4];
+        let mut mot_buf = vec![0u8; cell * cell * 4];
+
+        for y in 0..cell {
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(cell - 1);
+            let row_off = y * cell;
+            for x in 0..cell {
+                let xm = x.saturating_sub(1);
+                let xp = (x + 1).min(cell - 1);
+                let gx = height_buf[row_off + xp] - height_buf[row_off + xm];
+                let gy = height_buf[yp * cell + x] - height_buf[ym * cell + x];
+                let nx = -gx * 2.4;
+                let ny = -gy * 2.4;
+                let nz = 1.0f32;
+                let inv_l = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+                let dst = (row_off + x) * 4;
+                nrm_buf[dst] = ((nx * inv_l * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                nrm_buf[dst + 1] = ((ny * inv_l * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                nrm_buf[dst + 2] = ((nz * inv_l * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                nrm_buf[dst + 3] = 255;
+
+                let dh = next_h_buf[row_off + x] - height_buf[row_off + x];
+                let g2 = gx * gx + gy * gy + 0.08;
+                let vx = (-dh * gx / g2 + cell_pan[0] * 0.5).clamp(-1.0, 1.0);
+                let vy = (-dh * gy / g2 + cell_pan[1] * 0.5).clamp(-1.0, 1.0);
+                mot_buf[dst] = ((vx * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                mot_buf[dst + 1] = ((vy * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+                mot_buf[dst + 2] = 128;
+                mot_buf[dst + 3] = 255;
+            }
+        }
+        *pass2_slots[f].lock().unwrap() = Some((nrm_buf, mot_buf));
+    });
+
     let mut albedo = vec![0u8; total_w * total_h * 4];
     let mut normal = vec![0u8; total_w * total_h * 4];
     let mut motion = vec![0u8; total_w * total_h * 4];
-
-    let frame_samples = prepare_loop_frames(stack, total_frames, dur, style);
-    let fs_ref = &frame_samples;
-
-    let cell_row_bytes = cell * total_w * 4;
-    thread::scope(|scope| {
-        for (ry, ((alb_strip, nrm_strip), mot_strip)) in albedo
-            .chunks_mut(cell_row_bytes)
-            .zip(normal.chunks_mut(cell_row_bytes))
-            .zip(motion.chunks_mut(cell_row_bytes))
-            .enumerate()
-        {
-            scope.spawn(move || {
-                let mut height_buf = vec![0.0f32; cell * cell];
-                let mut next_h_buf = vec![0.0f32; cell * cell];
-                for cx_idx in 0..cols {
-                    let f = ry * cols + cx_idx;
-                    let f_next = (f + 1) % total_frames;
-                    let fr = &fs_ref[f];
-                    let fr_next = &fs_ref[f_next];
-                    let cx = cx_idx * cell;
-                    let mut bolts_a: Vec<Option<BoltRowCache>> = vec![None; fr.layers_a.len()];
-                    let mut bolts_b: Vec<Option<BoltRowCache>> = vec![None; fr.layers_b.len()];
-                    let mut bolts_na: Vec<Option<BoltRowCache>> = vec![None; fr_next.layers_a.len()];
-                    let mut bolts_nb: Vec<Option<BoltRowCache>> = vec![None; fr_next.layers_b.len()];
-
-                    for y in 0..cell {
-                        let v = (y as f32 + 0.5) * inv_cell;
-                        for (li, l) in fr.layers_a.iter().enumerate() {
-                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_a[li] = Some(eval_bolt_row(l, v, fr.t_a)); }
-                        }
-                        for (li, l) in fr.layers_b.iter().enumerate() {
-                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_b[li] = Some(eval_bolt_row(l, v, fr.t_b)); }
-                        }
-                        for (li, l) in fr_next.layers_a.iter().enumerate() {
-                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_na[li] = Some(eval_bolt_row(l, v, fr_next.t_a)); }
-                        }
-                        for (li, l) in fr_next.layers_b.iter().enumerate() {
-                            if matches!(l.pattern, VfxPattern::Bolt) { bolts_nb[li] = Some(eval_bolt_row(l, v, fr_next.t_b)); }
-                        }
-                        let row_off = y * total_w;
-                        for x in 0..cell {
-                            let u = (x as f32 + 0.5) * inv_cell;
-                            let (rgb, a) = eval_loop_pixel(fr, &bolts_a, &bolts_b, u, v);
-                            let (rgb2, a2) = eval_loop_pixel(fr_next, &bolts_na, &bolts_nb, u, v);
-                            let edge_mask = cell_edge_mask(u, v, mask);
-                            let lum = (rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114).clamp(0.0, 2.5) * 0.5 + a * 0.5;
-                            let lum2 = (rgb2[0] * 0.299 + rgb2[1] * 0.587 + rgb2[2] * 0.114).clamp(0.0, 2.5) * 0.5 + a2 * 0.5;
-                            height_buf[y * cell + x] = lum * edge_mask;
-                            next_h_buf[y * cell + x] = lum2 * edge_mask;
-
-                            let dst = (row_off + cx + x) * 4;
-                            write_flipbook_pixel(&mut alb_strip[dst..dst + 4], rgb, a, edge_mask, mode, style, lut);
-                        }
-                    }
-
-                    let mut pan_hint = [0.0f32; 2];
-                    let mut pan_cnt = 0.0f32;
-                    for l in &stack.layers {
-                        if l.enabled && l.blend != "mul" && l.blend != "distort" {
-                            pan_hint[0] += l.pan[0] * dt;
-                            pan_hint[1] += l.pan[1] * dt;
-                            pan_cnt += 1.0;
-                        }
-                    }
-                    if pan_cnt > 0.0 {
-                        pan_hint[0] /= pan_cnt;
-                        pan_hint[1] /= pan_cnt;
-                    }
-
-                    for y in 0..cell {
-                        let ym = y.saturating_sub(1);
-                        let yp = (y + 1).min(cell - 1);
-                        let row_off = y * total_w;
-                        for x in 0..cell {
-                            let xm = x.saturating_sub(1);
-                            let xp = (x + 1).min(cell - 1);
-                            let gx = height_buf[y * cell + xp] - height_buf[y * cell + xm];
-                            let gy = height_buf[yp * cell + x] - height_buf[ym * cell + x];
-                            let nx = -gx * 2.4;
-                            let ny = -gy * 2.4;
-                            let nz = 1.0f32;
-                            let inv_l = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
-                            let dst = (row_off + cx + x) * 4;
-                            nrm_strip[dst] = ((nx * inv_l * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
-                            nrm_strip[dst + 1] = ((ny * inv_l * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
-                            nrm_strip[dst + 2] = ((nz * inv_l * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
-                            nrm_strip[dst + 3] = 255;
-
-                            let dh = next_h_buf[y * cell + x] - height_buf[y * cell + x];
-                            let g2 = gx * gx + gy * gy + 0.08;
-                            let vx = (-dh * gx / g2 + pan_hint[0] * 0.5).clamp(-1.0, 1.0);
-                            let vy = (-dh * gy / g2 + pan_hint[1] * 0.5).clamp(-1.0, 1.0);
-                            mot_strip[dst] = ((vx * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
-                            mot_strip[dst + 1] = ((vy * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
-                            mot_strip[dst + 2] = 128;
-                            mot_strip[dst + 3] = 255;
-                        }
-                    }
-                }
-            });
+    let row_bytes = cell * 4;
+    for (f, (alb_buf, slot2)) in cell_albedos.into_iter().zip(pass2_slots.into_iter()).enumerate() {
+        let (nrm_buf, mot_buf) = slot2.into_inner().unwrap().unwrap();
+        let ry = f / cols;
+        let cx = (f % cols) * cell;
+        for y in 0..cell {
+            let src_off = y * row_bytes;
+            let dst_off = ((ry * cell + y) * total_w + cx) * 4;
+            albedo[dst_off..dst_off + row_bytes].copy_from_slice(&alb_buf[src_off..src_off + row_bytes]);
+            normal[dst_off..dst_off + row_bytes].copy_from_slice(&nrm_buf[src_off..src_off + row_bytes]);
+            motion[dst_off..dst_off + row_bytes].copy_from_slice(&mot_buf[src_off..src_off + row_bytes]);
         }
-    });
+    }
     (
         encode_png(total_w as u32, total_h as u32, &albedo),
         encode_png(total_w as u32, total_h as u32, &normal),

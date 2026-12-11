@@ -273,24 +273,46 @@ for obj in meshes:
     bpy.context.view_layer.objects.active = obj
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
-    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
 
-    # Ensure outward normals + clean shade smooth
+    is_skinned = (
+        any(m.type == "ARMATURE" for m in obj.modifiers)
+        or len(obj.vertex_groups) > 0
+        or (obj.parent is not None and obj.parent.type == "ARMATURE")
+    )
+    lname = obj.name.lower()
+    is_organic = (
+        len(obj.data.polygons) > 600
+        or any(k in lname for k in ("body", "head", "face", "hair", "skin", "cloth", "cape", "wing", "tail", "organic", "tree", "leaf", "foliage", "sdf", "sculpt"))
+    )
+    if not is_skinned:
+        bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+
+    # Check if valid non-degenerate UVs already exist before running Smart UV Project
+    has_valid_uvs = False
+    if obj.data.uv_layers and obj.data.uv_layers.active and len(obj.data.uv_layers.active.data) > 0:
+        us = [d.uv[0] for d in obj.data.uv_layers.active.data]
+        vs = [d.uv[1] for d in obj.data.uv_layers.active.data]
+        if (max(us) - min(us)) > 1e-3 and (max(vs) - min(vs)) > 1e-3:
+            has_valid_uvs = True
+
+    # Ensure outward normals + preserve existing UVs (only Smart UV Project when UVs are missing/degenerate)
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.mesh.normals_make_consistent(inside=False)
-    bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.02, area_weight=0.0, correct_aspect=True, scale_to_bounds=True)
+    if not has_valid_uvs:
+        bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.02, area_weight=0.0, correct_aspect=True, scale_to_bounds=True)
     bpy.ops.object.mode_set(mode="OBJECT")
     bpy.ops.object.shade_smooth()
 
-    # Subtle hard-surface bevel + weighted normals (safe limit angle 35 deg)
-    bev = obj.modifiers.new(name="MF_Bevel", type="BEVEL")
-    bev.width = 0.008
-    bev.segments = 2
-    bev.limit_method = "ANGLE"
-    bev.angle_limit = math.radians(35.0)
-    wn = obj.modifiers.new(name="MF_WeightedNormal", type="WEIGHTED_NORMAL")
-    wn.keep_sharp = True
+    # Subtle hard-surface bevel + weighted normals (skip on skinned/organic meshes to preserve topology & weights)
+    if not is_skinned and not is_organic:
+        bev = obj.modifiers.new(name="MF_Bevel", type="BEVEL")
+        bev.width = 0.008
+        bev.segments = 2
+        bev.limit_method = "ANGLE"
+        bev.angle_limit = math.radians(35.0)
+        wn = obj.modifiers.new(name="MF_WeightedNormal", type="WEIGHTED_NORMAL")
+        wn.keep_sharp = True
 
     # Ensure 1024x1024 bake target image node on material for instant Cycles PBR bake
     if obj.data.materials:

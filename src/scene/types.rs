@@ -226,6 +226,47 @@ pub struct CameraDef {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DslMacroDef {
+    pub params: Vec<String>,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedMeshData {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub colors: Vec<[f32; 4]>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedVoxelCell {
+    pub xyz: [i32; 3],
+    pub rgb: [f32; 3],
+    pub rough: f32,
+    pub metal: f32,
+    pub is_emissive: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedVoxelGrid {
+    pub cell_size: f32,
+    pub cells: Vec<SavedVoxelCell>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedProjectFile {
+    #[serde(flatten)]
+    pub state: SceneState,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_meshes: BTreeMap<String, SavedMeshData>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub voxel_grids: BTreeMap<String, SavedVoxelGrid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SceneState {
     pub env: String,
     pub objects: Vec<SceneObject>,
@@ -251,6 +292,10 @@ pub struct SceneState {
     pub groups: BTreeMap<String, Vec<String>>,
     #[serde(default = "default_units")]
     pub units: String, // "meters" (default, x3.57 on Roblox export) | "studs" (1:1 Roblox studs)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dsl_vars: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dsl_macros: BTreeMap<String, DslMacroDef>,
 }
 
 fn default_units() -> String {
@@ -305,6 +350,8 @@ impl Default for SceneState {
             fog: None,
             groups: BTreeMap::new(),
             units: "meters".into(),
+            dsl_vars: BTreeMap::new(),
+            dsl_macros: BTreeMap::new(),
         }
     }
 }

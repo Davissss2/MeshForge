@@ -13,13 +13,23 @@ pub(super) fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     ]
 }
 
-/// Fast separable box-blur over a rectangular region of `canvas` (2 passes -> smooth Gaussian look).
-pub(super) fn blur_region(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, radius: u32) {
+/// Fast separable box-blur over a rectangular region of `canvas` (2 passes -> smooth Gaussian look),
+/// masked to the rounded-rectangle SDF (`corner_rad`) so frosted glass panels never bleed outside rounded corners.
+pub(super) fn blur_region(
+    canvas: &mut Canvas,
+    x0: i32,
+    y0: i32,
+    rw: i32,
+    rh: i32,
+    radius: u32,
+    corner_rad: f32,
+) {
     let r = (radius as i32).clamp(1, 24);
-    let sx = x0.max(0) as usize;
-    let sy = y0.max(0) as usize;
-    let ex = (x0 + rw).min(canvas.w as i32).max(0) as usize;
-    let ey = (y0 + rh).min(canvas.h as i32).max(0) as usize;
+    let (cx0, cy0, cx1, cy1) = canvas.effective_bounds();
+    let sx = x0.max(cx0).max(0) as usize;
+    let sy = y0.max(cy0).max(0) as usize;
+    let ex = (x0 + rw).min(cx1).max(0) as usize;
+    let ey = (y0 + rh).min(cy1).max(0) as usize;
     if ex <= sx + 1 || ey <= sy + 1 {
         return;
     }
@@ -79,19 +89,55 @@ pub(super) fn blur_region(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i3
         }
     }
 
-    for y in 0..bh {
-        let row = (sy + y) * canvas.w;
-        for x in 0..bw {
-            let i = (row + sx + x) * 4;
-            let c = buf[y * bw + x];
-            canvas.px[i] = c[0];
-            canvas.px[i + 1] = c[1];
-            canvas.px[i + 2] = c[2];
+    let hw = rw as f32 * 0.5;
+    let hh = rh as f32 * 0.5;
+    let rad = corner_rad.min(hw).min(hh).max(0.0);
+
+    if rad <= 0.01 {
+        for y in 0..bh {
+            let row = (sy + y) * canvas.w;
+            for x in 0..bw {
+                let i = (row + sx + x) * 4;
+                let c = buf[y * bw + x];
+                canvas.px[i] = c[0];
+                canvas.px[i + 1] = c[1];
+                canvas.px[i + 2] = c[2];
+            }
+        }
+    } else {
+        for y in 0..bh {
+            let wy = (sy + y) as i32;
+            let ly = wy - y0;
+            let py = (ly as f32 + 0.5 - hh).abs() - (hh - rad);
+            let row = (sy + y) * canvas.w;
+            for x in 0..bw {
+                let wx = (sx + x) as i32;
+                let lx = wx - x0;
+                let px = (lx as f32 + 0.5 - hw).abs() - (hw - rad);
+                let sd = px.max(0.0).hypot(py.max(0.0)) + px.max(py).min(0.0) - rad;
+                if sd > 0.5 {
+                    continue;
+                }
+                let c = buf[y * bw + x];
+                let i = (row + sx + x) * 4;
+                let cov = (0.5 - sd).clamp(0.0, 1.0);
+                if cov >= 0.99 {
+                    canvas.px[i] = c[0];
+                    canvas.px[i + 1] = c[1];
+                    canvas.px[i + 2] = c[2];
+                } else {
+                    let inv = 1.0 - cov;
+                    canvas.px[i] = (c[0] as f32 * cov + canvas.px[i] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    canvas.px[i + 1] = (c[1] as f32 * cov + canvas.px[i + 1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                    canvas.px[i + 2] = (c[2] as f32 * cov + canvas.px[i + 2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                }
+            }
         }
     }
 }
 
 /// Soft SDF-feathered drop shadow for rounded rectangles.
+/// Skips interior pixels strictly covered by `opaque_fg = Some((fx, fy, fw, fh, frad))` for massive speedup.
 pub(super) fn draw_soft_shadow(
     canvas: &mut Canvas,
     x0: i32,
@@ -101,23 +147,65 @@ pub(super) fn draw_soft_shadow(
     radius: i32,
     blur: i32,
     alpha: f32,
+    opaque_fg: Option<(i32, i32, i32, i32, i32)>,
 ) {
     let b = blur.clamp(2, 28) as f32;
     let pad = b.ceil() as i32;
     let hw = rw as f32 * 0.5;
     let hh = rh as f32 * 0.5;
     let rad = (radius.min(rw / 2).min(rh / 2).max(0)) as f32;
+    let (cx0, cy0, cx1, cy1) = canvas.effective_bounds();
 
-    for ly in -pad..(rh + pad) {
+    let ly_start = (-pad).max(cy0 - y0);
+    let ly_end = (rh + pad).min(cy1 - y0);
+    let lx_start = (-pad).max(cx0 - x0);
+    let lx_end = (rw + pad).min(cx1 - x0);
+    if ly_start >= ly_end || lx_start >= lx_end {
+        return;
+    }
+
+    for ly in ly_start..ly_end {
+        let wy = y0 + ly;
         let py = (ly as f32 + 0.5 - hh).abs() - (hh - rad);
-        for lx in -pad..(rw + pad) {
+
+        // Compute strictly-opaque foreground horizontal skip span on this scanline
+        let skip_span = opaque_fg.and_then(|(fx, fy, fw, fh, frad)| {
+            let fr = frad.min(fw / 2).min(fh / 2).max(0);
+            if wy >= fy + fr + 2 && wy < fy + fh - fr - 2 {
+                let s0 = fx + 2 - x0;
+                let s1 = fx + fw - 2 - x0;
+                if s0 < s1 { Some((s0, s1)) } else { None }
+            } else if wy >= fy + 2 && wy < fy + fh - 2 {
+                let s0 = fx + fr + 2 - x0;
+                let s1 = fx + fw - fr - 2 - x0;
+                if s0 < s1 { Some((s0, s1)) } else { None }
+            } else {
+                None
+            }
+        });
+
+        let mut draw_lx = |lx: i32| {
             let px = (lx as f32 + 0.5 - hw).abs() - (hw - rad);
             let sd = px.max(0.0).hypot(py.max(0.0)) + px.max(py).min(0.0) - rad;
-            if sd >= b {
-                continue;
+            if sd < b {
+                let t = if sd <= 0.0 { 1.0 } else { (1.0 - sd / b).powi(2) };
+                canvas.blend(x0 + lx, wy, [4, 8, 18], alpha * t);
             }
-            let t = if sd <= 0.0 { 1.0 } else { (1.0 - sd / b).powi(2) };
-            canvas.blend(x0 + lx, y0 + ly, [4, 8, 18], alpha * t);
+        };
+
+        if let Some((s0, s1)) = skip_span {
+            let left_end = s0.clamp(lx_start, lx_end);
+            for lx in lx_start..left_end {
+                draw_lx(lx);
+            }
+            let right_start = s1.clamp(lx_start, lx_end);
+            for lx in right_start..lx_end {
+                draw_lx(lx);
+            }
+        } else {
+            for lx in lx_start..lx_end {
+                draw_lx(lx);
+            }
         }
     }
 }

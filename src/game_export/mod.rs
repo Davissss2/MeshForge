@@ -14,13 +14,14 @@ mod unity;
 
 pub use blender_bridge::{build_blender_bridge_py, build_roblox_meshpart_luau, PbrAssetIds};
 
-pub use godot_unreal::{build_godot_pack, build_unreal_pack};
+#[allow(unused_imports)]
+pub use godot_unreal::{build_godot_pack, build_godot_pack_ex, build_unreal_pack, build_unreal_pack_ex};
 #[allow(unused_imports)]
 pub use roblox::build_roblox_pack;
 #[allow(unused_imports)]
 pub use roblox_anim::{
-    build_keyframe_sequence_rbxmx, build_roblox_anim_luau, build_roblox_anim_luau_ex,
-    RobloxAnimExportOptions,
+    build_keyframe_sequence_rbxmx, build_keyframe_sequence_rbxmx_scaled, build_roblox_anim_luau,
+    build_roblox_anim_luau_ex, RobloxAnimExportOptions,
 };
 pub use roblox_anim_batch::{build_roblox_anim_bundle_luau, BatchAnimClip};
 pub use roblox_model::export_scene_roblox_model_luau;
@@ -70,7 +71,11 @@ pub fn export_scene_roblox_anim_luau_ex(
         .get(wanted)
         .or_else(|| engine.state.clips.values().next())
         .ok_or_else(|| "Scene has no animation clip (add e.g. `anim_preset r dance`)".to_string())?;
-    let luau = build_roblox_anim_luau_ex(rig, clip, fps, looping, target_npc, auto_play, opts);
+    let mut eff_opts = opts.clone();
+    if eff_opts.studs_scale.is_none() {
+        eff_opts.studs_scale = Some(engine.studs_scale());
+    }
+    let luau = build_roblox_anim_luau_ex(rig, clip, fps, looping, target_npc, auto_play, &eff_opts);
     Ok((clip.name.clone(), luau))
 }
 
@@ -95,7 +100,7 @@ pub fn export_scene_roblox_anim_rbxmx(
         .get(wanted)
         .or_else(|| engine.state.clips.values().next())
         .ok_or_else(|| "Scene has no animation clip".to_string())?;
-    Ok((clip.name.clone(), build_keyframe_sequence_rbxmx(rig, clip, fps)))
+    Ok((clip.name.clone(), build_keyframe_sequence_rbxmx_scaled(rig, clip, fps, engine.studs_scale())))
 }
 
 use serde_json::json;
@@ -264,10 +269,10 @@ pub fn export_game_zip_ex(
     opts: &GameExportOptions,
 ) -> Vec<u8> {
     let zip = match target.to_lowercase().as_str() {
-        "unreal" | "ue" | "ue5" => build_unreal_pack(engine, asset_name),
+        "unreal" | "ue" | "ue5" => build_unreal_pack_ex(engine, asset_name, opts),
         "roblox" | "rbx" => roblox::build_roblox_pack_ex(engine, asset_name, opts),
-        "unity" | "unity3d" | "urp" | "hdrp" => unity::build_unity_pack(engine, asset_name),
-        _ => build_godot_pack(engine, asset_name),
+        "unity" | "unity3d" | "urp" | "hdrp" => unity::build_unity_pack_ex(engine, asset_name, opts),
+        _ => build_godot_pack_ex(engine, asset_name, opts),
     };
     zip.finish()
 }
@@ -285,10 +290,10 @@ pub fn export_game_dir_ex(
     opts: &GameExportOptions,
 ) -> Result<usize, String> {
     let zip = match target.to_lowercase().as_str() {
-        "unreal" | "ue" | "ue5" => build_unreal_pack(engine, asset_name),
+        "unreal" | "ue" | "ue5" => build_unreal_pack_ex(engine, asset_name, opts),
         "roblox" | "rbx" => roblox::build_roblox_pack_ex(engine, asset_name, opts),
-        "unity" | "unity3d" | "urp" | "hdrp" => unity::build_unity_pack(engine, asset_name),
-        _ => build_godot_pack(engine, asset_name),
+        "unity" | "unity3d" | "urp" | "hdrp" => unity::build_unity_pack_ex(engine, asset_name, opts),
+        _ => build_godot_pack_ex(engine, asset_name, opts),
     };
     let root = Path::new(out_dir);
     fs::create_dir_all(root).map_err(|e| e.to_string())?;

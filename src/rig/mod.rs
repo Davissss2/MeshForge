@@ -9,13 +9,209 @@ pub use ik::{solve_two_bone_ik, solve_two_bone_ik_pole};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use crate::anim::AnimClip;
+use crate::anim::{AnimClip, AnimTrack};
 use crate::math::{
     euler_deg_to_quat, mat4_from_tqs, mat4_to_quat_trans, quat_from_axis_angle, quat_mul,
     quat_norm, quat_rotate_vec3, DualQuat, Mat4, Vec3,
 };
 use crate::mesh::Mesh;
 use ik::{apply_ik_constraint, apply_world_look_at};
+
+#[inline]
+pub(crate) fn mat4_extract_scale(m: Mat4) -> [f32; 3] {
+    [
+        (m.m[0] * m.m[0] + m.m[1] * m.m[1] + m.m[2] * m.m[2]).sqrt().max(1e-5),
+        (m.m[4] * m.m[4] + m.m[5] * m.m[5] + m.m[6] * m.m[6]).sqrt().max(1e-5),
+        (m.m[8] * m.m[8] + m.m[9] * m.m[9] + m.m[10] * m.m[10]).sqrt().max(1e-5),
+    ]
+}
+
+struct SyncMutPtr<T>(*mut T);
+unsafe impl<T: Send> Send for SyncMutPtr<T> {}
+unsafe impl<T: Send> Sync for SyncMutPtr<T> {}
+impl<T> SyncMutPtr<T> {
+    #[inline]
+    unsafe fn slice_mut(&self, start: usize, len: usize) -> &mut [T] {
+        std::slice::from_raw_parts_mut(self.0.add(start), len)
+    }
+}
+
+pub(crate) struct RigTopo {
+    pub(crate) parent_indices: Vec<Option<usize>>,
+    pub(crate) topo_order: Vec<usize>,
+    pub(crate) depth: Vec<usize>,
+    pub(crate) desc_masks: Vec<u128>,
+    pub(crate) desc_overflow: Option<Vec<Vec<usize>>>,
+}
+
+impl RigTopo {
+    pub(crate) fn build<'a>(rig: &'a RigDef) -> (Self, HashMap<&'a str, usize>) {
+        let n = rig.bones.len();
+        let idx_map: HashMap<&'a str, usize> =
+            rig.bones.iter().enumerate().map(|(i, b)| (b.name.as_str(), i)).collect();
+        let parent_indices: Vec<Option<usize>> = rig
+            .bones
+            .iter()
+            .map(|b| b.parent.as_deref().and_then(|pn| idx_map.get(pn).copied()))
+            .collect();
+
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut topo_order = Vec::with_capacity(n);
+        let mut depth = vec![0usize; n];
+        for i in 0..n {
+            if let Some(pi) = parent_indices[i] {
+                children[pi].push(i);
+            } else {
+                topo_order.push(i);
+            }
+        }
+        let mut head = 0usize;
+        while head < topo_order.len() {
+            let u = topo_order[head];
+            head += 1;
+            let next_d = depth[u] + 1;
+            for &c in &children[u] {
+                depth[c] = next_d;
+                topo_order.push(c);
+            }
+        }
+        if topo_order.len() < n {
+            let mut seen = vec![false; n];
+            for &u in &topo_order {
+                seen[u] = true;
+            }
+            for i in 0..n {
+                if !seen[i] {
+                    topo_order.push(i);
+                }
+            }
+        }
+
+        let mut desc_masks = vec![0u128; n];
+        let desc_overflow = if n <= 128 {
+            for &u in topo_order.iter().rev() {
+                if let Some(pi) = parent_indices[u] {
+                    desc_masks[pi] |= (1u128 << u) | desc_masks[u];
+                }
+            }
+            None
+        } else {
+            let mut lists: Vec<Vec<usize>> = vec![Vec::new(); n];
+            for &u in topo_order.iter().rev() {
+                if let Some(pi) = parent_indices[u] {
+                    lists[pi].push(u);
+                    let child_desc = lists[u].clone();
+                    lists[pi].extend(child_desc);
+                }
+            }
+            Some(lists)
+        };
+
+        (
+            Self {
+                parent_indices,
+                topo_order,
+                depth,
+                desc_masks,
+                desc_overflow,
+            },
+            idx_map,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn propagate_delta(&self, bone: usize, delta: Mat4, world_pose: &mut [Mat4]) {
+        if let Some(ref lists) = self.desc_overflow {
+            for &ci in &lists[bone] {
+                world_pose[ci] = delta.mul(world_pose[ci]);
+            }
+        } else {
+            let mut mask = self.desc_masks[bone];
+            while mask != 0 {
+                let ci = mask.trailing_zeros() as usize;
+                world_pose[ci] = delta.mul(world_pose[ci]);
+                mask &= mask - 1;
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn propagate_two_bone_deltas(
+        &self,
+        gp_idx: usize,
+        mid_idx: usize,
+        gp_delta: Mat4,
+        mid_delta: Mat4,
+        world_pose: &mut [Mat4],
+    ) {
+        if let Some(ref lists) = self.desc_overflow {
+            let n = world_pose.len();
+            let mut is_mid_desc = vec![false; n];
+            for &ci in &lists[mid_idx] {
+                is_mid_desc[ci] = true;
+                world_pose[ci] = mid_delta.mul(world_pose[ci]);
+            }
+            for &ci in &lists[gp_idx] {
+                if ci != mid_idx && !is_mid_desc[ci] {
+                    world_pose[ci] = gp_delta.mul(world_pose[ci]);
+                }
+            }
+        } else {
+            let mid_mask = self.desc_masks[mid_idx];
+            let gp_only_mask = self.desc_masks[gp_idx] & !mid_mask & !(1u128 << mid_idx);
+            let mut m = mid_mask;
+            while m != 0 {
+                let ci = m.trailing_zeros() as usize;
+                world_pose[ci] = mid_delta.mul(world_pose[ci]);
+                m &= m - 1;
+            }
+            let mut g = gp_only_mask;
+            while g != 0 {
+                let ci = g.trailing_zeros() as usize;
+                world_pose[ci] = gp_delta.mul(world_pose[ci]);
+                g &= g - 1;
+            }
+        }
+    }
+}
+
+pub(crate) struct BoneTrackCache<'a> {
+    tracks: Vec<(Option<&'a AnimTrack>, Option<&'a AnimTrack>, Option<&'a AnimTrack>)>,
+    fk_frames: Vec<(i32, Vec<Mat4>)>,
+}
+
+impl<'a> BoneTrackCache<'a> {
+    pub(crate) fn new(rig: &RigDef, clip: Option<&'a AnimClip>) -> Self {
+        let tracks = if let Some(c) = clip {
+            rig.bones
+                .iter()
+                .map(|b| {
+                    (
+                        c.find_bone_track(&rig.id, &b.name, "rot"),
+                        c.find_bone_track(&rig.id, &b.name, "pos"),
+                        c.find_bone_track(&rig.id, &b.name, "scale"),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            tracks,
+            fk_frames: Vec::with_capacity(8),
+        }
+    }
+
+    pub(crate) fn get_or_eval_fk(&mut self, rig: &RigDef, topo: &RigTopo, clip: Option<&AnimClip>, t: f32) -> &[Mat4] {
+        let key = (t * 10000.0).round() as i32;
+        if let Some(pos) = self.fk_frames.iter().position(|(k, _)| *k == key) {
+            return &self.fk_frames[pos].1;
+        }
+        let pose = rig.compute_fk_topo(topo, &self.tracks, clip, t);
+        self.fk_frames.push((key, pose));
+        &self.fk_frames.last().unwrap().1
+    }
+}
 
 fn default_skin_mode() -> String {
     "dqs".into()
@@ -105,6 +301,7 @@ pub struct RigDef {
 pub struct SkinWeights {
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
+    pub bone_heads: Vec<[f32; 3]>,
 }
 
 fn normalize_bone_key(name: &str) -> String {
@@ -189,69 +386,57 @@ impl RigDef {
         self.origin = [tc.x, bmin.y, tc.z];
     }
 
-    pub(crate) fn compute_fk_only(&self, clip: Option<&AnimClip>, t: f32, parent_indices: &[Option<usize>]) -> Vec<Mat4> {
+    pub(crate) fn compute_fk_topo(
+        &self,
+        topo: &RigTopo,
+        track_refs: &[(Option<&AnimTrack>, Option<&AnimTrack>, Option<&AnimTrack>)],
+        clip: Option<&AnimClip>,
+        t: f32,
+    ) -> Vec<Mat4> {
         let n = self.bones.len();
         let mut world_pose = vec![Mat4::identity(); n];
-        let mut computed = vec![false; n];
         let rt = clip.map(|c| c.remap_time(t)).unwrap_or(t);
+        let has_tracks = !track_refs.is_empty();
 
-        for _pass in 0..n.max(1) {
-            let mut progress = false;
-            for i in 0..n {
-                if computed[i] { continue; }
-                let parent_idx = parent_indices[i];
-                if let Some(pi) = parent_idx {
-                    if !computed[pi] { continue; }
-                }
-                let b = &self.bones[i];
-                let base_q = euler_deg_to_quat(b.rot);
-                let (rot_q, anim_pos, anim_scl) = if let Some(c) = clip {
-                    let q = c
-                        .find_bone_track(&self.id, &b.name, "rot")
-                        .map(|tr| quat_mul(base_q, tr.sample_quat(rt)))
-                        .unwrap_or(base_q);
-                    let p = c
-                        .find_bone_track(&self.id, &b.name, "pos")
-                        .map(|tr| tr.sample(rt))
-                        .unwrap_or([0.0; 3]);
-                    let s = c
-                        .find_bone_track(&self.id, &b.name, "scale")
-                        .map(|tr| tr.sample(rt))
-                        .unwrap_or([1.0, 1.0, 1.0]);
-                    (q, p, s)
-                } else {
-                    (base_q, [0.0; 3], [1.0, 1.0, 1.0])
-                };
-                let poff = [
-                    b.pos_offset[0] + anim_pos[0],
-                    b.pos_offset[1] + anim_pos[1],
-                    b.pos_offset[2] + anim_pos[2],
-                ];
-                let scl = [
-                    (b.scale[0] * anim_scl[0]).clamp(0.05, 8.0),
-                    (b.scale[1] * anim_scl[1]).clamp(0.05, 8.0),
-                    (b.scale[2] * anim_scl[2]).clamp(0.05, 8.0),
-                ];
-                let local_base = if let Some(pi) = parent_idx {
-                    let ph = self.bones[pi].head;
-                    [b.head[0] - ph[0], b.head[1] - ph[1], b.head[2] - ph[2]]
-                } else {
-                    b.head
-                };
-                let local_mat = mat4_from_tqs(
-                    [local_base[0] + poff[0], local_base[1] + poff[1], local_base[2] + poff[2]],
-                    rot_q,
-                    scl,
-                );
-                world_pose[i] = if let Some(pi) = parent_idx {
-                    world_pose[pi].mul(local_mat)
-                } else {
-                    local_mat
-                };
-                computed[i] = true;
-                progress = true;
-            }
-            if !progress { break; }
+        for &i in &topo.topo_order {
+            let parent_idx = topo.parent_indices[i];
+            let b = &self.bones[i];
+            let base_q = euler_deg_to_quat(b.rot);
+            let (rot_q, anim_pos, anim_scl) = if has_tracks {
+                let (tr_rot, tr_pos, tr_scl) = track_refs[i];
+                let q = tr_rot.map(|tr| quat_mul(base_q, tr.sample_quat(rt))).unwrap_or(base_q);
+                let p = tr_pos.map(|tr| tr.sample(rt)).unwrap_or([0.0; 3]);
+                let s = tr_scl.map(|tr| tr.sample(rt)).unwrap_or([1.0, 1.0, 1.0]);
+                (q, p, s)
+            } else {
+                (base_q, [0.0; 3], [1.0, 1.0, 1.0])
+            };
+            let poff = [
+                b.pos_offset[0] + anim_pos[0],
+                b.pos_offset[1] + anim_pos[1],
+                b.pos_offset[2] + anim_pos[2],
+            ];
+            let scl = [
+                (b.scale[0] * anim_scl[0]).clamp(0.05, 8.0),
+                (b.scale[1] * anim_scl[1]).clamp(0.05, 8.0),
+                (b.scale[2] * anim_scl[2]).clamp(0.05, 8.0),
+            ];
+            let local_base = if let Some(pi) = parent_idx {
+                let ph = self.bones[pi].head;
+                [b.head[0] - ph[0], b.head[1] - ph[1], b.head[2] - ph[2]]
+            } else {
+                b.head
+            };
+            let local_mat = mat4_from_tqs(
+                [local_base[0] + poff[0], local_base[1] + poff[1], local_base[2] + poff[2]],
+                rot_q,
+                scl,
+            );
+            world_pose[i] = if let Some(pi) = parent_idx {
+                world_pose[pi].mul(local_mat)
+            } else {
+                local_mat
+            };
         }
         world_pose
     }
@@ -268,12 +453,7 @@ impl RigDef {
         resolved_look_targets: &HashMap<String, Vec3>,
     ) -> (Vec<Mat4>, Vec<Mat4>, Vec<Mat4>) {
         let n = self.bones.len();
-        let idx_map: HashMap<&str, usize> = self.bones.iter().enumerate().map(|(i, b)| (b.name.as_str(), i)).collect();
-        let parent_indices: Vec<Option<usize>> = self
-            .bones
-            .iter()
-            .map(|b| b.parent.as_deref().and_then(|pn| idx_map.get(pn).copied()))
-            .collect();
+        let (topo, idx_map) = RigTopo::build(self);
 
         let inv_bind: Vec<Mat4> = self
             .bones
@@ -281,13 +461,14 @@ impl RigDef {
             .map(|b| Mat4::from_translation([-b.head[0], -b.head[1], -b.head[2]]))
             .collect();
 
-        let mut world_pose = self.compute_fk_only(clip, t, &parent_indices);
+        let mut fk_cache = BoneTrackCache::new(self, clip);
+        let mut world_pose = fk_cache.get_or_eval_fk(self, &topo, clip, t).to_vec();
 
         // 1. Live Look-At Constraints
         for la in &self.look_ats {
             if let Some(bi) = idx_map.get(la.bone.as_str()).copied() {
                 if let Some(&tgt) = resolved_look_targets.get(&la.target) {
-                    apply_world_look_at(self, &parent_indices, &mut world_pose, bi, tgt, la.weight, la.max_deg);
+                    apply_world_look_at(&topo, &mut world_pose, bi, tgt, la.weight, la.max_deg);
                 }
             }
         }
@@ -298,7 +479,7 @@ impl RigDef {
                 let key = format!("{}:ik:{}", self.id, ik.id);
                 c.sample_target(&key, "pos", t)
             });
-            apply_ik_constraint(self, &parent_indices, &mut world_pose, ik, anim_tgt, clip, t);
+            apply_ik_constraint(self, &topo, &mut fk_cache, &mut world_pose, ik, anim_tgt, clip, t);
         }
 
         // 3. Cyclic Hierarchical Spring-Bone Secondary Physics (loop-seamless, chain-cascading follow-through!)
@@ -311,25 +492,16 @@ impl RigDef {
             let t2 = if is_loop { (t - dt * 2.0).rem_euclid(dur) } else { (t - dt * 2.0).max(0.0) };
             let dt1 = if is_loop { dt } else { (t - t1).max(1e-3) };
             let dt2 = if is_loop { dt } else { (t1 - t2).max(1e-3) };
-            let pose_prev1 = self.compute_fk_only(clip, t1, &parent_indices);
-            let pose_prev2 = self.compute_fk_only(clip, t2, &parent_indices);
+            let pose_prev1 = fk_cache.get_or_eval_fk(self, &topo, clip, t1).to_vec();
+            let pose_prev2 = fk_cache.get_or_eval_fk(self, &topo, clip, t2).to_vec();
 
-            // Sort springs by hierarchy depth (parent before child) so chains cascade naturally
-            let bone_depth = |mut idx: usize| -> usize {
-                let mut d = 0usize;
-                while let Some(pi) = parent_indices[idx] {
-                    d += 1;
-                    idx = pi;
-                    if d > n { break; }
-                }
-                d
-            };
+            // Sort springs by precomputed hierarchy depth (parent before child) so chains cascade naturally
             let mut ordered: Vec<(usize, &SpringBoneDef)> = self
                 .springs
                 .iter()
                 .filter_map(|sp| idx_map.get(sp.bone.as_str()).copied().map(|bi| (bi, sp)))
                 .collect();
-            ordered.sort_by_key(|&(bi, _)| bone_depth(bi));
+            ordered.sort_by_key(|&(bi, _)| topo.depth[bi]);
 
             let mut inherited_drag = vec![Vec3::ZERO; n];
             for (bi, sp) in ordered {
@@ -340,7 +512,7 @@ impl RigDef {
                 let vel = if has_vel { (p_now - p_1) / dt1 } else { Vec3::ZERO };
                 let prev_vel = if is_loop || t1 > 1e-4 { (p_1 - p_2) / dt2 } else { vel };
                 let acc = if has_vel { (vel - prev_vel) / dt1 } else { Vec3::ZERO };
-                let par_drag = parent_indices[bi].map(|pi| inherited_drag[pi] * 0.55).unwrap_or(Vec3::ZERO);
+                let par_drag = topo.parent_indices[bi].map(|pi| inherited_drag[pi] * 0.55).unwrap_or(Vec3::ZERO);
                 let damp_scale = 1.0 - sp.damping.clamp(0.0, 0.92) * 0.45;
                 let drag_world = -(vel * 0.34 + acc * 0.048) * sp.stiffness.clamp(0.05, 5.0) * damp_scale
                     + par_drag
@@ -355,28 +527,11 @@ impl RigDef {
                     let ang = (mag * 0.85).min(sp.max_deg.clamp(5.0, 120.0).to_radians());
                     let dq = quat_from_axis_angle(axis / mag, ang);
                     let new_q = quat_mul(dq, cur_q);
+                    let bi_scale = mat4_extract_scale(world_pose[bi]);
                     let old_inv = world_pose[bi].inverse();
-                    world_pose[bi] = mat4_from_tqs(p_now.to_arr(), new_q, [1.0, 1.0, 1.0]);
+                    world_pose[bi] = mat4_from_tqs(p_now.to_arr(), new_q, bi_scale);
                     let delta = world_pose[bi].mul(old_inv);
-                    let mut is_desc = vec![false; n];
-                    for _ in 0..n {
-                        let mut changed = false;
-                        for ci in 0..n {
-                            if is_desc[ci] { continue; }
-                            if let Some(pi) = parent_indices[ci] {
-                                if pi == bi || is_desc[pi] {
-                                    is_desc[ci] = true;
-                                    changed = true;
-                                }
-                            }
-                        }
-                        if !changed { break; }
-                    }
-                    for ci in 0..n {
-                        if is_desc[ci] {
-                            world_pose[ci] = delta.mul(world_pose[ci]);
-                        }
-                    }
+                    topo.propagate_delta(bi, delta, &mut world_pose);
                 }
             }
         }
@@ -413,8 +568,9 @@ pub fn compute_auto_skin_weights_for(
     let vcount = mesh.positions.len();
     let mut joints = vec![[0u16; 4]; vcount];
     let mut weights = vec![[1.0f32, 0.0, 0.0, 0.0]; vcount];
+    let bone_heads: Vec<[f32; 3]> = rig.bones.iter().map(|b| b.head).collect();
     if rig.bones.is_empty() {
-        return SkinWeights { joints, weights };
+        return SkinWeights { joints, weights, bone_heads };
     }
     // Rigid single-bone override (`weight <objId> <boneName>`)
     if let Some(oid) = obj_id {
@@ -424,7 +580,7 @@ pub fn compute_auto_skin_weights_for(
                     joints[vi] = [bi as u16, 0, 0, 0];
                     weights[vi] = [1.0, 0.0, 0.0, 0.0];
                 }
-                return SkinWeights { joints, weights };
+                return SkinWeights { joints, weights, bone_heads };
             }
         }
     }
@@ -486,7 +642,7 @@ pub fn compute_auto_skin_weights_for(
         }
     }
 
-    SkinWeights { joints, weights }
+    SkinWeights { joints, weights, bone_heads }
 }
 
 /// Linear Blend Skinning (LBS) on CPU: outputs deformed mesh in WORLD space.
@@ -511,27 +667,42 @@ pub fn apply_lbs_skinning_world(
         .collect();
     let max_bone = bone_mats.len() - 1;
     let vcount = mesh.positions.len();
-    let mut positions = Vec::with_capacity(vcount);
-    let mut normals = Vec::with_capacity(vcount);
+    let mut positions = vec![[0.0f32; 3]; vcount];
+    let mut normals = vec![[0.0f32; 3]; vcount];
 
-    for i in 0..vcount {
-        let lp = Vec3::from_arr(mesh.positions[i]);
-        let ln = Vec3::from_arr(mesh.normals[i]);
-        let js = sw.joints[i];
-        let ws = sw.weights[i];
+    let skin_range = |start: usize, end: usize, pos_out: &mut [[f32; 3]], nrm_out: &mut [[f32; 3]]| {
+        for (li, i) in (start..end).enumerate() {
+            let lp = Vec3::from_arr(mesh.positions[i]);
+            let ln = Vec3::from_arr(mesh.normals[i]);
+            let js = sw.joints[i];
+            let ws = sw.weights[i];
 
-        let mut p_acc = Vec3::ZERO;
-        let mut n_acc = Vec3::ZERO;
-        for k in 0..4 {
-            let w = ws[k];
-            if w <= 1e-5 { continue; }
-            let ji = (js[k] as usize).min(max_bone);
-            let (m, nm) = &bone_mats[ji];
-            p_acc = p_acc + m.transform_point(lp) * w;
-            n_acc = n_acc + Mat4::transform_normal_unnorm(nm, ln) * w;
+            let mut p_acc = Vec3::ZERO;
+            let mut n_acc = Vec3::ZERO;
+            for k in 0..4 {
+                let w = ws[k];
+                if w <= 1e-5 { continue; }
+                let ji = (js[k] as usize).min(max_bone);
+                let (m, nm) = &bone_mats[ji];
+                p_acc = p_acc + m.transform_point(lp) * w;
+                n_acc = n_acc + Mat4::transform_normal_unnorm(nm, ln) * w;
+            }
+            pos_out[li] = p_acc.to_arr();
+            nrm_out[li] = n_acc.norm().to_arr();
         }
-        positions.push(p_acc.to_arr());
-        normals.push(n_acc.norm().to_arr());
+    };
+
+    if vcount > 2048 {
+        let pos_ptr = SyncMutPtr(positions.as_mut_ptr());
+        let nrm_ptr = SyncMutPtr(normals.as_mut_ptr());
+        crate::pool::parallel_chunks(vcount, 1024, |start, end| {
+            let (ps, ns) = unsafe {
+                (pos_ptr.slice_mut(start, end - start), nrm_ptr.slice_mut(start, end - start))
+            };
+            skin_range(start, end, ps, ns);
+        });
+    } else {
+        skin_range(0, vcount, &mut positions, &mut normals);
     }
 
     Mesh {
@@ -543,8 +714,8 @@ pub fn apply_lbs_skinning_world(
     }
 }
 
-/// Dual-Quaternion Skinning (DQS) with scale preservation: eliminates candy-wrapper joint collapse
-/// while keeping bone squash & stretch (`BoneDef.scale` / `scale` tracks) fully intact!
+/// Dual-Quaternion Skinning (DQS) with pivot-centered scale preservation: eliminates candy-wrapper joint collapse
+/// while keeping bone squash & stretch (`BoneDef.scale` / `scale` tracks) scaled accurately around `b.head`!
 pub fn apply_dqs_skinning_world(
     mesh: &Mesh,
     obj_world: Mat4,
@@ -557,20 +728,29 @@ pub fn apply_dqs_skinning_world(
         return out;
     }
 
-    // Extract per-bone scale factors from upper-3x3 column norms and normalize rotation before building DualQuat
+    // Extract per-bone scale factors and reconstruct true rigid skinning transforms around each bone's rest pivot `b.head`
     let mut bone_dqs: Vec<DualQuat> = Vec::with_capacity(skin_mats.len());
     let mut bone_scales: Vec<[f32; 3]> = Vec::with_capacity(skin_mats.len());
+    let mut bone_pivots: Vec<Vec3> = Vec::with_capacity(skin_mats.len());
     let mut has_non_unit_scale = false;
-    for &sm in skin_mats {
-        let sx = (sm.m[0] * sm.m[0] + sm.m[1] * sm.m[1] + sm.m[2] * sm.m[2]).sqrt().max(1e-5);
-        let sy = (sm.m[4] * sm.m[4] + sm.m[5] * sm.m[5] + sm.m[6] * sm.m[6]).sqrt().max(1e-5);
-        let sz = (sm.m[8] * sm.m[8] + sm.m[9] * sm.m[9] + sm.m[10] * sm.m[10]).sqrt().max(1e-5);
+    for (bi, &sm) in skin_mats.iter().enumerate() {
+        let piv = sw.bone_heads.get(bi).map(|&h| Vec3::from_arr(h)).unwrap_or(Vec3::ZERO);
+        bone_pivots.push(piv);
+        let [sx, sy, sz] = mat4_extract_scale(sm);
         if (sx - 1.0).abs() > 1e-3 || (sy - 1.0).abs() > 1e-3 || (sz - 1.0).abs() > 1e-3 {
             has_non_unit_scale = true;
             let mut rigid = sm;
             rigid.m[0] /= sx; rigid.m[1] /= sx; rigid.m[2] /= sx;
             rigid.m[4] /= sy; rigid.m[5] /= sy; rigid.m[6] /= sy;
             rigid.m[8] /= sz; rigid.m[9] /= sz; rigid.m[10] /= sz;
+            // True unscaled rigid skinning matrix: T(p_world) * R * T(-piv)
+            let p_world = sm.transform_point(piv);
+            let r_piv_x = rigid.m[0] * piv.x + rigid.m[4] * piv.y + rigid.m[8] * piv.z;
+            let r_piv_y = rigid.m[1] * piv.x + rigid.m[5] * piv.y + rigid.m[9] * piv.z;
+            let r_piv_z = rigid.m[2] * piv.x + rigid.m[6] * piv.y + rigid.m[10] * piv.z;
+            rigid.m[12] = p_world.x - r_piv_x;
+            rigid.m[13] = p_world.y - r_piv_y;
+            rigid.m[14] = p_world.z - r_piv_z;
             bone_dqs.push(DualQuat::from_rigid_mat4(rigid));
         } else {
             bone_dqs.push(DualQuat::from_rigid_mat4(sm));
@@ -580,70 +760,91 @@ pub fn apply_dqs_skinning_world(
     let obj_nm = obj_world.normal_matrix();
     let max_bone = bone_dqs.len() - 1;
     let vcount = mesh.positions.len();
-    let mut positions = Vec::with_capacity(vcount);
-    let mut normals = Vec::with_capacity(vcount);
+    let mut positions = vec![[0.0f32; 3]; vcount];
+    let mut normals = vec![[0.0f32; 3]; vcount];
 
-    for i in 0..vcount {
-        let mut wp_rest = obj_world.transform_point(Vec3::from_arr(mesh.positions[i]));
-        let mut wn_rest = Mat4::transform_normal_with(&obj_nm, Vec3::from_arr(mesh.normals[i]));
-        let js = sw.joints[i];
-        let ws = sw.weights[i];
+    let skin_range = |start: usize, end: usize, pos_out: &mut [[f32; 3]], nrm_out: &mut [[f32; 3]]| {
+        for (li, i) in (start..end).enumerate() {
+            let mut wp_rest = obj_world.transform_point(Vec3::from_arr(mesh.positions[i]));
+            let mut wn_rest = Mat4::transform_normal_with(&obj_nm, Vec3::from_arr(mesh.normals[i]));
+            let js = sw.joints[i];
+            let ws = sw.weights[i];
 
-        if has_non_unit_scale {
-            let mut sc = [0.0f32; 3];
-            let mut w_tot = 0.0f32;
+            if has_non_unit_scale {
+                let mut p_scaled = Vec3::ZERO;
+                let mut n_scaled = Vec3::ZERO;
+                let mut w_tot = 0.0f32;
+                for k in 0..4 {
+                    let w = ws[k];
+                    if w <= 1e-5 { continue; }
+                    let bi = (js[k] as usize).min(max_bone);
+                    let bs = bone_scales[bi];
+                    let piv = bone_pivots[bi];
+                    let rel = wp_rest - piv;
+                    p_scaled = p_scaled
+                        + Vec3::new(
+                            piv.x + rel.x * bs[0],
+                            piv.y + rel.y * bs[1],
+                            piv.z + rel.z * bs[2],
+                        ) * w;
+                    n_scaled = n_scaled
+                        + Vec3::new(wn_rest.x / bs[0], wn_rest.y / bs[1], wn_rest.z / bs[2]) * w;
+                    w_tot += w;
+                }
+                if w_tot > 1e-5 {
+                    wp_rest = p_scaled / w_tot;
+                    wn_rest = n_scaled.norm();
+                }
+            }
+
+            let mut r_acc = [0.0f32; 4];
+            let mut d_acc = [0.0f32; 4];
+            let mut ref_r: Option<[f32; 4]> = None;
+
             for k in 0..4 {
-                let w = ws[k];
+                let mut w = ws[k];
                 if w <= 1e-5 { continue; }
-                let bs = bone_scales[(js[k] as usize).min(max_bone)];
-                sc[0] += bs[0] * w;
-                sc[1] += bs[1] * w;
-                sc[2] += bs[2] * w;
-                w_tot += w;
+                let dq = bone_dqs[(js[k] as usize).min(max_bone)];
+                if let Some(rr) = ref_r {
+                    let dot = rr[0] * dq.real[0] + rr[1] * dq.real[1] + rr[2] * dq.real[2] + rr[3] * dq.real[3];
+                    if dot < 0.0 {
+                        w = -w;
+                    }
+                } else {
+                    ref_r = Some(dq.real);
+                }
+                for c in 0..4 {
+                    r_acc[c] += dq.real[c] * w;
+                    d_acc[c] += dq.dual[c] * w;
+                }
             }
-            if w_tot > 1e-5 {
-                let sx = sc[0] / w_tot;
-                let sy = sc[1] / w_tot;
-                let sz = sc[2] / w_tot;
-                wp_rest = Vec3::new(wp_rest.x * sx, wp_rest.y * sy, wp_rest.z * sz);
-                wn_rest = Vec3::new(wn_rest.x / sx, wn_rest.y / sy, wn_rest.z / sz).norm();
-            }
-        }
-
-        let mut r_acc = [0.0f32; 4];
-        let mut d_acc = [0.0f32; 4];
-        let mut ref_r: Option<[f32; 4]> = None;
-
-        for k in 0..4 {
-            let mut w = ws[k];
-            if w <= 1e-5 { continue; }
-            let dq = bone_dqs[(js[k] as usize).min(max_bone)];
-            if let Some(rr) = ref_r {
-                let dot = rr[0] * dq.real[0] + rr[1] * dq.real[1] + rr[2] * dq.real[2] + rr[3] * dq.real[3];
-                if dot < 0.0 {
-                    w = -w;
+            let r_len = (r_acc[0] * r_acc[0] + r_acc[1] * r_acc[1] + r_acc[2] * r_acc[2] + r_acc[3] * r_acc[3]).sqrt();
+            let blended = if r_len > 1e-6 {
+                let inv = 1.0 / r_len;
+                DualQuat {
+                    real: [r_acc[0] * inv, r_acc[1] * inv, r_acc[2] * inv, r_acc[3] * inv],
+                    dual: [d_acc[0] * inv, d_acc[1] * inv, d_acc[2] * inv, d_acc[3] * inv],
                 }
             } else {
-                ref_r = Some(dq.real);
-            }
-            for c in 0..4 {
-                r_acc[c] += dq.real[c] * w;
-                d_acc[c] += dq.dual[c] * w;
-            }
+                DualQuat { real: quat_norm([0.0, 0.0, 0.0, 1.0]), dual: [0.0; 4] }
+            };
+            let (p, n) = blended.transform_point_normal(wp_rest, wn_rest);
+            pos_out[li] = p.to_arr();
+            nrm_out[li] = n.to_arr();
         }
-        let r_len = (r_acc[0] * r_acc[0] + r_acc[1] * r_acc[1] + r_acc[2] * r_acc[2] + r_acc[3] * r_acc[3]).sqrt();
-        let blended = if r_len > 1e-6 {
-            let inv = 1.0 / r_len;
-            DualQuat {
-                real: [r_acc[0] * inv, r_acc[1] * inv, r_acc[2] * inv, r_acc[3] * inv],
-                dual: [d_acc[0] * inv, d_acc[1] * inv, d_acc[2] * inv, d_acc[3] * inv],
-            }
-        } else {
-            DualQuat { real: quat_norm([0.0, 0.0, 0.0, 1.0]), dual: [0.0; 4] }
-        };
-        let (p, n) = blended.transform_point_normal(wp_rest, wn_rest);
-        positions.push(p.to_arr());
-        normals.push(n.to_arr());
+    };
+
+    if vcount > 2048 {
+        let pos_ptr = SyncMutPtr(positions.as_mut_ptr());
+        let nrm_ptr = SyncMutPtr(normals.as_mut_ptr());
+        crate::pool::parallel_chunks(vcount, 1024, |start, end| {
+            let (ps, ns) = unsafe {
+                (pos_ptr.slice_mut(start, end - start), nrm_ptr.slice_mut(start, end - start))
+            };
+            skin_range(start, end, ps, ns);
+        });
+    } else {
+        skin_range(0, vcount, &mut positions, &mut normals);
     }
 
     Mesh {

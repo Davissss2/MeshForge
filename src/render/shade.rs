@@ -276,7 +276,7 @@ pub(super) fn shade_opaque_strip(
                         }
                     }
                     if mat.shade != 2 {
-                        let r_map = tm.roughness[idx] as f32 * INV255;
+                        let r_map = tm.roughness_at(idx >> 2);
                         rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.06, 1.0);
                         if mat.bump_scale > 0.01 {
                             let tap = bilinear_tap(tm.width, tm.height, u, v);
