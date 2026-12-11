@@ -1,10 +1,12 @@
 mod fbx;
 mod glb;
 mod glb_aux;
+#[cfg(any(feature = "web-ui", test))]
 mod viewport;
 
 pub use fbx::{export_fbx, export_fbx_binary, FbxExportOptions};
 pub use glb::export_glb_ex;
+#[cfg(any(feature = "web-ui", test))]
 pub use viewport::pack_viewport_binary;
 
 use serde_json::{json, Value};

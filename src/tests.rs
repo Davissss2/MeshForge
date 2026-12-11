@@ -2917,7 +2917,8 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let gj_rep = gj.exec("preset gojo_voxel");
         assert!(gj_rep.errors.is_empty(), "preset gojo_voxel errors: {:?}", gj_rep.errors);
         assert!(gj.state.objects.iter().any(|o| o.id == "hollow_orb" && o.kind == "vfx_vox_orb"));
-        assert!(gj.state.objects.iter().any(|o| o.id == "swirl_main" && o.kind == "vfx_vox_spiral"));
+        assert!(gj.state.objects.iter().any(|o| o.id == "swirl_halo" && o.kind == "vfx_vox_spiral"));
+        assert!(gj.state.objects.iter().any(|o| o.id == "swirl_slash" && o.kind == "vfx_vox_spiral"));
         assert!(gj.state.objects.iter().any(|o| o.id == "back_plume" && o.kind == "vfx_vox_plume"));
         assert!(gj.state.objects.iter().any(|o| o.id == "float_rocks" && o.kind == "vfx_vox_debris"));
         let gj_png = crate::render::render_png_ex(&gj, 256, 256, 256, 256);
