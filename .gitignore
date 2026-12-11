@@ -1,4 +1,6 @@
 /target
+/target_*
+target_wt/
 *.exe
 *.exe.old
 *.pdb

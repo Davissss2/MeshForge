@@ -1,13 +1,13 @@
 use std::f32::consts::{PI, TAU};
 
-use crate::math::{lerp_f32, Vec3};
+use crate::math::{lerp_f32, Mat4, Vec3};
 use crate::pool::{parallel_for_chunks_mut, pool_threads};
-use crate::render::{tonemap_rgb, TonemapMode};
+use crate::render::{eval_charlie_sheen, eval_iridescence_rgb, tonemap_rgb, TonemapMode};
 use crate::textures::encode_png;
-use super::bvh::Bvh;
-use super::denoise::denoise_atrous_demod;
+use super::bvh::{transform_dir, Tlas};
+use super::denoise::{denoise_atrous_demod, pack_guide_alb, pack_guide_n};
 use super::{
-    bilinear_tap, make_basis, pow_u32, sample_cone, sample_cosine_hemisphere,
+    bilinear_tap, make_basis, sample_cone, sample_cosine_hemisphere,
     sample_env, sample_nearest_idx, sample_tap_r, sample_tap_rgb, smoothstep, srgb_lut,
     srgb_to_lin, EnvParams, PtFog, PtLight, PtMat, Rng,
 };
@@ -34,7 +34,7 @@ pub(super) struct TraceParams<'a> {
     pub scene_has_emissive: bool,
     pub alpha: bool,
     pub tonemap: TonemapMode,
-    pub bvh: &'a Bvh,
+    pub tlas: &'a Tlas,
     pub mats: &'a [PtMat],
     pub mat_transparent: &'a [bool],
     pub lights: &'a [PtLight],
@@ -109,6 +109,22 @@ fn sample_pt_light(l: &PtLight, hp: Vec3, l_weight: f32, rng: &mut Rng) -> (Vec3
     }
 }
 
+#[inline(always)]
+fn concentric_disk(u1: f32, u2: f32) -> (f32, f32) {
+    let sx = 2.0 * u1 - 1.0;
+    let sy = 2.0 * u2 - 1.0;
+    if sx == 0.0 && sy == 0.0 {
+        return (0.0, 0.0);
+    }
+    let (r, theta) = if sx.abs() > sy.abs() {
+        (sx, (PI * 0.25) * (sy / sx))
+    } else {
+        (sy, (PI * 0.5) - (PI * 0.25) * (sx / sy))
+    };
+    let (st, ct) = theta.sin_cos();
+    (r * ct, r * st)
+}
+
 pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let w = p.w; let h = p.h; let spp = p.spp;
     let eye = p.eye; let fwd = p.fwd; let right = p.right; let up = p.up;
@@ -118,7 +134,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let floor_y = p.floor_y; let floor_max_r2 = p.floor_max_r2; let scenter = p.scenter; let srad = p.srad;
     let show_floor = p.show_floor; let scene_has_emissive = p.scene_has_emissive; let alpha_mode = p.alpha;
     let tonemap = p.tonemap;
-    let bvh = p.bvh; let mats = p.mats; let mat_trans_ref = p.mat_transparent; let lights = p.lights; let fog_opt = p.fog; let env_params = p.env_params;
+    let tlas = p.tlas; let mats = p.mats; let mat_trans_ref = p.mat_transparent; let lights = p.lights; let fog_opt = p.fog; let env_params = p.env_params;
 
     let threads = pool_threads();
     let tile_rows = 4usize;
@@ -127,18 +143,21 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let mut hdr = vec![[0.0f32; 3]; w * h];
     let mut alpha_buf = if alpha_mode { vec![0.0f32; w * h] } else { Vec::new() };
     let mut em_buf = if scene_has_emissive { vec![[0.0f32; 3]; w * h] } else { Vec::new() };
-    let mut guide_alb = vec![[1.0f32; 3]; w * h];
-    let mut guide_n = vec![Vec3::new(0.0, 1.0, 0.0); w * h];
+    let mut guide_alb = vec![[255u8, 255, 255, 255]; w * h];
+    let mut guide_n = vec![[0i8, 127, 0, 127]; w * h];
     let mut guide_z = vec![f32::INFINITY; w * h];
+    let has_dof = dof_aperture > 0.0005;
+    let mut coc_buf = if has_dof { vec![0.0f32; w * h] } else { Vec::new() };
 
-    let bvh_ref = &bvh;
+    let tlas_ref = &tlas;
     let mats_ref = &mats;
     let lights_ref = &lights;
     let env_ref = &env_params;
 
-    let mut tile_list: Vec<(usize, &mut [[f32; 3]], Option<&mut [f32]>, Option<&mut [[f32; 3]]>, &mut [[f32; 3]], &mut [Vec3], &mut [f32])> = Vec::new();
+    let mut tile_list: Vec<(usize, &mut [[f32; 3]], Option<&mut [f32]>, Option<&mut [[f32; 3]]>, &mut [[u8; 4]], &mut [[i8; 4]], &mut [f32], Option<&mut [f32]>)> = Vec::new();
     let mut a_iter = if alpha_mode { Some(alpha_buf.chunks_mut(tile_rows * w)) } else { None };
     let mut em_iter = if scene_has_emissive { Some(em_buf.chunks_mut(tile_rows * w)) } else { None };
+    let mut coc_iter = if has_dof { Some(coc_buf.chunks_mut(tile_rows * w)) } else { None };
     for (i, (((hc, ga), gn), gz)) in hdr
         .chunks_mut(tile_rows * w)
         .zip(guide_alb.chunks_mut(tile_rows * w))
@@ -148,11 +167,12 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     {
         let ac = a_iter.as_mut().and_then(|it| it.next());
         let ec = em_iter.as_mut().and_then(|it| it.next());
-        tile_list.push((i * tile_rows, hc, ac, ec, ga, gn, gz));
+        let cc = coc_iter.as_mut().and_then(|it| it.next());
+        tile_list.push((i * tile_rows, hc, ac, ec, ga, gn, gz, cc));
     }
 
     parallel_for_chunks_mut(&mut tile_list, 1, |_, slot| {
-        let (start_y, hdr_c, a_c_opt, em_c_opt, ga_c, gn_c, gz_c) = &mut slot[0];
+        let (start_y, hdr_c, a_c_opt, em_c_opt, ga_c, gn_c, gz_c, coc_c_opt) = &mut slot[0];
         let start_y = *start_y;
         let band_h = hdr_c.len() / w;
         for ly in 0..band_h {
@@ -162,19 +182,27 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                             let mut acc = [0.0f32; 3];
                             let mut em_acc = [0.0f32; 3];
                             let mut alb_acc = [0.0f32; 3];
+                            let mut n_acc = Vec3::ZERO;
+                            let mut z_acc = 0.0f32;
+                            let mut rough_acc = 0.0f32;
                             let mut alb_hits = 0.0f32;
                             let mut first_n = Vec3::new(0.0, 1.0, 0.0);
                             let mut first_z = f32::INFINITY;
+                            let mut coc_acc = 0.0f32;
                             let mut sky_misses = 0u32;
                             let mut geo_hits = 0u32;
                             let mut actual_spp = 0u32;
-                            // Cranley-Patterson R2 low-discrepancy pixel jitter + Welford adaptive variance tracking
+                            // Cranley-Patterson R2 low-discrepancy pixel + lens jitter + Welford adaptive variance tracking
                             let cp_x = rng.next_f32();
                             let cp_y = rng.next_f32();
+                            let cp_lx = rng.next_f32();
+                            let cp_ly = rng.next_f32();
                             let mut lum_mean = 0.0f32;
                             let mut lum_m2 = 0.0f32;
                             const R2_A1: f32 = 0.75487767;
                             const R2_A2: f32 = 0.56984029;
+                            const LENS_A1: f32 = 0.61803399;
+                            const LENS_A2: f32 = 0.32471796;
 
                             for s in 0..spp {
                                 actual_spp += 1;
@@ -191,11 +219,12 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                 } else {
                                     let mut o = eye;
                                     let mut d = (fwd + right * (nx * aspect * tan_hf) + up * (ny * tan_hf)).norm();
-                                    if dof_aperture > 0.0005 {
-                                        let (sa, ca) = (rng.next_f32() * TAU).sin_cos();
-                                        let rad = rng.next_f32().sqrt() * dof_aperture;
-                                        let focal_pt = eye + d * focus_dist;
-                                        o = eye + right * (ca * rad) + up * (sa * rad);
+                                    if has_dof {
+                                        let lu = (cp_lx + LENS_A1 * sf).fract();
+                                        let lv = (cp_ly + LENS_A2 * sf).fract();
+                                        let (dx, dy) = concentric_disk(lu, lv);
+                                        let focal_pt = eye + d * (focus_dist / d.dot(fwd).max(0.25));
+                                        o = eye + right * (dx * dof_aperture) + up * (dy * dof_aperture);
                                         d = (focal_pt - o).norm();
                                     }
                                     (o, d)
@@ -205,12 +234,12 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                 let mut rad = [0.0f32; 3];
 
                                 for bounce in 0..6u32 {
-                                    let mesh_hit = bvh_ref.intersect(ro, rd, 1e6);
+                                    let mesh_hit = tlas_ref.intersect(ro, rd, 1e6);
                                     let mut floor_t = f32::INFINITY;
                                     let mut floor_d2 = 0.0f32;
                                     if show_floor && rd.y < -1e-4 && ro.y > floor_y {
                                         let tf = (floor_y - ro.y) / rd.y;
-                                        if tf > 1e-4 && tf < mesh_hit.map(|h| h.0).unwrap_or(1e6) {
+                                        if tf > 1e-4 && tf < mesh_hit.map(|h| h.t).unwrap_or(1e6) {
                                             let fx = ro.x + rd.x * tf - scenter.x;
                                             let fz = ro.z + rd.z * tf - scenter.z;
                                             let d2 = fx * fx + fz * fz;
@@ -232,7 +261,10 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                             if fade < 0.005 { sky_misses += 1; break; }
                                             for c in 0..3 { throughput[c] *= fade; }
                                             if s == 0 { first_n = n; first_z = floor_t; }
-                                            for c in 0..3 { alb_acc[c] += 1.0; }
+                                            n_acc = n_acc + n;
+                                            z_acc += floor_t;
+                                            for c in 0..3 { alb_acc[c] += env_ref.floor_col[c]; }
+                                            rough_acc += 0.55;
                                             alb_hits += 1.0;
                                         } else if fade < 0.01 {
                                             let bg = sample_env(rd, env_ref, false);
@@ -253,9 +285,9 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                             let ndl = n.dot(ldir).max(0.0);
                                             let occluded = if ndl > 0.0 {
                                                 if has_transparent {
-                                                    bvh_ref.occluded_alpha_aware(hp + n * 0.002, ldir, max_d, mat_trans_ref)
+                                                    tlas_ref.occluded_alpha_aware(hp + n * 0.002, ldir, max_d, mat_trans_ref)
                                                 } else {
-                                                    bvh_ref.occluded_opaque(hp + n * 0.002, ldir, max_d)
+                                                    tlas_ref.occluded_opaque(hp + n * 0.002, ldir, max_d)
                                                 }
                                             } else {
                                                 true
@@ -282,9 +314,10 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                         continue;
                                     }
 
-                                    let Some((t_hit, ti, u_b, v_b)) = mesh_hit else {
+                                    let Some(hit) = mesh_hit else {
                                         if bounce == 0 {
                                             sky_misses += 1;
+                                            if has_dof { coc_acc += dof_aperture * 1.1; }
                                             if alpha_mode { break; }
                                         }
                                         let bg = sample_env(rd, env_ref, bounce == 0);
@@ -293,15 +326,18 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     };
                                     if bounce == 0 { geo_hits += 1; }
 
-                                let tr = &bvh_ref.shades[bvh_ref.shade_idx[ti] as usize];
+                                let inst = &tlas_ref.instances[hit.inst_idx as usize];
+                                let tr = &inst.blas.shades[hit.tri_idx as usize];
+                                let (t_hit, u_b, v_b) = (hit.t, hit.u, hit.v);
                                 let w_b = 1.0 - u_b - v_b;
                                 let hp = ro + rd * t_hit;
-                                let raw_gn = (tr.n0 * w_b + tr.n1 * u_b + tr.n2 * v_b).norm();
+                                let n_obj = tr.n0 * w_b + tr.n1 * u_b + tr.n2 * v_b;
+                                let raw_gn = Mat4::transform_normal_with(&inst.normal_mat, n_obj);
                                 let front_face = raw_gn.dot(rd) < 0.0;
                                 let gn = if front_face { raw_gn } else { -raw_gn };
                                 let mut n = gn;
 
-                                let mat = &mats_ref[tr.mat_idx];
+                                let mat = &mats_ref[inst.mat_idx];
                                 let uu = (tr.uv0[0] * w_b + tr.uv1[0] * u_b + tr.uv2[0] * v_b) * mat.uv_scale[0];
                                 let vv = (tr.uv0[1] * w_b + tr.uv1[1] * u_b + tr.uv2[1] * v_b) * mat.uv_scale[1];
 
@@ -408,7 +444,8 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                             let amp = (mat.bump_scale * 0.55).min(0.65);
                                             let tx = (ns[0] * 2.0 - 1.0) * amp;
                                             let ty = (ns[1] * 2.0 - 1.0) * amp;
-                                            let t_vec = (tr.wt - gn * tr.wt.dot(gn)).norm();
+                                            let wt = transform_dir(&inst.wm, tr.t_obj);
+                                            let t_vec = (wt - gn * wt.dot(gn)).norm();
                                             let b_vec = gn.cross(t_vec);
                                             let perturbed = (gn + t_vec * tx + b_vec * ty).norm();
                                             if perturbed.dot(-rd) > 0.02 { n = perturbed; }
@@ -428,7 +465,8 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                             let amp = (mat.bump_scale * 0.55).min(0.65);
                                             let tx = (ns[0] * 2.0 - 1.0) * amp;
                                             let ty = (ns[1] * 2.0 - 1.0) * amp;
-                                            let t_vec = (tr.wt - gn * tr.wt.dot(gn)).norm();
+                                            let wt = transform_dir(&inst.wm, tr.t_obj);
+                                            let t_vec = (wt - gn * wt.dot(gn)).norm();
                                             let b_vec = gn.cross(t_vec);
                                             let perturbed = (gn + t_vec * tx + b_vec * ty).norm();
                                             if perturbed.dot(-rd) > 0.02 { n = perturbed; }
@@ -467,9 +505,25 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                 }
 
                                 if bounce == 0 {
-                                    if s == 0 { first_n = gn; first_z = t_hit; }
-                                    let g_alb = if mat.tex.is_some() && mat.em_int <= 0.01 { albedo } else { [1.0, 1.0, 1.0] };
+                                    if s == 0 { first_n = n; first_z = t_hit; }
+                                    n_acc = n_acc + n;
+                                    z_acc += t_hit;
+                                    if has_dof {
+                                        let lin_z = (hp - eye).dot(fwd).max(0.15);
+                                        coc_acc += ((lin_z - focus_dist).abs() / lin_z) * dof_aperture;
+                                    }
+                                    // Always feed true albedo (including vertex colors & material color!) into the
+                                    // albedo-demodulated denoiser so brick seams, AO creases, and color edges stay razor sharp!
+                                    let g_alb = if mat.em_int <= 0.01 && mat.transmission < 0.35 {
+                                        albedo
+                                    } else {
+                                        [1.0, 1.0, 1.0]
+                                    };
                                     for c in 0..3 { alb_acc[c] += g_alb[c]; }
+                                    let eff_rough = rough
+                                        .min(if mat.clearcoat > 0.35 { 0.14 } else { 1.0 })
+                                        .min(if mat.transmission > 0.35 { 0.08 } else { 1.0 });
+                                    rough_acc += eff_rough;
                                     alb_hits += 1.0;
                                 }
 
@@ -517,27 +571,51 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     let ndl_raw = n.dot(ldir);
                                     if ndl_raw > 0.0 {
                                         let occluded = if has_transparent {
-                                            bvh_ref.occluded_alpha_aware(hp + gn * 0.0025, ldir, max_d, mat_trans_ref)
+                                            tlas_ref.occluded_alpha_aware(hp + gn * 0.0025, ldir, max_d, mat_trans_ref)
                                         } else {
-                                            bvh_ref.occluded_opaque(hp + gn * 0.0025, ldir, max_d)
+                                            tlas_ref.occluded_opaque(hp + gn * 0.0025, ldir, max_d)
                                         };
                                         if !occluded {
+                                            // True energy-conserving Cook-Torrance GGX Microfacet NEE + GGX Clearcoat!
                                             let half = (ldir + view_d).norm();
                                             let ndh = n.dot(half).max(0.0);
                                             let hdv = half.dot(view_d).max(0.0);
-                                            let spec_exp = lerp_f32(180.0, 4.0, rough).round() as u32;
-                                            let smoothness = (1.0 - rough).max(0.0);
+                                            let ndl = ndl_raw.max(1e-4);
+                                            let a = (rough * rough).clamp(0.0025, 1.0);
+                                            let a2 = a * a;
+                                            let d_den = ndh * ndh * (a2 - 1.0) + 1.0;
+                                            let d_ggx = a2 / (PI * d_den * d_den).max(1e-7);
+                                            let k_g = ((rough + 1.0) * (rough + 1.0)) * 0.125;
+                                            let g_v = ndv / (ndv * (1.0 - k_g) + k_g);
+                                            let g_l = ndl / (ndl * (1.0 - k_g) + k_g);
+                                            let g_smith = g_v * g_l;
+                                            let spec_geom = ((d_ggx * g_smith) / (4.0 * ndv * ndl).max(1e-4)).min(32.0);
                                             let f5 = (1.0 - hdv).powi(5);
-                                            let f_die = 0.04 + 0.96 * f5;
-                                            let spec_amp = lerp_f32(f_die * smoothness * smoothness * 2.2, 1.35 * smoothness, mat.metal);
-                                            let spec = pow_u32(ndh, spec_exp) * spec_amp;
+                                            let f_die = (0.04 + 0.96 * f5 + mat.iridescence * (0.14 + 0.24 * f5)).min(1.0);
+                                            // True GGX Clearcoat lobe (sharp molded ABS / automotive lacquer highlight)
                                             let cc_spec = if mat.clearcoat > 0.01 {
-                                                pow_u32(ndh, 260) * mat.clearcoat * (0.12 + 0.88 * f5) * 2.2
+                                                let acc2 = 0.002025f32; // alpha_cc = 0.045
+                                                let cd = ndh * ndh * (acc2 - 1.0) + 1.0;
+                                                let d_cc = acc2 / (PI * cd * cd).max(1e-7);
+                                                let f_cc = 0.04 + 0.96 * f5;
+                                                ((d_cc * f_cc) / (4.0 * ndv * ndl).max(0.02)).min(28.0) * mat.clearcoat * 0.85
                                             } else { 0.0 };
-                                            let diff_k = (1.0 - mat.metal * 0.88) * (1.0 - mat.transmission) / PI;
+                                            let irid_h = if mat.iridescence > 0.001 {
+                                                eval_iridescence_rgb(hdv, mat.iridescence)
+                                            } else { [1.0, 1.0, 1.0] };
+                                            let sheen_k = if mat.sheen > 0.001 {
+                                                eval_charlie_sheen(ndh, ndv, ndl_raw, rough, mat.sheen)
+                                            } else { 0.0 };
+                                            let kd_energy = (1.0 - f_die * (1.0 - mat.metal)) * (1.0 - mat.metal) * (1.0 - mat.transmission);
+                                            let diff_k = kd_energy / PI;
                                             for c in 0..3 {
-                                                let st = lerp_f32(1.0, albedo[c], mat.metal);
-                                                let brdf = albedo[c] * diff_k + st * spec + cc_spec;
+                                                let f0_c = lerp_f32(0.04, albedo[c], mat.metal);
+                                                let f_c = (f0_c + (1.0 - f0_c) * f5) * irid_h[c];
+                                                let spec_c = f_c * spec_geom;
+                                                let sh_add = if sheen_k > 0.0 {
+                                                    lerp_f32(albedo[c], 1.0, 0.45) * sheen_k
+                                                } else { 0.0 };
+                                                let brdf = albedo[c] * diff_k + spec_c + cc_spec + sh_add;
                                                 rad[c] += throughput[c] * brdf * lcol[c] * atten * ndl_raw;
                                             }
                                         }
@@ -557,6 +635,10 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     if sin2_t > 1.0 || rng.next_f32() < schlick {
                                         let refl = (rd - n * (2.0 * rd.dot(n))).norm();
                                         rd = sample_cone(refl, rough * rough * 0.35, &mut rng);
+                                        if mat.iridescence > 0.001 {
+                                            let ir_r = eval_iridescence_rgb(cos_t, mat.iridescence);
+                                            for c in 0..3 { throughput[c] *= ir_r[c]; }
+                                        }
                                         ro = hp + gn * 0.0025;
                                     } else {
                                         let refr = (rd * eta + n * (eta * cos_t - (1.0 - sin2_t).sqrt())).norm();
@@ -570,7 +652,8 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                 let fres = (1.0 - ndv).powi(5);
                                 let smooth_k = (1.0 - rough).max(0.0);
                                 let cc_prob = mat.clearcoat * (0.06 + 0.84 * fres);
-                                let die_spec = (0.04 + 0.5 * fres) * smooth_k * smooth_k;
+                                let die_spec = ((0.04 + 0.5 * fres) * smooth_k * smooth_k
+                                    + mat.iridescence * (0.12 + 0.36 * fres) * smooth_k).min(0.92);
                                 let spec_prob = lerp_f32(die_spec, 0.88, mat.metal).clamp(0.0, 0.94);
 
                                 let r_choice = rng.next_f32();
@@ -590,11 +673,21 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                         for c in 0..3 { throughput[c] *= albedo[c] * (1.0 - mat.metal * 0.5); }
                                     } else {
                                         rd = l_dir;
-                                        for c in 0..3 { throughput[c] *= lerp_f32(1.0, albedo[c], mat.metal) * g1; }
+                                        let irid_v = if mat.iridescence > 0.001 {
+                                            eval_iridescence_rgb(ndv, mat.iridescence)
+                                        } else { [1.0, 1.0, 1.0] };
+                                        for c in 0..3 { throughput[c] *= lerp_f32(1.0, albedo[c], mat.metal) * irid_v[c] * g1; }
                                     }
                                 } else {
                                     rd = sample_cosine_hemisphere(n, &mut rng);
-                                    for c in 0..3 { throughput[c] *= albedo[c] * (1.0 - mat.metal * 0.5); }
+                                    let sheen_lift = if mat.sheen > 0.001 {
+                                        (1.0 - ndv).powf(2.4) * mat.sheen * 0.45
+                                    } else { 0.0 };
+                                    for c in 0..3 {
+                                        let base_k = albedo[c] * (1.0 - mat.metal * 0.5);
+                                        let sh_k = lerp_f32(albedo[c], 1.0, 0.45) * sheen_lift;
+                                        throughput[c] *= (base_k + sh_k).min(1.0);
+                                    }
                                 }
                                 ro = hp + gn * 0.0025;
                                 for c in 0..3 { throughput[c] = throughput[c].min(1.5); }
@@ -608,7 +701,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                             }
                             let lum = rad[0] * 0.2126 + rad[1] * 0.7152 + rad[2] * 0.0722;
                             if lum.is_finite() {
-                                let scale = if lum > 12.0 { 12.0 / lum } else { 1.0 };
+                                let scale = if lum > 18.0 { 18.0 / lum } else { 1.0 };
                                 let sr = rad[0] * scale;
                                 let sg = rad[1] * scale;
                                 let sb = rad[2] * scale;
@@ -620,11 +713,12 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                 lum_mean += delta / actual_spp as f32;
                                 lum_m2 += delta * (slum - lum_mean);
                             }
-                            if s == 3 && sky_misses == 4 && dof_aperture <= 0.0005 { break; }
-                            if actual_spp >= 8 && (actual_spp & 3) == 0 && actual_spp < spp {
+                            if s == 3 && sky_misses == 4 && !has_dof { break; }
+                            let min_adapt = if has_dof { 24 } else { 8 };
+                            if actual_spp >= min_adapt && (actual_spp & 3) == 0 && actual_spp < spp {
                                 let var = lum_m2 / (actual_spp - 1) as f32;
                                 let sem2 = var / actual_spp as f32;
-                                let tol = 0.014 * lum_mean.max(0.08);
+                                let tol = (if has_dof { 0.010 } else { 0.014 }) * lum_mean.max(0.08);
                                 if sem2 < tol * tol {
                                     break;
                                 }
@@ -660,17 +754,29 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                         if let Some(em_c) = em_c_opt.as_deref_mut() {
                             em_c[idx] = [em_acc[0] * inv_s, em_acc[1] * inv_s, em_acc[2] * inv_s];
                         }
-                        ga_c[idx] = if alb_hits > 0.0 {
+                        let avg_alb = if alb_hits > 0.0 {
                             [alb_acc[0] / alb_hits, alb_acc[1] / alb_hits, alb_acc[2] / alb_hits]
                         } else { [1.0; 3] };
-                        gn_c[idx] = first_n;
-                        gz_c[idx] = first_z;
+                        let avg_rough = if alb_hits > 0.0 { rough_acc / alb_hits } else { 1.0 };
+                        let avg_n = if alb_hits > 0.0 && n_acc.len_sq() > 1e-6 { n_acc.norm() } else { first_n };
+                        let avg_z = if alb_hits > 0.0 { z_acc / alb_hits } else { first_z };
+                        ga_c[idx] = pack_guide_alb(avg_alb, avg_rough);
+                        gn_c[idx] = pack_guide_n(avg_n, avg_rough);
+                        gz_c[idx] = avg_z;
+                        if let Some(cc) = coc_c_opt.as_deref_mut() {
+                            cc[idx] = coc_acc * inv_s;
+                        }
                     }
                 }
     });
+    drop(tile_list);
 
-    // Albedo-Demodulated Edge-Preserving Denoiser -> keeps 100% razor-sharp texture detail!
-    denoise_atrous_demod(&mut hdr, &guide_alb, &guide_n, &guide_z, w, h);
+    // Albedo-Demodulated Edge-Preserving Denoiser (CoC-aware so DOF bokeh stays creamy smooth!)
+    denoise_atrous_demod(&mut hdr, &guide_alb, &guide_n, &guide_z, if has_dof { Some(&coc_buf) } else { None }, w, h);
+    drop(coc_buf);
+    drop(guide_alb);
+    drop(guide_n);
+    drop(guide_z);
 
     // Parallel Smooth Emissive Bloom (skipped entirely when scene has zero emissive pixels!)
     let bw = (w / 4).max(16);

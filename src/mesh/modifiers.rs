@@ -380,43 +380,157 @@ pub fn compute_morph_deltas(mesh: &Mesh, kind: &str, amount: f32) -> Vec<[f32; 3
     out
 }
 
-// Fast Position-Based Verlet Cloth Physics (zero-dep, <2ms, pins top-most edge!)
+// Position-Based Verlet Cloth Physics with stretch + dihedral bending constraints,
+// configurable pin masks ("top"|"bot"|"left"|"right"|"corners"|"none"), and BVH collider push-out!
+pub fn simulate_cloth_pbd_with_collider(
+    mesh: &mut Mesh,
+    steps: usize,
+    gravity: f32,
+    stiffness: f32,
+    pin_mode: &str,
+    collider: Option<(&Mesh, Mat4)>,
+) {
+    simulate_cloth_pbd_core(mesh, 0.0, gravity, steps, 0.0, stiffness, pin_mode, collider);
+}
+
+// Fast Position-Based Verlet Cloth Physics (delegates to upgraded PBD + bending solver)
 pub fn simulate_cloth_pbd(mesh: &mut Mesh, wind: f32, grav: f32, steps: usize, phase: f32) {
+    if wind.abs() < 1e-4 {
+        simulate_cloth_pbd_with_collider(mesh, steps, grav, 0.9, "top", None);
+    } else {
+        simulate_cloth_pbd_core(mesh, wind, grav, steps, phase, 0.9, "top", None);
+    }
+}
+
+fn simulate_cloth_pbd_core(
+    mesh: &mut Mesh,
+    wind: f32,
+    grav: f32,
+    steps: usize,
+    phase: f32,
+    stiffness: f32,
+    pin_mode: &str,
+    collider: Option<(&Mesh, Mat4)>,
+) {
     let n = mesh.positions.len();
     if n < 4 || mesh.indices.len() < 6 {
         return;
     }
     let (bmin, bmax) = mesh.bounds();
+    let sx = (bmax.x - bmin.x).max(0.05);
     let height = bmax.y - bmin.y;
-    let depth = (bmax.z - bmin.z).max(0.05);
+    let sy = height.max(0.05);
+    let sz = (bmax.z - bmin.z).max(0.05);
     let is_xz_plane = height < 0.02;
 
     let mut pos: Vec<Vec3> = mesh.positions.iter().map(|&p| Vec3::from_arr(p)).collect();
     let mut prev = pos.clone();
-    let pinned: Vec<bool> = if is_xz_plane {
-        let pin_z = bmin.z + depth * 0.04;
-        pos.iter().map(|p| p.z <= pin_z).collect()
-    } else {
-        let pin_y = bmax.y - height.max(0.05) * 0.04;
-        pos.iter().map(|p| p.y >= pin_y).collect()
+
+    let mode_l = pin_mode.trim().to_ascii_lowercase();
+    let pinned: Vec<bool> = match mode_l.as_str() {
+        "none" | "free" => vec![false; n],
+        "bot" | "bottom" => {
+            if is_xz_plane {
+                let lim = bmax.z - sz * 0.04;
+                pos.iter().map(|p| p.z >= lim).collect()
+            } else {
+                let lim = bmin.y + sy * 0.04;
+                pos.iter().map(|p| p.y <= lim).collect()
+            }
+        }
+        "left" => {
+            let lim = bmin.x + sx * 0.04;
+            pos.iter().map(|p| p.x <= lim).collect()
+        }
+        "right" => {
+            let lim = bmax.x - sx * 0.04;
+            pos.iter().map(|p| p.x >= lim).collect()
+        }
+        "corners" => {
+            let x_lo = bmin.x + sx * 0.06;
+            let x_hi = bmax.x - sx * 0.06;
+            if is_xz_plane {
+                let z_lo = bmin.z + sz * 0.06;
+                let z_hi = bmax.z - sz * 0.06;
+                pos.iter().map(|p| (p.x <= x_lo || p.x >= x_hi) && (p.z <= z_lo || p.z >= z_hi)).collect()
+            } else {
+                let y_lo = bmin.y + sy * 0.06;
+                let y_hi = bmax.y - sy * 0.06;
+                pos.iter().map(|p| (p.x <= x_lo || p.x >= x_hi) && (p.y <= y_lo || p.y >= y_hi)).collect()
+            }
+        }
+        _ => {
+            // "top" (default)
+            if is_xz_plane {
+                let lim = bmin.z + sz * 0.04;
+                pos.iter().map(|p| p.z <= lim).collect()
+            } else {
+                let lim = bmax.y - sy * 0.04;
+                pos.iter().map(|p| p.y >= lim).collect()
+            }
+        }
     };
 
-    let mut edge_set = std::collections::HashSet::new();
+    // Build structural stretch edges & interior opposite-vertex bending springs
+    let mut edge_opps: std::collections::HashMap<(usize, usize), [usize; 2]> =
+        std::collections::HashMap::with_capacity(mesh.indices.len());
     let mut edges: Vec<(usize, usize, f32)> = Vec::new();
     for tri in mesh.indices.chunks_exact(3) {
-        let pairs = [(tri[0] as usize, tri[1] as usize), (tri[1] as usize, tri[2] as usize), (tri[2] as usize, tri[0] as usize)];
-        for (a, b) in pairs {
+        let (t0, t1, t2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if t0 >= n || t1 >= n || t2 >= n { continue; }
+        for (a, b, opp) in [(t0, t1, t2), (t1, t2, t0), (t2, t0, t1)] {
             let k = if a < b { (a, b) } else { (b, a) };
-            if edge_set.insert(k) {
+            let entry = edge_opps.entry(k).or_insert([usize::MAX, usize::MAX]);
+            if entry[0] == usize::MAX {
+                entry[0] = opp;
                 let rest = (pos[a] - pos[b]).len().max(1e-4);
                 edges.push((a, b, rest));
+            } else if entry[1] == usize::MAX && entry[0] != opp {
+                entry[1] = opp;
             }
         }
     }
 
+    let mut bend_edges: Vec<(usize, usize, f32)> = Vec::new();
+    let mut bend_seen: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    for &[o0, o1] in edge_opps.values() {
+        if o0 != usize::MAX && o1 != usize::MAX && o0 != o1 {
+            let bk = if o0 < o1 { (o0, o1) } else { (o1, o0) };
+            if bend_seen.insert(bk) {
+                let rest = (pos[o0] - pos[o1]).len();
+                if rest > 1e-4 {
+                    bend_edges.push((o0, o1, rest));
+                }
+            }
+        }
+    }
+
+    // Optional BVH collider setup with expanded AABB rejection
+    let diag = (bmax - bmin).len().max(0.1);
+    let col_margin = (diag * 0.012).clamp(0.005, 0.035);
+    let col_data: Option<(super::bvh_bake::SimpleBvh, Vec3, Vec3)> = collider.and_then(|(cm, wm)| {
+        if cm.positions.is_empty() || cm.indices.len() < 3 {
+            return None;
+        }
+        let bvh = super::bvh_bake::SimpleBvh::from_mesh_transformed(cm, wm);
+        let mut cmn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+        let mut cmx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+        for &p in &cm.positions {
+            let wp = wm.transform_point(Vec3::from_arr(p));
+            cmn = cmn.min(wp);
+            cmx = cmx.max(wp);
+        }
+        let pad = Vec3::new(col_margin * 2.5, col_margin * 2.5, col_margin * 2.5);
+        Some((bvh, cmn - pad, cmx + pad))
+    });
+
+    let stretch_k = stiffness.clamp(0.05, 1.0);
+    let bend_k = (stiffness * 0.45).clamp(0.02, 0.75);
     let dt = 0.024f32;
     let dt2 = dt * dt;
     let damp = 0.965f32;
+    let has_wind = wind.abs() >= 1e-4;
+    let steps = steps.clamp(1, 200);
 
     for step in 0..steps {
         let t = phase + step as f32 * dt * 4.5;
@@ -424,25 +538,31 @@ pub fn simulate_cloth_pbd(mesh: &mut Mesh, wind: f32, grav: f32, steps: usize, p
             if pinned[i] { continue; }
             let vel = (pos[i] - prev[i]) * damp;
             prev[i] = pos[i];
-            let acc = if is_xz_plane {
-                let wave = (pos[i].x * 3.2 + pos[i].z * 2.4 + t).sin() * 0.55 + (pos[i].x * 6.0 - t * 1.4).cos() * 0.45;
+            let acc = if has_wind && is_xz_plane && col_data.is_none() {
+                let wave = (pos[i].x * 3.2 + pos[i].z * 2.4 + t).sin() * 0.55
+                    + (pos[i].x * 6.0 - t * 1.4).cos() * 0.45;
                 let fy = wind * (0.55 + 0.65 * wave);
                 let fx = wind * 0.18 * (pos[i].z * 3.0 + t * 0.8).cos();
                 Vec3::new(fx, fy, grav * 0.18)
-            } else {
-                let wave = (pos[i].x * 3.2 + pos[i].y * 2.1 + t).sin() * 0.55 + (pos[i].x * 6.5 - t * 1.4).cos() * 0.45;
+            } else if has_wind {
+                let wave = (pos[i].x * 3.2 + pos[i].y * 2.1 + t).sin() * 0.55
+                    + (pos[i].x * 6.5 - t * 1.4).cos() * 0.45;
                 let fz = wind * (0.65 + 0.55 * wave);
                 let fx = wind * 0.18 * (pos[i].y * 3.0 + t * 0.8).cos();
                 Vec3::new(fx, -grav * 0.18, fz)
+            } else {
+                Vec3::new(0.0, -grav * 0.22, 0.0)
             };
             pos[i] = pos[i] + vel + acc * dt2;
         }
-        for _ in 0..4 {
+
+        for iter in 0..5 {
+            // 1. Structural stretch constraints
             for &(a, b, rest) in &edges {
                 let diff = pos[b] - pos[a];
                 let d = diff.len();
                 if d < 1e-6 { continue; }
-                let corr = diff * ((d - rest) / d);
+                let corr = diff * (((d - rest) / d) * stretch_k);
                 match (pinned[a], pinned[b]) {
                     (true, true) => {}
                     (true, false) => pos[b] = pos[b] - corr,
@@ -450,6 +570,61 @@ pub fn simulate_cloth_pbd(mesh: &mut Mesh, wind: f32, grav: f32, steps: usize, p
                     (false, false) => {
                         pos[a] = pos[a] + corr * 0.5;
                         pos[b] = pos[b] - corr * 0.5;
+                    }
+                }
+            }
+            // 2. Dihedral opposite-vertex bending constraints
+            for &(a, b, rest) in &bend_edges {
+                let diff = pos[b] - pos[a];
+                let d = diff.len();
+                if d < 1e-6 { continue; }
+                let corr = diff * (((d - rest) / d) * bend_k);
+                match (pinned[a], pinned[b]) {
+                    (true, true) => {}
+                    (true, false) => pos[b] = pos[b] - corr,
+                    (false, true) => pos[a] = pos[a] + corr,
+                    (false, false) => {
+                        pos[a] = pos[a] + corr * 0.5;
+                        pos[b] = pos[b] - corr * 0.5;
+                    }
+                }
+            }
+            // 3. Outward BVH surface collision push-out on final solver iterations
+            if iter >= 3 {
+                if let Some((ref bvh, cmin, cmax)) = col_data {
+                    for i in 0..n {
+                        if pinned[i] { continue; }
+                        let p = pos[i];
+                        if p.x < cmin.x || p.x > cmax.x
+                            || p.y < cmin.y || p.y > cmax.y
+                            || p.z < cmin.z || p.z > cmax.z
+                        {
+                            continue;
+                        }
+                        if let Some((q, face_n, d2)) = bvh.nearest_point(p) {
+                            let rel = p - q;
+                            let signed_d = rel.dot(face_n);
+                            let mut pushed = false;
+                            if d2 < col_margin * col_margin {
+                                let push_n = if signed_d > 1e-6 && d2 > 1e-10 {
+                                    rel.norm()
+                                } else {
+                                    face_n.norm()
+                                };
+                                pos[i] = q + push_n * col_margin;
+                                pushed = true;
+                            } else if signed_d < 0.0 {
+                                let hits = bvh.ray_all_x_hits(cmin.x - 0.1, p.y, p.z);
+                                let inside = (hits.iter().filter(|&&hx| hx < p.x).count() & 1) == 1;
+                                if inside {
+                                    pos[i] = q + face_n.norm() * col_margin;
+                                    pushed = true;
+                                }
+                            }
+                            if pushed {
+                                prev[i] = prev[i].lerp(pos[i], 0.35);
+                            }
+                        }
                     }
                 }
             }

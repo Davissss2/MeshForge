@@ -59,7 +59,7 @@ pub fn mirror_clip(src: &AnimClip) -> AnimClip {
                     "rot" => [k.value[0], -k.value[1], -k.value[2]],
                     _ => k.value,
                 };
-                Keyframe { time: k.time, value: v, ease: k.ease.clone() }
+                Keyframe { time: k.time, value: v, ease: k.ease.clone(), tangents: k.tangents }
             })
             .collect();
         out.tracks.push(AnimTrack { target: new_target, prop: tr.prop.clone(), keys });
@@ -81,7 +81,14 @@ pub fn retime_clip(src: &AnimClip, scale: f32, shift: f32, reverse: bool) -> Ani
         let mut keys: Vec<Keyframe> = tr
             .keys
             .iter()
-            .map(|k| Keyframe { time: map_t(k.time), value: k.value, ease: k.ease.clone() })
+            .map(|k| {
+                let tangents = if reverse {
+                    k.tangents.map(|[x1, y1, x2, y2]| [1.0 - x2, 1.0 - y2, 1.0 - x1, 1.0 - y1])
+                } else {
+                    k.tangents
+                };
+                Keyframe { time: map_t(k.time), value: k.value, ease: k.ease.clone(), tangents }
+            })
             .collect();
         keys.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
         out.tracks.push(AnimTrack { target: tr.target.clone(), prop: tr.prop.clone(), keys });
@@ -128,7 +135,7 @@ pub fn loop_fix_clip(src: &AnimClip, blend_frac: f32) -> AnimClip {
         }
         // Pin start (t=0) and end (t=dur) to exact same value with spline ease for C1 cyclic wrap
         if tr.keys[0].time > 1e-3 {
-            tr.keys.insert(0, Keyframe { time: 0.0, value: v_start, ease: "spline".into() });
+            tr.keys.insert(0, Keyframe { time: 0.0, value: v_start, ease: "spline".into(), tangents: None });
         } else {
             tr.keys[0].time = 0.0;
             tr.keys[0].value = v_start;
@@ -138,7 +145,7 @@ pub fn loop_fix_clip(src: &AnimClip, blend_frac: f32) -> AnimClip {
                 last.time = dur;
                 last.value = v_start;
             } else {
-                tr.keys.push(Keyframe { time: dur, value: v_start, ease: "spline".into() });
+                tr.keys.push(Keyframe { time: dur, value: v_start, ease: "spline".into(), tangents: None });
             }
         }
     }
@@ -424,7 +431,7 @@ pub fn apply_overlap_and_life(
                 };
                 let q = orig.sample_quat(ts);
                 let e = quat_to_euler_deg(scale_quat_angle(q, amp));
-                new_keys.push(Keyframe { time: t, value: e, ease: "spline".into() });
+                new_keys.push(Keyframe { time: t, value: e, ease: "spline".into(), tangents: None });
             }
             tr.keys = new_keys;
         }
@@ -451,7 +458,7 @@ pub fn apply_overlap_and_life(
                 let w = (t * omega - phase).sin();
                 let delta_q = euler_deg_to_quat([mag[0] * w, mag[1] * w, mag[2] * w]);
                 let base_q = orig.as_ref().map(|tr| tr.sample_quat(t)).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-                keys.push(Keyframe { time: t, value: quat_to_euler_deg(quat_mul(base_q, delta_q)), ease: "spline".into() });
+                keys.push(Keyframe { time: t, value: quat_to_euler_deg(quat_mul(base_q, delta_q)), ease: "spline".into(), tangents: None });
             }
             if let Some(tr) = out.tracks.iter_mut().find(|t| t.target == tgt && t.prop == "rot") {
                 tr.keys = keys;
@@ -529,7 +536,7 @@ pub fn retarget_clip(name: &str, src_clip: &AnimClip, src_rig: &RigDef, dst_rig:
                 } else {
                     k.value
                 };
-                Keyframe { time: k.time, value: v, ease: k.ease.clone() }
+                Keyframe { time: k.time, value: v, ease: k.ease.clone(), tangents: k.tangents }
             })
             .collect();
         if let Some(existing) = out.tracks.iter_mut().find(|t| t.target == new_tgt && t.prop == tr.prop) {
@@ -608,14 +615,14 @@ pub fn bake_rig_clip(
             let base_q = euler_deg_to_quat(rig.bones[i].rot);
             let base_inv = [-base_q[0], -base_q[1], -base_q[2], base_q[3]];
             let delta_q = quat_mul(base_inv, q);
-            rot_keys[i].push(Keyframe { time: t, value: quat_to_euler_deg(delta_q), ease: "linear".into() });
+            rot_keys[i].push(Keyframe { time: t, value: quat_to_euler_deg(delta_q), ease: "linear".into(), tangents: None });
             let dp = [
                 trans[0] - rest_local[i][0] - rig.bones[i].pos_offset[0],
                 trans[1] - rest_local[i][1] - rig.bones[i].pos_offset[1],
                 trans[2] - rest_local[i][2] - rig.bones[i].pos_offset[2],
             ];
-            pos_keys[i].push(Keyframe { time: t, value: dp, ease: "linear".into() });
-            scl_keys[i].push(Keyframe { time: t, value: [sx, sy, sz], ease: "linear".into() });
+            pos_keys[i].push(Keyframe { time: t, value: dp, ease: "linear".into(), tangents: None });
+            scl_keys[i].push(Keyframe { time: t, value: [sx, sy, sz], ease: "linear".into(), tangents: None });
         }
     }
 

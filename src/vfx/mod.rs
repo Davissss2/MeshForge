@@ -1,5 +1,6 @@
 mod eval;
 mod flipbook;
+pub mod fluid;
 mod noise;
 mod prep_vfx;
 mod templates;
@@ -11,6 +12,8 @@ pub use flipbook::{
     render_vfx_flipbook_png_masked, render_vfx_flipbook_png_styled, render_vfx_flipbook_rgba_ex,
     render_vfx_flipbook_rgba_masked, FlipbookMask, FlipbookMode, FlipbookStyle,
 };
+#[allow(unused_imports)]
+pub use fluid::render_fluid_flipbook_maps;
 pub use prep_vfx::{run_prep_vfx, PrepVfxOptions};
 pub use templates::vfx_template_stack;
 

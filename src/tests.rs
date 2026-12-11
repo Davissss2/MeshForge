@@ -2646,10 +2646,10 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
             target: "hero:hips".into(),
             prop: "pos".into(),
             keys: vec![
-                crate::anim::Keyframe { time: 0.0, value: [0.0, 0.0, 0.0], ease: "smooth".into() },
-                crate::anim::Keyframe { time: 0.5, value: [0.0, 0.0, 0.0], ease: "smooth".into() },
-                crate::anim::Keyframe { time: 0.65, value: [0.0, 1.0, 0.0], ease: "smooth".into() },
-                crate::anim::Keyframe { time: 1.5, value: [0.0, 1.0, 0.0], ease: "smooth".into() },
+                crate::anim::Keyframe { time: 0.0, value: [0.0, 0.0, 0.0], ease: "smooth".into(), tangents: None },
+                crate::anim::Keyframe { time: 0.5, value: [0.0, 0.0, 0.0], ease: "smooth".into(), tangents: None },
+                crate::anim::Keyframe { time: 0.65, value: [0.0, 1.0, 0.0], ease: "smooth".into(), tangents: None },
+                crate::anim::Keyframe { time: 1.5, value: [0.0, 1.0, 0.0], ease: "smooth".into(), tangents: None },
             ],
         };
         for s in 0..=20 {
@@ -2660,8 +2660,8 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         // Easing parity between sample() and sample_quat() when k0=smooth, k1=snap
         tr.prop = "rot".into();
         tr.keys = vec![
-            crate::anim::Keyframe { time: 0.0, value: [0.0, 0.0, 0.0], ease: "smooth".into() },
-            crate::anim::Keyframe { time: 1.0, value: [90.0, 0.0, 0.0], ease: "snap".into() },
+            crate::anim::Keyframe { time: 0.0, value: [0.0, 0.0, 0.0], ease: "smooth".into(), tangents: None },
+            crate::anim::Keyframe { time: 1.0, value: [90.0, 0.0, 0.0], ease: "snap".into(), tangents: None },
         ];
         let q_mid = tr.sample_quat(0.25);
         let e_mid = crate::math::quat_to_euler_deg(q_mid);
@@ -3005,4 +3005,177 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         spec.apply_format("mobile_portrait");
         let b2_mob_x = spec.layers.iter().find(|l| l.id == "b2").unwrap().x;
         assert!(b2_mob_x < b2_x, "apply_format must trigger live retained reflow");
+    }
+
+    #[test]
+    fn test_sprint1_2_nested_pool_lscm_voxel_heat_anim_phys_attach_surface_mf_roundtrip() {
+        // 1. Nested parallel_for deadlock safety
+        let outer_sum = std::sync::atomic::AtomicUsize::new(0);
+        crate::pool::parallel_for(8, |i| {
+            let inner = std::sync::atomic::AtomicUsize::new(0);
+            crate::pool::parallel_for(6, |j| {
+                inner.fetch_add(i * 10 + j, std::sync::atomic::Ordering::Relaxed);
+            });
+            outer_sum.fetch_add(inner.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+        });
+        let expected: usize = (0..8).flat_map(|i| (0..6).map(move |j| i * 10 + j)).sum();
+        assert_eq!(outer_sum.load(std::sync::atomic::Ordering::Relaxed), expected);
+
+        // 2. LSCM conformal UV unwrap
+        let mut sph = create_primitive("sphere", &["1".into(), "18".into(), "12".into()]);
+        crate::mesh::lscm_uv_unwrap(&mut sph, 66.0);
+        assert_eq!(sph.uvs.len(), sph.positions.len());
+        assert!(sph.uvs.iter().all(|uv| uv[0].is_finite() && uv[1].is_finite() && uv[0] >= -1e-3 && uv[0] <= 1.001 && uv[1] >= -1e-3 && uv[1] <= 1.001));
+        assert!(sph.uvs.iter().any(|uv| uv[0] > 0.2) && sph.uvs.iter().any(|uv| uv[1] > 0.2));
+
+        // 3. Voxel heat diffusion skin weights
+        let rig = crate::rig::RigDef::humanoid("h", 1.8, [0.0, 0.0, 0.0]);
+        let mut body = create_primitive("box", &["0.6".into(), "1.6".into(), "0.35".into(), "4".into()]);
+        body.transform(crate::math::Mat4::from_trs([0.0, 0.9, 0.0], [0.0; 3], [1.0; 3]));
+        let sw = crate::rig::compute_voxel_heat_skin_weights(&body, &rig, 24);
+        assert_eq!(sw.joints.len(), body.positions.len());
+        for w in &sw.weights {
+            let s: f32 = w.iter().sum();
+            assert!((s - 1.0).abs() < 0.02, "voxel heat weights must normalize to 1.0, got {}", s);
+        }
+
+        // 4. apply_anim_physics (COM balance + ballistic jump + root motion extraction)
+        let mut anim_eng = SceneEngine::empty();
+        let rep = anim_eng.exec("rig hero humanoid h=1.8; anim_preset hero jump");
+        assert!(rep.ok, "anim_preset errors: {:?}", rep.errors);
+        let rig_clone = anim_eng.state.rigs.get("hero").unwrap().clone();
+        let clip_mut = anim_eng.state.clips.get_mut("jump").unwrap();
+        let phys_rep = crate::anim::ops::apply_anim_physics(&rig_clone, clip_mut, true, true, true);
+        assert!(!phys_rep.is_empty());
+
+        // 5. attach_surface DSL + .mf custom_meshes persistence round-trip
+        let mut eng = SceneEngine::empty();
+        let rep_s = eng.exec(
+            "sphere base 1.0 @0,1,0; box badge 0.2,0.2,0.06 @0,0,0; \
+             attach_surface badge on base dir=0,0,1 off=0.02 parent=1; \
+             box c1 1,1,1 @3,0.5,0; sphere c2 0.6 @3.3,0.7,0; bool sub c1 c2 carved"
+        );
+        assert!(rep_s.ok, "attach_surface/bool errors: {:?}", rep_s.errors);
+        let badge = eng.state.objects.iter().find(|o| o.id == "badge").unwrap();
+        assert_eq!(badge.parent.as_deref(), Some("base"));
+        assert!(badge.pos[2] > 0.9, "badge must sit on +Z hemisphere of base, got {:?}", badge.pos);
+
+        let mf_path = std::env::temp_dir().join("mf_test_sprint12_roundtrip.mf");
+        let mf_str = mf_path.to_string_lossy().to_string();
+        let saved_bytes = eng.save_project_file(&mf_str).expect("save .mf ok");
+        assert!(saved_bytes > 200);
+        let mut eng2 = SceneEngine::empty();
+        eng2.load_project_file(&mf_str).expect("load .mf ok");
+        let _ = std::fs::remove_file(&mf_path);
+        let rebuilt = eng2.build_all_meshes();
+        assert!(
+            rebuilt.iter().any(|(o, m, _)| o.id == "carved" && m.indices.len() >= 36),
+            ".mf round-trip must preserve custom_meshes geometry"
+        );
+    }
+
+    #[test]
+    fn test_sprint3_aaa_curves_nla_morph_pack_vhacd_cloth_fluid_fbx_ui() {
+        // 1. Cubic Bezier easing + NLA strip evaluation (unit + DSL end-to-end)
+        let ease_mid = crate::curve::eval_bezier_ease(0.5, 0.25, 0.1, 0.25, 1.0);
+        assert!(ease_mid > 0.65 && ease_mid < 0.9, "CSS ease(0.5) should accelerate early, got {}", ease_mid);
+        assert!((crate::curve::eval_bezier_ease(0.0, 0.42, 0.0, 0.58, 1.0)).abs() < 1e-5);
+        assert!((crate::curve::eval_bezier_ease(1.0, 0.42, 0.0, 0.58, 1.0) - 1.0).abs() < 1e-5);
+
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(
+            "mat silk #8822aa r=0.4 m=0.1 sheen=0.8 irid=0.6; \
+             light_rig rembrandt; \
+             rig hero humanoid h=1.8; \
+             box torso 0.5,0.7,0.3 @0,1.1,0 m=silk; bind torso hero; \
+             clip base dur=1.0; kf hero 0.0 hips=0,0,0; kf hero 1.0 tan=0.25,0.1,0.25,1.0 hips=0,40,0; \
+             clip wave dur=1.0; kf hero 0.0 arm_r=0,0,0; kf hero 1.0 arm_r=-90,0,0; \
+             nla add s_base base t=0..2.0 mask=all w=1.0 fade=0.1 mode=override; \
+             nla add s_wave wave t=0.2..1.8 mask=upper w=1.0 fade=0.15 mode=add"
+        );
+        assert!(rep.ok, "Sprint 3 anim/mat/light_rig/nla errors: {:?}", rep.errors);
+        assert!((eng.state.materials["silk"].sheen - 0.8).abs() < 1e-4);
+        assert!((eng.state.materials["silk"].iridescence - 0.6).abs() < 1e-4);
+        assert!(eng.state.lights.len() >= 2, "light_rig rembrandt must populate studio lights");
+        assert_eq!(eng.state.nla_strips.len(), 2);
+        let base_clip = eng.state.clips.get("base").unwrap();
+        assert!(
+            base_clip.tracks.iter().flat_map(|t| t.keys.iter()).any(|k| k.tangents.is_some()),
+            "kf tan= must store cubic Bezier tangents on Keyframe"
+        );
+        let clips_vec: Vec<_> = eng.state.clips.values().cloned().collect();
+        let nla_hips = crate::anim::nla::sample_nla_channel(
+            &eng.state.nla_strips, &clips_vec, "hero:hips", "rot", 0.5, [0.0; 3],
+        );
+        assert!(nla_hips.is_some() && nla_hips.unwrap()[1].abs() > 5.0, "NLA must evaluate hips track");
+        assert!(!eng.build_all_meshes_at(0.6).is_empty());
+
+        // 2. ARKit-15 facial morph pack + immediate morph weight application
+        let mut m_eng = SceneEngine::empty();
+        let head_mesh = create_primitive("sphere", &["0.5".into(), "20".into(), "14".into()]);
+        let arkit = crate::mesh::morph_pack::generate_arkit15_morphs(&head_mesh);
+        assert_eq!(arkit.len(), 15, "generate_arkit15_morphs must return 15 targets");
+        let rep_m = m_eng.exec("sphere head 0.5,20,14 @0,1.5,0; morph_pack head arkit15");
+        assert!(rep_m.ok, "morph_pack errors: {:?}", rep_m.errors);
+        let before_pos = m_eng.build_all_meshes()[0].1.positions.clone();
+        let rep_mw = m_eng.exec("morph head smile=0.8 jaw_open=0.5");
+        assert!(rep_mw.ok, "morph weight errors: {:?}", rep_mw.errors);
+        let after_pos = m_eng.build_all_meshes()[0].1.positions.clone();
+        let max_disp = before_pos.iter().zip(after_pos.iter())
+            .map(|(a, b)| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt())
+            .fold(0.0f32, f32::max);
+        assert!(max_disp > 1e-3, "morph head smile=0.8 must visibly deform head vertices");
+
+        // 3. VHACD convex decomposition + cloth PBD with collider
+        let mut g_eng = SceneEngine::empty();
+        let rep_g = g_eng.exec(
+            "torus ring_mesh 0.8,0.25,18,12 @0,1,0; collider ring_mesh vhacd max=4; \
+             sphere mannequin 0.45,16,12 @0,0.6,0; \
+             plane cape 1.2,1.2,8,8 @0,1.2,0; mod cape cloth steps=16 grav=9.8 stiff=0.8 pin=top collide=mannequin"
+        );
+        assert!(rep_g.ok, "vhacd/cloth errors: {:?}", rep_g.errors);
+        let ucx_count = g_eng.state.objects.iter().filter(|o| o.id.starts_with("UCX_ring_mesh_")).count();
+        assert!(ucx_count >= 1 && ucx_count <= 4, "vhacd must spawn 1..=4 UCX_ hulls, got {}", ucx_count);
+        let direct_hulls = crate::mesh::decompose_convex_hulls(&head_mesh, 4);
+        assert!(!direct_hulls.is_empty() && direct_hulls.len() <= 4);
+
+        // 4. 2D Stable Fluids flipbook maps (albedo/normal/motion PNGs) + MCP vfx_fluid
+        let (alb, nrm, mot) = crate::vfx::fluid::render_fluid_flipbook_maps("fire", 32, 2, 2, 32);
+        assert!(alb.len() > 64 && &alb[0..4] == b"\x89PNG");
+        assert!(nrm.len() > 64 && &nrm[0..4] == b"\x89PNG");
+        assert!(mot.len() > 64 && &mot[0..4] == b"\x89PNG");
+        let tmp_fl = std::env::temp_dir().join("mf_test_fluid_mcp");
+        let fl_rpc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 3001, "method": "tools/call",
+            "params": {
+                "name": "scene_vfx_flipbook",
+                "arguments": { "name": "plasma", "path": tmp_fl.to_string_lossy(), "fluid": true, "grid_res": 32, "cols": 2, "rows": 2, "cell": 32 }
+            }
+        });
+        let fl_resp = crate::mcp::handle_rpc_line(&mut eng, None, &fl_rpc.to_string()).unwrap();
+        assert!(!fl_resp["result"]["isError"].as_bool().unwrap_or(false), "MCP fluid failed: {:?}", fl_resp);
+        for sfx in ["_albedo.png", "_normal.png", "_motion.png"] {
+            let p = format!("{}{}", tmp_fl.to_string_lossy(), sfx);
+            assert!(std::path::Path::new(&p).exists(), "missing MCP fluid output {}", p);
+            let _ = std::fs::remove_file(p);
+        }
+
+        // 5. Binary FBX 7.4 skinned + animated export
+        let fbx_bytes = crate::export::export_fbx(&eng);
+        assert!(fbx_bytes.len() > 512, "FBX skinned/anim output too small: {}", fbx_bytes.len());
+        assert_eq!(&fbx_bytes[0..21], b"Kaydara FBX Binary  \0", "invalid FBX binary header");
+
+        // 6. UI Maker token/comp/use + autofix_ui_spec
+        let (mut ui_spec, ui_rep) = crate::ui_maker::build_ui_from_dsl(
+            "ui 1280,720\n\
+             token $accent #ff5522\n\
+             comp StatPill label=\"HP\" val=\"100\" { panel p rect=0,0,160,44 bg=$accent; text t \"$label: $val\" rect=10,10,140,24 fg=#ffffff }\n\
+             use StatPill id=hp label=\"HP\" val=\"250\" x=-30 y=-20\n\
+             use StatPill id=mp label=\"MP\" val=\"80\" x=1220 y=20"
+        );
+        assert!(ui_rep.warnings.is_empty(), "UI token/comp/use warnings: {:?}", ui_rep.warnings);
+        assert!(ui_spec.layers.len() >= 4, "comp/use must instantiate multi-node children");
+        let fixes = crate::ui_maker::autofix_ui_spec(&mut ui_spec, "mobile");
+        assert!(!fixes.is_empty(), "autofix_ui_spec must clamp off-canvas/safe-area violations");
+        assert!(ui_spec.layers.iter().all(|l| l.x >= 0 && l.y >= 0), "autofixed layers must stay on-canvas");
     }

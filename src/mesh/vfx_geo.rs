@@ -410,6 +410,8 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "anime_head" => super::voxel_hero::make_anime_head(params),
         "vox_hair" => super::voxel_hero::make_vox_hair(params),
         "vox_pagoda" | "vox_shrine" => super::voxel_hero::make_vox_pagoda(params),
+        "lego_leaf" | "brick_leaf" => super::lego_forge::make_lego_leaf(params),
+        "lego_floor" | "brick_floor" => super::lego_forge::make_lego_floor(params),
         "vfx_debris" => super::vfx_aaa_geo::make_vfx_debris(params, 0.25, 0.0),
         "vfx_ground_crack" => super::vfx_aaa_geo::make_vfx_ground_crack(params, 0.25, 0.0),
         "vfx_ribbon" | "ribbon" => {

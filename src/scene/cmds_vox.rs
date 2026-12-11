@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use crate::math::{Mat4, Vec3};
 use crate::mesh::{
-    vox_merge_colored_ex, vox_merge_split_pbr, vox_rasterize_cells, vox_stamp_pattern,
-    VoxelCell, VoxelGrid, VoxelMergeOpts, Mesh,
+    lego_merge_colored, parse_stud_mask, vox_merge_colored_ex, vox_merge_split_pbr,
+    vox_rasterize_cells, vox_stamp_pattern, LegoMergeOpts, Mesh, VoxelCell, VoxelGrid,
+    VoxelMergeOpts,
 };
 use crate::textures::hex_to_rgb_f32;
 use super::eval::{parse_scale3, parse_vec3};
@@ -486,5 +487,126 @@ impl SceneEngine {
             self.voxel_grids.insert(id.clone(), Arc::new(grid));
         }
         self.rebuild_voxel_grid_obj(&id, opts)
+    }
+
+    /// `lego_merge <newId> <pat1,pat2|*> [cell=0.12] [plate_y=0.72] [studs=top|snot|front|sides|all|none]
+    ///  [stud_r=0.305] [stud_h=0.215] [stud_seg=10] [seam=0.032] [ao=0.48] [jitter=0.032] [solid=1] [joints=1]
+    ///  [r=0.22] [cc=0.55] [seed=7] [mat=<id>]`
+    pub(super) fn cmd_lego_merge(&mut self, args: &[String]) -> Result<(), String> {
+        if args.len() < 2 {
+            return Err("usage: lego_merge <newId> <pat|*> [cell=0.12] [plate_y=0.72] [studs=top|snot|front|all] [seam=0.032] [solid=1]".into());
+        }
+        let new_id = args[0].clone();
+        let mut pats: Vec<String> = Vec::new();
+        let mut opts = LegoMergeOpts::default();
+        let mut rough = 0.22f32;
+        let mut clearcoat = 0.55f32;
+        let mut metal = 0.0f32;
+        let mut mat_override: Option<String> = None;
+
+        for a in &args[1..] {
+            if let Some((k, v)) = a.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "cell" | "c" | "pitch" | "size" => opts.cell_x = v.parse().unwrap_or(opts.cell_x),
+                    "plate_y" | "py" | "plate" => opts.plate_y = v.parse().unwrap_or(opts.plate_y),
+                    "studs" | "snot" | "stud_mask" => opts.stud_mask = parse_stud_mask(v),
+                    "stud_r" | "sr" => opts.stud_r = v.parse().unwrap_or(opts.stud_r),
+                    "stud_h" | "sh" => opts.stud_h = v.parse().unwrap_or(opts.stud_h),
+                    "stud_seg" | "seg" => opts.stud_seg = v.parse().unwrap_or(opts.stud_seg),
+                    "seam" | "bevel" | "bev" => opts.seam = v.parse().unwrap_or(opts.seam),
+                    "ao" => opts.ao_strength = v.parse().unwrap_or(opts.ao_strength),
+                    "jitter" | "jit" | "j" => opts.jitter = v.parse().unwrap_or(opts.jitter),
+                    "solid" | "fill" => opts.solid_fill = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "joints" | "brick_joints" => opts.brick_joints = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "max" | "max_cells" => opts.max_cells = v.parse().unwrap_or(opts.max_cells),
+                    "r" | "rough" => rough = v.parse().unwrap_or(rough),
+                    "cc" | "clearcoat" => clearcoat = v.parse().unwrap_or(clearcoat),
+                    "m" | "metal" => metal = v.parse().unwrap_or(metal),
+                    "seed" => opts.seed = v.parse().unwrap_or(opts.seed),
+                    "mat" => mat_override = Some(v.to_string()),
+                    _ => {}
+                }
+            } else {
+                for s in a.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    pats.push(s.to_string());
+                }
+            }
+        }
+        if pats.is_empty() {
+            pats.push("*".into());
+        }
+
+        let mut matched: Vec<String> = Vec::new();
+        let mut sources: Vec<(Mesh, [f32; 3], f32, f32, bool)> = Vec::new();
+        let snapshot: Vec<SceneObject> = self.state.objects.clone();
+        for o in &snapshot {
+            if o.is_ref || !o.visible { continue; }
+            let hit = pats.iter().any(|p| {
+                if p == "*" || p == "all" {
+                    true
+                } else if let Some(pref) = p.strip_suffix('*') {
+                    o.id.starts_with(pref)
+                } else {
+                    o.id == *p
+                }
+            });
+            if !hit { continue; }
+            let m_arc = self.get_object_mesh(o);
+            if m_arc.positions.is_empty() { continue; }
+            let mut m = (*m_arc).clone();
+            m.transform(self.world_matrix(&o.id));
+            let mat_def = self.state.materials.get(&o.material);
+            let hex = mat_def.map(|md| md.color.as_str()).unwrap_or("#b87333");
+            let rgb = hex_to_rgb_f32(hex);
+            let r_m = mat_def.map(|md| md.roughness).unwrap_or(rough);
+            let m_m = mat_def.map(|md| md.metallic).unwrap_or(metal);
+            sources.push((m, rgb, r_m, m_m, false));
+            matched.push(o.id.clone());
+        }
+        if sources.is_empty() {
+            return Err("lego_merge: no visible mesh objects matched".into());
+        }
+
+        let (mut merged, _cells) = lego_merge_colored(&sources, opts);
+        if merged.positions.is_empty() {
+            return Err("lego_merge produced empty mesh".into());
+        }
+        let (mn, mx) = merged.bounds();
+        let center = (mn + mx) * 0.5;
+        merged.transform(Mat4::from_trs([-center.x, -center.y, -center.z], [0.0; 3], [1.0; 3]));
+        let ckey = self.register_custom_mesh(merged);
+
+        let mat_id = mat_override.unwrap_or_else(|| format!("lego_{}", new_id));
+        self.state.materials.entry(mat_id.clone()).or_insert_with(|| {
+            let mut md = MaterialDef::default_mat(&mat_id);
+            md.color = "#ffffff".into();
+            md.roughness = rough.clamp(0.05, 1.0);
+            md.metallic = metal.clamp(0.0, 1.0);
+            md.clearcoat = clearcoat.clamp(0.0, 1.0);
+            md
+        });
+
+        self.state.objects.retain(|o| !matched.contains(&o.id) && o.id != new_id);
+        self.state.objects.push(SceneObject {
+            id: new_id,
+            kind: "custom".into(),
+            params: vec![ckey],
+            pos: center.to_arr(),
+            rot: [0.0; 3],
+            scale: [1.0; 3],
+            material: mat_id,
+            parent: None,
+            mods: Vec::new(),
+            visible: true,
+            anim: None,
+            rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
+            is_ref: false,
+        });
+        if let Ok(mut cache) = self.mesh_cache.lock() {
+            cache.map.clear();
+        }
+        Ok(())
     }
 }

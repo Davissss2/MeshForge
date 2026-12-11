@@ -1,6 +1,9 @@
-// Clean-Room MIT Binary FBX 7.4 Exporter (Autodesk FBX SDK / Roblox Open Cloud Assets API v1 / Blender 5.2)
-// Exact 16-byte aligned FBX 7.4 binary footer, FileId/CreationTime/SceneInfo/Definitions/PropertyTemplates/Takes,
-// merge_meshes (1 unified MeshPart), Transform Apply, axis_forward=-Z / axis_up=Y, zlib arrays, and LimbNode rigs.
+// Clean-Room MIT Binary FBX 7.4 Exporter (Autodesk FBX SDK / Roblox Open Cloud Assets API v1 / Blender / UE5 / Unity)
+// Exact 16-byte aligned FBX 7.4 binary footer, parent-child Model hierarchy, Vertex Colors, Skeleton + Skin/Cluster + BindPose,
+// BlendShapes/Morph Targets, and AnimationStack/Layer/CurveNode/Curve keyframe animation.
+
+#[path = "fbx_anim.rs"]
+mod fbx_anim;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -8,9 +11,14 @@ use std::io::Write;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 
-use crate::math::{Mat4, Vec3};
+use crate::math::{mat4_to_quat_trans, quat_to_euler_deg, Mat4, Vec3};
+use crate::rig::mat4_extract_scale;
 use crate::scene::SceneEngine;
 use crate::textures::hex_to_rgb_f32;
+use fbx_anim::{
+    build_fbx_animations, build_fbx_bind_pose, build_fbx_blendshapes, build_fbx_skin_deformer,
+    FbxExtraCounts, FBX_KTIME_PER_SEC,
+};
 
 const FBX_MAGIC: &[u8; 23] = b"Kaydara FBX Binary  \x00\x1a\x00";
 const FBX_VERSION: u32 = 7400;
@@ -58,8 +66,10 @@ enum FbxProp {
     F64(f64),
     Str(String),
     Raw(Vec<u8>),
+    ArrF32(Vec<f32>),
     ArrF64(Vec<f64>),
     ArrI32(Vec<i32>),
+    ArrI64(Vec<i64>),
 }
 
 struct FbxNode {
@@ -81,6 +91,14 @@ impl FbxNode {
     }
     fn push(&mut self, child: FbxNode) {
         self.children.push(child);
+    }
+    fn conn_oo(child_id: i64, parent_id: i64) -> Self {
+        Self::with_props("C", vec![FbxProp::Str("OO".into()), FbxProp::I64(child_id), FbxProp::I64(parent_id)])
+    }
+    fn conn_op(child_id: i64, parent_id: i64, prop: &str) -> Self {
+        Self::with_props("C", vec![
+            FbxProp::Str("OP".into()), FbxProp::I64(child_id), FbxProp::I64(parent_id), FbxProp::Str(prop.into()),
+        ])
     }
     fn p_int(name: &str, val: i32) -> Self {
         Self::with_props("P", vec![
@@ -142,7 +160,7 @@ impl FbxNode {
 
     fn write_to(&self, buf: &mut Vec<u8>) {
         let start = buf.len();
-        buf.extend_from_slice(&[0u8; 12]); // end_offset, num_props, prop_list_len
+        buf.extend_from_slice(&[0u8; 12]);
         let nb = self.name.as_bytes();
         let nlen = nb.len().min(255);
         buf.push(nlen as u8);
@@ -176,7 +194,7 @@ fn write_array_bytes(buf: &mut Vec<u8>, tag: u8, count: usize, raw: &[u8]) {
         if enc.write_all(raw).is_ok() {
             if let Ok(comp) = enc.finish() {
                 if comp.len() < raw.len() {
-                    buf.extend_from_slice(&1u32.to_le_bytes()); // encoding=1 (zlib)
+                    buf.extend_from_slice(&1u32.to_le_bytes());
                     buf.extend_from_slice(&(comp.len() as u32).to_le_bytes());
                     buf.extend_from_slice(&comp);
                     return;
@@ -184,7 +202,7 @@ fn write_array_bytes(buf: &mut Vec<u8>, tag: u8, count: usize, raw: &[u8]) {
             }
         }
     }
-    buf.extend_from_slice(&0u32.to_le_bytes()); // encoding=0 (uncompressed)
+    buf.extend_from_slice(&0u32.to_le_bytes());
     buf.extend_from_slice(&(raw.len() as u32).to_le_bytes());
     buf.extend_from_slice(raw);
 }
@@ -206,6 +224,11 @@ fn write_prop(buf: &mut Vec<u8>, prop: &FbxProp) {
             buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             buf.extend_from_slice(bytes);
         }
+        FbxProp::ArrF32(vals) => {
+            let mut raw = Vec::with_capacity(vals.len() * 4);
+            for v in vals { raw.extend_from_slice(&v.to_le_bytes()); }
+            write_array_bytes(buf, b'f', vals.len(), &raw);
+        }
         FbxProp::ArrF64(vals) => {
             let mut raw = Vec::with_capacity(vals.len() * 8);
             for v in vals { raw.extend_from_slice(&v.to_le_bytes()); }
@@ -215,6 +238,11 @@ fn write_prop(buf: &mut Vec<u8>, prop: &FbxProp) {
             let mut raw = Vec::with_capacity(vals.len() * 4);
             for v in vals { raw.extend_from_slice(&v.to_le_bytes()); }
             write_array_bytes(buf, b'i', vals.len(), &raw);
+        }
+        FbxProp::ArrI64(vals) => {
+            let mut raw = Vec::with_capacity(vals.len() * 8);
+            for v in vals { raw.extend_from_slice(&v.to_le_bytes()); }
+            write_array_bytes(buf, b'l', vals.len(), &raw);
         }
     }
 }
@@ -228,7 +256,17 @@ fn bin_obj_name(name: &str, class: &str) -> String {
     format!("{}\x00\x01{}", name, class)
 }
 
-/// Build FBX `Edges` array (indices into `PolygonVertexIndex` identifying unique undirected mesh edges).
+#[inline]
+fn fbx_pos(p: [f32; 3], cm_scale: f64, axis_sign: f64) -> [f64; 3] {
+    [p[0] as f64 * cm_scale * axis_sign, p[1] as f64 * cm_scale, p[2] as f64 * cm_scale * axis_sign]
+}
+
+#[inline]
+fn fbx_rot(rot_deg: [f32; 3], axis_sign: f64) -> [f64; 3] {
+    // Conjugating Rz*Ry*Rx by diag(axis_sign, 1, axis_sign) flips X and Z signs while preserving Y
+    [rot_deg[0] as f64 * axis_sign, rot_deg[1] as f64, rot_deg[2] as f64 * axis_sign]
+}
+
 fn build_edges_from_tris(poly_idx: &[i32]) -> Vec<i32> {
     let mut seen: HashSet<(i32, i32)> = HashSet::with_capacity(poly_idx.len());
     let mut edges: Vec<i32> = Vec::with_capacity(poly_idx.len());
@@ -248,6 +286,7 @@ fn build_edges_from_tris(poly_idx: &[i32]) -> Vec<i32> {
     edges
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_geometry_node(
     geo_id: i64,
     safe_name: &str,
@@ -256,6 +295,7 @@ fn build_geometry_node(
     normals: Vec<f64>,
     uvs: Vec<f64>,
     uv_idx: Vec<i32>,
+    colors: Option<(Vec<f64>, Vec<i32>)>,
     mat_indices: Vec<i32>,
     mat_all_same: bool,
 ) -> FbxNode {
@@ -290,6 +330,18 @@ fn build_geometry_node(
     le_uv.push(FbxNode::with_props("UVIndex", vec![FbxProp::ArrI32(uv_idx)]));
     geo.push(le_uv);
 
+    let has_colors = colors.is_some();
+    if let Some((col_vals, col_idx)) = colors {
+        let mut le_col = FbxNode::with_props("LayerElementColor", vec![FbxProp::I32(0)]);
+        le_col.push(FbxNode::with_props("Version", vec![FbxProp::I32(101)]));
+        le_col.push(FbxNode::with_props("Name", vec![FbxProp::Str("Col".into())]));
+        le_col.push(FbxNode::with_props("MappingInformationType", vec![FbxProp::Str("ByPolygonVertex".into())]));
+        le_col.push(FbxNode::with_props("ReferenceInformationType", vec![FbxProp::Str("IndexToDirect".into())]));
+        le_col.push(FbxNode::with_props("Colors", vec![FbxProp::ArrF64(col_vals)]));
+        le_col.push(FbxNode::with_props("ColorIndex", vec![FbxProp::ArrI32(col_idx)]));
+        geo.push(le_col);
+    }
+
     let mut le_mat = FbxNode::with_props("LayerElementMaterial", vec![FbxProp::I32(0)]);
     le_mat.push(FbxNode::with_props("Version", vec![FbxProp::I32(101)]));
     le_mat.push(FbxNode::with_props("Name", vec![FbxProp::Str(String::new())]));
@@ -306,21 +358,27 @@ fn build_geometry_node(
         le.push(FbxNode::with_props("TypedIndex", vec![FbxProp::I32(0)]));
         layer.push(le);
     }
+    if has_colors {
+        let mut le = FbxNode::new("LayerElement");
+        le.push(FbxNode::with_props("Type", vec![FbxProp::Str("LayerElementColor".into())]));
+        le.push(FbxNode::with_props("TypedIndex", vec![FbxProp::I32(0)]));
+        layer.push(le);
+    }
     geo.push(layer);
     geo
 }
 
-fn build_mesh_model_node(model_id: i64, safe_name: &str) -> FbxNode {
+fn build_model_node(model_id: i64, safe_name: &str, subclass: &str, t: [f64; 3], r: [f64; 3], s: [f64; 3]) -> FbxNode {
     let mut mdl = FbxNode::with_props("Model", vec![
         FbxProp::I64(model_id),
         FbxProp::Str(bin_obj_name(safe_name, "Model")),
-        FbxProp::Str("Mesh".into()),
+        FbxProp::Str(subclass.into()),
     ]);
     mdl.push(FbxNode::with_props("Version", vec![FbxProp::I32(232)]));
     let mut p70 = FbxNode::block("Properties70");
-    p70.push(FbxNode::p_lcl("Lcl Translation", 0.0, 0.0, 0.0));
-    p70.push(FbxNode::p_lcl("Lcl Rotation", 0.0, 0.0, 0.0));
-    p70.push(FbxNode::p_lcl("Lcl Scaling", 1.0, 1.0, 1.0));
+    p70.push(FbxNode::p_lcl("Lcl Translation", t[0], t[1], t[2]));
+    p70.push(FbxNode::p_lcl("Lcl Rotation", r[0], r[1], r[2]));
+    p70.push(FbxNode::p_lcl("Lcl Scaling", s[0], s[1], s[2]));
     p70.push(FbxNode::p_int("DefaultAttributeIndex", 0));
     p70.push(FbxNode::p_enum("InheritType", 1));
     mdl.push(p70);
@@ -351,6 +409,7 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
     let mut geo_count = 0i32;
     let mut model_count = 0i32;
     let mut attr_count = 0i32;
+    let mut extra_counts = FbxExtraCounts::default();
 
     // 1. Materials
     for (mid, mat) in &engine.state.materials {
@@ -376,7 +435,6 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
     }
 
     let axis_sign = if opts.roblox_axes { -1.0f64 } else { 1.0f64 };
-    // Transform Apply + cm scale (UnitScaleFactor=1.0 -> 100 cm = 1m = 3.57 Roblox studs; in `units studs`, 1 stud = 100/3.57 cm)
     let cm_scale = (engine.studs_scale() as f64 / 3.57) * 100.0;
     let xform_pt = |wp: Vec3| -> [f64; 3] {
         [wp.x as f64 * cm_scale * axis_sign, wp.y as f64 * cm_scale, wp.z as f64 * cm_scale * axis_sign]
@@ -385,7 +443,69 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
         [wn.x as f64 * axis_sign, wn.y as f64, wn.z as f64 * axis_sign]
     };
 
-    // 2. Meshes & Model Nodes (skip ghost ref_rig objects!)
+    // 2. Skeleton LimbNodes (emitted before meshes so Skin Clusters & rigid bone attachments can reference bone IDs)
+    let mut bone_model_ids: HashMap<String, i64> = HashMap::new();
+    let mut bone_local_base: HashMap<String, [f32; 3]> = HashMap::new();
+    if opts.include_rigs {
+        for (rid, rig) in &engine.state.rigs {
+            let mut local_ids: HashMap<String, i64> = HashMap::new();
+            for b in &rig.bones {
+                let bid = alloc_id();
+                let attr_id = alloc_id();
+                let key = format!("{}:{}", rid, b.name);
+                local_ids.insert(b.name.clone(), bid);
+                bone_model_ids.insert(key.clone(), bid);
+                model_count += 1;
+                attr_count += 1;
+                let bname = fbx_esc(&b.name);
+                let local_pos = if let Some(ref pn) = b.parent {
+                    rig.bones.iter().find(|pb| &pb.name == pn)
+                        .map(|pb| [b.head[0] - pb.head[0], b.head[1] - pb.head[1], b.head[2] - pb.head[2]])
+                        .unwrap_or(b.head)
+                } else {
+                    b.head
+                };
+                bone_local_base.insert(key, local_pos);
+
+                let mut na = FbxNode::with_props("NodeAttribute", vec![
+                    FbxProp::I64(attr_id),
+                    FbxProp::Str(bin_obj_name(&format!("{}_{}", fbx_esc(rid), bname), "NodeAttribute")),
+                    FbxProp::Str("LimbNode".into()),
+                ]);
+                let mut nap = FbxNode::block("Properties70");
+                nap.push(FbxNode::p_double("Size", 10.0));
+                na.push(nap);
+                na.push(FbxNode::with_props("TypeFlags", vec![FbxProp::Str("Skeleton".into())]));
+                objects.push(na);
+
+                let bm = build_model_node(
+                    bid,
+                    &bname,
+                    "LimbNode",
+                    fbx_pos(
+                        [local_pos[0] + b.pos_offset[0], local_pos[1] + b.pos_offset[1], local_pos[2] + b.pos_offset[2]],
+                        cm_scale,
+                        axis_sign,
+                    ),
+                    fbx_rot(b.rot, axis_sign),
+                    [b.scale[0] as f64, b.scale[1] as f64, b.scale[2] as f64],
+                );
+                objects.push(bm);
+                conns.push(FbxNode::conn_oo(attr_id, bid));
+            }
+            for b in &rig.bones {
+                let bid = local_ids[&b.name];
+                let pid = b.parent.as_ref().and_then(|pn| local_ids.get(pn).copied()).unwrap_or(0);
+                conns.push(FbxNode::conn_oo(bid, pid));
+            }
+        }
+    }
+
+    // 3. Meshes, Hierarchy, Vertex Colors, Skinning & BlendShapes
+    let mut obj_model_ids: HashMap<String, i64> = HashMap::new();
+    let mut morph_channel_ids: HashMap<(String, String), i64> = HashMap::new();
+    let mut rig_skinned_models: HashMap<String, Vec<i64>> = HashMap::new();
+
     if opts.merge_meshes {
         let mut verts: Vec<f64> = Vec::new();
         let mut poly_idx: Vec<i32> = Vec::new();
@@ -395,6 +515,9 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
         let mut mat_slots: Vec<i64> = Vec::new();
         let mut mat_slot_map: HashMap<i64, i32> = HashMap::new();
         let mut poly_mats: Vec<i32> = Vec::new();
+        let any_colors = built.iter().any(|(o, m, _)| !o.is_ref && !m.colors.is_empty() && m.colors.len() == m.positions.len());
+        let mut colors_f64: Vec<f64> = Vec::new();
+        let mut col_idx: Vec<i32> = Vec::new();
 
         for (obj, mesh_arc, wm) in &built {
             if obj.is_ref { continue; }
@@ -412,8 +535,7 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
             let uv_base = (uvs.len() / 2) as i32;
             let nm = wm.normal_matrix();
             for &p in &mesh.positions {
-                let pt = xform_pt(wm.transform_point(Vec3::from_arr(p)));
-                verts.extend_from_slice(&pt);
+                verts.extend_from_slice(&xform_pt(wm.transform_point(Vec3::from_arr(p))));
             }
             if !mesh.uvs.is_empty() {
                 for uv in &mesh.uvs {
@@ -422,6 +544,17 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                 }
             } else {
                 uvs.resize(uvs.len() + mesh.positions.len() * 2, 0.0);
+            }
+            if any_colors {
+                if mesh.colors.len() == mesh.positions.len() {
+                    for c in &mesh.colors {
+                        colors_f64.extend_from_slice(&[c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64]);
+                    }
+                } else {
+                    for _ in 0..mesh.positions.len() {
+                        colors_f64.extend_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+                    }
+                }
             }
             let slot_idx = if let Some(&mid) = mat_ids.get(&obj.material) {
                 *mat_slot_map.entry(mid).or_insert_with(|| {
@@ -433,19 +566,15 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                 0
             };
             for tri in mesh.indices.chunks_exact(3) {
-                let i0 = v_base + tri[0] as i32;
-                let i1 = v_base + tri[1] as i32;
-                let i2 = v_base + tri[2] as i32;
-                poly_idx.push(i0);
-                poly_idx.push(i1);
-                poly_idx.push(!i2);
-                uv_idx.push(uv_base + tri[0] as i32);
-                uv_idx.push(uv_base + tri[1] as i32);
-                uv_idx.push(uv_base + tri[2] as i32);
+                let (i0, i1, i2) = (v_base + tri[0] as i32, v_base + tri[1] as i32, v_base + tri[2] as i32);
+                poly_idx.extend_from_slice(&[i0, i1, !i2]);
+                uv_idx.extend_from_slice(&[uv_base + tri[0] as i32, uv_base + tri[1] as i32, uv_base + tri[2] as i32]);
+                if any_colors {
+                    col_idx.extend_from_slice(&[i0, i1, i2]);
+                }
                 for &vi in tri {
                     let n = mesh.normals.get(vi as usize).copied().unwrap_or([0.0, 1.0, 0.0]);
-                    let wn = xform_nrm(Mat4::transform_normal_with(&nm, Vec3::from_arr(n)));
-                    normals.extend_from_slice(&wn);
+                    normals.extend_from_slice(&xform_nrm(Mat4::transform_normal_with(&nm, Vec3::from_arr(n))));
                 }
                 poly_mats.push(slot_idx);
             }
@@ -459,54 +588,173 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
             let safe = fbx_esc(&opts.model_name);
             let all_same = mat_slots.len() <= 1;
             let mat_arr = if all_same { vec![0] } else { poly_mats };
-            objects.push(build_geometry_node(geo_id, &safe, verts, poly_idx, normals, uvs, uv_idx, mat_arr, all_same));
-            objects.push(build_mesh_model_node(model_id, &safe));
-            conns.push(FbxNode::with_props("C", vec![FbxProp::Str("OO".into()), FbxProp::I64(model_id), FbxProp::I64(0)]));
-            conns.push(FbxNode::with_props("C", vec![FbxProp::Str("OO".into()), FbxProp::I64(geo_id), FbxProp::I64(model_id)]));
+            let col_opt = if any_colors { Some((colors_f64, col_idx)) } else { None };
+            objects.push(build_geometry_node(geo_id, &safe, verts, poly_idx, normals, uvs, uv_idx, col_opt, mat_arr, all_same));
+            objects.push(build_model_node(model_id, &safe, "Mesh", [0.0; 3], [0.0; 3], [1.0; 3]));
+            conns.push(FbxNode::conn_oo(model_id, 0));
+            conns.push(FbxNode::conn_oo(geo_id, model_id));
             for mid in mat_slots {
-                conns.push(FbxNode::with_props("C", vec![FbxProp::Str("OO".into()), FbxProp::I64(mid), FbxProp::I64(model_id)]));
+                conns.push(FbxNode::conn_oo(mid, model_id));
             }
         }
     } else {
-        for (obj, mesh_arc, wm) in &built {
-            if obj.is_ref { continue; }
-            let fixed_opt = if crate::mesh::is_mostly_closed(mesh_arc) && crate::mesh::signed_volume(mesh_arc) < -1e-6 {
-                let mut c = (**mesh_arc).clone();
+        let built_map: HashMap<&str, (&std::sync::Arc<crate::mesh::Mesh>, Mat4)> =
+            built.iter().map(|(o, m, wm)| (o.id.as_str(), (m, *wm))).collect();
+        let exported_ids: HashSet<&str> = engine
+            .state
+            .objects
+            .iter()
+            .filter(|o| o.visible && !o.is_ref)
+            .map(|o| o.id.as_str())
+            .collect();
+        let skinned_ids: HashSet<&str> = if opts.include_rigs {
+            engine
+                .state
+                .objects
+                .iter()
+                .filter(|o| o.visible && !o.is_ref && engine.find_rig_for_obj(&o.id).is_some())
+                .map(|o| o.id.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+
+        let mut pending_parents: Vec<(i64, Option<String>, Option<String>)> = Vec::new();
+
+        for obj in &engine.state.objects {
+            if !obj.visible || obj.is_ref { continue; }
+            let safe = fbx_esc(&obj.id);
+            let bound_rig = if opts.include_rigs { engine.find_rig_for_obj(&obj.id) } else { None };
+            let raw_mesh = engine.get_object_mesh(obj);
+
+            // Dynamic VFX meshes (e.g. vfx_trail / vfx_beam) may have empty static mesh but populated built mesh
+            let (base_mesh_opt, use_world_built) = if !raw_mesh.positions.is_empty() && !raw_mesh.indices.is_empty() {
+                (Some(raw_mesh), false)
+            } else if let Some((bm, _)) = built_map.get(obj.id.as_str()) {
+                if !bm.positions.is_empty() && !bm.indices.is_empty() {
+                    (Some(std::sync::Arc::clone(bm)), true)
+                } else {
+                    (None, false)
+                }
+            } else {
+                (None, false)
+            };
+
+            let Some(src_mesh_arc) = base_mesh_opt else {
+                // Emit Null hierarchy node for empty/pivot/group objects so child transforms survive!
+                let model_id = alloc_id();
+                let attr_id = alloc_id();
+                model_count += 1;
+                attr_count += 1;
+                let parent_valid = obj.parent.as_deref().map(|p| exported_ids.contains(p) && !skinned_ids.contains(p)).unwrap_or(false);
+                let (lcl_t, lcl_r, lcl_s) = if obj.rig_attach.is_some() || parent_valid || obj.parent.is_none() {
+                    (fbx_pos(obj.pos, cm_scale, axis_sign), fbx_rot(obj.rot, axis_sign), [obj.scale[0] as f64, obj.scale[1] as f64, obj.scale[2] as f64])
+                } else {
+                    let wm = engine.rest_world_matrix(&obj.id);
+                    let (q, tr) = mat4_to_quat_trans(wm);
+                    let sc = mat4_extract_scale(wm);
+                    (fbx_pos(tr, cm_scale, axis_sign), fbx_rot(quat_to_euler_deg(q), axis_sign), [sc[0] as f64, sc[1] as f64, sc[2] as f64])
+                };
+                let mut na = FbxNode::with_props("NodeAttribute", vec![
+                    FbxProp::I64(attr_id),
+                    FbxProp::Str(bin_obj_name(&safe, "NodeAttribute")),
+                    FbxProp::Str("Null".into()),
+                ]);
+                na.push(FbxNode::with_props("TypeFlags", vec![FbxProp::Str("Null".into())]));
+                objects.push(na);
+                objects.push(build_model_node(model_id, &safe, "Null", lcl_t, lcl_r, lcl_s));
+                conns.push(FbxNode::conn_oo(attr_id, model_id));
+                obj_model_ids.insert(obj.id.clone(), model_id);
+                pending_parents.push((model_id, if parent_valid { obj.parent.clone() } else { None }, obj.rig_attach.clone()));
+                continue;
+            };
+
+            let fixed_opt = if crate::mesh::is_mostly_closed(&src_mesh_arc) && crate::mesh::signed_volume(&src_mesh_arc) < -1e-6 {
+                let mut c = (*src_mesh_arc).clone();
                 crate::mesh::ensure_outward_winding(&mut c);
                 Some(c)
             } else {
                 None
             };
-            let mesh = fixed_opt.as_ref().unwrap_or(&**mesh_arc);
-            if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
+            let rest_local_mesh = fixed_opt.as_ref().unwrap_or(&*src_mesh_arc);
 
             let geo_id = alloc_id();
             let model_id = alloc_id();
             geo_count += 1;
             model_count += 1;
-            let nm = wm.normal_matrix();
-            let safe = fbx_esc(&obj.id);
 
+            let (export_mesh, skinned_rest_wm, lcl_t, lcl_r, lcl_s, parent_for_conn, rig_attach_for_conn) = if let Some(rig) = bound_rig {
+                // Skinned mesh: bake rest_world_matrix into vertices so bind space == rig world space (Model at identity)
+                let rest_wm = engine.rest_world_matrix(&obj.id);
+                let mut m_world = rest_local_mesh.clone();
+                m_world.transform(rest_wm);
+                build_fbx_skin_deformer(
+                    engine, obj, rest_local_mesh, rest_wm, rig, geo_id, &safe,
+                    &bone_model_ids, cm_scale, axis_sign, &mut alloc_id, &mut objects, &mut conns, &mut extra_counts,
+                );
+                rig_skinned_models.entry(rig.id.clone()).or_default().push(model_id);
+                (std::borrow::Cow::Owned(m_world), Some(rest_wm), [0.0; 3], [0.0; 3], [1.0; 3], None, None)
+            } else if use_world_built {
+                let wm = built_map.get(obj.id.as_str()).map(|(_, m)| *m).unwrap_or_else(Mat4::identity);
+                let (q, tr) = mat4_to_quat_trans(wm);
+                let sc = mat4_extract_scale(wm);
+                (
+                    std::borrow::Cow::Borrowed(rest_local_mesh),
+                    None,
+                    fbx_pos(tr, cm_scale, axis_sign),
+                    fbx_rot(quat_to_euler_deg(q), axis_sign),
+                    [sc[0] as f64, sc[1] as f64, sc[2] as f64],
+                    None,
+                    None,
+                )
+            } else {
+                let rig_att_ok = obj.rig_attach.as_deref().map(|a| bone_model_ids.contains_key(a)).unwrap_or(false);
+                let parent_ok = !rig_att_ok && obj.parent.as_deref().map(|p| exported_ids.contains(p) && !skinned_ids.contains(p)).unwrap_or(false);
+                let (t, r, s) = if rig_att_ok || parent_ok || obj.parent.is_none() {
+                    (
+                        fbx_pos(obj.pos, cm_scale, axis_sign),
+                        fbx_rot(obj.rot, axis_sign),
+                        [obj.scale[0] as f64, obj.scale[1] as f64, obj.scale[2] as f64],
+                    )
+                } else {
+                    let wm = engine.rest_world_matrix(&obj.id);
+                    let (q, tr) = mat4_to_quat_trans(wm);
+                    let sc = mat4_extract_scale(wm);
+                    (
+                        fbx_pos(tr, cm_scale, axis_sign),
+                        fbx_rot(quat_to_euler_deg(q), axis_sign),
+                        [sc[0] as f64, sc[1] as f64, sc[2] as f64],
+                    )
+                };
+                (
+                    std::borrow::Cow::Borrowed(rest_local_mesh),
+                    None,
+                    t, r, s,
+                    if parent_ok { obj.parent.clone() } else { None },
+                    if rig_att_ok { obj.rig_attach.clone() } else { None },
+                )
+            };
+
+            let mesh: &crate::mesh::Mesh = &export_mesh;
             let mut verts = Vec::with_capacity(mesh.positions.len() * 3);
             for &p in &mesh.positions {
-                let pt = xform_pt(wm.transform_point(Vec3::from_arr(p)));
-                verts.extend_from_slice(&pt);
+                verts.extend_from_slice(&xform_pt(Vec3::from_arr(p)));
             }
             let mut poly_idx = Vec::with_capacity(mesh.indices.len());
             let mut normals = Vec::with_capacity(mesh.indices.len() * 3);
             let mut uv_idx = Vec::with_capacity(mesh.indices.len());
+            let has_colors = !mesh.colors.is_empty() && mesh.colors.len() == mesh.positions.len();
+            let mut col_idx = if has_colors { Vec::with_capacity(mesh.indices.len()) } else { Vec::new() };
             for tri in mesh.indices.chunks_exact(3) {
                 let (i0, i1, i2) = (tri[0] as i32, tri[1] as i32, tri[2] as i32);
-                poly_idx.push(i0);
-                poly_idx.push(i1);
-                poly_idx.push(!i2);
-                uv_idx.push(i0);
-                uv_idx.push(i1);
-                uv_idx.push(i2);
+                poly_idx.extend_from_slice(&[i0, i1, !i2]);
+                uv_idx.extend_from_slice(&[i0, i1, i2]);
+                if has_colors {
+                    col_idx.extend_from_slice(&[i0, i1, i2]);
+                }
                 for &vi in tri {
                     let n = mesh.normals.get(vi as usize).copied().unwrap_or([0.0, 1.0, 0.0]);
-                    let wn = xform_nrm(Mat4::transform_normal_with(&nm, Vec3::from_arr(n)));
-                    normals.extend_from_slice(&wn);
+                    normals.extend_from_slice(&xform_nrm(Vec3::from_arr(n).norm()));
                 }
             }
             let mut uvs = Vec::with_capacity(mesh.positions.len() * 2);
@@ -518,75 +766,70 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
             } else {
                 uvs.resize(mesh.positions.len() * 2, 0.0);
             }
+            let col_opt = if has_colors {
+                let mut cvals = Vec::with_capacity(mesh.colors.len() * 4);
+                for c in &mesh.colors {
+                    cvals.extend_from_slice(&[c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64]);
+                }
+                Some((cvals, col_idx))
+            } else {
+                None
+            };
 
-            objects.push(build_geometry_node(geo_id, &safe, verts, poly_idx, normals, uvs, uv_idx, vec![0], true));
-            objects.push(build_mesh_model_node(model_id, &safe));
-            conns.push(FbxNode::with_props("C", vec![FbxProp::Str("OO".into()), FbxProp::I64(model_id), FbxProp::I64(0)]));
-            conns.push(FbxNode::with_props("C", vec![FbxProp::Str("OO".into()), FbxProp::I64(geo_id), FbxProp::I64(model_id)]));
+            objects.push(build_geometry_node(geo_id, &safe, verts, poly_idx, normals, uvs, uv_idx, col_opt, vec![0], true));
+            objects.push(build_model_node(model_id, &safe, "Mesh", lcl_t, lcl_r, lcl_s));
+            conns.push(FbxNode::conn_oo(geo_id, model_id));
             if let Some(&mat_id) = mat_ids.get(&obj.material) {
-                conns.push(FbxNode::with_props("C", vec![FbxProp::Str("OO".into()), FbxProp::I64(mat_id), FbxProp::I64(model_id)]));
+                conns.push(FbxNode::conn_oo(mat_id, model_id));
             }
+            if !obj.morphs.is_empty() {
+                build_fbx_blendshapes(
+                    obj, mesh, skinned_rest_wm, geo_id, &safe, cm_scale, axis_sign,
+                    &mut alloc_id, &mut objects, &mut conns, &mut geo_count, &mut extra_counts, &mut morph_channel_ids,
+                );
+            }
+            obj_model_ids.insert(obj.id.clone(), model_id);
+            pending_parents.push((model_id, parent_for_conn, rig_attach_for_conn));
+        }
+
+        // Wire true parent-child Model hierarchy connections
+        for (model_id, parent_opt, rig_att_opt) in pending_parents {
+            let pid = rig_att_opt
+                .as_deref()
+                .and_then(|a| bone_model_ids.get(a).copied())
+                .or_else(|| parent_opt.as_deref().and_then(|p| obj_model_ids.get(p).copied()))
+                .filter(|&p| p != model_id)
+                .unwrap_or(0);
+            conns.push(FbxNode::conn_oo(model_id, pid));
         }
     }
 
-    // 3. Optional Skeleton LimbNodes (for Blender / Roblox Skinned Meshes)
+    // 4. BindPoses for Rigs
     if opts.include_rigs {
         for (rid, rig) in &engine.state.rigs {
-            let mut bone_ids: HashMap<String, i64> = HashMap::new();
-            for b in &rig.bones {
-                let bid = alloc_id();
-                let attr_id = alloc_id();
-                bone_ids.insert(b.name.clone(), bid);
-                model_count += 1;
-                attr_count += 1;
-                let bname = fbx_esc(&b.name);
-                let local_pos = if let Some(ref pn) = b.parent {
-                    rig.bones.iter().find(|pb| &pb.name == pn)
-                        .map(|pb| [b.head[0] - pb.head[0], b.head[1] - pb.head[1], b.head[2] - pb.head[2]])
-                        .unwrap_or(b.head)
-                } else {
-                    // `b.head` is already in world/rig coordinates; do not double-add `rig.origin`!
-                    b.head
-                };
-
-                let mut na = FbxNode::with_props("NodeAttribute", vec![
-                    FbxProp::I64(attr_id),
-                    FbxProp::Str(bin_obj_name(&format!("{}_{}", fbx_esc(rid), bname), "NodeAttribute")),
-                    FbxProp::Str("LimbNode".into()),
-                ]);
-                na.push(FbxNode::with_props("TypeFlags", vec![FbxProp::Str("Skeleton".into())]));
-                objects.push(na);
-
-                let mut bm = FbxNode::with_props("Model", vec![
-                    FbxProp::I64(bid),
-                    FbxProp::Str(bin_obj_name(&bname, "Model")),
-                    FbxProp::Str("LimbNode".into()),
-                ]);
-                bm.push(FbxNode::with_props("Version", vec![FbxProp::I32(232)]));
-                let mut p70 = FbxNode::block("Properties70");
-                p70.push(FbxNode::p_lcl(
-                    "Lcl Translation",
-                    local_pos[0] as f64 * cm_scale * axis_sign,
-                    local_pos[1] as f64 * cm_scale,
-                    local_pos[2] as f64 * cm_scale * axis_sign,
-                ));
-                bm.push(p70);
-                bm.push(FbxNode::with_props("MultiLayer", vec![FbxProp::I32(0)]));
-                bm.push(FbxNode::with_props("MultiTake", vec![FbxProp::I32(0)]));
-                bm.push(FbxNode::with_props("Shading", vec![FbxProp::Bool(1)]));
-                bm.push(FbxNode::with_props("Culling", vec![FbxProp::Str("CullingOff".into())]));
-                objects.push(bm);
-                conns.push(FbxNode::with_props("C", vec![FbxProp::Str("OO".into()), FbxProp::I64(attr_id), FbxProp::I64(bid)]));
-            }
-            for b in &rig.bones {
-                let bid = bone_ids[&b.name];
-                let pid = b.parent.as_ref().and_then(|pn| bone_ids.get(pn).copied()).unwrap_or(0);
-                conns.push(FbxNode::with_props("C", vec![FbxProp::Str("OO".into()), FbxProp::I64(bid), FbxProp::I64(pid)]));
+            let skinned = rig_skinned_models.get(rid).map(|v| v.as_slice()).unwrap_or(&[]);
+            if !rig.bones.is_empty() && (!skinned.is_empty() || !rig.bindings.is_empty()) {
+                build_fbx_bind_pose(
+                    rid, rig, &bone_model_ids, skinned, cm_scale, axis_sign,
+                    &mut alloc_id, &mut objects, &mut extra_counts,
+                );
             }
         }
     }
 
-    // 4. Full Autodesk FBX SDK 7.4 Header Extension + SceneInfo
+    // 5. Keyframe Animations (Objects + Rig Bones + BlendShape Channels)
+    let (takes_list, max_stop_kt) = build_fbx_animations(
+        engine, &obj_model_ids, &bone_model_ids, &bone_local_base, &morph_channel_ids,
+        cm_scale, axis_sign, &mut alloc_id, &mut objects, &mut conns, &mut extra_counts,
+    );
+    let active_stack_name = takes_list
+        .iter()
+        .find(|(n, _)| *n == fbx_esc(&engine.state.timeline.active_clip))
+        .or_else(|| takes_list.first())
+        .map(|(n, _)| n.as_str())
+        .unwrap_or("");
+
+    // 6. Full Autodesk FBX SDK 7.4 Header Extension + SceneInfo
     let mut header = FbxNode::new("FBXHeaderExtension");
     header.push(FbxNode::with_props("FBXHeaderVersion", vec![FbxProp::I32(1003)]));
     header.push(FbxNode::with_props("FBXVersion", vec![FbxProp::I32(FBX_VERSION as i32)]));
@@ -601,7 +844,7 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
     ts.push(FbxNode::with_props("Second", vec![FbxProp::I32(0)]));
     ts.push(FbxNode::with_props("Millisecond", vec![FbxProp::I32(0)]));
     header.push(ts);
-    header.push(FbxNode::with_props("Creator", vec![FbxProp::Str("MeshForge 0.5".into())]));
+    header.push(FbxNode::with_props("Creator", vec![FbxProp::Str("MeshForge 0.6".into())]));
     let mut sinfo = FbxNode::with_props("SceneInfo", vec![
         FbxProp::Str(bin_obj_name("GlobalInfo", "SceneInfo")),
         FbxProp::Str("UserData".into()),
@@ -622,13 +865,13 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
     sip.push(FbxNode::p_kstr("SrcDocumentUrl", "Url", "/scene.fbx"));
     sip.push(FbxNode::p_kstr("Original|ApplicationVendor", "", "MeshForge"));
     sip.push(FbxNode::p_kstr("Original|ApplicationName", "", "MeshForge"));
-    sip.push(FbxNode::p_kstr("Original|ApplicationVersion", "", "0.5.0"));
+    sip.push(FbxNode::p_kstr("Original|ApplicationVersion", "", "0.6.0"));
     sinfo.push(sip);
     header.push(sinfo);
 
     let file_id = FbxNode::with_props("FileId", vec![FbxProp::Raw(FBX_FILE_ID.to_vec())]);
     let creation_time = FbxNode::with_props("CreationTime", vec![FbxProp::Str(FBX_CREATION_TIME.into())]);
-    let top_creator = FbxNode::with_props("Creator", vec![FbxProp::Str("MeshForge 0.5".into())]);
+    let top_creator = FbxNode::with_props("Creator", vec![FbxProp::Str("MeshForge 0.6".into())]);
 
     let mut gs = FbxNode::new("GlobalSettings");
     gs.push(FbxNode::with_props("Version", vec![FbxProp::I32(1000)]));
@@ -647,8 +890,8 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
     gsp.push(FbxNode::p_kstr("DefaultCamera", "", "Producer Perspective"));
     gsp.push(FbxNode::p_enum("TimeMode", 11));
     gsp.push(FbxNode::p_ktime("TimeSpanStart", 0));
-    gsp.push(FbxNode::p_ktime("TimeSpanStop", 46_186_158_000));
-    gsp.push(FbxNode::p_double("CustomFrameRate", 24.0));
+    gsp.push(FbxNode::p_ktime("TimeSpanStop", max_stop_kt.max(FBX_KTIME_PER_SEC)));
+    gsp.push(FbxNode::p_double("CustomFrameRate", engine.state.timeline.fps.clamp(15.0, 60.0) as f64));
     gs.push(gsp);
 
     let mut docs = FbxNode::new("Documents");
@@ -663,16 +906,19 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
         FbxProp::Str("SourceObject".into()), FbxProp::Str("object".into()),
         FbxProp::Str(String::new()), FbxProp::Str(String::new()),
     ]));
-    doc_p.push(FbxNode::p_kstr("ActiveAnimStackName", "", ""));
+    doc_p.push(FbxNode::p_kstr("ActiveAnimStackName", "", active_stack_name));
     doc.push(doc_p);
     doc.push(FbxNode::with_props("RootNode", vec![FbxProp::I64(0)]));
     docs.push(doc);
 
     let refs = FbxNode::block("References");
 
+    let total_def_count = 1 + model_count + geo_count + mat_count + attr_count
+        + extra_counts.deformer + extra_counts.pose + extra_counts.anim_stack
+        + extra_counts.anim_layer + extra_counts.anim_curve_node + extra_counts.anim_curve;
     let mut defs = FbxNode::new("Definitions");
     defs.push(FbxNode::with_props("Version", vec![FbxProp::I32(100)]));
-    defs.push(FbxNode::with_props("Count", vec![FbxProp::I32(1 + model_count + geo_count + mat_count + attr_count)]));
+    defs.push(FbxNode::with_props("Count", vec![FbxProp::I32(total_def_count)]));
     let mut add_def = |ot: &str, cnt: i32, tpl: Option<&str>| {
         if cnt <= 0 { return; }
         let mut n = FbxNode::with_props("ObjectType", vec![FbxProp::Str(ot.into())]);
@@ -689,9 +935,22 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
     add_def("Model", model_count, Some("FbxNode"));
     add_def("Material", mat_count, Some("FbxSurfacePhong"));
     add_def("NodeAttribute", attr_count, Some("FbxSkeleton"));
+    add_def("Deformer", extra_counts.deformer, None);
+    add_def("Pose", extra_counts.pose, None);
+    add_def("AnimationStack", extra_counts.anim_stack, Some("FbxAnimStack"));
+    add_def("AnimationLayer", extra_counts.anim_layer, Some("FbxAnimLayer"));
+    add_def("AnimationCurveNode", extra_counts.anim_curve_node, Some("FbxAnimCurveNode"));
+    add_def("AnimationCurve", extra_counts.anim_curve, None);
 
     let mut takes = FbxNode::new("Takes");
-    takes.push(FbxNode::with_props("Current", vec![FbxProp::Str(String::new())]));
+    takes.push(FbxNode::with_props("Current", vec![FbxProp::Str(active_stack_name.into())]));
+    for (tname, stop_kt) in takes_list {
+        let mut tk = FbxNode::with_props("Take", vec![FbxProp::Str(tname.clone())]);
+        tk.push(FbxNode::with_props("FileName", vec![FbxProp::Str(format!("{}.tak", tname))]));
+        tk.push(FbxNode::with_props("LocalTime", vec![FbxProp::I64(0), FbxProp::I64(stop_kt)]));
+        tk.push(FbxNode::with_props("ReferenceTime", vec![FbxProp::I64(0), FbxProp::I64(stop_kt)]));
+        takes.push(tk);
+    }
 
     let mut buf = Vec::with_capacity(16384);
     buf.extend_from_slice(FBX_MAGIC);
@@ -701,8 +960,6 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
         node.write_to(&mut buf);
     }
 
-    // Root sentinel (13B) + exact Autodesk FBX 7.4 Binary footer:
-    // 16B FOOTER_ID + zero padding to 16B boundary + 4B version (7400) + 120B zeros + 16B FOOTER_MAGIC
     buf.extend_from_slice(&[0u8; 13]);
     buf.extend_from_slice(&FBX_FOOTER_ID);
     let pad = ((buf.len() + 15) & !15) - buf.len();

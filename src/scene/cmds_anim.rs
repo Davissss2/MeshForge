@@ -439,10 +439,10 @@ impl SceneEngine {
                 "box", "rbox", "sphere", "cyl", "rcyl", "cone", "torus", "capsule", "spline", "loft", "sdf",
                 "mat", "tex", "mod", "move", "rot", "scale", "set", "clone", "del", "parent", "snap",
                 "mirror_obj", "mirror_group", "along", "ring_array", "palette", "forge", "ground", "stack",
-                "light", "fog", "cam", "env", "preset", "rig", "bind", "attach", "pose", "ik", "ik_track",
-                "foot_lock", "spring_bone", "look_at", "weight", "follow_path", "clip", "clip_blend", "seq",
+                "light", "light_rig", "fog", "cam", "env", "preset", "rig", "bind", "attach", "pose", "ik", "ik_track",
+                "foot_lock", "spring_bone", "look_at", "weight", "follow_path", "clip", "clip_blend", "nla", "seq",
                 "key", "kf", "pose_key", "act", "anim_preset", "anim_edit", "anim_overlap", "anim_retarget",
-                "bake_anim", "hitstop", "event", "emitter", "vfx", "fx", "time",
+                "bake_anim", "hitstop", "event", "emitter", "vfx", "fx", "time", "morph", "morph_pack", "collider",
             ];
             if let Some(best) = closest_match(cmd, &known) {
                 return format!("did you mean '{}'?", best);

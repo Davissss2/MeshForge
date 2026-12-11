@@ -1,4 +1,4 @@
-mod env;
+pub mod env;
 mod gif;
 mod post;
 pub mod qa_diff;
@@ -7,9 +7,11 @@ mod shade;
 mod shadow;
 
 #[allow(unused_imports)]
+pub use env::build_light_rig_preset;
+#[allow(unused_imports)]
 pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex, render_anim_gif_opts, GifOptions};
 pub use qa_diff::compute_render_qa_json;
-pub(crate) use env::{load_hdri_cached, tonemap_rgb, HdriMap, TonemapMode};
+pub(crate) use env::{eval_charlie_sheen, eval_iridescence_rgb, load_hdri_cached, tonemap_rgb, HdriMap, TonemapMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AovMode {
@@ -54,7 +56,7 @@ use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
 use crate::vfx::{evaluate_vfx_frame_cached, VfxFrame};
 use env::{srgb_lut, srgb_to_lin, RenderEnv};
-use post::{apply_emissive_bloom, apply_icon_drop_shadow, apply_ssao, apply_volumetric_light_glow};
+use post::{apply_dof_preview, apply_emissive_bloom, apply_icon_drop_shadow, apply_ssao, apply_volumetric_light_glow};
 use raster::{render_hdr_from_scene, render_hdr_from_scene_aov};
 use shadow::{build_shadow_map, ShadowMap};
 
@@ -104,6 +106,8 @@ pub(super) struct PreparedMat {
     pub(super) rough: f32,
     pub(super) metal: f32,
     pub(super) clearcoat: f32,
+    pub(super) sheen: f32,
+    pub(super) iridescence: f32,
     pub(super) opacity: f32,
     pub(super) blend: u8, // 0=opaque, 1=alpha, 2=add, 3=refract
     pub(super) shade: u8, // 0=pbr, 1=toon, 2=unlit
@@ -385,6 +389,8 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             rough: mat.roughness.clamp(0.06, 1.0),
             metal: mat.metallic.clamp(0.0, 1.0),
             clearcoat: mat.clearcoat.clamp(0.0, 1.0),
+            sheen: mat.sheen.clamp(0.0, 1.0),
+            iridescence: mat.iridescence.clamp(0.0, 1.0),
             opacity: eff_opacity,
             blend,
             shade,
@@ -411,6 +417,7 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
         mats.push(PreparedMat {
             base_lin: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
             em_lin: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1, clearcoat: 0.0,
+            sheen: 0.0, iridescence: 0.0,
             opacity: 1.0, blend: 0, shade: 0, outline: 0.0, bloom: 1.0,
             soft_fade: 0.38, fresnel: 0.0, refract: 0.0,
             bump_scale: 0.0, uv_scale: [1.0, 1.0], triplanar: false,
@@ -481,6 +488,8 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                     rough: base.rough,
                     metal: base.metal,
                     clearcoat: base.clearcoat,
+                    sheen: base.sheen,
+                    iridescence: base.iridescence,
                     opacity: op,
                     blend: if base.blend == 0 && op < 0.99 { 1 } else { base.blend },
                     shade: base.shade,
@@ -698,6 +707,8 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                     rough: if is_emissive { 0.25 } else { 0.72 },
                     metal: 0.15,
                     clearcoat: 0.0,
+                    sheen: 0.0,
+                    iridescence: 0.0,
                     opacity: 1.0,
                     blend: 0,
                     shade: 0,
@@ -823,6 +834,14 @@ fn render_hdr_post_from_scene(
         apply_volumetric_light_glow(&mut hdr, &depth, rw, rh, &sl, fg.density);
     }
     apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
+    if !engine.state.camera.ortho && engine.state.camera.dof > 0.002 {
+        let fdist = if engine.state.camera.focus_dist > 0.05 {
+            engine.state.camera.focus_dist
+        } else {
+            (target - eye).len().max(0.2)
+        };
+        apply_dof_preview(&mut hdr, &depth, rw, rh, fdist, engine.state.camera.dof.clamp(0.0, 1.5), 0.1, 200.0);
+    }
     if scene.env.is_icon {
         apply_icon_drop_shadow(&mut hdr, &flags, rw, rh);
     }

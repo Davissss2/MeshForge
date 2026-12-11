@@ -210,7 +210,7 @@ fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_vfx_flipbook",
-                "description": "Export VFX stack/template NxN flipbook PNG (+ opt maps).",
+                "description": "Export VFX stack/template or 2D fluid (fire|smoke|explosion|plasma) NxN flipbook PNG (+ opt maps).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -221,7 +221,9 @@ fn tools_list() -> &'static Value {
                         "cell": { "type": "integer" },
                         "mode": { "type": "string" },
                         "style": { "type": "string" },
-                        "maps": { "type": "boolean" }
+                        "maps": { "type": "boolean" },
+                        "fluid": { "type": "boolean", "description": "2D Stable Fluids sim (name=fire|smoke|explosion|plasma)" },
+                        "grid_res": { "type": "integer", "description": "Fluid grid 32..96 (default 64)" }
                     },
                     "required": ["path"]
                 }
@@ -948,9 +950,26 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
         "scene_vfx_flipbook" => {
             let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("fireball");
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("vfx_flipbook.png");
-            let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
-            let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
-            let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(128) as u32;
+            let cols = (args.get("cols").and_then(|v| v.as_u64()).unwrap_or(4) as u32).clamp(1, 16);
+            let rows = (args.get("rows").and_then(|v| v.as_u64()).unwrap_or(4) as u32).clamp(1, 16);
+            let cell = (args.get("cell").and_then(|v| v.as_u64()).unwrap_or(128) as u32).clamp(16, 512);
+            let use_fluid = args.get("fluid").and_then(|v| v.as_bool()).unwrap_or(false);
+            if use_fluid {
+                let preset = args.get("name").and_then(|v| v.as_str()).unwrap_or("fire");
+                let grid_res = (args.get("grid_res").or_else(|| args.get("res")).and_then(|v| v.as_u64()).unwrap_or(64) as usize).clamp(32, 96);
+                let (alb, nrm, mot) = crate::vfx::fluid::render_fluid_flipbook_maps(preset, grid_res, cols, rows, cell);
+                let stem = path.strip_suffix(".png").unwrap_or(path);
+                let p_alb = format!("{}_albedo.png", stem);
+                let p_nrm = format!("{}_normal.png", stem);
+                let p_mot = format!("{}_motion.png", stem);
+                if let Err(e) = write_file_auto(&p_alb, &alb).and_then(|_| write_file_auto(&p_nrm, &nrm)).and_then(|_| write_file_auto(&p_mot, &mot)) {
+                    return tool_err(format!("Fluid flipbook write error: {}", e));
+                }
+                return tool_ok(format!(
+                    "Exported 2D Stable Fluids '{}' ({}x{} @ {}px, grid={}): {}, {}, {}",
+                    preset, cols, rows, cell, grid_res, p_alb, p_nrm, p_mot
+                ));
+            }
             let mode = FlipbookMode::parse(args.get("mode").and_then(|v| v.as_str()).unwrap_or("neutral_rgba"));
             let style = FlipbookStyle::parse(args.get("style").and_then(|v| v.as_str()).unwrap_or("default"));
             let maps = args.get("maps").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -982,6 +1001,26 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 Ok(_) => tool_ok(format!("Exported seamless VFX flipbook {} ({}x{} @ {}px, {:?}, {:?}, {} bytes)", path, cols, rows, cell, mode, style, png.len())),
                 Err(e) => tool_err(format!("Flipbook error: {}", e)),
             }
+        }
+        "vfx_fluid" => {
+            let preset = args.get("preset").or_else(|| args.get("name")).and_then(|v| v.as_str()).unwrap_or("fire");
+            let prefix = args.get("out_prefix").or_else(|| args.get("path")).and_then(|v| v.as_str()).unwrap_or("fluid");
+            let grid_res = (args.get("res").or_else(|| args.get("grid_res")).and_then(|v| v.as_u64()).unwrap_or(64) as usize).clamp(32, 96);
+            let cols = (args.get("cols").and_then(|v| v.as_u64()).unwrap_or(4) as u32).clamp(1, 16);
+            let rows = (args.get("rows").and_then(|v| v.as_u64()).unwrap_or(4) as u32).clamp(1, 16);
+            let cell = (args.get("cell").and_then(|v| v.as_u64()).unwrap_or(128) as u32).clamp(16, 512);
+            let (alb, nrm, mot) = crate::vfx::fluid::render_fluid_flipbook_maps(preset, grid_res, cols, rows, cell);
+            let stem = prefix.strip_suffix(".png").unwrap_or(prefix);
+            let p_alb = format!("{}_albedo.png", stem);
+            let p_nrm = format!("{}_normal.png", stem);
+            let p_mot = format!("{}_motion.png", stem);
+            if let Err(e) = write_file_auto(&p_alb, &alb).and_then(|_| write_file_auto(&p_nrm, &nrm)).and_then(|_| write_file_auto(&p_mot, &mot)) {
+                return tool_err(format!("Fluid flipbook write error: {}", e));
+            }
+            tool_ok(format!(
+                "Exported 2D Stable Fluids '{}' ({}x{} @ {}px, grid={}): {}, {}, {}",
+                preset, cols, rows, cell, grid_res, p_alb, p_nrm, p_mot
+            ))
         }
         "scene_vfx_sheet" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("vfx_sheet.png");

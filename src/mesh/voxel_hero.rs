@@ -1,9 +1,9 @@
 // Reusable AAA Voxel Hero & Architecture Generators (Clean-Room MIT, 0 external deps)
-//   - `vox_hair`: Wide lush radial spiky anime voxel hair crown with chunky overhanging forehead bangs,
-//                 dark undercut sides/nape, 3-tone spike shading, 4-corner AO & micro-bevel chamfers
-//   - `vox_pagoda`: Multi-story traditional Japanese voxel shrine/pagoda with sweeping dark tiled eaves,
-//                   timber pillars, fine shoji lattice mullions & controlled warm amber glowing windows
-//   - `anime_head`: Sculpted angular anime head mesh with undistorted front-face UVs for `tex=anime_face:...`
+//   - `anime_head`: Sharp angular sculpted anime head (crisp jawline, pointed chin, flat front face + ortho UVs)
+//   - `vox_hair`: Tall flame-swept spiky voxel hair crown with UNIFORM dusty-rose shading (ZERO polka-dot tips!),
+//                 deep plum crevice AO, narrow temples exposing black undercut, and jagged overhanging bangs
+//   - `vox_pagoda`: Authentic varied Japanese voxel shrine/pagoda (ZERO uniform checkerboard! Varied room bays,
+//                   recessed wooden shoji lattice muntins, dark rooms, weathered stone & sweeping upturned eaves)
 
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
@@ -54,15 +54,15 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [lerp_f32(a[0], b[0], t), lerp_f32(a[1], b[1], t), lerp_f32(a[2], b[2], t)]
 }
 
-/// Sculpted angular anime head with tapered chin, subtle nose bridge, and undistorted front-face UVs.
-/// DSL: `anime_head <id> [r=0.38 h=0.49 jaw=0.58 seg=32 rings=24]`
+/// Sharp angular sculpted anime head (crisp jawline, pointed chin, flat-front plane, ORTHOGRAPHIC front UVs).
+/// DSL: `anime_head <id> [r=0.35 h=0.45 jaw=0.52 seg=36 rings=24]`
 pub fn make_anime_head(params: &[String]) -> Mesh {
-    let rx = param_f(params, &["r", "rx", "rad", "w"], 0.36).clamp(0.1, 10.0);
-    let ry = param_f(params, &["h", "ry"], rx * 1.24).clamp(0.1, 12.0);
-    let rz = param_f(params, &["d", "rz"], rx * 1.08).clamp(0.1, 10.0);
-    let jaw_taper = param_f(params, &["jaw", "chin"], 0.56).clamp(0.35, 0.95);
-    let seg = param_f(params, &["seg", "segs"], 32.0).round().clamp(14.0, 48.0) as usize;
-    let rings = param_f(params, &["rings"], 24.0).round().clamp(10.0, 32.0) as usize;
+    let rx = param_f(params, &["r", "rx", "rad", "w"], 0.35).clamp(0.1, 10.0);
+    let ry = param_f(params, &["h", "ry"], rx * 1.26).clamp(0.1, 12.0);
+    let rz = param_f(params, &["d", "rz"], rx * 1.02).clamp(0.1, 10.0);
+    let jaw_taper = param_f(params, &["jaw", "chin"], 0.50).clamp(0.35, 0.90);
+    let seg = param_f(params, &["seg", "segs"], 36.0).round().clamp(16.0, 48.0) as usize;
+    let rings = param_f(params, &["rings"], 24.0).round().clamp(12.0, 32.0) as usize;
 
     let mut m = Mesh::new();
     for ri in 0..=rings {
@@ -71,9 +71,10 @@ pub fn make_anime_head(params: &[String]) -> Mesh {
         let y_unit = phi.sin();
         let ring_r = phi.cos().max(0.001);
 
-        let lower_t = ((-y_unit).clamp(0.0, 1.0)).powf(1.30);
+        // Sharp angular JJK anime jaw: strong cheekbone line tapering cleanly down to a crisp pointed chin!
+        let lower_t = ((-y_unit - 0.05).clamp(0.0, 0.95) / 0.95).powf(1.22);
         let x_taper = lerp_f32(1.0, jaw_taper, lower_t);
-        let z_taper = lerp_f32(1.0, 0.85, lower_t);
+        let z_taper = lerp_f32(1.0, 0.86, lower_t);
 
         for si in 0..=seg {
             let uf = si as f32 / seg as f32;
@@ -81,26 +82,40 @@ pub fn make_anime_head(params: &[String]) -> Mesh {
             let sin_t = theta.sin();
             let cos_t = theta.cos();
 
-            let mut x = sin_t * ring_r * rx * x_taper;
+            // Faceted superellipse cross-section: flat front face plane + crisp angled jaw planes (NOT egg/balloon!)
+            let sx_s = sin_t.signum() * sin_t.abs().powf(0.78);
+            let cz_s = cos_t.signum() * cos_t.abs().powf(0.76);
+
+            let x = sx_s * ring_r * rx * x_taper;
             let mut y = y_unit * ry;
-            let mut z = cos_t * ring_r * rz * z_taper;
+            let mut z = cz_s * ring_r * rz * z_taper;
 
             let front = cos_t.max(0.0);
             if front > 0.05 {
-                z *= 1.0 - 0.07 * front.powi(3) * (1.0 - y_unit.abs()).powf(1.2);
-                let chin_k = (-y_unit - 0.52).clamp(0.0, 0.48) / 0.48;
-                z += chin_k * front.powi(2) * rz * 0.10;
-                y -= chin_k * front * ry * 0.06;
-                let nose_x = (-(sin_t / 0.14).powi(2)).exp();
-                let nose_y = (-((y_unit + 0.10) / 0.18).powi(2)).exp();
-                z += nose_x * nose_y * front.powi(2) * rz * 0.08;
-                if y_unit < -0.15 && y_unit > -0.82 {
-                    x *= 1.0 - 0.07 * ((-y_unit - 0.15) / 0.67) * sin_t.abs();
+                // Sculpted flat front mask plane so eyes never bow outward
+                let face_mask = front.powi(2) * (1.0 - y_unit.abs()).powf(0.55);
+                z = lerp_f32(z, rz * 0.88 * z_taper, face_mask * 0.45);
+                // Crisp pointed anime chin jutting cleanly forward & down
+                if y_unit < -0.45 {
+                    let ct = ((-y_unit - 0.45) / 0.55).clamp(0.0, 1.0);
+                    z += ct * front.powi(2) * rz * 0.14;
+                    y -= ct * front * ry * 0.06;
                 }
+                // Delicate nose ridge
+                let nose_x = (-(sin_t / 0.11).powi(2)).exp();
+                let nose_y = (-((y_unit + 0.12) / 0.14).powi(2)).exp();
+                z += nose_x * nose_y * front.powi(2) * rz * 0.055;
             }
 
-            let u_face = (0.5 + (theta / 2.20)).clamp(0.02, 0.98);
-            let v_face = (0.5 + y_unit * 0.52).clamp(0.02, 0.98);
+            let u_face = if cos_t > -0.15 {
+                (0.5 + x / (rx * 1.84)).clamp(0.03, 0.97)
+            } else if x < 0.0 {
+                0.03
+            } else {
+                0.97
+            };
+            let v_face = (0.50 + y / (ry * 1.94)).clamp(0.03, 0.97);
+
             let n = Vec3::new(x / rx.max(0.01), y / ry.max(0.01), z / rz.max(0.01)).norm();
             m.push_vert(Vec3::new(x, y, z), n, Vec2::new(u_face, v_face));
         }
@@ -120,27 +135,28 @@ pub fn make_anime_head(params: &[String]) -> Mesh {
     m
 }
 
-/// Wide lush radial spiky voxel anime hair crown with chunky forehead bangs & dark undercut!
-/// DSL: `vox_hair <id> r=0.68 h=0.68 vox=0.032 c1=#f0949e c2=#9e4254 undercut=#181218 spikes=82 bevel=0.05`
+/// Tall bold chunky spiky voxel hair crown calibrated directly to `anime_head` center (`y=0`).
+/// Features ~26 distinct wide pyramidal voxel spikes with deep plum crevice valleys, crisp cubic
+/// silhouettes, tight nape undercut (zero ear horns), and forehead bangs stopping cleanly at brows!
 pub fn make_vox_hair(params: &[String]) -> Mesh {
-    let r = param_f(params, &["r", "rad", "radius"], 0.66).clamp(0.18, 4.0);
-    let h = param_f(params, &["h", "height"], r * 1.02).clamp(0.18, 5.0);
-    let vox = param_f(params, &["vox", "cell"], (r * 0.048).clamp(0.020, 0.08)).clamp(0.018, 0.15);
-    let spikes = param_f(params, &["spikes", "count", "n"], 80.0).round().clamp(24.0, 140.0) as u32;
-    let bevel = param_f(params, &["bevel", "bev"], 0.052).clamp(0.0, 0.16);
-    let ao = param_f(params, &["ao"], 0.72).clamp(0.0, 0.85);
-    let jitter = param_f(params, &["jitter", "jit"], 0.13).clamp(0.0, 0.25);
+    let r = param_f(params, &["r", "rad", "radius"], 0.56).clamp(0.18, 4.0);
+    let h = param_f(params, &["h", "height"], r * 1.16).clamp(0.18, 5.0);
+    let vox = param_f(params, &["vox", "cell"], (r * 0.050).clamp(0.022, 0.08)).clamp(0.018, 0.15);
+    let spikes = param_f(params, &["spikes", "count", "n"], 26.0).round().clamp(14.0, 64.0) as u32;
+    let bevel = param_f(params, &["bevel", "bev"], 0.0).clamp(0.0, 0.16);
+    let ao = param_f(params, &["ao"], 0.84).clamp(0.0, 0.90);
+    let jitter = param_f(params, &["jitter", "jit"], 0.06).clamp(0.0, 0.25);
     let seed = param_f(params, &["seed"], 7.0).round() as u32;
 
-    let c1 = hex_to_rgb_f32(param_s(params, &["c1", "top", "color"]).unwrap_or("#f296a0"));
-    let c2 = hex_to_rgb_f32(param_s(params, &["c2", "base", "shadow"]).unwrap_or("#963c50"));
-    let c_root = [c2[0] * 0.62, c2[1] * 0.56, c2[2] * 0.64];
-    let c_under = hex_to_rgb_f32(param_s(params, &["undercut", "c3", "dark"]).unwrap_or("#191318"));
+    // Dusty-rose body + deep plum-maroon crevice roots (let real moonlight sculpt silver-pink rim!)
+    let c_body = hex_to_rgb_f32(param_s(params, &["c1", "top", "color"]).unwrap_or("#b86876"));
+    let c_root = hex_to_rgb_f32(param_s(params, &["c2", "base", "shadow"]).unwrap_or("#4a1d2c"));
+    let c_under = hex_to_rgb_f32(param_s(params, &["undercut", "c3", "dark"]).unwrap_or("#120d16"));
 
     let mut cells: HashMap<(i32, i32, i32), VoxelCell> = HashMap::new();
     let put = |cells: &mut HashMap<(i32, i32, i32), VoxelCell>, p: Vec3, rgb: [f32; 3], overwrite: bool| {
         let key = ((p.x / vox).round() as i32, (p.y / vox).round() as i32, (p.z / vox).round() as i32);
-        let cell = VoxelCell { rgb, rough: 0.62, metal: 0.04, is_emissive: false };
+        let cell = VoxelCell { rgb, rough: 0.64, metal: 0.04, is_emissive: false };
         if overwrite {
             cells.insert(key, cell);
         } else {
@@ -148,20 +164,19 @@ pub fn make_vox_hair(params: &[String]) -> Mesh {
         }
     };
 
-    // 1. Dark undercut shaved back/nape (leaves front face AND side ears cleanly exposed!)
+    // 1. Tight dark undercut strictly along nape & behind ears (ZERO floating spikes near ear/face!)
     let nx = (r * 1.15 / vox).ceil() as i32;
-    let ny = (h * 0.95 / vox).ceil() as i32;
+    let ny = (h * 1.15 / vox).ceil() as i32;
     for iz in -nx..=nx {
-        for iy in (-ny * 2 / 3)..=(ny / 2) {
+        for iy in (-ny / 2)..=(ny / 2) {
             for ix in -nx..=nx {
                 let fx = ix as f32 * vox;
                 let fy = iy as f32 * vox;
                 let fz = iz as f32 * vox;
-                let e = (fx / (r * 0.60)).powi(2) + ((fy + h * 0.22) / (h * 0.56)).powi(2) + (fz / (r * 0.64)).powi(2);
-                if e >= 0.72 && e <= 1.02 {
-                    // Open front face & ear cutout zone so left ear + cheek read cleanly!
-                    let in_face_or_ear = fz > -r * 0.04 && fy < h * 0.06;
-                    if !in_face_or_ear && fy > -h * 0.50 && fy < h * 0.14 {
+                let e = (fx / (r * 0.66)).powi(2) + ((fy - h * 0.02) / (h * 0.50)).powi(2) + (fz / (r * 0.66)).powi(2);
+                if e >= 0.68 && e <= 1.02 && fy > -h * 0.30 && fy < h * 0.28 {
+                    // Strictly behind face plane & above jaw so it hugs temples/nape cleanly
+                    if fz < r * 0.06 {
                         put(&mut cells, Vec3::new(fx, fy, fz), c_under, false);
                     }
                 }
@@ -169,50 +184,55 @@ pub fn make_vox_hair(params: &[String]) -> Mesh {
         }
     }
 
-    // 2. Wide voluminous rounded inner pink crown shell (broad Yuji silhouette, flaring out at temples & top!)
+    // 2. Solid arched upper-skull pink hair cap (CURVED hairline — ZERO flat horizontal box shelf!)
     for iz in -nx..=nx {
-        for iy in (-ny / 6)..=ny {
+        for iy in 0..=ny {
             for ix in -nx..=nx {
                 let fx = ix as f32 * vox;
                 let fy = iy as f32 * vox;
                 let fz = iz as f32 * vox;
-                let flare = 1.0 + ((fy + h * 0.05) / h).clamp(0.0, 1.0) * 0.22;
-                let rx_l = r * 0.84 * flare;
+                let cy = h * 0.44;
+                let h_u = ((fy - h * 0.18) / (h * 0.68)).clamp(0.0, 1.0);
+                let flare = 0.88 + h_u * 0.22;
+                let rx_l = r * 0.82 * flare;
                 let rz_l = r * 0.84 * flare;
-                let cy = h * 0.22;
-                let e = (fx / rx_l).powi(2) + ((fy - cy) / (h * 0.42)).powi(2) + (fz / rz_l).powi(2);
-                if e <= 1.0 && fy >= -h * 0.04 {
-                    // Don't fill right inside the lower face cavity
-                    if fz > r * 0.34 && fy < h * 0.05 && fx.abs() < r * 0.46 { continue; }
-                    let t = ((fy + h * 0.04) / (h * 0.64)).clamp(0.0, 1.0);
-                    let rgb = lerp3(c_root, c2, t * 0.9);
+                let e = (fx / rx_l).powi(2) + ((fy - cy) / (h * 0.40)).powi(2) + (fz / rz_l).powi(2);
+                if e <= 1.0 && fy >= h * 0.10 {
+                    // Arched forehead hairline cutout (higher in center, curves softly down at temples!)
+                    let arch = (1.0 - (fx / (r * 0.66)).powi(2)).clamp(0.0, 1.0);
+                    let cut_y = h * (0.20 + 0.14 * arch);
+                    if fz > r * 0.08 && fy < cut_y && fx.abs() < r * 0.64 { continue; }
+                    let rgb = lerp3(c_root, c_body, 0.22 + h_u * 0.68);
                     put(&mut cells, Vec3::new(fx, fy, fz), rgb, true);
                 }
             }
         }
     }
 
-    // Helper to voxelize a crisp tapered spiky voxel tuft
-    let mut emit_spike = |origin: Vec3, dir: Vec3, len: f32, base_rad: f32, tip_bright: f32| {
+    // Crisp FAT-BASED chunky stepped PYRAMIDAL voxel hair clump + STRONG cool silver-white moonlight rim on crown silhouette!
+    let c_moon_rim = [0.94f32, 0.88, 0.98];
+    let mut emit_spike = |origin: Vec3, dir: Vec3, len: f32, base_rad: f32| {
         let d = dir.norm();
-        let steps = ((len / (vox * 0.48)).ceil() as usize).clamp(5, 36);
+        let steps = ((len / (vox * 0.48)).ceil() as usize).clamp(6, 32);
         let up_ref = if d.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
         let side = d.cross(up_ref).norm();
         let perp = side.cross(d).norm();
+        // Crisp cool silver-white moonlight catching top-right, top-center & top-left outer crown tips!
+        let rim_k = (d.x.abs() * 0.52 + d.x.max(0.0) * 0.38 + d.y.max(0.0) * 0.78 - d.z.max(0.0) * 0.40).clamp(0.0, 1.0);
         for si in 0..=steps {
             let t = si as f32 / steps as f32;
-            let rad = base_rad * (1.0 - t.powf(0.88)).max(0.0);
+            let rad = base_rad * (1.0 - t.powf(1.18)).max(0.0);
             let center = origin + d * (t * len);
             let rn = (rad / vox).ceil() as i32;
-            let rgb = if t < 0.35 {
-                lerp3(c_root, c2, t / 0.35)
-            } else {
-                lerp3(c2, c1, ((t - 0.35) / 0.65 * tip_bright).clamp(0.0, 1.0))
-            };
+            let mut rgb = lerp3(c_root, c_body, (0.08 + t * 0.90).clamp(0.0, 1.0));
+            if t > 0.52 && rim_k > 0.34 {
+                let rk = ((t - 0.52) / 0.48).powf(0.85) * ((rim_k - 0.34) / 0.66);
+                rgb = lerp3(rgb, c_moon_rim, (rk * 0.92).clamp(0.0, 0.92));
+            }
             for du in -rn..=rn {
                 for dv in -rn..=rn {
-                    let df = ((du * du + dv * dv) as f32).sqrt() * vox;
-                    if df <= rad + vox * 0.30 {
+                    let df = (du.abs().max(dv.abs()) as f32 * 0.62 + ((du * du + dv * dv) as f32).sqrt() * 0.38) * vox;
+                    if df <= rad + vox * 0.18 {
                         let p = center + side * (du as f32 * vox) + perp * (dv as f32 * vox);
                         put(&mut cells, p, rgb, true);
                     }
@@ -221,51 +241,72 @@ pub fn make_vox_hair(params: &[String]) -> Mesh {
         }
     };
 
-    // 3. Radiating spiky voxel tufts covering wide rounded dome (full outer halo silhouette!)
+    // 3. Bold sculpted crown starburst: ~28 FAT wide-based pyramidal voxel clumps (2:1 proportion, deep plum valleys!)
     let golden = PI * (3.0 - 5.0f32.sqrt());
     for i in 0..spikes {
         let s = seed.wrapping_mul(1664525).wrapping_add(i.wrapping_mul(1013904223) + 19);
         let u = (i as f32 + 0.5) / spikes as f32;
-        let elev = lerp_f32(-0.14, 1.38, u.powf(0.76)) + (hash_u32(s + 1) - 0.5) * 0.14;
-        let az = i as f32 * golden + (hash_u32(s + 2) - 0.5) * 0.22;
+        let elev = lerp_f32(0.12, 1.38, u.powf(0.84)) + (hash_u32(s + 1) - 0.5) * 0.10;
+        let az = i as f32 * golden + (hash_u32(s + 2) - 0.5) * 0.14;
         let dir = Vec3::new(elev.cos() * az.cos(), elev.sin(), elev.cos() * az.sin()).norm();
 
-        // Seamless front transition: angle front-lower crown spikes forward-outward into bangs (ZERO horizontal belt seam!)
-        let is_front_brow = dir.z > 0.38 && dir.y < 0.28;
+        let spike_dir = Vec3::new(dir.x * 1.08, (dir.y + 0.38).max(0.20), dir.z * 0.96).norm();
         let origin = Vec3::new(
-            dir.x * r * 0.66,
-            h * 0.20 + dir.y * h * 0.32,
-            dir.z * r * 0.66,
+            dir.x * r * 0.54,
+            h * 0.42 + dir.y * h * 0.24,
+            dir.z * r * 0.54,
         );
-        let spike_dir = if is_front_brow {
-            let brow_t = ((0.28 - dir.y) / 0.42).clamp(0.0, 1.0);
-            Vec3::new(dir.x * 1.05, lerp_f32(0.22, -0.42, brow_t), dir.z * 1.05).norm()
-        } else {
-            Vec3::new(dir.x * 1.15, (dir.y + 0.24).max(-0.08), dir.z * 1.10).norm()
-        };
-        let len = if is_front_brow {
-            r * (0.34 + hash_u32(s + 4) * 0.22)
-        } else {
-            r * (0.44 + hash_u32(s + 4) * 0.38) * (0.92 + 0.16 * dir.y.max(0.0))
-        };
-        let base_rad = r * (0.135 + hash_u32(s + 5) * 0.085);
-        emit_spike(origin, spike_dir, len, base_rad, 0.88 + hash_u32(s + 6) * 0.22);
+        // Chunky 2:1 pyramid ratio: fat base (`0.25..0.32*r`) + compact bold height (`0.42..0.64*r`)!
+        let len = r * (0.42 + hash_u32(s + 4) * 0.24) * (0.94 + 0.14 * dir.y.max(0.0));
+        let base_rad = r * (0.24 + hash_u32(s + 5) * 0.08);
+        emit_spike(origin, spike_dir, len, base_rad);
     }
 
-    // 4. Layered Chunky Pink Voxel Forehead Bangs nested seamlessly inside the front crown spikes!
-    let bang_count = 15usize;
-    for bi in 0..bang_count {
-        let s = seed.wrapping_mul(2654435761).wrapping_add(bi as u32 * 97531 + 7);
-        let frac = (bi as f32 / (bang_count - 1) as f32) * 2.0 - 1.0;
-        let ang = frac * 1.10;
-        let bx = ang.sin() * r * 0.56;
-        let bz = ang.cos() * r * 0.58;
-        let by = h * (0.20 + (1.0 - frac.abs()) * 0.08);
-        let droop = -0.52 - (1.0 - frac.abs()) * 0.22 + (hash_u32(s + 1) - 0.5) * 0.14;
-        let bdir = Vec3::new(ang.sin() * 0.52 + (hash_u32(s + 2) - 0.5) * 0.12, droop, ang.cos() * 0.82).norm();
-        let blen = r * (0.36 + hash_u32(s + 3) * 0.16) * (0.88 + 0.18 * frac.abs());
-        let brad = r * (0.145 + hash_u32(s + 4) * 0.045);
-        emit_spike(Vec3::new(bx, by, bz), bdir, blen, brad, 0.96);
+    // 4. Sculpted side-crown volume spikes framing right & left temples cleanly (zero bald dome, zero ear icicle!)
+    let temple_specs: [(f32, f32, f32, f32); 6] = [
+        (-0.92, 0.30, 0.42, 0.22),
+        (-0.78, 0.50, 0.46, 0.23),
+        (0.76, 0.30, 0.44, 0.23),
+        (0.92, 0.44, 0.48, 0.24),
+        (1.04, 0.24, 0.42, 0.21),
+        (0.54, 0.62, 0.46, 0.23),
+    ];
+    for &(tx, ty, lk, rk) in &temple_specs {
+        let origin = Vec3::new(tx * r * 0.60, h * (0.30 + ty * 0.22), r * 0.24);
+        let dir = Vec3::new(tx * 0.85, 0.36 + ty * 0.28, 0.32).norm();
+        emit_spike(origin, dir, r * lk, r * rk);
+    }
+
+    // Break any flat brow slab with 3 sculpted forward-swept frontal spiky tufts right above the bang line!
+    let brow_tufts: [(f32, f32, f32, f32); 3] = [
+        (-0.42, 0.42, 0.36, 0.17),
+        (-0.08, 0.46, 0.38, 0.18),
+        (0.32, 0.44, 0.36, 0.17),
+    ];
+    for &(bx, by, lk, rk) in &brow_tufts {
+        let origin = Vec3::new(bx * r * 0.72, h * by, r * 0.52);
+        let dir = Vec3::new(bx * 0.45, 0.32, 0.84).norm();
+        emit_spike(origin, dir, r * lk, r * rk);
+    }
+
+    // 5. Seven individual tapered jagged forehead bangs draping DOWN from arched hairline JUST to upper eyebrow line!
+    // Breaks the straight horizontal hairline shelf 100% while leaving 100% of eyes & brows crisp & unobstructed!
+    let bang_specs: [(f32, f32, f32); 7] = [
+        (-0.72, 0.34, 0.14),
+        (-0.46, 0.40, 0.16),
+        (-0.20, 0.35, 0.14),
+        (0.04, 0.42, 0.16),
+        (0.28, 0.36, 0.15),
+        (0.52, 0.41, 0.16),
+        (0.76, 0.36, 0.14),
+    ];
+    for (bi, &(frac, len_k, rad_k)) in bang_specs.iter().enumerate() {
+        let ang = frac * 0.90;
+        let bx = ang.sin() * r * 0.58;
+        let bz = ang.cos() * r * 0.60;
+        let by = h * (0.37 + (bi % 2) as f32 * 0.03);
+        let bdir = Vec3::new(ang.sin() * 0.20, -0.84 - (bi % 2) as f32 * 0.06, ang.cos() * 0.54).norm();
+        emit_spike(Vec3::new(bx, by, bz), bdir, r * len_k, r * rad_k);
     }
 
     build_voxel_mesh_from_cells(
@@ -276,62 +317,68 @@ pub fn make_vox_hair(params: &[String]) -> Mesh {
             jitter,
             seed,
             solid_fill: false,
-            greedy: bevel <= 1e-4,
+            greedy: false,
             bevel,
-            max_cells: 110_000,
+            max_cells: 120_000,
         },
         None,
     )
 }
 
-/// Multi-story traditional Japanese voxel shrine/pagoda with dark curved roofs & fine shoji lattice windows.
-/// DSL: `vox_pagoda <id> floors=3 w=14 d=7 h=10 vox=0.26 wall=#1b1720 roof=#141a28 wood=#241816 glow=#d67d2e glow_i=1.35`
+/// Authentic varied multi-story Japanese voxel shrine/pagoda (ZERO uniform apartment checkerboard!).
+/// Varied room bays, recessed wooden shoji muntins, dark shadowed rooms, mossy weathered stone & sweeping upturned eaves.
 pub fn make_vox_pagoda(params: &[String]) -> Mesh {
     let floors = param_f(params, &["floors", "tiers", "stories"], 3.0).round().clamp(1.0, 5.0) as i32;
-    let width = param_f(params, &["w", "width"], 13.0).clamp(4.0, 40.0);
+    let width = param_f(params, &["w", "width"], 15.0).clamp(4.0, 40.0);
     let depth = param_f(params, &["d", "depth"], 7.0).clamp(3.0, 30.0);
-    let height = param_f(params, &["h", "height"], 9.5).clamp(3.0, 36.0);
-    let vox = param_f(params, &["vox", "cell"], 0.26).clamp(0.08, 1.0);
+    let height = param_f(params, &["h", "height"], 8.5).clamp(3.0, 36.0);
+    let vox = param_f(params, &["vox", "cell"], 0.22).clamp(0.08, 1.0);
     let seed = param_f(params, &["seed"], 13.0).round() as u32;
-    let glow_power = param_f(params, &["glow_i", "ei", "em"], 1.25).clamp(0.2, 6.0);
+    let glow_power = param_f(params, &["glow_i", "ei", "em"], 1.10).clamp(0.2, 6.0);
 
-    let c_wall = hex_to_rgb_f32(param_s(params, &["wall", "c1"]).unwrap_or("#1b1720"));
-    let c_roof = hex_to_rgb_f32(param_s(params, &["roof", "c2"]).unwrap_or("#141b2a"));
-    let c_wood = hex_to_rgb_f32(param_s(params, &["wood", "c3"]).unwrap_or("#221716"));
-    let c_glow = hex_to_rgb_f32(param_s(params, &["glow", "win", "c4"]).unwrap_or("#d47c2e"));
+    let c_wall = hex_to_rgb_f32(param_s(params, &["wall", "c1"]).unwrap_or("#2e303a"));
+    let c_stone = hex_to_rgb_f32("#3c3b42");
+    let c_moss = hex_to_rgb_f32("#262f2a");
+    let c_roof = hex_to_rgb_f32(param_s(params, &["roof", "c2"]).unwrap_or("#28344a"));
+    let c_wood = hex_to_rgb_f32(param_s(params, &["wood", "c3"]).unwrap_or("#221b18"));
+    let c_glow = hex_to_rgb_f32(param_s(params, &["glow", "win", "c4"]).unwrap_or("#f2c47c"));
 
     let mut cells: HashMap<(i32, i32, i32), (VoxelCell, f32)> = HashMap::new();
     let mut set_cell = |ix: i32, iy: i32, iz: i32, rgb: [f32; 3], em_boost: f32| {
         cells.insert(
             (ix, iy, iz),
             (
-                VoxelCell { rgb, rough: if em_boost > 0.01 { 0.35 } else { 0.84 }, metal: 0.06, is_emissive: em_boost > 0.01 },
+                VoxelCell { rgb, rough: if em_boost > 0.01 { 0.35 } else { 0.82 }, metal: 0.06, is_emissive: em_boost > 0.01 },
                 em_boost,
             ),
         );
     };
 
-    let base_hw = ((width * 0.5) / vox).round().max(6.0) as i32;
-    let base_hd = ((depth * 0.5) / vox).round().max(4.0) as i32;
-    let floor_h = ((height / floors as f32) / vox).round().max(7.0) as i32;
+    let base_hw = ((width * 0.5) / vox).round().max(8.0) as i32;
+    let base_hd = ((depth * 0.5) / vox).round().max(5.0) as i32;
+    let floor_h = ((height / floors as f32) / vox).round().max(10.0) as i32;
 
     for fl in 0..floors {
-        let shrink = (fl * 2).min(base_hw / 3);
-        let hw = (base_hw - shrink).max(5);
+        let shrink = (fl * 3).min(base_hw / 3);
+        let hw = (base_hw - shrink).max(6);
         let hd = (base_hd - (fl * 1).min(base_hd / 3)).max(4);
         let y0 = fl * floor_h;
-        let wall_h = (floor_h - 2).max(5);
+        let wall_h = (floor_h - 3).max(7);
 
-        // 1. Dark timber veranda / balcony rim & pillars
-        for ix in -(hw + 1)..=(hw + 1) {
-            for iz in -(hd + 1)..=(hd + 1) {
-                if ix.abs() == hw + 1 || iz.abs() == hd + 1 || fl == 0 {
+        // 1. Recessed timber balcony & projecting veranda railing!
+        for ix in -(hw + 2)..=(hw + 2) {
+            for iz in -(hd + 2)..=(hd + 2) {
+                let rim = ix.abs() >= hw + 1 || iz.abs() >= hd + 1;
+                if rim || fl == 0 {
                     set_cell(ix, y0, iz, c_wood, 0.0);
+                    if fl > 0 && (ix.abs() == hw + 2 || iz.abs() == hd + 2) && ((ix + iz).abs() % 3 != 0) {
+                        set_cell(ix, y0 + 1, iz, c_wood, 0.0);
+                    }
                 }
             }
         }
 
-        // 2. Perimeter walls: dark weathered timber & stone with fine shoji lattice grids!
+        // 2. Varied traditional facade: asymmetric room widths, recessed shoji lattices, dark unlit rooms & mossy stone!
         for iy in (y0 + 1)..=(y0 + wall_h) {
             let ly = iy - y0;
             for ix in -hw..=hw {
@@ -341,77 +388,100 @@ pub fn make_vox_pagoda(params: &[String]) -> Mesh {
                     if !on_x && !on_z { continue; }
 
                     let is_corner = on_x && on_z;
-                    let is_beam_y = ly == 1 || ly == 2 || ly == wall_h;
+                    let is_beam_y = ly == 1 || ly == wall_h;
                     let span_coord = if on_z { ix } else { iz };
-                    let is_pillar = (span_coord.abs() % 6) == 0 || (span_coord.abs() % 6) == 1;
+                    let bay_w = if fl == 0 { 8 } else if fl == 1 { 7 } else { 6 };
+                    let shifted = span_coord + 210 + fl * 3;
+                    let bay_id = (shifted / bay_w) as u32;
+                    let lx = shifted % bay_w;
+                    let is_pillar = lx == 0;
 
                     if is_corner || is_beam_y || is_pillar {
                         set_cell(ix, iy, iz, c_wood, 0.0);
-                    } else if ly >= 3 && ly <= wall_h - 1 {
-                        let bay_id = ((span_coord + 120) / 6) as u32;
-                        let h_bay = hash_u32(seed.wrapping_mul(73) ^ (fl as u32 * 31) ^ (bay_id * 97) ^ if on_z { 17 } else { 53 });
-                        let local_x = (span_coord + 120) % 6;
-                        // Fine dark wood shoji lattice mullions (vertical & horizontal crossbars!)
-                        let is_mullion = local_x == 3 || (ly % 2 == 0);
-                        if is_mullion {
-                            set_cell(ix, iy, iz, c_wood, 0.0);
-                        } else if h_bay > 0.36 {
-                            // Warm cream-amber multi-pane shoji lantern glow (varied brightness, zero neon orange!)
-                            let h_pane = hash_u32(seed ^ (ix as u32 * 19) ^ (iy as u32 * 43) ^ (iz as u32 * 11));
-                            let warmth = 0.32 + 0.68 * h_pane;
-                            let pane_rgb = [
-                                (c_glow[0] * (0.78 + 0.22 * h_pane)).min(1.0),
-                                (c_glow[1] * (0.72 + 0.28 * h_pane)).min(0.95),
-                                (c_glow[2] * (0.62 + 0.36 * h_pane)).min(0.84),
-                            ];
-                            let em_k = glow_power * warmth * if fl == 0 { 0.88 } else { 1.0 };
-                            set_cell(ix, iy, iz, pane_rgb, em_k);
-                        } else {
-                            set_cell(ix, iy, iz, c_wall, 0.0);
+                        // Projecting exterior timber columns & bracket struts for deep 3D architectural relief!
+                        if (is_corner || is_pillar) && (ly >= wall_h - 2 || fl == 0) {
+                            let bx = if on_x { ix + ix.signum() } else { ix };
+                            let bz = if on_z { iz + iz.signum() } else { iz };
+                            set_cell(bx, iy, bz, c_wood, 0.0);
                         }
                     } else {
-                        set_cell(ix, iy, iz, c_wall, 0.0);
+                        let h_bay = hash_u32(seed.wrapping_mul(73) ^ (fl as u32 * 41) ^ (bay_id * 113) ^ if on_z { 19 } else { 59 });
+                        let win_bot = if fl == 0 { 2 } else { 2 };
+                        let win_top = wall_h - 1;
+                        let in_win = ly >= win_bot && ly <= win_top && lx >= 1 && lx <= bay_w - 1;
+                        let lit_thresh = if fl == 0 { 0.18 } else if fl == 1 { 0.24 } else { 0.28 };
+
+                        if in_win && h_bay > lit_thresh {
+                            // Crisp traditional wooden shoji muntin cross (flush glowing panes -> visible at oblique angles!)
+                            let is_bar = (lx == bay_w / 2) || (ly == (win_bot + win_top) / 2);
+                            if is_bar {
+                                set_cell(ix, iy, iz, c_wood, 0.0);
+                            } else {
+                                let h_pane = hash_u32(seed ^ (ix as u32 * 23) ^ (iy as u32 * 47) ^ (iz as u32 * 13));
+                                let warmth = (0.45 + 0.65 * h_bay) * (0.58 + 0.52 * h_pane);
+                                let pane_rgb = [
+                                    (c_glow[0] * (0.82 + 0.22 * h_pane)).min(1.0),
+                                    (c_glow[1] * (0.68 + 0.28 * h_pane)).min(0.95),
+                                    (c_glow[2] * (0.46 + 0.34 * h_pane)).min(0.80),
+                                ];
+                                set_cell(ix, iy, iz, pane_rgb, glow_power * warmth);
+                            }
+                        } else {
+                            // Weathered mossy dark stone & aged timber blocks with subtle relief depth
+                            let hn = hash_u32((ix as u32 * 37) ^ (iy as u32 * 89) ^ (iz as u32 * 17) ^ seed);
+                            let base_c = if hn > 0.70 { c_stone } else if hn < 0.26 { c_moss } else { c_wall };
+                            let v_k = 0.65 + 0.45 * hn;
+                            set_cell(ix, iy, iz, [base_c[0] * v_k, base_c[1] * v_k, base_c[2] * v_k], 0.0);
+                        }
                     }
                 }
             }
         }
 
-        // 3. Broad sweeping dark-slate tiled pagoda roofs with dramatic upturned eaves catching moonlight!
+        // 3. Dramatic sweeping upturned Japanese tiled pagoda eaves (visible curved corners & dark rafters!)
         let roof_y0 = y0 + wall_h + 1;
-        let roof_steps = if fl == floors - 1 { 5 } else { 3 };
-        let overhang = 5i32;
+        let roof_steps = if fl == floors - 1 { 6 } else { 4 };
+        let overhang = 6i32;
         for rs in 0..roof_steps {
             let rw = hw + overhang - rs * 2;
             let rd = hd + overhang - rs;
-            if rw < 2 || rd < 1 { break; }
+            if rw < 3 || rd < 2 { break; }
             for ix in -rw..=rw {
                 for iz in -rd..=rd {
                     let edge_x = ix.abs() >= rw - 1;
                     let edge_z = iz.abs() >= rd - 1;
                     let is_top_cap = rs == roof_steps - 1;
                     if !edge_x && !edge_z && !is_top_cap { continue; }
-                    let corner_lift = if rs == 0 && ix.abs() >= rw - 2 && iz.abs() >= rd - 2 {
-                        if ix.abs() == rw && iz.abs() == rd { 2 } else { 1 }
-                    } else {
-                        0
-                    };
+                    // Sweeping gracefully upturned pagoda corners across outer 6 voxels!
+                    let dx_e = (ix.abs() - (rw - 6)).max(0) as f32 / 6.0;
+                    let dz_e = (iz.abs() - (rd - 5)).max(0) as f32 / 5.0;
+                    let curve = (dx_e * dx_e * 0.65 + dz_e * dz_e * 0.55 + dx_e * dz_e * 1.1).clamp(0.0, 2.0);
+                    let corner_lift = if rs <= 2 { (curve * 2.2).round() as i32 } else { 0 };
                     let ry = roof_y0 + rs + corner_lift;
-                    let tile_shade = if (ix + iz) & 1 == 0 { 1.14 } else { 0.86 };
+                    let rib = if (ix & 1) == 0 { 1.24 } else { 0.76 };
                     let r_rgb = [
-                        (c_roof[0] * tile_shade).min(1.0),
-                        (c_roof[1] * tile_shade).min(1.0),
-                        (c_roof[2] * tile_shade * 1.16).min(1.0),
+                        (c_roof[0] * rib).min(1.0),
+                        (c_roof[1] * rib).min(1.0),
+                        (c_roof[2] * rib * 1.16).min(1.0),
                     ];
                     set_cell(ix, ry, iz, r_rgb, 0.0);
+                    // Underside timber rafter lip along bottom eaves
+                    if rs == 0 && (edge_x || edge_z) {
+                        set_cell(ix, ry - 1, iz, c_wood, 0.0);
+                    }
                 }
             }
         }
         if fl == floors - 1 {
             let ridge_y = roof_y0 + roof_steps;
-            let ridge_w = (hw - 2).max(3);
+            let ridge_w = (hw - 1).max(4);
             for ix in -ridge_w..=ridge_w {
-                let lift = if ix.abs() >= ridge_w - 1 { 1 } else { 0 };
-                set_cell(ix, ridge_y + lift, 0, c_roof, 0.0);
+                let d_end = (ix.abs() - (ridge_w - 3)).max(0);
+                // Smooth 1-voxel stepped corner finial (ZERO floating detached sky voxels!)
+                let lift = d_end.min(2);
+                for ly in 0..=lift {
+                    set_cell(ix, ridge_y + ly, 0, [c_roof[0] * 1.26, c_roof[1] * 1.30, c_roof[2] * 1.42], 0.0);
+                }
             }
         }
     }
@@ -425,8 +495,8 @@ pub fn make_vox_pagoda(params: &[String]) -> Mesh {
         &base_cells,
         VoxelMergeOpts {
             cell_size: vox,
-            ao_strength: 0.64,
-            jitter: 0.10,
+            ao_strength: 0.66,
+            jitter: 0.12,
             seed,
             solid_fill: false,
             greedy: false,

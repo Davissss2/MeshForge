@@ -16,57 +16,195 @@ fn q3(p: [f32; 3], scale: f32) -> (i32, i32, i32) {
     ((p[0] * scale).round() as i32, (p[1] * scale).round() as i32, (p[2] * scale).round() as i32)
 }
 
-/// Multi-segment rounded hard-surface bevel: applies crease bevel + controlled chamfer rounding + weighted normals.
+/// Multi-segment rounded hard-surface bevel: delegates to smooth mitered circular-arc profile bevel + weighted normals.
 pub fn bevel_round(mesh: &mut Mesh, width: f32, segments: u32, crease_deg: f32) {
-    let segs = segments.clamp(1, 4);
-    if segs == 1 {
-        super::bevel::bevel_mesh_edges(mesh, width, crease_deg);
-        super::bevel::compute_weighted_normals(mesh, crease_deg.max(38.0));
-        return;
-    }
-    // Progressive multi-tier bevel: outer chamfer + inner sub-chamfers create clean rounded profile without shrinking flats
-    let w0 = width * 0.65;
-    super::bevel::bevel_mesh_edges(mesh, w0, crease_deg);
-    let mut step_w = width * 0.35 / (segs - 1) as f32;
-    let mut deg = (crease_deg * 0.65).max(16.0);
-    for _ in 1..segs {
-        super::bevel::bevel_mesh_edges(mesh, step_w.max(0.002), deg);
-        step_w *= 0.6;
-        deg = (deg * 0.72).max(14.0);
-    }
-    super::bevel::compute_weighted_normals(mesh, 42.0);
+    super::bevel::bevel_mesh_edges_round(mesh, width, segments, crease_deg);
 }
 
-/// Cuts a recessed hard-surface panel groove along an axis plane (`x`, `y`, or `z` at `coord`).
-/// Automatically subdivides nearby vertices if sparse and indents vertices inside the groove band along inward normal.
-pub fn panel_cut(mesh: &mut Mesh, axis: &str, coord: f32, width: f32, depth: f32) {
-    if mesh.positions.is_empty() { return; }
-    let ax = match axis { "x" => 0, "z" => 2, _ => 1 };
-    let half_w = width.abs().max(0.005) * 0.5;
-    let d = depth.clamp(-0.25, 0.25);
+/// Splits all triangles straddling the axis-aligned plane `p[ax] == plane_c` cleanly,
+/// caching edge-intersection vertices so adjacent faces remain watertight with zero T-junctions.
+fn slice_mesh_by_axis_plane(mesh: &mut Mesh, ax: usize, plane_c: f32) {
+    if mesh.indices.len() < 3 { return; }
+    let eps = 1e-5f32;
+    let has_col = mesh.colors.len() == mesh.positions.len();
+    let mut out_pos = mesh.positions.clone();
+    let mut out_nrm = mesh.normals.clone();
+    if out_nrm.len() != out_pos.len() {
+        out_nrm.resize(out_pos.len(), [0.0, 1.0, 0.0]);
+    }
+    let mut out_uv = mesh.uvs.clone();
+    if out_uv.len() != out_pos.len() {
+        out_uv.resize(out_pos.len(), [0.0, 0.0]);
+    }
+    let mut out_col = if has_col { mesh.colors.clone() } else { Vec::new() };
+    let mut out_idx: Vec<u32> = Vec::with_capacity(mesh.indices.len() + 64);
+    let mut split_cache: HashMap<(u32, u32), u32> = HashMap::new();
 
-    // Ensure enough density across groove band if coarse
-    let (mn, mx) = mesh.bounds();
-    let span = (mx - mn).to_arr()[ax].max(1e-3);
-    if mesh.positions.len() < 256 && half_w < span * 0.15 {
-        mesh.subdivide_smooth_ex(0.0, true);
-    }
-    if mesh.normals.len() != mesh.positions.len() {
-        mesh.compute_smooth_normals();
-    }
-    for i in 0..mesh.positions.len() {
-        let dist = (mesh.positions[i][ax] - coord).abs();
-        if dist < half_w {
-            let u = 1.0 - (dist / half_w);
-            // Smooth V/U channel profile
-            let profile = u * u * (3.0 - 2.0 * u);
-            let n = Vec3::from_arr(mesh.normals[i]);
-            mesh.positions[i][0] -= n.x * d * profile;
-            mesh.positions[i][1] -= n.y * d * profile;
-            mesh.positions[i][2] -= n.z * d * profile;
+    for tri in mesh.indices.chunks_exact(3) {
+        let idx = [tri[0], tri[1], tri[2]];
+        let i0 = idx[0] as usize;
+        let i1 = idx[1] as usize;
+        let i2 = idx[2] as usize;
+        if i0 >= out_pos.len() || i1 >= out_pos.len() || i2 >= out_pos.len() { continue; }
+        let s = [
+            out_pos[i0][ax] - plane_c,
+            out_pos[i1][ax] - plane_c,
+            out_pos[i2][ax] - plane_c,
+        ];
+        let cls = [
+            if s[0] < -eps { -1i8 } else if s[0] > eps { 1 } else { 0 },
+            if s[1] < -eps { -1i8 } else if s[1] > eps { 1 } else { 0 },
+            if s[2] < -eps { -1i8 } else if s[2] > eps { 1 } else { 0 },
+        ];
+        let has_neg = cls[0] < 0 || cls[1] < 0 || cls[2] < 0;
+        let has_pos = cls[0] > 0 || cls[1] > 0 || cls[2] > 0;
+        if !has_neg || !has_pos {
+            out_idx.extend_from_slice(&idx);
+            continue;
+        }
+
+        let mut neg_poly = [0u32; 4];
+        let mut pos_poly = [0u32; 4];
+        let mut n_neg = 0usize;
+        let mut n_pos = 0usize;
+
+        for k in 0..3 {
+            let kn = (k + 1) % 3;
+            let vi = idx[k];
+            let vj = idx[kn];
+            if cls[k] <= 0 && n_neg < 4 {
+                neg_poly[n_neg] = vi;
+                n_neg += 1;
+            }
+            if cls[k] >= 0 && n_pos < 4 {
+                pos_poly[n_pos] = vi;
+                n_pos += 1;
+            }
+            if cls[k] * cls[kn] < 0 {
+                let (lo, hi) = if vi < vj { (vi, vj) } else { (vj, vi) };
+                let mid = *split_cache.entry((lo, hi)).or_insert_with(|| {
+                    let u = lo as usize;
+                    let v = hi as usize;
+                    let su = out_pos[u][ax] - plane_c;
+                    let sv = out_pos[v][ax] - plane_c;
+                    let t = (su / (su - sv)).clamp(0.0, 1.0);
+                    let mut ip = [
+                        out_pos[u][0] + (out_pos[v][0] - out_pos[u][0]) * t,
+                        out_pos[u][1] + (out_pos[v][1] - out_pos[u][1]) * t,
+                        out_pos[u][2] + (out_pos[v][2] - out_pos[u][2]) * t,
+                    ];
+                    ip[ax] = plane_c;
+                    let nu = Vec3::from_arr(out_nrm[u]);
+                    let nv = Vec3::from_arr(out_nrm[v]);
+                    let inrm = (nu * (1.0 - t) + nv * t).norm().to_arr();
+                    let iuv = [
+                        out_uv[u][0] + (out_uv[v][0] - out_uv[u][0]) * t,
+                        out_uv[u][1] + (out_uv[v][1] - out_uv[u][1]) * t,
+                    ];
+                    let new_id = out_pos.len() as u32;
+                    out_pos.push(ip);
+                    out_nrm.push(inrm);
+                    out_uv.push(iuv);
+                    if has_col {
+                        let cu = out_col[u];
+                        let cv = out_col[v];
+                        out_col.push([
+                            cu[0] + (cv[0] - cu[0]) * t,
+                            cu[1] + (cv[1] - cu[1]) * t,
+                            cu[2] + (cv[2] - cu[2]) * t,
+                            cu[3] + (cv[3] - cu[3]) * t,
+                        ]);
+                    }
+                    new_id
+                });
+                if n_neg < 4 { neg_poly[n_neg] = mid; n_neg += 1; }
+                if n_pos < 4 { pos_poly[n_pos] = mid; n_pos += 1; }
+            }
+        }
+
+        if n_neg >= 3 {
+            out_idx.extend_from_slice(&[neg_poly[0], neg_poly[1], neg_poly[2]]);
+            if n_neg == 4 {
+                out_idx.extend_from_slice(&[neg_poly[0], neg_poly[2], neg_poly[3]]);
+            }
+        }
+        if n_pos >= 3 {
+            out_idx.extend_from_slice(&[pos_poly[0], pos_poly[1], pos_poly[2]]);
+            if n_pos == 4 {
+                out_idx.extend_from_slice(&[pos_poly[0], pos_poly[2], pos_poly[3]]);
+            }
         }
     }
-    super::bevel::compute_weighted_normals(mesh, 36.0);
+
+    mesh.positions = out_pos;
+    mesh.normals = out_nrm;
+    mesh.uvs = out_uv;
+    mesh.indices = out_idx;
+    if has_col {
+        mesh.colors = out_col;
+    }
+}
+
+/// Cuts a crisp recessed hard-surface panel groove along an axis plane (`x`, `y`, or `z` at `coord`).
+/// Performs true topology-cutting plane slicing along outer rims and inner floor walls so exact
+/// edge loops lie along the beveled groove walls with zero sawtooth artifacts.
+pub fn panel_cut(mesh: &mut Mesh, axis: &str, coord: f32, width: f32, depth: f32) {
+    if mesh.positions.is_empty() || mesh.indices.len() < 3 { return; }
+    let ax = match axis { "x" => 0, "z" => 2, _ => 1 };
+    let half_w = width.abs().max(0.004) * 0.5;
+    let inner_w = half_w * 0.55;
+    let d = depth.clamp(-0.25, 0.25);
+
+    let (mn, mx) = mesh.bounds();
+    if mx.to_arr()[ax] < coord - half_w || mn.to_arr()[ax] > coord + half_w {
+        return;
+    }
+
+    // Compute spatially-welded smooth surface normals before slicing so hard corners recess coherently without tearing
+    let mut welded_n: HashMap<(i32, i32, i32), Vec3> = HashMap::with_capacity(mesh.positions.len());
+    for tri in mesh.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= mesh.positions.len() || i1 >= mesh.positions.len() || i2 >= mesh.positions.len() { continue; }
+        let p0 = Vec3::from_arr(mesh.positions[i0]);
+        let p1 = Vec3::from_arr(mesh.positions[i1]);
+        let p2 = Vec3::from_arr(mesh.positions[i2]);
+        let fnrm = (p1 - p0).cross(p2 - p0);
+        for &vi in &[i0, i1, i2] {
+            let entry = welded_n.entry(q3(mesh.positions[vi], 2000.0)).or_insert(Vec3::ZERO);
+            *entry = *entry + fnrm;
+        }
+    }
+    mesh.normals.resize(mesh.positions.len(), [0.0, 1.0, 0.0]);
+    for i in 0..mesh.positions.len() {
+        let n = welded_n
+            .get(&q3(mesh.positions[i], 2000.0))
+            .copied()
+            .unwrap_or(Vec3::new(0.0, 1.0, 0.0));
+        mesh.normals[i] = if n.len_sq() > 1e-10 { n.norm().to_arr() } else { [0.0, 1.0, 0.0] };
+    }
+
+    // Slice exact edge loops along outer groove rims and inner beveled groove floor walls
+    for plane_c in [coord - half_w, coord - inner_w, coord + inner_w, coord + half_w] {
+        slice_mesh_by_axis_plane(mesh, ax, plane_c);
+    }
+
+    // Recess beveled groove wall & floor vertices smoothly along local welded normals
+    let wall_span = (half_w - inner_w).max(1e-5);
+    for i in 0..mesh.positions.len() {
+        let dist = (mesh.positions[i][ax] - coord).abs();
+        if dist < half_w - 1e-5 {
+            let factor = if dist <= inner_w + 1e-5 {
+                1.0
+            } else {
+                ((half_w - dist) / wall_span).clamp(0.0, 1.0)
+            };
+            let n = Vec3::from_arr(mesh.normals[i]).norm();
+            mesh.positions[i][0] -= n.x * d * factor;
+            mesh.positions[i][1] -= n.y * d * factor;
+            mesh.positions[i][2] -= n.z * d * factor;
+        }
+    }
+    super::bevel::compute_weighted_normals(mesh, 32.0);
 }
 
 /// Clips mesh to positive half-space (`p[ax] >= 0`), mirrors across `p[ax] = 0`, and welds center seam.

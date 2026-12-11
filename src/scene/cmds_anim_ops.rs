@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::anim::nla::NlaStrip;
 use crate::anim::ops::{
     additive_clip, apply_anim_physics, apply_overlap_and_life, bake_rig_clip, exaggerate_clip,
     loop_fix_clip, mirror_clip, retarget_clip, retime_clip, simplify_clip, smooth_clip,
@@ -11,6 +12,23 @@ use crate::anim::{resolve_semantic_bone, AnimClip};
 use crate::math::Vec3;
 use super::eval::{parse_scale3, parse_vec3};
 use super::SceneEngine;
+
+pub(super) fn parse_bezier_tangents(v: &str) -> Result<[f32; 4], String> {
+    let nums: Vec<f32> = v
+        .trim_matches(|c| c == '"' || c == '\'' || c == '(' || c == ')')
+        .split(',')
+        .filter_map(|s| s.trim().parse::<f32>().ok())
+        .collect();
+    if nums.len() < 4 {
+        return Err(format!("invalid tan='{}' (expected x1,y1,x2,y2)", v));
+    }
+    Ok([
+        nums[0].clamp(0.0, 1.0),
+        nums[1],
+        nums[2].clamp(0.0, 1.0),
+        nums[3],
+    ])
+}
 
 impl SceneEngine {
     /// Ultra-compact single-line multi-bone keyframe block:
@@ -35,6 +53,7 @@ impl SceneEngine {
         let bone_names: Vec<String> = rig.bones.iter().map(|b| b.name.clone()).collect();
 
         let mut ease = "smooth".to_string();
+        let mut tangents: Option<[f32; 4]> = None;
         let mut clip_name = self.state.timeline.active_clip.clone();
         let mut assignments: Vec<(String, String, [f32; 3])> = Vec::new();
         let mut events: Vec<(String, String)> = Vec::new();
@@ -57,6 +76,10 @@ impl SceneEngine {
             match kl.as_str() {
                 "ease" | "e" | "easing" => {
                     ease = rhs.trim_matches(|c| c == '"' || c == '\'').to_lowercase();
+                    continue;
+                }
+                "tan" | "tangent" | "tangents" | "bezier" => {
+                    tangents = Some(parse_bezier_tangents(rhs)?);
                     continue;
                 }
                 "clip" | "c" => {
@@ -118,6 +141,14 @@ impl SceneEngine {
         let clip = self.state.clips.entry(clip_name.clone()).or_insert_with(|| AnimClip::new(&clip_name, def_dur));
         for (tgt, prop, val) in assignments {
             clip.set_key(&tgt, &prop, t, val, &ease);
+            if let Some(tan) = tangents {
+                let p = prop.to_lowercase();
+                if let Some(tr) = clip.tracks.iter_mut().find(|tr| tr.target == tgt && tr.prop == p) {
+                    if let Some(k) = tr.keys.iter_mut().find(|k| (k.time - t.max(0.0)).abs() < 1e-4) {
+                        k.tangents = Some(tan);
+                    }
+                }
+            }
         }
         for (ename, earg) in events {
             clip.add_event(t, &ename, &earg);
@@ -424,5 +455,104 @@ impl SceneEngine {
             .ok_or_else(|| format!("clip '{}' not found", clip_name))?;
         let _summary = apply_anim_physics(&rig, clip, balance_com, ballistic, extract_root);
         Ok(())
+    }
+
+    /// Non-Linear Animation (NLA) strip timeline:
+    /// `nla add <name> <clip> t=<start>..<end> [mask=all|upper|lower] [w=1.0] [fade=0.15] [mode=override|add]`
+    /// `nla del <name>` | `nla clear`
+    pub(super) fn cmd_nla(&mut self, args: &[String]) -> Result<(), String> {
+        let sub = args
+            .first()
+            .ok_or("usage: nla add <name> <clip> t=<start>..<end> [mask=all|upper|lower] [w=1.0] [fade=0.15] [mode=override|add] | nla clear")?
+            .to_lowercase();
+        match sub.as_str() {
+            "clear" | "reset" => {
+                self.state.nla_strips.clear();
+                Ok(())
+            }
+            "del" | "rm" | "remove" => {
+                let name = args.get(1).ok_or("usage: nla del <name>")?;
+                self.state.nla_strips.retain(|s| s.name != *name);
+                Ok(())
+            }
+            "add" | "set" => {
+                let name = args
+                    .get(1)
+                    .ok_or("usage: nla add <name> <clip> t=<start>..<end> [mask=all|upper|lower] [w=1.0] [fade=0.15] [mode=override|add]")?
+                    .clone();
+                let clip_name = args.get(2).ok_or("missing clip name")?.clone();
+                let clip_dur = self
+                    .state
+                    .clips
+                    .get(&clip_name)
+                    .ok_or_else(|| format!("clip '{}' not found", clip_name))?
+                    .duration;
+                let mut start = 0.0f32;
+                let mut end = clip_dur.max(0.1);
+                let mut scale = 1.0f32;
+                let mut weight = 1.0f32;
+                let mut fade_in = 0.0f32;
+                let mut fade_out = 0.0f32;
+                let mut mask = "all".to_string();
+                let mut additive = false;
+                for tok in args.get(3..).unwrap_or(&[]) {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        match k.to_lowercase().as_str() {
+                            "t" | "time" | "range" => {
+                                let sep = if v.contains("..") { ".." } else { "," };
+                                if let Some((a, b)) = v.split_once(sep) {
+                                    start = a.parse::<f32>().unwrap_or(0.0).max(0.0);
+                                    end = b.parse::<f32>().unwrap_or(start + clip_dur).max(start + 0.01);
+                                }
+                            }
+                            "start" | "s" => start = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                            "end" | "e" => end = v.parse::<f32>().unwrap_or(end).max(0.01),
+                            "scale" | "speed" => scale = v.parse::<f32>().unwrap_or(1.0).clamp(0.05, 10.0),
+                            "w" | "weight" => weight = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 2.0),
+                            "fade" | "f" => {
+                                let fv = v.parse::<f32>().unwrap_or(0.15).max(0.0);
+                                fade_in = fv;
+                                fade_out = fv;
+                            }
+                            "fade_in" | "fi" => fade_in = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                            "fade_out" | "fo" => fade_out = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                            "mask" | "m" => mask = v.to_lowercase(),
+                            "mode" | "blend" => {
+                                additive = matches!(v.to_lowercase().as_str(), "add" | "additive" | "delta");
+                            }
+                            "add" | "additive" => {
+                                additive = v != "0" && !v.eq_ignore_ascii_case("false");
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if end <= start {
+                    end = start + clip_dur.max(0.1);
+                }
+                let strip = NlaStrip {
+                    name: name.clone(),
+                    clip: clip_name,
+                    start,
+                    end,
+                    scale,
+                    weight,
+                    fade_in,
+                    fade_out,
+                    mask,
+                    additive,
+                };
+                if let Some(ex) = self.state.nla_strips.iter_mut().find(|s| s.name == name) {
+                    *ex = strip;
+                } else {
+                    self.state.nla_strips.push(strip);
+                }
+                if end > self.state.timeline.duration {
+                    self.state.timeline.duration = end;
+                }
+                Ok(())
+            }
+            other => Err(format!("unknown nla subcommand '{}' (use add|del|clear)", other)),
+        }
     }
 }

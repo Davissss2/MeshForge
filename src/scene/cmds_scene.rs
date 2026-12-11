@@ -112,14 +112,27 @@ impl SceneEngine {
             }
         }
 
-        if !explicit_mat && matches!(kind_l.as_str(), "vox_hair" | "vox_pagoda" | "vox_shrine") {
+        if !explicit_mat && matches!(kind_l.as_str(), "vox_hair" | "vox_pagoda" | "vox_shrine" | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor") {
             let mat_id = format!("__vox_{}", id);
             let mut m = MaterialDef::default_mat(&mat_id);
             m.color = "#ffffff".into();
-            m.roughness = if kind_l == "vox_hair" { 0.60 } else { 0.78 };
-            m.metallic = 0.06;
-            m.bloom = if kind_l == "vox_hair" { 0.0 } else { 0.72 };
-            m.fresnel = if kind_l == "vox_hair" { 0.65 } else { 0.0 };
+            if matches!(kind_l.as_str(), "lego_leaf" | "brick_leaf") {
+                m.roughness = 0.28;
+                m.metallic = 0.0;
+                m.clearcoat = 0.45;
+                m.sss = 0.25;
+                m.bloom = 0.0;
+            } else if matches!(kind_l.as_str(), "lego_floor" | "brick_floor") {
+                m.roughness = 0.36;
+                m.metallic = 0.0;
+                m.clearcoat = 0.28;
+                m.bloom = 0.0;
+            } else {
+                m.roughness = if kind_l == "vox_hair" { 0.60 } else { 0.78 };
+                m.metallic = 0.06;
+                m.bloom = if kind_l == "vox_hair" { 0.0 } else { 0.72 };
+                m.fresnel = if kind_l == "vox_hair" { 0.65 } else { 0.0 };
+            }
             self.state.materials.insert(mat_id.clone(), m);
             material = mat_id;
             explicit_mat = true;
@@ -245,6 +258,8 @@ impl SceneEngine {
                     "o" | "opacity" => entry.opacity = v.parse::<f32>().unwrap_or(1.0).clamp(0.05, 1.0),
                     "cc" | "clearcoat" => entry.clearcoat = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
                     "sss" => entry.sss = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
+                    "sheen" | "sh" | "velvet" => entry.sheen = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
+                    "irid" | "iridescence" | "thin_film" => entry.iridescence = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
                     "tr" | "transmission" | "glass" => entry.transmission = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
                     "ior" => entry.ior = v.parse::<f32>().unwrap_or(1.5).clamp(1.0, 2.6),
                     "tex" | "texture" => {
@@ -367,6 +382,83 @@ impl SceneEngine {
         let spec = args.get(1).ok_or("missing modifier spec")?;
         let idxs = self.matching_indices(pat);
         if idxs.is_empty() { return Err("object not found".into()); }
+        let spec_low = spec.to_lowercase();
+        let is_cloth_spec = spec_low == "cloth"
+            || spec_low == "drape"
+            || spec_low.starts_with("cloth:")
+            || spec_low.starts_with("drape:");
+        let extra = args.get(2..).unwrap_or(&[]);
+        let has_cloth_opts = extra.iter().any(|tok| {
+            tok.split_once('=').map(|(k, _)| {
+                matches!(
+                    k.to_lowercase().as_str(),
+                    "pin" | "pins" | "pin_mode" | "collide" | "collider" | "steps" | "grav" | "gravity" | "stiff" | "stiffness"
+                )
+            }).unwrap_or(false)
+        });
+        if is_cloth_spec && (has_cloth_opts || !extra.is_empty()) {
+            let mut steps = 28usize;
+            let mut gravity = 9.8f32;
+            let mut stiffness = 0.85f32;
+            let mut pin_mode = "top".to_string();
+            let mut collide_id: Option<String> = None;
+            if let Some((_, raw_args)) = spec.split_once(':') {
+                let parts: Vec<f32> = raw_args.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if let Some(&s0) = parts.first() { stiffness = s0.clamp(0.05, 1.0); }
+                if let Some(&g1) = parts.get(1) { gravity = g1; }
+                if let Some(&st2) = parts.get(2) { steps = (st2.round() as usize).clamp(4, 120); }
+            }
+            for tok in extra {
+                if let Some((k, v)) = tok.split_once('=') {
+                    match k.to_lowercase().as_str() {
+                        "pin" | "pins" | "pin_mode" => pin_mode = v.to_lowercase(),
+                        "collide" | "collider" => {
+                            collide_id = if v == "none" || v == "-" { None } else { Some(v.to_string()) };
+                        }
+                        "steps" | "iter" | "n" => steps = v.parse::<usize>().unwrap_or(28).clamp(4, 120),
+                        "grav" | "gravity" | "g" => gravity = v.parse::<f32>().unwrap_or(9.8),
+                        "stiff" | "stiffness" | "k" => stiffness = v.parse::<f32>().unwrap_or(0.85).clamp(0.05, 1.0),
+                        _ => {}
+                    }
+                } else if tok.contains(',') {
+                    let parts: Vec<f32> = tok.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                    if let Some(&s0) = parts.first() { stiffness = s0.clamp(0.05, 1.0); }
+                    if let Some(&g1) = parts.get(1) { gravity = g1; }
+                    if let Some(&st2) = parts.get(2) { steps = (st2.round() as usize).clamp(4, 120); }
+                }
+            }
+            let collider_data = if let Some(ref cid) = collide_id {
+                let cobj = self
+                    .state
+                    .objects
+                    .iter()
+                    .find(|o| o.id == *cid)
+                    .cloned()
+                    .ok_or_else(|| format!("cloth collider object '{}' not found", cid))?;
+                let cmesh = self.get_object_mesh(&cobj);
+                let cwm = self.world_matrix(cid);
+                Some((cmesh, cwm))
+            } else {
+                None
+            };
+            for idx in idxs {
+                let obj_snap = self.state.objects[idx].clone();
+                let mut m = (*self.get_object_mesh(&obj_snap)).clone();
+                let cloth_wm = self.world_matrix(&obj_snap.id);
+                let col_ref = collider_data
+                    .as_ref()
+                    .map(|(cm, cwm)| (cm.as_ref(), cloth_wm.inverse().mul(*cwm)));
+                crate::mesh::simulate_cloth_pbd_with_collider(
+                    &mut m, steps, gravity, stiffness, &pin_mode, col_ref,
+                );
+                let ckey = self.register_custom_mesh(m);
+                let obj = &mut self.state.objects[idx];
+                obj.kind = "custom".into();
+                obj.params = vec![ckey];
+                obj.mods.clear();
+            }
+            return Ok(());
+        }
         for idx in idxs {
             let obj = &mut self.state.objects[idx];
             if spec == "clear" { obj.mods.clear(); } else { obj.mods.push(spec.clone()); }
@@ -481,6 +573,22 @@ impl SceneEngine {
         Ok(())
     }
 
+    pub(super) fn cmd_light_rig(&mut self, args: &[String]) -> Result<(), String> {
+        let preset = args
+            .first()
+            .ok_or("usage: light_rig <3point|rembrandt|rim_hero|product_box|split_neon>")?
+            .to_lowercase();
+        let lights = crate::render::env::build_light_rig_preset(&preset);
+        if lights.is_empty() {
+            return Err(format!(
+                "unknown light_rig '{}' (use 3point|rembrandt|rim_hero|product_box|split_neon)",
+                preset
+            ));
+        }
+        self.state.lights = lights;
+        Ok(())
+    }
+
     pub(super) fn cmd_fog(&mut self, args: &[String]) -> Result<(), String> {
         let first = args.first().map(|s| s.to_lowercase()).unwrap_or_else(|| "0.04".into());
         if first == "off" || first == "none" || first == "0" || first == "clear" {
@@ -557,7 +665,8 @@ impl SceneEngine {
                 match k.to_lowercase().as_str() {
                     "fov" => self.state.camera.fov = v.parse::<f32>().unwrap_or(45.0).clamp(15.0, 110.0),
                     "target" | "t" => self.state.camera.target = parse_vec3(v),
-                    "dof" | "aperture" => self.state.camera.dof = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.35),
+                    "dof" | "aperture" => self.state.camera.dof = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.5),
+                    "focus" | "focus_dist" => self.state.camera.focus_dist = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 200.0),
                     "roll" => self.state.camera.roll = v.parse::<f32>().unwrap_or(0.0).clamp(-180.0, 180.0),
                     "ortho" | "orthographic" => self.state.camera.ortho = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "height" | "h" | "ortho_height" => self.state.camera.ortho_height = v.parse::<f32>().unwrap_or(0.0).max(0.0),

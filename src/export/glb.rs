@@ -6,7 +6,7 @@ use crate::lod::{decimate_mesh, decimate_to_budget};
 use crate::math::euler_deg_to_quat;
 use crate::mesh::compute_morph_deltas;
 use crate::scene::SceneEngine;
-use super::glb_aux::{build_glb_materials, build_glb_skeletons, build_glb_sockets_and_anims};
+use super::glb_aux::{build_glb_lights, build_glb_materials, build_glb_skeletons, build_glb_sockets_and_anims};
 use super::{pad4, push_f32_accessor, GlbExportOptions};
 
 fn push_index_accessor(
@@ -169,16 +169,36 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             obj.id.clone()
         };
 
-        // Helper closure to build glTF Morph Targets (`primitives[].targets`)
+        // Helper closure to build glTF Morph Targets (`primitives[].targets`, supporting custom ARKit-15 `mp.deltas`!)
         let build_morphs = |m_ref: &crate::mesh::Mesh,
+                            skinned_wm: Option<crate::math::Mat4>,
                             bin: &mut Vec<u8>,
                             bvs: &mut Vec<Value>,
                             accs: &mut Vec<Value>|
-         -> (Vec<Value>, Vec<String>) {
+         -> (Vec<Value>, Vec<String>, Vec<f32>) {
             let mut targets = Vec::new();
             let mut names = Vec::new();
+            let mut weights = Vec::new();
             for mp in &obj.morphs {
-                let deltas = compute_morph_deltas(m_ref, &mp.kind, mp.amount);
+                let deltas: Vec<[f32; 3]> = if let Some(ref custom) = mp.deltas {
+                    if custom.len() == m_ref.positions.len() {
+                        if let Some(wm) = skinned_wm {
+                            custom
+                                .iter()
+                                .map(|&d| {
+                                    let v = wm.transform_vec4(d[0], d[1], d[2], 0.0);
+                                    [v[0], v[1], v[2]]
+                                })
+                                .collect()
+                        } else {
+                            custom.clone()
+                        }
+                    } else {
+                        compute_morph_deltas(m_ref, &mp.kind, mp.amount)
+                    }
+                } else {
+                    compute_morph_deltas(m_ref, &mp.kind, mp.amount)
+                };
                 let mut dmn = [f32::MAX; 3];
                 let mut dmx = [f32::MIN; 3];
                 let mut flat = Vec::with_capacity(deltas.len() * 3);
@@ -192,8 +212,9 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 let acc = push_f32_accessor(bin, bvs, accs, &flat, "VEC3", deltas.len(), Some((dmn.to_vec(), dmx.to_vec())));
                 targets.push(json!({ "POSITION": acc }));
                 names.push(mp.name.clone());
+                weights.push(mp.weight);
             }
-            (targets, names)
+            (targets, names, weights)
         };
 
         if let Some(rig) = bound_rig {
@@ -238,7 +259,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 Some(push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &col_f, "VEC4", m_world.colors.len(), None))
             } else { None };
 
-            let (morph_targets, morph_names) = build_morphs(&m_world, &mut bin, &mut buffer_views, &mut accessors);
+            let (morph_targets, morph_names, morph_weights) = build_morphs(&m_world, Some(rest_wm), &mut bin, &mut buffer_views, &mut accessors);
             let mut attrs = json!({
                 "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc,
                 "JOINTS_0": j_acc, "WEIGHTS_0": w_acc
@@ -258,7 +279,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 "primitives": [prim]
             });
             if !morph_names.is_empty() {
-                mobj["weights"] = json!(vec![0.0f32; morph_names.len()]);
+                mobj["weights"] = json!(morph_weights);
                 mobj["extras"] = json!({ "targetNames": morph_names });
             }
             meshes_json.push(mobj);
@@ -329,7 +350,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                     Some(push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &col_f, "VEC4", mesh_arc.colors.len(), None))
                 } else { None };
 
-                let (morph_targets, morph_names) = build_morphs(mesh_arc, &mut bin, &mut buffer_views, &mut accessors);
+                let (morph_targets, morph_names, morph_weights) = build_morphs(mesh_arc, None, &mut bin, &mut buffer_views, &mut accessors);
                 let mut attrs = json!({ "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc });
                 if let Some(ca) = col_acc { attrs["COLOR_0"] = json!(ca); }
                 let mut prim = json!({
@@ -346,7 +367,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                     "primitives": [prim]
                 });
                 if !morph_names.is_empty() {
-                    mobj["weights"] = json!(vec![0.0f32; morph_names.len()]);
+                    mobj["weights"] = json!(morph_weights);
                     mobj["extras"] = json!({ "targetNames": morph_names });
                 }
                 meshes_json.push(mobj);
@@ -473,6 +494,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
         engine, &mut bin, &mut buffer_views, &mut accessors, &mut nodes_json,
         &mut animations_json, &mut scene_nodes, &bone_node_map, &bone_base_pos, &obj_node_map,
     );
+    let lights_json = build_glb_lights(engine, &mut nodes_json, &mut scene_nodes, &mut extensions_used);
     let mut gltf = json!({
         "asset": { "version": "2.0", "generator": "MeshForge 0.6 (Rust)" },
         "scene": 0,
@@ -484,6 +506,11 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
         "bufferViews": buffer_views,
         "accessors": accessors
     });
+    if !lights_json.is_empty() {
+        gltf["extensions"] = json!({
+            "KHR_lights_punctual": { "lights": lights_json }
+        });
+    }
     if !textures_json.is_empty() {
         gltf["textures"] = json!(textures_json);
         gltf["images"] = json!(images_json);

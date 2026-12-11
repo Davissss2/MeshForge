@@ -35,6 +35,83 @@ impl SceneEngine {
         self.state.clips.get(&self.state.timeline.active_clip)
     }
 
+    /// Non-destructively evaluate active `nla_strips` at time `t` into an ephemeral `AnimClip`.
+    /// Returns `None` when `nla_strips` is empty (zero overhead for non-NLA scenes).
+    fn synthesize_nla_clip_at(&self, t: f32, need_spring_history: bool) -> Option<AnimClip> {
+        if self.state.nla_strips.is_empty() {
+            return None;
+        }
+        let mut clips: Vec<AnimClip> = Vec::new();
+        let mut seen_clips: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for st in &self.state.nla_strips {
+            if seen_clips.insert(st.clip.as_str()) {
+                if let Some(c) = self.state.clips.get(&st.clip) {
+                    clips.push(c.clone());
+                }
+            }
+        }
+        let mut channels: Vec<(String, String)> = Vec::new();
+        let mut seen_ch: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+        for c in &clips {
+            for tr in &c.tracks {
+                let key = (tr.target.clone(), tr.prop.clone());
+                if seen_ch.insert(key.clone()) {
+                    channels.push(key);
+                }
+            }
+        }
+        let sample_times: Vec<f32> = if need_spring_history {
+            let mut ts = vec![(t - 0.11).max(0.0), (t - 0.055).max(0.0), t.max(0.0)];
+            ts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+            ts
+        } else {
+            vec![t.max(0.0)]
+        };
+        let dur = self
+            .state
+            .nla_strips
+            .iter()
+            .map(|s| s.end)
+            .fold(self.state.timeline.duration, f32::max)
+            .max(t + 0.1);
+        let mut out = AnimClip::new("__nla__", dur);
+        for (target, prop) in channels {
+            let default_val = if prop == "scale" {
+                [1.0, 1.0, 1.0]
+            } else if target == "cam" {
+                match prop.as_str() {
+                    "pos" => self.state.camera.pos,
+                    "target" => self.state.camera.target,
+                    "fov" => [self.state.camera.fov, 0.0, 0.0],
+                    "roll" => [self.state.camera.roll, 0.0, 0.0],
+                    _ => [0.0; 3],
+                }
+            } else if let Some(obj) = self.state.objects.iter().find(|o| o.id == target) {
+                match prop.as_str() {
+                    "pos" => obj.pos,
+                    "rot" => obj.rot,
+                    "scale" => obj.scale,
+                    _ => [0.0; 3],
+                }
+            } else {
+                [0.0; 3]
+            };
+            for &st in &sample_times {
+                if let Some(v) = crate::anim::nla::sample_nla_channel(
+                    &self.state.nla_strips,
+                    &clips,
+                    &target,
+                    &prop,
+                    st,
+                    default_val,
+                ) {
+                    out.set_key(&target, &prop, st, v, "linear");
+                }
+            }
+        }
+        Some(out)
+    }
+
     pub fn resolved_camera_at(&self, t: f32) -> (Vec3, Vec3, f32) {
         let (eye, tgt, fov, _) = self.resolved_camera_full_at(t);
         (eye, tgt, fov)
@@ -43,7 +120,8 @@ impl SceneEngine {
     /// Resolve camera `(pos, target, fov, roll_deg)` at time `t`, including keyframed tracks,
     /// `camera.shake`, AND live `cam_shake` AnimClip events!
     pub fn resolved_camera_full_at(&self, t: f32) -> (Vec3, Vec3, f32, f32) {
-        let clip = self.active_clip();
+        let nla_clip = self.synthesize_nla_clip_at(t, false);
+        let clip = nla_clip.as_ref().or_else(|| self.active_clip());
         let mut pos = clip.and_then(|c| c.sample_target("cam", "pos", t)).unwrap_or(self.state.camera.pos);
         let mut tgt = clip.and_then(|c| c.sample_target("cam", "target", t)).unwrap_or(self.state.camera.target);
         let fov = clip
@@ -93,7 +171,8 @@ impl SceneEngine {
         let mut color_override: Option<[f32; 3]> = None;
         let mut em_int = mat.emissive_intensity;
         let mut opacity = mat.opacity;
-        if let Some(c) = self.active_clip() {
+        let nla_clip = self.synthesize_nla_clip_at(t, false);
+        if let Some(c) = nla_clip.as_ref().or_else(|| self.active_clip()) {
             if let Some(v) = sample_prefixed_target(c, "mat:", &mat.id, "emissive", t) {
                 em_int = v[0].max(0.0);
             }
@@ -125,7 +204,8 @@ impl SceneEngine {
     /// Checks object-level tracks (`key <obj> opacity|emissive|color`) first, then falls back to `mat:<mat.id>`.
     pub fn resolved_object_mat_at(&self, obj: &SceneObject, mat: &MaterialDef, t: f32) -> (Option<[f32; 3]>, f32, f32) {
         let (mut col_ov, mut em_i, mut op) = self.resolved_material_at(mat, t);
-        if let Some(clip) = self.active_clip() {
+        let nla_clip = self.synthesize_nla_clip_at(t, false);
+        if let Some(clip) = nla_clip.as_ref().or_else(|| self.active_clip()) {
             if let Some(v) = clip.sample_target(&obj.id, "emissive", t).or_else(|| clip.sample_target(&obj.id, "intensity", t)) {
                 em_i = v[0].max(0.0);
             }
@@ -141,7 +221,8 @@ impl SceneEngine {
 
     /// Returns true if an object's animated opacity (via `key <obj> opacity` or `key mat:<m> opacity`) is `<= 0.01` at `t`.
     pub fn is_object_hidden_by_opacity_at(&self, obj: &SceneObject, t: f32) -> bool {
-        let Some(clip) = self.active_clip() else { return false; };
+        let nla_clip = self.synthesize_nla_clip_at(t, false);
+        let Some(clip) = nla_clip.as_ref().or_else(|| self.active_clip()) else { return false; };
         if let Some(v) = clip.sample_target(&obj.id, "opacity", t) {
             return v[0] <= 0.01;
         }
@@ -156,7 +237,8 @@ impl SceneEngine {
         let mut pos = l.pos;
         let mut col_ov: Option<[f32; 3]> = None;
         let mut inten = l.intensity;
-        if let Some(c) = self.active_clip() {
+        let nla_clip = self.synthesize_nla_clip_at(t, false);
+        if let Some(c) = nla_clip.as_ref().or_else(|| self.active_clip()) {
             if let Some(v) = sample_prefixed_target(c, "light:", &l.id, "pos", t) { pos = v; }
             if let Some(v) = sample_prefixed_target(c, "light:", &l.id, "intensity", t) { inten = v[0].max(0.0); }
             if let Some(v) = sample_prefixed_target(c, "light:", &l.id, "color", t) {
@@ -260,7 +342,9 @@ impl SceneEngine {
 
     /// Resolve world position of an object ID, socket ID, or `"rigId:boneName"` at time `t`.
     pub fn resolve_anchor_world_pos_at(&self, target_ref: &str, t: f32) -> Option<Vec3> {
-        let clip = self.active_clip();
+        let has_springs = self.state.rigs.values().any(|r| !r.springs.is_empty());
+        let nla_clip = self.synthesize_nla_clip_at(t, has_springs);
+        let clip = nla_clip.as_ref().or_else(|| self.active_clip());
         if let Some((rid, bname)) = target_ref.split_once(':') {
             if let Some(rig) = self.state.rigs.get(rid) {
                 if let Some(bi) = rig.bone_index(bname) {
@@ -294,7 +378,8 @@ impl SceneEngine {
     }
 
     pub fn world_matrix_at(&self, obj_id: &str, t: f32) -> Mat4 {
-        let clip = self.active_clip();
+        let nla_clip = self.synthesize_nla_clip_at(t, false);
+        let clip = nla_clip.as_ref().or_else(|| self.active_clip());
         let map: HashMap<&str, &SceneObject> = self.state.objects.iter().map(|o| (o.id.as_str(), o)).collect();
         self.world_matrix_with_map(obj_id, t, clip, &map, None)
     }
@@ -492,7 +577,9 @@ impl SceneEngine {
     }
 
     pub fn build_all_meshes_at(&self, t: f32) -> Vec<(&SceneObject, Arc<Mesh>, Mat4)> {
-        let clip = self.active_clip();
+        let has_springs = self.state.rigs.values().any(|r| !r.springs.is_empty());
+        let nla_clip = self.synthesize_nla_clip_at(t, has_springs);
+        let clip = nla_clip.as_ref().or_else(|| self.active_clip());
         let obj_map: HashMap<&str, &SceneObject> =
             self.state.objects.iter().map(|o| (o.id.as_str(), o)).collect();
         let mut rig_skins: HashMap<&str, Vec<Mat4>> = HashMap::with_capacity(self.state.rigs.len());
@@ -663,27 +750,40 @@ impl SceneEngine {
                 }
             }
             if !obj.morphs.is_empty() {
-                if let Some(c) = clip {
-                    let mut active_w: Vec<(usize, f32)> = Vec::new();
-                    for (mi, mp) in obj.morphs.iter().enumerate() {
-                        if let Some(val) = sample_prefixed_prop(c, &obj.id, "morph:", &mp.name, t) {
-                            if val[0].abs() > 1e-4 { active_w.push((mi, val[0])); }
-                        }
+                let mut active_w: Vec<(usize, f32)> = Vec::new();
+                for (mi, mp) in obj.morphs.iter().enumerate() {
+                    let w = clip
+                        .and_then(|c| sample_prefixed_prop(c, &obj.id, "morph:", &mp.name, t))
+                        .map(|val| val[0])
+                        .unwrap_or(mp.weight);
+                    if w.abs() > 1e-4 {
+                        active_w.push((mi, w));
                     }
-                    if !active_w.is_empty() {
-                        let mut deformed = (*m).clone();
-                        for (mi, w) in active_w {
-                            let mp = &obj.morphs[mi];
-                            let deltas = compute_morph_deltas(&m, &mp.kind, mp.amount);
-                            for (p, d) in deformed.positions.iter_mut().zip(deltas.iter()) {
-                                p[0] += d[0] * w;
-                                p[1] += d[1] * w;
-                                p[2] += d[2] * w;
+                }
+                if !active_w.is_empty() {
+                    let mut deformed = (*m).clone();
+                    for (mi, w) in active_w {
+                        let mp = &obj.morphs[mi];
+                        if let Some(ref custom_deltas) = mp.deltas {
+                            if custom_deltas.len() == deformed.positions.len() {
+                                let eff = w * mp.amount;
+                                for (p, d) in deformed.positions.iter_mut().zip(custom_deltas.iter()) {
+                                    p[0] += d[0] * eff;
+                                    p[1] += d[1] * eff;
+                                    p[2] += d[2] * eff;
+                                }
+                                continue;
                             }
                         }
-                        deformed.compute_smooth_normals();
-                        m = Arc::new(deformed);
+                        let deltas = compute_morph_deltas(&m, &mp.kind, mp.amount);
+                        for (p, d) in deformed.positions.iter_mut().zip(deltas.iter()) {
+                            p[0] += d[0] * w;
+                            p[1] += d[1] * w;
+                            p[2] += d[2] * w;
+                        }
                     }
+                    deformed.compute_smooth_normals();
+                    m = Arc::new(deformed);
                 }
             }
             if let Some(&rig) = obj_to_rig.get(obj.id.as_str()) {
@@ -719,6 +819,8 @@ impl SceneEngine {
             if mat.opacity < 0.99 { s.push_str(&format!(" o={}", fmt_f(mat.opacity))); }
             if mat.clearcoat > 0.01 { s.push_str(&format!(" cc={}", fmt_f(mat.clearcoat))); }
             if mat.sss > 0.01 { s.push_str(&format!(" sss={}", fmt_f(mat.sss))); }
+            if mat.sheen > 0.01 { s.push_str(&format!(" sheen={}", fmt_f(mat.sheen))); }
+            if mat.iridescence > 0.01 { s.push_str(&format!(" irid={}", fmt_f(mat.iridescence))); }
             if mat.transmission > 0.01 { s.push_str(&format!(" tr={} ior={}", fmt_f(mat.transmission), fmt_f(mat.ior))); }
             if mat.shade != "pbr" { s.push_str(&format!(" shade={}", mat.shade)); }
             if mat.outline > 0.0005 { s.push_str(&format!(" outline={}", fmt_f(mat.outline))); }
@@ -773,8 +875,20 @@ impl SceneEngine {
             if let Some(ref col) = o.collider {
                 lines.push(format!("collider {} {}", o.id, col));
             }
+            if o.morphs.iter().any(|mp| mp.kind == "arkit15") {
+                lines.push(format!("morph_pack {} arkit15", o.id));
+            }
             for mp in &o.morphs {
-                lines.push(format!("morph {} {} {} {}", o.id, mp.name, mp.kind, fmt_f(mp.amount)));
+                if mp.kind == "arkit15" {
+                    if mp.weight.abs() > 1e-4 {
+                        lines.push(format!("morph {} {}={}", o.id, mp.name, fmt_f(mp.weight)));
+                    }
+                } else {
+                    lines.push(format!("morph {} {} {} {}", o.id, mp.name, mp.kind, fmt_f(mp.amount)));
+                    if mp.weight.abs() > 1e-4 {
+                        lines.push(format!("morph {} {}={}", o.id, mp.name, fmt_f(mp.weight)));
+                    }
+                }
             }
         }
         for sk in &self.state.sockets {
@@ -836,7 +950,10 @@ impl SceneEngine {
             lines.push(format!("clip {} dur={}", cname, fmt_f(clip.duration)));
             for tr in &clip.tracks {
                 for k in &tr.keys {
-                    lines.push(format!("key {} {} {} {} ease={}", tr.target, tr.prop, fmt_f(k.time), fmt_v3(k.value), k.ease));
+                    let tan_s = k.tangents.map(|[x1, y1, x2, y2]| {
+                        format!(" tan={},{},{},{}", fmt_f(x1), fmt_f(y1), fmt_f(x2), fmt_f(y2))
+                    }).unwrap_or_default();
+                    lines.push(format!("key {} {} {} {} ease={}{}", tr.target, tr.prop, fmt_f(k.time), fmt_v3(k.value), k.ease, tan_s));
                 }
             }
             for ev in &clip.events {
@@ -846,7 +963,15 @@ impl SceneEngine {
                 lines.push(format!("hitstop {} {} {} scale={}", cname, fmt_f(hs.time), fmt_f(hs.dur), fmt_f(hs.scale)));
             }
         }
-        if !self.state.clips.is_empty() || !self.state.vfx_stacks.is_empty() {
+        for st in &self.state.nla_strips {
+            let mode = if st.additive { "add" } else { "override" };
+            lines.push(format!(
+                "nla add {} {} t={}..{} mask={} w={} fade_in={} fade_out={} scale={} mode={}",
+                st.name, st.clip, fmt_f(st.start), fmt_f(st.end), st.mask, fmt_f(st.weight),
+                fmt_f(st.fade_in), fmt_f(st.fade_out), fmt_f(st.scale), mode
+            ));
+        }
+        if !self.state.clips.is_empty() || !self.state.vfx_stacks.is_empty() || !self.state.nla_strips.is_empty() {
             lines.push(format!("timeline dur={} t={} clip={}", fmt_f(self.state.timeline.duration), fmt_f(self.state.timeline.time), self.state.timeline.active_clip));
         }
         for l in &self.state.lights {
@@ -974,13 +1099,13 @@ Commands separated by `;`/newline. Macros: `let x=expr`, `repeat N [i] { ... }` 
 Anchors: `@x,y,z` | `@obj.top|bottom|left|right|front|back|center+dx,dy,dz` | `@obj.frac(fx,fy,fz)` | `@surf(obj,nx,ny,nz[,off])` | `@bone(rig:bone[,dx,dy,dz])`.
 Syntax: `<prim> <id> [params] [@pos] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`.
 Core Prims: box|rbox|sphere|cyl|rcyl|cone|torus|capsule|loft|spline|sweep|sdf|terrain|pivot|hair_lock|ribbon_curve.
-Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [tr=0..1 ior=1.5] [shade=pbr|toon|unlit] [outline=0.03] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2|px:...|img:file.png]`.
-Layout: `palette <name>`, `snap <A> to <B> top|..`, `attach_surface <obj> on <tgt> dir=nx,ny,nz [off=0 parent=1]`, `ground <id|all>`, `stack <A> on <B>`, `align <A> <B> xz`, `mirror_obj/mirror_group`, `ring_array`, `scatter`, `checkpoint/rollback <name>`, `budget roblox|mobile|unity|ue5`, `cam auto|ortho [height=4]|persp`, `env studio|night|void [tonemap=agx|aces|neutral] [hdri=file.hdr]`.
+Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [sheen=0..1] [irid=0..1] [tr=0..1 ior=1.5] [shade=pbr|toon|unlit] [outline=0.03] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2|px:...|img:file.png]`.
+Layout: `palette <name>`, `light_rig 3point|rembrandt|rim_hero|product_box|split_neon`, `snap <A> to <B> top|..`, `attach_surface <obj> on <tgt> dir=nx,ny,nz [off=0 parent=1]`, `ground <id|all>`, `stack <A> on <B>`, `align <A> <B> xz`, `mirror_obj/mirror_group`, `ring_array`, `scatter`, `checkpoint/rollback <name>`, `budget roblox|mobile|unity|ue5`, `cam auto|ortho [height=4]|persp`, `env studio|night|void [tonemap=agx|aces|neutral] [hdri=file.hdr]`.
 Topics: `spec geo|vfx|anim|ui|export|all`."#,
         "geo" => r#"# MeshForge Geo/Sculpt/Voxel/UV DSL
 Prims: rbox w,h,d,bev,seg | rcyl rt,rb,h,bev,seg | spline "x,y,z,r|..." | sweep "x,y,z[,s,tw]|..." profile=bevel|blade|diamond|hex|arch|star|c|circle | loft "z0:x,y;...|z1:..." subdivZ | sdf "sym=x|sharp=1|sph:...|ell:...|cap:...|s+0.2:..." res | foliage|armor_shell|cable.
-Mods: bevel:w,deg | bevel_round:w,seg | wnormals:deg | subdiv:1,0.35 | solidify:t | remesh:res,iter | ffd:bulge|arch|pinch|wave,amt,y | shrinkwrap:target,off | curve_deform:... | panel_cut:... | symmetry_clip:x | uv:smart|box,s | decimate:ratio | cloth:stiff,grav,steps | wear:amt,#e,#c | rtao:amt,rays.
-Sculpt/CSG/Voxel/UV: `brush <id> inflate|dent|smooth|grab @pos`, `bool union|sub|inter|remesh_sub A B [out] [res]`, `uv <obj> lscm [angle=66]` | `uv <obj> trim <i/n> [horiz=1]`, `decal <id> on <tgt> dir=nx,ny,nz [size=0.5 off=0.005 mat=..]`, `vox_merge`, `bake <low> [from <high>] maps=normal,ao,curv,thickness res=1024 samples=32`."#,
+Mods: bevel:w,deg | bevel_round:w,seg | wnormals:deg | subdiv:1,0.35 | solidify:t | remesh:res,iter | ffd:bulge|arch|pinch|wave,amt,y | shrinkwrap:target,off | curve_deform:... | panel_cut:... | symmetry_clip:x | uv:smart|box,s | decimate:ratio | cloth [pin=top|bot|left|right|corners collide=<tgt>] | wear:amt,#e,#c | rtao:amt,rays.
+Sculpt/CSG/Voxel/UV: `brush <id> inflate|dent|smooth|grab @pos`, `bool union|sub|inter|remesh_sub A B [out] [res]`, `collider <obj> vhacd [max=8]`, `uv <obj> lscm [angle=66]` | `uv <obj> trim <i/n> [horiz=1]`, `decal <id> on <tgt> dir=nx,ny,nz [size=0.5 off=0.005 mat=..]`, `vox_merge`, `bake <low> [from <high>] maps=normal,ao,curv,thickness res=1024 samples=32`."#,
         "vfx" => r#"# MeshForge VFX & Particles DSL
 Blueprints: `fx <id> fireball|slash_combo|portal|lightning_strike|ground_slam|laser_beam|holy_aura|blackhole|ice_nova`, `fx_anime charge_orb|mach_beam|domain_horizon|spatial_tear|black_flash|slash_combo|hollow_purple|awakening_aura [prefix c1=#.. c2=#.. scale=1]`.
 Meshes: vfx_beam, vfx_trail, vfx_ribbon, vfx_ring, vfx_burst, vfx_lightning, vfx_orb, vfx_mesh_slash, vfx_vortex_cone, vfx_pillar, vfx_debris, vfx_ground_crack, vfx_vox_orb|spiral|plume|debris, vfx_black_flash, vfx_crimson_pools.
@@ -989,7 +1114,7 @@ VFX Stack: `vfx <id> template <name>` + layer `pat=fbm|voronoi|slash|swirl|flame
         "anim" => r#"# MeshForge Rig & Anim DSL
 Rigs: `rig <id> humanoid|r6|r15|mixamo|quadruped|dragon|serpent|mech [h=1.8]`, `bind <obj|all> <rig> [method=voxel_heat res=48]`, `attach <obj> <rig:bone> [keep]`, `weight <obj> <rig:bone|auto>`.
 IK/Physics: `ik <rig> <bone> @pos [pole=..]`, `ik_track`, `foot_lock`, `spring_bone`, `look_at`, `anim_phys <rig> [clip=..] [bal=1] [ballistic=1] [extract_root=1]`.
-Keyframes: `kf <rig> <t> [ease=smooth] hips=p:0,-0.1,0|r:10,-40,0 chest=5,-20,0`, `pose_key <rig> ready|guard|crouch|strike|roar|victory <t>`, `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave|dance`, `act <rig> cleave|combo|cast|leap|roar`, `motion <rig> <clip> ...`.
+Keyframes: `kf <rig> <t> [ease=smooth] [tan=x1,y1,x2,y2] hips=p:0,-0.1,0|r:10,-40,0 chest=5,-20,0`, `pose_key <rig> ready|guard|crouch|strike|roar|victory <t>`, `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave|dance`, `act <rig> cleave|combo|cast|leap|roar`, `nla add <name> <clip> t=s..e [mask=all|upper|lower w=1 fade=0.15 mode=override|add] | nla clear`, `morph_pack <obj> arkit15; morph <obj> smile=0.8`.
 Ops: `anim_edit mirror|retime|reverse|loop_fix|smooth|simplify|exaggerate|additive`, `anim_overlap`, `anim_retarget`, `bake_anim`, `seq`, `clip_blend`, `hitstop <clip> <t> <dur>`, `event <clip> <t> impact_frame|cam_shake|sfx <arg>`."#,
         "ui" => crate::ui_maker::UI_COMPACT_SPEC,
         "export" => r#"# MeshForge Export & QA CLI
@@ -997,6 +1122,7 @@ Ops: `anim_edit mirror|retime|reverse|loop_fix|smooth|simplify|exaggerate|additi
 `meshforge qa-diff render.png ref.png [--heatmap diff.png]` -> JSON (SSIM, Delta-E, Silhouette IoU, Whiteout %, Palette Delta-E, fix_hints).
 `meshforge filmstrip -i scene.mforge -o strip.png --cols 4 --rows 2 --ref ref.png`
 `meshforge export-game <roblox|unity|godot|unreal> -i scene.mforge -o pack.zip`
+`meshforge vfx-fluid <fire|smoke|explosion|plasma> -o prefix [--res 64 --cols 4 --rows 4 --cell 128]`
 `meshforge ui-dsl "<dsl>" -o ui.png --audit --roblox ui.luau`"#,
         _ => AI_COMPACT_SPEC,
     }
@@ -1015,15 +1141,15 @@ SDF Extras: `"sym=x|sharp=1|shell:0.05|twist:30|bend:20|cyl:x,y,z,r,h,bev#hex|he
 Profile Sweep: `sweep <id> "x,y,z[,s[,twist]]|..." profile=bevel|rect|blade|diamond|hex|oct|arch|star|c|circle [w=0.22 h=0.14 twist=0 closed=0]`
 Syntax: `<prim> <id> [params] [@x,y,z|@obj.top+dx,dy,dz] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
 AI Superpowers: `palette cyber|fantasy|scifi|gold_royal|dark_souls|pastel`, `mat_preset <id> gold_worn|steel_damascus|obsidian|skin_sss|velvet|leather|jade|neon_glass|bark_moss|ceramic|energy_core|rust_iron`, `kit <id> pauldron|helm|blade|shield|wheel|thruster|crystal|rock|pillar|panel|wing [@pos m=mat acc=mat glow=mat]`, `forge sword|katana|gun|shield|tower|tree|creature|character|building|vehicle|potion [seed=42 style=fantasy]`, `fx <id> fireball|slash_combo|portal|lightning_strike|ground_slam|laser_beam|holy_aura|blackhole|ice_nova [@x,y,z s=1 c1=#hex c2=#hex dur=2 shake=0.12]`, `snap <A> to <B> top|bottom|left|right|front|back|center [gap=0]`, `mirror_obj <src> <dst> [x]`, `mirror_group <pivot> <dst> [x]`, `along <spline> <src> <N> [align=1 scale_end=0.4]`, `ring_array <src> <N> [r=1.5]`, `cam auto [hero|front|side|top|icon]`
-Modifiers (`mod <id|pat> <spec>`): `bevel:0.04,32|wnormals:38|rtao:0.8,24|ao:0.75|wear:0.6,#edge,#cav|grad:#bot,#top,y|remesh:40,3|ffd:bulge|arch|pinch|wave,0.25,y|subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|decimate:0.5|cloth:1.4,9.8,28|uv:smart|uv:box,1|fix_winding|twist:deg,x|y|z|bend:deg,x|y|z|taper:f,x|y|z|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
+Modifiers (`mod <id|pat> <spec>`): `bevel:0.04,32|wnormals:38|rtao:0.8,24|ao:0.75|wear:0.6,#edge,#cav|grad:#bot,#top,y|remesh:40,3|ffd:bulge|arch|pinch|wave,0.25,y|subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|decimate:0.5|cloth [pin=top|bot|left|right|corners collide=<tgt>]|uv:smart|uv:box,1|fix_winding|twist:deg,x|y|z|bend:deg,x|y|z|taper:f,x|y|z|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
 Sculpt Brush: `brush <id> inflate|dent|smooth|grab @x,y,z [r=0.35 s=0.08 sym=x]`
-Game Ready: `collider <id|all> box|convex|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `event <clip> <t> <name> [arg]`, `emitter <id> sparks|fire|smoke|charge|magic|vortex|burst|debris|snow @x,y,z [count=64 c1=#.. c2=#.. c3=#.. drag=1.2 pull=4 turb=0.4 vortex=2 bounce=0.5 stretch=2.4 orient=vel|star|smoke|shard|ground|cube|frame curve=pop|bell|pulse parent=obj|rig:bone vfx=stk mesh=shard|rock|ember light=2]`, `import <id> path.glb|path.obj`
+Game Ready: `collider <id|all> box|convex|vhacd [max=8]|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `morph_pack <id> arkit15`, `morph <id> smile=0.8`, `event <clip> <t> <name> [arg]`, `emitter <id> sparks|fire|smoke|charge|magic|vortex|burst|debris|snow @x,y,z [count=64 c1=#.. c2=#.. c3=#.. drag=1.2 pull=4 turb=0.4 vortex=2 bounce=0.5 stretch=2.4 orient=vel|star|smoke|shard|ground|cube|frame curve=pop|bell|pulse parent=obj|rig:bone vfx=stk mesh=shard|rock|ember light=2]`, `import <id> path.glb|path.obj`
 CSG & Layout: `bool union|sub|inter|remesh_union|remesh_sub|remesh_inter <A> <B> [out] [res]`, `ground <id|all|group|scene|each> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz]`, `fit <id> w,h,d`, `join <out> a,b`, `scatter <src> on <surf> N [seed]`
-Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [tr=0..1 ior=1.5] [shade=pbr|toon|unlit] [outline=0.03] [bloom=0..3] [e=#hex ei=2] [o=0..1] [tri=1] [top=moss|snow|#hex:0.7] [cavity=#hex:0.5] [em_mask=high|low|edge:0.55] [tex=kind:#c1,#c2|px:#pal|rows|anime_face:style|img:file.png,n=norm.png] [vfx=stk blend=add|alpha|refract soft=0.4 fresnel=1.8 refract=0.5 disp=0.05]`
-Voxel Forge: `vox_merge <out> <pat|*> [cell=0.05 ao=0.52 jitter=0.03 solid=1 greedy=1 bevel=0.08 split=1]` (greedy mesh + auto-cell + multi-PBR split), `vox_grid <id> [cell=0.06]`, `vox_add|vox_carve|vox_paint <id> box|sphere|cyl <dims> [@pos c=#hex|m=mat]`, `vox_mirror <id> [x|y|z]`, `vox_bevel <id> [0.08]`, `vox_stamp <obj> <face> <G=#hex,...> <rows> [pad=0.06]`, `.vox` import/export!
+Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [sheen=0..1] [irid=0..1] [tr=0..1 ior=1.5] [shade=pbr|toon|unlit] [outline=0.03] [bloom=0..3] [e=#hex ei=2] [o=0..1] [tri=1] [top=moss|snow|#hex:0.7] [cavity=#hex:0.5] [em_mask=high|low|edge:0.55] [tex=kind:#c1,#c2|px:#pal|rows|anime_face:style|img:file.png,n=norm.png] [vfx=stk blend=add|alpha|refract soft=0.4 fresnel=1.8 refract=0.5 disp=0.05]`
+Voxel & LEGO Forge: `vox_merge <out> <pat|*> [cell=0.05 ao=0.52 jitter=0.03 solid=1 greedy=1 bevel=0.08 split=1]`, `lego_merge <out> <pat|*> [cell=0.12 plate_y=0.72 studs=top|snot|front|sides|all|none seam=0.032 ao=0.48 jitter=0.032 solid=1 r=0.22 cc=0.55]`, `lego_leaf <id> [scale=1 fronds=4 droop=0.28 stalk=0.36 c=#hex]`, `lego_floor <id> [w=7 d=6 cell=0.16 moss=0.09 crumbs=0.35]`, `vox_grid <id> [cell=0.06]`, `vox_add|vox_carve|vox_paint`, `vox_mirror`, `vox_bevel`, `vox_stamp`, `.vox` I/O!
 VFX & Rig: `vfx <id> template fireball|slash|portal|shockwave|lightning|aura|poison|blackhole|beam|holy_aura|ice_shatter|ground_slam|anime_tendrils|spatial_tear|black_flash|anime_ribbon|anime_ring|anime_bolt|anime_slash|anime_dome|anime_smoke` (layer props: `pat=ink|wisps|crescent|... cel=3 curl=0.6 con=1.4 rim=0.9 c3=#.. bb=1 tile=1`), `rig <id> humanoid|r15|mixamo|quadruped|dragon|winged|serpent|mech|auto_fit|skin dqs|lbs [h=1.8]`, `bind <obj|all> <rig>`, `weight <obj|pat> <rig:bone|auto>`, `attach <obj> <rig:bone> [keep]`, `pose <rig> <bone|mirror|reset> [r=rx,ry,rz p=dx,dy,dz s=sx,sy,sz]`, `ik <rig> <bone> @x,y,z [pole=px,py,pz]`, `ik_track <rig> <id> <bone> @x,y,z [pole=.. chain=2..12]`, `foot_lock <rig> [y=0 pin=1]`, `spring_bone <rig> <bone|pat> [stiff=1.2 damp=0.45 grav=0.3]`, `look_at <rig> <bone> <@pos|obj> [w=0.85]`, `follow_path <obj|cam> <spline> [t0=0 t1=2.4 bank=20]`
-AAA Anim & Choreo: `kf <rig> <t> [ease=smooth] hips=p:0,-0.1,0|r:10,-40,0 chest=5,-20,0 arm_r=-120,10,30 head.s=1.1,0.9,1.1` (compact multi-bone pose block, semantic aliases), `anim_edit mirror|retime|reverse|loop_fix|smooth|simplify|exaggerate|additive [clip] [args]`, `anim_overlap <rig> [chain=all|spine|arms|tail|wings delay=0.045 drag=1.15 breathe=0.6]`, `anim_retarget <out> <srcClip> <srcRig> <dstRig>`, `bake_anim <rig> [outClip fps=30 simplify=0.8]`, `act <rig> cleave|combo|cast|leap|roar|breath|fly|hover|stomp|tail_whip|patrol|duel|finisher [dur=1.6 hitstop=0.06]`, `pose_key <rig> ready|guard|crouch|coil|strike|follow_through|roar|victory|hover|dive|tpose <t> [ease=smooth]`, `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave|fly|roar`, `seq <out> <c1->c2->c3> [blend=0.25]`, `clip_blend <out> <base> <over> [mask=upper_body|lower_body|wings|tail|all]`, `hitstop <clip> <t> <dur> [scale=0.05]`, `event <clip> <t> cam_shake|mat_pulse|spawn_vfx|footstep <arg>`, `key <obj|rig:bone|rig:ik:id|cam|mat:id|light:id> <pos|rot|scale|target|fov|roll|emissive|opacity|color|intensity|morph:name> <t> <v>`
-Scene: `move|rot|scale <id|pat> x,y,z`, `clone <src> <new> [@pos]`, `del|hide|show <id|pat>`, `parent <c|pat> <p>`, `attach_surface <obj> on <tgt> dir=nx,ny,nz`, `uv <obj> lscm|trim`, `decal <id> on <tgt> dir=nx,ny,nz`, `anim_phys <rig> [bal=1 ballistic=1 extract_root=1]`, `budget roblox|mobile|unity|ue5`, `checkpoint|rollback <name>`, `light`, `fog`, `cam @x,y,z -> tx,ty,tz [fov=45|ortho height=4|persp]`, `env studio|night|night_moon|void [tonemap=agx|aces|neutral] [hdri=file.hdr]`, `preset <name>`, `clear`, `undo`, `redo`."#;
+AAA Anim & Choreo: `kf <rig> <t> [ease=smooth] [tan=x1,y1,x2,y2] hips=p:0,-0.1,0|r:10,-40,0 chest=5,-20,0 arm_r=-120,10,30 head.s=1.1,0.9,1.1` (compact multi-bone pose block, semantic aliases), `nla add <name> <clip> t=s..e [mask=all|upper|lower w=1 fade=0.15 mode=override|add] | nla clear`, `anim_edit mirror|retime|reverse|loop_fix|smooth|simplify|exaggerate|additive [clip] [args]`, `anim_overlap <rig> [chain=all|spine|arms|tail|wings delay=0.045 drag=1.15 breathe=0.6]`, `anim_retarget <out> <srcClip> <srcRig> <dstRig>`, `bake_anim <rig> [outClip fps=30 simplify=0.8]`, `act <rig> cleave|combo|cast|leap|roar|breath|fly|hover|stomp|tail_whip|patrol|duel|finisher [dur=1.6 hitstop=0.06]`, `pose_key <rig> ready|guard|crouch|coil|strike|follow_through|roar|victory|hover|dive|tpose <t> [ease=smooth]`, `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave|fly|roar`, `seq <out> <c1->c2->c3> [blend=0.25]`, `clip_blend <out> <base> <over> [mask=upper_body|lower_body|wings|tail|all]`, `hitstop <clip> <t> <dur> [scale=0.05]`, `event <clip> <t> cam_shake|mat_pulse|spawn_vfx|footstep <arg>`, `key <obj|rig:bone|rig:ik:id|cam|mat:id|light:id> <pos|rot|scale|target|fov|roll|emissive|opacity|color|intensity|morph:name> <t> <v> [tan=x1,y1,x2,y2]`
+Scene: `move|rot|scale <id|pat> x,y,z`, `clone <src> <new> [@pos]`, `del|hide|show <id|pat>`, `parent <c|pat> <p>`, `attach_surface <obj> on <tgt> dir=nx,ny,nz`, `uv <obj> lscm|trim`, `decal <id> on <tgt> dir=nx,ny,nz`, `anim_phys <rig> [bal=1 ballistic=1 extract_root=1]`, `budget roblox|mobile|unity|ue5`, `checkpoint|rollback <name>`, `light`, `light_rig 3point|rembrandt|rim_hero|product_box|split_neon`, `fog`, `cam @x,y,z -> tx,ty,tz [fov=45|ortho height=4|persp]`, `env studio|night|night_moon|void [tonemap=agx|aces|neutral] [hdri=file.hdr]`, `preset <name>`, `clear`, `undo`, `redo`."#;
 
 
 pub(super) fn split_statements(script: &str) -> Vec<String> {

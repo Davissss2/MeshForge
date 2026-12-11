@@ -5,7 +5,9 @@ mod csg;
 mod generators_aaa;
 pub mod hard_surface;
 mod io;
+mod lego_forge;
 mod modifiers;
+pub mod morph_pack;
 mod primitives;
 mod roblox_vfx_geo;
 mod shapes;
@@ -16,6 +18,7 @@ mod vfx_aaa_geo;
 mod vfx_black_flash;
 mod vfx_geo;
 mod vfx_vox_geo;
+pub mod vhacd;
 mod voxel_forge;
 mod voxel_hero;
 mod voxel_io;
@@ -43,6 +46,11 @@ pub use voxel_forge::{
     vox_rasterize_cells, vox_stamp_pattern, VoxelCell, VoxelMergeOpts,
 };
 pub use voxel_io::{export_vox_bytes, import_vox_bytes, VoxelGrid};
+#[allow(unused_imports)]
+pub use lego_forge::{
+    build_lego_mesh_from_cells, lego_merge_colored, make_lego_floor, make_lego_leaf,
+    parse_stud_mask, LegoMergeOpts, STUD_NEG_X, STUD_NEG_Z, STUD_POS_X, STUD_POS_Y, STUD_POS_Z,
+};
 
 pub use roblox_vfx_geo::{
     make_vfx_beam_ex, make_vfx_burst, make_vfx_lightning_ex, make_vfx_ring_animated,
@@ -54,7 +62,10 @@ pub use vfx_aaa_geo::{
 };
 
 pub use csg::csg_boolean;
-pub use modifiers::{apply_modifiers, apply_sculpt_brush, compute_morph_deltas};
+pub use modifiers::{
+    apply_modifiers, apply_sculpt_brush, compute_morph_deltas, simulate_cloth_pbd_with_collider,
+};
+pub use vhacd::decompose_convex_hulls;
 #[allow(unused_imports)]
 pub use uv_bake::{
     bake_mesh_ao_rgba, ensure_outward_winding, generate_pbr_1024_maps, has_degenerate_uvs,
