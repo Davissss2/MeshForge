@@ -83,6 +83,12 @@ $("btnAddSocket").onclick = () => {
 document.querySelectorAll("[data-mod]").forEach((b) => b.addEventListener("click", () => { if (state.selectedId) execDsl(`mod ${state.selectedId} ${b.dataset.mod}`, false); }));
 $("btnAddCustomMod").onclick = () => { const v = $("inpCustomMod").value.trim(); if (state.selectedId && v) execDsl(`mod ${state.selectedId} ${v}`, false); };
 document.querySelectorAll("[data-csg]").forEach((b) => b.addEventListener("click", () => { const tgt = $("csgTargetSelect").value; if (state.selectedId && tgt) execDsl(`bool ${b.dataset.csg} ${state.selectedId} ${tgt}`); }));
+$("btnVoxMergeAll")?.addEventListener("click", () => execDsl("vox_merge vox_hero * cell=0.05 ao=0.52 solid=1 greedy=1"));
+$("btnVoxMergePbr")?.addEventListener("click", () => execDsl("vox_merge vox_hero * cell=0.05 ao=0.52 solid=1 greedy=1 split=1"));
+$("btnVoxSolid")?.addEventListener("click", () => { if (state.selectedId) execDsl(`vox_grid ${state.selectedId} cell=0.05 solid=1`); });
+$("btnVoxBevel")?.addEventListener("click", () => { if (state.selectedId) execDsl(`vox_bevel ${state.selectedId} 0.08`); });
+$("btnVoxMirror")?.addEventListener("click", () => { if (state.selectedId) execDsl(`vox_mirror ${state.selectedId} x`); });
+$("btnVoxCarve")?.addEventListener("click", () => { if (state.selectedId) execDsl(`vox_carve ${state.selectedId} sphere 0.35 @0,0,0`); });
 
 // Material Lab Events
 $("btnNewMat").onclick = () => {
@@ -126,6 +132,10 @@ $("btnVfxLoadTpl").onclick = () => {
   state.selectedVfx = id;
   execDsl(`vfx ${id} template ${tpl}`);
 };
+$("btnVfxSpawnAnime")?.addEventListener("click", () => {
+  const tpl = $("vfxAnimeTplSelect")?.value || "mach_beam";
+  execDsl(`fx_anime ${tpl} ${tpl}_${state.vfxCounter++}`);
+});
 $("btnVfxBind").onclick = () => {
   if (!state.selectedVfx || !state.selectedId) return;
   const matId = `m_${state.selectedVfx}`;
@@ -143,9 +153,15 @@ $("btnVfxAddLayer").onclick = () => {
 };
 $("btnVfxApplyLayer").onclick = () => {
   if (!state.selectedVfx || !state.selectedVfxLayer) return;
-  const cmd = `vfx ${state.selectedVfx} set ${state.selectedVfxLayer} pattern=${$("vfxPat").value} blend=${$("vfxBlend").value} c1=${$("vfxC1").value} c2=${$("vfxC2").value} polar=${$("vfxPolar").checked ? 1 : 0} scale=${$("vfxSu").value},${$("vfxSv").value} pan=${$("vfxPu").value},${$("vfxPv").value} rot=${$("vfxRot").value} warp=${$("vfxWarp").value} start=${$("vfxStart").value} dur=${$("vfxDur").value} interval=${$("vfxInterval").value} erode=${$("vfxErode").value} edge=${$("vfxEdge").value} i=${$("vfxInt").value} o=${$("vfxOp").value} seed=${$("vfxSeed").value}`;
+  const c3Val = $("vfxUseC3")?.checked ? $("vfxC3").value : "none";
+  const cmd = `vfx ${state.selectedVfx} set ${state.selectedVfxLayer} pattern=${$("vfxPat").value} blend=${$("vfxBlend").value} c1=${$("vfxC1").value} c2=${$("vfxC2").value} c3=${c3Val} polar=${$("vfxPolar").checked ? 1 : 0} tile=${$("vfxTile")?.checked ? 1 : 0} bb=${$("vfxBb")?.checked ? 1 : 0} scale=${$("vfxSu").value},${$("vfxSv").value} pan=${$("vfxPu").value},${$("vfxPv").value} rot=${$("vfxRot").value} warp=${$("vfxWarp").value} curl=${$("vfxCurl")?.value || 0} cel=${$("vfxCel")?.value || 0} con=${$("vfxContrast")?.value || 1} rim=${$("vfxRim")?.value || 0} start=${$("vfxStart").value} dur=${$("vfxDur").value} interval=${$("vfxInterval").value} fi=${$("vfxFi")?.value || 0.12} fo=${$("vfxFo")?.value || 0.25} erode=${$("vfxErode").value} edge=${$("vfxEdge").value} i=${$("vfxInt").value} o=${$("vfxOp").value} seed=${$("vfxSeed").value}`;
   execDsl(cmd, false);
 };
+$("btnEmApply")?.addEventListener("click", () => {
+  if (!state.selectedEmitter) return;
+  const cmd = `emitter ${state.selectedEmitter} count=${$("emCount").value} speed=${$("emSpeed").value} drag=${$("emDrag").value} pull=${$("emPull").value} vortex=${$("emVortex").value} turb=${$("emTurb").value} curve=${$("emCurve").value} orient=${$("emOrient").value}`;
+  execDsl(cmd, false);
+});
 
 // Character Rig & Pose Events
 $("btnShowBones").onclick = (e) => { state.showBones = !state.showBones; e.target.classList.toggle("active", state.showBones); };
@@ -275,6 +291,12 @@ function connectSSE() {
   ev.onmessage = (msg) => {
     try {
       const d = JSON.parse(msg.data);
+      if (d.ai_event && typeof window.onAiActivityEvent === "function") {
+        window.onAiActivityEvent(d.ai_event);
+      }
+      if (d.workspace && typeof window.onWorkspaceUpdate === "function") {
+        window.onWorkspaceUpdate(d.workspace);
+      }
       if (typeof d.ui_version === "number" && typeof window.refreshActiveUiFromServer === "function") {
         window.refreshActiveUiFromServer(d.ui_version);
       }

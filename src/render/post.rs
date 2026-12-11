@@ -150,56 +150,127 @@ pub(super) fn apply_icon_drop_shadow(hdr: &mut [[f32; 3]], flags: &[u8], w: usiz
 
 fn downsample_rgb(src: &[[f32; 3]], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<[f32; 3]> {
     let mut dst = vec![[0.0f32; 3]; dw * dh];
-    for by in 0..dh {
-        let sy0 = by * sh / dh;
-        let sy1 = ((by + 1) * sh / dh).min(sh).max(sy0 + 1);
-        for bx in 0..dw {
-            let sx0 = bx * sw / dw;
-            let sx1 = ((bx + 1) * sw / dw).min(sw).max(sx0 + 1);
-            let mut acc = [0.0f32; 3];
-            let mut n = 0.0f32;
-            for sy in sy0..sy1 {
-                for sx in sx0..sx1 {
-                    let p = src[sy * sw + sx];
-                    acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2];
-                    n += 1.0;
+    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
+    let rows_per = (dh + threads - 1) / threads;
+    thread::scope(|scope| {
+        let mut y0 = 0usize;
+        for chunk in dst.chunks_mut(rows_per * dw) {
+            let start_y = y0;
+            let band_h = chunk.len() / dw;
+            y0 += band_h;
+            scope.spawn(move || {
+                for ly in 0..band_h {
+                    let by = start_y + ly;
+                    let sy0 = by * sh / dh;
+                    let sy1 = ((by + 1) * sh / dh).min(sh).max(sy0 + 1);
+                    let row = ly * dw;
+                    for bx in 0..dw {
+                        let sx0 = bx * sw / dw;
+                        let sx1 = ((bx + 1) * sw / dw).min(sw).max(sx0 + 1);
+                        let mut acc = [0.0f32; 3];
+                        let mut n = 0.0f32;
+                        for sy in sy0..sy1 {
+                            for sx in sx0..sx1 {
+                                let p = src[sy * sw + sx];
+                                acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2];
+                                n += 1.0;
+                            }
+                        }
+                        if n > 0.0 {
+                            let inv = 1.0 / n;
+                            chunk[row + bx] = [acc[0] * inv, acc[1] * inv, acc[2] * inv];
+                        }
+                    }
                 }
-            }
-            if n > 0.0 {
-                let inv = 1.0 / n;
-                dst[by * dw + bx] = [acc[0] * inv, acc[1] * inv, acc[2] * inv];
-            }
+            });
         }
-    }
+    });
     dst
 }
 
 fn blur_separable_rgb(buf: &mut [[f32; 3]], w: usize, h: usize, passes: usize) {
     let mut tmp = vec![[0.0f32; 3]; w * h];
     let weights = [0.10f32, 0.22, 0.36, 0.22, 0.10];
+    let threads = if w * h >= 16384 {
+        thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16)
+    } else {
+        1
+    };
+    let rows_per = (h + threads - 1) / threads;
     for _ in 0..passes {
-        for y in 0..h {
-            let row = y * w;
-            for x in 0..w {
-                let mut acc = [0.0f32; 3];
-                for (k, &wt) in weights.iter().enumerate() {
-                    let sx = (x as i32 + k as i32 - 2).clamp(0, w as i32 - 1) as usize;
-                    let c = buf[row + sx];
-                    acc[0] += c[0] * wt; acc[1] += c[1] * wt; acc[2] += c[2] * wt;
+        if threads > 1 {
+            let src_ref: &[[f32; 3]] = &*buf;
+            thread::scope(|scope| {
+                let mut y0 = 0usize;
+                for t_chunk in tmp.chunks_mut(rows_per * w) {
+                    let start_y = y0;
+                    let band_h = t_chunk.len() / w;
+                    y0 += band_h;
+                    scope.spawn(move || {
+                        for ly in 0..band_h {
+                            let row = (start_y + ly) * w;
+                            let lrow = ly * w;
+                            for x in 0..w {
+                                let mut acc = [0.0f32; 3];
+                                for (k, &wt) in weights.iter().enumerate() {
+                                    let sx = (x as i32 + k as i32 - 2).clamp(0, w as i32 - 1) as usize;
+                                    let c = src_ref[row + sx];
+                                    acc[0] += c[0] * wt; acc[1] += c[1] * wt; acc[2] += c[2] * wt;
+                                }
+                                t_chunk[lrow + x] = acc;
+                            }
+                        }
+                    });
                 }
-                tmp[row + x] = acc;
+            });
+            let tmp_ref: &[[f32; 3]] = &tmp;
+            thread::scope(|scope| {
+                let mut y0 = 0usize;
+                for b_chunk in buf.chunks_mut(rows_per * w) {
+                    let start_y = y0;
+                    let band_h = b_chunk.len() / w;
+                    y0 += band_h;
+                    scope.spawn(move || {
+                        for ly in 0..band_h {
+                            let y = start_y + ly;
+                            let lrow = ly * w;
+                            for x in 0..w {
+                                let mut acc = [0.0f32; 3];
+                                for (k, &wt) in weights.iter().enumerate() {
+                                    let sy = (y as i32 + k as i32 - 2).clamp(0, h as i32 - 1) as usize;
+                                    let c = tmp_ref[sy * w + x];
+                                    acc[0] += c[0] * wt; acc[1] += c[1] * wt; acc[2] += c[2] * wt;
+                                }
+                                b_chunk[lrow + x] = acc;
+                            }
+                        }
+                    });
+                }
+            });
+        } else {
+            for y in 0..h {
+                let row = y * w;
+                for x in 0..w {
+                    let mut acc = [0.0f32; 3];
+                    for (k, &wt) in weights.iter().enumerate() {
+                        let sx = (x as i32 + k as i32 - 2).clamp(0, w as i32 - 1) as usize;
+                        let c = buf[row + sx];
+                        acc[0] += c[0] * wt; acc[1] += c[1] * wt; acc[2] += c[2] * wt;
+                    }
+                    tmp[row + x] = acc;
+                }
             }
-        }
-        for y in 0..h {
-            let row = y * w;
-            for x in 0..w {
-                let mut acc = [0.0f32; 3];
-                for (k, &wt) in weights.iter().enumerate() {
-                    let sy = (y as i32 + k as i32 - 2).clamp(0, h as i32 - 1) as usize;
-                    let c = tmp[sy * w + x];
-                    acc[0] += c[0] * wt; acc[1] += c[1] * wt; acc[2] += c[2] * wt;
+            for y in 0..h {
+                let row = y * w;
+                for x in 0..w {
+                    let mut acc = [0.0f32; 3];
+                    for (k, &wt) in weights.iter().enumerate() {
+                        let sy = (y as i32 + k as i32 - 2).clamp(0, h as i32 - 1) as usize;
+                        let c = tmp[sy * w + x];
+                        acc[0] += c[0] * wt; acc[1] += c[1] * wt; acc[2] += c[2] * wt;
+                    }
+                    buf[row + x] = acc;
                 }
-                buf[row + x] = acc;
             }
         }
     }
@@ -277,9 +348,9 @@ pub(super) fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w:
                         let ca_r = sample_bilinear_rgb(m2_ref, w2, h2, (fx2 + nx * 0.85).clamp(0.0, (w2 - 1) as f32), (fy2 + ny * 0.85).clamp(0.0, (h2 - 1) as f32))[0];
                         let ca_b = sample_bilinear_rgb(m2_ref, w2, h2, (fx2 - nx * 0.85).clamp(0.0, (w2 - 1) as f32), (fy2 - ny * 0.85).clamp(0.0, (h2 - 1) as f32))[2];
                         let p = &mut h_chunk[row + x];
-                        p[0] += b1[0] * 0.42 + (b2[0] * 0.72 + ca_r * 0.28) * 0.56 + b3[0] * 0.62;
-                        p[1] += b1[1] * 0.42 + b2[1] * 0.56 + b3[1] * 0.62;
-                        p[2] += b1[2] * 0.42 + (b2[2] * 0.72 + ca_b * 0.28) * 0.56 + b3[2] * 0.62;
+                        p[0] += b1[0] * 0.28 + (b2[0] * 0.72 + ca_r * 0.28) * 0.36 + b3[0] * 0.34;
+                        p[1] += b1[1] * 0.28 + b2[1] * 0.36 + b3[1] * 0.34;
+                        p[2] += b1[2] * 0.28 + (b2[2] * 0.72 + ca_b * 0.28) * 0.36 + b3[2] * 0.34;
                     }
                 }
             });

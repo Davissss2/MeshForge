@@ -1,5 +1,6 @@
 // Analytic 2-Bone Law-of-Cosines IK with Pole Vector + Timeline IK & Foot-Lock Solver
 
+use crate::anim::AnimClip;
 use crate::math::{
     mat4_from_tqs, mat4_to_quat_trans, quat_from_axis_angle, quat_from_two_vecs, quat_mul,
     quat_rotate_vec3, quat_slerp, quat_to_euler_deg, Mat4, Vec3,
@@ -132,28 +133,186 @@ pub fn apply_world_two_bone_ik(
     }
 }
 
-/// Apply foot-locking constraint: prevents end bone from dipping below `floor_y` and blends target smoothly.
+/// Multi-bone FABRIK IK solver (3..12 bones: dragon necks, tails, tentacles, spine+arm reach).
+/// Preserves bone segment lengths, converges in 8 passes, and propagates rotations cleanly to off-chain children.
+pub fn apply_world_fabrik_ik(
+    rig: &RigDef,
+    parent_indices: &[Option<usize>],
+    world_pose: &mut [Mat4],
+    end_idx: usize,
+    chain_len: usize,
+    target_world: Vec3,
+    pole_world: Option<Vec3>,
+    weight: f32,
+) {
+    let w = weight.clamp(0.0, 1.0);
+    if w <= 1e-4 {
+        return;
+    }
+    let count = chain_len.clamp(2, 12);
+    // Collect chain from end upward: [end, ..., root], then reverse to [root, ..., end]
+    let mut chain = vec![end_idx];
+    let mut cur = end_idx;
+    while chain.len() <= count {
+        if let Some(pi) = parent_indices[cur] {
+            chain.push(pi);
+            cur = pi;
+        } else {
+            break;
+        }
+    }
+    if chain.len() < 3 {
+        apply_world_two_bone_ik(rig, parent_indices, world_pose, end_idx, target_world, pole_world, weight);
+        return;
+    }
+    chain.reverse(); // [root_idx, ..., end_idx]
+    let m = chain.len();
+    let mut pts: Vec<Vec3> = chain.iter().map(|&bi| world_pose[bi].transform_point(Vec3::ZERO)).collect();
+    let mut lens: Vec<f32> = Vec::with_capacity(m - 1);
+    let mut total_len = 0.0f32;
+    for i in 0..(m - 1) {
+        let l = (pts[i + 1] - pts[i]).len().max(1e-4);
+        lens.push(l);
+        total_len += l;
+    }
+    let root_pos = pts[0];
+    let to_tgt = target_world - root_pos;
+    if to_tgt.len() >= total_len * 0.998 {
+        let dir = to_tgt.norm();
+        for i in 0..(m - 1) {
+            pts[i + 1] = pts[i] + dir * lens[i];
+        }
+    } else {
+        for _iter in 0..8 {
+            // Optional gentle pole pull on mid-joints
+            if let Some(pole) = pole_world {
+                for i in 1..(m - 1) {
+                    pts[i] = pts[i] + (pole - pts[i]).norm() * (lens[i - 1] * 0.04);
+                }
+            }
+            // Forward reaching (end -> root)
+            pts[m - 1] = target_world;
+            for i in (0..(m - 1)).rev() {
+                let d = (pts[i] - pts[i + 1]).norm();
+                pts[i] = pts[i + 1] + d * lens[i];
+            }
+            // Backward reaching (root -> end)
+            pts[0] = root_pos;
+            for i in 0..(m - 1) {
+                let d = (pts[i + 1] - pts[i]).norm();
+                pts[i + 1] = pts[i] + d * lens[i];
+            }
+            if (pts[m - 1] - target_world).len() < 1e-3 {
+                break;
+            }
+        }
+    }
+
+    // Apply solved joint rotations down the chain and propagate to descendants
+    let n = rig.bones.len();
+    for k in 0..(m - 1) {
+        let bi = chain[k];
+        let next_bi = chain[k + 1];
+        let cur_head = world_pose[bi].transform_point(Vec3::ZERO);
+        let cur_next = world_pose[next_bi].transform_point(Vec3::ZERO);
+        let cur_dir = cur_next - cur_head;
+        let des_dir = pts[k + 1] - pts[k];
+        if cur_dir.len_sq() < 1e-7 || des_dir.len_sq() < 1e-7 {
+            continue;
+        }
+        let dq_full = quat_from_two_vecs(cur_dir, des_dir);
+        let dq = quat_slerp([0.0, 0.0, 0.0, 1.0], dq_full, w);
+        let (orig_q, _) = mat4_to_quat_trans(world_pose[bi]);
+        let new_q = quat_mul(dq, orig_q);
+        let old_inv = world_pose[bi].inverse();
+        world_pose[bi] = mat4_from_tqs(cur_head.to_arr(), new_q, [1.0, 1.0, 1.0]);
+        let delta = world_pose[bi].mul(old_inv);
+
+        let mut is_desc = vec![false; n];
+        for _ in 0..n {
+            let mut changed = false;
+            for i in 0..n {
+                if is_desc[i] { continue; }
+                if let Some(pi) = parent_indices[i] {
+                    if pi == bi || is_desc[pi] {
+                        is_desc[i] = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed { break; }
+        }
+        for i in 0..n {
+            if is_desc[i] {
+                world_pose[i] = delta.mul(world_pose[i]);
+            }
+        }
+    }
+}
+
+/// Apply foot-locking / foot-pinning OR 2-bone / FABRIK IK constraint.
 pub fn apply_ik_constraint(
     rig: &RigDef,
     parent_indices: &[Option<usize>],
     world_pose: &mut [Mat4],
     ik: &IkConstraint,
     animated_target: Option<[f32; 3]>,
+    clip: Option<&AnimClip>,
+    t: f32,
 ) {
     let Some(end_idx) = rig.bone_index(&ik.end_bone) else { return; };
     if let Some(floor_y) = ik.foot_lock_y {
-        // Foot-lock mode: clamp end joint Y >= floor_y + heel height, softly pull toward floor when in stance
         let cur = world_pose[end_idx].transform_point(Vec3::ZERO);
         let min_y = floor_y + 0.04;
+        let stance_ceil = floor_y + 0.11;
+        let mut target = cur;
+        let mut needs_ik = false;
         if cur.y < min_y {
-            let clamped = Vec3::new(cur.x, min_y, cur.z);
-            apply_world_two_bone_ik(rig, parent_indices, world_pose, end_idx, clamped, ik.pole.map(Vec3::from_arr), ik.weight);
+            target.y = min_y;
+            needs_ik = true;
+        }
+        // True Foot-Pin: pin X/Z to stance entry point while foot is in ground contact window!
+        if ik.pin_xz && cur.y <= stance_ceil {
+            if let Some(c) = clip {
+                let dur = c.duration.max(0.15);
+                let is_loop = c.is_looping_clip();
+                let mut pin_pt = cur;
+                let step_dt = 0.04f32;
+                for back in 1..=6 {
+                    let tb = if is_loop {
+                        (t - step_dt * back as f32).rem_euclid(dur)
+                    } else {
+                        (t - step_dt * back as f32).max(0.0)
+                    };
+                    let prev_fk = rig.compute_fk_only(Some(c), tb, parent_indices);
+                    let prev_p = prev_fk[end_idx].transform_point(Vec3::ZERO);
+                    if prev_p.y <= stance_ceil {
+                        pin_pt = prev_p;
+                    } else {
+                        break;
+                    }
+                }
+                let lift_u = ((cur.y - min_y) / (stance_ceil - min_y).max(1e-3)).clamp(0.0, 1.0);
+                let pin_w = (1.0 - lift_u * lift_u) * ik.weight;
+                if pin_w > 0.02 {
+                    target.x = cur.x + (pin_pt.x - cur.x) * pin_w;
+                    target.z = cur.z + (pin_pt.z - cur.z) * pin_w;
+                    needs_ik = true;
+                }
+            }
+        }
+        if needs_ik {
+            apply_world_two_bone_ik(rig, parent_indices, world_pose, end_idx, target, ik.pole.map(Vec3::from_arr), ik.weight);
         }
         return;
     }
     let tgt = Vec3::from_arr(animated_target.unwrap_or(ik.target));
     let pole = ik.pole.map(Vec3::from_arr);
-    apply_world_two_bone_ik(rig, parent_indices, world_pose, end_idx, tgt, pole, ik.weight);
+    if ik.chain_len >= 3 {
+        apply_world_fabrik_ik(rig, parent_indices, world_pose, end_idx, ik.chain_len, tgt, pole, ik.weight);
+    } else {
+        apply_world_two_bone_ik(rig, parent_indices, world_pose, end_idx, tgt, pole, ik.weight);
+    }
 }
 
 /// One-shot 2-bone IK command (`ik <rig> <endBone> @tx,ty,tz [pole=px,py,pz]`):

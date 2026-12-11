@@ -26,6 +26,12 @@ fn default_weight_one() -> f32 {
 fn default_max_deg() -> f32 {
     45.0
 }
+fn default_scale_one() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+fn default_chain_two() -> usize {
+    2
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BoneDef {
@@ -35,6 +41,8 @@ pub struct BoneDef {
     pub tail: [f32; 3],
     pub rot: [f32; 3],        // pose Euler deg (Rz * Ry * Rx)
     pub pos_offset: [f32; 3], // pose local translation offset
+    #[serde(default = "default_scale_one")]
+    pub scale: [f32; 3],      // pose local scale (squash & stretch)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -48,6 +56,10 @@ pub struct IkConstraint {
     pub foot_lock_y: Option<f32>, // Some(y) locks foot above floor Y without sinking
     #[serde(default = "default_weight_one")]
     pub weight: f32,
+    #[serde(default = "default_chain_two")]
+    pub chain_len: usize,         // 2 = analytic 2-bone IK, >=3 = multi-bone FABRIK
+    #[serde(default)]
+    pub pin_xz: bool,             // when foot_lock_y is active, pin X/Z during stance to stop skating
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -136,6 +148,7 @@ impl RigDef {
                 tail: [o[0], o[1] + 0.15, o[2] + 0.2],
                 rot: [0.0; 3],
                 pos_offset: [0.0; 3],
+                scale: [1.0, 1.0, 1.0],
             },
         );
     }
@@ -176,10 +189,11 @@ impl RigDef {
         self.origin = [tc.x, bmin.y, tc.z];
     }
 
-    fn compute_fk_only(&self, clip: Option<&AnimClip>, t: f32, parent_indices: &[Option<usize>]) -> Vec<Mat4> {
+    pub(crate) fn compute_fk_only(&self, clip: Option<&AnimClip>, t: f32, parent_indices: &[Option<usize>]) -> Vec<Mat4> {
         let n = self.bones.len();
         let mut world_pose = vec![Mat4::identity(); n];
         let mut computed = vec![false; n];
+        let rt = clip.map(|c| c.remap_time(t)).unwrap_or(t);
 
         for _pass in 0..n.max(1) {
             let mut progress = false;
@@ -191,26 +205,32 @@ impl RigDef {
                 }
                 let b = &self.bones[i];
                 let base_q = euler_deg_to_quat(b.rot);
-                let (rot_q, anim_pos) = if let Some(c) = clip {
-                    let target_key = format!("{}:{}", self.id, b.name);
-                    let alt_key = format!("{}:{}", self.id, b.name.replace(' ', ""));
+                let (rot_q, anim_pos, anim_scl) = if let Some(c) = clip {
                     let q = c
-                        .sample_target_quat(&target_key, "rot", t)
-                        .or_else(|| c.sample_target_quat(&alt_key, "rot", t))
-                        .map(|aq| quat_mul(base_q, aq))
+                        .find_bone_track(&self.id, &b.name, "rot")
+                        .map(|tr| quat_mul(base_q, tr.sample_quat(rt)))
                         .unwrap_or(base_q);
                     let p = c
-                        .sample_target(&target_key, "pos", t)
-                        .or_else(|| c.sample_target(&alt_key, "pos", t))
+                        .find_bone_track(&self.id, &b.name, "pos")
+                        .map(|tr| tr.sample(rt))
                         .unwrap_or([0.0; 3]);
-                    (q, p)
+                    let s = c
+                        .find_bone_track(&self.id, &b.name, "scale")
+                        .map(|tr| tr.sample(rt))
+                        .unwrap_or([1.0, 1.0, 1.0]);
+                    (q, p, s)
                 } else {
-                    (base_q, [0.0; 3])
+                    (base_q, [0.0; 3], [1.0, 1.0, 1.0])
                 };
                 let poff = [
                     b.pos_offset[0] + anim_pos[0],
                     b.pos_offset[1] + anim_pos[1],
                     b.pos_offset[2] + anim_pos[2],
+                ];
+                let scl = [
+                    (b.scale[0] * anim_scl[0]).clamp(0.05, 8.0),
+                    (b.scale[1] * anim_scl[1]).clamp(0.05, 8.0),
+                    (b.scale[2] * anim_scl[2]).clamp(0.05, 8.0),
                 ];
                 let local_base = if let Some(pi) = parent_idx {
                     let ph = self.bones[pi].head;
@@ -221,7 +241,7 @@ impl RigDef {
                 let local_mat = mat4_from_tqs(
                     [local_base[0] + poff[0], local_base[1] + poff[1], local_base[2] + poff[2]],
                     rot_q,
-                    [1.0, 1.0, 1.0],
+                    scl,
                 );
                 world_pose[i] = if let Some(pi) = parent_idx {
                     world_pose[pi].mul(local_mat)
@@ -272,35 +292,60 @@ impl RigDef {
             }
         }
 
-        // 2. Live Timeline 2-Bone IK & Foot-Lock Constraints
+        // 2. Live Timeline 2-Bone IK, Multi-Bone FABRIK & Foot-Pin Constraints
         for ik in &self.ik_chains {
             let anim_tgt = clip.and_then(|c| {
                 let key = format!("{}:ik:{}", self.id, ik.id);
                 c.sample_target(&key, "pos", t)
             });
-            apply_ik_constraint(self, &parent_indices, &mut world_pose, ik, anim_tgt);
+            apply_ik_constraint(self, &parent_indices, &mut world_pose, ik, anim_tgt, clip, t);
         }
 
-        // 3. Deterministic Temporal Spring-Bone Secondary Physics (follow-through & overlap on tails/capes/wings/hair!)
+        // 3. Cyclic Hierarchical Spring-Bone Secondary Physics (loop-seamless, chain-cascading follow-through!)
         if !self.springs.is_empty() {
-            let dt = 0.06f32;
-            let t1 = (t - dt).max(0.0);
-            let t2 = (t - dt * 2.0).max(0.0);
-            let dt1 = (t - t1).max(1e-3);
-            let dt2 = (t1 - t2).max(1e-3);
+            let dt = 0.055f32;
+            let (is_loop, dur) = clip
+                .map(|c| (c.is_looping_clip(), c.duration.max(0.15)))
+                .unwrap_or((false, 1.0));
+            let t1 = if is_loop { (t - dt).rem_euclid(dur) } else { (t - dt).max(0.0) };
+            let t2 = if is_loop { (t - dt * 2.0).rem_euclid(dur) } else { (t - dt * 2.0).max(0.0) };
+            let dt1 = if is_loop { dt } else { (t - t1).max(1e-3) };
+            let dt2 = if is_loop { dt } else { (t1 - t2).max(1e-3) };
             let pose_prev1 = self.compute_fk_only(clip, t1, &parent_indices);
             let pose_prev2 = self.compute_fk_only(clip, t2, &parent_indices);
-            for sp in &self.springs {
-                let Some(bi) = idx_map.get(sp.bone.as_str()).copied() else { continue; };
+
+            // Sort springs by hierarchy depth (parent before child) so chains cascade naturally
+            let bone_depth = |mut idx: usize| -> usize {
+                let mut d = 0usize;
+                while let Some(pi) = parent_indices[idx] {
+                    d += 1;
+                    idx = pi;
+                    if d > n { break; }
+                }
+                d
+            };
+            let mut ordered: Vec<(usize, &SpringBoneDef)> = self
+                .springs
+                .iter()
+                .filter_map(|sp| idx_map.get(sp.bone.as_str()).copied().map(|bi| (bi, sp)))
+                .collect();
+            ordered.sort_by_key(|&(bi, _)| bone_depth(bi));
+
+            let mut inherited_drag = vec![Vec3::ZERO; n];
+            for (bi, sp) in ordered {
                 let p_now = world_pose[bi].transform_point(Vec3::ZERO);
                 let p_1 = pose_prev1[bi].transform_point(Vec3::ZERO);
                 let p_2 = pose_prev2[bi].transform_point(Vec3::ZERO);
-                // Inertial velocity + acceleration lag + subtle damped harmonic trail + gravity sag
-                let vel = if t > 1e-4 { (p_now - p_1) / dt1 } else { Vec3::ZERO };
-                let prev_vel = if t1 > 1e-4 { (p_1 - p_2) / dt2 } else { vel };
-                let acc = if t > 1e-4 { (vel - prev_vel) / dt1 } else { Vec3::ZERO };
-                let drag_world = -(vel * 0.32 + acc * 0.045) * sp.stiffness.clamp(0.05, 5.0) * (1.0 - sp.damping.clamp(0.0, 0.92) * 0.45)
+                let has_vel = is_loop || t > 1e-4;
+                let vel = if has_vel { (p_now - p_1) / dt1 } else { Vec3::ZERO };
+                let prev_vel = if is_loop || t1 > 1e-4 { (p_1 - p_2) / dt2 } else { vel };
+                let acc = if has_vel { (vel - prev_vel) / dt1 } else { Vec3::ZERO };
+                let par_drag = parent_indices[bi].map(|pi| inherited_drag[pi] * 0.55).unwrap_or(Vec3::ZERO);
+                let damp_scale = 1.0 - sp.damping.clamp(0.0, 0.92) * 0.45;
+                let drag_world = -(vel * 0.34 + acc * 0.048) * sp.stiffness.clamp(0.05, 5.0) * damp_scale
+                    + par_drag
                     + Vec3::new(0.0, -sp.gravity * 0.25, 0.0);
+                inherited_drag[bi] = drag_world;
                 let bone_rest_dir = (Vec3::from_arr(self.bones[bi].tail) - Vec3::from_arr(self.bones[bi].head)).norm();
                 let (cur_q, _) = mat4_to_quat_trans(world_pose[bi]);
                 let cur_dir = quat_rotate_vec3(cur_q, bone_rest_dir).norm();
@@ -313,7 +358,6 @@ impl RigDef {
                     let old_inv = world_pose[bi].inverse();
                     world_pose[bi] = mat4_from_tqs(p_now.to_arr(), new_q, [1.0, 1.0, 1.0]);
                     let delta = world_pose[bi].mul(old_inv);
-                    // Propagate spring bend to children of this bone
                     let mut is_desc = vec![false; n];
                     for _ in 0..n {
                         let mut changed = false;

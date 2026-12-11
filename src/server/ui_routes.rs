@@ -42,6 +42,7 @@ use super::{read_eng, send_download, send_response, write_eng};
 const CSS_BASE: &str = include_str!("../../ui/css/base.css");
 const CSS_PANELS: &str = include_str!("../../ui/css/panels.css");
 const CSS_UIMAKER: &str = include_str!("../../ui/css/uimaker.css");
+const CSS_STUDIO_HUB: &str = include_str!("../../ui/css/studio_hub.css");
 const JS_MATH: &str = include_str!("../../ui/js/math.js");
 const JS_SHADERS: &str = include_str!("../../ui/js/shaders.js");
 const JS_VIEWPORT: &str = include_str!("../../ui/js/viewport.js");
@@ -53,6 +54,9 @@ const JS_DOPESHEET: &str = include_str!("../../ui/js/dopesheet.js");
 const JS_UIMAKER_CANVAS: &str = include_str!("../../ui/js/uimaker_canvas.js");
 const JS_UIMAKER_CHROME: &str = include_str!("../../ui/js/uimaker_chrome.js");
 const JS_UIMAKER: &str = include_str!("../../ui/js/uimaker.js");
+const JS_HUMAN_TOOLS: &str = include_str!("../../ui/js/human_tools.js");
+const JS_AI_COLLAB: &str = include_str!("../../ui/js/ai_collab.js");
+const JS_STUDIO_HUB: &str = include_str!("../../ui/js/studio_hub.js");
 
 pub(super) fn try_handle_ui_route(
     stream: &mut TcpStream,
@@ -68,6 +72,7 @@ pub(super) fn try_handle_ui_route(
         ("GET", "/css/base.css") => { send_response(stream, "200 OK", "text/css; charset=utf-8", CSS_BASE.as_bytes(), origin); true }
         ("GET", "/css/panels.css") => { send_response(stream, "200 OK", "text/css; charset=utf-8", CSS_PANELS.as_bytes(), origin); true }
         ("GET", "/css/uimaker.css") => { send_response(stream, "200 OK", "text/css; charset=utf-8", CSS_UIMAKER.as_bytes(), origin); true }
+        ("GET", "/css/studio_hub.css") => { send_response(stream, "200 OK", "text/css; charset=utf-8", CSS_STUDIO_HUB.as_bytes(), origin); true }
         ("GET", "/js/math.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_MATH.as_bytes(), origin); true }
         ("GET", "/js/shaders.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_SHADERS.as_bytes(), origin); true }
         ("GET", "/js/viewport.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_VIEWPORT.as_bytes(), origin); true }
@@ -79,6 +84,9 @@ pub(super) fn try_handle_ui_route(
         ("GET", "/js/uimaker_canvas.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_UIMAKER_CANVAS.as_bytes(), origin); true }
         ("GET", "/js/uimaker_chrome.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_UIMAKER_CHROME.as_bytes(), origin); true }
         ("GET", "/js/uimaker.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_UIMAKER.as_bytes(), origin); true }
+        ("GET", "/js/human_tools.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_HUMAN_TOOLS.as_bytes(), origin); true }
+        ("GET", "/js/ai_collab.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_AI_COLLAB.as_bytes(), origin); true }
+        ("GET", "/js/studio_hub.js") => { send_response(stream, "200 OK", "application/javascript; charset=utf-8", JS_STUDIO_HUB.as_bytes(), origin); true }
         ("GET", "/api/ui/templates") => {
             if let Some(name) = query.iter().find(|(k, _)| k == "name").map(|(_, v)| v.as_str()) {
                 if let Some(spec) = get_ui_template(name) {
@@ -322,8 +330,16 @@ pub(super) fn try_handle_ui_route(
         }
         ("GET", "/api/anim/audit") => {
             let samples = query.iter().find(|(k, _)| k == "samples").and_then(|(_, v)| v.parse::<usize>().ok()).unwrap_or(16);
-            let snap = read_eng(engine).snapshot_for_read();
-            let bytes = serde_json::to_vec_pretty(&snap.audit_animation(samples)).unwrap_or_default();
+            let auto_fix = query.iter().find(|(k, _)| k == "fix").map(|(_, v)| v == "1" || v == "true").unwrap_or(false);
+            let report = if auto_fix {
+                let mut eng = engine.write().unwrap_or_else(|p| p.into_inner());
+                let rep = eng.audit_animation_fix(samples);
+                eng.state.version += 1;
+                rep
+            } else {
+                read_eng(engine).snapshot_for_read().audit_animation(samples)
+            };
+            let bytes = serde_json::to_vec_pretty(&report).unwrap_or_default();
             send_response(stream, "200 OK", "application/json", &bytes, origin);
             true
         }

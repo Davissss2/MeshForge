@@ -21,10 +21,70 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                 }
             }
             "solidify" | "shell" => mesh.solidify(arg_f(0, 0.08)),
-            "bevel" => {
+            "bevel" | "chamfer" => {
+                let width = arg_f(0, 0.04);
+                let angle = arg_f(1, 32.0);
+                super::bevel::bevel_mesh_edges(mesh, width, angle);
+            }
+            "smooth_bevel" => {
                 let amt = arg_f(0, 0.35).clamp(0.05, 0.85);
                 mesh.subdivide_smooth(amt);
                 mesh.compute_autosmooth_normals(38.0);
+            }
+            "wnormals" | "weighted_normals" => {
+                super::bevel::compute_weighted_normals(mesh, arg_f(0, 38.0));
+            }
+            "remesh" | "watertight" => {
+                let res = (arg_f(0, 36.0).round() as u32).clamp(16, 72);
+                let smooth_it = (arg_f(1, 3.0).round() as u32).clamp(1, 10);
+                *mesh = super::bevel::remesh_watertight(mesh, res, smooth_it);
+            }
+            "rtao" | "ray_ao" => {
+                let strength = arg_f(0, 0.82);
+                let spp = (arg_f(1, 24.0).round() as u32).clamp(8, 64);
+                super::bvh_bake::bake_bvh_vertex_ao(mesh, strength, spp);
+            }
+            "ffd" | "lattice" => {
+                let mode = args.first().copied().unwrap_or("bulge").to_ascii_lowercase();
+                let amt = arg_f(1, 0.25);
+                let axis = args.get(2).copied().unwrap_or("y").to_ascii_lowercase();
+                let (mn, mx) = mesh.bounds();
+                let c = (mn + mx) * 0.5;
+                let ext = (mx - mn).max(Vec3::new(1e-4, 1e-4, 1e-4));
+                for p in &mut mesh.positions {
+                    let (u, v) = match axis.as_str() {
+                        "x" => ((p[0] - mn.x) / ext.x, (p[1] - c.y) / (ext.y * 0.5)),
+                        "z" => ((p[2] - mn.z) / ext.z, (p[1] - c.y) / (ext.y * 0.5)),
+                        _ => ((p[1] - mn.y) / ext.y, (p[0] - c.x) / (ext.x * 0.5)),
+                    };
+                    let belly = (u * std::f32::consts::PI).sin();
+                    match mode.as_str() {
+                        "pinch" => {
+                            let k = (1.0 - amt * belly).max(0.15);
+                            if axis == "x" { p[1] = c.y + (p[1] - c.y) * k; p[2] = c.z + (p[2] - c.z) * k; }
+                            else if axis == "z" { p[0] = c.x + (p[0] - c.x) * k; p[1] = c.y + (p[1] - c.y) * k; }
+                            else { p[0] = c.x + (p[0] - c.x) * k; p[2] = c.z + (p[2] - c.z) * k; }
+                        }
+                        "arch" => {
+                            if axis == "x" { p[1] += amt * belly; }
+                            else if axis == "z" { p[1] += amt * belly; }
+                            else { p[2] += amt * belly; }
+                        }
+                        "wave" => {
+                            let wv = (u * std::f32::consts::TAU * 2.0).sin() * amt;
+                            if axis == "x" { p[1] += wv; } else { p[0] += wv; }
+                        }
+                        _ => {
+                            // bulge
+                            let k = (1.0 + amt * belly).max(0.2);
+                            let _ = v;
+                            if axis == "x" { p[1] = c.y + (p[1] - c.y) * k; p[2] = c.z + (p[2] - c.z) * k; }
+                            else if axis == "z" { p[0] = c.x + (p[0] - c.x) * k; p[1] = c.y + (p[1] - c.y) * k; }
+                            else { p[0] = c.x + (p[0] - c.x) * k; p[2] = c.z + (p[2] - c.z) * k; }
+                        }
+                    }
+                }
+                mesh.compute_smooth_normals();
             }
             "autosmooth" | "crease" => {
                 mesh.compute_autosmooth_normals(arg_f(0, 35.0));
@@ -47,39 +107,90 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
             }
             "twist" => {
                 let deg = arg_f(0, 90.0);
+                let axis = args.get(1).copied().unwrap_or("y").to_ascii_lowercase();
                 let (mn, mx) = mesh.bounds();
-                let h = (mx.y - mn.y).max(1e-4);
+                let (lo, span) = match axis.as_str() {
+                    "x" => (mn.x, (mx.x - mn.x).max(1e-4)),
+                    "z" => (mn.z, (mx.z - mn.z).max(1e-4)),
+                    _ => (mn.y, (mx.y - mn.y).max(1e-4)),
+                };
                 for p in &mut mesh.positions {
-                    let (s, c) = (((p[1] - mn.y) / h - 0.5) * deg.to_radians()).sin_cos();
-                    let (x, z) = (p[0], p[2]);
-                    p[0] = x * c - z * s;
-                    p[2] = x * s + z * c;
+                    let coord = match axis.as_str() { "x" => p[0], "z" => p[2], _ => p[1] };
+                    let (s, c) = (((coord - lo) / span - 0.5) * deg.to_radians()).sin_cos();
+                    match axis.as_str() {
+                        "x" => { let (y, z) = (p[1], p[2]); p[1] = y * c - z * s; p[2] = y * s + z * c; }
+                        "z" => { let (x, y) = (p[0], p[1]); p[0] = x * c - y * s; p[1] = x * s + y * c; }
+                        _ => { let (x, z) = (p[0], p[2]); p[0] = x * c - z * s; p[2] = x * s + z * c; }
+                    }
                 }
                 mesh.compute_smooth_normals();
             }
             "bend" => {
                 let rad = arg_f(0, 45.0).to_radians();
+                let axis = args.get(1).copied().unwrap_or("y").to_ascii_lowercase();
                 if rad.abs() > 1e-3 {
                     let (mn, mx) = mesh.bounds();
-                    let h = (mx.y - mn.y).max(1e-4);
-                    let r = h / rad;
-                    for p in &mut mesh.positions {
-                        let theta = ((p[1] - mn.y) / h) * rad;
-                        let x = p[0];
-                        p[0] = r - theta.cos() * (r - x);
-                        p[1] = mn.y + theta.sin() * (r - x);
+                    match axis.as_str() {
+                        "x" => {
+                            let h = (mx.x - mn.x).max(1e-4);
+                            let r = h / rad;
+                            for p in &mut mesh.positions {
+                                let theta = ((p[0] - mn.x) / h) * rad;
+                                let y = p[1];
+                                p[1] = r - theta.cos() * (r - y);
+                                p[0] = mn.x + theta.sin() * (r - y);
+                            }
+                        }
+                        "z" => {
+                            let h = (mx.z - mn.z).max(1e-4);
+                            let r = h / rad;
+                            for p in &mut mesh.positions {
+                                let theta = ((p[2] - mn.z) / h) * rad;
+                                let y = p[1];
+                                p[1] = r - theta.cos() * (r - y);
+                                p[2] = mn.z + theta.sin() * (r - y);
+                            }
+                        }
+                        _ => {
+                            let h = (mx.y - mn.y).max(1e-4);
+                            let r = h / rad;
+                            for p in &mut mesh.positions {
+                                let theta = ((p[1] - mn.y) / h) * rad;
+                                let x = p[0];
+                                p[0] = r - theta.cos() * (r - x);
+                                p[1] = mn.y + theta.sin() * (r - x);
+                            }
+                        }
                     }
                     mesh.compute_smooth_normals();
                 }
             }
             "taper" => {
                 let factor = arg_f(0, 0.5);
+                let axis = args.get(1).copied().unwrap_or("y").to_ascii_lowercase();
                 let (mn, mx) = mesh.bounds();
-                let h = (mx.y - mn.y).max(1e-4);
-                for p in &mut mesh.positions {
-                    let sc = lerp_f32(1.0, factor, (p[1] - mn.y) / h);
-                    p[0] *= sc;
-                    p[2] *= sc;
+                match axis.as_str() {
+                    "x" => {
+                        let h = (mx.x - mn.x).max(1e-4);
+                        for p in &mut mesh.positions {
+                            let sc = lerp_f32(1.0, factor, (p[0] - mn.x) / h);
+                            p[1] *= sc; p[2] *= sc;
+                        }
+                    }
+                    "z" => {
+                        let h = (mx.z - mn.z).max(1e-4);
+                        for p in &mut mesh.positions {
+                            let sc = lerp_f32(1.0, factor, (p[2] - mn.z) / h);
+                            p[0] *= sc; p[1] *= sc;
+                        }
+                    }
+                    _ => {
+                        let h = (mx.y - mn.y).max(1e-4);
+                        for p in &mut mesh.positions {
+                            let sc = lerp_f32(1.0, factor, (p[1] - mn.y) / h);
+                            p[0] *= sc; p[2] *= sc;
+                        }
+                    }
                 }
                 mesh.compute_smooth_normals();
             }

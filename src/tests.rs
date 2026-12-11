@@ -2468,3 +2468,441 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn test_v12_anime_parity_mcp_compact_and_qa_fixes() {
+        // 1. Compact MCP tools/list preserves all 35 tools while staying under 19 KB (~4.7k tokens vs 9.7k before)
+        let mut eng = SceneEngine::empty();
+        let list_resp = crate::mcp::handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
+        let list_str = list_resp.to_string();
+        let tools = list_resp["result"]["tools"].as_array().unwrap();
+        assert!(tools.len() >= 35, "all >=35 MCP tools must be preserved, got {}", tools.len());
+        assert!(list_str.len() < 20_000, "compact tools/list should stay < 20KB, got {} bytes", list_str.len());
+
+        // 2. All 8 fx_anime templates (incl. hollow_purple & awakening_aura) pass with 0 errors & 0 leaked_at_t0
+        for tpl in ["charge_orb", "mach_beam", "domain_horizon", "spatial_tear", "black_flash", "slash_combo", "hollow_purple", "awakening_aura"] {
+            let rep = eng.exec(&format!("clear; preset roblox_r6_studs; fx_anime {} fx_{} parent=@r6:RightHand", tpl, tpl));
+            assert!(rep.errors.is_empty(), "fx_anime {} errors: {:?}", tpl, rep.errors);
+            let aud = eng.audit_vfx_ex(8, &[], None);
+            assert_eq!(aud["ok"].as_bool(), Some(true), "fx_anime {} must pass audit cleanly, got {:?}", tpl, aud["warnings"]);
+            assert!(
+                aud["leaked_at_t0"].as_array().map(|a| a.is_empty()).unwrap_or(true),
+                "fx_anime {} must have 0 leaked_at_t0, got {:?}", tpl, aud["leaked_at_t0"]
+            );
+        }
+        // Verify vfx_debris uses matte PBR (not unlit bloom) & dark ink alpha uses ei=0
+        let deb_mat = eng.state.materials.get("__vfx_fx_awakening_aura_rocks").expect("debris mat");
+        assert_eq!(deb_mat.shade, "pbr");
+        assert_eq!(deb_mat.emissive_intensity, 0.0);
+        // Verify roblox_skill_export restores FOV and uses smooth multi-frame shake
+        let (luau, _) = crate::game_export::build_roblox_skill_luau_split(&eng, &crate::game_export::RobloxSkillExportOptions::default());
+        assert!(luau.contains("baseFov") && luau.contains("shakeDur"), "Skill runtime must restore FOV and smooth shake");
+
+        // 3. mirror_group & mirror_obj truly flip hair_lock & ribbon_curve geometry across X
+        let mut h_eng = SceneEngine::empty();
+        let hrep = h_eng.exec(r#"
+            hair_lock bang_l "0.14,1.82,0.14;0.22,1.65,0.24;0.18,1.48,0.25" w=0.11 t=0.06
+            mirror_group bang_l bang_r x
+            ribbon_curve sc_l "0.20,1.4,0;0.35,1.1,-0.2" w=0.15
+            mirror_obj sc_l sc_r x
+        "#);
+        assert!(hrep.errors.is_empty(), "hair mirror errors: {:?}", hrep.errors);
+        let anc = h_eng.object_anchors_json(None);
+        assert!(anc["bang_l"]["center"][0].as_f64().unwrap() > 0.10);
+        assert!(anc["bang_r"]["center"][0].as_f64().unwrap() < -0.10, "mirrored bang_r must be on -X side");
+        assert!(anc["sc_r"]["center"][0].as_f64().unwrap() < -0.10, "mirrored sc_r must be on -X side");
+
+        // 4. ref_rig honors `units studs` (5.0 studs tall) and computes 1:1 offset_studs without double-scaling
+        let mut r_eng = SceneEngine::empty();
+        r_eng.exec("units studs; ref_rig roblox_r6; sphere hat 0.6,12,10 @0,5.2,0");
+        let rf = r_eng.compute_ref_fit_json().expect("ref_fit");
+        let off_y = rf["_combined"]["offset_studs"][1].as_f64().unwrap();
+        assert!(off_y > 0.3 && off_y < 1.2, "units studs ref_fit offset_y should be ~0.67 studs, got {}", off_y);
+
+        // 5. ring_array supports r=0.0 & forge katana builds cleanly
+        let mut k_eng = SceneEngine::empty();
+        assert!(k_eng.exec("forge katana seed=77 style=cyber").errors.is_empty());
+        assert!(k_eng.state.objects.len() >= 10);
+        assert!(k_eng.exec("clear; rcyl sp 0.03,0.03,1.2,0.01,8 @0,0,0 r=90,0,0; ring_array sp 4 r=0 @0,0,0").errors.is_empty());
+        let sp1 = k_eng.state.objects.iter().find(|o| o.id == "sp_r1").unwrap();
+        assert!(sp1.pos[0].abs() < 1e-4 && sp1.pos[2].abs() < 1e-4, "ring_array r=0 must stay at exact center");
+
+        // 6. vfx_slash 4x4 AnimeSakuga flipbook has 16/16 active frames and 0 dirty borders
+        let slash_stk = crate::vfx::vfx_template_stack("slash", "slash");
+        let fb_png = crate::vfx::render_vfx_flipbook_png_styled(
+            &slash_stk, 4, 4, 64, slash_stk.duration,
+            crate::vfx::FlipbookMode::NeutralRgba, crate::vfx::FlipbookStyle::AnimeSakuga,
+        );
+        let tmp_fb = std::env::temp_dir().join("mf_test_v12_slash_fb.png");
+        std::fs::write(&tmp_fb, &fb_png).unwrap();
+        let fb_aud = k_eng.audit_vfx_ex(4, &[tmp_fb.to_string_lossy().to_string()], None);
+        let rep0 = &fb_aud["flipbooks"][0];
+        assert_eq!(rep0["active_frames"].as_u64(), Some(16), "slash flipbook must have 16/16 active frames: {:?}", rep0);
+        assert_eq!(rep0["clean"].as_bool(), Some(true), "slash flipbook must have 0 dirty alpha borders: {:?}", rep0);
+        let _ = std::fs::remove_file(&tmp_fb);
+
+        // 7. ui-dsl supports positional `canvas W H`, `title=`, and positional `widget id x y w h`
+        let (uspec, urep) = crate::ui_maker::build_ui_from_dsl(
+            "canvas 1280 720\ntheme anime_emerald\npanel top 24 18 360 76 title=\"SORCERER\"\nbar hp 40 48 328 18 val=0.8 text=\"HP\"\n"
+        );
+        assert!(urep.warnings.is_empty(), "ui-dsl warnings: {:?}", urep.warnings);
+        assert_eq!(uspec.layers.len(), 2);
+        assert_eq!(uspec.layers[0].text, "SORCERER");
+        assert_eq!((uspec.layers[1].x, uspec.layers[1].y, uspec.layers[1].w, uspec.layers[1].h), (40, 48, 328, 18));
+    }
+
+    #[test]
+    fn test_v13_lich_warden_preset_and_macro_parser_fixes() {
+        // 1. Macro ${var} interpolation + numeric @1.2*sin($a) expression + zero-dim rbox safety
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(r#"
+            macro ring_dot id,cx,cy {
+              repeat 3 k {
+                let a = $k * 1.0
+                rbox p_${id}_${k} 0.1,0.1,0.1,0.01,1 @1.2*cos($a)+${cx},1.2*sin($a)+${cy},0
+              }
+            }
+            call ring_dot test 2.0 3.0
+            rbox tiny_safe 0,0,0,0.2,2 @0,0,0
+        "#);
+        assert!(rep.errors.is_empty(), "macro/numeric-@/rbox errors: {:?}", rep.errors);
+        let p0 = eng.state.objects.iter().find(|o| o.id == "p_test_0").expect("p_test_0 must exist");
+        assert!((p0.pos[0] - 3.2).abs() < 1e-3 && (p0.pos[1] - 3.0).abs() < 1e-3, "p_test_0 pos={:?}", p0.pos);
+
+        // 2. Official Therizinosaurus Lich Warden boss preset compiles cleanly with full halo & voxel sculpt
+        let mut lw = SceneEngine::empty();
+        let lw_rep = lw.exec("preset lich_warden");
+        assert!(lw_rep.errors.is_empty(), "preset lich_warden errors: {:?}", lw_rep.errors);
+        assert!(lw.state.objects.iter().any(|o| o.id == "bone_sculpt"));
+        assert!(lw.state.objects.iter().any(|o| o.id == "cr_heart"));
+        let la = lw.audit_scene();
+        let total_tris = la["total_tris"].as_u64().unwrap_or(0);
+        assert!(total_tris > 15_000, "lich_warden voxel sculpt should exceed 15k tris, got {}", total_tris);
+        let anc = lw.object_anchors_json(Some("bone_sculpt"));
+        let max_y = anc["bone_sculpt"]["top"][1].as_f64().unwrap_or(0.0);
+        assert!(max_y > 4.6, "lich_warden halo must rise above skull (max_y > 4.6), got {}", max_y);
+    }
+
+    #[test]
+    fn test_v14_voxel_forge_autofix_and_studio_hub() {
+        // 1. vox_merge + vox_stamp + bake_mesh_vcolor_rgba
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(r#"
+            mat navy #182b5c r=0.4 m=0.5
+            mat gold #e2a214 r=0.2 m=0.8
+            rbox s_base 0.9,1.1,0.14,0.02,1 @0,0,0 m=navy
+            rbox s_rim 0.96,0.10,0.18,0.01,1 @0,0.55,0 m=gold
+            vox_merge shield s_* cell=0.05 ao=0.52 jitter=0.02
+            vox_stamp shield front "G=#f6c438,C=#4ef4ff" "......|..GG..|.GCCG.|..GG..|......" pad=0.1
+        "#);
+        assert!(rep.errors.is_empty(), "vox_merge/vox_stamp errors: {:?}", rep.errors);
+        let sh = eng.state.objects.iter().find(|o| o.id == "shield").expect("shield must exist");
+        let sh_m = eng.get_object_mesh(sh);
+        assert!(crate::mesh::has_nonwhite_vcolors(&sh_m), "voxel shield must carry per-voxel colors + AO");
+        let baked = crate::mesh::bake_mesh_vcolor_rgba(&sh_m, [1.0, 1.0, 1.0], 128);
+        assert_eq!(baked.len(), 128 * 128 * 4);
+        assert!(baked.chunks_exact(4).any(|px| px[0] > 200 && px[1] > 160 && px[2] < 100), "baked ColorMap must preserve golden emblem pixels");
+
+        // 2. Official royal_knight multi-color voxel preset builds cleanly
+        let mut rk = SceneEngine::empty();
+        let rk_rep = rk.exec("preset royal_knight");
+        assert!(rk_rep.errors.is_empty(), "preset royal_knight errors: {:?}", rk_rep.errors);
+        assert!(rk.audit_scene()["total_tris"].as_u64().unwrap_or(0) > 8_000);
+
+        // 3. 1-call auto_fix_vfx (and MCP scene_vfx_audit auto_fix=true) fixes leaked_at_t0, dangling keys & sluggish impact_frame
+        let mut vfx = SceneEngine::empty();
+        vfx.exec(r#"
+            clear; preset roblox_r6_studs
+            vfx_ring shock expand_from=1.0 expand_to=6.0 color=#ff2244
+            key ghost_missing opacity 0 1 step
+            event main 0.40 impact_frame #ffffff,0.28
+        "#);
+        let before = vfx.audit_vfx_ex(8, &[], None);
+        assert_eq!(before["ok"].as_bool(), Some(false), "intentionally broken VFX should fail audit before auto_fix");
+        let resp = crate::mcp::handle_rpc_line(
+            &mut vfx,
+            None,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scene_vfx_audit","arguments":{"samples":8,"auto_fix":true}}}"#,
+        ).unwrap();
+        let txt = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+        let parsed: serde_json::Value = serde_json::from_str(txt).expect("valid JSON");
+        assert!(!parsed["auto_fixed"].as_array().unwrap().is_empty(), "auto_fix must record repairs");
+        assert!(parsed["dangling_key_target"].as_array().unwrap().is_empty(), "dangling keys must be removed");
+        assert!(parsed["leaked_at_t0"].as_array().unwrap().is_empty(), "leaked_at_t0 must be gated");
+        assert_eq!(parsed["impact_frame_sync"]["ok"].as_bool(), Some(true), "sluggish impact_frame must be tightened");
+    }
+
+    #[test]
+    fn test_v13_aaa_animation_engine_and_tools() {
+        // 1. Non-uniform PCHIP Hermite eliminates overshoot on flat contact holds + uneven timing & sample_quat easing parity
+        let mut tr = crate::anim::AnimTrack {
+            target: "hero:hips".into(),
+            prop: "pos".into(),
+            keys: vec![
+                crate::anim::Keyframe { time: 0.0, value: [0.0, 0.0, 0.0], ease: "smooth".into() },
+                crate::anim::Keyframe { time: 0.5, value: [0.0, 0.0, 0.0], ease: "smooth".into() },
+                crate::anim::Keyframe { time: 0.65, value: [0.0, 1.0, 0.0], ease: "smooth".into() },
+                crate::anim::Keyframe { time: 1.5, value: [0.0, 1.0, 0.0], ease: "smooth".into() },
+            ],
+        };
+        for s in 0..=20 {
+            let t = 0.5 * (s as f32 / 20.0);
+            let y = tr.sample(t)[1];
+            assert!(y >= -1e-4 && y <= 1e-4, "Flat hold must NOT dip underground, got y={} at t={}", y, t);
+        }
+        // Easing parity between sample() and sample_quat() when k0=smooth, k1=snap
+        tr.prop = "rot".into();
+        tr.keys = vec![
+            crate::anim::Keyframe { time: 0.0, value: [0.0, 0.0, 0.0], ease: "smooth".into() },
+            crate::anim::Keyframe { time: 1.0, value: [90.0, 0.0, 0.0], ease: "snap".into() },
+        ];
+        let q_mid = tr.sample_quat(0.25);
+        let e_mid = crate::math::quat_to_euler_deg(q_mid);
+        // snap(0.25) = 1 - 0.75^5 = 0.7627 -> ~68.6 deg (whereas smooth(0.25) would be ~14 deg!)
+        assert!(e_mid[0] > 60.0, "sample_quat must honor k1=snap parity when k0=smooth, got {} deg", e_mid[0]);
+
+        // 2. Compact multi-bone `kf` pose block + bone scale (squash & stretch) + semantic aliases across rigs
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(r#"
+            rig hero humanoid h=1.8
+            clip strike dur=1.2
+            kf hero 0.0 ease=smooth hips=p:0,0,0|r:0,-20,0|s:1,1,1 chest=4,-15,0 arm_r=-30,10,20 forearm_r=-45,0,0 head.s=1,1,1
+            kf hero 0.35 ease=ease_in hips=p:0,-0.16,-0.08|r:12,-55,0|s:1.12,0.88,1.12 chest=-12,-35,0 arm_r=-140,-30,45 forearm_r=-85,0,0
+            kf hero 0.55 ease=snap hips=p:0.05,-0.08,0.22|r:16,48,6|s:0.92,1.14,0.92 chest=20,52,12 arm_r=45,65,-40 forearm_r=-10,0,0 ev=hit:sword
+            kf hero 1.2 ease=smooth hips=p:0,0,0|r:0,-20,0|s:1,1,1 chest=4,-15,0 arm_r=-30,10,20 forearm_r=-45,0,0
+        "#);
+        assert!(rep.errors.is_empty(), "kf pose block errors: {:?}", rep.errors);
+        let clip = eng.state.clips.get("strike").expect("strike clip");
+        assert!(clip.tracks.iter().any(|t| t.target == "hero:upper_arm_r" && t.prop == "rot"));
+        assert!(clip.tracks.iter().any(|t| t.target == "hero:hips" && t.prop == "scale"));
+        assert_eq!(clip.events.len(), 1);
+        // Verify bone scale deforms pose matrix column lengths at t=0.55
+        let rig = eng.state.rigs.get("hero").unwrap();
+        let (wp, _, _) = rig.compute_pose_matrices(Some(clip), 0.55);
+        let sy = crate::math::Vec3::new(wp[0].m[4], wp[0].m[5], wp[0].m[6]).len();
+        assert!((sy - 1.14).abs() < 0.05, "Bone squash&stretch scale Y must be ~1.14, got {}", sy);
+
+        // 3. Procedural operators: anim_edit (mirror, retime, reverse, loop_fix, smooth, simplify, exaggerate, additive),
+        //    anim_overlap (follow-through + breathing), anim_retarget (humanoid -> r6), bake_anim!
+        let ops_rep = eng.exec(r#"
+            anim_edit mirror strike out=strike_l
+            anim_edit exaggerate strike_l 1.2
+            anim_edit retime strike_l dur=1.6
+            anim_edit smooth strike_l passes=1
+            anim_edit simplify strike_l tol=0.5
+            anim_edit additive strike_combo strike strike_l mask=upper_body w=0.4
+            anim_overlap hero chain=all delay=0.04 drag=1.15 breathe=0.5 clip=strike out=strike_life
+            rig noob r6 h=1.8
+            anim_retarget strike_r6 strike hero noob
+        "#);
+        assert!(ops_rep.errors.is_empty(), "anim ops errors: {:?}", ops_rep.errors);
+        let ml = eng.state.clips.get("strike_l").unwrap();
+        assert!((ml.duration - 1.6).abs() < 0.02);
+        assert!(ml.tracks.iter().any(|t| t.target == "hero:upper_arm_l"), "mirror must swap arm_r -> arm_l");
+        let r6_clip = eng.state.clips.get("strike_r6").unwrap();
+        assert!(r6_clip.tracks.iter().any(|t| t.target == "noob:Right Arm"), "retarget must map upper_arm_r -> Right Arm");
+
+        // 4. Multi-bone FABRIK IK on 4-bone dragon neck + cyclic spring chain + bake_anim
+        let mut drg = SceneEngine::empty();
+        let drep = drg.exec(r#"
+            rig drake dragon h=2.4
+            anim_preset drake fly
+            ik_track drake neck_reach head @0.5,2.35,1.35 chain=4 w=1.0
+            spring_bone drake tail_* stiff=1.4 damp=0.4 grav=0.25
+            bake_anim drake fly_baked fps=24 simplify=0.3 clear=1
+        "#);
+        assert!(drep.errors.is_empty(), "FABRIK + spring + bake errors: {:?}", drep.errors);
+        let drake = drg.state.rigs.get("drake").unwrap();
+        assert!(drake.ik_chains.is_empty() && drake.springs.is_empty(), "clear=1 must clear baked constraints");
+        let baked = drg.state.clips.get("fly_baked").unwrap();
+        assert!(baked.tracks.iter().any(|t| t.target == "drake:neck_1" && t.prop == "rot"));
+        // Verify FABRIK reached reachable target accurately at t=0.5
+        let (bwp, _, _) = drake.compute_pose_matrices(Some(baked), 0.5);
+        let head_i = drake.bone_index("head").unwrap();
+        let head_pos = bwp[head_i].transform_point(crate::math::Vec3::ZERO);
+        let err = (head_pos - crate::math::Vec3::new(0.5, 2.35, 1.35)).len();
+        assert!(err < 0.08, "Baked 4-bone FABRIK head must reach target accurately (err={:.3})", err);
+
+        // 5. Animation audit detects loop seam pop + backward knee inversion, and `fix=true` auto-fixes both!
+        let mut aud_eng = SceneEngine::empty();
+        let arep = aud_eng.exec(r#"
+            rig hero humanoid h=1.8
+            timeline dur=1.0 loop=1
+            clip bad_walk dur=1.0
+            kf hero 0.0 hips=p:0,0,0|r:0,0,0 shin_l=-45,0,0
+            kf hero 0.5 hips=p:0,-0.4,0|r:0,20,0 shin_l=-55,0,0
+            kf hero 1.0 hips=p:0,0,0|r:0,65,0 shin_l=-20,0,0
+        "#);
+        assert!(arep.errors.is_empty(), "audit setup errors: {:?}", arep.errors);
+        let before = aud_eng.audit_animation(10);
+        assert!(!before["joint_limit_violations"].as_array().unwrap().is_empty(), "must flag backward knee");
+        assert!(!before["loop_seam_pops"].as_array().unwrap().is_empty(), "must flag loop seam pop");
+        let after_resp = crate::mcp::handle_rpc_line(
+            &mut aud_eng,
+            None,
+            r#"{"jsonrpc":"2.0","id":1301,"method":"tools/call","params":{"name":"scene_anim_audit","arguments":{"samples":10,"fix":true}}}"#,
+        ).unwrap();
+        let after: serde_json::Value = serde_json::from_str(after_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(!after["applied_fixes"].as_array().unwrap().is_empty(), "fix=true must record repairs");
+        assert!(after["joint_limit_violations"].as_array().unwrap().is_empty(), "backward knee must be clamped: {:?}", after);
+        assert!(after["loop_seam_pops"].as_array().unwrap().is_empty(), "loop seam must be closed: {:?}", after);
+    }
+
+    #[test]
+    fn test_aaa_voxel_forge_greedy_vox_io_bevel_qem_sweep_sdf_bvh_and_kit() {
+        // 1. Greedy Meshing cuts voxel triangle count drastically vs naive 1-quad-per-face
+        let mut v_naive = SceneEngine::empty();
+        let rep0 = v_naive.exec("clear; mat m1 #3366cc r=0.3 m=0.8; box b 1.2,1.2,1.2 @0,0.6,0 m=m1; vox_merge vb b cell=0.08 ao=0.4 jitter=0 greedy=0");
+        assert!(rep0.errors.is_empty(), "naive vox_merge errors: {:?}", rep0.errors);
+        let naive_tris: usize = v_naive.build_all_meshes().iter().map(|(_, m, _)| m.indices.len() / 3).sum();
+
+        let mut v_greedy = SceneEngine::empty();
+        let rep1 = v_greedy.exec("clear; mat m1 #3366cc r=0.3 m=0.8; box b 1.2,1.2,1.2 @0,0.6,0 m=m1; vox_merge vb b cell=0.08 ao=0.4 jitter=0 greedy=1 solid=1");
+        assert!(rep1.errors.is_empty(), "greedy vox_merge errors: {:?}", rep1.errors);
+        let greedy_tris: usize = v_greedy.build_all_meshes().iter().map(|(_, m, _)| m.indices.len() / 3).sum();
+        assert!(greedy_tris > 0 && greedy_tris < naive_tris / 2, "Greedy meshing must cut tris >50% (greedy={} vs naive={})", greedy_tris, naive_tris);
+
+        // 2. Multi-PBR split + direct VoxelGrid editing (vox_grid/add/carve/paint/mirror/bevel) + .vox binary roundtrip
+        let mut v_pbr = SceneEngine::empty();
+        let rep_pbr = v_pbr.exec(r#"
+            clear
+            mat metal_hi #f0c038 r=0.18 m=0.92
+            mat matte_cloth #901824 r=0.86 m=0.02
+            mat visor #28f0ff r=0.1 m=0.0 e=#28f0ff ei=3.0
+            box a 0.8,0.8,0.8 @0,0.4,0 m=metal_hi
+            box b 0.8,0.8,0.2 @0,0.4,-0.5 m=matte_cloth
+            box c 0.4,0.15,0.1 @0,0.5,0.45 m=visor
+            vox_merge hero a,b,c cell=0.08 solid=1 greedy=1 split=1
+        "#);
+        assert!(rep_pbr.errors.is_empty(), "split PBR errors: {:?}", rep_pbr.errors);
+        assert!(v_pbr.state.objects.iter().any(|o| o.id == "hero" && o.kind == "pivot"));
+        assert!(v_pbr.state.objects.iter().filter(|o| o.parent.as_deref() == Some("hero")).count() >= 3);
+
+        let vox_bytes = crate::export::export_vox(&v_pbr, 0.08);
+        assert!(vox_bytes.len() > 64 && &vox_bytes[0..4] == b"VOX ", "valid MagicaVoxel header");
+        let (rt_mesh, rt_grid) = crate::mesh::import_vox_bytes(&vox_bytes, 0.08).unwrap();
+        assert!(!rt_mesh.indices.is_empty() && !rt_grid.cells.is_empty(), ".vox roundtrip must reconstruct voxels");
+
+        let mut vg = SceneEngine::empty();
+        let rep_vg = vg.exec(r#"
+            clear
+            vox_grid sculpt cell=0.08
+            vox_add sculpt box 0.8,0.8,0.8 @0.4,0.4,0 c=#3b82f6 r=0.3 m=0.7
+            vox_carve sculpt sphere 0.4 @0.4,0.4,0.4
+            vox_paint sculpt box 0.3,0.3,0.3 @0.4,0.7,0 c=#f59e0b
+            vox_mirror sculpt x
+            vox_bevel sculpt 0.08
+        "#);
+        assert!(rep_vg.errors.is_empty(), "voxel grid edit errors: {:?}", rep_vg.errors);
+        let vg_tris: usize = vg.build_all_meshes().iter().map(|(_, m, _)| m.indices.len() / 3).sum();
+        assert!(vg_tris > 100, "beveled voxel grid must produce chamfer geometry");
+
+        // 3. Real Edge Bevel + Vertex Color preservation across subdiv & autosmooth + QEM Decimator
+        let mut geo = SceneEngine::empty();
+        let rep_geo = geo.exec(r#"
+            clear
+            box b 1.2,1.2,1.2 @0,0.6,0
+            mod b grad:#224488,#eecc44,y
+            mod b bevel:0.08,32
+            mod b subdiv:1,0.35
+            mod b autosmooth:38
+            sphere hi 0.8,24,18 @2,0.8,0
+            mod hi decimate:0.45
+            sweep blade "0,0,0,1|0,0.8,0.1,0.85|0,1.6,0,0.15" profile=blade w=0.2 h=0.05 @-2,0,0
+            box ba 1,1,1 @0,0.5,2.5
+            sphere bb 0.55,16,12 @0.35,0.7,2.5
+            bool remesh_sub ba bb cut_out 28
+        "#);
+        assert!(rep_geo.errors.is_empty(), "AAA geo errors: {:?}", rep_geo.errors);
+        let built_geo = geo.build_all_meshes();
+        let b_mesh = &built_geo.iter().find(|(o, _, _)| o.id == "b").unwrap().1;
+        assert_eq!(b_mesh.colors.len(), b_mesh.positions.len(), "bevel+subdiv+autosmooth must preserve vertex colors");
+        let hi_mesh = &built_geo.iter().find(|(o, _, _)| o.id == "hi").unwrap().1;
+        assert!(hi_mesh.indices.len() / 3 < 550 && hi_mesh.indices.len() / 3 > 100, "QEM decimate must reduce sphere cleanly");
+        assert!(built_geo.iter().any(|(o, m, _)| o.id == "blade" && m.indices.len() / 3 > 20));
+        assert!(built_geo.iter().any(|(o, m, _)| o.id == "cut_out" && m.indices.len() / 3 > 20));
+
+        // 4. Sparse-Brick Sharp Multi-Color SDF + BVH Raytraced AO + High-to-Low Normal Baker MCP
+        let mut sdf_eng = SceneEngine::empty();
+        let rep_sdf = sdf_eng.exec(r#"
+            clear
+            sdf hero "sharp=1|sym=x|cyl:0,0.5,0,0.35,0.9,0.03#3366aa|s+0.06:hex:0,1.0,0,0.28,0.35#e8b43c|s-0.02:box:0,0.6,0.32,0.18,0.12,0.14,0.01#22f0ff" 84 @0,0,0
+            mod hero rtao:0.8,12
+            kit sh shield @1.5,0.6,0
+            mat_preset gold gold_worn
+        "#);
+        assert!(rep_sdf.errors.is_empty(), "SDF/kit/mat_preset errors: {:?}", rep_sdf.errors);
+        let h_mesh = &sdf_eng.build_all_meshes().into_iter().find(|(o, _, _)| o.id == "hero").unwrap().1;
+        assert!(h_mesh.indices.len() / 3 > 200 && h_mesh.colors.len() == h_mesh.positions.len(), "colored sharp SDF must bake vertex colors");
+
+        let tmp_pref = std::env::temp_dir().join("mf_test_bvh_bake");
+        let bake_rpc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1401, "method": "tools/call",
+            "params": { "name": "scene_bake_maps", "arguments": { "object": "hero", "high_object": "hero", "out_prefix": tmp_pref.to_string_lossy(), "res": 128 } }
+        });
+        let bresp = crate::mcp::handle_rpc_line(&mut sdf_eng, None, &bake_rpc.to_string()).unwrap();
+        assert!(!bresp["result"]["isError"].as_bool().unwrap_or(false), "scene_bake_maps failed: {:?}", bresp);
+        let ao_p = format!("{}_ao.png", tmp_pref.to_string_lossy());
+        let cv_p = format!("{}_curvature.png", tmp_pref.to_string_lossy());
+        let nm_p = format!("{}_normal.png", tmp_pref.to_string_lossy());
+        assert!(std::path::Path::new(&ao_p).exists() && std::path::Path::new(&cv_p).exists() && std::path::Path::new(&nm_p).exists());
+        let _ = std::fs::remove_file(ao_p);
+        let _ = std::fs::remove_file(cv_p);
+        let _ = std::fs::remove_file(nm_p);
+    }
+
+    #[test]
+    fn test_v15_aaa_vfx_engine_2_0_particles_and_caches() {
+        // 1. New VFX 2.0 patterns (ink, wisps, crescent), cel bands, curl, rim, contrast + LRU frame cache
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(r#"
+            clear
+            vfx hero_fx new blend=add dur=1.6
+            vfx hero_fx add l1 crescent c1=#ff1e42 c2=#ffaa44 c3=#ffffff cel=3 curl=0.6 con=1.35 i=3.2
+            vfx hero_fx add l2 wisps c1=#7722ff c2=#00f0ff tile=1 curl=0.5 cel=2 o=0.8
+            vfx smoke_fx template anime_smoke
+            vfx_pillar aura_col r=0.65 h=3.4 @0,0,0 color=#ff2255 tex=hero_fx
+            vfx_orb core r=0.35 halo=1.45 @0,1.4,0 color=#ff1e42
+            vfx_debris rocks count=8 r=0.8 speed=3.5 size=0.18 @0,0,0
+            vfx_ground_crack crack r=2.0 spokes=8 @0,0,0 color=#ff3355
+            emitter suction charge @0,1.4,0 count=48 pull=5.0 drag=0.3 c1=#ffffff c2=#ff2255 c3=#4400cc curve=pop orient=vel vfx=hero_fx
+            timeline t=0.45 dur=1.6
+        "#);
+        assert!(rep.errors.is_empty(), "VFX 2.0 DSL errors: {:?}", rep.errors);
+
+        let stk = eng.state.vfx_stacks.get("hero_fx").unwrap();
+        let f1 = crate::vfx::evaluate_vfx_frame_cached(stk, 0.45, 128);
+        let f2 = crate::vfx::evaluate_vfx_frame_cached(stk, 0.45, 128);
+        assert!(std::sync::Arc::ptr_eq(&f1, &f2), "LRU VFX frame cache must hit on identical request");
+        assert!(f1.rgba.chunks_exact(4).any(|p| p[3] > 180), "VFX 2.0 patterns must produce visible alpha");
+
+        // 2. Linear vs Radial flipbook mask + all 6 anime_* templates produce non-empty flipbooks
+        for tpl in ["anime_ribbon", "anime_ring", "anime_bolt", "anime_slash", "anime_dome", "anime_smoke"] {
+            let st = vfx_template_stack(tpl, tpl);
+            let mask = if tpl == "anime_ribbon" || tpl == "anime_slash" { crate::vfx::FlipbookMask::Linear } else { crate::vfx::FlipbookMask::Radial };
+            let png = crate::vfx::render_vfx_flipbook_png_masked(
+                &st, 2, 2, 48, st.duration,
+                crate::vfx::FlipbookMode::ColorRgba, crate::vfx::FlipbookStyle::AnimeSakuga, mask,
+            );
+            assert!(png.len() > 256, "template {} flipbook must encode valid PNG", tpl);
+        }
+
+        // 3. AAA VFX geometry: vertex-color core/shell differentiation, fractured icosahedron rocks, vfx_pillar
+        let built = eng.build_all_meshes_at(0.45);
+        let orb_m = &built.iter().find(|(o, _, _)| o.id == "core").unwrap().1;
+        assert_eq!(orb_m.colors.len(), orb_m.positions.len(), "vfx_orb must carry differentiated core/halo vertex colors");
+        assert!(orb_m.colors.iter().any(|c| c[0] > 1.5) && orb_m.colors.iter().any(|c| c[3] < 0.6));
+        let rocks_m = &built.iter().find(|(o, _, _)| o.id == "rocks").unwrap().1;
+        assert!(rocks_m.indices.len() / 3 >= 8 * 20, "vfx_debris must build fractured icosahedron shards (20 tris/rock)");
+        assert!(built.iter().any(|(o, m, _)| o.id == "aura_col" && m.indices.len() / 3 > 100 && m.colors.len() == m.positions.len()));
+
+        // 4. Particle Physics 2.0: charge attractor pulls particles toward origin & produces normalized age_u
+        let em = eng.state.emitters.iter().find(|e| e.id == "suction").unwrap();
+        let samples = crate::particles::evaluate_emitter_at(em, 0.5, em.pos);
+        assert_eq!(samples.len(), 48);
+        assert!(samples.iter().any(|p| p.age_u > 0.7 && (p.pos[0].hypot(p.pos[2])) < 0.65), "attractor must pull aged particles toward core");
+
+        // 5. Render CPU pass + filmstrip with auto-textured fx_anime + depth-sorted VFX + refract + per-particle flipbooks
+        let png = crate::render::render_png_ex(&eng, 256, 256, 256, 256);
+        assert!(png.len() > 2000 && &png[0..8] == b"\x89PNG\r\n\x1a\n");
+    }

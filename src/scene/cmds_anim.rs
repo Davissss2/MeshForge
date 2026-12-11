@@ -170,6 +170,7 @@ impl SceneEngine {
         let mut target = [0.0f32; 3];
         let mut pole: Option<[f32; 3]> = None;
         let mut weight = 1.0f32;
+        let mut chain_len = 2usize;
         for tok in args.get(3..).unwrap_or(&[]) {
             if let Some(rest) = tok.strip_prefix('@') {
                 target = self.resolve_pos_expr(rest);
@@ -178,6 +179,7 @@ impl SceneEngine {
                     "pole" | "p" => pole = Some(self.resolve_pos_expr(v)),
                     "w" | "weight" => weight = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0),
                     "target" | "t" => target = self.resolve_pos_expr(v),
+                    "chain" | "len" | "bones" => chain_len = v.parse::<usize>().unwrap_or(2).clamp(2, 12),
                     _ => {}
                 }
             }
@@ -186,7 +188,7 @@ impl SceneEngine {
         if rig.bone_index(&end_bone).is_none() {
             return Err(format!("bone '{}' not found in rig '{}'", end_bone, rig_id));
         }
-        let ik = IkConstraint { id: chain_id.clone(), end_bone, target, pole, foot_lock_y: None, weight };
+        let ik = IkConstraint { id: chain_id.clone(), end_bone, target, pole, foot_lock_y: None, weight, chain_len, pin_xz: false };
         if let Some(ex) = rig.ik_chains.iter_mut().find(|c| c.id == chain_id) { *ex = ik; }
         else { rig.ik_chains.push(ik); }
         Ok(())
@@ -201,9 +203,14 @@ impl SceneEngine {
             return Ok(());
         }
         let mut floor_y = rig.origin[1];
+        let mut pin_xz = true;
         for tok in args.get(1..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
-                if k == "y" || k == "floor" { floor_y = v.parse().unwrap_or(floor_y); }
+                match k.to_lowercase().as_str() {
+                    "y" | "floor" => floor_y = v.parse().unwrap_or(floor_y),
+                    "pin" | "pin_xz" => pin_xz = !matches!(v.to_lowercase().as_str(), "0" | "false" | "off" | "no"),
+                    _ => {}
+                }
             } else if let Ok(v) = tok.parse::<f32>() {
                 floor_y = v;
             }
@@ -226,6 +233,8 @@ impl SceneEngine {
                 pole: None,
                 foot_lock_y: Some(floor_y),
                 weight: 1.0,
+                chain_len: 2,
+                pin_xz,
             };
             if let Some(ex) = rig.ik_chains.iter_mut().find(|c| c.id == cid) { *ex = ik; }
             else { rig.ik_chains.push(ik); }
@@ -432,7 +441,8 @@ impl SceneEngine {
                 "mirror_obj", "mirror_group", "along", "ring_array", "palette", "forge", "ground", "stack",
                 "light", "fog", "cam", "env", "preset", "rig", "bind", "attach", "pose", "ik", "ik_track",
                 "foot_lock", "spring_bone", "look_at", "weight", "follow_path", "clip", "clip_blend", "seq",
-                "key", "pose_key", "act", "anim_preset", "hitstop", "event", "emitter", "vfx", "fx", "time",
+                "key", "kf", "pose_key", "act", "anim_preset", "anim_edit", "anim_overlap", "anim_retarget",
+                "bake_anim", "hitstop", "event", "emitter", "vfx", "fx", "time",
             ];
             if let Some(best) = closest_match(cmd, &known) {
                 return format!("did you mean '{}'?", best);

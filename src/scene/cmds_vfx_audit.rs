@@ -13,7 +13,7 @@ use crate::ui_maker::decode_image_rgba;
 use crate::vfx::{render_vfx_flipbook_png_ex, FlipbookMode};
 
 fn is_vfx_obj(kind: &str) -> bool {
-    kind.starts_with("vfx_")
+    (kind.starts_with("vfx_") && kind != "vfx_debris")
         || matches!(kind, "slash" | "dome" | "beam" | "disc" | "orb" | "ribbon" | "ribbon_curve")
 }
 
@@ -122,6 +122,7 @@ impl SceneEngine {
         let mut vfx_peak_score = -1.0f32;
         let mut vfx_peak_t = 0.0f32;
         let mut limb_peak_score = -1.0f32;
+        let mut limb_min_score = f32::MAX;
         let mut limb_peak_t = 0.0f32;
         let mut limb_peak_name = String::new();
 
@@ -170,7 +171,7 @@ impl SceneEngine {
                 if is_vfx {
                     let (em_int, opacity, is_add) = if let Some(mt) = mat {
                         let (_, ei, op) = self.resolved_object_mat_at(o, mt, t);
-                        (ei, op, mt.blend == "add" || mt.vfx.is_some())
+                        (ei, op, mt.blend == "add" || (mt.blend != "alpha" && mt.vfx.is_some()))
                     } else {
                         (1.0, 1.0, true)
                     };
@@ -276,6 +277,7 @@ impl SceneEngine {
                     if low.contains("arm") || low.contains("hand") || low.contains("leg") || low.contains("foot") {
                         let wp = poses[bi].transform_point(Vec3::ZERO);
                         let ext = (wp - root_pos).len() + (wp.z - root_pos.z).abs() * 0.8;
+                        if ext < limb_min_score { limb_min_score = ext; }
                         if ext > limb_peak_score {
                             limb_peak_score = ext;
                             limb_peak_t = t;
@@ -298,7 +300,7 @@ impl SceneEngine {
             }
         }
 
-        let whiteout_risk = peak_overdraw_layers >= 4 || peak_additive_intensity >= 9.5;
+        let whiteout_risk = (peak_overdraw_layers >= 4 && peak_additive_intensity >= 5.5) || peak_additive_intensity >= 9.5;
         if whiteout_risk {
             warnings.push(format!(
                 "Overdraw / whiteout soup at t={:.2}s: {} overlapping additive layers (sum_intensity={:.1}): {:?}",
@@ -309,7 +311,10 @@ impl SceneEngine {
 
         let mut pose_vfx_desync_s = 0.0f32;
         let mut desync_detected = false;
-        if limb_peak_score > 0.0 && vfx_peak_score > 0.0 {
+        let has_combat_limb_motion = limb_peak_score > 0.0
+            && (limb_peak_score - limb_min_score) > 0.14 * self.studs_scale().max(1.0)
+            && !clip_opt.map(|c| c.name.eq_ignore_ascii_case("idle")).unwrap_or(false);
+        if has_combat_limb_motion && vfx_peak_score > 0.0 {
             pose_vfx_desync_s = ((vfx_peak_t - limb_peak_t) * 1000.0).round() / 1000.0;
             if pose_vfx_desync_s.abs() > 0.12 {
                 desync_detected = true;
@@ -421,13 +426,14 @@ impl SceneEngine {
             let is_vfx = is_vfx_obj(&o.kind) || mat.map(|mt| mt.blend == "add" || mt.vfx.is_some()).unwrap_or(false);
             if !is_vfx { continue; }
             let id_low = o.id.to_lowercase();
+            let is_charge_kind = matches!(o.kind.as_str(), "vfx_orb" | "vfx_ribbon");
             let is_discharge_kind = matches!(
                 o.kind.as_str(),
                 "vfx_beam" | "vfx_lightning" | "vfx_burst" | "vfx_ring" | "slash" | "beam"
-            ) || ["fire", "beam", "cannon", "burst", "impact", "blast", "bolt", "shock", "explode", "slash", "wave", "flash", "hit", "discharge"]
+            ) || (!is_charge_kind && ["fire", "beam", "cannon", "burst", "impact", "blast", "bolt", "shock", "explode", "slash", "wave", "flash", "hit", "discharge"]
                 .iter()
-                .any(|kw| id_low.contains(kw));
-            let has_late_onset = clip_opt.map(|c| {
+                .any(|kw| id_low.contains(kw)));
+            let has_late_onset = !is_charge_kind && clip_opt.map(|c| {
                 c.tracks.iter().any(|tr| {
                     tr.target == o.id
                         && matches!(tr.prop.as_str(), "opacity" | "scale" | "width")
@@ -573,5 +579,93 @@ impl SceneEngine {
             "warnings": warnings,
             "fixes": fixes
         })
+    }
+
+    /// 1-call automatic VFX repair (`auto_fix=true`): strips dangling keys, hides `leaked_at_t0`
+    /// discharge primitives until fire time, dials back whiteout additive overdraw, and tightens
+    /// sluggish `impact_frame` durations — cutting multi-turn AI debug loops to a single call.
+    pub fn auto_fix_vfx(&mut self) -> Vec<String> {
+        let mut applied: Vec<String> = Vec::new();
+        let audit = self.audit_vfx_ex(12, &[], None);
+
+        // 1. Remove dangling key targets in active clip
+        if let Some(dangling) = audit["dangling_key_target"].as_array() {
+            let bad: Vec<String> = dangling.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+            if !bad.is_empty() {
+                let cname = self.state.timeline.active_clip.clone();
+                if let Some(clip) = self.state.clips.get_mut(&cname) {
+                    let before = clip.tracks.len();
+                    clip.tracks.retain(|tr| !bad.iter().any(|b| b == &tr.target));
+                    let removed = before - clip.tracks.len();
+                    if removed > 0 {
+                        applied.push(format!("Removed {} dangling animation track(s): {:?}", removed, bad));
+                    }
+                }
+            }
+        }
+
+        // 2. Fix leaked_at_t0 discharge primitives by gating opacity=0 at t=0 and revealing at fire/peak time
+        if let Some(leaked) = audit["leaked_at_t0"].as_array() {
+            let ids: Vec<String> = leaked.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+            if !ids.is_empty() {
+                let fire_t = self.active_clip()
+                    .and_then(|c| c.events.iter().find(|e| e.time > 0.05).map(|e| e.time))
+                    .unwrap_or_else(|| (self.state.timeline.duration * 0.35).clamp(0.18, 0.55));
+                let mut cmds = String::new();
+                for id in &ids {
+                    cmds.push_str(&format!(
+                        "key {} opacity 0 0 step; key {} opacity {:.3} 1.0 expo_out\n",
+                        id, id, fire_t
+                    ));
+                }
+                let _ = self.exec(&cmds);
+                applied.push(format!("Gated {} leaked_at_t0 VFX object(s) until t={:.2}s: {:?}", ids.len(), fire_t, ids));
+            }
+        }
+
+        // 3. Dial back additive overdraw / whiteout soup culprits
+        if audit["overdraw"]["whiteout_risk"].as_bool() == Some(true) {
+            if let Some(culprits) = audit["overdraw"]["culprits"].as_array() {
+                let mut toned = Vec::new();
+                for oid in culprits.iter().filter_map(|v| v.as_str()) {
+                    if let Some(mat_id) = self.state.objects.iter().find(|o| o.id == oid).map(|o| o.material.clone()) {
+                        if let Some(md) = self.state.materials.get_mut(&mat_id) {
+                            if md.emissive_intensity > 1.35 {
+                                md.emissive_intensity = (md.emissive_intensity * 0.68).max(1.2);
+                                md.bloom = (md.bloom * 0.72).min(0.65);
+                                toned.push(mat_id);
+                            }
+                        }
+                    }
+                }
+                if !toned.is_empty() {
+                    self.state.version += 1;
+                    applied.push(format!("Reduced additive intensity/bloom on {} material(s) to clear whiteout", toned.len()));
+                }
+            }
+        }
+
+        // 4. Tighten sluggish impact_frame durations (> 0.12s -> 0.065s)
+        let cname = self.state.timeline.active_clip.clone();
+        if let Some(clip) = self.state.clips.get_mut(&cname) {
+            let mut fixed_if = 0usize;
+            for ev in &mut clip.events {
+                if ev.name.eq_ignore_ascii_case("impact_frame") {
+                    let parts: Vec<&str> = ev.arg.split(',').collect();
+                    let dur = parts.get(1).and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(0.065);
+                    if dur > 0.12 {
+                        let col = parts.first().map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("#ffffff");
+                        ev.arg = format!("{},0.065", col);
+                        fixed_if += 1;
+                    }
+                }
+            }
+            if fixed_if > 0 {
+                self.state.version += 1;
+                applied.push(format!("Tightened {} sluggish impact_frame(s) to 0.065s", fixed_if));
+            }
+        }
+
+        applied
     }
 }

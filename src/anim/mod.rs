@@ -1,11 +1,12 @@
 // MeshForge Keyframe Animation, Quaternion SLERP, Hitstop & Choreography Engine (0 external deps)
 
 mod game_presets;
+pub mod ops;
 mod presets;
 
 #[allow(unused_imports)]
 pub use game_presets::ALL_GAME_ANIM_PRESETS;
-pub use presets::{apply_semantic_pose_key, build_choreo_action, build_rig_anim_preset_for};
+pub use presets::{apply_semantic_pose_key, build_choreo_action, build_rig_anim_preset_for, resolve_semantic_bone};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +26,79 @@ pub struct AnimTrack {
     pub keys: Vec<Keyframe>,
 }
 
+/// Time-scaled, monotonicity-safe (PCHIP-clamped) cubic Hermite interpolation on a scalar segment.
+/// Eliminates Catmull-Rom overshoot/ringing on uneven key timings and flat contact holds!
+#[inline]
+fn hermite_nonuniform(
+    p0: f32,
+    p1: f32,
+    p2: f32,
+    p3: f32,
+    dt_prev: f32,
+    dt: f32,
+    dt_next: f32,
+    u: f32,
+    clamp_monotonic: bool,
+) -> f32 {
+    let s1 = (p2 - p1) / dt.max(1e-5);
+    let m1 = if dt_prev > 1e-5 {
+        let s0 = (p1 - p0) / dt_prev;
+        if clamp_monotonic && s0 * s1 <= 0.0 {
+            0.0
+        } else {
+            let w0 = dt / (dt_prev + dt);
+            let mut m = (s0 * w0 + s1 * (1.0 - w0)) * dt;
+            if clamp_monotonic {
+                let lim = 2.5 * (s0.abs().min(s1.abs())) * dt;
+                m = m.clamp(-lim, lim);
+            }
+            m
+        }
+    } else {
+        s1 * dt
+    };
+    let m2 = if dt_next > 1e-5 {
+        let s2 = (p3 - p2) / dt_next;
+        if clamp_monotonic && s1 * s2 <= 0.0 {
+            0.0
+        } else {
+            let w1 = dt / (dt + dt_next);
+            let mut m = (s2 * w1 + s1 * (1.0 - w1)) * dt;
+            if clamp_monotonic {
+                let lim = 2.5 * (s1.abs().min(s2.abs())) * dt;
+                m = m.clamp(-lim, lim);
+            }
+            m
+        }
+    } else {
+        s1 * dt
+    };
+    let u2 = u * u;
+    let u3 = u2 * u;
+    let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+    let h10 = u3 - 2.0 * u2 + u;
+    let h01 = -2.0 * u3 + 3.0 * u2;
+    let h11 = u3 - u2;
+    h00 * p1 + h10 * m1 + h01 * p2 + h11 * m2
+}
+
 impl AnimTrack {
+    #[inline]
+    fn find_segment(&self, t: f32) -> usize {
+        // Binary search: largest index i with keys[i].time <= t, clamped to [0, n-2]
+        let idx = self.keys.partition_point(|k| k.time <= t);
+        idx.saturating_sub(1).min(self.keys.len() - 2)
+    }
+
+    #[inline]
+    fn effective_ease<'a>(k0: &'a Keyframe, k1: &'a Keyframe) -> &'a str {
+        if k0.ease.eq_ignore_ascii_case("smooth") && !k1.ease.eq_ignore_ascii_case("smooth") {
+            k1.ease.as_str()
+        } else {
+            k0.ease.as_str()
+        }
+    }
+
     pub fn sample(&self, t: f32) -> [f32; 3] {
         let n = self.keys.len();
         if n == 0 {
@@ -41,60 +114,42 @@ impl AnimTrack {
         let is_loop = (self.keys[0].value[0] - last.value[0]).abs() < 1e-2
             && (self.keys[0].value[1] - last.value[1]).abs() < 1e-2
             && (self.keys[0].value[2] - last.value[2]).abs() < 1e-2;
-        for i in 0..(n - 1) {
-            let (k0, k1) = (&self.keys[i], &self.keys[i + 1]);
-            if t >= k0.time && t <= k1.time {
-                let dt = (k1.time - k0.time).max(1e-6);
-                let u = ((t - k0.time) / dt).clamp(0.0, 1.0);
-                let eff_ease = if k0.ease.eq_ignore_ascii_case("smooth") && !k1.ease.eq_ignore_ascii_case("smooth") {
-                    k1.ease.as_str()
-                } else {
-                    k0.ease.as_str()
-                };
-                // Continuous C1 Catmull-Rom spline for fluid natural motion
-                if n >= 3 && matches!(eff_ease.to_lowercase().as_str(), "smooth" | "spline" | "cubic") {
-                    let p0 = if i > 0 {
-                        self.keys[i - 1].value
-                    } else if is_loop && n >= 3 {
-                        self.keys[n - 2].value
-                    } else {
-                        k0.value
-                    };
-                    let p1 = k0.value;
-                    let p2 = k1.value;
-                    let p3 = if i + 2 < n {
-                        self.keys[i + 2].value
-                    } else if is_loop && n >= 3 {
-                        self.keys[1].value
-                    } else {
-                        k1.value
-                    };
-                    let u2 = u * u;
-                    let u3 = u2 * u;
-                    let cr = |a: f32, b: f32, c: f32, d: f32| {
-                        0.5 * ((2.0 * b)
-                            + (-a + c) * u
-                            + (2.0 * a - 5.0 * b + 4.0 * c - d) * u2
-                            + (-a + 3.0 * b - 3.0 * c + d) * u3)
-                    };
-                    return [
-                        cr(p0[0], p1[0], p2[0], p3[0]),
-                        cr(p0[1], p1[1], p2[1], p3[1]),
-                        cr(p0[2], p1[2], p2[2], p3[2]),
-                    ];
-                }
-                let e = eval_ease(eff_ease, u);
-                return [
-                    lerp_f32(k0.value[0], k1.value[0], e),
-                    lerp_f32(k0.value[1], k1.value[1], e),
-                    lerp_f32(k0.value[2], k1.value[2], e),
-                ];
-            }
+        let i = self.find_segment(t);
+        let (k0, k1) = (&self.keys[i], &self.keys[i + 1]);
+        let dt = (k1.time - k0.time).max(1e-6);
+        let u = ((t - k0.time) / dt).clamp(0.0, 1.0);
+        let eff_ease = Self::effective_ease(k0, k1);
+        // Time-scaled C1 PCHIP-clamped Hermite spline for natural motion without overshoot
+        if n >= 3 && matches!(eff_ease.to_lowercase().as_str(), "smooth" | "spline" | "cubic") {
+            let (p0, dt_prev) = if i > 0 {
+                (self.keys[i - 1].value, (k0.time - self.keys[i - 1].time).max(1e-4))
+            } else if is_loop && n >= 3 {
+                (self.keys[n - 2].value, (last.time - self.keys[n - 2].time).max(1e-4))
+            } else {
+                (k0.value, 0.0)
+            };
+            let (p3, dt_next) = if i + 2 < n {
+                (self.keys[i + 2].value, (self.keys[i + 2].time - k1.time).max(1e-4))
+            } else if is_loop && n >= 3 {
+                (self.keys[1].value, (self.keys[1].time - self.keys[0].time).max(1e-4))
+            } else {
+                (k1.value, 0.0)
+            };
+            return [
+                hermite_nonuniform(p0[0], k0.value[0], k1.value[0], p3[0], dt_prev, dt, dt_next, u, true),
+                hermite_nonuniform(p0[1], k0.value[1], k1.value[1], p3[1], dt_prev, dt, dt_next, u, true),
+                hermite_nonuniform(p0[2], k0.value[2], k1.value[2], p3[2], dt_prev, dt, dt_next, u, true),
+            ];
         }
-        last.value
+        let e = eval_ease(eff_ease, u);
+        [
+            lerp_f32(k0.value[0], k1.value[0], e),
+            lerp_f32(k0.value[1], k1.value[1], e),
+            lerp_f32(k0.value[2], k1.value[2], e),
+        ]
     }
 
-    /// Gimbal-lock-free Quaternion SLERP / spherical Catmull-Rom sampling for `rot` tracks.
+    /// Gimbal-lock-free Quaternion SLERP / time-scaled spherical Hermite sampling for `rot` tracks.
     pub fn sample_quat(&self, t: f32) -> [f32; 4] {
         let n = self.keys.len();
         if n == 0 {
@@ -110,68 +165,55 @@ impl AnimTrack {
         let is_loop = (self.keys[0].value[0] - last.value[0]).abs() < 1e-2
             && (self.keys[0].value[1] - last.value[1]).abs() < 1e-2
             && (self.keys[0].value[2] - last.value[2]).abs() < 1e-2;
-        for i in 0..(n - 1) {
-            let (k0, k1) = (&self.keys[i], &self.keys[i + 1]);
-            if t >= k0.time && t <= k1.time {
-                let dt = (k1.time - k0.time).max(1e-6);
-                let u = ((t - k0.time) / dt).clamp(0.0, 1.0);
-                let q1 = euler_deg_to_quat(k0.value);
-                let mut q2 = euler_deg_to_quat(k1.value);
-                let dot12 = q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3];
-                if dot12 < 0.0 {
-                    q2 = [-q2[0], -q2[1], -q2[2], -q2[3]];
-                }
-                if n >= 3 && matches!(k0.ease.to_lowercase().as_str(), "smooth" | "spline" | "cubic") {
-                    let mut q0 = euler_deg_to_quat(if i > 0 {
-                        self.keys[i - 1].value
-                    } else if is_loop {
-                        self.keys[n - 2].value
-                    } else {
-                        k0.value
-                    });
-                    if q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3] < 0.0 {
-                        q0 = [-q0[0], -q0[1], -q0[2], -q0[3]];
-                    }
-                    let mut q3 = euler_deg_to_quat(if i + 2 < n {
-                        self.keys[i + 2].value
-                    } else if is_loop {
-                        self.keys[1].value
-                    } else {
-                        k1.value
-                    });
-                    if q3[0] * q2[0] + q3[1] * q2[1] + q3[2] * q2[2] + q3[3] * q2[3] < 0.0 {
-                        q3 = [-q3[0], -q3[1], -q3[2], -q3[3]];
-                    }
-                    // Normalized Catmull-Rom in aligned hemisphere (fast SQUAD equivalent, C1 smooth)
-                    let u2 = u * u;
-                    let u3 = u2 * u;
-                    let cr = |a: f32, b: f32, c: f32, d: f32| {
-                        0.5 * ((2.0 * b)
-                            + (-a + c) * u
-                            + (2.0 * a - 5.0 * b + 4.0 * c - d) * u2
-                            + (-a + 3.0 * b - 3.0 * c + d) * u3)
-                    };
-                    return quat_norm([
-                        cr(q0[0], q1[0], q2[0], q3[0]),
-                        cr(q0[1], q1[1], q2[1], q3[1]),
-                        cr(q0[2], q1[2], q2[2], q3[2]),
-                        cr(q0[3], q1[3], q2[3], q3[3]),
-                    ]);
-                }
-                let e = eval_ease(&k0.ease, u);
-                if e < 0.0 || e > 1.0 {
-                    // Preserve elastic/overshoot extrapolation beyond [0, 1] via un-clamped nlerp
-                    return quat_norm([
-                        q1[0] + (q2[0] - q1[0]) * e,
-                        q1[1] + (q2[1] - q1[1]) * e,
-                        q1[2] + (q2[2] - q1[2]) * e,
-                        q1[3] + (q2[3] - q1[3]) * e,
-                    ]);
-                }
-                return quat_slerp(q1, q2, e);
-            }
+        let i = self.find_segment(t);
+        let (k0, k1) = (&self.keys[i], &self.keys[i + 1]);
+        let dt = (k1.time - k0.time).max(1e-6);
+        let u = ((t - k0.time) / dt).clamp(0.0, 1.0);
+        let eff_ease = Self::effective_ease(k0, k1);
+        let q1 = euler_deg_to_quat(k0.value);
+        let mut q2 = euler_deg_to_quat(k1.value);
+        let dot12 = q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3];
+        if dot12 < 0.0 {
+            q2 = [-q2[0], -q2[1], -q2[2], -q2[3]];
         }
-        euler_deg_to_quat(last.value)
+        if n >= 3 && matches!(eff_ease.to_lowercase().as_str(), "smooth" | "spline" | "cubic") {
+            let (mut q0, dt_prev) = if i > 0 {
+                (euler_deg_to_quat(self.keys[i - 1].value), (k0.time - self.keys[i - 1].time).max(1e-4))
+            } else if is_loop {
+                (euler_deg_to_quat(self.keys[n - 2].value), (last.time - self.keys[n - 2].time).max(1e-4))
+            } else {
+                (q1, 0.0)
+            };
+            if q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3] < 0.0 {
+                q0 = [-q0[0], -q0[1], -q0[2], -q0[3]];
+            }
+            let (mut q3, dt_next) = if i + 2 < n {
+                (euler_deg_to_quat(self.keys[i + 2].value), (self.keys[i + 2].time - k1.time).max(1e-4))
+            } else if is_loop {
+                (euler_deg_to_quat(self.keys[1].value), (self.keys[1].time - self.keys[0].time).max(1e-4))
+            } else {
+                (q2, 0.0)
+            };
+            if q3[0] * q2[0] + q3[1] * q2[1] + q3[2] * q2[2] + q3[3] * q2[3] < 0.0 {
+                q3 = [-q3[0], -q3[1], -q3[2], -q3[3]];
+            }
+            return quat_norm([
+                hermite_nonuniform(q0[0], q1[0], q2[0], q3[0], dt_prev, dt, dt_next, u, true),
+                hermite_nonuniform(q0[1], q1[1], q2[1], q3[1], dt_prev, dt, dt_next, u, true),
+                hermite_nonuniform(q0[2], q1[2], q2[2], q3[2], dt_prev, dt, dt_next, u, true),
+                hermite_nonuniform(q0[3], q1[3], q2[3], q3[3], dt_prev, dt, dt_next, u, true),
+            ]);
+        }
+        let e = eval_ease(eff_ease, u);
+        if e < 0.0 || e > 1.0 {
+            return quat_norm([
+                q1[0] + (q2[0] - q1[0]) * e,
+                q1[1] + (q2[1] - q1[1]) * e,
+                q1[2] + (q2[2] - q1[2]) * e,
+                q1[3] + (q2[3] - q1[3]) * e,
+            ]);
+        }
+        quat_slerp(q1, q2, e)
     }
 }
 
@@ -467,6 +509,24 @@ impl AnimClip {
         self.events.len() != before
     }
 
+    pub fn is_looping_clip(&self) -> bool {
+        if self.tracks.is_empty() {
+            return false;
+        }
+        let mut checked = 0usize;
+        for tr in &self.tracks {
+            if tr.keys.len() >= 2 {
+                let a = tr.keys[0].value;
+                let b = tr.keys[tr.keys.len() - 1].value;
+                if (a[0] - b[0]).abs() > 0.25 || (a[1] - b[1]).abs() > 0.25 || (a[2] - b[2]).abs() > 0.25 {
+                    return false;
+                }
+                checked += 1;
+            }
+        }
+        checked > 0
+    }
+
     pub fn sample_target(&self, target: &str, prop: &str, t: f32) -> Option<[f32; 3]> {
         let tr = self.tracks.iter().find(|tr| tr.target == target && tr.prop == prop)?;
         Some(tr.sample(self.remap_time(t)))
@@ -475,6 +535,37 @@ impl AnimClip {
     pub fn sample_target_quat(&self, target: &str, prop: &str, t: f32) -> Option<[f32; 4]> {
         let tr = self.tracks.iter().find(|tr| tr.target == target && tr.prop == prop)?;
         Some(tr.sample_quat(self.remap_time(t)))
+    }
+
+    /// Zero-alloc lookup matching `"{rig_id}:{bone_name}"` or space-stripped alias `"{rig_id}:{bone_nospace}"`.
+    pub fn find_bone_track(&self, rig_id: &str, bone_name: &str, prop: &str) -> Option<&AnimTrack> {
+        let rlen = rig_id.len();
+        self.tracks.iter().find(|tr| {
+            if tr.prop != prop || tr.target.len() <= rlen + 1 {
+                return false;
+            }
+            let bytes = tr.target.as_bytes();
+            if bytes[rlen] != b':' || !tr.target.starts_with(rig_id) {
+                return false;
+            }
+            let rest = &tr.target[rlen + 1..];
+            if rest == bone_name {
+                return true;
+            }
+            if bone_name.contains(' ') {
+                let mut bi = bone_name.bytes().filter(|&c| c != b' ');
+                let mut ri = rest.bytes();
+                loop {
+                    match (bi.next(), ri.next()) {
+                        (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b) => {}
+                        (None, None) => return true,
+                        _ => return false,
+                    }
+                }
+            } else {
+                false
+            }
+        })
     }
 }
 
@@ -499,7 +590,7 @@ impl Default for TimelineState {
     }
 }
 
-fn bone_matches_mask(target: &str, mask: &str) -> bool {
+pub(crate) fn bone_matches_mask(target: &str, mask: &str) -> bool {
     let m = mask.to_lowercase();
     if m == "all" || m.is_empty() { return true; }
     let bone = target.split_once(':').map(|(_, b)| b).unwrap_or(target).to_lowercase();

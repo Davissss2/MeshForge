@@ -27,6 +27,44 @@ impl SceneEngine {
         };
 
         let script = match kind.as_str() {
+            "katana" | "nichirin" => {
+                let bl = next_f(1.65, 2.05);
+                let curve = next_f(0.11, 0.19);
+                let tsuba_r = next_f(0.14, 0.19);
+                let z1 = bl * 0.30;
+                let z2 = bl * 0.62;
+                let z3 = bl * 0.88;
+                let c1 = curve * 0.12;
+                let c2 = curve * 0.38;
+                let c3 = curve * 0.78;
+                format!(
+                    "clear; env night; palette {style}; \
+                    light key area @4,6,5 -> 0,1.2,0 c=#fff0dc i=2.3 size=2.0; \
+                    light rim spot @-5,4,-4 -> 0,1.2,0 c=#a855f7 i=2.4 angle=44; \
+                    pivot root @0,1.25,0 r=0,18,-26; \
+                    rcyl tsuka 0.040,0.046,0.56,0.012,16 @0,-0.46,0 m=p_dark parent=root; \
+                    repeat 7 i {{ rbox wrap_$i 0.092,0.040,0.092,0.010,2 @0,-0.67+$i*0.070,0 r=0,45,0 m=p_acc parent=root }}; \
+                    rcyl kashira 0.050,0.046,0.055,0.012,16 @0,-0.76,0 m=p_acc parent=root; \
+                    rcyl tsuba {tr:.2},{tr:.2},0.032,0.010,24 @0,-0.16,0 m=p_acc parent=root; \
+                    torus tsuba_rim {tr2:.2},0.016,24,10 @0,-0.16,0 m=p_dark parent=root; \
+                    rcyl habaki 0.052,0.060,0.095,0.008,16 @0,-0.09,0 m=p_acc parent=root; \
+                    loft blade \"0:0,-0.018;0.044,0;0.010,0.038;-0.010,0.038;-0.044,0|\
+                    {z1:.2}:{c1:.3},-0.016;{x1a:.3},0.002;{x1b:.3},0.042;{x1c:.3},0.042;{x1d:.3},0.002|\
+                    {z2:.2}:{c2:.3},-0.014;{x2a:.3},0.004;{x2b:.3},0.038;{x2c:.3},0.038;{x2d:.3},0.004|\
+                    {z3:.2}:{c3:.3},-0.010;{x3a:.3},0.005;{x3b:.3},0.028;{x3c:.3},0.028;{x3d:.3},0.005|\
+                    {bl:.2}:{curve:.3},0;{x4a:.3},0.002;{x4b:.3},0.007;{x4c:.3},0.007;{x4d:.3},0.002\" 6 @0,-0.05,0 r=-90,0,0 m=p_metal parent=root; \
+                    spline hamon \"0,-0.04,-0.034,0.010|{c1:.3},{y1:.2},-0.038,0.012|{c2:.3},{y2:.2},-0.034,0.011|{c3:.3},{y3:.2},-0.024,0.008|{curve:.3},{y4:.2},-0.005,0.003\" 10 m=p_glow parent=root; \
+                    cam auto hero pad=1.20",
+                    style = style, tr = tsuba_r, tr2 = tsuba_r + 0.008,
+                    z1 = z1, z2 = z2, z3 = z3, bl = bl,
+                    c1 = c1, c2 = c2, c3 = c3, curve = curve,
+                    x1a = c1 + 0.046, x1b = c1 + 0.010, x1c = c1 - 0.010, x1d = c1 - 0.046,
+                    x2a = c2 + 0.042, x2b = c2 + 0.009, x2c = c2 - 0.009, x2d = c2 - 0.042,
+                    x3a = c3 + 0.032, x3b = c3 + 0.007, x3c = c3 - 0.007, x3d = c3 - 0.032,
+                    x4a = curve + 0.008, x4b = curve + 0.002, x4c = curve - 0.002, x4d = curve - 0.008,
+                    y1 = z1 - 0.05, y2 = z2 - 0.05, y3 = z3 - 0.05, y4 = bl - 0.05,
+                )
+            }
             "gun" | "rifle" => {
                 let len = next_f(1.25, 1.85);
                 let brl = next_f(0.55, 0.95);

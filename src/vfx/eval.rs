@@ -44,7 +44,8 @@ pub fn eval_layer_envelope(layer: &VfxLayer, t: f32, stack_dur: f32) -> (bool, f
 #[derive(Clone, Copy)]
 pub(super) enum VfxPattern {
     Voronoi, Cracks, Ridged, Ring, Radial, Slash, Swirl, Flames, Sparks,
-    Bolt, Rune, Trail, Smoke, Caustic, Plasma, Starburst, Hex, Scanline, Gradient, Fbm,
+    Bolt, Rune, Trail, Smoke, Caustic, Plasma, Starburst, Hex, Scanline, Gradient,
+    InkSplash, Wisps, ShockArc, Fbm,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,10 @@ pub(super) struct PreparedVfxLayer {
     cos_a: f32,
     polar: bool,
     warp: f32,
+    curl: f32,
+    cel: u8,
+    contrast: f32,
+    rim: f32,
     erode: f32,
     thresh: f32,
     edge_glow: f32,
@@ -109,6 +114,9 @@ pub(super) fn prepare_vfx_layers(stack: &VfxStack, t: f32) -> Vec<PreparedVfxLay
             "hex" => VfxPattern::Hex,
             "scanline" => VfxPattern::Scanline,
             "gradient" => VfxPattern::Gradient,
+            "ink" | "splatter" | "sakuga_ink" => VfxPattern::InkSplash,
+            "wisps" | "tendrils" | "aura_flow" => VfxPattern::Wisps,
+            "crescent" | "anime_slash" => VfxPattern::ShockArc,
             _ => VfxPattern::Fbm,
         };
         let blend = match layer.blend.as_str() {
@@ -154,6 +162,10 @@ pub(super) fn prepare_vfx_layers(stack: &VfxStack, t: f32) -> Vec<PreparedVfxLay
             cos_a,
             polar: layer.polar,
             warp: if blend == VfxBlend::Distort { 0.0 } else { layer.warp },
+            curl: if blend == VfxBlend::Distort { 0.0 } else { layer.curl.clamp(0.0, 2.5) },
+            cel: layer.cel.min(8),
+            contrast: layer.contrast.clamp(0.2, 4.0),
+            rim: layer.rim.clamp(0.0, 2.5),
             erode: layer.erode,
             thresh: smoothstep(0.42, 1.0, local_u) * layer.erode * 0.78,
             edge_glow: layer.edge_glow,
@@ -274,6 +286,11 @@ pub(super) fn eval_prepared_pattern(
             su += wx * layer.warp * 2.2;
             sv += wy * layer.warp * 2.2;
         }
+        if layer.curl > 1e-4 {
+            let cv = curl2d(su * 0.72, sv * 0.72 - t * 0.45, layer.tile_x, 2, layer.seed + 307);
+            su += cv[0] * layer.curl * 0.55;
+            sv += cv[1] * layer.curl * 0.55;
+        }
         (su, sv)
     } else {
         (0.0, 0.0)
@@ -393,12 +410,46 @@ pub(super) fn eval_prepared_pattern(
             clamp01((blade * (0.45 + 0.75 * streaks) + sharp_lead * 0.9) * tail_mask)
         }
         VfxPattern::Smoke => {
-            let n1 = fbm(su, sv, 4, layer.seed);
+            let n1 = if tx > 0 { fbm_tile(su, sv, tx, 0, 4, layer.seed) } else { fbm(su, sv, 4, layer.seed) };
             let n2 = fbm(su * 2.1 + n1 * 1.4, sv * 2.1 - t * 0.7, 3, layer.seed + 37);
             let dx = raw_u - 0.5;
             let dy = raw_v - 0.5;
-            let rad = 1.0 - smoothstep(0.28, 0.92, (dx * dx + dy * dy).sqrt() * 2.0);
-            clamp01(smoothstep(0.26, 0.76, n1 * 0.55 + n2 * 0.55) * rad)
+            let r = (dx * dx + dy * dy).sqrt() * 2.0 + (n1 - 0.5) * 0.35;
+            let rad = 1.0 - smoothstep(0.28, 0.94, r);
+            clamp01(smoothstep(0.24, 0.76, n1 * 0.55 + n2 * 0.55) * rad)
+        }
+        VfxPattern::InkSplash => {
+            // Sharp calligraphic sakuga ink / cursed-energy splatter with wispy filaments
+            let c_flow = curl2d(su * 0.85, sv * 0.85 - t * 0.6, tx, 2, layer.seed + 79);
+            let ix = su + c_flow[0] * 0.65;
+            let iy = sv + c_flow[1] * 0.65;
+            let base = if tx > 0 { fbm_tile(ix, iy, tx, 0, 4, layer.seed) } else { fbm(ix, iy, 4, layer.seed) };
+            let (_, edge) = voronoi_tile(ix * 1.4, iy * 1.4, tx, 0, layer.seed + 17);
+            let drops = 1.0 - smoothstep(0.05, 0.24, edge);
+            let raw = base * 0.72 + drops * 0.42;
+            smoothstep(0.46, 0.58, raw)
+        }
+        VfxPattern::Wisps => {
+            // Elongated curl-advected anime energy streaks (seamless along U for beams/ribbons/cones!)
+            let n1 = if tx > 0 { ridged_tile(su, sv * 0.65, tx, 0, 4, layer.seed) } else { ridged(su, sv * 0.65, 4, layer.seed) };
+            let n2 = if tx > 0 { fbm_tile(su * 1.8, sv * 1.2 - t * 1.2, tx * 2, 0, 3, layer.seed + 53) } else { fbm(su * 1.8, sv * 1.2 - t * 1.2, 3, layer.seed + 53) };
+            let v_band = 1.0 - ((raw_v - 0.5).abs() * 2.0);
+            let v_mask = smoothstep(0.02, 0.58, v_band);
+            let core = (1.0 - smoothstep(0.02, 0.26, (raw_v - 0.5).abs())).powf(1.8);
+            let streak = smoothstep(0.28, 0.86, n1 * 0.68 + n2 * 0.45);
+            clamp01((streak * v_mask + core * 0.55 * n1) * 1.25)
+        }
+        VfxPattern::ShockArc => {
+            // Calligraphic tapered anime crescent slash with razor hot leading edge & serrated tail
+            let head = layer.slash_head;
+            let tail_u = smoothstep(head - 0.82, head - 0.08, raw_u) * (1.0 - smoothstep(head - 0.02, head + 0.08, raw_u));
+            let arc_taper = (raw_u * std::f32::consts::PI).sin().max(0.0).powf(0.55);
+            let serrate = ridged(su * 2.8, sv * 0.85, 3, layer.seed + 13);
+            let v_off = raw_v - 0.56;
+            let lead = (1.0 - smoothstep(0.004, 0.065, (v_off - 0.22 * arc_taper).abs())).powf(1.5);
+            let body_w = (0.34 * arc_taper).max(0.04);
+            let body = (1.0 - smoothstep(body_w * 0.2, body_w, v_off.abs())) * smoothstep(0.22, 0.82, serrate);
+            clamp01((lead * 1.15 + body * 0.95) * (0.28 + 0.92 * tail_u))
         }
         VfxPattern::Caustic => {
             let (_, e1) = voronoi_tile(su, sv, tx, 0, layer.seed);
@@ -467,7 +518,21 @@ pub(super) fn eval_prepared_pixel(
 
     for (li, layer) in layers.iter().enumerate() {
         let br = bolt_rows.get(li).copied().flatten();
-        let val = eval_prepared_pattern(layer, u, v, t, ext_warp, br);
+        let raw_val = eval_prepared_pattern(layer, u, v, t, ext_warp, br);
+        let mut val = if (layer.contrast - 1.0).abs() > 1e-3 {
+            clamp01((raw_val - 0.5) * layer.contrast + 0.5)
+        } else {
+            raw_val
+        };
+        if layer.cel >= 2 && !matches!(layer.blend, VfxBlend::Distort | VfxBlend::Mul | VfxBlend::Erode) {
+            // Smooth-stepped Sakuga anime cel quantization (crisp bands with 0 jagged pixel aliasing)
+            let steps = layer.cel as f32;
+            let x = val * steps;
+            let idx = x.floor();
+            let f = x - idx;
+            let crisp = smoothstep(0.38, 0.62, f);
+            val = clamp01((idx + crisp) / steps);
+        }
 
         if layer.blend == VfxBlend::Distort {
             let v2 = eval_prepared_pattern(layer, u + 0.17, v + 0.29, t, [0.0, 0.0], None);
@@ -501,10 +566,20 @@ pub(super) fn eval_prepared_pixel(
         };
         la = clamp01(la * layer.opacity * layer.env_a);
 
+        // 2D directional light self-shadowing & rim highlight for volumetric smoke/clouds
+        let mut dir_shade = 1.0f32;
+        if layer.rim > 0.01 && la > 0.02 {
+            let vx = eval_prepared_pattern(layer, u + 0.018, v, t, ext_warp, br);
+            let vy = eval_prepared_pattern(layer, u, v - 0.018, t, ext_warp, br);
+            // Light from top-left (-0.7, -0.7): denser towards bottom-right = sunlit crest!
+            let grad_l = ((val - vx) * 0.7 + (val - vy) * 0.7) * 6.5;
+            dir_shade = (0.62 + clamp01(grad_l * 0.5 + 0.5) * (0.65 * layer.rim)).clamp(0.32, 1.85);
+        }
+
         let c1 = layer.c1_lin;
         let c2 = layer.c2_lin;
         let heat = clamp01(val * 1.18 + edge_boost * 0.45);
-        let mult = layer.intensity * (1.0 + edge_boost * 2.4);
+        let mult = layer.intensity * (1.0 + edge_boost * 2.4) * dir_shade;
         let lrgb = if layer.blackbody {
             // 4-stop physical blackbody ramp: soot/ember -> deep c1 -> bright c2 -> incandescent white-gold
             let s1 = smoothstep(0.08, 0.42, heat);
@@ -520,20 +595,21 @@ pub(super) fn eval_prepared_pixel(
             }
             rgb
         } else if let Some(c3) = layer.c3_lin {
-            let s1 = smoothstep(0.12, 0.55, heat);
-            let s2 = smoothstep(0.55, 0.96, heat);
+            // Preserve rich saturated c1 -> c2 hues across 80% of energy body; reserve white-hot c3 strictly for filament peaks!
+            let s1 = smoothstep(0.14, 0.68, heat);
+            let s2 = smoothstep(0.76, 0.99, heat);
             [
-                lerp_f32(lerp_f32(c1[0] * 0.55, c2[0], s1), c3[0] * 1.35, s2) * mult,
-                lerp_f32(lerp_f32(c1[1] * 0.55, c2[1], s1), c3[1] * 1.35, s2) * mult,
-                lerp_f32(lerp_f32(c1[2] * 0.55, c2[2], s1), c3[2] * 1.35, s2) * mult,
+                lerp_f32(lerp_f32(c1[0] * 0.65, c2[0], s1), c3[0] * 1.15, s2) * mult,
+                lerp_f32(lerp_f32(c1[1] * 0.65, c2[1], s1), c3[1] * 1.15, s2) * mult,
+                lerp_f32(lerp_f32(c1[2] * 0.65, c2[2], s1), c3[2] * 1.15, s2) * mult,
             ]
         } else {
-            let core_hot = smoothstep(0.76, 1.0, heat);
-            let mid_t = smoothstep(0.18, 0.78, heat);
+            let core_hot = smoothstep(0.84, 1.0, heat);
+            let mid_t = smoothstep(0.18, 0.80, heat);
             [
-                lerp_f32(lerp_f32(c1[0] * 0.55, c2[0], mid_t), 1.45, core_hot * 0.65) * mult,
-                lerp_f32(lerp_f32(c1[1] * 0.55, c2[1], mid_t), 1.40, core_hot * 0.65) * mult,
-                lerp_f32(lerp_f32(c1[2] * 0.55, c2[2], mid_t), 1.35, core_hot * 0.65) * mult,
+                lerp_f32(lerp_f32(c1[0] * 0.65, c2[0], mid_t), 1.25, core_hot * 0.45) * mult,
+                lerp_f32(lerp_f32(c1[1] * 0.65, c2[1], mid_t), 1.20, core_hot * 0.45) * mult,
+                lerp_f32(lerp_f32(c1[2] * 0.65, c2[2], mid_t), 1.15, core_hot * 0.45) * mult,
             ]
         };
 

@@ -1,13 +1,16 @@
 mod cmds_ai;
 mod cmds_anim;
+mod cmds_anim_ops;
 mod cmds_forge;
 mod cmds_fx;
 mod cmds_fx_anime;
 mod cmds_geo;
+mod cmds_kit;
 mod cmds_ref;
 mod cmds_rig;
 mod cmds_scene;
 mod cmds_vfx_audit;
+mod cmds_vox;
 mod dsl_macro;
 mod eval;
 mod types;
@@ -73,6 +76,7 @@ pub struct SceneEngine {
     mesh_cache: Arc<Mutex<MeshLruCache>>,
     skin_cache: Arc<Mutex<HashMap<u64, Arc<SkinWeights>>>>,
     custom_meshes: HashMap<String, Arc<Mesh>>,
+    pub(crate) voxel_grids: HashMap<String, Arc<crate::mesh::VoxelGrid>>,
     custom_counter: u64,
     pub restrict_fs_import: bool,
 }
@@ -105,6 +109,7 @@ impl SceneEngine {
             mesh_cache: Arc::new(Mutex::new(MeshLruCache::default())),
             skin_cache: Arc::new(Mutex::new(HashMap::new())),
             custom_meshes: HashMap::new(),
+            voxel_grids: HashMap::new(),
             custom_counter: 1,
             restrict_fs_import: false,
         }
@@ -119,6 +124,7 @@ impl SceneEngine {
             mesh_cache: Arc::clone(&self.mesh_cache),
             skin_cache: Arc::clone(&self.skin_cache),
             custom_meshes: self.custom_meshes.clone(),
+            voxel_grids: self.voxel_grids.clone(),
             custom_counter: self.custom_counter,
             restrict_fs_import: self.restrict_fs_import,
         }
@@ -168,6 +174,17 @@ impl SceneEngine {
         Ok(json.len())
     }
 
+    pub fn restore_state(&mut self, st: SceneState) -> u64 {
+        self.snapshot_for_undo();
+        let next_ver = self.state.version + 1;
+        self.state = st;
+        self.state.version = next_ver;
+        if let Ok(mut cache) = self.mesh_cache.lock() {
+            cache.map.clear();
+        }
+        next_ver
+    }
+
     pub fn load_project_file(&mut self, path: &str) -> Result<(), String> {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read project '{}': {}", path, e))?;
@@ -184,7 +201,7 @@ impl SceneEngine {
     }
 
     pub fn exec(&mut self, script: &str) -> ExecReport {
-        let lines: Vec<String> = dsl_macro::expand_dsl(script)
+        let lines: Vec<String> = dsl_macro::expand_dsl(script.trim_start_matches('\u{feff}'))
             .into_iter()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty() && !s.starts_with('#') && !s.starts_with("//"))
@@ -305,9 +322,9 @@ impl SceneEngine {
                     return self.load_project_file(name);
                 }
                 let dsl = get_preset_dsl(name).ok_or_else(|| format!("unknown preset '{}'", name))?;
-                for sub in split_statements(dsl) {
+                for sub in dsl_macro::expand_dsl(dsl) {
                     let s = sub.trim();
-                    if !s.is_empty() && !s.starts_with('#') {
+                    if !s.is_empty() && !s.starts_with('#') && !s.starts_with("//") {
                         self.exec_one(s)?;
                     }
                 }
@@ -321,12 +338,12 @@ impl SceneEngine {
             }
             "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
-            | "ring" | "lathe" | "extrude" | "tube" | "spline" | "taper_tube" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
+            | "ring" | "lathe" | "extrude" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "quad" | "empty" | "pivot"
             | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
-            | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_debris" | "vfx_ground_crack" => {
+            | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
                 }
@@ -416,7 +433,13 @@ impl SceneEngine {
             "seq" | "sequence" => self.cmd_seq(&tokens[1..]),
             "pose_key" | "pkey" => self.cmd_pose_key(&tokens[1..]),
             "act" | "choreo" => self.cmd_act(&tokens[1..]),
-            "key" | "kf" => self.cmd_key(&tokens[1..]),
+            "key" => self.cmd_key(&tokens[1..]),
+            "kf" => self.cmd_kf_dispatch(&tokens[1..]),
+            "pose_block" | "kpose" => self.cmd_kf_pose(&tokens[1..]),
+            "anim_edit" | "clip_edit" => self.cmd_anim_edit(&tokens[1..]),
+            "anim_overlap" | "overlap" => self.cmd_anim_overlap(&tokens[1..]),
+            "anim_retarget" | "retarget" => self.cmd_anim_retarget(&tokens[1..]),
+            "bake_anim" | "anim_bake" => self.cmd_bake_anim(&tokens[1..]),
             "anim_preset" | "animclip" => self.cmd_anim_preset(&tokens[1..]),
             "import_poses" | "poses_import" => self.cmd_import_poses(&tokens[1..]),
             "rig" | "armature" => self.cmd_rig(&tokens[1..]),
@@ -447,6 +470,15 @@ impl SceneEngine {
             "align" => self.cmd_align(&tokens[1..]),
             "fit" => self.cmd_fit(&tokens[1..]),
             "join" | "merge" => self.cmd_join(&tokens[1..]),
+            "vox_merge" | "vox_join" => self.cmd_vox_merge(&tokens[1..]),
+            "vox_stamp" | "px_stamp" => self.cmd_vox_stamp(&tokens[1..]),
+            "vox_grid" | "vox_new" => self.cmd_vox_grid(&tokens[1..]),
+            "vox_add" => self.cmd_vox_edit("add", &tokens[1..]),
+            "vox_carve" | "vox_sub" => self.cmd_vox_edit("carve", &tokens[1..]),
+            "vox_paint" => self.cmd_vox_edit("paint", &tokens[1..]),
+            "vox_mirror" => self.cmd_vox_mirror(&tokens[1..]),
+            "vox_bevel" => self.cmd_vox_rebuild(&tokens[1..], 0.08),
+            "vox_rebuild" => self.cmd_vox_rebuild(&tokens[1..], 0.0),
             "scatter" => self.cmd_scatter(&tokens[1..]),
             "snap" => self.cmd_snap(&tokens[1..]),
             "mirror_obj" | "mclone" => self.cmd_mirror_obj(&tokens[1..]),
@@ -454,6 +486,8 @@ impl SceneEngine {
             "along" | "curve_array" => self.cmd_along(&tokens[1..]),
             "ring_array" | "ring_clone" => self.cmd_ring_array(&tokens[1..]),
             "palette" | "pal" => self.cmd_palette(&tokens[1..]),
+            "mat_preset" | "mp" => self.cmd_mat_preset(&tokens[1..]),
+            "kit" | "kitbash" => self.cmd_kit(&tokens[1..]),
             "forge" | "gen" => self.cmd_forge(&tokens[1..]),
             "import" => self.cmd_import(&tokens[1..]),
             _ => Err(format!("unknown command '{}'", cmd)),

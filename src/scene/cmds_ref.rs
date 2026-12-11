@@ -7,8 +7,6 @@ use serde_json::{json, Value};
 use crate::math::Vec3;
 use crate::scene::{MaterialDef, SceneEngine, SceneObject};
 
-const METERS_TO_STUDS: f32 = 3.57;
-
 fn ref_part(id: &str, kind: &str, params: Vec<&str>, pos: [f32; 3], rot: [f32; 3]) -> SceneObject {
     SceneObject {
         id: id.into(),
@@ -69,25 +67,27 @@ impl SceneEngine {
         ghost_mat.opacity = 0.28;
         self.state.materials.insert("__ref_ghost".into(), ghost_mat);
 
+        let sc = if self.state.units.eq_ignore_ascii_case("studs") { 5.0 / 1.8 } else { 1.0 };
+        let sp = |v: f32| format!("{:.3}", v * sc);
         match mode.as_str() {
             "roblox_r15" | "r15" => {
-                // Exact 1:1 Roblox R15 5-stud proportions (1.8m = ~6.4 studs, Y=0 ground)
-                self.state.objects.push(ref_part("__ref_LowerTorso", "rbox", vec!["0.44", "0.22", "0.26", "0.03", "2"], [0.0, 0.98, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_UpperTorso", "rbox", vec!["0.48", "0.44", "0.28", "0.04", "2"], [0.0, 1.28, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_Head", "rbox", vec!["0.36", "0.36", "0.36", "0.06", "3"], [0.0, 1.66, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftUpperArm", "rbox", vec!["0.20", "0.56", "0.20", "0.03", "2"], [0.36, 1.22, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightUpperArm", "rbox", vec!["0.20", "0.56", "0.20", "0.03", "2"], [-0.36, 1.22, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftUpperLeg", "rbox", vec!["0.20", "0.84", "0.22", "0.03", "2"], [0.13, 0.44, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightUpperLeg", "rbox", vec!["0.20", "0.84", "0.22", "0.03", "2"], [-0.13, 0.44, 0.0], [0.0; 3]));
+                // Exact 1:1 Roblox R15 5-stud proportions (auto-scales for meters or units studs!)
+                self.state.objects.push(ref_part("__ref_LowerTorso", "rbox", vec![&sp(0.44), &sp(0.22), &sp(0.26), &sp(0.03), "2"], [0.0, 0.98 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_UpperTorso", "rbox", vec![&sp(0.48), &sp(0.44), &sp(0.28), &sp(0.04), "2"], [0.0, 1.28 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&sp(0.36), &sp(0.36), &sp(0.36), &sp(0.06), "3"], [0.0, 1.66 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LeftUpperArm", "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [0.36 * sc, 1.22 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightUpperArm", "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [-0.36 * sc, 1.22 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LeftUpperLeg", "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [0.13 * sc, 0.44 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightUpperLeg", "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [-0.13 * sc, 0.44 * sc, 0.0], [0.0; 3]));
             }
             "roblox_r6" | "r6" => {
-                // Exact 1:1 Roblox R6 blocky 5-stud proportions (matches preset roblox_r6)
-                self.state.objects.push(ref_part("__ref_Torso", "rbox", vec!["0.72", "0.72", "0.36", "0.025", "2"], [0.0, 1.08, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_Head", "rbox", vec!["0.42", "0.38", "0.42", "0.07", "3"], [0.0, 1.63, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftArm", "rbox", vec!["0.34", "0.72", "0.34", "0.025", "2"], [0.54, 1.08, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightArm", "rbox", vec!["0.34", "0.72", "0.34", "0.025", "2"], [-0.54, 1.08, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftLeg", "rbox", vec!["0.34", "0.72", "0.34", "0.025", "2"], [0.18, 0.36, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightLeg", "rbox", vec!["0.34", "0.72", "0.34", "0.025", "2"], [-0.18, 0.36, 0.0], [0.0; 3]));
+                // Exact 1:1 Roblox R6 blocky 5-stud proportions (matches preset roblox_r6 & roblox_r6_studs)
+                self.state.objects.push(ref_part("__ref_Torso", "rbox", vec![&sp(0.72), &sp(0.72), &sp(0.36), &sp(0.025), "2"], [0.0, 1.08 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&sp(0.42), &sp(0.38), &sp(0.42), &sp(0.07), "3"], [0.0, 1.63 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LeftArm", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [0.54 * sc, 1.08 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightArm", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [-0.54 * sc, 1.08 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LeftLeg", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [0.18 * sc, 0.36 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightLeg", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [-0.18 * sc, 0.36 * sc, 0.0], [0.0; 3]));
             }
             other => return Err(format!("unknown ref_rig '{}' (use roblox_r6 | roblox_r15 | clear | fit)", other)),
         }
@@ -127,6 +127,7 @@ impl SceneEngine {
         if ref_limbs.is_empty() {
             return None;
         }
+        let u_scale = self.studs_scale();
         let nearest_limb = |pt: Vec3| -> (&str, [f32; 3], String) {
             let mut best_name = "Head";
             let mut best_c = ref_limbs[0].1;
@@ -139,10 +140,10 @@ impl SceneEngine {
                     best_c = lc;
                 }
             }
-            // MeshForge (+Z front, +X left, meters) -> Roblox (-Z front, +X right, studs)
-            let dx = -(pt.x - best_c.x) * METERS_TO_STUDS;
-            let dy = (pt.y - best_c.y) * METERS_TO_STUDS;
-            let dz = -(pt.z - best_c.z) * METERS_TO_STUDS;
+            // MeshForge (+Z front, +X left) -> Roblox (-Z front, +X right, studs)
+            let dx = -(pt.x - best_c.x) * u_scale;
+            let dy = (pt.y - best_c.y) * u_scale;
+            let dz = -(pt.z - best_c.z) * u_scale;
             let r3 = |v: f32| (v * 1000.0).round() / 1000.0;
             let off = [r3(dx), r3(dy), r3(dz)];
             let cf = format!("CFrame.new({:.3}, {:.3}, {:.3})", off[0], off[1], off[2]);
@@ -159,7 +160,7 @@ impl SceneEngine {
                 "attach_limb": limb,
                 "offset_studs": off,
                 "offset_cf_luau": cf,
-                "size_studs": [r3(sz.x * METERS_TO_STUDS), r3(sz.y * METERS_TO_STUDS), r3(sz.z * METERS_TO_STUDS)]
+                "size_studs": [r3(sz.x * u_scale), r3(sz.y * u_scale), r3(sz.z * u_scale)]
             }));
         }
         let mut limbs_map = serde_json::Map::new();

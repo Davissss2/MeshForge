@@ -1,7 +1,7 @@
 // MeshForge Studio — WebGL2 Shaders & Uniform Cache
 // --- WebGL2 Setup ---
 const canvas = $("glCanvas");
-const gl = canvas.getContext("webgl2", { antialias: true });
+const gl = canvas.getContext("webgl2", { antialias: true, preserveDrawingBuffer: true });
 if (!gl) { $("dslLog").textContent = "WebGL2 not supported."; throw new Error("WebGL2 not supported"); }
 
 function compileShader(type, src) {
@@ -205,23 +205,29 @@ void main() {
   fragColor = vec4(col, uOpacity);
 }`;
 
-// AAA Real-Time GPU Multi-Layer VFX Shader (up to 8 stacked procedural textures + flowmap distortion + intervals!)
+// AAA Real-Time GPU Multi-Layer VFX Shader (23 procedural patterns, rotated FBM, curl, blackbody, c3, Sakuga cel-bands & Fresnel!)
 const vfxFS = `#version 300 es
 precision highp float;
 in vec3 vWorldPos;
 in vec3 vNorm;
 in vec2 vUv;
+uniform vec3 uCamPos;
+uniform float uFresnel;
+uniform float uMatOpacity;
 uniform float uTime;
 uniform float uStackDur;
 uniform int uLayerCount;
-uniform int uPat[8];       // 0:fbm 1:voronoi 2:ridged 3:ring 4:radial 5:slash 6:swirl 7:flames 8:sparks 9:hex 10:scanline 11:gradient
+uniform int uPat[8];       // 0..22 full Rust parity
 uniform int uBlend[8];     // 0:add 1:alpha 2:mul 3:screen 4:erode 5:distort
 uniform vec3 uC1[8];
 uniform vec3 uC2[8];
+uniform vec3 uC3[8];       // negative x = none
 uniform vec4 uScalePan[8]; // sx, sy, px, py
 uniform vec4 uRpwSeed[8];  // rot, polar, warp, seed
-uniform vec4 uTimeEnv[8];  // start, dur, interval, fadeInOut(packed)
+uniform vec4 uTimeEnv[8];  // start, dur, interval, fadeIn
 uniform vec4 uEio[8];      // erode, edgeGlow, intensity, opacity
+uniform vec4 uExtra[8];    // blackbody, cel, contrast, curl
+uniform vec4 uExtra2[8];   // fadeOut, tile, rim, 0
 uniform int uSelected;
 out vec4 fragColor;
 
@@ -232,7 +238,7 @@ float hash21(vec2 p, float seed) {
 }
 float vnoise(vec2 p, float seed) {
   vec2 i = floor(p), f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   float a = hash21(i, seed);
   float b = hash21(i + vec2(1.0, 0.0), seed);
   float c = hash21(i + vec2(0.0, 1.0), seed);
@@ -241,23 +247,33 @@ float vnoise(vec2 p, float seed) {
 }
 float fbm(vec2 p, float seed) {
   float s = 0.0, a = 0.5;
+  mat2 rotM = mat2(0.8, 0.6, -0.6, 0.8);
   for (int i = 0; i < 4; i++) {
     s += vnoise(p, seed + float(i) * 19.0) * a;
-    p = p * 2.03 + vec2(11.7, -7.3);
+    p = rotM * p * 2.02 + vec2(11.7, -7.3);
     a *= 0.5;
   }
   return s / 0.9375;
 }
 float ridged(vec2 p, float seed) {
   float s = 0.0, a = 0.55, norm = 0.0;
+  mat2 rotM = mat2(0.8, 0.6, -0.6, 0.8);
   for (int i = 0; i < 4; i++) {
     float n = 1.0 - abs(vnoise(p, seed + float(i) * 29.0) * 2.0 - 1.0);
     s += n * n * a;
     norm += a;
-    p = p * 2.1 + vec2(5.3, 9.1);
+    p = rotM * p * 2.08 + vec2(5.3, 9.1);
     a *= 0.5;
   }
   return s / norm;
+}
+vec2 curl2d(vec2 p, float seed) {
+  float e = 0.08;
+  float npy = fbm(p + vec2(0.0, e), seed);
+  float nmy = fbm(p - vec2(0.0, e), seed);
+  float npx = fbm(p + vec2(e, 0.0), seed);
+  float nmx = fbm(p - vec2(e, 0.0), seed);
+  return vec2(npy - nmy, -(npx - nmx)) * (0.5 / e);
 }
 vec2 voronoi(vec2 x, float seed) {
   vec2 n = floor(x);
@@ -273,8 +289,27 @@ vec2 voronoi(vec2 x, float seed) {
   }
   return vec2(d1, d2 - d1);
 }
+float boltZig(float v, float segs, float seed) {
+  float s = v * segs;
+  float i0 = floor(s), f = s - i0;
+  float h0 = hash21(vec2(i0, 17.0), seed) * 2.0 - 1.0;
+  float h1 = hash21(vec2(i0 + 1.0, 17.0), seed) * 2.0 - 1.0;
+  return mix(h0, h1, f);
+}
 
-float evalPattern(int pat, vec2 rawUv, vec2 sp, vec2 pan, float rot, float polar, float warp, float seed, float t, float localU, float hasDur, vec2 extWarp) {
+float evalPattern(int pat, vec2 rawUv, vec2 sp, vec2 pan, float rot, float polar, float warp, float curlK, float seed, float t, float localU, float hasDur, vec2 extWarp) {
+  if (pat == 11) return clamp(1.0 - rawUv.y, 0.0, 1.0);
+  if (pat == 12) { // bolt
+    float tick = floor(t * 14.0);
+    float sb = seed * 31.0 + tick * 17.0;
+    float pin = clamp(sin(rawUv.y * 3.1415926), 0.0, 1.0);
+    float mx = 0.5 + (boltZig(rawUv.y, 7.0, sb) * 0.16 + boltZig(rawUv.y, 17.0, sb + 53.0) * 0.055) * (0.25 + 0.75 * pin);
+    float dm = abs(rawUv.x - mx);
+    float core = pow(1.0 - smoothstep(0.002, 0.016, dm), 1.6);
+    float halo = pow(1.0 - smoothstep(0.008, 0.048, dm), 2.4) * 0.42;
+    float ef = smoothstep(0.04, 0.14, rawUv.y) * (1.0 - smoothstep(0.86, 0.96, rawUv.y));
+    return clamp((core + halo) * ef, 0.0, 1.0);
+  }
   vec2 uv = rawUv + extWarp;
   if (abs(rot) > 0.001) {
     float ang = radians(rot * t);
@@ -292,18 +327,26 @@ float evalPattern(int pat, vec2 rawUv, vec2 sp, vec2 pan, float rot, float polar
     vec2 wv = vec2(fbm(s + vec2(2.3, -1.7), seed + 101.0) - 0.5, fbm(s + vec2(-4.1, 3.1), seed + 211.0) - 0.5);
     s += wv * warp * 2.2;
   }
+  if (curlK > 0.001) {
+    s += curl2d(s * 0.72 - vec2(0.0, t * 0.45), seed + 307.0) * curlK * 0.55;
+  }
   if (pat == 1) { // voronoi
     vec2 v = voronoi(s, seed);
     return clamp((1.0 - smoothstep(0.02, 0.24, v.y)) * 0.85 + pow(clamp(1.0 - v.x, 0.0, 1.0), 2.0) * 0.45, 0.0, 1.0);
   } else if (pat == 2) { // ridged / lightning
     return pow(smoothstep(0.42, 0.92, ridged(s, seed)), 1.5);
   } else if (pat == 3) { // shockwave ring
-    float r = length(uv - 0.5) * 2.0;
-    float rad = 0.14 + (hasDur > 0.5 ? localU : fract(t * 0.65)) * 0.78;
-    float wn = (fbm(s * 2.5, seed) - 0.5) * 0.08 * (0.2 + warp);
-    return clamp((1.0 - smoothstep(0.015, 0.14, abs(r + wn - rad))) * (1.0 - smoothstep(0.85, 1.0, r)), 0.0, 1.0);
+    vec2 d = uv - 0.5;
+    float r = length(d) * 2.0;
+    float rad = clamp(0.14 + (hasDur > 0.5 ? localU : fract(t * 0.65)) * 0.78, 0.14, 0.86);
+    float wn = (fbm(s * 2.0, seed) - 0.5) * 0.032 * warp;
+    float delta = r + wn - rad;
+    float w = delta >= 0.0 ? 0.055 : 0.095;
+    float rv = pow(1.0 - smoothstep(0.006, w, abs(delta)), 1.35);
+    float hollow = smoothstep(max(rad - 0.18, 0.02), max(rad - 0.04, 0.05), r);
+    return clamp(rv * hollow * (1.0 - smoothstep(0.84, 0.98, r)), 0.0, 1.0);
   } else if (pat == 4) { // radial
-    return pow(1.0 - smoothstep(0.0, 0.98, length(uv - 0.5) * 2.0), 1.8);
+    return pow(max(1.0 - smoothstep(0.08, 0.92, length(uv - 0.5) * 2.0), 0.0), 1.65);
   } else if (pat == 5) { // slash
     float vm = smoothstep(0.0, 0.75, 1.0 - abs(uv.y - 0.52) * 2.15);
     float hp = (hasDur > 0.5 ? localU : fract(t * 0.9)) * 1.15;
@@ -320,16 +363,18 @@ float evalPattern(int pat, vec2 rawUv, vec2 sp, vec2 pan, float rot, float polar
     float m = smoothstep(0.06, 0.28, r) * (1.0 - smoothstep(0.68, 0.98, r));
     return clamp((arms * 0.65 + n * 0.55) * m, 0.0, 1.0);
   } else if (pat == 7) { // flames
-    float n = fbm(s, seed);
-    float n2 = ridged(s * vec2(1.7, 1.5) + vec2(3.1, -t * 1.2), seed + 7.0);
-    float vert = pow(1.0 - smoothstep(0.15, 0.96, rawUv.y), 0.85);
-    float side = 1.0 - smoothstep(0.25, 0.52, abs(rawUv.x - 0.5));
-    return clamp((n * 0.72 + n2 * 0.45) * vert * (0.35 + 0.65 * side) * 1.35, 0.0, 1.0);
+    vec2 q = vec2(fbm(s + vec2(1.3, 0.7 - t * 1.15), seed + 19.0) - 0.5, fbm(s + vec2(-2.1, 1.9 - t * 1.35), seed + 37.0) - 0.5);
+    vec2 w = s + q * 1.85;
+    float n = fbm(w, seed);
+    float wisp = fbm(w * vec2(2.25, 1.85) + vec2(q.y * 1.25, -t * 1.65), seed + 7.0);
+    float rg = ridged(w * vec2(1.6, 1.5) + vec2(q.x * 0.8, -t * 1.25), seed + 53.0);
+    float billow = smoothstep(0.14, 0.86, n * 0.5 + wisp * 0.35 + rg * 0.32);
+    float r = length(rawUv - vec2(0.5, 0.52)) * 2.0 + (n - 0.5) * 0.62 + (wisp - 0.5) * 0.44;
+    return clamp(billow * (0.45 + 0.85 * rg) * max(1.0 - smoothstep(0.24, 0.98, r), 0.0) * 1.55, 0.0, 1.0);
   } else if (pat == 8) { // sparks
-    vec2 v = voronoi(s, seed);
-    float spk = pow(1.0 - smoothstep(0.0, 0.16, v.x), 3.0);
-    float flk = 0.55 + 0.45 * vnoise(s * 0.7 + vec2(0.0, t * 5.0), seed + 53.0);
-    return clamp(spk * flk * 1.4, 0.0, 1.0);
+    float st = ridged(s * vec2(2.2, 0.45) - vec2(0.0, t * 1.4), seed);
+    float fn = ridged(s * vec2(5.2, 0.8) + vec2(1.7, -t * 2.2), seed + 31.0);
+    return clamp(smoothstep(0.66, 0.96, st) * smoothstep(0.45, 0.9, fn) * 1.55, 0.0, 1.0);
   } else if (pat == 9) { // hex
     vec2 h = vec2(s.x, s.y * 1.1547);
     vec2 g = h - floor(h + 0.5);
@@ -338,8 +383,71 @@ float evalPattern(int pat, vec2 rawUv, vec2 sp, vec2 pan, float rot, float polar
     return clamp(smoothstep(0.41, 0.49, d) * pulse, 0.0, 1.0);
   } else if (pat == 10) { // scanline
     return clamp(0.25 + 0.75 * pow(sin(s.y * 6.28318) * 0.5 + 0.5, 2.0), 0.0, 1.0);
-  } else if (pat == 11) { // gradient
-    return clamp(1.0 - rawUv.y, 0.0, 1.0);
+  } else if (pat == 13) { // rune
+    vec2 d = uv - 0.5;
+    float r = length(d) * 2.0, ang = atan(d.y, d.x) + t * 0.85;
+    float r1 = 1.0 - smoothstep(0.008, 0.036, abs(r - 0.84));
+    float r2 = 1.0 - smoothstep(0.006, 0.028, abs(r - 0.62));
+    float r3 = 1.0 - smoothstep(0.006, 0.026, abs(r - 0.34));
+    float st = 1.0 - smoothstep(0.02, 0.09, abs(r - 0.48 - 0.14 * cos(ang * 6.0)));
+    float cp = pow(1.0 - smoothstep(0.0, 0.28, r), 2.0) * (0.65 + 0.35 * sin(t * 4.5));
+    return clamp((r1 + r2 * 0.85 + r3 * 0.9 + st * 0.85 + cp * 0.8) * (1.0 - smoothstep(0.92, 1.0, r)), 0.0, 1.0);
+  } else if (pat == 14) { // trail
+    float hp = (hasDur > 0.5 ? localU : fract(t * 1.05)) * 1.18;
+    float tm = smoothstep(hp - 0.78, hp - 0.05, rawUv.x) * (1.0 - smoothstep(hp - 0.03, hp + 0.06, rawUv.x));
+    float tw = 0.08 + 0.36 * smoothstep(hp - 0.78, hp - 0.08, rawUv.x);
+    float blade = 1.0 - smoothstep(tw * 0.25, tw, abs(rawUv.y - 0.56));
+    float streaks = smoothstep(0.32, 0.82, ridged(s * vec2(3.0, 1.8), seed));
+    return clamp(blade * (0.45 + 0.75 * streaks) * tm, 0.0, 1.0);
+  } else if (pat == 15) { // smoke
+    float n1 = fbm(s, seed);
+    float n2 = fbm(s * 2.1 + vec2(n1 * 1.4, -t * 0.7), seed + 37.0);
+    float r = length(rawUv - 0.5) * 2.0 + (n1 - 0.5) * 0.35;
+    return clamp(smoothstep(0.24, 0.76, n1 * 0.55 + n2 * 0.55) * (1.0 - smoothstep(0.28, 0.94, r)), 0.0, 1.0);
+  } else if (pat == 16) { // caustic
+    vec2 v1 = voronoi(s, seed);
+    vec2 v2 = voronoi(s * vec2(2.0, 1.35) - vec2(0.0, t * 0.6), seed + 29.0);
+    return clamp(pow((1.0 - smoothstep(0.01, 0.14, v1.y)) * 0.7 + (1.0 - smoothstep(0.01, 0.14, v2.y)) * 0.7, 1.25), 0.0, 1.0);
+  } else if (pat == 17) { // cracks
+    vec2 v1 = voronoi(s, seed);
+    vec2 v2 = voronoi(s * 2.0 + vec2(0.0, 3.1), seed + 41.0);
+    return clamp(pow((1.0 - smoothstep(0.008, 0.11, v1.y)) + (1.0 - smoothstep(0.005, 0.08, v2.y)) * 0.55, 1.25), 0.0, 1.0);
+  } else if (pat == 18) { // plasma
+    float qx = fbm(s, seed);
+    float qy = fbm(s + vec2(2.0, 1.3 - t * 0.8), seed + 19.0);
+    float p = fbm(s + vec2(qx, qy) * 1.8 - vec2(0.0, t * 0.5), seed + 43.0);
+    float r = ridged(s + vec2(qx, qy) * 1.4, seed + 71.0);
+    return clamp(smoothstep(0.24, 0.84, p * 0.6 + r * 0.55), 0.0, 1.0);
+  } else if (pat == 19) { // starburst
+    vec2 d = uv - 0.5;
+    float r = length(d) * 2.0, ang = atan(d.y, d.x) + t * 0.6;
+    float spk = max(sp.x, 4.0);
+    float r1 = pow(cos(ang * spk) * 0.5 + 0.5, 4.0);
+    float r2 = pow(cos((ang + 0.35) * spk * 0.5) * 0.5 + 0.5, 6.0);
+    float core = pow(1.0 - smoothstep(0.0, 0.34, r), 1.8);
+    return clamp(core + (r1 * 0.75 + r2 * 0.55) * pow(1.0 - smoothstep(0.05, 0.96, r), 1.3), 0.0, 1.0);
+  } else if (pat == 20) { // ink splatter
+    vec2 fl = curl2d(s * 0.85 - vec2(0.0, t * 0.6), seed + 79.0);
+    vec2 ix = s + fl * 0.65;
+    float base = fbm(ix, seed);
+    float drops = 1.0 - smoothstep(0.05, 0.24, voronoi(ix * 1.4, seed + 17.0).y);
+    return smoothstep(0.46, 0.58, base * 0.72 + drops * 0.42);
+  } else if (pat == 21) { // wisps
+    float n1 = ridged(s * vec2(1.0, 0.65), seed);
+    float n2 = fbm(s * vec2(1.8, 1.2) - vec2(0.0, t * 1.2), seed + 53.0);
+    float vm = smoothstep(0.02, 0.58, 1.0 - abs(rawUv.y - 0.5) * 2.0);
+    float core = pow(1.0 - smoothstep(0.02, 0.26, abs(rawUv.y - 0.5)), 1.8);
+    return clamp((smoothstep(0.28, 0.86, n1 * 0.68 + n2 * 0.45) * vm + core * 0.55 * n1) * 1.25, 0.0, 1.0);
+  } else if (pat == 22) { // crescent anime slash
+    float hp = (hasDur > 0.5 ? localU : fract(t * 0.9)) * 1.15;
+    float tu = smoothstep(hp - 0.82, hp - 0.08, rawUv.x) * (1.0 - smoothstep(hp - 0.02, hp + 0.08, rawUv.x));
+    float at = pow(max(sin(rawUv.x * 3.1415926), 0.0), 0.55);
+    float ser = ridged(s * vec2(2.8, 0.85), seed + 13.0);
+    float vo = rawUv.y - 0.56;
+    float lead = pow(1.0 - smoothstep(0.004, 0.065, abs(vo - 0.22 * at)), 1.5);
+    float bw = max(0.34 * at, 0.04);
+    float body = (1.0 - smoothstep(bw * 0.2, bw, abs(vo))) * smoothstep(0.22, 0.82, ser);
+    return clamp((lead * 1.15 + body * 0.95) * (0.28 + 0.92 * tu), 0.0, 1.0);
   }
   return smoothstep(0.22, 0.82, fbm(s, seed));
 }
@@ -355,6 +463,8 @@ void main() {
     float startT = uTimeEnv[i].x;
     float dur = uTimeEnv[i].y;
     float interval = uTimeEnv[i].z;
+    float fadeIn = uTimeEnv[i].w;
+    float fadeOut = uExtra2[i].x;
     float op = uEio[i].w;
     if (op <= 0.001 || t < startT) continue;
 
@@ -367,60 +477,86 @@ void main() {
       float ad = dur > 0.001 ? dur : interval;
       if (lt > ad) continue;
       localU = clamp(lt / ad, 0.0, 1.0);
-      envA = smoothstep(0.0, 0.12, localU) * (1.0 - smoothstep(0.75, 1.0, localU));
+      float fin = fadeIn > 0.001 ? smoothstep(0.0, fadeIn, localU) : 1.0;
+      float fout = fadeOut > 0.001 ? (1.0 - smoothstep(1.0 - fadeOut, 1.0, localU)) : 1.0;
+      envA = fin * fout;
     } else if (dur > 0.001) {
       float cyc = max(uStackDur, dur);
       float lt = mod(elapsed, cyc);
       if (lt > dur) continue;
       localU = clamp(lt / dur, 0.0, 1.0);
-      envA = smoothstep(0.0, 0.12, localU) * (1.0 - smoothstep(0.75, 1.0, localU));
+      float fin = fadeIn > 0.001 ? smoothstep(0.0, fadeIn, localU) : 1.0;
+      float fout = fadeOut > 0.001 ? (1.0 - smoothstep(1.0 - fadeOut, 1.0, localU)) : 1.0;
+      envA = fin * fout;
     } else {
       localU = mod(elapsed, max(uStackDur, 1.0)) / max(uStackDur, 1.0);
     }
 
-    float val = evalPattern(uPat[i], vUv, uScalePan[i].xy, uScalePan[i].zw, uRpwSeed[i].x, uRpwSeed[i].y, uRpwSeed[i].z, uRpwSeed[i].w, t, localU, hasDur, extWarp);
-    if (uBlend[i] == 5) { // distort flowmap
-      float val2 = evalPattern(uPat[i], vUv + vec2(0.17, 0.29), uScalePan[i].xy, uScalePan[i].zw, uRpwSeed[i].x, uRpwSeed[i].y, uRpwSeed[i].z, uRpwSeed[i].w, t, localU, hasDur, vec2(0.0));
+    float rawVal = evalPattern(uPat[i], vUv, uScalePan[i].xy, uScalePan[i].zw, uRpwSeed[i].x, uRpwSeed[i].y, uRpwSeed[i].z, uExtra[i].w, uRpwSeed[i].w, t, localU, hasDur, extWarp);
+    float val = clamp((rawVal - 0.5) * uExtra[i].z + 0.5, 0.0, 1.0);
+    int bl = uBlend[i];
+    if (uExtra[i].y >= 1.5 && bl != 5 && bl != 2 && bl != 4) {
+      float stp = uExtra[i].y;
+      float x = val * stp;
+      val = clamp((floor(x) + smoothstep(0.38, 0.62, fract(x))) / stp, 0.0, 1.0);
+    }
+    if (bl == 5) { // distort flowmap
+      float val2 = evalPattern(uPat[i], vUv + vec2(0.17, 0.29), uScalePan[i].xy, uScalePan[i].zw, uRpwSeed[i].x, uRpwSeed[i].y, uRpwSeed[i].z, 0.0, uRpwSeed[i].w, t, localU, hasDur, vec2(0.0));
       extWarp += (vec2(val, val2) - 0.5) * op * envA * 0.22;
       continue;
     }
+    if (bl == 2) { float m = mix(1.0, val * envA, op); accRgb *= m; accA *= m; continue; }
+    if (bl == 4) { float sk = clamp(val * op * envA, 0.0, 1.0); accA = max(0.0, accA - sk); accRgb *= (1.0 - sk * 0.85); continue; }
 
     float erode = uEio[i].x;
     float edgeGlow = uEio[i].y;
     float la = val;
     float eb = 0.0;
     if (erode > 0.001) {
-      float th = localU * erode * 0.92;
-      la = smoothstep(th, th + 0.14, val);
-      eb = smoothstep(th - 0.03, th + 0.06, val) * (1.0 - smoothstep(th + 0.06, th + 0.18, val)) * edgeGlow;
+      float th = smoothstep(0.42, 1.0, localU) * erode * 0.78;
+      la = smoothstep(th, th + 0.16, val);
+      eb = smoothstep(th - 0.03, th + 0.05, val) * (1.0 - smoothstep(th + 0.05, th + 0.18, val)) * edgeGlow;
     }
     la = clamp(la * op * envA, 0.0, 1.0);
 
     vec3 c1 = pow(max(uC1[i], vec3(0.0)), vec3(2.2));
     vec3 c2 = pow(max(uC2[i], vec3(0.0)), vec3(2.2));
-    vec3 lrgb = mix(c1, c2, clamp(val * 1.15, 0.0, 1.0)) * uEio[i].z * (1.0 + eb * 2.2);
+    float heat = clamp(val * 1.18 + eb * 0.45, 0.0, 1.0);
+    float mult = uEio[i].z * (1.0 + eb * 2.4);
+    vec3 lrgb;
+    if (uExtra[i].x > 0.5) { // blackbody
+      vec3 c3 = uC3[i].x >= 0.0 ? pow(max(uC3[i], vec3(0.0)), vec3(2.2)) : vec3(1.45, 1.32, 1.05);
+      vec3 a = mix(c1 * 0.14, c1, smoothstep(0.08, 0.42, heat));
+      vec3 b = mix(a, c2, smoothstep(0.38, 0.74, heat));
+      lrgb = mix(b, c3, smoothstep(0.72, 0.98, heat)) * mult;
+    } else if (uC3[i].x >= 0.0) {
+      vec3 c3 = pow(max(uC3[i], vec3(0.0)), vec3(2.2));
+      lrgb = mix(mix(c1 * 0.55, c2, smoothstep(0.12, 0.55, heat)), c3 * 1.35, smoothstep(0.55, 0.96, heat)) * mult;
+    } else {
+      lrgb = mix(mix(c1 * 0.55, c2, smoothstep(0.18, 0.78, heat)), vec3(1.45, 1.40, 1.35), smoothstep(0.76, 1.0, heat) * 0.65) * mult;
+    }
 
-    int bl = uBlend[i];
-    if (bl == 2) { // mul/mask
-      float m = mix(1.0, val * envA, op);
-      accRgb *= m; accA *= m;
-    } else if (bl == 4) { // sub/erode
-      float sk = clamp(val * op * envA, 0.0, 1.0);
-      accA = max(0.0, accA - sk);
-      accRgb *= (1.0 - sk * 0.85);
-    } else if (bl == 1) { // alpha
+    if (bl == 1) {
       accRgb = mix(accRgb, lrgb, la);
       accA = clamp(accA + la * (1.0 - accA), 0.0, 1.0);
-    } else if (bl == 3) { // screen
-      vec3 s = clamp(lrgb * la, 0.0, 1.0);
-      accRgb += s * (1.0 - clamp(accRgb, 0.0, 1.0));
+    } else if (bl == 3) {
+      vec3 sc = clamp(lrgb * la, 0.0, 1.0);
+      accRgb += sc * (1.0 - clamp(accRgb, 0.0, 1.0));
       accA = clamp(accA + la * (1.0 - accA), 0.0, 1.0);
-    } else { // add
+    } else {
       accRgb += lrgb * la;
       accA = clamp(accA + la * 0.85, 0.0, 1.0);
     }
   }
 
+  if (uFresnel > 0.005) {
+    vec3 N = normalize(vNorm);
+    vec3 V = normalize(uCamPos - vWorldPos);
+    float fr = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.4);
+    accRgb *= (1.0 + fr * uFresnel * 2.0);
+    accA = clamp(accA + fr * uFresnel * 0.22, 0.0, 1.0);
+  }
+  accA *= uMatOpacity;
   if (accA < 0.01 && uSelected == 0) discard;
   vec3 col = accRgb;
   if (uSelected == 1) col += vec3(0.5, 0.25, 0.05) * 0.25;
@@ -500,11 +636,62 @@ const shadowFS = `#version 300 es
 precision highp float;
 void main() {}`;
 
+// Real-Time WebGL2 HDR Bloom Post-Process Shaders (Half-Res Separable Gaussian + Screen Composite)
+const postVS = `#version 300 es
+precision highp float;
+out vec2 vUv;
+void main() {
+  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+const bloomExtractFS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uScene;
+out vec4 fragColor;
+void main() {
+  vec3 c = texture(uScene, vUv).rgb;
+  float lum = dot(c, vec3(0.299, 0.587, 0.114));
+  float mask = smoothstep(0.68, 0.98, lum);
+  fragColor = vec4(c * mask * 1.15, 1.0);
+}`;
+const bloomBlurFS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uTex;
+uniform vec2 uDir;
+out vec4 fragColor;
+void main() {
+  vec3 acc = texture(uTex, vUv).rgb * 0.227027;
+  acc += (texture(uTex, vUv + uDir * 1.3846).rgb + texture(uTex, vUv - uDir * 1.3846).rgb) * 0.316216;
+  acc += (texture(uTex, vUv + uDir * 3.2307).rgb + texture(uTex, vUv - uDir * 3.2307).rgb) * 0.070270;
+  fragColor = vec4(acc, 1.0);
+}`;
+const bloomCompFS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uScene;
+uniform sampler2D uBloom;
+uniform float uBloomStrength;
+out vec4 fragColor;
+void main() {
+  vec3 base = texture(uScene, vUv).rgb;
+  vec3 glow = texture(uBloom, vUv).rgb * uBloomStrength;
+  // Soft screen-additive bloom preserves highlights without blowing out white
+  vec3 col = base + glow * (1.0 - base * 0.35);
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
 const progMesh = makeProgram(meshVS, meshFS);
 const progShadow = makeProgram(shadowVS, shadowFS);
 const progVfx = makeProgram(meshVS, vfxFS);
 const progGrid = makeProgram(gridVS, gridFS);
 const progPart = makeProgram(partVS, partFS);
+const progBloomExt = makeProgram(postVS, bloomExtractFS);
+const progBloomBlur = makeProgram(postVS, bloomBlurFS);
+const progBloomComp = makeProgram(postVS, bloomCompFS);
+const postEmptyVao = gl.createVertexArray();
 
 const shadowSize = 1024;
 const shadowTex = gl.createTexture();
@@ -529,11 +716,15 @@ const uMesh = cacheUniforms(progMesh, [
   "uAlbedoMap", "uNormalMap", "uHasTex", "uShadowMap", "uHasShadow",
 ]);
 const uVfx = cacheUniforms(progVfx, [
-  "uVP", "uModel", "uSkinned", "uBoneMats", "uTime", "uStackDur", "uLayerCount",
-  "uPat", "uBlend", "uC1", "uC2", "uScalePan", "uRpwSeed", "uTimeEnv", "uEio", "uSelected",
+  "uVP", "uModel", "uSkinned", "uBoneMats", "uCamPos", "uFresnel", "uMatOpacity",
+  "uTime", "uStackDur", "uLayerCount", "uPat", "uBlend", "uC1", "uC2", "uC3",
+  "uScalePan", "uRpwSeed", "uTimeEnv", "uEio", "uExtra", "uExtra2", "uSelected",
 ]);
 const uGrid = cacheUniforms(progGrid, ["uVP"]);
 const uPart = cacheUniforms(progPart, ["uVP", "uProjScale"]);
+const uBloomExt = cacheUniforms(progBloomExt, ["uScene"]);
+const uBloomBlur = cacheUniforms(progBloomBlur, ["uTex", "uDir"]);
+const uBloomComp = cacheUniforms(progBloomComp, ["uScene", "uBloom", "uBloomStrength"]);
 
 // Dynamic VBO uploader: reuses GPU allocation via bufferSubData when capacity suffices
 const dynBufCap = new WeakMap();

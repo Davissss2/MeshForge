@@ -1,6 +1,9 @@
 use crate::export::{export_glb_ex, export_obj, GlbExportOptions};
 use crate::lod::ZipBuilder;
-use crate::mesh::{bake_mesh_ao_rgba, ensure_outward_winding, generate_pbr_1024_maps, smart_uv_unwrap};
+use crate::mesh::{
+    bake_mesh_ao_rgba, bake_mesh_vcolor_rgba, ensure_outward_winding, generate_pbr_1024_maps,
+    has_nonwhite_vcolors, smart_uv_unwrap,
+};
 use crate::scene::SceneEngine;
 use crate::textures::{encode_png, hex_to_rgb_f32};
 use crate::vfx::render_vfx_flipbook_maps;
@@ -52,12 +55,24 @@ pub fn build_roblox_pack_ex(engine: &SceneEngine, asset_name: &str, opts: &GameE
         }
     }
 
-    // 2. Full 1024x1024 Roblox SurfaceAppearance PBR Maps (Color, Normal, Roughness, Metalness — NEVER 84B stubs!)
+    // 2. Full 1024x1024 Roblox SurfaceAppearance PBR Maps (auto-bakes multi-color vox_merge/vox_stamp vertex colors into ColorMap!)
+    let mut vcolor_by_mat: std::collections::HashMap<String, crate::mesh::Mesh> = std::collections::HashMap::new();
+    for (o, m, _) in engine.build_all_meshes() {
+        if has_nonwhite_vcolors(&m) {
+            vcolor_by_mat.entry(o.material.clone()).or_default().merge(&m);
+        }
+    }
     for (mid, mat) in &engine.state.materials {
-        if mid == "default" && mat.texture.is_none() && !opts.bake_ao { continue; }
+        let has_vc = vcolor_by_mat.contains_key(mid);
+        if mid == "default" && mat.texture.is_none() && !opts.bake_ao && !has_vc { continue; }
         let mname = safe_name(mid);
         let ao_opt = mat_ao_rgba.get(mid).map(|v| v.as_slice());
-        let (col_png, nrm_png, rgh_png, met_png) = generate_pbr_1024_maps(mat, pbr_res, ao_opt);
+        let (mut col_png, nrm_png, rgh_png, met_png) = generate_pbr_1024_maps(mat, pbr_res, ao_opt);
+        if let Some(vc_mesh) = vcolor_by_mat.get(mid) {
+            let base_rgb = hex_to_rgb_f32(&mat.color);
+            let vc_rgba = bake_mesh_vcolor_rgba(vc_mesh, base_rgb, pbr_res);
+            col_png = encode_png(pbr_res, pbr_res, &vc_rgba);
+        }
         zip.add_bytes(format!("Textures/{}_Color.png", mname), col_png);
         zip.add_bytes(format!("Textures/{}_Normal.png", mname), nrm_png);
         zip.add_bytes(format!("Textures/{}_Roughness.png", mname), rgh_png);

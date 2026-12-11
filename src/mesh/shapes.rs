@@ -33,7 +33,11 @@ pub(super) fn resample_catmull(pts: &[Vec3], steps_per_seg: usize, closed: bool)
 }
 
 pub(super) fn make_rounded_box(w: f32, h: f32, d: f32, bevel: f32, seg: u32) -> Mesh {
-    let r = bevel.clamp(0.005, w.min(h).min(d) * 0.45);
+    let w = w.abs().max(0.012);
+    let h = h.abs().max(0.012);
+    let d = d.abs().max(0.012);
+    let max_r = (w.min(h).min(d) * 0.45).max(0.005);
+    let r = bevel.clamp(0.005, max_r);
     let s = seg.clamp(2, 6);
     let mut m = make_box(w, h, d, s * 2);
     let ix = (w * 0.5 - r).max(0.0);
@@ -58,7 +62,11 @@ pub(super) fn make_rounded_box(w: f32, h: f32, d: f32, bevel: f32, seg: u32) -> 
 
 // Beveled Cylinder — separate crisp flat caps (ZERO radial star-pinching!) + smooth chamfered rim
 pub(super) fn make_rounded_cylinder(rt: f32, rb: f32, h: f32, bevel: f32, seg: u32) -> Mesh {
-    let b = bevel.clamp(0.004, (rt.min(rb) * 0.45).min(h * 0.35));
+    let rt = rt.abs().max(0.01);
+    let rb = rb.abs().max(0.01);
+    let h = h.abs().max(0.012);
+    let max_b = ((rt.min(rb) * 0.45).min(h * 0.35)).max(0.004);
+    let b = bevel.clamp(0.004, max_b);
     let hh = h * 0.5;
     let r_top_in = (rt - b).max(0.001);
     let r_bot_in = (rb - b).max(0.001);

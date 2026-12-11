@@ -199,22 +199,27 @@ fn resolve_anchor(
 
 struct ParsedAttrs {
     text: Option<String>,
+    pos_rect: Option<(i32, i32, i32, i32)>,
     kv: Vec<(String, String)>,
 }
 
 fn parse_attrs(tokens: &[String]) -> ParsedAttrs {
     let mut text = None;
     let mut kv = Vec::new();
+    let mut nums: Vec<i32> = Vec::new();
     for tok in tokens {
         if let Some(eq) = tok.find('=') {
             let k = tok[..eq].trim().to_lowercase();
             let v = unquote(&tok[eq + 1..]);
             kv.push((k, v));
+        } else if nums.len() < 4 && !tok.starts_with('"') && !tok.starts_with('\'') && tok.parse::<i32>().is_ok() {
+            nums.push(tok.parse::<i32>().unwrap());
         } else if text.is_none() {
             text = Some(unquote(tok));
         }
     }
-    ParsedAttrs { text, kv }
+    let pos_rect = if nums.len() == 4 { Some((nums[0], nums[1], nums[2], nums[3])) } else { None };
+    ParsedAttrs { text, pos_rect, kv }
 }
 
 fn get_attr<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -222,12 +227,15 @@ fn get_attr<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
 }
 
 fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
+    if let Some((x, y, w, h)) = parsed.pos_rect {
+        layer.x = x; layer.y = y; layer.w = w; layer.h = h;
+    }
     if let Some(ref t) = parsed.text {
         layer.text = t.clone();
     }
     for (k, v) in &parsed.kv {
         match k.as_str() {
-            "text" | "label" => layer.text = v.clone(),
+            "text" | "label" | "title" => layer.text = v.clone(),
             "sub" | "sub_text" => layer.sub_text = v.clone(),
             "x" => if let Ok(n) = v.parse() { layer.x = n; },
             "y" => if let Ok(n) = v.parse() { layer.y = n; },
@@ -598,7 +606,7 @@ fn layout_container(
 
 /// Executes UI Micro-DSL commands onto `spec` (creating or incrementally patching layers).
 pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
-    let stmts = split_statements(dsl);
+    let stmts = split_statements(dsl.trim_start_matches('\u{feff}'));
     let mut warnings = Vec::new();
     let mut executed = 0usize;
 
@@ -629,6 +637,11 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
                     if let Some((w, h)) = parse_pair_i32(dim) {
                         spec.canvas_w = Some((w as u32).clamp(256, 3840));
                         spec.canvas_h = Some((h as u32).clamp(256, 2160));
+                    }
+                } else if rest.len() >= 2 {
+                    if let (Ok(w), Ok(h)) = (rest[0].parse::<u32>(), rest[1].parse::<u32>()) {
+                        spec.canvas_w = Some(w.clamp(256, 3840));
+                        spec.canvas_h = Some(h.clamp(256, 2160));
                     }
                 }
                 if let Some(fmt) = get_attr(&pa.kv, "format") {

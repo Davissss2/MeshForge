@@ -8,7 +8,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::export::{export_fbx, export_fbx_binary, export_glb, export_obj, export_stl, FbxExportOptions};
+use crate::export::{export_fbx, export_fbx_binary, export_glb, export_obj, export_stl, export_vox, FbxExportOptions};
 use crate::game_export::{
     build_roblox_skill_luau_split, build_roblox_vfx_pack_luau, export_game_dir_ex, export_game_zip_ex,
     GameExportOptions, RobloxSkillExportOptions, RobloxVfxPackOptions,
@@ -93,511 +93,528 @@ fn tools_list() -> &'static Value {
         "tools": [
             {
                 "name": "scene_exec",
-                "description": "Batch-execute compact MeshForge Micro-DSL commands (primitives, CSG booleans, ground/stack/align/scatter, modifiers, PBR textures, lights, camera, animations) in 1 call.",
+                "description": "Execute MeshForge Micro-DSL commands (3D, CSG, SDF, rigs, anims, anime VFX, lights, cam). Call scene_spec once if unsure.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "dsl": { "type": "string", "description": "Micro-DSL commands separated by ';' or newline. Call scene_spec once if unsure." }
-                    },
+                    "properties": { "dsl": { "type": "string", "description": "Micro-DSL separated by ';' or newline" } },
                     "required": ["dsl"]
                 }
             },
             {
                 "name": "scene_state",
-                "description": "Return ultra-compact ~80-token scene summary (bounds, verts, objects, materials) and optional full .mforge DSL.",
+                "description": "Return compact scene summary (bounds, verts, objects, mats) + opt full DSL.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "include_dsl": { "type": "boolean", "description": "Include full reversible Micro-DSL script" }
-                    }
+                    "properties": { "include_dsl": { "type": "boolean" } }
                 }
             },
             {
                 "name": "scene_texture",
-                "description": "Generate procedural PBR texture (albedo + normal + roughness, default 1024x1024) and assign to material or save PNGs.",
+                "description": "Generate procedural PBR maps (albedo/normal/rough, def 1024px) & assign to material or save PNGs.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "material": { "type": "string", "description": "Material id to assign texture to" },
-                        "recipe": { "type": "string", "description": "Compact recipe e.g. brick:#a64432,#d6cfc2,s=4,b=0.7" },
-                        "res": { "type": "integer", "description": "Output resolution in px (default 1024, range 16..2048)" },
-                        "save_prefix": { "type": "string", "description": "Optional file path prefix for _albedo.png, _normal.png, _roughness.png" }
+                        "material": { "type": "string" },
+                        "recipe": { "type": "string", "description": "e.g. brick:#a64432,#d6cfc2,s=4,b=0.7" },
+                        "res": { "type": "integer", "description": "16..2048 (def 1024)" },
+                        "save_prefix": { "type": "string" }
                     },
                     "required": ["recipe"]
                 }
             },
             {
                 "name": "scene_preset",
-                "description": "Load a built-in parametric 3D preset or 'list' to list all presets.",
+                "description": "Load built-in 3D preset or 'list'.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "name": { "type": "string", "description": "Preset name or 'list'" }
-                    },
+                    "properties": { "name": { "type": "string" } },
                     "required": ["name"]
                 }
             },
             {
                 "name": "scene_export",
-                "description": "Export current 3D scene to .glb (instanced glTF 2.0 + embedded PBR textures), .obj, .stl, or .mforge.",
+                "description": "Export 3D scene to .glb, .fbx, .obj, .stl, .vox (MagicaVoxel), or .mforge.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "Output file path (.glb, .obj, .stl, or .mforge)" }
-                    },
+                    "properties": { "path": { "type": "string" } },
                     "required": ["path"]
                 }
             },
             {
                 "name": "scene_render",
-                "description": "Render headless multithreaded shadow-mapped PBR PNG (0 GPU). Set sheet=true for a 4-view (Persp/Front/Side/Top) 2x2 contact sheet in 1 image!",
+                "description": "Headless CPU PBR PNG render (or 4-view sheet / BVH path trace / alpha).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Output PNG path" },
-                        "width": { "type": "integer", "description": "Width in px (default 512)" },
-                        "height": { "type": "integer", "description": "Height in px (default 384)" },
-                        "sheet": { "type": "boolean", "description": "Render 2x2 4-view contact sheet in 1 PNG" },
-                        "pathtrace": { "type": "boolean", "description": "Use BVH Monte Carlo Path Tracer (Cycles-style GI + reflections)" },
-                        "samples": { "type": "integer", "description": "Path tracer samples per pixel (default 32 draft / 56 high / 96 ultra)" },
-                        "alpha": { "type": "boolean", "description": "Transparent RGBA background (supported with pathtrace=true)" },
-                        "inline_image": { "type": "boolean", "description": "Also return the rendered PNG inline as a base64 MCP image block for immediate vision self-check (default false)" },
-                        "motion_blur": { "type": "boolean", "description": "Enable sub-frame temporal motion blur on animated frames (default false)" },
-                        "quality": { "type": "string", "description": "draft (fast AI preview) | high (1280px + 1K PBR textures) | ultra (1920px + 2K textures + 96spp path trace)" }
+                        "path": { "type": "string" },
+                        "width": { "type": "integer", "description": "Def 512" },
+                        "height": { "type": "integer", "description": "Def 384" },
+                        "sheet": { "type": "boolean", "description": "2x2 4-view sheet" },
+                        "pathtrace": { "type": "boolean" },
+                        "samples": { "type": "integer", "description": "Def 32/56/96" },
+                        "alpha": { "type": "boolean" },
+                        "inline_image": { "type": "boolean" },
+                        "motion_blur": { "type": "boolean" },
+                        "quality": { "type": "string", "description": "draft|high|ultra" }
                     },
                     "required": ["path"]
                 }
             },
             {
                 "name": "scene_vfx_flipbook",
-                "description": "Export a layered AAA VFX stack (from scene or template: fireball|slash|portal|shockwave|lightning|aura|poison|blackhole|beam|holy_aura|ice_shatter|ground_slam) as a game-ready spritesheet/flipbook PNG atlas (with optional _normal.png and _motion.png maps).",
+                "description": "Export VFX stack/template as NxN flipbook PNG (+ opt _normal/_motion).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "name": { "type": "string", "description": "VFX stack id in scene or template name" },
-                        "path": { "type": "string", "description": "Output PNG file path" },
-                        "cols": { "type": "integer", "description": "Atlas columns (default 4)" },
-                        "rows": { "type": "integer", "description": "Atlas rows (default 4)" },
-                        "cell": { "type": "integer", "description": "Cell pixel size (default 128)" },
-                        "mode": { "type": "string", "description": "Flipbook color/alpha mode: neutral_rgba (default, #FFFFFF on transparent RGBA for Roblox ParticleEmitter) | neutral_black (#FFFFFF on #000000) | color_rgba" },
-                        "style": { "type": "string", "description": "Flipbook style: default | anime_sakuga (razor-clean calligraphic strokes, hollow shockwave rings, crisp branched bolts, guaranteed 16/16 active frames)" },
-                        "maps": { "type": "boolean", "description": "Also write _normal.png and _motion.png flipbooks for lit smoke + optical-flow blending (default false)" }
+                        "name": { "type": "string", "description": "Stack id or fireball|slash|portal|shockwave|lightning|aura|poison|blackhole|beam|holy_aura|ice_shatter|ground_slam" },
+                        "path": { "type": "string" },
+                        "cols": { "type": "integer", "description": "Def 4" },
+                        "rows": { "type": "integer", "description": "Def 4" },
+                        "cell": { "type": "integer", "description": "Def 128" },
+                        "mode": { "type": "string", "description": "neutral_rgba|neutral_black|color_rgba" },
+                        "style": { "type": "string", "description": "default|anime_sakuga" },
+                        "maps": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
             },
             {
                 "name": "scene_vfx_sheet",
-                "description": "Render a 2x2 (or cols x rows) time-evolution contact sheet of the 3D scene across timeline moments in 1 PNG so AI can verify VFX timing, camera shake, particles, and lighting in one glance.",
+                "description": "Render cols x rows time-evolution sheet of 3D scene VFX/timeline.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Output PNG file path" },
-                        "cols": { "type": "integer", "description": "Grid columns (default 2)" },
-                        "rows": { "type": "integer", "description": "Grid rows (default 2)" },
-                        "cell": { "type": "integer", "description": "Per-frame cell size in px (default 320)" },
-                        "inline_image": { "type": "boolean", "description": "Return inline base64 PNG image content directly (default false)" }
+                        "path": { "type": "string" },
+                        "cols": { "type": "integer", "description": "Def 2" },
+                        "rows": { "type": "integer", "description": "Def 2" },
+                        "cell": { "type": "integer", "description": "Def 320" },
+                        "inline_image": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
             },
             {
                 "name": "scene_export_game",
-                "description": "Export a complete multi-engine game asset pack (.zip or folder) for Godot 4, Unreal Engine 5, or Roblox Studio (20k-tri-safe Smart-UV .glb + signed_volume check + 1024x1024 SurfaceAppearance Color/Normal/Roughness/Metalness + optional --bake-ao + Grid4x4 neutral flipbook).",
+                "description": "Export full game asset pack (.zip/dir) for godot|unreal|roblox.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "engine": { "type": "string", "description": "Target engine: godot | unreal | roblox" },
-                        "path": { "type": "string", "description": "Output .zip path or directory path" },
-                        "name": { "type": "string", "description": "Asset base name (default: meshforge_asset)" },
-                        "pbr_res": { "type": "integer", "description": "SurfaceAppearance PBR map resolution (default 1024)" },
-                        "bake_ao": { "type": "boolean", "description": "Bake Ambient Occlusion into ColorMap & export Textures/*_AO.png (default false)" }
+                        "engine": { "type": "string", "description": "godot|unreal|roblox" },
+                        "path": { "type": "string" },
+                        "name": { "type": "string" },
+                        "pbr_res": { "type": "integer", "description": "Def 1024" },
+                        "bake_ao": { "type": "boolean" }
                     },
                     "required": ["engine", "path"]
                 }
             },
             {
                 "name": "scene_ui_grid",
-                "description": "Render Figma-style Game UI PNG/GIF/SVG/HTML or complete multi-engine pack ZIP (supports template, compact UI Micro-DSL 'dsl', aspect 'format', or custom spec_json).",
+                "description": "Render Game UI (.png/.svg/.html/.gif/.zip) from template, UI DSL, or spec_json.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "template": { "type": "string", "description": "UI template: roblox_store | anime_inventory | armory_18 | armory_shop_hud | rpg_bag | sci_fi_armory | boss_hud | item_card_hero" },
-                        "dsl": { "type": "string", "description": "Optional compact UI Micro-DSL string (auto-layout hstack/vstack/grid)" },
-                        "theme": { "type": "string", "description": "Optional theme override: roblox_sim | anime_emerald | pixel_armory | rpg_bronze | cyber_hud | tactical_dark | pastel_arcade | clean_pro" },
-                        "format": { "type": "string", "description": "Optional aspect format: desktop_16_9 | hd_720 | mobile_portrait | mobile_landscape | tablet_4_3 | square_card | steam_capsule | roblox_thumb" },
-                        "spec_json": { "type": "string", "description": "Optional full UiGridSpec JSON string for custom Figma-style UIs" },
-                        "path": { "type": "string", "description": "Output .png, .svg, .html, .gif, or .zip file path" },
-                        "cols": { "type": "integer", "description": "Optional column count override" },
-                        "cell": { "type": "integer", "description": "Optional card pixel size (default 224)" },
-                        "inline_image": { "type": "boolean", "description": "Also return PNG inline for instant visual QA (default false)" }
+                        "template": { "type": "string", "description": "roblox_store|food_store|anime_inventory|armory_18|armory_shop_hud|rpg_bag|sci_fi_armory|boss_hud|item_card_hero" },
+                        "dsl": { "type": "string" },
+                        "theme": { "type": "string" },
+                        "format": { "type": "string" },
+                        "spec_json": { "type": "string" },
+                        "path": { "type": "string" },
+                        "cols": { "type": "integer" },
+                        "cell": { "type": "integer", "description": "Def 224" },
+                        "inline_image": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
             },
             {
                 "name": "roblox_ui_export",
-                "description": "100% Scale-only Roblox UI exporter (Offset=0, StrokeSizingMode.ScaledSize, UICorner Scale, Frame root, native img+9-slice, patch mode): exports the active ui_exec canvas by default (or given template/dsl/spec_json), uploads PNG/3D icons via Open Cloud when upload_assets=true, and pushes live to Studio Plugin Auto-Sync when --live is active.",
+                "description": "Export Scale-only Roblox ScreenGui (.luau/.rbxmx/Polaris) from active UI/template/dsl + opt Open Cloud upload.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "template": { "type": "string", "description": "Optional UI template (omit to export active ui_exec canvas!)" },
-                        "dsl": { "type": "string", "description": "Optional UI Micro-DSL to compile directly" },
-                        "spec_json": { "type": "string", "description": "Optional custom UiGridSpec JSON" },
-                        "layout_mode": { "type": "string", "description": "Optional layout mode: hud | modal | prompt | surface_gui (default auto)" },
-                        "mode": { "type": "string", "description": "Alias for layout_mode: hud | modal | prompt | surface_gui" },
-                        "face": { "type": "string", "description": "Optional SurfaceGui face (Front | Back | Left | Right | Top | Bottom) when mode=surface_gui" },
-                        "compact": { "type": "boolean", "description": "Compact single-row layout when mode=prompt (default false, auto when ObjectText empty)" },
-                        "theme": { "type": "string", "description": "Optional theme override: cozy_choco | cartoon_sim | anime_jjs | horror_diegetic | ..." },
-                        "patch_mode": { "type": "boolean", "description": "Non-destructive patch mode: restyle existing StarterGui ScreenGui in-place preserving existing hierarchy & controller scripts (default false)" },
-                        "patch_target": { "type": "string", "description": "Optional existing ScreenGui name in StarterGui when patch_mode=true" },
-                        "polaris_module": { "type": "boolean", "description": "Emit --!strict Luau ModuleScript + Component Factory ready for `polaris push` (default false)" },
-                        "polaris_root": { "type": "string", "description": "Optional Polaris game root (e.g. 'games/CafeRush') to write cleanly into src/Client/UI/<Title>.luau + src/Shared/AssetIds.luau" },
-                        "out_luau": { "type": "string", "description": "Output transformed .luau path (default roblox_import.luau)" },
-                        "out_assets": { "type": "string", "description": "Optional path to write clean --!strict AssetIds.luau module" },
-                        "out_rbxmx": { "type": "string", "description": "Optional drag-and-drop .rbxmx ScreenGui output path (100% Scale-only)" },
-                        "out_plugin": { "type": "string", "description": "Optional path to also write MeshForgeUIImporter.luau Roblox Studio Live-Sync Plugin" },
-                        "upload_assets": { "type": "boolean", "description": "Upload img PNGs and 3D icons to Roblox Open Cloud API and embed live rbxassetid:// URLs (default false)" },
-                        "api_key": { "type": "string", "description": "Optional Roblox Open Cloud API key (auto-loads from env / .env ROBLOX_API_KEY)" },
-                        "env_path": { "type": "string", "description": "Optional explicit .env file path containing ROBLOX_API_KEY & ROBLOX_USER_ID/ROBLOX_CREATOR_ID" },
-                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID / ROBLOX_USER_ID in env or .env)" },
-                        "is_group": { "type": "boolean", "description": "Use groupId instead of userId (default false)" }
+                        "template": { "type": "string" },
+                        "dsl": { "type": "string" },
+                        "spec_json": { "type": "string" },
+                        "layout_mode": { "type": "string", "description": "hud|modal|prompt|surface_gui" },
+                        "mode": { "type": "string" },
+                        "face": { "type": "string" },
+                        "compact": { "type": "boolean" },
+                        "theme": { "type": "string" },
+                        "patch_mode": { "type": "boolean" },
+                        "patch_target": { "type": "string" },
+                        "polaris_module": { "type": "boolean" },
+                        "polaris_root": { "type": "string" },
+                        "out_luau": { "type": "string" },
+                        "out_assets": { "type": "string" },
+                        "out_rbxmx": { "type": "string" },
+                        "out_plugin": { "type": "string" },
+                        "upload_assets": { "type": "boolean" },
+                        "api_key": { "type": "string" },
+                        "env_path": { "type": "string" },
+                        "creator_id": { "type": "string" },
+                        "is_group": { "type": "boolean" }
                     }
                 }
             },
             {
                 "name": "roblox_upload_asset",
-                "description": "Upload a local .png/.jpg/.webp (UI icon/decal/spritesheet) or .glb/.fbx (3D model/rig) directly to Roblox Open Cloud Assets API v1, return its live rbxassetid://<ID> (content-hash cached), and optionally safely merge into src/Shared/AssetIds.luau.",
+                "description": "Upload .png/.jpg/.webp/.glb/.fbx to Roblox Open Cloud v1 (cached) & opt merge AssetIds.luau.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Local file path (.png, .jpg, .webp, .glb, .fbx)" },
-                        "display_name": { "type": "string", "description": "Optional Roblox asset display name" },
-                        "asset_key": { "type": "string", "description": "Optional key name to upsert into AssetIds.luau (defaults to display_name or file stem)" },
-                        "out_assets": { "type": "string", "description": "Optional AssetIds.luau path to safely merge this uploaded asset into" },
-                        "polaris_root": { "type": "string", "description": "Optional Polaris project root (safely merges into src/Shared/AssetIds.luau without clobbering existing keys)" },
-                        "api_key": { "type": "string", "description": "Optional Roblox Open Cloud API key (auto-loads from env / .env ROBLOX_API_KEY)" },
-                        "env_path": { "type": "string", "description": "Optional explicit .env file path containing ROBLOX_API_KEY & ROBLOX_USER_ID/ROBLOX_CREATOR_ID" },
-                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID / ROBLOX_USER_ID in env or .env)" },
-                        "is_group": { "type": "boolean", "description": "Use groupId instead of userId (default false)" }
+                        "path": { "type": "string" },
+                        "display_name": { "type": "string" },
+                        "asset_key": { "type": "string" },
+                        "out_assets": { "type": "string" },
+                        "polaris_root": { "type": "string" },
+                        "api_key": { "type": "string" },
+                        "env_path": { "type": "string" },
+                        "creator_id": { "type": "string" },
+                        "is_group": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
             },
             {
                 "name": "scene_spritesheet",
-                "description": "Export animated clip spritesheet or 360-degree turntable PNG (transparent alpha by default).",
+                "description": "Export animated clip spritesheet or 360 turntable PNG (alpha def true).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Output PNG path" },
-                        "cols": { "type": "integer", "description": "Columns (default 4)" },
-                        "rows": { "type": "integer", "description": "Rows (default 2)" },
-                        "cell": { "type": "integer", "description": "Cell size in px (default 192)" },
-                        "alpha": { "type": "boolean", "description": "Transparent background (default true)" },
-                        "turntable": { "type": "boolean", "description": "360-degree camera turntable (default false)" }
+                        "path": { "type": "string" },
+                        "cols": { "type": "integer", "description": "Def 4" },
+                        "rows": { "type": "integer", "description": "Def 2" },
+                        "cell": { "type": "integer", "description": "Def 192" },
+                        "alpha": { "type": "boolean", "description": "Def true" },
+                        "turntable": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
             },
             {
                 "name": "scene_gif",
-                "description": "Export pure-Rust animated GIF89a (24-30fps) synced with VFX, cam_shake, cam_fov, real impact_frame B&W/invert flash, bloom, auto-framing camera, and dark VFX backdrop.",
+                "description": "Export pure-Rust GIF89a synced with VFX, cam_fov, cam_shake & impact_frame.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Output .gif path" },
-                        "width": { "type": "integer", "description": "Width in px (default 360, max 960)" },
-                        "height": { "type": "integer", "description": "Height in px (default 270, max 960)" },
-                        "frames": { "type": "integer", "description": "Frame count (default 24, max 128)" },
-                        "fps": { "type": "integer", "description": "Frames per second (default 24, max 30)" },
-                        "turntable": { "type": "boolean", "description": "360-degree turntable orbit (default false)" },
-                        "motion_blur": { "type": "boolean", "description": "Enable sub-frame temporal motion blur (default false)" },
-                        "camera": { "type": "string", "description": "Auto-framing camera mode: current | hero_3q | side | front | auto_bounds" },
-                        "bg": { "type": "string", "description": "Optional backdrop hex (e.g. '#0a0b10') or env preset ('vfx', 'studio', 'cyber'); defaults to dark VFX backdrop when VFX present" },
-                        "grid": { "type": "boolean", "description": "Overlay 2-stud reference grid at y=0 (default false)" }
+                        "path": { "type": "string" },
+                        "width": { "type": "integer", "description": "Def 360" },
+                        "height": { "type": "integer", "description": "Def 270" },
+                        "frames": { "type": "integer", "description": "Def 24" },
+                        "fps": { "type": "integer", "description": "Def 24" },
+                        "turntable": { "type": "boolean" },
+                        "motion_blur": { "type": "boolean" },
+                        "camera": { "type": "string", "description": "current|hero_3q|side|front|auto_bounds" },
+                        "bg": { "type": "string", "description": "Hex or vfx|studio|cyber" },
+                        "grid": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
             },
             {
                 "name": "roblox_anim_export",
-                "description": "Compile active/named rig animation (or imported reference/video poses_json) into Roblox Luau Importer or Polaris --!strict module supporting R6/R15 Motor6D + Skinned Mesh Bone.Transform, real CubicInOut/Elastic/Constant easing, and direct ReplicatedStorage.Animations export.",
+                "description": "Export R6/R15/Skinned animation(s) or poses_json to Roblox .luau/.rbxmx/Polaris (supports clips_batch).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "clip": { "type": "string", "description": "Clip name (defaults to active timeline clip)" },
-                        "target": { "type": "string", "description": "Target NPC/Skinned Model name in Workspace (empty = auto-detect)" },
-                        "dest": { "type": "string", "description": "Destination: 'npc' (default, AnimSaves) | 'replicated' (direct ReplicatedStorage.<dest_folder> without manual selection)" },
-                        "dest_folder": { "type": "string", "description": "Custom ReplicatedStorage folder/path when dest='replicated' (default 'Animations', e.g. 'AnimationSources' or 'Shared.AnimationSources')" },
-                        "rig_type": { "type": "string", "description": "Optional rig type override: auto | r6 | r15 (embeds static R6_C0_ROT / R15_C0_ROT fallback when dest='replicated')" },
-                        "ease": { "type": "string", "description": "Default easing curve: cubic_in_out | elastic | constant | linear" },
-                        "poses_json": { "type": "string", "description": "Optional keyframe pose JSON array/object to import & activate in scene before exporting. Exact schema: [{\"t\":0.0,\"ease\":\"cubic_in_out\",\"bones\":{\"Torso\":[0,15,0],\"Right Arm\":[-90,0,0]},\"pos\":{\"Torso\":[0,0.1,0]},\"events\":[{\"name\":\"Hit\",\"value\":\"1\"}]}] (accepts 'time'|'t', 'bones'|'poses', 'marker'|'markers'|'events'; returns error if 0 animated bones)" },
-                        "clips_batch": { "type": "array", "description": "Batch export N clips in 1 unified installer Luau script (ReplicatedStorage.<dest_folder> + optional ServerStorage.Animations): [{\"name\":\"Slash1\",\"looping\":false,\"fps\":30,\"rig_type\":\"r6\",\"poses_json\":[...]}]" },
-                        "out_bundle_luau": { "type": "string", "description": "Output path for unified batch animation bundle .luau installer (used with clips_batch, defaults to out_luau)" },
-                        "mirror_server_storage": { "type": "boolean", "description": "When using clips_batch, also clone every KeyframeSequence into ServerStorage.<mirror_folder> (default true)" },
-                        "mirror_folder": { "type": "string", "description": "ServerStorage subfolder for batch clones (default 'Animations')" },
-                        "polaris_module": { "type": "boolean", "description": "Emit --!strict Luau ModuleScript ready for `polaris push` (default false)" },
-                        "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/Animations/<Clip>.luau)" },
-                        "fps": { "type": "number", "description": "Sample FPS (default 30)" },
-                        "looping": { "type": "boolean", "description": "Loop animation (default true)" },
-                        "auto_play": { "type": "boolean", "description": "Install runtime MeshForgeAnimPlayer Script (default true)" },
-                        "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_anim_import.luau')" },
-                        "out_rbxmx": { "type": "string", "description": "Optional standalone KeyframeSequence .rbxmx output path" }
+                        "clip": { "type": "string" },
+                        "target": { "type": "string" },
+                        "dest": { "type": "string", "description": "npc|replicated" },
+                        "dest_folder": { "type": "string", "description": "Def Animations" },
+                        "rig_type": { "type": "string", "description": "auto|r6|r15" },
+                        "ease": { "type": "string", "description": "cubic_in_out|elastic|constant|linear" },
+                        "poses_json": { "type": "string", "description": "[{t,ease,bones:{Bone:[rx,ry,rz]},pos,events}]" },
+                        "clips_batch": { "type": "array", "description": "[{name,looping,fps,rig_type,poses_json}]" },
+                        "out_bundle_luau": { "type": "string" },
+                        "mirror_server_storage": { "type": "boolean" },
+                        "mirror_folder": { "type": "string" },
+                        "polaris_module": { "type": "boolean" },
+                        "polaris_root": { "type": "string" },
+                        "fps": { "type": "number", "description": "Def 30" },
+                        "looping": { "type": "boolean" },
+                        "auto_play": { "type": "boolean" },
+                        "out_luau": { "type": "string" },
+                        "out_rbxmx": { "type": "string" }
                     }
                 }
             },
             {
                 "name": "roblox_vfx_export",
-                "description": "Compile active VFX stack or VFX template into Roblox Studio Multi-Layer VFX (.luau) OR Hybrid Polaris VfxPack.Play(name, cframe, scale) module (75% native Particle/Beam/Trail/Sparks/Shake + 25% light accent meshes with SurfaceAppearance Transparency, zero stock .dds).",
+                "description": "Export Roblox VFX (.luau/Polaris VfxPack) or batch 4x4 flipbooks + AssetIds. Set from_timeline=true for Skill.Play.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "template": { "type": "string", "description": "Optional VFX template: aura|fireball|slash|portal|lightning|heal|ice|ground_slam|blackhole|shockwave|anime_tendrils|spatial_tear|black_flash" },
-                        "templates": { "type": "array", "items": { "type": "string" }, "description": "1-click batch list of VFX templates (e.g. [\"blackhole\",\"shockwave\",\"lightning\",\"portal\",\"black_flash\"]) -> generates all 4x4 PNG flipbooks + optional Open Cloud upload + VfxPack.luau + AssetIds.luau merge in 1 call" },
-                        "out_dir": { "type": "string", "description": "Output directory for batch 4x4 flipbook PNGs (used with templates)" },
-                        "out_assets": { "type": "string", "description": "Optional AssetIds.luau path to safely merge uploaded VFX texture IDs into (defaults to <polaris_root>/src/Shared/AssetIds.luau)" },
-                        "target": { "type": "string", "description": "Target NPC/Part name in Workspace (e.g. 'Noob')" },
-                        "texture": { "type": "string", "description": "Optional Grid4x4 Flipbook asset id (bare ID, rbxassetid://, or decal:<id>)" },
-                        "textures": { "type": "object", "description": "Optional per-effect external flipbook asset map for VfxPack.Play (e.g. {\"fireball\": \"rbxassetid://...\"})" },
-                        "accent_meshes": { "type": "object", "description": "Optional light accent mesh map for VfxPack.Play (vfx_arc, vfx_ring, vfx_dome -> rbxassetid://...)" },
-                        "polaris_module": { "type": "boolean", "description": "Emit --!strict Polaris VfxPack.Play(name, cframe, scale) module (default false)" },
-                        "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/VfxPack.luau)" },
-                        "upload_assets": { "type": "boolean", "description": "Auto-generate & upload neutral 4x4 flipbook via Roblox Open Cloud API when texture is omitted (default false)" },
-                        "from_timeline": { "type": "boolean", "description": "Compile the REAL active scene timeline (R6/R15 clip + events + animated vfx_beam/vfx_trail/vfx_lightning/vfx_orb/emitters) 1:1 into a Polaris --!strict Skill.Play module (default false)" },
-                        "name": { "type": "string", "description": "Skill name when from_timeline=true (defaults to active clip name)" },
-                        "style": { "type": "string", "description": "Flipbook style: default | anime_sakuga (16/16 active frames, clean anime linework)" },
-                        "flipbook_mode": { "type": "string", "description": "Flipbook output format: neutral_rgba (default) | neutral_black | color_rgba" },
-                        "out_flipbook": { "type": "string", "description": "Optional path to save generated neutral 4x4 flipbook PNG" },
-                        "scale": { "type": "number", "description": "VFX scale multiplier (default 1.0)" },
-                        "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_vfx_import.luau')" },
-                        "api_key": { "type": "string", "description": "Optional Roblox Open Cloud API key (auto-loads from env / .env ROBLOX_API_KEY)" },
-                        "env_path": { "type": "string", "description": "Optional explicit .env file path" },
-                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID / ROBLOX_USER_ID in env or .env)" },
-                        "is_group": { "type": "boolean", "description": "Use groupId instead of userId" }
+                        "template": { "type": "string", "description": "aura|fireball|slash|portal|lightning|heal|ice|ground_slam|blackhole|shockwave|anime_tendrils|spatial_tear|black_flash" },
+                        "templates": { "type": "array", "items": { "type": "string" } },
+                        "out_dir": { "type": "string" },
+                        "out_assets": { "type": "string" },
+                        "target": { "type": "string" },
+                        "texture": { "type": "string" },
+                        "textures": { "type": "object" },
+                        "accent_meshes": { "type": "object" },
+                        "polaris_module": { "type": "boolean" },
+                        "polaris_root": { "type": "string" },
+                        "upload_assets": { "type": "boolean" },
+                        "from_timeline": { "type": "boolean" },
+                        "name": { "type": "string" },
+                        "style": { "type": "string", "description": "default|anime_sakuga" },
+                        "flipbook_mode": { "type": "string", "description": "neutral_rgba|neutral_black|color_rgba" },
+                        "out_flipbook": { "type": "string" },
+                        "scale": { "type": "number", "description": "Def 1.0" },
+                        "out_luau": { "type": "string" },
+                        "api_key": { "type": "string" },
+                        "env_path": { "type": "string" },
+                        "creator_id": { "type": "string" },
+                        "is_group": { "type": "boolean" }
                     }
                 }
             },
             {
                 "name": "roblox_skill_export",
-                "description": "1:1 Timeline -> Roblox Polaris --!strict Skill Compiler (`Skill.Play(character, originCF, targetPos, opts)`): compressed R6/R15 keyframes (<250 lines, optional split_data), auto HRP->feet ground parity (origin_mode), direct live bone Attachments, full easings (quad_in/expo_out/back_out/step), cam_fov Tween, sfx markers, impact_frame, and vfx_beam/vfx_ribbon/vfx_trail/vfx_lightning/vfx_orb/vfx_ring/vfx_burst.",
+                "description": "1:1 Timeline -> Polaris --!strict Skill.Play (R6/R15 anim, bone Attachments, HRP->feet, impact_frame, cam_fov/shake, VFX).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "name": { "type": "string", "description": "Skill module name (defaults to active clip name or 'Skill')" },
-                        "polaris_module": { "type": "boolean", "description": "Emit --!strict Luau ModuleScript returning Skill (default true)" },
-                        "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/Skills/<Name>.luau)" },
-                        "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_skill.luau')" },
-                        "fps": { "type": "number", "description": "Animation sample FPS with <0.5deg deduplication (default 20)" },
-                        "split_data": { "type": "boolean", "description": "Split static timeline/keyframe tables into sibling <Name>Data.luau required by runtime (default false)" },
-                        "origin_mode": { "type": "string", "description": "Default origin mode in Skill.Play: 'hrp' (default, auto-subtracts HRP/2 + HipHeight so y=0 lands at feet) | 'feet'" },
-                        "textures": { "type": "object", "description": "Optional map of object/emitter id or img:path -> rbxassetid://..." },
-                        "meshes": { "type": "object", "description": "Optional map of vfx_mesh_* id -> rbxassetid://..." },
-                        "export_vfx_meshes": { "type": "boolean", "description": "Export lightweight (<400 tris) Binary FBX 7.4 files alongside skill for vfx_mesh_slash/vfx_vortex_cone/vfx_dome/vfx_mesh (default false)" },
-                        "upload_meshes": { "type": "boolean", "description": "Auto-upload exported VFX FBX meshes via Open Cloud and embed rbxassetid:// (default false)" },
-                        "api_key": { "type": "string", "description": "Optional Roblox Open Cloud API key" },
-                        "env_path": { "type": "string", "description": "Optional .env path" },
-                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId" },
-                        "is_group": { "type": "boolean", "description": "Use groupId instead of userId" }
+                        "name": { "type": "string" },
+                        "polaris_module": { "type": "boolean", "description": "Def true" },
+                        "polaris_root": { "type": "string" },
+                        "out_luau": { "type": "string" },
+                        "fps": { "type": "number", "description": "Def 20" },
+                        "split_data": { "type": "boolean" },
+                        "origin_mode": { "type": "string", "description": "hrp|feet" },
+                        "textures": { "type": "object" },
+                        "meshes": { "type": "object" },
+                        "export_vfx_meshes": { "type": "boolean" },
+                        "upload_meshes": { "type": "boolean" },
+                        "api_key": { "type": "string" },
+                        "env_path": { "type": "string" },
+                        "creator_id": { "type": "string" },
+                        "is_group": { "type": "boolean" }
                     }
                 }
             },
             {
                 "name": "roblox_model_export",
-                "description": "Export AAA Roblox 3D model: writes Roblox-validated .fbx + .glb (outward normals + Smart UV pack), connects pbr_from_albedo / procedural 1024px SurfaceAppearance PBR maps, optional Open Cloud upload + safe AssetIds.luau merge, persistent MeshPart + SurfaceAppearance Luau/Polaris assembler, and optional Blender 5.2 bridge .py.",
+                "description": "Export Roblox 3D model: Binary FBX 7.4 + .glb + PBR SurfaceAppearance + Luau/Polaris (+ models_batch & Open Cloud).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "name": { "type": "string", "description": "Model name in Roblox Workspace" },
-                        "target": { "type": "string", "description": "Optional target NPC/Part in Workspace" },
-                        "attach": { "type": "string", "description": "Optional NPC limb to weld/equip onto (e.g. 'Right Arm')" },
-                        "scale": { "type": "number", "description": "Scale multiplier (default 1.0)" },
-                        "mesh_id": { "type": "string", "description": "Optional pre-uploaded Mesh/Model rbxassetid://..." },
-                        "color_map": { "type": "string", "description": "Optional SurfaceAppearance ColorMap rbxassetid://..." },
-                        "normal_map": { "type": "string", "description": "Optional SurfaceAppearance NormalMap rbxassetid://..." },
-                        "roughness_map": { "type": "string", "description": "Optional SurfaceAppearance RoughnessMap rbxassetid://..." },
-                        "metalness_map": { "type": "string", "description": "Optional SurfaceAppearance MetalnessMap rbxassetid://..." },
-                        "alpha_mode": { "type": "string", "description": "SurfaceAppearance AlphaMode: Overlay (default) | Transparency" },
-                        "pbr_prefix": { "type": "string", "description": "Optional prefix from pbr_from_albedo (<prefix>_Color/_Normal/_Roughness/_Metalness.png) to auto-upload and wire into SurfaceAppearance" },
-                        "upload_mesh": { "type": "boolean", "description": "Upload exported Binary FBX 7.4 via Roblox Open Cloud Assets API v1 (SHA-256 cached) and embed live rbxassetid://" },
-                        "merge_meshes": { "type": "boolean", "description": "Merge all non-reference scene meshes into 1 unified MeshPart in Binary FBX 7.4 with Transform Apply + axis_forward=-Z / axis_up=Y (default true)" },
-                        "roblox_axes": { "type": "boolean", "description": "Bake MeshForge (+Z front) -> Roblox (-Z front, +Y up) orientation into Binary FBX 7.4 (default true)" },
-                        "models_batch": { "type": "array", "description": "Batch export N models in 1 call: [{\"name\":\"Helm\",\"dsl\":\"...\",\"merge_meshes\":true,\"out_fbx\":\"...\"}]" },
-                        "out_dir": { "type": "string", "description": "Output directory when using models_batch" },
-                        "upload_textures": { "type": "boolean", "description": "Upload pbr_prefix maps (if provided) or generate & upload 1024x1024 Color/Normal/Roughness/Metalness PBR maps for SurfaceAppearance" },
-                        "polaris_module": { "type": "boolean", "description": "Emit --!strict Luau ModuleScript (AssetBuilder.Spawn + ApplyPBR) ready for `polaris push` (default false)" },
-                        "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/Models/<Name>.luau + safely merges src/Shared/AssetIds.luau)" },
-                        "out_assets": { "type": "string", "description": "Optional AssetIds.luau path to safely merge model/PBR asset IDs into" },
-                        "legacy_editable_mesh": { "type": "boolean", "description": "Force legacy EditableMesh script instead of persistent MeshPart+SurfaceAppearance (default false)" },
-                        "out_luau": { "type": "string", "description": "Output .luau path (default 'roblox_model_import.luau')" },
-                        "out_glb": { "type": "string", "description": "Output Roblox-validated .glb path (defaults to <out_luau_stem>.glb)" },
-                        "out_fbx": { "type": "string", "description": "Output Binary FBX 7.4 path for Roblox Open Cloud v1 / Studio Import-3D (defaults to <out_luau_stem>.fbx)" },
-                        "out_blender_py": { "type": "string", "description": "Optional MeshForge -> Blender 5.2 refinement/bake bridge script path (.py)" },
-                        "api_key": { "type": "string", "description": "Optional Roblox Open Cloud API key (auto-loads from env / .env ROBLOX_API_KEY)" },
-                        "env_path": { "type": "string", "description": "Optional explicit .env file path" },
-                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId (defaults to ROBLOX_CREATOR_ID / ROBLOX_USER_ID in env or .env)" },
-                        "is_group": { "type": "boolean", "description": "Use groupId instead of userId" }
+                        "name": { "type": "string" },
+                        "target": { "type": "string" },
+                        "attach": { "type": "string" },
+                        "scale": { "type": "number", "description": "Def 1.0" },
+                        "mesh_id": { "type": "string" },
+                        "color_map": { "type": "string" },
+                        "normal_map": { "type": "string" },
+                        "roughness_map": { "type": "string" },
+                        "metalness_map": { "type": "string" },
+                        "alpha_mode": { "type": "string", "description": "Overlay|Transparency" },
+                        "pbr_prefix": { "type": "string" },
+                        "upload_mesh": { "type": "boolean" },
+                        "merge_meshes": { "type": "boolean", "description": "Def true" },
+                        "roblox_axes": { "type": "boolean", "description": "Def true" },
+                        "models_batch": { "type": "array" },
+                        "out_dir": { "type": "string" },
+                        "upload_textures": { "type": "boolean" },
+                        "polaris_module": { "type": "boolean" },
+                        "polaris_root": { "type": "string" },
+                        "out_assets": { "type": "string" },
+                        "legacy_editable_mesh": { "type": "boolean" },
+                        "out_luau": { "type": "string" },
+                        "out_glb": { "type": "string" },
+                        "out_fbx": { "type": "string" },
+                        "out_blender_py": { "type": "string" },
+                        "api_key": { "type": "string" },
+                        "env_path": { "type": "string" },
+                        "creator_id": { "type": "string" },
+                        "is_group": { "type": "boolean" }
                     }
                 }
             },
             {
                 "name": "pbr_from_albedo",
-                "description": "Auto-PBR from 1 seamless Nano Banana PNG: generates Color (with optional baked 3D mesh UV AO), NormalMap (Sobel), RoughnessMap, and AO PNGs in <0.2s.",
+                "description": "Generate Color/Normal/Roughness/AO PNGs from 1 seamless albedo PNG (+ opt 3D UV AO bake).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "albedo_path": { "type": "string", "description": "Input seamless 1024px PNG path (e.g. from Nano Banana)" },
-                        "out_prefix": { "type": "string", "description": "Output path prefix (writes <prefix>_Color/_Normal/_Roughness/_AO.png)" },
-                        "bump": { "type": "number", "description": "Sobel normal strength (default 0.75)" },
-                        "rough_min": { "type": "number", "description": "Minimum roughness (default 0.25)" },
-                        "rough_max": { "type": "number", "description": "Maximum roughness (default 0.88)" },
-                        "bake_mesh_ao": { "type": "boolean", "description": "Bake UV-space Ambient Occlusion from the primary 3D scene mesh into AO/Color (default false)" }
+                        "albedo_path": { "type": "string" },
+                        "out_prefix": { "type": "string" },
+                        "bump": { "type": "number", "description": "Def 0.75" },
+                        "rough_min": { "type": "number", "description": "Def 0.25" },
+                        "rough_max": { "type": "number", "description": "Def 0.88" },
+                        "bake_mesh_ao": { "type": "boolean" }
                     },
                     "required": ["albedo_path", "out_prefix"]
                 }
             },
             {
                 "name": "scene_filmstrip",
-                "description": "Render timestamped multi-frame animation/VFX filmstrip PNG (default 4x2 = 8 tiles) forcing marker & impact_frame timestamps into grid, with burn-in badges (t=0.42s [FIRE]), emissive bloom, dark VFX backdrop, auto-framing camera, dual_view (top 3/4 hero, bottom side/wide), and 2-stud y=0 grid.",
+                "description": "Render timestamped anim/VFX filmstrip PNG (def 4x2) with marker burn-in, dual_view, grid & ref_image.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Output PNG path" },
-                        "cols": { "type": "integer", "description": "Columns (default 4)" },
-                        "rows": { "type": "integer", "description": "Rows (default 2)" },
-                        "cell": { "type": "integer", "description": "Tile size in px (default 256)" },
-                        "motion_blur": { "type": "boolean", "description": "Enable sub-frame motion blur per tile (default false)" },
-                        "include_markers": { "type": "boolean", "description": "Force impact_frame & marker timestamps into filmstrip cells with burn-in labels (default true)" },
-                        "camera": { "type": "string", "description": "Auto-framing camera mode: current | hero_3q | side | front | auto_bounds (default 'current')" },
-                        "dual_view": { "type": "boolean", "description": "Top row 3/4 hero camera + bottom row wide/side view at matching timestamps (default false)" },
-                        "bg": { "type": "string", "description": "Optional backdrop hex (e.g. '#0a0b10') or env preset ('vfx', 'studio'); defaults to dark '#0a0b10' when VFX present" },
-                        "grid": { "type": "boolean", "description": "Overlay 2-stud reference grid at y=0 (default false)" },
-                        "ref_image": { "type": "string", "description": "Optional anime reference PNG/JPG/WebP path placed in cell 0 labeled [REF] for 1-shot visual comparison" },
-                        "inline_image": { "type": "boolean", "description": "Also return the filmstrip PNG inline as a base64 MCP image block (default false)" },
-                        "poses_json": { "type": "string", "description": "Optional keyframe pose JSON to import and activate in scene before rendering filmstrip" },
-                        "clip": { "type": "string", "description": "Optional clip name when importing poses_json or switching active clip" },
-                        "rig_type": { "type": "string", "description": "Optional rig type override for poses_json: auto | r6 | r15" }
+                        "path": { "type": "string" },
+                        "cols": { "type": "integer", "description": "Def 4" },
+                        "rows": { "type": "integer", "description": "Def 2" },
+                        "cell": { "type": "integer", "description": "Def 256" },
+                        "motion_blur": { "type": "boolean" },
+                        "include_markers": { "type": "boolean", "description": "Def true" },
+                        "camera": { "type": "string", "description": "current|hero_3q|side|front|auto_bounds" },
+                        "dual_view": { "type": "boolean" },
+                        "bg": { "type": "string" },
+                        "grid": { "type": "boolean" },
+                        "ref_image": { "type": "string" },
+                        "inline_image": { "type": "boolean" },
+                        "poses_json": { "type": "string" },
+                        "clip": { "type": "string" },
+                        "rig_type": { "type": "string", "description": "auto|r6|r15" }
                     },
                     "required": ["path"]
                 }
             },
             {
                 "name": "scene_vfx_audit",
-                "description": "Audit active VFX timeline & flipbooks before Roblox export: detects additive overdraw / whiteout soup, pose-vs-VFX timing desync, leaked_at_t0 (discharge VFX visible at t=0), dangling_key_target (non-existent IDs), impact_frame_sync (>0.12s or desynced), empty/dirty flipbook frames (1x1 sprites vs 4x4 flipbooks), and silhouette occlusion.",
+                "description": "Audit VFX timeline & flipbooks (overdraw, desync, leaked_at_t0, dangling keys, impact sync). Set auto_fix=true to auto-repair issues in 1 call.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "samples": { "type": "integer", "description": "Number of timeline frames to audit (default 12)" },
-                        "flipbook_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional external PNG flipbook paths to inspect as NxN grids" },
-                        "workspace_root": { "type": "string", "description": "Optional project root to resolve relative texture_file / img: paths" }
+                        "samples": { "type": "integer", "description": "Def 12" },
+                        "auto_fix": { "type": "boolean", "description": "Auto-fix leaked_at_t0, dangling keys, overdraw & sluggish impact_frame" },
+                        "flipbook_paths": { "type": "array", "items": { "type": "string" } },
+                        "workspace_root": { "type": "string" }
                     }
                 }
             },
             {
                 "name": "scene_save",
-                "description": "Save full active MeshForge scene/skill/rig/timeline state to a persistent .mf project file so future edits take 2 lines without re-sending DSL.",
+                "description": "Save full scene/skill/rig/timeline to .mf project file (supports optional project folder).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Output .mf file path (e.g. 'assets/skills/GojoRed.mf')" }
+                        "path": { "type": "string" },
+                        "project": { "type": "string", "description": "Optional project folder slug under projects/" }
                     },
                     "required": ["path"]
                 }
             },
             {
                 "name": "scene_load",
-                "description": "Load a saved .mf project file back into the active MeshForge scene (restores objects, rigs, sockets, clips, events, materials, units).",
+                "description": "Load .mf project file into active scene.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "Path to saved .mf project file" }
-                    },
+                    "properties": { "path": { "type": "string" } },
                     "required": ["path"]
                 }
             },
             {
-                "name": "prep_vfx",
-                "description": "1-Click VFX sprite & flipbook cleaner: strips black/chroma background to clean alpha (luma_alpha|chroma), feathers cell borders to alpha=0, validates 1x1|2x2|4x4|8x8 cells, optionally uploads to Roblox Open Cloud (auto .env + Decal->ImageId), and merges into Polaris AssetIds.luau.",
+                "name": "studio_feedback",
+                "description": "Read or resolve human correction notes from live MeshForge Studio, or switch/create active project.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Input raw PNG/JPEG/WebP VFX sprite or flipbook" },
-                        "out_path": { "type": "string", "description": "Optional cleaned PNG output path (defaults to <stem>_clean.png)" },
-                        "grid": { "type": "string", "description": "Sprite grid: 1x1 (default) | 2x2 | 4x4 | 8x8" },
-                        "mode": { "type": "string", "description": "Background removal mode: luma_alpha (default, best for neon on black) | chroma (corner flood-fill for dark-ink VFX)" },
-                        "feather": { "type": "integer", "description": "Edge feather width in px per cell to guarantee 0 dirty alpha borders (default 2)" },
-                        "upload": { "type": "boolean", "description": "Upload cleaned PNG via Roblox Open Cloud and resolve ImageId (default false)" },
-                        "name": { "type": "string", "description": "Asset key name for Open Cloud & AssetIds.luau (defaults to file stem)" },
-                        "polaris_root": { "type": "string", "description": "Optional Polaris project root (merges into src/Shared/AssetIds.luau)" },
-                        "out_assets": { "type": "string", "description": "Optional explicit AssetIds.luau path" },
-                        "api_key": { "type": "string", "description": "Optional Open Cloud API key (auto-loads from .env)" },
-                        "env_path": { "type": "string", "description": "Optional explicit .env path" },
-                        "creator_id": { "type": "string", "description": "Optional Roblox userId/groupId" },
-                        "is_group": { "type": "boolean", "description": "Use groupId instead of userId" }
+                        "action": { "type": "string", "description": "read|resolve|create_project|select_project" },
+                        "note_id": { "type": "integer" },
+                        "project": { "type": "string" },
+                        "description": { "type": "string" }
+                    }
+                }
+            },
+            {
+                "name": "prep_vfx",
+                "description": "Clean VFX sprite/flipbook alpha (luma_alpha|chroma), feather borders, opt Open Cloud upload & AssetIds.luau merge.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "out_path": { "type": "string" },
+                        "grid": { "type": "string", "description": "1x1|2x2|4x4|8x8" },
+                        "mode": { "type": "string", "description": "luma_alpha|chroma" },
+                        "feather": { "type": "integer", "description": "Def 2" },
+                        "upload": { "type": "boolean" },
+                        "name": { "type": "string" },
+                        "polaris_root": { "type": "string" },
+                        "out_assets": { "type": "string" },
+                        "api_key": { "type": "string" },
+                        "env_path": { "type": "string" },
+                        "creator_id": { "type": "string" },
+                        "is_group": { "type": "boolean" }
                     },
                     "required": ["path"]
                 }
             },
             {
                 "name": "scene_anim_audit",
-                "description": "Temporal animation quality audit across the active clip (or provided poses_json): detects foot-sliding, ground penetration, velocity spikes, dead tracks, and returns exact Micro-DSL fixes.",
+                "description": "Audit clip/poses_json for foot-sliding, ground clip, velocity spikes, loop seams, joint limits & dead tracks (opt auto-fix).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "samples": { "type": "integer", "description": "Number of timeline frames to audit (default 16)" },
-                        "poses_json": { "type": "string", "description": "Optional keyframe pose JSON to import & activate before auditing" },
-                        "clip": { "type": "string", "description": "Optional clip name when importing poses_json or switching active clip" },
-                        "rig_type": { "type": "string", "description": "Optional rig type override for poses_json: auto | r6 | r15" }
+                        "samples": { "type": "integer", "description": "Def 16" },
+                        "fix": { "type": "boolean", "description": "Auto-fix joint limits, foot_lock pin & loop seams" },
+                        "poses_json": { "type": "string" },
+                        "clip": { "type": "string" },
+                        "rig_type": { "type": "string", "description": "auto|r6|r15" }
                     }
                 }
             },
             {
                 "name": "scene_rig_info",
-                "description": "Return exact rig bone hierarchy, rest head/tail, live world-space bone positions at current time, IK chains, springs, and bindings so the AI never guesses bone coordinates.",
+                "description": "Return rig bone hierarchy, world bone positions, IK, springs & bindings.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "rig": { "type": "string" } }
+                }
+            },
+            {
+                "name": "scene_bake_maps",
+                "description": "Bake BVH Raytraced AO, Signed Curvature, and optional High-to-Low Tangent Normal PNGs for a 3D object.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "rig": { "type": "string", "description": "Optional rig id or wildcard filter (omit for all rigs)" }
-                    }
+                        "object": { "type": "string", "description": "Target low-poly object ID" },
+                        "high_object": { "type": "string", "description": "Optional high-poly source object ID for normal baking" },
+                        "out_prefix": { "type": "string", "description": "Output prefix (writes _ao.png, _curvature.png, _normal.png)" },
+                        "res": { "type": "integer", "description": "Map resolution 128..2048 (def 512)" },
+                        "cage": { "type": "number", "description": "Cage ray distance ratio 0.01..0.25 (def 0.06)" }
+                    },
+                    "required": ["object", "out_prefix"]
                 }
             },
             {
                 "name": "scene_audit",
-                "description": "Spatial audit of the current 3D scene (compact summary by default: totals, bounds_global, bad_uvs, floating, inverted_winding, ref_fit offsets; pass verbose=true for per-object anchors).",
+                "description": "Spatial 3D audit (totals, bounds, bad_uvs, floating, winding, ref_fit offsets).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "autofix": { "type": "boolean", "description": "Automatically run fix_winding / uv:smart / ground all / cam auto hero (default false)" },
-                        "summary": { "type": "boolean", "description": "Compact summary mode omitting per-object anchor list (default true)" },
-                        "verbose": { "type": "boolean", "description": "Include full per-object bounds & anchors array (default false)" }
+                        "autofix": { "type": "boolean" },
+                        "summary": { "type": "boolean", "description": "Def true" },
+                        "verbose": { "type": "boolean" }
                     }
                 }
             },
             {
                 "name": "scene_anchors",
-                "description": "Return exact world-space top/bottom/left/right/front/back/center/size coordinates for scene objects (supports wildcard filter like 'wing_*') for zero-math-error assembly.",
+                "description": "Return world top/bottom/left/right/front/back/center/size anchors for objects.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "object": { "type": "string", "description": "Optional object id or wildcard pattern (omit for all objects)" }
-                    }
+                    "properties": { "object": { "type": "string" } }
                 }
             },
             {
                 "name": "scene_diff",
-                "description": "Compare a reference PNG against a rendered PNG (or live current scene) and return overall similarity % + per-quadrant (TL/TR/BL/BR) mismatch for 1:1 iterative AI refinement.",
+                "description": "Compare reference PNG vs rendered PNG/live scene (% similarity + quadrants).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "ref_path": { "type": "string", "description": "Path to reference PNG image" },
-                        "render_path": { "type": "string", "description": "Optional path to rendered PNG (omit to render current scene at reference resolution)" }
+                        "ref_path": { "type": "string" },
+                        "render_path": { "type": "string" }
                     },
                     "required": ["ref_path"]
                 }
             },
             {
                 "name": "scene_spec",
-                "description": "Return ultra-compact ~290-token MeshForge Micro-DSL syntax reference.",
+                "description": "Return compact Micro-DSL syntax reference.",
                 "inputSchema": { "type": "object", "properties": {} }
             }
         ]
@@ -631,7 +648,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
         "scene_exec" => {
             let dsl = args.get("dsl").and_then(|v| v.as_str()).unwrap_or("");
             if let Some(addr) = live_addr {
-                match http_call(addr, "POST", "/api/exec", "text/plain", Some(dsl.as_bytes())) {
+                match http_call(addr, "POST", "/api/exec?source=ai", "text/plain", Some(dsl.as_bytes())) {
                     Ok(body) => match serde_json::from_slice::<Value>(&body) {
                         Ok(v) => {
                             let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -748,6 +765,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 let ep = match ext.as_str() {
                     "obj" => "/api/export/obj",
                     "stl" => "/api/export/stl",
+                    "vox" => "/api/export/vox",
                     "mforge" | "aiblend" | "dsl" => "/api/export/mforge",
                     _ => "/api/export/glb",
                 };
@@ -760,6 +778,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     "obj" => export_obj(engine).into_bytes(),
                     "fbx" => export_fbx(engine),
                     "stl" => export_stl(engine),
+                    "vox" => export_vox(engine, 0.05),
                     "mforge" | "aiblend" | "dsl" => engine.to_dsl().into_bytes(),
                     _ => export_glb(engine),
                 }
@@ -1323,11 +1342,12 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             if exported_fbx_cnt > 0 {
                 extra.push_str(&format!(" + {} VFX FBX", exported_fbx_cnt));
             }
+            let vfx_cnt = engine.state.objects.iter().filter(|o| o.visible && !o.is_ref && (o.kind.starts_with("vfx_") || matches!(o.kind.as_str(), "slash" | "dome" | "beam" | "disc" | "orb" | "ribbon" | "ribbon_curve"))).count();
             match write_file_auto(out_luau, &luau) {
                 Ok(_) => tool_ok(format!(
-                    "Exported 1:1 Roblox Skill '{}' -> {}{} ({} lines, {} bytes, dur={:.2}s, fps={:.0}, origin={}, polaris={}, objects={}, emitters={})",
+                    "Exported 1:1 Roblox Skill '{}' -> {}{} ({} lines, {} bytes, dur={:.2}s, fps={:.0}, origin={}, polaris={}, vfx_objects={}, emitters={})",
                     sname, out_luau, extra, luau.lines().count(), luau.len(), engine.state.timeline.duration,
-                    fps, origin_mode, polaris, engine.state.objects.len(), engine.state.emitters.len()
+                    fps, origin_mode, polaris, vfx_cnt, engine.state.emitters.len()
                 )),
                 Err(e) => tool_err(format!("Write skill error {}: {}", out_luau, e)),
             }
@@ -1664,23 +1684,72 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
         }
         "scene_vfx_audit" => {
             let samples = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(12) as usize;
+            let auto_fix = args.get("auto_fix").and_then(|v| v.as_bool()).unwrap_or(false);
             let fb_paths: Vec<String> = args.get("flipbook_paths")
                 .and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
                 .unwrap_or_default();
             let ws_root = args.get("workspace_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             if let Some(addr) = live_addr.filter(|_| fb_paths.is_empty() && ws_root.is_none()) {
-                let ep = format!("/api/vfx/audit?samples={}", samples);
-                match http_call(addr, "GET", &ep, "application/json", None) {
+                let res = if auto_fix {
+                    http_call(addr, "POST", "/api/vfx/autofix", "application/json", Some(b"{}"))
+                } else {
+                    let ep = format!("/api/vfx/audit?samples={}", samples);
+                    http_call(addr, "GET", &ep, "application/json", None)
+                };
+                match res {
                     Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
                     Err(e) => tool_err(format!("LIVE vfx_audit error: {}", e)),
                 }
             } else {
-                tool_ok(serde_json::to_string_pretty(&engine.audit_vfx_ex(samples, &fb_paths, ws_root)).unwrap_or_default())
+                let fixed = if auto_fix { engine.auto_fix_vfx() } else { Vec::new() };
+                let mut aud = engine.audit_vfx_ex(samples, &fb_paths, ws_root);
+                if auto_fix {
+                    if let Some(obj) = aud.as_object_mut() {
+                        obj.insert("auto_fixed".into(), json!(fixed));
+                    }
+                }
+                tool_ok(serde_json::to_string_pretty(&aud).unwrap_or_default())
             }
         }
         "scene_save" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("scene.mf");
+            let proj = args.get("project").and_then(|v| v.as_str());
+            if let Some(addr) = live_addr {
+                let p_norm = path.replace('\\', "/");
+                let (proj_opt, stem) = if let Some(pr) = proj {
+                    let s = std::path::Path::new(&p_norm).file_stem().and_then(|x| x.to_str()).unwrap_or("modelo");
+                    (Some(pr.to_string()), s.to_string())
+                } else if let Some(rest) = p_norm.strip_prefix("projects/") {
+                    if let Some((dir_slug, fname)) = rest.split_once('/') {
+                        let s = std::path::Path::new(fname).file_stem().and_then(|x| x.to_str()).unwrap_or("modelo");
+                        (Some(dir_slug.to_string()), s.to_string())
+                    } else {
+                        let s = std::path::Path::new(rest).file_stem().and_then(|x| x.to_str()).unwrap_or("modelo");
+                        (None, s.to_string())
+                    }
+                } else {
+                    (None, String::new())
+                };
+                if !stem.is_empty() {
+                    let body = json!({ "name": stem, "project": proj_opt }).to_string();
+                    return match http_call(addr, "POST", "/api/projects/save", "application/json", Some(body.as_bytes())) {
+                        Ok(b) => tool_ok(format!("Saved [LIVE] {}", String::from_utf8_lossy(&b))),
+                        Err(e) => tool_err(format!("LIVE save error: {}", e)),
+                    };
+                }
+                if let Ok(state_bytes) = http_call(addr, "GET", "/api/state", "text/plain", None) {
+                    if let Ok(v) = serde_json::from_slice::<Value>(&state_bytes) {
+                        if let Some(st) = v.get("state") {
+                            let pretty = serde_json::to_string_pretty(st).unwrap_or_default();
+                            return match write_file_auto(path, pretty.as_bytes()) {
+                                Ok(_) => tool_ok(format!("Saved live scene -> {} ({} bytes)", path, pretty.len())),
+                                Err(e) => tool_err(e.to_string()),
+                            };
+                        }
+                    }
+                }
+            }
             match engine.save_project_file(path) {
                 Ok(n) => tool_ok(format!(
                     "Saved MeshForge project -> {} ({} bytes, objects={}, clips={}, rigs={}, units={})",
@@ -1691,6 +1760,20 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
         }
         "scene_load" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("scene.mf");
+            if let Some(addr) = live_addr {
+                let p_norm = path.replace('\\', "/");
+                if let Some(rest) = p_norm.strip_prefix("projects/") {
+                    let (folder, file) = match rest.rsplit_once('/') {
+                        Some((sub, f)) => (format!("projects/{}", sub), f.to_string()),
+                        None => ("projects".to_string(), rest.to_string()),
+                    };
+                    let body = json!({ "folder": folder, "file": file }).to_string();
+                    return match http_call(addr, "POST", "/api/projects/open", "application/json", Some(body.as_bytes())) {
+                        Ok(b) => tool_ok(format!("Loaded [LIVE] {}", String::from_utf8_lossy(&b))),
+                        Err(e) => tool_err(format!("LIVE load error: {}", e)),
+                    };
+                }
+            }
             match engine.load_project_file(path) {
                 Ok(()) => tool_ok(format!(
                     "Loaded MeshForge project <- {} (objects={}, clips={}, rigs={}, active_clip='{}', units={})",
@@ -1698,6 +1781,44 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     engine.state.timeline.active_clip, engine.state.units
                 )),
                 Err(e) => tool_err(e),
+            }
+        }
+        "studio_feedback" => {
+            let Some(addr) = live_addr else {
+                return tool_ok("Studio not running live (headless MCP mode).".into());
+            };
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
+            match action {
+                "resolve" => {
+                    let nid = args.get("note_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let body = json!({ "id": nid, "action": "resolve" }).to_string();
+                    match http_call(addr, "POST", "/api/workspace/note/update", "application/json", Some(body.as_bytes())) {
+                        Ok(b) => tool_ok(String::from_utf8_lossy(&b).into_owned()),
+                        Err(e) => tool_err(format!("resolve failed: {}", e)),
+                    }
+                }
+                "create_project" => {
+                    let proj = args.get("project").and_then(|v| v.as_str()).unwrap_or("proyecto");
+                    let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("all");
+                    let desc = args.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                    let body = json!({ "name": proj, "kind": kind, "description": desc, "save_current": false }).to_string();
+                    match http_call(addr, "POST", "/api/projects/create", "application/json", Some(body.as_bytes())) {
+                        Ok(b) => tool_ok(String::from_utf8_lossy(&b).into_owned()),
+                        Err(e) => tool_err(format!("create_project failed: {}", e)),
+                    }
+                }
+                "select_project" => {
+                    let proj = args.get("project").and_then(|v| v.as_str());
+                    let body = json!({ "project": proj }).to_string();
+                    match http_call(addr, "POST", "/api/workspace/select", "application/json", Some(body.as_bytes())) {
+                        Ok(b) => tool_ok(String::from_utf8_lossy(&b).into_owned()),
+                        Err(e) => tool_err(format!("select_project failed: {}", e)),
+                    }
+                }
+                _ => match http_call(addr, "GET", "/api/ai/feedback", "text/plain", None) {
+                    Ok(b) => tool_ok(String::from_utf8_lossy(&b).into_owned()),
+                    Err(e) => tool_err(format!("feedback error: {}", e)),
+                },
             }
         }
         "prep_vfx" => {
@@ -1725,6 +1846,7 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
         }
         "scene_anim_audit" => {
             let samples = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(16) as usize;
+            let auto_fix = args.get("fix").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut used_local_poses = false;
             if let Some(pv) = args.get("poses_json") {
                 let pjson = if let Some(s) = pv.as_str() { s.to_string() } else { pv.to_string() };
@@ -1741,13 +1863,14 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 }
             }
             if let Some(addr) = live_addr.filter(|_| !used_local_poses) {
-                let ep = format!("/api/anim/audit?samples={}", samples);
+                let ep = format!("/api/anim/audit?samples={}&fix={}", samples, if auto_fix { 1 } else { 0 });
                 match http_call(addr, "GET", &ep, "application/json", None) {
                     Ok(body) => tool_ok(String::from_utf8_lossy(&body).into_owned()),
                     Err(e) => tool_err(format!("LIVE anim_audit error: {}", e)),
                 }
             } else {
-                tool_ok(serde_json::to_string_pretty(&engine.audit_animation(samples)).unwrap_or_default())
+                let res = if auto_fix { engine.audit_animation_fix(samples) } else { engine.audit_animation(samples) };
+                tool_ok(serde_json::to_string_pretty(&res).unwrap_or_default())
             }
         }
         "scene_rig_info" => {
@@ -1764,6 +1887,40 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             } else {
                 tool_ok(serde_json::to_string_pretty(&engine.rig_info_json(rig_filter)).unwrap_or_default())
             }
+        }
+        "scene_bake_maps" => {
+            let obj_id = args.get("object").and_then(|v| v.as_str()).unwrap_or("");
+            let high_id = args.get("high_object").and_then(|v| v.as_str());
+            let prefix = args.get("out_prefix").and_then(|v| v.as_str()).unwrap_or("baked");
+            let res = args.get("res").and_then(|v| v.as_u64()).unwrap_or(512).clamp(128, 2048) as u32;
+            let cage = args.get("cage").and_then(|v| v.as_f64()).unwrap_or(0.06) as f32;
+            let Some(obj) = engine.state.objects.iter().find(|o| o.id == obj_id).cloned() else {
+                return tool_err(format!("scene_bake_maps: object '{}' not found", obj_id));
+            };
+            let mut low = (*engine.get_object_mesh(&obj)).clone();
+            if crate::mesh::has_degenerate_uvs(&low) {
+                crate::mesh::smart_uv_unwrap(&mut low, 66.0, 0.01);
+            }
+            let ao_rgba = crate::mesh::bake_mesh_ao_rgba(&low, res);
+            let curv_rgba = crate::mesh::bake_curvature_rgba(&low, res);
+            let ao_path = format!("{}_ao.png", prefix);
+            let curv_path = format!("{}_curvature.png", prefix);
+            let _ = write_file_auto(&ao_path, encode_png(res, res, &ao_rgba));
+            let _ = write_file_auto(&curv_path, encode_png(res, res, &curv_rgba));
+            let mut msg = format!("Baked {}x{} BVH AO ({}) + Curvature ({})", res, res, ao_path, curv_path);
+            if let Some(hid) = high_id {
+                if let Some(hobj) = engine.state.objects.iter().find(|o| o.id == hid).cloned() {
+                    let mut high = (*engine.get_object_mesh(&hobj)).clone();
+                    let mut low_w = low.clone();
+                    low_w.transform(engine.world_matrix(obj_id));
+                    high.transform(engine.world_matrix(hid));
+                    let nrm_rgba = crate::mesh::bake_high_to_low_normal_rgba(&low_w, &high, res, cage);
+                    let nrm_path = format!("{}_normal.png", prefix);
+                    let _ = write_file_auto(&nrm_path, encode_png(res, res, &nrm_rgba));
+                    msg.push_str(&format!(" + High->Low Normal ({})", nrm_path));
+                }
+            }
+            tool_ok(msg)
         }
         "scene_audit" => {
             let autofix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1864,6 +2021,84 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
     }
 }
 
+fn fetch_studio_feedback_best_effort(addr: &str) -> Option<Value> {
+    let bytes = http_call(addr, "GET", "/api/ai/feedback", "text/plain", None).ok()?;
+    serde_json::from_slice::<Value>(&bytes).ok()
+}
+
+fn format_pending_notes(fb: &Value) -> String {
+    let Some(arr) = fb.get("pending_notes").and_then(|v| v.as_array()) else { return String::new() };
+    if arr.is_empty() { return String::new(); }
+    let mut lines = vec!["[HUMAN CORRECTION NOTES IN STUDIO - address & resolve via studio_feedback]".to_string()];
+    for n in arr.iter().take(6) {
+        let id = n.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+        let obj = n.get("target_obj").and_then(|x| x.as_str()).unwrap_or("");
+        let txt = n.get("text").and_then(|x| x.as_str()).unwrap_or("");
+        if obj.is_empty() {
+            lines.push(format!("- (#{}) {}", id, txt));
+        } else {
+            lines.push(format!("- (#{}) [obj: {}] {}", id, obj, txt));
+        }
+    }
+    lines.join("\n")
+}
+
+fn is_mutating_mcp_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "scene_exec" | "scene_preset" | "scene_texture" | "scene_load" | "ui_exec" | "scene_ui_grid"
+    )
+}
+
+fn post_ai_activity_best_effort(addr: &str, status: &str, tool: &str, summary: &str, detail: &str, duration_ms: u64, version: u64) {
+    let addr_str = addr.trim_start_matches("http://").trim_end_matches('/');
+    let Ok(mut addrs) = addr_str.to_socket_addrs() else { return };
+    let Some(sock) = addrs.next() else { return };
+    let Ok(mut stream) = TcpStream::connect_timeout(&sock, Duration::from_millis(60)) else { return };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(120)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(120)));
+    let body = json!({
+        "status": status, "tool": tool, "summary": summary,
+        "detail": detail, "duration_ms": duration_ms, "version": version
+    }).to_string();
+    let req = format!(
+        "POST /api/ai/activity HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        addr_str, body.len(), body
+    );
+    let _ = stream.write_all(req.as_bytes());
+    let _ = stream.flush();
+}
+
+fn probe_live_studio_addr() -> Option<String> {
+    if std::env::var("MESHFORGE_NO_AUTOLIVE").is_ok() {
+        return None;
+    }
+    let candidate = std::env::var("MESHFORGE_LIVE").unwrap_or_else(|_| "127.0.0.1:3131".into());
+    let clean = candidate.trim_start_matches("http://").trim_end_matches('/').to_string();
+    let sock = clean.to_socket_addrs().ok()?.next()?;
+    if TcpStream::connect_timeout(&sock, Duration::from_millis(35)).is_ok() {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
+fn summarize_tool_args(name: &str, args: &Value) -> String {
+    if let Some(dsl) = args.get("dsl").and_then(|v| v.as_str()) {
+        let first = dsl.lines().map(|l| l.trim()).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or(dsl);
+        let n_lines = dsl.lines().filter(|l| !l.trim().is_empty()).count();
+        let snip: String = first.chars().take(68).collect();
+        return if n_lines > 1 { format!("{} (+{} lines)", snip, n_lines - 1) } else { snip };
+    }
+    if let Some(n) = args.get("name").and_then(|v| v.as_str()) {
+        return format!("{}: {}", name, n);
+    }
+    if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
+        return format!("{} -> {}", name, p);
+    }
+    name.to_string()
+}
+
 pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>, trimmed: &str) -> Option<Value> {
     let req: Value = match serde_json::from_str(trimmed) {
         Ok(v) => v,
@@ -1899,7 +2134,50 @@ pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>,
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").unwrap_or(&empty_obj);
-            Ok(Some(call_tool(engine, live_addr, name, args)))
+            let brief = summarize_tool_args(name, args);
+            let t0 = std::time::Instant::now();
+            if let Some(addr) = live_addr {
+                if is_mutating_mcp_tool(name) {
+                    if let Some(fb) = fetch_studio_feedback_best_effort(addr) {
+                        if fb.get("paused").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            let notes_txt = format_pending_notes(&fb);
+                            let msg = if notes_txt.is_empty() {
+                                "[PAUSED BY HUMAN IN STUDIO] The human paused AI edits to inspect/correct the scene. Wait or ask before editing.".into()
+                            } else {
+                                format!("[PAUSED BY HUMAN IN STUDIO] The human paused AI edits to correct the scene.\n{}", notes_txt)
+                            };
+                            post_ai_activity_best_effort(addr, "done", name, &format!("Pausado: {}", brief), &msg, 0, engine.state.version);
+                            return Some(json!({ "jsonrpc": "2.0", "id": id?, "result": tool_err(msg) }));
+                        }
+                    }
+                }
+                post_ai_activity_best_effort(addr, "running", name, &brief, "", 0, engine.state.version);
+            }
+            let mut res = call_tool(engine, live_addr, name, args);
+            if let Some(addr) = live_addr {
+                let is_err = res.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+                let detail = res["content"][0]["text"].as_str().unwrap_or("").to_string();
+                post_ai_activity_best_effort(
+                    addr,
+                    if is_err { "error" } else { "done" },
+                    name,
+                    &brief,
+                    &detail,
+                    t0.elapsed().as_millis() as u64,
+                    engine.state.version,
+                );
+                if name != "studio_feedback" {
+                    if let Some(fb) = fetch_studio_feedback_best_effort(addr) {
+                        let notes_txt = format_pending_notes(&fb);
+                        if !notes_txt.is_empty() {
+                            if let Some(txt) = res["content"][0]["text"].as_str() {
+                                res["content"][0]["text"] = Value::String(format!("{}\n\n{}", txt, notes_txt));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Some(res))
         }
         _ => Err((-32601, format!("Method not found: {}", method))),
     };
@@ -1921,7 +2199,10 @@ pub fn run_mcp_stdio(live_addr: Option<String>) {
         let Ok(raw) = line else { break };
         let trimmed = raw.trim();
         if trimmed.is_empty() { continue; }
-        if let Some(resp) = handle_rpc_line(&mut engine, live_addr.as_deref(), trimmed) {
+        // Auto-detect an open Desktop Studio instance on 127.0.0.1:3131 when --live wasn't explicitly passed
+        let auto_live = if live_addr.is_none() { probe_live_studio_addr() } else { None };
+        let eff_live = live_addr.as_deref().or(auto_live.as_deref());
+        if let Some(resp) = handle_rpc_line(&mut engine, eff_live, trimmed) {
             let _ = writeln!(stdout, "{}", resp);
             let _ = stdout.flush();
         }

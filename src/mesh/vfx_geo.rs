@@ -253,7 +253,10 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
             make_loft(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 4, 1, 8))
         }
         "sdf" | "sculpt" | "meta" => {
-            crate::sdf::build_sdf_mesh(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 42, 16, 72))
+            crate::sdf::build_sdf_mesh(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 44, 16, 128))
+        }
+        "sweep" | "profile_sweep" => {
+            super::sweep::make_profile_sweep(params)
         }
         "sphere" | "ball" => {
             let pos: Vec<&String> = params.iter().filter(|p| !p.contains('=')).collect();
@@ -378,6 +381,7 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "vfx_burst" => super::roblox_vfx_geo::make_vfx_burst(params, 0.15),
         "vfx_mesh_slash" => super::vfx_aaa_geo::make_vfx_mesh_slash(params, 0.0),
         "vfx_vortex_cone" => super::vfx_aaa_geo::make_vfx_vortex_cone(params, 0.0),
+        "vfx_pillar" => super::vfx_aaa_geo::make_vfx_pillar(params, 0.0),
         "vfx_mesh" => super::vfx_aaa_geo::make_vfx_mesh(params, 0.0),
         "vfx_debris" => super::vfx_aaa_geo::make_vfx_debris(params, 0.25, 0.0),
         "vfx_ground_crack" => super::vfx_aaa_geo::make_vfx_ground_crack(params, 0.25, 0.0),

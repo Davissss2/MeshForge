@@ -98,69 +98,69 @@ pub fn ui_tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "ui_spec",
-            "description": "Return compact ~300-token MeshForge UI Micro-DSL reference (hstack/vstack/grid auto-layout, anchors, 18 widgets, glassmorphism, 2D icons, multi-format presets & incremental patch).",
+            "description": "Return compact UI Micro-DSL spec (hstack/vstack/grid, anchors, 18 widgets, patch).",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
             "name": "ui_exec",
-            "description": "Execute compact UI Micro-DSL to create or incrementally patch a multi-format Game UI (with hstack/vstack/grid auto-layout, glassmorphism, smooth AA vector fonts, 2D/3D icons, live --live Studio SSE sync, optional export to .png/.svg/.html/.gif/.zip + automatic layout audit).",
+            "description": "Run UI Micro-DSL to build/patch Game UI + optional export (.png/.svg/.html/.gif/.zip) + audit.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "dsl": { "type": "string", "description": "UI Micro-DSL commands (call ui_spec once if unsure)" },
-                    "reset": { "type": "boolean", "description": "Start from a blank canvas instead of patching the active UI (default false)" },
-                    "format": { "type": "string", "description": "Optional target aspect preset: desktop_16_9 | hd_720 | mobile_portrait | mobile_landscape | tablet_4_3 | square_card | steam_capsule | roblox_thumb" },
-                    "path": { "type": "string", "description": "Optional output file path (.png, .svg, .html, .gif, or .zip)" },
-                    "inline_image": { "type": "boolean", "description": "Return rendered PNG inline for instant visual QA (default false)" }
+                    "dsl": { "type": "string", "description": "UI Micro-DSL" },
+                    "reset": { "type": "boolean", "description": "Blank canvas (def false)" },
+                    "format": { "type": "string", "description": "desktop_16_9|hd_720|mobile_portrait|mobile_landscape|tablet_4_3|square_card|steam_capsule|roblox_thumb" },
+                    "path": { "type": "string", "description": "Output .png|.svg|.html|.gif|.zip" },
+                    "inline_image": { "type": "boolean", "description": "Inline base64 PNG" }
                 },
                 "required": ["dsl"]
             }
         }),
         json!({
             "name": "ui_audit",
-            "description": "Audit active/given Game UI for text overflow, off-canvas clipping, sibling overlap, low WCAG contrast, mobile touch targets & invalid 3D presets; returns exact ui_exec patch hints.",
+            "description": "Audit UI for overflow, clipping, overlap, WCAG contrast, touch targets & presets.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "description": "Optional UI template name" },
-                    "dsl": { "type": "string", "description": "Optional UI Micro-DSL" },
-                    "spec_json": { "type": "string", "description": "Optional UiGridSpec JSON" },
-                    "format": { "type": "string", "description": "Optional format override before auditing" }
+                    "template": { "type": "string" },
+                    "dsl": { "type": "string" },
+                    "spec_json": { "type": "string" },
+                    "format": { "type": "string" }
                 }
             }
         }),
         json!({
             "name": "ui_diff",
-            "description": "Render active/given UI and compare pixel similarity % + TL/TR/BL/BR quadrants against a reference PNG screenshot for 1:1 iterative UI refinement.",
+            "description": "Compare active/given UI vs reference PNG (% similarity + quadrants).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "ref_path": { "type": "string", "description": "Path to reference UI PNG screenshot" },
-                    "template": { "type": "string", "description": "Optional UI template name" },
-                    "dsl": { "type": "string", "description": "Optional UI Micro-DSL" },
-                    "spec_json": { "type": "string", "description": "Optional UiGridSpec JSON" }
+                    "ref_path": { "type": "string" },
+                    "template": { "type": "string" },
+                    "dsl": { "type": "string" },
+                    "spec_json": { "type": "string" }
                 },
                 "required": ["ref_path"]
             }
         }),
         json!({
             "name": "prep_icons",
-            "description": "1-Click Nano Banana Icon Sheet Pipeline: slice 2x2/3x3 PNG/JPG/WebP sheet, clean exterior chroma + interior enclosed holes, 1-2px edge despill, normalize to 512x512 1:1 PNGs, optionally upload to Roblox Open Cloud (SHA-256 cached) & safely merge into --!strict AssetIds.luau.",
+            "description": "Slice PNG/JPG/WebP icon sheet, chroma-clean, normalize 512px, opt Open Cloud upload & AssetIds.luau merge.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "sheet_path": { "type": "string", "description": "Input PNG, JPG, or WebP icon sheet (2x2, 3x3, etc.)" },
-                    "cols": { "type": "integer", "description": "Grid columns (default 2)" },
-                    "rows": { "type": "integer", "description": "Grid rows (default 2)" },
-                    "names": { "type": "array", "items": { "type": "string" }, "description": "Optional icon output names" },
-                    "out_dir": { "type": "string", "description": "Output directory for 512x512 PNGs (default icons_512)" },
-                    "target_size": { "type": "integer", "description": "Output square pixel size (default 512)" },
-                    "chroma_tol": { "type": "number", "description": "Chroma color distance tolerance (default 46)" },
-                    "upload": { "type": "boolean", "description": "Upload normalized icons to Roblox Open Cloud (default false)" },
-                    "creator_id": { "type": "string", "description": "Optional Roblox Creator UserId or GroupId" },
-                    "is_group": { "type": "boolean", "description": "True if creator_id is GroupId" },
-                    "out_assets": { "type": "string", "description": "Optional path to write AssetIds.luau" },
-                    "polaris_root": { "type": "string", "description": "Optional Polaris project root (writes src/Shared/AssetIds.luau)" }
+                    "sheet_path": { "type": "string" },
+                    "cols": { "type": "integer", "description": "Def 2" },
+                    "rows": { "type": "integer", "description": "Def 2" },
+                    "names": { "type": "array", "items": { "type": "string" } },
+                    "out_dir": { "type": "string", "description": "Def icons_512" },
+                    "target_size": { "type": "integer", "description": "Def 512" },
+                    "chroma_tol": { "type": "number", "description": "Def 46" },
+                    "upload": { "type": "boolean" },
+                    "creator_id": { "type": "string" },
+                    "is_group": { "type": "boolean" },
+                    "out_assets": { "type": "string" },
+                    "polaris_root": { "type": "string" }
                 },
                 "required": ["sheet_path"]
             }

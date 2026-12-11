@@ -3,7 +3,7 @@ use crate::math::Vec3;
 use crate::particles::EmitterDef;
 use crate::rig::{solve_two_bone_ik_pole, BoneDef, RigDef};
 use super::{MorphDef, SceneEngine, SocketDef};
-use super::eval::parse_vec3;
+use super::eval::{parse_scale3, parse_vec3};
 
 impl SceneEngine {
     // --- Timeline, Keyframe Animation & Clips ---
@@ -465,7 +465,7 @@ impl SceneEngine {
                 let tail = parse_vec3(args.get(5).map(|s| s.as_str()).unwrap_or("0,0.4,0"));
                 let parent = if par_raw == "none" || par_raw == "-" { None } else { Some(par_raw.to_string()) };
                 let rig = self.state.rigs.entry(id.clone()).or_insert_with(|| RigDef::empty(&id, [0.0; 3]));
-                let bone = BoneDef { name: bname.clone(), parent, head, tail, rot: [0.0; 3], pos_offset: [0.0; 3] };
+                let bone = BoneDef { name: bname.clone(), parent, head, tail, rot: [0.0; 3], pos_offset: [0.0; 3], scale: [1.0, 1.0, 1.0] };
                 if let Some(ex) = rig.bones.iter_mut().find(|b| b.name == bname) { *ex = bone; }
                 else { rig.bones.push(bone); }
                 Ok(())
@@ -546,6 +546,7 @@ impl SceneEngine {
             for b in &mut rig.bones {
                 b.rot = [0.0; 3];
                 b.pos_offset = [0.0; 3];
+                b.scale = [1.0, 1.0, 1.0];
             }
             return Ok(());
         }
@@ -583,6 +584,7 @@ impl SceneEngine {
                 match k.to_lowercase().as_str() {
                     "r" | "rot" => bone.rot = parse_vec3(v),
                     "p" | "pos" => bone.pos_offset = parse_vec3(v),
+                    "s" | "scale" => bone.scale = parse_scale3(v),
                     _ => {}
                 }
             }
@@ -742,12 +744,30 @@ impl SceneEngine {
                     }
                     "c1" => em.c1 = v.to_string(),
                     "c2" => em.c2 = v.to_string(),
+                    "c3" => em.c3 = if v == "none" || v == "-" { None } else { Some(v.to_string()) },
                     "i" | "intensity" => em.intensity = v.parse::<f32>().unwrap_or(2.5).clamp(0.1, 8.0),
                     "blend" => em.blend = if v.eq_ignore_ascii_case("alpha") { "alpha".into() } else { "add".into() },
                     "seed" => em.seed = v.parse().unwrap_or(1),
                     "turb" | "turbulence" | "curl" => em.turbulence = v.parse::<f32>().unwrap_or(0.35).clamp(0.0, 4.0),
                     "vortex" | "swirl" | "orbit" => em.vortex = v.parse::<f32>().unwrap_or(0.0).clamp(-15.0, 15.0),
                     "bounce" | "restitution" => em.bounce = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.95),
+                    "drag" | "brake" => em.drag = v.parse::<f32>().unwrap_or(0.4).clamp(0.0, 8.0),
+                    "stretch" | "elong" => em.stretch = v.parse::<f32>().unwrap_or(2.4).clamp(0.0, 6.0),
+                    "orient" | "style" => em.orient = v.to_lowercase(),
+                    "curve" | "size_curve" => em.size_curve = v.to_lowercase(),
+                    "pull" | "attract_strength" | "suction" => em.attract_strength = v.parse::<f32>().unwrap_or(3.5).clamp(0.0, 12.0),
+                    "attract" | "attractor" => {
+                        if v == "none" || v == "-" {
+                            em.attractor = None;
+                            em.attract_strength = 0.0;
+                        } else if v.contains(',') {
+                            em.attractor = Some(parse_vec3(v.trim_start_matches('@')));
+                            if em.attract_strength <= 0.01 { em.attract_strength = 3.5; }
+                        } else if let Ok(s) = v.parse::<f32>() {
+                            em.attractor = None;
+                            em.attract_strength = s.clamp(0.0, 12.0);
+                        }
+                    }
                     "parent" | "attach" => em.parent = if v == "none" || v == "-" { None } else { Some(self.resolve_rig_target(v)) },
                     "vfx" | "tex" => em.vfx = if v == "none" || v == "-" { None } else { Some(v.to_string()) },
                     "mesh" | "debris" => em.mesh_kind = if v == "none" || v == "-" { None } else { Some(v.to_lowercase()) },

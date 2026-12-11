@@ -1,14 +1,30 @@
 mod anime_geo;
+mod bevel;
+mod bvh_bake;
 mod csg;
 mod io;
 mod modifiers;
 mod primitives;
 mod roblox_vfx_geo;
 mod shapes;
+mod sweep;
 mod uv_bake;
 mod vcolor;
 mod vfx_aaa_geo;
 mod vfx_geo;
+mod voxel_forge;
+mod voxel_io;
+
+pub use bevel::csg_boolean_remesh;
+pub use bvh_bake::{bake_curvature_rgba, bake_high_to_low_normal_rgba};
+
+#[allow(unused_imports)]
+pub use voxel_forge::{
+    apply_voxel_face_ao, bake_mesh_vcolor_rgba, build_voxel_mesh_from_cells, has_nonwhite_vcolors,
+    solid_fill_cells, vox_merge_colored, vox_merge_colored_ex, vox_merge_split_pbr,
+    vox_rasterize_cells, vox_stamp_pattern, VoxelCell, VoxelMergeOpts,
+};
+pub use voxel_io::{export_vox_bytes, import_vox_bytes, VoxelGrid};
 
 pub use roblox_vfx_geo::{
     make_vfx_beam_ex, make_vfx_burst, make_vfx_lightning_ex, make_vfx_ring_animated,
@@ -16,7 +32,7 @@ pub use roblox_vfx_geo::{
 };
 pub use vfx_aaa_geo::{
     make_vfx_debris, make_vfx_fractured_dome, make_vfx_ground_crack, make_vfx_mesh,
-    make_vfx_mesh_slash, make_vfx_vortex_cone,
+    make_vfx_mesh_slash, make_vfx_pillar, make_vfx_vortex_cone,
 };
 
 pub use csg::csg_boolean;
@@ -237,13 +253,14 @@ impl Mesh {
         }
 
         let k = smooth_factor.clamp(0.0, 1.0);
+        let has_col = self.colors.len() == old_n;
         let est_v = old_n + edge_opps.len();
         let mut out = Mesh {
             positions: Vec::with_capacity(est_v),
             normals: Vec::with_capacity(est_v),
             uvs: Vec::with_capacity(est_v),
             indices: Vec::with_capacity(self.indices.len() * 4),
-            colors: Vec::new(),
+            colors: if has_col { Vec::with_capacity(est_v) } else { Vec::new() },
         };
         // 1. Even (original) vertices updated with Loop valence weights
         for i in 0..old_n {
@@ -276,6 +293,9 @@ impl Mesh {
             };
             let uv = self.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
             out.push_vert(pos, Vec3::new(0.0, 1.0, 0.0), Vec2::new(uv[0], uv[1]));
+            if has_col {
+                out.colors.push(self.colors[i]);
+            }
         }
 
         // 2. Odd (edge midpoint) vertices with Loop 3/8*(a+b) + 1/8*(c+d) stencil
@@ -299,6 +319,11 @@ impl Mesh {
             let ua = self.uvs.get(a as usize).copied().unwrap_or([0.0, 0.0]);
             let ub = self.uvs.get(b as usize).copied().unwrap_or([0.0, 0.0]);
             let idx = m.push_vert(pos, Vec3::new(0.0, 1.0, 0.0), Vec2::new((ua[0] + ub[0]) * 0.5, (ua[1] + ub[1]) * 0.5));
+            if has_col {
+                let ca = self.colors[a as usize];
+                let cb = self.colors[b as usize];
+                m.colors.push([(ca[0] + cb[0]) * 0.5, (ca[1] + cb[1]) * 0.5, (ca[2] + cb[2]) * 0.5, (ca[3] + cb[3]) * 0.5]);
+            }
             em.insert(key, idx);
             idx
         };
@@ -335,6 +360,7 @@ impl Mesh {
                 vert_faces.entry(qkey(self.positions[vi as usize])).or_default().push(ti);
             }
         }
+        let has_col = self.colors.len() == self.positions.len();
         let mut out = Mesh::new();
         for (ti, t) in self.indices.chunks_exact(3).enumerate() {
             let fn_cur = face_n[ti];
@@ -351,6 +377,9 @@ impl Mesh {
                     }
                 }
                 out.push_vert(Vec3::from_arr(p), acc.norm(), Vec2::new(uv[0], uv[1]));
+                if has_col {
+                    out.colors.push(self.colors[vi as usize]);
+                }
             }
             out.push_tri(base, base + 1, base + 2);
         }
@@ -530,6 +559,7 @@ impl Mesh {
                 for ci in 0..4 {
                     let p = Vec3::new(c.x + corners[ci][0] * sz, c.y + corners[ci][1] * sz, c.z + corners[ci][2] * sz);
                     m.push_vert(p, nv, Vec2::new(uvs[ci][0], uvs[ci][1]));
+                    m.colors.push([1.0, 1.0, 1.0, 1.0]);
                 }
                 m.push_quad(base, base + 1, base + 2, base + 3);
             }
@@ -550,11 +580,18 @@ impl Mesh {
                 if cells.contains(&nb) { continue; }
                 let base = out.positions.len() as u32;
                 let nv = Vec3::from_arr(n);
+                let aos = apply_voxel_face_ao(&cells, gx, gy, gz, dir, corners, 0.44);
                 for ci in 0..4 {
                     let p = Vec3::new(cx + corners[ci][0] * cs, cy + corners[ci][1] * cs, cz + corners[ci][2] * cs);
                     out.push_vert(p, nv, Vec2::new(uvs[ci][0], uvs[ci][1]));
+                    let a = aos[ci];
+                    out.colors.push([a, a, a, 1.0]);
                 }
-                out.push_quad(base, base + 1, base + 2, base + 3);
+                if aos[0] + aos[2] < aos[1] + aos[3] {
+                    out.indices.extend_from_slice(&[base + 1, base + 2, base + 3, base + 1, base + 3, base]);
+                } else {
+                    out.push_quad(base, base + 1, base + 2, base + 3);
+                }
 
                 if spark_prob > 0.0 && sparks_added < 190 {
                     let mut h = (gx.wrapping_mul(73856093) ^ gy.wrapping_mul(19349663) ^ gz.wrapping_mul(83492791) ^ ((fi as i32 + 1) * 265443576) ^ (seed as i32)) as u32;

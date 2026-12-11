@@ -13,15 +13,15 @@
 *Author beveled hard-surface props, SDF organic creatures, 2K procedural PBR materials, Sakuga anime VFX timelines, rigged R6/R15 animations, pure-Rust animated GIFs/filmstrips, Binary FBX 7.4 meshes, and full Game UI screens with live transparent 3D icons — exporting directly to **Roblox Studio (Polaris `--!strict` + Open Cloud), Godot 4, Unreal Engine 5 & Unity** from a single **3.44 MB** native binary with **zero external runtime dependencies** and **up to 99.98% fewer LLM tokens**.*
 
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
-[![Single Binary](https://img.shields.io/badge/Single%20Binary-3.44%20MB-22d3ee)](#benchmarks)
+[![Single Binary](https://img.shields.io/badge/Single%20Binary-3.4%20MB-22d3ee)](#benchmarks)
 [![Live RAM](https://img.shields.io/badge/Live%20RAM-~8%20MB-3ddc84)](#benchmarks)
-[![MCP](https://img.shields.io/badge/MCP-35%20Tools%20JSON--RPC%202.0-e67e22)](#mcp-integration-35-ai-tools)
-[![Presets](https://img.shields.io/badge/Presets-60%20Built--In-a855f7)](#visual-showcase)
-[![Tests](https://img.shields.io/badge/Tests-40%2F40%20Passing-22c55e)](#benchmarks)
+[![MCP](https://img.shields.io/badge/MCP-35%20Tools%20(-57%25%20Tokens)-e67e22)](#mcp-integration-35-ai-tools)
+[![Presets](https://img.shields.io/badge/Presets-62%20Built--In-a855f7)](#visual-showcase)
+[![Tests](https://img.shields.io/badge/Tests-43%2F43%20Passing-22c55e)](#benchmarks)
 [![Token Savings](https://img.shields.io/badge/LLM%20Tokens--99.98%25%20vs%20OBJ-f59e0b)](#token-economics--why-ai-agents-love-meshforge)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[Anime VFX & Roblox Skills](#1-anime-vfx-director--11-roblox-skill-compiler) · [Game UI Maker](#2-figma-to-roblox-zero-slop-game-ui-maker--3d-icon-sheets) · [Procedural VFX](#3-aaa-layered-vfx-studio--flipbooks) · [Rigging & Kits](#4-character-rigging-binary-fbx-74--game-kits) · [SDF & Path Tracing](#5-pixel-art-refraction-cloth-sdf--bvh-path-tracing) · [Multi-Engine Export](#multi-engine-game-export-roblox--godot-4--unreal-5--unity) · [35 MCP Tools](#mcp-integration-35-ai-tools) · [Quickstart](#quickstart)
+[Boss Sculpting (Lich Warden)](#1-complex-boss-sculpting--parametric-macros-therizinosaurus-lich-warden) · [Anime VFX & Roblox Skills](#2-anime-vfx-director--11-roblox-skill-compiler) · [Game UI Maker](#3-figma-to-roblox-zero-slop-game-ui-maker--3d-icon-sheets) · [Procedural VFX](#4-aaa-layered-vfx-studio--flipbooks) · [Rigging & Kits](#5-character-rigging-binary-fbx-74--game-kits) · [SDF & Path Tracing](#6-pixel-art-refraction-cloth-sdf--bvh-path-tracing) · [Multi-Engine Export](#multi-engine-game-export-roblox--godot-4--unreal-5--unity) · [35 MCP Tools](#mcp-integration-35-ai-tools) · [Quickstart](#quickstart)
 
 </div>
 
@@ -40,9 +40,47 @@
 
 ## Visual Showcase
 
-> **100% Pure Rust · 0 GPU · 0 Blender · 0 Figma · 0 Python · 0 ffmpeg.** Every animated GIF, timestamped filmstrip, UI screen, VFX flipbook, rigged character, PBR sphere, and path-traced render below was generated directly by `meshforge.exe`.
+> **100% Pure Rust · 0 GPU · 0 Blender · 0 Figma · 0 Python · 0 ffmpeg.** Every boss turnaround, animated GIF, timestamped filmstrip, UI screen, VFX flipbook, rigged character, PBR sphere, and path-traced render below was generated directly by `meshforge.exe`.
 
-### 1. Anime VFX Director & 1:1 Roblox Skill Compiler
+### 1. Complex Boss Sculpting & Parametric Macros (`Therizinosaurus Lich Warden`)
+
+Using parametric **`macro`**, **`repeat`**, **`let` math expressions**, **`loft`** skulls, **`spline`** ribcages/scythes/shredded robes, **`mirror_group`** symmetry, material-grouped **`join`**, face-culled **`voxelize`**, and baked vertex **`ao`**, an AI agent can author a **18.97 MB (`~4.74M` OBJ tokens) dark-fantasy voxel boss** in ~180 compact DSL lines (**`-99.92%` tokens, `1,280x` smaller**):
+
+| Hero 3/4 (`preset lich_warden`) | Front Elevation (Symmetry + Ribcage Core) | Multi-Color Voxel Knight (`preset royal_knight`) |
+| :---: | :---: | :---: |
+| <img src="docs/demo-lich-warden-hero.png" width="290" alt="Therizinosaurus Lich Warden Hero 3/4 View rendered in MeshForge" /> | <img src="docs/demo-lich-warden-front.png" width="290" alt="Therizinosaurus Lich Warden Front View rendered in MeshForge" /> | <img src="docs/demo-royal-knight.png" width="290" alt="Multi-Color Voxel Royal Knight with Stamped Golden Heraldic Lion Crest" /> |
+| *3-ammonite fossil halo + antler crown + crimson eyes + triple scythe claws* | *Open curved ribcage + glowing ruby core + gold chevron tabard* | *`vox_merge` 4-corner Voxel AO + `vox_stamp` heraldic lion + auto ColorMap bake* |
+
+**Key Micro-DSL Techniques Behind `preset lich_warden` (Macros + Math + Material Voxel Carving):**
+```text
+# 1) Parametric macro + trig loop builds all 3 segmented spiral ammonites on the floating halo
+macro ammonite id,cx,cy,cz,sc {
+  pivot ${id} @${cx},${cy},${cz} parent=halo
+  repeat 20 k {
+    let a = $k * 0.56; let rr = (0.036 + $k * 0.0132) * $sc; let sz = (0.042 + $k * 0.0060) * $sc
+    rbox bn_${id}_${k} $sz,$sz*0.84,$sz*1.10,0.010,2 @$rr*cos($a),$rr*sin($a),0 r=0,0,$a*57.3 m=bone parent=${id}
+  }
+}
+call ammonite am_top 0 1.24 0.04 0.90; call ammonite am_l -0.96 0.62 0.04 0.72; call ammonite am_r 0.96 0.62 0.04 0.72
+
+# 2) Mirror entire articulated sub-hierarchies (pauldrons, 3-claw scythes, shredded robes, legs) in 1 line
+mirror_group sh_l sh_r x; mirror_group arm_l arm_r x; mirror_group skirt_l skirt_r x; mirror_group leg_l leg_r x
+
+# 3) Multi-color unified voxelization (4-corner Voxel AO + per-face atlas UV) & 2D heraldic emblem stamping
+vox_merge royal_shield s_* cell=0.036 ao=0.46 jitter=0.02
+vox_stamp royal_shield front "G=#eab01e,C=#4ef4ff" "....GGGGG....|...GG.GGG..G.|..GG..GGGG.GG|.....GGCCGGG.|....GGGCCGG..|...GG..GGGG.." pad=0.11
+```
+
+```powershell
+# Render 960px 3-view turnaround + export Binary FBX 7.4 & GLB in 1 command each
+meshforge exec "preset lich_warden" -o lich_hero.png -o lich_warden.fbx -o lich_warden.glb --res 960
+meshforge exec "preset lich_warden; cam @0,2.65,9.2 -> 0,2.50,0 fov=38" -o lich_front.png --res 960
+meshforge exec "preset lich_warden; cam @-9.2,2.60,-0.45 -> 0,2.45,-0.35 fov=38" -o lich_side.png --res 960
+```
+
+---
+
+### 2. Anime VFX Director & 1:1 Roblox Skill Compiler
 
 Direct complete anime combat abilities (R6/R15 pose clips + Sakuga VFX primitives + `cam_fov` punches + `cam_shake` + `impact_frame` B&W flashes + `hitstop` + `sfx` cues) inside MeshForge, audit timing and alpha cleanliness automatically, preview at 24-30fps GIF89a or `dual_view` filmstrip, and compile **1:1** to a compressed **`<250`-line Polaris `--!strict` Luau module** with live bone `Attachment` parenting and automatic HRP-to-feet ground parity.
 
@@ -61,7 +99,20 @@ Direct complete anime combat abilities (R6/R15 pose clips + Sakuga VFX primitive
 | <img src="docs/demo-gojo-hollow-purple-filmstrip.png" width="430" alt="Hollow Purple 4x2 Timestamped Filmstrip with Marker Burn-In" /> | <img src="docs/demo-gojo-reversal-red-filmstrip.png" width="430" alt="Reversal Red 4x2 Timestamped Filmstrip with Marker Burn-In" /> |
 | *Auto-pins `impact_frame` & combat markers into grid with A-Z badge burn-in* | *Supports `dual_view=true`, `camera="hero_3q\|auto_bounds"`, 2-stud grid & `ref_image` cell 0* |
 
-**Example 1 — Complete Anime Skill in 6 Lines (`units studs` + `@r6:RightHand` + `fx_anime` + `.mf` persistence):**
+**Example 1 — 8 Built-In 1-Line Anime Skills (`hollow_purple`, `awakening_aura`, `mach_beam`, `black_flash`, `domain_horizon`, `spatial_tear`, `charge_orb`, `slash_combo`):**
+```text
+# Gojo Hollow Purple (convergence orbs -> purple plasma beam -> shockwave + impact frame + FOV punch + auto baseFov restore)
+preset roblox_r6_studs
+fx_anime hollow_purple hp c1=#9b4dff c2=#ff2255 scale=1.0 t_start=0.0 t_fire=0.45 parent=@r6:RightHand
+scene_save assets/skills/HollowPurple.mf
+
+# Shonen Awakening Aura (matte PBR levitating debris rocks + upward energy ribbons + ground cracks + aura dome)
+preset roblox_r6_studs
+fx_anime awakening_aura ssj c1=#ffd23f c2=#ff6b00 scale=1.15 t_start=0.0 t_fire=0.35 parent=@r6:Feet
+scene_save assets/skills/AwakeningAura.mf
+```
+
+**Example 2 — Custom Multi-Phase Skill with Poses, `units studs`, `@r6:RightHand` & Matte PBR Debris:**
 ```text
 preset roblox_r6_studs
 import_poses r6_noob ReversalRed '[{"t":0,"bones":{"Torso":[0,-20,0],"RightArm":[-45,0,0]}},{"t":0.42,"bones":{"Torso":[0,25,0],"RightArm":[-115,0,0]},"events":[{"name":"FIRE","value":"1"}]},{"t":0.9,"bones":{"Torso":[0,5,0],"RightArm":[-80,0,0]}}]'
@@ -71,7 +122,7 @@ key red_rocks opacity 0 0 step; key red_rocks opacity 0.42 1.0 expo_out
 scene_save assets/skills/ReversalRed.mf
 ```
 
-**Example 2 — 1-Click Sprite Prep, Audit, Filmstrip & Compressed Polaris Skill Export (MCP / JSON-RPC):**
+**Example 3 — 1-Click Sprite Prep, Audit, Filmstrip & Compressed Polaris Skill Export (MCP / JSON-RPC):**
 ```json
 // 1) Clean Nano Banana VFX sprite (luma_alpha or chroma), feather borders, upload to Open Cloud & update AssetIds.luau
 { "name": "prep_vfx", "arguments": { "path": "raw_ring.png", "grid": "1x1", "mode": "luma_alpha", "feather": 2, "upload": true, "polaris_root": "./my-game" } }
@@ -97,7 +148,7 @@ key red_beam width 0.42 2.4 back_out; scene_save assets/skills/ReversalRed.mf
 
 ---
 
-### 2. Figma-to-Roblox Zero-Slop Game UI Maker & 3D Icon Sheets
+### 3. Figma-to-Roblox Zero-Slop Game UI Maker & 3D Icon Sheets
 
 Compose complete **Roblox Simulator stores, Anime slanted inventories, weapon armories, Boss HUDs, and hero loot modals** with **real transparent-alpha 3D models**, Scale-only vector chrome (`UICorner`, `UIGradient`, `UIStroke` ScaledSize), diagonal-stripe & stud patterns, `skew_px` comic ribbons, **`prep_icons`** (JPEG/WebP/PNG cutout + auto-crop + Open Cloud upload + safe `AssetIds.luau` merge), and **1-Click Export** to **Roblox Studio (`.luau` + `.rbxmx` + Studio Bridge Plugin)**, **Godot 4 (`.tscn`)**, and **Unity (`.uxml`/`.uss`)**.
 
@@ -125,9 +176,23 @@ meshforge roblox-plugin -o "$env:LOCALAPPDATA\Roblox\Plugins\MeshForgeStudioBrid
 meshforge roblox-push roblox_store --out roblox_import.luau
 ```
 
+**Custom Anime Combat HUD in 7 Lines (`ui-dsl` -> Scale-Only Roblox `ScreenGui`):**
+```text
+canvas 1280 720
+theme anime_emerald
+panel hud 24 20 380 96 title="SORCERER LV.99"
+bar hp 42 54 344 18 val=0.86 text="HP 860 / 1000"
+bar ce 42 82 344 16 val=0.64 text="CURSED ENERGY 64%"
+slot sk1 450 612 88 88 preset=vfx_fireball rarity=legendary label="[Z] RED"
+slot sk2 552 612 88 88 preset=vfx_portal   rarity=mythic    label="[X] PURPLE"
+```
+```powershell
+meshforge ui-dsl -f anime_hud.uidsl -o anime_hud.png --roblox AnimeHud.luau
+```
+
 ---
 
-### 3. AAA Layered VFX Studio & Flipbooks
+### 4. AAA Layered VFX Studio & Flipbooks
 
 16/16 guaranteed active frames (`style=anime_sakuga` clean anime linework, zero empty row 4), flowmap distortion, interval shockwaves, 3D branching bolts, and 1-click batch export directly into Polaris `VfxPack.luau` + `AssetIds.luau`.
 
@@ -143,7 +208,7 @@ meshforge roblox-push roblox_store --out roblox_import.luau
 
 ---
 
-### 4. Character Rigging, Binary FBX 7.4 & Game Kits
+### 5. Character Rigging, Binary FBX 7.4 & Game Kits
 
 - **Autodesk-Validated Binary FBX 7.4**: `merge_meshes=true`, Transform Apply, Roblox `-Z` forward / `+Y` up baking, exact 16-byte aligned footer + `FileId`/`SceneInfo`/`PropertyTemplate`/`Edges`/`Takes` — uploads directly to Roblox Open Cloud v1 with **zero Blender required**.
 - **R6/R15 `C0` Rotation Fallback & Batch Export**: `roblox_anim_export` embeds static `R6_C0_ROT` / `R15_C0_ROT` tables for `dest="replicated"` / Polaris modules and supports `clips_batch` to install N clips + markers (`Hit`/`Cast`/`TrailOn`) in 1 execution.
@@ -159,14 +224,24 @@ meshforge roblox-push roblox_store --out roblox_import.luau
 | <img src="docs/demo-boss-dragon.gif" width="290" alt="Rigged Lava Drake Boss" /> | <img src="docs/demo-sci-fi-rifle.png" width="290" alt="FPS Plasma Rifle" /> | <img src="docs/demo-dungeon-kit.png" width="290" alt="Modular Fantasy Dungeon Kit" /> |
 | *Quadruped SDF rig + native walk/run/attack + embers* | *Beveled chassis + holo-sight + `socket_muzzle` + flash* | *NavMesh floor + twin fire torches + morph loot chest* |
 
-| 1-Line Parametric `forge` (`forge sword seed=77 style=gold_royal`) | 8-Frame Alpha Spritesheet (`meshforge spritesheet --preset hero_rig`) |
-| :---: | :---: |
-| <img src="docs/demo-forge-sword.png" width="380" alt="Seeded Parametric Royal Sword" /> | <img src="docs/demo-hero-spritesheet.png" width="460" alt="4x2 Transparent Animated Character Spritesheet" /> |
-| *`palette gold_royal` + beveled parts + `snap` face-to-face + `cam auto hero`* | *Parallel transparent-alpha animation sheet or `--turntable` 360-degree sheet* |
+| 1-Line `forge katana` (`forge katana seed=77 style=cyber`) | 1-Line `forge sword` (`forge sword seed=77 style=gold_royal`) | 8-Frame Alpha Spritesheet (`meshforge spritesheet`) |
+| :---: | :---: | :---: |
+| <img src="docs/demo-forge-katana.png" width="290" alt="Seeded Parametric Cyber Katana 4-View Sheet" /> | <img src="docs/demo-forge-sword.png" width="290" alt="Seeded Parametric Royal Sword" /> | <img src="docs/demo-hero-spritesheet.png" width="290" alt="4x2 Transparent Animated Character Spritesheet" /> |
+| *Curved shinogi blade + hamon + tsuba + diamond tsuka -> FBX 7.4* | *`palette gold_royal` + beveled parts + `snap` face-to-face* | *Parallel transparent-alpha animation or `--turntable` 360° sheet* |
+
+**1:1 Roblox R6 Anime Hair / UGC Accessory Fitted via `ref_rig` + Symmetric `mirror_group`:**
+```text
+units studs; ref_rig roblox_r6
+mat hair #121526 r=0.42 m=0.05 cc=0.35
+hair_lock bang_l "0.22,4.85,0.42;0.34,4.55,0.58;0.28,4.18,0.54" w=0.22 t=0.12 sec=diamond m=hair
+hair_lock spike_l "0.42,4.92,0.05;0.82,5.15,-0.22;1.05,4.88,-0.55" w=0.28 t=0.16 sec=diamond m=hair
+mirror_group bang_l bang_r x; mirror_group spike_l spike_r x
+```
+*(Run `scene_audit` to get exact `offset_studs` relative to `Head`, then export directly to Roblox Binary FBX 7.4.)*
 
 ---
 
-### 5. Pixel-Art, Refraction, Cloth, SDF & BVH Path Tracing
+### 6. Pixel-Art, Refraction, Cloth, SDF & BVH Path Tracing
 
 | Pixel-Art Plasma Cannon (`preset pixel_cannon`) | Refractive Mana Potion (`preset crystal_potion`) | Verlet Cloth Banner (`preset knight_banner`) |
 | :---: | :---: | :---: |
@@ -209,6 +284,7 @@ Raw 3D formats (`.obj`, `.gltf`, Blender Python scripts) blow up LLM context win
 | Real Scene (Measured via `meshforge.exe`) | MeshForge DSL | Equivalent Raw `.obj` | Tokens Saved | Compression |
 | :--- | :---: | :---: | :---: | :---: |
 | **3-Axis CSG Quantum Vault** (`preset csg_vault`) | **~176 tok** | ~733,177 tok | **`-99.98%`** | **4,166x smaller** |
+| **Therizinosaurus Lich Warden Boss** (`preset lich_warden`) | **~3,707 tok** *(4-tok preset)* | ~4,743,244 tok *(18.97 MB)* | **`-99.92%`** | **1,280x smaller** |
 | **Cartoon Forest Diorama** (`preset forest`) | **~707 tok** | ~539,524 tok | **`-99.87%`** | **763x smaller** |
 | **45-Part Vanguard Mech** (`preset robot`) | **~719 tok** | ~358,383 tok | **`-99.80%`** | **498x smaller** |
 | **Lofted GT Supercar** (`preset car`) | **~1,064 tok** | ~313,786 tok | **`-99.66%`** | **295x smaller** |
@@ -233,7 +309,7 @@ Raw 3D formats (`.obj`, `.gltf`, Blender Python scripts) blow up LLM context win
 
 ## MCP Integration (35 AI Tools)
 
-MeshForge speaks standard **Model Context Protocol (MCP) JSON-RPC 2.0 over stdio** (100% standalone headless OR live-synced to Desktop Studio via `--live`):
+MeshForge speaks standard **Model Context Protocol (MCP) JSON-RPC 2.0 over stdio** (100% standalone headless OR live-synced to Desktop Studio via `--live`), with ultra-compact tool schemas (**16.6 KB / ~4.1k tokens for all 35 tools — `-57.1%` lower per-turn context overhead**):
 
 ```json
 {
@@ -249,7 +325,7 @@ MeshForge speaks standard **Model Context Protocol (MCP) JSON-RPC 2.0 over stdio
 
 | Category | MCP Tools |
 | :--- | :--- |
-| **Scene & Project Persistence** | `scene_exec`, `scene_state`, `scene_preset` (60 presets), `scene_save` (`.mf`), `scene_load` (`.mf`), `scene_spec`, `scene_anchors`, `scene_rig_info` |
+| **Scene & Project Persistence** | `scene_exec`, `scene_state`, `scene_preset` (62 presets), `scene_save` (`.mf`), `scene_load` (`.mf`), `scene_spec`, `scene_anchors`, `scene_rig_info` |
 | **Rendering, Filmstrip & Visual QA** | `scene_render` (GGX / 4-view sheet / BVH Path Trace), `scene_filmstrip` (`include_markers`, `dual_view`, `camera`, `bg`, `grid`, `ref_image`), `scene_gif` (24-30fps synced VFX/`cam_fov`/`impact_frame`), `scene_spritesheet`, `scene_audit` (compact summary + `ref_rig` offsetCF), `scene_anim_audit`, `scene_vfx_audit` (`leaked_at_t0`, `dangling_key_target`, `impact_frame_sync`, 1x1 vs 4x4, `workspace_root`), `scene_diff` |
 | **Roblox Compilers & Open Cloud** | `roblox_skill_export` (1:1 timeline -> Polaris `--!strict` `<250` lines, `split_data`, `origin_mode`, `export_vfx_meshes`), `roblox_anim_export` (R6/R15 `C0` fallback, `poses_json`, `clips_batch`), `roblox_vfx_export` (single/batch flipbooks + `VfxPack.luau` + `AssetIds.luau`), `roblox_model_export` (Binary FBX 7.4 + `.glb` + PBR + `models_batch`), `roblox_ui_export`, `roblox_upload_asset` (auto `.env` + Decal->ImageId) |
 | **VFX, Texture & Icon Prep** | `prep_vfx` (1-click `luma_alpha`/`chroma` clean + feather + Open Cloud + `AssetIds.luau`), `prep_icons` (PNG/JPEG/WebP cutout + crop + Open Cloud), `scene_vfx_flipbook` (`anime_sakuga` 16/16), `scene_vfx_sheet`, `scene_texture` (22 procedural PBR), `pbr_from_albedo` (Color+AO/Normal/Roughness in `<0.2s`) |
@@ -261,6 +337,9 @@ MeshForge speaks standard **Model Context Protocol (MCP) JSON-RPC 2.0 over stdio
 
 Double-click `meshforge.exe` (or run `./meshforge`) to launch the native desktop app (`~8 MB` RAM, 0 Electron/Node):
 
+- **Visual Project & Asset Library (`Projects` Hub)**: Browse saved `.mf` projects (with auto-rendered PNG thumbnails), 1-click Quick-Start Creators (Voxel Boss, Hollow Purple on R6, Cyber Katana, UI Maker), and 62 categorized 3D/VFX presets with live search.
+- **Real-Time AI Live Monitor (Auto-Live Sync)**: Open `meshforge.exe` while your AI agent runs MCP tools and watch every edit stream live into the 3D viewport with an active status pill, chronological tool feed, `Follow AI` toggle, and 1-click `Save Project` / `Undo`.
+- **1-Click Anime VFX Director & Auto-Fix**: Switch to `Anime VFX` mode to spawn any of the 8 templates on Roblox R6 with color pickers, run `scene_vfx_audit`, and repair `leaked_at_t0`, dangling keys, whiteout overdraw & sluggish impact frames in 1 click (`auto_fix=true`).
 - **Real-Time 60 FPS WebGL2 Viewport**: 1024x1024 PCF soft directional shadows, `pbr`/`toon`/`unlit` + backface cel-ink `outline`, 32-bone GPU skinning, live 8-layer VFX shader, 3D physics particles & Roblox 20k-tri budget alert.
 - **Direct 3D Manipulation**: Interactive RGB axis gizmo, `G`/`R`/`S` + `X`/`Y`/`Z` modal transforms, 3D bone picking, `Alt+Click` 2-bone IK solver, symmetrical X sculpting, and Drag & Drop import (`.glb`, `.obj`, `.mf`/`.mforge`, `.json`).
 - **Animation Dope Sheet & Curve Graph**: Clickable keyframes & `AnimEvent` pins, X/Y/Z Curve Graph Editor, 3D Onion Skinning, Pose Mirror `L->R`, Clip Blending, and 1-click GIF/Spritesheet export.
@@ -270,12 +349,13 @@ Double-click `meshforge.exe` (or run `./meshforge`) to launch the native desktop
 
 ## Benchmarks
 
-Measured on Windows x64 (`cargo build --release`, 3 minimal crates: `serde`, `serde_json`, `flate2`, **0 compiler warnings**, **40/40 unit & integration tests passing**):
+Measured on Windows x64 (`cargo build --release`, 3 minimal crates: `serde`, `serde_json`, `flate2`, **0 compiler warnings**, **43/43 unit & integration tests passing**):
 
 | Metric | MeshForge | Typical Blender / Electron / Engine Stack |
 | :--- | :---: | :---: |
-| **Standalone Native Binary** | **3.44 MB** | 300 MB – 2+ GB |
+| **Standalone Native Binary** | **~3.4 MB** | 300 MB – 2+ GB |
 | **Live Server RAM** | **~8 MB** | 500 MB – 4 GB |
+| **MCP 35-Tool Schema Payload** | **16.6 KB (~4.1k tok)** | 40–120 KB (~10k–30k tok) |
 | **720p 2x-SSAA GGX + SSAO + Bloom** | **~450 ms (CPU, 0 GPU)** | 10–45 s |
 | **24fps Pure-Rust Animated GIF89a** | **~1.1 s (0 ffmpeg)** | External render queue + ffmpeg |
 | **1:1 Roblox Skill Compile (`Skill.Play`)** | **<15 ms (`<250` lines Luau)** | Hours of manual Studio scripting |
@@ -336,7 +416,9 @@ units studs                            # switch active scene to 1:1 Roblox studs
 scene_save assets/skills/GojoRed.mf    # persist full scene/rig/clips/VFX state
 scene_load assets/skills/GojoRed.mf    # reload for 2-line iteration
 
-# 2. Composable Anime VFX Blocks & Native Roblox Primitives
+# 2. Composable Anime VFX Blocks (8 Templates) & Native Roblox Primitives
+fx_anime hollow_purple hp c1=#9b4dff c2=#ff2255 scale=1 t_fire=0.45 parent=@r6:RightHand
+fx_anime awakening_aura aura c1=#ffd23f c2=#ff6b00 scale=1.15 t_fire=0.35 parent=@r6:Feet
 fx_anime mach_beam red c1=#ff1e3c c2=#090810 scale=1 t_fire=0.42 parent=@r6:RightHand tex_ribbon=rbxassetid://...
 vfx_orb core r=0.8 halo=1.45 color=#ff1e3c parent=@r6:RightHand
 vfx_ribbon rib r=2.5 w0=0.45 taper=0.12 orbit_speed=5 color=#ff2244 blend=additive parent=@r6:RightHand
@@ -359,11 +441,12 @@ hitstop 0.42 0.06 scale=0.05
 event main 0.42 impact_frame #ffffff,0.065; event main 0.42 cam_shake 0.55
 sfx 0.0 red_charge; sfx 0.42 red_fire
 
-# 4. AI Superpowers, Modeling, CSG, Hair & Ghost Rig Fitting
-palette cyber; forge sword seed=77 style=gold_royal
-ref_rig roblox_r6; hair_lock bang "0,1.7,0.2;0.1,1.6,0.28;0.15,1.4,0.25" w=0.14 sec=diamond
+# 4. AI Superpowers, Macros, Modeling, CSG, Hair & Ghost Rig Fitting
+palette cyber; forge katana seed=77 style=cyber; forge sword seed=77 style=gold_royal
+macro ring id,n { repeat $n i { let a = $i * 0.785; rbox ${id}_$i 0.1,0.1,0.1,0.01,1 @cos($a),sin($a),0 } }
+ref_rig roblox_r6; hair_lock bang_l "0,1.7,0.2;0.1,1.6,0.28;0.15,1.4,0.25" w=0.14 sec=diamond; mirror_group bang_l bang_r x
 snap blade to guard top gap=-0.02; mirror_obj wing_l wing_r x; ring_array pillar 8 r=2.6 @0,1.2,0
-rbox armor 1.2,0.9,0.8,0.1,3 @0,1.9,0 m=p_main
+rbox armor 1.2,0.9,0.8,0.1,3 @0,1.9,0 m=p_main; join sculpt bn_* m=bone; mod sculpt voxelize:0.052,0; mod sculpt ao:0.74
 sdf monster "ell:0,1,0,0.4,0.5,0.3|s+0.1:sph:0,1.6,0,0.25" 42 m=scales
 bool sub block bore_z; ground all; mod mesh subdiv:1,0.35; mod mesh uv:smart
 

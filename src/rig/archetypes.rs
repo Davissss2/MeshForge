@@ -11,6 +11,7 @@ fn make_bone(name: &str, parent: Option<&str>, head: [f32; 3], tail: [f32; 3]) -
         tail,
         rot: [0.0; 3],
         pos_offset: [0.0; 3],
+        scale: [1.0, 1.0, 1.0],
     }
 }
 
@@ -213,6 +214,7 @@ impl RigDef {
                 tail: [origin[0], origin[1] + 0.25, z1],
                 rot: [0.0; 3],
                 pos_offset: [0.0; 3],
+                scale: [1.0, 1.0, 1.0],
             });
         }
         new_rig(id, origin, bones, 2.6)
