@@ -1,6 +1,11 @@
 /* === MESHFORGE FIGMA-STYLE GAME UI STUDIO === */
 .uimaker-card { max-width: 97vw; width: 1460px; max-height: 94vh; display: flex; flex-direction: column; }
+.uimaker-card .studio-modal-head { flex-wrap: wrap; gap: 8px; }
+.uimaker-card .studio-modal-head .toolbar-group { flex-wrap: wrap; }
 .uimaker-card .studio-modal-body { padding: 0; overflow: hidden; flex: 1; display: flex; flex-direction: column; }
+@media (max-width: 960px) {
+  .uimaker-workspace { grid-template-columns: 180px 1fr 220px; }
+}
 
 .ui-toolbar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;

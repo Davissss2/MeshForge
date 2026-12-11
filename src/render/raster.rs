@@ -632,6 +632,23 @@ pub(super) fn render_hdr_from_scene(
                                             let ring = 1.0 - ((r - 0.72).abs() / 0.22).clamp(0.0, 1.0);
                                             ring * ring
                                         }
+                                        5 => {
+                                            // Crisp glowing voxel square cube
+                                            let ax = (dx * inv_r).abs();
+                                            let ay = (dy * inv_r).abs();
+                                            let m = ax.max(ay);
+                                            if m >= 1.0 { 0.0 } else { (1.0 - ((m - 0.65) / 0.35).clamp(0.0, 1.0)).powf(0.8) }
+                                        }
+                                        6 => {
+                                            // Crisp hollow neon square frame (`□`)
+                                            let ax = (dx * inv_r).abs();
+                                            let ay = (dy * inv_r).abs();
+                                            let m = ax.max(ay);
+                                            if m >= 1.05 || m <= 0.45 { 0.0 } else {
+                                                let edge = 1.0 - ((m - 0.78).abs() / 0.24).clamp(0.0, 1.0);
+                                                edge * edge
+                                            }
+                                        }
                                         _ => {
                                             let rx = (dx * cr - dy * sr) * inv_r;
                                             let ry = (dx * sr + dy * cr) * inv_r;

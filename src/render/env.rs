@@ -55,6 +55,7 @@ pub(super) struct RenderEnv {
     rim_panel_dir: Vec3,
     pub(super) floor_base: [f32; 3],
     pub(super) is_white: bool,
+    pub(super) is_void: bool,
     pub(super) is_icon: bool,
     pub(super) show_stud_grid: bool,
     pub(super) stud_grid_step: f32,
@@ -71,17 +72,19 @@ impl RenderEnv {
             let lin = srgb_to_lin(srgb);
             let hi = [(lin[0] * 1.25).min(1.0), (lin[1] * 1.25).min(1.0), (lin[2] * 1.25).min(1.0)];
             let fl = [(lin[0] * 1.6 + 0.005).min(1.0), (lin[1] * 1.6 + 0.006).min(1.0), (lin[2] * 1.6 + 0.009).min(1.0)];
+            let dark_hex = (lin[0] + lin[1] + lin[2]) < 0.015;
             return Self {
                 low: lin, mid: lin, high: hi,
                 key_col: [1.65, 1.72, 1.95], rim_col: [1.2, 0.85, 1.55], strip_col: [1.0, 1.1, 1.35],
                 key_panel_dir, rim_panel_dir, floor_base: fl,
-                is_white: false, is_icon: false, show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
+                is_white: false, is_void: dark_hex && !has_grid_flag, is_icon: false, show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
             };
         }
         let (low, mid, high, is_white) = match raw_clean {
             "vfx" => ([0.0024, 0.0029, 0.0058], [0.0042, 0.0052, 0.011], [0.0020, 0.0025, 0.0052], false),
             "sunset" => ([0.14, 0.08, 0.09], [0.58, 0.28, 0.16], [0.09, 0.11, 0.24], false),
             "night" => ([0.015, 0.02, 0.04], [0.04, 0.065, 0.12], [0.015, 0.025, 0.06], false),
+            "void_purple" | "purple_void" => ([0.0028, 0.0006, 0.0065], [0.0055, 0.0012, 0.014], [0.0008, 0.0002, 0.0024], false),
             "void" | "abyss" => ([0.0008, 0.002, 0.006], [0.0012, 0.003, 0.009], [0.0005, 0.0012, 0.004], false),
             "day" => ([0.22, 0.26, 0.30], [0.52, 0.68, 0.85], [0.16, 0.38, 0.78], false),
             "neon" => ([0.025, 0.02, 0.055], [0.085, 0.042, 0.14], [0.02, 0.015, 0.06], false),
@@ -93,6 +96,7 @@ impl RenderEnv {
             "vfx" => ([1.55, 1.62, 1.85], [1.15, 0.85, 1.55], [0.95, 1.05, 1.30]),
             "sunset" => ([2.6, 1.35, 0.65], [0.55, 0.68, 1.2], [1.4, 0.95, 0.65]),
             "night" => ([1.0, 1.25, 1.8], [1.3, 0.48, 1.05], [0.7, 0.9, 1.3]),
+            "void_purple" | "purple_void" => ([1.25, 0.72, 2.25], [1.65, 0.45, 2.45], [0.95, 0.45, 1.65]),
             "void" | "abyss" => ([0.55, 1.35, 2.2], [0.4, 1.1, 2.0], [0.3, 0.7, 1.3]),
             "day" => ([2.2, 2.05, 1.8], [0.65, 0.9, 1.35], [1.6, 1.7, 1.85]),
             "neon" => ([0.45, 1.85, 2.3], [2.1, 0.38, 1.35], [0.85, 1.15, 1.6]),
@@ -105,12 +109,14 @@ impl RenderEnv {
             "sunset" => [0.16, 0.11, 0.11],
             "neon" => [0.038, 0.042, 0.072],
             "night" => [0.032, 0.04, 0.06],
+            "void_purple" | "purple_void" => [0.004, 0.001, 0.010],
             "void" | "abyss" => [0.004, 0.009, 0.022],
             _ => [0.095, 0.104, 0.12],
         };
+        let is_void = matches!(raw_clean, "void" | "abyss" | "void_purple" | "purple_void");
         Self {
             low, mid, high, key_col, rim_col, strip_col, key_panel_dir, rim_panel_dir, floor_base,
-            is_white, is_icon: raw_clean == "icon", show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
+            is_white, is_void, is_icon: raw_clean == "icon", show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
         }
     }
 }

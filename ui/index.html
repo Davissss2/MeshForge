@@ -44,10 +44,10 @@
     </nav>
 
     <div class="topbar-right">
-      <button id="aiLivePill" class="ai-live-pill connected" title="Ver en tiempo real en que trabaja la IA y enviar correcciones">
+      <button id="aiLivePill" class="ai-live-pill connected" title="Ver en tiempo real lo que hace la IA y sus imagenes o GIFs">
         <span class="ai-dot"></span>
-        <span id="aiLiveText">IA en vivo · Lista</span>
-        <span id="aiNotesBadge" class="ai-notes-badge hidden">0</span>
+        <span id="aiLiveText">IA en vivo</span>
+        <span id="aiMediaBadge" class="ai-notes-badge hidden">0</span>
       </button>
       <button id="btnToggleSimplePro" class="btn-pill-toggle" title="Cambiar entre vista Sencilla y vista Pro completa">Sencillo</button>
       <button class="btn-soft" id="btnSaveProject" title="Guardar modelo en tu proyecto (Ctrl+S)">Guardar</button>
@@ -177,13 +177,11 @@
       <div class="viewport-wrap">
         <canvas id="glCanvas"></canvas>
 
-        <!-- Floating Live AI Status Banner (visible when AI is working or paused) -->
+        <!-- Floating Live AI Status Banner (visible only while AI is actively working) -->
         <div id="vpAiBanner" class="vp-ai-banner hidden">
           <span class="ai-dot"></span>
           <span id="vpAiBannerText">IA trabajando...</span>
-          <button class="btn-mini" id="btnVpPauseAi">Pausar IA</button>
-          <button class="btn-mini" id="btnVpUndoAi">Deshacer</button>
-          <button class="btn-mini btn-soft" id="btnVpOpenAi">Ver / Corregir</button>
+          <button class="btn-mini btn-soft" id="btnVpOpenAi">Ver panel IA</button>
         </div>
 
         <div id="modalBanner" class="modal-banner hidden">MOVER</div>
@@ -209,27 +207,12 @@
           <button class="rail-btn danger" id="toolDelete" title="Eliminar objeto (Del)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
           </button>
-          <div class="rail-sep"></div>
-          <button class="rail-btn accent" id="toolAnnotate" title="Dejar una correccion rapida para la IA sobre este objeto">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          </button>
-        </div>
-
-        <!-- Quick Correction Popover inside Viewport -->
-        <div id="quickNotePopover" class="quick-note-popover hidden">
-          <div class="qnp-head">
-            <span>Correccion para la IA</span>
-            <span id="qnpTargetChip" class="badge">Escena general</span>
-          </div>
-          <textarea id="qnpInput" rows="2" placeholder="Ej: Haz la hoja un 20% mas larga y cambia el mango a negro mate..."></textarea>
-          <div class="qnp-actions">
-            <button class="btn-mini btn-accent" id="btnQnpSend">Enviar a IA</button>
-            <button class="btn-mini" id="btnQnpCancel">Cerrar</button>
-          </div>
         </div>
 
         <!-- Top-Right Floating Camera, Lighting & History Bar -->
         <div class="vp-hud-top">
+          <button class="hud-btn resp-pane-btn" id="btnToggleLeftPane" title="Mostrar u ocultar panel de objetos">Objetos</button>
+          <button class="hud-btn resp-pane-btn" id="btnToggleRightPane" title="Mostrar u ocultar propiedades">Inspector</button>
           <button class="hud-btn" id="btnUndo" title="Deshacer (Ctrl+Z)">Deshacer</button>
           <button class="hud-btn" id="btnRedo" title="Rehacer (Ctrl+Y)">Rehacer</button>
           <span class="hud-sep"></span>
@@ -372,7 +355,7 @@
       <div class="tab-content active" id="tab-obj">
         <div id="objInspectorEmpty" class="empty-msg">
           <div class="empty-title">Nada seleccionado</div>
-          <p>Haz clic en cualquier pieza del visor 3D o de la lista de la izquierda para moverla, cambiar su color o pedir a la IA que la corrija.</p>
+          <p>Haz clic en cualquier pieza del visor 3D o de la lista de la izquierda para moverla o cambiar su color.</p>
         </div>
         <div id="objInspector" class="hidden">
           <div class="card-box">
@@ -416,11 +399,6 @@
             <button id="btnObjClone">Duplicar</button>
             <button id="btnObjDel" class="btn-danger">Borrar</button>
           </div>
-
-          <button class="btn-ai-correct-obj" id="btnAskAiFixObj">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            <span>Pedir correccion a la IA sobre esta pieza</span>
-          </button>
 
           <div class="pro-only">
             <div class="section-label">Metadatos de Motor (Godot / UE5 / Roblox)</div>
@@ -949,45 +927,59 @@
     </div>
   </div>
 
-  <!-- Real-Time AI Supervision & Human Corrections Drawer -->
+  <!-- Real-Time AI Live Monitor & Media Inbox Drawer (Images & GIFs from AI) -->
   <aside id="aiDrawer" class="ai-drawer hidden">
     <div class="ai-drawer-head">
       <h3><span class="ai-dot live-dot-inline"></span> IA en Tiempo Real</h3>
-      <div class="toolbar-group">
-        <button class="btn-mini" id="btnAiPauseToggle" title="Pausar cambios de la IA mientras revisas o corriges">Pausar IA</button>
-        <button class="btn-mini" id="btnCloseAiDrawer">Cerrar</button>
-      </div>
+      <button class="btn-mini" id="btnCloseAiDrawer">Cerrar</button>
     </div>
 
     <div id="aiWorkspaceStrip" class="ai-ws-strip"></div>
     <div id="aiActiveCard" class="ai-active-card"></div>
 
-    <!-- Human Corrections Box (Sent automatically to AI on next MCP call!) -->
-    <div class="ai-correct-box">
-      <div class="ai-correct-head">
-        <span>Corregir a la IA</span>
-        <span id="aiSelectedChip" class="badge">Escena general</span>
-      </div>
-      <div class="ai-correct-row">
-        <input id="aiNoteInput" type="text" placeholder="Ej: Hazlo mas alto, cambia el color a dorado..." />
-        <button class="btn-mini btn-accent" id="btnAiAddNote">Enviar</button>
-      </div>
-      <div id="aiNotesList" class="ai-notes-list"></div>
-      <div class="ai-correct-foot">
-        <button class="btn-mini btn-soft" id="btnAiCopyNotes" title="Copiar notas pendientes para pegar en tu chat con la IA">Copiar para chat</button>
-        <span class="muted" style="font-size:10px;">Tambien llegan solas via MCP</span>
-      </div>
+    <div class="ai-drawer-tabs">
+      <button class="ai-dtab active" data-aitab="media">Imagenes y GIFs <span id="aiMediaTabCnt" class="badge">0</span></button>
+      <button class="ai-dtab" data-aitab="activity">Actividad <span id="aiActTabCnt" class="badge">0</span></button>
     </div>
 
-    <div class="ai-drawer-tools">
-      <label style="font-size:11px;display:flex;align-items:center;gap:5px;color:var(--text-2);"><input type="checkbox" id="chkFollowAi" checked /> Seguir camara</label>
-      <button class="btn-mini btn-soft" id="btnAiSaveProj">Guardar</button>
-      <button class="btn-mini" id="btnAiUndo">Deshacer</button>
-      <button class="btn-mini" id="btnAiCopyMcp">MCP</button>
-      <button class="btn-mini" id="btnAiClearLog">Limpiar</button>
+    <div id="aiPanelMedia" class="ai-panel-body">
+      <div class="ai-drawer-tools">
+        <button class="btn-mini btn-soft" id="btnAiCaptureNow" title="Capturar imagen de la escena actual">Capturar escena</button>
+        <button class="btn-mini" id="btnAiClearMedia">Limpiar bandeja</button>
+      </div>
+      <div id="aiMediaList" class="ai-media-list"></div>
     </div>
-    <div id="aiFeedList" class="ai-feed-list"></div>
+
+    <div id="aiPanelActivity" class="ai-panel-body hidden">
+      <div class="ai-drawer-tools">
+        <label style="font-size:11px;display:flex;align-items:center;gap:5px;color:var(--text-2);"><input type="checkbox" id="chkFollowAi" checked /> Seguir camara</label>
+        <button class="btn-mini btn-soft" id="btnAiSaveProj">Guardar</button>
+        <button class="btn-mini" id="btnAiUndo">Deshacer</button>
+        <button class="btn-mini" id="btnAiCopyMcp">MCP</button>
+        <button class="btn-mini" id="btnAiClearLog">Limpiar</button>
+      </div>
+      <div id="aiFeedList" class="ai-feed-list"></div>
+    </div>
   </aside>
+
+  <!-- Full-Size Lightbox for AI Shared Images & GIFs -->
+  <div id="mediaLightbox" class="studio-modal hidden">
+    <div class="studio-modal-card media-lightbox-card">
+      <div class="studio-modal-head">
+        <div>
+          <h3 id="lbTitle">Vista previa</h3>
+          <div id="lbMessage" class="muted" style="font-size:11.5px;margin-top:2px;"></div>
+        </div>
+        <div class="toolbar-group">
+          <a id="lbDownload" class="btn-mini btn-dl-link" download="preview.png">Descargar</a>
+          <button class="btn-mini" id="btnCloseLightbox">Cerrar</button>
+        </div>
+      </div>
+      <div class="studio-modal-body" style="text-align:center;background:var(--bg-0);">
+        <img id="lbImg" class="render-modal-img" alt="Vista previa de la IA" />
+      </div>
+    </div>
+  </div>
 
   <!-- Create Project Modal (supports ALL project types & starters) -->
   <div id="newProjectModal" class="studio-modal hidden">

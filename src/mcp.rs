@@ -508,6 +508,19 @@ fn tools_list() -> &'static Value {
                 }
             },
             {
+                "name": "studio_share",
+                "description": "Send a PNG/GIF file or live render/GIF to the human's AI Live Panel in Studio with a review message.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Optional path to existing .png or .gif to show the human" },
+                        "capture": { "type": "string", "description": "If no path: png|sheet|gif from live scene" },
+                        "title": { "type": "string", "description": "Short title for the preview card" },
+                        "message": { "type": "string", "description": "Message to the human (e.g. 'Revisa esta imagen')" }
+                    }
+                }
+            },
+            {
                 "name": "studio_feedback",
                 "description": "Read or resolve human correction notes from live MeshForge Studio, or switch/create active project.",
                 "inputSchema": {
@@ -1783,6 +1796,40 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 Err(e) => tool_err(e),
             }
         }
+        "studio_share" => {
+            let Some(addr) = live_addr else {
+                return tool_ok("Studio not running live (cannot push media to UI panel).".into());
+            };
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let message = args.get("message").and_then(|v| v.as_str()).unwrap_or("Revisa esta vista previa");
+            if let Some(p) = args.get("path").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                match fs::read(p) {
+                    Ok(bytes) => {
+                        let fname = std::path::Path::new(p).file_name().and_then(|x| x.to_str()).unwrap_or("preview.png");
+                        let mime = if fname.to_ascii_lowercase().ends_with(".gif") { "image/gif" } else { "image/png" };
+                        let ep = format!(
+                            "/api/ai/media?title={}&message={}&filename={}&mime={}",
+                            url_encode(if title.is_empty() { fname } else { title }),
+                            url_encode(message),
+                            url_encode(fname),
+                            url_encode(mime)
+                        );
+                        match http_call(addr, "POST", &ep, mime, Some(&bytes)) {
+                            Ok(b) => tool_ok(format!("Shared with human in Studio: {}", String::from_utf8_lossy(&b))),
+                            Err(e) => tool_err(format!("studio_share failed: {}", e)),
+                        }
+                    }
+                    Err(e) => tool_err(format!("Cannot read '{}': {}", p, e)),
+                }
+            } else {
+                let capture = args.get("capture").and_then(|v| v.as_str()).unwrap_or("png");
+                let body = json!({ "title": title, "message": message, "capture": capture }).to_string();
+                match http_call(addr, "POST", "/api/ai/media", "application/json", Some(body.as_bytes())) {
+                    Ok(b) => tool_ok(format!("Captured & shared in Studio: {}", String::from_utf8_lossy(&b))),
+                    Err(e) => tool_err(format!("studio_share capture failed: {}", e)),
+                }
+            }
+        }
         "studio_feedback" => {
             let Some(addr) = live_addr else {
                 return tool_ok("Studio not running live (headless MCP mode).".into());
@@ -2156,6 +2203,27 @@ pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>,
             let mut res = call_tool(engine, live_addr, name, args);
             if let Some(addr) = live_addr {
                 let is_err = res.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+                // Auto-post generated PNG/GIF files into the human's AI Live Panel for instant review!
+                if !is_err && matches!(name, "scene_render" | "scene_gif" | "scene_spritesheet" | "scene_vfx_sheet" | "scene_vfx_flipbook" | "scene_ui_grid") {
+                    if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
+                        let low = p.to_ascii_lowercase();
+                        if low.ends_with(".png") || low.ends_with(".gif") {
+                            if let Ok(bytes) = fs::read(p) {
+                                let fname = std::path::Path::new(p).file_name().and_then(|x| x.to_str()).unwrap_or("preview.png");
+                                let mime = if low.ends_with(".gif") { "image/gif" } else { "image/png" };
+                                let msg = if low.ends_with(".gif") { "GIF generado por la IA" } else { "Imagen generada por la IA" };
+                                let ep = format!(
+                                    "/api/ai/media?title={}&message={}&filename={}&mime={}",
+                                    url_encode(fname),
+                                    url_encode(msg),
+                                    url_encode(fname),
+                                    url_encode(mime)
+                                );
+                                let _ = http_call(addr, "POST", &ep, mime, Some(&bytes));
+                            }
+                        }
+                    }
+                }
                 let detail = res["content"][0]["text"].as_str().unwrap_or("").to_string();
                 post_ai_activity_best_effort(
                     addr,

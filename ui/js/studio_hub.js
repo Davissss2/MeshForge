@@ -154,33 +154,35 @@
     const ws = window.mfWorkspace || {};
     const sceneObjs = state?.scene?.objects?.length ?? 0;
     const sceneVer = state?.scene?.version ?? 0;
-    const pendingNotes = (ws.notes || []).filter((n) => n.status === "pending").length;
+    const mediaList = ws.media || [];
+    const latestMedia = mediaList[0] || null;
     const lastEv = (ws.history || [])[0];
 
     let stateColor = "var(--ok)";
     let stateLabel = "Conectada en vivo";
-    let desc = "Cuando tu agente IA cree modelos 3D, efectos VFX, animaciones o UIs por MCP, veras aqui su trabajo en tiempo real.";
+    let desc = "Cuando tu agente IA cree modelos 3D, efectos VFX, animaciones o UIs por MCP, veras su trabajo y las imagenes o GIFs que te envie aqui en tiempo real.";
 
-    if (ws.aiPaused) {
-      stateColor = "var(--accent)";
-      stateLabel = "Pausada por ti";
-      desc = "Has pausado los cambios automaticos de la IA. Puedes editar directamente o escribirle correcciones.";
-    } else if (ws.aiActive) {
+    if (ws.aiActive) {
       stateColor = "var(--accent)";
       stateLabel = `Trabajando: ${ws.aiActive.action_label || ws.aiActive.tool}`;
       desc = ws.aiActive.summary || "La IA esta modificando la escena ahora mismo.";
+    } else if (latestMedia) {
+      desc = latestMedia.message
+        ? `La IA envio "${latestMedia.title}": ${latestMedia.message}`
+        : `Ultima vista previa enviada por la IA: ${latestMedia.title}`;
     } else if (lastEv) {
       desc = `Ultimo paso de la IA: ${lastEv.action_label || lastEv.tool} (${lastEv.summary}).`;
     }
 
     const activeLabel = ws.activeProject
       ? `${ws.activeProject.replace(/_/g, " ")}${ws.activeAsset ? ` / ${ws.activeAsset}` : ""}`
-      : "Sesion libre de la IA";
+      : "Sesion en vivo de la IA";
+    const previewSrc = latestMedia ? latestMedia.url : `/api/render.png?res=420&v=${sceneVer}`;
 
     box.innerHTML = `
       <div class="ai-hero-preview">
         <span class="ai-hero-state"><span class="ai-dot" style="background:${stateColor};"></span>${escHtml(stateLabel)}</span>
-        <img id="aiHeroThumb" src="/api/render.png?res=420&v=${sceneVer}" alt="Vista en vivo de la escena actual" />
+        <img id="aiHeroThumb" src="${escHtml(previewSrc)}" alt="Vista en vivo de la escena actual" />
       </div>
       <div class="ai-hero-info">
         <h2>${escHtml(activeLabel)}</h2>
@@ -188,11 +190,11 @@
         <div class="ai-hero-meta">
           <span>Piezas en escena: <strong>${sceneObjs}</strong></span>
           <span>Acciones IA: <strong>${(ws.history || []).length}</strong></span>
-          <span>Correcciones pendientes: <strong>${pendingNotes}</strong></span>
+          <span>Imagenes / GIFs: <strong>${mediaList.length}</strong></span>
         </div>
         <div class="ai-hero-actions">
-          <button class="btn-accent" id="btnHeroWatchAi">Entrar y corregir en vivo</button>
-          <button class="btn-soft" id="btnHeroPauseAi">${ws.aiPaused ? "Reanudar IA" : "Pausar IA"}</button>
+          <button class="btn-accent" id="btnHeroWatchAi">Ver en tiempo real</button>
+          ${latestMedia ? `<button class="btn-soft" id="btnHeroViewMedia">Revisar ultima imagen</button>` : ""}
           <button id="btnHeroSaveAsProj">Guardar en un proyecto</button>
         </div>
       </div>`;
@@ -201,7 +203,9 @@
       setStudioMode("studio");
       el("aiDrawer")?.classList.remove("hidden");
     };
-    el("btnHeroPauseAi").onclick = () => el("btnAiPauseToggle")?.click();
+    el("btnHeroViewMedia")?.addEventListener("click", () => {
+      if (typeof window.openAiMediaLightbox === "function") window.openAiMediaLightbox(latestMedia);
+    });
     el("btnHeroSaveAsProj").onclick = () => openNewProjectModal("all", "current");
   }
 

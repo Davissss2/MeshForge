@@ -460,7 +460,8 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 bmax = bmax.max(p);
             }
         }
-        if !is_fx {
+        let is_unlit_emissive = mats[mat_idx].shade == 2 && mats[mat_idx].em_int > 0.05;
+        if !is_fx && !is_unlit_emissive {
             for t in mesh_arc.indices.chunks_exact(3) {
                 shadow_tris.push((wpos[t[0] as usize], wpos[t[1] as usize], wpos[t[2] as usize]));
             }
@@ -659,7 +660,7 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
     let floor_y = if shadow_tris.is_empty() { 0.0 } else { bmin.y.min(0.0) };
     let mut env = RenderEnv::from_name(engine.state.env.as_str());
     env.stud_grid_step = 2.0 / engine.studs_scale();
-    let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty() && !env.is_white;
+    let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty() && !env.is_white && !env.is_void;
 
     PreparedRenderScene {
         mats, lights, fog, key_dir, objs, emitter_vfx, shadow_map,

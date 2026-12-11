@@ -383,6 +383,10 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "vfx_vortex_cone" => super::vfx_aaa_geo::make_vfx_vortex_cone(params, 0.0),
         "vfx_pillar" => super::vfx_aaa_geo::make_vfx_pillar(params, 0.0),
         "vfx_mesh" => super::vfx_aaa_geo::make_vfx_mesh(params, 0.0),
+        "vfx_vox_orb" => super::vfx_vox_geo::make_vfx_vox_orb(params),
+        "vfx_vox_spiral" => super::vfx_vox_geo::make_vfx_vox_spiral(params),
+        "vfx_vox_plume" => super::vfx_vox_geo::make_vfx_vox_plume(params),
+        "vfx_vox_debris" => super::vfx_vox_geo::make_vfx_vox_debris(params),
         "vfx_debris" => super::vfx_aaa_geo::make_vfx_debris(params, 0.25, 0.0),
         "vfx_ground_crack" => super::vfx_aaa_geo::make_vfx_ground_crack(params, 0.25, 0.0),
         "vfx_ribbon" | "ribbon" => {
