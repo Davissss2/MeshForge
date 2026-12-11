@@ -28,15 +28,21 @@ description: >-
 ### 3. Live WebGL2 Viewport (`ui/js/shaders.js`, `ui/js/viewport.js`, `ui/js/render.js`)
 - Cached uniform locations, reused dynamic buffers (`uploadDynBuf`), lazy wireframes, VRAM texture eviction, hidden-tab pause, accurate inverse-matrix `pickAt`, and Blender modal `G`/`R`/`S` + `X`/`Y`/`Z` transforms.
 
-## Mandatory Visual QA Workflow
-Never trust headless stdout alone when changing shaders, presets, or CSG:
-1. Render target PNGs into `docs/` (or temp folder).
-2. In long sessions (>150k tokens) or multi-image batches, delegate visual inspection to a read-only `research` subagent returning terse text-only findings (preserves prompt cache).
-3. Check this 7-point visual checklist:
-   - **Framing**: Full subject + shadow fits with 10-20% margin (no clipped antennas, bases, or crowns).
-   - **Bloom**: Only true emissives glow; zero white fireflies on metallic corners; smooth bilinear falloff (no square blocks).
-   - **Roughness / Specular**: Foliage, bark, dirt, and stone look matte/velvety (no plastic/latex highlights); clearcoat/metals show crisp softbox ribbons.
-   - **Cyclorama**: Seamless studio background transition with zero dark horizontal horizon band.
-   - **CSG / Caps**: Zero stray floating shards, blocked bores, or radial star-pinching on circular caps.
-   - **Attachments**: Mirrors, limbs, stalks, and cables visibly connect to their parent bodies.
-   - **Token Ratio**: Confirm `dsl~Ntok` stays 95-99.9% below raw `.obj`.
+## Mandatory Visual QA & 1:1 Reference Image Recreation Loop
+**STRICT HEADLESS-ONLY**: NEVER launch `meshforge ui`, NEVER bind any HTTP port, and NEVER preview in a web browser. Render all QA PNGs and filmstrips exclusively via headless CLI (`meshforge exec`, `meshforge render`, `meshforge filmstrip --dsl "..."`).
+
+Never trust headless stdout alone when changing shaders, presets, VFX, or CSG — and whenever the user gives a **reference image** to recreate:
+1. **Audit Bottlenecks First**: Identify every visual element in the reference that MeshForge cannot yet achieve cleanly in few tokens (e.g., voxel energy swirls, porous HDR orbs, neon frame motes, void lighting, chroma-preserving bloom, vertex-color emission).
+2. **Build Reusable AAA Tools in Rust**: Implement compact 1-line primitives/modifiers/shader fixes inside MeshForge so the recreation consumes minimal tokens and stays clean/fast for all future assets.
+3. **Render Headless Matching Aspect Ratio**: Render high-res PNG (`--res 720` or `768`) or temporal `--filmstrip` via headless `meshforge.exe`.
+4. **Side-by-Side Visual QA vs Reference**: Delegate visual comparison of BOTH the reference image and rendered PNG to a read-only `research` subagent (preserving prompt cache in heavy sessions) returning terse factual diffs.
+5. **Iterate Until 1:1 AAA Match (DO NOT STOP EARLY)**: Fix every silhouette, pose, proportion, hair/prop, VFX density, rim light, bloom saturation, and camera angle discrepancy. Repeat build -> render -> side-by-side QA until the render achieves professional AAA parity with the original photo.
+6. Check this 8-point visual checklist:
+   - **Reference Fidelity**: Exact camera angle (low-angle/3Q), pose, silhouette, palette, lighting contrast, and VFX composition match the reference image.
+   - **Framing**: Full subject + key VFX/pedestal fits cleanly without awkward unintended clipping.
+   - **Bloom & Saturation**: Only true emissives glow; chroma-preserving HDR bloom keeps tight white cores + deep saturated colored halos (zero whiteout soup or specular fireflies).
+   - **Roughness / Specular**: Foliage, bark, dirt, fabric, and stone look matte/velvety; metals/clearcoat show crisp highlights.
+   - **Backdrop / Void**: Seamless studio cyclorama OR pure pitch-dark `env void` / `env void_purple` with zero unwanted studio floor.
+   - **CSG / Caps / Voxels**: Zero stray floating shards, blocked bores, internal Z-fighting, or hard polygon VFX cutoffs.
+   - **Attachments**: Limbs, hands, fingers, hair tufts, weapons, and VFX origins visibly connect cleanly.
+   - **Token Ratio**: Confirm `dsl~Ntok` stays 95-99.9% below raw `.obj` thanks to reusable 1-line Rust tools.

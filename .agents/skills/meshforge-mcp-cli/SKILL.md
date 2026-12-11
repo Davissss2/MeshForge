@@ -6,13 +6,15 @@ description: >-
   Use when modifying CLI/MCP/HTTP interfaces or verifying end-to-end integration.
 ---
 
-# MeshForge CLI, HTTP/SSE API, MCP & Exporters Guide
+# MeshForge CLI, MCP & Exporters Guide (Headless-Only Policy)
+
+> **STRICT PROHIBITION — NO WEB APP / NO PORTS / NO BROWSER**: AI agents MUST NEVER start `meshforge ui` / HTTP server, NEVER bind MeshForge onto any port, and NEVER open or use MeshForge in a web browser. All modeling, VFX authoring, visual QA, and exports MUST run purely via headless CLI (`exec`, `render`, `filmstrip`, `vfx`, `gif`, `export-game`) or `meshforge mcp` stdio.
 
 ## CLI Reference (`src/main.rs`)
-- `meshforge` / `meshforge ui [--port 3131] [--no-open] [-i scene.mforge]`: Launches embedded HTTP/SSE server and opens native borderless desktop window (`msedge --app=...` on Windows).
 - `meshforge exec "<dsl>" [-i in.mforge] [-o out.glb|obj|stl|png|mforge ...] [--res 512] [--sheet] [--pathtrace] [--samples 32]`: Headless batch execution + multi-format export.
+- `meshforge filmstrip [--dsl "<dsl>" | -i in.mforge | --preset name] [-o strip.png] [--cols 4] [--rows 2] [--cell 256] [--dual] [--ref img.png]`: Headless timestamped animation/VFX QA filmstrip contact sheet.
 - `meshforge tex "<recipe>" [--res 1024] -o prefix`: Writes `<prefix>_albedo.png`, `<prefix>_normal.png`, `<prefix>_roughness.png`.
-- `meshforge vfx <template|in.mforge> [-o flipbook.png] [--cols 4] [--rows 4] [--res 128]`: Headless layered VFX flipbook atlas.
+- `meshforge vfx <template|in.mforge> [-o flipbook.png] [--cols 4] [--rows 4] [--res 128] [--mask radial|linear|none] [--mode neutral_rgba|neutral_black|color_rgba] [--style default|anime_sakuga]`: Headless layered VFX flipbook atlas.
 - `meshforge ui-grid [template|spec.json] [-o out.png] [--audit] [--gif anim.gif] [--assets "k=id,k2=decal:123" | --assets-json map.json] [--roblox import.luau|-] [--roblox-rbxmx out.rbxmx] [--roblox-plugin plugin.luau] [--theme roblox_sim|anime_emerald|...] [--zip pack.zip]`: Headless Figma-style Game UI composer, WCAG contrast/overlap auditor, animated GIF89a preview, compact zero-manual-Luau Roblox importer (`--roblox -` writes to stdout; `decal:<id>` auto-resolves inside Studio), and multi-engine ZIP pack.
 - `meshforge ui-dsl "<dsl>" [-o out.png] [--audit] [--assets ...] [--roblox out.luau|-] [--roblox-rbxmx out.rbxmx]`: Compact UI Micro-DSL compiler with identical `--audit`, `--assets`, and Roblox export flags.
 - `meshforge roblox-push <template|spec.json|file.png|file.glb> [--out import.luau] [--api-key KEY] [--creator-id ID] [--group]`: Direct Roblox Open Cloud Assets API v1 uploader (content-hash deduplicated in `.meshforge_roblox_cache.json`) injecting real `rbxassetid://` URLs into responsive animated `roblox_import.luau`.

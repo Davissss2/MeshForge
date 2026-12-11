@@ -303,20 +303,24 @@ pub(super) fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w:
     let (w1, h1) = ((w / 2).max(16), (h / 2).max(16));
     let (w2, h2) = ((w / 4).max(16), (h / 4).max(16));
     let (w3, h3) = ((w / 8).max(8), (h / 8).max(8));
+    let (w4, h4) = ((w / 16).max(6), (h / 16).max(6));
 
     let mut mip1 = downsample_rgb(em_buf, w, h, w1, h1);
     let mut mip2 = downsample_rgb(&mip1, w1, h1, w2, h2);
     let mut mip3 = downsample_rgb(&mip2, w2, h2, w3, h3);
+    let mut mip4 = downsample_rgb(&mip3, w3, h3, w4, h4);
 
     blur_separable_rgb(&mut mip1, w1, h1, 2);
     blur_separable_rgb(&mut mip2, w2, h2, 3);
     blur_separable_rgb(&mut mip3, w3, h3, 4);
+    blur_separable_rgb(&mut mip4, w4, h4, 4);
 
     let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
     let rows_full = (h + threads - 1) / threads;
     let m1_ref = &mip1;
     let m2_ref = &mip2;
     let m3_ref = &mip3;
+    let m4_ref = &mip4;
     thread::scope(|scope| {
         let mut y0_row = 0usize;
         for h_chunk in hdr.chunks_mut(rows_full * w) {
@@ -327,6 +331,7 @@ pub(super) fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w:
                 let (ih1, iw1) = ((h1 - 1) as f32 / h as f32, (w1 - 1) as f32 / w as f32);
                 let (ih2, iw2) = ((h2 - 1) as f32 / h as f32, (w2 - 1) as f32 / w as f32);
                 let (ih3, iw3) = ((h3 - 1) as f32 / h as f32, (w3 - 1) as f32 / w as f32);
+                let (ih4, iw4) = ((h4 - 1) as f32 / h as f32, (w4 - 1) as f32 / w as f32);
                 let cx = w as f32 * 0.5;
                 let cy = h as f32 * 0.5;
                 for ly in 0..band_h {
@@ -334,23 +339,26 @@ pub(super) fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w:
                     let fy1 = y as f32 * ih1;
                     let fy2 = y as f32 * ih2;
                     let fy3 = y as f32 * ih3;
+                    let fy4 = y as f32 * ih4;
                     let ny = (y as f32 - cy) / cy.max(1.0);
                     let row = ly * w;
                     for x in 0..w {
                         let fx1 = x as f32 * iw1;
                         let fx2 = x as f32 * iw2;
                         let fx3 = x as f32 * iw3;
+                        let fx4 = x as f32 * iw4;
                         let b1 = sample_bilinear_rgb(m1_ref, w1, h1, fx1, fy1);
                         let b2 = sample_bilinear_rgb(m2_ref, w2, h2, fx2, fy2);
                         let b3 = sample_bilinear_rgb(m3_ref, w3, h3, fx3, fy3);
+                        let b4 = sample_bilinear_rgb(m4_ref, w4, h4, fx4, fy4);
                         // Subtle chromatic dispersion on wide halo only (crisp center, cinematic fringe on HDR VFX)
                         let nx = (x as f32 - cx) / cx.max(1.0);
                         let ca_r = sample_bilinear_rgb(m2_ref, w2, h2, (fx2 + nx * 0.85).clamp(0.0, (w2 - 1) as f32), (fy2 + ny * 0.85).clamp(0.0, (h2 - 1) as f32))[0];
                         let ca_b = sample_bilinear_rgb(m2_ref, w2, h2, (fx2 - nx * 0.85).clamp(0.0, (w2 - 1) as f32), (fy2 - ny * 0.85).clamp(0.0, (h2 - 1) as f32))[2];
                         let p = &mut h_chunk[row + x];
-                        p[0] += b1[0] * 0.28 + (b2[0] * 0.72 + ca_r * 0.28) * 0.36 + b3[0] * 0.34;
-                        p[1] += b1[1] * 0.28 + b2[1] * 0.36 + b3[1] * 0.34;
-                        p[2] += b1[2] * 0.28 + (b2[2] * 0.72 + ca_b * 0.28) * 0.36 + b3[2] * 0.34;
+                        p[0] += b1[0] * 0.24 + (b2[0] * 0.72 + ca_r * 0.28) * 0.30 + b3[0] * 0.28 + b4[0] * 0.26;
+                        p[1] += b1[1] * 0.24 + b2[1] * 0.30 + b3[1] * 0.28 + b4[1] * 0.26;
+                        p[2] += b1[2] * 0.24 + (b2[2] * 0.72 + ca_b * 0.28) * 0.30 + b3[2] * 0.28 + b4[2] * 0.26;
                     }
                 }
             });
@@ -396,12 +404,11 @@ pub(super) fn apply_volumetric_light_glow(
                             let dx = (xf - lx) * inv_rad;
                             let dy = (y - ly_s) * inv_rad;
                             let d2 = dx * dx + dy * dy;
-                            if d2 > 2.2 { continue; }
-                            // Radial falloff + subtle angular shaft modulation
-                            let ang = dy.atan2(dx);
-                            let shafts = 0.78 + 0.22 * (ang * 7.0).sin().abs();
+                            if d2 >= 2.2 { continue; }
+                            // Smooth windowed radial falloff (zero circular cutoff banding in dark void!)
+                            let win = (1.0 - d2 * (1.0 / 2.2)).max(0.0);
                             let occ = if zbuf < lz { 0.35 } else { 1.0 };
-                            let g = (1.0 / (1.0 + d2 * 9.5) - 0.045).max(0.0) * lstr * dens * shafts * occ;
+                            let g = (1.0 / (1.0 + d2 * 10.0)) * win * win * lstr * dens * occ;
                             add[0] += lcol[0] * g;
                             add[1] += lcol[1] * g;
                             add[2] += lcol[2] * g;

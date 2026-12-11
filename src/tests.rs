@@ -261,10 +261,13 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
 
     #[test]
     fn test_server_query_utf8_and_mcp_rpc() {
-        let (path, qs) = crate::server::parse_query("/api/state?q=caf%C3%A9+3D&res=512");
-        assert_eq!(path, "/api/state");
-        assert_eq!(qs[0], ("q".into(), "café 3D".into()));
-        assert_eq!(qs[1], ("res".into(), "512".into()));
+        #[cfg(feature = "web-ui")]
+        {
+            let (path, qs) = crate::server::parse_query("/api/state?q=caf%C3%A9+3D&res=512");
+            assert_eq!(path, "/api/state");
+            assert_eq!(qs[0], ("q".into(), "café 3D".into()));
+            assert_eq!(qs[1], ("res".into(), "512".into()));
+        }
 
         let mut eng = SceneEngine::empty();
         // Parse error -> -32700
@@ -989,11 +992,14 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
     #[test]
     fn test_audit_fixes_security_gltf_roblox_anim_and_ui_widgets() {
         // 1. CORS loopback origin boundary check
-        assert!(crate::server::is_loopback_origin("http://127.0.0.1:3131"));
-        assert!(crate::server::is_loopback_origin("http://localhost:3131"));
-        assert!(crate::server::is_loopback_origin("http://[::1]:3131"));
-        assert!(!crate::server::is_loopback_origin("http://localhost.evil.com"));
-        assert!(!crate::server::is_loopback_origin("http://127.0.0.1.attacker.tld"));
+        #[cfg(feature = "web-ui")]
+        {
+            assert!(crate::server::is_loopback_origin("http://127.0.0.1:3131"));
+            assert!(crate::server::is_loopback_origin("http://localhost:3131"));
+            assert!(crate::server::is_loopback_origin("http://[::1]:3131"));
+            assert!(!crate::server::is_loopback_origin("http://localhost.evil.com"));
+            assert!(!crate::server::is_loopback_origin("http://127.0.0.1.attacker.tld"));
+        }
 
         // 2. glTF parent hierarchy, raw R15 bone names & skipping non-TRS tracks
         let mut eng = SceneEngine::empty();

@@ -1,4 +1,4 @@
-#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test), feature = "web-ui"), windows_subsystem = "windows")]
 #![recursion_limit = "256"]
 
 mod anim;
@@ -18,6 +18,7 @@ mod rig;
 mod roblox_cloud;
 mod scene;
 mod sdf;
+#[cfg(feature = "web-ui")]
 mod server;
 mod textures;
 mod ui_maker;
@@ -111,6 +112,7 @@ fn export_by_ext(
     engine: &SceneEngine,
     out_path: &str,
     res: u32,
+    h_opt: Option<u32>,
     sheet: bool,
     pathtrace: bool,
     samples: u32,
@@ -124,7 +126,7 @@ fn export_by_ext(
         .unwrap_or("glb")
         .to_lowercase();
     let res = res.clamp(64, 3840);
-    let h = (res * 3 / 4).max(64).clamp(64, 2160);
+    let h = h_opt.unwrap_or(res * 3 / 4).max(64).clamp(64, 2160);
     mcp_roblox::ensure_parent_dir(out_path);
     match ext.as_str() {
         "obj" => {
@@ -180,11 +182,15 @@ fn export_by_ext(
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("ui");
+    #[cfg(feature = "web-ui")]
+    let default_cmd = "ui";
+    #[cfg(not(feature = "web-ui"))]
+    let default_cmd = "help";
+    let cmd = args.get(1).map(|s| s.as_str()).unwrap_or(default_cmd);
 
-    // Windows: GUI subsystem prevents black CMD window on double-click;
+    // Windows: GUI subsystem prevents black CMD window on double-click (web-ui builds only);
     // attach parent console cleanly when invoked with CLI commands from a terminal.
-    #[cfg(all(windows, not(test)))]
+    #[cfg(all(windows, not(test), feature = "web-ui"))]
     if args.len() > 1 && cmd != "ui" {
         extern "system" {
             fn AttachConsole(dw_process_id: u32) -> i32;
@@ -208,35 +214,43 @@ fn main() {
             }
         }
         "ui" => {
-            let mut port = 3131u16;
-            let mut open_app = true;
-            let mut in_file: Option<String> = None;
-            let mut i = 2;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--port" | "-p" => { i += 1; if let Some(p) = args.get(i) { port = p.parse().unwrap_or(3131); } }
-                    "--no-open" => open_app = false,
-                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
-                    _ => {}
-                }
-                i += 1;
-            }
-            let mut engine = SceneEngine::default();
-            if let Some(path) = in_file {
-                match fs::read_to_string(&path) {
-                    Ok(dsl) => {
-                        engine = SceneEngine::empty();
-                        engine.exec(&dsl);
-                    }
-                    Err(e) => {
-                        eprintln!("Failed reading {}: {}", path, e);
-                        process::exit(1);
-                    }
-                }
-            }
-            if let Err(e) = server::run_server(port, engine, open_app) {
-                eprintln!("Server error: {}", e);
+            #[cfg(not(feature = "web-ui"))]
+            {
+                eprintln!("MeshForge built in headless-only mode (rebuild with `--features web-ui` to enable HTTP Studio UI).");
                 process::exit(1);
+            }
+            #[cfg(feature = "web-ui")]
+            {
+                let mut port = 3131u16;
+                let mut open_app = true;
+                let mut in_file: Option<String> = None;
+                let mut i = 2;
+                while i < args.len() {
+                    match args[i].as_str() {
+                        "--port" | "-p" => { i += 1; if let Some(p) = args.get(i) { port = p.parse().unwrap_or(3131); } }
+                        "--no-open" => open_app = false,
+                        "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                let mut engine = SceneEngine::default();
+                if let Some(path) = in_file {
+                    match fs::read_to_string(&path) {
+                        Ok(dsl) => {
+                            engine = SceneEngine::empty();
+                            engine.exec(&dsl);
+                        }
+                        Err(e) => {
+                            eprintln!("Failed reading {}: {}", path, e);
+                            process::exit(1);
+                        }
+                    }
+                }
+                if let Err(e) = server::run_server(port, engine, open_app) {
+                    eprintln!("Server error: {}", e);
+                    process::exit(1);
+                }
             }
         }
         "exec" => {
@@ -244,6 +258,8 @@ fn main() {
             let mut in_file: Option<String> = None;
             let mut out_files: Vec<String> = Vec::new();
             let mut res_opt: Option<u32> = None;
+            let mut h_opt: Option<u32> = None;
+            let mut square = false;
             let mut quality = "draft".to_string();
             let mut sheet = false;
             let mut pt = false;
@@ -256,6 +272,8 @@ fn main() {
                     "-i" => { i += 1; in_file = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_files.push(o.clone()); } }
                     "--res" => { i += 1; if let Some(r) = args.get(i) { res_opt = r.parse().ok(); } }
+                    "--height" | "--h" => { i += 1; if let Some(hv) = args.get(i) { h_opt = hv.parse().ok(); } }
+                    "--square" | "--1x1" => square = true,
                     "--quality" | "-q" => { i += 1; if let Some(q) = args.get(i) { quality = q.clone(); } }
                     "--sheet" => sheet = true,
                     "--pathtrace" | "--pt" | "--cycles" => pt = true,
@@ -284,7 +302,8 @@ fn main() {
             }
             println!("{}", engine.summarize());
             for out in out_files {
-                match export_by_ext(&engine, &out, res, sheet, use_pt, samples, min_tex, sh_res, alpha) {
+                let eff_h = if square { Some(res) } else { h_opt };
+                match export_by_ext(&engine, &out, res, eff_h, sheet, use_pt, samples, min_tex, sh_res, alpha) {
                     Ok(n) => println!("EXPORTED {} ({} bytes)", out, n),
                     Err(e) => { eprintln!("Export {} failed: {}", out, e); process::exit(1); }
                 }
@@ -423,6 +442,8 @@ fn main() {
             let mut in_file: Option<String> = None;
             let mut out_file = "render.png".to_string();
             let mut res_opt: Option<u32> = None;
+            let mut h_opt: Option<u32> = None;
+            let mut square = false;
             let mut quality = "draft".to_string();
             let mut sheet = false;
             let mut pt = false;
@@ -436,6 +457,8 @@ fn main() {
                     "-i" => { i += 1; in_file = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_file = o.clone(); } }
                     "--res" => { i += 1; if let Some(r) = args.get(i) { res_opt = r.parse().ok(); } }
+                    "--height" | "--h" => { i += 1; if let Some(hv) = args.get(i) { h_opt = hv.parse().ok(); } }
+                    "--square" | "--1x1" => square = true,
                     "--quality" | "-q" => { i += 1; if let Some(q) = args.get(i) { quality = q.clone(); } }
                     "--sheet" => sheet = true,
                     "--pathtrace" | "--pt" | "--cycles" => pt = true,
@@ -449,7 +472,7 @@ fn main() {
             }
             let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt || alpha, spp_opt);
             let res = res.clamp(64, 3840);
-            let h = (res * 3 / 4).max(64).clamp(64, 2160);
+            let h = if square { res } else { h_opt.unwrap_or(res * 3 / 4) }.max(64).clamp(64, 2160);
             let mut engine = SceneEngine::default();
             if let Some(path) = in_file {
                 engine = SceneEngine::empty();

@@ -6,6 +6,9 @@ description: >-
   Principled BSDF material tuning, and preset authoring. Use when building 3D assets or presets.
 ---
 
+# Pormpt para mejorar el programa
+# revisando el proyecto que herramientas meterias para que te sea mas sencillo crear ui # crear vfx animaciones o modelos 3d que herramientas tienen otras aplicaciones uqe # # nosotros no tenemos y son muy importantes etc busca cuellos de botella de la app busca # muchos has un estudio grande plan y busca que mejoras le podriamos hacer muchas # mejoras y que solucionar y eso para que consuma poco sea sencillo de usar para la ia y # se haga AAA juegos
+
 # MeshForge 3D Modeling & Micro-DSL Playbook
 
 ## Choosing the Right Modeling Primitive
@@ -15,7 +18,8 @@ Never stack raw sharp `box` primitives for realistic or stylized assets:
 - **Organic / Cartoon / Characters / Trees / Rocks**: Use `sdf "shape|s+k:shape|..." res` (Surface Nets with smooth-union `s+k` and smooth-subtract `s-k`).
 - **Curved Horns / Tails / Digitigrade Limbs / Wing Spars / Tentacles / Organic Branches**: Use `spline "x0,y0,z0,r0|x1,y1,z1,r1|..." [rseg]` (parallel-transport Catmull-Rom variable-radius tapered 3D tube with sealed caps — ZERO elbow seams, ZERO floating flat cone bases!).
 - **Cables / Handles / Pipes**: Use `tube "x0,y0,z0;x1,y1,z1;..." r seg` (constant radius).
-- **Voxel / Crystal Sculptures**: Sculpt clean silhouette with `spline`/`extrude`, unify onto ONE world voxel grid via `join hero d_* m=mat`, then run `mod hero voxelize:0.068,0.18,23` (face-culled unit-UV cubes + uniform floating 3D spark fragments!) + `tex=voxcube:#78ffff,#020f52,s=1,b=0.3` (per-edge emissive crystal bevels) + `env void` (pure velvety obsidian backdrop for neon/crystal contrast).
+- **Voxel / Crystal Sculptures & AAA Voxel VFX**: Sculpt characters/props cleanly and unify onto ONE world voxel grid with `vox_merge <out> <pat> cell=0.05 ao=0.56 jitter=0.03 solid=1` (true 4-corner voxel AO + greedy meshing). For AAA voxel anime/magic VFX in 1 line each, use `vfx_vox_orb` (concentric porous HDR voxel sphere + orbiting motes/frames), `vfx_vox_spiral` (3D volumetric voxel energy ribbon swirl), `vfx_vox_plume` (turbulent erupting voxel fire/energy plume), `vfx_vox_debris` (floating fractured multi-voxel rock slabs), plus `emitter ... orient=cube|frame|vel pull=.. drag=.. curve=pop c3=#..` and `env void_purple` (pitch-dark violet void with zero studio floor).
+- **Bottleneck-First Rule for Reference Images**: When recreating a reference photo, never brute-force hundreds of manual boxes — audit what primitive/shader/VFX tool is missing, implement it cleanly in Rust first, then iterate with headless side-by-side Visual QA until the result matches the reference at AAA level.
 - **Precision Cutouts / Bores / Holes**: Use `bool sub <target> <cutter>` on clean `box`/`cyl` meshes, then frame cavities with `torus`/`rcyl` collars.
 - **Layout Without Math Errors**: Always use `palette <cyber|fantasy|scifi|gold_royal|dark_souls|pastel>` (6 coordinated PBR materials), `snap <A> to <B> <top|bottom|left|right|front|back|center> [gap=0]`, `mirror_obj <src> <dst> [x]`, `ring_array <src> <N> [r=1.5]`, `ground <id|all>`, `stack <top> on <base> [gap]`, `align <id> <tgt> xz`, `fit <id> w,h,d`, `scatter <src> on <surf> N seed smin,smax`, `forge <sword|gun|shield|tower|tree> [seed=42 style=fantasy]`, and finish with `cam auto [hero|front|side|top|icon]`.
 
