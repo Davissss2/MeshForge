@@ -1,7 +1,9 @@
 mod eval;
 mod noise;
+mod prep_vfx;
 mod templates;
 
+pub use prep_vfx::{run_prep_vfx, PrepVfxOptions};
 pub use templates::vfx_template_stack;
 use eval::{eval_bolt_row, eval_prepared_pixel, prepare_vfx_layers, srgb_lut, tonemap_u8_lut, BoltRowCache, PreparedVfxLayer, VfxPattern};
 

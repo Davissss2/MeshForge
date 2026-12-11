@@ -585,7 +585,8 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
     let srad = if shadow_tris.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
     let shadow_map = build_shadow_map(&shadow_tris, key_dir, scenter, srad, shadow_res);
     let floor_y = if shadow_tris.is_empty() { 0.0 } else { bmin.y.min(0.0) };
-    let env = RenderEnv::from_name(engine.state.env.as_str());
+    let mut env = RenderEnv::from_name(engine.state.env.as_str());
+    env.stud_grid_step = 2.0 / engine.studs_scale();
     let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty() && !env.is_white;
 
     PreparedRenderScene {
@@ -987,7 +988,7 @@ pub fn render_anim_spritesheet_png(
 }
 
 fn glyph_3x5(ch: char) -> [u8; 5] {
-    match ch {
+    match ch.to_ascii_uppercase() {
         '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
         '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
         '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
@@ -998,15 +999,41 @@ fn glyph_3x5(ch: char) -> [u8; 5] {
         '7' => [0b111, 0b001, 0b010, 0b010, 0b010],
         '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
         '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
-        '.' => [0b000, 0b000, 0b000, 0b000, 0b010],
-        's' | 'S' => [0b111, 0b100, 0b111, 0b001, 0b111],
-        '#' => [0b101, 0b111, 0b101, 0b111, 0b101],
+        'A' => [0b010, 0b101, 0b111, 0b101, 0b101],
+        'B' => [0b110, 0b101, 0b110, 0b101, 0b110],
+        'C' => [0b111, 0b100, 0b100, 0b100, 0b111],
+        'D' => [0b110, 0b101, 0b101, 0b101, 0b110],
+        'E' => [0b111, 0b100, 0b110, 0b100, 0b111],
         'F' => [0b111, 0b100, 0b110, 0b100, 0b100],
-        'X' => [0b101, 0b101, 0b010, 0b101, 0b101],
+        'G' => [0b111, 0b100, 0b101, 0b101, 0b111],
         'H' => [0b101, 0b101, 0b111, 0b101, 0b101],
         'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
-        'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
+        'J' => [0b001, 0b001, 0b001, 0b101, 0b111],
         'K' => [0b101, 0b110, 0b100, 0b110, 0b101],
+        'L' => [0b100, 0b100, 0b100, 0b100, 0b111],
+        'M' => [0b101, 0b111, 0b111, 0b101, 0b101],
+        'N' => [0b111, 0b101, 0b101, 0b101, 0b101],
+        'O' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        'P' => [0b111, 0b101, 0b111, 0b100, 0b100],
+        'Q' => [0b111, 0b101, 0b101, 0b111, 0b001],
+        'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
+        'S' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
+        'U' => [0b101, 0b101, 0b101, 0b101, 0b111],
+        'V' => [0b101, 0b101, 0b101, 0b101, 0b010],
+        'W' => [0b101, 0b101, 0b111, 0b111, 0b101],
+        'X' => [0b101, 0b101, 0b010, 0b101, 0b101],
+        'Y' => [0b101, 0b101, 0b010, 0b010, 0b010],
+        'Z' => [0b111, 0b001, 0b010, 0b100, 0b111],
+        '.' => [0b000, 0b000, 0b000, 0b000, 0b010],
+        ':' => [0b000, 0b010, 0b000, 0b010, 0b000],
+        '=' => [0b000, 0b111, 0b000, 0b111, 0b000],
+        '/' => [0b001, 0b001, 0b010, 0b100, 0b100],
+        '-' => [0b000, 0b000, 0b111, 0b000, 0b000],
+        '+' => [0b000, 0b010, 0b111, 0b010, 0b000],
+        '_' => [0b000, 0b000, 0b000, 0b000, 0b111],
+        '#' => [0b101, 0b111, 0b101, 0b111, 0b101],
+        '!' => [0b010, 0b010, 0b010, 0b000, 0b010],
         '[' => [0b110, 0b100, 0b100, 0b100, 0b110],
         ']' => [0b011, 0b001, 0b001, 0b001, 0b011],
         _ => [0; 5],
@@ -1066,6 +1093,7 @@ pub struct FilmstripOptions {
     pub dual_view: bool,
     pub bg: Option<String>,
     pub grid: bool,
+    pub ref_image: Option<String>, // Optional reference PNG/JPG/WebP placed in cell 0 labeled [REF]
 }
 
 impl Default for FilmstripOptions {
@@ -1080,6 +1108,7 @@ impl Default for FilmstripOptions {
             dual_view: false,
             bg: None,
             grid: false,
+            ref_image: None,
         }
     }
 }
@@ -1106,33 +1135,58 @@ pub(super) fn apply_preview_env(snap: &mut SceneEngine, bg: Option<&str>, force_
     };
 }
 
-/// Compute global timeline AABB across key moments so auto_bounds / side / hero_3q never clip long beams/projectiles!
+/// Compute timeline camera bounds: `hero_3q`/`front` prioritize character + nearby active VFX
+/// (ignoring hidden opacity<=0.01 VFX and clamping long beams so character never shrinks tiny),
+/// while `auto_bounds`/`side` frame all active geometry across the timeline.
 pub(super) fn compute_timeline_camera(engine: &SceneEngine, mode: &str, sample_times: &[f32]) -> Option<(Vec3, Vec3, f32)> {
     let m = mode.to_lowercase();
     if m.is_empty() || m == "current" {
         return None;
     }
-    let mut mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
-    let mut mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+    let mut all_mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+    let mut all_mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+    let mut char_mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+    let mut char_mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+    let bound_ids: std::collections::HashSet<&str> = engine.state.rigs.values()
+        .flat_map(|r| r.bindings.iter().map(|s| s.as_str()))
+        .collect();
+
     for &t in sample_times {
         for (o, mesh, wm) in engine.build_all_meshes_at(t) {
             if o.is_ref || o.kind == "plane" || o.kind == "floor" || o.kind == "terrain" { continue; }
+            if let Some(mt) = engine.state.materials.get(&o.material) {
+                if engine.resolved_object_mat_at(o, mt, t).2 <= 0.01 { continue; }
+            }
+            let is_vfx = o.kind.starts_with("vfx_") || matches!(o.kind.as_str(), "slash" | "dome" | "beam" | "disc" | "orb" | "ribbon" | "ribbon_curve");
+            let is_char = !is_vfx && (o.rig_attach.is_some() || bound_ids.contains(o.id.as_str()));
             for &p in &mesh.positions {
                 let wp = wm.transform_point(Vec3::from_arr(p));
-                mn = mn.min(wp);
-                mx = mx.max(wp);
+                all_mn = all_mn.min(wp);
+                all_mx = all_mx.max(wp);
+                if is_char {
+                    char_mn = char_mn.min(wp);
+                    char_mx = char_mx.max(wp);
+                }
             }
         }
     }
-    if !mn.x.is_finite() {
-        mn = Vec3::new(-0.8, 0.0, -0.8);
-        mx = Vec3::new(0.8, 1.8, 0.8);
-    }
+    let (mn, mx) = if matches!(m.as_str(), "hero_3q" | "front") && char_mn.x.is_finite() {
+        let cc = (char_mn + char_mx) * 0.5;
+        let cr = ((char_mx - char_mn).len() * 0.5).max(0.85);
+        let pad = Vec3::new(cr * 2.2, cr * 1.9, cr * 2.2);
+        let clamped_mn = if all_mn.x.is_finite() { all_mn.max(cc - pad) } else { char_mn };
+        let clamped_mx = if all_mx.x.is_finite() { all_mx.min(cc + pad) } else { char_mx };
+        (char_mn.min(clamped_mn), char_mx.max(clamped_mx))
+    } else if all_mn.x.is_finite() {
+        (all_mn, all_mx)
+    } else {
+        (Vec3::new(-0.8, 0.0, -0.8), Vec3::new(0.8, 1.8, 0.8))
+    };
     let center = (mn + mx) * 0.5;
     let sz = mx - mn;
     let rad = (sz.len() * 0.5).max(0.9);
     let fov = 42.0f32;
-    let dist = (rad / (fov * 0.5).to_radians().tan()) * 1.18;
+    let dist = (rad / (fov * 0.5).to_radians().tan()) * 1.15;
     let (eye, tgt) = match m.as_str() {
         "side" => (center + Vec3::new(dist * 1.05, sz.y * 0.18 + 0.35, 0.0), center),
         "front" => (center + Vec3::new(0.0, sz.y * 0.12 + 0.25, dist * 1.05), center),
@@ -1208,10 +1262,35 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
     let fps = engine.state.timeline.fps.clamp(12.0, 60.0);
     let shutter_dt = (0.45 / fps).min(dur * 0.12);
 
-    let dual = opts.dual_view && rows >= 2;
-    let unique_count = if dual { cols } else { total };
+    let ref_tile: Option<Vec<u8>> = opts.ref_image.as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|bytes| crate::ui_maker::decode_image_rgba(&bytes))
+        .map(|(rw, rh, rgba)| {
+            let mut out = vec![14u8; cell * cell * 4];
+            for px in out.chunks_exact_mut(4) { px[3] = 255; }
+            let scale = (cell as f32 / rw.max(1) as f32).min(cell as f32 / rh.max(1) as f32);
+            let dw = ((rw as f32 * scale).round() as usize).clamp(1, cell);
+            let dh = ((rh as f32 * scale).round() as usize).clamp(1, cell);
+            let ox = (cell - dw) / 2;
+            let oy = (cell - dh) / 2;
+            for y in 0..dh {
+                let sy = ((y as f32 / dh as f32) * rh as f32).min((rh - 1) as f32) as usize;
+                for x in 0..dw {
+                    let sx = ((x as f32 / dw as f32) * rw as f32).min((rw - 1) as f32) as usize;
+                    let si = (sy * rw as usize + sx) * 4;
+                    let di = ((oy + y) * cell + (ox + x)) * 4;
+                    out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
+                }
+            }
+            out
+        });
+
+    let dual = opts.dual_view && rows >= 2 && ref_tile.is_none();
+    let render_slots = if ref_tile.is_some() { total.saturating_sub(1).max(1) } else { total };
+    let unique_count = if dual { cols } else { render_slots };
     let base_times = build_filmstrip_timestamps(engine, unique_count, opts.include_markers);
-    let mut tile_times: Vec<(f32, &str)> = Vec::with_capacity(total);
+    let mut tile_times: Vec<(f32, &str)> = Vec::with_capacity(render_slots);
     if dual {
         let top_cam = if opts.camera == "current" { "hero_3q" } else { opts.camera.as_str() };
         let bot_cam = "side";
@@ -1231,16 +1310,16 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
     let cam_side = if dual { compute_timeline_camera(engine, "side", &base_times) } else { None };
     let show_grid = opts.grid || opts.camera != "current" || dual || has_scene_vfx(engine);
 
-    let tiles: std::sync::Mutex<Vec<Option<(f32, String, Vec<u8>)>>> = std::sync::Mutex::new((0..total).map(|_| None).collect());
+    let tiles: std::sync::Mutex<Vec<Option<(f32, String, Vec<u8>)>>> = std::sync::Mutex::new((0..render_slots).map(|_| None).collect());
     let next_i = std::sync::atomic::AtomicUsize::new(0);
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, total.min(12));
+    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, render_slots.min(12));
     let tt_ref = &tile_times;
     let bg_ref = opts.bg.as_deref();
     thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| loop {
                 let idx = next_i.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if idx >= total { break; }
+                if idx >= render_slots { break; }
                 let (t, cam_mode) = tt_ref[idx];
                 let mut snap = engine.snapshot_for_read();
                 apply_preview_env(&mut snap, bg_ref, show_grid);
@@ -1276,9 +1355,22 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
     let step_dt = dur / unique_count.max(1) as f32;
     let clip_opt = engine.active_clip();
     let built = tiles.into_inner().unwrap_or_default();
+    let slot_offset = if let Some(ref rt) = ref_tile {
+        for y in 0..cell {
+            let src = y * cell * 4;
+            let dst = y * full_w * 4;
+            full[dst..dst + cell * 4].copy_from_slice(&rt[src..src + cell * 4]);
+        }
+        draw_filmstrip_badge(&mut full, full_w, full_h, 6, 6, "REF", [255, 215, 70]);
+        1usize
+    } else {
+        0usize
+    };
     for (idx, item) in built.into_iter().enumerate() {
         let Some((t, view_lbl, mut tile)) = item else { continue; };
-        let (gx, gy) = (idx % cols, idx / cols);
+        let cell_idx = idx + slot_offset;
+        if cell_idx >= total { break; }
+        let (gx, gy) = (cell_idx % cols, cell_idx / cols);
         let (ox, oy) = (gx * cell, gy * cell);
         let mut impact_hit: Option<&str> = None;
         let mut marker_name: Option<String> = None;

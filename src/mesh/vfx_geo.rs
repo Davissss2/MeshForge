@@ -376,6 +376,11 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "vfx_lightning" => super::roblox_vfx_geo::make_vfx_lightning(params, 0.0),
         "vfx_orb" => super::roblox_vfx_geo::make_vfx_orb(params),
         "vfx_burst" => super::roblox_vfx_geo::make_vfx_burst(params, 0.15),
+        "vfx_mesh_slash" => super::vfx_aaa_geo::make_vfx_mesh_slash(params, 0.0),
+        "vfx_vortex_cone" => super::vfx_aaa_geo::make_vfx_vortex_cone(params, 0.0),
+        "vfx_mesh" => super::vfx_aaa_geo::make_vfx_mesh(params, 0.0),
+        "vfx_debris" => super::vfx_aaa_geo::make_vfx_debris(params, 0.25, 0.0),
+        "vfx_ground_crack" => super::vfx_aaa_geo::make_vfx_ground_crack(params, 0.25, 0.0),
         "vfx_ribbon" | "ribbon" => {
             let pts = parse_points_3d(params.first().map(|s| s.as_str()).unwrap_or(""));
             if pts.len() >= 2 {

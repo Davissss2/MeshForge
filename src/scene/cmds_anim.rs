@@ -15,27 +15,33 @@ fn catmull_v3(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
 }
 
 impl SceneEngine {
-    // `hitstop <clipName> <time> <dur> [scale=0.05] | hitstop <clipName> clear`
+    // `hitstop <clipName> <time> <dur> [scale=0.05]` OR shorthand `hitstop <time> [dur=0.06] [scale=0.05]`
     pub(super) fn cmd_hitstop(&mut self, args: &[String]) -> Result<(), String> {
-        let cname = args.first().ok_or("usage: hitstop <clip> <time> <dur> [scale=0.05] | hitstop <clip> clear")?;
+        let first = args.first().ok_or("usage: hitstop [clip] <time> [dur=0.06] [scale=0.05] | hitstop <clip> clear")?;
         if args.get(1).map(|s| s.eq_ignore_ascii_case("clear")).unwrap_or(false) {
-            if let Some(c) = self.state.clips.get_mut(cname) {
+            if let Some(c) = self.state.clips.get_mut(first) {
                 c.hitstops.clear();
             }
             return Ok(());
         }
-        let t: f32 = args.get(1).ok_or("missing time")?.parse().map_err(|_| "invalid hitstop time")?;
-        let dur: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.07);
+        let (cname, arg_off) = if first.parse::<f32>().is_ok() {
+            (self.state.timeline.active_clip.clone(), 0usize)
+        } else {
+            (first.clone(), 1usize)
+        };
+        let t: f32 = args.get(arg_off).ok_or("missing time")?.parse().map_err(|_| "invalid hitstop time")?;
+        let dur: f32 = args.get(arg_off + 1).and_then(|s| s.parse().ok()).unwrap_or(0.06);
         let mut scale = 0.05f32;
-        for tok in args.get(3..).unwrap_or(&[]) {
+        for tok in args.get(arg_off + 2..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
-                if k == "scale" || k == "s" { scale = v.parse().unwrap_or(0.05); }
+                if matches!(k.to_lowercase().as_str(), "scale" | "s" | "speed") { scale = v.parse().unwrap_or(0.05); }
+                else if matches!(k.to_lowercase().as_str(), "dur" | "d") { /* already parsed */ }
             } else if let Ok(v) = tok.parse::<f32>() {
                 scale = v;
             }
         }
         let def_dur = self.state.timeline.duration;
-        let clip = self.state.clips.entry(cname.clone()).or_insert_with(|| AnimClip::new(cname, def_dur));
+        let clip = self.state.clips.entry(cname.clone()).or_insert_with(|| AnimClip::new(&cname, def_dur));
         clip.add_hitstop(t, dur, scale);
         Ok(())
     }

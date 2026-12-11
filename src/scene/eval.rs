@@ -447,9 +447,43 @@ impl SceneEngine {
                 }
                 continue;
             }
+            if matches!(obj.kind.as_str(), "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_mesh")
+                || (obj.kind == "vfx_dome" && obj.params.iter().any(|p| p.starts_with("uv_scroll=") || p.starts_with("r=")))
+            {
+                let m = Arc::new(match obj.kind.as_str() {
+                    "vfx_mesh_slash" => crate::mesh::make_vfx_mesh_slash(&obj.params, t),
+                    "vfx_vortex_cone" => crate::mesh::make_vfx_vortex_cone(&obj.params, t),
+                    "vfx_dome" => crate::mesh::make_vfx_fractured_dome(&obj.params, t),
+                    _ => crate::mesh::make_vfx_mesh(&obj.params, t),
+                });
+                let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
+                out.push((obj, m, wm));
+                continue;
+            }
+            if matches!(obj.kind.as_str(), "vfx_debris" | "vfx_ground_crack") {
+                let t0 = clip.and_then(|c| {
+                    c.tracks.iter().find(|tr| tr.target == obj.id && tr.prop == "opacity")
+                        .and_then(|tr| tr.keys.iter().find(|k| k.value[0] > 0.01).map(|k| k.time))
+                }).unwrap_or(0.0);
+                let m = Arc::new(if obj.kind == "vfx_debris" {
+                    crate::mesh::make_vfx_debris(&obj.params, t, t0)
+                } else {
+                    crate::mesh::make_vfx_ground_crack(&obj.params, t, t0)
+                });
+                let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
+                out.push((obj, m, wm));
+                continue;
+            }
             if obj.kind == "vfx_ring" && obj.params.iter().any(|p| p.starts_with("expand_from=") || p.starts_with("expand_to=")) {
                 let dur = self.state.timeline.duration.max(0.2);
-                let m = Arc::new(crate::mesh::make_vfx_ring_animated(&obj.params, t, dur));
+                let (t0, t1) = clip.and_then(|c| {
+                    c.tracks.iter().find(|tr| tr.target == obj.id && tr.prop == "opacity").map(|tr| {
+                        let s = tr.keys.iter().find(|k| k.value[0] > 0.01).map(|k| k.time).unwrap_or(0.0);
+                        let e = tr.keys.iter().rev().find(|k| k.time > s).map(|k| k.time).unwrap_or(dur);
+                        (s, (e - s).max(0.05))
+                    })
+                }).unwrap_or((0.0, dur));
+                let m = Arc::new(crate::mesh::make_vfx_ring_animated(&obj.params, (t - t0).max(0.0), t1));
                 let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
                 out.push((obj, m, wm));
                 continue;
@@ -799,9 +833,9 @@ impl SceneEngine {
 
 pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~470 tokens)
 Commands separated by `;` or newline. Supports `let x=expr`, `repeat N [i] { ... }` (`$i`, `$t`, `sin/cos/sqrt`), `macro name p1,p2 { ... }` + `call name ...`, wildcard IDs (`set wing_* m=gold`, `del tmp_*`), and relative anchors (`@body.top+0,0.2,0` for top|bottom|left|right|front|back|center).
-Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|quad|pivot|capsule|ico|dodeca|ring|lathe|extrude|tube|spline|spring|loft|sdf|terrain|gear|arch|stairs|text|hair_lock|ribbon_curve|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring|vfx_sphere|vfx_ribbon|vfx_beam|vfx_trail|vfx_lightning|vfx_orb|vfx_burst
-Anime Roblox VFX: `vfx_beam <id> a0=0,1,0 a1=0,1,3 curve0=0.8 curve1=-0.6 w0=0.4 w1=0.05 texture=rbxassetid://... texture_file=p.png tex_speed=2 blend=add|alpha c=#hex`, `vfx_ribbon <id> orbit_speed=4 r=0.7 taper=0.02 texture=... texture_file=...`, `vfx_ring <id> expand_from=0.3 expand_to=4.0 tilt=15,0,0`, `vfx_burst <id> count=32 speed=8 spread=65 velocity_parallel=true flipbook=4x4`, `vfx_trail <id> parent=r6_noob:RightArm|orbit=0.7,1.5,3,0.5`, `vfx_lightning <id> a0=... a1=... w=0.05 jag=0.25 branches=3 flicker=18`, `vfx_orb <id> r=0.35 halo=1.45 parent=r6_noob:RightArm`
-Timeline Superpowers: `import_poses <rig> <clip> '<poses_json>'`, `group @fx id1 id2...`, `key <id|pat|@group> <pos|rot|scale|width|opacity|color|intensity> <t> <v> [ease=quad_in|expo_out|back_out|step|smooth]`, `cam_fov <t> <fov> [dur]`, `sfx <t> <name>`, `event <clip> <t> impact_frame #ffffff 0.065`
+Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|quad|pivot|capsule|ico|dodeca|ring|lathe|extrude|tube|spline|spring|loft|sdf|terrain|gear|arch|stairs|text|hair_lock|ribbon_curve|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring|vfx_sphere|vfx_ribbon|vfx_beam|vfx_trail|vfx_lightning|vfx_orb|vfx_burst|vfx_mesh|vfx_mesh_slash|vfx_vortex_cone|vfx_debris|vfx_ground_crack
+Anime Roblox VFX: `vfx_beam <id> a0=0,1,0 a1=0,1,3 curve0=0.8 curve1=-0.6 w0=0.4 w1=0.05 texture=rbxassetid://... texture_file=p.png tex_speed=2 blend=add|alpha c=#hex`, `vfx_ribbon <id> orbit_speed=4 r=0.7 taper=0.02 texture=...`, `vfx_ring <id> expand_from=0.3 expand_to=4.0 tilt=15,0,0`, `vfx_burst <id> count=32 speed=8 spread=65 velocity_parallel=true flipbook=4x4`, `vfx_mesh_slash|vfx_vortex_cone|vfx_dome <id> r=1.5 uv_scroll=2`, `vfx_debris <id> count=10 speed=4`, `vfx_ground_crack <id> r=2.2`, `fx_anime charge_orb|mach_beam|domain_horizon|spatial_tear|black_flash|slash_combo [prefix c1=#... c2=#... scale=1 t_fire=0.42 parent=@r6:RightHand]`
+Timeline & Units: `units studs|meters`, `preset roblox_r6_studs` (auto sockets `@r6:RightHand|LeftHand|Chest|Head|Feet`), `scene_save|scene_load path.mf`, `import_poses <rig> <clip> '<poses_json>'`, `group @fx id1 id2...`, `key <id|pat|@group> <pos|rot|scale|width|opacity|color|intensity> <t> <v> [ease=quad_in|expo_out|back_out|step]`, `cam_fov <t> <fov> [dur]`, `hitstop <t> [dur=0.06] [scale=0.05]`, `sfx <t> <name>`, `event <clip> <t> impact_frame #ffffff 0.065`
 Orientation: +Y up, +Z front in MeshForge (auto-flipped to Roblox -Z front on export). torus/ring/vfx_ring spawn horizontal in XZ plane (r=90,0,0 for vertical).
 Ref Guide: `ref_rig roblox_r6|roblox_r15|clear|fit` loads semi-transparent non-exportable R6/R15 body guide & reports exact Roblox `offsetCF` relative to Head/Torso/Arms.
 Anime Hair/Ribbon: `hair_lock <id> "x0,y0,z0;x1,y1,z1;..." [w=0.14 t=0.07 sec=diamond|star|blade|tri tip=0.05 segs=16]`, `ribbon_curve <id> "pts..." [w=0.25 twist=0 taper=1]`

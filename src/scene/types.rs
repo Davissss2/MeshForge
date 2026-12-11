@@ -249,6 +249,12 @@ pub struct SceneState {
     pub fog: Option<FogDef>,
     #[serde(default)]
     pub groups: BTreeMap<String, Vec<String>>,
+    #[serde(default = "default_units")]
+    pub units: String, // "meters" (default, x3.57 on Roblox export) | "studs" (1:1 Roblox studs)
+}
+
+fn default_units() -> String {
+    "meters".into()
 }
 
 impl Default for SceneState {
@@ -298,6 +304,7 @@ impl Default for SceneState {
             emitters: Vec::new(),
             fog: None,
             groups: BTreeMap::new(),
+            units: "meters".into(),
         }
     }
 }

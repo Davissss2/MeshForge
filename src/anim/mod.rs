@@ -46,8 +46,13 @@ impl AnimTrack {
             if t >= k0.time && t <= k1.time {
                 let dt = (k1.time - k0.time).max(1e-6);
                 let u = ((t - k0.time) / dt).clamp(0.0, 1.0);
+                let eff_ease = if k0.ease.eq_ignore_ascii_case("smooth") && !k1.ease.eq_ignore_ascii_case("smooth") {
+                    k1.ease.as_str()
+                } else {
+                    k0.ease.as_str()
+                };
                 // Continuous C1 Catmull-Rom spline for fluid natural motion
-                if n >= 3 && matches!(k0.ease.to_lowercase().as_str(), "smooth" | "spline" | "cubic") {
+                if n >= 3 && matches!(eff_ease.to_lowercase().as_str(), "smooth" | "spline" | "cubic") {
                     let p0 = if i > 0 {
                         self.keys[i - 1].value
                     } else if is_loop && n >= 3 {
@@ -78,7 +83,7 @@ impl AnimTrack {
                         cr(p0[2], p1[2], p2[2], p3[2]),
                     ];
                 }
-                let e = eval_ease(&k0.ease, u);
+                let e = eval_ease(eff_ease, u);
                 return [
                     lerp_f32(k0.value[0], k1.value[0], e),
                     lerp_f32(k0.value[1], k1.value[1], e),

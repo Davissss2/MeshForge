@@ -18,8 +18,6 @@ use super::roblox_anim::{
 };
 use super::roblox_skill_runtime::SKILL_RUNTIME_LUAU;
 
-const METERS_TO_STUDS: f32 = 3.57;
-
 #[derive(Clone, Debug)]
 pub struct RobloxSkillExportOptions {
     pub skill_name: String,
@@ -29,6 +27,7 @@ pub struct RobloxSkillExportOptions {
     pub data_module_name: Option<String>,
     pub origin_mode: String, // "hrp" (default) | "feet"
     pub textures: HashMap<String, String>,
+    pub meshes: HashMap<String, String>, // obj_id -> rbxassetid:// mesh for vfx_mesh_*
 }
 
 impl Default for RobloxSkillExportOptions {
@@ -41,6 +40,7 @@ impl Default for RobloxSkillExportOptions {
             data_module_name: None,
             origin_mode: "hrp".into(),
             textures: HashMap::new(),
+            meshes: HashMap::new(),
         }
     }
 }
@@ -66,8 +66,8 @@ fn c3_hex(hex: &str) -> String {
     )
 }
 
-fn mf_pos_to_studs(p: [f32; 3]) -> [f32; 3] {
-    [-p[0] * METERS_TO_STUDS, p[1] * METERS_TO_STUDS, -p[2] * METERS_TO_STUDS]
+fn mf_pos_to_studs(p: [f32; 3], u_scale: f32) -> [f32; 3] {
+    [-p[0] * u_scale, p[1] * u_scale, -p[2] * u_scale]
 }
 
 fn param_str<'a>(params: &'a [String], keys: &[&str]) -> Option<&'a str> {
@@ -95,8 +95,8 @@ fn param_v3(params: &[String], keys: &[&str], def: [f32; 3]) -> [f32; 3] {
         .unwrap_or(def)
 }
 
-fn param_v3_studs(params: &[String], keys: &[&str], def: [f32; 3]) -> [f32; 3] {
-    mf_pos_to_studs(param_v3(params, keys, def))
+fn param_v3_studs(params: &[String], keys: &[&str], def: [f32; 3], u_scale: f32) -> [f32; 3] {
+    mf_pos_to_studs(param_v3(params, keys, def), u_scale)
 }
 
 fn resolve_attach_bone(engine: &SceneEngine, obj: &SceneObject) -> (String, [f32; 3]) {
@@ -117,11 +117,11 @@ fn resolve_attach_bone(engine: &SceneEngine, obj: &SceneObject) -> (String, [f32
     (String::new(), [0.0; 3])
 }
 
-fn emit_vec3_track(tr: &AnimTrack, convert_studs: bool) -> String {
+fn emit_vec3_track(tr: &AnimTrack, u_scale_opt: Option<f32>) -> String {
     let mut s = String::from("{");
     for (i, k) in tr.keys.iter().enumerate() {
         if i > 0 { s.push(','); }
-        let v = if convert_studs { mf_pos_to_studs(k.value) } else { k.value };
+        let v = if let Some(us) = u_scale_opt { mf_pos_to_studs(k.value, us) } else { k.value };
         s.push_str(&format!(
             "{{t={},v=Vector3.new({},{},{}),e={}}}",
             fmt_f(k.time, 3), fmt_f(v[0], 3), fmt_f(v[1], 3), fmt_f(v[2], 3), luau_str(&k.ease)
@@ -280,6 +280,7 @@ fn emit_anim_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions) -> Str
 
 fn emit_vfx_objects_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions) -> String {
     let clip_opt = engine.active_clip();
+    let u_scale = engine.studs_scale();
     let mut out = String::from("{\n");
     for obj in &engine.state.objects {
         if !is_skill_vfx_object(engine, obj) { continue; }
@@ -298,7 +299,7 @@ fn emit_vfx_objects_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions)
         let fb = param_str(&obj.params, &["flipbook"]);
 
         let (attach_bone, sock_off) = resolve_attach_bone(engine, obj);
-        let base_pos = mf_pos_to_studs([obj.pos[0] + sock_off[0], obj.pos[1] + sock_off[1], obj.pos[2] + sock_off[2]]);
+        let base_pos = mf_pos_to_studs([obj.pos[0] + sock_off[0], obj.pos[1] + sock_off[1], obj.pos[2] + sock_off[2]], u_scale);
 
         let mut fields: Vec<String> = vec![
             format!("id={}", luau_str(&obj.id)),
@@ -322,14 +323,36 @@ fn emit_vfx_objects_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions)
         }
 
         // Kind-specific compact attributes
+        let dur_global = engine.state.timeline.duration.max(0.2);
+        let mat_target = format!("mat:{}", obj.material);
+        let find_tr = |props: &[&str]| -> Option<&AnimTrack> {
+            clip_opt.and_then(|c| {
+                c.tracks.iter().find(|t| t.target == obj.id && props.contains(&t.prop.as_str()))
+                    .or_else(|| c.tracks.iter().find(|t| t.target == mat_target && props.contains(&t.prop.as_str())))
+            })
+        };
+        let tr_op = find_tr(&["opacity"]);
+
         match obj.kind.as_str() {
             "vfx_beam" | "vfx_ribbon" => {
-                let a0 = param_v3_studs(&obj.params, &["a0", "from", "start"], [0.0, 0.0, 0.0]);
-                let a1 = param_v3_studs(&obj.params, &["a1", "to", "end"], [0.0, 0.0, 2.4]);
-                let c0 = param_f32(&obj.params, &["curve0", "c0"], if obj.kind == "vfx_ribbon" { 0.4 } else { 0.0 }) * METERS_TO_STUDS;
-                let c1 = param_f32(&obj.params, &["curve1", "c1"], if obj.kind == "vfx_ribbon" { -0.4 } else { 0.0 }) * METERS_TO_STUDS;
-                let w0 = param_f32(&obj.params, &["w0", "width0", "w", "width"], 0.35) * METERS_TO_STUDS;
-                let w1 = param_f32(&obj.params, &["w1", "width1"], 0.05) * METERS_TO_STUDS;
+                let has_explicit_ends = param_str(&obj.params, &["a0", "from", "start"]).is_some()
+                    || param_str(&obj.params, &["a1", "to", "end"]).is_some();
+                let r_m = param_f32(&obj.params, &["r", "rad", "radius"], 0.0);
+                let (a0, a1, c0, c1) = if obj.kind == "vfx_ribbon" && !has_explicit_ends && r_m > 0.01 {
+                    let a0 = mf_pos_to_studs([-r_m, -r_m * 0.35, 0.0], u_scale);
+                    let a1 = mf_pos_to_studs([r_m, r_m * 0.35, 0.0], u_scale);
+                    let c0 = param_f32(&obj.params, &["curve0", "c0"], r_m * 1.45) * u_scale;
+                    let c1 = param_f32(&obj.params, &["curve1", "c1"], -r_m * 1.45) * u_scale;
+                    (a0, a1, c0, c1)
+                } else {
+                    let a0 = param_v3_studs(&obj.params, &["a0", "from", "start"], [0.0, 0.0, 0.0], u_scale);
+                    let a1 = param_v3_studs(&obj.params, &["a1", "to", "end"], [0.0, 0.0, 2.4], u_scale);
+                    let c0 = param_f32(&obj.params, &["curve0", "c0"], if obj.kind == "vfx_ribbon" { 0.4 } else { 0.0 }) * u_scale;
+                    let c1 = param_f32(&obj.params, &["curve1", "c1"], if obj.kind == "vfx_ribbon" { -0.4 } else { 0.0 }) * u_scale;
+                    (a0, a1, c0, c1)
+                };
+                let w0 = param_f32(&obj.params, &["w0", "width0", "w", "width"], 0.35) * u_scale;
+                let w1 = param_f32(&obj.params, &["w1", "width1"], 0.05) * u_scale;
                 let tspd = param_f32(&obj.params, &["tex_speed", "speed"], 1.5);
                 fields.push(format!("a0=Vector3.new({},{},{})", fmt_f(a0[0], 3), fmt_f(a0[1], 3), fmt_f(a0[2], 3)));
                 fields.push(format!("a1=Vector3.new({},{},{})", fmt_f(a1[0], 3), fmt_f(a1[1], 3), fmt_f(a1[2], 3)));
@@ -339,47 +362,87 @@ fn emit_vfx_objects_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions)
                 if obj.kind == "vfx_ribbon" {
                     let ospd = param_f32(&obj.params, &["orbit_speed"], 0.0);
                     let taper = param_f32(&obj.params, &["taper"], 0.15);
+                    if r_m > 0.01 { fields.push(format!("r={}", fmt_f(r_m * u_scale, 3))); }
                     if ospd.abs() > 1e-3 { fields.push(format!("orbit_speed={}", fmt_f(ospd, 2))); }
                     fields.push(format!("taper={}", fmt_f(taper, 3)));
                 }
             }
             "vfx_trail" => {
-                let w0 = param_f32(&obj.params, &["w0", "width0", "w", "width"], 0.35) * METERS_TO_STUDS;
-                let w1 = param_f32(&obj.params, &["w1", "width1"], 0.05) * METERS_TO_STUDS;
+                let w0 = param_f32(&obj.params, &["w0", "width0", "w", "width"], 0.35) * u_scale;
+                let w1 = param_f32(&obj.params, &["w1", "width1"], 0.05) * u_scale;
                 let life = param_f32(&obj.params, &["life", "lifetime"], 0.45);
                 fields.push(format!("w0={},w1={},life={}", fmt_f(w0, 3), fmt_f(w1, 3), fmt_f(life, 3)));
             }
             "vfx_lightning" => {
-                let a0 = param_v3_studs(&obj.params, &["a0", "from", "start"], [0.0, 0.0, 0.0]);
-                let a1 = param_v3_studs(&obj.params, &["a1", "to", "end"], [0.0, 0.0, 2.4]);
-                let w0 = param_f32(&obj.params, &["w0", "width0", "w", "width"], 0.14) * METERS_TO_STUDS;
-                let jag = param_f32(&obj.params, &["jag", "jitter"], 0.22) * METERS_TO_STUDS;
+                let a0 = param_v3_studs(&obj.params, &["a0", "from", "start"], [0.0, 0.0, 0.0], u_scale);
+                let a1 = param_v3_studs(&obj.params, &["a1", "to", "end"], [0.0, 0.0, 2.4], u_scale);
+                let w0 = param_f32(&obj.params, &["w0", "width0", "w", "width"], 0.14) * u_scale;
+                let jag = param_f32(&obj.params, &["jag", "jitter"], 0.22) * u_scale;
                 let flicker = param_f32(&obj.params, &["flicker", "hz"], 16.0);
                 fields.push(format!("a0=Vector3.new({},{},{}),a1=Vector3.new({},{},{})", fmt_f(a0[0], 3), fmt_f(a0[1], 3), fmt_f(a0[2], 3), fmt_f(a1[0], 3), fmt_f(a1[1], 3), fmt_f(a1[2], 3)));
                 fields.push(format!("w0={},jag={},flicker={}", fmt_f(w0, 3), fmt_f(jag, 3), fmt_f(flicker, 1)));
             }
             "vfx_orb" => {
-                let r = param_f32(&obj.params, &["r", "rad", "radius"], 0.42) * METERS_TO_STUDS;
+                let r = param_f32(&obj.params, &["r", "rad", "radius"], 0.42) * u_scale;
                 let halo = param_f32(&obj.params, &["halo", "shell"], 1.42);
                 fields.push(format!("orb_r={},orb_halo={}", fmt_f(r, 3), fmt_f(halo, 3)));
             }
             "vfx_ring" => {
-                let ef = param_f32(&obj.params, &["expand_from", "from_r", "r0"], 0.35) * METERS_TO_STUDS;
-                let et = param_f32(&obj.params, &["expand_to", "to_r", "r1", "r"], 2.2) * METERS_TO_STUDS;
+                let ef = param_f32(&obj.params, &["expand_from", "from_r", "r0"], 0.35) * u_scale;
+                let et = param_f32(&obj.params, &["expand_to", "to_r", "r1", "r"], 2.2) * u_scale;
                 let tilt = param_v3(&obj.params, &["tilt"], [0.0, 0.0, 0.0]);
-                fields.push(format!("expand_from={},expand_to={}", fmt_f(ef, 3), fmt_f(et, 3)));
+                let t0 = param_f32(&obj.params, &["t0", "start"], -1.0);
+                let t0 = if t0 >= 0.0 {
+                    t0
+                } else {
+                    tr_op.and_then(|tr| tr.keys.iter().find(|k| k.value[0] > 0.01).map(|k| k.time)).unwrap_or(0.0)
+                };
+                let t1 = param_f32(&obj.params, &["t1", "end"], -1.0);
+                let t1 = if t1 > t0 {
+                    t1
+                } else {
+                    let p_dur = param_f32(&obj.params, &["dur", "life"], -1.0);
+                    if p_dur > 0.02 {
+                        (t0 + p_dur).min(dur_global)
+                    } else {
+                        tr_op.and_then(|tr| tr.keys.iter().rev().find(|k| k.time > t0).map(|k| k.time))
+                            .unwrap_or(dur_global)
+                    }
+                }.max(t0 + 0.05);
+                fields.push(format!("expand_from={},expand_to={},t0={},t1={}", fmt_f(ef, 3), fmt_f(et, 3), fmt_f(t0, 3), fmt_f(t1, 3)));
                 if tilt.iter().any(|x| x.abs() > 1e-2) {
                     fields.push(format!("tilt=Vector3.new({},{},{})", fmt_f(tilt[0], 1), fmt_f(tilt[1], 1), fmt_f(tilt[2], 1)));
                 }
             }
             "vfx_burst" => {
                 let count = param_f32(&obj.params, &["count", "n"], 24.0).round() as u32;
-                let speed = param_f32(&obj.params, &["speed", "spd"], 4.5) * METERS_TO_STUDS;
+                let speed = param_f32(&obj.params, &["speed", "spd"], 4.5) * u_scale;
                 let spread = param_f32(&obj.params, &["spread", "angle"], 45.0);
                 let life = param_f32(&obj.params, &["life", "lifetime"], 0.45);
-                let w0 = param_f32(&obj.params, &["w0", "size", "w"], 0.25) * METERS_TO_STUDS;
+                let w0 = param_f32(&obj.params, &["w0", "size", "w"], 0.25) * u_scale;
                 let vp = !matches!(param_str(&obj.params, &["velocity_parallel", "vel_par"]), Some("false" | "0"));
                 fields.push(format!("count={},speed={},spread={},life={},w0={},vel_par={}", count, fmt_f(speed, 2), fmt_f(spread, 1), fmt_f(life, 3), fmt_f(w0, 3), vp));
+            }
+            "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_dome" => {
+                let r = param_f32(&obj.params, &["r", "rad", "radius", "r1"], 1.45) * u_scale;
+                let h = param_f32(&obj.params, &["h", "height", "len"], r * 1.4) * u_scale;
+                let uvs = param_f32(&obj.params, &["uv_scroll", "tex_speed", "scroll"], 1.8);
+                let mid = opts.meshes.get(&obj.id).map(|s| s.as_str())
+                    .or_else(|| param_str(&obj.params, &["mesh_id", "mesh"]))
+                    .unwrap_or("");
+                fields.push(format!("r={},h={},uv_scroll={}", fmt_f(r, 3), fmt_f(h, 3), fmt_f(uvs, 2)));
+                if !mid.is_empty() { fields.push(format!("mesh_id={}", luau_str(mid))); }
+            }
+            "vfx_debris" => {
+                let count = param_f32(&obj.params, &["count", "n"], 10.0).round() as u32;
+                let r = param_f32(&obj.params, &["r", "rad", "radius"], 0.65) * u_scale;
+                let speed = param_f32(&obj.params, &["speed", "spd"], 3.6) * u_scale;
+                let sz = param_f32(&obj.params, &["size", "s"], 0.16) * u_scale;
+                fields.push(format!("count={},r={},speed={},size={}", count, fmt_f(r, 2), fmt_f(speed, 2), fmt_f(sz, 2)));
+            }
+            "vfx_ground_crack" => {
+                let r = param_f32(&obj.params, &["r", "rad", "radius"], 2.0) * u_scale;
+                fields.push(format!("r={}", fmt_f(r, 2)));
             }
             _ => {}
         }
@@ -389,26 +452,19 @@ fn emit_vfx_objects_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions)
             if !nums.is_empty() {
                 fields.push(format!(
                     "orbit={{r={},speed={},h={}}}",
-                    fmt_f(nums.first().copied().unwrap_or(0.7) * METERS_TO_STUDS, 3),
+                    fmt_f(nums.first().copied().unwrap_or(0.7) * u_scale, 3),
                     fmt_f(nums.get(2).copied().unwrap_or(3.2), 2),
-                    fmt_f(nums.get(3).copied().unwrap_or(0.5) * METERS_TO_STUDS, 3)
+                    fmt_f(nums.get(3).copied().unwrap_or(0.5) * u_scale, 3)
                 ));
             }
         }
 
-        let mat_target = format!("mat:{}", obj.material);
-        let find_tr = |props: &[&str]| -> Option<&AnimTrack> {
-            clip_opt.and_then(|c| {
-                c.tracks.iter().find(|t| t.target == obj.id && props.contains(&t.prop.as_str()))
-                    .or_else(|| c.tracks.iter().find(|t| t.target == mat_target && props.contains(&t.prop.as_str())))
-            })
-        };
-        if let Some(tr) = find_tr(&["pos"]) { fields.push(format!("k_pos={}", emit_vec3_track(tr, true))); }
-        if let Some(tr) = find_tr(&["rot"]) { fields.push(format!("k_rot={}", emit_vec3_track(tr, false))); }
-        if let Some(tr) = find_tr(&["scale"]) { fields.push(format!("k_scale={}", emit_vec3_track(tr, false))); }
-        if let Some(tr) = find_tr(&["opacity"]) { fields.push(format!("k_opacity={}", emit_scalar_track(tr, 1.0))); }
-        if let Some(tr) = find_tr(&["width"]) { fields.push(format!("k_width={}", emit_scalar_track(tr, METERS_TO_STUDS))); }
-        if let Some(tr) = find_tr(&["color"]) { fields.push(format!("k_color={}", emit_vec3_track(tr, false))); }
+        if let Some(tr) = find_tr(&["pos"]) { fields.push(format!("k_pos={}", emit_vec3_track(tr, Some(u_scale)))); }
+        if let Some(tr) = find_tr(&["rot"]) { fields.push(format!("k_rot={}", emit_vec3_track(tr, None))); }
+        if let Some(tr) = find_tr(&["scale"]) { fields.push(format!("k_scale={}", emit_vec3_track(tr, None))); }
+        if let Some(tr) = tr_op { fields.push(format!("k_opacity={}", emit_scalar_track(tr, 1.0))); }
+        if let Some(tr) = find_tr(&["width"]) { fields.push(format!("k_width={}", emit_scalar_track(tr, u_scale))); }
+        if let Some(tr) = find_tr(&["color"]) { fields.push(format!("k_color={}", emit_vec3_track(tr, None))); }
         if let Some(tr) = find_tr(&["intensity", "emissive"]) { fields.push(format!("k_intensity={}", emit_scalar_track(tr, 1.0))); }
 
         out.push_str(&format!("\t{{{}}},\n", fields.join(",")));
@@ -418,12 +474,13 @@ fn emit_vfx_objects_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions)
 }
 
 fn emit_emitters_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions) -> String {
+    let u_scale = engine.studs_scale();
     let mut out = String::from("{");
     let enabled: Vec<_> = engine.state.emitters.iter().filter(|e| e.enabled).collect();
     if !enabled.is_empty() { out.push('\n'); }
     for em in enabled {
         let attach = em.parent.as_deref().and_then(|p| p.split_once(':').map(|(_, b)| b)).unwrap_or("");
-        let pos = mf_pos_to_studs(em.pos);
+        let pos = mf_pos_to_studs(em.pos, u_scale);
         let raw_tex = em.vfx.as_deref().unwrap_or("");
         let resolved_tex = opts.textures.get(&em.id)
             .or_else(|| opts.textures.get(raw_tex))
@@ -432,8 +489,8 @@ fn emit_emitters_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions) ->
         out.push_str(&format!(
             "\t{{id={},attach={},pos=Vector3.new({},{},{}),count={},interval={},life={},speed={},size0={},size1={},c1={},c2={},blend={},tex={}}},\n",
             luau_str(&em.id), luau_str(attach), fmt_f(pos[0], 3), fmt_f(pos[1], 3), fmt_f(pos[2], 3),
-            em.count, fmt_f(em.interval, 3), fmt_f(em.lifetime, 3), fmt_f(em.speed * METERS_TO_STUDS, 3),
-            fmt_f(em.size_start * METERS_TO_STUDS, 3), fmt_f(em.size_end * METERS_TO_STUDS, 3),
+            em.count, fmt_f(em.interval, 3), fmt_f(em.lifetime, 3), fmt_f(em.speed * u_scale, 3),
+            fmt_f(em.size_start * u_scale, 3), fmt_f(em.size_end * u_scale, 3),
             c3_hex(&em.c1), c3_hex(&em.c2), luau_str(&em.blend), luau_str(resolved_tex)
         ));
     }
@@ -443,11 +500,19 @@ fn emit_emitters_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions) ->
 
 fn emit_events_table(engine: &SceneEngine, dur: f32) -> String {
     let Some(clip) = engine.active_clip() else { return "{}".into(); };
-    if clip.events.is_empty() { return "{}".into(); }
-    let items: Vec<String> = clip.events.iter().map(|ev| {
-        format!("{{t={},name={},arg={}}}", fmt_f(ev.time.clamp(0.0, dur), 3), luau_str(&ev.name), luau_str(&ev.arg))
+    if clip.events.is_empty() && clip.hitstops.is_empty() { return "{}".into(); }
+    let mut items: Vec<(f32, String)> = clip.events.iter().map(|ev| {
+        let t = ev.time.clamp(0.0, dur);
+        (t, format!("{{t={},name={},arg={}}}", fmt_f(t, 3), luau_str(&ev.name), luau_str(&ev.arg)))
     }).collect();
-    format!("{{{}}}", items.join(","))
+    for hs in &clip.hitstops {
+        let t = hs.time.clamp(0.0, dur);
+        let arg = format!("{},{}", fmt_f(hs.dur, 3), fmt_f(hs.scale, 3));
+        items.push((t, format!("{{t={},name=\"hitstop\",arg={}}}", fmt_f(t, 3), luau_str(&arg))));
+    }
+    items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let rows: Vec<String> = items.into_iter().map(|(_, s)| s).collect();
+    format!("{{{}}}", rows.join(","))
 }
 
 #[allow(dead_code)]

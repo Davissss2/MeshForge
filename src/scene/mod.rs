@@ -2,6 +2,7 @@ mod cmds_ai;
 mod cmds_anim;
 mod cmds_forge;
 mod cmds_fx;
+mod cmds_fx_anime;
 mod cmds_geo;
 mod cmds_ref;
 mod cmds_rig;
@@ -155,6 +156,33 @@ impl SceneEngine {
         self.custom_meshes.retain(|k, _| live.contains(k));
     }
 
+    /// Scale multiplier converting scene world units to Roblox studs (`1.0` in `units studs`, `3.57` in meters).
+    pub fn studs_scale(&self) -> f32 {
+        if self.state.units.eq_ignore_ascii_case("studs") { 1.0 } else { 3.57 }
+    }
+
+    pub fn save_project_file(&self, path: &str) -> Result<usize, String> {
+        let json = serde_json::to_string_pretty(&self.state)
+            .map_err(|e| format!("serialize scene failed: {}", e))?;
+        crate::mcp_roblox::write_file_auto(path, &json).map_err(|e| format!("write error: {}", e))?;
+        Ok(json.len())
+    }
+
+    pub fn load_project_file(&mut self, path: &str) -> Result<(), String> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read project '{}': {}", path, e))?;
+        let st: SceneState = serde_json::from_str(&raw)
+            .map_err(|e| format!("invalid .mf project '{}': {}", path, e))?;
+        self.snapshot_for_undo();
+        let next_ver = self.state.version + 1;
+        self.state = st;
+        self.state.version = next_ver;
+        if let Ok(mut cache) = self.mesh_cache.lock() {
+            cache.map.clear();
+        }
+        Ok(())
+    }
+
     pub fn exec(&mut self, script: &str) -> ExecReport {
         let lines: Vec<String> = dsl_macro::expand_dsl(script)
             .into_iter()
@@ -253,8 +281,29 @@ impl SceneEngine {
                 }
                 Ok(())
             }
+            "units" => {
+                let u = tokens.get(1).ok_or("usage: units meters|studs")?.to_lowercase();
+                if u == "studs" || u == "stud" || u == "roblox" {
+                    self.state.units = "studs".into();
+                } else {
+                    self.state.units = "meters".into();
+                }
+                Ok(())
+            }
+            "scene_save" | "save" => {
+                let path = tokens.get(1).ok_or("usage: scene_save <path.mf>")?;
+                self.save_project_file(path)?;
+                Ok(())
+            }
+            "scene_load" => {
+                let path = tokens.get(1).ok_or("usage: scene_load <path.mf>")?;
+                self.load_project_file(path)
+            }
             "preset" | "load" => {
-                let name = tokens.get(1).ok_or("missing preset name")?;
+                let name = tokens.get(1).ok_or("missing preset or project path")?;
+                if cmd == "load" && (name.ends_with(".mf") || name.ends_with(".mforge") || name.ends_with(".json") || std::path::Path::new(name).is_file()) {
+                    return self.load_project_file(name);
+                }
                 let dsl = get_preset_dsl(name).ok_or_else(|| format!("unknown preset '{}'", name))?;
                 for sub in split_statements(dsl) {
                     let s = sub.trim();
@@ -276,12 +325,14 @@ impl SceneEngine {
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "quad" | "empty" | "pivot"
             | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
-            | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" => {
+            | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
+            | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_debris" | "vfx_ground_crack" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
                 }
                 self.cmd_add(&cmd, &tokens[1..])
             }
+            "fx_anime" | "vfx_macro" => self.cmd_fx_anime(&tokens[1..]),
             "group" => {
                 // `group @name id1 id2...` OR `group name id1 id2...` (selection group for key/ops);
                 // falls back to empty pivot if 1 arg or @pos/key=val syntax (`group my_pivot @0,0,0`)
@@ -361,7 +412,7 @@ impl SceneEngine {
             }
             "clip" => self.cmd_clip(&tokens[1..]),
             "clip_blend" | "blend_clips" => self.cmd_clip_blend(&tokens[1..]),
-            "hitstop" | "timescale" => self.cmd_hitstop(&tokens[1..]),
+            "hitstop" | "vfx_hitstop" | "timescale" => self.cmd_hitstop(&tokens[1..]),
             "seq" | "sequence" => self.cmd_seq(&tokens[1..]),
             "pose_key" | "pkey" => self.cmd_pose_key(&tokens[1..]),
             "act" | "choreo" => self.cmd_act(&tokens[1..]),

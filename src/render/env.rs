@@ -57,6 +57,7 @@ pub(super) struct RenderEnv {
     pub(super) is_white: bool,
     pub(super) is_icon: bool,
     pub(super) show_stud_grid: bool,
+    pub(super) stud_grid_step: f32,
 }
 
 impl RenderEnv {
@@ -74,7 +75,7 @@ impl RenderEnv {
                 low: lin, mid: lin, high: hi,
                 key_col: [1.65, 1.72, 1.95], rim_col: [1.2, 0.85, 1.55], strip_col: [1.0, 1.1, 1.35],
                 key_panel_dir, rim_panel_dir, floor_base: fl,
-                is_white: false, is_icon: false, show_stud_grid: has_grid_flag,
+                is_white: false, is_icon: false, show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
             };
         }
         let (low, mid, high, is_white) = match raw_clean {
@@ -109,7 +110,7 @@ impl RenderEnv {
         };
         Self {
             low, mid, high, key_col, rim_col, strip_col, key_panel_dir, rim_panel_dir, floor_base,
-            is_white, is_icon: raw_clean == "icon", show_stud_grid: has_grid_flag,
+            is_white, is_icon: raw_clean == "icon", show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
         }
     }
 }
