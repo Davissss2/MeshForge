@@ -1,196 +1,383 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MeshForge Studio — 3D Modeling, VFX, Rigging &amp; Game Export</title>
+  <title>MeshForge Studio: 3D, VFX, Animacion y UI</title>
   <link rel="stylesheet" href="/css/base.css" />
   <link rel="stylesheet" href="/css/panels.css" />
   <link rel="stylesheet" href="/css/uimaker.css" />
+  <link rel="stylesheet" href="/css/studio_hub.css" />
 </head>
-<body>
+<body class="mode-simple">
   <header class="topbar">
-    <div class="brand">
-      <span class="dot"></span>
-      <strong>MeshForge</strong>
-      <span class="tag">STUDIO</span>
+    <div class="topbar-left">
+      <button class="brand" id="btnBrandHome" title="Menu principal de Proyectos">
+        <span class="dot"></span>
+        <strong>MeshForge</strong>
+      </button>
+      <button id="activeProjPill" class="proj-crumb" title="Proyecto y archivo activo">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+        <span id="activeProjName">Sesion IA</span>
+        <span class="crumb-sep">/</span>
+        <span id="activeAssetName" class="crumb-asset">En vivo</span>
+      </button>
     </div>
-    <div class="toolbar-sep"></div>
-    <div class="toolbar-group">
-      <button class="btn-soft" id="btnOpenGallery" title="Browse all 49 3D Presets">Presets</button>
-      <button class="btn-accent" id="btnOpenUiMaker" title="Game UI Maker &amp; Pixel Armory 3D Grid">UI Maker</button>
-      <button class="btn-mini btn-soft" id="btnQuickForge" title="Seeded Parametric Generator (sword/gun/shield/tower/tree)">Forge</button>
-      <button class="btn-mini" id="btnCopyAiPrompt" title="Copy ready-to-paste LLM prompt + Micro-DSL Spec + current scene">AI Prompt</button>
-      <button class="btn-mini" id="btnLibSave" title="Save current scene to local library/">Save Lib</button>
-      <button class="btn-mini" id="btnLibLoad" title="Load prefab/UI from local library/">Library</button>
-      <select id="presetSelect" title="Quick Preset Switcher" style="max-width:150px;">
-        <option value="">Quick Preset...</option>
-      </select>
-      <select id="addPrimSelect" title="Add 3D Primitive" style="max-width:130px;">
-        <option value="">+ More Meshes...</option> <option value="box">Box</option> <option value="rbox">Beveled Box</option> <option value="sphere">Sphere</option>
-        <option value="cyl">Cylinder</option> <option value="rcyl">Beveled Cyl</option> <option value="cone">Cone</option> <option value="pyramid">Pyramid</option>
-        <option value="torus">Torus</option> <option value="knot">Torus Knot</option> <option value="spring">Spring / Helix</option> <option value="capsule">Capsule</option>
-        <option value="ico">Icosphere</option> <option value="plane">Plane</option> <option value="quad">Textured Quad</option> <option value="pivot">Group Pivot</option>
-        <option value="terrain">Terrain</option> <option value="gear">Gear</option> <option value="arch">Arch</option> <option value="stairs">Stairs</option>
-        <option value="lathe">Lathe</option> <option value="tube">Tube Curve</option> <option value="text">3D Text</option> <option value="vfx_quad">VFX Billboard</option>
-        <option value="vfx_arc">VFX Slash Arc</option> <option value="vfx_dome">VFX Dome</option> <option value="vfx_cone">VFX Beam</option> <option value="vfx_ring">VFX Ring</option>
-      </select>
-      <select id="envSelect" title="Lighting Environment">
-        <option value="studio">Studio</option> <option value="day">Daylight</option> <option value="sunset">Sunset</option> <option value="night">Night</option>
-        <option value="neon">Neon</option> <option value="clay">Clay</option> <option value="white">White</option> <option value="icon">Icon Card</option>
-      </select>
+
+    <nav class="mode-pills" aria-label="Modos de trabajo">
+      <button class="mode-pill active" data-mode="projects" title="Menu principal: Proyectos y sesion inicial de la IA">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        <span data-i18n="mode_projects">Proyectos</span>
+      </button>
+      <button class="mode-pill" data-mode="studio" title="Estudio 3D visual para modelar y editar">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        <span data-i18n="mode_studio">Estudio 3D</span>
+      </button>
+      <button class="mode-pill" data-mode="vfx" title="Director de efectos Anime VFX en 1 clic">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        <span>VFX</span>
+      </button>
+      <button class="mode-pill" data-mode="uimaker" title="Editor visual para UI de juegos">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg>
+        <span>UI Maker</span>
+      </button>
+    </nav>
+
+    <div class="topbar-right">
+      <button id="aiLivePill" class="ai-live-pill connected" title="Ver en tiempo real en que trabaja la IA y enviar correcciones">
+        <span class="ai-dot"></span>
+        <span id="aiLiveText">IA en vivo · Lista</span>
+        <span id="aiNotesBadge" class="ai-notes-badge hidden">0</span>
+      </button>
+      <button id="btnToggleSimplePro" class="btn-pill-toggle" title="Cambiar entre vista Sencilla y vista Pro completa">Sencillo</button>
+      <button class="btn-soft" id="btnSaveProject" title="Guardar modelo en tu proyecto (Ctrl+S)">Guardar</button>
+      <button class="btn-accent" id="btnOpenRender" title="Renderizar imagen HD de la escena">Render</button>
+      <button class="btn-soft" id="btnExportMenu" title="Exportar a Roblox, Godot, UE5, GLB, OBJ, STL">Exportar &#9662;</button>
+      <button id="btnLangToggle" class="btn-lang" title="Switch language ES / EN">ES</button>
     </div>
-    <div class="toolbar-group shading-group">
-      <button class="btn-seg active" data-shade="pbr">PBR</button>
-      <button class="btn-seg" data-shade="clay">Clay</button>
-      <button class="btn-seg" data-shade="wire">Wire</button>
-      <button class="btn-seg" data-shade="normal">Normals</button>
-    </div>
-    <div class="toolbar-group">
-      <button id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
-      <button id="btnRedo" title="Redo (Ctrl+Y)">Redo</button>
-      <button id="btnGroundAll" title="Drop all objects flush to Y=0">Ground</button>
-      <button id="btnClear" title="Clear Scene">Clear</button>
-    </div>
-    <div class="toolbar-sep"></div>
-    <div class="toolbar-group export-group">
-      <button class="btn-accent" id="btnOpenRender" title="Open Live HD Render Studio">Render HD</button>
-      <button class="btn-soft" id="btnExpGodot" title="Export Godot 4 Pack">Godot 4</button>
-      <button class="btn-soft" id="btnExpUnreal" title="Export Unreal Engine 5 Pack">UE5</button>
-      <button class="btn-soft" id="btnExpRoblox" title="Export Roblox Studio Pack">Roblox</button>
-      <button id="btnExpGlb">GLB</button>
-      <button id="btnExpObj">OBJ</button>
-      <button id="btnExpStl">STL</button>
-      <button id="btnExpPng">PNG</button>
-      <button id="btnExpHd" class="hidden">HD PT</button>
-      <button id="btnExpSheet" title="4-View Contact Sheet">4-View</button>
-      <button id="btnExpDsl">.mforge</button>
-    </div>
-    <div class="token-pill" id="tokenPill" title="Micro-DSL token efficiency vs raw OBJ">
-      -- tok
+
+    <!-- Legacy compatibility hooks -->
+    <div class="hidden">
+      <button id="btnOpenGallery"></button>
+      <button id="btnOpenUiMaker"></button>
+      <button id="btnQuickForge"></button>
+      <button id="btnCopyAiPrompt"></button>
+      <button id="btnLibSave"></button>
+      <button id="btnLibLoad"></button>
+      <select id="presetSelect"><option value="">Preset...</option></select>
+      <button id="btnExpHd"></button>
     </div>
   </header>
+
+  <!-- Clean Export Popover -->
+  <div id="exportPopover" class="export-popover hidden">
+    <div class="ep-sec">Motores de Juego</div>
+    <button class="btn-soft" id="btnExpRoblox"><span>Roblox Studio</span><span class="muted">.zip</span></button>
+    <button class="btn-soft" id="btnExpGodot"><span>Godot 4</span><span class="muted">.zip</span></button>
+    <button class="btn-soft" id="btnExpUnreal"><span>Unreal Engine 5</span><span class="muted">.zip</span></button>
+    <div class="ep-sec">Modelos 3D e Imagenes</div>
+    <button id="btnExpGlb"><span>glTF Binary</span><span class="muted">.glb</span></button>
+    <button id="btnExpObj"><span>Wavefront OBJ</span><span class="muted">.obj</span></button>
+    <button id="btnExpStl"><span>Impresion 3D</span><span class="muted">.stl</span></button>
+    <button id="btnExpVox"><span>MagicaVoxel</span><span class="muted">.vox</span></button>
+    <button id="btnExpPng"><span>Imagen HD PNG</span><span class="muted">.png</span></button>
+    <button id="btnExpSheet"><span>Hoja 4 Vistas</span><span class="muted">2x2</span></button>
+    <button id="btnExpDsl"><span>Script Micro-DSL</span><span class="muted">.mforge</span></button>
+  </div>
+
   <main class="workspace">
-    <!-- Left Dock: Quick Create + Outliner + Materials -->
+    <!-- Left Dock: Human Quick Create + Scene Outliner + Materials -->
     <aside class="panel left-panel">
-      <div class="panel-header"><span>Quick Create</span></div>
-      <div class="quick-create-grid">
-        <button class="qc-btn" data-qadd="rbox"><span class="qc-ico">[]</span>Box</button>
-        <button class="qc-btn" data-qadd="sphere"><span class="qc-ico">()</span>Sphere</button>
-        <button class="qc-btn" data-qadd="rcyl"><span class="qc-ico">||</span>Cyl</button>
-        <button class="qc-btn" data-qadd="torus"><span class="qc-ico">O</span>Torus</button>
-        <button class="qc-btn" data-qadd="lathe"><span class="qc-ico">{}</span>Lathe</button>
-        <button class="qc-btn" data-qadd="tube"><span class="qc-ico">~</span>Tube</button>
-        <button class="qc-btn" data-qadd="quad"><span class="qc-ico">##</span>Quad</button>
-        <button class="qc-btn" data-qadd="pivot"><span class="qc-ico">+</span>Group</button>
-      </div>
       <div class="panel-header">
-        <span>Scene Outliner</span>
+        <span data-i18n="quick_create">Crear Rapido</span>
+        <select id="addPrimSelect" class="mini-add-select" title="Mas formas 3D">
+          <option value="">+ Mas...</option>
+          <option value="box">Cubo recto</option>
+          <option value="rbox">Cubo biselado</option>
+          <option value="sphere">Esfera</option>
+          <option value="cyl">Cilindro</option>
+          <option value="rcyl">Cilindro biselado</option>
+          <option value="cone">Cono</option>
+          <option value="pyramid">Piramide</option>
+          <option value="torus">Toro / Aro</option>
+          <option value="capsule">Capsula</option>
+          <option value="plane">Plano</option>
+          <option value="terrain">Terreno</option>
+          <option value="arch">Arco</option>
+          <option value="stairs">Escaleras</option>
+          <option value="gear">Engranaje</option>
+          <option value="lathe">Torno / Vasija</option>
+          <option value="tube">Tubo curvo</option>
+          <option value="sweep">Perfil barrido</option>
+          <option value="loft">Loft organico</option>
+          <option value="sdf">Esculpido SDF</option>
+          <option value="hair_lock">Pelo Anime</option>
+          <option value="text">Texto 3D</option>
+          <option value="pivot">Grupo / Pivot</option>
+          <option value="vfx_quad">VFX Plano</option>
+          <option value="vfx_arc">VFX Arco Corte</option>
+          <option value="vfx_dome">VFX Cupula</option>
+          <option value="vfx_cone">VFX Rayo</option>
+          <option value="vfx_ring">VFX Onda</option>
+        </select>
+      </div>
+      <div class="quick-create-grid">
+        <button class="qc-btn" data-qadd="rbox" title="Anadir cubo redondeado">
+          <svg class="qc-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+          <span>Cubo</span>
+        </button>
+        <button class="qc-btn" data-qadd="sphere" title="Anadir esfera suave">
+          <svg class="qc-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/></svg>
+          <span>Esfera</span>
+        </button>
+        <button class="qc-btn" data-qadd="rcyl" title="Anadir cilindro">
+          <svg class="qc-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.66 3.13 3 7 3s7-1.34 7-3V6"/></svg>
+          <span>Cilindro</span>
+        </button>
+        <button class="qc-btn" data-qadd="sdf" title="Anadir forma organica esculpida">
+          <svg class="qc-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3c4 0 7 3 7 7 0 5-3 11-7 11S5 15 5 10c0-4 3-7 7-7z"/><circle cx="9.5" cy="9.5" r="1.5"/></svg>
+          <span>Organico</span>
+        </button>
+        <button class="qc-btn" id="btnQuickKatana" title="Generar Katana 3D en 1 clic">
+          <svg class="qc-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 3L9 13l-2-2 10-8h2z"/><path d="M6 12l6 6M4 20l4-4"/></svg>
+          <span>Katana</span>
+        </button>
+        <button class="qc-btn" id="btnQuickR6" title="Cargar avatar Roblox R6">
+          <svg class="qc-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="7" y="9" width="10" height="7" rx="1"/><line x1="9" y1="16" x2="9" y2="21"/><line x1="15" y1="16" x2="15" y2="21"/></svg>
+          <span>Avatar R6</span>
+        </button>
+        <button class="qc-btn" id="btnQuickVoxel" title="Convertir escena a estilo Voxel">
+          <svg class="qc-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg>
+          <span>Voxel</span>
+        </button>
+        <button class="qc-btn" data-qadd="text" title="Anadir texto 3D">
+          <svg class="qc-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 7 4 4 20 4 20 7"/><line x1="12" y1="4" x2="12" y2="20"/><line x1="8" y1="20" x2="16" y2="20"/></svg>
+          <span>Texto 3D</span>
+        </button>
+      </div>
+
+      <div class="panel-header">
+        <span data-i18n="scene_objects">Objetos</span>
         <span class="badge" id="objCount">0</span>
       </div>
       <div class="search-wrap">
-        <input id="outlinerFilter" type="text" placeholder="Filter objects..." />
+        <input id="outlinerFilter" type="text" placeholder="Buscar objeto..." />
       </div>
       <div class="list-scroll" id="outlinerList"></div>
+
       <div class="panel-header">
-        <span>Materials</span>
-        <button class="btn-mini btn-soft" id="btnNewMat">+ New</button>
+        <span data-i18n="materials">Materiales</span>
+        <button class="btn-mini btn-soft" id="btnNewMat">+ Nuevo</button>
       </div>
       <div class="list-scroll mat-list" id="materialList"></div>
     </aside>
+
     <!-- Center 3D Viewport + Timeline + Collapsible Console -->
     <section class="center-col">
       <div class="viewport-wrap">
         <canvas id="glCanvas"></canvas>
-        <div id="modalBanner" class="modal-banner hidden">GRAB</div>
-        <div class="vp-hud-top">
-          <button class="hud-btn" data-cam="persp">3/4</button>
-          <button class="hud-btn" data-cam="front">Front</button>
-          <button class="hud-btn" data-cam="side">Side</button>
-          <button class="hud-btn" data-cam="top">Top</button>
-          <button class="hud-btn" id="btnCamAuto" title="Auto-Frame Camera to Scene Bounds">Auto</button>
-          <button class="hud-btn" id="btnFocus">Focus</button>
-          <button class="hud-btn active" id="btnShowBones" title="Toggle X-Ray Rig Skeleton">Bones</button>
-          <button class="hud-btn" id="btnOnionSkin" title="Toggle 3D Onion Skinning (Prev/Next Frames)">Onion</button>
-          <button class="hud-btn active" id="btnShadows" title="Toggle Real-Time WebGL2 PCF Shadows">Shadows</button>
-          <button class="hud-btn active" id="btnShowGizmos" title="Toggle 3D Colliders, Sockets &amp; Gizmos">Gizmos</button>
-          <button class="hud-btn" id="btnPlay">Play</button>
-          <button class="hud-btn" id="btnSpin">Spin</button>
+
+        <!-- Floating Live AI Status Banner (visible when AI is working or paused) -->
+        <div id="vpAiBanner" class="vp-ai-banner hidden">
+          <span class="ai-dot"></span>
+          <span id="vpAiBannerText">IA trabajando...</span>
+          <button class="btn-mini" id="btnVpPauseAi">Pausar IA</button>
+          <button class="btn-mini" id="btnVpUndoAi">Deshacer</button>
+          <button class="btn-mini btn-soft" id="btnVpOpenAi">Ver / Corregir</button>
         </div>
+
+        <div id="modalBanner" class="modal-banner hidden">MOVER</div>
+
+        <!-- Left Floating Human Tool Rail -->
+        <div class="vp-tool-rail" aria-label="Herramientas 3D">
+          <button class="rail-btn" id="toolMove" title="Mover objeto seleccionado (G)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>
+          </button>
+          <button class="rail-btn" id="toolRotate" title="Rotar objeto seleccionado (R)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
+          <button class="rail-btn" id="toolScale" title="Escalar objeto seleccionado (S)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+          <div class="rail-sep"></div>
+          <button class="rail-btn" id="toolDuplicate" title="Duplicar objeto">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </button>
+          <button class="rail-btn" id="toolGround" title="Apoyar en el suelo (Y=0)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="3" x2="12" y2="15"/><polyline points="7 10 12 15 17 10"/><line x1="4" y1="20" x2="20" y2="20"/></svg>
+          </button>
+          <button class="rail-btn danger" id="toolDelete" title="Eliminar objeto (Del)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+          </button>
+          <div class="rail-sep"></div>
+          <button class="rail-btn accent" id="toolAnnotate" title="Dejar una correccion rapida para la IA sobre este objeto">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </button>
+        </div>
+
+        <!-- Quick Correction Popover inside Viewport -->
+        <div id="quickNotePopover" class="quick-note-popover hidden">
+          <div class="qnp-head">
+            <span>Correccion para la IA</span>
+            <span id="qnpTargetChip" class="badge">Escena general</span>
+          </div>
+          <textarea id="qnpInput" rows="2" placeholder="Ej: Haz la hoja un 20% mas larga y cambia el mango a negro mate..."></textarea>
+          <div class="qnp-actions">
+            <button class="btn-mini btn-accent" id="btnQnpSend">Enviar a IA</button>
+            <button class="btn-mini" id="btnQnpCancel">Cerrar</button>
+          </div>
+        </div>
+
+        <!-- Top-Right Floating Camera, Lighting & History Bar -->
+        <div class="vp-hud-top">
+          <button class="hud-btn" id="btnUndo" title="Deshacer (Ctrl+Z)">Deshacer</button>
+          <button class="hud-btn" id="btnRedo" title="Rehacer (Ctrl+Y)">Rehacer</button>
+          <span class="hud-sep"></span>
+          <button class="hud-btn" data-cam="persp" title="Vista 3/4">3/4</button>
+          <button class="hud-btn" data-cam="front" title="Vista frontal">Frente</button>
+          <button class="hud-btn" data-cam="side" title="Vista lateral">Lado</button>
+          <button class="hud-btn" data-cam="top" title="Vista superior">Arriba</button>
+          <button class="hud-btn" id="btnCamAuto" title="Encuadrar toda la escena">Encuadrar</button>
+          <button class="hud-btn hidden" id="btnFocus">Focus</button>
+          <span class="hud-sep"></span>
+          <select id="envSelect" class="hud-select" title="Iluminacion del estudio">
+            <option value="studio">Estudio</option>
+            <option value="day">Dia</option>
+            <option value="sunset">Atardecer</option>
+            <option value="night">Noche</option>
+            <option value="neon">Neon</option>
+            <option value="clay">Arcilla</option>
+            <option value="white">Blanco</option>
+            <option value="icon">Icono</option>
+            <option value="void">Oscuro</option>
+          </select>
+          <div class="shading-group compact">
+            <button class="btn-seg active" data-shade="pbr" title="Sombreado realista PBR">PBR</button>
+            <button class="btn-seg" data-shade="clay" title="Vista escultura arcilla">Arcilla</button>
+            <button class="btn-seg" data-shade="wire" title="Vista malla (Z)">Malla</button>
+            <button class="btn-seg pro-only" data-shade="normal" title="Mapa de normales">Norm</button>
+          </div>
+          <button class="hud-btn" id="btnViewOpts" title="Opciones de vista (Huesos, Sombras, Gizmos, Giro)">Vista &#9662;</button>
+        </div>
+
+        <!-- Clean View Options Popover -->
+        <div id="viewOptsPopover" class="view-opts-popover hidden">
+          <button class="hud-btn active" id="btnShadows">Sombras en vivo</button>
+          <button class="hud-btn active" id="btnShowGizmos">Ejes y Gizmos</button>
+          <button class="hud-btn active" id="btnShowBones">Esqueleto (Rig)</button>
+          <button class="hud-btn" id="btnOnionSkin">Papel cebolla</button>
+          <button class="hud-btn" id="btnPlay">Animacion</button>
+          <button class="hud-btn" id="btnSpin">Girar camara 360</button>
+          <div class="vop-sep"></div>
+          <button class="hud-btn" id="btnGroundAll">Apoyar todo al suelo</button>
+          <button class="hud-btn danger" id="btnClear">Limpiar escena</button>
+        </div>
+
+        <!-- 1-Click Anime VFX Director Bar (Visible in Anime VFX Mode) -->
+        <div id="animeVfxBar" class="anime-vfx-bar hidden">
+          <span class="avb-title">ANIME VFX</span>
+          <select id="animeSkillTpl" title="Plantilla de habilidad Anime">
+            <option value="hollow_purple">Hollow Purple</option>
+            <option value="awakening_aura">Awakening Aura</option>
+            <option value="mach_beam">Reversal Red / Mach Beam</option>
+            <option value="black_flash">Black Flash</option>
+            <option value="domain_horizon">Domain Horizon</option>
+            <option value="spatial_tear">Spatial Tear</option>
+            <option value="charge_orb">Charge Orb</option>
+            <option value="slash_combo">Slash Combo</option>
+          </select>
+          <input type="color" id="animeC1" value="#9b4dff" title="Color principal" style="width:28px;padding:1px;" />
+          <input type="color" id="animeC2" value="#ff2255" title="Color secundario" style="width:28px;padding:1px;" />
+          <button class="btn-mini btn-accent" id="btnSpawnAnimeSkill">Probar en R6</button>
+          <button class="btn-mini btn-soft" id="btnAnimeAudit">Auditar</button>
+          <button class="btn-mini btn-soft" id="btnAnimeAutoFix">Auto-Arreglar</button>
+          <button class="btn-mini" id="btnAnimeGif">GIF</button>
+          <span id="avbStatus" class="avb-status">Listo</span>
+        </div>
+
         <div class="vp-hud-bottom">
-          <span id="liveBadge" class="live-dot">LIVE SYNC</span>
+          <span id="liveBadge" class="live-dot">EN VIVO</span>
           <span id="statsText">Verts: 0 | Tris: 0</span>
-          <span class="muted">Click: Pick · Drag Axis / G·R·S: Transform · Alt+Click: IK · Drop GLB/OBJ · Z: Wire</span>
+          <span class="muted vp-hint">Clic: Seleccionar · Arrastrar: Girar · Rueda: Zoom · Shift: Mover vista · Soltar GLB/OBJ</span>
         </div>
       </div>
-      <div class="timeline-dock">
+
+      <!-- Timeline Dock (slim in Simple mode, full in Pro mode) -->
+      <div class="timeline-dock" id="timelineDock">
         <div class="tl-row">
-          <button class="btn-mini btn-accent" id="tlPlay" title="Play / Pause Timeline">Pause</button>
-          <button class="btn-mini" id="tlStop" title="Reset to t=0">0s</button>
-          <button class="btn-mini active" id="tlLoop" title="Toggle Loop">Loop</button>
-          <select id="tlSpeed" title="Playback Speed" style="width:58px;padding:3px;">
+          <button class="btn-mini btn-accent" id="tlPlay" title="Reproducir / Pausar">Pausa</button>
+          <button class="btn-mini" id="tlStop" title="Ir al inicio">0s</button>
+          <button class="btn-mini active" id="tlLoop" title="Repetir en bucle">Bucle</button>
+          <select id="tlSpeed" title="Velocidad" style="width:58px;padding:3px;">
             <option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="1.5">1.5x</option><option value="2">2x</option>
           </select>
-          <select id="tlClipSelect" title="Active Animation Clip"></select>
-          <button class="btn-mini" id="btnNewClip" title="Create New Clip">+Clip</button>
-          <button class="btn-mini" id="btnClipBlend" title="Blend 2 Clips with Bone Mask">Blend</button>
-          <button class="btn-mini" id="btnGraphToggle" title="Toggle X/Y/Z Curve Graph Editor">Graph</button>
+          <select id="tlClipSelect" title="Clip de animacion"></select>
           <input type="range" id="tlScrub" min="0" max="1000" value="0" />
           <span class="tl-time" id="tlTimeLabel">0.00 / 2.40s</span>
-          <label class="tl-mini-lbl">Dur<input type="number" id="tlDur" step="0.2" min="0.2" max="30" value="2.4" /></label>
-          <select id="tlEase" title="Keyframe Easing" style="width:74px;padding:3px;">
-            <option value="spline">Spline</option><option value="smooth" selected>Smooth</option><option value="linear">Linear</option>
-            <option value="snap">Snap</option><option value="overshoot">Overshoot</option><option value="bounce">Bounce</option><option value="step">Step</option>
+          <button class="btn-mini pro-only" id="btnNewClip" title="Nuevo clip">+Clip</button>
+          <button class="btn-mini pro-only" id="btnClipBlend" title="Mezclar clips">Blend</button>
+          <button class="btn-mini pro-only" id="btnGraphToggle" title="Editor de curvas">Curvas</button>
+          <label class="tl-mini-lbl pro-only">Dur<input type="number" id="tlDur" step="0.2" min="0.2" max="30" value="2.4" /></label>
+          <select id="tlEase" class="pro-only" title="Curva" style="width:74px;padding:3px;">
+            <option value="spline">Spline</option><option value="smooth" selected>Suave</option><option value="linear">Lineal</option>
+            <option value="snap">Snap</option><option value="overshoot">Overshoot</option><option value="bounce">Rebote</option><option value="step">Paso</option>
           </select>
-          <button class="btn-mini" id="btnKeyObj" title="Insert keyframe for selected object">+Key Obj</button>
-          <button class="btn-mini" id="btnKeyBone" title="Insert keyframe for selected bone">+Key Bone</button>
-          <button class="btn-mini" id="btnAddEvent" title="Add AnimEvent at current time">+Evt</button>
-          <button class="btn-mini btn-soft" id="btnExpSprite" title="Export Animated Spritesheet PNG (4x2 Alpha)">Sprite</button>
-          <button class="btn-mini btn-accent" id="btnExpGif" title="Export Pure-Rust Animated GIF Loop">GIF</button>
+          <button class="btn-mini pro-only" id="btnKeyObj" title="Guardar fotograma del objeto">+Key Obj</button>
+          <button class="btn-mini pro-only" id="btnKeyBone" title="Guardar fotograma del hueso">+Key Rig</button>
+          <button class="btn-mini pro-only" id="btnAddEvent" title="Evento de animacion">+Evt</button>
+          <button class="btn-mini btn-soft" id="btnExpSprite" title="Exportar Spritesheet PNG">Sprite</button>
+          <button class="btn-mini btn-accent" id="btnExpGif" title="Exportar GIF animado">GIF</button>
         </div>
-        <div class="dopesheet-track" id="dopeSheetTrack" title="Click key/event to jump · Right-click to delete"></div>
+        <div class="dopesheet-track pro-only" id="dopeSheetTrack" title="Clic para saltar · Clic derecho para borrar"></div>
         <div id="graphWrap" class="graph-wrap hidden"><canvas id="graphCanvas"></canvas></div>
       </div>
+
+      <!-- Collapsible Advanced Micro-DSL Console -->
       <div class="console-dock collapsed" id="consoleDock">
         <div class="console-bar">
           <div class="console-actions">
-            <button class="btn-mini" id="btnToggleConsole">DSL Console</button>
-            <strong class="muted">Micro-DSL &amp; Direct Engine Sync</strong>
+            <button class="btn-mini" id="btnToggleConsole">Consola DSL &#9652;</button>
+            <span class="token-pill" id="tokenPill" title="Eficiencia Micro-DSL para agentes IA">-- tok</span>
           </div>
           <div class="console-actions">
-            <select id="syncEngine" title="Target Engine for Direct Folder Sync">
-        <option value="godot">Godot 4</option> <option value="unreal">Unreal 5</option> <option value="roblox">Roblox</option>
+            <select id="syncEngine" class="pro-only" title="Motor destino">
+              <option value="godot">Godot 4</option><option value="unreal">Unreal 5</option><option value="roblox">Roblox</option>
             </select>
-            <input id="syncDir" type="text" placeholder="Game folder (hot-reload)..." style="width:175px;padding:3px 6px;" />
-            <button class="btn-mini btn-soft" id="btnSyncGame">Sync</button>
-            <button class="btn-accent btn-mini" id="btnRunDsl">Run</button>
-            <button class="btn-mini" id="btnLoadDsl">Pull</button>
-            <button class="btn-mini" id="btnCopySpec">Spec</button>
-            <button class="btn-mini" id="btnCopySummary">Summary</button>
+            <input id="syncDir" class="pro-only" type="text" placeholder="Carpeta hot-reload..." style="width:155px;padding:3px 6px;" />
+            <button class="btn-mini btn-soft pro-only" id="btnSyncGame">Sync</button>
+            <button class="btn-accent btn-mini" id="btnRunDsl">Ejecutar</button>
+            <button class="btn-mini" id="btnLoadDsl">Leer escena</button>
+            <button class="btn-mini pro-only" id="btnCopySpec">Spec</button>
+            <button class="btn-mini pro-only" id="btnCopySummary">Resumen</button>
           </div>
         </div>
         <div class="console-body">
-          <textarea id="dslInput" spellcheck="false" placeholder="rbox body 1.4,0.8,2.2,0.12,3 @0,0.6,0; mod body subdiv:1,0.5"></textarea>
-          <pre id="dslLog" class="console-log">MeshForge Studio ready. Pick objects, sculpt, paint pixel-art textures, or run Micro-DSL.</pre>
+          <textarea id="dslInput" spellcheck="false" placeholder="rbox caja 1.4,0.8,2.2,0.12,3 @0,0.6,0"></textarea>
+          <pre id="dslLog" class="console-log">MeshForge Studio listo. Usa los controles visuales o deja que la IA trabaje en vivo.</pre>
         </div>
       </div>
     </section>
-    <!-- Right Inspector -->
+
+    <!-- Right Inspector: Human-First Tabs -->
     <aside class="panel right-panel">
       <div class="tabs">
-        <button class="tab active" data-tab="obj">Object</button>
-        <button class="tab" data-tab="mod">Sculpt</button>
-        <button class="tab" data-tab="mat">Surface</button>
+        <button class="tab active" data-tab="obj">Objeto</button>
+        <button class="tab" data-tab="mat">Color</button>
+        <button class="tab" data-tab="mod">Forma</button>
         <button class="tab" data-tab="vfx">VFX</button>
         <button class="tab" data-tab="rig">Rig</button>
       </div>
+
       <!-- TAB 1: OBJECT & TRANSFORM -->
       <div class="tab-content active" id="tab-obj">
-        <div id="objInspectorEmpty" class="empty-msg">Select an object in the 3D Viewport or Scene Outliner to inspect transforms, materials &amp; game metadata.</div>
+        <div id="objInspectorEmpty" class="empty-msg">
+          <div class="empty-title">Nada seleccionado</div>
+          <p>Haz clic en cualquier pieza del visor 3D o de la lista de la izquierda para moverla, cambiar su color o pedir a la IA que la corrija.</p>
+        </div>
         <div id="objInspector" class="hidden">
           <div class="card-box">
             <div class="field-row">
-              <label>ID</label>
+              <label>Nombre</label>
               <input id="inpObjId" type="text" readonly />
               <span class="badge" id="inpObjKind">box</span>
             </div>
@@ -198,383 +385,660 @@
               <label>Material</label>
               <select id="inpObjMat"></select>
             </div>
-            <div class="field-row">
+            <div class="field-row pro-only">
               <label>Params</label>
               <input id="inpObjParams" type="text" placeholder="w,h,d" />
             </div>
           </div>
-          <div class="section-label">Location (X, Y, Z)</div>
-          <div class="vec3-row">
-            <input type="number" step="0.1" id="posX" />
-            <input type="number" step="0.1" id="posY" />
-            <input type="number" step="0.1" id="posZ" />
+
+          <div class="section-label">Posicion (X, Y, Z)</div>
+          <div class="vec3-row xyz">
+            <div class="axis-in x"><span>X</span><input type="number" step="0.1" id="posX" /></div>
+            <div class="axis-in y"><span>Y</span><input type="number" step="0.1" id="posY" /></div>
+            <div class="axis-in z"><span>Z</span><input type="number" step="0.1" id="posZ" /></div>
           </div>
-          <div class="section-label">Rotation Deg (X, Y, Z)</div>
-          <div class="vec3-row">
-            <input type="number" step="5" id="rotX" />
-            <input type="number" step="5" id="rotY" />
-            <input type="number" step="5" id="rotZ" />
+          <div class="section-label">Rotacion Grados</div>
+          <div class="vec3-row xyz">
+            <div class="axis-in x"><span>X</span><input type="number" step="5" id="rotX" /></div>
+            <div class="axis-in y"><span>Y</span><input type="number" step="5" id="rotY" /></div>
+            <div class="axis-in z"><span>Z</span><input type="number" step="5" id="rotZ" /></div>
           </div>
-          <div class="section-label">Scale (X, Y, Z)</div>
-          <div class="vec3-row">
-            <input type="number" step="0.1" id="sclX" />
-            <input type="number" step="0.1" id="sclY" />
-            <input type="number" step="0.1" id="sclZ" />
+          <div class="section-label">Tamano / Escala</div>
+          <div class="vec3-row xyz">
+            <div class="axis-in x"><span>X</span><input type="number" step="0.1" id="sclX" /></div>
+            <div class="axis-in y"><span>Y</span><input type="number" step="0.1" id="sclY" /></div>
+            <div class="axis-in z"><span>Z</span><input type="number" step="0.1" id="sclZ" /></div>
           </div>
+
           <div class="btn-row">
-            <button id="btnObjApply" class="btn-accent">Apply</button>
-            <button id="btnObjGround">Ground</button>
-            <button id="btnObjClone">Duplicate</button>
-            <button id="btnObjDel" class="btn-danger">Delete</button>
+            <button id="btnObjApply" class="btn-accent">Aplicar</button>
+            <button id="btnObjGround" title="Poner al ras del suelo">Suelo</button>
+            <button id="btnObjClone">Duplicar</button>
+            <button id="btnObjDel" class="btn-danger">Borrar</button>
           </div>
-          <div class="section-label">Game-Engine Metadata (Godot / UE5 / Roblox)</div>
-          <div class="field-row">
-            <label>Collider</label>
-            <select id="inpObjCol">
-        <option value="none">None</option> <option value="convex">Convex (-convcol / UCX)</option> <option value="box">Box (UBX)</option> <option value="capsule">Capsule (USP)</option>
-        <option value="trimesh">Trimesh (-col)</option> <option value="hitbox">Hitbox (-colonly)</option> <option value="hurtbox">Hurtbox (-colonly)</option> <option value="navmesh">NavMesh (-navmesh)</option>
-            </select>
+
+          <button class="btn-ai-correct-obj" id="btnAskAiFixObj">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span>Pedir correccion a la IA sobre esta pieza</span>
+          </button>
+
+          <div class="pro-only">
+            <div class="section-label">Metadatos de Motor (Godot / UE5 / Roblox)</div>
+            <div class="field-row">
+              <label>Colision</label>
+              <select id="inpObjCol">
+                <option value="none">Ninguna</option><option value="convex">Convexa</option><option value="box">Caja</option><option value="capsule">Capsula</option>
+                <option value="trimesh">Malla exacta</option><option value="hitbox">Hitbox</option><option value="hurtbox">Hurtbox</option><option value="navmesh">NavMesh</option>
+              </select>
+            </div>
+            <div class="btn-row" style="margin-top:4px;">
+              <button class="btn-mini" id="btnMorphInflate">+ Inflar</button>
+              <button class="btn-mini" id="btnMorphDamage">+ Dano</button>
+              <button class="btn-mini" id="btnAddSocket">+ Socket</button>
+            </div>
+            <div id="objMorphList" class="mod-stack" style="margin-top:6px;"></div>
           </div>
-          <div class="btn-row" style="margin-top:4px;">
-            <button class="btn-mini" id="btnMorphInflate">+ Morph</button>
-            <button class="btn-mini" id="btnMorphDamage">+ Damage</button>
-            <button class="btn-mini" id="btnAddSocket">+ Socket</button>
-          </div>
-          <div id="objMorphList" class="mod-stack" style="margin-top:6px;"></div>
         </div>
       </div>
-      <!-- TAB 2: SCULPT, MODIFIERS & BOOLEANS -->
-      <div class="tab-content" id="tab-mod">
-        <div id="modEmpty" class="empty-msg">Select an object for Loop Subdivision, AutoSmooth, Bevel, Cloth Physics, Sculpt Brushes &amp; CSG Booleans.</div>
-        <div id="modPanel" class="hidden">
-          <div class="section-label">Smooth &amp; Hard-Surface Modifiers</div>
-          <div class="mod-grid">
-            <button class="btn-mini btn-soft" data-mod="subdiv:1,0.75">Loop Subdiv</button>
-            <button class="btn-mini btn-soft" data-mod="autosmooth:35">AutoSmooth 35°</button>
-            <button class="btn-mini" data-mod="bevel:0.35">Smooth Bevel</button>
-            <button class="btn-mini" data-mod="shell:0.06">Shell / Solidify</button>
-            <button class="btn-mini" data-mod="cloth:2.0,9.8,32,0">Cloth Wind Sim</button>
-            <button class="btn-mini" data-mod="decimate:0.5">Auto-LOD 50%</button>
-            <button class="btn-mini" data-mod="mirror:x">Mirror X</button>
-            <button class="btn-mini" data-mod="array:4,1.2,0,0">Array x4</button>
-            <button class="btn-mini" data-mod="wireframe:0.03">Wireframe 3D</button>
-            <button class="btn-mini" data-mod="voxelize:0.14">Voxelize</button>
-            <button class="btn-mini" data-mod="noise:0.10,2.4,1">Organic Noise</button>
-            <button class="btn-mini" data-mod="twist:60">Twist 60°</button>
-            <button class="btn-mini" data-mod="bend:45">Bend 45°</button>
-            <button class="btn-mini" data-mod="taper:0.45">Taper</button>
-            <button class="btn-mini" data-mod="uv:box,1">Auto UV Box</button>
-            <button class="btn-mini btn-danger" data-mod="clear">Clear Mods</button>
-          </div>
-          <div class="section-label" style="display:flex;justify-content:space-between;align-items:center;">
-            <span>3D Sculpt Brush (Click-on-Mesh)</span>
-            <label style="font-size:10px;text-transform:none;"><input type="checkbox" id="chkSculptSymX" checked /> Sym X</label>
-          </div>
-          <div class="mod-grid">
-            <button class="btn-mini" data-brush="inflate">Brush: Inflate</button>
-            <button class="btn-mini" data-brush="dent">Brush: Dent</button>
-            <button class="btn-mini" data-brush="smooth">Brush: Smooth</button>
-            <button class="btn-mini" data-brush="grab">Brush: Pull Up</button>
-          </div>
-          <div class="section-label">Custom Modifier</div>
-          <div class="field-row">
-            <input id="inpCustomMod" type="text" placeholder="e.g. array:6,0,0,0,0,60,0" />
-            <button class="btn-mini btn-accent" id="btnAddCustomMod">Add</button>
-          </div>
-          <div class="section-label">CSG Boolean with Target</div>
-          <div class="field-row"><select id="csgTargetSelect"></select></div>
-          <div class="btn-row" style="margin-top:4px;">
-            <button class="btn-mini" data-csg="union">Union</button>
-            <button class="btn-mini btn-accent" data-csg="sub">Subtract</button>
-            <button class="btn-mini" data-csg="inter">Intersect</button>
-          </div>
-          <div class="section-label">Active Stack</div>
-          <div id="activeModList" class="mod-stack"></div>
-        </div>
-      </div>
-      <!-- TAB 3: SURFACE, PBR & PIXEL-ART PAINTER -->
+
+      <!-- TAB 2: COLOR & SURFACE (With 1-Click Material Swatches + Live Auto-Apply) -->
       <div class="tab-content" id="tab-mat">
         <div class="field-row">
           <label>Material</label>
           <select id="texMatSelect"></select>
         </div>
+
+        <div class="section-label">Estilos en 1 clic</div>
+        <div id="matPresetGrid" class="mat-preset-grid"></div>
+
+        <div class="card-box" style="margin-top:10px;">
+          <div class="field-row">
+            <label>Color</label>
+            <input type="color" id="matColor" value="#b8c0cc" />
+            <label style="min-width:46px;">Brillo</label>
+            <input type="color" id="matEmissive" value="#000000" />
+          </div>
+          <div class="field-row">
+            <label>Estilo</label>
+            <select id="matShade">
+              <option value="pbr">Realista PBR</option>
+              <option value="toon">Anime / Toon</option>
+              <option value="unlit">Pixel / Plano</option>
+            </select>
+          </div>
+          <div class="slider-row">
+            <label>Rugosidad (Mate) <span id="valRough">0.55</span></label>
+            <input type="range" id="matRough" min="0.03" max="1" step="0.01" value="0.55" />
+          </div>
+          <div class="slider-row">
+            <label>Metalico <span id="valMetal">0.10</span></label>
+            <input type="range" id="matMetal" min="0" max="1" step="0.01" value="0.10" />
+          </div>
+          <div class="slider-row">
+            <label>Luz propia (Neon) <span id="valEmInt">0.00</span></label>
+            <input type="range" id="matEmInt" min="0" max="4" step="0.1" value="0" />
+          </div>
+          <div class="pro-only">
+            <div class="slider-row">
+              <label>Barniz (Clearcoat) <span id="valCC">0.00</span></label>
+              <input type="range" id="matCC" min="0" max="1" step="0.05" value="0" />
+            </div>
+            <div class="slider-row">
+              <label>Cristal (Transmision) <span id="valTransm">0.00</span></label>
+              <input type="range" id="matTransm" min="0" max="1" step="0.02" value="0" />
+            </div>
+            <div class="slider-row">
+              <label>Contorno Anime <span id="valOutline">0.000</span></label>
+              <input type="range" id="matOutline" min="0" max="0.08" step="0.004" value="0" />
+            </div>
+          </div>
+        </div>
+
+        <div class="section-label">Textura Procedural</div>
         <div class="field-row">
-          <label>Base</label>
-          <input type="color" id="matColor" value="#b8c0cc" />
-          <label style="min-width:52px;">Emissive</label>
-          <input type="color" id="matEmissive" value="#000000" />
-        </div>
-        <div class="field-row">
-          <label>Shading</label>
-          <select id="matShade">
-        <option value="pbr">Photoreal PBR</option> <option value="toon">Stylized Toon / Cel</option> <option value="unlit">Crisp Pixel Unlit</option>
-          </select>
-        </div>
-        <div class="slider-row">
-          <label>Roughness <span id="valRough">0.55</span></label>
-          <input type="range" id="matRough" min="0.03" max="1" step="0.01" value="0.55" />
-        </div>
-        <div class="slider-row">
-          <label>Metallic <span id="valMetal">0.10</span></label>
-          <input type="range" id="matMetal" min="0" max="1" step="0.01" value="0.10" />
-        </div>
-        <div class="slider-row">
-          <label>Clearcoat <span id="valCC">0.00</span></label>
-          <input type="range" id="matCC" min="0" max="1" step="0.05" value="0" />
-        </div>
-        <div class="slider-row">
-          <label>Glass Transm <span id="valTransm">0.00</span></label>
-          <input type="range" id="matTransm" min="0" max="1" step="0.02" value="0" />
-        </div>
-        <div class="slider-row">
-          <label>Emissive Int <span id="valEmInt">0.00</span></label>
-          <input type="range" id="matEmInt" min="0" max="4" step="0.1" value="0" />
-        </div>
-        <div class="slider-row">
-          <label>Ink Outline <span id="valOutline">0.000</span></label>
-          <input type="range" id="matOutline" min="0" max="0.08" step="0.004" value="0" />
-        </div>
-        <div class="section-label">Procedural 2K PBR Textures (22)</div>
-        <div class="field-row">
-          <label>Pattern</label>
+          <label>Patron</label>
           <select id="texKind">
-        <option value="none">None (Solid Surface)</option> <option value="brushed">Brushed Metal</option> <option value="carbon">Carbon Fiber</option> <option value="hex_armor">Sci-Fi Hex Armor</option>
-        <option value="lava">Molten Lava</option> <option value="ice">Glacial Ice</option> <option value="cobble">Cobblestone</option> <option value="marble">Carrara Marble</option>
-        <option value="wood">Wood Grain</option> <option value="bark">Tree Bark</option> <option value="foliage">Painterly Foliage</option> <option value="brick">Beveled Brick</option>
-        <option value="fabric">Woven Fabric</option> <option value="plaster">Concrete / Plaster</option> <option value="scales">Dragon Scales</option> <option value="rust">Oxidized Rust</option>
-        <option value="circuit">Circuit Board</option> <option value="tiles">Ceramic Tiles</option> <option value="grid">Sci-Fi Grid</option> <option value="voronoi">Voronoi Cells</option>
-        <option value="checker">Checker</option> <option value="stripes">Hazard Stripes</option> <option value="noise">Noise / Stone</option> <option value="gradient">Gradient</option>
+            <option value="none">Ninguno (Color liso)</option><option value="brushed">Metal cepillado</option><option value="carbon">Fibra carbono</option><option value="hex_armor">Armadura Hex</option>
+            <option value="lava">Lava</option><option value="ice">Hielo</option><option value="cobble">Adoquin</option><option value="marble">Marmol</option>
+            <option value="wood">Madera</option><option value="bark">Corteza</option><option value="foliage">Hojas</option><option value="brick">Ladrillo</option>
+            <option value="fabric">Tela</option><option value="plaster">Cemento</option><option value="scales">Escamas</option><option value="rust">Oxido</option>
+            <option value="circuit">Circuito</option><option value="tiles">Azulejos</option><option value="grid">Rejilla Sci-Fi</option><option value="voronoi">Celdas</option>
+            <option value="checker">Ajedrez</option><option value="stripes">Franjas</option><option value="noise">Piedra / Ruido</option><option value="gradient">Degradado</option>
           </select>
         </div>
         <div class="field-row">
-          <label>Color 1</label>
+          <label>Colores</label>
           <input type="color" id="texC1" value="#a64432" />
-          <label style="min-width:52px;">Color 2</label>
           <input type="color" id="texC2" value="#d6cfc2" />
+          <button class="btn-accent btn-mini" id="btnApplyMat" style="flex:1;">Aplicar</button>
         </div>
-        <div class="slider-row">
-          <label>Scale <span id="valTexScale">4</span></label>
-          <input type="range" id="texScale" min="1" max="12" step="1" value="4" />
-        </div>
-        <div class="slider-row">
-          <label>Normal Bump <span id="valTexBump">0.60</span></label>
-          <input type="range" id="texBump" min="0" max="1.5" step="0.05" value="0.6" />
-        </div>
-        <div class="field-row">
-          <label>Seed</label>
-          <input type="number" id="texSeed" value="1" min="1" max="999" />
-          <button class="btn-accent" id="btnApplyMat">Apply Surface</button>
-        </div>
-        <div class="tex-preview-row">
-          <div class="tex-box"><span>Albedo</span><img id="prevAlbedo" alt="" /></div>
-          <div class="tex-box"><span>Normal</span><img id="prevNormal" alt="" /></div>
-          <div class="tex-box"><span>Rough</span><img id="prevRough" alt="" /></div>
-        </div>
-        <!-- Interactive 8x8 Pixel-Art Texture Painter -->
-        <div class="section-label">Pixel-Art Texture Painter (GL_NEAREST)</div>
-        <div class="px-painter">
-          <div class="px-palette" id="pxPalette"></div>
-          <div class="px-grid" id="pxGrid"></div>
-          <div class="btn-row" style="margin-top:4px;">
-            <button class="btn-mini btn-accent" id="btnApplyPx">Apply Pixel Tex</button>
-            <button class="btn-mini" id="btnClearPx">Reset Grid</button>
+        <div class="pro-only">
+          <div class="slider-row">
+            <label>Escala <span id="valTexScale">4</span></label>
+            <input type="range" id="texScale" min="1" max="12" step="1" value="4" />
+          </div>
+          <div class="slider-row">
+            <label>Relieve Normal <span id="valTexBump">0.60</span></label>
+            <input type="range" id="texBump" min="0" max="1.5" step="0.05" value="0.6" />
+          </div>
+          <div class="field-row">
+            <label>Semilla</label>
+            <input type="number" id="texSeed" value="1" min="1" max="999" />
+          </div>
+          <div class="tex-preview-row">
+            <div class="tex-box"><span>Color</span><img id="prevAlbedo" alt="" /></div>
+            <div class="tex-box"><span>Relieve</span><img id="prevNormal" alt="" /></div>
+            <div class="tex-box"><span>Mate</span><img id="prevRough" alt="" /></div>
+          </div>
+          <div class="section-label">Pintor Pixel-Art 8x8</div>
+          <div class="px-painter">
+            <div class="px-palette" id="pxPalette"></div>
+            <div class="px-grid" id="pxGrid"></div>
+            <div class="btn-row" style="margin-top:4px;">
+              <button class="btn-mini btn-accent" id="btnApplyPx">Aplicar Pixel</button>
+              <button class="btn-mini" id="btnClearPx">Limpiar</button>
+            </div>
           </div>
         </div>
       </div>
-      <!-- TAB 4: AAA VFX STUDIO -->
+
+      <!-- TAB 3: FORMA / SCULPT & MODIFIERS -->
+      <div class="tab-content" id="tab-mod">
+        <div class="voxel-card">
+          <div class="vc-h">Estilo Voxel (1 clic)</div>
+          <div class="slider-row">
+            <label>Tamano bloque <span id="valVoxCell">0.050</span></label>
+            <input type="range" id="voxCellRange" min="0.025" max="0.16" step="0.005" value="0.05" />
+          </div>
+          <div class="btn-row" style="margin-top:4px;">
+            <button class="btn-mini btn-accent" id="btnVoxelMergeAll" style="flex:1;">Convertir a Voxel</button>
+            <button class="btn-mini btn-soft pro-only" id="btnVoxMergePbr">Separar PBR</button>
+            <button class="btn-mini btn-soft pro-only" id="btnStampLion">Estampar</button>
+          </div>
+          <div class="btn-row pro-only" style="margin-top:4px;">
+            <button class="btn-mini" id="btnVoxSolid">Solido</button>
+            <button class="btn-mini" id="btnVoxBevel">Bisel</button>
+            <button class="btn-mini" id="btnVoxMirror">Espejo X</button>
+            <button class="btn-mini" id="btnVoxCarve">Tallar</button>
+          </div>
+        </div>
+
+        <div id="modEmpty" class="empty-msg">Selecciona una pieza en el visor 3D para redondear bordes, suavizar, esculpir o cortar.</div>
+        <div id="modPanel" class="hidden">
+          <div class="section-label">Ajustes Rapidos de Forma</div>
+          <div class="mod-grid">
+            <button class="btn-mini btn-soft" data-mod="bevel:0.04,32">Redondear bordes</button>
+            <button class="btn-mini btn-soft" data-mod="subdiv:1,0.75">Suavizar forma</button>
+            <button class="btn-mini" data-mod="mirror:x">Espejo X</button>
+            <button class="btn-mini" data-mod="shell:0.06">Ahuecar</button>
+            <button class="btn-mini" data-mod="twist:60,y">Torcer 60°</button>
+            <button class="btn-mini" data-mod="bend:45,y">Doblar 45°</button>
+            <button class="btn-mini" data-mod="array:4,1.2,0,0">Repetir x4</button>
+            <button class="btn-mini btn-danger" data-mod="clear">Quitar cambios</button>
+          </div>
+
+          <div class="section-label" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Pincel de Esculpido (Clic sobre 3D)</span>
+            <label style="font-size:10px;text-transform:none;"><input type="checkbox" id="chkSculptSymX" checked /> Simetria X</label>
+          </div>
+          <div class="mod-grid">
+            <button class="btn-mini" data-brush="inflate">Inflar</button>
+            <button class="btn-mini" data-brush="dent">Hundir</button>
+            <button class="btn-mini" data-brush="smooth">Alisar</button>
+            <button class="btn-mini" data-brush="grab">Estirar</button>
+          </div>
+
+          <div class="section-label">Unir o Cortar con otra pieza</div>
+          <div class="field-row"><select id="csgTargetSelect"></select></div>
+          <div class="btn-row" style="margin-top:4px;">
+            <button class="btn-mini" data-csg="union">Unir</button>
+            <button class="btn-mini btn-accent" data-csg="sub">Cortar</button>
+            <button class="btn-mini" data-csg="inter">Interseccion</button>
+          </div>
+
+          <div class="pro-only">
+            <div class="section-label">Modificadores Pro</div>
+            <div class="mod-grid">
+              <button class="btn-mini" data-mod="wnormals:38">Weighted Norm</button>
+              <button class="btn-mini" data-mod="autosmooth:35">AutoSmooth</button>
+              <button class="btn-mini" data-mod="remesh:40,3">Remesh</button>
+              <button class="btn-mini" data-mod="decimate:0.5">LOD 50%</button>
+              <button class="btn-mini" data-mod="rtao:0.8,24">BVH AO</button>
+              <button class="btn-mini" data-mod="wear:0.6,#eef4ff,#181410">Desgaste</button>
+              <button class="btn-mini" data-mod="ffd:bulge,0.22,y">Abultar</button>
+              <button class="btn-mini" data-mod="cloth:2.0,9.8,32,0">Tela viento</button>
+              <button class="btn-mini" data-mod="voxelize:0.10">Voxelizar</button>
+              <button class="btn-mini" data-mod="noise:0.08,2.4,1">Ruido</button>
+              <button class="btn-mini" data-mod="taper:0.45,y">Afilar</button>
+              <button class="btn-mini" data-mod="uv:smart">Smart UV</button>
+            </div>
+            <div class="section-label">Modificador manual</div>
+            <div class="field-row">
+              <input id="inpCustomMod" type="text" placeholder="ej: array:6,0,0,0,0,60,0" />
+              <button class="btn-mini btn-accent" id="btnAddCustomMod">+</button>
+            </div>
+          </div>
+
+          <div class="section-label">Cambios Activos</div>
+          <div id="activeModList" class="mod-stack"></div>
+        </div>
+      </div>
+
+      <!-- TAB 4: VFX STUDIO -->
       <div class="tab-content" id="tab-vfx">
         <div class="field-row">
-          <select id="vfxStackSelect" title="Active VFX Stack"></select>
-          <button class="btn-mini btn-accent" id="btnVfxNew">+ New VFX</button>
+          <select id="vfxStackSelect" title="Efecto activo"></select>
+          <button class="btn-mini btn-accent" id="btnVfxNew">+ Nuevo</button>
+        </div>
+        <div class="field-row">
+          <select id="vfxAnimeTplSelect">
+            <option value="hollow_purple">Anime: Hollow Purple</option>
+            <option value="mach_beam">Anime: Mach Beam</option>
+            <option value="black_flash">Anime: Black Flash</option>
+            <option value="slash_combo">Anime: Slash Combo</option>
+            <option value="charge_orb">Anime: Charge Orb</option>
+            <option value="domain_horizon">Anime: Domain Horizon</option>
+            <option value="spatial_tear">Anime: Spatial Tear</option>
+            <option value="awakening_aura">Anime: Awakening Aura</option>
+          </select>
+          <button class="btn-mini btn-accent" id="btnVfxSpawnAnime">+ Crear 3D</button>
         </div>
         <div class="field-row">
           <select id="vfxTplSelect">
-        <option value="fireball">AAA Inferno Fireball</option> <option value="slash">AAA Sword Slash Trail</option> <option value="portal">AAA Arcane Portal</option> <option value="shockwave">AAA Impact Shockwave</option>
-        <option value="lightning">AAA Branching Lightning</option> <option value="aura">AAA Magic Rune Aura</option> <option value="poison">AAA Toxic Acid Cloud</option> <option value="blackhole">AAA Void Blackhole</option>
+            <option value="fireball">Bola de Fuego</option><option value="slash">Corte Espada</option><option value="portal">Portal Arcano</option><option value="shockwave">Onda Choque</option>
+            <option value="lightning">Rayo</option><option value="aura">Aura Magica</option><option value="poison">Nube Toxica</option><option value="blackhole">Agujero Negro</option>
+            <option value="anime_ribbon">Cinta Anime</option><option value="anime_ring">Anillo Sakuga</option><option value="anime_bolt">Relampago Sakuga</option><option value="anime_slash">Corte Creciente</option>
+            <option value="anime_dome">Cupula Dominio</option><option value="anime_smoke">Humo Anime</option>
           </select>
-          <button class="btn-mini btn-soft" id="btnVfxLoadTpl">Load</button>
-          <button class="btn-mini" id="btnVfxBind">Bind Sel</button>
+          <button class="btn-mini btn-soft" id="btnVfxLoadTpl">Cargar</button>
+          <button class="btn-mini" id="btnVfxBind">Aplicar</button>
         </div>
         <div class="vfx-preview-wrap">
-          <img id="vfxPreviewImg" alt="VFX Composite" />
+          <img id="vfxPreviewImg" alt="VFX" />
           <div class="vfx-preview-meta">
             <div class="field-row">
-              <label style="min-width:44px;">Blend</label>
-              <select id="vfxStackBlend">
-                <option value="add">Additive</option>
-                <option value="alpha">Alpha</option>
+              <label style="min-width:44px;">Mezcla</label>
+              <select id="vfxStackBlend"><option value="add">Aditivo</option><option value="alpha">Alpha</option></select>
+            </div>
+            <div class="field-row">
+              <label style="min-width:44px;">Bucle</label>
+              <input type="number" id="vfxStackDur" step="0.2" min="0.2" value="2.2" />
+            </div>
+            <button class="btn-mini btn-accent" id="btnVfxFlipbook" style="width:100%;">Exportar Flipbook 4x4</button>
+          </div>
+        </div>
+        <div class="section-label">Particulas 3D</div>
+        <div class="anim-preset-grid">
+          <button class="btn-mini" data-add-em="sparks">Chispas</button>
+          <button class="btn-mini" data-add-em="fire">Fuego</button>
+          <button class="btn-mini" data-add-em="smoke">Humo</button>
+          <button class="btn-mini" data-add-em="charge">Carga</button>
+          <button class="btn-mini" data-add-em="magic">Magia</button>
+          <button class="btn-mini" data-add-em="burst">Explosion</button>
+          <button class="btn-mini" data-add-em="debris">Escombros</button>
+          <button class="btn-mini" data-add-em="snow">Nieve</button>
+        </div>
+        <div id="emitterList" class="vfx-layer-list" style="margin-top:6px;"></div>
+        <div id="emitterEditor" class="hidden pro-only">
+          <div class="section-label">Emisor: <span id="emEditId" class="badge"></span></div>
+          <div class="vec2-grid">
+            <label>Cantidad<input type="number" step="4" min="1" max="512" id="emCount" value="56" /></label>
+            <label>Velocidad<input type="number" step="0.2" id="emSpeed" value="2.6" /></label>
+            <label>Friccion<input type="number" step="0.2" min="0" max="8" id="emDrag" value="0.4" /></label>
+            <label>Atraccion<input type="number" step="0.5" min="0" max="12" id="emPull" value="0" /></label>
+            <label>Vortice<input type="number" step="0.5" id="emVortex" value="0" /></label>
+            <label>Turbulencia<input type="number" step="0.1" min="0" max="4" id="emTurb" value="0.3" /></label>
+            <label>Curva<select id="emCurve"><option value="linear">Linear</option><option value="pop">Pop</option><option value="bell">Bell</option><option value="pulse">Pulse</option></select></label>
+            <label>Forma<select id="emOrient"><option value="auto">Auto</option><option value="vel">Estela</option><option value="star">Estrella</option><option value="smoke">Humo</option><option value="shard">Fragmento</option><option value="ground">Suelo</option></select></label>
+          </div>
+          <button class="btn-accent" id="btnEmApply" style="width:100%;margin-top:6px;">Aplicar Emisor</button>
+        </div>
+
+        <div class="pro-only">
+          <div class="section-label">Capas de Textura VFX</div>
+          <div class="field-row">
+            <select id="vfxNewPat">
+              <option value="crescent">Crescent</option><option value="wisps">Wisps</option><option value="ink">Ink</option>
+              <option value="bolt">Bolt</option><option value="rune">Rune</option><option value="trail">Trail</option><option value="smoke">Smoke</option>
+              <option value="caustic">Caustic</option><option value="cracks">Cracks</option><option value="plasma">Plasma</option><option value="starburst">Starburst</option>
+              <option value="flames">Flames</option><option value="fbm">FBM</option><option value="voronoi">Voronoi</option>
+              <option value="ridged">Ridged</option><option value="ring">Ring</option><option value="swirl">Swirl</option><option value="sparks">Sparks</option>
+              <option value="hex">Hex</option><option value="radial">Radial</option><option value="gradient">Gradient</option><option value="scanline">Scanlines</option>
+            </select>
+            <button class="btn-mini btn-accent" id="btnVfxAddLayer">+ Capa</button>
+          </div>
+          <div id="vfxLayerList" class="vfx-layer-list"></div>
+          <div id="vfxLayerEditor" class="hidden">
+            <div class="section-label">Capa: <span id="vfxEditLid" class="badge"></span></div>
+            <div class="field-row">
+              <select id="vfxPat">
+                <option value="crescent">Crescent</option><option value="wisps">Wisps</option><option value="ink">Ink</option>
+                <option value="bolt">Bolt</option><option value="rune">Rune</option><option value="trail">Trail</option><option value="smoke">Smoke</option>
+                <option value="caustic">Caustic</option><option value="cracks">Cracks</option><option value="plasma">Plasma</option><option value="starburst">Starburst</option>
+                <option value="fbm">FBM</option><option value="flames">Flames</option><option value="voronoi">Voronoi</option>
+                <option value="ridged">Ridged</option><option value="ring">Ring</option><option value="slash">Slash</option><option value="swirl">Swirl</option>
+                <option value="sparks">Sparks</option><option value="hex">Hex</option><option value="radial">Radial</option><option value="gradient">Gradient</option><option value="scanline">Scanline</option>
+              </select>
+              <select id="vfxBlend">
+                <option value="add">Add</option><option value="alpha">Alpha</option><option value="mul">Mul</option><option value="screen">Screen</option><option value="erode">Erode</option><option value="distort">Distort</option>
               </select>
             </div>
             <div class="field-row">
-              <label style="min-width:44px;">Loop</label>
-              <input type="number" id="vfxStackDur" step="0.2" min="0.2" value="2.2" />
+              <input type="color" id="vfxC1" value="#ff3300" />
+              <input type="color" id="vfxC2" value="#ffee66" />
+              <input type="color" id="vfxC3" value="#ffffff" />
+              <label><input type="checkbox" id="vfxUseC3" />C3</label>
+              <label><input type="checkbox" id="vfxPolar" />Polar</label>
+              <label><input type="checkbox" id="vfxTile" />Tile</label>
+              <label><input type="checkbox" id="vfxBb" />BB</label>
             </div>
-            <button class="btn-mini btn-accent" id="btnVfxFlipbook" style="width:100%;">Export 4x4 Flipbook</button>
+            <div class="vec2-grid">
+              <label>Scale U<input type="number" step="0.5" id="vfxSu" value="3" /></label><label>Scale V<input type="number" step="0.5" id="vfxSv" value="3" /></label>
+              <label>Pan U<input type="number" step="0.1" id="vfxPu" value="0.2" /></label><label>Pan V<input type="number" step="0.1" id="vfxPv" value="-0.8" /></label>
+              <label>Rot<input type="number" step="5" id="vfxRot" value="0" /></label><label>Warp<input type="number" step="0.05" id="vfxWarp" value="0.15" /></label>
+              <label>Curl<input type="number" step="0.1" id="vfxCurl" value="0" /></label><label>Cel<input type="number" step="1" id="vfxCel" value="0" /></label>
+              <label>Contrast<input type="number" step="0.1" id="vfxContrast" value="1" /></label><label>Rim<input type="number" step="0.1" id="vfxRim" value="0" /></label>
+              <label>Start<input type="number" step="0.1" id="vfxStart" value="0" /></label><label>Dur<input type="number" step="0.1" id="vfxDur" value="0" /></label>
+              <label>Interval<input type="number" step="0.1" id="vfxInterval" value="0" /></label><label>FadeIn<input type="number" step="0.05" id="vfxFi" value="0.12" /></label>
+              <label>FadeOut<input type="number" step="0.05" id="vfxFo" value="0.25" /></label><label>Erode<input type="number" step="0.05" id="vfxErode" value="0.2" /></label>
+              <label>Edge<input type="number" step="0.1" id="vfxEdge" value="0.6" /></label><label>HDR<input type="number" step="0.1" id="vfxInt" value="2.4" /></label>
+              <label>Opacity<input type="number" step="0.05" id="vfxOp" value="1" /></label><label>Seed<input type="number" step="1" id="vfxSeed" value="1" /></label>
+            </div>
+            <button class="btn-accent" id="btnVfxApplyLayer" style="width:100%;margin-top:6px;">Aplicar Capa</button>
           </div>
         </div>
-        <div class="section-label">Layered Textures (Bottom -> Top)</div>
-        <div class="field-row">
-          <select id="vfxNewPat">
-        <option value="bolt">Branching Lightning Bolt</option> <option value="rune">Arcane Magic Circle</option> <option value="trail">Tapered Slash Trail</option> <option value="smoke">Volumetric Smoke</option>
-        <option value="caustic">Energy Caustics</option> <option value="flames">Fire Flames</option> <option value="fbm">FBM Turbulence</option> <option value="voronoi">Voronoi Cells</option>
-        <option value="ridged">Ridged Plasma</option> <option value="ring">Shockwave Ring</option> <option value="swirl">Portal Swirl</option> <option value="sparks">Ember Sparks</option>
-        <option value="hex">Sci-Fi Hex</option> <option value="radial">Radial Mask</option> <option value="gradient">Gradient Mask</option> <option value="scanline">Scanlines</option>
-          </select>
-          <button class="btn-mini btn-accent" id="btnVfxAddLayer">+ Layer</button>
-        </div>
-        <div id="vfxLayerList" class="vfx-layer-list"></div>
-        <div id="vfxLayerEditor" class="hidden">
-          <div class="section-label">Layer: <span id="vfxEditLid" class="badge"></span></div>
-          <div class="field-row">
-            <label style="min-width:48px;">Pattern</label>
-            <select id="vfxPat">
-        <option value="bolt">Bolt</option> <option value="rune">Rune</option> <option value="trail">Trail</option> <option value="smoke">Smoke</option>
-        <option value="caustic">Caustic</option> <option value="fbm">FBM</option> <option value="flames">Flames</option> <option value="voronoi">Voronoi</option>
-        <option value="ridged">Ridged</option> <option value="ring">Ring</option> <option value="slash">Slash</option> <option value="swirl">Swirl</option>
-        <option value="sparks">Sparks</option> <option value="hex">Hex</option> <option value="radial">Radial</option> <option value="gradient">Gradient</option>
-        <option value="scanline">Scanline</option>
-            </select>
-            <select id="vfxBlend">
-        <option value="add">Add</option> <option value="alpha">Alpha</option> <option value="mul">Mask/Mul</option> <option value="screen">Screen</option>
-        <option value="erode">Sub/Erode</option> <option value="distort">Flow Distort</option>
-            </select>
-          </div>
-          <div class="field-row">
-            <label style="min-width:48px;">Colors</label>
-            <input type="color" id="vfxC1" value="#ff3300" />
-            <input type="color" id="vfxC2" value="#ffee66" />
-            <label style="min-width:34px;">Polar</label>
-            <input type="checkbox" id="vfxPolar" />
-          </div>
-          <div class="vec2-grid">
-            <label>Scale U<input type="number" step="0.5" id="vfxSu" value="3" /></label>
-            <label>Scale V<input type="number" step="0.5" id="vfxSv" value="3" /></label>
-            <label>Pan U/s<input type="number" step="0.1" id="vfxPu" value="0.2" /></label>
-            <label>Pan V/s<input type="number" step="0.1" id="vfxPv" value="-0.8" /></label>
-            <label>Rot/s<input type="number" step="5" id="vfxRot" value="0" /></label>
-            <label>Warp<input type="number" step="0.05" id="vfxWarp" value="0.15" /></label>
-          </div>
-          <div class="section-label">Interval &amp; Alpha Dissolve</div>
-          <div class="vec2-grid">
-            <label>Start (s)<input type="number" step="0.1" min="0" id="vfxStart" value="0" /></label>
-            <label>Dur (s)<input type="number" step="0.1" min="0" id="vfxDur" value="0" /></label>
-            <label>Interval (s)<input type="number" step="0.1" min="0" id="vfxInterval" value="0" /></label>
-            <label>Erode<input type="number" step="0.05" min="0" max="1" id="vfxErode" value="0.2" /></label>
-            <label>Edge Glow<input type="number" step="0.1" min="0" max="3" id="vfxEdge" value="0.6" /></label>
-            <label>HDR Int<input type="number" step="0.1" min="0" max="8" id="vfxInt" value="2.4" /></label>
-            <label>Opacity<input type="number" step="0.05" min="0" max="1" id="vfxOp" value="1" /></label>
-            <label>Seed<input type="number" step="1" id="vfxSeed" value="1" /></label>
-          </div>
-          <button class="btn-accent" id="btnVfxApplyLayer" style="width:100%;margin-top:6px;">Apply Layer</button>
-        </div>
-        <div class="section-label">3D Physics Particle Emitters</div>
-        <div class="anim-preset-grid">
-          <button class="btn-mini" data-add-em="sparks">Sparks</button>
-          <button class="btn-mini" data-add-em="fire">Fire</button>
-          <button class="btn-mini" data-add-em="smoke">Smoke</button>
-          <button class="btn-mini" data-add-em="magic">Magic</button>
-          <button class="btn-mini" data-add-em="burst">Burst</button>
-          <button class="btn-mini" data-add-em="snow">Snow</button>
-        </div>
-        <div id="emitterList" class="vfx-layer-list" style="margin-top:6px;"></div>
       </div>
-      <!-- TAB 5: CHARACTER RIGGING & BIOMECHANICAL ANIMATION -->
+
+      <!-- TAB 5: CHARACTER RIGGING & ANIMATION -->
       <div class="tab-content" id="tab-rig">
         <div class="btn-row" style="margin-top:0;">
-          <button class="btn-mini btn-accent" id="btnRigHuman">+ Human</button>
+          <button class="btn-mini btn-accent" id="btnRigHuman">+ Humano</button>
           <button class="btn-mini btn-soft" id="btnRigR15">+ R15</button>
           <button class="btn-mini btn-soft" id="btnRigMixamo">+ Mixamo</button>
-          <button class="btn-mini" id="btnRigQuad">+ Quad</button>
+          <button class="btn-mini" id="btnRigQuad">+ Cuadrupedo</button>
         </div>
         <div class="field-row" style="margin-top:8px;">
-          <label style="min-width:44px;">Rig</label>
+          <label style="min-width:36px;">Rig</label>
           <select id="rigSelect"></select>
-          <button class="btn-mini" id="btnRigMirror" title="Mirror Left Pose to Right">L-&gt;R</button>
+          <button class="btn-mini" id="btnRigMirror" title="Espejar pose izquierda a derecha">L-&gt;R</button>
           <button class="btn-mini" id="btnRigReset">Reset</button>
         </div>
         <div class="btn-row" style="margin-top:4px;">
-          <button class="btn-mini" id="btnBindSel">Bind Sel</button>
-          <button class="btn-mini" id="btnBindAll">Bind All</button>
-          <button class="btn-mini" id="btnAttachSel">Attach</button>
-          <button class="btn-mini" id="btnRootMotion">Root</button>
+          <button class="btn-mini" id="btnBindSel">Vincular</button>
+          <button class="btn-mini" id="btnBindAll">Vinc. Todo</button>
+          <button class="btn-mini" id="btnAttachSel">Acoplar</button>
+          <button class="btn-mini pro-only" id="btnRootMotion">Root</button>
         </div>
-        <div class="section-label">Biomechanical Animation Presets</div>
+        <div class="section-label">Animaciones en 1 clic</div>
         <div class="anim-preset-grid">
-          <button class="btn-mini" data-anim-preset="idle">Idle</button>
-          <button class="btn-mini" data-anim-preset="walk">Walk</button>
-          <button class="btn-mini" data-anim-preset="run">Run</button>
-          <button class="btn-mini btn-accent" data-anim-preset="slash">Slash</button>
+          <button class="btn-mini" data-anim-preset="idle">Reposo</button>
+          <button class="btn-mini" data-anim-preset="walk">Caminar</button>
+          <button class="btn-mini" data-anim-preset="run">Correr</button>
+          <button class="btn-mini btn-accent" data-anim-preset="slash">Corte</button>
           <button class="btn-mini btn-soft" data-anim-preset="combo">Combo</button>
-          <button class="btn-mini" data-anim-preset="jump">Jump</button>
-          <button class="btn-mini btn-soft" data-anim-preset="cast">Cast</button>
-          <button class="btn-mini" data-anim-preset="wave">Wave</button>
+          <button class="btn-mini" data-anim-preset="jump">Saltar</button>
+          <button class="btn-mini btn-soft" data-anim-preset="cast">Hechizo</button>
+          <button class="btn-mini" data-anim-preset="wave">Saludar</button>
         </div>
-        <div class="section-label">Skeleton Bones</div>
+        <div class="section-label">Huesos</div>
         <div id="boneList" class="bone-list"></div>
         <div id="boneEditor" class="hidden">
-          <div class="section-label">Pose Bone: <span id="poseBoneName" class="badge"></span></div>
-          <div class="slider-row">
-            <label>Rot X <span id="valBoneRx">0</span></label>
-            <input type="range" id="boneRx" min="-150" max="150" step="1" value="0" />
-          </div>
-          <div class="slider-row">
-            <label>Rot Y <span id="valBoneRy">0</span></label>
-            <input type="range" id="boneRy" min="-150" max="150" step="1" value="0" />
-          </div>
-          <div class="slider-row">
-            <label>Rot Z <span id="valBoneRz">0</span></label>
-            <input type="range" id="boneRz" min="-150" max="150" step="1" value="0" />
-          </div>
+          <div class="section-label">Pose: <span id="poseBoneName" class="badge"></span></div>
+          <div class="slider-row"><label>Rot X <span id="valBoneRx">0</span></label><input type="range" id="boneRx" min="-150" max="150" step="1" value="0" /></div>
+          <div class="slider-row"><label>Rot Y <span id="valBoneRy">0</span></label><input type="range" id="boneRy" min="-150" max="150" step="1" value="0" /></div>
+          <div class="slider-row"><label>Rot Z <span id="valBoneRz">0</span></label><input type="range" id="boneRz" min="-150" max="150" step="1" value="0" /></div>
           <div class="btn-row" style="margin-top:4px;">
-            <button class="btn-mini btn-accent" id="btnApplyPose">Apply Pose</button>
-            <button class="btn-mini" id="btnPoseKey">+ Keyframe</button>
-            <label style="font-size:10.5px;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="chkAutoKey" /> Auto-Key</label>
+            <button class="btn-mini btn-accent" id="btnApplyPose">Aplicar</button>
+            <button class="btn-mini" id="btnPoseKey">+ Key</button>
+            <label style="font-size:10.5px;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="chkAutoKey" /> Auto</label>
           </div>
-          <div class="section-label">2-Bone IK Target (X, Y, Z)</div>
-          <div class="vec3-row">
-            <input type="number" step="0.1" id="ikX" value="-0.4" />
-            <input type="number" step="0.1" id="ikY" value="1.3" />
-            <input type="number" step="0.1" id="ikZ" value="0.5" />
+          <div class="pro-only">
+            <div class="section-label">Objetivo IK (X, Y, Z)</div>
+            <div class="vec3-row">
+              <input type="number" step="0.1" id="ikX" value="-0.4" />
+              <input type="number" step="0.1" id="ikY" value="1.3" />
+              <input type="number" step="0.1" id="ikZ" value="0.5" />
+            </div>
+            <button class="btn-mini btn-soft" id="btnSolveIk" style="width:100%;">Resolver IK</button>
           </div>
-          <button class="btn-mini btn-soft" id="btnSolveIk" style="width:100%;">Solve 2-Bone IK</button>
         </div>
       </div>
     </aside>
   </main>
-  <!-- Visual Preset Gallery Modal -->
+
+  <!-- Preset Gallery Modal (legacy compatibility) -->
   <div id="presetModal" class="studio-modal hidden">
     <div class="studio-modal-card">
       <div class="studio-modal-head">
-        <h3>MeshForge 3D Preset Gallery</h3>
+        <h3>Biblioteca 3D</h3>
         <div class="toolbar-group">
-          <input id="presetSearch" type="text" placeholder="Filter 49 presets..." style="width:200px;" />
-          <button class="btn-mini" id="btnCloseGallery">Close</button>
+          <input id="presetSearch" type="text" placeholder="Buscar..." style="width:200px;" />
+          <button class="btn-mini" id="btnCloseGallery">Cerrar</button>
         </div>
       </div>
-      <div class="studio-modal-body">
-        <div id="presetCardsGrid" class="preset-cards-grid"></div>
-      </div>
+      <div class="studio-modal-body"><div id="presetCardsGrid" class="preset-cards-grid"></div></div>
     </div>
   </div>
+
   <!-- Live In-App HD Render Studio Modal -->
   <div id="renderModal" class="studio-modal hidden">
     <div class="studio-modal-card">
       <div class="studio-modal-head">
-        <h3>HD Render Studio</h3>
+        <h3>Estudio de Render HD</h3>
         <div class="toolbar-group">
-          <button class="btn-mini btn-soft" id="btnRenderFastGo">Fast GGX (720p)</button>
+          <button class="btn-mini btn-soft" id="btnRenderFastGo">Rapido GGX (720p)</button>
           <button class="btn-mini btn-accent" id="btnRenderPtGo">Path Trace (24 spp)</button>
-          <a id="btnRenderDownload" class="btn-mini" style="text-decoration:none;background:var(--bg-3);border:1px solid var(--border-hi);color:var(--text);padding:4px 8px;border-radius:6px;" download="meshforge_render.png">Save PNG</a>
-          <button class="btn-mini" id="btnCloseRender">Close</button>
+          <a id="btnRenderDownload" class="btn-mini btn-dl-link" download="meshforge_render.png">Descargar PNG</a>
+          <button class="btn-mini" id="btnCloseRender">Cerrar</button>
         </div>
       </div>
       <div class="studio-modal-body" style="text-align:center;">
-        <div id="renderStatus" class="muted" style="margin-bottom:8px;">Click Fast GGX (~0.5s) or Path Trace (~7s) to render current scene.</div>
+        <div id="renderStatus" class="muted" style="margin-bottom:8px;">Pulsa Rapido GGX (~0.5s) o Path Trace (~7s) para renderizar tu escena.</div>
         <img id="renderModalImg" class="render-modal-img hidden" alt="HD Render Preview" />
       </div>
     </div>
   </div>
+
   <div id="uiMakerModal" class="studio-modal hidden"></div>
+
+  <!-- MAIN HOME INTERFACE: Projects Menu + Initial Live AI Project + Create Anything -->
+  <div id="projectHub" class="project-hub">
+    <div class="hub-header">
+      <div class="hub-title-wrap">
+        <h1 id="hubTitle">Tus Proyectos</h1>
+        <p id="hubSubtitle">Crea proyectos de 3D, VFX, animacion o UI, o entra al espacio en vivo de la IA para supervisarla.</p>
+      </div>
+      <div class="hub-controls">
+        <input id="hubSearch" type="text" placeholder="Buscar proyectos o plantillas..." />
+        <button class="btn-soft" id="btnHubSaveCur">Guardar escena actual</button>
+        <button class="btn-accent" id="btnHubNewProject">+ Nuevo Proyecto</button>
+        <button id="btnHubBack">Abrir Estudio 3D</button>
+      </div>
+    </div>
+    <div class="hub-tabs-bar">
+      <div class="hub-main-tabs">
+        <button class="hub-main-tab active" data-htab="projects">Inicio y Proyectos <span id="hubProjCount" class="badge">0</span></button>
+        <button class="hub-main-tab" data-htab="presets">Plantillas 3D <span id="hubPresetCount" class="badge">0</span></button>
+      </div>
+      <button class="btn-mini" id="btnHubNewBlank">Escena vacia rapida</button>
+    </div>
+    <div class="hub-body">
+      <!-- TAB A: HOME MENU (Featured AI Project + Create Anything + My Projects) -->
+      <div id="hubTabProjects">
+        <div id="hubProjectDetail" class="hub-project-detail hidden"></div>
+        <div id="hubProjectsOverview">
+          <div class="hub-section-head">
+            <h2 class="hub-section-title">Proyecto inicial de la IA (en vivo)</h2>
+            <span class="hub-section-sub">Todo lo que tu agente IA construye por MCP aparece aqui en tiempo real</span>
+          </div>
+          <div id="aiHeroCard" class="ai-hero-card"></div>
+
+          <div class="hub-section-head">
+            <h2 class="hub-section-title">Crear proyecto nuevo</h2>
+            <span class="hub-section-sub">Elige que quieres hacer y MeshForge prepara el espacio por ti</span>
+          </div>
+          <div class="create-type-strip">
+            <button class="create-type-btn" data-new-kind="all">
+              <span class="ct-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>
+              <span class="ct-name">Todo en Uno</span>
+              <span class="ct-desc">3D, VFX, animacion y UI juntos en un proyecto</span>
+            </button>
+            <button class="create-type-btn" data-new-kind="model">
+              <span class="ct-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></span>
+              <span class="ct-name">Modelo 3D</span>
+              <span class="ct-desc">Armas, personajes, props o escenarios</span>
+            </button>
+            <button class="create-type-btn" data-new-kind="vfx">
+              <span class="ct-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg></span>
+              <span class="ct-name">Efectos VFX</span>
+              <span class="ct-desc">Habilidades anime, auras y particulas</span>
+            </button>
+            <button class="create-type-btn" data-new-kind="anim">
+              <span class="ct-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"/><path d="M12 8v6M8 10l4 1 4-1M10 21l2-7 2 7"/></svg></span>
+              <span class="ct-name">Animacion y Rig</span>
+              <span class="ct-desc">Avatares R6/R15, poses y clips listos</span>
+            </button>
+            <button class="create-type-btn" data-new-kind="ui">
+              <span class="ct-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg></span>
+              <span class="ct-name">Interfaz UI</span>
+              <span class="ct-desc">Tiendas, inventarios y HUD con iconos 3D</span>
+            </button>
+            <button class="create-type-btn" data-new-kind="voxel">
+              <span class="ct-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg></span>
+              <span class="ct-name">Esculpido Voxel</span>
+              <span class="ct-desc">Personajes y jefes en bloques con sombras</span>
+            </button>
+          </div>
+
+          <div class="hub-section-head">
+            <h2 class="hub-section-title">Tus carpetas de proyecto</h2>
+            <div class="hub-cats" id="projKindFilters">
+              <button class="hub-cat active" data-pkind="all_filter">Todos</button>
+              <button class="hub-cat" data-pkind="all">Completo</button>
+              <button class="hub-cat" data-pkind="model">3D</button>
+              <button class="hub-cat" data-pkind="vfx">VFX</button>
+              <button class="hub-cat" data-pkind="anim">Animacion</button>
+              <button class="hub-cat" data-pkind="ui">UI</button>
+              <button class="hub-cat" data-pkind="voxel">Voxel</button>
+            </div>
+          </div>
+          <div id="hubFoldersGrid" class="hub-folders-grid"></div>
+
+          <div id="hubStandaloneWrap" class="hidden">
+            <div class="hub-section-head">
+              <h2 class="hub-section-title">Archivos sueltos</h2>
+            </div>
+            <div id="hubStandaloneGrid" class="hub-grid"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB B: PRESET LIBRARY -->
+      <div id="hubTabPresets" class="hidden">
+        <div class="hub-cats" style="margin-bottom:14px;">
+          <button class="hub-cat active" data-cat="All">Todos</button>
+          <button class="hub-cat" data-cat="Bosses & Voxel">Jefes y Voxel</button>
+          <button class="hub-cat" data-cat="Anime VFX">Anime VFX</button>
+          <button class="hub-cat" data-cat="Roblox Rigs">Avatares Roblox</button>
+          <button class="hub-cat" data-cat="Weapons & Props">Armas y Props</button>
+          <button class="hub-cat" data-cat="Worlds & Vehicles">Mundos y Vehiculos</button>
+          <button class="hub-cat" data-cat="Game UI Icons">Iconos UI</button>
+        </div>
+        <div id="hubGrid" class="hub-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Real-Time AI Supervision & Human Corrections Drawer -->
+  <aside id="aiDrawer" class="ai-drawer hidden">
+    <div class="ai-drawer-head">
+      <h3><span class="ai-dot live-dot-inline"></span> IA en Tiempo Real</h3>
+      <div class="toolbar-group">
+        <button class="btn-mini" id="btnAiPauseToggle" title="Pausar cambios de la IA mientras revisas o corriges">Pausar IA</button>
+        <button class="btn-mini" id="btnCloseAiDrawer">Cerrar</button>
+      </div>
+    </div>
+
+    <div id="aiWorkspaceStrip" class="ai-ws-strip"></div>
+    <div id="aiActiveCard" class="ai-active-card"></div>
+
+    <!-- Human Corrections Box (Sent automatically to AI on next MCP call!) -->
+    <div class="ai-correct-box">
+      <div class="ai-correct-head">
+        <span>Corregir a la IA</span>
+        <span id="aiSelectedChip" class="badge">Escena general</span>
+      </div>
+      <div class="ai-correct-row">
+        <input id="aiNoteInput" type="text" placeholder="Ej: Hazlo mas alto, cambia el color a dorado..." />
+        <button class="btn-mini btn-accent" id="btnAiAddNote">Enviar</button>
+      </div>
+      <div id="aiNotesList" class="ai-notes-list"></div>
+      <div class="ai-correct-foot">
+        <button class="btn-mini btn-soft" id="btnAiCopyNotes" title="Copiar notas pendientes para pegar en tu chat con la IA">Copiar para chat</button>
+        <span class="muted" style="font-size:10px;">Tambien llegan solas via MCP</span>
+      </div>
+    </div>
+
+    <div class="ai-drawer-tools">
+      <label style="font-size:11px;display:flex;align-items:center;gap:5px;color:var(--text-2);"><input type="checkbox" id="chkFollowAi" checked /> Seguir camara</label>
+      <button class="btn-mini btn-soft" id="btnAiSaveProj">Guardar</button>
+      <button class="btn-mini" id="btnAiUndo">Deshacer</button>
+      <button class="btn-mini" id="btnAiCopyMcp">MCP</button>
+      <button class="btn-mini" id="btnAiClearLog">Limpiar</button>
+    </div>
+    <div id="aiFeedList" class="ai-feed-list"></div>
+  </aside>
+
+  <!-- Create Project Modal (supports ALL project types & starters) -->
+  <div id="newProjectModal" class="studio-modal hidden">
+    <div class="save-dialog-card">
+      <h3>Crear Proyecto Nuevo</h3>
+      <p>Organiza tus modelos 3D, efectos VFX, animaciones o interfaces UI en una carpeta propia.</p>
+      <label class="dlg-label">Tipo de proyecto</label>
+      <div class="dlg-type-grid" id="newProjKindGrid">
+        <button type="button" class="dlg-type-opt active" data-kind="all">Todo en Uno</button>
+        <button type="button" class="dlg-type-opt" data-kind="model">Modelo 3D</button>
+        <button type="button" class="dlg-type-opt" data-kind="vfx">Efectos VFX</button>
+        <button type="button" class="dlg-type-opt" data-kind="anim">Animacion</button>
+        <button type="button" class="dlg-type-opt" data-kind="ui">Interfaz UI</button>
+        <button type="button" class="dlg-type-opt" data-kind="voxel">Voxel</button>
+      </div>
+      <label class="dlg-label">Nombre del proyecto</label>
+      <input id="newProjName" type="text" placeholder="Nombre del proyecto (ej: mi_juego_rpg)" />
+      <label class="dlg-label">Descripcion (opcional)</label>
+      <input id="newProjDesc" type="text" placeholder="Que vas a construir aqui" />
+      <label class="dlg-label">Como empezar</label>
+      <select id="newProjStarter">
+        <option value="auto">Crear ejemplo listo para este tipo</option>
+        <option value="current">Guardar lo que hay ahora en el visor 3D</option>
+        <option value="blank">Carpeta vacia</option>
+      </select>
+      <div class="btn-row">
+        <button class="btn-accent" id="btnConfirmNewProj" style="flex:1;">Crear y abrir</button>
+        <button id="btnCancelNewProj">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save Model / Project Modal -->
+  <div id="saveProjectModal" class="studio-modal hidden">
+    <div class="save-dialog-card">
+      <h3>Guardar Modelo</h3>
+      <p>Guarda la escena completa (geometria, colores, rig, VFX) con miniatura automatica.</p>
+      <label class="dlg-label">Proyecto destino</label>
+      <select id="saveProjectFolder" style="width:100%;margin-bottom:10px;"></select>
+      <label class="dlg-label">Nombre del modelo</label>
+      <input id="saveProjectName" type="text" placeholder="ej: espada_fuego_v2" />
+      <div class="btn-row">
+        <button class="btn-accent" id="btnConfirmSaveProj" style="flex:1;">Guardar</button>
+        <button id="btnCancelSaveProj">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Non-blocking Toast Container -->
+  <div id="toastStack" class="toast-stack"></div>
+
   <script src="/js/math.js"></script>
   <script src="/js/shaders.js"></script>
   <script src="/js/viewport.js"></script>
@@ -586,5 +1050,8 @@
   <script src="/js/uimaker_canvas.js"></script>
   <script src="/js/uimaker_chrome.js"></script>
   <script src="/js/uimaker.js"></script>
+  <script src="/js/human_tools.js"></script>
+  <script src="/js/ai_collab.js"></script>
+  <script src="/js/studio_hub.js"></script>
 </body>
 </html>

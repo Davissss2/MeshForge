@@ -27,17 +27,17 @@ use std::env;
 use std::fs;
 use std::process;
 
-use export::{export_fbx, export_glb, export_obj, export_stl};
+use export::{export_fbx, export_glb, export_obj, export_stl, export_vox};
 use game_export::{export_game_dir_ex, export_game_zip_ex, GameExportOptions};
 use pathtrace::pathtrace_png_full;
 use presets::list_presets;
 use render::{
-    render_anim_gif_ex, render_anim_spritesheet_png, render_filmstrip_png, render_png_ex,
+    render_anim_gif_ex, render_anim_spritesheet_png, render_png_ex,
     render_png_motion_blur, render_sheet_png,
 };
 use scene::{SceneEngine, AI_COMPACT_SPEC};
 use textures::{encode_png, generate_texture_maps, TextureRecipe};
-use vfx::{render_vfx_flipbook_png, vfx_template_stack};
+use vfx::{render_vfx_flipbook_png_masked, vfx_template_stack, FlipbookMask, FlipbookMode, FlipbookStyle};
 
 fn print_help() {
     println!(
@@ -157,6 +157,12 @@ fn export_by_ext(
             fs::write(out_path, b).map_err(|e| e.to_string())?;
             Ok(n)
         }
+        "vox" => {
+            let b = export_vox(engine, 0.05);
+            let n = b.len();
+            fs::write(out_path, b).map_err(|e| e.to_string())?;
+            Ok(n)
+        }
         "mforge" | "aiblend" | "dsl" => {
             let s = engine.to_dsl();
             let n = s.len();
@@ -190,10 +196,15 @@ fn main() {
 
     match cmd {
         "-h" | "--help" | "help" => print_help(),
-        "spec" => println!("{}", AI_COMPACT_SPEC),
+        "spec" => {
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), "{}", AI_COMPACT_SPEC);
+        }
         "presets" => {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
             for (name, desc) in list_presets() {
-                println!("{:<12} {}", name, desc);
+                if writeln!(out, "{:<12} {}", name, desc).is_err() { break; }
             }
         }
         "ui" => {
@@ -317,6 +328,9 @@ fn main() {
             let mut rows = 4u32;
             let mut cell_res = 128u32;
             let mut dur_opt: Option<f32> = None;
+            let mut mask_mode = FlipbookMask::Radial;
+            let mut fb_mode = FlipbookMode::NeutralRgba;
+            let mut fb_style = FlipbookStyle::Default;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
@@ -326,6 +340,9 @@ fn main() {
                     "--rows" => { i += 1; if let Some(v) = args.get(i) { rows = v.parse().unwrap_or(4); } }
                     "--res" => { i += 1; if let Some(v) = args.get(i) { cell_res = v.parse().unwrap_or(128); } }
                     "--dur" => { i += 1; if let Some(v) = args.get(i) { dur_opt = v.parse().ok(); } }
+                    "--mask" => { i += 1; if let Some(v) = args.get(i) { mask_mode = FlipbookMask::parse(v); } }
+                    "--mode" => { i += 1; if let Some(v) = args.get(i) { fb_mode = FlipbookMode::parse(v); } }
+                    "--style" => { i += 1; if let Some(v) = args.get(i) { fb_style = FlipbookStyle::parse(v); } }
                     _ => {}
                 }
                 i += 1;
@@ -346,7 +363,7 @@ fn main() {
                 vfx_template_stack(src, src)
             };
             let dur = dur_opt.unwrap_or(stack.duration);
-            let png = render_vfx_flipbook_png(&stack, cols, rows, cell_res, dur);
+            let png = render_vfx_flipbook_png_masked(&stack, cols, rows, cell_res, dur, fb_mode, fb_style, mask_mode);
             if let Err(e) = fs::write(&out_file, &png) {
                 eprintln!("Failed writing {}: {}", out_file, e);
                 process::exit(1);
@@ -496,6 +513,9 @@ fn main() {
                 ui_maker::build_ui_from_dsl("").0
             };
             let rep = ui_maker::exec_ui_dsl(&mut spec, &dsl_text);
+            if !rep.warnings.is_empty() {
+                eprintln!("UI-DSL warnings: {}", rep.warnings.join(" | "));
+            }
             if let Some(ref fmt) = fmt_opt { spec.apply_format(fmt); }
             if outs.is_empty() { outs.push("ui_dsl.png".into()); }
             for path in outs {
@@ -681,16 +701,24 @@ fn main() {
         "filmstrip" => {
             let mut in_file: Option<String> = None;
             let mut preset_opt: Option<String> = None;
+            let mut dsl_opt: Option<String> = None;
+            let mut ref_img: Option<String> = None;
             let mut out_png = "filmstrip.png".to_string();
             let mut cols = 4u32;
             let mut rows = 2u32;
             let mut cell = 256u32;
             let mut mblur = false;
+            let mut dual_view = false;
+            let mut camera = "current".to_string();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
                     "-i" => { i += 1; in_file = args.get(i).cloned(); }
                     "--preset" => { i += 1; preset_opt = args.get(i).cloned(); }
+                    "--dsl" => { i += 1; dsl_opt = args.get(i).cloned(); }
+                    "--ref" => { i += 1; ref_img = args.get(i).cloned(); }
+                    "--cam" | "--camera" => { i += 1; if let Some(v) = args.get(i) { camera = v.clone(); } }
+                    "--dual" => dual_view = true,
                     "-o" => { i += 1; if let Some(v) = args.get(i) { out_png = v.clone(); } }
                     "--cols" => { i += 1; if let Some(v) = args.get(i) { cols = v.parse().unwrap_or(4); } }
                     "--rows" => { i += 1; if let Some(v) = args.get(i) { rows = v.parse().unwrap_or(2); } }
@@ -705,10 +733,15 @@ fn main() {
                 if let Ok(code) = fs::read_to_string(p) { engine.exec(&code); }
             } else if let Some(ref pr) = preset_opt {
                 engine.exec(&format!("preset {}", pr));
-            } else {
+            } else if dsl_opt.is_none() {
                 engine = SceneEngine::default();
             }
-            let png = render_filmstrip_png(&engine, cols, rows, cell, mblur);
+            if let Some(ref code) = dsl_opt {
+                engine.exec(code);
+            }
+            let png = render::render_filmstrip_png_ex(&engine, &render::FilmstripOptions {
+                cols, rows, cell, motion_blur: mblur, camera, dual_view, ref_image: ref_img, include_markers: true, ..Default::default()
+            });
             if let Err(e) = fs::write(&out_png, &png) {
                 eprintln!("Failed writing {}: {}", out_png, e);
                 process::exit(1);
@@ -935,7 +968,10 @@ fn main() {
                 } else {
                     vfx::vfx_template_stack("aura", "aura")
                 };
-                let (png, _, _) = vfx::render_vfx_flipbook_maps(&stack, 4, 4, 128, stack.duration);
+                let png = vfx::render_vfx_flipbook_png_styled(
+                    &stack, 4, 4, 128, stack.duration,
+                    vfx::FlipbookMode::NeutralRgba, vfx::FlipbookStyle::AnimeSakuga,
+                );
                 if let Err(e) = fs::write(fb_path, &png) { eprintln!("Flipbook write error: {}", e); process::exit(1); }
                 println!("EXPORTED ROBLOX VFX FLIPBOOK {} ({} bytes)", fb_path, png.len());
             }

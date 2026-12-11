@@ -284,6 +284,195 @@ box eye_r 0.13,0.075,0.08 @-1.64,2.72,0.58 m=eye_glow
 # Wide Cinematic 3/4 Hero Camera (full wingspan + horns + crisp rippled floor reflection!)
 cam @-1.75,1.52,9.35 -> 0.18,1.52,0.05 fov=35"#),
 
+        "lich_warden" => Some(r#"clear; env void
+light key area @4.5,6.8,7.2 -> 0,2.45,0 c=#fff0dc i=2.55 size=2.6
+light fill area @-5.5,4.2,5.4 -> 0,2.25,0 c=#9eb8f0 i=1.25 size=2.6
+light rim_l spot @-5.2,5.6,-5.8 -> 0,2.55,0 c=#b48cff i=2.9 angle=52
+light rim_r spot @5.2,4.4,-5.4 -> 0,2.35,0 c=#ffb070 i=2.1 angle=50
+light heart_pt point @0,2.44,0.28 c=#e00a14 i=1.35
+mat bone #d8bc96 r=0.70 m=0.06 cavity=#281a10:0.72 tex=noise:#e6cca8,#9b7c5a,s=6,b=0.28
+mat bone_hi #ead4b4 r=0.62 m=0.06
+mat bone_dark #755b42 r=0.80 m=0.08 cavity=#160e08:0.78 tex=noise:#886b4e,#4b3826,s=5,b=0.32
+mat robe #2c1c4a r=0.85 m=0.05 cavity=#100820:0.68 tex=fabric:#3d2866,#190f2e,s=7,b=0.35
+mat gold #e8ad42 r=0.26 m=0.82 cc=0.28 e=#523206 ei=0.20 tex=brushed:#f8c864,#9e6a1a,s=4,b=0.14
+mat claw #2e2534 r=0.26 m=0.52 cc=0.35 tex=brushed:#463950,#18121e,s=4,b=0.18
+mat core_red #e00810 r=0.08 m=0.05 e=#e80810 ei=2.6 bloom=0.34
+mat core_hot #ff3822 r=0.05 m=0.0 e=#ff2214 ei=4.2 bloom=0.52
+# 1. Floating Semicircular Fossil Ammonite Halo
+pivot halo @0,3.52,-0.50
+repeat 13 i {
+  let ang = -1.48 + $i * 0.246
+  let hx = 1.04 * sin($ang)
+  let hy = 0.22 + 0.98 * cos($ang)
+  rbox bn_hseg_$i 0.105,0.17,0.105,0.016,2 @$hx,$hy,0 r=0,0,-$ang*57.3 m=bone parent=halo
+  rbox bd_hsp_$i 0.048,0.11,0.072,0.012,1 @1.16*sin($ang),0.22+1.10*cos($ang),-0.02 r=0,0,-$ang*57.3 m=bone_dark parent=halo
+}
+macro ammonite id,cx,cy,cz,sc {
+  pivot ${id} @${cx},${cy},${cz} parent=halo
+  repeat 20 k {
+    let a = $k * 0.56
+    let rr = (0.036 + $k * 0.0132) * $sc
+    let sz = (0.042 + $k * 0.0060) * $sc
+    let ax = $rr * cos($a)
+    let ay = $rr * sin($a)
+    rbox bn_${id}_${k} $sz,$sz*0.84,$sz*1.10,0.010,2 @$ax,$ay,0 r=0,0,$a*57.3 m=bone parent=${id}
+  }
+  rcyl bd_${id}_pit 0.082*$sc,0.082*$sc,0.11*$sc,0.010,12 @0,0,-0.02 r=90,0,0 m=bone_dark parent=${id}
+}
+call ammonite am_top 0 1.24 0.04 0.90
+call ammonite am_l -0.96 0.62 0.04 0.72
+call ammonite am_r 0.96 0.62 0.04 0.72
+# 2. S-Curved Armored Vertebral Neck & Dorsal Ridge
+spline bd_neck "0,2.86,-0.16,0.125|0,3.12,-0.32,0.110|0,3.40,-0.10,0.102|0,3.64,0.22,0.095|0,3.76,0.44,0.086" 12 m=bone_dark
+repeat 8 i {
+  let u = $i / 7
+  let ny = 2.88 + $u * 0.86
+  let nz = -0.16 - 0.22 * sin($u * 3.14) + $u * 0.58
+  rbox bn_nv_$i 0.20,0.072,0.18,0.016,2 @0,$ny,$nz r=22-$u*30,0,0 m=bone
+  spline bn_nsp_$i "0,$ny+0.02,$nz-0.12,0.036|0,$ny+0.08,$nz-0.40,0.011" 6 m=bone
+}
+rbox bn_collar 0.42,0.14,0.24,0.03,2 @0,2.88,0.08 r=14,0,0 m=bone
+# 3. Predatory Therizinosaurus Skull, Razor Fangs, Crimson Eyes & Antler Crown
+pivot skull @0,3.76,0.50 r=10,0,0
+loft bn_cranium "-0.16:0,-0.06;0.17,-0.04;0.18,0.08;0.12,0.19;0,0.23;-0.12,0.19;-0.18,0.08;-0.17,-0.04|0.16:0,-0.04;0.14,-0.02;0.15,0.08;0.10,0.16;0,0.20;-0.10,0.16;-0.15,0.08;-0.14,-0.02|0.54:0,-0.01;0.095,0.0;0.102,0.06;0.062,0.115;0,0.135;-0.062,0.115;-0.102,0.06;-0.095,0.0|0.88:0,0.01;0.052,0.02;0.058,0.052;0.032,0.078;0,0.088;-0.032,0.078;-0.058,0.052;-0.052,0.02" 5 @0,0,0 m=bone parent=skull
+rbox bn_brow_l 0.08,0.065,0.24,0.015,2 @0.145,0.15,0.18 r=0,14,-18 m=bone parent=skull
+mirror_obj bn_brow_l bn_brow_r x
+rbox bd_sock_l 0.09,0.09,0.18,0.015,2 @0.12,0.07,0.22 r=0,14,0 m=bone_dark parent=skull
+mirror_obj bd_sock_l bd_sock_r x
+ico cr_eye_l 0.058,1 @0.168,0.078,0.275 s=0.95,0.72,1.35 m=core_hot parent=skull
+mirror_obj cr_eye_l cr_eye_r x
+loft bn_jaw "0.02:0,-0.17;0.12,-0.15;0.13,-0.08;0.08,-0.06;0,-0.06;-0.08,-0.06;-0.13,-0.08;-0.12,-0.15|0.44:0,-0.20;0.085,-0.18;0.090,-0.12;0.052,-0.10;0,-0.10;-0.052,-0.10;-0.090,-0.12;-0.085,-0.18|0.82:0,-0.18;0.048,-0.16;0.052,-0.12;0.028,-0.10;0,-0.10;-0.028,-0.10;-0.052,-0.12;-0.048,-0.16" 4 @0,-0.01,0 r=16,0,0 m=bone parent=skull
+repeat 7 i {
+  cone tooth_ul_$i 0.018,0.088,6 @0.080-$i*0.0055,-0.048,0.26+$i*0.086 r=180,0,0 m=bone_hi parent=skull
+  cone tooth_ur_$i 0.018,0.088,6 @-0.080+$i*0.0055,-0.048,0.26+$i*0.086 r=180,0,0 m=bone_hi parent=skull
+  cone tooth_ll_$i 0.015,0.072,6 @0.068-$i*0.0045,-0.185-$i*0.014,0.24+$i*0.080 m=bone_hi parent=skull
+  cone tooth_lr_$i 0.015,0.072,6 @-0.068+$i*0.0045,-0.185-$i*0.014,0.24+$i*0.080 m=bone_hi parent=skull
+}
+spline bn_cr_c "0,0.19,0.05,0.056|0,0.48,-0.04,0.042|0,0.82,-0.18,0.014" 10 m=bone parent=skull
+spline bn_cr_in_l "0.09,0.17,0.04,0.054|0.22,0.44,-0.08,0.040|0.30,0.74,-0.24,0.013" 10 m=bone parent=skull
+spline bn_cr_tine_l "0.20,0.42,-0.08,0.034|0.38,0.56,-0.16,0.011" 6 m=bone parent=skull
+spline bn_cr_out_l "0.15,0.11,-0.03,0.052|0.36,0.26,-0.18,0.038|0.54,0.50,-0.32,0.013" 10 m=bone parent=skull
+spline bn_cheek_l "0.16,-0.02,-0.04,0.038|0.30,0.02,-0.24,0.012" 8 m=bone parent=skull
+mirror_group bn_cr_in_l bn_cr_in_r x; mirror_group bn_cr_tine_l bn_cr_tine_r x
+mirror_group bn_cr_out_l bn_cr_out_r x; mirror_group bn_cheek_l bn_cheek_r x
+# 4. Open Curved Ribcage & Recessed Ruby Phylactery Core
+rbox bd_chest_back 0.54,0.84,0.22,0.05,2 @0,2.42,-0.24 m=bone_dark
+repeat 6 i {
+  rbox bn_sp_$i 0.22,0.10,0.18,0.02,2 @0,1.82+$i*0.18,-0.24 m=bone
+  rbox bd_spf_$i 0.06,0.10,0.18,0.012,1 @0,1.84+$i*0.18,-0.38 r=-16,0,0 m=bone_dark
+}
+rbox bn_stern_t 0.22,0.15,0.14,0.025,2 @0,2.85,0.30 m=bone
+rbox bn_stern_b 0.18,0.16,0.12,0.02,2 @0,1.98,0.26 m=bone
+ico cr_heart 0.21,1 @0,2.44,0.11 s=0.92,1.12,0.82 m=core_red
+ico cr_heart_in 0.11,0 @0,2.44,0.17 m=core_hot
+repeat 5 i {
+  let ry = 2.78 - $i * 0.168
+  let rw = 0.50 - $i * 0.032
+  let rz = 0.36 - $i * 0.020
+  spline bn_rib_l_$i "0.10,$ry,-0.22,0.038|$rw,$ry+0.02,0.02,0.040|$rw*0.84,$ry-0.02,$rz,0.036|0.24,$ry-0.03,$rz+0.04,0.026" 10 m=bone
+  mirror_obj bn_rib_l_$i bn_rib_r_$i x
+}
+# 5. Jagged Pauldrons, Sweeping Horns & Shredded Shoulder Tatters
+pivot sh_l @0.72,2.80,0.02
+spline bn_parch1_l "-0.08,0.08,0.14,0.09|0.22,0.14,0.16,0.085|0.56,0.04,0.08,0.075|0.74,-0.10,-0.04,0.045" 10 m=bone parent=sh_l
+spline bn_parch2_l "-0.06,0.12,-0.12,0.085|0.24,0.16,-0.14,0.08|0.54,0.04,-0.16,0.068|0.72,-0.12,-0.22,0.04" 10 m=bone parent=sh_l
+spline bn_parch3_l "0.02,0.18,0.02,0.095|0.30,0.20,0.02,0.085|0.56,0.10,-0.02,0.065" 8 m=bone parent=sh_l
+spline gd_parch_l "0.04,0.06,0.22,0.028|0.34,0.08,0.20,0.024|0.62,-0.04,0.12,0.018" 8 m=gold parent=sh_l
+spline bn_shh1_l "0.08,0.20,0.06,0.080|0.24,0.52,0.08,0.058|0.18,0.92,0.02,0.016" 10 m=bone parent=sh_l
+spline bn_shh2_l "0.32,0.14,0.04,0.078|0.64,0.40,0.04,0.055|0.88,0.78,-0.02,0.015" 10 m=bone parent=sh_l
+spline bn_shh3_l "0.48,0.00,-0.04,0.060|0.80,0.16,-0.10,0.042|1.04,0.42,-0.16,0.014" 10 m=bone parent=sh_l
+spline rb_tat1_l "0.14,-0.06,0.08,0.085|0.22,-0.46,0.02,0.078|0.26,-0.88,-0.08,0.045|0.28,-1.16,-0.18,0.012" 10 m=robe parent=sh_l
+spline rb_tat2_l "0.36,-0.08,-0.04,0.092|0.48,-0.52,-0.14,0.085|0.56,-0.98,-0.26,0.050|0.62,-1.32,-0.38,0.014" 10 m=robe parent=sh_l
+spline rb_tat3_l "0.52,-0.12,-0.14,0.080|0.66,-0.48,-0.26,0.072|0.76,-0.86,-0.38,0.040|0.82,-1.10,-0.48,0.012" 10 m=robe parent=sh_l
+spline rb_tat4_l "0.20,-0.08,-0.22,0.088|0.26,-0.56,-0.34,0.080|0.30,-1.06,-0.48,0.048|0.34,-1.40,-0.60,0.014" 10 m=robe parent=sh_l
+spline gd_tat1_l "0.16,-0.12,0.12,0.022|0.24,-0.54,0.05,0.018|0.28,-0.94,-0.05,0.010" 8 m=gold parent=sh_l
+spline gd_tat2_l "0.38,-0.14,-0.01,0.022|0.52,-0.60,-0.12,0.018|0.60,-1.08,-0.24,0.010" 8 m=gold parent=sh_l
+mirror_group sh_l sh_r x
+# 6. Armored Arms & Giant Splayed 3-Claw Therizinosaurus Scythes
+pivot arm_l @0.92,2.56,0.02
+spline bn_hum_l "0,0,0,0.125|0.26,-0.34,-0.02,0.115|0.46,-0.68,0.04,0.13" 10 m=bone parent=arm_l
+rbox bn_elb_l 0.24,0.24,0.24,0.035,2 @0.48,-0.70,0.04 r=0,0,18 m=bone parent=arm_l
+spline bn_elbsp_l "0.54,-0.68,-0.04,0.062|0.80,-0.58,-0.16,0.014" 6 m=bone parent=arm_l
+spline bn_farm_l "0.48,-0.70,0.04,0.13|0.58,-1.02,0.18,0.125|0.60,-1.30,0.32,0.13" 10 m=bone parent=arm_l
+rbox gd_g1_l 0.28,0.055,0.28,0.015,2 @0.57,-0.98,0.16 r=-22,0,12 m=gold parent=arm_l
+rbox gd_g2_l 0.26,0.055,0.26,0.015,2 @0.60,-1.24,0.30 r=-22,0,10 m=gold parent=arm_l
+rbox bn_hand_l 0.26,0.18,0.26,0.03,2 @0.60,-1.38,0.34 r=-18,0,8 m=bone parent=arm_l
+spline cl_c1_l "0.46,-1.40,0.44,0.046|0.44,-1.78,0.58,0.038|0.32,-2.18,0.46,0.024|0.12,-2.50,0.22,0.006" 12 m=claw parent=arm_l
+spline cl_c2_l "0.62,-1.40,0.34,0.050|0.74,-1.84,0.46,0.042|0.66,-2.28,0.30,0.026|0.44,-2.60,0.06,0.006" 12 m=claw parent=arm_l
+spline cl_c3_l "0.78,-1.38,0.20,0.044|0.98,-1.76,0.26,0.036|0.96,-2.16,0.10,0.022|0.76,-2.46,-0.12,0.006" 12 m=claw parent=arm_l
+spline bn_ck1_l "0.46,-1.38,0.47,0.038|0.44,-1.68,0.61,0.026|0.38,-1.96,0.56,0.011" 8 m=bone parent=arm_l
+spline bn_ck2_l "0.62,-1.38,0.37,0.042|0.74,-1.72,0.50,0.028|0.70,-2.02,0.40,0.012" 8 m=bone parent=arm_l
+spline bn_ck3_l "0.78,-1.36,0.23,0.036|0.98,-1.68,0.30,0.024|0.96,-1.94,0.20,0.011" 8 m=bone parent=arm_l
+spline gd_cr1_l "0.45,-1.62,0.59,0.016|0.35,-2.06,0.50,0.011|0.16,-2.42,0.26,0.005" 8 m=gold parent=arm_l
+spline gd_cr2_l "0.70,-1.66,0.48,0.018|0.68,-2.12,0.35,0.012|0.48,-2.50,0.12,0.005" 8 m=gold parent=arm_l
+spline gd_cr3_l "0.92,-1.62,0.28,0.016|0.96,-2.04,0.16,0.011|0.80,-2.38,-0.06,0.005" 8 m=gold parent=arm_l
+mirror_group arm_l arm_r x
+# 7. Spiked Belt, Chevron Tabard & Shredded Robe Strips
+rbox bn_pelvis 0.68,0.24,0.40,0.04,2 @0,1.74,0.0 m=bone
+rbox gd_buckle 0.24,0.28,0.14,0.02,2 @0,1.72,0.22 r=0,0,45 m=gold
+rbox bd_buckle_in 0.12,0.14,0.12,0.015,1 @0,1.72,0.26 r=0,0,45 m=bone_dark
+spline bn_hip_l "0.24,1.78,0.14,0.068|0.46,1.72,0.06,0.062|0.62,1.58,-0.04,0.025" 8 m=bone
+spline bn_hipsp_l "0.44,1.74,0.08,0.048|0.66,1.88,0.06,0.014" 6 m=bone
+mirror_group bn_hip_l bn_hip_r x; mirror_group bn_hipsp_l bn_hipsp_r x
+rbox rb_tab 0.34,1.26,0.09,0.02,2 @0,1.06,0.25 r=-6,0,0 m=robe
+rbox rb_tab_tip 0.20,0.32,0.09,0.015,2 @0,0.36,0.33 r=-6,0,45 m=robe
+rbox gd_tab_c 0.055,1.22,0.11,0.01,1 @0,1.04,0.27 r=-6,0,0 m=gold
+repeat 4 i {
+  rbox gd_chev_l_$i 0.17,0.045,0.11,0.01,1 @0.09,1.46-$i*0.28,0.24+$i*0.026 r=-6,0,-32 m=gold
+  rbox gd_chev_r_$i 0.17,0.045,0.11,0.01,1 @-0.09,1.46-$i*0.28,0.24+$i*0.026 r=-6,0,32 m=gold
+}
+pivot skirt_l @0.28,1.66,-0.04
+spline rb_skt1_l "0.14,0,0.14,0.088|0.24,-0.52,0.18,0.084|0.34,-1.04,0.20,0.065|0.42,-1.44,0.22,0.018" 10 m=robe parent=skirt_l
+spline rb_skt2_l "0.28,0,-0.02,0.098|0.48,-0.54,-0.08,0.092|0.70,-1.08,-0.14,0.072|0.88,-1.52,-0.18,0.020" 10 m=robe parent=skirt_l
+spline rb_skt3_l "0.24,0,-0.20,0.098|0.44,-0.54,-0.34,0.092|0.66,-1.04,-0.52,0.070|0.82,-1.44,-0.68,0.020" 10 m=robe parent=skirt_l
+spline rb_skt4_l "0.08,0,-0.32,0.092|0.18,-0.54,-0.52,0.088|0.26,-1.04,-0.78,0.068|0.32,-1.42,-1.00,0.018" 10 m=robe parent=skirt_l
+spline gd_skt1_l "0.14,-0.06,0.18,0.022|0.26,-0.62,0.22,0.018|0.38,-1.20,0.24,0.012" 8 m=gold parent=skirt_l
+spline gd_skt2_l "0.30,-0.06,0.02,0.022|0.54,-0.62,-0.04,0.018|0.78,-1.24,-0.12,0.012" 8 m=gold parent=skirt_l
+spline gd_skt3_l "0.26,-0.08,-0.16,0.022|0.50,-0.62,-0.32,0.018|0.72,-1.18,-0.52,0.012" 8 m=gold parent=skirt_l
+mirror_group skirt_l skirt_r x
+spline rb_bcl_c "0,2.78,-0.36,0.11|0,2.24,-0.52,0.10|0,1.68,-0.70,0.075|0,1.22,-0.88,0.022" 10 m=robe
+spline rb_bcl_l "0.28,2.74,-0.34,0.10|0.38,2.18,-0.52,0.092|0.48,1.58,-0.72,0.068|0.56,1.08,-0.92,0.020" 10 m=robe
+mirror_obj rb_bcl_l rb_bcl_r x
+spline gd_bcl_l "0.28,2.68,-0.38,0.022|0.40,2.08,-0.58,0.018|0.52,1.42,-0.80,0.012" 8 m=gold
+mirror_obj gd_bcl_l gd_bcl_r x
+# 8. Armored Theropod Legs & Splayed 3-Toed Dinosaur Feet
+pivot leg_l @0.46,1.62,0.02
+spline bn_fem_l "0,0,0,0.15|0.10,-0.34,0.12,0.14|0.16,-0.66,0.20,0.15" 10 m=bone parent=leg_l
+rbox bn_knee_l 0.26,0.26,0.26,0.035,2 @0.16,-0.66,0.24 r=0,0,6 m=bone parent=leg_l
+rbox gd_knee_l 0.13,0.15,0.09,0.015,1 @0.16,-0.66,0.35 r=0,0,45 m=gold parent=leg_l
+spline bn_shin_l "0.16,-0.66,0.18,0.135|0.20,-1.04,0.04,0.13|0.22,-1.38,0.04,0.145" 10 m=bone parent=leg_l
+rbox bn_ank_l 0.26,0.20,0.28,0.035,2 @0.22,-1.38,0.06 m=bone parent=leg_l
+rbox bn_ft_l 0.36,0.18,0.40,0.035,2 @0.22,-1.50,0.18 m=bone parent=leg_l
+spline bn_t1_l "0.06,-1.48,0.30,0.072|-0.08,-1.52,0.58,0.056|-0.16,-1.58,0.80,0.018" 8 m=bone parent=leg_l
+spline bn_t2_l "0.22,-1.48,0.34,0.078|0.22,-1.52,0.66,0.062|0.22,-1.58,0.90,0.020" 8 m=bone parent=leg_l
+spline bn_t3_l "0.38,-1.48,0.30,0.072|0.52,-1.52,0.58,0.056|0.60,-1.58,0.80,0.018" 8 m=bone parent=leg_l
+spline bd_hl_l "0.22,-1.48,-0.02,0.064|0.22,-1.56,-0.32,0.020" 6 m=bone_dark parent=leg_l
+mirror_group leg_l leg_r x
+# 9. Sweeping Articulated Dinosaur Tail
+spline bd_tail "0,1.58,-0.24,0.14|-0.32,1.04,-0.76,0.115|-0.88,0.52,-1.28,0.095|-1.52,0.24,-1.68,0.075|-2.10,0.34,-1.84,0.052|-2.44,0.68,-1.76,0.022" 12 m=bone_dark
+repeat 16 i {
+  let u = $i / 15
+  let tx = -2.42 * $u * $u
+  let ty = 1.54 - 2.12 * $u + 1.24 * $u * $u
+  let tz = -0.26 - 1.98 * $u + 0.48 * $u * $u
+  let sz = 0.22 - 0.11 * $u
+  rbox bn_tv_$i $sz,$sz*0.84,$sz*0.86,0.018,2 @$tx,$ty,$tz r=24-46*$u,-$u*55,0 m=bone
+  rbox bn_tsp_$i $sz*0.34,$sz*0.85,$sz*0.32,0.012,1 @$tx,$ty+$sz*0.66,$tz-0.02 r=0,-$u*55,0 m=bone
+}
+# 10. Material-Grouped Voxel Sculpture & Baked AO + Crimson Motes
+join bone_sculpt bn_* m=bone; join bdark_sculpt bd_* m=bone_dark
+join robe_sculpt rb_* m=robe; join gold_sculpt gd_* m=gold; join claw_sculpt cl_* m=claw
+mod bone_sculpt voxelize:0.052,0; mod bone_sculpt ao:0.74
+mod bdark_sculpt voxelize:0.056,0; mod bdark_sculpt ao:0.70
+mod robe_sculpt voxelize:0.058,0; mod robe_sculpt ao:0.54
+mod gold_sculpt voxelize:0.044,0; mod claw_sculpt voxelize:0.044,0; mod claw_sculpt ao:0.58
+sphere em1 0.018,8,6 @1.68,2.95,0.18 m=core_red
+sphere em2 0.015,8,6 @1.92,3.55,-0.12 m=core_red
+sphere em3 0.016,8,6 @1.42,4.18,-0.24 m=core_red
+mirror_obj em1 em4 x; mirror_obj em2 em5 x; mirror_obj em3 em6 x
+ground all
+cam @4.6,2.85,7.8 -> -0.20,2.50,-0.20 fov=39"#),
+
         _ => None,
     }
 }

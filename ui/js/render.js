@@ -39,6 +39,11 @@ function renderFrame(now) {
   const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 
+  const shadeIdx = { pbr: 0, clay: 1, wire: 2, normal: 3 }[state.shadeMode] ?? 0;
+  const emitters = state.scene?.emitters || [];
+  const useBloom = shadeIdx === 0 && (Object.keys(state.scene?.vfx_stacks || {}).length > 0 || emitters.length > 0);
+  const rt = useBloom ? ensureBloomFbos(w, h) : null;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, rt ? rt.sceneFbo : null);
   gl.viewport(0, 0, w, h);
   const env = envColors(state.scene?.env || "studio");
   gl.clearColor(env.bg[0], env.bg[1], env.bg[2], 1.0);
@@ -77,7 +82,6 @@ function renderFrame(now) {
   }
   state.lastRigPoses = rigPoses;
 
-  const shadeIdx = { pbr: 0, clay: 1, wire: 2, normal: 3 }[state.shadeMode] ?? 0;
   const mats = state.scene?.materials || {};
   const vfxStacks = state.scene?.vfx_stacks || {};
   const objMap = new Map((state.scene?.objects || []).map((o) => [o.id, o]));
@@ -122,7 +126,7 @@ function renderFrame(now) {
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo);
       gl.drawElements(gl.TRIANGLES, m.iCount, gl.UNSIGNED_INT, 0);
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, rt ? rt.sceneFbo : null);
     gl.viewport(0, 0, w, h);
   }
 
@@ -165,9 +169,12 @@ function renderFrame(now) {
   for (const m of state.meshes) {
     const mat = mats[m.material] || { color: "#b8c0cc", roughness: 0.55, metallic: 0.1, emissive: "#000000", emissive_intensity: 0, opacity: 1, uv_scale: [1, 1] };
     const modelMat = m.lastModelMat;
+    const animOp = sampleClipTarget(activeClip, m.id, "opacity", state.animTime)?.[0]
+      ?? sampleClipTarget(activeClip, `mat:${m.material}`, "opacity", state.animTime)?.[0];
+    if (animOp !== undefined && animOp <= 0.01) continue;
 
     if (mat.vfx && vfxStacks[mat.vfx] && shadeIdx === 0) {
-      vfxQueue.push({ m, mat, stack: vfxStacks[mat.vfx], modelMat });
+      vfxQueue.push({ m, mat, stack: vfxStacks[mat.vfx], modelMat, op: animOp ?? (mat.opacity ?? 1.0) });
       continue;
     }
 
@@ -178,10 +185,13 @@ function renderFrame(now) {
     gl.uniformMatrix4fv(uMesh.uModel, false, modelMat);
     gl.uniform3fv(uMesh.uColor, hexToRgb(mat.color));
     gl.uniform3fv(uMesh.uEmissive, hexToRgb(mat.emissive));
-    gl.uniform1f(uMesh.uEmissiveInt, mat.emissive_intensity || 0);
+    const animEi = sampleClipTarget(activeClip, m.id, "intensity", state.animTime)?.[0]
+      ?? sampleClipTarget(activeClip, m.id, "emissive", state.animTime)?.[0]
+      ?? (mat.emissive_intensity || 0);
+    gl.uniform1f(uMesh.uEmissiveInt, animEi);
     gl.uniform1f(uMesh.uRough, mat.roughness ?? 0.55);
     gl.uniform1f(uMesh.uMetal, mat.metallic ?? 0.1);
-    const effOp = (mat.transmission || 0) > 0.05 ? Math.max(0.22, 1.0 - mat.transmission * 0.72) : (mat.opacity ?? 1.0);
+    const effOp = (mat.transmission || 0) > 0.05 ? Math.max(0.22, 1.0 - mat.transmission * 0.72) : (animOp ?? (mat.opacity ?? 1.0));
     gl.uniform1f(uMesh.uOpacity, effOp);
     gl.uniform2fv(uMesh.uUvScale, mat.uv_scale || [1, 1]);
     gl.uniform1i(uMesh.uShadeMode, shadeIdx);
@@ -233,7 +243,7 @@ function renderFrame(now) {
       gl.uniform1i(uVfx.uSkinned, rp ? 1 : 0);
       if (rp) gl.uniformMatrix4fv(uVfx.uBoneMats, false, rp.skinFlat);
       gl.uniformMatrix4fv(uVfx.uModel, false, item.modelMat);
-      uploadVfxUniforms(item.stack, state.animTime, item.m.id === state.selectedId);
+      uploadVfxUniforms(item.stack, state.animTime, item.m.id === state.selectedId, eye, item.mat.fresnel || 0, item.op);
       gl.bindVertexArray(item.m.vao);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, item.m.ibo);
       gl.drawElements(gl.TRIANGLES, item.m.iCount, gl.UNSIGNED_INT, 0);
@@ -242,16 +252,15 @@ function renderFrame(now) {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
 
-  // 4B. Real-Time 3D Physics Particles Pass
-  const emitters = state.scene?.emitters || [];
+  // 4B. Real-Time 3D Physics Particles Pass (Full parity: parent, curl, vortex, bounce, attractor, curves!)
   if (emitters.length > 0 && shadeIdx === 0) {
     gl.useProgram(progPart);
     gl.uniformMatrix4fv(uPart.uVP, false, vp);
-    gl.uniform1f(uPart.uProjScale, h / Math.tan((state.cam.fov * Math.PI) / 360));
+    gl.uniform1f(uPart.uProjScale, h / Math.tan((camFov * Math.PI) / 360));
     gl.depthMask(false);
     gl.bindVertexArray(partVao);
     for (const em of emitters) {
-      const pts = evalEmitterJS(em, state.animTime);
+      const pts = evalEmitterJS(em, state.animTime, rigPoses, objMap, activeClip);
       if (!pts.length) continue;
       gl.blendFunc(gl.SRC_ALPHA, em.blend === "alpha" ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE);
       const pArr = new Float32Array(pts.length * 3), cArr = new Float32Array(pts.length * 4), sArr = new Float32Array(pts.length);
@@ -266,6 +275,47 @@ function renderFrame(now) {
       gl.drawArrays(gl.POINTS, 0, pts.length);
     }
     gl.depthMask(true);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  // 4B-POST: Real-Time Half-Res HDR Emissive Bloom Pass!
+  if (rt) {
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(postEmptyVao);
+    // 1. Bright extract -> fboA
+    gl.bindFramebuffer(gl.FRAMEBUFFER, rt.fboA);
+    gl.viewport(0, 0, rt.bw, rt.bh);
+    gl.useProgram(progBloomExt);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rt.sceneTex);
+    gl.uniform1i(uBloomExt.uScene, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // 2. Separable blur x2 (H -> fboB, V -> fboA)
+    gl.useProgram(progBloomBlur);
+    for (let p = 0; p < 2; p++) {
+      const sp = 1.0 + p * 1.4;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, rt.fboB);
+      gl.bindTexture(gl.TEXTURE_2D, rt.texA);
+      gl.uniform1i(uBloomBlur.uTex, 0);
+      gl.uniform2f(uBloomBlur.uDir, sp / rt.bw, 0.0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, rt.fboA);
+      gl.bindTexture(gl.TEXTURE_2D, rt.texB);
+      gl.uniform2f(uBloomBlur.uDir, 0.0, sp / rt.bh);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    // 3. Composite scene + bloom to default canvas
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(progBloomComp);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rt.sceneTex);
+    gl.uniform1i(uBloomComp.uScene, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rt.texA);
+    gl.uniform1i(uBloomComp.uBloom, 1);
+    gl.uniform1f(uBloomComp.uBloomStrength, 0.88);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
 

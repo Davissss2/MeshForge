@@ -1,6 +1,6 @@
 use crate::math::{clamp01, lerp_f32};
 
-
+#[inline]
 pub(super) fn hash2(x: i32, y: i32, seed: i32) -> f32 {
     let mut n = x
         .wrapping_mul(374761393)
@@ -11,9 +11,32 @@ pub(super) fn hash2(x: i32, y: i32, seed: i32) -> f32 {
 }
 
 #[inline]
+fn grad2(x: i32, y: i32, seed: i32) -> (f32, f32) {
+    let mut n = x
+        .wrapping_mul(374761393)
+        .wrapping_add(y.wrapping_mul(668265263))
+        .wrapping_add(seed.wrapping_mul(1442695041));
+    n = (n ^ (n >> 13)).wrapping_mul(1274126177);
+    n ^= n >> 16;
+    // 16 uniform unit-circle directions (fast, zero trig, isotropic Perlin gradients)
+    const DIRS: [(f32, f32); 16] = [
+        (1.0, 0.0), (0.9239, 0.3827), (0.7071, 0.7071), (0.3827, 0.9239),
+        (0.0, 1.0), (-0.3827, 0.9239), (-0.7071, 0.7071), (-0.9239, 0.3827),
+        (-1.0, 0.0), (-0.9239, -0.3827), (-0.7071, -0.7071), (-0.3827, -0.9239),
+        (0.0, -1.0), (0.3827, -0.9239), (0.7071, -0.7071), (0.9239, -0.3827),
+    ];
+    DIRS[(n as usize) & 15]
+}
+
+#[inline]
 pub(super) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp01((x - e0) / (e1 - e0).max(1e-6));
     t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn quintic(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
 #[inline]
@@ -33,14 +56,68 @@ pub(super) fn vnoise(x: f32, y: f32, seed: i32) -> f32 {
     lerp_f32(lerp_f32(a, b, u), lerp_f32(c, d, u), v)
 }
 
+/// Isotropic 2D Perlin Gradient Noise in [0..1] (zero axis-aligned square artifacts)
+#[inline]
+pub(super) fn gnoise(x: f32, y: f32, seed: i32) -> f32 {
+    let fx0 = x.floor();
+    let fy0 = y.floor();
+    let xi = fx0 as i32;
+    let yi = fy0 as i32;
+    let xf = x - fx0;
+    let yf = y - fy0;
+    let u = quintic(xf);
+    let v = quintic(yf);
+    let (g00x, g00y) = grad2(xi, yi, seed);
+    let (g10x, g10y) = grad2(xi + 1, yi, seed);
+    let (g01x, g01y) = grad2(xi, yi + 1, seed);
+    let (g11x, g11y) = grad2(xi + 1, yi + 1, seed);
+    let n00 = g00x * xf + g00y * yf;
+    let n10 = g10x * (xf - 1.0) + g10y * yf;
+    let n01 = g01x * xf + g01y * (yf - 1.0);
+    let n11 = g11x * (xf - 1.0) + g11y * (yf - 1.0);
+    let res = lerp_f32(lerp_f32(n00, n10, u), lerp_f32(n01, n11, u), v);
+    clamp01(res * 0.72 + 0.5)
+}
+
+/// Seamless tileable 2D Perlin Gradient Noise in [0..1]
+#[inline]
+pub(super) fn gnoise_tile(x: f32, y: f32, px: i32, py: i32, seed: i32) -> f32 {
+    let fx0 = x.floor();
+    let fy0 = y.floor();
+    let xi = fx0 as i32;
+    let yi = fy0 as i32;
+    let xf = x - fx0;
+    let yf = y - fy0;
+    let u = quintic(xf);
+    let v = quintic(yf);
+    let wx = |k: i32| if px > 0 { k.rem_euclid(px) } else { k };
+    let wy = |k: i32| if py > 0 { k.rem_euclid(py) } else { k };
+    let (x0, x1) = (wx(xi), wx(xi + 1));
+    let (y0, y1) = (wy(yi), wy(yi + 1));
+    let (g00x, g00y) = grad2(x0, y0, seed);
+    let (g10x, g10y) = grad2(x1, y0, seed);
+    let (g01x, g01y) = grad2(x0, y1, seed);
+    let (g11x, g11y) = grad2(x1, y1, seed);
+    let n00 = g00x * xf + g00y * yf;
+    let n10 = g10x * (xf - 1.0) + g10y * yf;
+    let n01 = g01x * xf + g01y * (yf - 1.0);
+    let n11 = g11x * (xf - 1.0) + g11y * (yf - 1.0);
+    let res = lerp_f32(lerp_f32(n00, n10, u), lerp_f32(n01, n11, u), v);
+    clamp01(res * 0.72 + 0.5)
+}
+
+/// Rotated-octave Gradient FBM (organic fluid turbulence without axis grid streaks)
 #[inline]
 pub(super) fn fbm(mut x: f32, mut y: f32, octaves: u32, seed: i32) -> f32 {
     let mut sum = 0.0;
     let mut amp = 0.5;
     for o in 0..octaves {
-        sum += vnoise(x, y, seed + o as i32 * 31) * amp;
-        x = x * 2.03 + 11.7;
-        y = y * 2.03 - 7.3;
+        sum += gnoise(x, y, seed + o as i32 * 31) * amp;
+        // 36.87 deg exact orthogonal rotation (0.8, 0.6) * lacunarity 2.02
+        let nx = (0.8 * x - 0.6 * y) * 2.02 + 11.7;
+        let ny = (0.6 * x + 0.8 * y) * 2.02 - 7.3;
+        x = nx;
+        y = ny;
         amp *= 0.5;
     }
     let inv_norm = match octaves {
@@ -53,15 +130,18 @@ pub(super) fn fbm(mut x: f32, mut y: f32, octaves: u32, seed: i32) -> f32 {
     sum * inv_norm
 }
 
+/// Rotated-octave Ridged Multifractal (sharp anime lightning, plasma veins & flame ridges)
 #[inline]
 pub(super) fn ridged(mut x: f32, mut y: f32, octaves: u32, seed: i32) -> f32 {
     let mut sum = 0.0;
     let mut amp = 0.55;
     for o in 0..octaves {
-        let n = 1.0 - (vnoise(x, y, seed + o as i32 * 43) * 2.0 - 1.0).abs();
+        let n = 1.0 - (gnoise(x, y, seed + o as i32 * 43) * 2.0 - 1.0).abs();
         sum += n * n * amp;
-        x = x * 2.1 + 5.3;
-        y = y * 2.1 + 9.1;
+        let nx = (0.8 * x - 0.6 * y) * 2.08 + 5.3;
+        let ny = (0.6 * x + 0.8 * y) * 2.08 + 9.1;
+        x = nx;
+        y = ny;
         amp *= 0.5;
     }
     let inv_norm = match octaves {
@@ -75,32 +155,11 @@ pub(super) fn ridged(mut x: f32, mut y: f32, octaves: u32, seed: i32) -> f32 {
 }
 
 #[inline]
-pub(super) fn vnoise_tile(x: f32, y: f32, px: i32, py: i32, seed: i32) -> f32 {
-    let fx0 = x.floor();
-    let fy0 = y.floor();
-    let xi = fx0 as i32;
-    let yi = fy0 as i32;
-    let xf = x - fx0;
-    let yf = y - fy0;
-    let u = xf * xf * (3.0 - 2.0 * xf);
-    let v = yf * yf * (3.0 - 2.0 * yf);
-    let wx = |k: i32| if px > 0 { k.rem_euclid(px) } else { k };
-    let wy = |k: i32| if py > 0 { k.rem_euclid(py) } else { k };
-    let (x0, x1) = (wx(xi), wx(xi + 1));
-    let (y0, y1) = (wy(yi), wy(yi + 1));
-    let a = hash2(x0, y0, seed);
-    let b = hash2(x1, y0, seed);
-    let c = hash2(x0, y1, seed);
-    let d = hash2(x1, y1, seed);
-    lerp_f32(lerp_f32(a, b, u), lerp_f32(c, d, u), v)
-}
-
-#[inline]
 pub(super) fn fbm_tile(mut x: f32, mut y: f32, mut px: i32, mut py: i32, octaves: u32, seed: i32) -> f32 {
     let mut sum = 0.0;
     let mut amp = 0.5;
     for o in 0..octaves {
-        sum += vnoise_tile(x, y, px, py, seed + o as i32 * 31) * amp;
+        sum += gnoise_tile(x, y, px, py, seed + o as i32 * 31) * amp;
         x *= 2.0;
         y *= 2.0;
         if px > 0 { px *= 2; }
@@ -122,7 +181,7 @@ pub(super) fn ridged_tile(mut x: f32, mut y: f32, mut px: i32, mut py: i32, octa
     let mut sum = 0.0;
     let mut amp = 0.55;
     for o in 0..octaves {
-        let n = 1.0 - (vnoise_tile(x, y, px, py, seed + o as i32 * 43) * 2.0 - 1.0).abs();
+        let n = 1.0 - (gnoise_tile(x, y, px, py, seed + o as i32 * 43) * 2.0 - 1.0).abs();
         sum += n * n * amp;
         x *= 2.0;
         y *= 2.0;
@@ -138,6 +197,21 @@ pub(super) fn ridged_tile(mut x: f32, mut y: f32, mut px: i32, mut py: i32, octa
         _ => 1.0 / (1.1 * (1.0 - 0.5f32.powi(octaves as i32))).max(1e-5),
     };
     sum * inv_norm
+}
+
+/// Divergence-free 2D curl vector from scalar gradient FBM potential (AAA fluid/smoke/fire swirl)
+#[inline]
+pub(super) fn curl2d(x: f32, y: f32, tx: i32, octaves: u32, seed: i32) -> [f32; 2] {
+    const EPS: f32 = 0.08;
+    let eval = |px: f32, py: f32| {
+        if tx > 0 { fbm_tile(px, py, tx, 0, octaves, seed) } else { fbm(px, py, octaves, seed) }
+    };
+    let n_py = eval(x, y + EPS);
+    let n_my = eval(x, y - EPS);
+    let n_px = eval(x + EPS, y);
+    let n_mx = eval(x - EPS, y);
+    let inv = 0.5 / EPS;
+    [(n_py - n_my) * inv, -(n_px - n_mx) * inv]
 }
 
 #[inline]
@@ -172,4 +246,3 @@ pub(super) fn voronoi_tile(x: f32, y: f32, px: i32, py: i32, seed: i32) -> (f32,
 pub(super) fn voronoi(x: f32, y: f32, seed: i32) -> (f32, f32) {
     voronoi_tile(x, y, 0, 0, seed)
 }
-

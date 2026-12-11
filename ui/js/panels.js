@@ -31,7 +31,10 @@ function renderUI() {
     div.innerHTML = `<span class="kind">${escHtml(obj.kind)}</span><span class="name">${escHtml(obj.id)}</span>`;
     const btnVis = document.createElement("button");
     btnVis.className = "icon-btn";
-    btnVis.textContent = obj.visible ? "O" : "-";
+    btnVis.title = obj.visible ? "Ocultar" : "Mostrar";
+    btnVis.innerHTML = obj.visible
+      ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`
+      : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
     btnVis.onclick = (e) => { e.stopPropagation(); execDsl(`${obj.visible ? "hide" : "show"} ${obj.id}`, false); };
     div.appendChild(btnVis);
     div.onclick = () => { state.selectedId = obj.id; renderUI(); };
@@ -70,9 +73,10 @@ function renderUI() {
     $("modEmpty").classList.add("hidden"); $("modPanel").classList.remove("hidden");
     $("inpObjId").value = selObj.id; $("inpObjKind").textContent = selObj.kind;
     $("inpObjMat").value = selObj.material; $("inpObjParams").value = (selObj.params || []).join(",");
-    $("posX").value = selObj.pos[0]; $("posY").value = selObj.pos[1]; $("posZ").value = selObj.pos[2];
-    $("rotX").value = selObj.rot[0]; $("rotY").value = selObj.rot[1]; $("rotZ").value = selObj.rot[2];
-    $("sclX").value = selObj.scale[0]; $("sclY").value = selObj.scale[1]; $("sclZ").value = selObj.scale[2];
+    const fmtNum = (n) => Number(Number(n || 0).toFixed(3));
+    $("posX").value = fmtNum(selObj.pos[0]); $("posY").value = fmtNum(selObj.pos[1]); $("posZ").value = fmtNum(selObj.pos[2]);
+    $("rotX").value = fmtNum(selObj.rot[0]); $("rotY").value = fmtNum(selObj.rot[1]); $("rotZ").value = fmtNum(selObj.rot[2]);
+    $("sclX").value = fmtNum(selObj.scale[0]); $("sclY").value = fmtNum(selObj.scale[1]); $("sclZ").value = fmtNum(selObj.scale[2]);
     if ($("inpObjCol")) $("inpObjCol").value = selObj.collider || "none";
     $("activeModList").innerHTML = selObj.mods.length
       ? selObj.mods.map((md) => `<div class="mod-chip"><span>${escHtml(md)}</span></div>`).join("")
@@ -152,32 +156,61 @@ function renderVfxUI() {
     $("vfxBlend").value = editL.blend;
     $("vfxC1").value = editL.c1.slice(0, 7);
     $("vfxC2").value = editL.c2.slice(0, 7);
+    if ($("vfxUseC3")) $("vfxUseC3").checked = !!editL.c3;
+    if ($("vfxC3")) $("vfxC3").value = (editL.c3 || "#ffffff").slice(0, 7);
     $("vfxPolar").checked = !!editL.polar;
+    if ($("vfxTile")) $("vfxTile").checked = !!editL.tile;
+    if ($("vfxBb")) $("vfxBb").checked = !!editL.blackbody;
     $("vfxSu").value = editL.scale[0]; $("vfxSv").value = editL.scale[1];
     $("vfxPu").value = editL.pan[0]; $("vfxPv").value = editL.pan[1];
     $("vfxRot").value = editL.rot; $("vfxWarp").value = editL.warp;
+    if ($("vfxCurl")) $("vfxCurl").value = editL.curl ?? 0;
+    if ($("vfxCel")) $("vfxCel").value = editL.cel ?? 0;
+    if ($("vfxContrast")) $("vfxContrast").value = editL.contrast ?? 1;
+    if ($("vfxRim")) $("vfxRim").value = editL.rim ?? 0;
     $("vfxStart").value = editL.start; $("vfxDur").value = editL.dur;
-    $("vfxInterval").value = editL.interval; $("vfxErode").value = editL.erode;
+    $("vfxInterval").value = editL.interval;
+    if ($("vfxFi")) $("vfxFi").value = editL.fade_in ?? 0.12;
+    if ($("vfxFo")) $("vfxFo").value = editL.fade_out ?? 0.25;
+    $("vfxErode").value = editL.erode;
     $("vfxEdge").value = editL.edge_glow; $("vfxInt").value = editL.intensity;
     $("vfxOp").value = editL.opacity; $("vfxSeed").value = editL.seed;
   } else {
     $("vfxLayerEditor").classList.add("hidden");
   }
 
-  // 3D Particle Emitters list
+  // 3D Particle Emitters list + interactive inspector
   const emList = $("emitterList");
   if (emList) {
     const ems = state.scene?.emitters || [];
+    if (!ems.some((e) => e.id === state.selectedEmitter)) state.selectedEmitter = ems[0]?.id || null;
     emList.innerHTML = "";
     for (const em of ems) {
       const r = document.createElement("div");
-      r.className = "vfx-layer-row";
+      r.className = "vfx-layer-row" + (em.id === state.selectedEmitter ? " selected" : "");
       r.innerHTML = `<span class="ltag">${escHtml(em.shape)}</span><span class="lname">${escHtml(em.id)} (${escHtml(em.count)}p)</span><span class="ltag">${em.interval > 0 ? `@${escHtml(em.interval)}s` : "flow"}</span>`;
       const del = document.createElement("button");
       del.className = "icon-btn"; del.textContent = "x";
-      del.onclick = () => execDsl(`emitter del ${em.id}`, false);
+      del.onclick = (ev) => { ev.stopPropagation(); execDsl(`emitter del ${em.id}`, false); };
+      r.onclick = () => { state.selectedEmitter = em.id; renderVfxUI(); };
       r.appendChild(del);
       emList.appendChild(r);
+    }
+    const ed = $("emitterEditor");
+    const selEm = ems.find((e) => e.id === state.selectedEmitter);
+    if (ed && selEm) {
+      ed.classList.remove("hidden");
+      $("emEditId").textContent = selEm.id;
+      $("emCount").value = selEm.count;
+      $("emSpeed").value = selEm.speed;
+      $("emDrag").value = selEm.drag ?? 0.4;
+      $("emPull").value = selEm.attract_strength ?? 0;
+      $("emVortex").value = selEm.vortex ?? 0;
+      $("emTurb").value = selEm.turbulence ?? 0;
+      $("emCurve").value = selEm.size_curve || "linear";
+      $("emOrient").value = selEm.orient || "auto";
+    } else if (ed) {
+      ed.classList.add("hidden");
     }
   }
 }
@@ -333,6 +366,11 @@ $("addPrimSelect").addEventListener("change", (e) => {
   let cmd = `${kind} ${id} @0,0.6,0`;
   if (kind === "lathe") cmd = `lathe ${id} 0,0;0.45,0;0.3,0.4;0.5,0.9;0.38,1.15;0,1.15 24 @0,0,0`;
   if (kind === "tube") cmd = `tube ${id} -1,0.2,0;0,0.9,0.4;1,0.2,0 0.1 12 @0,0,0`;
+  if (kind === "spline") cmd = `spline ${id} "0,0,0,0.18|0.15,0.6,0.12,0.12|-0.1,1.3,0,0.04" 14 @0,0,0`;
+  if (kind === "sweep") cmd = `sweep ${id} "0,0,0,1|0,0.7,0.15,0.9|0,1.5,0,0.2" profile=blade w=0.22 h=0.06 @0,0,0`;
+  if (kind === "loft") cmd = `loft ${id} "-0.6:0,-0.2;0.3,-0.15;0.35,0.15;0,0.3;-0.35,0.15;-0.3,-0.15|0:0,-0.3;0.45,-0.2;0.5,0.25;0,0.45;-0.5,0.25;-0.45,-0.2|0.6:0,-0.15;0.2,-0.1;0.22,0.1;0,0.2;-0.22,0.1;-0.2,-0.1" 5 @0,0.6,0`;
+  if (kind === "sdf") cmd = `sdf ${id} "sym=x|ell:0,0.8,0,0.45,0.55,0.42#4477cc|s+0.15:sph:0.32,1.1,0.1,0.22#e8b43c" 44 @0,0,0`;
+  if (kind === "hair_lock") cmd = `hair_lock ${id} "0,1.4,0;0.15,1.0,0.15;0.22,0.5,0.08" w=0.16 t=0.08 @0,0,0`;
   if (kind === "text") cmd = `text ${id} "MESHFORGE" 0.25 1.0 @0,0.5,0`;
   if (kind.startsWith("vfx_")) cmd = `${kind} ${id} @0,1.0,0`;
   state.selectedId = id;
@@ -378,6 +416,7 @@ $("btnSyncGame").onclick = async () => {
 $("btnExpGlb").onclick = () => window.open("/api/export/glb");
 $("btnExpObj").onclick = () => window.open("/api/export/obj");
 $("btnExpStl").onclick = () => window.open("/api/export/stl");
+$("btnExpVox")?.addEventListener("click", () => window.open("/api/export/vox"));
 $("btnExpPng").onclick = () => window.open("/api/render.png?res=1024&quality=high");
 $("btnExpHd").onclick = () => window.open("/api/pathtrace.png?res=1280&samples=56&quality=high");
 $("btnExpSheet").onclick = () => window.open("/api/render-sheet.png?res=768");

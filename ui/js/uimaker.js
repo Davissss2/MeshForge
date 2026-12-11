@@ -39,6 +39,7 @@ function mountUiMakerDom() {
           <select id="uiFmtSelect" title="Reflow Aspect Format" style="max-width:135px;"><option value="">Format...</option></select>
           <button class="btn-mini btn-soft" id="btnUiDslRun" title="Execute compact UI Micro-DSL (auto-layout)">UI DSL</button>
           <button class="btn-mini btn-soft" id="btnUiAudit" title="Audit layout, overflow, contrast & overlaps">Audit</button>
+          <button class="btn-mini btn-accent" id="btnUiSaveToProject" title="Guardar esta pantalla UI dentro de tu proyecto activo">Guardar en Proyecto</button>
           <button class="btn-mini btn-soft" id="btnUiImpJson">Load JSON</button>
           <button class="btn-mini btn-soft" id="btnUiExpJson">Save JSON</button>
           <button class="btn-mini btn-accent" id="btnUiRenderPng">Render PNG</button>

@@ -10,37 +10,47 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
             let mut l0 = VfxLayer::default_for("warp_flow", "fbm");
             l0.blend = "distort".into();
             l0.scale = [3.0, 2.0];
-            l0.pan = [1.6, 0.2];
-            l0.opacity = 0.75;
-            let mut l1 = VfxLayer::default_for("blade_arc", "trail");
+            l0.pan = [1.4, 0.2];
+            l0.opacity = 0.65;
+            let mut l1 = VfxLayer::default_for("blade_arc", "slash");
             l1.c1 = "#0055ff".into();
             l1.c2 = "#aaf8ff".into();
-            l1.pan = [1.4, 0.0];
-            l1.dur = 1.1;
+            l1.c3 = Some("#ffffff".into());
+            l1.pan = [1.2, 0.0];
+            l1.dur = 1.6;
             l1.interval = 1.6;
-            l1.erode = 0.72;
+            l1.fade_in = 0.05;
+            l1.fade_out = 0.18;
+            l1.erode = 0.56;
             l1.edge_glow = 1.8;
             l1.intensity = 3.2;
             let mut l2 = VfxLayer::default_for("energy_veins", "ridged");
             l2.c1 = "#4400ff".into();
             l2.c2 = "#ffffff".into();
             l2.scale = [5.0, 2.5];
-            l2.pan = [2.2, 0.0];
-            l2.dur = 0.95;
+            l2.pan = [2.0, 0.0];
+            l2.dur = 1.6;
             l2.interval = 1.6;
-            l2.erode = 0.65;
+            l2.fade_in = 0.06;
+            l2.fade_out = 0.20;
+            l2.erode = 0.52;
             l2.edge_glow = 1.1;
-            l2.intensity = 2.6;
-            l2.opacity = 0.85;
+            l2.intensity = 2.4;
+            l2.opacity = 0.80;
             let mut l3 = VfxLayer::default_for("ember_sparks", "sparks");
             l3.c1 = "#00e0ff".into();
             l3.c2 = "#ffffff".into();
-            l3.pan = [1.9, -0.5];
-            l3.start = 0.1;
-            l3.dur = 1.2;
+            l3.pan = [1.8, -0.5];
+            l3.start = 0.0;
+            l3.dur = 1.6;
             l3.interval = 1.6;
-            l3.intensity = 3.5;
-            s.layers = vec![l0, l1, l2, l3];
+            l3.fade_in = 0.06;
+            l3.fade_out = 0.18;
+            l3.intensity = 3.2;
+            let mut l4 = VfxLayer::default_for("radial_cut", "radial");
+            l4.blend = "mul".into();
+            l4.opacity = 1.0;
+            s.layers = vec![l0, l1, l2, l3, l4];
         }
         "portal" | "arcane" => {
             s.duration = 3.0;
@@ -298,6 +308,78 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
             l4.blend = "mul".into(); l4.opacity = 0.95;
             s.layers = vec![l1, l2, l3, l4];
         }
+        "anime_ribbon" | "energy_ribbon" => {
+            s.duration = 1.6;
+            s.blend = "add".into();
+            let mut l0 = VfxLayer::default_for("rib_warp", "fbm");
+            l0.blend = "distort".into(); l0.tile = true; l0.scale = [3.0, 2.0]; l0.pan = [1.8, 0.0]; l0.opacity = 0.7;
+            let mut l1 = VfxLayer::default_for("rib_wisps", "wisps");
+            l1.c1 = "#c80028".into(); l1.c2 = "#ff2e55".into(); l1.c3 = Some("#ffd0d8".into());
+            l1.tile = true; l1.scale = [4.0, 1.8]; l1.pan = [2.4, 0.0]; l1.curl = 0.65; l1.cel = 3; l1.erode = 0.28; l1.edge_glow = 0.75; l1.intensity = 1.65;
+            let mut l2 = VfxLayer::default_for("rib_veins", "ridged");
+            l2.c1 = "#ff1840".into(); l2.c2 = "#ffaa88".into();
+            l2.tile = true; l2.scale = [6.0, 2.2]; l2.pan = [3.2, 0.0]; l2.seed = 19; l2.cel = 2; l2.intensity = 1.35; l2.opacity = 0.65;
+            s.layers = vec![l0, l1, l2];
+        }
+        "anime_ring" | "sakuga_ring" => {
+            s.duration = 1.4;
+            s.blend = "add".into();
+            let mut l1 = VfxLayer::default_for("ring_edge", "ring");
+            l1.c1 = "#cc0028".into(); l1.c2 = "#ff4466".into(); l1.c3 = Some("#ffe4cc".into());
+            l1.warp = 0.25; l1.curl = 0.35; l1.cel = 3; l1.intensity = 1.95;
+            let mut l2 = VfxLayer::default_for("ring_sparks", "sparks");
+            l2.c1 = "#ff2255".into(); l2.c2 = "#ffbb99".into();
+            l2.scale = [6.0, 6.0]; l2.pan = [0.0, -1.4]; l2.intensity = 1.6; l2.opacity = 0.62;
+            s.layers = vec![l1, l2];
+        }
+        "anime_bolt" | "sakuga_bolt" => {
+            s.duration = 1.4;
+            s.blend = "add".into();
+            let mut l1 = VfxLayer::default_for("bolt_core", "bolt");
+            l1.c1 = "#1144ff".into(); l1.c2 = "#44ccff".into(); l1.c3 = Some("#ffffff".into());
+            l1.cel = 2; l1.intensity = 2.4;
+            let mut l2 = VfxLayer::default_for("bolt_arc", "bolt");
+            l2.c1 = "#7711ff".into(); l2.c2 = "#88ddff".into();
+            l2.seed = 17; l2.rot = 18.0; l2.cel = 2; l2.intensity = 1.7; l2.opacity = 0.68;
+            s.layers = vec![l1, l2];
+        }
+        "anime_slash" | "sakuga_slash" => {
+            s.duration = 1.4;
+            s.blend = "add".into();
+            let mut l0 = VfxLayer::default_for("slash_warp", "fbm");
+            l0.blend = "distort".into(); l0.scale = [3.0, 2.0]; l0.pan = [1.6, 0.0]; l0.opacity = 0.65;
+            let mut l1 = VfxLayer::default_for("slash_blade", "crescent");
+            l1.c1 = "#0044dd".into(); l1.c2 = "#22d8ff".into(); l1.c3 = Some("#e8ffff".into());
+            l1.pan = [1.8, 0.0]; l1.curl = 0.45; l1.cel = 3; l1.erode = 0.35; l1.edge_glow = 0.85; l1.intensity = 1.85;
+            let mut l2 = VfxLayer::default_for("slash_wisps", "wisps");
+            l2.c1 = "#0033cc".into(); l2.c2 = "#66eeff".into();
+            l2.scale = [5.0, 2.0]; l2.pan = [2.6, 0.0]; l2.seed = 23; l2.intensity = 1.4; l2.opacity = 0.62;
+            s.layers = vec![l0, l1, l2];
+        }
+        "anime_dome" | "domain_shell" => {
+            s.duration = 2.2;
+            s.blend = "add".into();
+            let mut l0 = VfxLayer::default_for("dome_warp", "fbm");
+            l0.blend = "distort".into(); l0.tile = true; l0.scale = [4.0, 3.0]; l0.pan = [0.4, -0.5]; l0.opacity = 0.7;
+            let mut l1 = VfxLayer::default_for("dome_cracks", "cracks");
+            l1.c1 = "#4411cc".into(); l1.c2 = "#00e5ff".into(); l1.c3 = Some("#ffffff".into());
+            l1.tile = true; l1.scale = [6.0, 4.0]; l1.pan = [0.2, -0.35]; l1.cel = 3; l1.intensity = 2.6;
+            let mut l2 = VfxLayer::default_for("dome_plasma", "plasma");
+            l2.c1 = "#1c0844".into(); l2.c2 = "#6a2cff".into();
+            l2.tile = true; l2.scale = [4.0, 3.0]; l2.pan = [-0.3, -0.45]; l2.curl = 0.5; l2.intensity = 1.8; l2.opacity = 0.65;
+            s.layers = vec![l0, l1, l2];
+        }
+        "anime_smoke" | "sakuga_smoke" | "ink_smoke" => {
+            s.duration = 2.0;
+            s.blend = "alpha".into();
+            let mut l1 = VfxLayer::default_for("smoke_body", "smoke");
+            l1.c1 = "#100c18".into(); l1.c2 = "#4e4466".into();
+            l1.curl = 0.85; l1.rim = 1.25; l1.cel = 3; l1.contrast = 1.35; l1.pan = [0.2, -0.75]; l1.intensity = 1.2;
+            let mut l2 = VfxLayer::default_for("smoke_ink", "ink");
+            l2.c1 = "#08060c".into(); l2.c2 = "#261a38".into();
+            l2.scale = [4.5, 4.5]; l2.pan = [-0.25, -0.9]; l2.opacity = 0.62; l2.seed = 17;
+            s.layers = vec![l1, l2];
+        }
         "ground_slam" | "crater" => {
             s.duration = 1.8;
             s.blend = "add".into();
@@ -334,9 +416,9 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
             l1.dur = 2.0;
             l1.fade_in = 0.04;
             l1.fade_out = 0.28;
-            l1.erode = 0.72;
+            l1.erode = 0.80;
             l1.edge_glow = 0.90;
-            l1.intensity = 2.85;
+            l1.intensity = 2.40;
             let mut l2 = VfxLayer::default_for("turbulent_core", "plasma");
             l2.blend = "add".into();
             l2.c1 = "#ff5500".into();
@@ -350,10 +432,10 @@ pub fn vfx_template_stack(template: &str, id: &str) -> VfxStack {
             l2.dur = 2.0;
             l2.fade_in = 0.05;
             l2.fade_out = 0.28;
-            l2.erode = 0.78;
+            l2.erode = 0.85;
             l2.edge_glow = 0.75;
-            l2.intensity = 2.40;
-            l2.opacity = 0.86;
+            l2.intensity = 1.95;
+            l2.opacity = 0.82;
             let mut l3 = VfxLayer::default_for("flame_tongues", "flames");
             l3.blend = "add".into();
             l3.c1 = "#ff4400".into();

@@ -478,44 +478,8 @@ pub fn bake_mesh_ao_rgba(mesh: &Mesh, res: u32) -> Vec<u8> {
         return vec![255u8; r * r * 4];
     }
 
-    // Fast hemisphere + cavity AO per vertex using mesh centroids & normals
-    let n_tris = mesh.indices.len() / 3;
-    let mut tri_centers = Vec::with_capacity(n_tris);
-    let mut tri_areas = Vec::with_capacity(n_tris);
-    for tri in mesh.indices.chunks_exact(3) {
-        let a = Vec3::from_arr(mesh.positions[tri[0] as usize]);
-        let b = Vec3::from_arr(mesh.positions[tri[1] as usize]);
-        let c = Vec3::from_arr(mesh.positions[tri[2] as usize]);
-        tri_centers.push((a + b + c) * (1.0 / 3.0));
-        tri_areas.push((b - a).cross(c - a).len() * 0.5);
-    }
-    let (mn, mx) = mesh.bounds();
-    let diag = (mx - mn).len().max(0.1);
-    let step = (n_tris / 192).max(1);
-    let mut vert_ao = vec![1.0f32; n_verts];
-    for vi in 0..n_verts {
-        let p = Vec3::from_arr(mesh.positions[vi]);
-        let n = Vec3::from_arr(mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0])).norm();
-        // Ground bounce + self-occlusion from triangles in positive hemisphere
-        let ground_ao = ((p.y - mn.y) / (diag * 0.35)).clamp(0.0, 1.0);
-        let mut occ = (1.0 - ground_ao) * 0.22 * (0.5 - 0.5 * n.y).clamp(0.0, 1.0);
-        let mut ti = 0;
-        while ti < n_tris {
-            let d = tri_centers[ti] - p;
-            let dist2 = d.dot(d);
-            if dist2 > 1e-5 {
-                let dist = dist2.sqrt();
-                let dir = d * (1.0 / dist);
-                let nd = n.dot(dir);
-                if nd > 0.08 {
-                    let form = (tri_areas[ti] * step as f32 * nd) / (dist2 + 0.06 * diag * diag);
-                    occ += form * 0.85;
-                }
-            }
-            ti += step;
-        }
-        vert_ao[vi] = (1.0 - occ.clamp(0.0, 0.72)).clamp(0.28, 1.0);
-    }
+    // True BVH Raytraced Hemisphere Ambient Occlusion (replaces centroid heuristic!)
+    let vert_ao = super::bvh_bake::compute_bvh_vertex_ao(mesh, 20, 0.45);
 
     // Rasterize triangles in UV space
     let mut buf = vec![0u8; r * r * 4];

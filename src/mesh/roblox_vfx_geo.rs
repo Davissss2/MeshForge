@@ -47,8 +47,14 @@ fn push_cross_ribbon(m: &mut Mesh, pts: &[Vec3], widths: &[f32], u_scroll: f32, 
             let nrm = n0 * ca - s0 * sa;
             let hw = widths[i].max(0.002) * 0.5;
             let uu = u - u_scroll;
+            // Smooth head & tail fade via vertex alpha so beams/ribbons/bolts have zero hard quad cutoffs
+            let end_a = ((u / 0.10).min(1.0) * ((1.0 - u) / 0.14).min(1.0)).clamp(0.0, 1.0);
+            let hot = 1.0 + (1.0 - (u - 0.35).abs().min(1.0)) * 0.35;
+            let vc = [hot, hot, hot, end_a];
             m.push_vert(pts[i] - side * hw, nrm, Vec2::new(uu, 0.0));
+            m.colors.push(vc);
             m.push_vert(pts[i] + side * hw, nrm, Vec2::new(uu, 1.0));
+            m.colors.push(vc);
         }
         for i in 0..(n - 1) {
             let b = base_v + (i * 2) as u32;
@@ -298,7 +304,10 @@ pub fn make_vfx_orb(params: &[String]) -> Mesh {
         }
     }
     let mut core = make_sphere(r, seg, rings);
-    let shell = make_sphere(r * halo, seg, rings);
+    // White-hot incandescent inner core vs softer translucent Fresnel outer aura shell
+    core.colors = vec![[1.75, 1.70, 1.65, 1.0]; core.positions.len()];
+    let mut shell = make_sphere(r * halo, seg, rings);
+    shell.colors = vec![[0.62, 0.62, 0.62, 0.48]; shell.positions.len()];
     core.merge(&shell);
     core
 }
@@ -399,10 +408,16 @@ pub fn make_vfx_burst(params: &[String], t: f32) -> Mesh {
         let (ax_len, ax_w) = if vel_parallel { (dir * (sz * 2.4), side * (sz * 0.32)) } else { (ortho * sz, side * sz) };
 
         let b = m.positions.len() as u32;
+        let head_a = (1.0 - u * 0.85).clamp(0.0, 1.0);
+        let tail_a = head_a * 0.18;
         m.push_vert(center - ax_len - ax_w, ortho, Vec2::new(0.0, 0.0));
+        m.colors.push([0.85, 0.85, 0.85, tail_a]);
         m.push_vert(center + ax_len - ax_w, ortho, Vec2::new(1.0, 0.0));
+        m.colors.push([1.65, 1.65, 1.65, head_a]);
         m.push_vert(center + ax_len + ax_w, ortho, Vec2::new(1.0, 1.0));
+        m.colors.push([1.65, 1.65, 1.65, head_a]);
         m.push_vert(center - ax_len + ax_w, ortho, Vec2::new(0.0, 1.0));
+        m.colors.push([0.85, 0.85, 0.85, tail_a]);
         m.push_quad(b, b + 1, b + 2, b + 3);
         m.push_quad(b + 3, b + 2, b + 1, b);
     }

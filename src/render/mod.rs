@@ -9,7 +9,7 @@ mod shadow;
 pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex, render_anim_gif_opts, GifOptions};
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use crate::math::{clamp01, Mat4, Vec3};
@@ -17,7 +17,7 @@ use crate::mesh::create_primitive;
 use crate::particles::evaluate_emitter_at;
 use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
-use crate::vfx::{evaluate_vfx_frame, VfxFrame};
+use crate::vfx::{evaluate_vfx_frame_cached, VfxFrame};
 use env::{aces_tonemap, srgb_lut, srgb_to_lin, RenderEnv};
 use post::{apply_emissive_bloom, apply_icon_drop_shadow, apply_ssao, apply_volumetric_light_glow};
 use raster::render_hdr_from_scene;
@@ -37,7 +37,7 @@ pub(super) struct PreparedTri {
     pub(super) wn: [Vec3; 3],
     pub(super) wt: Vec3,
     pub(super) uv: [[f32; 2]; 3],
-    pub(super) vc: [[f32; 3]; 3],
+    pub(super) vc: [[f32; 4]; 3],
     pub(super) mat_idx: usize,
     pub(super) is_outline: bool,
 }
@@ -94,7 +94,7 @@ struct PreparedWorldObj {
     wpos: Vec<Vec3>,
     wnrm: Vec<Vec3>,
     uvs: Vec<[f32; 2]>,
-    vcols: Vec<[f32; 3]>,
+    vcols: Vec<[f32; 4]>,
     indices: Vec<u32>,
     mat_idx: usize,
     is_fx: bool,
@@ -106,7 +106,7 @@ struct PreparedRenderScene {
     fog: Option<RenderFog>,
     key_dir: Vec3,
     objs: Vec<PreparedWorldObj>,
-    emitter_vfx: HashMap<String, Arc<VfxFrame>>,
+    emitter_vfx: HashMap<String, Vec<Arc<VfxFrame>>>,
     shadow_map: ShadowMap,
     bmin: Vec3,
     bmax: Vec3,
@@ -116,6 +116,29 @@ struct PreparedRenderScene {
     show_studio_floor: bool,
     env: RenderEnv,
     cur_t: f32,
+}
+
+/// LRU disk/image decode cache for external `img:` VFX flipbooks & sprites (avoids re-decoding every GIF/filmstrip frame!)
+fn decode_image_cached(clean_path: &str) -> Option<Arc<(u32, u32, Vec<u8>)>> {
+    static CACHE: OnceLock<Mutex<Vec<(String, Arc<(u32, u32, Vec<u8>)>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(32)));
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(pos) = guard.iter().position(|(k, _)| k == clean_path) {
+            let entry = guard.remove(pos);
+            let arc = Arc::clone(&entry.1);
+            guard.push(entry);
+            return Some(arc);
+        }
+    }
+    let bytes = std::fs::read(clean_path).ok()?;
+    let decoded = Arc::new(crate::ui_maker::decode_image_rgba(&bytes)?);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 32 {
+            guard.drain(0..8);
+        }
+        guard.push((clean_path.to_string(), Arc::clone(&decoded)));
+    }
+    Some(decoded)
 }
 
 fn load_image_as_vfx_frame(path: &str, tint_lin: [f32; 3], em_int: f32, t: f32, dur: f32) -> Option<Arc<VfxFrame>> {
@@ -136,8 +159,8 @@ fn load_image_as_vfx_frame(path: &str, tint_lin: [f32; 3], em_int: f32, t: f32, 
             }
         }
     }
-    let bytes = std::fs::read(clean_path).ok()?;
-    let (w, h, full_rgba) = crate::ui_maker::decode_image_rgba(&bytes)?;
+    let decoded = decode_image_cached(clean_path)?;
+    let (w, h, ref full_rgba) = *decoded;
     let (out_w, out_h, rgba) = if let Some((cols, rows)) = fb_grid {
         let total = (cols * rows).max(1);
         let u = (t / dur.max(0.1)).fract().abs();
@@ -157,7 +180,7 @@ fn load_image_as_vfx_frame(path: &str, tint_lin: [f32; 3], em_int: f32, t: f32, 
         }
         (cw, ch, cell)
     } else {
-        (w, h, full_rgba)
+        (w, h, full_rgba.clone())
     };
     let n = (out_w as usize) * (out_h as usize);
     let mut hdr = Vec::with_capacity(n);
@@ -171,23 +194,59 @@ fn load_image_as_vfx_frame(path: &str, tint_lin: [f32; 3], em_int: f32, t: f32, 
 }
 
 pub(super) fn apply_impact_frame_rgba(rgba: &mut [u8], hex_tint: &str) {
+    // Sakuga high-contrast anime impact frame with adaptive percentile cutoff + radial focus speedlines
     let tc = hex_to_rgb_f32(hex_tint);
     let is_dark = (tc[0] + tc[1] + tc[2]) < 0.45;
-    for px in rgba.chunks_exact_mut(4) {
+    let total_px = rgba.len() / 4;
+    if total_px == 0 { return; }
+    // Estimate square-ish image dimensions for radial anime speedlines
+    let side = (total_px as f32).sqrt().round().max(1.0) as usize;
+    let w = side;
+    let h = (total_px + w - 1) / w;
+    // Compute 74th-percentile luma threshold so impact frame NEVER floods the whole ground plane white!
+    let mut hist = [0u32; 64];
+    for px in rgba.chunks_exact(4) {
+        let lum = (px[0] as u32 * 77 + px[1] as u32 * 150 + px[2] as u32 * 29) >> 8;
+        hist[(lum as usize >> 2).min(63)] += 1;
+    }
+    let target_hi = (total_px as f32 * 0.76) as u32;
+    let target_lo = (total_px as f32 * 0.34) as u32;
+    let (mut acc, mut thr_hi, mut thr_lo) = (0u32, 0.72f32, 0.28f32);
+    let (mut got_lo, mut got_hi) = (false, false);
+    for (bi, &cnt) in hist.iter().enumerate() {
+        acc += cnt;
+        if !got_lo && acc >= target_lo { thr_lo = ((bi as f32 + 0.5) / 64.0).clamp(0.16, 0.45); got_lo = true; }
+        if !got_hi && acc >= target_hi { thr_hi = ((bi as f32 + 0.5) / 64.0).clamp(0.55, 0.90); got_hi = true; }
+    }
+    let cx = w as f32 * 0.5;
+    let cy = h as f32 * 0.5;
+    let max_r = cx.hypot(cy).max(1.0);
+    for (idx, px) in rgba.chunks_exact_mut(4).enumerate() {
+        let x = (idx % w) as f32 - cx;
+        let y = (idx / w) as f32 - cy;
+        let r = x.hypot(y) / max_r;
+        let ang = y.atan2(x);
+        // Sharp radial sakuga speedlines framing outer edges
+        let spokes = ((ang * 28.0).sin().abs().powf(6.0) + (ang * 47.0 + 1.2).cos().abs().powf(8.0) * 0.65).clamp(0.0, 1.0);
+        let speedline = if r > 0.42 && spokes > 0.62 { (r - 0.42) * 1.4 } else { 0.0 };
         let lum = (px[0] as f32 * 0.299 + px[1] as f32 * 0.587 + px[2] as f32 * 0.114) / 255.0;
-        let bw = if is_dark {
-            if lum > 0.42 { 0.08 } else { 0.96 }
-        } else if lum > 0.36 {
-            1.0
+        let (r_out, g_out, b_out) = if speedline > 0.25 {
+            (0.03, 0.02, 0.05)
+        } else if is_dark {
+            if lum > thr_hi { (0.04, 0.03, 0.06) } else if lum < thr_lo { (0.95, 0.95, 0.98) } else { (tc[0] * 0.45, tc[1] * 0.45, tc[2] * 0.45) }
+        } else if lum > thr_hi {
+            (0.98 * (0.4 + 0.6 * tc[0]), 0.98 * (0.4 + 0.6 * tc[1]), 0.98 * (0.4 + 0.6 * tc[2]))
+        } else if lum > thr_lo {
+            // Crisp chromatic midtone accent band instead of 1-bit jagged noise
+            let sat = (lum - thr_lo) / (thr_hi - thr_lo).max(0.05);
+            let k = 0.16 + sat * 0.34;
+            (k * (0.35 + 0.65 * tc[0]), k * (0.35 + 0.65 * tc[1]), k * (0.35 + 0.65 * tc[2]))
         } else {
-            0.04
+            (0.03, 0.02, 0.05)
         };
-        let r = (bw * (0.35 + 0.65 * tc[0])).clamp(0.0, 1.0);
-        let g = (bw * (0.35 + 0.65 * tc[1])).clamp(0.0, 1.0);
-        let b = (bw * (0.35 + 0.65 * tc[2])).clamp(0.0, 1.0);
-        px[0] = (r * 255.0).round() as u8;
-        px[1] = (g * 255.0).round() as u8;
-        px[2] = (b * 255.0).round() as u8;
+        px[0] = (r_out.clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[1] = (g_out.clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[2] = (b_out.clamp(0.0, 1.0) * 255.0).round() as u8;
     }
 }
 
@@ -220,7 +279,8 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 return Some(arc);
             }
             engine.state.vfx_stacks.get(vid).map(|stack| {
-                let arc = Arc::new(evaluate_vfx_frame(stack, cur_t, 256));
+                let vfx_res = min_tex_res.clamp(256, 512);
+                let arc = evaluate_vfx_frame_cached(stack, cur_t, vfx_res);
                 vfx_dedup.insert(vid, Arc::clone(&arc));
                 arc
             })
@@ -405,8 +465,8 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 shadow_tris.push((wpos[t[0] as usize], wpos[t[1] as usize], wpos[t[2] as usize]));
             }
         }
-        let vcols: Vec<[f32; 3]> = if mesh_arc.colors.len() == mesh_arc.positions.len() {
-            mesh_arc.colors.iter().map(|c| [c[0], c[1], c[2]]).collect()
+        let vcols: Vec<[f32; 4]> = if mesh_arc.colors.len() == mesh_arc.positions.len() {
+            mesh_arc.colors.clone()
         } else {
             Vec::new()
         };
@@ -422,7 +482,7 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
     }
 
     // Auto-inject dynamic proxy point lights from active VFX meshes & emitters + instantiate 3D mesh debris particles
-    let mut emitter_vfx: HashMap<String, Arc<VfxFrame>> = HashMap::new();
+    let mut emitter_vfx: HashMap<String, Vec<Arc<VfxFrame>>> = HashMap::new();
     let mut proxy_lights_added = 0usize;
     for o in &objs {
         if proxy_lights_added >= 6 { break; }
@@ -473,16 +533,28 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             .unwrap_or(em.pos);
         if let Some(ref vid) = em.vfx {
             if !emitter_vfx.contains_key(vid) {
-                if let Some(cached) = vfx_dedup.get(vid.as_str()) {
-                    emitter_vfx.insert(vid.clone(), Arc::clone(cached));
-                } else if vid.starts_with("img:") {
+                if vid.starts_with("img:") {
                     let c1 = srgb_to_lin(hex_to_rgb_f32(&em.c1));
-                    if let Some(arc) = load_image_as_vfx_frame(vid, c1, em.intensity.max(1.0), cur_t, engine.state.timeline.duration) {
-                        emitter_vfx.insert(vid.clone(), arc);
+                    let dur = engine.state.timeline.duration.max(0.2);
+                    let mut seq = Vec::with_capacity(8);
+                    for fi in 0..8 {
+                        let ft = (fi as f32 + 0.5) / 8.0 * dur;
+                        if let Some(arc) = load_image_as_vfx_frame(vid, c1, em.intensity.max(1.0), ft, dur) {
+                            seq.push(arc);
+                        }
+                    }
+                    if !seq.is_empty() {
+                        emitter_vfx.insert(vid.clone(), seq);
                     }
                 } else if let Some(stack) = engine.state.vfx_stacks.get(vid) {
-                    let arc = Arc::new(evaluate_vfx_frame(stack, cur_t, 128));
-                    emitter_vfx.insert(vid.clone(), arc);
+                    // 8-frame per-particle lifetime flipbook sequence (LRU-cached!)
+                    let dur = stack.duration.max(0.2);
+                    let mut seq = Vec::with_capacity(8);
+                    for fi in 0..8 {
+                        let ft = (fi as f32 + 0.35) / 8.0 * dur;
+                        seq.push(evaluate_vfx_frame_cached(stack, ft, 128));
+                    }
+                    emitter_vfx.insert(vid.clone(), seq);
                 }
             }
         }

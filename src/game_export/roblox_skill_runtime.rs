@@ -93,6 +93,8 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 	if mode == "hrp" and hrp and hum then rootCF = rootCF - Vector3.new(0, hrp.Size.Y * 0.5 + hum.HipHeight, 0) end
 	if targetPos then local lk = Vector3.new(targetPos.X, rootCF.Position.Y, targetPos.Z); if (lk - rootCF.Position).Magnitude > 0.1 then rootCF = CFrame.lookAt(rootCF.Position, lk) end end
 	local folder = Instance.new("Folder"); folder.Name = "MFSkill_" .. SKILL_NAME; folder.Parent = workspace
+	local cam0 = workspace.CurrentCamera; local baseFov = cam0 and cam0.FieldOfView or 70; local usedFov = false
+	local shakeAmp, shakeStart, shakeDur = 0, 0, 0
 	local animTrack, items, cleanups = character and playAnim(character) or nil, {} :: {any}, {} :: {Instance}
 	local function track(inst: Instance) table.insert(cleanups, inst); return inst end
 	local function findBone(n: string?): BasePart?
@@ -156,6 +158,8 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 	local fired: {[number]: boolean} = {}; local elapsed = 0; local conn: RBXScriptConnection? = nil
 	local function stop()
 		if conn then conn:Disconnect(); conn = nil end; if animTrack then pcall(function() animTrack:Stop(0.1) end) end
+		if hum then hum.CameraOffset = Vector3.zero end
+		if usedFov and workspace.CurrentCamera then TweenService:Create(workspace.CurrentCamera, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { FieldOfView = baseFov }):Play() end
 		for _, c in ipairs(cleanups) do if c and c.Parent then c:Destroy() end end; if folder and folder.Parent then folder:Destroy() end
 	end
 	conn = RunService.Heartbeat:Connect(function(dt: number)
@@ -163,11 +167,15 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 		for idx, ev in ipairs(TIMELINE_EVENTS) do
 			if not fired[idx] and elapsed >= ev.t then
 				fired[idx] = true
-				if ev.name == "impact_frame" then triggerImpact(ev.arg) elseif ev.name == "cam_fov" then triggerFov(ev.arg)
+				if ev.name == "impact_frame" then triggerImpact(ev.arg) elseif ev.name == "cam_fov" then usedFov = true; triggerFov(ev.arg)
 				elseif ev.name == "hitstop" and animTrack then local p = string.split(ev.arg, ","); local hd, hs = tonumber(p[1]) or 0.06, tonumber(p[2]) or 0.05; animTrack:AdjustSpeed(hs); task.delay(hd, function() if animTrack and animTrack.IsPlaying then animTrack:AdjustSpeed(1) end end)
-				elseif ev.name == "cam_shake" and hum then local amp = tonumber(ev.arg) or 0.35; hum.CameraOffset = Vector3.new((math.random() - 0.5) * amp, (math.random() - 0.5) * amp, 0); task.delay(0.08, function() if hum then hum.CameraOffset = Vector3.zero end end) end
+				elseif ev.name == "cam_shake" and hum then local p = string.split(ev.arg, ","); shakeAmp = tonumber(p[1]) or 0.35; shakeStart = elapsed; shakeDur = math.clamp(tonumber(p[2]) or 0.28, 0.05, 2.0) end
 				if opts and opts.onMarker then opts.onMarker(ev.name, ev.arg) end
 			end
+		end
+		if hum and shakeDur > 0 then
+			local u = (elapsed - shakeStart) / shakeDur
+			if u >= 1 then shakeDur = 0; hum.CameraOffset = Vector3.zero else local env = (1 - u) * (1 - u) * shakeAmp; hum.CameraOffset = Vector3.new((math.random() - 0.5) * 2 * env, (math.random() - 0.5) * 2 * env, 0) end
 		end
 		for _, it in ipairs(items) do
 			local sp = it.sp; local baseCF = it.host and it.host.CFrame or rootCF

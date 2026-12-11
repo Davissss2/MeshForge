@@ -1,3 +1,5 @@
+mod project_store;
+mod studio_routes;
 mod ui_routes;
 
 use serde_json::json;
@@ -8,7 +10,7 @@ use std::sync::{mpsc, Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
 use std::time::Duration;
 
-use crate::export::{export_glb, export_obj, export_stl, pack_viewport_binary};
+use crate::export::{export_glb, export_obj, export_stl, export_vox, pack_viewport_binary};
 use crate::game_export::{export_game_dir, export_game_zip};
 use crate::pathtrace::pathtrace_png_full;
 use crate::presets::list_presets;
@@ -280,6 +282,19 @@ fn handle_client(
             }
         }
         ("POST", "/api/exec") => {
+            let is_ai = query.iter().any(|(k, v)| k == "source" && v == "ai");
+            if is_ai && project_store::is_ai_paused() {
+                let fb = project_store::pending_notes_json();
+                let bytes = serde_json::to_vec(&json!({
+                    "ok": false,
+                    "paused": true,
+                    "errors": ["AI paused by human in MeshForge Studio"],
+                    "feedback": fb
+                }))
+                .unwrap_or_default();
+                send_response(&mut stream, "423 Locked", "application/json", &bytes, origin);
+                return;
+            }
             let text = String::from_utf8_lossy(&body);
             let script = if text.trim_start().starts_with('{') {
                 serde_json::from_str::<serde_json::Value>(&text)
@@ -402,6 +417,12 @@ fn handle_client(
             let stl = export_stl(&snap);
             send_download(&mut stream, "scene.stl", "application/sla", &stl, origin);
         }
+        ("GET", "/api/export/vox") => {
+            let snap = read_eng(&engine).snapshot_for_read();
+            let cell = query.iter().find(|(k, _)| k == "cell").and_then(|(_, v)| v.parse::<f32>().ok()).unwrap_or(0.05);
+            let vox = export_vox(&snap, cell);
+            send_download(&mut stream, "scene.vox", "application/octet-stream", &vox, origin);
+        }
         ("GET", "/api/export/mforge") | ("GET", "/api/export/aiblend") => {
             let dsl = read_eng(&engine).to_dsl();
             send_download(&mut stream, "scene.mforge", "text/plain; charset=utf-8", dsl.as_bytes(), origin);
@@ -441,7 +462,9 @@ fn handle_client(
             }
         }
         _ => {
-            if !ui_routes::try_handle_ui_route(&mut stream, method, path, &query, &body, origin, &engine, &sse_tx) {
+            if !studio_routes::try_handle_studio_route(&mut stream, method, path, &query, &body, origin, &engine, &sse_tx)
+                && !ui_routes::try_handle_ui_route(&mut stream, method, path, &query, &body, origin, &engine, &sse_tx)
+            {
                 send_response(&mut stream, "404 Not Found", "text/plain", b"Not Found", origin);
             }
         }
@@ -469,9 +492,12 @@ pub fn run_server(port: u16, mut engine: SceneEngine, open_app: bool) -> std::io
     let sse_clients_bg = Arc::clone(&clients);
     thread::spawn(move || {
         while let Ok(mut payload) = sse_rx.recv() {
-            // Coalesce burst scene updates to latest payload (preserving UI events)
+            // Coalesce burst scene updates to latest payload (preserving UI & AI activity events)
             while let Ok(newer) = sse_rx.try_recv() {
-                if payload.contains("ui_version") && !newer.contains("ui_version") {
+                if (payload.contains("ui_version") && !newer.contains("ui_version"))
+                    || payload.contains("ai_event")
+                    || payload.contains("workspace")
+                {
                     let msg = format!("data: {}\n\n", payload);
                     if let Ok(mut guard) = sse_clients_bg.lock() {
                         guard.retain_mut(|stream| stream.write_all(msg.as_bytes()).is_ok() && stream.flush().is_ok());

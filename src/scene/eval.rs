@@ -447,12 +447,13 @@ impl SceneEngine {
                 }
                 continue;
             }
-            if matches!(obj.kind.as_str(), "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_mesh")
+            if matches!(obj.kind.as_str(), "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_mesh")
                 || (obj.kind == "vfx_dome" && obj.params.iter().any(|p| p.starts_with("uv_scroll=") || p.starts_with("r=")))
             {
                 let m = Arc::new(match obj.kind.as_str() {
                     "vfx_mesh_slash" => crate::mesh::make_vfx_mesh_slash(&obj.params, t),
                     "vfx_vortex_cone" => crate::mesh::make_vfx_vortex_cone(&obj.params, t),
+                    "vfx_pillar" => crate::mesh::make_vfx_pillar(&obj.params, t),
                     "vfx_dome" => crate::mesh::make_vfx_fractured_dome(&obj.params, t),
                     _ => crate::mesh::make_vfx_mesh(&obj.params, t),
                 });
@@ -696,8 +697,10 @@ impl SceneEngine {
             for b in &rig.bones {
                 let par = b.parent.as_deref().unwrap_or("none");
                 lines.push(format!("rig {} bone {} {} {} {}", rid, b.name, par, fmt_v3(b.head), fmt_v3(b.tail)));
-                if b.rot.iter().any(|&v| v.abs() > 1e-3) || b.pos_offset.iter().any(|&v| v.abs() > 1e-4) {
-                    lines.push(format!("pose {} {} r={} p={}", rid, b.name, fmt_v3(b.rot), fmt_v3(b.pos_offset)));
+                let has_scl = b.scale.iter().any(|&v| (v - 1.0).abs() > 1e-3);
+                if b.rot.iter().any(|&v| v.abs() > 1e-3) || b.pos_offset.iter().any(|&v| v.abs() > 1e-4) || has_scl {
+                    let s_part = if has_scl { format!(" s={}", fmt_v3(b.scale)) } else { String::new() };
+                    lines.push(format!("pose {} {} r={} p={}{}", rid, b.name, fmt_v3(b.rot), fmt_v3(b.pos_offset), s_part));
                 }
             }
             if rig.skin_mode != "dqs" {
@@ -711,10 +714,11 @@ impl SceneEngine {
             }
             for ik in &rig.ik_chains {
                 if let Some(fy) = ik.foot_lock_y {
-                    lines.push(format!("foot_lock {} y={}", rid, fmt_f(fy)));
+                    lines.push(format!("foot_lock {} y={} pin={}", rid, fmt_f(fy), if ik.pin_xz { 1 } else { 0 }));
                 } else {
                     let pole_s = ik.pole.map(|p| format!(" pole={}", fmt_v3(p))).unwrap_or_default();
-                    lines.push(format!("ik_track {} {} {} @{}{} w={}", rid, ik.id, ik.end_bone, fmt_v3(ik.target), pole_s, fmt_f(ik.weight)));
+                    let ch_s = if ik.chain_len > 2 { format!(" chain={}", ik.chain_len) } else { String::new() };
+                    lines.push(format!("ik_track {} {} {} @{}{}{} w={}", rid, ik.id, ik.end_bone, fmt_v3(ik.target), pole_s, ch_s, fmt_f(ik.weight)));
                 }
             }
             for sp in &rig.springs {
@@ -833,23 +837,25 @@ impl SceneEngine {
 
 pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~470 tokens)
 Commands separated by `;` or newline. Supports `let x=expr`, `repeat N [i] { ... }` (`$i`, `$t`, `sin/cos/sqrt`), `macro name p1,p2 { ... }` + `call name ...`, wildcard IDs (`set wing_* m=gold`, `del tmp_*`), and relative anchors (`@body.top+0,0.2,0` for top|bottom|left|right|front|back|center).
-Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|quad|pivot|capsule|ico|dodeca|ring|lathe|extrude|tube|spline|spring|loft|sdf|terrain|gear|arch|stairs|text|hair_lock|ribbon_curve|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring|vfx_sphere|vfx_ribbon|vfx_beam|vfx_trail|vfx_lightning|vfx_orb|vfx_burst|vfx_mesh|vfx_mesh_slash|vfx_vortex_cone|vfx_debris|vfx_ground_crack
-Anime Roblox VFX: `vfx_beam <id> a0=0,1,0 a1=0,1,3 curve0=0.8 curve1=-0.6 w0=0.4 w1=0.05 texture=rbxassetid://... texture_file=p.png tex_speed=2 blend=add|alpha c=#hex`, `vfx_ribbon <id> orbit_speed=4 r=0.7 taper=0.02 texture=...`, `vfx_ring <id> expand_from=0.3 expand_to=4.0 tilt=15,0,0`, `vfx_burst <id> count=32 speed=8 spread=65 velocity_parallel=true flipbook=4x4`, `vfx_mesh_slash|vfx_vortex_cone|vfx_dome <id> r=1.5 uv_scroll=2`, `vfx_debris <id> count=10 speed=4`, `vfx_ground_crack <id> r=2.2`, `fx_anime charge_orb|mach_beam|domain_horizon|spatial_tear|black_flash|slash_combo [prefix c1=#... c2=#... scale=1 t_fire=0.42 parent=@r6:RightHand]`
+Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|quad|pivot|capsule|ico|dodeca|ring|lathe|extrude|tube|spline|sweep|spring|loft|sdf|terrain|gear|arch|stairs|text|hair_lock|ribbon_curve|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring|vfx_sphere|vfx_ribbon|vfx_beam|vfx_trail|vfx_lightning|vfx_orb|vfx_burst|vfx_mesh|vfx_mesh_slash|vfx_vortex_cone|vfx_pillar|vfx_debris|vfx_ground_crack
+Anime Roblox VFX: `vfx_beam <id> a0=0,1,0 a1=0,1,3 curve0=0.8 curve1=-0.6 w0=0.4 w1=0.05 texture=rbxassetid://... texture_file=p.png tex_speed=2 blend=add|alpha c=#hex`, `vfx_ribbon <id> orbit_speed=4 r=0.7 taper=0.02 texture=...`, `vfx_ring <id> expand_from=0.3 expand_to=4.0 tilt=15,0,0`, `vfx_burst <id> count=32 speed=8 spread=65 velocity_parallel=true flipbook=4x4`, `vfx_mesh_slash|vfx_vortex_cone|vfx_pillar|vfx_dome <id> r=1.5 uv_scroll=2`, `vfx_debris <id> count=10 speed=4`, `vfx_ground_crack <id> r=2.2`, `fx_anime charge_orb|mach_beam|domain_horizon|spatial_tear|black_flash|slash_combo|hollow_purple|awakening_aura [prefix c1=#... c2=#... scale=1 t_fire=0.42 parent=@r6:RightHand]` (auto-wires procedural Sakuga VfxStacks!)
 Timeline & Units: `units studs|meters`, `preset roblox_r6_studs` (auto sockets `@r6:RightHand|LeftHand|Chest|Head|Feet`), `scene_save|scene_load path.mf`, `import_poses <rig> <clip> '<poses_json>'`, `group @fx id1 id2...`, `key <id|pat|@group> <pos|rot|scale|width|opacity|color|intensity> <t> <v> [ease=quad_in|expo_out|back_out|step]`, `cam_fov <t> <fov> [dur]`, `hitstop <t> [dur=0.06] [scale=0.05]`, `sfx <t> <name>`, `event <clip> <t> impact_frame #ffffff 0.065`
 Orientation: +Y up, +Z front in MeshForge (auto-flipped to Roblox -Z front on export). torus/ring/vfx_ring spawn horizontal in XZ plane (r=90,0,0 for vertical).
 Ref Guide: `ref_rig roblox_r6|roblox_r15|clear|fit` loads semi-transparent non-exportable R6/R15 body guide & reports exact Roblox `offsetCF` relative to Head/Torso/Arms.
 Anime Hair/Ribbon: `hair_lock <id> "x0,y0,z0;x1,y1,z1;..." [w=0.14 t=0.07 sec=diamond|star|blade|tri tip=0.05 segs=16]`, `ribbon_curve <id> "pts..." [w=0.25 twist=0 taper=1]`
 Cyl/Rcyl Params: `cyl <id> r h` (2 args = radius, height) OR `cyl <id> r_top,r_bot,h[,seg]` OR named `r=.. rt=.. rb=.. h=..`
-SDF Extras: `"sym=x|ell:...|s+0.2:cone:x,y,z,r,h@rx,ry,rz|s-0.1:plane:nx,ny,nz,d|noise:0.03,4"`
+SDF Extras: `"sym=x|sharp=1|shell:0.05|twist:30|bend:20|cyl:x,y,z,r,h,bev#hex|hex:x,y,z,r,h|ell:...#hex|s+0.2:cone:x,y,z,r,h@rx,ry,rz|s-0.1:plane:nx,ny,nz,d|noise:0.03,4"` (res up to 128 sparse-brick!)
+Profile Sweep: `sweep <id> "x,y,z[,s[,twist]]|..." profile=bevel|rect|blade|diamond|hex|oct|arch|star|c|circle [w=0.22 h=0.14 twist=0 closed=0]`
 Syntax: `<prim> <id> [params] [@x,y,z|@obj.top+dx,dy,dz] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`
-AI Superpowers: `palette cyber|fantasy|scifi|gold_royal|dark_souls|pastel`, `forge sword|gun|shield|tower|tree|creature|character|building|vehicle|potion [seed=42 style=fantasy]`, `fx <id> fireball|slash_combo|portal|lightning_strike|ground_slam|laser_beam|holy_aura|blackhole|ice_nova [@x,y,z s=1 c1=#hex c2=#hex dur=2 shake=0.12]`, `snap <A> to <B> top|bottom|left|right|front|back|center [gap=0]`, `mirror_obj <src> <dst> [x]`, `mirror_group <pivot> <dst> [x]`, `along <spline> <src> <N> [align=1 scale_end=0.4]`, `ring_array <src> <N> [r=1.5]`, `cam auto [hero|front|side|top|icon]`
-Modifiers (`mod <id|pat> <spec>`): `ao:0.75|wear:0.6,#edge,#cav|grad:#bot,#top,y|subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|decimate:0.5|cloth:1.4,9.8,28|uv:smart|uv:box,1|fix_winding|twist:deg|bend:deg|taper:f|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
+AI Superpowers: `palette cyber|fantasy|scifi|gold_royal|dark_souls|pastel`, `mat_preset <id> gold_worn|steel_damascus|obsidian|skin_sss|velvet|leather|jade|neon_glass|bark_moss|ceramic|energy_core|rust_iron`, `kit <id> pauldron|helm|blade|shield|wheel|thruster|crystal|rock|pillar|panel|wing [@pos m=mat acc=mat glow=mat]`, `forge sword|katana|gun|shield|tower|tree|creature|character|building|vehicle|potion [seed=42 style=fantasy]`, `fx <id> fireball|slash_combo|portal|lightning_strike|ground_slam|laser_beam|holy_aura|blackhole|ice_nova [@x,y,z s=1 c1=#hex c2=#hex dur=2 shake=0.12]`, `snap <A> to <B> top|bottom|left|right|front|back|center [gap=0]`, `mirror_obj <src> <dst> [x]`, `mirror_group <pivot> <dst> [x]`, `along <spline> <src> <N> [align=1 scale_end=0.4]`, `ring_array <src> <N> [r=1.5]`, `cam auto [hero|front|side|top|icon]`
+Modifiers (`mod <id|pat> <spec>`): `bevel:0.04,32|wnormals:38|rtao:0.8,24|ao:0.75|wear:0.6,#edge,#cav|grad:#bot,#top,y|remesh:40,3|ffd:bulge|arch|pinch|wave,0.25,y|subdiv:1,0.35|solidify:0.08|wireframe:0.03|voxelize:0.14|decimate:0.5|cloth:1.4,9.8,28|uv:smart|uv:box,1|fix_winding|twist:deg,x|y|z|bend:deg,x|y|z|taper:f,x|y|z|noise:amp,freq,seed|inflate:amt|spherify:amt|flatten:y,0|mirror:x|array:n,dx,dy,dz,rx,ry,rz|flat|smooth|clear`
 Sculpt Brush: `brush <id> inflate|dent|smooth|grab @x,y,z [r=0.35 s=0.08 sym=x]`
-Game Ready: `collider <id|all> box|convex|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `event <clip> <t> <name> [arg]`, `emitter <id> sparks|fire|smoke|magic|vortex|burst|debris|snow @x,y,z [count=64 turb=0.4 vortex=2 bounce=0.5 parent=obj|rig:bone vfx=stk mesh=shard|rock|ember light=2]`, `import <id> path.glb|path.obj`
-CSG & Layout: `bool union|sub|inter <A> <B> [out]`, `ground <id|all|group|scene|each> [y]` (all/group/scene shifts rigidly by global min_y), `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz]`, `fit <id> w,h,d`, `join <out> a,b`, `scatter <src> on <surf> N [seed]`
+Game Ready: `collider <id|all> box|convex|trimesh|capsule|hitbox|hurtbox|navmesh`, `socket <id> @x,y,z [parent=obj|rig:bone]`, `morph <id> <name> inflate|squash|stretch|twist|damage|smile [amt]`, `event <clip> <t> <name> [arg]`, `emitter <id> sparks|fire|smoke|charge|magic|vortex|burst|debris|snow @x,y,z [count=64 c1=#.. c2=#.. c3=#.. drag=1.2 pull=4 turb=0.4 vortex=2 bounce=0.5 stretch=2.4 orient=vel|star|smoke|shard|ground curve=pop|bell|pulse parent=obj|rig:bone vfx=stk mesh=shard|rock|ember light=2]`, `import <id> path.glb|path.obj`
+CSG & Layout: `bool union|sub|inter|remesh_union|remesh_sub|remesh_inter <A> <B> [out] [res]`, `ground <id|all|group|scene|each> [y]`, `stack <top> on <base> [gap]`, `align <id> <tgt> [x|y|z|xz]`, `fit <id> w,h,d`, `join <out> a,b`, `scatter <src> on <surf> N [seed]`
 Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [tr=0..1 ior=1.5] [shade=pbr|toon|unlit] [outline=0.03] [bloom=0..3] [e=#hex ei=2] [o=0..1] [tri=1] [top=moss|snow|#hex:0.7] [cavity=#hex:0.5] [em_mask=high|low|edge:0.55] [tex=kind:#c1,#c2|px:#pal|rows|img:file.png,n=norm.png] [vfx=stk blend=add|alpha|refract soft=0.4 fresnel=1.8 refract=0.5 disp=0.05]`
-VFX & Rig: `vfx <id> template fireball|slash|portal|shockwave|lightning|aura|poison|blackhole|beam|holy_aura|ice_shatter|ground_slam|anime_tendrils|spatial_tear|black_flash`, `rig <id> humanoid|r15|mixamo|quadruped|dragon|winged|serpent|mech|auto_fit|skin dqs|lbs [h=1.8]`, `bind <obj|all> <rig>`, `weight <obj|pat> <rig:bone|auto>`, `attach <obj> <rig:bone> [keep]`, `pose <rig> <bone|mirror|reset> [r=rx,ry,rz]`, `ik <rig> <bone> @x,y,z [pole=px,py,pz]`, `ik_track <rig> <id> <bone> @x,y,z [pole=..]`, `foot_lock <rig> [y=0]`, `spring_bone <rig> <bone|pat> [stiff=1.2 damp=0.45 grav=0.3]`, `look_at <rig> <bone> <@pos|obj> [w=0.85]`, `follow_path <obj|cam> <spline> [t0=0 t1=2.4 bank=20]`
-AAA Anim & Choreo: `act <rig> cleave|combo|cast|leap|roar|breath|fly|hover|stomp|tail_whip|patrol|duel|finisher [dur=1.6 hitstop=0.06]`, `pose_key <rig> ready|guard|crouch|coil|strike|follow_through|roar|victory|hover|dive|tpose <t> [ease=smooth]`, `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave|fly|roar`, `seq <out> <c1->c2->c3> [blend=0.25]`, `clip_blend <out> <base> <over> [mask=upper_body|lower_body|wings|tail|all]`, `hitstop <clip> <t> <dur> [scale=0.05]`, `event <clip> <t> cam_shake|mat_pulse|spawn_vfx|footstep <arg>`, `key <obj|rig:bone|rig:ik:id|cam|mat:id|light:id> <pos|rot|scale|target|fov|roll|emissive|opacity|color|intensity|morph:name> <t> <v>`
+Voxel Forge: `vox_merge <out> <pat|*> [cell=0.05 ao=0.52 jitter=0.03 solid=1 greedy=1 bevel=0.08 split=1]` (greedy mesh + auto-cell + multi-PBR split), `vox_grid <id> [cell=0.06]`, `vox_add|vox_carve|vox_paint <id> box|sphere|cyl <dims> [@pos c=#hex|m=mat]`, `vox_mirror <id> [x|y|z]`, `vox_bevel <id> [0.08]`, `vox_stamp <obj> <face> <G=#hex,...> <rows> [pad=0.06]`, `.vox` import/export!
+VFX & Rig: `vfx <id> template fireball|slash|portal|shockwave|lightning|aura|poison|blackhole|beam|holy_aura|ice_shatter|ground_slam|anime_tendrils|spatial_tear|black_flash|anime_ribbon|anime_ring|anime_bolt|anime_slash|anime_dome|anime_smoke` (layer props: `pat=ink|wisps|crescent|... cel=3 curl=0.6 con=1.4 rim=0.9 c3=#.. bb=1 tile=1`), `rig <id> humanoid|r15|mixamo|quadruped|dragon|winged|serpent|mech|auto_fit|skin dqs|lbs [h=1.8]`, `bind <obj|all> <rig>`, `weight <obj|pat> <rig:bone|auto>`, `attach <obj> <rig:bone> [keep]`, `pose <rig> <bone|mirror|reset> [r=rx,ry,rz p=dx,dy,dz s=sx,sy,sz]`, `ik <rig> <bone> @x,y,z [pole=px,py,pz]`, `ik_track <rig> <id> <bone> @x,y,z [pole=.. chain=2..12]`, `foot_lock <rig> [y=0 pin=1]`, `spring_bone <rig> <bone|pat> [stiff=1.2 damp=0.45 grav=0.3]`, `look_at <rig> <bone> <@pos|obj> [w=0.85]`, `follow_path <obj|cam> <spline> [t0=0 t1=2.4 bank=20]`
+AAA Anim & Choreo: `kf <rig> <t> [ease=smooth] hips=p:0,-0.1,0|r:10,-40,0 chest=5,-20,0 arm_r=-120,10,30 head.s=1.1,0.9,1.1` (compact multi-bone pose block, semantic aliases), `anim_edit mirror|retime|reverse|loop_fix|smooth|simplify|exaggerate|additive [clip] [args]`, `anim_overlap <rig> [chain=all|spine|arms|tail|wings delay=0.045 drag=1.15 breathe=0.6]`, `anim_retarget <out> <srcClip> <srcRig> <dstRig>`, `bake_anim <rig> [outClip fps=30 simplify=0.8]`, `act <rig> cleave|combo|cast|leap|roar|breath|fly|hover|stomp|tail_whip|patrol|duel|finisher [dur=1.6 hitstop=0.06]`, `pose_key <rig> ready|guard|crouch|coil|strike|follow_through|roar|victory|hover|dive|tpose <t> [ease=smooth]`, `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave|fly|roar`, `seq <out> <c1->c2->c3> [blend=0.25]`, `clip_blend <out> <base> <over> [mask=upper_body|lower_body|wings|tail|all]`, `hitstop <clip> <t> <dur> [scale=0.05]`, `event <clip> <t> cam_shake|mat_pulse|spawn_vfx|footstep <arg>`, `key <obj|rig:bone|rig:ik:id|cam|mat:id|light:id> <pos|rot|scale|target|fov|roll|emissive|opacity|color|intensity|morph:name> <t> <v>`
 Scene: `move|rot|scale <id|pat> x,y,z`, `clone <src> <new> [@pos]`, `del|hide|show <id|pat>`, `parent <c|pat> <p>`, `light <id> dir|point|area|spot @x,y,z [-> tx,ty,tz] [c=#hex i=1.5 size=1.4 angle=38]`, `fog <density|off> [c=#hex h=3.5]`, `cam @x,y,z -> tx,ty,tz fov=45 [dof=0.04]`, `cam shake [amp=0.14 freq=26 start=0 dur=0.5 | off]`, `env studio|sunset|night|day|clay|neon|white|icon|void`, `preset <name>`, `clear`, `undo`, `redo`."#;
 
 
@@ -885,7 +891,7 @@ pub(super) fn split_statements(script: &str) -> Vec<String> {
         } else if ch == ';' {
             let prev = if i > 0 { chars[i - 1] } else { ' ' };
             let next = if i + 1 < chars.len() { chars[i + 1] } else { ' ' };
-            if (prev.is_ascii_digit() || prev == '.') && (next.is_ascii_digit() || next == '-' || next == '.') {
+            if (prev.is_ascii_digit() || prev == '.' || prev == ')') && (next.is_ascii_digit() || next == '-' || next == '.') {
                 cur.push(ch);
             } else {
                 out.push(std::mem::take(&mut cur));

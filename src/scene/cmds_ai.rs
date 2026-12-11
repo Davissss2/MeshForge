@@ -103,7 +103,10 @@ impl SceneEngine {
         let s = raw.trim().trim_start_matches('@');
         if let Some(dot) = s.find('.') {
             let obj_id = &s[..dot];
-            if !obj_id.is_empty() && obj_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            if !obj_id.is_empty()
+                && (obj_id.as_bytes()[0].is_ascii_alphabetic() || obj_id.starts_with('_'))
+                && obj_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
                 if let Some((mn, mx)) = obj_world_aabb(self, obj_id) {
                     let after = &s[dot + 1..];
                     let (side, off) = if let Some(p) = after.find('+') {
@@ -209,12 +212,34 @@ impl SceneEngine {
         let src_id = args.first().ok_or("usage: mirror_obj <srcId> <dstId> [x|y|z]")?;
         let dst_id = args.get(1).ok_or("missing dstId")?.clone();
         let axis = args.get(2).map(|s| s.to_lowercase()).unwrap_or_else(|| "x".into());
-        let mut obj = self.state.objects.iter().find(|o| o.id == *src_id).cloned().ok_or("source object not found")?;
+        let orig = self.state.objects.iter().find(|o| o.id == *src_id).cloned().ok_or("source object not found")?;
+        let mut obj = orig.clone();
         obj.id = dst_id.clone();
-        match axis.as_str() {
-            "y" => { obj.pos[1] = -obj.pos[1]; obj.rot[0] = -obj.rot[0]; obj.rot[2] = -obj.rot[2]; }
-            "z" => { obj.pos[2] = -obj.pos[2]; obj.rot[0] = -obj.rot[0]; obj.rot[1] = -obj.rot[1]; }
-            _ => { obj.pos[0] = -obj.pos[0]; obj.rot[1] = -obj.rot[1]; obj.rot[2] = -obj.rot[2]; }
+        let ax_idx = match axis.as_str() { "y" => 1, "z" => 2, _ => 0 };
+        obj.pos[ax_idx] = -obj.pos[ax_idx];
+        match ax_idx {
+            1 => { obj.rot[0] = -obj.rot[0]; obj.rot[2] = -obj.rot[2]; }
+            2 => { obj.rot[0] = -obj.rot[0]; obj.rot[1] = -obj.rot[1]; }
+            _ => { obj.rot[1] = -obj.rot[1]; obj.rot[2] = -obj.rot[2]; }
+        }
+        let needs_geo_flip = matches!(
+            orig.kind.as_str(),
+            "spline" | "taper_tube" | "tube" | "loft" | "sdf" | "sculpt" | "meta" | "extrude" | "custom"
+                | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
+        );
+        if needs_geo_flip {
+            let mut m = (*self.get_object_mesh(&orig)).clone();
+            if !m.positions.is_empty() {
+                for p in &mut m.positions { p[ax_idx] = -p[ax_idx]; }
+                for n in &mut m.normals { n[ax_idx] = -n[ax_idx]; }
+                for tri in m.indices.chunks_exact_mut(3) { tri.swap(1, 2); }
+                let key = format!("mobj_{}_{}", obj.id, self.custom_counter);
+                self.custom_counter += 1;
+                self.custom_meshes.insert(key.clone(), Arc::new(m));
+                obj.kind = "custom".into();
+                obj.params = vec![key];
+                obj.mods.clear();
+            }
         }
         self.state.objects.retain(|o| o.id != dst_id);
         self.state.objects.push(obj);
@@ -280,6 +305,7 @@ impl SceneEngine {
             let needs_geo_flip = matches!(
                 orig.kind.as_str(),
                 "spline" | "taper_tube" | "tube" | "loft" | "sdf" | "sculpt" | "meta" | "extrude" | "custom"
+                    | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
             );
             if needs_geo_flip {
                 let mut m = (*self.get_object_mesh(orig)).clone();
@@ -379,9 +405,9 @@ impl SceneEngine {
         for tok in args.get(2..).unwrap_or(&[]) {
             if let Some(rest) = tok.strip_prefix('@') { center = self.resolve_pos_expr(rest); }
             else if let Some((k, v)) = tok.split_once('=') {
-                if k == "r" || k == "rad" || k == "radius" { radius = v.parse::<f32>().unwrap_or(radius).max(0.05); }
+                if k == "r" || k == "rad" || k == "radius" { radius = v.parse::<f32>().unwrap_or(radius).max(0.0); }
             } else if let Ok(v) = tok.parse::<f32>() {
-                radius = v.max(0.05);
+                radius = v.max(0.0);
             }
         }
         for i in 0..count {
@@ -796,9 +822,16 @@ impl SceneEngine {
         let mut ground_penetration: Vec<String> = Vec::new();
         let mut foot_sliding: Vec<String> = Vec::new();
         let mut velocity_spikes: Vec<String> = Vec::new();
+        let mut loop_seam_pops: Vec<String> = Vec::new();
+        let mut joint_limit_violations: Vec<String> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
 
         if let Some(clip) = clip_opt {
+            let clip_low = clip.name.to_lowercase();
+            let check_loop = self.state.timeline.looping
+                && !clip_low.contains("death")
+                && !clip_low.contains("knockback")
+                && !clip_low.contains("fall");
             for tr in &clip.tracks {
                 if tr.target == "cam" || tr.target.starts_with("mat:") || tr.target.starts_with("light:") {
                     continue;
@@ -815,8 +848,51 @@ impl SceneEngine {
                     } else {
                         dead_tracks.push(tr.target.clone());
                     }
+                    // Check anatomical joint limits on humanoid/R15/Mixamo limbs & neck/head
+                    if tr.prop == "rot" {
+                        let bl = rest.to_lowercase();
+                        let is_knee = bl.contains("shin_") || bl.contains("lowerleg")
+                            || bl == "mixamorig:leftleg" || bl == "mixamorig:rightleg";
+                        let is_elbow = bl.contains("lower_arm_") || bl.contains("lowerarm") || bl.contains("forearm");
+                        let is_head = bl == "head" || bl == "neck" || bl == "mixamorig:head" || bl == "mixamorig:neck";
+                        if is_knee || is_elbow || is_head {
+                            for k in &tr.keys {
+                                if is_knee && (k.value[0] < -12.0 || k.value[0] > 155.0) {
+                                    joint_limit_violations.push(format!("{} knee rx={:.0}deg @ {:.2}s", tr.target, k.value[0], k.time));
+                                    break;
+                                }
+                                if is_elbow && (k.value[0] > 18.0 || k.value[0] < -160.0) {
+                                    joint_limit_violations.push(format!("{} elbow rx={:.0}deg @ {:.2}s", tr.target, k.value[0], k.time));
+                                    break;
+                                }
+                                if is_head && k.value[1].abs() > 92.0 {
+                                    joint_limit_violations.push(format!("{} neck/head yaw={:.0}deg @ {:.2}s", tr.target, k.value[1], k.time));
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 } else if !self.state.objects.iter().any(|o| o.id == tr.target) {
                     dead_tracks.push(tr.target.clone());
+                }
+                // Check loop-seam continuity between t=0 and t=dur
+                if check_loop && tr.keys.len() >= 2 {
+                    if tr.prop == "rot" {
+                        let q0 = tr.sample_quat(0.0);
+                        let q1 = tr.sample_quat(dur);
+                        let dot = (q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3]).abs().clamp(0.0, 1.0);
+                        let ang_deg = 2.0 * dot.acos().to_degrees();
+                        if ang_deg > 10.0 {
+                            loop_seam_pops.push(format!("{} rot gap {:.1}deg", tr.target, ang_deg));
+                        }
+                    } else if tr.prop == "pos" {
+                        let p0 = tr.sample(0.0);
+                        let p1 = tr.sample(dur);
+                        let dist = ((p0[0] - p1[0]).powi(2) + (p0[1] - p1[1]).powi(2) + (p0[2] - p1[2]).powi(2)).sqrt();
+                        if dist > 0.06 {
+                            loop_seam_pops.push(format!("{} pos gap {:.2}u", tr.target, dist));
+                        }
+                    }
                 }
             }
         }
@@ -888,7 +964,13 @@ impl SceneEngine {
             warnings.push(format!("Foot sliding during stance: {:?} -> fix: `foot_lock <rig> y=0` or pin `ik_track`", foot_sliding));
         }
         if !velocity_spikes.is_empty() {
-            warnings.push(format!("Sudden velocity spikes detected: {:?} -> fix: smooth keyframes or add intermediate breakdown key", velocity_spikes));
+            warnings.push(format!("Sudden velocity spikes detected: {:?} -> fix: `anim_edit smooth` or add intermediate breakdown key", velocity_spikes));
+        }
+        if !loop_seam_pops.is_empty() {
+            warnings.push(format!("Loop seam pops at t=0 vs t=dur: {:?} -> fix: `anim_edit loop_fix`", loop_seam_pops));
+        }
+        if !joint_limit_violations.is_empty() {
+            warnings.push(format!("Anatomical joint-limit violations: {:?} -> fix: `scene_anim_audit fix=true`", joint_limit_violations));
         }
 
         json!({
@@ -902,7 +984,76 @@ impl SceneEngine {
             "ground_penetration": ground_penetration,
             "foot_sliding": foot_sliding,
             "velocity_spikes": velocity_spikes,
+            "loop_seam_pops": loop_seam_pops,
+            "joint_limit_violations": joint_limit_violations,
             "warnings": warnings
         })
+    }
+
+    /// Audit AND auto-fix common animation issues: joint hyperextension clamp, foot_lock pin activation, and seamless loop closure!
+    pub fn audit_animation_fix(&mut self, samples: usize) -> Value {
+        let initial = self.audit_animation(samples);
+        let mut applied_fixes: Vec<String> = Vec::new();
+        let cname = self.state.timeline.active_clip.clone();
+
+        // 1. Clamp anatomical joint-limit violations in active clip
+        if initial.get("joint_limit_violations").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false) {
+            if let Some(clip) = self.state.clips.get_mut(&cname) {
+                let mut clamped = 0usize;
+                for tr in &mut clip.tracks {
+                    if tr.prop != "rot" { continue; }
+                    let Some((_, rest)) = tr.target.split_once(':') else { continue; };
+                    let bl = rest.to_lowercase();
+                    let is_knee = bl.contains("shin_") || bl.contains("lowerleg")
+                        || bl == "mixamorig:leftleg" || bl == "mixamorig:rightleg";
+                    let is_elbow = bl.contains("lower_arm_") || bl.contains("lowerarm") || bl.contains("forearm");
+                    let is_head = bl == "head" || bl == "neck" || bl == "mixamorig:head" || bl == "mixamorig:neck";
+                    for k in &mut tr.keys {
+                        if is_knee {
+                            let c = k.value[0].clamp(-4.0, 148.0);
+                            if (c - k.value[0]).abs() > 1e-3 { k.value[0] = c; clamped += 1; }
+                        } else if is_elbow {
+                            let c = k.value[0].clamp(-152.0, 10.0);
+                            if (c - k.value[0]).abs() > 1e-3 { k.value[0] = c; clamped += 1; }
+                        } else if is_head {
+                            let c = k.value[1].clamp(-85.0, 85.0);
+                            if (c - k.value[1]).abs() > 1e-3 { k.value[1] = c; clamped += 1; }
+                        }
+                    }
+                }
+                if clamped > 0 {
+                    applied_fixes.push(format!("clamped {} anatomical joint-limit key(s)", clamped));
+                }
+            }
+        }
+
+        // 2. Enable foot_lock + X/Z foot-pin on rigs with ground penetration or foot sliding
+        let has_pen = initial.get("ground_penetration").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+        let has_slide = initial.get("foot_sliding").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+        if has_pen || has_slide {
+            let rig_ids: Vec<(String, f32)> = self.state.rigs.iter().map(|(id, r)| (id.clone(), r.origin[1])).collect();
+            for (rid, oy) in rig_ids {
+                let cmd = format!("foot_lock {} y={:.3} pin=1", rid, oy);
+                if self.exec(&cmd).errors.is_empty() {
+                    applied_fixes.push(cmd);
+                }
+            }
+        }
+
+        // 3. Auto-close loop seam pops if timeline is looping
+        let has_seam = initial.get("loop_seam_pops").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+        if has_seam && self.state.timeline.looping {
+            if let Some(clip) = self.state.clips.get(&cname).cloned() {
+                let fixed = crate::anim::ops::loop_fix_clip(&clip, 0.16);
+                self.state.clips.insert(cname.clone(), fixed);
+                applied_fixes.push(format!("anim_edit loop_fix {} blend=0.16", cname));
+            }
+        }
+
+        let mut report = self.audit_animation(samples);
+        if let Some(obj) = report.as_object_mut() {
+            obj.insert("applied_fixes".into(), json!(applied_fixes));
+        }
+        report
     }
 }

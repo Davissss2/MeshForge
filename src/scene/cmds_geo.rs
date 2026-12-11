@@ -33,7 +33,12 @@ impl SceneEngine {
         let mut mb = (*self.get_object_mesh(&obj_b)).clone();
         mb.transform(self.world_matrix(id_b));
 
-        let mut res = csg_boolean(&op, &ma, &mb);
+        let mut res = if op.starts_with("remesh_") || op.starts_with("r") && matches!(op.as_str(), "rsub" | "runion" | "rinter") {
+            let res_n = args.get(4).and_then(|s| s.parse::<u32>().ok()).unwrap_or(44);
+            crate::mesh::csg_boolean_remesh(&op, &ma, &mb, res_n)
+        } else {
+            csg_boolean(&op, &ma, &mb)
+        };
         // Re-center pivot around mesh bounding center so future transforms feel natural
         let (mn, mx) = res.bounds();
         let center = (mn + mx) * 0.5;
@@ -403,6 +408,12 @@ impl SceneEngine {
         let mesh = if path.to_lowercase().ends_with(".glb") {
             let bytes = fs::read(path).map_err(|e| format!("read {}: {}", path, e))?;
             Mesh::from_glb(&bytes)?
+        } else if path.to_lowercase().ends_with(".vox") {
+            let bytes = fs::read(path).map_err(|e| format!("read {}: {}", path, e))?;
+            let cell = args[2..].iter().find_map(|t| t.strip_prefix("cell=").and_then(|v| v.parse::<f32>().ok())).unwrap_or(0.06);
+            let (m, grid) = crate::mesh::import_vox_bytes(&bytes, cell)?;
+            self.voxel_grids.insert(id.clone(), Arc::new(grid));
+            m
         } else {
             let content = fs::read_to_string(path).map_err(|e| format!("read {}: {}", path, e))?;
             let m = Mesh::from_obj(&content);
@@ -447,6 +458,9 @@ impl SceneEngine {
     pub fn import_mesh_bytes(&mut self, raw_name: &str, ext: &str, bytes: &[u8]) -> Result<(String, usize, usize, u64), String> {
         let mesh = if ext.eq_ignore_ascii_case("glb") {
             Mesh::from_glb(bytes)?
+        } else if ext.eq_ignore_ascii_case("vox") {
+            let (m, _grid) = crate::mesh::import_vox_bytes(bytes, 0.06)?;
+            m
         } else {
             let txt = std::str::from_utf8(bytes).map_err(|_| "OBJ must be valid UTF-8")?;
             let m = Mesh::from_obj(txt);

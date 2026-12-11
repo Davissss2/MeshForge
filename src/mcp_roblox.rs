@@ -83,6 +83,7 @@ fn build_rig_for_bones(rig_id: &str, pose_bones: &[String], rig_type_hint: &str)
             tail: [0.0, 1.1, 0.0],
             rot: [0.0; 3],
             pos_offset: [0.0; 3],
+            scale: [1.0, 1.0, 1.0],
         });
         (custom, "custom")
     };
@@ -96,6 +97,7 @@ fn build_rig_for_bones(rig_id: &str, pose_bones: &[String], rig_type_hint: &str)
                 tail: [0.0, 1.2, 0.0],
                 rot: [0.0; 3],
                 pos_offset: [0.0; 3],
+                scale: [1.0, 1.0, 1.0],
             });
         }
     }
@@ -134,6 +136,7 @@ pub fn import_poses_into_scene(
                         tail: [0.0, 1.2, 0.0],
                         rot: [0.0; 3],
                         pos_offset: [0.0; 3],
+                        scale: [1.0, 1.0, 1.0],
                     });
                 }
             }
@@ -151,7 +154,7 @@ pub fn import_poses_into_scene(
                         rig.bones.push(crate::rig::BoneDef {
                             name: bn.clone(), parent: par,
                             head: [0.0, 1.0, 0.0], tail: [0.0, 1.2, 0.0],
-                            rot: [0.0; 3], pos_offset: [0.0; 3],
+                            rot: [0.0; 3], pos_offset: [0.0; 3], scale: [1.0, 1.0, 1.0],
                         });
                     }
                 }
@@ -167,7 +170,7 @@ pub fn import_poses_into_scene(
                         rig.bones.push(crate::rig::BoneDef {
                             name: bn.clone(), parent: par,
                             head: [0.0, 1.0, 0.0], tail: [0.0, 1.2, 0.0],
-                            rot: [0.0; 3], pos_offset: [0.0; 3],
+                            rot: [0.0; 3], pos_offset: [0.0; 3], scale: [1.0, 1.0, 1.0],
                         });
                     }
                 }

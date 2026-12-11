@@ -2,26 +2,54 @@
 
 use super::AnimClip;
 
-/// Map logical bone role (`hips`, `chest`, `head`, `jaw`, `wing_base_l`, `tail_1`, etc.) to any rig's naming convention.
-fn resolve_semantic_bone(logical: &str, bone_names: &[String]) -> Option<String> {
-    if bone_names.iter().any(|n| n == logical) {
-        return Some(logical.to_string());
+/// Map logical bone role (`hips`, `chest`, `arm_r`, `forearm_r`, `leg_l`, `shin_l`, `wing_base_l`, `tail_1`, etc.) to any rig's naming convention.
+pub fn resolve_semantic_bone(logical: &str, bone_names: &[String]) -> Option<String> {
+    if let Some(exact) = bone_names.iter().find(|n| n.eq_ignore_ascii_case(logical)) {
+        return Some(exact.clone());
+    }
+    let low = logical.to_lowercase();
+    let norm_logical = match low.as_str() {
+        "pelvis" | "hip" | "root_hips" | "waist" => "hips",
+        "upper_torso" | "torso" | "ribcage" => "chest",
+        "clavicle_l" | "clav_l" | "l_shoulder" => "shoulder_l",
+        "clavicle_r" | "clav_r" | "r_shoulder" => "shoulder_r",
+        "arm_l" | "l_arm" | "uarm_l" | "left_arm" => "upper_arm_l",
+        "arm_r" | "r_arm" | "uarm_r" | "right_arm" => "upper_arm_r",
+        "forearm_l" | "elbow_l" | "l_forearm" | "larm_l" => "lower_arm_l",
+        "forearm_r" | "elbow_r" | "r_forearm" | "larm_r" => "lower_arm_r",
+        "l_hand" | "wrist_l" => "hand_l",
+        "r_hand" | "wrist_r" => "hand_r",
+        "leg_l" | "l_leg" | "uleg_l" | "left_leg" => "thigh_l",
+        "leg_r" | "r_leg" | "uleg_r" | "right_leg" => "thigh_r",
+        "knee_l" | "calf_l" | "l_shin" | "lleg_l" => "shin_l",
+        "knee_r" | "calf_r" | "r_shin" | "lleg_r" => "shin_r",
+        "l_foot" | "ankle_l" => "foot_l",
+        "r_foot" | "ankle_r" => "foot_r",
+        "wing_l" => "wing_base_l",
+        "wing_r" => "wing_base_r",
+        "tail" => "tail_1",
+        "hrp" | "humanoidrootpart" => "HumanoidRootPart",
+        _ => logical,
+    };
+    if let Some(exact) = bone_names.iter().find(|n| n.eq_ignore_ascii_case(norm_logical)) {
+        return Some(exact.clone());
     }
     let is_r6 = bone_names.iter().any(|n| n == "Torso") && bone_names.iter().any(|n| n == "Left Arm");
     let is_r15 = bone_names.iter().any(|n| n == "LowerTorso");
     let is_mixamo = bone_names.iter().any(|n| n.starts_with("mixamorig:"));
     let candidate = if is_r6 {
-        match logical {
-            "hips" => "Torso",
+        match norm_logical {
+            "hips" | "spine" | "chest" => "Torso",
             "head" => "Head",
             "upper_arm_l" => "Left Arm",
             "upper_arm_r" => "Right Arm",
             "thigh_l" => "Left Leg",
             "thigh_r" => "Right Leg",
+            "HumanoidRootPart" | "root" => "HumanoidRootPart",
             _ => return None,
         }
     } else if is_r15 {
-        match logical {
+        match norm_logical {
             "hips" => "LowerTorso",
             "spine" | "chest" => "UpperTorso",
             "head" => "Head",
@@ -40,12 +68,14 @@ fn resolve_semantic_bone(logical: &str, bone_names: &[String]) -> Option<String>
             other => other,
         }
     } else if is_mixamo {
-        match logical {
+        match norm_logical {
             "hips" => "mixamorig:Hips",
             "spine" => "mixamorig:Spine",
             "chest" => "mixamorig:Spine2",
             "neck" => "mixamorig:Neck",
             "head" => "mixamorig:Head",
+            "shoulder_l" => "mixamorig:LeftShoulder",
+            "shoulder_r" => "mixamorig:RightShoulder",
             "upper_arm_l" => "mixamorig:LeftArm",
             "lower_arm_l" => "mixamorig:LeftForeArm",
             "hand_l" => "mixamorig:LeftHand",
@@ -61,7 +91,7 @@ fn resolve_semantic_bone(logical: &str, bone_names: &[String]) -> Option<String>
             other => other,
         }
     } else {
-        match logical {
+        match norm_logical {
             "chest" if bone_names.iter().any(|n| n == "torso") => "torso",
             "neck" if bone_names.iter().any(|n| n == "neck_1") => "neck_1",
             "upper_arm_l" if bone_names.iter().any(|n| n == "front_upper_l") => "front_upper_l",
@@ -71,11 +101,7 @@ fn resolve_semantic_bone(logical: &str, bone_names: &[String]) -> Option<String>
             other => other,
         }
     };
-    if bone_names.iter().any(|n| n == candidate) {
-        Some(candidate.to_string())
-    } else {
-        None
-    }
+    bone_names.iter().find(|n| n.eq_ignore_ascii_case(candidate)).cloned()
 }
 
 fn build_dragon_anim_preset(rig_id: &str, preset: &str) -> AnimClip {
@@ -266,13 +292,13 @@ pub fn build_rig_anim_preset_for(rig_id: &str, preset: &str, bone_names: &[Strin
     if bone_names.iter().any(|n| n == "front_upper_l") {
         return build_quadruped_anim_preset(rig_id, preset);
     }
-    let map_bone = |logical: &str| -> String {
-        let mapped = resolve_semantic_bone(logical, bone_names).unwrap_or_else(|| logical.to_string());
-        format!("{}:{}", rig_id, mapped)
+    let map_bone = |logical: &str| -> Option<String> {
+        resolve_semantic_bone(logical, bone_names).map(|mapped| format!("{}:{}", rig_id, mapped))
     };
     let p = preset.to_lowercase();
-    let b = |name: &str| map_bone(name);
-    if let Some(ext) = super::game_presets::try_build_extended_preset(&p, &b) {
+    let b = |name: &str| map_bone(name).unwrap_or_default();
+    if let Some(mut ext) = super::game_presets::try_build_extended_preset(&p, &b) {
+        ext.tracks.retain(|tr| !tr.target.is_empty());
         return ext;
     }
     let mut clip = AnimClip::new(&p, 2.0);
@@ -463,6 +489,7 @@ pub fn build_rig_anim_preset_for(rig_id: &str, preset: &str, bone_names: &[Strin
             k(&mut clip, "shin_r", "rot", &[(0.0, [10.0, 0.0, 0.0]), (1.30, [16.0, 0.0, 0.0]), (2.6, [10.0, 0.0, 0.0])]);
         }
     }
+    clip.tracks.retain(|tr| !tr.target.is_empty());
     clip
 }
 

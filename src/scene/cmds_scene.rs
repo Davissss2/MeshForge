@@ -20,7 +20,7 @@ impl SceneEngine {
             kind_l.as_str(),
             "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
                 | "vfx_quad" | "vfx_arc" | "vfx_dome" | "vfx_cone" | "vfx_ring" | "vfx_sphere" | "vfx_ribbon" | "ribbon"
-                | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_debris" | "vfx_ground_crack"
+                | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
         );
         let mut explicit_mat = false;
         let mut inline_color: Option<String> = None;
@@ -109,7 +109,7 @@ impl SceneEngine {
             }
         }
 
-        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring" | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_dome" | "vfx_debris" | "vfx_ground_crack")) {
+        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring" | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_dome" | "vfx_debris" | "vfx_ground_crack")) {
             let mat_id = format!("__vfx_{}", id);
             let mut m = MaterialDef::default_mat(&mat_id);
             let col = inline_color.clone().unwrap_or_else(|| match kind_l.as_str() {
@@ -121,14 +121,30 @@ impl SceneEngine {
                 _ => "#22ccff".into(),
             });
             let blend = inline_blend.clone().unwrap_or_else(|| if kind_l == "vfx_debris" { "opaque".into() } else { "add".into() });
+            let is_debris = kind_l == "vfx_debris" && blend == "opaque";
+            let rgb_col = crate::textures::hex_to_rgb_f32(&col);
+            let lum_col = rgb_col[0] * 0.299 + rgb_col[1] * 0.587 + rgb_col[2] * 0.114;
+            let is_dark_ink = blend == "alpha" && lum_col < 0.14;
             m.color = col.clone();
-            m.emissive = if blend == "alpha" && col.eq_ignore_ascii_case("#000000") { "#000000".into() } else { col };
-            m.emissive_intensity = inline_ei.unwrap_or_else(|| if blend == "alpha" { 0.35 } else if kind_l == "vfx_lightning" { 3.2 } else { 2.4 });
-            m.blend = blend;
-            m.shade = "unlit".into();
-            m.opacity = inline_op.unwrap_or(0.92);
-            m.fresnel = inline_fresnel.unwrap_or_else(|| if kind_l == "vfx_orb" { 2.6 } else { 0.3 });
-            m.bloom = if m.blend == "alpha" { 0.05 } else { 1.55 };
+            if is_debris {
+                m.roughness = 0.88;
+                m.metallic = 0.08;
+                m.emissive = "#000000".into();
+                m.emissive_intensity = inline_ei.unwrap_or(0.0);
+                m.blend = "opaque".into();
+                m.shade = "pbr".into();
+                m.opacity = inline_op.unwrap_or(1.0);
+                m.fresnel = inline_fresnel.unwrap_or(0.0);
+                m.bloom = 0.0;
+            } else {
+                m.emissive = if is_dark_ink { "#000000".into() } else { col };
+                m.emissive_intensity = inline_ei.unwrap_or_else(|| if is_dark_ink { 0.0 } else if blend == "alpha" { 0.35 } else if kind_l == "vfx_lightning" { 2.8 } else { 2.0 });
+                m.blend = blend;
+                m.shade = "unlit".into();
+                m.opacity = inline_op.unwrap_or(0.92);
+                m.fresnel = inline_fresnel.unwrap_or_else(|| if kind_l == "vfx_orb" { 2.6 } else { 0.3 });
+                m.bloom = if m.blend == "alpha" { 0.0 } else { 1.45 };
+            }
             if let Some(ref tx) = inline_tex {
                 if tx.starts_with("img:") {
                     let vfx_spec = if let Some(ref fb) = inline_flipbook {
@@ -562,6 +578,10 @@ impl SceneEngine {
                     "edge" | "edge_glow" => layer.edge_glow = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 3.0),
                     "i" | "int_hdr" | "intensity" => layer.intensity = v.parse::<f32>().unwrap_or(2.0).clamp(0.0, 8.0),
                     "o" | "opacity" => layer.opacity = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0),
+                    "cel" | "bands" | "sakuga" => layer.cel = v.parse::<u8>().unwrap_or(0).min(8),
+                    "contrast" | "con" => layer.contrast = v.parse::<f32>().unwrap_or(1.0).clamp(0.2, 4.0),
+                    "rim" | "shade" => layer.rim = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 2.5),
+                    "curl" | "flow" => layer.curl = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 2.5),
                     "seed" => layer.seed = v.parse().unwrap_or(1),
                     "on" | "enabled" => layer.enabled = v != "0" && !v.eq_ignore_ascii_case("false"),
                     _ => {}

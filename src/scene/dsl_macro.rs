@@ -51,17 +51,24 @@ fn split_top_level(script: &str) -> Vec<String> {
         }
         if quote_char.is_none() {
             if ch == '{' {
-                brace_depth += 1;
+                let is_var_interp = i > 0 && chars[i - 1] == '$';
+                if !is_var_interp {
+                    brace_depth += 1;
+                }
                 cur.push(ch);
                 continue;
             }
             if ch == '}' && brace_depth > 0 {
-                brace_depth -= 1;
-                cur.push(ch);
-                if brace_depth == 0 {
-                    out.push(std::mem::take(&mut cur));
+                // Only close block braces, never `${var}` variable interpolation braces
+                let in_var_interp = cur.rfind("${").map(|p| cur[p..].find('}').is_none()).unwrap_or(false);
+                if !in_var_interp {
+                    brace_depth -= 1;
+                    cur.push(ch);
+                    if brace_depth == 0 {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                    continue;
                 }
-                continue;
             }
             if brace_depth == 0 && ch == '\n' {
                 if !cur.trim().is_empty() { out.push(std::mem::take(&mut cur)); }
@@ -70,7 +77,7 @@ fn split_top_level(script: &str) -> Vec<String> {
             if brace_depth == 0 && ch == ';' {
                 let prev = if i > 0 { chars[i - 1] } else { ' ' };
                 let next = if i + 1 < chars.len() { chars[i + 1] } else { ' ' };
-                if (prev.is_ascii_digit() || prev == '.') && (next.is_ascii_digit() || next == '-' || next == '.') {
+                if (prev.is_ascii_digit() || prev == '.' || prev == ')') && (next.is_ascii_digit() || next == '-' || next == '.') {
                     cur.push(ch);
                 } else if !cur.trim().is_empty() {
                     out.push(std::mem::take(&mut cur));
@@ -326,16 +333,21 @@ fn eval_token_exprs(tok: &str) -> String {
     }
     // Preserve prefixes like `@`, `key=`
     if let Some(rest) = tok.strip_prefix('@') {
-        // Keep anchor prefix like `@body.top+0,0.2,0` intact before `+`
+        // Keep anchor prefix like `@body.top+0,0.2,0` intact before `+` (object ID must start with letter or '_', never a float like `@1.28*sin(...)`)
         if let Some(dot_idx) = rest.find('.') {
-            if rest[..dot_idx].chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                if let Some(op_pos) = rest[dot_idx..].find(|c| c == '+' || c == '-') {
-                    let split_at = dot_idx + op_pos;
-                    let sign = &rest[split_at..split_at + 1];
-                    let off = eval_csv_math(&rest[split_at + 1..]);
-                    return format!("@{}{}{}", &rest[..split_at], sign, off);
+            let head = &rest[..dot_idx];
+            if !head.is_empty()
+                && (head.as_bytes()[0].is_ascii_alphabetic() || head.starts_with('_'))
+            {
+                if head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    if let Some(op_pos) = rest[dot_idx..].find(|c| c == '+' || c == '-') {
+                        let split_at = dot_idx + op_pos;
+                        let sign = &rest[split_at..split_at + 1];
+                        let off = eval_csv_math(&rest[split_at + 1..]);
+                        return format!("@{}{}{}", &rest[..split_at], sign, off);
+                    }
+                    return tok.to_string();
                 }
-                return tok.to_string();
             }
         }
         return format!("@{}", eval_csv_math(rest));

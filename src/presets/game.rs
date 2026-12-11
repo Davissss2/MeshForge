@@ -164,8 +164,8 @@ attach LeftArm "r6_noob:Left Arm" keep
 attach RightArm "r6_noob:Right Arm" keep
 attach LeftLeg "r6_noob:Left Leg" keep
 attach RightLeg "r6_noob:Right Leg" keep
-anim_preset r6_noob dance
-timeline dur=1.6 t=0.4 clip=dance
+anim_preset r6_noob idle
+timeline dur=1.2 t=0.0 clip=idle
 cam @7.5,5.2,10.5 -> 0,2.8,0 fov=40"#),
 
         "roblox_r15" => Some(r#"clear; env neon

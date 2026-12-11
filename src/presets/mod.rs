@@ -5,6 +5,7 @@ mod classic;
 mod food_icons;
 mod game;
 mod showcase;
+mod voxel_bosses;
 
 // High-craft parametric 3D presets written in ultra-compact MeshForge Micro-DSL
 
@@ -70,6 +71,8 @@ pub fn list_presets() -> Vec<(&'static str, &'static str)> {
         ("cartoon_coin", "Chunky golden cartoon 3D coin icon with star emblem & cel-ink outline"),
         ("cartoon_sword", "Bright sky-blue & gold cartoon 3D hotbar sword icon with cel-ink outline"),
         ("voxel_dragon", "Glowing Cyber-Ice Crystal Voxel Dragon with face-culled voxcube bevels, floating voxel embers & mirror floor"),
+        ("lich_warden", "Therizinosaurus Lich Warden dark-fantasy voxel boss with 3-ammonite halo, ruby ribcage core, triple scythe claws & tattered robes"),
+        ("royal_knight", "Multi-color voxel Royal Knight with golden heraldic lion shield & chestplate (vox_merge + vox_stamp), cyan visor, crimson cape & broadsword"),
     ]
 }
 
@@ -79,6 +82,7 @@ pub fn get_preset_dsl(name: &str) -> Option<&'static str> {
     classic::get_dsl(&k)
         .or_else(|| game::get_dsl(&k))
         .or_else(|| showcase::get_dsl(&k))
+        .or_else(|| voxel_bosses::get_dsl(&k))
         .or_else(|| armory_a::get_dsl(&k))
         .or_else(|| armory_b::get_dsl(&k))
         .or_else(|| armory_c::get_dsl(&k))

@@ -143,6 +143,36 @@ pub fn export_glb(engine: &SceneEngine) -> Vec<u8> {
     export_glb_ex(engine, &GlbExportOptions::default())
 }
 
+/// Export entire scene (or active VoxelGrid) to MagicaVoxel `.vox` binary format!
+pub fn export_vox(engine: &SceneEngine, cell_size: f32) -> Vec<u8> {
+    if engine.voxel_grids.len() == 1 && engine.state.objects.len() <= 8 {
+        if let Some(g) = engine.voxel_grids.values().next() {
+            if !g.cells.is_empty() {
+                return crate::mesh::export_vox_bytes(&g.cells);
+            }
+        }
+    }
+    let built = engine.build_all_meshes();
+    let mut sources = Vec::with_capacity(built.len());
+    for (o, m_arc, wm) in built {
+        if o.is_ref || m_arc.positions.is_empty() { continue; }
+        let mut m = (*m_arc).clone();
+        m.transform(wm);
+        let md = engine.state.materials.get(&o.material);
+        let is_em = md.map(|x| x.emissive_intensity >= 0.8 && x.emissive != "#000000").unwrap_or(false);
+        let rgb = crate::textures::hex_to_rgb_f32(md.map(|x| x.color.as_str()).unwrap_or("#ffffff"));
+        sources.push((m, rgb, md.map(|x| x.roughness).unwrap_or(0.5), md.map(|x| x.metallic).unwrap_or(0.1), is_em));
+    }
+    let mut opts = crate::mesh::VoxelMergeOpts {
+        cell_size: cell_size.clamp(0.02, 0.5),
+        solid_fill: false,
+        max_cells: 60_000,
+        ..Default::default()
+    };
+    let cells = crate::mesh::vox_rasterize_cells(&sources, &mut opts);
+    crate::mesh::export_vox_bytes(&cells)
+}
+
 // Genuine glTF 2.0 Binary (.glb) exporter with:
 // - Mesh Instancing + PBR/VFX Textures + Auto-LOD / Roblox 20k-tri Budget Guard
 // - Full Skeleton Hierarchy (`skins`, `JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`)
