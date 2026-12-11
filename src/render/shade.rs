@@ -365,11 +365,18 @@ pub(super) fn shade_opaque_strip(
                     r = px_em_lin[0]; g = px_em_lin[1]; b = px_em_lin[2];
                     em_chunk[lidx] = [px_em_lin[0] * mat.bloom, px_em_lin[1] * mat.bloom, px_em_lin[2] * mat.bloom];
                 } else if mat.em_int > 0.01 {
-                    let er = mat.em_lin[0] * mat.em_int;
-                    let eg = mat.em_lin[1] * mat.em_int;
-                    let eb = mat.em_lin[2] * mat.em_int;
-                    r = (r + er).min(1.0); g = (g + eg).min(1.0); b = (b + eb).min(1.0);
-                    em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
+                    // Per-vertex HDR multi-color emission (enables blazing white voxel cores + saturated neon outer shells!)
+                    let er = mat.em_lin[0] * vc[0] * mat.em_int;
+                    let eg = mat.em_lin[1] * vc[1] * mat.em_int;
+                    let eb = mat.em_lin[2] * vc[2] * mat.em_int;
+                    r = er; g = eg; b = eb;
+                    let min_c = er.min(eg).min(eb);
+                    let bk = mat.bloom * 0.82;
+                    em_chunk[lidx] = [
+                        (er - min_c * 0.30).max(0.0) * bk,
+                        (eg - min_c * 0.30).max(0.0) * bk,
+                        (eb - min_c * 0.30).max(0.0) * bk,
+                    ];
                 }
                 hdr_chunk[lidx] = [r, g, b];
                 fl_chunk[lidx] = 3;
@@ -462,9 +469,9 @@ pub(super) fn shade_opaque_strip(
                 r += er; g += eg; b += eb;
                 em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
             } else if mat.em_int > 0.01 && em_factor > 0.005 {
-                let er = mat.em_lin[0] * mat.em_int * 2.0 * em_factor;
-                let eg = mat.em_lin[1] * mat.em_int * 2.0 * em_factor;
-                let eb = mat.em_lin[2] * mat.em_int * 2.0 * em_factor;
+                let er = mat.em_lin[0] * vc[0] * mat.em_int * 2.0 * em_factor;
+                let eg = mat.em_lin[1] * vc[1] * mat.em_int * 2.0 * em_factor;
+                let eb = mat.em_lin[2] * vc[2] * mat.em_int * 2.0 * em_factor;
                 r += er; g += eg; b += eb;
                 em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
             }

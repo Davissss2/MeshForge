@@ -12,6 +12,7 @@ mod uv_bake;
 mod vcolor;
 mod vfx_aaa_geo;
 mod vfx_geo;
+mod vfx_vox_geo;
 mod voxel_forge;
 mod voxel_io;
 

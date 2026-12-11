@@ -294,6 +294,9 @@ function connectSSE() {
       if (d.ai_event && typeof window.onAiActivityEvent === "function") {
         window.onAiActivityEvent(d.ai_event);
       }
+      if (d.ai_media && typeof window.onAiMediaEvent === "function") {
+        window.onAiMediaEvent(d.ai_media);
+      }
       if (d.workspace && typeof window.onWorkspaceUpdate === "function") {
         window.onWorkspaceUpdate(d.workspace);
       }

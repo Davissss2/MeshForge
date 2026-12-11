@@ -496,6 +496,7 @@ pub fn run_server(port: u16, mut engine: SceneEngine, open_app: bool) -> std::io
             while let Ok(newer) = sse_rx.try_recv() {
                 if (payload.contains("ui_version") && !newer.contains("ui_version"))
                     || payload.contains("ai_event")
+                    || payload.contains("ai_media")
                     || payload.contains("workspace")
                 {
                     let msg = format!("data: {}\n\n", payload);

@@ -1,5 +1,4 @@
-// MeshForge Studio — Real-Time AI Live Monitor, Pause Guard,
-// Human-in-the-Loop Correction Notes & Snapshot Time-Travel Rollback
+// MeshForge Studio: Real-Time AI Live Monitor & Images/GIFs Media Inbox
 
 (() => {
   const $id = (x) => document.getElementById(x);
@@ -7,10 +6,11 @@
   const aiState = {
     activeProject: null,
     activeAsset: null,
-    aiPaused: false,
     aiActive: null,
     history: [],
-    notes: [],
+    media: [],
+    unreadMedia: 0,
+    activeTab: "media", // "media" | "activity"
     followAi: true,
   };
   window.mfWorkspace = aiState;
@@ -24,21 +24,48 @@
     return `hace ${Math.floor(s / 3600)}h`;
   }
 
-  function updateSelectedChip() {
-    const label = state?.selectedId ? `Pieza: ${state.selectedId}` : "Escena general";
-    const c1 = $id("aiSelectedChip");
-    const c2 = $id("qnpTargetChip");
-    if (c1) c1.textContent = label;
-    if (c2) c2.textContent = label;
+  function fmtBytes(n) {
+    if (!n) return "";
+    if (n < 1024) return `${n} B`;
+    if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1048576).toFixed(2)} MB`;
   }
 
-  // Keep selected chip updated whenever user clicks objects
-  const origRenderUI = window.renderUI;
-  if (typeof origRenderUI === "function") {
-    window.renderUI = function wrappedRenderUI() {
-      origRenderUI.apply(this, arguments);
-      updateSelectedChip();
-    };
+  function openLightbox(item) {
+    const lb = $id("mediaLightbox");
+    if (!lb || !item) return;
+    if ($id("lbTitle")) $id("lbTitle").textContent = item.title || item.filename || "Vista previa";
+    if ($id("lbMessage")) $id("lbMessage").textContent = item.message || "";
+    const img = $id("lbImg");
+    if (img) img.src = item.url;
+    const dl = $id("lbDownload");
+    if (dl) {
+      dl.href = item.url;
+      dl.download = item.filename || "preview.png";
+    }
+    lb.classList.remove("hidden");
+  }
+  window.openAiMediaLightbox = openLightbox;
+
+  function setDrawerTab(tab) {
+    aiState.activeTab = tab;
+    document.querySelectorAll(".ai-dtab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.aitab === tab);
+    });
+    $id("aiPanelMedia")?.classList.toggle("hidden", tab !== "media");
+    $id("aiPanelActivity")?.classList.toggle("hidden", tab !== "activity");
+    if (tab === "media") {
+      aiState.unreadMedia = 0;
+      renderBadge();
+    }
+  }
+
+  function renderBadge() {
+    const badge = $id("aiMediaBadge");
+    if (!badge) return;
+    const cnt = aiState.unreadMedia > 0 ? aiState.unreadMedia : aiState.media.length;
+    badge.textContent = String(cnt);
+    badge.classList.toggle("hidden", cnt === 0);
   }
 
   function renderTopbarCrumbs() {
@@ -49,44 +76,62 @@
 
     const wsStrip = $id("aiWorkspaceStrip");
     if (wsStrip) {
-      const pTxt = aiState.activeProject ? `Proyecto: ${aiState.activeProject}` : "Proyecto: Sin asignar";
-      const aTxt = aiState.activeAsset ? aiState.activeAsset : "escena en vivo";
+      const pTxt = aiState.activeProject ? `Proyecto: ${aiState.activeProject}` : "Sesion en vivo";
+      const aTxt = aiState.activeAsset ? aiState.activeAsset : "escena actual";
       wsStrip.innerHTML = `<span><strong>${escHtml(pTxt)}</strong></span><span class="muted">${escHtml(aTxt)}</span>`;
+    }
+  }
+
+  function renderMediaList() {
+    const list = $id("aiMediaList");
+    if ($id("aiMediaTabCnt")) $id("aiMediaTabCnt").textContent = String(aiState.media.length);
+    if (!list) return;
+    if (aiState.media.length === 0) {
+      list.innerHTML = `<div class="empty-msg"><div class="empty-title">Sin imagenes ni GIFs aun</div><p>Cuando la IA genere un render, un GIF animado o te envie una imagen para revisar, aparecera aqui al instante.</p></div>`;
+      return;
+    }
+    list.innerHTML = "";
+    for (const item of aiState.media) {
+      const isGif = (item.mime || "").includes("gif") || (item.filename || "").toLowerCase().endsWith(".gif");
+      const card = document.createElement("div");
+      card.className = "ai-media-card";
+      card.innerHTML = `
+        <div class="ai-media-top">
+          <span class="ai-media-title">${escHtml(item.title || item.filename)}</span>
+          <span class="badge">${isGif ? "GIF" : "PNG"}</span>
+        </div>
+        ${item.message ? `<div class="ai-media-msg">${escHtml(item.message)}</div>` : ""}
+        <div class="ai-media-thumb">
+          <img src="${escHtml(item.url)}" alt="${escHtml(item.title || "Vista previa")}" loading="lazy" />
+        </div>
+        <div class="ai-media-foot">
+          <span class="muted">${fmtBytes(item.bytes)} · ${fmtAgo(item.ts_ms)}</span>
+          <div class="toolbar-group">
+            <button class="btn-mini btn-soft ai-med-view">Ver grande</button>
+            <a class="btn-mini btn-dl-link" href="${escHtml(item.url)}" download="${escHtml(item.filename || "preview.png")}">Guardar</a>
+          </div>
+        </div>`;
+      card.querySelector(".ai-media-thumb").onclick = () => openLightbox(item);
+      card.querySelector(".ai-med-view").onclick = () => openLightbox(item);
+      list.appendChild(card);
     }
   }
 
   function renderAiUi() {
     renderTopbarCrumbs();
-    updateSelectedChip();
+    renderBadge();
+    renderMediaList();
 
-    const pendingCount = aiState.notes.filter((n) => n.status === "pending").length;
+    if ($id("aiActTabCnt")) $id("aiActTabCnt").textContent = String(aiState.history.length);
+
     const pill = $id("aiLivePill");
     const pillTxt = $id("aiLiveText");
-    const badge = $id("aiNotesBadge");
     const banner = $id("vpAiBanner");
     const bannerTxt = $id("vpAiBannerText");
-    const pauseBtn = $id("btnAiPauseToggle");
-    const vpPauseBtn = $id("btnVpPauseAi");
-
-    if (badge) {
-      badge.textContent = String(pendingCount);
-      badge.classList.toggle("hidden", pendingCount === 0);
-    }
-
-    if (pauseBtn) {
-      pauseBtn.textContent = aiState.aiPaused ? "Reanudar IA" : "Pausar IA";
-      pauseBtn.classList.toggle("btn-accent", aiState.aiPaused);
-    }
-    if (vpPauseBtn) {
-      vpPauseBtn.textContent = aiState.aiPaused ? "Reanudar IA" : "Pausar IA";
-    }
 
     if (pill && pillTxt) {
-      pill.classList.remove("working", "connected", "paused", "error");
-      if (aiState.aiPaused) {
-        pill.classList.add("paused");
-        pillTxt.textContent = "IA Pausada (tu controlas)";
-      } else if (aiState.aiActive) {
+      pill.classList.remove("working", "connected", "error");
+      if (aiState.aiActive) {
         pill.classList.add("working");
         pillTxt.textContent = `IA: ${aiState.aiActive.action_label || aiState.aiActive.tool}`;
       } else if (aiState.history.length > 0) {
@@ -95,71 +140,34 @@
         pillTxt.textContent = `IA · ${last.action_label || last.tool}`;
       } else {
         pill.classList.add("connected");
-        pillTxt.textContent = "IA en vivo · Lista";
+        pillTxt.textContent = "IA en vivo";
       }
     }
 
-    // Floating viewport live banner when AI is actively running or paused
     if (banner && bannerTxt) {
       if (aiState.aiActive) {
-        banner.classList.remove("hidden", "paused");
+        banner.classList.remove("hidden");
         const act = aiState.aiActive.action_label || aiState.aiActive.tool;
         bannerTxt.textContent = `IA trabajando: ${act} (${aiState.aiActive.summary})`;
-      } else if (aiState.aiPaused) {
-        banner.classList.remove("hidden");
-        banner.classList.add("paused");
-        bannerTxt.textContent = "IA pausada: edita libremente o escribe una correccion";
       } else {
         banner.classList.add("hidden");
       }
     }
 
-    // Active card inside drawer
     const activeCard = $id("aiActiveCard");
     if (activeCard) {
-      activeCard.classList.toggle("working", !!aiState.aiActive && !aiState.aiPaused);
-      activeCard.classList.toggle("paused", aiState.aiPaused);
-      if (aiState.aiPaused) {
-        activeCard.innerHTML = `<div class="ai-active-title">IA Pausada por ti</div><div class="ai-active-sub">La IA no modificara la escena hasta que pulses Reanudar. Tus notas de correccion se le enviaran automaticamente.</div>`;
-      } else if (aiState.aiActive) {
+      activeCard.classList.toggle("working", !!aiState.aiActive);
+      if (aiState.aiActive) {
         activeCard.innerHTML = `<div class="ai-active-title">Trabajando ahora: ${escHtml(aiState.aiActive.action_label || aiState.aiActive.tool)}</div><div class="ai-active-sub">${escHtml(aiState.aiActive.summary)}</div>`;
       } else {
-        activeCard.innerHTML = `<div class="ai-active-title">IA en espera · Conectada en vivo</div><div class="ai-active-sub">Cuando tu agente IA cree o edite modelos, VFX o UIs por MCP, veras cada paso aqui en tiempo real.</div>`;
+        activeCard.innerHTML = `<div class="ai-active-title">IA conectada en tiempo real</div><div class="ai-active-sub">Aqui ves lo que construye la IA y las imagenes o GIFs que te envia para revisar.</div>`;
       }
     }
 
-    // Human Correction Notes List
-    const nList = $id("aiNotesList");
-    if (nList) {
-      if (aiState.notes.length === 0) {
-        nList.innerHTML = `<div class="muted" style="font-size:10.5px;padding:4px 2px;">Sin notas pendientes. Selecciona una pieza 3D y escribe que quieres cambiar.</div>`;
-      } else {
-        nList.innerHTML = aiState.notes
-          .map(
-            (n) => `
-          <div class="ai-note-item ${n.status === "resolved" ? "resolved" : ""}">
-            <div class="ai-note-top">
-              <span class="badge">${escHtml(n.target_obj || "Escena")}</span>
-              <div class="ai-note-actions">
-                <button class="icon-btn note-act" data-id="${n.id}" data-act="${n.status === "resolved" ? "reopen" : "resolve"}" title="Marcar resuelta">${n.status === "resolved" ? "Reabrir" : "Hecho"}</button>
-                <button class="icon-btn note-act" data-id="${n.id}" data-act="delete" title="Borrar">x</button>
-              </div>
-            </div>
-            <div>${escHtml(n.text)}</div>
-          </div>`
-          )
-          .join("");
-        nList.querySelectorAll(".note-act").forEach((b) => {
-          b.onclick = () => updateNote(Number(b.dataset.id), b.dataset.act);
-        });
-      }
-    }
-
-    // Live AI Activity Timeline with 1-Click Snapshot Rollback
     const list = $id("aiFeedList");
     if (list) {
       if (aiState.history.length === 0) {
-        list.innerHTML = `<div class="empty-msg">Todavia no hay actividad de la IA en esta sesion.<br/><br/>Abre tu agente con MeshForge MCP y sus cambios apareceran aqui en vivo.</div>`;
+        list.innerHTML = `<div class="empty-msg">Todavia no hay actividad de la IA en esta sesion.<br/><br/>Cuando tu agente IA use MeshForge MCP, cada paso aparecera aqui en vivo.</div>`;
       } else {
         list.innerHTML = aiState.history
           .map(
@@ -174,7 +182,6 @@
               <span class="muted" style="font-size:10px;">${ev.objects_count ? `${ev.objects_count} piezas` : ""}${ev.project ? ` · ${escHtml(ev.project)}` : ""}</span>
               ${ev.step_id ? `<button class="btn-mini btn-soft ai-revert-btn" data-step="${ev.step_id}">Revertir aqui</button>` : ""}
             </div>
-            ${ev.detail ? `<div class="ai-ev-det">${escHtml(ev.detail)}</div>` : ""}
           </div>`
           )
           .join("");
@@ -189,46 +196,6 @@
     }
   }
 
-  async function toggleAiPause() {
-    const next = !aiState.aiPaused;
-    const r = await fetch("/api/workspace/ai-pause", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paused: next }),
-    });
-    const d = await r.json();
-    if (d.ok) {
-      aiState.aiPaused = d.ai_paused;
-      renderAiUi();
-      window.showToast(next ? "IA pausada: puedes editar sin interrupciones" : "IA reanudada", next ? "warn" : "ok");
-    }
-  }
-
-  async function submitNote(rawText) {
-    const text = (rawText || "").trim();
-    if (!text) return false;
-    const target_obj = state?.selectedId || null;
-    const r = await fetch("/api/workspace/note", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, target_obj }),
-    });
-    const d = await r.json();
-    if (d.ok) {
-      window.showToast("Correccion enviada a la IA", "ok");
-      return true;
-    }
-    return false;
-  }
-
-  async function updateNote(id, action) {
-    await fetch("/api/workspace/note/update", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, action }),
-    });
-  }
-
   async function restoreStep(stepId) {
     const r = await fetch("/api/workspace/restore", {
       method: "POST",
@@ -239,8 +206,6 @@
     if (d.ok) {
       if (typeof refreshScene === "function") await refreshScene(d.version);
       window.showToast("Escena restaurada a ese paso", "ok");
-    } else {
-      window.showToast("Snapshot no disponible", "warn");
     }
   }
 
@@ -252,9 +217,6 @@
       aiState.history = [];
     } else if (ev.status === "running") {
       aiState.aiActive = ev;
-      if (aiState.followAi && typeof window.setStudioMode === "function" && window.mfHubMode === "projects") {
-        window.setStudioMode("studio");
-      }
     } else {
       aiState.aiActive = null;
       aiState.history.unshift(ev);
@@ -266,82 +228,72 @@
     renderAiUi();
   };
 
+  window.onAiMediaEvent = (item) => {
+    if (!item || !item.id) return;
+    aiState.media = [item, ...aiState.media.filter((m) => m.id !== item.id)].slice(0, 24);
+    const drawerOpen = !$id("aiDrawer")?.classList.contains("hidden");
+    if (!drawerOpen || aiState.activeTab !== "media") {
+      aiState.unreadMedia += 1;
+    }
+    renderAiUi();
+    const isGif = (item.mime || "").includes("gif");
+    window.showToast(`La IA te envio un ${isGif ? "GIF" : "render"}: ${item.message || item.title}`, "ok");
+  };
+
   window.onWorkspaceUpdate = (ws) => {
     if (!ws) return;
     aiState.activeProject = ws.active_project || null;
     aiState.activeAsset = ws.active_asset || null;
-    aiState.aiPaused = !!ws.ai_paused;
     if (ws.active !== undefined) aiState.aiActive = ws.active;
     if (Array.isArray(ws.history)) aiState.history = ws.history;
-    if (Array.isArray(ws.notes)) aiState.notes = ws.notes;
+    if (Array.isArray(ws.media)) aiState.media = ws.media;
     renderAiUi();
   };
 
   async function loadInitialWorkspace() {
     try {
-      const r = await fetch("/api/workspace");
-      const ws = await r.json();
+      const ws = await (await fetch("/api/workspace")).json();
       window.onWorkspaceUpdate(ws);
     } catch {}
   }
 
   // Bindings
-  $id("aiLivePill")?.addEventListener("click", () => $id("aiDrawer")?.classList.toggle("hidden"));
+  $id("aiLivePill")?.addEventListener("click", () => {
+    const dr = $id("aiDrawer");
+    if (!dr) return;
+    dr.classList.toggle("hidden");
+    if (!dr.classList.contains("hidden") && aiState.activeTab === "media") {
+      aiState.unreadMedia = 0;
+      renderBadge();
+    }
+  });
   $id("btnVpOpenAi")?.addEventListener("click", () => $id("aiDrawer")?.classList.remove("hidden"));
   $id("btnCloseAiDrawer")?.addEventListener("click", () => $id("aiDrawer")?.classList.add("hidden"));
-  $id("btnAiPauseToggle")?.addEventListener("click", toggleAiPause);
-  $id("btnVpPauseAi")?.addEventListener("click", toggleAiPause);
-  $id("btnVpUndoAi")?.addEventListener("click", () => execDsl("undo", false));
-  $id("btnAiUndo")?.addEventListener("click", () => execDsl("undo", false));
+  document.querySelectorAll(".ai-dtab").forEach((b) => {
+    b.addEventListener("click", () => setDrawerTab(b.dataset.aitab));
+  });
+  $id("btnCloseLightbox")?.addEventListener("click", () => $id("mediaLightbox")?.classList.add("hidden"));
+  $id("mediaLightbox")?.addEventListener("click", (e) => {
+    if (e.target.id === "mediaLightbox") $id("mediaLightbox").classList.add("hidden");
+  });
+
+  $id("btnAiCaptureNow")?.addEventListener("click", async () => {
+    const btn = $id("btnAiCaptureNow");
+    btn.textContent = "Capturando...";
+    try {
+      await fetch("/api/ai/media", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Captura actual", message: "Vista rapida de la escena", capture: "png" }),
+      });
+    } finally {
+      btn.textContent = "Capturar escena";
+    }
+  });
+  $id("btnAiClearMedia")?.addEventListener("click", () => fetch("/api/ai/media/clear", { method: "POST" }));
   $id("chkFollowAi")?.addEventListener("change", (e) => { aiState.followAi = e.target.checked; });
+  $id("btnAiUndo")?.addEventListener("click", () => execDsl("undo", false));
   $id("btnAiClearLog")?.addEventListener("click", () => fetch("/api/ai/activity/clear", { method: "POST" }));
-
-  $id("btnAiAddNote")?.addEventListener("click", async () => {
-    const inp = $id("aiNoteInput");
-    if (await submitNote(inp?.value)) inp.value = "";
-  });
-  $id("aiNoteInput")?.addEventListener("keydown", async (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (await submitNote(e.target.value)) e.target.value = "";
-    }
-  });
-
-  // Quick Note Popover inside Viewport + Inspector "Ask AI to fix object"
-  function openQuickNote() {
-    updateSelectedChip();
-    $id("quickNotePopover")?.classList.remove("hidden");
-    $id("qnpInput")?.focus();
-  }
-  $id("toolAnnotate")?.addEventListener("click", openQuickNote);
-  $id("btnAskAiFixObj")?.addEventListener("click", openQuickNote);
-  $id("btnQnpCancel")?.addEventListener("click", () => $id("quickNotePopover")?.classList.add("hidden"));
-  $id("btnQnpSend")?.addEventListener("click", async () => {
-    const inp = $id("qnpInput");
-    if (await submitNote(inp?.value)) {
-      inp.value = "";
-      $id("quickNotePopover")?.classList.add("hidden");
-    }
-  });
-  $id("qnpInput")?.addEventListener("keydown", async (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      $id("btnQnpSend")?.click();
-    }
-  });
-
-  $id("btnAiCopyNotes")?.addEventListener("click", () => {
-    const pending = aiState.notes.filter((n) => n.status === "pending");
-    if (pending.length === 0) {
-      window.showToast("No hay notas pendientes para copiar", "warn");
-      return;
-    }
-    const header = `Correcciones en MeshForge (${aiState.activeProject || "escena"} / ${aiState.activeAsset || "en vivo"}):`;
-    const body = pending.map((n) => `- ${n.target_obj ? `[${n.target_obj}] ` : ""}${n.text}`).join("\n");
-    navigator.clipboard?.writeText(`${header}\n${body}`);
-    window.showToast("Correcciones copiadas para pegar en el chat", "ok");
-  });
-
   $id("btnAiCopyMcp")?.addEventListener("click", () => {
     const cfg = JSON.stringify({ mcpServers: { meshforge: { command: "meshforge.exe", args: ["mcp"] } } }, null, 2);
     navigator.clipboard?.writeText(cfg);
@@ -349,5 +301,5 @@
   });
 
   loadInitialWorkspace();
-  setInterval(() => { if (aiState.history.length > 0) renderAiUi(); }, 15000);
+  setInterval(() => { if (aiState.history.length > 0 || aiState.media.length > 0) renderAiUi(); }, 15000);
 })();

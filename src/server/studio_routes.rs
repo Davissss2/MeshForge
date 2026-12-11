@@ -7,15 +7,16 @@ use std::path::Path;
 use std::sync::{mpsc, Arc, RwLock};
 
 use crate::presets::list_presets;
-use crate::render::render_png_ex;
+use crate::render::{render_anim_gif_ex, render_png_ex, render_sheet_png};
 use crate::scene::SceneEngine;
 use crate::ui_maker::{get_ui_template, render_ui_grid_png, UiGridSpec};
 
 use super::project_store::{
-    add_human_note, broadcast_workspace, create_project_folder, get_snapshot_state,
-    load_project_notes_into_workspace, pending_notes_json, push_ai_activity_ex, record_snapshot,
-    resolve_safe_folder, sanitize_file_name, sanitize_slug, scan_project_folders,
-    scan_standalone_files, touch_project_manifest, update_human_note, workspace, workspace_payload,
+    add_human_note, broadcast_workspace, create_project_folder, get_ai_media_bytes,
+    get_snapshot_state, load_project_notes_into_workspace, pending_notes_json, push_ai_activity_ex,
+    push_ai_media, record_snapshot, resolve_safe_folder, sanitize_file_name, sanitize_slug,
+    scan_project_folders, scan_standalone_files, touch_project_manifest, update_human_note,
+    workspace, workspace_payload,
 };
 use super::{read_eng, send_response, write_eng};
 
@@ -110,6 +111,62 @@ pub(super) fn try_handle_studio_route(
             }
             let _ = sse_tx.send(json!({ "ai_event": { "status": "cleared" } }).to_string());
             send_response(stream, "200 OK", "application/json", b"{\"ok\":true}", origin);
+            true
+        }
+        ("GET", "/api/ai/media") => {
+            let list = workspace()
+                .lock()
+                .map(|g| g.media.iter().map(|m| m.meta.clone()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let b = serde_json::to_vec(&json!({ "media": list })).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &b, origin);
+            true
+        }
+        ("GET", "/api/ai/media/file") => {
+            let id = query.iter().find(|(k, _)| k == "id").and_then(|(_, v)| v.parse::<u64>().ok()).unwrap_or(0);
+            match get_ai_media_bytes(id) {
+                Some((mime, bytes)) => send_response(stream, "200 OK", &mime, &bytes, origin),
+                None => send_response(stream, "404 Not Found", "text/plain", b"Media not found", origin),
+            }
+            true
+        }
+        ("POST", "/api/ai/media/clear") => {
+            if let Ok(mut g) = workspace().lock() {
+                g.media.clear();
+            }
+            broadcast_workspace(sse_tx);
+            send_response(stream, "200 OK", "application/json", b"{\"ok\":true}", origin);
+            true
+        }
+        ("POST", "/api/ai/media") => {
+            let q_title = query.iter().find(|(k, _)| k == "title").map(|(_, v)| v.as_str()).unwrap_or("");
+            let q_msg = query.iter().find(|(k, _)| k == "message").map(|(_, v)| v.as_str()).unwrap_or("");
+            let q_file = query.iter().find(|(k, _)| k == "filename").map(|(_, v)| v.as_str()).unwrap_or("");
+            let q_mime = query.iter().find(|(k, _)| k == "mime").map(|(_, v)| v.as_str()).unwrap_or("");
+
+            // Raw PNG/GIF binary upload OR JSON live capture trigger
+            let is_png = body.starts_with(b"\x89PNG");
+            let is_gif = body.starts_with(b"GIF8");
+            if is_png || is_gif {
+                let mime = if is_gif || q_mime.contains("gif") { "image/gif" } else { "image/png" };
+                let meta = push_ai_media(q_title, q_msg, mime, q_file, body.to_vec(), sse_tx);
+                let b = serde_json::to_vec(&json!({ "ok": true, "media": meta })).unwrap_or_default();
+                send_response(stream, "200 OK", "application/json", &b, origin);
+                return true;
+            }
+            let v = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_else(|_| json!({}));
+            let title = v.get("title").and_then(|x| x.as_str()).unwrap_or(q_title);
+            let message = v.get("message").and_then(|x| x.as_str()).unwrap_or(q_msg);
+            let capture = v.get("capture").and_then(|x| x.as_str()).unwrap_or("png");
+            let snap = read_eng(engine).snapshot_for_read();
+            let (mime, fname, data) = match capture {
+                "gif" => ("image/gif", "preview_anim.gif", render_anim_gif_ex(&snap, 360, 270, 20, 15, false, false)),
+                "sheet" => ("image/png", "preview_4views.png", render_sheet_png(&snap, 640)),
+                _ => ("image/png", "preview_scene.png", render_png_ex(&snap, 768, 576, 512, 768)),
+            };
+            let meta = push_ai_media(title, message, mime, fname, data, sse_tx);
+            let b = serde_json::to_vec(&json!({ "ok": true, "media": meta })).unwrap_or_default();
+            send_response(stream, "200 OK", "application/json", &b, origin);
             true
         }
         ("POST", "/api/workspace/ai-pause") => {

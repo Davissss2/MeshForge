@@ -29,6 +29,25 @@ pub struct AiActivity {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AiMediaMeta {
+    pub id: u64,
+    pub ts_ms: u64,
+    pub title: String,
+    pub message: String,
+    pub mime: String, // "image/png" | "image/gif"
+    pub filename: String,
+    pub bytes: usize,
+    pub project: Option<String>,
+    pub url: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AiMediaItem {
+    pub meta: AiMediaMeta,
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HumanNote {
     pub id: u64,
     pub ts_ms: u64,
@@ -75,11 +94,13 @@ pub struct WorkspaceState {
     pub ai_paused: bool,
     pub active_ai: Option<AiActivity>,
     pub history: VecDeque<AiActivity>,
+    pub media: VecDeque<AiMediaItem>,
     pub notes: Vec<HumanNote>,
     pub snapshots: VecDeque<SceneSnapshotEntry>,
 }
 
 static EVENT_ID: AtomicU64 = AtomicU64::new(1);
+static MEDIA_ID: AtomicU64 = AtomicU64::new(1);
 static NOTE_ID: AtomicU64 = AtomicU64::new(1);
 static STEP_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -200,12 +221,14 @@ pub fn workspace_payload() -> Value {
                 })
             })
             .collect();
+        let media_list: Vec<&AiMediaMeta> = g.media.iter().map(|m| &m.meta).collect();
         json!({
             "active_project": g.active_project,
             "active_asset": g.active_asset,
             "ai_paused": g.ai_paused,
             "active": g.active_ai,
             "history": g.history,
+            "media": media_list,
             "notes": g.notes,
             "snapshots": snaps,
             "server_time_ms": now_ms()
@@ -213,9 +236,54 @@ pub fn workspace_payload() -> Value {
     } else {
         json!({
             "active_project": null, "active_asset": null, "ai_paused": false,
-            "active": null, "history": [], "notes": [], "snapshots": [], "server_time_ms": now_ms()
+            "active": null, "history": [], "media": [], "notes": [], "snapshots": [], "server_time_ms": now_ms()
         })
     }
+}
+
+pub fn push_ai_media(
+    title: &str,
+    message: &str,
+    mime: &str,
+    filename: &str,
+    data: Vec<u8>,
+    sse_tx: &mpsc::Sender<String>,
+) -> AiMediaMeta {
+    let id = MEDIA_ID.fetch_add(1, Ordering::Relaxed);
+    let proj = workspace().lock().ok().and_then(|g| g.active_project.clone());
+    let clean_mime = if mime.contains("gif") { "image/gif" } else { "image/png" };
+    let clean_name = sanitize_file_name(filename);
+    let fname = if clean_name.is_empty() {
+        if clean_mime == "image/gif" { format!("preview_{}.gif", id) } else { format!("preview_{}.png", id) }
+    } else {
+        clean_name
+    };
+    let meta = AiMediaMeta {
+        id,
+        ts_ms: now_ms(),
+        title: if title.trim().is_empty() { fname.clone() } else { title.trim().to_string() },
+        message: message.trim().chars().take(320).collect(),
+        mime: clean_mime.to_string(),
+        filename: fname,
+        bytes: data.len(),
+        project: proj,
+        url: format!("/api/ai/media/file?id={}", id),
+    };
+    if let Ok(mut g) = workspace().lock() {
+        g.media.push_front(AiMediaItem { meta: meta.clone(), data });
+        while g.media.len() > 24 {
+            g.media.pop_back();
+        }
+    }
+    let _ = sse_tx.send(json!({ "ai_media": meta }).to_string());
+    meta
+}
+
+pub fn get_ai_media_bytes(id: u64) -> Option<(String, Vec<u8>)> {
+    workspace()
+        .lock()
+        .ok()
+        .and_then(|g| g.media.iter().find(|m| m.meta.id == id).map(|m| (m.meta.mime.clone(), m.data.clone())))
 }
 
 pub fn broadcast_workspace(sse_tx: &mpsc::Sender<String>) {

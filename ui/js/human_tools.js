@@ -172,11 +172,21 @@
       e.preventDefault();
       $id("btnSaveProject")?.click();
     } else if (e.key === "Escape") {
-      $id("quickNotePopover")?.classList.add("hidden");
       $id("exportPopover")?.classList.add("hidden");
       $id("viewOptsPopover")?.classList.add("hidden");
       $id("newProjectModal")?.classList.add("hidden");
       $id("saveProjectModal")?.classList.add("hidden");
+      $id("mediaLightbox")?.classList.add("hidden");
     }
+  });
+
+  // Responsive side panel drawers for narrow screens (<= 900px)
+  $id("btnToggleLeftPane")?.addEventListener("click", () => {
+    document.querySelector(".left-panel")?.classList.toggle("drawer-open");
+    document.querySelector(".right-panel")?.classList.remove("drawer-open");
+  });
+  $id("btnToggleRightPane")?.addEventListener("click", () => {
+    document.querySelector(".right-panel")?.classList.toggle("drawer-open");
+    document.querySelector(".left-panel")?.classList.remove("drawer-open");
   });
 })();

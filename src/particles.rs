@@ -387,6 +387,8 @@ pub fn evaluate_emitter_at(em: &EmitterDef, t: f32, origin: [f32; 3]) -> Vec<Par
             "smoke" | "cloud" => 2,
             "shard" | "diamond" => 3,
             "ground" | "ring" | "flat" => 4,
+            "cube" | "vox" | "voxel" | "square" => 5,
+            "frame" | "vox_frame" | "hollow" => 6,
             _ => {
                 if !additive {
                     if em.gravity > 0.0 { 2 } else { 3 }
