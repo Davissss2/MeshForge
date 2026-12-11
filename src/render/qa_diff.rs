@@ -11,8 +11,11 @@ use crate::ui_maker::decode_image_rgba;
 pub struct QaDiffReport {
     pub similarity_pct: f32,
     pub ssim: f32,
+    pub fg_ssim: f32,
     pub delta_e_mean: f32,
+    pub fg_ciede2000: f32,
     pub silhouette_iou: f32,
+    pub edge_iou: f32,
     pub whiteout_pct: f32,
     pub dark_clip_pct: f32,
     pub palette_delta_e: f32,
@@ -20,6 +23,7 @@ pub struct QaDiffReport {
     pub ref_bbox_ndc: [f32; 4],
     pub size_ratio: f32,
     pub quadrants: [f32; 4], // [TL, TR, BL, BR] similarity %
+    pub border_clip_sides: Vec<String>,
     pub ref_size: [u32; 2],
     pub render_size: [u32; 2],
     pub fix_hints: Vec<String>,
@@ -52,6 +56,185 @@ fn delta_e(a: [f32; 3], b: [f32; 3]) -> f32 {
     let da = a[1] - b[1];
     let db = a[2] - b[2];
     (dl * dl + da * da + db * db).sqrt()
+}
+
+/// Perceptually accurate CIEDE2000 color difference (kL = kC = kH = 1.0).
+fn ciede2000(lab1: [f32; 3], lab2: [f32; 3]) -> f32 {
+    let (l1, a1, b1) = (lab1[0] as f64, lab1[1] as f64, lab1[2] as f64);
+    let (l2, a2, b2) = (lab2[0] as f64, lab2[1] as f64, lab2[2] as f64);
+    let c1 = (a1 * a1 + b1 * b1).sqrt();
+    let c2 = (a2 * a2 + b2 * b2).sqrt();
+    let c_bar = 0.5 * (c1 + c2);
+    let c_bar7 = c_bar.powi(7);
+    let g = 0.5 * (1.0 - (c_bar7 / (c_bar7 + 6_103_515_625.0)).sqrt()); // 25^7
+    let a1p = (1.0 + g) * a1;
+    let a2p = (1.0 + g) * a2;
+    let c1p = (a1p * a1p + b1 * b1).sqrt();
+    let c2p = (a2p * a2p + b2 * b2).sqrt();
+    let h_deg = |b: f64, ap: f64| -> f64 {
+        if b.abs() < 1e-12 && ap.abs() < 1e-12 {
+            0.0
+        } else {
+            let mut h = b.atan2(ap).to_degrees();
+            if h < 0.0 { h += 360.0; }
+            h
+        }
+    };
+    let h1p = h_deg(b1, a1p);
+    let h2p = h_deg(b2, a2p);
+    let dlp = l2 - l1;
+    let dcp = c2p - c1p;
+    let dhp_deg = if c1p * c2p < 1e-12 {
+        0.0
+    } else {
+        let dh = h2p - h1p;
+        if dh.abs() <= 180.0 { dh } else if dh > 180.0 { dh - 360.0 } else { dh + 360.0 }
+    };
+    let dhp = 2.0 * (c1p * c2p).sqrt() * (dhp_deg * 0.5).to_radians().sin();
+    let lp_bar = 0.5 * (l1 + l2);
+    let cp_bar = 0.5 * (c1p + c2p);
+    let hp_bar = if c1p * c2p < 1e-12 {
+        h1p + h2p
+    } else if (h1p - h2p).abs() <= 180.0 {
+        0.5 * (h1p + h2p)
+    } else if (h1p + h2p) < 360.0 {
+        0.5 * (h1p + h2p + 360.0)
+    } else {
+        0.5 * (h1p + h2p - 360.0)
+    };
+    let t = 1.0
+        - 0.17 * (hp_bar - 30.0).to_radians().cos()
+        + 0.24 * (2.0 * hp_bar).to_radians().cos()
+        + 0.32 * (3.0 * hp_bar + 6.0).to_radians().cos()
+        - 0.20 * (4.0 * hp_bar - 63.0).to_radians().cos();
+    let d_theta = 30.0 * (-((hp_bar - 275.0) / 25.0).powi(2)).exp();
+    let cp_bar7 = cp_bar.powi(7);
+    let rc = 2.0 * (cp_bar7 / (cp_bar7 + 6_103_515_625.0)).sqrt();
+    let l50 = lp_bar - 50.0;
+    let sl = 1.0 + (0.015 * l50 * l50) / (20.0 + l50 * l50).sqrt();
+    let sc = 1.0 + 0.045 * cp_bar;
+    let sh = 1.0 + 0.015 * cp_bar * t;
+    let rt = -(2.0 * d_theta).to_radians().sin() * rc;
+    let dl_s = dlp / sl;
+    let dc_s = dcp / sc;
+    let dh_s = dhp / sh;
+    (dl_s * dl_s + dc_s * dc_s + dh_s * dh_s + rt * dc_s * dh_s).max(0.0).sqrt() as f32
+}
+
+fn detect_border_clip_sides(fg: &[bool], w: usize, h: usize) -> Vec<String> {
+    let mut sides = Vec::new();
+    if w < 2 || h < 2 {
+        return sides;
+    }
+    let thresh_x = ((w as f32 * 0.02).ceil() as usize).max(2);
+    let thresh_y = ((h as f32 * 0.02).ceil() as usize).max(2);
+    let top_cnt = (0..w).filter(|&x| fg[x]).count();
+    let bot_cnt = (0..w).filter(|&x| fg[(h - 1) * w + x]).count();
+    let left_cnt = (0..h).filter(|&y| fg[y * w]).count();
+    let right_cnt = (0..h).filter(|&y| fg[y * w + (w - 1)]).count();
+    if left_cnt >= thresh_y { sides.push("left".to_string()); }
+    if right_cnt >= thresh_y { sides.push("right".to_string()); }
+    if top_cnt >= thresh_x { sides.push("top".to_string()); }
+    if bot_cnt >= thresh_x { sides.push("bottom".to_string()); }
+    sides
+}
+
+fn sobel_edge_iou(cur_luma: &[f32], ref_luma: &[f32], w: usize, h: usize) -> f32 {
+    if w < 3 || h < 3 {
+        return 1.0;
+    }
+    const EDGE_THR: f32 = 0.22;
+    let mut inter = 0u64;
+    let mut union = 0u64;
+    for y in 1..(h - 1) {
+        let rm = (y - 1) * w;
+        let r0 = y * w;
+        let rp = (y + 1) * w;
+        for x in 1..(w - 1) {
+            let cgx = -cur_luma[rm + x - 1] + cur_luma[rm + x + 1]
+                - 2.0 * cur_luma[r0 + x - 1] + 2.0 * cur_luma[r0 + x + 1]
+                - cur_luma[rp + x - 1] + cur_luma[rp + x + 1];
+            let cgy = -cur_luma[rm + x - 1] - 2.0 * cur_luma[rm + x] - cur_luma[rm + x + 1]
+                + cur_luma[rp + x - 1] + 2.0 * cur_luma[rp + x] + cur_luma[rp + x + 1];
+            let ce = (cgx * cgx + cgy * cgy) > EDGE_THR * EDGE_THR;
+
+            let rgx = -ref_luma[rm + x - 1] + ref_luma[rm + x + 1]
+                - 2.0 * ref_luma[r0 + x - 1] + 2.0 * ref_luma[r0 + x + 1]
+                - ref_luma[rp + x - 1] + ref_luma[rp + x + 1];
+            let rgy = -ref_luma[rm + x - 1] - 2.0 * ref_luma[rm + x] - ref_luma[rm + x + 1]
+                + ref_luma[rp + x - 1] + 2.0 * ref_luma[rp + x] + ref_luma[rp + x + 1];
+            let re = (rgx * rgx + rgy * rgy) > EDGE_THR * EDGE_THR;
+
+            if ce && re { inter += 1; }
+            if ce || re { union += 1; }
+        }
+    }
+    if union == 0 {
+        1.0
+    } else {
+        (inter as f32 / union as f32 * 1000.0).round() / 1000.0
+    }
+}
+
+/// Zero-reference single-render health check JSON for autonomous AI visual QA.
+pub fn compute_render_qa_json(rgba: &[u8], w: u32, h: u32) -> String {
+    let aw = w.min(384).max(16);
+    let ah = ((aw as f64 * h as f64 / w.max(1) as f64).round() as u32).clamp(16, 384);
+    let (bg, has_alpha) = estimate_bg_rgb(rgba, w, h);
+    let n_px = (aw * ah) as usize;
+    let mut fg = vec![false; n_px];
+    let mut fg_cnt = 0u64;
+    let mut whiteout_cnt = 0u64;
+    let mut dark_cnt = 0u64;
+    let mut luma_sum = 0.0f64;
+
+    for y in 0..ah {
+        let sy = ((y as u64 * h as u64) / ah as u64).min(h.saturating_sub(1) as u64) as u32;
+        for x in 0..aw {
+            let sx = ((x as u64 * w as u64) / aw as u64).min(w.saturating_sub(1) as u64) as u32;
+            let c = sample_rgba_nearest(rgba, w, h, sx, sy);
+            luma_sum += luma(c[0], c[1], c[2]) as f64;
+            if c[0] >= 248 && c[1] >= 248 && c[2] >= 248 { whiteout_cnt += 1; }
+            if c[0] <= 5 && c[1] <= 5 && c[2] <= 5 { dark_cnt += 1; }
+            let is_f = is_foreground(c, bg, has_alpha);
+            fg[(y * aw + x) as usize] = is_f;
+            if is_f { fg_cnt += 1; }
+        }
+    }
+
+    let fill_pct = ((fg_cnt as f32 / n_px.max(1) as f32) * 1000.0).round() / 10.0;
+    let whiteout_pct = ((whiteout_cnt as f32 / n_px.max(1) as f32) * 1000.0).round() / 10.0;
+    let dark_clip_pct = ((dark_cnt as f32 / n_px.max(1) as f32) * 1000.0).round() / 10.0;
+    let mean_luma = ((luma_sum / n_px.max(1) as f64) * 1000.0).round() as f32 / 1000.0;
+    let border_clip_sides = detect_border_clip_sides(&fg, aw as usize, ah as usize);
+
+    let mut hints = Vec::new();
+    if fill_pct < 3.0 {
+        hints.push(format!("Subject nearly invisible or missing (fill {:.1}%): frame camera with `cam auto`.", fill_pct));
+    } else if fill_pct > 92.0 {
+        hints.push(format!("Subject overfills frame (fill {:.1}%): pull camera back (`cam auto pad=1.35`).", fill_pct));
+    }
+    if !border_clip_sides.is_empty() {
+        hints.push(format!("Subject clipped at frame border ({}): widen framing or pan camera target.", border_clip_sides.join(",")));
+    }
+    if whiteout_pct > 12.0 {
+        hints.push(format!("High whiteout clipping ({:.1}%): reduce light/emissive intensity or use `env tonemap=agx`.", whiteout_pct));
+    }
+    if dark_clip_pct > 85.0 || mean_luma < 0.04 {
+        hints.push(format!("Frame severely underexposed (mean_luma {:.3}, dark {:.1}%): increase key/fill light or env brightness.", mean_luma, dark_clip_pct));
+    }
+
+    let ok = hints.is_empty();
+    serde_json::json!({
+        "fill_pct": fill_pct,
+        "border_clip_sides": border_clip_sides,
+        "whiteout_pct": whiteout_pct,
+        "dark_clip_pct": dark_clip_pct,
+        "mean_luma": mean_luma,
+        "ok": ok,
+        "hints": hints,
+    })
+    .to_string()
 }
 
 #[inline]
@@ -158,6 +341,8 @@ pub fn compare_rgba_vs_ref(
 
     let mut sum_rgb_err = 0.0f64;
     let mut sum_de = 0.0f64;
+    let mut sum_fg_de2000 = 0.0f64;
+    let mut fg_de_cnt = 0u64;
     let mut quad_err = [0.0f64; 4];
     let mut quad_cnt = [0u64; 4];
     let mut inter_fg = 0u64;
@@ -194,7 +379,9 @@ pub fn compare_rgba_vs_ref(
             quad_err[qi] += rgb_e;
             quad_cnt[qi] += 1;
 
-            let de = delta_e(rgb_to_lab(cc[0], cc[1], cc[2]), rgb_to_lab(rc[0], rc[1], rc[2]));
+            let clab = rgb_to_lab(cc[0], cc[1], cc[2]);
+            let rlab = rgb_to_lab(rc[0], rc[1], rc[2]);
+            let de = delta_e(clab, rlab);
             sum_de += de as f64;
 
             if cc[0] >= 248 && cc[1] >= 248 && cc[2] >= 248 { whiteout_cnt += 1; }
@@ -204,6 +391,10 @@ pub fn compare_rgba_vs_ref(
             let rfg = is_foreground(rc, ref_bg, ref_alpha);
             cur_fg[idx] = cfg;
             ref_fg[idx] = rfg;
+            if cfg || rfg {
+                sum_fg_de2000 += ciede2000(clab, rlab) as f64;
+                fg_de_cnt += 1;
+            }
             if cfg {
                 c_mn[0] = c_mn[0].min(x); c_mn[1] = c_mn[1].min(y);
                 c_mx[0] = c_mx[0].max(x); c_mx[1] = c_mx[1].max(y);
@@ -245,22 +436,28 @@ pub fn compare_rgba_vs_ref(
         }
     }
 
-    // Block-wise SSIM (8x8 blocks)
+    // Block-wise SSIM (8x8 blocks) + Foreground-masked SSIM
     let c1 = 0.01f64 * 0.01;
     let c2 = 0.03f64 * 0.03;
     let mut ssim_sum = 0.0f64;
     let mut ssim_blocks = 0u64;
+    let mut fg_ssim_sum = 0.0f64;
+    let mut fg_ssim_blocks = 0u64;
     let mut by = 0;
     while by + 8 <= ah {
         let mut bx = 0;
         while bx + 8 <= aw {
             let mut mx = 0.0f64;
             let mut my = 0.0f64;
+            let mut fg_in_block = 0u32;
             for dy in 0..8 {
                 let row = ((by + dy) * aw + bx) as usize;
                 for dx in 0..8 {
                     mx += cur_luma[row + dx] as f64;
                     my += ref_luma[row + dx] as f64;
+                    if cur_fg[row + dx] || ref_fg[row + dx] {
+                        fg_in_block += 1;
+                    }
                 }
             }
             mx /= 64.0;
@@ -283,13 +480,30 @@ pub fn compare_rgba_vs_ref(
             cov /= 63.0;
             let num = (2.0 * mx * my + c1) * (2.0 * cov + c2);
             let den = (mx * mx + my * my + c1) * (vx + vy + c2);
-            ssim_sum += (num / den.max(1e-9)).clamp(-1.0, 1.0);
+            let b_ssim = (num / den.max(1e-9)).clamp(-1.0, 1.0);
+            ssim_sum += b_ssim;
             ssim_blocks += 1;
+            if fg_in_block >= 4 {
+                fg_ssim_sum += b_ssim;
+                fg_ssim_blocks += 1;
+            }
             bx += 8;
         }
         by += 8;
     }
     let ssim = (ssim_sum / ssim_blocks.max(1) as f64).clamp(0.0, 1.0) as f32;
+    let fg_ssim = if fg_ssim_blocks > 0 {
+        (fg_ssim_sum / fg_ssim_blocks as f64).clamp(0.0, 1.0) as f32
+    } else {
+        ssim
+    };
+    let edge_iou = sobel_edge_iou(&cur_luma, &ref_luma, aw as usize, ah as usize);
+    let border_clip_sides = detect_border_clip_sides(&cur_fg, aw as usize, ah as usize);
+    let fg_ciede2000 = if fg_de_cnt > 0 {
+        ((sum_fg_de2000 / fg_de_cnt as f64) * 10.0).round() as f32 / 10.0
+    } else {
+        0.0
+    };
 
     // Dominant palette distance (nearest-match mean Delta-E between top 5 foreground colors)
     let pal_cur = dominant_palette_lab(cur_rgba, cw, ch, (cw / 96).max(1));
@@ -358,6 +572,12 @@ pub fn compare_rgba_vs_ref(
     if palette_delta_e > 18.0 {
         fix_hints.push(format!("Dominant palette mismatch (Delta-E {:.1}): recalibrate material albedo/emissive hues and env lighting.", palette_delta_e));
     }
+    if !border_clip_sides.is_empty() {
+        fix_hints.push(format!("Render foreground clipped at border ({}): pull camera back or center target.", border_clip_sides.join(",")));
+    }
+    if edge_iou < 0.35 {
+        fix_hints.push(format!("Low Sobel edge IoU ({:.2}): check silhouette contours, bevels, and camera angle.", edge_iou));
+    }
     let q_names = ["TL", "TR", "BL", "BR"];
     if let Some((wi, &wv)) = quadrants.iter().enumerate().min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal)) {
         if wv < similarity_pct - 6.0 {
@@ -375,8 +595,11 @@ pub fn compare_rgba_vs_ref(
         QaDiffReport {
             similarity_pct,
             ssim: (ssim * 1000.0).round() / 1000.0,
+            fg_ssim: (fg_ssim * 1000.0).round() / 1000.0,
             delta_e_mean,
+            fg_ciede2000,
             silhouette_iou,
+            edge_iou,
             whiteout_pct,
             dark_clip_pct,
             palette_delta_e: (palette_delta_e * 10.0).round() / 10.0,
@@ -384,6 +607,7 @@ pub fn compare_rgba_vs_ref(
             ref_bbox_ndc: ref_bbox,
             size_ratio: (size_ratio * 100.0).round() / 100.0,
             quadrants,
+            border_clip_sides,
             ref_size: [rw, rh],
             render_size: [cw, ch],
             fix_hints,

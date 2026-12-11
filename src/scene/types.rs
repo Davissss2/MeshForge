@@ -225,7 +225,7 @@ pub struct CameraDef {
     pub shake: Option<CameraShakeDef>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DslMacroDef {
     pub params: Vec<String>,
     pub body: String,

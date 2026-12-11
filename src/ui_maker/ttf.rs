@@ -168,8 +168,7 @@ impl TtfFont {
                 while lo < hi {
                     let mid = lo + (hi - lo) / 2;
                     let Some(end_c) = r_u16(&self.data, end_arr + mid * 2) else {
-                        hi = mid;
-                        break;
+                        return 0;
                     };
                     if end_c < c16 {
                         lo = mid + 1;

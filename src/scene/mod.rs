@@ -442,6 +442,7 @@ impl SceneEngine {
             | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
+            | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
             | "set" | "clone" | "dup" | "fx" | "vfx_fx" | "kit" | "kitbash" | "foliage" | "tree_gen" => {
                 let start = if cmd == "add" { 2 } else { 1 };
                 for tok in args.get(start..).unwrap_or(&[]) {
@@ -594,7 +595,8 @@ impl SceneEngine {
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
-            | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" => {
+            | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
+            | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
                 }

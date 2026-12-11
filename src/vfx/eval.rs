@@ -407,11 +407,11 @@ pub(super) fn eval_prepared_pattern(
             let wisp = fbm(wx * 2.25 + qy * 1.25, wy * 1.85 - t * 1.65, 3, layer.seed + 7);
             let ridge = ridged(wx * 1.6 + qx * 0.8, wy * 1.5 - t * 1.25, 3, layer.seed + 53);
             let billow = smoothstep(0.14, 0.86, n * 0.50 + wisp * 0.35 + ridge * 0.32);
-            // Strongly warped organic radial envelope so erosion ALWAYS breaks into jagged flame wisps (never a smooth disc!)
-            let dx = raw_u - 0.5;
-            let dy = raw_v - 0.52;
+            // Strongly warped organic radial envelope (honoring rot + ext_warp) so erosion ALWAYS breaks into jagged flame wisps
+            let dx = u - 0.5;
+            let dy = v - 0.52;
             let r = (dx * dx + dy * dy).sqrt() * 2.0;
-            let turb_r = r + (n - 0.5) * 0.62 + (wisp - 0.5) * 0.44 + (ridge - 0.5) * 0.28;
+            let turb_r = r + (n - 0.5) * 0.68 + (wisp - 0.5) * 0.48 + (ridge - 0.5) * 0.30;
             let env = (1.0 - smoothstep(0.24, 0.98, turb_r)).max(0.0);
             clamp01(billow * (0.45 + 0.85 * ridge) * env * 1.55)
         }

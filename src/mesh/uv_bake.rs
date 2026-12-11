@@ -125,6 +125,7 @@ pub fn uv_fill_and_texel_density(mesh: &Mesh, wm: &crate::math::Mat4, meters_to_
     ((fill * 10.0).round() / 10.0, (td * 10.0).round() / 10.0)
 }
 
+#[derive(Clone)]
 struct Island {
     tris: Vec<usize>,
     uv_local: Vec<[[f32; 2]; 3]>, // per-tri 3 UV corners, shifted to (0,0)
@@ -181,7 +182,7 @@ fn try_skyline_pack(
         let new_seg = (px, py + rh, rw);
         let end_x = px + rw;
         skyline.insert(bi, new_seg);
-        let mut k = bi + 1;
+        let k = bi + 1;
         while k < skyline.len() {
             let (sx, sy, sw) = skyline[k];
             let sx_end = sx + sw;
@@ -223,7 +224,7 @@ fn try_maxrects_pack(
     }
     const MAX_FREE_RECTS: usize = 256;
     let mut placements = vec![(0.0f32, 0.0f32, false); islands.len()];
-    let mut free: Vec<[f32; 4]> = vec![[margin, margin, bin_w - margin, bin_h - margin]];
+    let mut free: Vec<[f32; 4]> = vec![[0.0, 0.0, bin_w, bin_h]];
     for &idx in order {
         let isl = &islands[idx];
         let bw = isl.w * scale + margin;
@@ -298,7 +299,295 @@ fn try_maxrects_pack(
     Some(placements)
 }
 
-/// Real Smart UV Unwrapping (angle-based chart clustering + optimal shelf packing into [0,1]^2).
+fn build_island_from_tris(mesh: &Mesh, fnorm: &[Vec3], farea: &[f32], tris: Vec<usize>) -> Island {
+    let mut avg_n = Vec3::ZERO;
+    for &ti in &tris {
+        avg_n = avg_n + fnorm[ti] * farea[ti].max(1e-6);
+    }
+    let n = if avg_n.len() > 1e-8 { avg_n.norm() } else { fnorm[tris[0]] };
+    let up = if n.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+    let t_axis = up.cross(n).norm();
+    let b_axis = n.cross(t_axis).norm();
+
+    let mut raw_uvs: Vec<[[f32; 2]; 3]> = Vec::with_capacity(tris.len());
+    let (mut umin, mut umax, mut vmin, mut vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    let mut area_2d = 0.0f32;
+    for &ti in &tris {
+        let mut tuv = [[0.0f32; 2]; 3];
+        for k in 0..3 {
+            let p = Vec3::from_arr(mesh.positions[mesh.indices[ti * 3 + k] as usize]);
+            let u = p.dot(t_axis);
+            let v = p.dot(b_axis);
+            tuv[k] = [u, v];
+            umin = umin.min(u); umax = umax.max(u);
+            vmin = vmin.min(v); vmax = vmax.max(v);
+        }
+        let du1 = tuv[1][0] - tuv[0][0];
+        let dv1 = tuv[1][1] - tuv[0][1];
+        let du2 = tuv[2][0] - tuv[0][0];
+        let dv2 = tuv[2][1] - tuv[0][1];
+        area_2d += (du1 * dv2 - dv1 * du2).abs() * 0.5;
+        raw_uvs.push(tuv);
+    }
+    // Minimum-area oriented bounding box (12 rigid 2D rotation steps in [0, pi/2)) to eliminate diagonal UV waste!
+    let mut best_ang = 0.0f32;
+    let mut best_area = (umax - umin).max(1e-5) * (vmax - vmin).max(1e-5);
+    for step in 1..12 {
+        let ang = (step as f32 / 12.0) * std::f32::consts::FRAC_PI_2;
+        let (sa, ca) = ang.sin_cos();
+        let (mut r_umin, mut r_umax, mut r_vmin, mut r_vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for tuv in &raw_uvs {
+            for uv in tuv {
+                let ru = uv[0] * ca - uv[1] * sa;
+                let rv = uv[0] * sa + uv[1] * ca;
+                r_umin = r_umin.min(ru); r_umax = r_umax.max(ru);
+                r_vmin = r_vmin.min(rv); r_vmax = r_vmax.max(rv);
+            }
+        }
+        let a = (r_umax - r_umin).max(1e-5) * (r_vmax - r_vmin).max(1e-5);
+        if a < best_area {
+            best_area = a;
+            best_ang = ang;
+        }
+    }
+    if best_ang > 0.0 {
+        let (sa, ca) = best_ang.sin_cos();
+        umin = f32::MAX; umax = f32::MIN; vmin = f32::MAX; vmax = f32::MIN;
+        for tuv in &mut raw_uvs {
+            for uv in tuv.iter_mut() {
+                let ru = uv[0] * ca - uv[1] * sa;
+                let rv = uv[0] * sa + uv[1] * ca;
+                uv[0] = ru;
+                uv[1] = rv;
+                umin = umin.min(ru); umax = umax.max(ru);
+                vmin = vmin.min(rv); vmax = vmax.max(rv);
+            }
+        }
+    }
+    for tuv in &mut raw_uvs {
+        for uv in tuv.iter_mut() {
+            uv[0] -= umin;
+            uv[1] -= vmin;
+        }
+    }
+    let w = (umax - umin).max(1e-5);
+    let h = (vmax - vmin).max(1e-5);
+    Island { tris, uv_local: raw_uvs, w, h, area_2d }
+}
+
+/// Packs UV islands strictly uniformly into `[0, 1]^2` (zero aspect ratio distortion).
+/// Returns `(effective_fill, base_scale, min_u, min_v, uniform_norm_scale, placements)`.
+fn pack_islands_uniform(
+    islands: &[Island],
+    eff_margin: f32,
+) -> (f32, f32, f32, f32, f32, Vec<(f32, f32, bool)>) {
+    let mut order_side: Vec<usize> = (0..islands.len()).collect();
+    order_side.sort_by(|&a, &b| {
+        let sa = islands[a].w.max(islands[a].h);
+        let sb = islands[b].w.max(islands[b].h);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut order_area: Vec<usize> = (0..islands.len()).collect();
+    order_area.sort_by(|&a, &b| {
+        let aa = islands[a].w * islands[a].h;
+        let ab = islands[b].w * islands[b].h;
+        ab.partial_cmp(&aa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut order_perim: Vec<usize> = (0..islands.len()).collect();
+    order_perim.sort_by(|&a, &b| {
+        let pa = islands[a].w + islands[a].h;
+        let pb = islands[b].w + islands[b].h;
+        pb.partial_cmp(&pa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let total_box_area: f32 = islands.iter().map(|i| i.w * i.h).sum::<f32>().max(1e-6);
+    let total_tri_area: f32 = islands.iter().map(|i| i.area_2d).sum::<f32>().max(1e-6);
+    let usable = (1.0 - eff_margin).max(0.5);
+    let bsearch_iters = if islands.len() > 256 { 12 } else { 18 };
+
+    let mut best_fill = -1.0f32;
+    let mut best_scale = 0.0f32;
+    let mut best_min_u = eff_margin;
+    let mut best_min_v = eff_margin;
+    let mut best_uni = 1.0f32;
+    let mut best_place = vec![(0.0, 0.0, false); islands.len()];
+
+    for ord in [&order_side, &order_area, &order_perim] {
+        let mut lo = 0.0001f32;
+        let mut hi = (1.0 / total_box_area).sqrt() * 1.6;
+        while try_maxrects_pack(islands, ord, lo, eff_margin, 1.0, 1.0).is_none() && lo > 1e-7 {
+            lo *= 0.5;
+        }
+        while try_maxrects_pack(islands, ord, hi, eff_margin, 1.0, 1.0).is_some() && hi < 1e5 {
+            hi *= 1.5;
+        }
+        let mut cur_s = lo;
+        let mut cur_p = try_maxrects_pack(islands, ord, lo, eff_margin, 1.0, 1.0)
+            .unwrap_or_else(|| vec![(0.0, 0.0, false); islands.len()]);
+        for _ in 0..bsearch_iters {
+            let mid = 0.5 * (lo + hi);
+            if let Some(pl) = try_maxrects_pack(islands, ord, mid, eff_margin, 1.0, 1.0) {
+                cur_s = mid;
+                cur_p = pl;
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (mut min_u, mut min_v, mut max_u, mut max_v) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (i, isl) in islands.iter().enumerate() {
+            let (ox, oy, rot) = cur_p[i];
+            let (rw, rh) = if rot { (isl.h * cur_s, isl.w * cur_s) } else { (isl.w * cur_s, isl.h * cur_s) };
+            min_u = min_u.min(ox);
+            min_v = min_v.min(oy);
+            max_u = max_u.max(ox + rw);
+            max_v = max_v.max(oy + rh);
+        }
+        let span_u = (max_u - min_u).max(1e-4);
+        let span_v = (max_v - min_v).max(1e-4);
+        let uni_s = (usable / span_u).min(usable / span_v).max(1.0);
+        let eff_fill = total_tri_area * cur_s * cur_s * uni_s * uni_s;
+        if eff_fill > best_fill {
+            best_fill = eff_fill;
+            best_scale = cur_s;
+            best_min_u = min_u;
+            best_min_v = min_v;
+            best_uni = uni_s;
+            best_place = cur_p;
+        }
+    }
+    (best_fill, best_scale, best_min_u, best_min_v, best_uni, best_place)
+}
+
+/// Measure actual non-overlapping raster UV fill on a 64x64 stack grid (zero heap allocs).
+fn eval_packed_uv_fill(
+    islands: &[Island],
+    scale: f32,
+    min_u: f32,
+    min_v: f32,
+    uni_s: f32,
+    pad_edge: f32,
+    place: &[(f32, f32, bool)],
+) -> f32 {
+    const G: usize = 64;
+    let mut grid = [0u8; G * G];
+    let gf = G as f32;
+    for (isl_idx, isl) in islands.iter().enumerate() {
+        let (ox, oy, rot) = place[isl_idx];
+        for tuv in &isl.uv_local {
+            let mut p = [[0.0f32; 2]; 3];
+            for k in 0..3 {
+                let lu = tuv[k][0] * scale;
+                let lv = tuv[k][1] * scale;
+                let (u_rel, v_rel) = if rot { (ox - min_u + lv, oy - min_v + lu) } else { (ox - min_u + lu, oy - min_v + lv) };
+                p[k] = [
+                    (pad_edge + u_rel * uni_s).clamp(0.0, 1.0) * gf,
+                    (pad_edge + v_rel * uni_s).clamp(0.0, 1.0) * gf,
+                ];
+            }
+            let (ax, ay) = (p[0][0], p[0][1]);
+            let (bx, by) = (p[1][0], p[1][1]);
+            let (cx, cy) = (p[2][0], p[2][1]);
+            let denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+            if denom.abs() < 1e-6 { continue; }
+            let inv_d = 1.0 / denom;
+            let x0 = (ax.min(bx).min(cx).floor() as i32).clamp(0, G as i32 - 1) as usize;
+            let x1 = (ax.max(bx).max(cx).ceil() as i32).clamp(0, G as i32 - 1) as usize;
+            let y0 = (ay.min(by).min(cy).floor() as i32).clamp(0, G as i32 - 1) as usize;
+            let y1 = (ay.max(by).max(cy).ceil() as i32).clamp(0, G as i32 - 1) as usize;
+            for py in y0..=y1 {
+                let fy = py as f32 + 0.5;
+                for px in x0..=x1 {
+                    let fx = px as f32 + 0.5;
+                    let w0 = ((by - cy) * (fx - cx) + (cx - bx) * (fy - cy)) * inv_d;
+                    let w1 = ((cy - ay) * (fx - cx) + (ax - cx) * (fy - cy)) * inv_d;
+                    if w0 >= -0.02 && w1 >= -0.02 && (1.0 - w0 - w1) >= -0.02 {
+                        grid[py * G + px] = 1;
+                    }
+                }
+            }
+        }
+    }
+    grid.iter().filter(|&&v| v != 0).count() as f32 / (G * G) as f32
+}
+
+fn split_island_2way(
+    mesh: &Mesh,
+    fnorm: &[Vec3],
+    farea: &[f32],
+    isl: &Island,
+    ax: usize,
+) -> Option<(Island, Island)> {
+    if isl.tris.len() < 4 {
+        return None;
+    }
+    let mut order_t: Vec<(f32, usize)> = isl
+        .uv_local
+        .iter()
+        .enumerate()
+        .map(|(li, tuv)| ((tuv[0][ax] + tuv[1][ax] + tuv[2][ax]) * (1.0 / 3.0), isl.tris[li]))
+        .collect();
+    order_t.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mid = order_t.len() / 2;
+    let left_tris: Vec<usize> = order_t[..mid].iter().map(|&(_, ti)| ti).collect();
+    let right_tris: Vec<usize> = order_t[mid..].iter().map(|&(_, ti)| ti).collect();
+    if left_tris.is_empty() || right_tris.is_empty() {
+        return None;
+    }
+    Some((
+        build_island_from_tris(mesh, fnorm, farea, left_tris),
+        build_island_from_tris(mesh, fnorm, farea, right_tris),
+    ))
+}
+
+fn split_island_4way(
+    mesh: &Mesh,
+    fnorm: &[Vec3],
+    farea: &[f32],
+    isl: &Island,
+) -> Option<[Island; 4]> {
+    if isl.tris.len() < 8 {
+        return None;
+    }
+    let ax0 = if isl.w >= isl.h { 0 } else { 1 };
+    let (h0, h1) = split_island_2way(mesh, fnorm, farea, isl, ax0)?;
+    let ax1 = if h0.w >= h0.h { 0 } else { 1 };
+    let ax2 = if h1.w >= h1.h { 0 } else { 1 };
+    let (q0, q1) = split_island_2way(mesh, fnorm, farea, &h0, ax1)?;
+    let (q2, q3) = split_island_2way(mesh, fnorm, farea, &h1, ax2)?;
+    Some([q0, q1, q2, q3])
+}
+
+struct PackState {
+    islands: Vec<Island>,
+    eff_margin: f32,
+    scale: f32,
+    min_u: f32,
+    min_v: f32,
+    uni_s: f32,
+    place: Vec<(f32, f32, bool)>,
+    raster: f32,
+}
+
+#[inline]
+fn island_eff_margin(n_islands: usize, margin: f32) -> f32 {
+    if n_islands >= 16 {
+        margin.min(0.008)
+    } else if n_islands >= 8 {
+        margin.min(0.011)
+    } else {
+        margin.min(0.015)
+    }
+}
+
+fn eval_pack_state(islands: Vec<Island>, margin: f32) -> PackState {
+    let eff_margin = island_eff_margin(islands.len(), margin);
+    let (_, scale, min_u, min_v, uni_s, place) = pack_islands_uniform(&islands, eff_margin);
+    let raster = eval_packed_uv_fill(&islands, scale, min_u, min_v, uni_s, eff_margin * 0.5, &place);
+    PackState { islands, eff_margin, scale, min_u, min_v, uni_s, place, raster }
+}
+
+/// Real Smart UV Unwrapping (angle-based chart clustering + uniform-scale MaxRects/Skyline packing into [0,1]^2).
 /// Splits vertices along UV seams cleanly so zero triangles stretch across islands.
 pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> UvPackStats {
     let n_tris = mesh.indices.len() / 3;
@@ -356,10 +645,8 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
         let mut queue = VecDeque::new();
         visited[seed] = true;
         queue.push_back(seed);
-        let mut avg_n = Vec3::ZERO;
         while let Some(u) = queue.pop_front() {
             tris.push(u);
-            avg_n = avg_n + fnorm[u] * farea[u].max(1e-6);
             for &v in &adj[u] {
                 if !visited[v] && fnorm[v].dot(seed_n) >= cos_lim * 0.85 {
                     visited[v] = true;
@@ -367,158 +654,118 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
                 }
             }
         }
-        let n = if avg_n.len() > 1e-8 { avg_n.norm() } else { seed_n };
-        let up = if n.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
-        let t_axis = up.cross(n).norm();
-        let b_axis = n.cross(t_axis).norm();
-
-        let mut raw_uvs: Vec<[[f32; 2]; 3]> = Vec::with_capacity(tris.len());
-        let (mut umin, mut umax, mut vmin, mut vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-        let mut area_2d = 0.0f32;
-        for &ti in &tris {
-            let mut tuv = [[0.0f32; 2]; 3];
-            for k in 0..3 {
-                let p = Vec3::from_arr(mesh.positions[mesh.indices[ti * 3 + k] as usize]);
-                let u = p.dot(t_axis);
-                let v = p.dot(b_axis);
-                tuv[k] = [u, v];
-                umin = umin.min(u); umax = umax.max(u);
-                vmin = vmin.min(v); vmax = vmax.max(v);
-            }
-            let du1 = tuv[1][0] - tuv[0][0];
-            let dv1 = tuv[1][1] - tuv[0][1];
-            let du2 = tuv[2][0] - tuv[0][0];
-            let dv2 = tuv[2][1] - tuv[0][1];
-            area_2d += (du1 * dv2 - dv1 * du2).abs() * 0.5;
-            raw_uvs.push(tuv);
-        }
-        // Minimum-area oriented bounding box (12 rigid 2D rotation steps in [0, pi/2)) to eliminate diagonal UV waste!
-        let mut best_ang = 0.0f32;
-        let mut best_area = (umax - umin).max(1e-5) * (vmax - vmin).max(1e-5);
-        for step in 1..12 {
-            let ang = (step as f32 / 12.0) * std::f32::consts::FRAC_PI_2;
-            let (sa, ca) = ang.sin_cos();
-            let (mut r_umin, mut r_umax, mut r_vmin, mut r_vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-            for tuv in &raw_uvs {
-                for uv in tuv {
-                    let ru = uv[0] * ca - uv[1] * sa;
-                    let rv = uv[0] * sa + uv[1] * ca;
-                    r_umin = r_umin.min(ru); r_umax = r_umax.max(ru);
-                    r_vmin = r_vmin.min(rv); r_vmax = r_vmax.max(rv);
-                }
-            }
-            let a = (r_umax - r_umin).max(1e-5) * (r_vmax - r_vmin).max(1e-5);
-            if a < best_area {
-                best_area = a;
-                best_ang = ang;
-            }
-        }
-        if best_ang > 0.0 {
-            let (sa, ca) = best_ang.sin_cos();
-            umin = f32::MAX; umax = f32::MIN; vmin = f32::MAX; vmax = f32::MIN;
-            for tuv in &mut raw_uvs {
-                for uv in tuv.iter_mut() {
-                    let ru = uv[0] * ca - uv[1] * sa;
-                    let rv = uv[0] * sa + uv[1] * ca;
-                    uv[0] = ru;
-                    uv[1] = rv;
-                    umin = umin.min(ru); umax = umax.max(ru);
-                    vmin = vmin.min(rv); vmax = vmax.max(rv);
-                }
-            }
-        }
-        for tuv in &mut raw_uvs {
-            for uv in tuv.iter_mut() {
-                uv[0] -= umin;
-                uv[1] -= vmin;
-            }
-        }
-        let w = (umax - umin).max(1e-5);
-        let h = (vmax - vmin).max(1e-5);
-        islands.push(Island { tris, uv_local: raw_uvs, w, h, area_2d });
+        islands.push(build_island_from_tris(mesh, &fnorm, &farea, tris));
     }
 
-    // 3. Try three packing sort orders (max-side, area, perimeter) with MaxRects BSSF binary search
-    let eff_margin = if islands.len() >= 8 { margin.min(0.011) } else { margin.min(0.015) };
-    let mut order_side: Vec<usize> = (0..islands.len()).collect();
-    order_side.sort_by(|&a, &b| {
-        let sa = islands[a].w.max(islands[a].h);
-        let sb = islands[b].w.max(islands[b].h);
-        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let mut order_area: Vec<usize> = (0..islands.len()).collect();
-    order_area.sort_by(|&a, &b| {
-        let aa = islands[a].w * islands[a].h;
-        let ab = islands[b].w * islands[b].h;
-        ab.partial_cmp(&aa).unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let mut order_perim: Vec<usize> = (0..islands.len()).collect();
-    order_perim.sort_by(|&a, &b| {
-        let pa = islands[a].w + islands[a].h;
-        let pb = islands[b].w + islands[b].h;
-        pb.partial_cmp(&pa).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    // 3. Pack uniformly into [0, 1]^2 (zero aspect distortion); if actual raster fill < 62% on low/medium-chart
+    // meshes (e.g. 2-disc pancake domes, curved ribs, concave shells), evaluate 2-way, 4-way quadrant, and paired
+    // top-2 chart splits to jump over single-split plateaus while keeping strict 1:1 uniform scale!
+    let mut eff_margin = island_eff_margin(islands.len(), margin);
+    let (_, mut best_scale, mut min_u, mut min_v, mut uni_s, mut best_place) =
+        pack_islands_uniform(&islands, eff_margin);
 
-    let total_box_area: f32 = islands.iter().map(|i| i.w * i.h).sum::<f32>().max(1e-6);
-    let total_tri_area: f32 = islands.iter().map(|i| i.area_2d).sum::<f32>().max(1e-6);
-    let mut best_fill = -1.0f32;
-    let mut best_scale = 0.0f32;
-    let mut best_place = vec![(0.0, 0.0, false); islands.len()];
+    if islands.len() < 256 && n_tris <= 16384 {
+        let mut best_raster = eval_packed_uv_fill(
+            &islands, best_scale, min_u, min_v, uni_s, eff_margin * 0.5, &best_place,
+        );
+        for _ in 0..6 {
+            if best_raster >= 0.62 || islands.len() >= 252 {
+                break;
+            }
+            let mut cands: Vec<(f32, usize)> = islands
+                .iter()
+                .enumerate()
+                .filter(|(_, isl)| isl.tris.len() >= 4)
+                .map(|(idx, isl)| {
+                    let box_a = isl.w * isl.h;
+                    let waste = (box_a - isl.area_2d).max(0.0) * 1.4 + box_a * 0.6;
+                    (waste, idx)
+                })
+                .collect();
+            cands.sort_by(|a, b| b.0.total_cmp(&a.0));
+            if cands.is_empty() {
+                break;
+            }
+            let mut round_best: Option<PackState> = None;
+            let mut consider = |next_islands: Vec<Island>| {
+                let st = eval_pack_state(next_islands, margin);
+                let cur_best = round_best.as_ref().map(|b| b.raster).unwrap_or(best_raster + 0.002);
+                if st.raster > cur_best {
+                    round_best = Some(st);
+                }
+            };
 
-    // Pack strictly into 1:1 square bin to guarantee zero aspect distortion across UV islands
-    let (bw, bh) = (1.0f32, 1.0f32);
-    let bsearch_iters = if islands.len() > 256 { 12 } else { 18 };
-    for ord in [&order_side, &order_area, &order_perim] {
-        let mut lo = 0.0001f32;
-        let mut hi = ((bw * bh) / total_box_area).sqrt() * 1.6;
-        while try_maxrects_pack(&islands, ord, lo, eff_margin, bw, bh).is_none() && lo > 1e-7 {
-            lo *= 0.5;
-        }
-        while try_maxrects_pack(&islands, ord, hi, eff_margin, bw, bh).is_some() && hi < 1e5 {
-            hi *= 1.5;
-        }
-        let mut cur_s = lo;
-        let mut cur_p = try_maxrects_pack(&islands, ord, lo, eff_margin, bw, bh)
-            .unwrap_or_else(|| vec![(0.0, 0.0, false); islands.len()]);
-        for _ in 0..bsearch_iters {
-            let mid = 0.5 * (lo + hi);
-            if let Some(pl) = try_maxrects_pack(&islands, ord, mid, eff_margin, bw, bh) {
-                cur_s = mid;
-                cur_p = pl;
-                lo = mid;
+            // Move A: 2-way split on top-2 highest-waste islands
+            for &(_, split_idx) in cands.iter().take(2) {
+                let isl = &islands[split_idx];
+                let primary_ax = if isl.w >= isl.h { 0 } else { 1 };
+                if let Some((l, r)) = split_island_2way(mesh, &fnorm, &farea, isl, primary_ax) {
+                    let mut next = islands.clone();
+                    next[split_idx] = l;
+                    next.push(r);
+                    consider(next);
+                }
+                if (isl.w - isl.h).abs() < isl.w.max(isl.h) * 0.35 {
+                    if let Some((l, r)) = split_island_2way(mesh, &fnorm, &farea, isl, 1 - primary_ax) {
+                        let mut next = islands.clone();
+                        next[split_idx] = l;
+                        next.push(r);
+                        consider(next);
+                    }
+                }
+            }
+            // Move B: 4-way quadrant split on the largest/highest-waste island (escapes 2-disc local minimum!)
+            let top0 = cands[0].1;
+            if let Some([q0, q1, q2, q3]) = split_island_4way(mesh, &fnorm, &farea, &islands[top0]) {
+                let mut next = islands.clone();
+                next[top0] = q0;
+                next.push(q1);
+                next.push(q2);
+                next.push(q3);
+                consider(next);
+            }
+            // Move C: simultaneous 2-way split on BOTH top-2 islands (escapes symmetric 2-cap plateau!)
+            if cands.len() >= 2 {
+                let i0 = cands[0].1;
+                let i1 = cands[1].1;
+                let ax0 = if islands[i0].w >= islands[i0].h { 0 } else { 1 };
+                let ax1 = if islands[i1].w >= islands[i1].h { 0 } else { 1 };
+                if let (Some((l0, r0)), Some((l1, r1))) = (
+                    split_island_2way(mesh, &fnorm, &farea, &islands[i0], ax0),
+                    split_island_2way(mesh, &fnorm, &farea, &islands[i1], ax1),
+                ) {
+                    let mut next = islands.clone();
+                    next[i0] = l0;
+                    next[i1] = l1;
+                    next.push(r0);
+                    next.push(r1);
+                    consider(next);
+                }
+            }
+
+            if let Some(st) = round_best {
+                islands = st.islands;
+                eff_margin = st.eff_margin;
+                best_scale = st.scale;
+                min_u = st.min_u;
+                min_v = st.min_v;
+                uni_s = st.uni_s;
+                best_place = st.place;
+                best_raster = st.raster;
             } else {
-                hi = mid;
+                break;
             }
         }
-        let fill = (total_tri_area * cur_s * cur_s) / (bw * bh);
-        if fill > best_fill {
-            best_fill = fill;
-            best_scale = cur_s;
-            best_place = cur_p;
-        }
     }
-
-    // Normalize uniformly into [0, 1]^2 (enforce su == sv = su_bin.min(sv_bin) so islands NEVER stretch!)
-    let (mut max_u, mut max_v) = (eff_margin, eff_margin);
-    for (isl_idx, isl) in islands.iter().enumerate() {
-        let (ox, oy, rot) = best_place[isl_idx];
-        let (rw, rh) = if rot { (isl.h * best_scale, isl.w * best_scale) } else { (isl.w * best_scale, isl.h * best_scale) };
-        max_u = max_u.max(ox + rw);
-        max_v = max_v.max(oy + rh);
-    }
-    let avail = (1.0 - eff_margin).max(0.5);
-    let su_bin = avail / max_u.max(1e-4);
-    let sv_bin = avail / max_v.max(1e-4);
-    let uni_s = su_bin.min(sv_bin).max(1.0);
-    let (su, sv) = (uni_s, uni_s);
 
     // 4. Rebuild vertex buffer with clean per-island UVs, sharing vertices within each island (cuts vertex count ~3x!)
     let mut out = Mesh::new();
     let has_vcols = mesh.colors.len() == mesh.positions.len();
+    let pad_edge = eff_margin * 0.5;
     let mut packed_tri_area = 0.0f32;
     for (isl_idx, isl) in islands.iter().enumerate() {
         let (ox, oy, rot) = best_place[isl_idx];
-        packed_tri_area += isl.area_2d * best_scale * best_scale * su * sv;
+        packed_tri_area += isl.area_2d * best_scale * best_scale * uni_s * uni_s;
         let mut island_dedup: HashMap<(usize, i32, i32), u32> = HashMap::with_capacity(isl.tris.len());
         for (local_ti, &ti) in isl.tris.iter().enumerate() {
             let mut tri_idx = [0u32; 3];
@@ -526,9 +773,9 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
                 let vi = mesh.indices[ti * 3 + k] as usize;
                 let lu = isl.uv_local[local_ti][k][0] * best_scale;
                 let lv = isl.uv_local[local_ti][k][1] * best_scale;
-                let (u, v) = if rot { ((ox + lv) * su, (oy + lu) * sv) } else { ((ox + lu) * su, (oy + lv) * sv) };
-                let uc = u.clamp(0.0, 1.0);
-                let vc = v.clamp(0.0, 1.0);
+                let (u_rel, v_rel) = if rot { (ox - min_u + lv, oy - min_v + lu) } else { (ox - min_u + lu, oy - min_v + lv) };
+                let uc = (pad_edge + u_rel * uni_s).clamp(0.0, 1.0);
+                let vc = (pad_edge + v_rel * uni_s).clamp(0.0, 1.0);
                 let key = (vi, (uc * 4096.0).round() as i32, (vc * 4096.0).round() as i32);
                 tri_idx[k] = *island_dedup.entry(key).or_insert_with(|| {
                     let id = out.positions.len() as u32;

@@ -1,6 +1,7 @@
 // MeshForge Figma-Style UI Maker Data Structures & Theme Presets
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 fn default_shadow() -> f32 { 0.42 }
 fn default_cut() -> u32 { 28 }
@@ -510,6 +511,8 @@ pub struct UiLayer {
     pub clip_children: bool, // overflow: hidden / ClipsDescendants
     #[serde(default)]
     pub font_px: f32, // >0 overrides discrete font_scale (1..6) with exact pixel size
+    #[serde(default)]
+    pub path_data: String, // SVG path commands ("M ... L ... Q ... C ... Z") for vector `path` widgets
 }
 
 impl UiLayer {
@@ -570,6 +573,7 @@ impl UiLayer {
             aspect_ratio: 0.0,
             clip_children: false,
             font_px: 0.0,
+            path_data: String::new(),
         }
     }
 
@@ -625,6 +629,13 @@ pub fn get_ui_format(name: &str) -> Option<UiFormatPreset> {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UiComponentDef {
+    #[serde(default)]
+    pub params: Vec<(String, String)>,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiGridSpec {
     pub title: String,
     pub cols: u32,
@@ -651,6 +662,10 @@ pub struct UiGridSpec {
     pub format: Option<String>,
     #[serde(default)]
     pub layout_mode: String, // "" (auto) | "hud_fullscreen" | "modal_centered"
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub tokens: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub components: HashMap<String, UiComponentDef>,
 }
 
 impl UiGridSpec {

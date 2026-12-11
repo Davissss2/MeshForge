@@ -14,6 +14,8 @@ use crate::textures::hex_to_rgb_f32;
 use super::eval::{parse_scale3, parse_vec3};
 use super::{MaterialDef, SceneEngine, SceneObject};
 
+#[allow(dead_code)]
+#[allow(dead_code)]
 fn rgb_to_hex(rgb: [f32; 3]) -> String {
     let r = (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8;
     let g = (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -146,7 +148,7 @@ impl SceneEngine {
                 md.roughness = b.roughness;
                 md.metallic = b.metallic;
                 if b.is_emissive {
-                    md.emissive = rgb_to_hex(b.emissive_rgb);
+                    md.emissive = "#ffffff".into();
                     md.emissive_intensity = 2.6;
                     md.bloom = 0.65;
                 }

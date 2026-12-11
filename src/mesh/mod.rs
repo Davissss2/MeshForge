@@ -1,31 +1,40 @@
 mod anime_geo;
 mod bevel;
-mod bvh_bake;
+pub mod bvh_bake;
 mod csg;
 mod generators_aaa;
-mod hard_surface;
+pub mod hard_surface;
 mod io;
 mod modifiers;
 mod primitives;
 mod roblox_vfx_geo;
 mod shapes;
 mod sweep;
-mod uv_bake;
+pub mod uv_bake;
 mod vcolor;
 mod vfx_aaa_geo;
+mod vfx_black_flash;
 mod vfx_geo;
 mod vfx_vox_geo;
 mod voxel_forge;
+mod voxel_hero;
 mod voxel_io;
 
 pub use bevel::csg_boolean_remesh;
-pub use bvh_bake::{bake_curvature_rgba, bake_high_to_low_normal_rgba};
+#[allow(unused_imports)]
+pub use bvh_bake::{
+    bake_curvature_rgba, bake_high_to_low_ao_rgba, bake_high_to_low_normal_rgba,
+    bake_high_to_low_thickness_rgba,
+};
 #[allow(unused_imports)]
 pub use generators_aaa::{
     create_armor_shell, create_cable_catenary, create_convex_hull_collider, create_foliage_tree,
 };
 #[allow(unused_imports)]
-pub use hard_surface::{bevel_round, curve_deform, panel_cut, sculpt_stroke, shrinkwrap_onto, symmetry_clip};
+pub use hard_surface::{
+    bevel_round, build_projected_decal_mesh, curve_deform, panel_cut, sculpt_stroke,
+    shrinkwrap_onto, symmetry_clip,
+};
 
 #[allow(unused_imports)]
 pub use voxel_forge::{
@@ -46,9 +55,11 @@ pub use vfx_aaa_geo::{
 
 pub use csg::csg_boolean;
 pub use modifiers::{apply_modifiers, apply_sculpt_brush, compute_morph_deltas};
+#[allow(unused_imports)]
 pub use uv_bake::{
     bake_mesh_ao_rgba, ensure_outward_winding, generate_pbr_1024_maps, has_degenerate_uvs,
-    is_mostly_closed, signed_volume, smart_uv_unwrap, uv_fill_and_texel_density,
+    is_mostly_closed, lscm_uv_unwrap, map_uv_trim_strip, signed_volume, smart_uv_unwrap,
+    uv_fill_and_texel_density,
 };
 pub use vfx_geo::{create_primitive, displace_vfx_mesh_at_time, make_vfx_ribbon};
 

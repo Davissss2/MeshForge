@@ -97,6 +97,7 @@ fn mk_layer(
         aspect_ratio: 0.0,
         clip_children: false,
         font_px: 0.0,
+        path_data: String::new(),
     }
 }
 
@@ -275,6 +276,8 @@ fn build_roblox_store_template() -> UiGridSpec {
         layers,
         format: None,
         layout_mode: "modal_centered".into(),
+        tokens: std::collections::HashMap::new(),
+        components: std::collections::HashMap::new(),
     }
 }
 
@@ -435,6 +438,8 @@ fn build_anime_inventory_template() -> UiGridSpec {
         layers,
         format: None,
         layout_mode: "modal_centered".into(),
+        tokens: std::collections::HashMap::new(),
+        components: std::collections::HashMap::new(),
     }
 }
 
@@ -457,6 +462,8 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             layers: Vec::new(),
             format: None,
             layout_mode: "modal_centered".into(),
+            tokens: std::collections::HashMap::new(),
+            components: std::collections::HashMap::new(),
         }),
         "armory_shop_hud" | "shop" => Some(UiGridSpec {
             title: "ARMORY LOADOUT".into(),
@@ -507,6 +514,8 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             layers: Vec::new(),
             format: None,
             layout_mode: "modal_centered".into(),
+            tokens: std::collections::HashMap::new(),
+            components: std::collections::HashMap::new(),
         }),
         "rpg_bag" | "rpg" => Some(UiGridSpec {
             title: "ADVENTURER BAG".into(),
@@ -546,6 +555,8 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             layers: Vec::new(),
             format: None,
             layout_mode: "modal_centered".into(),
+            tokens: std::collections::HashMap::new(),
+            components: std::collections::HashMap::new(),
         }),
         "sci_fi_armory" | "scifi" | "cyber" => Some(UiGridSpec {
             title: "CYBER LOADOUT".into(),
@@ -585,6 +596,8 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
             layers: Vec::new(),
             format: None,
             layout_mode: "modal_centered".into(),
+            tokens: std::collections::HashMap::new(),
+            components: std::collections::HashMap::new(),
         }),
         "boss_hud" | "hud" => {
             let mut hp = mk_layer("hp_bar", "bar", 28, 28, 320, 34, "HP 92/100", "#141a24", "#0c1018", "#334155", "#ffffff", "#ef4444");
@@ -635,6 +648,8 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
                 layers: slots,
                 format: None,
                 layout_mode: "hud_fullscreen".into(),
+                tokens: std::collections::HashMap::new(),
+                components: std::collections::HashMap::new(),
             })
         }
         "item_card_hero" | "hero_card" => {
@@ -671,6 +686,8 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
                 layers: vec![frame, rarity, hero_ic, title, s1, s2, s3, btn_eq, btn_up],
                 format: None,
                 layout_mode: "modal_centered".into(),
+                tokens: std::collections::HashMap::new(),
+                components: std::collections::HashMap::new(),
             })
         }
         "roblox_store" | "roblox" | "store" | "grow_store" => Some(build_roblox_store_template()),

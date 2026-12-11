@@ -59,14 +59,23 @@ pub(super) struct RenderEnv {
     pub(super) is_icon: bool,
     pub(super) show_stud_grid: bool,
     pub(super) stud_grid_step: f32,
+    pub(super) has_moon: bool,
+    pub(super) moon_dir: Vec3,
+    pub(super) sky_clouds: bool,
 }
 
 impl RenderEnv {
     pub(super) fn from_name(env: &str) -> Self {
-        let key_panel_dir = Vec3::new(0.58, 0.68, 0.45).norm();
-        let rim_panel_dir = Vec3::new(-0.72, 0.44, -0.52).norm();
+        let mut key_panel_dir = Vec3::new(0.58, 0.68, 0.45).norm();
+        let mut rim_panel_dir = Vec3::new(-0.72, 0.44, -0.52).norm();
         let raw_clean = env.strip_suffix("+grid").unwrap_or(env);
         let has_grid_flag = env.ends_with("+grid") || raw_clean == "vfx";
+        let is_night_moon = matches!(raw_clean, "night_moon" | "moon_night" | "moon");
+        let moon_dir = Vec3::new(0.68, 0.36, -0.64).norm();
+        if is_night_moon {
+            key_panel_dir = moon_dir;
+            rim_panel_dir = Vec3::new(-0.76, -0.18, 0.62).norm();
+        }
         if let Some(hex) = raw_clean.strip_prefix('#') {
             let srgb = crate::textures::hex_to_rgb_f32(&format!("#{}", hex));
             let lin = srgb_to_lin(srgb);
@@ -78,12 +87,14 @@ impl RenderEnv {
                 key_col: [1.65, 1.72, 1.95], rim_col: [1.2, 0.85, 1.55], strip_col: [1.0, 1.1, 1.35],
                 key_panel_dir, rim_panel_dir, floor_base: fl,
                 is_white: false, is_void: dark_hex && !has_grid_flag, is_icon: false, show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
+                has_moon: false, moon_dir, sky_clouds: false,
             };
         }
         let (low, mid, high, is_white) = match raw_clean {
             "vfx" => ([0.0024, 0.0029, 0.0058], [0.0042, 0.0052, 0.011], [0.0020, 0.0025, 0.0052], false),
             "sunset" => ([0.14, 0.08, 0.09], [0.58, 0.28, 0.16], [0.09, 0.11, 0.24], false),
             "night" => ([0.015, 0.02, 0.04], [0.04, 0.065, 0.12], [0.015, 0.025, 0.06], false),
+            "night_moon" | "moon_night" | "moon" => ([0.005, 0.007, 0.016], [0.014, 0.022, 0.045], [0.0025, 0.0045, 0.012], false),
             "void_purple" | "purple_void" => ([0.0028, 0.0006, 0.0065], [0.0055, 0.0012, 0.014], [0.0008, 0.0002, 0.0024], false),
             "void" | "abyss" => ([0.0008, 0.002, 0.006], [0.0012, 0.003, 0.009], [0.0005, 0.0012, 0.004], false),
             "day" => ([0.22, 0.26, 0.30], [0.52, 0.68, 0.85], [0.16, 0.38, 0.78], false),
@@ -96,6 +107,7 @@ impl RenderEnv {
             "vfx" => ([1.55, 1.62, 1.85], [1.15, 0.85, 1.55], [0.95, 1.05, 1.30]),
             "sunset" => ([2.6, 1.35, 0.65], [0.55, 0.68, 1.2], [1.4, 0.95, 0.65]),
             "night" => ([1.0, 1.25, 1.8], [1.3, 0.48, 1.05], [0.7, 0.9, 1.3]),
+            "night_moon" | "moon_night" | "moon" => ([1.55, 1.88, 2.55], [1.45, 0.16, 0.24], [0.65, 0.82, 1.20]),
             "void_purple" | "purple_void" => ([1.25, 0.72, 2.25], [1.65, 0.45, 2.45], [0.95, 0.45, 1.65]),
             "void" | "abyss" => ([0.55, 1.35, 2.2], [0.4, 1.1, 2.0], [0.3, 0.7, 1.3]),
             "day" => ([2.2, 2.05, 1.8], [0.65, 0.9, 1.35], [1.6, 1.7, 1.85]),
@@ -109,16 +121,148 @@ impl RenderEnv {
             "sunset" => [0.16, 0.11, 0.11],
             "neon" => [0.038, 0.042, 0.072],
             "night" => [0.032, 0.04, 0.06],
+            "night_moon" | "moon_night" | "moon" => [0.010, 0.010, 0.016],
             "void_purple" | "purple_void" => [0.004, 0.001, 0.010],
             "void" | "abyss" => [0.004, 0.009, 0.022],
             _ => [0.095, 0.104, 0.12],
         };
-        let is_void = matches!(raw_clean, "void" | "abyss" | "void_purple" | "purple_void");
+        let is_void = matches!(raw_clean, "void" | "abyss" | "void_purple" | "purple_void" | "night_moon" | "moon_night" | "moon");
         Self {
             low, mid, high, key_col, rim_col, strip_col, key_panel_dir, rim_panel_dir, floor_base,
             is_white, is_void, is_icon: raw_clean == "icon", show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
+            has_moon: is_night_moon, moon_dir, sky_clouds: is_night_moon,
         }
     }
+}
+
+#[inline]
+fn hash2d_sky(ix: i32, iy: i32) -> f32 {
+    let mut h = (ix.wrapping_mul(374761393) ^ iy.wrapping_mul(668265263)) as u32;
+    h ^= h >> 13;
+    h = h.wrapping_mul(1274126177);
+    h ^= h >> 16;
+    (h & 0x00ff_ffff) as f32 / 16_777_215.0
+}
+
+#[inline]
+fn vnoise2_sky(x: f32, y: f32) -> f32 {
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let fx = x - ix as f32;
+    let fy = y - iy as f32;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let a = hash2d_sky(ix, iy);
+    let b = hash2d_sky(ix + 1, iy);
+    let c = hash2d_sky(ix, iy + 1);
+    let d = hash2d_sky(ix + 1, iy + 1);
+    lerp_f32(lerp_f32(a, b, ux), lerp_f32(c, d, ux), uy)
+}
+
+#[inline]
+fn fbm_clouds(x: f32, y: f32) -> f32 {
+    let mut sum = 0.0f32;
+    let mut amp = 0.52f32;
+    let mut fx = x;
+    let mut fy = y;
+    for _ in 0..4 {
+        sum += vnoise2_sky(fx, fy) * amp;
+        let nx = fx * 2.04 - fy * 0.42 + 13.7;
+        let ny = fy * 2.12 + fx * 0.36 + 7.3;
+        fx = nx;
+        fy = ny;
+        amp *= 0.5;
+    }
+    sum
+}
+
+/// Procedural backdrop + optional HDR sky emission (for full moon + moonlit clouds in `env night_moon`).
+#[inline]
+pub(super) fn sample_backdrop_with_em(d: Vec3, env: &RenderEnv) -> ([f32; 3], [f32; 3]) {
+    let mut col = sample_backdrop(d, env);
+    let mut em = [0.0f32; 3];
+    if !env.has_moon && !env.sky_clouds {
+        return (col, em);
+    }
+
+    let md = env.moon_dir;
+    let cos_m = d.dot(md).clamp(-1.0, 1.0);
+    let ang_m = cos_m.acos();
+
+    // Soft atmospheric moonlight scattering halo across upper-right sky
+    let halo_wide = (-ang_m * 2.4).exp() * 0.24;
+    let halo_mid = (-ang_m * 7.5).exp() * 0.58;
+    let halo_tight = (-ang_m * 19.0).exp() * 1.45;
+    col[0] += halo_wide * 0.32 + halo_mid * 0.62 + halo_tight * 1.05;
+    col[1] += halo_wide * 0.42 + halo_mid * 0.72 + halo_tight * 1.02;
+    col[2] += halo_wide * 0.65 + halo_mid * 0.92 + halo_tight * 0.98;
+
+    // Procedural wispy silver-lit night clouds!
+    if env.sky_clouds && d.y > -0.20 {
+        let proj_y = (d.y + 0.38).max(0.18);
+        let u = d.x / proj_y * 1.55 + 2.4;
+        let v = d.z / proj_y * 1.40 - 1.1;
+        let n1 = fbm_clouds(u, v);
+        let n2 = fbm_clouds(u * 2.1 + n1 * 0.9, v * 1.8 - n1 * 0.7);
+        let cloud = smoothstep(0.42, 0.78, n1 * 0.62 + n2 * 0.48) * smoothstep(-0.18, 0.14, d.y);
+        // Bright silver-ivory silver-lining where clouds pass near the moon, dark stormy indigo away!
+        let moon_lit = (-ang_m * 2.8).exp().clamp(0.0, 1.0);
+        let rim = smoothstep(0.32, 0.68, n2) * (0.22 + 0.78 * moon_lit);
+        let c_dark = [0.005, 0.008, 0.018];
+        let c_lit = [0.20 + 0.65 * moon_lit, 0.26 + 0.70 * moon_lit, 0.40 + 0.75 * moon_lit];
+        let c_rgb = [
+            lerp_f32(c_dark[0], c_lit[0], rim),
+            lerp_f32(c_dark[1], c_lit[1], rim),
+            lerp_f32(c_dark[2], c_lit[2], rim),
+        ];
+        col[0] = lerp_f32(col[0], c_rgb[0], cloud * 0.78);
+        col[1] = lerp_f32(col[1], c_rgb[1], cloud * 0.78);
+        col[2] = lerp_f32(col[2], c_rgb[2], cloud * 0.78);
+
+        // Pinprick stars peeking through dark cloud gaps
+        if cloud < 0.22 && d.y > 0.04 && ang_m > 0.18 {
+            let su = (d.x / proj_y * 78.0).floor() as i32;
+            let sv = (d.z / proj_y * 78.0).floor() as i32;
+            let st = hash2d_sky(su, sv);
+            if st > 0.994 {
+                let br = ((st - 0.994) / 0.006) * 0.65 * (1.0 - cloud * 4.0);
+                col[0] += br * 0.85;
+                col[1] += br * 0.92;
+                col[2] += br * 1.15;
+            }
+        }
+    }
+
+    // Crisp luminous Full Moon disc with subtle lunar craters & HDR bloom!
+    if env.has_moon {
+        let moon_rad = 0.064f32;
+        let disc = 1.0 - smoothstep(moon_rad * 0.85, moon_rad * 1.05, ang_m);
+        if disc > 0.002 {
+            // Subtle lunar surface maria texture inside disc
+            let up_r = Vec3::new(0.0, 1.0, 0.0);
+            let m_right = md.cross(up_r).norm();
+            let m_up = m_right.cross(md).norm();
+            let lx = d.dot(m_right) / moon_rad;
+            let ly = d.dot(m_up) / moon_rad;
+            let mare = 0.86 + 0.14 * vnoise2_sky(lx * 3.8 + 4.2, ly * 3.8 + 1.9);
+            let limb = (1.0 - (lx * lx + ly * ly).min(1.0) * 0.18).max(0.78);
+            let m_val = 4.2 * mare * limb;
+            let m_rgb = [m_val * 1.05, m_val * 0.99, m_val * 0.88];
+            col[0] = lerp_f32(col[0], m_rgb[0], disc);
+            col[1] = lerp_f32(col[1], m_rgb[1], disc);
+            col[2] = lerp_f32(col[2], m_rgb[2], disc);
+            em[0] += m_rgb[0] * disc * 0.65;
+            em[1] += m_rgb[1] * disc * 0.60;
+            em[2] += m_rgb[2] * disc * 0.50;
+        }
+        if halo_tight > 0.02 {
+            em[0] += halo_tight * 0.28;
+            em[1] += halo_tight * 0.28;
+            em[2] += halo_tight * 0.34;
+        }
+    }
+
+    (col, em)
 }
 
 // Smooth C1 Studio Backdrop (ZERO horizon seam!)
