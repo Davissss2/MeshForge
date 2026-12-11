@@ -11,7 +11,9 @@ description: >-
 > **STRICT PROHIBITION — NO WEB APP / NO PORTS / NO BROWSER**: AI agents MUST NEVER start `meshforge ui` / HTTP server, NEVER bind MeshForge onto any port, and NEVER open or use MeshForge in a web browser. All modeling, VFX authoring, visual QA, and exports MUST run purely via headless CLI (`exec`, `render`, `filmstrip`, `vfx`, `gif`, `export-game`) or `meshforge mcp` stdio.
 
 ## CLI Reference (`src/main.rs`)
-- `meshforge exec "<dsl>" [-i in.mforge] [-o out.glb|obj|stl|png|mforge ...] [--res 512] [--sheet] [--pathtrace] [--samples 32]`: Headless batch execution + multi-format export.
+- `meshforge exec "<dsl>" [-i in.mforge] [-o out.glb|obj|stl|png|mforge ...] [--res 512] [--aov wire|normal|depth|uv|clay|id|skeleton] [--sheet] [--qa-sheet] [--pathtrace] [--samples 32]`: Headless batch execution + multi-format export & diagnostic AOVs.
+- `meshforge query <ray|clearance|contacts|bones|stats|lint> [args...] [-i in.mforge | --dsl "<dsl>"]`: Programmatic JSON spatial/collision/pose introspection (`<2 ms`, zero vision tokens).
+- `meshforge lint "<dsl>" [-i in.mforge]`: Isolated dry-run DSL syntax & stats validator returning JSON without mutating scene state.
 - `meshforge filmstrip [--dsl "<dsl>" | -i in.mforge | --preset name] [-o strip.png] [--cols 4] [--rows 2] [--cell 256] [--dual] [--ref img.png]`: Headless timestamped animation/VFX QA filmstrip contact sheet.
 - `meshforge tex "<recipe>" [--res 1024] -o prefix`: Writes `<prefix>_albedo.png`, `<prefix>_normal.png`, `<prefix>_roughness.png`.
 - `meshforge vfx <template|in.mforge> [-o flipbook.png] [--cols 4] [--rows 4] [--res 128] [--mask radial|linear|none] [--mode neutral_rgba|neutral_black|color_rgba] [--style default|anime_sakuga]`: Headless layered VFX flipbook atlas.
@@ -48,7 +50,7 @@ description: >-
 
 ## MCP Server (`src/mcp.rs`)
 - Protocol: `2024-11-05` JSON-RPC 2.0 over line-delimited stdio (`handle_rpc_line` with `-32700` parse / `-32601` unknown method errors, cached `tools_list()`).
-- Tools (19): `scene_exec`, `scene_state`, `scene_texture`, `scene_preset`, `scene_export`, `scene_render`, `scene_vfx_flipbook`, `scene_export_game`, `scene_ui_grid`, `roblox_ui_export` (accepts `assets` JSON/CSV map + pushes `/api/ui/assets` to `--live`), `roblox_anim_export`, `roblox_vfx_export`, `roblox_model_export`, `roblox_upload_asset`, `scene_spritesheet`, `scene_gif`, `scene_audit`, `scene_diff`, `scene_spec`.
+- Tools (20+): `scene_exec`, `scene_state`, `spatial_query` (`ray|clearance|contacts|bones|stats|lint`), `scene_texture`, `scene_preset`, `scene_export`, `scene_render` (supports `aov: id|skeleton|...`), `scene_vfx_flipbook`, `scene_export_game`, `scene_ui_grid`, `roblox_ui_export` (accepts `assets` JSON/CSV map + pushes `/api/ui/assets` to `--live`), `roblox_anim_export`, `roblox_vfx_export`, `roblox_model_export`, `roblox_upload_asset`, `scene_spritesheet`, `scene_gif`, `scene_audit`, `scene_diff`, `scene_spec`.
 - **Zero-Token Live Studio Bridge (All 4 Asset Types in ONE Plugin)**:
   1. Run `meshforge ui --no-open` (port `3131`) and install ONE plugin: copy `docs/MeshForgeStudioBridge.lua` to `%LOCALAPPDATA%\Roblox\Plugins\MeshForgeStudioBridge.lua` (**MUST be `.lua`**, not `.luau`!) and enable `Game Settings -> Security -> Allow HTTP Requests`.
   2. **UI, Anim, VFX & 3D Models** all pull directly over `127.0.0.1:3131` with 1 click or Live Auto-Sync (`GET /api/roblox/version`) — or from AI via a single ~25-token line:

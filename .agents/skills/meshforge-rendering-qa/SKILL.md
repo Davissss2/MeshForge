@@ -31,7 +31,7 @@ description: >-
 ## Mandatory Visual QA & 1:1 Reference Image Recreation Loop
 **STRICT HEADLESS-ONLY**: NEVER launch `meshforge ui`, NEVER bind any HTTP port, and NEVER preview in a web browser. Render all QA PNGs and filmstrips exclusively via headless CLI (`meshforge exec`, `meshforge render`, `meshforge filmstrip --dsl "..."`).
 
-Never trust headless stdout alone when changing shaders, presets, VFX, or CSG — and whenever the user gives a **reference image** to recreate:
+Never trust headless stdout alone when changing shaders, presets, VFX, or CSG — and run numeric spatial checks (`meshforge query contacts|clearance|bones`) FIRST before burning vision tokens. Available diagnostic AOVs include `--aov wire|normal|depth|uv|albedo|rough|clay|winding|overdraw|id|skeleton` (`id` = Cryptomatte per-object segmentation mask; `skeleton` = X-ray bones + IK targets + COM plumb-line over clay). Whenever the user gives a **reference image** to recreate:
 1. **Audit Bottlenecks First**: Identify every visual element in the reference that MeshForge cannot yet achieve cleanly in few tokens (e.g., voxel energy swirls, porous HDR orbs, neon frame motes, void lighting, chroma-preserving bloom, vertex-color emission).
 2. **Build Reusable AAA Tools in Rust**: Implement compact 1-line primitives/modifiers/shader fixes inside MeshForge so the recreation consumes minimal tokens and stays clean/fast for all future assets.
 3. **Render Headless Matching Aspect Ratio**: Render high-res PNG (`--res 720` or `768`) or temporal `--filmstrip` via headless `meshforge.exe`.
