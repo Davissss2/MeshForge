@@ -3,12 +3,10 @@
 pub(super) const SKILL_RUNTIME_LUAU: &str = r##"export type PlayOptions = { scale: number?, originMode: ("hrp" | "feet")?, onMarker: ((name: string, arg: string) -> ())? }
 local R6_ROOT, R6_R, R6_L = CFrame.new(0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 1, 0), CFrame.new(0, 0, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0), CFrame.new(0, 0, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0)
 local R6_C0_ROT: {[string]: CFrame} = { ["Torso"] = R6_ROOT, ["Head"] = R6_ROOT, ["Right Arm"] = R6_R, ["Right Leg"] = R6_R, ["Left Arm"] = R6_L, ["Left Leg"] = R6_L }
-
 local function evalEase(e: string, u: number): number
 	local x = math.clamp(u, 0, 1)
 	if e == "step" or e == "constant" then return x < 1 and 0 or 1
-	elseif e == "quad_in" then return x * x
-	elseif e == "quad_out" then return 1 - (1 - x) * (1 - x)
+	elseif e == "quad_in" then return x * x elseif e == "quad_out" then return 1 - (1 - x) * (1 - x)
 	elseif e == "quad_in_out" then return x < 0.5 and 2 * x * x or 1 - (-2 * x + 2) ^ 2 / 2
 	elseif e == "expo_in" then return x <= 0 and 0 or 2 ^ (10 * x - 10)
 	elseif e == "expo_out" then return x >= 1 and 1 or 1 - 2 ^ (-10 * x)
@@ -16,49 +14,38 @@ local function evalEase(e: string, u: number): number
 	elseif e == "back_out" then local c = 1.70158; return 1 + (c + 1) * (x - 1) ^ 3 + c * (x - 1) ^ 2
 	elseif e == "back_in" then local c = 1.70158; return (c + 1) * x ^ 3 - c * x ^ 2
 	elseif e == "elastic" or e == "elastic_out" then return (x <= 0 or x >= 1) and x or 2 ^ (-10 * x) * math.sin((x * 10 - 0.75) * (2 * math.pi / 3)) + 1
-	elseif e == "snap" or e == "ease_out" then return 1 - (1 - x) ^ 3
-	elseif e == "ease_in" then return x * x * x
+	elseif e == "snap" or e == "ease_out" then return 1 - (1 - x) ^ 3 elseif e == "ease_in" then return x * x * x
 	elseif e == "smooth" or e == "cubic_in_out" or e == "spline" then return x * x * (3 - 2 * x) end
 	return x
 end
-
 local function sampleV3(keys: {any}?, t: number, fb: Vector3): Vector3
-	if not keys or #keys == 0 then return fb end
-	if #keys == 1 or t <= keys[1].t then return keys[1].v end
+	if not keys or #keys == 0 then return fb end; if #keys == 1 or t <= keys[1].t then return keys[1].v end
 	local last = keys[#keys]; if t >= last.t then return last.v end
 	for i = 1, #keys - 1 do
 		local a, b = keys[i], keys[i + 1]
-		if t >= a.t and t <= b.t then return a.v:Lerp(b.v, evalEase(a.e or "smooth", (t - a.t) / math.max(b.t - a.t, 1e-4))) end
-	end
-	return last.v
+		if t >= a.t and t <= b.t then local ez = (a.e and a.e ~= "smooth") and a.e or (b.e or "smooth"); return a.v:Lerp(b.v, evalEase(ez, (t - a.t) / math.max(b.t - a.t, 1e-4))) end
+	end; return last.v
 end
-
 local function sampleNum(keys: {any}?, t: number, fb: number): number
-	if not keys or #keys == 0 then return fb end
-	if #keys == 1 or t <= keys[1].t then return keys[1].v end
+	if not keys or #keys == 0 then return fb end; if #keys == 1 or t <= keys[1].t then return keys[1].v end
 	local last = keys[#keys]; if t >= last.t then return last.v end
 	for i = 1, #keys - 1 do
 		local a, b = keys[i], keys[i + 1]
-		if t >= a.t and t <= b.t then return a.v + (b.v - a.v) * evalEase(a.e or "smooth", (t - a.t) / math.max(b.t - a.t, 1e-4)) end
-	end
-	return last.v
+		if t >= a.t and t <= b.t then local ez = (a.e and a.e ~= "smooth") and a.e or (b.e or "smooth"); return a.v + (b.v - a.v) * evalEase(ez, (t - a.t) / math.max(b.t - a.t, 1e-4)) end
+	end; return last.v
 end
-
 local function hexColor(hex: string): Color3
 	local c = string.gsub(hex or "", "#", "")
 	return #c == 6 and Color3.fromRGB(tonumber(string.sub(c, 1, 2), 16) or 255, tonumber(string.sub(c, 3, 4), 16) or 255, tonumber(string.sub(c, 5, 6), 16) or 255) or Color3.new(1, 1, 1)
 end
-
 local function fbLayout(fb: string?): Enum.FlipbookLayout
 	return fb == "2x2" and Enum.FlipbookLayout.Grid2x2 or fb == "4x4" and Enum.FlipbookLayout.Grid4x4 or fb == "8x8" and Enum.FlipbookLayout.Grid8x8 or Enum.FlipbookLayout.None
 end
-
 local function triggerImpact(arg: string)
 	local p = string.split(arg, ","); local cc = Instance.new("ColorCorrectionEffect")
 	cc.Name = "MFImpactFrame"; cc.Contrast = 1.65; cc.Saturation = -0.85; cc.Brightness = 0.12; cc.TintColor = hexColor(p[1] or "#ffffff"); cc.Parent = Lighting
 	task.delay(math.clamp(tonumber(p[2]) or 0.065, 0.016, 0.5), function() if cc.Parent then cc:Destroy() end end)
 end
-
 local function triggerFov(arg: string)
 	local cam = workspace.CurrentCamera; if not cam then return end
 	local p = string.split(arg, ","); local fov, d, e = math.clamp(tonumber(p[1]) or 70, 15, 120), math.clamp(tonumber(p[2]) or 0.12, 0.02, 2.0), p[3] or "expo_out"
@@ -66,7 +53,6 @@ local function triggerFov(arg: string)
 	local dr = (string.find(e, "in_out") and Enum.EasingDirection.InOut) or (string.find(e, "in") and Enum.EasingDirection.In) or Enum.EasingDirection.Out
 	TweenService:Create(cam, TweenInfo.new(d, st, dr), { FieldOfView = fov }):Play()
 end
-
 local animHashCache: {[string]: string} = {}
 local function playAnim(character: Model)
 	if not ANIM_DATA then return nil end
@@ -96,10 +82,8 @@ local function playAnim(character: Model)
 		local anim = Instance.new("Animation"); anim.AnimationId = hashId
 		local ok, tr = pcall(function() return animator:LoadAnimation(anim) end)
 		if ok and tr then tr.Priority = Enum.AnimationPriority.Action4; tr:Play(0.05); return tr end
-	end
-	return nil
+	end; return nil
 end
-
 local Skill = {}
 function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, opts: PlayOptions?)
 	local sc, mode = (opts and opts.scale) or 1.0, (opts and opts.originMode) or DEFAULT_ORIGIN_MODE
@@ -117,7 +101,6 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 	local function mkAnchor(n: string, cf: CFrame): Part
 		local p = Instance.new("Part"); p.Name = n; p.Anchored = true; p.CanCollide = false; p.CanQuery = false; p.CanTouch = false; p.Transparency = 1; p.Size = Vector3.new(0.2, 0.2, 0.2); p.CFrame = cf; p.Parent = folder; return p
 	end
-
 	for _, sp in ipairs(VFX_OBJECTS) do
 		local host = findBone(sp.attach); local anchor = mkAnchor(sp.id, (host and host.CFrame or rootCF) * CFrame.new((sp.pos or Vector3.zero) * sc))
 		local livePar: BasePart = host or anchor; local it: any = { sp = sp, host = host, anchor = anchor, emitted = false }
@@ -126,15 +109,13 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 			local par = (sp.kind == "vfx_ribbon" and (sp.orbit_speed or 0) ~= 0) and anchor or livePar; local off = par == host and (sp.pos or Vector3.zero) or Vector3.zero
 			local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment"); a0.Position = ((sp.a0 or Vector3.zero) + off) * sc; a1.Position = ((sp.a1 or Vector3.new(0, 0, -8.5)) + off) * sc; a0.Parent = par; a1.Parent = par
 			if par == host then track(a0); track(a1) end
-			local bm = Instance.new("Beam"); bm.Attachment0 = a0; bm.Attachment1 = a1; bm.CurveSize0 = (sp.curve0 or 0) * sc; bm.CurveSize1 = (sp.curve1 or 0) * sc
-			bm.Width0 = w0; bm.Width1 = sp.kind == "vfx_ribbon" and (w0 * (sp.taper or 0.15)) or w1; bm.Texture = sp.tex or ""; bm.TextureSpeed = sp.tex_speed or 1.5
-			bm.Color = ColorSequence.new(col); bm.LightEmission = isAdd and 1 or 0; bm.Transparency = NumberSequence.new(1 - op0); bm.FaceCamera = true; bm.Parent = folder; it.beam = bm
+			local bm = Instance.new("Beam"); bm.Attachment0 = a0; bm.Attachment1 = a1; bm.CurveSize0 = (sp.curve0 or 0) * sc; bm.CurveSize1 = (sp.curve1 or 0) * sc; bm.Width0 = w0; bm.Width1 = sp.kind == "vfx_ribbon" and (w0 * (sp.taper or 0.15)) or w1
+			bm.Texture = sp.tex or ""; bm.TextureSpeed = sp.tex_speed or 1.5; bm.Color = ColorSequence.new(col); bm.LightEmission = isAdd and 1 or 0; bm.Transparency = NumberSequence.new(1 - op0); bm.FaceCamera = true; bm.Parent = folder; it.beam = bm
 		elseif sp.kind == "vfx_trail" then
 			local par = (not sp.orbit and host) or anchor; local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment")
 			a0.Position = Vector3.new(0, w0 * 0.5, 0); a1.Position = Vector3.new(0, -w0 * 0.5, 0); a0.Parent = par; a1.Parent = par; if par == host then track(a0); track(a1) end
 			local tr = Instance.new("Trail"); tr.Attachment0 = a0; tr.Attachment1 = a1; tr.Lifetime = sp.life or 0.45; tr.Color = ColorSequence.new(col); tr.LightEmission = isAdd and 1 or 0; tr.Texture = sp.tex or ""
-			tr.WidthScale = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, math.clamp(w1 / math.max(w0, 0.01), 0.02, 1)) })
-			tr.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1 - op0), NumberSequenceKeypoint.new(1, 1) }); tr.Parent = folder; it.trail = tr
+			tr.WidthScale = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, math.clamp(w1 / math.max(w0, 0.01), 0.02, 1)) }); tr.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1 - op0), NumberSequenceKeypoint.new(1, 1) }); tr.Parent = folder; it.trail = tr
 		elseif sp.kind == "vfx_lightning" then
 			local nodes, bms, p0, p1 = {} :: {Attachment}, {} :: {Beam}, (sp.a0 or Vector3.zero) * sc, (sp.a1 or Vector3.new(0, 0, -8.5)) * sc
 			for i = 0, 6 do local a = Instance.new("Attachment"); a.Position = p0:Lerp(p1, i / 6); a.Parent = livePar; if livePar == host then track(a) end; table.insert(nodes, a) end
@@ -145,54 +126,54 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 			local pe = Instance.new("ParticleEmitter"); pe.Name = sp.id; pe.Color = ColorSequence.new(col); pe.Size = NumberSequence.new(w0 * 0.5, 0); pe.Lifetime = NumberRange.new((sp.life or 0.45) * 0.65, sp.life or 0.45)
 			local spd, spr = (sp.speed or 14) * sc, sp.spread or 45; pe.Speed = NumberRange.new(spd * 0.65, spd); pe.SpreadAngle = Vector2.new(spr, spr); pe.LightEmission = isAdd and 1 or 0; pe.Rate = 0
 			if sp.vel_par ~= false then pe.Orientation = Enum.ParticleOrientation.VelocityParallel end
-			if sp.tex and sp.tex ~= "" then pe.Texture = sp.tex end
-			if sp.fb then pe.FlipbookLayout = fbLayout(sp.fb); pe.FlipbookMode = Enum.ParticleFlipbookMode.OneShot end; pe.Parent = att; it.burst = pe
+			if sp.tex and sp.tex ~= "" then pe.Texture = sp.tex end; if sp.fb then pe.FlipbookLayout = fbLayout(sp.fb); pe.FlipbookMode = Enum.ParticleFlipbookMode.OneShot end; pe.Parent = att; it.burst = pe
 		elseif sp.kind == "vfx_orb" then
 			local r = (sp.orb_r or 1.5) * sc
 			local core = Instance.new("Part"); core.Name = sp.id .. "_Core"; core.Shape = Enum.PartType.Ball; core.Material = Enum.Material.Neon; core.Color = col; core.Anchored = true; core.CanCollide = false; core.Size = Vector3.one * (r * 2); core.CFrame = anchor.CFrame; core.Parent = folder
 			local halo = Instance.new("Part"); halo.Name = sp.id .. "_Halo"; halo.Shape = Enum.PartType.Ball; halo.Material = Enum.Material.ForceField; halo.Color = col; halo.Transparency = 0.25; halo.Anchored = true; halo.CanCollide = false; halo.Size = Vector3.one * (r * (sp.orb_halo or 1.42) * 2); halo.CFrame = anchor.CFrame; halo.Parent = folder
 			local lt = Instance.new("PointLight"); lt.Color = col; lt.Brightness = 2.6; lt.Range = r * 6; lt.Parent = core; it.core = core; it.halo = halo; it.light = lt
 		elseif sp.kind == "vfx_ring" then
-			local ring = Instance.new("Part"); ring.Name = sp.id .. "_Ring"; ring.Shape = Enum.PartType.Cylinder; ring.Material = isAdd and Enum.Material.Neon or Enum.Material.SmoothPlastic; ring.Color = col; ring.Transparency = 1 - op0; ring.Anchored = true; ring.CanCollide = false; ring.CFrame = anchor.CFrame; ring.Parent = folder
-			if sp.tex and sp.tex ~= "" then for _, f in ipairs({ Enum.NormalId.Right, Enum.NormalId.Left }) do local d = Instance.new("Decal"); d.Texture = sp.tex; d.Color3 = col; d.Face = f; d.Parent = ring end end; it.ring = ring
+			local hasTex = sp.tex and sp.tex ~= ""; local ring = Instance.new("Part"); ring.Name = sp.id .. "_Ring"; ring.Shape = Enum.PartType.Cylinder; ring.Material = isAdd and Enum.Material.Neon or Enum.Material.SmoothPlastic; ring.Color = col; ring.Transparency = hasTex and 1 or (1 - op0); ring.Anchored = true; ring.CanCollide = false; ring.CFrame = anchor.CFrame; ring.Parent = folder
+			if hasTex then local decs: {Decal} = {}; for _, f in ipairs({ Enum.NormalId.Right, Enum.NormalId.Left }) do local d = Instance.new("Decal"); d.Texture = sp.tex; d.Color3 = col; d.Transparency = 1 - op0; d.Face = f; d.Parent = ring; table.insert(decs, d) end; it.ringDecals = decs end; it.ring = ring
+		elseif sp.kind == "vfx_debris" then it.debrisSpawned = false; it.debris = {}
+		elseif sp.kind == "vfx_ground_crack" then
+			local cr = Instance.new("Part"); cr.Name = sp.id .. "_Crack"; cr.Anchored = true; cr.CanCollide = false; cr.Color = col; cr.Material = Enum.Material.Neon; cr.Transparency = (sp.tex and sp.tex ~= "") and 1 or (1 - op0); cr.Size = Vector3.new((sp.r or 6) * 2 * sc, 0.12 * sc, (sp.r or 6) * 2 * sc); cr.CFrame = rootCF * CFrame.new(0, 0.06 * sc, 0); cr.Parent = folder
+			if sp.tex and sp.tex ~= "" then local d = Instance.new("Decal"); d.Texture = sp.tex; d.Color3 = col; d.Transparency = 1 - op0; d.Face = Enum.NormalId.Top; d.Parent = cr; it.crackDecal = d end
+			local gl = Instance.new("PointLight"); gl.Color = col; gl.Brightness = 2.2; gl.Range = (sp.r or 6) * 2.5 * sc; gl.Parent = cr; it.crack = cr; it.crackLight = gl
+		elseif sp.kind == "vfx_mesh" or sp.kind == "vfx_mesh_slash" or sp.kind == "vfx_vortex_cone" or sp.kind == "vfx_dome" then
+			local pt = Instance.new("Part"); pt.Name = sp.id .. "_Mesh"; pt.Anchored = true; pt.CanCollide = false; pt.Material = isAdd and Enum.Material.Neon or Enum.Material.ForceField; pt.Color = col; pt.Transparency = 1 - op0; pt.Size = Vector3.new((sp.r or 4) * 2 * sc, (sp.h or 4) * sc, (sp.r or 4) * 2 * sc); pt.CFrame = anchor.CFrame; pt.Parent = folder
+			if sp.mesh_id and sp.mesh_id ~= "" then local sm = Instance.new("SpecialMesh"); sm.MeshType = Enum.MeshType.FileMesh; sm.MeshId = sp.mesh_id; if sp.tex and sp.tex ~= "" then sm.TextureId = sp.tex end; sm.Parent = pt; it.sMesh = sm elseif sp.kind == "vfx_dome" then pt.Shape = Enum.PartType.Ball end
+			if sp.tex and sp.tex ~= "" and not it.sMesh then local tx = Instance.new("Texture"); tx.Texture = sp.tex; tx.Color3 = col; tx.Face = Enum.NormalId.Front; tx.Parent = pt; it.scrollTex = tx end; it.vfxMesh = pt
 		else
-			local pt = Instance.new("Part"); pt.Name = sp.id .. "_Vfx"; pt.Shape = (sp.kind == "vfx_sphere" or sp.kind == "vfx_dome") and Enum.PartType.Ball or Enum.PartType.Block
-			pt.Material = isAdd and Enum.Material.Neon or Enum.Material.SmoothPlastic; pt.Color = col; pt.Transparency = 1 - op0; pt.Anchored = true; pt.CanCollide = false; pt.Size = Vector3.new(2, 2, 2) * sc; pt.CFrame = anchor.CFrame; pt.Parent = folder; it.part = pt
-		end
-		table.insert(items, it)
+			local pt = Instance.new("Part"); pt.Name = sp.id .. "_Vfx"; pt.Shape = sp.kind == "vfx_sphere" and Enum.PartType.Ball or Enum.PartType.Block; pt.Material = isAdd and Enum.Material.Neon or Enum.Material.SmoothPlastic; pt.Color = col; pt.Transparency = 1 - op0; pt.Anchored = true; pt.CanCollide = false; pt.Size = Vector3.new(2, 2, 2) * sc; pt.CFrame = anchor.CFrame; pt.Parent = folder; it.part = pt
+		end; table.insert(items, it)
 	end
-
 	for _, em in ipairs(VFX_EMITTERS) do
 		local host = findBone(em.attach); local p: Instance = host or mkAnchor("Em_" .. em.id, rootCF * CFrame.new(em.pos * sc))
-		local pe = Instance.new("ParticleEmitter"); pe.Name = em.id; pe.Color = ColorSequence.new(em.c1, em.c2); pe.Size = NumberSequence.new(em.size0 * sc, em.size1 * sc)
-		pe.Lifetime = NumberRange.new(em.life * 0.8, em.life); pe.Speed = NumberRange.new(em.speed * 0.7 * sc, em.speed * sc); pe.LightEmission = em.blend == "add" and 1 or 0
-		if em.tex ~= "" then pe.Texture = em.tex end; pe.Rate = em.interval > 0.01 and 0 or math.max(em.count / math.max(em.life, 0.2), 12); pe.Parent = p; if host then track(pe) end
-		if em.interval > 0.01 then pe:Emit(em.count) end
+		local pe = Instance.new("ParticleEmitter"); pe.Name = em.id; pe.Color = ColorSequence.new(em.c1, em.c2); pe.Size = NumberSequence.new(em.size0 * sc, em.size1 * sc); pe.Lifetime = NumberRange.new(em.life * 0.8, em.life); pe.Speed = NumberRange.new(em.speed * 0.7 * sc, em.speed * sc); pe.LightEmission = em.blend == "add" and 1 or 0
+		if em.tex ~= "" then pe.Texture = em.tex end; pe.Rate = em.interval > 0.01 and 0 or math.max(em.count / math.max(em.life, 0.2), 12); pe.Parent = p; if host then track(pe) end; if em.interval > 0.01 then pe:Emit(em.count) end
 	end
-
 	local fired: {[number]: boolean} = {}; local elapsed = 0; local conn: RBXScriptConnection? = nil
 	local function stop()
 		if conn then conn:Disconnect(); conn = nil end; if animTrack then pcall(function() animTrack:Stop(0.1) end) end
 		for _, c in ipairs(cleanups) do if c and c.Parent then c:Destroy() end end; if folder and folder.Parent then folder:Destroy() end
 	end
-
 	conn = RunService.Heartbeat:Connect(function(dt: number)
 		elapsed += dt; if elapsed > DURATION + 0.15 then stop(); return end
 		for idx, ev in ipairs(TIMELINE_EVENTS) do
 			if not fired[idx] and elapsed >= ev.t then
 				fired[idx] = true
 				if ev.name == "impact_frame" then triggerImpact(ev.arg) elseif ev.name == "cam_fov" then triggerFov(ev.arg)
+				elseif ev.name == "hitstop" and animTrack then local p = string.split(ev.arg, ","); local hd, hs = tonumber(p[1]) or 0.06, tonumber(p[2]) or 0.05; animTrack:AdjustSpeed(hs); task.delay(hd, function() if animTrack and animTrack.IsPlaying then animTrack:AdjustSpeed(1) end end)
 				elseif ev.name == "cam_shake" and hum then local amp = tonumber(ev.arg) or 0.35; hum.CameraOffset = Vector3.new((math.random() - 0.5) * amp, (math.random() - 0.5) * amp, 0); task.delay(0.08, function() if hum then hum.CameraOffset = Vector3.zero end end) end
 				if opts and opts.onMarker then opts.onMarker(ev.name, ev.arg) end
 			end
 		end
-		local prog = math.clamp(elapsed / math.max(DURATION, 0.05), 0, 1)
 		for _, it in ipairs(items) do
 			local sp = it.sp; local baseCF = it.host and it.host.CFrame or rootCF
 			local lp, lr, ls = sampleV3(sp.k_pos, elapsed, sp.pos or Vector3.zero) * sc, sampleV3(sp.k_rot, elapsed, sp.rot or Vector3.zero), sampleV3(sp.k_scale, elapsed, sp.scale or Vector3.one)
 			local op, wMul, ei = math.clamp(sampleNum(sp.k_opacity, elapsed, sp.opacity or 0.92), 0, 1), sp.k_width and sampleNum(sp.k_width, elapsed, sp.w0 or 1.2) or nil, sp.k_intensity and sampleNum(sp.k_intensity, elapsed, sp.ei or 2.0) or (sp.ei or 2.0)
-			local col = sp.color or Color3.new(1, 1, 1)
-			if sp.k_color and #sp.k_color > 0 then local cv = sampleV3(sp.k_color, elapsed, Vector3.new(col.R, col.G, col.B)); col = Color3.new(math.clamp(cv.X, 0, 1), math.clamp(cv.Y, 0, 1), math.clamp(cv.Z, 0, 1)) end
+			local col = sp.color or Color3.new(1, 1, 1); if sp.k_color and #sp.k_color > 0 then local cv = sampleV3(sp.k_color, elapsed, Vector3.new(col.R, col.G, col.B)); col = Color3.new(math.clamp(cv.X, 0, 1), math.clamp(cv.Y, 0, 1), math.clamp(cv.Z, 0, 1)) end
 			local worldCF = baseCF * CFrame.new(lp) * CFrame.Angles(math.rad(lr.X), math.rad(lr.Y) + (sp.orbit_speed or 0) * elapsed, math.rad(lr.Z))
 			if sp.orbit then local ang, r = elapsed * sp.orbit.speed, sp.orbit.r * sc; worldCF = baseCF * CFrame.new(math.cos(ang) * r, math.sin(ang * 0.5) * sp.orbit.h * 0.5 * sc, math.sin(ang) * r) end
 			it.anchor.CFrame = worldCF; local vis = op > 0.01
@@ -207,9 +188,9 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 				it.halo.CFrame = worldCF; it.halo.Size = Vector3.one * (r * (sp.orb_halo or 1.42) * 2 * sAvg); it.halo.Color = col; it.halo.Transparency = vis and math.clamp(1 - op * 0.75, 0.05, 1) or 1
 				if it.light then it.light.Enabled = vis; it.light.Color = col; it.light.Brightness = ei * 1.3 end
 			elseif it.ring then
-				local ef, et = (sp.expand_from or 1.0) * sc, (sp.expand_to or 6.0) * sc; local rad, tilt = ef + (et - ef) * evalEase("expo_out", prog), sp.tilt or Vector3.zero
-				it.ring.CFrame = worldCF * CFrame.Angles(math.rad(tilt.X), math.rad(tilt.Y), math.rad(tilt.Z) + math.pi * 0.5)
-				it.ring.Size = Vector3.new(0.18 * sc, rad * 2 * ls.X, rad * 2 * ls.Z); it.ring.Color = col; it.ring.Transparency = vis and (1 - op) or 1
+				local ef, et = (sp.expand_from or 1.0) * sc, (sp.expand_to or 6.0) * sc; local rProg = math.clamp((elapsed - (sp.t0 or 0)) / math.max((sp.t1 or DURATION) - (sp.t0 or 0), 0.05), 0, 1); local rad, tilt = ef + (et - ef) * evalEase("expo_out", rProg), sp.tilt or Vector3.zero
+				it.ring.CFrame = worldCF * CFrame.Angles(math.rad(tilt.X), math.rad(tilt.Y), math.rad(tilt.Z) + math.pi * 0.5); it.ring.Size = Vector3.new(0.18 * sc, rad * 2 * ls.X, rad * 2 * ls.Z); it.ring.Color = col
+				if it.ringDecals then it.ring.Transparency = 1; for _, d in ipairs(it.ringDecals) do d.Color3 = col; d.Transparency = vis and (1 - op) or 1 end else it.ring.Transparency = vis and (1 - op) or 1 end
 			elseif it.boltNodes then
 				for _, bm in ipairs(it.boltBeams) do bm.Enabled = vis; bm.Transparency = NumberSequence.new(1 - op); bm.Color = ColorSequence.new(col, Color3.new(1, 1, 1)); if wMul then bm.Width0 = wMul * sc; bm.Width1 = wMul * 0.8 * sc end end
 				local tk = math.floor(elapsed * (sp.flicker or 16))
@@ -217,6 +198,18 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 					it.lastTick = tk; local n, j, p0, p1 = #it.boltNodes, (sp.jag or 0.78) * sc, (sp.a0 or Vector3.zero) * sc, (sp.a1 or Vector3.new(0, 0, -8.5)) * sc
 					for i = 2, n - 1 do it.boltNodes[i].Position = p0:Lerp(p1, (i - 1) / (n - 1)) + Vector3.new((math.random() - 0.5) * j, (math.random() - 0.5) * j, (math.random() - 0.5) * j) end
 				end
+			elseif it.debris then
+				if vis and not it.debrisSpawned then
+					it.debrisSpawned = true; local cnt, spd, sz, rr = sp.count or 10, (sp.speed or 12) * sc, (sp.size or 0.6) * sc, (sp.r or 2) * sc
+					for k = 1, cnt do local ang = (k / cnt) * math.pi * 2 + (math.random() - 0.5) * 0.4; local rk = Instance.new("Part"); rk.Material = Enum.Material.Slate; rk.Color = col; rk.Anchored = true; rk.CanCollide = false; rk.Size = Vector3.new(sz, sz * 0.7, sz * 0.9); rk.Parent = folder; table.insert(it.debris, { p = rk, t0 = elapsed, ox = math.cos(ang) * rr * 0.5, oz = math.sin(ang) * rr * 0.5, vx = math.cos(ang) * spd * (0.5 + math.random() * 0.6), vy = spd * (0.7 + math.random() * 0.6), vz = math.sin(ang) * spd * (0.5 + math.random() * 0.6) }) end
+				end
+				for _, d in ipairs(it.debris) do local dt2 = elapsed - d.t0; local y = math.max(0.3 * sc, d.vy * dt2 - 18 * sc * dt2 * dt2); d.p.CFrame = rootCF * CFrame.new(d.ox + d.vx * dt2, y, d.oz + d.vz * dt2) * CFrame.Angles(dt2 * 5, dt2 * 4, 0); d.p.Transparency = vis and (1 - op) or 1 end
+			elseif it.crack then
+				it.crack.CFrame = rootCF * CFrame.new(0, 0.06 * sc, 0); it.crack.Size = Vector3.new((sp.r or 6) * 2 * ls.X * sc, 0.12 * sc, (sp.r or 6) * 2 * ls.Z * sc); it.crack.Color = col
+				if it.crackDecal then it.crack.Transparency = 1; it.crackDecal.Color3 = col; it.crackDecal.Transparency = vis and (1 - op) or 1 else it.crack.Transparency = vis and (1 - op) or 1 end; if it.crackLight then it.crackLight.Enabled = vis; it.crackLight.Color = col end
+			elseif it.vfxMesh then
+				it.vfxMesh.CFrame = worldCF; it.vfxMesh.Size = Vector3.new((sp.r or 4) * 2 * ls.X * sc, (sp.h or 4) * ls.Y * sc, (sp.r or 4) * 2 * ls.Z * sc); it.vfxMesh.Color = col; it.vfxMesh.Transparency = vis and (1 - op) or 1
+				if it.scrollTex then it.scrollTex.OffsetStudsU = elapsed * (sp.uv_scroll or 1.8) * 4; it.scrollTex.Transparency = vis and (1 - op) or 1 end
 			elseif it.part then it.part.CFrame = worldCF; it.part.Size = Vector3.new(2 * ls.X, 2 * ls.Y, 2 * ls.Z) * sc; it.part.Color = col; it.part.Transparency = vis and (1 - op) or 1 end
 		end
 	end)

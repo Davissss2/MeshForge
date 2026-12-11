@@ -2325,3 +2325,146 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn test_v11_gojo_parity_and_aaa_vfx() {
+        let tmp_dir = std::env::temp_dir().join("mf_test_v11_gojo_aaa");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // P1 #8 + #7: `preset roblox_r6_studs` sets `units studs` & registers named sockets (@r6:RightHand, @r6:Feet...)
+        let mut eng = SceneEngine::empty();
+        let r_pre = eng.exec("preset roblox_r6_studs");
+        assert!(r_pre.errors.is_empty(), "roblox_r6_studs errors: {:?}", r_pre.errors);
+        assert_eq!(eng.state.units, "studs");
+        assert_eq!(eng.studs_scale(), 1.0);
+        assert!(eng.state.sockets.iter().any(|s| s.id == "@r6:RightHand"));
+        assert!(eng.state.sockets.iter().any(|s| s.id == "@r6:Feet"));
+
+        // P1 #9: prep_vfx cleans raw black-background 1x1 sprite -> clean alpha & 0 dirty borders
+        let raw_sprite = tmp_dir.join("raw_mappa_ring.png");
+        let (sw, sh) = (64u32, 64u32);
+        let mut raw_px = vec![0u8; (sw * sh * 4) as usize];
+        for y in 0..sh {
+            for x in 0..sw {
+                let idx = ((y * sw + x) * 4) as usize;
+                let dx = x as f32 - 32.0;
+                let dy = y as f32 - 32.0;
+                let d = (dx * dx + dy * dy).sqrt();
+                if (d - 18.0).abs() < 4.5 {
+                    raw_px[idx] = 255; raw_px[idx + 1] = 40; raw_px[idx + 2] = 90; raw_px[idx + 3] = 255;
+                } else {
+                    raw_px[idx] = 2; raw_px[idx + 1] = 2; raw_px[idx + 2] = 4; raw_px[idx + 3] = 255;
+                }
+            }
+        }
+        std::fs::write(&raw_sprite, crate::textures::encode_png(sw, sh, &raw_px)).unwrap();
+        let clean_sprite = tmp_dir.join("clean_mappa_ring.png");
+        let pv_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1101, "method": "tools/call",
+            "params": { "name": "prep_vfx", "arguments": {
+                "path": raw_sprite.to_string_lossy(),
+                "out_path": clean_sprite.to_string_lossy(),
+                "grid": "1x1", "mode": "luma_alpha", "feather": 2
+            }}
+        }).to_string();
+        let pv_res = crate::mcp::handle_rpc_line(&mut eng, None, &pv_req).unwrap();
+        let pv_val: serde_json::Value = serde_json::from_str(pv_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(pv_val["clean"].as_bool(), Some(true), "prep_vfx must produce clean 1x1 sprite: {:?}", pv_val);
+        assert_eq!(pv_val["active_frames"].as_u64(), Some(1));
+
+        // P0 #1 + #2 + #3 + P2 #10 + #11 + #12:
+        // Build Gojo Red with named socket `@r6:RightHand`, real `vfx_ribbon r=2.5`, bare easing `back_out`,
+        // textured `vfx_ring` starting at t=0.42 (local phase progress), `fx_anime mach_beam`, `vfx_debris`, `hitstop`!
+        let rel_sprite = "clean_mappa_ring.png";
+        let r_dsl = eng.exec(&format!(
+            "vfx_ribbon gojo_rib r=2.5 w0=0.45 taper=0.12 orbit_speed=5 color=#ff2244 parent=@r6:RightHand texture=rbxassetid://555555 texture_file={};\
+             vfx_ring gojo_ring expand_from=1.0 expand_to=9.0 tilt=15,0,0 color=#ff3355 texture=rbxassetid://666666;\
+             key gojo_ring opacity 0.0 0.0 step;\
+             key gojo_ring opacity 0.42 1.0 expo_out;\
+             key gojo_ring opacity 0.90 0.0 quad_in;\
+             key gojo_rib scale 0.0 0.3,0.3,0.3 quad_in;\
+             key gojo_rib scale 0.42 1.6,1.6,1.6 back_out;\
+             fx_anime mach_beam red c1=#ff1e3c c2=#090810 scale=1.0 t_start=0.0 t_fire=0.42 parent=@r6:RightHand;\
+             vfx_debris red_rocks count=8 r=2.0 speed=10.0 size=0.5 color=#34303c;\
+             key red_rocks opacity 0.0 0.0 step; key red_rocks opacity 0.42 1.0 expo_out;\
+             hitstop 0.42 0.06 scale=0.05",
+            rel_sprite
+        ));
+        assert!(r_dsl.errors.is_empty(), "v11 DSL errors: {:?}", r_dsl.errors);
+
+        // Verify AAA VFX 3D mesh triangle budgets (< 400 tris!)
+        let slash_m = crate::mesh::make_vfx_mesh_slash(&[], 0.1);
+        let cone_m = crate::mesh::make_vfx_vortex_cone(&[], 0.1);
+        let dome_m = crate::mesh::make_vfx_fractured_dome(&[], 0.1);
+        assert!(slash_m.indices.len() / 3 <= 400 && slash_m.indices.len() > 24);
+        assert!(cone_m.indices.len() / 3 <= 400 && cone_m.indices.len() > 24);
+        assert!(dome_m.indices.len() / 3 <= 400 && dome_m.indices.len() > 24);
+
+        // P0 #5: scene_vfx_audit resolves relative `clean_mappa_ring.png` via `workspace_root` & audits it as 1x1 (NOT 4x4!)
+        let aud = eng.audit_vfx_ex(6, &[], Some(&tmp_dir.to_string_lossy()));
+        let fbs = aud["flipbooks"].as_array().unwrap();
+        let spr_rep = fbs.iter().find(|r| r["source"].as_str() == Some(rel_sprite)).expect("sprite report missing");
+        assert_eq!(spr_rep["grid"].as_str(), Some("1x1"), "1x1 sprite must NOT be audited as 4x4: {:?}", spr_rep);
+        assert_eq!(spr_rep["clean"].as_bool(), Some(true), "clean 1x1 sprite must pass audit: {:?}", spr_rep);
+
+        // P1 #6: scene_save & scene_load (.mf) round-trips full scene cleanly across `clear`!
+        let mf_path = tmp_dir.join("GojoRed.mf");
+        let sv_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1102, "method": "tools/call",
+            "params": { "name": "scene_save", "arguments": { "path": mf_path.to_string_lossy() } }
+        }).to_string();
+        assert!(!crate::mcp::handle_rpc_line(&mut eng, None, &sv_req).unwrap().to_string().contains("isError\":true"));
+        let obj_cnt_before = eng.state.objects.len();
+        eng.exec("clear");
+        assert_eq!(eng.state.objects.len(), 0);
+        let ld_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1103, "method": "tools/call",
+            "params": { "name": "scene_load", "arguments": { "path": mf_path.to_string_lossy() } }
+        }).to_string();
+        assert!(!crate::mcp::handle_rpc_line(&mut eng, None, &ld_req).unwrap().to_string().contains("isError\":true"));
+        assert_eq!(eng.state.objects.len(), obj_cnt_before);
+        assert_eq!(eng.state.units, "studs");
+
+        // P0 #1, #2, #3 + P1 #7, #8 + P2 #10, #11: roblox_skill_export with export_vfx_meshes=true
+        let skill_path = tmp_dir.join("GojoRedStuds.luau");
+        let sk_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1104, "method": "tools/call",
+            "params": { "name": "roblox_skill_export", "arguments": {
+                "name": "GojoRedStuds",
+                "out_luau": skill_path.to_string_lossy(),
+                "export_vfx_meshes": true
+            }}
+        }).to_string();
+        let sk_res = crate::mcp::handle_rpc_line(&mut eng, None, &sk_req).unwrap().to_string();
+        assert!(!sk_res.contains("isError\":true"), "v11 skill export error: {}", sk_res);
+        let luau = std::fs::read_to_string(&skill_path).unwrap();
+        // P0 #1: hollow textured ring + local t0=0.42, t1=0.9
+        assert!(luau.contains("ring.Transparency = 1") && luau.contains("it.ringDecals"), "Textured vfx_ring must keep cylinder hollow and animate decals");
+        assert!(luau.contains("t0=0.42,t1=0.9"), "vfx_ring must emit local phase t0/t1: {}", luau);
+        // P0 #2: real bare easings preserved!
+        assert!(luau.contains("e=\"back_out\"") && luau.contains("e=\"expo_out\"") && luau.contains("e=\"quad_in\"") && luau.contains("e=\"step\""));
+        // P0 #3 + P1 #8: vfx_ribbon r=2.5 in `units studs` -> a0=Vector3.new(2.5,-0.875,0) & a1=Vector3.new(-2.5,0.875,0) (NOT fixed -8.568!)
+        assert!(luau.contains("r=2.5") && !luau.contains("-8.568"), "vfx_ribbon must scale a0/a1 from r (and 1:1 in studs)");
+        // P1 #7: named socket `@r6:RightHand` resolves to attach="Right Arm"
+        assert!(luau.contains("attach=\"Right Arm\""));
+        // P2 #10 & #11: hitstop AdjustSpeed, debris Slate, ground_crack, VFX FBX exported
+        assert!(luau.contains("AdjustSpeed") && luau.contains("hitstop") && luau.contains("Enum.Material.Slate") && luau.contains("_Crack"));
+        assert!(tmp_dir.join("GojoRedStuds_red_mach.fbx").exists(), "export_vfx_meshes=true must write Binary FBX for vfx_vortex_cone");
+
+        // P0 #4 + P2 #13: scene_filmstrip with ref_image placed in cell 0 labeled [REF] + hero_3q framing
+        let strip_path = tmp_dir.join("gojo_ref_strip.png");
+        let st_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1105, "method": "tools/call",
+            "params": { "name": "scene_filmstrip", "arguments": {
+                "path": strip_path.to_string_lossy(),
+                "cols": 4, "rows": 2, "cell": 128,
+                "camera": "hero_3q", "ref_image": clean_sprite.to_string_lossy()
+            }}
+        }).to_string();
+        let st_res = crate::mcp::handle_rpc_line(&mut eng, None, &st_req).unwrap().to_string();
+        assert!(!st_res.contains("isError\":true"), "v11 ref_image filmstrip error: {}", st_res);
+        assert_eq!(&std::fs::read(&strip_path).unwrap()[..4], b"\x89PNG");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }

@@ -97,6 +97,10 @@ fn project_aabb_ndc(mn: Vec3, mx: Vec3, vp: &Mat4) -> Option<(f32, f32, f32, f32
 
 impl SceneEngine {
     pub fn audit_vfx(&self, samples: usize, flipbook_paths: &[String]) -> Value {
+        self.audit_vfx_ex(samples, flipbook_paths, None)
+    }
+
+    pub fn audit_vfx_ex(&self, samples: usize, flipbook_paths: &[String], workspace_root: Option<&str>) -> Value {
         let n_samples = samples.clamp(4, 32);
         let dur = self.state.timeline.duration.max(0.2);
         let clip_opt = self.active_clip();
@@ -343,27 +347,62 @@ impl SceneEngine {
                 flipbook_reports.push(rep);
             }
         }
-        let mut checked_paths: Vec<String> = flipbook_paths.to_vec();
+        // Collect (path, (cols, rows)): single sprites default to 1x1; only flipbook=CxR or explicit flipbook_paths use NxN!
+        let mut checked_specs: Vec<(String, Option<(u32, u32)>)> = Vec::new();
+        let parse_grid = |s: &str| -> Option<(u32, u32)> {
+            let clean = s.to_lowercase();
+            let (a, b) = clean.split_once('x')?;
+            let c: u32 = a.trim().parse().ok()?;
+            let r: u32 = b.trim().parse().ok()?;
+            if c >= 1 && r >= 1 && c <= 16 && r <= 16 { Some((c, r)) } else { None }
+        };
+        for fp in flipbook_paths {
+            if !checked_specs.iter().any(|(p, _)| p == fp) {
+                checked_specs.push((fp.clone(), None)); // explicit flipbook_paths -> auto 4x4 if square >=256
+            }
+        }
         for mat in self.state.materials.values() {
             if let Some(ref vid) = mat.vfx {
-                if let Some(p) = vid.strip_prefix("img:") {
-                    let clean = p.split(',').next().unwrap_or(p).trim().to_string();
-                    if !checked_paths.contains(&clean) { checked_paths.push(clean); }
+                if let Some(rest) = vid.strip_prefix("img:") {
+                    let mut parts = rest.split(',');
+                    let clean = parts.next().unwrap_or(rest).trim().to_string();
+                    let mut grid = (1u32, 1u32);
+                    for kv in parts {
+                        if let Some((k, v)) = kv.split_once('=') {
+                            if matches!(k.trim().to_lowercase().as_str(), "fb" | "flipbook" | "grid") {
+                                if let Some(g) = parse_grid(v) { grid = g; }
+                            }
+                        }
+                    }
+                    if !checked_specs.iter().any(|(p, _)| p == &clean) {
+                        checked_specs.push((clean, Some(grid)));
+                    }
                 }
             }
         }
-        for fp in &checked_paths {
-            match std::fs::read(fp) {
+        for (fp, explicit_grid) in &checked_specs {
+            let resolved_path = {
+                let p = std::path::Path::new(fp);
+                if p.exists() {
+                    p.to_path_buf()
+                } else if let Some(ws) = workspace_root.filter(|s| !s.trim().is_empty()) {
+                    let joined = std::path::Path::new(ws).join(p);
+                    if joined.exists() { joined } else { p.to_path_buf() }
+                } else {
+                    p.to_path_buf()
+                }
+            };
+            match std::fs::read(&resolved_path) {
                 Ok(bytes) => {
                     if let Some((w, h, rgba)) = decode_image_rgba(&bytes) {
-                        let (cols, rows) = if w == h && w >= 256 { (4, 4) } else { (1, 1) };
+                        let (cols, rows) = explicit_grid.unwrap_or_else(|| if w == h && w >= 256 { (4, 4) } else { (1, 1) });
                         let rep = inspect_flipbook_rgba(fp, &rgba, w, h, cols, rows);
                         if rep["clean"].as_bool() == Some(false) {
                             warnings.push(format!(
-                                "Sprite/Flipbook '{}' has empty_frames={:?}, dirty_alpha_border={:?}",
-                                fp, rep["empty_frames"], rep["dirty_alpha_border_frames"]
+                                "Sprite/Flipbook '{}' ({}x{}) has empty_frames={:?}, dirty_alpha_border={:?}",
+                                fp, cols, rows, rep["empty_frames"], rep["dirty_alpha_border_frames"]
                             ));
-                            fixes.push(format!("Feather borders of '{}' to alpha=0 and ensure all {}x{} cells are active.", fp, cols, rows));
+                            fixes.push(format!("Run `prep_vfx` on '{}' to clean alpha borders and verify {}x{} cells.", fp, cols, rows));
                         }
                         flipbook_reports.push(rep);
                     } else {

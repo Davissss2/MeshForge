@@ -251,7 +251,21 @@ impl SceneEngine {
         let mut ease = "smooth".to_string();
         for tok in args.get(prop_idx + 3..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
-                if k == "ease" || k == "e" { ease = v.to_lowercase(); }
+                let kl = k.to_lowercase();
+                if kl == "ease" || kl == "e" || kl == "easing" {
+                    ease = v.trim_matches(|c| c == '"' || c == '\'').to_lowercase();
+                }
+            } else {
+                let tl = tok.trim_matches(|c| c == '"' || c == '\'').to_lowercase();
+                if matches!(
+                    tl.as_str(),
+                    "linear" | "smooth" | "spline" | "cubic_in_out" | "step" | "constant"
+                        | "snap" | "ease_in" | "ease_out" | "quad_in" | "quad_out" | "quad_in_out"
+                        | "expo_in" | "expo_out" | "expo_in_out" | "back_in" | "back_out" | "back_in_out"
+                        | "elastic" | "elastic_out" | "bounce"
+                ) {
+                    ease = tl;
+                }
             }
         }
         let cname = self.state.timeline.active_clip.clone();
@@ -370,7 +384,42 @@ impl SceneEngine {
                     s if s.starts_with("quad") => RigDef::quadruped(&id, h, origin),
                     _ => RigDef::humanoid(&id, h, origin),
                 };
-                self.state.rigs.insert(id, rig);
+                self.state.rigs.insert(id.clone(), rig);
+                // Auto-register named sockets for Roblox R6/R15 rigs (`@r6:RightHand`, `@r6:LeftHand`, `@r6:Chest`, `@r6:Head`, `@r6:Feet`, `@r6:Root`)
+                let s = h / 1.8;
+                let auto_sockets: Vec<(&str, &str, [f32; 3])> = match sub.as_str() {
+                    "r6" | "roblox_r6" => vec![
+                        ("@r6:RightHand", "Right Arm", [0.0, -0.34 * s, 0.08 * s]),
+                        ("@r6:LeftHand",  "Left Arm",  [0.0, -0.34 * s, 0.08 * s]),
+                        ("@r6:Chest",     "Torso",     [0.0,  0.04 * s, 0.20 * s]),
+                        ("@r6:Head",      "Head",      [0.0,  0.04 * s, 0.0]),
+                        ("@r6:Feet",      "HumanoidRootPart", [0.0, -1.08 * s, 0.0]),
+                        ("@r6:Root",      "HumanoidRootPart", [0.0,  0.0,       0.0]),
+                    ],
+                    "r15" | "roblox" => vec![
+                        ("@r15:RightHand", "RightHand",  [0.0, -0.04 * s, 0.06 * s]),
+                        ("@r15:LeftHand",  "LeftHand",   [0.0, -0.04 * s, 0.06 * s]),
+                        ("@r15:Chest",     "UpperTorso", [0.0,  0.0,      0.18 * s]),
+                        ("@r15:Head",      "Head",       [0.0,  0.04 * s, 0.0]),
+                        ("@r15:Feet",      "HumanoidRootPart", [0.0, -1.0 * s, 0.0]),
+                        ("@r15:Root",      "HumanoidRootPart", [0.0,  0.0,     0.0]),
+                    ],
+                    _ => Vec::new(),
+                };
+                for (sname, bname, spos) in auto_sockets {
+                    let spar = format!("{}:{}", id, bname);
+                    if let Some(ex) = self.state.sockets.iter_mut().find(|sk| sk.id == sname) {
+                        ex.pos = spos;
+                        ex.parent = Some(spar);
+                    } else {
+                        self.state.sockets.push(SocketDef {
+                            id: sname.to_string(),
+                            pos: spos,
+                            rot: [0.0; 3],
+                            parent: Some(spar),
+                        });
+                    }
+                }
                 Ok(())
             }
             "auto_fit" | "autofit" | "fit" => {

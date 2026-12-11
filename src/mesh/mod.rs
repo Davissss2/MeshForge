@@ -7,11 +7,16 @@ mod roblox_vfx_geo;
 mod shapes;
 mod uv_bake;
 mod vcolor;
+mod vfx_aaa_geo;
 mod vfx_geo;
 
 pub use roblox_vfx_geo::{
     make_vfx_beam_ex, make_vfx_burst, make_vfx_lightning_ex, make_vfx_ring_animated,
     make_vfx_trail_helix, make_vfx_trail_points,
+};
+pub use vfx_aaa_geo::{
+    make_vfx_debris, make_vfx_fractured_dome, make_vfx_ground_crack, make_vfx_mesh,
+    make_vfx_mesh_slash, make_vfx_vortex_cone,
 };
 
 pub use csg::csg_boolean;

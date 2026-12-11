@@ -161,15 +161,15 @@ pub(super) fn shade_opaque_strip(
                                     floor_base[2] * (0.38 + 0.85 * sh) + refl[2] * fres * sh + pt_b,
                                 ];
                                 if env_ref.show_stud_grid {
-                                    // Crisp 2-stud (0.5602m) measurement grid on y=0 with 10-stud major lines
-                                    const TWO_STUDS_M: f32 = 2.0 / 3.57;
-                                    let gx = (hp.x / TWO_STUDS_M).fract().abs();
-                                    let gz = (hp.z / TWO_STUDS_M).fract().abs();
+                                    // Crisp 2-stud measurement grid on y=0 with 10-stud major lines (meters OR units studs)
+                                    let two_studs = env_ref.stud_grid_step.max(0.1);
+                                    let gx = (hp.x / two_studs).fract().abs();
+                                    let gz = (hp.z / two_studs).fract().abs();
                                     let dx_g = gx.min(1.0 - gx);
                                     let dz_g = gz.min(1.0 - gz);
                                     let minor = (dx_g < 0.032 || dz_g < 0.032) as u8;
-                                    let mx = (hp.x / (TWO_STUDS_M * 5.0)).fract().abs();
-                                    let mz = (hp.z / (TWO_STUDS_M * 5.0)).fract().abs();
+                                    let mx = (hp.x / (two_studs * 5.0)).fract().abs();
+                                    let mz = (hp.z / (two_studs * 5.0)).fract().abs();
                                     let major = (mx.min(1.0 - mx) < 0.012 || mz.min(1.0 - mz) < 0.012) as u8;
                                     if major != 0 {
                                         lit[0] += 0.055; lit[1] += 0.075; lit[2] += 0.115;

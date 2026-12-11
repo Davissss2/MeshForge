@@ -20,6 +20,7 @@ impl SceneEngine {
             kind_l.as_str(),
             "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
                 | "vfx_quad" | "vfx_arc" | "vfx_dome" | "vfx_cone" | "vfx_ring" | "vfx_sphere" | "vfx_ribbon" | "ribbon"
+                | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_debris" | "vfx_ground_crack"
         );
         let mut explicit_mat = false;
         let mut inline_color: Option<String> = None;
@@ -50,11 +51,20 @@ impl SceneEngine {
                 } else {
                     match kl.as_str() {
                         "pos" | "p" => pos = self.resolve_pos_expr(v),
-                        "rot" | "r" => rot = parse_vec3(v),
+                        "rot" => rot = parse_vec3(v),
+                        "r" => {
+                            if is_vfx_prim && !v.contains(',') {
+                                params.push(tok.clone());
+                            } else {
+                                rot = parse_vec3(v);
+                            }
+                        }
                         "scale" | "s" => scale = parse_scale3(v),
                         "mat" | "m" => { material = v.to_string(); explicit_mat = true; }
-                        "parent" | "par" => {
-                            if v.contains(':') {
+                        "parent" | "par" | "socket" => {
+                            if self.state.sockets.iter().any(|s| s.id == v) {
+                                parent = Some(v.to_string());
+                            } else if v.contains(':') {
                                 rig_attach = Some(self.resolve_rig_target(v));
                             } else {
                                 parent = Some(v.to_string());
@@ -99,7 +109,7 @@ impl SceneEngine {
             }
         }
 
-        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring")) {
+        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring" | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_dome" | "vfx_debris" | "vfx_ground_crack")) {
             let mat_id = format!("__vfx_{}", id);
             let mut m = MaterialDef::default_mat(&mat_id);
             let col = inline_color.clone().unwrap_or_else(|| match kind_l.as_str() {
@@ -107,9 +117,10 @@ impl SceneEngine {
                 "vfx_orb" => "#ff1e3c".into(),
                 "vfx_trail" | "vfx_ribbon" => "#ff3355".into(),
                 "vfx_burst" => "#ffaa33".into(),
+                "vfx_debris" => "#3a3542".into(),
                 _ => "#22ccff".into(),
             });
-            let blend = inline_blend.clone().unwrap_or_else(|| "add".into());
+            let blend = inline_blend.clone().unwrap_or_else(|| if kind_l == "vfx_debris" { "opaque".into() } else { "add".into() });
             m.color = col.clone();
             m.emissive = if blend == "alpha" && col.eq_ignore_ascii_case("#000000") { "#000000".into() } else { col };
             m.emissive_intensity = inline_ei.unwrap_or_else(|| if blend == "alpha" { 0.35 } else if kind_l == "vfx_lightning" { 3.2 } else { 2.4 });
