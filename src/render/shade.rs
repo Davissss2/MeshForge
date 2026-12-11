@@ -319,9 +319,14 @@ pub(super) fn shade_opaque_strip(
                 mat.base_lin
             };
 
-            // Apply baked vertex colors (AO / edge-wear / axial gradient)
+            // Apply baked vertex colors (PBR/Toon mesh colors from vox_merge/grad/SDF are sRGB -> linearize for accurate dark charcoal & vivid hues!)
             let vc_lum = vc[0] * 0.299 + vc[1] * 0.587 + vc[2] * 0.114;
-            albedo = [albedo[0] * vc[0], albedo[1] * vc[1], albedo[2] * vc[2]];
+            let vc_lin = if mat.shade == 2 {
+                vc
+            } else {
+                srgb_to_lin([vc[0].clamp(0.0, 1.0), vc[1].clamp(0.0, 1.0), vc[2].clamp(0.0, 1.0)])
+            };
+            albedo = [albedo[0] * vc_lin[0], albedo[1] * vc_lin[1], albedo[2] * vc_lin[2]];
             // Layered upward-facing normal mask (snow / moss / dust)
             if mat.top_amt > 0.005 {
                 let top_m = smoothstep(0.42, 0.86, n.y) * mat.top_amt;

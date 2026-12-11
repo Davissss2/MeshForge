@@ -756,15 +756,22 @@ fn render_rgba_from_scene(
                             }
                         }
                         let p4 = (ly * out_w + x) * 4;
+                        // Interleaved Gradient Noise (IGN) +/-0.5 LSB dither eliminates 8-bit concentric bloom banding in dark voids!
+                        let ign = (52.9829189f32 * (0.06711056f32 * x as f32 + 0.00583715f32 * y as f32).fract()).fract() - 0.5;
+                        let to_u8 = |lin: f32| -> u8 {
+                            let c = lin.clamp(0.0, 1.0);
+                            let s = if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+                            (s * 255.0 + ign + 0.5).clamp(0.0, 255.0) as u8
+                        };
                         if direct_cnt * 2 >= half_samples {
                             chunk[p4] = lut[(clamp01(avg[0] * inv_s) * 1024.0) as usize];
                             chunk[p4 + 1] = lut[(clamp01(avg[1] * inv_s) * 1024.0) as usize];
                             chunk[p4 + 2] = lut[(clamp01(avg[2] * inv_s) * 1024.0) as usize];
                         } else {
                             let k = vig * inv_s * 1.08;
-                            chunk[p4] = lut[(aces_tonemap(avg[0] * k) * 1024.0) as usize];
-                            chunk[p4 + 1] = lut[(aces_tonemap(avg[1] * k) * 1024.0) as usize];
-                            chunk[p4 + 2] = lut[(aces_tonemap(avg[2] * k) * 1024.0) as usize];
+                            chunk[p4] = to_u8(aces_tonemap(avg[0] * k));
+                            chunk[p4 + 1] = to_u8(aces_tonemap(avg[1] * k));
+                            chunk[p4 + 2] = to_u8(aces_tonemap(avg[2] * k));
                         }
                         chunk[p4 + 3] = 255;
                     }

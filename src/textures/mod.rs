@@ -223,9 +223,20 @@ impl<V> ByteLruCache<V> {
 static TEX_CACHE: OnceLock<Mutex<ByteLruCache<TextureMaps>>> = OnceLock::new();
 static PNG_CACHE: OnceLock<Mutex<ByteLruCache<Vec<u8>>>> = OnceLock::new();
 
+fn cache_budget_mb(env_key: &str, default_mb: usize) -> usize {
+    std::env::var(env_key)
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(default_mb)
+        .clamp(4, 512)
+}
+
 pub fn get_cached_texture_maps(recipe: &TextureRecipe) -> Arc<TextureMaps> {
     let key = recipe.cache_key();
-    let cache = TEX_CACHE.get_or_init(|| Mutex::new(ByteLruCache::new(32, 192 * 1024 * 1024)));
+    let cache = TEX_CACHE.get_or_init(|| {
+        let mb = cache_budget_mb("MESHFORGE_TEX_CACHE_MB", 48);
+        Mutex::new(ByteLruCache::new(24, mb * 1024 * 1024))
+    });
     if let Ok(mut guard) = cache.lock() {
         if let Some(hit) = guard.get(&key) {
             return hit;
@@ -242,7 +253,10 @@ pub fn get_cached_texture_maps(recipe: &TextureRecipe) -> Arc<TextureMaps> {
 
 pub fn get_cached_texture_png(recipe: &TextureRecipe, map_kind: &str) -> Arc<Vec<u8>> {
     let key = format!("{}::{}", recipe.cache_key(), map_kind);
-    let cache = PNG_CACHE.get_or_init(|| Mutex::new(ByteLruCache::new(64, 64 * 1024 * 1024)));
+    let cache = PNG_CACHE.get_or_init(|| {
+        let mb = cache_budget_mb("MESHFORGE_PNG_CACHE_MB", 16);
+        Mutex::new(ByteLruCache::new(48, mb * 1024 * 1024))
+    });
     if let Ok(mut guard) = cache.lock() {
         if let Some(hit) = guard.get(&key) {
             return hit;

@@ -156,7 +156,8 @@ pub fn make_vfx_vox_orb(params: &[String]) -> Mesh {
     let c3 = hex_lin(param_s(params, &["c3", "edge"]).unwrap_or("#6812ff"));
 
     let n = ((r * 1.08) / vox).ceil() as i32;
-    let mut cells: HashMap<(i32, i32, i32), [f32; 4]> = HashMap::new();
+    let mut core_cells: HashMap<(i32, i32, i32), [f32; 4]> = HashMap::new();
+    let mut shell_cells: HashMap<(i32, i32, i32), [f32; 4]> = HashMap::new();
     for iz in -n..=n {
         for iy in -n..=n {
             for ix in -n..=n {
@@ -167,111 +168,169 @@ pub fn make_vfx_vox_orb(params: &[String]) -> Mesh {
                 if dist > 1.06 { continue; }
                 let h = hash3(ix, iy, iz, seed);
                 let ang = fz.atan2(fx);
-                let swirl_wave = ((ang * 4.0 + fy * 14.0).sin() * 0.5 + 0.5) * 0.35;
-                if dist <= 0.44 {
-                    // Solid blazing white-lavender incandescent core
-                    let k = (dist / 0.44).powf(1.5);
-                    let rgb = lerp3(c1, c2, k * 0.35);
-                    cells.insert((ix, iy, iz), [rgb[0] * 1.85, rgb[1] * 1.85, rgb[2] * 1.85, 1.0]);
-                } else if dist >= 0.54 && dist <= 0.78 {
-                    // Porous inner energy ring shell (gaps let blinding core shine through!)
-                    if h + swirl_wave > (1.0 - density * 0.85) {
-                        let k = ((dist - 0.54) / 0.24).clamp(0.0, 1.0);
-                        let rgb = lerp3(c1, c2, 0.35 + k * 0.55);
-                        let boost = 1.25 + h * 0.45;
-                        cells.insert((ix, iy, iz), [rgb[0] * boost, rgb[1] * boost, rgb[2] * boost, 1.0]);
+                let lat = (fy / r).clamp(-1.0, 1.0).asin();
+                let band = ((ang * 3.0 + lat * 4.5).sin() * 0.5 + 0.5) * 0.28;
+                if dist <= 0.36 {
+                    // Tight blazing pure-white incandescent voxel core shining through dark lattice pores!
+                    let k = (dist / 0.36).powf(1.8);
+                    let rgb = lerp3(c1, c2, k * 0.14);
+                    core_cells.insert((ix, iy, iz), [rgb[0] * 2.75, rgb[1] * 2.75, rgb[2] * 2.75, 1.0]);
+                } else if dist >= 0.58 && dist <= 0.72 {
+                    // Ultra-sparse porous inner sparkle ring (~20% fill) preserving dark void contrast around core
+                    let thresh = 1.0 - (density * 0.32).clamp(0.12, 0.34);
+                    if h + band * 0.55 > thresh {
+                        let k = ((dist - 0.58) / 0.14).clamp(0.0, 1.0);
+                        let rgb = lerp3(c1, c2, 0.32 + k * 0.48);
+                        let boost = 1.35 + h * 0.50;
+                        shell_cells.insert((ix, iy, iz), [rgb[0] * boost, rgb[1] * boost, rgb[2] * boost, 1.0]);
                     }
-                } else if dist >= 0.84 && dist <= 1.05 {
-                    // Fractured outer voxel shell with jagged anime silhouette & energy gaps
-                    if h + swirl_wave > (1.0 - density * 0.78) {
-                        let k = ((dist - 0.84) / 0.21).clamp(0.0, 1.0);
-                        let rgb = lerp3(c2, c3, 0.25 + k * 0.75);
-                        let boost = 0.85 + h * 0.65;
-                        cells.insert((ix, iy, iz), [rgb[0] * boost, rgb[1] * boost, rgb[2] * boost, 1.0]);
+                } else if dist >= 0.80 && dist <= 1.03 {
+                    // Crisp porous fractured outer voxel lattice (~32-40% fill) with real dark see-through void pores!
+                    let thresh = 1.0 - (density * 0.44).clamp(0.18, 0.44);
+                    if h + band * 0.78 > thresh {
+                        let k = ((dist - 0.80) / 0.23).clamp(0.0, 1.0);
+                        let rgb = lerp3(c2, c3, 0.20 + k * 0.80);
+                        let boost = 0.85 + h * 0.75;
+                        shell_cells.insert((ix, iy, iz), [rgb[0] * boost, rgb[1] * boost, rgb[2] * boost, 1.0]);
                     }
                 }
             }
         }
     }
 
-    let mut m = build_culled_voxels(&cells, vox, 0.08);
+    let mut m = build_culled_voxels(&core_cells, vox, 0.0);
+    let shell_m = build_culled_voxels(&shell_cells, vox, 0.22);
+    m.merge(&shell_m);
 
-    // Orbiting glowing voxel spark cubes & hollow neon square frames around the orb!
+    // Close orbiting ring of delicate glowing micro-sparks & tiny hollow neon pixel frames!
     for i in 0..motes {
         let s = seed.wrapping_mul(1664525).wrapping_add(i.wrapping_mul(1013904223) + 17);
         let theta = hash_u32(s + 1) * TAU;
         let phi = (hash_u32(s + 2) * 2.0 - 1.0).acos();
-        let rad = r * (1.22 + hash_u32(s + 3) * 0.72);
+        let rad = r * (1.10 + hash_u32(s + 3) * 0.48);
         let p = Vec3::new(rad * phi.sin() * theta.cos(), rad * phi.cos(), rad * phi.sin() * theta.sin());
-        let is_frame = i % 3 == 0;
+        let is_frame = i % 2 == 0;
         let hot = hash_u32(s + 4);
-        let rgb = if hot > 0.65 { lerp3(c1, c2, 0.3) } else { lerp3(c2, c3, hot) };
+        let rgb = if hot > 0.62 { lerp3(c1, c2, 0.22) } else { lerp3(c2, c3, hot) };
         let col = [rgb[0] * 1.45, rgb[1] * 1.45, rgb[2] * 1.45, 1.0];
         if is_frame {
-            push_hollow_frame(&mut m, p, vox * (0.75 + hash_u32(s + 5) * 0.65), vox * 0.22, col);
+            push_hollow_frame(&mut m, p, vox * (0.42 + hash_u32(s + 5) * 0.28), vox * 0.13, col);
         } else {
-            let hs = vox * (0.35 + hash_u32(s + 5) * 0.45);
+            let hs = vox * (0.24 + hash_u32(s + 5) * 0.26);
             push_cube(&mut m, p, [hs, hs, hs], col);
         }
     }
     m
 }
 
-/// 3D Swirling Volumetric Voxel Energy Ribbon (`vfx_vox_spiral r0=1.6 r1=1.35 h0=0.35 h1=2.6 turns=1.15 w=0.22 vox=0.055`).
+fn parse_pts_3d(spec: &str) -> Vec<Vec3> {
+    spec.split('|')
+        .filter_map(|seg| {
+            let nums: Vec<f32> = seg.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect();
+            if nums.len() >= 3 { Some(Vec3::new(nums[0], nums[1], nums[2])) } else { None }
+        })
+        .collect()
+}
+
+fn eval_catmull_point(pts: &[Vec3], u_global: f32) -> Vec3 {
+    let n = pts.len();
+    if n == 0 { return Vec3::ZERO; }
+    if n == 1 { return pts[0]; }
+    let segs = (n - 1) as f32;
+    let scaled = (u_global.clamp(0.0, 1.0) * segs).min(segs - 1e-5);
+    let i1 = scaled.floor() as usize;
+    let t = scaled - i1 as f32;
+    let p0 = pts[i1.saturating_sub(1)];
+    let p1 = pts[i1];
+    let p2 = pts[(i1 + 1).min(n - 1)];
+    let p3 = pts[(i1 + 2).min(n - 1)];
+    let t2 = t * t;
+    let t3 = t2 * t;
+    (p1 * 2.0
+        + (p2 - p0) * t
+        + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2
+        + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * t3)
+        * 0.5
+}
+
+/// 3D Swirling Volumetric Voxel Energy Ribbon (`vfx_vox_spiral [pts="x,y,z|..."] [r0=1.6 r1=1.35 h0=0.35 h1=2.6 turns=1.15 w=0.06 vox=0.038]`).
 pub fn make_vfx_vox_spiral(params: &[String]) -> Mesh {
     let r0 = param_f(params, &["r0", "r", "rad"], 1.55).clamp(0.15, 15.0);
     let r1 = param_f(params, &["r1", "r_end"], r0 * 0.88).clamp(0.15, 15.0);
     let h0 = param_f(params, &["h0", "y0"], 0.35);
     let h1 = param_f(params, &["h1", "y1", "h"], 2.55);
-    let turns = param_f(params, &["turns", "rev"], 1.15).clamp(0.2, 4.0);
+    let turns = param_f(params, &["turns", "rev"], 1.15).clamp(0.15, 4.0);
     let phase_deg = param_f(params, &["phase", "ang"], 0.0);
-    let width = param_f(params, &["w", "width"], 0.22).clamp(0.04, 2.0);
-    let vox = param_f(params, &["vox", "cell"], 0.055).clamp(0.02, 0.35);
-    let scatter = param_f(params, &["scatter", "motes"], 26.0).round().clamp(0.0, 90.0) as u32;
+    let width = param_f(params, &["w", "width"], 0.065).clamp(0.015, 1.5);
+    let flat = param_f(params, &["flat", "aspect"], 0.45).clamp(0.15, 1.0);
+    let vox = param_f(params, &["vox", "cell"], 0.038).clamp(0.015, 0.35);
+    let scatter = param_f(params, &["scatter", "motes"], 8.0).round().clamp(0.0, 90.0) as u32;
     let seed = param_f(params, &["seed"], 11.0).round() as u32;
     let c1 = hex_lin(param_s(params, &["c1", "core"]).unwrap_or("#ffffff"));
-    let c2 = hex_lin(param_s(params, &["c2", "mid"]).unwrap_or("#c846ff"));
-    let c3 = hex_lin(param_s(params, &["c3", "edge"]).unwrap_or("#4f12b8"));
+    let c2 = hex_lin(param_s(params, &["c2", "mid"]).unwrap_or("#d44eff"));
+    let c3 = hex_lin(param_s(params, &["c3", "edge"]).unwrap_or("#5412c8"));
+    let custom_pts = param_s(params, &["pts", "path"]).map(parse_pts_3d).filter(|v| v.len() >= 2);
 
     let mut cells: HashMap<(i32, i32, i32), [f32; 4]> = HashMap::new();
-    let steps = ((turns * 110.0).max(56.0)).round() as usize;
     let phase = phase_deg.to_radians();
+
+    let sample_center = |u: f32| -> Vec3 {
+        if let Some(ref cp) = custom_pts {
+            eval_catmull_point(cp, u)
+        } else {
+            let ang = phase + u * turns * TAU;
+            let taper = (u * PI).sin().powf(0.45);
+            let rad = lerp_f32(r0, r1, u) + (u * 9.0 + seed as f32).sin() * 0.06 * taper;
+            let y = lerp_f32(h0, h1, u) + (u * 7.0).cos() * 0.05 * taper;
+            Vec3::new(ang.cos() * rad, y, ang.sin() * rad)
+        }
+    };
+
+    // Estimate true arc length so voxel stepping is 100% continuous (zero bead gaps!)
+    let mut arc_len = 0.0f32;
+    let mut prev_p = sample_center(0.0);
+    for k in 1..=64 {
+        let p = sample_center(k as f32 / 64.0);
+        arc_len += (p - prev_p).len();
+        prev_p = p;
+    }
+    let steps = ((arc_len / (vox * 0.30)).ceil() as usize).clamp(96, 900);
 
     for si in 0..=steps {
         let u = si as f32 / steps as f32;
-        let ang = phase + u * turns * TAU;
-        // Organic bulge & smooth tail/head taper
-        let taper = (u * PI).sin().powf(0.45);
-        let rad = lerp_f32(r0, r1, u) + (u * 9.0 + seed as f32).sin() * 0.08 * taper;
-        let y = lerp_f32(h0, h1, u) + (u * 7.0).cos() * 0.06 * taper;
-        let cx = ang.cos() * rad;
-        let cz = ang.sin() * rad;
-        let r_dir = Vec3::new(ang.cos(), 0.0, ang.sin());
+        let taper = (u * PI).sin().powf(0.36);
+        let c = sample_center(u);
+        let c_next = sample_center((u + 0.006).min(1.0));
+        let tg = (c_next - c).norm();
+        let up_ref = if tg.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let side = tg.cross(up_ref).norm();
+        let up = side.cross(tg).norm();
 
-        let half_w = (width * (0.28 + 0.92 * taper)) / vox;
+        let half_w = ((width * (0.28 + 0.88 * taper)) / vox).max(0.55);
+        let half_h = (half_w * flat).max(0.50);
         let hw_i = half_w.ceil() as i32;
+        let hh_i = half_h.ceil() as i32;
         for dr in -hw_i..=hw_i {
-            for dy in -hw_i..=hw_i {
-                let d_norm = ((dr * dr + dy * dy) as f32).sqrt() / half_w.max(0.8);
-                if d_norm > 1.25 { continue; }
-                let px = cx + r_dir.x * (dr as f32 * vox);
-                let py = y + dy as f32 * vox * 0.85;
-                let pz = cz + r_dir.z * (dr as f32 * vox);
-                let ix = (px / vox).round() as i32;
-                let iy = (py / vox).round() as i32;
-                let iz = (pz / vox).round() as i32;
+            for dy in -hh_i..=hh_i {
+                let d_norm = ((dr as f32 / half_w).powi(2) + (dy as f32 / half_h).powi(2)).sqrt();
+                if d_norm > 1.22 { continue; }
+                let off = side * (dr as f32 * vox) + up * (dy as f32 * vox);
+                let p = c + off;
+                let ix = (p.x / vox).round() as i32;
+                let iy = (p.y / vox).round() as i32;
+                let iz = (p.z / vox).round() as i32;
                 let h = hash3(ix, iy, iz, seed);
-                // Solid hot inner spine, stochastically frayed wispy outer voxel edge!
-                if d_norm > 0.55 && h < (d_norm - 0.45) * 0.88 {
+                // Core spine (d_norm <= 0.65) is 100% solid continuous stepped strip; wispy jagged edges outside!
+                if d_norm > 0.65 && h < (d_norm - 0.58) * 1.15 {
                     continue;
                 }
-                let heat = (1.0 - d_norm * 0.82).clamp(0.0, 1.0) * (0.55 + 0.45 * taper);
-                let (rgb, boost) = if heat > 0.68 {
-                    (lerp3(c2, c1, (heat - 0.68) / 0.32), 1.55)
-                } else if heat > 0.32 {
-                    (lerp3(c3, c2, (heat - 0.32) / 0.36), 1.05)
+                let heat = (1.0 - d_norm * 0.78).clamp(0.0, 1.0) * (0.58 + 0.42 * taper);
+                let (rgb, boost) = if heat > 0.62 {
+                    (lerp3(c2, c1, (heat - 0.62) / 0.38), 1.65)
+                } else if heat > 0.28 {
+                    (lerp3(c3, c2, (heat - 0.28) / 0.34), 1.12)
                 } else {
-                    (c3, 0.58 + h * 0.25)
+                    (c3, 0.62 + h * 0.30)
                 };
                 let cand = [rgb[0] * boost, rgb[1] * boost, rgb[2] * boost, 1.0];
                 cells
@@ -286,118 +345,129 @@ pub fn make_vfx_vox_spiral(params: &[String]) -> Mesh {
         }
     }
 
-    let mut m = build_culled_voxels(&cells, vox, 0.02);
+    let mut m = build_culled_voxels(&cells, vox, 0.0);
 
-    // Floating energy cubes & hollow neon square frames peeling off the spiral!
+    // Delicate sparse trailing spark cubes & tiny hollow neon frames peeling off the outer ribbon edge
     for i in 0..scatter {
         let s = seed.wrapping_mul(2654435761).wrapping_add(i.wrapping_mul(1664525) + 31);
-        let u = hash_u32(s + 1);
-        let ang = phase + u * turns * TAU;
-        let rad = lerp_f32(r0, r1, u) + (hash_u32(s + 2) - 0.5) * (width * 3.4);
-        let y = lerp_f32(h0, h1, u) + (hash_u32(s + 3) - 0.5) * (width * 2.8);
-        let p = Vec3::new(ang.cos() * rad, y, ang.sin() * rad);
+        let u = 0.08 + hash_u32(s + 1) * 0.84;
+        let c = sample_center(u);
+        let ox = (hash_u32(s + 2) - 0.5) * (width * 3.4 + 0.16);
+        let oy = (hash_u32(s + 3) - 0.5) * (width * 2.8 + 0.14);
+        let oz = (hash_u32(s + 6) - 0.5) * (width * 1.8 + 0.08);
+        let p = Vec3::new(c.x + ox, c.y + oy, c.z + oz);
         let hot = hash_u32(s + 4);
-        let rgb = if hot > 0.6 { lerp3(c2, c1, 0.65) } else { lerp3(c3, c2, hot * 1.4) };
-        let col = [rgb[0] * 1.35, rgb[1] * 1.35, rgb[2] * 1.35, 1.0];
-        if i % 2 == 0 {
-            push_hollow_frame(&mut m, p, vox * (0.7 + hash_u32(s + 5) * 0.6), vox * 0.22, col);
+        let rgb = if hot > 0.62 { lerp3(c2, c1, 0.65) } else { lerp3(c3, c2, hot * 1.4) };
+        let col = [rgb[0] * 1.40, rgb[1] * 1.40, rgb[2] * 1.40, 1.0];
+        if i % 3 == 0 {
+            push_hollow_frame(&mut m, p, vox * (0.44 + hash_u32(s + 5) * 0.28), vox * 0.13, col);
         } else {
-            let hs = vox * (0.42 + hash_u32(s + 5) * 0.48);
+            let hs = vox * (0.28 + hash_u32(s + 5) * 0.26);
             push_cube(&mut m, p, [hs, hs, hs], col);
         }
     }
     m
 }
 
-/// Volumetric Erupting 3D Voxel Energy/Fire Plume (`vfx_vox_plume r=1.45 h=2.1 vox=0.075`).
+/// Volumetric Erupting 3D Voxel Energy/Fire Plume (`vfx_vox_plume r=1.45 rz=0.38 h=2.1 vox=0.065`).
 pub fn make_vfx_vox_plume(params: &[String]) -> Mesh {
-    let r = param_f(params, &["r", "rad", "radius"], 1.45).clamp(0.2, 12.0);
+    let r = param_f(params, &["r", "rad", "radius", "rx"], 1.45).clamp(0.2, 12.0);
+    let rz = param_f(params, &["rz", "depth", "z"], r * 0.45).clamp(0.12, 12.0);
     let h = param_f(params, &["h", "height"], 2.1).clamp(0.2, 15.0);
-    let vox = param_f(params, &["vox", "cell"], 0.075).clamp(0.025, 0.35);
+    let vox = param_f(params, &["vox", "cell"], 0.065).clamp(0.025, 0.35);
     let seed = param_f(params, &["seed"], 19.0).round() as u32;
     let c1 = hex_lin(param_s(params, &["c1", "core"]).unwrap_or("#ffffff"));
-    let c2 = hex_lin(param_s(params, &["c2", "mid"]).unwrap_or("#d048ff"));
+    let c2 = hex_lin(param_s(params, &["c2", "mid"]).unwrap_or("#d448ff"));
     let c3 = hex_lin(param_s(params, &["c3", "outer"]).unwrap_or("#5e14d8"));
     let c4 = hex_lin(param_s(params, &["c4", "smoke"]).unwrap_or("#1b0d32"));
 
     let nx = (r / vox).ceil() as i32;
+    let nz = (rz / vox).ceil() as i32;
     let ny = (h / vox).ceil() as i32;
     let mut cells: HashMap<(i32, i32, i32), [f32; 4]> = HashMap::new();
 
     for iy in 0..=ny {
         let vy = iy as f32 / ny.max(1) as f32;
-        // Hollowed central channel slightly so plume frames a character hero standing in front/center!
-        let max_r_at_y = r * (1.0 - vy * 0.42);
-        for iz in -nx..=nx {
+        let max_rx = r * (1.06 - vy * 0.42);
+        let max_rz = rz * (1.0 - vy * 0.32);
+        for iz in -nz..=nz {
             for ix in -nx..=nx {
                 let fx = ix as f32 * vox;
                 let fz = iz as f32 * vox;
-                let dist = fx.hypot(fz);
-                if dist > max_r_at_y * 1.15 { continue; }
-                let ang = fz.atan2(fx);
-                // Multi-tongue rising voxel flame lobes
-                let lobe = 0.68
-                    + 0.28 * (ang * 5.0 - vy * 4.2 + seed as f32).sin()
-                    + 0.18 * (ang * 9.0 + vy * 6.5).cos();
-                let rad_norm = dist / (max_r_at_y * lobe).max(0.1);
-                if rad_norm > 1.0 { continue; }
-                // Bias density toward swirling outer ring + back wall so hero foreground stays super readable
+                let nx_f = fx / max_rx.max(0.1);
+                let nz_f = fz / max_rz.max(0.1);
+                let ell = nx_f.hypot(nz_f);
+                if ell > 1.15 { continue; }
+                // Sculpted upward-licking anime flame tongues (wide roaring base -> jagged rising peaks on left, center & right!)
+                let tongue = 0.52
+                    + 0.36 * ((nx_f * 3.8 + vy * 2.2 + seed as f32 * 0.3).sin()).abs()
+                    + 0.24 * ((nx_f * 7.2 - vy * 3.5).cos() * 0.5 + 0.5)
+                    + 0.22 * (1.0 - (nx_f.abs() - 0.55).abs().min(0.55) / 0.55);
+                let max_h_here = (tongue * (1.08 - ell * 0.55)).clamp(0.15, 1.18);
+                if vy > max_h_here { continue; }
                 let hval = hash3(ix, iy, iz, seed);
-                let edge_prob = (1.0 - vy * 0.72) * (1.0 - rad_norm * 0.65);
-                if hval > edge_prob * 1.15 { continue; }
-                // Carve wispy pockets
-                let pocket = ((fx * 3.2 + vy * 5.0).sin() * (fz * 3.2 - vy * 4.0).cos()) * 0.5 + 0.5;
-                if pocket < 0.26 + vy * 0.32 { continue; }
+                let height_rel = (vy / max_h_here.max(0.05)).clamp(0.0, 1.0);
+                // Solid roaring base, flickering wispy voxels near rising flame tips
+                if height_rel > 0.45 && hval > (1.12 - height_rel * 0.85) { continue; }
+                // Subtle internal turbulent pockets in mid-flame so dark void peeks through
+                let pocket = ((fx * 3.8 + vy * 5.6).sin() * (fz * 4.4 - vy * 4.0).cos()) * 0.5 + 0.5;
+                if vy > 0.22 && pocket < 0.20 + height_rel * 0.26 { continue; }
 
-                let heat = ((1.0 - vy * 0.85) * 0.65 + (1.0 - rad_norm) * 0.45 + (hval - 0.5) * 0.25).clamp(0.0, 1.0);
-                let (rgb, boost) = if heat > 0.76 {
-                    (lerp3(c2, c1, (heat - 0.76) / 0.24), 1.55)
-                } else if heat > 0.44 {
-                    (lerp3(c3, c2, (heat - 0.44) / 0.32), 1.05)
-                } else if heat > 0.22 {
-                    (lerp3(c4, c3, (heat - 0.22) / 0.22), 0.72)
+                // Fiery gradient: crisp white-hot inner core -> vibrant magenta flames -> electric violet rising wisps (no clipped white wall!)
+                let center_boost = if nx_f.abs() < 0.65 && vy < 0.36 { 0.14 } else { 0.0 };
+                let heat = ((1.0 - height_rel * 0.88) * 0.68 + (1.0 - ell * 0.70) * 0.30 + center_boost + (hval - 0.5) * 0.18).clamp(0.0, 1.0);
+                let (rgb, boost) = if heat > 0.82 {
+                    (lerp3(c2, c1, (heat - 0.82) / 0.18), 1.48)
+                } else if heat > 0.46 {
+                    (lerp3(c3, c2, (heat - 0.46) / 0.36), 1.12)
+                } else if heat > 0.20 {
+                    (lerp3(c4, c3, (heat - 0.20) / 0.26), 0.72)
                 } else {
-                    (c4, 0.38)
+                    (c4, 0.30)
                 };
                 cells.insert((ix, iy, iz), [rgb[0] * boost, rgb[1] * boost, rgb[2] * boost, 1.0]);
             }
         }
     }
-    build_culled_voxels(&cells, vox, 0.02)
+    build_culled_voxels(&cells, vox, 0.0)
 }
 
-/// Floating Multi-Voxel Fractured Dark Rock Slabs (`vfx_vox_debris count=14 r0=1.25 r1=2.15 h0=0.4 h1=2.4`).
+/// Floating Multi-Voxel Fractured Dark Rock Slabs (`vfx_vox_debris count=10 r0=1.25 r1=2.05 h0=0.7 h1=2.3`).
 pub fn make_vfx_vox_debris(params: &[String]) -> Mesh {
-    let count = param_f(params, &["count", "n"], 14.0).round().clamp(2.0, 40.0) as u32;
-    let r0 = param_f(params, &["r0", "r", "rad"], 1.35).clamp(0.2, 15.0);
-    let r1 = param_f(params, &["r1", "r_max"], r0 * 1.55).clamp(0.2, 20.0);
-    let h0 = param_f(params, &["h0", "y0"], 0.45);
-    let h1 = param_f(params, &["h1", "y1"], 2.45);
-    let vox = param_f(params, &["vox", "cell"], 0.062).clamp(0.02, 0.3);
+    let count = param_f(params, &["count", "n"], 10.0).round().clamp(2.0, 40.0) as u32;
+    let r0 = param_f(params, &["r0", "r", "rad"], 1.32).clamp(0.2, 15.0);
+    let r1 = param_f(params, &["r1", "r_max"], r0 * 1.48).clamp(0.2, 20.0);
+    let h0 = param_f(params, &["h0", "y0"], 0.65);
+    let h1 = param_f(params, &["h1", "y1"], 2.35);
+    let z_max = param_f(params, &["z_max", "zmax"], 0.35);
+    let vox = param_f(params, &["vox", "cell"], 0.056).clamp(0.02, 0.3);
     let seed = param_f(params, &["seed"], 23.0).round() as u32;
-    let c1 = hex_lin(param_s(params, &["c1", "color"]).unwrap_or("#342d46"));
-    let c2 = hex_lin(param_s(params, &["c2", "dark"]).unwrap_or("#181424"));
+    // sRGB vertex colors (linearized cleanly in PBR shade.rs!)
+    let c1 = hex_to_rgb_f32(param_s(params, &["c1", "color"]).unwrap_or("#3a3250"));
+    let c2 = hex_to_rgb_f32(param_s(params, &["c2", "dark"]).unwrap_or("#141020"));
 
     let mut out = Mesh::new();
     for i in 0..count {
         let s = seed.wrapping_mul(1664525).wrapping_add(i.wrapping_mul(2654435761) + 7);
-        let ang = (i as f32 / count as f32) * TAU + (hash_u32(s + 1) - 0.5) * 0.42;
+        // Distribute on left & right periphery (avoiding direct front-center camera axis!)
+        let side = if i % 2 == 0 { -1.0f32 } else { 1.0f32 };
+        let local_a = (hash_u32(s + 1) - 0.5) * 1.65; // -47..+47 deg off +/-X side
+        let ang = if side < 0.0 { PI + local_a } else { local_a };
         let rad = lerp_f32(r0, r1, hash_u32(s + 2));
         let y = lerp_f32(h0, h1, hash_u32(s + 3));
         let cx = ang.cos() * rad;
-        let cz = ang.sin() * rad;
+        let cz = (ang.sin() * rad).min(z_max);
 
-        // Asymmetric stepped multi-voxel rock slab (elongated fractured masonry/stone blocks!)
-        let sx = (2 + (hash_u32(s + 4) * 3.5) as i32).min(5);
-        let sy = (1 + (hash_u32(s + 5) * 2.2) as i32).min(3);
-        let sz = (2 + (hash_u32(s + 6) * 2.8) as i32).min(4);
+        let sx = (4 + (hash_u32(s + 4) * 3.6) as i32).min(7);
+        let sy = (2 + (hash_u32(s + 5) * 1.6) as i32).min(3);
+        let sz = (3 + (hash_u32(s + 6) * 2.6) as i32).min(5);
         let mut cells: HashMap<(i32, i32, i32), [f32; 4]> = HashMap::new();
         for iz in 0..sz {
             for iy in 0..sy {
                 for ix in 0..sx {
-                    // Chip corners stochastically for craggy voxel stone silhouette
                     let is_corner = (ix == 0 || ix == sx - 1) && (iz == 0 || iz == sz - 1);
-                    if is_corner && hash3(ix, iy, iz, s) < 0.45 { continue; }
+                    if is_corner && hash3(ix, iy, iz, s) < 0.48 { continue; }
+                    if iy == sy - 1 && (ix == 0 || ix == sx - 1) && hash3(ix, iy, iz, s + 33) < 0.45 { continue; }
                     let shade = hash3(ix, iy, iz, s + 99);
                     let rgb = lerp3(c2, c1, shade);
                     cells.insert((ix - sx / 2, iy - sy / 2, iz - sz / 2), [rgb[0], rgb[1], rgb[2], 1.0]);
@@ -405,9 +475,9 @@ pub fn make_vfx_vox_debris(params: &[String]) -> Mesh {
             }
         }
         let mut chunk = build_culled_voxels(&cells, vox, 0.0);
-        let rx = (hash_u32(s + 7) - 0.5) * 85.0;
+        let rx = (hash_u32(s + 7) - 0.5) * 70.0;
         let ry = hash_u32(s + 8) * 360.0;
-        let rz = (hash_u32(s + 9) - 0.5) * 75.0;
+        let rz = (hash_u32(s + 9) - 0.5) * 70.0;
         let xf = Mat4::from_trs([cx, y, cz], [rx, ry, rz], [1.0, 1.0, 1.0]);
         chunk.transform(xf);
         out.merge(&chunk);

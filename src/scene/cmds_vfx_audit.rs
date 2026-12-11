@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::math::{Mat4, Vec3};
 use crate::scene::SceneEngine;
 use crate::ui_maker::decode_image_rgba;
-use crate::vfx::{render_vfx_flipbook_png_ex, FlipbookMode};
+use crate::vfx::{render_vfx_flipbook_rgba_ex, FlipbookMode};
 
 fn is_vfx_obj(kind: &str) -> bool {
     (kind.starts_with("vfx_") && kind != "vfx_debris")
@@ -339,18 +339,16 @@ impl SceneEngine {
         // 3. Audit Flipbooks (active VfxStacks + external flipbook_paths + img: sprites in scene)
         let mut flipbook_reports: Vec<Value> = Vec::new();
         for (sid, stack) in &self.state.vfx_stacks {
-            let png = render_vfx_flipbook_png_ex(stack, 4, 4, 32, stack.duration, FlipbookMode::NeutralRgba);
-            if let Some((w, h, rgba)) = decode_image_rgba(&png) {
-                let rep = inspect_flipbook_rgba(&format!("stack:{}", sid), &rgba, w, h, 4, 4);
-                if rep["clean"].as_bool() == Some(false) {
-                    warnings.push(format!(
-                        "Flipbook stack '{}' has empty_frames={:?}, dirty_alpha_border={:?}",
-                        sid, rep["empty_frames"], rep["dirty_alpha_border_frames"]
-                    ));
-                    fixes.push(format!("Re-export '{}' with `style=anime_sakuga` or ensure layer dur covers full stack duration.", sid));
-                }
-                flipbook_reports.push(rep);
+            let (w, h, rgba) = render_vfx_flipbook_rgba_ex(stack, 4, 4, 32, stack.duration, FlipbookMode::NeutralRgba);
+            let rep = inspect_flipbook_rgba(&format!("stack:{}", sid), &rgba, w, h, 4, 4);
+            if rep["clean"].as_bool() == Some(false) {
+                warnings.push(format!(
+                    "Flipbook stack '{}' has empty_frames={:?}, dirty_alpha_border={:?}",
+                    sid, rep["empty_frames"], rep["dirty_alpha_border_frames"]
+                ));
+                fixes.push(format!("Re-export '{}' with `style=anime_sakuga` or ensure layer dur covers full stack duration.", sid));
             }
+            flipbook_reports.push(rep);
         }
         // Collect (path, (cols, rows)): single sprites default to 1x1; only flipbook=CxR or explicit flipbook_paths use NxN!
         let mut checked_specs: Vec<(String, Option<(u32, u32)>)> = Vec::new();

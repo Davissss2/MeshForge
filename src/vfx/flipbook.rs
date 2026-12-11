@@ -227,7 +227,18 @@ pub fn render_vfx_flipbook_png_styled(
     render_vfx_flipbook_png_masked(stack, cols, rows, cell_res, duration, mode, style, FlipbookMask::Radial)
 }
 
-pub fn render_vfx_flipbook_png_masked(
+pub fn render_vfx_flipbook_rgba_ex(
+    stack: &VfxStack,
+    cols: u32,
+    rows: u32,
+    cell_res: u32,
+    duration: f32,
+    mode: FlipbookMode,
+) -> (u32, u32, Vec<u8>) {
+    render_vfx_flipbook_rgba_masked(stack, cols, rows, cell_res, duration, mode, FlipbookStyle::Default, FlipbookMask::Radial)
+}
+
+pub fn render_vfx_flipbook_rgba_masked(
     stack: &VfxStack,
     cols: u32,
     rows: u32,
@@ -236,7 +247,7 @@ pub fn render_vfx_flipbook_png_masked(
     mode: FlipbookMode,
     style: FlipbookStyle,
     mask: FlipbookMask,
-) -> Vec<u8> {
+) -> (u32, u32, Vec<u8>) {
     let cols = cols.clamp(1, 8) as usize;
     let rows = rows.clamp(1, 8) as usize;
     let cell = cell_res.clamp(32, 256) as usize;
@@ -282,7 +293,21 @@ pub fn render_vfx_flipbook_png_masked(
             });
         }
     });
-    encode_png(total_w as u32, total_h as u32, &atlas)
+    (total_w as u32, total_h as u32, atlas)
+}
+
+pub fn render_vfx_flipbook_png_masked(
+    stack: &VfxStack,
+    cols: u32,
+    rows: u32,
+    cell_res: u32,
+    duration: f32,
+    mode: FlipbookMode,
+    style: FlipbookStyle,
+    mask: FlipbookMask,
+) -> Vec<u8> {
+    let (w, h, atlas) = render_vfx_flipbook_rgba_masked(stack, cols, rows, cell_res, duration, mode, style, mask);
+    encode_png(w, h, &atlas)
 }
 
 pub fn render_vfx_flipbook_maps(

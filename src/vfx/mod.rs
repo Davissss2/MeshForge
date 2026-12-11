@@ -8,8 +8,8 @@ mod templates;
 pub use flipbook::{
     render_vfx_flipbook_maps, render_vfx_flipbook_maps_ex, render_vfx_flipbook_maps_masked,
     render_vfx_flipbook_maps_styled, render_vfx_flipbook_png, render_vfx_flipbook_png_ex,
-    render_vfx_flipbook_png_masked, render_vfx_flipbook_png_styled, FlipbookMask, FlipbookMode,
-    FlipbookStyle,
+    render_vfx_flipbook_png_masked, render_vfx_flipbook_png_styled, render_vfx_flipbook_rgba_ex,
+    render_vfx_flipbook_rgba_masked, FlipbookMask, FlipbookMode, FlipbookStyle,
 };
 pub use prep_vfx::{run_prep_vfx, PrepVfxOptions};
 pub use templates::vfx_template_stack;
@@ -189,26 +189,47 @@ fn hash_vfx_request(stack: &VfxStack, t_ms: i32, res: u32) -> u64 {
     h.finish()
 }
 
-/// Thread-safe LRU-cached VFX frame evaluator (drastically speeds up repeated renders/scrubbing/multi-object sharing).
+/// Thread-safe byte-budgeted LRU VFX frame evaluator (default cap 32 MB, avoids 1 GB spikes at 1024px).
 pub fn evaluate_vfx_frame_cached(stack: &VfxStack, t: f32, res: u32) -> Arc<VfxFrame> {
-    static CACHE: OnceLock<Mutex<Vec<(u64, Arc<VfxFrame>)>>> = OnceLock::new();
+    struct VfxLru {
+        entries: Vec<(u64, Arc<VfxFrame>, usize)>,
+        total_bytes: usize,
+        max_bytes: usize,
+    }
+    static CACHE: OnceLock<Mutex<VfxLru>> = OnceLock::new();
     let t_ms = (t * 1000.0).round() as i32;
     let key = hash_vfx_request(stack, t_ms, res);
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(64)));
+    let cache = CACHE.get_or_init(|| {
+        let mb = std::env::var("MESHFORGE_VFX_CACHE_MB")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(32)
+            .clamp(4, 256);
+        Mutex::new(VfxLru {
+            entries: Vec::with_capacity(32),
+            total_bytes: 0,
+            max_bytes: mb * 1024 * 1024,
+        })
+    });
     if let Ok(mut guard) = cache.lock() {
-        if let Some(pos) = guard.iter().position(|(k, _)| *k == key) {
-            let entry = guard.remove(pos);
+        if let Some(pos) = guard.entries.iter().position(|(k, _, _)| *k == key) {
+            let entry = guard.entries.remove(pos);
             let arc = Arc::clone(&entry.1);
-            guard.push(entry);
+            guard.entries.push(entry);
             return arc;
         }
     }
     let arc = Arc::new(evaluate_vfx_frame(stack, t, res));
+    let bytes = arc.rgba.len() + arc.hdr_emissive.len() * std::mem::size_of::<[f32; 3]>();
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= 64 {
-            guard.drain(0..16);
+        while !guard.entries.is_empty() && (guard.entries.len() >= 48 || guard.total_bytes + bytes > guard.max_bytes) {
+            let removed = guard.entries.remove(0);
+            guard.total_bytes = guard.total_bytes.saturating_sub(removed.2);
         }
-        guard.push((key, Arc::clone(&arc)));
+        if bytes <= guard.max_bytes {
+            guard.total_bytes += bytes;
+            guard.entries.push((key, Arc::clone(&arc), bytes));
+        }
     }
     arc
 }

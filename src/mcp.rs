@@ -2117,10 +2117,20 @@ fn post_ai_activity_best_effort(addr: &str, status: &str, tool: &str, summary: &
 }
 
 fn probe_live_studio_addr() -> Option<String> {
+    // Headless-first: never stall 35ms per RPC line probing 127.0.0.1:3131 unless explicitly opted in.
     if std::env::var("MESHFORGE_NO_AUTOLIVE").is_ok() {
         return None;
     }
-    let candidate = std::env::var("MESHFORGE_LIVE").unwrap_or_else(|_| "127.0.0.1:3131".into());
+    let candidate = match std::env::var("MESHFORGE_LIVE") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => {
+            if std::env::var("MESHFORGE_AUTOLIVE").ok().as_deref() == Some("1") {
+                "127.0.0.1:3131".into()
+            } else {
+                return None;
+            }
+        }
+    };
     let clean = candidate.trim_start_matches("http://").trim_end_matches('/').to_string();
     let sock = clean.to_socket_addrs().ok()?.next()?;
     if TcpStream::connect_timeout(&sock, Duration::from_millis(35)).is_ok() {
