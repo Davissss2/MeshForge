@@ -152,11 +152,11 @@ pub(super) fn shade_opaque_strip(
                 if aov != AovMode::Beauty {
                     hdr_chunk[lidx] = match aov {
                         AovMode::Normal => [0.5, 0.5, 1.0],
-                        AovMode::Depth => [0.0, 0.0, 0.0],
-                        AovMode::Clay | AovMode::Wireframe => [0.08, 0.085, 0.10],
+                        AovMode::Depth | AovMode::IdMask => [0.0, 0.0, 0.0],
+                        AovMode::Clay | AovMode::Wireframe | AovMode::Skeleton => [0.08, 0.085, 0.10],
                         _ => [0.05, 0.055, 0.07],
                     };
-                    fl_chunk[lidx] = if matches!(aov, AovMode::Clay) { 0 } else { 1 };
+                    fl_chunk[lidx] = if matches!(aov, AovMode::Clay | AovMode::Skeleton) { 0 } else { 1 };
                     continue;
                 }
                 // Backdrop + Reflective Shadow-Catcher Floor (never wasted under opaque geometry!)
@@ -467,7 +467,17 @@ pub(super) fn shade_opaque_strip(
                         fl_chunk[lidx] = 3;
                         continue;
                     }
-                    AovMode::Clay | AovMode::Wireframe => {
+                    AovMode::IdMask => {
+                        // Deterministic high-contrast Cryptomatte-style flat object ID color
+                        let h = tri.obj_idx.wrapping_mul(2654435761) ^ 0x9E37_79B9;
+                        let r = (((h >> 0) & 0xFF) as f32 / 255.0) * 0.78 + 0.18;
+                        let g = (((h >> 8) & 0xFF) as f32 / 255.0) * 0.78 + 0.18;
+                        let b = (((h >> 16) & 0xFF) as f32 / 255.0) * 0.78 + 0.18;
+                        hdr_chunk[lidx] = [r, g, b];
+                        fl_chunk[lidx] = 3;
+                        continue;
+                    }
+                    AovMode::Clay | AovMode::Wireframe | AovMode::Skeleton => {
                         let ndl = nv.dot(key_dir).max(0.0);
                         let ndv_c = nv.dot(view_dir).max(0.0);
                         let hemi = 0.24 + 0.22 * (nv.y * 0.5 + 0.5);

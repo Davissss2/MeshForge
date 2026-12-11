@@ -1,4 +1,5 @@
-pub mod env;
+pub mod diag_overlay;
+mod env;
 mod gif;
 mod post;
 pub mod qa_diff;
@@ -25,6 +26,8 @@ pub enum AovMode {
     Clay,
     Winding,
     Overdraw,
+    IdMask,
+    Skeleton,
 }
 
 impl AovMode {
@@ -40,6 +43,8 @@ impl AovMode {
             "clay" | "matcap" | "sculpt" => Some(Self::Clay),
             "winding" | "backface" | "face" => Some(Self::Winding),
             "overdraw" | "heat" => Some(Self::Overdraw),
+            "id" | "mask" | "id_mask" | "cryptomatte" => Some(Self::IdMask),
+            "skeleton" | "rig" | "bones" | "xray" => Some(Self::Skeleton),
             _ => None,
         }
     }
@@ -76,6 +81,7 @@ pub(super) struct PreparedTri {
     pub(super) uv: [[f32; 2]; 3],
     pub(super) vc: [[f32; 4]; 3],
     pub(super) mat_idx: usize,
+    pub(super) obj_idx: u32,
     pub(super) is_outline: bool,
     pub(super) is_backface: bool,
 }
@@ -955,14 +961,18 @@ fn render_aov_rgba_from_scene(
     }
     let out_w = width.clamp(64, 3840) as usize;
     let out_h = height.clamp(64, 2160) as usize;
-    let scale = if ssaa && out_w <= 1600 && !matches!(mode, AovMode::Overdraw) { 2 } else { 1 };
+    let scale = if ssaa && out_w <= 1600 && !matches!(mode, AovMode::Overdraw | AovMode::IdMask) { 2 } else { 1 };
     let rw = out_w * scale;
     let rh = out_h * scale;
     let (mut hdr, _em_buf, depth, flags) = render_hdr_from_scene_aov(engine, scene, rw, rh, eye, target, fov, mode);
-    if mode == AovMode::Clay {
+    if matches!(mode, AovMode::Clay | AovMode::Skeleton) {
         apply_ssao(&mut hdr, &depth, &flags, rw, rh);
     }
-    resolve_hdr_to_rgba(&hdr, &flags, out_w, out_h, scale, false, scene.tonemap)
+    let mut rgba = resolve_hdr_to_rgba(&hdr, &flags, out_w, out_h, scale, false, scene.tonemap);
+    if mode == AovMode::Skeleton {
+        diag_overlay::draw_skeleton_overlay_rgba(engine, &mut rgba, out_w, out_h, eye, target, fov);
+    }
+    rgba
 }
 
 pub fn render_aov_png(engine: &SceneEngine, w: u32, h: u32, mode: AovMode) -> Vec<u8> {

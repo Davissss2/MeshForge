@@ -3179,3 +3179,118 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         assert!(!fixes.is_empty(), "autofix_ui_spec must clamp off-canvas/safe-area violations");
         assert!(ui_spec.layers.iter().all(|l| l.x >= 0 && l.y >= 0), "autofixed layers must stay on-canvas");
     }
+
+    #[test]
+    fn test_ai_parity_bvh_lipsync_space_driver_query_aov() {
+        // 1. Native BVH mocap import + auto-retarget to humanoid rig
+        let sample_bvh = "\
+HIERARCHY
+ROOT Hips
+{
+  OFFSET 0.0 95.0 0.0
+  CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation
+  JOINT Spine
+  {
+    OFFSET 0.0 15.0 0.0
+    CHANNELS 3 Zrotation Xrotation Yrotation
+    JOINT RightArm
+    {
+      OFFSET -18.0 25.0 0.0
+      CHANNELS 3 Zrotation Xrotation Yrotation
+      End Site
+      {
+        OFFSET -25.0 0.0 0.0
+      }
+    }
+  }
+}
+MOTION
+Frames: 3
+Frame Time: 0.1
+0.0 95.0 0.0 0.0 0.0 0.0  0.0 5.0 0.0  0.0 -30.0 0.0
+0.0 98.0 5.0 0.0 0.0 10.0  0.0 15.0 0.0  0.0 -80.0 10.0
+0.0 95.0 10.0 0.0 0.0 0.0  0.0 5.0 0.0  0.0 -30.0 0.0
+";
+        let bvh_path = std::env::temp_dir().join("mf_test_mocap.bvh");
+        std::fs::write(&bvh_path, sample_bvh).unwrap();
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(&format!(
+            "rig hero humanoid h=1.8; import_bvh hero mocap_walk \"{}\" scale=auto fps=30 simplify=0",
+            bvh_path.to_string_lossy().replace('\\', "/")
+        ));
+        let _ = std::fs::remove_file(&bvh_path);
+        assert!(rep.ok, "import_bvh failed: {:?}", rep.errors);
+        let clip = eng.state.clips.get("mocap_walk").expect("mocap_walk clip missing");
+        assert!(clip.tracks.len() >= 3, "expected >=3 mapped BVH tracks, got {}", clip.tracks.len());
+
+        // 2. Text-to-ARKit15 lipsync (auto-installs ARKit15 + timed visemes & blinks)
+        let rep_ls = eng.exec("sphere head 0.3,16,12 @0,1.6,0; lipsync head talk_clip \"Hola guerrero!\" t0=0 dur=1.6 blink=1");
+        assert!(rep_ls.ok, "lipsync failed: {:?}", rep_ls.errors);
+        let head = eng.state.objects.iter().find(|o| o.id == "head").unwrap();
+        assert!(head.morphs.len() >= 15, "lipsync must auto-install arkit15 morphs");
+        let talk = eng.state.clips.get("talk_clip").unwrap();
+        assert!(talk.tracks.iter().any(|t| t.target == "head" && t.prop == "morph:jaw_open" && t.keys.len() >= 4));
+        assert!(talk.tracks.iter().any(|t| t.target == "head" && t.prop == "morph:blink_l"));
+
+        // 3. Space switching (keep=1 preserves exact world position at switch time)
+        let mut sw_eng = SceneEngine::empty();
+        let rep_sw = sw_eng.exec(
+            "rig hero humanoid h=1.8; box sword 0.1,0.8,0.1 @1.2,0.9,0.4; \
+             clip grab dur=1.0; kf hero 0.0 arm_r=0,0,0; kf hero 1.0 arm_r=-90,0,0; \
+             space_switch sword 0.4 hero:hand_r keep=1"
+        );
+        assert!(rep_sw.ok, "space_switch failed: {:?}", rep_sw.errors);
+        let before_pos = sw_eng.world_matrix_at("sword", 0.39).transform_point(crate::math::Vec3::ZERO);
+        let at_pos = sw_eng.world_matrix_at("sword", 0.40).transform_point(crate::math::Vec3::ZERO);
+        assert!((at_pos - before_pos).len() < 0.03, "space_switch keep=1 popped: {:?} vs {:?}", before_pos, at_pos);
+        let later_pos = sw_eng.world_matrix_at("sword", 1.0).transform_point(crate::math::Vec3::ZERO);
+        assert!((later_pos - at_pos).len() > 0.1, "sword must follow animated hand_r after space switch");
+
+        // 4. Bone-driven corrective morph driver
+        let mut drv_eng = SceneEngine::empty();
+        let rep_drv = drv_eng.exec(
+            "rig hero humanoid h=1.8; sphere bicep 0.25,12,10 @0.3,1.2,0; \
+             morph bicep bulge inflate 0.35; \
+             clip flex dur=1.0; kf hero 0.0 arm_r=0,0,0; kf hero 1.0 arm_r=90,0,0; \
+             driver bicep morph:bulge from hero:upper_arm_r rx min=0 max=90 w0=0 w1=1"
+        );
+        assert!(rep_drv.ok, "driver failed: {:?}", rep_drv.errors);
+        let m0 = drv_eng.build_all_meshes_at(0.0)[0].1.positions.clone();
+        let m1 = drv_eng.build_all_meshes_at(1.0)[0].1.positions.clone();
+        let max_d = m0.iter().zip(m1.iter())
+            .map(|(a, b)| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt())
+            .fold(0.0f32, f32::max);
+        assert!(max_d > 0.01, "bone driver must deform bicep morph at t=1.0, max_d={}", max_d);
+
+        // 5. Spatial Query engine (ray, clearance, contacts, bones, stats, lint) + MCP
+        let mut q_eng = SceneEngine::empty();
+        q_eng.exec("rig hero humanoid h=1.8; box a 1,1,1 @0,0.5,0; box b 1,1,1 @0.8,0.5,0");
+        let ray = q_eng.spatial_query_json("ray", &["0,0.5,5".into(), "0,0,-1".into()]).unwrap();
+        assert_eq!(ray["hit"], true);
+        assert_eq!(ray["object"], "a");
+        let clr = q_eng.spatial_query_json("clearance", &["a".into(), "b".into()]).unwrap();
+        assert_eq!(clr["aabb_overlap"], true);
+        let cnt = q_eng.spatial_query_json("contacts", &["all".into()]).unwrap();
+        assert!(!cnt["pair_contacts"].as_array().unwrap().is_empty());
+        assert!(!cnt["floor_contacts"].as_array().unwrap().is_empty());
+        let bones = q_eng.spatial_query_json("bones", &["hero".into()]).unwrap();
+        assert!(bones["bone_count"].as_u64().unwrap() >= 10);
+        let stats = q_eng.spatial_query_json("stats", &["all".into()]).unwrap();
+        assert_eq!(stats["total_objects"], 2);
+        let lint_bad = q_eng.lint_dsl_json("box x 1,1,1; nonexistent_cmd foo");
+        assert_eq!(lint_bad["ok"], false);
+        assert_eq!(q_eng.state.objects.len(), 2, "lint must not mutate live scene");
+
+        let rpc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 4001, "method": "tools/call",
+            "params": { "name": "spatial_query", "arguments": { "kind": "clearance", "args": ["a", "b"] } }
+        });
+        let rpc_resp = crate::mcp::handle_rpc_line(&mut q_eng, None, &rpc.to_string()).unwrap();
+        assert!(!rpc_resp["result"]["isError"].as_bool().unwrap_or(false));
+
+        // 6. Diagnostic AOV modes: IdMask + Skeleton X-ray
+        let id_png = crate::render::render_aov_png(&q_eng, 160, 120, crate::render::AovMode::IdMask);
+        assert!(id_png.len() > 64 && &id_png[0..4] == b"\x89PNG");
+        let sk_png = crate::render::render_aov_png(&q_eng, 160, 120, crate::render::AovMode::Skeleton);
+        assert!(sk_png.len() > 64 && &sk_png[0..4] == b"\x89PNG");
+    }

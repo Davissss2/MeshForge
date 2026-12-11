@@ -148,7 +148,8 @@ pub(super) fn render_hdr_from_scene_aov(
     let hf = h as f32;
     const NEAR_W: f32 = 0.1001;
 
-    for obj in &scene.objs {
+    for (oi, obj) in scene.objs.iter().enumerate() {
+        let obj_idx = oi as u32;
         let mat_idx = obj.mat_idx;
         let is_fx = obj.is_fx && aov == AovMode::Beauty;
         let orig_cull = obj.cull_mode;
@@ -206,7 +207,7 @@ pub(super) fn render_hdr_from_scene_aov(
             let prepared = PreparedTri {
                 sx, sy, sz, inv_w, inv_area: 1.0 / area,
                 min_x, max_x, min_y, max_y,
-                wp, wn, wt, uv, vc, mat_idx,
+                wp, wn, wt, uv, vc, mat_idx, obj_idx,
                 is_outline: false,
                 is_backface,
             };
@@ -358,7 +359,7 @@ pub(super) fn render_hdr_from_scene_aov(
                     inv_w: [iw0, iw1, iw2], inv_area: 1.0 / area,
                     min_x, max_x, min_y, max_y,
                     wp: [op0, op1, op2], wn: [n0, n1, n2], wt: Vec3::new(1.0, 0.0, 0.0),
-                    uv: [[0.0; 2]; 3], vc: [[1.0; 4]; 3], mat_idx, is_outline: true, is_backface: true,
+                    uv: [[0.0; 2]; 3], vc: [[1.0; 4]; 3], mat_idx, obj_idx, is_outline: true, is_backface: true,
                 });
             }
         }
