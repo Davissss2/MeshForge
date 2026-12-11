@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::textures::hex_to_rgb_f32;
 use super::engine_export::grid_start_y;
+use super::font::rich_to_roblox_richtext;
 use super::roblox_runtime::build_ui_animator_luau;
 use super::types::{UiGridSpec, UiLayer};
 
@@ -337,6 +338,7 @@ fn emit_luau_node(
     } else {
         "nil".to_string()
     };
+    let (rich_txt, _) = rich_to_roblox_richtext(&l.text);
 
     out.push_str(&format!("{}do\n", indent));
     let sub_ind = format!("{}  ", indent);
@@ -516,7 +518,7 @@ fn emit_luau_node(
             if !l.text.is_empty() {
                 out.push_str(&format!(
                     "{ind}mkLabel(\"Label\", {var}, 0.50, 0.50, 0.90, 0.72, {z2}, {txt}, {fg}, {sc}, Enum.TextXAlignment.Left, {fpx})\n",
-                    ind = sub_ind, var = var, z2 = z + 1, txt = luau_str(&l.text),
+                    ind = sub_ind, var = var, z2 = z + 1, txt = luau_str(&rich_txt),
                     fg = luau_c3(&l.fg, &spec.theme.badge_fg), sc = luau_c3(stroke_hex, "#2c150b"),
                     fpx = font_px_arg,
                 ));
@@ -542,7 +544,7 @@ fn emit_luau_node(
                 "{ind}mkBtn({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {top}, {bot}, {brd}, {shc}, {rad:.4}, {st:.4}, {rb}, {an}, {img}, {fg}, {fpx})\n",
                 ind = sub_ind, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z,
-                txt = luau_str(&l.text), top = luau_c3(&l.bg_top, "#ffe033"), bot = luau_c3(&l.bg_bot, "#ef8608"),
+                txt = luau_str(&rich_txt), top = luau_c3(&l.bg_top, "#ffe033"), bot = luau_c3(&l.bg_bot, "#ef8608"),
                 brd = luau_c3(stroke_hex, "#2c150b"), shc = shadow_c3,
                 rad = rad_s, st = st_s, rb = if is_rb { "true" } else { "false" },
                 an = luau_str(&l.anim), img = luau_str(img_url), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg,
@@ -554,7 +556,7 @@ fn emit_luau_node(
                 ind = sub_ind, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, pct = l.value.clamp(0.0, 1.0),
                 acc = luau_c3(&l.accent, "#22d3ee"), brd = luau_c3(stroke_hex, "#2c150b"),
-                rad = rad_s, st = st_s, txt = luau_str(&l.text), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg,
+                rad = rad_s, st = st_s, txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg,
             ));
         }
         "text" | "badge" => {
@@ -569,7 +571,7 @@ fn emit_luau_node(
                 "{ind}mkTxt({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {fg}, {outc}, Enum.TextXAlignment.{al}, {ib}, {top}, {bot}, {rad:.4}, {st:.4}, {an}, {img}, {fpx})\n",
                 ind = sub_ind, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z,
-                txt = luau_str(&l.text), fg = luau_c3(&l.fg, "#ffffff"),
+                txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"),
                 outc = luau_c3(if l.accent.is_empty() { stroke_hex } else { &l.accent }, "#2c150b"),
                 al = al, ib = if is_badge { "true" } else { "false" },
                 top = luau_c3(&l.bg_top, "#ffb830"), bot = luau_c3(&l.bg_bot, "#d97706"),
@@ -1137,6 +1139,7 @@ end
             r#"local function mkLabel(name: string, parent: Instance, cx: number, cy: number, w: number, h: number, z: number, txt: string, fg: Color3, sc: Color3, al: Enum.TextXAlignment, fontPx: number?)
     local l = makeEl("TextLabel", name, parent, cx, cy, w, h, z, false)
     l.BackgroundTransparency = 1; l.Text = txt; l.FontFace = THEME_FONT; l.TextColor3 = fg; l.TextXAlignment = al
+    if string.find(txt, "<font ", 1, true) then l.RichText = true end
     if fontPx and fontPx > 0 then l.TextScaled = false; l.TextSize = fontPx else l.TextScaled = true; addTextLimit(l, 8, 48) end
     addTextStroke(l, fg, sc, 0.04)
     return l
@@ -1172,6 +1175,7 @@ end
             r#"local function mkTxt(nm, p, cx, cy, w, h, z, txt, fg, outc, al, isB, c1, c2, rad, st, an, img, fontPx)
     local t = makeEl("TextLabel", nm, p, cx, cy, w, h, z, false)
     t.BackgroundTransparency = isB and 0 or 1; t.Text = txt; t.FontFace = THEME_FONT; t.TextColor3 = fg; t.TextXAlignment = al
+    if string.find(txt, "<font ", 1, true) then t.RichText = true end
     if fontPx and fontPx > 0 then t.TextScaled = false; t.TextSize = fontPx else t.TextScaled = true; addTextLimit(t, 8, 52) end
     addTextStroke(t, fg, outc, 0.04)
     if isB then

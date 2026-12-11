@@ -48,8 +48,10 @@ pub enum SdfShape {
 pub enum SdfOp {
     Union,
     SmoothUnion(f32),
+    ChamferUnion(f32),
     Sub,
     SmoothSub(f32),
+    ChamferSub(f32),
     Inter,
     SmoothInter(f32),
 }
@@ -65,6 +67,7 @@ pub struct SdfNode {
     pub rep_spacing: [f32; 3],
     pub polar_n: u32,
     pub polar_axis: u8,
+    pub onion: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -94,6 +97,16 @@ fn smax(a: f32, b: f32, k: f32) -> f32 {
     -smin_with_h(-a, -b, k).0
 }
 
+#[inline]
+fn chamfer_union(a: f32, b: f32, r: f32) -> f32 {
+    a.min(b).min((a - r + b) * std::f32::consts::FRAC_1_SQRT_2)
+}
+
+#[inline]
+fn chamfer_sub(a: f32, b: f32, r: f32) -> f32 {
+    a.max(-b).max((a + r - b) * std::f32::consts::FRAC_1_SQRT_2)
+}
+
 #[derive(Clone, Copy)]
 enum CompiledShape {
     Sphere { c: Vec3, r: f32 },
@@ -118,6 +131,7 @@ struct CompiledNode {
     rep_spacing: [f32; 3],
     polar_n: u32,
     polar_axis: u8,
+    onion: f32,
     has_rot: bool,
     pivot: Vec3,
     inv_rot: [f32; 9],
@@ -232,6 +246,11 @@ fn compile_nodes(nodes: &[SdfNode]) -> Vec<CompiledNode> {
                 bmin.z -= s; bmax.z += s;
             }
         }
+        if n.onion > 1e-5 {
+            let o = n.onion;
+            bmin = bmin - Vec3::new(o, o, o);
+            bmax = bmax + Vec3::new(o, o, o);
+        }
         let shape = match n.shape {
             SdfShape::Sphere { c, r } => CompiledShape::Sphere { c, r },
             SdfShape::Ellipsoid { c, r } => CompiledShape::Ellipsoid {
@@ -265,7 +284,7 @@ fn compile_nodes(nodes: &[SdfNode]) -> Vec<CompiledNode> {
         CompiledNode {
             op: n.op, shape, sym: n.sym,
             has_rep, rep_count: n.rep_count, rep_spacing: n.rep_spacing,
-            polar_n: n.polar_n, polar_axis: n.polar_axis,
+            polar_n: n.polar_n, polar_axis: n.polar_axis, onion: n.onion,
             has_rot, pivot, inv_rot, bmin, bmax, unbounded,
             color: n.color.unwrap_or([1.0, 1.0, 1.0]),
             has_color: n.color.is_some(),
@@ -461,21 +480,24 @@ fn eval_sdf(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> f32 {
                 SdfOp::Union => {
                     if d > 0.0 && aabb_dist_sq(p, n.bmin, n.bmax) >= d * d { continue; }
                 }
-                SdfOp::SmoothUnion(k) => {
+                SdfOp::SmoothUnion(k) | SdfOp::ChamferUnion(k) => {
                     let lim = d + k;
                     if lim > 0.0 && aabb_dist_sq(p, n.bmin, n.bmax) >= lim * lim { continue; }
                 }
                 SdfOp::Sub => {
                     if aabb_dist_sq(p, n.bmin, n.bmax) > 0.0 && d >= 0.0 { continue; }
                 }
-                SdfOp::SmoothSub(k) => {
+                SdfOp::SmoothSub(k) | SdfOp::ChamferSub(k) => {
                     if d > k && aabb_dist_sq(p, n.bmin, n.bmax) > k * k { continue; }
                 }
                 SdfOp::Inter | SdfOp::SmoothInter(_) => {}
             }
         }
         let q = apply_node_domain(p, n);
-        let dn = eval_compiled_shape(q, &n.shape);
+        let mut dn = eval_compiled_shape(q, &n.shape);
+        if n.onion > 1e-5 {
+            dn = dn.abs() - n.onion;
+        }
         if i == 0 {
             d = dn;
             continue;
@@ -483,8 +505,10 @@ fn eval_sdf(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> f32 {
         d = match n.op {
             SdfOp::Union => d.min(dn),
             SdfOp::SmoothUnion(k) => smin_with_h(d, dn, k).0,
+            SdfOp::ChamferUnion(k) => chamfer_union(d, dn, k),
             SdfOp::Sub => d.max(-dn),
             SdfOp::SmoothSub(k) => smax(d, -dn, k),
+            SdfOp::ChamferSub(k) => chamfer_sub(d, dn, k),
             SdfOp::Inter => d.max(dn),
             SdfOp::SmoothInter(k) => smax(d, dn, k),
         };
@@ -509,14 +533,17 @@ fn eval_sdf_color(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> [f32; 3
         if i > 0 && !n.unbounded {
             match n.op {
                 SdfOp::Union if d > 0.0 && aabb_dist_sq(p, n.bmin, n.bmax) >= d * d => continue,
-                SdfOp::SmoothUnion(k) if d + k > 0.0 && aabb_dist_sq(p, n.bmin, n.bmax) >= (d + k) * (d + k) => continue,
+                SdfOp::SmoothUnion(k) | SdfOp::ChamferUnion(k) if d + k > 0.0 && aabb_dist_sq(p, n.bmin, n.bmax) >= (d + k) * (d + k) => continue,
                 SdfOp::Sub if aabb_dist_sq(p, n.bmin, n.bmax) > 0.0 && d >= 0.0 => continue,
-                SdfOp::SmoothSub(k) if d > k && aabb_dist_sq(p, n.bmin, n.bmax) > k * k => continue,
+                SdfOp::SmoothSub(k) | SdfOp::ChamferSub(k) if d > k && aabb_dist_sq(p, n.bmin, n.bmax) > k * k => continue,
                 _ => {}
             }
         }
         let q = apply_node_domain(p, n);
-        let dn = eval_compiled_shape(q, &n.shape);
+        let mut dn = eval_compiled_shape(q, &n.shape);
+        if n.onion > 1e-5 {
+            dn = dn.abs() - n.onion;
+        }
         let nc = if n.has_color { n.color } else { col };
         if i == 0 {
             d = dn;
@@ -538,12 +565,34 @@ fn eval_sdf_color(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> [f32; 3
                     ];
                 }
             }
+            SdfOp::ChamferUnion(k) => {
+                let w = ((d - dn) / k.max(1e-5) * 0.5 + 0.5).clamp(0.0, 1.0);
+                d = chamfer_union(d, dn, k);
+                if n.has_color {
+                    col = [
+                        col[0] + (nc[0] - col[0]) * w,
+                        col[1] + (nc[1] - col[1]) * w,
+                        col[2] + (nc[2] - col[2]) * w,
+                    ];
+                }
+            }
             SdfOp::Sub => {
                 if -dn > d { d = -dn; if n.has_color { col = nc; } }
             }
             SdfOp::SmoothSub(k) => {
                 let (_, w) = smin_with_h(-d, dn, k);
                 d = smax(d, -dn, k);
+                if n.has_color {
+                    col = [
+                        col[0] + (nc[0] - col[0]) * w,
+                        col[1] + (nc[1] - col[1]) * w,
+                        col[2] + (nc[2] - col[2]) * w,
+                    ];
+                }
+            }
+            SdfOp::ChamferSub(k) => {
+                let w = ((-dn - d) / k.max(1e-5) * 0.5 + 0.5).clamp(0.0, 1.0);
+                d = chamfer_sub(d, dn, k);
                 if n.has_color {
                     col = [
                         col[0] + (nc[0] - col[0]) * w,
@@ -670,6 +719,13 @@ fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
             g_cfg.shell = rest.trim().parse::<f32>().unwrap_or(0.04).clamp(0.0, 0.5);
             continue;
         }
+        // Standalone `onion:t` hollows the composed SDF; `onion:t:<shape>` is handled per-node below
+        if let Some(rest) = sl.strip_prefix("onion:").or_else(|| sl.strip_prefix("onion=")) {
+            if !rest.contains(':') {
+                g_cfg.shell = rest.trim().parse::<f32>().unwrap_or(0.04).clamp(0.0, 0.5);
+                continue;
+            }
+        }
         if let Some(rest) = sl.strip_prefix("twist:").or_else(|| sl.strip_prefix("twist=")) {
             g_cfg.twist_rad = rest.trim().parse::<f32>().unwrap_or(0.0).to_radians();
             continue;
@@ -684,7 +740,17 @@ fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
         }
 
         let mut op = SdfOp::SmoothUnion(0.15);
-        if let Some(rest) = s.strip_prefix("s+") {
+        if s.len() >= 8 && s[..8].eq_ignore_ascii_case("chamfer+") {
+            if let Some((k_s, tail)) = s[8..].split_once(':') {
+                op = SdfOp::ChamferUnion(k_s.trim().parse::<f32>().unwrap_or(0.10).max(0.001));
+                s = tail;
+            }
+        } else if s.len() >= 8 && s[..8].eq_ignore_ascii_case("chamfer-") {
+            if let Some((k_s, tail)) = s[8..].split_once(':') {
+                op = SdfOp::ChamferSub(k_s.trim().parse::<f32>().unwrap_or(0.10).max(0.001));
+                s = tail;
+            }
+        } else if let Some(rest) = s.strip_prefix("s+") {
             if let Some((k_s, tail)) = rest.split_once(':') {
                 op = SdfOp::SmoothUnion(k_s.parse().unwrap_or(0.15));
                 s = tail;
@@ -708,6 +774,15 @@ fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
         } else if let Some(rest) = s.strip_prefix("&:") {
             op = SdfOp::Inter;
             s = rest;
+        }
+
+        // Optional per-node hollow shell wrapper `onion:t:<shape>`
+        let mut node_onion = 0.0f32;
+        if s.len() >= 6 && s[..6].eq_ignore_ascii_case("onion:") {
+            if let Some((t_s, tail)) = s[6..].split_once(':') {
+                node_onion = t_s.trim().parse::<f32>().unwrap_or(0.04).clamp(0.0, 0.5);
+                s = tail;
+            }
         }
 
         // Optional per-node `#hex` color suffix
@@ -755,6 +830,7 @@ fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
                     rep_spacing: active_rep_spacing,
                     polar_n: active_polar_n,
                     polar_axis: active_polar_axis,
+                    onion: node_onion,
                 });
             }
             continue;
@@ -810,6 +886,7 @@ fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
             rep_spacing: active_rep_spacing,
             polar_n: active_polar_n,
             polar_axis: active_polar_axis,
+            onion: node_onion,
         });
     }
     (nodes, g_cfg)
@@ -824,7 +901,7 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
     let mut bmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
     let mut bmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
     for n in &nodes {
-        if !n.unbounded && !matches!(n.op, SdfOp::Sub | SdfOp::SmoothSub(_)) {
+        if !n.unbounded && !matches!(n.op, SdfOp::Sub | SdfOp::SmoothSub(_) | SdfOp::ChamferSub(_)) {
             bmin = bmin.min(n.bmin);
             bmax = bmax.max(n.bmax);
         }

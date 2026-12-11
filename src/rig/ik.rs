@@ -7,6 +7,54 @@ use crate::math::{
 };
 use super::{mat4_extract_scale, BoneTrackCache, IkConstraint, RigDef, RigTopo};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JointLimitKind {
+    Knee,
+    Elbow,
+    SpineTailCone,
+    Free,
+}
+
+fn contains_ci(haystack: &str, needle: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.is_empty() || nb.len() > hb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+fn classify_joint_limit(mid_name: &str, end_name: &str) -> JointLimitKind {
+    let is_knee = contains_ci(mid_name, "shin")
+        || contains_ci(mid_name, "calf")
+        || contains_ci(mid_name, "knee")
+        || contains_ci(mid_name, "lower_leg")
+        || contains_ci(mid_name, "lowerleg")
+        || contains_ci(end_name, "foot")
+        || contains_ci(end_name, "ankle");
+    if is_knee {
+        return JointLimitKind::Knee;
+    }
+    let is_elbow = contains_ci(mid_name, "forearm")
+        || contains_ci(mid_name, "elbow")
+        || contains_ci(mid_name, "lower_arm")
+        || contains_ci(mid_name, "lowerarm")
+        || contains_ci(end_name, "hand")
+        || contains_ci(end_name, "wrist");
+    if is_elbow {
+        return JointLimitKind::Elbow;
+    }
+    if contains_ci(mid_name, "spine")
+        || contains_ci(mid_name, "neck")
+        || contains_ci(mid_name, "tail")
+        || contains_ci(mid_name, "wing")
+        || contains_ci(mid_name, "seg_")
+    {
+        return JointLimitKind::SpineTailCone;
+    }
+    JointLimitKind::Free
+}
+
 /// Compute default natural pole vector for a limb if none is supplied (knees bend +Z, elbows bend -Z).
 fn default_pole_for(end_bone_name: &str, root_pos: Vec3, end_pos: Vec3) -> Vec3 {
     let low = end_bone_name.to_lowercase();
@@ -50,11 +98,26 @@ pub(crate) fn apply_world_two_bone_ik(
         return;
     }
 
-    // Soft-extension clamping (prevents knee/elbow popping near 100% stretch)
+    // Soft-extension & anatomical hinge clamping (prevents knee/elbow backward hyper-extension & folding collapse)
+    let joint_kind = classify_joint_limit(&rig.bones[mid_idx].name, &rig.bones[end_idx].name);
     let to_tgt = target_world - a_pos;
     let raw_d = to_tgt.len().max(1e-4);
-    let max_reach = (l1 + l2) * 0.996;
-    let min_reach = (l1 - l2).abs().max(0.02);
+    let (min_reach, max_reach) = match joint_kind {
+        JointLimitKind::Knee | JointLimitKind::Elbow => {
+            let min_bend = 3.0f32.to_radians();
+            let max_bend = if joint_kind == JointLimitKind::Knee { 148.0f32 } else { 145.0f32 }.to_radians();
+            let hinge_max = (l1 * l1 + l2 * l2 + 2.0 * l1 * l2 * min_bend.cos())
+                .max(1e-4)
+                .sqrt()
+                .min((l1 + l2) * 0.996);
+            let hinge_min = (l1 * l1 + l2 * l2 + 2.0 * l1 * l2 * max_bend.cos())
+                .max(0.0004)
+                .sqrt()
+                .max((l1 - l2).abs().max(0.02));
+            (hinge_min.min(hinge_max), hinge_max)
+        }
+        _ => ((l1 - l2).abs().max(0.02), (l1 + l2) * 0.996),
+    };
     let d = raw_d.clamp(min_reach, max_reach);
     let dir = to_tgt / raw_d;
 
@@ -62,11 +125,12 @@ pub(crate) fn apply_world_two_bone_ik(
     let cos_alpha = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
     let sin_alpha = (1.0 - cos_alpha * cos_alpha).max(0.0).sqrt();
 
-    // Determine bend plane normal from pole vector
-    let pole = pole_world.unwrap_or_else(|| default_pole_for(&rig.bones[end_idx].name, a_pos, c_pos));
+    // Determine bend plane normal from pole vector (with anatomical hinge hemisphere guard)
+    let default_pole = default_pole_for(&rig.bones[end_idx].name, a_pos, c_pos);
+    let pole = pole_world.unwrap_or(default_pole);
     let to_pole = pole - a_pos;
     let proj = to_pole - dir * to_pole.dot(dir);
-    let bend_dir = if proj.len_sq() > 1e-6 {
+    let mut bend_dir = if proj.len_sq() > 1e-6 {
         proj.norm()
     } else {
         let cur_proj = ab - dir * ab.dot(dir);
@@ -77,6 +141,14 @@ pub(crate) fn apply_world_two_bone_ik(
             dir.cross(ortho).norm()
         }
     };
+    // Guard against inverted knee/elbow bend when no explicit pole vector was supplied
+    if pole_world.is_none() && matches!(joint_kind, JointLimitKind::Knee | JointLimitKind::Elbow) {
+        let anat_to_pole = default_pole - a_pos;
+        let anat_proj = anat_to_pole - dir * anat_to_pole.dot(dir);
+        if anat_proj.len_sq() > 1e-6 && bend_dir.dot(anat_proj) < 0.0 {
+            bend_dir = -bend_dir;
+        }
+    }
 
     // Desired world positions of knee/elbow (b_new) and end joint (c_new)
     let b_new = a_pos + dir * (l1 * cos_alpha) + bend_dir * (l1 * sin_alpha);
@@ -160,7 +232,7 @@ pub(crate) fn apply_world_fabrik_ik(
             pts[i + 1] = pts[i] + dir * lens[i];
         }
     } else {
-        for _iter in 0..8 {
+        for _iter in 0..10 {
             // Optional gentle pole pull on mid-joints
             if let Some(pole) = pole_world {
                 for i in 1..(m - 1) {
@@ -173,10 +245,52 @@ pub(crate) fn apply_world_fabrik_ik(
                 let d = (pts[i] - pts[i + 1]).norm();
                 pts[i] = pts[i + 1] + d * lens[i];
             }
-            // Backward reaching (root -> end)
+            // Backward reaching (root -> end) with anatomical hinge & cone joint clamping
             pts[0] = root_pos;
             for i in 0..(m - 1) {
-                let d = (pts[i + 1] - pts[i]).norm();
+                let mut d = (pts[i + 1] - pts[i]).norm();
+                if i >= 1 {
+                    let prev_dir = (pts[i] - pts[i - 1]).norm();
+                    let kind = classify_joint_limit(&rig.bones[chain[i]].name, &rig.bones[chain[i + 1]].name);
+                    match kind {
+                        JointLimitKind::Knee | JointLimitKind::Elbow => {
+                            let pole_p = pole_world.unwrap_or_else(|| {
+                                default_pole_for(&rig.bones[chain[i + 1]].name, pts[i - 1], pts[i + 1])
+                            });
+                            let to_pole = pole_p - pts[i - 1];
+                            let proj = to_pole - prev_dir * to_pole.dot(prev_dir);
+                            if proj.len_sq() > 1e-6 {
+                                let bend_pole = proj.norm();
+                                // Anatomical flexion bends away from the knee/elbow pole vector (-bend_pole)
+                                let cos_a = d.dot(prev_dir);
+                                let sin_a = d.dot(-bend_pole);
+                                let min_b = 3.0f32.to_radians();
+                                let max_b = if kind == JointLimitKind::Knee { 148.0f32 } else { 145.0f32 }.to_radians();
+                                let theta = sin_a.atan2(cos_a).clamp(min_b, max_b);
+                                d = (prev_dir * theta.cos() - bend_pole * theta.sin()).norm();
+                            }
+                        }
+                        JointLimitKind::SpineTailCone | JointLimitKind::Free => {
+                            let max_cone = if kind == JointLimitKind::SpineTailCone {
+                                72.0f32.to_radians()
+                            } else {
+                                95.0f32.to_radians()
+                            };
+                            let dot = prev_dir.dot(d).clamp(-1.0, 1.0);
+                            let max_cos = max_cone.cos();
+                            if dot < max_cos {
+                                let perp = d - prev_dir * dot;
+                                let perp_u = if perp.len_sq() > 1e-8 {
+                                    perp.norm()
+                                } else {
+                                    let fb = if prev_dir.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+                                    prev_dir.cross(fb).norm()
+                                };
+                                d = (prev_dir * max_cos + perp_u * max_cone.sin()).norm();
+                            }
+                        }
+                    }
+                }
                 pts[i + 1] = pts[i] + d * lens[i];
             }
             if (pts[m - 1] - target_world).len() < 1e-3 {

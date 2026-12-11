@@ -14,7 +14,7 @@ impl TexPattern {
             "checker" => Self::Checker,
             "brick" => Self::Brick,
             "bark" => Self::Bark,
-            "foliage" | "leaves" => Self::Foliage,
+            "foliage" | "leaves" | "moss" | "grass" => Self::Foliage,
             "wood" => Self::Wood,
             "marble" => Self::Marble,
             "voronoi" => Self::Voronoi,
@@ -23,10 +23,10 @@ impl TexPattern {
             "rust" => Self::Rust,
             "fabric" => Self::Fabric,
             "stripes" => Self::Stripes,
-            "brushed" => Self::Brushed,
+            "brushed" | "metal" | "steel" | "iron" | "gold" | "brass" | "copper" | "chrome" => Self::Brushed,
             "carbon" => Self::Carbon,
             "tiles" => Self::Tiles,
-            "plaster" => Self::Plaster,
+            "plaster" | "stone" | "rock" | "concrete" | "basalt" | "snow" => Self::Plaster,
             "scales" => Self::Scales,
             "lava" | "magma" => Self::Lava,
             "ice" | "crystal" => Self::Ice,
@@ -347,5 +347,95 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             let tv = clamp01(n1 * 0.86 + micro);
             (tv, tv, clamp01(0.5 + tv * 0.45))
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum LayerMaskKind {
+    Noise,
+    Top,
+    Curv,
+    Edge,
+    Grad,
+}
+
+impl LayerMaskKind {
+    pub(super) fn from_str(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "top" | "up" => Self::Top,
+            "curv" | "curvature" | "cavity" => Self::Curv,
+            "edge" | "wear" | "rim" => Self::Edge,
+            "grad" | "gradient" | "bottom" => Self::Grad,
+            _ => Self::Noise,
+        }
+    }
+}
+
+/// Evaluate procedural blending mask in `[0, 1]` for 1-line layered smart materials (`base+overlay@mask:lo..hi`).
+#[inline]
+pub(super) fn eval_layer_mask(
+    mask: LayerMaskKind,
+    u: f32,
+    v: f32,
+    base_h: f32,
+    scale: f32,
+    seed: i32,
+    lo: f32,
+    hi: f32,
+) -> f32 {
+    let raw = match mask {
+        LayerMaskKind::Noise => {
+            let n1 = fbm(u, v, scale * 1.4, 5, seed + 137);
+            let n2 = tile_noise(u, v, scale * 9.0, seed + 211) * 0.14;
+            clamp01(n1 * 0.90 + n2)
+        }
+        LayerMaskKind::Top => {
+            // Top-facing accumulation (v=0 top -> 1.0) with organic drip breakup
+            let drip = (fbm_xy(u, v, scale * 3.0, scale * 1.4, 4, seed + 173) - 0.5) * 0.34;
+            let fine = (tile_noise(u, v, scale * 10.0, seed + 191) - 0.5) * 0.10;
+            clamp01((1.0 - v) + drip + fine)
+        }
+        LayerMaskKind::Curv => {
+            // Height-driven convexity/crevice proxy modulated by surface micro-detail
+            let low_freq = fbm(u, v, scale * 1.6, 3, seed + 157);
+            let rel = (base_h - 0.5) * 0.85 + (low_freq - 0.5) * 0.35 + 0.5;
+            clamp01(rel)
+        }
+        LayerMaskKind::Edge => {
+            // Edge-wear / chipping mask along panel ridges & tile borders
+            let ex = (u * scale).fract();
+            let ey = (v * scale).fract();
+            let border = 1.0 - (ex.min(1.0 - ex).min(ey).min(1.0 - ey) * 4.5).clamp(0.0, 1.0);
+            let chip = fbm(u, v, scale * 4.0, 4, seed + 223);
+            let ridge = (base_h - 0.5).abs() * 1.5;
+            clamp01(border * 0.55 + ridge * 0.40 + chip * 0.35)
+        }
+        LayerMaskKind::Grad => {
+            let breakup = (fbm(u, v, scale * 2.0, 3, seed + 241) - 0.5) * 0.16;
+            clamp01(v + breakup)
+        }
+    };
+    let a = lo.clamp(0.0, 0.99);
+    let b = hi.clamp(a + 0.01, 1.0);
+    smoothstep(a, b, raw)
+}
+
+/// Sensible PBR default (c1, c2) RGB palettes for named smart-material base/overlay layers.
+pub(super) fn default_pattern_palette(name: &str) -> ([u8; 3], [u8; 3]) {
+    match name.trim().to_lowercase().as_str() {
+        "rust" => ([138, 62, 26], [78, 34, 16]),
+        "moss" | "grass" | "foliage" | "leaves" => ([78, 128, 48], [36, 68, 24]),
+        "snow" => ([242, 246, 252], [204, 218, 232]),
+        "dirt" | "mud" | "grime" => ([92, 68, 46], [48, 36, 24]),
+        "metal" | "steel" | "iron" | "brushed" | "chrome" => ([178, 186, 196], [104, 112, 124]),
+        "gold" | "brass" => ([224, 182, 74], [148, 110, 36]),
+        "copper" => ([198, 112, 74], [122, 64, 42]),
+        "stone" | "rock" | "concrete" | "basalt" | "plaster" | "cobble" => ([142, 140, 134], [82, 80, 76]),
+        "wood" | "bark" => ([152, 104, 62], [86, 54, 30]),
+        "brick" => ([168, 76, 58], [108, 96, 86]),
+        "ice" | "crystal" => ([192, 234, 250], [92, 162, 208]),
+        "lava" | "magma" => ([255, 112, 24], [38, 32, 34]),
+        "carbon" => ([44, 46, 52], [22, 24, 28]),
+        _ => ([180, 180, 180], [90, 90, 90]),
     }
 }

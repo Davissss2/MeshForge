@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::textures::hex_to_rgb_f32;
+use super::font::rich_to_roblox_richtext;
 use super::roblox_runtime::build_ui_animator_luau;
 use super::roblox_script::{
     build_rpath_rect_map, build_spatial_tree, is_modal_spec, layer_corner_scale, layer_stroke_scale,
@@ -71,15 +72,17 @@ fn emit_rbxmx_node(
 
     let mut extra_props = String::new();
     if matches!(cls, "TextButton" | "TextLabel" | "TextBox") {
+        let (rtxt, is_rich) = rich_to_roblox_richtext(&l.text);
+        let rich_xml = if is_rich { "<bool name=\"RichText\">true</bool>" } else { "" };
         if l.font_px > 0.5 {
             extra_props.push_str(&format!(
-                "<string name=\"Text\">{}</string><Color3 name=\"TextColor3\">{}</Color3><bool name=\"TextScaled\">false</bool><float name=\"TextSize\">{:.1}</float>",
-                xml_esc(&l.text), rbx_xml_c3(fg, "#ffffff"), l.font_px.clamp(6.0, 240.0)
+                "<string name=\"Text\">{}</string><Color3 name=\"TextColor3\">{}</Color3>{}<bool name=\"TextScaled\">false</bool><float name=\"TextSize\">{:.1}</float>",
+                xml_esc(&rtxt), rbx_xml_c3(fg, "#ffffff"), rich_xml, l.font_px.clamp(6.0, 240.0)
             ));
         } else {
             extra_props.push_str(&format!(
-                "<string name=\"Text\">{}</string><Color3 name=\"TextColor3\">{}</Color3><bool name=\"TextScaled\">true</bool>",
-                xml_esc(&l.text), rbx_xml_c3(fg, "#ffffff")
+                "<string name=\"Text\">{}</string><Color3 name=\"TextColor3\">{}</Color3>{}<bool name=\"TextScaled\">true</bool>",
+                xml_esc(&rtxt), rbx_xml_c3(fg, "#ffffff"), rich_xml
             ));
         }
     }

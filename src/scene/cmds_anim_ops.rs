@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use crate::anim::ops::{
-    additive_clip, apply_overlap_and_life, bake_rig_clip, exaggerate_clip, loop_fix_clip,
-    mirror_clip, retarget_clip, retime_clip, simplify_clip, smooth_clip,
+    additive_clip, apply_anim_physics, apply_overlap_and_life, bake_rig_clip, exaggerate_clip,
+    loop_fix_clip, mirror_clip, retarget_clip, retime_clip, simplify_clip, smooth_clip,
 };
 use crate::anim::{resolve_semantic_bone, AnimClip};
 use crate::math::Vec3;
@@ -384,6 +384,45 @@ impl SceneEngine {
                 r.look_ats.clear();
             }
         }
+        Ok(())
+    }
+
+    /// Cascadeur-style 1-command animation physics polish:
+    /// `anim_phys <rig> [clip=<name>] [bal=1] [ballistic=1] [extract_root=0|1]`
+    pub(super) fn cmd_anim_phys(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args
+            .first()
+            .ok_or("usage: anim_phys <rig> [clip=<name>] [bal=1] [ballistic=1] [extract_root=1]")?;
+        let rig = self
+            .state
+            .rigs
+            .get(rig_id)
+            .cloned()
+            .ok_or_else(|| format!("rig '{}' not found", rig_id))?;
+        let mut clip_name = self.state.timeline.active_clip.clone();
+        let mut balance_com = true;
+        let mut ballistic = true;
+        let mut extract_root = false;
+        for tok in args.get(1..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                let truthy = v != "0" && !v.eq_ignore_ascii_case("false");
+                match k.to_lowercase().as_str() {
+                    "clip" | "c" => clip_name = v.to_string(),
+                    "bal" | "balance" | "balance_com" | "com" => balance_com = truthy,
+                    "ballistic" | "parabola" | "jump" => ballistic = truthy,
+                    "extract_root" | "root" | "root_motion" => extract_root = truthy,
+                    _ => {}
+                }
+            } else if self.state.clips.contains_key(tok) {
+                clip_name = tok.clone();
+            }
+        }
+        let clip = self
+            .state
+            .clips
+            .get_mut(&clip_name)
+            .ok_or_else(|| format!("clip '{}' not found", clip_name))?;
+        let _summary = apply_anim_physics(&rig, clip, balance_com, ballistic, extract_root);
         Ok(())
     }
 }

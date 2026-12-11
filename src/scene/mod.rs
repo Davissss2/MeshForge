@@ -544,8 +544,22 @@ impl SceneEngine {
                 Ok(())
             }
             "env" => {
-                if let Some(e) = tokens.get(1) {
-                    self.state.env = e.to_lowercase();
+                for tok in &tokens[1..] {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        match k.to_lowercase().as_str() {
+                            "tonemap" | "tm" => self.state.env_def.tonemap = v.to_lowercase(),
+                            "hdri" | "hdr" | "ibl" => {
+                                self.state.env_def.hdri_path = if matches!(v.to_lowercase().as_str(), "none" | "off" | "-") {
+                                    String::new()
+                                } else {
+                                    v.to_string()
+                                };
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        self.state.env = tok.to_lowercase();
+                    }
                 }
                 Ok(())
             }
@@ -693,6 +707,7 @@ impl SceneEngine {
             "anim_overlap" | "overlap" => self.cmd_anim_overlap(&tokens[1..]),
             "anim_retarget" | "retarget" => self.cmd_anim_retarget(&tokens[1..]),
             "bake_anim" | "anim_bake" => self.cmd_bake_anim(&tokens[1..]),
+            "anim_phys" | "anim_physics" => self.cmd_anim_phys(&tokens[1..]),
             "anim_preset" | "animclip" => self.cmd_anim_preset(&tokens[1..]),
             "import_poses" | "poses_import" => self.cmd_import_poses(&tokens[1..]),
             "rig" | "armature" => self.cmd_rig(&tokens[1..]),
@@ -749,6 +764,9 @@ impl SceneEngine {
             "cable" | "chain" | "rope" => self.cmd_cable(&tokens[1..]),
             "armor_shell" | "cloth_shell" => self.cmd_armor_shell(&tokens[1..]),
             "bake" | "bake_maps" => self.cmd_bake(&tokens[1..]),
+            "uv" => self.cmd_uv(&tokens[1..]),
+            "decal" => self.cmd_decal(&tokens[1..]),
+            "budget" | "budget_check" => self.cmd_budget(&tokens[1..]),
             "import" => self.cmd_import(&tokens[1..]),
             _ => Err(format!("unknown command '{}'", cmd)),
         }

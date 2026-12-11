@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 use crate::math::Vec3;
 use crate::mesh::{
-    bake_curvature_rgba, bake_high_to_low_normal_rgba, bake_mesh_ao_rgba, create_armor_shell,
-    create_cable_catenary, create_foliage_tree, sculpt_stroke, shrinkwrap_onto, smart_uv_unwrap,
+    bake_curvature_rgba, bake_high_to_low_ao_rgba, bake_high_to_low_normal_rgba,
+    bake_high_to_low_thickness_rgba, build_projected_decal_mesh, create_armor_shell,
+    create_cable_catenary, create_foliage_tree, lscm_uv_unwrap, map_uv_trim_strip,
+    sculpt_stroke, shrinkwrap_onto, smart_uv_unwrap,
 };
 use crate::textures::{encode_png, hex_to_rgb_f32};
 
@@ -257,12 +259,154 @@ impl SceneEngine {
         Ok(())
     }
 
-    // `bake <low> [from <high>] [maps=normal,ao,curv res=512 out=baked]`
+    // `uv <obj|pat> lscm [angle=66]` | `uv <obj|pat> trim <idx>/<count> [horiz=1]`
+    pub(super) fn cmd_uv(&mut self, args: &[String]) -> Result<(), String> {
+        let pat = args
+            .first()
+            .ok_or("usage: uv <obj|pat> lscm [angle=66] | uv <obj|pat> trim <idx>/<count> [horiz=1]")?;
+        let mode = args
+            .get(1)
+            .ok_or("missing uv mode: lscm | trim")?
+            .to_lowercase();
+        let idxs = self.matching_indices(pat);
+        if idxs.is_empty() {
+            return Err(format!("uv target '{}' not found", pat));
+        }
+        match mode.as_str() {
+            "lscm" | "conformal" | "unwrap" => {
+                let mut angle = 66.0f32;
+                for tok in args.get(2..).unwrap_or(&[]) {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        if k.eq_ignore_ascii_case("angle") || k.eq_ignore_ascii_case("a") {
+                            angle = v.parse::<f32>().unwrap_or(66.0).clamp(15.0, 120.0);
+                        }
+                    } else if let Ok(v) = tok.parse::<f32>() {
+                        angle = v.clamp(15.0, 120.0);
+                    }
+                }
+                for oi in idxs {
+                    let obj_snap = self.state.objects[oi].clone();
+                    let mut m = (*self.get_object_mesh(&obj_snap)).clone();
+                    if m.positions.is_empty() { continue; }
+                    lscm_uv_unwrap(&mut m, angle);
+                    let key = format!("uv_{}_{}", obj_snap.id, self.custom_counter);
+                    self.custom_counter += 1;
+                    self.custom_meshes.insert(key.clone(), Arc::new(m));
+                    let obj = &mut self.state.objects[oi];
+                    obj.kind = "custom".into();
+                    obj.params = vec![key];
+                    obj.mods.clear();
+                }
+                Ok(())
+            }
+            "trim" | "strip" => {
+                let mut strip_idx = 0usize;
+                let mut strip_count = 4usize;
+                let mut horiz = true;
+                for tok in args.get(2..).unwrap_or(&[]) {
+                    if let Some((a, b)) = tok.split_once('/') {
+                        strip_idx = a.parse::<usize>().unwrap_or(0);
+                        strip_count = b.parse::<usize>().unwrap_or(4).max(1);
+                    } else if let Some((k, v)) = tok.split_once('=') {
+                        match k.to_lowercase().as_str() {
+                            "idx" | "strip" | "i" => strip_idx = v.parse::<usize>().unwrap_or(0),
+                            "count" | "n" => strip_count = v.parse::<usize>().unwrap_or(4).max(1),
+                            "horiz" | "h" | "horizontal" => horiz = v != "0" && !v.eq_ignore_ascii_case("false"),
+                            "vert" | "v" | "vertical" => horiz = !(v != "0" && !v.eq_ignore_ascii_case("false")),
+                            _ => {}
+                        }
+                    }
+                }
+                for oi in idxs {
+                    let obj_snap = self.state.objects[oi].clone();
+                    let mut m = (*self.get_object_mesh(&obj_snap)).clone();
+                    if m.positions.is_empty() { continue; }
+                    map_uv_trim_strip(&mut m, strip_idx, strip_count, horiz);
+                    let key = format!("trim_{}_{}", obj_snap.id, self.custom_counter);
+                    self.custom_counter += 1;
+                    self.custom_meshes.insert(key.clone(), Arc::new(m));
+                    let obj = &mut self.state.objects[oi];
+                    obj.kind = "custom".into();
+                    obj.params = vec![key];
+                    obj.mods.clear();
+                }
+                Ok(())
+            }
+            _ => Err(format!("unknown uv mode '{}' (use lscm | trim)", mode)),
+        }
+    }
+
+    // `decal <id> on <target> dir=nx,ny,nz [size=0.5 off=0.005 mat=default]`
+    pub(super) fn cmd_decal(&mut self, args: &[String]) -> Result<(), String> {
+        let id = args
+            .first()
+            .ok_or("usage: decal <id> on <target> dir=nx,ny,nz [size=0.5 off=0.005 mat=default]")?
+            .clone();
+        let mut idx = 1usize;
+        if args.get(idx).map(|s| s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("onto")).unwrap_or(false) {
+            idx += 1;
+        }
+        let target_id = args
+            .get(idx)
+            .ok_or("usage: decal <id> on <target> dir=nx,ny,nz [size=0.5 off=0.005 mat=default]")?
+            .clone();
+        idx += 1;
+        let mut dir_out = Vec3::new(0.0, 0.0, 1.0);
+        let mut size = 0.5f32;
+        let mut offset = 0.005f32;
+        let mut mat = "default".to_string();
+        let mut explicit_origin: Option<Vec3> = None;
+        for tok in args.get(idx..).unwrap_or(&[]) {
+            if let Some(rest) = tok.strip_prefix('@') {
+                explicit_origin = Some(Vec3::from_arr(self.resolve_pos_expr(rest)));
+            } else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "dir" | "d" | "n" | "normal" => dir_out = Vec3::from_arr(parse_vec3(v)),
+                    "size" | "s" => size = v.parse::<f32>().unwrap_or(0.5).clamp(0.02, 20.0),
+                    "off" | "offset" => offset = v.parse::<f32>().unwrap_or(0.005).clamp(0.0, 0.5),
+                    "m" | "mat" => mat = v.to_string(),
+                    _ => {}
+                }
+            }
+        }
+        if mat.starts_with('#') {
+            let mid = format!("decal_mat_{}", id);
+            let mut mdef = super::MaterialDef::default_mat(&mid);
+            mdef.color = mat;
+            self.state.materials.insert(mid.clone(), mdef);
+            mat = mid;
+        }
+        let tgt_obj = self
+            .state
+            .objects
+            .iter()
+            .find(|o| o.id == target_id)
+            .cloned()
+            .ok_or_else(|| format!("decal target '{}' not found", target_id))?;
+        let tgt_mesh = self.get_object_mesh(&tgt_obj);
+        let tgt_wm = self.world_matrix(&target_id);
+        let (mn, mx) = super::cmds_ai::obj_world_aabb(self, &target_id)
+            .ok_or_else(|| format!("decal target '{}' has no bounds", target_id))?;
+        let center = (mn + mx) * 0.5;
+        let radius = ((mx - mn).len() * 0.5).max(0.1);
+        let d_norm = if dir_out.len() > 1e-5 { dir_out.norm() } else { Vec3::new(0.0, 0.0, 1.0) };
+        let origin = explicit_origin.unwrap_or_else(|| center + d_norm * (radius * 2.5 + 0.5));
+        let ray_dir = d_norm * -1.0;
+        let decal_mesh = build_projected_decal_mesh(&tgt_mesh, tgt_wm, origin, ray_dir, size, offset);
+        if decal_mesh.positions.is_empty() {
+            return Err(format!("decal projection missed target '{}'", target_id));
+        }
+        self.upsert_custom_mesh(id, decal_mesh, [0.0; 3], mat);
+        Ok(())
+    }
+
+    // `bake <low> [from <high>] [maps=normal,ao,curv,thickness res=512 samples=32 out=baked]`
     pub(super) fn cmd_bake(&mut self, args: &[String]) -> Result<(), String> {
-        let low_id = args.first().ok_or("usage: bake <low> [from <high>] [maps=normal,ao,curv res=512 out=prefix]")?;
+        let low_id = args.first().ok_or("usage: bake <low> [from <high>] [maps=normal,ao,curv,thickness res=512 samples=32 out=prefix]")?;
         let mut high_id: Option<String> = None;
         let mut maps = "normal,ao,curv".to_string();
         let mut res = 512u32;
+        let mut samples = 32u32;
         let mut out_prefix = format!("{}_bake", low_id);
         let mut i = 1;
         while i < args.len() {
@@ -273,6 +417,7 @@ impl SceneEngine {
                 match k.to_lowercase().as_str() {
                     "maps" => maps = v.to_lowercase(),
                     "res" | "size" => res = v.parse::<u32>().unwrap_or(512).clamp(128, 2048),
+                    "samples" | "spp" => samples = v.parse::<u32>().unwrap_or(32).clamp(4, 256),
                     "out" | "prefix" => out_prefix = v.to_string(),
                     "high" => high_id = Some(v.to_string()),
                     _ => {}
@@ -285,21 +430,31 @@ impl SceneEngine {
         if low_m.uvs.len() != low_m.positions.len() {
             smart_uv_unwrap(&mut low_m, 66.0, 0.008);
         }
+        let (high_m, high_wm) = if let Some(ref hid) = high_id {
+            let ho = self.state.objects.iter().find(|o| o.id == *hid).cloned().ok_or("high object not found")?;
+            ((*self.get_object_mesh(&ho)).clone(), self.world_matrix(hid))
+        } else {
+            (low_m.clone(), self.world_matrix(low_id))
+        };
+        let mut low_w = low_m.clone();
+        low_w.transform(self.world_matrix(low_id));
         if maps.contains("normal") {
-            let high_m = if let Some(ref hid) = high_id {
-                let ho = self.state.objects.iter().find(|o| o.id == *hid).cloned().ok_or("high object not found")?;
-                (*self.get_object_mesh(&ho)).clone()
-            } else {
-                low_m.clone()
-            };
-            let rgba = bake_high_to_low_normal_rgba(&low_m, &high_m, res, 0.15);
+            let mut high_w = high_m.clone();
+            high_w.transform(high_wm);
+            let rgba = bake_high_to_low_normal_rgba(&low_w, &high_w, res, 0.15);
             let p = format!("{}_normal.png", out_prefix);
             crate::mcp_roblox::ensure_parent_dir(&p);
             std::fs::write(&p, encode_png(res, res, &rgba)).map_err(|e| e.to_string())?;
         }
         if maps.contains("ao") {
-            let rgba = bake_mesh_ao_rgba(&low_m, res);
+            let rgba = bake_high_to_low_ao_rgba(&low_w, &high_m, high_wm, res, samples);
             let p = format!("{}_ao.png", out_prefix);
+            crate::mcp_roblox::ensure_parent_dir(&p);
+            std::fs::write(&p, encode_png(res, res, &rgba)).map_err(|e| e.to_string())?;
+        }
+        if maps.contains("thickness") || maps.contains("thick") || maps.contains("sss") {
+            let rgba = bake_high_to_low_thickness_rgba(&low_w, &high_m, high_wm, res, samples);
+            let p = format!("{}_thickness.png", out_prefix);
             crate::mcp_roblox::ensure_parent_dir(&p);
             std::fs::write(&p, encode_png(res, res, &rgba)).map_err(|e| e.to_string())?;
         }

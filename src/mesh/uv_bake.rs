@@ -970,3 +970,391 @@ pub fn generate_pbr_1024_maps(
         encode_png(sz, sz, &metal),
     )
 }
+
+/// Build a single angle-bounded UV chart using true Lévy et al. Least-Squares Conformal Maps (LSCM)
+/// relaxation (exact intrinsic 3D triangle angles, 2-vertex pin, SOR Gauss-Seidel) + 12-step OBB + 3D area scale.
+fn build_lscm_island(mesh: &Mesh, fnorm: &[Vec3], farea: &[f32], tris: Vec<usize>) -> Island {
+    if tris.len() < 2 {
+        return build_island_from_tris(mesh, fnorm, farea, tris);
+    }
+    let q = |p: [f32; 3]| -> [i32; 3] {
+        [(p[0] * 2000.0).round() as i32, (p[1] * 2000.0).round() as i32, (p[2] * 2000.0).round() as i32]
+    };
+    let mut vmap: HashMap<[i32; 3], usize> = HashMap::with_capacity(tris.len() * 2);
+    let mut l_pos: Vec<Vec3> = Vec::with_capacity(tris.len());
+    let mut l_tris: Vec<[usize; 3]> = Vec::with_capacity(tris.len());
+    for &ti in &tris {
+        let mut tri = [0usize; 3];
+        for k in 0..3 {
+            let vi = mesh.indices[ti * 3 + k] as usize;
+            let p = mesh.positions[vi];
+            let key = q(p);
+            tri[k] = *vmap.entry(key).or_insert_with(|| {
+                let id = l_pos.len();
+                l_pos.push(Vec3::from_arr(p));
+                id
+            });
+        }
+        l_tris.push(tri);
+    }
+    let vn = l_pos.len();
+    if vn < 4 {
+        return build_island_from_tris(mesh, fnorm, farea, tris);
+    }
+
+    // Initial planar tangent projection
+    let mut avg_n = Vec3::ZERO;
+    for &ti in &tris {
+        avg_n = avg_n + fnorm[ti] * farea[ti].max(1e-6);
+    }
+    let n = if avg_n.len() > 1e-8 { avg_n.norm() } else { fnorm[tris[0]] };
+    let up = if n.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+    let t_axis = up.cross(n).norm();
+    let b_axis = n.cross(t_axis).norm();
+    let mut uv: Vec<[f64; 2]> = l_pos
+        .iter()
+        .map(|&p| [p.dot(t_axis) as f64, p.dot(b_axis) as f64])
+        .collect();
+
+    // Detect boundary vertices & pin the two farthest pair to fix similarity transform (translation/rotation/scale)
+    let mut edge_cnt: HashMap<(usize, usize), u32> = HashMap::with_capacity(l_tris.len() * 2);
+    for &[a, b, c] in &l_tris {
+        for &(u, v) in &[(a, b), (b, c), (c, a)] {
+            let k = if u < v { (u, v) } else { (v, u) };
+            *edge_cnt.entry(k).or_insert(0) += 1;
+        }
+    }
+    let mut bnd: Vec<usize> = Vec::new();
+    let mut is_bnd = vec![false; vn];
+    for (&(u, v), &cnt) in &edge_cnt {
+        if cnt == 1 {
+            if !is_bnd[u] { is_bnd[u] = true; bnd.push(u); }
+            if !is_bnd[v] { is_bnd[v] = true; bnd.push(v); }
+        }
+    }
+    let pin_pool: Vec<usize> = if bnd.len() >= 2 { bnd } else { (0..vn).collect() };
+    // Fast 2-pass farthest-point search for maximal span pin pair (pin_a, pin_b)
+    let p_seed = l_pos[pin_pool[0]];
+    let mut pin_a = pin_pool[0];
+    let mut max_d2 = -1.0f32;
+    for &vi in &pin_pool {
+        let d2 = (l_pos[vi] - p_seed).len_sq();
+        if d2 > max_d2 { max_d2 = d2; pin_a = vi; }
+    }
+    let pa = l_pos[pin_a];
+    let mut pin_b = pin_pool[1 % pin_pool.len()];
+    max_d2 = -1.0f32;
+    for &vi in &pin_pool {
+        let d2 = (l_pos[vi] - pa).len_sq();
+        if d2 > max_d2 { max_d2 = d2; pin_b = vi; }
+    }
+    if pin_a == pin_b {
+        return build_island_from_tris(mesh, fnorm, farea, tris);
+    }
+
+    // Build exact per-triangle LSCM complex coefficients M_k and diagonal weights
+    let mut tri_m: Vec<([f64; 2], [f64; 2], [f64; 2], f64)> = Vec::with_capacity(l_tris.len());
+    let mut diag = vec![0.0f64; vn];
+    let mut v_inc: Vec<Vec<(usize, usize)>> = vec![Vec::new(); vn];
+    let mut total_3d_area = 0.0f64;
+
+    for (lti, &[a, b, c]) in l_tris.iter().enumerate() {
+        let p0 = l_pos[a];
+        let e1 = l_pos[b] - p0;
+        let e2 = l_pos[c] - p0;
+        let l1 = e1.len() as f64;
+        if l1 < 1e-8 {
+            tri_m.push(([0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 0.0));
+            continue;
+        }
+        let ex = e1 * (1.0 / l1 as f32);
+        let x2 = e2.dot(ex) as f64;
+        let y2 = (e2 - ex * (x2 as f32)).len() as f64;
+        let area = 0.5 * l1 * y2;
+        if area < 1e-10 {
+            tri_m.push(([0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 0.0));
+            continue;
+        }
+        total_3d_area += area;
+        let wt = 1.0 / (4.0 * area);
+        let m0 = [x2 - l1, y2];
+        let m1 = [-x2, -y2];
+        let m2 = [l1, 0.0];
+        let ms = [m0, m1, m2];
+        tri_m.push((m0, m1, m2, wt));
+        for (k, &vi) in [a, b, c].iter().enumerate() {
+            diag[vi] += wt * (ms[k][0] * ms[k][0] + ms[k][1] * ms[k][1]);
+            v_inc[vi].push((lti, k));
+        }
+    }
+
+    // SOR Gauss-Seidel conformal relaxation (minimizes exact Cauchy-Riemann LSCM energy)
+    let iters = if vn > 512 { 24 } else { 36 };
+    let omega = 1.30f64;
+    for _ in 0..iters {
+        for i in 0..vn {
+            if i == pin_a || i == pin_b || diag[i] < 1e-12 {
+                continue;
+            }
+            let mut rx = 0.0f64;
+            let mut ry = 0.0f64;
+            for &(lti, k) in &v_inc[i] {
+                let (m0, m1, m2, wt) = tri_m[lti];
+                if wt <= 0.0 { continue; }
+                let ms = [m0, m1, m2];
+                let tr = l_tris[lti];
+                let k1 = (k + 1) % 3;
+                let k2 = (k + 2) % 3;
+                let z1 = uv[tr[k1]];
+                let z2 = uv[tr[k2]];
+                let mk = ms[k];
+                let m_1 = ms[k1];
+                let m_2 = ms[k2];
+                // Complex s = M_{k1}*z1 + M_{k2}*z2
+                let sx = (m_1[0] * z1[0] - m_1[1] * z1[1]) + (m_2[0] * z2[0] - m_2[1] * z2[1]);
+                let sy = (m_1[0] * z1[1] + m_1[1] * z1[0]) + (m_2[0] * z2[1] + m_2[1] * z2[0]);
+                // rhs -= wt * conj(M_k) * s
+                rx -= wt * (mk[0] * sx + mk[1] * sy);
+                ry -= wt * (mk[0] * sy - mk[1] * sx);
+            }
+            let nx = rx / diag[i];
+            let ny = ry / diag[i];
+            if nx.is_finite() && ny.is_finite() {
+                uv[i][0] += (nx - uv[i][0]) * omega;
+                uv[i][1] += (ny - uv[i][1]) * omega;
+            }
+        }
+    }
+
+    // Verify finite UVs, positive winding orientation, and true 3D-area texel density scaling
+    let mut signed_2d = 0.0f64;
+    let mut abs_2d = 0.0f64;
+    for &[a, b, c] in &l_tris {
+        let (u0, u1, u2) = (uv[a], uv[b], uv[c]);
+        if !u0[0].is_finite() || !u0[1].is_finite() || !u1[0].is_finite() || !u2[0].is_finite() {
+            return build_island_from_tris(mesh, fnorm, farea, tris);
+        }
+        let det = (u1[0] - u0[0]) * (u2[1] - u0[1]) - (u2[0] - u0[0]) * (u1[1] - u0[1]);
+        signed_2d += 0.5 * det;
+        abs_2d += 0.5 * det.abs();
+    }
+    if abs_2d < 1e-9 || !abs_2d.is_finite() {
+        return build_island_from_tris(mesh, fnorm, farea, tris);
+    }
+    if signed_2d < 0.0 {
+        for p in &mut uv {
+            p[0] = -p[0];
+        }
+    }
+    let density_scale = (total_3d_area / abs_2d).sqrt().clamp(0.1, 10.0) as f32;
+
+    let mut raw_uvs: Vec<[[f32; 2]; 3]> = Vec::with_capacity(l_tris.len());
+    let (mut umin, mut umax, mut vmin, mut vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    let mut area_2d = 0.0f32;
+    for &[a, b, c] in &l_tris {
+        let tuv = [
+            [uv[a][0] as f32 * density_scale, uv[a][1] as f32 * density_scale],
+            [uv[b][0] as f32 * density_scale, uv[b][1] as f32 * density_scale],
+            [uv[c][0] as f32 * density_scale, uv[c][1] as f32 * density_scale],
+        ];
+        for p in &tuv {
+            umin = umin.min(p[0]); umax = umax.max(p[0]);
+            vmin = vmin.min(p[1]); vmax = vmax.max(p[1]);
+        }
+        let du1 = tuv[1][0] - tuv[0][0];
+        let dv1 = tuv[1][1] - tuv[0][1];
+        let du2 = tuv[2][0] - tuv[0][0];
+        let dv2 = tuv[2][1] - tuv[0][1];
+        area_2d += (du1 * dv2 - dv1 * du2).abs() * 0.5;
+        raw_uvs.push(tuv);
+    }
+
+    // 12-step minimum-area OBB alignment + shift to (0, 0)
+    let mut best_ang = 0.0f32;
+    let mut best_area = (umax - umin).max(1e-5) * (vmax - vmin).max(1e-5);
+    for step in 1..12 {
+        let ang = (step as f32 / 12.0) * std::f32::consts::FRAC_PI_2;
+        let (sa, ca) = ang.sin_cos();
+        let (mut r_umin, mut r_umax, mut r_vmin, mut r_vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for tuv in &raw_uvs {
+            for p in tuv {
+                let ru = p[0] * ca - p[1] * sa;
+                let rv = p[0] * sa + p[1] * ca;
+                r_umin = r_umin.min(ru); r_umax = r_umax.max(ru);
+                r_vmin = r_vmin.min(rv); r_vmax = r_vmax.max(rv);
+            }
+        }
+        let a = (r_umax - r_umin).max(1e-5) * (r_vmax - r_vmin).max(1e-5);
+        if a < best_area {
+            best_area = a;
+            best_ang = ang;
+        }
+    }
+    if best_ang > 0.0 {
+        let (sa, ca) = best_ang.sin_cos();
+        umin = f32::MAX; umax = f32::MIN; vmin = f32::MAX; vmax = f32::MIN;
+        for tuv in &mut raw_uvs {
+            for p in tuv.iter_mut() {
+                let ru = p[0] * ca - p[1] * sa;
+                let rv = p[0] * sa + p[1] * ca;
+                p[0] = ru;
+                p[1] = rv;
+                umin = umin.min(ru); umax = umax.max(ru);
+                vmin = vmin.min(rv); vmax = vmax.max(rv);
+            }
+        }
+    }
+    for tuv in &mut raw_uvs {
+        for p in tuv.iter_mut() {
+            p[0] -= umin;
+            p[1] -= vmin;
+        }
+    }
+    Island {
+        tris,
+        uv_local: raw_uvs,
+        w: (umax - umin).max(1e-5),
+        h: (vmax - vmin).max(1e-5),
+        area_2d,
+    }
+}
+
+/// Conformal Least-Squares Conformal Maps (LSCM) UV Unwrapper:
+/// Angle-segmented charts + intrinsic conformal relaxation + aspect-locked uniform packing into `[0, 1]^2`.
+pub fn lscm_uv_unwrap(mesh: &mut Mesh, angle_deg: f32) {
+    let n_tris = mesh.indices.len() / 3;
+    if n_tris == 0 || mesh.positions.is_empty() {
+        return;
+    }
+    let cos_lim = angle_deg.clamp(15.0, 89.0).to_radians().cos();
+    let margin = 0.012f32;
+
+    let mut fnorm = vec![Vec3::new(0.0, 1.0, 0.0); n_tris];
+    let mut farea = vec![0.0f32; n_tris];
+    let q = |p: [f32; 3]| -> [i32; 3] {
+        [(p[0] * 2000.0).round() as i32, (p[1] * 2000.0).round() as i32, (p[2] * 2000.0).round() as i32]
+    };
+    let mut edge_tris: HashMap<([i32; 3], [i32; 3]), Vec<usize>> = HashMap::with_capacity(n_tris * 2);
+    for ti in 0..n_tris {
+        let i0 = mesh.indices[ti * 3] as usize;
+        let i1 = mesh.indices[ti * 3 + 1] as usize;
+        let i2 = mesh.indices[ti * 3 + 2] as usize;
+        let p0 = Vec3::from_arr(mesh.positions[i0]);
+        let p1 = Vec3::from_arr(mesh.positions[i1]);
+        let p2 = Vec3::from_arr(mesh.positions[i2]);
+        let cr = (p1 - p0).cross(p2 - p0);
+        let len = cr.len();
+        farea[ti] = len * 0.5;
+        fnorm[ti] = if len > 1e-9 { cr * (1.0 / len) } else { Vec3::new(0.0, 1.0, 0.0) };
+        let qp = [q(mesh.positions[i0]), q(mesh.positions[i1]), q(mesh.positions[i2])];
+        for (a, b) in [(qp[0], qp[1]), (qp[1], qp[2]), (qp[2], qp[0])] {
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_tris.entry(key).or_default().push(ti);
+        }
+    }
+    let mut adj = vec![Vec::<usize>::new(); n_tris];
+    for list in edge_tris.values() {
+        for a in 0..list.len() {
+            for b in (a + 1)..list.len() {
+                let (u, v) = (list[a], list[b]);
+                if fnorm[u].dot(fnorm[v]) >= cos_lim {
+                    adj[u].push(v);
+                    adj[v].push(u);
+                }
+            }
+        }
+    }
+
+    let mut visited = vec![false; n_tris];
+    let mut islands: Vec<Island> = Vec::new();
+    for seed in 0..n_tris {
+        if visited[seed] { continue; }
+        let seed_n = fnorm[seed];
+        let mut tris = Vec::new();
+        let mut queue = VecDeque::new();
+        visited[seed] = true;
+        queue.push_back(seed);
+        while let Some(u) = queue.pop_front() {
+            tris.push(u);
+            for &v in &adj[u] {
+                if !visited[v] && fnorm[v].dot(seed_n) >= cos_lim * 0.80 {
+                    visited[v] = true;
+                    queue.push_back(v);
+                }
+            }
+        }
+        islands.push(build_lscm_island(mesh, &fnorm, &farea, tris));
+    }
+
+    let eff_margin = island_eff_margin(islands.len(), margin);
+    let (_, best_scale, min_u, min_v, uni_s, best_place) = pack_islands_uniform(&islands, eff_margin);
+    let pad_edge = eff_margin * 0.5;
+    let has_vcols = mesh.colors.len() == mesh.positions.len();
+    let mut out = Mesh::new();
+
+    for (isl_idx, isl) in islands.iter().enumerate() {
+        let (ox, oy, rot) = best_place[isl_idx];
+        let mut island_dedup: HashMap<(usize, i32, i32), u32> = HashMap::with_capacity(isl.tris.len());
+        for (local_ti, &ti) in isl.tris.iter().enumerate() {
+            let mut tri_idx = [0u32; 3];
+            for k in 0..3 {
+                let vi = mesh.indices[ti * 3 + k] as usize;
+                let lu = isl.uv_local[local_ti][k][0] * best_scale;
+                let lv = isl.uv_local[local_ti][k][1] * best_scale;
+                let (u_rel, v_rel) = if rot { (ox - min_u + lv, oy - min_v + lu) } else { (ox - min_u + lu, oy - min_v + lv) };
+                let uc = (pad_edge + u_rel * uni_s).clamp(0.0, 1.0);
+                let vc = (pad_edge + v_rel * uni_s).clamp(0.0, 1.0);
+                let key = (vi, (uc * 4096.0).round() as i32, (vc * 4096.0).round() as i32);
+                tri_idx[k] = *island_dedup.entry(key).or_insert_with(|| {
+                    let id = out.positions.len() as u32;
+                    out.positions.push(mesh.positions[vi]);
+                    out.normals.push(mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]));
+                    out.uvs.push([uc, vc]);
+                    if has_vcols {
+                        out.colors.push(mesh.colors[vi]);
+                    }
+                    id
+                });
+            }
+            out.indices.extend_from_slice(&tri_idx);
+        }
+    }
+    *mesh = out;
+}
+
+/// Maps object UVs cleanly onto trim-sheet strip `strip_idx` of `strip_count` (`horizontal=true` -> V bands, `false` -> U bands).
+pub fn map_uv_trim_strip(mesh: &mut Mesh, strip_idx: usize, strip_count: usize, horizontal: bool) {
+    if mesh.positions.is_empty() {
+        return;
+    }
+    if mesh.uvs.len() != mesh.positions.len() || has_degenerate_uvs(mesh) {
+        mesh.project_uv("box", 1.0);
+    }
+    let count = strip_count.max(1);
+    let idx = (strip_idx % count) as f32;
+    let nf = count as f32;
+    let pad = (0.004 / nf).min(0.002);
+    let lo = idx / nf + pad;
+    let hi = (idx + 1.0) / nf - pad;
+    let band = (hi - lo).max(1e-4);
+
+    let (mut umin, mut umax, mut vmin, mut vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for uv in &mesh.uvs {
+        umin = umin.min(uv[0]); umax = umax.max(uv[0]);
+        vmin = vmin.min(uv[1]); vmax = vmax.max(uv[1]);
+    }
+    let du = (umax - umin).max(1e-5);
+    let dv = (vmax - vmin).max(1e-5);
+
+    for uv in &mut mesh.uvs {
+        let nu = ((uv[0] - umin) / du).clamp(0.0, 1.0);
+        let nv = ((uv[1] - vmin) / dv).clamp(0.0, 1.0);
+        if horizontal {
+            uv[0] = nu;
+            uv[1] = lo + nv * band;
+        } else {
+            uv[0] = lo + nu * band;
+            uv[1] = nv;
+        }
+    }
+}

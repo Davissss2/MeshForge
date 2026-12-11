@@ -1,16 +1,20 @@
 // MeshForge UI Micro-DSL Parser, Auto-Layout Solver (hstack/vstack/grid/anchor) & Incremental Patcher
 
+use std::collections::{HashMap, HashSet};
+
 use super::compute_ui_dimensions;
 use super::templates::get_ui_template;
 use super::types::{
-    get_ui_format, UiCardSpec, UiFooterSpec, UiGridSpec, UiHeaderSpec, UiLayer, UiTabBarSpec,
-    UiTheme,
+    get_ui_format, UiCardSpec, UiComponentDef, UiFooterSpec, UiGridSpec, UiHeaderSpec, UiLayer,
+    UiTabBarSpec, UiTheme,
 };
 
-pub const UI_COMPACT_SPEC: &str = r#"MeshForge UI Micro-DSL (AI-first, newline or ';' separated, supports auto-layout, dynamic Roblox layouts & 9-slice PNG art):
+pub const UI_COMPACT_SPEC: &str = r#"MeshForge UI Micro-DSL (AI-first, newline or ';' separated, supports auto-layout, tokens, multi-node components, rich text, vector paths & 9-slice PNG art):
 INIT/GLOBAL:
   ui [WxH] [mode=hud|modal|prompt|surface_gui] [format=desktop_16_9|hd_720|mobile_portrait|mobile_landscape|tablet_4_3|square_card|steam_capsule|roblox_thumb] [theme=cozy_choco|cartoon_sim|anime_jjs|horror_diegetic|cyber_hud|roblox_sim|anime_emerald|pixel_armory|rpg_bronze|tactical_dark|pastel_arcade|clean_pro] [title="..."]
   template <name> | theme <name> | format <fmt> | mode hud|modal|prompt|surface_gui | clear
+  token $<name> <value>  # live design token substituted as $<name> in subsequent lines
+  comp <Name> [k=def ...] { <widgets...> } | use <Name> [id=..] [k=val ...] [x=.. y=.. w=.. h=..]
   header "Title" [sub="..."] [pills="12k:#ffd43b,45:#22d3ee"]
   tabs "Tab1,Tab2,Tab3" [active=0]
   footer [cta="EQUIP"] [sec="SELL"] [stats="ATK:0.8:#ef4444,DEF:0.6:#38bdf8"]
@@ -20,8 +24,9 @@ AUTO-LAYOUT CONTAINERS (native Roblox UIListLayout/UIGridLayout/ScrollingFrame v
   hstack|vstack <id> [scroll=y|x|xy] [dynamic=true] [anchor=tl|tc|tr|ml|c|mr|bl|bc|br|fill] [off=dx,dy] [size=w,h] [rect=x,y,w,h] [gap=10] [pad=12] [bg=#top,#bot] [border=#hex] [rad=12] [blur=8] { ... }
   grid <id> cols=4 [scroll=y] [dynamic=true] [anchor=c] [size=w,h] [gap=10] [pad=12] [bg=#top,#bot] { ... }
 WIDGETS (standalone with rect=/anchor= OR inside containers with optional w=/h=/flex=):
-  panel|btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node <id> ["Text"]
-  attrs: img="path.png" asset="rbxassetid://..." slice=x0,y0,x1,y1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy dynamic=true bg=#top[,#bot] border=#hex fg=#hex accent=#hex rad=N cut=N stroke=N skew=N val=0..1 scale=1..6 font=nunito|montserrat|buildersans|sans|black|pixel|bold font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
+  panel|btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node|path <id> ["Text"|"M 0,0 L 100,20 Z"]
+  attrs: path="M..." font_px=N clip=1 img="path.png" asset="rbxassetid://..." slice=x0,y0,x1,y1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot] border=#hex fg=#hex accent=#hex rad=N cut=N stroke=N skew=N val=0..1 scale=1..6 font=nunito|montserrat|buildersans|sans|black|pixel|bold font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
+  rich text inline markup in labels: [#RRGGBB]colored[/] and [ico:star|heart|coin|sword|shield|bolt|flame|gem|crown|check|play]
 INCREMENTAL PATCH:
   patch <id> [any attr] | move <id> dx,dy | del <id> | z <id> top|bot|up|down"#;
 
@@ -338,6 +343,7 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "aspect" | "aspect_ratio" => if let Ok(f) = v.parse() { layer.aspect_ratio = f; },
             "clip" | "clip_children" => layer.clip_children = v != "0" && v != "false",
             "font_px" | "px" => if let Ok(f) = v.parse() { layer.font_px = f; },
+            "path" | "d" | "path_data" => layer.path_data = v.clone(),
             "visible" => layer.visible = v != "0" && v != "false",
             _ => {}
         }
@@ -364,6 +370,7 @@ fn canonical_widget_kind(cmd: &str) -> Option<&'static str> {
         "dialogue" | "dialog" => Some("dialogue"),
         "minimap" | "radar" => Some("minimap"),
         "skill_node" | "node" => Some("skill_node"),
+        "path" | "svg_path" | "shape" => Some("path"),
         _ => None,
     }
 }
@@ -386,9 +393,179 @@ fn default_spec() -> UiGridSpec {
         layers: Vec::new(),
         format: Some("hd_720".into()),
         layout_mode: String::new(),
+        tokens: HashMap::new(),
+        components: HashMap::new(),
     }
 }
 
+/// Substitutes `$name` and `${name}` token/parameter references without clobbering longer identifiers.
+fn substitute_vars(src: &str, vars: &HashMap<String, String>) -> String {
+    if vars.is_empty() || !src.contains('$') {
+        return src.to_string();
+    }
+    let mut keys: Vec<&String> = vars.keys().collect();
+    keys.sort_by(|a, b| b.len().cmp(&a.len()));
+    let mut out = src.to_string();
+    for k in keys {
+        let Some(val) = vars.get(k) else { continue; };
+        let braced = format!("${{{}}}", k);
+        if out.contains(&braced) {
+            out = out.replace(&braced, val);
+        }
+        let pat = format!("${}", k);
+        if !out.contains(&pat) {
+            continue;
+        }
+        let mut next = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(pos) = rest.find(&pat) {
+            next.push_str(&rest[..pos]);
+            let after = &rest[pos + pat.len()..];
+            let boundary_ok = after
+                .bytes()
+                .next()
+                .map(|b| !(b.is_ascii_alphanumeric() || b == b'_'))
+                .unwrap_or(true);
+            if boundary_ok {
+                next.push_str(val);
+            } else {
+                next.push_str(&pat);
+            }
+            rest = after;
+        }
+        next.push_str(rest);
+        out = next;
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn instantiate_component(
+    name: &str,
+    args_tokens: &[String],
+    slot_override: Option<(i32, i32, i32, i32)>,
+    parent_id: Option<&str>,
+    depth: u8,
+    spec: &mut UiGridSpec,
+    warnings: &mut Vec<String>,
+) {
+    if depth >= 8 {
+        warnings.push(format!("use {}: recursion depth limit reached", name));
+        return;
+    }
+    let Some(comp) = spec.components.get(name).cloned() else {
+        warnings.push(format!("use: component '{}' not found", name));
+        return;
+    };
+    let pa = parse_attrs(args_tokens);
+    let inst_id = get_attr(&pa.kv, "id")
+        .map(|s| s.to_string())
+        .or_else(|| pa.text.clone())
+        .unwrap_or_else(|| format!("{}_{}", name, spec.layers.len() + 1));
+
+    let mut vars = spec.tokens.clone();
+    for (k, v) in &comp.params {
+        vars.insert(k.clone(), v.clone());
+    }
+    for (k, v) in &pa.kv {
+        vars.insert(k.clone(), v.clone());
+    }
+    vars.insert("id".into(), inst_id.clone());
+
+    let (cw, ch) = compute_ui_dimensions(spec);
+    let (mut dx, mut dy) = slot_override.map(|r| (r.0, r.1)).unwrap_or((0, 0));
+    if let Some(r) = get_attr(&pa.kv, "rect").and_then(parse_rect_i32) {
+        dx = r.0;
+        dy = r.1;
+        vars.insert("w".into(), r.2.to_string());
+        vars.insert("h".into(), r.3.to_string());
+    } else if let Some(p) = get_attr(&pa.kv, "pos").and_then(parse_pair_i32) {
+        dx = p.0;
+        dy = p.1;
+    } else if let Some(anc) = get_attr(&pa.kv, "anchor") {
+        let req_w = get_attr(&pa.kv, "w")
+            .and_then(|s| s.parse().ok())
+            .or_else(|| vars.get("w").and_then(|s| s.parse().ok()))
+            .unwrap_or(240);
+        let req_h = get_attr(&pa.kv, "h")
+            .and_then(|s| s.parse().ok())
+            .or_else(|| vars.get("h").and_then(|s| s.parse().ok()))
+            .unwrap_or(140);
+        let off = get_attr(&pa.kv, "off")
+            .and_then(parse_pair_i32)
+            .unwrap_or_else(|| default_anchor_offset(anc));
+        let (ax, ay, _, _) = resolve_anchor(anc, off, req_w, req_h, 0, 0, cw as i32, ch as i32);
+        dx = ax;
+        dy = ay;
+    } else {
+        if let Some(x) = get_attr(&pa.kv, "x").and_then(|s| s.parse().ok()) {
+            dx = x;
+        }
+        if let Some(y) = get_attr(&pa.kv, "y").and_then(|s| s.parse().ok()) {
+            dy = y;
+        }
+    }
+    if let Some(sr) = slot_override {
+        vars.entry("w".into()).or_insert_with(|| sr.2.to_string());
+        vars.entry("h".into()).or_insert_with(|| sr.3.to_string());
+    }
+    vars.insert("x".into(), dx.to_string());
+    vars.insert("y".into(), dy.to_string());
+
+    let expanded = substitute_vars(&comp.body, &vars);
+
+    // Evaluate component body in an isolated child spec so repeated `use` never clobbers earlier instances
+    let mut sub = default_spec();
+    sub.canvas_w = spec.canvas_w;
+    sub.canvas_h = spec.canvas_h;
+    sub.theme = spec.theme.clone();
+    sub.tokens = vars;
+    sub.components = spec.components.clone();
+    let _ = exec_ui_dsl_depth(&mut sub, &expanded, depth + 1, warnings);
+
+    let existing_ids: HashSet<String> = spec.layers.iter().map(|l| l.id.clone()).collect();
+    let mut id_remap: HashMap<String, String> = HashMap::new();
+    for l in &sub.layers {
+        if existing_ids.contains(&l.id) {
+            let mut cand = format!("{}_{}", inst_id, l.id);
+            let mut seq = 2usize;
+            while existing_ids.contains(&cand) || id_remap.values().any(|v| v == &cand) {
+                cand = format!("{}_{}_{}", inst_id, l.id, seq);
+                seq += 1;
+            }
+            id_remap.insert(l.id.clone(), cand);
+        }
+    }
+
+    let explicit_parent = parent_id
+        .map(|s| s.to_string())
+        .or_else(|| get_attr(&pa.kv, "parent_id").or_else(|| get_attr(&pa.kv, "in")).map(|s| s.to_string()));
+
+    let body_uses_x = comp.body.contains("$x") || comp.body.contains("${x}");
+    let body_uses_y = comp.body.contains("$y") || comp.body.contains("${y}");
+
+    for mut l in sub.layers {
+        if let Some(new_id) = id_remap.get(&l.id) {
+            l.id = new_id.clone();
+        }
+        if let Some(ref pid) = l.parent_id {
+            if let Some(new_pid) = id_remap.get(pid) {
+                l.parent_id = Some(new_pid.clone());
+            }
+        } else if let Some(ref ep) = explicit_parent {
+            l.parent_id = Some(ep.clone());
+        }
+        if !body_uses_x {
+            l.x += dx;
+        }
+        if !body_uses_y {
+            l.y += dy;
+        }
+        spec.layers.push(l);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn layout_container(
     kind: &str,
     header_tokens: &[String],
@@ -396,6 +573,7 @@ fn layout_container(
     box_rect: (i32, i32, i32, i32),
     is_nested: bool,
     parent_id: Option<&str>,
+    depth: u8,
     spec: &mut UiGridSpec,
     warnings: &mut Vec<String>,
 ) {
@@ -598,7 +776,25 @@ fn layout_container(
 
     for (item, crect) in items.into_iter().zip(rects.into_iter()) {
         if item.is_container && matches!(item.cmd.as_str(), "hstack" | "vstack" | "grid") {
-            layout_container(&item.cmd, &item.tokens, &item.body, crect, true, Some(&id), spec, warnings);
+            layout_container(&item.cmd, &item.tokens, &item.body, crect, true, Some(&id), depth, spec, warnings);
+        } else if item.cmd == "use" {
+            if let Some(cname) = item.tokens.get(1).map(|s| unquote(s)) {
+                let wrap_id = format!("{}_{}", cname, spec.layers.len() + 1);
+                let mut wrap = UiLayer::new(&wrap_id, "panel", crect.0, crect.1, crect.2, crect.3);
+                wrap.opacity = 0.0;
+                wrap.shadow = false;
+                wrap.parent_id = Some(id.clone());
+                spec.layers.push(wrap);
+                instantiate_component(
+                    &cname,
+                    if item.tokens.len() > 2 { &item.tokens[2..] } else { &[] },
+                    Some(crect),
+                    Some(&wrap_id),
+                    depth,
+                    spec,
+                    warnings,
+                );
+            }
         } else if let Some(wkind) = canonical_widget_kind(&item.cmd) {
             let wid = item.tokens.get(1).map(|s| unquote(s)).unwrap_or_else(|| format!("{}_{}", wkind, spec.layers.len() + 1));
             let pa = parse_attrs(if item.tokens.len() > 2 { &item.tokens[2..] } else { &[] });
@@ -631,8 +827,21 @@ fn layout_container(
     }
 }
 
-/// Executes UI Micro-DSL commands onto `spec` (supports `let`/`repeat`/`macro` + retained Flexbox/Grid reflow!).
+/// Executes UI Micro-DSL commands onto `spec` (supports `token`, `comp`/`use`, `let`/`repeat`/`macro` + retained Flexbox/Grid reflow!).
 pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
+    let mut warnings = Vec::new();
+    let executed = exec_ui_dsl_depth(spec, dsl, 0, &mut warnings);
+    super::layout::resolve_retained_layouts(spec);
+    UiDslReport {
+        commands: executed,
+        layers: spec.layers.len(),
+        cards: spec.cards.len(),
+        canvas: compute_ui_dimensions(spec),
+        warnings,
+    }
+}
+
+fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut Vec<String>) -> usize {
     let raw = dsl.trim_start_matches('\u{feff}');
     let has_macros = raw.lines().any(|l| {
         let h = l.trim().split_whitespace().next().unwrap_or("").to_ascii_lowercase();
@@ -644,11 +853,36 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
     } else {
         split_statements(raw)
     };
-    let mut warnings = Vec::new();
     let mut executed = 0usize;
 
-    for stmt in stmts {
+    for raw_stmt in stmts {
         executed += 1;
+        // Preserve `$param` placeholders verbatim inside `comp Name ... { ... }` definitions!
+        let first_word = raw_stmt
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if first_word == "comp" {
+            if let Some(brace) = raw_stmt.find('{') {
+                let head = substitute_vars(raw_stmt[..brace].trim(), &spec.tokens);
+                let body = raw_stmt[brace + 1..].trim_end().trim_end_matches('}').trim();
+                let toks = tokenize_line(&head);
+                if let Some(name) = toks.get(1).map(|s| unquote(s)) {
+                    let pa = parse_attrs(if toks.len() > 2 { &toks[2..] } else { &[] });
+                    spec.components.insert(
+                        name,
+                        UiComponentDef {
+                            params: pa.kv,
+                            body: body.to_string(),
+                        },
+                    );
+                }
+                continue;
+            }
+        }
+
+        let stmt = substitute_vars(&raw_stmt, &spec.tokens);
         if let Some(brace) = stmt.find('{') {
             let head = stmt[..brace].trim();
             let body = stmt[brace + 1..].trim_end().trim_end_matches('}').trim();
@@ -657,7 +891,7 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
             let cmd = toks[0].to_lowercase();
             if matches!(cmd.as_str(), "hstack" | "vstack" | "grid") {
                 let (cw, ch) = compute_ui_dimensions(spec);
-                layout_container(&cmd, &toks, body, (0, 0, cw as i32, ch as i32), false, None, spec, &mut warnings);
+                layout_container(&cmd, &toks, body, (0, 0, cw as i32, ch as i32), false, None, depth, spec, warnings);
                 continue;
             }
         }
@@ -668,6 +902,31 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
         let rest = &toks[1..];
 
         match cmd.as_str() {
+            "token" => {
+                if rest.len() >= 2 {
+                    let key = unquote(&rest[0])
+                        .trim_start_matches('$')
+                        .trim_matches(|c| c == '{' || c == '}')
+                        .to_string();
+                    let val = if rest.len() == 2 {
+                        unquote(&rest[1])
+                    } else {
+                        rest[1..].iter().map(|t| unquote(t)).collect::<Vec<_>>().join(" ")
+                    };
+                    if !key.is_empty() {
+                        spec.tokens.insert(key, val);
+                    }
+                } else {
+                    warnings.push("token: expected `token $name value`".into());
+                }
+            }
+            "use" => {
+                if let Some(cname) = rest.first().map(|s| unquote(s)) {
+                    instantiate_component(&cname, &rest[1..], None, None, depth, spec, warnings);
+                } else {
+                    warnings.push("use: expected component name".into());
+                }
+            }
             "ui" | "canvas" => {
                 let pa = parse_attrs(rest);
                 if let Some(ref dim) = pa.text {
@@ -884,15 +1143,7 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
         }
     }
 
-    super::layout::resolve_retained_layouts(spec);
-
-    UiDslReport {
-        commands: executed,
-        layers: spec.layers.len(),
-        cards: spec.cards.len(),
-        canvas: compute_ui_dimensions(spec),
-        warnings,
-    }
+    executed
 }
 
 pub fn build_ui_from_dsl(dsl: &str) -> (UiGridSpec, UiDslReport) {

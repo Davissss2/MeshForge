@@ -13,8 +13,59 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::math::{clamp01, lerp_f32};
-use patterns::{eval_pattern, TexPattern};
+use patterns::{default_pattern_palette, eval_layer_mask, eval_pattern, LayerMaskKind, TexPattern};
 use pixel_png::generate_pixel_art_maps;
+
+#[derive(Clone, Copy)]
+struct SmartLayerSpec {
+    base_pat: TexPattern,
+    over_pat: TexPattern,
+    mask: LayerMaskKind,
+    lo: f32,
+    hi: f32,
+    over_c1: [u8; 3],
+    over_c2: [u8; 3],
+}
+
+fn rgb_to_hex_str(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+/// Parse 1-line layered smart-material spec `base+overlay@mask[:lo..hi]` (e.g. `metal+rust@noise:0.45..0.75`).
+fn parse_smart_layer(kind: &str, data: &str) -> Option<SmartLayerSpec> {
+    let (base_s, after_plus) = kind.split_once('+')?;
+    let (over_s, after_at) = after_plus.split_once('@')?;
+    let (mask_s, range_opt) = match after_at.split_once(':') {
+        Some((m, rng)) => (m, Some(rng)),
+        None => (after_at, None),
+    };
+    let (mut lo, mut hi) = (0.35f32, 0.68f32);
+    if let Some(rng) = range_opt {
+        if let Some((a, b)) = rng.split_once("..") {
+            lo = a.trim().parse::<f32>().unwrap_or(0.35).clamp(0.0, 0.98);
+            hi = b.trim().parse::<f32>().unwrap_or(0.68).clamp(lo + 0.01, 1.0);
+        }
+    }
+    let (mut over_c1, mut over_c2) = default_pattern_palette(over_s);
+    for part in data.split(',').filter(|s| !s.is_empty()) {
+        if let Some((k, v)) = part.split_once('=') {
+            match k.trim().to_lowercase().as_str() {
+                "oc1" => over_c1 = hex_to_rgb(v.trim()),
+                "oc2" => over_c2 = hex_to_rgb(v.trim()),
+                _ => {}
+            }
+        }
+    }
+    Some(SmartLayerSpec {
+        base_pat: TexPattern::from_str(base_s.trim()),
+        over_pat: TexPattern::from_str(over_s.trim()),
+        mask: LayerMaskKind::from_str(mask_s.trim()),
+        lo,
+        hi,
+        over_c1,
+        over_c2,
+    })
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TextureRecipe {
@@ -51,6 +102,60 @@ impl TextureRecipe {
     pub fn parse(input: &str) -> Self {
         let mut r = Self::default();
         let trimmed = input.trim();
+
+        // Detect 1-line Layered Smart-Material syntax: `base+overlay@mask[:lo..hi][,params...]` or `...:#c1,#c2,...`
+        let head_probe = trimmed.split(',').next().unwrap_or(trimmed);
+        if head_probe.contains('+') && head_probe.contains('@') {
+            let (kind_raw, rest_opt) = if let Some((first_seg, comma_tail)) = trimmed.split_once(',') {
+                if let Some((k_before_c, c_tail)) = first_seg.split_once(":#") {
+                    (k_before_c, Some(format!("#{},{}", c_tail, comma_tail)))
+                } else {
+                    (first_seg, Some(comma_tail.to_string()))
+                }
+            } else if let Some((k_before_c, c_tail)) = trimmed.split_once(":#") {
+                (k_before_c, Some(format!("#{}", c_tail)))
+            } else {
+                (trimmed, None)
+            };
+            r.kind = kind_raw.trim().to_lowercase();
+            let base_name = r.kind.split('+').next().unwrap_or("noise");
+            let (def_c1, def_c2) = default_pattern_palette(base_name);
+            r.c1 = rgb_to_hex_str(def_c1);
+            r.c2 = rgb_to_hex_str(def_c2);
+            let mut over_kv: Vec<String> = Vec::new();
+            if let Some(params) = rest_opt {
+                let mut color_idx = 0;
+                for part in params.split(',').filter(|s| !s.trim().is_empty()) {
+                    if let Some((k, v)) = part.split_once('=') {
+                        match k.trim().to_lowercase().as_str() {
+                            "s" | "scale" => r.scale = v.parse().unwrap_or(4.0),
+                            "b" | "bump" => r.bump = v.parse().unwrap_or(0.6),
+                            "seed" => r.seed = v.parse().unwrap_or(1),
+                            "res" => r.res = v.parse::<u32>().unwrap_or(1024).clamp(16, 2048),
+                            "c1" => r.c1 = v.trim().to_string(),
+                            "c2" => r.c2 = v.trim().to_string(),
+                            "oc1" => over_kv.push(format!("oc1={}", v.trim())),
+                            "oc2" => over_kv.push(format!("oc2={}", v.trim())),
+                            "filter" => r.nearest = v.trim().eq_ignore_ascii_case("nearest"),
+                            "nearest" | "px" => r.nearest = v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"),
+                            _ => {}
+                        }
+                    } else {
+                        if color_idx == 0 {
+                            r.c1 = part.trim().to_string();
+                        } else if color_idx == 1 {
+                            r.c2 = part.trim().to_string();
+                        }
+                        color_idx += 1;
+                    }
+                }
+            }
+            if !over_kv.is_empty() {
+                r.data = over_kv.join(",");
+            }
+            return r;
+        }
+
         let (kind_part, rest) = match trimmed.split_once(':') {
             Some((k, v)) => (k, Some(v)),
             None => (trimmed, None),
@@ -168,8 +273,8 @@ impl TextureRecipe {
             return format!("{}|{}|{:.3}|{}", self.kind, self.data, self.bump, self.nearest);
         }
         format!(
-            "{}|{}|{}|{:.3}|{:.3}|{}|{}|{}",
-            self.kind, self.c1, self.c2, self.scale, self.bump, self.seed, self.res, self.nearest
+            "{}|{}|{}|{}|{:.3}|{:.3}|{}|{}|{}",
+            self.kind, self.data, self.c1, self.c2, self.scale, self.bump, self.seed, self.res, self.nearest
         )
     }
 }
@@ -365,7 +470,8 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     let c2 = hex_to_rgb(&recipe.c2);
     let scale = recipe.scale.max(1.0);
     let seed = recipe.seed;
-    let kind = TexPattern::from_str(recipe.kind.as_str());
+    let smart_layer = parse_smart_layer(&recipe.kind, &recipe.data);
+    let kind = smart_layer.map(|l| l.base_pat).unwrap_or_else(|| TexPattern::from_str(recipe.kind.as_str()));
     let is_wood = matches!(kind, TexPattern::Wood);
     let (dark_c, light_c) = {
         let l1 = 0.299 * c1[0] as f32 + 0.587 * c1[1] as f32 + 0.114 * c1[2] as f32;
@@ -391,24 +497,42 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
             let row = y * size;
             for x in 0..size {
                 let u = x as f32 * inv_size;
-                let (t, h, rough) = eval_pattern(kind, u, v, scale, seed);
+                let (t, mut h, mut rough) = eval_pattern(kind, u, v, scale, seed);
                 let idx = row + x;
                 let p4 = idx * 4;
-                let (r, g, b) = if is_wood {
+                let (mut rf, mut gf, mut bf) = if is_wood {
                     // Real crevice AO in recessed plank V-grooves so joints are always dark
                     let ao = 0.24 + 0.76 * clamp01((h - 0.03) / 0.30);
                     (
-                        (lerp_f32(dark_c[0] as f32, light_c[0] as f32, t) * ao).round().clamp(0.0, 255.0) as u8,
-                        (lerp_f32(dark_c[1] as f32, light_c[1] as f32, t) * ao).round().clamp(0.0, 255.0) as u8,
-                        (lerp_f32(dark_c[2] as f32, light_c[2] as f32, t) * ao).round().clamp(0.0, 255.0) as u8,
+                        lerp_f32(dark_c[0] as f32, light_c[0] as f32, t) * ao,
+                        lerp_f32(dark_c[1] as f32, light_c[1] as f32, t) * ao,
+                        lerp_f32(dark_c[2] as f32, light_c[2] as f32, t) * ao,
                     )
                 } else {
                     (
-                        lerp_f32(c1[0] as f32, c2[0] as f32, t).round() as u8,
-                        lerp_f32(c1[1] as f32, c2[1] as f32, t).round() as u8,
-                        lerp_f32(c1[2] as f32, c2[2] as f32, t).round() as u8,
+                        lerp_f32(c1[0] as f32, c2[0] as f32, t),
+                        lerp_f32(c1[1] as f32, c2[1] as f32, t),
+                        lerp_f32(c1[2] as f32, c2[2] as f32, t),
                     )
                 };
+                if let Some(layer) = smart_layer {
+                    let m = eval_layer_mask(layer.mask, u, v, h, scale, seed, layer.lo, layer.hi);
+                    if m > 1e-4 {
+                        let (ot, oh, orough) = eval_pattern(layer.over_pat, u, v, scale, seed.wrapping_add(79));
+                        let or = lerp_f32(layer.over_c1[0] as f32, layer.over_c2[0] as f32, ot);
+                        let og = lerp_f32(layer.over_c1[1] as f32, layer.over_c2[1] as f32, ot);
+                        let ob = lerp_f32(layer.over_c1[2] as f32, layer.over_c2[2] as f32, ot);
+                        rf = lerp_f32(rf, or, m);
+                        gf = lerp_f32(gf, og, m);
+                        bf = lerp_f32(bf, ob, m);
+                        // Subtle flaking/coat lip along mask transition boosts Sobel normal micro-relief
+                        h = clamp01(lerp_f32(h, oh, m) + m * (1.0 - m) * 0.08);
+                        rough = lerp_f32(rough, orough, m);
+                    }
+                }
+                let r = rf.round().clamp(0.0, 255.0) as u8;
+                let g = gf.round().clamp(0.0, 255.0) as u8;
+                let b = bf.round().clamp(0.0, 255.0) as u8;
                 let rv = (clamp01(rough) * 255.0).round() as u8;
                 // SAFETY: Each (y0..y1) chunk covers a strictly disjoint set of rows.
                 unsafe {

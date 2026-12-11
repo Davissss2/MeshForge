@@ -171,7 +171,13 @@ pub(super) fn draw_freeform_layer(
     match layer.kind.as_str() {
         "panel" => {
             let has_img = icon_opt.is_some() && (layer.image_path.is_some() || layer.image_b64.is_some());
-            if let (true, Some(icon)) = (has_img, icon_opt) {
+            if !layer.path_data.is_empty() && !invisible {
+                let st_opt = if layer.stroke_px > 0 && !layer.border.is_empty() { Some(border) } else { None };
+                super::ttf::draw_vector_path(
+                    canvas, layer.x, layer.y + bob_y, layer.w, layer.h, &layer.path_data,
+                    top, bot, st_opt, layer.stroke_px as f32, eff_opacity,
+                );
+            } else if let (true, Some(icon)) = (has_img, icon_opt) {
                 if let Some(sl) = layer.slice_center {
                     composite_9slice_rect(canvas, layer.x, layer.y, layer.w, layer.h, icon, sl, eff_opacity.max(0.01));
                 } else {
@@ -594,6 +600,16 @@ pub(super) fn draw_freeform_layer(
                 let spx = if has_font_px { base_px } else { scale_to_px(2) };
                 let tw = styled_text_width_px(&layer.text, spx, fstyle);
                 draw_styled_text_px(canvas, layer.x + (layer.w - tw) / 2, layer.y + layer.h + 4, &layer.text, spx, fstyle, fg, [8, 10, 16]);
+            }
+        }
+        "path" => {
+            let d = if !layer.path_data.is_empty() { layer.path_data.as_str() } else { layer.text.as_str() };
+            if !d.is_empty() && !invisible {
+                let st_opt = if layer.stroke_px > 0 && !layer.border.is_empty() { Some(border) } else { None };
+                super::ttf::draw_vector_path(
+                    canvas, layer.x, layer.y + bob_y, layer.w, layer.h, d,
+                    top, bot, st_opt, layer.stroke_px as f32, eff_opacity,
+                );
             }
         }
         _ => {}

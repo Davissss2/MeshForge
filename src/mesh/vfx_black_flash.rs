@@ -209,11 +209,12 @@ pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
     let c_dark = hex_lin(param_s(params, &["c3", "edge"]).unwrap_or("#620208"));
     let custom_pts = param_s(params, &["pts", "path"]).map(parse_pts_3d).filter(|v| v.len() >= 2);
 
-    // Pure jet-black ink core (`0.001`) + deep fiery scarlet-crimson glow (ZERO magenta/whiteout!)
-    let ink_black = [0.001f32, 0.0005, 0.002];
-    let crimson_rim = [c_mid[0] * 2.25, c_mid[1] * 1.4, c_mid[2] * 1.2];
-    let crimson_hot = [c_hot[0] * 2.4, c_hot[1] * 1.45, c_hot[2] * 1.25];
-    let crimson_edge = [c_dark[0] * 1.45, c_dark[1] * 1.1, c_dark[2] * 1.1];
+    // Pure jet-black ink core (`0.001`) + subtle deep crimson-ruby edge (silhouette over bright crimson fire!)
+    let ink_black = [0.001f32, 0.0004, 0.0015];
+    let ink_edge = [c_dark[0] * 0.65, c_dark[1] * 0.25, c_dark[2] * 0.25];
+    let crimson_rim = [c_mid[0] * 2.15, c_mid[1] * 1.1, c_mid[2] * 1.0];
+    let crimson_hot = [c_hot[0] * 2.45, c_hot[1] * 1.35, c_hot[2] * 1.25];
+    let crimson_edge = [c_dark[0] * 1.35, c_dark[1] * 0.9, c_dark[2] * 0.9];
 
     let mut m = Mesh::new();
 
@@ -257,9 +258,9 @@ pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
             }
 
             if is_black {
-                // 78% SOLID JET-BLACK core + thin fiery scarlet rim!
-                let bw = width * (0.65 + hash_u32(s + 5) * 0.75);
-                push_ink_rimmed_ribbon(&mut m, &bpts, bw, ink_black, crimson_rim, 0.78, true);
+                // 88% SOLID JET-BLACK organic ink slash + whisper-thin deep ruby edge (zero red-wireframe pipes!)
+                let bw = width * (0.55 + hash_u32(s + 5) * 0.95);
+                push_ink_rimmed_ribbon(&mut m, &bpts, bw, ink_black, ink_edge, 0.88, true);
                 // Forked jagged black ink whips tearing outward!
                 if bi % 2 == 0 && bpts.len() > 8 {
                     let fi = (4 + (bi as usize * 3) % (bpts.len() - 7)).min(bpts.len() - 2);
@@ -269,8 +270,8 @@ pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
                         (hash_u32(s + 10) - 0.35) * 1.6,
                         (hash_u32(s + 11) - 0.4) * 0.7,
                     ).norm();
-                    let fork = fractal_bolt_pts(start, start + out_dir * (r * (0.22 + hash_u32(s + 12) * 0.28)), 8, jag * 0.55, s + 99);
-                    push_ink_rimmed_ribbon(&mut m, &fork, width * 0.52, ink_black, crimson_rim, 0.76, false);
+                    let fork = fractal_bolt_pts(start, start + out_dir * (r * (0.24 + hash_u32(s + 12) * 0.34)), 8, jag * 0.60, s + 99);
+                    push_ink_rimmed_ribbon(&mut m, &fork, width * 0.46, ink_black, ink_edge, 0.86, false);
                 }
             } else {
                 // Fiery scarlet plasma ribbon tucked right behind the black ink!

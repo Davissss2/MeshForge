@@ -8,11 +8,11 @@ use crate::scene::SceneEngine;
 use crate::vfx::VfxFrame;
 use super::env::sample_vfx_bilinear;
 use super::shade::{shade_opaque_strip, StripShadeCtx};
-use super::{PreparedRenderScene, PreparedTri};
+use super::{AovMode, PreparedRenderScene, PreparedTri};
 
 thread_local! {
-    static STRIP_SCRATCH: RefCell<(Vec<u32>, Vec<f32>, Vec<f32>)> =
-        RefCell::new((Vec::new(), Vec::new(), Vec::new()));
+    static STRIP_SCRATCH: RefCell<(Vec<u32>, Vec<f32>, Vec<f32>, Vec<u16>)> =
+        RefCell::new((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +100,19 @@ pub(super) fn render_hdr_from_scene(
     target: Vec3,
     fov: f32,
 ) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<f32>, Vec<u8>) {
+    render_hdr_from_scene_aov(engine, scene, w, h, eye, target, fov, AovMode::Beauty)
+}
+
+pub(super) fn render_hdr_from_scene_aov(
+    engine: &SceneEngine,
+    scene: &PreparedRenderScene,
+    w: usize,
+    h: usize,
+    eye: Vec3,
+    target: Vec3,
+    fov: f32,
+    aov: AovMode,
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<f32>, Vec<u8>) {
     let cam_fwd = (target - eye).norm();
     let base_right = cam_fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
     let base_up = base_right.cross(cam_fwd).norm();
@@ -107,11 +120,26 @@ pub(super) fn render_hdr_from_scene(
     let cam_right = (base_right * rc + base_up * rs).norm();
     let cam_up = (base_up * rc - base_right * rs).norm();
 
-    let view = Mat4::look_at(eye, target, cam_up);
-    let proj = Mat4::perspective(fov, w as f32 / h as f32, 0.1, 200.0);
-    let vp = proj.mul(view);
-    let tan_half_fov = (fov.to_radians() * 0.5).tan();
     let aspect = w as f32 / h as f32;
+    let tan_half_fov = (fov.to_radians() * 0.5).tan();
+    let ortho = engine.state.camera.ortho;
+    let ortho_half_h = if engine.state.camera.ortho_height > 0.01 {
+        engine.state.camera.ortho_height * 0.5
+    } else {
+        (target - eye).len().max(0.2) * tan_half_fov
+    };
+
+    let view = Mat4::look_at(eye, target, cam_up);
+    let proj = if ortho {
+        let half_w = ortho_half_h * aspect;
+        super::shadow::ortho(-half_w, half_w, -ortho_half_h, ortho_half_h, 0.1, 200.0)
+    } else {
+        Mat4::perspective(fov, aspect, 0.1, 200.0)
+    };
+    let vp = proj.mul(view);
+    let center_z = (scene.scenter - eye).dot(cam_fwd);
+    let depth_near = (center_z - scene.srad * 1.15).max(0.1);
+    let depth_far = (center_z + scene.srad * 1.35).max(depth_near + 0.5);
 
     let est_tris: usize = scene.objs.iter().map(|o| o.mesh.indices.len() / 3).sum();
     let mut tris: Vec<PreparedTri> = Vec::with_capacity(est_tris);
@@ -122,8 +150,13 @@ pub(super) fn render_hdr_from_scene(
 
     for obj in &scene.objs {
         let mat_idx = obj.mat_idx;
-        let is_fx = obj.is_fx;
-        let cull_mode = obj.cull_mode;
+        let is_fx = obj.is_fx && aov == AovMode::Beauty;
+        let orig_cull = obj.cull_mode;
+        let cull_mode = if matches!(aov, AovMode::Winding | AovMode::Overdraw) {
+            0i8
+        } else {
+            orig_cull
+        };
         let indices = &obj.mesh.indices;
         let uvs = &obj.mesh.uvs;
         let vcols = &obj.mesh.colors;
@@ -169,11 +202,13 @@ pub(super) fn render_hdr_from_scene(
             let max_y = sy[0].max(sy[1]).max(sy[2]).ceil().min((h - 1) as f32) as usize;
             if min_x > max_x || min_y > max_y { return; }
 
+            let is_backface = if orig_cull < 0 { area < 0.0 } else { area > 0.0 };
             let prepared = PreparedTri {
                 sx, sy, sz, inv_w, inv_area: 1.0 / area,
                 min_x, max_x, min_y, max_y,
                 wp, wn, wt, uv, vc, mat_idx,
                 is_outline: false,
+                is_backface,
             };
             if is_fx { fx_tris.push(prepared); } else { tris.push(prepared); }
         };
@@ -274,7 +309,7 @@ pub(super) fn render_hdr_from_scene(
 
         // Watertight Inverted-Hull Ink Outline (weld once per unique vertex!)
         let outline_w = scene.mats[mat_idx].outline;
-        if outline_w > 0.0005 && !is_fx && !obj.wpos.is_empty() {
+        if aov == AovMode::Beauty && outline_w > 0.0005 && !is_fx && !obj.wpos.is_empty() {
             let mut weld_n: HashMap<(i32, i32, i32), Vec3> = HashMap::with_capacity(obj.wpos.len());
             let qkey = |v: Vec3| ((v.x * 500.0).round() as i32, (v.y * 500.0).round() as i32, (v.z * 500.0).round() as i32);
             for t in indices.chunks_exact(3) {
@@ -323,7 +358,7 @@ pub(super) fn render_hdr_from_scene(
                     inv_w: [iw0, iw1, iw2], inv_area: 1.0 / area,
                     min_x, max_x, min_y, max_y,
                     wp: [op0, op1, op2], wn: [n0, n1, n2], wt: Vec3::new(1.0, 0.0, 0.0),
-                    uv: [[0.0; 2]; 3], vc: [[1.0; 4]; 3], mat_idx, is_outline: true,
+                    uv: [[0.0; 2]; 3], vc: [[1.0; 4]; 3], mat_idx, is_outline: true, is_backface: true,
                 });
             }
         }
@@ -402,6 +437,7 @@ pub(super) fn render_hdr_from_scene(
         vfx: Option<&'a VfxFrame>,
     }
     let mut screen_particles: Vec<ScreenParticle<'_>> = Vec::new();
+    if aov == AovMode::Beauty {
     for em in &engine.state.emitters {
         if em.mesh_kind.is_some() { continue; }
         let origin = em
@@ -426,7 +462,11 @@ pub(super) fn render_hdr_from_scene(
             } else { (0.0, -1.0) };
             let dl = (dir_x * dir_x + dir_y * dir_y).sqrt();
             if dl > 1e-3 { dir_x /= dl; dir_y /= dl; } else { dir_x = 0.0; dir_y = -1.0; }
-            let rad_px = ((p.size * hf) / (2.0 * clip[3] * tan_half_fov)).clamp(2.0, wf * 0.18);
+            let rad_px = if ortho {
+                ((p.size * hf) / (2.0 * ortho_half_h)).clamp(2.0, wf * 0.18)
+            } else {
+                ((p.size * hf) / (2.0 * clip[3] * tan_half_fov)).clamp(2.0, wf * 0.18)
+            };
             let em_vfx = em_vfx_seq.and_then(|seq| {
                 if seq.is_empty() { None } else {
                     let idx = ((p.age_u * seq.len() as f32).floor() as usize).min(seq.len() - 1);
@@ -442,6 +482,7 @@ pub(super) fn render_hdr_from_scene(
                 vfx: em_vfx,
             });
         }
+    }
     }
     // Sort alpha particles back-to-front
     if screen_particles.len() > 1 {
@@ -467,6 +508,7 @@ pub(super) fn render_hdr_from_scene(
             let y_end = y_start + band_h;
             let px_cnt = band_h * w;
 
+            let track_overdraw = aov == AovMode::Overdraw;
             STRIP_SCRATCH.with(|cell| {
                 let mut scratch = cell.borrow_mut();
                 if scratch.0.len() < px_cnt {
@@ -474,8 +516,14 @@ pub(super) fn render_hdr_from_scene(
                     scratch.1.resize(px_cnt, 0.0);
                     scratch.2.resize(px_cnt, 0.0);
                 }
-                let (tri_ids, bary0, bary1) = &mut *scratch;
+                if track_overdraw && scratch.3.len() < px_cnt {
+                    scratch.3.resize(px_cnt, 0);
+                }
+                let (tri_ids, bary0, bary1, overdraw) = &mut *scratch;
                 tri_ids[..px_cnt].fill(u32::MAX);
+                if track_overdraw {
+                    overdraw[..px_cnt].fill(0);
+                }
 
                 for &ti in &opaque_bins_ref[strip_idx] {
                     let tri = &tris_ref[ti as usize];
@@ -495,11 +543,16 @@ pub(super) fn render_hdr_from_scene(
                             if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
                                 let z = w0 * tri.sz[0] + w1 * tri.sz[1] + w2 * tri.sz[2];
                                 let lidx = row_off + px;
-                                if z < z_chunk[lidx] && z >= -1.0 {
-                                    z_chunk[lidx] = z;
-                                    tri_ids[lidx] = ti;
-                                    bary0[lidx] = w0;
-                                    bary1[lidx] = w1;
+                                if z >= -1.0 {
+                                    if track_overdraw {
+                                        overdraw[lidx] = overdraw[lidx].saturating_add(1);
+                                    }
+                                    if z < z_chunk[lidx] {
+                                        z_chunk[lidx] = z;
+                                        tri_ids[lidx] = ti;
+                                        bary0[lidx] = w0;
+                                        bary1[lidx] = w1;
+                                    }
                                 }
                             }
                             w0 += dw0_dx;
@@ -508,9 +561,11 @@ pub(super) fn render_hdr_from_scene(
                     }
                 }
 
+                let od_slice: &[u16] = if track_overdraw { &overdraw[..px_cnt] } else { &[] };
                 shade_opaque_strip(
                     &StripShadeCtx {
                         w, y_start, band_h, inv_w_f, inv_h_f, aspect, tan_half_fov,
+                        ortho, ortho_half_h, aov, depth_near, depth_far,
                         eye, cam_fwd, cam_right, cam_up, vp, key_dir,
                         show_studio_floor, floor_y, scenter, srad, floor_max_r, floor_max_r2,
                         tris: tris_ref, mats: mats_ref, lights: lights_ref, fog: fog_opt, env: env_ref, sm: sm_ref,
@@ -518,6 +573,7 @@ pub(super) fn render_hdr_from_scene(
                     &tri_ids[..px_cnt],
                     &bary0[..px_cnt],
                     &bary1[..px_cnt],
+                    od_slice,
                     hdr_chunk,
                     em_chunk,
                     z_chunk,
