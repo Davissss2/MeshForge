@@ -381,6 +381,74 @@ pub(super) fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w:
     });
 }
 
+/// Fast depth-aware CoC Bokeh preview pass for the GGX rasterizer when `camera.dof > 0.002`.
+pub(super) fn apply_dof_preview(
+    hdr: &mut [[f32; 3]],
+    depth: &[f32],
+    w: usize,
+    h: usize,
+    focus_dist: f32,
+    dof_aperture: f32,
+    z_near: f32,
+    z_far: f32,
+) {
+    if dof_aperture <= 0.002 || w < 16 || h < 16 {
+        return;
+    }
+    let src = hdr.to_vec();
+    let max_rad = (w.min(h) as f32 * 0.022).clamp(4.0, 26.0);
+    let scale_k = (w.min(h) as f32 * 0.042) * dof_aperture;
+    let taps: [(f32, f32); 12] = [
+        (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0),
+        (0.707, 0.707), (-0.707, 0.707), (0.707, -0.707), (-0.707, -0.707),
+        (0.45, 0.18), (-0.45, -0.18), (-0.18, 0.45), (0.18, -0.45),
+    ];
+    let lin_z = |ndc_z: f32| -> f32 {
+        if !ndc_z.is_finite() || ndc_z >= 0.9999 {
+            return z_far;
+        }
+        let zn = ndc_z.clamp(0.0, 0.9999);
+        (2.0 * z_near * z_far) / (z_far + z_near - (zn * 2.0 - 1.0) * (z_far - z_near))
+    };
+    let threads = pool_threads();
+    let rows_full = (h + threads - 1) / threads;
+    let src_ref = &src;
+    parallel_for_chunks_mut(hdr, rows_full * w, |bi, chunk| {
+        let start_y = bi * rows_full;
+        let band_h = chunk.len() / w;
+        for ly in 0..band_h {
+            let y = start_y + ly;
+            let row = ly * w;
+            for x in 0..w {
+                let ci = y * w + x;
+                let zc = lin_z(depth[ci]);
+                let coc = (((zc - focus_dist).abs() / zc.max(0.25)) * scale_k).clamp(0.0, max_rad);
+                if coc < 0.75 {
+                    continue;
+                }
+                let mut sum = src_ref[ci];
+                let mut wsum = 1.0f32;
+                for &(tx, ty) in &taps {
+                    let sx = (x as f32 + tx * coc).round().clamp(0.0, (w - 1) as f32) as usize;
+                    let sy = (y as f32 + ty * coc).round().clamp(0.0, (h - 1) as f32) as usize;
+                    let si = sy * w + sx;
+                    let zs = lin_z(depth[si]);
+                    // Prevent background bleed onto sharp foreground/in-focus edges
+                    let scoc = (((zs - focus_dist).abs() / zs.max(0.25)) * scale_k).clamp(0.0, max_rad);
+                    let wt = if zs < zc - 0.15 { (scoc / coc.max(0.5)).clamp(0.0, 1.0) } else { 1.0 };
+                    let sc = src_ref[si];
+                    sum[0] += sc[0] * wt;
+                    sum[1] += sc[1] * wt;
+                    sum[2] += sc[2] * wt;
+                    wsum += wt;
+                }
+                let inv = 1.0 / wsum;
+                chunk[row + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+            }
+        }
+    });
+}
+
 /// Volumetric atmospheric light scattering / god-ray glow around active point/VFX lights when fog is enabled
 pub(super) fn apply_volumetric_light_glow(
     hdr: &mut [[f32; 3]],

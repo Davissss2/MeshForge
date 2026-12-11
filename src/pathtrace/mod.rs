@@ -12,7 +12,7 @@ use crate::render::{load_hdri_cached, HdriMap, TonemapMode};
 use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
 use crate::vfx::{evaluate_vfx_frame_cached, VfxFrame};
-use bvh::{BuildTri, Bvh, TriGeom, TriShade};
+use bvh::{get_or_build_blas, Blas, BlasTriShade, BuildTri, Tlas, TlasInstance, TriGeom};
 use trace::{trace_and_resolve, TraceParams};
 
 #[inline]
@@ -88,6 +88,8 @@ pub(super) struct PtMat {
     pub(super) rough: f32,
     pub(super) metal: f32,
     pub(super) clearcoat: f32,
+    pub(super) sheen: f32,
+    pub(super) iridescence: f32,
     pub(super) sss: f32,
     pub(super) transmission: f32,
     pub(super) ior: f32,
@@ -201,6 +203,11 @@ impl EnvParams {
                 sun_dir: Vec3::new(0.5, 0.7, 0.5).norm(), sun_col: [2.0, 2.4, 3.4], strip_col: [0.8, 1.0, 1.5],
                 rim_dir, floor_col: [0.11, 0.12, 0.14], hdri,
             },
+            "forest" | "jungle" => Self {
+                low: [0.045, 0.065, 0.020], mid: [0.145, 0.245, 0.055], high: [0.220, 0.340, 0.095],
+                sun_dir: Vec3::new(-0.55, 0.72, 0.42).norm(), sun_col: [6.8, 5.6, 3.6], strip_col: [0.65, 0.85, 0.42],
+                rim_dir, floor_col: [0.11, 0.075, 0.045], hdri,
+            },
             "void" | "abyss" => Self {
                 low: [0.0008, 0.002, 0.006], mid: [0.0012, 0.003, 0.009], high: [0.0005, 0.0012, 0.004],
                 sun_dir: Vec3::new(0.45, 0.72, 0.55).norm(), sun_col: [0.9, 2.2, 3.6], strip_col: [0.25, 0.85, 1.65],
@@ -308,6 +315,8 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             rough: mat.roughness.clamp(0.008, 1.0),
             metal: mat.metallic.clamp(0.0, 1.0),
             clearcoat: mat.clearcoat.clamp(0.0, 1.0),
+            sheen: mat.sheen.clamp(0.0, 1.0),
+            iridescence: mat.iridescence.clamp(0.0, 1.0),
             sss: mat.sss.clamp(0.0, 1.0),
             transmission: mat.transmission.clamp(0.0, 1.0),
             ior: mat.ior.clamp(1.0, 2.6),
@@ -330,54 +339,135 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
         mats.push(PtMat {
             base: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
             emissive: [0.0; 3], em_int: 0.0, bloom: 1.0, rough: 0.55, metal: 0.1,
-            clearcoat: 0.0, sss: 0.0, transmission: 0.0, ior: 1.5, bump_scale: 0.0, uv_scale: [1.0, 1.0],
+            clearcoat: 0.0, sheen: 0.0, iridescence: 0.0, sss: 0.0, transmission: 0.0, ior: 1.5, bump_scale: 0.0, uv_scale: [1.0, 1.0],
             triplanar: false, top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0,
             em_mask: 0, em_thresh: 0.55, tex: None, vfx: None, vfx_add: true,
         });
     }
 
     let built = engine.build_all_meshes();
-    let est_tris: usize = built.iter().map(|(_, m, _)| m.indices.len() / 3).sum();
-    let mut btris = Vec::with_capacity(est_tris);
-    let mut shades = Vec::with_capacity(est_tris);
+    let mut frame_blas: HashMap<usize, Arc<Blas>> = HashMap::with_capacity(built.len());
+    let mut instances: Vec<TlasInstance> = Vec::with_capacity(built.len() + 1);
     let mut bmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
     let mut bmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
     let mut has_ground = false;
 
     for (obj, mesh_arc, wm) in built {
-        if obj.kind == "plane" || obj.kind == "terrain" || obj.kind == "floor" { has_ground = true; }
+        if obj.kind == "plane" || obj.kind == "terrain" || obj.kind == "floor" {
+            has_ground = true;
+        }
+        if mesh_arc.indices.len() < 3 {
+            continue;
+        }
         let mat_idx = *mat_map.get(&obj.material).unwrap_or(&def_idx);
-        let nm = wm.normal_matrix();
-        let wpos: Vec<Vec3> = mesh_arc.positions.iter().map(|&p| wm.transform_point(Vec3::from_arr(p))).collect();
-        let wnrm: Vec<Vec3> = mesh_arc.normals.iter().map(|&n| Mat4::transform_normal_with(&nm, Vec3::from_arr(n))).collect();
-        for &p in &wpos { bmin = bmin.min(p); bmax = bmax.max(p); }
-        for t in mesh_arc.indices.chunks_exact(3) {
-            let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
-            let (p0, p1, p2) = (wpos[i0], wpos[i1], wpos[i2]);
-            let e1 = p1 - p0;
-            let e2 = p2 - p0;
-            let (uv0, uv1, uv2) = (mesh_arc.uvs[i0], mesh_arc.uvs[i1], mesh_arc.uvs[i2]);
-            let (du1, dv1) = (uv1[0] - uv0[0], uv1[1] - uv0[1]);
-            let (du2, dv2) = (uv2[0] - uv0[0], uv2[1] - uv0[1]);
-            let det = du1 * dv2 - du2 * dv1;
-            let wt = if det.abs() > 1e-6 {
-                ((e1 * dv2 - e2 * dv1) * (1.0 / det)).norm()
-            } else {
-                let fn_v = wnrm[i0];
-                let up = if fn_v.y.abs() < 0.95 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
-                up.cross(fn_v).norm()
-            };
-            let s_idx = shades.len() as u32;
-            let has_vc = mesh_arc.colors.len() == mesh_arc.positions.len();
-            let vc0 = if has_vc { let c = mesh_arc.colors[i0]; [c[0], c[1], c[2]] } else { [1.0; 3] };
-            let vc1 = if has_vc { let c = mesh_arc.colors[i1]; [c[0], c[1], c[2]] } else { [1.0; 3] };
-            let vc2 = if has_vc { let c = mesh_arc.colors[i2]; [c[0], c[1], c[2]] } else { [1.0; 3] };
-            shades.push(TriShade { n0: wnrm[i0], n1: wnrm[i1], n2: wnrm[i2], wt, uv0, uv1, uv2, vc0, vc1, vc2, mat_idx });
-            btris.push(BuildTri {
-                geom: TriGeom { p0, e1, e2 },
-                shade_idx: s_idx,
-                centroid: (p0 + p1 + p2) * (1.0 / 3.0),
+        let det3 = wm.m[0] * (wm.m[5] * wm.m[10] - wm.m[6] * wm.m[9])
+            - wm.m[4] * (wm.m[1] * wm.m[10] - wm.m[2] * wm.m[9])
+            + wm.m[8] * (wm.m[1] * wm.m[6] - wm.m[2] * wm.m[5]);
+        if det3.abs() > 1e-10 {
+            let blas = get_or_build_blas(&mesh_arc, &mut frame_blas);
+            if blas.is_empty() {
+                continue;
+            }
+            let world_bounds = blas.bounds().transform(&wm);
+            bmin = bmin.min(world_bounds.mn);
+            bmax = bmax.max(world_bounds.mx);
+            let inv_wm = wm.inverse();
+            let normal_mat = wm.normal_matrix();
+            instances.push(TlasInstance {
+                blas,
+                wm,
+                inv_wm,
+                normal_mat,
+                world_bounds,
+                centroid: (world_bounds.mn + world_bounds.mx) * 0.5,
+                mat_idx,
             });
+        } else {
+            // Degenerate/singular scale fallback: bake triangles in world space into an ephemeral BLAS
+            let nm = wm.normal_matrix();
+            let v_len = mesh_arc.positions.len();
+            let wpos: Vec<Vec3> = mesh_arc
+                .positions
+                .iter()
+                .map(|&p| wm.transform_point(Vec3::from_arr(p)))
+                .collect();
+            let wnrm: Vec<Vec3> = mesh_arc
+                .normals
+                .iter()
+                .map(|&n| Mat4::transform_normal_with(&nm, Vec3::from_arr(n)))
+                .collect();
+            let has_vc = mesh_arc.colors.len() == v_len;
+            let has_uv = mesh_arc.uvs.len() == v_len;
+            let mut btris = Vec::with_capacity(mesh_arc.indices.len() / 3);
+            let mut shades = Vec::with_capacity(mesh_arc.indices.len() / 3);
+            for t in mesh_arc.indices.chunks_exact(3) {
+                let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+                if i0 >= v_len || i1 >= v_len || i2 >= v_len {
+                    continue;
+                }
+                let (p0, p1, p2) = (wpos[i0], wpos[i1], wpos[i2]);
+                let e1 = p1 - p0;
+                let e2 = p2 - p0;
+                let (uv0, uv1, uv2) = if has_uv {
+                    (mesh_arc.uvs[i0], mesh_arc.uvs[i1], mesh_arc.uvs[i2])
+                } else {
+                    ([0.0, 0.0], [1.0, 0.0], [0.0, 1.0])
+                };
+                let (du1, dv1) = (uv1[0] - uv0[0], uv1[1] - uv0[1]);
+                let (du2, dv2) = (uv2[0] - uv0[0], uv2[1] - uv0[1]);
+                let det = du1 * dv2 - du2 * dv1;
+                let fn_v = wnrm.get(i0).copied().unwrap_or_else(|| e1.cross(e2).norm());
+                let t_obj = if det.abs() > 1e-6 {
+                    ((e1 * dv2 - e2 * dv1) * (1.0 / det)).norm()
+                } else {
+                    let up = if fn_v.y.abs() < 0.95 {
+                        Vec3::new(0.0, 1.0, 0.0)
+                    } else {
+                        Vec3::new(1.0, 0.0, 0.0)
+                    };
+                    up.cross(fn_v).norm()
+                };
+                let (vc0, vc1, vc2) = if has_vc {
+                    let (c0, c1, c2) = (mesh_arc.colors[i0], mesh_arc.colors[i1], mesh_arc.colors[i2]);
+                    ([c0[0], c0[1], c0[2]], [c1[0], c1[1], c1[2]], [c2[0], c2[1], c2[2]])
+                } else {
+                    ([1.0; 3], [1.0; 3], [1.0; 3])
+                };
+                let s_idx = shades.len() as u32;
+                shades.push(BlasTriShade {
+                    n0: wnrm.get(i0).copied().unwrap_or(fn_v),
+                    n1: wnrm.get(i1).copied().unwrap_or(fn_v),
+                    n2: wnrm.get(i2).copied().unwrap_or(fn_v),
+                    t_obj,
+                    uv0,
+                    uv1,
+                    uv2,
+                    vc0,
+                    vc1,
+                    vc2,
+                });
+                btris.push(BuildTri {
+                    geom: TriGeom { p0, e1, e2 },
+                    shade_idx: s_idx,
+                    centroid: (p0 + p1 + p2) * (1.0 / 3.0),
+                });
+            }
+            let blas = Arc::new(Blas::build(btris, shades));
+            if !blas.is_empty() {
+                let world_bounds = blas.bounds();
+                bmin = bmin.min(world_bounds.mn);
+                bmax = bmax.max(world_bounds.mx);
+                let id = Mat4::identity();
+                instances.push(TlasInstance {
+                    blas,
+                    wm: id,
+                    inv_wm: id,
+                    normal_mat: id.normal_matrix(),
+                    world_bounds,
+                    centroid: (world_bounds.mn + world_bounds.mx) * 0.5,
+                    mat_idx,
+                });
+            }
         }
     }
 
@@ -389,28 +479,35 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
     let right = (base_r * rc + base_u * rs).norm();
     let up = (base_u * rc - base_r * rs).norm();
     let tan_hf = (cam_fov.to_radians() * 0.5).tan();
-    let focus_dist = (target - eye).len().max(0.2);
+    let auto_focus = (target - eye).len().max(0.2);
+    let focus_dist = if engine.state.camera.focus_dist > 0.05 {
+        engine.state.camera.focus_dist
+    } else {
+        auto_focus
+    };
     let ortho = engine.state.camera.ortho;
     let ortho_half_h = if engine.state.camera.ortho_height > 0.01 {
         engine.state.camera.ortho_height * 0.5
     } else {
-        focus_dist * tan_hf
+        auto_focus * tan_hf
     };
-    let dof_aperture = if ortho { 0.0 } else { engine.state.camera.dof.clamp(0.0, 0.35) };
+    let dof_aperture = if ortho { 0.0 } else { engine.state.camera.dof.clamp(0.0, 1.5) };
     let aspect = w as f32 / h as f32;
     let hdri = load_hdri_cached(&engine.state.env_def.hdri_path);
     let tonemap = TonemapMode::parse(&engine.state.env_def.tonemap);
     let env_params = EnvParams::from_name(engine.state.env.as_str(), hdri);
 
-    // Inject active 3D particles as camera-facing emissive quads into Path Tracer BVH (Raster <-> PT parity!)
+    // Inject active 3D particles as camera-facing emissive quads into Path Tracer TLAS (Raster <-> PT parity!)
     if !engine.state.emitters.is_empty() {
         let pt_part_mat_idx = mats.len();
         mats.push(PtMat {
             base: [0.0; 3], emissive: [1.0; 3], em_int: 2.2, bloom: 1.5, rough: 1.0, metal: 0.0,
-            clearcoat: 0.0, sss: 0.0, transmission: 0.0, ior: 1.0, bump_scale: 0.0, uv_scale: [1.0, 1.0],
+            clearcoat: 0.0, sheen: 0.0, iridescence: 0.0, sss: 0.0, transmission: 0.0, ior: 1.0, bump_scale: 0.0, uv_scale: [1.0, 1.0],
             triplanar: false, top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0,
             em_mask: 0, em_thresh: 0.55, tex: None, vfx: None, vfx_add: true,
         });
+        let mut p_btris = Vec::new();
+        let mut p_shades = Vec::new();
         for em in &engine.state.emitters {
             let Some(eff_t) = engine.resolved_emitter_time_at(em, cur_t) else { continue };
             let origin = em.pos;
@@ -425,13 +522,13 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
                 let q3 = center - right * sz + up * sz;
                 let n = fwd * -1.0;
                 for (a, b, d) in [(q0, q1, q2), (q0, q2, q3)] {
-                    let s_idx = shades.len() as u32;
-                    shades.push(TriShade {
-                        n0: n, n1: n, n2: n, wt: right,
+                    let s_idx = p_shades.len() as u32;
+                    p_shades.push(BlasTriShade {
+                        n0: n, n1: n, n2: n, t_obj: right,
                         uv0: [0.0, 0.0], uv1: [1.0, 0.0], uv2: [1.0, 1.0],
-                        vc0: c, vc1: c, vc2: c, mat_idx: pt_part_mat_idx,
+                        vc0: c, vc1: c, vc2: c,
                     });
-                    btris.push(BuildTri {
+                    p_btris.push(BuildTri {
                         geom: TriGeom { p0: a, e1: b - a, e2: d - a },
                         shade_idx: s_idx,
                         centroid: center,
@@ -439,14 +536,30 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
                 }
             }
         }
+        if !p_btris.is_empty() {
+            let p_blas = Arc::new(Blas::build(p_btris, p_shades));
+            let world_bounds = p_blas.bounds();
+            bmin = bmin.min(world_bounds.mn);
+            bmax = bmax.max(world_bounds.mx);
+            let id = Mat4::identity();
+            instances.push(TlasInstance {
+                blas: p_blas,
+                wm: id,
+                inv_wm: id,
+                normal_mat: id.normal_matrix(),
+                world_bounds,
+                centroid: (world_bounds.mn + world_bounds.mx) * 0.5,
+                mat_idx: pt_part_mat_idx,
+            });
+        }
     }
 
-    let bvh = Bvh::build(btris, shades);
+    let tlas = Tlas::build(instances);
     let mat_transparent: Vec<bool> = mats.iter().map(|m| m.vfx.is_some() || m.transmission > 0.35).collect();
-    let scenter = if bvh.geoms.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
-    let srad = if bvh.geoms.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
-    let floor_y = if bvh.geoms.is_empty() { 0.0 } else { bmin.y.min(0.0) };
-    let show_floor = !alpha && !has_ground && !bvh.geoms.is_empty();
+    let scenter = if tlas.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
+    let srad = if tlas.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
+    let floor_y = if tlas.is_empty() { 0.0 } else { bmin.y.min(0.0) };
+    let show_floor = !alpha && !has_ground && !tlas.is_empty();
     let floor_max_r = srad * 4.5 + 4.0;
     let floor_max_r2 = floor_max_r * floor_max_r;
 
@@ -496,6 +609,6 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
     trace_and_resolve(&TraceParams {
         w, h, spp, eye, fwd, right, up, aspect, tan_hf, ortho, ortho_half_h,
         dof_aperture, focus_dist, floor_y, floor_max_r2, scenter, srad, show_floor, scene_has_emissive, alpha,
-        tonemap, bvh: &bvh, mats: &mats, mat_transparent: &mat_transparent, lights: &lights, fog, env_params: &env_params,
+        tonemap, tlas: &tlas, mats: &mats, mat_transparent: &mat_transparent, lights: &lights, fog, env_params: &env_params,
     })
 }

@@ -1,7 +1,7 @@
-// AAA Black Flash (Kokusen) Dual-Layer Jet-Black Ink + Blazing Crimson Energy Primitives (Clean-Room MIT)
-// Single-command opaque unlit HDR 3D VFX meshes with TRUE jet-black solid core ribbons + thin fiery crimson rim!
-//   - `vfx_black_flash`: Sharp 5-strip SOLID JET-BLACK jagged ink lightning & splatters over crimson plasma tendrils
-//   - `vfx_crimson_pools`: Branching molten crimson-black ground energy veins & glowing puddles on dark courtyards
+// AAA Black Flash (Kokusen) Organic Sakuga Ink Lightning + Blazing Crimson Energy Primitives (Clean-Room MIT)
+//   - `vfx_black_flash`: Ultra-sharp multi-level branching jet-black ink lightning + glowing fiery crimson
+//                        plasma wisps & splatter droplets (ZERO blocky cubes, ZERO thick wireframe pipes!)
+//   - `vfx_crimson_pools`: Organic molten crimson-black ground energy veins & fiery puddles
 
 use std::f32::consts::{PI, TAU};
 
@@ -90,23 +90,19 @@ fn eval_catmull(pts: &[Vec3], u: f32) -> Vec3 {
         * 0.5
 }
 
-/// Push a 5-vertex-wide crossed jagged ribbon so SOLID jet-black core (inner 74%) has ZERO pink bleed,
-/// framed by razor-thin blazing crimson outer edges!
-fn push_ink_rimmed_ribbon(
+/// Push a pure uniform-color organic Sakuga calligraphic ribbon (ZERO color bleed from edges!)
+fn push_solid_ribbon(
     m: &mut Mesh,
     pts: &[Vec3],
     half_w: f32,
-    core_col: [f32; 3],
-    rim_col: [f32; 3],
-    core_frac: f32,
+    col: [f32; 3],
     taper_ends: bool,
+    seed: u32,
 ) {
     let n = pts.len();
     if n < 2 { return; }
-    let cf = core_frac.clamp(0.25, 0.92);
-    // Emit 2 orthogonal ribbon strips with 5 verts across width: [-1, -cf, 0, +cf, +1]
     for plane in 0..2 {
-        let mut rings: Vec<[u32; 5]> = Vec::with_capacity(n);
+        let mut rings: Vec<[u32; 2]> = Vec::with_capacity(n);
         for i in 0..n {
             let u = i as f32 / (n - 1) as f32;
             let tg = if i == 0 {
@@ -121,36 +117,60 @@ fn push_ink_rimmed_ribbon(
             let s2 = tg.cross(s1).norm();
             let side = if plane == 0 { s1 } else { s2 };
             let nrm = if plane == 0 { s2 } else { s1 };
-            let tp = if taper_ends {
-                (u * PI).sin().powf(0.55).max(0.06)
+            let base_tp = if taper_ends {
+                (u * PI).sin().powf(0.55).max(0.05)
             } else {
-                (1.0 - u * 0.82).max(0.06)
+                (1.0 - u * 0.94).powf(0.80).max(0.04)
             };
-            let w = half_w * tp;
-            let offsets = [-w, -w * cf, 0.0, w * cf, w];
-            let cols = [rim_col, core_col, core_col, core_col, rim_col];
-            let mut rv = [0u32; 5];
-            for k in 0..5 {
-                let vi = m.positions.len() as u32;
-                m.positions.push((pts[i] + side * offsets[k]).to_arr());
-                m.normals.push(nrm.to_arr());
-                m.uvs.push([u, k as f32 * 0.25]);
-                m.colors.push([cols[k][0], cols[k][1], cols[k][2], 1.0]);
-                rv[k] = vi;
-            }
-            rings.push(rv);
+            // Smooth calligraphic Sakuga brushstroke thick-thin modulation
+            let wave = 0.60 + 0.55 * (u * 14.0 + hash_u32(seed) * TAU).sin().abs();
+            let w = half_w * base_tp * wave;
+            let c4 = [col[0], col[1], col[2], 1.0];
+            let v0 = m.positions.len() as u32;
+            m.positions.push((pts[i] - side * w).to_arr());
+            m.normals.push(nrm.to_arr());
+            m.uvs.push([u, 0.0]);
+            m.colors.push(c4);
+            let v1 = m.positions.len() as u32;
+            m.positions.push((pts[i] + side * w).to_arr());
+            m.normals.push(nrm.to_arr());
+            m.uvs.push([u, 1.0]);
+            m.colors.push(c4);
+            rings.push([v0, v1]);
         }
         for i in 0..(n - 1) {
             let r0 = rings[i];
             let r1 = rings[i + 1];
-            for k in 0..4 {
-                m.indices.extend_from_slice(&[r0[k], r0[k + 1], r1[k + 1], r0[k], r1[k + 1], r1[k]]);
-            }
+            m.indices.extend_from_slice(&[r0[0], r0[1], r1[1], r0[0], r1[1], r1[0]]);
         }
     }
 }
 
-/// Push a sharp angular ink splatter shard or spark droplet.
+/// Push a razor-sharp TWO-LAYER Sakuga ink ribbon:
+/// Front layer = 100% PURE JET-BLACK `(0,0,0)` (ZERO red vertex bleed!)
+/// Back layer = Slightly wider glowing pure-crimson rim offset behind along -Z!
+fn push_ink_rimmed_ribbon(
+    m: &mut Mesh,
+    pts: &[Vec3],
+    half_w: f32,
+    core_col: [f32; 3],
+    rim_col: [f32; 3],
+    _core_frac: f32,
+    taper_ends: bool,
+    seed: u32,
+) {
+    let is_ink_core = (core_col[0] + core_col[1] + core_col[2]) < 0.05;
+    if is_ink_core {
+        // Bold pure pitch-black front calligraphic ribbon (never washed out by bloom!)
+        push_solid_ribbon(m, pts, half_w, [0.0, 0.0, 0.0], taper_ends, seed);
+        // Razor-tight dark-crimson rim tucked behind (-Z) so jet-black core dominates silhouette!
+        let back_pts: Vec<Vec3> = pts.iter().map(|&p| p + Vec3::new(0.0, 0.0, -half_w * 0.85)).collect();
+        push_solid_ribbon(m, &back_pts, half_w * 1.26, rim_col, taper_ends, seed);
+    } else {
+        push_solid_ribbon(m, pts, half_w, core_col, taper_ends, seed);
+    }
+}
+
 fn push_shard(m: &mut Mesh, center: Vec3, dir: Vec3, len: f32, rad: f32, col: [f32; 3]) {
     let fwd = if dir.len_sq() > 1e-6 { dir.norm() } else { Vec3::new(0.0, 1.0, 0.0) };
     let up_r = if fwd.y.abs() < 0.88 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
@@ -187,39 +207,39 @@ fn fractal_bolt_pts(a: Vec3, b: Vec3, segs: usize, jag: f32, seed: u32) -> Vec<V
         let base = a.lerp(b, u);
         let h1 = hash_u32(seed.wrapping_mul(374761393).wrapping_add(i as u32 * 668265263)) * 2.0 - 1.0;
         let h2 = hash_u32(seed.wrapping_mul(2147483647).wrapping_add(i as u32 * 1442695041)) * 2.0 - 1.0;
-        let k1 = h1.signum() * h1.abs().powf(0.62);
-        let k2 = h2.signum() * h2.abs().powf(0.62);
+        let k1 = h1.signum() * h1.abs().powf(0.55);
+        let k2 = h2.signum() * h2.abs().powf(0.55);
         pts.push(base + s1 * (k1 * jag * env) + s2 * (k2 * jag * env));
     }
     pts
 }
 
-/// Black Flash Dual-Layer SOLID Jet-Black Ink Tendrils + Fiery Crimson Plasma Rim.
-/// DSL: `vfx_black_flash <id> [pts="x,y,z|..."] [r=1.5 bolts=14 w=0.036 jag=0.16 ink=0.78 sparks=55 c1=#ffaa88 c2=#ff1018 c3=#5a0208 seed=7]`
+/// Organic Sakuga Black Flash (Kokusen): Ultra-sharp multi-branching jet-black ink lightning +
+/// crimson energy arcs + hundreds of razor-sharp ink splatter shards & crimson sparks!
 pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
     let r = param_f(params, &["r", "rad", "radius"], 1.4).clamp(0.15, 20.0);
-    let bolts = param_f(params, &["bolts", "count", "n"], 14.0).round().clamp(3.0, 48.0) as u32;
-    let width = param_f(params, &["w", "width"], 0.034).clamp(0.005, 0.45);
-    let jag = param_f(params, &["jag", "jitter"], r * 0.11).clamp(0.015, 3.0);
-    let ink_ratio = param_f(params, &["ink", "black"], 0.78).clamp(0.20, 0.98);
-    let sparks = param_f(params, &["sparks", "motes", "drops"], 56.0).round().clamp(0.0, 180.0) as u32;
+    let bolts = param_f(params, &["bolts", "count", "n"], 18.0).round().clamp(3.0, 64.0) as u32;
+    let width = param_f(params, &["w", "width"], 0.022).clamp(0.004, 0.45);
+    let jag = param_f(params, &["jag", "jitter"], r * 0.13).clamp(0.015, 3.0);
+    let ink_ratio = param_f(params, &["ink", "black"], 0.68).clamp(0.20, 0.98);
+    let sparks = param_f(params, &["sparks", "motes", "drops"], 96.0).round().clamp(0.0, 260.0) as u32;
     let seed = param_f(params, &["seed"], 7.0).round() as u32;
-    let c_hot = hex_lin(param_s(params, &["c1", "core"]).unwrap_or("#ff9c78"));
-    let c_mid = hex_lin(param_s(params, &["c2", "mid", "color"]).unwrap_or("#ff1016"));
-    let c_dark = hex_lin(param_s(params, &["c3", "edge"]).unwrap_or("#620208"));
+    let c_hot = hex_lin(param_s(params, &["c1", "core"]).unwrap_or("#ffe4dc"));
+    let c_mid = hex_lin(param_s(params, &["c2", "mid", "color"]).unwrap_or("#ff0e28"));
+    let c_dark = hex_lin(param_s(params, &["c3", "edge"]).unwrap_or("#620210"));
     let custom_pts = param_s(params, &["pts", "path"]).map(parse_pts_3d).filter(|v| v.len() >= 2);
 
-    // Pure jet-black ink core (`0.001`) + subtle deep crimson-ruby edge (silhouette over bright crimson fire!)
-    let ink_black = [0.001f32, 0.0004, 0.0015];
-    let ink_edge = [c_dark[0] * 0.65, c_dark[1] * 0.25, c_dark[2] * 0.25];
-    let crimson_rim = [c_mid[0] * 2.15, c_mid[1] * 1.1, c_mid[2] * 1.0];
-    let crimson_hot = [c_hot[0] * 2.45, c_hot[1] * 1.35, c_hot[2] * 1.25];
-    let crimson_edge = [c_dark[0] * 1.35, c_dark[1] * 0.9, c_dark[2] * 0.9];
+    let ink_black = [0.0f32, 0.0, 0.0];
+    // Pure dark blood-crimson rim (keeps jet-black core razor-sharp, ZERO bloom washout, ZERO magenta/orange!)
+    let ink_rim = [c_mid[0] * 1.45, c_mid[1] * 0.25, c_mid[2] * 0.35];
+    let crimson_mid = [c_mid[0] * 2.25, c_mid[1] * 0.35, c_mid[2] * 0.45];
+    let crimson_hot = [c_hot[0] * 2.6, c_hot[1] * 1.85, c_hot[2] * 1.95];
+    let crimson_edge = [c_dark[0] * 1.25, c_dark[1] * 0.35, c_dark[2] * 0.40];
 
     let mut m = Mesh::new();
 
     if let Some(cp) = custom_pts {
-        let segs = 26usize;
+        let segs = 40usize;
         let mut spine = Vec::with_capacity(segs + 1);
         for i in 0..=segs {
             spine.push(eval_catmull(&cp, i as f32 / segs as f32));
@@ -230,8 +250,9 @@ pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
             let is_black = (bi as f32 / bolts as f32) < ink_ratio;
             let mut bpts = Vec::with_capacity(segs + 1);
             let phase = hash_u32(s + 1) * TAU;
-            let twist_rad = (0.30 + hash_u32(s + 2) * 0.90) * width * 3.8;
-            let local_jag = jag * (0.45 + hash_u32(s + 3) * 0.85);
+            let freq = 2.4 + hash_u32(s + 4) * 3.2;
+            let twist_rad = (0.45 + hash_u32(s + 2) * 1.35) * width * 4.5;
+            let local_jag = jag * (0.28 + hash_u32(s + 3) * 0.55);
 
             for (i, &p) in spine.iter().enumerate() {
                 let u = i as f32 / segs as f32;
@@ -245,84 +266,93 @@ pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
                 let up_r = if tg.y.abs() < 0.88 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
                 let s1 = tg.cross(up_r).norm();
                 let s2 = tg.cross(s1).norm();
-                let ang = phase + u * (3.5 + hash_u32(s + 4) * 4.5);
+                let ang = phase + u * freq;
                 let env = (u * PI).sin().powf(0.45);
-                let j1 = (hash_u32(s + i as u32 * 17 + 7) * 2.0 - 1.0) * local_jag;
-                let j2 = (hash_u32(s + i as u32 * 31 + 11) * 2.0 - 1.0) * local_jag;
-                // Keep jet-black ink tendrils proudly IN FRONT (+Z) of the fiery crimson glow behind them!
-                let z_bias = if is_black { width * 1.15 } else { -width * 0.85 };
-                let off = s1 * (ang.cos() * twist_rad * env + j1 * env)
-                    + s2 * (ang.sin() * twist_rad * env + j2 * env)
+                // Smooth sinuous Sakuga whip wave + light jagged crackle (NO stiff zig-zag sticks!)
+                let wave1 = (u * 9.0 + phase).sin() * local_jag * 0.65;
+                let wave2 = (u * 13.0 - phase * 1.3).cos() * local_jag * 0.45;
+                let j1 = (hash_u32(s + i as u32 * 17 + 7) * 2.0 - 1.0) * local_jag * 0.35;
+                let j2 = (hash_u32(s + i as u32 * 31 + 11) * 2.0 - 1.0) * local_jag * 0.35;
+                let z_bias = if is_black { width * 2.2 } else { -width * 1.8 };
+                let off = s1 * (ang.cos() * twist_rad * env + (wave1 + j1) * env)
+                    + s2 * (ang.sin() * twist_rad * env + (wave2 + j2) * env)
                     + Vec3::new(0.0, 0.0, z_bias);
                 bpts.push(p + off);
             }
 
             if is_black {
-                // 88% SOLID JET-BLACK organic ink slash + whisper-thin deep ruby edge (zero red-wireframe pipes!)
-                let bw = width * (0.55 + hash_u32(s + 5) * 0.95);
-                push_ink_rimmed_ribbon(&mut m, &bpts, bw, ink_black, ink_edge, 0.88, true);
-                // Forked jagged black ink whips tearing outward!
-                if bi % 2 == 0 && bpts.len() > 8 {
-                    let fi = (4 + (bi as usize * 3) % (bpts.len() - 7)).min(bpts.len() - 2);
+                let bw = width * (0.65 + hash_u32(s + 5) * 1.25);
+                push_ink_rimmed_ribbon(&mut m, &bpts, bw, ink_black, ink_rim, 0.86, true, s);
+                // Sharp curving black ink whips & splatter offshoots tearing outward!
+                for fk in 0..2u32 {
+                    let fi = (5 + (bi as usize * 7 + fk as usize * 11) % (bpts.len() - 8)).min(bpts.len() - 2);
                     let start = bpts[fi];
                     let out_dir = Vec3::new(
-                        (hash_u32(s + 9) - 0.55) * 1.8,
-                        (hash_u32(s + 10) - 0.35) * 1.6,
-                        (hash_u32(s + 11) - 0.4) * 0.7,
+                        (hash_u32(s + 9 + fk * 7) - 0.58) * 2.2,
+                        (hash_u32(s + 10 + fk * 7) - 0.35) * 2.0,
+                        (hash_u32(s + 11 + fk * 7) - 0.30) * 0.45,
                     ).norm();
-                    let fork = fractal_bolt_pts(start, start + out_dir * (r * (0.24 + hash_u32(s + 12) * 0.34)), 8, jag * 0.60, s + 99);
-                    push_ink_rimmed_ribbon(&mut m, &fork, width * 0.46, ink_black, ink_edge, 0.86, false);
+                    let fork = fractal_bolt_pts(
+                        start,
+                        start + out_dir * (r * (0.22 + hash_u32(s + 12 + fk * 7) * 0.38)),
+                        10,
+                        jag * 0.55,
+                        s + 99 + fk * 37,
+                    );
+                    push_ink_rimmed_ribbon(&mut m, &fork, width * 0.52, ink_black, ink_rim, 0.84, false, s + fk * 19);
                 }
             } else {
-                // Fiery scarlet plasma ribbon tucked right behind the black ink!
-                let c_ctr = if bi % 3 == 0 { crimson_hot } else { crimson_rim };
-                push_ink_rimmed_ribbon(&mut m, &bpts, width * (0.85 + hash_u32(s + 6) * 0.65), c_ctr, crimson_edge, 0.45, true);
+                let c_ctr = if bi % 2 == 0 { crimson_hot } else { crimson_mid };
+                push_ink_rimmed_ribbon(&mut m, &bpts, width * (0.70 + hash_u32(s + 6) * 0.75), c_ctr, crimson_edge, 0.42, true, s);
             }
         }
 
-        // Sharp jet-black ink droplets & crimson sparks splashing off tendrils!
+        // Dense chaotic Sakuga ink droplets & incandescent crimson sparks splashing off the lightning!
         for i in 0..sparks {
             let s = seed.wrapping_mul(2654435761).wrapping_add(i.wrapping_mul(1664525) + 41);
-            let u = 0.04 + hash_u32(s + 1) * 0.92;
+            let u = 0.03 + hash_u32(s + 1) * 0.94;
             let base = eval_catmull(&cp, u);
-            let spread = r * 0.28;
+            let spread = r * 0.34;
             let off = Vec3::new(
-                (hash_u32(s + 2) - 0.5) * spread * 2.0,
-                (hash_u32(s + 3) - 0.5) * spread * 1.8,
-                (hash_u32(s + 4) - 0.4) * spread * 0.9,
+                (hash_u32(s + 2) - 0.5) * spread * 2.2,
+                (hash_u32(s + 3) - 0.5) * spread * 2.0,
+                (hash_u32(s + 4) - 0.4) * spread * 0.85,
             );
             let dir = if off.len_sq() > 1e-5 { off.norm() } else { Vec3::new(-0.7, 0.7, 0.0) };
-            let is_ink = i % 2 == 0;
-            let sz = width * (0.35 + hash_u32(s + 5) * 0.95);
-            let col = if is_ink { ink_black } else if i % 7 == 0 { crimson_hot } else { crimson_rim };
-            push_shard(&mut m, base + off, dir, sz * 2.4, sz * 0.42, col);
+            let is_ink = i % 4 != 0;
+            let sz = width * (0.38 + hash_u32(s + 5) * 0.85);
+            if is_ink {
+                push_shard(&mut m, base + off, dir, sz * 3.0, sz * 0.36, ink_black);
+            } else {
+                // Tiny crisp glowing blood-crimson ember sparks (NO big flat-white polygons!)
+                push_shard(&mut m, base + off, dir, sz * 1.45, sz * 0.18, crimson_mid);
+            }
         }
     } else {
-        // Directional/radial crackle mode (compact jagged bursts around fist rim!)
         for bi in 0..bolts {
             let s = seed.wrapping_mul(1664525).wrapping_add(bi.wrapping_mul(1013904223) + 23);
             let th = (bi as f32 / bolts as f32) * TAU + (hash_u32(s + 1) - 0.5) * 0.40;
             let el = (hash_u32(s + 2) - 0.42) * 1.25;
             let dir = Vec3::new(el.cos() * th.cos(), el.sin(), el.cos() * th.sin() * 0.40).norm();
-            let len = r * (0.48 + hash_u32(s + 3) * 0.62);
+            let len = r * (0.48 + hash_u32(s + 3) * 0.65);
             let is_black = (bi as f32 / bolts as f32) < ink_ratio;
-            let pts = fractal_bolt_pts(dir * (r * 0.14), dir * len, 10, jag, s + 7);
+            let pts = fractal_bolt_pts(dir * (r * 0.14), dir * len, 12, jag, s + 7);
             if is_black {
-                push_ink_rimmed_ribbon(&mut m, &pts, width * (0.68 + hash_u32(s + 4) * 0.55), ink_black, crimson_rim, 0.80, false);
+                push_ink_rimmed_ribbon(&mut m, &pts, width * (0.55 + hash_u32(s + 4) * 0.70), ink_black, ink_rim, 0.86, false, s);
             } else {
-                let c_ctr = if bi % 3 == 0 { crimson_hot } else { crimson_rim };
-                push_ink_rimmed_ribbon(&mut m, &pts, width * (0.80 + hash_u32(s + 4) * 0.55), c_ctr, crimson_edge, 0.45, false);
+                let c_ctr = if bi % 2 == 0 { crimson_hot } else { crimson_mid };
+                push_ink_rimmed_ribbon(&mut m, &pts, width * (0.75 + hash_u32(s + 4) * 0.65), c_ctr, crimson_edge, 0.42, false, s);
             }
         }
         for i in 0..sparks {
             let s = seed.wrapping_mul(2654435761).wrapping_add(i.wrapping_mul(1664525) + 59);
             let th = hash_u32(s + 1) * TAU;
             let el = (hash_u32(s + 2) - 0.5) * 1.4;
-            let rad = r * (0.28 + hash_u32(s + 3) * 0.82);
+            let rad = r * (0.22 + hash_u32(s + 3) * 0.90);
             let dir = Vec3::new(el.cos() * th.cos(), el.sin(), el.cos() * th.sin() * 0.4).norm();
-            let sz = width * (0.32 + hash_u32(s + 4) * 0.85);
-            let col = if i % 2 == 0 { ink_black } else if i % 7 == 0 { crimson_hot } else { crimson_rim };
-            push_shard(&mut m, dir * rad, dir, sz * 2.2, sz * 0.40, col);
+            let sz = width * (0.28 + hash_u32(s + 4) * 0.85);
+            let col = if i % 2 == 0 { ink_black } else if i % 5 == 0 { crimson_hot } else { crimson_mid };
+            push_shard(&mut m, dir * rad, dir, sz * 2.8, sz * 0.36, col);
         }
     }
 
@@ -330,7 +360,6 @@ pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
 }
 
 /// Branching molten crimson-black energy veins & glowing cracks scattered across a dark courtyard ground.
-/// DSL: `vfx_crimson_pools <id> [r=6.5 count=18 c1=#ff9a76 c2=#ff101c c3=#3a0208 seed=11]`
 pub fn make_vfx_crimson_pools(params: &[String]) -> Mesh {
     let r = param_f(params, &["r", "rad", "radius"], 6.0).clamp(0.5, 40.0);
     let count = param_f(params, &["count", "n"], 18.0).round().clamp(4.0, 64.0) as u32;
@@ -345,7 +374,6 @@ pub fn make_vfx_crimson_pools(params: &[String]) -> Mesh {
     let mid_col = [c_mid[0] * 1.9, c_mid[1] * 1.35, c_mid[2] * 1.2];
     let edge_col = [c_edge[0] * 1.1, c_edge[1] * 0.9, c_edge[2] * 0.9];
 
-    // Emit organic jagged branching glowing ground energy fissures & molten ribbons!
     for i in 0..count {
         let s = seed.wrapping_mul(1664525).wrapping_add(i.wrapping_mul(1013904223) + 17);
         let ang = hash_u32(s + 1) * TAU;

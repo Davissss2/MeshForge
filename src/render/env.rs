@@ -412,6 +412,7 @@ impl RenderEnv {
             "night_moon" | "moon_night" | "moon" => ([0.005, 0.007, 0.016], [0.014, 0.022, 0.045], [0.0025, 0.0045, 0.012], false),
             "void_purple" | "purple_void" => ([0.0028, 0.0006, 0.0065], [0.0055, 0.0012, 0.014], [0.0008, 0.0002, 0.0024], false),
             "void" | "abyss" => ([0.0008, 0.002, 0.006], [0.0012, 0.003, 0.009], [0.0005, 0.0012, 0.004], false),
+            "forest" | "jungle" => ([0.045, 0.065, 0.020], [0.145, 0.245, 0.055], [0.220, 0.340, 0.095], false),
             "day" => ([0.22, 0.26, 0.30], [0.52, 0.68, 0.85], [0.16, 0.38, 0.78], false),
             "neon" => ([0.025, 0.02, 0.055], [0.085, 0.042, 0.14], [0.02, 0.015, 0.06], false),
             "clay" => ([0.18, 0.185, 0.20], [0.30, 0.31, 0.33], [0.22, 0.23, 0.25], false),
@@ -425,6 +426,7 @@ impl RenderEnv {
             "night_moon" | "moon_night" | "moon" => ([1.55, 1.88, 2.55], [1.45, 0.16, 0.24], [0.65, 0.82, 1.20]),
             "void_purple" | "purple_void" => ([1.25, 0.72, 2.25], [1.65, 0.45, 2.45], [0.95, 0.45, 1.65]),
             "void" | "abyss" => ([0.55, 1.35, 2.2], [0.4, 1.1, 2.0], [0.3, 0.7, 1.3]),
+            "forest" | "jungle" => ([2.8, 2.35, 1.55], [0.65, 1.05, 0.55], [1.2, 1.45, 0.85]),
             "day" => ([2.2, 2.05, 1.8], [0.65, 0.9, 1.35], [1.6, 1.7, 1.85]),
             "neon" => ([0.45, 1.85, 2.3], [2.1, 0.38, 1.35], [0.85, 1.15, 1.6]),
             "clay" => ([1.5, 1.48, 1.45], [0.75, 0.8, 0.88], [1.1, 1.12, 1.15]),
@@ -432,6 +434,7 @@ impl RenderEnv {
         };
         let floor_base = match raw_clean {
             "vfx" => [0.009, 0.011, 0.018],
+            "forest" | "jungle" => [0.11, 0.075, 0.045],
             "day" => [0.22, 0.24, 0.26],
             "sunset" => [0.16, 0.11, 0.11],
             "neon" => [0.038, 0.042, 0.072],
@@ -512,18 +515,18 @@ pub(super) fn sample_backdrop_with_em(d: Vec3, env: &RenderEnv) -> ([f32; 3], [f
     col[1] += halo_wide * 0.30 + halo_mid * 0.64 + halo_tight * 1.00;
     col[2] += halo_wide * 0.48 + halo_mid * 0.85 + halo_tight * 0.96;
 
-    // Procedural wispy silver-lit night clouds (moody dark storm clouds, bright silver rim strictly near moon!)
+    // Procedural wispy silver-lit night clouds (dramatic moonlit silver cloud banks across midnight sky!)
     if env.sky_clouds && d.y > -0.20 {
-        let proj_y = (d.y + 0.38).max(0.18);
-        let u = d.x / proj_y * 1.85 + 2.4;
-        let v = d.z / proj_y * 1.65 - 1.1;
+        let proj_y = (d.y + 0.34).max(0.16);
+        let u = d.x / proj_y * 1.95 + 2.1;
+        let v = d.z / proj_y * 1.75 - 1.3;
         let n1 = fbm_clouds(u, v);
-        let n2 = fbm_clouds(u * 2.4 + n1 * 0.95, v * 2.1 - n1 * 0.75);
-        let cloud = smoothstep(0.46, 0.78, n1 * 0.62 + n2 * 0.48) * smoothstep(-0.18, 0.12, d.y);
-        let moon_lit = (-ang_m * 6.8).exp().clamp(0.0, 1.0);
-        let rim = smoothstep(0.38, 0.72, n2) * (0.06 + 0.94 * moon_lit);
-        let c_dark = [0.0025, 0.004, 0.010];
-        let c_lit = [0.06 + 0.64 * moon_lit, 0.09 + 0.70 * moon_lit, 0.16 + 0.78 * moon_lit];
+        let n2 = fbm_clouds(u * 2.5 + n1 * 1.05, v * 2.2 - n1 * 0.85);
+        let cloud = smoothstep(0.38, 0.76, n1 * 0.58 + n2 * 0.52) * smoothstep(-0.18, 0.08, d.y);
+        let moon_lit = (-ang_m * 3.6).exp().clamp(0.0, 1.0);
+        let rim = smoothstep(0.30, 0.70, n2) * (0.14 + 0.86 * moon_lit);
+        let c_dark = [0.004, 0.007, 0.016];
+        let c_lit = [0.10 + 0.62 * moon_lit, 0.14 + 0.70 * moon_lit, 0.24 + 0.84 * moon_lit];
         let c_rgb = [
             lerp_f32(c_dark[0], c_lit[0], rim),
             lerp_f32(c_dark[1], c_lit[1], rim),
@@ -552,7 +555,7 @@ pub(super) fn sample_backdrop_with_em(d: Vec3, env: &RenderEnv) -> ([f32; 3], [f
         }
     }
 
-    // Crisp luminous Full Moon disc (~7% screen width) with subtle lunar maria & tight HDR glow!
+    // Crisp luminous Full Moon disc (~7% screen width) with richer lunar maria & subtle cloud drift!
     if env.has_moon {
         let moon_rad = 0.044f32;
         let disc = 1.0 - smoothstep(moon_rad * 0.85, moon_rad * 1.05, ang_m);
@@ -562,16 +565,21 @@ pub(super) fn sample_backdrop_with_em(d: Vec3, env: &RenderEnv) -> ([f32; 3], [f
             let m_up = m_right.cross(md).norm();
             let lx = d.dot(m_right) / moon_rad;
             let ly = d.dot(m_up) / moon_rad;
-            let mare = 0.86 + 0.14 * vnoise2_sky(lx * 3.8 + 4.2, ly * 3.8 + 1.9);
-            let limb = (1.0 - (lx * lx + ly * ly).min(1.0) * 0.18).max(0.80);
-            let m_val = 3.4 * mare * limb;
-            let m_rgb = [m_val * 1.05, m_val * 0.99, m_val * 0.88];
+            // Visible lunar maria craters + dark storm cloud wisps crossing lower-right moon edge!
+            let m_n1 = fbm_clouds(lx * 2.6 + 4.1, ly * 2.6 + 1.7);
+            let m_n2 = fbm_clouds(lx * 5.2 - 2.3, ly * 5.2 + 3.1);
+            let mare = 0.34 + 0.66 * smoothstep(0.32, 0.72, m_n1 * 0.72 + m_n2 * 0.28);
+            let limb = (1.0 - (lx * lx + ly * ly).min(1.0) * 0.34).max(0.62);
+            let wisp = smoothstep(0.42, 0.76, fbm_clouds(lx * 1.9 - 0.8, ly * 3.0 + 0.6))
+                * smoothstep(-0.35, 0.55, -ly + lx * 0.35);
+            let m_val = 1.65 * mare * limb * (1.0 - wisp * 0.78);
+            let m_rgb = [m_val * 1.02, m_val * 0.98, m_val * 0.92];
             col[0] = lerp_f32(col[0], m_rgb[0], disc);
             col[1] = lerp_f32(col[1], m_rgb[1], disc);
             col[2] = lerp_f32(col[2], m_rgb[2], disc);
-            em[0] += m_rgb[0] * disc * 0.44;
-            em[1] += m_rgb[1] * disc * 0.40;
-            em[2] += m_rgb[2] * disc * 0.34;
+            em[0] += m_rgb[0] * disc * 0.24;
+            em[1] += m_rgb[1] * disc * 0.22;
+            em[2] += m_rgb[2] * disc * 0.20;
         }
         if halo_tight > 0.02 {
             em[0] += halo_tight * 0.16;
@@ -760,5 +768,80 @@ pub(super) fn eval_pbr_light(
         out[c] = (kd * albedo[c] / PI + f[c] * spec_k) * rad[c];
     }
     out
+}
+
+/// Charlie / Estevez-Kulla (2017) microcylinder cloth sheen BRDF with Ashikhmin visibility term.
+/// Produces soft grazing retro-reflection for velvet, satin, silk, and fabric cloaks.
+#[inline(always)]
+pub(crate) fn eval_charlie_sheen(ndh: f32, ndv: f32, ndl: f32, rough: f32, sheen: f32) -> f32 {
+    let a = rough.clamp(0.22, 1.0);
+    let inv_r = 1.0 / a;
+    let sin2h = (1.0 - ndh * ndh).max(1e-4);
+    let d_charlie = (2.0 + inv_r) * sin2h.powf(inv_r * 0.5) / TAU;
+    let vis = 1.0 / (4.0 * (ndl + ndv - ndl * ndv)).max(0.05);
+    (d_charlie * vis * sheen).min(2.5)
+}
+
+/// Fast clean-room thin-film spectral interference RGB multiplier driven by `cos_theta` (NoV / HoV).
+/// Shifts specular reflection tint across cyan -> violet -> gold for bubbles, crystals, and anodized armor.
+#[inline(always)]
+pub(crate) fn eval_iridescence_rgb(cos_theta: f32, strength: f32) -> [f32; 3] {
+    let ct = cos_theta.clamp(0.0, 1.0);
+    let phase = (2.2 * ct + 0.6) * PI;
+    let ir = 0.5 + 0.5 * (phase * 1.00).cos();
+    let ig = 0.5 + 0.5 * (phase * 1.18 + 2.094_395_2).cos();
+    let ib = 0.5 + 0.5 * (phase * 1.36 + 4.188_790_3).cos();
+    let env = ((0.42 + 0.58 * (1.0 - ct).powi(2)) * strength).clamp(0.0, 1.0);
+    [
+        lerp_f32(1.0, 0.24 + 1.16 * ir, env),
+        lerp_f32(1.0, 0.24 + 1.16 * ig, env),
+        lerp_f32(1.0, 0.24 + 1.16 * ib, env),
+    ]
+}
+
+/// 1-command Studio Light Rig Presets (`3point`, `rembrandt`, `rim_hero`, `product_box`, `split_neon`).
+/// Every preset places its primary directional key light first so both shadow-mapped GGX rasterizer
+/// and Monte Carlo path tracer produce balanced, high-craft studio lighting immediately.
+pub fn build_light_rig_preset(name: &str) -> Vec<crate::scene::LightDef> {
+    use crate::scene::LightDef;
+    let mk = |id: &str, kind: &str, pos: [f32; 3], color: &str, intensity: f32, target: [f32; 3], size: f32, angle: f32| LightDef {
+        id: id.into(),
+        kind: kind.into(),
+        pos,
+        color: color.into(),
+        intensity,
+        target,
+        size,
+        angle,
+    };
+    match name.trim().to_ascii_lowercase().as_str() {
+        "rembrandt" | "portrait" => vec![
+            mk("key", "dir", [4.8, 6.2, 3.8], "#ffe4be", 1.65, [0.0, 1.0, 0.0], 1.1, 34.0),
+            mk("fill", "area", [-6.0, 2.5, 4.0], "#5c78a8", 0.30, [0.0, 0.8, 0.0], 3.2, 65.0),
+            mk("kicker", "spot", [-4.2, 4.8, -5.0], "#ffcca0", 0.95, [0.0, 1.0, 0.0], 0.9, 40.0),
+        ],
+        "rim_hero" | "rim" | "hero" => vec![
+            mk("key", "dir", [4.2, 8.0, 5.2], "#fff8f0", 1.30, [0.0, 0.9, 0.0], 1.4, 40.0),
+            mk("rim_l", "spot", [-5.2, 5.5, -5.2], "#7cc8ff", 1.85, [0.0, 1.0, 0.0], 1.0, 46.0),
+            mk("rim_r", "spot", [5.2, 4.5, -5.5], "#ffb06e", 1.55, [0.0, 1.0, 0.0], 1.0, 46.0),
+            mk("bounce", "area", [0.0, -1.5, 4.5], "#8ea8cc", 0.35, [0.0, 0.8, 0.0], 3.5, 75.0),
+        ],
+        "product_box" | "product" | "lightbox" => vec![
+            mk("key", "dir", [3.0, 9.5, 4.0], "#ffffff", 1.10, [0.0, 0.6, 0.0], 2.4, 50.0),
+            mk("top_box", "area", [0.0, 6.5, 0.5], "#f8fbff", 1.45, [0.0, 0.5, 0.0], 3.6, 70.0),
+            mk("left_box", "area", [-5.5, 3.2, 2.2], "#eef5ff", 1.05, [0.0, 0.6, 0.0], 3.0, 65.0),
+            mk("right_box", "area", [5.5, 3.2, 2.2], "#fff7ee", 0.95, [0.0, 0.6, 0.0], 3.0, 65.0),
+        ],
+        "split_neon" | "neon" | "cyber" => vec![
+            mk("key_cyan", "dir", [-5.5, 5.5, 4.0], "#2ee8ff", 1.55, [0.0, 0.8, 0.0], 1.8, 45.0),
+            mk("key_magenta", "area", [5.5, 4.5, 3.5], "#ff2e9c", 1.75, [0.0, 0.8, 0.0], 2.2, 55.0),
+            mk("rim_violet", "spot", [0.0, 7.2, -5.8], "#a86bff", 1.50, [0.0, 0.9, 0.0], 1.4, 52.0),
+        ],
+        _ => vec![
+            mk("key", "dir", [5.5, 8.5, 5.5], "#fff5e6", 1.45, [0.0, 0.8, 0.0], 1.6, 42.0),
+            mk("fill", "area", [-5.5, 4.0, 4.5], "#b4d2ff", 0.70, [0.0, 0.8, 0.0], 2.8, 60.0),
+            mk("rim", "spot", [-3.5, 6.0, -6.0], "#e6f0ff", 1.35, [0.0, 1.0, 0.0], 1.2, 48.0),
+        ],
+    }
 }
 

@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 
 mod anim;
+mod curve;
 mod export;
 mod game_export;
 mod lod;
@@ -57,6 +58,8 @@ USAGE:
                                             Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
   meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--dur 2.0]
                                             Export AAA layered VFX spritesheet / flipbook atlas PNG
+  meshforge vfx-fluid <fire|smoke|explosion|plasma> -o <prefix> [--res 64] [--cols 4] [--rows 4] [--cell 128]
+                                            Export 2D Stable Fluids flipbook maps (_albedo/_normal/_motion.png)
   meshforge ui-grid [template|spec.json] [-o out.png] [--svg out.svg] [--html out.html] [--gif anim.gif] [--roblox import.luau] [--roblox-plugin plugin.luau] [--theme roblox_sim|anime_emerald|...] [--format mobile_portrait|desktop_16_9|...] [--cols 6] [--cell 224] [--zip pack.zip] [--audit]
   meshforge ui-dsl "<dsl>" [-i in.json] [-o out.png|svg|html|gif|zip] [--format mobile_portrait|...] [--audit]
   meshforge ui-spec                         Print compact UI Micro-DSL syntax reference for LLMs
@@ -599,6 +602,52 @@ fn main() {
                 process::exit(1);
             }
             println!("EXPORTED VFX FLIPBOOK {} ({}x{} cells @ {}px, {} bytes)", out_file, cols, rows, cell_res, png.len());
+        }
+        "vfx-fluid" | "vfx_fluid" => {
+            let mut preset = "fire".to_string();
+            let mut prefix = "fluid".to_string();
+            let mut grid_res = 64usize;
+            let mut cols = 4u32;
+            let mut rows = 4u32;
+            let mut cell = 128u32;
+            let mut i = 2;
+            if let Some(arg2) = args.get(2) {
+                if !arg2.starts_with('-') {
+                    preset = arg2.clone();
+                    i = 3;
+                }
+            }
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" | "--out" => { i += 1; if let Some(p) = args.get(i) { prefix = p.clone(); } }
+                    "--res" | "--grid" => { i += 1; if let Some(v) = args.get(i) { grid_res = v.parse().unwrap_or(64); } }
+                    "--cols" => { i += 1; if let Some(v) = args.get(i) { cols = v.parse().unwrap_or(4); } }
+                    "--rows" => { i += 1; if let Some(v) = args.get(i) { rows = v.parse().unwrap_or(4); } }
+                    "--cell" => { i += 1; if let Some(v) = args.get(i) { cell = v.parse().unwrap_or(128); } }
+                    _ => {}
+                }
+                i += 1;
+            }
+            grid_res = grid_res.clamp(32, 96);
+            cols = cols.clamp(1, 16);
+            rows = rows.clamp(1, 16);
+            cell = cell.clamp(16, 512);
+            let (alb, nrm, mot) = vfx::fluid::render_fluid_flipbook_maps(&preset, grid_res, cols, rows, cell);
+            let stem = prefix.strip_suffix(".png").unwrap_or(&prefix);
+            let p_a = format!("{}_albedo.png", stem);
+            let p_n = format!("{}_normal.png", stem);
+            let p_m = format!("{}_motion.png", stem);
+            mcp_roblox::ensure_parent_dir(&p_a);
+            for (p, bytes) in [(&p_a, &alb), (&p_n, &nrm), (&p_m, &mot)] {
+                if let Err(e) = fs::write(p, bytes) {
+                    eprintln!("Failed writing {}: {}", p, e);
+                    process::exit(1);
+                }
+            }
+            println!(
+                "EXPORTED VFX FLUID '{}' ({}x{} @ {}px, grid={}) -> {}, {}, {}",
+                preset, cols, rows, cell, grid_res, p_a, p_n, p_m
+            );
         }
         "export-game" | "game" => {
             let target = args.get(2).map(|s| s.as_str()).unwrap_or("godot");

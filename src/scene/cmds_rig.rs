@@ -2,7 +2,7 @@ use crate::anim::{blend_clips, build_rig_anim_preset_for, AnimClip};
 use crate::math::Vec3;
 use crate::particles::EmitterDef;
 use crate::rig::{solve_two_bone_ik_pole, BoneDef, RigDef};
-use super::{MorphDef, SceneEngine, SocketDef};
+use super::{MorphDef, SceneEngine, SceneObject, SocketDef};
 use super::eval::{parse_scale3, parse_vec3};
 
 impl SceneEngine {
@@ -249,11 +249,14 @@ impl SceneEngine {
         let t: f32 = args.get(prop_idx + 1).ok_or("missing time")?.parse().map_err(|_| "invalid time")?;
         let val = Self::parse_vec3_or_scalar(args.get(prop_idx + 2).ok_or("missing value (x,y,z | scalar | #hex)")?);
         let mut ease = "smooth".to_string();
+        let mut tangents: Option<[f32; 4]> = None;
         for tok in args.get(prop_idx + 3..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
                 let kl = k.to_lowercase();
                 if kl == "ease" || kl == "e" || kl == "easing" {
                     ease = v.trim_matches(|c| c == '"' || c == '\'').to_lowercase();
+                } else if matches!(kl.as_str(), "tan" | "tangent" | "tangents" | "bezier") {
+                    tangents = Some(super::cmds_anim_ops::parse_bezier_tangents(v)?);
                 }
             } else {
                 let tl = tok.trim_matches(|c| c == '"' || c == '\'').to_lowercase();
@@ -273,6 +276,14 @@ impl SceneEngine {
         let clip = self.state.clips.entry(cname).or_insert_with(|| AnimClip::new(&self.state.timeline.active_clip, def_dur));
         for target in targets {
             clip.set_key(&target, prop, t, val, &ease);
+            if let Some(tan) = tangents {
+                let p = prop.to_lowercase();
+                if let Some(tr) = clip.tracks.iter_mut().find(|tr| tr.target == target && tr.prop == p) {
+                    if let Some(k) = tr.keys.iter_mut().find(|k| (k.time - t.max(0.0)).abs() < 1e-4) {
+                        k.tangents = Some(tan);
+                    }
+                }
+            }
         }
         if clip.duration > self.state.timeline.duration {
             self.state.timeline.duration = clip.duration;
@@ -624,8 +635,67 @@ impl SceneEngine {
 
     // --- Game Engine Colliders, Sockets, Blendshapes & Anim Events ---
     pub(super) fn cmd_collider(&mut self, args: &[String]) -> Result<(), String> {
-        let target = args.first().ok_or("usage: collider <objId|all> <box|convex|trimesh|capsule|hitbox|hurtbox|navmesh|none>")?;
+        let target = args.first().ok_or("usage: collider <objId|all> <box|convex|vhacd|trimesh|capsule|hitbox|hurtbox|navmesh|none> [max=8]")?;
         let kind = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "convex".into());
+        if kind == "vhacd" || kind == "decompose" || kind == "hulls" {
+            let mut max_hulls = 8usize;
+            for tok in args.get(2..).unwrap_or(&[]) {
+                if let Some((k, v)) = tok.split_once('=') {
+                    if matches!(k.to_lowercase().as_str(), "max" | "hulls" | "n" | "max_hulls") {
+                        max_hulls = v.parse::<usize>().unwrap_or(8).clamp(1, 32);
+                    }
+                } else if let Ok(v) = tok.parse::<usize>() {
+                    max_hulls = v.clamp(1, 32);
+                }
+            }
+            let src_objs: Vec<SceneObject> = if target == "all" {
+                self.state
+                    .objects
+                    .iter()
+                    .filter(|o| o.visible && !o.is_ref && !o.id.starts_with("UCX_"))
+                    .cloned()
+                    .collect()
+            } else {
+                let o = self
+                    .state
+                    .objects
+                    .iter()
+                    .find(|o| o.id == *target)
+                    .cloned()
+                    .ok_or("object not found")?;
+                vec![o]
+            };
+            for src in src_objs {
+                let m = self.get_object_mesh(&src);
+                let hulls = crate::mesh::decompose_convex_hulls(&m, max_hulls);
+                let ucx_prefix = format!("UCX_{}_", src.id);
+                self.state.objects.retain(|o| !o.id.starts_with(&ucx_prefix));
+                if let Some(orig) = self.state.objects.iter_mut().find(|o| o.id == src.id) {
+                    orig.collider = None;
+                }
+                for (hi, hull) in hulls.into_iter().enumerate() {
+                    let ckey = self.register_custom_mesh(hull);
+                    self.state.objects.push(SceneObject {
+                        id: format!("{}{}", ucx_prefix, hi),
+                        kind: "custom".into(),
+                        params: vec![ckey],
+                        pos: src.pos,
+                        rot: src.rot,
+                        scale: src.scale,
+                        material: src.material.clone(),
+                        parent: src.parent.clone(),
+                        mods: Vec::new(),
+                        visible: true,
+                        anim: None,
+                        rig_attach: src.rig_attach.clone(),
+                        collider: Some("convex".into()),
+                        morphs: Vec::new(),
+                        is_ref: false,
+                    });
+                }
+            }
+            return Ok(());
+        }
         let val = if kind == "none" || kind == "-" { None } else { Some(kind) };
         if target == "all" {
             for o in &mut self.state.objects { o.collider = val.clone(); }
@@ -665,11 +735,26 @@ impl SceneEngine {
     }
 
     pub(super) fn cmd_morph(&mut self, args: &[String]) -> Result<(), String> {
-        let obj_id = args.first().ok_or("usage: morph <objId> <name> <inflate|squash|stretch|twist|noise|damage|smile> [amt=0.25] | morph <objId> clear")?;
+        let obj_id = args.first().ok_or("usage: morph <objId> <name> <inflate|squash|stretch|twist|noise|damage|smile> [amt=0.25] | morph <objId> <name>=<weight> ... | morph <objId> clear")?;
         let obj = self.state.objects.iter_mut().find(|o| o.id == *obj_id).ok_or("object not found")?;
         let name = args.get(1).ok_or("missing morph name")?;
         if name == "clear" {
             obj.morphs.clear();
+            return Ok(());
+        }
+        if name.contains('=') {
+            for tok in &args[1..] {
+                let Some((mname, wraw)) = tok.split_once('=') else {
+                    return Err(format!("expected <morphName>=<weight>, got '{}'", tok));
+                };
+                let w: f32 = wraw.parse().map_err(|_| format!("invalid morph weight '{}'", wraw))?;
+                let mp = obj
+                    .morphs
+                    .iter_mut()
+                    .find(|m| m.name.eq_ignore_ascii_case(mname))
+                    .ok_or_else(|| format!("morph target '{}' not found on '{}'", mname, obj_id))?;
+                mp.weight = w.clamp(-2.0, 2.0);
+            }
             return Ok(());
         }
         let kind = args.get(2).map(|s| s.to_lowercase()).unwrap_or_else(|| "inflate".into());
@@ -681,9 +766,48 @@ impl SceneEngine {
                 amt = v;
             }
         }
-        let md = MorphDef { name: name.clone(), kind, amount: amt };
+        let md = MorphDef {
+            name: name.clone(),
+            kind,
+            amount: amt,
+            weight: 0.0,
+            deltas: None,
+        };
         if let Some(ex) = obj.morphs.iter_mut().find(|m| m.name == *name) { *ex = md; }
         else { obj.morphs.push(md); }
+        Ok(())
+    }
+
+    pub(super) fn cmd_morph_pack(&mut self, args: &[String]) -> Result<(), String> {
+        let obj_id = args.first().ok_or("usage: morph_pack <objId> arkit15")?;
+        let pack = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "arkit15".into());
+        if !matches!(pack.as_str(), "arkit15" | "arkit" | "face" | "face15") {
+            return Err(format!("unknown morph_pack '{}' (use arkit15)", pack));
+        }
+        let obj_idx = self
+            .state
+            .objects
+            .iter()
+            .position(|o| o.id == *obj_id)
+            .ok_or("object not found")?;
+        let obj_snap = self.state.objects[obj_idx].clone();
+        let mesh = self.get_object_mesh(&obj_snap);
+        let targets = crate::mesh::morph_pack::generate_arkit15_morphs(&mesh);
+        let obj = &mut self.state.objects[obj_idx];
+        for (mname, deltas) in targets {
+            let md = MorphDef {
+                name: mname.clone(),
+                kind: "arkit15".into(),
+                amount: 1.0,
+                weight: 0.0,
+                deltas: Some(deltas),
+            };
+            if let Some(ex) = obj.morphs.iter_mut().find(|m| m.name == mname) {
+                *ex = md;
+            } else {
+                obj.morphs.push(md);
+            }
+        }
         Ok(())
     }
 

@@ -1,6 +1,7 @@
 // MeshForge Keyframe Animation, Quaternion SLERP, Hitstop & Choreography Engine (0 external deps)
 
 mod game_presets;
+pub mod nla;
 pub mod ops;
 mod physics;
 mod presets;
@@ -18,6 +19,8 @@ pub struct Keyframe {
     pub time: f32,
     pub value: [f32; 3],
     pub ease: String, // linear | smooth | spline | ease_in | ease_out | snap | overshoot | step | bounce
+    #[serde(default)]
+    pub tangents: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -126,6 +129,14 @@ impl AnimTrack {
         let (k0, k1) = (&self.keys[i], &self.keys[i + 1]);
         let dt = (k1.time - k0.time).max(1e-6);
         let u = ((t - k0.time) / dt).clamp(0.0, 1.0);
+        if let Some([x1, y1, x2, y2]) = k0.tangents.or(k1.tangents) {
+            let e = crate::curve::eval_bezier_ease(u, x1, y1, x2, y2);
+            return [
+                lerp_f32(k0.value[0], k1.value[0], e),
+                lerp_f32(k0.value[1], k1.value[1], e),
+                lerp_f32(k0.value[2], k1.value[2], e),
+            ];
+        }
         let eff_ease = Self::effective_ease(k0, k1);
         // Time-scaled C1 PCHIP-clamped Hermite spline for natural motion without overshoot
         if n >= 3 && Self::is_spline_ease(eff_ease) {
@@ -183,6 +194,18 @@ impl AnimTrack {
         let dot12 = q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3];
         if dot12 < 0.0 {
             q2 = [-q2[0], -q2[1], -q2[2], -q2[3]];
+        }
+        if let Some([x1, y1, x2, y2]) = k0.tangents.or(k1.tangents) {
+            let e = crate::curve::eval_bezier_ease(u, x1, y1, x2, y2);
+            if !(0.0..=1.0).contains(&e) {
+                return quat_norm([
+                    q1[0] + (q2[0] - q1[0]) * e,
+                    q1[1] + (q2[1] - q1[1]) * e,
+                    q1[2] + (q2[2] - q1[2]) * e,
+                    q1[3] + (q2[3] - q1[3]) * e,
+                ]);
+            }
+            return quat_slerp(q1, q2, e);
         }
         if n >= 3 && Self::is_spline_ease(eff_ease) {
             let (mut q0, dt_prev) = if i > 0 {
@@ -482,6 +505,18 @@ impl AnimClip {
     }
 
     pub fn set_key(&mut self, target: &str, prop: &str, time: f32, value: [f32; 3], ease: &str) {
+        self.set_key_with_tangents(target, prop, time, value, ease, None);
+    }
+
+    pub fn set_key_with_tangents(
+        &mut self,
+        target: &str,
+        prop: &str,
+        time: f32,
+        value: [f32; 3],
+        ease: &str,
+        tangents: Option<[f32; 4]>,
+    ) {
         let p = prop.to_lowercase();
         let tr = if let Some(existing) = self.tracks.iter_mut().find(|tr| tr.target == target && tr.prop == p) {
             existing
@@ -496,11 +531,15 @@ impl AnimClip {
         if let Some(k) = tr.keys.iter_mut().find(|k| (k.time - time).abs() < 1e-4) {
             k.value = value;
             k.ease = ease.to_string();
+            if tangents.is_some() {
+                k.tangents = tangents;
+            }
         } else {
             tr.keys.push(Keyframe {
                 time: time.max(0.0),
                 value,
                 ease: ease.to_string(),
+                tangents,
             });
             tr.keys.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
         }

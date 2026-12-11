@@ -1,11 +1,101 @@
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::math::{euler_deg_to_quat, Mat4};
+use crate::anim::AnimClip;
+use crate::math::{euler_deg_to_quat, mat4_to_quat_trans, quat_from_two_vecs, quat_mul, Mat4, Vec3};
+use crate::rig::{mat4_extract_scale, RigDef};
 use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{get_cached_texture_png, hex_to_rgb_f32};
 use crate::vfx::render_vfx_preview_png;
 use super::{pad4, push_f32_accessor, GlbExportOptions};
+
+fn parse_at_vec3(raw: &str) -> Option<Vec3> {
+    let nums: Vec<f32> = raw.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).collect();
+    if nums.len() >= 3 { Some(Vec3::new(nums[0], nums[1], nums[2])) } else { None }
+}
+
+fn rig_uses_constraints(rig: &RigDef, clip: Option<&AnimClip>) -> bool {
+    if !rig.ik_chains.is_empty() || !rig.springs.is_empty() || !rig.look_ats.is_empty() {
+        return true;
+    }
+    if let Some(c) = clip {
+        let ik_pref = format!("{}:ik:", rig.id);
+        return c.tracks.iter().any(|tr| tr.target.starts_with(&ik_pref));
+    }
+    false
+}
+
+fn resolve_rig_look_targets(engine: &SceneEngine, rig: &RigDef, t: f32) -> HashMap<String, Vec3> {
+    let mut look_targets = HashMap::new();
+    for la in &rig.look_ats {
+        if let Some(rest) = la.target.strip_prefix('@') {
+            if let Some(v) = parse_at_vec3(rest) {
+                look_targets.insert(la.target.clone(), v);
+            }
+        } else if let Some(wp) = engine.resolve_anchor_world_pos_at(&la.target, t) {
+            look_targets.insert(la.target.clone(), wp);
+        }
+    }
+    look_targets
+}
+
+pub(super) fn build_glb_lights(
+    engine: &SceneEngine,
+    nodes_json: &mut Vec<Value>,
+    scene_nodes: &mut Vec<usize>,
+    extensions_used: &mut BTreeSet<&'static str>,
+) -> Vec<Value> {
+    let mut lights_json: Vec<Value> = Vec::new();
+    for l in &engine.state.lights {
+        let ltype = match l.kind.to_lowercase().as_str() {
+            "dir" | "directional" => "directional",
+            "point" => "point",
+            "spot" => "spot",
+            _ => continue,
+        };
+        let rgb = hex_to_rgb_f32(&l.color);
+        let light_idx = lights_json.len();
+        let mut lobj = json!({
+            "name": l.id,
+            "type": ltype,
+            "color": [rgb[0], rgb[1], rgb[2]],
+            "intensity": l.intensity.max(0.0)
+        });
+        if ltype == "spot" {
+            let outer = (l.angle * 0.5).clamp(1.0, 89.0).to_radians();
+            let inner = (outer * 0.75).max(0.0);
+            lobj["spot"] = json!({
+                "innerConeAngle": inner,
+                "outerConeAngle": outer
+            });
+        }
+        lights_json.push(lobj);
+
+        let mut lnode = json!({
+            "name": format!("Light_{}", l.id),
+            "translation": l.pos,
+            "extensions": { "KHR_lights_punctual": { "light": light_idx } }
+        });
+        if ltype == "directional" || ltype == "spot" {
+            let mut dir = Vec3::from_arr(l.target) - Vec3::from_arr(l.pos);
+            if dir.len_sq() < 1e-6 {
+                dir = Vec3::ZERO - Vec3::from_arr(l.pos);
+            }
+            if dir.len_sq() < 1e-6 {
+                dir = Vec3::new(0.0, -1.0, 0.0);
+            }
+            let q = quat_from_two_vecs(Vec3::new(0.0, 0.0, -1.0), dir.norm());
+            lnode["rotation"] = json!(q);
+        }
+        let nidx = nodes_json.len();
+        nodes_json.push(lnode);
+        scene_nodes.push(nidx);
+    }
+    if !lights_json.is_empty() {
+        extensions_used.insert("KHR_lights_punctual");
+    }
+    lights_json
+}
 
 pub(super) fn build_glb_materials(
     engine: &SceneEngine,
@@ -232,21 +322,30 @@ pub(super) fn build_glb_skeletons(
         let mut ibm_data: Vec<f32> = Vec::with_capacity(rig.bones.len() * 16);
         let bone_idx_by_name: HashMap<&str, usize> = rig.bones.iter().enumerate().map(|(i, b)| (b.name.as_str(), i)).collect();
 
-        // Precompute child lists per bone
+        // Precompute child lists per bone & optional static constrained pose when rig has IK/foot_lock/spring/look_at
         let mut children_map: Vec<Vec<usize>> = vec![Vec::new(); rig.bones.len()];
+        let mut parent_idx: Vec<Option<usize>> = vec![None; rig.bones.len()];
         let mut root_bones: Vec<usize> = Vec::new();
         for (i, b) in rig.bones.iter().enumerate() {
             if let Some(pi) = b.parent.as_deref().and_then(|pn| bone_idx_by_name.get(pn).copied()) {
                 children_map[pi].push(base_node + i);
+                parent_idx[i] = Some(pi);
             } else {
                 root_bones.push(base_node + i);
             }
         }
 
+        let static_world_pose = if rig_uses_constraints(rig, None) {
+            let look_targets = resolve_rig_look_targets(engine, rig, engine.state.timeline.time);
+            Some(rig.compute_pose_matrices_with_targets(None, engine.state.timeline.time, &look_targets).0)
+        } else {
+            None
+        };
+
         for (i, b) in rig.bones.iter().enumerate() {
             let nidx = base_node + i;
             joint_indices.push(nidx);
-            let local_base = if let Some(pi) = b.parent.as_deref().and_then(|pn| bone_idx_by_name.get(pn).copied()) {
+            let local_base = if let Some(pi) = parent_idx[i] {
                 let ph = rig.bones[pi].head;
                 [b.head[0] - ph[0], b.head[1] - ph[1], b.head[2] - ph[2]]
             } else {
@@ -256,8 +355,21 @@ pub(super) fn build_glb_skeletons(
             bone_node_map.insert(key.clone(), nidx);
             bone_base_pos.insert(key, local_base);
 
-            let trans = [local_base[0] + b.pos_offset[0], local_base[1] + b.pos_offset[1], local_base[2] + b.pos_offset[2]];
-            let rot_q = euler_deg_to_quat(b.rot);
+            let (trans, rot_q, scl_opt) = if let Some(ref wp) = static_world_pose {
+                let local_mat = if let Some(pi) = parent_idx[i] {
+                    wp[pi].inverse().mul(wp[i])
+                } else {
+                    wp[i]
+                };
+                let (q, tr) = mat4_to_quat_trans(local_mat);
+                let sc = mat4_extract_scale(local_mat);
+                let has_sc = (sc[0] - 1.0).abs() > 1e-3 || (sc[1] - 1.0).abs() > 1e-3 || (sc[2] - 1.0).abs() > 1e-3;
+                (tr, q, if has_sc { Some(sc) } else { None })
+            } else {
+                let tr = [local_base[0] + b.pos_offset[0], local_base[1] + b.pos_offset[1], local_base[2] + b.pos_offset[2]];
+                let has_sc = (b.scale[0] - 1.0).abs() > 1e-3 || (b.scale[1] - 1.0).abs() > 1e-3 || (b.scale[2] - 1.0).abs() > 1e-3;
+                (tr, euler_deg_to_quat(b.rot), if has_sc { Some(b.scale) } else { None })
+            };
             let use_raw_name = engine.state.rigs.len() == 1
                 || b.name.starts_with("mixamorig:")
                 || matches!(b.name.as_str(), "HumanoidRootPart" | "LowerTorso" | "UpperTorso" | "Head");
@@ -267,6 +379,9 @@ pub(super) fn build_glb_skeletons(
                 "translation": trans,
                 "rotation": rot_q
             });
+            if let Some(sc) = scl_opt {
+                jnode["scale"] = json!(sc);
+            }
             if !children_map[i].is_empty() {
                 jnode["children"] = json!(children_map[i]);
             }
@@ -328,15 +443,131 @@ pub(super) fn build_glb_sockets_and_anims(
         }
     }
 
-    // Export glTF 2.0 Keyframe Animations (baked splines/easings + hemisphere-aligned quats + AnimEvents!)
+    // Export glTF 2.0 Keyframe Animations (baked splines/easings + auto-baked IK/foot_lock/spring_bone/look_at + AnimEvents!)
     let bake_fps = engine.state.timeline.fps.clamp(15.0, 60.0);
     for (cname, clip) in &engine.state.clips {
         let mut samplers: Vec<Value> = Vec::new();
         let mut channels: Vec<Value> = Vec::new();
+        let mut baked_rigs: HashSet<String> = HashSet::new();
+
+        // Auto-bake rigs that use IK / foot_lock / spring_bone / look_at constraints so exported GLB matches preview 1:1
+        let clip_dur = clip.duration.max(0.1);
+        for (rid, rig) in &engine.state.rigs {
+            if rig.bones.is_empty() || !rig_uses_constraints(rig, Some(clip)) {
+                continue;
+            }
+            baked_rigs.insert(rid.clone());
+            let steps = ((clip_dur * bake_fps).ceil() as usize).clamp(2, 240);
+            let nb = rig.bones.len();
+            let bone_idx_by_name: HashMap<&str, usize> =
+                rig.bones.iter().enumerate().map(|(i, b)| (b.name.as_str(), i)).collect();
+            let parent_idx: Vec<Option<usize>> = rig
+                .bones
+                .iter()
+                .map(|b| b.parent.as_deref().and_then(|pn| bone_idx_by_name.get(pn).copied()))
+                .collect();
+
+            let mut times = Vec::with_capacity(steps + 1);
+            let mut pos_data: Vec<Vec<f32>> = vec![Vec::with_capacity((steps + 1) * 3); nb];
+            let mut rot_data: Vec<Vec<f32>> = vec![Vec::with_capacity((steps + 1) * 4); nb];
+            let mut scl_data: Vec<Vec<f32>> = vec![Vec::with_capacity((steps + 1) * 3); nb];
+            let mut prev_qs: Vec<Option<[f32; 4]>> = vec![None; nb];
+            let mut pos_moved = vec![false; nb];
+            let mut rot_moved = vec![false; nb];
+            let mut scl_moved = vec![false; nb];
+
+            for s in 0..=steps {
+                let t = clip_dur * (s as f32 / steps as f32);
+                times.push(t);
+                let look_targets = resolve_rig_look_targets(engine, rig, t);
+                let (world_pose, _, _) = rig.compute_pose_matrices_with_targets(Some(clip), t, &look_targets);
+                for bi in 0..nb {
+                    let local_mat = if let Some(pi) = parent_idx[bi] {
+                        world_pose[pi].inverse().mul(world_pose[bi])
+                    } else {
+                        world_pose[bi]
+                    };
+                    let (mut q, tr) = mat4_to_quat_trans(local_mat);
+                    let sc = mat4_extract_scale(local_mat);
+                    if let Some(pq) = prev_qs[bi] {
+                        let dot = pq[0] * q[0] + pq[1] * q[1] + pq[2] * q[2] + pq[3] * q[3];
+                        if dot < 0.0 {
+                            q = [-q[0], -q[1], -q[2], -q[3]];
+                        }
+                    }
+                    prev_qs[bi] = Some(q);
+                    let key = format!("{}:{}", rid, rig.bones[bi].name);
+                    let base = bone_base_pos.get(&key).copied().unwrap_or(rig.bones[bi].head);
+                    if (tr[0] - base[0]).abs() > 1e-4 || (tr[1] - base[1]).abs() > 1e-4 || (tr[2] - base[2]).abs() > 1e-4 {
+                        pos_moved[bi] = true;
+                    }
+                    if q[0].abs() > 1e-4 || q[1].abs() > 1e-4 || q[2].abs() > 1e-4 || (q[3].abs() - 1.0).abs() > 1e-4 {
+                        rot_moved[bi] = true;
+                    }
+                    if (sc[0] - 1.0).abs() > 1e-3 || (sc[1] - 1.0).abs() > 1e-3 || (sc[2] - 1.0).abs() > 1e-3 {
+                        scl_moved[bi] = true;
+                    }
+                    pos_data[bi].extend_from_slice(&tr);
+                    rot_data[bi].extend_from_slice(&q);
+                    scl_data[bi].extend_from_slice(&sc);
+                }
+            }
+
+            let in_acc = push_f32_accessor(
+                bin, buffer_views, accessors, &times, "SCALAR", times.len(),
+                Some((vec![0.0], vec![clip_dur])),
+            );
+            for (bi, b) in rig.bones.iter().enumerate() {
+                let key = format!("{}:{}", rid, b.name);
+                let Some(&node_idx) = bone_node_map.get(&key) else { continue; };
+                if rot_moved[bi] {
+                    let out_acc = push_f32_accessor(bin, buffer_views, accessors, &rot_data[bi], "VEC4", times.len(), None);
+                    let smp_idx = samplers.len();
+                    samplers.push(json!({ "input": in_acc, "interpolation": "LINEAR", "output": out_acc }));
+                    channels.push(json!({ "sampler": smp_idx, "target": { "node": node_idx, "path": "rotation" } }));
+                }
+                if pos_moved[bi] {
+                    let out_acc = push_f32_accessor(bin, buffer_views, accessors, &pos_data[bi], "VEC3", times.len(), None);
+                    let smp_idx = samplers.len();
+                    samplers.push(json!({ "input": in_acc, "interpolation": "LINEAR", "output": out_acc }));
+                    channels.push(json!({ "sampler": smp_idx, "target": { "node": node_idx, "path": "translation" } }));
+                }
+                if scl_moved[bi] {
+                    let out_acc = push_f32_accessor(bin, buffer_views, accessors, &scl_data[bi], "VEC3", times.len(), None);
+                    let smp_idx = samplers.len();
+                    samplers.push(json!({ "input": in_acc, "interpolation": "LINEAR", "output": out_acc }));
+                    channels.push(json!({ "sampler": smp_idx, "target": { "node": node_idx, "path": "scale" } }));
+                }
+            }
+        }
+
         for tr in &clip.tracks {
             if tr.keys.is_empty() || !matches!(tr.prop.as_str(), "pos" | "rot" | "scale") { continue; }
             let is_bone = tr.target.contains(':');
-            let Some(&node_idx) = (if is_bone { bone_node_map.get(&tr.target) } else { obj_node_map.get(&tr.target) }) else {
+            if is_bone {
+                if let Some((rid, _)) = tr.target.split_once(':') {
+                    if baked_rigs.contains(rid) {
+                        continue;
+                    }
+                }
+            }
+            let (node_idx_opt, canon_key) = if is_bone {
+                if let Some(&ni) = bone_node_map.get(&tr.target) {
+                    (Some(ni), tr.target.clone())
+                } else if let Some((rid, bname)) = tr.target.split_once(':') {
+                    if let Some(canon) = engine.state.rigs.get(rid).and_then(|r| r.canonical_bone_name(bname)) {
+                        let ck = format!("{}:{}", rid, canon);
+                        (bone_node_map.get(&ck).copied(), ck)
+                    } else {
+                        (None, tr.target.clone())
+                    }
+                } else {
+                    (None, tr.target.clone())
+                }
+            } else {
+                (obj_node_map.get(&tr.target).copied(), tr.target.clone())
+            };
+            let Some(node_idx) = node_idx_opt else {
                 continue;
             };
             let all_step = tr.keys.iter().all(|k| k.ease.eq_ignore_ascii_case("step"));
@@ -366,10 +597,20 @@ pub(super) fn build_glb_sockets_and_anims(
 
             let (path, out_acc) = match tr.prop.as_str() {
                 "rot" => {
+                    let base_q = if is_bone {
+                        canon_key.split_once(':').and_then(|(rid, bn)| {
+                            let rig = engine.state.rigs.get(rid)?;
+                            let bi = rig.bone_index(bn)?;
+                            Some(euler_deg_to_quat(rig.bones[bi].rot))
+                        }).unwrap_or([0.0, 0.0, 0.0, 1.0])
+                    } else {
+                        [0.0, 0.0, 0.0, 1.0]
+                    };
                     let mut qdata = Vec::with_capacity(times.len() * 4);
                     let mut prev_q: Option<[f32; 4]> = None;
                     for &tm in &times {
-                        let mut q = tr.sample_quat(clip.remap_time(tm));
+                        let raw_q = tr.sample_quat(clip.remap_time(tm));
+                        let mut q = if is_bone { quat_mul(base_q, raw_q) } else { raw_q };
                         if let Some(pq) = prev_q {
                             let dot = pq[0]*q[0] + pq[1]*q[1] + pq[2]*q[2] + pq[3]*q[3];
                             if dot < 0.0 { q = [-q[0], -q[1], -q[2], -q[3]]; }
@@ -385,7 +626,17 @@ pub(super) fn build_glb_sockets_and_anims(
                     ("scale", push_f32_accessor(bin, buffer_views, accessors, &vdata, "VEC3", vals.len(), None))
                 }
                 "pos" => {
-                    let base = if is_bone { bone_base_pos.get(&tr.target).copied().unwrap_or([0.0; 3]) } else { [0.0; 3] };
+                    let base = if is_bone {
+                        let b0 = bone_base_pos.get(&canon_key).copied().unwrap_or([0.0; 3]);
+                        let bo = canon_key.split_once(':').and_then(|(rid, bn)| {
+                            let rig = engine.state.rigs.get(rid)?;
+                            let bi = rig.bone_index(bn)?;
+                            Some(rig.bones[bi].pos_offset)
+                        }).unwrap_or([0.0; 3]);
+                        [b0[0] + bo[0], b0[1] + bo[1], b0[2] + bo[2]]
+                    } else {
+                        [0.0; 3]
+                    };
                     let mut vdata = Vec::with_capacity(vals.len() * 3);
                     for v in &vals {
                         vdata.push(base[0] + v[0]);

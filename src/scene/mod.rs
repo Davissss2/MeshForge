@@ -14,7 +14,7 @@ mod cmds_vfx_audit;
 mod cmds_vox;
 mod dsl_macro;
 mod eval;
-mod types;
+pub mod types;
 
 #[allow(unused_imports)]
 pub use dsl_macro::expand_dsl_checked;
@@ -443,6 +443,7 @@ impl SceneEngine {
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
             | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
+            | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor"
             | "set" | "clone" | "dup" | "fx" | "vfx_fx" | "kit" | "kitbash" | "foliage" | "tree_gen" => {
                 let start = if cmd == "add" { 2 } else { 1 };
                 for tok in args.get(start..).unwrap_or(&[]) {
@@ -610,7 +611,8 @@ impl SceneEngine {
             | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
-            | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine" => {
+            | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
+            | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
                 }
@@ -681,6 +683,7 @@ impl SceneEngine {
                 Ok(())
             }
             "light" => self.cmd_light(&tokens[1..]),
+            "light_rig" | "lightrig" => self.cmd_light_rig(&tokens[1..]),
             "fog" => self.cmd_fog(&tokens[1..]),
             "cam" | "camera" => self.cmd_cam(&tokens[1..]),
             "anim" => self.cmd_anim(&tokens[1..]),
@@ -696,6 +699,7 @@ impl SceneEngine {
             }
             "clip" => self.cmd_clip(&tokens[1..]),
             "clip_blend" | "blend_clips" => self.cmd_clip_blend(&tokens[1..]),
+            "nla" => self.cmd_nla(&tokens[1..]),
             "hitstop" | "vfx_hitstop" | "timescale" => self.cmd_hitstop(&tokens[1..]),
             "seq" | "sequence" => self.cmd_seq(&tokens[1..]),
             "pose_key" | "pkey" => self.cmd_pose_key(&tokens[1..]),
@@ -726,6 +730,7 @@ impl SceneEngine {
             "collider" | "col" => self.cmd_collider(&tokens[1..]),
             "socket" | "marker" => self.cmd_socket(&tokens[1..]),
             "morph" | "blendshape" => self.cmd_morph(&tokens[1..]),
+            "morph_pack" | "morphpack" => self.cmd_morph_pack(&tokens[1..]),
             "event" | "notify" => self.cmd_event(&tokens[1..]),
             "cam_fov" | "fov_punch" => self.cmd_cam_fov(&tokens[1..]),
             "sfx" | "sound" => self.cmd_sfx(&tokens[1..]),
@@ -739,6 +744,7 @@ impl SceneEngine {
             "fit" => self.cmd_fit(&tokens[1..]),
             "join" | "merge" => self.cmd_join(&tokens[1..]),
             "vox_merge" | "vox_join" => self.cmd_vox_merge(&tokens[1..]),
+            "lego_merge" | "brick_merge" => self.cmd_lego_merge(&tokens[1..]),
             "vox_stamp" | "px_stamp" => self.cmd_vox_stamp(&tokens[1..]),
             "vox_grid" | "vox_new" => self.cmd_vox_grid(&tokens[1..]),
             "vox_add" => self.cmd_vox_edit("add", &tokens[1..]),

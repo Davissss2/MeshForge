@@ -243,80 +243,92 @@ timeline t=0.45 dur=2.4
 # Heroic Low-Angle 3/4 Worm's-Eye Camera (~15 deg upward pitch, ~15 deg yaw!)
 cam @-1.08,0.92,4.18 -> 0.04,2.16,0.02 fov=45"#),
         "yuji_black_flash" | "black_flash_voxel" | "yuji_voxel" => Some(r#"clear; env night_moon
-fog 0.014 c=#04060e h=9.5
-# Cinematic Chiaroscuro Lighting: Crisp Cool Silver-Blue Moonlight (Top-Right) + Close Crimson Fist Rim (Far-Left)
-light moon dir @6.8,5.2,-5.0 c=#c4e0ff i=1.85
-light bf_fist point @-1.42,1.02,2.14 c=#ff0c20 i=5.6
-light bf_under point @-1.18,0.42,2.04 c=#ff0c24 i=4.2
-light bf_left point @-2.35,1.15,1.25 c=#ff0a1c i=3.2
-light face_rim_r spot @4.6,5.2,-1.8 -> 0.56,2.02,0.64 c=#eaf6ff i=7.6 angle=44
-light face_subtle point @0.65,1.98,2.35 c=#f2e2da i=0.78
-light temple_red point @5.2,-1.6,-6.8 c=#ff1024 i=2.0
-# Materials
-mat yuji_face #ffffff r=0.66 m=0.0 fresnel=0.52 tex=anime_face:yuji_sukuna,skin=#e6c2b4,iris=#882418,res=512
-mat yuji_skin #d8b09e r=0.64 m=0.0 fresnel=0.42
-mat fist_skin #b2827c r=0.66 m=0.0 fresnel=0.58
-mat fist_dk #6e4444 r=0.76 m=0.0
-mat fist_crease #281216 r=0.90 m=0.0
-mat yuji_skin_dk #8e6258 r=0.74 m=0.0
-mat undercut_dk #1a1216 r=0.86 m=0.02
-mat hoodie_red #700b16 r=0.80 m=0.04 fresnel=0.35
-mat hoodie_hi #9c1422 r=0.72 m=0.04
-mat hoodie_dk #38050b r=0.88 m=0.04
-mat uniform_navy #121626 r=0.76 m=0.08 fresnel=0.38
+fog 0.014 c=#03060e h=9.0
+# Dramatic Anime Chiaroscuro: Cool Silver-White Moonlight Rim (Top-Right & Top-Left Crown) + Blazing Blood-Crimson Fist Rim (Left)
+light moon dir @6.8,5.6,-4.8 c=#dcf0ff i=2.45
+light bf_fist point @-1.32,1.34,2.14 c=#ff040a i=4.1
+light bf_under point @-1.15,0.62,1.88 c=#d8040a i=2.2
+light face_rim_r spot @3.6,5.2,-1.6 -> 0.56,2.18,0.68 c=#eef6ff i=26.0 angle=40
+light hair_rim_l spot @-2.0,5.2,-1.4 -> 0.56,2.20,0.68 c=#dcecff i=12.5 angle=38
+light face_key area @0.96,2.08,2.14 -> 0.56,1.76,0.74 c=#ded0c6 i=0.98 size=1.1
+light temple_moon point @9.6,2.8,-7.5 c=#9ac4f8 i=2.9
+light temple_warm point @7.6,-1.6,-8.6 c=#ffbe68 i=2.5
+light temple_red point @4.4,-1.9,-6.6 c=#ff060c i=1.0
+# Pure Blood-Crimson Feathered Plasma (proper `vfx <id> add <lid> <pattern>` + double warp=0 radial mask -> zero hard quad borders!)
+vfx bf_plasma template fireball
+vfx bf_plasma clear
+vfx bf_plasma add l_plasma plasma c1=#220003 c2=#e6040c c3=#ffccd4 scale=2.6,2.6 curl=0.85 con=1.55 i=1.15
+vfx bf_plasma add l_wisps wisps c1=#180002 c2=#d4040a c3=#ffadb8 scale=3.6,3.6 curl=0.95 con=1.45 i=1.05
+vfx bf_plasma add l_bolt bolt c1=#140002 c2=#f0060e c3=#ffe2e6 scale=4.0,4.0 curl=0.45 con=1.75 i=1.10
+vfx bf_plasma add l_mask1 radial blend=mul warp=0 scale=1.0,1.0
+vfx bf_plasma add l_mask2 radial blend=mul warp=0 scale=1.0,1.0
+mat bf_plasma_mat #e6040c e=#e6040c ei=1.55 vfx=bf_plasma blend=add soft=0.72 bloom=1.05 o=0.90
+mat bf_plasma_soft #c4040a e=#c4040a ei=1.05 vfx=bf_plasma blend=add soft=0.78 bloom=0.92 o=0.72
+mat bf_plasma_floor #a40408 e=#a40408 ei=0.75 vfx=bf_plasma blend=add soft=0.84 bloom=0.78 o=0.52
+# Character & Architecture Materials
+mat yuji_face #ffffff r=0.72 m=0.0 fresnel=0.32 tex=anime_face:yuji_sukuna,skin=#b89b8e,iris=#4e1f10,res=512
+mat yuji_skin #ae8f82 r=0.70 m=0.0 fresnel=0.28
+mat fist_skin #6e4e50 r=0.54 m=0.0 fresnel=0.90
+mat fist_dk #3c2226 r=0.74 m=0.0
+mat fist_crease #0e0306 r=0.95 m=0.0
+mat yuji_skin_dk #725048 r=0.76 m=0.0
+mat hoodie_red #7a0c16 r=0.80 m=0.04 fresnel=0.38
+mat hoodie_hi #aa1422 r=0.72 m=0.04
+mat hoodie_dk #38040a r=0.88 m=0.04
+mat uniform_navy #111626 r=0.76 m=0.08 fresnel=0.44
 mat uniform_hi #1d263e r=0.68 m=0.10
-mat uniform_dk #080b14 r=0.84 m=0.06
-mat gold_btn #d6ae46 r=0.18 m=0.92
-mat statue_dk #14151e r=0.88 m=0.06
-mat statue_mid #21222e r=0.84 m=0.06
-mat statue_hi #2d2e3a r=0.80 m=0.06
-mat giant_eye_mat #ffffff r=0.22 m=0.0 e=#ffffff ei=1.65 bloom=0.42 tex=anime_face:gojo_eye,skin=#14151e,iris=#60c8ff,glow=1,res=512
-mat ground_stone #06050a r=0.94 m=0.04 tex=stone:#0c0a12,#030206,s=12,b=0.75
-# 1. Yuji / Sukuna Hero Head + Crisp Exposed Ear + Dark Undercut + Seamless Dusty-Pink Voxel Hair!
-anime_head y_head r=0.39 h=0.48 jaw=0.56 seg=32 rings=24 @0.56,1.72,0.72 r=6,2,-3 m=yuji_face
-rbox y_ear 0.11,0.19,0.13,0.01,1 @0.19,1.70,0.65 r=4,2,8 m=yuji_skin
-rbox y_under 0.14,0.22,0.22,0.01,1 @0.24,1.68,0.48 r=4,2,6 m=undercut_dk
-vox_merge yuji_ear y_ear,y_under cell=0.024 ao=0.56 jitter=0.05 solid=1 greedy=0 bevel=0.05 r=0.66 m=0.0
-vox_hair yuji_hair r=0.65 h=0.61 vox=0.028 c1=#e2a2ac c2=#8c4c5c undercut=#181218 spikes=96 bevel=0.052 ao=0.72 jitter=0.12 seed=7 @0.53,1.92,0.61 r=6,2,-3
-# 2. Deep Crimson Folded Voxel Hoodie Collar + Dark Slate-Navy Uniform Torso + 3 Crisp Brass Buttons!
-rbox u_neck 0.24,0.24,0.24,0.02,1 @0.50,1.36,0.62 r=0,2,0 m=yuji_skin_dk
-rbox u_hd_b 0.90,0.32,0.68,0.03,1 @0.46,1.32,0.48 r=10,0,-4 m=hoodie_red
-rbox u_hd_l 0.38,0.38,0.52,0.03,1 @0.06,1.42,0.58 r=12,-4,22 m=hoodie_hi
-rbox u_hd_r 0.34,0.32,0.48,0.03,1 @0.84,1.30,0.54 r=10,8,-18 m=hoodie_dk
-rbox u_hd_f 0.56,0.18,0.26,0.02,1 @0.52,1.26,0.86 r=8,4,-2 m=hoodie_red
-rbox u_chest 1.08,1.06,0.74,0.03,1 @0.44,0.74,0.56 r=8,2,-4 m=uniform_navy
-rbox u_lapel 0.34,0.92,0.78,0.02,1 @0.56,0.80,0.64 r=8,4,-2 m=uniform_hi
-rbox u_sh_r 0.46,0.42,0.52,0.03,1 @-0.04,1.20,0.72 r=12,0,18 m=uniform_hi
-rbox u_sh_l 0.46,0.46,0.50,0.03,1 @0.92,1.04,0.44 r=6,10,-16 m=uniform_dk
-rbox u_waist 0.98,0.76,0.66,0.03,1 @0.38,0.02,0.52 r=4,0,-2 m=uniform_dk
-rbox u_fold1 0.84,0.16,0.80,0.02,1 @0.44,0.90,0.64 r=10,2,8 m=uniform_hi
-rbox u_fold2 0.80,0.18,0.80,0.02,1 @0.40,0.54,0.62 r=6,2,-6 m=uniform_hi
-vox_merge yuji_torso u_* cell=0.040 ao=0.68 jitter=0.10 solid=1 greedy=0 bevel=0.052 r=0.76 m=0.08
-rcyl btn_1 0.045,0.045,0.04,0.008,1 @0.58,1.24,1.08 r=90,8,0 m=gold_btn
-rcyl btn_2 0.045,0.045,0.04,0.008,1 @0.57,1.12,1.12 r=90,8,0 m=gold_btn
-rcyl btn_3 0.048,0.048,0.04,0.008,1 @0.56,0.92,1.11 r=90,8,0 m=gold_btn
-# 3. Foreshortened Punching Right Arm + Crimson-Lit Upright 4-Finger Voxel Fist!
-rbox fa_ua 0.40,0.38,0.60,0.03,1 @-0.28,1.16,1.04 r=-4,-24,10 m=uniform_navy
-rbox fa_el 0.42,0.40,0.60,0.03,1 @-0.54,1.10,1.42 r=-4,-20,6 m=uniform_hi
-rbox fa_cuff 0.44,0.42,0.22,0.02,1 @-0.70,1.06,1.68 r=-2,-16,4 m=uniform_dk
-vox_merge yuji_arm fa_* cell=0.034 ao=0.64 jitter=0.10 solid=1 greedy=0 bevel=0.052 r=0.76 m=0.08
-rbox ff_palm 0.44,0.50,0.28,0.02,1 @-0.82,1.06,1.82 r=-12,14,4 m=fist_dk
-rbox ff_c1 0.42,0.044,0.18,0.004,1 @-0.81,1.19,1.92 r=-12,14,4 m=fist_crease
-rbox ff_c2 0.44,0.044,0.18,0.004,1 @-0.82,1.06,1.93 r=-12,14,4 m=fist_crease
-rbox ff_c3 0.42,0.044,0.18,0.004,1 @-0.83,0.93,1.92 r=-12,14,4 m=fist_crease
-rbox ff_f1 0.42,0.095,0.22,0.01,1 @-0.81,1.25,1.98 r=-12,14,4 m=fist_skin
-rbox ff_f2 0.44,0.095,0.24,0.01,1 @-0.82,1.12,2.01 r=-12,14,4 m=fist_skin
-rbox ff_f3 0.42,0.095,0.23,0.01,1 @-0.83,0.99,2.00 r=-12,14,4 m=fist_skin
-rbox ff_f4 0.38,0.092,0.20,0.01,1 @-0.84,0.86,1.96 r=-12,14,4 m=fist_dk
-rbox ff_thumb 0.22,0.30,0.22,0.01,1 @-0.58,1.12,1.92 r=-10,14,-14 m=fist_dk
-vox_merge yuji_fist ff_* cell=0.024 ao=0.72 jitter=0.06 solid=1 greedy=0 bevel=0.055 r=0.66 m=0.0
-# 4. Blazing Crimson + White-Hot Core Firestorm DIRECTLY Behind/Left/Above Fist + Pitch-Black Ink Tendrils!
-vfx_vox_plume bf_fire_mid r=1.62 rz=0.38 h=1.95 vox=0.050 c1=#fff2ee c2=#ff0c26 c3=#a8021a c4=#240108 seed=23 @-1.72,0.52,1.30 ei=2.05
-vfx_vox_plume bf_fire_low r=1.38 rz=0.36 h=1.55 vox=0.048 c1=#ffe8e2 c2=#ff0e28 c3=#900216 c4=#1c0106 seed=37 @-1.08,-0.30,1.52 ei=1.88
-vfx_vox_plume bf_fire_r r=0.88 rz=0.28 h=1.20 vox=0.046 c1=#ffe2dc c2=#ff0e2a c3=#7e0214 c4=#180104 seed=53 @-0.18,-0.34,1.24 ei=1.72
-vfx_black_flash bf_upper pts="-2.95,2.75,0.10|-2.05,1.92,0.95|-1.38,1.44,1.64|-0.82,1.34,1.88|-0.32,1.08,1.42|0.00,0.56,1.10|0.14,0.04,0.98" r=1.20 bolts=14 w=0.030 jag=0.14 ink=0.88 sparks=54 c1=#ff9878 c2=#ff0c1e c3=#480208 seed=7 ei=1.25
-vfx_black_flash bf_outer pts="-2.35,1.18,1.58|-1.62,1.06,1.80|-1.18,0.88,1.92|-0.82,0.66,1.90|-0.26,0.38,1.46|0.12,-0.02,1.10" r=1.08 bolts=12 w=0.028 jag=0.13 ink=0.88 sparks=42 c1=#ff9472 c2=#ff0e22 c3=#420208 seed=19 ei=1.22
-# 5. Upper-Left Background: Colossal Dark Stone Monument + Glowing Ice-Blue Eye!
+mat uniform_dk #070a12 r=0.84 m=0.06
+mat gold_btn #dcb64e r=0.18 m=0.92
+mat statue_dk #0e1019 r=0.88 m=0.06
+mat statue_mid #181c2a r=0.84 m=0.06
+mat statue_hi #23293c r=0.80 m=0.06
+mat giant_eye_mat #ffffff r=0.18 m=0.0 e=#ffffff ei=1.78 bloom=0.38 tex=anime_face:gojo_eye,skin=#0e1019,iris=#64d2ff,glow=1,res=512
+mat ground_stone #05050a r=0.80 m=0.10 tex=stone:#0d0c15,#020205,s=12,b=0.72
+# 1. Yuji / Sukuna Sharp 3/4 Anime Head + Fat 28-Clump Pyramidal Voxel Hair (Arched Hairline + Deep Plum Valleys + Silver Moonlight Rim!)
+anime_head y_head r=0.37 h=0.46 jaw=0.50 seg=36 rings=24 @0.56,1.79,0.74 r=11,7,-3 m=yuji_face
+rbox y_ear 0.08,0.14,0.10,0.01,1 @0.22,1.76,0.68 m=yuji_skin
+vox_merge yuji_ear y_ear cell=0.022 ao=0.58 jitter=0.02 solid=1 greedy=1 bevel=0.0 r=0.70 m=0.0
+vox_hair yuji_hair r=0.57 h=0.66 vox=0.028 c1=#b46674 c2=#2c0d18 undercut=#120d16 spikes=28 bevel=0.0 ao=0.88 jitter=0.06 seed=7 @0.56,1.79,0.74 r=11,7,-3
+# 2. Leaner Forward-Leaning Dark-Navy Uniform Torso + Rumpled Crimson Hoodie Collar + 2 Crisp Brass Collar Buttons!
+rbox u_neck 0.21,0.28,0.20,0.02,1 @0.0,0.64,0.02 m=yuji_skin_dk
+rbox u_hd_b 0.78,0.26,0.56,0.03,1 @-0.02,0.54,-0.08 m=hoodie_red
+rbox u_hd_l 0.24,0.26,0.40,0.03,1 @-0.34,0.58,0.04 m=hoodie_hi
+rbox u_hd_r 0.24,0.24,0.38,0.03,1 @0.32,0.52,-0.02 m=hoodie_dk
+rbox u_hd_f 0.44,0.14,0.20,0.02,1 @0.02,0.48,0.22 m=hoodie_red
+rbox u_chest 0.90,1.02,0.64,0.03,1 @-0.04,0.00,-0.02 m=uniform_navy
+rbox u_lapel 0.26,0.84,0.68,0.02,1 @0.06,0.06,0.04 m=uniform_hi
+rbox u_sh_r 0.40,0.36,0.44,0.03,1 @-0.44,0.42,0.14 m=uniform_hi
+rbox u_sh_l 0.38,0.40,0.42,0.03,1 @0.38,0.28,-0.10 m=uniform_dk
+rbox u_waist 0.84,0.72,0.58,0.03,1 @-0.08,-0.66,-0.04 m=uniform_dk
+vox_merge yuji_torso u_* cell=0.038 ao=0.68 jitter=0.06 solid=1 greedy=0 bevel=0.035 r=0.76 m=0.08
+set yuji_torso @0.48,0.68,0.58 r=14,12,-4
+rcyl btn_1 0.042,0.042,0.04,0.008,1 @0.57,1.20,1.04 r=90,12,0 m=gold_btn
+rcyl btn_2 0.042,0.042,0.04,0.008,1 @0.56,1.08,1.06 r=90,12,0 m=gold_btn
+# 3. Connected Receding Dark-Navy Forearm + Clean 4 Equal-Height Curved Horizontal Fingers + Tucked Thumb Voxel Fist!
+rbox fa_sh 0.42,0.40,0.64,0.02,1 @0,0,-0.54 m=uniform_navy
+rbox fa_el 0.42,0.40,0.68,0.02,1 @0,0,0.04 m=uniform_hi
+rbox fa_cuff 0.40,0.40,0.38,0.02,1 @0,0,0.52 m=uniform_dk
+vox_merge yuji_arm fa_* cell=0.034 ao=0.68 jitter=0.06 solid=1 greedy=0 bevel=0.03 r=0.76 m=0.08
+set yuji_arm @-0.24,1.14,1.26 r=-2,-30,6
+rbox ff_wrist 0.32,0.34,0.34,0.02,1 @0.0,0.0,-0.28 m=fist_dk
+rbox ff_core 0.34,0.44,0.40,0.01,1 @0.0,0.0,0.04 m=fist_crease
+rbox ff_palm 0.36,0.45,0.22,0.02,1 @0.0,0.0,-0.08 m=fist_skin
+rbox ff_f1 0.36,0.094,0.22,0.01,1 @0.0,0.165,0.18 m=fist_skin
+rbox ff_f2 0.37,0.094,0.23,0.01,1 @0.0,0.055,0.20 m=fist_skin
+rbox ff_f3 0.36,0.094,0.22,0.01,1 @0.0,-0.055,0.19 m=fist_skin
+rbox ff_f4 0.34,0.094,0.21,0.01,1 @0.0,-0.165,0.17 m=fist_dk
+rbox ff_thumb_b 0.14,0.28,0.24,0.01,1 @0.22,0.02,0.08 m=fist_dk
+rbox ff_thumb_t 0.13,0.14,0.16,0.01,1 @0.20,-0.12,0.14 m=fist_skin
+vox_merge yuji_fist ff_* cell=0.020 ao=0.68 jitter=0.02 solid=1 greedy=1 bevel=0.0 r=0.54 m=0.0
+set yuji_fist @-0.70,1.20,1.90 r=-4,-16,6
+# 4. Feathered Pure Blood-Crimson Plasma Behind Fist + Bold Pitch-Black Sakuga Ink Whips!
+vfx_quad bf_q1 2.25,2.10 @-1.46,1.02,1.34 r=0,14,10 m=bf_plasma_mat
+vfx_quad bf_q2 2.05,1.90 @-0.96,0.68,1.42 r=0,12,-14 m=bf_plasma_mat
+vfx_quad bf_q3 1.65,1.50 @-0.28,0.66,1.16 r=0,8,20 m=bf_plasma_soft
+vfx_black_flash bf_upper pts="-2.65,2.52,0.50|-1.85,1.86,1.22|-1.16,1.58,1.78|-0.68,1.48,2.04|-0.18,1.26,1.62|0.12,0.84,1.22|0.26,0.34,1.12" r=1.08 bolts=14 w=0.022 jag=0.11 ink=0.92 sparks=110 c1=#ffdce4 c2=#e8040e c3=#240004 seed=7 ei=1.22
+vfx_black_flash bf_outer pts="-2.02,1.18,1.48|-1.42,0.92,1.76|-0.98,0.78,1.92|-0.52,0.82,1.82|-0.12,0.66,1.50|0.20,0.28,1.16" r=0.92 bolts=11 w=0.018 jag=0.10 ink=0.92 sparks=75 c1=#ffd0d8 c2=#d8040c c3=#200004 seed=19 ei=1.18
+vfx_black_flash bf_high pts="-3.15,2.95,0.10|-2.38,2.45,0.68|-1.65,1.98,1.26|-1.10,1.66,1.64" r=0.72 bolts=5 w=0.012 jag=0.10 ink=0.96 sparks=35 c1=#ffc4cc c2=#d0040a c3=#1c0003 seed=31 ei=1.10
+# 5. Upper-Left Background: Cool Dark Charcoal-Slate Weathered Voxel Monument + Piercing Ice-Blue Eye!
 rbox st_head 3.3,4.6,2.2,0.06,1 @-3.7,4.2,-6.2 r=6,22,-4 m=statue_dk
 rbox st_brow 3.7,0.95,2.9,0.05,1 @-3.4,5.42,-5.4 r=10,22,-4 m=statue_mid
 rbox st_lid_t 2.5,0.30,0.52,0.02,1 @-3.05,5.08,-4.70 r=6,22,-4 m=statue_dk
@@ -325,15 +337,16 @@ rbox st_hair1 0.85,3.8,2.5,0.05,1 @-1.82,4.6,-5.2 r=4,22,-10 m=statue_hi
 rbox st_hair2 0.70,3.2,2.4,0.05,1 @-1.12,4.3,-5.3 r=4,22,-16 m=statue_dk
 rbox st_hair3 1.2,2.6,2.3,0.05,1 @-5.0,5.0,-6.0 r=4,22,10 m=statue_mid
 rbox st_cheek 3.0,1.8,2.3,0.05,1 @-3.8,2.9,-6.0 r=4,22,-4 m=statue_dk
-vox_merge giant_statue st_* cell=0.20 ao=0.72 jitter=0.14 solid=1 greedy=0 bevel=0.04 r=0.88 m=0.06
+vox_merge giant_statue st_* cell=0.20 ao=0.76 jitter=0.14 solid=1 greedy=0 bevel=0.04 r=0.88 m=0.06
 quad giant_eye 2.38,1.22 @-3.04,4.48,-4.78 r=6,22,-4 m=giant_eye_mat
-# 6. Right Background: Stepped Japanese Voxel Pagoda + Upper Far-Right Roof Wing Clearing Moon!
-vox_pagoda shrine floors=3 w=15.8 d=7.0 h=8.0 vox=0.26 wall=#1e1f2a roof=#182236 wood=#201a18 glow=#e6ae62 glow_i=1.08 seed=13 @11.4,-4.1,-12.4 r=0,-26,0
-vox_pagoda shrine_hi floors=2 w=9.0 d=6.0 h=7.4 vox=0.26 wall=#1b1c26 roof=#18243a wood=#1e1816 glow=#dda458 glow_i=0.95 seed=29 @16.4,-1.5,-12.8 r=0,-28,0
-# 7. Dark Shadowy Textured Stone Courtyard + Molten Crimson Veins + Sparse Crisp Red Embers!
+# 6. Right Background: Two Staggered Japanese Voxel Pagoda Pavilions (Warm Glowing Golden Shoji Lattices + Full Moon Above!)
+vox_pagoda shrine floors=3 w=10.4 d=6.4 h=7.4 vox=0.22 wall=#252834 roof=#263650 wood=#1b1514 glow=#f4c070 glow_i=1.60 seed=13 @8.6,-4.4,-11.2 r=0,-28,0
+vox_pagoda shrine_hi floors=2 w=10.6 d=6.2 h=6.6 vox=0.22 wall=#222530 roof=#283a56 wood=#191412 glow=#ebb466 glow_i=1.45 seed=29 @14.4,-4.4,-12.8 r=0,-24,0
+# 7. Dark Shadowy Wet Courtyard + Soft Feathered Molten Crimson Floor Glow & Embers!
 plane courtyard 54,42,2,2 @2.5,-2.65,-8.5 m=ground_stone
-vfx_crimson_pools ground_pools r=7.2 count=26 c1=#ff788e c2=#ff0c2e c3=#2c010a seed=17 @4.8,-2.60,-5.4 ei=1.48
-emitter bf_embers sparks @0.6,1.2,-1.5 shape=sphere rad=4.6 count=14 speed=0.12 grav=0.01 size=0.042,0.018 c1=#ff9098 c2=#ff1028 c3=#6a0210 orient=star i=2.2
+vfx_quad floor_glow_1 3.0,2.2 @4.4,-2.58,-5.2 r=-90,-18,0 m=bf_plasma_floor
+vfx_quad floor_glow_2 2.6,1.8 @2.8,-2.58,-7.0 r=-90,12,0 m=bf_plasma_floor
+emitter bf_embers sparks @0.6,1.0,-1.8 shape=sphere rad=4.2 count=18 speed=0.12 grav=0.01 size=0.028,0.011 c1=#ffd8de c2=#ff060e c3=#480006 orient=star i=1.7
 timeline t=0.45 dur=2.0
 cam @-0.55,1.46,3.20 -> 0.30,1.62,-0.50 fov=54"#),
         _ => None,

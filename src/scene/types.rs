@@ -23,6 +23,10 @@ pub struct MaterialDef {
     #[serde(default)]
     pub sss: f32,
     #[serde(default)]
+    pub sheen: f32,
+    #[serde(default)]
+    pub iridescence: f32,
+    #[serde(default)]
     pub transmission: f32, // 0..1 physical dielectric glass/water refraction
     #[serde(default = "default_ior")]
     pub ior: f32,
@@ -98,6 +102,8 @@ impl MaterialDef {
             opacity: 1.0,
             clearcoat: 0.0,
             sss: 0.0,
+            sheen: 0.0,
+            iridescence: 0.0,
             transmission: 0.0,
             ior: 1.5,
             texture: None,
@@ -134,8 +140,12 @@ pub struct AnimDef {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MorphDef {
     pub name: String,
-    pub kind: String, // inflate|squash|stretch|twist|noise|damage|smile
+    pub kind: String, // inflate|squash|stretch|twist|noise|damage|smile|arkit15
     pub amount: f32,
+    #[serde(default)]
+    pub weight: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deltas: Option<Vec<[f32; 3]>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -228,6 +238,8 @@ pub struct CameraDef {
     #[serde(default)]
     pub dof: f32,
     #[serde(default)]
+    pub focus_dist: f32,
+    #[serde(default)]
     pub roll: f32,
     #[serde(default)]
     pub shake: Option<CameraShakeDef>,
@@ -294,6 +306,8 @@ pub struct SceneState {
     pub rigs: BTreeMap<String, RigDef>,
     #[serde(default)]
     pub clips: BTreeMap<String, AnimClip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nla_strips: Vec<crate::anim::nla::NlaStrip>,
     #[serde(default)]
     pub timeline: TimelineState,
     #[serde(default)]
@@ -354,6 +368,7 @@ impl Default for SceneState {
                 target: [0.0, 0.8, 0.0],
                 fov: 45.0,
                 dof: 0.0,
+                focus_dist: 0.0,
                 roll: 0.0,
                 shake: None,
                 ortho: false,
@@ -363,6 +378,7 @@ impl Default for SceneState {
             vfx_stacks: BTreeMap::new(),
             rigs: BTreeMap::new(),
             clips: BTreeMap::new(),
+            nla_strips: Vec::new(),
             timeline: TimelineState::default(),
             sockets: Vec::new(),
             emitters: Vec::new(),

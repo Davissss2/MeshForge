@@ -1,7 +1,8 @@
 use crate::math::{lerp_f32, Mat4, Vec3};
 use super::env::{
-    bilinear_tap, eval_pbr_light, nearest_idx, pow_u32, sample_backdrop_with_em, sample_ibl,
-    sample_tap_r, sample_tap_rgb, smoothstep, srgb_to_lin, RenderEnv,
+    bilinear_tap, eval_charlie_sheen, eval_iridescence_rgb, eval_pbr_light, nearest_idx, pow_u32,
+    sample_backdrop_with_em, sample_ibl, sample_tap_r, sample_tap_rgb, smoothstep, srgb_to_lin,
+    RenderEnv,
 };
 use super::shadow::ShadowMap;
 use super::{AovMode, PreparedMat, PreparedTri, RenderFog, RenderLight};
@@ -577,14 +578,34 @@ pub(super) fn shade_opaque_strip(
                 lerp_f32(0.04, albedo[2], mat.metal),
             ];
             let spec_ibl_k = lerp_f32(1.0, 0.25, rough);
+            let irid_view = if mat.iridescence > 0.001 {
+                eval_iridescence_rgb(ndv, mat.iridescence)
+            } else {
+                [1.0, 1.0, 1.0]
+            };
             let mut r = 0.0f32;
             let mut g = 0.0f32;
             let mut b = 0.0f32;
             for c in 0..3 {
                 let f_ibl = f0[c] + (lerp_f32(1.0, f0[c], rough) - f0[c]) * fres;
                 let kd = (1.0 - f_ibl) * (1.0 - mat.metal);
-                let val = kd * albedo[c] * env_diff[c] * 0.68 + f_ibl * env_spec[c] * spec_ibl_k;
+                let val = kd * albedo[c] * env_diff[c] * 0.68 + f_ibl * irid_view[c] * env_spec[c] * spec_ibl_k;
                 if c == 0 { r = val; } else if c == 1 { g = val; } else { b = val; }
+            }
+            if mat.iridescence > 0.001 {
+                // Thin-film dielectric Fresnel interference boost (soap bubbles, crystals, anodized armor)
+                let film_f = (0.08 + 0.68 * fres) * mat.iridescence * (1.0 - rough * 0.65);
+                r += env_spec[0] * irid_view[0] * film_f;
+                g += env_spec[1] * irid_view[1] * film_f;
+                b += env_spec[2] * irid_view[2] * film_f;
+            }
+            if mat.sheen > 0.001 {
+                // Grazing IBL velvet/fabric microfiber sheen
+                let sheen_g = (1.0 - ndv).powf(2.4) * mat.sheen * 0.55;
+                let sheen_env = sample_ibl(n, 0.72, env_ref);
+                r += lerp_f32(albedo[0], 1.0, 0.45) * sheen_env[0] * sheen_g;
+                g += lerp_f32(albedo[1], 1.0, 0.45) * sheen_env[1] * sheen_g;
+                b += lerp_f32(albedo[2], 1.0, 0.45) * sheen_env[2] * sheen_g;
             }
 
             for (li, l) in lights_ref.iter().enumerate() {
@@ -597,11 +618,28 @@ pub(super) fn shade_opaque_strip(
                 }
                 let contrib = eval_pbr_light(n, view_dir, ldir, albedo, rough, mat.metal, l.col, atten);
                 r += contrib[0]; g += contrib[1]; b += contrib[2];
-                if mat.clearcoat > 0.01 {
+                if mat.clearcoat > 0.01 || mat.sheen > 0.001 || mat.iridescence > 0.001 {
                     let hvec = (ldir + view_dir).norm();
                     let ndh = n.dot(hvec).max(0.0);
-                    let cc_s = pow_u32(ndh, 180) * mat.clearcoat * (0.14 + 0.86 * (1.0 - hvec.dot(view_dir).max(0.0)).powi(5)) * atten * ndl * 2.4;
-                    r += l.col[0] * cc_s; g += l.col[1] * cc_s; b += l.col[2] * cc_s;
+                    let hdv = hvec.dot(view_dir).max(0.0);
+                    if mat.clearcoat > 0.01 {
+                        let cc_s = pow_u32(ndh, 180) * mat.clearcoat * (0.14 + 0.86 * (1.0 - hdv).powi(5)) * atten * ndl * 2.4;
+                        r += l.col[0] * cc_s; g += l.col[1] * cc_s; b += l.col[2] * cc_s;
+                    }
+                    if mat.sheen > 0.001 {
+                        let sh_k = eval_charlie_sheen(ndh, ndv, ndl, rough, mat.sheen) * atten * ndl;
+                        r += lerp_f32(albedo[0], 1.0, 0.45) * l.col[0] * sh_k;
+                        g += lerp_f32(albedo[1], 1.0, 0.45) * l.col[1] * sh_k;
+                        b += lerp_f32(albedo[2], 1.0, 0.45) * l.col[2] * sh_k;
+                    }
+                    if mat.iridescence > 0.001 {
+                        let irid_h = eval_iridescence_rgb(hdv, mat.iridescence);
+                        let spec_exp = lerp_f32(140.0, 8.0, rough).round() as u32;
+                        let ir_s = pow_u32(ndh, spec_exp) * mat.iridescence * (0.18 + 0.82 * (1.0 - hdv).powi(4)) * (1.0 - rough * 0.65) * atten * ndl * 1.45;
+                        r += l.col[0] * irid_h[0] * ir_s;
+                        g += l.col[1] * irid_h[1] * ir_s;
+                        b += l.col[2] * irid_h[2] * ir_s;
+                    }
                 }
             }
             if mat.clearcoat > 0.01 {

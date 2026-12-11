@@ -64,6 +64,20 @@ vec2 voronoi(vec2 x, float seed) {{
 	}}
 	return vec2(d1, d2 - d1);
 }}
+float cel_quant(float v, float steps) {{
+	float x = v * steps;
+	float idx = floor(x);
+	float f = x - idx;
+	return clamp((idx + smoothstep(0.38, 0.62, f)) / steps, 0.0, 1.0);
+}}
+vec3 blackbody_ramp(float heat, vec3 c1, vec3 c2, vec3 c3) {{
+	float s1 = smoothstep(0.08, 0.42, heat);
+	float s2 = smoothstep(0.38, 0.74, heat);
+	float s3 = smoothstep(0.72, 0.98, heat);
+	vec3 a = mix(c1 * 0.14, c1, s1);
+	vec3 b = mix(a, c2, s2);
+	return mix(b, c3, s3);
+}}
 
 void fragment() {{
 	float t = TIME * speed;
@@ -81,19 +95,28 @@ void fragment() {{
         if !l.enabled { continue; }
         let c1 = hex_to_rgb_f32(&l.c1);
         let c2 = hex_to_rgb_f32(&l.c2);
+        let c3 = l.c3.as_deref().map(hex_to_rgb_f32).unwrap_or([1.45, 1.32, 1.05]);
         let pat_expr = match l.pattern.as_str() {
             "voronoi" | "cells" => "{ vec2 vor = voronoi(s, seed); val = clamp((1.0 - smoothstep(0.02, 0.24, vor.y)) * 0.85 + pow(clamp(1.0 - vor.x, 0.0, 1.0), 2.0) * 0.45, 0.0, 1.0); }",
-            "cracks" | "shatter" => "{ vec2 v1 = voronoi(s, seed); vec2 v2 = voronoi(s * 2.0, seed + 41.0); val = clamp(pow((1.0 - smoothstep(0.008, 0.11, v1.y)) + (1.0 - smoothstep(0.005, 0.08, v2.y)) * 0.55, 1.25), 0.0, 1.0); }",
-            "plasma" => "{ float qx = fbm(s, seed); float qy = fbm(s + vec2(2.0, 1.3 - t * 0.8), seed + 19.0); val = smoothstep(0.28, 0.88, fbm(s + vec2(qx, qy) * 1.8, seed + 43.0) * 0.6 + ridged(s + vec2(qx, qy) * 1.4, seed + 71.0) * 0.55); }",
-            "starburst" | "nova" => "{ float r = length(uv - 0.5) * 2.0; float a = atan(uv.y - 0.5, uv.x - 0.5) + t * 0.6; float r1 = pow(cos(a * max(sc.x, 4.0)) * 0.5 + 0.5, 4.0); val = clamp(pow(1.0 - smoothstep(0.0, 0.34, r), 1.8) + r1 * pow(1.0 - smoothstep(0.05, 0.96, r), 1.3), 0.0, 1.0); }",
+            "cracks" | "shatter" => "{ vec2 v1 = voronoi(s, seed); vec2 v2 = voronoi(s * 2.0 + vec2(0.0, 3.1), seed + 41.0); val = clamp(pow((1.0 - smoothstep(0.008, 0.11, v1.y)) + (1.0 - smoothstep(0.005, 0.08, v2.y)) * 0.55, 1.25), 0.0, 1.0); }",
+            "plasma" => "{ float qx = fbm(s, seed); float qy = fbm(s + vec2(2.0, 1.3 - t * 0.8), seed + 19.0); val = smoothstep(0.24, 0.84, fbm(s + vec2(qx, qy) * 1.8 - vec2(0.0, t * 0.5), seed + 43.0) * 0.6 + ridged(s + vec2(qx, qy) * 1.4, seed + 71.0) * 0.55); }",
+            "starburst" | "nova" => "{ float r = length(uv - 0.5) * 2.0; float a = atan(uv.y - 0.5, uv.x - 0.5) + t * 0.6; float sp = max(sc.x, 4.0); float r1 = pow(cos(a * sp) * 0.5 + 0.5, 4.0); float r2 = pow(cos((a + 0.35) * sp * 0.5) * 0.5 + 0.5, 6.0); val = clamp(pow(1.0 - smoothstep(0.0, 0.34, r), 1.8) + (r1 * 0.75 + r2 * 0.55) * pow(1.0 - smoothstep(0.05, 0.96, r), 1.3), 0.0, 1.0); }",
             "ridged" | "lightning" => "val = pow(smoothstep(0.42, 0.92, ridged(s, seed)), 1.5);",
-            "ring" | "shockwave" => "{ float r = length(uv - 0.5) * 2.0; val = clamp((1.0 - smoothstep(0.015, 0.14, abs(r - (0.14 + lu * 0.78)))) * (1.0 - smoothstep(0.85, 1.0, r)), 0.0, 1.0); }",
+            "bolt" | "arc_bolt" => "{ float zig = (vnoise(vec2(uv.y * 7.0, floor(t * 14.0)), seed) - 0.5) * 0.28 + (vnoise(vec2(uv.y * 19.0, floor(t * 14.0)), seed + 53.0) - 0.5) * 0.09; float d = abs(uv.x - (0.5 + zig * sin(clamp(uv.y, 0.0, 1.0) * 3.14159))); float ef = smoothstep(0.04, 0.14, uv.y) * (1.0 - smoothstep(0.86, 0.96, uv.y)); val = clamp((pow(1.0 - smoothstep(0.002, 0.018, d), 1.6) + pow(1.0 - smoothstep(0.008, 0.052, d), 2.4) * 0.45) * ef, 0.0, 1.0); }",
+            "ring" | "shockwave" => "{ float r = length(uv - 0.5) * 2.0; float rr = clamp(0.14 + lu * 0.78, 0.14, 0.86); val = clamp(pow(1.0 - smoothstep(0.006, 0.085, abs(r - rr)), 1.35) * smoothstep(max(rr - 0.18, 0.02), max(rr - 0.04, 0.05), r) * (1.0 - smoothstep(0.84, 0.98, r)), 0.0, 1.0); }",
             "radial" | "glow" => "val = pow(max(1.0 - smoothstep(0.08, 0.92, length(uv - 0.5) * 2.0), 0.0), 1.65);",
             "slash" | "arc" => "val = clamp((smoothstep(0.0, 0.75, 1.0 - abs(uv.y - 0.52) * 2.15) * (0.35 + 0.85 * ridged(s * vec2(2.2, 1.4), seed))) * (0.25 + 0.95 * smoothstep(lu * 1.15 - 0.72, lu * 1.15 - 0.06, UV.x)), 0.0, 1.0);",
+            "crescent" | "anime_slash" => "{ float head = lu * 1.15; float tu = smoothstep(head - 0.82, head - 0.08, UV.x) * (1.0 - smoothstep(head - 0.02, head + 0.08, UV.x)); float at = pow(max(sin(UV.x * 3.14159), 0.0), 0.55); float vo = UV.y - 0.56; float lead = pow(1.0 - smoothstep(0.004, 0.065, abs(vo - 0.22 * at)), 1.5); float bw = max(0.34 * at, 0.04); float body = (1.0 - smoothstep(bw * 0.2, bw, abs(vo))) * smoothstep(0.22, 0.82, ridged(s * vec2(2.8, 0.85), seed + 13.0)); val = clamp((lead * 1.15 + body * 0.95) * (0.28 + 0.92 * tu), 0.0, 1.0); }",
+            "wisps" | "tendrils" | "aura_flow" => "{ float n1 = ridged(s * vec2(1.0, 0.65), seed); float n2 = fbm(s * vec2(1.8, 1.2) - vec2(0.0, t * 1.2), seed + 53.0); float vm = smoothstep(0.02, 0.58, 1.0 - abs(UV.y - 0.5) * 2.0); float core = pow(1.0 - smoothstep(0.02, 0.26, abs(UV.y - 0.5)), 1.8); val = clamp((smoothstep(0.28, 0.86, n1 * 0.68 + n2 * 0.45) * vm + core * 0.55 * n1) * 1.25, 0.0, 1.0); }",
+            "ink" | "splatter" | "sakuga_ink" => "{ float base = fbm(s, seed); float drops = 1.0 - smoothstep(0.05, 0.24, voronoi(s * 1.4, seed + 17.0).y); val = smoothstep(0.46, 0.58, base * 0.72 + drops * 0.42); }",
+            "trail" => "{ float head = lu * 1.18; float tm = smoothstep(head - 0.78, head - 0.05, UV.x) * (1.0 - smoothstep(head - 0.03, head + 0.06, UV.x)); float tw = 0.08 + 0.36 * smoothstep(head - 0.78, head - 0.08, UV.x); float blade = 1.0 - smoothstep(tw * 0.25, tw, abs(UV.y - 0.56)); float strk = smoothstep(0.32, 0.82, ridged(s * vec2(3.0, 1.8), seed)); val = clamp(blade * (0.45 + 0.75 * strk) * tm, 0.0, 1.0); }",
+            "smoke" | "cloud" => "{ float n1 = fbm(s, seed); float n2 = fbm(s * 2.1 + vec2(n1 * 1.4, -t * 0.7), seed + 37.0); float r = length(UV - 0.5) * 2.0 + (n1 - 0.5) * 0.35; val = clamp(smoothstep(0.24, 0.76, n1 * 0.55 + n2 * 0.55) * (1.0 - smoothstep(0.28, 0.94, r)), 0.0, 1.0); }",
+            "caustic" => "{ float e1 = voronoi(s, seed).y; float e2 = voronoi(s * vec2(2.0, 1.35) - vec2(0.0, t * 0.6), seed + 29.0).y; val = clamp(pow((1.0 - smoothstep(0.01, 0.14, e1)) * 0.7 + (1.0 - smoothstep(0.01, 0.14, e2)) * 0.7, 1.25), 0.0, 1.0); }",
             "swirl" | "vortex" => "{ float r = length(uv - 0.5) * 2.0; val = clamp((sin((atan(uv.y - 0.5, uv.x - 0.5) + r * 4.2 - t * 2.6) * max(sc.x, 2.0)) * 0.5 + 0.5) * smoothstep(0.06, 0.28, r) * (1.0 - smoothstep(0.68, 0.98, r)), 0.0, 1.0); }",
             "flames" | "fire" => "val = clamp((fbm(s, seed) * 0.72 + ridged(s * vec2(1.7, 1.5), seed + 7.0) * 0.45) * pow(max(1.0 - smoothstep(0.12, 0.92, UV.y), 0.0), 0.95) * (1.0 - smoothstep(0.22, 0.48, abs(UV.x - 0.5))) * 1.25, 0.0, 1.0);",
             "sparks" | "stars" => "val = clamp(pow(1.0 - smoothstep(0.0, 0.16, voronoi(s, seed).x), 3.0) * 1.3, 0.0, 1.0);",
-            "hex" | "rune" => "{ float fx = abs(fract(s.x + 0.5) - 0.5); val = clamp(smoothstep(0.41, 0.49, max(fx, fx * 0.5 + abs(fract(s.y * 1.1547 + 0.5) - 0.5) * 0.866)), 0.0, 1.0); }",
+            "rune" | "magic_circle" => "{ float r = length(uv - 0.5) * 2.0; float ang = atan(uv.y - 0.5, uv.x - 0.5) + t * 0.85; float ro = 1.0 - smoothstep(0.008, 0.036, abs(r - 0.84)); float rm = 1.0 - smoothstep(0.006, 0.028, abs(r - 0.62)); float st6 = 1.0 - smoothstep(0.02, 0.09, abs(r - 0.48 - 0.14 * cos(ang * 6.0))); val = clamp((ro + rm * 0.85 + st6 * 0.85) * (1.0 - smoothstep(0.92, 1.0, r)), 0.0, 1.0); }",
+            "hex" => "{ float fx = abs(fract(s.x + 0.5) - 0.5); val = clamp(smoothstep(0.41, 0.49, max(fx, fx * 0.5 + abs(fract(s.y * 1.1547 + 0.5) - 0.5) * 0.866)), 0.0, 1.0); }",
             "scanline" => "val = clamp(0.25 + 0.75 * pow(sin(s.y * 6.28318) * 0.5 + 0.5, 2.0), 0.0, 1.0);",
             "gradient" => "val = clamp(1.0 - UV.y, 0.0, 1.0);",
             _ => "val = smoothstep(0.22, 0.82, fbm(s, seed));",
@@ -112,6 +135,41 @@ void fragment() {{
             )
         } else {
             format!("float lu = mod(max(t - {:.3}, 0.0), max(loop_duration, 1.0)) / max(loop_duration, 1.0); float env_a = step({:.3}, t);", l.start, l.start)
+        };
+
+        let contrast_code = if (l.contrast - 1.0).abs() > 1e-3 {
+            format!("val = clamp((val - 0.5) * {:.3} + 0.5, 0.0, 1.0);", l.contrast.clamp(0.2, 4.0))
+        } else {
+            String::new()
+        };
+        let cel_code = if l.cel >= 2 && !matches!(l.blend.as_str(), "distort" | "mul" | "mask" | "erode" | "sub") {
+            format!("val = cel_quant(val, {:.1});", l.cel.min(8) as f32)
+        } else {
+            String::new()
+        };
+        let rim_code = if l.rim > 0.01 {
+            format!(
+                "float dir_shade = clamp(0.62 + clamp((-dFdx(val) * 0.7 + dFdy(val) * 0.7) * 12.0 + 0.5, 0.0, 1.0) * {:.3}, 0.32, 1.85);",
+                0.65 * l.rim.clamp(0.0, 2.5)
+            )
+        } else {
+            "float dir_shade = 1.0;".into()
+        };
+        let color_code = if l.blackbody {
+            format!(
+                "vec3 base_c = blackbody_ramp(clamp(val * 1.18 + eb * 0.45, 0.0, 1.0), vec3({r1:.3},{g1:.3},{b1:.3}), vec3({r2:.3},{g2:.3},{b2:.3}), vec3({r3:.3},{g3:.3},{b3:.3}));",
+                r1 = c1[0], g1 = c1[1], b1 = c1[2], r2 = c2[0], g2 = c2[1], b2 = c2[2], r3 = c3[0], g3 = c3[1], b3 = c3[2]
+            )
+        } else if l.c3.is_some() {
+            format!(
+                "float heat = clamp(val * 1.18 + eb * 0.45, 0.0, 1.0); vec3 base_c = mix(mix(vec3({r1:.3},{g1:.3},{b1:.3}) * 0.65, vec3({r2:.3},{g2:.3},{b2:.3}), smoothstep(0.14, 0.68, heat)), vec3({r3:.3},{g3:.3},{b3:.3}) * 1.15, smoothstep(0.76, 0.99, heat));",
+                r1 = c1[0], g1 = c1[1], b1 = c1[2], r2 = c2[0], g2 = c2[1], b2 = c2[2], r3 = c3[0], g3 = c3[1], b3 = c3[2]
+            )
+        } else {
+            format!(
+                "vec3 base_c = mix(vec3({r1:.3},{g1:.3},{b1:.3}), vec3({r2:.3},{g2:.3},{b2:.3}), clamp(val * 1.15, 0.0, 1.0));",
+                r1 = c1[0], g1 = c1[1], b1 = c1[2], r2 = c2[0], g2 = c2[1], b2 = c2[2]
+            )
         };
 
         let comp_code = match l.blend.as_str() {
@@ -136,11 +194,15 @@ void fragment() {{
 		if ({warp:.3} > 0.001) {{ s += vec2(fbm(s + vec2(2.3, -1.7), seed + 101.0) - 0.5, fbm(s + vec2(-4.1, 3.1), seed + 211.0) - 0.5) * {warp:.3} * 2.2; }}
 		float val = 0.0;
 		{pat_expr}
+		{contrast_code}
+		{cel_code}
 		float th = lu * {erode:.3} * 0.92;
 		float la = ({erode:.3} > 0.001) ? smoothstep(th, th + 0.14, val) : val;
 		float eb = ({erode:.3} > 0.001) ? smoothstep(th - 0.03, th + 0.06, val) * (1.0 - smoothstep(th + 0.06, th + 0.18, val)) * {edge:.3} : 0.0;
 		la = clamp(la * {op:.3} * env_a, 0.0, 1.0);
-		vec3 lrgb = mix(vec3({r1:.3}, {g1:.3}, {b1:.3}), vec3({r2:.3}, {g2:.3}, {b2:.3}), clamp(val * 1.15, 0.0, 1.0)) * {int:.3} * (1.0 + eb * 2.2);
+		{rim_code}
+		{color_code}
+		vec3 lrgb = base_c * {int:.3} * (1.0 + eb * 2.2) * dir_shade;
 		{comp}
 	}}
 "#,
@@ -148,9 +210,9 @@ void fragment() {{
             env = env_code, rot = l.rot,
             polar = if l.polar { "vec2(fract(atan(uv.y - 0.5, uv.x - 0.5) / 6.2831853), length(uv - 0.5) * 2.0)" } else { "uv" },
             sx = l.scale[0], sy = l.scale[1], seed = l.seed, px = l.pan[0], py = l.pan[1],
-            warp = l.warp, pat_expr = pat_expr, erode = l.erode, edge = l.edge_glow, op = l.opacity,
-            r1 = c1[0], g1 = c1[1], b1 = c1[2], r2 = c2[0], g2 = c2[1], b2 = c2[2],
-            int = l.intensity, comp = comp_code
+            warp = l.warp, pat_expr = pat_expr, contrast_code = contrast_code, cel_code = cel_code,
+            erode = l.erode, edge = l.edge_glow, op = l.opacity,
+            rim_code = rim_code, color_code = color_code, int = l.intensity, comp = comp_code
         ));
     }
 
@@ -211,6 +273,20 @@ struct MF {{
         }}
         return float2(md, md2 - md);
     }}
+    float celQuant(float v, float steps) {{
+        float x = v * steps;
+        float idx = floor(x);
+        float f = x - idx;
+        return saturate((idx + smoothstep(0.38, 0.62, f)) / steps);
+    }}
+    float3 blackbodyRamp(float heat, float3 c1, float3 c2, float3 c3) {{
+        float s1 = smoothstep(0.08, 0.42, heat);
+        float s2 = smoothstep(0.38, 0.74, heat);
+        float s3 = smoothstep(0.72, 0.98, heat);
+        float3 a = lerp(c1 * 0.14, c1, s1);
+        float3 b = lerp(a, c2, s2);
+        return lerp(b, c3, s3);
+    }}
 }};
 MF mf;
 float3 accRgb = float3(0, 0, 0);
@@ -225,20 +301,68 @@ float loopDur = {dur:.3};
         if !l.enabled { continue; }
         let c1 = hex_to_rgb_f32(&l.c1);
         let c2 = hex_to_rgb_f32(&l.c2);
+        let c3 = l.c3.as_deref().map(hex_to_rgb_f32).unwrap_or([1.45, 1.32, 1.05]);
         let pat_code = match l.pattern.as_str() {
             "voronoi" | "cells" => "{ float2 vor = mf.voronoi(st, seed); val = saturate((1.0 - smoothstep(0.02, 0.24, vor.y)) * 0.85 + pow(saturate(1.0 - vor.x), 2.0) * 0.45); }",
+            "cracks" | "shatter" => "{ float2 v1 = mf.voronoi(st, seed); float2 v2 = mf.voronoi(st * 2.0 + float2(0.0, 3.1), seed + 41.0); val = saturate(pow((1.0 - smoothstep(0.008, 0.11, v1.y)) + (1.0 - smoothstep(0.005, 0.08, v2.y)) * 0.55, 1.25)); }",
+            "plasma" => "{ float qx = mf.fbm(st, seed); float qy = mf.fbm(st + float2(2.0, 1.3 - Time * 0.8), seed + 19.0); val = smoothstep(0.24, 0.84, mf.fbm(st + float2(qx, qy) * 1.8 - float2(0.0, Time * 0.5), seed + 43.0) * 0.6 + mf.ridged(st + float2(qx, qy) * 1.4, seed + 71.0) * 0.55); }",
+            "starburst" | "nova" => "{ float r = length(uv - 0.5) * 2.0; float a = atan2(uv.y - 0.5, uv.x - 0.5) + Time * 0.6; float sp = max(sc.x, 4.0); float r1 = pow(cos(a * sp) * 0.5 + 0.5, 4.0); float r2 = pow(cos((a + 0.35) * sp * 0.5) * 0.5 + 0.5, 6.0); val = saturate(pow(1.0 - smoothstep(0.0, 0.34, r), 1.8) + (r1 * 0.75 + r2 * 0.55) * pow(1.0 - smoothstep(0.05, 0.96, r), 1.3)); }",
             "ridged" | "lightning" => "val = pow(smoothstep(0.42, 0.92, mf.ridged(st, seed)), 1.5);",
-            "ring" | "shockwave" => "{ float r = length(uv - 0.5) * 2.0; val = saturate((1.0 - smoothstep(0.015, 0.14, abs(r - (0.14 + lu * 0.78)))) * (1.0 - smoothstep(0.85, 1.0, r))); }",
+            "bolt" | "arc_bolt" => "{ float zig = (mf.vnoise(float2(uv.y * 7.0, floor(Time * 14.0)), seed) - 0.5) * 0.28 + (mf.vnoise(float2(uv.y * 19.0, floor(Time * 14.0)), seed + 53.0) - 0.5) * 0.09; float d = abs(uv.x - (0.5 + zig * sin(saturate(uv.y) * 3.14159))); float ef = smoothstep(0.04, 0.14, uv.y) * (1.0 - smoothstep(0.86, 0.96, uv.y)); val = saturate((pow(1.0 - smoothstep(0.002, 0.018, d), 1.6) + pow(1.0 - smoothstep(0.008, 0.052, d), 2.4) * 0.45) * ef); }",
+            "ring" | "shockwave" => "{ float r = length(uv - 0.5) * 2.0; float rr = clamp(0.14 + lu * 0.78, 0.14, 0.86); val = saturate(pow(1.0 - smoothstep(0.006, 0.085, abs(r - rr)), 1.35) * smoothstep(max(rr - 0.18, 0.02), max(rr - 0.04, 0.05), r) * (1.0 - smoothstep(0.84, 0.98, r))); }",
             "radial" | "glow" => "val = pow(max(1.0 - smoothstep(0.08, 0.92, length(uv - 0.5) * 2.0), 0.0), 1.65);",
             "slash" | "arc" => "val = saturate((smoothstep(0.0, 0.75, 1.0 - abs(uv.y - 0.52) * 2.15) * (0.35 + 0.85 * mf.ridged(st * float2(2.2, 1.4), seed))) * (0.25 + 0.95 * smoothstep(lu * 1.15 - 0.72, lu * 1.15 - 0.06, UV.x)));",
+            "crescent" | "anime_slash" => "{ float head = lu * 1.15; float tu = smoothstep(head - 0.82, head - 0.08, UV.x) * (1.0 - smoothstep(head - 0.02, head + 0.08, UV.x)); float at = pow(max(sin(UV.x * 3.14159), 0.0), 0.55); float vo = UV.y - 0.56; float lead = pow(1.0 - smoothstep(0.004, 0.065, abs(vo - 0.22 * at)), 1.5); float bw = max(0.34 * at, 0.04); float body = (1.0 - smoothstep(bw * 0.2, bw, abs(vo))) * smoothstep(0.22, 0.82, mf.ridged(st * float2(2.8, 0.85), seed + 13.0)); val = saturate((lead * 1.15 + body * 0.95) * (0.28 + 0.92 * tu)); }",
+            "wisps" | "tendrils" | "aura_flow" => "{ float n1 = mf.ridged(st * float2(1.0, 0.65), seed); float n2 = mf.fbm(st * float2(1.8, 1.2) - float2(0.0, Time * 1.2), seed + 53.0); float vm = smoothstep(0.02, 0.58, 1.0 - abs(UV.y - 0.5) * 2.0); float core = pow(1.0 - smoothstep(0.02, 0.26, abs(UV.y - 0.5)), 1.8); val = saturate((smoothstep(0.28, 0.86, n1 * 0.68 + n2 * 0.45) * vm + core * 0.55 * n1) * 1.25); }",
+            "ink" | "splatter" | "sakuga_ink" => "{ float base = mf.fbm(st, seed); float drops = 1.0 - smoothstep(0.05, 0.24, mf.voronoi(st * 1.4, seed + 17.0).y); val = smoothstep(0.46, 0.58, base * 0.72 + drops * 0.42); }",
+            "trail" => "{ float head = lu * 1.18; float tm = smoothstep(head - 0.78, head - 0.05, UV.x) * (1.0 - smoothstep(head - 0.03, head + 0.06, UV.x)); float tw = 0.08 + 0.36 * smoothstep(head - 0.78, head - 0.08, UV.x); float blade = 1.0 - smoothstep(tw * 0.25, tw, abs(UV.y - 0.56)); float strk = smoothstep(0.32, 0.82, mf.ridged(st * float2(3.0, 1.8), seed)); val = saturate(blade * (0.45 + 0.75 * strk) * tm); }",
+            "smoke" | "cloud" => "{ float n1 = mf.fbm(st, seed); float n2 = mf.fbm(st * 2.1 + float2(n1 * 1.4, -Time * 0.7), seed + 37.0); float r = length(UV - 0.5) * 2.0 + (n1 - 0.5) * 0.35; val = saturate(smoothstep(0.24, 0.76, n1 * 0.55 + n2 * 0.55) * (1.0 - smoothstep(0.28, 0.94, r))); }",
+            "caustic" => "{ float e1 = mf.voronoi(st, seed).y; float e2 = mf.voronoi(st * float2(2.0, 1.35) - float2(0.0, Time * 0.6), seed + 29.0).y; val = saturate(pow((1.0 - smoothstep(0.01, 0.14, e1)) * 0.7 + (1.0 - smoothstep(0.01, 0.14, e2)) * 0.7, 1.25)); }",
             "swirl" | "vortex" => "{ float r = length(uv - 0.5) * 2.0; val = saturate((sin((atan2(uv.y - 0.5, uv.x - 0.5) + r * 4.2 - Time * 2.6) * max(sc.x, 2.0)) * 0.5 + 0.5) * smoothstep(0.06, 0.28, r) * (1.0 - smoothstep(0.68, 0.98, r))); }",
             "flames" | "fire" => "val = saturate((mf.fbm(st, seed) * 0.72 + mf.ridged(st * float2(1.7, 1.5), seed + 7.0) * 0.45) * pow(max(1.0 - smoothstep(0.12, 0.92, UV.y), 0.0), 0.95) * (1.0 - smoothstep(0.22, 0.48, abs(UV.x - 0.5))) * 1.25);",
             "sparks" | "stars" => "val = saturate(pow(1.0 - smoothstep(0.0, 0.16, mf.voronoi(st, seed).x), 3.0) * 1.3);",
-            "hex" | "rune" => "{ float fx = abs(frac(st.x + 0.5) - 0.5); val = saturate(smoothstep(0.41, 0.49, max(fx, fx * 0.5 + abs(frac(st.y * 1.1547 + 0.5) - 0.5) * 0.866))); }",
+            "rune" | "magic_circle" => "{ float r = length(uv - 0.5) * 2.0; float ang = atan2(uv.y - 0.5, uv.x - 0.5) + Time * 0.85; float ro = 1.0 - smoothstep(0.008, 0.036, abs(r - 0.84)); float rm = 1.0 - smoothstep(0.006, 0.028, abs(r - 0.62)); float st6 = 1.0 - smoothstep(0.02, 0.09, abs(r - 0.48 - 0.14 * cos(ang * 6.0))); val = saturate((ro + rm * 0.85 + st6 * 0.85) * (1.0 - smoothstep(0.92, 1.0, r))); }",
+            "hex" => "{ float fx = abs(frac(st.x + 0.5) - 0.5); val = saturate(smoothstep(0.41, 0.49, max(fx, fx * 0.5 + abs(frac(st.y * 1.1547 + 0.5) - 0.5) * 0.866))); }",
             "scanline" => "val = saturate(0.25 + 0.75 * pow(sin(st.y * 6.28318) * 0.5 + 0.5, 2.0));",
             "gradient" => "val = saturate(1.0 - UV.y);",
             _ => "val = smoothstep(0.22, 0.82, mf.fbm(st, seed));",
         };
+
+        let contrast_code = if (l.contrast - 1.0).abs() > 1e-3 {
+            format!("val = saturate((val - 0.5) * {:.3} + 0.5);", l.contrast.clamp(0.2, 4.0))
+        } else {
+            String::new()
+        };
+        let cel_code = if l.cel >= 2 && !matches!(l.blend.as_str(), "distort" | "mul" | "mask" | "erode" | "sub") {
+            format!("val = mf.celQuant(val, {:.1});", l.cel.min(8) as f32)
+        } else {
+            String::new()
+        };
+        let rim_code = if l.rim > 0.01 {
+            format!(
+                "float dirShade = clamp(0.62 + saturate((-ddx(val) * 0.7 + ddy(val) * 0.7) * 12.0 + 0.5) * {:.3}, 0.32, 1.85);",
+                0.65 * l.rim.clamp(0.0, 2.5)
+            )
+        } else {
+            "float dirShade = 1.0;".into()
+        };
+        let color_code = if l.blackbody {
+            format!(
+                "float3 baseC = mf.blackbodyRamp(saturate(val * 1.18 + edgeV * 0.45), float3({r1:.3},{g1:.3},{b1:.3}), float3({r2:.3},{g2:.3},{b2:.3}), float3({r3:.3},{g3:.3},{b3:.3}));",
+                r1 = c1[0], g1 = c1[1], b1 = c1[2], r2 = c2[0], g2 = c2[1], b2 = c2[2], r3 = c3[0], g3 = c3[1], b3 = c3[2]
+            )
+        } else if l.c3.is_some() {
+            format!(
+                "float heat = saturate(val * 1.18 + edgeV * 0.45); float3 baseC = lerp(lerp(float3({r1:.3},{g1:.3},{b1:.3}) * 0.65, float3({r2:.3},{g2:.3},{b2:.3}), smoothstep(0.14, 0.68, heat)), float3({r3:.3},{g3:.3},{b3:.3}) * 1.15, smoothstep(0.76, 0.99, heat));",
+                r1 = c1[0], g1 = c1[1], b1 = c1[2], r2 = c2[0], g2 = c2[1], b2 = c2[2], r3 = c3[0], g3 = c3[1], b3 = c3[2]
+            )
+        } else {
+            format!(
+                "float3 baseC = lerp(float3({r1:.3},{g1:.3},{b1:.3}), float3({r2:.3},{g2:.3},{b2:.3}), saturate(val * 1.15));",
+                r1 = c1[0], g1 = c1[1], b1 = c1[2], r2 = c2[0], g2 = c2[1], b2 = c2[2]
+            )
+        };
+
         let apply = match l.blend.as_str() {
             "distort" => format!("extWarp += float2(val - 0.5, mf.fbm(st + float2(3.1, 1.7), seed) - 0.5) * {:.3} * envA * 0.22;", l.opacity),
             "mul" | "mask" => format!("float m = lerp(1.0, val * envA, {:.3}); accRgb *= m; accA *= m;", l.opacity),
@@ -265,11 +389,15 @@ float loopDur = {dur:.3};
     }}
     float val = 0.0;
     {pat_code}
+    {contrast_code}
+    {cel_code}
     float th = lu * {er:.3} * 0.92;
     float maskV = ({er:.3} > 0.001) ? smoothstep(th, th + 0.14, val) : val;
     float edgeV = ({er:.3} > 0.001 && {edge:.3} > 0.001) ? smoothstep(th - 0.03, th + 0.04, val) * (1.0 - smoothstep(th + 0.04, th + 0.15, val)) * {edge:.3} : 0.0;
     float la = saturate(maskV * {op:.3} * envA);
-    float3 lrgb = (lerp(float3({r1:.3},{g1:.3},{b1:.3}), float3({r2:.3},{g2:.3},{b2:.3}), saturate(val * 1.15)) + float3({r2:.3},{g2:.3},{b2:.3}) * edgeV * 1.8) * {int:.3};
+    {rim_code}
+    {color_code}
+    float3 lrgb = (baseC + float3({r2:.3},{g2:.3},{b2:.3}) * edgeV * 1.8) * {int:.3} * dirShade;
     {apply}
 }}
 "#,
@@ -278,11 +406,11 @@ float loopDur = {dur:.3};
             ad = if l.dur > 0.001 { l.dur } else if l.interval > 0.001 { l.interval } else { stack.duration.max(1.0) },
             sx = l.scale[0], sy = l.scale[1], px = l.pan[0], py = l.pan[1], rot = l.rot,
             polar = if l.polar { "true" } else { "false" }, warp = l.warp, edge = l.edge_glow, seed = l.seed,
-            er = l.erode, op = l.opacity, r1 = c1[0], g1 = c1[1], b1 = c1[2], r2 = c2[0], g2 = c2[1], b2 = c2[2],
-            int = l.intensity, pat_code = pat_code, apply = apply
+            er = l.erode, op = l.opacity, r2 = c2[0], g2 = c2[1], b2 = c2[2],
+            int = l.intensity, pat_code = pat_code, contrast_code = contrast_code, cel_code = cel_code,
+            rim_code = rim_code, color_code = color_code, apply = apply
         ));
     }
     s.push_str("return float4(accRgb, saturate(accA));\n");
     s
 }
-
