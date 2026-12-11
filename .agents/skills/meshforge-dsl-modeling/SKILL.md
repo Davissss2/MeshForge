@@ -59,4 +59,9 @@ Never stack raw sharp `box` primitives for realistic or stylized assets:
 - **Morph & Camera Keyframes**: `key <obj> morph:<name> <t> <weight>` (exports glTF `weights` channel + live CPU deform) and `key cam pos|target|fov <t> <x,y,z>`.
 - **Pose Mirror & Key/Event Delete**: `pose <rig> mirror [l2r|r2l]`, `key del <target> <prop|all> <time>`, `event del <clip> <time> [name]`.
 - **Rigid Bone Attachment Without Double-Offset**: Build accessories/heads/wings in world coordinates on a `pivot`, then run `attach <pivot> <rig:bone> keep` (auto-converts world `pos` to bone-local offset!). Always verify with `scene_audit` — it reports `unbound_animated` if any part was forgotten and would detach during rig animation!
+- **Mocap Import (`.bvh`)**: `import_bvh <rig> <clip> <path.bvh> [scale=auto|0.01 fps=30 simplify=0.6 new_rig=0|1]` — parses CMU/Mixamo/Rokoko/Move.ai `.bvh` files natively and auto-retargets onto any MeshForge skeleton.
+- **Text-to-ARKit15 Lip-Sync**: `lipsync <obj> <clip> "<text>" [t0=0 dur=2.0 amp=0.85 blink=1 brow=0.35]` — auto-installs `arkit15` facial morphs and generates smooth viseme, blink, and brow keyframes in 1 line.
+- **Space Switching (Dynamic Parent Keyframing)**: `space_switch <obj> <t> <world|objId|rig:bone> [keep=1|0]` — switch prop/weapon ownership mid-animation (e.g., hip -> hand -> throw) with `keep=1` exact compensating world offset (zero pop!).
+- **Bone-Driven Corrective Morphs (Drivers)**: `driver <obj> morph:<name> from <rig:bone> <rx|ry|rz> [min=0 max=90 w0=0 w1=1]` — automatically drives corrective shape keys (bicep bulge, elbow/shoulder pinch-fix) from live animated bone rotation.
 - **Symmetrical Sculpting**: `brush <obj> inflate|dent|smooth|grab @x,y,z r=0.4 s=0.08 sym=x`.
+- **AI-First Vision & Numeric QA**: See `.agents/skills/meshforge-ai-first/SKILL.md` for `meshforge query` / `meshforge lint` numeric verification and the Blender/Houdini parity roadmap.
