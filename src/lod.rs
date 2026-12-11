@@ -132,22 +132,24 @@ pub fn decimate_mesh_qem(mesh: &Mesh, target_tris: usize) -> Mesh {
     }
     let has_colors = mesh.colors.len() == mesh.positions.len();
 
-    // 1. Spatially weld vertices while keeping representative UV & vertex color
+    // 1. Seam-aware spatial weld: preserve UV seams as boundary edges so decimation never tears textures!
     let (mn, mx) = mesh.bounds();
     let diag = ((mx - mn).len() as f64).max(1e-4);
     let inv_eps = 1.0 / (diag * 1e-4).max(1e-6);
-    let mut wmap: HashMap<(i32, i32, i32), usize> = HashMap::with_capacity(mesh.positions.len());
+    let mut wmap: HashMap<((i32, i32, i32), (i32, i32)), usize> = HashMap::with_capacity(mesh.positions.len());
     let mut vpos: Vec<[f64; 3]> = Vec::with_capacity(mesh.positions.len());
     let mut vuv: Vec<[f32; 2]> = Vec::with_capacity(mesh.positions.len());
     let mut vcol: Vec<[f32; 4]> = Vec::with_capacity(mesh.positions.len());
     let mut remap = vec![0usize; mesh.positions.len()];
     for i in 0..mesh.positions.len() {
         let p = mesh.positions[i];
-        let k = ((p[0] as f64 * inv_eps).round() as i32, (p[1] as f64 * inv_eps).round() as i32, (p[2] as f64 * inv_eps).round() as i32);
-        let wi = *wmap.entry(k).or_insert_with(|| {
+        let uv = mesh.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+        let kp = ((p[0] as f64 * inv_eps).round() as i32, (p[1] as f64 * inv_eps).round() as i32, (p[2] as f64 * inv_eps).round() as i32);
+        let ku = ((uv[0] * 100.0).round() as i32, (uv[1] * 100.0).round() as i32);
+        let wi = *wmap.entry((kp, ku)).or_insert_with(|| {
             let id = vpos.len();
             vpos.push([p[0] as f64, p[1] as f64, p[2] as f64]);
-            vuv.push(mesh.uvs.get(i).copied().unwrap_or([0.0, 0.0]));
+            vuv.push(uv);
             vcol.push(if has_colors { mesh.colors[i] } else { [1.0; 4] });
             id
         });

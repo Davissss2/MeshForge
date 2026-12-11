@@ -271,7 +271,7 @@ impl Bvh {
     }
 
     #[inline]
-    pub(super) fn occluded(&self, orig: Vec3, dir: Vec3, t_max: f32) -> bool {
+    pub(super) fn occluded_alpha_aware(&self, orig: Vec3, dir: Vec3, t_max: f32, is_transparent: &[bool]) -> bool {
         if self.nodes.is_empty() { return false; }
         let inv_dir = Vec3::new(
             if dir.x.abs() > 1e-8 { 1.0 / dir.x } else { 1e8 },
@@ -289,6 +289,8 @@ impl Bvh {
                 let s = node.first as usize;
                 let e = s + node.count as usize;
                 for ti in s..e {
+                    let mi = self.shades[self.shade_idx[ti] as usize].mat_idx;
+                    if is_transparent.get(mi).copied().unwrap_or(false) { continue; }
                     let tr = &self.geoms[ti];
                     let pvec = dir.cross(tr.e2);
                     let det = tr.e1.dot(pvec);

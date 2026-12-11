@@ -36,7 +36,7 @@ use render::{
     render_anim_gif_ex, render_anim_spritesheet_png, render_png_ex,
     render_png_motion_blur, render_sheet_png,
 };
-use scene::{SceneEngine, AI_COMPACT_SPEC};
+use scene::{compact_spec_topic, SceneEngine};
 use textures::{encode_png, generate_texture_maps, TextureRecipe};
 use vfx::{render_vfx_flipbook_png_masked, vfx_template_stack, FlipbookMask, FlipbookMode, FlipbookStyle};
 
@@ -204,7 +204,32 @@ fn main() {
         "-h" | "--help" | "help" => print_help(),
         "spec" => {
             use std::io::Write;
-            let _ = writeln!(std::io::stdout(), "{}", AI_COMPACT_SPEC);
+            let topic = args.get(2).map(|s| s.as_str()).unwrap_or("core");
+            let _ = writeln!(std::io::stdout(), "{}", compact_spec_topic(topic));
+        }
+        "qa-diff" | "qa_diff" => {
+            if args.len() < 4 {
+                eprintln!("usage: meshforge qa-diff <render.png> <ref.png> [--heatmap diff.png]");
+                process::exit(1);
+            }
+            let cur_p = &args[2];
+            let ref_p = &args[3];
+            let mut hmap: Option<String> = None;
+            let mut i = 4;
+            while i < args.len() {
+                if matches!(args[i].as_str(), "--heatmap" | "-hmap" | "-o") {
+                    i += 1;
+                    hmap = args.get(i).cloned();
+                }
+                i += 1;
+            }
+            match render::qa_diff::compare_image_files(cur_p, ref_p, hmap.as_deref()) {
+                Ok(rep) => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
+                Err(e) => {
+                    eprintln!("qa-diff error: {}", e);
+                    process::exit(1);
+                }
+            }
         }
         "presets" => {
             use std::io::Write;

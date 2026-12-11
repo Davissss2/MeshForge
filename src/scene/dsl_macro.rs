@@ -16,7 +16,7 @@ struct MacroDef {
 }
 
 /// Split script into top-level statements while respecting quotes, `#` line comments, and `{ ... }` blocks.
-fn split_top_level(script: &str) -> Vec<String> {
+pub(super) fn split_top_level(script: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote_char: Option<char> = None;
@@ -94,12 +94,19 @@ fn split_top_level(script: &str) -> Vec<String> {
 }
 
 /// Expand `let`, `macro`, `call`, and `repeat` into flat DSL statements.
+#[allow(dead_code)]
 pub fn expand_dsl(script: &str) -> Vec<String> {
+    expand_dsl_checked(script).0
+}
+
+/// Expand DSL and report whether `MAX_EXPANDED_LINES` truncation occurred.
+pub fn expand_dsl_checked(script: &str) -> (Vec<String>, bool) {
     let mut vars: HashMap<String, String> = HashMap::new();
     let mut macros: HashMap<String, MacroDef> = HashMap::new();
     let mut out: Vec<String> = Vec::new();
-    expand_block(script, &mut vars, &mut macros, &mut out, 0);
-    out
+    let mut truncated = false;
+    expand_block(script, &mut vars, &mut macros, &mut out, 0, &mut truncated);
+    (out, truncated)
 }
 
 fn expand_block(
@@ -108,12 +115,17 @@ fn expand_block(
     macros: &mut HashMap<String, MacroDef>,
     out: &mut Vec<String>,
     depth: usize,
+    truncated: &mut bool,
 ) {
     if depth > MAX_DEPTH || out.len() >= MAX_EXPANDED_LINES {
+        if out.len() >= MAX_EXPANDED_LINES {
+            *truncated = true;
+        }
         return;
     }
     for raw in split_top_level(script) {
         if out.len() >= MAX_EXPANDED_LINES {
+            *truncated = true;
             break;
         }
         let s = raw.trim();
@@ -183,10 +195,10 @@ fn expand_block(
                     let prev_t = vars.get("t").cloned();
                     let denom = if count > 1 { (count - 1) as f32 } else { 1.0 };
                     for idx in 0..count {
-                        if out.len() >= MAX_EXPANDED_LINES { break; }
+                        if out.len() >= MAX_EXPANDED_LINES { *truncated = true; break; }
                         vars.insert(var_name.clone(), idx.to_string());
                         vars.insert("t".to_string(), fmt_f(idx as f32 / denom));
-                        expand_block(body, vars, macros, out, depth + 1);
+                        expand_block(body, vars, macros, out, depth + 1, truncated);
                     }
                     match prev_i {
                         Some(v) => { vars.insert(var_name, v); }
@@ -213,7 +225,7 @@ fn expand_block(
                         let arg_val = toks.get(2 + pi).cloned().unwrap_or_default();
                         vars.insert(pname.clone(), arg_val);
                     }
-                    expand_block(&mdef.body, vars, macros, out, depth + 1);
+                    expand_block(&mdef.body, vars, macros, out, depth + 1, truncated);
                     for (pname, old) in saved {
                         match old {
                             Some(v) => { vars.insert(pname, v); }
@@ -235,7 +247,7 @@ fn expand_block(
                 let arg_val = toks.get(1 + pi).cloned().unwrap_or_default();
                 vars.insert(pname.clone(), arg_val);
             }
-            expand_block(&mdef.body, vars, macros, out, depth + 1);
+            expand_block(&mdef.body, vars, macros, out, depth + 1, truncated);
             for (pname, old) in saved {
                 match old {
                     Some(v) => { vars.insert(pname, v); }
@@ -246,7 +258,15 @@ fn expand_block(
         }
 
         // Normal DSL statement: substitute $vars and evaluate inline math sub-expressions
-        if vars.is_empty() && !s.contains("sin(") && !s.contains("cos(") && !s.contains("sqrt(") {
+        if vars.is_empty()
+            && !s.contains("sin(")
+            && !s.contains("cos(")
+            && !s.contains("tan(")
+            && !s.contains("sqrt(")
+            && !s.contains("abs(")
+            && !s.contains("rad(")
+            && !s.contains("deg(")
+        {
             out.push(s.to_string());
         } else {
             let sub = substitute_vars(s, vars);
@@ -290,8 +310,10 @@ fn substitute_vars(input: &str, vars: &HashMap<String, String>) -> String {
                 }
             }
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        // UTF-8 safe character copy (preserves multibyte accents/symbols instead of corrupting via `bytes[i] as char`)
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }

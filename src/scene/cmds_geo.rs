@@ -215,10 +215,11 @@ impl SceneEngine {
         let dx = bc.x - tc.x;
         let dy = (bmx.y + gap) - tmn.y;
         let dz = bc.z - tc.z;
+        let local_delta = self.world_delta_to_local(top_id, Vec3::new(dx, dy, dz));
         if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *top_id) {
-            o.pos[0] += dx;
-            o.pos[1] += dy;
-            o.pos[2] += dz;
+            o.pos[0] += local_delta.x;
+            o.pos[1] += local_delta.y;
+            o.pos[2] += local_delta.z;
         }
         Ok(())
     }
@@ -237,10 +238,16 @@ impl SceneEngine {
         let oc = (omn + omx) * 0.5;
         let tc = (tmn + tmx) * 0.5;
 
+        let wdelta = Vec3::new(
+            if mode.contains('x') || mode == "center" { tc.x - oc.x } else { 0.0 },
+            if mode.contains('y') || mode == "center" { tc.y - oc.y } else { 0.0 },
+            if mode.contains('z') || mode == "center" { tc.z - oc.z } else { 0.0 },
+        );
+        let ldelta = self.world_delta_to_local(id, wdelta);
         if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *id) {
-            if mode.contains('x') || mode == "center" { o.pos[0] += tc.x - oc.x; }
-            if mode.contains('y') || mode == "center" { o.pos[1] += tc.y - oc.y; }
-            if mode.contains('z') || mode == "center" { o.pos[2] += tc.z - oc.z; }
+            o.pos[0] += ldelta.x;
+            o.pos[1] += ldelta.y;
+            o.pos[2] += ldelta.z;
         }
         Ok(())
     }
@@ -333,15 +340,41 @@ impl SceneEngine {
         } else {
             (&args[1], 2)
         };
-        let count: usize = args.get(off).and_then(|s| s.parse().ok()).unwrap_or(10).clamp(1, 120);
-        let seed: u64 = args.get(off + 1).and_then(|s| s.parse().ok()).unwrap_or(42);
-        let (smin, smax) = args
-            .get(off + 2)
-            .map(|s| {
-                let p: Vec<f32> = s.split(',').filter_map(|x| x.parse().ok()).collect();
-                (p.first().copied().unwrap_or(0.7), p.get(1).copied().unwrap_or(1.3))
-            })
-            .unwrap_or((0.75, 1.25));
+        let count: usize = args.get(off).and_then(|s| s.parse().ok()).unwrap_or(10).clamp(1, 512);
+        let mut seed: u64 = 42;
+        let mut smin = 0.75f32;
+        let mut smax = 1.25f32;
+        let mut align_normal = false;
+        let mut min_dist = 0.0f32;
+        let mut max_slope_deg = 90.0f32;
+        let mut y_min = f32::NEG_INFINITY;
+        let mut y_max = f32::INFINITY;
+        let mut pos_idx = 0usize;
+        for tok in args.get(off + 1..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "seed" => seed = v.parse().unwrap_or(42),
+                    "align" | "normal" => align_normal = v == "1" || v == "true",
+                    "min_dist" | "spacing" | "poisson" => min_dist = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                    "slope" | "slope_max" => max_slope_deg = v.parse::<f32>().unwrap_or(90.0).clamp(0.0, 90.0),
+                    "ymin" => y_min = v.parse().unwrap_or(f32::NEG_INFINITY),
+                    "ymax" => y_max = v.parse().unwrap_or(f32::INFINITY),
+                    "scale" | "s" => {
+                        let p: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                        if !p.is_empty() { smin = p[0]; smax = p.get(1).copied().unwrap_or(p[0]); }
+                    }
+                    _ => {}
+                }
+            } else {
+                if pos_idx == 0 {
+                    if let Ok(sd) = tok.parse::<u64>() { seed = sd; }
+                } else if pos_idx == 1 {
+                    let p: Vec<f32> = tok.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if !p.is_empty() { smin = p[0]; smax = p.get(1).copied().unwrap_or(p[0]); }
+                }
+                pos_idx += 1;
+            }
+        }
 
         let src = self.state.objects.iter().find(|o| o.id == *src_id).ok_or("source object not found")?.clone();
         let surf = self.state.objects.iter().find(|o| o.id == *surf_id).ok_or("surface object not found")?.clone();
@@ -355,34 +388,71 @@ impl SceneEngine {
             return Err("surface has no triangles".into());
         }
         let tri_count = sm.indices.len() / 3;
+        // Build area-weighted CDF (filtered by slope_max) so large tris get proportional scatter density
+        let min_ny = max_slope_deg.to_radians().cos();
+        let mut cdf: Vec<(f32, usize, Vec3)> = Vec::with_capacity(tri_count);
+        let mut total_area = 0.0f32;
+        for t in 0..tri_count {
+            let (Some(&a0), Some(&a1), Some(&a2)) = (
+                sm.positions.get(sm.indices[t * 3] as usize),
+                sm.positions.get(sm.indices[t * 3 + 1] as usize),
+                sm.positions.get(sm.indices[t * 3 + 2] as usize),
+            ) else { continue; };
+            let p0 = Vec3::from_arr(a0);
+            let p1 = Vec3::from_arr(a1);
+            let p2 = Vec3::from_arr(a2);
+            let cr = (p1 - p0).cross(p2 - p0);
+            let area = cr.len() * 0.5;
+            if area < 1e-7 { continue; }
+            let n = cr * (0.5 / area);
+            if n.y < min_ny && max_slope_deg < 89.5 { continue; }
+            total_area += area;
+            cdf.push((total_area, t, n));
+        }
+        if cdf.is_empty() {
+            return Err("no eligible triangles match scatter slope/area filter".into());
+        }
         let mut rng = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         let mut next_f = || -> f32 {
             rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((rng >> 33) as f32) / (u32::MAX as f32 * 0.5)
         };
 
-        for i in 0..count {
-            let t_idx = ((next_f() * tri_count as f32) as usize).min(tri_count - 1);
-            let i0 = sm.indices[t_idx * 3] as usize;
-            let i1 = sm.indices[t_idx * 3 + 1] as usize;
-            let i2 = sm.indices[t_idx * 3 + 2] as usize;
-            let (Some(&a0), Some(&a1), Some(&a2)) = (sm.positions.get(i0), sm.positions.get(i1), sm.positions.get(i2)) else {
-                continue;
-            };
-            let p0 = Vec3::from_arr(a0);
-            let p1 = Vec3::from_arr(a1);
-            let p2 = Vec3::from_arr(a2);
+        let mut placed: Vec<Vec3> = Vec::with_capacity(count);
+        let min_d2 = min_dist * min_dist;
+        let max_attempts = count * 12;
+        let mut created_n = 0usize;
+        for _ in 0..max_attempts {
+            if created_n >= count { break; }
+            let target_a = next_f() * total_area;
+            let ci = cdf.partition_point(|&(a, _, _)| a < target_a).min(cdf.len() - 1);
+            let (_, t_idx, tri_n) = cdf[ci];
+            let p0 = Vec3::from_arr(sm.positions[sm.indices[t_idx * 3] as usize]);
+            let p1 = Vec3::from_arr(sm.positions[sm.indices[t_idx * 3 + 1] as usize]);
+            let p2 = Vec3::from_arr(sm.positions[sm.indices[t_idx * 3 + 2] as usize]);
             let mut r1 = next_f();
             let mut r2 = next_f();
             if r1 + r2 > 1.0 { r1 = 1.0 - r1; r2 = 1.0 - r2; }
             let pt = p0 + (p1 - p0) * r1 + (p2 - p0) * r2;
+            if pt.y < y_min || pt.y > y_max { continue; }
+            if min_dist > 1e-4 && placed.iter().any(|p| (*p - pt).len_sq() < min_d2) {
+                continue;
+            }
+            placed.push(pt);
+            created_n += 1;
 
             let sc = smin + (smax - smin) * next_f();
             let rot_y = next_f() * 360.0;
             let mut inst = src.clone();
-            inst.id = format!("{}_sc{}", src_id, i + 1);
+            inst.id = format!("{}_sc{}", src_id, created_n);
             inst.scale = [src.scale[0] * sc, src.scale[1] * sc, src.scale[2] * sc];
-            inst.rot = [src.rot[0], rot_y, src.rot[2]];
+            if align_normal {
+                let pitch = tri_n.z.atan2(tri_n.y.max(1e-4)).to_degrees();
+                let roll = (-tri_n.x).atan2(tri_n.y.max(1e-4)).to_degrees();
+                inst.rot = [pitch, rot_y, roll];
+            } else {
+                inst.rot = [src.rot[0], rot_y, src.rot[2]];
+            }
             inst.pos = [pt.x, pt.y + src_base_offset * sc, pt.z];
             inst.parent = None;
             self.state.objects.push(inst);
@@ -455,6 +525,7 @@ impl SceneEngine {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn import_mesh_bytes(&mut self, raw_name: &str, ext: &str, bytes: &[u8]) -> Result<(String, usize, usize, u64), String> {
         let mesh = if ext.eq_ignore_ascii_case("glb") {
             Mesh::from_glb(bytes)?

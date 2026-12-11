@@ -384,7 +384,7 @@ pub fn render_anim_gif_opts(engine: &SceneEngine, opts: &GifOptions) -> Vec<u8> 
                             let (hex, idur) = parse_impact_event_arg(&ev.arg);
                             let tol = idur.max(frame_dt * 0.55);
                             if t >= ev.time - frame_dt * 0.25 && t <= ev.time + tol {
-                                apply_impact_frame_rgba(&mut rgba, hex);
+                                apply_impact_frame_rgba(&mut rgba, w as usize, h as usize, hex);
                                 break;
                             }
                         }

@@ -835,6 +835,41 @@ impl SceneEngine {
     }
 }
 
+pub fn compact_spec_topic(topic: &str) -> &'static str {
+    match topic.to_lowercase().as_str() {
+        "core" => r#"# MeshForge Core DSL (~260 tok)
+Commands separated by `;`/newline. Macros: `let x=expr`, `repeat N [i] { ... }` (`$i`,`$t`), `macro name p1,p2 { ... }`, wildcards (`set arm_* m=gold`).
+Anchors: `@x,y,z` | `@obj.top|bottom|left|right|front|back|center+dx,dy,dz` | `@obj.frac(fx,fy,fz)` | `@surf(obj,nx,ny,nz[,off])` | `@bone(rig:bone[,dx,dy,dz])`.
+Syntax: `<prim> <id> [params] [@pos] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat|#hex] [parent=id] [mod=spec]`.
+Core Prims: box|rbox|sphere|cyl|rcyl|cone|torus|capsule|loft|spline|sweep|sdf|terrain|pivot|hair_lock|ribbon_curve.
+Materials: `mat <id> #hex [r=0..1] [m=0..1] [cc=0..1] [sss=0..1] [tr=0..1 ior=1.5] [shade=pbr|toon|unlit] [outline=0.03] [e=#hex ei=2] [o=0..1] [tex=kind:#c1,#c2|px:...|img:file.png]`.
+Layout: `palette <name>`, `snap <A> to <B> top|..`, `ground <id|all>`, `stack <A> on <B>`, `align <A> <B> xz`, `mirror_obj/mirror_group`, `ring_array`, `scatter <src> on <surf> N [align=1 min_dist=0.5 slope=40]`, `cam auto [hero|front|side|top|icon]`, `env studio|night|void|void_purple|icon`.
+Topics: `spec geo|vfx|anim|ui|export|all`."#,
+        "geo" => r#"# MeshForge Geo/Sculpt/Voxel/UV DSL
+Prims: rbox w,h,d,bev,seg | rcyl rt,rb,h,bev,seg | spline "x,y,z,r|..." | sweep "x,y,z[,s,tw]|..." profile=bevel|blade|diamond|hex|arch|star|c|circle | loft "z0:x,y;...|z1:..." subdivZ | sdf "sym=x|sharp=1|sph:...|ell:...|cap:...|s+0.2:..." res | foliage|armor_shell|cable.
+Mods: bevel:w,deg | bevel_round:w,seg | wnormals:deg | subdiv:1,0.35 | solidify:t | remesh:res,iter | ffd:bulge|arch|pinch|wave,amt,y | shrinkwrap:target,off | curve_deform:... | panel_cut:... | symmetry_clip:x | uv:smart|box,s | decimate:ratio | cloth:stiff,grav,steps | wear:amt,#e,#c | rtao:amt,rays.
+Sculpt/CSG/Voxel: `brush <id> inflate|dent|smooth|grab @pos r=0.35 s=0.08 sym=x`, `bool union|sub|inter|remesh_sub A B [out] [res]`, `vox_merge <out> <pat> cell=0.05 ao=0.52 solid=1 split=1`, `vox_add|vox_carve|vox_paint`, `bake <low> from <high> maps=normal,ao,curv res=1024`."#,
+        "vfx" => r#"# MeshForge VFX & Particles DSL
+Blueprints: `fx <id> fireball|slash_combo|portal|lightning_strike|ground_slam|laser_beam|holy_aura|blackhole|ice_nova`, `fx_anime charge_orb|mach_beam|domain_horizon|spatial_tear|black_flash|slash_combo|hollow_purple|awakening_aura [prefix c1=#.. c2=#.. scale=1]`.
+Meshes: vfx_beam, vfx_trail, vfx_ribbon, vfx_ring, vfx_burst, vfx_lightning, vfx_orb, vfx_mesh_slash, vfx_vortex_cone, vfx_pillar, vfx_debris, vfx_ground_crack, vfx_vox_orb|spiral|plume|debris.
+Particles: `emitter <id> sparks|fire|smoke|charge|magic|vortex|burst|debris|snow @pos [count=64 c1=#.. c2=#.. c3=#.. drag=1.2 pull=4 turb=0.4 vortex=2 bounce=0.5 orient=vel|star|smoke|shard|ground|cube|frame|ribbon curve=pop|bell|pulse parent=obj|rig:bone vfx=stk mesh=shard|rock|ember]`.
+VFX Stack: `vfx <id> template <name>` + layer `pat=fbm|voronoi|slash|swirl|flames|bolt|ink|wisps|crescent cel=3 curl=0.6 rim=0.9 tile=1`."#,
+        "anim" => r#"# MeshForge Rig & Anim DSL
+Rigs: `rig <id> humanoid|r6|r15|mixamo|quadruped|dragon|serpent|mech [h=1.8]`, `bind <obj|all> <rig>`, `attach <obj> <rig:bone> [keep]`, `weight <obj> <rig:bone|auto>`.
+IK/Physics: `ik <rig> <bone> @pos [pole=..]`, `ik_track <rig> <id> <bone> @pos [chain=2..12]`, `foot_lock <rig> [y=0 pin=1]`, `spring_bone <rig> <bone> [stiff=1.2 damp=0.45 grav=0.3]`, `look_at <rig> <bone> <@pos|obj>`.
+Keyframes: `kf <rig> <t> [ease=smooth] hips=p:0,-0.1,0|r:10,-40,0 chest=5,-20,0`, `pose_key <rig> ready|guard|crouch|strike|roar|victory <t>`, `anim_preset <rig> idle|walk|run|slash|combo|cast|jump|wave|dance`, `act <rig> cleave|combo|cast|leap|roar`, `motion <rig> <clip> ...`.
+Ops: `anim_edit mirror|retime|reverse|loop_fix|smooth|simplify|exaggerate|additive`, `anim_overlap`, `anim_retarget`, `bake_anim`, `seq`, `clip_blend`, `hitstop <clip> <t> <dur>`, `event <clip> <t> impact_frame|cam_shake|sfx <arg>`."#,
+        "ui" => crate::ui_maker::UI_COMPACT_SPEC,
+        "export" => r#"# MeshForge Export & QA CLI
+`meshforge exec "<dsl>" -o out.glb|fbx|obj|stl|vox|png|mforge [--res 720] [--pathtrace --samples 40] [--sheet]`
+`meshforge qa-diff render.png ref.png [--heatmap diff.png]` -> JSON (SSIM, Delta-E, Silhouette IoU, Whiteout %, Palette Delta-E, fix_hints).
+`meshforge filmstrip -i scene.mforge -o strip.png --cols 4 --rows 2 --ref ref.png`
+`meshforge export-game <roblox|unity|godot|unreal> -i scene.mforge -o pack.zip`
+`meshforge ui-dsl "<dsl>" -o ui.png --audit --roblox ui.luau`"#,
+        _ => AI_COMPACT_SPEC,
+    }
+}
+
 pub const AI_COMPACT_SPEC: &str = r#"# MeshForge Micro-DSL (~470 tokens)
 Commands separated by `;` or newline. Supports `let x=expr`, `repeat N [i] { ... }` (`$i`, `$t`, `sin/cos/sqrt`), `macro name p1,p2 { ... }` + `call name ...`, wildcard IDs (`set wing_* m=gold`, `del tmp_*`), and relative anchors (`@body.top+0,0.2,0` for top|bottom|left|right|front|back|center).
 Primitives: box|rbox|sphere|cyl|rcyl|cone|pyramid|torus|knot|plane|quad|pivot|capsule|ico|dodeca|ring|lathe|extrude|tube|spline|sweep|spring|loft|sdf|terrain|gear|arch|stairs|text|hair_lock|ribbon_curve|vfx_quad|vfx_arc|vfx_dome|vfx_cone|vfx_ring|vfx_sphere|vfx_ribbon|vfx_beam|vfx_trail|vfx_lightning|vfx_orb|vfx_burst|vfx_mesh|vfx_mesh_slash|vfx_vortex_cone|vfx_pillar|vfx_debris|vfx_ground_crack|vfx_vox_orb|vfx_vox_spiral|vfx_vox_plume|vfx_vox_debris
@@ -860,48 +895,7 @@ Scene: `move|rot|scale <id|pat> x,y,z`, `clone <src> <new> [@pos]`, `del|hide|sh
 
 
 pub(super) fn split_statements(script: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote_char: Option<char> = None;
-    let mut in_comment = false;
-    let chars: Vec<char> = script.chars().collect();
-    for i in 0..chars.len() {
-        let ch = chars[i];
-        if in_comment {
-            if ch == '\n' {
-                in_comment = false;
-            }
-            continue;
-        }
-        if quote_char.is_none() && ch == '#' && cur.trim().is_empty() {
-            in_comment = true;
-            cur.clear();
-            continue;
-        }
-        if let Some(q) = quote_char {
-            if ch == q {
-                quote_char = None;
-            }
-            cur.push(ch);
-        } else if ch == '"' || ch == '\'' {
-            quote_char = Some(ch);
-            cur.push(ch);
-        } else if ch == '\n' {
-            out.push(std::mem::take(&mut cur));
-        } else if ch == ';' {
-            let prev = if i > 0 { chars[i - 1] } else { ' ' };
-            let next = if i + 1 < chars.len() { chars[i + 1] } else { ' ' };
-            if (prev.is_ascii_digit() || prev == '.' || prev == ')') && (next.is_ascii_digit() || next == '-' || next == '.') {
-                cur.push(ch);
-            } else {
-                out.push(std::mem::take(&mut cur));
-            }
-        } else {
-            cur.push(ch);
-        }
-    }
-    if !cur.trim().is_empty() { out.push(cur); }
-    out
+    super::dsl_macro::split_top_level(script)
 }
 
 pub(super) fn tokenize(line: &str) -> Vec<String> {

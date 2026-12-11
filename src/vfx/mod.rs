@@ -291,6 +291,7 @@ pub fn render_vfx_preview_png(stack: &VfxStack, t: f32, res: u32) -> Vec<u8> {
     encode_png(frame.width, frame.height, &frame.rgba)
 }
 
+#[allow(dead_code)]
 pub fn render_vfx_layer_png(layer: &VfxLayer, t: f32, res: u32) -> Vec<u8> {
     let mut tmp = VfxStack::new("preview");
     let mut l = layer.clone();

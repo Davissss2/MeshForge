@@ -2,6 +2,8 @@ mod anime_geo;
 mod bevel;
 mod bvh_bake;
 mod csg;
+mod generators_aaa;
+mod hard_surface;
 mod io;
 mod modifiers;
 mod primitives;
@@ -18,6 +20,12 @@ mod voxel_io;
 
 pub use bevel::csg_boolean_remesh;
 pub use bvh_bake::{bake_curvature_rgba, bake_high_to_low_normal_rgba};
+#[allow(unused_imports)]
+pub use generators_aaa::{
+    create_armor_shell, create_cable_catenary, create_convex_hull_collider, create_foliage_tree,
+};
+#[allow(unused_imports)]
+pub use hard_surface::{bevel_round, curve_deform, panel_cut, sculpt_stroke, shrinkwrap_onto, symmetry_clip};
 
 #[allow(unused_imports)]
 pub use voxel_forge::{
@@ -363,10 +371,13 @@ impl Mesh {
         }
         let has_col = self.colors.len() == self.positions.len();
         let mut out = Mesh::new();
+        let mut dedup: HashMap<((i32, i32, i32), (i32, i32, i32), (i32, i32)), u32> = HashMap::with_capacity(self.positions.len());
+        let qn = |v: Vec3| ((v.x * 500.0).round() as i32, (v.y * 500.0).round() as i32, (v.z * 500.0).round() as i32);
+        let qu = |u: [f32; 2]| ((u[0] * 2000.0).round() as i32, (u[1] * 2000.0).round() as i32);
         for (ti, t) in self.indices.chunks_exact(3).enumerate() {
             let fn_cur = face_n[ti];
-            let base = out.positions.len() as u32;
-            for &vi in t {
+            let mut idx = [0u32; 3];
+            for (k, &vi) in t.iter().enumerate() {
                 let p = self.positions[vi as usize];
                 let uv = self.uvs.get(vi as usize).copied().unwrap_or([0.0, 0.0]);
                 let mut acc = fn_cur;
@@ -377,12 +388,18 @@ impl Mesh {
                         }
                     }
                 }
-                out.push_vert(Vec3::from_arr(p), acc.norm(), Vec2::new(uv[0], uv[1]));
-                if has_col {
-                    out.colors.push(self.colors[vi as usize]);
-                }
+                let nn = acc.norm();
+                let key = (qkey(p), qn(nn), qu(uv));
+                idx[k] = *dedup.entry(key).or_insert_with(|| {
+                    let id = out.positions.len() as u32;
+                    out.push_vert(Vec3::from_arr(p), nn, Vec2::new(uv[0], uv[1]));
+                    if has_col {
+                        out.colors.push(self.colors[vi as usize]);
+                    }
+                    id
+                });
             }
-            out.push_tri(base, base + 1, base + 2);
+            out.push_tri(idx[0], idx[1], idx[2]);
         }
         *self = out;
     }

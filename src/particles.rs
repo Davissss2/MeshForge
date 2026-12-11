@@ -202,6 +202,28 @@ fn curl_offset_3d(x: f32, y: f32, z: f32, t: f32, seed: u32) -> [f32; 3] {
 }
 
 fn eval_size_curve(curve: &str, s0: f32, s1: f32, u: f32) -> f32 {
+    // Support Niagara-style multi-keyframe curves: `0:0.1,0.2:1.2,0.8:0.7,1:0`
+    if curve.contains(':') {
+        let mut pts: Vec<(f32, f32)> = curve
+            .split(',')
+            .filter_map(|p| {
+                let (kt, kv) = p.split_once(':')?;
+                Some((kt.trim().parse::<f32>().ok()?, kv.trim().parse::<f32>().ok()?))
+            })
+            .collect();
+        if !pts.is_empty() {
+            pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let base = s0.max(s1).max(0.01);
+            if u <= pts[0].0 { return (base * pts[0].1).max(0.004); }
+            for w in pts.windows(2) {
+                if u <= w[1].0 {
+                    let frac = ((u - w[0].0) / (w[1].0 - w[0].0).max(1e-4)).clamp(0.0, 1.0);
+                    return (base * lerp_f32(w[0].1, w[1].1, frac)).max(0.004);
+                }
+            }
+            return (base * pts.last().unwrap().1).max(0.004);
+        }
+    }
     let base = lerp_f32(s0, s1, u);
     match curve {
         "pop" => {
@@ -231,7 +253,7 @@ pub fn evaluate_emitter_at(em: &EmitterDef, t: f32, origin: [f32; 3]) -> Vec<Par
     if !em.enabled || em.count == 0 || em.lifetime <= 0.01 {
         return Vec::new();
     }
-    let n = em.count.min(512);
+    let n = em.count.min(2048);
     let c1 = srgb_lin(hex_to_rgb_f32(&em.c1));
     let c2 = srgb_lin(hex_to_rgb_f32(&em.c2));
     let c3 = em.c3.as_deref().map(|h| srgb_lin(hex_to_rgb_f32(h)));

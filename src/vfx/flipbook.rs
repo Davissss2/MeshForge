@@ -200,10 +200,12 @@ fn eval_loop_pixel(
     )
 }
 
+#[allow(dead_code)]
 pub fn render_vfx_flipbook_png(stack: &VfxStack, cols: u32, rows: u32, cell_res: u32, duration: f32) -> Vec<u8> {
     render_vfx_flipbook_png_ex(stack, cols, rows, cell_res, duration, FlipbookMode::NeutralRgba)
 }
 
+#[allow(dead_code)]
 pub fn render_vfx_flipbook_png_ex(
     stack: &VfxStack,
     cols: u32,

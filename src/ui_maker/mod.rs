@@ -12,6 +12,7 @@ mod fx;
 mod icons2d;
 mod img_decode;
 mod jpeg_decode;
+pub(crate) mod layout;
 mod prep_icons;
 mod roblox_prod;
 mod roblox_rbxmx;
@@ -37,8 +38,11 @@ pub use roblox_script::{
     build_roblox_studio_plugin_luau, collect_spec_asset_map, merge_and_write_asset_ids_luau,
     RobloxUiExportOptions,
 };
+#[allow(unused_imports)]
 pub use templates::{get_ui_template, list_ui_templates};
+#[allow(unused_imports)]
 pub use types::{list_ui_formats, list_ui_themes, UiGridSpec, UiLayer, UiTheme};
+#[allow(unused_imports)]
 pub(crate) use img_decode::{decode_image_rgba, decode_png_rgba, encode_base64};
 
 use serde_json::json;
@@ -151,6 +155,54 @@ fn layer_needs_3d_icon(l: &UiLayer) -> bool {
     matches!(l.kind.as_str(), "slot" | "skill_node") && (l.preset.as_deref().map(|s| !s.is_empty()).unwrap_or(false) || l.dsl.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
 }
 
+struct IconRgbaCache {
+    entries: Vec<(String, Arc<RenderedIcon>, usize)>,
+    total_bytes: usize,
+    max_bytes: usize,
+}
+
+fn icon_rgba_cache() -> &'static Mutex<IconRgbaCache> {
+    static CACHE: OnceLock<Mutex<IconRgbaCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(IconRgbaCache {
+        entries: Vec::with_capacity(64),
+        total_bytes: 0,
+        max_bytes: 24 * 1024 * 1024,
+    }))
+}
+
+fn render_cached_icon_rgba(preset: Option<&str>, dsl: Option<&str>, res: u32, yaw: f32, pitch: f32) -> RenderedIcon {
+    let key = if let Some(code) = dsl.filter(|s| !s.trim().is_empty()) {
+        format!("d:{}:{}:{:.0}:{:.0}", code.trim(), res, yaw, pitch)
+    } else if let Some(p) = preset {
+        format!("p:{}:{}:{:.0}:{:.0}", p, res, yaw, pitch)
+    } else {
+        return RenderedIcon { w: 1, h: 1, rgba: vec![0, 0, 0, 0] };
+    };
+    if let Ok(mut g) = icon_rgba_cache().lock() {
+        if let Some(pos) = g.entries.iter().position(|(k, _, _)| *k == key) {
+            let e = g.entries.remove(pos);
+            let arc = Arc::clone(&e.1);
+            g.entries.push(e);
+            return RenderedIcon { w: arc.w, h: arc.h, rgba: arc.rgba.clone() };
+        }
+    }
+    let eng = build_card_engine(preset, dsl, yaw, pitch);
+    let rgba = render_icon_rgba_alpha(&eng, res, res);
+    let bytes = rgba.len();
+    let arc = Arc::new(RenderedIcon { w: res, h: res, rgba });
+    if let Ok(mut g) = icon_rgba_cache().lock() {
+        while !g.entries.is_empty() && (g.entries.len() >= 64 || g.total_bytes + bytes > g.max_bytes) {
+            let old = g.entries.remove(0);
+            g.total_bytes = g.total_bytes.saturating_sub(old.2);
+        }
+        if bytes <= g.max_bytes {
+            g.total_bytes += bytes;
+            g.entries.push((key, Arc::clone(&arc), bytes));
+        }
+    }
+    RenderedIcon { w: arc.w, h: arc.h, rgba: arc.rgba.clone() }
+}
+
 fn render_all_icons(spec: &UiGridSpec) -> (Vec<RenderedIcon>, Vec<Option<RenderedIcon>>) {
     let card_res = (spec.cell_w.max(spec.cell_h) as f32 * 1.15).round().clamp(128.0, 448.0) as u32;
     let mut jobs: Vec<(bool, usize, Option<String>, Option<String>, u32, f32, f32)> = Vec::new();
@@ -194,9 +246,7 @@ fn render_all_icons(spec: &UiGridSpec) -> (Vec<RenderedIcon>, Vec<Option<Rendere
                     let j = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if j >= n { break; }
                     let (is_card, idx, ref preset, ref dsl, res, yaw, pitch) = jobs[j];
-                    let eng = build_card_engine(preset.as_deref(), dsl.as_deref(), yaw, pitch);
-                    let rgba = render_icon_rgba_alpha(&eng, res, res);
-                    let icon = RenderedIcon { w: res, h: res, rgba };
+                    let icon = render_cached_icon_rgba(preset.as_deref(), dsl.as_deref(), res, yaw, pitch);
                     if is_card {
                         if let Ok(mut g) = card_slots.lock() { g[idx] = Some(icon); }
                     } else if let Ok(mut g) = layer_slots.lock() {
@@ -213,9 +263,15 @@ fn render_all_icons(spec: &UiGridSpec) -> (Vec<RenderedIcon>, Vec<Option<Rendere
     (cards, layers)
 }
 
+pub fn render_ui_grid_rgba(spec: &UiGridSpec) -> (u32, u32, Vec<u8>) {
+    let mut resolved = spec.clone();
+    layout::resolve_retained_layouts(&mut resolved);
+    let (card_icons, layer_icons) = render_all_icons(&resolved);
+    compose_ui_document(&resolved, &card_icons, &layer_icons)
+}
+
 pub fn render_ui_grid_png(spec: &UiGridSpec) -> Vec<u8> {
-    let (card_icons, layer_icons) = render_all_icons(spec);
-    let (w, h, rgba) = compose_ui_document(spec, &card_icons, &layer_icons);
+    let (w, h, rgba) = render_ui_grid_rgba(spec);
     encode_png(w, h, &rgba)
 }
 

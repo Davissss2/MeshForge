@@ -38,17 +38,21 @@ pub fn compute_weighted_normals(mesh: &mut Mesh, crease_deg: f32) {
     }
 
     let mut out = Mesh {
-        positions: Vec::with_capacity(mesh.indices.len()),
-        normals: Vec::with_capacity(mesh.indices.len()),
-        uvs: Vec::with_capacity(mesh.indices.len()),
+        positions: Vec::with_capacity(mesh.positions.len()),
+        normals: Vec::with_capacity(mesh.positions.len()),
+        uvs: Vec::with_capacity(mesh.positions.len()),
         indices: Vec::with_capacity(mesh.indices.len()),
-        colors: if has_col { Vec::with_capacity(mesh.indices.len()) } else { Vec::new() },
+        colors: if has_col { Vec::with_capacity(mesh.positions.len()) } else { Vec::new() },
     };
+    // Deduplicate shared smooth vertices (only split along hard creases or UV seams -> 50-70% fewer verts!)
+    let mut dedup: HashMap<((i32, i32, i32), (i32, i32, i32), (i32, i32)), u32> = HashMap::with_capacity(mesh.positions.len());
+    let qn = |v: Vec3| ((v.x * 500.0).round() as i32, (v.y * 500.0).round() as i32, (v.z * 500.0).round() as i32);
+    let qu = |u: [f32; 2]| ((u[0] * 2000.0).round() as i32, (u[1] * 2000.0).round() as i32);
 
     for (ti, t) in mesh.indices.chunks_exact(3).enumerate() {
         let fn_cur = face_n[ti];
-        let base = out.positions.len() as u32;
-        for &vi in t {
+        let mut idx = [0u32; 3];
+        for (k, &vi) in t.iter().enumerate() {
             let p = mesh.positions[vi as usize];
             let uv = mesh.uvs.get(vi as usize).copied().unwrap_or([0.0, 0.0]);
             // Square area weighting makes large planar faces strongly dominate tiny bevel triangles!
@@ -62,12 +66,17 @@ pub fn compute_weighted_normals(mesh: &mut Mesh, crease_deg: f32) {
                 }
             }
             let n = if acc.len_sq() > 1e-12 { acc.norm() } else { fn_cur };
-            out.push_vert(Vec3::from_arr(p), n, Vec2::new(uv[0], uv[1]));
-            if has_col {
-                out.colors.push(mesh.colors[vi as usize]);
-            }
+            let key = (qpos(p), qn(n), qu(uv));
+            idx[k] = *dedup.entry(key).or_insert_with(|| {
+                let id = out.positions.len() as u32;
+                out.push_vert(Vec3::from_arr(p), n, Vec2::new(uv[0], uv[1]));
+                if has_col {
+                    out.colors.push(mesh.colors[vi as usize]);
+                }
+                id
+            });
         }
-        out.push_tri(base, base + 1, base + 2);
+        out.push_tri(idx[0], idx[1], idx[2]);
     }
     *mesh = out;
 }

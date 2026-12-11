@@ -182,14 +182,15 @@ pub fn simplify_clip(src: &AnimClip, tol_deg: f32, tol_pos: f32) -> AnimClip {
         if tr.keys.len() <= 2 {
             continue;
         }
-        let tol = if tr.prop == "rot" { td } else { tp };
-        let keep = rdp_keep_indices(&tr.keys, tol);
+        let is_rot = tr.prop == "rot";
+        let tol = if is_rot { td } else { tp };
+        let keep = rdp_keep_indices(&tr.keys, tol, is_rot);
         tr.keys = keep.into_iter().map(|i| tr.keys[i].clone()).collect();
     }
     out
 }
 
-fn rdp_keep_indices(keys: &[Keyframe], tol: f32) -> Vec<usize> {
+fn rdp_keep_indices(keys: &[Keyframe], tol: f32, is_rot: bool) -> Vec<usize> {
     let n = keys.len();
     if n <= 2 {
         return (0..n).collect();
@@ -204,16 +205,26 @@ fn rdp_keep_indices(keys: &[Keyframe], tol: f32) -> Vec<usize> {
         }
         let ka = &keys[a];
         let kb = &keys[b];
+        let qa = if is_rot { euler_deg_to_quat(ka.value) } else { [0.0, 0.0, 0.0, 1.0] };
+        let qb = if is_rot { euler_deg_to_quat(kb.value) } else { [0.0, 0.0, 0.0, 1.0] };
         let dt = (kb.time - ka.time).max(1e-6);
         let mut best_i = None;
         let mut best_err = tol;
         for i in (a + 1)..b {
             let u = (keys[i].time - ka.time) / dt;
-            let mut err = 0.0f32;
-            for c in 0..3 {
-                let interp = lerp_f32(ka.value[c], kb.value[c], u);
-                err = err.max((keys[i].value[c] - interp).abs());
-            }
+            let err = if is_rot {
+                let qi = euler_deg_to_quat(keys[i].value);
+                let qm = quat_slerp(qa, qb, u);
+                let dot = (qi[0] * qm[0] + qi[1] * qm[1] + qi[2] * qm[2] + qi[3] * qm[3]).abs().clamp(0.0, 1.0);
+                2.0 * dot.acos().to_degrees()
+            } else {
+                let mut e = 0.0f32;
+                for c in 0..3 {
+                    let interp = lerp_f32(ka.value[c], kb.value[c], u);
+                    e = e.max((keys[i].value[c] - interp).abs());
+                }
+                e
+            };
             if err > best_err {
                 best_err = err;
                 best_i = Some(i);

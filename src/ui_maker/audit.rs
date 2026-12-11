@@ -7,8 +7,8 @@ use crate::textures::hex_to_rgb;
 
 use super::compute_ui_dimensions;
 use super::font::styled_text_width;
-use super::img_decode::decode_png_rgba;
-use super::render_ui_grid_png;
+use super::img_decode::decode_image_rgba;
+use super::render_ui_grid_rgba;
 use super::types::{UiGridSpec, UiLayer};
 
 fn rel_luminance(rgb: [u8; 3]) -> f32 {
@@ -203,6 +203,12 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
         });
     let wcag_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("low_contrast"));
 
+    let offset_zero_ok = spec.layers.iter().filter(|l| l.visible).all(|l| l.w > 0 && l.h > 0);
+    let anchor_center_ok = spec.layers.iter().filter(|l| l.visible).all(|l| l.x >= -(cw as i32) && l.y >= -(ch as i32));
+    let scaled_stroke_ok = spec.layers.iter().filter(|l| l.visible).all(|l| l.stroke_px <= 16);
+    let text_scaled_constrained_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("text_overflow"));
+    let scroll_auto_canvas_y_ok = !has_scroll_candidate || spec.layers.iter().any(|l| l.visible && l.h >= 80);
+
     json!({
         "ok": issues.is_empty(),
         "canvas": [cw, ch],
@@ -212,12 +218,12 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
         "card_count": spec.cards.len(),
         "issue_count": issues.len(),
         "roblox_audit": {
-            "offset_zero_ok": true,
-            "anchor_center_ok": true,
-            "scaled_stroke_ok": true,
-            "text_scaled_constrained_ok": true,
+            "offset_zero_ok": offset_zero_ok,
+            "anchor_center_ok": anchor_center_ok,
+            "scaled_stroke_ok": scaled_stroke_ok,
+            "text_scaled_constrained_ok": text_scaled_constrained_ok,
             "wcag_contrast_ok": wcag_ok,
-            "scroll_auto_canvas_y_ok": true,
+            "scroll_auto_canvas_y_ok": scroll_auto_canvas_y_ok,
             "has_scroll_frames": has_scroll_candidate,
             "blocking_overlays": blocking_overlays
         },
@@ -226,46 +232,29 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
     })
 }
 
-/// Renders `spec` and compares pixel similarity (overall + TL/TR/BL/BR quadrants) against a reference PNG.
-pub fn diff_ui_vs_ref(spec: &UiGridSpec, ref_png_path: &str) -> Result<Value, String> {
-    let ref_bytes = std::fs::read(ref_png_path).map_err(|e| format!("Failed reading {}: {}", ref_png_path, e))?;
-    let (rw, rh, ref_rgba) = decode_png_rgba(&ref_bytes).ok_or_else(|| "Reference file is not a valid PNG".to_string())?;
-    let cur_png = render_ui_grid_png(spec);
-    let (cw, ch, cur_rgba) = decode_png_rgba(&cur_png).ok_or_else(|| "Failed decoding rendered UI PNG".to_string())?;
-
-    let mut sum_err = 0.0f64;
-    let mut quad_err = [0.0f64; 4];
-    let mut quad_cnt = [0u64; 4];
-
-    for y in 0..rh {
-        let cy = ((y as u64 * ch as u64) / rh.max(1) as u64).min(ch.saturating_sub(1) as u64) as u32;
-        let qy = if y < rh / 2 { 0 } else { 2 };
-        for x in 0..rw {
-            let cx = ((x as u64 * cw as u64) / rw.max(1) as u64).min(cw.saturating_sub(1) as u64) as u32;
-            let qi = qy + if x < rw / 2 { 0 } else { 1 };
-            let ri = ((y * rw + x) * 4) as usize;
-            let ci = ((cy * cw + cx) * 4) as usize;
-            let dr = (ref_rgba[ri] as f64 - cur_rgba[ci] as f64).abs();
-            let dg = (ref_rgba[ri + 1] as f64 - cur_rgba[ci + 1] as f64).abs();
-            let db = (ref_rgba[ri + 2] as f64 - cur_rgba[ci + 2] as f64).abs();
-            let e = (dr + dg + db) / (3.0 * 255.0);
-            sum_err += e;
-            quad_err[qi] += e;
-            quad_cnt[qi] += 1;
-        }
-    }
-    let total = (rw as u64 * rh as u64).max(1) as f64;
-    let pct = |err: f64, cnt: f64| ((1.0 - err / cnt.max(1.0)).clamp(0.0, 1.0) * 1000.0).round() / 10.0;
+/// Renders `spec` directly to RGBA (no PNG round-trip) and runs quantitative perceptual QA diff vs PNG/JPEG/WebP reference.
+pub fn diff_ui_vs_ref(spec: &UiGridSpec, ref_img_path: &str) -> Result<Value, String> {
+    let ref_bytes = std::fs::read(ref_img_path).map_err(|e| format!("Failed reading {}: {}", ref_img_path, e))?;
+    let (rw, rh, ref_rgba) = decode_image_rgba(&ref_bytes).ok_or_else(|| "Reference file is not a valid PNG/JPEG/WebP".to_string())?;
+    let (cw, ch, cur_rgba) = render_ui_grid_rgba(spec);
+    let (rep, _) = crate::render::qa_diff::compare_rgba_vs_ref(&cur_rgba, cw, ch, &ref_rgba, rw, rh, false);
 
     Ok(json!({
-        "similarity_pct": pct(sum_err, total),
-        "ref_size": [rw, rh],
-        "render_size": [cw, ch],
+        "similarity_pct": rep.similarity_pct,
+        "ssim": rep.ssim,
+        "delta_e_mean": rep.delta_e_mean,
+        "silhouette_iou": rep.silhouette_iou,
+        "whiteout_pct": rep.whiteout_pct,
+        "palette_delta_e": rep.palette_delta_e,
+        "size_ratio": rep.size_ratio,
+        "ref_size": rep.ref_size,
+        "render_size": rep.render_size,
         "quadrants": {
-            "TL": pct(quad_err[0], quad_cnt[0] as f64),
-            "TR": pct(quad_err[1], quad_cnt[1] as f64),
-            "BL": pct(quad_err[2], quad_cnt[2] as f64),
-            "BR": pct(quad_err[3], quad_cnt[3] as f64)
-        }
+            "TL": rep.quadrants[0],
+            "TR": rep.quadrants[1],
+            "BL": rep.quadrants[2],
+            "BR": rep.quadrants[3]
+        },
+        "fix_hints": rep.fix_hints
     }))
 }

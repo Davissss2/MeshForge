@@ -543,7 +543,8 @@ pub fn apply_lbs_skinning_world(
     }
 }
 
-/// Dual-Quaternion Skinning (DQS) on CPU: eliminates candy-wrapper joint collapse on twists/bends!
+/// Dual-Quaternion Skinning (DQS) with scale preservation: eliminates candy-wrapper joint collapse
+/// while keeping bone squash & stretch (`BoneDef.scale` / `scale` tracks) fully intact!
 pub fn apply_dqs_skinning_world(
     mesh: &Mesh,
     obj_world: Mat4,
@@ -556,7 +557,26 @@ pub fn apply_dqs_skinning_world(
         return out;
     }
 
-    let bone_dqs: Vec<DualQuat> = skin_mats.iter().map(|&sm| DualQuat::from_rigid_mat4(sm)).collect();
+    // Extract per-bone scale factors from upper-3x3 column norms and normalize rotation before building DualQuat
+    let mut bone_dqs: Vec<DualQuat> = Vec::with_capacity(skin_mats.len());
+    let mut bone_scales: Vec<[f32; 3]> = Vec::with_capacity(skin_mats.len());
+    let mut has_non_unit_scale = false;
+    for &sm in skin_mats {
+        let sx = (sm.m[0] * sm.m[0] + sm.m[1] * sm.m[1] + sm.m[2] * sm.m[2]).sqrt().max(1e-5);
+        let sy = (sm.m[4] * sm.m[4] + sm.m[5] * sm.m[5] + sm.m[6] * sm.m[6]).sqrt().max(1e-5);
+        let sz = (sm.m[8] * sm.m[8] + sm.m[9] * sm.m[9] + sm.m[10] * sm.m[10]).sqrt().max(1e-5);
+        if (sx - 1.0).abs() > 1e-3 || (sy - 1.0).abs() > 1e-3 || (sz - 1.0).abs() > 1e-3 {
+            has_non_unit_scale = true;
+            let mut rigid = sm;
+            rigid.m[0] /= sx; rigid.m[1] /= sx; rigid.m[2] /= sx;
+            rigid.m[4] /= sy; rigid.m[5] /= sy; rigid.m[6] /= sy;
+            rigid.m[8] /= sz; rigid.m[9] /= sz; rigid.m[10] /= sz;
+            bone_dqs.push(DualQuat::from_rigid_mat4(rigid));
+        } else {
+            bone_dqs.push(DualQuat::from_rigid_mat4(sm));
+        }
+        bone_scales.push([sx, sy, sz]);
+    }
     let obj_nm = obj_world.normal_matrix();
     let max_bone = bone_dqs.len() - 1;
     let vcount = mesh.positions.len();
@@ -564,10 +584,31 @@ pub fn apply_dqs_skinning_world(
     let mut normals = Vec::with_capacity(vcount);
 
     for i in 0..vcount {
-        let wp_rest = obj_world.transform_point(Vec3::from_arr(mesh.positions[i]));
-        let wn_rest = Mat4::transform_normal_with(&obj_nm, Vec3::from_arr(mesh.normals[i]));
+        let mut wp_rest = obj_world.transform_point(Vec3::from_arr(mesh.positions[i]));
+        let mut wn_rest = Mat4::transform_normal_with(&obj_nm, Vec3::from_arr(mesh.normals[i]));
         let js = sw.joints[i];
         let ws = sw.weights[i];
+
+        if has_non_unit_scale {
+            let mut sc = [0.0f32; 3];
+            let mut w_tot = 0.0f32;
+            for k in 0..4 {
+                let w = ws[k];
+                if w <= 1e-5 { continue; }
+                let bs = bone_scales[(js[k] as usize).min(max_bone)];
+                sc[0] += bs[0] * w;
+                sc[1] += bs[1] * w;
+                sc[2] += bs[2] * w;
+                w_tot += w;
+            }
+            if w_tot > 1e-5 {
+                let sx = sc[0] / w_tot;
+                let sy = sc[1] / w_tot;
+                let sz = sc[2] / w_tot;
+                wp_rest = Vec3::new(wp_rest.x * sx, wp_rest.y * sy, wp_rest.z * sz);
+                wn_rest = Vec3::new(wn_rest.x / sx, wn_rest.y / sy, wn_rest.z / sz).norm();
+            }
+        }
 
         let mut r_acc = [0.0f32; 4];
         let mut d_acc = [0.0f32; 4];

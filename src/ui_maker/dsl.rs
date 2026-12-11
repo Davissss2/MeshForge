@@ -208,11 +208,18 @@ fn parse_attrs(tokens: &[String]) -> ParsedAttrs {
     let mut kv = Vec::new();
     let mut nums: Vec<i32> = Vec::new();
     for tok in tokens {
-        if let Some(eq) = tok.find('=') {
-            let k = tok[..eq].trim().to_lowercase();
-            let v = unquote(&tok[eq + 1..]);
-            kv.push((k, v));
-        } else if nums.len() < 4 && !tok.starts_with('"') && !tok.starts_with('\'') && tok.parse::<i32>().is_ok() {
+        let is_quoted = (tok.starts_with('"') && tok.ends_with('"')) || (tok.starts_with('\'') && tok.ends_with('\''));
+        if !is_quoted {
+            if let Some(eq) = tok.find('=') {
+                let k = tok[..eq].trim().to_lowercase();
+                if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                    let v = unquote(&tok[eq + 1..]);
+                    kv.push((k, v));
+                    continue;
+                }
+            }
+        }
+        if nums.len() < 4 && !is_quoted && tok.parse::<i32>().is_ok() {
             nums.push(tok.parse::<i32>().unwrap());
         } else if text.is_none() {
             text = Some(unquote(tok));
@@ -319,6 +326,18 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "component" => {
                 layer.component_name = if v.is_empty() || v == "none" { None } else { Some(v.clone()) };
             }
+            "parent_id" | "in" => {
+                layer.parent_id = if v.is_empty() || v == "none" { None } else { Some(v.clone()) };
+            }
+            "layout" | "layout_kind" => layer.layout_kind = v.to_lowercase(),
+            "gap" | "layout_gap" => if let Ok(n) = v.parse() { layer.layout_gap = n; },
+            "pad" | "layout_pad" => if let Ok(n) = v.parse() { layer.layout_pad = n; },
+            "cols" | "layout_cols" => if let Ok(n) = v.parse() { layer.layout_cols = n; },
+            "justify" => layer.justify = v.to_lowercase(),
+            "align_items" | "valign" => layer.align_items = v.to_lowercase(),
+            "aspect" | "aspect_ratio" => if let Ok(f) = v.parse() { layer.aspect_ratio = f; },
+            "clip" | "clip_children" => layer.clip_children = v != "0" && v != "false",
+            "font_px" | "px" => if let Ok(f) = v.parse() { layer.font_px = f; },
             "visible" => layer.visible = v != "0" && v != "false",
             _ => {}
         }
@@ -604,9 +623,19 @@ fn layout_container(
     }
 }
 
-/// Executes UI Micro-DSL commands onto `spec` (creating or incrementally patching layers).
+/// Executes UI Micro-DSL commands onto `spec` (supports `let`/`repeat`/`macro` + retained Flexbox/Grid reflow!).
 pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
-    let stmts = split_statements(dsl.trim_start_matches('\u{feff}'));
+    let raw = dsl.trim_start_matches('\u{feff}');
+    let has_macros = raw.lines().any(|l| {
+        let h = l.trim().split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        matches!(h.as_str(), "let" | "var" | "repeat" | "for" | "macro" | "def")
+    });
+    let stmts = if has_macros {
+        let (exp, _) = crate::scene::expand_dsl_checked(raw);
+        exp
+    } else {
+        split_statements(raw)
+    };
     let mut warnings = Vec::new();
     let mut executed = 0usize;
 
@@ -846,6 +875,8 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
             }
         }
     }
+
+    super::layout::resolve_retained_layouts(spec);
 
     UiDslReport {
         commands: executed,

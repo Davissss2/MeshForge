@@ -1,6 +1,7 @@
 mod env;
 mod gif;
 mod post;
+pub mod qa_diff;
 mod raster;
 mod shade;
 mod shadow;
@@ -193,16 +194,14 @@ fn load_image_as_vfx_frame(path: &str, tint_lin: [f32; 3], em_int: f32, t: f32, 
     Some(Arc::new(VfxFrame { width: out_w, height: out_h, rgba, hdr_emissive: hdr }))
 }
 
-pub(super) fn apply_impact_frame_rgba(rgba: &mut [u8], hex_tint: &str) {
-    // Sakuga high-contrast anime impact frame with adaptive percentile cutoff + radial focus speedlines
+pub(super) fn apply_impact_frame_rgba(rgba: &mut [u8], width: usize, height: usize, hex_tint: &str) {
+    // Sakuga high-contrast anime impact frame with adaptive percentile cutoff + aspect-accurate radial focus speedlines
     let tc = hex_to_rgb_f32(hex_tint);
     let is_dark = (tc[0] + tc[1] + tc[2]) < 0.45;
     let total_px = rgba.len() / 4;
-    if total_px == 0 { return; }
-    // Estimate square-ish image dimensions for radial anime speedlines
-    let side = (total_px as f32).sqrt().round().max(1.0) as usize;
-    let w = side;
-    let h = (total_px + w - 1) / w;
+    if total_px == 0 || width == 0 || height == 0 { return; }
+    let w = width;
+    let h = height;
     // Compute 74th-percentile luma threshold so impact frame NEVER floods the whole ground plane white!
     let mut hist = [0u32; 64];
     for px in rgba.chunks_exact(4) {
@@ -1473,7 +1472,7 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
             }
         }
         if let Some(hex) = impact_hit {
-            apply_impact_frame_rgba(&mut tile, hex);
+            apply_impact_frame_rgba(&mut tile, cell, cell, hex);
         }
         for y in 0..cell {
             let src = y * cell * 4;

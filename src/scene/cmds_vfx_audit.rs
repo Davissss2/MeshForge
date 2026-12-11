@@ -96,6 +96,7 @@ fn project_aabb_ndc(mn: Vec3, mx: Vec3, vp: &Mat4) -> Option<(f32, f32, f32, f32
 }
 
 impl SceneEngine {
+    #[allow(dead_code)]
     pub fn audit_vfx(&self, samples: usize, flipbook_paths: &[String]) -> Value {
         self.audit_vfx_ex(samples, flipbook_paths, None)
     }

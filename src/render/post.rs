@@ -49,8 +49,39 @@ pub(super) fn apply_ssao(hdr: &mut [[f32; 3]], depth: &[f32], flags: &[u8], w: u
         }
     });
 
-    // Parallel SSAO application
-    let ao_ref = &ao;
+    // Depth-aware 3x3 bilateral blur on half-res AO buffer (eliminates blocky SSAO artifacts & halo ringing)
+    let mut ao_blur = vec![1.0f32; aw * ah];
+    for ay in 0..ah {
+        let fy0 = (ay * h / ah).min(h - 1);
+        for ax in 0..aw {
+            let fx0 = (ax * w / aw).min(w - 1);
+            let z0 = depth[fy0 * w + fx0];
+            if !z0.is_finite() {
+                ao_blur[ay * aw + ax] = ao[ay * aw + ax];
+                continue;
+            }
+            let mut sum = 0.0f32;
+            let mut wsum = 0.0f32;
+            for dy in -1i32..=1 {
+                let ny = (ay as i32 + dy).clamp(0, ah as i32 - 1) as usize;
+                let nfy = (ny * h / ah).min(h - 1);
+                for dx in -1i32..=1 {
+                    let nx = (ax as i32 + dx).clamp(0, aw as i32 - 1) as usize;
+                    let nfx = (nx * w / aw).min(w - 1);
+                    let zn = depth[nfy * w + nfx];
+                    let dz = if zn.is_finite() { (z0 - zn).abs() } else { 1.0 };
+                    let spatial = if dx == 0 && dy == 0 { 1.0 } else if dx == 0 || dy == 0 { 0.6 } else { 0.35 };
+                    let wt = spatial * (-dz * 140.0).exp();
+                    sum += ao[ny * aw + nx] * wt;
+                    wsum += wt;
+                }
+            }
+            ao_blur[ay * aw + ax] = if wsum > 1e-5 { sum / wsum } else { ao[ay * aw + ax] };
+        }
+    }
+
+    // Parallel bilinear SSAO application
+    let ao_ref = &ao_blur;
     let rows_full = (h + threads - 1) / threads;
     thread::scope(|scope| {
         let mut y0 = 0usize;
@@ -61,14 +92,23 @@ pub(super) fn apply_ssao(hdr: &mut [[f32; 3]], depth: &[f32], flags: &[u8], w: u
             scope.spawn(move || {
                 for ly in 0..band_h {
                     let y = start_y + ly;
-                    let ay = (y * ah / h).min(ah - 1);
-                    let ao_row = ay * aw;
+                    let fy = (y as f32 + 0.5) * (ah as f32 / h as f32) - 0.5;
+                    let ay0 = (fy.floor() as i32).clamp(0, ah as i32 - 1) as usize;
+                    let ay1 = (ay0 + 1).min(ah - 1);
+                    let ty = (fy - ay0 as f32).clamp(0.0, 1.0);
                     let row = ly * w;
                     for x in 0..w {
                         let i = row + x;
                         if (f_chunk[i] & 1) != 0 { continue; }
-                        let ax = (x * aw / w).min(aw - 1);
-                        let a = ao_ref[ao_row + ax];
+                        let fx = (x as f32 + 0.5) * (aw as f32 / w as f32) - 0.5;
+                        let ax0 = (fx.floor() as i32).clamp(0, aw as i32 - 1) as usize;
+                        let ax1 = (ax0 + 1).min(aw - 1);
+                        let tx = (fx - ax0 as f32).clamp(0.0, 1.0);
+                        let a00 = ao_ref[ay0 * aw + ax0];
+                        let a10 = ao_ref[ay0 * aw + ax1];
+                        let a01 = ao_ref[ay1 * aw + ax0];
+                        let a11 = ao_ref[ay1 * aw + ax1];
+                        let a = (a00 * (1.0 - tx) + a10 * tx) * (1.0 - ty) + (a01 * (1.0 - tx) + a11 * tx) * ty;
                         h_chunk[i][0] *= a; h_chunk[i][1] *= a; h_chunk[i][2] *= a;
                     }
                 }

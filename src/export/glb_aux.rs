@@ -111,6 +111,33 @@ pub(super) fn build_glb_materials(
                     mat_obj["emissiveTexture"] = json!({ "index": tex_e });
                 }
 
+                // Embed glTF metallicRoughnessTexture (G=Roughness, B=Metallic) so PBR roughness maps survive export!
+                {
+                    let n_px = (maps.width * maps.height) as usize;
+                    let m_u8 = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    let mut mr_rgba = vec![255u8; n_px * 4];
+                    for pi in 0..n_px {
+                        let rv = maps.roughness.get(pi * 4).copied().unwrap_or((mat.roughness * 255.0) as u8);
+                        mr_rgba[pi * 4] = 255;     // R = AO
+                        mr_rgba[pi * 4 + 1] = rv;  // G = Roughness
+                        mr_rgba[pi * 4 + 2] = m_u8;// B = Metallic
+                        mr_rgba[pi * 4 + 3] = 255;
+                    }
+                    let png_mr = crate::textures::encode_png(maps.width, maps.height, &mr_rgba);
+                    pad4(bin, 0);
+                    let bv_mr = buffer_views.len();
+                    let off_mr = bin.len();
+                    bin.extend_from_slice(&png_mr);
+                    buffer_views.push(json!({ "buffer": 0, "byteOffset": off_mr, "byteLength": png_mr.len() }));
+                    let img_mr = images_json.len();
+                    images_json.push(json!({ "bufferView": bv_mr, "mimeType": "image/png" }));
+                    let tex_mr = textures_json.len();
+                    textures_json.push(json!({ "source": img_mr }));
+                    pbr["metallicFactor"] = json!(1.0);
+                    pbr["roughnessFactor"] = json!(1.0);
+                    pbr["metallicRoughnessTexture"] = json!({ "index": tex_mr });
+                }
+
                 if recipe.bump > 0.01 {
                     let png_n = get_cached_texture_png(recipe, "normal");
                     pad4(bin, 0);
@@ -354,10 +381,11 @@ pub(super) fn build_glb_sockets_and_anims(
             let mut weights_flat = Vec::with_capacity((steps + 1) * obj.morphs.len());
             for s in 0..=steps {
                 let t = t_start + (t_end - t_start) * (s as f32 / steps as f32);
+                let te = clip.remap_time(t);
                 times.push(t);
                 let mut row = vec![0.0f32; obj.morphs.len()];
                 for &(mi, tr) in &m_tracks {
-                    row[mi] = tr.sample(t)[0];
+                    row[mi] = tr.sample(te)[0];
                 }
                 weights_flat.extend_from_slice(&row);
             }
