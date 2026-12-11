@@ -23,10 +23,10 @@ pub use eval::{compact_spec_topic, AI_COMPACT_SPEC};
 pub use types::*;
 
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, VoxelCell, VoxelGrid};
 use crate::presets::get_preset_dsl;
 use crate::rig::SkinWeights;
 use eval::{split_statements, tokenize};
@@ -80,7 +80,8 @@ pub struct SceneEngine {
     mesh_cache: Arc<Mutex<MeshLruCache>>,
     skin_cache: Arc<Mutex<HashMap<u64, Arc<SkinWeights>>>>,
     custom_meshes: HashMap<String, Arc<Mesh>>,
-    pub(crate) voxel_grids: HashMap<String, Arc<crate::mesh::VoxelGrid>>,
+    pub(crate) voxel_grids: HashMap<String, Arc<VoxelGrid>>,
+    checkpoints: HashMap<String, SceneState>,
     custom_counter: u64,
     pub restrict_fs_import: bool,
 }
@@ -114,6 +115,7 @@ impl SceneEngine {
             skin_cache: Arc::new(Mutex::new(HashMap::new())),
             custom_meshes: HashMap::new(),
             voxel_grids: HashMap::new(),
+            checkpoints: HashMap::new(),
             custom_counter: 1,
             restrict_fs_import: false,
         }
@@ -129,6 +131,7 @@ impl SceneEngine {
             skin_cache: Arc::clone(&self.skin_cache),
             custom_meshes: self.custom_meshes.clone(),
             voxel_grids: self.voxel_grids.clone(),
+            checkpoints: HashMap::new(),
             custom_counter: self.custom_counter,
             restrict_fs_import: self.restrict_fs_import,
         }
@@ -162,6 +165,9 @@ impl SceneEngine {
         for st in &self.redo_stack {
             mark(st);
         }
+        for st in self.checkpoints.values() {
+            mark(st);
+        }
         if self.custom_meshes.len() > 32 {
             self.custom_meshes.retain(|k, _| live_custom.contains(k));
         }
@@ -176,7 +182,55 @@ impl SceneEngine {
     }
 
     pub fn save_project_file(&self, path: &str) -> Result<usize, String> {
-        let json = serde_json::to_string_pretty(&self.state)
+        let mut saved_meshes = BTreeMap::new();
+        for o in &self.state.objects {
+            if o.kind == "custom" {
+                if let Some(k) = o.params.first() {
+                    if let Some(m) = self.custom_meshes.get(k) {
+                        saved_meshes.insert(
+                            k.clone(),
+                            SavedMeshData {
+                                positions: m.positions.clone(),
+                                normals: m.normals.clone(),
+                                uvs: m.uvs.clone(),
+                                indices: m.indices.clone(),
+                                colors: m.colors.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        let mut saved_voxels = BTreeMap::new();
+        for (k, g) in &self.voxel_grids {
+            if self.state.objects.iter().any(|o| o.id == *k) {
+                let mut cells: Vec<SavedVoxelCell> = g
+                    .cells
+                    .iter()
+                    .map(|(&(x, y, z), c)| SavedVoxelCell {
+                        xyz: [x, y, z],
+                        rgb: c.rgb,
+                        rough: c.rough,
+                        metal: c.metal,
+                        is_emissive: c.is_emissive,
+                    })
+                    .collect();
+                cells.sort_unstable_by_key(|c| (c.xyz[0], c.xyz[1], c.xyz[2]));
+                saved_voxels.insert(
+                    k.clone(),
+                    SavedVoxelGrid {
+                        cell_size: g.cell_size,
+                        cells,
+                    },
+                );
+            }
+        }
+        let proj = SavedProjectFile {
+            state: self.state.clone(),
+            custom_meshes: saved_meshes,
+            voxel_grids: saved_voxels,
+        };
+        let json = serde_json::to_string_pretty(&proj)
             .map_err(|e| format!("serialize scene failed: {}", e))?;
         crate::mcp_roblox::write_file_auto(path, &json).map_err(|e| format!("write error: {}", e))?;
         Ok(json.len())
@@ -197,47 +251,116 @@ impl SceneEngine {
     pub fn load_project_file(&mut self, path: &str) -> Result<(), String> {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read project '{}': {}", path, e))?;
-        let st: SceneState = serde_json::from_str(&raw)
+        let proj: SavedProjectFile = serde_json::from_str(&raw)
             .map_err(|e| format!("invalid .mf project '{}': {}", path, e))?;
         self.snapshot_for_undo();
         let next_ver = self.state.version + 1;
-        self.state = st;
+        self.state = proj.state;
         self.state.version = next_ver;
+        for (k, md) in proj.custom_meshes {
+            self.custom_meshes.insert(
+                k,
+                Arc::new(Mesh {
+                    positions: md.positions,
+                    normals: md.normals,
+                    uvs: md.uvs,
+                    indices: md.indices,
+                    colors: md.colors,
+                }),
+            );
+            self.custom_counter = self.custom_counter.saturating_add(1);
+        }
+        for (k, vg) in proj.voxel_grids {
+            let mut cells = HashMap::with_capacity(vg.cells.len());
+            for c in vg.cells {
+                cells.insert(
+                    (c.xyz[0], c.xyz[1], c.xyz[2]),
+                    VoxelCell {
+                        rgb: c.rgb,
+                        rough: c.rough,
+                        metal: c.metal,
+                        is_emissive: c.is_emissive,
+                    },
+                );
+            }
+            self.voxel_grids.insert(k, Arc::new(VoxelGrid::from_cells(vg.cell_size, cells)));
+        }
         if let Ok(mut cache) = self.mesh_cache.lock() {
             cache.map.clear();
         }
         Ok(())
     }
 
+    /// Load either a `.mf` JSON project file or a `.mforge`/DSL text script from disk.
+    pub fn load_input_file(&mut self, path: &str) -> Result<ExecReport, String> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("Failed reading {}: {}", path, e))?;
+        let trimmed = raw.trim_start_matches('\u{feff}').trim_start();
+        if path.to_lowercase().ends_with(".mf") || trimmed.starts_with('{') {
+            self.load_project_file(path)?;
+            Ok(ExecReport {
+                ok: true,
+                executed: 1,
+                errors: Vec::new(),
+                version: self.state.version,
+                summary: self.summarize(),
+            })
+        } else {
+            Ok(self.exec(&raw))
+        }
+    }
+
     pub fn exec(&mut self, script: &str) -> ExecReport {
-        self.exec_inner(script, false)
+        self.exec_with_opts(script, false, false, "full")
     }
 
     /// Transactional execution: rolls back all state changes if any statement fails.
     #[allow(dead_code)]
     pub fn exec_atomic(&mut self, script: &str) -> ExecReport {
-        self.exec_inner(script, true)
+        self.exec_with_opts(script, true, false, "full")
     }
 
-    fn exec_inner(&mut self, script: &str, atomic: bool) -> ExecReport {
-        let (expanded, truncated) = dsl_macro::expand_dsl_checked(script.trim_start_matches('\u{feff}'));
+    /// Execute DSL with fine-grained control over atomicity, dry-run validation, and summary mode (`"compact"`|`"full"`|`"none"`).
+    pub fn exec_with_opts(&mut self, script: &str, atomic: bool, dry_run: bool, summary_mode: &str) -> ExecReport {
+        let mut next_vars = self.state.dsl_vars.clone();
+        let mut next_macros = self.state.dsl_macros.clone();
+        let (expanded, truncated) = dsl_macro::expand_dsl_with_env(
+            script.trim_start_matches('\u{feff}'),
+            &mut next_vars,
+            &mut next_macros,
+        );
         let lines: Vec<String> = expanded
             .into_iter()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty() && !s.starts_with('#') && !s.starts_with("//"))
             .collect();
 
+        let env_changed = next_vars != self.state.dsl_vars || next_macros != self.state.dsl_macros;
+        let make_summary = |eng: &SceneEngine| -> String {
+            match summary_mode {
+                "none" => String::new(),
+                "compact" => eng.summarize_compact(Some(script.len())),
+                _ => eng.summarize_with_dsl_len(Some(script.len())),
+            }
+        };
+
         if lines.is_empty() {
+            if env_changed && !dry_run {
+                self.snapshot_for_undo();
+                self.state.dsl_vars = next_vars;
+                self.state.dsl_macros = next_macros;
+                self.state.version += 1;
+            }
             return ExecReport {
                 ok: true,
-                executed: 0,
+                executed: if env_changed { 1 } else { 0 },
                 errors: Vec::new(),
                 version: self.state.version,
-                summary: self.summarize_with_dsl_len(Some(script.len())),
+                summary: make_summary(self),
             };
         }
 
-        let skip_snapshot = !atomic && lines.len() == 1 && {
+        let skip_snapshot = !atomic && !dry_run && lines.len() == 1 && {
             let first = lines[0].split_whitespace().next().unwrap_or("").to_lowercase();
             matches!(first.as_str(), "undo" | "redo" | "time")
         };
@@ -250,10 +373,15 @@ impl SceneEngine {
 
         let mut executed = 0usize;
         let mut errors = Vec::new();
+        let mut state_replaced = false;
         if truncated {
             errors.push("DSL expansion exceeded MAX_EXPANDED_LINES (2048); remaining statements were truncated.".into());
         }
         for line in &lines {
+            let head = line.split_whitespace().next().unwrap_or("").to_lowercase();
+            if matches!(head.as_str(), "undo" | "redo" | "scene_load" | "load" | "rollback" | "rb") {
+                state_replaced = true;
+            }
             match self.exec_one(line) {
                 Ok(()) => executed += 1,
                 Err(e) => {
@@ -267,16 +395,26 @@ impl SceneEngine {
             }
         }
 
-        if atomic && !errors.is_empty() && pushed_snapshot {
-            if let Some(prev) = self.undo_stack.pop_back() {
-                self.state = prev;
+        if dry_run || (atomic && !errors.is_empty()) {
+            if pushed_snapshot {
+                if let Some(prev) = self.undo_stack.pop_back() {
+                    self.state = prev;
+                }
             }
-            executed = 0;
-        } else if executed == 0 && pushed_snapshot {
-            self.undo_stack.pop_back();
-        } else if executed > 0 {
-            self.state.version += 1;
-            self.gc_custom_meshes();
+            if !dry_run {
+                executed = 0;
+            }
+        } else {
+            if !state_replaced {
+                self.state.dsl_vars = next_vars;
+                self.state.dsl_macros = next_macros;
+            }
+            if executed == 0 && !env_changed && pushed_snapshot {
+                self.undo_stack.pop_back();
+            } else if executed > 0 || env_changed {
+                self.state.version += 1;
+                self.gc_custom_meshes();
+            }
         }
 
         ExecReport {
@@ -284,8 +422,66 @@ impl SceneEngine {
             executed,
             errors,
             version: self.state.version,
-            summary: self.summarize_with_dsl_len(Some(script.len())),
+            summary: make_summary(self),
         }
+    }
+
+    fn validate_pos_tokens(&self, cmd: &str, args: &[String]) -> Result<(), String> {
+        match cmd {
+            "move" | "pos" | "t" => {
+                if let Some(vals) = args.get(1) {
+                    self.try_resolve_pos_expr(vals)?;
+                }
+            }
+            "add" | "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
+            | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
+            | "ring" | "lathe" | "extrude" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
+            | "terrain" | "gear" | "arch" | "stairs" | "text" | "quad" | "empty" | "pivot"
+            | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
+            | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
+            | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
+            | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
+            | "set" | "clone" | "dup" | "fx" | "vfx_fx" | "kit" | "kitbash" | "foliage" | "tree_gen" => {
+                let start = if cmd == "add" { 2 } else { 1 };
+                for tok in args.get(start..).unwrap_or(&[]) {
+                    if tok.contains(';') || tok.contains('|') { continue; }
+                    if let Some(rest) = tok.strip_prefix('@') {
+                        self.try_resolve_pos_expr(rest)?;
+                    } else if let Some((k, v)) = tok.split_once('=') {
+                        if k.eq_ignore_ascii_case("pos") || k.eq_ignore_ascii_case("p") {
+                            self.try_resolve_pos_expr(v)?;
+                        }
+                    }
+                }
+            }
+            "light" => {
+                let mut next_is_target = false;
+                for tok in args.get(1..).unwrap_or(&[]) {
+                    if tok == "->" { next_is_target = true; }
+                    else if next_is_target { self.try_resolve_pos_expr(tok)?; next_is_target = false; }
+                    else if let Some(rest) = tok.strip_prefix('@') { self.try_resolve_pos_expr(rest)?; }
+                    else if let Some((k, v)) = tok.split_once('=') {
+                        if k.eq_ignore_ascii_case("t") || k.eq_ignore_ascii_case("target") {
+                            self.try_resolve_pos_expr(v)?;
+                        }
+                    }
+                }
+            }
+            "ik" | "ik_track" | "ik_chain" => {
+                for tok in args.get(2..).unwrap_or(&[]) {
+                    if let Some(rest) = tok.strip_prefix('@') {
+                        self.try_resolve_pos_expr(rest)?;
+                    } else if let Some((k, v)) = tok.split_once('=') {
+                        if matches!(k.to_lowercase().as_str(), "pole" | "p" | "target" | "t") {
+                            self.try_resolve_pos_expr(v)?;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn exec_one(&mut self, line: &str) -> Result<(), String> {
@@ -294,6 +490,7 @@ impl SceneEngine {
             return Ok(());
         }
         let cmd = tokens[0].to_lowercase();
+        self.validate_pos_tokens(&cmd, &tokens[1..])?;
 
         match cmd.as_str() {
             "clear" | "reset" => {
@@ -301,6 +498,31 @@ impl SceneEngine {
                 self.state = SceneState::default();
                 self.state.version = ver;
                 // Keep custom_meshes alive for undo; gc_custom_meshes cleans unreachable entries
+                Ok(())
+            }
+            "checkpoint" | "cp" => {
+                let name = tokens.get(1).ok_or("usage: checkpoint <name>")?;
+                if self.checkpoints.len() >= 16 && !self.checkpoints.contains_key(name) {
+                    if let Some(oldest) = self.checkpoints.keys().next().cloned() {
+                        self.checkpoints.remove(&oldest);
+                    }
+                }
+                self.checkpoints.insert(name.clone(), self.state.clone());
+                Ok(())
+            }
+            "rollback" | "rb" => {
+                let name = tokens.get(1).ok_or("usage: rollback <name>")?;
+                let saved = self
+                    .checkpoints
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown checkpoint '{}'", name))?;
+                let ver = self.state.version;
+                self.state = saved;
+                self.state.version = ver;
+                if let Ok(mut cache) = self.mesh_cache.lock() {
+                    cache.map.clear();
+                }
                 Ok(())
             }
             "undo" => {
@@ -510,6 +732,7 @@ impl SceneEngine {
             "vox_rebuild" => self.cmd_vox_rebuild(&tokens[1..], 0.0),
             "scatter" => self.cmd_scatter(&tokens[1..]),
             "snap" => self.cmd_snap(&tokens[1..]),
+            "attach_surface" | "surface_attach" => self.cmd_attach_surface(&tokens[1..]),
             "mirror_obj" | "mclone" => self.cmd_mirror_obj(&tokens[1..]),
             "mirror_group" | "mgroup" => self.cmd_mirror_group(&tokens[1..]),
             "along" | "curve_array" => self.cmd_along(&tokens[1..]),

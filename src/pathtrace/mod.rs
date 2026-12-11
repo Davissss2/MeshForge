@@ -161,7 +161,11 @@ pub(super) fn sample_tap_rgb(buf: &[u8], t: BilinearTap) -> [f32; 3] {
 
 #[inline]
 pub(super) fn sample_tap_r(buf: &[u8], t: BilinearTap) -> f32 {
-    lerp_f32(lerp_f32(buf[t.i00] as f32, buf[t.i10] as f32, t.fx), lerp_f32(buf[t.i01] as f32, buf[t.i11] as f32, t.fx), t.fy) * (1.0 / 255.0)
+    lerp_f32(
+        lerp_f32(buf[t.i00 >> 2] as f32, buf[t.i10 >> 2] as f32, t.fx),
+        lerp_f32(buf[t.i01 >> 2] as f32, buf[t.i11 >> 2] as f32, t.fx),
+        t.fy,
+    ) * (1.0 / 255.0)
 }
 
 #[derive(Clone, Copy)]

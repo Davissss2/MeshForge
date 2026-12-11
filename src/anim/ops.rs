@@ -239,6 +239,25 @@ fn rdp_keep_indices(keys: &[Keyframe], tol: f32, is_rot: bool) -> Vec<usize> {
     (0..n).filter(|&i| keep[i]).collect()
 }
 
+/// Scale a unit quaternion's rotation angle via axis-angle (avoids Euler gimbal flips).
+#[inline]
+fn scale_quat_angle(q: [f32; 4], factor: f32) -> [f32; 4] {
+    let (qx, qy, qz, qw) = if q[3] < 0.0 {
+        (-q[0], -q[1], -q[2], -q[3])
+    } else {
+        (q[0], q[1], q[2], q[3])
+    };
+    let sin_half = (qx * qx + qy * qy + qz * qz).sqrt();
+    if sin_half < 1e-6 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let half_angle = sin_half.atan2(qw);
+    let new_half = (half_angle * factor).min(std::f32::consts::FRAC_PI_2 * 0.995);
+    let (s, c) = new_half.sin_cos();
+    let inv = s / sin_half;
+    [qx * inv, qy * inv, qz * inv, c]
+}
+
 /// Exaggerate or tone down animation intensity (`factor > 1` amplifies motion for anime/sakuga, `< 1` dampens).
 pub fn exaggerate_clip(src: &AnimClip, factor: f32) -> AnimClip {
     let f = factor.clamp(0.1, 3.0);
@@ -247,10 +266,17 @@ pub fn exaggerate_clip(src: &AnimClip, factor: f32) -> AnimClip {
         if tr.keys.is_empty() || !matches!(tr.prop.as_str(), "pos" | "rot" | "scale") {
             continue;
         }
-        let base = if tr.prop == "scale" { [1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0] };
-        for k in &mut tr.keys {
-            for a in 0..3 {
-                k.value[a] = base[a] + (k.value[a] - base[a]) * f;
+        if tr.prop == "rot" {
+            for k in &mut tr.keys {
+                let q = euler_deg_to_quat(k.value);
+                k.value = quat_to_euler_deg(scale_quat_angle(q, f));
+            }
+        } else {
+            let base = if tr.prop == "scale" { [1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0] };
+            for k in &mut tr.keys {
+                for a in 0..3 {
+                    k.value[a] = base[a] + (k.value[a] - base[a]) * f;
+                }
             }
         }
     }
@@ -395,10 +421,7 @@ pub fn apply_overlap_and_life(
                     (t - lag).clamp(0.0, dur)
                 };
                 let q = orig.sample_quat(ts);
-                let mut e = quat_to_euler_deg(q);
-                for c in 0..3 {
-                    e[c] *= amp;
-                }
+                let e = quat_to_euler_deg(scale_quat_angle(q, amp));
                 new_keys.push(Keyframe { time: t, value: e, ease: "spline".into() });
             }
             tr.keys = new_keys;

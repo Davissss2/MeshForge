@@ -11,8 +11,6 @@ use crate::textures::hex_to_rgb_f32;
 use super::roblox_anim::mat3_to_quat;
 use super::safe_name;
 
-const METERS_TO_STUDS: f32 = 3.57;
-
 fn luau_str(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     o.push('"');
@@ -81,15 +79,15 @@ fn mat_to_roblox(mat: &MaterialDef) -> (&'static str, (u8, u8, u8), f32, f32, bo
     (rmat, col, transp, refl, is_neon && mat.emissive_intensity >= 0.9)
 }
 
-fn decompose_world_to_roblox(wm: &Mat4) -> ([f32; 3], [f32; 4], [f32; 3]) {
+fn decompose_world_to_roblox(wm: &Mat4, u_scale: f32) -> ([f32; 3], [f32; 4], [f32; 3]) {
     let sx = Vec3::new(wm.m[0], wm.m[1], wm.m[2]).len().max(1e-4);
     let sy = Vec3::new(wm.m[4], wm.m[5], wm.m[6]).len().max(1e-4);
     let sz = Vec3::new(wm.m[8], wm.m[9], wm.m[10]).len().max(1e-4);
     // MeshForge (+Z forward, +X left) -> Roblox (-Z forward, +X right) via rotY(180deg)
     let pos = [
-        -wm.m[12] * METERS_TO_STUDS,
-         wm.m[13] * METERS_TO_STUDS,
-        -wm.m[14] * METERS_TO_STUDS,
+        -wm.m[12] * u_scale,
+         wm.m[13] * u_scale,
+        -wm.m[14] * u_scale,
     ];
     let r = [
          wm.m[0] / sx, -wm.m[4] / sy,  wm.m[8] / sz,
@@ -165,6 +163,7 @@ pub fn export_scene_roblox_model_luau(
 ) -> (String, String) {
     let mname = safe_name(if model_name.is_empty() { "MeshForgeModel" } else { model_name });
     let sc = scale.clamp(0.1, 10.0);
+    let u_scale = engine.studs_scale();
 
     // Collect visible 3D solid objects (skip VFX planes & floor planes if other solids exist)
     let mut objs: Vec<&SceneObject> = engine
@@ -185,9 +184,9 @@ pub fn export_scene_roblox_model_luau(
         let wm = engine.rest_world_matrix(&o.id);
         for &vp in &mesh.positions {
             let wp = wm.transform_point(Vec3::from_arr(vp));
-            let rx = -wp.x * METERS_TO_STUDS * sc;
-            let ry = wp.y * METERS_TO_STUDS * sc;
-            let rz = -wp.z * METERS_TO_STUDS * sc;
+            let rx = -wp.x * u_scale * sc;
+            let ry = wp.y * u_scale * sc;
+            let rz = -wp.z * u_scale * sc;
             min_p[0] = min_p[0].min(rx); min_p[1] = min_p[1].min(ry); min_p[2] = min_p[2].min(rz);
             max_p[0] = max_p[0].max(rx); max_p[1] = max_p[1].max(ry); max_p[2] = max_p[2].max(rz);
         }
@@ -227,21 +226,21 @@ pub fn export_scene_roblox_model_luau(
         let wm = engine.rest_world_matrix(&o.id);
 
         if let Some((shape, dims)) = primitive_shape_and_dims(o) {
-            let (mut pos, q, wsc) = decompose_world_to_roblox(&wm);
+            let (mut pos, q, wsc) = decompose_world_to_roblox(&wm, u_scale);
             pos[0] = pos[0] * sc - pivot[0];
             pos[1] = pos[1] * sc - pivot[1];
             pos[2] = pos[2] * sc - pivot[2];
             let sz = if shape == "Cylinder" {
                 [
-                    (dims[0] * wsc[1] * METERS_TO_STUDS * sc).max(0.05),
-                    (dims[1] * wsc[0] * METERS_TO_STUDS * sc).max(0.05),
-                    (dims[2] * wsc[2] * METERS_TO_STUDS * sc).max(0.05),
+                    (dims[0] * wsc[1] * u_scale * sc).max(0.05),
+                    (dims[1] * wsc[0] * u_scale * sc).max(0.05),
+                    (dims[2] * wsc[2] * u_scale * sc).max(0.05),
                 ]
             } else {
                 [
-                    (dims[0] * wsc[0] * METERS_TO_STUDS * sc).max(0.05),
-                    (dims[1] * wsc[1] * METERS_TO_STUDS * sc).max(0.05),
-                    (dims[2] * wsc[2] * METERS_TO_STUDS * sc).max(0.05),
+                    (dims[0] * wsc[0] * u_scale * sc).max(0.05),
+                    (dims[1] * wsc[1] * u_scale * sc).max(0.05),
+                    (dims[2] * wsc[2] * u_scale * sc).max(0.05),
                 ]
             };
             out.push_str(&format!(
@@ -273,9 +272,9 @@ pub fn export_scene_roblox_model_luau(
             for &vp in &mesh.positions {
                 let wp = wm.transform_point(Vec3::from_arr(vp));
                 let p = [
-                    -wp.x * METERS_TO_STUDS * sc - pivot[0],
-                     wp.y * METERS_TO_STUDS * sc - pivot[1],
-                    -wp.z * METERS_TO_STUDS * sc - pivot[2],
+                    -wp.x * u_scale * sc - pivot[0],
+                     wp.y * u_scale * sc - pivot[1],
+                    -wp.z * u_scale * sc - pivot[2],
                 ];
                 for k in 0..3 { bmin[k] = bmin[k].min(p[k]); bmax[k] = bmax[k].max(p[k]); }
                 verts.push(p);

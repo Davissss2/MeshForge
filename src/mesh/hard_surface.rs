@@ -274,73 +274,56 @@ pub fn curve_deform(mesh: &mut Mesh, ctrl: &[Vec3], axis: &str, twist_deg: f32) 
     mesh.compute_autosmooth_normals(42.0);
 }
 
-#[inline]
-fn closest_point_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
-    let ab = b - a;
-    let ac = c - a;
-    let ap = p - a;
-    let d1 = ab.dot(ap);
-    let d2 = ac.dot(ap);
-    if d1 <= 0.0 && d2 <= 0.0 { return a; }
-    let bp = p - b;
-    let d3 = ab.dot(bp);
-    let d4 = ac.dot(bp);
-    if d3 >= 0.0 && d4 <= d3 { return b; }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3).max(1e-8);
-        return a + ab * v;
-    }
-    let cp = p - c;
-    let d5 = ab.dot(cp);
-    let d6 = ac.dot(cp);
-    if d6 >= 0.0 && d5 <= d6 { return c; }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6).max(1e-8);
-        return a + ac * w;
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-8);
-        return b + (c - b) * w;
-    }
-    let denom = 1.0 / (va + vb + vc).max(1e-8);
-    let v = vb * denom;
-    let w = vc * denom;
-    a + ab * v + ac * w
+#[derive(Clone, Copy)]
+struct SyncPosPtr(*mut [f32; 3]);
+unsafe impl Send for SyncPosPtr {}
+unsafe impl Sync for SyncPosPtr {}
+impl SyncPosPtr {
+    #[inline]
+    fn ptr(self) -> *mut [f32; 3] { self.0 }
 }
 
-/// Projects every vertex of `src_mesh` tightly onto the nearest surface triangle of `target_mesh` + outward `offset`.
+/// Projects every vertex of `src_mesh` tightly onto the nearest surface triangle of `target_mesh` + outward `offset`
+/// using BVH nearest-triangle acceleration.
 pub fn shrinkwrap_onto(src: &mut Mesh, src_wm: Mat4, target: &Mesh, target_wm: Mat4, offset: f32) {
     if src.positions.is_empty() || target.indices.len() < 3 { return; }
     let inv_src = src_wm.inverse();
-    let mut tris: Vec<(Vec3, Vec3, Vec3, Vec3)> = Vec::with_capacity(target.indices.len() / 3);
-    for t in target.indices.chunks_exact(3) {
-        let a = target_wm.transform_point(Vec3::from_arr(target.positions[t[0] as usize]));
-        let b = target_wm.transform_point(Vec3::from_arr(target.positions[t[1] as usize]));
-        let c = target_wm.transform_point(Vec3::from_arr(target.positions[t[2] as usize]));
-        let n = (b - a).cross(c - a).norm();
-        tris.push((a, b, c, n));
-    }
-    for p in &mut src.positions {
-        let wp = src_wm.transform_point(Vec3::from_arr(*p));
-        let mut best_d2 = f32::MAX;
-        let mut best_pt = wp;
-        let mut best_n = Vec3::new(0.0, 1.0, 0.0);
-        for &(a, b, c, n) in &tris {
-            let q = closest_point_on_tri(wp, a, b, c);
-            let d2 = (wp - q).len_sq();
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best_pt = q;
-                best_n = n;
+    let bvh = super::bvh_bake::SimpleBvh::from_mesh_transformed(target, target_wm);
+    let vn = src.positions.len();
+    let bvh_ref = &bvh;
+
+    if vn >= 512 {
+        let pos_ptr = SyncPosPtr(src.positions.as_mut_ptr());
+        crate::pool::parallel_chunks(vn, 128, |start, end| {
+            let base = pos_ptr.ptr();
+            for i in start..end {
+                // SAFETY: Each (start..end) chunk owns a strictly disjoint vertex range.
+                let wp = unsafe { src_wm.transform_point(Vec3::from_arr(*base.add(i))) };
+                if let Some((best_pt, best_n, _)) = bvh_ref.nearest_point(wp) {
+                    let shifted = best_pt + best_n * offset;
+                    unsafe { *base.add(i) = inv_src.transform_point(shifted).to_arr(); }
+                }
+            }
+        });
+    } else {
+        for p in &mut src.positions {
+            let wp = src_wm.transform_point(Vec3::from_arr(*p));
+            if let Some((best_pt, best_n, _)) = bvh_ref.nearest_point(wp) {
+                let shifted = best_pt + best_n * offset;
+                *p = inv_src.transform_point(shifted).to_arr();
             }
         }
-        let shifted = best_pt + best_n * offset;
-        *p = inv_src.transform_point(shifted).to_arr();
     }
     src.compute_autosmooth_normals(42.0);
+}
+
+#[inline]
+fn sculpt_cell(p: Vec3, inv_cell: f32) -> (i32, i32, i32) {
+    (
+        (p.x * inv_cell).floor() as i32,
+        (p.y * inv_cell).floor() as i32,
+        (p.z * inv_cell).floor() as i32,
+    )
 }
 
 /// Continuous 3D Sculpt Stroke (`clay|crease|flatten|pinch|inflate|smooth`) along a polyline path with optional X symmetry.
@@ -383,36 +366,104 @@ pub fn sculpt_stroke(
     }
     let step_s = strength / (dabs.len() as f32).sqrt().max(1.0);
     let mlow = mode.to_lowercase();
+    let needs_plane = matches!(mlow.as_str(), "flatten" | "clay" | "smooth");
 
+    // 1. Stroke-wide spatial AABB pre-filter (skips vertices far outside the stroke volume!)
+    let mut s_min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+    let mut s_max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+    for &c in &dabs {
+        s_min = s_min.min(c);
+        s_max = s_max.max(c);
+    }
+    let pad = r + strength.abs() * 1.5;
+    s_min = s_min - Vec3::new(pad, pad, pad);
+    s_max = s_max + Vec3::new(pad, pad, pad);
+
+    let mut active_verts: Vec<usize> = Vec::new();
+    for (i, p) in mesh.positions.iter().enumerate() {
+        if p[0] >= s_min.x && p[0] <= s_max.x
+            && p[1] >= s_min.y && p[1] <= s_max.y
+            && p[2] >= s_min.z && p[2] <= s_max.z
+        {
+            active_verts.push(i);
+        }
+    }
+    if active_verts.is_empty() { return; }
+
+    // 2. Uniform spatial hash grid over active vertices for O(1) amortized dab queries on dense meshes
+    let use_grid = active_verts.len() > 128 && dabs.len() > 1;
+    let inv_cell = 1.0 / r;
+    let mut grid: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
+    let mut active_cells: Vec<(i32, i32, i32)> = Vec::new();
+    if use_grid {
+        grid.reserve(active_verts.len());
+        active_cells.reserve(active_verts.len());
+        for (ai, &vi) in active_verts.iter().enumerate() {
+            let ck = sculpt_cell(Vec3::from_arr(mesh.positions[vi]), inv_cell);
+            grid.entry(ck).or_default().push(ai);
+            active_cells.push(ck);
+        }
+    }
+
+    let mut hit_buf: Vec<(usize, f32)> = Vec::with_capacity(128);
     for &center in &dabs {
-        // Compute local plane for flatten/clay
+        hit_buf.clear();
+        if use_grid {
+            let (cx, cy, cz) = sculpt_cell(center, inv_cell);
+            for dz in -1..=1 {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                            for &ai in bucket {
+                                let vi = active_verts[ai];
+                                let vp = Vec3::from_arr(mesh.positions[vi]);
+                                let d2 = (vp - center).len_sq();
+                                if d2 < r2 {
+                                    hit_buf.push((ai, d2));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for (ai, &vi) in active_verts.iter().enumerate() {
+                let vp = Vec3::from_arr(mesh.positions[vi]);
+                if (vp.x - center.x).abs() > r || (vp.y - center.y).abs() > r || (vp.z - center.z).abs() > r {
+                    continue;
+                }
+                let d2 = (vp - center).len_sq();
+                if d2 < r2 {
+                    hit_buf.push((ai, d2));
+                }
+            }
+        }
+        if hit_buf.is_empty() { continue; }
+
+        // Compute local plane for flatten/clay/smooth using only hit vertices
         let mut avg_p = Vec3::ZERO;
         let mut avg_n = Vec3::ZERO;
         let mut w_sum = 0.0f32;
-        if matches!(mlow.as_str(), "flatten" | "clay" | "smooth") {
-            for i in 0..mesh.positions.len() {
-                let vp = Vec3::from_arr(mesh.positions[i]);
-                let d2 = (vp - center).len_sq();
-                if d2 < r2 {
-                    let w = 1.0 - (d2 / r2).sqrt();
-                    avg_p = avg_p + vp * w;
-                    avg_n = avg_n + Vec3::from_arr(mesh.normals[i]) * w;
-                    w_sum += w;
-                }
+        if needs_plane {
+            for &(ai, d2) in &hit_buf {
+                let vi = active_verts[ai];
+                let vp = Vec3::from_arr(mesh.positions[vi]);
+                let w = 1.0 - (d2 / r2).sqrt();
+                avg_p = avg_p + vp * w;
+                avg_n = avg_n + Vec3::from_arr(mesh.normals[vi]) * w;
+                w_sum += w;
             }
             if w_sum > 1e-5 {
                 avg_p = avg_p * (1.0 / w_sum);
                 avg_n = avg_n.norm();
             }
         }
-        for i in 0..mesh.positions.len() {
-            let vp = Vec3::from_arr(mesh.positions[i]);
-            let diff = vp - center;
-            let d2 = diff.len_sq();
-            if d2 >= r2 { continue; }
+        for &(ai, d2) in &hit_buf {
+            let vi = active_verts[ai];
+            let vp = Vec3::from_arr(mesh.positions[vi]);
             let t = 1.0 - (d2 / r2).sqrt();
             let falloff = t * t * (3.0 - 2.0 * t);
-            let vn = Vec3::from_arr(mesh.normals[i]);
+            let vn = Vec3::from_arr(mesh.normals[vi]);
             let np = match mlow.as_str() {
                 "crease" => {
                     // Pinch inward + carve sharp furrow
@@ -433,7 +484,20 @@ pub fn sculpt_stroke(
                 "smooth" => vp + (avg_p - vp) * (falloff * (step_s * 1.5).clamp(0.0, 0.7)),
                 _ => vp + vn * (falloff * step_s), // inflate
             };
-            mesh.positions[i] = np.to_arr();
+            mesh.positions[vi] = np.to_arr();
+            if use_grid {
+                let new_ck = sculpt_cell(np, inv_cell);
+                let old_ck = active_cells[ai];
+                if new_ck != old_ck {
+                    if let Some(old_b) = grid.get_mut(&old_ck) {
+                        if let Some(pos) = old_b.iter().position(|&x| x == ai) {
+                            old_b.swap_remove(pos);
+                        }
+                    }
+                    grid.entry(new_ck).or_default().push(ai);
+                    active_cells[ai] = new_ck;
+                }
+            }
         }
     }
     mesh.compute_smooth_normals();

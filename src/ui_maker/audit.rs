@@ -6,7 +6,7 @@ use crate::presets::get_preset_dsl;
 use crate::textures::hex_to_rgb;
 
 use super::compute_ui_dimensions;
-use super::font::styled_text_width;
+use super::font::{styled_text_width_px, ttf_px_h};
 use super::img_decode::decode_image_rgba;
 use super::render_ui_grid_rgba;
 use super::types::{UiGridSpec, UiLayer};
@@ -39,6 +39,9 @@ fn contains_layer(outer: &UiLayer, inner: &UiLayer) -> bool {
 
 /// Audits a `UiGridSpec` for visual/ergonomic defects and returns exact `ui_exec` patch hints.
 pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
+    let mut resolved = spec.clone();
+    super::layout::resolve_retained_layouts(&mut resolved);
+    let spec = &resolved;
     let (cw, ch) = compute_ui_dimensions(spec);
     let (cwi, chi) = (cw as i32, ch as i32);
     let is_mobile = spec.format.as_deref().map(|f| f.contains("mobile")).unwrap_or(false);
@@ -62,18 +65,31 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             fix_hints.push(format!("patch {} rect={},{},{},{}", l.id, nx, ny, nw, nh));
         }
 
-        // 2. Text overflow check
+        // 2. Text overflow check (honors exact font_px when set, falls back to font_scale)
         if !l.text.is_empty() && matches!(l.kind.as_str(), "button" | "badge" | "panel" | "input" | "tooltip" | "dialogue") {
+            let fstyle = l.font_path.as_deref().unwrap_or(l.font_style.as_str());
             let sc = l.font_scale.clamp(1, 6) as i32;
-            let max_line_w = l.text.split('\n').map(|ln| styled_text_width(ln, sc, &l.font_style)).max().unwrap_or(0);
+            let eff_px = if l.font_px > 0.5 {
+                l.font_px.clamp(6.0, 240.0)
+            } else if fstyle == "pixel" {
+                (sc * 7) as f32
+            } else {
+                ttf_px_h(sc)
+            };
+            let max_line_w = l.text.split('\n').map(|ln| styled_text_width_px(ln, eff_px, fstyle)).max().unwrap_or(0);
             let pad = if l.icon.is_empty() { 20 } else { 52 };
             if max_line_w + pad > l.w {
                 issues.push(json!({
                     "kind": "text_overflow", "id": l.id,
                     "text": l.text, "needed_w": max_line_w + pad, "actual_w": l.w
                 }));
-                let target_sc = (sc - 1).max(1);
-                fix_hints.push(format!("patch {} w={} # or scale={}", l.id, max_line_w + pad + 8, target_sc));
+                if l.font_px > 0.5 {
+                    let target_px = (eff_px * (l.w.saturating_sub(pad).max(16) as f32 / max_line_w.max(1) as f32)).floor().clamp(8.0, eff_px);
+                    fix_hints.push(format!("patch {} w={} # or font_px={:.0}", l.id, max_line_w + pad + 8, target_px));
+                } else {
+                    let target_sc = (sc - 1).max(1);
+                    fix_hints.push(format!("patch {} w={} # or scale={}", l.id, max_line_w + pad + 8, target_sc));
+                }
             }
         }
 
@@ -82,7 +98,7 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             let fg = if l.fg.is_empty() { [255, 255, 255] } else { hex_to_rgb(&l.fg) };
             let bg = if l.bg_top.is_empty() { hex_to_rgb(&spec.theme.card_bg_top) } else { hex_to_rgb(&l.bg_top) };
             let ratio = contrast_ratio(fg, bg);
-            let is_large = l.font_scale >= 3;
+            let is_large = if l.font_px > 0.5 { l.font_px >= 24.0 } else { l.font_scale >= 3 };
             let min_wcag = if is_large { 3.0 } else { 4.5 };
             if ratio < min_wcag && l.pattern != "rainbow" {
                 let suggested = if rel_luminance(bg) > 0.45 { "#2c150b" } else { "#ffffff" };
@@ -135,12 +151,18 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             let area_a = (a.w * a.h).max(1) as f32;
             let area_b = (b.w * b.h).max(1) as f32;
             let inter = (ix * iy) as f32;
+            let b_child_of_a = b.parent_id.as_deref() == Some(a.id.as_str());
+            let a_child_of_b = a.parent_id.as_deref() == Some(b.id.as_str());
             let b_inset_in_a = b.x >= a.x + 2 && b.x + b.w <= a.x + a.w - 2 && b.y >= a.y + 2 && b.y + b.h <= a.y + a.h - 2;
             let a_inset_in_b = a.x >= b.x + 2 && a.x + a.w <= b.x + b.w - 2 && a.y >= b.y + 2 && a.y + a.h <= b.y + b.h - 2;
             let scroll_pair = a.id.contains("scroll_") && b.id.contains("scroll_");
-            let a_encloses_b = a.kind == "panel" && area_a > area_b * 1.18 && (inter / area_b) >= 0.88 && (b_inset_in_a || scroll_pair);
-            let b_encloses_a = b.kind == "panel" && area_b > area_a * 1.18 && (inter / area_a) >= 0.88 && (a_inset_in_b || scroll_pair);
+            let a_encloses_b = (a.kind == "panel" && area_a > area_b * 1.18 && (inter / area_b) >= 0.88 && (b_inset_in_a || scroll_pair))
+                || (b_child_of_a && (inter / area_b) >= 0.95);
+            let b_encloses_a = (b.kind == "panel" && area_b > area_a * 1.18 && (inter / area_a) >= 0.88 && (a_inset_in_b || scroll_pair))
+                || (a_child_of_b && (inter / area_a) >= 0.95);
             if a_encloses_b || b_encloses_a { continue; }
+            if a.clip_children && b_child_of_a { continue; }
+            if (a.opacity <= 0.001 && a.kind == "panel" && !b_child_of_a) || (b.opacity <= 0.001 && b.kind == "panel" && !a_child_of_b) { continue; }
 
             // Ignore intentional floating top-edge chrome (close buttons, slanted ribbons, floating tabs protruding above modal top)
             let is_top_chrome = b.skew_px != 0 || b.y < a.y || b.id.to_lowercase().contains("close") || b.id.to_lowercase().contains("ribbon");

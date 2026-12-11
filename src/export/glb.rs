@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::lod::{decimate_mesh, decimate_to_budget};
 use crate::math::euler_deg_to_quat;
@@ -8,6 +8,37 @@ use crate::mesh::compute_morph_deltas;
 use crate::scene::SceneEngine;
 use super::glb_aux::{build_glb_materials, build_glb_skeletons, build_glb_sockets_and_anims};
 use super::{pad4, push_f32_accessor, GlbExportOptions};
+
+fn push_index_accessor(
+    bin: &mut Vec<u8>,
+    buffer_views: &mut Vec<Value>,
+    accessors: &mut Vec<Value>,
+    indices: &[u32],
+    vert_count: usize,
+) -> usize {
+    pad4(bin, 0);
+    let idx_off = bin.len();
+    let use_u16 = vert_count < 65535;
+    if use_u16 {
+        for &ix in indices {
+            bin.extend_from_slice(&(ix as u16).to_le_bytes());
+        }
+    } else {
+        for &ix in indices {
+            bin.extend_from_slice(&ix.to_le_bytes());
+        }
+    }
+    let idx_bv = buffer_views.len();
+    buffer_views.push(json!({ "buffer": 0, "byteOffset": idx_off, "byteLength": bin.len() - idx_off, "target": 34963 }));
+    let idx_acc = accessors.len();
+    accessors.push(json!({
+        "bufferView": idx_bv,
+        "componentType": if use_u16 { 5123 } else { 5125 },
+        "count": indices.len(),
+        "type": "SCALAR"
+    }));
+    idx_acc
+}
 
 pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
@@ -21,15 +52,41 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
     let mut skins_json: Vec<Value> = Vec::new();
     let mut animations_json: Vec<Value> = Vec::new();
 
+    let mut extensions_used: BTreeSet<&'static str> = BTreeSet::new();
     let mat_index_map = build_glb_materials(
         engine, opts, &mut bin, &mut buffer_views, &mut images_json,
-        &mut textures_json, &mut materials_json,
+        &mut textures_json, &mut materials_json, &mut extensions_used,
     );
     let mut scene_nodes: Vec<usize> = Vec::new();
     let (rig_skin_map, bone_node_map, bone_base_pos) = build_glb_skeletons(
         engine, &mut bin, &mut buffer_views, &mut accessors,
         &mut nodes_json, &mut skins_json, &mut scene_nodes,
     );
+    // Compute scene-wide triangle total so `opts.max_tris` scales proportionally across all objects!
+    let scene_total_tris: usize = if opts.max_tris > 0 {
+        engine
+            .state
+            .objects
+            .iter()
+            .filter(|o| o.visible && !o.is_ref)
+            .map(|o| {
+                let raw_t = engine.get_object_mesh(o).indices.len() / 3;
+                if opts.lod_ratio < 0.99 {
+                    ((raw_t as f32 * opts.lod_ratio).round() as usize).max(if raw_t > 0 { 12 } else { 0 })
+                } else {
+                    raw_t
+                }
+            })
+            .sum()
+    } else {
+        0
+    };
+    let tri_budget_scale: f32 = if opts.max_tris > 0 && scene_total_tris > opts.max_tris {
+        opts.max_tris as f32 / scene_total_tris as f32
+    } else {
+        1.0
+    };
+
     // Export Meshes & Object Nodes (skinned meshes include JOINTS_0 + WEIGHTS_0, morph targets, and engine colliders!)
     let mut mesh_instance_map: HashMap<(u64, usize), usize> = HashMap::new();
     let mut obj_node_map: HashMap<String, usize> = HashMap::new();
@@ -38,7 +95,32 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
     for obj in &engine.state.objects {
         if !obj.visible || obj.is_ref { continue; }
         let raw_mesh = engine.get_object_mesh(obj);
-        if raw_mesh.positions.is_empty() || raw_mesh.indices.is_empty() { continue; }
+        if raw_mesh.positions.is_empty() || raw_mesh.indices.is_empty() {
+            // Preserve empty `pivot` / `group` / `empty` hierarchy nodes so parent chains & animations survive!
+            let node_idx = nodes_json.len();
+            let node_val = json!({
+                "name": obj.id,
+                "translation": obj.pos,
+                "rotation": euler_deg_to_quat(obj.rot),
+                "scale": obj.scale
+            });
+            if let Some(ref attach) = obj.rig_attach {
+                if let Some(&bone_node) = bone_node_map.get(attach) {
+                    nodes_json.push(node_val);
+                    if let Some(arr) = nodes_json[bone_node].get_mut("children").and_then(|v| v.as_array_mut()) {
+                        arr.push(json!(node_idx));
+                    } else {
+                        nodes_json[bone_node]["children"] = json!([node_idx]);
+                    }
+                    obj_node_map.insert(obj.id.clone(), node_idx);
+                    continue;
+                }
+            }
+            nodes_json.push(node_val);
+            obj_node_map.insert(obj.id.clone(), node_idx);
+            pending_obj_parents.push((node_idx, obj.parent.clone()));
+            continue;
+        }
         let mat_idx = *mat_index_map.get(&obj.material).unwrap_or(&0);
         let bound_rig = engine.find_rig_for_obj(&obj.id);
         let can_inst = bound_rig.is_none() && obj.morphs.is_empty();
@@ -48,16 +130,21 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
         let needs_winding_fix = crate::mesh::is_mostly_closed(&raw_mesh) && crate::mesh::signed_volume(&raw_mesh) < -1e-6;
         let needs_uv_fix = matches!(opts.target_engine.as_str(), "roblox" | "blender")
             && crate::mesh::has_degenerate_uvs(&raw_mesh);
+        let needs_budget = tri_budget_scale < 0.999;
         let proc_mesh: Cow<crate::mesh::Mesh> = if cached_mesh_idx.is_some() {
             Cow::Borrowed(&*raw_mesh)
-        } else if opts.lod_ratio < 0.99 || opts.max_tris > 0 || needs_winding_fix || needs_uv_fix {
+        } else if opts.lod_ratio < 0.99 || needs_budget || needs_winding_fix || needs_uv_fix {
             let mut m = if opts.lod_ratio < 0.99 {
                 decimate_mesh(&raw_mesh, opts.lod_ratio)
             } else {
                 (*raw_mesh).clone()
             };
-            if opts.max_tris > 0 {
-                m = decimate_to_budget(&m, opts.max_tris);
+            if needs_budget {
+                let obj_tris = m.indices.len() / 3;
+                let obj_budget = ((obj_tris as f32 * tri_budget_scale).round() as usize).max(12);
+                if obj_tris > obj_budget {
+                    m = decimate_to_budget(&m, obj_budget);
+                }
             }
             crate::mesh::ensure_outward_winding(&mut m);
             if matches!(opts.target_engine.as_str(), "roblox" | "blender") && crate::mesh::has_degenerate_uvs(&m) {
@@ -143,13 +230,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             for ws in &sw.weights { w_f.extend_from_slice(ws); }
             let w_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &w_f, "VEC4", sw.weights.len(), None);
 
-            pad4(&mut bin, 0);
-            let idx_off = bin.len();
-            for &ix in &m_world.indices { bin.extend_from_slice(&ix.to_le_bytes()); }
-            let idx_bv = buffer_views.len();
-            buffer_views.push(json!({ "buffer": 0, "byteOffset": idx_off, "byteLength": bin.len() - idx_off, "target": 34963 }));
-            let idx_acc = accessors.len();
-            accessors.push(json!({ "bufferView": idx_bv, "componentType": 5125, "count": m_world.indices.len(), "type": "SCALAR" }));
+            let idx_acc = push_index_accessor(&mut bin, &mut buffer_views, &mut accessors, &m_world.indices, m_world.positions.len());
 
             let col_acc = if m_world.colors.len() == m_world.positions.len() {
                 let mut col_f = Vec::with_capacity(m_world.colors.len() * 4);
@@ -240,13 +321,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 let uv_acc = accessors.len();
                 accessors.push(json!({ "bufferView": uv_bv, "componentType": 5126, "count": mesh_arc.uvs.len(), "type": "VEC2" }));
 
-                pad4(&mut bin, 0);
-                let idx_off = bin.len();
-                for &ix in &mesh_arc.indices { bin.extend_from_slice(&ix.to_le_bytes()); }
-                let idx_bv = buffer_views.len();
-                buffer_views.push(json!({ "buffer": 0, "byteOffset": idx_off, "byteLength": bin.len() - idx_off, "target": 34963 }));
-                let idx_acc = accessors.len();
-                accessors.push(json!({ "bufferView": idx_bv, "componentType": 5125, "count": mesh_arc.indices.len(), "type": "SCALAR" }));
+                let idx_acc = push_index_accessor(&mut bin, &mut buffer_views, &mut accessors, &mesh_arc.indices, mesh_arc.positions.len());
 
                 let col_acc = if mesh_arc.colors.len() == mesh_arc.positions.len() {
                     let mut col_f = Vec::with_capacity(mesh_arc.colors.len() * 4);
@@ -352,13 +427,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                         for n in &hull_mesh.normals { nflat.extend_from_slice(n); }
                         let p_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &pflat, "VEC3", hull_mesh.positions.len(), Some((mn.to_vec(), mx.to_vec())));
                         let n_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &nflat, "VEC3", hull_mesh.normals.len(), None);
-                        pad4(&mut bin, 0);
-                        let i_off = bin.len();
-                        for &ix in &hull_mesh.indices { bin.extend_from_slice(&ix.to_le_bytes()); }
-                        let i_bv = buffer_views.len();
-                        buffer_views.push(json!({ "buffer": 0, "byteOffset": i_off, "byteLength": bin.len() - i_off, "target": 34963 }));
-                        let i_acc = accessors.len();
-                        accessors.push(json!({ "bufferView": i_bv, "componentType": 5125, "count": hull_mesh.indices.len(), "type": "SCALAR" }));
+                        let i_acc = push_index_accessor(&mut bin, &mut buffer_views, &mut accessors, &hull_mesh.indices, hull_mesh.positions.len());
                         let mi = meshes_json.len();
                         meshes_json.push(json!({
                             "name": format!("{}_{}_hull", prefix, obj.id),
@@ -428,8 +497,9 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
     if !animations_json.is_empty() {
         gltf["animations"] = json!(animations_json);
     }
-    if engine.state.materials.values().any(|m| m.transmission > 0.01) {
-        gltf["extensionsUsed"] = json!(["KHR_materials_transmission", "KHR_materials_ior"]);
+    if !extensions_used.is_empty() {
+        let exts: Vec<&str> = extensions_used.into_iter().collect();
+        gltf["extensionsUsed"] = json!(exts);
     }
 
     let mut json_bytes = serde_json::to_vec(&gltf).unwrap_or_default();

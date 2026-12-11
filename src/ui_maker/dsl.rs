@@ -395,6 +395,7 @@ fn layout_container(
     inner_body: &str,
     box_rect: (i32, i32, i32, i32),
     is_nested: bool,
+    parent_id: Option<&str>,
     spec: &mut UiGridSpec,
     warnings: &mut Vec<String>,
 ) {
@@ -430,11 +431,6 @@ fn layout_container(
     let gap: i32 = get_attr(&parsed.kv, "gap").and_then(|s| s.parse().ok()).unwrap_or(10).clamp(0, 64);
     let cols: i32 = get_attr(&parsed.kv, "cols").and_then(|s| s.parse().ok()).unwrap_or(3).clamp(1, 12);
 
-    let scroll_attr = get_attr(&parsed.kv, "scroll").unwrap_or("").to_lowercase();
-    let is_scroll = matches!(scroll_attr.as_str(), "y" | "x" | "xy" | "true" | "1");
-    let is_dynamic = is_scroll
-        || get_attr(&parsed.kv, "dynamic").map(|v| v != "0" && !v.eq_ignore_ascii_case("false")).unwrap_or(false)
-        || get_attr(&parsed.kv, "layout").map(|v| matches!(v.to_lowercase().as_str(), "list" | "grid" | "auto" | "dynamic")).unwrap_or(false);
     let has_visual_chrome = get_attr(&parsed.kv, "bg").is_some()
         || get_attr(&parsed.kv, "bg_top").is_some()
         || get_attr(&parsed.kv, "border").is_some()
@@ -442,9 +438,8 @@ fn layout_container(
         || get_attr(&parsed.kv, "asset").is_some()
         || get_attr(&parsed.kv, "img").is_some()
         || parsed.text.is_some();
-    let has_chrome = has_visual_chrome || is_dynamic || get_attr(&parsed.kv, "rpath").is_some();
     let mut top_extra = 0;
-    if has_chrome {
+    {
         let mut bg = UiLayer::new(&id, "panel", rx, ry, rw, rh);
         if !has_visual_chrome {
             bg.opacity = 0.0;
@@ -452,14 +447,24 @@ fn layout_container(
         }
         apply_layer_attrs(&mut bg, &parsed);
         bg.x = rx; bg.y = ry; bg.w = rw; bg.h = rh;
-        if is_dynamic {
-            bg.layout_kind = kind.to_string();
-            bg.layout_cols = cols as u32;
-            bg.layout_gap = gap as u32;
-            bg.layout_pad = pad as u32;
+        // Always retain container layout metadata so `resolve_retained_layouts` & `apply_format` reflow DSL blocks live!
+        bg.layout_kind = kind.to_string();
+        bg.layout_cols = cols as u32;
+        bg.layout_gap = gap as u32;
+        bg.layout_pad = pad as u32;
+        if kind == "hstack" && bg.align_items.is_empty() {
+            bg.align_items = "center".into();
+        }
+        if bg.parent_id.is_none() {
+            bg.parent_id = parent_id.map(|s| s.to_string());
         }
         if !bg.text.is_empty() {
-            top_extra = (bg.font_scale as i32 * 9 + 18).min(rh / 3);
+            let lh = if bg.font_px > 0.5 {
+                (bg.font_px * 0.72).round() as i32
+            } else {
+                bg.font_scale as i32 * 9
+            };
+            top_extra = (lh + 18).min(rh / 3);
         }
         spec.layers.push(bg);
     }
@@ -593,7 +598,7 @@ fn layout_container(
 
     for (item, crect) in items.into_iter().zip(rects.into_iter()) {
         if item.is_container && matches!(item.cmd.as_str(), "hstack" | "vstack" | "grid") {
-            layout_container(&item.cmd, &item.tokens, &item.body, crect, true, spec, warnings);
+            layout_container(&item.cmd, &item.tokens, &item.body, crect, true, Some(&id), spec, warnings);
         } else if let Some(wkind) = canonical_widget_kind(&item.cmd) {
             let wid = item.tokens.get(1).map(|s| unquote(s)).unwrap_or_else(|| format!("{}_{}", wkind, spec.layers.len() + 1));
             let pa = parse_attrs(if item.tokens.len() > 2 { &item.tokens[2..] } else { &[] });
@@ -603,6 +608,9 @@ fn layout_container(
             if get_attr(&pa.kv, "rect").is_none() && get_attr(&pa.kv, "pos").is_none() {
                 layer.x = crect.0;
                 layer.y = crect.1;
+                if layer.parent_id.is_none() {
+                    layer.parent_id = Some(id.clone());
+                }
             }
             if get_attr(&pa.kv, "rect").is_none() {
                 layer.w = if get_attr(&pa.kv, "w").is_some() || get_attr(&pa.kv, "size").is_some() {
@@ -649,7 +657,7 @@ pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
             let cmd = toks[0].to_lowercase();
             if matches!(cmd.as_str(), "hstack" | "vstack" | "grid") {
                 let (cw, ch) = compute_ui_dimensions(spec);
-                layout_container(&cmd, &toks, body, (0, 0, cw as i32, ch as i32), false, spec, &mut warnings);
+                layout_container(&cmd, &toks, body, (0, 0, cw as i32, ch as i32), false, None, spec, &mut warnings);
                 continue;
             }
         }

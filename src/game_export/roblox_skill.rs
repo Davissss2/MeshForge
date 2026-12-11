@@ -13,7 +13,7 @@ use crate::anim::AnimTrack;
 use crate::scene::{SceneEngine, SceneObject};
 use crate::textures::hex_to_rgb_f32;
 use super::roblox_anim::{
-    detect_rig_type, frame_roblox_easing, luau_str, mat3_to_quat, mf_delta_to_roblox_char,
+    detect_rig_type, frame_roblox_easing, luau_str, mat3_to_quat, mf_delta_to_roblox_char_scaled,
     sample_clip_deltas,
 };
 use super::roblox_skill_runtime::SKILL_RUNTIME_LUAU;
@@ -174,6 +174,7 @@ fn emit_anim_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions) -> Str
         return "nil".into();
     };
     let fps = opts.fps.clamp(10.0, 60.0);
+    let u_scale = engine.studs_scale();
     let (times, all_deltas, _, _) = sample_clip_deltas(rig, clip, fps);
     let rtype = detect_rig_type(rig, None);
 
@@ -185,7 +186,7 @@ fn emit_anim_table(engine: &SceneEngine, opts: &RobloxSkillExportOptions) -> Str
         let mut bmap: BTreeMap<String, (Option<[f32; 3]>, [f32; 4])> = BTreeMap::new();
         for (bi, b) in rig.bones.iter().enumerate() {
             if b.name == "HumanoidRootPart" { continue; }
-            let (tr, rot) = mf_delta_to_roblox_char(&deltas[bi].m);
+            let (tr, rot) = mf_delta_to_roblox_char_scaled(&deltas[bi].m, u_scale);
             let q = mat3_to_quat(&rot);
             let has_pos = tr[0].abs() > 1e-3 || tr[1].abs() > 1e-3 || tr[2].abs() > 1e-3;
             let deg = 2.0 * q[3].abs().min(1.0).acos().to_degrees();

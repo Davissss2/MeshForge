@@ -126,6 +126,16 @@ pub(super) fn text_visual_h(scale: i32, font_style: &str) -> i32 {
     }
 }
 
+/// Visual glyph cap-height in pixels for an exact `px_h` pixel font size.
+pub(super) fn text_visual_h_px(px_h: f32, font_style: &str) -> i32 {
+    if font_style == "pixel" {
+        let sc = (px_h / 7.0).round().clamp(1.0, 12.0) as i32;
+        7 * sc
+    } else {
+        (px_h.clamp(6.0, 240.0) * 0.72).round().max(6.0) as i32
+    }
+}
+
 pub(super) fn unicode_symbol_advance(ch: char, px_size: f32) -> f32 {
     match ch {
         '★' | '☆' | '✦' | '◆' | '♥' | '✓' | '✕' => px_size * 0.82,
@@ -210,8 +220,7 @@ pub(super) fn draw_unicode_symbol_fallback(
             }
         }
         _ => {
-            let sc = ((px_size / 14.0).round() as i32).clamp(1, 6);
-            draw_vector_text(canvas, x0.round() as i32, y0.round() as i32, &ch.to_string(), sc, 0.11, fg, outline);
+            draw_vector_text_px(canvas, x0.round() as i32, y0.round() as i32, &ch.to_string(), px_size, 0.11, fg, outline);
         }
     }
     adv
@@ -222,11 +231,20 @@ pub(super) fn styled_text_width(text: &str, scale: i32, font_style: &str) -> i32
     if font_style == "pixel" {
         return text_px_width(text, scale);
     }
-    let px_h = ttf_px_h(scale);
-    if let Some(ttf) = super::ttf::resolve_ttf_font(font_style) {
-        return ttf.measure_text(text, px_h);
+    styled_text_width_px(text, ttf_px_h(scale), font_style)
+}
+
+pub(super) fn styled_text_width_px(text: &str, px_h: f32, font_style: &str) -> i32 {
+    if text.is_empty() { return 0; }
+    let px = px_h.clamp(6.0, 240.0);
+    if font_style == "pixel" {
+        let sc = (px / 7.0).round().clamp(1.0, 12.0) as i32;
+        return text_px_width(text, sc);
     }
-    let total: f32 = text.chars().map(|c| vector_advance(c) * px_h * 0.72).sum();
+    if let Some(ttf) = super::ttf::resolve_ttf_font(font_style) {
+        return ttf.measure_text(text, px);
+    }
+    let total: f32 = text.chars().map(|c| vector_advance(c) * px * 0.72).sum();
     total.round() as i32
 }
 
@@ -338,17 +356,18 @@ fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     (pax - bax * h).hypot(pay - bay * h)
 }
 
-fn draw_vector_text(
+fn draw_vector_text_px(
     canvas: &mut Canvas,
     x0: i32,
     y0: i32,
     text: &str,
-    scale: i32,
+    px_h: f32,
     weight: f32,
     fg: [u8; 3],
     outline: [u8; 3],
 ) {
-    let h = ttf_px_h(scale) * 0.72;
+    let px = px_h.clamp(6.0, 240.0);
+    let h = px * 0.72;
     let stroke_r = (h * weight).clamp(1.1, 6.0);
     let out_r = stroke_r + (h * 0.085).clamp(1.0, 3.2);
     let pad = (out_r + 2.5).ceil() as i32;
@@ -356,7 +375,7 @@ fn draw_vector_text(
 
     for ch in text.chars() {
         if matches!(ch, '★' | '☆' | '•' | '·') {
-            cursor_x += draw_unicode_symbol_fallback(canvas, cursor_x, y0 as f32, h, ttf_px_h(scale), ch, fg, outline);
+            cursor_x += draw_unicode_symbol_fallback(canvas, cursor_x, y0 as f32, h, px, ch, fg, outline);
             continue;
         }
         let adv = vector_advance(ch) * h;
@@ -439,64 +458,159 @@ pub(super) fn draw_styled_text(
         super::draw::draw_pixel_text(canvas, x0, y0, text, scale, fg, outline);
         return;
     }
-    let px_h = ttf_px_h(scale);
+    draw_styled_text_px(canvas, x0, y0, text, ttf_px_h(scale), font_style, fg, outline);
+}
+
+pub(super) fn draw_styled_text_px(
+    canvas: &mut Canvas,
+    x0: i32,
+    y0: i32,
+    text: &str,
+    px_h: f32,
+    font_style: &str,
+    fg: [u8; 3],
+    outline: [u8; 3],
+) {
+    let px = px_h.clamp(6.0, 240.0);
+    if font_style == "pixel" {
+        let sc = (px / 7.0).round().clamp(1.0, 12.0) as i32;
+        super::draw::draw_pixel_text(canvas, x0, y0, text, sc, fg, outline);
+        return;
+    }
     if let Some(ttf) = super::ttf::resolve_ttf_font(font_style) {
-        ttf.draw_text(canvas, x0, y0, text, px_h, fg, outline);
+        ttf.draw_text(canvas, x0, y0, text, px, fg, outline);
         return;
     }
     match font_style {
         "sans" | "smooth" | "nunito" | "montserrat" | "buildersans" => {
-            draw_vector_text(canvas, x0, y0, text, scale, 0.085, fg, outline);
+            draw_vector_text_px(canvas, x0, y0, text, px, 0.085, fg, outline);
         }
         _ => {
-            draw_vector_text(canvas, x0, y0, text, scale, 0.135, fg, outline);
+            draw_vector_text_px(canvas, x0, y0, text, px, 0.135, fg, outline);
         }
     }
 }
 
-/// Auto-fit text inside `max_w` (smooth proportional TTF downscaling so sibling widgets in `hstack` never collide).
-pub(super) fn draw_styled_text_fit(
+/// Word-wrap text into lines fitting within `max_w` pixels at exact font height `px_h`.
+pub(super) fn wrap_text_lines_px(text: &str, px_h: f32, font_style: &str, max_w: i32) -> Vec<String> {
+    let limit = max_w.max(24);
+    let mut wrapped: Vec<String> = Vec::new();
+    for para in text.split('\n') {
+        if para.trim().is_empty() {
+            wrapped.push(String::new());
+            continue;
+        }
+        let mut cur = String::new();
+        for word in para.split_whitespace() {
+            let cand = if cur.is_empty() {
+                word.to_string()
+            } else {
+                format!("{} {}", cur, word)
+            };
+            if !cur.is_empty() && styled_text_width_px(&cand, px_h, font_style) > limit {
+                wrapped.push(cur);
+                cur = word.to_string();
+            } else {
+                cur = cand;
+            }
+        }
+        if !cur.is_empty() {
+            wrapped.push(cur);
+        }
+    }
+    if wrapped.is_empty() {
+        wrapped.push(String::new());
+    }
+    wrapped
+}
+
+/// Truncate a single line with `...` ellipsis if it exceeds `max_w` pixels.
+pub(super) fn truncate_ellipsis_px(line: &str, px_h: f32, font_style: &str, max_w: i32) -> String {
+    let limit = max_w.max(16);
+    if styled_text_width_px(line, px_h, font_style) <= limit {
+        return line.to_string();
+    }
+    let dots = "...";
+    if styled_text_width_px(dots, px_h, font_style) >= limit {
+        return dots.to_string();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        let mut cand: String = chars[..mid].iter().collect();
+        cand.push_str(dots);
+        if styled_text_width_px(&cand, px_h, font_style) <= limit {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push_str(dots);
+    out
+}
+
+/// Auto-fit text inside `max_w` (proportional downscaling + ellipsis fallback if still wider at minimum readable size).
+pub(super) fn draw_styled_text_fit_px(
     canvas: &mut Canvas,
     box_x: i32,
     y0: i32,
     max_w: i32,
     align: &str,
     text: &str,
-    scale: i32,
+    px_h: f32,
     font_style: &str,
     fg: [u8; 3],
     outline: [u8; 3],
+    allow_shrink: bool,
 ) {
     let safe_w = max_w.max(16);
-    if font_style != "pixel" {
-        if let Some(ttf) = super::ttf::resolve_ttf_font(font_style) {
-            let base_px = ttf_px_h(scale);
-            let raw_w = ttf.measure_text(text, base_px);
-            let (eff_px, eff_w, dy) = if raw_w > safe_w {
-                let p = (base_px * (safe_w as f32 / raw_w as f32)).clamp(9.0, base_px);
-                let w = ttf.measure_text(text, p);
-                (p, w, ((base_px - p) * 0.36).round() as i32)
-            } else {
-                (base_px, raw_w, 0)
-            };
-            let lx = match align {
-                "right" => box_x + safe_w - eff_w,
-                "center" => box_x + (safe_w - eff_w) / 2,
-                _ => box_x,
-            };
-            ttf.draw_text(canvas, lx, y0 + dy, text, eff_px, fg, outline);
-            return;
-        }
+    let base_px = px_h.clamp(6.0, 240.0);
+    let raw_w = styled_text_width_px(text, base_px, font_style);
+    if raw_w <= safe_w {
+        let lx = match align {
+            "right" => box_x + safe_w - raw_w,
+            "center" => box_x + (safe_w - raw_w) / 2,
+            _ => box_x,
+        };
+        draw_styled_text_px(canvas, lx, y0, text, base_px, font_style, fg, outline);
+        return;
     }
-    let mut sc = scale.clamp(1, 6);
-    while sc > 1 && styled_text_width(text, sc, font_style) > safe_w {
-        sc -= 1;
+    if !allow_shrink {
+        let trunc = truncate_ellipsis_px(text, base_px, font_style, safe_w);
+        let tw = styled_text_width_px(&trunc, base_px, font_style);
+        let lx = match align {
+            "right" => box_x + safe_w - tw,
+            "center" => box_x + (safe_w - tw) / 2,
+            _ => box_x,
+        };
+        draw_styled_text_px(canvas, lx, y0, &trunc, base_px, font_style, fg, outline);
+        return;
     }
-    let tw = styled_text_width(text, sc, font_style);
-    let lx = match align {
-        "right" => box_x + safe_w - tw,
-        "center" => box_x + (safe_w - tw) / 2,
-        _ => box_x,
-    };
-    draw_styled_text(canvas, lx, y0, text, sc, font_style, fg, outline);
+    let min_px = if font_style == "pixel" { 7.0 } else { 9.0 };
+    let eff_px = (base_px * (safe_w as f32 / raw_w.max(1) as f32)).clamp(min_px, base_px);
+    let eff_w = styled_text_width_px(text, eff_px, font_style);
+    let dy = ((text_visual_h_px(base_px, font_style) - text_visual_h_px(eff_px, font_style)) / 2).max(0);
+    if eff_w > safe_w {
+        let trunc = truncate_ellipsis_px(text, eff_px, font_style, safe_w);
+        let tw = styled_text_width_px(&trunc, eff_px, font_style);
+        let lx = match align {
+            "right" => box_x + safe_w - tw,
+            "center" => box_x + (safe_w - tw) / 2,
+            _ => box_x,
+        };
+        draw_styled_text_px(canvas, lx, y0 + dy, &trunc, eff_px, font_style, fg, outline);
+    } else {
+        let lx = match align {
+            "right" => box_x + safe_w - eff_w,
+            "center" => box_x + (safe_w - eff_w) / 2,
+            _ => box_x,
+        };
+        draw_styled_text_px(canvas, lx, y0 + dy, text, eff_px, font_style, fg, outline);
+    }
 }

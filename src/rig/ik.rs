@@ -5,7 +5,7 @@ use crate::math::{
     mat4_from_tqs, mat4_to_quat_trans, quat_from_axis_angle, quat_from_two_vecs, quat_mul,
     quat_rotate_vec3, quat_slerp, quat_to_euler_deg, Mat4, Vec3,
 };
-use super::{IkConstraint, RigDef};
+use super::{mat4_extract_scale, BoneTrackCache, IkConstraint, RigDef, RigTopo};
 
 /// Compute default natural pole vector for a limb if none is supplied (knees bend +Z, elbows bend -Z).
 fn default_pole_for(end_bone_name: &str, root_pos: Vec3, end_pos: Vec3) -> Vec3 {
@@ -22,9 +22,9 @@ fn default_pole_for(end_bone_name: &str, root_pos: Vec3, end_pos: Vec3) -> Vec3 
 
 /// Pure analytic 2-bone IK solver operating directly on world-space joint positions & matrices.
 /// Updates `world_pose[gp_idx]`, `world_pose[mid_idx]`, `world_pose[end_idx]`, and all descendant bones!
-pub fn apply_world_two_bone_ik(
+pub(crate) fn apply_world_two_bone_ik(
     rig: &RigDef,
-    parent_indices: &[Option<usize>],
+    topo: &RigTopo,
     world_pose: &mut [Mat4],
     end_idx: usize,
     target_world: Vec3,
@@ -35,8 +35,8 @@ pub fn apply_world_two_bone_ik(
     if w <= 1e-4 {
         return;
     }
-    let Some(mid_idx) = parent_indices[end_idx] else { return; };
-    let Some(gp_idx) = parent_indices[mid_idx] else { return; };
+    let Some(mid_idx) = topo.parent_indices[end_idx] else { return; };
+    let Some(gp_idx) = topo.parent_indices[mid_idx] else { return; };
 
     let a_pos = world_pose[gp_idx].transform_point(Vec3::ZERO);
     let b_pos = world_pose[mid_idx].transform_point(Vec3::ZERO);
@@ -97,47 +97,24 @@ pub fn apply_world_two_bone_ik(
     let dq_mid = quat_slerp([0.0, 0.0, 0.0, 1.0], dq_mid_full, w);
     let mid_q_new = quat_mul(dq_mid, mid_q_after_gp);
 
-    // Apply updated matrices to gp and mid, then propagate cleanly to descendants of both gp and mid
+    // Apply updated matrices to gp and mid (preserving bone scale!), then propagate via O(1) descendant bitmasks
+    let gp_scale = mat4_extract_scale(world_pose[gp_idx]);
+    let mid_scale = mat4_extract_scale(world_pose[mid_idx]);
     let old_gp_inv = world_pose[gp_idx].inverse();
     let old_mid_inv = world_pose[mid_idx].inverse();
-    world_pose[gp_idx] = mat4_from_tqs(a_pos.to_arr(), gp_q_new, [1.0, 1.0, 1.0]);
-    world_pose[mid_idx] = mat4_from_tqs(b_pos_cur.to_arr(), mid_q_new, [1.0, 1.0, 1.0]);
+    world_pose[gp_idx] = mat4_from_tqs(a_pos.to_arr(), gp_q_new, gp_scale);
+    world_pose[mid_idx] = mat4_from_tqs(b_pos_cur.to_arr(), mid_q_new, mid_scale);
     let gp_delta = world_pose[gp_idx].mul(old_gp_inv);
     let mid_delta = world_pose[mid_idx].mul(old_mid_inv);
 
-    let n = rig.bones.len();
-    let mut is_mid_desc = vec![false; n];
-    let mut is_gp_desc = vec![false; n];
-    for _ in 0..n {
-        let mut changed = false;
-        for i in 0..n {
-            if let Some(pi) = parent_indices[i] {
-                if !is_mid_desc[i] && (pi == mid_idx || is_mid_desc[pi]) {
-                    is_mid_desc[i] = true;
-                    changed = true;
-                }
-                if !is_gp_desc[i] && i != mid_idx && (pi == gp_idx || is_gp_desc[pi]) {
-                    is_gp_desc[i] = true;
-                    changed = true;
-                }
-            }
-        }
-        if !changed { break; }
-    }
-    for i in 0..n {
-        if is_mid_desc[i] {
-            world_pose[i] = mid_delta.mul(world_pose[i]);
-        } else if is_gp_desc[i] {
-            world_pose[i] = gp_delta.mul(world_pose[i]);
-        }
-    }
+    topo.propagate_two_bone_deltas(gp_idx, mid_idx, gp_delta, mid_delta, world_pose);
 }
 
 /// Multi-bone FABRIK IK solver (3..12 bones: dragon necks, tails, tentacles, spine+arm reach).
-/// Preserves bone segment lengths, converges in 8 passes, and propagates rotations cleanly to off-chain children.
-pub fn apply_world_fabrik_ik(
+/// Preserves bone segment lengths & scales, converges in 8 passes, and propagates rotations cleanly to off-chain children.
+pub(crate) fn apply_world_fabrik_ik(
     rig: &RigDef,
-    parent_indices: &[Option<usize>],
+    topo: &RigTopo,
     world_pose: &mut [Mat4],
     end_idx: usize,
     chain_len: usize,
@@ -154,7 +131,7 @@ pub fn apply_world_fabrik_ik(
     let mut chain = vec![end_idx];
     let mut cur = end_idx;
     while chain.len() <= count {
-        if let Some(pi) = parent_indices[cur] {
+        if let Some(pi) = topo.parent_indices[cur] {
             chain.push(pi);
             cur = pi;
         } else {
@@ -162,7 +139,7 @@ pub fn apply_world_fabrik_ik(
         }
     }
     if chain.len() < 3 {
-        apply_world_two_bone_ik(rig, parent_indices, world_pose, end_idx, target_world, pole_world, weight);
+        apply_world_two_bone_ik(rig, topo, world_pose, end_idx, target_world, pole_world, weight);
         return;
     }
     chain.reverse(); // [root_idx, ..., end_idx]
@@ -208,8 +185,7 @@ pub fn apply_world_fabrik_ik(
         }
     }
 
-    // Apply solved joint rotations down the chain and propagate to descendants
-    let n = rig.bones.len();
+    // Apply solved joint rotations down the chain (preserving bone scale!) and propagate via descendant bitmasks
     for k in 0..(m - 1) {
         let bi = chain[k];
         let next_bi = chain[k + 1];
@@ -224,36 +200,20 @@ pub fn apply_world_fabrik_ik(
         let dq = quat_slerp([0.0, 0.0, 0.0, 1.0], dq_full, w);
         let (orig_q, _) = mat4_to_quat_trans(world_pose[bi]);
         let new_q = quat_mul(dq, orig_q);
+        let bi_scale = mat4_extract_scale(world_pose[bi]);
         let old_inv = world_pose[bi].inverse();
-        world_pose[bi] = mat4_from_tqs(cur_head.to_arr(), new_q, [1.0, 1.0, 1.0]);
+        world_pose[bi] = mat4_from_tqs(cur_head.to_arr(), new_q, bi_scale);
         let delta = world_pose[bi].mul(old_inv);
 
-        let mut is_desc = vec![false; n];
-        for _ in 0..n {
-            let mut changed = false;
-            for i in 0..n {
-                if is_desc[i] { continue; }
-                if let Some(pi) = parent_indices[i] {
-                    if pi == bi || is_desc[pi] {
-                        is_desc[i] = true;
-                        changed = true;
-                    }
-                }
-            }
-            if !changed { break; }
-        }
-        for i in 0..n {
-            if is_desc[i] {
-                world_pose[i] = delta.mul(world_pose[i]);
-            }
-        }
+        topo.propagate_delta(bi, delta, world_pose);
     }
 }
 
 /// Apply foot-locking / foot-pinning OR 2-bone / FABRIK IK constraint.
-pub fn apply_ik_constraint(
+pub(crate) fn apply_ik_constraint(
     rig: &RigDef,
-    parent_indices: &[Option<usize>],
+    topo: &RigTopo,
+    fk_cache: &mut BoneTrackCache<'_>,
     world_pose: &mut [Mat4],
     ik: &IkConstraint,
     animated_target: Option<[f32; 3]>,
@@ -284,7 +244,7 @@ pub fn apply_ik_constraint(
                     } else {
                         (t - step_dt * back as f32).max(0.0)
                     };
-                    let prev_fk = rig.compute_fk_only(Some(c), tb, parent_indices);
+                    let prev_fk = fk_cache.get_or_eval_fk(rig, topo, Some(c), tb);
                     let prev_p = prev_fk[end_idx].transform_point(Vec3::ZERO);
                     if prev_p.y <= stance_ceil {
                         pin_pt = prev_p;
@@ -302,16 +262,16 @@ pub fn apply_ik_constraint(
             }
         }
         if needs_ik {
-            apply_world_two_bone_ik(rig, parent_indices, world_pose, end_idx, target, ik.pole.map(Vec3::from_arr), ik.weight);
+            apply_world_two_bone_ik(rig, topo, world_pose, end_idx, target, ik.pole.map(Vec3::from_arr), ik.weight);
         }
         return;
     }
     let tgt = Vec3::from_arr(animated_target.unwrap_or(ik.target));
     let pole = ik.pole.map(Vec3::from_arr);
     if ik.chain_len >= 3 {
-        apply_world_fabrik_ik(rig, parent_indices, world_pose, end_idx, ik.chain_len, tgt, pole, ik.weight);
+        apply_world_fabrik_ik(rig, topo, world_pose, end_idx, ik.chain_len, tgt, pole, ik.weight);
     } else {
-        apply_world_two_bone_ik(rig, parent_indices, world_pose, end_idx, tgt, pole, ik.weight);
+        apply_world_two_bone_ik(rig, topo, world_pose, end_idx, tgt, pole, ik.weight);
     }
 }
 
@@ -328,11 +288,7 @@ pub fn solve_two_bone_ik_pole(
     let mid_idx = rig.bone_index(&parent_name).ok_or("parent bone not found")?;
     let gp_idx = rig.bones[mid_idx].parent.as_deref().and_then(|n| rig.bone_index(n));
 
-    let parent_indices: Vec<Option<usize>> = rig
-        .bones
-        .iter()
-        .map(|b| b.parent.as_deref().and_then(|pn| rig.bone_index(pn)))
-        .collect();
+    let (topo, _) = RigTopo::build(rig);
 
     // Compute current rest+pose world matrices (no clip)
     let (base_world_pose, _, _) = rig.compute_pose_matrices(None, 0.0);
@@ -347,7 +303,7 @@ pub fn solve_two_bone_ik_pole(
         for _ in 0..4 {
             world_pose = base_world_pose.clone();
             let head_target = target_v - tip_offset;
-            apply_world_two_bone_ik(rig, &parent_indices, &mut world_pose, end_idx, head_target, pole.map(Vec3::from_arr), 1.0);
+            apply_world_two_bone_ik(rig, &topo, &mut world_pose, end_idx, head_target, pole.map(Vec3::from_arr), 1.0);
             let new_tip_offset = world_pose[end_idx].transform_point(end_tail_local) - world_pose[end_idx].transform_point(Vec3::ZERO);
             if (new_tip_offset - tip_offset).len() < 1e-4 {
                 break;
@@ -355,7 +311,7 @@ pub fn solve_two_bone_ik_pole(
             tip_offset = new_tip_offset;
         }
         // Extract updated local Euler rotations for gp and mid back into rig.bones
-        let gp_parent_inv = parent_indices[gp].map(|pi| world_pose[pi].inverse()).unwrap_or_else(Mat4::identity);
+        let gp_parent_inv = topo.parent_indices[gp].map(|pi| world_pose[pi].inverse()).unwrap_or_else(Mat4::identity);
         let gp_local = gp_parent_inv.mul(world_pose[gp]);
         let (gq, _) = mat4_to_quat_trans(gp_local);
         rig.bones[gp].rot = quat_to_euler_deg(gq);
@@ -384,9 +340,8 @@ pub fn solve_two_bone_ik(rig: &mut RigDef, end_bone_name: &str, target: [f32; 3]
 }
 
 /// Aim a bone's forward axis (+Z or bone head->tail) smoothly toward `target_world`, clamped to `max_deg`.
-pub fn apply_world_look_at(
-    rig: &RigDef,
-    parent_indices: &[Option<usize>],
+pub(crate) fn apply_world_look_at(
+    topo: &RigTopo,
     world_pose: &mut [Mat4],
     bone_idx: usize,
     target_world: Vec3,
@@ -419,28 +374,10 @@ pub fn apply_world_look_at(
     let dq = quat_from_axis_angle(axis, clamped_ang);
     let new_q = quat_mul(dq, cur_q);
 
+    let bi_scale = mat4_extract_scale(world_pose[bone_idx]);
     let old_inv = world_pose[bone_idx].inverse();
-    world_pose[bone_idx] = mat4_from_tqs(origin.to_arr(), new_q, [1.0, 1.0, 1.0]);
+    world_pose[bone_idx] = mat4_from_tqs(origin.to_arr(), new_q, bi_scale);
     let delta = world_pose[bone_idx].mul(old_inv);
 
-    let n = rig.bones.len();
-    let mut is_desc = vec![false; n];
-    for _ in 0..n {
-        let mut changed = false;
-        for i in 0..n {
-            if is_desc[i] { continue; }
-            if let Some(pi) = parent_indices[i] {
-                if pi == bone_idx || is_desc[pi] {
-                    is_desc[i] = true;
-                    changed = true;
-                }
-            }
-        }
-        if !changed { break; }
-    }
-    for i in 0..n {
-        if is_desc[i] {
-            world_pose[i] = delta.mul(world_pose[i]);
-        }
-    }
+    topo.propagate_delta(bone_idx, delta, world_pose);
 }

@@ -1,8 +1,7 @@
 use std::f32::consts::{PI, TAU};
-use std::sync::Mutex;
-use std::thread;
 
 use crate::math::{lerp_f32, Vec3};
+use crate::pool::{parallel_for_chunks_mut, pool_threads};
 use crate::textures::encode_png;
 use super::bvh::Bvh;
 use super::denoise::denoise_atrous_demod;
@@ -80,8 +79,9 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let show_floor = p.show_floor; let scene_has_emissive = p.scene_has_emissive; let alpha_mode = p.alpha;
     let bvh = p.bvh; let mats = p.mats; let mat_trans_ref = p.mat_transparent; let lights = p.lights; let fog_opt = p.fog; let env_params = p.env_params;
 
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
+    let threads = pool_threads();
     let tile_rows = 4usize;
+    let has_transparent = mat_trans_ref.iter().any(|&t| t);
 
     let mut hdr = vec![[0.0f32; 3]; w * h];
     let mut alpha_buf = if alpha_mode { vec![0.0f32; w * h] } else { Vec::new() };
@@ -109,17 +109,12 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
         let ec = em_iter.as_mut().and_then(|it| it.next());
         tile_list.push((i * tile_rows, hc, ac, ec, ga, gn, gz));
     }
-    let tiles = Mutex::new(tile_list);
-    let tiles_ref = &tiles;
 
-    thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(move || {
-                while let Some((start_y, hdr_c, mut a_c_opt, mut em_c_opt, ga_c, gn_c, gz_c)) =
-                    tiles_ref.lock().ok().and_then(|mut v| v.pop())
-                {
-                    let band_h = hdr_c.len() / w;
-                    for ly in 0..band_h {
+    parallel_for_chunks_mut(&mut tile_list, 1, |_, slot| {
+        let (start_y, hdr_c, a_c_opt, em_c_opt, ga_c, gn_c, gz_c) = &mut slot[0];
+        let start_y = *start_y;
+        let band_h = hdr_c.len() / w;
+        for ly in 0..band_h {
                         let py = start_y + ly;
                         for px in 0..w {
                             let mut rng = Rng(((py * 73856093) ^ (px * 19349663) ^ 0x9e3779b9) as u32);
@@ -197,7 +192,16 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                             let (ldir, max_d, atten) = sample_pt_light(l, hp, l_weight, &mut rng);
                                             if atten <= 1e-4 { continue; }
                                             let ndl = n.dot(ldir).max(0.0);
-                                            if ndl > 0.0 && !bvh_ref.occluded_alpha_aware(hp + n * 0.002, ldir, max_d, mat_trans_ref) {
+                                            let occluded = if ndl > 0.0 {
+                                                if has_transparent {
+                                                    bvh_ref.occluded_alpha_aware(hp + n * 0.002, ldir, max_d, mat_trans_ref)
+                                                } else {
+                                                    bvh_ref.occluded_opaque(hp + n * 0.002, ldir, max_d)
+                                                }
+                                            } else {
+                                                true
+                                            };
+                                            if ndl > 0.0 && !occluded {
                                                 let k = atten * ndl / PI;
                                                 for c in 0..3 { rad[c] += throughput[c] * floor_col[c] * l.col[c] * k; }
                                             }
@@ -336,7 +340,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                         if let Some(ref em_map) = tm.emissive {
                                             px_em = srgb_to_lin([em_map[i] as f32 * INV255, em_map[i + 1] as f32 * INV255, em_map[i + 2] as f32 * INV255]);
                                         }
-                                        let r_map = tm.roughness[i] as f32 * INV255;
+                                        let r_map = tm.roughness_at(i >> 2);
                                         let r_blend = if mat.rough < 0.06 { r_map * (mat.rough / 0.06) } else { r_map };
                                         rough = (mat.rough * 0.65 + r_blend * 0.35).clamp(0.008, 1.0);
                                         if mat.bump_scale > 0.01 {
@@ -453,7 +457,12 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     let lcol = l.col;
                                     let ndl_raw = n.dot(ldir);
                                     if ndl_raw > 0.0 {
-                                        if !bvh_ref.occluded_alpha_aware(hp + gn * 0.0025, ldir, max_d, mat_trans_ref) {
+                                        let occluded = if has_transparent {
+                                            bvh_ref.occluded_alpha_aware(hp + gn * 0.0025, ldir, max_d, mat_trans_ref)
+                                        } else {
+                                            bvh_ref.occluded_opaque(hp + gn * 0.0025, ldir, max_d)
+                                        };
+                                        if !occluded {
                                             let half = (ldir + view_d).norm();
                                             let ndh = n.dot(half).max(0.0);
                                             let hdv = half.dot(view_d).max(0.0);
@@ -529,7 +538,13 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     for c in 0..3 { throughput[c] /= surv; }
                                 }
                             }
-                            for c in 0..3 { acc[c] += rad[c].min(10.0); }
+                            let lum = rad[0] * 0.2126 + rad[1] * 0.7152 + rad[2] * 0.0722;
+                            if lum.is_finite() {
+                                let scale = if lum > 12.0 { 12.0 / lum } else { 1.0 };
+                                acc[0] += rad[0] * scale;
+                                acc[1] += rad[1] * scale;
+                                acc[2] += rad[2] * scale;
+                            }
                             if s == 3 && sky_misses == 4 && dof_aperture <= 0.0005 { break; }
                         }
 
@@ -556,10 +571,10 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                             }
                         }
                         hdr_c[idx] = out_rgb;
-                        if let Some(ref mut a_c) = a_c_opt {
+                        if let Some(a_c) = a_c_opt.as_deref_mut() {
                             a_c[idx] = geo_hits as f32 * inv_s;
                         }
-                        if let Some(ref mut em_c) = em_c_opt {
+                        if let Some(em_c) = em_c_opt.as_deref_mut() {
                             em_c[idx] = [em_acc[0] * inv_s, em_acc[1] * inv_s, em_acc[2] * inv_s];
                         }
                         ga_c[idx] = if alb_hits > 0.0 {
@@ -569,50 +584,70 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                         gz_c[idx] = first_z;
                     }
                 }
-            }
-            });
-        }
     });
 
     // Albedo-Demodulated Edge-Preserving Denoiser -> keeps 100% razor-sharp texture detail!
     denoise_atrous_demod(&mut hdr, &guide_alb, &guide_n, &guide_z, w, h);
 
-    // Smooth Emissive Bloom (skipped entirely when scene has zero emissive pixels!)
+    // Parallel Smooth Emissive Bloom (skipped entirely when scene has zero emissive pixels!)
     let bw = (w / 4).max(16);
     let bh = (h / 4).max(16);
     let has_bloom = scene_has_emissive && em_buf.iter().any(|e| e[0] > 0.01 || e[1] > 0.01 || e[2] > 0.01);
     let mut bright = if has_bloom { vec![[0.0f32; 3]; bw * bh] } else { Vec::new() };
     if has_bloom {
-        for by in 0..bh {
-            let sy = (by * h / bh).min(h - 1);
-            for bx in 0..bw {
-                let sx = (bx * w / bw).min(w - 1);
-                bright[by * bw + bx] = em_buf[sy * w + sx];
+        let em_ref = &em_buf;
+        let b_rows_per = (bh + threads - 1) / threads;
+        parallel_for_chunks_mut(&mut bright, b_rows_per * bw, |bi, chunk| {
+            let start_y = bi * b_rows_per;
+            let band_h = chunk.len() / bw;
+            for ly in 0..band_h {
+                let by = start_y + ly;
+                let sy = (by * h / bh).min(h - 1);
+                let lrow = ly * bw;
+                for bx in 0..bw {
+                    let sx = (bx * w / bw).min(w - 1);
+                    chunk[lrow + bx] = em_ref[sy * w + sx];
+                }
             }
-        }
+        });
         let mut tmp = vec![[0.0f32; 3]; bw * bh];
         let wts = [0.12f32, 0.22, 0.32, 0.22, 0.12];
         for _ in 0..2 {
-            for y in 0..bh {
-                for x in 0..bw {
-                    let mut a = [0.0f32; 3];
-                    for (k, &wt) in wts.iter().enumerate() {
-                        let c = bright[y * bw + (x as i32 + k as i32 - 2).clamp(0, bw as i32 - 1) as usize];
-                        a[0] += c[0] * wt; a[1] += c[1] * wt; a[2] += c[2] * wt;
+            let bright_src: &[[f32; 3]] = &bright;
+            parallel_for_chunks_mut(&mut tmp, b_rows_per * bw, |bi, t_chunk| {
+                let start_y = bi * b_rows_per;
+                let band_h = t_chunk.len() / bw;
+                for ly in 0..band_h {
+                    let y = start_y + ly;
+                    let row = y * bw;
+                    let lrow = ly * bw;
+                    for x in 0..bw {
+                        let mut a = [0.0f32; 3];
+                        for (k, &wt) in wts.iter().enumerate() {
+                            let c = bright_src[row + (x as i32 + k as i32 - 2).clamp(0, bw as i32 - 1) as usize];
+                            a[0] += c[0] * wt; a[1] += c[1] * wt; a[2] += c[2] * wt;
+                        }
+                        t_chunk[lrow + x] = a;
                     }
-                    tmp[y * bw + x] = a;
                 }
-            }
-            for y in 0..bh {
-                for x in 0..bw {
-                    let mut a = [0.0f32; 3];
-                    for (k, &wt) in wts.iter().enumerate() {
-                        let c = tmp[(y as i32 + k as i32 - 2).clamp(0, bh as i32 - 1) as usize * bw + x];
-                        a[0] += c[0] * wt; a[1] += c[1] * wt; a[2] += c[2] * wt;
+            });
+            let tmp_src: &[[f32; 3]] = &tmp;
+            parallel_for_chunks_mut(&mut bright, b_rows_per * bw, |bi, b_chunk| {
+                let start_y = bi * b_rows_per;
+                let band_h = b_chunk.len() / bw;
+                for ly in 0..band_h {
+                    let y = start_y + ly;
+                    let lrow = ly * bw;
+                    for x in 0..bw {
+                        let mut a = [0.0f32; 3];
+                        for (k, &wt) in wts.iter().enumerate() {
+                            let c = tmp_src[(y as i32 + k as i32 - 2).clamp(0, bh as i32 - 1) as usize * bw + x];
+                            a[0] += c[0] * wt; a[1] += c[1] * wt; a[2] += c[2] * wt;
+                        }
+                        b_chunk[lrow + x] = a;
                     }
-                    bright[y * bw + x] = a;
                 }
-            }
+            });
         }
     }
 
@@ -623,62 +658,56 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let bright_ref = &bright;
     let mut fb = vec![0u8; w * h * 4];
     let rows_per = (h + threads - 1) / threads;
-    thread::scope(|scope| {
-        let mut y0_row = 0usize;
-        for chunk in fb.chunks_mut(rows_per * w * 4) {
-            let start_y = y0_row;
-            let band_h = chunk.len() / (w * 4);
-            y0_row += band_h;
-            scope.spawn(move || {
-                let inv_h = 1.0 / h as f32;
-                let inv_w = 1.0 / w as f32;
-                for ly in 0..band_h {
-                    let y = start_y + ly;
-                    let ny = y as f32 * inv_h * 2.0 - 1.0;
-                    let ny2 = ny * ny;
-                    let (y0, y1, ty) = if has_bloom {
-                        let fy = (y as f32 * inv_h) * (bh - 1) as f32;
-                        let y0 = fy.floor() as usize;
-                        (y0, (y0 + 1).min(bh - 1), fy - y0 as f32)
-                    } else { (0, 0, 0.0) };
-                    for x in 0..w {
-                        let nx = x as f32 * inv_w * 2.0 - 1.0;
-                        let vig = 1.0 - (nx * nx + ny2) * 0.05;
-                        let p = hdr_ref[y * w + x];
-                        let (r, g, b) = if has_bloom {
-                            let fx = (x as f32 * inv_w) * (bw - 1) as f32;
-                            let x0 = fx.floor() as usize;
-                            let x1 = (x0 + 1).min(bw - 1);
-                            let tx = fx - x0 as f32;
-                            let c00 = bright_ref[y0 * bw + x0]; let c10 = bright_ref[y0 * bw + x1];
-                            let c01 = bright_ref[y1 * bw + x0]; let c11 = bright_ref[y1 * bw + x1];
-                            let br = lerp_f32(lerp_f32(c00[0], c10[0], tx), lerp_f32(c01[0], c11[0], tx), ty);
-                            let bg = lerp_f32(lerp_f32(c00[1], c10[1], tx), lerp_f32(c01[1], c11[1], tx), ty);
-                            let bb = lerp_f32(lerp_f32(c00[2], c10[2], tx), lerp_f32(c01[2], c11[2], tx), ty);
-                            ((p[0] + br * 0.75) * vig, (p[1] + bg * 0.75) * vig, (p[2] + bb * 0.75) * vig)
-                        } else {
-                            (p[0] * vig, p[1] * vig, p[2] * vig)
-                        };
-                        let p4 = (ly * w + x) * 4;
-                        if alpha_mode {
-                            let a = alpha_ref[y * w + x].clamp(0.0, 1.0);
-                            if a <= 0.002 {
-                                chunk[p4] = 0; chunk[p4 + 1] = 0; chunk[p4 + 2] = 0; chunk[p4 + 3] = 0;
-                            } else {
-                                chunk[p4] = lut[(aces(r) * 1024.0) as usize];
-                                chunk[p4 + 1] = lut[(aces(g) * 1024.0) as usize];
-                                chunk[p4 + 2] = lut[(aces(b) * 1024.0) as usize];
-                                chunk[p4 + 3] = (a * 255.0).round() as u8;
-                            }
-                        } else {
-                            chunk[p4] = lut[(aces(r) * 1024.0) as usize];
-                            chunk[p4 + 1] = lut[(aces(g) * 1024.0) as usize];
-                            chunk[p4 + 2] = lut[(aces(b) * 1024.0) as usize];
-                            chunk[p4 + 3] = 255;
-                        }
+    parallel_for_chunks_mut(&mut fb, rows_per * w * 4, |bi, chunk| {
+        let start_y = bi * rows_per;
+        let band_h = chunk.len() / (w * 4);
+        let inv_h = 1.0 / h as f32;
+        let inv_w = 1.0 / w as f32;
+        for ly in 0..band_h {
+            let y = start_y + ly;
+            let ny = y as f32 * inv_h * 2.0 - 1.0;
+            let ny2 = ny * ny;
+            let (y0, y1, ty) = if has_bloom {
+                let fy = (y as f32 * inv_h) * (bh - 1) as f32;
+                let y0 = fy.floor() as usize;
+                (y0, (y0 + 1).min(bh - 1), fy - y0 as f32)
+            } else { (0, 0, 0.0) };
+            for x in 0..w {
+                let nx = x as f32 * inv_w * 2.0 - 1.0;
+                let vig = 1.0 - (nx * nx + ny2) * 0.05;
+                let p = hdr_ref[y * w + x];
+                let (r, g, b) = if has_bloom {
+                    let fx = (x as f32 * inv_w) * (bw - 1) as f32;
+                    let x0 = fx.floor() as usize;
+                    let x1 = (x0 + 1).min(bw - 1);
+                    let tx = fx - x0 as f32;
+                    let c00 = bright_ref[y0 * bw + x0]; let c10 = bright_ref[y0 * bw + x1];
+                    let c01 = bright_ref[y1 * bw + x0]; let c11 = bright_ref[y1 * bw + x1];
+                    let br = lerp_f32(lerp_f32(c00[0], c10[0], tx), lerp_f32(c01[0], c11[0], tx), ty);
+                    let bg = lerp_f32(lerp_f32(c00[1], c10[1], tx), lerp_f32(c01[1], c11[1], tx), ty);
+                    let bb = lerp_f32(lerp_f32(c00[2], c10[2], tx), lerp_f32(c01[2], c11[2], tx), ty);
+                    ((p[0] + br * 0.75) * vig, (p[1] + bg * 0.75) * vig, (p[2] + bb * 0.75) * vig)
+                } else {
+                    (p[0] * vig, p[1] * vig, p[2] * vig)
+                };
+                let p4 = (ly * w + x) * 4;
+                if alpha_mode {
+                    let a = alpha_ref[y * w + x].clamp(0.0, 1.0);
+                    if a <= 0.002 {
+                        chunk[p4] = 0; chunk[p4 + 1] = 0; chunk[p4 + 2] = 0; chunk[p4 + 3] = 0;
+                    } else {
+                        chunk[p4] = lut[(aces(r) * 1024.0) as usize];
+                        chunk[p4 + 1] = lut[(aces(g) * 1024.0) as usize];
+                        chunk[p4 + 2] = lut[(aces(b) * 1024.0) as usize];
+                        chunk[p4 + 3] = (a * 255.0).round() as u8;
                     }
+                } else {
+                    chunk[p4] = lut[(aces(r) * 1024.0) as usize];
+                    chunk[p4 + 1] = lut[(aces(g) * 1024.0) as usize];
+                    chunk[p4 + 2] = lut[(aces(b) * 1024.0) as usize];
+                    chunk[p4 + 3] = 255;
                 }
-            });
+            }
         }
     });
     encode_png(w as u32, h as u32, &fb)

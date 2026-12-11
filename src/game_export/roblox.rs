@@ -7,7 +7,7 @@ use crate::mesh::{
 use crate::scene::SceneEngine;
 use crate::textures::{encode_png, hex_to_rgb_f32};
 use crate::vfx::render_vfx_flipbook_maps;
-use super::roblox_anim::{build_keyframe_sequence_item, build_keyframe_sequence_rbxmx};
+use super::roblox_anim::{build_keyframe_sequence_item_scaled, build_keyframe_sequence_rbxmx_scaled};
 use super::{safe_name, xml_escape, GameExportOptions};
 
 fn luau_field_key(raw: &str) -> String {
@@ -29,6 +29,7 @@ pub fn build_roblox_pack_ex(engine: &SceneEngine, asset_name: &str, opts: &GameE
     let name = safe_name(asset_name);
     let mut zip = ZipBuilder::new();
     let pbr_res = opts.pbr_res.clamp(256, 2048);
+    let u_scale = engine.studs_scale();
 
     // 1. Roblox-validated GLB (<= 18k tris/mesh, outward signed_volume, Smart UV >=55% pack) + OBJ fallback
     let glb = export_glb_ex(engine, &GlbExportOptions { target_engine: "roblox".into(), lod_ratio: 1.0, max_tris: 18000, embed_textures: true });
@@ -96,7 +97,7 @@ pub fn build_roblox_pack_ex(engine: &SceneEngine, asset_name: &str, opts: &GameE
     for sk in &engine.state.sockets {
         luau.push_str(&format!(
             "\t{} = {{ Position = Vector3.new({:.3}, {:.3}, {:.3}), Parent = {:?} }},\n",
-            luau_field_key(&sk.id), sk.pos[0] * 3.57, sk.pos[1] * 3.57, sk.pos[2] * 3.57, sk.parent.as_deref().unwrap_or("Root")
+            luau_field_key(&sk.id), sk.pos[0] * u_scale, sk.pos[1] * u_scale, sk.pos[2] * u_scale, sk.parent.as_deref().unwrap_or("Root")
         ));
     }
     luau.push_str("}\n\nMeshForgeAsset.AnimEvents = {\n");
@@ -169,7 +170,7 @@ return MeshForgeAsset
       </Properties>
 "#,
     );
-    // Attachments for Sockets (1m -> ~3.57 Roblox studs)
+    // Attachments for Sockets (scaled by engine.studs_scale())
     for sk in &engine.state.sockets {
         rbx.push_str(&format!(
             r#"      <Item class="Attachment">
@@ -179,7 +180,7 @@ return MeshForgeAsset
         </Properties>
       </Item>
 "#,
-            xml_escape(&sk.id), sk.pos[0] * 3.57, sk.pos[1] * 3.57, sk.pos[2] * 3.57
+            xml_escape(&sk.id), sk.pos[0] * u_scale, sk.pos[1] * u_scale, sk.pos[2] * u_scale
         ));
     }
     // Pre-configured Flipbook ParticleEmitters for every VFX stack!
@@ -212,8 +213,8 @@ return MeshForgeAsset
     for em in &engine.state.emitters {
         let c1 = hex_to_rgb_f32(&em.c1);
         let c2 = hex_to_rgb_f32(&em.c2);
-        let s0 = (em.size_start * 3.57).clamp(0.05, 10.0);
-        let s1 = (em.size_end * 3.57).clamp(0.02, 10.0);
+        let s0 = (em.size_start * u_scale).clamp(0.05, 10.0);
+        let s1 = (em.size_end * u_scale).clamp(0.02, 10.0);
         rbx.push_str(&format!(
             r#"      <Item class="ParticleEmitter">
         <Properties>
@@ -235,10 +236,10 @@ return MeshForgeAsset
             br = em.intensity,
             rate = if em.interval > 0.001 { 0 } else { (em.count / 2).max(4) },
             spread = em.spread_deg * 0.5,
-            spd = em.speed * 3.57,
+            spd = em.speed * u_scale,
             life = em.lifetime,
             s0 = s0, s1 = s1,
-            grav = em.gravity * 3.57,
+            grav = em.gravity * u_scale,
             r1 = c1[0], g1 = c1[1], b1 = c1[2],
             r2 = c2[0], g2 = c2[1], b2 = c2[2]
         ));
@@ -267,9 +268,9 @@ return MeshForgeAsset
             let a0_ref = format!("RBX_A0_{}", beam_idx);
             let a1_ref = format!("RBX_A1_{}", beam_idx);
             beam_idx += 1;
-            let px = obj.pos[0] * 3.57;
-            let py = obj.pos[1] * 3.57;
-            let pz = obj.pos[2] * 3.57;
+            let px = obj.pos[0] * u_scale;
+            let py = obj.pos[1] * u_scale;
+            let pz = obj.pos[2] * u_scale;
             rbx.push_str(&format!(
                 r#"      <Item class="Attachment" referent="{a0}">
         <Properties>
@@ -312,9 +313,9 @@ return MeshForgeAsset
             rbx.push_str("    <Item class=\"Model\">\n      <Properties><string name=\"Name\">AnimSaves</string></Properties>\n");
             let fps = engine.state.timeline.fps.clamp(12.0, 60.0);
             for (cname, clip) in &engine.state.clips {
-                let item_xml = build_keyframe_sequence_item(first_rig, clip, fps, "      ");
+                let item_xml = build_keyframe_sequence_item_scaled(first_rig, clip, fps, "      ", u_scale);
                 rbx.push_str(&item_xml);
-                let standalone = build_keyframe_sequence_rbxmx(first_rig, clip, fps);
+                let standalone = build_keyframe_sequence_rbxmx_scaled(first_rig, clip, fps, u_scale);
                 zip.add_text(format!("Animations/{}.rbxmx", safe_name(cname)), standalone);
             }
             rbx.push_str("    </Item>\n");

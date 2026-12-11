@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::textures::hex_to_rgb_f32;
-use super::roblox_runtime::UI_ANIMATOR_LUAU;
+use super::roblox_runtime::build_ui_animator_luau;
 use super::roblox_script::{
     build_rpath_rect_map, build_spatial_tree, is_modal_spec, layer_corner_scale, layer_stroke_scale,
     resolve_rpath_parent_rect, safe_ident, TreeNode,
@@ -71,10 +71,17 @@ fn emit_rbxmx_node(
 
     let mut extra_props = String::new();
     if matches!(cls, "TextButton" | "TextLabel" | "TextBox") {
-        extra_props.push_str(&format!(
-            "<string name=\"Text\">{}</string><Color3 name=\"TextColor3\">{}</Color3><bool name=\"TextScaled\">true</bool>",
-            xml_esc(&l.text), rbx_xml_c3(fg, "#ffffff")
-        ));
+        if l.font_px > 0.5 {
+            extra_props.push_str(&format!(
+                "<string name=\"Text\">{}</string><Color3 name=\"TextColor3\">{}</Color3><bool name=\"TextScaled\">false</bool><float name=\"TextSize\">{:.1}</float>",
+                xml_esc(&l.text), rbx_xml_c3(fg, "#ffffff"), l.font_px.clamp(6.0, 240.0)
+            ));
+        } else {
+            extra_props.push_str(&format!(
+                "<string name=\"Text\">{}</string><Color3 name=\"TextColor3\">{}</Color3><bool name=\"TextScaled\">true</bool>",
+                xml_esc(&l.text), rbx_xml_c3(fg, "#ffffff")
+            ));
+        }
     }
     if cls == "ScrollingFrame" {
         extra_props.push_str("<UDim2 name=\"CanvasSize\"><XS>0</XS><XO>0</XO><YS>0</YS><YO>0</YO></UDim2><token name=\"AutomaticCanvasSize\">2</token>");
@@ -91,7 +98,7 @@ fn emit_rbxmx_node(
             xml_esc(live_rbx), scale_tok
         ));
     }
-    if matches!(cls, "TextButton" | "ScrollingFrame") || l.kind == "bar" || l.kind == "minimap" {
+    if l.clip_children || matches!(cls, "TextButton" | "ScrollingFrame") || l.kind == "bar" || l.kind == "minimap" {
         extra_props.push_str("<bool name=\"ClipsDescendants\">true</bool>");
     }
 
@@ -112,7 +119,7 @@ fn emit_rbxmx_node(
         act = if is_active { "true" } else { "false" },
         z = node.layer_idx + 1, tp = extra_props,
     ));
-    if matches!(cls, "TextButton" | "TextLabel" | "TextBox") {
+    if matches!(cls, "TextButton" | "TextLabel" | "TextBox") && l.font_px <= 0.5 {
         out.push_str(&format!(
             "{ind}  <Item class=\"UITextSizeConstraint\"><Properties><int name=\"MinTextSize\">8</int><int name=\"MaxTextSize\">48</int></Properties></Item>\n",
             ind = indent
@@ -212,6 +219,6 @@ pub(super) fn build_roblox_ui_rbxmx_with_options(
         rt = root_trans,
         constraints = modal_constraints,
         children = children,
-        anim = UI_ANIMATOR_LUAU.replace("]]>", "]]]]><![CDATA[>"),
+        anim = build_ui_animator_luau(spec).replace("]]>", "]]]]><![CDATA[>"),
     )
 }

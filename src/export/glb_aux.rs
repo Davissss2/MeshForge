@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::math::{euler_deg_to_quat, Mat4};
 use crate::scene::{MaterialDef, SceneEngine};
@@ -15,6 +15,7 @@ pub(super) fn build_glb_materials(
     images_json: &mut Vec<Value>,
     textures_json: &mut Vec<Value>,
     materials_json: &mut Vec<Value>,
+    extensions_used: &mut BTreeSet<&'static str>,
 ) -> HashMap<String, usize> {
     let mut mat_index_map: HashMap<String, usize> = HashMap::new();
     let cur_t = engine.state.timeline.time;
@@ -43,19 +44,56 @@ pub(super) fn build_glb_materials(
         });
 
         let mut mat_obj = json!({ "name": mat.id, "doubleSided": true });
+        let mut mat_exts = serde_json::Map::new();
         if mat.opacity < 0.99 || mat.blend != "opaque" || mat.vfx.is_some() || mat.transmission > 0.01 {
             mat_obj["alphaMode"] = json!("BLEND");
         }
         if mat.transmission > 0.01 {
-            mat_obj["extensions"] = json!({
-                "KHR_materials_transmission": { "transmissionFactor": mat.transmission },
-                "KHR_materials_ior": { "ior": mat.ior }
-            });
+            mat_exts.insert("KHR_materials_transmission".into(), json!({ "transmissionFactor": mat.transmission }));
+            mat_exts.insert("KHR_materials_ior".into(), json!({ "ior": mat.ior }));
+            extensions_used.insert("KHR_materials_transmission");
+            extensions_used.insert("KHR_materials_ior");
         }
-        if mat.emissive_intensity > 0.01 {
+        if mat.clearcoat > 0.01 {
+            mat_exts.insert(
+                "KHR_materials_clearcoat".into(),
+                json!({
+                    "clearcoatFactor": mat.clearcoat.clamp(0.0, 1.0),
+                    "clearcoatRoughnessFactor": (mat.roughness * 0.25).clamp(0.03, 0.4)
+                }),
+            );
+            extensions_used.insert("KHR_materials_clearcoat");
+        }
+        if mat.shade.eq_ignore_ascii_case("unlit") {
+            mat_exts.insert("KHR_materials_unlit".into(), json!({}));
+            extensions_used.insert("KHR_materials_unlit");
+        }
+        if mat.emissive_intensity > 1.01 {
+            mat_obj["emissiveFactor"] = json!([em[0], em[1], em[2]]);
+            mat_exts.insert(
+                "KHR_materials_emissive_strength".into(),
+                json!({ "emissiveStrength": mat.emissive_intensity }),
+            );
+            extensions_used.insert("KHR_materials_emissive_strength");
+        } else if mat.emissive_intensity > 0.01 {
             let s = mat.emissive_intensity.min(1.0);
             mat_obj["emissiveFactor"] = json!([em[0] * s, em[1] * s, em[2] * s]);
         }
+
+        let has_uv_xform = (mat.uv_scale[0] - 1.0).abs() > 1e-4 || (mat.uv_scale[1] - 1.0).abs() > 1e-4;
+        let mut make_tex_info = |tex_idx: usize, extra_scale: Option<f32>| -> Value {
+            let mut info = json!({ "index": tex_idx });
+            if let Some(sc) = extra_scale {
+                info["scale"] = json!(sc);
+            }
+            if has_uv_xform {
+                info["extensions"] = json!({
+                    "KHR_texture_transform": { "scale": [mat.uv_scale[0], mat.uv_scale[1]] }
+                });
+                extensions_used.insert("KHR_texture_transform");
+            }
+            info
+        };
 
         if opts.embed_textures {
             if let Some(ref vid) = mat.vfx {
@@ -71,9 +109,9 @@ pub(super) fn build_glb_materials(
                     let tex_v = textures_json.len();
                     textures_json.push(json!({ "source": img_v }));
                     pbr["baseColorFactor"] = json!([1.0, 1.0, 1.0, 1.0]);
-                    pbr["baseColorTexture"] = json!({ "index": tex_v });
+                    pbr["baseColorTexture"] = make_tex_info(tex_v, None);
                     mat_obj["emissiveFactor"] = json!([1.0, 1.0, 1.0]);
-                    mat_obj["emissiveTexture"] = json!({ "index": tex_v });
+                    mat_obj["emissiveTexture"] = make_tex_info(tex_v, None);
                 }
             } else if let Some(ref recipe) = mat.texture {
                 let png_albedo = get_cached_texture_png(recipe, "albedo");
@@ -91,7 +129,7 @@ pub(super) fn build_glb_materials(
                 }
                 textures_json.push(tex_obj);
                 pbr["baseColorFactor"] = json!([1.0, 1.0, 1.0, mat.opacity]);
-                pbr["baseColorTexture"] = json!({ "index": tex_a });
+                pbr["baseColorTexture"] = make_tex_info(tex_a, None);
 
                 let maps = crate::textures::get_cached_texture_maps(recipe);
                 if maps.emissive.is_some() {
@@ -108,7 +146,7 @@ pub(super) fn build_glb_materials(
                     if recipe.nearest { em_tex_obj["sampler"] = json!(0); }
                     textures_json.push(em_tex_obj);
                     mat_obj["emissiveFactor"] = json!([1.0, 1.0, 1.0]);
-                    mat_obj["emissiveTexture"] = json!({ "index": tex_e });
+                    mat_obj["emissiveTexture"] = make_tex_info(tex_e, None);
                 }
 
                 // Embed glTF metallicRoughnessTexture (G=Roughness, B=Metallic) so PBR roughness maps survive export!
@@ -117,7 +155,7 @@ pub(super) fn build_glb_materials(
                     let m_u8 = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
                     let mut mr_rgba = vec![255u8; n_px * 4];
                     for pi in 0..n_px {
-                        let rv = maps.roughness.get(pi * 4).copied().unwrap_or((mat.roughness * 255.0) as u8);
+                        let rv = maps.roughness_u8(pi);
                         mr_rgba[pi * 4] = 255;     // R = AO
                         mr_rgba[pi * 4 + 1] = rv;  // G = Roughness
                         mr_rgba[pi * 4 + 2] = m_u8;// B = Metallic
@@ -135,7 +173,7 @@ pub(super) fn build_glb_materials(
                     textures_json.push(json!({ "source": img_mr }));
                     pbr["metallicFactor"] = json!(1.0);
                     pbr["roughnessFactor"] = json!(1.0);
-                    pbr["metallicRoughnessTexture"] = json!({ "index": tex_mr });
+                    pbr["metallicRoughnessTexture"] = make_tex_info(tex_mr, None);
                 }
 
                 if recipe.bump > 0.01 {
@@ -149,11 +187,14 @@ pub(super) fn build_glb_materials(
                     images_json.push(json!({ "bufferView": bv_n, "mimeType": "image/png" }));
                     let tex_n = textures_json.len();
                     textures_json.push(json!({ "source": img_n }));
-                    mat_obj["normalTexture"] = json!({ "index": tex_n, "scale": recipe.bump.min(2.0) });
+                    mat_obj["normalTexture"] = make_tex_info(tex_n, Some(recipe.bump.min(2.0)));
                 }
             }
         }
 
+        if !mat_exts.is_empty() {
+            mat_obj["extensions"] = Value::Object(mat_exts);
+        }
         mat_obj["pbrMetallicRoughness"] = pbr;
         materials_json.push(mat_obj);
     }

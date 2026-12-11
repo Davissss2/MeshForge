@@ -2,16 +2,41 @@ use serde_json::json;
 
 use crate::export::{export_glb_ex, GlbExportOptions};
 use crate::lod::{generate_orm_png, ZipBuilder};
+use crate::math::Mat4;
+use crate::mesh::{bake_mesh_ao_rgba, ensure_outward_winding, smart_uv_unwrap};
 use crate::scene::SceneEngine;
-use crate::textures::get_cached_texture_png;
+use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32};
 use crate::vfx::render_vfx_flipbook_maps;
-use super::{bake_terrain_maps, collect_instanced_groups, gd_escape, safe_name};
+use super::{bake_terrain_maps, collect_instanced_groups, gd_escape, safe_name, GameExportOptions};
 use super::shaders::{generate_godot_vfx_shader, generate_unreal_vfx_hlsl};
 
+fn godot_transform3d(pos: [f32; 3], rot_deg: [f32; 3]) -> String {
+    let m = Mat4::from_trs(pos, rot_deg, [1.0, 1.0, 1.0]).m;
+    format!(
+        "Transform3D({:.4}, {:.4}, {:.4}, {:.4}, {:.4}, {:.4}, {:.4}, {:.4}, {:.4}, {:.4}, {:.4}, {:.4})",
+        m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10], pos[0], pos[1], pos[2]
+    )
+}
+
+fn godot_socket_parent(engine: &SceneEngine, parent_opt: Option<&str>) -> String {
+    if let Some(p) = parent_opt {
+        if !p.contains(':') && engine.state.objects.iter().any(|o| o.id == p) {
+            return format!("Model/{}", safe_name(p));
+        }
+    }
+    ".".into()
+}
+
 // --- BUILD GODOT 4 PACK ---
+#[allow(dead_code)]
 pub fn build_godot_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
+    build_godot_pack_ex(engine, asset_name, &GameExportOptions::roblox_default())
+}
+
+pub fn build_godot_pack_ex(engine: &SceneEngine, asset_name: &str, opts: &GameExportOptions) -> ZipBuilder {
     let name = safe_name(asset_name);
     let mut zip = ZipBuilder::new();
+    let pbr_res = opts.pbr_res.clamp(256, 2048);
 
     // 1. Primary GLB with Godot 4 collision suffixes (-col/-convcol/-colonly/-navmesh), skins, anims, morphs & sockets
     let glb0 = export_glb_ex(engine, &GlbExportOptions { target_engine: "godot".into(), lod_ratio: 1.0, max_tris: 0, embed_textures: true });
@@ -33,14 +58,30 @@ pub fn build_godot_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
         zip.add_bytes(format!("vfx/{}_motion_4x4.png", sname), mot);
     }
 
-    // 3. Packed ORM + Albedo + Normal PBR textures for Godot StandardMaterial3D
+    // 3. Packed ORM + Albedo + Normal (+ optional baked AO) PBR textures for Godot StandardMaterial3D
+    if opts.bake_ao {
+        let mut by_mat: std::collections::HashMap<String, crate::mesh::Mesh> = std::collections::HashMap::new();
+        for (o, m, wm) in engine.build_all_meshes() {
+            if o.is_ref || m.positions.is_empty() { continue; }
+            let mut world_m = (*m).clone();
+            world_m.transform(wm);
+            ensure_outward_winding(&mut world_m);
+            by_mat.entry(o.material.clone()).or_default().merge(&world_m);
+        }
+        for (mid, mut combined) in by_mat {
+            smart_uv_unwrap(&mut combined, 66.0, 0.008);
+            let ao = bake_mesh_ao_rgba(&combined, pbr_res);
+            zip.add_bytes(format!("textures/{}_ao.png", safe_name(&mid)), encode_png(pbr_res, pbr_res, &ao));
+        }
+    }
     for (mid, mat) in &engine.state.materials {
         if mid == "default" && mat.texture.is_none() { continue; }
         let mname = safe_name(mid);
-        zip.add_bytes(format!("textures/{}_orm.png", mname), generate_orm_png(mat, 512));
+        zip.add_bytes(format!("textures/{}_orm.png", mname), generate_orm_png(mat, pbr_res));
         if let Some(ref rec) = mat.texture {
-            zip.add_bytes(format!("textures/{}_albedo.png", mname), (*get_cached_texture_png(rec, "albedo")).clone());
-            zip.add_bytes(format!("textures/{}_normal.png", mname), (*get_cached_texture_png(rec, "normal")).clone());
+            let maps = generate_texture_maps_min_res(rec, pbr_res);
+            zip.add_bytes(format!("textures/{}_albedo.png", mname), encode_png(maps.width, maps.height, &maps.albedo));
+            zip.add_bytes(format!("textures/{}_normal.png", mname), encode_png(maps.width, maps.height, &maps.normal));
         }
     }
 
@@ -58,22 +99,53 @@ pub fn build_godot_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
     gd.push_str("}\n");
     zip.add_text(format!("{}_controller.gd", name), gd);
 
-    // 5. Ready-to-open Godot 4 Scene `.tscn`
+    // 5. Ready-to-open Godot 4 Scene `.tscn` (with socket rot/parent + render-ready GPUParticles3D sub-resources)
+    let load_steps = 3 + engine.state.emitters.len() * 3;
     let mut tscn = format!(
-        "[gd_scene load_steps=3 format=3]\n\n[ext_resource type=\"PackedScene\" path=\"./{name}.glb\" id=\"1_model\"]\n[ext_resource type=\"Script\" path=\"./{name}_controller.gd\" id=\"2_script\"]\n\n[node name=\"{name}\" type=\"Node3D\"]\nscript = ExtResource(\"2_script\")\n\n[node name=\"Model\" parent=\".\" instance=ExtResource(\"1_model\")]\n",
-        name = name
+        "[gd_scene load_steps={load_steps} format=3]\n\n[ext_resource type=\"PackedScene\" path=\"./{name}.glb\" id=\"1_model\"]\n[ext_resource type=\"Script\" path=\"./{name}_controller.gd\" id=\"2_script\"]\n",
+        load_steps = load_steps, name = name
     );
-    for sk in &engine.state.sockets {
+    for (ei, em) in engine.state.emitters.iter().enumerate() {
+        let c1 = hex_to_rgb_f32(&em.c1);
+        let blend_mode = if em.blend == "alpha" { 0 } else { 1 };
+        let sz = em.size_start.max(0.05);
         tscn.push_str(&format!(
-            "\n[node name=\"{id}\" type=\"Marker3D\" parent=\".\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, {x:.4}, {y:.4}, {z:.4})\n",
-            id = safe_name(&sk.id), x = sk.pos[0], y = sk.pos[1], z = sk.pos[2]
+            "\n[sub_resource type=\"StandardMaterial3D\" id=\"StandardMaterial3D_em{ei}\"]\ntransparency = 1\nblend_mode = {blend_mode}\nshading_mode = 0\nvertex_color_use_as_albedo = true\nbillboard_mode = 3\n\n[sub_resource type=\"QuadMesh\" id=\"QuadMesh_em{ei}\"]\nmaterial = SubResource(\"StandardMaterial3D_em{ei}\")\nsize = Vector2({sz:.3}, {sz:.3})\n\n[sub_resource type=\"ParticleProcessMaterial\" id=\"ParticleProcessMaterial_em{ei}\"]\ndirection = Vector3(0, 1, 0)\nspread = {spr:.2}\ninitial_velocity_min = {vmin:.3}\ninitial_velocity_max = {vmax:.3}\ngravity = Vector3(0, {grav:.3}, 0)\nscale_min = {smin:.3}\nscale_max = {smax:.3}\ncolor = Color({r:.3}, {g:.3}, {b:.3}, 1)\n",
+            ei = ei,
+            blend_mode = blend_mode,
+            sz = sz,
+            spr = (em.spread_deg * 0.5).clamp(0.0, 180.0),
+            vmin = (em.speed * 0.7).max(0.0),
+            vmax = em.speed.max(0.05),
+            grav = em.gravity,
+            smin = (em.size_end / sz).clamp(0.05, 4.0).min(1.0),
+            smax = (em.size_end / sz).clamp(0.05, 4.0).max(1.0),
+            r = c1[0], g = c1[1], b = c1[2],
         ));
     }
-    for em in &engine.state.emitters {
+    tscn.push_str(&format!(
+        "\n[node name=\"{name}\" type=\"Node3D\"]\nscript = ExtResource(\"2_script\")\n\n[node name=\"Model\" parent=\".\" instance=ExtResource(\"1_model\")]\n",
+        name = name
+    ));
+    for sk in &engine.state.sockets {
+        let par = godot_socket_parent(engine, sk.parent.as_deref());
+        let xform = godot_transform3d(sk.pos, sk.rot);
         tscn.push_str(&format!(
-            "\n[node name=\"Particles_{id}\" type=\"GPUParticles3D\" parent=\".\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, {x:.4}, {y:.4}, {z:.4})\namount = {cnt}\nlifetime = {life:.2}\none_shot = {oneshot}\n",
-            id = safe_name(&em.id), x = em.pos[0], y = em.pos[1], z = em.pos[2], cnt = em.count, life = em.lifetime,
-            oneshot = if em.interval > 0.001 { "true" } else { "false" }
+            "\n[node name=\"{id}\" type=\"Marker3D\" parent=\"{par}\"]\ntransform = {xform}\n",
+            id = safe_name(&sk.id), par = par, xform = xform
+        ));
+        if let Some(ref sp) = sk.parent {
+            if sp.contains(':') {
+                tscn.push_str(&format!("metadata/bone_parent = \"{}\"\n", gd_escape(sp)));
+            }
+        }
+    }
+    for (ei, em) in engine.state.emitters.iter().enumerate() {
+        let par = godot_socket_parent(engine, em.parent.as_deref());
+        tscn.push_str(&format!(
+            "\n[node name=\"Particles_{id}\" type=\"GPUParticles3D\" parent=\"{par}\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, {x:.4}, {y:.4}, {z:.4})\namount = {cnt}\nlifetime = {life:.2}\none_shot = {oneshot}\nprocess_material = SubResource(\"ParticleProcessMaterial_em{ei}\")\ndraw_pass_1 = SubResource(\"QuadMesh_em{ei}\")\n",
+            id = safe_name(&em.id), par = par, x = em.pos[0], y = em.pos[1], z = em.pos[2], cnt = em.count.max(1), life = em.lifetime.max(0.05),
+            oneshot = if em.interval > 0.001 { "true" } else { "false" }, ei = ei
         ));
     }
     zip.add_text(format!("{}.tscn", name), tscn);
@@ -99,9 +171,15 @@ pub fn build_godot_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
 }
 
 // --- BUILD UNREAL ENGINE 5 PACK ---
+#[allow(dead_code)]
 pub fn build_unreal_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
+    build_unreal_pack_ex(engine, asset_name, &GameExportOptions::roblox_default())
+}
+
+pub fn build_unreal_pack_ex(engine: &SceneEngine, asset_name: &str, opts: &GameExportOptions) -> ZipBuilder {
     let name = safe_name(asset_name);
     let mut zip = ZipBuilder::new();
+    let pbr_res = opts.pbr_res.clamp(256, 2048);
 
     // 1. Primary GLB with UE5 UBX_/UCX_/USP_ collision proxies, skins, anims, morphs & sockets
     let glb0 = export_glb_ex(engine, &GlbExportOptions { target_engine: "unreal".into(), lod_ratio: 1.0, max_tris: 0, embed_textures: true });
@@ -121,14 +199,30 @@ pub fn build_unreal_pack(engine: &SceneEngine, asset_name: &str) -> ZipBuilder {
         zip.add_bytes(format!("Textures/T_{}_Motion_4x4.png", sname), mot);
     }
 
-    // 3. UE5 T_*_D / T_*_N / T_*_ORM Packed Textures
+    // 3. UE5 T_*_D / T_*_N / T_*_ORM (+ optional T_*_AO) Packed Textures
+    if opts.bake_ao {
+        let mut by_mat: std::collections::HashMap<String, crate::mesh::Mesh> = std::collections::HashMap::new();
+        for (o, m, wm) in engine.build_all_meshes() {
+            if o.is_ref || m.positions.is_empty() { continue; }
+            let mut world_m = (*m).clone();
+            world_m.transform(wm);
+            ensure_outward_winding(&mut world_m);
+            by_mat.entry(o.material.clone()).or_default().merge(&world_m);
+        }
+        for (mid, mut combined) in by_mat {
+            smart_uv_unwrap(&mut combined, 66.0, 0.008);
+            let ao = bake_mesh_ao_rgba(&combined, pbr_res);
+            zip.add_bytes(format!("Textures/T_{}_AO.png", safe_name(&mid)), encode_png(pbr_res, pbr_res, &ao));
+        }
+    }
     for (mid, mat) in &engine.state.materials {
         if mid == "default" && mat.texture.is_none() { continue; }
         let mname = safe_name(mid);
-        zip.add_bytes(format!("Textures/T_{}_ORM.png", mname), generate_orm_png(mat, 512));
+        zip.add_bytes(format!("Textures/T_{}_ORM.png", mname), generate_orm_png(mat, pbr_res));
         if let Some(ref rec) = mat.texture {
-            zip.add_bytes(format!("Textures/T_{}_D.png", mname), (*get_cached_texture_png(rec, "albedo")).clone());
-            zip.add_bytes(format!("Textures/T_{}_N.png", mname), (*get_cached_texture_png(rec, "normal")).clone());
+            let maps = generate_texture_maps_min_res(rec, pbr_res);
+            zip.add_bytes(format!("Textures/T_{}_D.png", mname), encode_png(maps.width, maps.height, &maps.albedo));
+            zip.add_bytes(format!("Textures/T_{}_N.png", mname), encode_png(maps.width, maps.height, &maps.normal));
         }
     }
 

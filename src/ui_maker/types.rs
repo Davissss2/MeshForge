@@ -572,6 +572,18 @@ impl UiLayer {
             font_px: 0.0,
         }
     }
+
+    /// Effective font height in pixels: honors exact `font_px > 0`, otherwise falls back to `font_scale`.
+    #[inline]
+    pub fn effective_font_px(&self) -> f32 {
+        if self.font_px > 0.5 {
+            self.font_px.clamp(6.0, 240.0)
+        } else if self.font_style == "pixel" {
+            (self.font_scale.clamp(1, 6) * 7) as f32
+        } else {
+            super::font::ttf_px_h(self.font_scale.clamp(1, 6) as i32)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -666,7 +678,9 @@ impl UiGridSpec {
             l.h = (l.h as f32 * sy).round().max(12.0) as i32;
             l.radius_px = (l.radius_px as f32 * s_min).round() as u32;
             l.skew_px = (l.skew_px as f32 * sx).round() as i32;
-            if l.font_scale > 0 {
+            if l.font_px > 0.5 {
+                l.font_px = (l.font_px * s_min).clamp(8.0, 240.0);
+            } else if l.font_scale > 0 {
                 l.font_scale = ((l.font_scale as f32 * s_min).round() as u32).clamp(1, 6);
             }
         }

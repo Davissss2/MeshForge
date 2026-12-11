@@ -10,7 +10,6 @@ pub use pixel_png::{crc32, encode_png};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
 
 use crate::math::{clamp01, lerp_f32};
 use patterns::{eval_pattern, TexPattern};
@@ -176,6 +175,29 @@ pub struct TextureMaps {
     pub nearest: bool,
 }
 
+impl TextureMaps {
+    #[inline]
+    pub fn roughness_u8(&self, px_idx: usize) -> u8 {
+        self.roughness.get(px_idx).copied().unwrap_or(128)
+    }
+
+    #[inline]
+    pub fn roughness_at(&self, px_idx: usize) -> f32 {
+        self.roughness_u8(px_idx) as f32 / 255.0
+    }
+
+    pub fn roughness_rgba_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.roughness.len() * 4);
+        for &v in &self.roughness {
+            out.push(v);
+            out.push(v);
+            out.push(v);
+            out.push(255);
+        }
+        out
+    }
+}
+
 struct ByteLruCache<V> {
     map: HashMap<String, (Arc<V>, usize, u64)>,
     total_bytes: usize,
@@ -244,7 +266,8 @@ pub fn get_cached_texture_maps(recipe: &TextureRecipe) -> Arc<TextureMaps> {
     }
     let built = Arc::new(generate_texture_maps_uncached(recipe));
     let bytes = built.albedo.len() + built.roughness.len() + built.normal.len()
-        + built.emissive.as_ref().map(|e| e.len()).unwrap_or(0);
+        + built.emissive.as_ref().map(|e| e.len()).unwrap_or(0)
+        + std::mem::size_of::<TextureMaps>();
     if let Ok(mut guard) = cache.lock() {
         guard.insert(key, Arc::clone(&built), bytes);
     }
@@ -263,9 +286,13 @@ pub fn get_cached_texture_png(recipe: &TextureRecipe, map_kind: &str) -> Arc<Vec
         }
     }
     let maps = get_cached_texture_maps(recipe);
-    let buf = match map_kind {
+    let rough_rgba;
+    let buf: &[u8] = match map_kind {
         "normal" => &maps.normal,
-        "roughness" => &maps.roughness,
+        "roughness" => {
+            rough_rgba = maps.roughness_rgba_bytes();
+            &rough_rgba
+        }
         "emissive" => maps.emissive.as_deref().unwrap_or(&maps.albedo),
         _ => &maps.albedo,
     };
@@ -288,12 +315,33 @@ pub fn generate_texture_maps_min_res(recipe: &TextureRecipe, min_res: u32) -> Ar
 
 
 
+#[derive(Clone, Copy)]
+struct SyncMutPtr<T>(*mut T);
+unsafe impl<T: Send> Send for SyncMutPtr<T> {}
+unsafe impl<T: Send> Sync for SyncMutPtr<T> {}
+impl<T> SyncMutPtr<T> {
+    #[inline]
+    fn ptr(self) -> *mut T { self.0 }
+}
+
+fn normalize_roughness_r8(mut maps: TextureMaps) -> TextureMaps {
+    let px_cnt = (maps.width as usize).saturating_mul(maps.height as usize);
+    if maps.roughness.len() == px_cnt * 4 {
+        let mut r8 = Vec::with_capacity(px_cnt);
+        for c in maps.roughness.chunks_exact(4) {
+            r8.push(c[0]);
+        }
+        maps.roughness = r8;
+    }
+    maps
+}
+
 fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     if recipe.kind == "px" {
-        return generate_pixel_art_maps(&recipe.data);
+        return normalize_roughness_r8(generate_pixel_art_maps(&recipe.data));
     }
     if recipe.kind == "img" {
-        return img_tex::load_external_image_maps(recipe);
+        return normalize_roughness_r8(img_tex::load_external_image_maps(recipe));
     }
     let size = recipe.res.clamp(16, 2048) as usize;
     let c1 = hex_to_rgb(&recipe.c1);
@@ -301,62 +349,68 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     let scale = recipe.scale.max(1.0);
     let seed = recipe.seed;
     let kind = TexPattern::from_str(recipe.kind.as_str());
+    let is_wood = matches!(kind, TexPattern::Wood);
+    let (dark_c, light_c) = {
+        let l1 = 0.299 * c1[0] as f32 + 0.587 * c1[1] as f32 + 0.114 * c1[2] as f32;
+        let l2 = 0.299 * c2[0] as f32 + 0.587 * c2[1] as f32 + 0.114 * c2[2] as f32;
+        if l1 <= l2 { (c1, c2) } else { (c2, c1) }
+    };
 
     let mut albedo = vec![0u8; size * size * 4];
-    let mut roughness = vec![0u8; size * size * 4];
+    let mut roughness = vec![0u8; size * size];
     let mut height_map = vec![0.5f32; size * size];
 
-    // Multithreaded generation for crisp 1K/2K maps in milliseconds!
-    let threads = if size >= 512 {
-        thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8)
-    } else {
-        1
-    };
-    let rows_per = (size + threads - 1) / threads;
+    let alb_ptr = SyncMutPtr(albedo.as_mut_ptr());
+    let rgh_ptr = SyncMutPtr(roughness.as_mut_ptr());
+    let hm_ptr = SyncMutPtr(height_map.as_mut_ptr());
+    let inv_size = 1.0 / size as f32;
 
-    thread::scope(|scope| {
-        let mut y0 = 0usize;
-        for ((alb_c, rgh_c), h_c) in albedo
-            .chunks_mut(rows_per * size * 4)
-            .zip(roughness.chunks_mut(rows_per * size * 4))
-            .zip(height_map.chunks_mut(rows_per * size))
-        {
-            let start_y = y0;
-            let band_h = h_c.len() / size;
-            y0 += band_h;
-            scope.spawn(move || {
-                for ly in 0..band_h {
-                    let v = (start_y + ly) as f32 / size as f32;
-                    for x in 0..size {
-                        let u = x as f32 / size as f32;
-                        let (t, h, rough) = eval_pattern(kind, u, v, scale, seed);
-                        let lidx = ly * size + x;
-                        h_c[lidx] = h;
-                        let p4 = lidx * 4;
-                        if matches!(kind, TexPattern::Wood) {
-                            let l1 = 0.299 * c1[0] as f32 + 0.587 * c1[1] as f32 + 0.114 * c1[2] as f32;
-                            let l2 = 0.299 * c2[0] as f32 + 0.587 * c2[1] as f32 + 0.114 * c2[2] as f32;
-                            let (dark_c, light_c) = if l1 <= l2 { (c1, c2) } else { (c2, c1) };
-                            // Real crevice AO in recessed plank V-grooves so joints are always dark
-                            let ao = 0.24 + 0.76 * clamp01((h - 0.03) / 0.30);
-                            alb_c[p4] = (lerp_f32(dark_c[0] as f32, light_c[0] as f32, t) * ao).round().clamp(0.0, 255.0) as u8;
-                            alb_c[p4 + 1] = (lerp_f32(dark_c[1] as f32, light_c[1] as f32, t) * ao).round().clamp(0.0, 255.0) as u8;
-                            alb_c[p4 + 2] = (lerp_f32(dark_c[2] as f32, light_c[2] as f32, t) * ao).round().clamp(0.0, 255.0) as u8;
-                            alb_c[p4 + 3] = 255;
-                        } else {
-                            alb_c[p4] = lerp_f32(c1[0] as f32, c2[0] as f32, t).round() as u8;
-                            alb_c[p4 + 1] = lerp_f32(c1[1] as f32, c2[1] as f32, t).round() as u8;
-                            alb_c[p4 + 2] = lerp_f32(c1[2] as f32, c2[2] as f32, t).round() as u8;
-                            alb_c[p4 + 3] = 255;
-                        }
-
-                        let rv = (clamp01(rough) * 255.0).round() as u8;
-                        rgh_c[p4] = rv; rgh_c[p4 + 1] = rv; rgh_c[p4 + 2] = rv; rgh_c[p4 + 3] = 255;
-                    }
+    let eval_rows = |y0: usize, y1: usize| {
+        let alb_base = alb_ptr.ptr();
+        let rgh_base = rgh_ptr.ptr();
+        let hm_base = hm_ptr.ptr();
+        for y in y0..y1 {
+            let v = y as f32 * inv_size;
+            let row = y * size;
+            for x in 0..size {
+                let u = x as f32 * inv_size;
+                let (t, h, rough) = eval_pattern(kind, u, v, scale, seed);
+                let idx = row + x;
+                let p4 = idx * 4;
+                let (r, g, b) = if is_wood {
+                    // Real crevice AO in recessed plank V-grooves so joints are always dark
+                    let ao = 0.24 + 0.76 * clamp01((h - 0.03) / 0.30);
+                    (
+                        (lerp_f32(dark_c[0] as f32, light_c[0] as f32, t) * ao).round().clamp(0.0, 255.0) as u8,
+                        (lerp_f32(dark_c[1] as f32, light_c[1] as f32, t) * ao).round().clamp(0.0, 255.0) as u8,
+                        (lerp_f32(dark_c[2] as f32, light_c[2] as f32, t) * ao).round().clamp(0.0, 255.0) as u8,
+                    )
+                } else {
+                    (
+                        lerp_f32(c1[0] as f32, c2[0] as f32, t).round() as u8,
+                        lerp_f32(c1[1] as f32, c2[1] as f32, t).round() as u8,
+                        lerp_f32(c1[2] as f32, c2[2] as f32, t).round() as u8,
+                    )
+                };
+                let rv = (clamp01(rough) * 255.0).round() as u8;
+                // SAFETY: Each (y0..y1) chunk covers a strictly disjoint set of rows.
+                unsafe {
+                    *hm_base.add(idx) = h;
+                    *rgh_base.add(idx) = rv;
+                    *alb_base.add(p4) = r;
+                    *alb_base.add(p4 + 1) = g;
+                    *alb_base.add(p4 + 2) = b;
+                    *alb_base.add(p4 + 3) = 255;
                 }
-            });
+            }
         }
-    });
+    };
+
+    if size >= 256 {
+        crate::pool::parallel_chunks(size, 16, eval_rows);
+    } else {
+        eval_rows(0, size);
+    }
 
     // Resolution-normalized Sobel Normal Map (skip Sobel entirely when bump <= 0)
     let mut normal = vec![0u8; size * size * 4];
@@ -367,45 +421,46 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
         }
     } else {
         let hm_ref = &height_map;
-        thread::scope(|scope| {
-            let mut y0 = 0usize;
-            for norm_c in normal.chunks_mut(rows_per * size * 4) {
-                let start_y = y0;
-                let band_h = norm_c.len() / (size * 4);
-                y0 += band_h;
-                scope.spawn(move || {
-                    for ly in 0..band_h {
-                        let y = start_y + ly;
-                        let ym = if y == 0 { size - 1 } else { y - 1 };
-                        let yp = if y + 1 == size { 0 } else { y + 1 };
-                        let r_m = ym * size;
-                        let r_c = y * size;
-                        let r_p = yp * size;
-                        for x in 0..size {
-                            let xm = if x == 0 { size - 1 } else { x - 1 };
-                            let xp = if x + 1 == size { 0 } else { x + 1 };
-                            let tl = hm_ref[r_m + xm];
-                            let tc = hm_ref[r_m + x];
-                            let tr = hm_ref[r_m + xp];
-                            let ml = hm_ref[r_c + xm];
-                            let mr = hm_ref[r_c + xp];
-                            let bl = hm_ref[r_p + xm];
-                            let bc = hm_ref[r_p + x];
-                            let br = hm_ref[r_p + xp];
+        let norm_ptr = SyncMutPtr(normal.as_mut_ptr());
+        let sobel_rows = |y0: usize, y1: usize| {
+            let norm_base = norm_ptr.ptr();
+            for y in y0..y1 {
+                let ym = if y == 0 { size - 1 } else { y - 1 };
+                let yp = if y + 1 == size { 0 } else { y + 1 };
+                let r_m = ym * size;
+                let r_c = y * size;
+                let r_p = yp * size;
+                for x in 0..size {
+                    let xm = if x == 0 { size - 1 } else { x - 1 };
+                    let xp = if x + 1 == size { 0 } else { x + 1 };
+                    let tl = hm_ref[r_m + xm];
+                    let tc = hm_ref[r_m + x];
+                    let tr = hm_ref[r_m + xp];
+                    let ml = hm_ref[r_c + xm];
+                    let mr = hm_ref[r_c + xp];
+                    let bl = hm_ref[r_p + xm];
+                    let bc = hm_ref[r_p + x];
+                    let br = hm_ref[r_p + xp];
 
-                            let dx = (tr + 2.0 * mr + br - (tl + 2.0 * ml + bl)) * strength;
-                            let dy = (bl + 2.0 * bc + br - (tl + 2.0 * tc + tr)) * strength;
-                            let inv = 1.0 / (dx * dx + dy * dy + 1.0).sqrt();
-                            let p4 = (ly * size + x) * 4;
-                            norm_c[p4] = ((-dx * inv * 0.5 + 0.5) * 255.0).round() as u8;
-                            norm_c[p4 + 1] = ((-dy * inv * 0.5 + 0.5) * 255.0).round() as u8;
-                            norm_c[p4 + 2] = ((inv * 0.5 + 0.5) * 255.0).round() as u8;
-                            norm_c[p4 + 3] = 255;
-                        }
+                    let dx = (tr + 2.0 * mr + br - (tl + 2.0 * ml + bl)) * strength;
+                    let dy = (bl + 2.0 * bc + br - (tl + 2.0 * tc + tr)) * strength;
+                    let inv = 1.0 / (dx * dx + dy * dy + 1.0).sqrt();
+                    let p4 = (r_c + x) * 4;
+                    // SAFETY: Each (y0..y1) chunk writes strictly disjoint rows of `normal`.
+                    unsafe {
+                        *norm_base.add(p4) = ((-dx * inv * 0.5 + 0.5) * 255.0).round() as u8;
+                        *norm_base.add(p4 + 1) = ((-dy * inv * 0.5 + 0.5) * 255.0).round() as u8;
+                        *norm_base.add(p4 + 2) = ((inv * 0.5 + 0.5) * 255.0).round() as u8;
+                        *norm_base.add(p4 + 3) = 255;
                     }
-                });
+                }
             }
-        });
+        };
+        if size >= 256 {
+            crate::pool::parallel_chunks(size, 16, sobel_rows);
+        } else {
+            sobel_rows(0, size);
+        }
     }
 
     let emissive = if matches!(kind, TexPattern::VoxCube) {

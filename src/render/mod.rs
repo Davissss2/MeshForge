@@ -11,11 +11,11 @@ pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex, render_a
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
 
 use crate::math::{clamp01, Mat4, Vec3};
-use crate::mesh::create_primitive;
+use crate::mesh::{create_primitive, Mesh};
 use crate::particles::evaluate_emitter_at;
+use crate::pool::{parallel_for_chunks_mut, pool_threads};
 use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
 use crate::vfx::{evaluate_vfx_frame_cached, VfxFrame};
@@ -91,32 +91,60 @@ pub(super) struct PreparedMat {
 }
 
 
-struct PreparedWorldObj {
-    wpos: Vec<Vec3>,
-    wnrm: Vec<Vec3>,
-    uvs: Vec<[f32; 2]>,
-    vcols: Vec<[f32; 4]>,
-    indices: Vec<u32>,
-    mat_idx: usize,
-    is_fx: bool,
+pub(super) struct PreparedWorldObj {
+    pub(super) wpos: Vec<Vec3>,
+    pub(super) wnrm: Vec<Vec3>,
+    pub(super) mesh: Arc<Mesh>,
+    pub(super) mat_idx: usize,
+    pub(super) is_fx: bool,
+    pub(super) cull_mode: i8, // 0=double-sided, 1=cull CW (standard), -1=cull CCW (mirrored)
 }
 
-struct PreparedRenderScene {
-    mats: Vec<PreparedMat>,
-    lights: Vec<RenderLight>,
-    fog: Option<RenderFog>,
-    key_dir: Vec3,
-    objs: Vec<PreparedWorldObj>,
-    emitter_vfx: HashMap<String, Vec<Arc<VfxFrame>>>,
-    shadow_map: ShadowMap,
-    bmin: Vec3,
-    bmax: Vec3,
-    scenter: Vec3,
-    srad: f32,
-    floor_y: f32,
-    show_studio_floor: bool,
-    env: RenderEnv,
-    cur_t: f32,
+pub(super) struct PreparedRenderScene {
+    pub(super) mats: Vec<PreparedMat>,
+    pub(super) lights: Vec<RenderLight>,
+    pub(super) fog: Option<RenderFog>,
+    pub(super) key_dir: Vec3,
+    pub(super) objs: Vec<PreparedWorldObj>,
+    pub(super) emitter_vfx: HashMap<String, Vec<Arc<VfxFrame>>>,
+    pub(super) shadow_map: ShadowMap,
+    pub(super) bmin: Vec3,
+    pub(super) bmax: Vec3,
+    pub(super) scenter: Vec3,
+    pub(super) srad: f32,
+    pub(super) floor_y: f32,
+    pub(super) show_studio_floor: bool,
+    pub(super) env: RenderEnv,
+    pub(super) cur_t: f32,
+}
+
+pub(super) fn is_scene_static_for_turntable(engine: &SceneEngine) -> bool {
+    if !engine.state.emitters.is_empty()
+        || !engine.state.vfx_stacks.is_empty()
+        || engine.state.camera.shake.is_some()
+    {
+        return false;
+    }
+    if engine
+        .state
+        .objects
+        .iter()
+        .any(|o| o.anim.is_some() || o.kind.starts_with("vfx_"))
+    {
+        return false;
+    }
+    if engine
+        .state
+        .materials
+        .values()
+        .any(|m| m.vfx.is_some() || m.vfx_disp.abs() > 1e-4)
+    {
+        return false;
+    }
+    engine
+        .active_clip()
+        .map(|c| c.tracks.is_empty() && c.events.is_empty() && c.hitstops.is_empty())
+        .unwrap_or(true)
 }
 
 /// LRU disk/image decode cache for external `img:` VFX flipbooks & sprites (avoids re-decoding every GIF/filmstrip frame!)
@@ -256,7 +284,7 @@ pub(super) fn parse_impact_event_arg(arg: &str) -> (&str, f32) {
     (hex, dur)
 }
 
-fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usize) -> PreparedRenderScene {
+pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usize) -> PreparedRenderScene {
     let default_mat = MaterialDef::default_mat("default");
     let mut mats: Vec<PreparedMat> = Vec::with_capacity(engine.state.materials.len().max(1));
     let mut mat_map: HashMap<String, usize> = HashMap::with_capacity(engine.state.materials.len());
@@ -465,19 +493,59 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 shadow_tris.push((wpos[t[0] as usize], wpos[t[1] as usize], wpos[t[2] as usize]));
             }
         }
-        let vcols: Vec<[f32; 4]> = if mesh_arc.colors.len() == mesh_arc.positions.len() {
-            mesh_arc.colors.clone()
+        let is_open_kind = obj.kind.starts_with("vfx_")
+            || matches!(
+                obj.kind.as_str(),
+                "plane"
+                    | "floor"
+                    | "terrain"
+                    | "quad"
+                    | "disc"
+                    | "ring"
+                    | "arc"
+                    | "slash"
+                    | "dome"
+                    | "ribbon"
+                    | "ribbon_curve"
+                    | "billboard"
+                    | "cloth"
+                    | "cape"
+                    | "leaf"
+                    | "foliage"
+                    | "tree"
+                    | "panel"
+                    | "sheet"
+                    | "custom"
+                    | "import"
+                    | "obj"
+                    | "glb"
+                    | "stl"
+                    | "lathe"
+                    | "loft"
+                    | "sweep"
+                    | "profile"
+                    | "pipe"
+                    | "tube"
+            )
+            || obj
+                .mods
+                .iter()
+                .any(|m| m.starts_with("cut") || m.starts_with("slice") || m.starts_with("open"));
+        let cull_mode = if is_fx || is_open_kind || mats[mat_idx].opacity < 0.99 || mats[mat_idx].blend != 0 {
+            0i8
         } else {
-            Vec::new()
+            let det3 = wm.m[0] * (wm.m[5] * wm.m[10] - wm.m[6] * wm.m[9])
+                - wm.m[4] * (wm.m[1] * wm.m[10] - wm.m[2] * wm.m[9])
+                + wm.m[8] * (wm.m[1] * wm.m[6] - wm.m[2] * wm.m[5]);
+            if det3 > 1e-7 { 1 } else if det3 < -1e-7 { -1 } else { 0 }
         };
         objs.push(PreparedWorldObj {
             wpos,
             wnrm,
-            uvs: mesh_arc.uvs.clone(),
-            vcols,
-            indices: mesh_arc.indices.clone(),
+            mesh: mesh_arc,
             mat_idx,
             is_fx,
+            cull_mode,
         });
     }
 
@@ -643,11 +711,16 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 objs.push(PreparedWorldObj {
                     wpos,
                     wnrm,
-                    uvs,
-                    vcols: Vec::new(),
-                    indices,
+                    mesh: Arc::new(Mesh {
+                        positions: Vec::new(),
+                        normals: Vec::new(),
+                        uvs,
+                        indices,
+                        colors: Vec::new(),
+                    }),
                     mat_idx: m_idx,
                     is_fx: false,
+                    cull_mode: 1,
                 });
             }
         }
@@ -669,23 +742,15 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
     }
 }
 
-fn render_rgba_from_scene(
+pub(super) fn render_hdr_post_from_scene(
     engine: &SceneEngine,
     scene: &PreparedRenderScene,
-    width: u32,
-    height: u32,
+    rw: usize,
+    rh: usize,
     eye: Vec3,
     target: Vec3,
     fov: f32,
-    ssaa: bool,
-) -> Vec<u8> {
-    let out_w = width.clamp(64, 3840) as usize;
-    let out_h = height.clamp(64, 2160) as usize;
-    let scale = if ssaa && out_w <= 1600 { 2 } else { 1 };
-    let rw = out_w * scale;
-    let rh = out_h * scale;
-
-    let is_white_env = scene.env.is_white;
+) -> (Vec<[f32; 3]>, Vec<u8>) {
     let (mut hdr, em_buf, depth, flags) = render_hdr_from_scene(engine, scene, rw, rh, eye, target, fov);
     apply_ssao(&mut hdr, &depth, &flags, rw, rh);
     if let Some(fg) = scene.fog {
@@ -713,72 +778,96 @@ fn render_rgba_from_scene(
     if scene.env.is_icon {
         apply_icon_drop_shadow(&mut hdr, &flags, rw, rh);
     }
+    (hdr, flags)
+}
 
-    // Parallel SSAA + ACES + sRGB LUT resolve
+pub(super) fn resolve_hdr_to_rgba(
+    hdr: &[[f32; 3]],
+    flags: &[u8],
+    out_w: usize,
+    out_h: usize,
+    scale: usize,
+    is_white_env: bool,
+) -> Vec<u8> {
+    let rw = out_w * scale;
     let lut = srgb_lut();
-    let hdr_ref = &hdr;
-    let flags_ref = &flags;
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
+    let threads = pool_threads();
     let rows_per = (out_h + threads - 1) / threads;
     let mut fb = vec![0u8; out_w * out_h * 4];
-    thread::scope(|scope| {
-        let mut y0_row = 0usize;
-        for chunk in fb.chunks_mut(rows_per * out_w * 4) {
-            let start_y = y0_row;
-            let band_h = chunk.len() / (out_w * 4);
-            y0_row += band_h;
-            scope.spawn(move || {
-                let inv_h = 1.0 / out_h as f32;
-                let inv_w = 1.0 / out_w as f32;
-                let total_s = (scale * scale) as f32;
-                let inv_s = 1.0 / total_s;
-                let half_samples = scale * scale;
-                for ly in 0..band_h {
-                    let y = start_y + ly;
-                    let ny = y as f32 * inv_h * 2.0 - 1.0;
-                    let ny2 = ny * ny;
-                    for x in 0..out_w {
-                        let nx = x as f32 * inv_w * 2.0 - 1.0;
-                        let vig = if is_white_env { 1.0 } else { 1.0 - (nx * nx + ny2) * 0.06 };
-                        let mut avg = [0.0f32; 3];
-                        let mut direct_cnt = 0usize;
-                        for sy in 0..scale {
-                            let srow = (y * scale + sy) * rw + x * scale;
-                            for sx in 0..scale {
-                                let sidx = srow + sx;
-                                let p = hdr_ref[sidx];
-                                let fl = flags_ref[sidx];
-                                if (fl & 1) != 0 || (is_white_env && (fl & 2) == 0) {
-                                    direct_cnt += 1;
-                                }
-                                avg[0] += p[0]; avg[1] += p[1]; avg[2] += p[2];
-                            }
+    parallel_for_chunks_mut(&mut fb, rows_per * out_w * 4, |bi, chunk| {
+        let start_y = bi * rows_per;
+        let band_h = chunk.len() / (out_w * 4);
+        let inv_h = 1.0 / out_h as f32;
+        let inv_w = 1.0 / out_w as f32;
+        let total_s = (scale * scale) as f32;
+        let inv_s = 1.0 / total_s;
+        let half_samples = scale * scale;
+        for ly in 0..band_h {
+            let y = start_y + ly;
+            let ny = y as f32 * inv_h * 2.0 - 1.0;
+            let ny2 = ny * ny;
+            for x in 0..out_w {
+                let nx = x as f32 * inv_w * 2.0 - 1.0;
+                let vig = if is_white_env { 1.0 } else { 1.0 - (nx * nx + ny2) * 0.06 };
+                let mut avg = [0.0f32; 3];
+                let mut direct_cnt = 0usize;
+                for sy in 0..scale {
+                    let srow = (y * scale + sy) * rw + x * scale;
+                    for sx in 0..scale {
+                        let sidx = srow + sx;
+                        let p = hdr[sidx];
+                        let fl = flags[sidx];
+                        if (fl & 1) != 0 || (is_white_env && (fl & 2) == 0) {
+                            direct_cnt += 1;
                         }
-                        let p4 = (ly * out_w + x) * 4;
-                        // Interleaved Gradient Noise (IGN) +/-0.5 LSB dither eliminates 8-bit concentric bloom banding in dark voids!
-                        let ign = (52.9829189f32 * (0.06711056f32 * x as f32 + 0.00583715f32 * y as f32).fract()).fract() - 0.5;
-                        let to_u8 = |lin: f32| -> u8 {
-                            let c = lin.clamp(0.0, 1.0);
-                            let s = if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
-                            (s * 255.0 + ign + 0.5).clamp(0.0, 255.0) as u8
-                        };
-                        if direct_cnt * 2 >= half_samples {
-                            chunk[p4] = lut[(clamp01(avg[0] * inv_s) * 1024.0) as usize];
-                            chunk[p4 + 1] = lut[(clamp01(avg[1] * inv_s) * 1024.0) as usize];
-                            chunk[p4 + 2] = lut[(clamp01(avg[2] * inv_s) * 1024.0) as usize];
-                        } else {
-                            let k = vig * inv_s * 1.08;
-                            chunk[p4] = to_u8(aces_tonemap(avg[0] * k));
-                            chunk[p4 + 1] = to_u8(aces_tonemap(avg[1] * k));
-                            chunk[p4 + 2] = to_u8(aces_tonemap(avg[2] * k));
-                        }
-                        chunk[p4 + 3] = 255;
+                        avg[0] += p[0]; avg[1] += p[1]; avg[2] += p[2];
                     }
                 }
-            });
+                let p4 = (ly * out_w + x) * 4;
+                // Interleaved Gradient Noise (IGN) +/-0.5 LSB dither via srgb_lut() interpolation (0 powf!)
+                let ign = (52.9829189f32 * (0.06711056f32 * x as f32 + 0.00583715f32 * y as f32).fract()).fract() - 0.5;
+                let to_u8 = |lin: f32| -> u8 {
+                    let f = clamp01(lin) * 1024.0;
+                    let i0 = (f as usize).min(1023);
+                    let frac = f - i0 as f32;
+                    let v = lut[i0] as f32 + (lut[i0 + 1] as f32 - lut[i0] as f32) * frac;
+                    (v + ign + 0.5).clamp(0.0, 255.0) as u8
+                };
+                if direct_cnt * 2 >= half_samples {
+                    chunk[p4] = lut[(clamp01(avg[0] * inv_s) * 1024.0) as usize];
+                    chunk[p4 + 1] = lut[(clamp01(avg[1] * inv_s) * 1024.0) as usize];
+                    chunk[p4 + 2] = lut[(clamp01(avg[2] * inv_s) * 1024.0) as usize];
+                } else {
+                    let k = vig * inv_s * 1.08;
+                    chunk[p4] = to_u8(aces_tonemap(avg[0] * k));
+                    chunk[p4 + 1] = to_u8(aces_tonemap(avg[1] * k));
+                    chunk[p4 + 2] = to_u8(aces_tonemap(avg[2] * k));
+                }
+                chunk[p4 + 3] = 255;
+            }
         }
     });
     fb
+}
+
+pub(super) fn render_rgba_from_scene(
+    engine: &SceneEngine,
+    scene: &PreparedRenderScene,
+    width: u32,
+    height: u32,
+    eye: Vec3,
+    target: Vec3,
+    fov: f32,
+    ssaa: bool,
+) -> Vec<u8> {
+    let out_w = width.clamp(64, 3840) as usize;
+    let out_h = height.clamp(64, 2160) as usize;
+    let scale = if ssaa && out_w <= 1600 { 2 } else { 1 };
+    let rw = out_w * scale;
+    let rh = out_h * scale;
+
+    let (hdr, flags) = render_hdr_post_from_scene(engine, scene, rw, rh, eye, target, fov);
+    resolve_hdr_to_rgba(&hdr, &flags, out_w, out_h, scale, scene.env.is_white)
 }
 
 #[allow(dead_code)]
@@ -830,7 +919,7 @@ pub fn render_png_ex(engine: &SceneEngine, width: u32, height: u32, min_tex_res:
     encode_png(w, h, &rgba)
 }
 
-/// Sub-frame temporal motion blur accumulation (averages `sub_samples` across shutter window `[t - shutter_dt, t]`).
+/// Sub-frame temporal motion blur accumulation in linear HDR `f32` (averages `sub_samples` across shutter window `[t - shutter_dt, t]`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_rgba_motion_blur_cam(
     snap: &mut SceneEngine,
@@ -847,8 +936,13 @@ pub fn render_rgba_motion_blur_cam(
     shadow_res: usize,
 ) -> Vec<u8> {
     let samples = sub_samples.clamp(2, 6);
-    let n_px = (width as usize) * (height as usize) * 4;
-    let mut acc = vec![0u32; n_px];
+    let out_w = width.clamp(64, 3840) as usize;
+    let out_h = height.clamp(64, 2160) as usize;
+    let n_px = out_w * out_h;
+    let mut hdr_acc = vec![[0.0f32; 3]; n_px];
+    let mut direct_acc = vec![0u16; n_px];
+    let mut is_white_env = false;
+
     for s in 0..samples {
         let f = s as f32 / (samples - 1) as f32;
         let st = (t_center - shutter_dt * (1.0 - f)).max(0.0);
@@ -860,13 +954,86 @@ pub fn render_rgba_motion_blur_cam(
             let ang = base_ang + u * std::f32::consts::TAU;
             eye = Vec3::new(tgt.x + ang.cos() * horiz, eye.y, tgt.z + ang.sin() * horiz);
         }
-        let rgba = render_rgba_with_cam_ex(snap, width, height, eye, tgt, fov, false, min_tex_res, shadow_res);
-        for (a, &v) in acc.iter_mut().zip(rgba.iter()) {
-            *a += v as u32;
+        let scene = prepare_render_scene(snap, min_tex_res, shadow_res);
+        is_white_env = scene.env.is_white;
+        let (hdr, flags) = render_hdr_post_from_scene(snap, &scene, out_w, out_h, eye, tgt, fov);
+        for i in 0..n_px {
+            hdr_acc[i][0] += hdr[i][0];
+            hdr_acc[i][1] += hdr[i][1];
+            hdr_acc[i][2] += hdr[i][2];
+            let fl = flags[i];
+            if (fl & 1) != 0 || (is_white_env && (fl & 2) == 0) {
+                direct_acc[i] += 1;
+            }
         }
     }
-    let div = samples as u32;
-    acc.into_iter().map(|v| (v / div).min(255) as u8).collect()
+    let inv_s = 1.0 / samples as f32;
+    let half_s = samples as u16;
+    let mut flags_out = vec![2u8; n_px];
+    for i in 0..n_px {
+        hdr_acc[i][0] *= inv_s;
+        hdr_acc[i][1] *= inv_s;
+        hdr_acc[i][2] *= inv_s;
+        if direct_acc[i] * 2 >= half_s {
+            flags_out[i] = 1;
+        }
+    }
+    resolve_hdr_to_rgba(&hdr_acc, &flags_out, out_w, out_h, 1, is_white_env)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_rgba_motion_blur_static_scene(
+    engine: &SceneEngine,
+    scene: &PreparedRenderScene,
+    width: u32,
+    height: u32,
+    t_center: f32,
+    shutter_dt: f32,
+    sub_samples: usize,
+    base_eye: Vec3,
+    tgt: Vec3,
+    fov: f32,
+    base_ang: f32,
+    horiz: f32,
+    dur: f32,
+) -> Vec<u8> {
+    let samples = sub_samples.clamp(2, 6);
+    let out_w = width.clamp(64, 3840) as usize;
+    let out_h = height.clamp(64, 2160) as usize;
+    let n_px = out_w * out_h;
+    let mut hdr_acc = vec![[0.0f32; 3]; n_px];
+    let mut direct_acc = vec![0u16; n_px];
+    let is_white_env = scene.env.is_white;
+
+    for s in 0..samples {
+        let f = s as f32 / (samples - 1) as f32;
+        let st = (t_center - shutter_dt * (1.0 - f)).max(0.0);
+        let u = (st / dur.max(0.1)).clamp(0.0, 1.0);
+        let ang = base_ang + u * std::f32::consts::TAU;
+        let eye = Vec3::new(tgt.x + ang.cos() * horiz, base_eye.y, tgt.z + ang.sin() * horiz);
+        let (hdr, flags) = render_hdr_post_from_scene(engine, scene, out_w, out_h, eye, tgt, fov);
+        for i in 0..n_px {
+            hdr_acc[i][0] += hdr[i][0];
+            hdr_acc[i][1] += hdr[i][1];
+            hdr_acc[i][2] += hdr[i][2];
+            let fl = flags[i];
+            if (fl & 1) != 0 || (is_white_env && (fl & 2) == 0) {
+                direct_acc[i] += 1;
+            }
+        }
+    }
+    let inv_s = 1.0 / samples as f32;
+    let half_s = samples as u16;
+    let mut flags_out = vec![2u8; n_px];
+    for i in 0..n_px {
+        hdr_acc[i][0] *= inv_s;
+        hdr_acc[i][1] *= inv_s;
+        hdr_acc[i][2] *= inv_s;
+        if direct_acc[i] * 2 >= half_s {
+            flags_out[i] = 1;
+        }
+    }
+    resolve_hdr_to_rgba(&hdr_acc, &flags_out, out_w, out_h, 1, is_white_env)
 }
 
 pub fn render_png_motion_blur(engine: &SceneEngine, width: u32, height: u32, min_tex_res: u32, shadow_res: usize) -> Vec<u8> {
@@ -881,18 +1048,22 @@ pub fn render_png_motion_blur(engine: &SceneEngine, width: u32, height: u32, min
 }
 
 // Crisp transparent-background 3D icon renderer (2x SSAA, zero background haloing on cel outlines)
-pub fn render_icon_rgba_alpha(engine: &SceneEngine, width: u32, height: u32) -> Vec<u8> {
+pub(super) fn render_icon_rgba_alpha_from_scene(
+    engine: &SceneEngine,
+    scene: &PreparedRenderScene,
+    width: u32,
+    height: u32,
+    eye: Vec3,
+    target: Vec3,
+    fov: f32,
+) -> Vec<u8> {
     let out_w = width.clamp(32, 1024) as usize;
     let out_h = height.clamp(32, 1024) as usize;
     let scale = 2usize;
     let rw = out_w * scale;
     let rh = out_h * scale;
-    let scene = prepare_render_scene(engine, 256, 256);
-    let eye = Vec3::from_arr(engine.state.camera.pos);
-    let target = Vec3::from_arr(engine.state.camera.target);
-    let fov = engine.state.camera.fov;
 
-    let (mut hdr, em_buf, depth, flags) = render_hdr_from_scene(engine, &scene, rw, rh, eye, target, fov);
+    let (mut hdr, em_buf, depth, flags) = render_hdr_from_scene(engine, scene, rw, rh, eye, target, fov);
     if !scene.env.is_icon {
         apply_ssao(&mut hdr, &depth, &flags, rw, rh);
         apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
@@ -945,6 +1116,14 @@ pub fn render_icon_rgba_alpha(engine: &SceneEngine, width: u32, height: u32) -> 
         }
     }
     fb
+}
+
+pub fn render_icon_rgba_alpha(engine: &SceneEngine, width: u32, height: u32) -> Vec<u8> {
+    let scene = prepare_render_scene(engine, 256, 256);
+    let eye = Vec3::from_arr(engine.state.camera.pos);
+    let target = Vec3::from_arr(engine.state.camera.target);
+    let fov = engine.state.camera.fov;
+    render_icon_rgba_alpha_from_scene(engine, &scene, width, height, eye, target, fov)
 }
 
 pub fn render_icon_png_alpha(engine: &SceneEngine, width: u32, height: u32) -> Vec<u8> {
@@ -1019,41 +1198,51 @@ pub fn render_anim_spritesheet_png(
     let horiz = (rel.x * rel.x + rel.z * rel.z).sqrt().max(0.2);
     let base_ang = rel.z.atan2(rel.x);
 
-    let frames: std::sync::Mutex<Vec<Option<Vec<u8>>>> = std::sync::Mutex::new((0..total).map(|_| None).collect());
-    let next_i = std::sync::atomic::AtomicUsize::new(0);
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, total.min(12));
-    thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| loop {
-                let idx = next_i.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if idx >= total { break; }
-                let mut snap = engine.snapshot_for_read();
-                let u = idx as f32 / total as f32;
-                let t = u * dur;
-                snap.state.timeline.time = t;
-                let (mut ce, ct, cf) = snap.resolved_camera_at(t);
-                if turntable {
-                    let ang = base_ang + u * std::f32::consts::TAU;
-                    ce = Vec3::new(ct.x + ang.cos() * horiz, ce.y, ct.z + ang.sin() * horiz);
-                }
-                snap.state.camera.pos = ce.to_arr();
-                snap.state.camera.target = ct.to_arr();
-                snap.state.camera.fov = cf;
-                let tile = if alpha {
-                    render_icon_rgba_alpha(&snap, cell as u32, cell as u32)
-                } else {
-                    render_rgba_with_cam_ex(&snap, cell as u32, cell as u32, ce, ct, cf, true, 256, 384)
-                };
-                if let Ok(mut g) = frames.lock() { g[idx] = Some(tile); }
-            });
-        }
-    });
+    let mut frames: Vec<Option<Vec<u8>>> = vec![None; total];
+    let static_turntable = turntable && is_scene_static_for_turntable(engine);
+    if static_turntable {
+        let base_snap = engine.snapshot_for_read();
+        let shadow_res = if alpha { 256 } else { 384 };
+        let scene = prepare_render_scene(&base_snap, 256, shadow_res);
+        let fov = base_snap.state.camera.fov;
+        parallel_for_chunks_mut(&mut frames, 1, |idx, slot| {
+            let u = idx as f32 / total as f32;
+            let ang = base_ang + u * std::f32::consts::TAU;
+            let ce = Vec3::new(target.x + ang.cos() * horiz, base_eye.y, target.z + ang.sin() * horiz);
+            let tile = if alpha {
+                render_icon_rgba_alpha_from_scene(&base_snap, &scene, cell as u32, cell as u32, ce, target, fov)
+            } else {
+                render_rgba_from_scene(&base_snap, &scene, cell as u32, cell as u32, ce, target, fov, true)
+            };
+            slot[0] = Some(tile);
+        });
+    } else {
+        parallel_for_chunks_mut(&mut frames, 1, |idx, slot| {
+            let mut snap = engine.snapshot_for_read();
+            let u = idx as f32 / total as f32;
+            let t = u * dur;
+            snap.state.timeline.time = t;
+            let (mut ce, ct, cf) = snap.resolved_camera_at(t);
+            if turntable {
+                let ang = base_ang + u * std::f32::consts::TAU;
+                ce = Vec3::new(ct.x + ang.cos() * horiz, ce.y, ct.z + ang.sin() * horiz);
+            }
+            snap.state.camera.pos = ce.to_arr();
+            snap.state.camera.target = ct.to_arr();
+            snap.state.camera.fov = cf;
+            let tile = if alpha {
+                render_icon_rgba_alpha(&snap, cell as u32, cell as u32)
+            } else {
+                render_rgba_with_cam_ex(&snap, cell as u32, cell as u32, ce, ct, cf, true, 256, 384)
+            };
+            slot[0] = Some(tile);
+        });
+    }
 
     let full_w = cols * cell;
     let full_h = rows * cell;
     let mut sheet = vec![0u8; full_w * full_h * 4];
-    let built = frames.into_inner().unwrap_or_default();
-    for (idx, tile_opt) in built.into_iter().enumerate() {
+    for (idx, tile_opt) in frames.into_iter().enumerate() {
         let Some(tile) = tile_opt else { continue; };
         let (gx, gy) = (idx % cols, idx / cols);
         let (ox, oy) = (gx * cell, gy * cell);
@@ -1389,43 +1578,35 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
     let cam_side = if dual { compute_timeline_camera(engine, "side", &base_times) } else { None };
     let show_grid = opts.grid || opts.camera != "current" || dual || has_scene_vfx(engine);
 
-    let tiles: std::sync::Mutex<Vec<Option<(f32, String, Vec<u8>)>>> = std::sync::Mutex::new((0..render_slots).map(|_| None).collect());
-    let next_i = std::sync::atomic::AtomicUsize::new(0);
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, render_slots.min(12));
+    let mut tiles: Vec<Option<(f32, String, Vec<u8>)>> = vec![None; render_slots];
     let tt_ref = &tile_times;
     let bg_ref = opts.bg.as_deref();
-    thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| loop {
-                let idx = next_i.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if idx >= render_slots { break; }
-                let (t, cam_mode) = tt_ref[idx];
-                let mut snap = engine.snapshot_for_read();
-                apply_preview_env(&mut snap, bg_ref, show_grid);
-                let cam_ov = if dual && cam_mode == "side" {
-                    cam_side
-                } else if cam_mode != "current" {
-                    cam_hero
-                } else {
-                    None
-                };
-                if let Some((oe, ot, ofov)) = cam_ov {
-                    snap.state.camera.pos = oe.to_arr();
-                    snap.state.camera.target = ot.to_arr();
-                    snap.state.camera.fov = ofov;
-                }
-                let tile = if opts.motion_blur {
-                    render_rgba_motion_blur_cam(&mut snap, cell as u32, cell as u32, t, shutter_dt, 3, false, 0.0, 1.0, dur, 256, 512)
-                } else {
-                    snap.state.timeline.time = t;
-                    let (ce, ct, cf, roll) = snap.resolved_camera_full_at(t);
-                    snap.state.camera.roll = roll;
-                    render_rgba_with_cam_ex(&snap, cell as u32, cell as u32, ce, ct, cf, true, 256, 512)
-                };
-                let view_lbl = if dual { if cam_mode == "side" { "SIDE " } else { "3/4 " } } else { "" };
-                if let Ok(mut g) = tiles.lock() { g[idx] = Some((t, view_lbl.to_string(), tile)); }
-            });
+    parallel_for_chunks_mut(&mut tiles, 1, |idx, slot| {
+        let (t, cam_mode) = tt_ref[idx];
+        let mut snap = engine.snapshot_for_read();
+        apply_preview_env(&mut snap, bg_ref, show_grid);
+        let cam_ov = if dual && cam_mode == "side" {
+            cam_side
+        } else if cam_mode != "current" {
+            cam_hero
+        } else {
+            None
+        };
+        if let Some((oe, ot, ofov)) = cam_ov {
+            snap.state.camera.pos = oe.to_arr();
+            snap.state.camera.target = ot.to_arr();
+            snap.state.camera.fov = ofov;
         }
+        let tile = if opts.motion_blur {
+            render_rgba_motion_blur_cam(&mut snap, cell as u32, cell as u32, t, shutter_dt, 3, false, 0.0, 1.0, dur, 256, 512)
+        } else {
+            snap.state.timeline.time = t;
+            let (ce, ct, cf, roll) = snap.resolved_camera_full_at(t);
+            snap.state.camera.roll = roll;
+            render_rgba_with_cam_ex(&snap, cell as u32, cell as u32, ce, ct, cf, true, 256, 512)
+        };
+        let view_lbl = if dual { if cam_mode == "side" { "SIDE " } else { "3/4 " } } else { "" };
+        slot[0] = Some((t, view_lbl.to_string(), tile));
     });
 
     let full_w = cols * cell;
@@ -1433,7 +1614,7 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
     let mut full = vec![12u8; full_w * full_h * 4];
     let step_dt = dur / unique_count.max(1) as f32;
     let clip_opt = engine.active_clip();
-    let built = tiles.into_inner().unwrap_or_default();
+    let built = tiles;
     let slot_offset = if let Some(ref rt) = ref_tile {
         for y in 0..cell {
             let src = y * cell * 4;

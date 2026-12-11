@@ -17,11 +17,10 @@ pub use templates::vfx_template_stack;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
 
 use serde::{Deserialize, Serialize};
 use crate::textures::encode_png;
-use eval::{eval_bolt_row, eval_prepared_pixel, prepare_vfx_layers, srgb_lut, tonemap_u8_lut, BoltRowCache, VfxPattern};
+use eval::{eval_bolt_row, eval_prepared_pixel, prepare_vfx_layers, srgb_lut, tonemap_u8_lut, BoltRowCache};
 
 fn default_contrast() -> f32 {
     1.0
@@ -236,47 +235,51 @@ pub fn evaluate_vfx_frame_cached(stack: &VfxStack, t: f32, res: u32) -> Arc<VfxF
 
 pub fn evaluate_vfx_frame(stack: &VfxStack, t: f32, res: u32) -> VfxFrame {
     let size = res.clamp(32, 1024) as usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    let mut hdr = vec![[0.0f32; 3]; size * size];
     let layers = prepare_vfx_layers(stack, t);
     let layers_ref = &layers;
     let lut = srgb_lut();
-    let max_t = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
-    let threads = max_t.min((size * size / 4096).max(1));
-    let rows_per = (size + threads - 1) / threads;
     let inv_size = 1.0 / size as f32;
+    let rows_per = (size / 16).clamp(8, 32);
+    let num_bands = (size + rows_per - 1) / rows_per;
+    let band_slots: Vec<Mutex<Option<(Vec<u8>, Vec<[f32; 3]>)>>> = (0..num_bands).map(|_| Mutex::new(None)).collect();
 
-    thread::scope(|scope| {
-        let mut y0 = 0usize;
-        for (rgba_band, hdr_band) in rgba.chunks_mut(rows_per * size * 4).zip(hdr.chunks_mut(rows_per * size)) {
-            let start_y = y0;
-            let band_h = hdr_band.len() / size;
-            y0 += band_h;
-            scope.spawn(move || {
-                let mut bolt_rows: Vec<Option<BoltRowCache>> = vec![None; layers_ref.len()];
-                for ly in 0..band_h {
-                    let y = start_y + ly;
-                    let v = (y as f32 + 0.5) * inv_size;
-                    for (li, l) in layers_ref.iter().enumerate() {
-                        if matches!(l.pattern, VfxPattern::Bolt) {
-                            bolt_rows[li] = Some(eval_bolt_row(l, v, t));
-                        }
-                    }
-                    for x in 0..size {
-                        let u = (x as f32 + 0.5) * inv_size;
-                        let (rgb, a) = eval_prepared_pixel(layers_ref, &bolt_rows, u, v, t);
-                        let p = ly * size + x;
-                        hdr_band[p] = rgb;
-                        let o = p * 4;
-                        rgba_band[o] = tonemap_u8_lut(rgb[0], lut);
-                        rgba_band[o + 1] = tonemap_u8_lut(rgb[1], lut);
-                        rgba_band[o + 2] = tonemap_u8_lut(rgb[2], lut);
-                        rgba_band[o + 3] = (a * 255.0).round() as u8;
-                    }
+    crate::pool::parallel_for(num_bands, |bi| {
+        let start_y = bi * rows_per;
+        let end_y = (start_y + rows_per).min(size);
+        let band_h = end_y - start_y;
+        let mut rgba_band = vec![0u8; band_h * size * 4];
+        let mut hdr_band = vec![[0.0f32; 3]; band_h * size];
+        let mut bolt_rows: Vec<Option<BoltRowCache>> = vec![None; layers_ref.len()];
+        for ly in 0..band_h {
+            let y = start_y + ly;
+            let v = (y as f32 + 0.5) * inv_size;
+            for (li, l) in layers_ref.iter().enumerate() {
+                if l.can_cache_bolt_row() {
+                    bolt_rows[li] = Some(eval_bolt_row(l, v, t));
                 }
-            });
+            }
+            for x in 0..size {
+                let u = (x as f32 + 0.5) * inv_size;
+                let (rgb, a) = eval_prepared_pixel(layers_ref, &bolt_rows, u, v, t);
+                let p = ly * size + x;
+                hdr_band[p] = rgb;
+                let o = p * 4;
+                rgba_band[o] = tonemap_u8_lut(rgb[0], lut);
+                rgba_band[o + 1] = tonemap_u8_lut(rgb[1], lut);
+                rgba_band[o + 2] = tonemap_u8_lut(rgb[2], lut);
+                rgba_band[o + 3] = (a * 255.0).round() as u8;
+            }
         }
+        *band_slots[bi].lock().unwrap() = Some((rgba_band, hdr_band));
     });
+
+    let mut rgba = Vec::with_capacity(size * size * 4);
+    let mut hdr = Vec::with_capacity(size * size);
+    for slot in band_slots {
+        let (rb, hb) = slot.into_inner().unwrap().unwrap();
+        rgba.extend_from_slice(&rb);
+        hdr.extend_from_slice(&hb);
+    }
 
     VfxFrame {
         width: size as u32,

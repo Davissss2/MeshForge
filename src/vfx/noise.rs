@@ -155,16 +155,66 @@ pub(super) fn ridged(mut x: f32, mut y: f32, octaves: u32, seed: i32) -> f32 {
 }
 
 #[inline]
-pub(super) fn fbm_tile(mut x: f32, mut y: f32, mut px: i32, mut py: i32, octaves: u32, seed: i32) -> f32 {
+pub(super) fn fbm_tile(x: f32, y: f32, px: i32, py: i32, octaves: u32, seed: i32) -> f32 {
+    if px <= 0 && py <= 0 {
+        return fbm(x, y, octaves, seed);
+    }
     let mut sum = 0.0;
     let mut amp = 0.5;
-    for o in 0..octaves {
-        sum += gnoise_tile(x, y, px, py, seed + o as i32 * 31) * amp;
-        x *= 2.0;
-        y *= 2.0;
-        if px > 0 { px *= 2; }
-        if py > 0 { py *= 2; }
-        amp *= 0.5;
+    if px > 0 && py > 0 {
+        // Exact seamless 2D torus octave rotation via Gaussian integer powers (2 + i)^o (~26.57 deg/octave, lacunarity sqrt(5))
+        let u = x / px as f32;
+        let v = y / py as f32;
+        let p_base = px.max(py);
+        let (p_rot, mult_k) = if p_base == 1 { (2, 2.0f32) } else { (p_base, 1.0f32) };
+        let pf = p_rot as f32;
+        let mut ra = 1i32;
+        let mut rb = 0i32;
+        for o in 0..octaves {
+            let n = if o == 0 {
+                gnoise_tile(x, y, px, py, seed)
+            } else {
+                let af = ra as f32 * mult_k;
+                let bf = rb as f32 * mult_k;
+                let nx = (af * u - bf * v) * pf + o as f32 * 11.7;
+                let ny = (bf * u + af * v) * pf - o as f32 * 7.3;
+                gnoise_tile(nx, ny, p_rot, p_rot, seed + o as i32 * 31)
+            };
+            sum += n * amp;
+            let nra = 2 * ra - rb;
+            let nrb = ra + 2 * rb;
+            ra = nra;
+            rb = nrb;
+            amp *= 0.5;
+        }
+    } else if px > 0 {
+        // X-tiled only: shear along non-periodic Y to break vertical grid streaks while preserving exact X period
+        let mut cur_x = x;
+        let mut cur_y = y;
+        let mut cur_px = px;
+        for o in 0..octaves {
+            sum += gnoise_tile(cur_x, cur_y, cur_px, 0, seed + o as i32 * 31) * amp;
+            let nx = cur_x * 2.0 + cur_y * 0.65 + 11.7;
+            let ny = cur_y * 2.0 - 7.3;
+            cur_x = nx;
+            cur_y = ny;
+            cur_px *= 2;
+            amp *= 0.5;
+        }
+    } else {
+        // Y-tiled only: shear along non-periodic X to break horizontal grid streaks while preserving exact Y period
+        let mut cur_x = x;
+        let mut cur_y = y;
+        let mut cur_py = py;
+        for o in 0..octaves {
+            sum += gnoise_tile(cur_x, cur_y, 0, cur_py, seed + o as i32 * 31) * amp;
+            let nx = cur_x * 2.0 + 11.7;
+            let ny = cur_y * 2.0 + cur_x * 0.65 - 7.3;
+            cur_x = nx;
+            cur_y = ny;
+            cur_py *= 2;
+            amp *= 0.5;
+        }
     }
     let inv_norm = match octaves {
         1 => 2.0,
@@ -177,17 +227,66 @@ pub(super) fn fbm_tile(mut x: f32, mut y: f32, mut px: i32, mut py: i32, octaves
 }
 
 #[inline]
-pub(super) fn ridged_tile(mut x: f32, mut y: f32, mut px: i32, mut py: i32, octaves: u32, seed: i32) -> f32 {
+pub(super) fn ridged_tile(x: f32, y: f32, px: i32, py: i32, octaves: u32, seed: i32) -> f32 {
+    if px <= 0 && py <= 0 {
+        return ridged(x, y, octaves, seed);
+    }
     let mut sum = 0.0;
     let mut amp = 0.55;
-    for o in 0..octaves {
-        let n = 1.0 - (gnoise_tile(x, y, px, py, seed + o as i32 * 43) * 2.0 - 1.0).abs();
-        sum += n * n * amp;
-        x *= 2.0;
-        y *= 2.0;
-        if px > 0 { px *= 2; }
-        if py > 0 { py *= 2; }
-        amp *= 0.5;
+    if px > 0 && py > 0 {
+        let u = x / px as f32;
+        let v = y / py as f32;
+        let p_base = px.max(py);
+        let (p_rot, mult_k) = if p_base == 1 { (2, 2.0f32) } else { (p_base, 1.0f32) };
+        let pf = p_rot as f32;
+        let mut ra = 1i32;
+        let mut rb = 0i32;
+        for o in 0..octaves {
+            let g = if o == 0 {
+                gnoise_tile(x, y, px, py, seed)
+            } else {
+                let af = ra as f32 * mult_k;
+                let bf = rb as f32 * mult_k;
+                let nx = (af * u - bf * v) * pf + o as f32 * 5.3;
+                let ny = (bf * u + af * v) * pf + o as f32 * 9.1;
+                gnoise_tile(nx, ny, p_rot, p_rot, seed + o as i32 * 43)
+            };
+            let n = 1.0 - (g * 2.0 - 1.0).abs();
+            sum += n * n * amp;
+            let nra = 2 * ra - rb;
+            let nrb = ra + 2 * rb;
+            ra = nra;
+            rb = nrb;
+            amp *= 0.5;
+        }
+    } else if px > 0 {
+        let mut cur_x = x;
+        let mut cur_y = y;
+        let mut cur_px = px;
+        for o in 0..octaves {
+            let n = 1.0 - (gnoise_tile(cur_x, cur_y, cur_px, 0, seed + o as i32 * 43) * 2.0 - 1.0).abs();
+            sum += n * n * amp;
+            let nx = cur_x * 2.0 + cur_y * 0.65 + 5.3;
+            let ny = cur_y * 2.0 + 9.1;
+            cur_x = nx;
+            cur_y = ny;
+            cur_px *= 2;
+            amp *= 0.5;
+        }
+    } else {
+        let mut cur_x = x;
+        let mut cur_y = y;
+        let mut cur_py = py;
+        for o in 0..octaves {
+            let n = 1.0 - (gnoise_tile(cur_x, cur_y, 0, cur_py, seed + o as i32 * 43) * 2.0 - 1.0).abs();
+            sum += n * n * amp;
+            let nx = cur_x * 2.0 + 5.3;
+            let ny = cur_y * 2.0 + cur_x * 0.65 + 9.1;
+            cur_x = nx;
+            cur_y = ny;
+            cur_py *= 2;
+            amp *= 0.5;
+        }
     }
     let inv_norm = match octaves {
         1 => 1.0 / 0.55,
@@ -201,10 +300,10 @@ pub(super) fn ridged_tile(mut x: f32, mut y: f32, mut px: i32, mut py: i32, octa
 
 /// Divergence-free 2D curl vector from scalar gradient FBM potential (AAA fluid/smoke/fire swirl)
 #[inline]
-pub(super) fn curl2d(x: f32, y: f32, tx: i32, octaves: u32, seed: i32) -> [f32; 2] {
+pub(super) fn curl2d(x: f32, y: f32, tx: i32, ty: i32, octaves: u32, seed: i32) -> [f32; 2] {
     const EPS: f32 = 0.08;
     let eval = |px: f32, py: f32| {
-        if tx > 0 { fbm_tile(px, py, tx, 0, octaves, seed) } else { fbm(px, py, octaves, seed) }
+        if tx > 0 || ty > 0 { fbm_tile(px, py, tx, ty, octaves, seed) } else { fbm(px, py, octaves, seed) }
     };
     let n_py = eval(x, y + EPS);
     let n_my = eval(x, y - EPS);

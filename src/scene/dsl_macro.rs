@@ -1,19 +1,14 @@
 // Compact DSL Preprocessor: `let`, `repeat N [var] { ... }`, `macro name [p1,p2] { ... }`, `call name ...`
 // Plus safe inline math evaluation (`$i*0.3+1`, `sin($t*6.28)`, etc.) with zero crate deps.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use super::eval::fmt_f;
+use super::types::DslMacroDef;
 
 const MAX_REPEAT: usize = 256;
 const MAX_DEPTH: usize = 6;
 const MAX_EXPANDED_LINES: usize = 2048;
-
-#[derive(Clone)]
-struct MacroDef {
-    params: Vec<String>,
-    body: String,
-}
 
 /// Split script into top-level statements while respecting quotes, `#` line comments, and `{ ... }` blocks.
 pub(super) fn split_top_level(script: &str) -> Vec<String> {
@@ -101,18 +96,27 @@ pub fn expand_dsl(script: &str) -> Vec<String> {
 
 /// Expand DSL and report whether `MAX_EXPANDED_LINES` truncation occurred.
 pub fn expand_dsl_checked(script: &str) -> (Vec<String>, bool) {
-    let mut vars: HashMap<String, String> = HashMap::new();
-    let mut macros: HashMap<String, MacroDef> = HashMap::new();
+    let mut vars: BTreeMap<String, String> = BTreeMap::new();
+    let mut macros: BTreeMap<String, DslMacroDef> = BTreeMap::new();
+    expand_dsl_with_env(script, &mut vars, &mut macros)
+}
+
+/// Expand DSL using persistent `vars` and `macros` maps (carried across `SceneEngine::exec` turns).
+pub(super) fn expand_dsl_with_env(
+    script: &str,
+    vars: &mut BTreeMap<String, String>,
+    macros: &mut BTreeMap<String, DslMacroDef>,
+) -> (Vec<String>, bool) {
     let mut out: Vec<String> = Vec::new();
     let mut truncated = false;
-    expand_block(script, &mut vars, &mut macros, &mut out, 0, &mut truncated);
+    expand_block(script, vars, macros, &mut out, 0, &mut truncated);
     (out, truncated)
 }
 
 fn expand_block(
     script: &str,
-    vars: &mut HashMap<String, String>,
-    macros: &mut HashMap<String, MacroDef>,
+    vars: &mut BTreeMap<String, String>,
+    macros: &mut BTreeMap<String, DslMacroDef>,
     out: &mut Vec<String>,
     depth: usize,
     truncated: &mut bool,
@@ -133,6 +137,14 @@ fn expand_block(
             continue;
         }
         let lower_head = s.split_whitespace().next().unwrap_or("").to_lowercase();
+
+        // Reset persistent vars/macros on top-level `clear`/`reset`
+        if depth == 0 && (lower_head == "clear" || lower_head == "reset") {
+            vars.clear();
+            macros.clear();
+            out.push(s.to_string());
+            continue;
+        }
 
         // `let x = expr` or `let x expr`
         if lower_head == "let" || lower_head == "var" {
@@ -166,7 +178,7 @@ fn expand_block(
                             .map(|p| p.trim().trim_start_matches('$').to_string())
                             .filter(|p| !p.is_empty())
                             .collect();
-                        macros.insert(mname.to_lowercase(), MacroDef { params, body });
+                        macros.insert(mname.to_lowercase(), DslMacroDef { params, body });
                     }
                     continue;
                 }
@@ -259,6 +271,7 @@ fn expand_block(
 
         // Normal DSL statement: substitute $vars and evaluate inline math sub-expressions
         if vars.is_empty()
+            && !s.contains('%')
             && !s.contains("sin(")
             && !s.contains("cos(")
             && !s.contains("tan(")
@@ -266,6 +279,14 @@ fn expand_block(
             && !s.contains("abs(")
             && !s.contains("rad(")
             && !s.contains("deg(")
+            && !s.contains("min(")
+            && !s.contains("max(")
+            && !s.contains("clamp(")
+            && !s.contains("floor(")
+            && !s.contains("ceil(")
+            && !s.contains("round(")
+            && !s.contains("pow(")
+            && !s.contains("lerp(")
         {
             out.push(s.to_string());
         } else {
@@ -275,7 +296,7 @@ fn expand_block(
     }
 }
 
-fn substitute_vars(input: &str, vars: &HashMap<String, String>) -> String {
+fn substitute_vars(input: &str, vars: &BTreeMap<String, String>) -> String {
     if vars.is_empty() || !input.contains('$') {
         return input.to_string();
     }
@@ -346,7 +367,7 @@ fn eval_line_tokens(line: &str) -> String {
 
 fn eval_token_exprs(tok: &str) -> String {
     // Fast skip if no math operators/functions are present
-    if !tok.bytes().any(|b| matches!(b, b'+' | b'*' | b'/' | b'(')) && !tok.contains("--") {
+    if !tok.bytes().any(|b| matches!(b, b'+' | b'*' | b'/' | b'%' | b'(')) && !tok.contains("--") {
         // Also check infix '-' like "1-0.5"
         let has_infix_minus = tok.as_bytes().windows(2).any(|w| w[0].is_ascii_digit() && w[1] == b'-');
         if !has_infix_minus {
@@ -355,20 +376,61 @@ fn eval_token_exprs(tok: &str) -> String {
     }
     // Preserve prefixes like `@`, `key=`
     if let Some(rest) = tok.strip_prefix('@') {
-        // Keep anchor prefix like `@body.top+0,0.2,0` intact before `+` (object ID must start with letter or '_', never a float like `@1.28*sin(...)`)
+        // Support inline math inside `@surf(obj, nx,ny,nz[,off])` and `@bone(rig:bone[,dx,dy,dz])`
+        for fn_name in ["surf(", "bone("] {
+            if let Some(inner) = rest.strip_prefix(fn_name).and_then(|r| r.strip_suffix(')')) {
+                let parts = split_top_level_commas(inner);
+                if parts.len() >= 2 {
+                    let mut out_parts = Vec::with_capacity(parts.len());
+                    out_parts.push(parts[0].trim().to_string());
+                    for p in &parts[1..] {
+                        out_parts.push(eval_csv_math(p.trim()));
+                    }
+                    return format!("@{}{})", fn_name, out_parts.join(","));
+                }
+                return tok.to_string();
+            }
+        }
+        // Keep anchor prefix like `@body.top+0,0.2,0` or `@body.frac(fx,fy,fz)` intact (object ID must start with letter or '_')
         if let Some(dot_idx) = rest.find('.') {
             let head = &rest[..dot_idx];
             if !head.is_empty()
                 && (head.as_bytes()[0].is_ascii_alphabetic() || head.starts_with('_'))
+                && head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             {
-                if head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                    if let Some(op_pos) = rest[dot_idx..].find(|c| c == '+' || c == '-') {
-                        let split_at = dot_idx + op_pos;
-                        let sign = &rest[split_at..split_at + 1];
-                        let off = eval_csv_math(&rest[split_at + 1..]);
-                        return format!("@{}{}{}", &rest[..split_at], sign, off);
+                let after = &rest[dot_idx + 1..];
+                if let Some(frac_rest) = after.strip_prefix("frac(") {
+                    if let Some(close_idx) = find_matching_paren(frac_rest) {
+                        let inner = &frac_rest[..close_idx];
+                        let tail = &frac_rest[close_idx + 1..];
+                        let eval_inner = eval_csv_math(inner);
+                        if let Some(off) = tail.strip_prefix('+') {
+                            return format!("@{}.frac({})+{}", head, eval_inner, eval_csv_math(off));
+                        } else if let Some(off) = tail.strip_prefix('-') {
+                            return format!("@{}.frac({})-{}", head, eval_inner, eval_csv_math(off));
+                        }
+                        return format!("@{}.frac({}){}", head, eval_inner, tail);
                     }
-                    return tok.to_string();
+                }
+                if let Some(op_pos) = find_top_level_sign(&rest[dot_idx..]) {
+                    let split_at = dot_idx + op_pos;
+                    let sign = &rest[split_at..split_at + 1];
+                    let off = eval_csv_math(&rest[split_at + 1..]);
+                    return format!("@{}{}{}", &rest[..split_at], sign, off);
+                }
+                return tok.to_string();
+            }
+        }
+        // Support `@socket+dx,dy,dz` / `@socket-dx,dy,dz`
+        if !rest.is_empty()
+            && (rest.as_bytes()[0].is_ascii_alphabetic() || rest.starts_with('_'))
+        {
+            if let Some(op_pos) = find_top_level_sign(rest) {
+                let head = &rest[..op_pos];
+                if head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':') {
+                    let sign = &rest[op_pos..op_pos + 1];
+                    let off = eval_csv_math(&rest[op_pos + 1..]);
+                    return format!("@{}{}{}", head, sign, off);
                 }
             }
         }
@@ -385,6 +447,53 @@ fn eval_token_exprs(tok: &str) -> String {
     eval_csv_math(tok)
 }
 
+fn find_matching_paren(after_open: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (i, ch) in after_open.char_indices() {
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+fn find_top_level_sign(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '+' | '-' if depth == 0 && i > 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
 fn eval_pipe_piece(piece: &str) -> String {
     if let Some((head, tail)) = piece.rsplit_once(':') {
         return format!("{}:{}", head, eval_csv_math(tail));
@@ -396,7 +505,8 @@ fn eval_csv_math(s: &str) -> String {
     if s.contains(';') {
         return s.split(';').map(eval_csv_math).collect::<Vec<_>>().join(";");
     }
-    s.split(',')
+    split_top_level_commas(s)
+        .into_iter()
         .map(|part| {
             let tr = part.trim();
             if has_math_op(tr) {
@@ -411,11 +521,11 @@ fn eval_csv_math(s: &str) -> String {
 
 fn has_math_op(s: &str) -> bool {
     if s.is_empty() || s.starts_with('#') { return false; }
-    if s.contains('+') || s.contains('*') || s.contains('/') || s.contains('(') { return true; }
+    if s.contains('+') || s.contains('*') || s.contains('/') || s.contains('%') || s.contains('(') { return true; }
     s.as_bytes().windows(2).any(|w| (w[0].is_ascii_digit() || w[0] == b')') && w[1] == b'-')
 }
 
-// Minimal recursive-descent float evaluator: +, -, *, /, unary -, (), sin, cos, tan, abs, sqrt
+// Minimal recursive-descent float evaluator: +, -, *, /, %, unary -, (), sin, cos, tan, abs, sqrt, rad, deg, floor, ceil, round, min, max, clamp, pow, lerp
 struct MathParser<'a> {
     s: &'a [u8],
     p: usize,
@@ -449,6 +559,11 @@ impl<'a> MathParser<'a> {
                     self.p += 1;
                     let rhs = self.parse_unary()?;
                     lhs = if rhs.abs() > 1e-8 { lhs / rhs } else { 0.0 };
+                }
+                b'%' => {
+                    self.p += 1;
+                    let rhs = self.parse_unary()?;
+                    lhs = if rhs.abs() > 1e-8 { lhs % rhs } else { 0.0 };
                 }
                 _ => break,
             }
@@ -484,18 +599,35 @@ impl<'a> MathParser<'a> {
             self.skip_ws();
             if self.p >= self.s.len() || self.s[self.p] != b'(' { return None; }
             self.p += 1;
-            let arg = self.parse_expr()?;
+            let mut args = vec![self.parse_expr()?];
+            loop {
+                self.skip_ws();
+                if self.p < self.s.len() && self.s[self.p] == b',' {
+                    self.p += 1;
+                    args.push(self.parse_expr()?);
+                } else {
+                    break;
+                }
+            }
             self.skip_ws();
             if self.p >= self.s.len() || self.s[self.p] != b')' { return None; }
             self.p += 1;
             match name.to_lowercase().as_str() {
-                "sin" => Some(arg.sin()),
-                "cos" => Some(arg.cos()),
-                "tan" => Some(arg.tan()),
-                "abs" => Some(arg.abs()),
-                "sqrt" => Some(arg.max(0.0).sqrt()),
-                "rad" => Some(arg.to_radians()),
-                "deg" => Some(arg.to_degrees()),
+                "sin" if args.len() == 1 => Some(args[0].sin()),
+                "cos" if args.len() == 1 => Some(args[0].cos()),
+                "tan" if args.len() == 1 => Some(args[0].tan()),
+                "abs" if args.len() == 1 => Some(args[0].abs()),
+                "sqrt" if args.len() == 1 => Some(args[0].max(0.0).sqrt()),
+                "rad" if args.len() == 1 => Some(args[0].to_radians()),
+                "deg" if args.len() == 1 => Some(args[0].to_degrees()),
+                "floor" if args.len() == 1 => Some(args[0].floor()),
+                "ceil" if args.len() == 1 => Some(args[0].ceil()),
+                "round" if args.len() == 1 => Some(args[0].round()),
+                "min" if args.len() >= 2 => Some(args.into_iter().fold(f32::INFINITY, f32::min)),
+                "max" if args.len() >= 2 => Some(args.into_iter().fold(f32::NEG_INFINITY, f32::max)),
+                "pow" if args.len() == 2 => Some(args[0].powf(args[1])),
+                "clamp" if args.len() == 3 => Some(args[0].clamp(args[1].min(args[2]), args[1].max(args[2]))),
+                "lerp" if args.len() == 3 => Some(args[0] + (args[1] - args[0]) * args[2]),
                 _ => None,
             }
         } else {

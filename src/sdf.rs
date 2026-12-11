@@ -1,12 +1,34 @@
 // MeshForge AAA Organic & Hard-Surface Sculpting Engine (Sparse-Brick Implicit SDF + Surface Nets/Sharp-Snap)
 // Supports res up to 128 via coarse 4x4x4 brick culling, sharp=1 edge-plane snap,
-// cyl/hex/shell/twist/bend, and per-node `#hex` smooth-blended vertex colors!
+// cyl/hex/shell/twist/bend, finite domain repeat (`rep:nx,ny,nz:sx,sy,sz`), polar symmetry (`polar:n[,x|y|z]`),
+// and per-node `#hex` smooth-blended vertex colors!
 
-use std::thread;
+use std::cell::UnsafeCell;
 
 use crate::math::{Vec2, Vec3};
 use crate::mesh::Mesh;
 use crate::textures::hex_to_rgb_f32;
+
+#[derive(Clone, Copy)]
+struct SyncMutPtr<T>(*mut T);
+unsafe impl<T: Send> Send for SyncMutPtr<T> {}
+unsafe impl<T: Send> Sync for SyncMutPtr<T> {}
+impl<T> SyncMutPtr<T> {
+    #[inline]
+    fn ptr(self) -> *mut T { self.0 }
+}
+
+struct SliceSlots<T>(Vec<UnsafeCell<T>>);
+unsafe impl<T: Send> Sync for SliceSlots<T> {}
+impl<T> SliceSlots<T> {
+    fn new(n: usize, init: impl Fn() -> T) -> Self {
+        Self((0..n).map(|_| UnsafeCell::new(init())).collect())
+    }
+    #[inline]
+    unsafe fn get_mut(&self, i: usize) -> &mut T {
+        &mut *self.0[i].get()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum SdfShape {
@@ -39,6 +61,10 @@ pub struct SdfNode {
     pub sym: u8,
     pub rot_deg: [f32; 3],
     pub color: Option<[f32; 3]>,
+    pub rep_count: [u32; 3],
+    pub rep_spacing: [f32; 3],
+    pub polar_n: u32,
+    pub polar_axis: u8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -87,6 +113,11 @@ struct CompiledNode {
     op: SdfOp,
     shape: CompiledShape,
     sym: u8,
+    has_rep: bool,
+    rep_count: [u32; 3],
+    rep_spacing: [f32; 3],
+    polar_n: u32,
+    polar_axis: u8,
     has_rot: bool,
     pivot: Vec3,
     inv_rot: [f32; 9],
@@ -165,6 +196,42 @@ fn compile_nodes(nodes: &[SdfNode]) -> Vec<CompiledNode> {
         if (n.sym & 1) != 0 { let m = bmin.x.abs().max(bmax.x.abs()); bmin.x = -m; bmax.x = m; }
         if (n.sym & 2) != 0 { let m = bmin.y.abs().max(bmax.y.abs()); bmin.y = -m; bmax.y = m; }
         if (n.sym & 4) != 0 { let m = bmin.z.abs().max(bmax.z.abs()); bmin.z = -m; bmax.z = m; }
+        if n.polar_n >= 2 {
+            match n.polar_axis {
+                0 => {
+                    let rmax = bmin.y.abs().max(bmax.y.abs()).hypot(bmin.z.abs().max(bmax.z.abs()));
+                    bmin.y = -rmax; bmax.y = rmax;
+                    bmin.z = -rmax; bmax.z = rmax;
+                }
+                2 => {
+                    let rmax = bmin.x.abs().max(bmax.x.abs()).hypot(bmin.y.abs().max(bmax.y.abs()));
+                    bmin.x = -rmax; bmax.x = rmax;
+                    bmin.y = -rmax; bmax.y = rmax;
+                }
+                _ => {
+                    let rmax = bmin.x.abs().max(bmax.x.abs()).hypot(bmin.z.abs().max(bmax.z.abs()));
+                    bmin.x = -rmax; bmax.x = rmax;
+                    bmin.z = -rmax; bmax.z = rmax;
+                }
+            }
+        }
+        let has_rep = (n.rep_count[0] > 1 && n.rep_spacing[0] > 1e-5)
+            || (n.rep_count[1] > 1 && n.rep_spacing[1] > 1e-5)
+            || (n.rep_count[2] > 1 && n.rep_spacing[2] > 1e-5);
+        if has_rep {
+            if n.rep_count[0] > 1 && n.rep_spacing[0] > 1e-5 {
+                let s = (n.rep_count[0] - 1) as f32 * 0.5 * n.rep_spacing[0];
+                bmin.x -= s; bmax.x += s;
+            }
+            if n.rep_count[1] > 1 && n.rep_spacing[1] > 1e-5 {
+                let s = (n.rep_count[1] - 1) as f32 * 0.5 * n.rep_spacing[1];
+                bmin.y -= s; bmax.y += s;
+            }
+            if n.rep_count[2] > 1 && n.rep_spacing[2] > 1e-5 {
+                let s = (n.rep_count[2] - 1) as f32 * 0.5 * n.rep_spacing[2];
+                bmin.z -= s; bmax.z += s;
+            }
+        }
         let shape = match n.shape {
             SdfShape::Sphere { c, r } => CompiledShape::Sphere { c, r },
             SdfShape::Ellipsoid { c, r } => CompiledShape::Ellipsoid {
@@ -196,7 +263,10 @@ fn compile_nodes(nodes: &[SdfNode]) -> Vec<CompiledNode> {
             SdfShape::Plane { n, d } => CompiledShape::Plane { n: n.norm(), d },
         };
         CompiledNode {
-            op: n.op, shape, sym: n.sym, has_rot, pivot, inv_rot, bmin, bmax, unbounded,
+            op: n.op, shape, sym: n.sym,
+            has_rep, rep_count: n.rep_count, rep_spacing: n.rep_spacing,
+            polar_n: n.polar_n, polar_axis: n.polar_axis,
+            has_rot, pivot, inv_rot, bmin, bmax, unbounded,
             color: n.color.unwrap_or([1.0, 1.0, 1.0]),
             has_color: n.color.is_some(),
         }
@@ -323,6 +393,65 @@ fn warp_domain(mut p: Vec3, g: SdfGlobals) -> Vec3 {
 }
 
 #[inline]
+fn fold_rep_axis(v: f32, count: u32, spacing: f32) -> f32 {
+    if count <= 1 || spacing <= 1e-5 {
+        return v;
+    }
+    let half = (count - 1) as f32 * 0.5;
+    let id = if count % 2 == 1 {
+        (v / spacing).round().clamp(-half, half)
+    } else {
+        ((v / spacing - 0.5).round() + 0.5).clamp(-half, half)
+    };
+    v - spacing * id
+}
+
+#[inline]
+fn apply_node_domain(mut q: Vec3, n: &CompiledNode) -> Vec3 {
+    if n.has_rep {
+        q.x = fold_rep_axis(q.x, n.rep_count[0], n.rep_spacing[0]);
+        q.y = fold_rep_axis(q.y, n.rep_count[1], n.rep_spacing[1]);
+        q.z = fold_rep_axis(q.z, n.rep_count[2], n.rep_spacing[2]);
+    }
+    if n.polar_n >= 2 {
+        let sector = std::f32::consts::TAU / n.polar_n as f32;
+        let half_s = sector * 0.5;
+        match n.polar_axis {
+            0 => {
+                let ang = q.z.atan2(q.y);
+                let a = (ang + half_s).rem_euclid(sector) - half_s;
+                let r = q.y.hypot(q.z);
+                q.y = r * a.cos();
+                q.z = r * a.sin();
+            }
+            2 => {
+                let ang = q.y.atan2(q.x);
+                let a = (ang + half_s).rem_euclid(sector) - half_s;
+                let r = q.x.hypot(q.y);
+                q.x = r * a.cos();
+                q.y = r * a.sin();
+            }
+            _ => {
+                let ang = q.z.atan2(q.x);
+                let a = (ang + half_s).rem_euclid(sector) - half_s;
+                let r = q.x.hypot(q.z);
+                q.x = r * a.cos();
+                q.z = r * a.sin();
+            }
+        }
+    }
+    if n.sym != 0 {
+        if (n.sym & 1) != 0 { q.x = q.x.abs(); }
+        if (n.sym & 2) != 0 { q.y = q.y.abs(); }
+        if (n.sym & 4) != 0 { q.z = q.z.abs(); }
+    }
+    if n.has_rot {
+        q = mul_mat3_vec(&n.inv_rot, q - n.pivot) + n.pivot;
+    }
+    q
+}
+
+#[inline]
 fn eval_sdf(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> f32 {
     let p = warp_domain(raw_p, g);
     let mut d = 1e6f32;
@@ -345,15 +474,7 @@ fn eval_sdf(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> f32 {
                 SdfOp::Inter | SdfOp::SmoothInter(_) => {}
             }
         }
-        let mut q = p;
-        if n.sym != 0 {
-            if (n.sym & 1) != 0 { q.x = q.x.abs(); }
-            if (n.sym & 2) != 0 { q.y = q.y.abs(); }
-            if (n.sym & 4) != 0 { q.z = q.z.abs(); }
-        }
-        if n.has_rot {
-            q = mul_mat3_vec(&n.inv_rot, q - n.pivot) + n.pivot;
-        }
+        let q = apply_node_domain(p, n);
         let dn = eval_compiled_shape(q, &n.shape);
         if i == 0 {
             d = dn;
@@ -394,15 +515,7 @@ fn eval_sdf_color(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> [f32; 3
                 _ => {}
             }
         }
-        let mut q = p;
-        if n.sym != 0 {
-            if (n.sym & 1) != 0 { q.x = q.x.abs(); }
-            if (n.sym & 2) != 0 { q.y = q.y.abs(); }
-            if (n.sym & 4) != 0 { q.z = q.z.abs(); }
-        }
-        if n.has_rot {
-            q = mul_mat3_vec(&n.inv_rot, q - n.pivot) + n.pivot;
-        }
+        let q = apply_node_domain(p, n);
         let dn = eval_compiled_shape(q, &n.shape);
         let nc = if n.has_color { n.color } else { col };
         if i == 0 {
@@ -473,9 +586,18 @@ pub fn parse_sdf_recipe(recipe: &str) -> Vec<SdfNode> {
     parse_sdf_recipe_ex(recipe).0
 }
 
+/// Parse compact SDF recipe string into nodes + global config.
+/// Supported stateful domain operators (apply to subsequent nodes until reset):
+/// - `sym=x|y|z` (mirror symmetry; `sym=0` clears)
+/// - `rep:nx,ny,nz:sx,sy,sz` (finite domain repeat: counts `nx,ny,nz` with spacing `sx,sy,sz`; also `rep:nx,ny,nz,sx,sy,sz`; `rep:0` clears)
+/// - `polar:n[,x|y|z]` (N-fold polar symmetry around Y/X/Z axis, default Y; `polar:0` clears)
 fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
     let mut nodes = Vec::new();
     let mut active_sym: u8 = 0;
+    let mut active_rep_count: [u32; 3] = [1, 1, 1];
+    let mut active_rep_spacing: [f32; 3] = [0.0, 0.0, 0.0];
+    let mut active_polar_n: u32 = 0;
+    let mut active_polar_axis: u8 = 1;
     let mut g_cfg = SdfGlobals::default();
     for raw in recipe.split('|').filter(|s| !s.trim().is_empty()) {
         let mut s = raw.trim();
@@ -485,6 +607,56 @@ fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
             if rest.contains('x') { active_sym |= 1; }
             if rest.contains('y') { active_sym |= 2; }
             if rest.contains('z') { active_sym |= 4; }
+            continue;
+        }
+        if let Some(rest) = sl.strip_prefix("rep:").or_else(|| sl.strip_prefix("rep=")) {
+            let rtrim = rest.trim();
+            if rtrim.is_empty() || rtrim == "0" || rtrim == "off" || rtrim == "none" {
+                active_rep_count = [1, 1, 1];
+                active_rep_spacing = [0.0, 0.0, 0.0];
+            } else if let Some((cnt_s, sp_s)) = rtrim.split_once(':') {
+                let c: Vec<f32> = cnt_s.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                let sp: Vec<f32> = sp_s.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                active_rep_count = [
+                    c.first().copied().unwrap_or(1.0).round().clamp(1.0, 64.0) as u32,
+                    c.get(1).copied().unwrap_or(1.0).round().clamp(1.0, 64.0) as u32,
+                    c.get(2).copied().unwrap_or(1.0).round().clamp(1.0, 64.0) as u32,
+                ];
+                let sp0 = sp.first().copied().unwrap_or(0.0).abs();
+                active_rep_spacing = [
+                    sp0,
+                    sp.get(1).copied().unwrap_or(sp0).abs(),
+                    sp.get(2).copied().unwrap_or(sp0).abs(),
+                ];
+            } else {
+                let a: Vec<f32> = rtrim.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                if a.len() >= 6 {
+                    active_rep_count = [
+                        a[0].round().clamp(1.0, 64.0) as u32,
+                        a[1].round().clamp(1.0, 64.0) as u32,
+                        a[2].round().clamp(1.0, 64.0) as u32,
+                    ];
+                    active_rep_spacing = [a[3].abs(), a[4].abs(), a[5].abs()];
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = sl.strip_prefix("polar:").or_else(|| sl.strip_prefix("polar=")) {
+            let rtrim = rest.trim();
+            if rtrim.is_empty() || rtrim == "0" || rtrim == "1" || rtrim == "off" || rtrim == "none" {
+                active_polar_n = 0;
+                active_polar_axis = 1;
+            } else {
+                let mut parts = rtrim.split(',');
+                let n_val = parts.next().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                let n_clamped = n_val.round().clamp(0.0, 64.0) as u32;
+                active_polar_n = if n_clamped >= 2 { n_clamped } else { 0 };
+                active_polar_axis = match parts.next().map(|a| a.trim()) {
+                    Some("x") => 0,
+                    Some("z") => 2,
+                    _ => 1,
+                };
+            }
             continue;
         }
         if let Some(rest) = sl.strip_prefix("noise:") {
@@ -579,6 +751,10 @@ fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
                     sym: active_sym,
                     rot_deg,
                     color,
+                    rep_count: active_rep_count,
+                    rep_spacing: active_rep_spacing,
+                    polar_n: active_polar_n,
+                    polar_axis: active_polar_axis,
                 });
             }
             continue;
@@ -628,7 +804,13 @@ fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
             "plane" | "cut" => SdfShape::Plane { n: Vec3::new(g(0, 0.0), g(1, 1.0), g(2, 0.0)), d: g(3, 0.0) },
             _ => continue,
         };
-        nodes.push(SdfNode { op, shape, sym: active_sym, rot_deg, color });
+        nodes.push(SdfNode {
+            op, shape, sym: active_sym, rot_deg, color,
+            rep_count: active_rep_count,
+            rep_spacing: active_rep_spacing,
+            polar_n: active_polar_n,
+            polar_axis: active_polar_axis,
+        });
     }
     (nodes, g_cfg)
 }
@@ -675,41 +857,50 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
 
     let mut active_brick = vec![true; bnx * bny * bnz];
     let mut brick_sign = vec![1.0f32; bnx * bny * bnz];
+    let nodes_ref = &nodes;
     if use_bricks {
-        for bz in 0..bnz {
+        let ab_ptr = SyncMutPtr(active_brick.as_mut_ptr());
+        let bs_ptr = SyncMutPtr(brick_sign.as_mut_ptr());
+        crate::pool::parallel_for(bnz, |bz| {
             let cz = bmin.z + ((bz * brick) as f32 + brick as f32 * 0.5) * step;
+            let ab_base = ab_ptr.ptr();
+            let bs_base = bs_ptr.ptr();
             for by in 0..bny {
                 let cy = bmin.y + ((by * brick) as f32 + brick as f32 * 0.5) * step;
                 for bx in 0..bnx {
                     let cx = bmin.x + ((bx * brick) as f32 + brick as f32 * 0.5) * step;
-                    let d = eval_sdf(Vec3::new(cx, cy, cz), &nodes, g);
-                    let bi = (bz * bny + by) * bnx + bx;
+                    let d = eval_sdf(Vec3::new(cx, cy, cz), nodes_ref, g);
                     if d.abs() > brick_diag {
-                        active_brick[bi] = false;
-                        brick_sign[bi] = if d < 0.0 { -1.0 } else { 1.0 };
+                        let bi = (bz * bny + by) * bnx + bx;
+                        // SAFETY: Each `bz` slice owns disjoint indices in `active_brick` and `brick_sign`.
+                        unsafe {
+                            *ab_base.add(bi) = false;
+                            *bs_base.add(bi) = if d < 0.0 { -1.0 } else { 1.0 };
+                        }
                     }
                 }
             }
-        }
+        });
     }
 
     let mut field = vec![1.0f32; slice_len * sz];
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
-    let nodes_ref = &nodes;
     let ab_ref = &active_brick;
     let bs_ref = &brick_sign;
+    let field_ptr = SyncMutPtr(field.as_mut_ptr());
 
-    let eval_slice = |z: usize, chunk_slice: &mut [f32]| {
+    crate::pool::parallel_for(sz, |z| {
         let pz = bmin.z + z as f32 * step;
         let bz0 = (z.saturating_sub(1) / brick).min(bnz - 1);
         let bz1 = (z / brick).min(bnz - 1);
+        let z_off = z * slice_len;
+        let f_base = field_ptr.ptr();
         for y in 0..sy {
             let py = bmin.y + y as f32 * step;
             let by0 = (y.saturating_sub(1) / brick).min(bny - 1);
             let by1 = (y / brick).min(bny - 1);
-            let row = y * sx;
+            let row = z_off + y * sx;
             for x in 0..sx {
-                if use_bricks {
+                let val = if use_bricks {
                     let bx0 = (x.saturating_sub(1) / brick).min(bnx - 1);
                     let bx1 = (x / brick).min(bnx - 1);
                     let any_act = ab_ref[(bz0 * bny + by0) * bnx + bx0]
@@ -721,36 +912,20 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
                         || ab_ref[(bz1 * bny + by1) * bnx + bx0]
                         || ab_ref[(bz1 * bny + by1) * bnx + bx1];
                     if !any_act {
-                        chunk_slice[row + x] = bs_ref[(bz1 * bny + by1) * bnx + bx1];
-                        continue;
+                        bs_ref[(bz1 * bny + by1) * bnx + bx1]
+                    } else {
+                        let px = bmin.x + x as f32 * step;
+                        eval_sdf(Vec3::new(px, py, pz), nodes_ref, g)
                     }
-                }
-                let px = bmin.x + x as f32 * step;
-                chunk_slice[row + x] = eval_sdf(Vec3::new(px, py, pz), nodes_ref, g);
+                } else {
+                    let px = bmin.x + x as f32 * step;
+                    eval_sdf(Vec3::new(px, py, pz), nodes_ref, g)
+                };
+                // SAFETY: Each `z` slice writes strictly disjoint indices `[z*slice_len .. (z+1)*slice_len]`.
+                unsafe { *f_base.add(row + x) = val; }
             }
         }
-    };
-
-    if threads > 1 && sz >= 12 {
-        let z_per = (sz + threads - 1) / threads;
-        thread::scope(|scope| {
-            let mut z0 = 0usize;
-            for chunk in field.chunks_mut(z_per * slice_len) {
-                let start_z = z0;
-                let z_cnt = chunk.len() / slice_len;
-                z0 += z_cnt;
-                scope.spawn(move || {
-                    for lz in 0..z_cnt {
-                        eval_slice(start_z + lz, &mut chunk[lz * slice_len..(lz + 1) * slice_len]);
-                    }
-                });
-            }
-        });
-    } else {
-        for z in 0..sz {
-            eval_slice(z, &mut field[z * slice_len..(z + 1) * slice_len]);
-        }
-    }
+    });
 
     const EDGES: [(usize, usize); 12] = [
         (0, 1), (2, 3), (4, 5), (6, 7),
@@ -766,7 +941,12 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
     let cidx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
     let mut mesh = Mesh::new();
 
-    for z in 0..nz {
+    // Parallel Surface Nets cell extraction + sharp=1 QEF plane snap per Z-slice
+    let field_ref = &field;
+    let slice_verts = SliceSlots::new(nz, Vec::<(usize, Vec3, Vec3, [f32; 3])>::new);
+    crate::pool::parallel_for(nz, |z| {
+        // SAFETY: `parallel_for(nz, ...)` visits each `z` in `0..nz` exactly once on a single worker.
+        let out = unsafe { slice_verts.get_mut(z) };
         for y in 0..ny {
             for x in 0..nx {
                 if use_bricks && !ab_ref[((z / brick) * bny + (y / brick)) * bnx + (x / brick)] {
@@ -775,7 +955,7 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
                 let mut vals = [0.0f32; 8];
                 let mut mask = 0u8;
                 for (ci, &(dx, dy, dz)) in CORNERS.iter().enumerate() {
-                    let v = field[idx3(x + dx, y + dy, z + dz)];
+                    let v = field_ref[idx3(x + dx, y + dy, z + dz)];
                     vals[ci] = v;
                     if v < 0.0 { mask |= 1 << ci; }
                 }
@@ -828,14 +1008,22 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
                         p = p - n * d.clamp(-step * 0.6, step * 0.6);
                     }
                     let n = sdf_normal(p, nodes_ref, g, step * 0.28);
-                    let vi = mesh.push_vert(p, n, Vec2::new(p.x * 0.5, p.y * 0.5));
-                    if g.has_colors {
-                        let c = eval_sdf_color(p, nodes_ref, g);
-                        mesh.colors.push([c[0], c[1], c[2], 1.0]);
-                    }
-                    cell_vert[cidx(x, y, z)] = vi;
+                    let col = if g.has_colors { eval_sdf_color(p, nodes_ref, g) } else { [1.0, 1.0, 1.0] };
+                    out.push((cidx(x, y, z), p, n, col));
                 }
             }
+        }
+    });
+
+    for z in 0..nz {
+        // SAFETY: `parallel_for` has completed; we have exclusive sequential access to `slice_verts`.
+        let list = unsafe { slice_verts.get_mut(z) };
+        for &(cid, p, n, c) in list.iter() {
+            let vi = mesh.push_vert(p, n, Vec2::new(p.x * 0.5, p.y * 0.5));
+            if g.has_colors {
+                mesh.colors.push([c[0], c[1], c[2], 1.0]);
+            }
+            cell_vert[cid] = vi;
         }
     }
 
@@ -879,44 +1067,28 @@ pub fn build_sdf_mesh(recipe: &str, res: u32) -> Mesh {
         }
         let adj_sum_ref = &adj_sum;
         let adj_cnt_ref = &adj_cnt;
-        if threads > 1 && vn >= 512 {
-            let chunk_n = (vn + threads - 1) / threads;
-            thread::scope(|scope| {
-                let mut offset = 0usize;
-                for (pos_c, nrm_c) in mesh.positions.chunks_mut(chunk_n).zip(mesh.normals.chunks_mut(chunk_n)) {
-                    let start = offset;
-                    offset += pos_c.len();
-                    scope.spawn(move || {
-                        for li in 0..pos_c.len() {
-                            let i = start + li;
-                            if adj_cnt_ref[i] > 0 {
-                                let cur = Vec3::from_arr(pos_c[li]);
-                                let avg = adj_sum_ref[i] / adj_cnt_ref[i] as f32;
-                                let mut p = cur + (avg - cur) * 0.35;
-                                let d = eval_sdf(p, nodes_ref, g);
-                                let n = sdf_normal(p, nodes_ref, g, step * 0.3);
-                                p = p - n * d.clamp(-step * 0.4, step * 0.4);
-                                pos_c[li] = p.to_arr();
-                                nrm_c[li] = sdf_normal(p, nodes_ref, g, step * 0.25).to_arr();
-                            }
-                        }
-                    });
-                }
-            });
-        } else {
-            for i in 0..vn {
+        let pos_ptr = SyncMutPtr(mesh.positions.as_mut_ptr());
+        let nrm_ptr = SyncMutPtr(mesh.normals.as_mut_ptr());
+        crate::pool::parallel_chunks(vn, 256, |start, end| {
+            let p_base = pos_ptr.ptr();
+            let n_base = nrm_ptr.ptr();
+            for i in start..end {
                 if adj_cnt_ref[i] > 0 {
-                    let cur = Vec3::from_arr(mesh.positions[i]);
+                    // SAFETY: Each (start..end) chunk owns a strictly disjoint vertex slice.
+                    let cur = unsafe { Vec3::from_arr(*p_base.add(i)) };
                     let avg = adj_sum_ref[i] / adj_cnt_ref[i] as f32;
                     let mut p = cur + (avg - cur) * 0.35;
                     let d = eval_sdf(p, nodes_ref, g);
                     let n = sdf_normal(p, nodes_ref, g, step * 0.3);
                     p = p - n * d.clamp(-step * 0.4, step * 0.4);
-                    mesh.positions[i] = p.to_arr();
-                    mesh.normals[i] = sdf_normal(p, nodes_ref, g, step * 0.25).to_arr();
+                    let nn = sdf_normal(p, nodes_ref, g, step * 0.25);
+                    unsafe {
+                        *p_base.add(i) = p.to_arr();
+                        *n_base.add(i) = nn.to_arr();
+                    }
                 }
             }
-        }
+        });
     }
     if vn > 0 {
         if g.sharp {

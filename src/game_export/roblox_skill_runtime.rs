@@ -1,6 +1,6 @@
 // Compact `--!strict` Roblox Luau runtime embedded by `roblox_skill.rs`.
 
-pub(super) const SKILL_RUNTIME_LUAU: &str = r##"export type PlayOptions = { scale: number?, originMode: ("hrp" | "feet")?, onMarker: ((name: string, arg: string) -> ())? }
+pub(super) const SKILL_RUNTIME_LUAU: &str = r##"export type PlayOptions = { scale: number?, originMode: ("hrp" | "feet")?, animationId: string?, animationIds: {[string]: string}?, onMarker: ((name: string, arg: string) -> ())? }
 local R6_ROOT, R6_R, R6_L = CFrame.new(0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 1, 0), CFrame.new(0, 0, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0), CFrame.new(0, 0, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0)
 local R6_C0_ROT: {[string]: CFrame} = { ["Torso"] = R6_ROOT, ["Head"] = R6_ROOT, ["Right Arm"] = R6_R, ["Right Leg"] = R6_R, ["Left Arm"] = R6_L, ["Left Leg"] = R6_L }
 local function evalEase(e: string, u: number): number
@@ -53,28 +53,58 @@ local function triggerFov(arg: string)
 	local dr = (string.find(e, "in_out") and Enum.EasingDirection.InOut) or (string.find(e, "in") and Enum.EasingDirection.In) or Enum.EasingDirection.Out
 	TweenService:Create(cam, TweenInfo.new(d, st, dr), { FieldOfView = fov }):Play()
 end
+local POSE_STYLE: {[string]: Enum.PoseEasingStyle} = {
+	Linear = Enum.PoseEasingStyle.Linear, Constant = Enum.PoseEasingStyle.Constant,
+	Cubic = Enum.PoseEasingStyle.Cubic, CubicV2 = Enum.PoseEasingStyle.CubicV2,
+	Bounce = Enum.PoseEasingStyle.Bounce, Elastic = Enum.PoseEasingStyle.Elastic,
+}
+local POSE_DIR: {[string]: Enum.PoseEasingDirection} = {
+	In = Enum.PoseEasingDirection.In, Out = Enum.PoseEasingDirection.Out, InOut = Enum.PoseEasingDirection.InOut,
+}
+local Skill: any = { AnimationIds = {} :: {[string]: string} }
 local animHashCache: {[string]: string} = {}
-local function playAnim(character: Model)
+local function resolveOverrideAnimId(opts: PlayOptions?, key: string, animName: string): string?
+	if opts and type(opts.animationId) == "string" and #opts.animationId > 0 then return opts.animationId end
+	local tbl = opts and opts.animationIds
+	if tbl then
+		local id = tbl[key] or tbl[animName] or tbl[SKILL_NAME]
+		if type(id) == "string" and #id > 0 then return id end
+	end
+	local m = Skill.AnimationIds
+	if type(m) == "table" then
+		local id = m[key] or m[animName] or m[SKILL_NAME]
+		if type(id) == "string" and #id > 0 then return id end
+	end
+	return nil
+end
+local function playAnim(character: Model, opts: PlayOptions?)
 	if not ANIM_DATA then return nil end
 	local ctrl = character:FindFirstChildOfClass("Humanoid") or character:FindFirstChildOfClass("AnimationController")
 	local animator = ctrl and (ctrl:FindFirstChildOfClass("Animator") or Instance.new("Animator", ctrl)) or nil
 	if not animator then return nil end
-	local key = (ANIM_DATA.name or SKILL_NAME) .. ":" .. (ANIM_DATA.rig_type or "r6")
-	local hashId: string? = animHashCache[key]
+	local animName = ANIM_DATA.name or SKILL_NAME
+	local key = animName .. ":" .. (ANIM_DATA.rig_type or "r6")
+	local hashId: string? = resolveOverrideAnimId(opts, key, animName) or animHashCache[key]
 	if not hashId then
-		local kfs = Instance.new("KeyframeSequence"); kfs.Name = ANIM_DATA.name or SKILL_NAME; kfs.Loop = false; kfs.Priority = Enum.AnimationPriority.Action4
+		local kfs = Instance.new("KeyframeSequence"); kfs.Name = animName; kfs.Loop = false; kfs.Priority = Enum.AnimationPriority.Action4
 		local kids: {[string]: {string}} = {}
 		for _, h in ipairs(ANIM_DATA.hierarchy) do if h[2] ~= "" then kids[h[2]] = kids[h[2]] or {}; table.insert(kids[h[2]], h[1]) end end
 		local c0 = ANIM_DATA.rig_type == "r6" and R6_C0_ROT or nil
-		local function build(pn: string, bm: any, par: Instance)
+		local function build(pn: string, bm: any, par: Instance, es: Enum.PoseEasingStyle, ed: Enum.PoseEasingDirection)
 			local pose = Instance.new("Pose"); pose.Name = pn; local d = bm[pn]
+			pose.EasingStyle = es; pose.EasingDirection = ed
 			if d and pn ~= "HumanoidRootPart" then
 				local cf = #d == 7 and CFrame.new(d[1], d[2], d[3], d[4], d[5], d[6], d[7]) or CFrame.new(0, 0, 0, d[1], d[2], d[3], d[4])
 				local rc = c0 and c0[pn] or nil; pose.CFrame = rc and (rc:Inverse() * cf * rc) or cf; pose.Weight = 1
 			else pose.CFrame = CFrame.identity; pose.Weight = 0 end
-			pose.Parent = par; if kids[pn] then for _, cn in ipairs(kids[pn]) do build(cn, bm, pose) end end
+			pose.Parent = par; if kids[pn] then for _, cn in ipairs(kids[pn]) do build(cn, bm, pose, es, ed) end end
 		end
-		for _, fr in ipairs(ANIM_DATA.frames) do local kf = Instance.new("Keyframe"); kf.Time = fr[1]; kf.Parent = kfs; build("HumanoidRootPart", fr[2], kf) end
+		for _, fr in ipairs(ANIM_DATA.frames) do
+			local kf = Instance.new("Keyframe"); kf.Time = fr[1]; kf.Parent = kfs
+			local es = POSE_STYLE[fr[3] or ""] or Enum.PoseEasingStyle.Cubic
+			local ed = POSE_DIR[fr[4] or ""] or Enum.PoseEasingDirection.InOut
+			build("HumanoidRootPart", fr[2], kf, es, ed)
+		end
 		local ok, id = pcall(function() return AnimationClipProvider:RegisterAnimationClip(kfs) end)
 		if ok and type(id) == "string" and #id > 0 then hashId = id; animHashCache[key] = id end
 	end
@@ -84,7 +114,6 @@ local function playAnim(character: Model)
 		if ok and tr then tr.Priority = Enum.AnimationPriority.Action4; tr:Play(0.05); return tr end
 	end; return nil
 end
-local Skill = {}
 function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, opts: PlayOptions?)
 	local sc, mode = (opts and opts.scale) or 1.0, (opts and opts.originMode) or DEFAULT_ORIGIN_MODE
 	local hrp = character and (character:FindFirstChild("HumanoidRootPart") :: BasePart?) or nil
@@ -95,7 +124,7 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 	local folder = Instance.new("Folder"); folder.Name = "MFSkill_" .. SKILL_NAME; folder.Parent = workspace
 	local cam0 = workspace.CurrentCamera; local baseFov = cam0 and cam0.FieldOfView or 70; local usedFov = false
 	local shakeAmp, shakeStart, shakeDur = 0, 0, 0
-	local animTrack, items, cleanups = character and playAnim(character) or nil, {} :: {any}, {} :: {Instance}
+	local animTrack, items, cleanups = character and playAnim(character, opts) or nil, {} :: {any}, {} :: {Instance}
 	local function track(inst: Instance) table.insert(cleanups, inst); return inst end
 	local function findBone(n: string?): BasePart?
 		if character and n and n ~= "" then local f = character:FindFirstChild(n, true); if f and f:IsA("BasePart") then return f end end; return nil

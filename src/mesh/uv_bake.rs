@@ -133,7 +133,83 @@ struct Island {
     area_2d: f32,
 }
 
+/// Fast Bottom-Left Skyline 2D packer for high-island meshes (`islands.len() > 256`).
+fn try_skyline_pack(
+    islands: &[Island],
+    order: &[usize],
+    scale: f32,
+    margin: f32,
+    bin_w: f32,
+    bin_h: f32,
+) -> Option<Vec<(f32, f32, bool)>> {
+    let mut placements = vec![(0.0f32, 0.0f32, false); islands.len()];
+    // Each segment is `(x, y, width)` covering `[margin, bin_w]`
+    let mut skyline: Vec<(f32, f32, f32)> = vec![(margin, margin, (bin_w - margin).max(0.0))];
+    for &idx in order {
+        let isl = &islands[idx];
+        let bw = isl.w * scale + margin;
+        let bh = isl.h * scale + margin;
+        let mut best_score = (f32::MAX, f32::MAX);
+        let mut best: Option<(usize, f32, f32, f32, f32, bool)> = None;
+
+        for (rw, rh, rot) in [(bw, bh, false), (bh, bw, true)] {
+            for i in 0..skyline.len() {
+                let sx = skyline[i].0;
+                if sx + rw > bin_w + 1e-4 { continue; }
+                let mut covered = 0.0f32;
+                let mut max_y = skyline[i].1;
+                let mut j = i;
+                while j < skyline.len() && covered < rw - 1e-5 {
+                    max_y = max_y.max(skyline[j].1);
+                    covered += skyline[j].2;
+                    j += 1;
+                }
+                if covered + 1e-5 < rw { continue; }
+                let top = max_y + rh;
+                if top > bin_h + 1e-4 { continue; }
+                let score = (top, sx);
+                if score < best_score {
+                    best_score = score;
+                    best = Some((i, sx, max_y, rw, rh, rot));
+                }
+            }
+        }
+        let (bi, px, py, rw, rh, rot) = best?;
+        placements[idx] = (px, py, rot);
+
+        // Replace overlapped skyline segments starting at `bi`
+        let new_seg = (px, py + rh, rw);
+        let end_x = px + rw;
+        skyline.insert(bi, new_seg);
+        let mut k = bi + 1;
+        while k < skyline.len() {
+            let (sx, sy, sw) = skyline[k];
+            let sx_end = sx + sw;
+            if sx_end <= end_x + 1e-6 {
+                skyline.remove(k);
+            } else if sx < end_x - 1e-6 {
+                skyline[k] = (end_x, sy, sx_end - end_x);
+                break;
+            } else {
+                break;
+            }
+        }
+        // Merge adjacent skyline segments with equal height
+        let mut m = 0;
+        while m + 1 < skyline.len() {
+            if (skyline[m].1 - skyline[m + 1].1).abs() < 1e-5 {
+                skyline[m].2 += skyline[m + 1].2;
+                skyline.remove(m + 1);
+            } else {
+                m += 1;
+            }
+        }
+    }
+    Some(placements)
+}
+
 /// MaxRects Best-Short-Side-Fit (BSSF) 2D packer for dense >= 60% UV island utilization.
+/// Falls back to fast Skyline packing when `islands.len() > 256` and caps free-rect pruning to prevent O(I*F^2) stalls.
 fn try_maxrects_pack(
     islands: &[Island],
     order: &[usize],
@@ -142,6 +218,10 @@ fn try_maxrects_pack(
     bin_w: f32,
     bin_h: f32,
 ) -> Option<Vec<(f32, f32, bool)>> {
+    if islands.len() > 256 {
+        return try_skyline_pack(islands, order, scale, margin, bin_w, bin_h);
+    }
+    const MAX_FREE_RECTS: usize = 256;
     let mut placements = vec![(0.0f32, 0.0f32, false); islands.len()];
     let mut free: Vec<[f32; 4]> = vec![[margin, margin, bin_w - margin, bin_h - margin]];
     for &idx in order {
@@ -194,14 +274,15 @@ fn try_maxrects_pack(
             if py0 > fy0 + 1e-5 { next_free.push([fx0, fy0, fx1 - fx0, py0 - fy0]); }
             if py1 < fy1 - 1e-5 { next_free.push([fx0, py1, fx1 - fx0, fy1 - py1]); }
         }
-        // Prune free rects completely contained inside another free rect
-        let mut pruned = Vec::with_capacity(next_free.len());
-        for i in 0..next_free.len() {
-            let a = next_free[i];
+        // Sort by area descending so containment only checks earlier larger rects and list stays bounded
+        next_free.sort_by(|a, b| (b[2] * b[3]).total_cmp(&(a[2] * a[3])));
+        if next_free.len() > MAX_FREE_RECTS {
+            next_free.truncate(MAX_FREE_RECTS);
+        }
+        let mut pruned: Vec<[f32; 4]> = Vec::with_capacity(next_free.len());
+        for a in next_free {
             let mut contained = false;
-            for j in 0..next_free.len() {
-                if i == j { continue; }
-                let b = next_free[j];
+            for &b in &pruned {
                 if a[0] >= b[0] - 1e-5 && a[1] >= b[1] - 1e-5
                     && a[0] + a[2] <= b[0] + b[2] + 1e-5
                     && a[1] + a[3] <= b[1] + b[3] + 1e-5
@@ -382,48 +463,42 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
     let total_tri_area: f32 = islands.iter().map(|i| i.area_2d).sum::<f32>().max(1e-6);
     let mut best_fill = -1.0f32;
     let mut best_scale = 0.0f32;
-    let mut best_bin = (1.0f32, 1.0f32);
     let mut best_place = vec![(0.0, 0.0, false); islands.len()];
 
-    // Pack into 1:1 square first; if real UV fill < 62% (e.g. 2-disc mounds or thin 10:1 bars), also evaluate rectangular bins
-    let bins = [(1.0f32, 1.0f32), (1.0, 0.72), (1.0, 0.52)];
-    for &(bw, bh) in &bins {
-        if bw != bh && best_fill >= 0.62 {
-            break;
+    // Pack strictly into 1:1 square bin to guarantee zero aspect distortion across UV islands
+    let (bw, bh) = (1.0f32, 1.0f32);
+    let bsearch_iters = if islands.len() > 256 { 12 } else { 18 };
+    for ord in [&order_side, &order_area, &order_perim] {
+        let mut lo = 0.0001f32;
+        let mut hi = ((bw * bh) / total_box_area).sqrt() * 1.6;
+        while try_maxrects_pack(&islands, ord, lo, eff_margin, bw, bh).is_none() && lo > 1e-7 {
+            lo *= 0.5;
         }
-        for ord in [&order_side, &order_area, &order_perim] {
-            let mut lo = 0.0001f32;
-            let mut hi = ((bw * bh) / total_box_area).sqrt() * 1.6;
-            while try_maxrects_pack(&islands, ord, lo, eff_margin, bw, bh).is_none() && lo > 1e-7 {
-                lo *= 0.5;
+        while try_maxrects_pack(&islands, ord, hi, eff_margin, bw, bh).is_some() && hi < 1e5 {
+            hi *= 1.5;
+        }
+        let mut cur_s = lo;
+        let mut cur_p = try_maxrects_pack(&islands, ord, lo, eff_margin, bw, bh)
+            .unwrap_or_else(|| vec![(0.0, 0.0, false); islands.len()]);
+        for _ in 0..bsearch_iters {
+            let mid = 0.5 * (lo + hi);
+            if let Some(pl) = try_maxrects_pack(&islands, ord, mid, eff_margin, bw, bh) {
+                cur_s = mid;
+                cur_p = pl;
+                lo = mid;
+            } else {
+                hi = mid;
             }
-            while try_maxrects_pack(&islands, ord, hi, eff_margin, bw, bh).is_some() && hi < 1e5 {
-                hi *= 1.5;
-            }
-            let mut cur_s = lo;
-            let mut cur_p = try_maxrects_pack(&islands, ord, lo, eff_margin, bw, bh)
-                .unwrap_or_else(|| vec![(0.0, 0.0, false); islands.len()]);
-            for _ in 0..18 {
-                let mid = 0.5 * (lo + hi);
-                if let Some(pl) = try_maxrects_pack(&islands, ord, mid, eff_margin, bw, bh) {
-                    cur_s = mid;
-                    cur_p = pl;
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            let fill = (total_tri_area * cur_s * cur_s) / (bw * bh);
-            if fill > best_fill {
-                best_fill = fill;
-                best_scale = cur_s;
-                best_bin = (bw, bh);
-                best_place = cur_p;
-            }
+        }
+        let fill = (total_tri_area * cur_s * cur_s) / (bw * bh);
+        if fill > best_fill {
+            best_fill = fill;
+            best_scale = cur_s;
+            best_place = cur_p;
         }
     }
 
-    // Normalize chosen bin (bw, bh) cleanly into [0, 1]^2 (plus bounded slack fill)
+    // Normalize uniformly into [0, 1]^2 (enforce su == sv = su_bin.min(sv_bin) so islands NEVER stretch!)
     let (mut max_u, mut max_v) = (eff_margin, eff_margin);
     for (isl_idx, isl) in islands.iter().enumerate() {
         let (ox, oy, rot) = best_place[isl_idx];
@@ -432,12 +507,10 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
         max_v = max_v.max(oy + rh);
     }
     let avail = (1.0 - eff_margin).max(0.5);
-    let su_bin = avail / max_u.max(best_bin.0 * 0.5).max(1e-4);
-    let sv_bin = avail / max_v.max(best_bin.1 * 0.5).max(1e-4);
-    let min_s = su_bin.min(sv_bin).max(1.0);
-    let ratio_cap = if best_fill < 0.60 { 2.25 } else { 1.65 };
-    let su = su_bin.clamp(1.0, min_s * ratio_cap);
-    let sv = sv_bin.clamp(1.0, min_s * ratio_cap);
+    let su_bin = avail / max_u.max(1e-4);
+    let sv_bin = avail / max_v.max(1e-4);
+    let uni_s = su_bin.min(sv_bin).max(1.0);
+    let (su, sv) = (uni_s, uni_s);
 
     // 4. Rebuild vertex buffer with clean per-island UVs, sharing vertices within each island (cuts vertex count ~3x!)
     let mut out = Mesh::new();
@@ -524,14 +597,19 @@ pub fn bake_mesh_ao_rgba(mesh: &Mesh, res: u32) -> Vec<u8> {
         }
     }
 
-    // 4-pass UV gutter dilation so mipmaps never bleed dark seams
+    // 4-pass UV gutter dilation with ping-pong double buffer so mipmaps never bleed dark seams
+    let mut next_buf = vec![0u8; buf.len()];
+    let mut next_mask = vec![false; mask.len()];
     for _ in 0..4 {
-        let prev_buf = buf.clone();
-        let prev_mask = mask.clone();
         for y in 0..r {
             for x in 0..r {
                 let idx = y * r + x;
-                if prev_mask[idx] { continue; }
+                let p4 = idx * 4;
+                if mask[idx] {
+                    next_buf[p4..p4 + 4].copy_from_slice(&buf[p4..p4 + 4]);
+                    next_mask[idx] = true;
+                    continue;
+                }
                 let mut sum = 0u32;
                 let mut cnt = 0u32;
                 for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
@@ -539,19 +617,23 @@ pub fn bake_mesh_ao_rgba(mesh: &Mesh, res: u32) -> Vec<u8> {
                     let ny = y as isize + dy;
                     if nx >= 0 && nx < r as isize && ny >= 0 && ny < r as isize {
                         let ni = ny as usize * r + nx as usize;
-                        if prev_mask[ni] {
-                            sum += prev_buf[ni * 4] as u32;
+                        if mask[ni] {
+                            sum += buf[ni * 4] as u32;
                             cnt += 1;
                         }
                     }
                 }
                 if cnt > 0 {
                     let v = (sum / cnt) as u8;
-                    buf[idx * 4] = v; buf[idx * 4 + 1] = v; buf[idx * 4 + 2] = v; buf[idx * 4 + 3] = 255;
-                    mask[idx] = true;
+                    next_buf[p4] = v; next_buf[p4 + 1] = v; next_buf[p4 + 2] = v; next_buf[p4 + 3] = 255;
+                    next_mask[idx] = true;
+                } else {
+                    next_mask[idx] = false;
                 }
             }
         }
+        std::mem::swap(&mut buf, &mut next_buf);
+        std::mem::swap(&mut mask, &mut next_mask);
     }
     for i in 0..(r * r) {
         if !mask[i] {
@@ -578,7 +660,7 @@ pub fn generate_pbr_1024_maps(
         let maps = generate_texture_maps_min_res(rec, sz);
         let (mw, mh) = (maps.width as usize, maps.height as usize);
         if mw == sz as usize && mh == sz as usize {
-            (maps.albedo.clone(), maps.normal.clone(), maps.roughness.clone())
+            (maps.albedo.clone(), maps.normal.clone(), maps.roughness_rgba_bytes())
         } else {
             // Resample cleanly to exact `sz x sz`
             let mut c_out = vec![255u8; n * 4];
@@ -588,11 +670,16 @@ pub fn generate_pbr_1024_maps(
                 let sy = (y * mh) / sz as usize;
                 for x in 0..(sz as usize) {
                     let sx = (x * mw) / sz as usize;
-                    let si = (sy * mw + sx) * 4;
+                    let sp = sy * mw + sx;
+                    let si = sp * 4;
                     let di = (y * sz as usize + x) * 4;
                     c_out[di..di + 4].copy_from_slice(&maps.albedo[si..si + 4]);
                     n_out[di..di + 4].copy_from_slice(&maps.normal[si..si + 4]);
-                    r_out[di..di + 4].copy_from_slice(&maps.roughness[si..si + 4]);
+                    let rv = maps.roughness_u8(sp);
+                    r_out[di] = rv;
+                    r_out[di + 1] = rv;
+                    r_out[di + 2] = rv;
+                    r_out[di + 3] = 255;
                 }
             }
             (c_out, n_out, r_out)

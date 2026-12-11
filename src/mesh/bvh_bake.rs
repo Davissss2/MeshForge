@@ -1,10 +1,65 @@
 // Zero-Dep SAH BVH Baker: True Raytraced Hemisphere AO, Signed Curvature Map,
 // High-to-Low Tangent-Space Normal Map Baker, and Fast +X Parity Ray Intersector.
 
-use std::thread;
+use std::collections::HashMap;
 
-use crate::math::{Vec3};
+use crate::math::{Mat4, Vec3};
 use super::Mesh;
+
+#[derive(Clone, Copy)]
+struct SyncMutPtr<T>(*mut T);
+unsafe impl<T: Send> Send for SyncMutPtr<T> {}
+unsafe impl<T: Send> Sync for SyncMutPtr<T> {}
+impl<T> SyncMutPtr<T> {
+    #[inline]
+    fn ptr(self) -> *mut T { self.0 }
+}
+
+#[inline]
+fn qpos_bake(p: [f32; 3]) -> (i32, i32, i32) {
+    (
+        (p[0] * 2000.0).round() as i32,
+        (p[1] * 2000.0).round() as i32,
+        (p[2] * 2000.0).round() as i32,
+    )
+}
+
+#[inline]
+fn closest_point_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 { return a; }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 { return b; }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3).max(1e-8);
+        return a + ab * v;
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 { return c; }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6).max(1e-8);
+        return a + ac * w;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-8);
+        return b + (c - b) * w;
+    }
+    let denom = 1.0 / (va + vb + vc).max(1e-8);
+    let v = vb * denom;
+    let w = vc * denom;
+    a + ab * v + ac * w
+}
 
 #[derive(Clone, Copy)]
 struct BvhAabb {
@@ -19,6 +74,13 @@ impl BvhAabb {
     fn grow(&mut self, p: Vec3) {
         self.mn = self.mn.min(p);
         self.mx = self.mx.max(p);
+    }
+    #[inline]
+    fn dist_sq(&self, p: Vec3) -> f32 {
+        let dx = (self.mn.x - p.x).max(0.0).max(p.x - self.mx.x);
+        let dy = (self.mn.y - p.y).max(0.0).max(p.y - self.mx.y);
+        let dz = (self.mn.z - p.z).max(0.0).max(p.z - self.mx.z);
+        dx * dx + dy * dy + dz * dz
     }
     #[inline]
     fn hit_t(&self, orig: Vec3, inv_dir: Vec3, t_max: f32) -> f32 {
@@ -87,6 +149,83 @@ impl SimpleBvh {
             Self::subdivide(0, &mut nodes, &mut tris);
         }
         Self { nodes, tris }
+    }
+
+    pub fn from_mesh_transformed(mesh: &Mesh, wm: Mat4) -> Self {
+        let n_tris = mesh.indices.len() / 3;
+        let nm = wm.normal_matrix();
+        let mut tris = Vec::with_capacity(n_tris);
+        for t in mesh.indices.chunks_exact(3) {
+            let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+            if i0 >= mesh.positions.len() || i1 >= mesh.positions.len() || i2 >= mesh.positions.len() { continue; }
+            let p0 = wm.transform_point(Vec3::from_arr(mesh.positions[i0]));
+            let p1 = wm.transform_point(Vec3::from_arr(mesh.positions[i1]));
+            let p2 = wm.transform_point(Vec3::from_arr(mesh.positions[i2]));
+            let fnrm = (p1 - p0).cross(p2 - p0).norm();
+            let n0 = mesh.normals.get(i0).map(|&v| Mat4::transform_normal_with(&nm, Vec3::from_arr(v))).unwrap_or(fnrm);
+            let n1 = mesh.normals.get(i1).map(|&v| Mat4::transform_normal_with(&nm, Vec3::from_arr(v))).unwrap_or(fnrm);
+            let n2 = mesh.normals.get(i2).map(|&v| Mat4::transform_normal_with(&nm, Vec3::from_arr(v))).unwrap_or(fnrm);
+            tris.push(BvhTri {
+                p0, e1: p1 - p0, e2: p2 - p0, n0, n1, n2,
+                centroid: (p0 + p1 + p2) * (1.0 / 3.0),
+            });
+        }
+        let n = tris.len();
+        let mut nodes = Vec::with_capacity(n.max(1));
+        if n > 0 {
+            nodes.push(Node { bb: BvhAabb::empty(), first: 0, count: n as u32 });
+            Self::subdivide(0, &mut nodes, &mut tris);
+        }
+        Self { nodes, tris }
+    }
+
+    /// Nearest surface point query on BVH: returns `(closest_point, face_normal, dist_sq)`.
+    #[inline]
+    pub fn nearest_point(&self, p: Vec3) -> Option<(Vec3, Vec3, f32)> {
+        if self.nodes.is_empty() { return None; }
+        let mut best_d2 = f32::MAX;
+        let mut best_pt = p;
+        let mut best_n = Vec3::new(0.0, 1.0, 0.0);
+        let mut stack = [(0usize, 0.0f32); 96];
+        let mut sp = 1usize;
+        stack[0] = (0, self.nodes[0].bb.dist_sq(p));
+        while sp > 0 {
+            sp -= 1;
+            let (ni, nd_d2) = stack[sp];
+            if nd_d2 >= best_d2 { continue; }
+            let nd = &self.nodes[ni];
+            if nd.count > 0 {
+                let s = nd.first as usize;
+                let e = s + nd.count as usize;
+                for ti in s..e {
+                    let tr = &self.tris[ti];
+                    let q = closest_point_on_tri(p, tr.p0, tr.p0 + tr.e1, tr.p0 + tr.e2);
+                    let d2 = (p - q).len_sq();
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best_pt = q;
+                        best_n = tr.e1.cross(tr.e2).norm();
+                    }
+                }
+            } else {
+                let l = nd.first as usize;
+                let r = l + 1;
+                let dl = self.nodes[l].bb.dist_sq(p);
+                let dr = self.nodes[r].bb.dist_sq(p);
+                if dl < best_d2 && dr < best_d2 {
+                    if dl < dr {
+                        if sp < 94 { stack[sp] = (r, dr); stack[sp + 1] = (l, dl); sp += 2; }
+                    } else if sp < 94 {
+                        stack[sp] = (l, dl); stack[sp + 1] = (r, dr); sp += 2;
+                    }
+                } else if dl < best_d2 && sp < 95 {
+                    stack[sp] = (l, dl); sp += 1;
+                } else if dr < best_d2 && sp < 95 {
+                    stack[sp] = (r, dr); sp += 1;
+                }
+            }
+        }
+        if best_d2 < f32::MAX { Some((best_pt, best_n, best_d2)) } else { None }
     }
 
     fn subdivide(idx: usize, nodes: &mut Vec<Node>, tris: &mut [BvhTri]) {
@@ -300,36 +439,29 @@ pub fn compute_bvh_vertex_ao(mesh: &Mesh, samples: u32, max_dist_ratio: f32) -> 
     let spp = samples.clamp(8, 64);
 
     let mut out = vec![1.0f32; vn];
-    let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
-    let chunk_n = (vn + threads - 1) / threads;
     let bvh_ref = &bvh;
     let pos_ref = &mesh.positions;
     let nrm_ref = &mesh.normals;
     let mn_y = mn.y;
+    let out_ptr = SyncMutPtr(out.as_mut_ptr());
 
-    thread::scope(|scope| {
-        let mut offset = 0usize;
-        for chunk in out.chunks_mut(chunk_n.max(1)) {
-            let start = offset;
-            offset += chunk.len();
-            scope.spawn(move || {
-                for (li, slot) in chunk.iter_mut().enumerate() {
-                    let vi = start + li;
-                    let p = Vec3::from_arr(pos_ref[vi]);
-                    let n = nrm_ref.get(vi).map(|&v| Vec3::from_arr(v)).unwrap_or(Vec3::new(0.0, 1.0, 0.0)).norm();
-                    let orig = p + n * eps;
-                    let mut hit = 0u32;
-                    for si in 0..spp {
-                        let dir = cosine_hemisphere_sample(n, si, spp, vi as u32 + 17);
-                        if bvh_ref.occluded(orig, dir, max_d) {
-                            hit += 1;
-                        }
-                    }
-                    let ground_occ = (1.0 - ((p.y - mn_y) / (diag * 0.30)).clamp(0.0, 1.0)) * 0.14 * (0.5 - 0.5 * n.y).clamp(0.0, 1.0);
-                    let ao = 1.0 - (hit as f32 / spp as f32) - ground_occ;
-                    *slot = ao.clamp(0.18, 1.0);
+    crate::pool::parallel_chunks(vn, 128, |start, end| {
+        let base = out_ptr.ptr();
+        for vi in start..end {
+            let p = Vec3::from_arr(pos_ref[vi]);
+            let n = nrm_ref.get(vi).map(|&v| Vec3::from_arr(v)).unwrap_or(Vec3::new(0.0, 1.0, 0.0)).norm();
+            let orig = p + n * eps;
+            let mut hit = 0u32;
+            for si in 0..spp {
+                let dir = cosine_hemisphere_sample(n, si, spp, vi as u32 + 17);
+                if bvh_ref.occluded(orig, dir, max_d) {
+                    hit += 1;
                 }
-            });
+            }
+            let ground_occ = (1.0 - ((p.y - mn_y) / (diag * 0.30)).clamp(0.0, 1.0)) * 0.14 * (0.5 - 0.5 * n.y).clamp(0.0, 1.0);
+            let ao = 1.0 - (hit as f32 / spp as f32) - ground_occ;
+            // SAFETY: Each (start..end) chunk owns a strictly disjoint index slice of `out`.
+            unsafe { *base.add(vi) = ao.clamp(0.18, 1.0); }
         }
     });
     out
@@ -353,35 +485,46 @@ pub fn bake_bvh_vertex_ao(mesh: &mut Mesh, strength: f32, samples: u32) {
 }
 
 fn dilate_rgba(buf: &mut Vec<u8>, mask: &mut Vec<bool>, r: usize, passes: usize, fill: [u8; 4]) {
-    for _ in 0..passes {
-        let prev_buf = buf.clone();
-        let prev_mask = mask.clone();
-        for y in 0..r {
-            for x in 0..r {
-                let idx = y * r + x;
-                if prev_mask[idx] { continue; }
-                let (mut sr, mut sg, mut sb, mut cnt) = (0u32, 0u32, 0u32, 0u32);
-                for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
-                    let nx = x as isize + dx;
-                    let ny = y as isize + dy;
-                    if nx >= 0 && nx < r as isize && ny >= 0 && ny < r as isize {
-                        let ni = ny as usize * r + nx as usize;
-                        if prev_mask[ni] {
-                            sr += prev_buf[ni * 4] as u32;
-                            sg += prev_buf[ni * 4 + 1] as u32;
-                            sb += prev_buf[ni * 4 + 2] as u32;
-                            cnt += 1;
+    if passes > 0 {
+        let mut next_buf = vec![0u8; buf.len()];
+        let mut next_mask = vec![false; mask.len()];
+        for _ in 0..passes {
+            for y in 0..r {
+                for x in 0..r {
+                    let idx = y * r + x;
+                    let p4 = idx * 4;
+                    if mask[idx] {
+                        next_buf[p4..p4 + 4].copy_from_slice(&buf[p4..p4 + 4]);
+                        next_mask[idx] = true;
+                        continue;
+                    }
+                    let (mut sr, mut sg, mut sb, mut cnt) = (0u32, 0u32, 0u32, 0u32);
+                    for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                        let nx = x as isize + dx;
+                        let ny = y as isize + dy;
+                        if nx >= 0 && nx < r as isize && ny >= 0 && ny < r as isize {
+                            let ni = ny as usize * r + nx as usize;
+                            if mask[ni] {
+                                sr += buf[ni * 4] as u32;
+                                sg += buf[ni * 4 + 1] as u32;
+                                sb += buf[ni * 4 + 2] as u32;
+                                cnt += 1;
+                            }
                         }
                     }
-                }
-                if cnt > 0 {
-                    buf[idx * 4] = (sr / cnt) as u8;
-                    buf[idx * 4 + 1] = (sg / cnt) as u8;
-                    buf[idx * 4 + 2] = (sb / cnt) as u8;
-                    buf[idx * 4 + 3] = 255;
-                    mask[idx] = true;
+                    if cnt > 0 {
+                        next_buf[p4] = (sr / cnt) as u8;
+                        next_buf[p4 + 1] = (sg / cnt) as u8;
+                        next_buf[p4 + 2] = (sb / cnt) as u8;
+                        next_buf[p4 + 3] = 255;
+                        next_mask[idx] = true;
+                    } else {
+                        next_mask[idx] = false;
+                    }
                 }
             }
+            std::mem::swap(buf, &mut next_buf);
+            std::mem::swap(mask, &mut next_mask);
         }
     }
     for i in 0..(r * r) {
@@ -391,7 +534,20 @@ fn dilate_rgba(buf: &mut Vec<u8>, mask: &mut Vec<bool>, r: usize, passes: usize,
     }
 }
 
-/// Bake High-to-Low Tangent-Space Normal Map (`res x res` RGBA) via BVH cage raycasting!
+struct BakeTri {
+    u0: f32, v0: f32,
+    u1: f32, v1: f32,
+    u2: f32, v2: f32,
+    inv_d: f32,
+    x0: usize, x1: usize,
+    p0: Vec3, p1: Vec3, p2: Vec3,
+    n0: Vec3, n1: Vec3, n2: Vec3,
+    cn0: Vec3, cn1: Vec3, cn2: Vec3,
+    raw_t: Vec3,
+    sign: f32,
+}
+
+/// Bake High-to-Low Tangent-Space Normal Map (`res x res` RGBA) via parallel BVH welded-cage raycasting!
 pub fn bake_high_to_low_normal_rgba(low: &Mesh, high: &Mesh, res: u32, cage_ratio: f32) -> Vec<u8> {
     let r = res.clamp(64, 2048) as usize;
     let mut buf = vec![0u8; r * r * 4];
@@ -407,8 +563,37 @@ pub fn bake_high_to_low_normal_rgba(low: &Mesh, high: &Mesh, res: u32, cage_rati
     let cage = diag * cage_ratio.clamp(0.01, 0.25);
     let rf = (r - 1) as f32;
 
+    // Compute spatially welded averaged cage normals so hard edges/UV seams have zero blind-spot wedges!
+    let mut cage_acc: HashMap<(i32, i32, i32), Vec3> = HashMap::with_capacity(low.positions.len());
     for tri in low.indices.chunks_exact(3) {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= low.positions.len() || i1 >= low.positions.len() || i2 >= low.positions.len() { continue; }
+        let p0 = Vec3::from_arr(low.positions[i0]);
+        let p1 = Vec3::from_arr(low.positions[i1]);
+        let p2 = Vec3::from_arr(low.positions[i2]);
+        let fnrm = (p1 - p0).cross(p2 - p0);
+        for &vi in &[i0, i1, i2] {
+            let entry = cage_acc.entry(qpos_bake(low.positions[vi])).or_insert(Vec3::ZERO);
+            *entry = *entry + fnrm;
+        }
+    }
+    let cage_normals: Vec<Vec3> = (0..low.positions.len())
+        .map(|i| {
+            let acc = cage_acc.get(&qpos_bake(low.positions[i])).copied().unwrap_or(Vec3::ZERO);
+            if acc.len_sq() > 1e-12 {
+                acc.norm()
+            } else {
+                low.normals.get(i).map(|&n| Vec3::from_arr(n).norm()).unwrap_or(Vec3::new(0.0, 1.0, 0.0))
+            }
+        })
+        .collect();
+
+    // Pre-bucket low-poly triangles per UV scanline for lock-free row-parallel raycasting
+    let mut btris: Vec<BakeTri> = Vec::with_capacity(low.indices.len() / 3);
+    let mut row_tris: Vec<Vec<usize>> = vec![Vec::new(); r];
+    for tri in low.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= low.positions.len() || i1 >= low.positions.len() || i2 >= low.positions.len() { continue; }
         let (u0, v0) = (low.uvs[i0][0].clamp(0.0, 1.0) * rf, low.uvs[i0][1].clamp(0.0, 1.0) * rf);
         let (u1, v1) = (low.uvs[i1][0].clamp(0.0, 1.0) * rf, low.uvs[i1][1].clamp(0.0, 1.0) * rf);
         let (u2, v2) = (low.uvs[i2][0].clamp(0.0, 1.0) * rf, low.uvs[i2][1].clamp(0.0, 1.0) * rf);
@@ -419,16 +604,17 @@ pub fn bake_high_to_low_normal_rgba(low: &Mesh, high: &Mesh, res: u32, cage_rati
         let p0 = Vec3::from_arr(low.positions[i0]);
         let p1 = Vec3::from_arr(low.positions[i1]);
         let p2 = Vec3::from_arr(low.positions[i2]);
-        let n0 = Vec3::from_arr(low.normals[i0]);
-        let n1 = Vec3::from_arr(low.normals[i1]);
-        let n2 = Vec3::from_arr(low.normals[i2]);
+        let n0 = low.normals.get(i0).map(|&v| Vec3::from_arr(v)).unwrap_or(cage_normals[i0]);
+        let n1 = low.normals.get(i1).map(|&v| Vec3::from_arr(v)).unwrap_or(cage_normals[i1]);
+        let n2 = low.normals.get(i2).map(|&v| Vec3::from_arr(v)).unwrap_or(cage_normals[i2]);
 
-        // Compute triangle tangent basis from UV derivatives
+        // Compute triangle tangent basis & handedness sign for mirrored UVs
         let du1 = low.uvs[i1][0] - low.uvs[i0][0];
         let dv1 = low.uvs[i1][1] - low.uvs[i0][1];
         let du2 = low.uvs[i2][0] - low.uvs[i0][0];
         let dv2 = low.uvs[i2][1] - low.uvs[i0][1];
         let uv_det = du1 * dv2 - du2 * dv1;
+        let sign = if uv_det < 0.0 { -1.0 } else { 1.0 };
         let e1 = p1 - p0;
         let e2 = p2 - p0;
         let raw_t = if uv_det.abs() > 1e-7 {
@@ -441,48 +627,77 @@ pub fn bake_high_to_low_normal_rgba(low: &Mesh, high: &Mesh, res: u32, cage_rati
         let x1 = u0.max(u1).max(u2).ceil().min(rf) as usize;
         let y0 = v0.min(v1).min(v2).floor().max(0.0) as usize;
         let y1 = v0.max(v1).max(v2).ceil().min(rf) as usize;
-
+        let tid = btris.len();
+        btris.push(BakeTri {
+            u0, v0, u1, v1, u2, v2, inv_d, x0, x1,
+            p0, p1, p2, n0, n1, n2,
+            cn0: cage_normals[i0], cn1: cage_normals[i1], cn2: cage_normals[i2],
+            raw_t, sign,
+        });
         for y in y0..=y1 {
-            let py = y as f32 + 0.5;
-            for x in x0..=x1 {
+            row_tris[y].push(tid);
+        }
+    }
+
+    let bvh_ref = &bvh;
+    let btris_ref = &btris;
+    let row_tris_ref = &row_tris;
+    let buf_ptr = SyncMutPtr(buf.as_mut_ptr());
+    let mask_ptr = SyncMutPtr(mask.as_mut_ptr());
+
+    crate::pool::parallel_for(r, |y| {
+        let tids = &row_tris_ref[y];
+        if tids.is_empty() { return; }
+        let py = y as f32 + 0.5;
+        let buf_base = buf_ptr.ptr();
+        let mask_base = mask_ptr.ptr();
+        for &tid in tids {
+            let t = &btris_ref[tid];
+            for x in t.x0..=t.x1 {
                 let px = x as f32 + 0.5;
-                let w0 = ((v1 - v2) * (px - u2) + (u2 - u1) * (py - v2)) * inv_d;
-                let w1 = ((v2 - v0) * (px - u2) + (u0 - u2) * (py - v2)) * inv_d;
+                let w0 = ((t.v1 - t.v2) * (px - t.u2) + (t.u2 - t.u1) * (py - t.v2)) * t.inv_d;
+                let w1 = ((t.v2 - t.v0) * (px - t.u2) + (t.u0 - t.u2) * (py - t.v2)) * t.inv_d;
                 let w2 = 1.0 - w0 - w1;
                 if w0 < -0.02 || w1 < -0.02 || w2 < -0.02 { continue; }
-                let wp = p0 * w0 + p1 * w1 + p2 * w2;
-                let wn = (n0 * w0 + n1 * w1 + n2 * w2).norm();
-                let mut t_vec = raw_t - wn * raw_t.dot(wn);
+                let wp = t.p0 * w0 + t.p1 * w1 + t.p2 * w2;
+                let wn = (t.n0 * w0 + t.n1 * w1 + t.n2 * w2).norm();
+                let cage_n = (t.cn0 * w0 + t.cn1 * w1 + t.cn2 * w2).norm();
+                let mut t_vec = t.raw_t - wn * t.raw_t.dot(wn);
                 if t_vec.len_sq() < 1e-8 {
                     let up = if wn.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
                     t_vec = up.cross(wn);
                 }
                 t_vec = t_vec.norm();
-                let b_vec = wn.cross(t_vec).norm();
+                let b_vec = (wn.cross(t_vec) * t.sign).norm();
 
-                // Cast inward from cage outer shell, then fallback outward
-                let hit_n = bvh
-                    .intersect_normal(wp + wn * cage, -wn, cage * 2.0)
-                    .or_else(|| bvh.intersect_normal(wp - wn * (cage * 0.2), wn, cage * 1.4))
+                // Cast inward along continuous welded cage normal, then fallback outward
+                let hit_n = bvh_ref
+                    .intersect_normal(wp + cage_n * cage, -cage_n, cage * 2.0)
+                    .or_else(|| bvh_ref.intersect_normal(wp - cage_n * (cage * 0.2), cage_n, cage * 1.4))
                     .map(|(_, hn)| hn)
                     .unwrap_or(wn);
                 let tx = hit_n.dot(t_vec).clamp(-1.0, 1.0);
                 let ty = hit_n.dot(b_vec).clamp(-1.0, 1.0);
                 let tz = hit_n.dot(wn).clamp(0.0, 1.0);
                 let idx = y * r + x;
-                buf[idx * 4] = ((tx * 0.5 + 0.5) * 255.0).round() as u8;
-                buf[idx * 4 + 1] = ((ty * 0.5 + 0.5) * 255.0).round() as u8;
-                buf[idx * 4 + 2] = ((tz * 0.5 + 0.5) * 255.0).round() as u8;
-                buf[idx * 4 + 3] = 255;
-                mask[idx] = true;
+                let p4 = idx * 4;
+                // SAFETY: Each `y` is processed by a single thread; row slice `[y*r .. (y+1)*r]` is disjoint.
+                unsafe {
+                    *buf_base.add(p4) = ((tx * 0.5 + 0.5) * 255.0).round() as u8;
+                    *buf_base.add(p4 + 1) = ((ty * 0.5 + 0.5) * 255.0).round() as u8;
+                    *buf_base.add(p4 + 2) = ((tz * 0.5 + 0.5) * 255.0).round() as u8;
+                    *buf_base.add(p4 + 3) = 255;
+                    *mask_base.add(idx) = true;
+                }
             }
         }
-    }
+    });
     dilate_rgba(&mut buf, &mut mask, r, 4, [128, 128, 255, 255]);
     buf
 }
 
 /// Bake Signed Curvature Map (`res x res` RGBA: 128=flat, >128=convex edge, <128=concave cavity).
+/// Spatially welds coincident vertices across creases & UV seams for true topological curvature!
 pub fn bake_curvature_rgba(mesh: &Mesh, res: u32) -> Vec<u8> {
     let r = res.clamp(64, 2048) as usize;
     let vn = mesh.positions.len();
@@ -492,29 +707,50 @@ pub fn bake_curvature_rgba(mesh: &Mesh, res: u32) -> Vec<u8> {
         for px in buf.chunks_exact_mut(4) { px.copy_from_slice(&[128, 128, 128, 255]); }
         return buf;
     }
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); vn];
+
+    // Spatially weld coincident vertices so hard creases and UV seams compute true cross-seam curvature
+    let mut weld_map: HashMap<(i32, i32, i32), usize> = HashMap::with_capacity(vn);
+    let mut orig_to_w = vec![0usize; vn];
+    let mut w_pos: Vec<Vec3> = Vec::with_capacity(vn);
+    for i in 0..vn {
+        let key = qpos_bake(mesh.positions[i]);
+        let wid = *weld_map.entry(key).or_insert_with(|| {
+            let id = w_pos.len();
+            w_pos.push(Vec3::from_arr(mesh.positions[i]));
+            id
+        });
+        orig_to_w[i] = wid;
+    }
+    let wn = w_pos.len();
+    let mut w_nrm = vec![Vec3::ZERO; wn];
+    let mut w_adj: Vec<Vec<usize>> = vec![Vec::new(); wn];
     for t in mesh.indices.chunks_exact(3) {
-        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        let (a, b, c) = (orig_to_w[t[0] as usize], orig_to_w[t[1] as usize], orig_to_w[t[2] as usize]);
+        if a == b || b == c || c == a { continue; }
+        let fnrm = (w_pos[b] - w_pos[a]).cross(w_pos[c] - w_pos[a]);
+        w_nrm[a] = w_nrm[a] + fnrm;
+        w_nrm[b] = w_nrm[b] + fnrm;
+        w_nrm[c] = w_nrm[c] + fnrm;
         for (u, v) in [(a, b), (b, c), (c, a)] {
-            if !adj[u].contains(&v) { adj[u].push(v); }
-            if !adj[v].contains(&u) { adj[v].push(u); }
+            if !w_adj[u].contains(&v) { w_adj[u].push(v); }
+            if !w_adj[v].contains(&u) { w_adj[v].push(u); }
         }
     }
-    let mut curv = vec![0.5f32; vn];
-    for i in 0..vn {
-        if adj[i].is_empty() { continue; }
-        let pi = Vec3::from_arr(mesh.positions[i]);
-        let ni = Vec3::from_arr(mesh.normals[i]);
+    let mut w_curv = vec![0.5f32; wn];
+    for i in 0..wn {
+        if w_adj[i].is_empty() { continue; }
+        let pi = w_pos[i];
+        let ni = if w_nrm[i].len_sq() > 1e-12 { w_nrm[i].norm() } else { Vec3::new(0.0, 1.0, 0.0) };
         let mut avg = Vec3::ZERO;
         let mut alen = 0.0f32;
-        for &j in &adj[i] {
-            let pj = Vec3::from_arr(mesh.positions[j]);
+        for &j in &w_adj[i] {
+            let pj = w_pos[j];
             avg = avg + pj;
             alen += (pj - pi).len();
         }
-        let inv = 1.0 / adj[i].len() as f32;
+        let inv = 1.0 / w_adj[i].len() as f32;
         let c = ((pi - avg * inv).dot(ni) / (alen * inv).max(1e-5)).clamp(-1.0, 1.0);
-        curv[i] = (0.5 + c * 1.15).clamp(0.0, 1.0);
+        w_curv[i] = (0.5 + c * 1.15).clamp(0.0, 1.0);
     }
 
     let rf = (r - 1) as f32;
@@ -530,7 +766,7 @@ pub fn bake_curvature_rgba(mesh: &Mesh, res: u32) -> Vec<u8> {
         let x1 = u0.max(u1).max(u2).ceil().min(rf) as usize;
         let y0 = v0.min(v1).min(v2).floor().max(0.0) as usize;
         let y1 = v0.max(v1).max(v2).ceil().min(rf) as usize;
-        let (c0, c1, c2) = (curv[i0], curv[i1], curv[i2]);
+        let (c0, c1, c2) = (w_curv[orig_to_w[i0]], w_curv[orig_to_w[i1]], w_curv[orig_to_w[i2]]);
         for y in y0..=y1 {
             let py = y as f32 + 0.5;
             for x in x0..=x1 {

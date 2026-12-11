@@ -137,9 +137,11 @@ pub fn decimate_mesh_qem(mesh: &Mesh, target_tris: usize) -> Mesh {
     let diag = ((mx - mn).len() as f64).max(1e-4);
     let inv_eps = 1.0 / (diag * 1e-4).max(1e-6);
     let mut wmap: HashMap<((i32, i32, i32), (i32, i32)), usize> = HashMap::with_capacity(mesh.positions.len());
+    let mut kp_counts: HashMap<(i32, i32, i32), u32> = HashMap::with_capacity(mesh.positions.len());
     let mut vpos: Vec<[f64; 3]> = Vec::with_capacity(mesh.positions.len());
     let mut vuv: Vec<[f32; 2]> = Vec::with_capacity(mesh.positions.len());
     let mut vcol: Vec<[f32; 4]> = Vec::with_capacity(mesh.positions.len());
+    let mut v_kp: Vec<(i32, i32, i32)> = Vec::with_capacity(mesh.positions.len());
     let mut remap = vec![0usize; mesh.positions.len()];
     for i in 0..mesh.positions.len() {
         let p = mesh.positions[i];
@@ -151,12 +153,19 @@ pub fn decimate_mesh_qem(mesh: &Mesh, target_tris: usize) -> Mesh {
             vpos.push([p[0] as f64, p[1] as f64, p[2] as f64]);
             vuv.push(uv);
             vcol.push(if has_colors { mesh.colors[i] } else { [1.0; 4] });
+            v_kp.push(kp);
+            *kp_counts.entry(kp).or_insert(0) += 1;
             id
         });
         remap[i] = wi;
     }
 
     let vn = vpos.len();
+    // Detect UV-seam vertices (shared spatial position with >1 distinct UV coordinate)
+    let mut v_seam: Vec<bool> = v_kp
+        .iter()
+        .map(|kp| kp_counts.get(kp).copied().unwrap_or(0) > 1)
+        .collect();
     let mut tris: Vec<[usize; 3]> = Vec::with_capacity(orig_tris);
     let mut tri_alive: Vec<bool> = Vec::with_capacity(orig_tris);
     let mut v_tris: Vec<Vec<usize>> = vec![Vec::new(); vn];
@@ -201,10 +210,12 @@ pub fn decimate_mesh_qem(mesh: &Mesh, target_tris: usize) -> Mesh {
         quadrics[b] = quadrics[b].add(q);
         quadrics[c] = quadrics[c].add(q);
 
-        // Add orthogonal boundary wall quadrics for open edges so borders hold silhouette!
+        // Add orthogonal boundary/UV-seam preservation wall quadrics so borders & UV seams hold exact shape!
         for &(u, v) in &[(a, b), (b, c), (c, a)] {
             let ek = if u < v { (u, v) } else { (v, u) };
-            if edge_cnt.get(&ek).copied().unwrap_or(0) == 1 {
+            let is_open = edge_cnt.get(&ek).copied().unwrap_or(0) == 1;
+            let is_uv_seam_edge = v_seam[u] && v_seam[v];
+            if is_open || is_uv_seam_edge {
                 v_boundary[u] = true;
                 v_boundary[v] = true;
                 let ed = [vpos[v][0] - vpos[u][0], vpos[v][1] - vpos[u][1], vpos[v][2] - vpos[u][2]];
@@ -215,7 +226,8 @@ pub fn decimate_mesh_qem(mesh: &Mesh, target_tris: usize) -> Mesh {
                 if bl > 1e-10 {
                     let (ba, bb, bc) = (bx / bl, by / bl, bz / bl);
                     let bd = -(ba * vpos[u][0] + bb * vpos[u][1] + bc * vpos[u][2]);
-                    let bq = Quadric::from_plane(ba, bb, bc, bd).scale(diag * 0.8);
+                    let weight = if is_uv_seam_edge { diag * 8.0 } else { diag * 0.8 };
+                    let bq = Quadric::from_plane(ba, bb, bc, bd).scale(weight);
                     quadrics[u] = quadrics[u].add(bq);
                     quadrics[v] = quadrics[v].add(bq);
                 }
@@ -223,14 +235,31 @@ pub fn decimate_mesh_qem(mesh: &Mesh, target_tris: usize) -> Mesh {
         }
     }
 
+    let eval_edge_collapse = |u: usize, v: usize, quadrics: &[Quadric], vpos: &[[f64; 3]], v_boundary: &[bool], v_seam: &[bool]| -> ([f64; 3], f64, f64) {
+        let qsum = quadrics[u].add(quadrics[v]);
+        // Pin interior->seam collapses directly onto the seam vertex so twins across UV seams never separate!
+        if v_seam[u] && !v_seam[v] {
+            return (vpos[u], qsum.eval(vpos[u]) + diag * 0.15, 0.0);
+        }
+        if !v_seam[u] && v_seam[v] {
+            return (vpos[v], qsum.eval(vpos[v]) + diag * 0.15, 1.0);
+        }
+        let (p, mut cost, t) = qsum.optimal_pos(vpos[u], vpos[v]);
+        if v_seam[u] && v_seam[v] {
+            // Lock UV-seam edges strongly so interior edges always decimate first without tearing seams open
+            cost = cost * 100.0 + diag * 100.0 + 1e4;
+        } else if v_boundary[u] != v_boundary[v] {
+            cost += diag * 0.05;
+        }
+        (p, cost, t)
+    };
+
     // 3. Seed min-heap with all unique edges
     let mut v_alive = vec![true; vn];
     let mut v_ver = vec![0u32; vn];
     let mut heap: BinaryHeap<EdgeCand> = BinaryHeap::with_capacity(edge_cnt.len());
     for &(u, v) in edge_cnt.keys() {
-        let qsum = quadrics[u].add(quadrics[v]);
-        let (_, mut cost, _) = qsum.optimal_pos(vpos[u], vpos[v]);
-        if v_boundary[u] != v_boundary[v] { cost += diag * 0.05; }
+        let (_, cost, _) = eval_edge_collapse(u, v, &quadrics, &vpos, &v_boundary, &v_seam);
         heap.push(EdgeCand { cost, u, v, u_ver: 0, v_ver: 0 });
     }
 
@@ -241,7 +270,7 @@ pub fn decimate_mesh_qem(mesh: &Mesh, target_tris: usize) -> Mesh {
         if v_ver[cand.u] != cand.u_ver || v_ver[cand.v] != cand.v_ver { continue; }
 
         let qsum = quadrics[cand.u].add(quadrics[cand.v]);
-        let (new_p, _, t) = qsum.optimal_pos(vpos[cand.u], vpos[cand.v]);
+        let (new_p, _, t) = eval_edge_collapse(cand.u, cand.v, &quadrics, &vpos, &v_boundary, &v_seam);
 
         // Fold-over check: reject collapse if any surviving incident triangle flips normal
         let mut flipped = false;
@@ -285,6 +314,7 @@ pub fn decimate_mesh_qem(mesh: &Mesh, target_tris: usize) -> Mesh {
         }
         quadrics[u] = qsum;
         v_boundary[u] |= v_boundary[v];
+        v_seam[u] |= v_seam[v];
         v_ver[u] = v_ver[u].wrapping_add(1);
 
         let moved_tris = std::mem::take(&mut v_tris[v]);
@@ -319,9 +349,7 @@ pub fn decimate_mesh_qem(mesh: &Mesh, target_tris: usize) -> Mesh {
             true
         });
         for nb in nbrs {
-            let qs = quadrics[u].add(quadrics[nb]);
-            let (_, mut cost, _) = qs.optimal_pos(vpos[u], vpos[nb]);
-            if v_boundary[u] != v_boundary[nb] { cost += diag * 0.05; }
+            let (_, cost, _) = eval_edge_collapse(u, nb, &quadrics, &vpos, &v_boundary, &v_seam);
             heap.push(EdgeCand { cost, u, v: nb, u_ver: v_ver[u], v_ver: v_ver[nb] });
         }
     }
@@ -362,7 +390,7 @@ pub fn generate_orm_png(mat: &MaterialDef, res: u32) -> Vec<u8> {
         let n = (maps.width * maps.height) as usize;
         let mut rgba = vec![255u8; n * 4];
         for i in 0..n {
-            let r_sample = maps.roughness[i * 4] as f32 / 255.0;
+            let r_sample = maps.roughness_at(i);
             let rough_final = ((mat.roughness * 0.65 + r_sample * 0.35).clamp(0.04, 1.0) * 255.0).round() as u8;
             let nz = maps.normal[i * 4 + 2] as f32 / 255.0;
             let ao = ((0.72 + 0.28 * nz).clamp(0.45, 1.0) * 255.0).round() as u8;

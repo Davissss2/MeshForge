@@ -271,6 +271,60 @@ impl Bvh {
     }
 
     #[inline]
+    pub(super) fn occluded_opaque(&self, orig: Vec3, dir: Vec3, t_max: f32) -> bool {
+        if self.nodes.is_empty() { return false; }
+        let inv_dir = Vec3::new(
+            if dir.x.abs() > 1e-8 { 1.0 / dir.x } else { 1e8 },
+            if dir.y.abs() > 1e-8 { 1.0 / dir.y } else { 1e8 },
+            if dir.z.abs() > 1e-8 { 1.0 / dir.z } else { 1e8 },
+        );
+        if self.nodes[0].bounds.hit_t(orig, inv_dir, t_max) >= t_max { return false; }
+        let mut stack = [0usize; 128];
+        let mut sp = 1usize;
+        stack[0] = 0;
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp]];
+            if node.count > 0 {
+                let s = node.first as usize;
+                let e = s + node.count as usize;
+                for ti in s..e {
+                    let tr = &self.geoms[ti];
+                    let pvec = dir.cross(tr.e2);
+                    let det = tr.e1.dot(pvec);
+                    if det.abs() < 1e-7 { continue; }
+                    let inv_det = 1.0 / det;
+                    let tvec = orig - tr.p0;
+                    let u = tvec.dot(pvec) * inv_det;
+                    if u < 0.0 || u > 1.0 { continue; }
+                    let qvec = tvec.cross(tr.e1);
+                    let v = dir.dot(qvec) * inv_det;
+                    if v < 0.0 || u + v > 1.0 { continue; }
+                    let t = tr.e2.dot(qvec) * inv_det;
+                    if t > 1e-4 && t < t_max { return true; }
+                }
+            } else {
+                let l = node.first as usize;
+                let r = l + 1;
+                let tl = self.nodes[l].bounds.hit_t(orig, inv_dir, t_max);
+                let tr = self.nodes[r].bounds.hit_t(orig, inv_dir, t_max);
+                if tl < t_max && tr < t_max {
+                    if tl < tr {
+                        if sp < 126 { stack[sp] = r; stack[sp + 1] = l; sp += 2; }
+                    } else {
+                        if sp < 126 { stack[sp] = l; stack[sp + 1] = r; sp += 2; }
+                    }
+                } else if tl < t_max && sp < 127 {
+                    stack[sp] = l; sp += 1;
+                } else if tr < t_max && sp < 127 {
+                    stack[sp] = r; sp += 1;
+                }
+            }
+        }
+        false
+    }
+
+    #[inline]
     pub(super) fn occluded_alpha_aware(&self, orig: Vec3, dir: Vec3, t_max: f32, is_transparent: &[bool]) -> bool {
         if self.nodes.is_empty() { return false; }
         let inv_dir = Vec3::new(

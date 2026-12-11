@@ -10,6 +10,22 @@ use crate::particles::EmitterDef;
 use crate::rig::{apply_skinning_world, compute_auto_skin_weights_for, RigDef, SkinWeights};
 use super::{LightDef, MaterialDef, MeshCacheKey, SceneEngine, SceneObject};
 
+fn sample_prefixed_target(clip: &AnimClip, prefix: &str, id: &str, prop: &str, t: f32) -> Option<[f32; 3]> {
+    let tr = clip.tracks.iter().find(|tr| {
+        tr.prop == prop
+            && tr.target.strip_prefix(prefix).map(|rest| rest == id).unwrap_or(false)
+    })?;
+    Some(tr.sample(clip.remap_time(t)))
+}
+
+fn sample_prefixed_prop(clip: &AnimClip, target: &str, prop_prefix: &str, name: &str, t: f32) -> Option<[f32; 3]> {
+    let tr = clip.tracks.iter().find(|tr| {
+        tr.target == target
+            && tr.prop.strip_prefix(prop_prefix).map(|rest| rest == name).unwrap_or(false)
+    })?;
+    Some(tr.sample(clip.remap_time(t)))
+}
+
 impl SceneEngine {
 
     pub fn active_clip(&self) -> Option<&AnimClip> {
@@ -75,14 +91,13 @@ impl SceneEngine {
         let mut em_int = mat.emissive_intensity;
         let mut opacity = mat.opacity;
         if let Some(c) = self.active_clip() {
-            let key = format!("mat:{}", mat.id);
-            if let Some(v) = c.sample_target(&key, "emissive", t) {
+            if let Some(v) = sample_prefixed_target(c, "mat:", &mat.id, "emissive", t) {
                 em_int = v[0].max(0.0);
             }
-            if let Some(v) = c.sample_target(&key, "opacity", t) {
+            if let Some(v) = sample_prefixed_target(c, "mat:", &mat.id, "opacity", t) {
                 opacity = v[0].clamp(0.0, 1.0);
             }
-            if let Some(v) = c.sample_target(&key, "color", t) {
+            if let Some(v) = sample_prefixed_target(c, "mat:", &mat.id, "color", t) {
                 color_override = Some([v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]);
             }
             for ev in &c.events {
@@ -127,8 +142,7 @@ impl SceneEngine {
         if let Some(v) = clip.sample_target(&obj.id, "opacity", t) {
             return v[0] <= 0.01;
         }
-        let mkey = format!("mat:{}", obj.material);
-        if let Some(v) = clip.sample_target(&mkey, "opacity", t) {
+        if let Some(v) = sample_prefixed_target(clip, "mat:", &obj.material, "opacity", t) {
             return v[0] <= 0.01;
         }
         false
@@ -140,10 +154,9 @@ impl SceneEngine {
         let mut col_ov: Option<[f32; 3]> = None;
         let mut inten = l.intensity;
         if let Some(c) = self.active_clip() {
-            let key = format!("light:{}", l.id);
-            if let Some(v) = c.sample_target(&key, "pos", t) { pos = v; }
-            if let Some(v) = c.sample_target(&key, "intensity", t) { inten = v[0].max(0.0); }
-            if let Some(v) = c.sample_target(&key, "color", t) {
+            if let Some(v) = sample_prefixed_target(c, "light:", &l.id, "pos", t) { pos = v; }
+            if let Some(v) = sample_prefixed_target(c, "light:", &l.id, "intensity", t) { inten = v[0].max(0.0); }
+            if let Some(v) = sample_prefixed_target(c, "light:", &l.id, "color", t) {
                 col_ov = Some([v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]);
             }
         }
@@ -171,6 +184,75 @@ impl SceneEngine {
             }
         }
         Some(t)
+    }
+
+    /// Resolve world position of an object ID, socket ID, or `"rigId:boneName"` at time `t` using a per-frame rig pose cache.
+    fn resolve_anchor_world_pos_cached<'a>(
+        &'a self,
+        target_ref: &str,
+        t: f32,
+        clip: Option<&AnimClip>,
+        obj_map: &HashMap<&'a str, &'a SceneObject>,
+        pose_cache: &mut HashMap<(&'a str, u32), Vec<Mat4>>,
+    ) -> Option<Vec3> {
+        let t_ms = (t.max(0.0) * 1000.0).round() as u32;
+        if let Some((rid, bname)) = target_ref.split_once(':') {
+            if let Some((rig_key, rig)) = self.state.rigs.get_key_value(rid) {
+                if let Some(bi) = rig.bone_index(bname) {
+                    let poses = pose_cache.entry((rig_key.as_str(), t_ms)).or_insert_with(|| {
+                        rig.compute_pose_matrices(clip, t).0
+                    });
+                    return poses.get(bi).map(|m| m.transform_point(Vec3::ZERO));
+                }
+            }
+        }
+        if let Some(sk) = self.state.sockets.iter().find(|s| s.id == target_ref) {
+            let local = Vec3::from_arr(sk.pos);
+            if let Some(ref par) = sk.parent {
+                if let Some(p) = self.resolve_anchor_world_pos_cached(par, t, clip, obj_map, pose_cache) {
+                    return Some(p + local);
+                }
+            }
+            return Some(local);
+        }
+        if obj_map.contains_key(target_ref) {
+            // Check if the object chain attaches to a rig bone and reuse cached pose if available
+            let mut single_rig: HashMap<&str, Vec<Mat4>> = HashMap::new();
+            let mut root_attach: Option<&str> = None;
+            let mut cur = Some(target_ref);
+            let mut guard = 0;
+            while let Some(id) = cur {
+                if guard > 16 { break; }
+                guard += 1;
+                if let Some(o) = obj_map.get(id) {
+                    if o.parent.is_none() {
+                        root_attach = o.rig_attach.as_deref();
+                    }
+                    cur = o.parent.as_deref();
+                } else {
+                    break;
+                }
+            }
+            if let Some(att) = root_attach {
+                if let Some((rid, _)) = att.split_once(':') {
+                    if let Some((rig_key, rig)) = self.state.rigs.get_key_value(rid) {
+                        let poses = pose_cache.entry((rig_key.as_str(), t_ms)).or_insert_with(|| {
+                            rig.compute_pose_matrices(clip, t).0
+                        });
+                        single_rig.insert(rig_key.as_str(), poses.clone());
+                    }
+                }
+            }
+            let wm = self.world_matrix_with_map(
+                target_ref,
+                t,
+                clip,
+                obj_map,
+                if single_rig.is_empty() { None } else { Some(&single_rig) },
+            );
+            return Some(wm.transform_point(Vec3::ZERO));
+        }
+        None
     }
 
     /// Resolve world position of an object ID, socket ID, or `"rigId:boneName"` at time `t`.
@@ -421,6 +503,11 @@ impl SceneEngine {
                 obj_to_rig.insert(b.as_str(), rig);
             }
         }
+        let cur_t_ms = (t.max(0.0) * 1000.0).round() as u32;
+        let mut trail_pose_cache: HashMap<(&str, u32), Vec<Mat4>> = HashMap::new();
+        for (&rid, poses) in &rig_world_poses {
+            trail_pose_cache.insert((rid, cur_t_ms), poses.clone());
+        }
         let mut out = Vec::with_capacity(self.state.objects.len());
         for obj in &self.state.objects {
             if !obj.visible || self.is_object_hidden_by_opacity_at(obj, t) { continue; }
@@ -512,7 +599,7 @@ impl SceneEngine {
                         let mut pts = Vec::with_capacity(steps);
                         for si in 0..steps {
                             let st = (t - life * (1.0 - si as f32 / (steps - 1) as f32)).max(0.0);
-                            if let Some(wp) = self.resolve_anchor_world_pos_at(aref, st) {
+                            if let Some(wp) = self.resolve_anchor_world_pos_cached(aref, st, clip, &obj_map, &mut trail_pose_cache) {
                                 pts.push(wp + Vec3::from_arr(obj.pos));
                             }
                         }
@@ -538,7 +625,7 @@ impl SceneEngine {
                         let mut pts = Vec::with_capacity(steps);
                         for si in 0..steps {
                             let st = (t - trail_dur * (1.0 - si as f32 / (steps - 1) as f32)).max(0.0);
-                            if let Some(wp) = self.resolve_anchor_world_pos_at(target_ref, st) {
+                            if let Some(wp) = self.resolve_anchor_world_pos_cached(target_ref, st, clip, &obj_map, &mut trail_pose_cache) {
                                 pts.push(wp);
                             }
                         }
@@ -568,8 +655,7 @@ impl SceneEngine {
                 if let Some(c) = clip {
                     let mut active_w: Vec<(usize, f32)> = Vec::new();
                     for (mi, mp) in obj.morphs.iter().enumerate() {
-                        let key = format!("morph:{}", mp.name);
-                        if let Some(val) = c.sample_target(&obj.id, &key, t) {
+                        if let Some(val) = sample_prefixed_prop(c, &obj.id, "morph:", &mp.name, t) {
                             if val[0].abs() > 1e-4 { active_w.push((mi, val[0])); }
                         }
                     }
@@ -774,7 +860,16 @@ impl SceneEngine {
         self.summarize_with_dsl_len(None)
     }
 
+    /// Compact summary capping `OBJS:` at 30 items (groups remaining objects by kind) for low-token MCP replies.
+    pub fn summarize_compact(&self, dsl_len_opt: Option<usize>) -> String {
+        self.summarize_mode(dsl_len_opt, Some(30))
+    }
+
     pub fn summarize_with_dsl_len(&self, dsl_len_opt: Option<usize>) -> String {
+        self.summarize_mode(dsl_len_opt, None)
+    }
+
+    fn summarize_mode(&self, dsl_len_opt: Option<usize>, max_objs: Option<usize>) -> String {
         let built = self.build_all_meshes();
         let mut verts = 0usize;
         let mut tris = 0usize;
@@ -812,12 +907,25 @@ impl SceneEngine {
             out.push_str(&format!("BOUNDS min=({}) max=({})\n", fmt_v3(bmin.to_arr()), fmt_v3(bmax.to_arr())));
         }
         out.push_str("OBJS:\n");
-        for o in &self.state.objects {
+        let cap = max_objs.unwrap_or(usize::MAX);
+        for o in self.state.objects.iter().take(cap) {
             let mods = if o.mods.is_empty() { String::new() } else { format!(" mods=[{}]", o.mods.join(",")) };
             let vis = if o.visible { "" } else { " [hidden]" };
             out.push_str(&format!(
                 "- {}[{} {}] @({}) r({}) s({}) m={}{}{}\n",
                 o.id, o.kind, o.params.join(","), fmt_v3(o.pos), fmt_v3(o.rot), fmt_v3(o.scale), o.material, mods, vis
+            ));
+        }
+        if self.state.objects.len() > cap {
+            let mut by_kind: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+            for o in self.state.objects.iter().skip(cap) {
+                *by_kind.entry(o.kind.as_str()).or_insert(0) += 1;
+            }
+            let grouped: Vec<String> = by_kind.into_iter().map(|(k, n)| format!("{}x{}", n, k)).collect();
+            out.push_str(&format!(
+                "... +{} more objects ({})\n",
+                self.state.objects.len() - cap,
+                grouped.join(", ")
             ));
         }
         out.push_str("MATS: ");

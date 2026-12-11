@@ -61,6 +61,7 @@ pub(super) struct PreparedVfxLayer {
     c3_lin: Option<[f32; 3]>,
     blackbody: bool,
     tile_x: i32,
+    tile_y: i32,
     scale: [f32; 2],
     pan_t: [f32; 2],
     has_rot: bool,
@@ -85,6 +86,13 @@ pub(super) struct PreparedVfxLayer {
     trail_head: f32,
     rune_pulse: f32,
     bolt_sign: f32,
+}
+
+impl PreparedVfxLayer {
+    #[inline]
+    pub(super) fn can_cache_bolt_row(&self) -> bool {
+        matches!(self.pattern, VfxPattern::Bolt) && !self.has_rot
+    }
 }
 
 pub(super) fn prepare_vfx_layers(stack: &VfxStack, t: f32) -> Vec<PreparedVfxLayer> {
@@ -147,6 +155,11 @@ pub(super) fn prepare_vfx_layers(stack: &VfxStack, t: f32) -> Vec<PreparedVfxLay
         } else {
             0
         };
+        let tile_y = if layer.tile && !layer.polar {
+            (layer.scale[1].round() as i32).max(1)
+        } else {
+            0
+        };
         out.push(PreparedVfxLayer {
             pattern,
             blend,
@@ -155,7 +168,11 @@ pub(super) fn prepare_vfx_layers(stack: &VfxStack, t: f32) -> Vec<PreparedVfxLay
             c3_lin,
             blackbody: layer.blackbody,
             tile_x,
-            scale: if tile_x > 0 { [tile_x as f32, layer.scale[1]] } else { layer.scale },
+            tile_y,
+            scale: [
+                if tile_x > 0 { tile_x as f32 } else { layer.scale[0] },
+                if tile_y > 0 { tile_y as f32 } else { layer.scale[1] },
+            ],
             pan_t: [layer.pan[0] * t, layer.pan[1] * t],
             has_rot,
             sin_a,
@@ -209,22 +226,26 @@ pub(super) fn eval_bolt_row(layer: &PreparedVfxLayer, raw_v: f32, t: f32) -> Bol
     // Discrete per-frame flicker seed so each flipbook frame shows a crisp jagged anime bolt
     let tick = (t * 14.0).floor() as i32;
     let s_base = layer.seed.wrapping_mul(31).wrapping_add(tick.wrapping_mul(17));
-    let zig_big = bolt_zigzag(raw_v, 7.0, s_base) * 0.16;
-    let zig_mid = bolt_zigzag(raw_v, 17.0, s_base + 53) * 0.055;
-    let zig_fine = bolt_zigzag(raw_v, 31.0, s_base + 97) * 0.018;
-    let pin = (raw_v * std::f32::consts::PI).sin().clamp(0.0, 1.0);
-    let main_x = 0.5 + (zig_big + zig_mid + zig_fine) * (0.25 + 0.75 * pin);
+    let freq_v = (layer.scale[1].abs() / 2.0).clamp(0.4, 4.0);
+    let amp_u = (layer.scale[0].abs() / 3.0).clamp(0.45, 2.2);
+    let vp = raw_v * freq_v + layer.pan_t[1] * 0.35;
+    let zig_big = bolt_zigzag(vp, 7.0, s_base) * 0.16 * amp_u;
+    let zig_mid = bolt_zigzag(vp, 17.0, s_base + 53) * 0.055 * amp_u;
+    let zig_fine = bolt_zigzag(vp, 31.0, s_base + 97) * 0.018 * amp_u;
+    let pin = (raw_v.clamp(0.0, 1.0) * std::f32::consts::PI).sin().clamp(0.0, 1.0);
+    let pan_x = (layer.pan_t[0] * 1.2).sin() * 0.08 * pin;
+    let main_x = 0.5 + pan_x + (zig_big + zig_mid + zig_fine) * (0.25 + 0.75 * pin);
 
     let fork1_start = 0.24 + hash2(tick, 3, layer.seed + 3) * 0.16;
     let fork1_u = ((raw_v - fork1_start) / 0.42).clamp(0.0, 1.0);
-    let fork1_x = main_x + fork1_u * 0.26 * layer.bolt_sign + bolt_zigzag(raw_v, 19.0, s_base + 131) * 0.045 * fork1_u;
+    let fork1_x = main_x + fork1_u * 0.26 * layer.bolt_sign + bolt_zigzag(vp, 19.0, s_base + 131) * 0.045 * fork1_u;
     let fork1_mask = smoothstep(fork1_start, fork1_start + 0.03, raw_v)
         * (1.0 - smoothstep(fork1_start + 0.30, fork1_start + 0.44, raw_v))
         * 0.85;
 
     let fork2_start = 0.46 + hash2(tick + 7, 11, layer.seed + 11) * 0.16;
     let fork2_u = ((raw_v - fork2_start) / 0.34).clamp(0.0, 1.0);
-    let fork2_x = main_x - fork2_u * 0.22 * layer.bolt_sign + bolt_zigzag(raw_v, 23.0, s_base + 199) * 0.038 * fork2_u;
+    let fork2_x = main_x - fork2_u * 0.22 * layer.bolt_sign + bolt_zigzag(vp, 23.0, s_base + 199) * 0.038 * fork2_u;
     let fork2_mask = smoothstep(fork2_start, fork2_start + 0.03, raw_v)
         * (1.0 - smoothstep(fork2_start + 0.22, fork2_start + 0.35, raw_v))
         * 0.72;
@@ -245,18 +266,6 @@ pub(super) fn eval_prepared_pattern(
     if matches!(layer.pattern, VfxPattern::Gradient) {
         return clamp01(1.0 - raw_v);
     }
-    if matches!(layer.pattern, VfxPattern::Bolt) {
-        let br = bolt_row.unwrap_or_else(|| eval_bolt_row(layer, raw_v, t));
-        let d_main = (raw_u - br.main_x).abs();
-        let d_fork1 = (raw_u - br.fork1_x).abs();
-        let d_fork2 = (raw_u - br.fork2_x).abs();
-        // Crisp razor-thin anime lightning core + tight electric rim (zero fat blurry vertical bands)
-        let main_core = (1.0 - smoothstep(0.002, 0.015, d_main)).powf(1.6);
-        let main_halo = (1.0 - smoothstep(0.008, 0.048, d_main)).powf(2.4) * 0.42;
-        let fork1_val = (1.0 - smoothstep(0.002, 0.011, d_fork1)) * br.fork1_mask;
-        let fork2_val = (1.0 - smoothstep(0.002, 0.009, d_fork2)) * br.fork2_mask;
-        return clamp01((main_core + main_halo + fork1_val + fork2_val) * br.end_fade);
-    }
 
     let mut u = raw_u + ext_warp[0];
     let mut v = raw_v + ext_warp[1];
@@ -267,6 +276,10 @@ pub(super) fn eval_prepared_pattern(
         u = 0.5 + dx * layer.cos_a - dy * layer.sin_a;
         v = 0.5 + dx * layer.sin_a + dy * layer.cos_a;
     }
+
+    let tx = layer.tile_x;
+    let ty = layer.tile_y;
+    let is_tiled = tx > 0 || ty > 0;
 
     let (su, sv) = if layer.needs_su_sv {
         let (pu, pv) = if layer.polar {
@@ -281,10 +294,9 @@ pub(super) fn eval_prepared_pattern(
         let mut su = pu * layer.scale[0] + layer.pan_t[0];
         let mut sv = pv * layer.scale[1] + layer.pan_t[1];
         if layer.warp.abs() > 1e-4 {
-            let (wx, wy) = if layer.tile_x > 0 {
-                let px = layer.tile_x.max(1);
-                let wx = fbm_tile(su + 2.3, sv - 1.7, px, 0, 3, layer.seed + 101) - 0.5;
-                let wy = fbm_tile(su - 4.1, sv + 3.1, px, 0, 3, layer.seed + 211) - 0.5;
+            let (wx, wy) = if is_tiled {
+                let wx = fbm_tile(su + 2.3, sv - 1.7, tx, ty, 3, layer.seed + 101) - 0.5;
+                let wy = fbm_tile(su - 4.1, sv + 3.1, tx, ty, 3, layer.seed + 211) - 0.5;
                 (wx, wy)
             } else {
                 let wx = fbm(su + 2.3, sv - 1.7, 3, layer.seed + 101) - 0.5;
@@ -295,7 +307,8 @@ pub(super) fn eval_prepared_pattern(
             sv += wy * layer.warp * 2.2;
         }
         if layer.curl > 1e-4 {
-            let cv = curl2d(su * 0.72, sv * 0.72 - t * 0.45, layer.tile_x, 2, layer.seed + 307);
+            let (cx, cy) = if is_tiled { (su, sv - t * 0.45) } else { (su * 0.72, sv * 0.72 - t * 0.45) };
+            let cv = curl2d(cx, cy, tx, ty, 2, layer.seed + 307);
             su += cv[0] * layer.curl * 0.55;
             sv += cv[1] * layer.curl * 0.55;
         }
@@ -304,23 +317,39 @@ pub(super) fn eval_prepared_pattern(
         (0.0, 0.0)
     };
 
-    let tx = layer.tile_x;
     match layer.pattern {
+        VfxPattern::Bolt => {
+            let can_use_cache = !layer.has_rot && ext_warp[0].abs() < 1e-6 && ext_warp[1].abs() < 1e-6;
+            let br = if can_use_cache {
+                bolt_row.unwrap_or_else(|| eval_bolt_row(layer, v, t))
+            } else {
+                eval_bolt_row(layer, v, t)
+            };
+            let d_main = (u - br.main_x).abs();
+            let d_fork1 = (u - br.fork1_x).abs();
+            let d_fork2 = (u - br.fork2_x).abs();
+            // Crisp razor-thin anime lightning core + tight electric rim (zero fat blurry vertical bands)
+            let main_core = (1.0 - smoothstep(0.002, 0.015, d_main)).powf(1.6);
+            let main_halo = (1.0 - smoothstep(0.008, 0.048, d_main)).powf(2.4) * 0.42;
+            let fork1_val = (1.0 - smoothstep(0.002, 0.011, d_fork1)) * br.fork1_mask;
+            let fork2_val = (1.0 - smoothstep(0.002, 0.009, d_fork2)) * br.fork2_mask;
+            clamp01((main_core + main_halo + fork1_val + fork2_val) * br.end_fade)
+        }
         VfxPattern::Voronoi => {
-            let (d1, edge) = voronoi_tile(su, sv, tx, 0, layer.seed);
+            let (d1, edge) = voronoi_tile(su, sv, tx, ty, layer.seed);
             let ridge = 1.0 - smoothstep(0.02, 0.24, edge);
             let c0 = (1.0 - d1).clamp(0.0, 1.0);
             clamp01(ridge * 0.85 + c0 * c0 * 0.45)
         }
         VfxPattern::Cracks => {
-            let (_, e1) = voronoi_tile(su, sv, tx, 0, layer.seed);
-            let (_, e2) = voronoi_tile(su * 2.0, sv * 2.0 + 3.1, tx * 2, 0, layer.seed + 41);
+            let (_, e1) = voronoi_tile(su, sv, tx, ty, layer.seed);
+            let (_, e2) = voronoi_tile(su * 2.0, sv * 2.0 + 3.1, tx * 2, ty * 2, layer.seed + 41);
             let primary = 1.0 - smoothstep(0.008, 0.11, e1);
             let fine = (1.0 - smoothstep(0.005, 0.08, e2)) * 0.55;
             clamp01((primary + fine).powf(1.25))
         }
         VfxPattern::Ridged => {
-            let r = if tx > 0 { ridged_tile(su, sv, tx, 0, 4, layer.seed) } else { ridged(su, sv, 4, layer.seed) };
+            let r = if is_tiled { ridged_tile(su, sv, tx, ty, 4, layer.seed) } else { ridged(su, sv, 4, layer.seed) };
             smoothstep(0.42, 0.92, r).powf(1.5)
         }
         VfxPattern::Ring => {
@@ -374,7 +403,7 @@ pub(super) fn eval_prepared_pattern(
             let qy = fbm(su - 2.1, sv + 1.9 - t * 1.35, 3, layer.seed + 37) - 0.5;
             let wx = su + qx * 1.85;
             let wy = sv + qy * 1.85;
-            let n = if tx > 0 { fbm_tile(wx, wy, tx, 0, 4, layer.seed) } else { fbm(wx, wy, 4, layer.seed) };
+            let n = if is_tiled { fbm_tile(wx, wy, tx, ty, 4, layer.seed) } else { fbm(wx, wy, 4, layer.seed) };
             let wisp = fbm(wx * 2.25 + qy * 1.25, wy * 1.85 - t * 1.65, 3, layer.seed + 7);
             let ridge = ridged(wx * 1.6 + qx * 0.8, wy * 1.5 - t * 1.25, 3, layer.seed + 53);
             let billow = smoothstep(0.14, 0.86, n * 0.50 + wisp * 0.35 + ridge * 0.32);
@@ -418,8 +447,12 @@ pub(super) fn eval_prepared_pattern(
             clamp01((blade * (0.45 + 0.75 * streaks) + sharp_lead * 0.9) * tail_mask)
         }
         VfxPattern::Smoke => {
-            let n1 = if tx > 0 { fbm_tile(su, sv, tx, 0, 4, layer.seed) } else { fbm(su, sv, 4, layer.seed) };
-            let n2 = fbm(su * 2.1 + n1 * 1.4, sv * 2.1 - t * 0.7, 3, layer.seed + 37);
+            let n1 = if is_tiled { fbm_tile(su, sv, tx, ty, 4, layer.seed) } else { fbm(su, sv, 4, layer.seed) };
+            let n2 = if is_tiled {
+                fbm_tile(su * 2.0 + n1 * 1.4, sv * 2.0 - t * 0.7, tx * 2, ty * 2, 3, layer.seed + 37)
+            } else {
+                fbm(su * 2.1 + n1 * 1.4, sv * 2.1 - t * 0.7, 3, layer.seed + 37)
+            };
             let dx = raw_u - 0.5;
             let dy = raw_v - 0.5;
             let r = (dx * dx + dy * dy).sqrt() * 2.0 + (n1 - 0.5) * 0.35;
@@ -428,19 +461,32 @@ pub(super) fn eval_prepared_pattern(
         }
         VfxPattern::InkSplash => {
             // Sharp calligraphic sakuga ink / cursed-energy splatter with wispy filaments
-            let c_flow = curl2d(su * 0.85, sv * 0.85 - t * 0.6, tx, 2, layer.seed + 79);
+            let (cx, cy) = if is_tiled { (su, sv - t * 0.6) } else { (su * 0.85, sv * 0.85 - t * 0.6) };
+            let c_flow = curl2d(cx, cy, tx, ty, 2, layer.seed + 79);
             let ix = su + c_flow[0] * 0.65;
             let iy = sv + c_flow[1] * 0.65;
-            let base = if tx > 0 { fbm_tile(ix, iy, tx, 0, 4, layer.seed) } else { fbm(ix, iy, 4, layer.seed) };
-            let (_, edge) = voronoi_tile(ix * 1.4, iy * 1.4, tx, 0, layer.seed + 17);
+            let base = if is_tiled { fbm_tile(ix, iy, tx, ty, 4, layer.seed) } else { fbm(ix, iy, 4, layer.seed) };
+            let (_, edge) = if is_tiled {
+                voronoi_tile(ix, iy, tx, ty, layer.seed + 17)
+            } else {
+                voronoi_tile(ix * 1.4, iy * 1.4, 0, 0, layer.seed + 17)
+            };
             let drops = 1.0 - smoothstep(0.05, 0.24, edge);
             let raw = base * 0.72 + drops * 0.42;
             smoothstep(0.46, 0.58, raw)
         }
         VfxPattern::Wisps => {
-            // Elongated curl-advected anime energy streaks (seamless along U for beams/ribbons/cones!)
-            let n1 = if tx > 0 { ridged_tile(su, sv * 0.65, tx, 0, 4, layer.seed) } else { ridged(su, sv * 0.65, 4, layer.seed) };
-            let n2 = if tx > 0 { fbm_tile(su * 1.8, sv * 1.2 - t * 1.2, tx * 2, 0, 3, layer.seed + 53) } else { fbm(su * 1.8, sv * 1.2 - t * 1.2, 3, layer.seed + 53) };
+            // Elongated curl-advected anime energy streaks (seamless along U/V when tiled!)
+            let n1 = if is_tiled {
+                ridged_tile(su, if ty > 0 { sv } else { sv * 0.65 }, tx, ty, 4, layer.seed)
+            } else {
+                ridged(su, sv * 0.65, 4, layer.seed)
+            };
+            let n2 = if is_tiled {
+                fbm_tile(su * 2.0, sv * if ty > 0 { 2.0 } else { 1.2 } - t * 1.2, tx * 2, ty * 2, 3, layer.seed + 53)
+            } else {
+                fbm(su * 1.8, sv * 1.2 - t * 1.2, 3, layer.seed + 53)
+            };
             let v_band = 1.0 - ((raw_v - 0.5).abs() * 2.0);
             let v_mask = smoothstep(0.02, 0.58, v_band);
             let core = (1.0 - smoothstep(0.02, 0.26, (raw_v - 0.5).abs())).powf(1.8);
@@ -460,16 +506,16 @@ pub(super) fn eval_prepared_pattern(
             clamp01((lead * 1.15 + body * 0.95) * (0.28 + 0.92 * tail_u))
         }
         VfxPattern::Caustic => {
-            let (_, e1) = voronoi_tile(su, sv, tx, 0, layer.seed);
-            let (_, e2) = voronoi_tile(su * 2.0, sv * 1.35 - t * 0.6, tx * 2, 0, layer.seed + 29);
+            let (_, e1) = voronoi_tile(su, sv, tx, ty, layer.seed);
+            let (_, e2) = voronoi_tile(su * 2.0, sv * if ty > 0 { 2.0 } else { 1.35 } - t * 0.6, tx * 2, ty * 2, layer.seed + 29);
             let web = (1.0 - smoothstep(0.01, 0.14, e1)) * 0.7 + (1.0 - smoothstep(0.01, 0.14, e2)) * 0.7;
             clamp01(web.powf(1.25))
         }
         VfxPattern::Plasma => {
-            let qx = if tx > 0 { fbm_tile(su, sv, tx, 0, 3, layer.seed) } else { fbm(su, sv, 3, layer.seed) };
-            let qy = if tx > 0 { fbm_tile(su + 2.0, sv + 1.3 - t * 0.8, tx, 0, 3, layer.seed + 19) } else { fbm(su + 2.0, sv + 1.3 - t * 0.8, 3, layer.seed + 19) };
-            let p = if tx > 0 { fbm_tile(su + qx * 1.8, sv + qy * 1.8 - t * 0.5, tx, 0, 4, layer.seed + 43) } else { fbm(su + qx * 1.8, sv + qy * 1.8 - t * 0.5, 4, layer.seed + 43) };
-            let r = if tx > 0 { ridged_tile(su + qx * 1.4, sv + qy * 1.4, tx, 0, 3, layer.seed + 71) } else { ridged(su + qx * 1.4, sv + qy * 1.4, 3, layer.seed + 71) };
+            let qx = if is_tiled { fbm_tile(su, sv, tx, ty, 3, layer.seed) } else { fbm(su, sv, 3, layer.seed) };
+            let qy = if is_tiled { fbm_tile(su + 2.0, sv + 1.3 - t * 0.8, tx, ty, 3, layer.seed + 19) } else { fbm(su + 2.0, sv + 1.3 - t * 0.8, 3, layer.seed + 19) };
+            let p = if is_tiled { fbm_tile(su + qx * 1.8, sv + qy * 1.8 - t * 0.5, tx, ty, 4, layer.seed + 43) } else { fbm(su + qx * 1.8, sv + qy * 1.8 - t * 0.5, 4, layer.seed + 43) };
+            let r = if is_tiled { ridged_tile(su + qx * 1.4, sv + qy * 1.4, tx, ty, 3, layer.seed + 71) } else { ridged(su + qx * 1.4, sv + qy * 1.4, 3, layer.seed + 71) };
             clamp01(smoothstep(0.24, 0.84, p * 0.6 + r * 0.55))
         }
         VfxPattern::Starburst => {
@@ -499,10 +545,10 @@ pub(super) fn eval_prepared_pattern(
             clamp01(0.25 + 0.75 * s0 * s0)
         }
         VfxPattern::Fbm => {
-            let n = if tx > 0 { fbm_tile(su, sv, tx, 0, 4, layer.seed) } else { fbm(su, sv, 4, layer.seed) };
+            let n = if is_tiled { fbm_tile(su, sv, tx, ty, 4, layer.seed) } else { fbm(su, sv, 4, layer.seed) };
             smoothstep(0.22, 0.82, n)
         }
-        VfxPattern::Bolt | VfxPattern::Gradient => 0.0,
+        VfxPattern::Gradient => 0.0,
     }
 }
 
@@ -623,10 +669,16 @@ pub(super) fn eval_prepared_pixel(
 
         match layer.blend {
             VfxBlend::Alpha => {
-                acc_rgb[0] = lerp_f32(acc_rgb[0], lrgb[0], la);
-                acc_rgb[1] = lerp_f32(acc_rgb[1], lrgb[1], la);
-                acc_rgb[2] = lerp_f32(acc_rgb[2], lrgb[2], la);
-                acc_a = clamp01(acc_a + la * (1.0 - acc_a));
+                // True Porter-Duff premultiplied `over` compositing (eliminates dark black halos)
+                let out_a = clamp01(la + acc_a * (1.0 - la));
+                if out_a > 1e-5 {
+                    let inv_a = 1.0 / out_a;
+                    let dst_w = acc_a * (1.0 - la);
+                    acc_rgb[0] = (lrgb[0] * la + acc_rgb[0] * dst_w) * inv_a;
+                    acc_rgb[1] = (lrgb[1] * la + acc_rgb[1] * dst_w) * inv_a;
+                    acc_rgb[2] = (lrgb[2] * la + acc_rgb[2] * dst_w) * inv_a;
+                }
+                acc_a = out_a;
             }
             VfxBlend::Screen => {
                 let s0 = clamp01(lrgb[0] * la);

@@ -91,6 +91,13 @@ impl AnimTrack {
     }
 
     #[inline]
+    fn is_spline_ease(ease: &str) -> bool {
+        ease.eq_ignore_ascii_case("smooth")
+            || ease.eq_ignore_ascii_case("spline")
+            || ease.eq_ignore_ascii_case("cubic")
+    }
+
+    #[inline]
     fn effective_ease<'a>(k0: &'a Keyframe, k1: &'a Keyframe) -> &'a str {
         if k0.ease.eq_ignore_ascii_case("smooth") && !k1.ease.eq_ignore_ascii_case("smooth") {
             k1.ease.as_str()
@@ -120,7 +127,7 @@ impl AnimTrack {
         let u = ((t - k0.time) / dt).clamp(0.0, 1.0);
         let eff_ease = Self::effective_ease(k0, k1);
         // Time-scaled C1 PCHIP-clamped Hermite spline for natural motion without overshoot
-        if n >= 3 && matches!(eff_ease.to_lowercase().as_str(), "smooth" | "spline" | "cubic") {
+        if n >= 3 && Self::is_spline_ease(eff_ease) {
             let (p0, dt_prev) = if i > 0 {
                 (self.keys[i - 1].value, (k0.time - self.keys[i - 1].time).max(1e-4))
             } else if is_loop && n >= 3 {
@@ -176,7 +183,7 @@ impl AnimTrack {
         if dot12 < 0.0 {
             q2 = [-q2[0], -q2[1], -q2[2], -q2[3]];
         }
-        if n >= 3 && matches!(eff_ease.to_lowercase().as_str(), "smooth" | "spline" | "cubic") {
+        if n >= 3 && Self::is_spline_ease(eff_ease) {
             let (mut q0, dt_prev) = if i > 0 {
                 (euler_deg_to_quat(self.keys[i - 1].value), (k0.time - self.keys[i - 1].time).max(1e-4))
             } else if is_loop {
@@ -219,58 +226,64 @@ impl AnimTrack {
 
 pub fn eval_ease(ease: &str, u: f32) -> f32 {
     let x = u.clamp(0.0, 1.0);
-    match ease.to_lowercase().as_str() {
-        "step" | "constant" | "impact" => if x < 1.0 { 0.0 } else { 1.0 },
-        "quad_in" | "quadin" => x * x,
-        "quad_out" | "quadout" => 1.0 - (1.0 - x) * (1.0 - x),
-        "quad_in_out" | "quadinout" => if x < 0.5 { 2.0 * x * x } else { 1.0 - (-2.0 * x + 2.0).powi(2) * 0.5 },
-        "expo_in" | "expoin" => if x <= 0.0 { 0.0 } else { 2.0f32.powf(10.0 * x - 10.0) },
-        "expo_out" | "expoout" => if x >= 1.0 { 1.0 } else { 1.0 - 2.0f32.powf(-10.0 * x) },
-        "expo_in_out" | "expoinout" => {
-            if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 }
-            else if x < 0.5 { 2.0f32.powf(20.0 * x - 10.0) * 0.5 }
-            else { (2.0 - 2.0f32.powf(-20.0 * x + 10.0)) * 0.5 }
+    let eq = |s: &str| ease.eq_ignore_ascii_case(s);
+    if eq("linear") {
+        x
+    } else if eq("smooth") || eq("ease") || eq("cubic") || eq("spline") {
+        x * x * (3.0 - 2.0 * x)
+    } else if eq("step") || eq("constant") || eq("impact") {
+        if x < 1.0 { 0.0 } else { 1.0 }
+    } else if eq("quad_in") || eq("quadin") {
+        x * x
+    } else if eq("quad_out") || eq("quadout") {
+        1.0 - (1.0 - x) * (1.0 - x)
+    } else if eq("quad_in_out") || eq("quadinout") {
+        if x < 0.5 { 2.0 * x * x } else { 1.0 - (-2.0 * x + 2.0).powi(2) * 0.5 }
+    } else if eq("expo_in") || eq("expoin") {
+        if x <= 0.0 { 0.0 } else { 2.0f32.powf(10.0 * x - 10.0) }
+    } else if eq("expo_out") || eq("expoout") {
+        if x >= 1.0 { 1.0 } else { 1.0 - 2.0f32.powf(-10.0 * x) }
+    } else if eq("expo_in_out") || eq("expoinout") {
+        if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 }
+        else if x < 0.5 { 2.0f32.powf(20.0 * x - 10.0) * 0.5 }
+        else { (2.0 - 2.0f32.powf(-20.0 * x + 10.0)) * 0.5 }
+    } else if eq("ease_in") || eq("in") || eq("cubicin") || eq("cubic_in") {
+        x * x * x
+    } else if eq("ease_out") || eq("out") || eq("cubicout") || eq("cubic_out") {
+        1.0 - (1.0 - x).powi(3)
+    } else if eq("cubic_in_out") || eq("cubicinout") {
+        if x < 0.5 { 4.0 * x * x * x } else { 1.0 - (-2.0 * x + 2.0).powi(3) * 0.5 }
+    } else if eq("snap") {
+        1.0 - (1.0 - x).powi(5)
+    } else if eq("elastic") || eq("elastic_out") {
+        if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else {
+            let c4 = (2.0 * std::f32::consts::PI) / 3.0;
+            2.0f32.powf(-10.0 * x) * ((x * 10.0 - 0.75) * c4).sin() + 1.0
         }
-        "ease_in" | "in" | "cubicin" | "cubic_in" => x * x * x,
-        "ease_out" | "out" | "cubicout" | "cubic_out" => 1.0 - (1.0 - x).powi(3),
-        "cubic_in_out" | "cubicinout" => {
-            if x < 0.5 { 4.0 * x * x * x } else { 1.0 - (-2.0 * x + 2.0).powi(3) * 0.5 }
+    } else if eq("overshoot") || eq("back") || eq("back_out") {
+        let c1 = 1.70158;
+        let c3 = c1 + 1.0;
+        1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
+    } else if eq("back_in") {
+        let c1 = 1.70158;
+        let c3 = c1 + 1.0;
+        c3 * x * x * x - c1 * x * x
+    } else if eq("back_in_out") {
+        let c2 = 1.70158 * 1.525;
+        if x < 0.5 {
+            ((2.0 * x).powi(2) * ((c2 + 1.0) * 2.0 * x - c2)) * 0.5
+        } else {
+            ((2.0 * x - 2.0).powi(2) * ((c2 + 1.0) * (x * 2.0 - 2.0) + c2) + 2.0) * 0.5
         }
-        "snap" => 1.0 - (1.0 - x).powi(5),
-        "elastic" | "elastic_out" => {
-            if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else {
-                let c4 = (2.0 * std::f32::consts::PI) / 3.0;
-                2.0f32.powf(-10.0 * x) * ((x * 10.0 - 0.75) * c4).sin() + 1.0
-            }
+    } else if eq("bounce") {
+        if x < 0.7 {
+            (x / 0.7).powi(2)
+        } else {
+            let b = (x - 0.85) / 0.15;
+            1.0 - 0.12 * (1.0 - b * b).max(0.0)
         }
-        "overshoot" | "back" | "back_out" => {
-            let c1 = 1.70158;
-            let c3 = c1 + 1.0;
-            1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
-        }
-        "back_in" => {
-            let c1 = 1.70158;
-            let c3 = c1 + 1.0;
-            c3 * x * x * x - c1 * x * x
-        }
-        "back_in_out" => {
-            let c2 = 1.70158 * 1.525;
-            if x < 0.5 {
-                ((2.0 * x).powi(2) * ((c2 + 1.0) * 2.0 * x - c2)) * 0.5
-            } else {
-                ((2.0 * x - 2.0).powi(2) * ((c2 + 1.0) * (x * 2.0 - 2.0) + c2) + 2.0) * 0.5
-            }
-        }
-        "smooth" | "ease" | "cubic" | "spline" => x * x * (3.0 - 2.0 * x),
-        "bounce" => {
-            if x < 0.7 {
-                (x / 0.7).powi(2)
-            } else {
-                let b = (x - 0.85) / 0.15;
-                1.0 - 0.12 * (1.0 - b * b).max(0.0)
-            }
-        }
-        _ => x,
+    } else {
+        x
     }
 }
 

@@ -4,9 +4,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::draw::Canvas;
+
+static NEXT_FONT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy)]
 struct TableEntry {
@@ -20,18 +23,20 @@ struct GlyphContours {
 }
 
 pub struct TtfFont {
+    font_id: u64,
     data: Vec<u8>,
     units_per_em: f32,
-    #[allow(dead_code)]
-    ascent: f32,
+    cap_ratio: f32,
     loca_is_long: bool,
     num_glyphs: u16,
     num_h_metrics: u16,
-    cmap_off: usize,
+    cmap_fmt4: Option<usize>,
+    cmap_fmt12: Option<usize>,
     loca_off: usize,
     glyf_off: usize,
     glyf_len: usize,
     hmtx_off: usize,
+    kern_pairs: Vec<(u32, i16)>,
 }
 
 #[inline]
@@ -78,55 +83,79 @@ impl TtfFont {
 
         let units_per_em = r_u16(&data, head.offset + 18)?.max(64) as f32;
         let loca_is_long = r_i16(&data, head.offset + 50)? != 0;
-        let ascent = (r_i16(&data, hhea.offset + 4)? as f32).max(units_per_em * 0.65);
         let num_h_metrics = r_u16(&data, hhea.offset + 34)?.max(1);
         let num_glyphs = r_u16(&data, maxp.offset + 4)?.max(1);
 
-        Some(Self {
+        let mut cmap_fmt4: Option<usize> = None;
+        let mut cmap_fmt12: Option<usize> = None;
+        if let Some(num_sub) = r_u16(&data, cmap.offset + 2) {
+            for i in 0..num_sub as usize {
+                let rec = cmap.offset + 4 + i * 8;
+                let Some(pid) = r_u16(&data, rec) else { continue; };
+                let Some(eid) = r_u16(&data, rec + 2) else { continue; };
+                let Some(rel) = r_u32(&data, rec + 4) else { continue; };
+                let sub = cmap.offset + rel as usize;
+                let Some(fmt) = r_u16(&data, sub) else { continue; };
+                if fmt == 12 && ((pid == 3 && eid == 10) || pid == 0) {
+                    cmap_fmt12 = Some(sub);
+                } else if fmt == 4 && ((pid == 3 && eid == 1) || pid == 0) {
+                    cmap_fmt4 = Some(sub);
+                }
+            }
+        }
+
+        let kern_pairs = tables
+            .get(b"kern")
+            .map(|k| parse_kern_pairs(&data, k.offset, k.length))
+            .unwrap_or_default();
+
+        let mut font = Self {
+            font_id: NEXT_FONT_ID.fetch_add(1, Ordering::Relaxed),
             data,
             units_per_em,
-            ascent,
+            cap_ratio: 0.72,
             loca_is_long,
             num_glyphs,
             num_h_metrics,
-            cmap_off: cmap.offset,
+            cmap_fmt4,
+            cmap_fmt12,
             loca_off: loca.offset,
             glyf_off: glyf.offset,
             glyf_len: glyf.length,
             hmtx_off: hmtx.offset,
-        })
+            kern_pairs,
+        };
+        font.cap_ratio = font.compute_cap_height_ratio();
+        Some(font)
     }
 
     pub fn glyph_index(&self, ch: char) -> u16 {
         let cp = ch as u32;
-        let Some(num_sub) = r_u16(&self.data, self.cmap_off + 2) else { return 0; };
-        let mut best_fmt4: Option<usize> = None;
-        let mut best_fmt12: Option<usize> = None;
-        for i in 0..num_sub as usize {
-            let rec = self.cmap_off + 4 + i * 8;
-            let Some(pid) = r_u16(&self.data, rec) else { continue; };
-            let Some(eid) = r_u16(&self.data, rec + 2) else { continue; };
-            let Some(rel) = r_u32(&self.data, rec + 4) else { continue; };
-            let sub = self.cmap_off + rel as usize;
-            let Some(fmt) = r_u16(&self.data, sub) else { continue; };
-            if fmt == 12 && (pid == 3 && eid == 10 || pid == 0) {
-                best_fmt12 = Some(sub);
-            } else if fmt == 4 && (pid == 3 && eid == 1 || pid == 0) {
-                best_fmt4 = Some(sub);
-            }
-        }
-        if let Some(sub) = best_fmt12 {
-            if let Some(ng) = r_u32(&self.data, sub + 12) {
-                for g in 0..ng as usize {
-                    let o = sub + 16 + g * 12;
-                    let (Some(s), Some(e), Some(sg)) = (r_u32(&self.data, o), r_u32(&self.data, o + 4), r_u32(&self.data, o + 8)) else { break; };
-                    if cp >= s && cp <= e {
+        if let Some(sub) = self.cmap_fmt12 {
+            if let Some(ng_raw) = r_u32(&self.data, sub + 12) {
+                let max_ng = self.data.len().saturating_sub(sub + 16) / 12;
+                let ng = (ng_raw as usize).min(max_ng);
+                let mut lo = 0usize;
+                let mut hi = ng;
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let o = sub + 16 + mid * 12;
+                    let (Some(s), Some(e), Some(sg)) =
+                        (r_u32(&self.data, o), r_u32(&self.data, o + 4), r_u32(&self.data, o + 8))
+                    else {
+                        break;
+                    };
+                    if cp < s {
+                        hi = mid;
+                    } else if cp > e {
+                        lo = mid + 1;
+                    } else {
                         return ((sg + (cp - s)) as u16).min(self.num_glyphs - 1);
                     }
                 }
             }
         }
-        if let Some(sub) = best_fmt4 {
+        if let Some(sub) = self.cmap_fmt4 {
             if cp <= 0xFFFF {
                 let c16 = cp as u16;
                 let seg_count = (r_u16(&self.data, sub + 6).unwrap_or(0) / 2) as usize;
@@ -134,26 +163,56 @@ impl TtfFont {
                 let start_arr = end_arr + seg_count * 2 + 2;
                 let delta_arr = start_arr + seg_count * 2;
                 let range_arr = delta_arr + seg_count * 2;
-                for s in 0..seg_count {
-                    let Some(end_c) = r_u16(&self.data, end_arr + s * 2) else { break; };
-                    if c16 > end_c { continue; }
-                    let Some(start_c) = r_u16(&self.data, start_arr + s * 2) else { break; };
-                    if c16 < start_c { return 0; }
-                    let delta = r_i16(&self.data, delta_arr + s * 2).unwrap_or(0);
-                    let ro_pos = range_arr + s * 2;
-                    let ro = r_u16(&self.data, ro_pos).unwrap_or(0);
-                    let gid = if ro == 0 {
-                        (c16 as i32 + delta as i32).rem_euclid(65536) as u16
-                    } else {
-                        let gpos = ro_pos + ro as usize + (c16 - start_c) as usize * 2;
-                        let g = r_u16(&self.data, gpos).unwrap_or(0);
-                        if g == 0 { 0 } else { (g as i32 + delta as i32).rem_euclid(65536) as u16 }
+                let mut lo = 0usize;
+                let mut hi = seg_count;
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let Some(end_c) = r_u16(&self.data, end_arr + mid * 2) else {
+                        hi = mid;
+                        break;
                     };
-                    return gid.min(self.num_glyphs - 1);
+                    if end_c < c16 {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                if lo < seg_count {
+                    if let Some(start_c) = r_u16(&self.data, start_arr + lo * 2) {
+                        if c16 >= start_c {
+                            let delta = r_i16(&self.data, delta_arr + lo * 2).unwrap_or(0);
+                            let ro_pos = range_arr + lo * 2;
+                            let ro = r_u16(&self.data, ro_pos).unwrap_or(0);
+                            let gid = if ro == 0 {
+                                (c16 as i32 + delta as i32).rem_euclid(65536) as u16
+                            } else {
+                                let gpos = ro_pos + ro as usize + (c16 - start_c) as usize * 2;
+                                let g = r_u16(&self.data, gpos).unwrap_or(0);
+                                if g == 0 {
+                                    0
+                                } else {
+                                    (g as i32 + delta as i32).rem_euclid(65536) as u16
+                                }
+                            };
+                            return gid.min(self.num_glyphs - 1);
+                        }
+                    }
                 }
             }
         }
         0
+    }
+
+    #[inline]
+    pub fn kern_advance(&self, left_gid: u16, right_gid: u16) -> f32 {
+        if self.kern_pairs.is_empty() || left_gid == 0 || right_gid == 0 {
+            return 0.0;
+        }
+        let key = ((left_gid as u32) << 16) | (right_gid as u32);
+        match self.kern_pairs.binary_search_by_key(&key, |&(k, _)| k) {
+            Ok(idx) => self.kern_pairs[idx].1 as f32,
+            Err(_) => 0.0,
+        }
     }
 
     pub fn advance_width(&self, gid: u16) -> f32 {
@@ -307,7 +366,7 @@ impl TtfFont {
         }
     }
 
-    fn cap_height_ratio(&self) -> f32 {
+    fn compute_cap_height_ratio(&self) -> f32 {
         let gid = self.glyph_index('H');
         if gid != 0 {
             if let Some((start, end)) = self.glyph_range(gid) {
@@ -325,24 +384,34 @@ impl TtfFont {
     pub fn measure_text(&self, text: &str, px_size: f32) -> i32 {
         let s = px_size / self.units_per_em;
         let sym_font = resolve_symbol_fallback_ttf();
-        let w: f32 = text.chars().map(|ch| {
+        let mut w = 0.0f32;
+        let mut prev_gid: Option<u16> = None;
+        for ch in text.chars() {
             if matches!(ch, '★' | '☆' | '✦' | '•' | '·') {
-                return super::font::unicode_symbol_advance(ch, px_size);
+                w += super::font::unicode_symbol_advance(ch, px_size);
+                prev_gid = None;
+                continue;
             }
             let gid = self.glyph_index(ch);
             if gid != 0 || ch == ' ' {
-                self.advance_width(gid) * s
+                if let Some(pg) = prev_gid {
+                    w += self.kern_advance(pg, gid) * s;
+                }
+                w += self.advance_width(gid) * s;
+                prev_gid = if gid != 0 { Some(gid) } else { None };
             } else if let Some(ref sf) = sym_font {
                 let sgid = sf.glyph_index(ch);
                 if sgid != 0 {
-                    sf.advance_width(sgid) * (px_size / sf.units_per_em)
+                    w += sf.advance_width(sgid) * (px_size / sf.units_per_em);
                 } else {
-                    super::font::unicode_symbol_advance(ch, px_size)
+                    w += super::font::unicode_symbol_advance(ch, px_size);
                 }
+                prev_gid = None;
             } else {
-                super::font::unicode_symbol_advance(ch, px_size)
+                w += super::font::unicode_symbol_advance(ch, px_size);
+                prev_gid = None;
             }
-        }).sum();
+        }
         w.round() as i32
     }
 
@@ -356,42 +425,57 @@ impl TtfFont {
         fg: [u8; 3],
         outline: [u8; 3],
     ) {
-        let cap_h = self.cap_height_ratio() * px_size;
+        let cap_h = self.cap_ratio * px_size;
         let baseline_y = y0 as f32 + cap_h;
         let mut cursor_x = x0 as f32;
         let sym_font = resolve_symbol_fallback_ttf();
+        let mut prev_gid: Option<u16> = None;
+        let self_s = px_size / self.units_per_em;
 
         for ch in text.chars() {
             if ch == ' ' {
                 let gid = self.glyph_index(ch);
-                cursor_x += self.advance_width(gid) * (px_size / self.units_per_em);
+                if let Some(pg) = prev_gid {
+                    cursor_x += self.kern_advance(pg, gid) * self_s;
+                }
+                cursor_x += self.advance_width(gid) * self_s;
+                prev_gid = if gid != 0 { Some(gid) } else { None };
                 continue;
             }
             // Crisp procedural AA symbols for game-UI icons (never omitted or thin-stroked by missing TTF tables)
             if matches!(ch, '★' | '☆' | '✦' | '•' | '·') {
                 cursor_x += super::font::draw_unicode_symbol_fallback(canvas, cursor_x, y0 as f32, cap_h, px_size, ch, fg, outline);
+                prev_gid = None;
                 continue;
             }
             let gid = self.glyph_index(ch);
-            let (font_ref, use_gid) = if gid != 0 {
-                (Some(self), gid)
+            let (font_ref, use_gid, is_self) = if gid != 0 {
+                (Some(self), gid, true)
             } else if let Some(ref sf) = sym_font {
                 let sgid = sf.glyph_index(ch);
-                if sgid != 0 { (Some(sf.as_ref()), sgid) } else { (None, 0) }
+                if sgid != 0 { (Some(sf.as_ref()), sgid, false) } else { (None, 0, false) }
             } else {
-                (None, 0)
+                (None, 0, false)
             };
             let Some(f) = font_ref else {
                 cursor_x += super::font::draw_unicode_symbol_fallback(canvas, cursor_x, y0 as f32, cap_h, px_size, ch, fg, outline);
+                prev_gid = None;
                 continue;
             };
+            if is_self {
+                if let Some(pg) = prev_gid {
+                    cursor_x += self.kern_advance(pg, use_gid) * self_s;
+                }
+                prev_gid = Some(use_gid);
+            } else {
+                prev_gid = None;
+            }
             let s = px_size / f.units_per_em;
             let stroke_r = (px_size * 0.065).clamp(1.2, 3.2);
             let adv = f.advance_width(use_gid) * s;
-            let font_ptr = (f as *const TtfFont) as usize;
             let px_q = (px_size * 4.0).round() as u32;
             let sr_q = (stroke_r * 10.0).round() as u32;
-            let gkey = (font_ptr, use_gid, px_q, sr_q);
+            let gkey = (f.font_id, use_gid, px_q, sr_q);
 
             let cached = get_or_raster_glyph(gkey, f, use_gid, s, stroke_r);
             let Some(cg) = cached else {
@@ -409,17 +493,18 @@ impl TtfFont {
                     let row = by * cg.bw;
                     for bx in 0..cg.bw {
                         let idx = row + bx;
-                        let c = cg.cov[idx];
+                        let c_u8 = cg.cov[idx];
                         let px = ox_base + bx as i32;
                         if use_dark_halo {
-                            let max_n = cg.halo[idx];
-                            if max_n > 0.02 {
+                            let h_u8 = cg.halo[idx];
+                            if h_u8 > 5 {
+                                let max_n = h_u8 as f32 * (1.0 / 255.0);
                                 canvas.blend(px + 1, py + 2, [0, 0, 0], max_n * 0.32);
                                 canvas.blend(px, py, outline, max_n * 0.86);
                             }
                         }
-                        if c > 0.02 {
-                            canvas.blend(px, py, fg, c);
+                        if c_u8 > 5 {
+                            canvas.blend(px, py, fg, c_u8 as f32 * (1.0 / 255.0));
                         }
                     }
                 }
@@ -429,16 +514,78 @@ impl TtfFont {
     }
 }
 
+fn parse_kern_pairs(data: &[u8], kern_off: usize, kern_len: usize) -> Vec<(u32, i16)> {
+    let mut pairs: Vec<(u32, i16)> = Vec::new();
+    let end = kern_off.saturating_add(kern_len).min(data.len());
+    if kern_off + 4 > end {
+        return pairs;
+    }
+    let ver = r_u16(data, kern_off).unwrap_or(u16::MAX);
+    if ver == 0 {
+        let n_tables = r_u16(data, kern_off + 2).unwrap_or(0) as usize;
+        let mut cur = kern_off + 4;
+        for _ in 0..n_tables {
+            if cur + 6 > end { break; }
+            let sub_len = r_u16(data, cur + 2).unwrap_or(0) as usize;
+            if sub_len < 6 || cur + sub_len > end { break; }
+            let cov = r_u16(data, cur + 4).unwrap_or(0);
+            // Format 0, horizontal, non-minimum, non-cross-stream
+            if (cov >> 8) == 0 && (cov & 1) != 0 && (cov & 2) == 0 && (cov & 4) == 0 && cur + 14 <= cur + sub_len {
+                let n_pairs = r_u16(data, cur + 6).unwrap_or(0) as usize;
+                let max_pairs = (sub_len - 14) / 6;
+                let count = n_pairs.min(max_pairs);
+                pairs.reserve(count);
+                for p in 0..count {
+                    let o = cur + 14 + p * 6;
+                    if let (Some(l), Some(r), Some(v)) = (r_u16(data, o), r_u16(data, o + 2), r_i16(data, o + 4)) {
+                        if v != 0 {
+                            pairs.push((((l as u32) << 16) | (r as u32), v));
+                        }
+                    }
+                }
+            }
+            cur += sub_len;
+        }
+    } else if ver == 1 && kern_off + 8 <= end && r_u16(data, kern_off + 2) == Some(0) {
+        let n_tables = r_u32(data, kern_off + 4).unwrap_or(0) as usize;
+        let mut cur = kern_off + 8;
+        for _ in 0..n_tables {
+            if cur + 8 > end { break; }
+            let sub_len = r_u32(data, cur).unwrap_or(0) as usize;
+            if sub_len < 8 || cur + sub_len > end { break; }
+            let cov = r_u16(data, cur + 4).unwrap_or(0);
+            if (cov & 0x00FF) == 0 && (cov & 0x8000) == 0 && (cov & 0x4000) == 0 && cur + 16 <= cur + sub_len {
+                let n_pairs = r_u16(data, cur + 8).unwrap_or(0) as usize;
+                let max_pairs = (sub_len - 16) / 6;
+                let count = n_pairs.min(max_pairs);
+                pairs.reserve(count);
+                for p in 0..count {
+                    let o = cur + 16 + p * 6;
+                    if let (Some(l), Some(r), Some(v)) = (r_u16(data, o), r_u16(data, o + 2), r_i16(data, o + 4)) {
+                        if v != 0 {
+                            pairs.push((((l as u32) << 16) | (r as u32), v));
+                        }
+                    }
+                }
+            }
+            cur += sub_len;
+        }
+    }
+    pairs.sort_unstable_by_key(|&(k, _)| k);
+    pairs.dedup_by_key(|p| p.0);
+    pairs
+}
+
 struct CachedGlyph {
     rel_x0: i32,
     rel_y0: i32,
     bw: usize,
     bh: usize,
-    cov: Vec<f32>,
-    halo: Vec<f32>,
+    cov: Vec<u8>,
+    halo: Vec<u8>,
 }
 
-type GlyphKey = (usize, u16, u32, u32);
+type GlyphKey = (u64, u16, u32, u32);
 
 struct GlyphLru {
     entries: Vec<(GlyphKey, Arc<CachedGlyph>)>,
@@ -532,7 +679,7 @@ fn get_or_raster_glyph(key: GlyphKey, f: &TtfFont, gid: u16, s: f32, stroke_r: f
     let gy1 = mx_y.ceil() as i32 + pad;
     let bw = (gx1 - gx0 + 1).max(1) as usize;
     let bh = (gy1 - gy0 + 1).max(1) as usize;
-    let mut cov = vec![0.0f32; bw * bh];
+    let mut cov_hits = vec![0u8; bw * bh];
     let sub = [0.125f32, 0.375, 0.625, 0.875];
     let mut xs_hits: Vec<(f32, i32)> = Vec::with_capacity(32);
     for by in 0..bh {
@@ -550,7 +697,7 @@ fn get_or_raster_glyph(key: GlyphKey, f: &TtfFont, gid: u16, s: f32, stroke_r: f
             xs_hits.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
             for bx in 0..bw {
                 let px_base = (gx0 + bx as i32) as f32;
-                let mut hits = 0u32;
+                let mut hits = 0u8;
                 for &sx in &sub {
                     let x = px_base + sx;
                     let mut w = 0i32;
@@ -560,32 +707,60 @@ fn get_or_raster_glyph(key: GlyphKey, f: &TtfFont, gid: u16, s: f32, stroke_r: f
                     }
                     if w != 0 { hits += 1; }
                 }
-                cov[by * bw + bx] += hits as f32 * (1.0 / 16.0);
+                cov_hits[by * bw + bx] += hits;
             }
         }
     }
-    let sr = stroke_r.ceil() as i32;
-    let mut halo = vec![0.0f32; bw * bh];
+    let cov: Vec<u8> = cov_hits
+        .into_iter()
+        .map(|h| (((h as u16) * 255 + 8) / 16).min(255) as u8)
+        .collect();
+
+    // Separable 2-pass 1D outline halo dilation (O(2*(2r+1)) integer ops vs O((2r+1)^2) 2D hypot)
+    let sr = (stroke_r.ceil() as usize).max(1);
+    let mut w_lut = Vec::with_capacity(sr + 1);
+    for d in 0..=sr {
+        let wf = ((stroke_r + 0.5 - d as f32) / 1.2).clamp(0.0, 1.0);
+        w_lut.push((wf * 256.0).round() as u16);
+    }
+    let mut tmp = vec![0u8; bw * bh];
     for by in 0..bh {
+        let row = by * bw;
         for bx in 0..bw {
-            let c = cov[by * bw + bx];
-            let mut max_n = c;
-            if c < 0.99 {
-                for oy in -sr..=sr {
-                    for ox in -sr..=sr {
-                        let d = (ox as f32).hypot(oy as f32);
-                        if d > stroke_r + 0.5 { continue; }
-                        let nx = bx as i32 + ox;
-                        let ny = by as i32 + oy;
-                        if nx >= 0 && nx < bw as i32 && ny >= 0 && ny < bh as i32 {
-                            let nc = cov[ny as usize * bw + nx as usize];
-                            let w = ((stroke_r + 0.5 - d) / 1.2).clamp(0.0, 1.0);
-                            max_n = max_n.max(nc * w);
-                        }
-                    }
+            let c = cov[row + bx];
+            if c == 255 {
+                tmp[row + bx] = 255;
+                continue;
+            }
+            let x_start = bx.saturating_sub(sr);
+            let x_end = (bx + sr).min(bw - 1);
+            let mut m = c as u16;
+            for ox in x_start..=x_end {
+                let nc = cov[row + ox] as u16;
+                if nc == 0 { continue; }
+                let v = (nc * w_lut[bx.abs_diff(ox)]) >> 8;
+                if v > m { m = v; }
+            }
+            tmp[row + bx] = m.min(255) as u8;
+        }
+    }
+    let mut halo = vec![0u8; bw * bh];
+    for by in 0..bh {
+        let y_start = by.saturating_sub(sr);
+        let y_end = (by + sr).min(bh - 1);
+        let dst_row = &mut halo[by * bw..(by + 1) * bw];
+        for oy in y_start..=y_end {
+            let w = w_lut[by.abs_diff(oy)];
+            if w == 0 { continue; }
+            let src_row = &tmp[oy * bw..(oy + 1) * bw];
+            for bx in 0..bw {
+                let s = src_row[bx];
+                if s == 0 { continue; }
+                let v = ((s as u16 * w) >> 8).min(255) as u8;
+                if v > dst_row[bx] {
+                    dst_row[bx] = v;
                 }
             }
-            halo[by * bw + bx] = max_n;
         }
     }
     let arc = Arc::new(CachedGlyph { rel_x0: gx0, rel_y0: gy0, bw, bh, cov, halo });

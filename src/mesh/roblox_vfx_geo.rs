@@ -6,7 +6,7 @@
 
 use std::f32::consts::TAU;
 
-use crate::math::{Vec2, Vec3};
+use crate::math::{quat_from_two_vecs, quat_rotate_vec3, Vec2, Vec3};
 use super::primitives::make_sphere;
 use super::Mesh;
 
@@ -27,22 +27,45 @@ fn hash_f(mut x: u32) -> f32 {
 fn push_cross_ribbon(m: &mut Mesh, pts: &[Vec3], widths: &[f32], u_scroll: f32, double_cross: bool) {
     if pts.len() < 2 { return; }
     let n = pts.len();
+    // Precompute parallel-transport (Bishop) frames once along polyline (zero vertical pinch/flip!)
+    let mut frames: Vec<(Vec3, Vec3)> = Vec::with_capacity(n);
+    let raw_t0 = pts[1] - pts[0];
+    let mut prev_t = if raw_t0.len_sq() > 1e-8 { raw_t0.norm() } else { Vec3::new(0.0, 0.0, 1.0) };
+    let init_ref = if prev_t.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+    let mut base_side = prev_t.cross(init_ref).norm();
+    for i in 0..n {
+        let raw_t = if i == 0 {
+            pts[1] - pts[0]
+        } else if i + 1 == n {
+            pts[n - 1] - pts[n - 2]
+        } else {
+            pts[i + 1] - pts[i - 1]
+        };
+        let tg = if raw_t.len_sq() > 1e-8 { raw_t.norm() } else { prev_t };
+        if i > 0 {
+            if prev_t.cross(tg).len_sq() > 1e-10 {
+                let dq = quat_from_two_vecs(prev_t, tg);
+                base_side = quat_rotate_vec3(dq, base_side);
+            }
+            base_side = base_side - tg * base_side.dot(tg);
+            base_side = if base_side.len_sq() > 1e-8 {
+                base_side.norm()
+            } else {
+                let fb = if tg.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+                tg.cross(fb).norm()
+            };
+            prev_t = tg;
+        }
+        let n0 = base_side.cross(tg).norm();
+        frames.push((base_side, n0));
+    }
+
     let planes: &[(f32, f32)] = if double_cross { &[(1.0, 0.0), (0.0, 1.0)] } else { &[(1.0, 0.0)] };
     for &(ca, sa) in planes {
         let base_v = m.positions.len() as u32;
         for i in 0..n {
             let u = i as f32 / (n - 1).max(1) as f32;
-            let tg = if i == 0 {
-                (pts[1] - pts[0]).norm()
-            } else if i + 1 == n {
-                (pts[n - 1] - pts[n - 2]).norm()
-            } else {
-                (pts[i + 1] - pts[i - 1]).norm()
-            };
-            let tg = if tg.len_sq() > 1e-8 { tg } else { Vec3::new(0.0, 0.0, 1.0) };
-            let up_ref = if tg.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
-            let s0 = tg.cross(up_ref).norm();
-            let n0 = s0.cross(tg).norm();
+            let (s0, n0) = frames[i];
             let side = s0 * ca + n0 * sa;
             let nrm = n0 * ca - s0 * sa;
             let hw = widths[i].max(0.002) * 0.5;

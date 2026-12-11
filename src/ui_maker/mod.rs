@@ -48,7 +48,6 @@ pub(crate) use img_decode::{decode_image_rgba, decode_png_rgba, encode_base64};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
 
 use crate::lod::ZipBuilder;
 use crate::presets::get_preset_dsl;
@@ -170,26 +169,26 @@ fn icon_rgba_cache() -> &'static Mutex<IconRgbaCache> {
     }))
 }
 
-fn render_cached_icon_rgba(preset: Option<&str>, dsl: Option<&str>, res: u32, yaw: f32, pitch: f32) -> RenderedIcon {
+fn render_cached_icon_rgba(preset: Option<&str>, dsl: Option<&str>, res: u32, yaw: f32, pitch: f32) -> Arc<RenderedIcon> {
     let key = if let Some(code) = dsl.filter(|s| !s.trim().is_empty()) {
         format!("d:{}:{}:{:.0}:{:.0}", code.trim(), res, yaw, pitch)
     } else if let Some(p) = preset {
         format!("p:{}:{}:{:.0}:{:.0}", p, res, yaw, pitch)
     } else {
-        return RenderedIcon { w: 1, h: 1, rgba: vec![0, 0, 0, 0] };
+        return Arc::new(RenderedIcon::empty());
     };
     if let Ok(mut g) = icon_rgba_cache().lock() {
         if let Some(pos) = g.entries.iter().position(|(k, _, _)| *k == key) {
             let e = g.entries.remove(pos);
             let arc = Arc::clone(&e.1);
             g.entries.push(e);
-            return RenderedIcon { w: arc.w, h: arc.h, rgba: arc.rgba.clone() };
+            return arc;
         }
     }
     let eng = build_card_engine(preset, dsl, yaw, pitch);
     let rgba = render_icon_rgba_alpha(&eng, res, res);
     let bytes = rgba.len();
-    let arc = Arc::new(RenderedIcon { w: res, h: res, rgba });
+    let arc = Arc::new(RenderedIcon::from_rgba(res, res, rgba));
     if let Ok(mut g) = icon_rgba_cache().lock() {
         while !g.entries.is_empty() && (g.entries.len() >= 64 || g.total_bytes + bytes > g.max_bytes) {
             let old = g.entries.remove(0);
@@ -200,10 +199,10 @@ fn render_cached_icon_rgba(preset: Option<&str>, dsl: Option<&str>, res: u32, ya
             g.entries.push((key, Arc::clone(&arc), bytes));
         }
     }
-    RenderedIcon { w: arc.w, h: arc.h, rgba: arc.rgba.clone() }
+    arc
 }
 
-fn render_all_icons(spec: &UiGridSpec) -> (Vec<RenderedIcon>, Vec<Option<RenderedIcon>>) {
+fn render_all_icons(spec: &UiGridSpec) -> (Vec<Arc<RenderedIcon>>, Vec<Option<Arc<RenderedIcon>>>) {
     let card_res = (spec.cell_w.max(spec.cell_h) as f32 * 1.15).round().clamp(128.0, 448.0) as u32;
     let mut jobs: Vec<(bool, usize, Option<String>, Option<String>, u32, f32, f32)> = Vec::new();
     for (i, c) in spec.cards.iter().enumerate() {
@@ -216,56 +215,70 @@ fn render_all_icons(spec: &UiGridSpec) -> (Vec<RenderedIcon>, Vec<Option<Rendere
         }
     }
 
-    let card_slots: Mutex<Vec<Option<RenderedIcon>>> = Mutex::new((0..spec.cards.len()).map(|_| None).collect());
-    let layer_slots: Mutex<Vec<Option<RenderedIcon>>> = Mutex::new((0..spec.layers.len()).map(|_| None).collect());
-    for (i, l) in spec.layers.iter().enumerate() {
-        if !l.visible { continue; }
-        if let Some(ref p) = l.image_path {
-            if let Ok(bytes) = std::fs::read(p.trim()) {
-                if let Some((w, h, rgba)) = img_decode::decode_image_rgba(&bytes) {
-                    if let Ok(mut g) = layer_slots.lock() { g[i] = Some(RenderedIcon { w, h, rgba }); }
-                    continue;
-                }
-            }
-        }
-        if let Some(ref b64) = l.image_b64 {
-            if let Some(bytes) = img_decode::decode_base64(b64) {
-                if let Some((w, h, rgba)) = img_decode::decode_image_rgba(&bytes) {
-                    if let Ok(mut g) = layer_slots.lock() { g[i] = Some(RenderedIcon { w, h, rgba }); }
-                }
-            }
-        }
-    }
-    let n = jobs.len();
-    if n > 0 {
-        let next_idx = std::sync::atomic::AtomicUsize::new(0);
-        let threads = thread::available_parallelism().map(|t| t.get()).unwrap_or(4).clamp(1, n.min(12));
-        thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| loop {
-                    let j = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if j >= n { break; }
-                    let (is_card, idx, ref preset, ref dsl, res, yaw, pitch) = jobs[j];
-                    let icon = render_cached_icon_rgba(preset.as_deref(), dsl.as_deref(), res, yaw, pitch);
-                    if is_card {
-                        if let Ok(mut g) = card_slots.lock() { g[idx] = Some(icon); }
-                    } else if let Ok(mut g) = layer_slots.lock() {
-                        g[idx] = Some(icon);
+    let card_slots: Mutex<Vec<Option<Arc<RenderedIcon>>>> = Mutex::new((0..spec.cards.len()).map(|_| None).collect());
+    let layer_slots: Mutex<Vec<Option<Arc<RenderedIcon>>>> = Mutex::new((0..spec.layers.len()).map(|_| None).collect());
+
+    let ext_jobs: Vec<(usize, Option<String>, Option<String>)> = spec
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.visible && (l.image_path.is_some() || l.image_b64.is_some()))
+        .map(|(i, l)| (i, l.image_path.clone(), l.image_b64.clone()))
+        .collect();
+    if !ext_jobs.is_empty() {
+        crate::pool::parallel_for(ext_jobs.len(), |j| {
+            let (i, ref path_opt, ref b64_opt) = ext_jobs[j];
+            if let Some(ref p) = path_opt {
+                if let Ok(bytes) = std::fs::read(p.trim()) {
+                    if let Some((w, h, rgba)) = img_decode::decode_image_rgba(&bytes) {
+                        let ic = Arc::new(RenderedIcon::from_rgba(w, h, rgba));
+                        if let Ok(mut g) = layer_slots.lock() { g[i] = Some(ic); }
+                        return;
                     }
-                });
+                }
+            }
+            if let Some(ref b64) = b64_opt {
+                if let Some(bytes) = img_decode::decode_base64(b64) {
+                    if let Some((w, h, rgba)) = img_decode::decode_image_rgba(&bytes) {
+                        let ic = Arc::new(RenderedIcon::from_rgba(w, h, rgba));
+                        if let Ok(mut g) = layer_slots.lock() { g[i] = Some(ic); }
+                    }
+                }
             }
         });
     }
 
-    let cards = card_slots.into_inner().unwrap_or_default().into_iter()
-        .map(|o| o.unwrap_or(RenderedIcon { w: 1, h: 1, rgba: vec![0, 0, 0, 0] })).collect();
+    if !jobs.is_empty() {
+        crate::pool::parallel_for(jobs.len(), |j| {
+            let (is_card, idx, ref preset, ref dsl, res, yaw, pitch) = jobs[j];
+            let icon = render_cached_icon_rgba(preset.as_deref(), dsl.as_deref(), res, yaw, pitch);
+            if is_card {
+                if let Ok(mut g) = card_slots.lock() { g[idx] = Some(icon); }
+            } else if let Ok(mut g) = layer_slots.lock() {
+                g[idx] = Some(icon);
+            }
+        });
+    }
+
+    let empty_icon = Arc::new(RenderedIcon::empty());
+    let cards = card_slots
+        .into_inner()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|o| o.unwrap_or_else(|| Arc::clone(&empty_icon)))
+        .collect();
     let layers = layer_slots.into_inner().unwrap_or_default();
     (cards, layers)
 }
 
-pub fn render_ui_grid_rgba(spec: &UiGridSpec) -> (u32, u32, Vec<u8>) {
+fn resolved_spec(spec: &UiGridSpec) -> UiGridSpec {
     let mut resolved = spec.clone();
     layout::resolve_retained_layouts(&mut resolved);
+    resolved
+}
+
+pub fn render_ui_grid_rgba(spec: &UiGridSpec) -> (u32, u32, Vec<u8>) {
+    let resolved = resolved_spec(spec);
     let (card_icons, layer_icons) = render_all_icons(&resolved);
     compose_ui_document(&resolved, &card_icons, &layer_icons)
 }
@@ -276,14 +289,16 @@ pub fn render_ui_grid_png(spec: &UiGridSpec) -> Vec<u8> {
 }
 
 pub fn export_ui_svg(spec: &UiGridSpec) -> String {
-    let (card_icons, layer_icons) = render_all_icons(spec);
-    let (w, h) = compute_ui_dimensions(spec);
-    build_ui_svg(spec, w, h, &card_icons, &layer_icons)
+    let resolved = resolved_spec(spec);
+    let (card_icons, layer_icons) = render_all_icons(&resolved);
+    let (w, h) = compute_ui_dimensions(&resolved);
+    build_ui_svg(&resolved, w, h, &card_icons, &layer_icons)
 }
 
 pub fn export_ui_html(spec: &UiGridSpec) -> String {
-    let (card_icons, layer_icons) = render_all_icons(spec);
-    let (w, h) = compute_ui_dimensions(spec);
+    let resolved = resolved_spec(spec);
+    let (card_icons, layer_icons) = render_all_icons(&resolved);
+    let (w, h) = compute_ui_dimensions(&resolved);
     let card_uris: Vec<String> = card_icons.iter().map(|ic| {
         format!("data:image/png;base64,{}", encode_base64(&encode_png(ic.w, ic.h, &ic.rgba)))
     }).collect();
@@ -293,20 +308,21 @@ pub fn export_ui_html(spec: &UiGridSpec) -> String {
             layer_uris.insert(i, format!("data:image/png;base64,{}", encode_base64(&encode_png(ic.w, ic.h, &ic.rgba))));
         }
     }
-    build_ui_responsive_html(spec, w, h, &card_uris, &layer_uris)
+    build_ui_responsive_html(&resolved, w, h, &card_uris, &layer_uris)
 }
 
 #[allow(dead_code)]
 pub fn export_ui_engine_bundle(spec: &UiGridSpec) -> (String, String, String, String, String) {
-    let (w, h) = compute_ui_dimensions(spec);
-    let card_files: Vec<String> = spec.cards.iter().enumerate().map(|(i, _)| format!("icons/{:02}.png", i + 1)).collect();
-    let layer_files: Vec<(usize, String)> = spec.layers.iter().enumerate()
+    let resolved = resolved_spec(spec);
+    let (w, h) = compute_ui_dimensions(&resolved);
+    let card_files: Vec<String> = resolved.cards.iter().enumerate().map(|(i, _)| format!("icons/{:02}.png", i + 1)).collect();
+    let layer_files: Vec<(usize, String)> = resolved.layers.iter().enumerate()
         .filter(|(_, l)| layer_needs_3d_icon(l) || l.kind == "image")
         .map(|(i, l)| (i, format!("icons/layer_{:02}_{}.png", i + 1, l.id)))
         .collect();
-    let gd = build_godot_ui_tscn(spec, w, h, &card_files, &layer_files);
-    let (uxml, uss) = build_unity_ui_uxml_uss(spec, w, h, &card_files, &layer_files);
-    let (umg_json, umg_py) = build_ue5_umg_export(spec, w, h, &card_files, &layer_files);
+    let gd = build_godot_ui_tscn(&resolved, w, h, &card_files, &layer_files);
+    let (uxml, uss) = build_unity_ui_uxml_uss(&resolved, w, h, &card_files, &layer_files);
+    let (umg_json, umg_py) = build_ue5_umg_export(&resolved, w, h, &card_files, &layer_files);
     (gd, uxml, uss, umg_json, umg_py)
 }
 
@@ -362,13 +378,15 @@ pub fn parse_asset_map_arg(raw: &str) -> HashMap<String, String> {
 
 #[allow(dead_code)]
 pub fn export_roblox_luau(spec: &UiGridSpec) -> String {
-    let (w, h) = compute_ui_dimensions(spec);
-    build_roblox_import_luau(spec, w, h)
+    let resolved = resolved_spec(spec);
+    let (w, h) = compute_ui_dimensions(&resolved);
+    build_roblox_import_luau(&resolved, w, h)
 }
 
 pub fn export_roblox_luau_with_assets(spec: &UiGridSpec, asset_map: &HashMap<String, String>) -> String {
-    let (w, h) = compute_ui_dimensions(spec);
-    build_roblox_import_luau_with_assets(spec, w, h, asset_map)
+    let resolved = resolved_spec(spec);
+    let (w, h) = compute_ui_dimensions(&resolved);
+    build_roblox_import_luau_with_assets(&resolved, w, h, asset_map)
 }
 
 pub fn export_roblox_luau_with_options(
@@ -376,19 +394,22 @@ pub fn export_roblox_luau_with_options(
     asset_map: &HashMap<String, String>,
     opts: &RobloxUiExportOptions,
 ) -> String {
-    let (w, h) = compute_ui_dimensions(spec);
-    build_roblox_import_luau_with_options(spec, w, h, asset_map, opts)
+    let resolved = resolved_spec(spec);
+    let (w, h) = compute_ui_dimensions(&resolved);
+    build_roblox_import_luau_with_options(&resolved, w, h, asset_map, opts)
 }
 
 #[allow(dead_code)]
 pub fn export_roblox_rbxmx(spec: &UiGridSpec) -> String {
-    let (w, h) = compute_ui_dimensions(spec);
-    build_roblox_ui_rbxmx_animated(spec, w, h)
+    let resolved = resolved_spec(spec);
+    let (w, h) = compute_ui_dimensions(&resolved);
+    build_roblox_ui_rbxmx_animated(&resolved, w, h)
 }
 
 pub fn export_roblox_rbxmx_with_assets(spec: &UiGridSpec, asset_map: &HashMap<String, String>) -> String {
-    let (w, h) = compute_ui_dimensions(spec);
-    roblox_rbxmx::build_roblox_ui_rbxmx_with_assets(spec, w, h, asset_map)
+    let resolved = resolved_spec(spec);
+    let (w, h) = compute_ui_dimensions(&resolved);
+    roblox_rbxmx::build_roblox_ui_rbxmx_with_assets(&resolved, w, h, asset_map)
 }
 
 pub fn export_roblox_rbxmx_with_options(
@@ -396,8 +417,9 @@ pub fn export_roblox_rbxmx_with_options(
     asset_map: &HashMap<String, String>,
     opts: &RobloxUiExportOptions,
 ) -> String {
-    let (w, h) = compute_ui_dimensions(spec);
-    roblox_rbxmx::build_roblox_ui_rbxmx_with_options(spec, w, h, asset_map, opts)
+    let resolved = resolved_spec(spec);
+    let (w, h) = compute_ui_dimensions(&resolved);
+    roblox_rbxmx::build_roblox_ui_rbxmx_with_options(&resolved, w, h, asset_map, opts)
 }
 
 pub fn export_roblox_luau_with_cloud_upload(
@@ -412,6 +434,8 @@ pub fn export_roblox_luau_with_cloud_upload_ex(
     cfg: &crate::roblox_cloud::RobloxCloudConfig,
     opts: &RobloxUiExportOptions,
 ) -> Result<(String, HashMap<String, String>), String> {
+    let resolved = resolved_spec(spec);
+    let spec = &resolved;
     let (card_icons, layer_icons) = render_all_icons(spec);
     let mut uploaded: HashMap<String, String> = HashMap::new();
     for (idx, layer) in spec.layers.iter().enumerate() {
@@ -480,6 +504,8 @@ pub fn export_roblox_luau_with_cloud_upload_ex(
 }
 
 pub fn render_ui_animated_gif(spec: &UiGridSpec, frames: u32, fps: u32) -> Vec<u8> {
+    let resolved = resolved_spec(spec);
+    let spec = &resolved;
     let n = frames.clamp(4, 32);
     let delay_cs = (100 / fps.clamp(4, 24)).max(4) as u16;
     let (card_icons, layer_icons) = render_all_icons(spec);
@@ -497,6 +523,8 @@ pub fn render_ui_animated_gif(spec: &UiGridSpec, frames: u32, fps: u32) -> Vec<u
 }
 
 pub fn export_ui_pack_zip(spec: &UiGridSpec) -> Vec<u8> {
+    let resolved = resolved_spec(spec);
+    let spec = &resolved;
     let (card_icons, layer_icons) = render_all_icons(spec);
     let (sheet_w, sheet_h, sheet_rgba) = compose_ui_document(spec, &card_icons, &layer_icons);
     let sheet_png = encode_png(sheet_w, sheet_h, &sheet_rgba);
