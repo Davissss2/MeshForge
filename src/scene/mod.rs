@@ -1,5 +1,6 @@
 mod cmds_aaa_geo;
 mod cmds_ai;
+mod cmds_ai_anim;
 mod cmds_anim;
 mod cmds_anim_ops;
 mod cmds_forge;
@@ -7,6 +8,7 @@ mod cmds_fx;
 mod cmds_fx_anime;
 mod cmds_geo;
 mod cmds_kit;
+mod cmds_query;
 mod cmds_ref;
 mod cmds_rig;
 mod cmds_scene;
@@ -714,6 +716,10 @@ impl SceneEngine {
             "anim_phys" | "anim_physics" => self.cmd_anim_phys(&tokens[1..]),
             "anim_preset" | "animclip" => self.cmd_anim_preset(&tokens[1..]),
             "import_poses" | "poses_import" => self.cmd_import_poses(&tokens[1..]),
+            "import_bvh" | "bvh_import" => self.cmd_import_bvh(&tokens[1..]),
+            "lipsync" | "lip_sync" => self.cmd_lipsync(&tokens[1..]),
+            "space_switch" | "parent_switch" => self.cmd_space_switch(&tokens[1..]),
+            "driver" | "morph_driver" => self.cmd_driver(&tokens[1..]),
             "rig" | "armature" => self.cmd_rig(&tokens[1..]),
             "ref_rig" | "ref" => self.cmd_ref_rig(&tokens[1..]),
             "bind" | "skin" => self.cmd_bind(&tokens[1..]),
