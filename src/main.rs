@@ -51,8 +51,11 @@ Single binary: CSG Booleans + AI Layout + Headless CLI + MCP + Software PBR Rend
 USAGE:
   meshforge                                 Launch Desktop Studio window (default port 3131)
   meshforge ui [--port 3131] [--no-open]    Start Studio HTTP/SSE server (+ optional app window)
-  meshforge exec "<dsl>" [-i in.mforge|in.mf] [-o out.glb|obj|stl|png|mforge] [--res 512] [--quality draft|high|ultra] [--sheet] [--qa-sheet] [--aov wire|normal|depth|uv|albedo|rough|clay|winding|overdraw] [--qa-json] [--pathtrace] [--samples 32]
+  meshforge exec "<dsl>" [-i in.mforge|in.mf] [-o out.glb|obj|stl|png|mforge] [--res 512] [--quality draft|high|ultra] [--sheet] [--qa-sheet] [--aov wire|normal|depth|uv|albedo|rough|clay|winding|overdraw|id|skeleton] [--qa-json] [--pathtrace] [--samples 32]
                                             Headless one-shot 3D model build & export (up to 4K + 2K textures)
+  meshforge query <ray|clearance|contacts|bones|stats|lint> [args...] [-i in.mforge | --dsl "<dsl>"]
+                                            Programmatic JSON spatial/pose/collision introspection for AI (<2ms, 0 vision tokens)
+  meshforge lint "<dsl>" [-i in.mforge]     Dry-run validate Micro-DSL syntax & stats as JSON without mutating state
   meshforge batch <jobs.json>               Run headless JSON batch manifest (3D/render/AOV/QA/game-export/UI) in 1 process
   meshforge tex "<recipe>" [--res 1024] -o prefix
                                             Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
@@ -1365,6 +1368,61 @@ fn main() {
             } else {
                 if let Err(e) = fs::write(&out_path, &src) { eprintln!("Write error: {}", e); process::exit(1); }
                 println!("EXPORTED UNIFIED ROBLOX STUDIO PLUGIN {} ({} bytes)", out_path, src.len());
+            }
+        }
+        "query" => {
+            let kind = args.get(2).map(|s| s.as_str()).unwrap_or("");
+            if kind.is_empty() {
+                eprintln!("Usage: meshforge query <ray|clearance|contacts|bones|stats|lint> [args...] [-i scene.mforge | --dsl \"...\"]");
+                process::exit(1);
+            }
+            let mut in_file: Option<String> = None;
+            let mut dsl_opt: Option<String> = None;
+            let mut q_args: Vec<String> = Vec::new();
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--dsl" => { i += 1; dsl_opt = args.get(i).cloned(); }
+                    _ => q_args.push(args[i].clone()),
+                }
+                i += 1;
+            }
+            let mut engine = SceneEngine::empty();
+            if let Some(ref p) = in_file {
+                if let Err(e) = engine.load_input_file(p) { eprintln!("{}", e); process::exit(1); }
+            }
+            if let Some(ref d) = dsl_opt {
+                let rep = engine.exec(d);
+                if !rep.ok { eprintln!("DSL errors: {:?}", rep.errors); }
+            }
+            match engine.spatial_query_json(kind, &q_args) {
+                Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Err(e) => { eprintln!("{}", e); process::exit(1); }
+            }
+        }
+        "lint" => {
+            let mut in_file: Option<String> = None;
+            let mut dsl_parts: Vec<String> = Vec::new();
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "-i" {
+                    i += 1;
+                    in_file = args.get(i).cloned();
+                } else {
+                    dsl_parts.push(args[i].clone());
+                }
+                i += 1;
+            }
+            let mut engine = SceneEngine::empty();
+            if let Some(ref p) = in_file {
+                if let Err(e) = engine.load_input_file(p) { eprintln!("{}", e); process::exit(1); }
+            }
+            let dsl = dsl_parts.join(" ");
+            let v = engine.lint_dsl_json(&dsl);
+            println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            if !v["ok"].as_bool().unwrap_or(false) {
+                process::exit(1);
             }
         }
         "mcp" => {

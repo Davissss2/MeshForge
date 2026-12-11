@@ -104,7 +104,7 @@ fn tool_in_profile(name: &str, profile: &str) -> bool {
             || matches!(
                 name,
                 "scene_spec" | "scene_exec" | "scene_state" | "scene_render" | "scene_filmstrip"
-                    | "scene_audit" | "scene_vfx_audit" | "scene_anim_audit" | "scene_save"
+                    | "scene_audit" | "scene_vfx_audit" | "scene_anim_audit" | "spatial_query" | "scene_save"
                     | "scene_load" | "scene_export" | "scene_export_game" | "prep_vfx"
                     | "prep_icons" | "pbr_from_albedo"
             ),
@@ -183,6 +183,18 @@ fn tools_list() -> &'static Value {
                         "out_blender_py": { "type": "string" }
                     },
                     "required": ["path"]
+                }
+            }),
+            json!({
+                "name": "spatial_query",
+                "description": "Programmatic JSON query: ray|clearance|contacts|bones|stats|lint (numeric scene truth without rendering).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "type": "string", "description": "ray | clearance | contacts | bones | stats | lint" },
+                        "args": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["kind"]
                 }
             }),
             json!({
@@ -744,6 +756,22 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                         tool_err(format!("{} {}({} ops, errors: {})\n{}", prefix, tag, rep.executed, rep.errors.join(" | "), rep.summary))
                     }
                 }
+            }
+        }
+        "spatial_query" => {
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("stats");
+            let q_args: Vec<String> = args
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()).or_else(|| Some(x.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            match engine.spatial_query_json(kind, &q_args) {
+                Ok(v) => tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Err(e) => tool_err(e),
             }
         }
         "scene_state" => {
