@@ -1083,7 +1083,106 @@ impl SceneEngine {
                 "bones": bones_info
             }));
         }
-        json!({ "time": t, "active_clip": self.state.timeline.active_clip, "rigs": out })
+        json!({
+            "time": t,
+            "active_clip": self.state.timeline.active_clip,
+            "rigs": out
+        })
+    }
+
+    /// Engine AAA budget gate (`roblox` | `mobile` | `unity` | `ue5`):
+    /// checks total tris, draw calls/objects, estimated texture VRAM, bone count, colliders & sockets.
+    pub fn budget_check(&self, profile: &str) -> Value {
+        let prof = profile.trim().to_lowercase();
+        let (prof_name, max_tris, max_objs, max_vram_mb, max_bones): (&str, usize, usize, f32, usize) = match prof.as_str() {
+            "mobile" | "ios" | "android" => ("mobile", 35_000, 80, 64.0, 64),
+            "unity" | "urp" | "hdrp" => ("unity", 100_000, 256, 256.0, 128),
+            "ue5" | "unreal" | "ue" => ("ue5", 250_000, 512, 512.0, 256),
+            _ => ("roblox", 20_000, 64, 32.0, 75),
+        };
+        let built = self.build_all_meshes();
+        let mut total_tris = 0usize;
+        let mut obj_count = 0usize;
+        let mut collider_count = 0usize;
+        let mut used_mats: HashSet<&str> = HashSet::new();
+        for (o, m, _) in &built {
+            if o.is_ref { continue; }
+            obj_count += 1;
+            total_tris += m.indices.len() / 3;
+            if o.collider.is_some() { collider_count += 1; }
+            used_mats.insert(o.material.as_str());
+        }
+        let mut vram_bytes = 0u64;
+        for (mid, mat) in &self.state.materials {
+            if !used_mats.contains(mid.as_str()) { continue; }
+            if let Some(ref tex) = mat.texture {
+                let r = (tex.res.max(256)) as u64;
+                // Albedo (4B) + Normal (4B) + Roughness/ORM (4B) + mip chain (~1.33x)
+                vram_bytes += r * r * 12 * 4 / 3;
+            }
+        }
+        for _ in self.state.vfx_stacks.values() {
+            // 4x4 128px flipbook = 512x512 RGBA
+            vram_bytes += 512 * 512 * 4;
+        }
+        let vram_mb = (vram_bytes as f64 / (1024.0 * 1024.0)) as f32;
+        let max_rig_bones = self.state.rigs.values().map(|r| r.bones.len()).max().unwrap_or(0);
+        let socket_count = self.state.sockets.len();
+
+        let mut violations: Vec<String> = Vec::new();
+        let mut advisories: Vec<String> = Vec::new();
+        if total_tris > max_tris {
+            violations.push(format!("tris {} > {} ({} limit)", total_tris, max_tris, prof_name));
+        }
+        if obj_count > max_objs {
+            violations.push(format!("objects/draw_calls {} > {} ({} limit)", obj_count, max_objs, prof_name));
+        }
+        if vram_mb > max_vram_mb {
+            violations.push(format!("est_vram_mb {:.1} > {:.1} ({} limit)", vram_mb, max_vram_mb, prof_name));
+        }
+        if max_rig_bones > max_bones {
+            violations.push(format!("bones {} > {} ({} limit)", max_rig_bones, max_bones, prof_name));
+        }
+        if obj_count > 0 && collider_count == 0 {
+            advisories.push("no colliders assigned (add `collider <id|all> convex|box`)".into());
+        }
+        if !self.state.rigs.is_empty() && socket_count == 0 {
+            advisories.push("rig present with 0 sockets (add `socket <id> @pos parent=rig:bone`)".into());
+        }
+        json!({
+            "ok": violations.is_empty(),
+            "profile": prof_name,
+            "actual": {
+                "tris": total_tris,
+                "objects": obj_count,
+                "est_vram_mb": (vram_mb * 100.0).round() / 100.0,
+                "bones": max_rig_bones,
+                "colliders": collider_count,
+                "sockets": socket_count
+            },
+            "limits": {
+                "max_tris": max_tris,
+                "max_objects": max_objs,
+                "max_vram_mb": max_vram_mb,
+                "max_bones": max_bones
+            },
+            "violations": violations,
+            "advisories": advisories
+        })
+    }
+
+    pub(super) fn cmd_budget(&mut self, args: &[String]) -> Result<(), String> {
+        let profile = args.first().map(|s| s.as_str()).unwrap_or("roblox");
+        let rep = self.budget_check(profile);
+        if rep["ok"].as_bool().unwrap_or(false) {
+            Ok(())
+        } else {
+            let v: Vec<&str> = rep["violations"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
+            Err(format!("budget({}) exceeded: {}", profile, v.join("; ")))
+        }
     }
 
     /// Temporal animation audit across `samples` frames: detects foot-sliding, ground penetration,

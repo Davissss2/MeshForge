@@ -2,7 +2,190 @@
 // 1) Crisp 5x7 Pixel Bitmap Font (retro / pixel armory)
 // 2) Anti-Aliased SDF Vector Geometric Sans Font (sans | bold | black) with uppercase, lowercase & Spanish accents
 
+use crate::textures::hex_to_rgb;
 use super::draw::Canvas;
+use super::icons2d::{draw_vector_icon, svg_icon_path};
+
+pub(super) enum RichSeg<'a> {
+    Text { s: &'a str, color: Option<[u8; 3]> },
+    Icon { name: &'a str, color: Option<[u8; 3]> },
+}
+
+#[inline]
+pub(super) fn has_rich_markup(text: &str) -> bool {
+    text.contains("[#") || text.contains("[ico:") || text.contains("[/]")
+}
+
+/// Parses inline rich text spans `[#RRGGBB]...[/]` and `[ico:name]` without breaking literal brackets like `[E]`.
+pub(super) fn parse_rich_segments(text: &str) -> Vec<RichSeg<'_>> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::new();
+    let mut color_stack: Vec<[u8; 3]> = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+
+    while i < len {
+        if bytes[i] == b'[' {
+            // Check `[/]`
+            if i + 3 <= len && &bytes[i..i + 3] == b"[/]" {
+                if i > start {
+                    out.push(RichSeg::Text { s: &text[start..i], color: color_stack.last().copied() });
+                }
+                color_stack.pop();
+                i += 3;
+                start = i;
+                continue;
+            }
+            // Check `[#RRGGBB]`
+            if i + 9 <= len
+                && bytes[i + 1] == b'#'
+                && bytes[i + 8] == b']'
+                && bytes[i + 2..i + 8].iter().all(|b| b.is_ascii_hexdigit())
+            {
+                if i > start {
+                    out.push(RichSeg::Text { s: &text[start..i], color: color_stack.last().copied() });
+                }
+                color_stack.push(hex_to_rgb(&text[i + 1..i + 8]));
+                i += 9;
+                start = i;
+                continue;
+            }
+            // Check `[ico:<name>]`
+            if i + 6 < len && &bytes[i..i + 5] == b"[ico:" {
+                if let Some(rel_end) = bytes[i + 5..].iter().position(|&b| b == b']') {
+                    let name_end = i + 5 + rel_end;
+                    if rel_end > 0
+                        && bytes[i + 5..name_end]
+                            .iter()
+                            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+                    {
+                        if i > start {
+                            out.push(RichSeg::Text { s: &text[start..i], color: color_stack.last().copied() });
+                        }
+                        out.push(RichSeg::Icon {
+                            name: &text[i + 5..name_end],
+                            color: color_stack.last().copied(),
+                        });
+                        i = name_end + 1;
+                        start = i;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if start < len {
+        out.push(RichSeg::Text { s: &text[start..len], color: color_stack.last().copied() });
+    }
+    out
+}
+
+/// Strips inline `[#RRGGBB]`, `[/]`, and `[ico:name]` tags for plain-text exporters.
+pub(super) fn strip_rich_markup(text: &str) -> String {
+    if !has_rich_markup(text) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for seg in parse_rich_segments(text) {
+        match seg {
+            RichSeg::Text { s, .. } => out.push_str(s),
+            RichSeg::Icon { .. } => {
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+        }
+    }
+    out
+}
+
+fn html_esc_span(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Converts inline `[#RRGGBB]...[/]` and `[ico:name]` into safe HTML `<span>` / inline `<svg>` markup.
+pub(super) fn rich_to_html(text: &str) -> String {
+    if !has_rich_markup(text) {
+        return html_esc_span(text);
+    }
+    let mut out = String::with_capacity(text.len() + 32);
+    for seg in parse_rich_segments(text) {
+        match seg {
+            RichSeg::Text { s, color: Some([r, g, b]) } => {
+                out.push_str(&format!(
+                    "<span style=\"color:#{:02x}{:02x}{:02x}\">{}</span>",
+                    r, g, b, html_esc_span(s)
+                ));
+            }
+            RichSeg::Text { s, color: None } => out.push_str(&html_esc_span(s)),
+            RichSeg::Icon { name, color } => {
+                let col = color
+                    .map(|[r, g, b]| format!("#{:02x}{:02x}{:02x}", r, g, b))
+                    .unwrap_or_else(|| "currentColor".to_string());
+                out.push_str(&format!(
+                    "<svg class=\"mf-svgic\" style=\"display:inline-block;vertical-align:-0.15em;margin:0 2px;color:{}\" viewBox=\"0 0 24 24\"><path d=\"{}\" fill=\"currentColor\"/></svg>",
+                    col,
+                    svg_icon_path(name)
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Converts inline `[#RRGGBB]...[/]` and `[ico:name]` into Roblox RichText `<font color="#...">` markup.
+/// Returns `(formatted_text, needs_richtext_true)`.
+pub(super) fn rich_to_roblox_richtext(text: &str) -> (String, bool) {
+    if !has_rich_markup(text) {
+        return (text.to_string(), false);
+    }
+    let mut out = String::with_capacity(text.len() + 32);
+    for seg in parse_rich_segments(text) {
+        match seg {
+            RichSeg::Text { s, color: Some([r, g, b]) } => {
+                let esc = s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                out.push_str(&format!("<font color=\"#{:02X}{:02X}{:02X}\">{}</font>", r, g, b, esc));
+            }
+            RichSeg::Text { s, color: None } => {
+                let esc = s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                out.push_str(&esc);
+            }
+            RichSeg::Icon { name, color } => {
+                let glyph = match name.to_lowercase().as_str() {
+                    "star" | "spark" => "★",
+                    "heart" => "♥",
+                    "bolt" | "lightning" => "⚡",
+                    "check" => "✓",
+                    "close" | "x" => "✕",
+                    "plus" => "+",
+                    "coin" | "robux" => "¤",
+                    "gem" | "diamond" => "◆",
+                    "play" => "▶",
+                    _ => "•",
+                };
+                if let Some([r, g, b]) = color {
+                    out.push_str(&format!("<font color=\"#{:02X}{:02X}{:02X}\">{}</font>", r, g, b, glyph));
+                } else {
+                    out.push_str(glyph);
+                }
+            }
+        }
+    }
+    (out, true)
+}
+
+#[inline]
+fn inline_icon_metrics(px_h: f32, font_style: &str) -> (i32, i32) {
+    let cap_h = text_visual_h_px(px_h, font_style);
+    let r = (cap_h as f32 * 0.48).round().clamp(5.0, 48.0) as i32;
+    let adv = r * 2 + (px_h * 0.16).round().max(3.0) as i32;
+    (r, adv)
+}
 
 fn normalize_glyph_char(ch: char) -> char {
     match ch {
@@ -234,7 +417,7 @@ pub(super) fn styled_text_width(text: &str, scale: i32, font_style: &str) -> i32
     styled_text_width_px(text, ttf_px_h(scale), font_style)
 }
 
-pub(super) fn styled_text_width_px(text: &str, px_h: f32, font_style: &str) -> i32 {
+fn plain_text_width_px(text: &str, px_h: f32, font_style: &str) -> i32 {
     if text.is_empty() { return 0; }
     let px = px_h.clamp(6.0, 240.0);
     if font_style == "pixel" {
@@ -246,6 +429,22 @@ pub(super) fn styled_text_width_px(text: &str, px_h: f32, font_style: &str) -> i
     }
     let total: f32 = text.chars().map(|c| vector_advance(c) * px * 0.72).sum();
     total.round() as i32
+}
+
+pub(super) fn styled_text_width_px(text: &str, px_h: f32, font_style: &str) -> i32 {
+    if text.is_empty() { return 0; }
+    if !has_rich_markup(text) {
+        return plain_text_width_px(text, px_h, font_style);
+    }
+    let (_, icon_adv) = inline_icon_metrics(px_h, font_style);
+    let mut total = 0i32;
+    for seg in parse_rich_segments(text) {
+        match seg {
+            RichSeg::Text { s, .. } => total += plain_text_width_px(s, px_h, font_style),
+            RichSeg::Icon { .. } => total += icon_adv,
+        }
+    }
+    total
 }
 
 /// Polyline strokes in normalized [0..1] x [0..1] glyph box for smooth AA SDF rendering.
@@ -461,7 +660,7 @@ pub(super) fn draw_styled_text(
     draw_styled_text_px(canvas, x0, y0, text, ttf_px_h(scale), font_style, fg, outline);
 }
 
-pub(super) fn draw_styled_text_px(
+fn draw_plain_text_px(
     canvas: &mut Canvas,
     x0: i32,
     y0: i32,
@@ -471,6 +670,7 @@ pub(super) fn draw_styled_text_px(
     fg: [u8; 3],
     outline: [u8; 3],
 ) {
+    if text.is_empty() { return; }
     let px = px_h.clamp(6.0, 240.0);
     if font_style == "pixel" {
         let sc = (px / 7.0).round().clamp(1.0, 12.0) as i32;
@@ -491,9 +691,42 @@ pub(super) fn draw_styled_text_px(
     }
 }
 
-/// Word-wrap text into lines fitting within `max_w` pixels at exact font height `px_h`.
+pub(super) fn draw_styled_text_px(
+    canvas: &mut Canvas,
+    x0: i32,
+    y0: i32,
+    text: &str,
+    px_h: f32,
+    font_style: &str,
+    fg: [u8; 3],
+    outline: [u8; 3],
+) {
+    if !has_rich_markup(text) {
+        draw_plain_text_px(canvas, x0, y0, text, px_h, font_style, fg, outline);
+        return;
+    }
+    let cap_h = text_visual_h_px(px_h, font_style);
+    let (icon_r, icon_adv) = inline_icon_metrics(px_h, font_style);
+    let mut cur_x = x0;
+    for seg in parse_rich_segments(text) {
+        match seg {
+            RichSeg::Text { s, color } => {
+                draw_plain_text_px(canvas, cur_x, y0, s, px_h, font_style, color.unwrap_or(fg), outline);
+                cur_x += plain_text_width_px(s, px_h, font_style);
+            }
+            RichSeg::Icon { name, color } => {
+                draw_vector_icon(canvas, name, cur_x + icon_r, y0 + cap_h / 2, icon_r, color.unwrap_or(fg), outline);
+                cur_x += icon_adv;
+            }
+        }
+    }
+}
+
+/// Word-wrap text into lines fitting within `max_w` pixels at exact font height `px_h`,
+/// preserving active `[#RRGGBB]` color spans across line breaks.
 pub(super) fn wrap_text_lines_px(text: &str, px_h: f32, font_style: &str, max_w: i32) -> Vec<String> {
     let limit = max_w.max(24);
+    let rich = has_rich_markup(text);
     let mut wrapped: Vec<String> = Vec::new();
     for para in text.split('\n') {
         if para.trim().is_empty() {
@@ -501,17 +734,46 @@ pub(super) fn wrap_text_lines_px(text: &str, px_h: f32, font_style: &str, max_w:
             continue;
         }
         let mut cur = String::new();
+        let mut active_colors: Vec<String> = Vec::new();
         for word in para.split_whitespace() {
             let cand = if cur.is_empty() {
-                word.to_string()
+                if rich && !active_colors.is_empty() {
+                    format!("{}{}", active_colors.last().unwrap(), word)
+                } else {
+                    word.to_string()
+                }
             } else {
                 format!("{} {}", cur, word)
             };
             if !cur.is_empty() && styled_text_width_px(&cand, px_h, font_style) > limit {
                 wrapped.push(cur);
-                cur = word.to_string();
+                cur = if rich && !active_colors.is_empty() {
+                    format!("{}{}", active_colors.last().unwrap(), word)
+                } else {
+                    word.to_string()
+                };
             } else {
                 cur = cand;
+            }
+            if rich {
+                let wb = word.as_bytes();
+                let mut wi = 0usize;
+                while wi < wb.len() {
+                    if wi + 3 <= wb.len() && &wb[wi..wi + 3] == b"[/]" {
+                        active_colors.pop();
+                        wi += 3;
+                    } else if wi + 9 <= wb.len()
+                        && wb[wi] == b'['
+                        && wb[wi + 1] == b'#'
+                        && wb[wi + 8] == b']'
+                        && wb[wi + 2..wi + 8].iter().all(|b| b.is_ascii_hexdigit())
+                    {
+                        active_colors.push(word[wi..wi + 9].to_string());
+                        wi += 9;
+                    } else {
+                        wi += 1;
+                    }
+                }
             }
         }
         if !cur.is_empty() {
@@ -524,24 +786,25 @@ pub(super) fn wrap_text_lines_px(text: &str, px_h: f32, font_style: &str, max_w:
     wrapped
 }
 
-/// Truncate a single line with `...` ellipsis if it exceeds `max_w` pixels.
+/// Truncate a single line with `...` ellipsis if it exceeds `max_w` pixels (markup-safe).
 pub(super) fn truncate_ellipsis_px(line: &str, px_h: f32, font_style: &str, max_w: i32) -> String {
     let limit = max_w.max(16);
     if styled_text_width_px(line, px_h, font_style) <= limit {
         return line.to_string();
     }
     let dots = "...";
-    if styled_text_width_px(dots, px_h, font_style) >= limit {
+    if plain_text_width_px(dots, px_h, font_style) >= limit {
         return dots.to_string();
     }
-    let chars: Vec<char> = line.chars().collect();
+    let clean = if has_rich_markup(line) { strip_rich_markup(line) } else { line.to_string() };
+    let chars: Vec<char> = clean.chars().collect();
     let mut lo = 0usize;
     let mut hi = chars.len();
     while lo < hi {
         let mid = lo + (hi - lo + 1) / 2;
         let mut cand: String = chars[..mid].iter().collect();
         cand.push_str(dots);
-        if styled_text_width_px(&cand, px_h, font_style) <= limit {
+        if plain_text_width_px(&cand, px_h, font_style) <= limit {
             lo = mid;
         } else {
             hi = mid - 1;

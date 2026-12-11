@@ -606,12 +606,7 @@ fn get_or_raster_glyph(key: GlyphKey, f: &TtfFont, gid: u16, s: f32, stroke_r: f
     }
     let gc = f.decode_glyph(gid, 0).filter(|gc| !gc.contours.is_empty())?;
     let mut edges: Vec<(f32, f32, f32, f32)> = Vec::new();
-    let (mut mn_x, mut mx_x, mut mn_y, mut mx_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
     let mut push_seg = |ax: f32, ay: f32, bx: f32, by: f32| {
-        mn_x = mn_x.min(ax).min(bx);
-        mx_x = mx_x.max(ax).max(bx);
-        mn_y = mn_y.min(ay).min(by);
-        mx_y = mx_y.max(ay).max(by);
         if (ay - by).abs() > 1e-4 {
             edges.push((ax, ay, bx, by));
         }
@@ -668,25 +663,58 @@ fn get_or_raster_glyph(key: GlyphKey, f: &TtfFont, gid: u16, s: f32, stroke_r: f
             push_seg(cur.0, cur.1, start_pt.0, start_pt.1);
         }
     }
-    if edges.is_empty() || !mn_x.is_finite() {
+    if edges.is_empty() {
         return Some(Arc::new(CachedGlyph { rel_x0: 0, rel_y0: 0, bw: 0, bh: 0, cov: Vec::new(), halo: Vec::new() }));
     }
     let pad = stroke_r.ceil() as i32 + 1;
+    let Some((gx0, gy0, bw, bh, cov)) = rasterize_edges_aa(&edges, pad) else {
+        return Some(Arc::new(CachedGlyph { rel_x0: 0, rel_y0: 0, bw: 0, bh: 0, cov: Vec::new(), halo: Vec::new() }));
+    };
+    let halo = dilate_halo_separable(&cov, bw, bh, stroke_r);
+    let arc = Arc::new(CachedGlyph { rel_x0: gx0, rel_y0: gy0, bw, bh, cov, halo });
+    if let Ok(mut g) = glyph_cache().lock() {
+        if g.entries.len() >= 512 {
+            g.entries.drain(0..128);
+        }
+        g.entries.push((key, Arc::clone(&arc)));
+    }
+    Some(arc)
+}
+
+/// Shared 4x4 supersampled AA non-zero winding scanline rasterizer (used by both TTF glyphs and `path` UI widgets).
+pub(super) fn rasterize_edges_aa(
+    edges: &[(f32, f32, f32, f32)],
+    pad: i32,
+) -> Option<(i32, i32, usize, usize, Vec<u8>)> {
+    if edges.is_empty() {
+        return None;
+    }
+    let (mut mn_x, mut mx_x, mut mn_y, mut mx_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for &(ax, ay, bx, by) in edges {
+        mn_x = mn_x.min(ax).min(bx);
+        mx_x = mx_x.max(ax).max(bx);
+        mn_y = mn_y.min(ay).min(by);
+        mx_y = mx_y.max(ay).max(by);
+    }
+    if !mn_x.is_finite() || !mn_y.is_finite() {
+        return None;
+    }
     let gx0 = mn_x.floor() as i32 - pad;
     let gx1 = mx_x.ceil() as i32 + pad;
     let gy0 = mn_y.floor() as i32 - pad;
     let gy1 = mx_y.ceil() as i32 + pad;
-    let bw = (gx1 - gx0 + 1).max(1) as usize;
-    let bh = (gy1 - gy0 + 1).max(1) as usize;
+    let bw = (gx1 - gx0 + 1).clamp(1, 4096) as usize;
+    let bh = (gy1 - gy0 + 1).clamp(1, 4096) as usize;
     let mut cov_hits = vec![0u8; bw * bh];
     let sub = [0.125f32, 0.375, 0.625, 0.875];
     let mut xs_hits: Vec<(f32, i32)> = Vec::with_capacity(32);
+
     for by in 0..bh {
         let py_base = (gy0 + by as i32) as f32;
         for &sy in &sub {
             let y = py_base + sy;
             xs_hits.clear();
-            for &(ax, ay, bx, by2) in &edges {
+            for &(ax, ay, bx, by2) in edges {
                 if (ay <= y && by2 > y) || (by2 <= y && ay > y) {
                     let t = (y - ay) / (by2 - ay);
                     xs_hits.push((ax + t * (bx - ax), if by2 > ay { 1 } else { -1 }));
@@ -714,8 +742,10 @@ fn get_or_raster_glyph(key: GlyphKey, f: &TtfFont, gid: u16, s: f32, stroke_r: f
         .into_iter()
         .map(|h| (((h as u16) * 255 + 8) / 16).min(255) as u8)
         .collect();
+    Some((gx0, gy0, bw, bh, cov))
+}
 
-    // Separable 2-pass 1D outline halo dilation (O(2*(2r+1)) integer ops vs O((2r+1)^2) 2D hypot)
+fn dilate_halo_separable(cov: &[u8], bw: usize, bh: usize, stroke_r: f32) -> Vec<u8> {
     let sr = (stroke_r.ceil() as usize).max(1);
     let mut w_lut = Vec::with_capacity(sr + 1);
     for d in 0..=sr {
@@ -762,14 +792,259 @@ fn get_or_raster_glyph(key: GlyphKey, f: &TtfFont, gid: u16, s: f32, stroke_r: f
             }
         }
     }
-    let arc = Arc::new(CachedGlyph { rel_x0: gx0, rel_y0: gy0, bw, bh, cov, halo });
-    if let Ok(mut g) = glyph_cache().lock() {
-        if g.entries.len() >= 512 {
-            g.entries.drain(0..128);
+    halo
+}
+
+enum PathTok {
+    Cmd(char),
+    Num(f32),
+}
+
+fn tokenize_svg_path(d: &str) -> Vec<PathTok> {
+    let bytes = d.as_bytes();
+    let len = bytes.len();
+    let mut toks = Vec::new();
+    let mut i = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() || b == b',' {
+            i += 1;
+            continue;
         }
-        g.entries.push((key, Arc::clone(&arc)));
+        if b.is_ascii_alphabetic() {
+            toks.push(PathTok::Cmd(b as char));
+            i += 1;
+            continue;
+        }
+        if b == b'+' || b == b'-' || b == b'.' || b.is_ascii_digit() {
+            let start = i;
+            if b == b'+' || b == b'-' { i += 1; }
+            let mut has_dot = false;
+            while i < len {
+                let c = bytes[i];
+                if c.is_ascii_digit() {
+                    i += 1;
+                } else if c == b'.' && !has_dot {
+                    has_dot = true;
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if i < len && (bytes[i] == b'e' || bytes[i] == b'E') {
+                let exp_i = i;
+                i += 1;
+                if i < len && (bytes[i] == b'+' || bytes[i] == b'-') { i += 1; }
+                let dig_s = i;
+                while i < len && bytes[i].is_ascii_digit() { i += 1; }
+                if i == dig_s { i = exp_i; }
+            }
+            if let Ok(v) = d[start..i].parse::<f32>() {
+                if v.is_finite() {
+                    toks.push(PathTok::Num(v));
+                }
+            }
+            continue;
+        }
+        i += 1;
     }
-    Some(arc)
+    toks
+}
+
+fn parse_svg_path_edges(d: &str) -> Vec<(f32, f32, f32, f32)> {
+    let toks = tokenize_svg_path(d);
+    let mut edges: Vec<(f32, f32, f32, f32)> = Vec::new();
+    let mut push_seg = |ax: f32, ay: f32, bx: f32, by: f32| {
+        if (ay - by).abs() > 1e-4 {
+            edges.push((ax, ay, bx, by));
+        }
+    };
+
+    let (mut cx, mut cy) = (0.0f32, 0.0f32);
+    let (mut sx, mut sy) = (0.0f32, 0.0f32);
+    let mut has_subpath = false;
+    let mut cmd = '\0';
+    let mut ti = 0usize;
+
+    let next_num = |toks: &[PathTok], idx: &mut usize| -> Option<f32> {
+        if let Some(PathTok::Num(v)) = toks.get(*idx) {
+            *idx += 1;
+            Some(*v)
+        } else {
+            None
+        }
+    };
+
+    while ti < toks.len() {
+        if let PathTok::Cmd(c) = toks[ti] {
+            cmd = c;
+            ti += 1;
+            if cmd == 'Z' || cmd == 'z' {
+                if has_subpath {
+                    push_seg(cx, cy, sx, sy);
+                    cx = sx;
+                    cy = sy;
+                    has_subpath = false;
+                }
+                continue;
+            }
+        }
+        match cmd {
+            'M' | 'm' => {
+                let (Some(x), Some(y)) = (next_num(&toks, &mut ti), next_num(&toks, &mut ti)) else { break; };
+                if has_subpath {
+                    push_seg(cx, cy, sx, sy);
+                }
+                if cmd == 'm' {
+                    cx += x;
+                    cy += y;
+                    cmd = 'l';
+                } else {
+                    cx = x;
+                    cy = y;
+                    cmd = 'L';
+                }
+                sx = cx;
+                sy = cy;
+                has_subpath = true;
+            }
+            'L' | 'l' => {
+                let (Some(x), Some(y)) = (next_num(&toks, &mut ti), next_num(&toks, &mut ti)) else { break; };
+                let (nx, ny) = if cmd == 'l' { (cx + x, cy + y) } else { (x, y) };
+                push_seg(cx, cy, nx, ny);
+                cx = nx;
+                cy = ny;
+                has_subpath = true;
+            }
+            'H' | 'h' => {
+                let Some(x) = next_num(&toks, &mut ti) else { break; };
+                let nx = if cmd == 'h' { cx + x } else { x };
+                push_seg(cx, cy, nx, cy);
+                cx = nx;
+            }
+            'V' | 'v' => {
+                let Some(y) = next_num(&toks, &mut ti) else { break; };
+                let ny = if cmd == 'v' { cy + y } else { y };
+                push_seg(cx, cy, cx, ny);
+                cy = ny;
+            }
+            'Q' | 'q' => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                ) else { break; };
+                let (qx1, qy1, qx2, qy2) = if cmd == 'q' {
+                    (cx + x1, cy + y1, cx + x2, cy + y2)
+                } else {
+                    (x1, y1, x2, y2)
+                };
+                let (mut px, mut py) = (cx, cy);
+                for k in 1..=8 {
+                    let t = k as f32 / 8.0;
+                    let u = 1.0 - t;
+                    let nx = u * u * cx + 2.0 * u * t * qx1 + t * t * qx2;
+                    let ny = u * u * cy + 2.0 * u * t * qy1 + t * t * qy2;
+                    push_seg(px, py, nx, ny);
+                    px = nx;
+                    py = ny;
+                }
+                cx = qx2;
+                cy = qy2;
+                has_subpath = true;
+            }
+            'C' | 'c' => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                ) else { break; };
+                let (p1x, p1y, p2x, p2y, p3x, p3y) = if cmd == 'c' {
+                    (cx + x1, cy + y1, cx + x2, cy + y2, cx + x3, cy + y3)
+                } else {
+                    (x1, y1, x2, y2, x3, y3)
+                };
+                let (mut px, mut py) = (cx, cy);
+                for k in 1..=12 {
+                    let t = k as f32 / 12.0;
+                    let u = 1.0 - t;
+                    let nx = u * u * u * cx + 3.0 * u * u * t * p1x + 3.0 * u * t * t * p2x + t * t * t * p3x;
+                    let ny = u * u * u * cy + 3.0 * u * u * t * p1y + 3.0 * u * t * t * p2y + t * t * t * p3y;
+                    push_seg(px, py, nx, ny);
+                    px = nx;
+                    py = ny;
+                }
+                cx = p3x;
+                cy = p3y;
+                has_subpath = true;
+            }
+            _ => {
+                ti += 1;
+            }
+        }
+    }
+    if has_subpath {
+        push_seg(cx, cy, sx, sy);
+    }
+    edges
+}
+
+/// Renders an SVG vector path (`M/L/H/V/Q/C/Z`) with 4x4 supersampled AA fill gradient + optional outline onto `canvas`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_vector_path(
+    canvas: &mut Canvas,
+    x0: i32,
+    y0: i32,
+    rw: i32,
+    rh: i32,
+    d: &str,
+    fill_top: [u8; 3],
+    fill_bot: [u8; 3],
+    stroke_col: Option<[u8; 3]>,
+    stroke_px: f32,
+    opacity: f32,
+) {
+    let edges = parse_svg_path_edges(d);
+    let pad = if stroke_col.is_some() && stroke_px > 0.5 {
+        stroke_px.ceil() as i32 + 1
+    } else {
+        1
+    };
+    let Some((gx0, gy0, bw, bh, cov)) = rasterize_edges_aa(&edges, pad) else {
+        return;
+    };
+    let halo = stroke_col
+        .filter(|_| stroke_px > 0.5)
+        .map(|_| dilate_halo_separable(&cov, bw, bh, stroke_px));
+    let op = opacity.clamp(0.0, 1.0);
+    let h_denom = rh.max(bh as i32).max(1) as f32;
+    let _ = rw;
+
+    for by in 0..bh {
+        let ly = gy0 + by as i32;
+        let py = y0 + ly;
+        let ty = (ly as f32 / h_denom).clamp(0.0, 1.0);
+        let fill = super::fx::lerp_rgb(fill_top, fill_bot, ty);
+        let row = by * bw;
+        for bx in 0..bw {
+            let idx = row + bx;
+            let px = x0 + gx0 + bx as i32;
+            if let (Some(sc), Some(ref hl)) = (stroke_col, &halo) {
+                let h_u8 = hl[idx];
+                if h_u8 > 5 {
+                    canvas.blend(px, py, sc, (h_u8 as f32 / 255.0) * op);
+                }
+            }
+            let c_u8 = cov[idx];
+            if c_u8 > 5 {
+                canvas.blend(px, py, fill, (c_u8 as f32 / 255.0) * op);
+            }
+        }
+    }
 }
 
 fn font_cache() -> &'static Mutex<HashMap<String, Option<Arc<TtfFont>>>> {

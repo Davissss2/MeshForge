@@ -24,9 +24,10 @@ use crate::mcp_roblox::{
 use crate::pathtrace::pathtrace_png_full;
 use crate::presets::list_presets;
 use crate::render::{
-    render_anim_gif_opts, render_anim_spritesheet_png, render_filmstrip_png_ex, render_png_ex,
-    render_png_motion_blur, render_sheet_png, render_vfx_time_sheet_png, FilmstripOptions,
-    GifOptions,
+    compute_render_qa_json, render_anim_gif_opts, render_anim_spritesheet_png, render_aov_png,
+    render_filmstrip_png_ex, render_png_ex, render_png_motion_blur, render_qa_sheet_png,
+    render_rgba_with_cam_ex, render_sheet_png, render_vfx_time_sheet_png, AovMode,
+    FilmstripOptions, GifOptions,
 };
 use crate::roblox_cloud::upload_file_to_roblox;
 use crate::scene::SceneEngine;
@@ -186,7 +187,7 @@ fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_render",
-                "description": "Headless PBR PNG (opt sheet/pathtrace/alpha/motion_blur).",
+                "description": "Headless PBR PNG (opt sheet/qa_sheet/aov/qa_json/pathtrace/alpha/motion_blur).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -194,6 +195,9 @@ fn tools_list() -> &'static Value {
                         "width": { "type": "integer" },
                         "height": { "type": "integer" },
                         "sheet": { "type": "boolean" },
+                        "qa_sheet": { "type": "boolean" },
+                        "aov": { "type": "string" },
+                        "qa_json": { "type": "boolean" },
                         "pathtrace": { "type": "boolean" },
                         "samples": { "type": "integer" },
                         "alpha": { "type": "boolean" },
@@ -588,13 +592,16 @@ fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_bake_maps",
-                "description": "Bake BVH AO, Curvature & opt High->Low Normal PNGs.",
+                "description": "Bake BVH AO, Curvature, Thickness & High->Low Normal PNGs.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "object": { "type": "string" },
                         "high_object": { "type": "string" },
                         "out_prefix": { "type": "string" },
+                        "maps": { "type": "string" },
+                        "thickness": { "type": "boolean" },
+                        "samples": { "type": "integer" },
                         "res": { "type": "integer" },
                         "cage": { "type": "number" }
                     },
@@ -603,13 +610,14 @@ fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_audit",
-                "description": "Spatial 3D audit (bounds, UVs, floating, winding, ref_fit).",
+                "description": "Spatial 3D audit + opt engine budget check (roblox|mobile|unity|ue5).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "autofix": { "type": "boolean" },
                         "summary": { "type": "boolean" },
-                        "verbose": { "type": "boolean" }
+                        "verbose": { "type": "boolean" },
+                        "budget": { "type": "string" }
                     }
                 }
             }),
@@ -867,6 +875,15 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let w = (args.get("width").and_then(|v| v.as_u64()).unwrap_or(def_w) as u32).clamp(64, 3840);
             let h = (args.get("height").and_then(|v| v.as_u64()).unwrap_or((w as u64 * 3 / 4).max(64)) as u32).clamp(64, 2160);
             let sheet = args.get("sheet").and_then(|v| v.as_bool()).unwrap_or(false);
+            let qa_sheet = args.get("qa_sheet").and_then(|v| v.as_bool()).unwrap_or(false);
+            let qa_json = args.get("qa_json").and_then(|v| v.as_bool()).unwrap_or(false);
+            let aov_mode = match args.get("aov").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                Some(s) => match AovMode::parse(s) {
+                    Some(m) => Some(m),
+                    None => return tool_err(format!("Unknown aov mode '{}' (use wire|normal|depth|uv|albedo|rough|clay|winding|overdraw)", s)),
+                },
+                None => None,
+            };
             let alpha = args.get("alpha").and_then(|v| v.as_bool()).unwrap_or(false);
             let inline_img = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
             let mblur = args.get("motion_blur").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -885,6 +902,10 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     Ok(b) => b,
                     Err(e) => return tool_err(format!("LIVE render error: {}", e)),
                 }
+            } else if qa_sheet {
+                render_qa_sheet_png(engine, w, h)
+            } else if let Some(mode) = aov_mode {
+                render_aov_png(engine, w, h, mode)
             } else if sheet {
                 render_sheet_png(engine, w)
             } else if pt {
@@ -896,13 +917,20 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             };
             match write_file_auto(path, &png) {
                 Ok(_) => {
-                    let msg = format!(
+                    let mut msg = format!(
                         "Rendered {} ({} bytes{}{})",
                         path,
                         png.len(),
-                        if sheet { ", 4-view sheet" } else { "" },
+                        if qa_sheet { ", 6-panel QA sheet" } else if sheet { ", 4-view sheet" } else { "" },
                         if alpha { ", alpha" } else { "" }
                     );
+                    if qa_json && live_addr.is_none() {
+                        let mut snap = engine.snapshot_for_read();
+                        let (eye, tgt, fov, roll) = snap.resolved_camera_full_at(snap.state.timeline.time);
+                        snap.state.camera.roll = roll;
+                        let rgba = render_rgba_with_cam_ex(&snap, w, h, eye, tgt, fov, true, min_tex, sh_res);
+                        msg.push_str(&format!("\nQA: {}", compute_render_qa_json(&rgba, w, h)));
+                    }
                     if inline_img {
                         json!({
                             "content": [
@@ -1992,6 +2020,10 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             let prefix = args.get("out_prefix").and_then(|v| v.as_str()).unwrap_or("baked");
             let res = args.get("res").and_then(|v| v.as_u64()).unwrap_or(512).clamp(128, 2048) as u32;
             let cage = args.get("cage").and_then(|v| v.as_f64()).unwrap_or(0.06) as f32;
+            let samples = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(32).clamp(4, 256) as u32;
+            let maps_str = args.get("maps").and_then(|v| v.as_str()).unwrap_or("ao,curv,normal").to_lowercase();
+            let want_thick = args.get("thickness").and_then(|v| v.as_bool()).unwrap_or(false)
+                || maps_str.contains("thickness") || maps_str.contains("thick");
             let Some(obj) = engine.state.objects.iter().find(|o| o.id == obj_id).cloned() else {
                 return tool_err(format!("scene_bake_maps: object '{}' not found", obj_id));
             };
@@ -1999,31 +2031,51 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             if crate::mesh::has_degenerate_uvs(&low) {
                 crate::mesh::smart_uv_unwrap(&mut low, 66.0, 0.01);
             }
-            let ao_rgba = crate::mesh::bake_mesh_ao_rgba(&low, res);
-            let curv_rgba = crate::mesh::bake_curvature_rgba(&low, res);
-            let ao_path = format!("{}_ao.png", prefix);
-            let curv_path = format!("{}_curvature.png", prefix);
-            let _ = write_file_auto(&ao_path, encode_png(res, res, &ao_rgba));
-            let _ = write_file_auto(&curv_path, encode_png(res, res, &curv_rgba));
-            let mut msg = format!("Baked {}x{} BVH AO ({}) + Curvature ({})", res, res, ao_path, curv_path);
-            if let Some(hid) = high_id {
+            let mut low_w = low.clone();
+            low_w.transform(engine.world_matrix(obj_id));
+            let (high_m, high_wm) = if let Some(hid) = high_id {
                 if let Some(hobj) = engine.state.objects.iter().find(|o| o.id == hid).cloned() {
-                    let mut high = (*engine.get_object_mesh(&hobj)).clone();
-                    let mut low_w = low.clone();
-                    low_w.transform(engine.world_matrix(obj_id));
-                    high.transform(engine.world_matrix(hid));
-                    let nrm_rgba = crate::mesh::bake_high_to_low_normal_rgba(&low_w, &high, res, cage);
-                    let nrm_path = format!("{}_normal.png", prefix);
-                    let _ = write_file_auto(&nrm_path, encode_png(res, res, &nrm_rgba));
-                    msg.push_str(&format!(" + High->Low Normal ({})", nrm_path));
+                    ((*engine.get_object_mesh(&hobj)).clone(), engine.world_matrix(hid))
+                } else {
+                    (low.clone(), engine.world_matrix(obj_id))
                 }
+            } else {
+                (low.clone(), engine.world_matrix(obj_id))
+            };
+            let mut baked = Vec::new();
+            if maps_str.contains("ao") {
+                let ao_rgba = crate::mesh::bake_high_to_low_ao_rgba(&low_w, &high_m, high_wm, res, samples);
+                let ao_path = format!("{}_ao.png", prefix);
+                let _ = write_file_auto(&ao_path, encode_png(res, res, &ao_rgba));
+                baked.push(format!("BVH AO ({})", ao_path));
             }
-            tool_ok(msg)
+            if maps_str.contains("curv") {
+                let curv_rgba = crate::mesh::bake_curvature_rgba(&low, res);
+                let curv_path = format!("{}_curvature.png", prefix);
+                let _ = write_file_auto(&curv_path, encode_png(res, res, &curv_rgba));
+                baked.push(format!("Curvature ({})", curv_path));
+            }
+            if want_thick {
+                let th_rgba = crate::mesh::bake_high_to_low_thickness_rgba(&low_w, &high_m, high_wm, res, samples);
+                let th_path = format!("{}_thickness.png", prefix);
+                let _ = write_file_auto(&th_path, encode_png(res, res, &th_rgba));
+                baked.push(format!("Thickness ({})", th_path));
+            }
+            if high_id.is_some() && maps_str.contains("normal") {
+                let mut high_w = high_m;
+                high_w.transform(high_wm);
+                let nrm_rgba = crate::mesh::bake_high_to_low_normal_rgba(&low_w, &high_w, res, cage);
+                let nrm_path = format!("{}_normal.png", prefix);
+                let _ = write_file_auto(&nrm_path, encode_png(res, res, &nrm_rgba));
+                baked.push(format!("High->Low Normal ({})", nrm_path));
+            }
+            tool_ok(format!("Baked {}x{} ({} spp): {}", res, res, samples, baked.join(" + ")))
         }
         "scene_audit" => {
             let autofix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(false);
             let verbose = args.get("verbose").and_then(|v| v.as_bool())
                 .unwrap_or_else(|| !args.get("summary").and_then(|v| v.as_bool()).unwrap_or(true));
+            let budget_prof = args.get("budget").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
             if let Some(addr) = live_addr {
                 let ep = format!("/api/audit?autofix={}&verbose={}", if autofix { 1 } else { 0 }, if verbose { 1 } else { 0 });
                 let method = if autofix { "POST" } else { "GET" };
@@ -2032,7 +2084,10 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     Err(e) => tool_err(format!("LIVE audit error: {}", e)),
                 }
             } else {
-                let rep = if autofix { engine.audit_scene_autofix_ex(verbose) } else { engine.audit_scene_ex(verbose) };
+                let mut rep = if autofix { engine.audit_scene_autofix_ex(verbose) } else { engine.audit_scene_ex(verbose) };
+                if let Some(bp) = budget_prof {
+                    rep["budget"] = engine.budget_check(bp);
+                }
                 tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
             }
         }

@@ -2,11 +2,12 @@ use std::f32::consts::{PI, TAU};
 
 use crate::math::{lerp_f32, Vec3};
 use crate::pool::{parallel_for_chunks_mut, pool_threads};
+use crate::render::{tonemap_rgb, TonemapMode};
 use crate::textures::encode_png;
 use super::bvh::Bvh;
 use super::denoise::denoise_atrous_demod;
 use super::{
-    aces, bilinear_tap, make_basis, pow_u32, sample_cone, sample_cosine_hemisphere,
+    bilinear_tap, make_basis, pow_u32, sample_cone, sample_cosine_hemisphere,
     sample_env, sample_nearest_idx, sample_tap_r, sample_tap_rgb, smoothstep, srgb_lut,
     srgb_to_lin, EnvParams, PtFog, PtLight, PtMat, Rng,
 };
@@ -21,6 +22,8 @@ pub(super) struct TraceParams<'a> {
     pub up: Vec3,
     pub aspect: f32,
     pub tan_hf: f32,
+    pub ortho: bool,
+    pub ortho_half_h: f32,
     pub dof_aperture: f32,
     pub focus_dist: f32,
     pub floor_y: f32,
@@ -30,12 +33,48 @@ pub(super) struct TraceParams<'a> {
     pub show_floor: bool,
     pub scene_has_emissive: bool,
     pub alpha: bool,
+    pub tonemap: TonemapMode,
     pub bvh: &'a Bvh,
     pub mats: &'a [PtMat],
     pub mat_transparent: &'a [bool],
     pub lights: &'a [PtLight],
     pub fog: Option<PtFog>,
     pub env_params: &'a EnvParams,
+}
+
+/// Isotropic GGX Visible Normal Distribution Function (VNDF) importance sampling (Heitz 2018).
+/// Returns `(sampled_reflect_dir, g1_weight)` with bounded variance and zero grazing fireflies.
+#[inline(always)]
+fn sample_ggx_vndf(n: Vec3, v: Vec3, rough: f32, u1: f32, u2: f32) -> (Vec3, f32) {
+    let alpha = (rough * rough).clamp(0.012, 1.0);
+    let (t, b) = make_basis(n);
+    let ve = Vec3::new(v.dot(t), v.dot(b), v.dot(n).max(1e-4));
+    let vh = Vec3::new(alpha * ve.x, alpha * ve.y, ve.z).norm();
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    let t1 = if lensq > 1e-7 {
+        let inv = 1.0 / lensq.sqrt();
+        Vec3::new(-vh.y * inv, vh.x * inv, 0.0)
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    let t2 = vh.cross(t1);
+    let r = u1.clamp(0.0, 0.999999).sqrt();
+    let (sp, cp) = (TAU * u2).sin_cos();
+    let p1 = r * cp;
+    let mut p2 = r * sp;
+    let s = 0.5 * (1.0 + vh.z);
+    p2 = (1.0 - s) * (1.0 - p1 * p1).max(0.0).sqrt() + s * p2;
+    let nh = t1 * p1 + t2 * p2 + vh * (1.0 - p1 * p1 - p2 * p2).max(0.0).sqrt();
+    let ne = Vec3::new(alpha * nh.x, alpha * nh.y, nh.z.max(0.0)).norm();
+    let h = (t * ne.x + b * ne.y + n * ne.z).norm();
+    let l = (h * (2.0 * v.dot(h)) - v).norm();
+    let ndl = n.dot(l).max(0.0);
+    if ndl <= 1e-4 {
+        return (l, 0.0);
+    }
+    let a2 = alpha * alpha;
+    let g1_l = 2.0 * ndl / (ndl + (a2 + (1.0 - a2) * ndl * ndl).sqrt());
+    (l, g1_l.clamp(0.0, 1.0))
 }
 
 #[inline]
@@ -74,9 +113,11 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let w = p.w; let h = p.h; let spp = p.spp;
     let eye = p.eye; let fwd = p.fwd; let right = p.right; let up = p.up;
     let aspect = p.aspect; let tan_hf = p.tan_hf;
+    let ortho = p.ortho; let ortho_half_h = p.ortho_half_h;
     let dof_aperture = p.dof_aperture; let focus_dist = p.focus_dist;
     let floor_y = p.floor_y; let floor_max_r2 = p.floor_max_r2; let scenter = p.scenter; let srad = p.srad;
     let show_floor = p.show_floor; let scene_has_emissive = p.scene_has_emissive; let alpha_mode = p.alpha;
+    let tonemap = p.tonemap;
     let bvh = p.bvh; let mats = p.mats; let mat_trans_ref = p.mat_transparent; let lights = p.lights; let fog_opt = p.fog; let env_params = p.env_params;
 
     let threads = pool_threads();
@@ -127,20 +168,38 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                             let mut sky_misses = 0u32;
                             let mut geo_hits = 0u32;
                             let mut actual_spp = 0u32;
+                            // Cranley-Patterson R2 low-discrepancy pixel jitter + Welford adaptive variance tracking
+                            let cp_x = rng.next_f32();
+                            let cp_y = rng.next_f32();
+                            let mut lum_mean = 0.0f32;
+                            let mut lum_m2 = 0.0f32;
+                            const R2_A1: f32 = 0.75487767;
+                            const R2_A2: f32 = 0.56984029;
 
                             for s in 0..spp {
                                 actual_spp += 1;
-                                let nx = 2.0 * (px as f32 + rng.next_f32()) / w as f32 - 1.0;
-                                let ny = 1.0 - 2.0 * (py as f32 + rng.next_f32()) / h as f32;
-                                let mut ro = eye;
-                                let mut rd = (fwd + right * (nx * aspect * tan_hf) + up * (ny * tan_hf)).norm();
-                                if dof_aperture > 0.0005 {
-                                    let (sa, ca) = (rng.next_f32() * TAU).sin_cos();
-                                    let rad = rng.next_f32().sqrt() * dof_aperture;
-                                    let focal_pt = eye + rd * focus_dist;
-                                    ro = eye + right * (ca * rad) + up * (sa * rad);
-                                    rd = (focal_pt - ro).norm();
-                                }
+                                let sf = (s + 1) as f32;
+                                let jx = (cp_x + R2_A1 * sf).fract();
+                                let jy = (cp_y + R2_A2 * sf).fract();
+                                let nx = 2.0 * (px as f32 + jx) / w as f32 - 1.0;
+                                let ny = 1.0 - 2.0 * (py as f32 + jy) / h as f32;
+                                let (mut ro, mut rd) = if ortho {
+                                    (
+                                        eye + right * (nx * aspect * ortho_half_h) + up * (ny * ortho_half_h),
+                                        fwd,
+                                    )
+                                } else {
+                                    let mut o = eye;
+                                    let mut d = (fwd + right * (nx * aspect * tan_hf) + up * (ny * tan_hf)).norm();
+                                    if dof_aperture > 0.0005 {
+                                        let (sa, ca) = (rng.next_f32() * TAU).sin_cos();
+                                        let rad = rng.next_f32().sqrt() * dof_aperture;
+                                        let focal_pt = eye + d * focus_dist;
+                                        o = eye + right * (ca * rad) + up * (sa * rad);
+                                        d = (focal_pt - o).norm();
+                                    }
+                                    (o, d)
+                                };
 
                                 let mut throughput = [1.0f32; 3];
                                 let mut rad = [0.0f32; 3];
@@ -516,14 +575,23 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
 
                                 let r_choice = rng.next_f32();
                                 if r_choice < cc_prob {
-                                    let refl = (rd - n * (2.0 * rd.dot(n))).norm();
-                                    rd = sample_cone(refl, 0.03, &mut rng);
-                                    for c in 0..3 { throughput[c] *= 0.92; }
+                                    let (l_dir, g1) = sample_ggx_vndf(n, view_d, 0.04, rng.next_f32(), rng.next_f32());
+                                    if g1 <= 0.0 || l_dir.dot(gn) <= 0.0 {
+                                        rd = sample_cosine_hemisphere(n, &mut rng);
+                                    } else {
+                                        rd = l_dir;
+                                        let w_cc = 0.94 * g1;
+                                        for c in 0..3 { throughput[c] *= w_cc; }
+                                    }
                                 } else if r_choice < cc_prob + spec_prob * (1.0 - cc_prob) {
-                                    let refl = (rd - n * (2.0 * rd.dot(n))).norm();
-                                    rd = sample_cone(refl, rough * rough * 0.85, &mut rng);
-                                    if rd.dot(gn) <= 0.0 { rd = sample_cosine_hemisphere(n, &mut rng); }
-                                    for c in 0..3 { throughput[c] *= lerp_f32(1.0, albedo[c], mat.metal); }
+                                    let (l_dir, g1) = sample_ggx_vndf(n, view_d, rough, rng.next_f32(), rng.next_f32());
+                                    if g1 <= 0.0 || l_dir.dot(gn) <= 0.0 {
+                                        rd = sample_cosine_hemisphere(n, &mut rng);
+                                        for c in 0..3 { throughput[c] *= albedo[c] * (1.0 - mat.metal * 0.5); }
+                                    } else {
+                                        rd = l_dir;
+                                        for c in 0..3 { throughput[c] *= lerp_f32(1.0, albedo[c], mat.metal) * g1; }
+                                    }
                                 } else {
                                     rd = sample_cosine_hemisphere(n, &mut rng);
                                     for c in 0..3 { throughput[c] *= albedo[c] * (1.0 - mat.metal * 0.5); }
@@ -541,11 +609,26 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                             let lum = rad[0] * 0.2126 + rad[1] * 0.7152 + rad[2] * 0.0722;
                             if lum.is_finite() {
                                 let scale = if lum > 12.0 { 12.0 / lum } else { 1.0 };
-                                acc[0] += rad[0] * scale;
-                                acc[1] += rad[1] * scale;
-                                acc[2] += rad[2] * scale;
+                                let sr = rad[0] * scale;
+                                let sg = rad[1] * scale;
+                                let sb = rad[2] * scale;
+                                acc[0] += sr;
+                                acc[1] += sg;
+                                acc[2] += sb;
+                                let slum = lum * scale;
+                                let delta = slum - lum_mean;
+                                lum_mean += delta / actual_spp as f32;
+                                lum_m2 += delta * (slum - lum_mean);
                             }
                             if s == 3 && sky_misses == 4 && dof_aperture <= 0.0005 { break; }
+                            if actual_spp >= 8 && (actual_spp & 3) == 0 && actual_spp < spp {
+                                let var = lum_m2 / (actual_spp - 1) as f32;
+                                let sem2 = var / actual_spp as f32;
+                                let tol = 0.014 * lum_mean.max(0.08);
+                                if sem2 < tol * tol {
+                                    break;
+                                }
+                            }
                         }
 
                         let inv_s = 1.0 / actual_spp.max(1) as f32;
@@ -691,20 +774,21 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                     (p[0] * vig, p[1] * vig, p[2] * vig)
                 };
                 let p4 = (ly * w + x) * 4;
+                let tm = tonemap_rgb([r, g, b], tonemap);
                 if alpha_mode {
                     let a = alpha_ref[y * w + x].clamp(0.0, 1.0);
                     if a <= 0.002 {
                         chunk[p4] = 0; chunk[p4 + 1] = 0; chunk[p4 + 2] = 0; chunk[p4 + 3] = 0;
                     } else {
-                        chunk[p4] = lut[(aces(r) * 1024.0) as usize];
-                        chunk[p4 + 1] = lut[(aces(g) * 1024.0) as usize];
-                        chunk[p4 + 2] = lut[(aces(b) * 1024.0) as usize];
+                        chunk[p4] = lut[(tm[0] * 1024.0) as usize];
+                        chunk[p4 + 1] = lut[(tm[1] * 1024.0) as usize];
+                        chunk[p4 + 2] = lut[(tm[2] * 1024.0) as usize];
                         chunk[p4 + 3] = (a * 255.0).round() as u8;
                     }
                 } else {
-                    chunk[p4] = lut[(aces(r) * 1024.0) as usize];
-                    chunk[p4 + 1] = lut[(aces(g) * 1024.0) as usize];
-                    chunk[p4 + 2] = lut[(aces(b) * 1024.0) as usize];
+                    chunk[p4] = lut[(tm[0] * 1024.0) as usize];
+                    chunk[p4 + 1] = lut[(tm[1] * 1024.0) as usize];
+                    chunk[p4 + 2] = lut[(tm[2] * 1024.0) as usize];
                     chunk[p4 + 3] = 255;
                 }
             }

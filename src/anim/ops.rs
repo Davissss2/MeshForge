@@ -10,6 +10,8 @@ use crate::math::{
 use crate::rig::RigDef;
 use super::{bone_matches_mask, resolve_semantic_bone, AnimClip, AnimTrack, Keyframe};
 
+pub use super::physics::apply_anim_physics;
+
 /// Mirror a bone name across L <-> R across Humanoid, R6, R15, Mixamo, Quadruped, and Dragon rigs.
 pub fn mirror_bone_name(bone: &str) -> String {
     if let Some(stem) = bone.strip_suffix("_l") {

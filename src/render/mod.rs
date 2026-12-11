@@ -8,6 +8,40 @@ mod shadow;
 
 #[allow(unused_imports)]
 pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex, render_anim_gif_opts, GifOptions};
+pub use qa_diff::compute_render_qa_json;
+pub(crate) use env::{load_hdri_cached, tonemap_rgb, HdriMap, TonemapMode};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AovMode {
+    Beauty,
+    Wireframe,
+    Normal,
+    Depth,
+    UvChecker,
+    Albedo,
+    Roughness,
+    Clay,
+    Winding,
+    Overdraw,
+}
+
+impl AovMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "beauty" | "color" | "rgb" => Some(Self::Beauty),
+            "wire" | "wireframe" => Some(Self::Wireframe),
+            "normal" | "normals" | "nrm" => Some(Self::Normal),
+            "depth" | "z" | "zdepth" => Some(Self::Depth),
+            "uv" | "uv_checker" | "uvchecker" | "checker" => Some(Self::UvChecker),
+            "albedo" | "base" | "diffuse" => Some(Self::Albedo),
+            "rough" | "roughness" => Some(Self::Roughness),
+            "clay" | "matcap" | "sculpt" => Some(Self::Clay),
+            "winding" | "backface" | "face" => Some(Self::Winding),
+            "overdraw" | "heat" => Some(Self::Overdraw),
+            _ => None,
+        }
+    }
+}
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,9 +53,9 @@ use crate::pool::{parallel_for_chunks_mut, pool_threads};
 use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
 use crate::vfx::{evaluate_vfx_frame_cached, VfxFrame};
-use env::{aces_tonemap, srgb_lut, srgb_to_lin, RenderEnv};
+use env::{srgb_lut, srgb_to_lin, RenderEnv};
 use post::{apply_emissive_bloom, apply_icon_drop_shadow, apply_ssao, apply_volumetric_light_glow};
-use raster::render_hdr_from_scene;
+use raster::{render_hdr_from_scene, render_hdr_from_scene_aov};
 use shadow::{build_shadow_map, ShadowMap};
 
 pub(super) struct PreparedTri {
@@ -41,6 +75,7 @@ pub(super) struct PreparedTri {
     pub(super) vc: [[f32; 4]; 3],
     pub(super) mat_idx: usize,
     pub(super) is_outline: bool,
+    pub(super) is_backface: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -115,6 +150,7 @@ struct PreparedRenderScene {
     floor_y: f32,
     show_studio_floor: bool,
     env: RenderEnv,
+    tonemap: TonemapMode,
     cur_t: f32,
 }
 
@@ -732,13 +768,15 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
     let floor_y = if shadow_tris.is_empty() { 0.0 } else { bmin.y.min(0.0) };
     let mut env = RenderEnv::from_name(engine.state.env.as_str());
     env.stud_grid_step = 2.0 / engine.studs_scale();
+    env.hdri = load_hdri_cached(&engine.state.env_def.hdri_path);
+    let tonemap = TonemapMode::parse(&engine.state.env_def.tonemap);
     let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty() && !env.is_white && !env.is_void;
 
     PreparedRenderScene {
         mats, lights, fog, key_dir, objs, emitter_vfx, shadow_map,
         bmin: if all_min.x <= all_max.x { all_min } else { Vec3::ZERO },
         bmax: if all_min.x <= all_max.x { all_max } else { Vec3::ZERO },
-        scenter, srad, floor_y, show_studio_floor, env, cur_t,
+        scenter, srad, floor_y, show_studio_floor, env, tonemap, cur_t,
     }
 }
 
@@ -758,7 +796,17 @@ fn render_hdr_post_from_scene(
         let base_right = cam_fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
         let base_up = base_right.cross(cam_fwd).norm();
         let view = Mat4::look_at(eye, target, base_up);
-        let proj = Mat4::perspective(fov, rw as f32 / rh as f32, 0.1, 200.0);
+        let aspect = rw as f32 / rh as f32;
+        let proj = if engine.state.camera.ortho {
+            let hh = if engine.state.camera.ortho_height > 0.01 {
+                engine.state.camera.ortho_height * 0.5
+            } else {
+                (target - eye).len().max(0.2) * (fov.to_radians() * 0.5).tan()
+            };
+            shadow::ortho(-hh * aspect, hh * aspect, -hh, hh, 0.1, 200.0)
+        } else {
+            Mat4::perspective(fov, aspect, 0.1, 200.0)
+        };
         let vp = proj.mul(view);
         let mut sl = Vec::new();
         for l in &scene.lights {
@@ -788,6 +836,7 @@ fn resolve_hdr_to_rgba(
     out_h: usize,
     scale: usize,
     is_white_env: bool,
+    tonemap: TonemapMode,
 ) -> Vec<u8> {
     let rw = out_w * scale;
     let lut = srgb_lut();
@@ -839,9 +888,10 @@ fn resolve_hdr_to_rgba(
                     chunk[p4 + 2] = lut[(clamp01(avg[2] * inv_s) * 1024.0) as usize];
                 } else {
                     let k = vig * inv_s * 1.08;
-                    chunk[p4] = to_u8(aces_tonemap(avg[0] * k));
-                    chunk[p4 + 1] = to_u8(aces_tonemap(avg[1] * k));
-                    chunk[p4 + 2] = to_u8(aces_tonemap(avg[2] * k));
+                    let tm = tonemap_rgb([avg[0] * k, avg[1] * k, avg[2] * k], tonemap);
+                    chunk[p4] = to_u8(tm[0]);
+                    chunk[p4 + 1] = to_u8(tm[1]);
+                    chunk[p4 + 2] = to_u8(tm[2]);
                 }
                 chunk[p4 + 3] = 255;
             }
@@ -867,7 +917,96 @@ fn render_rgba_from_scene(
     let rh = out_h * scale;
 
     let (hdr, flags) = render_hdr_post_from_scene(engine, scene, rw, rh, eye, target, fov);
-    resolve_hdr_to_rgba(&hdr, &flags, out_w, out_h, scale, scene.env.is_white)
+    resolve_hdr_to_rgba(&hdr, &flags, out_w, out_h, scale, scene.env.is_white, scene.tonemap)
+}
+
+fn render_aov_rgba_from_scene(
+    engine: &SceneEngine,
+    scene: &PreparedRenderScene,
+    width: u32,
+    height: u32,
+    eye: Vec3,
+    target: Vec3,
+    fov: f32,
+    mode: AovMode,
+    ssaa: bool,
+) -> Vec<u8> {
+    if mode == AovMode::Beauty {
+        return render_rgba_from_scene(engine, scene, width, height, eye, target, fov, ssaa);
+    }
+    let out_w = width.clamp(64, 3840) as usize;
+    let out_h = height.clamp(64, 2160) as usize;
+    let scale = if ssaa && out_w <= 1600 && !matches!(mode, AovMode::Overdraw) { 2 } else { 1 };
+    let rw = out_w * scale;
+    let rh = out_h * scale;
+    let (mut hdr, _em_buf, depth, flags) = render_hdr_from_scene_aov(engine, scene, rw, rh, eye, target, fov, mode);
+    if mode == AovMode::Clay {
+        apply_ssao(&mut hdr, &depth, &flags, rw, rh);
+    }
+    resolve_hdr_to_rgba(&hdr, &flags, out_w, out_h, scale, false, scene.tonemap)
+}
+
+pub fn render_aov_png(engine: &SceneEngine, w: u32, h: u32, mode: AovMode) -> Vec<u8> {
+    let w = w.clamp(64, 3840);
+    let h = h.clamp(64, 2160);
+    let mut snap = engine.snapshot_for_read();
+    let (eye, tgt, fov, roll) = snap.resolved_camera_full_at(snap.state.timeline.time);
+    snap.state.camera.roll = roll;
+    let scene = prepare_render_scene(&snap, 512, 768);
+    let rgba = render_aov_rgba_from_scene(&snap, &scene, w, h, eye, tgt, fov, mode, true);
+    encode_png(w, h, &rgba)
+}
+
+/// 3x2 6-panel labeled AI Visual-QA diagnostic sheet: Beauty | Clay | Wireframe / Normal | UV-Checker | Depth.
+pub fn render_qa_sheet_png(engine: &SceneEngine, w: u32, h: u32) -> Vec<u8> {
+    let cell_w = (w / 3).clamp(128, 640) as usize;
+    let cell_h = (h / 2).clamp(96, 480) as usize;
+    let mut snap = engine.snapshot_for_read();
+    let (eye, tgt, fov, roll) = snap.resolved_camera_full_at(snap.state.timeline.time);
+    snap.state.camera.roll = roll;
+    let scene = prepare_render_scene(&snap, 512, 512);
+
+    let panels: [(AovMode, &str, [u8; 3]); 6] = [
+        (AovMode::Beauty, "BEAUTY", [235, 244, 255]),
+        (AovMode::Clay, "CLAY", [245, 224, 185]),
+        (AovMode::Wireframe, "WIRE", [110, 235, 255]),
+        (AovMode::Normal, "NORMAL", [170, 185, 255]),
+        (AovMode::UvChecker, "UV", [255, 210, 90]),
+        (AovMode::Depth, "DEPTH", [210, 220, 235]),
+    ];
+
+    let mut tiles: Vec<Option<Vec<u8>>> = vec![None; 6];
+    parallel_for_chunks_mut(&mut tiles, 1, |idx, slot| {
+        let mode = panels[idx].0;
+        let tile = render_aov_rgba_from_scene(&snap, &scene, cell_w as u32, cell_h as u32, eye, tgt, fov, mode, true);
+        slot[0] = Some(tile);
+    });
+
+    let full_w = cell_w * 3;
+    let full_h = cell_h * 2;
+    let mut full = vec![14u8; full_w * full_h * 4];
+    for (idx, tile_opt) in tiles.into_iter().enumerate() {
+        let Some(tile) = tile_opt else { continue; };
+        let gx = idx % 3;
+        let gy = idx / 3;
+        let ox = gx * cell_w;
+        let oy = gy * cell_h;
+        for y in 0..cell_h {
+            let src = y * cell_w * 4;
+            let dst = ((oy + y) * full_w + ox) * 4;
+            full[dst..dst + cell_w * 4].copy_from_slice(&tile[src..src + cell_w * 4]);
+        }
+        for x in 0..cell_w {
+            let p = (oy * full_w + ox + x) * 4;
+            full[p] = 52; full[p + 1] = 60; full[p + 2] = 74; full[p + 3] = 255;
+        }
+        for y in 0..cell_h {
+            let p = ((oy + y) * full_w + ox) * 4;
+            full[p] = 52; full[p + 1] = 60; full[p + 2] = 74; full[p + 3] = 255;
+        }
+        draw_filmstrip_badge(&mut full, full_w, full_h, ox + 6, oy + 6, panels[idx].1, panels[idx].2);
+    }
+    encode_png(full_w as u32, full_h as u32, &full)
 }
 
 #[allow(dead_code)]
@@ -942,6 +1081,7 @@ pub fn render_rgba_motion_blur_cam(
     let mut hdr_acc = vec![[0.0f32; 3]; n_px];
     let mut direct_acc = vec![0u16; n_px];
     let mut is_white_env = false;
+    let mut tonemap = TonemapMode::Aces;
 
     for s in 0..samples {
         let f = s as f32 / (samples - 1) as f32;
@@ -956,6 +1096,7 @@ pub fn render_rgba_motion_blur_cam(
         }
         let scene = prepare_render_scene(snap, min_tex_res, shadow_res);
         is_white_env = scene.env.is_white;
+        tonemap = scene.tonemap;
         let (hdr, flags) = render_hdr_post_from_scene(snap, &scene, out_w, out_h, eye, tgt, fov);
         for i in 0..n_px {
             hdr_acc[i][0] += hdr[i][0];
@@ -978,7 +1119,7 @@ pub fn render_rgba_motion_blur_cam(
             flags_out[i] = 1;
         }
     }
-    resolve_hdr_to_rgba(&hdr_acc, &flags_out, out_w, out_h, 1, is_white_env)
+    resolve_hdr_to_rgba(&hdr_acc, &flags_out, out_w, out_h, 1, is_white_env, tonemap)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1033,7 +1174,7 @@ fn render_rgba_motion_blur_static_scene(
             flags_out[i] = 1;
         }
     }
-    resolve_hdr_to_rgba(&hdr_acc, &flags_out, out_w, out_h, 1, is_white_env)
+    resolve_hdr_to_rgba(&hdr_acc, &flags_out, out_w, out_h, 1, is_white_env, scene.tonemap)
 }
 
 pub fn render_png_motion_blur(engine: &SceneEngine, width: u32, height: u32, min_tex_res: u32, shadow_res: usize) -> Vec<u8> {
@@ -1108,9 +1249,10 @@ fn render_icon_rgba_alpha_from_scene(
                 fb[p4 + 2] = lut[(clamp01(avg[2] * inv_c) * 1024.0) as usize];
             } else {
                 let k = inv_c * 1.08;
-                fb[p4] = lut[(aces_tonemap(avg[0] * k) * 1024.0) as usize];
-                fb[p4 + 1] = lut[(aces_tonemap(avg[1] * k) * 1024.0) as usize];
-                fb[p4 + 2] = lut[(aces_tonemap(avg[2] * k) * 1024.0) as usize];
+                let tm = tonemap_rgb([avg[0] * k, avg[1] * k, avg[2] * k], scene.tonemap);
+                fb[p4] = lut[(tm[0] * 1024.0) as usize];
+                fb[p4 + 1] = lut[(tm[1] * 1024.0) as usize];
+                fb[p4 + 2] = lut[(tm[2] * 1024.0) as usize];
             }
             fb[p4 + 3] = ((cov * 255 + 2) / 4) as u8;
         }

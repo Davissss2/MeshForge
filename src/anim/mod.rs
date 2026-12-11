@@ -2,6 +2,7 @@
 
 mod game_presets;
 pub mod ops;
+mod physics;
 mod presets;
 
 #[allow(unused_imports)]

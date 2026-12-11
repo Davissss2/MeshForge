@@ -11,6 +11,7 @@ use crate::textures::encode_png;
 
 use super::draw::RenderedIcon;
 use super::engine_export::grid_start_y;
+use super::font::{rich_to_html, strip_rich_markup};
 use super::icons2d::svg_icon_path;
 use super::img_decode::encode_base64;
 use super::types::{UiGridSpec, UiLayer};
@@ -219,8 +220,17 @@ pub(super) fn build_ui_svg(
                     fg = esc(fg), brd = esc(brd)
                 ));
             }
+            "path" => {
+                let d = if !l.path_data.is_empty() { l.path_data.as_str() } else { l.text.as_str() };
+                if !d.is_empty() {
+                    body.push_str(&format!(
+                        "    <path d=\"{}\" transform=\"translate({},{})\" fill=\"{fill}\" stroke=\"{}\" stroke-width=\"{sw}\"{filt}/>\n",
+                        esc(d), l.x, l.y, esc(brd)
+                    ));
+                }
+            }
             "text" => {
-                for (li, line) in l.text.split('\n').enumerate() {
+                for (li, line) in strip_rich_markup(&l.text).split('\n').enumerate() {
                     body.push_str(&format!(
                         "    <text x=\"{}\" y=\"{}\" fill=\"{}\" stroke=\"#0b0d14\" stroke-width=\"3\" paint-order=\"stroke\" font-family=\"Inter,Segoe UI,sans-serif\" font-weight=\"800\" font-size=\"{fsize}\">{}</text>\n",
                         l.x, l.y + fsize + li as i32 * (fsize + 6), esc(fg), esc(line)
@@ -235,7 +245,7 @@ pub(super) fn build_ui_svg(
                      <text x=\"{tx}\" y=\"{ty}\" fill=\"{fg}\" font-family=\"Inter,Segoe UI,sans-serif\" font-weight=\"700\" font-size=\"{fs}\">{txt}</text>\n",
                     x = l.x, y = l.y, w = l.w, h = l.h, r = l.radius_px.min(12), brd = esc(brd),
                     fx = l.x + 3, fy = l.y + 3, fw = fw.max(0), fh = (l.h - 6).max(4), r2 = l.radius_px.saturating_sub(2).min(10),
-                    acc = esc(acc), tx = l.x + 10, ty = l.y + l.h / 2 + 5, fg = esc(fg), fs = (l.h / 2).clamp(11, 20), txt = esc(&l.text)
+                    acc = esc(acc), tx = l.x + 10, ty = l.y + l.h / 2 + 5, fg = esc(fg), fs = (l.h / 2).clamp(11, 20), txt = esc(&strip_rich_markup(&l.text))
                 ));
             }
             "radial" => {
@@ -248,18 +258,25 @@ pub(super) fn build_ui_svg(
                     "    <circle cx=\"{cx}\" cy=\"{cy}\" r=\"{r:.1}\" fill=\"none\" stroke=\"#141e30\" stroke-width=\"10\"/>\n\
                      <circle cx=\"{cx}\" cy=\"{cy}\" r=\"{r:.1}\" fill=\"none\" stroke=\"{acc}\" stroke-width=\"10\" stroke-dasharray=\"{dash:.1} {circ:.1}\" transform=\"rotate(-90 {cx} {cy})\" stroke-linecap=\"round\"/>\n\
                      <text x=\"{cx}\" y=\"{ty}\" text-anchor=\"middle\" fill=\"{fg}\" font-family=\"Inter,Segoe UI,sans-serif\" font-weight=\"800\" font-size=\"{fsize}\">{txt}</text>\n",
-                    acc = esc(acc), ty = cy + fsize / 3, fg = esc(fg), txt = esc(&l.text)
+                    acc = esc(acc), ty = cy + fsize / 3, fg = esc(fg), txt = esc(&strip_rich_markup(&l.text))
                 ));
             }
             "divider" => {
                 body.push_str(&format!("    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"/>\n", l.x, l.y, l.w, l.h.max(2), esc(brd)));
             }
             _ => {
-                let rx = if l.kind == "skill_node" || l.kind == "minimap" { (l.w.min(l.h) / 2) as u32 } else { l.radius_px };
-                body.push_str(&format!(
-                    "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{rx}\" fill=\"{fill}\" stroke=\"{}\" stroke-width=\"{sw}\"{filt}/>\n",
-                    l.x, l.y, l.w, l.h, esc(if l.kind == "slot" || l.kind == "tooltip" || l.kind == "dialogue" || l.kind == "skill_node" { acc } else { brd })
-                ));
+                if !l.path_data.is_empty() {
+                    body.push_str(&format!(
+                        "    <path d=\"{}\" transform=\"translate({},{})\" fill=\"{fill}\" stroke=\"{}\" stroke-width=\"{sw}\"{filt}/>\n",
+                        esc(&l.path_data), l.x, l.y, esc(brd)
+                    ));
+                } else {
+                    let rx = if l.kind == "skill_node" || l.kind == "minimap" { (l.w.min(l.h) / 2) as u32 } else { l.radius_px };
+                    body.push_str(&format!(
+                        "    <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{rx}\" fill=\"{fill}\" stroke=\"{}\" stroke-width=\"{sw}\"{filt}/>\n",
+                        l.x, l.y, l.w, l.h, esc(if l.kind == "slot" || l.kind == "tooltip" || l.kind == "dialogue" || l.kind == "skill_node" { acc } else { brd })
+                    ));
+                }
                 if let Some(Some(icon)) = layer_icons.get(idx) {
                     body.push_str(&format!(
                         "    <image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" href=\"{}\" preserveAspectRatio=\"xMidYMid meet\"/>\n",
@@ -279,9 +296,10 @@ pub(super) fn build_ui_svg(
                     let tx = if is_center { l.x + l.w / 2 } else { l.x + 14 };
                     let ty = if is_center { l.y + l.h / 2 + fsize / 3 } else { l.y + fsize + 12 };
                     let ta = if is_center { " text-anchor=\"middle\"" } else { "" };
+                    let plain = strip_rich_markup(&l.text);
                     body.push_str(&format!(
                         "    <text x=\"{tx}\" y=\"{ty}\"{ta} fill=\"{}\" stroke=\"#0a0c12\" stroke-width=\"2.5\" paint-order=\"stroke\" font-family=\"Inter,Segoe UI,sans-serif\" font-weight=\"800\" font-size=\"{fsize}\">{}</text>\n",
-                        esc(fg), esc(l.text.lines().next().unwrap_or(""))
+                        esc(fg), esc(plain.lines().next().unwrap_or(""))
                     ));
                 }
             }
@@ -386,15 +404,32 @@ pub(super) fn build_ui_responsive_html(
         };
 
         match l.kind.as_str() {
-            "button" => nodes.push_str(&format!("  <button class=\"mf-el mf-btn{anim_cls}\" style=\"{base_style}\">{vec_html}{}</button>\n", esc(&l.text))),
-            "input" => nodes.push_str(&format!("  <input class=\"mf-el mf-input\" style=\"{base_style}\" value=\"{}\" placeholder=\"{}\"/>\n", esc(&l.text), esc(&l.extra))),
-            "toggle" => nodes.push_str(&format!("  <label class=\"mf-el mf-toggle\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};{font_css}{clip_css}\"><span>{}</span><input type=\"checkbox\" {}/></label>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), esc(&l.text), if l.value >= 0.5 { "checked" } else { "" })),
-            "slider" => nodes.push_str(&format!("  <label class=\"mf-el mf-slider\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};{font_css}{clip_css}\"><span>{}</span><input type=\"range\" min=\"0\" max=\"100\" value=\"{:.0}\" style=\"accent-color:{}\"/></label>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), esc(&l.text), l.value * 100.0, esc(acc))),
-            "bar" => nodes.push_str(&format!("  <div class=\"mf-el mf-bar\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;border-radius:{}px;{font_css}\"><div class=\"mf-bar-fill\" style=\"width:{:.1}%;background:{}\"></div><span>{}</span></div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), l.radius_px, l.value.clamp(0.0, 1.0) * 100.0, esc(acc), esc(&l.text))),
-            "text" => nodes.push_str(&format!("  <div class=\"mf-el mf-text{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};font-size:{}px;{clip_css}\">{}</div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), fsize, esc(&l.text))),
+            "path" => {
+                let d = if !l.path_data.is_empty() { l.path_data.as_str() } else { l.text.as_str() };
+                let top_c = non_empty(&l.bg_top, &spec.theme.card_bg_top);
+                nodes.push_str(&format!(
+                    "  <div class=\"mf-el mf-path{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;opacity:{:.2};{clip_css}\"><svg viewBox=\"0 0 {} {}\" width=\"100%\" height=\"100%\"><path d=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\"/></svg></div>\n",
+                    pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), l.opacity.clamp(0.05, 1.0),
+                    l.w.max(1), l.h.max(1), esc(d), esc(top_c), esc(brd), l.stroke_px
+                ));
+            }
+            "panel" if !l.path_data.is_empty() => {
+                let top_c = non_empty(&l.bg_top, &spec.theme.card_bg_top);
+                nodes.push_str(&format!(
+                    "  <div class=\"mf-el mf-path{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;opacity:{:.2};{clip_css}\"><svg viewBox=\"0 0 {} {}\" width=\"100%\" height=\"100%\"><path d=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\"/></svg></div>\n",
+                    pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), l.opacity.clamp(0.05, 1.0),
+                    l.w.max(1), l.h.max(1), esc(&l.path_data), esc(top_c), esc(brd), l.stroke_px
+                ));
+            }
+            "button" => nodes.push_str(&format!("  <button class=\"mf-el mf-btn{anim_cls}\" style=\"{base_style}\">{vec_html}{}</button>\n", rich_to_html(&l.text))),
+            "input" => nodes.push_str(&format!("  <input class=\"mf-el mf-input\" style=\"{base_style}\" value=\"{}\" placeholder=\"{}\"/>\n", esc(&strip_rich_markup(&l.text)), esc(&l.extra))),
+            "toggle" => nodes.push_str(&format!("  <label class=\"mf-el mf-toggle\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};{font_css}{clip_css}\"><span>{}</span><input type=\"checkbox\" {}/></label>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), rich_to_html(&l.text), if l.value >= 0.5 { "checked" } else { "" })),
+            "slider" => nodes.push_str(&format!("  <label class=\"mf-el mf-slider\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};{font_css}{clip_css}\"><span>{}</span><input type=\"range\" min=\"0\" max=\"100\" value=\"{:.0}\" style=\"accent-color:{}\"/></label>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), rich_to_html(&l.text), l.value * 100.0, esc(acc))),
+            "bar" => nodes.push_str(&format!("  <div class=\"mf-el mf-bar\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;border-radius:{}px;{font_css}\"><div class=\"mf-bar-fill\" style=\"width:{:.1}%;background:{}\"></div><span>{}</span></div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), l.radius_px, l.value.clamp(0.0, 1.0) * 100.0, esc(acc), rich_to_html(&l.text))),
+            "text" => nodes.push_str(&format!("  <div class=\"mf-el mf-text{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};font-size:{}px;{clip_css}\">{}</div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), fsize, rich_to_html(&l.text))),
             "icon3d" | "image" => nodes.push_str(&format!("  <div class=\"mf-el mf-icon3d{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;{clip_css}\">{icon_html}</div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h))),
             "icon2d" => nodes.push_str(&format!("  <div class=\"mf-el mf-icon2d{anim_cls}\" style=\"left:{:.2}%;top:{:.2}%;width:{:.2}%;height:{:.2}%;color:{};{clip_css}\"><svg viewBox=\"0 0 24 24\" width=\"100%\" height=\"100%\"><path d=\"{}\" fill=\"currentColor\"/></svg></div>\n", pct_x(l.x), pct_y(l.y), pct_x(l.w), pct_y(l.h), esc(fg), svg_icon_path(if l.icon.is_empty() { &l.text } else { &l.icon }))),
-            _ => nodes.push_str(&format!("  <div class=\"mf-el mf-{}{anim_cls}\" style=\"{base_style}\">{vec_html}{icon_html}<span>{}</span></div>\n", esc(&l.kind), esc(&l.text))),
+            _ => nodes.push_str(&format!("  <div class=\"mf-el mf-{}{anim_cls}\" style=\"{base_style}\">{vec_html}{icon_html}<span>{}</span></div>\n", esc(&l.kind), rich_to_html(&l.text))),
         }
     }
 

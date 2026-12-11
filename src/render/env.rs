@@ -1,5 +1,5 @@
-use std::f32::consts::PI;
-use std::sync::OnceLock;
+use std::f32::consts::{PI, TAU};
+use std::sync::{Arc, Mutex, OnceLock};
 use crate::math::{lerp_f32, Vec3};
 use crate::vfx::VfxFrame;
 
@@ -43,7 +43,321 @@ pub(super) fn aces_tonemap(x: f32) -> f32 {
     ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TonemapMode {
+    Aces,
+    Agx,
+    Neutral,
+}
+
+impl TonemapMode {
+    #[inline]
+    pub(crate) fn parse(s: &str) -> Self {
+        let t = s.trim();
+        if t.eq_ignore_ascii_case("agx") {
+            Self::Agx
+        } else if t.eq_ignore_ascii_case("neutral")
+            || t.eq_ignore_ascii_case("khronos")
+            || t.eq_ignore_ascii_case("pbr_neutral")
+        {
+            Self::Neutral
+        } else {
+            Self::Aces
+        }
+    }
+}
+
+#[inline]
+fn agx_contrast_approx(x: f32) -> f32 {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
+}
+
+/// Maps linear HDR RGB to linear [0, 1] display RGB using ACES, AgX, or Khronos PBR Neutral.
+#[inline(always)]
+pub(crate) fn tonemap_rgb(col: [f32; 3], mode: TonemapMode) -> [f32; 3] {
+    let r = col[0].max(0.0);
+    let g = col[1].max(0.0);
+    let b = col[2].max(0.0);
+    match mode {
+        TonemapMode::Aces => [aces_tonemap(r), aces_tonemap(g), aces_tonemap(b)],
+        TonemapMode::Agx => {
+            let ir = (0.84247906 * r + 0.07843360 * g + 0.07922375 * b).max(1e-10);
+            let ig = (0.04232824 * r + 0.87846864 * g + 0.07916613 * b).max(1e-10);
+            let ib = (0.04237565 * r + 0.07843360 * g + 0.87914297 * b).max(1e-10);
+            const MIN_EV: f32 = -12.47393;
+            const INV_SPAN: f32 = 1.0 / (4.026069 - MIN_EV);
+            let cr = agx_contrast_approx(((ir.log2() - MIN_EV) * INV_SPAN).clamp(0.0, 1.0));
+            let cg = agx_contrast_approx(((ig.log2() - MIN_EV) * INV_SPAN).clamp(0.0, 1.0));
+            let cb = agx_contrast_approx(((ib.log2() - MIN_EV) * INV_SPAN).clamp(0.0, 1.0));
+            let or = (1.1968790 * cr - 0.09802088 * cg - 0.09902975 * cb).clamp(0.0, 1.0);
+            let og = (-0.05289685 * cr + 1.1519031 * cg - 0.09896118 * cb).clamp(0.0, 1.0);
+            let ob = (-0.05297163 * cr - 0.09804345 * cg + 1.1510737 * cb).clamp(0.0, 1.0);
+            srgb_to_lin([or, og, ob])
+        }
+        TonemapMode::Neutral => {
+            const START_COMP: f32 = 0.76;
+            const DESAT: f32 = 0.15;
+            let x = r.min(g).min(b);
+            let offset = if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
+            let cr = (r - offset).max(0.0);
+            let cg = (g - offset).max(0.0);
+            let cb = (b - offset).max(0.0);
+            let peak = cr.max(cg).max(cb);
+            if peak < START_COMP {
+                return [cr.clamp(0.0, 1.0), cg.clamp(0.0, 1.0), cb.clamp(0.0, 1.0)];
+            }
+            let d = 1.0 - START_COMP;
+            let new_peak = 1.0 - d * d / (peak + d - START_COMP);
+            let scale = new_peak / peak;
+            let sr = cr * scale;
+            let sg = cg * scale;
+            let sb = cb * scale;
+            let g_desat = 1.0 - 1.0 / (DESAT * (peak - new_peak) + 1.0);
+            [
+                lerp_f32(sr, new_peak, g_desat).clamp(0.0, 1.0),
+                lerp_f32(sg, new_peak, g_desat).clamp(0.0, 1.0),
+                lerp_f32(sb, new_peak, g_desat).clamp(0.0, 1.0),
+            ]
+        }
+    }
+}
+
+/// Zero-dependency Radiance `.hdr` (RGBE) equirectangular HDRI map with prefiltered rough mip.
+pub(crate) struct HdriMap {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<[f32; 3]>,
+    pub rough_w: usize,
+    pub rough_h: usize,
+    pub rough_mip: Vec<[f32; 3]>,
+}
+
+impl HdriMap {
+    fn sample_buf(buf: &[[f32; 3]], w: usize, h: usize, d: Vec3) -> [f32; 3] {
+        let u = (d.z.atan2(d.x) / TAU + 0.5).rem_euclid(1.0);
+        let v = (d.y.clamp(-1.0, 1.0).acos() / PI).clamp(0.0, 1.0);
+        let fx = u * w as f32;
+        let fy = v * (h - 1) as f32;
+        let x0 = (fx.floor() as usize) % w;
+        let x1 = (x0 + 1) % w;
+        let y0 = (fy.floor() as usize).min(h - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let tx = fx - fx.floor();
+        let ty = fy - y0 as f32;
+        let c00 = buf[y0 * w + x0];
+        let c10 = buf[y0 * w + x1];
+        let c01 = buf[y1 * w + x0];
+        let c11 = buf[y1 * w + x1];
+        [
+            lerp_f32(lerp_f32(c00[0], c10[0], tx), lerp_f32(c01[0], c11[0], tx), ty),
+            lerp_f32(lerp_f32(c00[1], c10[1], tx), lerp_f32(c01[1], c11[1], tx), ty),
+            lerp_f32(lerp_f32(c00[2], c10[2], tx), lerp_f32(c01[2], c11[2], tx), ty),
+        ]
+    }
+
+    #[inline]
+    pub(crate) fn sample(&self, d: Vec3, rough: f32) -> [f32; 3] {
+        if rough <= 0.05 {
+            return Self::sample_buf(&self.pixels, self.width, self.height, d);
+        }
+        if rough >= 0.85 {
+            return Self::sample_buf(&self.rough_mip, self.rough_w, self.rough_h, d);
+        }
+        let sharp = Self::sample_buf(&self.pixels, self.width, self.height, d);
+        let blur = Self::sample_buf(&self.rough_mip, self.rough_w, self.rough_h, d);
+        let t = ((rough - 0.05) / 0.80).clamp(0.0, 1.0);
+        [
+            lerp_f32(sharp[0], blur[0], t),
+            lerp_f32(sharp[1], blur[1], t),
+            lerp_f32(sharp[2], blur[2], t),
+        ]
+    }
+}
+
+fn decode_rgbe_hdr(data: &[u8]) -> Option<HdriMap> {
+    let mut pos = 0usize;
+    let n = data.len();
+    let mut found_empty = false;
+    while pos < n {
+        let start = pos;
+        while pos < n && data[pos] != b'\n' {
+            pos += 1;
+        }
+        let end = if pos > start && data[pos - 1] == b'\r' { pos - 1 } else { pos };
+        if pos < n { pos += 1; }
+        if end == start {
+            found_empty = true;
+            break;
+        }
+    }
+    if !found_empty || pos >= n {
+        return None;
+    }
+    let r_start = pos;
+    while pos < n && data[pos] != b'\n' {
+        pos += 1;
+    }
+    let r_end = if pos > r_start && data[pos - 1] == b'\r' { pos - 1 } else { pos };
+    if pos < n { pos += 1; }
+    let res_line = std::str::from_utf8(&data[r_start..r_end]).ok()?.trim();
+    let toks: Vec<&str> = res_line.split_whitespace().collect();
+    if toks.len() < 4 {
+        return None;
+    }
+    let flip_y = toks[0].starts_with('+');
+    let h: usize = toks[1].parse().ok()?;
+    let flip_x = toks[2].starts_with('-');
+    let w: usize = toks[3].parse().ok()?;
+    if w == 0 || h == 0 || w > 8192 || h > 4096 {
+        return None;
+    }
+
+    let mut pixels = vec![[0.0f32; 3]; w * h];
+    let mut scan = vec![0u8; w * 4];
+    for row in 0..h {
+        let dst_y = if flip_y { h - 1 - row } else { row };
+        if pos + 4 > n {
+            return None;
+        }
+        let is_new_rle = w >= 8
+            && w <= 32767
+            && data[pos] == 2
+            && data[pos + 1] == 2
+            && ((data[pos + 2] as usize) << 8 | data[pos + 3] as usize) == w;
+        if is_new_rle {
+            pos += 4;
+            for ch in 0..4usize {
+                let mut x = 0usize;
+                while x < w {
+                    if pos >= n { return None; }
+                    let cnt = data[pos] as usize;
+                    pos += 1;
+                    if cnt > 128 {
+                        let run = cnt - 128;
+                        if pos >= n || x + run > w { return None; }
+                        let val = data[pos];
+                        pos += 1;
+                        for k in 0..run {
+                            scan[(x + k) * 4 + ch] = val;
+                        }
+                        x += run;
+                    } else {
+                        if cnt == 0 || pos + cnt > n || x + cnt > w { return None; }
+                        for k in 0..cnt {
+                            scan[(x + k) * 4 + ch] = data[pos + k];
+                        }
+                        pos += cnt;
+                        x += cnt;
+                    }
+                }
+            }
+        } else {
+            let bytes_needed = w * 4;
+            if pos + bytes_needed > n {
+                return None;
+            }
+            scan.copy_from_slice(&data[pos..pos + bytes_needed]);
+            pos += bytes_needed;
+        }
+
+        let row_off = dst_y * w;
+        for x in 0..w {
+            let dx = if flip_x { w - 1 - x } else { x };
+            let e = scan[x * 4 + 3];
+            let rgb = if e == 0 {
+                [0.0, 0.0, 0.0]
+            } else {
+                let f = 2.0f32.powi(e as i32 - 136);
+                [
+                    ((scan[x * 4] as f32 + 0.5) * f).clamp(0.0, 80.0),
+                    ((scan[x * 4 + 1] as f32 + 0.5) * f).clamp(0.0, 80.0),
+                    ((scan[x * 4 + 2] as f32 + 0.5) * f).clamp(0.0, 80.0),
+                ]
+            };
+            pixels[row_off + dx] = rgb;
+        }
+    }
+
+    let (rw, rh) = (64usize.min(w).max(8), 32usize.min(h).max(4));
+    let mut rough_mip = vec![[0.0f32; 3]; rw * rh];
+    for ry in 0..rh {
+        let sy0 = ry * h / rh;
+        let sy1 = ((ry + 1) * h / rh).min(h).max(sy0 + 1);
+        for rx in 0..rw {
+            let sx0 = rx * w / rw;
+            let sx1 = ((rx + 1) * w / rw).min(w).max(sx0 + 1);
+            let mut acc = [0.0f32; 3];
+            let mut cnt = 0.0f32;
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let p = pixels[sy * w + sx];
+                    acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2];
+                    cnt += 1.0;
+                }
+            }
+            let inv = 1.0 / cnt.max(1.0);
+            rough_mip[ry * rw + rx] = [acc[0] * inv, acc[1] * inv, acc[2] * inv];
+        }
+    }
+    let mut tmp = vec![[0.0f32; 3]; rw * rh];
+    let wts = [0.10f32, 0.22, 0.36, 0.22, 0.10];
+    for _ in 0..3 {
+        for y in 0..rh {
+            for x in 0..rw {
+                let mut a = [0.0f32; 3];
+                for (k, &wt) in wts.iter().enumerate() {
+                    let sx = (x as isize + k as isize - 2).rem_euclid(rw as isize) as usize;
+                    let c = rough_mip[y * rw + sx];
+                    a[0] += c[0] * wt; a[1] += c[1] * wt; a[2] += c[2] * wt;
+                }
+                tmp[y * rw + x] = a;
+            }
+        }
+        for y in 0..rh {
+            for x in 0..rw {
+                let mut a = [0.0f32; 3];
+                for (k, &wt) in wts.iter().enumerate() {
+                    let sy = (y as isize + k as isize - 2).clamp(0, rh as isize - 1) as usize;
+                    let c = tmp[sy * rw + x];
+                    a[0] += c[0] * wt; a[1] += c[1] * wt; a[2] += c[2] * wt;
+                }
+                rough_mip[y * rw + x] = a;
+            }
+        }
+    }
+
+    Some(HdriMap { width: w, height: h, pixels, rough_w: rw, rough_h: rh, rough_mip })
+}
+
+pub(crate) fn load_hdri_cached(path: &str) -> Option<Arc<HdriMap>> {
+    let clean = path.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    static CACHE: OnceLock<Mutex<Vec<(String, Arc<HdriMap>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(8)));
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(pos) = guard.iter().position(|(k, _)| k == clean) {
+            let entry = guard.remove(pos);
+            let arc = Arc::clone(&entry.1);
+            guard.push(entry);
+            return Some(arc);
+        }
+    }
+    let bytes = std::fs::read(clean).ok()?;
+    let map = Arc::new(decode_rgbe_hdr(&bytes)?);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 8 {
+            guard.remove(0);
+        }
+        guard.push((clean.to_string(), Arc::clone(&map)));
+    }
+    Some(map)
+}
+
+#[derive(Clone)]
 pub(super) struct RenderEnv {
     low: [f32; 3],
     mid: [f32; 3],
@@ -62,6 +376,7 @@ pub(super) struct RenderEnv {
     pub(super) has_moon: bool,
     pub(super) moon_dir: Vec3,
     pub(super) sky_clouds: bool,
+    pub(super) hdri: Option<Arc<HdriMap>>,
 }
 
 impl RenderEnv {
@@ -71,7 +386,7 @@ impl RenderEnv {
         let raw_clean = env.strip_suffix("+grid").unwrap_or(env);
         let has_grid_flag = env.ends_with("+grid") || raw_clean == "vfx";
         let is_night_moon = matches!(raw_clean, "night_moon" | "moon_night" | "moon");
-        let moon_dir = Vec3::new(0.68, 0.36, -0.64).norm();
+        let moon_dir = Vec3::new(0.64, 0.31, -0.70).norm();
         if is_night_moon {
             key_panel_dir = moon_dir;
             rim_panel_dir = Vec3::new(-0.76, -0.18, 0.62).norm();
@@ -87,7 +402,7 @@ impl RenderEnv {
                 key_col: [1.65, 1.72, 1.95], rim_col: [1.2, 0.85, 1.55], strip_col: [1.0, 1.1, 1.35],
                 key_panel_dir, rim_panel_dir, floor_base: fl,
                 is_white: false, is_void: dark_hex && !has_grid_flag, is_icon: false, show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
-                has_moon: false, moon_dir, sky_clouds: false,
+                has_moon: false, moon_dir, sky_clouds: false, hdri: None,
             };
         }
         let (low, mid, high, is_white) = match raw_clean {
@@ -130,7 +445,7 @@ impl RenderEnv {
         Self {
             low, mid, high, key_col, rim_col, strip_col, key_panel_dir, rim_panel_dir, floor_base,
             is_white, is_void, is_icon: raw_clean == "icon", show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
-            has_moon: is_night_moon, moon_dir, sky_clouds: is_night_moon,
+            has_moon: is_night_moon, moon_dir, sky_clouds: is_night_moon, hdri: None,
         }
     }
 }
@@ -189,43 +504,47 @@ pub(super) fn sample_backdrop_with_em(d: Vec3, env: &RenderEnv) -> ([f32; 3], [f
     let cos_m = d.dot(md).clamp(-1.0, 1.0);
     let ang_m = cos_m.acos();
 
-    // Soft atmospheric moonlight scattering halo across upper-right sky
-    let halo_wide = (-ang_m * 2.4).exp() * 0.24;
-    let halo_mid = (-ang_m * 7.5).exp() * 0.58;
-    let halo_tight = (-ang_m * 19.0).exp() * 1.45;
-    col[0] += halo_wide * 0.32 + halo_mid * 0.62 + halo_tight * 1.05;
-    col[1] += halo_wide * 0.42 + halo_mid * 0.72 + halo_tight * 1.02;
-    col[2] += halo_wide * 0.65 + halo_mid * 0.92 + halo_tight * 0.98;
+    // Tight atmospheric moonlight scattering halo (keeps upper-right sky deep midnight navy-black!)
+    let halo_wide = (-ang_m * 7.5).exp() * 0.055;
+    let halo_mid = (-ang_m * 16.5).exp() * 0.24;
+    let halo_tight = (-ang_m * 32.0).exp() * 0.95;
+    col[0] += halo_wide * 0.22 + halo_mid * 0.54 + halo_tight * 1.02;
+    col[1] += halo_wide * 0.30 + halo_mid * 0.64 + halo_tight * 1.00;
+    col[2] += halo_wide * 0.48 + halo_mid * 0.85 + halo_tight * 0.96;
 
-    // Procedural wispy silver-lit night clouds!
+    // Procedural wispy silver-lit night clouds (moody dark storm clouds, bright silver rim strictly near moon!)
     if env.sky_clouds && d.y > -0.20 {
         let proj_y = (d.y + 0.38).max(0.18);
-        let u = d.x / proj_y * 1.55 + 2.4;
-        let v = d.z / proj_y * 1.40 - 1.1;
+        let u = d.x / proj_y * 1.85 + 2.4;
+        let v = d.z / proj_y * 1.65 - 1.1;
         let n1 = fbm_clouds(u, v);
-        let n2 = fbm_clouds(u * 2.1 + n1 * 0.9, v * 1.8 - n1 * 0.7);
-        let cloud = smoothstep(0.42, 0.78, n1 * 0.62 + n2 * 0.48) * smoothstep(-0.18, 0.14, d.y);
-        // Bright silver-ivory silver-lining where clouds pass near the moon, dark stormy indigo away!
-        let moon_lit = (-ang_m * 2.8).exp().clamp(0.0, 1.0);
-        let rim = smoothstep(0.32, 0.68, n2) * (0.22 + 0.78 * moon_lit);
-        let c_dark = [0.005, 0.008, 0.018];
-        let c_lit = [0.20 + 0.65 * moon_lit, 0.26 + 0.70 * moon_lit, 0.40 + 0.75 * moon_lit];
+        let n2 = fbm_clouds(u * 2.4 + n1 * 0.95, v * 2.1 - n1 * 0.75);
+        let cloud = smoothstep(0.46, 0.78, n1 * 0.62 + n2 * 0.48) * smoothstep(-0.18, 0.12, d.y);
+        let moon_lit = (-ang_m * 6.8).exp().clamp(0.0, 1.0);
+        let rim = smoothstep(0.38, 0.72, n2) * (0.06 + 0.94 * moon_lit);
+        let c_dark = [0.0025, 0.004, 0.010];
+        let c_lit = [0.06 + 0.64 * moon_lit, 0.09 + 0.70 * moon_lit, 0.16 + 0.78 * moon_lit];
         let c_rgb = [
             lerp_f32(c_dark[0], c_lit[0], rim),
             lerp_f32(c_dark[1], c_lit[1], rim),
             lerp_f32(c_dark[2], c_lit[2], rim),
         ];
-        col[0] = lerp_f32(col[0], c_rgb[0], cloud * 0.78);
-        col[1] = lerp_f32(col[1], c_rgb[1], cloud * 0.78);
-        col[2] = lerp_f32(col[2], c_rgb[2], cloud * 0.78);
+        col[0] = lerp_f32(col[0], c_rgb[0], cloud * 0.82);
+        col[1] = lerp_f32(col[1], c_rgb[1], cloud * 0.82);
+        col[2] = lerp_f32(col[2], c_rgb[2], cloud * 0.82);
 
-        // Pinprick stars peeking through dark cloud gaps
-        if cloud < 0.22 && d.y > 0.04 && ang_m > 0.18 {
-            let su = (d.x / proj_y * 78.0).floor() as i32;
-            let sv = (d.z / proj_y * 78.0).floor() as i32;
+        // Delicate tiny pinprick stars in dark cloud gaps (circular sub-cell falloff, ZERO white squares!)
+        if cloud < 0.20 && d.y > 0.06 && ang_m > 0.16 {
+            let su_f = d.x / proj_y * 115.0;
+            let sv_f = d.z / proj_y * 115.0;
+            let su = su_f.floor() as i32;
+            let sv = sv_f.floor() as i32;
             let st = hash2d_sky(su, sv);
-            if st > 0.994 {
-                let br = ((st - 0.994) / 0.006) * 0.65 * (1.0 - cloud * 4.0);
+            if st > 0.9965 {
+                let fx = su_f - su as f32 - 0.5;
+                let fy = sv_f - sv as f32 - 0.5;
+                let pin = (1.0 - (fx * fx + fy * fy).sqrt() * 4.5).clamp(0.0, 1.0);
+                let br = pin * pin * 0.55 * (1.0 - cloud * 4.5);
                 col[0] += br * 0.85;
                 col[1] += br * 0.92;
                 col[2] += br * 1.15;
@@ -233,41 +552,43 @@ pub(super) fn sample_backdrop_with_em(d: Vec3, env: &RenderEnv) -> ([f32; 3], [f
         }
     }
 
-    // Crisp luminous Full Moon disc with subtle lunar craters & HDR bloom!
+    // Crisp luminous Full Moon disc (~7% screen width) with subtle lunar maria & tight HDR glow!
     if env.has_moon {
-        let moon_rad = 0.064f32;
+        let moon_rad = 0.044f32;
         let disc = 1.0 - smoothstep(moon_rad * 0.85, moon_rad * 1.05, ang_m);
         if disc > 0.002 {
-            // Subtle lunar surface maria texture inside disc
             let up_r = Vec3::new(0.0, 1.0, 0.0);
             let m_right = md.cross(up_r).norm();
             let m_up = m_right.cross(md).norm();
             let lx = d.dot(m_right) / moon_rad;
             let ly = d.dot(m_up) / moon_rad;
             let mare = 0.86 + 0.14 * vnoise2_sky(lx * 3.8 + 4.2, ly * 3.8 + 1.9);
-            let limb = (1.0 - (lx * lx + ly * ly).min(1.0) * 0.18).max(0.78);
-            let m_val = 4.2 * mare * limb;
+            let limb = (1.0 - (lx * lx + ly * ly).min(1.0) * 0.18).max(0.80);
+            let m_val = 3.4 * mare * limb;
             let m_rgb = [m_val * 1.05, m_val * 0.99, m_val * 0.88];
             col[0] = lerp_f32(col[0], m_rgb[0], disc);
             col[1] = lerp_f32(col[1], m_rgb[1], disc);
             col[2] = lerp_f32(col[2], m_rgb[2], disc);
-            em[0] += m_rgb[0] * disc * 0.65;
-            em[1] += m_rgb[1] * disc * 0.60;
-            em[2] += m_rgb[2] * disc * 0.50;
+            em[0] += m_rgb[0] * disc * 0.44;
+            em[1] += m_rgb[1] * disc * 0.40;
+            em[2] += m_rgb[2] * disc * 0.34;
         }
         if halo_tight > 0.02 {
-            em[0] += halo_tight * 0.28;
-            em[1] += halo_tight * 0.28;
-            em[2] += halo_tight * 0.34;
+            em[0] += halo_tight * 0.16;
+            em[1] += halo_tight * 0.17;
+            em[2] += halo_tight * 0.22;
         }
     }
 
     (col, em)
 }
 
-// Smooth C1 Studio Backdrop (ZERO horizon seam!)
+// Smooth C1 Studio Backdrop (ZERO horizon seam!) or Equirectangular `.hdr` IBL
 #[inline]
 pub(super) fn sample_backdrop(d: Vec3, env: &RenderEnv) -> [f32; 3] {
+    if let Some(ref hdr) = env.hdri {
+        return hdr.sample(d, 0.0);
+    }
     if env.is_white { return [1.0, 1.0, 1.0]; }
     let t = smoothstep(-0.35, 0.72, d.y);
     let dy = (d.y - 0.04) * 3.2;
@@ -279,9 +600,12 @@ pub(super) fn sample_backdrop(d: Vec3, env: &RenderEnv) -> [f32; 3] {
     ]
 }
 
-// Studio HDRI Softbox Reflections (IBL) — wide overhead strip + warm key panel + cool rim strip!
+// Studio HDRI Softbox Reflections (IBL) — or real `.hdr` equirectangular IBL!
 #[inline]
 pub(super) fn sample_ibl(d: Vec3, rough: f32, env: &RenderEnv) -> [f32; 3] {
+    if let Some(ref hdr) = env.hdri {
+        return hdr.sample(d, rough);
+    }
     let mut base = sample_backdrop(d, env);
     let soft = lerp_f32(0.06, 0.45, rough);
     let overhead = smoothstep(0.62 - soft, 0.92, d.y) * smoothstep(0.65 + soft, 0.15, d.x.abs());
@@ -389,7 +713,7 @@ pub(super) fn sample_vfx_bilinear(frame: &VfxFrame, u: f32, v: f32) -> ([f32; 3]
 }
 
 
-#[inline]
+#[inline(always)]
 pub(super) fn eval_pbr_light(
     n: Vec3,
     v: Vec3,

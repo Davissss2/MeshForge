@@ -70,6 +70,10 @@ pub struct EmitterDef {
     pub orient: String,            // auto | vel | star | smoke | shard | ground
     #[serde(default = "default_size_curve")]
     pub size_curve: String,        // linear | pop | bell | pulse
+    #[serde(default)]
+    pub sim: String,               // "" | "analytical" | "stepped" (fixed-dt 1/60s Velocity-Verlet)
+    #[serde(default)]
+    pub ribbon: bool,              // true = connect consecutive trail samples per particle into velocity-aligned quads
 }
 
 impl EmitterDef {
@@ -83,6 +87,7 @@ impl EmitterDef {
                 intensity: 2.6, blend: "add".into(), seed: 7, enabled: true,
                 turbulence: 0.45, vortex: 0.5, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 1.4,
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "auto".into(), size_curve: "pop".into(),
+                sim: String::new(), ribbon: false,
             },
             "smoke" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.3, count: 40,
@@ -92,6 +97,7 @@ impl EmitterDef {
                 intensity: 0.85, blend: "alpha".into(), seed: 13, enabled: true,
                 turbulence: 0.55, vortex: 0.25, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 0.0,
                 attractor: None, attract_strength: 0.0, drag: 0.8, stretch: 0.0, orient: "smoke".into(), size_curve: "bell".into(),
+                sim: String::new(), ribbon: false,
             },
             "charge" | "suction" | "gather" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 1.65, count: 72,
@@ -101,6 +107,7 @@ impl EmitterDef {
                 intensity: 3.4, blend: "add".into(), seed: 73, enabled: true,
                 turbulence: 0.22, vortex: 3.6, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 2.0,
                 attractor: None, attract_strength: 4.5, drag: 0.2, stretch: 2.6, orient: "vel".into(), size_curve: "pop".into(),
+                sim: String::new(), ribbon: false,
             },
             "magic" | "aura" | "vortex" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "ring".into(), radius: 1.15, count: 64,
@@ -110,6 +117,7 @@ impl EmitterDef {
                 intensity: 3.0, blend: "add".into(), seed: 29, enabled: true,
                 turbulence: 0.28, vortex: 2.4, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 1.2,
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "star".into(), size_curve: "bell".into(),
+                sim: String::new(), ribbon: false,
             },
             "burst" | "explosion" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.15, count: 72,
@@ -119,6 +127,7 @@ impl EmitterDef {
                 intensity: 3.2, blend: "add".into(), seed: 41, enabled: true,
                 turbulence: 0.32, vortex: 0.0, bounce: 0.45, parent: None, vfx: None, mesh_kind: None, light_intensity: 2.2,
                 attractor: None, attract_strength: 0.0, drag: 2.2, stretch: 2.4, orient: "vel".into(), size_curve: "pop".into(),
+                sim: String::new(), ribbon: false,
             },
             "debris" | "shards" | "rocks" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.22, count: 28,
@@ -128,6 +137,7 @@ impl EmitterDef {
                 intensity: 1.0, blend: "alpha".into(), seed: 67, enabled: true,
                 turbulence: 0.08, vortex: 0.35, bounce: 0.42, parent: None, vfx: None, mesh_kind: Some("shard".into()), light_intensity: 0.0,
                 attractor: None, attract_strength: 0.0, drag: 0.3, stretch: 0.0, orient: "shard".into(), size_curve: "linear".into(),
+                sim: String::new(), ribbon: false,
             },
             "snow" | "dust" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "ring".into(), radius: 2.2, count: 64,
@@ -137,6 +147,7 @@ impl EmitterDef {
                 intensity: 1.2, blend: "alpha".into(), seed: 53, enabled: true,
                 turbulence: 0.65, vortex: 0.3, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 0.0,
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "auto".into(), size_curve: "bell".into(),
+                sim: String::new(), ribbon: false,
             },
             _ => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "cone".into(), radius: 0.18, count: 56,
@@ -146,6 +157,7 @@ impl EmitterDef {
                 intensity: 3.4, blend: "add".into(), seed: 1, enabled: true,
                 turbulence: 0.25, vortex: 0.0, bounce: 0.52, parent: None, vfx: None, mesh_kind: None, light_intensity: 0.8,
                 attractor: None, attract_strength: 0.0, drag: 1.2, stretch: 2.2, orient: "vel".into(), size_curve: "pop".into(),
+                sim: String::new(), ribbon: false,
             },
         };
         if tpl.eq_ignore_ascii_case("vortex") {
@@ -379,6 +391,212 @@ fn solve_parabolic_floor_bounce(
     (floor_y, 0.0)
 }
 
+#[inline]
+fn eval_color_ramp(c1: [f32; 3], c2: [f32; 3], c3: Option<[f32; 3]>, intensity: f32, u: f32) -> [f32; 3] {
+    if let Some(c3v) = c3 {
+        if u < 0.45 {
+            let k = u / 0.45;
+            [
+                lerp_f32(c1[0], c2[0], k) * intensity,
+                lerp_f32(c1[1], c2[1], k) * intensity,
+                lerp_f32(c1[2], c2[2], k) * intensity,
+            ]
+        } else {
+            let k = (u - 0.45) / 0.55;
+            [
+                lerp_f32(c2[0], c3v[0], k) * intensity,
+                lerp_f32(c2[1], c3v[1], k) * intensity,
+                lerp_f32(c2[2], c3v[2], k) * intensity,
+            ]
+        }
+    } else {
+        [
+            lerp_f32(c1[0], c2[0], u) * intensity,
+            lerp_f32(c1[1], c2[1], u) * intensity,
+            lerp_f32(c1[2], c2[2], u) * intensity,
+        ]
+    }
+}
+
+/// Deterministic fixed-dt (1/60s) Velocity-Verlet particle simulation with gravity, drag,
+/// divergence-free 3D curl, vortex swirl, attractor, floor bounce + friction damping,
+/// optional secondary bounce sparks, and trail point capture for ribbon mode.
+#[allow(clippy::too_many_arguments)]
+fn simulate_particle_verlet(
+    em: &EmitterDef,
+    p0: Vec3,
+    v0: Vec3,
+    origin_v: Vec3,
+    up_axis_w: Vec3,
+    attract_target: Vec3,
+    drag_k: f32,
+    attract_k: f32,
+    t_now: f32,
+    age: f32,
+    s2: u32,
+    capture_trail: bool,
+) -> (Vec3, Vec3, Vec<Vec3>, Option<(Vec3, f32, f32)>) {
+    const DT: f32 = 1.0 / 60.0;
+    const FLOOR_Y: f32 = 0.02;
+    let total_steps = (age / DT).floor().min(240.0) as usize;
+    let rem_dt = (age - total_steps as f32 * DT).clamp(0.0, DT);
+    let damp = if em.bounce > 0.02 { em.bounce.clamp(0.0, 0.92) } else { 0.0 };
+    let fric = 0.72 + 0.20 * damp;
+    let t_birth = t_now - age;
+
+    let mut pos = p0;
+    let mut vel = v0;
+    let mut bounce_hit: Option<(Vec3, f32, f32)> = None;
+    let trail_keep = 6usize;
+    let trail_start_step = total_steps.saturating_sub(trail_keep * 2);
+    let mut trail: Vec<Vec3> = if capture_trail { Vec::with_capacity(trail_keep + 1) } else { Vec::new() };
+    if capture_trail && total_steps == 0 {
+        trail.push(pos);
+    }
+
+    let accel = |p: Vec3, v: Vec3, sim_t: f32| -> Vec3 {
+        let mut a = Vec3::new(-v.x * drag_k, em.gravity - v.y * drag_k, -v.z * drag_k);
+        if em.turbulence > 1e-4 {
+            let c = curl_velocity_3d(p.x, p.y, p.z, sim_t, s2);
+            let k = em.turbulence * 3.5;
+            a.x += c[0] * k;
+            a.y += c[1] * k * 0.65;
+            a.z += c[2] * k;
+        }
+        if em.vortex.abs() > 1e-4 {
+            let rel = p - origin_v;
+            let tang = up_axis_w.cross(rel);
+            let t_len = tang.len();
+            if t_len > 1e-4 {
+                let swirl = tang * (em.vortex / t_len.max(0.25));
+                a = a + swirl;
+            }
+        }
+        if attract_k > 0.01 {
+            let to_att = attract_target - p;
+            a = a + to_att * (attract_k * 2.5);
+        }
+        a
+    };
+
+    let mut elapsed = 0.0f32;
+    let mut cur_a = accel(pos, vel, t_birth);
+    for step in 0..=total_steps {
+        let step_dt = if step < total_steps { DT } else { rem_dt };
+        if step_dt <= 1e-6 {
+            continue;
+        }
+        let v_half = vel + cur_a * (0.5 * step_dt);
+        let mut p_next = pos + v_half * step_dt;
+        elapsed += step_dt;
+        let sim_t = t_birth + elapsed;
+        let next_a = accel(p_next, v_half, sim_t);
+        let mut v_next = v_half + next_a * (0.5 * step_dt);
+
+        if p_next.y < FLOOR_Y {
+            p_next.y = FLOOR_Y;
+            if v_next.y < 0.0 {
+                let impact_spd = -v_next.y;
+                if bounce_hit.is_none() && damp > 0.05 && impact_spd > 0.8 {
+                    bounce_hit = Some((p_next, impact_spd, elapsed));
+                }
+                v_next.y = impact_spd * damp;
+                v_next.x *= fric;
+                v_next.z *= fric;
+            }
+        }
+        pos = p_next;
+        vel = v_next;
+        cur_a = next_a;
+        if capture_trail && step >= trail_start_step && ((step - trail_start_step) % 2 == 0 || step == total_steps) {
+            trail.push(pos);
+        }
+    }
+    if capture_trail && trail.last().map(|&lp| (lp - pos).len_sq() > 1e-6).unwrap_or(true) {
+        trail.push(pos);
+    }
+    (pos, vel, trail, bounce_hit)
+}
+
+#[inline]
+fn push_ribbon_segments(
+    out: &mut Vec<ParticleSample>,
+    trail: &[Vec3],
+    base_size: f32,
+    base_alpha: f32,
+    rgb_lin: [f32; 3],
+    additive: bool,
+    rot: f32,
+    age_u: f32,
+) {
+    if trail.len() < 2 {
+        return;
+    }
+    let segs = trail.len() - 1;
+    for k in 0..segs {
+        let p0 = trail[k];
+        let p1 = trail[k + 1];
+        let d = p1 - p0;
+        let seg_len = d.len();
+        if seg_len < 1e-4 {
+            continue;
+        }
+        let frac = (k + 1) as f32 / segs as f32; // 0 = oldest tail, 1 = head
+        let mid = (p0 + p1) * 0.5;
+        let seg_sz = (base_size * (0.35 + 0.65 * frac)).max(0.004);
+        let seg_a = (base_alpha * (0.20 + 0.80 * frac)).clamp(0.0, 1.0);
+        let seg_stretch = (seg_len / seg_sz).clamp(1.0, 8.0);
+        out.push(ParticleSample {
+            pos: mid.to_arr(),
+            vel: (d / seg_len * seg_len.max(0.5)).to_arr(),
+            size: seg_sz,
+            rgb_lin,
+            alpha: seg_a,
+            additive,
+            style: 0, // velocity-aligned streak quad bridging p0 -> p1
+            rot,
+            age_u,
+            stretch: seg_stretch,
+        });
+    }
+}
+
+/// Build a continuous triangle-strip `Mesh` connecting velocity-aligned ribbon trails for all particles.
+#[allow(dead_code)]
+pub fn build_particle_ribbon_mesh(
+    em: &EmitterDef,
+    t: f32,
+    origin: [f32; 3],
+    rot_quat: [f32; 4],
+) -> crate::mesh::Mesh {
+    let mut m = crate::mesh::Mesh::new();
+    let samples = evaluate_emitter_with_basis(em, t, origin, rot_quat);
+    for s in &samples {
+        let p = Vec3::from_arr(s.pos);
+        let v = Vec3::from_arr(s.vel);
+        let dir = if v.len_sq() > 1e-8 { v.norm() } else { Vec3::new(0.0, 1.0, 0.0) };
+        let up_ref = if dir.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let side = dir.cross(up_ref).norm();
+        let nrm = side.cross(dir).norm();
+        let hl = s.size * s.stretch * 0.5;
+        let hw = s.size * 0.5;
+        let p0 = p - dir * hl;
+        let p1 = p + dir * hl;
+        let b = m.positions.len() as u32;
+        let vc = [s.rgb_lin[0], s.rgb_lin[1], s.rgb_lin[2], s.alpha];
+        m.push_vert(p0 - side * hw, nrm, crate::math::Vec2::new(0.0, 0.0));
+        m.colors.push(vc);
+        m.push_vert(p0 + side * hw, nrm, crate::math::Vec2::new(0.0, 1.0));
+        m.colors.push(vc);
+        m.push_vert(p1 + side * hw, nrm, crate::math::Vec2::new(1.0, 1.0));
+        m.colors.push(vc);
+        m.push_vert(p1 - side * hw, nrm, crate::math::Vec2::new(1.0, 0.0));
+        m.colors.push(vc);
+        m.push_quad(b, b + 1, b + 2, b + 3);
+    }
+    m
+}
+
 // Deterministic physics evaluation at time `t` (exact parity between CPU renderer and WebGL2!)
 #[allow(dead_code)]
 pub fn evaluate_emitter(em: &EmitterDef, t: f32) -> Vec<ParticleSample> {
@@ -418,9 +636,18 @@ pub fn evaluate_emitter_with_basis(
     let style = resolve_particle_style(&em.orient, additive, em.gravity, &em.shape);
     let stretch = if em.stretch > 0.05 { em.stretch.clamp(0.4, 6.0) } else { 2.4 };
     let has_rot = rot_quat[0].abs() > 1e-5 || rot_quat[1].abs() > 1e-5 || rot_quat[2].abs() > 1e-5;
+    let is_stepped = em.sim.eq_ignore_ascii_case("stepped");
+    let origin_v = Vec3::from_arr(origin);
+    let attract_v = Vec3::from_arr(attract_target);
+    let up_axis_w = if has_rot {
+        quat_rotate_vec3(rot_quat, Vec3::new(0.0, 1.0, 0.0)).norm()
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
     let spread = em.spread_deg.to_radians().clamp(0.0, std::f32::consts::PI);
     let cos_min = spread.cos();
-    let mut out = Vec::with_capacity(n as usize);
+    let cap = if em.ribbon { (n as usize) * 5 } else { n as usize };
+    let mut out = Vec::with_capacity(cap);
 
     for i in 0..n {
         let base_seed = em.seed.wrapping_mul(977).wrapping_add(i.wrapping_mul(131));
@@ -473,129 +700,196 @@ pub fn evaluate_emitter_with_basis(
         let vy_l = cos_t * spd;
         let vz_l = sin_t * ang.sin() * spd;
 
-        // Exponential air drag integration: integral of e^(-k*t) = (1 - e^(-k*t)) / k
-        let (drag_t, vel_decay) = if drag_k > 0.02 {
-            let decay = (-drag_k * age).exp();
-            ((1.0 - decay) / drag_k, decay)
-        } else {
-            (age, 1.0)
-        };
-
-        let mut rx = sx + vx_l * drag_t;
-        let ry = sy + vy_l * drag_t;
-        let mut rz = sz + vz_l * drag_t;
-        let mut v_cur_l = Vec3::new(vx_l * vel_decay, vy_l * vel_decay, vz_l * vel_decay);
-
-        // Vortex orbital spin around emitter local Y axis
-        if em.vortex.abs() > 1e-4 {
-            let theta = em.vortex * age;
-            let (st, ct) = theta.sin_cos();
-            let nx = rx * ct - rz * st;
-            let nz = rx * st + rz * ct;
-            rx = nx;
-            rz = nz;
-            let nvx = v_cur_l.x * ct - v_cur_l.z * st - em.vortex * rz;
-            let nvz = v_cur_l.x * st + v_cur_l.z * ct + em.vortex * rx;
-            v_cur_l.x = nvx;
-            v_cur_l.z = nvz;
-        }
-
-        // Rotate emitter-local spawn/displacement and velocity into world space
-        let (disp_w, vel_w, y0_world, vy0_world) = if has_rot {
-            let d = quat_rotate_vec3(rot_quat, Vec3::new(rx, ry, rz));
-            let v = quat_rotate_vec3(rot_quat, v_cur_l);
-            let s_w = quat_rotate_vec3(rot_quat, Vec3::new(sx, sy, sz));
-            let v0_w = quat_rotate_vec3(rot_quat, Vec3::new(vx_l, vy_l, vz_l));
-            (d, v, origin[1] + s_w.y, v0_w.y)
-        } else {
-            (Vec3::new(rx, ry, rz), v_cur_l, origin[1] + sy, vy_l)
-        };
-
-        let mut px = origin[0] + disp_w.x;
-        let mut py = origin[1] + disp_w.y + 0.5 * em.gravity * age * age;
-        let mut pz = origin[2] + disp_w.z;
-        let mut vx_cur = vel_w.x;
-        let mut vy_cur = vel_w.y + em.gravity * age;
-        let mut vz_cur = vel_w.z;
-
-        // Point attractor / inward suction pull (Gojo charge orbs, blackholes, spirit gathers!)
-        if attract_k > 0.01 {
-            let pull_frac = 1.0 - (-attract_k * u * u * 1.4).exp();
-            let dx = attract_target[0] - px;
-            let dy = attract_target[1] - py;
-            let dz = attract_target[2] - pz;
-            px += dx * pull_frac;
-            py += dy * pull_frac;
-            pz += dz * pull_frac;
-            vx_cur += dx * attract_k * 0.85;
-            vy_cur += dy * attract_k * 0.85;
-            vz_cur += dz * attract_k * 0.85;
-        }
-
-        // True parabolic gravity floor bounce reflection at y = 0.02 with restitution damping
-        const FLOOR_Y: f32 = 0.02;
-        if py < FLOOR_Y {
-            if em.bounce > 0.02 && em.gravity < -0.1 && attract_k <= 0.01 {
-                let damp = em.bounce.clamp(0.0, 0.92);
-                let (by, bvy) = solve_parabolic_floor_bounce(y0_world, vy0_world, drag_k, em.gravity, age, FLOOR_Y, damp);
-                py = by;
-                vy_cur = bvy;
-            } else if em.bounce > 0.02 && vy_cur < 0.0 {
-                let damp = em.bounce.clamp(0.0, 0.92);
-                py = FLOOR_Y;
-                vy_cur = -vy_cur * damp;
-            } else {
-                py = FLOOR_Y;
-                vy_cur = vy_cur.max(0.0);
-            }
-        }
-
-        // True finite-difference divergence-free 3D curl turbulence applied to velocity & position
-        if em.turbulence > 1e-4 {
-            let c = curl_velocity_3d(px, py, pz, t, s2);
-            let k = em.turbulence * (0.25 + 0.75 * u);
-            vx_cur += c[0] * em.turbulence;
-            vy_cur += c[1] * em.turbulence * 0.65;
-            vz_cur += c[2] * em.turbulence;
-            px += c[0] * k;
-            py = (py + c[1] * k * 0.65).max(FLOOR_Y);
-            pz += c[2] * k;
-        }
-
         let fin = (u / 0.10).clamp(0.0, 1.0);
         let fout = ((1.0 - u) / 0.30).clamp(0.0, 1.0);
         let alpha = (fin * fout * (0.75 + 0.25 * r4)).clamp(0.0, 1.0);
         let size = eval_parsed_size_curve(&parsed_curve, em.size_start, em.size_end, u);
-        let rgb_lin = if let Some(c3v) = c3 {
-            if u < 0.45 {
-                let k = u / 0.45;
-                [lerp_f32(c1[0], c2[0], k) * em.intensity, lerp_f32(c1[1], c2[1], k) * em.intensity, lerp_f32(c1[2], c2[2], k) * em.intensity]
-            } else {
-                let k = (u - 0.45) / 0.55;
-                [lerp_f32(c2[0], c3v[0], k) * em.intensity, lerp_f32(c2[1], c3v[1], k) * em.intensity, lerp_f32(c2[2], c3v[2], k) * em.intensity]
-            }
-        } else {
-            [
-                lerp_f32(c1[0], c2[0], u) * em.intensity,
-                lerp_f32(c1[1], c2[1], u) * em.intensity,
-                lerp_f32(c1[2], c2[2], u) * em.intensity,
-            ]
-        };
-
+        let rgb_lin = eval_color_ramp(c1, c2, c3, em.intensity, u);
         let rot = ang + age * (1.4 + r4 * 2.2);
 
-        out.push(ParticleSample {
-            pos: [px, py, pz],
-            vel: [vx_cur, vy_cur, vz_cur],
-            size,
-            rgb_lin,
-            alpha,
-            additive,
-            style,
-            rot,
-            age_u: u,
-            stretch,
-        });
+        if is_stepped {
+            let s_local = Vec3::new(sx, sy, sz);
+            let v_local = Vec3::new(vx_l, vy_l, vz_l);
+            let p0 = origin_v + if has_rot { quat_rotate_vec3(rot_quat, s_local) } else { s_local };
+            let v0 = if has_rot { quat_rotate_vec3(rot_quat, v_local) } else { v_local };
+            let (p_end, v_end, trail, bounce_hit) = simulate_particle_verlet(
+                em,
+                p0,
+                v0,
+                origin_v,
+                up_axis_w,
+                attract_v,
+                drag_k,
+                attract_k,
+                t,
+                age,
+                s2,
+                em.ribbon,
+            );
+            if em.ribbon && trail.len() >= 2 {
+                push_ribbon_segments(&mut out, &trail, size, alpha, rgb_lin, additive, rot, u);
+            } else {
+                out.push(ParticleSample {
+                    pos: p_end.to_arr(),
+                    vel: v_end.to_arr(),
+                    size,
+                    rgb_lin,
+                    alpha,
+                    additive,
+                    style,
+                    rot,
+                    age_u: u,
+                    stretch,
+                });
+            }
+            // Optional secondary bounce sparks on hard floor impacts (every 2nd particle to stay lean)
+            if let Some((b_pos, impact_spd, b_age)) = bounce_hit {
+                if (i & 1) == 0 && em.bounce > 0.15 && em.mesh_kind.is_none() {
+                    let spark_age = age - b_age;
+                    let spark_life = 0.24f32;
+                    if spark_age > 0.002 && spark_age < spark_life {
+                        let su = spark_age / spark_life;
+                        let sa = ((1.0 - su) * 0.85).clamp(0.0, 1.0);
+                        let spark_rgb = [c1[0] * em.intensity * 1.15, c1[1] * em.intensity * 1.15, c1[2] * em.intensity * 1.15];
+                        for spk in 0..2u32 {
+                            let s_ang = hash_u32(s2.wrapping_add(503 + spk * 37)) * std::f32::consts::TAU;
+                            let h_spd = impact_spd * (0.25 + 0.35 * hash_u32(s2.wrapping_add(521 + spk * 19)));
+                            let v_up = impact_spd * (0.30 + 0.25 * hash_u32(s2.wrapping_add(541 + spk * 23)));
+                            let sp_x = b_pos.x + s_ang.cos() * h_spd * spark_age;
+                            let sp_z = b_pos.z + s_ang.sin() * h_spd * spark_age;
+                            let sp_y = (0.02 + v_up * spark_age + 0.5 * em.gravity * spark_age * spark_age).max(0.02);
+                            out.push(ParticleSample {
+                                pos: [sp_x, sp_y, sp_z],
+                                vel: [s_ang.cos() * h_spd, v_up + em.gravity * spark_age, s_ang.sin() * h_spd],
+                                size: (size * 0.42 * (1.0 - su * 0.65)).max(0.005),
+                                rgb_lin: spark_rgb,
+                                alpha: sa,
+                                additive: true,
+                                style: 0,
+                                rot: s_ang,
+                                age_u: su,
+                                stretch: 3.2,
+                            });
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Closed-form analytical evaluation helper (reused for ribbon trail history when `ribbon == true`)
+        let eval_analytical = |eval_age: f32, eval_t: f32| -> (Vec3, Vec3) {
+            let eu = (eval_age / em.lifetime).clamp(0.0, 1.0);
+            let (drag_t, vel_decay) = if drag_k > 0.02 {
+                let decay = (-drag_k * eval_age).exp();
+                ((1.0 - decay) / drag_k, decay)
+            } else {
+                (eval_age, 1.0)
+            };
+
+            let mut rx = sx + vx_l * drag_t;
+            let ry = sy + vy_l * drag_t;
+            let mut rz = sz + vz_l * drag_t;
+            let mut v_cur_l = Vec3::new(vx_l * vel_decay, vy_l * vel_decay, vz_l * vel_decay);
+
+            if em.vortex.abs() > 1e-4 {
+                let theta = em.vortex * eval_age;
+                let (st, ct) = theta.sin_cos();
+                let nx = rx * ct - rz * st;
+                let nz = rx * st + rz * ct;
+                rx = nx;
+                rz = nz;
+                let nvx = v_cur_l.x * ct - v_cur_l.z * st - em.vortex * rz;
+                let nvz = v_cur_l.x * st + v_cur_l.z * ct + em.vortex * rx;
+                v_cur_l.x = nvx;
+                v_cur_l.z = nvz;
+            }
+
+            let (disp_w, vel_w, y0_world, vy0_world) = if has_rot {
+                let d = quat_rotate_vec3(rot_quat, Vec3::new(rx, ry, rz));
+                let v = quat_rotate_vec3(rot_quat, v_cur_l);
+                let s_w = quat_rotate_vec3(rot_quat, Vec3::new(sx, sy, sz));
+                let v0_w = quat_rotate_vec3(rot_quat, Vec3::new(vx_l, vy_l, vz_l));
+                (d, v, origin[1] + s_w.y, v0_w.y)
+            } else {
+                (Vec3::new(rx, ry, rz), v_cur_l, origin[1] + sy, vy_l)
+            };
+
+            let mut px = origin[0] + disp_w.x;
+            let mut py = origin[1] + disp_w.y + 0.5 * em.gravity * eval_age * eval_age;
+            let mut pz = origin[2] + disp_w.z;
+            let mut vx_cur = vel_w.x;
+            let mut vy_cur = vel_w.y + em.gravity * eval_age;
+            let mut vz_cur = vel_w.z;
+
+            if attract_k > 0.01 {
+                let pull_frac = 1.0 - (-attract_k * eu * eu * 1.4).exp();
+                let dx = attract_target[0] - px;
+                let dy = attract_target[1] - py;
+                let dz = attract_target[2] - pz;
+                px += dx * pull_frac;
+                py += dy * pull_frac;
+                pz += dz * pull_frac;
+                vx_cur += dx * attract_k * 0.85;
+                vy_cur += dy * attract_k * 0.85;
+                vz_cur += dz * attract_k * 0.85;
+            }
+
+            const FLOOR_Y: f32 = 0.02;
+            if py < FLOOR_Y {
+                if em.bounce > 0.02 && em.gravity < -0.1 && attract_k <= 0.01 {
+                    let damp = em.bounce.clamp(0.0, 0.92);
+                    let (by, bvy) = solve_parabolic_floor_bounce(y0_world, vy0_world, drag_k, em.gravity, eval_age, FLOOR_Y, damp);
+                    py = by;
+                    vy_cur = bvy;
+                } else if em.bounce > 0.02 && vy_cur < 0.0 {
+                    let damp = em.bounce.clamp(0.0, 0.92);
+                    py = FLOOR_Y;
+                    vy_cur = -vy_cur * damp;
+                } else {
+                    py = FLOOR_Y;
+                    vy_cur = vy_cur.max(0.0);
+                }
+            }
+
+            if em.turbulence > 1e-4 {
+                let c = curl_velocity_3d(px, py, pz, eval_t, s2);
+                let k = em.turbulence * (0.25 + 0.75 * eu);
+                vx_cur += c[0] * em.turbulence;
+                vy_cur += c[1] * em.turbulence * 0.65;
+                vz_cur += c[2] * em.turbulence;
+                px += c[0] * k;
+                py = (py + c[1] * k * 0.65).max(FLOOR_Y);
+                pz += c[2] * k;
+            }
+            (Vec3::new(px, py, pz), Vec3::new(vx_cur, vy_cur, vz_cur))
+        };
+
+        if em.ribbon {
+            let trail_dt = (em.lifetime * 0.055).clamp(0.015, 0.06);
+            let mut trail = Vec::with_capacity(6);
+            for k in (0..=5usize).rev() {
+                let back = k as f32 * trail_dt;
+                let ta = (age - back).max(0.0);
+                let (tp, _) = eval_analytical(ta, (t - (age - ta)).max(0.0));
+                trail.push(tp);
+            }
+            push_ribbon_segments(&mut out, &trail, size, alpha, rgb_lin, additive, rot, u);
+        } else {
+            let (p_cur, v_cur) = eval_analytical(age, t);
+            out.push(ParticleSample {
+                pos: p_cur.to_arr(),
+                vel: v_cur.to_arr(),
+                size,
+                rgb_lin,
+                alpha,
+                additive,
+                style,
+                rot,
+                age_u: u,
+                stretch,
+            });
+        }
     }
     out
 }

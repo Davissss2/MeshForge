@@ -2,9 +2,12 @@
 
 mod archetypes;
 mod ik;
+mod voxel_skin;
 
 #[allow(unused_imports)]
 pub use ik::{solve_two_bone_ik, solve_two_bone_ik_pole};
+#[allow(unused_imports)]
+pub use voxel_skin::{compute_voxel_heat_skin_weights, compute_voxel_heat_skin_weights_world};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

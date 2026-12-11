@@ -7,6 +7,7 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 use crate::textures::hex_to_rgb_f32;
+use super::font::strip_rich_markup;
 use super::types::{UiGridSpec, UiLayer};
 
 fn gd_esc(s: &str) -> String {
@@ -297,7 +298,7 @@ pub(super) fn build_godot_ui_tscn(
                 };
                 nodes.push_str(&format!(
                     "[node name=\"{lname}\" type=\"Button\" parent=\"{parent_path}\"]\n{anc}{clip_prop}{font_prop}theme_override_styles/normal = SubResource(\"{sb}\")\ntext = \"{}\"\n\n",
-                    gd_esc(&l.text)
+                    gd_esc(&strip_rich_markup(&l.text))
                 ));
             }
             "bar" => nodes.push_str(&format!(
@@ -308,12 +309,12 @@ pub(super) fn build_godot_ui_tscn(
                 let sb = push_gd_stylebox(&mut sub_res, &mut sbid, bg, brd, l.radius_px, l.stroke_px, l.opacity, false);
                 nodes.push_str(&format!(
                     "[node name=\"{lname}\" type=\"LineEdit\" parent=\"{parent_path}\"]\n{anc}{clip_prop}{font_prop}theme_override_styles/normal = SubResource(\"{sb}\")\ntext = \"{}\"\nplaceholder_text = \"{}\"\n\n",
-                    gd_esc(&l.text), gd_esc(&l.extra)
+                    gd_esc(&strip_rich_markup(&l.text)), gd_esc(&l.extra)
                 ));
             }
             "toggle" => nodes.push_str(&format!(
                 "[node name=\"{lname}\" type=\"CheckButton\" parent=\"{parent_path}\"]\n{anc}{clip_prop}{font_prop}button_pressed = {}\ntext = \"{}\"\n\n",
-                if l.value >= 0.5 { "true" } else { "false" }, gd_esc(&l.text)
+                if l.value >= 0.5 { "true" } else { "false" }, gd_esc(&strip_rich_markup(&l.text))
             )),
             "slider" => nodes.push_str(&format!(
                 "[node name=\"{lname}\" type=\"HSlider\" parent=\"{parent_path}\"]\n{anc}{clip_prop}max_value = 100.0\nvalue = {:.1}\n\n",
@@ -321,7 +322,7 @@ pub(super) fn build_godot_ui_tscn(
             )),
             "text" | "badge" => nodes.push_str(&format!(
                 "[node name=\"{lname}\" type=\"Label\" parent=\"{parent_path}\"]\n{anc}{clip_prop}{font_prop}text = \"{}\"\n\n",
-                gd_esc(&l.text)
+                gd_esc(&strip_rich_markup(&l.text))
             )),
             "icon3d" | "image" => {
                 if let Some(&tid) = layer_tex.get(&idx) {
@@ -393,12 +394,13 @@ fn emit_unity_node(
         "slider" => "ui:Slider",
         _ => "ui:VisualElement",
     };
+    let plain_txt = strip_rich_markup(&l.text);
     let extra = match l.kind.as_str() {
-        "button" | "text" | "badge" => format!(" text=\"{}\"", xml_esc(&l.text)),
-        "bar" => format!(" title=\"{}\" value=\"{:.1}\" high-value=\"100\"", xml_esc(&l.text), l.value * 100.0),
-        "input" => format!(" value=\"{}\"", xml_esc(&l.text)),
-        "toggle" => format!(" label=\"{}\" value=\"{}\"", xml_esc(&l.text), if l.value >= 0.5 { "true" } else { "false" }),
-        "slider" => format!(" label=\"{}\" value=\"{:.1}\" high-value=\"100\"", xml_esc(&l.text), l.value * 100.0),
+        "button" | "text" | "badge" => format!(" text=\"{}\"", xml_esc(&plain_txt)),
+        "bar" => format!(" title=\"{}\" value=\"{:.1}\" high-value=\"100\"", xml_esc(&plain_txt), l.value * 100.0),
+        "input" => format!(" value=\"{}\"", xml_esc(&plain_txt)),
+        "toggle" => format!(" label=\"{}\" value=\"{}\"", xml_esc(&plain_txt), if l.value >= 0.5 { "true" } else { "false" }),
+        "slider" => format!(" label=\"{}\" value=\"{:.1}\" high-value=\"100\"", xml_esc(&plain_txt), l.value * 100.0),
         _ => String::new(),
     };
     let bg = if l.bg_top.is_empty() { &spec.theme.card_bg_top } else { &l.bg_top };
@@ -544,7 +546,7 @@ pub(super) fn build_ue5_umg_export(
                 (l.x + l.w) as f32 / sheet_w.max(1) as f32,
                 (l.y + l.h) as f32 / sheet_h.max(1) as f32
             ],
-            "text": l.text,
+            "text": strip_rich_markup(&l.text),
             "bg": if l.bg_top.is_empty() { &spec.theme.card_bg_top } else { &l.bg_top },
             "bg_bot": if l.bg_bot.is_empty() { &spec.theme.card_bg_bot } else { &l.bg_bot },
             "border": if l.border.is_empty() { &spec.theme.card_border } else { &l.border },

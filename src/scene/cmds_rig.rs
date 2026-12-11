@@ -484,14 +484,22 @@ impl SceneEngine {
     }
 
     pub(super) fn cmd_bind(&mut self, args: &[String]) -> Result<(), String> {
-        let target = args.first().ok_or("usage: bind <objId|all> <rigId> [smooth=2.8]")?;
+        let target = args.first().ok_or("usage: bind <objId|all> <rigId> [smooth=2.8] [method=voxel_heat res=48]")?;
         let rig_id = args.get(1).ok_or("missing rig id")?;
         let mut smooth = None;
+        let mut method = String::new();
+        let mut vox_res = 48usize;
         for tok in args.get(2..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
-                if k == "smooth" || k == "s" { smooth = v.parse::<f32>().ok(); }
+                match k.to_lowercase().as_str() {
+                    "smooth" | "s" => smooth = v.parse::<f32>().ok(),
+                    "method" | "m" | "mode" => method = v.to_lowercase(),
+                    "res" | "grid" => vox_res = v.parse::<usize>().unwrap_or(48).clamp(16, 96),
+                    _ => {}
+                }
             }
         }
+        let use_voxel_heat = matches!(method.as_str(), "voxel_heat" | "voxel" | "heat" | "geodesic");
         let ids: Vec<String> = if target == "all" {
             self.state.objects.iter().filter(|o| o.rig_attach.is_none()).map(|o| o.id.clone()).collect()
         } else {
@@ -502,9 +510,16 @@ impl SceneEngine {
         };
         let rig = self.state.rigs.get_mut(rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
         if let Some(sp) = smooth { rig.smooth_power = sp.clamp(1.2, 8.0); }
+        for oid in &ids {
+            if !rig.bindings.contains(oid) {
+                rig.bindings.push(oid.clone());
+            }
+        }
         for oid in ids {
-            if !rig.bindings.contains(&oid) {
-                rig.bindings.push(oid);
+            if use_voxel_heat {
+                self.state.voxel_heat_binds.insert(oid, vox_res);
+            } else {
+                self.state.voxel_heat_binds.remove(&oid);
             }
         }
         Ok(())
@@ -772,6 +787,9 @@ impl SceneEngine {
                     "vfx" | "tex" => em.vfx = if v == "none" || v == "-" { None } else { Some(v.to_string()) },
                     "mesh" | "debris" => em.mesh_kind = if v == "none" || v == "-" { None } else { Some(v.to_lowercase()) },
                     "light" | "li" => em.light_intensity = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 8.0),
+                    "rot" | "r" => em.rot = parse_vec3(v),
+                    "sim" => em.sim = v.to_lowercase(),
+                    "ribbon" => em.ribbon = v != "0" && !v.eq_ignore_ascii_case("false"),
                     _ => {}
                 }
             }

@@ -4,7 +4,7 @@ use super::env::{
     sample_tap_r, sample_tap_rgb, smoothstep, srgb_to_lin, RenderEnv,
 };
 use super::shadow::ShadowMap;
-use super::{PreparedMat, PreparedTri, RenderFog, RenderLight};
+use super::{AovMode, PreparedMat, PreparedTri, RenderFog, RenderLight};
 
 pub(super) struct StripShadeCtx<'a> {
     pub w: usize,
@@ -14,6 +14,11 @@ pub(super) struct StripShadeCtx<'a> {
     pub inv_h_f: f32,
     pub aspect: f32,
     pub tan_half_fov: f32,
+    pub ortho: bool,
+    pub ortho_half_h: f32,
+    pub aov: AovMode,
+    pub depth_near: f32,
+    pub depth_far: f32,
     pub eye: Vec3,
     pub cam_fwd: Vec3,
     pub cam_right: Vec3,
@@ -34,7 +39,7 @@ pub(super) struct StripShadeCtx<'a> {
     pub sm: &'a ShadowMap,
 }
 
-#[inline]
+#[inline(always)]
 fn apply_height_fog(col: [f32; 3], dist: f32, wy: f32, fog: RenderFog) -> [f32; 3] {
     let h_att = (-wy.max(0.0) / fog.height).exp();
     let f = (1.0 - (-dist * fog.density * (0.35 + 0.65 * h_att)).exp()).clamp(0.0, 0.92);
@@ -45,7 +50,7 @@ fn apply_height_fog(col: [f32; 3], dist: f32, wy: f32, fog: RenderFog) -> [f32; 
     ]
 }
 
-#[inline]
+#[inline(always)]
 fn eval_light_vec(l: &RenderLight, wp: Vec3) -> (Vec3, f32) {
     match l.kind {
         0 => (l.pos, l.intensity),
@@ -76,11 +81,25 @@ fn eval_light_vec(l: &RenderLight, wp: Vec3) -> (Vec3, f32) {
     }
 }
 
+#[inline(always)]
+fn overdraw_heatmap(cnt: u16) -> [f32; 3] {
+    match cnt {
+        0 => [0.0, 0.0, 0.0],
+        1 => [0.06, 0.18, 0.58],
+        2 => [0.05, 0.68, 0.78],
+        3 => [0.14, 0.82, 0.28],
+        4 => [0.95, 0.85, 0.12],
+        5 => [0.98, 0.36, 0.08],
+        _ => [0.96, 0.08, 0.52],
+    }
+}
+
 pub(super) fn shade_opaque_strip(
     ctx: &StripShadeCtx<'_>,
     tri_ids: &[u32],
     bary0: &[f32],
     bary1: &[f32],
+    overdraw: &[u16],
     hdr_chunk: &mut [[f32; 3]],
     em_chunk: &mut [[f32; 3]],
     z_chunk: &mut [f32],
@@ -93,13 +112,16 @@ pub(super) fn shade_opaque_strip(
     let inv_h_f = ctx.inv_h_f;
     let aspect = ctx.aspect;
     let tan_half_fov = ctx.tan_half_fov;
+    let ortho = ctx.ortho;
+    let ortho_half_h = ctx.ortho_half_h;
+    let aov = ctx.aov;
     let eye = ctx.eye;
     let cam_fwd = ctx.cam_fwd;
     let cam_right = ctx.cam_right;
     let cam_up = ctx.cam_up;
     let vp = ctx.vp;
     let key_dir = ctx.key_dir;
-    let show_studio_floor = ctx.show_studio_floor;
+    let show_studio_floor = ctx.show_studio_floor && aov == AovMode::Beauty;
     let floor_y = ctx.floor_y;
     let scenter = ctx.scenter;
     let srad = ctx.srad;
@@ -108,7 +130,7 @@ pub(super) fn shade_opaque_strip(
     let tris_ref = ctx.tris;
     let mats_ref = ctx.mats;
     let lights_ref = ctx.lights;
-    let fog_opt = ctx.fog;
+    let fog_opt = if aov == AovMode::Beauty { ctx.fog } else { None };
     let env_ref = ctx.env;
     let sm_ref = ctx.sm;
 
@@ -118,21 +140,47 @@ pub(super) fn shade_opaque_strip(
         let row_off = ly * w;
         for px in 0..w {
             let lidx = row_off + px;
+            if aov == AovMode::Overdraw {
+                let c = overdraw.get(lidx).copied().unwrap_or(0);
+                hdr_chunk[lidx] = overdraw_heatmap(c);
+                fl_chunk[lidx] = if c > 0 { 3 } else { 1 };
+                continue;
+            }
             let ti = tri_ids[lidx];
             if ti == u32::MAX {
+                if aov != AovMode::Beauty {
+                    hdr_chunk[lidx] = match aov {
+                        AovMode::Normal => [0.5, 0.5, 1.0],
+                        AovMode::Depth => [0.0, 0.0, 0.0],
+                        AovMode::Clay | AovMode::Wireframe => [0.08, 0.085, 0.10],
+                        _ => [0.05, 0.055, 0.07],
+                    };
+                    fl_chunk[lidx] = if matches!(aov, AovMode::Clay) { 0 } else { 1 };
+                    continue;
+                }
                 // Backdrop + Reflective Shadow-Catcher Floor (never wasted under opaque geometry!)
                 let ndc_x = 2.0 * (px as f32 + 0.5) * inv_w_f - 1.0;
-                let ray_dir = (cam_fwd + cam_right * (ndc_x * aspect * tan_half_fov) + cam_up * (ndc_y * tan_half_fov)).norm();
+                let (ray_orig, ray_dir) = if ortho {
+                    (
+                        eye + cam_right * (ndc_x * aspect * ortho_half_h) + cam_up * (ndc_y * ortho_half_h),
+                        cam_fwd,
+                    )
+                } else {
+                    (
+                        eye,
+                        (cam_fwd + cam_right * (ndc_x * aspect * tan_half_fov) + cam_up * (ndc_y * tan_half_fov)).norm(),
+                    )
+                };
                 let (bg, sky_em) = sample_backdrop_with_em(ray_dir, env_ref);
                 let mut col = bg;
                 if sky_em[0] > 0.001 || sky_em[1] > 0.001 || sky_em[2] > 0.001 {
                     em_chunk[lidx] = sky_em;
                 }
 
-                if show_studio_floor && ray_dir.y < -0.002 && eye.y > floor_y {
-                    let t_hit = (floor_y - eye.y) / ray_dir.y;
+                if show_studio_floor && ray_dir.y < -0.002 && ray_orig.y > floor_y {
+                    let t_hit = (floor_y - ray_orig.y) / ray_dir.y;
                     if t_hit > 0.05 && t_hit < 80.0 {
-                        let hp = eye + ray_dir * t_hit;
+                        let hp = ray_orig + ray_dir * t_hit;
                         let dx = hp.x - scenter.x;
                         let dz = hp.z - scenter.z;
                         let d2 = dx * dx + dz * dz;
@@ -357,7 +405,99 @@ pub(super) fn shade_opaque_strip(
                 }
             }
 
-            let view_dir = (eye - wp).norm();
+            let view_dir = if ortho { -cam_fwd } else { (eye - wp).norm() };
+            if aov != AovMode::Beauty {
+                let mut nv = n;
+                if nv.dot(view_dir) < 0.0 { nv = -nv; }
+                match aov {
+                    AovMode::Normal => {
+                        hdr_chunk[lidx] = [nv.x * 0.5 + 0.5, nv.y * 0.5 + 0.5, nv.z * 0.5 + 0.5];
+                        fl_chunk[lidx] = 3;
+                        continue;
+                    }
+                    AovMode::Depth => {
+                        let cam_z = (wp - eye).dot(cam_fwd);
+                        let span = (ctx.depth_far - ctx.depth_near).max(0.2);
+                        let d = 1.0 - ((cam_z - ctx.depth_near) / span).clamp(0.0, 1.0);
+                        hdr_chunk[lidx] = [d, d, d];
+                        fl_chunk[lidx] = 3;
+                        continue;
+                    }
+                    AovMode::UvChecker => {
+                        let u_raw = tri.uv[0][0] * b0 + tri.uv[1][0] * b1 + tri.uv[2][0] * b2;
+                        let v_raw = tri.uv[0][1] * b0 + tri.uv[1][1] * b1 + tri.uv[2][1] * b2;
+                        let cu = (u_raw * 16.0).floor() as i32;
+                        let cv = (v_raw * 16.0).floor() as i32;
+                        let chk = ((cu + cv) & 1) == 0;
+                        let fu = (u_raw * 4.0).fract().abs();
+                        let fv = (v_raw * 4.0).fract().abs();
+                        let grid = fu.min(1.0 - fu) < 0.04 || fv.min(1.0 - fv) < 0.04;
+                        let shade_k = 0.72 + 0.28 * nv.dot(key_dir).max(0.0);
+                        let mut c = if chk {
+                            [0.82 * u_raw.fract().abs().max(0.25), 0.78, 0.85 * (1.0 - v_raw.fract().abs()).max(0.25)]
+                        } else {
+                            [0.14, 0.16, 0.22]
+                        };
+                        if grid {
+                            c = [0.98, 0.62, 0.12];
+                        }
+                        hdr_chunk[lidx] = [c[0] * shade_k, c[1] * shade_k, c[2] * shade_k];
+                        fl_chunk[lidx] = 3;
+                        continue;
+                    }
+                    AovMode::Albedo => {
+                        hdr_chunk[lidx] = [albedo[0].clamp(0.0, 1.0), albedo[1].clamp(0.0, 1.0), albedo[2].clamp(0.0, 1.0)];
+                        fl_chunk[lidx] = 3;
+                        continue;
+                    }
+                    AovMode::Roughness => {
+                        let rv = rough.clamp(0.0, 1.0);
+                        hdr_chunk[lidx] = [rv, rv, rv];
+                        fl_chunk[lidx] = 3;
+                        continue;
+                    }
+                    AovMode::Winding => {
+                        let f = 0.42 + 0.58 * nv.dot(view_dir).max(0.0);
+                        hdr_chunk[lidx] = if tri.is_backface {
+                            [0.95 * f, 0.12 * f, 0.16 * f]
+                        } else {
+                            [0.12 * f, 0.78 * f, 0.44 * f]
+                        };
+                        fl_chunk[lidx] = 3;
+                        continue;
+                    }
+                    AovMode::Clay | AovMode::Wireframe => {
+                        let ndl = nv.dot(key_dir).max(0.0);
+                        let ndv_c = nv.dot(view_dir).max(0.0);
+                        let hemi = 0.24 + 0.22 * (nv.y * 0.5 + 0.5);
+                        let rim = (1.0 - ndv_c).powi(3) * 0.25;
+                        let sh = sm_ref.visibility(wp, ndl);
+                        let lit = hemi + ndl * (0.45 + 0.55 * sh) * 0.85 + rim;
+                        let mut c = [0.64 * lit, 0.60 * lit, 0.56 * lit];
+                        if aov == AovMode::Wireframe {
+                            let area_abs = (1.0 / tri.inv_area).abs();
+                            let e0 = ((tri.sx[2] - tri.sx[1]).hypot(tri.sy[2] - tri.sy[1])).max(1e-4);
+                            let e1 = ((tri.sx[0] - tri.sx[2]).hypot(tri.sy[0] - tri.sy[2])).max(1e-4);
+                            let e2 = ((tri.sx[1] - tri.sx[0]).hypot(tri.sy[1] - tri.sy[0])).max(1e-4);
+                            let d_px = (w0 * area_abs / e0).min(w1 * area_abs / e1).min(w2 * area_abs / e2);
+                            let wire_k = 1.0 - smoothstep(0.55, 1.35, d_px);
+                            let base_s = [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)];
+                            c = [
+                                lerp_f32(base_s[0], 0.04, wire_k),
+                                lerp_f32(base_s[1], 0.06, wire_k),
+                                lerp_f32(base_s[2], 0.10, wire_k),
+                            ];
+                            hdr_chunk[lidx] = c;
+                            fl_chunk[lidx] = 3;
+                            continue;
+                        }
+                        hdr_chunk[lidx] = c;
+                        fl_chunk[lidx] = 2;
+                        continue;
+                    }
+                    AovMode::Beauty | AovMode::Overdraw => {}
+                }
+            }
             if n.dot(view_dir) < 0.0 { n = -n; }
 
             if mat.shade == 2 {
@@ -491,6 +631,7 @@ pub(super) fn shade_opaque_strip(
                 b += rim_env[2] * rim_k;
             }
 
+            let tex_has_em_map = mat.tex.as_ref().and_then(|t| t.emissive.as_ref()).is_some();
             if has_px_em {
                 let mult = if mat.em_int > 0.01 { mat.em_int } else { 1.8 };
                 let er = px_em_lin[0] * mult;
@@ -507,7 +648,7 @@ pub(super) fn shade_opaque_strip(
                 r += er; g += eg; b += eb;
                 let bk = mat.bloom.max(0.65);
                 em_chunk[lidx] = [er * bk, eg * bk, eb * bk];
-            } else if mat.em_int > 0.01 && em_factor > 0.005 {
+            } else if !tex_has_em_map && mat.em_int > 0.01 && em_factor > 0.005 {
                 let er = mat.em_lin[0] * vc[0] * mat.em_int * 2.0 * em_factor;
                 let eg = mat.em_lin[1] * vc[1] * mat.em_int * 2.0 * em_factor;
                 let eb = mat.em_lin[2] * vc[2] * mat.em_int * 2.0 * em_factor;

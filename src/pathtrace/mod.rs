@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::math::{lerp_f32, Mat4, Vec3};
 use crate::particles::evaluate_emitter_at;
+use crate::render::{load_hdri_cached, HdriMap, TonemapMode};
 use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
 use crate::vfx::{evaluate_vfx_frame_cached, VfxFrame};
@@ -46,11 +47,6 @@ pub(super) fn pow_u32(mut base: f32, mut exp: u32) -> f32 {
 pub(super) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-#[inline]
-pub(super) fn aces(x: f32) -> f32 {
-    ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
 }
 
 pub(super) struct Rng(u32);
@@ -168,7 +164,7 @@ pub(super) fn sample_tap_r(buf: &[u8], t: BilinearTap) -> f32 {
     ) * (1.0 / 255.0)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct EnvParams {
     pub(super) low: [f32; 3],
     pub(super) mid: [f32; 3],
@@ -178,41 +174,42 @@ pub(super) struct EnvParams {
     pub(super) strip_col: [f32; 3],
     pub(super) rim_dir: Vec3,
     pub(super) floor_col: [f32; 3],
+    pub(super) hdri: Option<Arc<HdriMap>>,
 }
 
 impl EnvParams {
-    pub(super) fn from_name(env: &str) -> Self {
+    pub(super) fn from_name(env: &str, hdri: Option<Arc<HdriMap>>) -> Self {
         let rim_dir = Vec3::new(-0.72, 0.45, -0.52).norm();
         match env {
             "day" => Self {
                 low: [0.24, 0.30, 0.28], mid: [0.58, 0.78, 0.96], high: [0.16, 0.44, 0.88],
                 sun_dir: Vec3::new(0.55, 0.72, 0.42).norm(), sun_col: [6.5, 5.8, 4.6], strip_col: [1.2, 1.35, 1.55],
-                rim_dir, floor_col: [0.22, 0.28, 0.24],
+                rim_dir, floor_col: [0.22, 0.28, 0.24], hdri,
             },
             "sunset" => Self {
                 low: [0.14, 0.08, 0.09], mid: [0.72, 0.34, 0.16], high: [0.09, 0.13, 0.28],
                 sun_dir: Vec3::new(0.65, 0.42, 0.55).norm(), sun_col: [7.2, 3.6, 1.4], strip_col: [1.3, 0.85, 0.55],
-                rim_dir, floor_col: [0.18, 0.12, 0.11],
+                rim_dir, floor_col: [0.18, 0.12, 0.11], hdri,
             },
             "neon" => Self {
                 low: [0.025, 0.02, 0.055], mid: [0.09, 0.045, 0.16], high: [0.02, 0.018, 0.065],
                 sun_dir: Vec3::new(0.5, 0.7, 0.5).norm(), sun_col: [1.6, 3.8, 4.8], strip_col: [1.4, 0.5, 1.8],
-                rim_dir, floor_col: [0.04, 0.045, 0.075],
+                rim_dir, floor_col: [0.04, 0.045, 0.075], hdri,
             },
             "night" => Self {
                 low: [0.015, 0.02, 0.04], mid: [0.045, 0.07, 0.13], high: [0.015, 0.025, 0.06],
                 sun_dir: Vec3::new(0.5, 0.7, 0.5).norm(), sun_col: [2.0, 2.4, 3.4], strip_col: [0.8, 1.0, 1.5],
-                rim_dir, floor_col: [0.11, 0.12, 0.14],
+                rim_dir, floor_col: [0.11, 0.12, 0.14], hdri,
             },
             "void" | "abyss" => Self {
                 low: [0.0008, 0.002, 0.006], mid: [0.0012, 0.003, 0.009], high: [0.0005, 0.0012, 0.004],
                 sun_dir: Vec3::new(0.45, 0.72, 0.55).norm(), sun_col: [0.9, 2.2, 3.6], strip_col: [0.25, 0.85, 1.65],
-                rim_dir, floor_col: [0.002, 0.005, 0.014],
+                rim_dir, floor_col: [0.002, 0.005, 0.014], hdri,
             },
             _ => Self {
                 low: [0.075, 0.082, 0.096], mid: [0.165, 0.178, 0.202], high: [0.085, 0.095, 0.115],
                 sun_dir: Vec3::new(0.55, 0.75, 0.45).norm(), sun_col: [4.2, 3.9, 3.5], strip_col: [3.6, 3.7, 3.9],
-                rim_dir, floor_col: [0.11, 0.12, 0.14],
+                rim_dir, floor_col: [0.11, 0.12, 0.14], hdri,
             },
         }
     }
@@ -220,6 +217,9 @@ impl EnvParams {
 
 #[inline]
 pub(super) fn sample_env(d: Vec3, env: &EnvParams, for_bg: bool) -> [f32; 3] {
+    if let Some(ref hdr) = env.hdri {
+        return hdr.sample(d, 0.0);
+    }
     let t = smoothstep(-0.35, 0.72, d.y);
     let dy = (d.y - 0.05) * 3.0;
     let h_band = (-dy * dy).exp();
@@ -390,9 +390,17 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
     let up = (base_u * rc - base_r * rs).norm();
     let tan_hf = (cam_fov.to_radians() * 0.5).tan();
     let focus_dist = (target - eye).len().max(0.2);
-    let dof_aperture = engine.state.camera.dof.clamp(0.0, 0.35);
+    let ortho = engine.state.camera.ortho;
+    let ortho_half_h = if engine.state.camera.ortho_height > 0.01 {
+        engine.state.camera.ortho_height * 0.5
+    } else {
+        focus_dist * tan_hf
+    };
+    let dof_aperture = if ortho { 0.0 } else { engine.state.camera.dof.clamp(0.0, 0.35) };
     let aspect = w as f32 / h as f32;
-    let env_params = EnvParams::from_name(engine.state.env.as_str());
+    let hdri = load_hdri_cached(&engine.state.env_def.hdri_path);
+    let tonemap = TonemapMode::parse(&engine.state.env_def.tonemap);
+    let env_params = EnvParams::from_name(engine.state.env.as_str(), hdri);
 
     // Inject active 3D particles as camera-facing emissive quads into Path Tracer BVH (Raster <-> PT parity!)
     if !engine.state.emitters.is_empty() {
@@ -486,8 +494,8 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
     });
 
     trace_and_resolve(&TraceParams {
-        w, h, spp, eye, fwd, right, up, aspect, tan_hf,
+        w, h, spp, eye, fwd, right, up, aspect, tan_hf, ortho, ortho_half_h,
         dof_aperture, focus_dist, floor_y, floor_max_r2, scenter, srad, show_floor, scene_has_emissive, alpha,
-        bvh: &bvh, mats: &mats, mat_transparent: &mat_transparent, lights: &lights, fog, env_params: &env_params,
+        tonemap, bvh: &bvh, mats: &mats, mat_transparent: &mat_transparent, lights: &lights, fog, env_params: &env_params,
     })
 }

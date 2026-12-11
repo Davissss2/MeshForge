@@ -34,8 +34,9 @@ use game_export::{export_game_dir_ex, export_game_zip_ex, GameExportOptions};
 use pathtrace::pathtrace_png_full;
 use presets::list_presets;
 use render::{
-    render_anim_gif_ex, render_anim_spritesheet_png, render_png_ex,
-    render_png_motion_blur, render_sheet_png,
+    compute_render_qa_json, render_anim_gif_ex, render_anim_spritesheet_png, render_aov_png,
+    render_png_ex, render_png_motion_blur, render_qa_sheet_png, render_rgba_with_cam_ex,
+    render_sheet_png, AovMode,
 };
 use scene::{compact_spec_topic, SceneEngine};
 use textures::{encode_png, generate_texture_maps, TextureRecipe};
@@ -49,8 +50,9 @@ Single binary: CSG Booleans + AI Layout + Headless CLI + MCP + Software PBR Rend
 USAGE:
   meshforge                                 Launch Desktop Studio window (default port 3131)
   meshforge ui [--port 3131] [--no-open]    Start Studio HTTP/SSE server (+ optional app window)
-  meshforge exec "<dsl>" [-i in.mforge|in.mf] [-o out.glb|obj|stl|png|mforge] [--res 512] [--quality draft|high|ultra] [--sheet] [--pathtrace] [--samples 32]
+  meshforge exec "<dsl>" [-i in.mforge|in.mf] [-o out.glb|obj|stl|png|mforge] [--res 512] [--quality draft|high|ultra] [--sheet] [--qa-sheet] [--aov wire|normal|depth|uv|albedo|rough|clay|winding|overdraw] [--qa-json] [--pathtrace] [--samples 32]
                                             Headless one-shot 3D model build & export (up to 4K + 2K textures)
+  meshforge batch <jobs.json>               Run headless JSON batch manifest (3D/render/AOV/QA/game-export/UI) in 1 process
   meshforge tex "<recipe>" [--res 1024] -o prefix
                                             Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
   meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--dur 2.0]
@@ -74,7 +76,7 @@ USAGE:
                                             Export pure-Rust animated GIF89a loop or 360 turntable (0 external deps)
   meshforge export-game <godot|unreal|unity|roblox> [-i in.mforge|in.mf | --preset hero_rig] -o <pack.zip|out_dir> [--name asset]
                                             Export complete game-engine bundle (.glb + LODs + shaders/HLSL/C#/Luau/rbxmx + ORM + flipbooks)
-  meshforge render [-i in.mforge|in.mf] -o out.png [--time 0.5] [--res 512] [--quality draft|high|ultra] [--sheet] [--pathtrace] [--samples 32]
+  meshforge render [-i in.mforge|in.mf] -o out.png [--time 0.5] [--res 512] [--quality draft|high|ultra] [--sheet] [--qa-sheet] [--aov mode] [--qa-json] [--pathtrace] [--samples 32]
                                             Headless GGX rasterizer or BVH Monte Carlo Path Tracer (--pathtrace)
   meshforge mcp [--profile core|roblox|ui|all] [--live 127.0.0.1:3131]
                                             Run MCP JSON-RPC 2.0 stdio server (profile-filtered tools + optional --live sync)
@@ -110,12 +112,22 @@ fn quality_settings(quality: &str, res_opt: Option<u32>, pt_flag: bool, spp_opt:
     }
 }
 
+fn compute_scene_qa_json(engine: &SceneEngine, w: u32, h: u32, min_tex: u32, sh_res: usize) -> String {
+    let mut snap = engine.snapshot_for_read();
+    let (eye, tgt, fov, roll) = snap.resolved_camera_full_at(snap.state.timeline.time);
+    snap.state.camera.roll = roll;
+    let rgba = render_rgba_with_cam_ex(&snap, w, h, eye, tgt, fov, true, min_tex, sh_res);
+    compute_render_qa_json(&rgba, w, h)
+}
+
 fn export_by_ext(
     engine: &SceneEngine,
     out_path: &str,
     res: u32,
     h_opt: Option<u32>,
     sheet: bool,
+    qa_sheet: bool,
+    aov_mode: Option<AovMode>,
     pathtrace: bool,
     samples: u32,
     min_tex_res: u32,
@@ -150,7 +162,11 @@ fn export_by_ext(
             Ok(n)
         }
         "png" => {
-            let b = if sheet {
+            let b = if qa_sheet {
+                render_qa_sheet_png(engine, res, h)
+            } else if let Some(mode) = aov_mode {
+                render_aov_png(engine, res, h, mode)
+            } else if sheet {
                 render_sheet_png(engine, res)
             } else if pathtrace {
                 pathtrace_png_full(engine, res, h, samples, min_tex_res, alpha)
@@ -284,6 +300,9 @@ fn main() {
             let mut square = false;
             let mut quality = "draft".to_string();
             let mut sheet = false;
+            let mut qa_sheet = false;
+            let mut qa_json = false;
+            let mut aov_str: Option<String> = None;
             let mut pt = false;
             let mut spp_opt: Option<u32> = None;
             let mut time_opt: Option<f32> = None;
@@ -298,6 +317,9 @@ fn main() {
                     "--square" | "--1x1" => square = true,
                     "--quality" | "-q" => { i += 1; if let Some(q) = args.get(i) { quality = q.clone(); } }
                     "--sheet" => sheet = true,
+                    "--qa-sheet" | "--qasheet" => qa_sheet = true,
+                    "--qa-json" | "--qajson" => qa_json = true,
+                    "--aov" => { i += 1; aov_str = args.get(i).cloned(); }
                     "--pathtrace" | "--pt" | "--cycles" => pt = true,
                     "--alpha" | "--transparent" => alpha = true,
                     "--samples" | "--spp" => { i += 1; if let Some(s) = args.get(i) { spp_opt = s.parse().ok(); } }
@@ -306,6 +328,13 @@ fn main() {
                 }
                 i += 1;
             }
+            let aov_mode = match aov_str.as_deref() {
+                Some(s) => match AovMode::parse(s) {
+                    Some(m) => Some(m),
+                    None => { eprintln!("Unknown --aov mode '{}' (use wire|normal|depth|uv|albedo|rough|clay|winding|overdraw)", s); process::exit(1); }
+                },
+                None => None,
+            };
             let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt || alpha, spp_opt);
             let mut engine = SceneEngine::empty();
             let mut had_dsl_errors = false;
@@ -335,12 +364,159 @@ fn main() {
                 engine.state.timeline.time = t.max(0.0);
             }
             println!("{}", engine.summarize());
+            let eff_h = if square { Some(res) } else { h_opt };
             for out in out_files {
-                let eff_h = if square { Some(res) } else { h_opt };
-                match export_by_ext(&engine, &out, res, eff_h, sheet, use_pt, samples, min_tex, sh_res, alpha) {
+                match export_by_ext(&engine, &out, res, eff_h, sheet, qa_sheet, aov_mode, use_pt, samples, min_tex, sh_res, alpha) {
                     Ok(n) => println!("EXPORTED {} ({} bytes)", out, n),
                     Err(e) => { eprintln!("Export {} failed: {}", out, e); process::exit(1); }
                 }
+            }
+            if qa_json {
+                let qw = res.clamp(64, 3840);
+                let qh = eff_h.unwrap_or(qw * 3 / 4).max(64).clamp(64, 2160);
+                println!("{}", compute_scene_qa_json(&engine, qw, qh, min_tex, sh_res));
+            }
+        }
+        "batch" => {
+            let Some(manifest_path) = args.get(2) else {
+                eprintln!("usage: meshforge batch <jobs.json>");
+                process::exit(1);
+            };
+            let raw = fs::read_to_string(manifest_path).unwrap_or_else(|e| {
+                eprintln!("Failed reading batch manifest {}: {}", manifest_path, e);
+                process::exit(1);
+            });
+            let root: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|e| {
+                eprintln!("Invalid JSON in {}: {}", manifest_path, e);
+                process::exit(1);
+            });
+            let jobs = root.as_array()
+                .or_else(|| root.get("jobs").and_then(|v| v.as_array()))
+                .unwrap_or_else(|| {
+                    eprintln!("Batch manifest must be a JSON array or {{\"jobs\": [...]}}");
+                    process::exit(1);
+                });
+            let mut ok_count = 0usize;
+            let mut fail_count = 0usize;
+            for (ji, job) in jobs.iter().enumerate() {
+                let label = job.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("job_{}", ji));
+                // UI batch job
+                if job.get("ui_grid").is_some() || job.get("ui_dsl").is_some() {
+                    let mut spec = if let Some(udsl) = job.get("ui_dsl").and_then(|v| v.as_str()) {
+                        ui_maker::build_ui_from_dsl(udsl).0
+                    } else {
+                        let tpl = job.get("ui_grid").and_then(|v| v.as_str()).unwrap_or("armory_18");
+                        match ui_maker::get_ui_template(tpl) {
+                            Some(s) => s,
+                            None => { eprintln!("[{}] FAIL: unknown ui_grid '{}'", label, tpl); fail_count += 1; continue; }
+                        }
+                    };
+                    if let Some(th) = job.get("theme").and_then(|v| v.as_str()).and_then(ui_maker::UiTheme::by_name) { spec.theme = th; }
+                    if let Some(fmt) = job.get("format").and_then(|v| v.as_str()) { spec.apply_format(fmt); }
+                    let out = job.get("out").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("{}.png", label));
+                    mcp_roblox::ensure_parent_dir(&out);
+                    let bytes = if out.to_lowercase().ends_with(".zip") { ui_maker::export_ui_pack_zip(&spec) }
+                        else if out.to_lowercase().ends_with(".svg") { ui_maker::export_ui_svg(&spec).into_bytes() }
+                        else if out.to_lowercase().ends_with(".html") { ui_maker::export_ui_html(&spec).into_bytes() }
+                        else { ui_maker::render_ui_grid_png(&spec) };
+                    match fs::write(&out, &bytes) {
+                        Ok(_) => { println!("[{}] OK UI -> {} ({} bytes)", label, out, bytes.len()); ok_count += 1; }
+                        Err(e) => { eprintln!("[{}] FAIL writing {}: {}", label, out, e); fail_count += 1; }
+                    }
+                    continue;
+                }
+                // 3D scene job
+                let mut eng = SceneEngine::empty();
+                let mut job_err: Option<String> = None;
+                if let Some(inp) = job.get("input").and_then(|v| v.as_str()) {
+                    match eng.load_input_file(inp) {
+                        Ok(rep) if !rep.errors.is_empty() => job_err = Some(rep.errors.join(" | ")),
+                        Err(e) => job_err = Some(e),
+                        _ => {}
+                    }
+                }
+                if job_err.is_none() {
+                    if let Some(dsl) = job.get("dsl").and_then(|v| v.as_str()) {
+                        let rep = eng.exec(dsl);
+                        if !rep.errors.is_empty() { job_err = Some(rep.errors.join(" | ")); }
+                    }
+                }
+                if let Some(e) = job_err {
+                    eprintln!("[{}] FAIL DSL: {}", label, e);
+                    fail_count += 1;
+                    continue;
+                }
+                if let Some(t) = job.get("time").and_then(|v| v.as_f64()) {
+                    eng.state.timeline.time = (t as f32).max(0.0);
+                }
+                if let Some(bp) = job.get("budget").and_then(|v| v.as_str()) {
+                    let brep = eng.budget_check(bp);
+                    if !brep["ok"].as_bool().unwrap_or(false) {
+                        eprintln!("[{}] FAIL budget({}): {}", label, bp, brep["violations"]);
+                        fail_count += 1;
+                        continue;
+                    }
+                }
+                let quality = job.get("quality").and_then(|v| v.as_str()).unwrap_or("draft");
+                let res_opt = job.get("res").and_then(|v| v.as_u64()).map(|v| v as u32);
+                let h_opt = job.get("height").and_then(|v| v.as_u64()).map(|v| v as u32);
+                let pt = job.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(false);
+                let alpha = job.get("alpha").and_then(|v| v.as_bool()).unwrap_or(false);
+                let sheet = job.get("sheet").and_then(|v| v.as_bool()).unwrap_or(false);
+                let qa_sheet = job.get("qa_sheet").and_then(|v| v.as_bool()).unwrap_or(false);
+                let qa_json = job.get("qa_json").and_then(|v| v.as_bool()).unwrap_or(false);
+                let spp_opt = job.get("samples").and_then(|v| v.as_u64()).map(|v| v as u32);
+                let aov_mode = match job.get("aov").and_then(|v| v.as_str()) {
+                    Some(s) => match AovMode::parse(s) {
+                        Some(m) => Some(m),
+                        None => { eprintln!("[{}] FAIL unknown aov '{}'", label, s); fail_count += 1; continue; }
+                    },
+                    None => None,
+                };
+                let (res, use_pt, samples, min_tex, sh_res) = quality_settings(quality, res_opt, pt || alpha, spp_opt);
+                if let Some(gtarget) = job.get("export_game").and_then(|v| v.as_str()) {
+                    let out = job.get("out").and_then(|v| v.as_str()).map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("{}_{}.zip", label, gtarget));
+                    let aname = job.get("game_name").and_then(|v| v.as_str()).unwrap_or(&label);
+                    let gopts = GameExportOptions {
+                        pbr_res: job.get("pbr_res").and_then(|v| v.as_u64()).unwrap_or(1024).clamp(256, 2048) as u32,
+                        bake_ao: job.get("bake_ao").and_then(|v| v.as_bool()).unwrap_or(false),
+                    };
+                    mcp_roblox::ensure_parent_dir(&out);
+                    let r = if out.to_lowercase().ends_with(".zip") {
+                        let b = export_game_zip_ex(&eng, gtarget, aname, &gopts);
+                        fs::write(&out, &b).map(|_| b.len()).map_err(|e| e.to_string())
+                    } else {
+                        export_game_dir_ex(&eng, gtarget, aname, &out, &gopts)
+                    };
+                    match r {
+                        Ok(n) => { println!("[{}] OK GAME({}) -> {} ({} bytes)", label, gtarget, out, n); ok_count += 1; }
+                        Err(e) => { eprintln!("[{}] FAIL GAME: {}", label, e); fail_count += 1; }
+                    }
+                    continue;
+                }
+                if let Some(out) = job.get("out").and_then(|v| v.as_str()) {
+                    match export_by_ext(&eng, out, res, h_opt, sheet, qa_sheet, aov_mode, use_pt, samples, min_tex, sh_res, alpha) {
+                        Ok(n) => {
+                            println!("[{}] OK -> {} ({} bytes)", label, out, n);
+                            ok_count += 1;
+                        }
+                        Err(e) => { eprintln!("[{}] FAIL export {}: {}", label, out, e); fail_count += 1; continue; }
+                    }
+                } else {
+                    println!("[{}] OK (no output file)", label);
+                    ok_count += 1;
+                }
+                if qa_json {
+                    let qw = res.clamp(64, 3840);
+                    let qh = h_opt.unwrap_or(qw * 3 / 4).max(64).clamp(64, 2160);
+                    println!("[{}] QA {}", label, compute_scene_qa_json(&eng, qw, qh, min_tex, sh_res));
+                }
+            }
+            println!("BATCH DONE: {}/{} succeeded", ok_count, jobs.len());
+            if fail_count > 0 {
+                process::exit(1);
             }
         }
         "tex" => {
@@ -480,6 +656,9 @@ fn main() {
             let mut square = false;
             let mut quality = "draft".to_string();
             let mut sheet = false;
+            let mut qa_sheet = false;
+            let mut qa_json = false;
+            let mut aov_str: Option<String> = None;
             let mut pt = false;
             let mut spp_opt: Option<u32> = None;
             let mut time_opt: Option<f32> = None;
@@ -495,6 +674,9 @@ fn main() {
                     "--square" | "--1x1" => square = true,
                     "--quality" | "-q" => { i += 1; if let Some(q) = args.get(i) { quality = q.clone(); } }
                     "--sheet" => sheet = true,
+                    "--qa-sheet" | "--qasheet" => qa_sheet = true,
+                    "--qa-json" | "--qajson" => qa_json = true,
+                    "--aov" => { i += 1; aov_str = args.get(i).cloned(); }
                     "--pathtrace" | "--pt" | "--cycles" => pt = true,
                     "--alpha" | "--transparent" => alpha = true,
                     "--motion-blur" | "--blur" => mblur = true,
@@ -504,6 +686,13 @@ fn main() {
                 }
                 i += 1;
             }
+            let aov_mode = match aov_str.as_deref() {
+                Some(s) => match AovMode::parse(s) {
+                    Some(m) => Some(m),
+                    None => { eprintln!("Unknown --aov mode '{}'", s); process::exit(1); }
+                },
+                None => None,
+            };
             let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt || alpha, spp_opt);
             let res = res.clamp(64, 3840);
             let h = if square { res } else { h_opt.unwrap_or(res * 3 / 4) }.max(64).clamp(64, 2160);
@@ -518,7 +707,11 @@ fn main() {
             if let Some(t) = time_opt {
                 engine.state.timeline.time = t.max(0.0);
             }
-            let png = if sheet {
+            let png = if qa_sheet {
+                render_qa_sheet_png(&engine, res, h)
+            } else if let Some(mode) = aov_mode {
+                render_aov_png(&engine, res, h, mode)
+            } else if sheet {
                 render_sheet_png(&engine, res)
             } else if use_pt {
                 pathtrace_png_full(&engine, res, h, samples, min_tex, alpha)
@@ -527,11 +720,15 @@ fn main() {
             } else {
                 render_png_ex(&engine, res, h, min_tex, sh_res)
             };
+            mcp_roblox::ensure_parent_dir(&out_file);
             if let Err(e) = fs::write(&out_file, &png) {
                 eprintln!("Failed writing {}: {}", out_file, e);
                 process::exit(1);
             }
-            println!("RENDERED {} ({} bytes{})", out_file, png.len(), if sheet { ", 4-view sheet" } else { "" });
+            println!("RENDERED {} ({} bytes{})", out_file, png.len(), if qa_sheet { ", 6-panel QA sheet" } else if sheet { ", 4-view sheet" } else { "" });
+            if qa_json {
+                println!("{}", compute_scene_qa_json(&engine, res, h, min_tex, sh_res));
+            }
         }
         "ui-spec" => {
             println!("{}", ui_maker::UI_COMPACT_SPEC);

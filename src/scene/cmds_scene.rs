@@ -535,16 +535,32 @@ impl SceneEngine {
             return Ok(());
         }
         let mut next_is_target = false;
+        let mut expect_ortho_h = false;
         for tok in args {
-            if tok == "->" { next_is_target = true; }
+            if tok == "->" { next_is_target = true; expect_ortho_h = false; }
             else if next_is_target { self.state.camera.target = parse_vec3(tok); next_is_target = false; }
-            else if let Some(rest) = tok.strip_prefix('@') { self.state.camera.pos = parse_vec3(rest); }
+            else if tok.eq_ignore_ascii_case("ortho") || tok.eq_ignore_ascii_case("orthographic") {
+                self.state.camera.ortho = true;
+                expect_ortho_h = true;
+            }
+            else if tok.eq_ignore_ascii_case("persp") || tok.eq_ignore_ascii_case("perspective") {
+                self.state.camera.ortho = false;
+                expect_ortho_h = false;
+            }
+            else if expect_ortho_h && tok.parse::<f32>().is_ok() {
+                self.state.camera.ortho_height = tok.parse::<f32>().unwrap_or(0.0).max(0.0);
+                expect_ortho_h = false;
+            }
+            else if let Some(rest) = tok.strip_prefix('@') { self.state.camera.pos = parse_vec3(rest); expect_ortho_h = false; }
             else if let Some((k, v)) = tok.split_once('=') {
+                expect_ortho_h = false;
                 match k.to_lowercase().as_str() {
                     "fov" => self.state.camera.fov = v.parse::<f32>().unwrap_or(45.0).clamp(15.0, 110.0),
                     "target" | "t" => self.state.camera.target = parse_vec3(v),
                     "dof" | "aperture" => self.state.camera.dof = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.35),
                     "roll" => self.state.camera.roll = v.parse::<f32>().unwrap_or(0.0).clamp(-180.0, 180.0),
+                    "ortho" | "orthographic" => self.state.camera.ortho = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "height" | "h" | "ortho_height" => self.state.camera.ortho_height = v.parse::<f32>().unwrap_or(0.0).max(0.0),
                     _ => {}
                 }
             }

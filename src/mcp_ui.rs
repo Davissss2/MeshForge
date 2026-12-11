@@ -5,9 +5,10 @@ use std::fs;
 use std::sync::{Mutex, OnceLock};
 
 use crate::ui_maker::{
-    audit_ui_spec, build_ui_from_dsl, diff_ui_vs_ref, encode_base64, exec_ui_dsl, export_ui_html,
-    export_ui_pack_zip, export_ui_svg, get_ui_template, render_ui_animated_gif, render_ui_grid_png,
-    UiGridSpec, UiTheme, UI_COMPACT_SPEC,
+    audit_ui_safe_areas, audit_ui_spec, autofix_ui_spec, build_ui_from_dsl, diff_ui_vs_ref,
+    encode_base64, exec_ui_dsl, export_ui_html, export_ui_pack_zip, export_ui_svg,
+    get_ui_template, render_ui_animated_gif, render_ui_grid_png, UiGridSpec, UiTheme,
+    UI_COMPACT_SPEC,
 };
 
 pub(crate) fn session_ui_spec() -> &'static Mutex<Option<UiGridSpec>> {
@@ -118,14 +119,16 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_audit",
-            "description": "Audit UI overflow/clipping/overlap/WCAG.",
+            "description": "Audit UI overflow/clipping/overlap/WCAG + opt safe_area & autofix.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "template": { "type": "string" },
                     "dsl": { "type": "string" },
                     "spec_json": { "type": "string" },
-                    "format": { "type": "string" }
+                    "format": { "type": "string" },
+                    "safe_area": { "type": "string" },
+                    "autofix": { "type": "boolean" }
                 }
             }
         }),
@@ -245,7 +248,30 @@ pub fn try_call_ui_tool(
             }
         }
         "ui_audit" => match resolve_spec(args) {
-            Ok(spec) => Some(tool_ok(serde_json::to_string_pretty(&audit_ui_spec(&spec)).unwrap_or_default())),
+            Ok(mut spec) => {
+                let safe_area = args.get("safe_area").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+                let do_fix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(false);
+                let platform = safe_area.unwrap_or("all");
+                let applied = if do_fix {
+                    let fixes = autofix_ui_spec(&mut spec, platform);
+                    if let Ok(mut g) = session_ui_spec().lock() {
+                        *g = Some(spec.clone());
+                    }
+                    Some(fixes)
+                } else {
+                    None
+                };
+                let mut rep = audit_ui_spec(&spec);
+                if safe_area.is_some() || do_fix {
+                    let sa_issues = audit_ui_safe_areas(&spec, platform);
+                    rep["safe_area_platform"] = json!(platform);
+                    rep["safe_area_issues"] = serde_json::to_value(&sa_issues).unwrap_or_else(|_| json!([]));
+                }
+                if let Some(fixes) = applied {
+                    rep["applied_fixes"] = json!(fixes);
+                }
+                Some(tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default()))
+            }
             Err(e) => Some(tool_err(e)),
         },
         "ui_state" => {

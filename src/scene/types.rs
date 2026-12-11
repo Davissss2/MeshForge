@@ -212,6 +212,14 @@ pub struct CameraShakeDef {
     pub dur: f32,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EnvDef {
+    #[serde(default)]
+    pub tonemap: String, // "" / "aces" | "agx" | "neutral"
+    #[serde(default)]
+    pub hdri_path: String, // optional .hdr (RGBE) equirectangular IBL path
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CameraDef {
     pub pos: [f32; 3],
@@ -223,6 +231,10 @@ pub struct CameraDef {
     pub roll: f32,
     #[serde(default)]
     pub shake: Option<CameraShakeDef>,
+    #[serde(default)]
+    pub ortho: bool,
+    #[serde(default)]
+    pub ortho_height: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +281,8 @@ pub struct SavedProjectFile {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SceneState {
     pub env: String,
+    #[serde(default)]
+    pub env_def: EnvDef,
     pub objects: Vec<SceneObject>,
     pub materials: BTreeMap<String, MaterialDef>,
     pub lights: Vec<LightDef>,
@@ -296,6 +310,8 @@ pub struct SceneState {
     pub dsl_vars: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dsl_macros: BTreeMap<String, DslMacroDef>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub voxel_heat_binds: BTreeMap<String, usize>,
 }
 
 fn default_units() -> String {
@@ -308,6 +324,7 @@ impl Default for SceneState {
         materials.insert("default".into(), MaterialDef::default_mat("default"));
         Self {
             env: "studio".into(),
+            env_def: EnvDef::default(),
             objects: Vec::new(),
             materials,
             lights: vec![
@@ -339,6 +356,8 @@ impl Default for SceneState {
                 dof: 0.0,
                 roll: 0.0,
                 shake: None,
+                ortho: false,
+                ortho_height: 0.0,
             },
             version: 1,
             vfx_stacks: BTreeMap::new(),
@@ -352,6 +371,7 @@ impl Default for SceneState {
             units: "meters".into(),
             dsl_vars: BTreeMap::new(),
             dsl_macros: BTreeMap::new(),
+            voxel_heat_binds: BTreeMap::new(),
         }
     }
 }

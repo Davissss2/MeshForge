@@ -148,7 +148,7 @@ pub fn make_vox_hair(params: &[String]) -> Mesh {
         }
     };
 
-    // 1. Dark undercut shaved sides/temples/nape hugging the skull cleanly beneath the pink crown!
+    // 1. Dark undercut shaved back/nape (leaves front face AND side ears cleanly exposed!)
     let nx = (r * 1.15 / vox).ceil() as i32;
     let ny = (h * 0.95 / vox).ceil() as i32;
     for iz in -nx..=nx {
@@ -157,11 +157,11 @@ pub fn make_vox_hair(params: &[String]) -> Mesh {
                 let fx = ix as f32 * vox;
                 let fy = iy as f32 * vox;
                 let fz = iz as f32 * vox;
-                let e = (fx / (r * 0.64)).powi(2) + ((fy + h * 0.22) / (h * 0.58)).powi(2) + (fz / (r * 0.66)).powi(2);
-                if e >= 0.68 && e <= 1.04 {
-                    // Open face front window (keep sideburns just ahead of ears!)
-                    let in_face = fz > r * 0.16 && fy < h * 0.04 && fx.abs() < r * 0.52;
-                    if !in_face && fy > -h * 0.52 && fy < h * 0.14 {
+                let e = (fx / (r * 0.60)).powi(2) + ((fy + h * 0.22) / (h * 0.56)).powi(2) + (fz / (r * 0.64)).powi(2);
+                if e >= 0.72 && e <= 1.02 {
+                    // Open front face & ear cutout zone so left ear + cheek read cleanly!
+                    let in_face_or_ear = fz > -r * 0.04 && fy < h * 0.06;
+                    if !in_face_or_ear && fy > -h * 0.50 && fy < h * 0.14 {
                         put(&mut cells, Vec3::new(fx, fy, fz), c_under, false);
                     }
                 }
@@ -230,36 +230,42 @@ pub fn make_vox_hair(params: &[String]) -> Mesh {
         let az = i as f32 * golden + (hash_u32(s + 2) - 0.5) * 0.22;
         let dir = Vec3::new(elev.cos() * az.cos(), elev.sin(), elev.cos() * az.sin()).norm();
 
-        // Keep front-lower face window clear for dedicated bangs pass below
-        if dir.z > 0.42 && dir.y < 0.22 { continue; }
-
+        // Seamless front transition: angle front-lower crown spikes forward-outward into bangs (ZERO horizontal belt seam!)
+        let is_front_brow = dir.z > 0.38 && dir.y < 0.28;
         let origin = Vec3::new(
-            dir.x * r * 0.68,
+            dir.x * r * 0.66,
             h * 0.20 + dir.y * h * 0.32,
-            dir.z * r * 0.68,
+            dir.z * r * 0.66,
         );
-        // Wide outward radial flare (not vertical pineapple!)
-        let spike_dir = Vec3::new(dir.x * 1.15, (dir.y + 0.24).max(-0.08), dir.z * 1.10).norm();
-        let len = r * (0.44 + hash_u32(s + 4) * 0.38) * (0.92 + 0.16 * dir.y.max(0.0));
-        let base_rad = r * (0.13 + hash_u32(s + 5) * 0.09);
-        emit_spike(origin, spike_dir, len, base_rad, 0.85 + hash_u32(s + 6) * 0.25);
+        let spike_dir = if is_front_brow {
+            let brow_t = ((0.28 - dir.y) / 0.42).clamp(0.0, 1.0);
+            Vec3::new(dir.x * 1.05, lerp_f32(0.22, -0.42, brow_t), dir.z * 1.05).norm()
+        } else {
+            Vec3::new(dir.x * 1.15, (dir.y + 0.24).max(-0.08), dir.z * 1.10).norm()
+        };
+        let len = if is_front_brow {
+            r * (0.34 + hash_u32(s + 4) * 0.22)
+        } else {
+            r * (0.44 + hash_u32(s + 4) * 0.38) * (0.92 + 0.16 * dir.y.max(0.0))
+        };
+        let base_rad = r * (0.135 + hash_u32(s + 5) * 0.085);
+        emit_spike(origin, spike_dir, len, base_rad, 0.88 + hash_u32(s + 6) * 0.22);
     }
 
-    // 4. Dedicated Chunky Pink Voxel Forehead Bangs draping right down to eyebrow level!
-    let bang_count = 13usize;
+    // 4. Layered Chunky Pink Voxel Forehead Bangs nested seamlessly inside the front crown spikes!
+    let bang_count = 15usize;
     for bi in 0..bang_count {
         let s = seed.wrapping_mul(2654435761).wrapping_add(bi as u32 * 97531 + 7);
-        let frac = (bi as f32 / (bang_count - 1) as f32) * 2.0 - 1.0; // -1..+1 across brow
-        let ang = frac * 1.12;
-        let bx = ang.sin() * r * 0.64;
-        let bz = ang.cos() * r * 0.66;
-        let by = h * (0.14 + (1.0 - frac.abs()) * 0.06);
-        // Bangs sweep forward & down over forehead, curving slightly outward at temples!
-        let droop = -0.68 - (1.0 - frac.abs()) * 0.25 + (hash_u32(s + 1) - 0.5) * 0.20;
-        let bdir = Vec3::new(ang.sin() * 0.55 + (hash_u32(s + 2) - 0.5) * 0.18, droop, ang.cos() * 0.72).norm();
-        let blen = r * (0.34 + hash_u32(s + 3) * 0.18) * (0.85 + 0.25 * frac.abs());
-        let brad = r * (0.12 + hash_u32(s + 4) * 0.05);
-        emit_spike(Vec3::new(bx, by, bz), bdir, blen, brad, 0.92);
+        let frac = (bi as f32 / (bang_count - 1) as f32) * 2.0 - 1.0;
+        let ang = frac * 1.10;
+        let bx = ang.sin() * r * 0.56;
+        let bz = ang.cos() * r * 0.58;
+        let by = h * (0.20 + (1.0 - frac.abs()) * 0.08);
+        let droop = -0.52 - (1.0 - frac.abs()) * 0.22 + (hash_u32(s + 1) - 0.5) * 0.14;
+        let bdir = Vec3::new(ang.sin() * 0.52 + (hash_u32(s + 2) - 0.5) * 0.12, droop, ang.cos() * 0.82).norm();
+        let blen = r * (0.36 + hash_u32(s + 3) * 0.16) * (0.88 + 0.18 * frac.abs());
+        let brad = r * (0.145 + hash_u32(s + 4) * 0.045);
+        emit_spike(Vec3::new(bx, by, bz), bdir, blen, brad, 0.96);
     }
 
     build_voxel_mesh_from_cells(
@@ -349,16 +355,16 @@ pub fn make_vox_pagoda(params: &[String]) -> Mesh {
                         let is_mullion = local_x == 3 || (ly % 2 == 0);
                         if is_mullion {
                             set_cell(ix, iy, iz, c_wood, 0.0);
-                        } else if h_bay > 0.44 {
-                            // Subtle warm recessed shoji lantern glow (controlled warm amber, never neon yellow!)
+                        } else if h_bay > 0.36 {
+                            // Warm cream-amber multi-pane shoji lantern glow (varied brightness, zero neon orange!)
                             let h_pane = hash_u32(seed ^ (ix as u32 * 19) ^ (iy as u32 * 43) ^ (iz as u32 * 11));
-                            let warmth = 0.42 + 0.58 * h_pane;
+                            let warmth = 0.32 + 0.68 * h_pane;
                             let pane_rgb = [
-                                (c_glow[0] * (0.72 + 0.28 * h_pane)).min(0.95),
-                                (c_glow[1] * (0.58 + 0.34 * h_pane)).min(0.82),
-                                (c_glow[2] * (0.40 + 0.32 * h_pane)).min(0.60),
+                                (c_glow[0] * (0.78 + 0.22 * h_pane)).min(1.0),
+                                (c_glow[1] * (0.72 + 0.28 * h_pane)).min(0.95),
+                                (c_glow[2] * (0.62 + 0.36 * h_pane)).min(0.84),
                             ];
-                            let em_k = glow_power * warmth * if fl == 0 { 0.82 } else { 1.0 };
+                            let em_k = glow_power * warmth * if fl == 0 { 0.88 } else { 1.0 };
                             set_cell(ix, iy, iz, pane_rgb, em_k);
                         } else {
                             set_cell(ix, iy, iz, c_wall, 0.0);
@@ -370,10 +376,10 @@ pub fn make_vox_pagoda(params: &[String]) -> Mesh {
             }
         }
 
-        // 3. Broad sweeping dark-slate tiled pagoda roofs with upturned eaves!
+        // 3. Broad sweeping dark-slate tiled pagoda roofs with dramatic upturned eaves catching moonlight!
         let roof_y0 = y0 + wall_h + 1;
         let roof_steps = if fl == floors - 1 { 5 } else { 3 };
-        let overhang = 4i32;
+        let overhang = 5i32;
         for rs in 0..roof_steps {
             let rw = hw + overhang - rs * 2;
             let rd = hd + overhang - rs;
@@ -384,13 +390,17 @@ pub fn make_vox_pagoda(params: &[String]) -> Mesh {
                     let edge_z = iz.abs() >= rd - 1;
                     let is_top_cap = rs == roof_steps - 1;
                     if !edge_x && !edge_z && !is_top_cap { continue; }
-                    let corner_lift = if rs == 0 && ix.abs() >= rw - 1 && iz.abs() >= rd - 1 { 1 } else { 0 };
+                    let corner_lift = if rs == 0 && ix.abs() >= rw - 2 && iz.abs() >= rd - 2 {
+                        if ix.abs() == rw && iz.abs() == rd { 2 } else { 1 }
+                    } else {
+                        0
+                    };
                     let ry = roof_y0 + rs + corner_lift;
-                    let tile_shade = if (ix + iz) & 1 == 0 { 1.08 } else { 0.88 };
+                    let tile_shade = if (ix + iz) & 1 == 0 { 1.14 } else { 0.86 };
                     let r_rgb = [
                         (c_roof[0] * tile_shade).min(1.0),
                         (c_roof[1] * tile_shade).min(1.0),
-                        (c_roof[2] * tile_shade * 1.10).min(1.0),
+                        (c_roof[2] * tile_shade * 1.16).min(1.0),
                     ];
                     set_cell(ix, ry, iz, r_rgb, 0.0);
                 }
