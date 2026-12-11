@@ -15,6 +15,7 @@ description: MeshForge project invariants, architecture map, build/test commands
 - **File modularity (`<= ~500` lines)**: Keep source files under ~500 lines (`src/<mod>/*.rs`, `ui/js/*.js`, `ui/css/*.css`). Split growing subsystems into clean submodules instead of creating monolithic files.
 
 ## Skill Routing (Load On-Demand)
+- AI-First architecture, numeric spatial QA (`query`/`lint`), Blender/Houdini parity roadmap, BVH/lipsync/space-switch/drivers -> read `.agents/skills/meshforge-ai-first/SKILL.md`.
 - Editing Rust modules, adding primitives/modifiers/textures/caches -> read `.agents/skills/meshforge-architecture/SKILL.md`.
 - Designing 3D presets, SDF organic sculpting, Catmull-Rom lofting, CSG, pixel-art weapons or materials -> read `.agents/skills/meshforge-dsl-modeling/SKILL.md`.
 - Building Figma-style Game UIs, inventory grids, HUDs, 3D icon sheets, or 1:1 UI recreations -> read `.agents/skills/meshforge-ui-maker/SKILL.md`.

@@ -578,7 +578,7 @@ impl SceneEngine {
             .first()
             .ok_or("usage: light_rig <3point|rembrandt|rim_hero|product_box|split_neon>")?
             .to_lowercase();
-        let lights = crate::render::env::build_light_rig_preset(&preset);
+        let lights = crate::render::build_light_rig_preset(&preset);
         if lights.is_empty() {
             return Err(format!(
                 "unknown light_rig '{}' (use 3point|rembrandt|rim_hero|product_box|split_neon)",

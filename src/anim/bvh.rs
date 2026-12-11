@@ -196,7 +196,7 @@ pub fn rig_from_bvh(rig_id: &str, bvh: &BvhFile, scale: f32) -> RigDef {
                 head,
                 tail,
                 rot: [0.0, 0.0, 0.0],
-                pos: [0.0, 0.0, 0.0],
+                pos_offset: [0.0, 0.0, 0.0],
                 scale: [1.0, 1.0, 1.0],
             }
         })
