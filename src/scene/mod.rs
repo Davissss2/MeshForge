@@ -1,3 +1,4 @@
+mod cmds_aaa_geo;
 mod cmds_ai;
 mod cmds_anim;
 mod cmds_anim_ops;
@@ -15,7 +16,10 @@ mod dsl_macro;
 mod eval;
 mod types;
 
-pub use eval::AI_COMPACT_SPEC;
+#[allow(unused_imports)]
+pub use dsl_macro::expand_dsl_checked;
+#[allow(unused_imports)]
+pub use eval::{compact_spec_topic, AI_COMPACT_SPEC};
 pub use types::*;
 
 use serde::Serialize;
@@ -132,22 +136,21 @@ impl SceneEngine {
 
     fn snapshot_for_undo(&mut self) {
         self.undo_stack.push_back(self.state.clone());
-        if self.undo_stack.len() > 40 {
+        if self.undo_stack.len() > 12 {
             self.undo_stack.pop_front();
         }
         self.redo_stack.clear();
     }
 
     fn gc_custom_meshes(&mut self) {
-        if self.custom_meshes.len() <= 32 {
-            return;
-        }
-        let mut live: HashSet<String> = HashSet::new();
+        let mut live_custom: HashSet<String> = HashSet::new();
+        let mut live_objs: HashSet<String> = HashSet::new();
         let mut mark = |st: &SceneState| {
             for o in &st.objects {
+                live_objs.insert(o.id.clone());
                 if o.kind == "custom" {
                     if let Some(k) = o.params.first() {
-                        live.insert(k.clone());
+                        live_custom.insert(k.clone());
                     }
                 }
             }
@@ -159,7 +162,12 @@ impl SceneEngine {
         for st in &self.redo_stack {
             mark(st);
         }
-        self.custom_meshes.retain(|k, _| live.contains(k));
+        if self.custom_meshes.len() > 32 {
+            self.custom_meshes.retain(|k, _| live_custom.contains(k));
+        }
+        if self.voxel_grids.len() > 8 {
+            self.voxel_grids.retain(|k, _| live_objs.contains(k));
+        }
     }
 
     /// Scale multiplier converting scene world units to Roblox studs (`1.0` in `units studs`, `3.57` in meters).
@@ -174,6 +182,7 @@ impl SceneEngine {
         Ok(json.len())
     }
 
+    #[allow(dead_code)]
     pub fn restore_state(&mut self, st: SceneState) -> u64 {
         self.snapshot_for_undo();
         let next_ver = self.state.version + 1;
@@ -201,7 +210,18 @@ impl SceneEngine {
     }
 
     pub fn exec(&mut self, script: &str) -> ExecReport {
-        let lines: Vec<String> = dsl_macro::expand_dsl(script.trim_start_matches('\u{feff}'))
+        self.exec_inner(script, false)
+    }
+
+    /// Transactional execution: rolls back all state changes if any statement fails.
+    #[allow(dead_code)]
+    pub fn exec_atomic(&mut self, script: &str) -> ExecReport {
+        self.exec_inner(script, true)
+    }
+
+    fn exec_inner(&mut self, script: &str, atomic: bool) -> ExecReport {
+        let (expanded, truncated) = dsl_macro::expand_dsl_checked(script.trim_start_matches('\u{feff}'));
+        let lines: Vec<String> = expanded
             .into_iter()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty() && !s.starts_with('#') && !s.starts_with("//"))
@@ -213,11 +233,11 @@ impl SceneEngine {
                 executed: 0,
                 errors: Vec::new(),
                 version: self.state.version,
-                summary: self.summarize(),
+                summary: self.summarize_with_dsl_len(Some(script.len())),
             };
         }
 
-        let skip_snapshot = lines.len() == 1 && {
+        let skip_snapshot = !atomic && lines.len() == 1 && {
             let first = lines[0].split_whitespace().next().unwrap_or("").to_lowercase();
             matches!(first.as_str(), "undo" | "redo" | "time")
         };
@@ -230,6 +250,9 @@ impl SceneEngine {
 
         let mut executed = 0usize;
         let mut errors = Vec::new();
+        if truncated {
+            errors.push("DSL expansion exceeded MAX_EXPANDED_LINES (2048); remaining statements were truncated.".into());
+        }
         for line in &lines {
             match self.exec_one(line) {
                 Ok(()) => executed += 1,
@@ -244,7 +267,12 @@ impl SceneEngine {
             }
         }
 
-        if executed == 0 && pushed_snapshot {
+        if atomic && !errors.is_empty() && pushed_snapshot {
+            if let Some(prev) = self.undo_stack.pop_back() {
+                self.state = prev;
+            }
+            executed = 0;
+        } else if executed == 0 && pushed_snapshot {
             self.undo_stack.pop_back();
         } else if executed > 0 {
             self.state.version += 1;
@@ -256,7 +284,7 @@ impl SceneEngine {
             executed,
             errors,
             version: self.state.version,
-            summary: self.summarize(),
+            summary: self.summarize_with_dsl_len(Some(script.len())),
         }
     }
 
@@ -285,7 +313,7 @@ impl SceneEngine {
             "redo" => {
                 if let Some(next) = self.redo_stack.pop() {
                     self.undo_stack.push_back(self.state.clone());
-                    if self.undo_stack.len() > 40 {
+                    if self.undo_stack.len() > 12 {
                         self.undo_stack.pop_front();
                     }
                     self.state = next;
@@ -490,6 +518,12 @@ impl SceneEngine {
             "mat_preset" | "mp" => self.cmd_mat_preset(&tokens[1..]),
             "kit" | "kitbash" => self.cmd_kit(&tokens[1..]),
             "forge" | "gen" => self.cmd_forge(&tokens[1..]),
+            "shrinkwrap" | "project_onto" => self.cmd_shrinkwrap(&tokens[1..]),
+            "sculpt_stroke" | "stroke" => self.cmd_sculpt_stroke(&tokens[1..]),
+            "foliage" | "tree_gen" => self.cmd_foliage(&tokens[1..]),
+            "cable" | "chain" | "rope" => self.cmd_cable(&tokens[1..]),
+            "armor_shell" | "cloth_shell" => self.cmd_armor_shell(&tokens[1..]),
+            "bake" | "bake_maps" => self.cmd_bake(&tokens[1..]),
             "import" => self.cmd_import(&tokens[1..]),
             _ => Err(format!("unknown command '{}'", cmd)),
         }

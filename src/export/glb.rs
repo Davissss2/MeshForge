@@ -332,7 +332,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             obj_node_map.insert(obj.id.clone(), node_idx);
             pending_obj_parents.push((node_idx, obj.parent.clone()));
 
-            // Unreal Engine 5 official collision naming proxy (UBX_/UCX_/USP_<id>)
+            // Unreal Engine 5 official collision naming proxy (UBX_/UCX_/USP_<id>) using lightweight Convex Hull (not high-poly duplicate!)
             if opts.target_engine == "unreal" {
                 if let Some(ref col) = obj.collider {
                     let prefix = match col.as_str() {
@@ -340,10 +340,38 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                         "capsule" => "USP",
                         _ => "UCX",
                     };
+                    let hull_mesh = crate::mesh::create_convex_hull_collider(mesh_arc);
+                    let col_mesh_idx = if !hull_mesh.positions.is_empty() && !hull_mesh.indices.is_empty() {
+                        let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
+                        for p in &hull_mesh.positions {
+                            for k in 0..3 { mn[k] = mn[k].min(p[k]); mx[k] = mx[k].max(p[k]); }
+                        }
+                        let mut pflat = Vec::with_capacity(hull_mesh.positions.len() * 3);
+                        for p in &hull_mesh.positions { pflat.extend_from_slice(p); }
+                        let mut nflat = Vec::with_capacity(hull_mesh.normals.len() * 3);
+                        for n in &hull_mesh.normals { nflat.extend_from_slice(n); }
+                        let p_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &pflat, "VEC3", hull_mesh.positions.len(), Some((mn.to_vec(), mx.to_vec())));
+                        let n_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &nflat, "VEC3", hull_mesh.normals.len(), None);
+                        pad4(&mut bin, 0);
+                        let i_off = bin.len();
+                        for &ix in &hull_mesh.indices { bin.extend_from_slice(&ix.to_le_bytes()); }
+                        let i_bv = buffer_views.len();
+                        buffer_views.push(json!({ "buffer": 0, "byteOffset": i_off, "byteLength": bin.len() - i_off, "target": 34963 }));
+                        let i_acc = accessors.len();
+                        accessors.push(json!({ "bufferView": i_bv, "componentType": 5125, "count": hull_mesh.indices.len(), "type": "SCALAR" }));
+                        let mi = meshes_json.len();
+                        meshes_json.push(json!({
+                            "name": format!("{}_{}_hull", prefix, obj.id),
+                            "primitives": [{ "attributes": { "POSITION": p_acc, "NORMAL": n_acc }, "indices": i_acc }]
+                        }));
+                        mi
+                    } else {
+                        mesh_idx
+                    };
                     let col_node = nodes_json.len();
                     nodes_json.push(json!({
                         "name": format!("{}_{}", prefix, obj.id),
-                        "mesh": mesh_idx,
+                        "mesh": col_mesh_idx,
                         "translation": obj.pos,
                         "rotation": euler_deg_to_quat(obj.rot),
                         "scale": obj.scale

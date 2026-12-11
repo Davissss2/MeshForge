@@ -29,6 +29,7 @@ pub enum SdfOp {
     Sub,
     SmoothSub(f32),
     Inter,
+    SmoothInter(f32),
 }
 
 #[derive(Clone, Debug)]
@@ -341,7 +342,7 @@ fn eval_sdf(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> f32 {
                 SdfOp::SmoothSub(k) => {
                     if d > k && aabb_dist_sq(p, n.bmin, n.bmax) > k * k { continue; }
                 }
-                SdfOp::Inter => {}
+                SdfOp::Inter | SdfOp::SmoothInter(_) => {}
             }
         }
         let mut q = p;
@@ -364,6 +365,7 @@ fn eval_sdf(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> f32 {
             SdfOp::Sub => d.max(-dn),
             SdfOp::SmoothSub(k) => smax(d, -dn, k),
             SdfOp::Inter => d.max(dn),
+            SdfOp::SmoothInter(k) => smax(d, dn, k),
         };
     }
     if g.shell > 1e-4 {
@@ -383,6 +385,15 @@ fn eval_sdf_color(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> [f32; 3
     let mut d = 1e6f32;
     let mut col = [1.0f32, 1.0, 1.0];
     for (i, n) in nodes.iter().enumerate() {
+        if i > 0 && !n.unbounded {
+            match n.op {
+                SdfOp::Union if d > 0.0 && aabb_dist_sq(p, n.bmin, n.bmax) >= d * d => continue,
+                SdfOp::SmoothUnion(k) if d + k > 0.0 && aabb_dist_sq(p, n.bmin, n.bmax) >= (d + k) * (d + k) => continue,
+                SdfOp::Sub if aabb_dist_sq(p, n.bmin, n.bmax) > 0.0 && d >= 0.0 => continue,
+                SdfOp::SmoothSub(k) if d > k && aabb_dist_sq(p, n.bmin, n.bmax) > k * k => continue,
+                _ => {}
+            }
+        }
         let mut q = p;
         if n.sym != 0 {
             if (n.sym & 1) != 0 { q.x = q.x.abs(); }
@@ -430,6 +441,17 @@ fn eval_sdf_color(raw_p: Vec3, nodes: &[CompiledNode], g: SdfGlobals) -> [f32; 3
             }
             SdfOp::Inter => {
                 if dn > d { d = dn; if n.has_color { col = nc; } }
+            }
+            SdfOp::SmoothInter(k) => {
+                let (_, w) = smin_with_h(-d, -dn, k);
+                d = smax(d, dn, k);
+                if n.has_color {
+                    col = [
+                        col[0] + (nc[0] - col[0]) * w,
+                        col[1] + (nc[1] - col[1]) * w,
+                        col[2] + (nc[2] - col[2]) * w,
+                    ];
+                }
             }
         }
     }
@@ -500,6 +522,11 @@ fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
                 op = SdfOp::SmoothSub(k_s.parse().unwrap_or(0.12));
                 s = tail;
             }
+        } else if let Some(rest) = s.strip_prefix("s&") {
+            if let Some((k_s, tail)) = rest.split_once(':') {
+                op = SdfOp::SmoothInter(k_s.parse().unwrap_or(0.12));
+                s = tail;
+            }
         } else if let Some(rest) = s.strip_prefix("+:") {
             op = SdfOp::Union;
             s = rest;
@@ -529,6 +556,33 @@ fn parse_sdf_recipe_ex(recipe: &str) -> (Vec<SdfNode>, SdfGlobals) {
         };
 
         let Some((kind, arg_s)) = shape_part.split_once(':') else { continue };
+        // Compact organic SDF spline stroke: `spline:x0,y0,z0,r0;x1,y1,z1,r1;...` -> smooth-unioned TaperCap chain
+        if kind.trim().eq_ignore_ascii_case("spline") {
+            let pts: Vec<[f32; 4]> = arg_s
+                .split(';')
+                .filter_map(|seg| {
+                    let nums: Vec<f32> = seg.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                    if nums.len() >= 3 {
+                        Some([nums[0], nums[1], nums[2], nums.get(3).copied().unwrap_or(0.15)])
+                    } else { None }
+                })
+                .collect();
+            for w in pts.windows(2) {
+                nodes.push(SdfNode {
+                    op,
+                    shape: SdfShape::TaperCap {
+                        a: Vec3::new(w[0][0], w[0][1], w[0][2]),
+                        b: Vec3::new(w[1][0], w[1][1], w[1][2]),
+                        ra: w[0][3],
+                        rb: w[1][3],
+                    },
+                    sym: active_sym,
+                    rot_deg,
+                    color,
+                });
+            }
+            continue;
+        }
         let a: Vec<f32> = arg_s.split(',').filter_map(|v| v.trim().parse().ok()).collect();
         let g = |i: usize, def: f32| a.get(i).copied().unwrap_or(def);
 

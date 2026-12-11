@@ -1,0 +1,440 @@
+// AAA Hard-Surface & Sculpting Tools:
+// - Multi-segment rounded bevel (`bevel_round`)
+// - Panel-line groove cutter (`panel_cut`)
+// - Symmetry clip + center weld (`symmetry_clip`)
+// - 3D Spline Curve Deform (`curve_deform`)
+// - Surface Shrinkwrap projection (`shrinkwrap_onto`)
+// - Continuous 3D Sculpt Stroke (`sculpt_stroke`: clay/crease/flatten/pinch/inflate/smooth)
+
+use std::collections::HashMap;
+
+use crate::math::{Mat4, Vec2, Vec3};
+use super::Mesh;
+
+#[inline]
+fn q3(p: [f32; 3], scale: f32) -> (i32, i32, i32) {
+    ((p[0] * scale).round() as i32, (p[1] * scale).round() as i32, (p[2] * scale).round() as i32)
+}
+
+/// Multi-segment rounded hard-surface bevel: applies crease bevel + controlled chamfer rounding + weighted normals.
+pub fn bevel_round(mesh: &mut Mesh, width: f32, segments: u32, crease_deg: f32) {
+    let segs = segments.clamp(1, 4);
+    if segs == 1 {
+        super::bevel::bevel_mesh_edges(mesh, width, crease_deg);
+        super::bevel::compute_weighted_normals(mesh, crease_deg.max(38.0));
+        return;
+    }
+    // Progressive multi-tier bevel: outer chamfer + inner sub-chamfers create clean rounded profile without shrinking flats
+    let w0 = width * 0.65;
+    super::bevel::bevel_mesh_edges(mesh, w0, crease_deg);
+    let mut step_w = width * 0.35 / (segs - 1) as f32;
+    let mut deg = (crease_deg * 0.65).max(16.0);
+    for _ in 1..segs {
+        super::bevel::bevel_mesh_edges(mesh, step_w.max(0.002), deg);
+        step_w *= 0.6;
+        deg = (deg * 0.72).max(14.0);
+    }
+    super::bevel::compute_weighted_normals(mesh, 42.0);
+}
+
+/// Cuts a recessed hard-surface panel groove along an axis plane (`x`, `y`, or `z` at `coord`).
+/// Automatically subdivides nearby vertices if sparse and indents vertices inside the groove band along inward normal.
+pub fn panel_cut(mesh: &mut Mesh, axis: &str, coord: f32, width: f32, depth: f32) {
+    if mesh.positions.is_empty() { return; }
+    let ax = match axis { "x" => 0, "z" => 2, _ => 1 };
+    let half_w = width.abs().max(0.005) * 0.5;
+    let d = depth.clamp(-0.25, 0.25);
+
+    // Ensure enough density across groove band if coarse
+    let (mn, mx) = mesh.bounds();
+    let span = (mx - mn).to_arr()[ax].max(1e-3);
+    if mesh.positions.len() < 256 && half_w < span * 0.15 {
+        mesh.subdivide_smooth_ex(0.0, true);
+    }
+    if mesh.normals.len() != mesh.positions.len() {
+        mesh.compute_smooth_normals();
+    }
+    for i in 0..mesh.positions.len() {
+        let dist = (mesh.positions[i][ax] - coord).abs();
+        if dist < half_w {
+            let u = 1.0 - (dist / half_w);
+            // Smooth V/U channel profile
+            let profile = u * u * (3.0 - 2.0 * u);
+            let n = Vec3::from_arr(mesh.normals[i]);
+            mesh.positions[i][0] -= n.x * d * profile;
+            mesh.positions[i][1] -= n.y * d * profile;
+            mesh.positions[i][2] -= n.z * d * profile;
+        }
+    }
+    super::bevel::compute_weighted_normals(mesh, 36.0);
+}
+
+/// Clips mesh to positive half-space (`p[ax] >= 0`), mirrors across `p[ax] = 0`, and welds center seam.
+pub fn symmetry_clip(mesh: &mut Mesh, axis: &str) {
+    if mesh.indices.len() < 3 { return; }
+    let ax = match axis { "y" => 1, "z" => 2, _ => 0 };
+    let has_col = mesh.colors.len() == mesh.positions.len();
+
+    let mut pos = Vec::new();
+    let mut uvs = Vec::new();
+    let mut cols = Vec::new();
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+
+    // Keep & clip triangles against p[ax] >= 0
+    for tri in mesh.indices.chunks_exact(3) {
+        let i0 = tri[0] as usize;
+        let i1 = tri[1] as usize;
+        let i2 = tri[2] as usize;
+        let p = [mesh.positions[i0], mesh.positions[i1], mesh.positions[i2]];
+        let u = [
+            mesh.uvs.get(i0).copied().unwrap_or([0.0, 0.0]),
+            mesh.uvs.get(i1).copied().unwrap_or([0.0, 0.0]),
+            mesh.uvs.get(i2).copied().unwrap_or([0.0, 0.0]),
+        ];
+        let c = [
+            if has_col { mesh.colors[i0] } else { [1.0; 4] },
+            if has_col { mesh.colors[i1] } else { [1.0; 4] },
+            if has_col { mesh.colors[i2] } else { [1.0; 4] },
+        ];
+        let d = [p[0][ax], p[1][ax], p[2][ax]];
+        let inside = [d[0] >= -1e-4, d[1] >= -1e-4, d[2] >= -1e-4];
+        let cnt = inside.iter().filter(|&&b| b).count();
+        if cnt == 0 { continue; }
+        let mut poly_p: Vec<[f32; 3]> = Vec::with_capacity(4);
+        let mut poly_u: Vec<[f32; 2]> = Vec::with_capacity(4);
+        let mut poly_c: Vec<[f32; 4]> = Vec::with_capacity(4);
+        for k in 0..3 {
+            let kn = (k + 1) % 3;
+            if inside[k] {
+                let mut pp = p[k];
+                if pp[ax].abs() < 1e-4 { pp[ax] = 0.0; }
+                poly_p.push(pp);
+                poly_u.push(u[k]);
+                poly_c.push(c[k]);
+            }
+            if inside[k] != inside[kn] {
+                let t = (d[k] / (d[k] - d[kn])).clamp(0.0, 1.0);
+                let mut ip = [
+                    p[k][0] + (p[kn][0] - p[k][0]) * t,
+                    p[k][1] + (p[kn][1] - p[k][1]) * t,
+                    p[k][2] + (p[kn][2] - p[k][2]) * t,
+                ];
+                ip[ax] = 0.0;
+                let iu = [u[k][0] + (u[kn][0] - u[k][0]) * t, u[k][1] + (u[kn][1] - u[k][1]) * t];
+                let ic = [
+                    c[k][0] + (c[kn][0] - c[k][0]) * t,
+                    c[k][1] + (c[kn][1] - c[k][1]) * t,
+                    c[k][2] + (c[kn][2] - c[k][2]) * t,
+                    c[k][3] + (c[kn][3] - c[k][3]) * t,
+                ];
+                poly_p.push(ip);
+                poly_u.push(iu);
+                poly_c.push(ic);
+            }
+        }
+        if poly_p.len() >= 3 {
+            let base = pos.len() as u32;
+            for k in 0..poly_p.len() {
+                pos.push(poly_p[k]);
+                uvs.push(poly_u[k]);
+                if has_col { cols.push(poly_c[k]); }
+            }
+            for k in 1..(poly_p.len() - 1) {
+                tris.push([base, base + k as u32, base + k as u32 + 1]);
+            }
+        }
+    }
+
+    // Build welded positive + mirrored half
+    let mut out = Mesh::new();
+    let mut weld_map: HashMap<((i32, i32, i32), (i32, i32)), u32> = HashMap::new();
+    let push_w = |out: &mut Mesh, weld_map: &mut HashMap<((i32, i32, i32), (i32, i32)), u32>, p: [f32; 3], uv: [f32; 2], col: Option<[f32; 4]>| -> u32 {
+        let key = (q3(p, 2000.0), ((uv[0] * 1000.0).round() as i32, (uv[1] * 1000.0).round() as i32));
+        if let Some(&id) = weld_map.get(&key) {
+            return id;
+        }
+        let id = out.positions.len() as u32;
+        out.push_vert(Vec3::from_arr(p), Vec3::new(0.0, 1.0, 0.0), Vec2::new(uv[0], uv[1]));
+        if let Some(c) = col { out.colors.push(c); }
+        weld_map.insert(key, id);
+        id
+    };
+
+    for &[a, b, c] in &tris {
+        let ia = push_w(&mut out, &mut weld_map, pos[a as usize], uvs[a as usize], has_col.then(|| cols[a as usize]));
+        let ib = push_w(&mut out, &mut weld_map, pos[b as usize], uvs[b as usize], has_col.then(|| cols[b as usize]));
+        let ic = push_w(&mut out, &mut weld_map, pos[c as usize], uvs[c as usize], has_col.then(|| cols[c as usize]));
+        if ia != ib && ib != ic && ic != ia { out.push_tri(ia, ib, ic); }
+
+        let mut ma = pos[a as usize]; ma[ax] = -ma[ax];
+        let mut mb = pos[b as usize]; mb[ax] = -mb[ax];
+        let mut mc = pos[c as usize]; mc[ax] = -mc[ax];
+        let ima = push_w(&mut out, &mut weld_map, ma, uvs[a as usize], has_col.then(|| cols[a as usize]));
+        let imb = push_w(&mut out, &mut weld_map, mb, uvs[b as usize], has_col.then(|| cols[b as usize]));
+        let imc = push_w(&mut out, &mut weld_map, mc, uvs[c as usize], has_col.then(|| cols[c as usize]));
+        // Flipped winding for mirrored side
+        if ima != imb && imb != imc && imc != ima { out.push_tri(ima, imc, imb); }
+    }
+    out.compute_autosmooth_normals(40.0);
+    *mesh = out;
+}
+
+/// Deform a mesh along a 3D polyline/Catmull-Rom curve using parallel-transport frames (`axis` mapped to arc length).
+pub fn curve_deform(mesh: &mut Mesh, ctrl: &[Vec3], axis: &str, twist_deg: f32) {
+    if ctrl.len() < 2 || mesh.positions.is_empty() { return; }
+    // Sample curve densely with arc-length parameterization
+    let samples = (ctrl.len() * 12).clamp(24, 256);
+    let mut pts = Vec::with_capacity(samples + 1);
+    let mut cum_len = Vec::with_capacity(samples + 1);
+    let n_seg = ctrl.len() - 1;
+    let mut acc = 0.0f32;
+    for i in 0..=samples {
+        let u = (i as f32 / samples as f32) * n_seg as f32;
+        let seg = (u.floor() as usize).min(n_seg - 1);
+        let t = (u - seg as f32).clamp(0.0, 1.0);
+        let p0 = ctrl[seg.saturating_sub(1)];
+        let p1 = ctrl[seg];
+        let p2 = ctrl[(seg + 1).min(n_seg)];
+        let p3 = ctrl[(seg + 2).min(n_seg)];
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let pt = ((p1 * 2.0) + (p2 - p0) * t + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2
+            + (-p0 + p1 * 3.0 - p2 * 3.0 + p3) * t3) * 0.5;
+        if let Some(&prev) = pts.last() {
+            acc += (pt - prev).len();
+        }
+        pts.push(pt);
+        cum_len.push(acc);
+    }
+    let total_len = acc.max(1e-4);
+
+    // Build parallel-transport frames (tangent, normal, binormal)
+    let mut tangents = Vec::with_capacity(pts.len());
+    let mut normals = Vec::with_capacity(pts.len());
+    let mut binormals = Vec::with_capacity(pts.len());
+    for i in 0..pts.len() {
+        let a = pts[i.saturating_sub(1)];
+        let b = pts[(i + 1).min(pts.len() - 1)];
+        tangents.push((b - a).norm());
+    }
+    let up0 = if tangents[0].y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+    let mut n_cur = up0.cross(tangents[0]).norm();
+    let mut b_cur = tangents[0].cross(n_cur).norm();
+    normals.push(n_cur);
+    binormals.push(b_cur);
+    for i in 1..pts.len() {
+        let t_prev = tangents[i - 1];
+        let t_cur = tangents[i];
+        let v = t_prev.cross(t_cur);
+        let s = v.len();
+        if s > 1e-5 {
+            let ax = v * (1.0 / s);
+            let ang = t_prev.dot(t_cur).clamp(-1.0, 1.0).acos();
+            let (sa, ca) = ang.sin_cos();
+            let rot = |w: Vec3| w * ca + ax.cross(w) * sa + ax * (ax.dot(w) * (1.0 - ca));
+            n_cur = rot(n_cur).norm();
+            b_cur = t_cur.cross(n_cur).norm();
+        }
+        normals.push(n_cur);
+        binormals.push(b_cur);
+    }
+
+    let (mn, mx) = mesh.bounds();
+    let c = (mn + mx) * 0.5;
+    let ax = match axis { "x" => 0, "y" => 1, _ => 2 };
+    let lo = mn.to_arr()[ax];
+    let span = (mx.to_arr()[ax] - lo).max(1e-4);
+    let twist_rad = twist_deg.to_radians();
+
+    for p in &mut mesh.positions {
+        let frac = ((p[ax] - lo) / span).clamp(0.0, 1.0);
+        let target_s = frac * total_len;
+        let idx = cum_len.partition_point(|&l| l < target_s).min(pts.len() - 1);
+        let i0 = idx.saturating_sub(1);
+        let seg_l = (cum_len[idx] - cum_len[i0]).max(1e-6);
+        let f = if idx == i0 { 0.0 } else { ((target_s - cum_len[i0]) / seg_l).clamp(0.0, 1.0) };
+        let origin = pts[i0] * (1.0 - f) + pts[idx] * f;
+        let mut n = (normals[i0] * (1.0 - f) + normals[idx] * f).norm();
+        let mut b = (binormals[i0] * (1.0 - f) + binormals[idx] * f).norm();
+        if twist_rad.abs() > 1e-4 {
+            let (st, ct) = (frac * twist_rad).sin_cos();
+            let nn = n * ct + b * st;
+            let nb = b * ct - n * st;
+            n = nn;
+            b = nb;
+        }
+        let (u_off, v_off) = match ax {
+            0 => (p[2] - c.z, p[1] - c.y),
+            1 => (p[0] - c.x, p[2] - c.z),
+            _ => (p[0] - c.x, p[1] - c.y),
+        };
+        let np = origin + n * u_off + b * v_off;
+        *p = np.to_arr();
+    }
+    mesh.compute_autosmooth_normals(42.0);
+}
+
+#[inline]
+fn closest_point_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 { return a; }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 { return b; }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3).max(1e-8);
+        return a + ab * v;
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 { return c; }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6).max(1e-8);
+        return a + ac * w;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-8);
+        return b + (c - b) * w;
+    }
+    let denom = 1.0 / (va + vb + vc).max(1e-8);
+    let v = vb * denom;
+    let w = vc * denom;
+    a + ab * v + ac * w
+}
+
+/// Projects every vertex of `src_mesh` tightly onto the nearest surface triangle of `target_mesh` + outward `offset`.
+pub fn shrinkwrap_onto(src: &mut Mesh, src_wm: Mat4, target: &Mesh, target_wm: Mat4, offset: f32) {
+    if src.positions.is_empty() || target.indices.len() < 3 { return; }
+    let inv_src = src_wm.inverse();
+    let mut tris: Vec<(Vec3, Vec3, Vec3, Vec3)> = Vec::with_capacity(target.indices.len() / 3);
+    for t in target.indices.chunks_exact(3) {
+        let a = target_wm.transform_point(Vec3::from_arr(target.positions[t[0] as usize]));
+        let b = target_wm.transform_point(Vec3::from_arr(target.positions[t[1] as usize]));
+        let c = target_wm.transform_point(Vec3::from_arr(target.positions[t[2] as usize]));
+        let n = (b - a).cross(c - a).norm();
+        tris.push((a, b, c, n));
+    }
+    for p in &mut src.positions {
+        let wp = src_wm.transform_point(Vec3::from_arr(*p));
+        let mut best_d2 = f32::MAX;
+        let mut best_pt = wp;
+        let mut best_n = Vec3::new(0.0, 1.0, 0.0);
+        for &(a, b, c, n) in &tris {
+            let q = closest_point_on_tri(wp, a, b, c);
+            let d2 = (wp - q).len_sq();
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_pt = q;
+                best_n = n;
+            }
+        }
+        let shifted = best_pt + best_n * offset;
+        *p = inv_src.transform_point(shifted).to_arr();
+    }
+    src.compute_autosmooth_normals(42.0);
+}
+
+/// Continuous 3D Sculpt Stroke (`clay|crease|flatten|pinch|inflate|smooth`) along a polyline path with optional X symmetry.
+pub fn sculpt_stroke(
+    mesh: &mut Mesh,
+    mode: &str,
+    path: &[Vec3],
+    radius: f32,
+    strength: f32,
+    sym_x: bool,
+) {
+    if path.is_empty() || mesh.positions.is_empty() { return; }
+    if mesh.normals.len() != mesh.positions.len() {
+        mesh.compute_smooth_normals();
+    }
+    let r = radius.max(0.01);
+    let r2 = r * r;
+    // Dense dab samples along stroke path
+    let mut dabs: Vec<Vec3> = Vec::new();
+    if path.len() == 1 {
+        dabs.push(path[0]);
+    } else {
+        for w in path.windows(2) {
+            let seg = (w[1] - w[0]).len();
+            let steps = ((seg / (r * 0.35)).ceil() as usize).clamp(1, 32);
+            for k in 0..=steps {
+                let t = k as f32 / steps as f32;
+                dabs.push(w[0] * (1.0 - t) + w[1] * t);
+            }
+        }
+    }
+    if sym_x {
+        let orig_len = dabs.len();
+        for i in 0..orig_len {
+            let p = dabs[i];
+            if p.x.abs() > 1e-3 {
+                dabs.push(Vec3::new(-p.x, p.y, p.z));
+            }
+        }
+    }
+    let step_s = strength / (dabs.len() as f32).sqrt().max(1.0);
+    let mlow = mode.to_lowercase();
+
+    for &center in &dabs {
+        // Compute local plane for flatten/clay
+        let mut avg_p = Vec3::ZERO;
+        let mut avg_n = Vec3::ZERO;
+        let mut w_sum = 0.0f32;
+        if matches!(mlow.as_str(), "flatten" | "clay" | "smooth") {
+            for i in 0..mesh.positions.len() {
+                let vp = Vec3::from_arr(mesh.positions[i]);
+                let d2 = (vp - center).len_sq();
+                if d2 < r2 {
+                    let w = 1.0 - (d2 / r2).sqrt();
+                    avg_p = avg_p + vp * w;
+                    avg_n = avg_n + Vec3::from_arr(mesh.normals[i]) * w;
+                    w_sum += w;
+                }
+            }
+            if w_sum > 1e-5 {
+                avg_p = avg_p * (1.0 / w_sum);
+                avg_n = avg_n.norm();
+            }
+        }
+        for i in 0..mesh.positions.len() {
+            let vp = Vec3::from_arr(mesh.positions[i]);
+            let diff = vp - center;
+            let d2 = diff.len_sq();
+            if d2 >= r2 { continue; }
+            let t = 1.0 - (d2 / r2).sqrt();
+            let falloff = t * t * (3.0 - 2.0 * t);
+            let vn = Vec3::from_arr(mesh.normals[i]);
+            let np = match mlow.as_str() {
+                "crease" => {
+                    // Pinch inward + carve sharp furrow
+                    let pinch = (center - vp) * (falloff * step_s * 0.45);
+                    vp + pinch - vn * (falloff * falloff * step_s * 0.9)
+                }
+                "pinch" => vp + (center - vp) * (falloff * step_s * 0.65),
+                "flatten" => {
+                    let dist_pl = (vp - avg_p).dot(avg_n);
+                    vp - avg_n * (dist_pl * falloff * (step_s * 2.0).clamp(0.0, 0.95))
+                }
+                "clay" => {
+                    // Build up toward offset plane along average normal
+                    let target_plane = avg_p + avg_n * (r * 0.22);
+                    let dist_pl = (target_plane - vp).dot(avg_n);
+                    vp + avg_n * (dist_pl.max(0.0) * falloff * (step_s * 2.5).clamp(0.0, 0.9))
+                }
+                "smooth" => vp + (avg_p - vp) * (falloff * (step_s * 1.5).clamp(0.0, 0.7)),
+                _ => vp + vn * (falloff * step_s), // inflate
+            };
+            mesh.positions[i] = np.to_arr();
+        }
+    }
+    mesh.compute_smooth_normals();
+}

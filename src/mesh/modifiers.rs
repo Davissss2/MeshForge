@@ -26,6 +26,38 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                 let angle = arg_f(1, 32.0);
                 super::bevel::bevel_mesh_edges(mesh, width, angle);
             }
+            "bevel_round" | "rbevel" => {
+                let width = arg_f(0, 0.04);
+                let segs = (arg_f(1, 3.0).round() as u32).clamp(1, 4);
+                let angle = arg_f(2, 32.0);
+                super::hard_surface::bevel_round(mesh, width, segs, angle);
+            }
+            "panel_cut" | "groove" => {
+                let axis = args.first().copied().unwrap_or("y");
+                let coord = arg_f(1, 0.0);
+                let width = arg_f(2, 0.06);
+                let depth = arg_f(3, 0.03);
+                super::hard_surface::panel_cut(mesh, axis, coord, width, depth);
+            }
+            "symmetry_clip" | "sym_clip" => {
+                let axis = args.first().copied().unwrap_or("x");
+                super::hard_surface::symmetry_clip(mesh, axis);
+            }
+            "curve_deform" | "cdef" => {
+                // curve_deform:x0;y0;z0/x1;y1;z1/...,axis,twist
+                let mut pts = Vec::new();
+                if let Some(pstr) = args.first() {
+                    for seg in pstr.split('/') {
+                        let c: Vec<f32> = seg.split(';').filter_map(|v| v.trim().parse().ok()).collect();
+                        if c.len() >= 3 { pts.push(Vec3::new(c[0], c[1], c[2])); }
+                    }
+                }
+                let axis = args.get(1).copied().unwrap_or("z");
+                let twist = arg_f(2, 0.0);
+                if pts.len() >= 2 {
+                    super::hard_surface::curve_deform(mesh, &pts, axis, twist);
+                }
+            }
             "smooth_bevel" => {
                 let amt = arg_f(0, 0.35).clamp(0.05, 0.85);
                 mesh.subdivide_smooth(amt);

@@ -544,7 +544,8 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                         .map(|pb| [b.head[0] - pb.head[0], b.head[1] - pb.head[1], b.head[2] - pb.head[2]])
                         .unwrap_or(b.head)
                 } else {
-                    [b.head[0] + rig.origin[0], b.head[1] + rig.origin[1], b.head[2] + rig.origin[2]]
+                    // `b.head` is already in world/rig coordinates; do not double-add `rig.origin`!
+                    b.head
                 };
 
                 let mut na = FbxNode::with_props("NodeAttribute", vec![

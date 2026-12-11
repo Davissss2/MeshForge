@@ -16,12 +16,12 @@
 [![Single Binary](https://img.shields.io/badge/Single%20Binary-3.4%20MB-22d3ee)](#benchmarks)
 [![Live RAM](https://img.shields.io/badge/Live%20RAM-~8%20MB-3ddc84)](#benchmarks)
 [![MCP](https://img.shields.io/badge/MCP-35%20Tools%20(-57%25%20Tokens)-e67e22)](#mcp-integration-35-ai-tools)
-[![Presets](https://img.shields.io/badge/Presets-62%20Built--In-a855f7)](#visual-showcase)
-[![Tests](https://img.shields.io/badge/Tests-43%2F43%20Passing-22c55e)](#benchmarks)
+[![Presets](https://img.shields.io/badge/Presets-63%20Built--In-a855f7)](#visual-showcase)
+[![Tests](https://img.shields.io/badge/Tests-46%2F46%20Passing-22c55e)](#benchmarks)
 [![Token Savings](https://img.shields.io/badge/LLM%20Tokens--99.98%25%20vs%20OBJ-f59e0b)](#token-economics--why-ai-agents-love-meshforge)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[Boss Sculpting (Lich Warden)](#1-complex-boss-sculpting--parametric-macros-therizinosaurus-lich-warden) · [Anime VFX & Roblox Skills](#2-anime-vfx-director--11-roblox-skill-compiler) · [Game UI Maker](#3-figma-to-roblox-zero-slop-game-ui-maker--3d-icon-sheets) · [Procedural VFX](#4-aaa-layered-vfx-studio--flipbooks) · [Rigging & Kits](#5-character-rigging-binary-fbx-74--game-kits) · [SDF & Path Tracing](#6-pixel-art-refraction-cloth-sdf--bvh-path-tracing) · [Multi-Engine Export](#multi-engine-game-export-roblox--godot-4--unreal-5--unity) · [35 MCP Tools](#mcp-integration-35-ai-tools) · [Quickstart](#quickstart)
+[Voxel Sculpting & Gojo Hollow Purple](#1-aaa-voxel-sculpting--volumetric-voxel-vfx-gojo-hollow-purple--lich-warden) · [Anime VFX & Roblox Skills](#2-anime-vfx-director--11-roblox-skill-compiler) · [Game UI Maker](#3-figma-to-roblox-zero-slop-game-ui-maker--3d-icon-sheets) · [Procedural VFX](#4-aaa-layered-vfx-studio--flipbooks) · [Rigging & Kits](#5-character-rigging-binary-fbx-74--game-kits) · [SDF & Path Tracing](#6-pixel-art-refraction-cloth-sdf--bvh-path-tracing) · [Multi-Engine Export](#multi-engine-game-export-roblox--godot-4--unreal-5--unity) · [35 MCP Tools](#mcp-integration-35-ai-tools) · [Quickstart](#quickstart)
 
 </div>
 
@@ -42,16 +42,35 @@
 
 > **100% Pure Rust · 0 GPU · 0 Blender · 0 Figma · 0 Python · 0 ffmpeg.** Every boss turnaround, animated GIF, timestamped filmstrip, UI screen, VFX flipbook, rigged character, PBR sphere, and path-traced render below was generated directly by `meshforge.exe`.
 
-### 1. Complex Boss Sculpting & Parametric Macros (`Therizinosaurus Lich Warden`)
+### 1. AAA Voxel Sculpting & Volumetric Voxel VFX (`Gojo Hollow Purple` & `Lich Warden`)
 
-Using parametric **`macro`**, **`repeat`**, **`let` math expressions**, **`loft`** skulls, **`spline`** ribcages/scythes/shredded robes, **`mirror_group`** symmetry, material-grouped **`join`**, face-culled **`voxelize`**, and baked vertex **`ao`**, an AI agent can author a **18.97 MB (`~4.74M` OBJ tokens) dark-fantasy voxel boss** in ~180 compact DSL lines (**`-99.92%` tokens, `1,280x` smaller**):
+Combine unified micro-beveled multi-color voxelization (**`vox_merge ... greedy=0 bevel=0.055`**), 2D emblem stamping (**`vox_stamp`**), parametric **`macro`/`repeat`/`let`** sculpting, **`mirror_group`** symmetry, pitch-black **`env void_purple`** with IGN-dithered 4-level HDR bloom, and 4 single-command procedural **Volumetric Voxel VFX primitives** (**`vfx_vox_orb`**, **`vfx_vox_spiral`** with Catmull-Rom `pts=`, **`vfx_vox_plume`** with `rz=`, **`vfx_vox_debris`** with `z_max=`) + Particle Engine 2.0 (`orient=frame|cube`) to build **1:1 AAA anime voxel dioramas and boss sculpts** in ~1,100 compact DSL tokens (**`-99.97%` vs `4.18M` OBJ tokens**):
 
-| Hero 3/4 (`preset lich_warden`) | Front Elevation (Symmetry + Ribcage Core) | Multi-Color Voxel Knight (`preset royal_knight`) |
+| Gojo Satoru — Hollow Purple (`preset gojo_voxel`, 768x768) | Therizinosaurus Lich Warden (`preset lich_warden`) | Multi-Color Voxel Knight (`preset royal_knight`) |
 | :---: | :---: | :---: |
-| <img src="docs/demo-lich-warden-hero.png" width="290" alt="Therizinosaurus Lich Warden Hero 3/4 View rendered in MeshForge" /> | <img src="docs/demo-lich-warden-front.png" width="290" alt="Therizinosaurus Lich Warden Front View rendered in MeshForge" /> | <img src="docs/demo-royal-knight.png" width="290" alt="Multi-Color Voxel Royal Knight with Stamped Golden Heraldic Lion Crest" /> |
-| *3-ammonite fossil halo + antler crown + crimson eyes + triple scythe claws* | *Open curved ribcage + glowing ruby core + gold chevron tabard* | *`vox_merge` 4-corner Voxel AO + `vox_stamp` heraldic lion + auto ColorMap bake* |
+| <img src="docs/demo-gojo-voxel.png" width="290" alt="AAA Voxel Gojo Satoru Hollow Purple Diorama rendered headlessly in MeshForge" /> | <img src="docs/demo-lich-warden-hero.png" width="290" alt="Therizinosaurus Lich Warden Hero 3/4 View rendered in MeshForge" /> | <img src="docs/demo-royal-knight.png" width="290" alt="Multi-Color Voxel Royal Knight with Stamped Golden Heraldic Lion Crest" /> |
+| *Micro-beveled `vox_merge` + porous `vfx_vox_orb` + spline `vfx_vox_spiral` + `vfx_vox_plume` + `env void_purple`* | *3-ammonite fossil halo + antler crown + crimson eyes + triple scythe claws* | *`vox_merge` 4-corner Voxel AO + `vox_stamp` heraldic lion + auto ColorMap bake* |
 
-**Key Micro-DSL Techniques Behind `preset lich_warden` (Macros + Math + Material Voxel Carving):**
+**1-Line Volumetric Voxel VFX & Micro-Beveled Sculpting (`preset gojo_voxel`):**
+```text
+env void_purple
+# Unified per-cube micro-bevel + 4-corner Voxel AO + sRGB-linearized dark charcoal uniform & craggy cliff pedestal
+vox_merge gojo_hero g_* cell=0.045 ao=0.60 jitter=0.14 solid=1 greedy=0 bevel=0.052 r=0.58 m=0.18
+# Porous Hollow Purple voxel lattice core + Catmull-Rom spline ribbons + volumetric back flame + tilted rock slabs
+vfx_vox_orb    hollow_orb  r=0.25 vox=0.032 c1=#ffffff c2=#df58ff c3=#6812ff density=0.36 motes=24 @-0.98,3.04,0.44 ei=1.54
+vfx_vox_spiral swirl_slash pts="0.54,2.52,-0.42|1.50,2.22,-0.08|1.68,1.76,0.22|0.04,1.46,0.52|-1.68,0.98,0.18" w=0.040 flat=0.32 blend=add o=0.72 ei=0.92
+vfx_vox_plume  back_plume  r=1.58 rz=0.34 h=2.32 vox=0.052 c1=#ffffff c2=#e258ff c3=#6214e4 @0.02,0.68,-0.88 ei=1.42
+vfx_vox_debris float_rocks count=10 r0=1.28 r1=2.04 h0=0.88 h1=2.88 z_max=0.16 vox=0.054 c1=#423664 c2=#100c1c
+emitter vox_frames sparks @-1.68,2.40,-0.35 shape=sphere rad=0.72 count=9 size=0.036,0.018 c1=#ffffff c2=#de60ff c3=#7016ff orient=frame i=3.0
+```
+
+```powershell
+# Headless 768x768 1:1 Gojo Hollow Purple render + Binary FBX 7.4 / GLB export (zero browser/ports!)
+meshforge exec "preset gojo_voxel" -o docs/demo-gojo-voxel.png --res 768 --square
+meshforge exec "preset lich_warden" -o lich_hero.png -o lich_warden.fbx -o lich_warden.glb --res 960
+```
+
+**Key Micro-DSL Techniques Behind `preset lich_warden` & `preset royal_knight` (Macros + Math + Emblem Stamping):**
 ```text
 # 1) Parametric macro + trig loop builds all 3 segmented spiral ammonites on the floating halo
 macro ammonite id,cx,cy,cz,sc {
@@ -192,9 +211,9 @@ meshforge ui-dsl -f anime_hud.uidsl -o anime_hud.png --roblox AnimeHud.luau
 
 ---
 
-### 4. AAA Layered VFX Studio & Flipbooks
+### 4. AAA Layered VFX Engine 2.0 & Flipbooks
 
-16/16 guaranteed active frames (`style=anime_sakuga` clean anime linework, zero empty row 4), flowmap distortion, interval shockwaves, 3D branching bolts, and 1-click batch export directly into Polaris `VfxPack.luau` + `AssetIds.luau`.
+Powered by **isotropic 2D Perlin/curl gradient noise**, **6 built-in `anime_*` flipbook templates** (`anime_ribbon`, `anime_ring`, `anime_bolt`, `anime_slash`, `anime_dome`, `anime_smoke`), **Particle Engine 2.0** (`c3`, `attractor`, `drag`, `stretch`, `orient=vel|star|smoke|shard|ground|cube|frame`, `size_curve=pop|bell|pulse`), vertex-color tip fades, depth-sorted alpha/additive VFX with chroma-preserving 4-level HDR bloom + IGN dithering, and 16/16 guaranteed active frames (`style=anime_sakuga`) exported directly into Polaris `VfxPack.luau` + `AssetIds.luau`.
 
 | Inferno Fireball (`preset vfx_fireball`) | Action-RPG Slash (`preset vfx_slash`) | Arcane Portal (`preset vfx_portal`) |
 | :---: | :---: | :---: |
@@ -427,8 +446,13 @@ vfx_burst sparks count=36 speed=16 spread=55 velocity_parallel=true flipbook=4x4
 vfx_mesh_slash arc r=4.5 w=1.4 arc=185 uv_scroll=2.2 color=#38e8ff
 vfx_vortex_cone mach r0=0.6 r1=4.2 h=7.0 uv_scroll=3.0 color=#ff2244
 vfx_dome domain r=12.0 uv_scroll=0.5 color=#6a2cff blend=alpha
+vfx_pillar beam r0=0.8 r1=1.4 h=12.0 color=#9b4dff
 vfx_debris rocks count=10 r=2.0 speed=12.0 size=0.5 color=#34303c
 vfx_ground_crack crack r=6.5 color=#ff2244
+vfx_vox_orb orb r=0.25 vox=0.032 c1=#ffffff c2=#df58ff c3=#6812ff density=0.36 motes=24 @-1,3,0.4 ei=1.5
+vfx_vox_spiral arc pts="-1.7,3.1,0.2|0,4.2,-0.7|1.7,3.5,-0.2" w=0.07 flat=0.4 vox=0.038 ei=1.3
+vfx_vox_plume flame r=1.58 rz=0.34 h=2.32 vox=0.052 c1=#ffffff c2=#e258ff c3=#6214e4 @0,0.6,-0.9 ei=1.4
+vfx_vox_debris slabs count=10 r0=1.28 r1=2.04 h0=0.88 h1=2.88 z_max=0.16 vox=0.054 c1=#423664 c2=#100c1c
 
 # 3. Timeline Superpowers (Groups, Wildcards, Real Easings, Camera FOV, Hitstop, Impact Frame, SFX)
 group @discharge shock sparks rocks crack
@@ -465,7 +489,7 @@ anim_preset hero walk; clip_blend run_slash walk SlashClip mask=upper_body w=1.0
 
 Modular progressive-disclosure skills under `.agents/` let AI coding agents operate and extend MeshForge with minimal context tokens:
 
-- [`.agents/rules/meshforge-core.md`](.agents/rules/meshforge-core.md) — Core invariants, build/render commands & skill routing
+- [`.agents/rules/meshforge-core.md`](.agents/rules/meshforge-core.md) — Core invariants, strict headless-only CLI policy, 1:1 reference-to-AAA QA mandate & skill routing
 - [`.agents/skills/meshforge-architecture/SKILL.md`](.agents/skills/meshforge-architecture/SKILL.md) — Rust module map, caches, binary protocol & extension checklists
 - [`.agents/skills/meshforge-dsl-modeling/SKILL.md`](.agents/skills/meshforge-dsl-modeling/SKILL.md) — SDF sculpting, Catmull-Rom lofting, BSDF tuning, AI superpowers & presets
 - [`.agents/skills/meshforge-ui-maker/SKILL.md`](.agents/skills/meshforge-ui-maker/SKILL.md) — Figma-style Game UI Maker, 3D icon sheets & Godot/Roblox/Unity export

@@ -439,28 +439,36 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
     let su = su_bin.clamp(1.0, min_s * ratio_cap);
     let sv = sv_bin.clamp(1.0, min_s * ratio_cap);
 
-    // 4. Rebuild vertex buffer with clean per-island UVs (zero seam stretch!)
+    // 4. Rebuild vertex buffer with clean per-island UVs, sharing vertices within each island (cuts vertex count ~3x!)
     let mut out = Mesh::new();
     let has_vcols = mesh.colors.len() == mesh.positions.len();
     let mut packed_tri_area = 0.0f32;
     for (isl_idx, isl) in islands.iter().enumerate() {
         let (ox, oy, rot) = best_place[isl_idx];
         packed_tri_area += isl.area_2d * best_scale * best_scale * su * sv;
+        let mut island_dedup: HashMap<(usize, i32, i32), u32> = HashMap::with_capacity(isl.tris.len());
         for (local_ti, &ti) in isl.tris.iter().enumerate() {
-            let base = out.positions.len() as u32;
+            let mut tri_idx = [0u32; 3];
             for k in 0..3 {
                 let vi = mesh.indices[ti * 3 + k] as usize;
                 let lu = isl.uv_local[local_ti][k][0] * best_scale;
                 let lv = isl.uv_local[local_ti][k][1] * best_scale;
                 let (u, v) = if rot { ((ox + lv) * su, (oy + lu) * sv) } else { ((ox + lu) * su, (oy + lv) * sv) };
-                out.positions.push(mesh.positions[vi]);
-                out.normals.push(mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]));
-                out.uvs.push([u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)]);
-                if has_vcols {
-                    out.colors.push(mesh.colors[vi]);
-                }
+                let uc = u.clamp(0.0, 1.0);
+                let vc = v.clamp(0.0, 1.0);
+                let key = (vi, (uc * 4096.0).round() as i32, (vc * 4096.0).round() as i32);
+                tri_idx[k] = *island_dedup.entry(key).or_insert_with(|| {
+                    let id = out.positions.len() as u32;
+                    out.positions.push(mesh.positions[vi]);
+                    out.normals.push(mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]));
+                    out.uvs.push([uc, vc]);
+                    if has_vcols {
+                        out.colors.push(mesh.colors[vi]);
+                    }
+                    id
+                });
             }
-            out.indices.extend_from_slice(&[base, base + 1, base + 2]);
+            out.indices.extend_from_slice(&tri_idx);
         }
     }
     *mesh = out;

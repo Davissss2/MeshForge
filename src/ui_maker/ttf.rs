@@ -388,158 +388,38 @@ impl TtfFont {
             let s = px_size / f.units_per_em;
             let stroke_r = (px_size * 0.065).clamp(1.2, 3.2);
             let adv = f.advance_width(use_gid) * s;
-            let decoded = f.decode_glyph(use_gid, 0).filter(|gc| !gc.contours.is_empty());
-            let Some(gc) = decoded else {
+            let font_ptr = (f as *const TtfFont) as usize;
+            let px_q = (px_size * 4.0).round() as u32;
+            let sr_q = (stroke_r * 10.0).round() as u32;
+            let gkey = (font_ptr, use_gid, px_q, sr_q);
+
+            let cached = get_or_raster_glyph(gkey, f, use_gid, s, stroke_r);
+            let Some(cg) = cached else {
                 cursor_x += super::font::draw_unicode_symbol_fallback(canvas, cursor_x, y0 as f32, cap_h, px_size, ch, fg, outline);
                 continue;
             };
-            {
-                let mut edges: Vec<(f32, f32, f32, f32)> = Vec::new();
-                let (mut mn_x, mut mx_x, mut mn_y, mut mx_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-                let mut push_seg = |ax: f32, ay: f32, bx: f32, by: f32| {
-                    mn_x = mn_x.min(ax).min(bx);
-                    mx_x = mx_x.max(ax).max(bx);
-                    mn_y = mn_y.min(ay).min(by);
-                    mx_y = mx_y.max(ay).max(by);
-                    if (ay - by).abs() > 1e-4 {
-                        edges.push((ax, ay, bx, by));
-                    }
-                };
-                for c in &gc.contours {
-                    if c.len() < 2 { continue; }
-                    // Normalize contour so every off-curve pair gets its implied midpoint
-                    let mut pts: Vec<(f32, f32, bool)> = Vec::with_capacity(c.len() * 2);
-                    for &(fx, fy, on) in c {
-                        pts.push((cursor_x + fx * s, baseline_y - fy * s, on));
-                    }
-                    let start_pt = if pts[0].2 {
-                        (pts[0].0, pts[0].1)
-                    } else if pts.last().unwrap().2 {
-                        (pts.last().unwrap().0, pts.last().unwrap().1)
-                    } else {
-                        let last = pts.last().unwrap();
-                        ((pts[0].0 + last.0) * 0.5, (pts[0].1 + last.1) * 0.5)
-                    };
-                    let mut cur = start_pt;
-                    let n = pts.len();
-                    let mut i = if pts[0].2 { 1 } else { 0 };
-                    let mut steps = 0;
-                    while steps < n {
-                        let p = pts[i % n];
-                        if p.2 {
-                            push_seg(cur.0, cur.1, p.0, p.1);
-                            cur = (p.0, p.1);
-                            i += 1;
-                            steps += 1;
-                        } else {
-                            let next = pts[(i + 1) % n];
-                            let end_p = if next.2 {
-                                i += 2;
-                                steps += 2;
-                                (next.0, next.1)
-                            } else {
-                                i += 1;
-                                steps += 1;
-                                ((p.0 + next.0) * 0.5, (p.1 + next.1) * 0.5)
-                            };
-                            // Adaptive quadratic Bezier subdivision (6 segments)
-                            let mut prev = cur;
-                            for k in 1..=6 {
-                                let t = k as f32 / 6.0;
-                                let u = 1.0 - t;
-                                let qx = u * u * cur.0 + 2.0 * u * t * p.0 + t * t * end_p.0;
-                                let qy = u * u * cur.1 + 2.0 * u * t * p.1 + t * t * end_p.1;
-                                push_seg(prev.0, prev.1, qx, qy);
-                                prev = (qx, qy);
-                            }
-                            cur = end_p;
-                        }
-                    }
-                    if (cur.0 - start_pt.0).hypot(cur.1 - start_pt.1) > 1e-3 {
-                        push_seg(cur.0, cur.1, start_pt.0, start_pt.1);
-                    }
-                }
-                if !edges.is_empty() && mn_x.is_finite() {
-                    let pad = stroke_r.ceil() as i32 + 1;
-                    let gx0 = mn_x.floor() as i32 - pad;
-                    let gx1 = mx_x.ceil() as i32 + pad;
-                    let gy0 = mn_y.floor() as i32 - pad;
-                    let gy1 = mx_y.ceil() as i32 + pad;
-                    let bw = (gx1 - gx0 + 1).max(1) as usize;
-                    let bh = (gy1 - gy0 + 1).max(1) as usize;
-                    let mut cov = vec![0.0f32; bw * bh];
-
-                    // 4x4 supersampled non-zero winding coverage
-                    let sub_y = [0.125f32, 0.375, 0.625, 0.875];
-                    let sub_x = [0.125f32, 0.375, 0.625, 0.875];
-                    let mut xs_hits: Vec<(f32, i32)> = Vec::with_capacity(32);
-                    for by in 0..bh {
-                        let py_base = (gy0 + by as i32) as f32;
-                        for &sy in &sub_y {
-                            let y = py_base + sy;
-                            xs_hits.clear();
-                            for &(ax, ay, bx, by2) in &edges {
-                                if (ay <= y && by2 > y) || (by2 <= y && ay > y) {
-                                    let t = (y - ay) / (by2 - ay);
-                                    let x_int = ax + t * (bx - ax);
-                                    let dir = if by2 > ay { 1 } else { -1 };
-                                    xs_hits.push((x_int, dir));
-                                }
-                            }
-                            if xs_hits.is_empty() { continue; }
-                            xs_hits.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-                            for bx in 0..bw {
-                                let px_base = (gx0 + bx as i32) as f32;
-                                let mut hits = 0u32;
-                                for &sx in &sub_x {
-                                    let x = px_base + sx;
-                                    let mut w = 0i32;
-                                    for &(hx, dir) in &xs_hits {
-                                        if hx >= x { break; }
-                                        w += dir;
-                                    }
-                                    if w != 0 { hits += 1; }
-                                }
-                                cov[by * bw + bx] += hits as f32 * (1.0 / 16.0);
+            if cg.bw > 0 && cg.bh > 0 {
+                let fg_luma = (0.2126 * fg[0] as f32 + 0.7152 * fg[1] as f32 + 0.0722 * fg[2] as f32) / 255.0;
+                let out_luma = (0.2126 * outline[0] as f32 + 0.7152 * outline[1] as f32 + 0.0722 * outline[2] as f32) / 255.0;
+                let use_dark_halo = fg_luma >= 0.42 || out_luma >= 0.72;
+                let ox_base = cursor_x.round() as i32 + cg.rel_x0;
+                let oy_base = baseline_y.round() as i32 + cg.rel_y0;
+                for by in 0..cg.bh {
+                    let py = oy_base + by as i32;
+                    let row = by * cg.bw;
+                    for bx in 0..cg.bw {
+                        let idx = row + bx;
+                        let c = cg.cov[idx];
+                        let px = ox_base + bx as i32;
+                        if use_dark_halo {
+                            let max_n = cg.halo[idx];
+                            if max_n > 0.02 {
+                                canvas.blend(px + 1, py + 2, [0, 0, 0], max_n * 0.32);
+                                canvas.blend(px, py, outline, max_n * 0.86);
                             }
                         }
-                    }
-
-                    // Only draw dark drop shadow & dark outline when fg is bright (never muddy dark text on light cream/yellow backgrounds!)
-                    let fg_luma = (0.2126 * fg[0] as f32 + 0.7152 * fg[1] as f32 + 0.0722 * fg[2] as f32) / 255.0;
-                    let out_luma = (0.2126 * outline[0] as f32 + 0.7152 * outline[1] as f32 + 0.0722 * outline[2] as f32) / 255.0;
-                    let use_dark_halo = fg_luma >= 0.42 || out_luma >= 0.72;
-                    let sr = stroke_r.ceil() as i32;
-                    for by in 0..bh {
-                        for bx in 0..bw {
-                            let c = cov[by * bw + bx];
-                            let px = gx0 + bx as i32;
-                            let py = gy0 + by as i32;
-                            if use_dark_halo {
-                                let mut max_n = c;
-                                if c < 0.99 {
-                                    for oy in -sr..=sr {
-                                        for ox in -sr..=sr {
-                                            let d = (ox as f32).hypot(oy as f32);
-                                            if d > stroke_r + 0.5 { continue; }
-                                            let nx = bx as i32 + ox;
-                                            let ny = by as i32 + oy;
-                                            if nx >= 0 && nx < bw as i32 && ny >= 0 && ny < bh as i32 {
-                                                let nc = cov[ny as usize * bw + nx as usize];
-                                                let w = ((stroke_r + 0.5 - d) / 1.2).clamp(0.0, 1.0);
-                                                max_n = max_n.max(nc * w);
-                                            }
-                                        }
-                                    }
-                                }
-                                if max_n > 0.02 {
-                                    canvas.blend(px + 1, py + 2, [0, 0, 0], max_n * 0.32);
-                                    canvas.blend(px, py, outline, max_n * 0.86);
-                                }
-                            }
-                            if c > 0.02 {
-                                canvas.blend(px, py, fg, c);
-                            }
+                        if c > 0.02 {
+                            canvas.blend(px, py, fg, c);
                         }
                     }
                 }
@@ -547,6 +427,175 @@ impl TtfFont {
             cursor_x += adv;
         }
     }
+}
+
+struct CachedGlyph {
+    rel_x0: i32,
+    rel_y0: i32,
+    bw: usize,
+    bh: usize,
+    cov: Vec<f32>,
+    halo: Vec<f32>,
+}
+
+type GlyphKey = (usize, u16, u32, u32);
+
+struct GlyphLru {
+    entries: Vec<(GlyphKey, Arc<CachedGlyph>)>,
+}
+
+fn glyph_cache() -> &'static Mutex<GlyphLru> {
+    static CACHE: OnceLock<Mutex<GlyphLru>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(GlyphLru { entries: Vec::with_capacity(256) }))
+}
+
+fn get_or_raster_glyph(key: GlyphKey, f: &TtfFont, gid: u16, s: f32, stroke_r: f32) -> Option<Arc<CachedGlyph>> {
+    if let Ok(mut g) = glyph_cache().lock() {
+        if let Some(pos) = g.entries.iter().position(|(k, _)| *k == key) {
+            let e = g.entries.remove(pos);
+            let arc = Arc::clone(&e.1);
+            g.entries.push(e);
+            return Some(arc);
+        }
+    }
+    let gc = f.decode_glyph(gid, 0).filter(|gc| !gc.contours.is_empty())?;
+    let mut edges: Vec<(f32, f32, f32, f32)> = Vec::new();
+    let (mut mn_x, mut mx_x, mut mn_y, mut mx_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    let mut push_seg = |ax: f32, ay: f32, bx: f32, by: f32| {
+        mn_x = mn_x.min(ax).min(bx);
+        mx_x = mx_x.max(ax).max(bx);
+        mn_y = mn_y.min(ay).min(by);
+        mx_y = mx_y.max(ay).max(by);
+        if (ay - by).abs() > 1e-4 {
+            edges.push((ax, ay, bx, by));
+        }
+    };
+    for c in &gc.contours {
+        if c.len() < 2 { continue; }
+        let mut pts: Vec<(f32, f32, bool)> = Vec::with_capacity(c.len() * 2);
+        for &(fx, fy, on) in c {
+            pts.push((fx * s, -fy * s, on));
+        }
+        let start_pt = if pts[0].2 {
+            (pts[0].0, pts[0].1)
+        } else if pts.last().unwrap().2 {
+            (pts.last().unwrap().0, pts.last().unwrap().1)
+        } else {
+            let last = pts.last().unwrap();
+            ((pts[0].0 + last.0) * 0.5, (pts[0].1 + last.1) * 0.5)
+        };
+        let mut cur = start_pt;
+        let n = pts.len();
+        let mut i = if pts[0].2 { 1 } else { 0 };
+        let mut steps = 0;
+        while steps < n {
+            let p = pts[i % n];
+            if p.2 {
+                push_seg(cur.0, cur.1, p.0, p.1);
+                cur = (p.0, p.1);
+                i += 1;
+                steps += 1;
+            } else {
+                let next = pts[(i + 1) % n];
+                let end_p = if next.2 {
+                    i += 2;
+                    steps += 2;
+                    (next.0, next.1)
+                } else {
+                    i += 1;
+                    steps += 1;
+                    ((p.0 + next.0) * 0.5, (p.1 + next.1) * 0.5)
+                };
+                let mut prev = cur;
+                for k in 1..=6 {
+                    let t = k as f32 / 6.0;
+                    let u = 1.0 - t;
+                    let qx = u * u * cur.0 + 2.0 * u * t * p.0 + t * t * end_p.0;
+                    let qy = u * u * cur.1 + 2.0 * u * t * p.1 + t * t * end_p.1;
+                    push_seg(prev.0, prev.1, qx, qy);
+                    prev = (qx, qy);
+                }
+                cur = end_p;
+            }
+        }
+        if (cur.0 - start_pt.0).hypot(cur.1 - start_pt.1) > 1e-3 {
+            push_seg(cur.0, cur.1, start_pt.0, start_pt.1);
+        }
+    }
+    if edges.is_empty() || !mn_x.is_finite() {
+        return Some(Arc::new(CachedGlyph { rel_x0: 0, rel_y0: 0, bw: 0, bh: 0, cov: Vec::new(), halo: Vec::new() }));
+    }
+    let pad = stroke_r.ceil() as i32 + 1;
+    let gx0 = mn_x.floor() as i32 - pad;
+    let gx1 = mx_x.ceil() as i32 + pad;
+    let gy0 = mn_y.floor() as i32 - pad;
+    let gy1 = mx_y.ceil() as i32 + pad;
+    let bw = (gx1 - gx0 + 1).max(1) as usize;
+    let bh = (gy1 - gy0 + 1).max(1) as usize;
+    let mut cov = vec![0.0f32; bw * bh];
+    let sub = [0.125f32, 0.375, 0.625, 0.875];
+    let mut xs_hits: Vec<(f32, i32)> = Vec::with_capacity(32);
+    for by in 0..bh {
+        let py_base = (gy0 + by as i32) as f32;
+        for &sy in &sub {
+            let y = py_base + sy;
+            xs_hits.clear();
+            for &(ax, ay, bx, by2) in &edges {
+                if (ay <= y && by2 > y) || (by2 <= y && ay > y) {
+                    let t = (y - ay) / (by2 - ay);
+                    xs_hits.push((ax + t * (bx - ax), if by2 > ay { 1 } else { -1 }));
+                }
+            }
+            if xs_hits.is_empty() { continue; }
+            xs_hits.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            for bx in 0..bw {
+                let px_base = (gx0 + bx as i32) as f32;
+                let mut hits = 0u32;
+                for &sx in &sub {
+                    let x = px_base + sx;
+                    let mut w = 0i32;
+                    for &(hx, dir) in &xs_hits {
+                        if hx >= x { break; }
+                        w += dir;
+                    }
+                    if w != 0 { hits += 1; }
+                }
+                cov[by * bw + bx] += hits as f32 * (1.0 / 16.0);
+            }
+        }
+    }
+    let sr = stroke_r.ceil() as i32;
+    let mut halo = vec![0.0f32; bw * bh];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let c = cov[by * bw + bx];
+            let mut max_n = c;
+            if c < 0.99 {
+                for oy in -sr..=sr {
+                    for ox in -sr..=sr {
+                        let d = (ox as f32).hypot(oy as f32);
+                        if d > stroke_r + 0.5 { continue; }
+                        let nx = bx as i32 + ox;
+                        let ny = by as i32 + oy;
+                        if nx >= 0 && nx < bw as i32 && ny >= 0 && ny < bh as i32 {
+                            let nc = cov[ny as usize * bw + nx as usize];
+                            let w = ((stroke_r + 0.5 - d) / 1.2).clamp(0.0, 1.0);
+                            max_n = max_n.max(nc * w);
+                        }
+                    }
+                }
+            }
+            halo[by * bw + bx] = max_n;
+        }
+    }
+    let arc = Arc::new(CachedGlyph { rel_x0: gx0, rel_y0: gy0, bw, bh, cov, halo });
+    if let Ok(mut g) = glyph_cache().lock() {
+        if g.entries.len() >= 512 {
+            g.entries.drain(0..128);
+        }
+        g.entries.push((key, Arc::clone(&arc)));
+    }
+    Some(arc)
 }
 
 fn font_cache() -> &'static Mutex<HashMap<String, Option<Arc<TtfFont>>>> {
@@ -605,6 +654,9 @@ pub(super) fn resolve_ttf_font(style: &str) -> Option<Arc<TtfFont>> {
         }
     }
     if let Ok(mut g) = font_cache().lock() {
+        if g.len() >= 3 {
+            g.clear();
+        }
         g.insert(key.to_string(), loaded.clone());
     }
     loaded

@@ -33,6 +33,7 @@ pub(super) struct TraceParams<'a> {
     pub alpha: bool,
     pub bvh: &'a Bvh,
     pub mats: &'a [PtMat],
+    pub mat_transparent: &'a [bool],
     pub lights: &'a [PtLight],
     pub fog: Option<PtFog>,
     pub env_params: &'a EnvParams,
@@ -77,7 +78,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let dof_aperture = p.dof_aperture; let focus_dist = p.focus_dist;
     let floor_y = p.floor_y; let floor_max_r2 = p.floor_max_r2; let scenter = p.scenter; let srad = p.srad;
     let show_floor = p.show_floor; let scene_has_emissive = p.scene_has_emissive; let alpha_mode = p.alpha;
-    let bvh = p.bvh; let mats = p.mats; let lights = p.lights; let fog_opt = p.fog; let env_params = p.env_params;
+    let bvh = p.bvh; let mats = p.mats; let mat_trans_ref = p.mat_transparent; let lights = p.lights; let fog_opt = p.fog; let env_params = p.env_params;
 
     let threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 24);
     let tile_rows = 4usize;
@@ -196,7 +197,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                             let (ldir, max_d, atten) = sample_pt_light(l, hp, l_weight, &mut rng);
                                             if atten <= 1e-4 { continue; }
                                             let ndl = n.dot(ldir).max(0.0);
-                                            if ndl > 0.0 && !bvh_ref.occluded(hp + n * 0.002, ldir, max_d) {
+                                            if ndl > 0.0 && !bvh_ref.occluded_alpha_aware(hp + n * 0.002, ldir, max_d, mat_trans_ref) {
                                                 let k = atten * ndl / PI;
                                                 for c in 0..3 { rad[c] += throughput[c] * floor_col[c] * l.col[c] * k; }
                                             }
@@ -241,18 +242,42 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                 let uu = (tr.uv0[0] * w_b + tr.uv1[0] * u_b + tr.uv2[0] * v_b) * mat.uv_scale[0];
                                 let vv = (tr.uv0[1] * w_b + tr.uv1[1] * u_b + tr.uv2[1] * v_b) * mat.uv_scale[1];
 
-                                // Translucent / Additive AAA VFX pass-through emission
+                                // Translucent / Additive AAA VFX pass-through emission (bilinear filtered + vertex-color tint!)
                                 if let Some(ref vf) = mat.vfx {
                                     let fw = vf.width as usize;
                                     let fh = vf.height as usize;
-                                    let ix = ((uu.clamp(0.0, 0.9999)) * (fw - 1) as f32) as usize;
-                                    let iy = ((vv.clamp(0.0, 0.9999)) * (fh - 1) as f32) as usize;
-                                    let p = iy * fw + ix;
-                                    let rgb = vf.hdr_emissive[p];
-                                    let a = vf.rgba[p * 4 + 3] as f32 / 255.0;
+                                    let fx = uu.clamp(0.0, 0.9999) * (fw - 1) as f32;
+                                    let fy = vv.clamp(0.0, 0.9999) * (fh - 1) as f32;
+                                    let x0 = (fx as usize).min(fw - 1);
+                                    let y0 = (fy as usize).min(fh - 1);
+                                    let x1 = (x0 + 1).min(fw - 1);
+                                    let y1 = (y0 + 1).min(fh - 1);
+                                    let tx = fx - x0 as f32;
+                                    let ty = fy - y0 as f32;
+                                    let p00 = y0 * fw + x0;
+                                    let p10 = y0 * fw + x1;
+                                    let p01 = y1 * fw + x0;
+                                    let p11 = y1 * fw + x1;
+                                    let w00 = (1.0 - tx) * (1.0 - ty);
+                                    let w10 = tx * (1.0 - ty);
+                                    let w01 = (1.0 - tx) * ty;
+                                    let w11 = tx * ty;
+                                    let a = (vf.rgba[p00 * 4 + 3] as f32 * w00
+                                        + vf.rgba[p10 * 4 + 3] as f32 * w10
+                                        + vf.rgba[p01 * 4 + 3] as f32 * w01
+                                        + vf.rgba[p11 * 4 + 3] as f32 * w11) / 255.0;
                                     if a > 0.004 {
+                                        let vc_f = [
+                                            tr.vc0[0] * w_b + tr.vc1[0] * u_b + tr.vc2[0] * v_b,
+                                            tr.vc0[1] * w_b + tr.vc1[1] * u_b + tr.vc2[1] * v_b,
+                                            tr.vc0[2] * w_b + tr.vc1[2] * u_b + tr.vc2[2] * v_b,
+                                        ];
                                         for c in 0..3 {
-                                            let contrib = throughput[c] * rgb[c] * a;
+                                            let rgb_c = vf.hdr_emissive[p00][c] * w00
+                                                + vf.hdr_emissive[p10][c] * w10
+                                                + vf.hdr_emissive[p01][c] * w01
+                                                + vf.hdr_emissive[p11][c] * w11;
+                                            let contrib = throughput[c] * rgb_c * vc_f[c] * a;
                                             rad[c] += contrib;
                                             if bounce == 0 { em_acc[c] += contrib * 0.7; }
                                         }
@@ -428,7 +453,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     let lcol = l.col;
                                     let ndl_raw = n.dot(ldir);
                                     if ndl_raw > 0.0 {
-                                        if !bvh_ref.occluded(hp + gn * 0.0025, ldir, max_d) {
+                                        if !bvh_ref.occluded_alpha_aware(hp + gn * 0.0025, ldir, max_d, mat_trans_ref) {
                                             let half = (ldir + view_d).norm();
                                             let ndh = n.dot(half).max(0.0);
                                             let hdv = half.dot(view_d).max(0.0);
@@ -518,7 +543,9 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                         };
                         if let Some(fg) = fog_opt {
                             if first_z.is_finite() {
-                                let wy = (eye.y + (first_z * 0.35)).max(0.0);
+                                let ndc_y = 1.0 - 2.0 * (py as f32 + 0.5) / h as f32;
+                                let center_rd_y = (fwd + up * (ndc_y * tan_hf)).norm().y;
+                                let wy = (eye.y + center_rd_y * first_z).max(0.0);
                                 let h_att = (-wy / fg.height).exp();
                                 let f = (1.0 - (-first_z * fg.density * (0.35 + 0.65 * h_att)).exp()).clamp(0.0, 0.92);
                                 out_rgb = [

@@ -445,8 +445,14 @@ impl AnimClip {
         self.hitstops.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
     }
 
+    /// Total wall-clock playback duration including hitstop freezes so players/exporters never truncate clip tails.
+    #[allow(dead_code)]
+    pub fn effective_duration(&self) -> f32 {
+        let extra: f32 = self.hitstops.iter().map(|h| h.dur * (1.0 - h.scale).max(0.0)).sum();
+        self.duration + extra
+    }
+
     /// Remap wall-clock time `t` through any active hitstop/slow-mo windows.
-    /// Keeps total clip duration aligned by compressing post-hitstop drift smoothly.
     pub fn remap_time(&self, t: f32) -> f32 {
         if self.hitstops.is_empty() || t <= 0.0 {
             return t.max(0.0);

@@ -300,6 +300,7 @@ impl UiTheme {
     }
 }
 
+#[allow(dead_code)]
 pub fn list_ui_themes() -> Vec<UiTheme> {
     vec![
         UiTheme::cozy_choco(),
@@ -497,6 +498,18 @@ pub struct UiLayer {
     pub layout_pad: u32, // inner pad px converted to UIPadding Scale
     #[serde(default)]
     pub component_name: Option<String>, // reusable component factory name (`component <Name>`)
+    #[serde(default)]
+    pub parent_id: Option<String>, // retained parent container ID for live Flexbox/Grid reflow
+    #[serde(default)]
+    pub justify: String, // "" | "start" | "center" | "end" | "between" | "stretch"
+    #[serde(default)]
+    pub align_items: String, // "" | "start" | "center" | "end" | "stretch"
+    #[serde(default)]
+    pub aspect_ratio: f32, // >0 locks w/h ratio during responsive reflow
+    #[serde(default)]
+    pub clip_children: bool, // overflow: hidden / ClipsDescendants
+    #[serde(default)]
+    pub font_px: f32, // >0 overrides discrete font_scale (1..6) with exact pixel size
 }
 
 impl UiLayer {
@@ -551,6 +564,12 @@ impl UiLayer {
             layout_gap: 0,
             layout_pad: 0,
             component_name: None,
+            parent_id: None,
+            justify: String::new(),
+            align_items: String::new(),
+            aspect_ratio: 0.0,
+            clip_children: false,
+            font_px: 0.0,
         }
     }
 }
@@ -651,6 +670,7 @@ impl UiGridSpec {
                 l.font_scale = ((l.font_scale as f32 * s_min).round() as u32).clamp(1, 6);
             }
         }
+        super::layout::resolve_retained_layouts(self);
         true
     }
 }

@@ -130,6 +130,16 @@ pub fn ui_tool_schemas() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ui_state",
+            "description": "Inspect resolved layer rects, parent containers, and canvas size of active UI without re-passing DSL.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Optional layer ID filter" }
+                }
+            }
+        }),
+        json!({
             "name": "ui_diff",
             "description": "Compare active/given UI vs reference PNG (% similarity + quadrants).",
             "inputSchema": {
@@ -201,18 +211,28 @@ pub fn try_call_ui_tool(
             }
             let audit = audit_ui_spec(&spec);
             let issues = audit.get("issue_count").and_then(|v| v.as_u64()).unwrap_or(0);
+            let hints_str = audit
+                .get("fix_hints")
+                .and_then(|v| v.as_array())
+                .filter(|a| !a.is_empty())
+                .map(|a| {
+                    let hs: Vec<&str> = a.iter().filter_map(|x| x.as_str()).take(5).collect();
+                    format!(", fix_hints={:?}", hs)
+                })
+                .unwrap_or_default();
             let inline = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
                 let mut res = write_ui_output(&spec, path, inline);
                 if let Some(arr) = res.get_mut("content").and_then(|v| v.as_array_mut()) {
-                    arr.push(json!({ "type": "text", "text": format!("audit_issues={}, warnings={:?}", issues, rep.warnings) }));
+                    arr.push(json!({ "type": "text", "text": format!("audit_issues={}, warnings={:?}{}", issues, rep.warnings, hints_str) }));
                 }
                 return Some(res);
             }
             let summary = format!(
-                "UI_EXEC ok ({} cmds -> {}x{}, {} layers, {} cards, audit_issues={}{})",
+                "UI_EXEC ok ({} cmds -> {}x{}, {} layers, {} cards, audit_issues={}{}{})",
                 rep.commands, rep.canvas.0, rep.canvas.1, rep.layers, rep.cards, issues,
-                if rep.warnings.is_empty() { String::new() } else { format!(", warnings={:?}", rep.warnings) }
+                if rep.warnings.is_empty() { String::new() } else { format!(", warnings={:?}", rep.warnings) },
+                hints_str
             );
             if inline {
                 let png = render_ui_grid_png(&spec);
@@ -230,6 +250,30 @@ pub fn try_call_ui_tool(
             Ok(spec) => Some(tool_ok(serde_json::to_string_pretty(&audit_ui_spec(&spec)).unwrap_or_default())),
             Err(e) => Some(tool_err(e)),
         },
+        "ui_state" => {
+            let mut spec = match resolve_spec(args) {
+                Ok(s) => s,
+                Err(e) => return Some(tool_err(e)),
+            };
+            crate::ui_maker::layout::resolve_retained_layouts(&mut spec);
+            let id_filter = args.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let layers: Vec<Value> = spec
+                .layers
+                .iter()
+                .filter(|l| id_filter.map(|f| l.id == f).unwrap_or(true))
+                .map(|l| json!({
+                    "id": l.id, "kind": l.kind, "visible": l.visible,
+                    "rect": [l.x, l.y, l.w, l.h], "parent_id": l.parent_id,
+                    "layout": l.layout_kind, "text": l.text
+                }))
+                .collect();
+            Some(tool_ok(serde_json::to_string_pretty(&json!({
+                "canvas": crate::ui_maker::compute_ui_dimensions(&spec),
+                "format": spec.format,
+                "layer_count": spec.layers.len(),
+                "layers": layers
+            })).unwrap_or_default()))
+        }
         "ui_diff" => {
             let ref_path = match args.get("ref_path").and_then(|v| v.as_str()) {
                 Some(p) => p,

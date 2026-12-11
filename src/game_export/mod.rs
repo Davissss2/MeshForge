@@ -10,6 +10,7 @@ mod roblox_skill_runtime;
 mod roblox_vfx;
 mod roblox_vfx_pack;
 mod shaders;
+mod unity;
 
 pub use blender_bridge::{build_blender_bridge_py, build_roblox_meshpart_luau, PbrAssetIds};
 
@@ -251,6 +252,7 @@ impl GameExportOptions {
     }
 }
 
+#[allow(dead_code)]
 pub fn export_game_zip(engine: &SceneEngine, target: &str, asset_name: &str) -> Vec<u8> {
     export_game_zip_ex(engine, target, asset_name, &GameExportOptions::roblox_default())
 }
@@ -264,11 +266,13 @@ pub fn export_game_zip_ex(
     let zip = match target.to_lowercase().as_str() {
         "unreal" | "ue" | "ue5" => build_unreal_pack(engine, asset_name),
         "roblox" | "rbx" => roblox::build_roblox_pack_ex(engine, asset_name, opts),
+        "unity" | "unity3d" | "urp" | "hdrp" => unity::build_unity_pack(engine, asset_name),
         _ => build_godot_pack(engine, asset_name),
     };
     zip.finish()
 }
 
+#[allow(dead_code)]
 pub fn export_game_dir(engine: &SceneEngine, target: &str, asset_name: &str, out_dir: &str) -> Result<usize, String> {
     export_game_dir_ex(engine, target, asset_name, out_dir, &GameExportOptions::roblox_default())
 }
@@ -283,6 +287,7 @@ pub fn export_game_dir_ex(
     let zip = match target.to_lowercase().as_str() {
         "unreal" | "ue" | "ue5" => build_unreal_pack(engine, asset_name),
         "roblox" | "rbx" => roblox::build_roblox_pack_ex(engine, asset_name, opts),
+        "unity" | "unity3d" | "urp" | "hdrp" => unity::build_unity_pack(engine, asset_name),
         _ => build_godot_pack(engine, asset_name),
     };
     let root = Path::new(out_dir);

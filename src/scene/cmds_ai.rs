@@ -98,9 +98,110 @@ fn catmull_point(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
 }
 
 impl SceneEngine {
-    /// Resolve either `x,y,z` OR relative anchor `obj.top+dx,dy,dz` / `obj.center` / `obj.front-0,0.1,0`.
+    /// Convert a world-space translation delta into `obj`'s parent-local translation delta.
+    pub(super) fn world_delta_to_local(&self, obj_id: &str, world_delta: Vec3) -> Vec3 {
+        let parent_id = self
+            .state
+            .objects
+            .iter()
+            .find(|o| o.id == obj_id)
+            .and_then(|o| o.parent.as_deref());
+        let Some(pid) = parent_id else {
+            return world_delta;
+        };
+        let inv_p = self.world_matrix(pid).inverse();
+        let o0 = inv_p.transform_point(Vec3::ZERO);
+        let o1 = inv_p.transform_point(world_delta);
+        o1 - o0
+    }
+
+    /// Ray-cast from outside `obj_id`'s world AABB along `-dir` to find exact outer surface contact point + offset.
+    fn raycast_surface_anchor(&self, obj_id: &str, dir_raw: Vec3, offset: f32) -> Option<[f32; 3]> {
+        let obj = self.state.objects.iter().find(|o| o.id == obj_id)?;
+        let (mn, mx) = obj_world_aabb(self, obj_id)?;
+        let center = (mn + mx) * 0.5;
+        let radius = ((mx - mn).len() * 0.5).max(0.05);
+        let dir = if dir_raw.len() > 1e-5 { dir_raw.norm() } else { Vec3::new(0.0, 0.0, 1.0) };
+        let ro = center + dir * (radius * 2.5 + 0.5);
+        let rd = dir * -1.0;
+
+        let mesh = self.get_object_mesh(obj);
+        let wm = self.world_matrix(obj_id);
+        let mut best_t = f32::MAX;
+        let mut best_n = dir;
+        for tri in mesh.indices.chunks_exact(3) {
+            let (Some(&a), Some(&b), Some(&c)) = (
+                mesh.positions.get(tri[0] as usize),
+                mesh.positions.get(tri[1] as usize),
+                mesh.positions.get(tri[2] as usize),
+            ) else { continue; };
+            let v0 = wm.transform_point(Vec3::from_arr(a));
+            let v1 = wm.transform_point(Vec3::from_arr(b));
+            let v2 = wm.transform_point(Vec3::from_arr(c));
+            let e1 = v1 - v0;
+            let e2 = v2 - v0;
+            let h = rd.cross(e2);
+            let det = e1.dot(h);
+            if det.abs() < 1e-7 { continue; }
+            let inv_d = 1.0 / det;
+            let s = ro - v0;
+            let u = s.dot(h) * inv_d;
+            if u < -1e-4 || u > 1.0001 { continue; }
+            let q = s.cross(e1);
+            let v = rd.dot(q) * inv_d;
+            if v < -1e-4 || u + v > 1.0001 { continue; }
+            let t = e2.dot(q) * inv_d;
+            if t > 1e-5 && t < best_t {
+                best_t = t;
+                let n = e1.cross(e2).norm();
+                best_n = if n.dot(dir) >= 0.0 { n } else { n * -1.0 };
+            }
+        }
+        if best_t < f32::MAX {
+            Some((ro + rd * best_t + best_n * offset).to_arr())
+        } else {
+            Some((center + dir * (radius + offset)).to_arr())
+        }
+    }
+
+    /// Resolve `x,y,z`, `@obj.top+dx,dy,dz`, `@obj.frac(fx,fy,fz)`, `@surf(obj,nx,ny,nz[,off])`, or `@bone(rig:bone[,dx,dy,dz])`.
     pub(super) fn resolve_pos_expr(&self, raw: &str) -> [f32; 3] {
         let s = raw.trim().trim_start_matches('@');
+        // `@surf(obj, nx,ny,nz[,offset])`
+        if let Some(inner) = s.strip_prefix("surf(").and_then(|r| r.strip_suffix(')')) {
+            let parts: Vec<&str> = inner.split(',').map(|x| x.trim()).collect();
+            if parts.len() >= 4 {
+                let dir = Vec3::new(
+                    parts[1].parse().unwrap_or(0.0),
+                    parts[2].parse().unwrap_or(0.0),
+                    parts[3].parse().unwrap_or(1.0),
+                );
+                let off = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+                if let Some(hit) = self.raycast_surface_anchor(parts[0], dir, off) {
+                    return hit;
+                }
+            }
+        }
+        // `@bone(rig:bone[,dx,dy,dz])`
+        if let Some(inner) = s.strip_prefix("bone(").and_then(|r| r.strip_suffix(')')) {
+            let parts: Vec<&str> = inner.split(',').map(|x| x.trim()).collect();
+            if let Some((rid, bname)) = parts.first().and_then(|p| p.split_once(':')) {
+                if let Some(rig) = self.state.rigs.get(rid) {
+                    let clip = self.active_clip();
+                    let poses = rig.compute_pose_matrices(clip, self.state.timeline.time);
+                    if let Some(bi) = rig.bone_index(bname) {
+                        let bm = poses.0.get(bi).copied().unwrap_or_else(crate::math::Mat4::identity);
+                        let p = bm.transform_point(Vec3::ZERO);
+                        let off = Vec3::new(
+                            parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                            parts.get(2).and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                            parts.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                        );
+                        return (p + off).to_arr();
+                    }
+                }
+            }
+        }
         if let Some(dot) = s.find('.') {
             let obj_id = &s[..dot];
             if !obj_id.is_empty()
@@ -109,6 +210,15 @@ impl SceneEngine {
             {
                 if let Some((mn, mx)) = obj_world_aabb(self, obj_id) {
                     let after = &s[dot + 1..];
+                    // `@obj.frac(fx,fy,fz)` proportional AABB anchor
+                    if let Some(inner) = after.strip_prefix("frac(").and_then(|r| r.strip_suffix(')')) {
+                        let f = parse_vec3(inner);
+                        return [
+                            mn.x + (mx.x - mn.x) * f[0],
+                            mn.y + (mx.y - mn.y) * f[1],
+                            mn.z + (mx.z - mn.z) * f[2],
+                        ];
+                    }
                     let (side, off) = if let Some(p) = after.find('+') {
                         (&after[..p], Vec3::from_arr(parse_vec3(&after[p + 1..])))
                     } else if let Some(p) = after.find('-') {
@@ -199,10 +309,11 @@ impl SceneEngine {
             "back" | "-z" => Vec3::new(tc.x - oc.x, tc.y - oc.y, tmn.z - gap - omx.z),
             _ => tc - oc,
         };
+        let local_delta = self.world_delta_to_local(obj_id, delta);
         if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == *obj_id) {
-            o.pos[0] += delta.x;
-            o.pos[1] += delta.y;
-            o.pos[2] += delta.z;
+            o.pos[0] += local_delta.x;
+            o.pos[1] += local_delta.y;
+            o.pos[2] += local_delta.z;
         }
         Ok(())
     }
@@ -226,6 +337,7 @@ impl SceneEngine {
             orig.kind.as_str(),
             "spline" | "taper_tube" | "tube" | "loft" | "sdf" | "sculpt" | "meta" | "extrude" | "custom"
                 | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
+                | "sweep" | "profile_sweep" | "spring" | "helix" | "arch" | "stairs" | "terrain" | "text"
         );
         if needs_geo_flip {
             let mut m = (*self.get_object_mesh(&orig)).clone();

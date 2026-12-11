@@ -25,11 +25,11 @@ use crate::render::{
     GifOptions,
 };
 use crate::roblox_cloud::upload_file_to_roblox;
-use crate::scene::{SceneEngine, AI_COMPACT_SPEC};
+use crate::scene::SceneEngine;
 use crate::textures::{encode_png, generate_pbr_from_albedo_png, generate_texture_maps, TextureRecipe};
 use crate::ui_maker::{
     analyze_roblox_transform, build_roblox_studio_plugin_luau,
-    decode_png_rgba, encode_base64, export_roblox_luau_with_cloud_upload_ex,
+    encode_base64, export_roblox_luau_with_cloud_upload_ex,
     export_roblox_luau_with_options, export_roblox_rbxmx_with_options,
     merge_and_write_asset_ids_luau, RobloxUiExportOptions,
 };
@@ -615,20 +615,26 @@ fn tools_list() -> &'static Value {
             },
             {
                 "name": "scene_diff",
-                "description": "Compare reference PNG vs rendered PNG/live scene (% similarity + quadrants).",
+                "description": "Quantitative perceptual QA diff vs reference image (SSIM, Delta-E, Silhouette IoU, Whiteout %, Palette Delta-E, optional heatmap PNG, fix_hints).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "ref_path": { "type": "string" },
-                        "render_path": { "type": "string" }
+                        "render_path": { "type": "string" },
+                        "heatmap_path": { "type": "string" }
                     },
                     "required": ["ref_path"]
                 }
             },
             {
                 "name": "scene_spec",
-                "description": "Return compact Micro-DSL syntax reference.",
-                "inputSchema": { "type": "object", "properties": {} }
+                "description": "Return tiered Micro-DSL syntax reference (`topic`: core|geo|vfx|anim|ui|export|all; default `core` ~260 tok).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "topic": { "type": "string", "description": "core|geo|vfx|anim|ui|export|all" }
+                    }
+                }
             }
         ]
     });
@@ -657,7 +663,10 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
         return ui_res;
     }
     match name {
-        "scene_spec" => tool_ok(AI_COMPACT_SPEC.to_string()),
+        "scene_spec" => {
+            let topic = args.get("topic").and_then(|v| v.as_str()).unwrap_or("core");
+            tool_ok(crate::scene::compact_spec_topic(topic).to_string())
+        }
         "scene_exec" => {
             let dsl = args.get("dsl").and_then(|v| v.as_str()).unwrap_or("");
             if let Some(addr) = live_addr {
@@ -2002,11 +2011,12 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
         }
         "scene_diff" => {
             let ref_path = args.get("ref_path").and_then(|v| v.as_str()).unwrap_or("");
+            let heatmap_path = args.get("heatmap_path").and_then(|v| v.as_str());
             let Ok(ref_bytes) = fs::read(ref_path) else {
                 return tool_err(format!("Cannot read ref_path '{}'", ref_path));
             };
-            let Some((rw, rh, ref_rgba)) = decode_png_rgba(&ref_bytes) else {
-                return tool_err("ref_path must be a valid 8-bit PNG".into());
+            let Some((rw, rh, ref_rgba)) = crate::ui_maker::decode_image_rgba(&ref_bytes) else {
+                return tool_err("ref_path must be a valid PNG/JPEG/WebP".into());
             };
             let cand_bytes = if let Some(rp) = args.get("render_path").and_then(|v| v.as_str()) {
                 match fs::read(rp) {
@@ -2022,47 +2032,17 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             } else {
                 render_png_ex(engine, rw.clamp(64, 1024), rh.clamp(64, 1024), 256, 512)
             };
-            let Some((cw, ch, cand_rgba)) = decode_png_rgba(&cand_bytes) else {
-                return tool_err("Candidate image is not a valid 8-bit PNG".into());
+            let Some((cw, ch, cand_rgba)) = crate::ui_maker::decode_image_rgba(&cand_bytes) else {
+                return tool_err("Candidate image is not a valid PNG/JPEG/WebP".into());
             };
-            if rw == 0 || rh == 0 || cw == 0 || ch == 0 {
-                return tool_err("Image dimensions must be non-zero".into());
+            let (rep, hmap) = crate::render::qa_diff::compare_rgba_vs_ref(
+                &cand_rgba, cw, ch, &ref_rgba, rw, rh, heatmap_path.is_some(),
+            );
+            if let (Some(hp), Some(png)) = (heatmap_path, hmap) {
+                crate::mcp_roblox::ensure_parent_dir(hp);
+                let _ = fs::write(hp, png);
             }
-            let (mut sum_sq, mut q_sq, mut q_cnt) = (0.0f64, [0.0f64; 4], [0u64; 4]);
-            let (hw, hh) = (rw / 2, rh / 2);
-            for y in 0..rh {
-                let cy = ((y as u64 * ch as u64) / rh.max(1) as u64).min(ch as u64 - 1) as usize;
-                for x in 0..rw {
-                    let cx = ((x as u64 * cw as u64) / rw.max(1) as u64).min(cw as u64 - 1) as usize;
-                    let ri = (y as usize * rw as usize + x as usize) * 4;
-                    let ci = (cy * cw as usize + cx) * 4;
-                    let dr = (ref_rgba[ri] as f64 - cand_rgba[ci] as f64) / 255.0;
-                    let dg = (ref_rgba[ri + 1] as f64 - cand_rgba[ci + 1] as f64) / 255.0;
-                    let db = (ref_rgba[ri + 2] as f64 - cand_rgba[ci + 2] as f64) / 255.0;
-                    let e2 = (dr * dr + dg * dg + db * db) / 3.0;
-                    let qi = (if y >= hh { 2 } else { 0 }) + (if x >= hw { 1 } else { 0 });
-                    sum_sq += e2;
-                    q_sq[qi] += e2;
-                    q_cnt[qi] += 1;
-                }
-            }
-            let total = (rw as u64 * rh as u64).max(1) as f64;
-            let rmse = (sum_sq / total).sqrt();
-            let sim = ((1.0 - rmse) * 100.0).clamp(0.0, 100.0);
-            let qrmse = |i: usize| (q_sq[i] / q_cnt[i].max(1) as f64).sqrt() * 100.0;
-            let out = json!({
-                "similarity_pct": (sim * 10.0).round() / 10.0,
-                "rmse_pct": (rmse * 1000.0).round() / 10.0,
-                "quadrant_diff_pct": {
-                    "TL": (qrmse(0) * 10.0).round() / 10.0,
-                    "TR": (qrmse(1) * 10.0).round() / 10.0,
-                    "BL": (qrmse(2) * 10.0).round() / 10.0,
-                    "BR": (qrmse(3) * 10.0).round() / 10.0
-                },
-                "ref_size": [rw, rh],
-                "candidate_size": [cw, ch]
-            });
-            tool_ok(serde_json::to_string_pretty(&out).unwrap_or_default())
+            tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
         }
         _ => tool_err(format!("Unknown tool '{}'", name)),
     }

@@ -2,6 +2,7 @@
 
 use super::types::{UiCardSpec, UiFooterSpec, UiGridSpec, UiHeaderSpec, UiLayer, UiTabBarSpec, UiTheme};
 
+#[allow(dead_code)]
 pub fn list_ui_templates() -> Vec<(&'static str, &'static str)> {
     vec![
         ("armory_18", "6x3 Pixel Armory Weapon Grid (18 voxel 3D weapons #33..#390, gold frame & chamfered blue cards)"),
@@ -90,6 +91,12 @@ fn mk_layer(
         layout_gap: 0,
         layout_pad: 0,
         component_name: None,
+        parent_id: None,
+        justify: String::new(),
+        align_items: String::new(),
+        aspect_ratio: 0.0,
+        clip_children: false,
+        font_px: 0.0,
     }
 }
 
@@ -633,7 +640,7 @@ pub fn get_ui_template(name: &str) -> Option<UiGridSpec> {
         "item_card_hero" | "hero_card" => {
             let mut frame = mk_layer("card_bg", "panel", 24, 24, 472, 652, "", "#1468bd", "#07346d", "#ffd43b", "#ffffff", "#4cc0ff");
             frame.cut_px = 34;
-            let mut rarity = mk_layer("rarity_pill", "badge", 48, 44, 232, 40, "MYTHIC #263", "#0369a1", "#075985", "#7dd3fc", "#ffffff", "#38f2ff");
+            let mut rarity = mk_layer("rarity_pill", "badge", 48, 44, 280, 40, "MYTHIC #263", "#0369a1", "#075985", "#7dd3fc", "#ffffff", "#38f2ff");
             rarity.font_scale = 3;
             let mut hero_ic = mk_layer("hero_3d", "icon3d", 64, 96, 392, 310, "", "", "", "", "", "");
             hero_ic.preset = Some("armory_263".into());

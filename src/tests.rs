@@ -2924,3 +2924,84 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let gj_png = crate::render::render_png_ex(&gj, 256, 256, 256, 256);
         assert!(gj_png.len() > 3000 && &gj_png[0..8] == b"\x89PNG\r\n\x1a\n");
     }
+
+    #[test]
+    fn test_aaa_master_plan_phases_0_through_5() {
+        // Phase 0: UTF-8 safe DSL macro substitution + transactional exec_atomic rollback
+        let mut eng = SceneEngine::empty();
+        let rep_utf8 = eng.exec("let titulo = \"Espada Ñandú\"; box b1 1,1,1 @0,0,0");
+        assert!(rep_utf8.ok);
+        let v_before = eng.state.version;
+        let rep_bad = eng.exec_atomic("box b_temp 1,1,1; unknown_cmd_xyz");
+        assert!(!rep_bad.ok);
+        assert_eq!(eng.state.version, v_before, "exec_atomic must rollback on failure");
+        assert!(!eng.state.objects.iter().any(|o| o.id == "b_temp"));
+
+        // Phase 1: Quantitative QA Diff (SSIM/Delta-E/IoU/Heatmap) + @surf / @obj.frac anchors + tiered spec
+        assert!(crate::scene::compact_spec_topic("core").len() < 1800, "tiered core spec must stay ultra-compact");
+        let img = vec![200u8; 64 * 64 * 4];
+        let (qa_rep, hmap) = crate::render::qa_diff::compare_rgba_vs_ref(&img, 64, 64, &img, 64, 64, true);
+        assert!((qa_rep.ssim - 1.0).abs() < 1e-3 && qa_rep.delta_e_mean < 0.1 && hmap.is_some());
+
+        let mut anc = SceneEngine::empty();
+        let a_rep = anc.exec("sphere body 1 @0,1,0; box gem 0.1,0.1,0.1 @surf(body,0,0,1,0.05); box top_tag 0.1,0.1,0.1 @body.frac(0.5,1,0.5)");
+        assert!(a_rep.ok, "anchor errors: {:?}", a_rep.errors);
+        let gem = anc.state.objects.iter().find(|o| o.id == "gem").unwrap();
+        assert!(gem.pos[2] > 0.95 && gem.pos[2] < 1.15, "gem @surf should sit on +Z sphere surface + 0.05, got {:?}", gem.pos);
+
+        // Phase 2: Vertex deduplication in autosmooth/weighted_normals + SDF spline + foliage/cable/armor_shell/shrinkwrap/sculpt_stroke
+        let mut g_eng = SceneEngine::empty();
+        let g_rep = g_eng.exec(
+            "foliage oak @0,0,0 h=3.2 seed=7; \
+             cable wire @-1,2,0 -> @1,2,0 sag=0.3 r=0.04 style=chain segs=8; \
+             sphere torso 0.6 @0,1,0; \
+             armor_shell chest from torso y=0.3..0.8 offset=0.03 thick=0.02; \
+             box plate 0.4,0.4,0.1 @0,1,0.7; shrinkwrap plate onto torso offset=0.02; \
+             sculpt_stroke torso clay \"0,1,0.6;0.2,1.1,0.55\" r=0.25 s=0.08 sym=x; \
+             sdf horn \"spline:0,0,0,0.2;0.3,0.5,0,0.12;0.5,1.0,0,0.04\" 20; \
+             box hard 1,1,1 mod=bevel_round:0.04,2|panel_cut:y,0,0.08,0.02|symmetry_clip:x"
+        );
+        assert!(g_rep.ok, "Phase 2 geo errors: {:?}", g_rep.errors);
+        assert!(g_eng.state.objects.iter().any(|o| o.id == "oak"));
+        assert!(g_eng.state.objects.iter().any(|o| o.id == "chest"));
+        assert!(g_eng.state.objects.iter().any(|o| o.id == "horn"));
+
+        // Phase 3: Multi-keyframe particle curve + Path Tracer with emitters & animated camera + bilateral SSAO raster
+        let mut v_eng = SceneEngine::empty();
+        let v_rep = v_eng.exec("box tgt 1,1,1 @0,0.5,0; emitter sp sparks @0,1,0 count=32 curve=\"0:0.2,0.3:1.4,1:0\"; time 0.4");
+        assert!(v_rep.ok, "Phase 3 vfx errors: {:?}", v_rep.errors);
+        let pt_png = crate::pathtrace::pathtrace_png(&v_eng, 64, 64, 8);
+        assert!(pt_png.len() > 200 && &pt_png[0..8] == b"\x89PNG\r\n\x1a\n");
+
+        // Phase 4: DQS bone scale preservation + Hitstop tail preservation + Unity 3D pack + GLB convex collider
+        let mut r_eng = SceneEngine::empty();
+        let r_rep = r_eng.exec(
+            "rig r1 humanoid; box torso 0.6,0.8,0.4 @0,1,0; bind torso r1; \
+             collider torso convex; \
+             clip atk 1.0; key r1:Spine scale 0.0 1,1,1; key r1:Spine scale 0.5 1.4,0.8,1.4; \
+             hitstop atk 0.3 0.1 0.05; time 0.5"
+        );
+        assert!(r_rep.ok, "Phase 4 rig errors: {:?}", r_rep.errors);
+        let clip = r_eng.state.clips.get("atk").unwrap();
+        let eff_d = clip.effective_duration();
+        assert!(eff_d > clip.duration + 0.05 && (clip.remap_time(eff_d) - clip.duration).abs() < 0.02, "effective_duration must preserve clip tail after hitstop");
+        let unity_zip = crate::game_export::export_game_zip_ex(&r_eng, "unity", "Hero", &crate::game_export::GameExportOptions::roblox_default());
+        assert!(unity_zip.len() > 500 && &unity_zip[0..2] == b"PK", "Unity 3D pack must be a valid ZIP");
+
+        // Phase 5: Retained Flexbox/Grid UI reflow + quoted `=` text fix + UI DSL repeat macros
+        let (mut spec, ui_rep) = crate::ui_maker::build_ui_from_dsl(
+            "ui 1280,720\n\
+             panel bar 40 40 600 80 layout=flex_row gap=12 pad=10 justify=between align_items=center\n\
+             let n = 3\n\
+             repeat $n i { btn b$i \"HP = 100\" 0 0 120 48 parent_id=bar }"
+        );
+        assert!(ui_rep.warnings.is_empty(), "UI warnings: {:?}", ui_rep.warnings);
+        let b0_text = spec.layers.iter().find(|l| l.id == "b0").unwrap().text.clone();
+        let b0_x = spec.layers.iter().find(|l| l.id == "b0").unwrap().x;
+        let b2_x = spec.layers.iter().find(|l| l.id == "b2").unwrap().x;
+        assert_eq!(b0_text, "HP = 100", "quoted `=` must parse as text, not kv attr");
+        assert!(b2_x > b0_x + 200, "flex_row justify=between must spread children across container");
+        spec.apply_format("mobile_portrait");
+        let b2_mob_x = spec.layers.iter().find(|l| l.id == "b2").unwrap().x;
+        assert!(b2_mob_x < b2_x, "apply_format must trigger live retained reflow");
+    }

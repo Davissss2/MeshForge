@@ -7,9 +7,10 @@ use std::f32::consts::TAU;
 use std::sync::{Arc, OnceLock};
 
 use crate::math::{lerp_f32, Mat4, Vec3};
+use crate::particles::evaluate_emitter_at;
 use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
-use crate::vfx::{evaluate_vfx_frame, VfxFrame};
+use crate::vfx::{evaluate_vfx_frame_cached, VfxFrame};
 use bvh::{BuildTri, Bvh, TriGeom, TriShade};
 use trace::{trace_and_resolve, TraceParams};
 
@@ -286,7 +287,9 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             .vfx
             .as_ref()
             .and_then(|vid| engine.state.vfx_stacks.get(vid))
-            .map(|stack| Arc::new(evaluate_vfx_frame(stack, cur_t, 256)));
+            .map(|stack| evaluate_vfx_frame_cached(stack, cur_t, 256));
+        let (anim_col, anim_em_int, _anim_op) = engine.resolved_material_at(mat, cur_t);
+        let base_col = anim_col.unwrap_or_else(|| hex_to_rgb_f32(&mat.color));
         let em_mask = match mat.em_mask.as_deref() {
             Some("high") | Some("bright") => 1,
             Some("low") | Some("dark") => 2,
@@ -294,9 +297,9 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             _ => 0,
         };
         mats.push(PtMat {
-            base: srgb_to_lin(hex_to_rgb_f32(&mat.color)),
+            base: srgb_to_lin(base_col),
             emissive: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
-            em_int: mat.emissive_intensity,
+            em_int: anim_em_int,
             bloom: mat.bloom.clamp(0.0, 3.0),
             rough: mat.roughness.clamp(0.008, 1.0),
             metal: mat.metallic.clamp(0.0, 1.0),
@@ -374,7 +377,60 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
         }
     }
 
+    let (eye, target, cam_fov, cam_roll) = engine.resolved_camera_full_at(cur_t);
+    let fwd = (target - eye).norm();
+    let base_r = fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
+    let base_u = base_r.cross(fwd).norm();
+    let (rs, rc) = cam_roll.to_radians().sin_cos();
+    let right = (base_r * rc + base_u * rs).norm();
+    let up = (base_u * rc - base_r * rs).norm();
+    let tan_hf = (cam_fov.to_radians() * 0.5).tan();
+    let focus_dist = (target - eye).len().max(0.2);
+    let dof_aperture = engine.state.camera.dof.clamp(0.0, 0.35);
+    let aspect = w as f32 / h as f32;
+    let env_params = EnvParams::from_name(engine.state.env.as_str());
+
+    // Inject active 3D particles as camera-facing emissive quads into Path Tracer BVH (Raster <-> PT parity!)
+    if !engine.state.emitters.is_empty() {
+        let pt_part_mat_idx = mats.len();
+        mats.push(PtMat {
+            base: [0.0; 3], emissive: [1.0; 3], em_int: 2.2, bloom: 1.5, rough: 1.0, metal: 0.0,
+            clearcoat: 0.0, sss: 0.0, transmission: 0.0, ior: 1.0, bump_scale: 0.0, uv_scale: [1.0, 1.0],
+            triplanar: false, top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0,
+            em_mask: 0, em_thresh: 0.55, tex: None, vfx: None, vfx_add: true,
+        });
+        for em in &engine.state.emitters {
+            let Some(eff_t) = engine.resolved_emitter_time_at(em, cur_t) else { continue };
+            let origin = em.pos;
+            for p in evaluate_emitter_at(em, eff_t, origin) {
+                if p.alpha < 0.04 { continue; }
+                let center = Vec3::from_arr(p.pos);
+                let sz = p.size.max(0.008) * 0.5;
+                let c = [p.rgb_lin[0] * p.alpha, p.rgb_lin[1] * p.alpha, p.rgb_lin[2] * p.alpha];
+                let q0 = center - right * sz - up * sz;
+                let q1 = center + right * sz - up * sz;
+                let q2 = center + right * sz + up * sz;
+                let q3 = center - right * sz + up * sz;
+                let n = fwd * -1.0;
+                for (a, b, d) in [(q0, q1, q2), (q0, q2, q3)] {
+                    let s_idx = shades.len() as u32;
+                    shades.push(TriShade {
+                        n0: n, n1: n, n2: n, wt: right,
+                        uv0: [0.0, 0.0], uv1: [1.0, 0.0], uv2: [1.0, 1.0],
+                        vc0: c, vc1: c, vc2: c, mat_idx: pt_part_mat_idx,
+                    });
+                    btris.push(BuildTri {
+                        geom: TriGeom { p0: a, e1: b - a, e2: d - a },
+                        shade_idx: s_idx,
+                        centroid: center,
+                    });
+                }
+            }
+        }
+    }
+
     let bvh = Bvh::build(btris, shades);
+    let mat_transparent: Vec<bool> = mats.iter().map(|m| m.vfx.is_some() || m.transmission > 0.35).collect();
     let scenter = if bvh.geoms.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
     let srad = if bvh.geoms.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
     let floor_y = if bvh.geoms.is_empty() { 0.0 } else { bmin.y.min(0.0) };
@@ -382,41 +438,29 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
     let floor_max_r = srad * 4.5 + 4.0;
     let floor_max_r2 = floor_max_r * floor_max_r;
 
-    let eye = Vec3::from_arr(engine.state.camera.pos);
-    let target = Vec3::from_arr(engine.state.camera.target);
-    let fwd = (target - eye).norm();
-    let base_r = fwd.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
-    let base_u = base_r.cross(fwd).norm();
-    let (rs, rc) = engine.state.camera.roll.to_radians().sin_cos();
-    let right = (base_r * rc + base_u * rs).norm();
-    let up = (base_u * rc - base_r * rs).norm();
-    let tan_hf = (engine.state.camera.fov.to_radians() * 0.5).tan();
-    let focus_dist = (target - eye).len().max(0.2);
-    let dof_aperture = engine.state.camera.dof.clamp(0.0, 0.35);
-    let aspect = w as f32 / h as f32;
-    let env_params = EnvParams::from_name(engine.state.env.as_str());
-
     let lights: Vec<PtLight> = engine
         .state
         .lights
         .iter()
         .map(|l| {
+            let (anim_pos, anim_col, anim_int) = engine.resolved_light_at(l, cur_t);
             let kind = match l.kind.as_str() {
                 "dir" => 0u8,
                 "area" => 2u8,
                 "spot" => 3u8,
                 _ => 1u8,
             };
-            let lp = Vec3::from_arr(l.pos);
+            let lp = Vec3::from_arr(anim_pos);
             let lt = Vec3::from_arr(l.target);
             let aim = (lt - lp).norm();
             let half_a = (l.angle.clamp(5.0, 140.0) * 0.5).to_radians();
+            let col_rgb = anim_col.unwrap_or_else(|| hex_to_rgb_f32(&l.color));
             PtLight {
                 kind,
                 pos: if kind == 0 { lp.norm() } else { lp },
                 dir: if aim.len_sq() > 1e-4 { aim } else { Vec3::new(0.0, -1.0, 0.0) },
-                col: srgb_to_lin(hex_to_rgb_f32(&l.color)),
-                intensity: l.intensity * 2.4,
+                col: srgb_to_lin(col_rgb),
+                intensity: anim_int * 2.4,
                 size: l.size.max(0.1),
                 cos_outer: half_a.cos(),
                 cos_inner: (half_a * 0.65).cos(),
@@ -440,6 +484,6 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
     trace_and_resolve(&TraceParams {
         w, h, spp, eye, fwd, right, up, aspect, tan_hf,
         dof_aperture, focus_dist, floor_y, floor_max_r2, scenter, srad, show_floor, scene_has_emissive, alpha,
-        bvh: &bvh, mats: &mats, lights: &lights, fog, env_params: &env_params,
+        bvh: &bvh, mats: &mats, mat_transparent: &mat_transparent, lights: &lights, fog, env_params: &env_params,
     })
 }

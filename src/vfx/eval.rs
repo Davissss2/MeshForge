@@ -281,8 +281,16 @@ pub(super) fn eval_prepared_pattern(
         let mut su = pu * layer.scale[0] + layer.pan_t[0];
         let mut sv = pv * layer.scale[1] + layer.pan_t[1];
         if layer.warp.abs() > 1e-4 {
-            let wx = fbm(su + 2.3, sv - 1.7, 3, layer.seed + 101) - 0.5;
-            let wy = fbm(su - 4.1, sv + 3.1, 3, layer.seed + 211) - 0.5;
+            let (wx, wy) = if layer.tile_x > 0 {
+                let px = layer.tile_x.max(1);
+                let wx = fbm_tile(su + 2.3, sv - 1.7, px, 0, 3, layer.seed + 101) - 0.5;
+                let wy = fbm_tile(su - 4.1, sv + 3.1, px, 0, 3, layer.seed + 211) - 0.5;
+                (wx, wy)
+            } else {
+                let wx = fbm(su + 2.3, sv - 1.7, 3, layer.seed + 101) - 0.5;
+                let wy = fbm(su - 4.1, sv + 3.1, 3, layer.seed + 211) - 0.5;
+                (wx, wy)
+            };
             su += wx * layer.warp * 2.2;
             sv += wy * layer.warp * 2.2;
         }

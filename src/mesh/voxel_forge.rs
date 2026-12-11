@@ -159,7 +159,7 @@ fn rasterize_sources_into_cells(
             let p1 = Vec3::from_arr(mesh.positions[i1]);
             let p2 = Vec3::from_arr(mesh.positions[i2]);
             let e = (p1 - p0).len().max((p2 - p0).len()).max((p2 - p1).len());
-            let steps = ((e / (cs * 0.72)).ceil() as i32).clamp(1, 96);
+            let steps = ((e / (cs * 0.55)).ceil() as i32).clamp(1, 256);
             let c0 = if has_vc { mesh.colors[i0] } else { [1.0; 4] };
             let c1 = if has_vc { mesh.colors[i1] } else { [1.0; 4] };
             let c2 = if has_vc { mesh.colors[i2] } else { [1.0; 4] };
