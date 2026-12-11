@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::anim::AnimClip;
-use crate::math::{euler_deg_to_quat, mat4_from_tqs, quat_mul, Mat4, Vec3};
+use crate::math::{euler_deg_to_quat, mat4_from_tqs, quat_mul, quat_to_euler_deg, Mat4, Vec3};
 use crate::mesh::{apply_modifiers, compute_morph_deltas, create_primitive, displace_vfx_mesh_at_time, make_vfx_ribbon, Mesh};
 use crate::particles::EmitterDef;
 use crate::rig::{
@@ -406,6 +406,70 @@ impl SceneEngine {
             }
         }
         let mut mat = Mat4::identity();
+        if let Some(sw) = self
+            .state
+            .space_switches
+            .iter()
+            .filter(|s| s.obj_id == obj_id && s.time <= t + 1e-5)
+            .max_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal))
+        {
+            if let Some(o) = map.get(obj_id) {
+                let pmat = if sw.parent == "world" || sw.parent == "none" {
+                    Mat4::identity()
+                } else if let Some((rid, bname)) = sw.parent.split_once(':') {
+                    self.state
+                        .rigs
+                        .get(rid)
+                        .and_then(|rig| {
+                            rig.bone_index(bname).map(|bi| {
+                                rig_world_poses
+                                    .and_then(|m| m.get(rid))
+                                    .and_then(|poses| poses.get(bi).copied())
+                                    .unwrap_or_else(|| rig.compute_pose_matrices(clip, t).0[bi])
+                            })
+                        })
+                        .unwrap_or_else(Mat4::identity)
+                } else if sw.parent != obj_id && map.contains_key(sw.parent.as_str()) {
+                    self.world_matrix_with_map(&sw.parent, t, clip, map, rig_world_poses)
+                } else {
+                    Mat4::identity()
+                };
+                let has_post_pos = clip
+                    .map(|c| {
+                        c.tracks.iter().any(|tr| {
+                            tr.target == o.id
+                                && tr.prop == "pos"
+                                && tr.keys.iter().any(|k| k.time >= sw.time - 1e-4)
+                        })
+                    })
+                    .unwrap_or(false);
+                let has_post_rot = clip
+                    .map(|c| {
+                        c.tracks.iter().any(|tr| {
+                            tr.target == o.id
+                                && tr.prop == "rot"
+                                && tr.keys.iter().any(|k| k.time >= sw.time - 1e-4)
+                        })
+                    })
+                    .unwrap_or(false);
+                let pos = if has_post_pos {
+                    clip.and_then(|c| c.sample_target(&o.id, "pos", t))
+                        .unwrap_or(sw.offset_pos)
+                } else {
+                    sw.offset_pos
+                };
+                let rot_q = if has_post_rot {
+                    clip.and_then(|c| c.sample_target_quat(&o.id, "rot", t))
+                        .unwrap_or_else(|| euler_deg_to_quat(sw.offset_rot))
+                } else {
+                    euler_deg_to_quat(sw.offset_rot)
+                };
+                let scl = clip
+                    .and_then(|c| c.sample_target(&o.id, "scale", t))
+                    .unwrap_or(o.scale);
+                return pmat.mul(mat4_from_tqs(pos, rot_q, scl));
+            }
+        }
         if let Some(root_obj) = chain.last() {
             if let Some(ref attach) = root_obj.rig_attach {
                 if let Some((rid, bname)) = attach.split_once(':') {
@@ -752,10 +816,31 @@ impl SceneEngine {
             if !obj.morphs.is_empty() {
                 let mut active_w: Vec<(usize, f32)> = Vec::new();
                 for (mi, mp) in obj.morphs.iter().enumerate() {
-                    let w = clip
+                    let mut w = clip
                         .and_then(|c| sample_prefixed_prop(c, &obj.id, "morph:", &mp.name, t))
                         .map(|val| val[0])
                         .unwrap_or(mp.weight);
+                    for drv in &self.state.drivers {
+                        if drv.obj_id == obj.id && drv.morph_name == mp.name {
+                            if let Some(rig) = self.state.rigs.get(&drv.rig_id) {
+                                if let Some(bi) = rig.bone_index(&drv.bone_name) {
+                                    let bname = &rig.bones[bi].name;
+                                    let rot = clip
+                                        .and_then(|c| c.find_bone_track(&rig.id, bname, "rot"))
+                                        .map(|tr| quat_to_euler_deg(tr.sample_quat(clip.map(|c| c.remap_time(t)).unwrap_or(t))))
+                                        .unwrap_or(rig.bones[bi].rot);
+                                    let ang = rot[(drv.axis as usize).min(2)];
+                                    let span = drv.max_deg - drv.min_deg;
+                                    let u = if span.abs() > 1e-4 {
+                                        ((ang - drv.min_deg) / span).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    w = (w + drv.w0 + (drv.w1 - drv.w0) * u).clamp(0.0, 1.5);
+                                }
+                            }
+                        }
+                    }
                     if w.abs() > 1e-4 {
                         active_w.push((mi, w));
                     }

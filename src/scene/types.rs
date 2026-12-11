@@ -291,6 +291,28 @@ pub struct SavedProjectFile {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpaceSwitchKey {
+    pub obj_id: String,
+    pub time: f32,
+    pub parent: String, // "world" | obj_id | "rig_id:bone_name"
+    pub offset_pos: [f32; 3],
+    pub offset_rot: [f32; 3],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MorphDriverDef {
+    pub obj_id: String,
+    pub morph_name: String,
+    pub rig_id: String,
+    pub bone_name: String,
+    pub axis: u8, // 0=rx, 1=ry, 2=rz
+    pub min_deg: f32,
+    pub max_deg: f32,
+    pub w0: f32,
+    pub w1: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SceneState {
     pub env: String,
     #[serde(default)]
@@ -326,6 +348,10 @@ pub struct SceneState {
     pub dsl_macros: BTreeMap<String, DslMacroDef>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub voxel_heat_binds: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub space_switches: Vec<SpaceSwitchKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drivers: Vec<MorphDriverDef>,
 }
 
 fn default_units() -> String {
@@ -388,6 +414,8 @@ impl Default for SceneState {
             dsl_vars: BTreeMap::new(),
             dsl_macros: BTreeMap::new(),
             voxel_heat_binds: BTreeMap::new(),
+            space_switches: Vec::new(),
+            drivers: Vec::new(),
         }
     }
 }

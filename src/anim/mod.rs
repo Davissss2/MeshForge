@@ -1,6 +1,8 @@
 // MeshForge Keyframe Animation, Quaternion SLERP, Hitstop & Choreography Engine (0 external deps)
 
+pub mod bvh;
 mod game_presets;
+pub mod lipsync;
 pub mod nla;
 pub mod ops;
 mod physics;
