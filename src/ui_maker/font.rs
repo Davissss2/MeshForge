@@ -427,7 +427,7 @@ fn plain_text_width_px(text: &str, px_h: f32, font_style: &str) -> i32 {
     if let Some(ttf) = super::ttf::resolve_ttf_font(font_style) {
         return ttf.measure_text(text, px);
     }
-    let total: f32 = text.chars().map(|c| vector_advance(c) * px * 0.72).sum();
+    let total: f32 = text.chars().map(|c| vector_advance(c) * px * 0.62).sum();
     total.round() as i32
 }
 

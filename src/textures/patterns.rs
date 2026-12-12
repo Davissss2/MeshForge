@@ -3,7 +3,7 @@ use super::noise::*;
 
 #[derive(Clone, Copy)]
 pub(super) enum TexPattern {
-    Checker, Brick, Bark, Foliage, Wood, Marble, Voronoi, Grid, Circuit, Rust,
+    Checker, Brick, Bark, Fur, Foliage, Wood, Marble, Voronoi, Grid, Circuit, Rust,
     Fabric, Stripes, Brushed, Carbon, Tiles, Plaster, Scales, Lava, Ice, Cobble,
     HexArmor, VoxCube, Gradient, Solid, Noise,
 }
@@ -14,6 +14,7 @@ impl TexPattern {
             "checker" => Self::Checker,
             "brick" => Self::Brick,
             "bark" => Self::Bark,
+            "fur" | "hair" | "pelt" => Self::Fur,
             "foliage" | "leaves" | "moss" | "grass" => Self::Foliage,
             "wood" => Self::Wood,
             "marble" => Self::Marble,
@@ -80,6 +81,20 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             let tv = clamp01((1.0 - crack) * 0.72 + (1.0 - micro) * 0.28);
             let h = clamp01(crack * 0.75 + micro * 0.25);
             let rough = clamp01(0.86 + (1.0 - crack) * 0.12);
+            (tv, h, rough)
+        }
+        TexPattern::Fur => {
+            // Anisotropic directional coarse animal fur strands + clumped hair tufts
+            let clump_u = (fbm_xy(u, v, scale * 5.0, scale * 2.5, 3, seed + 7) - 0.5) * 0.055;
+            let clump_v = (fbm_xy(u + 0.31, v + 0.17, scale * 4.0, scale * 2.0, 2, seed + 19) - 0.5) * 0.03;
+            let strands = ridged_fbm_xy(u + clump_u, v + clump_v, scale * 32.0, (scale * 4.0).max(2.0), 4, seed + 13);
+            let fine_hair = ridged_fbm_xy(u + clump_u * 0.6, v, scale * 64.0, (scale * 8.0).max(4.0), 3, seed + 41);
+            let tuft_shade = fbm_xy(u, v, scale * 6.0, scale * 4.0, 3, seed + 73);
+            let s1 = smoothstep(0.28, 0.76, strands);
+            let s2 = smoothstep(0.25, 0.78, fine_hair);
+            let tv = clamp01(s1 * 0.45 + s2 * 0.30 + tuft_shade * 0.25);
+            let h = clamp01(s1 * 0.58 + s2 * 0.42);
+            let rough = clamp01(0.84 + (1.0 - s1) * 0.13);
             (tv, h, rough)
         }
         TexPattern::Foliage => {

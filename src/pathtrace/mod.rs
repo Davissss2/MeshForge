@@ -208,6 +208,11 @@ impl EnvParams {
                 sun_dir: Vec3::new(-0.55, 0.72, 0.42).norm(), sun_col: [6.8, 5.6, 3.6], strip_col: [0.65, 0.85, 0.42],
                 rim_dir, floor_col: [0.11, 0.075, 0.045], hdri,
             },
+            "jungle_sun" | "jungle_mist" => Self {
+                low: [0.035, 0.042, 0.022], mid: [0.36, 0.42, 0.26], high: [0.92, 0.94, 0.72],
+                sun_dir: Vec3::new(0.28, 0.68, -0.68).norm(), sun_col: [9.5, 7.8, 4.4], strip_col: [1.35, 1.45, 0.95],
+                rim_dir: Vec3::new(-0.42, 0.62, -0.66).norm(), floor_col: [0.10, 0.07, 0.04], hdri,
+            },
             "void" | "abyss" => Self {
                 low: [0.0008, 0.002, 0.006], mid: [0.0012, 0.003, 0.009], high: [0.0005, 0.0012, 0.004],
                 sun_dir: Vec3::new(0.45, 0.72, 0.55).norm(), sun_col: [0.9, 2.2, 3.6], strip_col: [0.25, 0.85, 1.65],
