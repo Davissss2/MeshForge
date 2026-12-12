@@ -9,3 +9,12 @@ out_test/
 out_pro/
 .DS_Store
 Thumbs.db
+
+# Secrets, credentials & local environment/cache (NEVER commit)
+.env
+.env.*
+.meshforge_roblox_cache.json
+*.pem
+*.key
+*.pfx
+*.p12

@@ -1,3 +1,9 @@
+# MeshForge CI & Release Builds
+#
+# Commit Privacy & Security Policy (enforced automatically by `privacy-guard`):
+# - NEVER commit personal data (real names, personal emails, local user paths),
+#   `.env` / `.env.*` files, API keys, tokens, cookies, private keys, or local caches.
+# - ALWAYS use a GitHub `@users.noreply.github.com` address for git `user.email`.
 name: MeshForge CI & Release Builds
 
 on:
@@ -7,6 +13,39 @@ on:
     branches: [main]
 
 jobs:
+  privacy-guard:
+    name: Privacy & Secrets Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify no .env, secrets, local user paths, or personal emails
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 1. Block tracked .env files, private keys, or local cloud caches
+          if git ls-files | grep -E '(^|/)\.env(\.|$)|\.meshforge_roblox_cache\.json$|\.(pem|key|pfx|p12)$'; then
+            echo "::error::Sensitive or local-only file tracked in git (.env, private key, or local cache). Remove it before committing."
+            exit 1
+          fi
+
+          # 2. Block personal emails in git commit author/committer history
+          if git log --format='%h %an <%ae> | %cn <%ce>' | grep -iE '@(gmail|hotmail|outlook|live|yahoo|icloud|protonmail)\.'; then
+            echo "::error::Personal email found in git commit metadata. Configure git user.email to your GitHub @users.noreply.github.com address."
+            exit 1
+          fi
+
+          # 3. Block hardcoded local user paths or real secret tokens in tracked files
+          if git grep -nI -E 'C:\\Users\\|C:/Users/|/Users/[A-Za-z0-9._-]+/|ROBLOSECURITY=_\|WARNING|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!.github/workflows/ci.yml'; then
+            echo "::error::Potential local path or secret token detected in tracked files."
+            exit 1
+          fi
+
+          echo "Privacy & secrets check passed."
+
   test-and-build:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
