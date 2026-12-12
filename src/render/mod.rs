@@ -6,6 +6,8 @@ pub mod qa_diff;
 mod raster;
 mod shade;
 mod shadow;
+mod sky_cosmos;
+mod water;
 
 #[allow(unused_imports)]
 pub use env::build_light_rig_preset;
@@ -115,7 +117,7 @@ pub(super) struct PreparedMat {
     pub(super) sheen: f32,
     pub(super) iridescence: f32,
     pub(super) opacity: f32,
-    pub(super) blend: u8, // 0=opaque, 1=alpha, 2=add, 3=refract
+    pub(super) blend: u8, // 0=opaque, 1=alpha, 2=add, 3=refract, 4=water
     pub(super) shade: u8, // 0=pbr, 1=toon, 2=unlit
     pub(super) outline: f32,
     pub(super) bloom: f32,
@@ -366,7 +368,9 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 None
             }
         });
-        let blend = if mat.blend == "refract" || mat.refract > 0.001 {
+        let blend = if mat.blend == "water" {
+            4
+        } else if mat.blend == "refract" || mat.refract > 0.001 {
             3
         } else if vfx_frame.is_some() {
             if mat.blend == "alpha" { 1 } else { 2 }

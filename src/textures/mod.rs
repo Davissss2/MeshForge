@@ -1,5 +1,6 @@
 mod anime_face;
 mod img_tex;
+mod nebula;
 mod noise;
 mod patterns;
 mod pixel_png;
@@ -213,6 +214,10 @@ impl TextureRecipe {
                         "res" => r.res = v.parse::<u32>().unwrap_or(1024).clamp(16, 2048),
                         "c1" => r.c1 = v.trim().to_string(),
                         "c2" => r.c2 = v.trim().to_string(),
+                        "c3" => {
+                            if !r.data.is_empty() { r.data.push(','); }
+                            r.data.push_str(&format!("c3={}", v.trim()));
+                        }
                         "filter" => r.nearest = v.trim().eq_ignore_ascii_case("nearest"),
                         "nearest" | "px" => r.nearest = v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"),
                         _ => {}
@@ -250,6 +255,10 @@ impl TextureRecipe {
             return format!("anime_face:{}", self.data);
         }
         let mut out = format!("{}:{},{}", self.kind, self.c1, self.c2);
+        if !self.data.is_empty() && !self.kind.contains('+') {
+            out.push(',');
+            out.push_str(&self.data);
+        }
         if (self.scale - 4.0).abs() > 1e-3 {
             out.push_str(&format!(",s={}", fmt_num(self.scale)));
         }
@@ -472,6 +481,18 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     let seed = recipe.seed;
     let smart_layer = parse_smart_layer(&recipe.kind, &recipe.data);
     let kind = smart_layer.map(|l| l.base_pat).unwrap_or_else(|| TexPattern::from_str(recipe.kind.as_str()));
+    let is_nebula = smart_layer.is_none() && matches!(kind, TexPattern::Nebula);
+    let nebula_c3 = {
+        let mut c3 = [255u8, 170, 108];
+        for part in recipe.data.split(',').filter(|s| !s.is_empty()) {
+            if let Some((k, v)) = part.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("c3") {
+                    c3 = hex_to_rgb(v.trim());
+                }
+            }
+        }
+        c3
+    };
     let is_wood = matches!(kind, TexPattern::Wood);
     let (dark_c, light_c) = {
         let l1 = 0.299 * c1[0] as f32 + 0.587 * c1[1] as f32 + 0.114 * c1[2] as f32;
@@ -482,24 +503,44 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     let mut albedo = vec![0u8; size * size * 4];
     let mut roughness = vec![0u8; size * size];
     let mut height_map = vec![0.5f32; size * size];
+    let mut nebula_em = if is_nebula { vec![0u8; size * size * 4] } else { Vec::new() };
 
     let alb_ptr = SyncMutPtr(albedo.as_mut_ptr());
     let rgh_ptr = SyncMutPtr(roughness.as_mut_ptr());
     let hm_ptr = SyncMutPtr(height_map.as_mut_ptr());
+    let nem_ptr = SyncMutPtr(nebula_em.as_mut_ptr());
     let inv_size = 1.0 / size as f32;
 
     let eval_rows = |y0: usize, y1: usize| {
         let alb_base = alb_ptr.ptr();
         let rgh_base = rgh_ptr.ptr();
         let hm_base = hm_ptr.ptr();
+        let nem_base = nem_ptr.ptr();
         for y in y0..y1 {
             let v = y as f32 * inv_size;
             let row = y * size;
             for x in 0..size {
                 let u = x as f32 * inv_size;
-                let (t, mut h, mut rough) = eval_pattern(kind, u, v, scale, seed);
                 let idx = row + x;
                 let p4 = idx * 4;
+                if is_nebula {
+                    let (alb_f, em_f, h, rough) = nebula::eval_nebula_pixel(u, v, scale, seed, c1, c2, nebula_c3);
+                    let rv = (clamp01(rough) * 255.0).round() as u8;
+                    unsafe {
+                        *hm_base.add(idx) = h;
+                        *rgh_base.add(idx) = rv;
+                        *alb_base.add(p4) = alb_f[0].round().clamp(0.0, 255.0) as u8;
+                        *alb_base.add(p4 + 1) = alb_f[1].round().clamp(0.0, 255.0) as u8;
+                        *alb_base.add(p4 + 2) = alb_f[2].round().clamp(0.0, 255.0) as u8;
+                        *alb_base.add(p4 + 3) = 255;
+                        *nem_base.add(p4) = em_f[0].round().clamp(0.0, 255.0) as u8;
+                        *nem_base.add(p4 + 1) = em_f[1].round().clamp(0.0, 255.0) as u8;
+                        *nem_base.add(p4 + 2) = em_f[2].round().clamp(0.0, 255.0) as u8;
+                        *nem_base.add(p4 + 3) = 255;
+                    }
+                    continue;
+                }
+                let (t, mut h, mut rough) = eval_pattern(kind, u, v, scale, seed);
                 let (mut rf, mut gf, mut bf) = if is_wood {
                     // Real crevice AO in recessed plank V-grooves so joints are always dark
                     let ao = 0.24 + 0.76 * clamp01((h - 0.03) / 0.30);
@@ -604,7 +645,9 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
         }
     }
 
-    let emissive = if matches!(kind, TexPattern::VoxCube) {
+    let emissive = if is_nebula {
+        Some(nebula_em)
+    } else if matches!(kind, TexPattern::VoxCube) {
         let mut em = vec![0u8; size * size * 4];
         for y in 0..size {
             let vf = y as f32 / size as f32;

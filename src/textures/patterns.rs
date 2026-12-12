@@ -5,7 +5,7 @@ use super::noise::*;
 pub(super) enum TexPattern {
     Checker, Brick, Bark, Fur, Foliage, Wood, Marble, Voronoi, Grid, Circuit, Rust,
     Fabric, Stripes, Brushed, Carbon, Tiles, Plaster, Scales, Lava, Ice, Cobble,
-    HexArmor, VoxCube, Gradient, Solid, Noise,
+    HexArmor, VoxCube, Nebula, Water, Gradient, Solid, Noise,
 }
 
 impl TexPattern {
@@ -34,6 +34,8 @@ impl TexPattern {
             "cobble" | "cobblestone" => Self::Cobble,
             "hex_armor" | "scifi_panel" => Self::HexArmor,
             "voxcube" | "voxel_crystal" | "voxel" => Self::VoxCube,
+            "nebula" | "galaxy" | "cosmos" => Self::Nebula,
+            "water" | "ocean" | "waves" | "sea" => Self::Water,
             "gradient" => Self::Gradient,
             "solid" => Self::Solid,
             _ => Self::Noise,
@@ -353,6 +355,11 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             let r = clamp01(0.025 + tile_id * 0.07 + rim * 0.04);
             (t, h, r)
         }
+        TexPattern::Nebula => {
+            let (_, _, h, r) = super::nebula::eval_nebula_pixel(u, v, scale, seed, [154, 77, 255], [54, 210, 255], [255, 170, 108]);
+            (h, h, r)
+        }
+        TexPattern::Water => super::nebula::eval_water_pattern(u, v, scale, seed),
         TexPattern::Gradient => (clamp01(v), 0.5, 0.5),
         TexPattern::Solid => (0.0, 0.5, 0.5),
         TexPattern::Noise => {
@@ -451,6 +458,8 @@ pub(super) fn default_pattern_palette(name: &str) -> ([u8; 3], [u8; 3]) {
         "ice" | "crystal" => ([192, 234, 250], [92, 162, 208]),
         "lava" | "magma" => ([255, 112, 24], [38, 32, 34]),
         "carbon" => ([44, 46, 52], [22, 24, 28]),
+        "nebula" | "galaxy" | "cosmos" => ([154, 77, 255], [54, 210, 255]),
+        "water" | "ocean" | "waves" | "sea" => ([18, 56, 118], [5, 18, 44]),
         _ => ([180, 180, 180], [90, 90, 90]),
     }
 }

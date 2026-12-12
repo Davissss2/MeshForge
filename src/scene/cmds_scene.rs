@@ -286,6 +286,7 @@ impl SceneEngine {
                         entry.blend = match v.to_lowercase().as_str() {
                             "add" | "additive" => "add".into(),
                             "alpha" | "blend" => "alpha".into(),
+                            "water" | "ocean" | "sea" => "water".into(),
                             "refract" | "distort" | "heat" => {
                                 if entry.refract <= 0.001 { entry.refract = 0.35; }
                                 "refract".into()
