@@ -313,6 +313,8 @@ fn main() {
             let mut spp_opt: Option<u32> = None;
             let mut time_opt: Option<f32> = None;
             let mut alpha = false;
+            let mut strict = false;
+            let mut critique = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -325,6 +327,8 @@ fn main() {
                     "--sheet" => sheet = true,
                     "--qa-sheet" | "--qasheet" => qa_sheet = true,
                     "--qa-json" | "--qajson" => qa_json = true,
+                    "--strict" => strict = true,
+                    "--critique" | "--craft" => critique = true,
                     "--aov" => { i += 1; aov_str = args.get(i).cloned(); }
                     "--pathtrace" | "--pt" | "--cycles" => pt = true,
                     "--alpha" | "--transparent" => alpha = true,
@@ -357,10 +361,17 @@ fn main() {
             }
             let script = dsl_parts.join(" ");
             if !script.is_empty() {
-                let rep = engine.exec(&script);
+                let rep = if strict { engine.exec_atomic(&script) } else { engine.exec(&script) };
                 if !rep.errors.is_empty() {
                     eprintln!("Errors: {}", rep.errors.join(" | "));
                     had_dsl_errors = true;
+                }
+            }
+            if strict && !had_dsl_errors {
+                let inv = engine.query_invariants_json("all");
+                if !inv["ok"].as_bool().unwrap_or(true) {
+                    eprintln!("Strict watertight check failed: {}", serde_json::to_string(&inv).unwrap_or_default());
+                    process::exit(3);
                 }
             }
             if had_dsl_errors {
@@ -370,6 +381,12 @@ fn main() {
                 engine.state.timeline.time = t.max(0.0);
             }
             println!("{}", engine.summarize());
+            if critique {
+                let craft = engine.craft_lint_json();
+                if craft["issue_count"].as_u64().unwrap_or(0) > 0 {
+                    println!("CRITIQUE {}", serde_json::to_string(&craft).unwrap_or_default());
+                }
+            }
             let eff_h = if square { Some(res) } else { h_opt };
             for out in out_files {
                 match export_by_ext(&engine, &out, res, eff_h, sheet, qa_sheet, aov_mode, use_pt, samples, min_tex, sh_res, alpha) {

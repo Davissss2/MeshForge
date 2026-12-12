@@ -232,10 +232,14 @@ fn expand_block(
             if let Some(mname) = toks.get(1) {
                 if let Some(mdef) = macros.get(&mname.to_lowercase()).cloned() {
                     let mut saved: Vec<(String, Option<String>)> = Vec::new();
-                    for (pi, pname) in mdef.params.iter().enumerate() {
-                        saved.push((pname.clone(), vars.get(pname).cloned()));
-                        let arg_val = toks.get(2 + pi).cloned().unwrap_or_default();
-                        vars.insert(pname.clone(), arg_val);
+                    for (pi, pspec) in mdef.params.iter().enumerate() {
+                        let (pname, def_val) = match pspec.split_once('=') {
+                            Some((k, d)) => (k.trim().to_string(), d.trim().to_string()),
+                            None => (pspec.clone(), String::new()),
+                        };
+                        saved.push((pname.clone(), vars.get(&pname).cloned()));
+                        let arg_val = toks.get(2 + pi).cloned().unwrap_or(def_val);
+                        vars.insert(pname, arg_val);
                     }
                     expand_block(&mdef.body, vars, macros, out, depth + 1, truncated);
                     for (pname, old) in saved {
@@ -254,10 +258,14 @@ fn expand_block(
             let expanded_line = eval_line_tokens(&substitute_vars(s, vars));
             let toks = super::eval::tokenize(&expanded_line);
             let mut saved: Vec<(String, Option<String>)> = Vec::new();
-            for (pi, pname) in mdef.params.iter().enumerate() {
-                saved.push((pname.clone(), vars.get(pname).cloned()));
-                let arg_val = toks.get(1 + pi).cloned().unwrap_or_default();
-                vars.insert(pname.clone(), arg_val);
+            for (pi, pspec) in mdef.params.iter().enumerate() {
+                let (pname, def_val) = match pspec.split_once('=') {
+                    Some((k, d)) => (k.trim().to_string(), d.trim().to_string()),
+                    None => (pspec.clone(), String::new()),
+                };
+                saved.push((pname.clone(), vars.get(&pname).cloned()));
+                let arg_val = toks.get(1 + pi).cloned().unwrap_or(def_val);
+                vars.insert(pname, arg_val);
             }
             expand_block(&mdef.body, vars, macros, out, depth + 1, truncated);
             for (pname, old) in saved {
@@ -287,6 +295,7 @@ fn expand_block(
             && !s.contains("round(")
             && !s.contains("pow(")
             && !s.contains("lerp(")
+            && !s.contains("rand(")
         {
             out.push(s.to_string());
         } else {
@@ -628,6 +637,18 @@ impl<'a> MathParser<'a> {
                 "pow" if args.len() == 2 => Some(args[0].powf(args[1])),
                 "clamp" if args.len() == 3 => Some(args[0].clamp(args[1].min(args[2]), args[1].max(args[2]))),
                 "lerp" if args.len() == 3 => Some(args[0] + (args[1] - args[0]) * args[2]),
+                "rand" if !args.is_empty() && args.len() <= 2 => {
+                    let i_bits = (args[0].round() as i64) as u64;
+                    let seed_bits = (args.get(1).copied().unwrap_or(0.0).round() as i64) as u64;
+                    let mix = |mut z: u64| -> u64 {
+                        z = z.wrapping_add(0x9e3779b97f4a7c15);
+                        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+                        z ^ (z >> 31)
+                    };
+                    let h = mix(i_bits ^ mix(seed_bits));
+                    Some(((h >> 11) as f64 / (1u64 << 53) as f64) as f32)
+                }
                 _ => None,
             }
         } else {

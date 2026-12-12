@@ -691,6 +691,7 @@ impl SceneEngine {
                         collider: Some("convex".into()),
                         morphs: Vec::new(),
                         is_ref: false,
+                        face_mats: Vec::new(),
                     });
                 }
             }

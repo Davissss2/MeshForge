@@ -30,6 +30,7 @@ pub struct BvhFile {
     pub joints: Vec<BvhJoint>,
     pub frame_time: f32,
     pub frames: Vec<Vec<f32>>,
+    #[allow(dead_code)]
     pub total_channels: usize,
 }
 

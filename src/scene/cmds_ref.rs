@@ -24,6 +24,7 @@ fn ref_part(id: &str, kind: &str, params: Vec<&str>, pos: [f32; 3], rot: [f32; 3
         collider: None,
         morphs: Vec::new(),
         is_ref: true,
+        face_mats: Vec::new(),
     }
 }
 

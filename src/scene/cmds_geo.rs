@@ -3,7 +3,7 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 
 use crate::math::{Mat4, Vec3};
-use crate::mesh::{csg_boolean, Mesh};
+use crate::mesh::{csg_boolean_batch_f64, csg_boolean_checked, Mesh};
 use super::{SceneEngine, SceneObject};
 use super::eval::{parse_scale3, parse_vec3};
 
@@ -18,36 +18,102 @@ impl SceneEngine {
 
     pub(super) fn cmd_bool(&mut self, args: &[String]) -> Result<(), String> {
         if args.len() < 3 {
-            return Err("usage: bool <union|sub|inter> <idA> <idB> [outId]".into());
+            return Err("usage: bool <union|sub|inter> <idA> <idB|b1,b2> [outId] [at=x0,y0,z0|x1,y1,z1] [strict=1]".into());
         }
         let op = args[0].to_lowercase();
         let id_a = &args[1];
-        let id_b = &args[2];
-        let out_id = args.get(3).cloned().unwrap_or_else(|| id_a.clone());
+        let id_b_raw = &args[2];
+        let mut out_id = id_a.clone();
+        let mut at_offsets: Vec<[f32; 3]> = Vec::new();
+        let mut strict = false;
+        let mut remesh_res = 44u32;
+
+        for (idx, tok) in args.iter().skip(3).enumerate() {
+            if let Some(v) = tok.strip_prefix("at=") {
+                for p in v.split('|').filter(|s| !s.trim().is_empty()) {
+                    let c: Vec<f32> = p.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                    if c.len() >= 3 {
+                        at_offsets.push([c[0], c[1], c[2]]);
+                    }
+                }
+            } else if let Some(v) = tok.strip_prefix("strict=") {
+                strict = matches!(v, "1" | "true" | "yes");
+            } else if tok.eq_ignore_ascii_case("strict") {
+                strict = true;
+            } else if let Some(v) = tok.strip_prefix("res=") {
+                if let Ok(r) = v.parse::<u32>() { remesh_res = r; }
+            } else if idx == 0 && !tok.contains('=') {
+                out_id = tok.clone();
+            } else if let Ok(r) = tok.parse::<u32>() {
+                remesh_res = r;
+            }
+        }
 
         let obj_a = self.state.objects.iter().find(|o| o.id == *id_a).ok_or("object A not found")?.clone();
-        let obj_b = self.state.objects.iter().find(|o| o.id == *id_b).ok_or("object B not found")?.clone();
-
         let mut ma = (*self.get_object_mesh(&obj_a)).clone();
         ma.transform(self.world_matrix(id_a));
-        let mut mb = (*self.get_object_mesh(&obj_b)).clone();
-        mb.transform(self.world_matrix(id_b));
 
-        let mut res = if op.starts_with("remesh_") || op.starts_with("r") && matches!(op.as_str(), "rsub" | "runion" | "rinter") {
-            let res_n = args.get(4).and_then(|s| s.parse::<u32>().ok()).unwrap_or(44);
-            crate::mesh::csg_boolean_remesh(&op, &ma, &mb, res_n)
-        } else {
-            csg_boolean(&op, &ma, &mb)
-        };
+        let b_ids: Vec<&str> = id_b_raw.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        if b_ids.is_empty() {
+            return Err("object B not found".into());
+        }
+
+        let is_remesh = op.starts_with("remesh_") || matches!(op.as_str(), "rsub" | "runion" | "rinter");
+        let mut res = ma;
+        let mut last_inv = None;
+
+        for bid in &b_ids {
+            let obj_b = self
+                .state
+                .objects
+                .iter()
+                .find(|o| o.id == *bid)
+                .ok_or_else(|| format!("object B '{}' not found", bid))?
+                .clone();
+            let mut mb = (*self.get_object_mesh(&obj_b)).clone();
+            mb.transform(self.world_matrix(bid));
+            if is_remesh {
+                if at_offsets.is_empty() {
+                    res = crate::mesh::csg_boolean_remesh(&op, &res, &mb, remesh_res);
+                } else {
+                    for &off in &at_offsets {
+                        let mut inst = mb.clone();
+                        inst.transform(Mat4::from_trs(off, [0.0; 3], [1.0; 3]));
+                        res = crate::mesh::csg_boolean_remesh(&op, &res, &inst, remesh_res);
+                    }
+                }
+            } else if !at_offsets.is_empty() {
+                let (m_out, inv) = csg_boolean_batch_f64(&op, &res, &mb, &at_offsets);
+                res = m_out;
+                last_inv = Some(inv);
+            } else {
+                let (m_out, inv) = csg_boolean_checked(&op, &res, &mb);
+                res = m_out;
+                last_inv = Some(inv);
+            }
+        }
+
+        if strict {
+            let inv = last_inv.unwrap_or_else(|| crate::mesh::compute_invariants(&res));
+            if !inv.watertight {
+                return Err(format!(
+                    "strict bool {} failed watertight check: {} (centroid={:?})",
+                    op, inv.compact_tag(), inv.problem_centroid
+                ));
+            }
+        }
+
         // Re-center pivot around mesh bounding center so future transforms feel natural
         let (mn, mx) = res.bounds();
         let center = (mn + mx) * 0.5;
         res.transform(Mat4::from_trs([-center.x, -center.y, -center.z], [0.0; 3], [1.0; 3]));
         let ckey = self.register_custom_mesh(res);
 
-        // Remove consumed inputs if outId replaces idA
+        // Remove consumed non-helper inputs if outId replaces idA (keep `_`-prefixed local cutters reusable!)
         if out_id == *id_a {
-            self.state.objects.retain(|o| o.id != *id_a && o.id != *id_b);
+            self.state.objects.retain(|o| {
+                o.id != *id_a && (!b_ids.contains(&o.id.as_str()) || o.id.starts_with('_'))
+            });
         } else {
             self.state.objects.retain(|o| o.id != out_id);
         }
@@ -68,6 +134,7 @@ impl SceneEngine {
             collider: None,
             morphs: Vec::new(),
             is_ref: false,
+            face_mats: obj_a.face_mats,
         });
         Ok(())
     }
@@ -325,6 +392,7 @@ impl SceneEngine {
             collider: None,
             morphs: Vec::new(),
             is_ref: false,
+            face_mats: Vec::new(),
         });
         Ok(())
     }
@@ -521,6 +589,7 @@ impl SceneEngine {
             collider: None,
             morphs: Vec::new(),
             is_ref: false,
+            face_mats: Vec::new(),
         });
         Ok(())
     }
@@ -564,6 +633,7 @@ impl SceneEngine {
             collider: None,
             morphs: Vec::new(),
             is_ref: false,
+            face_mats: Vec::new(),
         });
         self.state.version += 1;
         Ok((id, verts, tris, self.state.version))

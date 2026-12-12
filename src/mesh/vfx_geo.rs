@@ -366,7 +366,53 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         }
         "ring" => make_ring(param_f(params, 0, 0.3), param_f(params, 1, 0.6), param_u(params, 2, 24, 6, 48)),
         "lathe" => make_lathe(&parse_points_2d(params.first().map(|s| s.as_str()).unwrap_or("")), param_u(params, 1, 24, 6, 48)),
-        "extrude" => make_extrude(&parse_points_2d(params.first().map(|s| s.as_str()).unwrap_or("")), param_f(params, 1, 0.4)),
+        "extrude" | "extrude2d" => {
+            let outer = super::cad_prims::parse_2d_loop(params.first().map(|s| s.as_str()).unwrap_or(""));
+            let depth = param_f(params, 1, 0.4);
+            let mut holes: Vec<Vec<Vec2>> = Vec::new();
+            for p in params.iter().skip(1) {
+                if let Some(hspec) = p.strip_prefix("holes=").or_else(|| p.strip_prefix("hole=")) {
+                    for hloop in hspec.split('|').filter(|s| !s.trim().is_empty()) {
+                        let pts = super::cad_prims::parse_2d_loop(hloop);
+                        if pts.len() >= 3 {
+                            holes.push(pts);
+                        }
+                    }
+                }
+            }
+            if kind.eq_ignore_ascii_case("extrude2d") || !holes.is_empty() {
+                super::cad_prims::make_extrude2d_holes(&outer, &holes, depth)
+            } else {
+                make_extrude(&outer, depth)
+            }
+        }
+        "pipe" => super::cad_prims::make_pipe(
+            param_f(params, 0, 0.5),
+            param_f(params, 1, 0.35),
+            param_f(params, 2, 1.0),
+            param_u(params, 3, 32, 6, 128),
+        ),
+        "arc_tube" | "arctube" => super::cad_prims::make_arc_tube(
+            param_f(params, 0, 0.4),
+            param_f(params, 1, 0.4),
+            param_f(params, 2, -90.0),
+            param_f(params, 3, 90.0),
+            param_f(params, 4, 0.08),
+            param_u(params, 5, 24, 6, 96),
+            param_u(params, 6, 14, 6, 48),
+        ),
+        "thread" | "screw" => super::cad_prims::make_thread(
+            param_f(params, 0, 0.3),
+            param_f(params, 1, 0.38),
+            param_f(params, 2, 0.16),
+            param_f(params, 3, 6.0),
+            param_u(params, 4, 28, 12, 72),
+        ),
+        "text3d" | "vtext" => super::cad_prims::make_vector_text3d(
+            params.first().map(|s| s.as_str()).unwrap_or("MESHFORGE"),
+            param_f(params, 1, 0.5),
+            param_f(params, 2, 0.12),
+        ),
         "tube" => {
             let raw = parse_points_3d(params.first().map(|s| s.as_str()).unwrap_or(""));
             let smooth = resample_catmull(&raw, 6, false);

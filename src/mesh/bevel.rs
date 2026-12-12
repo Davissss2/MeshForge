@@ -197,11 +197,42 @@ pub fn bevel_mesh_edges(mesh: &mut Mesh, width: f32, crease_deg: f32) {
     bevel_mesh_edges_round(mesh, width, 1, crease_deg);
 }
 
+/// Selective Semantic Edge Bevel (`vertical`, `horizontal`, `top_rim`, `bottom_rim`, `outer_rim`, `sharp`, `all`)
+/// with mitered circular-arc fillets and watertight planar-cap reconstruction.
+pub fn bevel_mesh_edges_selected(
+    mesh: &mut Mesh,
+    selector: &str,
+    width: f32,
+    segments: u32,
+    crease_deg: f32,
+) {
+    let sel = selector.trim().to_ascii_lowercase();
+    if sel.is_empty() || sel == "sharp" || sel == "all" {
+        bevel_mesh_edges_round_filtered(mesh, width, segments, crease_deg, None);
+    } else {
+        let allowed = super::invariants::select_bevel_edges(mesh, &sel, crease_deg);
+        if allowed.is_empty() {
+            return;
+        }
+        bevel_mesh_edges_round_filtered(mesh, width, segments, crease_deg, Some(&allowed));
+    }
+}
+
 /// Mitered Multi-Segment Circular-Arc Hard-Surface Bevel (`segments` in `1..=6`).
 /// Detects sharp crease edges between planar patches, computes exact mitered planar insets,
 /// bridges every sharp edge with a smooth `segments`-strip circular fillet arc (no chamfer-of-chamfer bloat!),
 /// and stitches rounded 3+ patch corners seamlessly.
 pub fn bevel_mesh_edges_round(mesh: &mut Mesh, width: f32, segments: u32, crease_deg: f32) {
+    bevel_mesh_edges_round_filtered(mesh, width, segments, crease_deg, None);
+}
+
+fn bevel_mesh_edges_round_filtered(
+    mesh: &mut Mesh,
+    width: f32,
+    segments: u32,
+    crease_deg: f32,
+    allowed_edges: Option<&std::collections::HashSet<((i32, i32, i32), (i32, i32, i32))>>,
+) {
     let tri_cnt = mesh.indices.len() / 3;
     if tri_cnt < 4 || mesh.positions.is_empty() { return; }
     let segs = segments.clamp(1, 6) as usize;
@@ -269,7 +300,18 @@ pub fn bevel_mesh_edges_round(mesh: &mut Mesh, width: f32, segments: u32, crease
                 face_adj[ta].push(tb);
                 face_adj[tb].push(ta);
             } else {
-                sharp_edges.push((u, v, ta, tb));
+                let allow = match allowed_edges {
+                    None => true,
+                    Some(set) => {
+                        let qa = qpos(v_pos[u].to_arr());
+                        let qb = qpos(v_pos[v].to_arr());
+                        let k = if qa <= qb { (qa, qb) } else { (qb, qa) };
+                        set.contains(&k)
+                    }
+                };
+                if allow {
+                    sharp_edges.push((u, v, ta, tb));
+                }
             }
         }
     }
@@ -353,9 +395,118 @@ pub fn bevel_mesh_edges_round(mesh: &mut Mesh, width: f32, segments: u32, crease
         i
     };
 
-    // 4. Emit inset planar triangles
+    // 4. Emit inset planar triangles (with watertight arc-trimmed cap reconstruction for selective bevels)
+    let mut reconstructed_patches: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    if allowed_edges.is_some() {
+        let mut patch_tris: Vec<Vec<[usize; 3]>> = vec![Vec::new(); patch_norm.len()];
+        for (ti, &t) in tris.iter().enumerate() {
+            patch_tris[patch_id[ti]].push(t);
+        }
+        for (pid, ptris) in patch_tris.iter().enumerate() {
+            if ptris.is_empty() { continue; }
+            let pn = patch_norm[pid];
+            let has_own_inset = ptris.iter().any(|&[a, b, c]| {
+                pv_pos.contains_key(&(pid, a)) || pv_pos.contains_key(&(pid, b)) || pv_pos.contains_key(&(pid, c))
+            });
+            if has_own_inset { continue; }
+            let touches_beveled = ptris.iter().any(|&[a, b, c]| {
+                vert_sharp_patches[a].len() >= 2 || vert_sharp_patches[b].len() >= 2 || vert_sharp_patches[c].len() >= 2
+            });
+            if !touches_beveled { continue; }
+            // Extract boundary directed edges of this planar cap patch
+            let mut pedges: HashMap<(usize, usize), u32> = HashMap::new();
+            for &[a, b, c] in ptris {
+                for (u, v) in [(a, b), (b, c), (c, a)] {
+                    *pedges.entry((u, v)).or_insert(0) += 1;
+                }
+            }
+            let mut next_v: HashMap<usize, usize> = HashMap::new();
+            let mut start_v = None;
+            for (&(u, v), &cnt) in &pedges {
+                if cnt == 1 && !pedges.contains_key(&(v, u)) {
+                    next_v.insert(u, v);
+                    if start_v.is_none() { start_v = Some(u); }
+                }
+            }
+            let Some(sv) = start_v else { continue; };
+            let mut loop_v = vec![sv];
+            let mut cur = sv;
+            for _ in 0..next_v.len() {
+                if let Some(&nx) = next_v.get(&cur) {
+                    if nx == sv { break; }
+                    loop_v.push(nx);
+                    cur = nx;
+                } else {
+                    break;
+                }
+            }
+            if loop_v.len() < 3 { continue; }
+            // Replace any corner vertex touched by a beveled edge with the exact arc lying in this cap's plane
+            let m = loop_v.len();
+            let mut poly_3d: Vec<(Vec3, usize)> = Vec::with_capacity(m * (segs + 1));
+            for i in 0..m {
+                let prev = loop_v[(i + m - 1) % m];
+                let vid = loop_v[i];
+                let next = loop_v[(i + 1) % m];
+                let list = &vert_sharp_patches[vid];
+                if list.len() >= 2 {
+                    let (pa_id, pt_a) = list[0];
+                    let (pb_id, pt_b) = list[1];
+                    let in_plane = (pt_a - v_pos[vid]).dot(pn).abs() < w * 0.25
+                        && (pt_b - v_pos[vid]).dot(pn).abs() < w * 0.25;
+                    if in_plane {
+                        let d_prev = (v_pos[prev] - v_pos[vid]).norm();
+                        let d_next = (v_pos[next] - v_pos[vid]).norm();
+                        let da = (pt_a - v_pos[vid]).norm();
+                        let db = (pt_b - v_pos[vid]).norm();
+                        let (first_id, first_pt, second_id, second_pt) =
+                            if da.dot(d_prev) + db.dot(d_next) >= db.dot(d_prev) + da.dot(d_next) {
+                                (pa_id, pt_a, pb_id, pt_b)
+                            } else {
+                                (pb_id, pt_b, pa_id, pt_a)
+                            };
+                        let arc = eval_circular_arc(first_pt, second_pt, patch_norm[first_id], patch_norm[second_id], segs);
+                        for pt in arc {
+                            poly_3d.push((pt, vid));
+                        }
+                        continue;
+                    }
+                }
+                poly_3d.push((v_pos[vid], vid));
+            }
+            if poly_3d.len() >= 3 {
+                let up = if pn.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+                let tx = up.cross(pn).norm();
+                let ty = pn.cross(tx).norm();
+                let orig = patch_center[pid];
+                let p2d: Vec<[f64; 2]> = poly_3d
+                    .iter()
+                    .map(|&(p, _)| {
+                        let r = p - orig;
+                        [r.dot(tx) as f64, r.dot(ty) as f64]
+                    })
+                    .collect();
+                let etris = super::poly_ops::earclip_polygon_2d(&p2d);
+                let mut v_out = Vec::with_capacity(poly_3d.len());
+                for &(p, vid) in &poly_3d {
+                    v_out.push(push_v(&mut out, p, pn, vid));
+                }
+                for [a, b, c] in etris {
+                    let fn_t = (poly_3d[b].0 - poly_3d[a].0).cross(poly_3d[c].0 - poly_3d[a].0);
+                    if fn_t.dot(pn) >= 0.0 {
+                        out.push_tri(v_out[a], v_out[b], v_out[c]);
+                    } else {
+                        out.push_tri(v_out[a], v_out[c], v_out[b]);
+                    }
+                }
+                reconstructed_patches.insert(pid);
+            }
+        }
+    }
+
     for (ti, &[a, b, c]) in tris.iter().enumerate() {
         let pid = patch_id[ti];
+        if reconstructed_patches.contains(&pid) { continue; }
         let n = fnorm[ti];
         let ia = push_v(&mut out, get_p(pid, a), n, a);
         let ib = push_v(&mut out, get_p(pid, b), n, b);

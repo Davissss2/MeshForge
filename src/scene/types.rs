@@ -177,9 +177,16 @@ pub struct SceneObject {
     pub morphs: Vec<MorphDef>,
     #[serde(default)]
     pub is_ref: bool, // ghost visual guide (e.g. ref_rig roblox_r6) -> rendered but skipped on export/audit
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_mats: Vec<(String, String)>, // semantic per-face material overrides: (selector, material_id)
 }
 
 impl SceneObject {
+    #[inline]
+    pub fn is_local_helper(&self) -> bool {
+        self.id.starts_with('_')
+    }
+
     pub fn mesh_cache_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.kind.hash(&mut h);

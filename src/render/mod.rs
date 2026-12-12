@@ -141,6 +141,7 @@ struct PreparedWorldObj {
     wnrm: Vec<Vec3>,
     mesh: Arc<Mesh>,
     mat_idx: usize,
+    tri_mats: Vec<usize>,
     is_fx: bool,
     cull_mode: i8, // 0=double-sided, 1=cull CW (standard), -1=cull CCW (mirrored)
 }
@@ -590,11 +591,26 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 + wm.m[8] * (wm.m[1] * wm.m[6] - wm.m[2] * wm.m[5]);
             if det3 > 1e-7 { 1 } else if det3 < -1e-7 { -1 } else { 0 }
         };
+        let mut tri_mats = Vec::new();
+        if !obj.face_mats.is_empty() {
+            let n_tri = mesh_arc.indices.len() / 3;
+            tri_mats.resize(n_tri, mat_idx);
+            for (sel, mid) in &obj.face_mats {
+                if let Some(&fm_idx) = mat_map.get(mid) {
+                    for ti in crate::mesh::select_triangles(&mesh_arc, sel) {
+                        if ti < n_tri {
+                            tri_mats[ti] = fm_idx;
+                        }
+                    }
+                }
+            }
+        }
         objs.push(PreparedWorldObj {
             wpos,
             wnrm,
             mesh: mesh_arc,
             mat_idx,
+            tri_mats,
             is_fx,
             cull_mode,
         });
@@ -772,6 +788,7 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                         colors: Vec::new(),
                     }),
                     mat_idx: m_idx,
+                    tri_mats: Vec::new(),
                     is_fx: false,
                     cull_mode: 1,
                 });

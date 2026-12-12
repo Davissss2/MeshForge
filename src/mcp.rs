@@ -144,7 +144,9 @@ fn tools_list() -> &'static Value {
                         "dsl": { "type": "string" },
                         "atomic": { "type": "boolean" },
                         "dry_run": { "type": "boolean" },
-                        "summary": { "type": "string", "description": "compact|full|none" }
+                        "summary": { "type": "string", "description": "compact|delta|full|none" },
+                        "critique": { "type": "boolean" },
+                        "out": { "type": "array", "items": { "type": "string" }, "description": "Fused 1-turn export/render paths (.png/.glb/.obj/.stl)" }
                     },
                     "required": ["dsl"]
                 }
@@ -187,11 +189,11 @@ fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "spatial_query",
-                "description": "Programmatic JSON query: ray|clearance|contacts|bones|stats|lint (numeric scene truth without rendering).",
+                "description": "Programmatic JSON query: ray|clearance|contacts|bones|stats|invariants|section|craft|lint (numeric truth without rendering).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "kind": { "type": "string", "description": "ray | clearance | contacts | bones | stats | lint" },
+                        "kind": { "type": "string", "description": "ray | clearance | contacts | bones | stats | invariants | section | craft | lint" },
                         "args": { "type": "array", "items": { "type": "string" } }
                     },
                     "required": ["kind"]
@@ -740,13 +742,43 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                 let atomic = args.get("atomic").and_then(|v| v.as_bool()).unwrap_or(true);
                 let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
                 let summary_mode = args.get("summary").and_then(|v| v.as_str()).unwrap_or("compact");
+                let critique = args.get("critique").and_then(|v| v.as_bool()).unwrap_or(false);
+                let out_paths: Vec<String> = args
+                    .get("out")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
                 let rep = engine.exec_with_opts(dsl, atomic, dry_run, summary_mode);
                 let tag = if dry_run { "DRY_RUN " } else { "" };
                 if rep.errors.is_empty() {
+                    let mut extra = String::new();
+                    if critique && !dry_run {
+                        let cl = engine.craft_lint_json();
+                        if cl["issue_count"].as_u64().unwrap_or(0) > 0 {
+                            extra.push_str(&format!("\nCRITIQUE: {}", serde_json::to_string(&cl).unwrap_or_default()));
+                        }
+                    }
+                    if !dry_run && !out_paths.is_empty() {
+                        for p in &out_paths {
+                            let ext = std::path::Path::new(p).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                            crate::mcp_roblox::ensure_parent_dir(p);
+                            let res = match ext.as_str() {
+                                "png" => std::fs::write(p, render_png_ex(engine, 512, 384, 256, 768)).map(|_| "png"),
+                                "glb" => std::fs::write(p, export_glb(engine)).map(|_| "glb"),
+                                "obj" => std::fs::write(p, export_obj(engine)).map(|_| "obj"),
+                                "stl" => std::fs::write(p, export_stl(engine)).map(|_| "stl"),
+                                _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "unsupported fused out ext")),
+                            };
+                            match res {
+                                Ok(k) => extra.push_str(&format!("\nOUT[{}]: {}", k, p)),
+                                Err(e) => extra.push_str(&format!("\nOUT_ERR[{}]: {}", p, e)),
+                            }
+                        }
+                    }
                     if rep.summary.is_empty() {
-                        tool_ok(format!("OK {}({} ops, v={})", tag, rep.executed, rep.version))
+                        tool_ok(format!("OK {}({} ops, v={}){}", tag, rep.executed, rep.version, extra))
                     } else {
-                        tool_ok(format!("OK {}({} ops)\n{}", tag, rep.executed, rep.summary))
+                        tool_ok(format!("OK {}({} ops)\n{}{}", tag, rep.executed, rep.summary, extra))
                     }
                 } else {
                     let prefix = if atomic && !dry_run { "ROLLED_BACK" } else { "PARTIAL" };
