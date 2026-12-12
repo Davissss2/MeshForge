@@ -3294,3 +3294,101 @@ Frame Time: 0.1
         let sk_png = crate::render::render_aov_png(&q_eng, 160, 120, crate::render::AovMode::Skeleton);
         assert!(sk_png.len() > 64 && &sk_png[0..4] == b"\x89PNG");
     }
+
+    #[test]
+    fn test_solid_modeling_kernel_selectors_csg_f64_multimat_and_craft_lint() {
+        use crate::mesh::compute_invariants;
+
+        // 1. Selective vertical bevel + open_top shell -> 100% watertight hollow enclosure!
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(
+            "box enc 2.4,1.2,1.6 @0,0.6,0; bevel enc vertical 0.2 3; shell enc 0.12 open_top; assert watertight enc; assert grounded enc 0.0"
+        );
+        assert!(rep.ok, "enclosure failed: {:?}", rep.errors);
+        let enc_m = eng.build_all_meshes();
+        assert_eq!(enc_m.len(), 1);
+        let inv = compute_invariants(&enc_m[0].1);
+        assert!(inv.watertight, "enclosure must be watertight: {}", inv.compact_tag());
+        assert_eq!(inv.non_manifold_edges, 0);
+
+        // 2. Inset pocket + face_extrude + bisect with watertight cap + crease subdiv
+        let mut eng2 = SceneEngine::empty();
+        let rep2 = eng2.exec(
+            "box b1 1.6,1.0,1.6 @0,0.5,0; inset b1 top 0.18 -0.1; face_extrude b1 top 0.15; \
+             box b2 1.2,1.2,1.2 @3,0.6,0; bisect b2 0;1;0 0.1; \
+             box b3 1,1,1 @-3,0.5,0; mod b3 csubdiv:1,35; \
+             assert watertight all"
+        );
+        assert!(rep2.ok, "poly ops failed: {:?}", rep2.errors);
+
+        // 3. Double-precision batch CSG cuts + `_`-prefixed local cutter excluded from render/export + section loops!
+        let mut eng3 = SceneEngine::empty();
+        let rep3 = eng3.exec(
+            "box plate 4.0,0.4,2.0 @0,0.2,0; \
+             cyl _hole 0.25,1.0 @0,0.2,0; \
+             bool sub plate _hole at=-1.2,0,-0.5|-1.2,0,0.5|1.2,0,-0.5|1.2,0,0.5 strict=1; \
+             assert watertight plate; \
+             assert section_loops plate y 0.2 >= 5"
+        );
+        assert!(rep3.ok, "batch CSG failed: {:?}", rep3.errors);
+        // `_hole` stays in state.objects as reusable local helper, but MUST NOT appear in build_all_meshes or GLB
+        assert!(eng3.state.objects.iter().any(|o| o.id == "_hole"));
+        let built3 = eng3.build_all_meshes();
+        assert_eq!(built3.len(), 1);
+        assert_eq!(built3[0].0.id, "plate");
+        let sec = eng3.query_section_json("plate", 'y', 0.2);
+        assert!(sec["loops"].as_u64().unwrap() >= 5, "expected 5 section loops (outer + 4 holes): {}", sec);
+
+        // 4. Precision CAD primitives (pipe, arc_tube, thread, extrude2d with hole, vector text3d, mismatched loft)
+        let mut eng4 = SceneEngine::empty();
+        let rep4 = eng4.exec(
+            "pipe p1 0.5,0.35,1.0,24 @-3,0.5,0; \
+             arc_tube h1 0.35,0.4,-85,85,0.06,20,12 @-1.5,0.5,0; \
+             thread t1 0.25,0.34,0.16,5,24 @0,0.5,0; \
+             extrude2d e1 \"-1,-1;1,-1;1,1;-1,1\" 0.3 holes=\"-0.4,-0.4;0.4,-0.4;0.4,0.4;-0.4,0.4\" @2,0.5,0; \
+             text3d lbl \"MF\" 0.5 0.1 @4,0.5,0; \
+             loft duct \"-0.5:-0.5,-0.5;0.5,-0.5;0.5,0.5;-0.5,0.5|0.5:0.4,0;0.34,0.2;0.2,0.34;0,0.4;-0.2,0.34;-0.34,0.2;-0.4,0;-0.34,-0.2;-0.2,-0.34;0,-0.4;0.2,-0.34;0.34,-0.2\" 3 @6,0.5,0"
+        );
+        assert!(rep4.ok, "CAD prims failed: {:?}", rep4.errors);
+        for name in ["p1", "h1", "t1", "e1"] {
+            let inv_j = eng4.query_invariants_json(name);
+            assert_eq!(inv_j["ok"], true, "primitive '{}' must be watertight: {}", name, inv_j);
+        }
+
+        // 5. Multi-material per face (`face_mat`) -> multi-primitive GLB + OBJ + render
+        let mut eng5 = SceneEngine::empty();
+        let rep5 = eng5.exec(
+            "mat body #2a3342 r=0.35 m=0.7; mat screen #00e8ff e=#00e8ff ei=2.5; mat trim #d8a642 r=0.25 m=0.9; \
+             box console 2,1,1.2 @0,0.5,0 m=body; bevel console vertical 0.12 2; \
+             face_mat console top screen; face_mat console bevel trim"
+        );
+        assert!(rep5.ok, "face_mat failed: {:?}", rep5.errors);
+        let glb = export_glb(&eng5);
+        let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let gjson: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+        let prims = gjson["meshes"][0]["primitives"].as_array().unwrap();
+        assert!(prims.len() >= 2, "expected multi-primitive GLB for face_mat, got {}", prims.len());
+        let obj_txt = crate::export::export_obj(&eng5);
+        assert!(obj_txt.contains("usemtl screen"), "OBJ must emit per-face usemtl");
+        let png = crate::render::render_png_ex(&eng5, 160, 120, 128, 256);
+        assert_eq!(&png[0..4], b"\x89PNG");
+
+        // 6. Craftsmanship lint + exact pairwise contact graph + macro defaults + rand() + delta summary
+        let mut eng6 = SceneEngine::empty();
+        let rep6 = eng6.exec(
+            "macro peg id,r=0.2,h=0.6 { cyl $id $r,$h @0,0.3,0 }; \
+             call peg p0; \
+             box base 2,0.4,2 @0,0.2,0; box top 1,0.4,1 @0,0.6,0; \
+             box scatter_a 0.2,0.2,0.2 @rand(1,7)*2+2,0.1,0; \
+             assert clearance base top <= 0.01"
+        );
+        assert!(rep6.ok, "macro/rand/assert failed: {:?}", rep6.errors);
+        let craft = eng6.craft_lint_json();
+        let contacts = craft["contacts"].as_array().unwrap();
+        assert!(
+            contacts.iter().any(|c| c["a"] == "base" && c["b"] == "top" && c["state"] == "CONTACT"),
+            "base & top should be flush CONTACT (not INTERSECTING): {}", craft
+        );
+        let delta_rep = eng6.exec_with_opts("box added_box 0.5,0.5,0.5 @-3,0.25,0", true, false, "delta");
+        assert!(delta_rep.ok && delta_rep.summary.contains("added_box") && delta_rep.summary.contains("WT=ok"), "delta summary: {}", delta_rep.summary);
+    }

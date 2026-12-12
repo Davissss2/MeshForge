@@ -3,6 +3,7 @@ mod cmds_ai;
 mod cmds_ai_anim;
 mod cmds_anim;
 mod cmds_anim_ops;
+mod cmds_craft;
 mod cmds_forge;
 mod cmds_fx;
 mod cmds_fx_anime;
@@ -18,6 +19,8 @@ mod dsl_macro;
 mod eval;
 pub mod types;
 
+#[allow(unused_imports)]
+pub use cmds_craft::is_local_helper;
 #[allow(unused_imports)]
 pub use dsl_macro::expand_dsl_checked;
 #[allow(unused_imports)]
@@ -337,11 +340,33 @@ impl SceneEngine {
             .filter(|s| !s.is_empty() && !s.starts_with('#') && !s.starts_with("//"))
             .collect();
 
+        let prev_fp: HashMap<String, u64> = if summary_mode == "delta" {
+            self.state
+                .objects
+                .iter()
+                .filter(|o| o.visible && !o.is_ref && !o.is_local_helper())
+                .map(|o| {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    o.mesh_cache_key().hash(&mut h);
+                    for f in o.pos.iter().chain(o.rot.iter()).chain(o.scale.iter()) {
+                        f.to_bits().hash(&mut h);
+                    }
+                    o.material.hash(&mut h);
+                    o.face_mats.hash(&mut h);
+                    (o.id.clone(), h.finish())
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+
         let env_changed = next_vars != self.state.dsl_vars || next_macros != self.state.dsl_macros;
         let make_summary = |eng: &SceneEngine| -> String {
             match summary_mode {
                 "none" => String::new(),
                 "compact" => eng.summarize_compact(Some(script.len())),
+                "delta" => eng.summarize_delta(&prev_fp),
                 _ => eng.summarize_with_dsl_len(Some(script.len())),
             }
         };
@@ -437,8 +462,8 @@ impl SceneEngine {
             }
             "add" | "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
-            | "ring" | "lathe" | "extrude" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
-            | "terrain" | "gear" | "arch" | "stairs" | "text" | "quad" | "empty" | "pivot"
+            | "ring" | "pipe" | "arc_tube" | "arctube" | "thread" | "screw" | "lathe" | "extrude" | "extrude2d" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
+            | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
             | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
@@ -606,8 +631,8 @@ impl SceneEngine {
             }
             "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
-            | "ring" | "lathe" | "extrude" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
-            | "terrain" | "gear" | "arch" | "stairs" | "text" | "quad" | "empty" | "pivot"
+            | "ring" | "pipe" | "arc_tube" | "arctube" | "thread" | "screw" | "lathe" | "extrude" | "extrude2d" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
+            | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
             | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
@@ -639,6 +664,20 @@ impl SceneEngine {
                 }
             }
             "mat" | "material" => self.cmd_mat(&tokens[1..]),
+            "face_mat" | "mat_face" => self.cmd_face_mat(&tokens[1..]),
+            "assert" => self.cmd_assert(&tokens[1..]),
+            "bevel" | "shell" | "inset" | "face_extrude" | "bisect" => {
+                // Ergonomic 1-line modeling shorthand: `bevel box1 vertical 0.15 3` -> `mod box1 bevel:vertical,0.15,3`
+                if tokens.len() < 2 {
+                    return Err(format!("usage: {} <objId> [args...]", cmd));
+                }
+                let spec = if tokens.len() > 2 {
+                    format!("{}:{}", cmd, tokens[2..].join(","))
+                } else {
+                    cmd.clone()
+                };
+                self.cmd_mod(&[tokens[1].clone(), spec])
+            }
             "tex" | "texture" => self.cmd_tex(&tokens[1..]),
             "mod" | "modifier" => self.cmd_mod(&tokens[1..]),
             "move" | "pos" | "t" => self.cmd_transform("pos", &tokens[1..]),

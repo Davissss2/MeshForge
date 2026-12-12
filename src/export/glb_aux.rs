@@ -110,13 +110,13 @@ pub(super) fn build_glb_materials(
     let mut mat_index_map: HashMap<String, usize> = HashMap::new();
     let cur_t = engine.state.timeline.time;
 
-    let used_mats: std::collections::HashSet<&str> = engine
-        .state
-        .objects
-        .iter()
-        .filter(|o| o.visible)
-        .map(|o| o.material.as_str())
-        .collect();
+    let mut used_mats: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for o in engine.state.objects.iter().filter(|o| o.visible && !o.is_ref && !o.is_local_helper()) {
+        used_mats.insert(o.material.as_str());
+        for (_, fm) in &o.face_mats {
+            used_mats.insert(fm.as_str());
+        }
+    }
 
     for (mat_id, mat) in &engine.state.materials {
         if !used_mats.is_empty() && !used_mats.contains(mat_id.as_str()) {

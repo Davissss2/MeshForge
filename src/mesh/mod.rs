@@ -1,13 +1,16 @@
 mod anime_geo;
 mod bevel;
 pub mod bvh_bake;
-mod csg;
+pub mod cad_prims;
+pub mod csg_f64;
 mod generators_aaa;
 pub mod hard_surface;
+pub mod invariants;
 mod io;
 mod lego_forge;
 mod modifiers;
 pub mod morph_pack;
+pub mod poly_ops;
 mod primitives;
 mod roblox_vfx_geo;
 mod shapes;
@@ -23,7 +26,17 @@ mod voxel_forge;
 mod voxel_hero;
 mod voxel_io;
 
-pub use bevel::csg_boolean_remesh;
+#[allow(unused_imports)]
+pub use bevel::{bevel_mesh_edges_selected, csg_boolean_remesh};
+#[allow(unused_imports)]
+pub use csg_f64::{csg_boolean_batch_f64, csg_boolean_checked, csg_boolean_f64};
+#[allow(unused_imports)]
+pub use invariants::{
+    compute_invariants, compute_mesh_section, probe_wall_thickness, select_bevel_edges,
+    select_triangles, MeshInvariants, SectionReport,
+};
+#[allow(unused_imports)]
+pub use poly_ops::{bisect_mesh, crease_subdiv, extrude_faces, inset_faces, shell_mesh};
 #[allow(unused_imports)]
 pub use bvh_bake::{
     bake_curvature_rgba, bake_high_to_low_ao_rgba, bake_high_to_low_normal_rgba,
@@ -61,7 +74,8 @@ pub use vfx_aaa_geo::{
     make_vfx_mesh_slash, make_vfx_pillar, make_vfx_vortex_cone,
 };
 
-pub use csg::csg_boolean;
+#[allow(unused_imports)]
+pub use csg_f64::csg_boolean_f64 as csg_boolean;
 pub use modifiers::{
     apply_modifiers, apply_sculpt_brush, compute_morph_deltas, simulate_cloth_pbd_with_collider,
 };

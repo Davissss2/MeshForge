@@ -184,7 +184,8 @@ pub(super) fn render_hdr_from_scene_aov(
                             wn: [Vec3; 3],
                             wt: Vec3,
                             uv: [[f32; 2]; 3],
-                            vc: [[f32; 4]; 3]| {
+                            vc: [[f32; 4]; 3],
+                            tri_mat_idx: usize| {
             if sx[0].max(sx[1]).max(sx[2]) < 0.0 || sx[0].min(sx[1]).min(sx[2]) >= wf { return; }
             if sy[0].max(sy[1]).max(sy[2]) < 0.0 || sy[0].min(sy[1]).min(sy[2]) >= hf { return; }
 
@@ -207,14 +208,15 @@ pub(super) fn render_hdr_from_scene_aov(
             let prepared = PreparedTri {
                 sx, sy, sz, inv_w, inv_area: 1.0 / area,
                 min_x, max_x, min_y, max_y,
-                wp, wn, wt, uv, vc, mat_idx, obj_idx,
+                wp, wn, wt, uv, vc, mat_idx: tri_mat_idx, obj_idx,
                 is_outline: false,
                 is_backface,
             };
             if is_fx { fx_tris.push(prepared); } else { tris.push(prepared); }
         };
 
-        for t in indices.chunks_exact(3) {
+        for (tri_i, t) in indices.chunks_exact(3).enumerate() {
+            let tri_mat_idx = obj.tri_mats.get(tri_i).copied().unwrap_or(mat_idx);
             let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
             let (sx0, sy0, sz0, iw0, ok0) = proj_xyzw[i0];
             let (sx1, sy1, sz1, iw1, ok1) = proj_xyzw[i1];
@@ -255,7 +257,7 @@ pub(super) fn render_hdr_from_scene_aov(
                 };
                 push_tri(
                     [sx0, sx1, sx2], [sy0, sy1, sy2], [sz0, sz1, sz2], [iw0, iw1, iw2],
-                    [p0, p1, p2], [obj.wnrm[i0], obj.wnrm[i1], obj.wnrm[i2]], wt, [uv0, uv1, uv2], vc,
+                    [p0, p1, p2], [obj.wnrm[i0], obj.wnrm[i1], obj.wnrm[i2]], wt, [uv0, uv1, uv2], vc, tri_mat_idx,
                 );
             } else {
                 // Straddling near plane: Sutherland-Hodgman clip against w >= NEAR_W -> 1 or 2 triangles
@@ -297,6 +299,7 @@ pub(super) fn render_hdr_from_scene_aov(
                         wt,
                         [a.uv, b.uv, c.uv],
                         [a.vc, b.vc, c.vc],
+                        tri_mat_idx,
                     );
                 };
                 if pn >= 3 {

@@ -363,7 +363,49 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
         let det3 = wm.m[0] * (wm.m[5] * wm.m[10] - wm.m[6] * wm.m[9])
             - wm.m[4] * (wm.m[1] * wm.m[10] - wm.m[2] * wm.m[9])
             + wm.m[8] * (wm.m[1] * wm.m[6] - wm.m[2] * wm.m[5]);
-        if det3.abs() > 1e-10 {
+        if det3.abs() > 1e-10 && !obj.face_mats.is_empty() {
+            let n_tri = mesh_arc.indices.len() / 3;
+            let mut tri_mats = vec![mat_idx; n_tri];
+            for (sel, mid) in &obj.face_mats {
+                if let Some(&fm_idx) = mat_map.get(mid) {
+                    for ti in crate::mesh::select_triangles(&mesh_arc, sel) {
+                        if ti < n_tri {
+                            tri_mats[ti] = fm_idx;
+                        }
+                    }
+                }
+            }
+            let mut by_mat: std::collections::BTreeMap<usize, Vec<u32>> = std::collections::BTreeMap::new();
+            for (ti, t) in mesh_arc.indices.chunks_exact(3).enumerate() {
+                by_mat.entry(tri_mats[ti]).or_default().extend_from_slice(t);
+            }
+            let inv_wm = wm.inverse();
+            let normal_mat = wm.normal_matrix();
+            for (m_idx, sub_idx) in by_mat {
+                if sub_idx.len() < 3 { continue; }
+                let sub_mesh = crate::mesh::Mesh {
+                    positions: mesh_arc.positions.clone(),
+                    normals: mesh_arc.normals.clone(),
+                    uvs: mesh_arc.uvs.clone(),
+                    indices: sub_idx,
+                    colors: mesh_arc.colors.clone(),
+                };
+                let blas = Arc::new(Blas::build_from_mesh(&sub_mesh));
+                if blas.is_empty() { continue; }
+                let world_bounds = blas.bounds().transform(&wm);
+                bmin = bmin.min(world_bounds.mn);
+                bmax = bmax.max(world_bounds.mx);
+                instances.push(TlasInstance {
+                    blas,
+                    wm,
+                    inv_wm,
+                    normal_mat,
+                    world_bounds,
+                    centroid: (world_bounds.mn + world_bounds.mx) * 0.5,
+                    mat_idx: m_idx,
+                });
+            }
+        } else if det3.abs() > 1e-10 {
             let blas = get_or_build_blas(&mesh_arc, &mut frame_blas);
             if blas.is_empty() {
                 continue;

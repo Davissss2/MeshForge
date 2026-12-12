@@ -138,6 +138,7 @@ impl SceneEngine {
                 collider: None,
                 morphs: Vec::new(),
                 is_ref: false,
+            face_mats: Vec::new(),
             });
             for mut b in buckets {
                 b.mesh.transform(Mat4::from_trs([-center.x, -center.y, -center.z], [0.0; 3], [1.0; 3]));
@@ -170,6 +171,7 @@ impl SceneEngine {
                     collider: None,
                     morphs: Vec::new(),
                     is_ref: false,
+            face_mats: Vec::new(),
                 });
             }
         } else {
@@ -209,6 +211,7 @@ impl SceneEngine {
                 collider: None,
                 morphs: Vec::new(),
                 is_ref: false,
+            face_mats: Vec::new(),
             });
         }
         if let Ok(mut cache) = self.mesh_cache.lock() {
@@ -358,6 +361,7 @@ impl SceneEngine {
                 collider: None,
                 morphs: Vec::new(),
                 is_ref: false,
+            face_mats: Vec::new(),
             });
         }
         if let Ok(mut cache) = self.mesh_cache.lock() {
@@ -603,6 +607,7 @@ impl SceneEngine {
             collider: None,
             morphs: Vec::new(),
             is_ref: false,
+            face_mats: Vec::new(),
         });
         if let Ok(mut cache) = self.mesh_cache.lock() {
             cache.map.clear();

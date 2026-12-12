@@ -50,6 +50,7 @@ impl SceneEngine {
             collider: None,
             morphs: Vec::new(),
             is_ref: false,
+            face_mats: Vec::new(),
         });
     }
 

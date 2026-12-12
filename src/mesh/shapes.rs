@@ -144,16 +144,66 @@ pub(super) fn make_loft(spec: &str, subdiv_z: u32) -> Mesh {
     if rings.len() < 2 {
         return make_box(1.0, 1.0, 2.0, 2);
     }
-    let raw_ring_len = rings[0].len();
-    let mut filtered_rings = Vec::new();
-    let mut filtered_creases = Vec::new();
-    for (r, c) in rings.into_iter().zip(creases.into_iter()) {
-        if r.len() == raw_ring_len {
-            filtered_rings.push(r);
-            filtered_creases.push(c);
+    let all_same = rings.iter().all(|r| r.len() == rings[0].len());
+    let (rings, filtered_creases) = if all_same {
+        (rings, creases)
+    } else {
+        // Resample mismatched cross-section rings cleanly by perimeter arc length (e.g. square -> circle duct!)
+        let target_len = rings.iter().map(|r| r.len()).max().unwrap_or(16).clamp(12, 64);
+        let mut r_out = Vec::with_capacity(rings.len());
+        let mut c_out = Vec::with_capacity(rings.len());
+        for ring in &rings {
+            let n = ring.len();
+            let mut cum = Vec::with_capacity(n + 1);
+            cum.push(0.0f32);
+            let mut tot = 0.0f32;
+            for i in 0..n {
+                tot += (ring[(i + 1) % n] - ring[i]).len();
+                cum.push(tot);
+            }
+            let tot = tot.max(1e-5);
+            let mut nr = Vec::with_capacity(target_len);
+            for k in 0..target_len {
+                let d = (k as f32 / target_len as f32) * tot;
+                let mut seg = 0usize;
+                while seg + 1 < n && cum[seg + 1] < d {
+                    seg += 1;
+                }
+                let s0 = cum[seg];
+                let s1 = cum[seg + 1];
+                let t = if (s1 - s0).abs() > 1e-6 { (d - s0) / (s1 - s0) } else { 0.0 };
+                nr.push(ring[seg] + (ring[(seg + 1) % n] - ring[seg]) * t);
+            }
+            r_out.push(nr);
+            c_out.push(vec![false; target_len]);
         }
-    }
-    let rings = filtered_rings;
+        // Align cyclic starting index of each ring to the previous ring to eliminate any twist!
+        for ri in 1..r_out.len() {
+            let prev = &r_out[ri - 1];
+            let cur = &r_out[ri];
+            let mut best_shift = 0usize;
+            let mut best_cost = f32::INFINITY;
+            for shift in 0..target_len {
+                let mut cost = 0.0f32;
+                for k in 0..target_len {
+                    let a = prev[k];
+                    let b = cur[(k + shift) % target_len];
+                    let dx = a.x - b.x;
+                    let dy = a.y - b.y;
+                    cost += dx * dx + dy * dy;
+                }
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_shift = shift;
+                }
+            }
+            if best_shift > 0 {
+                r_out[ri].rotate_left(best_shift);
+            }
+        }
+        (r_out, c_out)
+    };
+    let raw_ring_len = rings[0].len();
     if rings.len() < 2 {
         return make_box(1.0, 1.0, 2.0, 2);
     }

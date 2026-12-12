@@ -43,7 +43,7 @@ pub fn export_obj(engine: &SceneEngine) -> String {
     let mut v_off = 1usize;
 
     for (obj, mesh_arc, wm) in built {
-        if obj.is_ref { continue; }
+        if obj.is_ref || obj.is_local_helper() { continue; }
         let fixed_opt = if crate::mesh::is_mostly_closed(&mesh_arc) && crate::mesh::signed_volume(&mesh_arc) < -1e-6 {
             let mut c = (*mesh_arc).clone();
             crate::mesh::ensure_outward_winding(&mut c);
@@ -63,11 +63,32 @@ pub fn export_obj(engine: &SceneEngine) -> String {
             let wn = Mat4::transform_normal_with(&nm, Vec3::from_arr(n));
             let _ = writeln!(out, "vn {:.5} {:.5} {:.5}", wn.x, wn.y, wn.z);
         }
-        for tri in mesh_ref.indices.chunks_exact(3) {
-            let a = tri[0] as usize + v_off;
-            let b = tri[1] as usize + v_off;
-            let c = tri[2] as usize + v_off;
-            let _ = writeln!(out, "f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}", a, b, c);
+        if obj.face_mats.is_empty() {
+            for tri in mesh_ref.indices.chunks_exact(3) {
+                let a = tri[0] as usize + v_off;
+                let b = tri[1] as usize + v_off;
+                let c = tri[2] as usize + v_off;
+                let _ = writeln!(out, "f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}", a, b, c);
+            }
+        } else {
+            let n_tri = mesh_ref.indices.len() / 3;
+            let mut tri_mats: Vec<&str> = vec![obj.material.as_str(); n_tri];
+            for (sel, mid) in &obj.face_mats {
+                for ti in crate::mesh::select_triangles(mesh_ref, sel) {
+                    if ti < n_tri { tri_mats[ti] = mid.as_str(); }
+                }
+            }
+            let mut cur_mat = obj.material.as_str();
+            for (ti, tri) in mesh_ref.indices.chunks_exact(3).enumerate() {
+                if tri_mats[ti] != cur_mat {
+                    cur_mat = tri_mats[ti];
+                    let _ = writeln!(out, "usemtl {}", cur_mat);
+                }
+                let a = tri[0] as usize + v_off;
+                let b = tri[1] as usize + v_off;
+                let c = tri[2] as usize + v_off;
+                let _ = writeln!(out, "f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}", a, b, c);
+            }
         }
         v_off += mesh_ref.positions.len();
     }
@@ -78,7 +99,7 @@ pub fn export_stl(engine: &SceneEngine) -> Vec<u8> {
     let built = engine.build_all_meshes();
     let total_tris: usize = built
         .iter()
-        .filter(|(o, _, _)| !o.is_ref)
+        .filter(|(o, _, _)| !o.is_ref && !o.is_local_helper())
         .map(|(_, m, _)| m.indices.len() / 3)
         .sum();
 
@@ -90,7 +111,7 @@ pub fn export_stl(engine: &SceneEngine) -> Vec<u8> {
     out.extend_from_slice(&(total_tris as u32).to_le_bytes());
 
     for (obj, mesh_arc, wm) in built {
-        if obj.is_ref { continue; }
+        if obj.is_ref || obj.is_local_helper() { continue; }
         let flip = crate::mesh::is_mostly_closed(&mesh_arc) && crate::mesh::signed_volume(&mesh_arc) < -1e-6;
         for t in mesh_arc.indices.chunks_exact(3) {
             let (i1, i2) = if flip { (t[2] as usize, t[1] as usize) } else { (t[1] as usize, t[2] as usize) };

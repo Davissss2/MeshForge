@@ -145,12 +145,23 @@ impl SceneEngine {
             "contacts" | "collisions" | "overlaps" => self.query_contacts(args, t),
             "bones" | "pose" | "rig" => self.query_bones(args, t),
             "stats" | "mesh_stats" | "inspect" => self.query_stats(args, t),
+            "invariants" | "wt" | "topology" => {
+                let target = args.first().map(|s| s.as_str()).unwrap_or("all");
+                Ok(self.query_invariants_json(target))
+            }
+            "section" | "slice" => {
+                let obj = args.first().ok_or("usage: query section <objId> <x|y|z> <coord>")?;
+                let axis = args.get(1).and_then(|s| s.chars().next()).unwrap_or('y');
+                let coord = args.get(2).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+                Ok(self.query_section_json(obj, axis, coord))
+            }
+            "craft" | "critique" | "quality" => Ok(self.craft_lint_json()),
             "lint" | "validate" | "dry_run" => {
                 let dsl = args.join(" ");
                 Ok(self.lint_dsl_json(&dsl))
             }
             _ => Err(format!(
-                "unknown query '{}'. Use: ray | clearance | contacts | bones | stats | lint",
+                "unknown query '{}'. Use: ray | clearance | contacts | bones | stats | invariants | section | craft | lint",
                 kind
             )),
         }

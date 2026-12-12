@@ -15,22 +15,96 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
         match kind.as_str() {
             "subdiv" => {
                 let iters = (arg_f(0, 1.0).round() as u32).clamp(1, 3);
-                let smooth = arg_f(1, 0.35);
-                for it in 0..iters {
-                    mesh.subdivide_smooth_ex(smooth, it == 0);
+                if args.get(1).map(|s| s.eq_ignore_ascii_case("crease")).unwrap_or(false) {
+                    let deg = arg_f(2, 35.0);
+                    super::poly_ops::crease_subdiv(mesh, iters, deg);
+                } else {
+                    let smooth = arg_f(1, 0.35);
+                    for it in 0..iters {
+                        mesh.subdivide_smooth_ex(smooth, it == 0);
+                    }
                 }
             }
-            "solidify" | "shell" => mesh.solidify(arg_f(0, 0.08)),
+            "csubdiv" | "catmull" | "subsurf" => {
+                let iters = (arg_f(0, 1.0).round() as u32).clamp(1, 3);
+                let deg = arg_f(1, 35.0);
+                super::poly_ops::crease_subdiv(mesh, iters, deg);
+            }
+            "solidify" => mesh.solidify(arg_f(0, 0.08)),
+            "shell" => {
+                let thick = arg_f(0, 0.08);
+                let open_sel = args.get(1).copied().map(|s| {
+                    if s.eq_ignore_ascii_case("open_top") || s.eq_ignore_ascii_case("open") || s == "1" || s.eq_ignore_ascii_case("true") {
+                        "top"
+                    } else {
+                        s
+                    }
+                });
+                super::poly_ops::shell_mesh(mesh, thick, open_sel);
+            }
+            "inset" => {
+                let sel = args.first().copied().unwrap_or("top");
+                let amt = arg_f(1, 0.12);
+                let depth = arg_f(2, 0.0);
+                super::poly_ops::inset_faces(mesh, sel, amt, depth);
+            }
+            "face_extrude" | "extrude_face" | "fextrude" => {
+                let sel = args.first().copied().unwrap_or("top");
+                let dist = arg_f(1, 0.25);
+                super::poly_ops::extrude_faces(mesh, sel, dist);
+            }
+            "bisect" | "slice" => {
+                // bisect:x|y|z,offset[,keep_pos|keep_neg[,nocap]] OR bisect:nx;ny;nz,offset[,keep_pos]
+                let nrm_spec = args.first().copied().unwrap_or("y");
+                let nrm = match nrm_spec.to_ascii_lowercase().as_str() {
+                    "x" => Vec3::new(1.0, 0.0, 0.0),
+                    "-x" => Vec3::new(-1.0, 0.0, 0.0),
+                    "y" => Vec3::new(0.0, 1.0, 0.0),
+                    "-y" => Vec3::new(0.0, -1.0, 0.0),
+                    "z" => Vec3::new(0.0, 0.0, 1.0),
+                    "-z" => Vec3::new(0.0, 0.0, -1.0),
+                    other => {
+                        let c: Vec<f32> = other.split(';').filter_map(|v| v.trim().parse().ok()).collect();
+                        if c.len() >= 3 { Vec3::new(c[0], c[1], c[2]) } else { Vec3::new(0.0, 1.0, 0.0) }
+                    }
+                };
+                let offset = arg_f(1, 0.0);
+                let clear_pos = !args.get(2).map(|s| s.eq_ignore_ascii_case("keep_pos") || s.eq_ignore_ascii_case("pos")).unwrap_or(false);
+                let cap = !args.iter().any(|s| s.eq_ignore_ascii_case("nocap") || s.eq_ignore_ascii_case("open"));
+                super::poly_ops::bisect_mesh(mesh, nrm, offset, clear_pos, cap);
+            }
             "bevel" | "chamfer" => {
-                let width = arg_f(0, 0.04);
-                let angle = arg_f(1, 32.0);
-                super::bevel::bevel_mesh_edges(mesh, width, angle);
+                if let Some(first) = args.first() {
+                    if first.parse::<f32>().is_err() {
+                        let width = arg_f(1, 0.06);
+                        let segs = (arg_f(2, 1.0).round() as u32).clamp(1, 6);
+                        let angle = arg_f(3, 32.0);
+                        super::bevel::bevel_mesh_edges_selected(mesh, first, width, segs, angle);
+                    } else {
+                        let width = arg_f(0, 0.04);
+                        let angle = arg_f(1, 32.0);
+                        super::bevel::bevel_mesh_edges(mesh, width, angle);
+                    }
+                } else {
+                    super::bevel::bevel_mesh_edges(mesh, 0.04, 32.0);
+                }
             }
             "bevel_round" | "rbevel" => {
-                let width = arg_f(0, 0.04);
-                let segs = (arg_f(1, 3.0).round() as u32).clamp(1, 4);
-                let angle = arg_f(2, 32.0);
-                super::hard_surface::bevel_round(mesh, width, segs, angle);
+                if let Some(first) = args.first() {
+                    if first.parse::<f32>().is_err() {
+                        let width = arg_f(1, 0.06);
+                        let segs = (arg_f(2, 3.0).round() as u32).clamp(1, 6);
+                        let angle = arg_f(3, 32.0);
+                        super::bevel::bevel_mesh_edges_selected(mesh, first, width, segs, angle);
+                    } else {
+                        let width = arg_f(0, 0.04);
+                        let segs = (arg_f(1, 3.0).round() as u32).clamp(1, 6);
+                        let angle = arg_f(2, 32.0);
+                        super::hard_surface::bevel_round(mesh, width, segs, angle);
+                    }
+                } else {
+                    super::hard_surface::bevel_round(mesh, 0.04, 3, 32.0);
+                }
             }
             "panel_cut" | "groove" => {
                 let axis = args.first().copied().unwrap_or("y");

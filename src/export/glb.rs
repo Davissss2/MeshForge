@@ -68,7 +68,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             .state
             .objects
             .iter()
-            .filter(|o| o.visible && !o.is_ref)
+            .filter(|o| o.visible && !o.is_ref && !o.is_local_helper())
             .map(|o| {
                 let raw_t = engine.get_object_mesh(o).indices.len() / 3;
                 if opts.lod_ratio < 0.99 {
@@ -93,7 +93,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
     let mut pending_obj_parents: Vec<(usize, Option<String>)> = Vec::new();
 
     for obj in &engine.state.objects {
-        if !obj.visible || obj.is_ref { continue; }
+        if !obj.visible || obj.is_ref || obj.is_local_helper() { continue; }
         let raw_mesh = engine.get_object_mesh(obj);
         if raw_mesh.positions.is_empty() || raw_mesh.indices.is_empty() {
             // Preserve empty `pivot` / `group` / `empty` hierarchy nodes so parent chains & animations survive!
@@ -123,7 +123,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
         }
         let mat_idx = *mat_index_map.get(&obj.material).unwrap_or(&0);
         let bound_rig = engine.find_rig_for_obj(&obj.id);
-        let can_inst = bound_rig.is_none() && obj.morphs.is_empty();
+        let can_inst = bound_rig.is_none() && obj.morphs.is_empty() && obj.face_mats.is_empty();
         let inst_key = (obj.mesh_cache_key(), mat_idx);
         let cached_mesh_idx = if can_inst { mesh_instance_map.get(&inst_key).copied() } else { None };
 
@@ -342,8 +342,6 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 let uv_acc = accessors.len();
                 accessors.push(json!({ "bufferView": uv_bv, "componentType": 5126, "count": mesh_arc.uvs.len(), "type": "VEC2" }));
 
-                let idx_acc = push_index_accessor(&mut bin, &mut buffer_views, &mut accessors, &mesh_arc.indices, mesh_arc.positions.len());
-
                 let col_acc = if mesh_arc.colors.len() == mesh_arc.positions.len() {
                     let mut col_f = Vec::with_capacity(mesh_arc.colors.len() * 4);
                     for c in &mesh_arc.colors { col_f.extend_from_slice(c); }
@@ -353,18 +351,40 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 let (morph_targets, morph_names, morph_weights) = build_morphs(mesh_arc, None, &mut bin, &mut buffer_views, &mut accessors);
                 let mut attrs = json!({ "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc });
                 if let Some(ca) = col_acc { attrs["COLOR_0"] = json!(ca); }
-                let mut prim = json!({
-                    "attributes": attrs,
-                    "indices": idx_acc,
-                    "material": mat_idx
-                });
-                if !morph_targets.is_empty() {
-                    prim["targets"] = json!(morph_targets);
+
+                let mut prims: Vec<Value> = Vec::new();
+                if !obj.face_mats.is_empty() {
+                    let n_tri = mesh_arc.indices.len() / 3;
+                    let mut tri_mats = vec![mat_idx; n_tri];
+                    for (sel, mid) in &obj.face_mats {
+                        if let Some(&fm_idx) = mat_index_map.get(mid) {
+                            for ti in crate::mesh::select_triangles(mesh_arc, sel) {
+                                if ti < n_tri { tri_mats[ti] = fm_idx; }
+                            }
+                        }
+                    }
+                    let mut by_mat: std::collections::BTreeMap<usize, Vec<u32>> = std::collections::BTreeMap::new();
+                    for (ti, t) in mesh_arc.indices.chunks_exact(3).enumerate() {
+                        by_mat.entry(tri_mats[ti]).or_default().extend_from_slice(t);
+                    }
+                    for (pm_idx, sub_indices) in by_mat {
+                        if sub_indices.len() < 3 { continue; }
+                        let sub_acc = push_index_accessor(&mut bin, &mut buffer_views, &mut accessors, &sub_indices, mesh_arc.positions.len());
+                        let mut p = json!({ "attributes": attrs.clone(), "indices": sub_acc, "material": pm_idx });
+                        if !morph_targets.is_empty() { p["targets"] = json!(morph_targets); }
+                        prims.push(p);
+                    }
+                }
+                if prims.is_empty() {
+                    let idx_acc = push_index_accessor(&mut bin, &mut buffer_views, &mut accessors, &mesh_arc.indices, mesh_arc.positions.len());
+                    let mut prim = json!({ "attributes": attrs, "indices": idx_acc, "material": mat_idx });
+                    if !morph_targets.is_empty() { prim["targets"] = json!(morph_targets); }
+                    prims.push(prim);
                 }
                 let new_idx = meshes_json.len();
                 let mut mobj = json!({
                     "name": format!("{}_mesh", obj.id),
-                    "primitives": [prim]
+                    "primitives": prims
                 });
                 if !morph_names.is_empty() {
                     mobj["weights"] = json!(morph_weights);
