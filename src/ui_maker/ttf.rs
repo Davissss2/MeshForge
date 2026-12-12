@@ -1055,16 +1055,20 @@ fn font_cache() -> &'static Mutex<HashMap<String, Option<Arc<TtfFont>>>> {
 fn candidate_paths_for_style(style: &str) -> Vec<PathBuf> {
     let low = style.to_lowercase();
     let names: &[&str] = match low.as_str() {
-        "nunito" => &["Nunito-ExtraBold.ttf", "Nunito-Black.ttf", "Nunito-Bold.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"],
-        "montserrat" => &["Montserrat-ExtraBold.ttf", "Montserrat-Black.ttf", "Montserrat-Bold.ttf", "ariblk.ttf", "seguibl.ttf", "arialbd.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"],
-        "fredoka" | "comic" => &["Fredoka-Bold.ttf", "FredokaOne-Regular.ttf", "comicbd.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"],
-        "buildersans" => &["BuilderSans-ExtraBold.ttf", "seguibl.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"],
-        _ => &["Nunito-ExtraBold.ttf", "Montserrat-ExtraBold.ttf", "Fredoka-Bold.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "trebucbd.ttf", "DejaVuSans-Bold.ttf"],
+        "nunito" => &["Nunito-ExtraBold.ttf", "Nunito-Black.ttf", "Nunito-Bold.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "LiberationSans-Bold.ttf", "Ubuntu-B.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
+        "montserrat" => &["Montserrat-ExtraBold.ttf", "Montserrat-Black.ttf", "Montserrat-Bold.ttf", "ariblk.ttf", "seguibl.ttf", "arialbd.ttf", "segoeuib.ttf", "LiberationSans-Bold.ttf", "Ubuntu-B.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
+        "fredoka" | "comic" => &["Fredoka-Bold.ttf", "FredokaOne-Regular.ttf", "comicbd.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "LiberationSans-Bold.ttf", "Ubuntu-B.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
+        "buildersans" => &["BuilderSans-ExtraBold.ttf", "seguibl.ttf", "segoeuib.ttf", "arialbd.ttf", "LiberationSans-Bold.ttf", "Ubuntu-B.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
+        _ => &["Nunito-ExtraBold.ttf", "Montserrat-ExtraBold.ttf", "Fredoka-Bold.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "trebucbd.ttf", "LiberationSans-Bold.ttf", "Ubuntu-B.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
     };
     let mut dirs: Vec<PathBuf> = vec![
         PathBuf::from("fonts"),
         PathBuf::from("assets/fonts"),
         PathBuf::from(r"C:\Windows\Fonts"),
+        PathBuf::from("/usr/share/fonts/truetype/liberation"),
+        PathBuf::from("/usr/share/fonts/truetype/liberation2"),
+        PathBuf::from("/usr/share/fonts/truetype/ubuntu"),
+        PathBuf::from("/usr/share/fonts/truetype/noto"),
         PathBuf::from("/usr/share/fonts/truetype/dejavu"),
         PathBuf::from("/usr/share/fonts/TTF"),
         PathBuf::from("/System/Library/Fonts/Supplemental"),

@@ -135,9 +135,9 @@ fn build_roblox_store_template() -> UiGridSpec {
 
     // Header navigation tabs + Close X
     for (id, lbl, x, w, top, bot, fg) in [
-        ("tab_seeds", "Seeds", ox + 448, 148, "#b032e6", "#7a14bd", "#ffffff"),
-        ("tab_gears", "Gears", ox + 604, 148, "#0c7ec2", "#084e8a", "#ffffff"),
-        ("tab_sheckles", "Sheckles", ox + 760, 186, "#ffd22b", "#e87808", "#101620"),
+        ("tab_seeds", "Seeds", ox + 442, 146, "#b032e6", "#7a14bd", "#ffffff"),
+        ("tab_gears", "Gears", ox + 596, 146, "#0c7ec2", "#084e8a", "#ffffff"),
+        ("tab_sheckles", "Sheckles", ox + 750, 196, "#ffd22b", "#e87808", "#101620"),
         ("btn_close", "X", ox + 954, 52, "#e02424", "#991b1b", "#ffffff"),
     ] {
         let mut b = mk_box(id, "button", x, oy + 17, w, 48, lbl, top, bot, "", 6, 3);

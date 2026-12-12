@@ -184,7 +184,7 @@ pub struct SceneObject {
 impl SceneObject {
     #[inline]
     pub fn is_local_helper(&self) -> bool {
-        self.id.starts_with('_')
+        !self.is_ref && self.id.starts_with('_')
     }
 
     pub fn mesh_cache_key(&self) -> u64 {

@@ -171,9 +171,17 @@ lipsync head_mesh intro "Forged in pure Rust!" t0=0.0 dur=2.0 amp=0.85 blink=1
 
 ---
 
-### 6. BVH Path Tracing, SDF Organic Sculpting & 2K Procedural PBR
+### 6. BVH Path Tracing, SDF Organic Sculpting, 3D Fur/Moss & 2K Procedural PBR
 
-Dual CPU renderers (fast GGX + SSAO + Bloom rasterizer AND **SAH-BVH Monte Carlo Path Tracer** with albedo-demodulated À-Trous denoiser, dielectric refraction, clearcoat, sheen, iridescence & SSS), **22 tileable procedural PBR materials** up to 2048px, and **11 diagnostic AOV modes** (`wire`, `normal`, `depth`, `uv`, `clay`, `id`, `skeleton` X-ray):
+Dual CPU renderers (fast GGX + SSAO + Bloom rasterizer AND **SAH-BVH Monte Carlo Path Tracer** with albedo-demodulated À-Trous denoiser, dielectric refraction, clearcoat, sheen, iridescence & SSS), **organic SDF sculpting + procedural 3D `fur_coat` / `moss_coat` + multi-leaf botanical `foliage`**, **23 tileable procedural PBR materials** (`tex=fur`, `bark`, `brick`, etc.) up to 2048px, and **11 diagnostic AOV modes** (`wire`, `normal`, `depth`, `uv`, `clay`, `id`, `skeleton` X-ray):
+
+<div align="center">
+<img src="docs/demo-jungle-gorilla.png" width="840" alt="Path-Traced Organic SDF Jungle Titan Gorilla with 3D Fur, Moss & Rainforest Canopy" />
+<br />
+<em>100% pure-Rust non-voxel organic creature & environment (263,560 triangles, ~3,791 DSL tokens): smooth SDF gorilla body/head/5-finger hands + <code>fur_coat</code> (7,650 curved 3D hair locks) + patchy <code>moss_coat</code> + multi-leaf botanical <code>foliage</code> + stepped mossy temple waterfall, rendered with MeshForge's CPU BVH Path Tracer (40 spp, zero GPU / zero Blender).</em>
+</div>
+
+<br />
 
 | Refractive Mana Potion | Lofted GT Supercar | SDF Stylized Oak | Verlet Cloth Banner |
 | :---: | :---: | :---: | :---: |
@@ -212,6 +220,7 @@ MeshForge speaks standard **MCP JSON-RPC 2.0 over stdio** and pairs it with **`<
 | :--- | :---: | :---: | :---: |
 | **3-Axis CSG Quantum Vault** (`preset csg_vault`) | **~176 tok** | ~733,177 tok | **`-99.98%` (4,166x)** |
 | **Lich Warden Boss Sculpt** (`preset lich_warden`) | **~3,707 tok** | ~4,743,244 tok | **`-99.92%` (1,280x)** |
+| **Jungle Titan Gorilla Diorama** (`demo-jungle-gorilla.png`) | **~3,791 tok** | ~2,745,468 tok | **`-99.86%` (724x)** |
 | **Cartoon Forest Diorama** (`preset forest`) | **~707 tok** | ~539,524 tok | **`-99.87%` (763x)** |
 | **45-Part Vanguard Mech** (`preset robot`) | **~719 tok** | ~358,383 tok | **`-99.80%` (498x)** |
 | **6-Part Solid CAD Showcase** (`demo-solid-cad.png`) | **~372 tok** | ~81,675 tok | **`-99.54%` (220x)** |

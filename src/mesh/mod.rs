@@ -10,6 +10,7 @@ mod io;
 mod lego_forge;
 mod modifiers;
 pub mod morph_pack;
+pub mod organic_coat;
 pub mod poly_ops;
 mod primitives;
 mod roblox_vfx_geo;
@@ -35,6 +36,8 @@ pub use invariants::{
     compute_invariants, compute_mesh_section, probe_wall_thickness, select_bevel_edges,
     select_triangles, MeshInvariants, SectionReport,
 };
+#[allow(unused_imports)]
+pub use organic_coat::{apply_fur_coat, apply_moss_coat};
 #[allow(unused_imports)]
 pub use poly_ops::{bisect_mesh, crease_subdiv, extrude_faces, inset_faces, shell_mesh};
 #[allow(unused_imports)]

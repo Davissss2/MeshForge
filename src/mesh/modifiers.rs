@@ -150,6 +150,22 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                 let spp = (arg_f(1, 24.0).round() as u32).clamp(8, 64);
                 super::bvh_bake::bake_bvh_vertex_ao(mesh, strength, spp);
             }
+            "fur_coat" | "fur" => {
+                let cnt = arg_f(0, 900.0).round() as u32;
+                let len = arg_f(1, 0.14);
+                let wid = arg_f(2, 0.032);
+                let droop = arg_f(3, 0.55);
+                let min_ny = arg_f(4, -1.0);
+                let seed = arg_f(5, 42.0).round() as u32;
+                super::organic_coat::apply_fur_coat(mesh, cnt, len, wid, droop, min_ny, seed);
+            }
+            "moss_coat" | "moss" => {
+                let cnt = arg_f(0, 500.0).round() as u32;
+                let size = arg_f(1, 0.075);
+                let min_ny = arg_f(2, 0.35);
+                let seed = arg_f(3, 77.0).round() as u32;
+                super::organic_coat::apply_moss_coat(mesh, cnt, size, min_ny, seed);
+            }
             "ffd" | "lattice" => {
                 let mode = args.first().copied().unwrap_or("bulge").to_ascii_lowercase();
                 let amt = arg_f(1, 0.25);

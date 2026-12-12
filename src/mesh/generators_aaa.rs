@@ -44,47 +44,74 @@ fn append_tapered_branch(out: &mut Mesh, a: Vec3, b: Vec3, ra: f32, rb: f32, seg
 }
 
 fn append_foliage_cluster(out: &mut Mesh, center: Vec3, r: f32, col_base: [f32; 3], col_tip: [f32; 3], rng: &mut u64) {
-    // Low-poly stylized icosphere-like canopy puff with outward spherical normals (Ghibli/AAA soft lighting)
-    let lat = 5usize;
-    let lon = 8usize;
-    let base = out.positions.len() as u32;
-    let sx = 0.85 + lcg(rng) * 0.35;
-    let sy = 0.72 + lcg(rng) * 0.30;
-    let sz = 0.85 + lcg(rng) * 0.35;
-    for i in 0..=lat {
-        let v = i as f32 / lat as f32;
-        let phi = v * std::f32::consts::PI;
+    // Realistic multi-blade botanical leaf spray (arched pointed leaves with sunlit dappled crown variation)
+    let leaf_count = 28usize;
+    let sun_dir = Vec3::new(0.28, 0.82, -0.50).norm();
+    for k in 0..leaf_count {
+        // Fibonacci-sphere-like jittered fan direction so leaves radiate organically with dappled gaps
+        let fi = (k as f32 + 0.5) / leaf_count as f32;
+        let phi = (1.0 - 2.0 * fi * 0.82).clamp(-0.65, 0.96).acos();
+        let theta = k as f32 * 2.3999632 + lcg(rng) * 0.55;
         let (sp, cp) = phi.sin_cos();
-        for j in 0..=lon {
-            let u = j as f32 / lon as f32;
-            let theta = u * std::f32::consts::TAU;
-            let (st, ct) = theta.sin_cos();
-            let dir = Vec3::new(sp * ct, cp, sp * st);
-            let jitter = 0.88 + 0.24 * ((dir.x * 7.3 + dir.y * 5.1 + dir.z * 6.7).sin() * 0.5 + 0.5);
-            let pos = center + Vec3::new(dir.x * r * sx, dir.y * r * sy, dir.z * r * sz) * jitter;
-            // Spherical upward-biased normal for soft stylized foliage shading
-            let n = Vec3::new(dir.x * 0.75, dir.y * 0.65 + 0.35, dir.z * 0.75).norm();
-            let top_mix = (dir.y * 0.5 + 0.5).clamp(0.0, 1.0);
-            let c = [
-                col_base[0] + (col_tip[0] - col_base[0]) * top_mix,
-                col_base[1] + (col_tip[1] - col_base[1]) * top_mix,
-                col_base[2] + (col_tip[2] - col_base[2]) * top_mix,
-                1.0,
-            ];
-            out.push_vert(pos, n, Vec2::new(u, v));
-            out.colors.push(c);
-        }
-    }
-    let stride = (lon + 1) as u32;
-    for i in 0..lat as u32 {
-        for j in 0..lon as u32 {
-            let a = base + i * stride + j;
-            let b = a + 1;
-            let c = a + stride;
-            let d = c + 1;
-            out.push_tri(a, c, b);
-            out.push_tri(b, c, d);
-        }
+        let (st, ct) = theta.sin_cos();
+        let dir = Vec3::new(sp * ct, cp * 0.85 + 0.15, sp * st).norm();
+
+        let rad_off = r * (0.18 + 0.62 * lcg(rng));
+        let root = center + dir * rad_off + Vec3::new(0.0, (lcg(rng) - 0.45) * r * 0.28, 0.0);
+
+        let leaf_len = r * (0.58 + 0.48 * lcg(rng));
+        let leaf_w = leaf_len * (0.26 + 0.14 * lcg(rng));
+        let droop = 0.20 + 0.35 * lcg(rng);
+
+        let fwd = (dir + Vec3::new((lcg(rng) - 0.5) * 0.45, -droop * 0.35, (lcg(rng) - 0.5) * 0.45)).norm();
+        let up_ref = if fwd.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let side = up_ref.cross(fwd).norm();
+        let normal_up = fwd.cross(side).norm();
+
+        let p0 = root;
+        let p_mid = root + fwd * (leaf_len * 0.48) + normal_up * (leaf_len * 0.10);
+        let p_l = p_mid - side * leaf_w;
+        let p_r = p_mid + side * leaf_w;
+        let p_tip = root + fwd * leaf_len + Vec3::new(0.0, -leaf_len * droop, 0.0);
+
+        // Soft canopy-wide outward normal mixed with leaf face normal so backlit leaves glow naturally
+        let n_base = (dir * 0.55 + normal_up * 0.45).norm();
+        let n_l = (n_base - side * 0.25).norm();
+        let n_r = (n_base + side * 0.25).norm();
+        let n_tip = (n_base + Vec3::new(0.0, 0.25, 0.0)).norm();
+
+        let sun_mix = ((dir.dot(sun_dir) * 0.5 + 0.5) * 0.7 + lcg(rng) * 0.3).clamp(0.0, 1.0);
+        let ao_in = 0.42 + 0.58 * (rad_off / r.max(1e-4)).clamp(0.0, 1.0);
+        let base_c = [
+            col_base[0] * ao_in * 0.72,
+            col_base[1] * ao_in * 0.78,
+            col_base[2] * ao_in * 0.65,
+            1.0,
+        ];
+        let mid_c = [
+            (col_base[0] + (col_tip[0] - col_base[0]) * sun_mix * 0.75) * ao_in,
+            (col_base[1] + (col_tip[1] - col_base[1]) * sun_mix * 0.80) * ao_in,
+            (col_base[2] + (col_tip[2] - col_base[2]) * sun_mix * 0.65) * ao_in,
+            1.0,
+        ];
+        let tip_c = [
+            (col_base[0] + (col_tip[0] - col_base[0]) * (0.45 + 0.55 * sun_mix) * 1.12).min(1.0),
+            (col_base[1] + (col_tip[1] - col_base[1]) * (0.45 + 0.55 * sun_mix) * 1.10).min(1.0),
+            (col_base[2] + (col_tip[2] - col_base[2]) * (0.45 + 0.55 * sun_mix) * 0.85).min(1.0),
+            1.0,
+        ];
+
+        let v0 = out.push_vert(p0, n_base, Vec2::new(0.5, 0.0)); out.colors.push(base_c);
+        let vl = out.push_vert(p_l, n_l, Vec2::new(0.0, 0.5)); out.colors.push(mid_c);
+        let vr = out.push_vert(p_r, n_r, Vec2::new(1.0, 0.5)); out.colors.push(mid_c);
+        let vm = out.push_vert(p_mid + normal_up * (leaf_w * 0.12), n_base, Vec2::new(0.5, 0.5)); out.colors.push(mid_c);
+        let vt = out.push_vert(p_tip, n_tip, Vec2::new(0.5, 1.0)); out.colors.push(tip_c);
+
+        // Crisp 4-tri curved leaf diamond with subtle midrib ridge
+        out.push_tri(v0, vr, vm);
+        out.push_tri(v0, vm, vl);
+        out.push_tri(vm, vr, vt);
+        out.push_tri(vm, vt, vl);
     }
 }
 
