@@ -376,6 +376,8 @@ pub(super) struct RenderEnv {
     pub(super) has_moon: bool,
     pub(super) moon_dir: Vec3,
     pub(super) sky_clouds: bool,
+    pub(super) sky_cosmos: bool,
+    pub(super) sun_dir: Vec3,
     pub(super) hdri: Option<Arc<HdriMap>>,
 }
 
@@ -386,10 +388,15 @@ impl RenderEnv {
         let raw_clean = env.strip_suffix("+grid").unwrap_or(env);
         let has_grid_flag = env.ends_with("+grid") || raw_clean == "vfx";
         let is_night_moon = matches!(raw_clean, "night_moon" | "moon_night" | "moon");
+        let is_cosmos = matches!(raw_clean, "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos");
         let moon_dir = Vec3::new(0.64, 0.31, -0.70).norm();
+        let sun_dir = Vec3::new(0.36, 0.018, -0.93).norm();
         if is_night_moon {
             key_panel_dir = moon_dir;
             rim_panel_dir = Vec3::new(-0.76, -0.18, 0.62).norm();
+        } else if is_cosmos {
+            key_panel_dir = sun_dir;
+            rim_panel_dir = Vec3::new(-0.62, 0.48, 0.62).norm();
         }
         if let Some(hex) = raw_clean.strip_prefix('#') {
             let srgb = crate::textures::hex_to_rgb_f32(&format!("#{}", hex));
@@ -402,7 +409,7 @@ impl RenderEnv {
                 key_col: [1.65, 1.72, 1.95], rim_col: [1.2, 0.85, 1.55], strip_col: [1.0, 1.1, 1.35],
                 key_panel_dir, rim_panel_dir, floor_base: fl,
                 is_white: false, is_void: dark_hex && !has_grid_flag, is_icon: false, show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
-                has_moon: false, moon_dir, sky_clouds: false, hdri: None,
+                has_moon: false, moon_dir, sky_clouds: false, sky_cosmos: false, sun_dir, hdri: None,
             };
         }
         let (low, mid, high, is_white) = match raw_clean {
@@ -410,6 +417,7 @@ impl RenderEnv {
             "sunset" => ([0.14, 0.08, 0.09], [0.58, 0.28, 0.16], [0.09, 0.11, 0.24], false),
             "night" => ([0.015, 0.02, 0.04], [0.04, 0.065, 0.12], [0.015, 0.025, 0.06], false),
             "night_moon" | "moon_night" | "moon" => ([0.005, 0.007, 0.016], [0.014, 0.022, 0.045], [0.0025, 0.0045, 0.012], false),
+            "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos" => ([0.004, 0.012, 0.036], [0.035, 0.038, 0.075], [0.004, 0.006, 0.020], false),
             "void_purple" | "purple_void" => ([0.0028, 0.0006, 0.0065], [0.0055, 0.0012, 0.014], [0.0008, 0.0002, 0.0024], false),
             "void" | "abyss" => ([0.0008, 0.002, 0.006], [0.0012, 0.003, 0.009], [0.0005, 0.0012, 0.004], false),
             "forest" | "jungle" => ([0.045, 0.065, 0.020], [0.145, 0.245, 0.055], [0.220, 0.340, 0.095], false),
@@ -425,6 +433,7 @@ impl RenderEnv {
             "sunset" => ([2.6, 1.35, 0.65], [0.55, 0.68, 1.2], [1.4, 0.95, 0.65]),
             "night" => ([1.0, 1.25, 1.8], [1.3, 0.48, 1.05], [0.7, 0.9, 1.3]),
             "night_moon" | "moon_night" | "moon" => ([1.55, 1.88, 2.55], [1.45, 0.16, 0.24], [0.65, 0.82, 1.20]),
+            "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos" => ([2.35, 1.55, 1.05], [0.75, 0.62, 1.85], [0.48, 0.72, 1.35]),
             "void_purple" | "purple_void" => ([1.25, 0.72, 2.25], [1.65, 0.45, 2.45], [0.95, 0.45, 1.65]),
             "void" | "abyss" => ([0.55, 1.35, 2.2], [0.4, 1.1, 2.0], [0.3, 0.7, 1.3]),
             "forest" | "jungle" => ([2.8, 2.35, 1.55], [0.65, 1.05, 0.55], [1.2, 1.45, 0.85]),
@@ -446,17 +455,17 @@ impl RenderEnv {
             "void" | "abyss" => [0.004, 0.009, 0.022],
             _ => [0.095, 0.104, 0.12],
         };
-        let is_void = matches!(raw_clean, "void" | "abyss" | "void_purple" | "purple_void" | "night_moon" | "moon_night" | "moon");
+        let is_void = matches!(raw_clean, "void" | "abyss" | "void_purple" | "purple_void" | "night_moon" | "moon_night" | "moon" | "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos");
         Self {
             low, mid, high, key_col, rim_col, strip_col, key_panel_dir, rim_panel_dir, floor_base,
             is_white, is_void, is_icon: raw_clean == "icon", show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
-            has_moon: is_night_moon, moon_dir, sky_clouds: is_night_moon, hdri: None,
+            has_moon: is_night_moon, moon_dir, sky_clouds: is_night_moon, sky_cosmos: is_cosmos, sun_dir, hdri: None,
         }
     }
 }
 
 #[inline]
-fn hash2d_sky(ix: i32, iy: i32) -> f32 {
+pub(super) fn hash2d_sky(ix: i32, iy: i32) -> f32 {
     let mut h = (ix.wrapping_mul(374761393) ^ iy.wrapping_mul(668265263)) as u32;
     h ^= h >> 13;
     h = h.wrapping_mul(1274126177);
@@ -480,7 +489,7 @@ fn vnoise2_sky(x: f32, y: f32) -> f32 {
 }
 
 #[inline]
-fn fbm_clouds(x: f32, y: f32) -> f32 {
+pub(super) fn fbm_clouds(x: f32, y: f32) -> f32 {
     let mut sum = 0.0f32;
     let mut amp = 0.52f32;
     let mut fx = x;
@@ -499,6 +508,9 @@ fn fbm_clouds(x: f32, y: f32) -> f32 {
 /// Procedural backdrop + optional HDR sky emission (for full moon + moonlit clouds in `env night_moon`).
 #[inline]
 pub(super) fn sample_backdrop_with_em(d: Vec3, env: &RenderEnv) -> ([f32; 3], [f32; 3]) {
+    if env.sky_cosmos && env.hdri.is_none() {
+        return super::sky_cosmos::sample_cosmic_sky_with_em(d, env);
+    }
     let mut col = sample_backdrop(d, env);
     let mut em = [0.0f32; 3];
     if !env.has_moon && !env.sky_clouds {
@@ -615,6 +627,9 @@ pub(super) fn sample_backdrop(d: Vec3, env: &RenderEnv) -> [f32; 3] {
 pub(super) fn sample_ibl(d: Vec3, rough: f32, env: &RenderEnv) -> [f32; 3] {
     if let Some(ref hdr) = env.hdri {
         return hdr.sample(d, rough);
+    }
+    if env.sky_cosmos {
+        return super::sky_cosmos::sample_cosmic_ibl(d, rough, env);
     }
     let mut base = sample_backdrop(d, env);
     let soft = lerp_f32(0.06, 0.45, rough);

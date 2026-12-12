@@ -302,6 +302,20 @@ pub(super) fn shade_opaque_strip(
                         cx[1] * wx + cy[1] * wy + cz[1] * wz,
                         cx[2] * wx + cy[2] * wy + cz[2] * wz,
                     ]);
+                    if let Some(ref em_map) = tm.emissive {
+                        let ex = sample_tap_rgb(em_map, tx);
+                        let ey = sample_tap_rgb(em_map, ty);
+                        let ez = sample_tap_rgb(em_map, tz);
+                        let raw_em = [
+                            ex[0] * wx + ey[0] * wy + ez[0] * wz,
+                            ex[1] * wx + ey[1] * wy + ez[1] * wz,
+                            ex[2] * wx + ey[2] * wy + ez[2] * wz,
+                        ];
+                        if raw_em[0] > 0.008 || raw_em[1] > 0.008 || raw_em[2] > 0.008 {
+                            px_em_lin = srgb_to_lin(raw_em);
+                            has_px_em = true;
+                        }
+                    }
                     if mat.shade != 2 {
                         let r_map = sample_tap_r(&tm.roughness, tx) * wx + sample_tap_r(&tm.roughness, ty) * wy + sample_tap_r(&tm.roughness, tz) * wz;
                         rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.06, 1.0);
@@ -671,22 +685,49 @@ pub(super) fn shade_opaque_strip(
             };
 
             if mat.fresnel > 0.01 {
-                // Opaque PBR grazing-angle anime rim highlight (silver moonlight / crimson bounce edge separation!)
-                let rim_k = (1.0 - ndv).powf(2.6) * mat.fresnel * 0.42;
+                // Opaque PBR grazing-angle rim highlight — tinted by emissive color when `e=#hex ei>0` (bioluminescent / cosmic / hologram edges!)
+                let rim_k = (1.0 - ndv).powf(2.4) * mat.fresnel * 0.46;
                 let rim_env = sample_ibl(n, 0.25, env_ref);
-                r += rim_env[0] * rim_k;
-                g += rim_env[1] * rim_k;
-                b += rim_env[2] * rim_k;
+                if mat.em_int > 0.01 && (mat.em_lin[0] + mat.em_lin[1] + mat.em_lin[2]) > 0.01 {
+                    let e_gain = (0.35 + mat.em_int * 0.65).min(2.6);
+                    let rr = (rim_env[0] * 0.35 + mat.em_lin[0] * e_gain) * rim_k;
+                    let rg = (rim_env[1] * 0.35 + mat.em_lin[1] * e_gain) * rim_k;
+                    let rb = (rim_env[2] * 0.35 + mat.em_lin[2] * e_gain) * rim_k;
+                    r += rr;
+                    g += rg;
+                    b += rb;
+                    if mat.bloom > 0.01 {
+                        let bk = mat.bloom * 0.55;
+                        em_chunk[lidx][0] += rr * bk;
+                        em_chunk[lidx][1] += rg * bk;
+                        em_chunk[lidx][2] += rb * bk;
+                    }
+                } else {
+                    r += rim_env[0] * rim_k;
+                    g += rim_env[1] * rim_k;
+                    b += rim_env[2] * rim_k;
+                }
             }
 
             let tex_has_em_map = mat.tex.as_ref().and_then(|t| t.emissive.as_ref()).is_some();
             if has_px_em {
                 let mult = if mat.em_int > 0.01 { mat.em_int } else { 1.8 };
-                let er = px_em_lin[0] * mult;
-                let eg = px_em_lin[1] * mult;
-                let eb = px_em_lin[2] * mult;
+                let er = px_em_lin[0] * vc[0] * mult;
+                let eg = px_em_lin[1] * vc[1] * mult;
+                let eb = px_em_lin[2] * vc[2] * mult;
                 r += er; g += eg; b += eb;
-                em_chunk[lidx] = [er * mat.bloom, eg * mat.bloom, eb * mat.bloom];
+                em_chunk[lidx][0] += er * mat.bloom;
+                em_chunk[lidx][1] += eg * mat.bloom;
+                em_chunk[lidx][2] += eb * mat.bloom;
+                if mat.em_mask == 3 && mat.em_int > 0.01 && em_factor > 0.005 {
+                    let fr = mat.em_lin[0] * mat.em_int * 1.4 * em_factor;
+                    let fg = mat.em_lin[1] * mat.em_int * 1.4 * em_factor;
+                    let fb = mat.em_lin[2] * mat.em_int * 1.4 * em_factor;
+                    r += fr; g += fg; b += fb;
+                    em_chunk[lidx][0] += fr * mat.bloom * 0.7;
+                    em_chunk[lidx][1] += fg * mat.bloom * 0.7;
+                    em_chunk[lidx][2] += fb * mat.bloom * 0.7;
+                }
             } else if vc_a > 1.05 {
                 // Per-vertex PBR HDR emissive boost (e.g. glowing amber shoji windows inside a PBR voxel pagoda!)
                 let ve = (vc_a - 1.0).min(12.0);

@@ -386,9 +386,14 @@ pub(super) fn render_hdr_from_scene_aov(
             // Draw refract shells slightly after alpha/additive? Keep true back-to-front by avg NDC Z (larger Z = farther)
             let za = a.sz[0] + a.sz[1] + a.sz[2];
             let zb = b.sz[0] + b.sz[1] + b.sz[2];
-            // Tie-break: refract after alpha/add at same depth
-            let ba = if mats_sort[a.mat_idx].blend == 3 { 1u8 } else { 0u8 };
-            let bb = if mats_sort[b.mat_idx].blend == 3 { 1u8 } else { 0u8 };
+            // Draw water (4) first, then alpha/add (1,2) back-to-front, then refract distortion shells (3)
+            let order_of = |b: u8| match b {
+                4 => 0u8,
+                3 => 2u8,
+                _ => 1u8,
+            };
+            let ba = order_of(mats_sort[a.mat_idx].blend);
+            let bb = order_of(mats_sort[b.mat_idx].blend);
             ba.cmp(&bb).then_with(|| zb.partial_cmp(&za).unwrap_or(std::cmp::Ordering::Equal))
         });
     }
@@ -591,8 +596,8 @@ pub(super) fn render_hdr_from_scene_aov(
         return (hdr, em_buf, depth, flags);
     }
 
-    // Full-frame background snapshot ONLY when scene has refractive VFX (eliminates 16px horizontal strip seams!)
-    let has_any_refract = fx_tris.iter().any(|t| mats_ref[t.mat_idx].blend == 3);
+    // Full-frame background snapshot ONLY when scene has refractive VFX or PBR water (eliminates 16px horizontal strip seams!)
+    let has_any_refract = fx_tris.iter().any(|t| matches!(mats_ref[t.mat_idx].blend, 3 | 4));
     let hdr_bg_full: Vec<[f32; 3]> = if has_any_refract { hdr.clone() } else { Vec::new() };
     let hdr_bg_ref = &hdr_bg_full;
 
@@ -637,6 +642,38 @@ pub(super) fn render_hdr_from_scene_aov(
                                             let pc2 = w2 * tri.inv_w[2];
                                             let inv_pc = 1.0 / (pc0 + pc1 + pc2).max(1e-8);
                                             let (b0, b1, b2) = (pc0 * inv_pc, pc1 * inv_pc, pc2 * inv_pc);
+
+                                            // PBR Translucent Water Surface (`blend=water`): Beer-Lambert absorption + refraction + wave specular + contact foam!
+                                            if mat.blend == 4 {
+                                                let wp = tri.wp[0] * b0 + tri.wp[1] * b1 + tri.wp[2] * b2;
+                                                let wn = (tri.wn[0] * b0 + tri.wn[1] * b1 + tri.wn[2] * b2).norm();
+                                                let u = (tri.uv[0][0] * b0 + tri.uv[1][0] * b1 + tri.uv[2][0] * b2) * mat.uv_scale[0];
+                                                let v = (tri.uv[0][1] * b0 + tri.uv[1][1] * b1 + tri.uv[2][1] * b2) * mat.uv_scale[1];
+                                                let has_sub = z_bg.is_finite();
+                                                let water_depth = if has_sub {
+                                                    (ndc_z_to_view_z(z_bg) - ndc_z_to_view_z(z)).max(0.0)
+                                                } else {
+                                                    50.0
+                                                };
+                                                let (w_col, w_em) = super::water::shade_water_pixel(
+                                                    px, py, w, h, wp, wn, tri.wt, u, v,
+                                                    eye, cam_right, cam_up, water_depth, has_sub,
+                                                    mat, lights_ref, env_ref, fog_opt, hdr_bg_ref,
+                                                );
+                                                hdr_chunk[lidx] = w_col;
+                                                if w_em[0] > 0.001 || w_em[1] > 0.001 || w_em[2] > 0.001 {
+                                                    em_chunk[lidx][0] += w_em[0];
+                                                    em_chunk[lidx][1] += w_em[1];
+                                                    em_chunk[lidx][2] += w_em[2];
+                                                } else {
+                                                    // Attenuate submerged bloom cleanly by water depth
+                                                    let keep_em = if has_sub { (-water_depth * (0.20 + mat.opacity * 0.9)).exp() } else { 0.0 };
+                                                    em_chunk[lidx][0] *= keep_em;
+                                                    em_chunk[lidx][1] *= keep_em;
+                                                    em_chunk[lidx][2] *= keep_em;
+                                                }
+                                                w0 += dw0_dx; w1 += dw1_dx; continue;
+                                            }
 
                                             let soft_k = if mat.soft_fade > 0.005 && z_bg.is_finite() {
                                                 let dz = (ndc_z_to_view_z(z_bg) - ndc_z_to_view_z(z)).max(0.0);
