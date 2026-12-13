@@ -356,4 +356,52 @@ impl SceneEngine {
             "fix_hints": fix_hints
         }))
     }
+
+    /// Blender-Compositor-grade Post-FX command:
+    /// `post [clear] [streaks=0..3] [star=0..3] [thresh=0.85] [chroma=0..2] [radial_blur=0..1] [center=0.5,0.5] [vignette=0..1] [sat=1.0] [contrast=1.0]`
+    pub(super) fn cmd_post(&mut self, args: &[String]) -> Result<(), String> {
+        for tok in args {
+            let low = tok.to_lowercase();
+            if low == "clear" || low == "reset" || low == "off" || low == "none" {
+                self.state.post = super::types::PostFxDef::default();
+                continue;
+            }
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "streaks" | "glare" | "anamorphic" => {
+                        self.state.post.glare_streaks = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 3.0);
+                    }
+                    "star" | "star_glare" => {
+                        self.state.post.glare_star = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 3.0);
+                    }
+                    "thresh" | "threshold" | "glare_thresh" => {
+                        self.state.post.glare_thresh = v.parse::<f32>().unwrap_or(0.85).clamp(0.15, 4.0);
+                    }
+                    "chroma" | "ca" | "aberration" => {
+                        self.state.post.chroma = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 2.0);
+                    }
+                    "radial_blur" | "rblur" | "zoom_blur" => {
+                        self.state.post.radial_blur = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
+                    }
+                    "center" | "blur_center" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                        if pts.len() >= 2 {
+                            self.state.post.blur_center = [pts[0].clamp(0.0, 1.0), pts[1].clamp(0.0, 1.0)];
+                        }
+                    }
+                    "vignette" | "vig" => {
+                        self.state.post.vignette = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
+                    }
+                    "sat" | "saturation" | "vibrance" => {
+                        self.state.post.saturation = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 2.0);
+                    }
+                    "contrast" | "con" => {
+                        self.state.post.contrast = v.parse::<f32>().unwrap_or(1.0).clamp(0.5, 1.8);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
 }

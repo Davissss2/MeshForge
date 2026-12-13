@@ -501,6 +501,8 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "vfx_cone" | "beam" => make_vfx_cone(param_f(params, 0, 0.45), param_f(params, 1, 1.1), param_f(params, 2, 2.2), param_u(params, 3, 28, 12, 48)),
         "vfx_ring" | "disc" => make_vfx_ring(param_f(params, 0, 0.0), param_f(params, 1, 1.6), param_u(params, 2, 36, 12, 64)),
         "vfx_sigil" | "sigil" | "magic_circle" => super::vfx_sigil::make_vfx_sigil(params),
+        "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" => super::vfx_cinematic::make_vfx_cloud(params),
+        "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" => super::vfx_cinematic::make_vfx_impact_lines(params),
         "vfx_sphere" | "vfx_shell" | "orb" => make_vfx_sphere(param_f(params, 0, 0.85), param_u(params, 1, 24, 12, 48), param_u(params, 2, 16, 8, 32)),
         "hair_lock" | "hair" | "hair_strand" => super::anime_geo::make_hair_lock(params),
         "hair_crown" | "hair_cluster" => super::organic_sheets::make_hair_crown(params),

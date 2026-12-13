@@ -22,6 +22,7 @@ pub mod uv_bake;
 mod vcolor;
 mod vfx_aaa_geo;
 mod vfx_black_flash;
+mod vfx_cinematic;
 mod vfx_geo;
 mod vfx_sigil;
 mod vfx_vox_geo;

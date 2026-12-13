@@ -1,0 +1,61 @@
+# Cinematic VFX 3.0 Showcase — Pure Layer-1 Blender-Parity VFX (Zero Templates, Zero Hardcodes)
+# Try live color variants without editing a single line:
+#   meshforge render -i examples/cinematic_vfx_burst.mforge -o vfx_fire.png --res 960x540 --quality high
+#   meshforge render -i examples/cinematic_vfx_burst.mforge --var core=#e0f2fe --var mid=#38bdf8 --var outer=#4f46e5 --var ring_c=#e879f9 -o vfx_arcane.png --res 960x540 --quality high
+
+param core = #fff4d6
+param mid = #ff6a14
+param outer = #991b1b
+param ring_c = #38bdf8
+
+clip main dur=1.4
+timeline t=0.55 dur=1.4 fps=30 clip=main
+
+env night zenith=#03050c horizon=#0c1122 ground=#05070e softbox=0.14 tonemap=aces
+fog #070a14 0.022
+
+# Blender-Compositor-Grade Post-FX: Anamorphic Streaks + Star Glare + Subtle Chromatic Aberration + Impact Zoom Blur
+post streaks=0.85 star=0.45 thresh=0.95 chroma=0.22 radial_blur=0.10 center=0.5,0.48 vignette=0.30 sat=1.12 contrast=1.08
+
+light key_rim dir @4.0,7.5,3.5 -> 0,1.2,0 c=#d8e4ff i=1.20
+light core_pt point @0,1.45,0.15 c=$mid i=4.8
+light ring_pt point @0,0.45,0.6 c=$ring_c i=2.2
+
+# Dark arena slab
+mat stone #151924 r=0.82 edge=#3b4460:0.35 cavity=#05070c:0.72 tex=stone:#1d2232,#0b0e17,s=6,b=0.45
+cyl floor r=14 h=0.24 seg=48 @0,-0.12,0 m=stone
+
+# 1. Lit Volumetric Billowing Charcoal Explosion Smoke + Shockwave Dust Ring (soft Fresnel edges + glowing magma crevices!)
+mat smoke_core #181a22 blend=alpha vol=0.96 o=0.94 fresnel_fade=1.15 alpha_noise=4.5,0.35 e=$mid ei=2.4 bloom=0.65 dissolve=0.18,4.2,0.09 dissolve_c=$core dissolve_i=3.4
+vfx_cloud main_plume r=1.15 lobes=18 detail=12 stretch=1.22 disp=0.42 seed=11 @0,1.40,0 m=smoke_core
+
+mat dust_ring #1d202b blend=alpha vol=0.95 o=0.88 fresnel_fade=1.25 alpha_noise=5.0,0.42 e=$outer ei=1.2 bloom=0.38 dissolve=0.24,4.8,0.08 dissolve_c=$mid dissolve_i=2.8
+vfx_cloud shock_dust r=2.15 lobes=22 detail=10 stretch=0.52 disp=0.44 ring=1 seed=23 @0,0.32,0 m=dust_ring
+
+# 2. Tight Incandescent Core + Chromatic Shockwave Refraction Shell (`blend=refract`)
+mat hot_core #ffffff shade=unlit blend=add ramp=$core,$mid,$outer ramp_mode=fresnel ei=2.1 bloom=0.95 o=0.88
+vfx_sphere core_orb 0.42,24,16 @0,1.45,0 m=hot_core
+
+mat heat_shell $ring_c blend=refract refract=0.48 fresnel=1.8 o=0.58 e=$ring_c ei=1.15 bloom=0.55 dissolve=0.26,5.2,0.06 dissolve_c=$ring_c dissolve_i=2.6
+vfx_sphere shock_shell 1.88,32,20 @0,1.45,0 m=heat_shell
+
+# 3. Razor-Sharp Burning-Edge Dissolve Energy Slash Ribbons cutting cleanly around the plume
+mat slash_m #ffffff shade=unlit blend=add ramp=$core,$mid,$outer ramp_mode=center_v fade_u=0.35,0.12 fade_v=0.28,0.28 streaks=14,0.68 erode=0.45,5.5 alpha_cut=0.18,0.04 dissolve=0.20,5.2,0.10 dissolve_c=$core dissolve_i=3.6 scroll=-2.2,0 ei=1.75 bloom=0.80 o=0.88
+ribbon_curve slash_1 "-2.9,0.55,0.8;-1.0,1.55,1.55;1.2,2.25,0.95;2.9,1.35,-0.5" w=0.48 segs=44 up=0,1,0 crescent=1 m=slash_m
+ribbon_curve slash_2 "2.7,0.75,0.9;0.9,2.05,1.45;-1.2,2.45,0.55;-2.7,1.25,-0.6" w=0.36 segs=40 up=0,1,0 crescent=1 m=slash_m
+
+# 4. Crisp Ground Vector Sigil + Forked Black-Core Lightning + Radiating Impact Speed Lines
+vfx_sigil floor_sigil r=2.85 points=8 rings=3 ticks=32 spikes=8 c1=$ring_c c2=$mid c3=$core @0,0.04,0
+
+mat bolt_m #050208 shade=unlit outline=0.018 outline_c=$ring_c outline_ei=2.8 bloom=0.90
+vfx_lightning bolt_a path="-2.4,0.3,0.7;-1.0,1.3,1.25;0.5,2.25,0.95;2.1,2.9,-0.2" w=0.036 jag=0.22 branches=4 solid=1 seed=9 m=bolt_m
+vfx_lightning bolt_b path="2.3,0.25,0.8;1.0,1.15,1.15;-0.5,1.95,0.95;-2.0,2.7,-0.3" w=0.032 jag=0.20 branches=3 solid=1 seed=17 m=bolt_m
+
+mat lines_m #ffffff shade=unlit blend=add ramp=$core,$mid,$ring_c ramp_mode=u fade_u=0.20,0.40 ei=1.45 bloom=0.55 o=0.58
+vfx_impact_lines burst_lines r_in=1.65 r_out=4.5 count=38 w=0.034 spread=0.62 seed=19 @0,1.45,0 m=lines_m
+
+# 5. Physics Sparks + Floating Embers (bouncing cleanly on floor_y=0.02 + radial shockwave push!)
+emitter sparks_burst sparks @0,1.35,0 shape=ring rad=0.65 count=72 speed=2.8 radial=3.4 spread=75 grav=-5.5 bounce=0.55 floor_y=0.02 size=0.075,0.012 c1=$core c2=$mid c3=$outer i=2.8 drag=1.1 stretch=2.6 orient=vel
+emitter embers_orb sparks @0,1.1,0 shape=sphere rad=2.1 count=48 speed=0.8 spread=180 grav=0.7 size=0.065,0.015 c1=$core c2=$ring_c c3=$mid i=2.2 drag=0.6 orient=orb
+
+cam @0.0,2.45,6.8 -> 0.0,1.35,0.0 fov=44

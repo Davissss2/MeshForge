@@ -513,7 +513,7 @@ impl SceneEngine {
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
             | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
             | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve"
-            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
@@ -738,7 +738,7 @@ impl SceneEngine {
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
             | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
             | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve"
-            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
@@ -861,6 +861,7 @@ impl SceneEngine {
             "light" => self.cmd_light(&tokens[1..]),
             "light_rig" | "lightrig" => self.cmd_light_rig(&tokens[1..]),
             "fog" => self.cmd_fog(&tokens[1..]),
+            "post" | "compositor" => self.cmd_post(&tokens[1..]),
             "cam" | "camera" => self.cmd_cam(&tokens[1..]),
             "anim" => self.cmd_anim(&tokens[1..]),
             // --- AAA VFX, KEYFRAME TIMELINE & CHARACTER RIGGING ---

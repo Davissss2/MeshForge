@@ -3863,3 +3863,32 @@ Frame Time: 0.1
         assert_eq!(after["ok"], serde_json::json!(true), "UI audit should pass after autofix: {}", after);
         assert!(safe_after.is_empty(), "Roblox safe area should pass after autofix: {:?}", safe_after);
     }
+
+    #[test]
+    fn test_vfx_3_0_cinematic_post_volumetric_dissolve_and_primitives() {
+        let mut eng = SceneEngine::empty();
+        let dsl = r#"
+            env night zenith=#03050c horizon=#0c1122
+            post streaks=1.1 star=0.6 thresh=0.7 chroma=0.3 radial_blur=0.15 center=0.5,0.5 vignette=0.25 sat=1.12 contrast=1.06
+            mat smoke #252834 blend=alpha vol=0.95 e=#ff6a14 ei=3.0 dissolve=0.2,4.0,0.09 dissolve_c=#fff0c0 dissolve_i=4.0
+            mat shock #38bdf8 blend=refract refract=0.45 fresnel=2.0 o=0.75
+            mat lines #ffffff blend=add ramp=#ffffff,#38bdf8,#6366f1 ramp_mode=u fade_u=0.15,0.35 ei=2.0
+            vfx_cloud plume r=1.1 lobes=10 detail=8 seed=5 @0,1.2,0 m=smoke
+            vfx_sphere shell 1.5,16,12 @0,1.2,0 m=shock
+            vfx_impact_lines streaks r_in=1.0 r_out=3.2 count=24 w=0.04 seed=9 @0,1.2,0 m=lines
+            cam @0,1.8,5.0 -> 0,1.2,0 fov=44
+        "#;
+        let rep = eng.exec(dsl);
+        assert!(rep.ok, "VFX 3.0 DSL failed: {:?}", rep.errors);
+        assert!(!eng.state.post.is_inactive(), "post fx should be active");
+        assert!((eng.state.post.glare_streaks - 1.1).abs() < 1e-3);
+        let plume = eng.state.objects.iter().find(|o| o.id == "plume").unwrap();
+        let pm = eng.get_object_mesh(plume);
+        assert!(pm.indices.len() > 1500 && pm.colors.len() == pm.positions.len(), "vfx_cloud must generate multi-lobe mesh + core-heat vertex colors");
+        let lines = eng.state.objects.iter().find(|o| o.id == "streaks").unwrap();
+        let lm = eng.get_object_mesh(lines);
+        assert!(lm.indices.len() >= 24 * 2 * 9, "vfx_impact_lines must generate crossed tapered quads");
+        // Verify full render pipeline (volumetric smoke + burning dissolve + chromatic refract + glare streaks + chroma + radial blur) succeeds cleanly
+        let png = crate::render::render_png_ex(&eng, 240, 135, 256, 256);
+        assert!(png.len() > 2000 && &png[..8] == b"\x89PNG\r\n\x1a\n");
+    }

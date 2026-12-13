@@ -377,7 +377,7 @@ pub(super) struct RenderEnv {
     pub(super) low: [f32; 3],
     pub(super) mid: [f32; 3],
     pub(super) high: [f32; 3],
-    key_col: [f32; 3],
+    pub(super) key_col: [f32; 3],
     rim_col: [f32; 3],
     strip_col: [f32; 3],
     key_panel_dir: Vec3,

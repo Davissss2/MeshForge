@@ -2,6 +2,7 @@ pub mod diag_overlay;
 mod env;
 mod gif;
 mod post;
+mod post_cinematic;
 pub mod qa_diff;
 mod raster;
 mod shade;
@@ -159,6 +160,10 @@ pub(super) struct PreparedMat {
     pub(super) sort_layer: i8,
     pub(super) cutout: [f32; 2],
     pub(super) tear_u: f32,
+    pub(super) volumetric: f32,
+    pub(super) dissolve: [f32; 3],
+    pub(super) dissolve_lin: [f32; 3],
+    pub(super) dissolve_int: f32,
     pub(super) tex: Option<Arc<TextureMaps>>,
     pub(super) vfx: Option<Arc<VfxFrame>>,
 }
@@ -482,7 +487,9 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             || mat.streaks[1] > 1e-4
             || mat.alpha_noise[1] > 1e-4
             || mat.erode[0] > 1e-4
-            || mat.alpha_cut[0] > 1e-4;
+            || mat.alpha_cut[0] > 1e-4
+            || mat.dissolve[0] > 1e-4
+            || mat.volumetric > 0.01;
         let anim_clip_u = engine.resolved_clip_u_at(None, mat, cur_t);
         let blend = if mat.blend == "water" {
             4
@@ -574,6 +581,15 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             sort_layer: mat.sort_layer.clamp(-8, 8),
             cutout: mat.cutout,
             tear_u: mat.tear_u.clamp(0.0, 0.95),
+            volumetric: mat.volumetric.clamp(0.0, 1.0),
+            dissolve: mat.dissolve,
+            dissolve_lin: mat.dissolve_color.as_deref()
+                .map(|c| srgb_to_lin(hex_to_rgb_f32(c)))
+                .unwrap_or_else(|| {
+                    let e = srgb_to_lin(hex_to_rgb_f32(&mat.emissive));
+                    if e[0] + e[1] + e[2] > 0.01 { e } else { srgb_to_lin(hex_to_rgb_f32("#ffaa33")) }
+                }),
+            dissolve_int: mat.dissolve_intensity.clamp(0.0, 15.0),
             tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
             vfx: vfx_frame,
         });
@@ -591,6 +607,7 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             em_mask: 0, em_thresh: 0.55, fade_u: [0.0; 2], fade_v: [0.0; 2], fade_r: [0.0; 2], clip_u: [0.0, 1.0], streaks: [0.0; 2], alpha_noise: [0.0; 2], erode: [0.0; 2], alpha_cut: [0.0; 2], uv_swap: false,
             ramp_cols: [[0.0; 3]; 3], ramp_stops: 0, ramp_mode: 0, uv_scroll: [0.0; 2],
             fresnel_fade: 0.0, sort_layer: 0, cutout: [0.0; 2], tear_u: 0.0,
+            volumetric: 0.0, dissolve: [0.0, 4.0, 0.09], dissolve_lin: [1.0, 0.45, 0.05], dissolve_int: 3.2,
             tex: None, vfx: None,
         });
     }
@@ -722,6 +739,10 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                     sort_layer: base.sort_layer,
                     cutout: base.cutout,
                     tear_u: base.tear_u,
+                    volumetric: base.volumetric,
+                    dissolve: base.dissolve,
+                    dissolve_lin: base.dissolve_lin,
+                    dissolve_int: base.dissolve_int,
                     tex: base.tex.clone(),
                     vfx: base.vfx.clone(),
                 };
@@ -997,6 +1018,10 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                     sort_layer: 0,
                     cutout: [0.0; 2],
                     tear_u: 0.0,
+                    volumetric: 0.0,
+                    dissolve: [0.0, 4.0, 0.09],
+                    dissolve_lin: [1.0, 0.45, 0.05],
+                    dissolve_int: 3.2,
                     tex: None,
                     vfx: None,
                 });
@@ -1118,7 +1143,8 @@ fn render_hdr_post_from_scene(
     // Free depth buffer BEFORE bloom allocates its pyramid buffers (saves 15-35 MB peak RAM!)
     drop(depth);
     apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
-    // Free emissive buffer immediately after bloom (saves 30-90 MB peak RAM!)
+    post_cinematic::apply_cinematic_post_fx(&mut hdr, &em_buf, rw, rh, &engine.state.post);
+    // Free emissive buffer immediately after bloom & glare streaks (saves 30-90 MB peak RAM!)
     drop(em_buf);
     if scene.env.is_icon {
         apply_icon_drop_shadow(&mut hdr, &flags, rw, rh);

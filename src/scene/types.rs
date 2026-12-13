@@ -104,6 +104,14 @@ pub struct MaterialDef {
     pub clip_u: [f32; 2], // [u0, u1] animatable UV.u reveal/wipe window (0..1 -> whip & dissolve!)
     #[serde(default)]
     pub fade_r: [f32; 2], // [inner, outer] radial feathering on centered planar discs/rings (r=0..1)
+    #[serde(default)]
+    pub volumetric: f32, // 0..1 lit volumetric smoke/cloud scattering (wrapped N.L + backlit silver lining + core glow)
+    #[serde(default)]
+    pub dissolve: [f32; 3], // [amount 0..1, noise_freq, edge_band_width] animated fBm dissolve with hot burning edge
+    #[serde(default)]
+    pub dissolve_color: Option<String>, // burning edge glow color hex (defaults to emissive or #ffaa33)
+    #[serde(default)]
+    pub dissolve_intensity: f32, // burning edge HDR intensity (default 3.2)
 }
 
 fn default_clip_u() -> [f32; 2] {
@@ -188,7 +196,71 @@ impl MaterialDef {
             tear_u: 0.0,
             clip_u: [0.0, 1.0],
             fade_r: [0.0, 0.0],
+            volumetric: 0.0,
+            dissolve: [0.0, 4.0, 0.09],
+            dissolve_color: None,
+            dissolve_intensity: 3.2,
         }
+    }
+}
+
+/// Blender-Compositor-grade HDR post-processing settings (`post streaks=.. star=.. chroma=.. radial_blur=.. vignette=.. sat=.. contrast=..`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PostFxDef {
+    #[serde(default)]
+    pub glare_streaks: f32, // 0..3 horizontal anamorphic lens flare streaks
+    #[serde(default)]
+    pub glare_star: f32,    // 0..3 4-point diagonal star glare
+    #[serde(default = "default_glare_thresh")]
+    pub glare_thresh: f32,  // HDR brightness threshold for glare (default 0.85)
+    #[serde(default)]
+    pub chroma: f32,        // 0..2 radial chromatic aberration RGB dispersion
+    #[serde(default)]
+    pub radial_blur: f32,   // 0..1 radial impact zoom-blur strength
+    #[serde(default = "default_blur_center")]
+    pub blur_center: [f32; 2], // normalized [0..1, 0..1] zoom-blur focal point
+    #[serde(default)]
+    pub vignette: f32,      // 0..1 cinematic vignette strength
+    #[serde(default = "default_one")]
+    pub saturation: f32,    // 0..2 color saturation/vibrance multiplier
+    #[serde(default = "default_one")]
+    pub contrast: f32,      // 0.5..1.8 filmic pivot contrast
+}
+
+fn default_glare_thresh() -> f32 {
+    0.85
+}
+
+fn default_blur_center() -> [f32; 2] {
+    [0.5, 0.5]
+}
+
+impl Default for PostFxDef {
+    fn default() -> Self {
+        Self {
+            glare_streaks: 0.0,
+            glare_star: 0.0,
+            glare_thresh: 0.85,
+            chroma: 0.0,
+            radial_blur: 0.0,
+            blur_center: [0.5, 0.5],
+            vignette: 0.0,
+            saturation: 1.0,
+            contrast: 1.0,
+        }
+    }
+}
+
+impl PostFxDef {
+    #[inline]
+    pub fn is_inactive(&self) -> bool {
+        self.glare_streaks <= 0.005
+            && self.glare_star <= 0.005
+            && self.chroma <= 0.005
+            && self.radial_blur <= 0.005
+            && self.vignette <= 0.005
+            && (self.saturation - 1.0).abs() <= 0.01
+            && (self.contrast - 1.0).abs() <= 0.01
     }
 }
 
@@ -479,6 +551,8 @@ pub struct SceneState {
     #[serde(default)]
     pub fog: Option<FogDef>,
     #[serde(default)]
+    pub post: PostFxDef,
+    #[serde(default)]
     pub groups: BTreeMap<String, Vec<String>>,
     #[serde(default = "default_units")]
     pub units: String, // "meters" (default, x3.57 on Roblox export) | "studs" (1:1 Roblox studs)
@@ -551,6 +625,7 @@ impl Default for SceneState {
             sockets: Vec::new(),
             emitters: Vec::new(),
             fog: None,
+            post: PostFxDef::default(),
             groups: BTreeMap::new(),
             units: "meters".into(),
             dsl_vars: BTreeMap::new(),

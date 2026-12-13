@@ -19,7 +19,7 @@ impl SceneEngine {
         let is_vfx_prim = matches!(
             kind_l.as_str(),
             "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
-                | "vfx_quad" | "vfx_arc" | "vfx_dome" | "vfx_cone" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_sphere" | "vfx_ribbon" | "ribbon"
+                | "vfx_quad" | "vfx_arc" | "vfx_dome" | "vfx_cone" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_ribbon" | "ribbon"
                 | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
                 | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
                 | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools"
@@ -52,7 +52,7 @@ impl SceneEngine {
                         "cyl" | "cylinder" | "rcyl" | "bcyl" | "sphere" | "ball" | "cone" | "pyramid" | "capsule" | "ico" | "dodeca"
                             | "gear" | "pipe" | "ring" | "torus" | "arc_tube"
                             | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine" | "hair_crown" | "hair_cluster"
-                            | "vfx_orb" | "vfx_trail" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_sphere" | "vfx_dome" | "vfx_ribbon" | "ribbon" | "vfx_arc" | "slash"
+                            | "vfx_orb" | "vfx_trail" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_dome" | "vfx_ribbon" | "ribbon" | "vfx_arc" | "slash"
                     );
                 if r_is_radius {
                     params.push(tok.clone());
@@ -472,6 +472,23 @@ impl SceneEngine {
                         entry.outline_emissive = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 20.0);
                     }
                     "bloom" => entry.bloom = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 3.0),
+                    "vol" | "volumetric" | "scatter" => {
+                        entry.volumetric = v.parse::<f32>().unwrap_or(0.85).clamp(0.0, 1.0);
+                    }
+                    "dissolve" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                        if !pts.is_empty() {
+                            entry.dissolve[0] = pts[0].clamp(0.0, 1.0);
+                            if let Some(&fq) = pts.get(1) { entry.dissolve[1] = fq.clamp(0.5, 24.0); }
+                            if let Some(&ew) = pts.get(2) { entry.dissolve[2] = ew.clamp(0.015, 0.35); }
+                        }
+                    }
+                    "dissolve_c" | "dissolve_color" | "burn_c" => {
+                        entry.dissolve_color = if v == "none" || v == "-" { None } else { Some(v.to_string()) };
+                    }
+                    "dissolve_i" | "dissolve_ei" | "burn_i" => {
+                        entry.dissolve_intensity = v.parse::<f32>().unwrap_or(3.2).clamp(0.0, 15.0);
+                    }
                     "tri" | "triplanar" => entry.triplanar = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "top" => {
                         if v == "none" || v == "-" {
