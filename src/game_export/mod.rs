@@ -25,7 +25,9 @@ pub use roblox_anim::{
 };
 pub use roblox_anim_batch::{build_roblox_anim_bundle_luau, BatchAnimClip};
 pub use roblox_model::export_scene_roblox_model_luau;
-pub use roblox_plugin::build_unified_roblox_plugin_luau;
+pub use roblox_plugin::{
+    build_unified_roblox_plugin_luau, build_unified_roblox_plugin_luau_ex, RobloxPluginOptions,
+};
 #[allow(unused_imports)]
 pub use roblox_skill::{build_roblox_skill_luau, build_roblox_skill_luau_split, RobloxSkillExportOptions};
 pub use roblox_vfx::export_scene_roblox_vfx_luau;

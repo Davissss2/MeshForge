@@ -69,7 +69,9 @@ fn push_cross_ribbon(m: &mut Mesh, pts: &[Vec3], widths: &[f32], u_scroll: f32, 
             let side = s0 * ca + n0 * sa;
             let nrm = n0 * ca - s0 * sa;
             let hw = widths[i].max(0.002) * 0.5;
-            let uu = u - u_scroll;
+            // Keep mesh U strictly in [0..1] so shader fade_u never clips; animated scrolling is handled via uv_scroll!
+            let _ = u_scroll;
+            let uu = u;
             // Smooth head & tail fade via vertex alpha so beams/ribbons/bolts have zero hard quad cutoffs
             let end_a = ((u / 0.10).min(1.0) * ((1.0 - u) / 0.14).min(1.0)).clamp(0.0, 1.0);
             let hot = 1.0 + (1.0 - (u - 0.35).abs().min(1.0)) * 0.35;
@@ -180,6 +182,8 @@ pub fn make_vfx_trail_helix(params: &[String], t: f32) -> Mesh {
     let mut w1 = 0.02f32;
     let mut segs = 28usize;
     let mut tex_speed = 1.2f32;
+    let mut phase_deg = 0.0f32;
+    let mut r_curve: Option<[f32; 3]> = None;
 
     for p in params {
         if let Some((k, v)) = p.split_once('=') {
@@ -192,6 +196,15 @@ pub fn make_vfx_trail_helix(params: &[String], t: f32) -> Mesh {
                     if let Some(&x) = nums.get(3) { height = x; }
                 }
                 "r" | "rad" | "radius" => if let Ok(x) = v.parse::<f32>() { radius = x.clamp(0.05, 8.0); },
+                "r_curve" | "profile" => {
+                    let nums: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if nums.len() >= 3 {
+                        r_curve = Some([nums[0].clamp(0.02, 12.0), nums[1].clamp(0.02, 12.0), nums[2].clamp(0.02, 12.0)]);
+                    } else if nums.len() == 2 {
+                        r_curve = Some([nums[0].clamp(0.02, 12.0), (nums[0] + nums[1]) * 0.5, nums[1].clamp(0.02, 12.0)]);
+                    }
+                }
+                "phase" | "angle" => if let Ok(x) = v.parse::<f32>() { phase_deg = x; },
                 "turns" => if let Ok(x) = v.parse::<f32>() { turns = x.clamp(0.2, 6.0); },
                 "speed" | "orbit_speed" => if let Ok(x) = v.parse() { speed = x; },
                 "h" | "height" => if let Ok(x) = v.parse() { height = x; },
@@ -204,13 +217,18 @@ pub fn make_vfx_trail_helix(params: &[String], t: f32) -> Mesh {
         }
     }
 
-    let phase = t * speed;
+    let phase = phase_deg.to_radians() + t * speed;
     let mut pts = Vec::with_capacity(segs + 1);
     let mut widths = Vec::with_capacity(segs + 1);
     for i in 0..=segs {
         let u = i as f32 / segs as f32;
         let ang = phase + u * turns * TAU;
-        let r_local = radius * (0.75 + 0.25 * (u * std::f32::consts::PI).sin());
+        let r_local = if let Some([r0, rmid, r1]) = r_curve {
+            let mu = 1.0 - u;
+            mu * mu * r0 + 2.0 * mu * u * rmid + u * u * r1
+        } else {
+            radius * (0.75 + 0.25 * (u * std::f32::consts::PI).sin())
+        };
         let y = (u - 0.5) * height + (ang * 0.5).sin() * 0.08 * radius;
         pts.push(Vec3::new(ang.cos() * r_local, y, ang.sin() * r_local));
         widths.push(w1 + (w0 - w1) * (u * std::f32::consts::PI).sin().powf(0.55));
@@ -221,7 +239,82 @@ pub fn make_vfx_trail_helix(params: &[String], t: f32) -> Mesh {
     m
 }
 
-/// Procedural 3D zigzag lightning bolt with branches & discrete temporal flicker.
+fn push_solid_prism_polyline(m: &mut Mesh, pts: &[Vec3], widths: &[f32]) {
+    if pts.len() < 2 { return; }
+    let n = pts.len();
+    let raw_t0 = pts[1] - pts[0];
+    let mut prev_t = if raw_t0.len_sq() > 1e-8 { raw_t0.norm() } else { Vec3::new(0.0, 0.0, 1.0) };
+    let init_ref = if prev_t.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+    let mut base_side = prev_t.cross(init_ref).norm();
+
+    let base_v = m.positions.len() as u32;
+    let mut frames: Vec<(Vec3, Vec3, Vec3)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let raw_t = if i == 0 {
+            pts[1] - pts[0]
+        } else if i + 1 == n {
+            pts[n - 1] - pts[n - 2]
+        } else {
+            let t_in = (pts[i] - pts[i - 1]).norm();
+            let t_out = (pts[i + 1] - pts[i]).norm();
+            let bis = t_in + t_out;
+            if bis.len_sq() > 1e-6 { bis } else { t_out }
+        };
+        let tg = if raw_t.len_sq() > 1e-8 { raw_t.norm() } else { prev_t };
+        if i > 0 {
+            if prev_t.cross(tg).len_sq() > 1e-10 {
+                let dq = quat_from_two_vecs(prev_t, tg);
+                base_side = quat_rotate_vec3(dq, base_side);
+            }
+            base_side = base_side - tg * base_side.dot(tg);
+            base_side = if base_side.len_sq() > 1e-8 {
+                base_side.norm()
+            } else {
+                let fb = if tg.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+                tg.cross(fb).norm()
+            };
+            prev_t = tg;
+        }
+        let n0 = base_side.cross(tg).norm();
+        frames.push((tg, base_side, n0));
+    }
+
+    let dirs = [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    for i in 0..n {
+        let u = i as f32 / (n - 1).max(1) as f32;
+        let (_, side, nrm) = frames[i];
+        let hr = widths[i].max(0.002) * 0.5;
+        for (k, &(ca, sa)) in dirs.iter().enumerate() {
+            let d = (side * ca + nrm * sa).norm();
+            m.push_vert(pts[i] + d * hr, d, Vec2::new(u, k as f32 * 0.25));
+            m.colors.push([1.0, 1.0, 1.0, 1.0]);
+        }
+    }
+    for i in 0..(n - 1) {
+        let r0 = base_v + (i * 4) as u32;
+        let r1 = base_v + ((i + 1) * 4) as u32;
+        for k in 0..4u32 {
+            let kn = (k + 1) % 4;
+            m.push_quad(r0 + k, r1 + k, r1 + kn, r0 + kn);
+        }
+    }
+    // Start & end pyramid tip caps for watertight inverted-hull outlines
+    let start_tip = m.push_vert(pts[0] - frames[0].0 * (widths[0] * 0.4), frames[0].0 * -1.0, Vec2::new(0.0, 0.5));
+    m.colors.push([1.0, 1.0, 1.0, 1.0]);
+    for k in 0..4u32 {
+        let kn = (k + 1) % 4;
+        m.push_tri(start_tip, base_v + kn, base_v + k);
+    }
+    let last_r = base_v + ((n - 1) * 4) as u32;
+    let end_tip = m.push_vert(pts[n - 1] + frames[n - 1].0 * (widths[n - 1] * 0.5), frames[n - 1].0, Vec2::new(1.0, 0.5));
+    m.colors.push([1.0, 1.0, 1.0, 1.0]);
+    for k in 0..4u32 {
+        let kn = (k + 1) % 4;
+        m.push_tri(end_tip, last_r + k, last_r + kn);
+    }
+}
+
+/// Procedural 3D zigzag lightning bolt with optional custom `path="x,y,z;..."`, branches, `solid=1` prism mode & flicker.
 pub fn make_vfx_lightning(params: &[String], t: f32) -> Mesh {
     make_vfx_lightning_ex(params, t, None)
 }
@@ -229,77 +322,152 @@ pub fn make_vfx_lightning(params: &[String], t: f32) -> Mesh {
 pub fn make_vfx_lightning_ex(params: &[String], t: f32, width_override: Option<[f32; 3]>) -> Mesh {
     let mut a0 = Vec3::new(0.0, 0.0, 0.0);
     let mut a1 = Vec3::new(0.0, 0.0, 2.6);
+    let mut path_pts: Vec<Vec3> = Vec::new();
     let mut width = 0.055f32;
     let mut jag = 0.22f32;
+    let mut taper = 0.45f32;
     let mut branches = 3usize;
     let mut segs = 14usize;
     let mut flicker = 16.0f32;
     let mut seed = 7u32;
+    let mut solid = false;
 
     for p in params {
         if let Some((k, v)) = p.split_once('=') {
             match k.to_lowercase().as_str() {
-                "a0" | "from" | "start" => a0 = parse_v3(v, a0),
-                "a1" | "to" | "end" => a1 = parse_v3(v, a1),
-                "w" | "width" => if let Ok(x) = v.parse::<f32>() { width = x.clamp(0.005, 1.5); },
-                "jag" | "jitter" | "amp" => if let Ok(x) = v.parse::<f32>() { jag = x.clamp(0.01, 2.0); },
-                "branches" | "forks" => if let Ok(x) = v.parse::<usize>() { branches = x.clamp(0, 8); },
-                "segs" | "seg" => if let Ok(x) = v.parse::<usize>() { segs = x.clamp(4, 36); },
-                "flicker" | "hz" => if let Ok(x) = v.parse::<f32>() { flicker = x.clamp(1.0, 60.0); },
+                "a0" | "p0" | "from" | "start" => a0 = parse_v3(v, a0),
+                "a1" | "p1" | "to" | "end" => a1 = parse_v3(v, a1),
+                "path" | "pts" | "points" => {
+                    path_pts = v
+                        .split(|c| c == ';' || c == '|')
+                        .filter_map(|seg| {
+                            let nums: Vec<f32> = seg.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                            if nums.len() >= 3 { Some(Vec3::new(nums[0], nums[1], nums[2])) } else { None }
+                        })
+                        .collect();
+                }
+                "w" | "w0" | "width" => if let Ok(x) = v.parse::<f32>() { width = x.clamp(0.005, 1.5); },
+                "r" | "rad" | "radius" => if let Ok(x) = v.parse::<f32>() { width = (x * 2.0).clamp(0.005, 1.5); },
+                "jag" | "jitter" | "amp" => if let Ok(x) = v.parse::<f32>() { jag = x.clamp(0.0, 2.0); },
+                "taper" => if let Ok(x) = v.parse::<f32>() { taper = x.clamp(0.0, 0.98); },
+                "branches" | "forks" => if let Ok(x) = v.parse::<usize>() { branches = x.clamp(0, 12); },
+                "segs" | "seg" => if let Ok(x) = v.parse::<usize>() { segs = x.clamp(4, 48); },
+                "flicker" | "hz" => if let Ok(x) = v.parse::<f32>() { flicker = x.clamp(0.0, 60.0); },
                 "seed" => if let Ok(x) = v.parse::<u32>() { seed = x; },
+                "solid" | "tube" | "prism" => solid = v != "0" && !v.eq_ignore_ascii_case("false"),
                 _ => {}
             }
+        } else if (p.contains(';') || p.contains('|')) && path_pts.is_empty() {
+            path_pts = p
+                .split(|c| c == ';' || c == '|')
+                .filter_map(|seg| {
+                    let nums: Vec<f32> = seg.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if nums.len() >= 3 { Some(Vec3::new(nums[0], nums[1], nums[2])) } else { None }
+                })
+                .collect();
         }
     }
     if let Some(wo) = width_override {
         width = wo[0].max(0.003);
     }
 
-    let tick = (t.max(0.0) * flicker).floor() as u32;
+    let tick = if flicker > 0.01 { (t.max(0.0) * flicker).floor() as u32 } else { 0u32 };
     let base_s = seed.wrapping_mul(1664525).wrapping_add(tick.wrapping_mul(1013904223));
 
-    let delta = a1 - a0;
-    let len = delta.len().max(0.05);
-    let dir = delta * (1.0 / len);
-    let up_ref = if dir.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
-    let side = dir.cross(up_ref).norm();
-    let ortho = side.cross(dir).norm();
-
-    let mut main_pts = Vec::with_capacity(segs + 1);
-    let mut main_w = Vec::with_capacity(segs + 1);
-    for i in 0..=segs {
-        let u = i as f32 / segs as f32;
-        let pin = (u * std::f32::consts::PI).sin().powf(0.6);
-        let j1 = (hash_f(base_s.wrapping_add(i as u32 * 37)) * 2.0 - 1.0) * jag * len * 0.28 * pin;
-        let j2 = (hash_f(base_s.wrapping_add(i as u32 * 91 + 13)) * 2.0 - 1.0) * jag * len * 0.28 * pin;
-        main_pts.push(a0 + delta * u + side * j1 + ortho * j2);
-        main_w.push(width * (1.0 - u * 0.45));
-    }
+    let (main_pts, main_w, total_len) = if path_pts.len() >= 2 {
+        // Sample along custom 3D polyline with arc-length parameterization + sharp zigzag displacement
+        let mut cum = Vec::with_capacity(path_pts.len());
+        cum.push(0.0f32);
+        for w_pair in path_pts.windows(2) {
+            cum.push(cum.last().copied().unwrap_or(0.0) + (w_pair[1] - w_pair[0]).len());
+        }
+        let total = cum.last().copied().unwrap_or(1.0).max(0.05);
+        let sample_at = |u: f32| -> (Vec3, Vec3) {
+            let target_d = u.clamp(0.0, 1.0) * total;
+            for idx in 0..(path_pts.len() - 1) {
+                if target_d <= cum[idx + 1] || idx + 2 == path_pts.len() {
+                    let span = (cum[idx + 1] - cum[idx]).max(1e-5);
+                    let f = ((target_d - cum[idx]) / span).clamp(0.0, 1.0);
+                    let p = path_pts[idx] * (1.0 - f) + path_pts[idx + 1] * f;
+                    let d = (path_pts[idx + 1] - path_pts[idx]).norm();
+                    return (p, d);
+                }
+            }
+            (*path_pts.last().unwrap(), Vec3::new(1.0, 0.0, 0.0))
+        };
+        let mut pts = Vec::with_capacity(segs + 1);
+        let mut ws = Vec::with_capacity(segs + 1);
+        for i in 0..=segs {
+            let u = i as f32 / segs as f32;
+            let (base_p, dir) = sample_at(u);
+            let up_ref = if dir.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+            let side = dir.cross(up_ref).norm();
+            let ortho = side.cross(dir).norm();
+            let pin = (u * std::f32::consts::PI).sin().powf(0.45);
+            let step_len = total / segs as f32;
+            let j1 = (hash_f(base_s.wrapping_add(i as u32 * 37)) * 2.0 - 1.0) * jag * step_len * 2.2 * pin;
+            let j2 = (hash_f(base_s.wrapping_add(i as u32 * 91 + 13)) * 2.0 - 1.0) * jag * step_len * 1.4 * pin;
+            pts.push(base_p + side * j1 + ortho * j2);
+            ws.push(width * (1.0 - u * taper));
+        }
+        (pts, ws, total)
+    } else {
+        let delta = a1 - a0;
+        let len = delta.len().max(0.05);
+        let dir = delta * (1.0 / len);
+        let up_ref = if dir.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let side = dir.cross(up_ref).norm();
+        let ortho = side.cross(dir).norm();
+        let mut pts = Vec::with_capacity(segs + 1);
+        let mut ws = Vec::with_capacity(segs + 1);
+        for i in 0..=segs {
+            let u = i as f32 / segs as f32;
+            let pin = (u * std::f32::consts::PI).sin().powf(0.6);
+            let j1 = (hash_f(base_s.wrapping_add(i as u32 * 37)) * 2.0 - 1.0) * jag * len * 0.28 * pin;
+            let j2 = (hash_f(base_s.wrapping_add(i as u32 * 91 + 13)) * 2.0 - 1.0) * jag * len * 0.28 * pin;
+            pts.push(a0 + delta * u + side * j1 + ortho * j2);
+            ws.push(width * (1.0 - u * taper));
+        }
+        (pts, ws, len)
+    };
 
     let mut m = Mesh::new();
-    push_cross_ribbon(&mut m, &main_pts, &main_w, 0.0, true);
+    if solid {
+        push_solid_prism_polyline(&mut m, &main_pts, &main_w);
+    } else {
+        push_cross_ribbon(&mut m, &main_pts, &main_w, 0.0, true);
+    }
 
-    // Procedural forked sub-branches
+    // Procedural forked sub-branches originating from local tangent along the bolt
     for b in 0..branches {
         let bs = base_s.wrapping_add((b as u32 + 1).wrapping_mul(4999));
-        let start_i = ((hash_f(bs) * 0.6 + 0.18) * segs as f32).round() as usize;
+        let start_i = ((hash_f(bs) * 0.65 + 0.16) * segs as f32).round() as usize;
         let start_i = start_i.clamp(1, segs.saturating_sub(2).max(1));
         let start_pt = main_pts[start_i];
+        let local_dir = (main_pts[(start_i + 1).min(segs)] - main_pts[start_i.saturating_sub(1)]).norm();
+        let up_ref = if local_dir.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let side = local_dir.cross(up_ref).norm();
+        let ortho = side.cross(local_dir).norm();
         let b_segs = 5usize;
-        let b_len = len * (0.22 + hash_f(bs + 7) * 0.24);
+        let b_len = total_len * (0.16 + hash_f(bs + 7) * 0.18);
         let sgn1 = if b % 2 == 0 { 1.0 } else { -1.0 };
-        let b_dir = (dir * 0.65 + side * (sgn1 * (0.45 + hash_f(bs + 11) * 0.4)) + ortho * ((hash_f(bs + 19) * 2.0 - 1.0) * 0.55)).norm();
+        let b_dir = (local_dir * 0.55 + side * (sgn1 * (0.55 + hash_f(bs + 11) * 0.4)) + ortho * ((hash_f(bs + 19) * 2.0 - 1.0) * 0.45)).norm();
         let mut b_pts = Vec::with_capacity(b_segs + 1);
         let mut b_w = Vec::with_capacity(b_segs + 1);
+        let base_bw = main_w[start_i] * 0.68;
         for k in 0..=b_segs {
             let u = k as f32 / b_segs as f32;
             let k_jag = (1.0 - u) * u * 4.0;
-            let ox = (hash_f(bs + k as u32 * 29 + 3) * 2.0 - 1.0) * jag * b_len * 0.35 * k_jag;
-            let oy = (hash_f(bs + k as u32 * 53 + 5) * 2.0 - 1.0) * jag * b_len * 0.35 * k_jag;
+            let ox = (hash_f(bs + k as u32 * 29 + 3) * 2.0 - 1.0) * jag.max(0.14) * b_len * 0.35 * k_jag;
+            let oy = (hash_f(bs + k as u32 * 53 + 5) * 2.0 - 1.0) * jag.max(0.14) * b_len * 0.25 * k_jag;
             b_pts.push(start_pt + b_dir * (b_len * u) + side * ox + ortho * oy);
-            b_w.push(width * 0.58 * (1.0 - u * 0.85));
+            b_w.push(base_bw * (1.0 - u * 0.88));
         }
-        push_cross_ribbon(&mut m, &b_pts, &b_w, 0.0, true);
+        if solid {
+            push_solid_prism_polyline(&mut m, &b_pts, &b_w);
+        } else {
+            push_cross_ribbon(&mut m, &b_pts, &b_w, 0.0, true);
+        }
     }
 
     m.compute_smooth_normals();
@@ -312,6 +480,7 @@ pub fn make_vfx_orb(params: &[String]) -> Mesh {
     let mut halo = 1.42f32;
     let mut seg = 22u32;
     let mut rings = 14u32;
+    let mut core_bright = 1.75f32;
     let pos: Vec<&String> = params.iter().filter(|p| !p.contains('=')).collect();
     if let Some(s) = pos.first() { if let Ok(x) = s.parse::<f32>() { r = x.clamp(0.02, 8.0); } }
     if let Some(s) = pos.get(1) { if let Ok(x) = s.parse::<f32>() { halo = x.clamp(1.05, 3.0); } }
@@ -320,6 +489,7 @@ pub fn make_vfx_orb(params: &[String]) -> Mesh {
             match k.to_lowercase().as_str() {
                 "r" | "rad" | "radius" => if let Ok(x) = v.parse::<f32>() { r = x.clamp(0.02, 8.0); },
                 "halo" | "shell" => if let Ok(x) = v.parse::<f32>() { halo = x.clamp(1.05, 3.0); },
+                "core" | "core_i" => if let Ok(x) = v.parse::<f32>() { core_bright = x.clamp(0.0, 2.5); },
                 "seg" | "segs" => if let Ok(x) = v.parse::<u32>() { seg = x.clamp(8, 40); },
                 "rings" => if let Ok(x) = v.parse::<u32>() { rings = x.clamp(6, 28); },
                 _ => {}
@@ -327,8 +497,7 @@ pub fn make_vfx_orb(params: &[String]) -> Mesh {
         }
     }
     let mut core = make_sphere(r, seg, rings);
-    // White-hot incandescent inner core vs softer translucent Fresnel outer aura shell
-    core.colors = vec![[1.75, 1.70, 1.65, 1.0]; core.positions.len()];
+    core.colors = vec![[core_bright, core_bright * 0.98, core_bright * 0.96, if core_bright > 0.01 { 1.0 } else { 0.0 }]; core.positions.len()];
     let mut shell = make_sphere(r * halo, seg, rings);
     shell.colors = vec![[0.62, 0.62, 0.62, 0.48]; shell.positions.len()];
     core.merge(&shell);

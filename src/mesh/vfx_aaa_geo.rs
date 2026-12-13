@@ -375,6 +375,7 @@ pub fn make_vfx_debris(params: &[String], t: f32, t0: f32) -> Mesh {
 /// Branched radial jagged ground fracture star with hot core & forked fissures resting on y=0.018.
 pub fn make_vfx_ground_crack(params: &[String], t: f32, t0: f32) -> Mesh {
     let r = param_f(params, &["r", "rad", "radius"], 2.0).clamp(0.15, 40.0);
+    let inner_r = param_f(params, &["inner_r", "r0", "inner"], 0.0).clamp(0.0, (r - 0.1).max(0.0));
     let spokes = param_f(params, &["spokes", "count", "n"], 9.0).round().clamp(4.0, 18.0) as u32;
     let width = param_f(params, &["w", "width"], r * 0.068).clamp(0.01, 1.5);
     let seed = param_f(params, &["seed"], 17.0).round() as u32;
@@ -414,11 +415,12 @@ pub fn make_vfx_ground_crack(params: &[String], t: f32, t0: f32) -> Mesh {
         }
     };
 
+    let span_r = (r - inner_r).max(0.15);
     for i in 0..spokes {
         let s = seed.wrapping_mul(1664525).wrapping_add(i.wrapping_mul(1013904223));
         let base_ang = (i as f32 / spokes as f32) * 2.0 * PI + (hash_f(s + 1) - 0.5) * 0.35;
-        let len = r * (0.58 + hash_f(s + 2) * 0.48) * grow;
-        let origin = Vec3::new(0.0, y, 0.0);
+        let len = span_r * (0.58 + hash_f(s + 2) * 0.48) * grow;
+        let origin = Vec3::new(base_ang.cos() * inner_r, y, base_ang.sin() * inner_r);
         emit_fissure(origin, base_ang, len, width, 6, s, 1.45);
         // Secondary forked branch halfway down each primary crack!
         let fork_t = 0.38 + hash_f(s + 97) * 0.28;

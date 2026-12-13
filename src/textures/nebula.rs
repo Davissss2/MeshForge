@@ -35,7 +35,7 @@ pub(super) fn eval_water_pattern(u: f32, v: f32, scale: f32, seed: i32) -> (f32,
 
 /// Evaluates a tileable multi-scale circular star + subtle 4-point cross sparkle at `(u, v)`.
 #[inline]
-fn eval_star_layer(u: f32, v: f32, cells: f32, thresh: f32, radius: f32, sparkle: f32, seed: i32) -> (f32, f32) {
+pub(super) fn eval_star_layer(u: f32, v: f32, cells: f32, thresh: f32, radius: f32, sparkle: f32, seed: i32) -> (f32, f32) {
     let n = cells.max(4.0).round();
     let ni = n as i32;
     let fx = u.rem_euclid(1.0) * n;

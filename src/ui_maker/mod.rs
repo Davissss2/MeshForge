@@ -28,7 +28,7 @@ mod webp_vp8_tables;
 pub use audit::{audit_ui_safe_areas, audit_ui_spec, autofix_ui_spec, diff_ui_vs_ref};
 #[allow(unused_imports)]
 pub use audit::UiAuditIssue;
-pub use dsl::{build_ui_from_dsl, exec_ui_dsl, UI_COMPACT_SPEC};
+pub use dsl::{build_ui_from_dsl, exec_ui_dsl, exec_ui_dsl_with_base, UI_COMPACT_SPEC};
 #[cfg(test)]
 pub use prep_icons::clean_icon_chroma;
 pub use prep_icons::{run_prep_icons, PrepIconsOptions};
@@ -88,8 +88,18 @@ fn apply_icon_orbit(eng: &mut SceneEngine, yaw_deg: f32, pitch_deg: f32) {
 fn build_card_engine(preset: Option<&str>, dsl: Option<&str>, yaw: f32, pitch: f32) -> SceneEngine {
     let mut eng = SceneEngine::empty();
     if let Some(code) = dsl {
-        if !code.trim().is_empty() {
-            eng.exec(code);
+        let trimmed = code.trim();
+        if !trimmed.is_empty() {
+            // Allow single quotes inside inline UI `dsl="..."` for sdf/loft/spline/extrude2d specs!
+            let normalized = trimmed.replace('\'', "\"");
+            let has_cam = normalized.split(|c| c == ';' || c == '\n').any(|s| {
+                let t = s.trim_start().to_ascii_lowercase();
+                t.starts_with("cam ") || t == "cam"
+            });
+            eng.exec(&normalized);
+            if !has_cam && !eng.state.objects.is_empty() {
+                eng.exec("cam auto icon");
+            }
             apply_icon_orbit(&mut eng, yaw, pitch);
             return eng;
         }

@@ -259,6 +259,10 @@ pub struct IkConstraint {
     pub chain_len: usize,         // 2 = analytic 2-bone IK, >=3 = multi-bone FABRIK
     #[serde(default)]
     pub pin_xz: bool,             // when foot_lock_y is active, pin X/Z during stance to stop skating
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_ref: Option<String>, // optional dynamic target: objId | socketId | rig:bone
+    #[serde(default)]
+    pub target_offset: [f32; 3],  // local offset applied on top of target_ref
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -455,6 +459,16 @@ impl RigDef {
         t: f32,
         resolved_look_targets: &HashMap<String, Vec3>,
     ) -> (Vec<Mat4>, Vec<Mat4>, Vec<Mat4>) {
+        self.compute_pose_matrices_ex(clip, t, resolved_look_targets, &HashMap::new())
+    }
+
+    pub fn compute_pose_matrices_ex(
+        &self,
+        clip: Option<&AnimClip>,
+        t: f32,
+        resolved_look_targets: &HashMap<String, Vec3>,
+        resolved_ik_targets: &HashMap<String, Vec3>,
+    ) -> (Vec<Mat4>, Vec<Mat4>, Vec<Mat4>) {
         let n = self.bones.len();
         let (topo, idx_map) = RigTopo::build(self);
 
@@ -476,13 +490,15 @@ impl RigDef {
             }
         }
 
-        // 2. Live Timeline 2-Bone IK, Multi-Bone FABRIK & Foot-Pin Constraints
+        // 2. Live Timeline 2-Bone IK, Multi-Bone FABRIK & Foot-Pin Constraints (supports live object/socket tracking + animated weight!)
         for ik in &self.ik_chains {
-            let anim_tgt = clip.and_then(|c| {
-                let key = format!("{}:ik:{}", self.id, ik.id);
-                c.sample_target(&key, "pos", t)
-            });
-            apply_ik_constraint(self, &topo, &mut fk_cache, &mut world_pose, ik, anim_tgt, clip, t);
+            let ik_key = format!("{}:ik:{}", self.id, ik.id);
+            let anim_tgt = resolved_ik_targets
+                .get(&ik.id)
+                .map(|v| v.to_arr())
+                .or_else(|| clip.and_then(|c| c.sample_target(&ik_key, "pos", t)));
+            let anim_w = clip.and_then(|c| c.sample_target(&ik_key, "weight", t)).map(|v| v[0].clamp(0.0, 1.0));
+            apply_ik_constraint(self, &topo, &mut fk_cache, &mut world_pose, ik, anim_tgt, anim_w, clip, t);
         }
 
         // 3. Cyclic Hierarchical Spring-Bone Secondary Physics (loop-seamless, chain-cascading follow-through!)

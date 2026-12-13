@@ -589,16 +589,18 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                             let g_v = ndv / (ndv * (1.0 - k_g) + k_g);
                                             let g_l = ndl / (ndl * (1.0 - k_g) + k_g);
                                             let g_smith = g_v * g_l;
-                                            let spec_geom = ((d_ggx * g_smith) / (4.0 * ndv * ndl).max(1e-4)).min(32.0);
+                                            let spec_cap = if bounce >= 1 { 8.0 } else { 18.0 };
+                                            let spec_geom = ((d_ggx * g_smith) / (4.0 * ndv * ndl).max(1e-4)).min(spec_cap);
                                             let f5 = (1.0 - hdv).powi(5);
                                             let f_die = (0.04 + 0.96 * f5 + mat.iridescence * (0.14 + 0.24 * f5)).min(1.0);
-                                            // True GGX Clearcoat lobe (sharp molded ABS / automotive lacquer highlight)
+                                            // True GGX Clearcoat lobe (sharp molded ABS / automotive lacquer highlight, firefly-clamped)
                                             let cc_spec = if mat.clearcoat > 0.01 {
-                                                let acc2 = 0.002025f32; // alpha_cc = 0.045
+                                                let acc2 = 0.0025f32;
                                                 let cd = ndh * ndh * (acc2 - 1.0) + 1.0;
                                                 let d_cc = acc2 / (PI * cd * cd).max(1e-7);
                                                 let f_cc = 0.04 + 0.96 * f5;
-                                                ((d_cc * f_cc) / (4.0 * ndv * ndl).max(0.02)).min(28.0) * mat.clearcoat * 0.85
+                                                let cc_cap = if bounce >= 1 { 6.0 } else { 12.0 };
+                                                ((d_cc * f_cc) / (4.0 * ndv * ndl).max(0.025)).min(cc_cap) * mat.clearcoat * 0.85
                                             } else { 0.0 };
                                             let irid_h = if mat.iridescence > 0.001 {
                                                 eval_iridescence_rgb(hdv, mat.iridescence)

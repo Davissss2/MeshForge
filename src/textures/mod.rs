@@ -1,4 +1,5 @@
 mod anime_face;
+mod graph;
 mod img_tex;
 mod nebula;
 mod noise;
@@ -106,7 +107,10 @@ impl TextureRecipe {
 
         // Detect 1-line Layered Smart-Material syntax: `base+overlay@mask[:lo..hi][,params...]` or `...:#c1,#c2,...`
         let head_probe = trimmed.split(',').next().unwrap_or(trimmed);
-        if head_probe.contains('+') && head_probe.contains('@') {
+        let is_graph_prefix = trimmed.starts_with("graph:")
+            || trimmed.starts_with("shader:")
+            || trimmed.starts_with("layers:");
+        if !is_graph_prefix && head_probe.contains('+') && head_probe.contains('@') {
             let (kind_raw, rest_opt) = if let Some((first_seg, comma_tail)) = trimmed.split_once(',') {
                 if let Some((k_before_c, c_tail)) = first_seg.split_once(":#") {
                     (k_before_c, Some(format!("#{},{}", c_tail, comma_tail)))
@@ -163,6 +167,13 @@ impl TextureRecipe {
         };
         if !kind_part.is_empty() {
             r.kind = kind_part.to_lowercase();
+        }
+        if r.kind == "graph" || r.kind == "shader" || r.kind == "layers" {
+            r.kind = "graph".into();
+            if let Some(params) = rest {
+                r.data = params.trim().to_string();
+            }
+            return r;
         }
         if r.kind == "anime_face" || r.kind == "anime_eye" {
             r.kind = "anime_face".into();
@@ -254,6 +265,9 @@ impl TextureRecipe {
         if self.kind == "anime_face" {
             return format!("anime_face:{}", self.data);
         }
+        if self.kind == "graph" {
+            return format!("graph:{}", self.data);
+        }
         let mut out = format!("{}:{},{}", self.kind, self.c1, self.c2);
         if !self.data.is_empty() && !self.kind.contains('+') {
             out.push(',');
@@ -278,8 +292,8 @@ impl TextureRecipe {
     }
 
     pub fn cache_key(&self) -> String {
-        if self.kind == "px" || self.kind == "img" || self.kind == "anime_face" {
-            return format!("{}|{}|{:.3}|{}", self.kind, self.data, self.bump, self.nearest);
+        if self.kind == "px" || self.kind == "img" || self.kind == "anime_face" || self.kind == "graph" {
+            return format!("{}|{}|{:.3}|{}|{}", self.kind, self.data, self.bump, self.res, self.nearest);
         }
         format!(
             "{}|{}|{}|{}|{:.3}|{:.3}|{}|{}|{}",
@@ -473,6 +487,9 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     }
     if recipe.kind == "anime_face" {
         return normalize_roughness_r8(anime_face::generate_anime_face_maps(&recipe.data, recipe.res));
+    }
+    if recipe.kind == "graph" {
+        return normalize_roughness_r8(graph::generate_graph_maps(recipe));
     }
     let size = recipe.res.clamp(16, 2048) as usize;
     let c1 = hex_to_rgb(&recipe.c1);

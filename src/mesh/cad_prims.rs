@@ -145,6 +145,7 @@ pub fn make_arc_tube(rx: f32, ry: f32, start_deg: f32, end_deg: f32, tube_r: f32
             }
         }
     }
+    super::ensure_outward_winding(&mut m);
     m
 }
 

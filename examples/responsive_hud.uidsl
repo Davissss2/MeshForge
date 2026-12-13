@@ -1,0 +1,41 @@
+# Responsive Auto-Layout Game HUD — Zero Hardcoded Pixel `rect=` Coordinates
+# Try customizing live from CLI with zero edits:
+#   meshforge ui-dsl -i examples/responsive_hud.uidsl -o hud.png --audit
+#   meshforge ui-dsl -i examples/responsive_hud.uidsl --var accent=#f43f5e --var title="CRIMSON RAID" -o hud_red.png --audit
+
+ui 1280x720 mode=hud
+
+token? $bg_top #121826
+token? $bg_bot #090d16
+token? $accent #38bdf8
+token? $hp_col #22c55e
+token? $warn_col #f59e0b
+token? $fg #f8fafc
+token? $title "VANGUARD UNIT"
+
+# Top-Left: Player Status Card (pure anchor + vstack + hstack auto-layout)
+vstack player_card anchor=tl off=24,24 size=396,136 pad=14 gap=8 bg=$bg_top,$bg_bot border=$accent stroke=2 rad=12 role=backdrop {
+  hstack title_row h=28 gap=10 {
+    badge lv_badge "LV. 42" w=76 bg=#0f172a,#020617 border=$accent stroke=2 fg=#f8fafc font=black font_px=12 rad=6
+    text unit_name $title flex=1 fg=$fg font=black font_px=16 align=left
+  }
+  bar hp_bar "HP  8,800 / 10,000" h=24 val=0.88 bg=#0b1f16 border=$hp_col stroke=1 accent=$hp_col fg=#ffffff font=bold font_px=11 rad=6
+  bar energy_bar "ENERGY  74%" h=22 val=0.74 bg=#081b29 border=$accent stroke=1 accent=$accent fg=#ffffff font=bold font_px=11 rad=6
+}
+
+# Top-Right: Objective Banner (pure anchor + vstack)
+vstack objective_card anchor=tr off=-24,24 size=340,104 pad=14 gap=8 bg=$bg_top,$bg_bot border=$warn_col stroke=2 rad=12 role=backdrop {
+  hstack obj_head h=24 gap=8 {
+    badge phase_tag "PHASE II" w=86 bg=$warn_col,#b45309 fg=#1c0d02 font=black font_px=11 rad=5
+    text obj_title "CORE REACTOR" flex=1 fg=$fg font=black font_px=14 align=left
+  }
+  bar boss_hp "SHIELD  62%" h=24 val=0.62 bg=#231607 border=$warn_col stroke=1 accent=$warn_col fg=#ffffff font=bold font_px=11 rad=6
+}
+
+# Bottom-Center: 4-Slot Action Hotbar (pure anchor + hstack)
+hstack skill_bar anchor=bc off=0,-24 size=560,96 pad=10 gap=10 bg=$bg_top,$bg_bot border=#334155 stroke=2 rad=14 role=backdrop {
+  btn sk_q "[Q] SLASH" flex=1 bg=#1e293b,#0f172a border=$accent stroke=2 fg=$fg font=bold font_px=13 rad=8
+  btn sk_e "[E] BLINK" flex=1 bg=#1e293b,#0f172a border=#475569 stroke=2 fg=$fg font=bold font_px=13 rad=8
+  btn sk_r "[R] SHIELD" flex=1 bg=#1e293b,#0f172a border=#475569 stroke=2 fg=$fg font=bold font_px=13 rad=8
+  btn sk_f "[F] OVERDRIVE" flex=1 bg=#0c4a6e,#082f49 border=$accent stroke=2 fg=#e0f2fe font=black font_px=13 rad=8
+}

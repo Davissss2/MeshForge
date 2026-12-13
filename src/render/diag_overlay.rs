@@ -120,10 +120,15 @@ pub(super) fn draw_skeleton_overlay_rgba(
     };
     let vp = proj.mul(view);
     let t = engine.state.timeline.time;
-    let clip = engine.active_clip();
+    let has_springs = engine.state.rigs.values().any(|r| !r.springs.is_empty());
+    let nla_clip = engine.synthesize_nla_clip_at(t, has_springs);
+    let clip = nla_clip.as_ref().or_else(|| engine.active_clip());
+    let obj_map: std::collections::HashMap<&str, &crate::scene::SceneObject> =
+        engine.state.objects.iter().map(|o| (o.id.as_str(), o)).collect();
+    let (rig_world_poses, _) = engine.solve_all_rigs_at(t, clip, &obj_map);
 
-    for rig in engine.state.rigs.values() {
-        let (world_pose, _, _) = rig.compute_pose_matrices(clip, t);
+    for (rid, rig) in &engine.state.rigs {
+        let Some(world_pose) = rig_world_poses.get(rid.as_str()) else { continue; };
         let mut com_sum = Vec3::ZERO;
         let mut com_w = 0.0f32;
         for (bi, b) in rig.bones.iter().enumerate() {
@@ -152,12 +157,18 @@ pub(super) fn draw_skeleton_overlay_rgba(
             com_w += mw;
         }
 
-        // IK targets (red crosshairs)
+        // IK targets (red crosshairs — supports both static/keyed IK and live dynamic `ik_track` targets!)
         for ik in &rig.ik_chains {
-            let ik_key = format!("{}:ik:{}", rig.id, ik.id);
-            let pos = clip
-                .and_then(|c| c.sample_target(&ik_key, "pos", t))
-                .unwrap_or(ik.target);
+            let pos = if let Some(ref tref) = ik.target_ref {
+                engine
+                    .resolve_anchor_world_pos_at(tref, t)
+                    .map(|p| (p + Vec3::from_arr(ik.target_offset)).to_arr())
+                    .unwrap_or(ik.target)
+            } else {
+                let ik_key = format!("{}:ik:{}", rig.id, ik.id);
+                clip.and_then(|c| c.sample_target(&ik_key, "pos", t))
+                    .unwrap_or(ik.target)
+            };
             if let Some((ix, iy)) = project_pt(vp, Vec3::from_arr(pos), wf, hf) {
                 draw_cross(rgba, w, h, ix, iy, 7, [255, 50, 80]);
             }

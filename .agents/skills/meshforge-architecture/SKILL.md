@@ -1,7 +1,7 @@
 ---
 name: meshforge-architecture
 description: >-
-  Complete codebase architecture map and modification runbooks for MeshForge (Rust 3D engine,
+  [MESHFORGE · Rust Engine Codebase] Complete codebase architecture map and modification runbooks for MeshForge (Rust 3D engine,
   SDF Surface Nets, Catmull-Rom lofting, BSP CSG, procedural PBR textures, caches, and WebGL2 UI).
   Use when adding primitives, modifiers, textures, scene commands, or refactoring Rust modules.
 ---
@@ -13,10 +13,10 @@ description: >-
 | Module / Path | Responsibility | Key Types / Entry Points |
 | :--- | :--- | :--- |
 | `src/math.rs` | Zero-dep 3D math (column-major OpenGL/glTF) | `Vec2`, `Vec3`, `Mat4` (`from_trs`, `normal_matrix`, `transform_normal_with`) |
-| `src/mesh/` (`mod`, `io`, `csg`, `primitives`, `shapes`, `vfx_geo`, `modifiers`) | Procedural geometry, modifiers, BSP CSG, OBJ/GLB import | `Mesh`, `create_primitive`, `apply_modifiers`, `csg_boolean`, `subdivide_smooth_ex`, `Mesh::from_obj` |
+| `src/mesh/` (`mod`, `io`, `csg`, `primitives`, `shapes`, `curved_prims`, `organic_sheets`, `organic_coat`, `vfx_geo`, `modifiers`) | Procedural geometry, modifiers, f64 CSG, organic sheets/coat, OBJ/GLB import | `Mesh`, `create_primitive`, `apply_modifiers`, `csg_boolean`, `subdivide_smooth_ex`, `Mesh::from_obj` |
 | `src/sdf.rs` | Parallel SDF organic sculpting + Surface Nets (AABB pruning, flat cell index) | `SdfShape`, `SdfOp`, `parse_sdf_recipe`, `build_sdf_mesh` |
-| `src/textures/` (`mod`, `noise`, `patterns`, `pixel_png`) | 18 tileable PBR textures + `px:` pixel-art + LUT CRC32 + streaming PNG + byte-budgeted LRU | `TextureRecipe`, `TextureMaps`, `generate_texture_maps`, `get_cached_texture_png`, `crc32`, `encode_png` |
-| `src/scene/` (`mod`, `types`, `cmds_geo`, `cmds_scene`, `cmds_rig`, `cmds_ai`, `cmds_ai_anim`, `cmds_query`, `eval`) | Scene graph, Micro-DSL parser/serializer, BVH/lipsync/space-switch/drivers, programmatic spatial query & dry-run linter, caches | `SceneEngine`, `SceneState`, `SpaceSwitchKey`, `MorphDriverDef`, `spatial_query_json`, `lint_dsl_json`, `AI_COMPACT_SPEC` |
+| `src/textures/` (`mod`, `graph`, `noise`, `patterns`, `nebula`, `pixel_png`) | Composable `tex=graph:` shader graphs + 23 tileable PBR textures + `px:` pixel-art + LUT CRC32 + byte-budgeted LRU | `TextureRecipe`, `TextureMaps`, `generate_texture_maps`, `get_cached_texture_png`, `crc32`, `encode_png` |
+| `src/scene/` (`mod`, `types`, `include`, `dsl_macro`, `cmds_*`, `eval`) | Scene graph, recursive `include`/`param` preprocessor, Micro-DSL parser/serializer, BVH/lipsync/space-switch/drivers, programmatic spatial query & dry-run linter, caches | `SceneEngine`, `SceneState`, `resolve_includes`, `spatial_query_json`, `lint_dsl_json`, `AI_COMPACT_SPEC` |
 | `src/presets/` (`mod`, `classic`, `game`, `showcase`, `food_icons`, `armory_a`, `armory_b`, `armory_c`) | 56 parametric 3D presets (incl. `roblox_r6`, `roblox_r15`, 6 cartoon food icons, 18 pixel-art armory weapons `#33`..`#390`) | `list_presets`, `get_preset_dsl` |
 | `src/rig/` (`mod`, `archetypes`, `ik`, `voxel_skin`), `src/anim/` (`mod`, `presets`, `ops`, `nla`, `physics`, `bvh`, `lipsync`), `src/particles.rs`, `src/lod.rs` | Skeletons/DQS/FABRIK/springs/voxel-heat skinning, SLERP/NLA/COM physics, native `.bvh` mocap import, ARKit15 text lip-sync, particles, LOD & ZIP | `RigDef`, `solve_two_bone_ik_pole`, `parse_bvh`, `import_bvh_to_clip`, `generate_lipsync_keys`, `decimate_to_budget` |
 | `src/vfx/` (`mod`, `noise`, `eval`, `templates`, `fluid`) | Precompiled layered VFX compositor, 2D Stable Fluids sim + parallel radial-alpha flipbook atlas | `VfxStack`, `evaluate_vfx_frame`, `render_vfx_flipbook_maps`, `render_fluid_flipbook_maps` |
@@ -27,8 +27,8 @@ description: >-
 | `src/ui_maker/` (`mod`, `types`, `templates`, `food_store_tpl`, `draw`, `draw_widgets`, `dsl`, `audit`, `roblox_script`, `roblox_runtime`, `engine_export`, `export_web`) | Figma-style Game UI composer (8 themes, 9 templates incl. `food_store`, 18 widgets, UI Micro-DSL, WCAG audit, `--assets`/`decal:` Roblox compiler) | `UiGridSpec`, `UiTheme`, `get_ui_template`, `render_ui_grid_png`, `export_roblox_luau_with_assets` |
 | `src/server.rs`, `src/server/ui_routes.rs` | Hardened loopback HTTP/1.1 + dedicated SSE broadcaster + UI/Anim/VFX/Model Roblox Live Bridge routes | `run_server`, `try_handle_ui_route` |
 | `src/mcp.rs`, `src/mcp_ui.rs` | MCP stdio JSON-RPC 2.0 server (28 tools incl. `roblox_ui_export`, `roblox_anim_export`, `roblox_vfx_export`, `roblox_model_export`) + strict `--live` proxy | `run_mcp_stdio`, `handle_rpc_line` |
-| `src/main.rs`, `src/tests.rs` | CLI dispatcher + 30 unit & integration tests | `main`, `export_by_ext` |
-| `ui/index.html`, `ui/css/{base,panels,uimaker}.css`, `ui/js/*.js` | Embedded modular WebGL2 Studio + interactive Figma-style UI Maker | `math`, `shaders`, `viewport`, `render`, `interact`, `panels`, `events`, `dopesheet`, `uimaker_canvas`, `uimaker_chrome`, `uimaker` |
+| `src/cli_dx.rs`, `src/main.rs`, `src/tests.rs` | Open-source DX commands (`init`, `doctor`, `mcp-config`, `--version`, typo suggestions), headless CLI dispatcher & 57 unit/integration tests | `main`, `run_init`, `run_doctor`, `run_mcp_config`, `export_by_ext` |
+| `ui/index.html`, `ui/css/*.css`, `ui/js/*.js` | Optional embedded WebGL2 Studio (compiled ONLY with `--features web-ui`; never used by headless AI workflows) | `math`, `shaders`, `viewport`, `render`, `interact` |
 
 ## Caching & Concurrency Architecture
 - **Mesh LRU cache** (`SceneEngine::mesh_cache`): `Arc<Mutex<MeshLruCache>>` (cap 256, evicts oldest 64) keyed by exact `(kind, params, mods)`.
@@ -39,20 +39,28 @@ description: >-
 
 ## Checklists for Common Changes
 
+> **Mandatory Generality Gate**: Before adding ANY new Rust primitive, modifier, texture pattern, or environment, apply the **2-Layer Composable Rule** (see `.agents/rules/meshforge-core.md`): prefer extending a universal parametric primitive (`env` sky params, `tex=graph:` layers, `coat:` surface scatter, SDF/loft/CSG/PBR optics) rather than hardcoding a single-theme Rust function. Named themes should be thin editable presets on top of Layer 1.
+
 ### Add a New 3D Primitive
 1. Implement generator returning `Mesh` in `src/mesh/primitives.rs` or `src/mesh/shapes.rs` (ensure outward CCW normals + valid UVs; separate flat cap vertices from bevel rings to prevent radial star-pinching).
 2. Add match arm in `create_primitive()` (`src/mesh/mod.rs`).
 3. Add command keyword in `SceneEngine::exec_one()` (`src/scene/mod.rs`) and update `AI_COMPACT_SPEC` (`src/scene/eval.rs`).
 4. Add `<option>` in `ui/index.html` (`#addPrimSelect`) and default command in `ui/js/events.js` if it needs special params.
 
-### Add a New Non-Destructive Modifier
-1. Add match arm in `apply_modifiers()` (`src/mesh/modifiers.rs`). Always recompute normals (`compute_smooth_normals` or `make_flat`) after vertex deformation.
-2. Document syntax in `AI_COMPACT_SPEC` (`src/scene/eval.rs`).
-3. Add quick-add button `data-mod="..."` in `ui/index.html` (`#tab-mod`).
+### Add a New Non-Destructive Modifier / Surface Coat
+1. First check if the effect is already expressible via the unified parametric `coat:` modifier (`src/mesh/organic_coat.rs`: `shape=strand|tuft|clump|spike|scale|crystal`, `n`, `len`, `w`, `droop`, `curl`, `ny`, `c1`, `c2`, `cluster`, `seed`). If a new generic geometry shape or deformation is genuinely needed, extend the universal primitive instead of creating a themed `*_coat`.
+2. Add match arm in `apply_modifiers()` (`src/mesh/modifiers.rs`). Always recompute normals (`compute_smooth_normals` or `make_flat`) after vertex deformation.
+3. Document syntax in `AI_COMPACT_SPEC` (`src/scene/eval.rs`).
+4. Add quick-add button `data-mod="..."` in `ui/index.html` (`#tab-mod`).
 
-### Add a New Procedural PBR Texture Pattern
-1. Add pattern arm returning `(t, height, rough)` in `generate_texture_maps_uncached()` (`src/textures/patterns.rs`). Keep spatial frequencies <= `scale * 4` so 256px textures do not alias into static.
-2. Add pattern name to `AI_COMPACT_SPEC` (`src/scene/eval.rs`) and `<select id="texKind">` in `ui/index.html`.
+### Add a New Procedural PBR Texture / Material
+1. First compose it in DSL via **`tex=graph:<layer1>|<layer2>|...`** (`src/textures/graph.rs`) or smart layers (`base+overlay@mask:lo..hi`) — zero Rust edits required!
+2. Only add a new Rust generator in `src/textures/graph.rs` or `src/textures/patterns.rs` if a reusable mathematical basis (e.g. a new noise/cellular/wave/star primitive) is missing. Keep spatial frequencies <= `scale * 4` so 256px textures do not alias into static.
+3. Document any new generator/preset in `AI_COMPACT_SPEC` (`src/scene/eval.rs`).
+
+### Add a New Sky / Environment Look
+1. First compose it in DSL via parametric `env [base] zenith=#.. horizon=#.. ground=#.. sun=dx,dy,dz sun_c=#.. sun_i=.. sun_size=.. stars=.. nebula=.. neb_c1=#.. neb_c2=#.. clouds=.. cloud_h=.. cloud_rim=#.. moon=.. moon_dir=.. key_c=#.. rim_c=#.. void=1` (`src/render/env.rs` + `src/render/sky_cosmos.rs` + `src/pathtrace/mod.rs`).
+2. Never hardcode a new theme-specific sky file in Rust; extend the universal parametric sky channels if a real atmospheric/optical layer is missing.
 
 ### Important Implementation Details
 - **Embedded Modular UI**: `ui/index.html`, `ui/css/*.css`, and `ui/js/*.js` are compiled into the binary via `include_str!` in `src/server.rs` and `src/server/ui_routes.rs`. Rebuilding `cargo build --release` is required after editing `ui/*`.

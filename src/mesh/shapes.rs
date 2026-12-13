@@ -436,21 +436,124 @@ pub(super) fn make_terrain(w: f32, d: f32, amp: f32, scale: f32, seg: u32, seed:
     m
 }
 
-pub(super) fn make_gear(teeth: u32, radius: f32, height: f32) -> Mesh {
-    let n = teeth.clamp(4, 48);
-    let inner = radius * 0.78;
+pub(super) fn make_gear_from_params(params: &[String]) -> Mesh {
+    let mut pos_vals: Vec<f32> = Vec::new();
+    let mut teeth_opt: Option<u32> = None;
+    let mut r_opt: Option<f32> = None;
+    let mut h_opt: Option<f32> = None;
+    let mut bore_opt: Option<f32> = None;
+    let mut spokes_opt: Option<u32> = None;
+    let mut bevel_opt: Option<f32> = None;
+
+    for tok in params {
+        if let Some((k, v)) = tok.split_once('=') {
+            match k.to_ascii_lowercase().as_str() {
+                "teeth" | "t" | "n" => teeth_opt = v.parse::<u32>().ok(),
+                "r" | "rad" | "radius" => r_opt = v.parse::<f32>().ok(),
+                "h" | "thick" | "thickness" | "depth" | "d" => h_opt = v.parse::<f32>().ok(),
+                "bore" | "hole" | "inner" | "ri" => bore_opt = v.parse::<f32>().ok(),
+                "spokes" | "spoke" => spokes_opt = v.parse::<u32>().ok(),
+                "bevel" | "bev" => bevel_opt = v.parse::<f32>().ok(),
+                _ => {}
+            }
+        } else {
+            for part in tok.split(',') {
+                if let Ok(v) = part.trim().parse::<f32>() {
+                    pos_vals.push(v);
+                }
+            }
+        }
+    }
+
+    let teeth = teeth_opt
+        .unwrap_or_else(|| pos_vals.first().copied().unwrap_or(12.0).round().max(4.0) as u32)
+        .clamp(4, 64);
+    let radius = r_opt
+        .unwrap_or_else(|| pos_vals.get(1).copied().unwrap_or(0.8))
+        .max(0.01);
+    let height = h_opt
+        .unwrap_or_else(|| pos_vals.get(2).copied().unwrap_or(0.25))
+        .max(0.004);
+    let bore = bore_opt
+        .unwrap_or_else(|| pos_vals.get(3).copied().unwrap_or(0.0))
+        .clamp(0.0, radius * 0.65);
+    let spokes = spokes_opt
+        .unwrap_or_else(|| pos_vals.get(4).copied().unwrap_or(0.0).round().max(0.0) as u32)
+        .min(12);
+    let bevel = bevel_opt.unwrap_or(0.0).clamp(0.0, height * 0.35);
+
+    make_gear_ex(teeth, radius, height, bore, spokes, bevel)
+}
+
+pub(super) fn make_gear_ex(teeth: u32, radius: f32, height: f32, bore: f32, spokes: u32, bevel: f32) -> Mesh {
+    let n = teeth.clamp(4, 64);
+    let inner = radius * 0.79;
     let mut pts = Vec::with_capacity((n * 4) as usize);
     for i in 0..n {
         let a0 = (i as f32 / n as f32) * TAU;
-        let a1 = ((i as f32 + 0.25) / n as f32) * TAU;
-        let a2 = ((i as f32 + 0.45) / n as f32) * TAU;
-        let a3 = ((i as f32 + 0.75) / n as f32) * TAU;
+        let a1 = ((i as f32 + 0.22) / n as f32) * TAU;
+        let a2 = ((i as f32 + 0.48) / n as f32) * TAU;
+        let a3 = ((i as f32 + 0.72) / n as f32) * TAU;
         pts.push(Vec2::new(a0.cos() * inner, a0.sin() * inner));
         pts.push(Vec2::new(a1.cos() * radius, a1.sin() * radius));
         pts.push(Vec2::new(a2.cos() * radius, a2.sin() * radius));
         pts.push(Vec2::new(a3.cos() * inner, a3.sin() * inner));
     }
-    make_extrude(&pts, height)
+
+    let mut holes: Vec<Vec<Vec2>> = Vec::new();
+    let hub_r = if spokes > 0 {
+        (bore * 1.55).max(radius * 0.28).min(inner * 0.55)
+    } else {
+        bore
+    };
+    let rim_in_r = (inner * 0.78).max(hub_r + radius * 0.08);
+
+    if bore > 0.002 {
+        let bseg = 24usize;
+        let mut hole = Vec::with_capacity(bseg);
+        for i in 0..bseg {
+            let a = (i as f32 / bseg as f32) * TAU;
+            hole.push(Vec2::new(a.cos() * bore, a.sin() * bore));
+        }
+        holes.push(hole);
+    }
+
+    if spokes >= 2 && rim_in_r > hub_r + radius * 0.06 {
+        let s_n = spokes as usize;
+        let step = TAU / s_n as f32;
+        let half_spoke = (step * 0.16).min(0.28);
+        let arc_steps = 5usize;
+        for si in 0..s_n {
+            let a_start = si as f32 * step + half_spoke;
+            let a_end = (si + 1) as f32 * step - half_spoke;
+            if a_end <= a_start + 0.08 {
+                continue;
+            }
+            let mut win = Vec::with_capacity((arc_steps + 1) * 2);
+            for k in 0..=arc_steps {
+                let a = a_start + (a_end - a_start) * (k as f32 / arc_steps as f32);
+                win.push(Vec2::new(a.cos() * rim_in_r, a.sin() * rim_in_r));
+            }
+            for k in (0..=arc_steps).rev() {
+                let a = a_start + (a_end - a_start) * (k as f32 / arc_steps as f32);
+                win.push(Vec2::new(a.cos() * hub_r, a.sin() * hub_r));
+            }
+            holes.push(win);
+        }
+    }
+
+    let mut m = if holes.is_empty() {
+        make_extrude(&pts, height)
+    } else {
+        super::cad_prims::make_extrude2d_holes(&pts, &holes, height)
+    };
+    if bevel > 0.0005 {
+        super::bevel::bevel_mesh_edges(&mut m, bevel, 35.0);
+        super::bevel::compute_weighted_normals(&mut m, 22.0);
+    } else {
+        super::bevel::compute_weighted_normals(&mut m, 40.0);
+    }
+    m
 }
 
 pub(super) fn make_arch(w: f32, h: f32, d: f32, thick: f32) -> Mesh {

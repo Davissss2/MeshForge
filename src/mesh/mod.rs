@@ -3,6 +3,7 @@ mod bevel;
 pub mod bvh_bake;
 pub mod cad_prims;
 pub mod csg_f64;
+pub mod curved_prims;
 mod generators_aaa;
 pub mod hard_surface;
 pub mod invariants;
@@ -11,6 +12,7 @@ mod lego_forge;
 mod modifiers;
 pub mod morph_pack;
 pub mod organic_coat;
+mod organic_sheets;
 pub mod poly_ops;
 mod primitives;
 mod roblox_vfx_geo;
@@ -21,6 +23,7 @@ mod vcolor;
 mod vfx_aaa_geo;
 mod vfx_black_flash;
 mod vfx_geo;
+mod vfx_sigil;
 mod vfx_vox_geo;
 pub mod vhacd;
 mod voxel_forge;
@@ -37,7 +40,7 @@ pub use invariants::{
     select_triangles, MeshInvariants, SectionReport,
 };
 #[allow(unused_imports)]
-pub use organic_coat::{apply_fur_coat, apply_moss_coat};
+pub use organic_coat::{apply_fur_coat, apply_moss_coat, apply_surface_coat, parse_coat_params, CoatParams, CoatShape};
 #[allow(unused_imports)]
 pub use poly_ops::{bisect_mesh, crease_subdiv, extrude_faces, inset_faces, shell_mesh};
 #[allow(unused_imports)]

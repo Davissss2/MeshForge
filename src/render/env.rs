@@ -357,11 +357,26 @@ pub(crate) fn load_hdri_cached(path: &str) -> Option<Arc<HdriMap>> {
     Some(map)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ParametricSky {
+    pub(super) enabled: bool,
+    pub(super) stars: f32,
+    pub(super) nebula: f32,
+    pub(super) nebula_c1: [f32; 3],
+    pub(super) nebula_c2: [f32; 3],
+    pub(super) clouds: f32,
+    pub(super) cloud_height: f32,
+    pub(super) cloud_rim: [f32; 3],
+    pub(super) sun_intensity: f32,
+    pub(super) sun_color: [f32; 3],
+    pub(super) moon_intensity: f32,
+}
+
 #[derive(Clone)]
 pub(super) struct RenderEnv {
-    low: [f32; 3],
-    mid: [f32; 3],
-    high: [f32; 3],
+    pub(super) low: [f32; 3],
+    pub(super) mid: [f32; 3],
+    pub(super) high: [f32; 3],
     key_col: [f32; 3],
     rim_col: [f32; 3],
     strip_col: [f32; 3],
@@ -378,10 +393,122 @@ pub(super) struct RenderEnv {
     pub(super) sky_clouds: bool,
     pub(super) sky_cosmos: bool,
     pub(super) sun_dir: Vec3,
+    pub(super) sky: ParametricSky,
+    pub(super) softbox: f32,
+    pub(super) cyclorama: bool,
     pub(super) hdri: Option<Arc<HdriMap>>,
 }
 
 impl RenderEnv {
+    pub(super) fn from_scene(env: &str, def: &crate::scene::EnvDef) -> Self {
+        let mut s = Self::from_name(env);
+        let hex_lin = |h: &str| srgb_to_lin(crate::textures::hex_to_rgb_f32(h));
+        if let Some(ref h) = def.zenith {
+            s.high = hex_lin(h);
+            s.is_white = false;
+        }
+        if let Some(ref h) = def.horizon {
+            s.mid = hex_lin(h);
+            s.is_white = false;
+        }
+        if let Some(ref h) = def.ground {
+            s.low = hex_lin(h);
+            s.floor_base = s.low;
+            s.is_white = false;
+        }
+        if let Some(sd) = def.sun_dir {
+            let v = Vec3::from_arr(sd);
+            if v.len() > 1e-4 {
+                s.sun_dir = v.norm();
+                s.key_panel_dir = s.sun_dir;
+            }
+        }
+        if let Some(ref h) = def.sun_color {
+            let c = hex_lin(h);
+            let peak = c[0].max(c[1]).max(c[2]).max(1e-4);
+            s.sky.sun_color = [c[0] / peak, c[1] / peak, c[2] / peak];
+            if def.key_color.is_none() {
+                s.key_col = [s.sky.sun_color[0] * 2.4, s.sky.sun_color[1] * 2.4, s.sky.sun_color[2] * 2.4];
+            }
+        }
+        if let Some(si) = def.sun_intensity {
+            s.sky.sun_intensity = si.clamp(0.0, 6.0);
+            if si > 0.001 { s.sky.enabled = true; }
+        }
+        if let Some(st) = def.stars {
+            s.sky.stars = st.clamp(0.0, 2.5);
+            if st > 0.001 { s.sky.enabled = true; }
+        }
+        if let Some(nb) = def.nebula {
+            s.sky.nebula = nb.clamp(0.0, 2.5);
+            if nb > 0.001 { s.sky.enabled = true; }
+        }
+        if let Some(ref h) = def.nebula_c1 {
+            let c = hex_lin(h);
+            let peak = c[0].max(c[1]).max(c[2]).max(1e-4);
+            s.sky.nebula_c1 = [c[0] / peak * 1.25, c[1] / peak * 1.25, c[2] / peak * 1.25];
+            if def.nebula.is_none() && s.sky.nebula <= 0.0 {
+                s.sky.nebula = 1.0;
+                s.sky.enabled = true;
+            }
+        }
+        if let Some(ref h) = def.nebula_c2 {
+            let c = hex_lin(h);
+            let peak = c[0].max(c[1]).max(c[2]).max(1e-4);
+            s.sky.nebula_c2 = [c[0] / peak * 1.15, c[1] / peak * 1.15, c[2] / peak * 1.15];
+            if def.nebula.is_none() && s.sky.nebula <= 0.0 {
+                s.sky.nebula = 1.0;
+                s.sky.enabled = true;
+            }
+        }
+        if let Some(cl) = def.clouds {
+            s.sky.clouds = cl.clamp(0.0, 2.5);
+            if cl > 0.001 { s.sky.enabled = true; }
+        }
+        if let Some(ch) = def.cloud_height {
+            s.sky.cloud_height = ch.clamp(0.01, 0.8);
+        }
+        if let Some(ref h) = def.cloud_rim {
+            let c = hex_lin(h);
+            let peak = c[0].max(c[1]).max(c[2]).max(1e-4);
+            s.sky.cloud_rim = [c[0] / peak * 1.15, c[1] / peak * 1.15, c[2] / peak * 1.15];
+        }
+        if let Some(m) = def.moon {
+            s.sky.moon_intensity = m.clamp(0.0, 2.5);
+            s.has_moon = m > 0.001;
+        }
+        if let Some(md) = def.moon_dir {
+            let v = Vec3::from_arr(md);
+            if v.len() > 1e-4 {
+                s.moon_dir = v.norm();
+            }
+        }
+        if let Some(ref h) = def.key_color {
+            let c = hex_lin(h);
+            s.key_col = [c[0] * 2.8, c[1] * 2.8, c[2] * 2.8];
+        }
+        if let Some(ref h) = def.rim_color {
+            let c = hex_lin(h);
+            s.rim_col = [c[0] * 2.4, c[1] * 2.4, c[2] * 2.4];
+        }
+        if let Some(vf) = def.void_floor {
+            s.is_void = vf;
+        }
+        if let Some(sb) = def.softbox {
+            s.softbox = sb.clamp(0.0, 2.5);
+        }
+        if let Some(cyc) = def.cyclorama {
+            s.cyclorama = cyc;
+            if cyc && def.void_floor.is_none() {
+                s.is_void = false;
+            }
+        }
+        if s.sky.enabled {
+            s.sky_cosmos = true;
+        }
+        s
+    }
+
     pub(super) fn from_name(env: &str) -> Self {
         let mut key_panel_dir = Vec3::new(0.58, 0.68, 0.45).norm();
         let mut rim_panel_dir = Vec3::new(-0.72, 0.44, -0.52).norm();
@@ -390,7 +517,7 @@ impl RenderEnv {
         let is_night_moon = matches!(raw_clean, "night_moon" | "moon_night" | "moon");
         let is_cosmos = matches!(raw_clean, "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos");
         let moon_dir = Vec3::new(0.64, 0.31, -0.70).norm();
-        let sun_dir = Vec3::new(0.36, 0.018, -0.93).norm();
+        let sun_dir = Vec3::new(0.34, 0.004, -0.94).norm();
         if is_night_moon {
             key_panel_dir = moon_dir;
             rim_panel_dir = Vec3::new(-0.76, -0.18, 0.62).norm();
@@ -404,16 +531,31 @@ impl RenderEnv {
             let hi = [(lin[0] * 1.25).min(1.0), (lin[1] * 1.25).min(1.0), (lin[2] * 1.25).min(1.0)];
             let fl = [(lin[0] * 1.6 + 0.005).min(1.0), (lin[1] * 1.6 + 0.006).min(1.0), (lin[2] * 1.6 + 0.009).min(1.0)];
             let dark_hex = (lin[0] + lin[1] + lin[2]) < 0.015;
+            let default_sky = ParametricSky {
+                enabled: false,
+                stars: 0.0,
+                nebula: 0.0,
+                nebula_c1: [0.76, 0.28, 1.28],
+                nebula_c2: [0.18, 0.44, 1.15],
+                clouds: 0.0,
+                cloud_height: 0.045,
+                cloud_rim: [1.15, 0.66, 0.34],
+                sun_intensity: 0.0,
+                sun_color: [1.15, 0.80, 0.50],
+                moon_intensity: 0.0,
+            };
             return Self {
                 low: lin, mid: lin, high: hi,
                 key_col: [1.65, 1.72, 1.95], rim_col: [1.2, 0.85, 1.55], strip_col: [1.0, 1.1, 1.35],
                 key_panel_dir, rim_panel_dir, floor_base: fl,
                 is_white: false, is_void: dark_hex && !has_grid_flag, is_icon: false, show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
-                has_moon: false, moon_dir, sky_clouds: false, sky_cosmos: false, sun_dir, hdri: None,
+                has_moon: false, moon_dir, sky_clouds: false, sky_cosmos: false, sun_dir, sky: default_sky,
+                softbox: 0.65, cyclorama: false, hdri: None,
             };
         }
         let (low, mid, high, is_white) = match raw_clean {
             "vfx" => ([0.0024, 0.0029, 0.0058], [0.0042, 0.0052, 0.011], [0.0020, 0.0025, 0.0052], false),
+            "studio_dark" | "dark_studio" | "turntable" => ([0.022, 0.026, 0.034], [0.029, 0.035, 0.046], [0.011, 0.014, 0.020], false),
             "sunset" => ([0.14, 0.08, 0.09], [0.58, 0.28, 0.16], [0.09, 0.11, 0.24], false),
             "night" => ([0.015, 0.02, 0.04], [0.04, 0.065, 0.12], [0.015, 0.025, 0.06], false),
             "night_moon" | "moon_night" | "moon" => ([0.005, 0.007, 0.016], [0.014, 0.022, 0.045], [0.0025, 0.0045, 0.012], false),
@@ -430,6 +572,7 @@ impl RenderEnv {
         };
         let (key_col, rim_col, strip_col) = match raw_clean {
             "vfx" => ([1.55, 1.62, 1.85], [1.15, 0.85, 1.55], [0.95, 1.05, 1.30]),
+            "studio_dark" | "dark_studio" | "turntable" => ([2.55, 2.32, 2.02], [1.28, 1.62, 2.15], [2.05, 2.12, 2.24]),
             "sunset" => ([2.6, 1.35, 0.65], [0.55, 0.68, 1.2], [1.4, 0.95, 0.65]),
             "night" => ([1.0, 1.25, 1.8], [1.3, 0.48, 1.05], [0.7, 0.9, 1.3]),
             "night_moon" | "moon_night" | "moon" => ([1.55, 1.88, 2.55], [1.45, 0.16, 0.24], [0.65, 0.82, 1.20]),
@@ -445,6 +588,7 @@ impl RenderEnv {
         };
         let floor_base = match raw_clean {
             "vfx" => [0.009, 0.011, 0.018],
+            "studio_dark" | "dark_studio" | "turntable" => [0.025, 0.030, 0.040],
             "forest" | "jungle" | "jungle_sun" | "jungle_mist" => [0.095, 0.065, 0.038],
             "day" => [0.22, 0.24, 0.26],
             "sunset" => [0.16, 0.11, 0.11],
@@ -456,10 +600,35 @@ impl RenderEnv {
             _ => [0.095, 0.104, 0.12],
         };
         let is_void = matches!(raw_clean, "void" | "abyss" | "void_purple" | "purple_void" | "night_moon" | "moon_night" | "moon" | "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos");
+        let is_dark_studio = matches!(raw_clean, "studio_dark" | "dark_studio" | "turntable");
+        let cyclorama = is_dark_studio || raw_clean == "studio" || raw_clean == "clay";
+        let softbox = if is_dark_studio {
+            1.35
+        } else if matches!(raw_clean, "studio" | "clay" | "white" | "icon") {
+            1.0
+        } else if is_void {
+            0.0
+        } else {
+            0.45
+        };
+        let sky = ParametricSky {
+            enabled: is_cosmos,
+            stars: if is_cosmos { 1.0 } else { 0.0 },
+            nebula: if is_cosmos { 1.0 } else { 0.0 },
+            nebula_c1: [0.76, 0.28, 1.28],
+            nebula_c2: [0.18, 0.44, 1.15],
+            clouds: if is_cosmos { 1.0 } else { 0.0 },
+            cloud_height: 0.045,
+            cloud_rim: [1.15, 0.66, 0.34],
+            sun_intensity: if is_cosmos { 1.0 } else { 0.0 },
+            sun_color: [1.15, 0.80, 0.50],
+            moon_intensity: if is_night_moon { 1.0 } else { 0.0 },
+        };
         Self {
             low, mid, high, key_col, rim_col, strip_col, key_panel_dir, rim_panel_dir, floor_base,
             is_white, is_void, is_icon: raw_clean == "icon", show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
-            has_moon: is_night_moon, moon_dir, sky_clouds: is_night_moon, sky_cosmos: is_cosmos, sun_dir, hdri: None,
+            has_moon: is_night_moon, moon_dir, sky_clouds: is_night_moon, sky_cosmos: is_cosmos, sun_dir, sky,
+            softbox, cyclorama, hdri: None,
         }
     }
 }
@@ -509,7 +678,11 @@ pub(super) fn fbm_clouds(x: f32, y: f32) -> f32 {
 #[inline]
 pub(super) fn sample_backdrop_with_em(d: Vec3, env: &RenderEnv) -> ([f32; 3], [f32; 3]) {
     if env.sky_cosmos && env.hdri.is_none() {
-        return super::sky_cosmos::sample_cosmic_sky_with_em(d, env);
+        let (mut col, mut em) = super::sky_cosmos::sample_cosmic_sky_with_em(d, env);
+        if env.has_moon && env.sky.moon_intensity > 0.001 {
+            add_procedural_moon(d, env, &mut col, &mut em);
+        }
+        return (col, em);
     }
     let mut col = sample_backdrop(d, env);
     let mut em = [0.0f32; 3];
@@ -571,30 +744,7 @@ pub(super) fn sample_backdrop_with_em(d: Vec3, env: &RenderEnv) -> ([f32; 3], [f
 
     // Crisp luminous Full Moon disc (~7% screen width) with richer lunar maria & subtle cloud drift!
     if env.has_moon {
-        let moon_rad = 0.044f32;
-        let disc = 1.0 - smoothstep(moon_rad * 0.85, moon_rad * 1.05, ang_m);
-        if disc > 0.002 {
-            let up_r = Vec3::new(0.0, 1.0, 0.0);
-            let m_right = md.cross(up_r).norm();
-            let m_up = m_right.cross(md).norm();
-            let lx = d.dot(m_right) / moon_rad;
-            let ly = d.dot(m_up) / moon_rad;
-            // Visible lunar maria craters + dark storm cloud wisps crossing lower-right moon edge!
-            let m_n1 = fbm_clouds(lx * 2.6 + 4.1, ly * 2.6 + 1.7);
-            let m_n2 = fbm_clouds(lx * 5.2 - 2.3, ly * 5.2 + 3.1);
-            let mare = 0.34 + 0.66 * smoothstep(0.32, 0.72, m_n1 * 0.72 + m_n2 * 0.28);
-            let limb = (1.0 - (lx * lx + ly * ly).min(1.0) * 0.34).max(0.62);
-            let wisp = smoothstep(0.42, 0.76, fbm_clouds(lx * 1.9 - 0.8, ly * 3.0 + 0.6))
-                * smoothstep(-0.35, 0.55, -ly + lx * 0.35);
-            let m_val = 1.65 * mare * limb * (1.0 - wisp * 0.78);
-            let m_rgb = [m_val * 1.02, m_val * 0.98, m_val * 0.92];
-            col[0] = lerp_f32(col[0], m_rgb[0], disc);
-            col[1] = lerp_f32(col[1], m_rgb[1], disc);
-            col[2] = lerp_f32(col[2], m_rgb[2], disc);
-            em[0] += m_rgb[0] * disc * 0.24;
-            em[1] += m_rgb[1] * disc * 0.22;
-            em[2] += m_rgb[2] * disc * 0.20;
-        }
+        add_procedural_moon(d, env, &mut col, &mut em);
         if halo_tight > 0.02 {
             em[0] += halo_tight * 0.16;
             em[1] += halo_tight * 0.17;
@@ -605,6 +755,36 @@ pub(super) fn sample_backdrop_with_em(d: Vec3, env: &RenderEnv) -> ([f32; 3], [f
     (col, em)
 }
 
+#[inline]
+fn add_procedural_moon(d: Vec3, env: &RenderEnv, col: &mut [f32; 3], em: &mut [f32; 3]) {
+    let md = env.moon_dir;
+    let ang_m = d.dot(md).clamp(-1.0, 1.0).acos();
+    let m_scale = env.sky.moon_intensity.max(0.0);
+    let moon_rad = 0.044f32;
+    let disc = 1.0 - smoothstep(moon_rad * 0.85, moon_rad * 1.05, ang_m);
+    if disc > 0.002 {
+        let up_r = Vec3::new(0.0, 1.0, 0.0);
+        let m_right = md.cross(up_r).norm();
+        let m_up = m_right.cross(md).norm();
+        let lx = d.dot(m_right) / moon_rad;
+        let ly = d.dot(m_up) / moon_rad;
+        let m_n1 = fbm_clouds(lx * 2.6 + 4.1, ly * 2.6 + 1.7);
+        let m_n2 = fbm_clouds(lx * 5.2 - 2.3, ly * 5.2 + 3.1);
+        let mare = 0.34 + 0.66 * smoothstep(0.32, 0.72, m_n1 * 0.72 + m_n2 * 0.28);
+        let limb = (1.0 - (lx * lx + ly * ly).min(1.0) * 0.34).max(0.62);
+        let wisp = smoothstep(0.42, 0.76, fbm_clouds(lx * 1.9 - 0.8, ly * 3.0 + 0.6))
+            * smoothstep(-0.35, 0.55, -ly + lx * 0.35);
+        let m_val = 1.65 * m_scale * mare * limb * (1.0 - wisp * 0.78);
+        let m_rgb = [m_val * 1.02, m_val * 0.98, m_val * 0.92];
+        col[0] = lerp_f32(col[0], m_rgb[0], disc);
+        col[1] = lerp_f32(col[1], m_rgb[1], disc);
+        col[2] = lerp_f32(col[2], m_rgb[2], disc);
+        em[0] += m_rgb[0] * disc * 0.24;
+        em[1] += m_rgb[1] * disc * 0.22;
+        em[2] += m_rgb[2] * disc * 0.20;
+    }
+}
+
 // Smooth C1 Studio Backdrop (ZERO horizon seam!) or Equirectangular `.hdr` IBL
 #[inline]
 pub(super) fn sample_backdrop(d: Vec3, env: &RenderEnv) -> [f32; 3] {
@@ -612,9 +792,9 @@ pub(super) fn sample_backdrop(d: Vec3, env: &RenderEnv) -> [f32; 3] {
         return hdr.sample(d, 0.0);
     }
     if env.is_white { return [1.0, 1.0, 1.0]; }
-    let t = smoothstep(-0.35, 0.72, d.y);
-    let dy = (d.y - 0.04) * 3.2;
-    let hb = (-dy * dy).exp() * 0.65;
+    let t = smoothstep(-0.42, 0.78, d.y);
+    let dy = (d.y - 0.04) * if env.cyclorama { 1.8 } else { 3.2 };
+    let hb = (-dy * dy).exp() * if env.cyclorama { 0.28 } else { 0.65 };
     [
         lerp_f32(lerp_f32(env.low[0], env.high[0], t), env.mid[0], hb),
         lerp_f32(lerp_f32(env.low[1], env.high[1], t), env.mid[1], hb),
@@ -643,6 +823,30 @@ pub(super) fn sample_ibl(d: Vec3, rough: f32, env: &RenderEnv) -> [f32; 3] {
     base[0] += (env.strip_col[0] * overhead * 0.95 + env.key_col[0] * key_panel + env.rim_col[0] * rim_panel) * att;
     base[1] += (env.strip_col[1] * overhead * 0.95 + env.key_col[1] * key_panel + env.rim_col[1] * rim_panel) * att;
     base[2] += (env.strip_col[2] * overhead * 0.95 + env.key_col[2] * key_panel + env.rim_col[2] * rim_panel) * att;
+
+    // Parametric 4-panel Studio Softbox Tent IBL (illuminates metals & glass cleanly from all angles even over dark backdrops!)
+    if env.softbox > 0.005 {
+        let sb = env.softbox;
+        let sb_att = lerp_f32(1.0, 0.48, rough) * sb;
+        let broad_exp = lerp_f32(5.0, 2.0, rough).round() as u32;
+        // Upper-right warm fill softbox (gives right-facing metallic feathers/armor rich warm highlights!)
+        let right_dir = Vec3::new(0.84, 0.36, 0.41).norm();
+        let right_box = pow_u32(d.dot(right_dir).max(0.0), broad_exp) * 0.62;
+        // Upper-left warm key softbox
+        let left_dir = Vec3::new(-0.76, 0.46, 0.45).norm();
+        let left_box = pow_u32(d.dot(left_dir).max(0.0), broad_exp) * 0.54;
+        // Broad overhead softbox canopy
+        let top_tent = smoothstep(0.28 - soft * 0.5, 0.85, d.y) * 0.52;
+        // Front-camera gentle beauty fill card (prevents flat front-facing metals from turning black)
+        let front_dir = Vec3::new(0.18, 0.24, 0.95).norm();
+        let front_card = pow_u32(d.dot(front_dir).max(0.0), broad_exp) * 0.36;
+        // Subtle lower bounce so downward-angled undersides aren't pitch black
+        let ground_bounce = smoothstep(0.10, -0.75, d.y) * 0.14 * sb;
+
+        base[0] += (right_box * 1.12 + left_box * 1.05 + top_tent * 0.96 + front_card * 1.02) * sb_att + ground_bounce * 0.18;
+        base[1] += (right_box * 1.06 + left_box * 1.04 + top_tent * 0.98 + front_card * 1.00) * sb_att + ground_bounce * 0.21;
+        base[2] += (right_box * 0.96 + left_box * 1.12 + top_tent * 1.04 + front_card * 1.02) * sb_att + ground_bounce * 0.26;
+    }
     base
 }
 

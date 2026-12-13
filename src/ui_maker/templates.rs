@@ -98,6 +98,12 @@ fn mk_layer(
         clip_children: false,
         font_px: 0.0,
         path_data: String::new(),
+        glow: String::new(),
+        glow_r: 0,
+        glow_op: 0.0,
+        rot_deg: 0.0,
+        stroke_none: false,
+        role: String::new(),
     }
 }
 

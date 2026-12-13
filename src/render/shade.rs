@@ -42,8 +42,13 @@ pub(super) struct StripShadeCtx<'a> {
 
 #[inline(always)]
 fn apply_height_fog(col: [f32; 3], dist: f32, wy: f32, fog: RenderFog) -> [f32; 3] {
-    let h_att = (-wy.max(0.0) / fog.height).exp();
-    let f = (1.0 - (-dist * fog.density * (0.35 + 0.65 * h_att)).exp()).clamp(0.0, 0.92);
+    let f = if fog.far > fog.near + 0.01 {
+        let t = ((dist - fog.near) / (fog.far - fog.near)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    } else {
+        let h_att = (-wy.max(0.0) / fog.height).exp();
+        (1.0 - (-dist * fog.density * (0.35 + 0.65 * h_att)).exp()).clamp(0.0, 1.0)
+    };
     [
         lerp_f32(col[0], fog.col[0], f),
         lerp_f32(col[1], fog.col[1], f),
@@ -189,10 +194,17 @@ pub(super) fn shade_opaque_strip(
                             let fade = 1.0 - smoothstep(srad * 1.1, floor_max_r, d2.sqrt());
                             if fade > 0.002 {
                                 let sh = sm_ref.visibility(hp, 0.82);
-                                let floor_base = env_ref.floor_base;
+                                let floor_base = if env_ref.cyclorama { bg } else { env_ref.floor_base };
                                 let refl_dir = Vec3::new(ray_dir.x, -ray_dir.y, ray_dir.z);
-                                let refl = sample_ibl(refl_dir, 0.42, env_ref);
-                                let fres = (1.0 - (-ray_dir.y).max(0.0)).powi(4) * 0.24;
+                                let refl = sample_ibl(refl_dir, if env_ref.cyclorama { 0.72 } else { 0.42 }, env_ref);
+                                let fres = if env_ref.cyclorama { 0.0 } else { (1.0 - (-ray_dir.y).max(0.0)).powi(4) * 0.24 };
+                                // Soft under-subject contact AO pool right beneath object center on studio cyclorama
+                                let ao_pool = if env_ref.cyclorama {
+                                    let r_norm = d2.sqrt() / (srad * 0.72).max(0.25);
+                                    lerp_f32(0.52, 1.0, smoothstep(0.0, 1.0, r_norm))
+                                } else {
+                                    1.0
+                                };
 
                                 let mut pt_r = 0.0f32;
                                 let mut pt_g = 0.0f32;
@@ -201,16 +213,21 @@ pub(super) fn shade_opaque_strip(
                                     if l.kind != 0 {
                                         let (ldir, att) = eval_light_vec(l, hp);
                                         let ndl = ldir.y.max(0.0);
-                                        let a = att * ndl * 0.32;
+                                        let a = att * ndl * if env_ref.cyclorama { 0.14 } else { 0.32 };
                                         pt_r += l.col[0] * a;
                                         pt_g += l.col[1] * a;
                                         pt_b += l.col[2] * a;
                                     }
                                 }
+                                let sh_k = if env_ref.cyclorama {
+                                    (0.46 + 0.54 * sh) * ao_pool
+                                } else {
+                                    0.38 + 0.85 * sh
+                                };
                                 let mut lit = [
-                                    floor_base[0] * (0.38 + 0.85 * sh) + refl[0] * fres * sh + pt_r,
-                                    floor_base[1] * (0.38 + 0.85 * sh) + refl[1] * fres * sh + pt_g,
-                                    floor_base[2] * (0.38 + 0.85 * sh) + refl[2] * fres * sh + pt_b,
+                                    floor_base[0] * sh_k + refl[0] * fres * sh + pt_r,
+                                    floor_base[1] * sh_k + refl[1] * fres * sh + pt_g,
+                                    floor_base[2] * sh_k + refl[2] * fres * sh + pt_b,
                                 ];
                                 if env_ref.show_stud_grid {
                                     // Crisp 2-stud measurement grid on y=0 with 10-stud major lines (meters OR units studs)
@@ -253,7 +270,18 @@ pub(super) fn shade_opaque_strip(
 
             let tri = &tris_ref[ti as usize];
             if tri.is_outline {
-                hdr_chunk[lidx] = [0.0006, 0.0005, 0.0014];
+                let mat = &mats_ref[tri.mat_idx];
+                let mult = if mat.outline_ei > 0.01 { mat.outline_ei } else { 1.0 };
+                let oc = [
+                    mat.outline_lin[0] * mult,
+                    mat.outline_lin[1] * mult,
+                    mat.outline_lin[2] * mult,
+                ];
+                hdr_chunk[lidx] = oc;
+                if mat.outline_ei > 0.01 && mat.bloom > 0.01 {
+                    let bk = mat.bloom;
+                    em_chunk[lidx] = [oc[0] * bk, oc[1] * bk, oc[2] * bk];
+                }
                 fl_chunk[lidx] = 3; // UNLIT | OBJECT
                 continue;
             }
@@ -278,6 +306,7 @@ pub(super) fn shade_opaque_strip(
                 tri.vc[0][2] * b0 + tri.vc[1][2] * b1 + tri.vc[2][2] * b2,
             ];
             let vc_a = tri.vc[0][3] * b0 + tri.vc[1][3] * b1 + tri.vc[2][3] * b2;
+            let curv = tri.curv[0] * b0 + tri.curv[1] * b1 + tri.curv[2] * b2;
 
             let mut rough = mat.rough;
             let mut px_em_lin = [0.0f32; 3];
@@ -406,10 +435,13 @@ pub(super) fn shade_opaque_strip(
                     rough = lerp_f32(rough, 0.85, top_m * 0.65);
                 }
             }
-            // Layered cavity mask (dark crevices driven by vertex AO or low albedo luminance)
+            // Layered cavity mask (auto geometric concavity + vertex AO + dark crevice darkening)
             if mat.cav_amt > 0.005 {
-                let cav_driver = (1.0 - vc_lum).clamp(0.0, 1.0).max((0.28 - (albedo[0] + albedo[1] + albedo[2]) * 0.333).max(0.0) * 2.5);
-                let cm = (cav_driver * mat.cav_amt * 1.6).clamp(0.0, 0.9);
+                let geom_cav = smoothstep(0.05, 0.48, -curv);
+                let cav_driver = geom_cav
+                    .max((1.0 - vc_lum).clamp(0.0, 1.0))
+                    .max((0.28 - (albedo[0] + albedo[1] + albedo[2]) * 0.333).max(0.0) * 2.2);
+                let cm = (cav_driver * mat.cav_amt * 1.45).clamp(0.0, 0.90);
                 if cm > 0.005 {
                     albedo = [
                         lerp_f32(albedo[0], mat.cav_lin[0], cm),
@@ -417,6 +449,18 @@ pub(super) fn shade_opaque_strip(
                         lerp_f32(albedo[2], mat.cav_lin[2], cm),
                     ];
                     rough = lerp_f32(rough, 0.92, cm * 0.6);
+                }
+            }
+            // Curvature-driven convex edge-wear highlight (brightens & subtly polishes bevels, armor edges, stone chips & feather spines)
+            if mat.edge_amt > 0.005 {
+                let em = (smoothstep(0.07, 0.52, curv) * mat.edge_amt).clamp(0.0, 0.92);
+                if em > 0.005 {
+                    albedo = [
+                        lerp_f32(albedo[0], mat.edge_lin[0], em),
+                        lerp_f32(albedo[1], mat.edge_lin[1], em),
+                        lerp_f32(albedo[2], mat.edge_lin[2], em),
+                    ];
+                    rough = lerp_f32(rough, (rough * 0.62).max(0.10), em * 0.55);
                 }
             }
 
@@ -624,12 +668,14 @@ pub(super) fn shade_opaque_strip(
                 b += env_spec[2] * irid_view[2] * film_f;
             }
             if mat.sheen > 0.001 {
-                // Grazing IBL velvet/fabric microfiber sheen
-                let sheen_g = (1.0 - ndv).powf(2.4) * mat.sheen * 0.55;
+                // Luminance-coupled grazing microfiber sheen (preserves deep crimson/navy velvet saturation without whiteout)
+                let sheen_g = (1.0 - ndv).powf(3.2) * mat.sheen * 0.42;
                 let sheen_env = sample_ibl(n, 0.72, env_ref);
-                r += lerp_f32(albedo[0], 1.0, 0.45) * sheen_env[0] * sheen_g;
-                g += lerp_f32(albedo[1], 1.0, 0.45) * sheen_env[1] * sheen_g;
-                b += lerp_f32(albedo[2], 1.0, 0.45) * sheen_env[2] * sheen_g;
+                let alb_lum = albedo[0] * 0.299 + albedo[1] * 0.587 + albedo[2] * 0.114;
+                let lift = alb_lum * 0.22 + 0.025;
+                r += (albedo[0] * 1.25 + lift).min(1.0) * sheen_env[0] * sheen_g;
+                g += (albedo[1] * 1.25 + lift).min(1.0) * sheen_env[1] * sheen_g;
+                b += (albedo[2] * 1.25 + lift).min(1.0) * sheen_env[2] * sheen_g;
             }
 
             for (li, l) in lights_ref.iter().enumerate() {
@@ -651,10 +697,12 @@ pub(super) fn shade_opaque_strip(
                         r += l.col[0] * cc_s; g += l.col[1] * cc_s; b += l.col[2] * cc_s;
                     }
                     if mat.sheen > 0.001 {
-                        let sh_k = eval_charlie_sheen(ndh, ndv, ndl, rough, mat.sheen) * atten * ndl;
-                        r += lerp_f32(albedo[0], 1.0, 0.45) * l.col[0] * sh_k;
-                        g += lerp_f32(albedo[1], 1.0, 0.45) * l.col[1] * sh_k;
-                        b += lerp_f32(albedo[2], 1.0, 0.45) * l.col[2] * sh_k;
+                        let sh_k = eval_charlie_sheen(ndh, ndv, ndl, rough, mat.sheen) * atten * ndl * 0.65;
+                        let alb_lum = albedo[0] * 0.299 + albedo[1] * 0.587 + albedo[2] * 0.114;
+                        let lift = alb_lum * 0.22 + 0.025;
+                        r += (albedo[0] * 1.25 + lift).min(1.0) * l.col[0] * sh_k;
+                        g += (albedo[1] * 1.25 + lift).min(1.0) * l.col[1] * sh_k;
+                        b += (albedo[2] * 1.25 + lift).min(1.0) * l.col[2] * sh_k;
                     }
                     if mat.iridescence > 0.001 {
                         let irid_h = eval_iridescence_rgb(hdv, mat.iridescence);
@@ -667,9 +715,14 @@ pub(super) fn shade_opaque_strip(
                 }
             }
             if mat.clearcoat > 0.01 {
-                let cc_env = sample_ibl(refl, 0.06, env_ref);
-                let cc_f = (0.04 + 0.96 * fres) * mat.clearcoat * 0.55;
-                r += cc_env[0] * cc_f; g += cc_env[1] * cc_f; b += cc_env[2] * cc_f;
+                // Organic roughness-coupled, energy-conserving clearcoat (avoids artificial plastic/fiberglass glare on curved skin!)
+                let cc_rough = lerp_f32(0.06, 0.24, rough);
+                let cc_env = sample_ibl(refl, cc_rough, env_ref);
+                let cc_f = (0.04 + 0.96 * fres) * mat.clearcoat * lerp_f32(0.55, 0.32, rough);
+                let keep_under = 1.0 - cc_f * 0.42;
+                r = r * keep_under + cc_env[0] * cc_f;
+                g = g * keep_under + cc_env[1] * cc_f;
+                b = b * keep_under + cc_env[2] * cc_f;
             }
 
             let em_factor = if mat.em_mask != 0 && mat.em_int > 0.01 {

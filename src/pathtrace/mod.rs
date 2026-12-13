@@ -176,52 +176,97 @@ pub(super) struct EnvParams {
     pub(super) strip_col: [f32; 3],
     pub(super) rim_dir: Vec3,
     pub(super) floor_col: [f32; 3],
+    pub(super) softbox: f32,
+    pub(super) cyclorama: bool,
     pub(super) hdri: Option<Arc<HdriMap>>,
 }
 
 impl EnvParams {
+    pub(super) fn from_scene(env: &str, def: &crate::scene::EnvDef, hdri: Option<Arc<HdriMap>>) -> Self {
+        let mut s = Self::from_name(env, hdri);
+        let hex_lin = |h: &str| {
+            let c = crate::textures::hex_to_rgb_f32(h);
+            [c[0] * c[0], c[1] * c[1], c[2] * c[2]]
+        };
+        if let Some(ref h) = def.zenith { s.high = hex_lin(h); }
+        if let Some(ref h) = def.horizon { s.mid = hex_lin(h); }
+        if let Some(ref h) = def.ground { s.low = hex_lin(h); s.floor_col = s.low; }
+        if let Some(sd) = def.sun_dir {
+            let v = Vec3::from_arr(sd);
+            if v.len() > 1e-4 { s.sun_dir = v.norm(); }
+        }
+        if let Some(ref h) = def.sun_color {
+            let c = hex_lin(h);
+            let mult = def.sun_intensity.unwrap_or(1.0).max(0.2) * 5.5;
+            s.sun_col = [c[0] * mult, c[1] * mult, c[2] * mult];
+        } else if let Some(si) = def.sun_intensity {
+            let k = si.clamp(0.0, 6.0);
+            s.sun_col = [s.sun_col[0] * k, s.sun_col[1] * k, s.sun_col[2] * k];
+        }
+        if let Some(ref h) = def.key_color {
+            let c = hex_lin(h);
+            s.sun_col = [c[0] * 6.0, c[1] * 6.0, c[2] * 6.0];
+        }
+        if let Some(ref h) = def.rim_color {
+            let c = hex_lin(h);
+            s.strip_col = [c[0] * 2.5, c[1] * 2.5, c[2] * 2.5];
+        }
+        if let Some(sb) = def.softbox {
+            s.softbox = sb.clamp(0.0, 2.5);
+        }
+        if let Some(cyc) = def.cyclorama {
+            s.cyclorama = cyc;
+        }
+        s
+    }
+
     pub(super) fn from_name(env: &str, hdri: Option<Arc<HdriMap>>) -> Self {
         let rim_dir = Vec3::new(-0.72, 0.45, -0.52).norm();
         match env {
+            "studio_dark" | "dark_studio" | "turntable" => Self {
+                low: [0.022, 0.026, 0.034], mid: [0.029, 0.035, 0.046], high: [0.011, 0.014, 0.020],
+                sun_dir: Vec3::new(0.55, 0.72, 0.45).norm(), sun_col: [4.2, 3.85, 3.4], strip_col: [2.8, 2.9, 3.1],
+                rim_dir, floor_col: [0.025, 0.030, 0.040], softbox: 1.35, cyclorama: true, hdri,
+            },
             "day" => Self {
                 low: [0.24, 0.30, 0.28], mid: [0.58, 0.78, 0.96], high: [0.16, 0.44, 0.88],
                 sun_dir: Vec3::new(0.55, 0.72, 0.42).norm(), sun_col: [6.5, 5.8, 4.6], strip_col: [1.2, 1.35, 1.55],
-                rim_dir, floor_col: [0.22, 0.28, 0.24], hdri,
+                rim_dir, floor_col: [0.22, 0.28, 0.24], softbox: 0.45, cyclorama: false, hdri,
             },
             "sunset" => Self {
                 low: [0.14, 0.08, 0.09], mid: [0.72, 0.34, 0.16], high: [0.09, 0.13, 0.28],
                 sun_dir: Vec3::new(0.65, 0.42, 0.55).norm(), sun_col: [7.2, 3.6, 1.4], strip_col: [1.3, 0.85, 0.55],
-                rim_dir, floor_col: [0.18, 0.12, 0.11], hdri,
+                rim_dir, floor_col: [0.18, 0.12, 0.11], softbox: 0.45, cyclorama: false, hdri,
             },
             "neon" => Self {
                 low: [0.025, 0.02, 0.055], mid: [0.09, 0.045, 0.16], high: [0.02, 0.018, 0.065],
                 sun_dir: Vec3::new(0.5, 0.7, 0.5).norm(), sun_col: [1.6, 3.8, 4.8], strip_col: [1.4, 0.5, 1.8],
-                rim_dir, floor_col: [0.04, 0.045, 0.075], hdri,
+                rim_dir, floor_col: [0.04, 0.045, 0.075], softbox: 0.45, cyclorama: false, hdri,
             },
             "night" => Self {
                 low: [0.015, 0.02, 0.04], mid: [0.045, 0.07, 0.13], high: [0.015, 0.025, 0.06],
                 sun_dir: Vec3::new(0.5, 0.7, 0.5).norm(), sun_col: [2.0, 2.4, 3.4], strip_col: [0.8, 1.0, 1.5],
-                rim_dir, floor_col: [0.11, 0.12, 0.14], hdri,
+                rim_dir, floor_col: [0.11, 0.12, 0.14], softbox: 0.35, cyclorama: false, hdri,
             },
             "forest" | "jungle" => Self {
                 low: [0.045, 0.065, 0.020], mid: [0.145, 0.245, 0.055], high: [0.220, 0.340, 0.095],
                 sun_dir: Vec3::new(-0.55, 0.72, 0.42).norm(), sun_col: [6.8, 5.6, 3.6], strip_col: [0.65, 0.85, 0.42],
-                rim_dir, floor_col: [0.11, 0.075, 0.045], hdri,
+                rim_dir, floor_col: [0.11, 0.075, 0.045], softbox: 0.35, cyclorama: false, hdri,
             },
             "jungle_sun" | "jungle_mist" => Self {
                 low: [0.035, 0.042, 0.022], mid: [0.36, 0.42, 0.26], high: [0.92, 0.94, 0.72],
                 sun_dir: Vec3::new(0.28, 0.68, -0.68).norm(), sun_col: [9.5, 7.8, 4.4], strip_col: [1.35, 1.45, 0.95],
-                rim_dir: Vec3::new(-0.42, 0.62, -0.66).norm(), floor_col: [0.10, 0.07, 0.04], hdri,
+                rim_dir: Vec3::new(-0.42, 0.62, -0.66).norm(), floor_col: [0.10, 0.07, 0.04], softbox: 0.35, cyclorama: false, hdri,
             },
             "void" | "abyss" => Self {
                 low: [0.0008, 0.002, 0.006], mid: [0.0012, 0.003, 0.009], high: [0.0005, 0.0012, 0.004],
                 sun_dir: Vec3::new(0.45, 0.72, 0.55).norm(), sun_col: [0.9, 2.2, 3.6], strip_col: [0.25, 0.85, 1.65],
-                rim_dir, floor_col: [0.002, 0.005, 0.014], hdri,
+                rim_dir, floor_col: [0.002, 0.005, 0.014], softbox: 0.0, cyclorama: false, hdri,
             },
             _ => Self {
                 low: [0.075, 0.082, 0.096], mid: [0.165, 0.178, 0.202], high: [0.085, 0.095, 0.115],
                 sun_dir: Vec3::new(0.55, 0.75, 0.45).norm(), sun_col: [4.2, 3.9, 3.5], strip_col: [3.6, 3.7, 3.9],
-                rim_dir, floor_col: [0.11, 0.12, 0.14], hdri,
+                rim_dir, floor_col: [0.11, 0.12, 0.14], softbox: 1.0, cyclorama: true, hdri,
             },
         }
     }
@@ -232,21 +277,34 @@ pub(super) fn sample_env(d: Vec3, env: &EnvParams, for_bg: bool) -> [f32; 3] {
     if let Some(ref hdr) = env.hdri {
         return hdr.sample(d, 0.0);
     }
-    let t = smoothstep(-0.35, 0.72, d.y);
-    let dy = (d.y - 0.05) * 3.0;
+    let t = smoothstep(-0.42, 0.78, d.y);
+    let dy = (d.y - 0.04) * if env.cyclorama { 1.8 } else { 3.0 };
     let h_band = (-dy * dy).exp();
-    let hb = h_band * 0.65;
+    let hb = h_band * if env.cyclorama { 0.28 } else { 0.65 };
     let mut r = lerp_f32(lerp_f32(env.low[0], env.high[0], t), env.mid[0], hb);
     let mut g = lerp_f32(lerp_f32(env.low[1], env.high[1], t), env.mid[1], hb);
     let mut b = lerp_f32(lerp_f32(env.low[2], env.high[2], t), env.mid[2], hb);
 
-    if !for_bg && env.low[0] >= 0.002 {
+    if !for_bg && (env.low[0] >= 0.002 || env.softbox > 0.005) {
         let overhead = smoothstep(0.68, 0.88, d.y) * smoothstep(0.58, 0.22, d.x.abs());
         let key_box = pow_u32(d.dot(env.sun_dir).max(0.0), 18);
         let rim_box = pow_u32(d.dot(env.rim_dir).max(0.0), 14);
         r += env.strip_col[0] * overhead + env.sun_col[0] * key_box + 0.75 * rim_box;
         g += env.strip_col[1] * overhead + env.sun_col[1] * key_box + 1.05 * rim_box;
         b += env.strip_col[2] * overhead + env.sun_col[2] * key_box + 1.65 * rim_box;
+        if env.softbox > 0.005 {
+            let sb = env.softbox;
+            let right_dir = Vec3::new(0.84, 0.36, 0.41).norm();
+            let left_dir = Vec3::new(-0.76, 0.46, 0.45).norm();
+            let front_dir = Vec3::new(0.18, 0.24, 0.95).norm();
+            let right_box = pow_u32(d.dot(right_dir).max(0.0), 4) * 0.62 * sb;
+            let left_box = pow_u32(d.dot(left_dir).max(0.0), 4) * 0.54 * sb;
+            let top_tent = smoothstep(0.28, 0.85, d.y) * 0.48 * sb;
+            let front_card = pow_u32(d.dot(front_dir).max(0.0), 4) * 0.36 * sb;
+            r += right_box * 1.12 + left_box * 1.05 + top_tent * 0.96 + front_card * 1.02;
+            g += right_box * 1.06 + left_box * 1.04 + top_tent * 0.98 + front_card * 1.00;
+            b += right_box * 0.96 + left_box * 1.12 + top_tent * 1.04 + front_card * 1.02;
+        }
     }
     [r, g, b]
 }
@@ -542,7 +600,7 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
     let aspect = w as f32 / h as f32;
     let hdri = load_hdri_cached(&engine.state.env_def.hdri_path);
     let tonemap = TonemapMode::parse(&engine.state.env_def.tonemap);
-    let env_params = EnvParams::from_name(engine.state.env.as_str(), hdri);
+    let env_params = EnvParams::from_scene(engine.state.env.as_str(), &engine.state.env_def, hdri);
 
     // Inject active 3D particles as camera-facing emissive quads into Path Tracer TLAS (Raster <-> PT parity!)
     if !engine.state.emitters.is_empty() {

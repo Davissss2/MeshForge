@@ -18,11 +18,11 @@ impl SceneEngine {
         let kind_l = kind.to_lowercase();
         let is_vfx_prim = matches!(
             kind_l.as_str(),
-            "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
-                | "vfx_quad" | "vfx_arc" | "vfx_dome" | "vfx_cone" | "vfx_ring" | "vfx_sphere" | "vfx_ribbon" | "ribbon"
+            "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
+                | "vfx_quad" | "vfx_arc" | "vfx_dome" | "vfx_cone" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_sphere" | "vfx_ribbon" | "ribbon"
                 | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
                 | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
-                | "vfx_black_flash" | "vfx_crimson_pools"
+                | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools"
         );
         let mut explicit_mat = false;
         let mut inline_color: Option<String> = None;
@@ -35,7 +35,11 @@ impl SceneEngine {
         let mut rig_attach: Option<String> = None;
 
         for tok in &args[1..] {
-            if tok.contains(';') || tok.contains('|') {
+            if let Some(mod_spec) = tok.strip_prefix("mod=").or_else(|| tok.strip_prefix("MOD=")) {
+                for ms in mod_spec.split('|').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    mods.push(ms.to_string());
+                }
+            } else if tok.contains(';') || tok.contains('|') {
                 params.push(tok.clone());
             } else if let Some(rest) = tok.strip_prefix('@') {
                 pos = self.resolve_pos_expr(rest);
@@ -46,8 +50,9 @@ impl SceneEngine {
                     && matches!(
                         kind_l.as_str(),
                         "cyl" | "cylinder" | "rcyl" | "bcyl" | "sphere" | "ball" | "cone" | "pyramid" | "capsule" | "ico" | "dodeca"
-                            | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
-                            | "vfx_orb" | "vfx_trail" | "vfx_ring" | "vfx_sphere" | "vfx_dome" | "vfx_ribbon" | "ribbon"
+                            | "gear" | "pipe" | "ring" | "torus" | "arc_tube"
+                            | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine" | "hair_crown" | "hair_cluster"
+                            | "vfx_orb" | "vfx_trail" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_sphere" | "vfx_dome" | "vfx_ribbon" | "ribbon" | "vfx_arc" | "slash"
                     );
                 if r_is_radius {
                     params.push(tok.clone());
@@ -73,7 +78,11 @@ impl SceneEngine {
                                 parent = Some(v.to_string());
                             }
                         }
-                        "mod" => mods.push(v.to_string()),
+                        "mod" => {
+                            for ms in v.split('|').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                                mods.push(ms.to_string());
+                            }
+                        }
                         "c" | "color" if is_vfx_prim => { inline_color = Some(v.to_string()); params.push(tok.clone()); }
                         "blend" if is_vfx_prim => {
                             let norm_b = if v.eq_ignore_ascii_case("additive") { "add".to_string() } else { v.to_lowercase() };
@@ -101,7 +110,10 @@ impl SceneEngine {
                         _ => params.push(tok.clone()),
                     }
                 }
-            } else if kind.eq_ignore_ascii_case("text") {
+            } else if kind.eq_ignore_ascii_case("text")
+                || matches!(kind_l.as_str(), "sdf" | "sculpt" | "meta")
+                || tok.contains(':')
+            {
                 params.push(tok.clone());
             } else if tok.contains(',') {
                 for p in tok.split(',') {
@@ -112,7 +124,7 @@ impl SceneEngine {
             }
         }
 
-        if !explicit_mat && matches!(kind_l.as_str(), "vox_hair" | "vox_pagoda" | "vox_shrine" | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor") {
+        if !explicit_mat && matches!(kind_l.as_str(), "vox_hair" | "vox_pagoda" | "vox_shrine" | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor" | "membrane" | "wing_sheet" | "cape_sheet" | "hair_crown" | "hair_cluster") {
             let mat_id = format!("__vox_{}", id);
             let mut m = MaterialDef::default_mat(&mat_id);
             m.color = "#ffffff".into();
@@ -127,6 +139,16 @@ impl SceneEngine {
                 m.metallic = 0.0;
                 m.clearcoat = 0.28;
                 m.bloom = 0.0;
+            } else if matches!(kind_l.as_str(), "hair_crown" | "hair_cluster") {
+                m.roughness = 0.56;
+                m.metallic = 0.04;
+                m.bloom = 0.0;
+                m.sheen = 0.25;
+            } else if matches!(kind_l.as_str(), "membrane" | "wing_sheet" | "cape_sheet") {
+                m.roughness = 0.82;
+                m.metallic = 0.02;
+                m.sheen = 0.35;
+                m.bloom = 0.0;
             } else {
                 m.roughness = if kind_l == "vox_hair" { 0.60 } else { 0.78 };
                 m.metallic = 0.06;
@@ -138,7 +160,7 @@ impl SceneEngine {
             explicit_mat = true;
         }
 
-        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring" | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_dome" | "vfx_debris" | "vfx_ground_crack" | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" | "vfx_black_flash" | "vfx_crimson_pools")) {
+        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_dome" | "vfx_debris" | "vfx_ground_crack" | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools")) {
             let mat_id = format!("__vfx_{}", id);
             let mut m = MaterialDef::default_mat(&mat_id);
             let col = inline_color.clone().unwrap_or_else(|| match kind_l.as_str() {
@@ -147,10 +169,10 @@ impl SceneEngine {
                 "vfx_trail" | "vfx_ribbon" => "#ff3355".into(),
                 "vfx_burst" => "#ffaa33".into(),
                 "vfx_debris" => "#3a3542".into(),
-                "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" | "vfx_black_flash" | "vfx_crimson_pools" => "#ffffff".into(),
+                "vfx_sigil" | "sigil" | "magic_circle" | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" => "#ffffff".into(),
                 _ => "#22ccff".into(),
             });
-            let is_vox_emissive = matches!(kind_l.as_str(), "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_black_flash" | "vfx_crimson_pools");
+            let is_vox_emissive = matches!(kind_l.as_str(), "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools");
             let blend = inline_blend.clone().unwrap_or_else(|| {
                 if kind_l == "vfx_debris" || kind_l == "vfx_vox_debris" || is_vox_emissive { "opaque".into() } else { "add".into() }
             });
@@ -256,7 +278,7 @@ impl SceneEngine {
                     "m" | "metal" | "metallic" => entry.metallic = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
                     "e" | "emissive" => entry.emissive = v.to_string(),
                     "ei" => entry.emissive_intensity = v.parse::<f32>().unwrap_or(1.0).max(0.0),
-                    "o" | "opacity" => entry.opacity = v.parse::<f32>().unwrap_or(1.0).clamp(0.05, 1.0),
+                    "o" | "opacity" => entry.opacity = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0),
                     "cc" | "clearcoat" => entry.clearcoat = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
                     "sss" => entry.sss = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
                     "sheen" | "sh" | "velvet" => entry.sheen = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
@@ -296,6 +318,33 @@ impl SceneEngine {
                     }
                     "soft" | "soft_fade" | "depth_fade" => entry.soft_fade = v.parse::<f32>().unwrap_or(0.38).clamp(0.0, 3.0),
                     "fresnel" | "rim" => entry.fresnel = v.parse::<f32>().unwrap_or(1.2).clamp(0.0, 5.0),
+                    "fresnel_fade" | "edge_soft" | "vol_fade" => {
+                        entry.fresnel_fade = v.parse::<f32>().unwrap_or(1.6).clamp(0.0, 6.0);
+                        if entry.fresnel_fade > 0.0 && entry.blend == "opaque" {
+                            entry.blend = "add".into();
+                        }
+                    }
+                    "layer" | "sort" | "z_bias" => {
+                        entry.sort_layer = v.parse::<i8>().unwrap_or(0).clamp(-8, 8);
+                    }
+                    "cutout" | "clip_noise" | "alpha_cutout" => {
+                        if v == "none" || v == "0" || v == "-" {
+                            entry.cutout = [0.0, 0.0];
+                        } else {
+                            let pts: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                            if pts.len() == 1 {
+                                entry.cutout = [6.0, pts[0].clamp(0.01, 0.98)];
+                            } else if pts.len() >= 2 {
+                                entry.cutout = [pts[0].clamp(0.5, 48.0), pts[1].clamp(0.01, 0.98)];
+                            }
+                        }
+                    }
+                    "tear" | "tear_u" | "tatter" => {
+                        entry.tear_u = v.parse::<f32>().unwrap_or(0.45).clamp(0.0, 0.95);
+                        if entry.tear_u > 0.0 && entry.cutout[0] <= 0.01 {
+                            entry.cutout = [7.0, 0.01];
+                        }
+                    }
                     "refract" | "heat" => {
                         entry.refract = v.parse::<f32>().unwrap_or(0.35).clamp(0.0, 2.0);
                         if entry.refract > 0.001 && entry.blend == "opaque" {
@@ -303,6 +352,105 @@ impl SceneEngine {
                         }
                     }
                     "disp" | "vfx_disp" => entry.vfx_disp = v.parse::<f32>().unwrap_or(0.06).clamp(0.0, 1.0),
+                    "fade_u" | "ufade" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
+                        if pts.len() == 1 { entry.fade_u = [pts[0].clamp(0.0, 1.0), 0.0]; }
+                        else if pts.len() >= 2 { entry.fade_u = [pts[0].clamp(0.0, 1.0), pts[1].clamp(0.0, 1.0)]; }
+                        if (entry.fade_u[0] > 0.0 || entry.fade_u[1] > 0.0) && entry.blend == "opaque" {
+                            entry.blend = "alpha".into();
+                        }
+                    }
+                    "fade_v" | "vfade" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
+                        if pts.len() == 1 { let f = pts[0].clamp(0.0, 0.5); entry.fade_v = [f, f]; }
+                        else if pts.len() >= 2 { entry.fade_v = [pts[0].clamp(0.0, 1.0), pts[1].clamp(0.0, 1.0)]; }
+                        if (entry.fade_v[0] > 0.0 || entry.fade_v[1] > 0.0) && entry.blend == "opaque" {
+                            entry.blend = "alpha".into();
+                        }
+                    }
+                    "fade_r" | "fade_radial" | "rfade" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect();
+                        if pts.len() == 1 { entry.fade_r = [0.0, pts[0].clamp(0.0, 1.0)]; }
+                        else if pts.len() >= 2 { entry.fade_r = [pts[0].clamp(0.0, 1.0), pts[1].clamp(0.0, 1.0)]; }
+                        if (entry.fade_r[0] > 0.0 || entry.fade_r[1] > 0.0) && entry.blend == "opaque" {
+                            entry.blend = "alpha".into();
+                        }
+                    }
+                    "clip_u" | "uclip" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect();
+                        if pts.len() == 1 { entry.clip_u = [0.0, pts[0].clamp(0.0, 1.0)]; }
+                        else if pts.len() >= 2 { entry.clip_u = [pts[0].clamp(0.0, 1.0), pts[1].clamp(0.0, 1.0)]; }
+                    }
+                    "reveal" | "reveal_u" => {
+                        if let Ok(hi) = v.parse::<f32>() {
+                            entry.clip_u = [0.0, hi.clamp(0.0, 1.0)];
+                        }
+                    }
+                    "wipe" | "wipe_u" => {
+                        if let Ok(lo) = v.parse::<f32>() {
+                            entry.clip_u = [lo.clamp(0.0, 1.0), 1.0];
+                        }
+                    }
+                    "streaks" | "streak" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
+                        if pts.len() == 1 { entry.streaks = [10.0, pts[0].clamp(0.0, 1.0)]; }
+                        else if pts.len() >= 2 { entry.streaks = [pts[0].clamp(1.0, 64.0), pts[1].clamp(0.0, 1.0)]; }
+                        if entry.streaks[1] > 0.0 && entry.blend == "opaque" {
+                            entry.blend = "alpha".into();
+                        }
+                    }
+                    "alpha_noise" | "anoise" | "wisp" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
+                        if pts.len() == 1 { entry.alpha_noise = [4.0, pts[0].clamp(0.0, 1.0)]; }
+                        else if pts.len() >= 2 { entry.alpha_noise = [pts[0].clamp(0.5, 40.0), pts[1].clamp(0.0, 1.0)]; }
+                        if entry.alpha_noise[1] > 0.0 && entry.blend == "opaque" {
+                            entry.blend = "alpha".into();
+                        }
+                    }
+                    "erode" | "flame_erode" | "edge_erode" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect();
+                        if pts.len() == 1 { entry.erode = [pts[0].clamp(0.0, 1.0), 6.0]; }
+                        else if pts.len() >= 2 { entry.erode = [pts[0].clamp(0.0, 1.0), pts[1].clamp(0.5, 40.0)]; }
+                        if entry.erode[0] > 0.0 && entry.blend == "opaque" {
+                            entry.blend = "alpha".into();
+                        }
+                    }
+                    "alpha_cut" | "acut" | "cel_cut" | "sharp_alpha" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect();
+                        if pts.len() == 1 { entry.alpha_cut = [pts[0].clamp(0.0, 0.95), 0.045]; }
+                        else if pts.len() >= 2 { entry.alpha_cut = [pts[0].clamp(0.0, 0.95), pts[1].clamp(0.005, 0.45)]; }
+                        if entry.alpha_cut[0] > 0.0 && entry.blend == "opaque" {
+                            entry.blend = "alpha".into();
+                        }
+                    }
+                    "uv_swap" | "swap_uv" => entry.uv_swap = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "ramp" | "grad" | "color_ramp" => {
+                        if v == "none" || v == "-" {
+                            entry.vfx_ramp.clear();
+                        } else {
+                            let stops: Vec<String> = v
+                                .split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .take(3)
+                                .collect();
+                            if stops.len() >= 2 {
+                                entry.vfx_ramp = stops;
+                                if entry.blend == "opaque" {
+                                    entry.blend = "add".into();
+                                }
+                            }
+                        }
+                    }
+                    "ramp_mode" | "rmode" => entry.ramp_mode = v.to_lowercase(),
+                    "scroll" | "uv_scroll" => {
+                        let pts: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                        if pts.len() == 1 {
+                            entry.uv_scroll = [pts[0], 0.0];
+                        } else if pts.len() >= 2 {
+                            entry.uv_scroll = [pts[0], pts[1]];
+                        }
+                    }
                     "shade" => {
                         entry.shade = match v.to_lowercase().as_str() {
                             "unlit" | "flat" | "pixel" => "unlit".into(),
@@ -317,6 +465,12 @@ impl SceneEngine {
                         if v != "0" && !v.eq_ignore_ascii_case("false") { entry.shade = "toon".into(); }
                     }
                     "outline" | "ink" => entry.outline = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.25),
+                    "outline_c" | "outline_color" | "ink_c" | "ink_color" => {
+                        entry.outline_color = if v == "none" || v == "-" { None } else { Some(v.to_string()) };
+                    }
+                    "outline_ei" | "outline_e" | "ink_ei" => {
+                        entry.outline_emissive = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 20.0);
+                    }
                     "bloom" => entry.bloom = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 3.0),
                     "tri" | "triplanar" => entry.triplanar = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "top" => {
@@ -350,6 +504,22 @@ impl SceneEngine {
                             };
                             entry.cavity_color = Some(c_raw.to_string());
                             entry.cavity_amount = amt;
+                        }
+                    }
+                    "edge" | "edge_wear" | "wear" => {
+                        if v == "none" || v == "-" {
+                            entry.edge_color = None;
+                            entry.edge_amount = 0.0;
+                        } else if let Ok(amt) = v.parse::<f32>() {
+                            entry.edge_color = Some("#eef4ff".into());
+                            entry.edge_amount = amt.clamp(0.0, 1.0);
+                        } else {
+                            let (c_raw, amt) = match v.split_once(':') {
+                                Some((a, b)) => (a, b.parse::<f32>().unwrap_or(0.50).clamp(0.0, 1.0)),
+                                None => (v, 0.50),
+                            };
+                            entry.edge_color = Some(c_raw.to_string());
+                            entry.edge_amount = amt;
                         }
                     }
                     "em_mask" | "emmask" => {
@@ -597,9 +767,12 @@ impl SceneEngine {
             self.state.fog = None;
             return Ok(());
         }
-        let mut density = first.parse::<f32>().unwrap_or(0.045).clamp(0.0, 1.0);
+        let mut density = 0.045f32;
         let mut color = "#7a94b8".to_string();
         let mut height = 3.5f32;
+        let mut near = 0.0f32;
+        let mut far = 0.0f32;
+        let mut bare_nums: Vec<f32> = Vec::new();
         for tok in args {
             if tok.starts_with('#') {
                 color = tok.clone();
@@ -608,11 +781,22 @@ impl SceneEngine {
                     "c" | "color" => color = v.to_string(),
                     "d" | "density" => density = v.parse::<f32>().unwrap_or(0.045).clamp(0.0, 1.0),
                     "h" | "height" => height = v.parse::<f32>().unwrap_or(3.5).clamp(0.2, 50.0),
+                    "near" | "start" => near = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                    "far" | "end" => far = v.parse::<f32>().unwrap_or(0.0).max(0.0),
                     _ => {}
                 }
+            } else if let Ok(num) = tok.parse::<f32>() {
+                bare_nums.push(num);
             }
         }
-        self.state.fog = Some(FogDef { color, density, height });
+        // Support both `fog #hex near far` (linear distance fade to 100%) and `fog density [#hex]`
+        if bare_nums.len() >= 2 && far <= 0.01 {
+            near = bare_nums[0].max(0.0);
+            far = bare_nums[1].max(near + 0.1);
+        } else if bare_nums.len() == 1 && first.parse::<f32>().is_ok() {
+            density = bare_nums[0].clamp(0.0, 1.0);
+        }
+        self.state.fog = Some(FogDef { color, density, height, near, far });
         Ok(())
     }
 

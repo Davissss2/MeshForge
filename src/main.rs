@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 
 mod anim;
+mod cli_dx;
 mod curve;
 mod export;
 mod game_export;
@@ -45,66 +46,91 @@ use vfx::{render_vfx_flipbook_png_masked, vfx_template_stack, FlipbookMask, Flip
 
 fn print_help() {
     println!(
-        r#"MeshForge 0.5 - Ultra-lightweight Headless 3D Studio & PBR Engine for AI Agents
-Single binary: CSG Booleans + AI Layout + Headless CLI + MCP + Software PBR Renderer + Embedded WebGL2 UI
+        r#"MeshForge {} — Open-Source Headless AI-Native 3D, VFX, Rigging & Game UI Engine
+Single standalone Rust binary · Zero GPU · Zero Blender · Zero Figma · Zero external runtime deps
 
-USAGE:
-  meshforge                                 Launch Desktop Studio window (default port 3131)
-  meshforge ui [--port 3131] [--no-open]    Start Studio HTTP/SSE server (+ optional app window)
-  meshforge exec "<dsl>" [-i in.mforge|in.mf] [-o out.glb|obj|stl|png|mforge] [--res 512] [--quality draft|high|ultra] [--sheet] [--qa-sheet] [--aov wire|normal|depth|uv|albedo|rough|clay|winding|overdraw|id|skeleton] [--qa-json] [--pathtrace] [--samples 32]
-                                            Headless one-shot 3D model build & export (up to 4K + 2K textures)
-  meshforge query <ray|clearance|contacts|bones|stats|lint> [args...] [-i in.mforge | --dsl "<dsl>"]
-                                            Programmatic JSON spatial/pose/collision introspection for AI (<2ms, 0 vision tokens)
-  meshforge lint "<dsl>" [-i in.mforge]     Dry-run validate Micro-DSL syntax & stats as JSON without mutating state
+GETTING STARTED:
+  meshforge init [dir] [--template scene|hud|vfx|game] [--force]
+                                            Scaffold a modular, zero-hardcode starter project (include + --var + auto-layout UI)
+  meshforge doctor [--json]                 Verify installation, features, CPU threads, presets & MCP readiness
+  meshforge mcp-config [--client generic|claude|cursor|vscode|antigravity] [--profile core|roblox|ui|all]
+                                            Print ready-to-paste MCP client JSON using this binary's resolved path
+  meshforge --version | -V                  Print version, target architecture & enabled features
+
+CORE 3D, RENDERING & QA WORKFLOW:
+  meshforge exec "<dsl>" [-i in.mforge|-] [--var k=v] [-o out.glb|fbx|obj|stl|vox|png|mforge ...] [--res W|WxH] [--square] [--quality draft|high|ultra] [--sheet|--qa-sheet] [--aov wire|normal|depth|uv|albedo|rough|clay|winding|overdraw|id|skeleton] [--pathtrace --samples 32] [--strict] [--critique]
+                                            Headless one-shot 3D build, craftsmanship check & multi-format export
+  meshforge render [-i in.mforge|-|--dsl "<dsl>"] [--var k=v] -o out.png [--time 0.5] [--res W|WxH] [--square] [--quality draft|high|ultra] [--sheet|--qa-sheet] [--aov mode] [--qa-json] [--pathtrace --samples 32]
+                                            Render scene via fast GGX PBR rasterizer or CPU BVH Path Tracer
+  meshforge query <ray|clearance|contacts|bones|obj|stats|invariants|section|craft|lint> [args...] [-i in.mforge|- | --dsl "<dsl>"] [--var k=v]
+                                            Programmatic <2ms JSON spatial, collision, bone & watertightness verification
+  meshforge lint ["<dsl>"] [-i in.mforge|-] [--var k=v]
+                                            Dry-run validate Micro-DSL syntax & stats as JSON without mutating state
+  meshforge qa-diff <render.png> <ref.png> [--heatmap diff.png]
+                                            Compare render vs reference image (SSIM, Delta-E, Silhouette IoU, palette & fix hints)
   meshforge batch <jobs.json>               Run headless JSON batch manifest (3D/render/AOV/QA/game-export/UI) in 1 process
+
+ANIMATION, VFX & TEXTURES:
+  meshforge filmstrip [-i in.mforge | --dsl "<dsl>" | --preset name] [-o strip.png] [--cols 4] [--rows 2] [--cell 320] [--aspect 16:9 | --cell-h 180] [--times t0,t1,...] [--ref ref.png] [--dual]
+                                            Export timestamped multi-frame animation/VFX QA contact sheet PNG
+  meshforge gif [-i in.mforge | --preset name] [-o loop.gif] [--res 480] [--aspect 16:9 | --h 270] [--frames 20] [--fps 15] [--turntable]
+                                            Export pure-Rust animated GIF89a loop or 360 turntable (0 ffmpeg)
+  meshforge spritesheet [-i in.mforge | --preset name] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]
+                                            Export transparent animated clip spritesheet or 360 turntable PNG
   meshforge tex "<recipe>" [--res 1024] -o prefix
-                                            Headless procedural PBR texture set up to 2048px (_albedo/_normal/_roughness.png)
+                                            Generate tileable procedural PBR maps up to 2048px (_albedo/_normal/_roughness.png)
   meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--dur 2.0]
-                                            Export AAA layered VFX spritesheet / flipbook atlas PNG
+                                            Export layered VFX spritesheet / flipbook atlas PNG
   meshforge vfx-fluid <fire|smoke|explosion|plasma> -o <prefix> [--res 64] [--cols 4] [--rows 4] [--cell 128]
                                             Export 2D Stable Fluids flipbook maps (_albedo/_normal/_motion.png)
-  meshforge ui-grid [template|spec.json] [-o out.png] [--svg out.svg] [--html out.html] [--gif anim.gif] [--roblox import.luau] [--roblox-plugin plugin.luau] [--theme roblox_sim|anime_emerald|...] [--format mobile_portrait|desktop_16_9|...] [--cols 6] [--cell 224] [--zip pack.zip] [--audit]
-  meshforge ui-dsl "<dsl>" [-i in.json] [-o out.png|svg|html|gif|zip] [--format mobile_portrait|...] [--audit]
-  meshforge ui-spec                         Print compact UI Micro-DSL syntax reference for LLMs
-  meshforge roblox-push <template|spec.json|file.png|file.glb> [--out import.luau] [--api-key KEY] [--creator-id ID] [--group]
-                                            Headless Figma-style Game UI composer & icon pack exporter (armory_18|armory_shop_hud|rpg_bag|sci_fi_armory|boss_hud|item_card_hero)
-  meshforge roblox-anim [-i in.mforge | --preset roblox_r6 | --dsl "<dsl>"] [--anim dance|combo|slash|walk|run|jump|wave] [--clip name] [--target Noob] [--fps 30] [--loop 1] [-o anim_import.luau|-] [--rbxmx anim.rbxmx] [--filmstrip preview.png] [--gif preview.gif]
-                                            1-command Roblox Studio R6/R15 Animation Importer (.luau KeyframeSequence + live Player + optional visual QA filmstrip/GIF)
-  meshforge roblox-vfx [aura|fireball|slash|portal|lightning|heal | -i in.mforge] [--target Noob] [--texture rbxassetid://...|decal:123] [--scale 1.0] [--flipbook out.png] [-o vfx_import.luau|-]
-                                            1-command Roblox Studio Multi-Layer VFX Importer (Grid4x4 Flipbook + VelocityParallel Sparks + Orbiting Beams + PointLight)
-  meshforge roblox-model [--preset sword | -i in.mforge | --dsl "<dsl>"] [--name RunicSword] [--target Noob] [--attach "Right Arm"] [--scale 1.0] [--preview out.png] [-o model_import.luau|-]
-                                            1-command Roblox Studio 3D Model Importer (Native Parts + EditableMesh + Auto-Weld + Optional NPC Equip)
-  meshforge roblox-plugin [-o MeshForgeStudioBridge.luau]
-                                            Export unified 4-in-1 Roblox Studio Bridge Plugin (UI + Anim + VFX + 3D Models + Live Auto-Sync)
-  meshforge spritesheet [-i in.mforge | --preset hero_rig] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]
-                                            Export animated clip spritesheet or 360-degree turntable PNG (alpha transparent by default)
-  meshforge gif [-i in.mforge | --preset hero_rig] [-o loop.gif] [--res 360] [--frames 20] [--fps 15] [--turntable]
-                                            Export pure-Rust animated GIF89a loop or 360 turntable (0 external deps)
-  meshforge export-game <godot|unreal|unity|roblox> [-i in.mforge|in.mf | --preset hero_rig] -o <pack.zip|out_dir> [--name asset]
-                                            Export complete game-engine bundle (.glb + LODs + shaders/HLSL/C#/Luau/rbxmx + ORM + flipbooks)
-  meshforge render [-i in.mforge|in.mf] -o out.png [--time 0.5] [--res 512] [--quality draft|high|ultra] [--sheet] [--qa-sheet] [--aov mode] [--qa-json] [--pathtrace] [--samples 32]
-                                            Headless GGX rasterizer or BVH Monte Carlo Path Tracer (--pathtrace)
+
+GAME UI MAKER:
+  meshforge ui-dsl <"dsl" | file.uidsl | -> [-i in.json|file.uidsl] [--var k=v] [-o out.png|svg|html|gif|zip|luau|rbxmx] [--format fmt] [--audit] [--strict]
+                                            Compile modular auto-layout UI Micro-DSL -> PNG/SVG/HTML/GIF/Roblox/Godot/Unity
+  meshforge ui-grid [template|spec.json] [-o out.png] [--svg out.svg] [--html out.html] [--gif anim.gif] [--roblox import.luau] [--theme name] [--format fmt] [--zip pack.zip] [--audit]
+                                            Compose 3D-icon UI sheets & multi-engine UI packs
+  meshforge ui-spec                         Print compact UI Micro-DSL syntax reference
+
+MULTI-ENGINE EXPORT & AI MCP:
+  meshforge export-game <godot|unreal|unity|roblox> [-i in.mforge|in.mf | --preset name] -o <pack.zip|out_dir> [--name asset]
+                                            Export complete game-engine bundle (.glb + LODs + shaders/Luau/rbxmx + ORM + flipbooks)
+  meshforge roblox-anim|roblox-vfx|roblox-model|roblox-push|roblox-plugin [options...]
+                                            Direct Roblox Studio Luau/RBXMX & Open Cloud exporters (`--help` per command)
   meshforge mcp [--profile core|roblox|ui|all] [--live 127.0.0.1:3131]
-                                            Run MCP JSON-RPC 2.0 stdio server (profile-filtered tools + optional --live sync)
+                                            Run standard MCP JSON-RPC 2.0 stdio server for AI agents
+  meshforge spec [core|geo|vfx|anim|ui|export]
+                                            Print compact LLM-ready Micro-DSL reference by topic
   meshforge presets                         List built-in parametric 3D presets
-  meshforge spec                            Print compact ~290-token Micro-DSL spec for LLMs"#
+  meshforge ui [--port 3131] [--no-open]    Optional local WebGL2 Studio server (requires `--features web-ui`)"#,
+        env!("CARGO_PKG_VERSION")
     );
+}
+
+fn parse_res_arg(s: &str, res_opt: &mut Option<u32>, h_opt: &mut Option<u32>) {
+    let t = s.trim();
+    if let Some((ws, hs)) = t.split_once('x').or_else(|| t.split_once('X')) {
+        if let Ok(w) = ws.trim().parse::<u32>() { *res_opt = Some(w); }
+        if let Ok(h) = hs.trim().parse::<u32>() { *h_opt = Some(h); }
+    } else if let Ok(w) = t.parse::<u32>() {
+        *res_opt = Some(w);
+    }
 }
 
 fn quality_settings(quality: &str, res_opt: Option<u32>, pt_flag: bool, spp_opt: Option<u32>) -> (u32, bool, u32, u32, usize) {
     // returns (width, pathtrace, samples, min_tex_res, shadow_res)
+    // Respect explicit `--pathtrace` so `--quality ultra` renders fast crisp 2x-SSAA GGX (~2s) unless pathtracing is requested!
     match quality.to_lowercase().as_str() {
         "ultra" | "4k" | "prod" => (
-            res_opt.unwrap_or(1920),
-            true,
-            spp_opt.unwrap_or(96),
-            2048,
+            res_opt.unwrap_or(1600),
+            pt_flag,
+            spp_opt.unwrap_or(64),
+            1024,
             2048,
         ),
         "high" | "hd" => (
             res_opt.unwrap_or(1280),
             pt_flag,
-            spp_opt.unwrap_or(56),
+            spp_opt.unwrap_or(48),
             1024,
             1536,
         ),
@@ -226,6 +252,15 @@ fn main() {
 
     match cmd {
         "-h" | "--help" | "help" => print_help(),
+        "-V" | "--version" | "version" => cli_dx::print_version(),
+        "doctor" => cli_dx::run_doctor(&args),
+        "mcp-config" | "mcp_config" => cli_dx::run_mcp_config(&args),
+        "init" | "new" => {
+            if let Err(e) = cli_dx::run_init(&args) {
+                eprintln!("init error: {}", e);
+                process::exit(1);
+            }
+        }
         "spec" => {
             use std::io::Write;
             let topic = args.get(2).map(|s| s.as_str()).unwrap_or("core");
@@ -315,12 +350,19 @@ fn main() {
             let mut alpha = false;
             let mut strict = false;
             let mut critique = false;
+            let mut cli_vars: Vec<(String, String)> = Vec::new();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
-                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--help" | "-h" => {
+                        println!("Usage: meshforge exec [\"<dsl>\"] [-f script.dsl | -i in.mforge|-] [--var k=v] [-o out.png|glb|obj|stl|mforge] [--res W|WxH] [--w W] [--h H] [--square] [--quality draft|high|ultra] [--pathtrace --samples 32] [--aov mode] [--sheet|--qa-sheet] [--strict]");
+                        return;
+                    }
+                    "-i" | "-f" | "--file" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--var" | "-D" => { i += 1; if let Some(v) = args.get(i).and_then(|s| scene::include::parse_var_arg(s)) { cli_vars.push(v); } }
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_files.push(o.clone()); } }
-                    "--res" => { i += 1; if let Some(r) = args.get(i) { res_opt = r.parse().ok(); } }
+                    "--res" => { i += 1; if let Some(r) = args.get(i) { parse_res_arg(r, &mut res_opt, &mut h_opt); } }
+                    "--width" | "--w" => { i += 1; if let Some(wv) = args.get(i) { res_opt = wv.parse().ok(); } }
                     "--height" | "--h" => { i += 1; if let Some(hv) = args.get(i) { h_opt = hv.parse().ok(); } }
                     "--square" | "--1x1" => square = true,
                     "--quality" | "-q" => { i += 1; if let Some(q) = args.get(i) { quality = q.clone(); } }
@@ -347,6 +389,7 @@ fn main() {
             };
             let (res, use_pt, samples, min_tex, sh_res) = quality_settings(&quality, res_opt, pt || alpha, spp_opt);
             let mut engine = SceneEngine::empty();
+            engine.set_cli_vars(&cli_vars);
             let mut had_dsl_errors = false;
             if let Some(path) = in_file {
                 match engine.load_input_file(&path) {
@@ -380,18 +423,22 @@ fn main() {
             if let Some(t) = time_opt {
                 engine.state.timeline.time = t.max(0.0);
             }
-            println!("{}", engine.summarize());
-            if critique {
-                let craft = engine.craft_lint_json();
-                if craft["issue_count"].as_u64().unwrap_or(0) > 0 {
-                    println!("CRITIQUE {}", serde_json::to_string(&craft).unwrap_or_default());
-                }
-            }
             let eff_h = if square { Some(res) } else { h_opt };
             for out in out_files {
                 match export_by_ext(&engine, &out, res, eff_h, sheet, qa_sheet, aov_mode, use_pt, samples, min_tex, sh_res, alpha) {
                     Ok(n) => println!("EXPORTED {} ({} bytes)", out, n),
                     Err(e) => { eprintln!("Export {} failed: {}", out, e); process::exit(1); }
+                }
+            }
+            if engine.state.objects.len() > 60 {
+                println!("{}", engine.summarize_compact(None));
+            } else {
+                println!("{}", engine.summarize());
+            }
+            if critique {
+                let craft = engine.craft_lint_json();
+                if craft["issue_count"].as_u64().unwrap_or(0) > 0 {
+                    println!("CRITIQUE {}", serde_json::to_string(&craft).unwrap_or_default());
                 }
             }
             if qa_json {
@@ -419,15 +466,69 @@ fn main() {
                     eprintln!("Batch manifest must be a JSON array or {{\"jobs\": [...]}}");
                     process::exit(1);
                 });
+            let manifest_dir = std::path::Path::new(manifest_path).parent().map(|p| p.to_path_buf());
+            let resolve_rel = |raw_p: &str| -> String {
+                let p = std::path::Path::new(raw_p);
+                if p.is_absolute() || p.exists() {
+                    raw_p.to_string()
+                } else if let Some(ref d) = manifest_dir {
+                    if !d.as_os_str().is_empty() {
+                        return d.join(p).display().to_string();
+                    }
+                    raw_p.to_string()
+                } else {
+                    raw_p.to_string()
+                }
+            };
+            let resolve_out = |raw_p: &str| -> String {
+                let p = std::path::Path::new(raw_p);
+                if p.is_absolute() {
+                    raw_p.to_string()
+                } else if let Some(ref d) = manifest_dir {
+                    if !d.as_os_str().is_empty() {
+                        return d.join(p).display().to_string();
+                    }
+                    raw_p.to_string()
+                } else {
+                    raw_p.to_string()
+                }
+            };
+            let extract_vars = |job: &serde_json::Value| -> Vec<(String, String)> {
+                let mut out = Vec::new();
+                if let Some(obj) = job.get("vars").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        let vs = match v {
+                            serde_json::Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        out.push((k.clone(), vs));
+                    }
+                }
+                out
+            };
             let mut ok_count = 0usize;
             let mut fail_count = 0usize;
             for (ji, job) in jobs.iter().enumerate() {
                 let label = job.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())
                     .unwrap_or_else(|| format!("job_{}", ji));
+                let job_vars = extract_vars(job);
                 // UI batch job
                 if job.get("ui_grid").is_some() || job.get("ui_dsl").is_some() {
-                    let mut spec = if let Some(udsl) = job.get("ui_dsl").and_then(|v| v.as_str()) {
-                        ui_maker::build_ui_from_dsl(udsl).0
+                    let mut spec = if let Some(udsl_raw) = job.get("ui_dsl").and_then(|v| v.as_str()) {
+                        let cand = resolve_rel(udsl_raw);
+                        let (src, bdir) = if std::path::Path::new(&cand).exists() {
+                            match fs::read_to_string(&cand) {
+                                Ok(s) => (s, std::path::Path::new(&cand).parent().map(|p| p.to_path_buf())),
+                                Err(e) => { eprintln!("[{}] FAIL reading {}: {}", label, cand, e); fail_count += 1; continue; }
+                            }
+                        } else {
+                            (udsl_raw.to_string(), manifest_dir.clone())
+                        };
+                        let pref = scene::include::format_uidsl_vars(&job_vars);
+                        let combined = if pref.is_empty() { src } else { format!("{}{}", pref, src) };
+                        let mut sp = ui_maker::build_ui_from_dsl("").0;
+                        let _ = ui_maker::exec_ui_dsl_with_base(&mut sp, &combined, bdir.as_deref());
+                        sp
                     } else {
                         let tpl = job.get("ui_grid").and_then(|v| v.as_str()).unwrap_or("armory_18");
                         match ui_maker::get_ui_template(tpl) {
@@ -437,9 +538,11 @@ fn main() {
                     };
                     if let Some(th) = job.get("theme").and_then(|v| v.as_str()).and_then(ui_maker::UiTheme::by_name) { spec.theme = th; }
                     if let Some(fmt) = job.get("format").and_then(|v| v.as_str()) { spec.apply_format(fmt); }
-                    let out = job.get("out").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("{}.png", label));
+                    let out = resolve_out(job.get("out").and_then(|v| v.as_str()).unwrap_or(&format!("{}.png", label)));
                     mcp_roblox::ensure_parent_dir(&out);
                     let bytes = if out.to_lowercase().ends_with(".zip") { ui_maker::export_ui_pack_zip(&spec) }
+                        else if out.to_lowercase().ends_with(".luau") || out.to_lowercase().ends_with(".lua") { ui_maker::export_roblox_luau_with_assets(&spec, &std::collections::HashMap::new()).into_bytes() }
+                        else if out.to_lowercase().ends_with(".rbxmx") { ui_maker::export_roblox_rbxmx_with_assets(&spec, &std::collections::HashMap::new()).into_bytes() }
                         else if out.to_lowercase().ends_with(".svg") { ui_maker::export_ui_svg(&spec).into_bytes() }
                         else if out.to_lowercase().ends_with(".html") { ui_maker::export_ui_html(&spec).into_bytes() }
                         else { ui_maker::render_ui_grid_png(&spec) };
@@ -451,9 +554,11 @@ fn main() {
                 }
                 // 3D scene job
                 let mut eng = SceneEngine::empty();
+                eng.set_cli_vars(&job_vars);
                 let mut job_err: Option<String> = None;
-                if let Some(inp) = job.get("input").and_then(|v| v.as_str()) {
-                    match eng.load_input_file(inp) {
+                if let Some(inp) = job.get("input").or_else(|| job.get("in")).and_then(|v| v.as_str()) {
+                    let resolved_in = resolve_rel(inp);
+                    match eng.load_input_file(&resolved_in) {
                         Ok(rep) if !rep.errors.is_empty() => job_err = Some(rep.errors.join(" | ")),
                         Err(e) => job_err = Some(e),
                         _ => {}
@@ -499,8 +604,7 @@ fn main() {
                 };
                 let (res, use_pt, samples, min_tex, sh_res) = quality_settings(quality, res_opt, pt || alpha, spp_opt);
                 if let Some(gtarget) = job.get("export_game").and_then(|v| v.as_str()) {
-                    let out = job.get("out").and_then(|v| v.as_str()).map(|s| s.to_string())
-                        .unwrap_or_else(|| format!("{}_{}.zip", label, gtarget));
+                    let out = resolve_out(job.get("out").and_then(|v| v.as_str()).unwrap_or(&format!("{}_{}.zip", label, gtarget)));
                     let aname = job.get("game_name").and_then(|v| v.as_str()).unwrap_or(&label);
                     let gopts = GameExportOptions {
                         pbr_res: job.get("pbr_res").and_then(|v| v.as_u64()).unwrap_or(1024).clamp(256, 2048) as u32,
@@ -519,14 +623,28 @@ fn main() {
                     }
                     continue;
                 }
-                if let Some(out) = job.get("out").and_then(|v| v.as_str()) {
-                    match export_by_ext(&eng, out, res, h_opt, sheet, qa_sheet, aov_mode, use_pt, samples, min_tex, sh_res, alpha) {
-                        Ok(n) => {
-                            println!("[{}] OK -> {} ({} bytes)", label, out, n);
-                            ok_count += 1;
+                let out_list: Vec<String> = match job.get("out") {
+                    Some(serde_json::Value::String(s)) => vec![resolve_out(s)],
+                    Some(serde_json::Value::Array(arr)) => arr
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .map(|s| resolve_out(s))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if !out_list.is_empty() {
+                    let mut all_ok = true;
+                    for out in &out_list {
+                        match export_by_ext(&eng, out, res, h_opt, sheet, qa_sheet, aov_mode, use_pt, samples, min_tex, sh_res, alpha) {
+                            Ok(n) => println!("[{}] OK -> {} ({} bytes)", label, out, n),
+                            Err(e) => {
+                                eprintln!("[{}] FAIL export {}: {}", label, out, e);
+                                all_ok = false;
+                                break;
+                            }
                         }
-                        Err(e) => { eprintln!("[{}] FAIL export {}: {}", label, out, e); fail_count += 1; continue; }
                     }
+                    if all_ok { ok_count += 1; } else { fail_count += 1; continue; }
                 } else {
                     println!("[{}] OK (no output file)", label);
                     ok_count += 1;
@@ -574,6 +692,10 @@ fn main() {
             println!("GENERATED {}x{} -> {}, {}, {}", maps.width, maps.height, p_a, p_n, p_r);
         }
         "vfx" => {
+            if args.iter().skip(2).any(|a| a == "--help" || a == "-h") {
+                println!("Usage: meshforge vfx <template|scene.mforge> [-o flipbook.png] [--stack name] [--cols 4] [--rows 4] [--res 128] [--mask radial|linear|none] [--mode neutral_rgba|neutral_black|color_rgba] [--style default|anime_sakuga]");
+                return;
+            }
             let src = args.get(2).map(|s| s.as_str()).unwrap_or("fireball");
             let mut out_file = "vfx_flipbook.png".to_string();
             let mut stack_name: Option<String> = None;
@@ -719,6 +841,7 @@ fn main() {
         }
         "render" => {
             let mut in_file: Option<String> = None;
+            let mut dsl_inline: Option<String> = None;
             let mut out_file = "render.png".to_string();
             let mut res_opt: Option<u32> = None;
             let mut h_opt: Option<u32> = None;
@@ -733,12 +856,20 @@ fn main() {
             let mut time_opt: Option<f32> = None;
             let mut alpha = false;
             let mut mblur = false;
+            let mut cli_vars: Vec<(String, String)> = Vec::new();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
-                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--help" | "-h" => {
+                        println!("Usage: meshforge render [-i in.mforge|-|--dsl \"...\"] [--var k=v] -o out.png [--res W|WxH] [--w W] [--h H] [--square] [--quality draft|high|ultra] [--time 0.5] [--pathtrace --samples 32] [--aov mode] [--sheet|--qa-sheet] [--alpha]");
+                        return;
+                    }
+                    "-i" | "-f" | "--file" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--var" | "-D" => { i += 1; if let Some(v) = args.get(i).and_then(|s| scene::include::parse_var_arg(s)) { cli_vars.push(v); } }
+                    "--dsl" => { i += 1; dsl_inline = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_file = o.clone(); } }
-                    "--res" => { i += 1; if let Some(r) = args.get(i) { res_opt = r.parse().ok(); } }
+                    "--res" => { i += 1; if let Some(r) = args.get(i) { parse_res_arg(r, &mut res_opt, &mut h_opt); } }
+                    "--width" | "--w" => { i += 1; if let Some(wv) = args.get(i) { res_opt = wv.parse().ok(); } }
                     "--height" | "--h" => { i += 1; if let Some(hv) = args.get(i) { h_opt = hv.parse().ok(); } }
                     "--square" | "--1x1" => square = true,
                     "--quality" | "-q" => { i += 1; if let Some(q) = args.get(i) { quality = q.clone(); } }
@@ -766,11 +897,22 @@ fn main() {
             let res = res.clamp(64, 3840);
             let h = if square { res } else { h_opt.unwrap_or(res * 3 / 4) }.max(64).clamp(64, 2160);
             let mut engine = SceneEngine::default();
-            if let Some(path) = in_file {
+            if let Some(ref path) = in_file {
                 engine = SceneEngine::empty();
-                if let Err(e) = engine.load_input_file(&path) {
+                engine.set_cli_vars(&cli_vars);
+                if let Err(e) = engine.load_input_file(path) {
                     eprintln!("{}", e);
                     process::exit(1);
+                }
+            }
+            if let Some(dsl) = dsl_inline {
+                if engine.state.objects.is_empty() && in_file.is_none() {
+                    engine = SceneEngine::empty();
+                }
+                engine.set_cli_vars(&cli_vars);
+                let rep = engine.exec(&dsl);
+                if !rep.errors.is_empty() {
+                    eprintln!("DSL errors: {}", rep.errors.join("; "));
                 }
             }
             if let Some(t) = time_opt {
@@ -803,30 +945,64 @@ fn main() {
             println!("{}", ui_maker::UI_COMPACT_SPEC);
         }
         "ui-dsl" => {
-            let dsl_src = args.get(2).map(|s| s.as_str()).unwrap_or("");
+            if args.len() < 3 || args.iter().any(|a| a == "-h" || a == "--help") {
+                println!("Usage: meshforge ui-dsl <\"dsl\" | script.uidsl | -> [-i in.json|script.uidsl|-] [--var k=v] [-o out.png|svg|html|gif|zip|json|luau] [--roblox out.luau] [--assets k=id,...] [--format fmt] [--audit] [--strict]");
+                return;
+            }
+            let mut dsl_src_opt: Option<String> = None;
             let mut in_json: Option<String> = None;
             let mut outs: Vec<String> = Vec::new();
             let mut fmt_opt: Option<String> = None;
             let mut assets_arg: Option<String> = None;
             let mut run_audit = false;
-            let mut i = 3;
+            let mut strict = false;
+            let mut cli_vars: Vec<(String, String)> = Vec::new();
+            let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
-                    "-i" => { i += 1; in_json = args.get(i).cloned(); }
+                    "-i" | "-f" | "--file" => {
+                        i += 1;
+                        if let Some(p) = args.get(i) {
+                            if p.to_lowercase().ends_with(".json") {
+                                in_json = Some(p.clone());
+                            } else {
+                                dsl_src_opt = Some(p.clone());
+                            }
+                        }
+                    }
+                    "--var" | "-D" => { i += 1; if let Some(v) = args.get(i).and_then(|s| scene::include::parse_var_arg(s)) { cli_vars.push(v); } }
                     "-o" => { i += 1; if let Some(v) = args.get(i) { outs.push(v.clone()); } }
                     "--roblox" => { i += 1; if let Some(v) = args.get(i) { outs.push(v.clone()); } }
                     "--assets" | "--assets-json" => { i += 1; assets_arg = args.get(i).cloned(); }
                     "--format" => { i += 1; fmt_opt = args.get(i).cloned(); }
                     "--audit" => { run_audit = true; }
-                    _ => {}
+                    "--strict" => { strict = true; }
+                    other => {
+                        if dsl_src_opt.is_none() {
+                            dsl_src_opt = Some(other.to_string());
+                        }
+                    }
                 }
                 i += 1;
             }
+            let dsl_src = dsl_src_opt.unwrap_or_default();
             let asset_map = assets_arg.as_deref().map(ui_maker::parse_asset_map_arg).unwrap_or_default();
-            let dsl_text = if std::path::Path::new(dsl_src).exists() {
-                fs::read_to_string(dsl_src).unwrap_or_default()
+            let (dsl_text, ui_base_dir) = if dsl_src == "-" {
+                use std::io::Read;
+                let mut buf = String::new();
+                if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+                    eprintln!("Failed reading stdin: {}", e);
+                    process::exit(1);
+                }
+                (buf, std::env::current_dir().ok())
+            } else if !dsl_src.is_empty() && std::path::Path::new(&dsl_src).exists() {
+                let bdir = std::path::Path::new(&dsl_src).parent().map(|p| p.to_path_buf());
+                match fs::read_to_string(&dsl_src) {
+                    Ok(s) => (s, bdir),
+                    Err(e) => { eprintln!("Failed reading {}: {}", dsl_src, e); process::exit(1); }
+                }
             } else {
-                dsl_src.to_string()
+                (dsl_src, std::env::current_dir().ok())
             };
             let mut spec = if let Some(ref ip) = in_json {
                 let raw = fs::read_to_string(ip).unwrap_or_else(|e| { eprintln!("Read error {}: {}", ip, e); process::exit(1); });
@@ -834,9 +1010,18 @@ fn main() {
             } else {
                 ui_maker::build_ui_from_dsl("").0
             };
-            let rep = ui_maker::exec_ui_dsl(&mut spec, &dsl_text);
+            let vars_prefix = scene::include::format_uidsl_vars(&cli_vars);
+            let combined_ui_dsl = if vars_prefix.is_empty() {
+                dsl_text
+            } else {
+                format!("{}{}", vars_prefix, dsl_text)
+            };
+            let rep = ui_maker::exec_ui_dsl_with_base(&mut spec, &combined_ui_dsl, ui_base_dir.as_deref());
             if !rep.warnings.is_empty() {
                 eprintln!("UI-DSL warnings: {}", rep.warnings.join(" | "));
+                if strict {
+                    process::exit(1);
+                }
             }
             if let Some(ref fmt) = fmt_opt { spec.apply_format(fmt); }
             if outs.is_empty() { outs.push("ui_dsl.png".into()); }
@@ -854,6 +1039,7 @@ fn main() {
                     else if low.ends_with(".html") { ui_maker::export_ui_html(&spec).into_bytes() }
                     else if low.ends_with(".json") { serde_json::to_vec_pretty(&spec).unwrap_or_default() }
                     else { ui_maker::render_ui_grid_png(&spec) };
+                mcp_roblox::ensure_parent_dir(&path);
                 if let Err(e) = fs::write(&path, &bytes) { eprintln!("Failed writing {}: {}", path, e); process::exit(1); }
                 println!("UI-DSL {} ({} bytes, {} cmds, {} layers)", path, bytes.len(), rep.commands, spec.layers.len());
             }
@@ -993,7 +1179,11 @@ fn main() {
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
-                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "-h" | "--help" => {
+                        println!("Usage: meshforge spritesheet [-i scene.mforge | -f script.dsl | --preset name] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]");
+                        return;
+                    }
+                    "-i" | "-f" | "--file" => { i += 1; in_file = args.get(i).cloned(); }
                     "--preset" => { i += 1; preset_opt = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(v) = args.get(i) { out_png = v.clone(); } }
                     "--cols" => { i += 1; if let Some(v) = args.get(i) { cols = v.parse().unwrap_or(4); } }
@@ -1029,22 +1219,62 @@ fn main() {
             let mut cols = 4u32;
             let mut rows = 2u32;
             let mut cell = 256u32;
+            let mut cell_h: Option<u32> = None;
             let mut mblur = false;
             let mut dual_view = false;
             let mut camera = "current".to_string();
+            let mut times: Option<Vec<f32>> = None;
+            let mut show_labels = true;
+            let mut show_grid = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
-                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "-h" | "--help" => {
+                        println!("Usage: meshforge filmstrip [-i scene.mforge | -f script.dsl | --dsl \"...\"] [-o strip.png] [--cols 4] [--rows 2] [--cell 320] [--cell-h 180 | --aspect 16:9] [--times 0,0.33,0.66,1.0] [--no-labels] [--grid] [--dual] [--cam current|hero_3q|side|front] [--ref ref.png] [--blur]");
+                        return;
+                    }
+                    "-i" | "-f" | "--file" => { i += 1; in_file = args.get(i).cloned(); }
                     "--preset" => { i += 1; preset_opt = args.get(i).cloned(); }
                     "--dsl" => { i += 1; dsl_opt = args.get(i).cloned(); }
                     "--ref" => { i += 1; ref_img = args.get(i).cloned(); }
                     "--cam" | "--camera" => { i += 1; if let Some(v) = args.get(i) { camera = v.clone(); } }
                     "--dual" => dual_view = true,
+                    "--no-labels" | "--clean" => show_labels = false,
+                    "--grid" => show_grid = true,
                     "-o" => { i += 1; if let Some(v) = args.get(i) { out_png = v.clone(); } }
                     "--cols" => { i += 1; if let Some(v) = args.get(i) { cols = v.parse().unwrap_or(4); } }
                     "--rows" => { i += 1; if let Some(v) = args.get(i) { rows = v.parse().unwrap_or(2); } }
-                    "--cell" => { i += 1; if let Some(v) = args.get(i) { cell = v.parse().unwrap_or(256); } }
+                    "--cell" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            if let Some((ws, hs)) = v.split_once('x').or_else(|| v.split_once('X')) {
+                                cell = ws.parse().unwrap_or(256);
+                                cell_h = hs.parse().ok();
+                            } else {
+                                cell = v.parse().unwrap_or(256);
+                            }
+                        }
+                    }
+                    "--cell-h" | "--h" | "--height" => { i += 1; if let Some(v) = args.get(i) { cell_h = v.parse().ok(); } }
+                    "--aspect" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            if let Some((aw, ah)) = v.split_once(':') {
+                                if let (Ok(w_r), Ok(h_r)) = (aw.parse::<f32>(), ah.parse::<f32>()) {
+                                    if w_r > 0.0 && h_r > 0.0 {
+                                        cell_h = Some(((cell as f32 * h_r / w_r).round() as u32).clamp(96, 640));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "--times" | "--t" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            let parsed: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).collect();
+                            if !parsed.is_empty() { times = Some(parsed); }
+                        }
+                    }
                     "--motion-blur" | "--blur" => mblur = true,
                     _ => {}
                 }
@@ -1062,19 +1292,20 @@ fn main() {
                 engine.exec(code);
             }
             let png = render::render_filmstrip_png_ex(&engine, &render::FilmstripOptions {
-                cols, rows, cell, motion_blur: mblur, camera, dual_view, ref_image: ref_img, include_markers: true, ..Default::default()
+                cols, rows, cell, cell_h, motion_blur: mblur, camera, dual_view, ref_image: ref_img, include_markers: true, times, show_labels, grid: show_grid, ..Default::default()
             });
             if let Err(e) = fs::write(&out_png, &png) {
                 eprintln!("Failed writing {}: {}", out_png, e);
                 process::exit(1);
             }
-            println!("FILMSTRIP {} ({}x{} @ {}px, {} bytes)", out_png, cols, rows, cell, png.len());
+            println!("FILMSTRIP {} ({}x{} @ {}x{}px, {} bytes)", out_png, cols, rows, cell, cell_h.unwrap_or(cell), png.len());
         }
         "gif" => {
             let mut in_file: Option<String> = None;
             let mut preset_opt: Option<String> = None;
             let mut out_gif = "animation.gif".to_string();
             let mut res = 360u32;
+            let mut h_opt: Option<u32> = None;
             let mut frames = 24u32;
             let mut fps = 18u32;
             let mut turntable = false;
@@ -1082,10 +1313,34 @@ fn main() {
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
-                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "-h" | "--help" => {
+                        println!("Usage: meshforge gif [-i in.mforge | -f script.dsl | --preset name] [-o animation.gif] [--res W|WxH] [--h H | --aspect 16:9] [--frames 24] [--fps 18] [--turntable] [--motion-blur]");
+                        return;
+                    }
+                    "-i" | "-f" | "--file" => { i += 1; in_file = args.get(i).cloned(); }
                     "--preset" => { i += 1; preset_opt = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(v) = args.get(i) { out_gif = v.clone(); } }
-                    "--res" => { i += 1; if let Some(v) = args.get(i) { res = v.parse().unwrap_or(360); } }
+                    "--res" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            let mut r_tmp = None;
+                            parse_res_arg(v, &mut r_tmp, &mut h_opt);
+                            if let Some(w) = r_tmp { res = w; }
+                        }
+                    }
+                    "--h" | "--height" => { i += 1; if let Some(v) = args.get(i) { h_opt = v.parse().ok(); } }
+                    "--aspect" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            if let Some((aw, ah)) = v.split_once(':') {
+                                if let (Ok(w_r), Ok(h_r)) = (aw.parse::<f32>(), ah.parse::<f32>()) {
+                                    if w_r > 0.0 && h_r > 0.0 {
+                                        h_opt = Some(((res as f32 * h_r / w_r).round() as u32).clamp(96, 1080));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     "--frames" => { i += 1; if let Some(v) = args.get(i) { frames = v.parse().unwrap_or(24); } }
                     "--fps" => { i += 1; if let Some(v) = args.get(i) { fps = v.parse().unwrap_or(18); } }
                     "--turntable" => turntable = true,
@@ -1102,7 +1357,7 @@ fn main() {
             } else {
                 engine = SceneEngine::default();
             }
-            let h = (res * 3 / 4).max(96);
+            let h = h_opt.unwrap_or_else(|| (res * 3 / 4).max(96));
             let gif = render_anim_gif_ex(&engine, res, h, frames, fps, turntable, mblur);
             if let Err(e) = fs::write(&out_gif, &gif) {
                 eprintln!("Failed writing {}: {}", out_gif, e);
@@ -1241,6 +1496,10 @@ fn main() {
             }
         }
         "roblox-vfx" | "vfx-roblox" => {
+            if args.iter().skip(2).any(|a| a == "--help" || a == "-h") {
+                println!("Usage: meshforge roblox-vfx [aura|fireball|slash|portal|lightning|heal | -i scene.mforge] [--target NPC] [--texture rbxassetid://...|decal:123] [--scale 1.0] [--flipbook out.png] [-o out.luau|-]");
+                return;
+            }
             let mut template_opt: Option<String> = None;
             let mut in_file: Option<String> = None;
             let mut target_npc = String::new();
@@ -1370,42 +1629,80 @@ fn main() {
             }
         }
         "roblox-plugin" => {
-            let mut out_path = "docs/MeshForgeStudioBridge.lua".to_string();
+            let mut out_path = "MeshForgeStudioBridge.lua".to_string();
+            let mut opts = game_export::RobloxPluginOptions::default();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
+                    "-h" | "--help" => {
+                        println!("Usage: meshforge roblox-plugin [-o MeshForgeStudioBridge.lua|-] [--logo rbxassetid://...] [--url http://127.0.0.1:3131]");
+                        return;
+                    }
                     "-o" | "--out" => { i += 1; if let Some(v) = args.get(i) { out_path = v.clone(); } }
+                    "--logo" => { i += 1; if let Some(v) = args.get(i) { opts.logo_id = v.clone(); } }
+                    "--url" => { i += 1; if let Some(v) = args.get(i) { opts.default_url = v.clone(); } }
                     _ => {}
                 }
                 i += 1;
             }
-            let src = game_export::build_unified_roblox_plugin_luau();
+            let src = game_export::build_unified_roblox_plugin_luau_ex(&opts);
             if out_path == "-" {
                 print!("{}", src);
             } else {
+                mcp_roblox::ensure_parent_dir(&out_path);
                 if let Err(e) = fs::write(&out_path, &src) { eprintln!("Write error: {}", e); process::exit(1); }
                 println!("EXPORTED UNIFIED ROBLOX STUDIO PLUGIN {} ({} bytes)", out_path, src.len());
             }
         }
         "query" => {
             let kind = args.get(2).map(|s| s.as_str()).unwrap_or("");
-            if kind.is_empty() {
-                eprintln!("Usage: meshforge query <ray|clearance|contacts|bones|stats|lint> [args...] [-i scene.mforge | --dsl \"...\"]");
-                process::exit(1);
+            if kind.is_empty() || kind == "--help" || kind == "-h" {
+                println!("Usage: meshforge query <ray|clearance|contacts|bones|obj|stats|invariants|section|craft|lint> [args...] [-i scene.mforge|- | --dsl \"...\"] [--var k=v]");
+                if kind.is_empty() { process::exit(1); }
+                return;
             }
             let mut in_file: Option<String> = None;
             let mut dsl_opt: Option<String> = None;
             let mut q_args: Vec<String> = Vec::new();
+            let mut cli_vars: Vec<(String, String)> = Vec::new();
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
-                    "-i" => { i += 1; in_file = args.get(i).cloned(); }
+                    "-i" | "-f" | "--file" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--var" | "-D" => { i += 1; if let Some(v) = args.get(i).and_then(|s| scene::include::parse_var_arg(s)) { cli_vars.push(v); } }
                     "--dsl" => { i += 1; dsl_opt = args.get(i).cloned(); }
                     _ => q_args.push(args[i].clone()),
                 }
                 i += 1;
             }
             let mut engine = SceneEngine::empty();
+            engine.set_cli_vars(&cli_vars);
+            let is_lint_query = matches!(kind.to_ascii_lowercase().as_str(), "lint" | "validate" | "dry_run");
+            if is_lint_query {
+                let mut combined = String::new();
+                if let Some(ref p) = in_file {
+                    if p.ends_with(".mf") || p.ends_with(".json") {
+                        if let Err(e) = engine.load_input_file(p) { eprintln!("{}", e); process::exit(1); }
+                    } else {
+                        match fs::read_to_string(p) {
+                            Ok(src) => combined.push_str(&src),
+                            Err(e) => { eprintln!("Failed to read {}: {}", p, e); process::exit(1); }
+                        }
+                    }
+                }
+                if let Some(ref d) = dsl_opt {
+                    if !combined.is_empty() { combined.push('\n'); }
+                    combined.push_str(d);
+                }
+                if !q_args.is_empty() {
+                    if !combined.is_empty() { combined.push('\n'); }
+                    combined.push_str(&q_args.join(" "));
+                }
+                let v = engine.lint_dsl_json(&combined);
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                if !v["ok"].as_bool().unwrap_or(false) { process::exit(1); }
+                return;
+            }
             if let Some(ref p) = in_file {
                 if let Err(e) = engine.load_input_file(p) { eprintln!("{}", e); process::exit(1); }
             }
@@ -1421,22 +1718,54 @@ fn main() {
         "lint" => {
             let mut in_file: Option<String> = None;
             let mut dsl_parts: Vec<String> = Vec::new();
+            let mut cli_vars: Vec<(String, String)> = Vec::new();
             let mut i = 2;
             while i < args.len() {
-                if args[i] == "-i" {
+                if args[i] == "--help" || args[i] == "-h" {
+                    println!("Usage: meshforge lint [\"<dsl>\"] [-f script.dsl | -i in.mforge|-] [--var k=v]");
+                    return;
+                } else if args[i] == "-i" || args[i] == "-f" || args[i] == "--file" {
                     i += 1;
                     in_file = args.get(i).cloned();
+                } else if args[i] == "--var" || args[i] == "-D" {
+                    i += 1;
+                    if let Some(v) = args.get(i).and_then(|s| scene::include::parse_var_arg(s)) {
+                        cli_vars.push(v);
+                    }
                 } else {
                     dsl_parts.push(args[i].clone());
                 }
                 i += 1;
             }
             let mut engine = SceneEngine::empty();
+            engine.set_cli_vars(&cli_vars);
+            let mut combined = String::new();
             if let Some(ref p) = in_file {
-                if let Err(e) = engine.load_input_file(p) { eprintln!("{}", e); process::exit(1); }
+                if p == "-" {
+                    use std::io::Read;
+                    let mut buf = String::new();
+                    if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+                        eprintln!("Failed reading stdin: {}", e);
+                        process::exit(1);
+                    }
+                    engine.base_dir = std::env::current_dir().ok();
+                    combined.push_str(&buf);
+                } else if p.ends_with(".mf") || p.ends_with(".json") {
+                    if let Err(e) = engine.load_input_file(p) { eprintln!("{}", e); process::exit(1); }
+                } else {
+                    engine.base_dir = std::path::Path::new(p).parent().map(|pp| pp.to_path_buf());
+                    match fs::read_to_string(p) {
+                        Ok(src) => combined.push_str(&src),
+                        Err(e) => { eprintln!("Failed to read {}: {}", p, e); process::exit(1); }
+                    }
+                }
             }
-            let dsl = dsl_parts.join(" ");
-            let v = engine.lint_dsl_json(&dsl);
+            let inline = dsl_parts.join(" ");
+            if !inline.trim().is_empty() {
+                if !combined.is_empty() { combined.push('\n'); }
+                combined.push_str(&inline);
+            }
+            let v = engine.lint_dsl_json(&combined);
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             if !v["ok"].as_bool().unwrap_or(false) {
                 process::exit(1);
@@ -1456,7 +1785,14 @@ fn main() {
             }
             mcp::run_mcp_stdio(live_addr, profile);
         }
-        _ => { print_help(); process::exit(1); }
+        other => {
+            if let Some(sug) = cli_dx::suggest_command(other) {
+                eprintln!("Unknown command '{}'. Did you mean '{}'?\nRun `meshforge --help` to see all commands.", other, sug);
+            } else {
+                eprintln!("Unknown command '{}'. Run `meshforge --help` to see all commands.", other);
+            }
+            process::exit(1);
+        }
     }
 }
 

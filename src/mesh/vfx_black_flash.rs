@@ -214,14 +214,17 @@ fn fractal_bolt_pts(a: Vec3, b: Vec3, segs: usize, jag: f32, seed: u32) -> Vec<V
     pts
 }
 
-/// Organic Sakuga Black Flash (Kokusen): Ultra-sharp multi-branching jet-black ink lightning +
-/// crimson energy arcs + hundreds of razor-sharp ink splatter shards & crimson sparks!
+/// Universal Sakuga Energy Tendril / Multi-Branching Arc Primitive (`vfx_tendril` / alias `vfx_black_flash`):
+/// Full-RGB chroma-preserving calligraphic ribbons, branching arcs & shards!
+/// Supports `core=ink|bright|solid`, `c1=#.. c2=#.. c3=#..`, `pts="x,y,z|..."`, `bolts=N`, `w=..`, `jag=..`, `ink=0..1`, `sparks=N`.
 pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
     let r = param_f(params, &["r", "rad", "radius"], 1.4).clamp(0.15, 20.0);
     let bolts = param_f(params, &["bolts", "count", "n"], 18.0).round().clamp(3.0, 64.0) as u32;
     let width = param_f(params, &["w", "width"], 0.022).clamp(0.004, 0.45);
     let jag = param_f(params, &["jag", "jitter"], r * 0.13).clamp(0.015, 3.0);
-    let ink_ratio = param_f(params, &["ink", "black"], 0.68).clamp(0.20, 0.98);
+    let core_mode = param_s(params, &["core", "core_mode", "mode"]).unwrap_or("ink").to_lowercase();
+    let default_ink = if core_mode == "bright" || core_mode == "solid" { 0.0 } else { 0.68 };
+    let ink_ratio = param_f(params, &["ink", "black"], default_ink).clamp(0.0, 0.98);
     let sparks = param_f(params, &["sparks", "motes", "drops"], 96.0).round().clamp(0.0, 260.0) as u32;
     let seed = param_f(params, &["seed"], 7.0).round() as u32;
     let c_hot = hex_lin(param_s(params, &["c1", "core"]).unwrap_or("#ffe4dc"));
@@ -230,11 +233,11 @@ pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
     let custom_pts = param_s(params, &["pts", "path"]).map(parse_pts_3d).filter(|v| v.len() >= 2);
 
     let ink_black = [0.0f32, 0.0, 0.0];
-    // Pure dark blood-crimson rim (keeps jet-black core razor-sharp, ZERO bloom washout, ZERO magenta/orange!)
-    let ink_rim = [c_mid[0] * 1.45, c_mid[1] * 0.25, c_mid[2] * 0.35];
-    let crimson_mid = [c_mid[0] * 2.25, c_mid[1] * 0.35, c_mid[2] * 0.45];
-    let crimson_hot = [c_hot[0] * 2.6, c_hot[1] * 1.85, c_hot[2] * 1.95];
-    let crimson_edge = [c_dark[0] * 1.25, c_dark[1] * 0.35, c_dark[2] * 0.40];
+    // Full-RGB chroma-preserving multipliers (works for emerald wind, cyan lightning, gold holy, crimson anti-magic!)
+    let ink_rim = [c_mid[0] * 1.45, c_mid[1] * 1.45, c_mid[2] * 1.45];
+    let crimson_mid = [c_mid[0] * 2.15, c_mid[1] * 2.15, c_mid[2] * 2.15];
+    let crimson_hot = [c_hot[0] * 2.45, c_hot[1] * 2.45, c_hot[2] * 2.45];
+    let crimson_edge = [c_dark[0] * 1.25, c_dark[1] * 1.25, c_dark[2] * 1.25];
 
     let mut m = Mesh::new();
 
@@ -319,13 +322,13 @@ pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
                 (hash_u32(s + 4) - 0.4) * spread * 0.85,
             );
             let dir = if off.len_sq() > 1e-5 { off.norm() } else { Vec3::new(-0.7, 0.7, 0.0) };
-            let is_ink = i % 4 != 0;
+            let is_ink = ink_ratio > 0.05 && i % 4 != 0;
             let sz = width * (0.38 + hash_u32(s + 5) * 0.85);
             if is_ink {
                 push_shard(&mut m, base + off, dir, sz * 3.0, sz * 0.36, ink_black);
             } else {
-                // Tiny crisp glowing blood-crimson ember sparks (NO big flat-white polygons!)
-                push_shard(&mut m, base + off, dir, sz * 1.45, sz * 0.18, crimson_mid);
+                let sc = if i % 3 == 0 { crimson_hot } else { crimson_mid };
+                push_shard(&mut m, base + off, dir, sz * 1.65, sz * 0.20, sc);
             }
         }
     } else {
@@ -351,7 +354,7 @@ pub fn make_vfx_black_flash(params: &[String]) -> Mesh {
             let rad = r * (0.22 + hash_u32(s + 3) * 0.90);
             let dir = Vec3::new(el.cos() * th.cos(), el.sin(), el.cos() * th.sin() * 0.4).norm();
             let sz = width * (0.28 + hash_u32(s + 4) * 0.85);
-            let col = if i % 2 == 0 { ink_black } else if i % 5 == 0 { crimson_hot } else { crimson_mid };
+            let col = if ink_ratio > 0.05 && i % 2 == 0 { ink_black } else if i % 5 == 0 { crimson_hot } else { crimson_mid };
             push_shard(&mut m, dir * rad, dir, sz * 2.8, sz * 0.36, col);
         }
     }
@@ -370,9 +373,9 @@ pub fn make_vfx_crimson_pools(params: &[String]) -> Mesh {
 
     let mut m = Mesh::new();
     let up = Vec3::new(0.0, 1.0, 0.0);
-    let hot_col = [c_hot[0] * 2.1, c_hot[1] * 1.35, c_hot[2] * 1.15];
-    let mid_col = [c_mid[0] * 1.9, c_mid[1] * 1.35, c_mid[2] * 1.2];
-    let edge_col = [c_edge[0] * 1.1, c_edge[1] * 0.9, c_edge[2] * 0.9];
+    let hot_col = [c_hot[0] * 2.1, c_hot[1] * 2.1, c_hot[2] * 2.1];
+    let mid_col = [c_mid[0] * 1.85, c_mid[1] * 1.85, c_mid[2] * 1.85];
+    let edge_col = [c_edge[0] * 1.1, c_edge[1] * 1.1, c_edge[2] * 1.1];
 
     for i in 0..count {
         let s = seed.wrapping_mul(1664525).wrapping_add(i.wrapping_mul(1013904223) + 17);

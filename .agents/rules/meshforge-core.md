@@ -5,28 +5,65 @@ description: MeshForge project invariants, architecture map, build/test commands
 
 # MeshForge Project Rules
 
+## Product North Star
+- **Zero-Blender-Dependency, Better-Than-Blender AI-Native Engine**: MeshForge exists so *anyone* (and any AI agent) can create AAA 3D models, materials, lighting, rigs, animations, VFX, and Game UIs **without depending on Blender at all**, achieving cleaner, faster, higher-craft results than manual Blender workflows through compact composable primitives + numeric QA + deterministic rendering.
+
 ## Core Invariants
-- **Single standalone Rust binary**: Keep crate deps minimal (`serde`, `serde_json`, `flate2`). Target release binary `< 2 MB`, live server RAM `< 15 MB`, zero Node/Python/Blender/CDN runtime dependencies.
+- **Single standalone Rust binary**: Keep crate deps minimal (`serde`, `serde_json`, `flate2`). Zero Node/Python/Blender/Figma/ffmpeg/CDN runtime dependencies. Anyone in the world must be able to run MeshForge comfortably out of the box (prebuilt GitHub Release binaries or `cargo build --release`).
 - **License**: Clean-room MIT only. Never copy GPLv3 code from `blender/blender`; implement standard graphics algorithms cleanly in Rust.
-- **Token efficiency & Automation-First (Fix the Tool, Never Patch Manually)**: Every new DSL feature must stay compact (single-line shorthand, batchable with `;`), keep `AI_COMPACT_SPEC` compact, and return dense `summarize()` output. NEVER hand-write or patch target engine scripts (e.g., Roblox UI Luau) manually per task. Always author/verify inside MeshForge and import its **raw unmodified output**. If a Studio/engine test fails, looks off, or requires repetitive manual work, fix and automate MeshForge's own exporter/runtime/CLI/MCP once so every future run costs minimal tokens.
-- **STRICT HEADLESS-ONLY POLICY (NO WEB APP / NO PORTS / NO BROWSER)**: NEVER launch `meshforge ui` / HTTP server, NEVER bind MeshForge to any port, and NEVER open or operate MeshForge through a web browser. Always execute exclusively via headless CLI (`meshforge exec`, `meshforge render`, `meshforge filmstrip`, `meshforge vfx`, `meshforge mcp` stdio).
-- **1:1 Reference Image -> AAA Recreation Mandate (Never Stop Early)**: Whenever the user provides a reference image to recreate in MeshForge: (1) audit engine/geometry/VFX/shading bottlenecks first, (2) build reusable, low-token AAA Rust tools/primitives inside MeshForge to eliminate those bottlenecks permanently, (3) render headless PNGs matching the reference aspect ratio and run side-by-side visual QA against the original photo, and (4) **iterate relentlessly until the output matches the original reference image at AAA professional fidelity — NEVER stop on a rough or partial approximation.**
-- **Zero compiler warnings**: Always verify `cargo build --release` exits 0 with 0 warnings and update root `meshforge.exe` (gitignored) when testing locally.
-- **File modularity (`<= ~500` lines)**: Keep source files under ~500 lines (`src/<mod>/*.rs`, `ui/js/*.js`, `ui/css/*.css`). Split growing subsystems into clean submodules instead of creating monolithic files.
+- **Token efficiency & Automation-First (Fix the Tool, Never Patch Manually)**: Every new DSL feature must stay compact (single-line shorthand, batchable with `;`), keep `AI_COMPACT_SPEC` compact, and return dense `summarize()` output. NEVER hand-write or patch target engine scripts (e.g., Roblox UI Luau, Godot `.tscn`, Unity `.uxml`) manually per task. Always author/verify inside MeshForge and import its **raw unmodified output**. If a Studio/engine test fails, looks off, or requires repetitive manual work, fix and automate MeshForge's own exporter/runtime/CLI/MCP once so every future run costs minimal tokens.
+- **STRICT HEADLESS-ONLY POLICY (NO WEB APP / NO PORTS / NO BROWSER)**: NEVER launch `meshforge ui` / HTTP server, NEVER bind MeshForge to any port (e.g. `3131`), and NEVER open or operate MeshForge through a web browser. Always execute exclusively via headless CLI (`meshforge init|doctor|mcp-config|exec|render|query|lint|batch|filmstrip|gif|vfx|ui-dsl|export-game`) or `meshforge mcp` stdio.
+- **2-Layer Composable Architecture ("Generality Rule": Primitives in Rust, Recipes in DSL)**:
+  - **NEVER hardcode single-theme looks, personal asset IDs, or local paths in Rust** (no one-off `env <theme>`, `tex <theme>`, `mod <theme>`, or personal `rbxassetid://...` baked into core generators).
+  - **Layer 1 — Universal Parametric Primitives (Rust)**: Every new Rust capability must be a reusable mathematical, geometric, optical, or procedural building block controllable via DSL parameters (e.g. parametric sky `env ... zenith= horizon= sun= stars= nebula= clouds= moon= void=`, composable texture graph `tex=graph:...`, unified surface `coat:shape=strand|clump|spike|crystal|scale|leaf,...`, physical shader optics `tr`/`ior`/`sss`/`cc`, modular `include`/`param`/`--var`).
+  - **Layer 2 — Optional Presets / Macros (Thin Shortcuts on Top of Layer 1)**: Named shortcuts (`cosmic_horizon`, `moss`, `fur`, `nebula`, etc.) are encouraged for 1-token AI ergonomics, **ONLY** as thin parameterized defaults/recipes built on top of Layer 1 so the AI can always tweak any parameter or compose completely new looks from the DSL without editing Rust.
+  - **Generality Test (Mandatory Before Editing Rust)**: Before adding any Rust feature, ask: *"What universal primitive is missing so the AI can build this AND 50 different styles on its own?"* Implement the primitive in Rust; express the specific look in DSL.
+- **1:1 Reference Image -> AAA Recreation Mandate (Never Stop Early)**: Whenever the user provides a reference image to recreate in MeshForge: (1) audit engine/geometry/VFX/shading bottlenecks first using the **Generality Test**, (2) build **universal, composable, parametric** low-token AAA Rust primitives (Layer 1) — never single-theme hardcodes — with optional thin presets (Layer 2), (3) render headless PNGs matching the reference aspect ratio and run side-by-side visual QA against the original photo, and (4) **iterate relentlessly until the output matches the original reference image at AAA professional fidelity — NEVER stop on a rough or partial approximation.**
+- **Zero compiler warnings**: Always verify `RUSTFLAGS="-D warnings" cargo build --release` (or `cargo check --release`) exits 0 with 0 warnings, run `cargo test`, and update root `meshforge.exe` (gitignored) when unlocked locally.
+- **File modularity (`<= ~500` lines)**: Keep new/edited source files under ~500 lines (`src/<mod>/*.rs`). Split growing subsystems into clean submodules instead of creating monolithic files.
 - **Zero Personal Data & Secrets in Git (Strict Commit Policy)**: NEVER commit personal information (real names, personal email addresses, local user-home paths), `.env` / `.env.*` files, API keys, tokens, Roblox cookies, private keys, or `.meshforge_roblox_cache.json`. Always verify `git config user.email` uses the GitHub `@users.noreply.github.com` address and audit staged diffs before committing (also enforced by `privacy-guard` in `.github/workflows/ci.yml`).
 
-## Skill Routing (Load On-Demand)
-- AI-First architecture, numeric spatial QA (`query`/`lint`), Blender/Houdini parity roadmap, BVH/lipsync/space-switch/drivers -> read `.agents/skills/meshforge-ai-first/SKILL.md`.
-- Editing Rust modules, adding primitives/modifiers/textures/caches -> read `.agents/skills/meshforge-architecture/SKILL.md`.
-- Designing 3D presets, SDF organic sculpting, Catmull-Rom lofting, CSG, pixel-art weapons or materials -> read `.agents/skills/meshforge-dsl-modeling/SKILL.md`.
-- Building Figma-style Game UIs, inventory grids, HUDs, 3D icon sheets, or 1:1 UI recreations -> read `.agents/skills/meshforge-ui-maker/SKILL.md`.
-- Tuning GGX rasterizer, BVH path tracer, alpha icons, WebGL2 shaders, or running visual QA -> read `.agents/skills/meshforge-rendering-qa/SKILL.md`.
-- Changing CLI flags, HTTP/SSE API, MCP JSON-RPC tools, or GLB/OBJ/STL/game exporters -> read `.agents/skills/meshforge-mcp-cli/SKILL.md`.
+## Mandatory AI Execution Workflow (NEVER Deviate)
+Follow this exact order in every MeshForge session — do NOT improvise ad-hoc workarounds:
+1. **Self-Service Discovery First (Zero Guessing)**:
+   - Check binary/environment with `meshforge doctor` or `meshforge --version`.
+   - Look up exact DSL syntax on-demand with `meshforge spec core|geo|vfx|anim|ui|export` or `meshforge ui-spec` (or MCP `scene_spec` / `ui_spec`). Never guess flags or command names.
+   - Generate client MCP configs dynamically via `meshforge mcp-config --client <generic|claude|cursor|vscode|antigravity> --profile <core|roblox|ui|all>` (never hardcode `/path/to/meshforge.exe`).
+2. **Modular & Parametric Authoring (Zero Monoliths, Zero Hardcodes)**:
+   - Start new projects with `meshforge init [dir] [--template scene|hud|vfx|game]`.
+   - Split large scenes/UIs into reusable modules with `include "materials.mforge"` / `include? "overrides.mforge"` instead of 500-line monoliths.
+   - Declare reusable defaults with `param key = val` / `let?` (`.mforge`) and `token? $key val` (`.uidsl`), and produce variants via CLI `--var key=val` (`-D`) or `meshforge batch <jobs.json>` (`"vars": {...}`).
+   - For Game UIs (`ui-dsl`), ALWAYS default to **responsive auto-layout** (`anchor=`, `hstack`/`vstack`/`grid`, `gap`, `pad`, `flex=`, `comp`/`use`) instead of manual pixel `rect=x,y,w,h` soup, and verify with `--audit --strict` (`ok: true, issue_count: 0`).
+3. **Numeric Truth Before Vision Tokens (`<2 ms`)**:
+   - Dry-run validate with `meshforge lint -i scene.mforge` before heavy renders.
+   - Verify geometry/rig/contacts numerically via `meshforge query invariants|craft|contacts|clearance|bones|ray` (or MCP `spatial_query`) before spending multimodal vision renders.
+4. **Targeted Visual QA & Clean Export**:
+   - Render with `meshforge render`, `meshforge filmstrip`, `meshforge gif`, `--aov id|skeleton`, `--qa-sheet`, and `meshforge qa-diff render.png ref.png`.
+   - Export directly via `meshforge exec -o ...`, `meshforge export-game <roblox|godot|unreal|unity>`, `meshforge ui-dsl --roblox ...`, or `meshforge batch` — strictly raw unmodified output.
+
+### Hard Anti-Patterns (Strictly Forbidden for Any AI)
+- **NEVER** start `meshforge ui`, bind HTTP port `3131`, or open MeshForge in a browser.
+- **NEVER** fall back to Blender, FigCraft, or hand-written Roblox Luau when working on MeshForge tasks.
+- **NEVER** hand-patch exported engine files (`.luau`, `.rbxmx`, `.tscn`, `.uxml`) — fix the Rust exporter and re-export.
+- **NEVER** hardcode personal `rbxassetid://` IDs, local filesystem paths, or single-theme Rust functions.
+- **NEVER** skip `meshforge spec` / `lint` / `query` and blindly burn tokens guessing syntax or coordinates.
+
+## Skill Routing (Tool Ownership Matrix — Load On-Demand)
+- **MeshForge Engine (Zero-Blender Standalone Rust CLI/MCP)**:
+  - AI-First architecture, numeric spatial QA (`query`/`lint`), parity roadmap, BVH/lipsync/space-switch/drivers -> `.agents/skills/meshforge-ai-first/SKILL.md`
+  - Editing Rust modules, adding primitives/modifiers/textures/caches -> `.agents/skills/meshforge-architecture/SKILL.md`
+  - Designing 3D models, SDF sculpting, lofting, CSG, anime sakuga VFX (`erode`/`alpha_cut`/`vfx_sigil`), rigs & animations -> `.agents/skills/meshforge-dsl-modeling/SKILL.md`
+  - Building Game UIs, HUDs, 3D icon sheets, WCAG `--audit` & multi-engine UI export -> `.agents/skills/meshforge-ui-maker/SKILL.md`
+  - Tuning GGX rasterizer, BVH path tracer, AOVs, `qa-diff` & visual QA -> `.agents/skills/meshforge-rendering-qa/SKILL.md`
+  - CLI flags, MCP JSON-RPC tools & GLB/FBX/Roblox/Godot/Unity/UE5 exporters -> `.agents/skills/meshforge-mcp-cli/SKILL.md`
+- **External Tools (Use ONLY when explicitly requested outside MeshForge)**:
+  - **Blender (`bpy` / Blender MCP)**: `blender`, `make-anim`, `roblox-art-pipeline`, `roblox-map-creation`, `roblox-prompt-to-3d`, `roblox-vfx`
+  - **Roblox Studio / Polaris / Open Cloud / FigCraft**: `roblox-game`, `polaris-roblox`, `roblox-cloud-mcp`, `roblox-dev-ecosystem`, `roblox-game-factory`, `figcraft-to-roblox-ui`, `roblox-ui-workflow`, `roblox-icon-hud-ui`
 
 ## Quick Commands
-- Build release: `cargo build --release`
-- Run unit/integration tests: `cargo test`
-- Fast GGX render: `.\target\release\meshforge.exe exec "preset robot" -o test.png --res 720`
-- Path-traced render: `.\target\release\meshforge.exe exec "preset tree" -o test.png --res 720 --pathtrace --samples 40`
-- 4-view CSG sheet: `.\target\release\meshforge.exe exec "preset csg_vault" -o sheet.png --res 720 --sheet`
-- Figma-style Game UI sheet + ZIP: `.\target\release\meshforge.exe ui-grid armory_18 -o armory.png --zip armory_pack.zip`
+- Build release (zero warnings): `$env:RUSTFLAGS="-D warnings"; cargo build --release`
+- Run full test suite: `cargo test`
+- Environment & MCP config: `.\target\release\meshforge.exe doctor` | `.\target\release\meshforge.exe mcp-config --client generic --profile core`
+- Scaffold & batch-build modular project: `.\target\release\meshforge.exe init my_proj` -> `.\target\release\meshforge.exe batch my_proj/meshforge.json`
+- Parametric render with CLI overrides: `.\target\release\meshforge.exe render -i my_proj/scene.mforge --var accent=#f97316 -o out.png --res 960`
+- Responsive auto-layout UI + WCAG audit: `.\target\release\meshforge.exe ui-dsl -i examples/responsive_hud.uidsl --var accent=#f43f5e -o hud.png --audit --strict`

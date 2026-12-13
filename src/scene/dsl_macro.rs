@@ -7,8 +7,8 @@ use super::eval::fmt_f;
 use super::types::DslMacroDef;
 
 const MAX_REPEAT: usize = 256;
-const MAX_DEPTH: usize = 6;
-const MAX_EXPANDED_LINES: usize = 2048;
+const MAX_DEPTH: usize = 8;
+const MAX_EXPANDED_LINES: usize = 4096;
 
 /// Split script into top-level statements while respecting quotes, `#` line comments, and `{ ... }` blocks.
 pub(super) fn split_top_level(script: &str) -> Vec<String> {
@@ -27,9 +27,15 @@ pub(super) fn split_top_level(script: &str) -> Vec<String> {
             }
             continue;
         }
-        if quote_char.is_none() && brace_depth == 0 && ch == '#' && cur.trim().is_empty() {
+        let at_line_start = match cur.rfind('\n') {
+            Some(pos) => cur[pos + 1..].trim().is_empty(),
+            None => cur.trim().is_empty(),
+        };
+        if quote_char.is_none() && ch == '#' && at_line_start {
             in_comment = true;
-            cur.clear();
+            if brace_depth == 0 {
+                cur.clear();
+            }
             continue;
         }
         if let Some(q) = quote_char {
@@ -60,7 +66,17 @@ pub(super) fn split_top_level(script: &str) -> Vec<String> {
                     brace_depth -= 1;
                     cur.push(ch);
                     if brace_depth == 0 {
-                        out.push(std::mem::take(&mut cur));
+                        // Keep `else { ... }` attached to its preceding `if ... { ... }` block
+                        let mut k = i + 1;
+                        while k < chars.len() && chars[k].is_whitespace() {
+                            k += 1;
+                        }
+                        let is_else = k + 4 <= chars.len()
+                            && chars[k..k + 4].iter().collect::<String>().eq_ignore_ascii_case("else")
+                            && (k + 4 == chars.len() || chars[k + 4].is_whitespace() || chars[k + 4] == '{');
+                        if !is_else {
+                            out.push(std::mem::take(&mut cur));
+                        }
                     }
                     continue;
                 }
@@ -146,8 +162,9 @@ fn expand_block(
             continue;
         }
 
-        // `let x = expr` or `let x expr`
-        if lower_head == "let" || lower_head == "var" {
+        // `let x = expr` / `let x expr` (unconditional) or `let? x = default` / `param x = default` (default if unset)
+        if matches!(lower_head.as_str(), "let" | "var" | "let?" | "var?" | "param") {
+            let is_default = matches!(lower_head.as_str(), "let?" | "var?" | "param");
             let rest = s[lower_head.len()..].trim();
             let (name, expr_raw) = if let Some((k, v)) = rest.split_once('=') {
                 (k.trim(), v.trim())
@@ -157,31 +174,52 @@ fn expand_block(
                 continue;
             };
             let clean_name = name.trim_start_matches('$');
-            if !clean_name.is_empty() {
-                let sub = substitute_vars(expr_raw, vars);
+            if !clean_name.is_empty() && (!is_default || !vars.contains_key(clean_name)) {
+                let sub = substitute_vars_bare_math(expr_raw, vars);
                 let val = eval_math_str(&sub).map(fmt_f).unwrap_or(sub);
                 vars.insert(clean_name.to_string(), val);
             }
             continue;
         }
 
-        // `macro name [p1,p2,...] { body }`
+        // `macro name [p1,p2,...] { body }` or `macro name(p1, p2) { body }`
         if lower_head == "macro" || lower_head == "def" {
             if let (Some(lb), Some(rb)) = (s.find('{'), s.rfind('}')) {
                 if rb > lb {
                     let header = s[lower_head.len()..lb].trim();
                     let body = s[lb + 1..rb].to_string();
-                    let mut hparts = header.split_whitespace();
-                    if let Some(mname) = hparts.next() {
-                        let params: Vec<String> = hparts
-                            .flat_map(|t| t.split(','))
+                    let (mname_raw, rest_params) = if let Some(lp) = header.find('(') {
+                        let name = header[..lp].trim();
+                        let inner = header[lp + 1..].trim().trim_end_matches(')').trim();
+                        (name, inner)
+                    } else if let Some((name, rest)) = header.split_once(char::is_whitespace) {
+                        (name.trim(), rest.trim())
+                    } else {
+                        (header, "")
+                    };
+                    if !mname_raw.is_empty() {
+                        let params: Vec<String> = rest_params
+                            .split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')')
                             .map(|p| p.trim().trim_start_matches('$').to_string())
                             .filter(|p| !p.is_empty())
                             .collect();
-                        macros.insert(mname.to_lowercase(), DslMacroDef { params, body });
+                        macros.insert(mname_raw.to_lowercase(), DslMacroDef { params, body });
                     }
                     continue;
                 }
+            }
+        }
+
+        // `if <cond> { body } [else { else_body }]`
+        if lower_head == "if" {
+            if let Some((cond_raw, then_body, else_body)) = parse_if_block(s) {
+                let cond_sub = substitute_vars(cond_raw, vars);
+                if eval_condition(&cond_sub) {
+                    expand_block(then_body, vars, macros, out, depth + 1, truncated);
+                } else if let Some(eb) = else_body {
+                    expand_block(eb, vars, macros, out, depth + 1, truncated);
+                }
+                continue;
             }
         }
 
@@ -225,46 +263,38 @@ fn expand_block(
             }
         }
 
-        // `call <macroName> [args...]`
+        // `call <macroName> [args...]` (supports space-sep, comma-sep `a,b,c`, `name(a,b)`, and `param=val`)
         if lower_head == "call" {
             let expanded_line = eval_line_tokens(&substitute_vars(s, vars));
-            let toks = super::eval::tokenize(&expanded_line);
-            if let Some(mname) = toks.get(1) {
-                if let Some(mdef) = macros.get(&mname.to_lowercase()).cloned() {
-                    let mut saved: Vec<(String, Option<String>)> = Vec::new();
-                    for (pi, pspec) in mdef.params.iter().enumerate() {
-                        let (pname, def_val) = match pspec.split_once('=') {
-                            Some((k, d)) => (k.trim().to_string(), d.trim().to_string()),
-                            None => (pspec.clone(), String::new()),
-                        };
-                        saved.push((pname.clone(), vars.get(&pname).cloned()));
-                        let arg_val = toks.get(2 + pi).cloned().unwrap_or(def_val);
-                        vars.insert(pname, arg_val);
-                    }
-                    expand_block(&mdef.body, vars, macros, out, depth + 1, truncated);
-                    for (pname, old) in saved {
-                        match old {
-                            Some(v) => { vars.insert(pname, v); }
-                            None => { vars.remove(&pname); }
-                        }
-                    }
-                    continue;
+            let after_call = expanded_line.get(4..).unwrap_or("").trim();
+            let (mname_raw, raw_args) = split_macro_call_head(after_call);
+            if let Some(mdef) = macros.get(&mname_raw.to_lowercase()).cloned() {
+                let bound_args = parse_macro_call_args(raw_args, &mdef.params);
+                let mut saved: Vec<(String, Option<String>)> = Vec::new();
+                for (pname, arg_val) in bound_args {
+                    saved.push((pname.clone(), vars.get(&pname).cloned()));
+                    vars.insert(pname, arg_val);
                 }
+                expand_block(&mdef.body, vars, macros, out, depth + 1, truncated);
+                for (pname, old) in saved {
+                    match old {
+                        Some(v) => { vars.insert(pname, v); }
+                        None => { vars.remove(&pname); }
+                    }
+                }
+                continue;
             }
         }
 
-        // Direct macro invocation shorthand if first word matches a defined macro
-        if let Some(mdef) = macros.get(&lower_head).cloned() {
+        // Direct macro invocation shorthand if first word (or `name(...)`) matches a defined macro
+        let direct_head = lower_head.split('(').next().unwrap_or(&lower_head);
+        if let Some(mdef) = macros.get(direct_head).cloned() {
             let expanded_line = eval_line_tokens(&substitute_vars(s, vars));
-            let toks = super::eval::tokenize(&expanded_line);
+            let (_, raw_args) = split_macro_call_head(&expanded_line);
+            let bound_args = parse_macro_call_args(raw_args, &mdef.params);
             let mut saved: Vec<(String, Option<String>)> = Vec::new();
-            for (pi, pspec) in mdef.params.iter().enumerate() {
-                let (pname, def_val) = match pspec.split_once('=') {
-                    Some((k, d)) => (k.trim().to_string(), d.trim().to_string()),
-                    None => (pspec.clone(), String::new()),
-                };
+            for (pname, arg_val) in bound_args {
                 saved.push((pname.clone(), vars.get(&pname).cloned()));
-                let arg_val = toks.get(1 + pi).cloned().unwrap_or(def_val);
                 vars.insert(pname, arg_val);
             }
             expand_block(&mdef.body, vars, macros, out, depth + 1, truncated);
@@ -305,6 +335,232 @@ fn expand_block(
     }
 }
 
+fn split_macro_call_head(s: &str) -> (&str, &str) {
+    let s = s.trim();
+    if let Some(lp) = s.find('(') {
+        let before = s[..lp].trim();
+        if !before.is_empty() && !before.contains(char::is_whitespace) {
+            let rest = s[lp + 1..].trim();
+            let inner = rest.strip_suffix(')').unwrap_or(rest).trim();
+            return (before, inner);
+        }
+    }
+    match s.split_once(char::is_whitespace) {
+        Some((h, r)) => (h.trim(), r.trim()),
+        None => (s, ""),
+    }
+}
+
+fn parse_macro_call_args(raw_args: &str, params: &[String]) -> Vec<(String, String)> {
+    let mut raw_toks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut depth = 0usize;
+    let mut saw_ws = false;
+    for ch in raw_args.chars() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if ch == '(' || ch == '[' {
+            depth += 1;
+            cur.push(ch);
+        } else if (ch == ')' || ch == ']') && depth > 0 {
+            depth -= 1;
+            cur.push(ch);
+        } else if ch.is_whitespace() && depth == 0 {
+            saw_ws = true;
+            let trimmed = cur.trim().trim_end_matches(',');
+            if !trimmed.is_empty() {
+                raw_toks.push(trimmed.to_string());
+            }
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    let tail = cur.trim().trim_end_matches(',');
+    if !tail.is_empty() {
+        raw_toks.push(tail.to_string());
+    }
+
+    // If caller wrote comma-separated args with no spaces (`call build_leg l,1,thigh_l_p`),
+    // or passed fewer tokens than params with top-level commas, expand comma-separated tokens cleanly.
+    let mut args: Vec<String> = Vec::new();
+    if params.len() > 1 && raw_toks.len() < params.len() {
+        for tok in raw_toks {
+            if !saw_ws && tok.contains(',') && !tok.contains('=') {
+                for p in split_top_level_commas(&tok) {
+                    args.push(p.trim().to_string());
+                }
+            } else if raw_toks_expandable(&tok, params.len()) {
+                for p in split_top_level_commas(&tok) {
+                    args.push(p.trim().to_string());
+                }
+            } else {
+                args.push(tok);
+            }
+        }
+    } else {
+        args = raw_toks;
+    }
+
+    // Separate optional `param=val` named overrides from positional args
+    let param_defs: Vec<(String, String)> = params
+        .iter()
+        .map(|pspec| match pspec.split_once('=') {
+            Some((k, d)) => (k.trim().to_string(), d.trim().to_string()),
+            None => (pspec.clone(), String::new()),
+        })
+        .collect();
+    let mut named: BTreeMap<String, String> = BTreeMap::new();
+    let mut positional: Vec<String> = Vec::new();
+    for a in args {
+        if let Some((k, v)) = a.split_once('=') {
+            if param_defs.iter().any(|(pn, _)| pn == k) {
+                named.insert(k.to_string(), v.to_string());
+                continue;
+            }
+        }
+        positional.push(a);
+    }
+
+    let mut out = Vec::with_capacity(param_defs.len());
+    let mut pos_idx = 0usize;
+    for (pname, def_val) in param_defs {
+        let val = if let Some(nv) = named.get(&pname) {
+            nv.clone()
+        } else if pos_idx < positional.len() {
+            let v = positional[pos_idx].clone();
+            pos_idx += 1;
+            v
+        } else {
+            def_val
+        };
+        out.push((pname, val));
+    }
+    out
+}
+
+fn raw_toks_expandable(tok: &str, param_count: usize) -> bool {
+    if !tok.contains(',') || tok.contains('=') || tok.starts_with('@') || tok.contains(';') || tok.contains('|') {
+        return false;
+    }
+    let parts = split_top_level_commas(tok);
+    parts.len() == param_count || parts.iter().any(|p| p.trim().chars().any(|c| c.is_ascii_alphabetic()))
+}
+
+fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = open_idx;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q { quote = None; }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'{' && !(i > 0 && bytes[i - 1] == b'$') {
+            depth += 1;
+        } else if b == b'}' && depth > 0 {
+            depth -= 1;
+            if depth == 0 { return Some(i); }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_if_block(s: &str) -> Option<(&str, &str, Option<&str>)> {
+    let after_if = s.get(2..)?.trim_start();
+    let lb = after_if.find('{')?;
+    let cond = after_if[..lb].trim().trim_start_matches('(').trim_end_matches(')').trim();
+    let rb = find_matching_brace(after_if, lb)?;
+    let then_body = &after_if[lb + 1..rb];
+    let rest = after_if[rb + 1..].trim_start();
+    let else_body = if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("else") {
+        let after_else = rest[4..].trim_start();
+        if let Some(elb) = after_else.find('{') {
+            find_matching_brace(after_else, elb).map(|erb| &after_else[elb + 1..erb])
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Some((cond, then_body, else_body))
+}
+
+fn eval_condition(cond: &str) -> bool {
+    let c = cond.trim().trim_start_matches('(').trim_end_matches(')').trim();
+    for op in ["==", "!=", "<=", ">=", "<", ">"] {
+        if let Some((lhs, rhs)) = c.split_once(op) {
+            let ls = lhs.trim();
+            let rs = rhs.trim();
+            if let (Some(a), Some(b)) = (eval_math_str(ls), eval_math_str(rs)) {
+                return match op {
+                    "==" => (a - b).abs() < 1e-4,
+                    "!=" => (a - b).abs() >= 1e-4,
+                    "<=" => a <= b + 1e-4,
+                    ">=" => a >= b - 1e-4,
+                    "<" => a < b - 1e-4,
+                    ">" => a > b + 1e-4,
+                    _ => false,
+                };
+            }
+            return match op {
+                "==" => ls.eq_ignore_ascii_case(rs),
+                "!=" => !ls.eq_ignore_ascii_case(rs),
+                _ => false,
+            };
+        }
+    }
+    eval_math_str(c).map(|v| v.abs() > 1e-5).unwrap_or(false)
+}
+
+fn substitute_vars_bare_math(input: &str, vars: &BTreeMap<String, String>) -> String {
+    let pass1 = substitute_vars(input, vars);
+    if vars.is_empty() {
+        return pass1;
+    }
+    let bytes = pass1.as_bytes();
+    let mut out = String::with_capacity(pass1.len() + 16);
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if ch.is_ascii_alphabetic() || ch == b'_' {
+            let start = i;
+            let mut end = start + 1;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            let ident = &pass1[start..end];
+            // Never replace math function calls (`sin(...)`, `cos(...)`, etc.) or hex/quoted strings
+            let followed_by_lparen = pass1[end..].trim_start().starts_with('(');
+            let is_math_const = ident.eq_ignore_ascii_case("pi") || ident.eq_ignore_ascii_case("tau");
+            let prev_is_dot_or_hash = start > 0 && matches!(bytes[start - 1], b'.' | b'#');
+            if !followed_by_lparen && !is_math_const && !prev_is_dot_or_hash {
+                if let Some(val) = vars.get(ident) {
+                    out.push_str(val);
+                    i = end;
+                    continue;
+                }
+            }
+            out.push_str(ident);
+            i = end;
+            continue;
+        }
+        out.push(ch as char);
+        i += 1;
+    }
+    out
+}
+
 fn substitute_vars(input: &str, vars: &BTreeMap<String, String>) -> String {
     if vars.is_empty() || !input.contains('$') {
         return input.to_string();
@@ -338,6 +594,22 @@ fn substitute_vars(input: &str, vars: &BTreeMap<String, String>) -> String {
                     i = end;
                     continue;
                 }
+                // Longest prefix match ending before `_` (so `ms_$side_$j` resolves `$side` + `_` + `$j`!)
+                let mut matched = None;
+                for (bidx, bch) in key.char_indices().rev() {
+                    if bch == '_' && bidx > 0 {
+                        let pref = &key[..bidx];
+                        if let Some(val) = vars.get(pref) {
+                            matched = Some((bidx, val));
+                            break;
+                        }
+                    }
+                }
+                if let Some((bidx, val)) = matched {
+                    out.push_str(val);
+                    i = start + bidx;
+                    continue;
+                }
             }
         }
         // UTF-8 safe character copy (preserves multibyte accents/symbols instead of corrupting via `bytes[i] as char`)
@@ -352,6 +624,7 @@ fn substitute_vars(input: &str, vars: &BTreeMap<String, String>) -> String {
 fn eval_line_tokens(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut in_quotes = false;
+    let mut paren_depth = 0usize;
     let mut tok = String::new();
     let flush = |t: &mut String, dest: &mut String| {
         if t.is_empty() { return; }
@@ -363,7 +636,13 @@ fn eval_line_tokens(line: &str) -> String {
             flush(&mut tok, &mut out);
             in_quotes = !in_quotes;
             out.push('"');
-        } else if ch.is_whitespace() && !in_quotes {
+        } else if !in_quotes && ch == '(' {
+            paren_depth += 1;
+            tok.push(ch);
+        } else if !in_quotes && ch == ')' && paren_depth > 0 {
+            paren_depth -= 1;
+            tok.push(ch);
+        } else if ch.is_whitespace() && !in_quotes && paren_depth == 0 {
             flush(&mut tok, &mut out);
             out.push(ch);
         } else {

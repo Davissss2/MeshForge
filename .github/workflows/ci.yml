@@ -9,8 +9,12 @@ name: MeshForge CI & Release Builds
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
+
+permissions:
+  contents: write
 
 jobs:
   privacy-guard:
@@ -39,7 +43,7 @@ jobs:
           fi
 
           # 3. Block hardcoded local user paths or real secret tokens in tracked files
-          if git grep -nI -E 'C:\\Users\\|C:/Users/|/Users/[A-Za-z0-9._-]+/|ROBLOSECURITY=_\|WARNING|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!.github/workflows/ci.yml'; then
+          if git grep -nI -E 'C:\\Users\\|C:/Users/|/Users/[A-Za-z0-9._-]+/|ROBLOSECURITY=_\|WARNING|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!.github/workflows/ci.yml' ':!CONTRIBUTING.md'; then
             echo "::error::Potential local path or secret token detected in tracked files."
             exit 1
           fi
@@ -77,15 +81,51 @@ jobs:
           RUSTFLAGS: "-D warnings"
         run: cargo build --release
 
-      - name: Smoke-test CLI (VFX flipbook + Godot/UE5/Roblox packs)
+      - name: Smoke-test CLI (DX, modular include, --var, UI audit, VFX & Game Exports)
+        shell: bash
         run: |
-          ./target/release/${{ matrix.bin }} vfx fireball -o fb.png --cols 2 --rows 2 --res 64
-          ./target/release/${{ matrix.bin }} export-game godot --preset hero_rig -o g.zip
-          ./target/release/${{ matrix.bin }} export-game unreal --preset hero_rig -o u.zip
-          ./target/release/${{ matrix.bin }} export-game roblox --preset hero_rig -o r.zip
+          set -euo pipefail
+          BIN="./target/release/${{ matrix.bin }}"
+          "$BIN" --version
+          "$BIN" doctor --json
+          "$BIN" mcp-config --client generic --profile core
+          "$BIN" init ci_starter
+          "$BIN" batch ci_starter/meshforge.json
+          "$BIN" render -i ci_starter/scene.mforge --var accent=#22c55e -o ci_starter/out/green.png --res 320
+          "$BIN" ui-dsl -i examples/responsive_hud.uidsl --var accent=#f43f5e -o ci_starter/out/hud.png --audit --strict
+          "$BIN" vfx fireball -o fb.png --cols 2 --rows 2 --res 64
+          "$BIN" export-game godot --preset hero_rig -o g.zip
+          "$BIN" export-game unreal --preset hero_rig -o u.zip
+          "$BIN" export-game roblox --preset hero_rig -o r.zip
+          rm -rf ci_starter fb.png g.zip u.zip r.zip
 
       - name: Upload standalone binary artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: target/release/${{ matrix.bin }}
+
+  release:
+    name: Publish GitHub Release
+    needs: [privacy-guard, test-and-build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Package cross-platform release binaries
+        run: |
+          mkdir -p dist
+          cp release-artifacts/meshforge-windows-x64/meshforge.exe dist/meshforge-windows-x64.exe
+          cp release-artifacts/meshforge-linux-x64/meshforge dist/meshforge-linux-x64
+          cp release-artifacts/meshforge-macos-arm64/meshforge dist/meshforge-macos-arm64
+          chmod +x dist/meshforge-linux-x64 dist/meshforge-macos-arm64
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

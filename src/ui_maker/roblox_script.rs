@@ -107,6 +107,9 @@ pub(super) fn layer_corner_scale(l: &UiLayer) -> f32 {
 }
 
 pub(super) fn layer_stroke_scale(l: &UiLayer) -> f32 {
+    if l.stroke_none {
+        return 0.0;
+    }
     match l.stroke_px {
         0 => 0.042,
         1 => 0.035,
@@ -114,6 +117,14 @@ pub(super) fn layer_stroke_scale(l: &UiLayer) -> f32 {
         3 => 0.045,
         4 => 0.050,
         _ => 0.055,
+    }
+}
+
+fn layer_grad_rot_deg(grad_angle: f32) -> i32 {
+    if grad_angle < -0.5 {
+        90
+    } else {
+        (90.0 - grad_angle).rem_euclid(360.0).round() as i32
     }
 }
 
@@ -149,7 +160,17 @@ pub(super) fn build_spatial_tree(layers: &[UiLayer]) -> (Vec<TreeNode>, Vec<usiz
                 for (ni, cand) in nodes.iter().enumerate() {
                     let cl = &layers[cand.layer_idx];
                     if cl.kind != "panel" && cl.kind != "badge" { continue; }
-                    if cl.id.to_lowercase().contains("search") || cl.id.starts_with("back_") { continue; }
+                    let cl_id = cl.id.to_lowercase();
+                    if cl_id.contains("search")
+                        || cl_id.starts_with("back_")
+                        || cl_id.starts_with("bg_")
+                        || cl_id.ends_with("_glow")
+                        || matches!(cl.role.as_str(), "backdrop" | "fx" | "glow")
+                        || cl.grad_angle <= -1.5
+                        || (cl.opacity < 0.60 && cl.layout_kind.is_empty() && cl.text.is_empty())
+                    {
+                        continue;
+                    }
                     let carea = (cl.w as i64) * (cl.h as i64);
                     if carea <= area { continue; }
                     if contains_ratio(cl, l) >= 0.88 && best_parent.map(|(_, ba)| carea < ba).unwrap_or(true) {
@@ -339,23 +360,26 @@ fn emit_luau_node(
         "nil".to_string()
     };
     let (rich_txt, _) = rich_to_roblox_richtext(&l.text);
+    let grot = layer_grad_rot_deg(l.grad_angle);
+    let rot_stmt = if l.rot_deg.abs() > 0.1 {
+        format!("{ind}{var}.Rotation = {deg:.1}\n", ind = format!("{}  ", indent), var = var, deg = l.rot_deg)
+    } else {
+        String::new()
+    };
 
     out.push_str(&format!("{}do\n", indent));
     let sub_ind = format!("{}  ", indent);
 
     match l.kind.as_str() {
         "panel" if l.id.to_lowercase().contains("search") => {
-            let txt_sz_code = if l.font_px > 0.5 {
-                format!("{var}.TextScaled = false; {var}.TextSize = {}", l.font_px.round().clamp(6.0, 240.0) as i32)
-            } else {
-                format!("{var}.TextScaled = true; addTextLimit({var}, 10, 32)")
-            };
+            let max_sz = if l.font_px > 0.5 { l.font_px.round().clamp(10.0, 64.0) as i32 } else { 32 };
+            let txt_sz_code = format!("{var}.TextScaled = true; addTextLimit({var}, 8, {max_sz})");
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"TextBox\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                  {ind}{var}.BackgroundColor3 = {bg}; {var}.PlaceholderText = {txt}; {var}.Text = \"\"\n\
                  {ind}{var}.FontFace = THEME_FONT; {var}.TextColor3 = {fg}; {var}.PlaceholderColor3 = Color3.fromRGB(165, 175, 190)\n\
                  {ind}{txt_sz}; {var}.TextXAlignment = Enum.TextXAlignment.Left; {var}.ClearTextOnFocus = false\n\
-                 {ind}addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); addPad({var}, 0.04, 0.10)\n",
+                 {ind}addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); addPad({var}, 0.04, 0.10)\n{rot_stmt}",
                 ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, txt_sz = txt_sz_code,
                 bg = luau_c3(&l.bg_top, "#1e1612"), txt = luau_str(&l.text), fg = luau_c3(&l.fg, "#fff8eb"),
@@ -367,7 +391,7 @@ fn emit_luau_node(
             let active_val = l.active.unwrap_or(node.is_scroll);
             let invisible = l.opacity <= 0.001;
             let seamless = invisible || (l.id == "store_header" && l.stroke_px == 0);
-            if !seamless && l.shadow && !node.is_scroll {
+            if !seamless && l.shadow && !node.is_scroll && !l.stroke_none {
                 out.push_str(&format!(
                     "{ind}addDropShadow({nm} .. \"_Shadow\", {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {zs}, {rad:.4}, {shc})\n",
                     ind = sub_ind, nm = luau_str(node_name), p = p_expr,
@@ -375,21 +399,25 @@ fn emit_luau_node(
                 ));
             }
             out.push_str(&format!(
-                "{ind}local {var} = makeEl(\"{cls}\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {act})\n",
+                "{ind}local {var} = makeEl(\"{cls}\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {act})\n{rot_stmt}",
                 ind = sub_ind, var = var, cls = cls, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, act = if active_val { "true" } else { "false" },
             ));
             if seamless {
                 out.push_str(&format!("{ind}{var}.BackgroundTransparency = 1\n", ind = sub_ind, var = var));
             } else {
+                let bevel_stmt = if l.stroke_none || l.opacity < 0.70 {
+                    String::new()
+                } else {
+                    format!("{ind}addInnerBevel({var}, {rad:.4})\n", ind = sub_ind, var = var, rad = rad_s)
+                };
                 out.push_str(&format!(
                     "{ind}{var}.BackgroundColor3 = Color3.fromRGB(255, 255, 255); {var}.BackgroundTransparency = {tr:.2}\n\
-                     {ind}addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, {rb})\n\
-                     {ind}addInnerBevel({var}, {rad:.4})\n",
+                     {ind}addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, {rb}, {grot})\n{bevel_stmt}",
                     ind = sub_ind, var = var, tr = (1.0 - l.opacity.clamp(0.0, 1.0)), rad = rad_s,
                     brd = luau_c3(stroke_hex, "#2c150b"), st = st_s,
                     top = luau_c3(&l.bg_top, &spec.theme.card_bg_top), bot = luau_c3(&l.bg_bot, &spec.theme.card_bg_bot),
-                    rb = if is_rb { "true" } else { "false" },
+                    rb = if is_rb { "true" } else { "false" }, grot = grot,
                 ));
             }
             if node.is_scroll {
@@ -541,19 +569,19 @@ fn emit_luau_node(
         }
         "button" => {
             out.push_str(&format!(
-                "{ind}mkBtn({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {top}, {bot}, {brd}, {shc}, {rad:.4}, {st:.4}, {rb}, {an}, {img}, {fg}, {fpx})\n",
-                ind = sub_ind, nm = luau_str(node_name), p = p_expr,
+                "{ind}local {var} = mkBtn({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {top}, {bot}, {brd}, {shc}, {rad:.4}, {st:.4}, {rb}, {an}, {img}, {fg}, {fpx}, {grot})\n{rot_stmt}",
+                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z,
                 txt = luau_str(&rich_txt), top = luau_c3(&l.bg_top, "#ffe033"), bot = luau_c3(&l.bg_bot, "#ef8608"),
                 brd = luau_c3(stroke_hex, "#2c150b"), shc = shadow_c3,
                 rad = rad_s, st = st_s, rb = if is_rb { "true" } else { "false" },
-                an = luau_str(&l.anim), img = luau_str(img_url), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg,
+                an = luau_str(&l.anim), img = luau_str(img_url), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg, grot = grot,
             ));
         }
         "bar" => {
             out.push_str(&format!(
-                "{ind}mkBar({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pct:.3}, {acc}, {brd}, {rad:.4}, {st:.4}, {txt}, {fg}, {fpx})\n",
-                ind = sub_ind, nm = luau_str(node_name), p = p_expr,
+                "{ind}local {var} = mkBar({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pct:.3}, {acc}, {brd}, {rad:.4}, {st:.4}, {txt}, {fg}, {fpx})\n{rot_stmt}",
+                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, pct = l.value.clamp(0.0, 1.0),
                 acc = luau_c3(&l.accent, "#22d3ee"), brd = luau_c3(stroke_hex, "#2c150b"),
                 rad = rad_s, st = st_s, txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg,
@@ -568,24 +596,26 @@ fn emit_luau_node(
                 _ => "Left",
             };
             out.push_str(&format!(
-                "{ind}mkTxt({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {fg}, {outc}, Enum.TextXAlignment.{al}, {ib}, {top}, {bot}, {rad:.4}, {st:.4}, {an}, {img}, {fpx})\n",
-                ind = sub_ind, nm = luau_str(node_name), p = p_expr,
+                "{ind}local {var} = mkTxt({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {fg}, {outc}, Enum.TextXAlignment.{al}, {ib}, {top}, {bot}, {rad:.4}, {st:.4}, {an}, {img}, {fpx}, {grot})\n{rot_stmt}",
+                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z,
                 txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"),
                 outc = luau_c3(if l.accent.is_empty() { stroke_hex } else { &l.accent }, "#2c150b"),
                 al = al, ib = if is_badge { "true" } else { "false" },
                 top = luau_c3(&l.bg_top, "#ffb830"), bot = luau_c3(&l.bg_bot, "#d97706"),
-                rad = rad_s, st = st_s, an = luau_str(&l.anim), img = luau_str(img_url), fpx = font_px_arg,
+                rad = rad_s, st = st_s, an = luau_str(&l.anim), img = luau_str(img_url), fpx = font_px_arg, grot = grot,
             ));
         }
-        "icon3d" | "image" => {
-            let preset_name = l.preset.as_deref().unwrap_or("icon");
+        "icon3d" | "image" | "icon2d" | "path" => {
+            let preset_name = l.preset.as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if l.kind == "icon2d" && !l.icon.is_empty() { l.icon.as_str() } else { l.id.as_str() });
             let sl = l.slice_center.map(|s| format!("Rect.new({}, {}, {}, {})", s[0], s[1], s[2], s[3])).unwrap_or_else(|| "nil".into());
             out.push_str(&format!(
-                "{ind}mkImg({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pr}, {img}, {sl}, {an})\n",
-                ind = sub_ind, nm = luau_str(node_name), p = p_expr,
+                "{ind}local {var} = mkImg({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pr}, {img}, {sl}, {an})\n{ind}{var}:SetAttribute(\"MFKind\", {kd})\n{rot_stmt}",
+                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z,
-                pr = luau_str(preset_name), img = luau_str(img_url), sl = sl, an = luau_str(&l.anim),
+                pr = luau_str(preset_name), img = luau_str(img_url), sl = sl, an = luau_str(&l.anim), kd = luau_str(&l.kind),
             ));
         }
         "slot" => {
@@ -613,11 +643,8 @@ fn emit_luau_node(
             }
         }
         "input" => {
-            let txt_sz_code = if l.font_px > 0.5 {
-                format!("{var}.TextScaled = false; {var}.TextSize = {}", l.font_px.round().clamp(6.0, 240.0) as i32)
-            } else {
-                format!("{var}.TextScaled = true; addTextLimit({var}, 10, 32)")
-            };
+            let max_sz = if l.font_px > 0.5 { l.font_px.round().clamp(10.0, 64.0) as i32 } else { 32 };
+            let txt_sz_code = format!("{var}.TextScaled = true; addTextLimit({var}, 8, {max_sz})");
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"TextBox\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                  {ind}{var}.BackgroundColor3 = {bg}; {var}.PlaceholderText = {txt}; {var}.Text = \"\"; {var}.FontFace = THEME_FONT\n\
@@ -1002,10 +1029,11 @@ end
     if need_stroke {
         helpers.push_str(
             r#"local function addStroke(parent: Instance, col: Color3, thickScale: number, mode: Enum.ApplyStrokeMode?)
+    if not thickScale or thickScale <= 0 then return nil end
     local strokeName = if mode == Enum.ApplyStrokeMode.Contextual then "TextStroke" else "BorderStroke"
     local s = parent:FindFirstChild(strokeName) or parent:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
     s.Name = strokeName; s.Parent = parent
-    s.Color = col; s.Thickness = math.clamp(thickScale or 0.042, 0.02, 0.065)
+    s.Color = col; s.Thickness = math.clamp(thickScale, 0.02, 0.065)
     s.LineJoinMode = Enum.LineJoinMode.Round
     pcall(function() s.StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize end)
     if mode then s.ApplyStrokeMode = mode end
@@ -1051,7 +1079,7 @@ end
     }
     if need_grad {
         helpers.push_str(
-            r#"local function addGrad(parent: Instance, topCol: Color3, botCol: Color3, isRainbow: boolean)
+            r#"local function addGrad(parent: Instance, topCol: Color3, botCol: Color3, isRainbow: boolean, rotDeg: number?)
     local g = parent:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient", parent)
     if isRainbow then
         g.Rotation = 15
@@ -1062,7 +1090,7 @@ end
             ColorSequenceKeypoint.new(1.0, Color3.fromRGB(56, 189, 248)),
         })
     else
-        g.Rotation = 90; g.Color = ColorSequence.new(topCol, botCol)
+        g.Rotation = rotDeg or 90; g.Color = ColorSequence.new(topCol, botCol)
     end
 end
 "#,
@@ -1140,7 +1168,7 @@ end
     local l = makeEl("TextLabel", name, parent, cx, cy, w, h, z, false)
     l.BackgroundTransparency = 1; l.Text = txt; l.FontFace = THEME_FONT; l.TextColor3 = fg; l.TextXAlignment = al
     if string.find(txt, "<font ", 1, true) then l.RichText = true end
-    if fontPx and fontPx > 0 then l.TextScaled = false; l.TextSize = fontPx else l.TextScaled = true; addTextLimit(l, 8, 48) end
+    l.TextScaled = true; addTextLimit(l, 8, if fontPx and fontPx > 0 then math.clamp(fontPx, 8, 96) else 48)
     addTextStroke(l, fg, sc, 0.04)
     return l
 end
@@ -1149,11 +1177,11 @@ end
     }
     if need_mk_btn {
         helpers.push_str(
-            r#"local function mkBtn(nm, p, cx, cy, w, h, z, txt, c1, c2, brd, shc, rad, st, rb, an, img, fg, fontPx)
+            r#"local function mkBtn(nm, p, cx, cy, w, h, z, txt, c1, c2, brd, shc, rad, st, rb, an, img, fg, fontPx, grot)
     addDropShadow(nm .. "_Shadow", p, cx, cy, w, h, z - 1, rad, shc)
     local b = makeEl("TextButton", nm, p, cx, cy, w, h, z, true)
     b.BackgroundColor3 = Color3.fromRGB(255, 255, 255); b.AutoButtonColor = false; b.ClipsDescendants = true; b.Text = ""
-    addCorner(b, rad); addStroke(b, brd, st, Enum.ApplyStrokeMode.Border); addGrad(b, c1, c2, rb); addInnerBevel(b, rad)
+    addCorner(b, rad); addStroke(b, brd, st, Enum.ApplyStrokeMode.Border); addGrad(b, c1, c2, rb, grot); addInnerBevel(b, rad)
     local txtCol = fg or Color3.fromRGB(255, 255, 255)
     local u = resolveImg(img)
     if u ~= "" then
@@ -1172,14 +1200,14 @@ end
     }
     if need_mk_txt {
         helpers.push_str(
-            r#"local function mkTxt(nm, p, cx, cy, w, h, z, txt, fg, outc, al, isB, c1, c2, rad, st, an, img, fontPx)
+            r#"local function mkTxt(nm, p, cx, cy, w, h, z, txt, fg, outc, al, isB, c1, c2, rad, st, an, img, fontPx, grot)
     local t = makeEl("TextLabel", nm, p, cx, cy, w, h, z, false)
     t.BackgroundTransparency = isB and 0 or 1; t.Text = txt; t.FontFace = THEME_FONT; t.TextColor3 = fg; t.TextXAlignment = al
     if string.find(txt, "<font ", 1, true) then t.RichText = true end
-    if fontPx and fontPx > 0 then t.TextScaled = false; t.TextSize = fontPx else t.TextScaled = true; addTextLimit(t, 8, 52) end
+    t.TextScaled = true; addTextLimit(t, 8, if fontPx and fontPx > 0 then math.clamp(fontPx, 8, 96) else 52)
     addTextStroke(t, fg, outc, 0.04)
     if isB then
-        t.BackgroundColor3 = Color3.fromRGB(255, 255, 255); addCorner(t, rad); addStroke(t, outc, st, Enum.ApplyStrokeMode.Border); addGrad(t, c1, c2, false)
+        t.BackgroundColor3 = Color3.fromRGB(255, 255, 255); addCorner(t, rad); addStroke(t, outc, st, Enum.ApplyStrokeMode.Border); addGrad(t, c1, c2, false, grot)
     end
     if resolveImg(img) ~= "" then attachArt(t, img, z + 1, nil) end
     if an ~= "" then t:SetAttribute("Anim", an) end

@@ -13,7 +13,8 @@ pub const UI_COMPACT_SPEC: &str = r#"MeshForge UI Micro-DSL (AI-first, newline o
 INIT/GLOBAL:
   ui [WxH] [mode=hud|modal|prompt|surface_gui] [format=desktop_16_9|hd_720|mobile_portrait|mobile_landscape|tablet_4_3|square_card|steam_capsule|roblox_thumb] [theme=cozy_choco|cartoon_sim|anime_jjs|horror_diegetic|cyber_hud|roblox_sim|anime_emerald|pixel_armory|rpg_bronze|tactical_dark|pastel_arcade|clean_pro] [title="..."]
   template <name> | theme <name> | format <fmt> | mode hud|modal|prompt|surface_gui | clear
-  token $<name> <value>  # live design token substituted as $<name> in subsequent lines
+  token $<name> <value>  # live design token (`token?` / `param` sets default only if unset by --var)
+  include "tokens.uidsl" # modular file import (`include?` skips silently if missing)
   comp <Name> [k=def ...] { <widgets...> } | use <Name> [id=..] [k=val ...] [x=.. y=.. w=.. h=..]
   header "Title" [sub="..."] [pills="12k:#ffd43b,45:#22d3ee"]
   tabs "Tab1,Tab2,Tab3" [active=0]
@@ -25,7 +26,8 @@ AUTO-LAYOUT CONTAINERS (native Roblox UIListLayout/UIGridLayout/ScrollingFrame v
   grid <id> cols=4 [scroll=y] [dynamic=true] [anchor=c] [size=w,h] [gap=10] [pad=12] [bg=#top,#bot] { ... }
 WIDGETS (standalone with rect=/anchor= OR inside containers with optional w=/h=/flex=):
   panel|btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node|path <id> ["Text"|"M 0,0 L 100,20 Z"]
-  attrs: path="M..." font_px=N clip=1 img="path.png" asset="rbxassetid://..." slice=x0,y0,x1,y1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot] border=#hex fg=#hex accent=#hex rad=N cut=N stroke=N skew=N val=0..1 scale=1..6 font=nunito|montserrat|buildersans|sans|black|pixel|bold font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
+  attrs: path="M..." font_px=N clip=1 img="path.png" asset="rbxassetid://..." slice=x0,y0,x1,y1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot] border=#hex fg=#hex accent=#hex rad=N cut=N stroke=N skew=N rot=deg glow=#hex glow_r=N glow_op=0..1 role=backdrop|fx|glow|chrome val=0..1 scale=1..6 font=nunito|montserrat|buildersans|sans|black|pixel|bold font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg|radial|radial_fade icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
+  icon2d names: coin|coin_round|gem|star|sparkle|heart|shield|sword|slash|gear|search|close|crown|lock|check|play|bag|bolt|flame|trophy|plus|minus|arrow_r|arrow_l|volume|helmet|dice|scroll|shop|book|skull|hand|portal|user|bell|mail|map|home|refresh
   rich text inline markup in labels: [#RRGGBB]colored[/] and [ico:star|heart|coin|sword|shield|bolt|flame|gem|crown|check|play]
 INCREMENTAL PATCH:
   patch <id> [any attr] | move <id> dx,dy | del <id> | z <id> top|bot|up|down"#;
@@ -92,8 +94,9 @@ fn split_statements(src: &str) -> Vec<String> {
     let mut in_q: Option<char> = None;
     let mut depth = 0i32;
     let mut prev_esc = false;
+    let mut chars = src.chars().peekable();
 
-    for ch in src.chars() {
+    while let Some(ch) = chars.next() {
         if let Some(q) = in_q {
             cur.push(ch);
             if !prev_esc && ch == q {
@@ -103,6 +106,24 @@ fn split_statements(src: &str) -> Vec<String> {
             continue;
         }
         prev_esc = false;
+        // Strip `# ...` (only at line/statement start or followed by whitespace, NEVER `#RRGGBB` hex colors!) and `// ...` comments cleanly even inside `{ ... }` blocks!
+        let at_stmt_start = cur.is_empty() || cur.ends_with('\n') || cur.ends_with('{') || cur.ends_with(';')
+            || cur.rsplit(['\n', ';', '{']).next().map(|s| s.trim().is_empty()).unwrap_or(false);
+        if ch == '#' && (at_stmt_start || chars.peek().map(|&nc| nc.is_whitespace() || nc == '#').unwrap_or(true)) {
+            while let Some(&nc) = chars.peek() {
+                if nc == '\n' { break; }
+                chars.next();
+            }
+            continue;
+        }
+        if ch == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            while let Some(&nc) = chars.peek() {
+                if nc == '\n' { break; }
+                chars.next();
+            }
+            continue;
+        }
         match ch {
             '"' | '\'' => {
                 in_q = Some(ch);
@@ -136,6 +157,28 @@ fn split_statements(src: &str) -> Vec<String> {
         stmts.push(s);
     }
     stmts
+}
+
+fn find_unquoted_brace(s: &str) -> Option<usize> {
+    let mut in_q: Option<char> = None;
+    let mut prev_esc = false;
+    let mut prev = '\0';
+    for (idx, ch) in s.char_indices() {
+        if let Some(q) = in_q {
+            if !prev_esc && ch == q { in_q = None; }
+            prev_esc = !prev_esc && ch == '\\';
+            prev = ch;
+            continue;
+        }
+        prev_esc = false;
+        if ch == '"' || ch == '\'' {
+            in_q = Some(ch);
+        } else if ch == '{' && prev != '$' {
+            return Some(idx);
+        }
+        prev = ch;
+    }
+    None
 }
 
 fn parse_pair_i32(s: &str) -> Option<(i32, i32)> {
@@ -270,8 +313,16 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "accent" | "ac" => layer.accent = v.clone(),
             "rad" | "radius" => if let Ok(n) = v.parse() { layer.radius_px = n; },
             "cut" => if let Ok(n) = v.parse() { layer.cut_px = n; },
-            "stroke" => if let Ok(n) = v.parse() { layer.stroke_px = n; },
+            "stroke" => if let Ok(n) = v.parse::<u32>() {
+                layer.stroke_px = n;
+                layer.stroke_none = n == 0;
+            },
             "skew" => if let Ok(n) = v.parse() { layer.skew_px = n; },
+            "rot" | "rotation" | "angle" => if let Ok(f) = v.parse() { layer.rot_deg = f; },
+            "glow" => layer.glow = if v == "none" || v == "0" { String::new() } else { v.clone() },
+            "glow_r" | "glow_radius" => if let Ok(n) = v.parse() { layer.glow_r = n; },
+            "glow_op" | "glow_alpha" => if let Ok(f) = v.parse() { layer.glow_op = f; },
+            "role" => layer.role = v.to_lowercase(),
             "val" | "value" => if let Ok(f) = v.parse() { layer.value = f; },
             "scale" | "font_scale" => if let Ok(n) = v.parse() { layer.font_scale = n; },
             "font" | "font_style" => layer.font_style = v.clone(),
@@ -281,7 +332,16 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "sblur" | "shadow_blur" => if let Ok(n) = v.parse() { layer.shadow_blur = n; },
             "shadow" => layer.shadow = v != "0" && v != "false",
             "op" | "opacity" => if let Ok(f) = v.parse() { layer.opacity = f; },
-            "grad" | "grad_angle" => if let Ok(f) = v.parse() { layer.grad_angle = f; },
+            "grad" | "grad_angle" => {
+                let low = v.to_lowercase();
+                if low == "radial" {
+                    layer.grad_angle = -1.0;
+                } else if low == "radial_fade" || low == "orb" || low == "spot" {
+                    layer.grad_angle = -2.0;
+                } else if let Ok(f) = v.parse() {
+                    layer.grad_angle = f;
+                }
+            }
             "icon" => layer.icon = v.clone(),
             "preset" => layer.preset = if v.is_empty() { None } else { Some(v.clone()) },
             "dsl" => layer.dsl = if v.is_empty() { None } else { Some(v.clone()) },
@@ -398,7 +458,31 @@ fn default_spec() -> UiGridSpec {
     }
 }
 
+/// Returns true only when `$name` or `${name}` appears as a complete variable identifier (not a prefix like `$yaw` for `y`).
+fn uses_var(src: &str, name: &str) -> bool {
+    let braced = format!("${{{}}}", name);
+    if src.contains(&braced) {
+        return true;
+    }
+    let pat = format!("${}", name);
+    let mut rest = src;
+    while let Some(pos) = rest.find(&pat) {
+        let after = &rest[pos + pat.len()..];
+        let boundary_ok = after
+            .bytes()
+            .next()
+            .map(|b| !(b.is_ascii_alphanumeric() || b == b'_'))
+            .unwrap_or(true);
+        if boundary_ok {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 /// Substitutes `$name` and `${name}` token/parameter references without clobbering longer identifiers.
+/// If a value containing `;` or whitespace is substituted into an unquoted `key=$var` position, wraps it safely in quotes.
 fn substitute_vars(src: &str, vars: &HashMap<String, String>) -> String {
     if vars.is_empty() || !src.contains('$') {
         return src.to_string();
@@ -408,9 +492,41 @@ fn substitute_vars(src: &str, vars: &HashMap<String, String>) -> String {
     let mut out = src.to_string();
     for k in keys {
         let Some(val) = vars.get(k) else { continue; };
+        let needs_quote_if_unquoted = val.contains(';') || val.contains('\n') || (val.contains(' ') && !val.starts_with('"'));
+        let safe_val = |prefix: &str| -> String {
+            if !needs_quote_if_unquoted {
+                return val.clone();
+            }
+            // Check if we are currently inside double/single quotes by counting unescaped quotes in `prefix`
+            let mut in_q: Option<char> = None;
+            let mut esc = false;
+            for ch in prefix.chars() {
+                if let Some(q) = in_q {
+                    if !esc && ch == q { in_q = None; }
+                    esc = !esc && ch == '\\';
+                } else if ch == '"' || ch == '\'' {
+                    in_q = Some(ch);
+                    esc = false;
+                }
+            }
+            if in_q.is_none() && prefix.ends_with('=') {
+                format!("\"{}\"", val.replace('\\', "\\\\").replace('"', "\\\""))
+            } else {
+                val.clone()
+            }
+        };
         let braced = format!("${{{}}}", k);
         if out.contains(&braced) {
-            out = out.replace(&braced, val);
+            let mut next = String::with_capacity(out.len());
+            let mut rest = out.as_str();
+            while let Some(pos) = rest.find(&braced) {
+                next.push_str(&rest[..pos]);
+                let rep = safe_val(&next);
+                next.push_str(&rep);
+                rest = &rest[pos + braced.len()..];
+            }
+            next.push_str(rest);
+            out = next;
         }
         let pat = format!("${}", k);
         if !out.contains(&pat) {
@@ -427,7 +543,8 @@ fn substitute_vars(src: &str, vars: &HashMap<String, String>) -> String {
                 .map(|b| !(b.is_ascii_alphanumeric() || b == b'_'))
                 .unwrap_or(true);
             if boundary_ok {
-                next.push_str(val);
+                let rep = safe_val(&next);
+                next.push_str(&rep);
             } else {
                 next.push_str(&pat);
             }
@@ -523,10 +640,13 @@ fn instantiate_component(
     sub.components = spec.components.clone();
     let _ = exec_ui_dsl_depth(&mut sub, &expanded, depth + 1, warnings);
 
+    let explicit_id = get_attr(&pa.kv, "id").is_some();
     let existing_ids: HashSet<String> = spec.layers.iter().map(|l| l.id.clone()).collect();
     let mut id_remap: HashMap<String, String> = HashMap::new();
     for l in &sub.layers {
-        if existing_ids.contains(&l.id) {
+        let should_prefix = existing_ids.contains(&l.id)
+            || (explicit_id && !l.id.starts_with(&inst_id));
+        if should_prefix {
             let mut cand = format!("{}_{}", inst_id, l.id);
             let mut seq = 2usize;
             while existing_ids.contains(&cand) || id_remap.values().any(|v| v == &cand) {
@@ -541,8 +661,8 @@ fn instantiate_component(
         .map(|s| s.to_string())
         .or_else(|| get_attr(&pa.kv, "parent_id").or_else(|| get_attr(&pa.kv, "in")).map(|s| s.to_string()));
 
-    let body_uses_x = comp.body.contains("$x") || comp.body.contains("${x}");
-    let body_uses_y = comp.body.contains("$y") || comp.body.contains("${y}");
+    let body_uses_x = uses_var(&comp.body, "x");
+    let body_uses_y = uses_var(&comp.body, "y");
 
     for mut l in sub.layers {
         if let Some(new_id) = id_remap.get(&l.id) {
@@ -666,7 +786,7 @@ fn layout_container(
     }
     let mut items = Vec::with_capacity(child_stmts.len());
     for st in child_stmts {
-        if let Some(brace) = st.find('{') {
+        if let Some(brace) = find_unquoted_brace(&st) {
             let head = st[..brace].trim();
             let body = st[brace + 1..].trim_end().trim_end_matches('}').trim().to_string();
             let toks = tokenize_line(head);
@@ -827,10 +947,40 @@ fn layout_container(
     }
 }
 
-/// Executes UI Micro-DSL commands onto `spec` (supports `token`, `comp`/`use`, `let`/`repeat`/`macro` + retained Flexbox/Grid reflow!).
+/// Executes UI Micro-DSL commands onto `spec` (supports `include`, `token`/`token?`, `comp`/`use`, `let`/`repeat`/`macro` + retained Flexbox/Grid reflow!).
 pub fn exec_ui_dsl(spec: &mut UiGridSpec, dsl: &str) -> UiDslReport {
+    exec_ui_dsl_with_base(spec, dsl, None)
+}
+
+/// Executes UI Micro-DSL commands resolving relative `include` paths against `base_dir`.
+pub fn exec_ui_dsl_with_base(
+    spec: &mut UiGridSpec,
+    dsl: &str,
+    base_dir: Option<&std::path::Path>,
+) -> UiDslReport {
     let mut warnings = Vec::new();
-    let executed = exec_ui_dsl_depth(spec, dsl, 0, &mut warnings);
+    let expanded_src = if dsl.contains("include") {
+        match crate::scene::include::resolve_includes(
+            dsl.trim_start_matches('\u{feff}'),
+            base_dir,
+            false,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                warnings.push(e);
+                return UiDslReport {
+                    commands: 0,
+                    layers: spec.layers.len(),
+                    cards: spec.cards.len(),
+                    canvas: compute_ui_dimensions(spec),
+                    warnings,
+                };
+            }
+        }
+    } else {
+        dsl.to_string()
+    };
+    let executed = exec_ui_dsl_depth(spec, &expanded_src, 0, &mut warnings);
     super::layout::resolve_retained_layouts(spec);
     UiDslReport {
         commands: executed,
@@ -864,7 +1014,7 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
             .unwrap_or("")
             .to_ascii_lowercase();
         if first_word == "comp" {
-            if let Some(brace) = raw_stmt.find('{') {
+            if let Some(brace) = find_unquoted_brace(&raw_stmt) {
                 let head = substitute_vars(raw_stmt[..brace].trim(), &spec.tokens);
                 let body = raw_stmt[brace + 1..].trim_end().trim_end_matches('}').trim();
                 let toks = tokenize_line(&head);
@@ -883,7 +1033,7 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
         }
 
         let stmt = substitute_vars(&raw_stmt, &spec.tokens);
-        if let Some(brace) = stmt.find('{') {
+        if let Some(brace) = find_unquoted_brace(&stmt) {
             let head = stmt[..brace].trim();
             let body = stmt[brace + 1..].trim_end().trim_end_matches('}').trim();
             let toks = tokenize_line(head);
@@ -902,7 +1052,8 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
         let rest = &toks[1..];
 
         match cmd.as_str() {
-            "token" => {
+            "token" | "token?" | "param" => {
+                let is_default = cmd != "token";
                 if rest.len() >= 2 {
                     let key = unquote(&rest[0])
                         .trim_start_matches('$')
@@ -913,7 +1064,7 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                     } else {
                         rest[1..].iter().map(|t| unquote(t)).collect::<Vec<_>>().join(" ")
                     };
-                    if !key.is_empty() {
+                    if !key.is_empty() && (!is_default || !spec.tokens.contains_key(&key)) {
                         spec.tokens.insert(key, val);
                     }
                 } else {
@@ -929,21 +1080,26 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
             }
             "ui" | "canvas" => {
                 let pa = parse_attrs(rest);
+                let mut explicit_dim = false;
                 if let Some(ref dim) = pa.text {
                     if let Some((w, h)) = parse_pair_i32(dim) {
                         spec.canvas_w = Some((w as u32).clamp(256, 3840));
                         spec.canvas_h = Some((h as u32).clamp(256, 2160));
+                        explicit_dim = true;
                     }
                 } else if rest.len() >= 2 {
                     if let (Ok(w), Ok(h)) = (rest[0].parse::<u32>(), rest[1].parse::<u32>()) {
                         spec.canvas_w = Some(w.clamp(256, 3840));
                         spec.canvas_h = Some(h.clamp(256, 2160));
+                        explicit_dim = true;
                     }
                 }
                 if let Some(fmt) = get_attr(&pa.kv, "format") {
                     if let Some(fp) = get_ui_format(fmt) {
-                        spec.canvas_w = Some(fp.width);
-                        spec.canvas_h = Some(fp.height);
+                        if !explicit_dim {
+                            spec.canvas_w = Some(fp.width);
+                            spec.canvas_h = Some(fp.height);
+                        }
                         spec.padding = fp.safe_pad;
                         spec.format = Some(fp.id);
                     }
@@ -1124,8 +1280,19 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                     let wid = rest.first().map(|s| unquote(s)).unwrap_or_else(|| format!("{}_{}", wkind, spec.layers.len() + 1));
                     let pa = parse_attrs(if rest.len() > 1 { &rest[1..] } else { &[] });
                     let (cw, ch) = compute_ui_dimensions(spec);
-                    let mut layer = UiLayer::new(&wid, wkind, 32, 32, 220, 64);
+                    let (def_x, def_y, def_w, def_h) = if wkind == "path" {
+                        (0, 0, cw as i32, ch as i32)
+                    } else {
+                        (32, 32, 220, 64)
+                    };
+                    let mut layer = UiLayer::new(&wid, wkind, def_x, def_y, def_w, def_h);
                     apply_layer_attrs(&mut layer, &pa);
+                    if wkind == "icon2d" {
+                        let iname = if layer.icon.is_empty() { layer.text.as_str() } else { layer.icon.as_str() };
+                        if !iname.is_empty() && !super::icons2d::is_known_icon2d(iname) {
+                            warnings.push(format!("icon2d '{}': unknown icon '{}' (see `ui-spec` for icon2d names)", wid, iname));
+                        }
+                    }
                     if let Some(anc) = get_attr(&pa.kv, "anchor") {
                         let off = get_attr(&pa.kv, "off").and_then(parse_pair_i32).unwrap_or_else(|| default_anchor_offset(anc));
                         let (ax, ay, aw, ah) = resolve_anchor(anc, off, layer.w, layer.h, 0, 0, cw as i32, ch as i32);

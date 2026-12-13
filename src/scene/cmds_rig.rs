@@ -61,8 +61,10 @@ impl SceneEngine {
         let low = s.to_lowercase();
         matches!(
             low.as_str(),
-            "pos" | "rot" | "scale" | "width" | "w" | "target" | "fov" | "roll"
-                | "emissive" | "opacity" | "color" | "intensity" | "ei" | "clear" | "all"
+            "pos" | "p" | "rot" | "r" | "scale" | "s" | "width" | "w" | "target" | "fov" | "roll"
+                | "emissive" | "e" | "em" | "opacity" | "o" | "alpha" | "vis" | "visible"
+                | "clip_u" | "uclip" | "reveal" | "reveal_u" | "wipe" | "wipe_u"
+                | "color" | "c" | "col" | "intensity" | "i" | "ei" | "weight" | "wt" | "clear" | "all"
         ) || low.starts_with("morph:")
     }
 
@@ -132,7 +134,13 @@ impl SceneEngine {
         if self.state.objects.iter().any(|o| o.id == resolved) {
             return Ok(vec![resolved]);
         }
-        Err(format!("key target '{}' not found in scene (check object ID or wildcard)", raw_target))
+        if self.state.emitters.iter().any(|e| e.id == resolved) {
+            return Ok(vec![resolved]);
+        }
+        if self.state.lights.iter().any(|l| l.id == resolved) {
+            return Ok(vec![format!("light:{}", resolved)]);
+        }
+        Err(format!("key target '{}' not found in scene (check object/emitter/light ID or wildcard)", raw_target))
     }
 
     pub(super) fn cmd_group(&mut self, args: &[String]) -> Result<(), String> {
@@ -240,15 +248,45 @@ impl SceneEngine {
             }
             return Ok(());
         }
-        let raw_prop = args.get(prop_idx).ok_or("missing property pos|rot|scale|width|fov|roll|emissive|intensity|opacity|color|morph:<name>")?;
-        let prop = match raw_prop.to_lowercase().as_str() {
-            "w" => "width",
-            "ei" => "intensity",
-            _ => raw_prop.as_str(),
+        let raw_prop = args.get(prop_idx).ok_or("missing property pos|rot|scale|opacity|vis|emissive|intensity|color|width|weight|fov|roll|morph:<name>")?;
+        let raw_low = raw_prop.to_lowercase();
+        let is_vis_alias = matches!(raw_low.as_str(), "vis" | "visible");
+        let is_reveal_alias = matches!(raw_low.as_str(), "reveal" | "reveal_u");
+        let is_wipe_alias = matches!(raw_low.as_str(), "wipe" | "wipe_u");
+        let prop = match raw_low.as_str() {
+            "p" | "pos" => "pos",
+            "r" | "rot" => "rot",
+            "s" | "scale" => "scale",
+            "w" | "width" => "width",
+            "ei" | "i" | "intensity" => "intensity",
+            "e" | "em" | "emissive" => "emissive",
+            "o" | "alpha" | "opacity" | "vis" | "visible" => "opacity",
+            "clip_u" | "uclip" | "reveal" | "reveal_u" | "wipe" | "wipe_u" => "clip_u",
+            "c" | "col" | "color" => "color",
+            "wt" | "weight" => "weight",
+            "target" => "target",
+            "fov" => "fov",
+            "roll" => "roll",
+            _ if raw_low.starts_with("morph:") => raw_prop.as_str(),
+            _ => return Err(format!(
+                "unknown key property '{}' (valid: pos/p, rot/r, scale/s, opacity/o/vis, clip_u/reveal/wipe, emissive/e, intensity/i/ei, color/c, width/w, weight/wt, target, fov, roll, morph:<name>)",
+                raw_prop
+            )),
         };
         let t: f32 = args.get(prop_idx + 1).ok_or("missing time")?.parse().map_err(|_| "invalid time")?;
-        let val = Self::parse_vec3_or_scalar(args.get(prop_idx + 2).ok_or("missing value (x,y,z | scalar | #hex)")?);
-        let mut ease = "smooth".to_string();
+        let val_tok = args.get(prop_idx + 2).ok_or("missing value (x,y,z | scalar | #hex)")?;
+        let mut val = Self::parse_vec3_or_scalar(val_tok);
+        if is_vis_alias {
+            let v = if val[0] > 0.5 { 1.0 } else { 0.0 };
+            val = [v, v, v];
+        } else if is_reveal_alias {
+            val = [0.0, val[0].clamp(0.0, 1.0), 0.0];
+        } else if is_wipe_alias {
+            val = [val[0].clamp(0.0, 1.0), 1.0, 0.0];
+        } else if prop == "clip_u" && !val_tok.contains(',') {
+            val = [0.0, val[0].clamp(0.0, 1.0), 0.0];
+        }
+        let mut ease = if is_vis_alias { "step".to_string() } else { "smooth".to_string() };
         let mut tangents: Option<[f32; 4]> = None;
         for tok in args.get(prop_idx + 3..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
@@ -494,18 +532,143 @@ impl SceneEngine {
         }
     }
 
+    /// `add_bone <rig> <name> <parent|none> <dx,dy,dz | hx,hy,hz tx,ty,tz | head=x,y,z tail=x,y,z | @hx,hy,hz -> tx,ty,tz> [from=tail|head]`
+    /// Extends any existing rig with custom auxiliary bones (capes, scarves, tails, wings, hair, weapons).
+    pub(super) fn cmd_add_bone(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args.first().ok_or("usage: add_bone <rig> <name> <parent|none> <dx,dy,dz | hx,hy,hz tx,ty,tz | head=x,y,z tail=x,y,z> [from=tail|head]")?;
+        let bname = args.get(1).ok_or("missing bone name")?.clone();
+        let par_raw = args.get(2).ok_or("missing parent bone (or 'none')")?;
+        let mut from_head = false;
+        let mut head_ov: Option<[f32; 3]> = None;
+        let mut tail_ov: Option<[f32; 3]> = None;
+        let mut coords: Vec<[f32; 3]> = Vec::new();
+        for tok in args.get(3..).unwrap_or(&[]) {
+            if tok == "->" || tok.eq_ignore_ascii_case("to") {
+                continue;
+            }
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "from" => from_head = v.eq_ignore_ascii_case("head"),
+                    "head" | "h" | "start" | "a" => head_ov = Some(parse_vec3(v.trim_start_matches('@'))),
+                    "tail" | "t" | "end" | "b" => tail_ov = Some(parse_vec3(v.trim_start_matches('@'))),
+                    _ => {}
+                }
+            } else {
+                coords.push(parse_vec3(tok.trim_start_matches('@')));
+            }
+        }
+        let rig = self.state.rigs.get_mut(rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
+        let parent = if par_raw == "none" || par_raw == "-" { None } else {
+            let canon = rig.canonical_bone_name(par_raw)
+                .ok_or_else(|| format!("parent bone '{}' not found in rig '{}'", par_raw, rig_id))?
+                .to_string();
+            Some(canon)
+        };
+        let parent_base = parent.as_deref()
+            .and_then(|pn| rig.bone_index(pn).map(|i| if from_head { rig.bones[i].head } else { rig.bones[i].tail }))
+            .unwrap_or(rig.origin);
+        let (head, tail) = match (head_ov, tail_ov) {
+            (Some(h), Some(t)) => (h, t),
+            (Some(h), None) => {
+                let t = coords.first().copied().unwrap_or([h[0], h[1] - 0.15, h[2] - 0.15]);
+                (h, t)
+            }
+            (None, Some(t)) => (coords.first().copied().unwrap_or(parent_base), t),
+            (None, None) if coords.len() >= 2 => (coords[0], coords[1]),
+            (None, None) => {
+                let delta = coords.first().copied().unwrap_or([0.0, -0.15, -0.15]);
+                (parent_base, [parent_base[0] + delta[0], parent_base[1] + delta[1], parent_base[2] + delta[2]])
+            }
+        };
+        let bone = BoneDef { name: bname.clone(), parent, head, tail, rot: [0.0; 3], pos_offset: [0.0; 3], scale: [1.0, 1.0, 1.0] };
+        if let Some(ex) = rig.bones.iter_mut().find(|b| b.name == bname) { *ex = bone; }
+        else { rig.bones.push(bone); }
+        Ok(())
+    }
+
+    /// `bone_chain <rig> <prefix> <parent> <count> <dx,dy,dz> [from=tail|head] [start=@x,y,z] [spring=1]`
+    /// Appends `<prefix>_1 .. <prefix>_<count>` onto any rig bone (e.g. cape, scarf, tail, hair, wing chain).
+    pub(super) fn cmd_bone_chain(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args.first().ok_or("usage: bone_chain <rig> <prefix> <parent> <count> <dx,dy,dz> [from=tail|head] [start=@x,y,z] [spring=1]")?;
+        let prefix = args.get(1).ok_or("missing bone prefix")?;
+        let par_raw = args.get(2).ok_or("missing parent bone")?;
+        let count: usize = args.get(3).ok_or("missing bone count")?.parse::<usize>().map_err(|_| "invalid count")?.clamp(1, 24);
+        let step = parse_vec3(args.get(4).ok_or("missing step vector dx,dy,dz")?.trim_start_matches('@'));
+        let mut from_head = false;
+        let mut start_ov: Option<[f32; 3]> = None;
+        let mut add_spring = false;
+        for tok in args.get(5..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "from" => from_head = v.eq_ignore_ascii_case("head"),
+                    "start" | "at" => start_ov = Some(parse_vec3(v.trim_start_matches('@'))),
+                    "spring" => add_spring = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    _ => {}
+                }
+            } else if let Some(rest) = tok.strip_prefix('@') {
+                start_ov = Some(parse_vec3(rest));
+            }
+        }
+        let rig = self.state.rigs.get_mut(rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
+        let mut cur_par = rig.canonical_bone_name(par_raw)
+            .ok_or_else(|| format!("parent bone '{}' not found in rig '{}'", par_raw, rig_id))?
+            .to_string();
+        let mut cur_pos = start_ov.unwrap_or_else(|| {
+            let pi = rig.bone_index(&cur_par).unwrap();
+            if from_head { rig.bones[pi].head } else { rig.bones[pi].tail }
+        });
+        for i in 1..=count {
+            let bname = format!("{}_{}", prefix, i);
+            let next_pos = [cur_pos[0] + step[0], cur_pos[1] + step[1], cur_pos[2] + step[2]];
+            let bone = BoneDef {
+                name: bname.clone(),
+                parent: Some(cur_par.clone()),
+                head: cur_pos,
+                tail: next_pos,
+                rot: [0.0; 3],
+                pos_offset: [0.0; 3],
+                scale: [1.0, 1.0, 1.0],
+            };
+            if let Some(ex) = rig.bones.iter_mut().find(|b| b.name == bname) { *ex = bone; }
+            else { rig.bones.push(bone); }
+            if add_spring && !rig.springs.iter().any(|s| s.bone == bname) {
+                rig.springs.push(crate::rig::SpringBoneDef {
+                    bone: bname.clone(),
+                    stiffness: 1.25,
+                    damping: 0.45,
+                    gravity: 0.30,
+                    max_deg: 55.0,
+                });
+            }
+            cur_par = bname;
+            cur_pos = next_pos;
+        }
+        Ok(())
+    }
+
     pub(super) fn cmd_bind(&mut self, args: &[String]) -> Result<(), String> {
-        let target = args.first().ok_or("usage: bind <objId|all> <rigId> [smooth=2.8] [method=voxel_heat res=48]")?;
+        let target = args.first().ok_or("usage: bind <objId|pat|all> <rigId> [smooth=2.8] [method=voxel_heat res=48] [bones=cape_*]")?;
         let rig_id = args.get(1).ok_or("missing rig id")?;
         let mut smooth = None;
         let mut method = String::new();
         let mut vox_res = 48usize;
+        let mut bone_mask: Option<Vec<String>> = None;
         for tok in args.get(2..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
                     "smooth" | "s" => smooth = v.parse::<f32>().ok(),
                     "method" | "m" | "mode" => method = v.to_lowercase(),
                     "res" | "grid" => vox_res = v.parse::<usize>().unwrap_or(48).clamp(16, 96),
+                    "bones" | "mask" | "bone_mask" => {
+                        let pats: Vec<String> = v
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if !pats.is_empty() {
+                            bone_mask = Some(pats);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -513,6 +676,18 @@ impl SceneEngine {
         let use_voxel_heat = matches!(method.as_str(), "voxel_heat" | "voxel" | "heat" | "geodesic");
         let ids: Vec<String> = if target == "all" {
             self.state.objects.iter().filter(|o| o.rig_attach.is_none()).map(|o| o.id.clone()).collect()
+        } else if target.contains('*') {
+            let matched: Vec<String> = self
+                .state
+                .objects
+                .iter()
+                .filter(|o| super::cmds_ai::matches_wildcard(&o.id, target))
+                .map(|o| o.id.clone())
+                .collect();
+            if matched.is_empty() {
+                return Err(format!("bind wildcard '{}' matched 0 objects", target));
+            }
+            matched
         } else {
             if !self.state.objects.iter().any(|o| o.id == *target) {
                 return Err(format!("object '{}' not found", target));
@@ -528,16 +703,96 @@ impl SceneEngine {
         }
         for oid in ids {
             if use_voxel_heat {
-                self.state.voxel_heat_binds.insert(oid, vox_res);
+                self.state.voxel_heat_binds.insert(oid.clone(), vox_res);
             } else {
                 self.state.voxel_heat_binds.remove(&oid);
+            }
+            if let Some(ref pats) = bone_mask {
+                self.state.bind_bone_masks.insert(oid, pats.clone());
+            } else {
+                self.state.bind_bone_masks.remove(&oid);
             }
         }
         Ok(())
     }
 
+    /// Universal auto-aligned bone-spanning limb primitive:
+    /// `limb <id> <rig:bone> w[,d] [shape=rbox|rcyl|capsule] [len=1.0] [bevel=0.02] [m=mat]`
+    pub(super) fn cmd_limb(&mut self, args: &[String]) -> Result<(), String> {
+        let id = args.first().ok_or("usage: limb <id> <rig:bone> w[,d] [shape=rbox|rcyl|capsule] [len=1.0] [bevel=0.02] [m=mat]")?.clone();
+        let raw_target = args.get(1).ok_or("limb: missing <rig:bone>")?;
+        let target = self.resolve_rig_target(raw_target);
+        let (rid, bname) = target.split_once(':').ok_or("limb: expected <rig:bone>")?;
+        let (head, tail) = {
+            let rig = self.state.rigs.get(rid).ok_or_else(|| format!("limb: rig '{}' not found", rid))?;
+            let bi = rig.bone_index(bname).ok_or_else(|| format!("limb: bone '{}' not found in rig '{}'", bname, rid))?;
+            (Vec3::from_arr(rig.bones[bi].head), Vec3::from_arr(rig.bones[bi].tail))
+        };
+        let mut w = 0.20f32;
+        let mut d = 0.20f32;
+        let mut shape = "rbox".to_string();
+        let mut len_scale = 1.0f32;
+        let mut bevel = 0.02f32;
+        let mut mat = "default".to_string();
+        let mut off_t = 0.5f32; // center fraction along bone (0.5 = midpoint)
+
+        for tok in args.get(2..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "w" | "width" => if let Ok(x) = v.parse::<f32>() { w = x.max(0.01); d = w; },
+                    "d" | "depth" => if let Ok(x) = v.parse::<f32>() { d = x.max(0.01); },
+                    "shape" | "kind" => shape = v.to_lowercase(),
+                    "len" | "length" | "len_scale" => if let Ok(x) = v.parse::<f32>() { len_scale = x.clamp(0.1, 4.0); },
+                    "bev" | "bevel" => if let Ok(x) = v.parse::<f32>() { bevel = x.clamp(0.0, 0.2); },
+                    "m" | "mat" => mat = v.to_string(),
+                    "t" | "frac" => if let Ok(x) = v.parse::<f32>() { off_t = x.clamp(0.0, 1.0); },
+                    _ => {}
+                }
+            } else if tok.contains(',') {
+                let nums: Vec<f32> = tok.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if let Some(&a) = nums.first() { w = a.max(0.01); d = w; }
+                if let Some(&b) = nums.get(1) { d = b.max(0.01); }
+            } else if let Ok(x) = tok.parse::<f32>() {
+                w = x.max(0.01);
+                d = w;
+            }
+        }
+
+        let delta = tail - head;
+        let bone_len = delta.len().max(0.05);
+        let dir = delta * (1.0 / bone_len);
+        let mid = head + delta * off_t;
+        let q = crate::math::quat_from_two_vecs(Vec3::new(0.0, 1.0, 0.0), dir);
+        let rot = crate::math::quat_to_euler_deg(q);
+        let h = (bone_len * len_scale).max(0.04);
+
+        let (prim_kind, prim_params) = match shape.as_str() {
+            "rcyl" | "cyl" | "cylinder" => (
+                "rcyl",
+                vec![format!("{:.4},{:.4},{:.4},{:.4},12", w * 0.5, d * 0.5, h, bevel)],
+            ),
+            "capsule" => (
+                "capsule",
+                vec![format!("{:.4},{:.4},14", w * 0.5, h)],
+            ),
+            _ => (
+                "rbox",
+                vec![format!("{:.4},{:.4},{:.4},{:.4},2", w, h, d, bevel)],
+            ),
+        };
+        let add_args = vec![
+            id.clone(),
+            prim_params[0].clone(),
+            format!("@{:.4},{:.4},{:.4}", mid.x, mid.y, mid.z),
+            format!("r={:.2},{:.2},{:.2}", rot[0], rot[1], rot[2]),
+            format!("m={}", mat),
+        ];
+        self.cmd_add(prim_kind, &add_args)?;
+        self.cmd_attach(&[id, target, "keep".into()])
+    }
+
     pub(super) fn cmd_attach(&mut self, args: &[String]) -> Result<(), String> {
-        let obj_id = args.first().ok_or("usage: attach <objId> <rigId:boneName|none> [keep]")?;
+        let obj_pat = args.first().ok_or("usage: attach <objId|pattern> <rigId:boneName|none> [keep]")?;
         let raw_target = args.get(1).map(|s| s.as_str()).unwrap_or("none");
         let target = if raw_target == "none" || raw_target == "-" {
             raw_target.to_string()
@@ -552,14 +807,27 @@ impl SceneEngine {
         } else {
             None
         };
-        let obj = self.state.objects.iter_mut().find(|o| o.id == *obj_id).ok_or("object not found")?;
-        if let Some(bh) = bone_head {
-            obj.pos = [obj.pos[0] - bh[0], obj.pos[1] - bh[1], obj.pos[2] - bh[2]];
+        let matched_ids: Vec<String> = self
+            .state
+            .objects
+            .iter()
+            .filter(|o| super::cmds_ai::matches_wildcard(&o.id, obj_pat))
+            .map(|o| o.id.clone())
+            .collect();
+        if matched_ids.is_empty() {
+            return Err(format!("object '{}' not found", obj_pat));
         }
-        obj.rig_attach = if target == "none" || target == "-" { None } else { Some(target) };
-        // Remove from skinned bindings if rigidly attached
-        for rig in self.state.rigs.values_mut() {
-            rig.bindings.retain(|b| b != obj_id);
+        for oid in &matched_ids {
+            if let Some(obj) = self.state.objects.iter_mut().find(|o| o.id == *oid) {
+                if let Some(bh) = bone_head {
+                    obj.pos = [obj.pos[0] - bh[0], obj.pos[1] - bh[1], obj.pos[2] - bh[2]];
+                }
+                obj.rig_attach = if target == "none" || target == "-" { None } else { Some(target.clone()) };
+            }
+            // Remove from skinned bindings if rigidly attached
+            for rig in self.state.rigs.values_mut() {
+                rig.bindings.retain(|b| b != oid);
+            }
         }
         Ok(())
     }
@@ -915,6 +1183,18 @@ impl SceneEngine {
                     "rot" | "r" => em.rot = parse_vec3(v),
                     "sim" => em.sim = v.to_lowercase(),
                     "ribbon" => em.ribbon = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "t0" | "start" | "start_time" | "delay" => em.start_time = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                    "t1" | "end" | "end_time" => {
+                        em.end_time = if v == "none" || v == "-" { None } else { v.parse::<f32>().ok().map(|x| x.max(0.0)) };
+                    }
+                    "dur" | "duration" => {
+                        if let Ok(d) = v.parse::<f32>() {
+                            em.end_time = Some((em.start_time + d.max(0.01)).max(0.01));
+                        }
+                    }
+                    "oneshot" | "one_shot" | "burst" => em.oneshot = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "loop" | "looping" => em.oneshot = v == "0" || v.eq_ignore_ascii_case("false"),
+                    "prewarm" => em.prewarm = v != "0" && !v.eq_ignore_ascii_case("false"),
                     _ => {}
                 }
             }

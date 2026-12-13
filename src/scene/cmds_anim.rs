@@ -152,9 +152,9 @@ impl SceneEngine {
         Ok(())
     }
 
-    // `ik_track <rigId> <chainId> <endBone> @x,y,z [pole=px,py,pz] [w=1.0] | ik_track <rigId> del <chainId>`
+    // `ik_track <rigId> <chainId> <endBone> <@x,y,z|objId|rig:bone> [off=dx,dy,dz] [pole=px,py,pz] [chain=2..12] [w=1.0] | ik_track <rigId> del <chainId>`
     pub(super) fn cmd_ik_track(&mut self, args: &[String]) -> Result<(), String> {
-        let rig_id = args.first().ok_or("usage: ik_track <rigId> <chainId> <endBone> @x,y,z [pole=px,py,pz] [w=1]")?;
+        let rig_id = args.first().ok_or("usage: ik_track <rigId> <chainId> <endBone> <@x,y,z|objId|rig:bone> [off=dx,dy,dz] [pole=px,py,pz] [w=1]")?;
         let second = args.get(1).ok_or("missing chainId or 'del'")?;
         if second == "del" || second == "rm" || second == "clear" {
             let rig = self.state.rigs.get_mut(rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
@@ -168,27 +168,55 @@ impl SceneEngine {
         let chain_id = second.clone();
         let end_bone = args.get(2).ok_or("missing endBone")?.clone();
         let mut target = [0.0f32; 3];
+        let mut target_ref: Option<String> = None;
+        let mut target_offset = [0.0f32; 3];
         let mut pole: Option<[f32; 3]> = None;
         let mut weight = 1.0f32;
         let mut chain_len = 2usize;
         for tok in args.get(3..).unwrap_or(&[]) {
             if let Some(rest) = tok.strip_prefix('@') {
                 target = self.resolve_pos_expr(rest);
+                target_ref = None;
             } else if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
                     "pole" | "p" => pole = Some(self.resolve_pos_expr(v)),
                     "w" | "weight" => weight = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0),
-                    "target" | "t" => target = self.resolve_pos_expr(v),
+                    "off" | "offset" => target_offset = parse_vec3(v),
+                    "follow" | "obj" | "socket" => {
+                        target_ref = Some(self.resolve_rig_target(v));
+                    }
+                    "target" | "t" => {
+                        if v.starts_with('@') || v.contains(',') {
+                            target = self.resolve_pos_expr(v.trim_start_matches('@'));
+                            target_ref = None;
+                        } else {
+                            target_ref = Some(self.resolve_rig_target(v));
+                        }
+                    }
                     "chain" | "len" | "bones" => chain_len = v.parse::<usize>().unwrap_or(2).clamp(2, 12),
                     _ => {}
                 }
+            } else {
+                // Bare object, socket, or rig:bone target reference (e.g. `ik_track hero offhand hand_l sw_grip_l`)
+                target_ref = Some(self.resolve_rig_target(tok));
             }
         }
         let rig = self.state.rigs.get_mut(rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
         if rig.bone_index(&end_bone).is_none() {
             return Err(format!("bone '{}' not found in rig '{}'", end_bone, rig_id));
         }
-        let ik = IkConstraint { id: chain_id.clone(), end_bone, target, pole, foot_lock_y: None, weight, chain_len, pin_xz: false };
+        let ik = IkConstraint {
+            id: chain_id.clone(),
+            end_bone,
+            target,
+            pole,
+            foot_lock_y: None,
+            weight,
+            chain_len,
+            pin_xz: false,
+            target_ref,
+            target_offset,
+        };
         if let Some(ex) = rig.ik_chains.iter_mut().find(|c| c.id == chain_id) { *ex = ik; }
         else { rig.ik_chains.push(ik); }
         Ok(())
@@ -235,6 +263,8 @@ impl SceneEngine {
                 weight: 1.0,
                 chain_len: 2,
                 pin_xz,
+                target_ref: None,
+                target_offset: [0.0; 3],
             };
             if let Some(ex) = rig.ik_chains.iter_mut().find(|c| c.id == cid) { *ex = ik; }
             else { rig.ik_chains.push(ik); }
@@ -439,8 +469,8 @@ impl SceneEngine {
                 "box", "rbox", "sphere", "cyl", "rcyl", "cone", "torus", "capsule", "spline", "loft", "sdf",
                 "mat", "tex", "mod", "move", "rot", "scale", "set", "clone", "del", "parent", "snap",
                 "mirror_obj", "mirror_group", "along", "ring_array", "palette", "forge", "ground", "stack",
-                "light", "light_rig", "fog", "cam", "env", "preset", "rig", "bind", "attach", "pose", "ik", "ik_track",
-                "foot_lock", "spring_bone", "look_at", "weight", "follow_path", "clip", "clip_blend", "nla", "seq",
+                "light", "light_rig", "fog", "cam", "env", "preset", "rig", "add_bone", "bone_chain", "bind", "attach", "pose", "ik", "ik_track",
+                "foot_lock", "spring_bone", "look_at", "weight", "follow_path", "motion_trail", "clip", "clip_blend", "nla", "seq",
                 "key", "kf", "pose_key", "act", "anim_preset", "anim_edit", "anim_overlap", "anim_retarget",
                 "bake_anim", "hitstop", "event", "emitter", "vfx", "fx", "time", "morph", "morph_pack", "collider",
             ];

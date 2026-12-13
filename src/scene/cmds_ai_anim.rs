@@ -174,17 +174,24 @@ impl SceneEngine {
             .max(0.0);
         let parent = args[2].clone();
         let mut keep = true;
+        let mut explicit_off: Option<[f32; 3]> = None;
+        let mut explicit_rot: Option<[f32; 3]> = None;
         for tok in &args[3..] {
             if let Some((k, v)) = tok.split_once('=') {
-                if k.eq_ignore_ascii_case("keep") {
-                    keep = v != "0" && !v.eq_ignore_ascii_case("false");
+                match k.to_lowercase().as_str() {
+                    "keep" => keep = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "off" | "pos" | "offset" => explicit_off = Some(super::eval::parse_vec3(v)),
+                    "rot" | "r" => explicit_rot = Some(super::eval::parse_vec3(v)),
+                    _ => {}
                 }
             } else if tok.eq_ignore_ascii_case("snap") {
                 keep = false;
             }
         }
 
-        let (offset_pos, offset_rot) = if keep {
+        let (offset_pos, offset_rot) = if explicit_off.is_some() || explicit_rot.is_some() {
+            (explicit_off.unwrap_or([0.0; 3]), explicit_rot.unwrap_or([0.0; 3]))
+        } else if keep {
             let cur_world = self.world_matrix_at(obj_id, time);
             let new_parent_world = if parent == "world" || parent == "none" {
                 Mat4::identity()

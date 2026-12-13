@@ -17,6 +17,7 @@ mod cmds_vfx_audit;
 mod cmds_vox;
 mod dsl_macro;
 mod eval;
+pub mod include;
 pub mod types;
 
 #[allow(unused_imports)]
@@ -89,6 +90,7 @@ pub struct SceneEngine {
     checkpoints: HashMap<String, SceneState>,
     custom_counter: u64,
     pub restrict_fs_import: bool,
+    pub base_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for SceneEngine {
@@ -123,6 +125,18 @@ impl SceneEngine {
             checkpoints: HashMap::new(),
             custom_counter: 1,
             restrict_fs_import: false,
+            base_dir: None,
+        }
+    }
+
+    /// Pre-seed parametric DSL variables (e.g. from CLI `--var key=val`) before loading a script.
+    #[allow(dead_code)]
+    pub fn set_cli_vars(&mut self, vars: &[(String, String)]) {
+        for (k, v) in vars {
+            let clean = k.trim().trim_start_matches('$');
+            if !clean.is_empty() {
+                self.state.dsl_vars.insert(clean.to_string(), v.clone());
+            }
         }
     }
 
@@ -139,6 +153,7 @@ impl SceneEngine {
             checkpoints: HashMap::new(),
             custom_counter: self.custom_counter,
             restrict_fs_import: self.restrict_fs_import,
+            base_dir: self.base_dir.clone(),
         }
     }
 
@@ -296,12 +311,23 @@ impl SceneEngine {
         Ok(())
     }
 
-    /// Load either a `.mf` JSON project file or a `.mforge`/DSL text script from disk.
+    /// Load either a `.mf` JSON project file or a `.mforge`/DSL text script from disk (or `-` for stdin).
     pub fn load_input_file(&mut self, path: &str) -> Result<ExecReport, String> {
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| format!("Failed reading {}: {}", path, e))?;
+        let raw = if path == "-" {
+            use std::io::Read;
+            let mut buf = String::new();
+            std::io::stdin()
+                .read_to_string(&mut buf)
+                .map_err(|e| format!("Failed reading stdin: {}", e))?;
+            self.base_dir = std::env::current_dir().ok();
+            buf
+        } else {
+            self.base_dir = std::path::Path::new(path).parent().map(|p| p.to_path_buf());
+            std::fs::read_to_string(path)
+                .map_err(|e| format!("Failed reading {}: {}", path, e))?
+        };
         let trimmed = raw.trim_start_matches('\u{feff}').trim_start();
-        if path.to_lowercase().ends_with(".mf") || trimmed.starts_with('{') {
+        if path != "-" && (path.to_lowercase().ends_with(".mf") || trimmed.starts_with('{')) {
             self.load_project_file(path)?;
             Ok(ExecReport {
                 ok: true,
@@ -327,10 +353,30 @@ impl SceneEngine {
 
     /// Execute DSL with fine-grained control over atomicity, dry-run validation, and summary mode (`"compact"`|`"full"`|`"none"`).
     pub fn exec_with_opts(&mut self, script: &str, atomic: bool, dry_run: bool, summary_mode: &str) -> ExecReport {
+        let resolved_script = if script.contains("include") {
+            match include::resolve_includes(
+                script.trim_start_matches('\u{feff}'),
+                self.base_dir.as_deref(),
+                self.restrict_fs_import,
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    return ExecReport {
+                        ok: false,
+                        executed: 0,
+                        errors: vec![e],
+                        version: self.state.version,
+                        summary: String::new(),
+                    };
+                }
+            }
+        } else {
+            script.trim_start_matches('\u{feff}').to_string()
+        };
         let mut next_vars = self.state.dsl_vars.clone();
         let mut next_macros = self.state.dsl_macros.clone();
         let (expanded, truncated) = dsl_macro::expand_dsl_with_env(
-            script.trim_start_matches('\u{feff}'),
+            &resolved_script,
             &mut next_vars,
             &mut next_macros,
         );
@@ -464,12 +510,13 @@ impl SceneEngine {
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
             | "ring" | "pipe" | "arc_tube" | "arctube" | "thread" | "screw" | "lathe" | "extrude" | "extrude2d" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
-            | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
-            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
-            | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
+            | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
+            | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve"
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
+            | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
-            | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
+            | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
             | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor"
             | "set" | "clone" | "dup" | "fx" | "vfx_fx" | "kit" | "kitbash" | "foliage" | "tree_gen" => {
                 let start = if cmd == "add" { 2 } else { 1 };
@@ -572,17 +619,72 @@ impl SceneEngine {
                 Ok(())
             }
             "env" => {
+                // If a bare env preset name is given, clear stale sky overrides before applying new flags on this line
+                let has_preset_tok = tokens[1..].iter().any(|t| !t.contains('='));
+                if has_preset_tok {
+                    self.state.env_def.clear_sky_overrides();
+                }
                 for tok in &tokens[1..] {
                     if let Some((k, v)) = tok.split_once('=') {
-                        match k.to_lowercase().as_str() {
-                            "tonemap" | "tm" => self.state.env_def.tonemap = v.to_lowercase(),
+                        let kl = k.to_lowercase();
+                        let vl = v.trim();
+                        let opt_hex = |s: &str| {
+                            if matches!(s.to_lowercase().as_str(), "none" | "off" | "-") {
+                                None
+                            } else {
+                                Some(s.to_string())
+                            }
+                        };
+                        match kl.as_str() {
+                            "tonemap" | "tm" => self.state.env_def.tonemap = vl.to_lowercase(),
                             "hdri" | "hdr" | "ibl" => {
-                                self.state.env_def.hdri_path = if matches!(v.to_lowercase().as_str(), "none" | "off" | "-") {
+                                self.state.env_def.hdri_path = if matches!(vl.to_lowercase().as_str(), "none" | "off" | "-") {
                                     String::new()
                                 } else {
-                                    v.to_string()
+                                    vl.to_string()
                                 };
                             }
+                            "zenith" | "top" | "high" | "sky" => self.state.env_def.zenith = opt_hex(vl),
+                            "horizon" | "mid" | "hor" => self.state.env_def.horizon = opt_hex(vl),
+                            "ground" | "low" | "bot" => self.state.env_def.ground = opt_hex(vl),
+                            "sun" | "sun_dir" => self.state.env_def.sun_dir = Some(eval::parse_vec3(vl)),
+                            "sun_c" | "sun_color" => self.state.env_def.sun_color = opt_hex(vl),
+                            "sun_i" | "sun_int" | "sun_intensity" | "flare" => {
+                                self.state.env_def.sun_intensity = vl.parse::<f32>().ok().map(|x| x.clamp(0.0, 6.0));
+                            }
+                            "stars" | "star" => {
+                                self.state.env_def.stars = vl.parse::<f32>().ok().map(|x| x.clamp(0.0, 2.5));
+                            }
+                            "nebula" | "neb" | "aurora" => {
+                                self.state.env_def.nebula = vl.parse::<f32>().ok().map(|x| x.clamp(0.0, 2.5));
+                            }
+                            "neb_c1" | "nebula_c1" | "aurora_c1" => self.state.env_def.nebula_c1 = opt_hex(vl),
+                            "neb_c2" | "nebula_c2" | "aurora_c2" => self.state.env_def.nebula_c2 = opt_hex(vl),
+                            "clouds" | "cloud" => {
+                                self.state.env_def.clouds = vl.parse::<f32>().ok().map(|x| x.clamp(0.0, 2.5));
+                            }
+                            "cloud_h" | "cloud_height" => {
+                                self.state.env_def.cloud_height = vl.parse::<f32>().ok().map(|x| x.clamp(0.01, 0.8));
+                            }
+                            "cloud_rim" | "cloud_c" => self.state.env_def.cloud_rim = opt_hex(vl),
+                            "moon" => {
+                                self.state.env_def.moon = vl.parse::<f32>().ok().map(|x| x.clamp(0.0, 2.5));
+                            }
+                            "moon_dir" => self.state.env_def.moon_dir = Some(eval::parse_vec3(vl)),
+                            "key_c" | "key_color" => self.state.env_def.key_color = opt_hex(vl),
+                            "rim_c" | "rim_color" => self.state.env_def.rim_color = opt_hex(vl),
+                            "void" | "void_floor" | "no_floor" => {
+                                let b = !matches!(vl.to_lowercase().as_str(), "0" | "false" | "off" | "no");
+                                self.state.env_def.void_floor = Some(b);
+                            }
+                            "softbox" | "studio_ibl" | "tent" => {
+                                self.state.env_def.softbox = vl.parse::<f32>().ok().map(|x| x.clamp(0.0, 2.5));
+                            }
+                            "cyclorama" | "cyc" => {
+                                let b = !matches!(vl.to_lowercase().as_str(), "0" | "false" | "off" | "no");
+                                self.state.env_def.cyclorama = Some(b);
+                            }
+                            "reset" if vl != "0" => self.state.env_def.clear_sky_overrides(),
                             _ => {}
                         }
                     } else {
@@ -633,12 +735,13 @@ impl SceneEngine {
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
             | "ring" | "pipe" | "arc_tube" | "arctube" | "thread" | "screw" | "lathe" | "extrude" | "extrude2d" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
-            | "hair_lock" | "hair" | "hair_strand" | "ribbon_curve"
-            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
-            | "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
+            | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
+            | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve"
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
+            | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
-            | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
+            | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
             | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));
@@ -705,10 +808,41 @@ impl SceneEngine {
                 Ok(())
             }
             "parent" => {
-                let child = tokens.get(1).ok_or("usage: parent <child|pattern> <parent|none>")?;
+                let child = tokens.get(1).ok_or("usage: parent <child|pattern> <parent|none> [keep]")?;
                 let par = tokens.get(2).map(|s| s.as_str()).unwrap_or("none");
+                let keep_world = tokens.get(3).map(|s| s.eq_ignore_ascii_case("keep") || s.eq_ignore_ascii_case("world")).unwrap_or(false);
+                let par_inv = if keep_world && par != "none" && par != "-" {
+                    Some(self.rest_world_matrix(par).inverse())
+                } else {
+                    None
+                };
+                let matched_ids: Vec<String> = self
+                    .state
+                    .objects
+                    .iter()
+                    .filter(|o| cmds_ai::matches_wildcard(&o.id, child) && o.id != par)
+                    .map(|o| o.id.clone())
+                    .collect();
+                let mut preserved_pos: Vec<(String, [f32; 3])> = Vec::new();
+                if let Some(inv_m) = par_inv {
+                    for cid in &matched_ids {
+                        let cw = self.rest_world_matrix(cid);
+                        let wpos = cw.transform_point(crate::math::Vec3::ZERO);
+                        let lpos = inv_m.transform_point(wpos);
+                        preserved_pos.push((cid.clone(), lpos.to_arr()));
+                    }
+                } else if keep_world && (par == "none" || par == "-") {
+                    for cid in &matched_ids {
+                        let cw = self.rest_world_matrix(cid);
+                        let wpos = cw.transform_point(crate::math::Vec3::ZERO);
+                        preserved_pos.push((cid.clone(), wpos.to_arr()));
+                    }
+                }
                 for o in &mut self.state.objects {
                     if cmds_ai::matches_wildcard(&o.id, child) && o.id != par {
+                        if let Some((_, lp)) = preserved_pos.iter().find(|(id, _)| id == &o.id) {
+                            o.pos = *lp;
+                        }
                         o.parent = if par == "none" || par == "-" { None } else { Some(par.to_string()) };
                     }
                 }
@@ -760,9 +894,12 @@ impl SceneEngine {
             "space_switch" | "parent_switch" => self.cmd_space_switch(&tokens[1..]),
             "driver" | "morph_driver" => self.cmd_driver(&tokens[1..]),
             "rig" | "armature" => self.cmd_rig(&tokens[1..]),
+            "add_bone" | "bone" => self.cmd_add_bone(&tokens[1..]),
+            "bone_chain" => self.cmd_bone_chain(&tokens[1..]),
             "ref_rig" | "ref" => self.cmd_ref_rig(&tokens[1..]),
             "bind" | "skin" => self.cmd_bind(&tokens[1..]),
             "attach" => self.cmd_attach(&tokens[1..]),
+            "limb" | "bone_mesh" => self.cmd_limb(&tokens[1..]),
             "pose" => self.cmd_pose(&tokens[1..]),
             "ik" => self.cmd_ik(&tokens[1..]),
             "ik_track" | "ik_chain" => self.cmd_ik_track(&tokens[1..]),

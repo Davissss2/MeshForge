@@ -40,6 +40,10 @@ pub struct MaterialDef {
     pub shade: String, // pbr | toon | unlit
     #[serde(default)]
     pub outline: f32, // >0 inverted-hull ink outline width
+    #[serde(default)]
+    pub outline_color: Option<String>, // optional colored outline hex (default pitch black)
+    #[serde(default)]
+    pub outline_emissive: f32, // >0 emissive intensity for glowing colored rim outlines
     #[serde(default = "default_one")]
     pub bloom: f32, // emissive bloom multiplier (0=crisp no-bleed)
     #[serde(default)]
@@ -53,6 +57,10 @@ pub struct MaterialDef {
     #[serde(default)]
     pub cavity_amount: f32,
     #[serde(default)]
+    pub edge_color: Option<String>, // curvature-driven convex edge-wear highlight tint
+    #[serde(default)]
+    pub edge_amount: f32,
+    #[serde(default)]
     pub em_mask: Option<String>, // emissive mask mode: high|low|edge
     #[serde(default = "default_em_thresh")]
     pub em_thresh: f32,
@@ -64,6 +72,42 @@ pub struct MaterialDef {
     pub refract: f32,   // screen-space heat-haze / shockwave distortion strength
     #[serde(default)]
     pub vfx_disp: f32,  // animated vertex displacement amplitude along normals
+    #[serde(default)]
+    pub fade_u: [f32; 2], // [lo, hi] smooth UV.u tail/head alpha feathering (0..1)
+    #[serde(default)]
+    pub fade_v: [f32; 2], // [lo, hi] smooth UV.v cross-edge alpha feathering (0..1)
+    #[serde(default)]
+    pub streaks: [f32; 2], // [freq, amount] anisotropic motion-streak striations along u
+    #[serde(default)]
+    pub alpha_noise: [f32; 2], // [scale, amount] animated fBm wispy alpha breakup
+    #[serde(default)]
+    pub erode: [f32; 2], // [amp, freq] anisotropic domain-warped fBm flame/energy edge erosion
+    #[serde(default)]
+    pub alpha_cut: [f32; 2], // [thresh, soft] crisp stylized cel/sakuga alpha cutoff on uv_mask
+    #[serde(default)]
+    pub uv_swap: bool,  // transpose (u, v) -> (v, u) for universal shader/streak orientation
+    #[serde(default)]
+    pub vfx_ramp: Vec<String>, // optional 2-3 stop hex color ramp (#core,#mid,#edge) for translucent/VFX shading
+    #[serde(default)]
+    pub ramp_mode: String, // center_v (default) | v | u | radial | fresnel
+    #[serde(default)]
+    pub uv_scroll: [f32; 2], // animated [du, dv] UV scroll speed per second
+    #[serde(default)]
+    pub fresnel_fade: f32, // >0 multiplies translucent alpha by ndv^fresnel_fade (soft volumetric god-ray shafts!)
+    #[serde(default)]
+    pub sort_layer: i8, // -8..8 translucent draw-order bias (layer=1 draws over layer=0)
+    #[serde(default)]
+    pub cutout: [f32; 2], // [scale, thresh] opaque PBR fBm alpha-test cutout (ragged cloth/foliage)
+    #[serde(default)]
+    pub tear_u: f32, // 0..1 trailing-edge UV.u erosion for tattered capes/banners/flags
+    #[serde(default = "default_clip_u")]
+    pub clip_u: [f32; 2], // [u0, u1] animatable UV.u reveal/wipe window (0..1 -> whip & dissolve!)
+    #[serde(default)]
+    pub fade_r: [f32; 2], // [inner, outer] radial feathering on centered planar discs/rings (r=0..1)
+}
+
+fn default_clip_u() -> [f32; 2] {
+    [0.0, 1.0]
 }
 
 fn default_soft_fade() -> f32 {
@@ -112,18 +156,38 @@ impl MaterialDef {
             blend: "opaque".into(),
             shade: "pbr".into(),
             outline: 0.0,
+            outline_color: None,
+            outline_emissive: 0.0,
             bloom: 1.0,
             triplanar: false,
             top_color: None,
             top_amount: 0.0,
             cavity_color: None,
             cavity_amount: 0.0,
+            edge_color: None,
+            edge_amount: 0.0,
             em_mask: None,
             em_thresh: 0.55,
             soft_fade: 0.38,
             fresnel: 0.0,
             refract: 0.0,
             vfx_disp: 0.0,
+            fade_u: [0.0, 0.0],
+            fade_v: [0.0, 0.0],
+            streaks: [0.0, 0.0],
+            alpha_noise: [0.0, 0.0],
+            erode: [0.0, 0.0],
+            alpha_cut: [0.0, 0.0],
+            uv_swap: false,
+            vfx_ramp: Vec::new(),
+            ramp_mode: String::new(),
+            uv_scroll: [0.0, 0.0],
+            fresnel_fade: 0.0,
+            sort_layer: 0,
+            cutout: [0.0, 0.0],
+            tear_u: 0.0,
+            clip_u: [0.0, 1.0],
+            fade_r: [0.0, 0.0],
         }
     }
 }
@@ -219,6 +283,10 @@ pub struct FogDef {
     pub color: String,
     pub density: f32,
     pub height: f32,
+    #[serde(default)]
+    pub near: f32,
+    #[serde(default)]
+    pub far: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -235,6 +303,71 @@ pub struct EnvDef {
     pub tonemap: String, // "" / "aces" | "agx" | "neutral"
     #[serde(default)]
     pub hdri_path: String, // optional .hdr (RGBE) equirectangular IBL path
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zenith: Option<String>, // #hex upper sky color
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horizon: Option<String>, // #hex horizon band color
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<String>, // #hex lower hemisphere color
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_dir: Option<[f32; 3]>, // sun/star-flare direction
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_color: Option<String>, // #hex sun/flare tint
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_intensity: Option<f32>, // 0..6 sun/horizon flare intensity
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<f32>, // 0..2 procedural starfield intensity
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nebula: Option<f32>, // 0..2 procedural galactic/aurora nebula intensity
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nebula_c1: Option<String>, // #hex primary nebula band tint
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nebula_c2: Option<String>, // #hex secondary nebula band tint
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clouds: Option<f32>, // 0..2 backlit procedural clouds intensity
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_height: Option<f32>, // cloud ceiling height (0.04=horizon, 0.35=mid sky)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_rim: Option<String>, // #hex backlit cloud rim tint
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moon: Option<f32>, // 0..2 procedural moon disc intensity
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moon_dir: Option<[f32; 3]>, // moon direction
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_color: Option<String>, // #hex IBL key light tint override
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rim_color: Option<String>, // #hex IBL rim light tint override
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub void_floor: Option<bool>, // true hides studio floor; false shows it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub softbox: Option<f32>, // 0..2.5 studio softbox IBL tent strength (works even over dark backdrop)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cyclorama: Option<bool>, // true renders seamless vignette backdrop + matte shadow-catcher floor
+}
+
+impl EnvDef {
+    pub fn clear_sky_overrides(&mut self) {
+        self.zenith = None;
+        self.horizon = None;
+        self.ground = None;
+        self.sun_dir = None;
+        self.sun_color = None;
+        self.sun_intensity = None;
+        self.stars = None;
+        self.nebula = None;
+        self.nebula_c1 = None;
+        self.nebula_c2 = None;
+        self.clouds = None;
+        self.cloud_height = None;
+        self.cloud_rim = None;
+        self.moon = None;
+        self.moon_dir = None;
+        self.key_color = None;
+        self.rim_color = None;
+        self.void_floor = None;
+        self.softbox = None;
+        self.cyclorama = None;
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -355,6 +488,8 @@ pub struct SceneState {
     pub dsl_macros: BTreeMap<String, DslMacroDef>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub voxel_heat_binds: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bind_bone_masks: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub space_switches: Vec<SpaceSwitchKey>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -421,6 +556,7 @@ impl Default for SceneState {
             dsl_vars: BTreeMap::new(),
             dsl_macros: BTreeMap::new(),
             voxel_heat_binds: BTreeMap::new(),
+            bind_bone_masks: BTreeMap::new(),
             space_switches: Vec::new(),
             drivers: Vec::new(),
         }

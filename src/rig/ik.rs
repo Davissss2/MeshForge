@@ -331,9 +331,12 @@ pub(crate) fn apply_ik_constraint(
     world_pose: &mut [Mat4],
     ik: &IkConstraint,
     animated_target: Option<[f32; 3]>,
+    weight_override: Option<f32>,
     clip: Option<&AnimClip>,
     t: f32,
 ) {
+    let eff_w = weight_override.unwrap_or(ik.weight).clamp(0.0, 1.0);
+    if eff_w <= 1e-4 { return; }
     let Some(end_idx) = rig.bone_index(&ik.end_bone) else { return; };
     if let Some(floor_y) = ik.foot_lock_y {
         let cur = world_pose[end_idx].transform_point(Vec3::ZERO);
@@ -367,7 +370,7 @@ pub(crate) fn apply_ik_constraint(
                     }
                 }
                 let lift_u = ((cur.y - min_y) / (stance_ceil - min_y).max(1e-3)).clamp(0.0, 1.0);
-                let pin_w = (1.0 - lift_u * lift_u) * ik.weight;
+                let pin_w = (1.0 - lift_u * lift_u) * eff_w;
                 if pin_w > 0.02 {
                     target.x = cur.x + (pin_pt.x - cur.x) * pin_w;
                     target.z = cur.z + (pin_pt.z - cur.z) * pin_w;
@@ -376,16 +379,16 @@ pub(crate) fn apply_ik_constraint(
             }
         }
         if needs_ik {
-            apply_world_two_bone_ik(rig, topo, world_pose, end_idx, target, ik.pole.map(Vec3::from_arr), ik.weight);
+            apply_world_two_bone_ik(rig, topo, world_pose, end_idx, target, ik.pole.map(Vec3::from_arr), eff_w);
         }
         return;
     }
     let tgt = Vec3::from_arr(animated_target.unwrap_or(ik.target));
     let pole = ik.pole.map(Vec3::from_arr);
     if ik.chain_len >= 3 {
-        apply_world_fabrik_ik(rig, topo, world_pose, end_idx, ik.chain_len, tgt, pole, ik.weight);
+        apply_world_fabrik_ik(rig, topo, world_pose, end_idx, ik.chain_len, tgt, pole, eff_w);
     } else {
-        apply_world_two_bone_ik(rig, topo, world_pose, end_idx, tgt, pole, ik.weight);
+        apply_world_two_bone_ik(rig, topo, world_pose, end_idx, tgt, pole, eff_w);
     }
 }
 

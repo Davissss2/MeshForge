@@ -1,0 +1,680 @@
+//! Universal Composable Procedural Texture Graph (`tex=graph:<layer1>|<layer2>|...`).
+//! Layer-1 engine primitive allowing AI agents to author arbitrary PBR Albedo + Roughness +
+//! Normal (Height) + Emissive maps purely from DSL without hardcoding single-theme Rust patterns.
+
+use crate::math::{clamp01, lerp_f32};
+use super::nebula::{eval_star_layer, eval_water_pattern};
+use super::noise::{fbm, fbm_xy, hex_to_rgb, ridged_fbm_xy, smoothstep, tile_voronoi};
+use super::patterns::{eval_pattern, TexPattern};
+use super::{SyncMutPtr, TextureMaps, TextureRecipe};
+
+#[derive(Clone, Copy)]
+enum GraphGen {
+    Solid,
+    Fbm,
+    Ridged,
+    Warped,
+    Voronoi,
+    VoronoiEdge,
+    VoronoiId,
+    Waves,
+    Stars,
+    Dots,
+    Stripes,
+    StripesV,
+    Checker,
+    GradV,
+    GradU,
+    Radial,
+    Ring,
+    GlyphRing,
+    Pattern(TexPattern),
+}
+
+impl GraphGen {
+    fn parse(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "solid" | "flat" => Self::Solid,
+            "fbm" | "noise" | "perlin" | "cloud" | "clouds" => Self::Fbm,
+            "ridged" | "ridge" | "cracks" | "veins" | "lightning" => Self::Ridged,
+            "warped" | "warp" | "swirl" | "nebula_cloud" | "smoke" => Self::Warped,
+            "voronoi" | "cell" | "cells" => Self::Voronoi,
+            "voronoi_edge" | "vedge" | "crack" | "hex" | "facet" => Self::VoronoiEdge,
+            "voronoi_id" | "vid" | "mosaic" => Self::VoronoiId,
+            "waves" | "wave" | "water" | "ripple" => Self::Waves,
+            "stars" | "star" | "starfield" | "sparkle" => Self::Stars,
+            "dots" | "dot" | "rivets" | "pores" => Self::Dots,
+            "stripes" | "stripe" | "bands" => Self::Stripes,
+            "stripes_v" | "vstripes" => Self::StripesV,
+            "checker" | "check" => Self::Checker,
+            "grad" | "grad_v" | "gradient" => Self::GradV,
+            "grad_u" | "hgrad" => Self::GradU,
+            "radial" | "vignette" => Self::Radial,
+            "ring" | "rings" | "circle" => Self::Ring,
+            "glyph_ring" | "runes" | "rune_ring" | "reticle" => Self::GlyphRing,
+            other => Self::Pattern(TexPattern::from_str(other)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GraphBlend {
+    Mix,
+    Add,
+    Mul,
+    Screen,
+    Max,
+}
+
+impl GraphBlend {
+    fn parse(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "add" | "plus" => Self::Add,
+            "mul" | "multiply" => Self::Mul,
+            "screen" => Self::Screen,
+            "max" | "lighten" => Self::Max,
+            _ => Self::Mix,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GraphChannel {
+    All,
+    Albedo,
+    Emissive,
+    Rough,
+    Height,
+}
+
+impl GraphChannel {
+    fn parse(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "alb" | "albedo" | "color" => Self::Albedo,
+            "em" | "emit" | "emissive" | "glow" => Self::Emissive,
+            "r" | "rough" | "roughness" => Self::Rough,
+            "h" | "height" | "bump" | "normal" => Self::Height,
+            _ => Self::All,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GraphMask {
+    None,
+    Fbm,
+    Ridged,
+    VoronoiEdge,
+    Top,
+    Bottom,
+    Radial,
+    Height,
+    Edge,
+}
+
+impl GraphMask {
+    fn parse(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "fbm" | "noise" => Self::Fbm,
+            "ridged" | "ridge" => Self::Ridged,
+            "voronoi_edge" | "vedge" | "crack" => Self::VoronoiEdge,
+            "top" | "up" => Self::Top,
+            "bottom" | "bot" | "down" => Self::Bottom,
+            "radial" | "center" => Self::Radial,
+            "height" | "curv" => Self::Height,
+            "edge" | "border" => Self::Edge,
+            _ => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GraphLayer {
+    gen: GraphGen,
+    c1: [f32; 3],
+    c2: [f32; 3],
+    sx: f32,
+    sy: f32,
+    warp: f32,
+    lo: f32,
+    hi: f32,
+    gamma: f32,
+    invert: bool,
+    polar: bool,
+    weight: f32,
+    seed: i32,
+    rough: Option<f32>,
+    height_w: f32,
+    blend: GraphBlend,
+    channel: GraphChannel,
+    mask: GraphMask,
+    mask_scale: f32,
+    mask_lo: f32,
+    mask_hi: f32,
+}
+
+fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32) {
+    let mut layers = Vec::new();
+    let mut res = 512u32;
+    let mut bump = 0.6f32;
+
+    for (idx, raw_seg) in data.split('|').enumerate() {
+        let seg = raw_seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let mut gen = GraphGen::Fbm;
+        let mut c1_opt: Option<[f32; 3]> = None;
+        let mut c2_opt: Option<[f32; 3]> = None;
+        let mut scale = 4.0f32;
+        let mut sx_opt: Option<f32> = None;
+        let mut sy_opt: Option<f32> = None;
+        let mut warp = 0.0f32;
+        let mut lo = 0.0f32;
+        let mut hi = 1.0f32;
+        let mut gamma = 1.0f32;
+        let mut invert = false;
+        let mut polar = false;
+        let mut weight = 1.0f32;
+        let mut seed = base_seed.wrapping_add((idx as i32) * 53);
+        let mut rough: Option<f32> = None;
+        let mut height_w: Option<f32> = None;
+        let mut blend = GraphBlend::Mix;
+        let mut channel = if idx == 0 { GraphChannel::All } else { GraphChannel::All };
+        let mut mask = GraphMask::None;
+        let mut mask_scale = 3.0f32;
+        let mut mask_lo = 0.35f32;
+        let mut mask_hi = 0.72f32;
+
+        for (ti, tok) in seg.split(',').enumerate() {
+            let t = tok.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = t.split_once('=') {
+                let kl = k.trim().to_lowercase();
+                let vl = v.trim();
+                match kl.as_str() {
+                    "pat" | "gen" | "kind" => gen = GraphGen::parse(vl),
+                    "c1" | "c" | "color" => {
+                        let rgb = hex_to_rgb(vl);
+                        c1_opt = Some([rgb[0] as f32, rgb[1] as f32, rgb[2] as f32]);
+                    }
+                    "c2" => {
+                        let rgb = hex_to_rgb(vl);
+                        c2_opt = Some([rgb[0] as f32, rgb[1] as f32, rgb[2] as f32]);
+                    }
+                    "s" | "scale" => scale = vl.parse::<f32>().unwrap_or(4.0).clamp(0.5, 64.0),
+                    "sx" => sx_opt = vl.parse::<f32>().ok().map(|x| x.clamp(0.5, 64.0)),
+                    "sy" => sy_opt = vl.parse::<f32>().ok().map(|x| x.clamp(0.5, 64.0)),
+                    "warp" => warp = vl.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.5),
+                    "lo" | "min" => lo = vl.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.99),
+                    "hi" | "max" => hi = vl.parse::<f32>().unwrap_or(1.0).clamp(0.01, 1.0),
+                    "pow" | "gamma" => gamma = vl.parse::<f32>().unwrap_or(1.0).clamp(0.1, 8.0),
+                    "inv" | "invert" => invert = vl != "0" && !vl.eq_ignore_ascii_case("false"),
+                    "polar" => polar = vl != "0" && !vl.eq_ignore_ascii_case("false"),
+                    "w" | "weight" | "amt" | "alpha" => weight = vl.parse::<f32>().unwrap_or(1.0).clamp(0.0, 3.0),
+                    "seed" => seed = vl.parse::<i32>().unwrap_or(seed),
+                    "r" | "rough" => rough = vl.parse::<f32>().ok().map(clamp01),
+                    "h" | "height" => height_w = vl.parse::<f32>().ok().map(|x| x.clamp(-2.0, 2.0)),
+                    "blend" | "op" => blend = GraphBlend::parse(vl),
+                    "ch" | "out" | "channel" => channel = GraphChannel::parse(vl),
+                    "mask" => mask = GraphMask::parse(vl),
+                    "ms" | "mask_s" => mask_scale = vl.parse::<f32>().unwrap_or(3.0).clamp(0.5, 32.0),
+                    "mlo" => mask_lo = vl.parse::<f32>().unwrap_or(0.35).clamp(0.0, 0.99),
+                    "mhi" => mask_hi = vl.parse::<f32>().unwrap_or(0.72).clamp(0.01, 1.0),
+                    "res" => res = vl.parse::<u32>().unwrap_or(res).clamp(32, 2048),
+                    "b" | "bump" => bump = vl.parse::<f32>().unwrap_or(bump).clamp(0.0, 1.5),
+                    _ => {}
+                }
+            } else if ti == 0 {
+                gen = GraphGen::parse(t);
+            } else if t.starts_with('#') {
+                let rgb = hex_to_rgb(t);
+                let arr = [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32];
+                if c1_opt.is_none() {
+                    c1_opt = Some(arr);
+                } else if c2_opt.is_none() {
+                    c2_opt = Some(arr);
+                }
+            }
+        }
+
+        // Ergonomic color defaults: if only c1 is set on additive/emissive/stars layer, ramp from black -> c1!
+        let is_glow_add = matches!(blend, GraphBlend::Add | GraphBlend::Screen | GraphBlend::Max)
+            || matches!(channel, GraphChannel::Emissive)
+            || matches!(gen, GraphGen::Stars);
+        let (c1, c2) = match (c1_opt, c2_opt) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(a), None) => {
+                if is_glow_add {
+                    ([0.0, 0.0, 0.0], a)
+                } else {
+                    ([a[0] * 0.45, a[1] * 0.45, a[2] * 0.45], a)
+                }
+            }
+            (None, Some(b)) => ([0.0, 0.0, 0.0], b),
+            (None, None) => ([32.0, 32.0, 38.0], [220.0, 224.0, 235.0]),
+        };
+
+        let def_hw = if matches!(channel, GraphChannel::Emissive | GraphChannel::Rough) {
+            0.0
+        } else {
+            0.55
+        };
+        let hi_c = hi.max(lo + 0.005);
+
+        layers.push(GraphLayer {
+            gen,
+            c1,
+            c2,
+            sx: sx_opt.unwrap_or(scale),
+            sy: sy_opt.unwrap_or(scale),
+            warp,
+            lo,
+            hi: hi_c,
+            gamma,
+            invert,
+            polar,
+            weight,
+            seed,
+            rough,
+            height_w: height_w.unwrap_or(def_hw),
+            blend,
+            channel,
+            mask,
+            mask_scale,
+            mask_lo,
+            mask_hi: mask_hi.max(mask_lo + 0.005),
+        });
+    }
+
+    (layers, res, bump)
+}
+
+#[inline]
+fn eval_graph_gen(layer: &GraphLayer, u: f32, v: f32) -> (f32, f32, f32) {
+    let (pu, pv) = if layer.polar {
+        let dx = u - 0.5;
+        let dy = v - 0.5;
+        let r = (dx * dx + dy * dy).sqrt() * 2.0;
+        let a = dy.atan2(dx) / std::f32::consts::TAU + 0.5;
+        (a, r)
+    } else {
+        (u, v)
+    };
+    let (wu, wv) = if layer.warp > 1e-4 {
+        let qx = fbm(pu, pv, (layer.sx * 0.7).max(1.0), 3, layer.seed + 13) - 0.5;
+        let qy = fbm(pu + 0.37, pv + 0.19, (layer.sy * 0.7).max(1.0), 3, layer.seed + 41) - 0.5;
+        (pu + qx * layer.warp * 0.45, pv + qy * layer.warp * 0.45)
+    } else {
+        (pu, pv)
+    };
+
+    let (raw_t, h, r) = match layer.gen {
+        GraphGen::Solid => (1.0, 0.5, 0.55),
+        GraphGen::Fbm => {
+            let n = fbm_xy(wu, wv, layer.sx, layer.sy, 5, layer.seed);
+            (n, n, 0.75 - n * 0.25)
+        }
+        GraphGen::Ridged => {
+            let n = ridged_fbm_xy(wu, wv, layer.sx, layer.sy, 5, layer.seed);
+            (n, n, 0.65 - n * 0.25)
+        }
+        GraphGen::Warped => {
+            let qx = fbm_xy(wu, wv, (layer.sx * 0.75).max(1.0), (layer.sy * 0.75).max(1.0), 4, layer.seed + 7) - 0.5;
+            let qy = fbm_xy(wu + 0.43, wv + 0.29, (layer.sx * 0.75).max(1.0), (layer.sy * 0.75).max(1.0), 4, layer.seed + 29) - 0.5;
+            let uu = wu + qx * (0.28 + layer.warp * 0.35);
+            let vv = wv + qy * (0.28 + layer.warp * 0.35);
+            let n1 = fbm_xy(uu, vv, layer.sx, layer.sy, 5, layer.seed + 53);
+            let n2 = fbm_xy(uu + 0.21, vv + 0.67, layer.sx * 2.0, layer.sy * 2.0, 4, layer.seed + 97);
+            let t = clamp01(n1 * 0.65 + n2 * 0.35);
+            (t, t, 0.60 - t * 0.22)
+        }
+        GraphGen::Voronoi => {
+            let (f1, _, _) = tile_voronoi(wu, wv, layer.sx, layer.seed);
+            let t = clamp01(f1 * 1.25);
+            (t, 1.0 - t, 0.55 + t * 0.3)
+        }
+        GraphGen::VoronoiEdge => {
+            let (_, edge, _) = tile_voronoi(wu, wv, layer.sx, layer.seed);
+            let t = clamp01(1.0 - edge * 2.4);
+            (t, 1.0 - t * 0.7, 0.50 + t * 0.35)
+        }
+        GraphGen::VoronoiId => {
+            let (_, _, id) = tile_voronoi(wu, wv, layer.sx, layer.seed);
+            (id, id, 0.45 + id * 0.35)
+        }
+        GraphGen::Waves => eval_water_pattern(wu, wv, layer.sx, layer.seed),
+        GraphGen::Stars => {
+            let (s1, _) = eval_star_layer(wu, wv, (layer.sx * 1.6).max(6.0), 0.90, 0.14, 0.0, layer.seed + 11);
+            let (s2, _) = eval_star_layer(wu, wv, (layer.sx * 0.7).max(4.0), 0.94, 0.18, 0.55, layer.seed + 71);
+            let t = clamp01(s1 * 0.65 + s2 * 0.95);
+            (t, 0.5 + t * 0.15, 0.25)
+        }
+        GraphGen::Dots => {
+            let gx = (wu * layer.sx).fract() - 0.5;
+            let gy = (wv * layer.sy).fract() - 0.5;
+            let d = (gx * gx + gy * gy).sqrt();
+            let t = 1.0 - smoothstep(0.24, 0.32, d);
+            (t, 0.4 + t * 0.4, 0.55 - t * 0.2)
+        }
+        GraphGen::Stripes => {
+            let s = ((wv * layer.sy * std::f32::consts::TAU).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+            (s, s, 0.55)
+        }
+        GraphGen::StripesV => {
+            let s = ((wu * layer.sx * std::f32::consts::TAU).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+            (s, s, 0.55)
+        }
+        GraphGen::Checker => {
+            let cx = (wu * layer.sx * 2.0).floor() as i32 & 1;
+            let cy = (wv * layer.sy * 2.0).floor() as i32 & 1;
+            let t = if (cx ^ cy) != 0 { 1.0 } else { 0.0 };
+            (t, 0.35 + t * 0.3, if t > 0.5 { 0.35 } else { 0.65 })
+        }
+        GraphGen::GradV => (clamp01(wv), clamp01(wv), 0.55),
+        GraphGen::GradU => (clamp01(wu), clamp01(wu), 0.55),
+        GraphGen::Radial => {
+            let dx = wu - 0.5;
+            let dy = wv - 0.5;
+            let t = clamp01(1.0 - (dx * dx + dy * dy).sqrt() * 2.0);
+            (t, t, 0.55)
+        }
+        GraphGen::Ring => {
+            // Crisp concentric SDF ring(s): sx = ring count or radius scale, sy = sharpness
+            let dx = wu - 0.5;
+            let dy = wv - 0.5;
+            let rad = (dx * dx + dy * dy).sqrt() * 2.0;
+            let target_r = if layer.sx <= 1.0 { layer.sx.clamp(0.1, 0.98) } else { 0.82 };
+            let thick = (0.045 / layer.sy.max(0.4)).clamp(0.008, 0.25);
+            let d = if layer.sx > 1.05 {
+                let f = (rad * layer.sx).fract();
+                (f - 0.5).abs() * 2.0 / layer.sx
+            } else {
+                (rad - target_r).abs()
+            };
+            let t = if rad <= 1.02 { 1.0 - smoothstep(thick * 0.35, thick, d) } else { 0.0 };
+            (t, t, 0.35)
+        }
+        GraphGen::GlyphRing => {
+            // Procedural geometric arc/glyph ring band (arcane circles, sci-fi reticles, clock dials)
+            let dx = wu - 0.5;
+            let dy = wv - 0.5;
+            let rad = (dx * dx + dy * dy).sqrt() * 2.0;
+            let ang = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
+            let n_cells = (layer.sx * 6.0).clamp(6.0, 64.0).round();
+            let cell_u = ang / std::f32::consts::TAU * n_cells;
+            let cell_i = cell_u.floor() as i32;
+            let lx = cell_u.fract();
+            let r_outer = 0.88;
+            let r_inner = 0.68;
+            let ring_o = 1.0 - smoothstep(0.007, 0.017, (rad - r_outer).abs());
+            let ring_i = 1.0 - smoothstep(0.007, 0.017, (rad - r_inner).abs());
+            let ring_mid = 1.0 - smoothstep(0.005, 0.012, (rad - 0.52).abs());
+            let mut glyph = 0.0f32;
+            if rad > r_inner + 0.025 && rad < r_outer - 0.025 && lx > 0.14 && lx < 0.86 {
+                let ly = (rad - (r_inner + 0.025)) / (r_outer - r_inner - 0.05);
+                let h = ((cell_i.wrapping_mul(374761393).wrapping_add(layer.seed * 668265263)) as u32) ^ 0x5bd1e995;
+                let h = h.wrapping_mul(h | 1);
+                let gx = ((lx - 0.14) / 0.72).clamp(0.0, 1.0);
+                // Compose crisp stroke primitives per cell (vertical, horizontal, diagonal, diamond)
+                let stroke = 0.095;
+                if (h & 1) != 0 { glyph = glyph.max(1.0 - smoothstep(stroke * 0.5, stroke, (gx - 0.5).abs())); }
+                if (h & 2) != 0 { glyph = glyph.max(1.0 - smoothstep(stroke * 0.5, stroke, (ly - 0.5).abs())); }
+                if (h & 4) != 0 { glyph = glyph.max(1.0 - smoothstep(stroke * 0.5, stroke, (gx - ly).abs())); }
+                if (h & 8) != 0 { glyph = glyph.max(1.0 - smoothstep(stroke * 0.5, stroke, (gx + ly - 1.0).abs())); }
+                if (h & 16) != 0 { glyph = glyph.max(1.0 - smoothstep(stroke * 0.5, stroke, (gx - 0.2).abs())); }
+                if (h & 32) != 0 { glyph = glyph.max(1.0 - smoothstep(stroke * 0.5, stroke, (ly - 0.8).abs())); }
+                if glyph < 0.01 { glyph = 1.0 - smoothstep(stroke * 0.5, stroke, ((gx - 0.5).abs() + (ly - 0.5).abs() - 0.35).abs()); }
+            }
+            let t = clamp01(ring_o.max(ring_i).max(ring_mid * 0.75).max(glyph * 0.95));
+            (t, t, 0.3)
+        }
+        GraphGen::Pattern(p) => eval_pattern(p, wu, wv, layer.sx, layer.seed),
+    };
+
+    let mut t = smoothstep(layer.lo, layer.hi, raw_t);
+    if (layer.gamma - 1.0).abs() > 1e-3 {
+        t = t.powf(layer.gamma);
+    }
+    if layer.invert {
+        t = 1.0 - t;
+    }
+    (clamp01(t), clamp01(h), clamp01(r))
+}
+
+#[inline]
+fn eval_graph_mask(layer: &GraphLayer, u: f32, v: f32, cur_h: f32) -> f32 {
+    let raw = match layer.mask {
+        GraphMask::None => return 1.0,
+        GraphMask::Fbm => fbm(u, v, layer.mask_scale, 4, layer.seed + 311),
+        GraphMask::Ridged => ridged_fbm_xy(u, v, layer.mask_scale, layer.mask_scale, 4, layer.seed + 331),
+        GraphMask::VoronoiEdge => {
+            let (_, e, _) = tile_voronoi(u, v, layer.mask_scale, layer.seed + 353);
+            clamp01(1.0 - e * 2.2)
+        }
+        GraphMask::Top => clamp01(1.0 - v),
+        GraphMask::Bottom => clamp01(v),
+        GraphMask::Radial => {
+            let dx = u - 0.5;
+            let dy = v - 0.5;
+            clamp01(1.0 - (dx * dx + dy * dy).sqrt() * 2.0)
+        }
+        GraphMask::Height => clamp01(cur_h),
+        GraphMask::Edge => {
+            let ex = (u * layer.mask_scale).fract();
+            let ey = (v * layer.mask_scale).fract();
+            1.0 - (ex.min(1.0 - ex).min(ey).min(1.0 - ey) * 4.5).clamp(0.0, 1.0)
+        }
+    };
+    smoothstep(layer.mask_lo, layer.mask_hi, raw)
+}
+
+#[inline]
+fn blend_rgb(dst: [f32; 3], src: [f32; 3], w: f32, mode: GraphBlend) -> [f32; 3] {
+    let ww = w.clamp(0.0, 2.0);
+    match mode {
+        GraphBlend::Mix => {
+            let k = ww.min(1.0);
+            [
+                lerp_f32(dst[0], src[0], k),
+                lerp_f32(dst[1], src[1], k),
+                lerp_f32(dst[2], src[2], k),
+            ]
+        }
+        GraphBlend::Add => [
+            (dst[0] + src[0] * ww).min(255.0),
+            (dst[1] + src[1] * ww).min(255.0),
+            (dst[2] + src[2] * ww).min(255.0),
+        ],
+        GraphBlend::Mul => {
+            let k = ww.min(1.0);
+            [
+                lerp_f32(dst[0], dst[0] * (src[0] / 255.0), k),
+                lerp_f32(dst[1], dst[1] * (src[1] / 255.0), k),
+                lerp_f32(dst[2], dst[2] * (src[2] / 255.0), k),
+            ]
+        }
+        GraphBlend::Screen => {
+            let k = ww.min(1.0);
+            let sc = |a: f32, b: f32| 255.0 - (255.0 - a) * (255.0 - b) / 255.0;
+            [
+                lerp_f32(dst[0], sc(dst[0], src[0]), k),
+                lerp_f32(dst[1], sc(dst[1], src[1]), k),
+                lerp_f32(dst[2], sc(dst[2], src[2]), k),
+            ]
+        }
+        GraphBlend::Max => {
+            let k = ww.min(1.0);
+            [
+                lerp_f32(dst[0], dst[0].max(src[0]), k),
+                lerp_f32(dst[1], dst[1].max(src[1]), k),
+                lerp_f32(dst[2], dst[2].max(src[2]), k),
+            ]
+        }
+    }
+}
+
+pub(super) fn generate_graph_maps(recipe: &TextureRecipe) -> TextureMaps {
+    let (layers, parsed_res, parsed_bump) = parse_graph_layers(&recipe.data, recipe.seed);
+    let size = (if recipe.res != 1024 { recipe.res } else { parsed_res }).clamp(32, 2048) as usize;
+    let bump_val = if (recipe.bump - 0.6).abs() > 1e-3 { recipe.bump } else { parsed_bump };
+    let has_em = layers.iter().any(|l| matches!(l.channel, GraphChannel::Emissive));
+
+    let mut albedo = vec![0u8; size * size * 4];
+    let mut roughness = vec![140u8; size * size];
+    let mut height_map = vec![0.5f32; size * size];
+    let mut em_buf = if has_em { vec![0u8; size * size * 4] } else { Vec::new() };
+
+    let alb_ptr = SyncMutPtr(albedo.as_mut_ptr());
+    let rgh_ptr = SyncMutPtr(roughness.as_mut_ptr());
+    let hm_ptr = SyncMutPtr(height_map.as_mut_ptr());
+    let em_ptr = SyncMutPtr(em_buf.as_mut_ptr());
+    let inv_size = 1.0 / size as f32;
+
+    let eval_rows = |y0: usize, y1: usize| {
+        let alb_base = alb_ptr.ptr();
+        let rgh_base = rgh_ptr.ptr();
+        let hm_base = hm_ptr.ptr();
+        let em_base = em_ptr.ptr();
+        for y in y0..y1 {
+            let v = y as f32 * inv_size;
+            let row = y * size;
+            for x in 0..size {
+                let u = x as f32 * inv_size;
+                let mut alb = [128.0f32, 128.0, 128.0];
+                let mut em = [0.0f32, 0.0, 0.0];
+                let mut h = 0.5f32;
+                let mut rough = 0.55f32;
+
+                for (li, layer) in layers.iter().enumerate() {
+                    let m = eval_graph_mask(layer, u, v, h);
+                    let eff_w = m * layer.weight;
+                    if eff_w <= 1e-4 {
+                        continue;
+                    }
+                    let (t, lh, lr) = eval_graph_gen(layer, u, v);
+                    let col = [
+                        lerp_f32(layer.c1[0], layer.c2[0], t),
+                        lerp_f32(layer.c1[1], layer.c2[1], t),
+                        lerp_f32(layer.c1[2], layer.c2[2], t),
+                    ];
+                    let target_r = layer.rough.unwrap_or(lr);
+
+                    match layer.channel {
+                        GraphChannel::All => {
+                            if li == 0 && matches!(layer.blend, GraphBlend::Mix) && eff_w >= 0.99 {
+                                alb = col;
+                                h = lh;
+                                rough = target_r;
+                            } else {
+                                alb = blend_rgb(alb, col, eff_w, layer.blend);
+                                let kw = (eff_w * layer.height_w.abs()).clamp(0.0, 1.0);
+                                h = clamp01(lerp_f32(h, lh, kw));
+                                rough = clamp01(lerp_f32(rough, target_r, eff_w.min(1.0)));
+                            }
+                        }
+                        GraphChannel::Albedo => {
+                            if li == 0 && matches!(layer.blend, GraphBlend::Mix) && eff_w >= 0.99 {
+                                alb = col;
+                            } else {
+                                alb = blend_rgb(alb, col, eff_w, layer.blend);
+                            }
+                        }
+                        GraphChannel::Emissive => {
+                            let mode = if matches!(layer.blend, GraphBlend::Mix) && !has_em {
+                                GraphBlend::Add
+                            } else {
+                                layer.blend
+                            };
+                            em = blend_rgb(em, col, eff_w, mode);
+                            // Also subtly lift albedo so unlit/diffuse views see emissive features clearly
+                            alb = blend_rgb(alb, col, eff_w * 0.45, GraphBlend::Add);
+                        }
+                        GraphChannel::Rough => {
+                            rough = clamp01(lerp_f32(rough, t, eff_w.min(1.0)));
+                        }
+                        GraphChannel::Height => {
+                            h = clamp01(h + (t - 0.5) * eff_w * layer.height_w);
+                        }
+                    }
+                }
+
+                let idx = row + x;
+                let p4 = idx * 4;
+                unsafe {
+                    *hm_base.add(idx) = h;
+                    *rgh_base.add(idx) = (clamp01(rough) * 255.0).round() as u8;
+                    *alb_base.add(p4) = alb[0].round().clamp(0.0, 255.0) as u8;
+                    *alb_base.add(p4 + 1) = alb[1].round().clamp(0.0, 255.0) as u8;
+                    *alb_base.add(p4 + 2) = alb[2].round().clamp(0.0, 255.0) as u8;
+                    *alb_base.add(p4 + 3) = 255;
+                    if has_em {
+                        *em_base.add(p4) = em[0].round().clamp(0.0, 255.0) as u8;
+                        *em_base.add(p4 + 1) = em[1].round().clamp(0.0, 255.0) as u8;
+                        *em_base.add(p4 + 2) = em[2].round().clamp(0.0, 255.0) as u8;
+                        *em_base.add(p4 + 3) = 255;
+                    }
+                }
+            }
+        }
+    };
+
+    if size >= 256 {
+        crate::pool::parallel_chunks(size, 16, eval_rows);
+    } else {
+        eval_rows(0, size);
+    }
+
+    // Sobel Normal Map from composed heightfield
+    let mut normal = vec![0u8; size * size * 4];
+    let strength = bump_val.clamp(0.0, 1.5) * 2.1 * (size as f32 / 512.0).sqrt();
+    if strength <= 1e-4 {
+        for px in normal.chunks_exact_mut(4) {
+            px[0] = 128; px[1] = 128; px[2] = 255; px[3] = 255;
+        }
+    } else {
+        let hm_ref = &height_map;
+        let norm_ptr = SyncMutPtr(normal.as_mut_ptr());
+        let sobel_rows = |y0: usize, y1: usize| {
+            let norm_base = norm_ptr.ptr();
+            for y in y0..y1 {
+                let ym = if y == 0 { size - 1 } else { y - 1 };
+                let yp = if y + 1 == size { 0 } else { y + 1 };
+                let (r_m, r_c, r_p) = (ym * size, y * size, yp * size);
+                for x in 0..size {
+                    let xm = if x == 0 { size - 1 } else { x - 1 };
+                    let xp = if x + 1 == size { 0 } else { x + 1 };
+                    let dx = (hm_ref[r_m + xp] + 2.0 * hm_ref[r_c + xp] + hm_ref[r_p + xp]
+                        - (hm_ref[r_m + xm] + 2.0 * hm_ref[r_c + xm] + hm_ref[r_p + xm])) * strength;
+                    let dy = (hm_ref[r_p + xm] + 2.0 * hm_ref[r_p + x] + hm_ref[r_p + xp]
+                        - (hm_ref[r_m + xm] + 2.0 * hm_ref[r_m + x] + hm_ref[r_m + xp])) * strength;
+                    let inv = 1.0 / (dx * dx + dy * dy + 1.0).sqrt();
+                    let p4 = (r_c + x) * 4;
+                    unsafe {
+                        *norm_base.add(p4) = ((-dx * inv * 0.5 + 0.5) * 255.0).round() as u8;
+                        *norm_base.add(p4 + 1) = ((-dy * inv * 0.5 + 0.5) * 255.0).round() as u8;
+                        *norm_base.add(p4 + 2) = ((inv * 0.5 + 0.5) * 255.0).round() as u8;
+                        *norm_base.add(p4 + 3) = 255;
+                    }
+                }
+            }
+        };
+        if size >= 256 {
+            crate::pool::parallel_chunks(size, 16, sobel_rows);
+        } else {
+            sobel_rows(0, size);
+        }
+    }
+
+    TextureMaps {
+        width: size as u32,
+        height: size as u32,
+        albedo,
+        roughness,
+        normal,
+        emissive: if has_em { Some(em_buf) } else { None },
+        nearest: recipe.nearest,
+    }
+}

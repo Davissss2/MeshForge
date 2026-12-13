@@ -336,3 +336,58 @@ pub(super) fn draw_corner_brackets(canvas: &mut Canvas, x0: i32, y0: i32, rw: i3
     canvas.fill_rect(x0 + rw - l, y0 + rh - t, l, t, col);
     canvas.fill_rect(x0 + rw - t, y0 + rh - l, t, l, col);
 }
+
+/// Soft SDF-feathered colored outer neon bloom/glow around rounded or skewed rectangles.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_colored_glow(
+    canvas: &mut Canvas,
+    x0: i32,
+    y0: i32,
+    rw: i32,
+    rh: i32,
+    radius: i32,
+    skew_px: i32,
+    blur: i32,
+    col: [u8; 3],
+    alpha: f32,
+) {
+    if alpha <= 0.005 || rw <= 0 || rh <= 0 { return; }
+    let b = blur.clamp(3, 48) as f32;
+    let pad = b.ceil() as i32;
+    let hw = rw as f32 * 0.5;
+    let hh = rh as f32 * 0.5;
+    let rad = if skew_px != 0 { 0.0 } else { (radius.min(rw / 2).min(rh / 2).max(0)) as f32 };
+    let (cx0, cy0, cx1, cy1) = canvas.effective_bounds();
+
+    let sk_pad = skew_px.abs() / 2 + 2;
+    let ly_start = (-pad).max(cy0 - y0);
+    let ly_end = (rh + pad).min(cy1 - y0);
+    let lx_start = (-pad - sk_pad).max(cx0 - x0);
+    let lx_end = (rw + pad + sk_pad).min(cx1 - x0);
+    if ly_start >= ly_end || lx_start >= lx_end {
+        return;
+    }
+
+    for ly in ly_start..ly_end {
+        let wy = y0 + ly;
+        let ty = (ly as f32 / (rh - 1).max(1) as f32).clamp(-0.5, 1.5);
+        let row_shift = ((0.5 - ty) * skew_px as f32).round();
+        let py = (ly as f32 + 0.5 - hh).abs() - (hh - rad);
+        for lx in lx_start..lx_end {
+            let px = (lx as f32 - row_shift + 0.5 - hw).abs() - (hw - rad);
+            let sd = px.max(0.0).hypot(py.max(0.0)) + px.max(py).min(0.0) - rad;
+            if sd < b {
+                let t = if sd <= 0.0 {
+                    // Subtle inner aura falloff near border
+                    let inset = (-sd / (b * 0.65)).clamp(0.0, 1.0);
+                    (1.0 - inset) * 0.45
+                } else {
+                    (1.0 - sd / b).powf(2.1)
+                };
+                if t > 0.004 {
+                    canvas.blend_add_soft(x0 + lx, wy, col, alpha * t);
+                }
+            }
+        }
+    }
+}

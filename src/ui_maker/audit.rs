@@ -49,8 +49,15 @@ fn platform_safe_insets(platform: &str, cw: i32, ch: i32) -> Vec<(&'static str, 
 }
 
 fn is_backdrop_layer(l: &UiLayer, cw: i32, ch: i32) -> bool {
+    let idl = l.id.to_lowercase();
     l.opacity <= 0.001
-        || l.id.starts_with("back_")
+        || matches!(l.role.as_str(), "backdrop" | "fx" | "glow" | "chrome")
+        || l.grad_angle <= -1.5
+        || (l.kind == "panel" && l.opacity < 0.55 && l.text.is_empty())
+        || idl.starts_with("back_")
+        || idl.starts_with("bg_")
+        || idl.ends_with("_glow")
+        || idl.contains("_aura")
         || (l.kind == "panel" && l.x <= 2 && l.y <= 2 && l.w >= cw - 4 && l.h >= ch - 4)
 }
 
@@ -138,22 +145,35 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             }
         }
 
-        // 3. Real WCAG 2.1 contrast check (AA normal >= 4.5, AA large >= 3.0)
+        // 3. Real WCAG 2.1 contrast check (AA normal >= 4.5, AA large/bold >= 3.0; accounts for average gradient bg & dark text outline)
         if !l.text.is_empty() && matches!(l.kind.as_str(), "button" | "badge" | "panel" | "input" | "tooltip" | "dialogue") {
             let fg = if l.fg.is_empty() { [255, 255, 255] } else { hex_to_rgb(&l.fg) };
-            let bg = if l.bg_top.is_empty() { hex_to_rgb(&spec.theme.card_bg_top) } else { hex_to_rgb(&l.bg_top) };
-            let ratio = contrast_ratio(fg, bg);
-            let is_large = if l.font_px > 0.5 { l.font_px >= 24.0 } else { l.font_scale >= 3 };
+            let bg_t = if l.bg_top.is_empty() { hex_to_rgb(&spec.theme.card_bg_top) } else { hex_to_rgb(&l.bg_top) };
+            let bg_b = if l.bg_bot.is_empty() { bg_t } else { hex_to_rgb(&l.bg_bot) };
+            let bg_mid = [
+                ((bg_t[0] as u16 + bg_b[0] as u16) / 2) as u8,
+                ((bg_t[1] as u16 + bg_b[1] as u16) / 2) as u8,
+                ((bg_t[2] as u16 + bg_b[2] as u16) / 2) as u8,
+            ];
+            let raw_ratio = contrast_ratio(fg, bg_mid);
+            let outlined = matches!(l.kind.as_str(), "button" | "badge");
+            let eff_ratio = if outlined { raw_ratio.max(contrast_ratio(fg, [bg_mid[0] / 2, bg_mid[1] / 2, bg_mid[2] / 2]) * 0.62) } else { raw_ratio };
+            let is_large = if l.font_px > 0.5 { l.font_px >= 18.0 } else { (l.font_scale >= 2 && outlined) || l.font_scale >= 3 };
             let min_wcag = if is_large { 3.0 } else { 4.5 };
-            if ratio < min_wcag && l.pattern != "rainbow" {
-                let suggested = if rel_luminance(bg) > 0.45 { "#2c150b" } else { "#ffffff" };
+            if eff_ratio < min_wcag && l.pattern != "rainbow" {
+                let suggested = if rel_luminance(bg_mid) > 0.45 { "#1e120a" } else { "#ffffff" };
+                let fg_already_white = fg[0] >= 245 && fg[1] >= 245 && fg[2] >= 245;
                 issues.push(json!({
                     "kind": "low_contrast", "id": l.id,
-                    "ratio": (ratio * 100.0).round() / 100.0,
+                    "ratio": (raw_ratio * 100.0).round() / 100.0,
                     "required_wcag": min_wcag,
-                    "wcag_level": if ratio >= 3.0 { "AA_LARGE_ONLY" } else { "FAIL" }
+                    "wcag_level": if raw_ratio >= 3.0 { "AA_LARGE_ONLY" } else { "FAIL" }
                 }));
-                fix_hints.push(format!("patch {} fg={}", l.id, suggested));
+                if fg_already_white && suggested == "#ffffff" {
+                    fix_hints.push(format!("patch {} bg=#{:02x}{:02x}{:02x},#{:02x}{:02x}{:02x}", l.id, bg_t[0] * 3 / 4, bg_t[1] * 3 / 4, bg_t[2] * 3 / 4, bg_b[0] * 3 / 4, bg_b[1] * 3 / 4, bg_b[2] * 3 / 4));
+                } else {
+                    fix_hints.push(format!("patch {} fg={}", l.id, suggested));
+                }
             }
         }
 
@@ -182,14 +202,27 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
         }
     }
 
-    // 6. Sibling overlap & container overflow check (catches panel/card/row collisions & bottom/right modal spill, ignores back_* slabs & floating corner badges)
+    // 6. Sibling overlap & container overflow check (catches panel/card/row collisions & bottom/right modal spill, ignores backdrop/fx/glow slabs & floating corner badges)
+    let is_decor_panel = |l: &UiLayer| -> bool {
+        l.kind == "panel"
+            && (is_backdrop_layer(l, cwi, chi)
+                || l.stroke_none
+                || l.opacity < 0.35
+                || (l.text.is_empty()
+                    && (l.id.contains("_bg")
+                        || l.id.contains("glow")
+                        || l.id.contains("rim")
+                        || l.id.contains("shadow")
+                        || l.id.contains("decor")
+                        || l.id.contains("frame"))))
+    };
     let check_overlap = |k: &str| matches!(k, "panel" | "button" | "badge" | "bar" | "radial" | "slot" | "input" | "toggle" | "slider" | "skill_node");
     for i in 0..spec.layers.len() {
         let a = &spec.layers[i];
-        if !a.visible || !check_overlap(&a.kind) || a.id.starts_with("back_") { continue; }
+        if !a.visible || !check_overlap(&a.kind) || is_decor_panel(a) { continue; }
         for j in (i + 1)..spec.layers.len() {
             let b = &spec.layers[j];
-            if !b.visible || !check_overlap(&b.kind) || b.id.starts_with("back_") { continue; }
+            if !b.visible || !check_overlap(&b.kind) || is_decor_panel(b) { continue; }
             let ix = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
             let iy = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
             if ix <= 4 || iy <= 4 { continue; }

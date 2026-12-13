@@ -20,6 +20,10 @@ fn default_size_curve() -> String {
     "linear".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EmitterDef {
     pub id: String,
@@ -74,6 +78,14 @@ pub struct EmitterDef {
     pub sim: String,               // "" | "analytical" | "stepped" (fixed-dt 1/60s Velocity-Verlet)
     #[serde(default)]
     pub ribbon: bool,              // true = connect consecutive trail samples per particle into velocity-aligned quads
+    #[serde(default)]
+    pub start_time: f32,           // animation start time (seconds); emits nothing before `start_time`
+    #[serde(default)]
+    pub end_time: Option<f32>,     // optional stop-spawning time (seconds); existing particles finish lifetime naturally
+    #[serde(default)]
+    pub oneshot: bool,             // true = single burst starting at `start_time` (never loops!)
+    #[serde(default = "default_true")]
+    pub prewarm: bool,             // false = start stream cleanly from t=0 without pre-filled particles
 }
 
 impl EmitterDef {
@@ -87,7 +99,7 @@ impl EmitterDef {
                 intensity: 2.6, blend: "add".into(), seed: 7, enabled: true,
                 turbulence: 0.45, vortex: 0.5, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 1.4,
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "auto".into(), size_curve: "pop".into(),
-                sim: String::new(), ribbon: false,
+                sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
             },
             "smoke" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.3, count: 40,
@@ -97,7 +109,7 @@ impl EmitterDef {
                 intensity: 0.85, blend: "alpha".into(), seed: 13, enabled: true,
                 turbulence: 0.55, vortex: 0.25, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 0.0,
                 attractor: None, attract_strength: 0.0, drag: 0.8, stretch: 0.0, orient: "smoke".into(), size_curve: "bell".into(),
-                sim: String::new(), ribbon: false,
+                sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
             },
             "charge" | "suction" | "gather" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 1.65, count: 72,
@@ -107,7 +119,7 @@ impl EmitterDef {
                 intensity: 3.4, blend: "add".into(), seed: 73, enabled: true,
                 turbulence: 0.22, vortex: 3.6, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 2.0,
                 attractor: None, attract_strength: 4.5, drag: 0.2, stretch: 2.6, orient: "vel".into(), size_curve: "pop".into(),
-                sim: String::new(), ribbon: false,
+                sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
             },
             "magic" | "aura" | "vortex" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "ring".into(), radius: 1.15, count: 64,
@@ -117,7 +129,7 @@ impl EmitterDef {
                 intensity: 3.0, blend: "add".into(), seed: 29, enabled: true,
                 turbulence: 0.28, vortex: 2.4, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 1.2,
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "star".into(), size_curve: "bell".into(),
-                sim: String::new(), ribbon: false,
+                sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
             },
             "burst" | "explosion" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.15, count: 72,
@@ -127,7 +139,7 @@ impl EmitterDef {
                 intensity: 3.2, blend: "add".into(), seed: 41, enabled: true,
                 turbulence: 0.32, vortex: 0.0, bounce: 0.45, parent: None, vfx: None, mesh_kind: None, light_intensity: 2.2,
                 attractor: None, attract_strength: 0.0, drag: 2.2, stretch: 2.4, orient: "vel".into(), size_curve: "pop".into(),
-                sim: String::new(), ribbon: false,
+                sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
             },
             "debris" | "shards" | "rocks" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.22, count: 28,
@@ -137,7 +149,7 @@ impl EmitterDef {
                 intensity: 1.0, blend: "alpha".into(), seed: 67, enabled: true,
                 turbulence: 0.08, vortex: 0.35, bounce: 0.42, parent: None, vfx: None, mesh_kind: Some("shard".into()), light_intensity: 0.0,
                 attractor: None, attract_strength: 0.0, drag: 0.3, stretch: 0.0, orient: "shard".into(), size_curve: "linear".into(),
-                sim: String::new(), ribbon: false,
+                sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
             },
             "snow" | "dust" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "ring".into(), radius: 2.2, count: 64,
@@ -147,17 +159,17 @@ impl EmitterDef {
                 intensity: 1.2, blend: "alpha".into(), seed: 53, enabled: true,
                 turbulence: 0.65, vortex: 0.3, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 0.0,
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "auto".into(), size_curve: "bell".into(),
-                sim: String::new(), ribbon: false,
+                sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
             },
             _ => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "cone".into(), radius: 0.18, count: 56,
-                interval: 1.2, lifetime: 1.0, speed: 2.6, spread_deg: 55.0, gravity: -4.8,
-                size_start: 0.11, size_end: 0.015, c1: "#ffffff".into(), c2: "#ff6600".into(),
+                interval: 0.0, lifetime: 1.0, speed: 2.6, spread_deg: 55.0, gravity: -4.8,
+                size_start: 0.08, size_end: 0.012, c1: "#ffffff".into(), c2: "#ff6600".into(),
                 c3: Some("#aa1100".into()),
-                intensity: 3.4, blend: "add".into(), seed: 1, enabled: true,
+                intensity: 3.0, blend: "add".into(), seed: 1, enabled: true,
                 turbulence: 0.25, vortex: 0.0, bounce: 0.52, parent: None, vfx: None, mesh_kind: None, light_intensity: 0.8,
                 attractor: None, attract_strength: 0.0, drag: 1.2, stretch: 2.2, orient: "vel".into(), size_curve: "pop".into(),
-                sim: String::new(), ribbon: false,
+                sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
             },
         };
         if tpl.eq_ignore_ascii_case("vortex") {
@@ -326,6 +338,13 @@ fn resolve_particle_style(orient: &str, additive: bool, gravity: f32, shape: &st
         5
     } else if orient.eq_ignore_ascii_case("frame") || orient.eq_ignore_ascii_case("vox_frame") || orient.eq_ignore_ascii_case("hollow") {
         6
+    } else if orient.eq_ignore_ascii_case("orb")
+        || orient.eq_ignore_ascii_case("dot")
+        || orient.eq_ignore_ascii_case("ember")
+        || orient.eq_ignore_ascii_case("mote")
+        || orient.eq_ignore_ascii_case("bokeh")
+    {
+        7
     } else if !additive {
         if gravity > 0.0 { 2 } else { 3 }
     } else if shape == "ring" {
@@ -624,6 +643,19 @@ pub fn evaluate_emitter_with_basis(
     if !em.enabled || em.count == 0 || em.lifetime <= 0.01 {
         return Vec::new();
     }
+    if t < em.start_time - 1e-4 {
+        return Vec::new();
+    }
+    let rel_t = (t - em.start_time).max(0.0);
+    let end_rel = em.end_time.map(|et| (et - em.start_time).max(0.0));
+    if let Some(er) = end_rel {
+        if rel_t > er + em.lifetime + 0.05 {
+            return Vec::new();
+        }
+    }
+    if em.oneshot && rel_t > em.lifetime + 0.25 {
+        return Vec::new();
+    }
     let n = em.count.min(2048);
     let c1 = srgb_lin(hex_to_rgb_f32(&em.c1));
     let c2 = srgb_lin(hex_to_rgb_f32(&em.c2));
@@ -657,11 +689,48 @@ pub fn evaluate_emitter_with_basis(
         let r3 = hash_u32(base_seed + 4);
         let r4 = hash_u32(base_seed + 5);
 
-        let (age, cycle_idx) = if em.interval > 0.001 {
-            let cyc = (t / em.interval).floor().max(0.0) as u32;
-            let local_t = t - cyc as f32 * em.interval;
+        let (age, cycle_idx) = if em.oneshot {
+            // Single synchronized burst at `start_time` (spread slightly over burst window, zero looping!)
+            let burst_win = if let Some(er) = end_rel {
+                er.clamp(0.0, em.lifetime * 0.8)
+            } else {
+                0.08 * em.lifetime
+            };
+            let spawn_off = r0 * burst_win;
+            let a = rel_t - spawn_off;
+            if a < 0.0 || a > em.lifetime {
+                continue;
+            }
+            (a, 0u32)
+        } else if em.interval > 0.001 {
+            let cyc = (rel_t / em.interval).floor().max(0.0) as u32;
+            let spawn_rel = cyc as f32 * em.interval;
+            if let Some(er) = end_rel {
+                if spawn_rel > er {
+                    continue;
+                }
+            }
+            let local_t = rel_t - spawn_rel;
             let jitter = r0 * 0.08 * em.lifetime;
             let a = local_t - jitter;
+            if a < 0.0 || a > em.lifetime {
+                continue;
+            }
+            (a, cyc)
+        } else if em.start_time > 1e-4 || end_rel.is_some() || !em.prewarm {
+            // Timed / non-prewarmed continuous stream: spawns organically inside [start_time, end_time] and finishes cleanly
+            let phase = rel_t - r0 * em.lifetime;
+            if phase < 0.0 {
+                continue;
+            }
+            let cyc = (phase / em.lifetime).floor().max(0.0) as u32;
+            let spawn_rel = r0 * em.lifetime + cyc as f32 * em.lifetime;
+            if let Some(er) = end_rel {
+                if spawn_rel > er {
+                    continue;
+                }
+            }
+            let a = rel_t - spawn_rel;
             if a < 0.0 || a > em.lifetime {
                 continue;
             }

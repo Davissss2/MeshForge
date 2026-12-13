@@ -67,6 +67,10 @@ impl Canvas {
         Self { w, h, px, clip: None }
     }
 
+    pub(super) fn new_transparent(w: usize, h: usize) -> Self {
+        Self { w, h, px: vec![0u8; w * h * 4], clip: None }
+    }
+
     #[inline]
     pub(super) fn set_clip(&mut self, rect: Option<(i32, i32, i32, i32)>) {
         self.clip = rect;
@@ -95,12 +99,91 @@ impl Canvas {
         let (cx0, cy0, cx1, cy1) = self.effective_bounds();
         if x < cx0 || y < cy0 || x >= cx1 || y >= cy1 { return; }
         let i = (y as usize * self.w + x as usize) * 4;
-        let aa = a.clamp(0.0, 1.0);
-        let inv = 1.0 - aa;
-        self.px[i] = (rgb[0] as f32 * aa + self.px[i] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-        self.px[i + 1] = (rgb[1] as f32 * aa + self.px[i + 1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-        self.px[i + 2] = (rgb[2] as f32 * aa + self.px[i + 2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-        self.px[i + 3] = 255;
+        let sa = a.clamp(0.0, 1.0);
+        let da = self.px[i + 3] as f32 / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 1e-4 { return; }
+        let inv = (1.0 - sa) * da;
+        self.px[i] = ((rgb[0] as f32 * sa + self.px[i] as f32 * inv) / out_a).round().clamp(0.0, 255.0) as u8;
+        self.px[i + 1] = ((rgb[1] as f32 * sa + self.px[i + 1] as f32 * inv) / out_a).round().clamp(0.0, 255.0) as u8;
+        self.px[i + 2] = ((rgb[2] as f32 * sa + self.px[i + 2] as f32 * inv) / out_a).round().clamp(0.0, 255.0) as u8;
+        self.px[i + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+
+    /// Soft screen/additive blend for luminous neon outer glows without blowing out to white.
+    #[inline]
+    pub(super) fn blend_add_soft(&mut self, x: i32, y: i32, rgb: [u8; 3], a: f32) {
+        if a <= 0.001 { return; }
+        let (cx0, cy0, cx1, cy1) = self.effective_bounds();
+        if x < cx0 || y < cy0 || x >= cx1 || y >= cy1 { return; }
+        let i = (y as usize * self.w + x as usize) * 4;
+        let sa = a.clamp(0.0, 1.0);
+        for c in 0..3 {
+            let dst = self.px[i + c] as f32 / 255.0;
+            let src = rgb[c] as f32 / 255.0;
+            // Screen-weighted additive blend preserves rich saturated bloom colors
+            let screened = 1.0 - (1.0 - dst) * (1.0 - src * sa);
+            let lifted = (dst + src * sa * 0.55).min(1.0);
+            let mixed = screened * 0.65 + lifted * 0.35;
+            self.px[i + c] = (mixed * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        let da = self.px[i + 3] as f32 / 255.0;
+        self.px[i + 3] = ((da + sa * (1.0 - da)) * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+
+    /// Bilinearly composites transparent scratch canvas `src` rotated clockwise by `deg` around `(dst_cx, dst_cy)`.
+    pub(super) fn stamp_rotated(&mut self, src: &Canvas, dst_cx: f32, dst_cy: f32, deg: f32) {
+        let (sw, sh) = (src.w as f32, src.h as f32);
+        if src.w == 0 || src.h == 0 { return; }
+        let rad = deg.to_radians();
+        let (cos_a, sin_a) = (rad.cos(), rad.sin());
+        let scx = sw * 0.5;
+        let scy = sh * 0.5;
+        let half_diag = (scx.hypot(scy)).ceil() as i32 + 2;
+        let (cx0, cy0, cx1, cy1) = self.effective_bounds();
+        let x_start = ((dst_cx.floor() as i32) - half_diag).max(cx0);
+        let x_end = ((dst_cx.ceil() as i32) + half_diag).min(cx1);
+        let y_start = ((dst_cy.floor() as i32) - half_diag).max(cy0);
+        let y_end = ((dst_cy.ceil() as i32) + half_diag).min(cy1);
+        let (iw, ih) = (src.w as i32, src.h as i32);
+
+        for py in y_start..y_end {
+            let dy = py as f32 + 0.5 - dst_cy;
+            for px in x_start..x_end {
+                let dx = px as f32 + 0.5 - dst_cx;
+                let sx = dx * cos_a + dy * sin_a + scx - 0.5;
+                let sy = -dx * sin_a + dy * cos_a + scy - 0.5;
+                if sx < -0.5 || sy < -0.5 || sx >= sw - 0.5 || sy >= sh - 0.5 {
+                    continue;
+                }
+                let x0 = sx.floor() as i32;
+                let y0 = sy.floor() as i32;
+                let fx = sx - x0 as f32;
+                let fy = sy - y0 as f32;
+                let samp = |ix: i32, iy: i32| -> [f32; 4] {
+                    if ix < 0 || iy < 0 || ix >= iw || iy >= ih {
+                        return [0.0; 4];
+                    }
+                    let idx = (iy as usize * src.w + ix as usize) * 4;
+                    let a = src.px[idx + 3] as f32 / 255.0;
+                    [src.px[idx] as f32 * a, src.px[idx + 1] as f32 * a, src.px[idx + 2] as f32 * a, a]
+                };
+                let (p00, p10, p01, p11) = (samp(x0, y0), samp(x0 + 1, y0), samp(x0, y0 + 1), samp(x0 + 1, y0 + 1));
+                let mut o = [0.0f32; 4];
+                for c in 0..4 {
+                    o[c] = lerp_f32(lerp_f32(p00[c], p10[c], fx), lerp_f32(p01[c], p11[c], fx), fy);
+                }
+                if o[3] > 0.008 {
+                    let inv = 1.0 / o[3];
+                    self.blend(
+                        px,
+                        py,
+                        [(o[0] * inv).round().clamp(0.0, 255.0) as u8, (o[1] * inv).round().clamp(0.0, 255.0) as u8, (o[2] * inv).round().clamp(0.0, 255.0) as u8],
+                        o[3],
+                    );
+                }
+            }
+        }
     }
 
     pub(super) fn fill_rect(&mut self, x0: i32, y0: i32, rw: i32, rh: i32, rgb: [u8; 3]) {
@@ -438,13 +521,14 @@ pub(super) struct RectStyle<'a> {
 }
 
 pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, st: &RectStyle<'_>) {
-    let bw = st.stroke_px.max(2);
-    let alpha = st.opacity.clamp(0.05, 1.0);
+    let bw = st.stroke_px.max(0);
+    let alpha = st.opacity.clamp(0.01, 1.0);
+    let radial_fade = st.grad_angle <= -1.5;
     let rad = if st.skew_px != 0 { 0.0 } else { st.radius.min(rw / 2).min(rh / 2).max(0) as f32 };
     if st.blur_px > 0 {
         blur_region(canvas, x0, y0, rw, rh, st.blur_px, rad);
     }
-    if st.radius <= 0 && st.pattern.is_empty() && st.stroke_px <= 2 && st.skew_px == 0
+    if st.radius <= 0 && st.pattern.is_empty() && bw == 2 && st.skew_px == 0
         && !st.glossy && alpha >= 0.99 && st.blur_px == 0 && st.grad_angle.abs() < 0.5 && !st.shine && !st.brackets
     {
         draw_panel_box(canvas, x0, y0, rw, rh, st.top, st.bot, st.border, st.corner, st.cut, st.show_glow, false);
@@ -464,16 +548,29 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
             let px = (lx as f32 + 0.5 - hw).abs() - (hw - rad);
             let sd = if rad > 0.0 {
                 px.max(0.0).hypot(py.max(0.0)) + px.max(py).min(0.0) - rad
+            } else if c > 0 {
+                // True 4-corner chamfered octagon SDF (crisp metallic/RPG beveled panels!)
+                let d_box = -((lx.min(rw - 1 - lx).min(ly).min(rh - 1 - ly)) as f32) - 0.5;
+                let dx_c = (lx as f32 + 0.5 - hw).abs();
+                let dy_c = (ly as f32 + 0.5 - hh).abs();
+                let d_cham = (dx_c + dy_c - (hw + hh - c as f32)) * 0.70710677;
+                d_box.max(d_cham)
             } else {
                 -((lx.min(rw - 1 - lx).min(ly).min(rh - 1 - ly)) as f32) - 0.5
             };
             if sd > 0.5 { continue; }
-            let is_border = sd > -(bw as f32);
-            let col = if is_border {
-                st.border
+            let is_border = bw > 0 && sd > -(bw as f32);
+            let tx = lx as f32 / (rw - 1).max(1) as f32;
+            let (col, extra_a) = if is_border {
+                (st.border, 1.0f32)
             } else {
-                let tx = lx as f32 / (rw - 1).max(1) as f32;
                 let mut base = sample_gradient(st.top, st.bot, tx, ty, st.grad_angle);
+                let mut rf_a = 1.0f32;
+                if radial_fade {
+                    let r = ((tx - 0.5) * 2.0).hypot((ty - 0.5) * 2.0);
+                    if r >= 1.0 { continue; }
+                    rf_a = (1.0 - r).powf(1.85);
+                }
                 if st.show_glow {
                     let rad_g = (1.0 - (((tx - 0.5) * 2.0).hypot((ty - 0.5) * 2.0)) * 0.72).clamp(0.0, 1.0);
                     base = lerp_rgb(base, [255, 255, 255], rad_g * 0.18);
@@ -489,15 +586,20 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
                 if st.shine {
                     base = apply_shine_rgb(base, tx, ty, st.anim_t);
                 }
-                if sd > -(bw as f32 + 2.0) && ly < rh / 2 {
+                if bw > 0 && sd > -(bw as f32 + 2.0) && ly < rh / 2 {
                     base = lerp_rgb(base, [255, 255, 255], 0.24);
                 }
-                let (fr, fb) = (rw - 1 - lx, rh - 1 - ly);
-                if c > 0 && fr + fb < c { st.corner } else { base }
+                let out_c = base;
+                (out_c, rf_a)
             };
-            let cov = (0.5 - sd).clamp(0.0, 1.0) * if is_border { alpha } else { fill_alpha };
-            if cov >= 0.99 { canvas.put(x0 + lx + row_shift, y0 + ly, col); }
-            else { canvas.blend(x0 + lx + row_shift, y0 + ly, col, cov); }
+            let cov = (0.5 - sd).clamp(0.0, 1.0) * extra_a * if is_border { alpha } else { fill_alpha };
+            if radial_fade && !is_border {
+                canvas.blend_add_soft(x0 + lx + row_shift, y0 + ly, col, cov);
+            } else if cov >= 0.99 {
+                canvas.put(x0 + lx + row_shift, y0 + ly, col);
+            } else {
+                canvas.blend(x0 + lx + row_shift, y0 + ly, col, cov);
+            }
         }
     }
     if st.brackets {
@@ -617,11 +719,14 @@ pub(super) fn compose_ui_document_at(
                 canvas.put(x, y, c);
             }
         }
-    } else {
-        canvas.draw_border(0, 0, total_w, total_h, 2, [6, 8, 14]);
-        canvas.draw_border(2, 2, total_w - 4, total_h - 4, 3, hex_to_rgb(&spec.theme.outer_border_hi));
-        canvas.draw_border(5, 5, total_w - 10, total_h - 10, 2, hex_to_rgb(&spec.theme.outer_border));
-        canvas.draw_border(7, 7, total_w - 14, total_h - 14, 2, [5, 10, 18]);
+    } else if !spec.layout_mode.starts_with("hud") {
+        let has_full_bg = spec.layers.iter().any(|l| l.visible && l.x <= 4 && l.y <= 4 && l.w >= total_w - 8 && l.h >= total_h - 8);
+        if !has_full_bg && (!spec.cards.is_empty() || spec.header.is_some()) {
+            canvas.draw_border(0, 0, total_w, total_h, 2, [6, 8, 14]);
+            canvas.draw_border(2, 2, total_w - 4, total_h - 4, 3, hex_to_rgb(&spec.theme.outer_border_hi));
+            canvas.draw_border(5, 5, total_w - 10, total_h - 10, 2, hex_to_rgb(&spec.theme.outer_border));
+            canvas.draw_border(7, 7, total_w - 14, total_h - 14, 2, [5, 10, 18]);
+        }
     }
 
     let inner_w = total_w - pad * 2;

@@ -1,0 +1,74 @@
+# Black Clover — Asta Black Form Roblox Action Combat HUD
+# 100% Custom Scratch-Built ui-dsl (ZERO UI templates!)
+
+ui 1280x720 mode=hud
+
+token $obsidian_top #120b18
+token $obsidian_bot #08050d
+token $crimson #ff1638
+token $crimson_dark #8f0a22
+token $crimson_soft #ff7890
+token $emerald #22c55e
+token $gold #f59e0b
+token $ink_fg #f8fafc
+
+# === TOP-LEFT: CHARACTER PORTRAIT + HP + ANTI-MAGIC GAUGE + LEVEL ===
+panel tl_bg rect=28,24,424,154 bg=$obsidian_top,$obsidian_bot border=$crimson stroke=2 cut=14 glow=$crimson glow_r=14 glow_op=0.45 role=backdrop
+
+panel portrait_frame rect=44,38,94,94 bg=#1d0914,#0b050e border=#ff2e4f stroke=2 rad=10 role=chrome
+icon2d portrait_ico rect=58,52,66,66 icon=skull fg=$crimson glow=$crimson glow_r=10 glow_op=0.70
+token $crimson_badge_top #b90e2a
+token $crimson_badge_bot #6e0618
+badge lv_badge "LV. 120" rect=44,140,94,24 bg=$crimson_badge_top,$crimson_badge_bot border=#ff8fa3 stroke=1 fg=#ffffff font=black font_px=13 rad=6
+
+text asta_name "ASTA - BLACK FORM" rect=154,36,284,26 fg=$ink_fg font=black font_px=18 align=left
+text asta_sub "5-LEAF GRIMOIRE  |  ANTI-MAGIC" rect=154,62,284,16 fg=$crimson_soft font=bold font_px=11 align=left
+
+text hp_lbl "HP   8,420 / 9,200" rect=154,84,284,16 fg=#86efac font=bold font_px=11 align=left
+bar hp_bar "" rect=154,102,282,18 val=0.92 bg=#0b1a12 border=$emerald stroke=1 accent=$emerald rad=5
+
+text am_lbl "ANTI-MAGIC DEMON GAUGE   94%" rect=154,126,284,16 fg=#ff7a90 font=bold font_px=11 align=left
+bar am_bar "" rect=154,144,282,18 val=0.94 bg=#1e060c border=$crimson stroke=1 accent=$crimson glow=$crimson glow_r=10 glow_op=0.65 rad=5 pat=stripes
+
+# === TOP-RIGHT: BOSS RAID BANNER ===
+panel boss_bg rect=816,24,436,126 bg=#180710,#09040b border=$crimson stroke=2 cut=14 glow=$crimson glow_r=16 glow_op=0.50 role=backdrop
+
+badge raid_tag "RAID BOSS  |  SHADOW PALACE" rect=834,36,232,22 bg=#640819,#2e040c border=#ff3b5c stroke=1 fg=#ffe0e6 font=bold font_px=11 rad=4
+icon2d boss_ico rect=1198,34,38,38 icon=crown fg=#ff2a4a glow=$crimson glow_r=8 glow_op=0.65
+text boss_name "ZAGRED - WORD SOUL DEVIL" rect=834,64,354,26 fg=#ffffff font=black font_px=17 align=left
+bar boss_hp "" rect=834,94,400,22 val=0.64 bg=#20050b border=#ff2a4a stroke=2 accent=#e11d48 glow=$crimson glow_r=10 glow_op=0.55 rad=5 pat=stripes
+text boss_hp_txt "640,000 / 1,000,000  (PHASE II)" rect=834,120,400,16 fg=#fda4af font=bold font_px=11 align=right
+
+# === BOTTOM-CENTER: 4 SLANTED DARK-OBSIDIAN & CRIMSON SKILL HOTBAR SLOTS ===
+# Slot 1: [Z] BLACK HURRICANE
+panel slot1_bg rect=280,574,168,118 bg=$obsidian_top,$obsidian_bot border=#c81938 stroke=2 skew=-8 cut=10 role=backdrop
+badge slot1_key "Z" rect=294,584,28,24 bg=#26101b,#12070d border=$crimson stroke=1 fg=#ffffff font=black font_px=13 rad=4
+badge slot1_cd "READY" rect=368,584,66,22 bg=#0d2e1b,#081d11 border=$emerald stroke=1 fg=#86efac font=bold font_px=10 rad=4
+icon2d slot1_ico rect=342,612,42,42 icon=flame fg=#ff3b5c glow=$crimson glow_r=8 glow_op=0.55
+text slot1_lbl "BLACK HURRICANE" rect=286,660,156,20 fg=#f1f5f9 font=bold font_px=12 align=center
+
+# Slot 2: [X] BLACK DIVIDER (Active Hero Skill!)
+panel slot2_bg rect=464,574,168,118 bg=#280712,#110409 border=#ff2a4a stroke=3 skew=-8 cut=10 glow=$crimson glow_r=18 glow_op=0.75 role=backdrop
+badge slot2_key "X" rect=478,584,28,24 bg=$crimson_badge_top,$crimson_badge_bot border=#ff99aa stroke=1 fg=#ffffff font=black font_px=13 rad=4
+badge slot2_cd "ACTIVE" rect=552,584,66,22 bg=$crimson_badge_top,$crimson_badge_bot border=#ffb3c0 stroke=1 fg=#ffffff font=black font_px=10 rad=4
+icon2d slot2_ico rect=526,612,42,42 icon=slash fg=#ffffff glow=$crimson glow_r=12 glow_op=0.85
+text slot2_lbl "BLACK DIVIDER" rect=470,660,156,20 fg=#ffffff font=black font_px=12 align=center
+
+# Slot 3: [C] DEMON SLAYER (On Cooldown)
+panel slot3_bg rect=648,574,168,118 bg=$obsidian_top,$obsidian_bot border=#8c1d30 stroke=2 skew=-8 cut=10 role=backdrop
+badge slot3_key "C" rect=662,584,28,24 bg=#26101b,#12070d border=#a8283e stroke=1 fg=#e2e8f0 font=black font_px=13 rad=4
+badge slot3_cd "CD 3.2s" rect=736,584,66,22 bg=#382208,#1f1204 border=$gold stroke=1 fg=#fcd34d font=bold font_px=10 rad=4
+icon2d slot3_ico rect=710,612,42,42 icon=sword fg=#cbd5e1
+text slot3_lbl "DEMON SLAYER" rect=654,660,156,20 fg=#cbd5e1 font=bold font_px=12 align=center
+
+# Slot 4: [V] ANTI-MAGIC ZONE
+panel slot4_bg rect=832,574,168,118 bg=$obsidian_top,$obsidian_bot border=#c81938 stroke=2 skew=-8 cut=10 role=backdrop
+badge slot4_key "V" rect=846,584,28,24 bg=#26101b,#12070d border=$crimson stroke=1 fg=#ffffff font=black font_px=13 rad=4
+badge slot4_cd "READY" rect=920,584,66,22 bg=#0d2e1b,#081d11 border=$emerald stroke=1 fg=#86efac font=bold font_px=10 rad=4
+icon2d slot4_ico rect=894,612,42,42 icon=bolt fg=#ff3b5c glow=$crimson glow_r=8 glow_op=0.55
+text slot4_lbl "ANTI-MAGIC ZONE" rect=838,660,156,20 fg=#f1f5f9 font=bold font_px=12 align=center
+
+# === BOTTOM-RIGHT: COMBO x18 BADGE ===
+panel combo_bg rect=1030,580,220,104 bg=#220610,#0d0409 border=$crimson stroke=2 skew=-10 cut=12 glow=$crimson glow_r=16 glow_op=0.60 role=backdrop
+text combo_val "COMBO x18" rect=1042,594,196,36 fg=#ffffff font=black font_px=24 align=center glow=$crimson glow_r=10 glow_op=0.75
+badge combo_buff "ANTI-MAGIC SURGE +35%" rect=1046,642,188,26 bg=$crimson_badge_top,$crimson_badge_bot border=#ff94a8 stroke=1 fg=#ffffff font=bold font_px=11 rad=5

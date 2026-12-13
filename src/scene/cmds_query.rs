@@ -124,14 +124,42 @@ fn aabb_signed_gap(a_min: Vec3, a_max: Vec3, b_min: Vec3, b_max: Vec3) -> (f32, 
 }
 
 fn parse_time_arg(args: &[String], default_t: f32) -> f32 {
-    for tok in args {
-        if let Some(v) = tok.strip_prefix("t=").or_else(|| tok.strip_prefix("time=")) {
+    let mut i = 0;
+    while i < args.len() {
+        let tok = &args[i];
+        if let Some(v) = tok
+            .strip_prefix("t=")
+            .or_else(|| tok.strip_prefix("time="))
+            .or_else(|| tok.strip_prefix("--time="))
+        {
             if let Ok(t) = v.parse::<f32>() {
                 return t.max(0.0);
             }
+        } else if tok == "--time" || tok == "-t" {
+            if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<f32>().ok()) {
+                return v.max(0.0);
+            }
         }
+        i += 1;
     }
     default_t
+}
+
+fn first_positional_arg<'a>(args: &'a [String]) -> Option<&'a str> {
+    let mut i = 0;
+    while i < args.len() {
+        let tok = &args[i];
+        if tok == "--time" || tok == "-t" {
+            i += 2;
+            continue;
+        }
+        if tok.starts_with("--") || tok.contains('=') {
+            i += 1;
+            continue;
+        }
+        return Some(tok.as_str());
+    }
+    None
 }
 
 impl SceneEngine {
@@ -144,6 +172,7 @@ impl SceneEngine {
             "clearance" | "dist" | "distance" => self.query_clearance(args, t),
             "contacts" | "collisions" | "overlaps" => self.query_contacts(args, t),
             "bones" | "pose" | "rig" => self.query_bones(args, t),
+            "obj" | "object" | "xform" | "bounds" | "bbox" => self.query_obj(args, t),
             "stats" | "mesh_stats" | "inspect" => self.query_stats(args, t),
             "invariants" | "wt" | "topology" => {
                 let target = args.first().map(|s| s.as_str()).unwrap_or("all");
@@ -161,7 +190,7 @@ impl SceneEngine {
                 Ok(self.lint_dsl_json(&dsl))
             }
             _ => Err(format!(
-                "unknown query '{}'. Use: ray | clearance | contacts | bones | stats | invariants | section | craft | lint",
+                "unknown query '{}'. Use: ray | clearance | contacts | bones | obj | stats | invariants | section | craft | lint",
                 kind
             )),
         }
@@ -239,21 +268,71 @@ impl SceneEngine {
         let (b_min, b_max) = world_mesh_aabb(&entry_b.1, entry_b.2);
         let (signed_gap, sep_vec) = aabb_signed_gap(a_min, a_max, b_min, b_max);
 
-        // Sampled vertex-to-vertex minimum distance (bounded to 128 samples per mesh -> <0.2ms)
-        let step_a = (entry_a.1.positions.len() / 128).max(1);
-        let step_b = (entry_b.1.positions.len() / 128).max(1);
-        let mut min_v_dist = f32::INFINITY;
-        for pa in entry_a.1.positions.iter().step_by(step_a) {
-            let wa = entry_a.2.transform_point(Vec3::from_arr(*pa));
-            for pb in entry_b.1.positions.iter().step_by(step_b) {
-                let wb = entry_b.2.transform_point(Vec3::from_arr(*pb));
-                let d2 = (wa - wb).len_sq();
-                if d2 < min_v_dist {
-                    min_v_dist = d2;
+        // Sampled vertex-to-surface minimum distance (exact point-to-triangle distance -> accurate for large floor/wall slabs!)
+        let step_a = (entry_a.1.positions.len() / 96).max(1);
+        let tri_cnt_b = entry_b.1.indices.len() / 3;
+        let tri_step_b = (tri_cnt_b / 256).max(1);
+        let point_tri_dist_sq = |p: Vec3, a: Vec3, b: Vec3, c: Vec3| -> f32 {
+            let ab = b - a;
+            let ac = c - a;
+            let ap = p - a;
+            let d1 = ab.dot(ap);
+            let d2 = ac.dot(ap);
+            if d1 <= 0.0 && d2 <= 0.0 { return (p - a).len_sq(); }
+            let bp = p - b;
+            let d3 = ab.dot(bp);
+            let d4 = ac.dot(bp);
+            if d3 >= 0.0 && d4 <= d3 { return (p - b).len_sq(); }
+            let vc = d1 * d4 - d3 * d2;
+            if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+                let v = d1 / (d1 - d3).max(1e-8);
+                return (p - (a + ab * v)).len_sq();
+            }
+            let cp = p - c;
+            let d5 = ab.dot(cp);
+            let d6 = ac.dot(cp);
+            if d6 >= 0.0 && d5 <= d6 { return (p - c).len_sq(); }
+            let vb = d5 * d2 - d1 * d6;
+            if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+                let w = d2 / (d2 - d6).max(1e-8);
+                return (p - (a + ac * w)).len_sq();
+            }
+            let va = d3 * d6 - d5 * d4;
+            if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+                let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-8);
+                return (p - (b + (c - b) * w)).len_sq();
+            }
+            let denom = 1.0 / (va + vb + vc).max(1e-8);
+            let v = vb * denom;
+            let w = vc * denom;
+            (p - (a + ab * v + ac * w)).len_sq()
+        };
+        let mut min_surf_d2 = f32::INFINITY;
+        if tri_cnt_b > 0 {
+            let tris_b: Vec<(Vec3, Vec3, Vec3)> = (0..tri_cnt_b)
+                .step_by(tri_step_b)
+                .map(|ti| {
+                    let i0 = entry_b.1.indices[ti * 3] as usize;
+                    let i1 = entry_b.1.indices[ti * 3 + 1] as usize;
+                    let i2 = entry_b.1.indices[ti * 3 + 2] as usize;
+                    (
+                        entry_b.2.transform_point(Vec3::from_arr(entry_b.1.positions[i0])),
+                        entry_b.2.transform_point(Vec3::from_arr(entry_b.1.positions[i1])),
+                        entry_b.2.transform_point(Vec3::from_arr(entry_b.1.positions[i2])),
+                    )
+                })
+                .collect();
+            for pa in entry_a.1.positions.iter().step_by(step_a) {
+                let wa = entry_a.2.transform_point(Vec3::from_arr(*pa));
+                for &(t0, t1, t2) in &tris_b {
+                    let d2 = point_tri_dist_sq(wa, t0, t1, t2);
+                    if d2 < min_surf_d2 {
+                        min_surf_d2 = d2;
+                    }
                 }
             }
         }
-        let sampled_min_dist = if min_v_dist.is_finite() { min_v_dist.sqrt() } else { 0.0 };
+        let sampled_min_dist = if min_surf_d2.is_finite() { min_surf_d2.sqrt() } else { 0.0 };
 
         Ok(json!({
             "time": round3(t),
@@ -261,6 +340,7 @@ impl SceneEngine {
             "obj_b": b_id,
             "aabb_overlap": signed_gap < 0.0,
             "aabb_signed_gap": round3(signed_gap),
+            "sampled_surface_dist": round3(sampled_min_dist),
             "sampled_vertex_dist": round3(sampled_min_dist),
             "separation_vec_a": arr3(sep_vec),
             "a_bounds": [arr3(a_min), arr3(a_max)],
@@ -269,32 +349,58 @@ impl SceneEngine {
     }
 
     fn query_contacts(&self, args: &[String], t: f32) -> Result<Value, String> {
-        let filter = args
-            .first()
-            .filter(|s| !s.contains('='))
-            .map(|s| s.as_str())
-            .unwrap_or("all");
+        let filter = first_positional_arg(args).unwrap_or("all");
         let mut eps = 0.05f32;
+        let mut limit = 50usize;
+        let mut only_penetrating = false;
+        let mut include_floor = false;
+        let mut rig_filter: Option<String> = None;
         for tok in args {
             if let Some(v) = tok.strip_prefix("eps=") {
                 if let Ok(e) = v.parse::<f32>() {
                     eps = e.max(0.0);
                 }
+            } else if let Some(v) = tok.strip_prefix("limit=").or_else(|| tok.strip_prefix("--limit=")) {
+                if let Ok(n) = v.parse::<usize>() {
+                    limit = n.clamp(1, 5000);
+                }
+            } else if let Some(v) = tok.strip_prefix("rig=").or_else(|| tok.strip_prefix("--rig=")) {
+                rig_filter = Some(v.to_string());
+            } else if tok == "--penetrating" || tok == "penetrating=1" || tok == "only_penetrating=1" {
+                only_penetrating = true;
+            } else if tok == "--include-floor" || tok == "include_floor=1" {
+                include_floor = true;
             }
         }
+        let rig_prefix = rig_filter.as_deref().map(|r| format!("{}:", r));
         let built = self.build_all_meshes_at(t);
-        let mut items: Vec<(&str, Vec3, Vec3)> = Vec::new();
+        let mut items: Vec<(&str, Vec3, Vec3, bool)> = Vec::new();
         for (o, m, wm) in &built {
-            if o.is_ref || m.positions.is_empty() {
+            if o.is_ref || !o.visible || m.positions.is_empty() {
                 continue;
             }
+            if let Some(ref rp) = rig_prefix {
+                let on_rig = o.rig_attach.as_deref().map(|ra| ra.starts_with(rp.as_str())).unwrap_or(false);
+                if !on_rig {
+                    continue;
+                }
+            }
             let (mn, mx) = world_mesh_aabb(m, *wm);
-            items.push((o.id.as_str(), mn, mx));
+            // Skip collapsed zero-scale hidden VFX placeholders
+            if (mx - mn).len_sq() < 1e-8 {
+                continue;
+            }
+            let is_floor_slab = matches!(o.kind.as_str(), "plane" | "floor" | "terrain")
+                || (mn.y <= 0.01 && mx.y <= 0.035 && (mx.x - mn.x).max(mx.z - mn.z) > 0.25);
+            items.push((o.id.as_str(), mn, mx, is_floor_slab));
         }
 
         let mut floor_contacts = Vec::new();
-        for &(id, mn, _) in &items {
-            if filter != "all" && filter != "*" && id != filter {
+        for &(id, mn, _, is_floor_slab) in &items {
+            if !include_floor && is_floor_slab {
+                continue;
+            }
+            if filter != "all" && filter != "*" && !super::cmds_ai::matches_wildcard(id, filter) {
                 continue;
             }
             if mn.y <= eps {
@@ -307,39 +413,61 @@ impl SceneEngine {
         }
 
         let mut pair_contacts = Vec::new();
+        let mut total_pairs = 0usize;
+        let mut penetrating_count = 0usize;
         for i in 0..items.len() {
             for j in (i + 1)..items.len() {
-                let (id_a, a_min, a_max) = items[i];
-                let (id_b, b_min, b_max) = items[j];
-                if filter != "all" && filter != "*" && id_a != filter && id_b != filter {
+                let (id_a, a_min, a_max, fl_a) = items[i];
+                let (id_b, b_min, b_max, fl_b) = items[j];
+                if !include_floor && fl_a && fl_b {
+                    continue;
+                }
+                if filter != "all" && filter != "*"
+                    && !super::cmds_ai::matches_wildcard(id_a, filter)
+                    && !super::cmds_ai::matches_wildcard(id_b, filter)
+                {
                     continue;
                 }
                 let (gap, sep) = aabb_signed_gap(a_min, a_max, b_min, b_max);
                 if gap <= eps {
-                    pair_contacts.push(json!({
-                        "a": id_a,
-                        "b": id_b,
-                        "gap": round3(gap),
-                        "penetrating": gap < -0.002,
-                        "separation_vec_a": arr3(sep)
-                    }));
+                    let pen = gap < -0.002;
+                    if pen {
+                        penetrating_count += 1;
+                    }
+                    if only_penetrating && !pen {
+                        continue;
+                    }
+                    total_pairs += 1;
+                    if pair_contacts.len() < limit {
+                        pair_contacts.push(json!({
+                            "a": id_a,
+                            "b": id_b,
+                            "gap": round3(gap),
+                            "penetrating": pen,
+                            "separation_vec_a": arr3(sep)
+                        }));
+                    }
                 }
             }
         }
 
+        let total_floor = floor_contacts.len();
+        floor_contacts.truncate(limit);
+
         Ok(json!({
             "time": round3(t),
             "eps": round3(eps),
+            "total_floor_contacts": total_floor,
+            "total_pair_contacts": total_pairs,
+            "penetrating_count": penetrating_count,
+            "truncated": total_pairs > pair_contacts.len() || total_floor > floor_contacts.len(),
             "floor_contacts": floor_contacts,
             "pair_contacts": pair_contacts
         }))
     }
 
     fn query_bones(&self, args: &[String], t: f32) -> Result<Value, String> {
-        let rig_id = args
-            .first()
-            .filter(|s| !s.contains('='))
-            .map(|s| s.as_str())
+        let rig_id = first_positional_arg(args)
             .or_else(|| self.state.rigs.keys().next().map(|s| s.as_str()))
             .ok_or("query bones: no rig in scene")?;
         let rig = self
@@ -347,8 +475,16 @@ impl SceneEngine {
             .rigs
             .get(rig_id)
             .ok_or_else(|| format!("query bones: rig '{}' not found", rig_id))?;
-        let clip = self.active_clip();
-        let (world_pose, _, _) = rig.compute_pose_matrices(clip, t);
+        let has_springs = self.state.rigs.values().any(|r| !r.springs.is_empty());
+        let nla_clip = self.synthesize_nla_clip_at(t, has_springs);
+        let clip = nla_clip.as_ref().or_else(|| self.active_clip());
+        let obj_map: std::collections::HashMap<&str, &super::SceneObject> =
+            self.state.objects.iter().map(|o| (o.id.as_str(), o)).collect();
+        let (rig_world_poses, _) = self.solve_all_rigs_at(t, clip, &obj_map);
+        let world_pose = rig_world_poses
+            .get(rig_id)
+            .cloned()
+            .unwrap_or_else(|| rig.compute_pose_matrices(clip, t).0);
 
         let mut bones_json = Vec::with_capacity(rig.bones.len());
         let mut min_foot_y = f32::INFINITY;
@@ -393,21 +529,79 @@ impl SceneEngine {
         }))
     }
 
+    /// Animated world-space object transform, bounds, floor clearance (`min_y`), basis axes & optional local point probe.
+    /// Usage: `query obj <id|pat|all> [t=0.6] [local=0,1.2,0]`
+    fn query_obj(&self, args: &[String], t: f32) -> Result<Value, String> {
+        let filter = first_positional_arg(args).unwrap_or("all");
+        let local_probe: Option<Vec3> = args
+            .iter()
+            .find_map(|tok| tok.strip_prefix("local=").or_else(|| tok.strip_prefix("pt=")))
+            .map(|v| Vec3::from_arr(parse_vec3(v)));
+        let built = self.build_all_meshes_at(t);
+        let mut items = Vec::new();
+        for (o, m, wm) in built {
+            if o.is_ref {
+                continue;
+            }
+            if filter != "all" && filter != "*" && !super::cmds_ai::matches_wildcard(&o.id, filter) {
+                continue;
+            }
+            let origin = wm.transform_point(Vec3::ZERO);
+            let right = (wm.transform_point(Vec3::new(1.0, 0.0, 0.0)) - origin).norm();
+            let up = (wm.transform_point(Vec3::new(0.0, 1.0, 0.0)) - origin).norm();
+            let fwd = (wm.transform_point(Vec3::new(0.0, 0.0, 1.0)) - origin).norm();
+            let (mn, mx) = if m.positions.is_empty() {
+                (origin, origin)
+            } else {
+                world_mesh_aabb(&m, wm)
+            };
+            let mut entry = json!({
+                "id": o.id,
+                "pos": arr3(origin),
+                "bounds": [arr3(mn), arr3(mx)],
+                "size": arr3(mx - mn),
+                "min_y": round3(mn.y),
+                "max_y": round3(mx.y),
+                "axes": { "right": arr3(right), "up": arr3(up), "fwd": arr3(fwd) }
+            });
+            if let Some(lp) = local_probe {
+                entry["local_world_point"] = json!(arr3(wm.transform_point(lp)));
+            }
+            items.push(entry);
+        }
+        if items.is_empty() && filter != "all" && filter != "*" {
+            return Err(format!("query obj: '{}' matched 0 visible objects at t={:.2}", filter, t));
+        }
+        Ok(json!({
+            "time": round3(t),
+            "count": items.len(),
+            "objects": items
+        }))
+    }
+
     fn query_stats(&self, args: &[String], t: f32) -> Result<Value, String> {
+        let summary_only = args.iter().any(|a| {
+            matches!(a.to_ascii_lowercase().as_str(), "--summary" | "-s" | "summary" | "summary=1" | "summary=true")
+        });
         let filter = args
-            .first()
-            .filter(|s| !s.contains('='))
-            .map(|s| s.as_str())
+            .iter()
+            .find_map(|a| a.strip_prefix("--filter=").or_else(|| a.strip_prefix("filter=")))
+            .or_else(|| first_positional_arg(args))
             .unwrap_or("all");
         let built = self.build_all_meshes_at(t);
         let mut list = Vec::new();
         let mut total_verts = 0usize;
         let mut total_tris = 0usize;
+        let mut open_count = 0usize;
+        let mut deg_uv_count = 0usize;
+        let mut scene_min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut scene_max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let mut by_tris: Vec<(usize, String, String)> = Vec::new();
         for (o, m, wm) in built {
             if o.is_ref {
                 continue;
             }
-            if filter != "all" && filter != "*" && o.id != filter {
+            if filter != "all" && filter != "*" && !super::cmds_ai::matches_wildcard(&o.id, filter) {
                 continue;
             }
             let verts = m.positions.len();
@@ -415,22 +609,56 @@ impl SceneEngine {
             total_verts += verts;
             total_tris += tris;
             let (mn, mx) = world_mesh_aabb(&m, wm);
-            let sw_count = self.state.space_switches.iter().filter(|s| s.obj_id == o.id).count();
-            let drv_count = self.state.drivers.iter().filter(|d| d.obj_id == o.id).count();
-            list.push(json!({
-                "id": o.id,
-                "kind": o.kind,
-                "verts": verts,
-                "tris": tris,
-                "aabb_min": arr3(mn),
-                "aabb_max": arr3(mx),
-                "size": arr3(mx - mn),
-                "closed": is_mostly_closed(&m),
-                "signed_volume": round3(signed_volume(&m)),
-                "degenerate_uvs": has_degenerate_uvs(&m),
-                "morphs": o.morphs.len(),
-                "drivers": drv_count,
-                "space_switches": sw_count
+            if !m.positions.is_empty() {
+                scene_min = scene_min.min(mn);
+                scene_max = scene_max.max(mx);
+            }
+            let closed = if tris == 0 { true } else { is_mostly_closed(&m) };
+            let deg_uv = if tris == 0 { false } else { has_degenerate_uvs(&m) };
+            if !closed && tris > 0 { open_count += 1; }
+            if deg_uv && tris > 0 { deg_uv_count += 1; }
+            by_tris.push((tris, o.id.clone(), o.kind.clone()));
+            if !summary_only {
+                let sw_count = self.state.space_switches.iter().filter(|s| s.obj_id == o.id).count();
+                let drv_count = self.state.drivers.iter().filter(|d| d.obj_id == o.id).count();
+                list.push(json!({
+                    "id": o.id,
+                    "kind": o.kind,
+                    "verts": verts,
+                    "tris": tris,
+                    "aabb_min": arr3(mn),
+                    "aabb_max": arr3(mx),
+                    "size": arr3(mx - mn),
+                    "closed": closed,
+                    "signed_volume": round3(signed_volume(&m)),
+                    "degenerate_uvs": deg_uv,
+                    "morphs": o.morphs.len(),
+                    "drivers": drv_count,
+                    "space_switches": sw_count
+                }));
+            }
+        }
+        if summary_only {
+            by_tris.sort_by(|a, b| b.0.cmp(&a.0));
+            let top: Vec<Value> = by_tris
+                .iter()
+                .take(10)
+                .map(|(tr, id, kind)| json!({ "id": id, "kind": kind, "tris": tr }))
+                .collect();
+            let bounds_valid = scene_min.x.is_finite();
+            return Ok(json!({
+                "time": round3(t),
+                "total_objects": by_tris.len(),
+                "total_verts": total_verts,
+                "total_tris": total_tris,
+                "open_meshes": open_count,
+                "degenerate_uv_meshes": deg_uv_count,
+                "rigs": self.state.rigs.len(),
+                "clips": self.state.clips.len(),
+                "scene_aabb_min": if bounds_valid { json!(arr3(scene_min)) } else { Value::Null },
+                "scene_aabb_max": if bounds_valid { json!(arr3(scene_max)) } else { Value::Null },
+                "scene_size": if bounds_valid { json!(arr3(scene_max - scene_min)) } else { Value::Null },
+                "top_objects": top
             }));
         }
         Ok(json!({
@@ -442,10 +670,25 @@ impl SceneEngine {
         }))
     }
 
-    /// Dry-run DSL validator: executes DSL on an isolated snapshot and returns structured errors/stats.
+    /// Dry-run DSL validator: executes DSL on an isolated snapshot and returns structured errors, warnings & stats.
     pub fn lint_dsl_json(&self, dsl: &str) -> Value {
         let mut dry = self.snapshot_for_read();
         let rep = dry.exec(dsl);
+        let mut warnings: Vec<String> = Vec::new();
+        for o in &dry.state.objects {
+            if o.is_ref {
+                continue;
+            }
+            if o.id.contains(',')
+                || o.id.contains(';')
+                || o.id.chars().next().map(|c| c.is_ascii_digit() || c == '-' || c == '.').unwrap_or(false)
+            {
+                warnings.push(format!(
+                    "suspicious object ID '{}' (kind '{}') — syntax is `<prim> <id> [params]`, check if <id> and <params> were swapped",
+                    o.id, o.kind
+                ));
+            }
+        }
         let total_tris: usize = dry
             .state
             .objects
@@ -457,6 +700,7 @@ impl SceneEngine {
             "ok": rep.ok,
             "executed": rep.executed,
             "errors": rep.errors,
+            "warnings": warnings,
             "objects": dry.state.objects.len(),
             "rigs": dry.state.rigs.len(),
             "clips": dry.state.clips.len(),

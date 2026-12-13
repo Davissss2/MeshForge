@@ -56,6 +56,7 @@ impl SceneEngine {
         let mut tangents: Option<[f32; 4]> = None;
         let mut clip_name = self.state.timeline.active_clip.clone();
         let mut assignments: Vec<(String, String, [f32; 3])> = Vec::new();
+        let mut ik_requests: Vec<(String, [f32; 3], Option<[f32; 3]>)> = Vec::new();
         let mut events: Vec<(String, String)> = Vec::new();
 
         for tok in args.get(2..).unwrap_or(&[]) {
@@ -97,13 +98,16 @@ impl SceneEngine {
                 _ => {}
             }
 
-            // Support `bone.p=...`, `bone.r=...`, `bone.s=...`, OR `bone=p:...|r:...|s:...`, OR `bone=rx,ry,rz`
+            // Support `bone.p=...`, `bone.r=...`, `bone.s=...`, `bone.ik=@x,y,z`,
+            // OR `bone=@x,y,z[|pole:px,py,pz][|r:rx,ry,rz]`, OR `bone=ik:x,y,z[|pole:...]`, OR `bone=p:...|r:...|s:...`, OR `bone=rx,ry,rz`
             let (raw_bone, explicit_prop) = if let Some(b) = lhs.strip_suffix(".p").or_else(|| lhs.strip_suffix(".pos")) {
                 (b, Some("pos"))
             } else if let Some(b) = lhs.strip_suffix(".r").or_else(|| lhs.strip_suffix(".rot")) {
                 (b, Some("rot"))
             } else if let Some(b) = lhs.strip_suffix(".s").or_else(|| lhs.strip_suffix(".scale")) {
                 (b, Some("scale"))
+            } else if let Some(b) = lhs.strip_suffix(".ik") {
+                (b, Some("ik"))
             } else {
                 (lhs, None)
             };
@@ -113,13 +117,41 @@ impl SceneEngine {
                 .ok_or_else(|| format!("bone '{}' not found on rig '{}'", raw_bone, rig_id))?;
             let target = format!("{}:{}", rig_id, resolved);
 
-            if let Some(prop) = explicit_prop {
-                let val = if prop == "scale" { parse_scale3(rhs) } else { parse_vec3(rhs) };
-                assignments.push((target, prop.to_string(), val));
-            } else if rhs.contains('|') || rhs.starts_with("p:") || rhs.starts_with("r:") || rhs.starts_with("s:") {
+            if explicit_prop == Some("ik") {
+                let mut ik_tgt: Option<[f32; 3]> = None;
+                let mut pole: Option<[f32; 3]> = None;
                 for seg in rhs.split('|') {
                     let s = seg.trim();
-                    if let Some(v) = s.strip_prefix("p:").or_else(|| s.strip_prefix("pos:")) {
+                    if let Some(v) = s.strip_prefix("pole:").or_else(|| s.strip_prefix("p:")) {
+                        pole = Some(self.resolve_pos_expr(v.trim_start_matches('@')));
+                    } else if !s.is_empty() {
+                        ik_tgt = Some(self.resolve_pos_expr(s.trim_start_matches("ik:").trim_start_matches('@')));
+                    }
+                }
+                if let Some(pt) = ik_tgt {
+                    ik_requests.push((resolved, pt, pole));
+                }
+            } else if let Some(prop) = explicit_prop {
+                let val = if prop == "scale" { parse_scale3(rhs) } else { parse_vec3(rhs) };
+                assignments.push((target, prop.to_string(), val));
+            } else if rhs.contains('|')
+                || rhs.starts_with("p:")
+                || rhs.starts_with("r:")
+                || rhs.starts_with("s:")
+                || rhs.starts_with("ik:")
+                || rhs.starts_with('@')
+            {
+                let mut ik_tgt: Option<[f32; 3]> = None;
+                let mut ik_pole: Option<[f32; 3]> = None;
+                for seg in rhs.split('|') {
+                    let s = seg.trim();
+                    if let Some(v) = s.strip_prefix("ik:") {
+                        ik_tgt = Some(self.resolve_pos_expr(v.trim_start_matches('@')));
+                    } else if let Some(v) = s.strip_prefix('@') {
+                        ik_tgt = Some(self.resolve_pos_expr(v));
+                    } else if let Some(v) = s.strip_prefix("pole:") {
+                        ik_pole = Some(self.resolve_pos_expr(v.trim_start_matches('@')));
+                    } else if let Some(v) = s.strip_prefix("p:").or_else(|| s.strip_prefix("pos:")) {
                         assignments.push((target.clone(), "pos".into(), parse_vec3(v)));
                     } else if let Some(v) = s.strip_prefix("r:").or_else(|| s.strip_prefix("rot:")) {
                         assignments.push((target.clone(), "rot".into(), parse_vec3(v)));
@@ -129,8 +161,62 @@ impl SceneEngine {
                         assignments.push((target.clone(), "rot".into(), parse_vec3(s)));
                     }
                 }
+                if let Some(pt) = ik_tgt {
+                    ik_requests.push((resolved, pt, ik_pole));
+                }
             } else {
                 assignments.push((target, "rot".into(), parse_vec3(rhs)));
+            }
+        }
+
+        // Solve any inline world-space 2-bone IK targets (`hand_r=@x,y,z|pole:px,py,pz`) on top of the posed FK torso!
+        if !ik_requests.is_empty() {
+            let mut temp_rig = self.state.rigs.get(rig_id).unwrap().clone();
+            // Seed with existing clip pose at `t` so unspecified parent bones (hips/chest) match this timestamp
+            if let Some(existing_clip) = self.state.clips.get(&clip_name) {
+                let eval_t = existing_clip.remap_time(t);
+                for b in &mut temp_rig.bones {
+                    if let Some(tr) = existing_clip.find_bone_track(rig_id, &b.name, "rot") {
+                        b.rot = crate::math::quat_to_euler_deg(tr.sample_quat(eval_t));
+                    }
+                    if let Some(tr) = existing_clip.find_bone_track(rig_id, &b.name, "pos") {
+                        b.pos_offset = tr.sample(eval_t);
+                    }
+                    if let Some(tr) = existing_clip.find_bone_track(rig_id, &b.name, "scale") {
+                        b.scale = tr.sample(eval_t);
+                    }
+                }
+            }
+            // Apply current kf line's FK overrides first so shoulder/hip world positions are exact
+            let prefix = format!("{}:", rig_id);
+            for (tgt, prop, val) in &assignments {
+                if let Some(bn) = tgt.strip_prefix(&prefix) {
+                    if let Some(bi) = temp_rig.bone_index(bn) {
+                        match prop.as_str() {
+                            "rot" => temp_rig.bones[bi].rot = *val,
+                            "pos" => temp_rig.bones[bi].pos_offset = *val,
+                            "scale" => temp_rig.bones[bi].scale = *val,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            for (end_bone, ik_pt, pole_opt) in ik_requests {
+                crate::rig::solve_two_bone_ik_pole(&mut temp_rig, &end_bone, ik_pt, pole_opt)?;
+                if let Some(end_idx) = temp_rig.bone_index(&end_bone) {
+                    if let Some(mid_name) = temp_rig.bones[end_idx].parent.clone() {
+                        if let Some(mid_idx) = temp_rig.bone_index(&mid_name) {
+                            let mid_rot = temp_rig.bones[mid_idx].rot;
+                            if let Some(gp_name) = temp_rig.bones[mid_idx].parent.clone() {
+                                if let Some(gp_idx) = temp_rig.bone_index(&gp_name) {
+                                    let gp_rot = temp_rig.bones[gp_idx].rot;
+                                    assignments.push((format!("{}:{}", rig_id, gp_name), "rot".into(), gp_rot));
+                                }
+                            }
+                            assignments.push((format!("{}:{}", rig_id, mid_name), "rot".into(), mid_rot));
+                        }
+                    }
+                }
             }
         }
 

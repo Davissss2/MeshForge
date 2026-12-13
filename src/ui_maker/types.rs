@@ -513,6 +513,18 @@ pub struct UiLayer {
     pub font_px: f32, // >0 overrides discrete font_scale (1..6) with exact pixel size
     #[serde(default)]
     pub path_data: String, // SVG path commands ("M ... L ... Q ... C ... Z") for vector `path` widgets
+    #[serde(default)]
+    pub glow: String, // optional outer bloom/neon aura hex color ("#a855f7")
+    #[serde(default)]
+    pub glow_r: u32, // outer glow radius in px (0 => default 14px when glow != "")
+    #[serde(default)]
+    pub glow_op: f32, // outer glow opacity 0..1 (<=0 => default 0.55)
+    #[serde(default)]
+    pub rot_deg: f32, // clockwise rotation in degrees (maps 1:1 to Roblox GuiObject.Rotation)
+    #[serde(default)]
+    pub stroke_none: bool, // true when `stroke=0` explicitly disables border rendering
+    #[serde(default)]
+    pub role: String, // "" | "backdrop" | "fx" | "glow" | "chrome" (semantic hint for audit & auto-parenting)
 }
 
 impl UiLayer {
@@ -574,6 +586,12 @@ impl UiLayer {
             clip_children: false,
             font_px: 0.0,
             path_data: String::new(),
+            glow: String::new(),
+            glow_r: 0,
+            glow_op: 0.0,
+            rot_deg: 0.0,
+            stroke_none: false,
+            role: String::new(),
         }
     }
 

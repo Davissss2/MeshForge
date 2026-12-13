@@ -57,9 +57,9 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 /// Sharp angular sculpted anime head (crisp jawline, pointed chin, flat-front plane, ORTHOGRAPHIC front UVs).
 /// DSL: `anime_head <id> [r=0.35 h=0.45 jaw=0.52 seg=36 rings=24]`
 pub fn make_anime_head(params: &[String]) -> Mesh {
-    let rx = param_f(params, &["r", "rx", "rad", "w"], 0.35).clamp(0.1, 10.0);
-    let ry = param_f(params, &["h", "ry"], rx * 1.26).clamp(0.1, 12.0);
-    let rz = param_f(params, &["d", "rz"], rx * 1.02).clamp(0.1, 10.0);
+    let rx = param_f(params, &["r", "rx", "rad", "w", "size"], 0.35).clamp(0.04, 10.0);
+    let ry = param_f(params, &["h", "ry"], rx * 1.26).clamp(0.04, 12.0);
+    let rz = param_f(params, &["d", "rz"], rx * 1.02).clamp(0.04, 10.0);
     let jaw_taper = param_f(params, &["jaw", "chin"], 0.50).clamp(0.35, 0.90);
     let seg = param_f(params, &["seg", "segs"], 36.0).round().clamp(16.0, 48.0) as usize;
     let rings = param_f(params, &["rings"], 24.0).round().clamp(12.0, 32.0) as usize;

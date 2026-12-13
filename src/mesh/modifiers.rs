@@ -150,6 +150,10 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                 let spp = (arg_f(1, 24.0).round() as u32).clamp(8, 64);
                 super::bvh_bake::bake_bvh_vertex_ao(mesh, strength, spp);
             }
+            "coat" | "groom" | "surface_scatter" => {
+                let cp = super::organic_coat::parse_coat_params(&args);
+                super::organic_coat::apply_surface_coat(mesh, &cp);
+            }
             "fur_coat" | "fur" => {
                 let cnt = arg_f(0, 900.0).round() as u32;
                 let len = arg_f(1, 0.14);
@@ -419,6 +423,75 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                 let top = args.get(1).copied().unwrap_or("#dceeff");
                 let axis = args.get(2).copied().unwrap_or("y");
                 super::vcolor::bake_vertex_gradient(mesh, bot, top, axis);
+            }
+            "wrap_cyl" | "cyl_wrap" | "bend_cyl" => {
+                let rad = arg_f(0, 1.0).max(0.02);
+                let axis = args.get(1).copied().unwrap_or("y").to_ascii_lowercase();
+                let scale = arg_f(2, 1.0);
+                // Ensure sufficient tessellation along wrap axis for smooth curvature
+                let (bmin, bmax) = mesh.bounds();
+                let span_x = (bmax.x - bmin.x).max(0.01);
+                if mesh.indices.len() < 6000 && span_x > rad * 0.35 {
+                    let sub_passes = if span_x > rad * 1.5 { 2 } else { 1 };
+                    for _ in 0..sub_passes {
+                        if mesh.indices.len() < 12000 {
+                            mesh.subdivide_smooth_ex(0.0, false);
+                        }
+                    }
+                }
+                for p in &mut mesh.positions {
+                    match axis.as_str() {
+                        "x" => {
+                            let th = (p[2] / rad) * scale;
+                            let r = (rad + p[1]).max(0.005);
+                            let (s, c) = th.sin_cos();
+                            *p = [p[0], r * c, r * s];
+                        }
+                        "z" => {
+                            let th = (p[0] / rad) * scale;
+                            let r = (rad + p[1]).max(0.005);
+                            let (s, c) = th.sin_cos();
+                            *p = [r * s, r * c, p[2]];
+                        }
+                        _ => {
+                            let th = (p[0] / rad) * scale;
+                            let r = (rad + p[2]).max(0.005);
+                            let (s, c) = th.sin_cos();
+                            *p = [r * s, p[1], r * c];
+                        }
+                    }
+                }
+                super::bevel::compute_weighted_normals(mesh, 40.0);
+            }
+            "chip" | "chisel" | "weather" => {
+                let amt = arg_f(0, 0.018);
+                let freq = arg_f(1, 14.0).max(0.5);
+                let seed = arg_f(2, 7.0).round() as i32;
+                let (bmin, bmax) = mesh.bounds();
+                let center = (bmin + bmax) * 0.5;
+                let half = ((bmax - bmin) * 0.5).max(Vec3::new(0.02, 0.02, 0.02));
+                if mesh.normals.len() != mesh.positions.len() {
+                    mesh.compute_smooth_normals();
+                }
+                for i in 0..mesh.positions.len() {
+                    let p = Vec3::from_arr(mesh.positions[i]);
+                    let n = Vec3::from_arr(mesh.normals[i]);
+                    let rel = Vec3::new(
+                        ((p.x - center.x) / half.x).abs().clamp(0.0, 1.0),
+                        ((p.y - center.y) / half.y).abs().clamp(0.0, 1.0),
+                        ((p.z - center.z) / half.z).abs().clamp(0.0, 1.0),
+                    );
+                    // Stronger chipping near exposed corners & beveled edges
+                    let edge_bias = 0.35 + 0.65 * ((rel.x * rel.y).max(rel.y * rel.z).max(rel.x * rel.z)).powi(2);
+                    let f1 = fbm3(p.x * freq, p.y * freq, p.z * freq, seed);
+                    let f2 = fbm3(p.x * freq * 2.3 + 5.1, p.y * freq * 2.3 - 3.7, p.z * freq * 2.3 + 1.9, seed + 13);
+                    // Sharp ridged fracture crevices + flat chiseled facets
+                    let crack = (1.0 - (f2 * 2.0 - 1.0).abs()).powi(3);
+                    let chip_in = (f1 - 0.52).min(0.0) * 1.8 - crack * 0.55;
+                    let delta = n * (chip_in * amt * edge_bias);
+                    mesh.positions[i] = (p + delta).to_arr();
+                }
+                super::bevel::compute_weighted_normals(mesh, 36.0);
             }
             _ => {}
         }

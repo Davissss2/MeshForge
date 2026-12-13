@@ -993,7 +993,7 @@ fn parse_svg_path_edges(d: &str) -> Vec<(f32, f32, f32, f32)> {
     edges
 }
 
-/// Renders an SVG vector path (`M/L/H/V/Q/C/Z`) with 4x4 supersampled AA fill gradient + optional outline onto `canvas`.
+/// Renders an SVG vector path (`M/L/H/V/Q/C/Z`) with 4x4 supersampled AA fill gradient, optional outer glow & outline.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_vector_path(
     canvas: &mut Canvas,
@@ -1004,35 +1004,74 @@ pub(super) fn draw_vector_path(
     d: &str,
     fill_top: [u8; 3],
     fill_bot: [u8; 3],
+    grad_angle: f32,
     stroke_col: Option<[u8; 3]>,
     stroke_px: f32,
+    glow_col: Option<[u8; 3]>,
+    glow_r: f32,
+    glow_op: f32,
     opacity: f32,
 ) {
     let edges = parse_svg_path_edges(d);
-    let pad = if stroke_col.is_some() && stroke_px > 0.5 {
-        stroke_px.ceil() as i32 + 1
-    } else {
-        1
-    };
+    let st_pad = if stroke_col.is_some() && stroke_px > 0.5 { stroke_px.ceil() as i32 + 1 } else { 1 };
+    let gl_pad = if glow_col.is_some() && glow_r > 1.0 { (glow_r.ceil() as i32).min(36) + 2 } else { 0 };
+    let pad = st_pad.max(gl_pad);
     let Some((gx0, gy0, bw, bh, cov)) = rasterize_edges_aa(&edges, pad) else {
         return;
     };
     let halo = stroke_col
         .filter(|_| stroke_px > 0.5)
         .map(|_| dilate_halo_separable(&cov, bw, bh, stroke_px));
+    // Soft separable 2-pass box blur of coverage mask for arbitrary vector path outer glow
+    let glow_mask = glow_col.filter(|_| glow_r > 1.0 && glow_op > 0.005).map(|_| {
+        let r = (glow_r.round() as usize).clamp(2, 32);
+        let mut buf: Vec<f32> = cov.iter().map(|&v| v as f32 / 255.0).collect();
+        let mut tmp = vec![0.0f32; bw * bh];
+        for _ in 0..2 {
+            for y in 0..bh {
+                let row = y * bw;
+                let mut sum = 0.0f32;
+                let mut cnt = 0usize;
+                for k in 0..=r.min(bw - 1) { sum += buf[row + k]; cnt += 1; }
+                for x in 0..bw {
+                    tmp[row + x] = sum / cnt.max(1) as f32;
+                    if x + r + 1 < bw { sum += buf[row + x + r + 1]; cnt += 1; }
+                    if x >= r { sum -= buf[row + x - r]; cnt -= 1; }
+                }
+            }
+            for x in 0..bw {
+                let mut sum = 0.0f32;
+                let mut cnt = 0usize;
+                for k in 0..=r.min(bh - 1) { sum += tmp[k * bw + x]; cnt += 1; }
+                for y in 0..bh {
+                    buf[y * bw + x] = sum / cnt.max(1) as f32;
+                    if y + r + 1 < bh { sum += tmp[(y + r + 1) * bw + x]; cnt += 1; }
+                    if y >= r { sum -= tmp[(y - r) * bw + x]; cnt -= 1; }
+                }
+            }
+        }
+        buf
+    });
+
     let op = opacity.clamp(0.0, 1.0);
-    let h_denom = rh.max(bh as i32).max(1) as f32;
-    let _ = rw;
+    let inner_w = (bw as i32 - pad * 2).max(1) as f32;
+    let inner_h = (bh as i32 - pad * 2).max(1) as f32;
+    let _ = (rw, rh);
 
     for by in 0..bh {
         let ly = gy0 + by as i32;
         let py = y0 + ly;
-        let ty = (ly as f32 / h_denom).clamp(0.0, 1.0);
-        let fill = super::fx::lerp_rgb(fill_top, fill_bot, ty);
+        let ty = ((by as i32 - pad) as f32 / inner_h).clamp(0.0, 1.0);
         let row = by * bw;
         for bx in 0..bw {
             let idx = row + bx;
             let px = x0 + gx0 + bx as i32;
+            if let (Some(gc), Some(ref gm)) = (glow_col, &glow_mask) {
+                let g = gm[idx];
+                if g > 0.01 {
+                    canvas.blend_add_soft(px, py, gc, (g * glow_op * op).min(1.0));
+                }
+            }
             if let (Some(sc), Some(ref hl)) = (stroke_col, &halo) {
                 let h_u8 = hl[idx];
                 if h_u8 > 5 {
@@ -1041,6 +1080,8 @@ pub(super) fn draw_vector_path(
             }
             let c_u8 = cov[idx];
             if c_u8 > 5 {
+                let tx = ((bx as i32 - pad) as f32 / inner_w).clamp(0.0, 1.0);
+                let fill = super::fx::sample_gradient(fill_top, fill_bot, tx, ty, grad_angle);
                 canvas.blend(px, py, fill, (c_u8 as f32 / 255.0) * op);
             }
         }
@@ -1059,6 +1100,7 @@ fn candidate_paths_for_style(style: &str) -> Vec<PathBuf> {
         "montserrat" => &["Montserrat-ExtraBold.ttf", "Montserrat-Black.ttf", "Montserrat-Bold.ttf", "ariblk.ttf", "seguibl.ttf", "arialbd.ttf", "segoeuib.ttf", "LiberationSans-Bold.ttf", "Ubuntu-B.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
         "fredoka" | "comic" => &["Fredoka-Bold.ttf", "FredokaOne-Regular.ttf", "comicbd.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "LiberationSans-Bold.ttf", "Ubuntu-B.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
         "buildersans" => &["BuilderSans-ExtraBold.ttf", "seguibl.ttf", "segoeuib.ttf", "arialbd.ttf", "LiberationSans-Bold.ttf", "Ubuntu-B.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
+        "serif" | "fantasy" | "palatino" | "georgia" | "cinzel" => &["Cinzel-Bold.ttf", "palab.ttf", "georgiab.ttf", "timesbd.ttf", "constanb.ttf", "LiberationSerif-Bold.ttf", "NotoSerif-Bold.ttf", "DejaVuSerif-Bold.ttf", "Georgia Bold.ttf"],
         _ => &["Nunito-ExtraBold.ttf", "Montserrat-ExtraBold.ttf", "Fredoka-Bold.ttf", "seguibl.ttf", "ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "trebucbd.ttf", "LiberationSans-Bold.ttf", "Ubuntu-B.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
     };
     let mut dirs: Vec<PathBuf> = vec![
@@ -1107,7 +1149,7 @@ pub(super) fn resolve_ttf_font(style: &str) -> Option<Arc<TtfFont>> {
         }
     }
     if let Ok(mut g) = font_cache().lock() {
-        if g.len() >= 3 {
+        if g.len() >= 16 {
             g.clear();
         }
         g.insert(key.to_string(), loaded.clone());

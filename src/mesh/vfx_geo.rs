@@ -350,7 +350,24 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
             m.make_flat();
             m
         }
-        "torus" | "donut" => make_torus(param_f(params, 0, 0.6), param_f(params, 1, 0.2), param_u(params, 2, 14, 6, 32), param_u(params, 3, 28, 8, 48)),
+        "torus" | "donut" => {
+            let mut major = param_f(params, 0, 0.6);
+            let mut minor = param_f(params, 1, 0.2);
+            let mut tube_seg = param_u(params, 2, 14, 6, 32);
+            let mut ring_seg = param_u(params, 3, 28, 8, 96);
+            for p in params {
+                if let Some((k, v)) = p.split_once('=') {
+                    match k {
+                        "R" | "major" | "rad" | "radius" => if let Ok(x) = v.parse::<f32>() { major = x.max(0.02); },
+                        "r" | "minor" | "tube_r" => if let Ok(x) = v.parse::<f32>() { minor = x.max(0.002); },
+                        "seg" | "segs" | "ring_seg" | "major_seg" => if let Ok(x) = v.parse::<u32>() { ring_seg = x.clamp(8, 96); },
+                        "tube" | "tube_seg" | "minor_seg" => if let Ok(x) = v.parse::<u32>() { tube_seg = x.clamp(6, 32); },
+                        _ => {}
+                    }
+                }
+            }
+            make_torus(major, minor, tube_seg, ring_seg)
+        }
         "knot" => make_torus_knot(param_f(params, 0, 0.6), param_f(params, 1, 0.16), param_f(params, 2, 2.0), param_f(params, 3, 3.0)),
         "plane" | "floor" => {
             let w = param_f(params, 0, 4.0);
@@ -386,12 +403,24 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
                 make_extrude(&outer, depth)
             }
         }
-        "pipe" => super::cad_prims::make_pipe(
-            param_f(params, 0, 0.5),
-            param_f(params, 1, 0.35),
-            param_f(params, 2, 1.0),
-            param_u(params, 3, 32, 6, 128),
-        ),
+        "pipe" => {
+            let kv = |keys: &[&str], pos_idx: usize, def: f32| -> f32 {
+                for tok in params {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        let kl = k.to_ascii_lowercase();
+                        if keys.iter().any(|&w| kl == w) {
+                            if let Ok(x) = v.parse::<f32>() { return x; }
+                        }
+                    }
+                }
+                param_f(params, pos_idx, def)
+            };
+            let ro = kv(&["ro", "r_out", "outer", "r"], 0, 0.5);
+            let ri = kv(&["ri", "r_in", "inner"], 1, (ro * 0.7).max(0.005));
+            let h = kv(&["h", "height", "len"], 2, 1.0);
+            let seg = (kv(&["seg", "segs", "sides"], 3, 32.0).round() as u32).clamp(6, 128);
+            super::cad_prims::make_pipe(ro, ri, h, seg)
+        }
         "arc_tube" | "arctube" => super::cad_prims::make_arc_tube(
             param_f(params, 0, 0.4),
             param_f(params, 1, 0.4),
@@ -401,6 +430,8 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
             param_u(params, 5, 24, 6, 96),
             param_u(params, 6, 14, 6, 48),
         ),
+        "plate" | "curved_plate" | "shell_plate" => super::curved_prims::make_curved_plate(params),
+        "drape" | "cloth_panel" | "banner" => super::curved_prims::make_drape_cloth(params),
         "thread" | "screw" => super::cad_prims::make_thread(
             param_f(params, 0, 0.3),
             param_f(params, 1, 0.38),
@@ -425,18 +456,55 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
             param_f(params, 0, 8.0), param_f(params, 1, param_f(params, 0, 8.0)),
             param_f(params, 2, 1.2), param_f(params, 3, 0.45), param_u(params, 4, 32, 4, 64), param_f(params, 5, 1.0) as i32
         ),
-        "gear" => make_gear(param_u(params, 0, 12, 4, 48), param_f(params, 1, 0.8), param_f(params, 2, 0.25)),
+        "gear" => make_gear_from_params(params),
         "arch" => make_arch(param_f(params, 0, 2.0), param_f(params, 1, 2.4), param_f(params, 2, 0.5), param_f(params, 3, 0.35)),
         "stairs" => make_stairs(param_u(params, 0, 8, 2, 32), param_f(params, 1, 1.4), param_f(params, 2, 2.0), param_f(params, 3, 2.4)),
         "text" => make_text3d(params.first().map(|s| s.as_str()).unwrap_or("MESHFORGE"), param_f(params, 1, 0.25), param_f(params, 2, 1.0)),
         "vfx_quad" | "billboard" | "quad" => make_vfx_quad(param_f(params, 0, 1.6), param_f(params, 1, param_f(params, 0, 1.6))),
         "empty" | "pivot" | "group" => Mesh::new(),
-        "vfx_arc" | "slash" => make_vfx_arc(param_f(params, 0, 0.65), param_f(params, 1, 1.65), param_f(params, 2, 210.0), param_f(params, 3, 25.0), param_u(params, 4, 32, 8, 64)),
+        "vfx_arc" | "slash" => {
+            let pos: Vec<&String> = params.iter().filter(|p| !p.contains('=')).collect();
+            let mut inner_r = pos.first().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.65);
+            let mut outer_r = pos.get(1).and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.65);
+            let mut sweep = pos.get(2).and_then(|s| s.parse::<f32>().ok()).unwrap_or(210.0);
+            let mut twist = pos.get(3).and_then(|s| s.parse::<f32>().ok()).unwrap_or(25.0);
+            let mut seg = pos.get(4).and_then(|s| s.parse::<u32>().ok()).unwrap_or(32).clamp(8, 64);
+            let mut r_opt: Option<f32> = None;
+            let mut w_opt: Option<f32> = None;
+            let mut r0_set = false;
+            let mut r1_set = false;
+            for p in params {
+                if let Some((k, v)) = p.split_once('=') {
+                    match k.to_lowercase().as_str() {
+                        "r" | "rad" | "radius" => if let Ok(x) = v.parse::<f32>() { r_opt = Some(x.max(0.05)); },
+                        "r0" | "inner" | "inner_r" => if let Ok(x) = v.parse::<f32>() { inner_r = x.max(0.0); r0_set = true; },
+                        "r1" | "outer" | "outer_r" => if let Ok(x) = v.parse::<f32>() { outer_r = x.max(0.05); r1_set = true; },
+                        "w" | "width" => if let Ok(x) = v.parse::<f32>() { w_opt = Some(x.max(0.02)); },
+                        "sweep" | "arc" | "angle" => if let Ok(x) = v.parse::<f32>() { sweep = x.clamp(15.0, 355.0); },
+                        "twist" => if let Ok(x) = v.parse::<f32>() { twist = x; },
+                        "seg" | "segs" => if let Ok(x) = v.parse::<u32>() { seg = x.clamp(8, 64); },
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(r) = r_opt {
+                let w = w_opt.unwrap_or((r * 0.45).max(0.08));
+                if !r1_set { outer_r = r; }
+                if !r0_set { inner_r = (outer_r - w).max(0.02); }
+            } else if let Some(w) = w_opt {
+                if r0_set && !r1_set { outer_r = inner_r + w; }
+                else if !r0_set { inner_r = (outer_r - w).max(0.02); }
+            }
+            make_vfx_arc(inner_r, outer_r.max(inner_r + 0.02), sweep, twist, seg)
+        }
         "vfx_dome" | "dome" => make_vfx_dome(param_f(params, 0, 1.2), param_f(params, 1, param_f(params, 0, 1.2)), param_u(params, 2, 28, 12, 48), param_u(params, 3, 14, 6, 24)),
         "vfx_cone" | "beam" => make_vfx_cone(param_f(params, 0, 0.45), param_f(params, 1, 1.1), param_f(params, 2, 2.2), param_u(params, 3, 28, 12, 48)),
         "vfx_ring" | "disc" => make_vfx_ring(param_f(params, 0, 0.0), param_f(params, 1, 1.6), param_u(params, 2, 36, 12, 64)),
+        "vfx_sigil" | "sigil" | "magic_circle" => super::vfx_sigil::make_vfx_sigil(params),
         "vfx_sphere" | "vfx_shell" | "orb" => make_vfx_sphere(param_f(params, 0, 0.85), param_u(params, 1, 24, 12, 48), param_u(params, 2, 16, 8, 32)),
         "hair_lock" | "hair" | "hair_strand" => super::anime_geo::make_hair_lock(params),
+        "hair_crown" | "hair_cluster" => super::organic_sheets::make_hair_crown(params),
+        "membrane" | "wing_sheet" | "cape_sheet" => super::organic_sheets::make_membrane(params),
         "ribbon_curve" => super::anime_geo::make_ribbon_curve(params),
         "vfx_beam" => super::roblox_vfx_geo::make_vfx_beam(params, 0.0),
         "vfx_trail" => super::roblox_vfx_geo::make_vfx_trail_helix(params, 0.0),
@@ -451,8 +519,8 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "vfx_vox_spiral" => super::vfx_vox_geo::make_vfx_vox_spiral(params),
         "vfx_vox_plume" => super::vfx_vox_geo::make_vfx_vox_plume(params),
         "vfx_vox_debris" => super::vfx_vox_geo::make_vfx_vox_debris(params),
-        "vfx_black_flash" => super::vfx_black_flash::make_vfx_black_flash(params),
-        "vfx_crimson_pools" => super::vfx_black_flash::make_vfx_crimson_pools(params),
+        "vfx_tendril" | "vfx_black_flash" => super::vfx_black_flash::make_vfx_black_flash(params),
+        "vfx_ground_veins" | "vfx_crimson_pools" => super::vfx_black_flash::make_vfx_crimson_pools(params),
         "anime_head" => super::voxel_hero::make_anime_head(params),
         "vox_hair" => super::voxel_hero::make_vox_hair(params),
         "vox_pagoda" | "vox_shrine" => super::voxel_hero::make_vox_pagoda(params),

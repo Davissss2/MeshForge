@@ -1838,7 +1838,18 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
                     engine.state.timeline.duration = c.duration;
                 }
             }
-            let use_custom = used_local_poses || camera != "current" || dual_view || bg.is_some() || grid || !include_markers || ref_image.is_some();
+            let custom_times: Option<Vec<f32>> = args.get("times").and_then(|v| {
+                if let Some(arr) = v.as_array() {
+                    let ts: Vec<f32> = arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect();
+                    if ts.is_empty() { None } else { Some(ts) }
+                } else if let Some(s) = v.as_str() {
+                    let ts: Vec<f32> = s.split(',').filter_map(|p| p.trim().parse::<f32>().ok()).collect();
+                    if ts.is_empty() { None } else { Some(ts) }
+                } else {
+                    None
+                }
+            });
+            let use_custom = used_local_poses || camera != "current" || dual_view || bg.is_some() || grid || !include_markers || ref_image.is_some() || custom_times.is_some();
             let bytes = if let Some(addr) = live_addr.filter(|_| !use_custom) {
                 let q = format!("/api/anim/filmstrip.png?cols={}&rows={}&cell={}&motion_blur={}", cols, rows, cell, if mblur { 1 } else { 0 });
                 match http_call(addr, "GET", &q, "application/octet-stream", None) {
@@ -1848,7 +1859,8 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
             } else {
                 render_filmstrip_png_ex(engine, &FilmstripOptions {
                     cols, rows, cell, motion_blur: mblur, include_markers,
-                    camera: camera.clone(), dual_view, bg, grid, ref_image,
+                    camera: camera.clone(), dual_view, bg, grid, ref_image, times: custom_times, show_labels: true,
+                    ..Default::default()
                 })
             };
             match write_file_auto(path, &bytes) {

@@ -82,6 +82,7 @@ pub(super) struct PreparedTri {
     pub(super) wt: Vec3,
     pub(super) uv: [[f32; 2]; 3],
     pub(super) vc: [[f32; 4]; 3],
+    pub(super) curv: [f32; 3],
     pub(super) mat_idx: usize,
     pub(super) obj_idx: u32,
     pub(super) is_outline: bool,
@@ -105,6 +106,8 @@ pub(super) struct RenderFog {
     pub(super) col: [f32; 3],
     pub(super) density: f32,
     pub(super) height: f32,
+    pub(super) near: f32,
+    pub(super) far: f32,
 }
 
 pub(super) struct PreparedMat {
@@ -117,9 +120,13 @@ pub(super) struct PreparedMat {
     pub(super) sheen: f32,
     pub(super) iridescence: f32,
     pub(super) opacity: f32,
-    pub(super) blend: u8, // 0=opaque, 1=alpha, 2=add, 3=refract, 4=water
+    pub(super) transmission: f32,
+    pub(super) ior: f32,
+    pub(super) blend: u8, // 0=opaque, 1=alpha, 2=add, 3=refract, 4=water, 5=glass/crystal transmission
     pub(super) shade: u8, // 0=pbr, 1=toon, 2=unlit
     pub(super) outline: f32,
+    pub(super) outline_lin: [f32; 3],
+    pub(super) outline_ei: f32,
     pub(super) bloom: f32,
     pub(super) soft_fade: f32,
     pub(super) fresnel: f32,
@@ -131,8 +138,27 @@ pub(super) struct PreparedMat {
     pub(super) top_amt: f32,
     pub(super) cav_lin: [f32; 3],
     pub(super) cav_amt: f32,
+    pub(super) edge_lin: [f32; 3],
+    pub(super) edge_amt: f32,
     pub(super) em_mask: u8, // 0=none, 1=high, 2=low, 3=edge
     pub(super) em_thresh: f32,
+    pub(super) fade_u: [f32; 2],
+    pub(super) fade_v: [f32; 2],
+    pub(super) fade_r: [f32; 2],
+    pub(super) clip_u: [f32; 2],
+    pub(super) streaks: [f32; 2],
+    pub(super) alpha_noise: [f32; 2],
+    pub(super) erode: [f32; 2],
+    pub(super) alpha_cut: [f32; 2],
+    pub(super) uv_swap: bool,
+    pub(super) ramp_cols: [[f32; 3]; 3],
+    pub(super) ramp_stops: u8, // 0=none, 2 or 3
+    pub(super) ramp_mode: u8,  // 0=center_v, 1=v, 2=u, 3=radial, 4=fresnel
+    pub(super) uv_scroll: [f32; 2],
+    pub(super) fresnel_fade: f32,
+    pub(super) sort_layer: i8,
+    pub(super) cutout: [f32; 2],
+    pub(super) tear_u: f32,
     pub(super) tex: Option<Arc<TextureMaps>>,
     pub(super) vfx: Option<Arc<VfxFrame>>,
 }
@@ -141,6 +167,7 @@ pub(super) struct PreparedMat {
 struct PreparedWorldObj {
     wpos: Vec<Vec3>,
     wnrm: Vec<Vec3>,
+    vcurv: Vec<f32>,
     mesh: Arc<Mesh>,
     mat_idx: usize,
     tri_mats: Vec<usize>,
@@ -165,6 +192,84 @@ struct PreparedRenderScene {
     env: RenderEnv,
     tonemap: TonemapMode,
     cur_t: f32,
+}
+
+/// Fast O(V+F) welded per-vertex geometric curvature (>0 convex edges/bevels/ridges, <0 concave creases/seams).
+fn compute_vertex_curvature(wpos: &[Vec3], wnrm: &[Vec3], indices: &[u32]) -> Vec<f32> {
+    let n = wpos.len();
+    if n < 3 || indices.len() < 3 {
+        return vec![0.0; n];
+    }
+    let mut bmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+    let mut bmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+    for &p in wpos {
+        bmin = bmin.min(p);
+        bmax = bmax.max(p);
+    }
+    let inv_cell = 1.0 / ((bmax - bmin).len() * 0.0008).max(1e-5);
+    let mut key_to_c: HashMap<(i32, i32, i32), usize> = HashMap::with_capacity(n);
+    let mut v_to_c = vec![0usize; n];
+    let mut c_pos: Vec<Vec3> = Vec::new();
+    let mut c_nrm: Vec<Vec3> = Vec::new();
+    let mut c_cnt: Vec<u32> = Vec::new();
+
+    for i in 0..n {
+        let p = wpos[i];
+        let k = (
+            (p.x * inv_cell).round() as i32,
+            (p.y * inv_cell).round() as i32,
+            (p.z * inv_cell).round() as i32,
+        );
+        let ci = *key_to_c.entry(k).or_insert_with(|| {
+            let id = c_pos.len();
+            c_pos.push(Vec3::ZERO);
+            c_nrm.push(Vec3::ZERO);
+            c_cnt.push(0);
+            id
+        });
+        v_to_c[i] = ci;
+        c_pos[ci] = c_pos[ci] + p;
+        c_nrm[ci] = c_nrm[ci] + wnrm[i];
+        c_cnt[ci] += 1;
+    }
+    let nc = c_pos.len();
+    for ci in 0..nc {
+        if c_cnt[ci] > 0 {
+            c_pos[ci] = c_pos[ci] * (1.0 / c_cnt[ci] as f32);
+            c_nrm[ci] = c_nrm[ci].norm();
+        }
+    }
+
+    let mut nb_sum = vec![Vec3::ZERO; nc];
+    let mut nb_len = vec![0.0f32; nc];
+    let mut nb_cnt = vec![0u32; nc];
+    for t in indices.chunks_exact(3) {
+        let (a, b, c) = (v_to_c[t[0] as usize], v_to_c[t[1] as usize], v_to_c[t[2] as usize]);
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            if u == v { continue; }
+            let d = (c_pos[v] - c_pos[u]).len();
+            if d > 1e-6 {
+                nb_sum[u] = nb_sum[u] + c_pos[v];
+                nb_len[u] += d;
+                nb_cnt[u] += 1;
+                nb_sum[v] = nb_sum[v] + c_pos[u];
+                nb_len[v] += d;
+                nb_cnt[v] += 1;
+            }
+        }
+    }
+
+    let mut c_curv = vec![0.0f32; nc];
+    for ci in 0..nc {
+        if nb_cnt[ci] > 0 {
+            let inv = 1.0 / nb_cnt[ci] as f32;
+            let avg_p = nb_sum[ci] * inv;
+            let avg_e = (nb_len[ci] * inv).max(1e-4);
+            let lap = c_pos[ci] - avg_p;
+            c_curv[ci] = (lap.dot(c_nrm[ci]) / avg_e * 2.2).clamp(-1.0, 1.0);
+        }
+    }
+    v_to_c.into_iter().map(|ci| c_curv[ci]).collect()
 }
 
 fn is_scene_static_for_turntable(engine: &SceneEngine) -> bool {
@@ -368,6 +473,17 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 None
             }
         });
+        let has_uv_fx = mat.fade_u[0] > 1e-4
+            || mat.fade_u[1] > 1e-4
+            || mat.fade_v[0] > 1e-4
+            || mat.fade_v[1] > 1e-4
+            || mat.fade_r[0] > 1e-4
+            || mat.fade_r[1] > 1e-4
+            || mat.streaks[1] > 1e-4
+            || mat.alpha_noise[1] > 1e-4
+            || mat.erode[0] > 1e-4
+            || mat.alpha_cut[0] > 1e-4;
+        let anim_clip_u = engine.resolved_clip_u_at(None, mat, cur_t);
         let blend = if mat.blend == "water" {
             4
         } else if mat.blend == "refract" || mat.refract > 0.001 {
@@ -376,12 +492,14 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             if mat.blend == "alpha" { 1 } else { 2 }
         } else if mat.blend == "add" {
             2
-        } else if mat.blend == "alpha" || mat.opacity < 0.99 || mat.transmission > 0.05 {
+        } else if mat.blend == "glass" || (mat.blend == "opaque" && mat.transmission > 0.03) {
+            5
+        } else if mat.blend == "alpha" || mat.opacity < 0.99 || anim_opacity < 0.99 || has_uv_fx {
             1
         } else {
             0
         };
-        let eff_opacity = if mat.transmission > 0.05 { (1.0 - mat.transmission * 0.72).clamp(0.18, 0.92) } else { anim_opacity.clamp(0.0, 1.0) };
+        let eff_opacity = anim_opacity.clamp(0.0, 1.0);
         let shade = match mat.shade.as_str() {
             "unlit" | "flat" | "pixel" => 2,
             "toon" | "cel" => 1,
@@ -393,6 +511,18 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             Some("edge") | Some("rim") => 3,
             _ => 0,
         };
+        let mut ramp_cols = [[0.0f32; 3]; 3];
+        let ramp_stops = mat.vfx_ramp.len().min(3) as u8;
+        for (ri, hex) in mat.vfx_ramp.iter().take(3).enumerate() {
+            ramp_cols[ri] = srgb_to_lin(hex_to_rgb_f32(hex));
+        }
+        let ramp_mode = match mat.ramp_mode.as_str() {
+            "v" | "across" | "width" => 1,
+            "u" | "along" | "length" => 2,
+            "radial" | "ring" | "disc" => 3,
+            "fresnel" | "rim" => 4,
+            _ => 0, // center_v (hot center spine -> colored edges)
+        };
         mats.push(PreparedMat {
             base_lin: base_lin_pre,
             em_lin: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
@@ -403,9 +533,15 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             sheen: mat.sheen.clamp(0.0, 1.0),
             iridescence: mat.iridescence.clamp(0.0, 1.0),
             opacity: eff_opacity,
+            transmission: mat.transmission.clamp(0.0, 1.0),
+            ior: mat.ior.clamp(1.02, 2.5),
             blend,
             shade,
             outline: mat.outline.max(0.0),
+            outline_lin: mat.outline_color.as_deref()
+                .map(|h| srgb_to_lin(hex_to_rgb_f32(h)))
+                .unwrap_or([0.0006, 0.0005, 0.0014]),
+            outline_ei: mat.outline_emissive.max(0.0),
             bloom: mat.bloom.clamp(0.0, 3.0),
             soft_fade: mat.soft_fade.clamp(0.0, 3.0),
             fresnel: mat.fresnel.clamp(0.0, 5.0),
@@ -417,8 +553,27 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             top_amt: if mat.top_color.is_some() { mat.top_amount.clamp(0.0, 1.0) } else { 0.0 },
             cav_lin: mat.cavity_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
             cav_amt: if mat.cavity_color.is_some() { mat.cavity_amount.clamp(0.0, 1.0) } else { 0.0 },
+            edge_lin: mat.edge_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
+            edge_amt: if mat.edge_color.is_some() { mat.edge_amount.clamp(0.0, 1.0) } else { 0.0 },
             em_mask,
             em_thresh: mat.em_thresh.clamp(0.05, 0.98),
+            fade_u: mat.fade_u,
+            fade_v: mat.fade_v,
+            fade_r: mat.fade_r,
+            clip_u: anim_clip_u,
+            streaks: mat.streaks,
+            alpha_noise: mat.alpha_noise,
+            erode: mat.erode,
+            alpha_cut: mat.alpha_cut,
+            uv_swap: mat.uv_swap,
+            ramp_cols,
+            ramp_stops,
+            ramp_mode,
+            uv_scroll: mat.uv_scroll,
+            fresnel_fade: mat.fresnel_fade.clamp(0.0, 6.0),
+            sort_layer: mat.sort_layer.clamp(-8, 8),
+            cutout: mat.cutout,
+            tear_u: mat.tear_u.clamp(0.0, 0.95),
             tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
             vfx: vfx_frame,
         });
@@ -429,11 +584,14 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             base_lin: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
             em_lin: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1, clearcoat: 0.0,
             sheen: 0.0, iridescence: 0.0,
-            opacity: 1.0, blend: 0, shade: 0, outline: 0.0, bloom: 1.0,
+            opacity: 1.0, transmission: 0.0, ior: 1.5, blend: 0, shade: 0, outline: 0.0, outline_lin: [0.0006, 0.0005, 0.0014], outline_ei: 0.0, bloom: 1.0,
             soft_fade: 0.38, fresnel: 0.0, refract: 0.0,
             bump_scale: 0.0, uv_scale: [1.0, 1.0], triplanar: false,
-            top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0,
-            em_mask: 0, em_thresh: 0.55, tex: None, vfx: None,
+            top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0, edge_lin: [0.0; 3], edge_amt: 0.0,
+            em_mask: 0, em_thresh: 0.55, fade_u: [0.0; 2], fade_v: [0.0; 2], fade_r: [0.0; 2], clip_u: [0.0, 1.0], streaks: [0.0; 2], alpha_noise: [0.0; 2], erode: [0.0; 2], alpha_cut: [0.0; 2], uv_swap: false,
+            ramp_cols: [[0.0; 3]; 3], ramp_stops: 0, ramp_mode: 0, uv_scroll: [0.0; 2],
+            fresnel_fade: 0.0, sort_layer: 0, cutout: [0.0; 2], tear_u: 0.0,
+            tex: None, vfx: None,
         });
     }
 
@@ -470,6 +628,8 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
         col: srgb_to_lin(hex_to_rgb_f32(&f.color)),
         density: f.density.clamp(0.0, 1.0),
         height: f.height.max(0.2),
+        near: f.near.max(0.0),
+        far: f.far.max(0.0),
     });
     let key_dir = lights.first().map(|l| if l.kind == 0 { l.pos } else { l.pos.norm() }).unwrap_or_else(|| Vec3::new(5.0, 9.0, 6.0).norm());
 
@@ -490,8 +650,29 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
         let mut mat_idx = base_mat_idx;
         if let Some(src_mat) = engine.state.materials.get(&obj.material) {
             let (col_ov, em_i, op) = engine.resolved_object_mat_at(obj, src_mat, cur_t);
+            let obj_clip_u = engine.resolved_clip_u_at(Some(&obj.id), src_mat, cur_t);
+            if op <= 0.001 || obj_clip_u[1] <= obj_clip_u[0] + 1e-4 {
+                continue;
+            }
             let base = &mats[base_mat_idx];
-            if col_ov.is_some() || (em_i - base.em_int).abs() > 1e-3 || (op - base.opacity).abs() > 1e-3 {
+            // Wire `tex_speed=` on vfx_ribbon/vfx_beam/vfx_trail into shader uv_scroll so fade_u always stays in [0..1]
+            let prim_tex_speed: Option<f32> = if base.uv_scroll[0].abs() < 1e-4
+                && matches!(obj.kind.as_str(), "vfx_ribbon" | "ribbon" | "vfx_beam" | "vfx_trail")
+            {
+                obj.params
+                    .iter()
+                    .find_map(|p| p.strip_prefix("tex_speed=").and_then(|v| v.parse::<f32>().ok()))
+                    .filter(|s| s.abs() > 1e-4)
+            } else {
+                None
+            };
+            if col_ov.is_some()
+                || (em_i - base.em_int).abs() > 1e-3
+                || (op - base.opacity).abs() > 1e-3
+                || (obj_clip_u[0] - base.clip_u[0]).abs() > 1e-3
+                || (obj_clip_u[1] - base.clip_u[1]).abs() > 1e-3
+                || prim_tex_speed.is_some()
+            {
                 let mut cloned = PreparedMat {
                     base_lin: col_ov.map(srgb_to_lin).unwrap_or(base.base_lin),
                     em_lin: base.em_lin,
@@ -502,9 +683,13 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                     sheen: base.sheen,
                     iridescence: base.iridescence,
                     opacity: op,
+                    transmission: base.transmission,
+                    ior: base.ior,
                     blend: if base.blend == 0 && op < 0.99 { 1 } else { base.blend },
                     shade: base.shade,
                     outline: base.outline,
+                    outline_lin: base.outline_lin,
+                    outline_ei: base.outline_ei,
                     bloom: base.bloom,
                     soft_fade: base.soft_fade,
                     fresnel: base.fresnel,
@@ -516,8 +701,27 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                     top_amt: base.top_amt,
                     cav_lin: base.cav_lin,
                     cav_amt: base.cav_amt,
+                    edge_lin: base.edge_lin,
+                    edge_amt: base.edge_amt,
                     em_mask: base.em_mask,
                     em_thresh: base.em_thresh,
+                    fade_u: base.fade_u,
+                    fade_v: base.fade_v,
+                    fade_r: base.fade_r,
+                    clip_u: obj_clip_u,
+                    streaks: base.streaks,
+                    alpha_noise: base.alpha_noise,
+                    erode: base.erode,
+                    alpha_cut: base.alpha_cut,
+                    uv_swap: base.uv_swap,
+                    ramp_cols: base.ramp_cols,
+                    ramp_stops: base.ramp_stops,
+                    ramp_mode: base.ramp_mode,
+                    uv_scroll: if let Some(ts) = prim_tex_speed { [-ts, base.uv_scroll[1]] } else { base.uv_scroll },
+                    fresnel_fade: base.fresnel_fade,
+                    sort_layer: base.sort_layer,
+                    cutout: base.cutout,
+                    tear_u: base.tear_u,
                     tex: base.tex.clone(),
                     vfx: base.vfx.clone(),
                 };
@@ -566,6 +770,9 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                     | "billboard"
                     | "cloth"
                     | "cape"
+                    | "membrane"
+                    | "wing_sheet"
+                    | "cape_sheet"
                     | "leaf"
                     | "foliage"
                     | "tree"
@@ -587,7 +794,13 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 .mods
                 .iter()
                 .any(|m| m.starts_with("cut") || m.starts_with("slice") || m.starts_with("open"));
-        let cull_mode = if is_fx || is_open_kind || mats[mat_idx].opacity < 0.99 || mats[mat_idx].blend != 0 {
+        let cull_mode = if is_fx
+            || is_open_kind
+            || mats[mat_idx].opacity < 0.99
+            || mats[mat_idx].blend != 0
+            || mats[mat_idx].cutout[1] > 1e-4
+            || mats[mat_idx].tear_u > 1e-4
+        {
             0i8
         } else {
             let det3 = wm.m[0] * (wm.m[5] * wm.m[10] - wm.m[6] * wm.m[9])
@@ -609,9 +822,18 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 }
             }
         }
+        let needs_curv = mats[mat_idx].edge_amt > 0.005
+            || mats[mat_idx].cav_amt > 0.005
+            || tri_mats.iter().any(|&mi| mats[mi].edge_amt > 0.005 || mats[mi].cav_amt > 0.005);
+        let vcurv = if needs_curv {
+            compute_vertex_curvature(&wpos, &wnrm, &mesh_arc.indices)
+        } else {
+            Vec::new()
+        };
         objs.push(PreparedWorldObj {
             wpos,
             wnrm,
+            vcurv,
             mesh: mesh_arc,
             mat_idx,
             tri_mats,
@@ -668,7 +890,7 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
             .parent
             .as_deref()
             .and_then(|p| engine.resolve_anchor_world_pos_at(p, cur_t))
-            .map(|v| v.to_arr())
+            .map(|v| [v.x + em.pos[0], v.y + em.pos[1], v.z + em.pos[2]])
             .unwrap_or(em.pos);
         if let Some(ref vid) = em.vfx {
             if !emitter_vfx.contains_key(vid) {
@@ -736,9 +958,13 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                     sheen: 0.0,
                     iridescence: 0.0,
                     opacity: 1.0,
+                    transmission: 0.0,
+                    ior: 1.5,
                     blend: 0,
                     shade: 0,
                     outline: 0.0,
+                    outline_lin: [0.0006, 0.0005, 0.0014],
+                    outline_ei: 0.0,
                     bloom: 1.0,
                     soft_fade: 0.0,
                     fresnel: 0.0,
@@ -750,8 +976,27 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                     top_amt: 0.0,
                     cav_lin: [0.0; 3],
                     cav_amt: 0.0,
+                    edge_lin: [0.0; 3],
+                    edge_amt: 0.0,
                     em_mask: 0,
                     em_thresh: 0.55,
+                    fade_u: [0.0; 2],
+                    fade_v: [0.0; 2],
+                    fade_r: [0.0; 2],
+                    clip_u: [0.0, 1.0],
+                    streaks: [0.0; 2],
+                    alpha_noise: [0.0; 2],
+                    erode: [0.0; 2],
+                    alpha_cut: [0.0; 2],
+                    uv_swap: false,
+                    ramp_cols: [[0.0; 3]; 3],
+                    ramp_stops: 0,
+                    ramp_mode: 0,
+                    uv_scroll: [0.0; 2],
+                    fresnel_fade: 0.0,
+                    sort_layer: 0,
+                    cutout: [0.0; 2],
+                    tear_u: 0.0,
                     tex: None,
                     vfx: None,
                 });
@@ -760,10 +1005,11 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 let mut uvs = Vec::with_capacity(base_mesh.uvs.len() * samples.len());
                 let mut indices = Vec::with_capacity(base_mesh.indices.len() * samples.len());
                 for p in samples.iter().take(96) {
+                    let sc = (p.size * 0.95).max(0.008);
                     let wm = Mat4::from_trs(
                         p.pos,
                         [p.rot * 57.3, p.rot * 38.0, p.rot * 23.0],
-                        [p.size * 1.4, p.size * 1.4, p.size * 1.4],
+                        [sc, sc, sc],
                     );
                     let nm = wm.normal_matrix();
                     let base_v = wpos.len() as u32;
@@ -784,6 +1030,7 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 objs.push(PreparedWorldObj {
                     wpos,
                     wnrm,
+                    vcurv: Vec::new(),
                     mesh: Arc::new(Mesh {
                         positions: Vec::new(),
                         normals: Vec::new(),
@@ -804,7 +1051,7 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
     let srad = if shadow_tris.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
     let shadow_map = build_shadow_map(&shadow_tris, key_dir, scenter, srad, shadow_res);
     let floor_y = if shadow_tris.is_empty() { 0.0 } else { bmin.y.min(0.0) };
-    let mut env = RenderEnv::from_name(engine.state.env.as_str());
+    let mut env = RenderEnv::from_scene(engine.state.env.as_str(), &engine.state.env_def);
     env.stud_grid_step = 2.0 / engine.studs_scale();
     env.hdri = load_hdri_cached(&engine.state.env_def.hdri_path);
     let tonemap = TonemapMode::parse(&engine.state.env_def.tonemap);
@@ -1255,20 +1502,32 @@ fn render_icon_rgba_alpha_from_scene(
     let rh = out_h * scale;
 
     let (mut hdr, em_buf, depth, flags) = render_hdr_from_scene(engine, scene, rw, rh, eye, target, fov);
+    let mut halo_buf: Vec<[f32; 3]> = Vec::new();
     if !scene.env.is_icon {
         apply_ssao(&mut hdr, &depth, &flags, rw, rh);
-        apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
+        let has_em = em_buf.iter().any(|e| e[0] + e[1] + e[2] > 0.01);
+        if has_em {
+            halo_buf = vec![[0.0; 3]; rw * rh];
+            apply_emissive_bloom(&mut halo_buf, &em_buf, rw, rh);
+            for (h_px, b_px) in hdr.iter_mut().zip(halo_buf.iter()) {
+                h_px[0] += b_px[0];
+                h_px[1] += b_px[1];
+                h_px[2] += b_px[2];
+            }
+        }
     }
 
     let lut = srgb_lut();
     let mut fb = vec![0u8; out_w * out_h * 4];
     let hdr_ref = &hdr;
     let flags_ref = &flags;
+    let halo_ref = &halo_buf;
     let is_icon = scene.env.is_icon;
 
     for y in 0..out_h {
         for x in 0..out_w {
             let mut avg = [0.0f32; 3];
+            let mut halo_avg = [0.0f32; 3];
             let mut cov = 0u32;
             let mut direct_cnt = 0u32;
             for sy in 0..scale {
@@ -1276,6 +1535,12 @@ fn render_icon_rgba_alpha_from_scene(
                 for sx in 0..scale {
                     let sidx = srow + sx;
                     let fl = flags_ref[sidx];
+                    if !halo_ref.is_empty() {
+                        let b = halo_ref[sidx];
+                        halo_avg[0] += b[0];
+                        halo_avg[1] += b[1];
+                        halo_avg[2] += b[2];
+                    }
                     if (fl & 2) != 0 {
                         cov += 1;
                         if (fl & 1) != 0 || is_icon {
@@ -1288,10 +1553,31 @@ fn render_icon_rgba_alpha_from_scene(
                     }
                 }
             }
+            let p4 = (y * out_w + x) * 4;
             if cov == 0 {
+                if !halo_ref.is_empty() {
+                    let inv_s = 0.25f32;
+                    let hr = halo_avg[0] * inv_s;
+                    let hg = halo_avg[1] * inv_s;
+                    let hb = halo_avg[2] * inv_s;
+                    let pk = hr.max(hg).max(hb);
+                    if pk > 0.012 {
+                        // Gently feather outer bloom within the outermost 8% icon border so halos never clip squarely
+                        let bx = ((x.min(out_w.saturating_sub(1).saturating_sub(x)) as f32) / (out_w as f32 * 0.08).max(1.0)).clamp(0.0, 1.0);
+                        let by = ((y.min(out_h.saturating_sub(1).saturating_sub(y)) as f32) / (out_h as f32 * 0.08).max(1.0)).clamp(0.0, 1.0);
+                        let edge_f = (bx * by).clamp(0.0, 1.0);
+                        let ha = (pk * 0.85 * edge_f).clamp(0.0, 0.92);
+                        if ha > 0.008 {
+                            let tm = tonemap_rgb([hr / ha.max(0.05), hg / ha.max(0.05), hb / ha.max(0.05)], scene.tonemap);
+                            fb[p4] = lut[(tm[0] * 1024.0) as usize];
+                            fb[p4 + 1] = lut[(tm[1] * 1024.0) as usize];
+                            fb[p4 + 2] = lut[(tm[2] * 1024.0) as usize];
+                            fb[p4 + 3] = (ha * 255.0).round().clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
                 continue;
             }
-            let p4 = (y * out_w + x) * 4;
             let inv_c = 1.0 / cov as f32;
             if direct_cnt * 2 >= cov {
                 fb[p4] = lut[(clamp01(avg[0] * inv_c) * 1024.0) as usize];
@@ -1547,6 +1833,7 @@ pub struct FilmstripOptions {
     pub cols: u32,
     pub rows: u32,
     pub cell: u32,
+    pub cell_h: Option<u32>,       // Optional cell height (None = square `cell`; e.g. 180 for 320x180 16:9)
     pub motion_blur: bool,
     pub include_markers: bool,
     pub camera: String, // "current" | "hero_3q" | "side" | "front" | "auto_bounds"
@@ -1554,6 +1841,8 @@ pub struct FilmstripOptions {
     pub bg: Option<String>,
     pub grid: bool,
     pub ref_image: Option<String>, // Optional reference PNG/JPG/WebP placed in cell 0 labeled [REF]
+    pub times: Option<Vec<f32>>,   // Optional explicit timestamps override (`--times 0,0.33,0.66,1.0`)
+    pub show_labels: bool,         // Draw timestamp HUD badges in top-left of each panel (default true)
 }
 
 impl Default for FilmstripOptions {
@@ -1562,6 +1851,7 @@ impl Default for FilmstripOptions {
             cols: 4,
             rows: 2,
             cell: 256,
+            cell_h: None,
             motion_blur: false,
             include_markers: true,
             camera: "current".into(),
@@ -1569,6 +1859,8 @@ impl Default for FilmstripOptions {
             bg: None,
             grid: false,
             ref_image: None,
+            times: None,
+            show_labels: true,
         }
     }
 }
@@ -1689,18 +1981,38 @@ pub fn build_filmstrip_timestamps(engine: &SceneEngine, count: usize, include_ma
         }
     }
     pinned.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    while pinned.len() < n {
-        let mut best_i = 0usize;
-        let mut best_gap = -1.0f32;
-        for i in 0..pinned.len().saturating_sub(1) {
-            let g = pinned[i + 1] - pinned[i];
-            if g > best_gap {
-                best_gap = g;
-                best_i = i;
+    // If no markers were added beyond [0.0, dur], return exact uniform timestamps `i / (n - 1) * dur`!
+    if pinned.len() <= 2 {
+        return (0..n).map(|i| if n > 1 { dur * i as f32 / (n - 1) as f32 } else { 0.0 }).collect();
+    }
+    // Otherwise allocate remaining samples proportionally across intervals (no left-biased binary halving!)
+    let extra = n.saturating_sub(pinned.len());
+    if extra > 0 {
+        let gaps: Vec<f32> = pinned.windows(2).map(|w| (w[1] - w[0]).max(0.0)).collect();
+        let mut counts = vec![0usize; gaps.len()];
+        for _ in 0..extra {
+            let mut best_i = 0usize;
+            let mut best_step = -1.0f32;
+            for (i, &g) in gaps.iter().enumerate() {
+                let step = g / (counts[i] + 1) as f32;
+                if step > best_step {
+                    best_step = step;
+                    best_i = i;
+                }
+            }
+            counts[best_i] += 1;
+        }
+        let mut out = Vec::with_capacity(n);
+        for i in 0..gaps.len() {
+            out.push(pinned[i]);
+            let c = counts[i];
+            for k in 1..=c {
+                out.push(pinned[i] + gaps[i] * (k as f32 / (c + 1) as f32));
             }
         }
-        let mid = 0.5 * (pinned[best_i] + pinned[best_i + 1]);
-        pinned.insert(best_i + 1, mid);
+        out.push(*pinned.last().unwrap());
+        out.truncate(n);
+        return out;
     }
     pinned.truncate(n);
     pinned
@@ -1716,7 +2028,8 @@ pub fn render_filmstrip_png(engine: &SceneEngine, cols: u32, rows: u32, cell: u3
 pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) -> Vec<u8> {
     let cols = opts.cols.clamp(1, 6) as usize;
     let rows = opts.rows.clamp(1, 4) as usize;
-    let cell = opts.cell.clamp(128, 512) as usize;
+    let cell_w = opts.cell.clamp(128, 640) as usize;
+    let cell_h = opts.cell_h.unwrap_or(opts.cell).clamp(96, 640) as usize;
     let total = cols * rows;
     let dur = engine.state.timeline.duration.max(0.2);
     let fps = engine.state.timeline.fps.clamp(12.0, 60.0);
@@ -1727,19 +2040,19 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|bytes| crate::ui_maker::decode_image_rgba(&bytes))
         .map(|(rw, rh, rgba)| {
-            let mut out = vec![14u8; cell * cell * 4];
+            let mut out = vec![14u8; cell_w * cell_h * 4];
             for px in out.chunks_exact_mut(4) { px[3] = 255; }
-            let scale = (cell as f32 / rw.max(1) as f32).min(cell as f32 / rh.max(1) as f32);
-            let dw = ((rw as f32 * scale).round() as usize).clamp(1, cell);
-            let dh = ((rh as f32 * scale).round() as usize).clamp(1, cell);
-            let ox = (cell - dw) / 2;
-            let oy = (cell - dh) / 2;
+            let scale = (cell_w as f32 / rw.max(1) as f32).min(cell_h as f32 / rh.max(1) as f32);
+            let dw = ((rw as f32 * scale).round() as usize).clamp(1, cell_w);
+            let dh = ((rh as f32 * scale).round() as usize).clamp(1, cell_h);
+            let ox = (cell_w - dw) / 2;
+            let oy = (cell_h - dh) / 2;
             for y in 0..dh {
                 let sy = ((y as f32 / dh as f32) * rh as f32).min((rh - 1) as f32) as usize;
                 for x in 0..dw {
                     let sx = ((x as f32 / dw as f32) * rw as f32).min((rw - 1) as f32) as usize;
                     let si = (sy * rw as usize + sx) * 4;
-                    let di = ((oy + y) * cell + (ox + x)) * 4;
+                    let di = ((oy + y) * cell_w + (ox + x)) * 4;
                     out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
                 }
             }
@@ -1749,7 +2062,17 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
     let dual = opts.dual_view && rows >= 2 && ref_tile.is_none();
     let render_slots = if ref_tile.is_some() { total.saturating_sub(1).max(1) } else { total };
     let unique_count = if dual { cols } else { render_slots };
-    let base_times = build_filmstrip_timestamps(engine, unique_count, opts.include_markers);
+    let base_times = if let Some(ref custom) = opts.times {
+        if !custom.is_empty() {
+            (0..unique_count)
+                .map(|i| custom.get(i).copied().unwrap_or_else(|| *custom.last().unwrap()).max(0.0))
+                .collect()
+        } else {
+            build_filmstrip_timestamps(engine, unique_count, opts.include_markers)
+        }
+    } else {
+        build_filmstrip_timestamps(engine, unique_count, opts.include_markers)
+    };
     let mut tile_times: Vec<(f32, &str)> = Vec::with_capacity(render_slots);
     if dual {
         let top_cam = if opts.camera == "current" { "hero_3q" } else { opts.camera.as_str() };
@@ -1768,7 +2091,7 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
 
     let cam_hero = compute_timeline_camera(engine, if opts.camera == "current" { "hero_3q" } else { &opts.camera }, &base_times);
     let cam_side = if dual { compute_timeline_camera(engine, "side", &base_times) } else { None };
-    let show_grid = opts.grid || opts.camera != "current" || dual || has_scene_vfx(engine);
+    let show_grid = opts.grid || dual;
 
     let mut tiles: Vec<Option<(f32, String, Vec<u8>)>> = vec![None; render_slots];
     let tt_ref = &tile_times;
@@ -1790,28 +2113,28 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
             snap.state.camera.fov = ofov;
         }
         let tile = if opts.motion_blur {
-            render_rgba_motion_blur_cam(&mut snap, cell as u32, cell as u32, t, shutter_dt, 3, false, 0.0, 1.0, dur, 256, 512)
+            render_rgba_motion_blur_cam(&mut snap, cell_w as u32, cell_h as u32, t, shutter_dt, 3, false, 0.0, 1.0, dur, 256, 512)
         } else {
             snap.state.timeline.time = t;
             let (ce, ct, cf, roll) = snap.resolved_camera_full_at(t);
             snap.state.camera.roll = roll;
-            render_rgba_with_cam_ex(&snap, cell as u32, cell as u32, ce, ct, cf, true, 256, 512)
+            render_rgba_with_cam_ex(&snap, cell_w as u32, cell_h as u32, ce, ct, cf, true, 256, 512)
         };
         let view_lbl = if dual { if cam_mode == "side" { "SIDE " } else { "3/4 " } } else { "" };
         slot[0] = Some((t, view_lbl.to_string(), tile));
     });
 
-    let full_w = cols * cell;
-    let full_h = rows * cell;
+    let full_w = cols * cell_w;
+    let full_h = rows * cell_h;
     let mut full = vec![12u8; full_w * full_h * 4];
     let step_dt = dur / unique_count.max(1) as f32;
     let clip_opt = engine.active_clip();
     let built = tiles;
     let slot_offset = if let Some(ref rt) = ref_tile {
-        for y in 0..cell {
-            let src = y * cell * 4;
+        for y in 0..cell_h {
+            let src = y * cell_w * 4;
             let dst = y * full_w * 4;
-            full[dst..dst + cell * 4].copy_from_slice(&rt[src..src + cell * 4]);
+            full[dst..dst + cell_w * 4].copy_from_slice(&rt[src..src + cell_w * 4]);
         }
         draw_filmstrip_badge(&mut full, full_w, full_h, 6, 6, "REF", [255, 215, 70]);
         1usize
@@ -1823,7 +2146,7 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
         let cell_idx = idx + slot_offset;
         if cell_idx >= total { break; }
         let (gx, gy) = (cell_idx % cols, cell_idx / cols);
-        let (ox, oy) = (gx * cell, gy * cell);
+        let (ox, oy) = (gx * cell_w, gy * cell_h);
         let mut impact_hit: Option<&str> = None;
         let mut marker_name: Option<String> = None;
         if let Some(c) = clip_opt {
@@ -1845,18 +2168,18 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
             }
         }
         if let Some(hex) = impact_hit {
-            apply_impact_frame_rgba(&mut tile, cell, cell, hex);
+            apply_impact_frame_rgba(&mut tile, cell_w, cell_h, hex);
         }
-        for y in 0..cell {
-            let src = y * cell * 4;
+        for y in 0..cell_h {
+            let src = y * cell_w * 4;
             let dst = ((oy + y) * full_w + ox) * 4;
-            full[dst..dst + cell * 4].copy_from_slice(&tile[src..src + cell * 4]);
+            full[dst..dst + cell_w * 4].copy_from_slice(&tile[src..src + cell_w * 4]);
         }
-        for x in 0..cell {
+        for x in 0..cell_w {
             let p = (oy * full_w + ox + x) * 4;
             full[p] = 52; full[p + 1] = 60; full[p + 2] = 74; full[p + 3] = 255;
         }
-        for y in 0..cell {
+        for y in 0..cell_h {
             let p = ((oy + y) * full_w + ox) * 4;
             full[p] = 52; full[p + 1] = 60; full[p + 2] = 74; full[p + 3] = 255;
         }
@@ -1873,7 +2196,9 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
             let has_hs = c.hitstops.iter().any(|h| t >= h.time - step_dt * 0.4 && t <= h.time + h.dur + step_dt * 0.4);
             if has_hs { tag.push_str(" [HIT]"); accent = [255, 210, 70]; }
         }
-        draw_filmstrip_badge(&mut full, full_w, full_h, ox + 6, oy + 6, &tag, accent);
+        if opts.show_labels {
+            draw_filmstrip_badge(&mut full, full_w, full_h, ox + 6, oy + 6, &tag, accent);
+        }
     }
     encode_png(full_w as u32, full_h as u32, &full)
 }

@@ -1,0 +1,488 @@
+# Solo Leveling Shadow Monarch — 1:1 AAA Roblox R15 Action-Slash Scene (MeshForge Upgraded Layer-1 DSL)
+# Zero templates, zero presets — 100% composable universal primitives.
+
+clip main dur=1.4
+timeline t=0.75 dur=1.4 fps=30 clip=main
+
+# ==============================================================================
+# 1. ENVIRONMENT & CINEMATIC LIGHTING
+# ==============================================================================
+env night zenith=#040710 horizon=#0c1122 ground=#05070e softbox=0.22 tonemap=aces
+fog #080b18 0.030
+
+# Cool gothic overhead cathedral skylight + crisp hair/coat rim + vibrant rune/slash bounce + warm side-arch braziers
+light key_moon dir @0.0,8.2,2.6 -> 0.0,1.35,0.0 c=#8faee6 i=1.18
+light rim_top dir @-0.1,6.8,-5.2 -> 0.0,1.55,0.0 c=#a8c8ff i=1.50
+light top_spot spot @0.0,6.5,-0.6 -> 0.0,1.2,0.0 c=#9ec0ff i=2.4 angle=42
+light rune_pt point @0.0,0.42,0.18 c=#a855f7 i=4.4
+light slash_pt point @0.55,1.45,1.10 c=#c084fc i=2.0
+light torch_l point @-5.4,1.55,-2.2 c=#ff8230 i=3.8
+light torch_r point @5.4,1.55,-2.2 c=#ff8230 i=3.8
+
+# ==============================================================================
+# 2. MATERIALS & CUSTOM PROCEDURAL VFX SHADER STACKS
+# ==============================================================================
+# Gothic Colosseum Stone
+mat stone_floor #1a1f2d r=0.80 edge=#3b4460:0.28 cavity=#06080f:0.68 tex=stone:#22283b,#0e111c,s=7,b=0.44
+mat stone_wall #1e2334 r=0.84 edge=#424c6a:0.36 cavity=#080a12:0.70 tri=1 tex=brick:#252b3e,#111521,s=4,b=0.36
+mat stone_trim #282f44 r=0.78 edge=#505c7d:0.46 cavity=#0b0e18:0.60 tri=1 tex=stone:#2d344a,#161b2a,s=5,b=0.30
+mat stone_rubble #171c28 r=0.88 edge=#404964:0.35 cavity=#06080f:0.70 tri=1 tex=stone:#212738,#0d1019,s=6,b=0.44
+mat stone_shard #171b27 r=0.88 edge=#525c7d:0.40 cavity=#06070d:0.75 outline=0.008 outline_c=#04050a
+
+# Stylized Anime Roblox R15 Hero (crisp dark ink outlines)
+mat coat_dark #161a26 r=0.64 edge=#4d5a82:0.58 cavity=#070910:0.64 outline=0.014 outline_c=#030408
+mat coat_lining #8b3dff r=0.45 e=#7c3aed ei=0.88 edge=#e9d5ff:0.55 outline=0.011 outline_c=#080412
+mat shirt_dark #0f121b r=0.78 outline=0.012 outline_c=#030408
+mat pants_dark #191d2b r=0.70 edge=#414c6b:0.44 cavity=#080a12:0.56 outline=0.013 outline_c=#030408
+mat boot_dark #121520 r=0.50 edge=#3c4663:0.48 cavity=#07090f:0.60 outline=0.013 outline_c=#030408
+mat belt_metal #667090 r=0.28 m=0.86 edge=#aab8de:0.55 outline=0.008 outline_c=#030408
+mat skin #f2c7a2 r=0.60 sss=0.24 shade=toon outline=0.012 outline_c=#1a1014
+# Jet-black anime hair with crisp cool slate edge rim (deep obsidian black!)
+mat hair_black #07080d r=0.46 sheen=0.28 edge=#283254:0.34 cavity=#020305:0.65 outline=0.012 outline_c=#020205
+mat eye_cyan #d4fdff shade=unlit e=#67e8f9 ei=3.4 bloom=1.35
+mat eye_lash #05060a shade=unlit
+
+# Twin Jagged Shadow Daggers (deep obsidian-steel core + glowing neon-violet blade edge!)
+mat dagger_body #0e0b1a r=0.28 m=0.82 edge=#a855f7:0.75 e=#3b0764 ei=0.22 outline=0.012 outline_c=#030106
+mat dagger_edge #f5d0fe shade=unlit e=#c084fc ei=2.3 bloom=0.85
+mat dagger_hilt #161424 r=0.42 m=0.74 edge=#8b78c4:0.55 outline=0.009 outline_c=#030206
+
+# Upgraded Pitch-Black Core + Neon-Violet Rim Forked Anime Lightning
+mat bolt_dark #030106 shade=unlit outline=0.020 outline_c=#a855f7 outline_ei=2.6 bloom=0.95
+mat bolt_thin #030106 shade=unlit outline=0.014 outline_c=#c084fc outline_ei=2.4 bloom=0.88
+
+# Upgraded 3-Stop Smooth Crescent Slash (deep saturated violet outer + razor-sharp white-lilac center)
+mat slash_core #ffffff shade=unlit blend=add ramp=#f5d0fe,#a855f7,#4c1d95 ramp_mode=center_v fade_u=0.45,0.08 fade_v=0.34,0.34 streaks=14,0.68 alpha_noise=3.4,0.38 scroll=-2.0,0 ei=1.65 bloom=0.78
+mat slash_outer #ffffff shade=unlit blend=add ramp=#c084fc,#7e22ce,#3b0764 ramp_mode=center_v fade_u=0.50,0.12 fade_v=0.38,0.38 streaks=10,0.58 alpha_noise=4.2,0.50 scroll=-1.6,0 ei=0.95 bloom=0.55 o=0.72
+mat slash_filament #ffffff shade=unlit blend=add ramp=#ffffff,#e9d5ff,#9333ea ramp_mode=center_v fade_u=0.38,0.08 fade_v=0.24,0.24 streaks=18,0.72 scroll=-2.6,0 ei=2.15 bloom=0.90
+
+# Sinuous Glowing Cyan Eye Energy Trail
+mat eye_trail_mat #ffffff shade=unlit blend=add ramp=#ffffff,#67e8f9,#2563eb ramp_mode=center_v fade_u=0.65,0.08 fade_v=0.34,0.34 streaks=10,0.62 alpha_noise=4.5,0.42 scroll=-2.4,0 ei=2.6 bloom=1.20
+
+# Time-gated Dagger Motion Trail (subtle translucent violet ribbon, zero landing leak)
+mat dagger_trail_mat #ffffff shade=unlit blend=add ramp=#d8b4fe,#7e22ce,#3b0764 ramp_mode=center_v fade_u=0.72,0.08 fade_v=0.38,0.38 streaks=12,0.62 alpha_noise=4.5,0.48 scroll=-2.2,0 ei=0.80 bloom=0.50 o=0.52
+
+# Ground Crack Glow (vibrant violet outer fissures)
+mat crack_glow #e879f9 shade=unlit blend=add e=#a855f7 ei=1.85 bloom=0.95 o=0.86
+
+# Custom Procedural Shader Stack 1: Floor Arcane Magic Rune Circle (Rich Neon Violet-Magenta — ZERO templates!)
+vfx rune_stk new blend=add dur=1.4
+vfx rune_stk add r_glyphs rune c1=#4c1d95 c2=#a855f7 c3=#f0abfc scale=1.0,1.0 rot=18 i=1.95 o=0.98
+vfx rune_stk add r_outer ring c1=#5b21b6 c2=#c084fc c3=#fae8ff scale=1.0,1.0 i=2.05 o=0.98
+vfx rune_stk add r_inner ring c1=#4c1d95 c2=#9333ea c3=#e879f9 scale=1.30,1.30 rot=-24 i=1.75 o=0.92
+mat mat_rune #ffffff shade=unlit vfx=rune_stk blend=add bloom=1.30 o=0.98
+
+# Custom Procedural Shader Stack 2: Swirling Dark Ink-Black Shadow Flame Aura (ZERO templates!)
+vfx aura_dark_stk new blend=alpha dur=1.4
+vfx aura_dark_stk add d_flames flames c1=#020105 c2=#0b021a c3=#24074d scale=2.1,1.7 pan=0,-0.95 curl=0.94 warp=0.55 i=0.65 o=0.95
+vfx aura_dark_stk add d_ink ink c1=#010003 c2=#080112 c3=#1e0640 scale=2.6,2.0 pan=0.16,-0.75 curl=0.90 warp=0.48 i=0.60 o=0.88
+vfx aura_dark_stk add d_fade radial c1=#ffffff c2=#000000 blend=mul i=1.0 o=1.0
+mat mat_aura_dark #ffffff shade=unlit vfx=aura_dark_stk blend=alpha o=0.92
+
+# Custom Procedural Shader Stack 3: Swirling Luminous Royal-Violet Shadow Flame Aura (ZERO templates!)
+vfx aura_glow_stk new blend=add dur=1.4
+vfx aura_glow_stk add g_flames flames c1=#140229 c2=#5b21b6 c3=#a855f7 scale=2.3,1.85 pan=0,-1.40 curl=0.95 warp=0.52 i=0.72 o=0.72
+vfx aura_glow_stk add g_wisps wisps c1=#240548 c2=#7c3aed c3=#c084fc scale=2.7,2.15 pan=-0.22,-1.15 curl=0.92 warp=0.44 i=0.68 o=0.64
+vfx aura_glow_stk add g_fade radial c1=#ffffff c2=#000000 blend=mul i=1.0 o=1.0
+mat mat_aura_glow #ffffff shade=unlit vfx=aura_glow_stk blend=add bloom=0.75 o=0.70
+
+# Custom Procedural Shader Stack 4: Translucent Rising Purple Rune Mist (ZERO templates!)
+vfx mist_stk new blend=add dur=1.4
+vfx mist_stk add m_smoke smoke c1=#16032e c2=#6d28d9 c3=#c084fc scale=2.5,1.8 pan=0,-0.85 curl=0.82 i=0.68 o=0.58
+vfx mist_stk add m_fade radial c1=#ffffff c2=#000000 blend=mul i=1.0 o=1.0
+mat mat_mist #ffffff shade=unlit vfx=mist_stk blend=add bloom=0.60 o=0.58
+
+# ==============================================================================
+# 3. DARK GOTHIC ARCHED STONE COLOSSEUM
+# ==============================================================================
+cyl floor_main r=14 h=0.24 seg=48 @0,-0.12,0 m=stone_floor
+
+let col_r = 7.2
+repeat 11 i {
+  let ang = -115 + $i * 23
+  let rad = ang * 3.1415926 / 180
+  let px = sin(rad) * col_r
+  let pz = -cos(rad) * col_r
+  let ry = -ang
+  rbox pier_base_$i 1.15,0.42,1.15,0.04,2 @$px,0.21,$pz r=0,$ry,0 m=stone_trim
+  rbox pier_shaft_$i 0.86,3.25,0.92,0.04,2 @$px,2.04,$pz r=0,$ry,0 m=stone_wall
+  rbox pier_cap_$i 1.12,0.30,1.12,0.04,2 @$px,3.78,$pz r=0,$ry,0 m=stone_trim
+  rbox pier_up_$i 0.72,2.50,0.78,0.03,2 @$px,5.35,$pz r=0,$ry,0 m=stone_wall
+  let bx = sin(rad) * 8.55
+  let bz = -cos(rad) * 8.55
+  rbox back_wall_$i 3.6,7.4,0.45,0.02,1 @$bx,3.7,$bz r=0,$ry,0 m=stone_wall
+}
+
+repeat 10 i {
+  let ang = -103.5 + $i * 23
+  let rad = ang * 3.1415926 / 180
+  let ax = sin(rad) * col_r
+  let az = -cos(rad) * col_r
+  let ry = -ang
+  arch low_arch_$i 2.25,3.55,0.75,0.38,14 @$ax,0.0,$az r=0,$ry,0 m=stone_wall
+  rbox ledge_$i 2.95,0.34,1.10,0.03,2 @$ax,3.96,$az r=0,$ry,0 m=stone_trim
+  rbox rail_top_$i 2.85,0.14,0.36,0.02,1 @$ax,4.68,$az r=0,$ry,0 m=stone_trim
+  let b1x = ax - cos(rad) * 0.75
+  let b1z = az - sin(rad) * 0.75
+  let b2x = ax + cos(rad) * 0.75
+  let b2z = az + sin(rad) * 0.75
+  rbox bal_c_$i 0.16,0.56,0.16,0.02,1 @$ax,4.35,$az r=0,$ry,0 m=stone_trim
+  rbox bal_l_$i 0.16,0.56,0.16,0.02,1 @$b1x,4.35,$b1z r=0,$ry,0 m=stone_trim
+  rbox bal_r_$i 0.16,0.56,0.16,0.02,1 @$b2x,4.35,$b2z r=0,$ry,0 m=stone_trim
+  arch up_arch_$i 2.25,2.50,0.66,0.34,12 @$ax,4.15,$az r=0,$ry,0 m=stone_wall
+}
+
+# Sharp angular broken stone rubble near colosseum arches
+rbox rub_1 0.42,0.18,0.28,0.015,1 @-4.6,0.08,-3.2 r=10,24,-8 m=stone_rubble
+rbox rub_2 0.28,0.14,0.22,0.012,1 @-4.0,0.06,-2.6 r=-14,48,16 m=stone_rubble
+rbox rub_3 0.46,0.19,0.32,0.015,1 @4.7,0.09,-2.9 r=-8,-35,12 m=stone_rubble
+rbox rub_4 0.30,0.15,0.24,0.012,1 @4.1,0.07,-2.4 r=16,18,-14 m=stone_rubble
+rbox rub_5 0.34,0.14,0.26,0.012,1 @-2.8,0.07,-4.5 r=7,62,-10 m=stone_rubble
+rbox rub_6 0.32,0.15,0.28,0.012,1 @3.1,0.07,-4.4 r=-11,-18,9 m=stone_rubble
+
+# Crisp angular shattered stone chunks levitating around the glowing floor rune circle!
+rbox deb_1 0.17,0.09,0.13,0.008,1 @-1.32,0.18,0.92 r=22,35,-26 m=stone_shard
+pyramid deb_2 0.12,0.11 @-0.88,0.32,1.30 r=-32,60,18 m=stone_shard
+rbox deb_3 0.16,0.08,0.12,0.008,1 @1.28,0.24,0.88 r=24,-42,32 m=stone_shard
+pyramid deb_4 0.11,0.10 @1.52,0.40,0.40 r=-38,15,-28 m=stone_shard
+rbox deb_5 0.14,0.08,0.11,0.008,1 @-1.60,0.34,0.22 r=15,72,26 m=stone_shard
+pyramid deb_6 0.10,0.09 @0.84,0.16,1.42 r=-20,-55,16 m=stone_shard
+rbox deb_7 0.11,0.06,0.09,0.006,1 @-0.38,0.18,1.52 r=28,20,-32 m=stone_shard
+rbox deb_8 0.13,0.07,0.10,0.006,1 @0.42,0.28,1.34 r=-24,40,20 m=stone_shard
+
+# ==============================================================================
+# 4. ROBLOX R15 SUNG JIN-WOO CHARACTER + COAT BONES
+# ==============================================================================
+rig hero r15 h=1.8
+
+bone_chain hero coat_l LowerTorso 3 -0.10,-0.22,-0.04 start=@-0.18,0.94,-0.04
+bone_chain hero coat_r LowerTorso 3 0.10,-0.22,-0.04 start=@0.18,0.94,-0.04
+bone_chain hero coat_b LowerTorso 3 0.0,-0.22,-0.08 start=@0.0,0.94,-0.12
+
+# Lower Torso & Belt
+rbox waist_geo 0.42,0.19,0.24,0.028,2 @0,1.01,0 m=pants_dark
+rbox belt_geo 0.445,0.065,0.265,0.015,2 @0,1.03,0 m=boot_dark
+rbox buckle_geo 0.10,0.08,0.035,0.01,2 @0,1.03,0.135 m=belt_metal
+attach waist_geo hero:LowerTorso keep
+attach belt_geo hero:LowerTorso keep
+attach buckle_geo hero:LowerTorso keep
+
+# Upper Torso (Open dark trench coat over black shirt + lapels + popped high collar)
+rbox shirt_geo 0.41,0.36,0.23,0.028,2 @0,1.28,0 m=shirt_dark
+rbox coat_lside 0.17,0.37,0.268,0.025,2 @0.145,1.28,0.005 m=coat_dark
+rbox coat_rside 0.17,0.37,0.268,0.025,2 @-0.145,1.28,0.005 m=coat_dark
+rbox coat_back 0.44,0.38,0.11,0.025,2 @0,1.28,-0.09 m=coat_dark
+rbox lapel_l 0.085,0.27,0.046,0.012,2 @0.11,1.31,0.138 r=0,14,-18 m=coat_dark
+rbox lapel_r 0.085,0.27,0.046,0.012,2 @-0.11,1.31,0.138 r=0,-14,18 m=coat_dark
+plate collar_back w=0.35 h=0.17 thick=0.024 curve_x=110 curve_y=12 wt=1.20 wb=0.95 bev=0.006 seg=12 @0,1.50,-0.07 r=8,180,0 m=coat_dark
+rbox collar_l 0.048,0.16,0.145,0.012,2 @0.178,1.50,0.02 r=0,18,-18 m=coat_dark
+rbox collar_r 0.048,0.16,0.145,0.012,2 @-0.178,1.50,0.02 r=0,-18,18 m=coat_dark
+attach shirt_geo hero:UpperTorso keep
+attach coat_lside hero:UpperTorso keep
+attach coat_rside hero:UpperTorso keep
+attach coat_back hero:UpperTorso keep
+attach lapel_l hero:UpperTorso keep
+attach lapel_r hero:UpperTorso keep
+attach collar_back hero:UpperTorso keep
+attach collar_l hero:UpperTorso keep
+attach collar_r hero:UpperTorso keep
+
+# Billowing Trench Coat Tails (Outer dark + Vibrant Royal-Violet Inner Lining!)
+plate ctail_r1_out w=0.30 h=0.30 thick=0.020 curve_x=36 curve_y=16 wt=0.88 wb=1.16 bev=0.005 seg=10 @0.22,0.82,-0.02 r=6,45,-20 m=coat_dark
+plate ctail_r1_in w=0.28 h=0.28 thick=0.010 curve_x=36 curve_y=16 wt=0.84 wb=1.12 bev=0.004 seg=10 @0.21,0.82,-0.01 r=6,45,-20 m=coat_lining
+plate ctail_r2_out w=0.38 h=0.38 thick=0.018 curve_x=42 curve_y=24 wt=0.94 wb=1.28 point=0.14 bev=0.005 seg=10 @0.32,0.56,-0.06 r=14,50,-28 m=coat_dark
+plate ctail_r2_in w=0.36 h=0.36 thick=0.010 curve_x=42 curve_y=24 wt=0.90 wb=1.24 point=0.14 bev=0.004 seg=10 @0.305,0.56,-0.05 r=14,50,-28 m=coat_lining
+attach ctail_r1_out hero:coat_r_1 keep
+attach ctail_r1_in hero:coat_r_1 keep
+attach ctail_r2_out hero:coat_r_2 keep
+attach ctail_r2_in hero:coat_r_2 keep
+
+# Viewer's left tail (iconic dramatic billowing flare sweeping left showing glowing violet underside!)
+plate ctail_l1_out w=0.42 h=0.34 thick=0.020 curve_x=40 curve_y=20 wt=0.92 wb=1.28 bev=0.005 seg=10 @-0.24,0.82,-0.02 r=6,-48,26 m=coat_dark
+plate ctail_l1_in w=0.40 h=0.32 thick=0.010 curve_x=40 curve_y=20 wt=0.88 wb=1.24 bev=0.004 seg=10 @-0.23,0.82,-0.005 r=6,-48,26 m=coat_lining
+plate ctail_l2_out w=0.58 h=0.54 thick=0.018 curve_x=48 curve_y=28 wt=1.00 wb=1.45 point=0.22 bev=0.005 seg=12 @-0.40,0.50,-0.06 r=14,-56,38 m=coat_dark
+plate ctail_l2_in w=0.56 h=0.52 thick=0.010 curve_x=48 curve_y=28 wt=0.96 wb=1.40 point=0.22 bev=0.004 seg=12 @-0.385,0.50,-0.045 r=14,-56,38 m=coat_lining
+attach ctail_l1_out hero:coat_l_1 keep
+attach ctail_l1_in hero:coat_l_1 keep
+attach ctail_l2_out hero:coat_l_2 keep
+attach ctail_l2_in hero:coat_l_2 keep
+
+plate ctail_b1_out w=0.42 h=0.34 thick=0.020 curve_x=32 curve_y=16 wt=0.92 wb=1.20 bev=0.005 seg=10 @0.0,0.80,-0.15 r=12,180,0 m=coat_dark
+plate ctail_b1_in w=0.40 h=0.32 thick=0.010 curve_x=32 curve_y=16 wt=0.88 wb=1.16 bev=0.004 seg=10 @0.0,0.80,-0.135 r=12,180,0 m=coat_lining
+plate ctail_b2_out w=0.48 h=0.38 thick=0.018 curve_x=36 curve_y=24 wt=0.96 wb=1.28 point=0.14 bev=0.005 seg=10 @0.0,0.50,-0.23 r=24,180,0 m=coat_dark
+plate ctail_b2_in w=0.46 h=0.36 thick=0.010 curve_x=36 curve_y=24 wt=0.92 wb=1.24 point=0.14 bev=0.004 seg=10 @0.0,0.50,-0.215 r=24,180,0 m=coat_lining
+attach ctail_b1_out hero:coat_b_1 keep
+attach ctail_b1_in hero:coat_b_1 keep
+attach ctail_b2_out hero:coat_b_2 keep
+attach ctail_b2_in hero:coat_b_2 keep
+
+# Zero-Math Auto-Aligned R15 Limbs (1 line each!)
+limb arm_lu hero:LeftUpperArm 0.215,0.215 shape=rbox len=1.02 bevel=0.026 m=coat_dark
+limb arm_ll hero:LeftLowerArm 0.20,0.20 shape=rbox len=1.02 bevel=0.024 m=coat_dark
+limb hand_l_geo hero:LeftHand 0.165,0.165 shape=rbox len=1.05 bevel=0.024 m=skin
+limb arm_ru hero:RightUpperArm 0.215,0.215 shape=rbox len=1.02 bevel=0.026 m=coat_dark
+limb arm_rl hero:RightLowerArm 0.20,0.20 shape=rbox len=1.02 bevel=0.024 m=coat_dark
+limb hand_r_geo hero:RightHand 0.165,0.165 shape=rbox len=1.05 bevel=0.024 m=skin
+
+limb leg_lu hero:LeftUpperLeg 0.225,0.225 shape=rbox len=1.02 bevel=0.026 m=pants_dark
+limb leg_ll hero:LeftLowerLeg 0.215,0.215 shape=rbox len=1.02 bevel=0.025 m=boot_dark
+limb foot_l_geo hero:LeftFoot 0.215,0.145 shape=rbox len=1.08 bevel=0.025 m=boot_dark
+limb leg_ru hero:RightUpperLeg 0.225,0.225 shape=rbox len=1.02 bevel=0.026 m=pants_dark
+limb leg_rl hero:RightLowerLeg 0.215,0.215 shape=rbox len=1.02 bevel=0.025 m=boot_dark
+limb foot_r_geo hero:RightFoot 0.215,0.145 shape=rbox len=1.08 bevel=0.025 m=boot_dark
+
+# Roblox Blocky Anime Head + Glowing Cyan Eyes + Rich Layered Spiky Jet-Black Hair
+rcyl neck_geo r=0.075 h=0.10 seg=12 @0,1.49,0 m=skin
+rbox head_geo 0.34,0.32,0.32,0.055,3 @0,1.65,0 m=skin
+rbox eye_l 0.084,0.032,0.022,0.008,2 @0.075,1.640,0.155 r=0,0,12 m=eye_cyan
+rbox eye_r 0.084,0.032,0.022,0.008,2 @-0.075,1.640,0.155 r=0,0,-12 m=eye_cyan
+rbox brow_l 0.100,0.018,0.024,0.005,1 @0.074,1.664,0.158 r=0,0,16 m=eye_lash
+rbox brow_r 0.100,0.018,0.024,0.005,1 @-0.074,1.664,0.158 r=0,0,-16 m=eye_lash
+rbox mouth_geo 0.068,0.012,0.018,0.004,1 @0.0,1.568,0.158 r=0,0,3 m=eye_lash
+
+# Full sculpted jet-black anime hair + dense overlapping bangs (zero skin notches!)
+sphere hair_dome 0.222 @0,1.75,-0.022 s=1.04,0.82,1.02 m=hair_black
+rbox hair_sides 0.385,0.165,0.33,0.06,3 @0,1.73,-0.035 m=hair_black
+# Dense overlapping forehead bangs
+hair_lock bang_c "0.0,1.84,0.09;0.01,1.76,0.168;0.0,1.65,0.186" w=0.098 t=0.044 sec=diamond tip=0.008 segs=10 m=hair_black
+hair_lock bang_l1 "0.055,1.84,0.09;0.075,1.75,0.168;0.055,1.655,0.184" w=0.096 t=0.042 sec=diamond tip=0.008 segs=10 m=hair_black
+hair_lock bang_fl "0.088,1.83,0.08;0.112,1.75,0.160;0.110,1.675,0.172" w=0.086 t=0.038 sec=diamond tip=0.008 segs=10 m=hair_black
+hair_lock bang_l2 "0.120,1.82,0.06;0.152,1.74,0.145;0.158,1.635,0.158" w=0.094 t=0.040 sec=diamond tip=0.008 segs=10 m=hair_black
+hair_lock bang_l3 "0.165,1.78,0.03;0.195,1.69,0.095;0.190,1.59,0.105" w=0.084 t=0.038 sec=diamond tip=0.008 segs=10 m=hair_black
+hair_lock bang_r1 "-0.055,1.84,0.09;-0.075,1.75,0.168;-0.055,1.655,0.184" w=0.096 t=0.042 sec=diamond tip=0.008 segs=10 m=hair_black
+hair_lock bang_fr "-0.088,1.83,0.08;-0.112,1.75,0.160;-0.110,1.675,0.172" w=0.086 t=0.038 sec=diamond tip=0.008 segs=10 m=hair_black
+hair_lock bang_r2 "-0.120,1.82,0.06;-0.152,1.74,0.145;-0.158,1.635,0.158" w=0.094 t=0.040 sec=diamond tip=0.008 segs=10 m=hair_black
+hair_lock bang_r3 "-0.165,1.78,0.03;-0.195,1.69,0.095;-0.190,1.59,0.105" w=0.084 t=0.038 sec=diamond tip=0.008 segs=10 m=hair_black
+# Sweeping layered crown & windswept spikes
+hair_lock spk_top1 "0.0,1.82,0.0;-0.05,1.91,-0.02;-0.11,1.99,-0.04" w=0.132 t=0.065 sec=diamond tip=0.010 segs=10 m=hair_black
+hair_lock spk_top2 "0.04,1.82,-0.01;0.12,1.91,-0.03;0.21,1.96,-0.06" w=0.126 t=0.062 sec=diamond tip=0.010 segs=10 m=hair_black
+hair_lock spk_top3 "-0.06,1.81,-0.02;-0.18,1.89,-0.04;-0.30,1.93,-0.06" w=0.126 t=0.062 sec=diamond tip=0.010 segs=10 m=hair_black
+hair_lock spk_top4 "0.02,1.83,0.02;0.05,1.93,0.01;0.08,2.01,-0.02" w=0.118 t=0.058 sec=diamond tip=0.010 segs=10 m=hair_black
+hair_lock spk_l1 "0.14,1.78,0.0;0.24,1.82,-0.02;0.33,1.85,-0.05" w=0.118 t=0.058 sec=diamond tip=0.009 segs=10 m=hair_black
+hair_lock spk_l2 "0.15,1.72,-0.03;0.26,1.74,-0.06;0.34,1.71,-0.09" w=0.110 t=0.052 sec=diamond tip=0.009 segs=10 m=hair_black
+hair_lock spk_l3 "0.15,1.66,-0.05;0.23,1.64,-0.09;0.28,1.59,-0.12" w=0.096 t=0.048 sec=diamond tip=0.009 segs=10 m=hair_black
+hair_lock spk_r1 "-0.14,1.78,0.0;-0.25,1.83,-0.02;-0.34,1.86,-0.05" w=0.120 t=0.058 sec=diamond tip=0.009 segs=10 m=hair_black
+hair_lock spk_r2 "-0.15,1.72,-0.03;-0.27,1.74,-0.06;-0.35,1.72,-0.09" w=0.112 t=0.052 sec=diamond tip=0.009 segs=10 m=hair_black
+hair_lock spk_r3 "-0.15,1.65,-0.05;-0.24,1.62,-0.09;-0.29,1.56,-0.12" w=0.098 t=0.048 sec=diamond tip=0.009 segs=10 m=hair_black
+hair_lock spk_b1 "0.0,1.78,-0.12;0.0,1.82,-0.24;0.02,1.78,-0.33" w=0.138 t=0.070 sec=diamond tip=0.012 segs=10 m=hair_black
+hair_lock spk_b2 "0.10,1.74,-0.12;0.17,1.73,-0.23;0.22,1.66,-0.30" w=0.118 t=0.058 sec=diamond tip=0.010 segs=10 m=hair_black
+hair_lock spk_b3 "-0.10,1.74,-0.12;-0.17,1.73,-0.23;-0.22,1.66,-0.30" w=0.118 t=0.058 sec=diamond tip=0.010 segs=10 m=hair_black
+
+# Sinuous Wavy Glowing Cyan Eye Energy Trail streaming off right eye (viewer's left)
+ribbon_curve eye_trail "-0.08,1.640,0.165;-0.15,1.652,0.164;-0.23,1.698,0.154;-0.32,1.682,0.142;-0.41,1.732,0.124;-0.50,1.725,0.106;-0.60,1.778,0.082" w=0.054 segs=28 up=0,0,1 crescent=1 m=eye_trail_mat
+
+attach neck_geo hero:Head keep
+attach head_geo hero:Head keep
+attach eye_l hero:Head keep
+attach eye_r hero:Head keep
+attach brow_l hero:Head keep
+attach brow_r hero:Head keep
+attach mouth_geo hero:Head keep
+attach hair_dome hero:Head keep
+attach hair_sides hero:Head keep
+attach bang_* hero:Head keep
+attach spk_* hero:Head keep
+attach eye_trail hero:Head keep
+
+# ==============================================================================
+# 5. TWIN JAGGED SHADOW DAGGERS (Kasaka's Venom Fang / Knight Killer Style)
+# ==============================================================================
+# Foreground Dagger (LeftHand — bold serrated dark-obsidian blade angled clearly toward camera!)
+pivot dag_l_root @0.58,0.88,0.05
+rcyl dag_l_grip r=0.028 h=0.25 seg=10 @0.58,0.88,0.05 r=0,0,-90 m=dagger_hilt
+extrude2d dag_l_guard "-0.06,-0.20;0.04,-0.09;0.07,0.0;0.04,0.09;-0.06,0.20;-0.01,0.06;-0.02,-0.06" 0.042 @0.68,0.88,0.05 m=dagger_hilt
+extrude2d dag_l_blade "0.0,-0.065;0.22,-0.110;0.30,-0.052;0.52,-0.138;0.64,-0.080;0.90,-0.108;1.18,0.022;0.88,0.095;0.64,0.056;0.40,0.098;0.20,0.055;0.0,0.065" 0.036 @0.71,0.88,0.05 m=dagger_body
+extrude2d dag_l_glow "0.04,-0.070;0.22,-0.118;0.30,-0.060;0.52,-0.146;0.64,-0.088;0.91,-0.116;1.21,0.022;0.89,-0.080;0.63,-0.052;0.49,-0.108;0.27,-0.032;0.20,-0.078" 0.016 @0.71,0.88,0.05 m=dagger_edge
+parent dag_l_grip dag_l_root keep
+parent dag_l_guard dag_l_root keep
+parent dag_l_blade dag_l_root keep
+parent dag_l_glow dag_l_root keep
+rot dag_l_root 16,-24,-44
+attach dag_l_root hero:LeftHand keep
+
+# Back Dagger (RightHand — reverse grip pointing DOWN-LEFT matching reference!)
+pivot dag_r_root @-0.58,0.88,0.05
+rcyl dag_r_grip r=0.028 h=0.25 seg=10 @-0.58,0.88,0.05 r=0,0,90 m=dagger_hilt
+extrude2d dag_r_guard "0.06,-0.20;-0.04,-0.09;-0.07,0.0;-0.04,0.09;0.06,0.20;0.01,0.06;0.02,-0.06" 0.042 @-0.68,0.88,0.05 m=dagger_hilt
+extrude2d dag_r_blade "0.0,-0.062;-0.21,-0.105;-0.29,-0.050;-0.50,-0.130;-0.62,-0.075;-0.88,-0.102;-1.14,0.020;-0.85,0.090;-0.62,0.052;-0.39,0.092;-0.19,0.052;0.0,0.062" 0.034 @-0.71,0.88,0.05 m=dagger_body
+extrude2d dag_r_glow "-0.04,-0.068;-0.21,-0.112;-0.29,-0.056;-0.50,-0.138;-0.62,-0.082;-0.89,-0.110;-1.17,0.020;-0.86,-0.076;-0.61,-0.048;-0.48,-0.102;-0.26,-0.030;-0.19,-0.074" 0.016 @-0.71,0.88,0.05 m=dagger_edge
+parent dag_r_grip dag_r_root keep
+parent dag_r_guard dag_r_root keep
+parent dag_r_blade dag_r_root keep
+parent dag_r_glow dag_r_root keep
+rot dag_r_root -10,16,120
+attach dag_r_root hero:RightHand keep
+
+# ==============================================================================
+# 6. 1.4s ACTION-SLASH ANIMATION (Crouch -> Leap/Slash Hero @0.75 -> Land)
+# ==============================================================================
+# t=0.00s: Low coiled combat crouch on stone floor
+kf hero 0.00 ease=smooth HumanoidRootPart=p:0,-0.28,0|r:10,-15,0 LowerTorso=r:8,-10,0 UpperTorso=r:18,-15,0 Head=r:-16,25,0 LeftUpperArm=r:-35,20,30 LeftLowerArm=r:-65,0,0 RightUpperArm=r:-45,-25,-30 RightLowerArm=r:-75,0,0 LeftUpperLeg=r:-60,8,-6 LeftLowerLeg=r:95,0,0 LeftFoot=r:-28,0,0 RightUpperLeg=r:-52,-8,6 RightLowerLeg=r:86,0,0 RightFoot=r:-26,0,0 coat_l_1=r:14,0,-8 coat_l_2=r:18,0,-10 coat_r_1=r:14,0,8 coat_r_2=r:18,0,10 coat_b_1=r:20,0,0 coat_b_2=r:25,0,0
+
+# t=0.30s: Deep coil windup before explosive leap
+kf hero 0.30 ease=smooth HumanoidRootPart=p:-0.08,-0.34,-0.08|r:16,-42,6 LowerTorso=r:10,-16,0 UpperTorso=r:22,-24,4 Head=r:-20,58,-6 LeftUpperArm=r:-55,48,22 LeftLowerArm=r:-92,10,0 RightUpperArm=r:24,-35,-45 RightLowerArm=r:-62,0,0 LeftUpperLeg=r:-72,12,-8 LeftLowerLeg=r:112,0,0 LeftFoot=r:-32,0,0 RightUpperLeg=r:-58,-10,8 RightLowerLeg=r:96,0,0 RightFoot=r:-28,0,0 coat_l_1=r:20,-15,-14 coat_l_2=r:24,-18,-18 coat_r_1=r:18,12,12 coat_r_2=r:22,16,16 coat_b_1=r:28,0,0 coat_b_2=r:34,0,0
+
+# t=0.52s: Airborne explosive upward launch & slash start
+kf hero 0.52 ease=smooth HumanoidRootPart=p:0.0,0.34,0.06|r:14,-8,-4 LowerTorso=r:4,6,0 UpperTorso=r:14,14,-4 Head=r:-8,-12,4 LeftUpperArm=r:-55,35,38 LeftLowerArm=r:-70,15,0 RightUpperArm=r:-16,-22,-32 RightLowerArm=r:-20,0,0 LeftUpperLeg=r:-48,10,-12 LeftLowerLeg=r:84,0,0 LeftFoot=r:22,0,0 RightUpperLeg=r:-24,-8,14 RightLowerLeg=r:38,0,0 RightFoot=r:28,0,0 coat_l_1=r:22,-16,-36 coat_l_2=r:30,-22,-42 coat_r_1=r:20,14,26 coat_r_2=r:26,18,32 coat_b_1=r:34,0,0 coat_b_2=r:42,0,0
+
+# t=0.75s: HERO FRAME — Iconic Mid-Air Dual-Dagger Action Slash (1:1 Reference Pose!)
+kf hero 0.75 ease=smooth HumanoidRootPart=p:0.0,0.44,0.16|r:10,20,-7 LowerTorso=r:4,10,0 UpperTorso=r:14,14,-5 Head=r:6,-34,9 LeftUpperArm=r:-62,-16,18 LeftLowerArm=r:-48,-24,0 LeftHand=r:0,0,10 RightUpperArm=r:-6,-28,-38 RightLowerArm=r:-18,0,0 RightHand=r:0,0,-8 LeftUpperLeg=r:-58,12,-10 LeftLowerLeg=r:92,0,0 LeftFoot=r:26,0,0 RightUpperLeg=r:-14,-6,12 RightLowerLeg=r:26,0,0 RightFoot=r:32,0,0 coat_l_1=r:10,-28,-64 coat_l_2=r:14,-32,-70 coat_r_1=r:20,18,32 coat_r_2=r:26,22,38 coat_b_1=r:36,0,0 coat_b_2=r:44,0,0
+
+# t=0.98s: Mid-air follow-through & descent start
+kf hero 0.98 ease=smooth HumanoidRootPart=p:0.06,0.28,0.18|r:10,30,-4 LowerTorso=r:4,12,0 UpperTorso=r:10,18,-3 Head=r:4,-42,5 LeftUpperArm=r:-34,-48,62 LeftLowerArm=r:-32,-18,0 RightUpperArm=r:-8,-38,-44 RightLowerArm=r:-22,0,0 LeftUpperLeg=r:-38,8,-8 LeftLowerLeg=r:66,0,0 LeftFoot=r:18,0,0 RightUpperLeg=r:-12,-6,10 RightLowerLeg=r:20,0,0 RightFoot=r:20,0,0 coat_l_1=r:14,-14,-38 coat_l_2=r:18,-18,-44 coat_r_1=r:18,14,28 coat_r_2=r:24,18,34 coat_b_1=r:30,0,0 coat_b_2=r:36,0,0
+
+# t=1.20s: Cushioned combat landing crouch on stone floor
+kf hero 1.20 ease=smooth HumanoidRootPart=p:0.06,-0.20,0.18|r:14,14,0 LowerTorso=r:6,8,0 UpperTorso=r:18,10,0 Head=r:-14,-20,0 LeftUpperArm=r:-26,10,24 LeftLowerArm=r:-54,0,0 RightUpperArm=r:-32,-20,-34 RightLowerArm=r:-58,0,0 LeftUpperLeg=r:-54,8,-6 LeftLowerLeg=r:88,0,0 LeftFoot=r:-24,0,0 RightUpperLeg=r:-46,-8,6 RightLowerLeg=r:78,0,0 RightFoot=r:-22,0,0 coat_l_1=r:16,-8,-18 coat_l_2=r:20,-10,-22 coat_r_1=r:16,8,16 coat_r_2=r:20,10,20 coat_b_1=r:24,0,0 coat_b_2=r:28,0,0
+
+# t=1.40s: Calm Shadow Monarch combat stance settle
+kf hero 1.40 ease=smooth HumanoidRootPart=p:0.06,-0.04,0.18|r:4,12,0 LowerTorso=r:2,6,0 UpperTorso=r:6,8,0 Head=r:-4,-18,0 LeftUpperArm=r:-16,12,18 LeftLowerArm=r:-38,0,0 RightUpperArm=r:-20,-16,-24 RightLowerArm=r:-42,0,0 LeftUpperLeg=r:-18,6,-4 LeftLowerLeg=r:30,0,0 LeftFoot=r:-8,0,0 RightUpperLeg=r:-16,-6,4 RightLowerLeg=r:26,0,0 RightFoot=r:-8,0,0 coat_l_1=r:8,-4,-10 coat_l_2=r:10,-6,-12 coat_r_1=r:8,4,10 coat_r_2=r:10,6,12 coat_b_1=r:12,0,0 coat_b_2=r:14,0,0
+
+# ==============================================================================
+# 7. AAA LAYERED VFX (100% PROCEDURAL LAYER-1 PRIMITIVES — ZERO TEMPLATES!)
+# ==============================================================================
+
+# 7A. Floor Glowing Arcane Magic Rune Circle + Outer Glowing Ground Cracks
+vfx_ring floor_rune 0.0,1.88,64 @0.0,0.025,0.14 m=mat_rune
+vfx_ring floor_rune_outer 1.55,2.24,48 @0.0,0.020,0.14 m=mat_mist
+vfx_lightning crack_1 path="-1.42,0.03,0.65;-2.02,0.03,0.92;-2.58,0.03,1.10" w=0.028 jag=0.16 branches=2 seg=10 flicker=0 seed=11 solid=0 m=crack_glow
+vfx_lightning crack_2 path="1.42,0.03,0.62;2.05,0.03,0.88;2.62,0.03,1.02" w=0.028 jag=0.16 branches=2 seg=10 flicker=0 seed=17 solid=0 m=crack_glow
+vfx_lightning crack_3 path="-0.95,0.03,1.38;-1.38,0.03,1.92;-1.78,0.03,2.35" w=0.026 jag=0.15 branches=2 seg=10 flicker=0 seed=23 solid=0 m=crack_glow
+vfx_lightning crack_4 path="0.92,0.03,1.36;1.34,0.03,1.88;1.72,0.03,2.32" w=0.026 jag=0.15 branches=2 seg=10 flicker=0 seed=29 solid=0 m=crack_glow
+vfx_lightning crack_5 path="-1.65,0.03,-0.15;-2.35,0.03,-0.28;-2.90,0.03,-0.32" w=0.024 jag=0.14 branches=1 seg=8 flicker=0 seed=37 solid=0 m=crack_glow
+vfx_lightning crack_6 path="1.65,0.03,-0.18;2.32,0.03,-0.30;2.85,0.03,-0.35" w=0.024 jag=0.14 branches=1 seg=8 flicker=0 seed=41 solid=0 m=crack_glow
+vfx_lightning crack_7 path="-0.18,0.03,1.62;-0.32,0.03,2.15;-0.40,0.03,2.60" w=0.024 jag=0.14 branches=1 seg=8 flicker=0 seed=47 solid=0 m=crack_glow
+
+# Translucent rising purple energy wisps from rune ring
+vfx_quad rune_mist_1 2.5,1.15 @-1.15,0.48,0.55 r=0,0,0 m=mat_mist
+vfx_quad rune_mist_2 2.5,1.15 @1.15,0.48,0.42 r=0,0,0 m=mat_mist
+
+# 7B. Swirling Smoky Purple & Black Shadow Flame Aura (parallel offset Z-layers — rich dark ink + royal violet!)
+vfx_quad aura_dark_bg 3.25,3.70 @0.0,2.22,-0.72 r=0,0,6 m=mat_aura_dark
+vfx_quad aura_dark_l 2.25,2.65 @-0.95,1.82,-0.56 r=0,0,14 m=mat_aura_dark
+vfx_quad aura_dark_r 2.10,2.50 @0.88,1.86,-0.52 r=0,0,-12 m=mat_aura_dark
+vfx_quad aura_glow_bg 2.90,3.30 @-0.08,2.10,-0.42 r=0,0,-5 m=mat_aura_glow
+vfx_quad aura_glow_l 1.95,2.30 @-1.02,1.68,-0.32 r=0,0,16 m=mat_aura_glow
+vfx_quad aura_glow_r 1.85,2.20 @0.92,1.64,-0.28 r=0,0,-14 m=mat_aura_glow
+
+# 7C. Sweeping Glowing Violet Crescent Slash (Upgraded ribbon_curve crescent=1 + saturated 3-stop ramp)
+ribbon_curve slash_main "-1.68,1.42,-0.15;-2.32,0.92,0.30;-1.54,0.72,0.72;-0.24,1.00,0.78;0.88,1.38,0.62;1.88,2.04,0.22;2.35,2.60,-0.16;1.62,2.80,-0.48;0.55,2.52,-0.58" w=0.34 segs=48 up=0,0,1 crescent=1 m=slash_core
+ribbon_curve slash_wide "-1.76,1.46,-0.20;-2.42,0.90,0.24;-1.58,0.68,0.66;-0.24,0.98,0.72;0.90,1.36,0.56;1.92,2.04,0.16;2.42,2.64,-0.22;1.64,2.86,-0.52;0.52,2.56,-0.62" w=0.62 segs=44 up=0,0,1 crescent=1 m=slash_outer
+ribbon_curve slash_fine "-2.20,0.96,0.34;-1.42,0.76,0.75;-0.18,1.04,0.81;0.94,1.42,0.65;1.94,2.08,0.25;2.30,2.56,-0.12;1.55,2.74,-0.44" w=0.088 segs=44 up=0,0,1 crescent=1 m=slash_filament
+
+# 7D. Pitch-Black Core + Glowing Neon-Violet Rimmed Forked Anime Lightning (solid=1 + colored outline!)
+vfx_lightning bolt_upper path="0.88,1.46,0.68;1.52,1.82,0.44;2.08,2.22,0.18;2.20,2.66,-0.08;1.42,2.86,-0.32" w=0.044 jag=0.22 branches=3 seg=18 flicker=16 seed=7 solid=1 m=bolt_dark
+vfx_lightning bolt_lower path="-2.18,0.96,0.36;-1.50,0.74,0.74;-0.82,0.86,0.82;-0.10,1.04,0.84" w=0.040 jag=0.21 branches=3 seg=16 flicker=16 seed=19 solid=1 m=bolt_dark
+vfx_lightning bolt_mid path="0.92,1.64,0.58;1.46,2.05,0.32;1.92,2.46,0.08" w=0.028 jag=0.24 branches=2 seg=14 flicker=16 seed=31 solid=1 m=bolt_thin
+vfx_lightning bolt_dag_l path="0.82,1.08,0.74;1.36,1.02,0.66;1.84,1.22,0.54" w=0.024 jag=0.18 branches=2 seg=12 flicker=16 seed=43 solid=1 m=bolt_thin
+vfx_lightning bolt_floor path="-1.42,0.06,0.68;-0.88,0.20,0.98;-0.28,0.08,1.16" w=0.024 jag=0.18 branches=2 seg=12 flicker=16 seed=59 solid=1 m=bolt_thin
+
+# 7E. Time-Gated Dagger Motion Trails (clean emission window t0=0.48..0.92, zero landing leak!)
+motion_trail trail_dag_l target=dag_l_root t0=0.48 t1=0.92 window=0.18 base=0,0,0 tip=0.95,0,0 taper=0.35 steps=24 m=dagger_trail_mat
+motion_trail trail_dag_r target=dag_r_root t0=0.48 t1=0.92 window=0.18 base=0,0,0 tip=-0.95,0,0 taper=0.35 steps=24 m=dagger_trail_mat
+
+# 7F. Continuous Tiny Floating Violet Embers (interval=0, crisp small sparks, ZERO hedgehog bursts!)
+emitter embers_slash sparks @0.1,1.55,0.45 count=48 shape=ring rad=1.85 life=0.85 speed=0.85 spread=45 grav=0.45 size=0.034,0.008 c1=#ffffff c2=#d8b4fe c3=#7c3aed i=2.6 drag=1.1 turb=0.55 vortex=1.2 stretch=1.25 orient=vel
+emitter embers_rune sparks @0.0,0.12,0.15 count=40 shape=ring rad=1.65 life=0.95 speed=0.75 spread=25 grav=0.65 size=0.030,0.007 c1=#f5d0fe c2=#a855f7 c3=#581c87 i=2.4 drag=0.9 turb=0.45 vortex=0.8 stretch=1.15 orient=vel
+
+# ==============================================================================
+# 8. VFX, DEBRIS & LIGHTING ANIMATION KEYS
+# ==============================================================================
+key mat:slash_core o 0.00 0.0
+key mat:slash_core o 0.46 0.0
+key mat:slash_core o 0.56 0.90 ease=expo_out
+key mat:slash_core o 0.75 1.00
+key mat:slash_core o 0.94 0.30
+key mat:slash_core o 1.04 0.0
+
+key mat:slash_outer o 0.00 0.0
+key mat:slash_outer o 0.46 0.0
+key mat:slash_outer o 0.56 0.65 ease=expo_out
+key mat:slash_outer o 0.75 0.72
+key mat:slash_outer o 0.95 0.22
+key mat:slash_outer o 1.06 0.0
+
+key mat:slash_filament o 0.00 0.0
+key mat:slash_filament o 0.48 0.0
+key mat:slash_filament o 0.58 0.95 ease=expo_out
+key mat:slash_filament o 0.75 1.00
+key mat:slash_filament o 0.92 0.20
+key mat:slash_filament o 1.02 0.0
+
+key mat:bolt_dark o 0.00 0.0
+key mat:bolt_dark o 0.50 0.0
+key mat:bolt_dark o 0.58 1.0 step
+key mat:bolt_dark o 0.90 1.0
+key mat:bolt_dark o 0.98 0.0
+
+key mat:bolt_thin o 0.00 0.0
+key mat:bolt_thin o 0.50 0.0
+key mat:bolt_thin o 0.58 1.0 step
+key mat:bolt_thin o 0.90 1.0
+key mat:bolt_thin o 0.98 0.0
+
+key mat:mat_rune o 0.00 0.35
+key mat:mat_rune o 0.32 0.72
+key mat:mat_rune o 0.75 1.00
+key mat:mat_rune o 1.20 0.78
+key mat:mat_rune o 1.40 0.52
+
+key mat:crack_glow o 0.00 0.20
+key mat:crack_glow o 0.32 0.55
+key mat:crack_glow o 0.75 0.86
+key mat:crack_glow o 1.20 0.62
+key mat:crack_glow o 1.40 0.35
+
+# Shadow aura tracks hunter's elevation
+key aura_dark_bg pos 0.00 0.0,1.42,-0.72
+key aura_dark_bg pos 0.75 0.0,2.22,-0.72
+key aura_dark_bg pos 1.40 0.05,1.58,-0.62
+key aura_glow_bg pos 0.00 -0.08,1.34,-0.42
+key aura_glow_bg pos 0.75 -0.08,2.10,-0.42
+key aura_glow_bg pos 1.40 0.0,1.52,-0.32
+key aura_dark_l pos 0.00 -0.82,1.18,-0.56
+key aura_dark_l pos 0.75 -0.95,1.82,-0.56
+key aura_dark_l pos 1.40 -0.78,1.32,-0.46
+key aura_glow_l pos 0.00 -0.88,1.12,-0.32
+key aura_glow_l pos 0.75 -1.02,1.68,-0.32
+key aura_glow_l pos 1.40 -0.84,1.26,-0.22
+key aura_dark_r pos 0.00 0.78,1.20,-0.52
+key aura_dark_r pos 0.75 0.88,1.86,-0.52
+key aura_dark_r pos 1.40 0.78,1.34,-0.42
+key aura_glow_r pos 0.00 0.80,1.12,-0.28
+key aura_glow_r pos 0.75 0.92,1.64,-0.28
+key aura_glow_r pos 1.40 0.80,1.24,-0.18
+
+# Levitating stone shards rise & settle cleanly
+key deb_1 pos 0.00 -1.32,0.05,0.92
+key deb_1 pos 0.75 -1.32,0.18,0.92
+key deb_1 pos 1.40 -1.32,0.05,0.92
+key deb_2 pos 0.00 -0.88,0.05,1.30
+key deb_2 pos 0.75 -0.88,0.32,1.30
+key deb_2 pos 1.40 -0.88,0.05,1.30
+key deb_3 pos 0.00 1.28,0.05,0.88
+key deb_3 pos 0.75 1.28,0.24,0.88
+key deb_3 pos 1.40 1.28,0.05,0.88
+key deb_4 pos 0.00 1.52,0.04,0.40
+key deb_4 pos 0.75 1.52,0.40,0.40
+key deb_4 pos 1.40 1.52,0.04,0.40
+key deb_5 pos 0.00 -1.60,0.05,0.22
+key deb_5 pos 0.75 -1.60,0.34,0.22
+key deb_5 pos 1.40 -1.60,0.05,0.22
+
+# Dynamic Lighting Pulse
+key light:rune_pt i 0.00 1.8
+key light:rune_pt i 0.32 3.1
+key light:rune_pt i 0.75 4.4
+key light:rune_pt i 1.20 2.8
+key light:rune_pt i 1.40 2.0
+
+key light:slash_pt i 0.00 0.2
+key light:slash_pt i 0.48 0.4
+key light:slash_pt i 0.75 2.2
+key light:slash_pt i 1.05 0.4
+key light:slash_pt i 1.40 0.3
+
+# ==============================================================================
+# 9. CAMERA (16:9 Hero Framing Matching Reference)
+# ==============================================================================
+cam @0.0,1.28,4.55 -> 0.0,1.34,0.0 fov=46

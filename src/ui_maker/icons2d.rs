@@ -2,6 +2,22 @@
 
 use super::draw::Canvas;
 
+pub const KNOWN_ICON2D_NAMES: &[&str] = &[
+    "coin", "coin_round", "robux", "gem", "diamond", "star", "spark", "sparkle",
+    "heart", "shield", "sword", "slash", "blade", "gear", "settings", "search",
+    "close", "x", "crown", "lock", "check", "play", "bag", "inventory", "bolt",
+    "lightning", "flame", "fire", "trophy", "plus", "minus", "arrow_r", "arrow_l",
+    "volume", "audio", "helmet", "units", "dice", "summon", "scroll", "quest",
+    "shop", "store", "book", "index", "skull", "shadow", "hand", "magic",
+    "portal", "vortex", "user", "profile", "bell", "mail", "map", "home",
+    "refresh", "auto",
+];
+
+pub fn is_known_icon2d(name: &str) -> bool {
+    let k = name.trim().to_lowercase();
+    KNOWN_ICON2D_NAMES.contains(&k.as_str())
+}
+
 #[inline]
 fn sd_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let (pax, pay) = (px - ax, py - ay);
@@ -23,6 +39,12 @@ fn eval_icon_sdf(name: &str, x: f32, y: f32) -> f32 {
             let outer = x.hypot(y) - 0.88;
             let inner = sd_box(x, y, 0.24, 0.24) - 0.04;
             outer.max(-inner)
+        }
+        "coin_round" => {
+            let outer = x.hypot(y) - 0.88;
+            let rim = (x.hypot(y) - 0.62).abs() - 0.05;
+            let bar = sd_box(x, y, 0.11, 0.38);
+            outer.max(-rim.min(bar))
         }
         "gem" | "diamond" => {
             // Faceted hexagonal crystal diamond
@@ -140,6 +162,129 @@ fn eval_icon_sdf(name: &str, x: f32, y: f32) -> f32 {
             let h1 = sd_seg(x, y, -0.62, 0.0, -0.14, -0.50) - 0.13;
             let h2 = sd_seg(x, y, -0.62, 0.0, -0.14, 0.50) - 0.13;
             shaft.min(h1).min(h2)
+        }
+        "volume" | "audio" => {
+            let box_l = sd_box(x + 0.54, y, 0.22, 0.26);
+            let cone = sd_seg(x, y, -0.36, 0.0, 0.06, -0.56)
+                .min(sd_seg(x, y, -0.36, 0.0, 0.06, 0.56))
+                .min(sd_box(x + 0.16, y, 0.22, 0.52).max(-x - 0.42 - y.abs() * 0.72));
+            let r = (x - 0.12).hypot(y);
+            let w1 = ((r - 0.36).abs() - 0.08).max(-x + 0.22).max(y.abs() - 0.44);
+            let w2 = ((r - 0.64).abs() - 0.08).max(-x + 0.32).max(y.abs() - 0.66);
+            box_l.min(cone).min(w1).min(w2)
+        }
+        "helmet" | "units" => {
+            let dome = (x * 1.05).hypot(y + 0.12) - 0.70;
+            let jaw = sd_box(x, y - 0.28, 0.62, 0.44) - 0.10;
+            let visor_h = sd_box(x, y - 0.04, 0.48, 0.12);
+            let visor_v = sd_box(x, y - 0.34, 0.11, 0.36);
+            let plume = sd_seg(x, y, 0.0, -0.88, 0.0, -0.52) - 0.14;
+            dome.min(jaw).min(plume).max(-visor_h.min(visor_v))
+        }
+        "dice" | "summon" => {
+            let body = sd_box(x, y, 0.72, 0.72) - 0.16;
+            let p0 = x.hypot(y) - 0.13;
+            let p1 = (x + 0.34).hypot(y + 0.34) - 0.12;
+            let p2 = (x - 0.34).hypot(y - 0.34) - 0.12;
+            let p3 = (x + 0.34).hypot(y - 0.34) - 0.12;
+            let p4 = (x - 0.34).hypot(y + 0.34) - 0.12;
+            body.max(-p0.min(p1).min(p2).min(p3).min(p4))
+        }
+        "scroll" | "quest" => {
+            let page = sd_box(x, y, 0.56, 0.66) - 0.08;
+            let top_roll = sd_box(x, y + 0.66, 0.74, 0.16) - 0.10;
+            let bot_roll = sd_box(x, y - 0.66, 0.74, 0.16) - 0.10;
+            let l1 = sd_box(x, y + 0.20, 0.36, 0.06);
+            let l2 = sd_box(x, y - 0.04, 0.36, 0.06);
+            let l3 = sd_box(x + 0.10, y - 0.28, 0.26, 0.06);
+            page.min(top_roll).min(bot_roll).max(-l1.min(l2).min(l3))
+        }
+        "shop" | "store" => {
+            let roof = sd_box(x, y + 0.44, 0.80, 0.22) - 0.06;
+            let body = sd_box(x, y - 0.22, 0.68, 0.48) - 0.06;
+            let door = sd_box(x, y - 0.40, 0.22, 0.30);
+            roof.min(body).max(-door)
+        }
+        "book" | "index" => {
+            let cover = sd_box(x, y, 0.66, 0.76) - 0.10;
+            let spine = sd_box(x + 0.46, y, 0.10, 0.72);
+            let page_cut = sd_box(x - 0.08, y - 0.56, 0.46, 0.09);
+            let emblem = sd_box(x - 0.10, y + 0.12, 0.24, 0.18);
+            cover.max(-spine.min(page_cut).min(emblem))
+        }
+        "skull" | "shadow" => {
+            let cranium = x.hypot(y + 0.18) - 0.64;
+            let jaw = sd_box(x, y - 0.42, 0.40, 0.26) - 0.08;
+            let eye_l = (x + 0.24).hypot(y + 0.06) - 0.16;
+            let eye_r = (x - 0.24).hypot(y + 0.06) - 0.16;
+            let nose = x.hypot(y - 0.20) - 0.09;
+            cranium.min(jaw).max(-eye_l.min(eye_r).min(nose))
+        }
+        "hand" | "magic" => {
+            let palm = sd_box(x, y - 0.26, 0.42, 0.36) - 0.14;
+            let f1 = sd_seg(x, y, -0.34, 0.08, -0.44, -0.58) - 0.10;
+            let f2 = sd_seg(x, y, -0.12, 0.02, -0.14, -0.78) - 0.10;
+            let f3 = sd_seg(x, y, 0.12, 0.02, 0.16, -0.76) - 0.10;
+            let f4 = sd_seg(x, y, 0.34, 0.08, 0.46, -0.54) - 0.10;
+            let thumb = sd_seg(x, y, -0.40, 0.34, -0.72, 0.06) - 0.10;
+            palm.min(f1).min(f2).min(f3).min(f4).min(thumb)
+        }
+        "slash" | "blade" => {
+            let c1 = (x + 0.28).hypot(y + 0.16) - 0.92;
+            let c2 = (x + 0.56).hypot(y + 0.38) - 0.90;
+            let cut = x + y - 0.85;
+            c1.max(-c2).max(cut)
+        }
+        "portal" | "vortex" => {
+            let r = x.hypot(y);
+            let ring1 = (r - 0.72).abs() - 0.11;
+            let ring2 = (r - 0.36).abs() - 0.10;
+            let core = r - 0.14;
+            ring1.min(ring2).min(core)
+        }
+        "user" | "profile" => {
+            let head = x.hypot(y + 0.36) - 0.32;
+            let body = (x * 0.82).hypot(y - 0.52) - 0.56;
+            head.min(body.max(y - 0.78))
+        }
+        "bell" => {
+            let dome = (x * 1.15).hypot(y + 0.10) - 0.58;
+            let skirt = sd_box(x, y - 0.28, 0.66, 0.22) - 0.08;
+            let clapper = x.hypot(y - 0.64) - 0.16;
+            dome.min(skirt).min(clapper)
+        }
+        "mail" => {
+            let body = sd_box(x, y, 0.78, 0.54) - 0.08;
+            let flap1 = sd_seg(x, y, -0.70, -0.44, 0.0, 0.10) - 0.07;
+            let flap2 = sd_seg(x, y, 0.70, -0.44, 0.0, 0.10) - 0.07;
+            body.max(-flap1.min(flap2))
+        }
+        "map" => {
+            let p1 = sd_box(x + 0.46, y, 0.20, 0.64) - 0.04;
+            let p2 = sd_box(x, y - 0.06, 0.20, 0.64) - 0.04;
+            let p3 = sd_box(x - 0.46, y, 0.20, 0.64) - 0.04;
+            p1.min(p2).min(p3)
+        }
+        "home" => {
+            let body = sd_box(x, y - 0.28, 0.56, 0.44) - 0.04;
+            let r1 = sd_seg(x, y, -0.78, 0.04, 0.0, -0.72) - 0.14;
+            let r2 = sd_seg(x, y, 0.78, 0.04, 0.0, -0.72) - 0.14;
+            let door = sd_box(x, y - 0.48, 0.18, 0.24);
+            body.min(r1).min(r2).max(-door)
+        }
+        "refresh" | "auto" => {
+            let r = x.hypot(y);
+            let ring = ((r - 0.62).abs() - 0.13).max(sd_box(x - 0.56, y + 0.14, 0.28, 0.18) * -1.0);
+            let tip = sd_seg(x, y, 0.42, -0.56, 0.76, -0.18) - 0.12;
+            let tip2 = sd_seg(x, y, 0.42, -0.56, 0.14, -0.26) - 0.12;
+            ring.min(tip).min(tip2)
+        }
+        "sparkle" => {
+            let ax = x.abs();
+            let ay = y.abs();
+            let main_s = (ax.sqrt() + ay.sqrt() - 0.88) * 0.72;
+            let sm = ((x - 0.54).abs().sqrt() + (y + 0.54).abs().sqrt() - 0.56) * 0.72;
+            main_s.min(sm)
         }
         _ => x.hypot(y) - 0.72,
     }

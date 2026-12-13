@@ -1,8 +1,32 @@
 // Unified 4-in-1 MeshForge -> Roblox Studio Bridge Plugin (UI + Anim + VFX + 3D Models + Live Auto-Sync)
 // Install once: Save as %LOCALAPPDATA%\Roblox\Plugins\MeshForgeStudioBridge.lua (MUST be .lua for Studio!)
 
+/// Configuration options for generating the unified Roblox Studio Bridge plugin (zero hardcoded IDs or URLs).
+#[derive(Debug, Clone)]
+pub struct RobloxPluginOptions {
+    /// Optional Roblox image asset URL (`rbxassetid://...`) for toolbar icons; empty = clean text button.
+    pub logo_id: String,
+    /// Default local MeshForge bridge URL shown in the plugin input box.
+    pub default_url: String,
+}
+
+impl Default for RobloxPluginOptions {
+    fn default() -> Self {
+        Self {
+            logo_id: String::new(),
+            default_url: "http://127.0.0.1:3131".into(),
+        }
+    }
+}
+
 pub fn build_unified_roblox_plugin_luau() -> String {
-    r#"-- =====================================================================
+    build_unified_roblox_plugin_luau_ex(&RobloxPluginOptions::default())
+}
+
+pub fn build_unified_roblox_plugin_luau_ex(opts: &RobloxPluginOptions) -> String {
+    let safe_logo = opts.logo_id.replace('\\', "\\\\").replace('"', "\\\"");
+    let safe_url = opts.default_url.replace('\\', "\\\\").replace('"', "\\\"");
+    let tpl = r#"-- =====================================================================
 -- MeshForge Studio Bridge — Unified Roblox Studio Plugin (4-in-1)
 -- One plugin for EVERYTHING: UI + Animations + VFX + 3D Models + Auto-Sync
 -- Install: Save as %LOCALAPPDATA%\Roblox\Plugins\MeshForgeStudioBridge.lua
@@ -10,7 +34,8 @@ pub fn build_unified_roblox_plugin_luau() -> String {
 -- Enable:  Game Settings -> Security -> Allow HTTP Requests
 -- =====================================================================
 local HttpService = game:GetService("HttpService")
-local LOGO_ID = "rbxassetid://111614394913691"
+local LOGO_ID = "__MF_LOGO_ID__"
+local DEFAULT_URL = "__MF_DEFAULT_URL__"
 local toolbar = plugin:CreateToolbar("MeshForge")
 
 local panelBtn = toolbar:CreateButton(
@@ -117,7 +142,7 @@ local function mkInput(placeholder, defVal)
     return tb
 end
 
-local urlBox = mkInput("MeshForge URL (127.0.0.1:3131)", "http://127.0.0.1:3131")
+local urlBox = mkInput("MeshForge URL (loopback)", DEFAULT_URL)
 local targetBox = mkInput("Target NPC / Part (blank = Selection)", "Noob")
 
 local statusLbl = Instance.new("TextLabel", bg)
@@ -336,6 +361,7 @@ syncAnimBtn.Click:Connect(function() pullAndRun("/api/anim/roblox.luau?target=" 
 syncModelBtn.Click:Connect(function() pullAndRun("/api/model/roblox.luau?target=" .. enc(targetBox.Text), "Live 3D Model synced!") end)
 
 print("[MeshForge Studio Bridge] Loaded in Plugins toolbar -> MeshForge")
-"#
-    .to_string()
+"#;
+    tpl.replace("__MF_LOGO_ID__", &safe_logo)
+        .replace("__MF_DEFAULT_URL__", &safe_url)
 }

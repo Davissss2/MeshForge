@@ -1,0 +1,438 @@
+# ==============================================================================
+# Arcane Automaton Knight — AAA 1:1 Hero Recreation + Custom 2.0s Combat Slash
+# Pure MeshForge Micro-DSL (Headless CLI, ZERO Blender, ZERO Animation Presets)
+# Pass 2: Full visual polish matched 1:1 to Nano Banana reference render
+# ==============================================================================
+
+env studio_dark softbox=1.30 cyclorama=1 zenith=#141820 horizon=#222730 ground=#181c24 tonemap=aces
+
+# --- Studio PBR Materials (Refined Contrast, Triplanar Anti-Stripe, Crisp Bloom) ---
+mat steel #475b78 r=0.32 m=0.84 tri=1 edge=#a0c0e8:0.60 cavity=#141c28:0.70 tex=brushed:#40536f,#566c8d,s=12,b=0.06
+mat steel_dark #222936 r=0.44 m=0.68 tri=1 edge=#5a6f8c:0.35 cavity=#0c1017:0.75
+mat gold #c89b46 r=0.26 m=0.90 tri=1 edge=#f9e29c:0.60 cavity=#5a3b12:0.68 tex=brushed:#bd8f3a,#dfb35d,s=10,b=0.05
+mat horn_gold #c9a462 r=0.33 m=0.74 tri=1 edge=#f5e0b4:0.50 cavity=#4d3616:0.70
+mat visor_black #030508 r=0.14 m=0.15
+mat cyan_core #b4fcff r=0.08 m=0.06 e=#3ae8ff ei=2.8 bloom=0.65
+mat cyan_ring #68eeff r=0.14 m=0.18 e=#1cd6ff ei=2.4 bloom=0.62
+mat blade_cyan #46caff r=0.18 m=0.28 e=#1cc4ff ei=1.45 bloom=0.48 fresnel=1.25 edge=#c8f8ff:0.70
+mat blade_core #164b78 r=0.26 m=0.55 e=#0c6fa8 ei=0.42 bloom=0.16 edge=#5ed8ff:0.45
+mat rune_glow #e8ffff r=0.06 m=0.02 e=#6af2ff ei=3.4 bloom=0.58
+mat crimson #8e2326 r=0.86 m=0.03 sheen=0.52 tri=1 cavity=#2e0608:0.74 tex=fabric:#841e21,#a82f34,s=16,b=0.14
+mat leather #4a241e r=0.72 m=0.05 cavity=#1c0b08:0.58
+
+# ==============================================================================
+# 1. TORSO: INNER CHASSIS, ABDOMEN, SCULPTED BREASTPLATE & ARCANE CORE
+# ==============================================================================
+rbox torso_core 0.35,0.40,0.23,0.05,3 @0,1.26,0.0 m=steel_dark
+rcyl waist_core rt=0.168 rb=0.144 h=0.22 seg=22 @0,1.08,0.0 m=steel_dark
+rbox hips_pelvis 0.32,0.16,0.22,0.036,3 @0,0.92,0.0 m=steel_dark
+rbox hips_cod 0.13,0.14,0.16,0.026,2 @0,0.86,0.04 m=steel_dark
+
+# Segmented V-chevron abdominal plates (spine)
+plate abd_p1 w=0.31 h=0.115 thick=0.022 curve_x=96 curve_y=12 wt=1.08 wb=0.90 point=0.038 ridge=0.018 bev=0.006 seg=16 @0,1.15,0.158 m=steel
+plate abd_p1_rim w=0.31 h=0.115 thick=0.022 curve_x=96 curve_y=12 wt=1.08 wb=0.90 point=0.038 ridge=0.018 bev=0.006 rim_only=1 rim_w=0.012 rim_h=0.005 seg=16 @0,1.15,0.158 m=gold
+plate abd_p2 w=0.28 h=0.105 thick=0.020 curve_x=96 curve_y=12 wt=1.06 wb=0.88 point=0.032 ridge=0.015 bev=0.006 seg=14 @0,1.07,0.152 m=steel_dark
+plate abd_back w=0.28 h=0.19 thick=0.020 curve_x=90 curve_y=12 wt=1.06 wb=0.92 bev=0.006 seg=14 @0,1.11,-0.148 r=0,180,0 m=steel_dark
+
+# Broad Sculpted Cobalt-Steel Breastplate + Flush Gold Border Trim (high seg=20!)
+plate chest_front w=0.43 h=0.305 thick=0.028 curve_x=92 curve_y=36 wt=1.12 wb=0.80 ridge=0.024 point=0.050 bev=0.009 seg=20 @0,1.325,0.190 r=-6,0,0 m=steel
+plate chest_front_rim w=0.43 h=0.305 thick=0.028 curve_x=92 curve_y=36 wt=1.12 wb=0.80 ridge=0.024 point=0.050 bev=0.009 rim_only=1 rim_w=0.019 rim_h=0.009 seg=20 @0,1.325,0.190 r=-6,0,0 m=gold
+plate chest_back w=0.40 h=0.30 thick=0.026 curve_x=90 curve_y=34 wt=1.10 wb=0.82 ridge=0.020 bev=0.008 seg=16 @0,1.325,-0.175 r=6,180,0 m=steel
+plate chest_back_rim w=0.40 h=0.30 thick=0.026 curve_x=90 curve_y=34 wt=1.10 wb=0.82 ridge=0.020 bev=0.008 rim_only=1 rim_w=0.018 rim_h=0.008 seg=16 @0,1.325,-0.175 r=6,180,0 m=gold
+rbox chest_spine_glow 0.026,0.18,0.016,0.004,2 @0,1.325,-0.184 m=cyan_ring
+
+# Sweeping pectoral gold bands radiating cleanly from arcane core
+plate chest_rib_l w=0.16 h=0.030 thick=0.014 curve_x=42 curve_y=10 bev=0.005 seg=12 @0.122,1.278,0.172 r=-6,28,16 m=gold
+plate chest_rib_r w=0.16 h=0.030 thick=0.014 curve_x=42 curve_y=10 bev=0.005 seg=12 @-0.122,1.278,0.172 r=-6,-28,-16 m=gold
+
+# Iconic Crimson Cloth Collar Straps tucked cleanly between gorget & pauldrons
+plate chest_strap_l w=0.075 h=0.095 thick=0.014 curve_x=32 curve_y=36 bev=0.004 seg=12 @0.125,1.445,0.092 r=-56,18,-10 m=crimson
+plate chest_strap_r w=0.075 h=0.095 thick=0.014 curve_x=32 curve_y=36 bev=0.004 seg=12 @-0.125,1.445,0.092 r=-56,-18,10 m=crimson
+# Sculpted gold inner-shoulder collar arches framing the crimson straps cleanly
+torus chest_arch_l R=0.086 r=0.016 seg=28 tube=12 @0.168,1.412,0.032 r=16,18,70 m=gold
+torus chest_arch_r R=0.086 r=0.016 seg=28 tube=12 @-0.168,1.412,0.032 r=16,-18,-70 m=gold
+
+# Beveled gold gorget & dark inner neck collar (positional pipe ro,ri,h,seg!)
+torus chest_gorget R=0.126 r=0.022 seg=36 tube=14 @0,1.454,0.018 s=1.06,0.86,1.02 m=gold
+pipe chest_collar 0.114,0.088,0.072,24 @0,1.464,0.006 m=steel_dark
+
+# Circular Glowing Cyan Arcane Chest Core + Notched Burnished-Gold Bezel
+pipe chest_core_bezel 0.088,0.064,0.028,32 @0,1.318,0.192 r=82,0,0 m=gold
+torus chest_core_lip R=0.076 r=0.012 seg=32 tube=12 @0,1.318,0.204 r=82,0,0 m=gold
+rbox chest_clasp_n 0.032,0.038,0.022,0.006,2 @0,1.404,0.194 r=-12,0,0 m=gold
+rbox chest_clasp_s 0.032,0.038,0.022,0.006,2 @0,1.232,0.210 r=-4,0,0 m=gold
+rbox chest_clasp_e 0.038,0.030,0.022,0.006,2 @0.086,1.318,0.200 r=-8,14,0 m=gold
+rbox chest_clasp_w 0.038,0.030,0.022,0.006,2 @-0.086,1.318,0.200 r=-8,-14,0 m=gold
+pipe chest_core_housing 0.066,0.055,0.022,28 @0,1.318,0.202 r=82,0,0 m=steel_dark
+torus chest_core_ring_o R=0.052 r=0.009 seg=32 tube=12 @0,1.318,0.208 r=82,0,0 m=cyan_ring
+sphere chest_core_orb r=0.044 seg=24 @0,1.318,0.206 r=-8,0,0 s=1.0,1.0,0.42 m=cyan_core
+torus chest_core_ring_i R=0.030 r=0.004 seg=28 tube=10 @0,1.318,0.218 r=82,0,0 m=steel
+
+# ==============================================================================
+# 2. FOLDED CRIMSON WAIST SASH, PLEATED TABARD & FLARED LAYERED HIP TASSETS
+# ==============================================================================
+# Multi-fold wrapped crimson martial waist sash (snug fit hugging waist above tassets!)
+drape sash_main wt=1.02 wb=1.06 h=0.128 thick=0.020 wrap=350 billow=4 pleats=5 fold=0.014 seg=26 @0,0.978,0.166 m=crimson
+drape sash_diag1 wt=1.05 wb=1.05 h=0.054 thick=0.018 wrap=345 billow=3 pleats=3 fold=0.010 seg=24 @0,1.006,0.172 r=6,10,-5 m=crimson
+drape sash_diag2 wt=1.06 wb=1.04 h=0.052 thick=0.018 wrap=345 billow=3 pleats=3 fold=0.010 seg=24 @0,0.950,0.172 r=-5,-12,4 m=crimson
+
+# Hanging pleated V-pointed crimson front tabard + flush gold rim + heraldic diamond
+drape tabard_front wt=0.205 wb=0.235 h=0.40 thick=0.016 wrap=16 billow=10 pleats=3 fold=0.010 point=0.084 seg=20 @0,0.742,0.196 r=-4,0,0 m=crimson
+drape tabard_front_rim wt=0.205 wb=0.235 h=0.40 thick=0.016 wrap=16 billow=10 pleats=3 fold=0.010 point=0.084 rim_only=1 rim_w=0.013 rim_h=0.005 seg=20 @0,0.742,0.196 r=-4,0,0 m=gold
+extrude2d tabard_diamond "0,0.048;0.028,0;0,-0.048;-0.028,0" 0.006 @0,0.618,0.205 r=-4,0,0 m=gold
+extrude2d tabard_inner_d "0,0.028;0.015,0;0,-0.028;-0.015,0" 0.008 @0,0.618,0.206 r=-4,0,0 m=crimson
+extrude2d tabard_chev_l "0.028,-0.016;0.072,0.024;0.072,0.010;0.028,-0.029" 0.006 @0,0.618,0.203 r=-4,0,0 m=gold
+extrude2d tabard_chev_r "-0.028,-0.016;-0.072,0.024;-0.072,0.010;-0.028,-0.029" 0.006 @0,0.618,0.203 r=-4,0,0 m=gold
+
+# Back hanging crimson tabard + flush gold rim
+drape tabard_back wt=0.22 wb=0.25 h=0.37 thick=0.015 wrap=22 billow=10 pleats=3 fold=0.008 point=0.055 seg=16 @0,0.750,-0.172 r=5,180,0 m=crimson
+drape tabard_back_rim wt=0.22 wb=0.25 h=0.37 thick=0.015 wrap=22 billow=10 pleats=3 fold=0.008 point=0.055 rim_only=1 rim_w=0.013 rim_h=0.005 seg=16 @0,0.750,-0.172 r=5,180,0 m=gold
+
+# Prominent Flared Layered Curved Hip Tassets (2 overlapping tiers visible in 3/4 view!)
+macro make_tasset s,side {
+  let tx1 = $s * 0.200
+  let tx2 = $s * 0.224
+  let ry1 = $s * 42
+  let ry2 = $s * 46
+  plate hips_t1_${side} w=0.24 h=0.145 thick=0.022 curve_x=66 curve_y=18 wt=0.90 wb=1.10 bev=0.007 seg=16 @${tx1},0.880,0.095 r=-16,${ry1},0 m=steel
+  plate hips_t1_rim_${side} w=0.24 h=0.145 thick=0.022 curve_x=66 curve_y=18 wt=0.90 wb=1.10 bev=0.007 rim_only=1 rim_w=0.017 rim_h=0.009 seg=16 @${tx1},0.880,0.095 r=-16,${ry1},0 m=gold
+  plate hips_t2_${side} w=0.26 h=0.158 thick=0.022 curve_x=68 curve_y=18 wt=0.94 wb=1.12 bev=0.007 seg=16 @${tx2},0.772,0.104 r=-20,${ry2},0 m=steel
+  plate hips_t2_rim_${side} w=0.26 h=0.158 thick=0.022 curve_x=68 curve_y=18 wt=0.94 wb=1.12 bev=0.007 rim_only=1 rim_w=0.017 rim_h=0.009 seg=16 @${tx2},0.772,0.104 r=-20,${ry2},0 m=gold
+}
+call make_tasset 1,l
+call make_tasset -1,r
+
+# ==============================================================================
+# 3. HEAD & HORNED HELMET: CREST FIN, T-VISOR, CRISP CYAN EYES, EAR PODS, HORNS
+# ==============================================================================
+rcyl neck_col rt=0.080 rb=0.090 h=0.125 seg=22 @0,1.50,0.0 m=steel_dark
+torus neck_ring R=0.088 r=0.012 seg=24 tube=10 @0,1.515,0.0 m=steel_dark
+
+# Sculpted cobalt-steel cranium dome + beveled cheek/jaw profile
+sphere head_dome r=0.136 seg=32 @0,1.674,0.004 s=0.96,1.06,1.06 m=steel
+rcyl head_jaw rt=0.122 rb=0.104 h=0.148 seg=28 @0,1.600,0.010 m=steel
+plate head_brow_plate w=0.21 h=0.10 thick=0.020 curve_x=90 curve_y=28 wt=0.88 wb=1.08 bev=0.006 seg=16 @0,1.724,0.122 r=-18,0,0 m=steel
+
+# Pitch-black recessed T-visor cavity (cleanly behind cyan diamond eyes!)
+rcyl head_visor_bg rt=0.104 rb=0.094 h=0.138 seg=28 @0,1.622,0.022 m=visor_black
+rbox head_visor_slit 0.044,0.108,0.038,0.004,2 @0,1.586,0.116 m=visor_black
+
+# Sweeping Burnished-Gold Central Crest Fin (thick sculpted Roman silhouette)
+extrude2d head_crest "-0.148,0.018;-0.122,0.112;-0.045,0.190;0.048,0.212;0.084,0.192;0.056,0.118;0.116,0.056;0.108,0.010;0.010,0.062;-0.104,0.034" 0.036 @0,1.712,0.010 r=0,90,0 m=gold
+extrude2d head_crest_rib "-0.134,0.028;-0.110,0.104;-0.040,0.178;0.044,0.198;0.072,0.180;0.048,0.112;0.102,0.052;0.010,0.070;-0.094,0.042" 0.048 @0,1.712,0.010 r=0,90,0 m=gold
+
+# Forehead gold diamond keystone emblem (bold sculpted centerpiece)
+extrude2d head_keystone "0,0.056;0.036,0.005;0,-0.048;-0.036,0.005" 0.028 @0,1.684,0.133 r=-10,0,0 m=gold
+
+# Symmetric Cheek Guards, Heavy Gold Visor Frame, Sharp Cyan Eyes, Ear Pods & Horns
+macro make_helm_side s,side {
+  let sx_cheek = $s * 0.070
+  let ry_cheek = $s * 32
+  plate head_cheek_${side} w=0.114 h=0.138 thick=0.022 curve_x=54 curve_y=18 wt=0.88 wb=1.06 bev=0.006 seg=14 @${sx_cheek},1.590,0.120 r=4,${ry_cheek},0 m=steel
+
+  # Heavy V-angled gold brow bar, vertical side pillar, cheek bevel & T-slit rim
+  let sx_brow = $s * 0.062
+  let ry_brow = $s * 24
+  let rz_brow = $s * -20
+  rbox head_brow_${side} 0.104,0.025,0.030,0.006,2 @${sx_brow},1.676,0.125 r=0,${ry_brow},${rz_brow} m=gold
+
+  let sx_pil = $s * 0.099
+  let ry_pil = $s * 38
+  let rz_pil = $s * 6
+  rbox head_pil_${side} 0.022,0.090,0.028,0.005,2 @${sx_pil},1.628,0.108 r=0,${ry_pil},${rz_pil} m=gold
+
+  let sx_lbar = $s * 0.059
+  let ry_lbar = $s * 26
+  let rz_lbar = $s * -22
+  rbox head_lbar_${side} 0.074,0.017,0.024,0.004,2 @${sx_lbar},1.608,0.126 r=0,${ry_lbar},${rz_lbar} m=gold
+
+  let sx_tslit = $s * 0.026
+  let ry_tslit = $s * 10
+  let rz_tslit = $s * 4
+  rbox head_tslit_${side} 0.015,0.076,0.022,0.004,2 @${sx_tslit},1.570,0.132 r=0,${ry_tslit},${rz_tslit} m=gold
+
+  # Razor-crisp glowing cyan angled diamond eye lens (proud of black visor, recessed under gold brow!)
+  let sx_eye = $s * 0.049
+  let ry_eye = $s * 22
+  let rz_eye = $s * -16
+  extrude2d head_eye_${side} "-0.031,0.007;0.009,0.016;0.029,-0.004;-0.009,-0.012" 0.016 @${sx_eye},1.644,0.128 r=0,${ry_eye},${rz_eye} m=cyan_core
+
+  # Mechanical cylindrical ear pod + gold bezel ring
+  let sx_ear = $s * 0.134
+  let sx_bolt = $s * 0.150
+  rcyl head_ear_${side} r=0.044 h=0.036 seg=22 @${sx_ear},1.636,0.006 r=0,0,90 m=steel_dark
+  torus head_ear_rim_${side} R=0.036 r=0.009 seg=24 tube=10 @${sx_bolt},1.636,0.006 r=0,0,90 m=gold
+  rcyl head_ear_bolt_${side} r=0.018 h=0.044 seg=16 @${sx_ear},1.636,0.006 r=0,0,90 m=steel
+
+  # Thick ribbed golden horn collar socket
+  let sx_hs = $s * 0.126
+  let rz_hs = $s * -74
+  rcyl head_hsock_${side} rt=0.042 rb=0.048 h=0.034 seg=20 @${sx_hs},1.716,0.012 r=0,0,${rz_hs} m=gold
+  torus head_hring_${side} R=0.043 r=0.009 seg=22 tube=10 @${sx_hs},1.716,0.012 r=0,0,${rz_hs} m=gold
+}
+call make_helm_side 1,l
+call make_helm_side -1,r
+
+# Sturdier, Compactly Curved Golden Horns (matched to reference horn sweep!)
+sweep head_horn_l "0,0,0,1.0|0.052,0.018,0.008,0.84|0.094,0.062,0.020,0.60|0.104,0.118,0.030,0.34|0.084,0.162,0.038,0.04" profile=circle w=0.074 h=0.074 @0.120,1.716,0.012 m=horn_gold
+sweep head_horn_r "0,0,0,1.0|-0.052,0.018,0.008,0.84|-0.094,0.062,0.020,0.60|-0.104,0.118,0.030,0.34|-0.084,0.162,0.038,0.04" profile=circle w=0.074 h=0.074 @-0.120,1.716,0.012 m=horn_gold
+
+# ==============================================================================
+# 4. SYMMETRIC ARMS: SMOOTH DOMED PAULDRONS, CYAN ELBOW RINGS, GAUNTLETS, HANDS
+# ==============================================================================
+macro make_arm s,side {
+  let sx_sh = $s * 0.20
+  let rz_uarm = $s * 45
+  let ry_out = $s * 90
+
+  # --- Upper Arm Parent Joint (aligned to humanoid upper_arm A-pose bone) ---
+  sphere uarm_root_${side} r=0.048 seg=16 @${sx_sh},1.40,0.0 r=0,0,${rz_uarm} m=steel_dark
+
+  # Layered Domed Shoulder Pauldron (smooth seg=20!)
+  let px1 = $s * 0.086
+  let px2 = $s * 0.106
+  plate uarm_p1_${side} w=0.295 h=0.245 thick=0.026 curve_x=112 curve_y=68 wt=0.84 wb=1.14 ridge=0.024 bev=0.009 seg=20 @${px1},-0.015,0.0 r=0,${ry_out},0 parent=uarm_root_${side} m=steel
+  plate uarm_p1_rim_${side} w=0.295 h=0.245 thick=0.026 curve_x=112 curve_y=68 wt=0.84 wb=1.14 ridge=0.024 bev=0.009 rim_only=1 rim_w=0.022 rim_h=0.011 seg=20 @${px1},-0.015,0.0 r=0,${ry_out},0 parent=uarm_root_${side} m=gold
+  # Sculpted gold 4-point star emblem & corner bolts on pauldron dome
+  let px_star = $s * 0.094
+  rbox uarm_pstar1_${side} 0.020,0.092,0.024,0.006,2 @${px_star},0.022,0.0 parent=uarm_root_${side} m=gold
+  rbox uarm_pstar2_${side} 0.020,0.024,0.072,0.006,2 @${px_star},0.022,0.0 parent=uarm_root_${side} m=gold
+  sphere uarm_riv_f_${side} r=0.011 seg=12 @${px1},-0.075,0.082 parent=uarm_root_${side} m=gold
+  sphere uarm_riv_b_${side} r=0.011 seg=12 @${px1},-0.075,-0.082 parent=uarm_root_${side} m=gold
+
+  # Pauldron Tier 2 overlapping lower lame (compact so bicep & cyan elbow ring read!)
+  plate uarm_p2_${side} w=0.230 h=0.115 thick=0.020 curve_x=104 curve_y=34 wt=0.96 wb=1.08 bev=0.006 seg=16 @${px2},-0.128,0.0 r=0,${ry_out},0 parent=uarm_root_${side} m=steel
+  plate uarm_p2_rim_${side} w=0.230 h=0.115 thick=0.020 curve_x=104 curve_y=34 wt=0.96 wb=1.08 bev=0.006 rim_only=1 rim_w=0.015 rim_h=0.008 seg=16 @${px2},-0.128,0.0 r=0,${ry_out},0 parent=uarm_root_${side} m=gold
+
+  # Mechanical inner bicep + sculpted steel upper-arm cuff
+  rcyl uarm_core_${side} rt=0.068 rb=0.056 h=0.29 seg=20 @0,-0.155,0.0 parent=uarm_root_${side} m=steel_dark
+  rcyl uarm_sleeve_${side} rt=0.076 rb=0.066 h=0.125 seg=20 @0,-0.205,0.0 parent=uarm_root_${side} m=steel
+  torus uarm_band_${side} R=0.066 r=0.011 seg=24 tube=10 @0,-0.264,0.0 parent=uarm_root_${side} m=gold
+
+  # --- Lower Arm Parent Joint (aligned to humanoid lower_arm bone) ---
+  let sx_el = $s * 0.42
+  let rz_larm = $s * 32.5
+  sphere larm_root_${side} r=0.044 seg=16 @${sx_el},1.18,0.0 r=-8.7,0,${rz_larm} m=steel_dark
+
+  # Mechanical Elbow Drum + GLOWING CYAN ELBOW RINGS (clearly visible in crease!)
+  rcyl larm_el_drum_${side} r=0.052 h=0.124 seg=22 @0,0.0,0.0 r=90,0,0 parent=larm_root_${side} m=steel_dark
+  torus larm_el_cyan_f_${side} R=0.034 r=0.008 seg=26 tube=10 @0,0.0,0.062 r=90,0,0 parent=larm_root_${side} m=cyan_ring
+  torus larm_el_gold_f_${side} R=0.044 r=0.007 seg=26 tube=10 @0,0.0,0.060 r=90,0,0 parent=larm_root_${side} m=gold
+  torus larm_el_cyan_b_${side} R=0.034 r=0.008 seg=26 tube=10 @0,0.0,-0.062 r=90,0,0 parent=larm_root_${side} m=cyan_ring
+  torus larm_el_gold_b_${side} R=0.044 r=0.007 seg=26 tube=10 @0,0.0,-0.060 r=90,0,0 parent=larm_root_${side} m=gold
+
+  # Smooth Curved Beveled Cobalt-Steel Gauntlet / Vambrace + Flush Gold Rim
+  rcyl larm_core_${side} rt=0.058 rb=0.047 h=0.25 seg=20 @0,-0.132,0.0 parent=larm_root_${side} m=steel_dark
+  let gx_out = $s * 0.070
+  plate larm_vamb_${side} w=0.200 h=0.238 thick=0.020 curve_x=138 curve_y=16 wt=1.18 wb=0.80 ridge=0.018 point=0.024 bev=0.007 seg=18 @${gx_out},-0.138,0.0 r=0,${ry_out},0 parent=larm_root_${side} m=steel
+  plate larm_vamb_rim_${side} w=0.200 h=0.238 thick=0.020 curve_x=138 curve_y=16 wt=1.18 wb=0.80 ridge=0.018 point=0.024 bev=0.007 rim_only=1 rim_w=0.015 rim_h=0.008 seg=18 @${gx_out},-0.138,0.0 r=0,${ry_out},0 parent=larm_root_${side} m=gold
+  let gx_in = $s * -0.058
+  let ry_in = $s * -90
+  plate larm_inner_${side} w=0.145 h=0.215 thick=0.016 curve_x=112 curve_y=12 wt=1.10 wb=0.85 bev=0.005 seg=12 @${gx_in},-0.138,0.0 r=0,${ry_in},0 parent=larm_root_${side} m=steel
+  torus larm_cuff_${side} R=0.055 r=0.013 seg=24 tube=10 @0,-0.250,0.0 parent=larm_root_${side} m=gold
+
+  # --- Articulated Armored Hand Parent Joint ---
+  let sx_hd = $s * 0.56
+  let rz_hd = $s * 38
+  sphere hand_root_${side} r=0.036 seg=14 @${sx_hd},0.96,0.04 r=-11,0,${rz_hd} m=steel_dark
+  rbox hand_palm_${side} 0.054,0.088,0.080,0.013,2 @0,-0.048,0.0 parent=hand_root_${side} m=steel
+  let hx_kn = $s * 0.027
+  rbox hand_knuck_${side} 0.016,0.022,0.082,0.005,2 @${hx_kn},-0.082,0.0 parent=hand_root_${side} m=gold
+  let hx_fg = $s * -0.010
+  let rz_fg = $s * -34
+  rcyl hand_f1_${side} rt=0.012 rb=0.009 h=0.068 seg=10 @${hx_fg},-0.108,0.030 r=0,0,${rz_fg} parent=hand_root_${side} m=steel_dark
+  rcyl hand_f2_${side} rt=0.012 rb=0.009 h=0.074 seg=10 @${hx_fg},-0.112,0.010 r=0,0,${rz_fg} parent=hand_root_${side} m=steel_dark
+  rcyl hand_f3_${side} rt=0.012 rb=0.009 h=0.072 seg=10 @${hx_fg},-0.110,-0.010 r=0,0,${rz_fg} parent=hand_root_${side} m=steel_dark
+  rcyl hand_f4_${side} rt=0.011 rb=0.008 h=0.062 seg=10 @${hx_fg},-0.104,-0.028 r=0,0,${rz_fg} parent=hand_root_${side} m=steel_dark
+  let hx_th = $s * -0.026
+  let rz_th = $s * -58
+  rcyl hand_thumb_${side} rt=0.014 rb=0.011 h=0.058 seg=10 @${hx_th},-0.058,0.044 r=25,0,${rz_th} parent=hand_root_${side} m=steel
+}
+call make_arm 1,l
+call make_arm -1,r
+
+# ==============================================================================
+# 5. SYMMETRIC LEGS: THIGHS, GLOWING CYAN KNEE RINGS, GREAVES & SABATONS
+# ==============================================================================
+macro make_leg s,side {
+  let lx_th = $s * 0.115
+  let lx_sh = $s * 0.120
+
+  rcyl thigh_core_${side} rt=0.095 rb=0.079 h=0.41 seg=22 @${lx_th},0.705,0.010 m=steel_dark
+  plate thigh_front_${side} w=0.228 h=0.355 thick=0.022 curve_x=112 curve_y=16 wt=1.12 wb=0.88 ridge=0.018 bev=0.007 seg=16 @${lx_th},0.710,0.104 r=-3,0,0 m=steel
+  plate thigh_front_rim_${side} w=0.228 h=0.355 thick=0.022 curve_x=112 curve_y=16 wt=1.12 wb=0.88 ridge=0.018 bev=0.007 rim_only=1 rim_w=0.014 rim_h=0.007 seg=16 @${lx_th},0.710,0.104 r=-3,0,0 m=gold
+  plate thigh_back_${side} w=0.205 h=0.345 thick=0.018 curve_x=108 curve_y=12 wt=1.08 wb=0.88 bev=0.006 seg=14 @${lx_th},0.710,-0.088 r=0,180,0 m=steel
+
+  # Articulated Mechanical Knee Joint + GLOWING CYAN SIDE RINGS + Domed Poleyn
+  rcyl shin_knee_drum_${side} r=0.068 h=0.156 seg=22 @${lx_sh},0.490,0.014 r=0,0,90 m=steel_dark
+  let lx_ko = $s * 0.199
+  let lx_ki = $s * 0.041
+  torus shin_kcyan_o_${side} R=0.039 r=0.008 seg=28 tube=10 @${lx_ko},0.490,0.016 r=0,0,90 m=cyan_ring
+  torus shin_kgold_o_${side} R=0.048 r=0.006 seg=28 tube=10 @${lx_ko},0.490,0.016 r=0,0,90 m=gold
+  torus shin_kcyan_i_${side} R=0.039 r=0.008 seg=28 tube=10 @${lx_ki},0.490,0.016 r=0,0,90 m=cyan_ring
+  torus shin_kgold_i_${side} R=0.048 r=0.006 seg=28 tube=10 @${lx_ki},0.490,0.016 r=0,0,90 m=gold
+  plate shin_poleyn_${side} w=0.172 h=0.176 thick=0.022 curve_x=114 curve_y=58 wt=1.04 wb=0.82 ridge=0.022 point=0.030 bev=0.007 seg=16 @${lx_sh},0.504,0.110 r=-6,0,0 m=steel
+  plate shin_poleyn_rim_${side} w=0.172 h=0.176 thick=0.022 curve_x=114 curve_y=58 wt=1.04 wb=0.82 ridge=0.022 point=0.030 bev=0.007 rim_only=1 rim_w=0.015 rim_h=0.008 seg=16 @${lx_sh},0.504,0.110 r=-6,0,0 m=gold
+
+  # Sculpted Greaves (front + calf) + beveled gold ankle collar
+  rcyl shin_core_${side} rt=0.068 rb=0.056 h=0.39 seg=22 @${lx_sh},0.285,0.000 r=5.5,0,0 m=steel_dark
+  plate shin_front_${side} w=0.198 h=0.355 thick=0.020 curve_x=120 curve_y=14 wt=1.18 wb=0.82 ridge=0.022 point=0.028 bev=0.007 seg=16 @${lx_sh},0.286,0.091 r=6,0,0 m=steel
+  plate shin_front_rim_${side} w=0.198 h=0.355 thick=0.020 curve_x=120 curve_y=14 wt=1.18 wb=0.82 ridge=0.022 point=0.028 bev=0.007 rim_only=1 rim_w=0.015 rim_h=0.008 seg=16 @${lx_sh},0.286,0.091 r=6,0,0 m=gold
+  plate shin_calf_${side} w=0.175 h=0.340 thick=0.018 curve_x=108 curve_y=14 wt=1.14 wb=0.82 bev=0.006 seg=14 @${lx_sh},0.286,-0.082 r=-6,180,0 m=steel
+  plate shin_calf_rim_${side} w=0.175 h=0.340 thick=0.018 curve_x=108 curve_y=14 wt=1.14 wb=0.82 bev=0.006 rim_only=1 rim_w=0.013 rim_h=0.007 seg=14 @${lx_sh},0.286,-0.082 r=-6,180,0 m=gold
+  torus shin_ankle_${side} R=0.076 r=0.015 seg=26 tube=10 @${lx_sh},0.102,0.004 m=gold
+
+  # Sturdy Grounded Armored Sabatons (sole bottom strictly at y=0.000!)
+  rbox foot_sole_${side} 0.140,0.032,0.252,0.008,2 @${lx_sh},0.016,0.056 m=steel_dark
+  rbox foot_toe_${side} 0.134,0.056,0.148,0.018,3 @${lx_sh},0.048,0.114 r=10,0,0 m=steel
+  rbox foot_instep_${side} 0.128,0.068,0.116,0.016,2 @${lx_sh},0.068,0.036 r=14,0,0 m=steel
+  rbox foot_strap_${side} 0.138,0.018,0.032,0.005,2 @${lx_sh},0.076,0.074 r=20,0,0 m=gold
+  rbox foot_heel_${side} 0.124,0.064,0.076,0.014,2 @${lx_sh},0.048,-0.036 m=steel_dark
+}
+call make_leg 1,l
+call make_leg -1,r
+
+# ==============================================================================
+# 6. GLOWING CYAN RUNIC GREATSWORD (45-DEG DIAGONAL HERO ANGLE, HIGH CONTRAST)
+# ==============================================================================
+# Positioned inside right fist; rotated so blade sweeps cleanly 45° downward-across
+# front legs leaving waist sash & tabard 100% clear, with flat runic face to camera!
+sphere sword_root r=0.015 seg=10 @-0.60,0.90,0.05 r=24,14,-146 m=leather
+
+# Wrapped dark leather grip + ribbed gold collars
+rcyl sword_grip rt=0.020 rb=0.019 h=0.22 seg=16 @0,0.0,0.0 parent=sword_root m=leather
+torus sword_g1 R=0.022 r=0.004 seg=16 tube=8 @0,-0.045,0.0 parent=sword_root m=gold
+torus sword_g2 R=0.022 r=0.004 seg=16 tube=8 @0,0.045,0.0 parent=sword_root m=gold
+
+# Ornate beveled gold pommel + glowing cyan diamond gem inset
+rbox sword_pommel 0.054,0.052,0.040,0.010,2 @0,-0.136,0.0 r=0,0,45 parent=sword_root m=gold
+extrude2d sword_pom_gem "0,0.019;0.017,0;0,-0.019;-0.017,0" 0.046 @0,-0.136,0.0 parent=sword_root m=cyan_core
+
+# Sleek Swept Gothic-Wing Gold Crossguard + Central Glowing Cyan Diamond Gem
+extrude2d sword_guard "-0.155,0.028;-0.120,0.046;-0.102,0.018;-0.062,0.004;-0.042,0.048;0,0.064;0.042,0.048;0.062,0.004;0.102,0.018;0.120,0.046;0.155,0.028;0.128,-0.016;0.078,-0.036;0.038,-0.040;0,-0.054;-0.038,-0.040;-0.078,-0.036;-0.128,-0.016" 0.032 @0,0.122,0.0 parent=sword_root m=gold
+extrude2d sword_gem_sock "0,0.044;0.036,0;0,-0.044;-0.036,0" 0.042 @0,0.122,0.0 parent=sword_root m=gold
+extrude2d sword_gem "0,0.028;0.022,0;0,-0.028;-0.022,0" 0.048 @0,0.122,0.0 parent=sword_root m=cyan_core
+extrude2d sword_ricasso "-0.064,0;0,0.118;0.064,0;0.042,-0.010;0,0.068;-0.042,-0.010" 0.034 @0,0.150,0.0 parent=sword_root m=gold
+
+# Tapered Double-Beveled Luminous Cyan Blade + Deep Arcane Blue Inner Fuller + Gold Spear Rim
+sweep sword_blade "0,0,0,0.92|0,0.06,0,1.06|0,0.68,0,0.96|0,0.82,0,0.58|0,0.94,0,0.02" profile=blade w=0.148 h=0.024 @0,0.152,0.0 parent=sword_root m=blade_cyan
+# Gold metallic inner-fuller border frame (signature gold inlay along blade spine from reference!)
+sweep sword_gold_frame "0,0,0,0.90|0,0.06,0,1.02|0,0.66,0,0.92|0,0.80,0,0.48|0,0.88,0,0.03" profile=diamond w=0.100 h=0.028 @0,0.170,0.0 parent=sword_root m=gold
+# Deep arcane blue-steel inner fuller proud on both faces so crisp white-cyan runes POP!
+sweep sword_fuller "0,0,0,0.86|0,0.06,0,0.98|0,0.64,0,0.88|0,0.77,0,0.40|0,0.83,0,0.02" profile=diamond w=0.086 h=0.031 @0,0.180,0.0 parent=sword_root m=blade_core
+
+# CRISP GLOWING RUNIC GLYPHS ON BOTH FLAT FACES OF THE BLADE (+Z & -Z)
+macro make_blade_runes zside,tag {
+  let zf = $zside * 0.0165
+  # Rune 1: Forked Lightning Glyph
+  rbox sword_r1a_${tag} 0.008,0.048,0.003,0.001,1 @-0.009,0.312,${zf} r=0,0,22 parent=sword_root m=rune_glow
+  rbox sword_r1b_${tag} 0.008,0.042,0.003,0.001,1 @0.009,0.335,${zf} r=0,0,-24 parent=sword_root m=rune_glow
+  rbox sword_r1c_${tag} 0.032,0.008,0.003,0.001,1 @0.000,0.324,${zf} r=0,0,0 parent=sword_root m=rune_glow
+
+  # Rune 2: Arcane Diamond Eye Glyph
+  rbox sword_r2a_${tag} 0.032,0.032,0.003,0.001,1 @0.000,0.432,${zf} r=0,0,45 parent=sword_root m=rune_glow
+  rbox sword_r2b_${tag} 0.014,0.014,0.004,0.001,1 @0.000,0.432,${zf} r=0,0,45 parent=sword_root m=blade_core
+
+  # Rune 3: Angular Z-Bolt Rune
+  rbox sword_r3a_${tag} 0.034,0.008,0.003,0.001,1 @0.000,0.556,${zf} r=0,0,0 parent=sword_root m=rune_glow
+  rbox sword_r3b_${tag} 0.008,0.052,0.003,0.001,1 @0.000,0.534,${zf} r=0,0,-32 parent=sword_root m=rune_glow
+  rbox sword_r3c_${tag} 0.034,0.008,0.003,0.001,1 @0.000,0.512,${zf} r=0,0,0 parent=sword_root m=rune_glow
+
+  # Rune 4: Double Chevron / Spear Rune
+  rbox sword_r4a_${tag} 0.008,0.044,0.003,0.001,1 @-0.011,0.642,${zf} r=0,0,-26 parent=sword_root m=rune_glow
+  rbox sword_r4b_${tag} 0.008,0.044,0.003,0.001,1 @0.011,0.642,${zf} r=0,0,26 parent=sword_root m=rune_glow
+  rbox sword_r4c_${tag} 0.008,0.052,0.003,0.001,1 @0.000,0.634,${zf} r=0,0,0 parent=sword_root m=rune_glow
+
+  # Rune 5: Hooked Arcane Sigil
+  rbox sword_r5a_${tag} 0.008,0.056,0.003,0.001,1 @0.000,0.742,${zf} r=0,0,0 parent=sword_root m=rune_glow
+  rbox sword_r5b_${tag} 0.024,0.008,0.003,0.001,1 @0.009,0.762,${zf} r=0,0,-28 parent=sword_root m=rune_glow
+  rbox sword_r5c_${tag} 0.022,0.008,0.003,0.001,1 @-0.009,0.726,${zf} r=0,0,28 parent=sword_root m=rune_glow
+}
+call make_blade_runes 1,f
+call make_blade_runes -1,b
+
+# ==============================================================================
+# 7. RIGGING: HUMANOID + TABARD SPRING CHAIN + FOOT LOCK + WILDCARD ATTACH
+# ==============================================================================
+rig k humanoid h=1.8
+bone_chain k tabard hips 3 0,-0.12,0 start=@0,0.92,0.192 spring=1
+spring_bone k tabard_* stiff=1.6 damp=0.48 grav=0.35
+foot_lock k y=0 pin=1
+
+attach torso_* k:chest keep
+attach chest_* k:chest keep
+attach abd_* k:spine keep
+attach waist_* k:spine keep
+attach hips_* k:hips keep
+attach sash_* k:hips keep
+attach tabard_back* k:hips keep
+attach tabard_front* k:tabard_1 keep
+attach tabard_diamond k:tabard_1 keep
+attach tabard_inner_d k:tabard_1 keep
+attach tabard_chev_* k:tabard_1 keep
+attach neck_* k:neck keep
+attach head_* k:head keep
+
+attach uarm_root_l k:upper_arm_l keep
+attach uarm_root_r k:upper_arm_r keep
+attach larm_root_l k:lower_arm_l keep
+attach larm_root_r k:lower_arm_r keep
+attach hand_root_l k:hand_l keep
+attach hand_root_r k:hand_r keep
+attach sword_root k:hand_r keep
+
+attach thigh_*_l k:thigh_l keep
+attach thigh_*_r k:thigh_r keep
+attach shin_*_l k:shin_l keep
+attach shin_*_r k:shin_r keep
+attach foot_*_l k:foot_l keep
+attach foot_*_r k:foot_r keep
+
+# ==============================================================================
+# 8. 100% CUSTOM KEYFRAMED 2.0s COMBAT SLASH ANIMATION (ZERO PRESETS!)
+#    Heroic Reference Pose -> Coiled Overhead Windup -> Explosive Wide Diagonal Slash -> Follow-Through -> Loop
+# ==============================================================================
+clip slash dur=2.0
+
+# Beat 0 (t=0.00): Heroic Grounded Stance (1:1 Match to Nano Banana Reference, zero sword/leg clip!)
+kf k 0.00 ease=smooth hips=p:0,0.005,0|r:2,10,0 spine=2,5,0 chest=2,6,0 head=4,-10,0 thigh_r=-8,14,-11 shin_r=10,0,0 thigh_l=-4,-16,11 shin_l=8,0,0 hand_r=@-0.43,0.80,0.23|pole:-0.60,1.08,-0.32|r:6,12,-6 hand_l=@0.44,0.78,0.06|pole:0.58,1.08,-0.44|r:6,-12,6
+
+# Beat 1 (t=0.34): Coiled Anticipation — Weight Drop & Wide Right Shoulder Wind-up
+kf k 0.34 ease=smooth hips=p:-0.03,-0.075,0.01|r:9,-22,0 spine=6,-16,0 chest=10,-24,-8 head=6,26,4 thigh_r=-20,16,-11 shin_r=28,0,0 thigh_l=-16,-18,11 shin_l=24,0,0 hand_r=@-0.58,1.54,-0.08|pole:-0.86,1.32,-0.36|r:-46,-22,-22 hand_l=@0.34,1.16,0.34|pole:0.66,1.08,-0.12|r:18,-25,20
+
+# Beat 2 (t=0.58): Apex Overhead Coil — High Heroic Silhouette Clear of Helmet!
+kf k 0.58 ease=smooth hips=p:-0.02,-0.055,-0.03|r:-4,-32,-4 spine=-4,-18,-4 chest=-8,-28,-10 head=10,36,6 thigh_r=-16,18,-12 shin_r=22,0,0 thigh_l=-14,-20,12 shin_l=20,0,0 hand_r=@-0.46,1.86,-0.16|pole:-0.82,1.56,-0.28|r:-86,-16,-12 hand_l=@0.28,1.24,0.40|pole:0.62,1.12,-0.04|r:24,-34,24
+
+# Beat 3 (t=0.80): Explosive Wide Diagonal Slash Mid-Swing (Full Arm Extension!)
+kf k 0.80 ease=expo_out hips=p:0.04,-0.105,0.11|r:14,22,2 spine=8,18,4 chest=12,26,8 head=2,-24,-4 thigh_r=-26,12,-10 shin_r=36,0,0 thigh_l=-24,-14,12 shin_l=32,0,0 hand_r=@0.16,1.30,0.58|pole:-0.42,1.26,0.14|r:22,38,-48 hand_l=@0.56,1.08,-0.18|pole:0.78,1.20,-0.38|r:-14,24,-16
+
+# Beat 4 (t=1.00): Impact Follow-Through Low-Left (Heavy Weight Transfer!)
+kf k 1.00 ease=expo_out hips=p:0.06,-0.120,0.14|r:16,32,4 spine=10,22,6 chest=14,30,10 head=4,-30,-6 thigh_r=-28,10,-10 shin_r=40,0,0 thigh_l=-28,-14,12 shin_l=38,0,0 hand_r=@0.44,0.80,0.44|pole:0.06,1.06,0.18|r:46,50,-66 hand_l=@0.58,1.02,-0.26|pole:0.80,1.16,-0.42|r:-22,30,-22
+
+# Beat 5 (t=1.42): Smooth Fluid Recovery Sweep into Low Heroic Guard
+kf k 1.42 ease=smooth hips=p:0.01,-0.045,0.04|r:6,14,0 spine=4,8,1 chest=4,9,1 head=4,-12,0 thigh_r=-14,14,-11 shin_r=18,0,0 thigh_l=-10,-16,11 shin_l=14,0,0 hand_r=@-0.28,0.84,0.34|pole:-0.58,1.08,-0.18|r:16,20,-18 hand_l=@0.46,0.86,0.04|pole:0.66,1.10,-0.38|r:6,-10,8
+
+# Beat 6 (t=2.00): Seamless Loop Back to Heroic Reference Pose
+kf k 2.00 ease=smooth hips=p:0,0.005,0|r:2,10,0 spine=2,5,0 chest=2,6,0 head=4,-10,0 thigh_r=-8,14,-11 shin_r=10,0,0 thigh_l=-4,-16,11 shin_l=8,0,0 hand_r=@-0.43,0.80,0.23|pole:-0.60,1.08,-0.32|r:6,12,-6 hand_l=@0.44,0.78,0.06|pole:0.58,1.08,-0.44|r:6,-12,6
+
+hitstop slash 0.96 0.08
+anim_overlap k slash
+
+# ==============================================================================
+# 9. DARK CHARCOAL STUDIO PBR LIGHTING & 3:4 PORTRAIT HERO CAMERA
+# ==============================================================================
+light key dir @-3.4,5.4,3.8 c=#fff2de i=1.72
+light rim dir @3.8,3.6,-3.2 c=#9bc8ee i=1.08
+light fill dir @3.2,2.2,3.0 c=#a4b6d0 i=0.46
+# Tight local cyan bounce light near chest core (stays subtle so floor stays charcoal!)
+light core_glow point @0.0,1.32,0.26 c=#3ae6ff i=0.14
+
+# Sharp arcane surge ONLY on slash impact beat (t=0.80..1.05)!
+key light:core_glow i 0.00 0.14 ease=smooth
+key light:core_glow i 0.66 0.14 ease=smooth
+key light:core_glow i 0.84 0.72 ease=expo_out
+key light:core_glow i 1.04 0.52 ease=smooth
+key light:core_glow i 1.25 0.14 ease=smooth
+
+# Hero 3:4 portrait camera matching reference framing & perspective
+cam @-0.90,1.14,3.12 -> 0.0,0.95,0.0 fov=36

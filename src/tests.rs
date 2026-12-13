@@ -3392,3 +3392,420 @@ Frame Time: 0.1
         let delta_rep = eng6.exec_with_opts("box added_box 0.5,0.5,0.5 @-3,0.25,0", true, false, "delta");
         assert!(delta_rep.ok && delta_rep.summary.contains("added_box") && delta_rep.summary.contains("WT=ok"), "delta summary: {}", delta_rep.summary);
     }
+
+    #[test]
+    fn test_composable_layer1_sky_texture_graph_and_coat() {
+        // 1. Parametric Sky & Environment (custom alien emerald/gold nebula + stars + sun + clouds + moon, zero hardcoded theme!)
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(
+            "env void zenith=#040d14 horizon=#146652 ground=#03080b sun=0.35,0.12,-0.93 sun_c=#ffe288 sun_i=1.4 stars=1.2 nebula=1.3 neb_c1=#00e899 neb_c2=#ff8833 clouds=0.7 cloud_h=0.08 cloud_rim=#ffaa55 moon=0.8 moon_dir=-0.5,0.35,-0.8 void=1; \
+             mat alien_ore #1c2430 r=0.25 m=0.35 e=#ffffff ei=2.0 tex=graph:warped,c1=#0a1420,c2=#1c3b55,s=3,warp=0.35,r=0.45,res=128|voronoi_edge,c1=#000000,c2=#00ffcc,s=4,lo=0.72,hi=0.96,blend=add,ch=em|stars,c1=#ffdd88,s=10,w=0.9,blend=add,ch=em; \
+             sphere core 0.9 @0,1.0,0 m=alien_ore mod=coat:shape=crystal,n=80,len=0.32,w=0.06,ny=0.1,cluster=0.5,c1=#003344,c2=#66ffee,seed=11; \
+             sphere fur_ball 0.5 @-1.8,0.6,0 mod=fur_coat:48,0.12,0.03,0.5,-1,7; \
+             sphere moss_rock 0.5 @1.8,0.6,0 mod=moss_coat:48,0.08,0.2,9; \
+             cam @0,1.4,4.2 -> 0,0.9,0 fov=42",
+        );
+        assert!(rep.ok && rep.errors.is_empty(), "composable Layer-1 DSL failed: {:?}", rep.errors);
+
+        // Verify env_def parsed + round-trips through to_dsl()
+        assert_eq!(eng.state.env_def.zenith.as_deref(), Some("#040d14"));
+        assert_eq!(eng.state.env_def.stars, Some(1.2));
+        assert_eq!(eng.state.env_def.nebula, Some(1.3));
+        assert_eq!(eng.state.env_def.void_floor, Some(true));
+        let dsl = eng.to_dsl();
+        assert!(dsl.contains("zenith=#040d14") && dsl.contains("neb_c1=#00e899") && dsl.contains("stars=1.2"), "to_dsl missing sky params: {}", dsl);
+        assert!(dsl.contains("tex=graph:"), "to_dsl missing graph tex: {}", dsl);
+
+        // Verify tex=graph produced real PBR albedo + roughness + normal + emissive maps
+        let tex_rec = eng.state.materials["alien_ore"].texture.as_ref().unwrap();
+        let maps = crate::textures::generate_texture_maps(tex_rec);
+        assert_eq!(maps.width, 128);
+        let em = maps.emissive.as_ref().expect("graph with ch=em must produce emissive map");
+        assert!(em.iter().any(|&v| v > 40), "emissive map should have non-zero glowing cracks/stars");
+
+        // Verify unified coat + Layer-2 fur_coat/moss_coat added geometry & vertex colors
+        for (id, min_tris) in [("core", 1000usize), ("fur_ball", 600), ("moss_rock", 400)] {
+            let obj = eng.state.objects.iter().find(|o| o.id == id).unwrap();
+            let mesh = eng.get_object_mesh(obj);
+            assert!(mesh.indices.len() / 3 >= min_tris, "{} expected >= {} tris, got {}", id, min_tris, mesh.indices.len() / 3);
+            assert_eq!(mesh.colors.len(), mesh.positions.len());
+        }
+
+        // Verify headless GGX render succeeds cleanly
+        let png = crate::render::render_png_ex(&eng, 240, 160, 128, 256);
+        assert!(png.len() > 2000 && &png[0..4] == b"\x89PNG");
+    }
+
+    #[test]
+    fn test_ai_benchmark_upgrades_studio_dark_curvature_sweep_wrap_and_macros() {
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(
+            r#"
+            env studio_dark
+            mat brass #ca9d50 r=0.26 m=0.88 edge=#ffeab8:0.55 cavity=#3a260a:0.60
+            mat stone #808580 r=0.86 m=0.02 edge=#c6cbc4:0.45 cavity=#202422:0.65
+            macro mk_pair side,sx {
+                # comment with "quotes" and {braces} inside macro must not break parser!
+                repeat 2 j {
+                    if $j == 0 {
+                        gear g_$side_$j teeth=12 r=0.35 h=0.06 bore=0.08 spokes=5 bevel=0.005 @($sx * 0.8 + 0.0),0.6,0 m=brass
+                    } else {
+                        sweep f_$side_$j "0,0,0,1|0.2,-0.35,-0.1,0.75|0.3,-0.7,-0.2,0.1" profile=feather w=0.18 h=0.04 up=1,0,0 camber=0.02 @($sx*0.8),1.0,0 m=brass
+                    }
+                }
+            }
+            call mk_pair l 1
+            call mk_pair r -1
+            rbox frieze 3.1,0.14,0.03,0.005,1 @0,0.3,0 m=stone mod=wrap_cyl:0.50
+            rbox slab 0.5,0.2,0.5,0.02,2 @0,0.1,0 m=stone mod=chip:0.015,12,7
+            arc_tube handle 0.4,0.4,0,180,0.04,16,12 @0,1.2,0 m=brass
+            cam auto hero
+            "#,
+        );
+        assert!(rep.ok && rep.errors.is_empty(), "benchmark upgrades DSL failed: {:?}", rep.errors);
+        // Verify $side_$j substitution + if/else created all 4 distinct objects!
+        for id in ["g_l_0", "f_l_1", "g_r_0", "f_r_1", "frieze", "slab", "handle"] {
+            assert!(
+                eng.state.objects.iter().any(|o| o.id == id),
+                "Expected object '{}' to exist, got: {:?}",
+                id,
+                eng.state.objects.iter().map(|o| &o.id).collect::<Vec<_>>()
+            );
+        }
+        // Verify gear named `r=0.35` set radius (NOT rotation!) and produced spoked mesh
+        let g = eng.state.objects.iter().find(|o| o.id == "g_l_0").unwrap();
+        assert_eq!(g.rot, [0.0, 0.0, 0.0], "gear r=0.35 must not be parsed as rotation");
+        let gm = eng.get_object_mesh(g);
+        let (gmin, gmax) = gm.bounds();
+        assert!((gmax.x - gmin.x - 0.70).abs() < 0.05, "gear diameter expected ~0.70, got {:.3}", gmax.x - gmin.x);
+
+        // Verify arc_tube has positive outward signed volume
+        let h_obj = eng.state.objects.iter().find(|o| o.id == "handle").unwrap();
+        let h_sv = crate::mesh::signed_volume(&eng.get_object_mesh(h_obj));
+        assert!(h_sv > 0.0, "arc_tube must have positive outward signed_volume, got {}", h_sv);
+
+        // Verify wrap_cyl wrapped the frieze around radius ~0.50
+        let fr = eng.state.objects.iter().find(|o| o.id == "frieze").unwrap();
+        let (fmin, fmax) = eng.get_object_mesh(fr).bounds();
+        assert!((fmax.x - fmin.x - 1.03).abs() < 0.12 && (fmax.z - fmin.z - 1.03).abs() < 0.12, "wrapped frieze diameter should be ~1.0, got x={:.2} z={:.2}", fmax.x - fmin.x, fmax.z - fmin.z);
+
+        // Verify edge_color parsed and studio_dark renders cleanly
+        assert_eq!(eng.state.materials["brass"].edge_color.as_deref(), Some("#ffeab8"));
+        let png = crate::render::render_png_ex(&eng, 256, 256, 128, 256);
+        assert!(png.len() > 2000 && &png[0..4] == b"\x89PNG");
+    }
+
+    #[test]
+    fn test_universal_anim_ik_trail_uvfx_and_filmstrip() {
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(
+            r#"
+            clear
+            env studio_dark
+            clip main dur=1.2
+            timeline dur=1.2 t=0.0
+            mat steel #7a8899 r=0.28 m=0.82
+            mat smear #18d8ff e=#70f4ff ei=2.4 blend=add fade_u=0.65,0.08 fade_v=0.22 streaks=10,0.6 alpha_noise=4,0.45 bloom=1.1
+            light impact_l point @0.6,0.2,0.4 c=#22eeff i=0
+            rig hero humanoid h=1.8
+            bone_chain hero cape chest 4 0,-0.12,-0.16 spring=1
+            add_bone hero cape_tip cape_4 0,-0.10,-0.14
+            box sw_hilt 0.04,0.28,0.04 @0,0,0 m=steel
+            box sw_blade 0.08,1.10,0.02 @0,0.68,0 parent=sw_hilt m=steel
+            pivot sw_grip_l @0,-0.08,0 parent=sw_hilt
+            attach sw_hilt hero:hand_r
+            ik_track hero offhand hand_l sw_grip_l pole=0,1.2,-0.8 w=1.0
+            kf hero 0.0 upper_arm_r=-25,0,-15 lower_arm_r=-15,0,0 upper_arm_l=-20,0,25
+            kf hero 0.6 upper_arm_r=-30,65,35 lower_arm_r=-45,25,0
+            kf hero 1.2 upper_arm_r=-40,20,10 lower_arm_r=-30,0,0
+            key hero:ik:offhand wt 0.0 0 ease=step
+            key hero:ik:offhand wt 0.6 1 ease=step
+            key impact_l i 0.0 0 ease=step
+            key impact_l i 0.6 3.5 ease=step
+            key sw_hilt s 0.0 1,1,1
+            motion_trail sw_trail target=sw_hilt t0=0.0 t1=0.6 base=0,0.15,0 tip=0,1.2,0 steps=16 m=smear
+            cam @2.2,1.6,3.2 -> 0,0.9,0 fov=38
+            "#,
+        );
+        assert!(rep.ok && rep.errors.is_empty(), "universal anim DSL failed: {:?}", rep.errors);
+
+        // 1. Custom bones attached directly to humanoid rig (no detached rig!)
+        let hero = &eng.state.rigs["hero"];
+        assert!(hero.bone_index("cape_1").is_some() && hero.bone_index("cape_4").is_some() && hero.bone_index("cape_tip").is_some());
+        assert_eq!(hero.bones[hero.bone_index("cape_1").unwrap()].parent.as_deref(), Some("chest"));
+
+        // 2. Strict key property validation rejects bogus props
+        let bad = eng.lint_dsl_json("key sw_hilt bogus_prop 0.0 1");
+        assert_eq!(bad["ok"], serde_json::json!(false), "bogus key prop must fail lint!");
+
+        // 3. Bare light ID keying works (`key impact_l i 0.6 3.5`)
+        let imp_l = eng.state.lights.iter().find(|l| l.id == "impact_l").expect("impact_l light missing");
+        let (_, _, li0) = eng.resolved_light_at(imp_l, 0.0);
+        let (_, _, li6) = eng.resolved_light_at(imp_l, 0.6);
+        assert!(li0 < 0.05 && (li6 - 3.5).abs() < 0.1, "expected animated light 0 -> 3.5, got {} -> {}", li0, li6);
+
+        // 4. Live 2-pass IK pulls hand_l close to sw_grip_l at t=0.6 (while free at t=0.0)
+        let q_bones = eng.spatial_query_json("bones", &["hero".into(), "--time".into(), "0.6".into()]).unwrap();
+        let q_grip = eng.spatial_query_json("obj", &["sw_grip_l".into(), "--time".into(), "0.6".into()]).unwrap();
+        let grip_p = &q_grip["objects"][0]["pos"];
+        let hand_l = q_bones["bones"].as_array().unwrap().iter().find(|b| b["name"] == "hand_l").unwrap();
+        let hl_p = &hand_l["head"];
+        let dx = grip_p[0].as_f64().unwrap() - hl_p[0].as_f64().unwrap();
+        let dy = grip_p[1].as_f64().unwrap() - hl_p[1].as_f64().unwrap();
+        let dz = grip_p[2].as_f64().unwrap() - hl_p[2].as_f64().unwrap();
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        assert!(dist < 0.12, "2-pass dynamic IK should lock hand_l near sw_grip_l at t=0.6, dist={:.3}", dist);
+
+        // 5. query obj supports local point probe & returns non-empty motion_trail at t=0.6
+        let q_blade = eng.spatial_query_json("obj", &["sw_hilt".into(), "t=0.6".into(), "local=0,1.2,0".into()]).unwrap();
+        assert!(q_blade["objects"][0]["local_world_point"].is_array());
+        let q_trail = eng.spatial_query_json("obj", &["sw_trail".into(), "t=0.6".into()]).unwrap();
+        assert_eq!(q_trail["count"], serde_json::json!(1));
+
+        // 6. Filmstrip 2x2 timestamps are strictly uniform [0.0, 0.4, 0.8, 1.2] (NOT [0, 0.3, 0.6, 1.2]!)
+        let ts = crate::render::build_filmstrip_timestamps(&eng, 4, true);
+        assert_eq!(ts.len(), 4);
+        assert!((ts[0] - 0.0).abs() < 1e-3 && (ts[1] - 0.4).abs() < 1e-3 && (ts[2] - 0.8).abs() < 1e-3 && (ts[3] - 1.2).abs() < 1e-3,
+            "expected uniform [0, 0.4, 0.8, 1.2], got {:?}", ts);
+
+        // 7. Render filmstrip with UV fade/streaks/noise & custom --times without panicking
+        let png = crate::render::render_filmstrip_png_ex(&eng, &crate::render::FilmstripOptions {
+            cols: 2, rows: 2, cell: 192, times: Some(vec![0.0, 0.4, 0.8, 1.2]), ..Default::default()
+        });
+        assert!(png.len() > 2000 && &png[0..4] == b"\x89PNG");
+    }
+
+    #[test]
+    fn universal_vfx_outline_lightning_limb_and_widescreen_filmstrip() {
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(
+            r#"
+            timeline t=0.6 dur=1.2 fps=30 clip=main
+            clip main dur=1.2
+            env void
+            let r_ring = 1.5
+            let ring_x = cos(0.0) * r_ring
+            rig hero r15
+            mat bolt_m #030106 shade=unlit outline=0.016 outline_c=#a855f7 outline_ei=2.8 bloom=1.1
+            mat slash_m #ffffff e=#a855f7 ei=2.5 blend=add ramp=#ffffff,#c084fc,#581c87 fade_u=0.4,0.1 fade_v=0.3,0.3 streaks=12,0.6
+            limb arm_lu hero:LeftUpperArm 0.21,0.21 m=#1b1f2e
+            torus ring_named R=1.5 r=0.03 seg=48 tube=10 @$ring_x,0.05,0 m=slash_m
+            ribbon_curve arc_rb "-1.5,0.6,0.4;0,1.0,0.8;1.5,1.8,0.2" w=0.45 segs=36 up=0,0,1 crescent=1 m=slash_m
+            vfx_lightning bolt_arc path="-1.2,0.6,0.5;0.0,1.2,0.7;1.2,2.0,0.2" w=0.04 jag=0.2 branches=3 solid=1 m=bolt_m
+            kf hero 0.0 LeftUpperArm=r:0,0,0
+            kf hero 0.6 LeftUpperArm=r:-60,40,0
+            kf hero 1.2 LeftUpperArm=r:0,0,0
+            motion_trail hand_tr target=hero:LeftHand t0=0.3 t1=0.7 window=0.2 base=0,0,0 tip=0,0.8,0 m=slash_m
+            cam @0,1.3,4.2 -> 0,1.1,0 fov=42
+            "#,
+        );
+        assert!(rep.ok && rep.errors.is_empty(), "DSL failed: {:?}", rep.errors);
+
+        let ring_obj = eng.state.objects.iter().find(|o| o.id == "ring_named").unwrap();
+        assert!((ring_obj.pos[0] - 1.5).abs() < 1e-2, "expected ring_x=1.5, got {}", ring_obj.pos[0]);
+
+        let bm = &eng.state.materials["bolt_m"];
+        assert_eq!(bm.outline_color.as_deref(), Some("#a855f7"));
+        assert!((bm.outline_emissive - 2.8).abs() < 1e-2);
+
+        let arm = eng.state.objects.iter().find(|o| o.id == "arm_lu").unwrap();
+        assert_eq!(arm.rig_attach.as_deref(), Some("hero:LeftUpperArm"));
+
+        let arc_obj = eng.state.objects.iter().find(|o| o.id == "arc_rb").unwrap();
+        let arc_mesh = eng.get_object_mesh(arc_obj);
+        assert_eq!(arc_mesh.indices.len() / 3, 144, "expected 144 double-sided tris for segs=36");
+
+        let q0 = eng.spatial_query_json("obj", &["hand_tr".into(), "t=0.1".into()]);
+        let q_mid = eng.spatial_query_json("obj", &["hand_tr".into(), "t=0.6".into()]).unwrap();
+        let q_end = eng.spatial_query_json("obj", &["hand_tr".into(), "t=1.15".into()]);
+        assert!(q0.is_err(), "motion_trail must not emit before t0");
+        assert_eq!(q_mid["count"], serde_json::json!(1), "motion_trail must emit inside [t0,t1]");
+        assert!(q_end.is_err(), "motion_trail must stop after t1+window");
+
+        let qc = eng.spatial_query_json("contacts", &["all".into(), "rig=hero".into(), "limit=10".into()]).unwrap();
+        assert!(qc["total_pair_contacts"].is_u64());
+
+        let png = crate::render::render_filmstrip_png_ex(&eng, &crate::render::FilmstripOptions {
+            cols: 2, rows: 1, cell: 320, cell_h: Some(180), ..Default::default()
+        });
+        assert!(png.len() > 2000 && &png[0..4] == b"\x89PNG");
+    }
+
+    #[test]
+    fn test_universal_plate_drape_macro_ik_and_sweep_upgrades() {
+        let mut eng = SceneEngine::empty();
+        let dsl = r#"
+            clear
+            env studio_dark
+            mat steel #2e3e58 r=0.28 m=0.82 edge=#88aadd:0.45 cavity=#0a0f18:0.5
+            mat gold #d4a64a r=0.26 m=0.88
+            mat cloth #8a1824 r=0.88 m=0.0 sheen=0.45
+
+            # 1. Universal curved plate + matching perimeter rim_only=1 + draped cloth + border trim
+            plate pauldron w=0.38 h=0.28 thick=0.024 curve_x=115 curve_y=45 wt=0.72 wb=1.08 ridge=0.025 m=steel @0,1.4,0
+            plate pauldron_trim w=0.38 h=0.28 thick=0.024 curve_x=115 curve_y=45 wt=0.72 wb=1.08 ridge=0.025 rim_only=1 rim_w=0.022 rim_h=0.012 m=gold @0,1.4,0
+            drape tabard wt=0.20 wb=0.26 h=0.44 wrap=24 billow=14 pleats=4 fold=0.012 point=0.09 m=cloth @0,0.8,0.16
+            drape tabard_trim wt=0.20 wb=0.26 h=0.44 wrap=24 billow=14 pleats=4 fold=0.012 point=0.09 rim_only=1 rim_w=0.016 rim_h=0.005 m=gold @0,0.8,0.16
+
+            # 2. Vertical +Y sweep defaults width `w` along X and thickness `h` along Z
+            sweep blade "0,0,0,1|0,1,0,1" profile=diamond w=0.14 h=0.024 m=steel
+
+            # 3. Multi-argument macro supporting both comma-separated and space-separated calls
+            macro mk_pad side,sgn,y {
+                rbox pad_$side 0.12,0.12,0.12,0.02,2 @$sgn*0.5,$y,0 m=gold
+            }
+            call mk_pad l,1,0.5
+            call mk_pad r -1 0.5
+
+            # 4. Wildcard attach + parent keep + inline world-space IK in kf + animated light lint round-trip
+            rig h humanoid h=1.8
+            pivot grp @0,1.5,0
+            box helm_a 0.1,0.1,0.1 @0,1.65,0
+            box helm_b 0.1,0.1,0.1 @0.1,1.65,0
+            parent helm_a grp keep
+            attach helm_* h:head keep
+            light glow point @0,1.4,0.4 c=#22e8ff i=1.0
+            clip slash dur=1.2
+            kf h 0.0 hips=0,0,0 hand_r=@0.45,1.05,0.20|pole:0.65,1.15,-0.30
+            kf h 0.6 ease=expo_out hips=0,28,0 chest=0,20,0 hand_r=@-0.30,0.95,0.55|pole:0.35,1.20,-0.25
+            key light:glow i 0.0 0.5
+            key light:glow i 0.6 2.2
+        "#;
+        let rep = eng.exec(dsl);
+        assert!(rep.ok, "DSL should execute cleanly without errors: {:?}", rep.errors);
+
+        // Verify plate & drape meshes are watertight non-empty
+        for id in ["pauldron", "pauldron_trim", "tabard", "tabard_trim"] {
+            let obj = eng.state.objects.iter().find(|o| o.id == id).expect(id);
+            let m = eng.get_object_mesh(obj);
+            assert!(m.indices.len() >= 120, "{} should have rich geometry, got {} tris", id, m.indices.len() / 3);
+            assert!(crate::mesh::is_mostly_closed(&m), "{} should be watertight", id);
+        }
+
+        // Verify vertical sweep width w=0.14 lies along X, thickness h=0.024 lies along Z!
+        let blade = eng.state.objects.iter().find(|o| o.id == "blade").unwrap();
+        let bm = eng.get_object_mesh(blade);
+        let (bmin, bmax) = bm.bounds();
+        let sz = bmax - bmin;
+        assert!(sz.x > 0.10 && sz.z < 0.04, "vertical sweep should align width w on X and thickness h on Z, got {:?}", sz);
+
+        // Verify multi-arg macro created both pad_l (+0.5) and pad_r (-0.5)
+        let pad_l = eng.state.objects.iter().find(|o| o.id == "pad_l").expect("pad_l missing");
+        let pad_r = eng.state.objects.iter().find(|o| o.id == "pad_r").expect("pad_r missing");
+        assert!((pad_l.pos[0] - 0.5).abs() < 1e-3 && (pad_r.pos[0] + 0.5).abs() < 1e-3);
+
+        // Verify wildcard attach attached both helm_a and helm_b
+        assert!(eng.state.objects.iter().find(|o| o.id == "helm_a").unwrap().rig_attach.as_deref() == Some("h:head"));
+        assert!(eng.state.objects.iter().find(|o| o.id == "helm_b").unwrap().rig_attach.as_deref() == Some("h:head"));
+
+        // Verify inline IK inside kf moved hand_r close to target @(-0.30, 0.95, 0.55) at t=0.6
+        let qb = eng.spatial_query_json("bones", &["h".into(), "t=0.6".into()]).unwrap();
+        let hand_r = qb["bones"].as_array().unwrap().iter().find(|b| b["name"] == "hand_r").unwrap();
+        let hp = &hand_r["head"];
+        let dist = ((hp[0].as_f64().unwrap() + 0.30).powi(2)
+            + (hp[1].as_f64().unwrap() - 0.95).powi(2)
+            + (hp[2].as_f64().unwrap() - 0.55).powi(2))
+        .sqrt();
+        assert!(dist < 0.18, "kf inline IK should place hand_r near target, dist={:.3}, head={:?}", dist, hp);
+
+        // Verify to_dsl() with animated light + plate/drape/sweep passes lint_dsl_json AND preserves exact tri counts on reload!
+        let saved_dsl = eng.to_dsl();
+        let lint = eng.lint_dsl_json(&saved_dsl);
+        assert_eq!(lint["ok"], serde_json::json!(true), "to_dsl roundtrip lint failed: {:?}", lint["errors"]);
+        let mut reloaded = SceneEngine::empty();
+        let rrep = reloaded.exec(&saved_dsl);
+        assert!(rrep.ok, "reloaded to_dsl failed: {:?}", rrep.errors);
+        for id in ["pauldron", "pauldron_trim", "tabard", "tabard_trim", "blade"] {
+            let m0 = eng.get_object_mesh(eng.state.objects.iter().find(|o| o.id == id).unwrap());
+            let m1 = reloaded.get_object_mesh(reloaded.state.objects.iter().find(|o| o.id == id).unwrap());
+            assert_eq!(m0.indices.len(), m1.indices.len(), "round-trip tri mismatch on '{}'", id);
+        }
+
+        // Verify pipe key=val parsing & drape center=1
+        let mut eng2 = SceneEngine::empty();
+        let r2 = eng2.exec("pipe collar ro=0.09 ri=0.06 h=0.03 seg=20; drape sash wt=0.80 wb=0.80 h=0.14 wrap=340 center=1");
+        assert!(r2.ok);
+        let cm = eng2.get_object_mesh(eng2.state.objects.iter().find(|o| o.id == "collar").unwrap());
+        let (cmin, cmax) = cm.bounds();
+        assert!((cmax.x - cmin.x) < 0.22 && (cmax.y - cmin.y) < 0.05, "pipe kv params ignored: {:?}", cmax - cmin);
+        let sm = eng2.get_object_mesh(eng2.state.objects.iter().find(|o| o.id == "sash").unwrap());
+        let (smin, smax) = sm.bounds();
+        assert!(((smin.z + smax.z) * 0.5).abs() < 0.02, "drape center=1 should center around z=0, got {:?}", (smin, smax));
+
+        // Verify query stats --summary returns compact summary without full objects array
+        let st = eng.spatial_query_json("stats", &["--summary".into()]).unwrap();
+        assert!(st.get("top_objects").is_some() && st.get("objects").is_none());
+    }
+
+    #[test]
+    fn test_modular_include_cli_vars_and_open_source_dx() {
+        let tmp = std::env::temp_dir().join(format!("mf_oss_dx_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. Modular `include` + optional `include?` + `param` overridden by `--var`
+        let mat_file = tmp.join("mats.mforge");
+        std::fs::write(&mat_file, "param accent = #112233\nmat m_acc $accent r=0.2\n").unwrap();
+        let main_file = tmp.join("scene.mforge");
+        std::fs::write(
+            &main_file,
+            "include \"mats.mforge\"\ninclude? \"does_not_exist.mforge\"\nparam w = 2.0\nbox b1 $w,1,1 @0,0.5,0 m=m_acc\n",
+        )
+        .unwrap();
+
+        let mut eng = SceneEngine::empty();
+        eng.set_cli_vars(&[("accent".into(), "#ff5500".into()), ("w".into(), "4.0".into())]);
+        let rep = eng.load_input_file(main_file.to_str().unwrap()).unwrap();
+        assert!(rep.ok, "modular include failed: {:?}", rep.errors);
+        let m_acc = eng.state.materials.get("m_acc").expect("m_acc missing");
+        assert_eq!(m_acc.color, "#ff5500", "CLI --var accent override ignored: {:?}", m_acc.color);
+        let b1 = eng.state.objects.iter().find(|o| o.id == "b1").expect("b1 missing");
+        let bm = eng.get_object_mesh(b1);
+        let (bmin, bmax) = bm.bounds();
+        assert!((bmax.x - bmin.x - 4.0).abs() < 0.05, "CLI --var w override ignored: {:?}", bmax - bmin);
+
+        // 2. Cyclic include guard must reject cleanly
+        let cyc_a = tmp.join("cyc_a.mforge");
+        let cyc_b = tmp.join("cyc_b.mforge");
+        std::fs::write(&cyc_a, "include \"cyc_b.mforge\"\n").unwrap();
+        std::fs::write(&cyc_b, "include \"cyc_a.mforge\"\n").unwrap();
+        let mut cyc_eng = SceneEngine::empty();
+        let cyc_rep = cyc_eng.load_input_file(cyc_a.to_str().unwrap()).unwrap();
+        assert!(!cyc_rep.ok && cyc_rep.errors.iter().any(|e| e.contains("cyclic")), "expected cycle error: {:?}", cyc_rep.errors);
+
+        // 3. Restricted filesystem mode must block include
+        let mut sec_eng = SceneEngine::empty();
+        sec_eng.restrict_fs_import = true;
+        sec_eng.base_dir = Some(tmp.clone());
+        let sec_rep = sec_eng.exec("include \"mats.mforge\"");
+        assert!(!sec_rep.ok && sec_rep.errors.iter().any(|e| e.contains("restricted")));
+
+        // 4. UI-DSL `include` + `token?` overridden by CLI `--var`
+        let ui_tok = tmp.join("tokens.uidsl");
+        std::fs::write(&ui_tok, "token? $accent #38bdf8\n").unwrap();
+        let ui_main = tmp.join("hud.uidsl");
+        std::fs::write(
+            &ui_main,
+            "ui 1280x720 mode=hud\ninclude \"tokens.uidsl\"\npanel p1 rect=20,20,200,80 bg=$accent border=$accent\n",
+        )
+        .unwrap();
+        let ui_src = std::fs::read_to_string(&ui_main).unwrap();
+        let prefix = crate::scene::include::format_uidsl_vars(&[("accent".into(), "#22c55e".into())]);
+        let mut spec = crate::ui_maker::build_ui_from_dsl("").0;
+        let urep = crate::ui_maker::exec_ui_dsl_with_base(&mut spec, &format!("{}{}", prefix, ui_src), Some(&tmp));
+        assert!(urep.warnings.is_empty(), "ui include warnings: {:?}", urep.warnings);
+        assert_eq!(spec.layers[0].bg_top, "#22c55e");
+
+        // 5. CLI typo suggestion + zero-hardcode Roblox plugin options
+        assert_eq!(crate::cli_dx::suggest_command("rendr"), Some("render"));
+        assert_eq!(crate::cli_dx::suggest_command("doctr"), Some("doctor"));
+        let plug_default = crate::game_export::build_unified_roblox_plugin_luau();
+        assert!(plug_default.contains("local LOGO_ID = \"\""), "default plugin should not hardcode personal asset IDs");
+        let plug_custom = crate::game_export::build_unified_roblox_plugin_luau_ex(&crate::game_export::RobloxPluginOptions {
+            logo_id: "rbxassetid://424242".into(),
+            default_url: "http://127.0.0.1:4141".into(),
+        });
+        assert!(plug_custom.contains("rbxassetid://424242") && plug_custom.contains("http://127.0.0.1:4141"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
