@@ -26,6 +26,8 @@ impl SceneEngine {
         let mut target_fps: f32 = 30.0;
         let mut simplify_deg: f32 = 0.6;
         let mut new_rig = false;
+        let mut foot_lock = false;
+        let mut floor_y: Option<f32> = None;
         for tok in &args[3..] {
             if let Some((k, v)) = tok.split_once('=') {
                 match k.to_ascii_lowercase().as_str() {
@@ -48,6 +50,12 @@ impl SceneEngine {
                     }
                     "new_rig" | "create_rig" => {
                         new_rig = v == "1" || v.eq_ignore_ascii_case("true");
+                    }
+                    "foot_lock" | "footlock" => {
+                        foot_lock = v == "1" || v.eq_ignore_ascii_case("true");
+                    }
+                    "floor" | "floor_y" => {
+                        floor_y = v.parse::<f32>().ok();
                     }
                     _ => {}
                 }
@@ -78,6 +86,13 @@ impl SceneEngine {
         self.state.clips.insert(clip_name.clone(), clip);
         self.state.timeline.active_clip = clip_name.clone();
         self.state.timeline.duration = dur;
+        if foot_lock {
+            let mut fl_args = vec![rig_id.clone()];
+            if let Some(fy) = floor_y {
+                fl_args.push(format!("y={:.4}", fy));
+            }
+            let _ = self.cmd_foot_lock(&fl_args);
+        }
         Ok(())
     }
 

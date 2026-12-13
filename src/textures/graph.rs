@@ -2,7 +2,9 @@
 //! Layer-1 engine primitive allowing AI agents to author arbitrary PBR Albedo + Roughness +
 //! Normal (Height) + Emissive maps purely from DSL without hardcoding single-theme Rust patterns.
 
-use crate::math::{clamp01, lerp_f32};
+use crate::math::{clamp01, lerp_f32, Mat4};
+use crate::mesh::Mesh;
+use super::geo_mask::{bake_mesh_geo_masks, GeoMaskBuffers};
 use super::nebula::{eval_star_layer, eval_water_pattern};
 use super::noise::{fbm, fbm_xy, hex_to_rgb, ridged_fbm_xy, smoothstep, tile_voronoi};
 use super::patterns::{eval_pattern, TexPattern};
@@ -110,6 +112,11 @@ enum GraphMask {
     Radial,
     Height,
     Edge,
+    MeshCurv,
+    MeshCav,
+    MeshAo,
+    WorldUp,
+    Thickness,
 }
 
 impl GraphMask {
@@ -123,9 +130,29 @@ impl GraphMask {
             "radial" | "center" => Self::Radial,
             "height" | "curv" => Self::Height,
             "edge" | "border" => Self::Edge,
+            "mesh_curv" | "mcurv" | "convex" | "wear" | "edge_wear" => Self::MeshCurv,
+            "mesh_cav" | "mcav" | "concave" | "cavity" | "crevice" => Self::MeshCav,
+            "mesh_ao" | "ao" | "occlusion" => Self::MeshAo,
+            "world_up" | "wup" | "slope" | "snow" | "moss_up" => Self::WorldUp,
+            "thickness" | "thin" => Self::Thickness,
             _ => Self::None,
         }
     }
+
+    fn is_mesh_geo(self) -> bool {
+        matches!(
+            self,
+            Self::MeshCurv | Self::MeshCav | Self::MeshAo | Self::WorldUp | Self::Thickness
+        )
+    }
+}
+
+pub(super) fn recipe_needs_mesh_geo(recipe: &TextureRecipe) -> bool {
+    if recipe.kind != "graph" {
+        return false;
+    }
+    let (layers, _, _) = parse_graph_layers(&recipe.data, recipe.seed);
+    layers.iter().any(|l| l.mask.is_mesh_geo())
 }
 
 #[derive(Clone, Copy)]
@@ -445,7 +472,7 @@ fn eval_graph_gen(layer: &GraphLayer, u: f32, v: f32) -> (f32, f32, f32) {
 }
 
 #[inline]
-fn eval_graph_mask(layer: &GraphLayer, u: f32, v: f32, cur_h: f32) -> f32 {
+fn eval_graph_mask(layer: &GraphLayer, u: f32, v: f32, cur_h: f32, geo: Option<&GeoMaskBuffers>, px_idx: usize) -> f32 {
     let raw = match layer.mask {
         GraphMask::None => return 1.0,
         GraphMask::Fbm => fbm(u, v, layer.mask_scale, 4, layer.seed + 311),
@@ -467,6 +494,11 @@ fn eval_graph_mask(layer: &GraphLayer, u: f32, v: f32, cur_h: f32) -> f32 {
             let ey = (v * layer.mask_scale).fract();
             1.0 - (ex.min(1.0 - ex).min(ey).min(1.0 - ey) * 4.5).clamp(0.0, 1.0)
         }
+        GraphMask::MeshCurv => geo.and_then(|g| g.curv.get(px_idx).copied()).unwrap_or(0.0),
+        GraphMask::MeshCav => geo.and_then(|g| g.cav.get(px_idx).copied()).unwrap_or(0.0),
+        GraphMask::MeshAo => geo.and_then(|g| g.ao.get(px_idx).copied()).unwrap_or(0.0),
+        GraphMask::WorldUp => geo.and_then(|g| g.world_up.get(px_idx).copied()).unwrap_or(clamp01(1.0 - v)),
+        GraphMask::Thickness => geo.and_then(|g| g.thin.get(px_idx).copied()).unwrap_or(0.0),
     };
     smoothstep(layer.mask_lo, layer.mask_hi, raw)
 }
@@ -517,6 +549,19 @@ fn blend_rgb(dst: [f32; 3], src: [f32; 3], w: f32, mode: GraphBlend) -> [f32; 3]
 }
 
 pub(super) fn generate_graph_maps(recipe: &TextureRecipe) -> TextureMaps {
+    generate_graph_maps_inner(recipe, None)
+}
+
+pub(super) fn generate_graph_maps_for_mesh(recipe: &TextureRecipe, mesh: &Mesh, wm: &Mat4) -> TextureMaps {
+    let (layers, parsed_res, _) = parse_graph_layers(&recipe.data, recipe.seed);
+    let size = (if recipe.res != 1024 { recipe.res } else { parsed_res }).clamp(32, 2048) as usize;
+    let need_ao = layers.iter().any(|l| matches!(l.mask, GraphMask::MeshAo));
+    let need_thin = layers.iter().any(|l| matches!(l.mask, GraphMask::Thickness));
+    let geo = bake_mesh_geo_masks(mesh, wm, size, need_ao, need_thin);
+    generate_graph_maps_inner(recipe, Some(&geo))
+}
+
+fn generate_graph_maps_inner(recipe: &TextureRecipe, geo: Option<&GeoMaskBuffers>) -> TextureMaps {
     let (layers, parsed_res, parsed_bump) = parse_graph_layers(&recipe.data, recipe.seed);
     let size = (if recipe.res != 1024 { recipe.res } else { parsed_res }).clamp(32, 2048) as usize;
     let bump_val = if (recipe.bump - 0.6).abs() > 1e-3 { recipe.bump } else { parsed_bump };
@@ -549,7 +594,7 @@ pub(super) fn generate_graph_maps(recipe: &TextureRecipe) -> TextureMaps {
                 let mut rough = 0.55f32;
 
                 for (li, layer) in layers.iter().enumerate() {
-                    let m = eval_graph_mask(layer, u, v, h);
+                    let m = eval_graph_mask(layer, u, v, h, geo, row + x);
                     let eff_w = m * layer.weight;
                     if eff_w <= 1e-4 {
                         continue;

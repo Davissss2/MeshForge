@@ -103,13 +103,14 @@ fn tool_in_profile(name: &str, profile: &str) -> bool {
         "roblox" => name.starts_with("roblox_")
             || matches!(
                 name,
-                "scene_spec" | "scene_exec" | "scene_state" | "scene_render" | "scene_filmstrip"
+                "scene_spec" | "scene_exec" | "scene_lint" | "scene_state" | "scene_render" | "scene_filmstrip"
                     | "scene_audit" | "scene_vfx_audit" | "scene_anim_audit" | "spatial_query" | "scene_save"
                     | "scene_load" | "scene_export" | "scene_export_game" | "prep_vfx"
                     | "prep_icons" | "pbr_from_albedo"
             ),
         "ui" => name.starts_with("ui_")
             || matches!(name, "scene_ui_grid" | "prep_icons" | "roblox_ui_export" | "roblox_upload_asset"),
+        "sfx" => name.starts_with("sfx_"),
         _ => true,
     }
 }
@@ -142,11 +143,24 @@ fn tools_list() -> &'static Value {
                     "type": "object",
                     "properties": {
                         "dsl": { "type": "string" },
+                        "vars": { "type": "object", "description": "Optional param/let overrides (same as CLI --var k=v)" },
                         "atomic": { "type": "boolean" },
                         "dry_run": { "type": "boolean" },
                         "summary": { "type": "string", "description": "compact|delta|full|none" },
                         "critique": { "type": "boolean" },
                         "out": { "type": "array", "items": { "type": "string" }, "description": "Fused 1-turn export/render paths (.png/.glb/.obj/.stl)" }
+                    },
+                    "required": ["dsl"]
+                }
+            }),
+            json!({
+                "name": "scene_lint",
+                "description": "Isolated dry-run Micro-DSL validator returning JSON errors, warnings & tri counts without mutating state.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "dsl": { "type": "string" },
+                        "vars": { "type": "object", "description": "Optional param/let overrides" }
                     },
                     "required": ["dsl"]
                 }
@@ -691,6 +705,7 @@ fn tools_list() -> &'static Value {
             }));
         }
         tools.extend(crate::mcp_ui::ui_tool_schemas());
+        tools.extend(crate::mcp_sfx::sfx_tool_schemas());
         json!({ "tools": tools })
     })
 }
@@ -703,6 +718,25 @@ fn tool_err(text: String) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": true })
 }
 
+fn prepend_mforge_vars(dsl: &str, vars: Option<&Value>) -> String {
+    let Some(map) = vars.and_then(|v| v.as_object()) else {
+        return dsl.to_string();
+    };
+    let mut prefix = String::new();
+    for (k, v) in map {
+        let key = k.trim().trim_start_matches('$');
+        if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            let val_s = v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string());
+            prefix.push_str(&format!("let {} = {}\n", key, val_s.trim()));
+        }
+    }
+    if prefix.is_empty() {
+        dsl.to_string()
+    } else {
+        format!("{}{}", prefix, dsl)
+    }
+}
+
 pub(crate) fn http_post_helper(addr: &str, endpoint: &str, content_type: &str, body: Option<&[u8]>) -> Result<Vec<u8>, String> {
     http_call(addr, "POST", endpoint, content_type, body)
 }
@@ -711,13 +745,24 @@ fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args
     if let Some(ui_res) = crate::mcp_ui::try_call_ui_tool(name, args, live_addr, http_post_helper) {
         return ui_res;
     }
+    if let Some(sfx_res) = crate::mcp_sfx::try_call_sfx_tool(engine, name, args) {
+        return sfx_res;
+    }
     match name {
         "scene_spec" => {
             let topic = args.get("topic").and_then(|v| v.as_str()).unwrap_or("core");
             tool_ok(crate::scene::compact_spec_topic(topic).to_string())
         }
+        "scene_lint" => {
+            let raw_dsl = args.get("dsl").and_then(|v| v.as_str()).unwrap_or("");
+            let full_dsl = prepend_mforge_vars(raw_dsl, args.get("vars"));
+            let rep = engine.lint_dsl_json(&full_dsl);
+            tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
+        }
         "scene_exec" => {
-            let dsl = args.get("dsl").and_then(|v| v.as_str()).unwrap_or("");
+            let raw_dsl = args.get("dsl").and_then(|v| v.as_str()).unwrap_or("");
+            let full_dsl = prepend_mforge_vars(raw_dsl, args.get("vars"));
+            let dsl = full_dsl.as_str();
             if let Some(addr) = live_addr {
                 match http_call(addr, "POST", "/api/exec?source=ai", "text/plain", Some(dsl.as_bytes())) {
                     Ok(body) => match serde_json::from_slice::<Value>(&body) {

@@ -109,6 +109,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "dsl": { "type": "string" },
+                    "vars": { "type": "object", "description": "Optional token overrides (same as CLI --var k=v)" },
                     "reset": { "type": "boolean" },
                     "format": { "type": "string" },
                     "path": { "type": "string" },
@@ -188,10 +189,25 @@ pub fn try_call_ui_tool(
     match name {
         "ui_spec" => Some(tool_ok(UI_COMPACT_SPEC.to_string())),
         "ui_exec" => {
-            let dsl = match args.get("dsl").and_then(|v| v.as_str()) {
+            let raw_dsl = match args.get("dsl").and_then(|v| v.as_str()) {
                 Some(s) => s,
                 None => return Some(tool_err("Missing required 'dsl'".into())),
             };
+            let var_pairs: Vec<(String, String)> = args
+                .get("vars")
+                .and_then(|v| v.as_object())
+                .map(|m| {
+                    m.iter()
+                        .map(|(k, v)| (k.clone(), v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let full_dsl = if var_pairs.is_empty() {
+                raw_dsl.to_string()
+            } else {
+                format!("{}{}", crate::scene::include::format_uidsl_vars(&var_pairs), raw_dsl)
+            };
+            let dsl = full_dsl.as_str();
             let reset = args.get("reset").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut spec = if reset {
                 build_ui_from_dsl("").0

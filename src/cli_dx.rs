@@ -29,6 +29,10 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "ui-dsl",
     "ui-grid",
     "ui-spec",
+    "sfx",
+    "sfx-audit",
+    "sfx-sync",
+    "sfx-spec",
     "export-game",
     "roblox-push",
     "roblox-anim",
@@ -96,10 +100,12 @@ pub fn run_doctor(args: &[String]) {
             "pathtrace_cpu": true,
             "solid_csg_f64": true,
             "dsl_include": true,
-            "dsl_cli_vars": true
+            "dsl_cli_vars": true,
+            "sfx_dsp": true
         },
         "presets_count": preset_count,
-        "spec_topics": ["core", "geo", "vfx", "anim", "ui", "export"],
+        "sfx_presets_count": crate::sfx::list_sfx_presets().len(),
+        "spec_topics": ["core", "geo", "vfx", "anim", "ui", "sfx", "export"],
         "env": {
             "ROBLOX_OPEN_CLOUD_API_KEY_set": roblox_cloud_configured
         }
@@ -115,7 +121,7 @@ pub fn run_doctor(args: &[String]) {
     println!("  Binary      : {}", exe_path);
     println!("  Features    : {} (0 external runtime deps)", build_features_label());
     println!("  CPU Threads : {} logical (pool budget: {}, override via --threads N or MESHFORGE_THREADS)", threads, pool_workers);
-    println!("  Presets     : {} built-in | Spec topics: core, geo, vfx, anim, ui, export", preset_count);
+    println!("  Presets     : {} 3D + {} SFX | Spec topics: core, geo, vfx, anim, ui, sfx, export", preset_count, crate::sfx::list_sfx_presets().len());
     println!("  MCP Stdio   : ready (run `meshforge mcp-config` to generate client JSON)");
     println!("  Roblox Cloud: {}", if roblox_cloud_configured { "configured (env var set)" } else { "optional (not set)" });
 }
@@ -128,7 +134,7 @@ pub fn run_mcp_config(args: &[String]) {
         match args[i].as_str() {
             "-h" | "--help" => {
                 println!(
-                    "Usage: meshforge mcp-config [--client generic|claude|cursor|vscode|antigravity] [--profile core|roblox|ui|all]\n\nPrints ready-to-paste MCP client JSON using the resolved local path of this meshforge binary."
+                    "Usage: meshforge mcp-config [--client generic|claude|cursor|vscode|antigravity] [--profile core|sfx|roblox|ui|all]\n\nPrints ready-to-paste MCP client JSON using the resolved local path of this meshforge binary."
                 );
                 return;
             }
@@ -206,7 +212,7 @@ pub fn run_init(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "-h" | "--help" => {
                 println!(
-                    "Usage: meshforge init [dir] [--template scene|hud|vfx|game] [--force]\n\nScaffolds a clean, modular, zero-hardcode MeshForge project with `include` modules, parametric `--var` defaults, responsive auto-layout UI, and a batch build manifest."
+                    "Usage: meshforge init [dir] [--template scene|hud|vfx|sfx|game] [--force]\n\nScaffolds a clean, modular, zero-hardcode MeshForge project with `include` modules, parametric `--var` defaults, responsive auto-layout UI, procedural SFX, and a batch build manifest."
                 );
                 return Ok(());
             }
@@ -316,38 +322,64 @@ hstack hotbar anchor=bc off=0,-24 size=520,92 pad=10 gap=10 bg=$bg_top,$bg_bot b
 }
 "#;
 
-    let manifest = json!({
-        "jobs": [
-            {
-                "name": "hero_preview",
-                "input": "scene.mforge",
-                "res": 960,
-                "out": ["out/preview.png", "out/asset.glb"]
-            },
-            {
-                "name": "hero_variant_orange",
-                "input": "scene.mforge",
-                "vars": { "accent": "#f97316" },
-                "res": 720,
-                "out": "out/preview_orange.png"
-            },
-            {
-                "name": "hud_preview",
-                "ui_dsl": "hud.uidsl",
-                "out": "out/hud.png"
-            }
-        ]
-    });
+    let sfx_dsl = r#"# Modular Parametric Procedural SFX (override via: --var pitch=0.85)
+param pitch = 1.0
+sfx blade_slash dur=0.42 sr=48000 pitch=$pitch
+layer noise:pink hp=420 lp=5400->880 env=0.01,0.12,0,0.20 gain=0.85
+layer fm f=340->62 fm=2.4,5.0,0.12 dist=2.0 env=0.005,0.10,0,0.18 gain=0.75
+layer modal t0=0.015 freqs=1480,2420,3910 decay=0.18 gain=0.38
+fx reverb 0.32,0.45,0.15
+fx dc
+fx limiter -0.5
+fx norm -1.0
+"#;
+
+    let mut jobs = Vec::new();
+    if !matches!(template.as_str(), "hud" | "sfx") {
+        jobs.push(json!({
+            "name": "hero_preview",
+            "input": "scene.mforge",
+            "res": 960,
+            "out": ["out/preview.png", "out/asset.glb"]
+        }));
+        jobs.push(json!({
+            "name": "hero_variant_orange",
+            "input": "scene.mforge",
+            "vars": { "accent": "#f97316" },
+            "res": 720,
+            "out": "out/preview_orange.png"
+        }));
+    }
+    if matches!(template.as_str(), "hud" | "game" | "scene") {
+        jobs.push(json!({
+            "name": "hud_preview",
+            "ui_dsl": "hud.uidsl",
+            "out": "out/hud.png"
+        }));
+    }
+    if matches!(template.as_str(), "sfx" | "game") {
+        jobs.push(json!({
+            "name": "slash_sfx",
+            "sfx": "slash.sfx",
+            "variations": 3,
+            "autofix": true,
+            "out": "out/slash.wav"
+        }));
+    }
+    let manifest = json!({ "jobs": jobs });
     let manifest_str = format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default());
 
     let gitignore = "out/\n.env\n.env.*\n.meshforge_roblox_cache.json\n";
 
-    write_scaffold_file(&dir.join("materials.mforge"), materials_dsl, force, &mut created, &mut skipped)?;
-    if template != "hud" {
+    if !matches!(template.as_str(), "hud" | "sfx") {
+        write_scaffold_file(&dir.join("materials.mforge"), materials_dsl, force, &mut created, &mut skipped)?;
         write_scaffold_file(&dir.join("scene.mforge"), scene_dsl, force, &mut created, &mut skipped)?;
     }
     if matches!(template.as_str(), "hud" | "game" | "scene") {
         write_scaffold_file(&dir.join("hud.uidsl"), hud_dsl, force, &mut created, &mut skipped)?;
+    }
+    if matches!(template.as_str(), "sfx" | "game") {
+        write_scaffold_file(&dir.join("slash.sfx"), sfx_dsl, force, &mut created, &mut skipped)?;
     }
     if template != "hud" {
         write_scaffold_file(&dir.join("meshforge.json"), &manifest_str, force, &mut created, &mut skipped)?;
@@ -365,11 +397,17 @@ hstack hotbar anchor=bc off=0,-24 size=520,92 pad=10 gap=10 bg=$bg_top,$bg_bot b
     if template == "hud" {
         println!("  meshforge ui-dsl -i hud.uidsl -o out/hud.png --audit");
         println!("  meshforge ui-dsl -i hud.uidsl --var accent=#f43f5e -o out/hud_crimson.png --audit");
+    } else if template == "sfx" {
+        println!("  meshforge sfx -i slash.sfx -o out/slash.wav --variations 3 --autofix --audit --strict --spectrogram out/slash.png");
+        println!("  meshforge sfx -i slash.sfx --var pitch=0.82 -o out/slash_heavy.wav --autofix --audit --strict");
     } else {
         println!("  meshforge render -i scene.mforge -o out/preview.png --res 960");
         println!("  meshforge render -i scene.mforge --var accent=#f97316 -o out/preview_orange.png --res 960");
         println!("  meshforge query invariants all -i scene.mforge");
         println!("  meshforge ui-dsl -i hud.uidsl -o out/hud.png --audit");
+        if template == "game" {
+            println!("  meshforge sfx -i slash.sfx -o out/slash.wav --variations 3 --autofix --audit --strict");
+        }
     }
     Ok(())
 }

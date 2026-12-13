@@ -243,7 +243,7 @@ impl SceneEngine {
                 floor_y = v;
             }
         }
-        let foot_bones: Vec<String> = rig
+        let mut foot_bones: Vec<String> = rig
             .bones
             .iter()
             .filter(|b| {
@@ -252,6 +252,17 @@ impl SceneEngine {
             })
             .map(|b| b.name.clone())
             .collect();
+        if foot_bones.is_empty() {
+            foot_bones = rig
+                .bones
+                .iter()
+                .filter(|b| {
+                    let low = b.name.to_lowercase();
+                    low.contains("ankle") || low.contains("toe") || low.contains("shin")
+                })
+                .map(|b| b.name.clone())
+                .collect();
+        }
         for fb in foot_bones {
             let cid = format!("flock_{}", fb);
             let ik = IkConstraint {

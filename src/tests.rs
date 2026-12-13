@@ -3892,3 +3892,101 @@ Frame Time: 0.1
         let png = crate::render::render_png_ex(&eng, 240, 135, 256, 256);
         assert!(png.len() > 2000 && &png[..8] == b"\x89PNG\r\n\x1a\n");
     }
+
+    #[test]
+    fn test_glb_full_rig_anim_material_roundtrip() {
+        let mut src = SceneEngine::empty();
+        let dsl = r#"
+            mat armor #3b82f6 r=0.25 m=0.85
+            rig hero r6 h=1.8
+            rbox torso 0.6,0.8,0.35,0.03,2 @0,1.0,0 m=armor
+            bind torso hero
+            clip wave dur=0.8
+            kf hero 0.0 arm_r=0,0,0
+            kf hero 0.4 arm_r=-90,0,20
+            kf hero 0.8 arm_r=0,0,0
+        "#;
+        let rep = src.exec(dsl);
+        assert!(rep.ok, "source rigged scene failed: {:?}", rep.errors);
+        let glb_bytes = crate::export::export_glb(&src);
+        assert!(glb_bytes.len() > 500 && &glb_bytes[0..4] == b"glTF");
+
+        let imported = crate::mesh::import_glb_scene(&glb_bytes, "imp", 1.0).expect("import_glb_scene failed");
+        assert!(!imported.objects.is_empty(), "expected imported objects");
+        assert!(!imported.materials.is_empty(), "expected imported PBR materials");
+        assert_eq!(imported.rigs.len(), 1, "expected 1 imported rig from glTF skin");
+        assert!(imported.rigs[0].bones.len() >= 4, "expected imported skeleton bones");
+        assert!(!imported.clips.is_empty(), "expected imported animation clip");
+        assert!(!imported.clips[0].tracks.is_empty(), "expected imported animation tracks");
+        let skinned = imported.objects.iter().find(|o| o.skin_idx.is_some()).expect("expected skinned mesh");
+        assert_eq!(skinned.joints.len(), skinned.mesh.positions.len(), "JOINTS_0 must match vertices");
+        assert_eq!(skinned.weights.len(), skinned.mesh.positions.len(), "WEIGHTS_0 must match vertices");
+
+        // Also test DSL `import_glb` end-to-end via temp file
+        let tmp_path = std::env::temp_dir().join("mf_test_roundtrip_rig.glb");
+        std::fs::write(&tmp_path, &glb_bytes).unwrap();
+        let mut dst = SceneEngine::empty();
+        let imp_cmd = format!("import_glb hero2 \"{}\" scale=1.0 rig=1 anim=1", tmp_path.to_string_lossy().replace('\\', "/"));
+        let rep2 = dst.exec(&imp_cmd);
+        let _ = std::fs::remove_file(&tmp_path);
+        assert!(rep2.ok, "import_glb DSL failed: {:?}", rep2.errors);
+        assert_eq!(dst.state.rigs.len(), 1);
+        assert!(!dst.state.clips.is_empty());
+        assert!(!dst.custom_skin_weights.is_empty(), "exact GLB skin weights must be preserved");
+    }
+
+    #[test]
+    fn test_voronoi_fracture_quad_smooth_and_sim_rigid() {
+        let mut eng = SceneEngine::empty();
+        let dsl = r#"
+            rbox crate 1.0,1.0,1.0,0.04,2 @0,1.2,0
+            mod crate quad_smooth:2,40
+            fracture crate cells=6 seed=11 gap=0.01 explode=0.05
+            sim_rigid crate_shard_* clip=shatter dur=1.0 fps=20 g=-9.8 bounce=0.35 floor=0.0 explode=2.5
+        "#;
+        let rep = eng.exec(dsl);
+        assert!(rep.ok, "fracture + sim_rigid DSL failed: {:?}", rep.errors);
+        let shards: Vec<_> = eng.state.objects.iter().filter(|o| o.id.starts_with("crate_shard_")).collect();
+        assert!(shards.len() >= 4, "expected multiple Voronoi shards, got {}", shards.len());
+        for s in &shards {
+            let m = eng.get_object_mesh(s);
+            assert!(m.indices.len() >= 12, "each shard must have valid capped geometry");
+        }
+        let clip = eng.state.clips.get("shatter").expect("shatter clip missing");
+        assert_eq!(clip.tracks.len(), shards.len() * 2, "expected pos+rot tracks for every shard");
+        // Verify shards don't fall below floor at end of simulation
+        for tr in clip.tracks.iter().filter(|t| t.prop == "pos") {
+            let last = tr.keys.last().unwrap();
+            assert!(last.value[1] >= -0.01, "shard sank below floor: y={}", last.value[1]);
+        }
+    }
+
+    #[test]
+    fn test_pathtrace_cinematic_post_and_dissolve() {
+        let mut eng = SceneEngine::empty();
+        let dsl = r#"
+            env night
+            post streaks=0.8 star=0.4 thresh=0.75 chroma=0.18 radial_blur=0.08 vignette=0.2 sat=1.1 contrast=1.05
+            mat ember #334155 r=0.6 vol=0.75 e=#ff6622 ei=2.4 dissolve=0.32,3.5,0.12 dissolve_c=#fff0b0 dissolve_i=3.5
+            sphere orb 0.7,16,12 @0,0.9,0 m=ember
+            cam @0,1.2,3.2 -> 0,0.9,0 fov=42
+        "#;
+        let rep = eng.exec(dsl);
+        assert!(rep.ok, "pathtrace post/dissolve scene failed: {:?}", rep.errors);
+        let png = crate::pathtrace::pathtrace_png_ex(&eng, 96, 72, 8, 64);
+        assert!(png.len() > 800 && &png[..8] == b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn test_mcp_scene_lint_and_vars_overrides() {
+        let mut eng = SceneEngine::empty();
+        let lint_req = r##"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scene_lint","arguments":{"dsl":"param accent = #38bdf8\nmat m $accent\nbox b 1,1,1 m=m","vars":{"accent":"#f43f5e"}}}}"##;
+        let v = crate::mcp::handle_rpc_line(&mut eng, None, lint_req).expect("scene_lint response");
+        let txt = v["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(txt.contains("\"ok\": true"), "scene_lint should return ok JSON: {}", txt);
+        assert!(eng.state.objects.is_empty(), "scene_lint must not mutate live scene");
+
+        let exec_req = r##"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scene_exec","arguments":{"dsl":"param accent = #38bdf8\nmat m $accent\nbox b 1,1,1 m=m","vars":{"accent":"#f43f5e"}}}}"##;
+        let _ = crate::mcp::handle_rpc_line(&mut eng, None, exec_req).expect("scene_exec response");
+        assert_eq!(eng.state.materials.get("m").map(|m| m.color.as_str()), Some("#f43f5e"), "scene_exec vars override failed");
+    }

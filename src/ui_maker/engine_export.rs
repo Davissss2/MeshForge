@@ -269,17 +269,24 @@ pub(super) fn build_godot_ui_tscn(
         }
     }
 
-    // Emit layers in parent-before-child DFS order, preserving `parent_id` hierarchy, `clip_children`, `font_px`, and `slice_center`
+    // Emit layers in parent-before-child DFS order, preserving `parent_id` hierarchy, native Godot layout containers (`HBoxContainer`/`VBoxContainer`/`GridContainer`/`ScrollContainer`), `clip_children`, `font_px`, and `slice_center`
     let (roots, children_of) = build_layer_hierarchy(&spec.layers);
-    let mut stack: Vec<(usize, String, (i32, i32, u32, u32))> = Vec::new();
+    let mut stack: Vec<(usize, String, (i32, i32, u32, u32), bool)> = Vec::new();
     for &ri in roots.iter().rev() {
-        stack.push((ri, ".".to_string(), (0, 0, sheet_w, sheet_h)));
+        stack.push((ri, ".".to_string(), (0, 0, sheet_w, sheet_h), false));
     }
-    while let Some((idx, parent_path, (px, py, pw, ph))) = stack.pop() {
+    while let Some((idx, parent_path, (px, py, pw, ph), in_box_layout)) = stack.pop() {
         let l = &spec.layers[idx];
         let lname = gd_safe_name(&l.id, idx);
         let self_path = if parent_path == "." { lname.clone() } else { format!("{}/{}", parent_path, lname) };
-        let anc = gd_anchors(l.x - px, l.y - py, l.w, l.h, pw, ph);
+        let anc = if in_box_layout {
+            format!(
+                "layout_mode = 2\nsize_flags_horizontal = 3\nsize_flags_vertical = 3\ncustom_minimum_size = Vector2({:.0}, {:.0})\n",
+                l.w.max(8) as f32, l.h.max(8) as f32
+            )
+        } else {
+            gd_anchors(l.x - px, l.y - py, l.w, l.h, pw, ph)
+        };
         let bg = if l.bg_top.is_empty() { &spec.theme.card_bg_top } else { &l.bg_top };
         let brd = if l.border.is_empty() { &spec.theme.card_border } else { &l.border };
         let clip_prop = if l.clip_children { "clip_contents = true\n" } else { "" };
@@ -360,9 +367,56 @@ pub(super) fn build_godot_ui_tscn(
             }
         }
 
+        let mut child_parent = self_path.clone();
+        let mut child_in_box = false;
+        let has_kids = children_of.get(&idx).map(|k| !k.is_empty()).unwrap_or(false);
+        if has_kids {
+            let pad_f = l.layout_pad as f32;
+            let inset_props = format!(
+                "layout_mode = 1\nanchors_preset = 15\nanchor_right = 1.0\nanchor_bottom = 1.0\noffset_left = {pad_f:.1}\noffset_top = {pad_f:.1}\noffset_right = {:.1}\noffset_bottom = {:.1}\n",
+                -pad_f, -pad_f
+            );
+            if !l.scroll.is_empty() {
+                nodes.push_str(&format!(
+                    "[node name=\"Scroll\" type=\"ScrollContainer\" parent=\"{child_parent}\"]\n{inset_props}\n"
+                ));
+                child_parent = format!("{child_parent}/Scroll");
+            }
+            let lk = l.layout_kind.as_str();
+            if matches!(lk, "hstack" | "vstack" | "grid") {
+                let (gd_type, extra_props) = match lk {
+                    "hstack" => (
+                        "HBoxContainer",
+                        format!("theme_override_constants/separation = {}\n", l.layout_gap),
+                    ),
+                    "vstack" => (
+                        "VBoxContainer",
+                        format!("theme_override_constants/separation = {}\n", l.layout_gap),
+                    ),
+                    _ => (
+                        "GridContainer",
+                        format!(
+                            "columns = {}\ntheme_override_constants/h_separation = {}\ntheme_override_constants/v_separation = {}\n",
+                            l.layout_cols.max(1), l.layout_gap, l.layout_gap
+                        ),
+                    ),
+                };
+                let box_layout = if !l.scroll.is_empty() {
+                    "layout_mode = 2\nsize_flags_horizontal = 3\nsize_flags_vertical = 3\n".to_string()
+                } else {
+                    inset_props
+                };
+                nodes.push_str(&format!(
+                    "[node name=\"Layout\" type=\"{gd_type}\" parent=\"{child_parent}\"]\n{box_layout}{extra_props}\n"
+                ));
+                child_parent = format!("{child_parent}/Layout");
+                child_in_box = true;
+            }
+        }
+
         if let Some(kids) = children_of.get(&idx) {
             for &ci in kids.iter().rev() {
-                stack.push((ci, self_path.clone(), (l.x, l.y, l.w.max(1) as u32, l.h.max(1) as u32)));
+                stack.push((ci, child_parent.clone(), (l.x, l.y, l.w.max(1) as u32, l.h.max(1) as u32), child_in_box));
             }
         }
     }
@@ -378,6 +432,8 @@ fn emit_unity_node(
     children_of: &HashMap<usize, Vec<usize>>,
     layer_map: &HashMap<usize, &String>,
     parent_rect: (i32, i32, i32, i32),
+    in_flex: bool,
+    parent_gap: u32,
     indent: &str,
 ) {
     let l = &spec.layers[idx];
@@ -385,14 +441,18 @@ fn emit_unity_node(
     let pct_x = |v: i32| (v as f32 / pw.max(1) as f32) * 100.0;
     let pct_y = |v: i32| (v as f32 / ph.max(1) as f32) * 100.0;
 
-    let tag = match l.kind.as_str() {
-        "button" => "ui:Button",
-        "text" | "badge" => "ui:Label",
-        "bar" => "ui:ProgressBar",
-        "input" => "ui:TextField",
-        "toggle" => "ui:Toggle",
-        "slider" => "ui:Slider",
-        _ => "ui:VisualElement",
+    let tag = if !l.scroll.is_empty() {
+        "ui:ScrollView"
+    } else {
+        match l.kind.as_str() {
+            "button" => "ui:Button",
+            "text" | "badge" => "ui:Label",
+            "bar" => "ui:ProgressBar",
+            "input" => "ui:TextField",
+            "toggle" => "ui:Toggle",
+            "slider" => "ui:Slider",
+            _ => "ui:VisualElement",
+        }
     };
     let plain_txt = strip_rich_markup(&l.text);
     let extra = match l.kind.as_str() {
@@ -431,31 +491,51 @@ fn emit_unity_node(
     };
     let clip_css = if l.clip_children { " overflow: hidden;" } else { "" };
 
+    let is_flex_container = matches!(l.layout_kind.as_str(), "hstack" | "vstack" | "grid");
+    let flex_css = match l.layout_kind.as_str() {
+        "hstack" => format!(" display: flex; flex-direction: row; padding: {}px;", l.layout_pad),
+        "vstack" => format!(" display: flex; flex-direction: column; padding: {}px;", l.layout_pad),
+        "grid" => format!(" display: flex; flex-direction: row; flex-wrap: wrap; padding: {}px;", l.layout_pad),
+        _ => String::new(),
+    };
+    let pos_css = if in_flex {
+        let half_g = (parent_gap as f32 * 0.5).max(0.0);
+        format!(
+            "position: relative; width:{ww:.2}%; height:{hh:.2}%; flex-grow: 1; margin: {half_g:.1}px;",
+            ww = pct_x(l.w), hh = pct_y(l.h)
+        )
+    } else {
+        format!(
+            "left:{lx:.2}%; top:{ty:.2}%; width:{ww:.2}%; height:{hh:.2}%;",
+            lx = pct_x(l.x - px), ty = pct_y(l.y - py), ww = pct_x(l.w), hh = pct_y(l.h)
+        )
+    };
+    let cls_extra = if in_flex { " mf-flex-child" } else { "" };
+
     let style = format!(
-        "left:{lx:.2}%; top:{ty:.2}%; width:{ww:.2}%; height:{hh:.2}%; background-color:{bg}; border-color:{brd}; border-radius:{rad}px; opacity:{op:.2};{bg_img}{slice_css}{font_css}{clip_css}",
-        lx = pct_x(l.x - px), ty = pct_y(l.y - py), ww = pct_x(l.w), hh = pct_y(l.h),
+        "{pos_css} background-color:{bg}; border-color:{brd}; border-radius:{rad}px; opacity:{op:.2};{flex_css}{bg_img}{slice_css}{font_css}{clip_css}",
         bg = xml_esc(bg), brd = xml_esc(brd), rad = l.radius_px, op = l.opacity.clamp(0.05, 1.0),
     );
 
     if let Some(kids) = children_of.get(&idx).filter(|k| !k.is_empty()) {
         elems.push_str(&format!(
-            "{indent}<{tag} name=\"{name}\" class=\"mf-{kind}\"{extra} style=\"{style}\">\n",
+            "{indent}<{tag} name=\"{name}\" class=\"mf-{kind}{cls_extra}\"{extra} style=\"{style}\">\n",
             name = xml_esc(&l.id), kind = xml_esc(&l.kind),
         ));
         let child_ind = format!("{}  ", indent);
         for &ci in kids {
-            emit_unity_node(elems, spec, ci, children_of, layer_map, (l.x, l.y, l.w.max(1), l.h.max(1)), &child_ind);
+            emit_unity_node(elems, spec, ci, children_of, layer_map, (l.x, l.y, l.w.max(1), l.h.max(1)), is_flex_container, l.layout_gap, &child_ind);
         }
         elems.push_str(&format!("{indent}</{tag}>\n"));
     } else {
         elems.push_str(&format!(
-            "{indent}<{tag} name=\"{name}\" class=\"mf-{kind}\"{extra} style=\"{style}\" />\n",
+            "{indent}<{tag} name=\"{name}\" class=\"mf-{kind}{cls_extra}\"{extra} style=\"{style}\" />\n",
             name = xml_esc(&l.id), kind = xml_esc(&l.kind),
         ));
     }
 }
 
-/// Unity UI Toolkit (UXML + USS) exporter with responsive percentage positioning, nested `parent_id` hierarchy, 9-slice, icon bindings & controls.
+/// Unity UI Toolkit (UXML + USS) exporter with responsive percentage positioning, native CSS Flexbox (`hstack`/`vstack`/`grid`/`ScrollView`), nested `parent_id` hierarchy, 9-slice, icon bindings & controls.
 pub(super) fn build_unity_ui_uxml_uss(
     spec: &UiGridSpec,
     sheet_w: u32,
@@ -492,7 +572,7 @@ pub(super) fn build_unity_ui_uxml_uss(
 
     let (roots, children_of) = build_layer_hierarchy(&spec.layers);
     for &ri in &roots {
-        emit_unity_node(&mut elems, spec, ri, &children_of, &layer_map, (0, 0, sheet_w as i32, sheet_h as i32), "    ");
+        emit_unity_node(&mut elems, spec, ri, &children_of, &layer_map, (0, 0, sheet_w as i32, sheet_h as i32), false, 0, "    ");
     }
 
     let uxml = format!(
@@ -504,6 +584,7 @@ pub(super) fn build_unity_ui_uxml_uss(
         .mf-icon {{ position: absolute; left: 8%; top: 14%; width: 84%; height: 78%; -unity-background-scale-mode: scale-to-fit; }}\n\
         .mf-badge {{ position: absolute; left: 8px; top: 6px; color: {bfg}; -unity-font-style: bold; font-size: 18px; }}\n\
         .mf-panel, .mf-button, .mf-bar, .mf-badge, .mf-text, .mf-radial, .mf-icon3d, .mf-slot, .mf-input, .mf-toggle, .mf-slider, .mf-tooltip, .mf-dialogue, .mf-minimap, .mf-skill_node {{ position: absolute; border-width: 2px; }}\n\
+        .mf-flex-child {{ position: relative; flex-shrink: 1; }}\n\
         .mf-button:hover {{ scale: 1.03 1.03; }}\n",
         obg = spec.theme.outer_bg, ohi = spec.theme.outer_border_hi,
         ctop = spec.theme.card_bg_top, cb = spec.theme.card_border, bfg = spec.theme.badge_fg
@@ -523,15 +604,25 @@ pub(super) fn build_ue5_umg_export(
     let mut widgets = Vec::new();
     for (idx, l) in spec.layers.iter().enumerate() {
         if !l.visible { continue; }
-        let umg_class = match l.kind.as_str() {
-            "button" => "Button",
-            "bar" => "ProgressBar",
-            "text" | "badge" => "TextBlock",
-            "input" => "EditableTextBox",
-            "toggle" => "CheckBox",
-            "slider" => "Slider",
-            "icon3d" | "image" => "Image",
-            _ => "Border",
+        let umg_class = if !l.scroll.is_empty() {
+            "ScrollBox"
+        } else if l.layout_kind == "hstack" {
+            "HorizontalBox"
+        } else if l.layout_kind == "vstack" {
+            "VerticalBox"
+        } else if l.layout_kind == "grid" {
+            "UniformGridPanel"
+        } else {
+            match l.kind.as_str() {
+                "button" => "Button",
+                "bar" => "ProgressBar",
+                "text" | "badge" => "TextBlock",
+                "input" => "EditableTextBox",
+                "toggle" => "CheckBox",
+                "slider" => "Slider",
+                "icon3d" | "image" => "Image",
+                _ => "Border",
+            }
         };
         let eff_px = l.effective_font_px();
         widgets.push(json!({
@@ -539,6 +630,11 @@ pub(super) fn build_ue5_umg_export(
             "parent_id": l.parent_id,
             "kind": l.kind,
             "umg_class": umg_class,
+            "layout_kind": l.layout_kind,
+            "layout_cols": l.layout_cols,
+            "layout_gap": l.layout_gap,
+            "layout_pad": l.layout_pad,
+            "scroll": l.scroll,
             "rect": [l.x, l.y, l.w, l.h],
             "anchors": [
                 l.x as f32 / sheet_w.max(1) as f32,
@@ -685,8 +781,14 @@ def build_umg_tree(wbp, spec):
         "EditableTextBox": unreal.EditableTextBox,
         "CheckBox": unreal.CheckBox,
         "Slider": unreal.Slider,
+        "HorizontalBox": unreal.HorizontalBox,
+        "VerticalBox": unreal.VerticalBox,
+        "UniformGridPanel": unreal.UniformGridPanel,
+        "ScrollBox": unreal.ScrollBox,
     }
 
+    by_id = {}
+    grid_counts = {}
     created = 0
     for idx, w in enumerate(spec.get("widgets", [])):
         umg_cls = cls_map.get(w.get("umg_class", "Border"), unreal.Border)
@@ -757,8 +859,48 @@ def build_umg_tree(wbp, spec):
                 widget.set_value(max(0.0, min(1.0, float(w.get("value", 0.5)))))
             except Exception:
                 pass
+        elif umg_cls == unreal.UniformGridPanel:
+            try:
+                g = float(w.get("layout_gap", 6)) * 0.5
+                widget.set_slot_padding(unreal.Margin(g, g, g, g))
+            except Exception:
+                pass
 
-        place_on_canvas(root, widget, w, w.get("z_order", idx))
+        pid = w.get("parent_id") or ""
+        placed_in_parent = False
+        if pid and pid in by_id:
+            p_widget, p_def = by_id[pid]
+            p_cls = p_def.get("umg_class", "")
+            p_gap = float(p_def.get("layout_gap", 6)) * 0.5
+            try:
+                if p_cls == "HorizontalBox":
+                    slot = p_widget.add_child_to_horizontal_box(widget)
+                    if slot is not None:
+                        slot.set_padding(unreal.Margin(p_gap, 0.0, p_gap, 0.0))
+                        placed_in_parent = True
+                elif p_cls == "VerticalBox":
+                    slot = p_widget.add_child_to_vertical_box(widget)
+                    if slot is not None:
+                        slot.set_padding(unreal.Margin(0.0, p_gap, 0.0, p_gap))
+                        placed_in_parent = True
+                elif p_cls == "UniformGridPanel":
+                    cols = max(1, int(p_def.get("layout_cols", 2)))
+                    ci = grid_counts.get(pid, 0)
+                    grid_counts[pid] = ci + 1
+                    slot = p_widget.add_child_to_uniform_grid(widget, ci // cols, ci % cols)
+                    if slot is not None:
+                        placed_in_parent = True
+                elif p_cls == "ScrollBox":
+                    slot = p_widget.add_child(widget)
+                    if slot is not None:
+                        placed_in_parent = True
+            except Exception:
+                placed_in_parent = False
+
+        if not placed_in_parent:
+            place_on_canvas(root, widget, w, w.get("z_order", idx))
+        if w.get("id"):
+            by_id[w["id"]] = (widget, w)
         created += 1
     return created
 

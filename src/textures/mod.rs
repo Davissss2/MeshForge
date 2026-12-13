@@ -1,4 +1,5 @@
 mod anime_face;
+mod geo_mask;
 mod graph;
 mod img_tex;
 mod nebula;
@@ -453,6 +454,24 @@ pub fn generate_texture_maps(recipe: &TextureRecipe) -> Arc<TextureMaps> {
 pub fn generate_texture_maps_min_res(recipe: &TextureRecipe, min_res: u32) -> Arc<TextureMaps> {
     let up = recipe.with_min_res(min_res);
     get_cached_texture_maps(&up)
+}
+
+pub fn texture_needs_mesh_geo(recipe: &TextureRecipe) -> bool {
+    graph::recipe_needs_mesh_geo(recipe)
+}
+
+pub fn generate_texture_maps_for_mesh(
+    recipe: &TextureRecipe,
+    mesh: &crate::mesh::Mesh,
+    wm: &crate::math::Mat4,
+    min_res: u32,
+) -> Arc<TextureMaps> {
+    let up = recipe.with_min_res(min_res);
+    if graph::recipe_needs_mesh_geo(&up) {
+        Arc::new(normalize_roughness_r8(graph::generate_graph_maps_for_mesh(&up, mesh, wm)))
+    } else {
+        get_cached_texture_maps(&up)
+    }
 }
 
 

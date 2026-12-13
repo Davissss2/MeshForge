@@ -1,8 +1,8 @@
 ---
 name: meshforge-ui-maker
 description: >-
-  [MESHFORGE · Game UI Maker -> Roblox/Godot/Unity/UE5] Complete playbook for MeshForge's pure-Rust Game UI Maker & 3D Icon Sheet Composer:
-  transparent alpha 3D icon rendering, modular auto-layout UI Micro-DSL (`include`, `token?`, `comp`/`use`, `anchor`, `hstack`/`vstack`/`grid`), WCAG `--audit --strict`, and zero-manual-Luau multi-engine export (NOT FigCraft).
+  [MESHFORGE · Game UI Maker -> Roblox/Godot/Unity/Web] Complete playbook for MeshForge's pure-Rust Game UI Maker & 3D Icon Sheet Composer:
+  transparent alpha 3D icon rendering, modular auto-layout UI Micro-DSL (`include`, `token?`, `comp`/`use`, `anchor`, `hstack`/`vstack`/`grid`), WCAG + safe-area `--autofix --audit --strict`, and zero-manual-Luau multi-engine export (NOT FigCraft).
 ---
 
 # MeshForge Figma-Style Game UI Maker Playbook
@@ -16,9 +16,10 @@ MeshForge composes complete **Game UI screens, inventory grids, weapon armories,
   - `templates.rs` + `food_store_tpl.rs`: 9 optional Layer-2 UI templates (`roblox_store`, `food_store`, `anime_inventory`, `armory_18`, `armory_shop_hud`, `rpg_bag`, `sci_fi_armory`, `boss_hud`, `item_card_hero`). All 9 pass `--audit` with 0 issues.
   - `draw.rs` + `img_decode.rs`: Crisp 2D compositor (parallelogram `skew_px`, studs/stripes/halftone/rainbow patterns, radial icon aura, rounded SDF frames, segmented bars, `radial` gauges, custom base64 PNG `image`, `pixel`/`bold`/`serif`/`nunito`/`montserrat` fonts) + `render_ui_animated_gif()`.
   - `roblox_script.rs` + `roblox_runtime.rs` + `src/roblox_cloud.rs`: Compact 1-Click Roblox Studio Scale-only compiler (`Offset=0`, `AnchorPoint (0.5, 0.5)`, `UIListLayout`/`UIGridLayout`, `resolveImg` supporting bare numeric IDs, `rbxassetid://`, and `decal:<id>` via `InsertService:LoadAsset`; `UIAnimator` with `TweenService`, hover/press/pulse/bob/shine, hotbar & toasts), animated `.rbxmx`, and **Roblox Open Cloud Assets API v1** auto-uploader (`ROBLOX_API_KEY` + `ROBLOX_CREATOR_ID`, content-hash cached).
-  - `engine_export.rs`: Native **Godot 4 (`godot_ui.tscn`)** and **Unity UI Toolkit (`unity_ui.uxml` + `unity_ui.uss`)** exporters + 9-slice metadata in `atlas.json`.
+  - `audit.rs`: WCAG AA contrast audit, overlap/overflow detection, platform safe-area checks (`roblox|mobile|tv|all`), and 1-flag `--autofix` (`autofix_ui_spec`) that repairs contrast & safe-area violations automatically.
+  - `engine_export.rs` + `export_web.rs`: Native responsive auto-layout exporters for **Godot 4 (`godot_ui.tscn`: `HBoxContainer`/`VBoxContainer`/`GridContainer`/`ScrollContainer`)**, **Unity UI Toolkit (`unity_ui.uxml` + `unity_ui.uss`: CSS Flexbox + `ScrollView`)**, **Unreal Engine 5 UMG (`ue5_umg.json` + `import_umg_ue5.py`: `HorizontalBox`/`VerticalBox`/`UniformGridPanel`/`ScrollBox`)**, and standalone Web SVG/HTML + 9-slice metadata in `atlas.json`.
   - `mod.rs`: Parallel multi-threaded icon rendering (`render_icon_rgba_alpha`), LRU icon cache (96 entries, keyed by preset/dsl + yaw/pitch), `render_ui_grid_png()`, `export_ui_pack_zip()`.
-- **STRICT HEADLESS-ONLY & ZERO-HARDCODING POLICY**: Never launch `meshforge ui`, never bind HTTP ports, and never open a web browser. Always author custom Game UIs from scratch via headless **`meshforge ui-dsl`** using composable Layer-1 primitives (`ui WxH`, `include "tokens.uidsl"`, `token?` / `token`, `comp`/`use`, **auto-layout-first `anchor=` + `hstack`/`vstack`/`grid` + `gap`/`pad`/`flex=`** instead of manual `rect=x,y,w,h` pixel soup, `panel`/`btn`/`bar`/`slot`/`badge`/`text`/`path`/`icon3d dsl="..."`, `font=serif|nunito|montserrat`, `glow=#hex glow_r=N`, `stroke=0`, `cut=N` 4-corner chamfer, `bar ... sub="92"` RPG stat rows, CLI `--var key=val` theme overrides, and `--audit --strict`). Built-in templates (`food_store`, `roblox_store`, etc.) are strictly optional Layer-2 examples, never required!
+- **STRICT HEADLESS-ONLY & ZERO-HARDCODING POLICY**: Never launch `meshforge ui`, never bind HTTP ports, and never open a web browser. Always author custom Game UIs from scratch via headless **`meshforge ui-dsl`** using composable Layer-1 primitives (`ui WxH`, `include "tokens.uidsl"`, `token?` / `token`, `comp`/`use`, **auto-layout-first `anchor=` + `hstack`/`vstack`/`grid` + `gap`/`pad`/`flex=`** instead of manual `rect=x,y,w,h` pixel soup, `panel`/`btn`/`bar`/`slot`/`badge`/`text`/`path`/`icon3d dsl="..."`, `font=serif|nunito|montserrat`, `glow=#hex glow_r=N`, `stroke=0`, `cut=N` 4-corner chamfer, `bar ... sub="92"` RPG stat rows, CLI `--var key=val` or MCP `ui_exec` `"vars"` overrides, and `--safe roblox|mobile|tv|all --autofix --audit --strict`). Built-in templates (`food_store`, `roblox_store`, etc.) are strictly optional Layer-2 examples, never required!
 - **Live Custom 3D `icon3d` Integration**: Pass inline custom 3D Micro-DSL directly inside `icon3d id dsl="..."` (single quotes `'...'` inside `dsl="..."` auto-convert to `"` so `sdf`/`loft`/`spline`/`extrude2d` work inline; omitting `cam` automatically runs `cam auto icon`; emissive bloom halos extend naturally outside the icon silhouette; `tr`/`ior` glass/crystal icons render with full GGX refraction & alpha!).
 
 ## Built-In Optional Layer-2 Templates & Themes
@@ -53,7 +54,7 @@ MeshForge composes complete **Game UI screens, inventory grids, weapon armories,
   .\target\release\meshforge.exe ui-grid my_custom_ui.json -o custom.png --zip custom_pack.zip --audit
   ```
 - **MCP Tools (`ui_spec`, `ui_exec`, `ui_audit`, `ui_state`, `ui_diff`, `scene_ui_grid`, `roblox_ui_export`)**:
-  - Always follow: `ui_spec` -> `ui_exec` -> `ui_audit` -> `roblox_ui_export`.
+  - Always follow: `ui_spec` -> `ui_exec` (supports `"vars": {"accent": "#..."}`) -> `ui_audit` (supports `safe_area: "roblox|mobile|tv|all"`, `autofix: true`) -> `roblox_ui_export`.
 
 ## Freeform Layer Schema (`UiGridSpec.layers`)
 Every layer has `{ id, kind, visible, x, y, w, h, text, bg_top, bg_bot, border, fg, accent, cut_px, radius_px, value, font_scale, font_style, preset, dsl, yaw, pitch, image_b64, shadow }`:

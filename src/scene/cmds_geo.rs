@@ -3,8 +3,9 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 
 use crate::math::{Mat4, Vec3};
-use crate::mesh::{csg_boolean_batch_f64, csg_boolean_checked, Mesh};
-use super::{SceneEngine, SceneObject};
+use crate::mesh::{csg_boolean_batch_f64, csg_boolean_checked, import_glb_scene, Mesh};
+use crate::rig::SkinWeights;
+use super::{MaterialDef, SceneEngine, SceneObject};
 use super::eval::{parse_scale3, parse_vec3};
 
 impl SceneEngine {
@@ -591,6 +592,138 @@ impl SceneEngine {
             is_ref: false,
             face_mats: Vec::new(),
         });
+        Ok(())
+    }
+
+    /// `import_glb <prefix> <path.glb> [scale=1.0] [rig=1] [anim=1] [@x,y,z]`
+    /// Full glTF 2.0 Binary scene/rig/skin/animation/PBR-material importer.
+    pub(super) fn cmd_import_glb(&mut self, args: &[String]) -> Result<(), String> {
+        if args.len() < 2 {
+            return Err("usage: import_glb <prefix> <path.glb> [scale=1.0] [rig=1] [anim=1] [@x,y,z]".into());
+        }
+        let prefix = &args[0];
+        let path = &args[1];
+        if self.restrict_fs_import {
+            let p = Path::new(path);
+            if p.is_absolute()
+                || p.components()
+                    .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_) | Component::RootDir))
+            {
+                return Err("import_glb path must be relative to workspace without '..'".into());
+            }
+        }
+        let mut scale = 1.0f32;
+        let mut want_rig = true;
+        let mut want_anim = true;
+        let mut offset = [0.0f32; 3];
+        for tok in &args[2..] {
+            if let Some(rest) = tok.strip_prefix('@') {
+                offset = parse_vec3(rest);
+            } else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "s" | "scale" => scale = v.parse().unwrap_or(1.0),
+                    "rig" => want_rig = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "anim" => want_anim = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    _ => {}
+                }
+            }
+        }
+        let bytes = fs::read(path).map_err(|e| format!("read {}: {}", path, e))?;
+        let imported = import_glb_scene(&bytes, prefix, scale)?;
+
+        // 1. Register PBR materials
+        let mut mat_ids: Vec<String> = Vec::with_capacity(imported.materials.len());
+        for im in imported.materials {
+            let mut m = MaterialDef::default_mat(&im.name);
+            m.color = im.color_hex;
+            m.roughness = im.roughness;
+            m.metallic = im.metallic;
+            m.emissive = im.emissive_hex;
+            m.emissive_intensity = im.emissive_intensity;
+            m.opacity = im.opacity;
+            m.blend = im.blend;
+            mat_ids.push(im.name.clone());
+            self.state.materials.insert(im.name, m);
+        }
+
+        // 2. Register Rigs (shifted by @offset)
+        let mut rig_bone_heads: Vec<Vec<[f32; 3]>> = Vec::with_capacity(imported.rigs.len());
+        for mut rig in imported.rigs {
+            for b in &mut rig.bones {
+                b.head[0] += offset[0];
+                b.head[1] += offset[1];
+                b.head[2] += offset[2];
+                b.tail[0] += offset[0];
+                b.tail[1] += offset[1];
+                b.tail[2] += offset[2];
+            }
+            let heads: Vec<[f32; 3]> = rig.bones.iter().map(|b| b.head).collect();
+            rig_bone_heads.push(heads);
+            if want_rig {
+                self.state.rigs.insert(rig.id.clone(), rig);
+            }
+        }
+
+        // 3. Register Objects + preserve exact JOINTS_0/WEIGHTS_0 skin weights
+        for obj in imported.objects {
+            let vcount = obj.mesh.positions.len();
+            let ckey = self.register_custom_mesh(obj.mesh);
+            let mat = obj
+                .material_idx
+                .and_then(|mi| mat_ids.get(mi).cloned())
+                .unwrap_or_else(|| "default".to_string());
+            if want_rig {
+                if let Some(si) = obj.skin_idx {
+                    if obj.joints.len() == vcount && obj.weights.len() == vcount {
+                        if let Some(heads) = rig_bone_heads.get(si) {
+                            self.custom_skin_weights.insert(
+                                obj.name.clone(),
+                                Arc::new(SkinWeights {
+                                    joints: obj.joints,
+                                    weights: obj.weights,
+                                    bone_heads: heads.clone(),
+                                }),
+                            );
+                        }
+                    }
+                }
+            }
+            self.state.objects.retain(|o| o.id != obj.name);
+            self.state.objects.push(SceneObject {
+                id: obj.name,
+                kind: "custom".into(),
+                params: vec![ckey],
+                pos: offset,
+                rot: [0.0; 3],
+                scale: [1.0, 1.0, 1.0],
+                material: mat,
+                parent: None,
+                mods: Vec::new(),
+                visible: true,
+                anim: None,
+                rig_attach: None,
+                collider: None,
+                morphs: Vec::new(),
+                is_ref: false,
+                face_mats: Vec::new(),
+            });
+        }
+
+        // 4. Register Animations
+        if want_anim {
+            let mut first_clip: Option<(String, f32)> = None;
+            for clip in imported.clips {
+                if first_clip.is_none() {
+                    first_clip = Some((clip.name.clone(), clip.duration));
+                }
+                self.state.clips.insert(clip.name.clone(), clip);
+            }
+            if let Some((name, dur)) = first_clip {
+                self.state.timeline.active_clip = name;
+                self.state.timeline.duration = dur.max(0.1);
+                self.state.timeline.time = 0.0;
+            }
+        }
         Ok(())
     }
 

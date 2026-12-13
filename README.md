@@ -8,15 +8,15 @@
 
 # MeshForge
 
-### **Pure-Rust AI-Native 3D Engine: Watertight Solid CSG · Custom Animations & Parametric VFX · Complete Game UI Maker · BVH Path Tracing.**
+### **Pure-Rust AI-Native 3D Engine: Watertight Solid CSG · Physics & Cloth · Custom Animations & VFX · Procedural SFX DSP · Complete Game UI Maker · BVH Path Tracing.**
 
-*Build complete **Anime/RPG Game UIs** with live 3D icons, **custom keyframed animations & multi-phase VFX**, **watertight hard-surface solids (`f64` CSG)**, **organic SDF/voxel sculpts**, **BVH-retargeted rigs with lip-sync**, and **2K procedural PBR materials** — exporting straight to **Roblox Studio, Godot 4, Unreal Engine 5 & Unity** from **one standalone Rust binary** with **zero GPU, zero Blender, zero Figma, zero hardcoded themes, and up to 99.98% fewer LLM tokens**.*
+*Build complete **Anime/RPG Game UIs** with live 3D icons, **custom keyframed animations & multi-phase VFX**, **procedural game SFX with numeric Audio QA**, **watertight hard-surface solids (`f64` CSG)**, **Voronoi fracture + rigid/PBD cloth sim**, **organic SDF/voxel sculpts**, **`.glb`/`.bvh` rigged import with lip-sync**, and **geometry-driven 2K procedural PBR materials** — exporting straight to **Roblox Studio, Godot 4, Unreal Engine 5 & Unity** from **one standalone Rust binary** with **zero GPU, zero Blender, zero Figma, zero ffmpeg, zero hardcoded themes, and up to 99.98% fewer LLM tokens**.*
 
 [![Rust](https://img.shields.io/badge/Rust-2021-f97316?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Zero Deps](https://img.shields.io/badge/Runtime-0%20GPU%20%C2%B7%200%20Blender%20%C2%B7%200%20Node-06b6d4?style=flat-square)](#why-meshforge)
 [![Composable](https://img.shields.io/badge/Architecture-Zero--Hardcode%20Layer--1%20Primitives-a855f7?style=flat-square)](#why-meshforge)
 [![MCP Native](https://img.shields.io/badge/MCP-JSON--RPC%202.0%20Stdio-f59e0b?style=flat-square)](#ai-agent--mcp-integration)
-[![Tests](https://img.shields.io/badge/Tests-56%2F56%20Passing-22c55e?style=flat-square)](#quickstart)
+[![Tests](https://img.shields.io/badge/Tests-75%2F75%20Passing-22c55e?style=flat-square)](#quickstart)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
 
 [MeshForge vs Blender Benchmark](#meshforge-vs-blender-522-lts--anime-head-to-head-benchmark) · [3D Character & Inline IK](#1-zero-hardcode-3d-character-modeling-armorcloth-primitives--inline-ik) · [Anim & Crisp Sakuga VFX](#2-custom-3d-animation--parametric-anime-vfx-zero-hardcodes) · [Complete Game UI Maker](#3-complete-game-ui-maker--live-3d-icons-scale-only-roblox-export) · [Solid CAD & CSG](#4-watertight-solid-modeling-f64-csg--craftsmanship-lint) · [Voxel Dioramas](#5-aaa-voxel-sculpting--anime-dioramas) · [Rigging & Mocap](#6-character-rigging-bvh-mocap-lip-sync--game-kits) · [Path Tracing & PBR](#7-bvh-path-tracing-sdf-3d-furmoss--2k-procedural-pbr) · [MCP & Numeric QA](#ai-agent--mcp-integration) · [Quickstart](#quickstart)
@@ -49,9 +49,10 @@ Traditional 3D/UI pipelines (Blender `bpy`, Maya, Figma, After Effects) were des
 | Capability | Typical Stack (Blender + Figma + ffmpeg + Manual Luau) | **MeshForge (Single Standalone Rust Binary)** |
 | :--- | :--- | :--- |
 | **Custom Animations & VFX** | Hardcoded templates or hours of manual DCC keyframes & shader graphs | **100% parametric Layer-1**: custom `rig bone`, `kf`, lossless `space_switch`, `key ... vis`, `emitter t0/t1`, multi-stop `ramp` + `fade_u/v` + `streaks` + `alpha_noise`, `vfx_lightning solid=1`, pure-Rust GIF89a & portrait/widescreen filmstrips |
-| **Complete Game UIs + 3D Icons** | Render icons in Blender → assemble in Figma → rewrite UI in Luau | **1 command**: `comp`/`use` macros, SDF outer `glow`, `grad=radial_fade`, `rot=deg`, 40+ vector `icon2d`, live transparent 3D `icon3d`, WCAG `--audit`, and **100% Scale-only (`Offset=0`) Roblox `.luau`** / Godot `.tscn` / Unity `.uxml` |
-| **3D Solid Modeling & CSG** | Fragile integer face indices (`faces[14]`), silent holes | **Semantic selectors** (`vertical`, `top_rim`, `bevel`), **`f64` batch CSG** with T-junction healing & `--strict` rollback |
-| **Spatial & Quality Verification** | Burn vision tokens guessing if feet sink or buttons overlap | **`<2 ms` JSON numeric truth**: exact point-to-triangle `query clearance`, `query bones --time`, `query contacts`, `query craft`, `query invariants`, `assert` |
+| **Complete Game UIs + 3D Icons** | Render icons in Blender → assemble in Figma → rewrite UI in Luau | **1 command**: `comp`/`use` macros, responsive Flexbox/Grid auto-layout, live transparent 3D `icon3d`, WCAG + safe-area `--autofix --audit --strict`, and native export to **Roblox Scale-only `.luau`** / **Godot 4 `.tscn`** / **Unity `.uxml`/`.uss`** / **UE5 UMG** |
+| **3D Solid Modeling, Retopo & Physics** | Fragile integer face indices (`faces[14]`), silent holes, manual sim baking | **Semantic selectors** (`vertical`, `top_rim`, `bevel`), **`f64` batch CSG** with T-junction healing, **quad-dominant `retopo`**, **Voronoi `fracture`**, **rigid (`sim_rigid`) & PBD cloth (`sim_cloth`)** physics, and full **`.glb` rigged import (`import_glb`)** |
+| **Procedural Game SFX & Audio QA** | External DAWs, stock libraries, manual loudness/clipping checks | **0-dep pure-Rust DSP**: oscillators, FM, Karplus-Strong, modal resonators, biquad sweeps, Schroeder reverb, 36 presets, deterministic `--variations`, `<5 ms` JSON `sfx-audit --autofix --strict` + spectrogram PNG, and frame-exact clip `sfx-sync` |
+| **Spatial & Quality Verification** | Burn vision tokens guessing if feet sink or buttons overlap | **`<2 ms` JSON numeric truth**: exact point-to-triangle `query clearance`, `query bones --time`, `query contacts`, `query rig_audit`, `query vfx`, `query craft`, `query invariants`, `assert` |
 | **LLM Token Efficiency** | 50,000–4,000,000 tokens for `.obj` or verbose `bpy` scripts | **176–3,700 Micro-DSL tokens** (`-96%` to `-99.98%`) + delta-first MCP responses |
 
 ---
@@ -326,8 +327,8 @@ meshforge exec "preset lich_warden" -o lich.png -o lich.glb --res 960
 
 ### 6. Character Rigging, BVH Mocap, Lip-Sync & Game Kits
 
-- **Full Skeleton & Animation Engine**: Custom arbitrary bones (`rig <id> bone ...`, `add_bone`, `bone_chain`), plus Humanoid, Roblox R6/R15, Mixamo, Quadruped & Dragon rigs · DQS/LBS + Voxel-Heat skinning · 2-bone & FABRIK IK + spring bones · **Native `.bvh` mocap import & auto-retargeting** · **Text-to-ARKit15 lip-sync** · **Lossless serialized Space Switching (`space_switch`)** · **Bone-driven corrective morph drivers (`driver`)**.
-- **Direct Engine Export**: Autodesk-validated **Binary FBX 7.4** (`-Z` front, zero Blender), hierarchical instanced **`.glb`** (with `skins`, `animations`, morph `targets` & multi-material primitives), and one-command packs for **Roblox, Godot 4, Unreal 5 & Unity**.
+- **Full Skeleton, Physics & Animation Engine**: Custom arbitrary bones (`rig <id> bone ...`, `add_bone`, `bone_chain`, `rig_mirror`), plus Humanoid, Roblox R6/R15, Mixamo, Quadruped & Dragon rigs · DQS/LBS + Voxel-Heat skinning · 2-bone & FABRIK IK + spring bones · **Full `.glb` rigged asset import (`import_glb`)** · **Native `.bvh` mocap import + `foot_lock=1`** · **Voronoi `fracture`, `sim_rigid` & PBD `sim_cloth`** · **Text-to-ARKit15 lip-sync** · **Lossless Space Switching (`space_switch`)** · **Bone-driven corrective morph drivers (`driver`)**.
+- **Direct Engine Export**: Autodesk-validated **Binary FBX 7.4** (`-Z` front, zero Blender), hierarchical instanced **`.glb`** (with `skins`, `animations`, morph `targets` & multi-material primitives), frame-exact **`sfx-sync` WAV timelines**, and one-command packs for **Roblox, Godot 4, Unreal 5 & Unity**.
 
 | 27-Bone Cyber-Samurai (Live GIF) | X-Ray Skeleton & COM AOV | Rigged Hero Slash (`hero_rig`) | Roblox R15 Cyber-Ninja | Lava Drake Boss |
 | :---: | :---: | :---: | :---: | :---: |
@@ -348,7 +349,7 @@ lipsync head_mesh intro "Forged in pure Rust!" t0=0.0 dur=2.0 amp=0.85 blink=1
 
 ### 7. BVH Path Tracing, SDF, 3D Fur/Moss & 2K Procedural PBR
 
-Dual CPU renderers (fast GGX + SSAO + Bloom rasterizer AND **SAH-BVH Monte Carlo Path Tracer** with albedo-demodulated À-Trous denoiser, dielectric refraction, clearcoat, sheen, iridescence & SSS), **organic SDF sculpting + unified parametric surface `coat:`** (`strand|tuft|clump|spike|crystal|scale|leaf`), **composable multi-layer texture graphs (`tex=graph:...`)**, **parametric skies (`env zenith= horizon= stars= nebula= clouds= moon=`)**, and **11 diagnostic AOV modes** (`wire`, `normal`, `depth`, `uv`, `clay`, `id`, `skeleton` X-ray):
+Dual CPU renderers (fast GGX + SSAO + HDR Compositor `post` rasterizer AND **SAH-BVH Monte Carlo Path Tracer** with full shader parity: `post` FX, `erode`/`alpha_cut` sakuga VFX, backlit `vol` smoke, burning `dissolve`, curvature `edge`/`cavity`, refractive `water`, albedo-demodulated À-Trous denoiser, clearcoat, sheen, iridescence & SSS), **organic SDF sculpting + quad-dominant `retopo` + unified parametric surface `coat:`**, **geometry-driven multi-layer texture graphs (`tex=graph:...` with `mesh_curv`/`mesh_cav`/`mesh_ao`/`world_up`/`thickness`)**, **parametric skies**, and **11 diagnostic AOV modes** (`wire`, `normal`, `depth`, `uv`, `clay`, `id`, `skeleton` X-ray):
 
 <div align="center">
 <img src="docs/demo-jungle-gorilla.png" width="840" alt="Path-Traced Organic SDF Jungle Titan Gorilla with 3D Fur, Moss & Rainforest Canopy" />
@@ -418,10 +419,10 @@ meshforge mcp-config --client generic --profile core   # or --client vscode | --
 
 | Engine | Ready-to-Import Output |
 | :--- | :--- |
-| **Roblox Studio & Polaris** | Binary **FBX 7.4** (`-Z` front), Scale-only (`Offset=0`) `ScreenGui` `.luau` with `UIGradient.Rotation` & `GuiObject.Rotation`, `roblox-anim` `KeyframeSequence` Luau, `<250`-line `--!strict` `Skill.Play`, `VfxPack.luau`, `AssetIds.luau` Open Cloud auto-upload |
-| **Godot 4** | `.glb` (skins, baked anims, morphs, multi-material) + `-col`/`-convcol` collisions + packed ORM + `.gdshader` + `godot_ui.tscn` |
-| **Unreal Engine 5** | `_LOD0/1/2.glb` + `UBX_`/`UCX_`/`USP_` collision hulls + `T_*_D/N/ORM.png` + `MF_*.hlsl` + `import_ue5.py` |
-| **Unity** | Standard `.glb` + `4x4` VFX flipbooks + `unity_ui.uxml` / `.uss` UI Toolkit |
+| **Roblox Studio & Polaris** | Binary **FBX 7.4** (`-Z` front), Scale-only (`Offset=0`) `ScreenGui` `.luau` with native `UIListLayout`/`UIGridLayout`, `roblox-anim` `KeyframeSequence` Luau, `<250`-line `--!strict` `Skill.Play`, `VfxPack.luau`, `AssetIds.luau` Open Cloud auto-upload |
+| **Godot 4** | `.glb` (skins, baked anims, morphs, multi-material) + `-col`/`-convcol` collisions + packed ORM + `.gdshader` + native auto-layout `godot_ui.tscn` (`HBoxContainer`/`VBoxContainer`/`GridContainer`/`ScrollContainer`) + `.wav` SFX |
+| **Unreal Engine 5** | `_LOD0/1/2.glb` + `UBX_`/`UCX_`/`USP_` collision hulls + `T_*_D/N/ORM.png` + `MF_*.hlsl` + `import_ue5.py` + native auto-layout UMG (`ue5_umg.json` + `import_umg_ue5.py`) + `.wav` SFX |
+| **Unity** | Standard `.glb` + `4x4` VFX flipbooks + native Flexbox `unity_ui.uxml` / `.uss` UI Toolkit (`ScrollView`) + `.wav` SFX |
 
 ---
 
@@ -480,7 +481,10 @@ cargo test
 # 6) 4x4 Sakuga VFX flipbook atlas (0 GPU)
 ./target/release/meshforge vfx lightning -o bolt_4x4.png --cols 4 --rows 4 --res 128
 
-# 7) Complete multi-engine game bundle (roblox | godot | unreal)
+# 7) Procedural Game SFX + deterministic variations + numeric Audio QA & spectrogram PNG (0 ffmpeg)
+./target/release/meshforge sfx slash -o slash.wav --variations 3 --autofix --audit --strict --spectrogram slash_spec.png
+
+# 8) Complete multi-engine game bundle (roblox | godot | unreal | unity)
 ./target/release/meshforge export-game godot --preset hero_rig -o hero_godot4.zip
 ```
 
@@ -533,10 +537,16 @@ env void zenith=#04081a horizon=#ff6b4a stars=1.0 nebula=0.8 neb_c1=#8833ff neb_
 mat nebula_m #111827 tex=graph:warped,c1=#050814,c2=#7a2cff,s=2.5|stars,c1=#ffffff,s=18,blend=add,ch=all
 mod rock coat:shape=clump|strand|spike|crystal|scale|leaf,n=500,len=0.14,w=0.04,droop=0.35,c1=#2a1e16,c2=#7c624a
 
-# 5. BVH Mocap, ARKit-15 Lip-Sync & Bone-Driven Morph Drivers
-import_bvh hero walk assets/walk.bvh scale=auto fps=30
+# 5. GLB/BVH Import, Physics (Fracture/Rigid/Cloth), Retopo, Lip-Sync & Procedural SFX
+import_glb hero assets/character.glb scale=1 rig=1 anim=1
+import_bvh hero walk assets/walk.bvh scale=auto fps=30 foot_lock=1
+mod hero_mesh retopo:target=2000,loops=1,crease=38
+fracture wall cells=8 seed=7 gap=0.015; sim_rigid wall_* clip=shatter dur=1.5 explode=3.0
+sim_cloth cape clip=cloth dur=1.5 frames=12 pin=top rig=hero wind=2,0,0 stiff=0.85
 lipsync head_mesh talk "Hello world!" t0=0 dur=2.0 amp=0.85 blink=1
 driver bicep morph:bulge from hero:upper_arm_r rx min=0 max=90 w0=0 w1=1
+sfx_def slash_hit "sfx hit dur=0.35 | layer noise:pink lp=5000->800 env=0.01,0.1,0,0.2 | layer fm f=320->60 fm=2.4,5,0.1"
+sfx 0.45 slash_hit vol=1.0 pan=0.0
 ```
 
 </details>
@@ -553,9 +563,10 @@ Modular progressive-disclosure guides under [`.agents/`](.agents/) — explicitl
 | [`meshforge-ai-first`](.agents/skills/meshforge-ai-first/SKILL.md) | **MeshForge Engine** | AI-First vision, numeric-before-vision QA (`query`/`lint`) & parity roadmap |
 | [`meshforge-architecture`](.agents/skills/meshforge-architecture/SKILL.md) | **MeshForge Rust Codebase** | Module map, caches & modification runbooks |
 | [`meshforge-dsl-modeling`](.agents/skills/meshforge-dsl-modeling/SKILL.md) | **MeshForge 3D/Rig/VFX** | Solid CAD, SDF, lofting, CSG, crisp sakuga VFX (`erode`/`alpha_cut`/`vfx_sigil`) & BSDF tuning |
-| [`meshforge-ui-maker`](.agents/skills/meshforge-ui-maker/SKILL.md) | **MeshForge Game UI** | Pure-Rust Game UI Maker, 3D icon sheets, WCAG `--audit` & 4-engine export |
-| [`meshforge-rendering-qa`](.agents/skills/meshforge-rendering-qa/SKILL.md) | **MeshForge Renderers** | CPU GGX rasterizer, BVH Path Tracer, AOVs (`id`/`skeleton`) & `qa-diff` QA |
-| [`meshforge-mcp-cli`](.agents/skills/meshforge-mcp-cli/SKILL.md) | **MeshForge CLI/MCP** | Headless CLI flags, MCP JSON-RPC tools & GLB/FBX/Roblox/Godot/Unity/UE5 exporters |
+| [`meshforge-ui-maker`](.agents/skills/meshforge-ui-maker/SKILL.md) | **MeshForge Game UI** | Pure-Rust Game UI Maker, 3D icon sheets, WCAG + safe-area `--autofix --audit` & 4-engine auto-layout export |
+| [`meshforge-sfx-audio`](.agents/skills/meshforge-sfx-audio/SKILL.md) | **MeshForge Procedural SFX** | Pure-Rust DSP synth, 36 presets, variations, numeric `sfx-audit --autofix` & clip `sfx-sync` |
+| [`meshforge-rendering-qa`](.agents/skills/meshforge-rendering-qa/SKILL.md) | **MeshForge Renderers** | CPU GGX rasterizer, BVH Path Tracer (full parity), AOVs (`id`/`skeleton`) & `qa-diff` QA |
+| [`meshforge-mcp-cli`](.agents/skills/meshforge-mcp-cli/SKILL.md) | **MeshForge CLI/MCP** | Headless CLI flags, MCP JSON-RPC tools (`core\|sfx\|roblox\|ui\|all`) & GLB/FBX/Roblox/Godot/Unity/UE5 exporters |
 
 ---
 

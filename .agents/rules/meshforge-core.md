@@ -12,7 +12,7 @@ description: MeshForge project invariants, architecture map, build/test commands
 - **Single standalone Rust binary**: Keep crate deps minimal (`serde`, `serde_json`, `flate2`). Zero Node/Python/Blender/Figma/ffmpeg/CDN runtime dependencies. Anyone in the world must be able to run MeshForge comfortably out of the box (prebuilt GitHub Release binaries or `cargo build --release`).
 - **License**: Clean-room MIT only. Never copy GPLv3 code from `blender/blender`; implement standard graphics algorithms cleanly in Rust.
 - **Token efficiency & Automation-First (Fix the Tool, Never Patch Manually)**: Every new DSL feature must stay compact (single-line shorthand, batchable with `;`), keep `AI_COMPACT_SPEC` compact, and return dense `summarize()` output. NEVER hand-write or patch target engine scripts (e.g., Roblox UI Luau, Godot `.tscn`, Unity `.uxml`) manually per task. Always author/verify inside MeshForge and import its **raw unmodified output**. If a Studio/engine test fails, looks off, or requires repetitive manual work, fix and automate MeshForge's own exporter/runtime/CLI/MCP once so every future run costs minimal tokens.
-- **STRICT HEADLESS-ONLY POLICY (NO WEB APP / NO PORTS / NO BROWSER)**: NEVER launch `meshforge ui` / HTTP server, NEVER bind MeshForge to any port (e.g. `3131`), and NEVER open or operate MeshForge through a web browser. Always execute exclusively via headless CLI (`meshforge init|doctor|mcp-config|exec|render|query|lint|batch|filmstrip|gif|vfx|ui-dsl|export-game`) or `meshforge mcp` stdio.
+- **STRICT HEADLESS-ONLY POLICY (NO WEB APP / NO PORTS / NO BROWSER)**: NEVER launch `meshforge ui` / HTTP server, NEVER bind MeshForge to any port (e.g. `3131`), and NEVER open or operate MeshForge through a web browser. Always execute exclusively via headless CLI (`meshforge init|doctor|mcp-config|exec|render|query|lint|batch|filmstrip|gif|vfx|ui-dsl|sfx|sfx-audit|sfx-sync|export-game`) or `meshforge mcp` stdio.
 - **2-Layer Composable Architecture ("Generality Rule": Primitives in Rust, Recipes in DSL)**:
   - **NEVER hardcode single-theme looks, personal asset IDs, or local paths in Rust** (no one-off `env <theme>`, `tex <theme>`, `mod <theme>`, or personal `rbxassetid://...` baked into core generators).
   - **Layer 1 — Universal Parametric Primitives (Rust)**: Every new Rust capability must be a reusable mathematical, geometric, optical, or procedural building block controllable via DSL parameters (e.g. parametric sky `env ... zenith= horizon= sun= stars= nebula= clouds= moon= void=`, composable texture graph `tex=graph:...`, unified surface `coat:shape=strand|clump|spike|crystal|scale|leaf,...`, physical shader optics `tr`/`ior`/`sss`/`cc`, modular `include`/`param`/`--var`).
@@ -27,10 +27,10 @@ description: MeshForge project invariants, architecture map, build/test commands
 Follow this exact order in every MeshForge session — do NOT improvise ad-hoc workarounds:
 1. **Self-Service Discovery First (Zero Guessing)**:
    - Check binary/environment with `meshforge doctor` or `meshforge --version`.
-   - Look up exact DSL syntax on-demand with `meshforge spec core|geo|vfx|anim|ui|export` or `meshforge ui-spec` (or MCP `scene_spec` / `ui_spec`). Never guess flags or command names.
-   - Generate client MCP configs dynamically via `meshforge mcp-config --client <generic|claude|cursor|vscode|antigravity> --profile <core|roblox|ui|all>` (never hardcode `/path/to/meshforge.exe`).
+   - Look up exact DSL syntax on-demand with `meshforge spec core|geo|vfx|anim|ui|sfx|export`, `meshforge ui-spec`, or `meshforge sfx-spec` (or MCP `scene_spec` / `ui_spec` / `sfx_spec`). Never guess flags or command names.
+   - Generate client MCP configs dynamically via `meshforge mcp-config --client <generic|claude|cursor|vscode|antigravity> --profile <core|sfx|roblox|ui|all>` (never hardcode `/path/to/meshforge.exe`).
 2. **Modular & Parametric Authoring (Zero Monoliths, Zero Hardcodes)**:
-   - Start new projects with `meshforge init [dir] [--template scene|hud|vfx|game]`.
+   - Start new projects with `meshforge init [dir] [--template scene|hud|vfx|sfx|game]`.
    - Split large scenes/UIs into reusable modules with `include "materials.mforge"` / `include? "overrides.mforge"` instead of 500-line monoliths.
    - Declare reusable defaults with `param key = val` / `let?` (`.mforge`) and `token? $key val` (`.uidsl`), and produce variants via CLI `--var key=val` (`-D`) or `meshforge batch <jobs.json>` (`"vars": {...}`).
    - For Game UIs (`ui-dsl`), ALWAYS default to **responsive auto-layout** (`anchor=`, `hstack`/`vstack`/`grid`, `gap`, `pad`, `flex=`, `comp`/`use`) instead of manual pixel `rect=x,y,w,h` soup, and verify with `--audit --strict` (`ok: true, issue_count: 0`).
@@ -54,6 +54,7 @@ Follow this exact order in every MeshForge session — do NOT improvise ad-hoc w
   - Editing Rust modules, adding primitives/modifiers/textures/caches -> `.agents/skills/meshforge-architecture/SKILL.md`
   - Designing 3D models, SDF sculpting, lofting, CSG, anime sakuga VFX (`erode`/`alpha_cut`/`vfx_sigil`), rigs & animations -> `.agents/skills/meshforge-dsl-modeling/SKILL.md`
   - Building Game UIs, HUDs, 3D icon sheets, WCAG `--audit` & multi-engine UI export -> `.agents/skills/meshforge-ui-maker/SKILL.md`
+  - Synthesizing procedural game SFX (`.wav`), variations, numeric audio QA & clip timeline sync -> `.agents/skills/meshforge-sfx-audio/SKILL.md`
   - Tuning GGX rasterizer, BVH path tracer, AOVs, `qa-diff` & visual QA -> `.agents/skills/meshforge-rendering-qa/SKILL.md`
   - CLI flags, MCP JSON-RPC tools & GLB/FBX/Roblox/Godot/Unity/UE5 exporters -> `.agents/skills/meshforge-mcp-cli/SKILL.md`
 - **External Tools (Use ONLY when explicitly requested outside MeshForge)**:
@@ -67,3 +68,4 @@ Follow this exact order in every MeshForge session — do NOT improvise ad-hoc w
 - Scaffold & batch-build modular project: `.\target\release\meshforge.exe init my_proj` -> `.\target\release\meshforge.exe batch my_proj/meshforge.json`
 - Parametric render with CLI overrides: `.\target\release\meshforge.exe render -i my_proj/scene.mforge --var accent=#f97316 -o out.png --res 960`
 - Responsive auto-layout UI + WCAG audit: `.\target\release\meshforge.exe ui-dsl -i examples/responsive_hud.uidsl --var accent=#f43f5e -o hud.png --audit --strict`
+- Procedural SFX + variations + numeric audio QA: `.\target\release\meshforge.exe sfx slash -o out/slash.wav --variations 3 --autofix --audit --strict`

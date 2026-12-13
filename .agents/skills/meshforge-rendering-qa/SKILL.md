@@ -15,18 +15,19 @@ description: >-
 - **Pipeline**:
   1. Parallel culled directional shadow map (`src/render/shadow.rs`) with slope-scaled bias + 5x5 PCF.
   2. 16-row strip-binned dynamic work queue (`src/render/raster.rs`, `src/render/shade.rs`): per-strip L2-hot Z+TriID visibility prepass with incremental barycentrics (1x shading/pixel; backdrop & reflective shadow-catcher floor evaluated ONLY on uncovered pixels).
-  3. Dedicated `em_buf` (`mat.em_int > 0.01` only -> zero specular fireflies), parallel SSAO, emissive bloom, and 2x2 SSAA + ACES + sRGB LUT resolve (`src/render/post.rs`).
+  3. Dedicated `em_buf` (`mat.em_int > 0.01` only -> zero specular fireflies), parallel SSAO, emissive bloom, Blender-grade HDR compositor post-FX (`src/render/post_cinematic.rs`: anamorphic streaks, 4-point star glare, radial impact zoom-blur, chromatic aberration, vignette/sat/contrast), and 2x2 SSAA + ACES/AgX + sRGB LUT resolve (`src/render/post.rs`).
   4. **Transparent Alpha Icons (`render_icon_rgba_alpha`)**: 2x SSAA averaging ONLY covered geometry/outline samples (`(flags & 2) != 0`) -> crisp anti-aliased alpha edges with zero white background halo on cel outlines.
+  5. **Low-Priority Worker Pool & Lean RAM (`src/pool.rs`)**: Leaves OS CPU headroom by default (`--threads N` overrides), cutting peak render/filmstrip/GIF RAM 2–5x.
 
 ### 2. Mini-Cycles BVH Path Tracer (`src/pathtrace/`)
-- **Best for**: Hero renders (`--pathtrace --samples 32..48`), refractive glass, clearcoat lacquer, organic SDF trees with `sss`, real GI.
+- **Best for**: Hero renders (`--pathtrace --samples 32..48`), refractive glass, clearcoat lacquer, organic SDF trees with `sss`, real GI, and cinematic VFX 3.0 renders.
 - **Pipeline**:
-  1. Cache-hot `TriGeom` (36B) + cold `TriShade` + 32B `BvhNode` with 8-bin centroid SAH splits (`src/pathtrace/bvh.rs`).
-  2. Multithreaded Monte Carlo tracing (`src/pathtrace/trace.rs`) with NEE, GGX, clearcoat, dielectric refraction, and skipped bloom when scene has zero emissives.
-  3. In-place ping-pong albedo-demodulated Joint-Bilateral À-Trous denoiser (`src/pathtrace/denoise.rs`).
+  1. Cache-hot `TriGeom` (36B) + cold `BlasTriShade` (with welded per-vertex `curv`) + 32B `BvhNode` with 8-bin centroid SAH splits (`src/pathtrace/bvh.rs`).
+  2. Multithreaded Monte Carlo tracing (`src/pathtrace/trace.rs`) with NEE, GGX VNDF, clearcoat, dielectric refraction, procedural refractive `water`, curvature `edge`/`cavity` shading, geometry-driven `tex=graph:` masks, full sakuga VFX shader parity (`erode`, `alpha_cut`, `ramp`, `streaks`, `fade_u/v/r`), 3D burning `dissolve`, wrapped backlit `vol` smoke, and skipped bloom when scene has zero emissives.
+  3. In-place ping-pong albedo-demodulated Joint-Bilateral À-Trous denoiser (`src/pathtrace/denoise.rs`) + full HDR `post_cinematic` compositor pass (`streaks`, `star`, `chroma`, `radial_blur`, `vignette`, `sat`, `contrast`) before tonemapping.
 
-### 3. Live WebGL2 Viewport (`ui/js/shaders.js`, `ui/js/viewport.js`, `ui/js/render.js`)
-- Cached uniform locations, reused dynamic buffers (`uploadDynBuf`), lazy wireframes, VRAM texture eviction, hidden-tab pause, accurate inverse-matrix `pickAt`, and Blender modal `G`/`R`/`S` + `X`/`Y`/`Z` transforms.
+### 3. Optional Human-Only WebGL2 Viewport (`--features web-ui`)
+- Compiled ONLY when `--features web-ui` is enabled; **NEVER** launch or use it in headless AI workflows.
 
 ## Mandatory Visual QA & 1:1 Reference Image Recreation Loop
 **STRICT HEADLESS-ONLY**: NEVER launch `meshforge ui`, NEVER bind any HTTP port, and NEVER preview in a web browser. Render all QA PNGs and filmstrips exclusively via headless CLI (`meshforge exec`, `meshforge render`, `meshforge filmstrip --dsl "..."`).

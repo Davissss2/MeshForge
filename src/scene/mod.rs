@@ -9,6 +9,7 @@ mod cmds_fx;
 mod cmds_fx_anime;
 mod cmds_geo;
 mod cmds_kit;
+mod cmds_physics;
 mod cmds_query;
 mod cmds_ref;
 mod cmds_rig;
@@ -86,6 +87,7 @@ pub struct SceneEngine {
     redo_stack: Vec<SceneState>,
     mesh_cache: Arc<Mutex<MeshLruCache>>,
     skin_cache: Arc<Mutex<HashMap<u64, Arc<SkinWeights>>>>,
+    pub(crate) custom_skin_weights: HashMap<String, Arc<SkinWeights>>,
     custom_meshes: HashMap<String, Arc<Mesh>>,
     pub(crate) voxel_grids: HashMap<String, Arc<VoxelGrid>>,
     checkpoints: HashMap<String, SceneState>,
@@ -121,6 +123,7 @@ impl SceneEngine {
             redo_stack: Vec::new(),
             mesh_cache: Arc::new(Mutex::new(MeshLruCache::default())),
             skin_cache: Arc::new(Mutex::new(HashMap::new())),
+            custom_skin_weights: HashMap::new(),
             custom_meshes: HashMap::new(),
             voxel_grids: HashMap::new(),
             checkpoints: HashMap::new(),
@@ -149,6 +152,7 @@ impl SceneEngine {
             redo_stack: Vec::new(),
             mesh_cache: Arc::clone(&self.mesh_cache),
             skin_cache: Arc::clone(&self.skin_cache),
+            custom_skin_weights: self.custom_skin_weights.clone(),
             custom_meshes: self.custom_meshes.clone(),
             voxel_grids: self.voxel_grids.clone(),
             checkpoints: HashMap::new(),
@@ -920,6 +924,7 @@ impl SceneEngine {
             "event" | "notify" => self.cmd_event(&tokens[1..]),
             "cam_fov" | "fov_punch" => self.cmd_cam_fov(&tokens[1..]),
             "sfx" | "sound" => self.cmd_sfx(&tokens[1..]),
+            "sfx_def" | "sound_def" => self.cmd_sfx_def(&tokens[1..]),
             "emitter" | "particles" => self.cmd_emitter(&tokens[1..]),
             "brush" => self.cmd_brush(&tokens[1..]),
             // --- AI-SUPERPOWER & PRO BLENDER COMMANDS ---
@@ -960,6 +965,10 @@ impl SceneEngine {
             "decal" => self.cmd_decal(&tokens[1..]),
             "budget" | "budget_check" => self.cmd_budget(&tokens[1..]),
             "import" => self.cmd_import(&tokens[1..]),
+            "import_glb" | "glb_import" => self.cmd_import_glb(&tokens[1..]),
+            "fracture" | "shatter" => self.cmd_fracture(&tokens[1..]),
+            "sim_rigid" | "rigid_sim" => self.cmd_sim_rigid(&tokens[1..]),
+            "sim_cloth" | "cloth_sim" => self.cmd_sim_cloth(&tokens[1..]),
             _ => Err(format!("unknown command '{}'", cmd)),
         }
     }

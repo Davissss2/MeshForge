@@ -3,6 +3,7 @@
 
 mod anim;
 mod cli_dx;
+mod cli_sfx;
 mod curve;
 mod export;
 mod game_export;
@@ -10,6 +11,7 @@ mod lod;
 mod math;
 mod mcp;
 mod mcp_roblox;
+mod mcp_sfx;
 mod mcp_ui;
 mod mesh;
 mod particles;
@@ -23,6 +25,7 @@ mod scene;
 mod sdf;
 #[cfg(feature = "web-ui")]
 mod server;
+mod sfx;
 mod textures;
 mod ui_maker;
 mod vfx;
@@ -92,14 +95,23 @@ GAME UI MAKER:
                                             Compose 3D-icon UI sheets & multi-engine UI packs
   meshforge ui-spec                         Print compact UI Micro-DSL syntax reference
 
+PROCEDURAL SFX ENGINE (0-DEP PURE RUST DSP):
+  meshforge sfx <"dsl" | file.sfx | preset | -> [--var k=v] [-o out.wav] [--variations N] [--bit 16|24] [--autofix] [--audit] [--strict] [--spectrogram spec.png] [--presets]
+                                            Synthesize layered procedural SFX (.wav) + variations + waveform/spectrogram QA
+  meshforge sfx-audit <file.wav | --dsl "..." | -i file.sfx> [--autofix -o fixed.wav] [--spectrogram spec.png] [--strict]
+                                            Numeric Audio QA (<5ms: peak/RMS dBFS, clipping, DC, silence, centroid & bands)
+  meshforge sfx-sync -i scene.mforge [-o out_dir] [--clip name] [--sr 48000] [--spectrogram mix.png]
+                                            Render all clip play_sfx/sfx:* events -> individual .wavs + timeline_mix.wav
+  meshforge sfx-spec                        Print compact Procedural SFX Micro-DSL syntax reference
+
 MULTI-ENGINE EXPORT & AI MCP:
   meshforge export-game <godot|unreal|unity|roblox> [-i in.mforge|in.mf | --preset name] -o <pack.zip|out_dir> [--name asset]
                                             Export complete game-engine bundle (.glb + LODs + shaders/Luau/rbxmx + ORM + flipbooks)
   meshforge roblox-anim|roblox-vfx|roblox-model|roblox-push|roblox-plugin [options...]
                                             Direct Roblox Studio Luau/RBXMX & Open Cloud exporters (`--help` per command)
-  meshforge mcp [--profile core|roblox|ui|all] [--live 127.0.0.1:3131]
+  meshforge mcp [--profile core|sfx|roblox|ui|all] [--live 127.0.0.1:3131]
                                             Run standard MCP JSON-RPC 2.0 stdio server for AI agents
-  meshforge spec [core|geo|vfx|anim|ui|export]
+  meshforge spec [core|geo|vfx|anim|ui|sfx|export]
                                             Print compact LLM-ready Micro-DSL reference by topic
   meshforge presets                         List built-in parametric 3D presets
   meshforge ui [--port 3131] [--no-open]    Optional local WebGL2 Studio server (requires `--features web-ui`)"#,
@@ -534,6 +546,14 @@ fn main() {
                 let label = job.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())
                     .unwrap_or_else(|| format!("job_{}", ji));
                 let job_vars = extract_vars(job);
+                // Procedural SFX batch job
+                if job.get("sfx").is_some() {
+                    match cli_sfx::run_batch_sfx_job(&label, job, &job_vars, &resolve_rel, &resolve_out, manifest_dir.as_deref()) {
+                        Ok(msg) => { println!("[{}] OK SFX {}", label, msg); ok_count += 1; }
+                        Err(e) => { eprintln!("[{}] FAIL SFX: {}", label, e); fail_count += 1; }
+                    }
+                    continue;
+                }
                 // UI batch job
                 if job.get("ui_grid").is_some() || job.get("ui_dsl").is_some() {
                     let mut spec = if let Some(udsl_raw) = job.get("ui_dsl").and_then(|v| v.as_str()) {
@@ -962,6 +982,18 @@ fn main() {
             if qa_json {
                 println!("{}", compute_scene_qa_json(&engine, res, h, min_tex, sh_res));
             }
+        }
+        "sfx-spec" => {
+            cli_sfx::run_sfx_spec();
+        }
+        "sfx" => {
+            cli_sfx::run_sfx_cli(&args);
+        }
+        "sfx-audit" => {
+            cli_sfx::run_sfx_audit_cli(&args);
+        }
+        "sfx-sync" => {
+            cli_sfx::run_sfx_sync_cli(&args);
         }
         "ui-spec" => {
             println!("{}", ui_maker::UI_COMPACT_SPEC);
@@ -1844,3 +1876,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_upgrades;
+#[cfg(test)]
+mod tests_sfx;

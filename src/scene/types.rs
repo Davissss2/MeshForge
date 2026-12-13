@@ -568,6 +568,8 @@ pub struct SceneState {
     pub space_switches: Vec<SpaceSwitchKey>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drivers: Vec<MorphDriverDef>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sfx_defs: BTreeMap<String, String>,
 }
 
 fn default_units() -> String {
@@ -634,6 +636,7 @@ impl Default for SceneState {
             bind_bone_masks: BTreeMap::new(),
             space_switches: Vec::new(),
             drivers: Vec::new(),
+            sfx_defs: BTreeMap::new(),
         }
     }
 }

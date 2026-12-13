@@ -134,6 +134,7 @@ pub(super) struct BlasTriShade {
     pub(super) vc0: [f32; 3],
     pub(super) vc1: [f32; 3],
     pub(super) vc2: [f32; 3],
+    pub(super) curv: [f32; 3],
 }
 
 pub(super) struct BuildTri {
@@ -195,6 +196,13 @@ impl Blas {
         let has_nrm = mesh.normals.len() == v_len;
         let has_uv = mesh.uvs.len() == v_len;
         let has_vc = mesh.colors.len() == v_len;
+        let v_curv = if v_len >= 3 && mesh.indices.len() >= 3 && has_nrm {
+            let pos_v: Vec<Vec3> = mesh.positions.iter().map(|&p| Vec3::from_arr(p)).collect();
+            let nrm_v: Vec<Vec3> = mesh.normals.iter().map(|&n| Vec3::from_arr(n)).collect();
+            crate::render::compute_vertex_curvature(&pos_v, &nrm_v, &mesh.indices)
+        } else {
+            vec![0.0f32; v_len]
+        };
 
         for t in mesh.indices.chunks_exact(3) {
             let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
@@ -254,6 +262,11 @@ impl Blas {
                 vc0,
                 vc1,
                 vc2,
+                curv: [
+                    v_curv.get(i0).copied().unwrap_or(0.0),
+                    v_curv.get(i1).copied().unwrap_or(0.0),
+                    v_curv.get(i2).copied().unwrap_or(0.0),
+                ],
             });
             btris.push(BuildTri {
                 geom: TriGeom { p0, e1, e2 },

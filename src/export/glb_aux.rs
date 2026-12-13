@@ -204,7 +204,19 @@ pub(super) fn build_glb_materials(
                     mat_obj["emissiveTexture"] = make_tex_info(tex_v, None);
                 }
             } else if let Some(ref recipe) = mat.texture {
-                let png_albedo = get_cached_texture_png(recipe, "albedo");
+                let geo_baked = if crate::textures::texture_needs_mesh_geo(recipe) {
+                    engine.build_all_meshes().into_iter().find(|(o, _, _)| o.material == *mat_id).map(|(_, m, wm)| {
+                        crate::textures::generate_texture_maps_for_mesh(recipe, &m, &wm, 512)
+                    })
+                } else {
+                    None
+                };
+                let maps = geo_baked.unwrap_or_else(|| crate::textures::get_cached_texture_maps(recipe));
+                let png_albedo = if crate::textures::texture_needs_mesh_geo(recipe) {
+                    std::sync::Arc::new(crate::textures::encode_png(maps.width, maps.height, &maps.albedo))
+                } else {
+                    get_cached_texture_png(recipe, "albedo")
+                };
                 pad4(bin, 0);
                 let bv_a = buffer_views.len();
                 let off_a = bin.len();
@@ -221,9 +233,12 @@ pub(super) fn build_glb_materials(
                 pbr["baseColorFactor"] = json!([1.0, 1.0, 1.0, mat.opacity]);
                 pbr["baseColorTexture"] = make_tex_info(tex_a, None);
 
-                let maps = crate::textures::get_cached_texture_maps(recipe);
-                if maps.emissive.is_some() {
-                    let png_e = get_cached_texture_png(recipe, "emissive");
+                if let Some(ref em_buf) = maps.emissive {
+                    let png_e = if crate::textures::texture_needs_mesh_geo(recipe) {
+                        std::sync::Arc::new(crate::textures::encode_png(maps.width, maps.height, em_buf))
+                    } else {
+                        get_cached_texture_png(recipe, "emissive")
+                    };
                     pad4(bin, 0);
                     let bv_e = buffer_views.len();
                     let off_e = bin.len();
@@ -267,7 +282,11 @@ pub(super) fn build_glb_materials(
                 }
 
                 if recipe.bump > 0.01 {
-                    let png_n = get_cached_texture_png(recipe, "normal");
+                    let png_n = if crate::textures::texture_needs_mesh_geo(recipe) {
+                        std::sync::Arc::new(crate::textures::encode_png(maps.width, maps.height, &maps.normal))
+                    } else {
+                        get_cached_texture_png(recipe, "normal")
+                    };
                     pad4(bin, 0);
                     let bv_n = buffer_views.len();
                     let off_n = bin.len();

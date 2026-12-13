@@ -13,19 +13,20 @@ description: >-
 ## Open-Source DX & Self-Discovery Commands (`src/cli_dx.rs`)
 - `meshforge --version` (`-V` / `version`): Print binary version, target arch/OS, and enabled features.
 - `meshforge doctor [--json]`: Verify binary path, features, CPU threads, preset count, `spec` topics, MCP readiness, and optional cloud env status.
-- `meshforge mcp-config [--client generic|claude|cursor|vscode|antigravity] [--profile core|roblox|ui|all]`: Print ready-to-paste MCP client JSON using the auto-resolved local binary path (zero hardcoded paths).
-- `meshforge init [dir] [--template scene|hud|vfx|game] [--force]`: Scaffold a clean modular zero-hardcode starter project (`materials.mforge` + `scene.mforge` with `include`/`param` + auto-layout `hud.uidsl` + `meshforge.json` batch manifest + `.gitignore`).
+- `meshforge mcp-config [--client generic|claude|cursor|vscode|antigravity] [--profile core|sfx|roblox|ui|all]`: Print ready-to-paste MCP client JSON using the auto-resolved local binary path (zero hardcoded paths).
+- `meshforge init [dir] [--template scene|hud|vfx|sfx|game] [--force]`: Scaffold a clean modular zero-hardcode starter project (`materials.mforge` + `scene.mforge` with `include`/`param` + auto-layout `hud.uidsl` + optional `slash.sfx` + `meshforge.json` batch manifest + `.gitignore`).
 - **Modular Includes & Parametric Overrides**:
   - Use `include "path.mforge"` / `include? "optional.mforge"` (and same in `.uidsl`) — resolved relative to the current file with cycle/depth guards.
   - Define overridable defaults with `param k = v` / `let?` (`.mforge`) or `token? $k v` (`.uidsl`), and override from CLI with `--var k=v` (`-D`) or in `batch` jobs via `"vars": { "k": "v" }`.
   - Pass `-i -` to `exec`, `render`, `lint`, `query`, or `ui-dsl` to read DSL cleanly from stdin.
 
 ## Core Headless CLI Reference (`src/main.rs`)
+- Global flag `--threads N` (or `MESHFORGE_THREADS=N`): Override worker thread count (defaults to low-priority pool leaving OS CPU headroom).
 - `meshforge exec "<dsl>" [-i in.mforge|-] [--var k=v] [-o out.glb|fbx|obj|stl|vox|png|mforge ...] [--res W|WxH] [--square] [--quality draft|high|ultra] [--aov wire|normal|depth|uv|clay|id|skeleton] [--sheet|--qa-sheet] [--pathtrace --samples 32] [--strict] [--critique]`: Headless batch execution + craftsmanship checks + multi-format export.
-- `meshforge render [-i in.mforge|-|--dsl "<dsl>"] [--var k=v] -o out.png [--time 0.5] [--res W|WxH] [--square] [--quality draft|high|ultra] [--sheet|--qa-sheet] [--aov mode] [--qa-json] [--pathtrace --samples 32]`: Fast GGX PBR or BVH path-traced render.
-- `meshforge query <ray|clearance|contacts|bones|obj|stats|invariants|section|craft|lint> [args...] [-i in.mforge|- | --dsl "<dsl>"] [--var k=v]`: Programmatic JSON spatial/collision/pose/watertightness introspection (`<2 ms`, zero vision tokens).
-- `meshforge lint ["<dsl>"] [-i in.mforge|-] [--var k=v]`: Isolated dry-run DSL syntax & stats validator returning JSON without mutating scene state.
-- `meshforge qa-diff <render.png> <ref.png> [--heatmap diff.png]`: Structured JSON comparison (SSIM, Delta-E, Silhouette IoU, whiteout %, palette Delta-E & fix hints).
+- `meshforge render [-i in.mforge|-|--dsl "<dsl>"] [--var k=v] -o out.png [--time 0.5] [--res W|WxH] [--square] [--quality draft|high|ultra] [--sheet|--qa-sheet] [--aov mode] [--qa-json] [--pathtrace --samples 32]`: Fast GGX PBR or BVH path-traced render (both support `post` cinematic FX, `dissolve`, and `vol` smoke!).
+- `meshforge query <ray|clearance|contacts|bones|rig_audit|vfx|obj|stats|invariants|section|craft|lint> [args...] [-i in.mforge|- | --dsl "<dsl>"] [--var k=v]`: Programmatic JSON spatial/collision/pose/rig/VFX/watertightness introspection (`<2 ms`, zero vision tokens).
+- `meshforge lint ["<dsl>"] [-i in.mforge|-] [--var k=v]`: Isolated dry-run DSL syntax & stats validator returning JSON without mutating scene state (also available via MCP `scene_lint`).
+- `meshforge qa-diff <render.png> <ref.png> [--heatmap diff.png]`: Structured JSON comparison (SSIM, Delta-E, Silhouette IoU, whiteout %, palette Delta-E & fix hints; also MCP `scene_diff`).
 - `meshforge batch <jobs.json>`: Run multi-job 3D, variant (`"vars"`), multi-output (`"out": [...]`), UI (`"ui_dsl"` file or inline), and game-export pipelines in 1 process.
 - `meshforge filmstrip [-i in.mforge | --dsl "<dsl>" | --preset name] [-o strip.png] [--cols 4] [--rows 2] [--cell 320] [--aspect 16:9 | --cell-h 180] [--times t0,t1,...] [--dual] [--ref img.png]`: Headless timestamped animation/VFX QA filmstrip contact sheet.
 - `meshforge spritesheet [-i in.mforge | --preset hero_rig] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]`: Parallel animated clip spritesheet or 360 turntable PNG (alpha transparent by default).
@@ -33,17 +34,20 @@ description: >-
 - `meshforge tex "<recipe>" [--res 1024] -o prefix`: Writes `<prefix>_albedo.png`, `<prefix>_normal.png`, `<prefix>_roughness.png`.
 - `meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--mask radial|linear|none] [--mode neutral_rgba|neutral_black|color_rgba] [--style default|anime_sakuga]`: Headless layered VFX flipbook atlas.
 - `meshforge vfx-fluid <fire|smoke|explosion|plasma> -o <prefix> [--res 64 --cols 4 --rows 4 --cell 128]`: 2D Stable Fluids flipbook maps (`_albedo/_normal/_motion.png`).
-- `meshforge ui-dsl <"dsl" | file.uidsl | -> [-i in.json|file.uidsl|-] [--var k=v] [-o out.png|svg|html|gif|zip|luau|rbxmx] [--roblox out.luau|-] [--assets ...] [--format fmt] [--audit] [--strict]`: Auto-layout UI Micro-DSL compiler with WCAG & Roblox Scale-only audit.
+- `meshforge ui-dsl <"dsl" | file.uidsl | -> [-i in.json|file.uidsl|-] [--var k=v] [--safe roblox|mobile|tv|all] [--autofix] [-o out.png|svg|html|gif|zip|luau|rbxmx] [--roblox out.luau|-] [--assets ...] [--format fmt] [--audit] [--strict]`: Auto-layout UI Micro-DSL compiler with WCAG + platform safe-area autofix & Roblox Scale-only audit.
 - `meshforge ui-grid [template|spec.json] [-o out.png] [--audit] [--gif anim.gif] [--assets "k=id,k2=decal:123"] [--roblox import.luau|-] [--roblox-rbxmx out.rbxmx] [--theme ...] [--zip pack.zip]`: Optional Layer-2 3D-icon UI sheet composer.
 - `meshforge export-game <godot|unreal|unity|roblox> [-i in.mforge|in.mf | --preset hero_rig] -o <pack.zip|dir>`: Complete multi-engine asset bundle.
 - `meshforge roblox-push|roblox-anim|roblox-vfx|roblox-model [options...]`: Direct headless Roblox Open Cloud uploader & raw `.luau`/`.rbxmx` exporters.
 - `meshforge roblox-plugin [-o MeshForgeStudioBridge.lua|-] [--logo rbxassetid://...] [--url http://127.0.0.1:3131]`: Optional plugin generator for human Roblox Studio users (zero hardcoded personal asset IDs; AI agents must still stay strictly headless and export raw `.luau`/`.rbxmx` files instead of starting `meshforge ui`).
-- `meshforge mcp [--profile core|roblox|ui|all]`: Standard MCP JSON-RPC 2.0 stdio server (use `--profile core` to minimize agent schema tokens).
-- `meshforge spec [core|geo|vfx|anim|ui|export]` | `meshforge ui-spec` | `meshforge presets`: Compact on-demand LLM references.
+- `meshforge sfx <"dsl"|file.sfx|preset|-> [--var k=v] [-o out.wav] [--variations N] [--bit 16|24] [--autofix] [--audit] [--strict] [--spectrogram spec.png] [--presets]`: Pure-Rust 0-dep procedural SFX synthesizer (oscillators, FM, Karplus-Strong, modal resonators, biquad sweeps, Schroeder reverb, deterministic variations).
+- `meshforge sfx-audit <file.wav | --dsl "..." | -i file.sfx> [--autofix -o fixed.wav] [--spectrogram spec.png] [--strict]`: Numeric Audio QA (<5 ms: peak/RMS dBFS, clipping, DC offset, lead/tail silence, spectral centroid & sub/low/mid/high band energy).
+- `meshforge sfx-sync -i scene.mforge [-o out_dir] [--clip name] [--sr 48000] [--spectrogram mix.png]`: Renders all scene clip `play_sfx`/`sfx:*` events (honoring `sfx_def` & `hitstop`) into individual `.wav` files + stereo `timeline_mix.wav` + `sfx_manifest.json`.
+- `meshforge mcp [--profile core|sfx|roblox|ui|all]`: Standard MCP JSON-RPC 2.0 stdio server (use `--profile core` or `sfx` to minimize agent schema tokens; includes `sfx_spec`, `sfx_exec`, `sfx_audit`, `sfx_sync`).
+- `meshforge spec [core|geo|vfx|anim|ui|sfx|export]` | `meshforge ui-spec` | `meshforge sfx-spec` | `meshforge presets`: Compact on-demand LLM references.
 
 ## MCP Server (`src/mcp.rs`)
 - Protocol: `2024-11-05` JSON-RPC 2.0 over line-delimited stdio (`handle_rpc_line` with `-32700` parse / `-32601` unknown method errors, cached `tools_list()`).
-- Prefer `--profile core` (or `roblox` / `ui`) when registering MeshForge in an MCP client so only relevant tool schemas enter context.
+- Prefer `--profile core` (or `sfx` / `roblox` / `ui`) when registering MeshForge in an MCP client so only relevant tool schemas enter context. Key parity tools: `scene_lint` (isolated dry-run DSL validator), `scene_exec` & `ui_exec` (accept `"vars": {"k": "v"}` overrides), `spatial_query` (`rig_audit`, `vfx`, `contacts`, `bones`, etc.), `scene_diff` (SSIM/Delta-E/IoU), `ui_audit` (`safe_area` + `autofix: true`), and `sfx_spec`/`sfx_exec`/`sfx_audit`/`sfx_sync`.
 - **Headless Roblox Delivery (No Port 3131 Required)**:
   1. Export raw unmodified `.luau`, `.rbxmx`, Binary FBX 7.4, `.glb`, or `4x4` flipbooks directly to disk via headless CLI or MCP (`roblox_ui_export`, `roblox_anim_export`, `roblox_vfx_export`, `roblox_model_export`, `roblox_skill_export`, `roblox_upload_asset`).
   2. Sync into Roblox Studio via **file-based import / Polaris / Open Cloud / Roblox Studio MCP** — never spawn `meshforge ui` or bind HTTP ports.
@@ -69,6 +73,8 @@ $exe = ".\target\release\meshforge.exe"
 & $exe init mf_smoke_tmp
 & $exe batch mf_smoke_tmp\meshforge.json
 & $exe ui-dsl -i examples\responsive_hud.uidsl --var accent=#f43f5e -o mf_smoke_tmp\hud.png --audit --strict
+& $exe sfx slash -o mf_smoke_tmp\slash.wav --variations 2 --autofix --audit --strict --spectrogram mf_smoke_tmp\slash.png
+& $exe sfx-audit mf_smoke_tmp\slash_01.wav --strict
 $req = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' + "`n" + '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 $req | & $exe mcp --profile core
 Remove-Item -Recurse -Force mf_smoke_tmp -ErrorAction SilentlyContinue

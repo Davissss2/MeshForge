@@ -123,7 +123,7 @@ fn directional_streak_pass(src: &[[f32; 3]], w: usize, h: usize, dx: f32, dy: f3
 
 /// Applies Blender-grade Compositor Post-FX in HDR space before tonemapping.
 /// Completely skipped (0 overhead) when `post.is_inactive()`.
-pub(super) fn apply_cinematic_post_fx(
+pub(crate) fn apply_cinematic_post_fx(
     hdr: &mut [[f32; 3]],
     em_buf: &[[f32; 3]],
     w: usize,

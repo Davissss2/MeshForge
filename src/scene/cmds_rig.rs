@@ -208,6 +208,23 @@ impl SceneEngine {
         Ok(())
     }
 
+    pub(super) fn cmd_sfx_def(&mut self, args: &[String]) -> Result<(), String> {
+        // `sfx_def <name> "<sfx micro-dsl>"` -> registers custom procedural SFX recipe on the scene
+        let name = args.first().ok_or("usage: sfx_def <name> \"<sfx micro-dsl>\"")?.trim();
+        if name.is_empty() {
+            return Err("sfx_def: empty name".into());
+        }
+        let dsl = args.get(1..).map(|s| s.join(" ")).unwrap_or_default();
+        let clean = dsl.trim().trim_matches('"').trim_matches('\'').to_string();
+        if clean.is_empty() {
+            return Err("sfx_def: missing SFX Micro-DSL body".into());
+        }
+        // Validate recipe immediately so `meshforge lint` catches syntax mistakes!
+        crate::sfx::parse_sfx_dsl(&clean)?;
+        self.state.sfx_defs.insert(name.to_string(), clean);
+        Ok(())
+    }
+
     pub(super) fn cmd_key(&mut self, args: &[String]) -> Result<(), String> {
         let first = args.first().ok_or("usage: key <obj|pat|@group|rig:bone> <pos|rot|scale|width|opacity|color|intensity> <time> <val> [ease=expo_out]")?;
         if first == "del" || first == "rm" {

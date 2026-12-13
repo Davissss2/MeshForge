@@ -16,6 +16,7 @@ pub use env::build_light_rig_preset;
 pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex, render_anim_gif_opts, GifOptions};
 pub use qa_diff::compute_render_qa_json;
 pub(crate) use env::{eval_charlie_sheen, eval_iridescence_rgb, load_hdri_cached, tonemap_rgb, HdriMap, TonemapMode};
+pub(crate) use post_cinematic::apply_cinematic_post_fx;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AovMode {
@@ -111,6 +112,7 @@ pub(super) struct RenderFog {
     pub(super) far: f32,
 }
 
+#[derive(Clone)]
 pub(super) struct PreparedMat {
     pub(super) base_lin: [f32; 3],
     pub(super) em_lin: [f32; 3],
@@ -200,7 +202,7 @@ struct PreparedRenderScene {
 }
 
 /// Fast O(V+F) welded per-vertex geometric curvature (>0 convex edges/bevels/ridges, <0 concave creases/seams).
-fn compute_vertex_curvature(wpos: &[Vec3], wnrm: &[Vec3], indices: &[u32]) -> Vec<f32> {
+pub(crate) fn compute_vertex_curvature(wpos: &[Vec3], wnrm: &[Vec3], indices: &[u32]) -> Vec<f32> {
     let n = wpos.len();
     if n < 3 || indices.len() < 3 {
         return vec![0.0; n];
@@ -753,6 +755,14 @@ fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usiz
                 }
                 mat_idx = mats.len();
                 mats.push(cloned);
+            }
+            if let Some(ref rec) = src_mat.texture {
+                if crate::textures::texture_needs_mesh_geo(rec) {
+                    let mut geo_mat = mats[mat_idx].clone();
+                    geo_mat.tex = Some(crate::textures::generate_texture_maps_for_mesh(rec, &mesh_arc, &wm, min_tex_res));
+                    mat_idx = mats.len();
+                    mats.push(geo_mat);
+                }
             }
         }
         let is_fx = mats[mat_idx].blend != 0;

@@ -2,7 +2,8 @@ use std::f32::consts::{PI, TAU};
 
 use crate::math::{lerp_f32, Mat4, Vec3};
 use crate::pool::{parallel_for_chunks_mut, pool_threads};
-use crate::render::{eval_charlie_sheen, eval_iridescence_rgb, tonemap_rgb, TonemapMode};
+use crate::render::{apply_cinematic_post_fx, eval_charlie_sheen, eval_iridescence_rgb, tonemap_rgb, TonemapMode};
+use crate::scene::PostFxDef;
 use crate::textures::encode_png;
 use super::bvh::{transform_dir, Tlas};
 use super::denoise::{denoise_atrous_demod, pack_guide_alb, pack_guide_n};
@@ -12,10 +13,61 @@ use super::{
     srgb_to_lin, EnvParams, PtFog, PtLight, PtMat, Rng,
 };
 
+#[inline]
+fn hash3_val(ix: i32, iy: i32, iz: i32) -> f32 {
+    let mut n = ix.wrapping_mul(374761393)
+        .wrapping_add(iy.wrapping_mul(668265263))
+        .wrapping_add(iz.wrapping_mul(2147483647)) as u32;
+    n = (n ^ (n >> 13)).wrapping_mul(1274126177);
+    ((n ^ (n >> 16)) & 0xFFFF) as f32 / 65535.0
+}
+
+#[inline]
+fn fbm3_dissolve(p: Vec3) -> f32 {
+    let sample = |q: Vec3| -> f32 {
+        let fx = q.x.floor(); let fy = q.y.floor(); let fz = q.z.floor();
+        let ix = fx as i32; let iy = fy as i32; let iz = fz as i32;
+        let tx = q.x - fx; let ty = q.y - fy; let tz = q.z - fz;
+        let ux = tx * tx * (3.0 - 2.0 * tx);
+        let uy = ty * ty * (3.0 - 2.0 * ty);
+        let uz = tz * tz * (3.0 - 2.0 * tz);
+        let c00 = lerp_f32(hash3_val(ix, iy, iz), hash3_val(ix + 1, iy, iz), ux);
+        let c10 = lerp_f32(hash3_val(ix, iy + 1, iz), hash3_val(ix + 1, iy + 1, iz), ux);
+        let c01 = lerp_f32(hash3_val(ix, iy, iz + 1), hash3_val(ix + 1, iy, iz + 1), ux);
+        let c11 = lerp_f32(hash3_val(ix, iy + 1, iz + 1), hash3_val(ix + 1, iy + 1, iz + 1), ux);
+        lerp_f32(lerp_f32(c00, c10, uy), lerp_f32(c01, c11, uy), uz)
+    };
+    sample(p) * 0.65 + sample(p * 2.07 + Vec3::new(13.1, 7.3, 5.9)) * 0.35
+}
+
+#[inline]
+fn pt_vnoise2(x: f32, y: f32) -> f32 {
+    let fx = x.floor();
+    let fy = y.floor();
+    let ix = fx as i32;
+    let iy = fy as i32;
+    let tx = x - fx;
+    let ty = y - fy;
+    let ux = tx * tx * (3.0 - 2.0 * tx);
+    let uy = ty * ty * (3.0 - 2.0 * ty);
+    let c00 = hash3_val(ix, iy, 17);
+    let c10 = hash3_val(ix + 1, iy, 17);
+    let c01 = hash3_val(ix, iy + 1, 17);
+    let c11 = hash3_val(ix + 1, iy + 1, 17);
+    lerp_f32(lerp_f32(c00, c10, ux), lerp_f32(c01, c11, ux), uy)
+}
+
+#[inline]
+fn smoothstep01(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 pub(super) struct TraceParams<'a> {
     pub w: usize,
     pub h: usize,
     pub spp: u32,
+    pub cur_t: f32,
     pub eye: Vec3,
     pub fwd: Vec3,
     pub right: Vec3,
@@ -40,6 +92,7 @@ pub(super) struct TraceParams<'a> {
     pub lights: &'a [PtLight],
     pub fog: Option<PtFog>,
     pub env_params: &'a EnvParams,
+    pub post_fx: &'a PostFxDef,
 }
 
 /// Isotropic GGX Visible Normal Distribution Function (VNDF) importance sampling (Heitz 2018).
@@ -126,7 +179,7 @@ fn concentric_disk(u1: f32, u2: f32) -> (f32, f32) {
 }
 
 pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
-    let w = p.w; let h = p.h; let spp = p.spp;
+    let w = p.w; let h = p.h; let spp = p.spp; let cur_t = p.cur_t;
     let eye = p.eye; let fwd = p.fwd; let right = p.right; let up = p.up;
     let aspect = p.aspect; let tan_hf = p.tan_hf;
     let ortho = p.ortho; let ortho_half_h = p.ortho_half_h;
@@ -388,6 +441,190 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     continue;
                                 }
 
+                                // Procedural Sakuga / Ribbon / Energy VFX Shader (full parity with rasterizer Pass-2!)
+                                if mat.has_vfx_shader {
+                                    let (u0, v0) = if mat.uv_swap { (vv, uu) } else { (uu, vv) };
+                                    let su = u0 + mat.uv_scroll[0] * cur_t;
+                                    let sv = v0 + mat.uv_scroll[1] * cur_t;
+                                    let mut uv_mask = mat.opacity;
+                                    let mut streak_boost = 1.0f32;
+                                    let mut wisp_shift = 0.0f32;
+                                    let c0 = mat.clip_u[0];
+                                    let c1 = mat.clip_u[1];
+                                    let u_local = if c0 > 1e-4 || c1 < 0.9999 {
+                                        let span = (c1 - c0).max(1e-4);
+                                        let soft = (span * 0.14).clamp(0.025, 0.08);
+                                        if c0 > 1e-4 { uv_mask *= smoothstep01((u0 - c0) / soft); }
+                                        if c1 < 0.9999 { uv_mask *= smoothstep01((c1 - u0) / soft); }
+                                        ((u0 - c0) / span).clamp(0.0, 1.0)
+                                    } else { u0 };
+                                    if mat.fade_u[0] > 1e-4 { uv_mask *= smoothstep01(u_local / mat.fade_u[0]); }
+                                    if mat.fade_u[1] > 1e-4 { uv_mask *= smoothstep01((1.0 - u_local) / mat.fade_u[1]); }
+                                    if mat.fade_v[0] > 1e-4 { uv_mask *= smoothstep01(v0 / mat.fade_v[0]); }
+                                    if mat.fade_v[1] > 1e-4 { uv_mask *= smoothstep01((1.0 - v0) / mat.fade_v[1]); }
+                                    if mat.fade_r[0] > 1e-4 || mat.fade_r[1] > 1e-4 {
+                                        let rad_r = ((u0 - 0.5).hypot(v0 - 0.5) * 2.0).clamp(0.0, 1.5);
+                                        if mat.fade_r[0] > 1e-4 { uv_mask *= smoothstep01(rad_r / mat.fade_r[0]); }
+                                        if mat.fade_r[1] > 1e-4 { uv_mask *= smoothstep01((1.0 - rad_r) / mat.fade_r[1]); }
+                                    }
+                                    if mat.streaks[1] > 1e-4 && uv_mask > 0.003 {
+                                        let f = mat.streaks[0].max(1.0);
+                                        let amt = mat.streaks[1].clamp(0.0, 1.0);
+                                        let warp = (pt_vnoise2(su * 2.4 - cur_t * 1.3, sv * 3.1 + 1.7) - 0.5) * 0.32;
+                                        let v_w = sv + warp;
+                                        let n_fil1 = pt_vnoise2(su * 1.6 - cur_t * 1.9, v_w * f * 1.45);
+                                        let n_fil2 = pt_vnoise2(su * 3.4 - cur_t * 2.6 + 5.1, v_w * f * 2.9 + 2.3);
+                                        let ridge = (1.0 - (n_fil1 * 2.0 - 1.0).abs()).powf(1.8);
+                                        let spine = (1.0 - ((v0 - 0.68).abs() * 2.4).clamp(0.0, 1.0)).powf(1.5);
+                                        let band = (ridge * 0.58 + n_fil2 * 0.24 + spine * 0.36).clamp(0.0, 1.0);
+                                        uv_mask *= lerp_f32(1.0, band, amt);
+                                        streak_boost = 1.0 + band * amt * 0.55;
+                                        wisp_shift += (1.0 - band) * amt * 0.28;
+                                    }
+                                    if mat.alpha_noise[1] > 1e-4 && uv_mask > 0.003 {
+                                        let sc = mat.alpha_noise[0].max(0.5);
+                                        let amt = mat.alpha_noise[1].clamp(0.0, 1.0);
+                                        let n1 = pt_vnoise2(su * sc, sv * sc - cur_t * 1.1);
+                                        let n2 = pt_vnoise2(su * sc * 2.1 + 3.7, sv * sc * 2.1 - cur_t * 1.9);
+                                        let wisp = smoothstep01(((n1 * 0.65 + n2 * 0.35) - 0.18) / 0.68);
+                                        uv_mask *= lerp_f32(1.0, wisp, amt);
+                                        wisp_shift += (1.0 - wisp) * amt * 0.28;
+                                    }
+                                    if mat.erode[0] > 1e-4 && uv_mask > 0.003 {
+                                        let amp = mat.erode[0].clamp(0.0, 1.0);
+                                        let fq = mat.erode[1].max(1.0);
+                                        let te = cur_t;
+                                        let warp = (pt_vnoise2(su * fq * 0.45 - te * 1.6, sv * fq * 0.75 + 2.1) - 0.5) * 0.52;
+                                        let e1 = pt_vnoise2(su * fq * 0.65 - te * 2.4, (sv + warp) * fq * 1.35);
+                                        let e2 = pt_vnoise2(su * fq * 1.45 - te * 3.8 + 4.3, (sv - warp * 0.7) * fq * 2.6 + 1.9);
+                                        let e3 = pt_vnoise2(su * fq * 3.10 - te * 5.2 + 9.7, sv * fq * 4.4 - 3.1);
+                                        let fbm = e1 * 0.55 + e2 * 0.30 + e3 * 0.15;
+                                        let edge_d = (1.0 - uv_mask).clamp(0.0, 1.0);
+                                        uv_mask = (uv_mask - (1.0 - fbm) * amp * (0.35 + 0.90 * edge_d)).clamp(0.0, 1.0);
+                                        wisp_shift += (1.0 - fbm) * amp * 0.62;
+                                    }
+                                    if mat.alpha_cut[0] > 1e-4 && uv_mask > 0.003 {
+                                        uv_mask = smoothstep01((uv_mask - mat.alpha_cut[0].clamp(0.01, 0.95)) / mat.alpha_cut[1].clamp(0.005, 0.45));
+                                    }
+                                    let ndv_fx = n.dot(-rd).abs().clamp(0.0, 1.0);
+                                    let fres_rim = (1.0 - ndv_fx).powf(2.4);
+                                    if mat.fresnel_fade > 0.005 {
+                                        uv_mask *= ndv_fx.powf(mat.fresnel_fade);
+                                    }
+                                    if uv_mask > 0.004 {
+                                        let vc_f = [
+                                            tr.vc0[0] * w_b + tr.vc1[0] * u_b + tr.vc2[0] * v_b,
+                                            tr.vc0[1] * w_b + tr.vc1[1] * u_b + tr.vc2[1] * v_b,
+                                            tr.vc0[2] * w_b + tr.vc1[2] * u_b + tr.vc2[2] * v_b,
+                                        ];
+                                        let (rgb, tex_a) = if let Some(ref tm) = mat.tex {
+                                            let tap = bilinear_tap(tm.width, tm.height, su, sv);
+                                            let a_lin = srgb_to_lin(sample_tap_rgb(&tm.albedo, tap));
+                                            let e_lin = tm.emissive.as_ref().map(|eb| srgb_to_lin(sample_tap_rgb(eb, tap))).unwrap_or([0.0; 3]);
+                                            let em_k = mat.em_int.max(0.65);
+                                            let c = [
+                                                a_lin[0] * mat.base[0] + (e_lin[0] + a_lin[0] * mat.emissive[0]) * em_k,
+                                                a_lin[1] * mat.base[1] + (e_lin[1] + a_lin[1] * mat.emissive[1]) * em_k,
+                                                a_lin[2] * mat.base[2] + (e_lin[2] + a_lin[2] * mat.emissive[2]) * em_k,
+                                            ];
+                                            let ma = a_lin[0].max(a_lin[1]).max(a_lin[2]).max(e_lin[0].max(e_lin[1]).max(e_lin[2])).sqrt().clamp(0.0, 1.0);
+                                            (c, ma)
+                                        } else if mat.ramp_stops >= 2 {
+                                            let base_rt = match mat.ramp_mode {
+                                                1 => v0.clamp(0.0, 1.0),
+                                                2 => u0.clamp(0.0, 1.0),
+                                                3 => ((u0 - 0.5).hypot(v0 - 0.5) * 2.0).clamp(0.0, 1.0),
+                                                4 => fres_rim.clamp(0.0, 1.0),
+                                                _ => ((v0 - 0.5).abs() * 2.0).clamp(0.0, 1.0),
+                                            };
+                                            let rt = (base_rt + wisp_shift * 0.55).clamp(0.0, 1.0);
+                                            let rc = if mat.ramp_stops == 2 {
+                                                [
+                                                    lerp_f32(mat.ramp_cols[0][0], mat.ramp_cols[1][0], rt),
+                                                    lerp_f32(mat.ramp_cols[0][1], mat.ramp_cols[1][1], rt),
+                                                    lerp_f32(mat.ramp_cols[0][2], mat.ramp_cols[1][2], rt),
+                                                ]
+                                            } else if rt < 0.45 {
+                                                let k = rt / 0.45;
+                                                [
+                                                    lerp_f32(mat.ramp_cols[0][0], mat.ramp_cols[1][0], k),
+                                                    lerp_f32(mat.ramp_cols[0][1], mat.ramp_cols[1][1], k),
+                                                    lerp_f32(mat.ramp_cols[0][2], mat.ramp_cols[1][2], k),
+                                                ]
+                                            } else {
+                                                let k = (rt - 0.45) / 0.55;
+                                                [
+                                                    lerp_f32(mat.ramp_cols[1][0], mat.ramp_cols[2][0], k),
+                                                    lerp_f32(mat.ramp_cols[1][1], mat.ramp_cols[2][1], k),
+                                                    lerp_f32(mat.ramp_cols[1][2], mat.ramp_cols[2][2], k),
+                                                ]
+                                            };
+                                            let core_hot = (1.30 - 0.45 * rt) * (0.45 + mat.em_int * 1.65);
+                                            ([rc[0] * core_hot, rc[1] * core_hot, rc[2] * core_hot], 1.0)
+                                        } else {
+                                            let em_k = mat.em_int.max(0.0);
+                                            let f_boost = 1.0 + fres_rim * mat.fresnel;
+                                            ([
+                                                (mat.base[0] + mat.emissive[0] * em_k) * f_boost,
+                                                (mat.base[1] + mat.emissive[1] * em_k) * f_boost,
+                                                (mat.base[2] + mat.emissive[2] * em_k) * f_boost,
+                                            ], 1.0)
+                                        };
+                                        let a = (uv_mask * tex_a).clamp(0.0, 1.0);
+                                        for c in 0..3 {
+                                            let contrib = throughput[c] * rgb[c] * vc_f[c] * a * streak_boost;
+                                            rad[c] += contrib;
+                                            if bounce == 0 && mat.bloom > 0.005 {
+                                                em_acc[c] += contrib * mat.bloom * 0.65;
+                                            }
+                                        }
+                                        if !mat.vfx_add {
+                                            for c in 0..3 { throughput[c] *= 1.0 - a; }
+                                        }
+                                    }
+                                    ro = hp + rd * 0.0025;
+                                    continue;
+                                }
+
+                                // Procedural 3D Burning Dissolve (cutout + glowing ember edge band)
+                                if mat.dissolve[0] > 0.005 {
+                                    let d_amt = mat.dissolve[0].clamp(0.0, 1.0);
+                                    let d_freq = mat.dissolve[1].max(0.5);
+                                    let d_edge = mat.dissolve[2].clamp(0.01, 0.35);
+                                    let nval = fbm3_dissolve(hp * d_freq);
+                                    if nval < d_amt {
+                                        ro = hp + rd * 0.0025;
+                                        continue;
+                                    }
+                                    if nval < d_amt + d_edge {
+                                        let band = 1.0 - ((nval - d_amt) / d_edge).clamp(0.0, 1.0);
+                                        let g = band * band * mat.dissolve_int;
+                                        let er = mat.dissolve_lin[0] * g;
+                                        let eg = mat.dissolve_lin[1] * g;
+                                        let eb = mat.dissolve_lin[2] * g;
+                                        rad[0] += throughput[0] * er;
+                                        rad[1] += throughput[1] * eg;
+                                        rad[2] += throughput[2] * eb;
+                                        if bounce == 0 && mat.bloom > 0.005 {
+                                            em_acc[0] += er * mat.bloom;
+                                            em_acc[1] += eg * mat.bloom;
+                                            em_acc[2] += eb * mat.bloom;
+                                        }
+                                    }
+                                }
+
+                                // Volumetric Smoke / Cloud Wrapped Backlit Silver-Lining Boost
+                                if mat.volumetric > 0.01 {
+                                    let vk = mat.volumetric;
+                                    let view_d = -rd;
+                                    let ndv_v = n.dot(view_d).abs().clamp(0.0, 1.0);
+                                    let rim = (1.0 - ndv_v).powf(2.2) * vk * 0.45;
+                                    let back = (rd.dot(env_ref.sun_dir)).max(0.0).powf(3.2) * vk * 0.55;
+                                    for c in 0..3 {
+                                        rad[c] += throughput[c] * mat.base[c] * env_ref.sun_col[c] * (rim + back);
+                                    }
+                                }
+
                                 let mut rough = mat.rough;
                                 let mut px_em = [0.0f32; 3];
                                 let vc = [
@@ -477,7 +714,18 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     mat.base
                                 };
 
-                                // Vertex colors + layered normal/cavity masks
+                                // Procedural refractive water wave micro-normal perturbation
+                                if mat.is_water {
+                                    let t_w = cur_t * 1.4;
+                                    let w1 = (hp.x * 4.2 + hp.z * 2.8 + t_w).sin() * 0.065;
+                                    let w2 = (hp.z * 5.7 - hp.x * 3.1 - t_w * 1.3).cos() * 0.055;
+                                    let w3 = (pt_vnoise2(hp.x * 3.5 + t_w * 0.4, hp.z * 3.5 - t_w * 0.3) - 0.5) * 0.09;
+                                    let perturbed = (n + Vec3::new(w1 + w3, 0.0, w2 - w3)).norm();
+                                    if perturbed.dot(-rd) > 0.02 { n = perturbed; }
+                                }
+
+                                // Vertex colors + layered geometric curvature, cavity & top masks (full Raster <-> PT parity!)
+                                let curv = tr.curv[0] * w_b + tr.curv[1] * u_b + tr.curv[2] * v_b;
                                 let vc_lum = vc[0] * 0.299 + vc[1] * 0.587 + vc[2] * 0.114;
                                 albedo = [albedo[0] * vc[0], albedo[1] * vc[1], albedo[2] * vc[2]];
                                 if mat.top_amt > 0.005 {
@@ -492,7 +740,10 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     }
                                 }
                                 if mat.cav_amt > 0.005 {
-                                    let cd = (1.0 - vc_lum).clamp(0.0, 1.0).max((0.28 - (albedo[0] + albedo[1] + albedo[2]) * 0.333).max(0.0) * 2.5);
+                                    let geom_cav = smoothstep(0.05, 0.48, -curv);
+                                    let cd = (1.0 - vc_lum).clamp(0.0, 1.0)
+                                        .max(geom_cav)
+                                        .max((0.28 - (albedo[0] + albedo[1] + albedo[2]) * 0.333).max(0.0) * 2.5);
                                     let cm = (cd * mat.cav_amt * 1.6).clamp(0.0, 0.9);
                                     if cm > 0.005 {
                                         albedo = [
@@ -501,6 +752,17 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                             lerp_f32(albedo[2], mat.cav_lin[2], cm),
                                         ];
                                         rough = lerp_f32(rough, 0.92, cm * 0.6);
+                                    }
+                                }
+                                if mat.edge_amt > 0.005 {
+                                    let em = (smoothstep(0.07, 0.52, curv) * mat.edge_amt).clamp(0.0, 0.92);
+                                    if em > 0.005 {
+                                        albedo = [
+                                            lerp_f32(albedo[0], mat.edge_lin[0], em),
+                                            lerp_f32(albedo[1], mat.edge_lin[1], em),
+                                            lerp_f32(albedo[2], mat.edge_lin[2], em),
+                                        ];
+                                        rough = lerp_f32(rough, (rough * 0.55).max(0.08), em * 0.55);
                                     }
                                 }
 
@@ -842,11 +1104,44 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
         }
     }
 
+    // Merge emissive bloom into HDR buffer, then apply Blender-grade Compositor Post-FX before tonemapping
+    if has_bloom {
+        let bright_ref = &bright;
+        let b_rows = (h + threads - 1) / threads;
+        parallel_for_chunks_mut(&mut hdr, b_rows * w, |bi, chunk| {
+            let start_y = bi * b_rows;
+            let band_h = chunk.len() / w;
+            let inv_h = 1.0 / h as f32;
+            let inv_w = 1.0 / w as f32;
+            for ly in 0..band_h {
+                let y = start_y + ly;
+                let fy = (y as f32 * inv_h) * (bh - 1) as f32;
+                let y0 = fy.floor() as usize;
+                let y1 = (y0 + 1).min(bh - 1);
+                let ty = fy - y0 as f32;
+                let lrow = ly * w;
+                for x in 0..w {
+                    let fx = (x as f32 * inv_w) * (bw - 1) as f32;
+                    let x0 = fx.floor() as usize;
+                    let x1 = (x0 + 1).min(bw - 1);
+                    let tx = fx - x0 as f32;
+                    let c00 = bright_ref[y0 * bw + x0]; let c10 = bright_ref[y0 * bw + x1];
+                    let c01 = bright_ref[y1 * bw + x0]; let c11 = bright_ref[y1 * bw + x1];
+                    chunk[lrow + x][0] += lerp_f32(lerp_f32(c00[0], c10[0], tx), lerp_f32(c01[0], c11[0], tx), ty) * 0.75;
+                    chunk[lrow + x][1] += lerp_f32(lerp_f32(c00[1], c10[1], tx), lerp_f32(c01[1], c11[1], tx), ty) * 0.75;
+                    chunk[lrow + x][2] += lerp_f32(lerp_f32(c00[2], c10[2], tx), lerp_f32(c01[2], c11[2], tx), ty) * 0.75;
+                }
+            }
+        });
+    }
+    if !alpha_mode {
+        apply_cinematic_post_fx(&mut hdr, &em_buf, w, h, p.post_fx);
+    }
+
     // Parallel ACES + sRGB LUT resolve
     let lut = srgb_lut();
     let hdr_ref = &hdr;
     let alpha_ref = &alpha_buf;
-    let bright_ref = &bright;
     let mut fb = vec![0u8; w * h * 4];
     let rows_per = (h + threads - 1) / threads;
     parallel_for_chunks_mut(&mut fb, rows_per * w * 4, |bi, chunk| {
@@ -858,29 +1153,11 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
             let y = start_y + ly;
             let ny = y as f32 * inv_h * 2.0 - 1.0;
             let ny2 = ny * ny;
-            let (y0, y1, ty) = if has_bloom {
-                let fy = (y as f32 * inv_h) * (bh - 1) as f32;
-                let y0 = fy.floor() as usize;
-                (y0, (y0 + 1).min(bh - 1), fy - y0 as f32)
-            } else { (0, 0, 0.0) };
             for x in 0..w {
                 let nx = x as f32 * inv_w * 2.0 - 1.0;
                 let vig = 1.0 - (nx * nx + ny2) * 0.05;
                 let p = hdr_ref[y * w + x];
-                let (r, g, b) = if has_bloom {
-                    let fx = (x as f32 * inv_w) * (bw - 1) as f32;
-                    let x0 = fx.floor() as usize;
-                    let x1 = (x0 + 1).min(bw - 1);
-                    let tx = fx - x0 as f32;
-                    let c00 = bright_ref[y0 * bw + x0]; let c10 = bright_ref[y0 * bw + x1];
-                    let c01 = bright_ref[y1 * bw + x0]; let c11 = bright_ref[y1 * bw + x1];
-                    let br = lerp_f32(lerp_f32(c00[0], c10[0], tx), lerp_f32(c01[0], c11[0], tx), ty);
-                    let bg = lerp_f32(lerp_f32(c00[1], c10[1], tx), lerp_f32(c01[1], c11[1], tx), ty);
-                    let bb = lerp_f32(lerp_f32(c00[2], c10[2], tx), lerp_f32(c01[2], c11[2], tx), ty);
-                    ((p[0] + br * 0.75) * vig, (p[1] + bg * 0.75) * vig, (p[2] + bb * 0.75) * vig)
-                } else {
-                    (p[0] * vig, p[1] * vig, p[2] * vig)
-                };
+                let (r, g, b) = (p[0] * vig, p[1] * vig, p[2] * vig);
                 let p4 = (ly * w + x) * 4;
                 let tm = tonemap_rgb([r, g, b], tonemap);
                 if alpha_mode {

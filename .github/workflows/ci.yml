@@ -93,6 +93,9 @@ jobs:
           "$BIN" batch ci_starter/meshforge.json
           "$BIN" render -i ci_starter/scene.mforge --var accent=#22c55e -o ci_starter/out/green.png --res 320
           "$BIN" ui-dsl -i examples/responsive_hud.uidsl --var accent=#f43f5e -o ci_starter/out/hud.png --audit --strict
+          "$BIN" sfx-spec > /dev/null
+          "$BIN" sfx slash -o ci_starter/out/slash.wav --variations 2 --autofix --audit --strict --spectrogram ci_starter/out/slash.png
+          "$BIN" sfx-audit ci_starter/out/slash_01.wav --strict
           "$BIN" vfx fireball -o fb.png --cols 2 --rows 2 --res 64
           "$BIN" export-game godot --preset hero_rig -o g.zip
           "$BIN" export-game unreal --preset hero_rig -o u.zip

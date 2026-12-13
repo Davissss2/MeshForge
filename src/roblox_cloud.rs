@@ -415,7 +415,9 @@ pub fn upload_file_to_roblox(cfg: &RobloxCloudConfig, path: &Path, display_name:
         "jpg" | "jpeg" => ("Image", "image/jpeg"),
         "glb" => ("Model", "model/gltf-binary"),
         "fbx" => ("Model", "model/fbx"),
-        _ => return Err(format!("Unsupported Roblox upload extension '.{}' (use .png, .jpg, .glb, .fbx)", ext)),
+        "ogg" => ("Audio", "audio/ogg"),
+        "mp3" => ("Audio", "audio/mpeg"),
+        _ => return Err(format!("Unsupported Roblox upload extension '.{}' (use .png, .jpg, .glb, .fbx, .ogg, .mp3)", ext)),
     };
     upload_asset_bytes(cfg, display_name.unwrap_or(stem), asset_type, fname, mime, &bytes)
 }

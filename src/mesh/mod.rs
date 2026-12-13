@@ -2,9 +2,12 @@ mod anime_geo;
 mod bevel;
 pub mod bvh_bake;
 pub mod cad_prims;
+pub mod cloth_pbd;
 pub mod csg_f64;
 pub mod curved_prims;
+pub mod fracture;
 mod generators_aaa;
+pub mod glb_import;
 pub mod hard_surface;
 pub mod invariants;
 mod io;
@@ -15,6 +18,7 @@ pub mod organic_coat;
 mod organic_sheets;
 pub mod poly_ops;
 mod primitives;
+pub mod retopo;
 mod roblox_vfx_geo;
 mod shapes;
 mod sweep;
@@ -35,6 +39,9 @@ mod voxel_io;
 pub use bevel::{bevel_mesh_edges_selected, csg_boolean_remesh};
 #[allow(unused_imports)]
 pub use csg_f64::{csg_boolean_batch_f64, csg_boolean_checked, csg_boolean_f64};
+pub use fracture::{quad_smooth_mesh, voronoi_fracture};
+pub use retopo::quad_retopo_mesh;
+pub use glb_import::import_glb_scene;
 #[allow(unused_imports)]
 pub use invariants::{
     compute_invariants, compute_mesh_section, probe_wall_thickness, select_bevel_edges,

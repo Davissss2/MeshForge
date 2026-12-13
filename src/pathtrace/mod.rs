@@ -80,6 +80,7 @@ pub(super) struct PtFog {
     pub(super) height: f32,
 }
 
+#[derive(Clone)]
 pub(super) struct PtMat {
     pub(super) base: [f32; 3],
     pub(super) emissive: [f32; 3],
@@ -100,11 +101,35 @@ pub(super) struct PtMat {
     pub(super) top_amt: f32,
     pub(super) cav_lin: [f32; 3],
     pub(super) cav_amt: f32,
+    pub(super) edge_lin: [f32; 3],
+    pub(super) edge_amt: f32,
     pub(super) em_mask: u8,
     pub(super) em_thresh: f32,
     pub(super) tex: Option<Arc<TextureMaps>>,
     pub(super) vfx: Option<Arc<VfxFrame>>,
     pub(super) vfx_add: bool,
+    pub(super) is_water: bool,
+    pub(super) has_vfx_shader: bool,
+    pub(super) opacity: f32,
+    pub(super) fresnel: f32,
+    pub(super) fresnel_fade: f32,
+    pub(super) fade_u: [f32; 2],
+    pub(super) fade_v: [f32; 2],
+    pub(super) fade_r: [f32; 2],
+    pub(super) clip_u: [f32; 2],
+    pub(super) streaks: [f32; 2],
+    pub(super) alpha_noise: [f32; 2],
+    pub(super) erode: [f32; 2],
+    pub(super) alpha_cut: [f32; 2],
+    pub(super) uv_scroll: [f32; 2],
+    pub(super) uv_swap: bool,
+    pub(super) ramp_cols: [[f32; 3]; 3],
+    pub(super) ramp_stops: u8,
+    pub(super) ramp_mode: u8,
+    pub(super) volumetric: f32,
+    pub(super) dissolve: [f32; 3],
+    pub(super) dissolve_lin: [f32; 3],
+    pub(super) dissolve_int: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -362,7 +387,7 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             .as_ref()
             .and_then(|vid| engine.state.vfx_stacks.get(vid))
             .map(|stack| evaluate_vfx_frame_cached(stack, cur_t, 256));
-        let (anim_col, anim_em_int, _anim_op) = engine.resolved_material_at(mat, cur_t);
+        let (anim_col, anim_em_int, anim_op) = engine.resolved_material_at(mat, cur_t);
         let base_col = anim_col.unwrap_or_else(|| hex_to_rgb_f32(&mat.color));
         let em_mask = match mat.em_mask.as_deref() {
             Some("high") | Some("bright") => 1,
@@ -370,19 +395,51 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             Some("edge") | Some("rim") => 3,
             _ => 0,
         };
+        let is_water = mat.blend == "water";
+        let anim_clip_u = engine.resolved_clip_u_at(None, mat, cur_t);
+        let has_uv_fx = mat.fade_u[0] > 1e-4
+            || mat.fade_u[1] > 1e-4
+            || mat.fade_v[0] > 1e-4
+            || mat.fade_v[1] > 1e-4
+            || mat.fade_r[0] > 1e-4
+            || mat.fade_r[1] > 1e-4
+            || mat.streaks[1] > 1e-4
+            || mat.alpha_noise[1] > 1e-4
+            || mat.erode[0] > 1e-4
+            || mat.alpha_cut[0] > 1e-4
+            || anim_clip_u[0] > 1e-4
+            || anim_clip_u[1] < 0.9999
+            || mat.vfx_ramp.len() >= 2;
+        let has_vfx_shader = !is_water
+            && vfx_frame.is_none()
+            && mat.volumetric <= 0.01
+            && mat.transmission <= 0.05
+            && (mat.blend == "add" || mat.blend == "alpha" || has_uv_fx || anim_op < 0.99);
+        let mut ramp_cols = [[0.0f32; 3]; 3];
+        let ramp_stops = mat.vfx_ramp.len().min(3) as u8;
+        for (ri, hex) in mat.vfx_ramp.iter().take(3).enumerate() {
+            ramp_cols[ri] = srgb_to_lin(hex_to_rgb_f32(hex));
+        }
+        let ramp_mode = match mat.ramp_mode.as_str() {
+            "v" | "across" | "width" => 1,
+            "u" | "along" | "length" => 2,
+            "radial" | "ring" | "disc" => 3,
+            "fresnel" | "rim" => 4,
+            _ => 0,
+        };
         mats.push(PtMat {
             base: srgb_to_lin(base_col),
             emissive: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
             em_int: anim_em_int,
             bloom: mat.bloom.clamp(0.0, 3.0),
-            rough: mat.roughness.clamp(0.008, 1.0),
-            metal: mat.metallic.clamp(0.0, 1.0),
-            clearcoat: mat.clearcoat.clamp(0.0, 1.0),
+            rough: if is_water { mat.roughness.clamp(0.015, 0.25) } else { mat.roughness.clamp(0.008, 1.0) },
+            metal: if is_water { 0.0 } else { mat.metallic.clamp(0.0, 1.0) },
+            clearcoat: if is_water { 0.85 } else { mat.clearcoat.clamp(0.0, 1.0) },
             sheen: mat.sheen.clamp(0.0, 1.0),
             iridescence: mat.iridescence.clamp(0.0, 1.0),
             sss: mat.sss.clamp(0.0, 1.0),
-            transmission: mat.transmission.clamp(0.0, 1.0),
-            ior: mat.ior.clamp(1.0, 2.6),
+            transmission: if is_water { 0.86 } else { mat.transmission.clamp(0.0, 1.0) },
+            ior: if is_water { 1.333 } else { mat.ior.clamp(1.0, 2.6) },
             bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
             uv_scale: mat.uv_scale,
             triplanar: mat.triplanar,
@@ -390,11 +447,37 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             top_amt: if mat.top_color.is_some() { mat.top_amount.clamp(0.0, 1.0) } else { 0.0 },
             cav_lin: mat.cavity_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
             cav_amt: if mat.cavity_color.is_some() { mat.cavity_amount.clamp(0.0, 1.0) } else { 0.0 },
+            edge_lin: mat.edge_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
+            edge_amt: if mat.edge_color.is_some() { mat.edge_amount.clamp(0.0, 1.0) } else { 0.0 },
             em_mask,
             em_thresh: mat.em_thresh.clamp(0.05, 0.98),
             tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
             vfx_add: mat.blend != "alpha",
             vfx: vfx_frame,
+            is_water,
+            has_vfx_shader,
+            opacity: anim_op.clamp(0.0, 1.0),
+            fresnel: mat.fresnel.clamp(0.0, 5.0),
+            fresnel_fade: mat.fresnel_fade.clamp(0.0, 6.0),
+            fade_u: mat.fade_u,
+            fade_v: mat.fade_v,
+            fade_r: mat.fade_r,
+            clip_u: anim_clip_u,
+            streaks: mat.streaks,
+            alpha_noise: mat.alpha_noise,
+            erode: mat.erode,
+            alpha_cut: mat.alpha_cut,
+            uv_scroll: mat.uv_scroll,
+            uv_swap: mat.uv_swap,
+            ramp_cols,
+            ramp_stops,
+            ramp_mode,
+            volumetric: mat.volumetric.clamp(0.0, 1.0),
+            dissolve: mat.dissolve,
+            dissolve_lin: srgb_to_lin(hex_to_rgb_f32(
+                mat.dissolve_color.as_deref().unwrap_or(if mat.emissive_intensity > 0.01 { &mat.emissive } else { "#ffaa33" }),
+            )),
+            dissolve_int: if mat.dissolve_intensity > 0.01 { mat.dissolve_intensity } else { 3.2 },
         });
     }
     let def_idx = *mat_map.get("default").unwrap_or(&0);
@@ -403,8 +486,13 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             base: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
             emissive: [0.0; 3], em_int: 0.0, bloom: 1.0, rough: 0.55, metal: 0.1,
             clearcoat: 0.0, sheen: 0.0, iridescence: 0.0, sss: 0.0, transmission: 0.0, ior: 1.5, bump_scale: 0.0, uv_scale: [1.0, 1.0],
-            triplanar: false, top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0,
+            triplanar: false, top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0, edge_lin: [0.0; 3], edge_amt: 0.0,
             em_mask: 0, em_thresh: 0.55, tex: None, vfx: None, vfx_add: true,
+            is_water: false, has_vfx_shader: false, opacity: 1.0, fresnel: 0.0, fresnel_fade: 0.0,
+            fade_u: [0.0; 2], fade_v: [0.0; 2], fade_r: [0.0; 2], clip_u: [0.0, 1.0],
+            streaks: [0.0; 2], alpha_noise: [0.0; 2], erode: [0.0; 2], alpha_cut: [0.0; 2],
+            uv_scroll: [0.0; 2], uv_swap: false, ramp_cols: [[0.0; 3]; 3], ramp_stops: 0, ramp_mode: 0,
+            volumetric: 0.0, dissolve: [0.0; 3], dissolve_lin: [1.0, 0.5, 0.1], dissolve_int: 3.2,
         });
     }
 
@@ -422,7 +510,17 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
         if mesh_arc.indices.len() < 3 {
             continue;
         }
-        let mat_idx = *mat_map.get(&obj.material).unwrap_or(&def_idx);
+        let mut mat_idx = *mat_map.get(&obj.material).unwrap_or(&def_idx);
+        if let Some(src_mat) = engine.state.materials.get(&obj.material) {
+            if let Some(ref rec) = src_mat.texture {
+                if crate::textures::texture_needs_mesh_geo(rec) {
+                    let mut geo_mat = mats[mat_idx].clone();
+                    geo_mat.tex = Some(crate::textures::generate_texture_maps_for_mesh(rec, &mesh_arc, &wm, min_tex_res));
+                    mat_idx = mats.len();
+                    mats.push(geo_mat);
+                }
+            }
+        }
         let det3 = wm.m[0] * (wm.m[5] * wm.m[10] - wm.m[6] * wm.m[9])
             - wm.m[4] * (wm.m[1] * wm.m[10] - wm.m[2] * wm.m[9])
             + wm.m[8] * (wm.m[1] * wm.m[6] - wm.m[2] * wm.m[5]);
@@ -503,6 +601,7 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
                 .collect();
             let has_vc = mesh_arc.colors.len() == v_len;
             let has_uv = mesh_arc.uvs.len() == v_len;
+            let w_curv = crate::render::compute_vertex_curvature(&wpos, &wnrm, &mesh_arc.indices);
             let mut btris = Vec::with_capacity(mesh_arc.indices.len() / 3);
             let mut shades = Vec::with_capacity(mesh_arc.indices.len() / 3);
             for t in mesh_arc.indices.chunks_exact(3) {
@@ -550,6 +649,11 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
                     vc0,
                     vc1,
                     vc2,
+                    curv: [
+                        w_curv.get(i0).copied().unwrap_or(0.0),
+                        w_curv.get(i1).copied().unwrap_or(0.0),
+                        w_curv.get(i2).copied().unwrap_or(0.0),
+                    ],
                 });
                 btris.push(BuildTri {
                     geom: TriGeom { p0, e1, e2 },
@@ -608,8 +712,13 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
         mats.push(PtMat {
             base: [0.0; 3], emissive: [1.0; 3], em_int: 2.2, bloom: 1.5, rough: 1.0, metal: 0.0,
             clearcoat: 0.0, sheen: 0.0, iridescence: 0.0, sss: 0.0, transmission: 0.0, ior: 1.0, bump_scale: 0.0, uv_scale: [1.0, 1.0],
-            triplanar: false, top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0,
+            triplanar: false, top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0, edge_lin: [0.0; 3], edge_amt: 0.0,
             em_mask: 0, em_thresh: 0.55, tex: None, vfx: None, vfx_add: true,
+            is_water: false, has_vfx_shader: false, opacity: 1.0, fresnel: 0.0, fresnel_fade: 0.0,
+            fade_u: [0.0; 2], fade_v: [0.0; 2], fade_r: [0.0; 2], clip_u: [0.0, 1.0],
+            streaks: [0.0; 2], alpha_noise: [0.0; 2], erode: [0.0; 2], alpha_cut: [0.0; 2],
+            uv_scroll: [0.0; 2], uv_swap: false, ramp_cols: [[0.0; 3]; 3], ramp_stops: 0, ramp_mode: 0,
+            volumetric: 0.0, dissolve: [0.0; 3], dissolve_lin: [1.0, 0.5, 0.1], dissolve_int: 3.2,
         });
         let mut p_btris = Vec::new();
         let mut p_shades = Vec::new();
@@ -631,7 +740,7 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
                     p_shades.push(BlasTriShade {
                         n0: n, n1: n, n2: n, t_obj: right,
                         uv0: [0.0, 0.0], uv1: [1.0, 0.0], uv2: [1.0, 1.0],
-                        vc0: c, vc1: c, vc2: c,
+                        vc0: c, vc1: c, vc2: c, curv: [0.0; 3],
                     });
                     p_btris.push(BuildTri {
                         geom: TriGeom { p0: a, e1: b - a, e2: d - a },
@@ -660,7 +769,10 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
     }
 
     let tlas = Tlas::build(instances);
-    let mat_transparent: Vec<bool> = mats.iter().map(|m| m.vfx.is_some() || m.transmission > 0.35).collect();
+    let mat_transparent: Vec<bool> = mats
+        .iter()
+        .map(|m| m.vfx.is_some() || m.has_vfx_shader || m.is_water || m.transmission > 0.35 || m.dissolve[0] > 0.005)
+        .collect();
     let scenter = if tlas.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
     let srad = if tlas.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
     let floor_y = if tlas.is_empty() { 0.0 } else { bmin.y.min(0.0) };
@@ -708,12 +820,17 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
     };
 
     let scene_has_emissive = mats.iter().any(|m| {
-        m.em_int > 0.01 || m.vfx.is_some() || m.tex.as_ref().map(|t| t.emissive.is_some()).unwrap_or(false)
+        m.em_int > 0.01
+            || m.dissolve[0] > 0.005
+            || m.vfx.is_some()
+            || (m.has_vfx_shader && (m.ramp_stops >= 2 || m.em_int > 0.01))
+            || m.tex.as_ref().map(|t| t.emissive.is_some()).unwrap_or(false)
     });
 
     trace_and_resolve(&TraceParams {
-        w, h, spp, eye, fwd, right, up, aspect, tan_hf, ortho, ortho_half_h,
+        w, h, spp, cur_t, eye, fwd, right, up, aspect, tan_hf, ortho, ortho_half_h,
         dof_aperture, focus_dist, floor_y, floor_max_r2, scenter, srad, show_floor, scene_has_emissive, alpha,
         tonemap, tlas: &tlas, mats: &mats, mat_transparent: &mat_transparent, lights: &lights, fog, env_params: &env_params,
+        post_fx: &engine.state.post,
     })
 }

@@ -260,6 +260,35 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                 super::ensure_outward_winding(mesh);
                 mesh.compute_smooth_normals();
             }
+            "quad_smooth" | "qsmooth" | "taubin" => {
+                let iters = arg_f(0, 4.0).round() as usize;
+                let crease = arg_f(1, 38.0);
+                super::quad_smooth_mesh(mesh, iters, crease);
+            }
+            "retopo" | "quad_retopo" => {
+                let mut target_tris = 0usize;
+                let mut loops = true;
+                let mut crease = 38.0f32;
+                let mut smooth = 3usize;
+                for (ai, raw) in args.iter().enumerate() {
+                    if let Some((k, v)) = raw.split_once('=') {
+                        match k.trim().to_ascii_lowercase().as_str() {
+                            "target" | "tris" | "budget" => target_tris = v.trim().parse().unwrap_or(0),
+                            "loops" | "subdiv" => loops = v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"),
+                            "crease" => crease = v.trim().parse().unwrap_or(38.0),
+                            "smooth" | "iters" => smooth = v.trim().parse().unwrap_or(3),
+                            _ => {}
+                        }
+                    } else if ai == 0 {
+                        target_tris = raw.parse().unwrap_or(0);
+                    } else if ai == 1 {
+                        loops = *raw != "0" && !raw.eq_ignore_ascii_case("false");
+                    } else if ai == 2 {
+                        crease = raw.parse().unwrap_or(38.0);
+                    }
+                }
+                super::quad_retopo_mesh(mesh, target_tris, loops, crease, smooth);
+            }
             "twist" => {
                 let deg = arg_f(0, 90.0);
                 let axis = args.get(1).copied().unwrap_or("y").to_ascii_lowercase();
