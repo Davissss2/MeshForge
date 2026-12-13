@@ -314,7 +314,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         single.state.materials.insert(m.id.clone(), m.clone());
                     }
                     let fbx_bytes = export_fbx_binary(&single, &FbxExportOptions {
-                        merge_meshes: true, roblox_axes: true, model_name: o.id.clone(), include_rigs: false,
+                        merge_meshes: true, merge_by_material: false, roblox_axes: true, model_name: o.id.clone(), include_rigs: false,
                     });
                     let fbx_path = out_dir.join(format!("{}_{}.fbx", sname, o.id));
                     let fbx_str = fbx_path.to_string_lossy().to_string();
@@ -481,8 +481,11 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let attach = args.get("attach").and_then(|v| v.as_str()).unwrap_or("");
             let scale = args.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
             let polaris = args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some());
+            let out_dir_arg = args.get("out_dir").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             let default_luau = if let Some(pr) = polaris_root {
                 std::path::Path::new(pr).join("src/Shared/Models").join(format!("{}.luau", name)).to_string_lossy().to_string()
+            } else if let Some(od) = out_dir_arg {
+                std::path::Path::new(od).join(format!("{}.luau", name)).to_string_lossy().to_string()
             } else {
                 "roblox_model_import.luau".to_string()
             };
@@ -490,11 +493,39 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let legacy = args.get("legacy_editable_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
             let upload_mesh = args.get("upload_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
             let upload_tex = args.get("upload_textures").and_then(|v| v.as_bool()).unwrap_or(false);
-            let merge_meshes = args.get("merge_meshes").and_then(|v| v.as_bool()).unwrap_or(true);
+            let bake_atlas = args.get("bake_atlas").and_then(|v| v.as_bool()).unwrap_or(false);
+            let merge_by_material = args.get("merge_by_material").and_then(|v| v.as_bool()).unwrap_or(false) && !bake_atlas;
+            let merge_meshes = if bake_atlas {
+                true
+            } else if merge_by_material {
+                false
+            } else {
+                args.get("merge_meshes").and_then(|v| v.as_bool()).unwrap_or(true)
+            };
+            let atlas_res = args.get("atlas_res").and_then(|v| v.as_u64()).unwrap_or(1024).clamp(256, 2048) as u32;
+            let ground_seat = args.get("ground_seat").and_then(|v| v.as_bool()).unwrap_or(true);
             let roblox_axes = args.get("roblox_axes").and_then(|v| v.as_bool()).unwrap_or(true);
-            let default_glb = std::path::Path::new(out_luau).with_extension("glb").to_string_lossy().to_string();
+
+            let asset_dir = if let Some(od) = out_dir_arg {
+                std::path::PathBuf::from(od)
+            } else {
+                std::path::Path::new(out_luau)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| std::path::PathBuf::from("."))
+            };
+            let default_glb = if out_dir_arg.is_some() {
+                asset_dir.join(format!("{}.glb", name)).to_string_lossy().to_string()
+            } else {
+                std::path::Path::new(out_luau).with_extension("glb").to_string_lossy().to_string()
+            };
             let out_glb = args.get("out_glb").and_then(|v| v.as_str()).unwrap_or(&default_glb);
-            let default_fbx = std::path::Path::new(out_luau).with_extension("fbx").to_string_lossy().to_string();
+            let default_fbx = if out_dir_arg.is_some() {
+                asset_dir.join(format!("{}.fbx", name)).to_string_lossy().to_string()
+            } else {
+                std::path::Path::new(out_luau).with_extension("fbx").to_string_lossy().to_string()
+            };
             let out_fbx = args.get("out_fbx").and_then(|v| v.as_str()).unwrap_or(&default_fbx);
 
             if legacy {
@@ -513,29 +544,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 };
             }
 
-            // Always export clean Roblox-validated GLB + Binary FBX 7.4 (Transform Apply + -Z forward + optional 1-MeshPart merge)
-            let glb_bytes = crate::export::export_glb_ex(
-                engine,
-                &crate::export::GlbExportOptions {
-                    target_engine: "roblox".into(),
-                    lod_ratio: 1.0,
-                    max_tris: 18000,
-                    embed_textures: true,
-                },
-            );
-            if let Err(e) = write_file_auto(out_glb, &glb_bytes) {
-                return tool_err(format!("Write GLB error {}: {}", out_glb, e));
-            }
-            let fbx_bytes = export_fbx_binary(engine, &FbxExportOptions {
-                merge_meshes,
-                roblox_axes,
-                model_name: name.to_string(),
-                include_rigs: !merge_meshes && !engine.state.rigs.is_empty(),
-            });
-            if let Err(e) = write_file_auto(out_fbx, &fbx_bytes) {
-                return tool_err(format!("Write FBX error {}: {}", out_fbx, e));
-            }
-            let mut extra = format!(" + Binary FBX 7.4 {} ({} B, merge_meshes={})", out_fbx, fbx_bytes.len(), merge_meshes);
+            let explicit_alpha = args.get("alpha_mode").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             let mut pbr = crate::game_export::PbrAssetIds {
                 mesh_id: args.get("mesh_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 color_map: args.get("color_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
@@ -543,27 +552,240 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 roughness_map: args.get("roughness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 metalness_map: args.get("metalness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 fbx_path: out_fbx.to_string(),
-                alpha_mode: args.get("alpha_mode").and_then(|v| v.as_str()).unwrap_or("Overlay").to_string(),
+                alpha_mode: explicit_alpha.unwrap_or("Overlay").to_string(),
+                material_pbr: Vec::new(),
+                ground_seat,
             };
-            let pbr_prefix = args.get("pbr_prefix").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
-            if upload_mesh || upload_tex {
-                let cfg = match load_cloud_cfg(args) {
-                    Ok(c) => c,
+
+            let mut extra = String::new();
+            let mut m_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            let cfg_opt = if upload_mesh || upload_tex {
+                match load_cloud_cfg(args) {
+                    Ok(c) => Some(c),
                     Err(e) => return tool_err(e),
+                }
+            } else {
+                None
+            };
+
+            let (glb_bytes, fbx_bytes) = if bake_atlas {
+                let baked = match crate::mesh::bake_scene_pbr_atlas(engine, atlas_res) {
+                    Ok(b) => b,
+                    Err(e) => return tool_err(format!("bake_atlas error: {}", e)),
                 };
+                if explicit_alpha.is_none() && baked.has_alpha {
+                    pbr.alpha_mode = "Transparency".into();
+                }
+                let col_path = asset_dir.join(format!("{}_Atlas_Color.png", name)).to_string_lossy().to_string();
+                let nrm_path = asset_dir.join(format!("{}_Atlas_Normal.png", name)).to_string_lossy().to_string();
+                let rgh_path = asset_dir.join(format!("{}_Atlas_Roughness.png", name)).to_string_lossy().to_string();
+                let met_path = asset_dir.join(format!("{}_Atlas_Metalness.png", name)).to_string_lossy().to_string();
+                let _ = write_file_auto(&col_path, &baked.color_png);
+                let _ = write_file_auto(&nrm_path, &baked.normal_png);
+                let _ = write_file_auto(&rgh_path, &baked.roughness_png);
+                let _ = write_file_auto(&met_path, &baked.metalness_png);
+
+                let manifest_path = asset_dir.join(format!("{}_materials.json", name)).to_string_lossy().to_string();
+                let tiles_json: Vec<Value> = baked.tiles.iter().map(|t| json!({
+                    "material": t.material,
+                    "uv_rect": [t.u0, t.v0, t.u1, t.v1],
+                    "triangles": t.tri_count,
+                    "has_alpha": t.has_alpha
+                })).collect();
+                let manifest = json!({
+                    "mode": "bake_atlas",
+                    "model": name,
+                    "atlas_res": atlas_res,
+                    "alpha_mode": pbr.alpha_mode,
+                    "color_map": col_path,
+                    "normal_map": nrm_path,
+                    "roughness_map": rgh_path,
+                    "metalness_map": met_path,
+                    "tiles": tiles_json
+                });
+                let _ = write_file_auto(&manifest_path, &serde_json::to_string_pretty(&manifest).unwrap_or_default());
+
+                if upload_tex {
+                    if let Some(ref cfg) = cfg_opt {
+                        if pbr.color_map.is_empty() {
+                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Atlas_Color", name), "Image", "atlas_color.png", "image/png", &baked.color_png) { pbr.color_map = r.rbx_url; }
+                        }
+                        if pbr.normal_map.is_empty() {
+                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Atlas_Normal", name), "Image", "atlas_normal.png", "image/png", &baked.normal_png) { pbr.normal_map = r.rbx_url; }
+                        }
+                        if pbr.roughness_map.is_empty() {
+                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Atlas_Rough", name), "Image", "atlas_rough.png", "image/png", &baked.roughness_png) { pbr.roughness_map = r.rbx_url; }
+                        }
+                        if pbr.metalness_map.is_empty() {
+                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Atlas_Metal", name), "Image", "atlas_metal.png", "image/png", &baked.metalness_png) { pbr.metalness_map = r.rbx_url; }
+                        }
+                    }
+                }
+
+                let mut tmp = SceneEngine::empty();
+                tmp.state.units = engine.state.units.clone();
+                let ckey = tmp.register_custom_mesh(baked.mesh);
+                let mut mat_atlas = crate::scene::MaterialDef::default_mat("atlas");
+                mat_atlas.color = "#ffffff".into();
+                mat_atlas.roughness = 0.85;
+                if baked.has_alpha { mat_atlas.blend = "alpha".into(); }
+                tmp.state.materials.insert("atlas".into(), mat_atlas);
+                tmp.state.objects.push(crate::scene::SceneObject {
+                    id: name.to_string(),
+                    kind: "custom".into(),
+                    params: vec![ckey],
+                    pos: [0.0; 3],
+                    rot: [0.0; 3],
+                    scale: [1.0; 3],
+                    material: "atlas".into(),
+                    parent: None,
+                    mods: Vec::new(),
+                    visible: true,
+                    anim: None,
+                    rig_attach: None,
+                    collider: None,
+                    morphs: Vec::new(),
+                    is_ref: false,
+                    face_mats: Vec::new(),
+                });
+                let glb = crate::export::export_glb_ex(&tmp, &crate::export::GlbExportOptions {
+                    target_engine: "roblox".into(),
+                    lod_ratio: 1.0,
+                    max_tris: 18000,
+                    embed_textures: true,
+                });
+                let fbx = export_fbx_binary(&tmp, &FbxExportOptions {
+                    merge_meshes: true,
+                    merge_by_material: false,
+                    roblox_axes,
+                    model_name: name.to_string(),
+                    include_rigs: false,
+                });
+                extra.push_str(&format!(" + PBR Atlas {}px ({} materials) + {}", atlas_res, baked.tiles.len(), manifest_path));
+                (glb, fbx)
+            } else {
+                let glb = crate::export::export_glb_ex(
+                    engine,
+                    &crate::export::GlbExportOptions {
+                        target_engine: "roblox".into(),
+                        lod_ratio: 1.0,
+                        max_tris: 18000,
+                        embed_textures: true,
+                    },
+                );
+                let fbx = export_fbx_binary(engine, &FbxExportOptions {
+                    merge_meshes,
+                    merge_by_material,
+                    roblox_axes,
+                    model_name: name.to_string(),
+                    include_rigs: !merge_meshes && !merge_by_material && !engine.state.rigs.is_empty(),
+                });
+                (glb, fbx)
+            };
+
+            if let Err(e) = write_file_auto(out_glb, &glb_bytes) {
+                return tool_err(format!("Write GLB error {}: {}", out_glb, e));
+            }
+            if let Err(e) = write_file_auto(out_fbx, &fbx_bytes) {
+                return tool_err(format!("Write FBX error {}: {}", out_fbx, e));
+            }
+            extra.push_str(&format!(
+                " + Binary FBX 7.4 {} ({} B, merge_meshes={}, merge_by_material={}, bake_atlas={})",
+                out_fbx, fbx_bytes.len(), merge_meshes, merge_by_material, bake_atlas
+            ));
+
+            if merge_by_material {
+                let mut seen_mats: Vec<String> = Vec::new();
+                for o in &engine.state.objects {
+                    if o.visible && !o.is_ref && !seen_mats.iter().any(|m| m == &o.material) {
+                        seen_mats.push(o.material.clone());
+                    }
+                }
+                let mut manifest_subs: Vec<Value> = Vec::new();
+                for mid in &seen_mats {
+                    let sub_name = format!("{}_{}", name, mid);
+                    let default_mat = crate::scene::MaterialDef::default_mat(mid);
+                    let mat = engine.state.materials.get(mid).unwrap_or(&default_mat);
+                    let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps(mat, atlas_res, None);
+                    let c_path = asset_dir.join(format!("{}_Color.png", sub_name)).to_string_lossy().to_string();
+                    let n_path = asset_dir.join(format!("{}_Normal.png", sub_name)).to_string_lossy().to_string();
+                    let r_path = asset_dir.join(format!("{}_Roughness.png", sub_name)).to_string_lossy().to_string();
+                    let m_path = asset_dir.join(format!("{}_Metalness.png", sub_name)).to_string_lossy().to_string();
+                    let _ = write_file_auto(&c_path, &c_png);
+                    let _ = write_file_auto(&n_path, &n_png);
+                    let _ = write_file_auto(&r_path, &r_png);
+                    let _ = write_file_auto(&m_path, &m_png);
+
+                    let mat_is_alpha = mat.opacity < 0.99 || mat.blend == "alpha" || mat.alpha_cut[0] > 0.0
+                        || mat.texture.as_ref().map(|t| t.kind.contains("leaf") || t.kind.contains("foliage_card")).unwrap_or(false);
+                    let amode = if mat_is_alpha { "Transparency".to_string() } else { "Overlay".to_string() };
+                    let mut entry = crate::game_export::MaterialPbrEntry {
+                        submesh_name: sub_name.clone(),
+                        material: mid.clone(),
+                        alpha_mode: amode.clone(),
+                        ..Default::default()
+                    };
+                    if upload_tex {
+                        if let Some(ref cfg) = cfg_opt {
+                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Color", sub_name), "Image", "color.png", "image/png", &c_png) {
+                                entry.color_map = r.rbx_url.clone();
+                                m_assets.insert(format!("{}_Color", sub_name), r.rbx_url);
+                            }
+                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Normal", sub_name), "Image", "normal.png", "image/png", &n_png) {
+                                entry.normal_map = r.rbx_url.clone();
+                                m_assets.insert(format!("{}_Normal", sub_name), r.rbx_url);
+                            }
+                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Rough", sub_name), "Image", "rough.png", "image/png", &r_png) {
+                                entry.roughness_map = r.rbx_url.clone();
+                                m_assets.insert(format!("{}_Roughness", sub_name), r.rbx_url);
+                            }
+                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Metal", sub_name), "Image", "metal.png", "image/png", &m_png) {
+                                entry.metalness_map = r.rbx_url.clone();
+                                m_assets.insert(format!("{}_Metalness", sub_name), r.rbx_url);
+                            }
+                        }
+                    }
+                    manifest_subs.push(json!({
+                        "submesh": sub_name,
+                        "material": mid,
+                        "alpha_mode": amode,
+                        "color_png": c_path,
+                        "normal_png": n_path,
+                        "roughness_png": r_path,
+                        "metalness_png": m_path,
+                        "color_map": entry.color_map,
+                        "normal_map": entry.normal_map,
+                        "roughness_map": entry.roughness_map,
+                        "metalness_map": entry.metalness_map
+                    }));
+                    pbr.material_pbr.push(entry);
+                }
+                let manifest_path = asset_dir.join(format!("{}_materials.json", name)).to_string_lossy().to_string();
+                let manifest = json!({
+                    "mode": "merge_by_material",
+                    "model": name,
+                    "fbx": out_fbx,
+                    "submeshes": manifest_subs
+                });
+                let _ = write_file_auto(&manifest_path, &serde_json::to_string_pretty(&manifest).unwrap_or_default());
+                extra.push_str(&format!(" + {} sub-meshes manifest {}", manifest_subs.len(), manifest_path));
+            }
+
+            let pbr_prefix = args.get("pbr_prefix").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            if let Some(ref cfg) = cfg_opt {
                 if upload_mesh && pbr.mesh_id.is_empty() {
                     // Roblox Open Cloud Assets API v1 requires Binary FBX 7.4 for Model/Mesh ingestion!
-                    match crate::roblox_cloud::upload_asset_bytes(&cfg, name, "Model", &format!("{}.fbx", name), "model/fbx", &fbx_bytes) {
+                    match crate::roblox_cloud::upload_asset_bytes(cfg, name, "Model", &format!("{}.fbx", name), "model/fbx", &fbx_bytes) {
                         Ok(res) => pbr.mesh_id = res.rbx_url,
                         Err(e) => return tool_err(format!("Binary FBX Open Cloud upload failed: {}", e)),
                     }
                 }
-                if upload_tex {
+                if upload_tex && !bake_atlas && !merge_by_material {
                     if let Some(pref) = pbr_prefix {
                         let up_map = |suffix: &str, label: &str| -> Option<String> {
                             let p = format!("{}_{}.png", pref, suffix);
                             if std::path::Path::new(&p).exists() {
-                                upload_file_to_roblox(&cfg, std::path::Path::new(&p), Some(&format!("{}_{}", name, label)))
+                                upload_file_to_roblox(cfg, std::path::Path::new(&p), Some(&format!("{}_{}", name, label)))
                                     .ok()
                                     .map(|r| r.rbx_url)
                             } else {
@@ -576,10 +798,10 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         if pbr.metalness_map.is_empty() { if let Some(u) = up_map("Metalness", "Metalness") { pbr.metalness_map = u; } }
                     } else if let Some((mid, mat)) = engine.state.materials.iter().find(|(k, _)| k.as_str() != "default").or_else(|| engine.state.materials.iter().next()) {
                         let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps(mat, 1024, None);
-                        if pbr.color_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Color", name, mid), "Image", "color.png", "image/png", &c_png) { pbr.color_map = r.rbx_url; } }
-                        if pbr.normal_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Normal", name, mid), "Image", "normal.png", "image/png", &n_png) { pbr.normal_map = r.rbx_url; } }
-                        if pbr.roughness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Rough", name, mid), "Image", "rough.png", "image/png", &r_png) { pbr.roughness_map = r.rbx_url; } }
-                        if pbr.metalness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Metal", name, mid), "Image", "metal.png", "image/png", &m_png) { pbr.metalness_map = r.rbx_url; } }
+                        if pbr.color_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Color", name, mid), "Image", "color.png", "image/png", &c_png) { pbr.color_map = r.rbx_url; } }
+                        if pbr.normal_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Normal", name, mid), "Image", "normal.png", "image/png", &n_png) { pbr.normal_map = r.rbx_url; } }
+                        if pbr.roughness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Rough", name, mid), "Image", "rough.png", "image/png", &r_png) { pbr.roughness_map = r.rbx_url; } }
+                        if pbr.metalness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Metal", name, mid), "Image", "metal.png", "image/png", &m_png) { pbr.metalness_map = r.rbx_url; } }
                     }
                 }
             }
@@ -587,7 +809,6 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())
             });
             if let Some(apath) = assets_out {
-                let mut m_assets = std::collections::HashMap::new();
                 if !pbr.mesh_id.is_empty() { m_assets.insert(format!("{}_Mesh", name), pbr.mesh_id.clone()); }
                 if !pbr.color_map.is_empty() { m_assets.insert(format!("{}_Color", name), pbr.color_map.clone()); }
                 if !pbr.normal_map.is_empty() { m_assets.insert(format!("{}_Normal", name), pbr.normal_map.clone()); }
@@ -598,7 +819,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 }
             }
             let luau = crate::game_export::build_roblox_meshpart_luau(
-                engine, name, out_glb, &pbr, target, attach, [0.0, 0.5, 0.0], scale, polaris,
+                engine, name, out_glb, &pbr, target, attach, [0.0, 0.0, 0.0], scale, polaris,
             );
             if let Err(e) = write_file_auto(out_luau, &luau) {
                 return tool_err(format!("Write error {}: {}", out_luau, e));

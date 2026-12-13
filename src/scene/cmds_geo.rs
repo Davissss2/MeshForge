@@ -10,7 +10,7 @@ use super::eval::{parse_scale3, parse_vec3};
 
 impl SceneEngine {
 
-    pub(super) fn register_custom_mesh(&mut self, mesh: Mesh) -> String {
+    pub fn register_custom_mesh(&mut self, mesh: Mesh) -> String {
         let key = format!("custom_{}", self.custom_counter);
         self.custom_counter += 1;
         self.custom_meshes.insert(key.clone(), Arc::new(mesh));

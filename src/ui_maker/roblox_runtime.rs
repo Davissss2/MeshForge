@@ -515,11 +515,15 @@ gui:GetAttributeChangedSignal("Open"):Connect(function()
 end)
 task.defer(function() setOpen(true) end)
 
--- Press G to toggle modal Open/Close
+-- Optional modal toggle keybind (opt-in via gui:SetAttribute("ToggleKey", "M") so gameplay keys like G are never hijacked)
 table.insert(cleanupConns, UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
-    if isModal and input.KeyCode == Enum.KeyCode.G then
-        gui:SetAttribute("Open", not isOpen)
+    local tk = gui:GetAttribute("ToggleKey")
+    if isModal and type(tk) == "string" and tk ~= "" then
+        local okKey, kc = pcall(function() return (Enum.KeyCode :: any)[tk] end)
+        if okKey and kc and input.KeyCode == kc then
+            gui:SetAttribute("Open", not isOpen)
+        end
     end
 end))
 

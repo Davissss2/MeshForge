@@ -766,13 +766,44 @@ pub(super) fn tokenize(line: &str) -> Vec<String> {
     out
 }
 
+/// Strips a single pair of balanced outer parentheses `(...)` or brackets `[...]` wrapping the entire slice.
+pub(super) fn strip_outer_parens(s: &str) -> &str {
+    let t = s.trim();
+    if t.len() >= 2 {
+        let (open, close) = if t.starts_with('(') && t.ends_with(')') {
+            ('(', ')')
+        } else if t.starts_with('[') && t.ends_with(']') {
+            ('[', ']')
+        } else {
+            return t;
+        };
+        let mut depth = 0usize;
+        for (i, ch) in t.char_indices() {
+            if ch == open {
+                depth += 1;
+            } else if ch == close {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    if i == t.len() - 1 {
+                        return t[1..t.len() - 1].trim();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    t
+}
+
 pub(super) fn parse_vec3(s: &str) -> [f32; 3] {
-    let p: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let clean = strip_outer_parens(s);
+    let p: Vec<f32> = clean.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     [p.first().copied().unwrap_or(0.0), p.get(1).copied().unwrap_or(0.0), p.get(2).copied().unwrap_or(0.0)]
 }
 
 pub(super) fn parse_scale3(s: &str) -> [f32; 3] {
-    let p: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let clean = strip_outer_parens(s);
+    let p: Vec<f32> = clean.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     if p.len() == 1 { [p[0], p[0], p[0]] }
     else { [p.first().copied().unwrap_or(1.0), p.get(1).copied().unwrap_or(1.0), p.get(2).copied().unwrap_or(1.0)] }
 }

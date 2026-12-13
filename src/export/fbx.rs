@@ -38,11 +38,14 @@ const FBX_FOOTER_MAGIC: [u8; 16] = [
 
 #[derive(Clone, Debug)]
 pub struct FbxExportOptions {
-    /// Merge all visible non-reference meshes into 1 unified MeshPart (ideal for Roblox Open Cloud v1)
+    /// Merge all visible non-reference meshes into 1 unified MeshPart (ideal for single-material or atlas-baked Roblox Open Cloud v1)
     pub merge_meshes: bool,
+    /// Group and merge visible non-reference meshes by material into 1 sub-mesh per material (`{model}_{material}`),
+    /// preserving multi-material SurfaceAppearance PBR in Roblox Studio / Open Cloud without part bloat.
+    pub merge_by_material: bool,
     /// Convert MeshForge (+Z front, +Y up) -> Roblox (-Z front, +Y up) via 180-deg Y rotation (det=+1)
     pub roblox_axes: bool,
-    /// Unified model name when `merge_meshes = true`
+    /// Unified model name when `merge_meshes = true` or prefix when `merge_by_material = true`
     pub model_name: String,
     /// Include rig skeleton LimbNodes (disable when exporting static prop/accessory to Roblox)
     pub include_rigs: bool,
@@ -52,6 +55,7 @@ impl Default for FbxExportOptions {
     fn default() -> Self {
         Self {
             merge_meshes: false,
+            merge_by_material: false,
             roblox_axes: true,
             model_name: "MeshForgeModel".into(),
             include_rigs: true,
@@ -506,7 +510,100 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
     let mut morph_channel_ids: HashMap<(String, String), i64> = HashMap::new();
     let mut rig_skinned_models: HashMap<String, Vec<i64>> = HashMap::new();
 
-    if opts.merge_meshes {
+    if opts.merge_by_material {
+        let mut mat_order: Vec<String> = Vec::new();
+        let mut by_mat: HashMap<String, Vec<usize>> = HashMap::new();
+        for (bi, (obj, _, _)) in built.iter().enumerate() {
+            if obj.is_ref { continue; }
+            if !by_mat.contains_key(&obj.material) {
+                mat_order.push(obj.material.clone());
+            }
+            by_mat.entry(obj.material.clone()).or_default().push(bi);
+        }
+        let safe_prefix = fbx_esc(&opts.model_name);
+        for mat_name in mat_order {
+            let Some(indices_list) = by_mat.get(&mat_name) else { continue };
+            let mut verts: Vec<f64> = Vec::new();
+            let mut poly_idx: Vec<i32> = Vec::new();
+            let mut normals: Vec<f64> = Vec::new();
+            let mut uvs: Vec<f64> = Vec::new();
+            let mut uv_idx: Vec<i32> = Vec::new();
+            let any_colors = indices_list.iter().any(|&bi| {
+                let m = &built[bi].1;
+                !m.colors.is_empty() && m.colors.len() == m.positions.len()
+            });
+            let mut colors_f64: Vec<f64> = Vec::new();
+            let mut col_idx: Vec<i32> = Vec::new();
+
+            for &bi in indices_list {
+                let (_obj, mesh_arc, wm) = &built[bi];
+                let fixed_opt = if crate::mesh::is_mostly_closed(mesh_arc) && crate::mesh::signed_volume(mesh_arc) < -1e-6 {
+                    let mut c = (**mesh_arc).clone();
+                    crate::mesh::ensure_outward_winding(&mut c);
+                    Some(c)
+                } else {
+                    None
+                };
+                let mesh = fixed_opt.as_ref().unwrap_or(&**mesh_arc);
+                if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
+
+                let v_base = (verts.len() / 3) as i32;
+                let uv_base = (uvs.len() / 2) as i32;
+                let nm = wm.normal_matrix();
+                for &p in &mesh.positions {
+                    verts.extend_from_slice(&xform_pt(wm.transform_point(Vec3::from_arr(p))));
+                }
+                if !mesh.uvs.is_empty() {
+                    for uv in &mesh.uvs {
+                        uvs.push(uv[0] as f64);
+                        uvs.push(uv[1] as f64);
+                    }
+                } else {
+                    uvs.resize(uvs.len() + mesh.positions.len() * 2, 0.0);
+                }
+                if any_colors {
+                    if mesh.colors.len() == mesh.positions.len() {
+                        for c in &mesh.colors {
+                            colors_f64.extend_from_slice(&[c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64]);
+                        }
+                    } else {
+                        for _ in 0..mesh.positions.len() {
+                            colors_f64.extend_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+                        }
+                    }
+                }
+                for tri in mesh.indices.chunks_exact(3) {
+                    let (i0, i1, i2) = (v_base + tri[0] as i32, v_base + tri[1] as i32, v_base + tri[2] as i32);
+                    poly_idx.extend_from_slice(&[i0, i1, !i2]);
+                    uv_idx.extend_from_slice(&[uv_base + tri[0] as i32, uv_base + tri[1] as i32, uv_base + tri[2] as i32]);
+                    if any_colors {
+                        col_idx.extend_from_slice(&[i0, i1, i2]);
+                    }
+                    for &vi in tri {
+                        let n = mesh.normals.get(vi as usize).copied().unwrap_or([0.0, 1.0, 0.0]);
+                        normals.extend_from_slice(&xform_nrm(Mat4::transform_normal_with(&nm, Vec3::from_arr(n))));
+                    }
+                }
+            }
+
+            if !verts.is_empty() && !poly_idx.is_empty() {
+                let geo_id = alloc_id();
+                let model_id = alloc_id();
+                geo_count += 1;
+                model_count += 1;
+                let safe_mat = fbx_esc(&mat_name);
+                let sub_name = format!("{}_{}", safe_prefix, safe_mat);
+                let col_opt = if any_colors { Some((colors_f64, col_idx)) } else { None };
+                objects.push(build_geometry_node(geo_id, &sub_name, verts, poly_idx, normals, uvs, uv_idx, col_opt, vec![0], true));
+                objects.push(build_model_node(model_id, &sub_name, "Mesh", [0.0; 3], [0.0; 3], [1.0; 3]));
+                conns.push(FbxNode::conn_oo(model_id, 0));
+                conns.push(FbxNode::conn_oo(geo_id, model_id));
+                if let Some(&mid) = mat_ids.get(&mat_name) {
+                    conns.push(FbxNode::conn_oo(mid, model_id));
+                }
+            }
+        }
+    } else if opts.merge_meshes {
         let mut verts: Vec<f64> = Vec::new();
         let mut poly_idx: Vec<i32> = Vec::new();
         let mut normals: Vec<f64> = Vec::new();

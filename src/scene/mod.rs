@@ -961,6 +961,8 @@ impl SceneEngine {
             "shrinkwrap" | "project_onto" => self.cmd_shrinkwrap(&tokens[1..]),
             "sculpt_stroke" | "stroke" => self.cmd_sculpt_stroke(&tokens[1..]),
             "foliage" | "tree_gen" => self.cmd_foliage(&tokens[1..]),
+            "tree" | "branch_tree" => self.cmd_tree(&tokens[1..]),
+            "foliage_cluster" | "leaf_cards" => self.cmd_foliage_cluster(&tokens[1..]),
             "cable" | "chain" | "rope" => self.cmd_cable(&tokens[1..]),
             "armor_shell" | "cloth_shell" => self.cmd_armor_shell(&tokens[1..]),
             "bake" | "bake_maps" => self.cmd_bake(&tokens[1..]),

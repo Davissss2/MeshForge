@@ -99,6 +99,23 @@ pub fn clean_icon_chroma(rgba: &mut [u8], w: usize, h: usize, tol: f32) {
     if !has_opaque_bg { return; }
 
     let tol = tol.clamp(12.0, 140.0);
+    let is_green_screen = key[1] as i32 > key[0] as i32 + 60 && key[1] as i32 > key[2] as i32 + 60;
+    let is_blue_screen = key[2] as i32 > key[0] as i32 + 60 && key[2] as i32 > key[1] as i32 + 60;
+    let is_magenta_screen = key[0] as i32 > key[1] as i32 + 60 && key[2] as i32 > key[1] as i32 + 60;
+    let is_bg_pixel = |px: [u8; 4]| -> bool {
+        if px[3] < 16 { return true; }
+        let rgb = [px[0], px[1], px[2]];
+        let d = rgb_dist(rgb, key);
+        if d <= tol { return true; }
+        if is_green_screen {
+            let g_ex = px[1] as i32 - (px[0].max(px[2]) as i32);
+            if g_ex > 72 && px[0] < 95 && d <= tol * 2.0 {
+                return true;
+            }
+        }
+        false
+    };
+
     let mut is_bg = vec![false; w * h];
     let mut q: VecDeque<(usize, usize)> = VecDeque::with_capacity(w * 2 + h * 2);
 
@@ -107,7 +124,7 @@ pub fn clean_icon_chroma(rgba: &mut [u8], w: usize, h: usize, tol: f32) {
         let idx = y * w + x;
         if is_bg[idx] { return; }
         let p = idx * 4;
-        if rgba[p + 3] < 16 || rgb_dist([rgba[p], rgba[p + 1], rgba[p + 2]], key) <= tol {
+        if is_bg_pixel([rgba[p], rgba[p + 1], rgba[p + 2], rgba[p + 3]]) {
             is_bg[idx] = true;
             q.push_back((x, y));
         }
@@ -127,7 +144,7 @@ pub fn clean_icon_chroma(rgba: &mut [u8], w: usize, h: usize, tol: f32) {
                 let nidx = ny * w + nx;
                 if !is_bg[nidx] {
                     let p = nidx * 4;
-                    if rgba[p + 3] < 16 || rgb_dist([rgba[p], rgba[p + 1], rgba[p + 2]], key) <= tol {
+                    if is_bg_pixel([rgba[p], rgba[p + 1], rgba[p + 2], rgba[p + 3]]) {
                         is_bg[nidx] = true;
                         q.push_back((nx, ny));
                     }
@@ -159,14 +176,13 @@ pub fn clean_icon_chroma(rgba: &mut [u8], w: usize, h: usize, tol: f32) {
         }
     }
 
-    // 3. Exact color-line chroma decontamination over 1-3px border band (eliminates JPEG cyan/green/magenta halo!)
-    // For any rim pixel P = (1 - t)*I + t*K between solid interior color I and chroma key K:
-    //   t = dot(P - I, K - I) / |K - I|^2  ->  unblends RGB cleanly to I and feathers alpha to (1 - t).
+    // 3. Exact color-line chroma decontamination + primary-channel spill suppression over resolution-scaled border band
+    let max_ring = ((w.max(h) / 48).clamp(6, 14)) as u8;
     let mut bg_dist = vec![255u8; w * h];
     for i in 0..(w * h) {
         if is_bg[i] { bg_dist[i] = 0; }
     }
-    for ring in 1u8..=3u8 {
+    for ring in 1u8..=max_ring {
         let prev = ring - 1;
         for y in 0..h {
             for x in 0..w {
@@ -200,72 +216,108 @@ pub fn clean_icon_chroma(rgba: &mut [u8], w: usize, h: usize, tol: f32) {
             let p = idx * 4;
             if ring == 0 || snap[p + 3] == 0 { continue; }
             let is_semi = snap[p + 3] < 245;
-            if ring > 3 && !is_semi { continue; }
+            if ring > max_ring && !is_semi { continue; }
 
             let px = [snap[p] as f32, snap[p + 1] as f32, snap[p + 2] as f32];
-            // Prefer pure deep interior pixels (bg_dist == 255) first so 4:2:0 JPEG ringing in ring 3 never pollutes I
-            let mut nr = 0.0f32; let mut ng = 0.0f32; let mut nb = 0.0f32; let mut nw = 0.0f32;
-            for min_ring in [255u8, 3u8, 2u8] {
-                for dy in -4isize..=4 {
-                    let ny = y as isize + dy;
-                    if ny < 0 || ny >= h as isize { continue; }
-                    for dx in -4isize..=4 {
-                        let nx = x as isize + dx;
-                        if nx < 0 || nx >= w as isize { continue; }
-                        let ni = ny as usize * w + nx as usize;
-                        if bg_dist[ni] >= min_ring && snap[ni * 4 + 3] > 220 {
-                            let nd = rgb_dist([snap[ni * 4], snap[ni * 4 + 1], snap[ni * 4 + 2]], key);
-                            if nd > tol * 1.4 {
-                                let wt = (if bg_dist[ni] == 255 { 3.0 } else { 1.0 }) / (1.0 + (dx * dx + dy * dy) as f32 * 0.45);
-                                nr += snap[ni * 4] as f32 * wt;
-                                ng += snap[ni * 4 + 1] as f32 * wt;
-                                nb += snap[ni * 4 + 2] as f32 * wt;
-                                nw += wt;
+            if ring <= 3 || is_semi {
+                let mut nr = 0.0f32; let mut ng = 0.0f32; let mut nb = 0.0f32; let mut nw = 0.0f32;
+                for min_ring in [255u8, max_ring.max(3), 2u8] {
+                    for dy in -4isize..=4 {
+                        let ny = y as isize + dy;
+                        if ny < 0 || ny >= h as isize { continue; }
+                        for dx in -4isize..=4 {
+                            let nx = x as isize + dx;
+                            if nx < 0 || nx >= w as isize { continue; }
+                            let ni = ny as usize * w + nx as usize;
+                            if bg_dist[ni] >= min_ring && snap[ni * 4 + 3] > 220 {
+                                let nd = rgb_dist([snap[ni * 4], snap[ni * 4 + 1], snap[ni * 4 + 2]], key);
+                                if nd > tol * 1.4 {
+                                    let wt = (if bg_dist[ni] == 255 { 3.0 } else { 1.0 }) / (1.0 + (dx * dx + dy * dy) as f32 * 0.45);
+                                    nr += snap[ni * 4] as f32 * wt;
+                                    ng += snap[ni * 4 + 1] as f32 * wt;
+                                    nb += snap[ni * 4 + 2] as f32 * wt;
+                                    nw += wt;
+                                }
                             }
                         }
                     }
+                    if nw > 0.0 { break; }
                 }
-                if nw > 0.0 { break; }
-            }
 
-            if nw > 0.0 {
-                let ir = nr / nw; let ig = ng / nw; let ib = nb / nw;
-                let ki = [key_f[0] - ir, key_f[1] - ig, key_f[2] - ib];
-                let ki_len2 = ki[0] * ki[0] + ki[1] * ki[1] + ki[2] * ki[2];
-                if ki_len2 > 400.0 {
-                    let pi = [px[0] - ir, px[1] - ig, px[2] - ib];
-                    let t = ((pi[0] * ki[0] + pi[1] * ki[1] + pi[2] * ki[2]) / ki_len2).clamp(0.0, 1.0);
-                    // On 4:2:0 JPEGs, Cb/Cr chroma leaks 1-2px past luma, so any positive projection t toward key K
-                    // in rings 1..=3 is chroma bleed (even when perp_d is larger due to 4:2:0 subsampling).
-                    let is_bleed = t > 0.035;
-                    if is_bleed {
-                        if ring == 1 && t > 0.65 {
-                            // Pure halo fringe pixel -> remove cleanly
-                            rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0; rgba[p + 3] = 0;
-                            continue;
-                        }
-                        // Un-premultiply: replace RGB 100% back to solid interior color I on rings 1-2 (zero olive/cyan tint!)
-                        let pull = if ring == 1 {
-                            1.0
-                        } else if ring == 2 {
-                            (t * 3.5).clamp(0.65, 1.0)
-                        } else {
-                            (t * 2.2).clamp(0.35, 0.92)
-                        };
-                        rgba[p]     = (px[0] * (1.0 - pull) + ir * pull).round().clamp(0.0, 255.0) as u8;
-                        rgba[p + 1] = (px[1] * (1.0 - pull) + ig * pull).round().clamp(0.0, 255.0) as u8;
-                        rgba[p + 2] = (px[2] * (1.0 - pull) + ib * pull).round().clamp(0.0, 255.0) as u8;
-                        if ring == 1 {
-                            let new_a = ((1.0 - t) / 0.72).clamp(0.0, 1.0);
-                            rgba[p + 3] = ((snap[p + 3] as f32) * new_a).round().clamp(0.0, 255.0) as u8;
-                        } else if ring == 2 && t > 0.30 {
-                            let new_a = (1.0 - (t - 0.30) * 0.85).clamp(0.25, 1.0);
-                            rgba[p + 3] = ((snap[p + 3] as f32) * new_a).round().clamp(0.0, 255.0) as u8;
+                if nw > 0.0 {
+                    let ir = nr / nw; let ig = ng / nw; let ib = nb / nw;
+                    let ki = [key_f[0] - ir, key_f[1] - ig, key_f[2] - ib];
+                    let ki_len2 = ki[0] * ki[0] + ki[1] * ki[1] + ki[2] * ki[2];
+                    if ki_len2 > 400.0 {
+                        let pi = [px[0] - ir, px[1] - ig, px[2] - ib];
+                        let t = ((pi[0] * ki[0] + pi[1] * ki[1] + pi[2] * ki[2]) / ki_len2).clamp(0.0, 1.0);
+                        let is_bleed = t > 0.035;
+                        if is_bleed {
+                            if ring == 1 && t > 0.65 {
+                                rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0; rgba[p + 3] = 0;
+                                continue;
+                            }
+                            let pull = if ring == 1 {
+                                1.0
+                            } else if ring == 2 {
+                                (t * 3.5).clamp(0.65, 1.0)
+                            } else {
+                                (t * 2.2).clamp(0.35, 0.92)
+                            };
+                            rgba[p]     = (px[0] * (1.0 - pull) + ir * pull).round().clamp(0.0, 255.0) as u8;
+                            rgba[p + 1] = (px[1] * (1.0 - pull) + ig * pull).round().clamp(0.0, 255.0) as u8;
+                            rgba[p + 2] = (px[2] * (1.0 - pull) + ib * pull).round().clamp(0.0, 255.0) as u8;
+                            if ring == 1 {
+                                let new_a = ((1.0 - t) / 0.72).clamp(0.0, 1.0);
+                                rgba[p + 3] = ((snap[p + 3] as f32) * new_a).round().clamp(0.0, 255.0) as u8;
+                            } else if ring == 2 && t > 0.30 {
+                                let new_a = (1.0 - (t - 0.30) * 0.85).clamp(0.25, 1.0);
+                                rgba[p + 3] = ((snap[p + 3] as f32) * new_a).round().clamp(0.0, 255.0) as u8;
+                            }
                         }
                     }
+                } else if ring == 1 && rgb_dist([snap[p], snap[p + 1], snap[p + 2]], key) < tol * 1.65 {
+                    rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0; rgba[p + 3] = 0;
+                    continue;
                 }
-            } else if ring == 1 && rgb_dist([snap[p], snap[p + 1], snap[p + 2]], key) < tol * 1.65 {
-                rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0; rgba[p + 3] = 0;
+            }
+
+            // 4. Primary-channel chroma despill across full border band (eliminates green halo on bright cyan icons over #00FF00!)
+            if rgba[p + 3] > 0 {
+                let r = rgba[p] as f32;
+                let g = rgba[p + 1] as f32;
+                let b = rgba[p + 2] as f32;
+                let ring_w = if ring <= 3 {
+                    1.0f32
+                } else {
+                    (1.0 - (ring.saturating_sub(3) as f32) / (max_ring.saturating_sub(2).max(1) as f32)).clamp(0.5, 1.0)
+                };
+                if is_green_screen {
+                    let lim = r.max(b);
+                    if g > lim {
+                        let excess = g - lim;
+                        let eff_w = if r < 95.0 && b > 40.0 { 1.0 } else { ring_w };
+                        rgba[p + 1] = (g - excess * eff_w).round().clamp(0.0, 255.0) as u8;
+                        if ring <= 2 && excess > 28.0 && r < 85.0 && b < 200.0 {
+                            let keep = (1.0 - (excess / g.max(1.0)) * 1.15).clamp(0.0, 1.0);
+                            rgba[p + 3] = ((rgba[p + 3] as f32) * keep).round().clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                } else if is_blue_screen {
+                    let lim = r.max(g);
+                    if b > lim {
+                        let excess = b - lim;
+                        rgba[p + 2] = (b - excess * ring_w).round().clamp(0.0, 255.0) as u8;
+                    }
+                } else if is_magenta_screen {
+                    let mn_rb = r.min(b);
+                    if mn_rb > g + 12.0 {
+                        let excess = mn_rb - g;
+                        let drop = excess * 0.85 * ring_w;
+                        rgba[p] = (r - drop).round().clamp(0.0, 255.0) as u8;
+                        rgba[p + 2] = (b - drop).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
             }
         }
     }

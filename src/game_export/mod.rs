@@ -12,7 +12,7 @@ mod roblox_vfx_pack;
 mod shaders;
 mod unity;
 
-pub use blender_bridge::{build_blender_bridge_py, build_roblox_meshpart_luau, PbrAssetIds};
+pub use blender_bridge::{build_blender_bridge_py, build_roblox_meshpart_luau, MaterialPbrEntry, PbrAssetIds};
 
 #[allow(unused_imports)]
 pub use godot_unreal::{build_godot_pack, build_godot_pack_ex, build_unreal_pack, build_unreal_pack_ex};

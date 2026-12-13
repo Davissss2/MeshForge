@@ -199,7 +199,7 @@ pub(super) fn build_roblox_ui_rbxmx_with_options(
 
     format!(
         "<roblox version=\"4\">\n  <Item class=\"ScreenGui\"><Properties>\
-         <string name=\"Name\">{title}</string><bool name=\"ResetOnSpawn\">false</bool><bool name=\"IgnoreGuiInset\">true</bool><token name=\"ZIndexBehavior\">1</token></Properties>\n\
+         <string name=\"Name\">{title}</string><bool name=\"ResetOnSpawn\">false</bool><bool name=\"IgnoreGuiInset\">false</bool><token name=\"ScreenInsets\">1</token><token name=\"ZIndexBehavior\">1</token></Properties>\n\
 {backdrop}    <Item class=\"{root_cls}\"><Properties>\
          <string name=\"Name\">RootCanvas</string>\
          <Vector2 name=\"AnchorPoint\"><X>0.5</X><Y>0.5</Y></Vector2>\

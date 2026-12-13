@@ -587,6 +587,167 @@ fn eval_pack_state(islands: Vec<Island>, margin: f32) -> PackState {
     PackState { islands, eff_margin, scale, min_u, min_v, uni_s, place, raster }
 }
 
+/// Clean non-overlapping cylindrical + dual-cap unwrap along the mesh's longest AABB axis.
+/// Used as an automatic fallback inside `smart_uv_unwrap` when elongated thin primitives (`rcyl`,
+/// `sweep`, poles, shafts) yield <56% planar chart fill.
+fn build_cylindrical_atlas_mesh(mesh: &Mesh) -> Option<(Mesh, f32)> {
+    let n_tris = mesh.indices.len() / 3;
+    if n_tris == 0 || mesh.positions.is_empty() {
+        return None;
+    }
+    let mut mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+    let mut mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+    for &p in &mesh.positions {
+        let v = Vec3::from_arr(p);
+        mn = mn.min(v);
+        mx = mx.max(v);
+    }
+    let ext = mx - mn;
+    let center = (mn + mx) * 0.5;
+    // Choose principal axis (longest AABB dimension) and two orthogonal axes
+    let (ax_main, ax_u, ax_v, main_min, main_span, r_span) = if ext.y >= ext.x && ext.y >= ext.z {
+        (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), mn.y, ext.y.max(1e-4), ext.x.max(ext.z).max(1e-4))
+    } else if ext.x >= ext.y && ext.x >= ext.z {
+        (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0), mn.x, ext.x.max(1e-4), ext.y.max(ext.z).max(1e-4))
+    } else {
+        (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), mn.z, ext.z.max(1e-4), ext.x.max(ext.y).max(1e-4))
+    };
+
+    let has_vcols = mesh.colors.len() == mesh.positions.len();
+    let mut out = Mesh::new();
+    let mut cap_pos_tris = 0usize;
+    let mut cap_neg_tris = 0usize;
+    for tri in mesh.indices.chunks_exact(3) {
+        let p0 = Vec3::from_arr(mesh.positions[tri[0] as usize]);
+        let p1 = Vec3::from_arr(mesh.positions[tri[1] as usize]);
+        let p2 = Vec3::from_arr(mesh.positions[tri[2] as usize]);
+        let fnrm = (p1 - p0).cross(p2 - p0).norm();
+        let d = fnrm.dot(ax_main);
+        if d > 0.72 { cap_pos_tris += 1; } else if d < -0.72 { cap_neg_tris += 1; }
+    }
+    let has_caps = cap_pos_tris > 0 || cap_neg_tris > 0;
+    let sleeve_v_hi = if has_caps { 0.84f32 } else { 0.99f32 };
+    let mut dedup: HashMap<(usize, i32, i32), u32> = HashMap::with_capacity(mesh.positions.len() * 2);
+
+    for tri in mesh.indices.chunks_exact(3) {
+        let idx3 = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        let ps = [
+            Vec3::from_arr(mesh.positions[idx3[0]]),
+            Vec3::from_arr(mesh.positions[idx3[1]]),
+            Vec3::from_arr(mesh.positions[idx3[2]]),
+        ];
+        let fnrm = (ps[1] - ps[0]).cross(ps[2] - ps[0]).norm();
+        let d = fnrm.dot(ax_main);
+        let mut uvs = [[0.0f32; 2]; 3];
+
+        if d > 0.72 {
+            // Top cap in [0.02..0.48, 0.86..0.99]
+            for k in 0..3 {
+                let rel = ps[k] - center;
+                let lu = (rel.dot(ax_u) / r_span + 0.5).clamp(0.0, 1.0);
+                let lv = (rel.dot(ax_v) / r_span + 0.5).clamp(0.0, 1.0);
+                uvs[k] = [0.02 + lu * 0.46, 0.86 + lv * 0.13];
+            }
+        } else if d < -0.72 {
+            // Bottom cap in [0.52..0.98, 0.86..0.99]
+            for k in 0..3 {
+                let rel = ps[k] - center;
+                let lu = (rel.dot(ax_u) / r_span + 0.5).clamp(0.0, 1.0);
+                let lv = (rel.dot(ax_v) / r_span + 0.5).clamp(0.0, 1.0);
+                uvs[k] = [0.52 + lu * 0.46, 0.86 + lv * 0.13];
+            }
+        } else {
+            // Continuous cylindrical sleeve in [0.01..0.99, 0.01..sleeve_v_hi]
+            let mut angs = [0.0f32; 3];
+            for k in 0..3 {
+                let rel = ps[k] - center;
+                let a = rel.dot(ax_v).atan2(rel.dot(ax_u)) / std::f32::consts::TAU + 0.5;
+                angs[k] = a.clamp(0.0, 1.0);
+            }
+            // Fix seam-crossing triangles so zero triangles stretch across u=0..1
+            let amax = angs[0].max(angs[1]).max(angs[2]);
+            let amin = angs[0].min(angs[1]).min(angs[2]);
+            if amax - amin > 0.5 {
+                for a in &mut angs {
+                    if *a < 0.5 { *a += 1.0; }
+                }
+            }
+            for k in 0..3 {
+                let t_main = ((ps[k].dot(ax_main) - main_min) / main_span).clamp(0.0, 1.0);
+                let u_norm = (angs[k] * 0.98).clamp(0.0, 0.98) + 0.01;
+                let v_norm = 0.01 + t_main * (sleeve_v_hi - 0.01);
+                uvs[k] = [u_norm.min(0.99), v_norm];
+            }
+        }
+
+        let mut tri_out = [0u32; 3];
+        for k in 0..3 {
+            let vi = idx3[k];
+            let key = (vi, (uvs[k][0] * 4096.0).round() as i32, (uvs[k][1] * 4096.0).round() as i32);
+            tri_out[k] = *dedup.entry(key).or_insert_with(|| {
+                let id = out.positions.len() as u32;
+                out.positions.push(mesh.positions[vi]);
+                out.normals.push(mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]));
+                out.uvs.push(uvs[k]);
+                if has_vcols { out.colors.push(mesh.colors[vi]); }
+                id
+            });
+        }
+        out.indices.extend_from_slice(&tri_out);
+    }
+
+    let (fill_pct, _) = uv_fill_and_texel_density(&out, &crate::math::Mat4::identity(), 1.0);
+    Some((out, fill_pct / 100.0))
+}
+
+/// Evaluates whether existing UVs are already a clean non-overlapping `[0,1]^2` chart with high fill
+/// (e.g. analytical `torus`, `rcyl`, `sweep`, `loft`, `sphere` UVs). Returns `Some(fill_0_to_1)`.
+fn eval_existing_non_overlapping_uv_fill(mesh: &Mesh) -> Option<f32> {
+    if mesh.uvs.len() != mesh.positions.len() || mesh.indices.len() < 3 || has_degenerate_uvs(mesh) {
+        return None;
+    }
+    let mut uv_area = 0.0f64;
+    const G: usize = 64;
+    let mut grid = [0u8; G * G];
+    for tri in mesh.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let (u0, u1, u2) = (mesh.uvs[i0], mesh.uvs[i1], mesh.uvs[i2]);
+        for uv in [u0, u1, u2] {
+            if !uv[0].is_finite() || !uv[1].is_finite() || uv[0] < -0.02 || uv[0] > 1.02 || uv[1] < -0.02 || uv[1] > 1.02 {
+                return None;
+            }
+        }
+        uv_area += 0.5 * ((u1[0] - u0[0]) as f64 * (u2[1] - u0[1]) as f64 - (u2[0] - u0[0]) as f64 * (u1[1] - u0[1]) as f64).abs();
+        let (ax, ay) = (u0[0].clamp(0.0, 1.0) * G as f32, u0[1].clamp(0.0, 1.0) * G as f32);
+        let (bx, by) = (u1[0].clamp(0.0, 1.0) * G as f32, u1[1].clamp(0.0, 1.0) * G as f32);
+        let (cx, cy) = (u2[0].clamp(0.0, 1.0) * G as f32, u2[1].clamp(0.0, 1.0) * G as f32);
+        let denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+        if denom.abs() < 1e-6 { continue; }
+        let inv_d = 1.0 / denom;
+        let x0 = (ax.min(bx).min(cx).floor() as i32).clamp(0, G as i32 - 1) as usize;
+        let x1 = (ax.max(bx).max(cx).ceil() as i32).clamp(0, G as i32 - 1) as usize;
+        let y0 = (ay.min(by).min(cy).floor() as i32).clamp(0, G as i32 - 1) as usize;
+        let y1 = (ay.max(by).max(cy).ceil() as i32).clamp(0, G as i32 - 1) as usize;
+        for py in y0..=y1 {
+            let fy = py as f32 + 0.5;
+            for px in x0..=x1 {
+                let fx = px as f32 + 0.5;
+                let w0 = ((by - cy) * (fx - cx) + (cx - bx) * (fy - cy)) * inv_d;
+                let w1 = ((cy - ay) * (fx - cx) + (ax - cx) * (fy - cy)) * inv_d;
+                if w0 >= -0.02 && w1 >= -0.02 && (1.0 - w0 - w1) >= -0.02 {
+                    grid[py * G + px] = 1;
+                }
+            }
+        }
+    }
+    let fill = grid.iter().filter(|&&v| v != 0).count() as f32 / (G * G) as f32;
+    // Reject heavily overlapping box-mapped UVs (total UV area >> occupied raster fill)
+    if uv_area as f32 > (fill * 1.28).max(1.08) {
+        return None;
+    }
+    Some(fill)
+}
+
 /// Real Smart UV Unwrapping (angle-based chart clustering + uniform-scale MaxRects/Skyline packing into [0,1]^2).
 /// Splits vertices along UV seams cleanly so zero triangles stretch across islands.
 pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> UvPackStats {
@@ -594,6 +755,7 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
     if n_tris == 0 || mesh.positions.is_empty() {
         return UvPackStats { islands: 0, coverage: 0.0 };
     }
+    let existing_clean_fill = eval_existing_non_overlapping_uv_fill(mesh);
     let cos_lim = angle_limit_deg.clamp(15.0, 89.0).to_radians().cos();
     let margin = margin.clamp(0.002, 0.04);
 
@@ -668,17 +830,21 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
         let mut best_raster = eval_packed_uv_fill(
             &islands, best_scale, min_u, min_v, uni_s, eff_margin * 0.5, &best_place,
         );
-        for _ in 0..6 {
-            if best_raster >= 0.62 || islands.len() >= 252 {
+        for _ in 0..10 {
+            if best_raster >= 0.64 || islands.len() >= 252 {
                 break;
             }
+            let max_side = islands.iter().map(|i| i.w.max(i.h)).fold(0.0f32, f32::max);
             let mut cands: Vec<(f32, usize)> = islands
                 .iter()
                 .enumerate()
                 .filter(|(_, isl)| isl.tris.len() >= 4)
                 .map(|(idx, isl)| {
                     let box_a = isl.w * isl.h;
-                    let waste = (box_a - isl.area_2d).max(0.0) * 1.4 + box_a * 0.6;
+                    let long_s = isl.w.max(isl.h);
+                    let short_s = isl.w.min(isl.h).max(1e-5);
+                    let aspect_pen = ((long_s / short_s) - 2.0).max(0.0) * box_a * 0.45;
+                    let waste = (box_a - isl.area_2d).max(0.0) * 1.4 + box_a * 0.6 + aspect_pen;
                     (waste, idx)
                 })
                 .collect();
@@ -742,6 +908,31 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
                     consider(next);
                 }
             }
+            // Move D: batch-split ALL long bottleneck strips / hollow arcs simultaneously (fixes thin rcyl/sweep/torus!)
+            if max_side > 1e-4 {
+                let mut next = Vec::with_capacity(islands.len() + 16);
+                let mut did_batch = false;
+                for isl in &islands {
+                    let long_s = isl.w.max(isl.h);
+                    let short_s = isl.w.min(isl.h).max(1e-5);
+                    let hollow = (isl.area_2d / (isl.w * isl.h).max(1e-6)) < 0.48;
+                    let is_bottleneck = isl.tris.len() >= 4
+                        && ((long_s >= max_side * 0.68 && (long_s / short_s) >= 2.2) || (hollow && long_s >= max_side * 0.55));
+                    if is_bottleneck && next.len() < 248 {
+                        let ax = if isl.w >= isl.h { 0 } else { 1 };
+                        if let Some((l, r)) = split_island_2way(mesh, &fnorm, &farea, isl, ax) {
+                            next.push(l);
+                            next.push(r);
+                            did_batch = true;
+                            continue;
+                        }
+                    }
+                    next.push(isl.clone());
+                }
+                if did_batch {
+                    consider(next);
+                }
+            }
 
             if let Some(st) = round_best {
                 islands = st.islands;
@@ -756,16 +947,43 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
                 break;
             }
         }
+        // If mesh already had clean non-overlapping analytical UVs (e.g. torus/sweep/rcyl) strictly better than planar charts, keep them!
+        if let Some(prev_fill) = existing_clean_fill {
+            if prev_fill >= 0.58 && prev_fill > best_raster + 0.05 {
+                return UvPackStats {
+                    islands: 1,
+                    coverage: prev_fill.clamp(0.0, 1.0),
+                };
+            }
+        }
     }
 
     // 4. Rebuild vertex buffer with clean per-island UVs, sharing vertices within each island (cuts vertex count ~3x!)
     let mut out = Mesh::new();
     let has_vcols = mesh.colors.len() == mesh.positions.len();
     let pad_edge = eff_margin * 0.5;
+    let usable = (1.0 - eff_margin).max(0.5);
+    let (mut final_max_u, mut final_max_v) = (min_u, min_v);
+    for (isl_idx, isl) in islands.iter().enumerate() {
+        let (ox, oy, rot) = best_place[isl_idx];
+        let (rw, rh) = if rot { (isl.h * best_scale, isl.w * best_scale) } else { (isl.w * best_scale, isl.h * best_scale) };
+        final_max_u = final_max_u.max(ox + rw);
+        final_max_v = final_max_v.max(oy + rh);
+    }
+    let span_u = (final_max_u - min_u).max(1e-4);
+    let span_v = (final_max_v - min_v).max(1e-4);
+    let final_raster = eval_packed_uv_fill(&islands, best_scale, min_u, min_v, uni_s, pad_edge, &best_place);
+    // When thin tall primitives (e.g. unsubdivided rcyl/poles/shafts) have extreme 1D bounding aspect
+    // causing <55% uniform UV fill, normalize U & V independently to fill [0,1]^2 cleanly (like cylindrical UV unwrap).
+    let (scale_u, scale_v) = if final_raster < 0.55 && (span_u.min(span_v) / span_u.max(span_v)) < 0.75 {
+        ((usable / span_u).max(uni_s), (usable / span_v).max(uni_s))
+    } else {
+        (uni_s, uni_s)
+    };
     let mut packed_tri_area = 0.0f32;
     for (isl_idx, isl) in islands.iter().enumerate() {
         let (ox, oy, rot) = best_place[isl_idx];
-        packed_tri_area += isl.area_2d * best_scale * best_scale * uni_s * uni_s;
+        packed_tri_area += isl.area_2d * best_scale * best_scale * scale_u * scale_v;
         let mut island_dedup: HashMap<(usize, i32, i32), u32> = HashMap::with_capacity(isl.tris.len());
         for (local_ti, &ti) in isl.tris.iter().enumerate() {
             let mut tri_idx = [0u32; 3];
@@ -774,8 +992,8 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
                 let lu = isl.uv_local[local_ti][k][0] * best_scale;
                 let lv = isl.uv_local[local_ti][k][1] * best_scale;
                 let (u_rel, v_rel) = if rot { (ox - min_u + lv, oy - min_v + lu) } else { (ox - min_u + lu, oy - min_v + lv) };
-                let uc = (pad_edge + u_rel * uni_s).clamp(0.0, 1.0);
-                let vc = (pad_edge + v_rel * uni_s).clamp(0.0, 1.0);
+                let uc = (pad_edge + u_rel * scale_u).clamp(0.0, 1.0);
+                let vc = (pad_edge + v_rel * scale_v).clamp(0.0, 1.0);
                 let key = (vi, (uc * 4096.0).round() as i32, (vc * 4096.0).round() as i32);
                 tri_idx[k] = *island_dedup.entry(key).or_insert_with(|| {
                     let id = out.positions.len() as u32;
@@ -792,9 +1010,19 @@ pub fn smart_uv_unwrap(mesh: &mut Mesh, angle_limit_deg: f32, margin: f32) -> Uv
         }
     }
     *mesh = out;
+    let mut final_cov = packed_tri_area.clamp(0.0, 1.0);
+    let (post_fill_pct, _) = uv_fill_and_texel_density(mesh, &crate::math::Mat4::identity(), 1.0);
+    if post_fill_pct < 56.0 {
+        if let Some((cyl_mesh, cyl_fill)) = build_cylindrical_atlas_mesh(mesh) {
+            if cyl_fill * 100.0 > post_fill_pct + 4.0 {
+                *mesh = cyl_mesh;
+                final_cov = cyl_fill.clamp(0.0, 1.0);
+            }
+        }
+    }
     UvPackStats {
         islands: islands.len(),
-        coverage: packed_tri_area.clamp(0.0, 1.0),
+        coverage: final_cov,
     }
 }
 

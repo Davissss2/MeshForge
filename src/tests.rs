@@ -1895,6 +1895,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         eng.exec("box b1 0.5,0.5,0.5 @0,0.25,0; sphere s1 0.3 @0.5,0.8,0.2");
         let fbx_merged = crate::export::export_fbx_binary(&eng, &crate::export::FbxExportOptions {
             merge_meshes: true,
+            merge_by_material: false,
             roblox_axes: true,
             model_name: "UnifiedHelm".into(),
             include_rigs: false,
@@ -2174,7 +2175,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let mut fbx_eng = SceneEngine::empty();
         fbx_eng.exec("box cube 1,1,1");
         let fbx_bin = crate::export::export_fbx_binary(&fbx_eng, &crate::export::FbxExportOptions {
-            merge_meshes: true, roblox_axes: true, model_name: "Cube".into(), include_rigs: false,
+            merge_meshes: true, merge_by_material: false, roblox_axes: true, model_name: "Cube".into(), include_rigs: false,
         });
         let ver_off = fbx_bin.len() - 140;
         assert_eq!(ver_off % 16, 0, "FBX 7.4 footer version must be 16-byte aligned (len={}, ver_off={})", fbx_bin.len(), ver_off);
@@ -3989,4 +3990,150 @@ Frame Time: 0.1
         let exec_req = r##"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scene_exec","arguments":{"dsl":"param accent = #38bdf8\nmat m $accent\nbox b 1,1,1 m=m","vars":{"accent":"#f43f5e"}}}}"##;
         let _ = crate::mcp::handle_rpc_line(&mut eng, None, exec_req).expect("scene_exec response");
         assert_eq!(eng.state.materials.get("m").map(|m| m.color.as_str()), Some("#f43f5e"), "scene_exec vars override failed");
+    }
+
+    #[test]
+    fn test_roblox_multimaterial_botanical_uv_despill_ui_parens_vfx() {
+        let tmp_dir = std::env::temp_dir().join("mf_roblox_pipeline_fix_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // 1. Universal branching tree + outward-normal foliage cards + alpha leaf_card texture
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec("tree sakura @0,0,0 h=4.5 r=0.26 levels=3 splits=3 spread=38 cards=40 card_sz=0.9 bark=#4a3020 leaf=#f9a8d4 leaf2=#fce7f3 lobes=5");
+        assert!(rep.ok, "tree DSL failed: {:?}", rep.errors);
+        assert!(eng.state.objects.iter().any(|o| o.id == "sakura_trunk"));
+        assert!(eng.state.objects.iter().any(|o| o.id == "sakura_canopy"));
+        let leaf_mat = eng.state.materials.get("sakura_canopy").expect("auto canopy mat");
+        let leaf_maps = crate::textures::generate_texture_maps_min_res(leaf_mat.texture.as_ref().unwrap(), 256);
+        assert_eq!(leaf_maps.albedo[3], 0, "leaf_card corner must be transparent alpha=0");
+        assert!(leaf_maps.albedo.chunks_exact(4).any(|px| px[3] > 230), "leaf_card must have opaque leaves");
+
+        // Standalone foliage_cluster primitive
+        let rep2 = eng.exec("foliage_cluster bush @(2.5, 0.5, -1.5) cards=24 card_sz=0.7 r=1.0,0.7,1.0 c1=#2e7d32 c2=#66bb6a");
+        assert!(rep2.ok, "foliage_cluster DSL failed: {:?}", rep2.errors);
+        let bush_obj = eng.state.objects.iter().find(|o| o.id == "bush").unwrap();
+        assert!((bush_obj.pos[0] - 2.5).abs() < 1e-3 && (bush_obj.pos[1] - 0.5).abs() < 1e-3 && (bush_obj.pos[2] + 1.5).abs() < 1e-3,
+            "scene_exec @(x,y,z) with parens must not drop first coordinate: got {:?}", bush_obj.pos);
+
+        // 2. roblox_model_export out_dir + merge_by_material=true -> separate sub-meshes + manifest + groundSeat
+        let dir_mbm = tmp_dir.join("mbm_out");
+        let req_mbm = serde_json::json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "SakuraTree",
+                    "out_dir": dir_mbm.to_string_lossy().to_string(),
+                    "merge_by_material": true,
+                    "atlas_res": 256
+                }
+            }
+        }).to_string();
+        let v_mbm = crate::mcp::handle_rpc_line(&mut eng, None, &req_mbm).unwrap();
+        assert_eq!(v_mbm["result"]["isError"].as_bool(), None, "merge_by_material export error: {:?}", v_mbm);
+        assert!(dir_mbm.join("SakuraTree.fbx").exists(), "FBX must be in out_dir");
+        assert!(dir_mbm.join("SakuraTree.glb").exists(), "GLB must be in out_dir");
+        assert!(dir_mbm.join("SakuraTree.luau").exists(), "Luau must be in out_dir");
+        assert!(dir_mbm.join("SakuraTree_materials.json").exists(), "materials manifest must exist");
+        let fbx_mbm = std::fs::read(dir_mbm.join("SakuraTree.fbx")).unwrap();
+        assert!(fbx_mbm.windows(b"SakuraTree_sakura_bark".len()).any(|w| w == b"SakuraTree_sakura_bark"));
+        assert!(fbx_mbm.windows(b"SakuraTree_sakura_canopy".len()).any(|w| w == b"SakuraTree_sakura_canopy"));
+        let luau_mbm = std::fs::read_to_string(dir_mbm.join("SakuraTree.luau")).unwrap();
+        assert!(luau_mbm.contains("MATERIAL_PBR") && luau_mbm.contains("GROUND_SEAT = true") && luau_mbm.contains("GetBoundingBox"));
+        assert!(luau_mbm.contains("Enum.AlphaMode.Transparency"), "alpha foliage submesh must get AlphaMode.Transparency");
+
+        // 3. roblox_model_export bake_atlas=true -> 1 unified MeshPart + PBR Atlas PNGs with multi-material colors & alpha
+        let dir_atlas = tmp_dir.join("atlas_out");
+        let req_atlas = serde_json::json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "SakuraAtlas",
+                    "out_dir": dir_atlas.to_string_lossy().to_string(),
+                    "bake_atlas": true,
+                    "atlas_res": 512
+                }
+            }
+        }).to_string();
+        let v_atlas = crate::mcp::handle_rpc_line(&mut eng, None, &req_atlas).unwrap();
+        assert_eq!(v_atlas["result"]["isError"].as_bool(), None, "bake_atlas export error: {:?}", v_atlas);
+        assert!(dir_atlas.join("SakuraAtlas_Atlas_Color.png").exists());
+        assert!(dir_atlas.join("SakuraAtlas_Atlas_Normal.png").exists());
+        assert!(dir_atlas.join("SakuraAtlas_Atlas_Roughness.png").exists());
+        assert!(dir_atlas.join("SakuraAtlas_Atlas_Metalness.png").exists());
+        let luau_atlas = std::fs::read_to_string(dir_atlas.join("SakuraAtlas.luau")).unwrap();
+        assert!(luau_atlas.contains("Enum.AlphaMode.Transparency"), "atlas with alpha foliage must auto-set Transparency");
+
+        // 4. mod * uv:smart must keep uv_fill >= 55% on thin primitives (torus, rcyl, sweep)
+        let mut uv_eng = SceneEngine::empty();
+        let uv_rep = uv_eng.exec(r#"
+            torus ring 0.8,0.06,32,12 @0,0.5,0
+            rcyl pole 0.04,0.04,2.4,0.008,16 @1.5,1.2,0
+            sweep blade "0,0,0|0,1.2,0|0.12,2.4,0" profile=blade w=0.14 h=0.03 @-1.5,0,0
+            mod * uv:smart
+        "#);
+        assert!(uv_rep.ok, "uv:smart thin prims failed: {:?}", uv_rep.errors);
+        let uv_audit = uv_eng.audit_scene();
+        for o in uv_audit["objects"].as_array().unwrap() {
+            let fill = o["uv_fill_pct"].as_f64().unwrap_or(0.0);
+            assert!(fill >= 55.0, "uv:smart broke uv_fill on {}: {}%", o["id"], fill);
+        }
+
+        // 5. prep_icons green despill on bright cyan icon over #00FF00 chroma
+        let w = 256usize;
+        let h = 256usize;
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f32 - 128.0;
+                let dy = y as f32 - 128.0;
+                let dist = (dx * dx + dy * dy).sqrt();
+                // Core cyan [0, 235, 255] radius 70, soft 10px anti-aliased glow blending into #00FF00
+                let a = ((80.0 - dist) / 10.0).clamp(0.0, 1.0);
+                let p = (y * w + x) * 4;
+                rgba[p] = 0;
+                rgba[p + 1] = (235.0 * a + 255.0 * (1.0 - a)).round() as u8;
+                rgba[p + 2] = (255.0 * a).round() as u8;
+                rgba[p + 3] = 255;
+            }
+        }
+        crate::ui_maker::clean_icon_chroma(&mut rgba, w, h, 46.0);
+        let mut max_green_excess = 0i32;
+        for px in rgba.chunks_exact(4) {
+            if px[3] > 20 {
+                let ex = px[1] as i32 - (px[0].max(px[2]) as i32);
+                if ex > max_green_excess { max_green_excess = ex; }
+            }
+        }
+        assert!(max_green_excess <= 12, "prep_icons left green halo on bright cyan over #00FF00: max_excess={}", max_green_excess);
+        let center_p = (128 * w + 128) * 4;
+        assert!(rgba[center_p + 2] >= 245 && rgba[center_p + 3] == 255, "core cyan must stay intact");
+
+        // 6. roblox_ui_export emits DeviceSafeInsets and does NOT hijack KeyCode.G
+        let (ui_spec, _) = crate::ui_maker::build_ui_from_dsl("screen \"Modal\" 1280x720\npanel box rect=300,150,680,420 bg=#111827");
+        let ui_luau = crate::ui_maker::export_roblox_luau_with_assets(&ui_spec, &std::collections::HashMap::new());
+        assert!(ui_luau.contains("Enum.ScreenInsets.DeviceSafeInsets"), "UI Luau must set DeviceSafeInsets");
+        assert!(!ui_luau.contains("Enum.KeyCode.G"), "UIAnimator must NOT hijack KeyCode.G");
+        let ui_rbxmx = crate::ui_maker::export_roblox_rbxmx_with_assets(&ui_spec, &std::collections::HashMap::new());
+        assert!(ui_rbxmx.contains("<token name=\"ScreenInsets\">1</token>"), "RBXMX must set ScreenInsets=DeviceSafeInsets");
+        assert!(!ui_rbxmx.contains("Enum.KeyCode.G"), "RBXMX UIAnimator must NOT hijack KeyCode.G");
+
+        // 7. scene_vfx_audit must NOT false-positive camera_occlusion: 100% on ground rings / additive beams
+        let mut vfx_eng = SceneEngine::empty();
+        let vfx_rep = vfx_eng.exec(r#"
+            preset roblox_r6
+            mat ring_m #22d3ee blend=add o=0.85 e=#22d3ee ei=2.0
+            mat beam_m #38bdf8 blend=add o=0.90 e=#38bdf8 ei=2.2
+            vfx_ring ground_ring 0.6,2.8,32 @0,0.05,0 m=ring_m
+            vfx_beam slash_beam a0=-1.5,1.0,0.5 a1=1.5,1.0,0.5 w0=0.25 w1=0.25 m=beam_m
+            cam @0,1.6,4.5 -> 0,1.0,0 fov=45
+        "#);
+        assert!(vfx_rep.ok, "vfx audit test scene failed: {:?}", vfx_rep.errors);
+        let audit_v = vfx_eng.audit_vfx(8, &[]);
+        assert_eq!(audit_v["camera_occlusion"]["silhouette_blocked"].as_bool(), Some(false),
+            "ground ring + additive beam must NOT false-positive silhouette_blocked: {}", audit_v["camera_occlusion"]);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }

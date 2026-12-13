@@ -180,6 +180,198 @@ impl SceneEngine {
         Ok(())
     }
 
+    /// Universal Layer-1 parametric branching tree + outward-normal alpha foliage cards:
+    /// `tree <id> [@pos] [h=4.5 r=0.24 taper=0.66 levels=3 splits=3 spread=36 gnarl=0.22 droop=0.12 roots=4 segs=8 seed=42 canopy=1 cards=48 card_sz=0.9 bend=0.18 nblend=0.85 cross=1 m_bark=.. m_leaf=.. bark=#5a3e28 leaf=#4a9040 leaf2=#88cc66 leaves=13 aspect=0.58 lobes=1]`
+    pub(super) fn cmd_tree(&mut self, args: &[String]) -> Result<(), String> {
+        let id = args.first().ok_or("usage: tree <id> [@pos] [h=4.5 r=0.24 levels=3 splits=3 spread=36 cards=48 m_bark=.. m_leaf=..]")?.clone();
+        let mut pos = [0.0f32; 3];
+        let mut tp = crate::mesh::TreeParams::default();
+        let mut fp = crate::mesh::FoliageClusterParams::default();
+        let mut want_canopy = true;
+        let mut m_bark: Option<String> = None;
+        let mut m_leaf: Option<String> = None;
+        let mut bark_hex = "#5a3e28".to_string();
+        let mut leaf_c1 = "#3f8f48".to_string();
+        let mut leaf_c2 = "#82cc6e".to_string();
+        let mut tex_leaves = 13u32;
+        let mut tex_aspect = 0.58f32;
+        let mut tex_lobes = 1.0f32;
+
+        for tok in &args[1..] {
+            if let Some(rest) = tok.strip_prefix('@') {
+                pos = self.resolve_pos_expr(rest);
+            } else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "h" | "height" => tp.height = v.parse().unwrap_or(tp.height),
+                    "r" | "radius" | "r0" => tp.radius = v.parse().unwrap_or(tp.radius),
+                    "taper" => tp.taper = v.parse().unwrap_or(tp.taper),
+                    "levels" | "depth" => tp.levels = v.parse().unwrap_or(tp.levels),
+                    "splits" | "branches" => tp.splits = v.parse().unwrap_or(tp.splits),
+                    "spread" | "angle" => tp.spread_deg = v.parse().unwrap_or(tp.spread_deg),
+                    "gnarl" | "bend_trunk" => tp.gnarl = v.parse().unwrap_or(tp.gnarl),
+                    "droop" => tp.droop = v.parse().unwrap_or(tp.droop),
+                    "roots" => tp.roots = v.parse().unwrap_or(tp.roots),
+                    "segs" | "radial_segs" => tp.radial_segs = v.parse().unwrap_or(tp.radial_segs),
+                    "seed" => {
+                        let s: u64 = v.parse().unwrap_or(42);
+                        tp.seed = s;
+                        fp.seed = s.wrapping_add(1337);
+                    }
+                    "canopy" => want_canopy = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "cards" => fp.cards = v.parse().unwrap_or(fp.cards),
+                    "card_sz" | "card_size" => {
+                        if let Some((a, b)) = v.split_once(',') {
+                            fp.card_w = a.parse().unwrap_or(fp.card_w);
+                            fp.card_h = b.parse().unwrap_or(fp.card_h);
+                        } else if let Ok(s) = v.parse::<f32>() {
+                            fp.card_w = s;
+                            fp.card_h = s;
+                        }
+                    }
+                    "bend" => fp.bend = v.parse().unwrap_or(fp.bend),
+                    "nblend" | "normal_blend" => fp.normal_blend = v.parse().unwrap_or(fp.normal_blend),
+                    "cross" => fp.cross = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "double_sided" | "ds" => fp.double_sided = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "m_bark" | "bark_mat" | "m" | "mat" => m_bark = Some(v.to_string()),
+                    "m_leaf" | "leaf_mat" => m_leaf = Some(v.to_string()),
+                    "bark" => bark_hex = v.to_string(),
+                    "leaf" | "c1" => leaf_c1 = v.to_string(),
+                    "leaf2" | "c2" => leaf_c2 = v.to_string(),
+                    "leaves" => tex_leaves = v.parse().unwrap_or(13),
+                    "aspect" => tex_aspect = v.parse().unwrap_or(0.58),
+                    "lobes" | "petals" => tex_lobes = v.parse().unwrap_or(1.0),
+                    _ => {}
+                }
+            }
+        }
+
+        let bark_mat = m_bark.unwrap_or_else(|| {
+            let mid = format!("{}_bark", id);
+            self.state.materials.entry(mid.clone()).or_insert_with(|| {
+                let mut m = super::MaterialDef::default_mat(&mid);
+                m.color = bark_hex.clone();
+                m.roughness = 0.92;
+                m.metallic = 0.0;
+                m.texture = Some(crate::textures::TextureRecipe::parse(&format!(
+                    "bark:{},#2a1c12,s=3,b=0.55,seed={}",
+                    bark_hex, tp.seed as i32
+                )));
+                m
+            });
+            mid
+        });
+
+        let (trunk_mesh, tips) = crate::mesh::build_branch_skeleton(&tp);
+        if !want_canopy {
+            self.upsert_custom_mesh(id, trunk_mesh, pos, bark_mat);
+            return Ok(());
+        }
+
+        let leaf_mat = m_leaf.unwrap_or_else(|| {
+            let mid = format!("{}_canopy", id);
+            self.state.materials.entry(mid.clone()).or_insert_with(|| {
+                let mut m = super::MaterialDef::default_mat(&mid);
+                m.color = "#ffffff".into();
+                m.roughness = 0.88;
+                m.metallic = 0.0;
+                m.sss = 0.55;
+                m.blend = "alpha".into();
+                m.alpha_cut = [0.35, 0.05];
+                m.texture = Some(crate::textures::TextureRecipe::parse(&format!(
+                    "leaf_card:{},{},leaves={},aspect={:.2},lobes={:.1},seed={},res=512",
+                    leaf_c1, leaf_c2, tex_leaves, tex_aspect, tex_lobes, fp.seed as i32
+                )));
+                m
+            });
+            mid
+        });
+
+        let canopy_mesh = crate::mesh::build_foliage_cards(&fp, Some(&tips));
+        let trunk_id = format!("{}_trunk", id);
+        let canopy_id = format!("{}_canopy", id);
+        self.upsert_custom_mesh(trunk_id.clone(), trunk_mesh, pos, bark_mat);
+        self.upsert_custom_mesh(canopy_id.clone(), canopy_mesh, pos, leaf_mat);
+        if let Some(co) = self.state.objects.iter_mut().find(|o| o.id == canopy_id) {
+            co.parent = Some(trunk_id);
+            co.pos = [0.0, 0.0, 0.0];
+        }
+        Ok(())
+    }
+
+    /// Universal Layer-1 standalone foliage card cluster (`foliage_cluster <id> [@pos] [cards=32 card_sz=0.85 r=1.4,1.0,1.4 bend=0.18 nblend=0.85 cross=1 seed=42 m=mat]`).
+    pub(super) fn cmd_foliage_cluster(&mut self, args: &[String]) -> Result<(), String> {
+        let id = args.first().ok_or("usage: foliage_cluster <id> [@pos] [cards=32 card_sz=0.85 r=1.4,1.0,1.4 m=mat]")?.clone();
+        let mut pos = [0.0f32; 3];
+        let mut fp = crate::mesh::FoliageClusterParams::default();
+        fp.cards = 32;
+        let mut mat: Option<String> = None;
+        let mut c1 = "#3f8f48".to_string();
+        let mut c2 = "#82cc6e".to_string();
+        let mut tex_leaves = 13u32;
+        let mut tex_aspect = 0.58f32;
+        let mut tex_lobes = 1.0f32;
+
+        for tok in &args[1..] {
+            if let Some(rest) = tok.strip_prefix('@') {
+                pos = self.resolve_pos_expr(rest);
+            } else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "cards" | "n" => fp.cards = v.parse().unwrap_or(fp.cards),
+                    "card_sz" | "card_size" | "sz" => {
+                        if let Some((a, b)) = v.split_once(',') {
+                            fp.card_w = a.parse().unwrap_or(fp.card_w);
+                            fp.card_h = b.parse().unwrap_or(fp.card_h);
+                        } else if let Ok(s) = v.parse::<f32>() {
+                            fp.card_w = s;
+                            fp.card_h = s;
+                        }
+                    }
+                    "r" | "spread" => {
+                        let vals: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                        if vals.len() == 1 {
+                            fp.spread = [vals[0], vals[0] * 0.72, vals[0]];
+                        } else if vals.len() >= 3 {
+                            fp.spread = [vals[0], vals[1], vals[2]];
+                        }
+                    }
+                    "bend" => fp.bend = v.parse().unwrap_or(fp.bend),
+                    "nblend" | "normal_blend" => fp.normal_blend = v.parse().unwrap_or(fp.normal_blend),
+                    "cross" => fp.cross = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "double_sided" | "ds" => fp.double_sided = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "seed" => fp.seed = v.parse().unwrap_or(42),
+                    "m" | "mat" => mat = Some(v.to_string()),
+                    "c1" | "leaf" => c1 = v.to_string(),
+                    "c2" | "leaf2" => c2 = v.to_string(),
+                    "leaves" => tex_leaves = v.parse().unwrap_or(13),
+                    "aspect" => tex_aspect = v.parse().unwrap_or(0.58),
+                    "lobes" | "petals" => tex_lobes = v.parse().unwrap_or(1.0),
+                    _ => {}
+                }
+            }
+        }
+        let leaf_mat = mat.unwrap_or_else(|| {
+            let mid = format!("{}_mat", id);
+            self.state.materials.entry(mid.clone()).or_insert_with(|| {
+                let mut m = super::MaterialDef::default_mat(&mid);
+                m.color = "#ffffff".into();
+                m.roughness = 0.88;
+                m.metallic = 0.0;
+                m.sss = 0.55;
+                m.blend = "alpha".into();
+                m.alpha_cut = [0.35, 0.05];
+                m.texture = Some(crate::textures::TextureRecipe::parse(&format!(
+                    "leaf_card:{},{},leaves={},aspect={:.2},lobes={:.1},seed={},res=512",
+                    c1, c2, tex_leaves, tex_aspect, tex_lobes, fp.seed as i32
+                )));
+                m
+            });
+            mid
+        });
+        let mesh = crate::mesh::build_foliage_cards(&fp, None);
+        self.upsert_custom_mesh(id, mesh, pos, leaf_mat);
+        Ok(())
+    }
+
     // `cable <id> @p0 -> @p1 [sag=0.25 r=0.03 style=pipe|rope|chain segs=16 m=mat]`
     pub(super) fn cmd_cable(&mut self, args: &[String]) -> Result<(), String> {
         if args.len() < 3 {

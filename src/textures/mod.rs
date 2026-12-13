@@ -2,6 +2,7 @@ mod anime_face;
 mod geo_mask;
 mod graph;
 mod img_tex;
+mod leaf_card;
 mod nebula;
 mod noise;
 mod patterns;
@@ -232,7 +233,12 @@ impl TextureRecipe {
                         }
                         "filter" => r.nearest = v.trim().eq_ignore_ascii_case("nearest"),
                         "nearest" | "px" => r.nearest = v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"),
-                        _ => {}
+                        other => {
+                            if r.kind == "leaf_card" || r.kind == "foliage_card" {
+                                if !r.data.is_empty() { r.data.push(','); }
+                                r.data.push_str(&format!("{}={}", other, v.trim()));
+                            }
+                        }
                     }
                 } else {
                     if color_idx == 0 {
@@ -509,6 +515,9 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     }
     if recipe.kind == "graph" {
         return normalize_roughness_r8(graph::generate_graph_maps(recipe));
+    }
+    if recipe.kind == "leaf_card" || recipe.kind == "foliage_card" {
+        return normalize_roughness_r8(leaf_card::generate_leaf_card_maps(recipe));
     }
     let size = recipe.res.clamp(16, 2048) as usize;
     let c1 = hex_to_rgb(&recipe.c1);

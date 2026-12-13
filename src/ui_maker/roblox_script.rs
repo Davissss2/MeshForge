@@ -731,7 +731,7 @@ end
                 face = surface_face, w = sheet_w, h = sheet_h
             )
         } else {
-            "gui.IgnoreGuiInset = true".to_string()
+            "gui.IgnoreGuiInset = false\npcall(function() gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets end)".to_string()
         },
         patch_mode = if opts.patch_mode { "true" } else { "false" },
         tot = stats.total_nodes + spec.cards.len(),

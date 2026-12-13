@@ -20,6 +20,17 @@ fn luau_str(s: &str) -> String {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct MaterialPbrEntry {
+    pub submesh_name: String,
+    pub material: String,
+    pub color_map: String,
+    pub normal_map: String,
+    pub roughness_map: String,
+    pub metalness_map: String,
+    pub alpha_mode: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct PbrAssetIds {
     pub mesh_id: String,
     pub color_map: String,
@@ -28,6 +39,24 @@ pub struct PbrAssetIds {
     pub metalness_map: String,
     pub fbx_path: String,
     pub alpha_mode: String, // "Overlay" (default) | "Transparency"
+    pub material_pbr: Vec<MaterialPbrEntry>,
+    pub ground_seat: bool,
+}
+
+impl Default for PbrAssetIds {
+    fn default() -> Self {
+        Self {
+            mesh_id: String::new(),
+            color_map: String::new(),
+            normal_map: String::new(),
+            roughness_map: String::new(),
+            metalness_map: String::new(),
+            fbx_path: String::new(),
+            alpha_mode: "Overlay".into(),
+            material_pbr: Vec::new(),
+            ground_seat: true,
+        }
+    }
 }
 
 /// Generates a production-ready Roblox Studio Luau script that instantiates a persistent
@@ -105,22 +134,41 @@ do
     end
 end
 
+local MATERIAL_PBR: {{ [string]: {{ Material: string, ColorMap: string, NormalMap: string, RoughnessMap: string, MetalnessMap: string, AlphaMode: Enum.AlphaMode }} }} = {{
+{mat_pbr_entries}}}
+local GROUND_SEAT = {ground_seat}
+
 local function extractNumericId(raw: string): number?
     local digits = string.match(raw, "%d+")
     return digits and tonumber(digits) or nil
 end
 
 local function applySurfaceAppearance(part: MeshPart)
-    if COLOR_MAP == "" and NORMAL_MAP == "" and ROUGHNESS_MAP == "" and METALNESS_MAP == "" then
+    local entry = MATERIAL_PBR[part.Name]
+    if not entry then
+        local low = string.lower(part.Name)
+        for k, v in pairs(MATERIAL_PBR) do
+            if string.lower(k) == low or string.sub(low, -(#k)) == string.lower(k) then
+                entry = v
+                break
+            end
+        end
+    end
+    local col = if entry and entry.ColorMap ~= "" then entry.ColorMap else COLOR_MAP
+    local nrm = if entry and entry.NormalMap ~= "" then entry.NormalMap else NORMAL_MAP
+    local rgh = if entry and entry.RoughnessMap ~= "" then entry.RoughnessMap else ROUGHNESS_MAP
+    local met = if entry and entry.MetalnessMap ~= "" then entry.MetalnessMap else METALNESS_MAP
+    local amode = if entry then entry.AlphaMode else {alpha_enum}
+    if col == "" and nrm == "" and rgh == "" and met == "" then
         return
     end
     local sa = part:FindFirstChildOfClass("SurfaceAppearance") or Instance.new("SurfaceAppearance")
     sa.Name = "MeshForgePBR"
-    sa.AlphaMode = {alpha_enum}
-    if COLOR_MAP ~= "" then sa.ColorMap = COLOR_MAP end
-    if NORMAL_MAP ~= "" then sa.NormalMap = NORMAL_MAP end
-    if ROUGHNESS_MAP ~= "" then sa.RoughnessMap = ROUGHNESS_MAP end
-    if METALNESS_MAP ~= "" then sa.MetalnessMap = METALNESS_MAP end
+    sa.AlphaMode = amode
+    if col ~= "" then sa.ColorMap = col end
+    if nrm ~= "" then sa.NormalMap = nrm end
+    if rgh ~= "" then sa.RoughnessMap = rgh end
+    if met ~= "" then sa.MetalnessMap = met end
     sa.Parent = part
 end
 
@@ -216,6 +264,16 @@ if model.PrimaryPart then
         weld.Parent = model.PrimaryPart
     else
         model:PivotTo(CFrame.new(SPAWN_POS))
+        if GROUND_SEAT then
+            local okBb, bbCf, bbSz = pcall(function() return model:GetBoundingBox() end)
+            if okBb and bbCf and bbSz then
+                local bottomY = bbCf.Position.Y - bbSz.Y * 0.5
+                local dy = SPAWN_POS.Y - bottomY
+                if math.abs(dy) > 1e-4 then
+                    model:PivotTo(model:GetPivot() + Vector3.new(0, dy, 0))
+                end
+            end
+        end
     end
 end
 {footer}"#,
@@ -233,6 +291,27 @@ end
         rgh_q = luau_str(&pbr.roughness_map),
         met_q = luau_str(&pbr.metalness_map),
         alpha_enum = alpha_enum,
+        mat_pbr_entries = {
+            let mut s = String::new();
+            for e in &pbr.material_pbr {
+                let am = match e.alpha_mode.trim().to_lowercase().as_str() {
+                    "transparency" | "alpha" => "Enum.AlphaMode.Transparency",
+                    _ => "Enum.AlphaMode.Overlay",
+                };
+                s.push_str(&format!(
+                    "\t[{}] = {{ Material = {}, ColorMap = {}, NormalMap = {}, RoughnessMap = {}, MetalnessMap = {}, AlphaMode = {} }},\n",
+                    luau_str(&e.submesh_name),
+                    luau_str(&e.material),
+                    luau_str(&e.color_map),
+                    luau_str(&e.normal_map),
+                    luau_str(&e.roughness_map),
+                    luau_str(&e.metalness_map),
+                    am,
+                ));
+            }
+            s
+        },
+        ground_seat = if pbr.ground_seat { "true" } else { "false" },
         tgt_q = luau_str(target_npc),
         att_q = luau_str(attach_part),
         px = spawn_pos[0], py = spawn_pos[1], pz = spawn_pos[2],

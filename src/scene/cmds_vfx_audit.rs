@@ -144,6 +144,7 @@ impl SceneEngine {
 
             struct VfxSphere {
                 id: String,
+                kind: String,
                 center: Vec3,
                 radius: f32,
                 em_int: f32,
@@ -180,7 +181,7 @@ impl SceneEngine {
                         let c = (mn + mx) * 0.5;
                         let r = ((mx - mn).len() * 0.5).max(0.05);
                         frame_vfx_energy += r * opacity * em_int.max(0.5);
-                        vfx_spheres.push(VfxSphere { id: o.id.clone(), center: c, radius: r, em_int, opacity, is_add, mn, mx });
+                        vfx_spheres.push(VfxSphere { id: o.id.clone(), kind: o.kind.clone(), center: c, radius: r, em_int, opacity, is_add, mn, mx });
                     }
                 } else if o.rig_attach.is_some() || bound_ids.contains(o.id.as_str()) {
                     char_min = char_min.min(mn);
@@ -201,6 +202,7 @@ impl SceneEngine {
                 let ext = Vec3::new(r, r, r);
                 vfx_spheres.push(VfxSphere {
                     id: format!("emitter:{}", em.id),
+                    kind: "emitter".into(),
                     center: origin,
                     radius: r,
                     em_int: em.intensity,
@@ -243,18 +245,42 @@ impl SceneEngine {
             if has_char {
                 if let Some((cx0, cy0, cx1, cy1, cz)) = project_aabb_ndc(char_min, char_max, &vp) {
                     let char_area = ((cx1 - cx0).max(0.01) * (cy1 - cy0).max(0.01)).max(1e-4);
+                    let char_h = (char_max.y - char_min.y).max(0.5);
                     let mut occ_sum = 0.0f32;
                     let mut occ_ids = Vec::new();
                     for vs in &vfx_spheres {
                         if vs.opacity < 0.35 && !vs.is_add { continue; }
+                        let dx = (vs.mx.x - vs.mn.x).max(0.01);
+                        let dy = (vs.mx.y - vs.mn.y).max(0.01);
+                        let dz = (vs.mx.z - vs.mn.z).max(0.01);
+                        let horiz = dx.max(dz);
+                        let kl = vs.kind.to_lowercase();
+                        // Flat ground rings / decals / cracks hugging the floor never occlude the character torso silhouette
+                        let is_ground_flat = dy < horiz * 0.25 && vs.mx.y <= char_min.y + char_h * 0.32;
+                        if is_ground_flat || matches!(kl.as_str(), "vfx_ground_crack" | "vfx_ground_veins" | "vfx_sigil") {
+                            continue;
+                        }
+                        // Hollow rings / thin ribbons / beams have sparse geometry inside their 3D AABB
+                        let shape_fill = match kl.as_str() {
+                            "vfx_ring" | "torus" | "ring" | "vfx_arc" | "vfx_slash" | "vfx_mesh_slash" => 0.18f32,
+                            "vfx_beam" | "vfx_trail" | "vfx_ribbon" | "ribbon_curve" | "vfx_lightning" | "vfx_tendril" | "vfx_impact_lines" | "emitter" => 0.24f32,
+                            _ => 1.0f32,
+                        };
+                        // Additive glowing VFX adds light rather than blocking pixels unless blindingly intense
+                        let blend_wt = if vs.is_add {
+                            if vs.em_int >= 3.5 && vs.opacity >= 0.7 { 0.55 } else { 0.25 }
+                        } else {
+                            1.0
+                        };
                         if let Some((vx0, vy0, vx1, vy1, vz)) = project_aabb_ndc(vs.mn, vs.mx, &vp) {
                             // Blocks character if in front of or engulfing character center
                             if vz <= cz + vs.radius * 0.85 {
                                 let ox = (cx1.min(vx1) - cx0.max(vx0)).max(0.0);
                                 let oy = (cy1.min(vy1) - cy0.max(vy0)).max(0.0);
                                 let frac = (ox * oy) / char_area;
-                                if frac > 0.18 {
-                                    occ_sum += frac * vs.opacity.min(1.0);
+                                let eff_occ = frac * vs.opacity.min(1.0) * shape_fill * blend_wt;
+                                if eff_occ > 0.12 {
+                                    occ_sum += eff_occ;
                                     occ_ids.push(vs.id.clone());
                                 }
                             }

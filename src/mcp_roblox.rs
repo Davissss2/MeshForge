@@ -401,7 +401,13 @@ pub fn handle_roblox_model_batch(
     for (idx, item) in items.iter().enumerate() {
         let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Model");
         let safe_name = if name.is_empty() { format!("Model_{}", idx + 1) } else { name.to_string() };
-        let merge_meshes = item.get("merge_meshes").and_then(|v| v.as_bool()).unwrap_or(true);
+        let merge_by_material = item.get("merge_by_material").and_then(|v| v.as_bool())
+            .or_else(|| args.get("merge_by_material").and_then(|v| v.as_bool())).unwrap_or(false);
+        let merge_meshes = if merge_by_material {
+            false
+        } else {
+            item.get("merge_meshes").and_then(|v| v.as_bool()).unwrap_or(true)
+        };
         let roblox_axes = item.get("roblox_axes").and_then(|v| v.as_bool()).unwrap_or(true);
         let mut local_eng;
         let target_eng: &SceneEngine = if let Some(dsl) = item.get("dsl").and_then(|v| v.as_str()) {
@@ -422,9 +428,10 @@ pub fn handle_roblox_model_batch(
 
         let fbx_bytes = export_fbx_binary(target_eng, &FbxExportOptions {
             merge_meshes,
+            merge_by_material,
             roblox_axes,
             model_name: safe_name.clone(),
-            include_rigs: !merge_meshes && !target_eng.state.rigs.is_empty(),
+            include_rigs: !merge_meshes && !merge_by_material && !target_eng.state.rigs.is_empty(),
         });
         write_file_auto(&fbx_path, &fbx_bytes).map_err(|e| format!("Write FBX {}: {}", fbx_path, e))?;
 
@@ -450,6 +457,7 @@ pub fn handle_roblox_model_batch(
             "glb": glb_path,
             "glb_bytes": glb_bytes.len(),
             "merge_meshes": merge_meshes,
+            "merge_by_material": merge_by_material,
             "mesh_id": mesh_id
         }));
     }

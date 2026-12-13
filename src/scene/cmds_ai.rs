@@ -172,7 +172,7 @@ impl SceneEngine {
     /// Strictly resolve `x,y,z`, `@socket[+/-dx,dy,dz]`, `@obj.top+dx,dy,dz`, `@obj.frac(fx,fy,fz)`,
     /// `@surf(obj,nx,ny,nz[,off])`, or `@bone(rig:bone[,dx,dy,dz])`. Returns `Err` on unknown anchor/typo.
     pub(super) fn try_resolve_pos_expr(&self, raw: &str) -> Result<[f32; 3], String> {
-        let s = raw.trim().trim_start_matches('@');
+        let s = super::eval::strip_outer_parens(raw.trim().trim_start_matches('@'));
         if s.is_empty() {
             return Err("empty position expression".into());
         }

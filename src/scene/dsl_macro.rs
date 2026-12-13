@@ -722,6 +722,13 @@ fn eval_token_exprs(tok: &str) -> String {
                 }
             }
         }
+        // Support `@(x,y,z)` coordinate tuples (including inline math like `@($x+1,2,3)`)
+        if rest.starts_with('(') && rest.ends_with(')') && find_matching_paren(&rest[1..]) == Some(rest.len() - 2) {
+            let inner = &rest[1..rest.len() - 1];
+            if split_top_level_commas(inner).len() >= 2 {
+                return format!("@{}", eval_csv_math(inner));
+            }
+        }
         return format!("@{}", eval_csv_math(rest));
     }
     if let Some((k, v)) = tok.split_once('=') {

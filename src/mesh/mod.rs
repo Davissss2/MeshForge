@@ -1,5 +1,7 @@
 mod anime_geo;
+pub mod atlas_bake;
 mod bevel;
+pub mod botanical;
 pub mod bvh_bake;
 pub mod cad_prims;
 pub mod cloth_pbd;
@@ -100,6 +102,10 @@ pub use uv_bake::{
     is_mostly_closed, lscm_uv_unwrap, map_uv_trim_strip, signed_volume, smart_uv_unwrap,
     uv_fill_and_texel_density,
 };
+#[allow(unused_imports)]
+pub use atlas_bake::{bake_scene_pbr_atlas, AtlasTileInfo, BakedAtlasResult};
+#[allow(unused_imports)]
+pub use botanical::{build_branch_skeleton, build_foliage_cards, BranchTip, FoliageClusterParams, TreeParams};
 pub use vfx_geo::{create_primitive, displace_vfx_mesh_at_time, make_vfx_ribbon};
 
 use std::collections::{HashMap, HashSet};
