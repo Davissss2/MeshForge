@@ -499,6 +499,51 @@ pub fn autofix_ui_spec(spec: &mut UiGridSpec, platform: &str) -> Vec<String> {
                 }
             }
         }
+
+        // Pass 3: Automatic WCAG AA contrast repair (handles any user `--var` accent/theme color)
+        if !l.text.is_empty()
+            && matches!(l.kind.as_str(), "button" | "badge" | "panel" | "input" | "tooltip" | "dialogue")
+            && l.pattern != "rainbow"
+        {
+            let fg = if l.fg.is_empty() { [255, 255, 255] } else { hex_to_rgb(&l.fg) };
+            let bg_t = if l.bg_top.is_empty() { hex_to_rgb(&spec.theme.card_bg_top) } else { hex_to_rgb(&l.bg_top) };
+            let bg_b = if l.bg_bot.is_empty() { bg_t } else { hex_to_rgb(&l.bg_bot) };
+            let bg_mid = [
+                ((bg_t[0] as u16 + bg_b[0] as u16) / 2) as u8,
+                ((bg_t[1] as u16 + bg_b[1] as u16) / 2) as u8,
+                ((bg_t[2] as u16 + bg_b[2] as u16) / 2) as u8,
+            ];
+            let outlined = matches!(l.kind.as_str(), "button" | "badge");
+            let eff = |c_fg: [u8; 3], c_bg: [u8; 3]| -> f32 {
+                let raw = contrast_ratio(c_fg, c_bg);
+                if outlined {
+                    raw.max(contrast_ratio(c_fg, [c_bg[0] / 2, c_bg[1] / 2, c_bg[2] / 2]) * 0.62)
+                } else {
+                    raw
+                }
+            };
+            let is_large = if l.font_px > 0.5 { l.font_px >= 18.0 } else { (l.font_scale >= 2 && outlined) || l.font_scale >= 3 };
+            let min_wcag = if is_large { 3.0 } else { 4.5 };
+            if eff(fg, bg_mid) < min_wcag {
+                let c_white = eff([255, 255, 255], bg_mid);
+                let c_dark = eff([10, 14, 23], bg_mid);
+                if c_white >= min_wcag && c_white >= c_dark {
+                    l.fg = "#ffffff".into();
+                    fixes.push(format!("autofixed WCAG contrast on '{}' -> fg=#ffffff", l.id));
+                } else if c_dark >= min_wcag {
+                    l.fg = "#0a0e17".into();
+                    fixes.push(format!("autofixed WCAG contrast on '{}' -> fg=#0a0e17", l.id));
+                } else {
+                    // Mid-luminance background: darken bg slightly and use pure white text for guaranteed AA
+                    let nt = format!("#{:02x}{:02x}{:02x}", (bg_t[0] as u16 * 55 / 100) as u8, (bg_t[1] as u16 * 55 / 100) as u8, (bg_t[2] as u16 * 55 / 100) as u8);
+                    let nb = format!("#{:02x}{:02x}{:02x}", (bg_b[0] as u16 * 55 / 100) as u8, (bg_b[1] as u16 * 55 / 100) as u8, (bg_b[2] as u16 * 55 / 100) as u8);
+                    l.bg_top = nt.clone();
+                    l.bg_bot = nb.clone();
+                    l.fg = "#ffffff".into();
+                    fixes.push(format!("autofixed WCAG contrast on '{}' -> bg={},{} fg=#ffffff", l.id, nt, nb));
+                }
+            }
+        }
     }
 
     fixes

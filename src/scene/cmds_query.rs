@@ -172,6 +172,8 @@ impl SceneEngine {
             "clearance" | "dist" | "distance" => self.query_clearance(args, t),
             "contacts" | "collisions" | "overlaps" => self.query_contacts(args, t),
             "bones" | "pose" | "rig" => self.query_bones(args, t),
+            "rig_audit" | "rig_health" => self.query_rig_json(args),
+            "vfx" | "vfx_audit" => self.query_vfx_json(args),
             "obj" | "object" | "xform" | "bounds" | "bbox" => self.query_obj(args, t),
             "stats" | "mesh_stats" | "inspect" => self.query_stats(args, t),
             "invariants" | "wt" | "topology" => {
@@ -190,7 +192,7 @@ impl SceneEngine {
                 Ok(self.lint_dsl_json(&dsl))
             }
             _ => Err(format!(
-                "unknown query '{}'. Use: ray | clearance | contacts | bones | obj | stats | invariants | section | craft | lint",
+                "unknown query '{}'. Use: ray | clearance | contacts | bones | rig_audit | vfx | obj | stats | invariants | section | craft | lint",
                 kind
             )),
         }

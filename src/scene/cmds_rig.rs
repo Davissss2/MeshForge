@@ -1159,6 +1159,8 @@ impl SceneEngine {
                     "turb" | "turbulence" | "curl" => em.turbulence = v.parse::<f32>().unwrap_or(0.35).clamp(0.0, 4.0),
                     "vortex" | "swirl" | "orbit" => em.vortex = v.parse::<f32>().unwrap_or(0.0).clamp(-15.0, 15.0),
                     "bounce" | "restitution" => em.bounce = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.95),
+                    "floor_y" | "floor" => em.floor_y = v.parse::<f32>().unwrap_or(0.02).clamp(-100.0, 100.0),
+                    "radial" | "radial_speed" => em.radial_speed = v.parse::<f32>().unwrap_or(0.0).clamp(-30.0, 30.0),
                     "drag" | "brake" => em.drag = v.parse::<f32>().unwrap_or(0.4).clamp(0.0, 8.0),
                     "stretch" | "elong" => em.stretch = v.parse::<f32>().unwrap_or(2.4).clamp(0.0, 6.0),
                     "orient" | "style" => em.orient = v.to_lowercase(),

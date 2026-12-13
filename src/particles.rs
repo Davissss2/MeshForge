@@ -24,6 +24,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_floor_y() -> f32 {
+    0.02
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EmitterDef {
     pub id: String,
@@ -86,6 +90,10 @@ pub struct EmitterDef {
     pub oneshot: bool,             // true = single burst starting at `start_time` (never loops!)
     #[serde(default = "default_true")]
     pub prewarm: bool,             // false = start stream cleanly from t=0 without pre-filled particles
+    #[serde(default = "default_floor_y")]
+    pub floor_y: f32,              // configurable collision/bounce floor height (default 0.02; supports elevated platforms!)
+    #[serde(default)]
+    pub radial_speed: f32,         // outward (>0) or inward (<0) radial velocity burst along XZ spawn vector
 }
 
 impl EmitterDef {
@@ -100,6 +108,7 @@ impl EmitterDef {
                 turbulence: 0.45, vortex: 0.5, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 1.4,
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "auto".into(), size_curve: "pop".into(),
                 sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
+                floor_y: 0.02, radial_speed: 0.0,
             },
             "smoke" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.3, count: 40,
@@ -110,6 +119,7 @@ impl EmitterDef {
                 turbulence: 0.55, vortex: 0.25, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 0.0,
                 attractor: None, attract_strength: 0.0, drag: 0.8, stretch: 0.0, orient: "smoke".into(), size_curve: "bell".into(),
                 sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
+                floor_y: 0.02, radial_speed: 0.0,
             },
             "charge" | "suction" | "gather" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 1.65, count: 72,
@@ -120,6 +130,7 @@ impl EmitterDef {
                 turbulence: 0.22, vortex: 3.6, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 2.0,
                 attractor: None, attract_strength: 4.5, drag: 0.2, stretch: 2.6, orient: "vel".into(), size_curve: "pop".into(),
                 sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
+                floor_y: 0.02, radial_speed: 0.0,
             },
             "magic" | "aura" | "vortex" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "ring".into(), radius: 1.15, count: 64,
@@ -130,6 +141,7 @@ impl EmitterDef {
                 turbulence: 0.28, vortex: 2.4, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 1.2,
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "star".into(), size_curve: "bell".into(),
                 sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
+                floor_y: 0.02, radial_speed: 0.0,
             },
             "burst" | "explosion" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.15, count: 72,
@@ -140,6 +152,7 @@ impl EmitterDef {
                 turbulence: 0.32, vortex: 0.0, bounce: 0.45, parent: None, vfx: None, mesh_kind: None, light_intensity: 2.2,
                 attractor: None, attract_strength: 0.0, drag: 2.2, stretch: 2.4, orient: "vel".into(), size_curve: "pop".into(),
                 sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
+                floor_y: 0.02, radial_speed: 0.0,
             },
             "debris" | "shards" | "rocks" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "sphere".into(), radius: 0.22, count: 28,
@@ -150,6 +163,7 @@ impl EmitterDef {
                 turbulence: 0.08, vortex: 0.35, bounce: 0.42, parent: None, vfx: None, mesh_kind: Some("shard".into()), light_intensity: 0.0,
                 attractor: None, attract_strength: 0.0, drag: 0.3, stretch: 0.0, orient: "shard".into(), size_curve: "linear".into(),
                 sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
+                floor_y: 0.02, radial_speed: 0.0,
             },
             "snow" | "dust" => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "ring".into(), radius: 2.2, count: 64,
@@ -160,6 +174,7 @@ impl EmitterDef {
                 turbulence: 0.65, vortex: 0.3, bounce: 0.0, parent: None, vfx: None, mesh_kind: None, light_intensity: 0.0,
                 attractor: None, attract_strength: 0.0, drag: 0.4, stretch: 0.0, orient: "auto".into(), size_curve: "bell".into(),
                 sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
+                floor_y: 0.02, radial_speed: 0.0,
             },
             _ => Self {
                 id: id.into(), pos, rot: [0.0; 3], shape: "cone".into(), radius: 0.18, count: 56,
@@ -170,6 +185,7 @@ impl EmitterDef {
                 turbulence: 0.25, vortex: 0.0, bounce: 0.52, parent: None, vfx: None, mesh_kind: None, light_intensity: 0.8,
                 attractor: None, attract_strength: 0.0, drag: 1.2, stretch: 2.2, orient: "vel".into(), size_curve: "pop".into(),
                 sim: String::new(), ribbon: false, start_time: 0.0, end_time: None, oneshot: false, prewarm: true,
+                floor_y: 0.02, radial_speed: 0.0,
             },
         };
         if tpl.eq_ignore_ascii_case("vortex") {
@@ -456,7 +472,7 @@ fn simulate_particle_verlet(
     capture_trail: bool,
 ) -> (Vec3, Vec3, Vec<Vec3>, Option<(Vec3, f32, f32)>) {
     const DT: f32 = 1.0 / 60.0;
-    const FLOOR_Y: f32 = 0.02;
+    let floor_y = em.floor_y;
     let total_steps = (age / DT).floor().min(240.0) as usize;
     let rem_dt = (age - total_steps as f32 * DT).clamp(0.0, DT);
     let damp = if em.bounce > 0.02 { em.bounce.clamp(0.0, 0.92) } else { 0.0 };
@@ -512,8 +528,8 @@ fn simulate_particle_verlet(
         let next_a = accel(p_next, v_half, sim_t);
         let mut v_next = v_half + next_a * (0.5 * step_dt);
 
-        if p_next.y < FLOOR_Y {
-            p_next.y = FLOOR_Y;
+        if p_next.y < floor_y {
+            p_next.y = floor_y;
             if v_next.y < 0.0 {
                 let impact_spd = -v_next.y;
                 if bounce_hit.is_none() && damp > 0.05 && impact_spd > 0.8 {
@@ -762,12 +778,14 @@ pub fn evaluate_emitter_with_basis(
             _ => (0.0, 0.0, 0.0),
         };
 
-        // Local velocity direction by spread angle around local +Y (or full sphere if spread >= 170)
+        // Local velocity direction by spread angle around local +Y (or full sphere if spread >= 170) + radial burst
         let cos_t = lerp_f32(1.0, cos_min, elev_rand);
         let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
-        let vx_l = sin_t * ang.cos() * spd;
+        let rad_len = (sx * sx + sz * sz).sqrt();
+        let (rx_dir, rz_dir) = if rad_len > 1e-4 { (sx / rad_len, sz / rad_len) } else { (ang.cos(), ang.sin()) };
+        let vx_l = sin_t * ang.cos() * spd + rx_dir * em.radial_speed;
         let vy_l = cos_t * spd;
-        let vz_l = sin_t * ang.sin() * spd;
+        let vz_l = sin_t * ang.sin() * spd + rz_dir * em.radial_speed;
 
         let fin = (u / 0.10).clamp(0.0, 1.0);
         let fout = ((1.0 - u) / 0.30).clamp(0.0, 1.0);
@@ -826,7 +844,7 @@ pub fn evaluate_emitter_with_basis(
                             let v_up = impact_spd * (0.30 + 0.25 * hash_u32(s2.wrapping_add(541 + spk * 23)));
                             let sp_x = b_pos.x + s_ang.cos() * h_spd * spark_age;
                             let sp_z = b_pos.z + s_ang.sin() * h_spd * spark_age;
-                            let sp_y = (0.02 + v_up * spark_age + 0.5 * em.gravity * spark_age * spark_age).max(0.02);
+                            let sp_y = (em.floor_y + v_up * spark_age + 0.5 * em.gravity * spark_age * spark_age).max(em.floor_y);
                             out.push(ParticleSample {
                                 pos: [sp_x, sp_y, sp_z],
                                 vel: [s_ang.cos() * h_spd, v_up + em.gravity * spark_age, s_ang.sin() * h_spd],
@@ -904,19 +922,19 @@ pub fn evaluate_emitter_with_basis(
                 vz_cur += dz * attract_k * 0.85;
             }
 
-            const FLOOR_Y: f32 = 0.02;
-            if py < FLOOR_Y {
+            let floor_y = em.floor_y;
+            if py < floor_y {
                 if em.bounce > 0.02 && em.gravity < -0.1 && attract_k <= 0.01 {
                     let damp = em.bounce.clamp(0.0, 0.92);
-                    let (by, bvy) = solve_parabolic_floor_bounce(y0_world, vy0_world, drag_k, em.gravity, eval_age, FLOOR_Y, damp);
+                    let (by, bvy) = solve_parabolic_floor_bounce(y0_world, vy0_world, drag_k, em.gravity, eval_age, floor_y, damp);
                     py = by;
                     vy_cur = bvy;
                 } else if em.bounce > 0.02 && vy_cur < 0.0 {
                     let damp = em.bounce.clamp(0.0, 0.92);
-                    py = FLOOR_Y;
+                    py = floor_y;
                     vy_cur = -vy_cur * damp;
                 } else {
-                    py = FLOOR_Y;
+                    py = floor_y;
                     vy_cur = vy_cur.max(0.0);
                 }
             }
@@ -928,7 +946,7 @@ pub fn evaluate_emitter_with_basis(
                 vy_cur += c[1] * em.turbulence * 0.65;
                 vz_cur += c[2] * em.turbulence;
                 px += c[0] * k;
-                py = (py + c[1] * k * 0.65).max(FLOOR_Y);
+                py = (py + c[1] * k * 0.65).max(floor_y);
                 pz += c[2] * k;
             }
             (Vec3::new(px, py, pz), Vec3::new(vx_cur, vy_cur, vz_cur))

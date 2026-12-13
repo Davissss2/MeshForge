@@ -231,6 +231,35 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
             "fix_winding" | "recalc_normals" => {
                 super::ensure_outward_winding(mesh);
             }
+            "repair" | "cleanup" => {
+                let eps = arg_f(0, 1e-4).clamp(1e-6, 0.05);
+                mesh.weld(eps);
+                // Drop degenerate / collapsed triangles (duplicate indices or zero area)
+                let mut clean_idx = Vec::with_capacity(mesh.indices.len());
+                for tri in mesh.indices.chunks_exact(3) {
+                    let (a, b, c) = (tri[0], tri[1], tri[2]);
+                    if a == b || b == c || a == c {
+                        continue;
+                    }
+                    let (Some(&pa), Some(&pb), Some(&pc)) = (
+                        mesh.positions.get(a as usize),
+                        mesh.positions.get(b as usize),
+                        mesh.positions.get(c as usize),
+                    ) else {
+                        continue;
+                    };
+                    let e1 = Vec3::from_arr(pb) - Vec3::from_arr(pa);
+                    let e2 = Vec3::from_arr(pc) - Vec3::from_arr(pa);
+                    if e1.cross(e2).len_sq() > 1e-12 {
+                        clean_idx.push(a);
+                        clean_idx.push(b);
+                        clean_idx.push(c);
+                    }
+                }
+                mesh.indices = clean_idx;
+                super::ensure_outward_winding(mesh);
+                mesh.compute_smooth_normals();
+            }
             "twist" => {
                 let deg = arg_f(0, 90.0);
                 let axis = args.get(1).copied().unwrap_or("y").to_ascii_lowercase();

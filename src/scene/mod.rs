@@ -13,6 +13,7 @@ mod cmds_query;
 mod cmds_ref;
 mod cmds_rig;
 mod cmds_scene;
+mod cmds_utils;
 mod cmds_vfx_audit;
 mod cmds_vox;
 mod dsl_macro;
@@ -894,6 +895,8 @@ impl SceneEngine {
             "space_switch" | "parent_switch" => self.cmd_space_switch(&tokens[1..]),
             "driver" | "morph_driver" => self.cmd_driver(&tokens[1..]),
             "rig" | "armature" => self.cmd_rig(&tokens[1..]),
+            "rig_mirror" | "mirror_rig" => self.cmd_rig_mirror(&tokens[1..]),
+            "origin" | "pivot_to" => self.cmd_origin(&tokens[1..]),
             "add_bone" | "bone" => self.cmd_add_bone(&tokens[1..]),
             "bone_chain" => self.cmd_bone_chain(&tokens[1..]),
             "ref_rig" | "ref" => self.cmd_ref_rig(&tokens[1..]),

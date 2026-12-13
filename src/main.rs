@@ -968,7 +968,7 @@ fn main() {
         }
         "ui-dsl" => {
             if args.len() < 3 || args.iter().any(|a| a == "-h" || a == "--help") {
-                println!("Usage: meshforge ui-dsl <\"dsl\" | script.uidsl | -> [-i in.json|script.uidsl|-] [--var k=v] [-o out.png|svg|html|gif|zip|json|luau] [--roblox out.luau] [--assets k=id,...] [--format fmt] [--audit] [--strict]");
+                println!("Usage: meshforge ui-dsl <\"dsl\" | script.uidsl | -> [-i in.json|script.uidsl|-] [--var k=v] [-o out.png|svg|html|gif|zip|json|luau] [--roblox out.luau] [--assets k=id,...] [--format fmt] [--safe roblox|mobile|tv|all] [--autofix] [--audit] [--strict]");
                 return;
             }
             let mut dsl_src_opt: Option<String> = None;
@@ -976,6 +976,8 @@ fn main() {
             let mut outs: Vec<String> = Vec::new();
             let mut fmt_opt: Option<String> = None;
             let mut assets_arg: Option<String> = None;
+            let mut safe_platform = String::new();
+            let mut do_autofix = false;
             let mut run_audit = false;
             let mut strict = false;
             let mut cli_vars: Vec<(String, String)> = Vec::new();
@@ -997,6 +999,8 @@ fn main() {
                     "--roblox" => { i += 1; if let Some(v) = args.get(i) { outs.push(v.clone()); } }
                     "--assets" | "--assets-json" => { i += 1; assets_arg = args.get(i).cloned(); }
                     "--format" => { i += 1; fmt_opt = args.get(i).cloned(); }
+                    "--safe" | "--safe-area" => { i += 1; if let Some(v) = args.get(i) { safe_platform = v.clone(); } }
+                    "--autofix" => { do_autofix = true; }
                     "--audit" => { run_audit = true; }
                     "--strict" => { strict = true; }
                     other => {
@@ -1046,6 +1050,12 @@ fn main() {
                 }
             }
             if let Some(ref fmt) = fmt_opt { spec.apply_format(fmt); }
+            if do_autofix {
+                let fixes = ui_maker::autofix_ui_spec(&mut spec, &safe_platform);
+                if !fixes.is_empty() {
+                    println!("UI-AUTOFIX ({}): {}", fixes.len(), fixes.join(" | "));
+                }
+            }
             if outs.is_empty() { outs.push("ui_dsl.png".into()); }
             for path in outs {
                 if path == "-" {
@@ -1065,8 +1075,21 @@ fn main() {
                 if let Err(e) = fs::write(&path, &bytes) { eprintln!("Failed writing {}: {}", path, e); process::exit(1); }
                 println!("UI-DSL {} ({} bytes, {} cmds, {} layers)", path, bytes.len(), rep.commands, spec.layers.len());
             }
-            if run_audit {
-                println!("{}", serde_json::to_string_pretty(&ui_maker::audit_ui_spec(&spec)).unwrap_or_default());
+            if run_audit || !safe_platform.is_empty() {
+                let mut audit_json = ui_maker::audit_ui_spec(&spec);
+                let safe_issues = if !safe_platform.is_empty() {
+                    ui_maker::audit_ui_safe_areas(&spec, &safe_platform)
+                } else {
+                    Vec::new()
+                };
+                if !safe_issues.is_empty() {
+                    audit_json["safe_area_issues"] = serde_json::to_value(&safe_issues).unwrap_or_default();
+                    audit_json["ok"] = serde_json::json!(false);
+                }
+                println!("{}", serde_json::to_string_pretty(&audit_json).unwrap_or_default());
+                if strict && !audit_json["ok"].as_bool().unwrap_or(false) {
+                    process::exit(2);
+                }
             }
         }
         "ui-grid" | "uimaker" => {

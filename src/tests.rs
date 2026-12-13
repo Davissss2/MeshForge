@@ -3809,3 +3809,57 @@ Frame Time: 0.1
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_four_pillar_upgrades_modeling_rig_vfx_ui() {
+        // 1. 3D Modeling: `mod repair` + `origin <id> bottom` (zero-jump pivot alignment)
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec("box sword 0.2,1.6,0.08 @0,2.0,0; mod sword repair:0.0001; origin sword bottom");
+        assert!(rep.ok, "3D repair/origin failed: {:?}", rep.errors);
+        let sw = eng.state.objects.iter().find(|o| o.id == "sword").unwrap();
+        let sw_m = eng.get_object_mesh(sw);
+        let (lmin, lmax) = sw_m.bounds();
+        assert!(lmin.y.abs() < 1e-3 && (lmax.y - 1.6).abs() < 1e-3, "origin bottom should shift local min.y to 0, got {:?}", (lmin.y, lmax.y));
+        assert!((sw.pos[1] - 1.2).abs() < 1e-3, "origin bottom should compensate world pos.y to 1.2, got {}", sw.pos[1]);
+
+        // 2. Rigging: `rig_mirror` symmetric bones + springs + `query rig_audit`
+        let mut reng = SceneEngine::empty();
+        let rrep = reng.exec(
+            "rig hero humanoid; add_bone hero wing_l_1 spine 0.3,1.3,-0.1 0.9,1.5,-0.3; spring_bone hero wing_l_1 stiff=1.5; rig_mirror hero l2r",
+        );
+        assert!(rrep.ok, "rig_mirror failed: {:?}", rrep.errors);
+        let rig = reng.state.rigs.get("hero").unwrap();
+        let wr = rig.bones.iter().find(|b| b.name == "wing_r_1").expect("wing_r_1 should be created by rig_mirror");
+        assert!((wr.head[0] + 0.3).abs() < 1e-3 && (wr.tail[0] + 0.9).abs() < 1e-3, "wing_r_1 X should mirror across 0: {:?}", wr);
+        assert!(rig.springs.iter().any(|s| s.bone == "wing_r_1"), "spring_bone should mirror to wing_r_1");
+        let ra = reng.spatial_query_json("rig_audit", &["hero".into()]).unwrap();
+        assert_eq!(ra["ok"], serde_json::json!(true), "rig_audit failed: {}", ra);
+        assert!(ra["rigs"][0]["unmatched_left_bones"].as_array().unwrap().is_empty());
+
+        // 3. VFX: configurable `floor_y=` + `radial=` velocity + `query vfx`
+        let mut veng = SceneEngine::empty();
+        let vrep = veng.exec(
+            "timeline t=0.6 dur=1.2; emitter shock sparks @0,2.7,0 shape=ring rad=0.4 count=24 grav=-9.8 bounce=0.5 floor_y=2.5 radial=3.5; emitter late sparks @0,1,0 t0=2.5",
+        );
+        assert!(vrep.ok, "vfx emitter failed: {:?}", vrep.errors);
+        let shock = veng.state.emitters.iter().find(|e| e.id == "shock").unwrap();
+        let samples = crate::particles::evaluate_emitter_at(shock, 0.6, shock.pos);
+        assert!(!samples.is_empty());
+        assert!(samples.iter().all(|s| s.pos[1] >= 2.49), "all particles must respect floor_y=2.5, min y={:?}", samples.iter().map(|s| s.pos[1]).fold(f32::INFINITY, f32::min));
+        let vq = veng.spatial_query_json("vfx", &["t=0.6".into()]).unwrap();
+        assert_eq!(vq["ok"], serde_json::json!(false), "out-of-timeline emitter t0=2.5 > dur=1.2 should flag ok=false");
+        assert_eq!(vq["out_of_timeline_emitters"].as_array().unwrap().len(), 1);
+
+        // 4. UI Maker: WCAG contrast + Roblox TopBar safe-area `--autofix`
+        let (mut spec, _) = crate::ui_maker::build_ui_from_dsl(
+            "ui 1280x720 mode=hud\nbadge top_bad \"LV. 99\" rect=40,8,120,32 bg=#f43f5e,#be123c fg=#111827 font=black font_px=12 rad=6",
+        );
+        let before = crate::ui_maker::audit_ui_spec(&spec);
+        assert_eq!(before["ok"], serde_json::json!(false), "expected low_contrast before autofix");
+        let fixes = crate::ui_maker::autofix_ui_spec(&mut spec, "roblox");
+        assert!(fixes.len() >= 2, "expected both safe-area shift and WCAG contrast autofix, got {:?}", fixes);
+        let after = crate::ui_maker::audit_ui_spec(&spec);
+        let safe_after = crate::ui_maker::audit_ui_safe_areas(&spec, "roblox");
+        assert_eq!(after["ok"], serde_json::json!(true), "UI audit should pass after autofix: {}", after);
+        assert!(safe_after.is_empty(), "Roblox safe area should pass after autofix: {:?}", safe_after);
+    }
