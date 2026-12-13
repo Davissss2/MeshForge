@@ -52,10 +52,11 @@ Single standalone Rust binary · Zero GPU · Zero Blender · Zero Figma · Zero 
 GETTING STARTED:
   meshforge init [dir] [--template scene|hud|vfx|game] [--force]
                                             Scaffold a modular, zero-hardcode starter project (include + --var + auto-layout UI)
-  meshforge doctor [--json]                 Verify installation, features, CPU threads, presets & MCP readiness
+  meshforge doctor [--json]                 Verify installation, features, CPU/pool threads, presets & MCP readiness
   meshforge mcp-config [--client generic|claude|cursor|vscode|antigravity] [--profile core|roblox|ui|all]
                                             Print ready-to-paste MCP client JSON using this binary's resolved path
   meshforge --version | -V                  Print version, target architecture & enabled features
+  Global flag: `--threads N` / `-j N`       Cap CPU threads (default leaves OS headroom; or set `MESHFORGE_THREADS=N`)
 
 CORE 3D, RENDERING & QA WORKFLOW:
   meshforge exec "<dsl>" [-i in.mforge|-] [--var k=v] [-o out.glb|fbx|obj|stl|vox|png|mforge ...] [--res W|WxH] [--square] [--quality draft|high|ultra] [--sheet|--qa-sheet] [--aov wire|normal|depth|uv|albedo|rough|clay|winding|overdraw|id|skeleton] [--pathtrace --samples 32] [--strict] [--critique]
@@ -231,7 +232,28 @@ fn export_by_ext(
 }
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
+    let raw_args: Vec<String> = env::args().collect();
+    let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
+    let mut ai = 0;
+    while ai < raw_args.len() {
+        if ai > 0 && (raw_args[ai] == "--threads" || raw_args[ai] == "-j") {
+            if let Some(n) = raw_args.get(ai + 1).and_then(|s| s.parse::<usize>().ok()) {
+                pool::set_thread_limit(n);
+                ai += 2;
+                continue;
+            }
+        } else if ai > 0 {
+            if let Some(val) = raw_args[ai].strip_prefix("--threads=") {
+                if let Ok(n) = val.parse::<usize>() {
+                    pool::set_thread_limit(n);
+                    ai += 1;
+                    continue;
+                }
+            }
+        }
+        args.push(raw_args[ai].clone());
+        ai += 1;
+    }
     #[cfg(feature = "web-ui")]
     let default_cmd = "ui";
     #[cfg(not(feature = "web-ui"))]

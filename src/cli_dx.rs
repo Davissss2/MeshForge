@@ -73,6 +73,7 @@ pub fn run_doctor(args: &[String]) {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
+    let pool_workers = crate::pool::pool_threads();
     let preset_count = list_presets().len();
     let roblox_cloud_configured = std::env::var("ROBLOX_OPEN_CLOUD_API_KEY")
         .map(|v| !v.trim().is_empty())
@@ -87,6 +88,7 @@ pub fn run_doctor(args: &[String]) {
         "executable": exe_path,
         "cwd": cwd,
         "cpu_threads": threads,
+        "pool_threads": pool_workers,
         "features": {
             "headless": true,
             "web_ui": web_ui_enabled,
@@ -112,7 +114,7 @@ pub fn run_doctor(args: &[String]) {
     println!("  Version     : {} ({}-{})", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, std::env::consts::OS);
     println!("  Binary      : {}", exe_path);
     println!("  Features    : {} (0 external runtime deps)", build_features_label());
-    println!("  CPU Threads : {}", threads);
+    println!("  CPU Threads : {} logical (pool budget: {}, override via --threads N or MESHFORGE_THREADS)", threads, pool_workers);
     println!("  Presets     : {} built-in | Spec topics: core, geo, vfx, anim, ui, export", preset_count);
     println!("  MCP Stdio   : ready (run `meshforge mcp-config` to generate client JSON)");
     println!("  Roblox Cloud: {}", if roblox_cloud_configured { "configured (env var set)" } else { "optional (not set)" });

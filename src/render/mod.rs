@@ -316,8 +316,8 @@ fn decode_image_cached(clean_path: &str) -> Option<Arc<(u32, u32, Vec<u8>)>> {
     let bytes = std::fs::read(clean_path).ok()?;
     let decoded = Arc::new(crate::ui_maker::decode_image_rgba(&bytes)?);
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= 32 {
-            guard.drain(0..8);
+        if guard.len() >= 8 {
+            guard.drain(0..2);
         }
         guard.push((clean_path.to_string(), Arc::clone(&decoded)));
     }
@@ -1107,7 +1107,6 @@ fn render_hdr_post_from_scene(
         }
         apply_volumetric_light_glow(&mut hdr, &depth, rw, rh, &sl, fg.density);
     }
-    apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
     if !engine.state.camera.ortho && engine.state.camera.dof > 0.002 {
         let fdist = if engine.state.camera.focus_dist > 0.05 {
             engine.state.camera.focus_dist
@@ -1116,6 +1115,11 @@ fn render_hdr_post_from_scene(
         };
         apply_dof_preview(&mut hdr, &depth, rw, rh, fdist, engine.state.camera.dof.clamp(0.0, 1.5), 0.1, 200.0);
     }
+    // Free depth buffer BEFORE bloom allocates its pyramid buffers (saves 15-35 MB peak RAM!)
+    drop(depth);
+    apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
+    // Free emissive buffer immediately after bloom (saves 30-90 MB peak RAM!)
+    drop(em_buf);
     if scene.env.is_icon {
         apply_icon_drop_shadow(&mut hdr, &flags, rw, rh);
     }
@@ -1193,6 +1197,22 @@ fn resolve_hdr_to_rgba(
     fb
 }
 
+#[inline]
+fn resolve_ssaa_scale(ssaa: bool, out_w: usize, out_h: usize) -> usize {
+    if !ssaa {
+        return 1;
+    }
+    if let Ok(v) = std::env::var("MESHFORGE_SSAA") {
+        match v.trim() {
+            "0" | "1" | "off" | "false" => return 1,
+            "2" | "on" | "true" => return 2,
+            _ => {}
+        }
+    }
+    // 2x SSAA up to ~1M output pixels (e.g. 1280x720, 960x960); above that native resolution avoids >250 MB RAM spikes.
+    if out_w.saturating_mul(out_h) <= 1_000_000 { 2 } else { 1 }
+}
+
 fn render_rgba_from_scene(
     engine: &SceneEngine,
     scene: &PreparedRenderScene,
@@ -1205,7 +1225,7 @@ fn render_rgba_from_scene(
 ) -> Vec<u8> {
     let out_w = width.clamp(64, 3840) as usize;
     let out_h = height.clamp(64, 2160) as usize;
-    let scale = if ssaa && out_w <= 1600 { 2 } else { 1 };
+    let scale = resolve_ssaa_scale(ssaa, out_w, out_h);
     let rw = out_w * scale;
     let rh = out_h * scale;
 
@@ -1229,7 +1249,7 @@ fn render_aov_rgba_from_scene(
     }
     let out_w = width.clamp(64, 3840) as usize;
     let out_h = height.clamp(64, 2160) as usize;
-    let scale = if ssaa && out_w <= 1600 && !matches!(mode, AovMode::Overdraw | AovMode::IdMask) { 2 } else { 1 };
+    let scale = if matches!(mode, AovMode::Overdraw | AovMode::IdMask) { 1 } else { resolve_ssaa_scale(ssaa, out_w, out_h) };
     let rw = out_w * scale;
     let rh = out_h * scale;
     let (mut hdr, _em_buf, depth, flags) = render_hdr_from_scene_aov(engine, scene, rw, rh, eye, target, fov, mode);
@@ -1272,12 +1292,13 @@ pub fn render_qa_sheet_png(engine: &SceneEngine, w: u32, h: u32) -> Vec<u8> {
         (AovMode::Depth, "DEPTH", [210, 220, 235]),
     ];
 
-    let mut tiles: Vec<Option<Vec<u8>>> = vec![None; 6];
-    parallel_for_chunks_mut(&mut tiles, 1, |idx, slot| {
-        let mode = panels[idx].0;
+    // Render QA panels sequentially so each panel uses full internal multi-threaded strip rasterization
+    // without multiplying 2x-SSAA HDR/depth/emissive buffers across N simultaneous frames.
+    let mut tiles: Vec<Option<Vec<u8>>> = Vec::with_capacity(6);
+    for &(mode, _, _) in &panels {
         let tile = render_aov_rgba_from_scene(&snap, &scene, cell_w as u32, cell_h as u32, eye, tgt, fov, mode, true);
-        slot[0] = Some(tile);
-    });
+        tiles.push(Some(tile));
+    }
 
     let full_w = cell_w * 3;
     let full_h = cell_h * 2;
@@ -1683,7 +1704,7 @@ pub fn render_anim_spritesheet_png(
         let shadow_res = if alpha { 256 } else { 384 };
         let scene = prepare_render_scene(&base_snap, 256, shadow_res);
         let fov = base_snap.state.camera.fov;
-        parallel_for_chunks_mut(&mut frames, 1, |idx, slot| {
+        for (idx, slot) in frames.iter_mut().enumerate() {
             let u = idx as f32 / total as f32;
             let ang = base_ang + u * std::f32::consts::TAU;
             let ce = Vec3::new(target.x + ang.cos() * horiz, base_eye.y, target.z + ang.sin() * horiz);
@@ -1692,11 +1713,12 @@ pub fn render_anim_spritesheet_png(
             } else {
                 render_rgba_from_scene(&base_snap, &scene, cell as u32, cell as u32, ce, target, fov, true)
             };
-            slot[0] = Some(tile);
-        });
+            *slot = Some(tile);
+        }
     } else {
-        parallel_for_chunks_mut(&mut frames, 1, |idx, slot| {
-            let mut snap = engine.snapshot_for_read();
+        // Sequential per-frame loop with full internal strip/post parallelism: ~3-4x lower peak RAM!
+        let mut snap = engine.snapshot_for_read();
+        for (idx, slot) in frames.iter_mut().enumerate() {
             let u = idx as f32 / total as f32;
             let t = u * dur;
             snap.state.timeline.time = t;
@@ -1713,8 +1735,8 @@ pub fn render_anim_spritesheet_png(
             } else {
                 render_rgba_with_cam_ex(&snap, cell as u32, cell as u32, ce, ct, cf, true, 256, 384)
             };
-            slot[0] = Some(tile);
-        });
+            *slot = Some(tile);
+        }
     }
 
     let full_w = cols * cell;
@@ -2093,13 +2115,15 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
     let cam_side = if dual { compute_timeline_camera(engine, "side", &base_times) } else { None };
     let show_grid = opts.grid || dual;
 
-    let mut tiles: Vec<Option<(f32, String, Vec<u8>)>> = vec![None; render_slots];
-    let tt_ref = &tile_times;
+    // Sequential per-frame loop (each frame already parallelizes across all pool workers internally):
+    // avoids duplicating PreparedRenderScene + 2x-SSAA HDR/depth/emissive buffers across N threads!
+    let mut tiles: Vec<Option<(f32, String, Vec<u8>)>> = Vec::with_capacity(render_slots);
     let bg_ref = opts.bg.as_deref();
-    parallel_for_chunks_mut(&mut tiles, 1, |idx, slot| {
-        let (t, cam_mode) = tt_ref[idx];
-        let mut snap = engine.snapshot_for_read();
-        apply_preview_env(&mut snap, bg_ref, show_grid);
+    let mut snap = engine.snapshot_for_read();
+    apply_preview_env(&mut snap, bg_ref, show_grid);
+    let base_cam = snap.state.camera.clone();
+    for &(t, cam_mode) in &tile_times {
+        snap.state.camera = base_cam.clone();
         let cam_ov = if dual && cam_mode == "side" {
             cam_side
         } else if cam_mode != "current" {
@@ -2121,8 +2145,8 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
             render_rgba_with_cam_ex(&snap, cell_w as u32, cell_h as u32, ce, ct, cf, true, 256, 512)
         };
         let view_lbl = if dual { if cam_mode == "side" { "SIDE " } else { "3/4 " } } else { "" };
-        slot[0] = Some((t, view_lbl.to_string(), tile));
-    });
+        tiles.push(Some((t, view_lbl.to_string(), tile)));
+    }
 
     let full_w = cols * cell_w;
     let full_h = rows * cell_h;

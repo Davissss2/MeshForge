@@ -1,7 +1,6 @@
 // Pure-Rust GIF89a Animated Encoder (0 external deps: Adaptive Median-Cut 256-color palette, Bayer 4x4 dither, LZW, Motion Blur)
 
 use crate::math::Vec3;
-use crate::pool::parallel_for_chunks_mut;
 use crate::scene::SceneEngine;
 use super::{
     apply_impact_frame_rgba, apply_preview_env, compute_timeline_camera, has_scene_vfx,
@@ -377,7 +376,7 @@ pub fn render_anim_gif_opts(engine: &SceneEngine, opts: &GifOptions) -> Vec<u8> 
         }
         let fov = base_snap.state.camera.fov;
         let scene = prepare_render_scene(&base_snap, 256, 384);
-        parallel_for_chunks_mut(&mut slots, 1, |idx, slot| {
+        for (idx, slot) in slots.iter_mut().enumerate() {
             let u = idx as f32 / n as f32;
             let t = u * dur;
             let rgba = if opts.motion_blur {
@@ -389,17 +388,21 @@ pub fn render_anim_gif_opts(engine: &SceneEngine, opts: &GifOptions) -> Vec<u8> 
                 let eye = Vec3::new(base_tgt.x + ang.cos() * horiz, base_eye.y, base_tgt.z + ang.sin() * horiz);
                 render_rgba_from_scene(&base_snap, &scene, w, h, eye, base_tgt, fov, false)
             };
-            slot[0] = Some(rgba);
-        });
+            *slot = Some(rgba);
+        }
     } else {
-        parallel_for_chunks_mut(&mut slots, 1, |idx, slot| {
-            let mut snap = engine.snapshot_for_read();
-            apply_preview_env(&mut snap, bg_ref, show_grid);
-            if let Some((oe, ot, ofov)) = cam_ov {
-                snap.state.camera.pos = oe.to_arr();
-                snap.state.camera.target = ot.to_arr();
-                snap.state.camera.fov = ofov;
-            }
+        // Sequential per-frame loop (each frame already runs multi-threaded strip/post rasterization):
+        // eliminates N-way PreparedRenderScene + framebuffer RAM spikes during animated GIF export!
+        let mut snap = engine.snapshot_for_read();
+        apply_preview_env(&mut snap, bg_ref, show_grid);
+        if let Some((oe, ot, ofov)) = cam_ov {
+            snap.state.camera.pos = oe.to_arr();
+            snap.state.camera.target = ot.to_arr();
+            snap.state.camera.fov = ofov;
+        }
+        let base_cam = snap.state.camera.clone();
+        for (idx, slot) in slots.iter_mut().enumerate() {
+            snap.state.camera = base_cam.clone();
             let u = idx as f32 / n as f32;
             let t = u * dur;
             let mut rgba = if opts.motion_blur {
@@ -427,8 +430,8 @@ pub fn render_anim_gif_opts(engine: &SceneEngine, opts: &GifOptions) -> Vec<u8> 
                     }
                 }
             }
-            slot[0] = Some(rgba);
-        });
+            *slot = Some(rgba);
+        }
     }
 
     let rendered: Vec<Vec<u8>> = slots.into_iter().flatten().collect();

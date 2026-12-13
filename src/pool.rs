@@ -80,6 +80,34 @@ fn global_pool() -> &'static ThreadPool {
     })
 }
 
+static REQUESTED_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Set an explicit thread count override before the global pool initializes (e.g. CLI `--threads N`).
+pub fn set_thread_limit(n: usize) {
+    REQUESTED_THREADS.store(n.clamp(1, 24), Ordering::Relaxed);
+}
+
+#[cfg(windows)]
+fn apply_worker_priority() {
+    if std::env::var("MESHFORGE_PRIORITY")
+        .map(|v| v.eq_ignore_ascii_case("normal") || v.eq_ignore_ascii_case("high"))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    extern "system" {
+        fn GetCurrentThread() -> *mut core::ffi::c_void;
+        fn SetThreadPriority(h_thread: *mut core::ffi::c_void, n_priority: i32) -> i32;
+    }
+    // THREAD_PRIORITY_BELOW_NORMAL (-1): keeps desktop, browser, IDE & Roblox Studio silky smooth while rendering.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), -1);
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_worker_priority() {}
+
 fn ensure_workers_started(pool: &'static ThreadPool) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
@@ -87,6 +115,7 @@ fn ensure_workers_started(pool: &'static ThreadPool) {
             let _ = thread::Builder::new()
                 .name(format!("mf-pool-{}", wi))
                 .spawn(move || {
+                    apply_worker_priority();
                     IN_POOL_WORKER.with(|c| c.set(true));
                     let mut last_gen = 0u64;
                     loop {
@@ -122,14 +151,40 @@ fn ensure_workers_started(pool: &'static ThreadPool) {
     });
 }
 
+/// Effective worker thread count.
+/// By default leaves CPU headroom so the OS/desktop never freezes at 100% CPU (`cores-1` on 3..8 cores, `75%` on 9+).
+/// Override anytime via `--threads N` or `MESHFORGE_THREADS=N` (or `max`).
 #[inline]
 pub fn pool_threads() -> usize {
     static THREADS: OnceLock<usize> = OnceLock::new();
     *THREADS.get_or_init(|| {
-        thread::available_parallelism()
+        let cores = thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
-            .clamp(1, 24)
+            .clamp(1, 24);
+        let cli_req = REQUESTED_THREADS.load(Ordering::Relaxed);
+        if cli_req > 0 {
+            return cli_req.clamp(1, 24);
+        }
+        if let Ok(env_val) = std::env::var("MESHFORGE_THREADS") {
+            let t = env_val.trim().to_ascii_lowercase();
+            if t == "max" || t == "all" || t == "0" {
+                return cores;
+            }
+            if let Ok(n) = t.parse::<usize>() {
+                if n > 0 {
+                    return n.clamp(1, 24);
+                }
+            }
+        }
+        let balanced = if cores <= 2 {
+            cores
+        } else if cores <= 8 {
+            cores - 1
+        } else {
+            (cores * 3 / 4).min(16)
+        };
+        balanced.clamp(1, 24)
     })
 }
 

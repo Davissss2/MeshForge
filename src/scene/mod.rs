@@ -63,15 +63,15 @@ impl MeshLruCache {
     fn insert(&mut self, key: MeshCacheKey, mesh: Arc<Mesh>) {
         self.tick = self.tick.wrapping_add(1);
         let t = self.tick;
-        if self.map.len() >= 256 && !self.map.contains_key(&key) {
-            // Evict oldest 64 entries instead of cliff-clearing the whole cache
+        if self.map.len() >= 96 && !self.map.contains_key(&key) {
+            // Evict oldest 32 entries instead of cliff-clearing the whole cache
             let mut entries: Vec<(u64, MeshCacheKey)> = self
                 .map
                 .iter()
                 .map(|(k, (_, ts))| (*ts, k.clone()))
                 .collect();
             entries.sort_unstable_by_key(|(ts, _)| *ts);
-            for (_, k) in entries.into_iter().take(64) {
+            for (_, k) in entries.into_iter().take(32) {
                 self.map.remove(&k);
             }
         }

@@ -631,6 +631,15 @@ pub(super) fn render_hdr_from_scene_aov(
                     z_chunk,
                     fl_chunk,
                 );
+                // Release oversized scratch buffers back to allocator after high-res frames
+                if scratch.0.capacity() > 131_072 {
+                    scratch.0.clear(); scratch.0.shrink_to(65_536);
+                    scratch.1.clear(); scratch.1.shrink_to(65_536);
+                    scratch.2.clear(); scratch.2.shrink_to(65_536);
+                }
+                if scratch.3.capacity() > 131_072 {
+                    scratch.3.clear(); scratch.3.shrink_to(0);
+                }
             });
         });
     }

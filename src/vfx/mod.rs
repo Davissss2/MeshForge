@@ -205,10 +205,10 @@ pub fn evaluate_vfx_frame_cached(stack: &VfxStack, t: f32, res: u32) -> Arc<VfxF
         let mb = std::env::var("MESHFORGE_VFX_CACHE_MB")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(32)
+            .unwrap_or(16)
             .clamp(4, 256);
         Mutex::new(VfxLru {
-            entries: Vec::with_capacity(32),
+            entries: Vec::with_capacity(24),
             total_bytes: 0,
             max_bytes: mb * 1024 * 1024,
         })
