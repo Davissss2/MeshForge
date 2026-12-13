@@ -199,6 +199,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let mut guide_alb = vec![[255u8, 255, 255, 255]; w * h];
     let mut guide_n = vec![[0i8, 127, 0, 127]; w * h];
     let mut guide_z = vec![f32::INFINITY; w * h];
+    let mut guide_sem = vec![0.0f32; w * h];
     let has_dof = dof_aperture > 0.0005;
     let mut coc_buf = if has_dof { vec![0.0f32; w * h] } else { Vec::new() };
 
@@ -207,25 +208,26 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     let lights_ref = &lights;
     let env_ref = &env_params;
 
-    let mut tile_list: Vec<(usize, &mut [[f32; 3]], Option<&mut [f32]>, Option<&mut [[f32; 3]]>, &mut [[u8; 4]], &mut [[i8; 4]], &mut [f32], Option<&mut [f32]>)> = Vec::new();
+    let mut tile_list: Vec<(usize, &mut [[f32; 3]], Option<&mut [f32]>, Option<&mut [[f32; 3]]>, &mut [[u8; 4]], &mut [[i8; 4]], &mut [f32], &mut [f32], Option<&mut [f32]>)> = Vec::new();
     let mut a_iter = if alpha_mode { Some(alpha_buf.chunks_mut(tile_rows * w)) } else { None };
     let mut em_iter = if scene_has_emissive { Some(em_buf.chunks_mut(tile_rows * w)) } else { None };
     let mut coc_iter = if has_dof { Some(coc_buf.chunks_mut(tile_rows * w)) } else { None };
-    for (i, (((hc, ga), gn), gz)) in hdr
+    for (i, ((((hc, ga), gn), gz), gs)) in hdr
         .chunks_mut(tile_rows * w)
         .zip(guide_alb.chunks_mut(tile_rows * w))
         .zip(guide_n.chunks_mut(tile_rows * w))
         .zip(guide_z.chunks_mut(tile_rows * w))
+        .zip(guide_sem.chunks_mut(tile_rows * w))
         .enumerate()
     {
         let ac = a_iter.as_mut().and_then(|it| it.next());
         let ec = em_iter.as_mut().and_then(|it| it.next());
         let cc = coc_iter.as_mut().and_then(|it| it.next());
-        tile_list.push((i * tile_rows, hc, ac, ec, ga, gn, gz, cc));
+        tile_list.push((i * tile_rows, hc, ac, ec, ga, gn, gz, gs, cc));
     }
 
     parallel_for_chunks_mut(&mut tile_list, 1, |_, slot| {
-        let (start_y, hdr_c, a_c_opt, em_c_opt, ga_c, gn_c, gz_c, coc_c_opt) = &mut slot[0];
+        let (start_y, hdr_c, a_c_opt, em_c_opt, ga_c, gn_c, gz_c, gs_c, coc_c_opt) = &mut slot[0];
         let start_y = *start_y;
         let band_h = hdr_c.len() / w;
         for ly in 0..band_h {
@@ -1027,6 +1029,12 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                         ga_c[idx] = pack_guide_alb(avg_alb, avg_rough);
                         gn_c[idx] = pack_guide_n(avg_n, avg_rough);
                         gz_c[idx] = avg_z;
+                        gs_c[idx] = if actual_spp > 1 {
+                            let var = (lum_m2 / (actual_spp - 1) as f32).max(0.0);
+                            (var / actual_spp as f32).sqrt()
+                        } else {
+                            0.0
+                        };
                         if let Some(cc) = coc_c_opt.as_deref_mut() {
                             cc[idx] = coc_acc * inv_s;
                         }
@@ -1035,12 +1043,13 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
     });
     drop(tile_list);
 
-    // Albedo-Demodulated Edge-Preserving Denoiser (CoC-aware so DOF bokeh stays creamy smooth!)
-    denoise_atrous_demod(&mut hdr, &guide_alb, &guide_n, &guide_z, if has_dof { Some(&coc_buf) } else { None }, w, h);
+    // SVGF Variance-Guided Albedo-Demodulated Edge-Preserving Denoiser + Firefly Clamp (CoC-aware for creamy DOF bokeh!)
+    denoise_atrous_demod(&mut hdr, &guide_alb, &guide_n, &guide_z, &guide_sem, if has_dof { Some(&coc_buf) } else { None }, w, h);
     drop(coc_buf);
     drop(guide_alb);
     drop(guide_n);
     drop(guide_z);
+    drop(guide_sem);
 
     // Parallel Smooth Emissive Bloom (skipped entirely when scene has zero emissive pixels!)
     let bw = (w / 4).max(16);

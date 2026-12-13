@@ -1,0 +1,735 @@
+use serde_json::{json, Value};
+use std::fs;
+
+use crate::export::{export_fbx_binary, FbxExportOptions};
+use crate::game_export::{
+    build_roblox_skill_luau_split, build_roblox_vfx_pack_luau,
+    RobloxSkillExportOptions, RobloxVfxPackOptions,
+};
+use crate::mcp_roblox::{
+    handle_roblox_anim_batch, handle_roblox_model_batch, handle_roblox_vfx_batch,
+    import_poses_into_scene, load_cloud_cfg, write_file_auto,
+};
+use crate::roblox_cloud::upload_file_to_roblox;
+use crate::scene::SceneEngine;
+use crate::textures::generate_pbr_from_albedo_png;
+use crate::ui_maker::{
+    analyze_roblox_transform, build_roblox_studio_plugin_luau,
+    export_roblox_luau_with_cloud_upload_ex,
+    export_roblox_luau_with_options, export_roblox_rbxmx_with_options,
+    merge_and_write_asset_ids_luau, RobloxUiExportOptions,
+};
+use crate::vfx::{render_vfx_flipbook_png_styled, vfx_template_stack};
+use super::{call_tool, http_call, tool_err, tool_ok, url_encode};
+
+pub(super) fn try_call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Option<Value> {
+    if !matches!(
+        name,
+        "roblox_ui_export" | "roblox_upload_asset" | "roblox_anim_export" | "roblox_skill_export"
+            | "roblox_vfx_export" | "roblox_model_export" | "pbr_from_albedo"
+            | "studio_share" | "studio_feedback" | "prep_vfx"
+    ) {
+        return None;
+    }
+    Some(call_roblox_tool(engine, live_addr, name, args))
+}
+
+fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Value {
+    match name {
+        "roblox_ui_export" => {
+            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let spec = match crate::mcp_ui::resolve_ui_spec(args, "roblox_store") {
+                Ok(s) => s,
+                Err(e) => return tool_err(e),
+            };
+            let clean_title: String = spec.title.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+            let default_ui_path = if let Some(pr) = polaris_root {
+                std::path::Path::new(pr)
+                    .join("src/Client/UI")
+                    .join(format!("{}.luau", if clean_title.is_empty() { "MainUI" } else { &clean_title }))
+                    .to_string_lossy().to_string()
+            } else {
+                "roblox_import.luau".to_string()
+            };
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_ui_path);
+            let upload = args.get("upload_assets").and_then(|v| v.as_bool()).unwrap_or(false);
+            let export_opts = RobloxUiExportOptions {
+                layout_mode: args.get("mode").or_else(|| args.get("layout_mode")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+                patch_mode: args.get("patch_mode").and_then(|v| v.as_bool()).unwrap_or(false),
+                patch_target: args.get("target_gui").or_else(|| args.get("patch_target")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+                polaris_module: args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some()),
+                surface_face: args.get("face").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                compact: args.get("compact").and_then(|v| v.as_bool()).unwrap_or(false),
+            };
+            let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            if let Some(obj) = args.get("assets").and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() {
+                        let norm = if s.chars().all(|c| c.is_ascii_digit()) && !s.is_empty() { format!("rbxassetid://{}", s) } else { s.to_string() };
+                        manual_assets.insert(k.clone(), norm);
+                    }
+                }
+            }
+            let (luau, uploaded_map) = if upload {
+                let cfg = match load_cloud_cfg(args) {
+                    Ok(c) => c,
+                    Err(e) => return tool_err(e),
+                };
+                match export_roblox_luau_with_cloud_upload_ex(&spec, &cfg, &export_opts) {
+                    Ok((code, mut map)) => {
+                        for (k, v) in manual_assets { map.entry(k).or_insert(v); }
+                        (code, map)
+                    }
+                    Err(e) => return tool_err(format!("Roblox cloud upload failed: {}", e)),
+                }
+            } else {
+                let code = export_roblox_luau_with_options(&spec, &manual_assets, &export_opts);
+                (code, manual_assets)
+            };
+            let merged_assets = crate::ui_maker::collect_spec_asset_map(&spec, &uploaded_map);
+            let uploaded_count = merged_assets.len();
+            if let Some(addr) = live_addr {
+                if !merged_assets.is_empty() {
+                    if let Ok(abody) = serde_json::to_vec(&merged_assets) {
+                        let _ = http_call(addr, "POST", "/api/ui/assets", "application/json", Some(&abody));
+                    }
+                }
+                if let Ok(body) = serde_json::to_vec(&spec) {
+                    let _ = http_call(addr, "POST", "/api/ui/roblox.luau", "application/json", Some(&body));
+                }
+            }
+            if let Err(e) = write_file_auto(out_luau, &luau) {
+                return tool_err(format!("Failed writing {}: {}", out_luau, e));
+            }
+            let default_assets = polaris_root.map(|pr| {
+                std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string()
+            });
+            let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or(default_assets);
+            if let Some(apath) = assets_out {
+                let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &merged_assets);
+            }
+            if let Some(rpath) = args.get("out_rbxmx").and_then(|v| v.as_str()) {
+                let _ = write_file_auto(rpath, export_roblox_rbxmx_with_options(&spec, &merged_assets, &export_opts));
+            }
+            if let Some(ppath) = args.get("out_plugin").and_then(|v| v.as_str()) {
+                let _ = write_file_auto(ppath, build_roblox_studio_plugin_luau());
+            }
+            let st = analyze_roblox_transform(&spec);
+            let lines = luau.lines().count();
+            tool_ok(format!(
+                "Transformed to Scale-only Roblox UI -> {} ({} bytes, {} lines, nodes={}, nested={}, depth={}, scrolls={}, anims={}, assets={}, patch={}, polaris={})",
+                out_luau, luau.len(), lines, st.total_nodes, st.nested_nodes, st.max_depth, st.scroll_frames, st.animated_nodes, uploaded_count, export_opts.patch_mode, export_opts.polaris_module
+            ))
+        }
+        "roblox_upload_asset" => {
+            let path = match args.get("path").and_then(|v| v.as_str()) {
+                Some(p) => p,
+                None => return tool_err("Missing required 'path'".into()),
+            };
+            let display_name = args.get("display_name").and_then(|v| v.as_str());
+            let asset_key = args.get("asset_key").and_then(|v| v.as_str());
+            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let out_assets = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
+                polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())
+            });
+            let cfg = match load_cloud_cfg(args) {
+                Ok(c) => c,
+                Err(e) => return tool_err(e),
+            };
+            match upload_file_to_roblox(&cfg, std::path::Path::new(path), display_name) {
+                Ok(res) => {
+                    let mut merged_note = String::new();
+                    if let Some(apath) = out_assets {
+                        let key = asset_key
+                            .or(display_name)
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| {
+                                std::path::Path::new(path)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("Asset")
+                                    .to_string()
+                            });
+                        let mut up = std::collections::HashMap::new();
+                        up.insert(key.clone(), res.rbx_url.clone());
+                        if let Ok(total_keys) = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &up) {
+                            merged_note = format!(", merged '{}' into {} ({} total keys)", key, apath, total_keys);
+                        }
+                    }
+                    let mut id_extra = String::new();
+                    if let Some(ref did) = res.decal_id { id_extra.push_str(&format!(", decalId={}", did)); }
+                    if let Some(ref iid) = res.image_id { id_extra.push_str(&format!(", imageId={}", iid)); }
+                    tool_ok(format!(
+                        "Uploaded {} -> {} (assetId={}{}, sha256={}, cached={}){}",
+                        path, res.rbx_url, res.asset_id, id_extra, &res.sha256[..12], res.cached, merged_note
+                    ))
+                }
+                Err(e) => tool_err(e),
+            }
+        }
+        "roblox_anim_export" => {
+            let clip = args.get("clip").and_then(|v| v.as_str());
+            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
+            let fps = args.get("fps").and_then(|v| v.as_f64()).unwrap_or(30.0) as f32;
+            let looping = args.get("looping").and_then(|v| v.as_bool()).unwrap_or(true);
+            let auto_play = args.get("auto_play").and_then(|v| v.as_bool()).unwrap_or(true);
+            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let dest_folder = args.get("dest_folder")
+                .or_else(|| args.get("folder"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string());
+            let dest_rep = args.get("dest").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("replicated"))
+                .unwrap_or(polaris_root.is_some() || dest_folder.is_some());
+            let polaris = args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some());
+            let default_ease = args.get("ease").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let rig_type_hint = args.get("rig_type").and_then(|v| v.as_str()).unwrap_or("auto").to_lowercase();
+            let default_anim_path = if let Some(pr) = polaris_root {
+                let cn = clip.filter(|s| !s.is_empty()).unwrap_or("ActiveClip");
+                std::path::Path::new(pr).join("src/Shared/Animations").join(format!("{}.luau", cn)).to_string_lossy().to_string()
+            } else {
+                "roblox_anim_import.luau".to_string()
+            };
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_anim_path);
+            let out_rbxmx = args.get("out_rbxmx").and_then(|v| v.as_str());
+
+            // Batch animation bundle export (1 call -> N clips in 1 unified installer Luau script)
+            if let Some(batch_val) = args.get("clips_batch") {
+                let bundle_path = args.get("out_bundle_luau").and_then(|v| v.as_str()).unwrap_or(out_luau);
+                let df = dest_folder.as_deref().unwrap_or("AnimationSources");
+                return match handle_roblox_anim_batch(
+                    engine, args, batch_val, fps, looping, df, default_ease.as_deref(), bundle_path,
+                ) {
+                    Ok(msg) => tool_ok(msg),
+                    Err(e) => tool_err(e),
+                };
+            }
+
+            let anim_opts = crate::game_export::RobloxAnimExportOptions {
+                dest_replicated: dest_rep,
+                dest_folder: dest_folder.clone(),
+                polaris_module: polaris,
+                default_ease,
+                rig_type: if rig_type_hint == "auto" { None } else { Some(rig_type_hint.clone()) },
+                studs_scale: None,
+            };
+
+            let mut imported_clip_name: Option<String> = None;
+            if let Some(pv) = args.get("poses_json") {
+                let pjson = if let Some(s) = pv.as_str() { s.to_string() } else { pv.to_string() };
+                let cname = clip.unwrap_or("ref_imported");
+                match import_poses_into_scene(engine, cname, &pjson, &rig_type_hint) {
+                    Ok((_, imported)) => imported_clip_name = Some(imported),
+                    Err(e) => return tool_err(e),
+                }
+            }
+            let eff_clip = imported_clip_name.as_deref().or(clip);
+            let luau_res = match live_addr {
+                Some(addr) if !dest_rep && !polaris && imported_clip_name.is_none() => {
+                    let q = format!(
+                        "/api/anim/roblox.luau?target={}&fps={}&loop={}&play={}{}",
+                        target, fps, if looping { 1 } else { 0 }, if auto_play { 1 } else { 0 },
+                        eff_clip.map(|c| format!("&clip={}", c)).unwrap_or_default()
+                    );
+                    http_call(addr, "GET", &q, "text/plain", None)
+                        .map(|b| (eff_clip.unwrap_or("active").to_string(), String::from_utf8_lossy(&b).to_string()))
+                }
+                _ => crate::game_export::export_scene_roblox_anim_luau_ex(engine, eff_clip, fps, looping, target, auto_play, &anim_opts),
+            };
+            match luau_res {
+                Ok((cname, luau)) => {
+                    if let Err(e) = write_file_auto(out_luau, &luau) {
+                        return tool_err(format!("Write error {}: {}", out_luau, e));
+                    }
+                    let mut extra = String::new();
+                    if let Some(rxp) = out_rbxmx {
+                        if let Ok((_, xml)) = crate::game_export::export_scene_roblox_anim_rbxmx(engine, eff_clip, fps) {
+                            let _ = write_file_auto(rxp, &xml);
+                            extra = format!(" + {}", rxp);
+                        }
+                    }
+                    let dest_lbl = if dest_rep {
+                        format!("ReplicatedStorage.{}", dest_folder.as_deref().unwrap_or("Animations"))
+                    } else {
+                        "AnimSaves".to_string()
+                    };
+                    tool_ok(format!(
+                        "Exported Roblox anim '{}' -> {}{} ({} bytes, dest={}, polaris={})",
+                        cname, out_luau, extra, luau.len(), dest_lbl, polaris
+                    ))
+                }
+                Err(e) => tool_err(e),
+            }
+        }
+        "roblox_skill_export" => {
+            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let polaris = args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(true);
+            let sname = args.get("name").and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    let ac = engine.state.timeline.active_clip.as_str();
+                    if ac.is_empty() || ac == "main" { "Skill" } else { ac }
+                });
+            let default_path = if let Some(pr) = polaris_root {
+                std::path::Path::new(pr).join("src/Shared/Skills").join(format!("{}.luau", sname)).to_string_lossy().to_string()
+            } else {
+                "roblox_skill.luau".to_string()
+            };
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_path);
+            let fps = args.get("fps").and_then(|v| v.as_f64()).unwrap_or(20.0) as f32;
+            let split_data = args.get("split_data").and_then(|v| v.as_bool()).unwrap_or(false);
+            let origin_mode = args.get("origin_mode").and_then(|v| v.as_str()).unwrap_or("hrp").to_string();
+            let data_mod_name = if split_data {
+                let stem = std::path::Path::new(out_luau).file_stem().and_then(|s| s.to_str()).unwrap_or(sname);
+                let clean: String = stem.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                Some(format!("{}Data", if clean.is_empty() { "Skill" } else { &clean }))
+            } else {
+                None
+            };
+            let mut textures = std::collections::HashMap::new();
+            if let Some(obj) = args.get("textures").and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() { textures.insert(k.clone(), s.to_string()); }
+                }
+            }
+            let mut meshes = std::collections::HashMap::new();
+            if let Some(obj) = args.get("meshes").and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() { meshes.insert(k.clone(), s.to_string()); }
+                }
+            }
+            let export_vfx_meshes = args.get("export_vfx_meshes").and_then(|v| v.as_bool()).unwrap_or(false);
+            let upload_meshes = args.get("upload_meshes").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mut exported_fbx_cnt = 0usize;
+            if export_vfx_meshes || upload_meshes {
+                let out_dir = std::path::Path::new(out_luau).parent().filter(|p| !p.as_os_str().is_empty())
+                    .map(|p| p.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."));
+                let cfg = if upload_meshes { load_cloud_cfg(args).ok() } else { None };
+                for o in &engine.state.objects {
+                    if !o.visible || !matches!(o.kind.as_str(), "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_dome") { continue; }
+                    let mut single = SceneEngine::empty();
+                    single.state.units = engine.state.units.clone();
+                    single.state.objects.push(o.clone());
+                    if let Some(m) = engine.state.materials.get(&o.material) {
+                        single.state.materials.insert(m.id.clone(), m.clone());
+                    }
+                    let fbx_bytes = export_fbx_binary(&single, &FbxExportOptions {
+                        merge_meshes: true, roblox_axes: true, model_name: o.id.clone(), include_rigs: false,
+                    });
+                    let fbx_path = out_dir.join(format!("{}_{}.fbx", sname, o.id));
+                    let fbx_str = fbx_path.to_string_lossy().to_string();
+                    if write_file_auto(&fbx_str, &fbx_bytes).is_ok() {
+                        exported_fbx_cnt += 1;
+                        if let Some(ref c) = cfg {
+                            let dname = format!("{}_{}", sname, o.id);
+                            if let Ok(up) = upload_file_to_roblox(c, std::path::Path::new(&fbx_str), Some(&dname)) {
+                                meshes.insert(o.id.clone(), up.rbx_url);
+                            }
+                        }
+                    }
+                }
+            }
+            let (luau, data_opt) = build_roblox_skill_luau_split(engine, &RobloxSkillExportOptions {
+                skill_name: sname.to_string(),
+                polaris_module: polaris,
+                fps,
+                split_data,
+                data_module_name: data_mod_name.clone(),
+                origin_mode: origin_mode.clone(),
+                textures,
+                meshes,
+            });
+            let mut extra = String::new();
+            if let (Some(data_src), Some(mod_name)) = (data_opt, data_mod_name) {
+                let data_path = std::path::Path::new(out_luau)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(|p| p.join(format!("{}.luau", mod_name)))
+                    .unwrap_or_else(|| std::path::PathBuf::from(format!("{}.luau", mod_name)));
+                let data_str = data_path.to_string_lossy().to_string();
+                if let Err(e) = write_file_auto(&data_str, &data_src) {
+                    return tool_err(format!("Write skill data error {}: {}", data_str, e));
+                }
+                extra = format!(" + {} ({} lines)", data_str, data_src.lines().count());
+            }
+            if exported_fbx_cnt > 0 {
+                extra.push_str(&format!(" + {} VFX FBX", exported_fbx_cnt));
+            }
+            let vfx_cnt = engine.state.objects.iter().filter(|o| o.visible && !o.is_ref && (o.kind.starts_with("vfx_") || matches!(o.kind.as_str(), "slash" | "dome" | "beam" | "disc" | "orb" | "ribbon" | "ribbon_curve"))).count();
+            match write_file_auto(out_luau, &luau) {
+                Ok(_) => tool_ok(format!(
+                    "Exported 1:1 Roblox Skill '{}' -> {}{} ({} lines, {} bytes, dur={:.2}s, fps={:.0}, origin={}, polaris={}, vfx_objects={}, emitters={})",
+                    sname, out_luau, extra, luau.lines().count(), luau.len(), engine.state.timeline.duration,
+                    fps, origin_mode, polaris, vfx_cnt, engine.state.emitters.len()
+                )),
+                Err(e) => tool_err(format!("Write skill error {}: {}", out_luau, e)),
+            }
+        }
+        "roblox_vfx_export" => {
+            if args.get("from_timeline").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return call_tool(engine, live_addr, "roblox_skill_export", args);
+            }
+            let tpl = args.get("template").and_then(|v| v.as_str());
+            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
+            let mut tex = args.get("texture").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let scale = args.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let polaris = args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some());
+            let default_luau = if let Some(pr) = polaris_root {
+                std::path::Path::new(pr).join("src/Shared/VfxPack.luau").to_string_lossy().to_string()
+            } else {
+                "roblox_vfx_import.luau".to_string()
+            };
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_luau);
+            let upload = args.get("upload_assets").and_then(|v| v.as_bool()).unwrap_or(false);
+            let fb_mode = crate::vfx::FlipbookMode::parse(args.get("flipbook_mode").and_then(|v| v.as_str()).unwrap_or("neutral_rgba"));
+            let fb_style = crate::vfx::FlipbookStyle::parse(args.get("style").and_then(|v| v.as_str()).unwrap_or("default"));
+
+            // 1-click batch VFX templates -> N 4x4 PNG flipbooks + Open Cloud upload + VfxPack.luau + AssetIds.luau!
+            if let Some(tpls_arr) = args.get("templates").and_then(|v| v.as_array()) {
+                let tpls: Vec<String> = tpls_arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).filter(|s| !s.trim().is_empty()).collect();
+                if !tpls.is_empty() {
+                    return match handle_roblox_vfx_batch(engine, args, &tpls, out_luau, polaris_root, upload, fb_mode, fb_style) {
+                        Ok(msg) => tool_ok(msg),
+                        Err(e) => tool_err(e),
+                    };
+                }
+            }
+
+            let default_fb = format!("{}_flipbook_4x4.png", std::path::Path::new(out_luau).with_extension("").to_string_lossy());
+            let out_fb = args.get("out_flipbook").and_then(|v| v.as_str()).unwrap_or(&default_fb);
+
+            let mut fb_note = String::new();
+            if tex.is_empty() {
+                let stack = if let Some(t) = tpl.filter(|s| !s.is_empty()) {
+                    vfx_template_stack(t, t)
+                } else if let Some(st) = engine.state.vfx_stacks.values().next() {
+                    st.clone()
+                } else {
+                    vfx_template_stack("aura", "aura")
+                };
+                let fb_png = render_vfx_flipbook_png_styled(&stack, 4, 4, 128, stack.duration, fb_mode, fb_style);
+                let _ = write_file_auto(out_fb, &fb_png);
+                fb_note = format!(" + flipbook {}", out_fb);
+                if upload {
+                    let cfg = match load_cloud_cfg(args) {
+                        Ok(c) => c,
+                        Err(e) => return tool_err(e),
+                    };
+                    match crate::roblox_cloud::upload_asset_bytes(
+                        &cfg, &format!("MeshForgeVFX_{}", stack.id), "Image", &format!("{}_4x4.png", stack.id), "image/png", &fb_png,
+                    ) {
+                        Ok(res) => {
+                            tex = res.rbx_url;
+                            fb_note.push_str(&format!(" (uploaded {})", tex));
+                        }
+                        Err(e) => return tool_err(format!("VFX flipbook upload failed: {}", e)),
+                    }
+                }
+            }
+
+            let (vname, luau) = if polaris {
+                let mut pack_opts = RobloxVfxPackOptions::default();
+                if let Some(obj) = args.get("textures").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        if let Some(s) = v.as_str() { pack_opts.textures.insert(k.clone(), s.to_string()); }
+                    }
+                }
+                if let Some(obj) = args.get("accent_meshes").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        if let Some(s) = v.as_str() { pack_opts.accent_meshes.insert(k.clone(), s.to_string()); }
+                    }
+                }
+                (tpl.unwrap_or("VfxPack").to_string(), build_roblox_vfx_pack_luau(engine, tpl, &tex, &pack_opts))
+            } else if let Some(addr) = live_addr {
+                let q = format!(
+                    "/api/vfx/roblox.luau?target={}&texture={}&scale={}{}",
+                    target, url_encode(&tex), scale, tpl.map(|t| format!("&template={}", t)).unwrap_or_default()
+                );
+                match http_call(addr, "GET", &q, "text/plain", None) {
+                    Ok(b) => (tpl.unwrap_or("vfx").to_string(), String::from_utf8_lossy(&b).to_string()),
+                    Err(e) => return tool_err(format!("LIVE VFX error: {}", e)),
+                }
+            } else {
+                crate::game_export::export_scene_roblox_vfx_luau(engine, tpl, target, &tex, [0.0, 4.0, 0.0], scale)
+            };
+            let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
+                polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())
+            });
+            if let Some(apath) = assets_out {
+                if !tex.is_empty() {
+                    let mut vfx_assets = std::collections::HashMap::new();
+                    vfx_assets.insert(format!("Vfx_{}", vname), tex.clone());
+                    let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &vfx_assets);
+                }
+            }
+            match write_file_auto(out_luau, &luau) {
+                Ok(_) => tool_ok(format!("Exported Roblox VFX '{}' -> {}{} ({} bytes, polaris={}, zero stock .dds)", vname, out_luau, fb_note, luau.len(), polaris)),
+                Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
+            }
+        }
+        "roblox_model_export" => {
+            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            if let Some(mbatch) = args.get("models_batch") {
+                return match handle_roblox_model_batch(engine, args, mbatch, polaris_root) {
+                    Ok(msg) => tool_ok(msg),
+                    Err(e) => tool_err(e),
+                };
+            }
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("MeshForgeModel");
+            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
+            let attach = args.get("attach").and_then(|v| v.as_str()).unwrap_or("");
+            let scale = args.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+            let polaris = args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some());
+            let default_luau = if let Some(pr) = polaris_root {
+                std::path::Path::new(pr).join("src/Shared/Models").join(format!("{}.luau", name)).to_string_lossy().to_string()
+            } else {
+                "roblox_model_import.luau".to_string()
+            };
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_luau);
+            let legacy = args.get("legacy_editable_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
+            let upload_mesh = args.get("upload_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
+            let upload_tex = args.get("upload_textures").and_then(|v| v.as_bool()).unwrap_or(false);
+            let merge_meshes = args.get("merge_meshes").and_then(|v| v.as_bool()).unwrap_or(true);
+            let roblox_axes = args.get("roblox_axes").and_then(|v| v.as_bool()).unwrap_or(true);
+            let default_glb = std::path::Path::new(out_luau).with_extension("glb").to_string_lossy().to_string();
+            let out_glb = args.get("out_glb").and_then(|v| v.as_str()).unwrap_or(&default_glb);
+            let default_fbx = std::path::Path::new(out_luau).with_extension("fbx").to_string_lossy().to_string();
+            let out_fbx = args.get("out_fbx").and_then(|v| v.as_str()).unwrap_or(&default_fbx);
+
+            if legacy {
+                let (mname, luau) = if let Some(addr) = live_addr {
+                    let q = format!("/api/model/roblox.luau?name={}&target={}&attach={}&scale={}", name, target, attach, scale);
+                    match http_call(addr, "GET", &q, "text/plain", None) {
+                        Ok(b) => (name.to_string(), String::from_utf8_lossy(&b).to_string()),
+                        Err(e) => return tool_err(format!("LIVE model error: {}", e)),
+                    }
+                } else {
+                    crate::game_export::export_scene_roblox_model_luau(engine, name, target, attach, [0.0, 0.5, 0.0], scale)
+                };
+                return match write_file_auto(out_luau, &luau) {
+                    Ok(_) => tool_ok(format!("Exported legacy Roblox 3D model '{}' -> {} ({} bytes)", mname, out_luau, luau.len())),
+                    Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
+                };
+            }
+
+            // Always export clean Roblox-validated GLB + Binary FBX 7.4 (Transform Apply + -Z forward + optional 1-MeshPart merge)
+            let glb_bytes = crate::export::export_glb_ex(
+                engine,
+                &crate::export::GlbExportOptions {
+                    target_engine: "roblox".into(),
+                    lod_ratio: 1.0,
+                    max_tris: 18000,
+                    embed_textures: true,
+                },
+            );
+            if let Err(e) = write_file_auto(out_glb, &glb_bytes) {
+                return tool_err(format!("Write GLB error {}: {}", out_glb, e));
+            }
+            let fbx_bytes = export_fbx_binary(engine, &FbxExportOptions {
+                merge_meshes,
+                roblox_axes,
+                model_name: name.to_string(),
+                include_rigs: !merge_meshes && !engine.state.rigs.is_empty(),
+            });
+            if let Err(e) = write_file_auto(out_fbx, &fbx_bytes) {
+                return tool_err(format!("Write FBX error {}: {}", out_fbx, e));
+            }
+            let mut extra = format!(" + Binary FBX 7.4 {} ({} B, merge_meshes={})", out_fbx, fbx_bytes.len(), merge_meshes);
+            let mut pbr = crate::game_export::PbrAssetIds {
+                mesh_id: args.get("mesh_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                color_map: args.get("color_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                normal_map: args.get("normal_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                roughness_map: args.get("roughness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                metalness_map: args.get("metalness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                fbx_path: out_fbx.to_string(),
+                alpha_mode: args.get("alpha_mode").and_then(|v| v.as_str()).unwrap_or("Overlay").to_string(),
+            };
+            let pbr_prefix = args.get("pbr_prefix").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            if upload_mesh || upload_tex {
+                let cfg = match load_cloud_cfg(args) {
+                    Ok(c) => c,
+                    Err(e) => return tool_err(e),
+                };
+                if upload_mesh && pbr.mesh_id.is_empty() {
+                    // Roblox Open Cloud Assets API v1 requires Binary FBX 7.4 for Model/Mesh ingestion!
+                    match crate::roblox_cloud::upload_asset_bytes(&cfg, name, "Model", &format!("{}.fbx", name), "model/fbx", &fbx_bytes) {
+                        Ok(res) => pbr.mesh_id = res.rbx_url,
+                        Err(e) => return tool_err(format!("Binary FBX Open Cloud upload failed: {}", e)),
+                    }
+                }
+                if upload_tex {
+                    if let Some(pref) = pbr_prefix {
+                        let up_map = |suffix: &str, label: &str| -> Option<String> {
+                            let p = format!("{}_{}.png", pref, suffix);
+                            if std::path::Path::new(&p).exists() {
+                                upload_file_to_roblox(&cfg, std::path::Path::new(&p), Some(&format!("{}_{}", name, label)))
+                                    .ok()
+                                    .map(|r| r.rbx_url)
+                            } else {
+                                None
+                            }
+                        };
+                        if pbr.color_map.is_empty() { if let Some(u) = up_map("Color", "Color") { pbr.color_map = u; } }
+                        if pbr.normal_map.is_empty() { if let Some(u) = up_map("Normal", "Normal") { pbr.normal_map = u; } }
+                        if pbr.roughness_map.is_empty() { if let Some(u) = up_map("Roughness", "Roughness") { pbr.roughness_map = u; } }
+                        if pbr.metalness_map.is_empty() { if let Some(u) = up_map("Metalness", "Metalness") { pbr.metalness_map = u; } }
+                    } else if let Some((mid, mat)) = engine.state.materials.iter().find(|(k, _)| k.as_str() != "default").or_else(|| engine.state.materials.iter().next()) {
+                        let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps(mat, 1024, None);
+                        if pbr.color_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Color", name, mid), "Image", "color.png", "image/png", &c_png) { pbr.color_map = r.rbx_url; } }
+                        if pbr.normal_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Normal", name, mid), "Image", "normal.png", "image/png", &n_png) { pbr.normal_map = r.rbx_url; } }
+                        if pbr.roughness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Rough", name, mid), "Image", "rough.png", "image/png", &r_png) { pbr.roughness_map = r.rbx_url; } }
+                        if pbr.metalness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(&cfg, &format!("{}_{}_Metal", name, mid), "Image", "metal.png", "image/png", &m_png) { pbr.metalness_map = r.rbx_url; } }
+                    }
+                }
+            }
+            let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
+                polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())
+            });
+            if let Some(apath) = assets_out {
+                let mut m_assets = std::collections::HashMap::new();
+                if !pbr.mesh_id.is_empty() { m_assets.insert(format!("{}_Mesh", name), pbr.mesh_id.clone()); }
+                if !pbr.color_map.is_empty() { m_assets.insert(format!("{}_Color", name), pbr.color_map.clone()); }
+                if !pbr.normal_map.is_empty() { m_assets.insert(format!("{}_Normal", name), pbr.normal_map.clone()); }
+                if !pbr.roughness_map.is_empty() { m_assets.insert(format!("{}_Roughness", name), pbr.roughness_map.clone()); }
+                if !pbr.metalness_map.is_empty() { m_assets.insert(format!("{}_Metalness", name), pbr.metalness_map.clone()); }
+                if !m_assets.is_empty() {
+                    let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &m_assets);
+                }
+            }
+            let luau = crate::game_export::build_roblox_meshpart_luau(
+                engine, name, out_glb, &pbr, target, attach, [0.0, 0.5, 0.0], scale, polaris,
+            );
+            if let Err(e) = write_file_auto(out_luau, &luau) {
+                return tool_err(format!("Write error {}: {}", out_luau, e));
+            }
+            if let Some(bpy) = args.get("out_blender_py").and_then(|v| v.as_str()) {
+                let py_src = crate::game_export::build_blender_bridge_py(out_glb, name);
+                let _ = write_file_auto(bpy, &py_src);
+                extra.push_str(&format!(" + Blender bridge {}", bpy));
+            }
+            tool_ok(format!(
+                "Exported AAA Roblox MeshPart+SurfaceAppearance '{}' -> {} + {} ({} bytes GLB, mesh_id='{}', polaris={}){}",
+                name, out_luau, out_glb, glb_bytes.len(), pbr.mesh_id, polaris, extra
+            ))
+        }
+        "pbr_from_albedo" => {
+            let albedo_path = match args.get("albedo_path").and_then(|v| v.as_str()) {
+                Some(p) => p,
+                None => return tool_err("Missing required 'albedo_path'".into()),
+            };
+            let out_prefix = match args.get("out_prefix").and_then(|v| v.as_str()) {
+                Some(p) => p,
+                None => return tool_err("Missing required 'out_prefix'".into()),
+            };
+            let bump = args.get("bump").and_then(|v| v.as_f64()).unwrap_or(0.75) as f32;
+            let rmin = args.get("rough_min").and_then(|v| v.as_f64()).unwrap_or(0.25) as f32;
+            let rmax = args.get("rough_max").and_then(|v| v.as_f64()).unwrap_or(0.88) as f32;
+            let bake_ao = args.get("bake_mesh_ao").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mesh_opt = if bake_ao {
+                engine.state.objects.iter().find(|o| o.visible).map(|o| engine.get_object_mesh(o))
+            } else { None };
+            match generate_pbr_from_albedo_png(albedo_path, out_prefix, bump, rmin, rmax, mesh_opt.as_deref()) {
+                Ok(v) => tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Err(e) => tool_err(e),
+            }
+        }
+        "studio_share" => {
+            let Some(addr) = live_addr else {
+                return tool_ok("Studio not running live (cannot push media to UI panel).".into());
+            };
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let message = args.get("message").and_then(|v| v.as_str()).unwrap_or("Revisa esta vista previa");
+            if let Some(p) = args.get("path").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                match fs::read(p) {
+                    Ok(bytes) => {
+                        let fname = std::path::Path::new(p).file_name().and_then(|x| x.to_str()).unwrap_or("preview.png");
+                        let mime = if fname.to_ascii_lowercase().ends_with(".gif") { "image/gif" } else { "image/png" };
+                        let ep = format!(
+                            "/api/ai/media?title={}&message={}&filename={}&mime={}",
+                            url_encode(if title.is_empty() { fname } else { title }),
+                            url_encode(message),
+                            url_encode(fname),
+                            url_encode(mime)
+                        );
+                        match http_call(addr, "POST", &ep, mime, Some(&bytes)) {
+                            Ok(b) => tool_ok(format!("Shared with human in Studio: {}", String::from_utf8_lossy(&b))),
+                            Err(e) => tool_err(format!("studio_share failed: {}", e)),
+                        }
+                    }
+                    Err(e) => tool_err(format!("Cannot read '{}': {}", p, e)),
+                }
+            } else {
+                let capture = args.get("capture").and_then(|v| v.as_str()).unwrap_or("png");
+                let body = json!({ "title": title, "message": message, "capture": capture }).to_string();
+                match http_call(addr, "POST", "/api/ai/media", "application/json", Some(body.as_bytes())) {
+                    Ok(b) => tool_ok(format!("Captured & shared in Studio: {}", String::from_utf8_lossy(&b))),
+                    Err(e) => tool_err(format!("studio_share capture failed: {}", e)),
+                }
+            }
+        }
+        #[cfg(feature = "web-ui")]
+        "studio_feedback" => {
+            let Some(addr) = live_addr else {
+                return tool_ok("Studio not running live (headless MCP mode).".into());
+            };
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
+            match action {
+                "resolve" => {
+                    let nid = args.get("note_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let body = json!({ "id": nid, "action": "resolve" }).to_string();
+                    match http_call(addr, "POST", "/api/workspace/note/update", "application/json", Some(body.as_bytes())) {
+                        Ok(b) => tool_ok(String::from_utf8_lossy(&b).into_owned()),
+                        Err(e) => tool_err(format!("resolve failed: {}", e)),
+                    }
+                }
+                "create_project" => {
+                    let proj = args.get("project").and_then(|v| v.as_str()).unwrap_or("proyecto");
+                    let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("all");
+                    let desc = args.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                    let body = json!({ "name": proj, "kind": kind, "description": desc, "save_current": false }).to_string();
+                    match http_call(addr, "POST", "/api/projects/create", "application/json", Some(body.as_bytes())) {
+                        Ok(b) => tool_ok(String::from_utf8_lossy(&b).into_owned()),
+                        Err(e) => tool_err(format!("create_project failed: {}", e)),
+                    }
+                }
+                "select_project" => {
+                    let proj = args.get("project").and_then(|v| v.as_str());
+                    let body = json!({ "project": proj }).to_string();
+                    match http_call(addr, "POST", "/api/workspace/select", "application/json", Some(body.as_bytes())) {
+                        Ok(b) => tool_ok(String::from_utf8_lossy(&b).into_owned()),
+                        Err(e) => tool_err(format!("select_project failed: {}", e)),
+                    }
+                }
+                _ => match http_call(addr, "GET", "/api/ai/feedback", "text/plain", None) {
+                    Ok(b) => tool_ok(String::from_utf8_lossy(&b).into_owned()),
+                    Err(e) => tool_err(format!("feedback error: {}", e)),
+                },
+            }
+        }
+        "prep_vfx" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if path.is_empty() { return tool_err("prep_vfx requires 'path'".into()); }
+            let opts = crate::vfx::PrepVfxOptions {
+                path: path.to_string(),
+                out_path: args.get("out_path").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                grid: args.get("grid").and_then(|v| v.as_str()).unwrap_or("1x1").to_string(),
+                mode: args.get("mode").and_then(|v| v.as_str()).unwrap_or("luma_alpha").to_string(),
+                feather: args.get("feather").and_then(|v| v.as_u64()).unwrap_or(2) as u32,
+                upload: args.get("upload").and_then(|v| v.as_bool()).unwrap_or(false),
+                name: args.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                polaris_root: args.get("polaris_root").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                out_assets: args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                api_key: args.get("api_key").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                env_path: args.get("env_path").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                creator_id: args.get("creator_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                is_group: args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false),
+            };
+            match crate::vfx::run_prep_vfx(&opts) {
+                Ok(v) => tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Err(e) => tool_err(e),
+            }
+        }
+        _ => tool_err(format!("Unknown tool '{}'", name)),
+    }
+}

@@ -316,6 +316,24 @@ fn parse_layer(toks: &[&str], idx: u64, warnings: &mut Vec<String>) -> Result<Sf
                     layer.pan = x.clamp(-1.0, 1.0);
                 }
             }
+            "width" | "stereo" => {
+                if let Ok(x) = v.parse::<f32>() {
+                    layer.width = x.clamp(0.0, 1.0);
+                }
+            }
+            "unison" | "voices" => {
+                if let Ok(x) = v.parse::<u8>() {
+                    layer.unison = x.clamp(1, 7);
+                }
+            }
+            "detune" => {
+                if let Ok(x) = v.parse::<f32>() {
+                    layer.detune_cents = x.clamp(0.0, 100.0);
+                }
+            }
+            "rev" | "reverse" => {
+                layer.reverse = v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes");
+            }
             "f" | "freq" => {
                 if let Some((f0, f1)) = parse_sweep(v) {
                     layer.freq_start = f0.max(16.0);

@@ -61,11 +61,12 @@ pub fn get_sfx_preset_dsl(name: &str) -> Option<&'static str> {
              dc | norm -1.0",
         ),
         "slash" => Some(
-            "sfx slash dur=0.48 sr=48000 ch=2 | \
-             layer noise:pink gain=0.95 hp=380 lp=5800->850,1.3 env=0.012,0.11,0.0,0.22 | \
-             layer sine gain=0.72 f=260->52 env=0.002,0.07,0.0,0.12 dist=2.2 | \
-             layer modal t0=0.015 gain=0.52 freqs=1480,2420,3910,5640 decay=0.20 env=0.002,0.14,0.0,0.18 pan=-0.15 | \
-             fx reverb 0.35,0.5,0.16 | dc | limiter -0.5 | norm -1.0",
+            "sfx slash dur=0.52 sr=48000 ch=2 | \
+             layer noise:pink gain=0.92 width=0.95 hp=320 lp=6200->680,1.1 env=0.015,0.12,0.0,0.24 | \
+             layer noise:pink gain=0.45 width=1.0 bp=1800->5200,1.6 dur=0.14 rev=1 env=0.01,0.08,0.0,0.05 | \
+             layer sine t0=0.05 gain=0.72 f=140->42 env=0.002,0.08,0.0,0.12 dist=0.8 | \
+             layer modal t0=0.06 gain=0.28 width=0.9 freqs=1680,2740,4320,6180 decay=0.22 lp=4800 env=0.002,0.12,0.0,0.20 | \
+             fx reverb 0.42,0.52,0.18 | dc | limiter -0.5 | norm -1.0",
         ),
         "impact" => Some(
             "sfx impact dur=0.46 sr=48000 ch=2 | \
@@ -81,12 +82,12 @@ pub fn get_sfx_preset_dsl(name: &str) -> Option<&'static str> {
              dc | norm -1.0",
         ),
         "explosion" => Some(
-            "sfx explosion dur=1.45 sr=48000 ch=2 | \
-             layer sine gain=1.0 f=130->26 env=0.002,0.34,0.0,0.65 dist=4.0 | \
-             layer noise:brown gain=0.95 lp=1600->160 env=0.005,0.45,0.05,0.75 dist=2.6 | \
-             layer noise:pink gain=0.72 hp=180 lp=4200->420 env=0.003,0.22,0.0,0.55 pan=-0.12 | \
-             layer noise:crackle t0=0.04 gain=0.48 density=240 hp=900 env=0.02,0.35,0.0,0.55 pan=0.22 | \
-             fx comp -14,5,3,90,4 | fx reverb 0.65,0.55,0.22 | dc | limiter -0.5 | norm -1.0",
+            "sfx explosion dur=1.65 sr=48000 ch=2 | \
+             layer sine gain=1.0 f=115->28 env=0.002,0.36,0.0,0.75 dist=1.2 | \
+             layer noise:brown gain=0.95 width=1.0 lp=1400->120 env=0.004,0.50,0.04,0.85 dist=0.9 | \
+             layer noise:pink gain=0.72 width=0.95 hp=140 lp=3600->320 env=0.002,0.24,0.0,0.60 | \
+             layer noise:crackle t0=0.05 gain=0.30 width=1.0 density=160 hp=800 lp=4800 env=0.02,0.35,0.0,0.55 | \
+             fx comp -13,4,4,95,3 | fx reverb 0.70,0.55,0.24 | dc | limiter -0.5 | norm -1.0",
         ),
         "heavy_slam" => Some(
             "sfx heavy_slam dur=0.92 sr=48000 ch=2 | \
@@ -163,11 +164,11 @@ pub fn get_sfx_preset_dsl(name: &str) -> Option<&'static str> {
              dc | norm -1.0",
         ),
         "magic_charge" => Some(
-            "sfx magic_charge dur=1.15 sr=48000 ch=2 | \
-             layer sine gain=0.65 f=220->880 lfo=11,0.25,amp env=0.35,0.45,0.2,0.28 | \
-             layer fm gain=0.55 f=330->1320 fm=2.0,3.2,0.8 env=0.40,0.40,0.15,0.25 pan=-0.25 | \
-             layer noise:pink gain=0.45 bp=500->4600,2.8 env=0.35,0.45,0.1,0.25 pan=0.25 | \
-             fx reverb 0.62,0.38,0.32 | dc | norm -1.0",
+            "sfx magic_charge dur=1.25 sr=48000 ch=2 | \
+             layer saw gain=0.42 unison=5 detune=20 width=0.95 f=146.83 lp=240->2600,1.2 env=0.45,0.45,0.25,0.25 | \
+             layer tri gain=0.38 unison=3 detune=14 width=0.9 f=220.0 lp=320->3200,1.1 env=0.48,0.42,0.20,0.25 | \
+             layer noise:pink gain=0.46 width=1.0 bp=400->4200,1.8 rev=1 env=0.06,0.55,0.0,0.55 | \
+             fx reverb 0.72,0.42,0.32 | dc | limiter -0.5 | norm -1.0",
         ),
         "lightning" => Some(
             "sfx lightning dur=0.95 sr=48000 ch=2 | \
@@ -198,12 +199,13 @@ pub fn get_sfx_preset_dsl(name: &str) -> Option<&'static str> {
              fx reverb 0.72,0.4,0.35 | dc | norm -1.5",
         ),
         "black_flash" => Some(
-            "sfx black_flash dur=0.78 sr=48000 ch=2 | \
-             layer sine gain=1.0 f=220->28 env=0.001,0.22,0.0,0.34 dist=5.5 | \
-             layer fm gain=0.82 f=1180->95 fm=3.1,10.5,0.15 env=0.001,0.16,0.0,0.24 fold=3.2 | \
-             layer noise:crackle t0=0.01 gain=0.75 density=620 hp=1400 env=0.002,0.18,0.0,0.32 dist=2.8 | \
-             layer modal t0=0.008 gain=0.48 freqs=880,1740,3290,5120 decay=0.22 env=0.001,0.16,0.0,0.24 | \
-             fx comp -14,6,1,60,4 | fx reverb 0.58,0.35,0.24 | dc | limiter -0.5 | norm -1.0",
+            "sfx black_flash dur=1.15 sr=48000 ch=2 | \
+             layer noise:pink dur=0.18 gain=0.68 width=1.0 hp=300 lp=5400->700,1.2 rev=1 env=0.01,0.10,0.0,0.06 | \
+             layer sine t0=0.21 dur=0.85 gain=1.0 f=120->30 env=0.002,0.26,0.0,0.48 dist=1.1 | \
+             layer noise:brown t0=0.21 dur=0.88 gain=0.88 width=1.0 lp=1600->140 env=0.002,0.28,0.0,0.48 dist=0.8 | \
+             layer saw t0=0.21 dur=0.75 gain=0.42 unison=5 detune=22 width=1.0 f=73.42 lp=1400->180,1.2 env=0.008,0.24,0.0,0.45 | \
+             layer noise:crackle t0=0.22 dur=0.52 gain=0.36 width=1.0 density=240 hp=1400 lp=6400 env=0.004,0.18,0.0,0.28 | \
+             fx comp -13,4,3,70,3 | fx reverb 0.68,0.45,0.26 | dc | limiter -0.5 | norm -1.0",
         ),
         "powerup" => Some(
             "sfx powerup dur=0.68 sr=48000 ch=2 | \

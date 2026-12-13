@@ -175,6 +175,10 @@ pub struct SfxLayer {
     pub dur: Option<f32>,
     pub gain: f32,
     pub pan: f32,
+    pub width: f32,
+    pub unison: u8,
+    pub detune_cents: f32,
+    pub reverse: bool,
     pub freq_start: f32,
     pub freq_end: f32,
     pub exp_pitch: bool,
@@ -204,6 +208,10 @@ impl Default for SfxLayer {
             dur: None,
             gain: 0.8,
             pan: 0.0,
+            width: 0.65,
+            unison: 1,
+            detune_cents: 12.0,
+            reverse: false,
             freq_start: 220.0,
             freq_end: 220.0,
             exp_pitch: true,
@@ -328,7 +336,7 @@ pub fn render_sfx_variations(
 pub const SFX_COMPACT_SPEC: &str = r#"# MeshForge Procedural SFX Micro-DSL (~280 tok, 0-dep Pure Rust DSP)
 Commands separated by `|` or newline. Supports `include "file.sfx"` (`include?`), `param k = v` / `let? k = v` (overridable via `--var k=v` / `$k`), and `# comments`.
 Header: `sfx <name|preset> [dur=0.5] [sr=48000] [ch=1|2] [seed=42] [pitch=1.0]` (bare preset name e.g. `slash dur=0.55 pitch=0.9` loads Layer-2 recipe + applies overrides!).
-Layer (stack unlimited): `layer <osc> [t0=0] [dur=..] [gain=0.8] [pan=-1..1] [f=220 | f=440->55] [curve=exp|lin] [pw=0.5] [fm=ratio,index[,decay]] [freqs=1400,2310,3890] [decay=0.22] [damp=0.35] [density=120] [env=a,d,s,r] [lp=c0[->c1][,q]] [hp=..] [bp=..] [notch=..] [peak=freq,q,db] [lfo=hz,depth,amp|pitch|filter] [dist=0..20] [fold=0..10] [crush=bits[,rate_div]]`
+Layer (stack unlimited): `layer <osc> [t0=0] [dur=..] [gain=0.8] [pan=-1..1] [width=0..1] [unison=1..7] [detune=12] [rev=0|1] [f=220 | f=440->55] [curve=exp|lin] [pw=0.5] [fm=ratio,index[,decay]] [freqs=1400,2310,3890] [decay=0.22] [damp=0.35] [density=120] [env=a,d,s,r] [lp=c0[->c1][,q]] [hp=..] [bp=..] [notch=..] [peak=freq,q,db] [lfo=hz,depth,amp|pitch|filter] [dist=0..20] [fold=0..10] [crush=bits[,rate_div]]`
 Oscillators (Layer 1): `sine` | `tri` | `saw` | `sq` | `pulse` | `fm` | `ring` | `noise:white` | `noise:pink` | `noise:brown` | `noise:crackle` | `karplus` (plucked string/metal) | `modal` (inharmonic metal/glass/stone resonators!).
 Master FX: `fx lp|hp|bp|notch|peak ...` | `fx dist drive[,mix]` | `fx fold drive[,mix]` | `fx crush bits[,rate_div]` | `fx delay ms,fb,mix` | `fx reverb room,damp,mix` | `fx comp thresh_db,ratio[,atk_ms,rel_ms,makeup_db]` | `limiter [-0.5]` | `norm [-1.0]` | `dc` | `trim [-55,10]` | `fade in_ms,out_ms`.
 Layer-2 Presets: `whoosh`, `sword_whoosh`, `slash`, `impact`, `hit_thud`, `explosion`, `heavy_slam`, `body_fall`, `parry_clang`, `laser`, `plasma_shot`, `mag_click`, `pickaxe_hit`, `axe_chop`, `jump_launch`, `land_impact`, `wing_beat`, `magic_charge`, `lightning`, `fireball_cast`, `ice_shatter`, `portal_hum`, `black_flash`, `powerup`, `heal_chime`, `ui_click`, `ui_hover`, `ui_confirm`, `ui_error`, `coin`, `loot_drop`, `footstep`, `espresso_steam`, `sip_bite`, `retro_jump`, `retro_hit`.

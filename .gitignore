@@ -5,6 +5,7 @@ target_wt/
 *.exe.old
 *.pdb
 *.log
+out/
 out_test/
 out_pro/
 scratch/

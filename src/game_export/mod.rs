@@ -264,18 +264,63 @@ pub fn export_game_zip(engine: &SceneEngine, target: &str, asset_name: &str) -> 
     export_game_zip_ex(engine, target, asset_name, &GameExportOptions::roblox_default())
 }
 
+fn has_scene_sfx(engine: &SceneEngine) -> bool {
+    if !engine.state.sfx_defs.is_empty() {
+        return true;
+    }
+    engine.state.clips.values().any(|clip| {
+        clip.events.iter().any(|ev| {
+            let l = ev.name.to_ascii_lowercase();
+            l.starts_with("sfx:") || matches!(l.as_str(), "play_sfx" | "sfx" | "sound")
+        })
+    })
+}
+
+fn bundle_scene_sfx_into_zip(engine: &SceneEngine, zip: &mut crate::lod::ZipBuilder) {
+    if !has_scene_sfx(engine) {
+        return;
+    }
+    let mut rendered_names = std::collections::HashSet::new();
+    if let Ok(res) = crate::sfx::render_scene_sfx_timeline(engine, None, 48000) {
+        if !res.manifest.cues.is_empty() {
+            for (snd, buf) in &res.individual {
+                let wav = crate::sfx::encode_wav(buf, crate::sfx::WavBitDepth::Pcm16);
+                zip.add(format!("audio/{}.wav", safe_name(snd)), wav);
+                rendered_names.insert(snd.clone());
+            }
+            let mix_wav = crate::sfx::encode_wav(&res.mix, crate::sfx::WavBitDepth::Pcm16);
+            zip.add("audio/timeline_mix.wav", mix_wav);
+            let man = serde_json::to_string_pretty(&res.manifest).unwrap_or_default();
+            zip.add("audio/sfx_manifest.json", man.into_bytes());
+        }
+    }
+    // Also export any standalone `sfx_def` recipes declared in the scene that were not triggered by clip events
+    for (name, dsl) in &engine.state.sfx_defs {
+        if rendered_names.contains(name) {
+            continue;
+        }
+        if let Ok(parsed) = crate::sfx::parse_sfx_dsl(dsl) {
+            let mut buf = crate::sfx::render_sfx_spec(&parsed.spec);
+            crate::sfx::autofix_sfx_buffer(&mut buf);
+            let wav = crate::sfx::encode_wav(&buf, crate::sfx::WavBitDepth::Pcm16);
+            zip.add(format!("audio/{}.wav", safe_name(name)), wav);
+        }
+    }
+}
+
 pub fn export_game_zip_ex(
     engine: &SceneEngine,
     target: &str,
     asset_name: &str,
     opts: &GameExportOptions,
 ) -> Vec<u8> {
-    let zip = match target.to_lowercase().as_str() {
+    let mut zip = match target.to_lowercase().as_str() {
         "unreal" | "ue" | "ue5" => build_unreal_pack_ex(engine, asset_name, opts),
         "roblox" | "rbx" => roblox::build_roblox_pack_ex(engine, asset_name, opts),
         "unity" | "unity3d" | "urp" | "hdrp" => unity::build_unity_pack_ex(engine, asset_name, opts),
         _ => build_godot_pack_ex(engine, asset_name, opts),
     };
+    bundle_scene_sfx_into_zip(engine, &mut zip);
     zip.finish()
 }
 
@@ -291,12 +336,13 @@ pub fn export_game_dir_ex(
     out_dir: &str,
     opts: &GameExportOptions,
 ) -> Result<usize, String> {
-    let zip = match target.to_lowercase().as_str() {
+    let mut zip = match target.to_lowercase().as_str() {
         "unreal" | "ue" | "ue5" => build_unreal_pack_ex(engine, asset_name, opts),
         "roblox" | "rbx" => roblox::build_roblox_pack_ex(engine, asset_name, opts),
         "unity" | "unity3d" | "urp" | "hdrp" => unity::build_unity_pack_ex(engine, asset_name, opts),
         _ => build_godot_pack_ex(engine, asset_name, opts),
     };
+    bundle_scene_sfx_into_zip(engine, &mut zip);
     let root = Path::new(out_dir);
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let mut total = 0usize;

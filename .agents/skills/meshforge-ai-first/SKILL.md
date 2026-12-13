@@ -66,5 +66,5 @@ Blender, Maya, Houdini, and Cascadeur were built around human viewports, mouse g
 ## Prioritized Parity Roadmap (Remaining Open Gaps)
 When extending MeshForge further, prioritize in this order:
 - **P1 — Optional GPU Compute/Raster Backend**: Add an opt-in GPU feature flag for ultra-high-SPP path tracing while keeping the default pure-Rust CPU binary `< 2 MB` with zero runtime dependencies.
-- **P2 — Codebase Modularity Hygiene (`<= 500` lines/file)**: Split legacy large modules (`tests.rs`, `mcp.rs`, `render/mod.rs`, `main.rs`, `scene/eval.rs`, `ui_maker/roblox_script.rs`) into cohesive submodules to keep edit latency and context tokens minimal.
+- **P2 — Codebase Modularity Hygiene (`<= 500` lines/file)**: Core engine modules (`src/mcp/*`, `src/scene/eval*`, `src/render/prepare|sheets`, `src/ui_maker/roblox_layers`) are split into cohesive submodules; continue splitting remaining large legacy files (`tests.rs`, `main.rs`) as touched.
 - **P3 — Pragmatic Blender Bridge Policy**: Keep `src/game_export/blender_bridge.rs` strictly for legacy `.blend`/`.fbx` ingestion or extreme GPU Cycles hero renders; NEVER rely on manual Blender steps for anything repeatable in game production.

@@ -1,4 +1,4 @@
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use super::{
     AdsrSpec, AudioBuffer, FilterKind, LfoTarget, MasterFx, OscKind, SfxLayer, SfxSpec,
@@ -39,7 +39,7 @@ impl Rng {
 }
 
 /// Paul Kellet 7-pole pink noise filter state.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct PinkState {
     b: [f32; 7],
 }
@@ -55,68 +55,99 @@ impl PinkState {
         self.b[5] = -0.7616 * self.b[5] - white * 0.0168980;
         let out = self.b[0] + self.b[1] + self.b[2] + self.b[3] + self.b[4] + self.b[5] + self.b[6] + white * 0.5362;
         self.b[6] = white * 0.115926;
-        out * 0.11
+        out * 0.14
     }
 }
 
-/// Direct Form II Transposed RBJ Biquad filter (stable under smooth cutoff modulation).
+/// Cytomic / Andrew Simper Linear Trapezoidal Zero-Delay Feedback SVF.
+/// Unconditionally stable under fast audio-rate cutoff sweeps with ZERO zipper noise!
 #[derive(Clone, Default)]
-struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
+struct ZdfSvf {
+    ic1eq: f32,
+    ic2eq: f32,
     a1: f32,
     a2: f32,
-    z1: f32,
-    z2: f32,
+    a3: f32,
+    m0: f32,
+    m1: f32,
+    m2: f32,
 }
 
-impl Biquad {
+impl ZdfSvf {
+    #[inline]
     fn set_params(&mut self, kind: FilterKind, sr: f32, freq: f32, q: f32, gain_db: f32) {
-        let nyq = (sr * 0.48).max(100.0);
-        let f = freq.clamp(18.0, nyq);
-        let qv = q.clamp(0.15, 24.0);
-        let w0 = TAU * f / sr;
-        let (sin_w, cos_w) = w0.sin_cos();
-        let alpha = sin_w / (2.0 * qv);
-
-        let (b0, b1, b2, a0, a1, a2) = match kind {
-            FilterKind::LowPass => {
-                let c = 1.0 - cos_w;
-                (c * 0.5, c, c * 0.5, 1.0 + alpha, -2.0 * cos_w, 1.0 - alpha)
-            }
-            FilterKind::HighPass => {
-                let c = 1.0 + cos_w;
-                (c * 0.5, -c, c * 0.5, 1.0 + alpha, -2.0 * cos_w, 1.0 - alpha)
-            }
-            FilterKind::BandPass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos_w, 1.0 - alpha),
-            FilterKind::Notch => (1.0, -2.0 * cos_w, 1.0, 1.0 + alpha, -2.0 * cos_w, 1.0 - alpha),
+        let f = freq.clamp(18.0, (sr * 0.45).max(120.0));
+        let qv = q.clamp(0.35, 18.0);
+        let g = (PI * f / sr).tan();
+        match kind {
             FilterKind::Peak => {
-                let a = 10.0f32.powf(gain_db / 40.0);
-                (
-                    1.0 + alpha * a,
-                    -2.0 * cos_w,
-                    1.0 - alpha * a,
-                    1.0 + alpha / a,
-                    -2.0 * cos_w,
-                    1.0 - alpha / a,
-                )
+                let a = 10.0f32.powf(gain_db / 40.0).clamp(0.1, 10.0);
+                let k = 1.0 / (qv * a);
+                self.a1 = 1.0 / (1.0 + g * (g + k));
+                self.a2 = g * self.a1;
+                self.a3 = g * self.a2;
+                self.m0 = 1.0;
+                self.m1 = k * (a * a - 1.0);
+                self.m2 = 0.0;
             }
-        };
-        let inv = 1.0 / a0.max(1e-7);
-        self.b0 = b0 * inv;
-        self.b1 = b1 * inv;
-        self.b2 = b2 * inv;
-        self.a1 = a1 * inv;
-        self.a2 = a2 * inv;
+            _ => {
+                let k = 1.0 / qv;
+                self.a1 = 1.0 / (1.0 + g * (g + k));
+                self.a2 = g * self.a1;
+                self.a3 = g * self.a2;
+                match kind {
+                    FilterKind::LowPass => {
+                        self.m0 = 0.0;
+                        self.m1 = 0.0;
+                        self.m2 = 1.0;
+                    }
+                    FilterKind::HighPass => {
+                        self.m0 = 1.0;
+                        self.m1 = -k;
+                        self.m2 = -1.0;
+                    }
+                    FilterKind::BandPass => {
+                        self.m0 = 0.0;
+                        self.m1 = k;
+                        self.m2 = 0.0;
+                    }
+                    FilterKind::Notch => {
+                        self.m0 = 1.0;
+                        self.m1 = -k;
+                        self.m2 = 0.0;
+                    }
+                    FilterKind::Peak => {}
+                }
+            }
+        }
     }
 
     #[inline]
-    fn tick(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
+    fn tick(&mut self, v0: f32) -> f32 {
+        let v3 = v0 - self.ic2eq;
+        let v1 = self.a1 * self.ic1eq + self.a2 * v3;
+        let v2 = self.ic2eq + self.a2 * self.ic1eq + self.a3 * v3;
+        self.ic1eq = 2.0 * v1 - self.ic1eq;
+        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        let y = self.m0 * v0 + self.m1 * v1 + self.m2 * v2;
         if y.is_finite() { y } else { 0.0 }
+    }
+}
+
+/// PolyBLEP residual for clean band-limited anti-aliased saw/square/pulse oscillators.
+#[inline]
+fn poly_blep(t: f32, dt: f32) -> f32 {
+    if dt <= 1e-6 {
+        return 0.0;
+    }
+    if t < dt {
+        let x = t / dt;
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        x * x + x + x + 1.0
+    } else {
+        0.0
     }
 }
 
@@ -135,21 +166,22 @@ fn eval_sweep(start: f32, end: f32, u: f32, exp: bool) -> f32 {
 
 #[inline]
 fn eval_adsr(env: &AdsrSpec, t: f32, dur: f32) -> f32 {
-    let a = env.attack.max(0.0002);
-    let d = env.decay.max(0.0005);
+    let a = env.attack.max(0.0005);
+    let d = env.decay.max(0.001);
     let s = env.sustain.clamp(0.0, 1.0);
-    let r = env.release.max(0.0005);
+    let r = env.release.max(0.001);
     let rel_start = (dur - r).max(a);
 
     let level = if t < a {
-        (t / a).clamp(0.0, 1.0)
+        // Smooth raised-cosine / curved attack prevents hard knee clicks
+        let u = (t / a).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
     } else if t < rel_start {
         let td = t - a;
         if env.exp_decay {
-            s + (1.0 - s) * (-td * 4.6 / d).exp()
+            s + (1.0 - s) * (-td * 4.2 / d).exp()
         } else {
-            let frac = (td / d).clamp(0.0, 1.0);
-            1.0 - (1.0 - s) * frac
+            1.0 - (1.0 - s) * (td / d).clamp(0.0, 1.0)
         }
     } else {
         let tr = (t - rel_start).max(0.0);
@@ -158,13 +190,13 @@ fn eval_adsr(env: &AdsrSpec, t: f32, dur: f32) -> f32 {
         } else {
             let td = rel_start - a;
             if env.exp_decay {
-                s + (1.0 - s) * (-td * 4.6 / d).exp()
+                s + (1.0 - s) * (-td * 4.2 / d).exp()
             } else {
                 1.0 - (1.0 - s) * (td / d).clamp(0.0, 1.0)
             }
         };
         if env.exp_decay {
-            at_rel * (-tr * 5.0 / r).exp()
+            at_rel * (-tr * 4.8 / r).exp()
         } else {
             at_rel * (1.0 - (tr / r).clamp(0.0, 1.0))
         }
@@ -172,216 +204,376 @@ fn eval_adsr(env: &AdsrSpec, t: f32, dur: f32) -> f32 {
     level.clamp(0.0, 1.0)
 }
 
+/// 4x oversampled warm analog saturation (eliminates harsh digital aliasing grit!).
 #[inline]
-fn wavefold(x: f32, drive: f32) -> f32 {
-    let v = x * (1.0 + drive.max(0.0));
-    (v * std::f32::consts::FRAC_PI_2).sin()
+fn apply_warm_drive_channel(samples: &mut [f32], stride: usize, offset: usize, drive: f32, mix: f32, fold_mode: bool) {
+    let drv = 1.0 + drive.clamp(0.0, 24.0);
+    let norm = 1.0 / drv.tanh().max(0.25);
+    let m = mix.clamp(0.0, 1.0);
+    let mut prev = 0.0f32;
+    let frames = samples.len() / stride;
+    for f in 0..frames {
+        let idx = f * stride + offset;
+        let x = samples[idx];
+        // 4x linear-interpolated oversampling + box-average anti-alias downsampling
+        let mut acc = 0.0f32;
+        for os in 1..=4 {
+            let frac = os as f32 * 0.25;
+            let xi = prev + (x - prev) * frac;
+            let shaped = if fold_mode {
+                let s = (xi * drv * 1.15).clamp(-3.5, 3.5);
+                (s * 1.25).sin() * 0.85 + (s * 0.6).tanh() * 0.25
+            } else {
+                // Warm asymmetric soft-tube saturation
+                let d = xi * drv;
+                let asym = (d + 0.12 * d * d.abs()).tanh();
+                asym * norm
+            };
+            acc += shaped;
+        }
+        prev = x;
+        let wet = acc * 0.25;
+        samples[idx] = x * (1.0 - m) + wet * m;
+    }
 }
 
-/// Render a single layer into a mono Vec<f32> at `sr`.
-fn render_layer_mono(layer: &SfxLayer, sr: u32, master_dur: f32, base_seed: u64, pitch_scale: f32) -> Vec<f32> {
+/// Render a single layer into true stereo (interleaved L,R Vec<f32>) with PolyBLEP, Unison, ZDF SVF & reverse support.
+fn render_layer_stereo(layer: &SfxLayer, sr: u32, master_dur: f32, base_seed: u64, pitch_scale: f32) -> Vec<f32> {
     let dur = layer.dur.unwrap_or_else(|| (master_dur - layer.t0).max(0.02)).clamp(0.005, 30.0);
     let n = ((dur * sr as f32).ceil() as usize).max(1);
-    let mut out = vec![0.0f32; n];
+    let mut out = vec![0.0f32; n * 2];
     let sr_f = sr as f32;
     let dt = 1.0 / sr_f;
-    let mut rng = Rng::new(base_seed ^ layer.seed_offset.wrapping_mul(0x517C_C1B7_2722_0A95) ^ 0x1357_9BDF);
+    let seed0 = base_seed ^ layer.seed_offset.wrapping_mul(0x517C_C1B7_2722_0A95) ^ 0x1357_9BDF;
+    let mut rng_l = Rng::new(seed0);
+    let mut rng_r = Rng::new(seed0 ^ 0xA24B_AED4_963E_E407);
 
-    let f0 = (layer.freq_start * pitch_scale).clamp(16.0, sr_f * 0.45);
-    let f1 = (layer.freq_end * pitch_scale).clamp(16.0, sr_f * 0.45);
+    let f0 = (layer.freq_start * pitch_scale).clamp(16.0, sr_f * 0.44);
+    let f1 = (layer.freq_end * pitch_scale).clamp(16.0, sr_f * 0.44);
+    let width = layer.width.clamp(0.0, 1.0);
 
     match layer.osc {
         OscKind::Karplus => {
-            let delay_len = (sr_f / f0).round().clamp(4.0, sr_f * 0.25) as usize;
-            let mut ring = vec![0.0f32; delay_len];
-            // Burst excite with shaped white noise
-            for s in ring.iter_mut() {
-                *s = rng.signed();
-            }
-            let damp = layer.karplus_damp.clamp(0.02, 0.99);
-            let decay_g = (1.0 - damp * 0.06).clamp(0.92, 0.9995);
-            let mut idx = 0usize;
-            for (i, slot) in out.iter_mut().enumerate() {
-                let next_idx = (idx + 1) % delay_len;
-                let y = ring[idx];
-                let lp = 0.5 * (y + ring[next_idx]) * (1.0 - damp * 0.45) + y * (damp * 0.45);
-                ring[idx] = lp * decay_g;
-                idx = next_idx;
-                let t = i as f32 * dt;
-                *slot = y * eval_adsr(&layer.env, t, dur);
+            // Stereo dual-detuned Karplus-Strong physical string/blade
+            for ch in 0..2 {
+                let det = if ch == 0 { 1.0 } else { 1.0 + width * 0.0035 };
+                let dlen = (sr_f / (f0 * det)).round().clamp(6.0, sr_f * 0.25) as usize;
+                let mut ring = vec![0.0f32; dlen];
+                let rng = if ch == 0 { &mut rng_l } else { &mut rng_r };
+                // Smooth low-passed pluck burst (realistic pick/strike instead of harsh white snap)
+                let mut lp_exc = 0.0f32;
+                for s in ring.iter_mut() {
+                    lp_exc = lp_exc * 0.55 + rng.signed() * 0.45;
+                    *s = lp_exc;
+                }
+                let damp = layer.karplus_damp.clamp(0.02, 0.99);
+                let decay_g = (1.0 - damp * 0.035).clamp(0.94, 0.9996);
+                let mut idx = 0usize;
+                for i in 0..n {
+                    let next_idx = (idx + 1) % dlen;
+                    let y = ring[idx];
+                    let lp = 0.5 * (y + ring[next_idx]) * (1.0 - damp * 0.42) + y * (damp * 0.42);
+                    ring[idx] = lp * decay_g;
+                    idx = next_idx;
+                    let t = i as f32 * dt;
+                    out[i * 2 + ch] = y * eval_adsr(&layer.env, t, dur);
+                }
             }
         }
         OscKind::Modal => {
-            // Inharmonic resonator bank excited by brief filtered strike impulse
+            // Stereo micro-detuned inharmonic physical resonator bank with warm filtered strike
             let freqs: Vec<f32> = if layer.modal_freqs.is_empty() {
-                vec![f0, f0 * 1.58, f0 * 2.31, f0 * 3.17, f0 * 4.43, f0 * 5.89]
+                vec![f0, f0 * 1.498, f0 * 2.13, f0 * 2.91, f0 * 3.84, f0 * 5.07]
             } else {
                 layer
                     .modal_freqs
                     .iter()
-                    .map(|&f| (f * pitch_scale).clamp(20.0, sr_f * 0.46))
+                    .map(|&f| (f * pitch_scale).clamp(24.0, sr_f * 0.44))
                     .collect()
             };
-            let base_decay = layer.modal_decay.max(0.015);
             let modes = freqs.len().min(16);
-            let mut phases = vec![0.0f32; modes];
-            let mut amps = vec![0.0f32; modes];
-            let mut decays = vec![0.0f32; modes];
-            for m in 0..modes {
-                phases[m] = rng.unit() * TAU;
-                amps[m] = (1.0 / (1.0 + m as f32 * 0.55)) * (0.8 + 0.4 * rng.unit());
-                // Higher modes decay faster (physical air/internal damping)
-                let mode_tau = base_decay / (1.0 + m as f32 * 0.48);
-                decays[m] = (-dt / mode_tau.max(0.005)).exp();
-            }
+            let base_decay = layer.modal_decay.max(0.02);
             let norm_m = 1.0 / (modes as f32).sqrt().max(1.0);
-            for (i, slot) in out.iter_mut().enumerate() {
-                let t = i as f32 * dt;
-                let u = t / dur;
-                let pitch_mul = eval_sweep(1.0, (f1 / f0.max(1.0)).clamp(0.25, 4.0), u, layer.exp_pitch);
-                let mut sum = 0.0f32;
+
+            for ch in 0..2 {
+                let rng = if ch == 0 { &mut rng_l } else { &mut rng_r };
+                let mut phases = vec![0.0f32; modes];
+                let mut amps = vec![0.0f32; modes];
+                let mut decays = vec![0.0f32; modes];
+                let mut mfreqs = vec![0.0f32; modes];
                 for m in 0..modes {
-                    phases[m] += TAU * (freqs[m] * pitch_mul).min(sr_f * 0.47) * dt;
-                    if phases[m] > TAU {
-                        phases[m] -= TAU;
-                    }
-                    sum += phases[m].sin() * amps[m];
-                    amps[m] *= decays[m];
+                    phases[m] = rng.unit() * TAU;
+                    // Subtle stereo modal beating (creates realistic shimmering metal/crystal depth!)
+                    let spread = 1.0 + rng.signed() * 0.0045 * width;
+                    mfreqs[m] = freqs[m] * spread;
+                    amps[m] = (1.0 / (1.0 + m as f32 * 0.62)) * (0.82 + 0.36 * rng.unit());
+                    let mode_tau = base_decay / (1.0 + m as f32 * 0.55);
+                    decays[m] = (-dt / mode_tau.max(0.006)).exp();
                 }
-                // Short metallic click transient at t < 4ms
-                let strike = if t < 0.004 {
-                    rng.signed() * (1.0 - t / 0.004) * 0.45
-                } else {
-                    0.0
+                let mut strike_lp = 0.0f32;
+                for i in 0..n {
+                    let t = i as f32 * dt;
+                    let u = t / dur;
+                    let pitch_mul = eval_sweep(1.0, (f1 / f0.max(1.0)).clamp(0.25, 4.0), u, layer.exp_pitch);
+                    let mut sum = 0.0f32;
+                    for m in 0..modes {
+                        let mf = (mfreqs[m] * pitch_mul).min(sr_f * 0.45);
+                        phases[m] += TAU * mf * dt;
+                        if phases[m] > TAU {
+                            phases[m] -= TAU;
+                        }
+                        sum += phases[m].sin() * amps[m];
+                        amps[m] *= decays[m];
+                    }
+                    // Organic band-shaped impact transient (first 7ms)
+                    let strike = if t < 0.007 {
+                        strike_lp = strike_lp * 0.65 + rng.signed() * 0.35;
+                        strike_lp * (1.0 - t / 0.007).powi(2) * 0.35
+                    } else {
+                        0.0
+                    };
+                    out[i * 2 + ch] = (sum * norm_m + strike) * eval_adsr(&layer.env, t, dur);
+                }
+            }
+        }
+        OscKind::NoiseWhite | OscKind::NoisePink | OscKind::NoiseBrown | OscKind::NoiseCrackle => {
+            let mut pink_l = PinkState::default();
+            let mut pink_r = PinkState::default();
+            let mut brown_l = 0.0f32;
+            let mut brown_r = 0.0f32;
+            // Smooth multi-grain filtered crackle generators (realistic sparks/fire/debris, zero static buzz!)
+            let crackle_p = (layer.crackle_density.clamp(2.0, 2400.0) * dt).clamp(0.0, 0.15);
+            let mut cr_env = [0.0f32; 2];
+            let mut cr_phase = [0.0f32; 2];
+            let mut cr_freq = [2200.0f32; 2];
+            let mut cr_tau = [0.004f32; 2];
+
+            for i in 0..n {
+                let t = i as f32 * dt;
+                let mut amp_lfo = 1.0f32;
+                if let Some(lfo) = &layer.lfo {
+                    if lfo.target == LfoTarget::Amp {
+                        let lv = (TAU * lfo.rate_hz * t).sin();
+                        amp_lfo = (1.0 - lfo.depth.clamp(0.0, 1.0) * 0.5 * (1.0 - lv)).max(0.0);
+                    }
+                }
+                let wl = rng_l.signed();
+                let wr_raw = rng_r.signed();
+                // Blend correlated & decorrelated noise according to stereo width
+                let wr = wl * (1.0 - width) + wr_raw * width;
+
+                let (sl, sr_v) = match layer.osc {
+                    OscKind::NoiseWhite => (wl * 0.7, wr * 0.7),
+                    OscKind::NoisePink => (pink_l.next(wl), pink_r.next(wr)),
+                    OscKind::NoiseBrown => {
+                        // Leaky integrator brown noise (ZERO flat-top clipping, rich warm sub-rumble!)
+                        brown_l = brown_l * 0.992 + wl * 0.095;
+                        brown_r = brown_r * 0.992 + wr * 0.095;
+                        (brown_l.tanh(), brown_r.tanh())
+                    }
+                    OscKind::NoiseCrackle => {
+                        let mut vals = [0.0f32; 2];
+                        for c in 0..2 {
+                            let rng = if c == 0 { &mut rng_l } else { &mut rng_r };
+                            if rng.unit() < crackle_p {
+                                cr_env[c] = (cr_env[c] + 0.45 + 0.55 * rng.unit()).min(1.0);
+                                cr_freq[c] = (1400.0 + rng.unit() * 5200.0) * pitch_scale;
+                                cr_tau[c] = 0.0022 + rng.unit() * 0.008;
+                            }
+                            cr_phase[c] += TAU * cr_freq[c].min(sr_f * 0.44) * dt;
+                            if cr_phase[c] > TAU {
+                                cr_phase[c] -= TAU;
+                            }
+                            // Resonant micro-pop + soft noise burst
+                            let grain = (cr_phase[c].sin() * 0.6 + rng.signed() * 0.4) * cr_env[c];
+                            cr_env[c] *= (-dt / cr_tau[c]).exp();
+                            cr_freq[c] *= 0.9985;
+                            vals[c] = grain;
+                        }
+                        (vals[0], vals[1])
+                    }
+                    _ => (0.0, 0.0),
                 };
-                *slot = (sum * norm_m + strike) * eval_adsr(&layer.env, t, dur);
+                let env = eval_adsr(&layer.env, t, dur) * amp_lfo;
+                out[i * 2] = sl * env;
+                out[i * 2 + 1] = sr_v * env;
             }
         }
         _ => {
-            let mut phase = 0.0f32;
-            let mut mod_phase = 0.0f32;
-            let mut pink = PinkState::default();
-            let mut brown = 0.0f32;
-            let crackle_p = (layer.crackle_density.clamp(2.0, 6000.0) * dt).clamp(0.0, 0.5);
-            let mut crackle_env = 0.0f32;
+            // Stereo Unison PolyBLEP / FM / Ring oscillator bank
+            let voices = (layer.unison as usize).clamp(1, 7);
+            let det_cents = layer.detune_cents.clamp(0.0, 100.0);
+            let norm_v = 1.0 / (voices as f32).sqrt();
 
-            for (i, slot) in out.iter_mut().enumerate() {
+            struct VoiceState {
+                phase: f32,
+                mod_phase: f32,
+                detune_mul: f32,
+                gl: f32,
+                gr: f32,
+            }
+            let mut vstates = Vec::with_capacity(voices);
+            for v in 0..voices {
+                let pos = if voices == 1 {
+                    0.0
+                } else {
+                    (v as f32 / (voices - 1) as f32) * 2.0 - 1.0
+                };
+                let cents = pos * det_cents;
+                let detune_mul = 2.0f32.powf(cents / 1200.0);
+                let vpan = pos * width * 0.85;
+                let ang = (vpan + 1.0) * 0.25 * PI;
+                vstates.push(VoiceState {
+                    // Random initial phase for unison voices > 1 avoids phase-cancellation click
+                    phase: if voices > 1 { rng_l.unit() } else { 0.0 },
+                    mod_phase: if voices > 1 { rng_r.unit() } else { 0.0 },
+                    detune_mul,
+                    gl: ang.cos() * std::f32::consts::SQRT_2 * norm_v,
+                    gr: ang.sin() * std::f32::consts::SQRT_2 * norm_v,
+                });
+            }
+
+            for i in 0..n {
                 let t = i as f32 * dt;
                 let u = t / dur;
-                let mut freq = eval_sweep(f0, f1, u, layer.exp_pitch);
+                let mut base_freq = eval_sweep(f0, f1, u, layer.exp_pitch);
                 let mut amp_lfo = 1.0f32;
                 if let Some(lfo) = &layer.lfo {
                     let lv = (TAU * lfo.rate_hz * t).sin();
                     match lfo.target {
-                        LfoTarget::Pitch => freq *= 1.0 + lv * lfo.depth.clamp(-0.9, 2.0),
+                        LfoTarget::Pitch => base_freq *= 1.0 + lv * lfo.depth.clamp(-0.5, 1.0),
                         LfoTarget::Amp => amp_lfo = (1.0 - lfo.depth.clamp(0.0, 1.0) * 0.5 * (1.0 - lv)).max(0.0),
                         LfoTarget::Filter => {}
                     }
                 }
-                freq = freq.clamp(16.0, sr_f * 0.47);
-                phase += freq * dt;
-                phase -= phase.floor();
-                let w = match layer.osc {
-                    OscKind::Sine => (phase * TAU).sin(),
-                    OscKind::Tri => 1.0 - 4.0 * (phase - 0.5).abs(),
-                    OscKind::Saw => 2.0 * phase - 1.0,
-                    OscKind::Square => if phase < 0.5 { 1.0 } else { -1.0 },
-                    OscKind::Pulse => if phase < layer.pulse_width.clamp(0.05, 0.95) { 1.0 } else { -1.0 },
-                    OscKind::Fm => {
-                        mod_phase += (freq * layer.fm_ratio.max(0.05)).min(sr_f * 0.47) * dt;
-                        mod_phase -= mod_phase.floor();
-                        let idx = layer.fm_index * (-t / layer.fm_decay.max(0.01)).exp();
-                        (phase * TAU + idx * (mod_phase * TAU).sin()).sin()
+                let env = eval_adsr(&layer.env, t, dur) * amp_lfo;
+                let mut sum_l = 0.0f32;
+                let mut sum_r = 0.0f32;
+                let fm_idx = layer.fm_index * (-t / layer.fm_decay.max(0.01)).exp();
+
+                for vs in &mut vstates {
+                    let freq = (base_freq * vs.detune_mul).clamp(16.0, sr_f * 0.44);
+                    let ph_inc = freq * dt;
+                    vs.phase += ph_inc;
+                    if vs.phase >= 1.0 {
+                        vs.phase -= 1.0;
                     }
-                    OscKind::Ring => {
-                        mod_phase += (freq * layer.fm_ratio.max(0.05)).min(sr_f * 0.47) * dt;
-                        mod_phase -= mod_phase.floor();
-                        (phase * TAU).sin() * (mod_phase * TAU).sin()
-                    }
-                    OscKind::NoiseWhite => rng.signed(),
-                    OscKind::NoisePink => pink.next(rng.signed()),
-                    OscKind::NoiseBrown => {
-                        brown = (brown + rng.signed() * 0.045).clamp(-1.0, 1.0);
-                        brown * 1.4
-                    }
-                    OscKind::NoiseCrackle => {
-                        if rng.unit() < crackle_p {
-                            crackle_env = rng.signed() * (0.5 + 0.5 * rng.unit());
+                    let w = match layer.osc {
+                        OscKind::Sine => (vs.phase * TAU).sin(),
+                        OscKind::Tri => 1.0 - 4.0 * (vs.phase - 0.5).abs(),
+                        OscKind::Saw => (2.0 * vs.phase - 1.0) - poly_blep(vs.phase, ph_inc),
+                        OscKind::Square => {
+                            let raw = if vs.phase < 0.5 { 1.0 } else { -1.0 };
+                            raw + poly_blep(vs.phase, ph_inc) - poly_blep((vs.phase + 0.5) % 1.0, ph_inc)
                         }
-                        let v = crackle_env;
-                        crackle_env *= (-dt / 0.0018).exp();
-                        v
-                    }
-                    OscKind::Karplus | OscKind::Modal => 0.0,
-                };
-                *slot = w * eval_adsr(&layer.env, t, dur) * amp_lfo;
+                        OscKind::Pulse => {
+                            let pw = layer.pulse_width.clamp(0.08, 0.92);
+                            let raw = if vs.phase < pw { 1.0 } else { -1.0 };
+                            raw + poly_blep(vs.phase, ph_inc) - poly_blep((vs.phase + 1.0 - pw) % 1.0, ph_inc)
+                        }
+                        OscKind::Fm => {
+                            let mf = (freq * layer.fm_ratio.max(0.05)).min(sr_f * 0.44);
+                            vs.mod_phase += mf * dt;
+                            if vs.mod_phase >= 1.0 {
+                                vs.mod_phase -= 1.0;
+                            }
+                            (vs.phase * TAU + fm_idx * (vs.mod_phase * TAU).sin()).sin()
+                        }
+                        OscKind::Ring => {
+                            let mf = (freq * layer.fm_ratio.max(0.05)).min(sr_f * 0.44);
+                            vs.mod_phase += mf * dt;
+                            if vs.mod_phase >= 1.0 {
+                                vs.mod_phase -= 1.0;
+                            }
+                            (vs.phase * TAU).sin() * (vs.mod_phase * TAU).sin()
+                        }
+                        _ => 0.0,
+                    };
+                    sum_l += w * vs.gl;
+                    sum_r += w * vs.gr;
+                }
+                out[i * 2] = sum_l * env;
+                out[i * 2 + 1] = sum_r * env;
             }
         }
     }
 
-    // Per-layer filters (with optional cutoff sweep + LFO)
+    // Per-layer ZDF SVF filters (updated smoothly per sample -> ZERO zipper noise!)
     for fstage in &layer.filters {
-        let mut bq = Biquad::default();
+        let mut svf_l = ZdfSvf::default();
+        let mut svf_r = ZdfSvf::default();
         let lfo_flt = layer.lfo.as_ref().filter(|l| l.target == LfoTarget::Filter);
         let static_flt = (fstage.freq_start - fstage.freq_end).abs() < 1e-3 && lfo_flt.is_none();
         if static_flt {
-            bq.set_params(fstage.kind, sr_f, fstage.freq_start, fstage.q, fstage.gain_db);
+            svf_l.set_params(fstage.kind, sr_f, fstage.freq_start, fstage.q, fstage.gain_db);
+            svf_r.set_params(fstage.kind, sr_f, fstage.freq_start, fstage.q, fstage.gain_db);
         }
-        for (i, s) in out.iter_mut().enumerate() {
-            if !static_flt && (i & 15 == 0) {
+        for i in 0..n {
+            if !static_flt {
                 let u = i as f32 / n as f32;
                 let mut cf = eval_sweep(fstage.freq_start, fstage.freq_end, u, fstage.exp_sweep);
                 if let Some(lfo) = lfo_flt {
                     let lv = (TAU * lfo.rate_hz * (i as f32 * dt)).sin();
-                    cf *= 1.0 + lv * lfo.depth.clamp(-0.8, 2.0);
+                    cf *= 1.0 + lv * lfo.depth.clamp(-0.7, 1.5);
                 }
-                bq.set_params(fstage.kind, sr_f, cf, fstage.q, fstage.gain_db);
+                svf_l.set_params(fstage.kind, sr_f, cf, fstage.q, fstage.gain_db);
+                svf_r.set_params(fstage.kind, sr_f, cf, fstage.q, fstage.gain_db);
             }
-            *s = bq.tick(*s);
+            out[i * 2] = svf_l.tick(out[i * 2]);
+            out[i * 2 + 1] = svf_r.tick(out[i * 2 + 1]);
         }
     }
 
-    // Per-layer distortion / wavefold / bitcrush
+    // 4x oversampled warm saturation & wavefold (eliminates digital grit!)
     if layer.dist > 0.01 {
-        let drv = 1.0 + layer.dist.clamp(0.0, 40.0);
-        let inv = 1.0 / drv.tanh().max(0.2);
-        for s in out.iter_mut() {
-            *s = (*s * drv).tanh() * inv;
-        }
+        apply_warm_drive_channel(&mut out, 2, 0, layer.dist, 1.0, false);
+        apply_warm_drive_channel(&mut out, 2, 1, layer.dist, 1.0, false);
     }
     if layer.fold > 0.01 {
-        for s in out.iter_mut() {
-            *s = wavefold(*s, layer.fold);
-        }
+        apply_warm_drive_channel(&mut out, 2, 0, layer.fold, 1.0, true);
+        apply_warm_drive_channel(&mut out, 2, 1, layer.fold, 1.0, true);
     }
     if layer.bitcrush_bits >= 1.0 || layer.bitcrush_rate > 1.0 {
-        apply_bitcrush_mono(&mut out, layer.bitcrush_bits, layer.bitcrush_rate);
+        apply_bitcrush_stereo(&mut out, layer.bitcrush_bits, layer.bitcrush_rate);
     }
 
-    // Gentle 1.5ms fade-in/out to prevent clicks on hard cut layers
-    let edge = ((sr_f * 0.0015) as usize).min(n / 4);
+    // Reverse buffer if `rev=1` (cinematic reverse whooshes, suction risers, reverse cymbals!)
+    if layer.reverse {
+        for i in 0..(n / 2) {
+            let j = n - 1 - i;
+            out.swap(i * 2, j * 2);
+            out.swap(i * 2 + 1, j * 2 + 1);
+        }
+    }
+
+    // Smooth 2.5ms cosine edge fades for click-free layering
+    let edge = ((sr_f * 0.0025) as usize).min(n / 4);
     for i in 0..edge {
-        let g = i as f32 / edge.max(1) as f32;
-        out[i] *= g;
-        out[n - 1 - i] *= g;
+        let u = i as f32 / edge.max(1) as f32;
+        let g = 0.5 - 0.5 * (u * PI).cos();
+        out[i * 2] *= g;
+        out[i * 2 + 1] *= g;
+        out[(n - 1 - i) * 2] *= g;
+        out[(n - 1 - i) * 2 + 1] *= g;
     }
 
     out
 }
 
-fn apply_bitcrush_mono(buf: &mut [f32], bits: f32, rate_div: f32) {
+fn apply_bitcrush_stereo(buf: &mut [f32], bits: f32, rate_div: f32) {
     let steps = if bits >= 1.0 { 2.0f32.powf(bits.clamp(1.0, 16.0)) * 0.5 } else { 0.0 };
     let hold = rate_div.max(1.0).round() as usize;
-    let mut held = 0.0f32;
-    for (i, s) in buf.iter_mut().enumerate() {
-        if i % hold == 0 {
-            held = if steps > 0.0 {
-                (*s * steps).round() / steps
-            } else {
-                *s
-            };
+    let mut held = [0.0f32; 2];
+    let frames = buf.len() / 2;
+    for f in 0..frames {
+        if f % hold == 0 {
+            for c in 0..2 {
+                let v = buf[f * 2 + c];
+                held[c] = if steps > 0.0 { (v * steps).round() / steps } else { v };
+            }
         }
-        *s = held;
+        buf[f * 2] = held[0];
+        buf[f * 2 + 1] = held[1];
     }
 }
 
@@ -395,40 +587,34 @@ pub fn apply_master_fx(buf: &mut AudioBuffer, fx: &MasterFx) {
     }
     match fx {
         MasterFx::Filter(fstage) => {
-            let mut bqs = vec![Biquad::default(); ch];
+            let mut svfs = vec![ZdfSvf::default(); ch];
             let is_static = (fstage.freq_start - fstage.freq_end).abs() < 1e-3;
             if is_static {
-                for b in &mut bqs {
-                    b.set_params(fstage.kind, sr, fstage.freq_start, fstage.q, fstage.gain_db);
+                for s in &mut svfs {
+                    s.set_params(fstage.kind, sr, fstage.freq_start, fstage.q, fstage.gain_db);
                 }
             }
             for f in 0..frames {
-                if !is_static && (f & 15 == 0) {
+                if !is_static {
                     let cf = eval_sweep(fstage.freq_start, fstage.freq_end, f as f32 / frames as f32, fstage.exp_sweep);
-                    for b in &mut bqs {
-                        b.set_params(fstage.kind, sr, cf, fstage.q, fstage.gain_db);
+                    for s in &mut svfs {
+                        s.set_params(fstage.kind, sr, cf, fstage.q, fstage.gain_db);
                     }
                 }
                 for c in 0..ch {
                     let idx = f * ch + c;
-                    buf.samples[idx] = bqs[c].tick(buf.samples[idx]);
+                    buf.samples[idx] = svfs[c].tick(buf.samples[idx]);
                 }
             }
         }
         MasterFx::Dist { drive, mix } => {
-            let drv = 1.0 + drive.clamp(0.0, 40.0);
-            let inv = 1.0 / drv.tanh().max(0.2);
-            let m = mix.clamp(0.0, 1.0);
-            for s in &mut buf.samples {
-                let wet = (*s * drv).tanh() * inv;
-                *s = *s * (1.0 - m) + wet * m;
+            for c in 0..ch {
+                apply_warm_drive_channel(&mut buf.samples, ch, c, *drive, *mix, false);
             }
         }
         MasterFx::Fold { drive, mix } => {
-            let m = mix.clamp(0.0, 1.0);
-            for s in &mut buf.samples {
-                let wet = wavefold(*s, *drive);
-                *s = *s * (1.0 - m) + wet * m;
+            for c in 0..ch {
+                apply_warm_drive_channel(&mut buf.samples, ch, c, *drive, *mix, true);
             }
         }
         MasterFx::Bitcrush { bits, rate_div } => {
@@ -449,29 +635,32 @@ pub fn apply_master_fx(buf: &mut AudioBuffer, fx: &MasterFx) {
         }
         MasterFx::Delay { time_ms, feedback, mix } => {
             let dlen = ((time_ms.clamp(2.0, 1500.0) * 0.001 * sr).round() as usize).max(1);
-            let fb = feedback.clamp(0.0, 0.92);
+            let fb = feedback.clamp(0.0, 0.88);
             let m = mix.clamp(0.0, 1.0);
             let mut lines = vec![vec![0.0f32; dlen]; ch];
+            let mut lp_fb = [0.0f32; 2];
             let mut pos = 0usize;
             for f in 0..frames {
                 for c in 0..ch {
                     let idx = f * ch + c;
                     let x = buf.samples[idx];
                     let tap = lines[c][pos];
-                    lines[c][pos] = x + tap * fb;
+                    // Gentle tape damping on delay feedback prevents harsh metallic build-up
+                    lp_fb[c] = lp_fb[c] * 0.35 + tap * 0.65;
+                    lines[c][pos] = x + lp_fb[c] * fb;
                     buf.samples[idx] = x * (1.0 - m) + tap * m;
                 }
                 pos = (pos + 1) % dlen;
             }
         }
         MasterFx::Reverb { room, damp, mix } => {
-            apply_schroeder_reverb(buf, room.clamp(0.05, 0.96), damp.clamp(0.05, 0.95), mix.clamp(0.0, 1.0));
+            apply_hadamard_fdn_reverb(buf, room.clamp(0.05, 0.95), damp.clamp(0.05, 0.95), mix.clamp(0.0, 1.0));
         }
         MasterFx::Comp { thresh_db, ratio, attack_ms, release_ms, makeup_db } => {
             let thresh = 10.0f32.powf(thresh_db.clamp(-48.0, 0.0) / 20.0);
             let rat = ratio.max(1.0);
-            let atk = (-1.0 / (attack_ms.max(0.2) * 0.001 * sr)).exp();
-            let rel = (-1.0 / (release_ms.max(5.0) * 0.001 * sr)).exp();
+            let atk = (-1.0 / (attack_ms.max(0.5) * 0.001 * sr)).exp();
+            let rel = (-1.0 / (release_ms.max(10.0) * 0.001 * sr)).exp();
             let makeup = 10.0f32.powf(makeup_db.clamp(-12.0, 24.0) / 20.0);
             let mut env = 0.0f32;
             for f in 0..frames {
@@ -494,13 +683,23 @@ pub fn apply_master_fx(buf: &mut AudioBuffer, fx: &MasterFx) {
         }
         MasterFx::Limiter { ceiling_db } => {
             let ceil = 10.0f32.powf(ceiling_db.clamp(-12.0, -0.05) / 20.0);
-            for s in &mut buf.samples {
-                let a = s.abs();
-                if a > ceil {
-                    // Smooth soft-knee saturating limiter capped strictly <= ceil
-                    let over = (a - ceil) / ceil.max(1e-4);
-                    let shaped = ceil * (1.0 - 0.05 / (1.0 + over * 4.0));
-                    *s = s.signum() * shaped.min(ceil);
+            // Smooth envelope-following brickwall limiter (transparent, ZERO harsh clipping buzz!)
+            let rel = (-1.0 / (0.045 * sr)).exp();
+            let mut gain_env = 1.0f32;
+            for f in 0..frames {
+                let mut pk = 0.0f32;
+                for c in 0..ch {
+                    pk = pk.max(buf.samples[f * ch + c].abs());
+                }
+                let target_g = if pk > ceil { ceil / pk } else { 1.0 };
+                gain_env = if target_g < gain_env {
+                    target_g
+                } else {
+                    gain_env * rel + target_g * (1.0 - rel)
+                };
+                for c in 0..ch {
+                    let idx = f * ch + c;
+                    buf.samples[idx] = (buf.samples[idx] * gain_env).clamp(-ceil, ceil);
                 }
             }
         }
@@ -558,13 +757,15 @@ pub fn apply_master_fx(buf: &mut AudioBuffer, fx: &MasterFx) {
             let fi = ((in_ms.max(0.0) * 0.001 * sr).round() as usize).min(frames);
             let fo = ((out_ms.max(0.0) * 0.001 * sr).round() as usize).min(frames);
             for f in 0..fi {
-                let g = f as f32 / fi.max(1) as f32;
+                let u = f as f32 / fi.max(1) as f32;
+                let g = 0.5 - 0.5 * (u * PI).cos();
                 for c in 0..ch {
                     buf.samples[f * ch + c] *= g;
                 }
             }
             for f in 0..fo {
-                let g = f as f32 / fo.max(1) as f32;
+                let u = f as f32 / fo.max(1) as f32;
+                let g = 0.5 - 0.5 * (u * PI).cos();
                 let rf = frames - 1 - f;
                 for c in 0..ch {
                     buf.samples[rf * ch + c] *= g;
@@ -574,58 +775,99 @@ pub fn apply_master_fx(buf: &mut AudioBuffer, fx: &MasterFx) {
     }
 }
 
-/// Lightweight 4-comb + 2-allpass Schroeder stereo reverb (0 external deps).
-fn apply_schroeder_reverb(buf: &mut AudioBuffer, room: f32, damp: f32, mix: f32) {
+/// Studio-grade 8-channel Modulated Hadamard FDN Stereo Reverb (zero metallic comb ringing!).
+fn apply_hadamard_fdn_reverb(buf: &mut AudioBuffer, room: f32, damp: f32, mix: f32) {
     let sr = buf.sample_rate as f32;
     let ch = buf.channels as usize;
     let frames = buf.frames();
-    let scale = sr / 44100.0;
-    let base_combs = [1116usize, 1188, 1277, 1356];
-    let base_aps = [556usize, 441];
-    let fb = (0.68 + room * 0.27).min(0.95);
-    let d1 = damp;
-    let d2 = 1.0 - d1;
+    let scale = sr / 48000.0;
+    // Mutually prime delay lengths (~29ms..68ms) scaled by room size
+    let base_ms = [29.7f32, 34.3, 39.9, 44.7, 50.3, 55.9, 61.7, 68.3];
+    let room_mul = 0.65 + room * 0.75;
+    let mut lines: Vec<Vec<f32>> = base_ms
+        .iter()
+        .map(|&ms| {
+            let len = ((ms * 0.001 * sr * room_mul * scale.clamp(0.5, 2.0)).round() as usize).max(64) + 32;
+            vec![0.0f32; len]
+        })
+        .collect();
+    let mut wr = [0usize; 8];
+    let mut lp_state = [0.0f32; 8];
+    let mut hp_x = [0.0f32; 8];
+    let mut hp_y = [0.0f32; 8];
 
-    for c in 0..ch {
-        let spread = if c == 1 { 23 } else { 0 };
-        let mut combs: Vec<(Vec<f32>, usize, f32)> = base_combs
-            .iter()
-            .map(|&l| {
-                let len = (((l + spread) as f32) * scale).round().max(16.0) as usize;
-                (vec![0.0f32; len], 0usize, 0.0f32)
-            })
-            .collect();
-        let mut aps: Vec<(Vec<f32>, usize)> = base_aps
-            .iter()
-            .map(|&l| {
-                let len = (((l + spread / 2) as f32) * scale).round().max(12.0) as usize;
-                (vec![0.0f32; len], 0usize)
-            })
-            .collect();
-        for f in 0..frames {
-            let idx = f * ch + c;
-            let x = buf.samples[idx];
-            let mut acc = 0.0f32;
-            for (line, pos, store) in &mut combs {
-                let y = line[*pos];
-                *store = y * d2 + *store * d1;
-                line[*pos] = x + *store * fb;
-                *pos = (*pos + 1) % line.len();
-                acc += y;
+    // Decay feedback (energy-normalized by 1/sqrt(8) Hadamard)
+    let fb = (0.58 + room * 0.34).min(0.92);
+    let d1 = damp.clamp(0.08, 0.88);
+    let d2 = 1.0 - d1;
+    let mod_rates = [0.41f32, 0.53, 0.67, 0.79, 0.89, 1.03, 1.17, 1.31];
+    let mod_depth = (sr * 0.00055).clamp(2.0, 24.0); // +/-0.55ms lush chorused diffusion
+
+    for f in 0..frames {
+        let t = f as f32 / sr;
+        let (in_l, in_r) = if ch == 1 {
+            let v = buf.samples[f];
+            (v, v)
+        } else {
+            (buf.samples[f * 2], buf.samples[f * 2 + 1])
+        };
+
+        // Read modulated fractional taps from all 8 lines
+        let mut y = [0.0f32; 8];
+        for k in 0..8 {
+            let len = lines[k].len();
+            let lfo = (TAU * mod_rates[k] * t + k as f32 * 0.8).sin() * mod_depth;
+            let delay = (len as f32 - 28.0 + lfo).clamp(8.0, (len - 2) as f32);
+            let mut rp = wr[k] as f32 - delay;
+            while rp < 0.0 {
+                rp += len as f32;
             }
-            let mut y = acc * 0.25;
-            for (line, pos) in &mut aps {
-                let buf_out = line[*pos];
-                line[*pos] = y + buf_out * 0.5;
-                y = buf_out - y * 0.5;
-                *pos = (*pos + 1) % line.len();
+            let i0 = (rp.floor() as usize) % len;
+            let i1 = (i0 + 1) % len;
+            let frac = rp - rp.floor();
+            let raw = lines[k][i0] * (1.0 - frac) + lines[k][i1] * frac;
+            // Air absorption LP + gentle 90Hz HP inside tank to avoid muddy rumble build-up
+            lp_state[k] = raw * d2 + lp_state[k] * d1;
+            let hp = lp_state[k] - hp_x[k] + 0.985 * hp_y[k];
+            hp_x[k] = lp_state[k];
+            hp_y[k] = hp;
+            y[k] = hp;
+        }
+
+        // Fast 8x8 Walsh-Hadamard orthonormal mixing matrix (1/sqrt(8) = 0.353553)
+        let mut h = y;
+        for step in [1usize, 2, 4] {
+            let mut i = 0;
+            while i < 8 {
+                for j in 0..step {
+                    let a = h[i + j];
+                    let b = h[i + j + step];
+                    h[i + j] = a + b;
+                    h[i + j + step] = a - b;
+                }
+                i += step * 2;
             }
-            buf.samples[idx] = x * (1.0 - mix) + y * mix;
+        }
+        let inv_sqrt8 = 0.35355338f32;
+        for k in 0..8 {
+            let inp = if k & 1 == 0 { in_l } else { in_r } * 0.35;
+            lines[k][wr[k]] = inp + h[k] * inv_sqrt8 * fb;
+            wr[k] = (wr[k] + 1) % lines[k].len();
+        }
+
+        // Decorrelated wide stereo output taps
+        let wet_l = (y[0] - y[2] + y[4] - y[6]) * 0.42;
+        let wet_r = (y[1] - y[3] + y[5] - y[7]) * 0.42;
+        if ch == 1 {
+            buf.samples[f] = in_l * (1.0 - mix) + 0.5 * (wet_l + wet_r) * mix;
+        } else {
+            buf.samples[f * 2] = in_l * (1.0 - mix) + wet_l * mix;
+            buf.samples[f * 2 + 1] = in_r * (1.0 - mix) + wet_r * mix;
         }
     }
 }
 
-/// Render an entire `SfxSpec` (all layers + master FX chain) to `AudioBuffer`.
+/// Render an entire `SfxSpec` (all stereo layers + master FX chain) to `AudioBuffer`.
 pub fn render_sfx_spec(spec: &SfxSpec) -> AudioBuffer {
     let sr = spec.sample_rate.clamp(8000, 96000);
     let ch = spec.channels.clamp(1, 2);
@@ -634,19 +876,18 @@ pub fn render_sfx_spec(spec: &SfxSpec) -> AudioBuffer {
         let ldur = l.dur.unwrap_or_else(|| (spec.duration_s - l.t0).max(0.02));
         max_end = max_end.max(l.t0 + ldur);
     }
-    // Leave subtle reverb/delay tail headroom if master reverb/delay is present
     let has_tail = spec
         .master_fx
         .iter()
         .any(|fx| matches!(fx, MasterFx::Reverb { .. } | MasterFx::Delay { .. }));
     if has_tail {
-        max_end = (max_end + 0.18).min(30.0);
+        max_end = (max_end + 0.35).min(30.0);
     }
     let frames = ((max_end * sr as f32).ceil() as usize).max(1);
     let mut out = AudioBuffer::new(sr, ch, frames);
 
     for (li, layer) in spec.layers.iter().enumerate() {
-        let mono = render_layer_mono(
+        let stereo = render_layer_stereo(
             layer,
             sr,
             spec.duration_s,
@@ -655,8 +896,8 @@ pub fn render_sfx_spec(spec: &SfxSpec) -> AudioBuffer {
         );
         let layer_buf = AudioBuffer {
             sample_rate: sr,
-            channels: 1,
-            samples: mono,
+            channels: 2,
+            samples: stereo,
         };
         out.mix_in(&layer_buf, layer.t0, layer.gain, layer.pan);
     }

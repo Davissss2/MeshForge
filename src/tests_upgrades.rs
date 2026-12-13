@@ -142,3 +142,29 @@ fn test_sim_cloth_pbd_and_rig_collision() {
     let plain = TextureRecipe::parse("graph:fbm,c1=#111111,c2=#ffffff");
     assert!(!texture_needs_mesh_geo(&plain));
 }
+
+#[test]
+fn test_game_export_auto_bundles_scene_sfx() {
+    let mut eng = SceneEngine::empty();
+    let rep = eng.exec(
+        r#"clear;
+        box hero 1,1,1 @0,0.5,0;
+        clip attack dur=0.8;
+        sfx_def blade_hit "sfx hit dur=0.25 | layer noise:pink lp=4500->900 env=0.01,0.08,0,0.12 | norm -1";
+        sfx_def idle_hum "sfx hum dur=0.25 | layer sine f=110 env=0.02,0.1,0.4,0.08 | norm -6";
+        sfx 0.25 blade_hit vol=0.95 pan=0.1"#,
+    );
+    assert!(rep.errors.is_empty(), "sfx scene errors: {:?}", rep.errors);
+
+    let zip_bytes = crate::game_export::export_game_zip_ex(
+        &eng,
+        "godot",
+        "hero_sfx",
+        &crate::game_export::GameExportOptions::roblox_default(),
+    );
+    let zip_str = String::from_utf8_lossy(&zip_bytes);
+    assert!(zip_str.contains("audio/blade_hit.wav"), "ZIP should bundle triggered clip SFX wav");
+    assert!(zip_str.contains("audio/idle_hum.wav"), "ZIP should bundle standalone sfx_def wav");
+    assert!(zip_str.contains("audio/timeline_mix.wav"), "ZIP should bundle timeline_mix.wav");
+    assert!(zip_str.contains("audio/sfx_manifest.json"), "ZIP should bundle sfx_manifest.json");
+}

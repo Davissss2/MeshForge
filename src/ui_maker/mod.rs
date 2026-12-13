@@ -14,6 +14,7 @@ mod img_decode;
 mod jpeg_decode;
 pub(crate) mod layout;
 mod prep_icons;
+mod roblox_layers;
 mod roblox_prod;
 mod roblox_rbxmx;
 mod roblox_runtime;

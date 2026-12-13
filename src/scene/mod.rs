@@ -19,6 +19,9 @@ mod cmds_vfx_audit;
 mod cmds_vox;
 mod dsl_macro;
 mod eval;
+mod eval_meshes;
+mod serialize;
+mod spec_docs;
 pub mod include;
 pub mod types;
 
@@ -27,7 +30,7 @@ pub use cmds_craft::is_local_helper;
 #[allow(unused_imports)]
 pub use dsl_macro::expand_dsl_checked;
 #[allow(unused_imports)]
-pub use eval::{compact_spec_topic, AI_COMPACT_SPEC};
+pub use spec_docs::{compact_spec_topic, AI_COMPACT_SPEC};
 pub use types::*;
 
 use serde::Serialize;

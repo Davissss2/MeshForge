@@ -41,13 +41,15 @@ fn dot_packed_n(a: [i8; 4], b: [i8; 4]) -> f32 {
     (d * INV_127_SQ).clamp(0.0, 1.0)
 }
 
-// Reuses `hdr` as ping-pong buffer with compact 4 B/px guide_alb & guide_n (~40% lower PT RAM!)
-// and roughness-modulated color edge stopping so glossy/mirror reflections stay razor sharp.
+// Reuses `hdr` as ping-pong buffer with compact 4 B/px guide_alb & guide_n (~40% lower PT RAM!),
+// variance-aware 3x3 firefly suppression, and 4-pass SVGF variance-guided À-Trous filtering so
+// glossy reflections stay razor sharp while indirect GI shadows converge silky-smooth.
 pub(super) fn denoise_atrous_demod(
     hdr: &mut [[f32; 3]],
     guide_alb: &[[u8; 4]],
     guide_n: &[[i8; 4]],
     guide_z: &[f32],
+    guide_sem: &[f32],
     coc_buf: Option<&[f32]>,
     w: usize,
     h: usize,
@@ -83,16 +85,89 @@ pub(super) fn denoise_atrous_demod(
     }
 
     let mut scratch = vec![[0.0f32; 3]; w * h];
+
+    // Pre-pass (hdr -> scratch): variance-aware 3x3 edge-preserving firefly outlier clamp.
+    // Only clamps isolated high-SEM Monte Carlo spikes so crisp highlights & steady emissives stay untouched.
+    {
+        let src: &[[f32; 3]] = &*hdr;
+        parallel_for_chunks_mut(&mut scratch, rows_per_band * w, |bi, chunk| {
+            let start_y = bi * rows_per_band;
+            let band_h = chunk.len() / w;
+            for ly in 0..band_h {
+                let y = start_y + ly;
+                for x in 0..w {
+                    let ci = y * w + x;
+                    let cc = src[ci];
+                    let zc = guide_z[ci];
+                    let sem_c = guide_sem[ci];
+                    if !zc.is_finite() || sem_c < 0.035 {
+                        chunk[ly * w + x] = cc;
+                        continue;
+                    }
+                    let lum_c = cc[0] * 0.2126 + cc[1] * 0.7152 + cc[2] * 0.0722;
+                    if lum_c <= 0.35 {
+                        chunk[ly * w + x] = cc;
+                        continue;
+                    }
+                    let nc = guide_n[ci];
+                    let inv_zc = 1.0 / zc.max(0.5);
+                    let mut nlums = [0.0f32; 8];
+                    let mut ncnt = 0usize;
+                    for dy in -1..=1 {
+                        let sy = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
+                        for dx in -1..=1 {
+                            if dx == 0 && dy == 0 {
+                                continue;
+                            }
+                            let sx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
+                            let si = sy * w + sx;
+                            let zs = guide_z[si];
+                            if !zs.is_finite() {
+                                continue;
+                            }
+                            if ((zc - zs) * inv_zc).abs() > 0.10 {
+                                continue;
+                            }
+                            if dot_packed_n(nc, guide_n[si]) < 0.82 {
+                                continue;
+                            }
+                            let sc = src[si];
+                            nlums[ncnt] = sc[0] * 0.2126 + sc[1] * 0.7152 + sc[2] * 0.0722;
+                            ncnt += 1;
+                        }
+                    }
+                    if ncnt >= 4 {
+                        nlums[..ncnt].sort_unstable_by(|a, b| a.total_cmp(b));
+                        let med = nlums[ncnt / 2];
+                        let q75 = nlums[(ncnt * 3) / 4];
+                        let cap = (med * 3.4 + 0.30).max(q75 * 1.75 + 0.15);
+                        if lum_c > cap {
+                            let k = cap / lum_c;
+                            chunk[ly * w + x] = [cc[0] * k, cc[1] * k, cc[2] * k];
+                            continue;
+                        }
+                    }
+                    chunk[ly * w + x] = cc;
+                }
+            }
+        });
+    }
+
     let k_w = [1.0f32 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
     const INV127: f32 = 1.0 / 127.0;
 
-    for step_idx in 0..3 {
+    // 4-pass SVGF variance-guided À-Trous:
+    // pass 0 (step=1): scratch -> hdr
+    // pass 1 (step=2): hdr -> scratch
+    // pass 2 (step=4): scratch -> hdr
+    // pass 3 (step=8): hdr -> scratch (wide GI polish only on high-variance matte/DOF pixels)
+    for step_idx in 0..4 {
         let step = 1i32 << step_idx;
         let step_f = step_idx as f32;
         let (src, dst): (&[[f32; 3]], &mut [[f32; 3]]) = if step_idx % 2 == 0 {
-            (&*hdr, &mut scratch)
-        } else {
             (&scratch, hdr)
+        } else {
+            (&*hdr, &mut scratch)
         };
 
         parallel_for_chunks_mut(dst, rows_per_band * w, |bi, chunk| {
@@ -114,8 +189,18 @@ pub(super) fn denoise_atrous_demod(
                     let ac_c = guide_alb[ci];
                     let rough_c = (nc[3].max(0) as f32) * INV127;
                     let gloss = (1.0 - rough_c).clamp(0.0, 1.0) * (1.0 - blur_k);
-                    // Preserve fine speculars, stud chamfers, and brick seams via albedo + normal + color edge stopping!
-                    let c_scale = (0.34 + gloss * gloss * 3.40) * (1.0 + step_f * gloss * 1.8) * (1.0 - blur_k * 0.65);
+                    let sem_c = guide_sem[ci];
+                    // Skip widest step=8 pass on converged or mirror-glossy pixels to keep razor micro-detail
+                    if step_idx == 3 && blur_k < 0.05 && (sem_c < 0.016 || gloss > 0.72) {
+                        chunk[ly * w + x] = cc;
+                        continue;
+                    }
+                    // Variance-guided color edge stopping (SVGF-style): relaxes smoothly on noisy matte GI,
+                    // tightens sharply on converged areas, glossy reflections, and thin specular chamfers.
+                    let base_sigma = (sem_c * (3.2 - gloss * 2.1) + 0.085 * (1.0 - gloss * 0.72))
+                        .clamp(0.018, 2.2);
+                    let step_tight = 1.0 / (1.0 + step_f * (0.25 + gloss * 1.4));
+                    let inv_sigma = 1.0 / (base_sigma * step_tight * (1.0 + blur_k * 1.4)).max(0.012);
                     let inv_zc = 1.0 / zc.max(0.5);
                     let mut sum = [0.0f32; 3];
                     let mut wsum = 0.0f32;
@@ -175,7 +260,8 @@ pub(super) fn denoise_atrous_demod(
                             let sc = src[si];
                             let dc =
                                 (cc[0] - sc[0]).abs() + (cc[1] - sc[1]).abs() + (cc[2] - sc[2]).abs();
-                            let wc = 1.0 / (1.0 + dc * dc * c_scale);
+                            let rc = dc * inv_sigma * 0.45;
+                            let wc = 1.0 / (1.0 + rc * rc);
                             // Albedo edge-stopping prevents smearing across brick seams, vertex colors, and textures!
                             let ac_s = guide_alb[si];
                             let da = ((ac_c[0] as i32 - ac_s[0] as i32).abs()
@@ -201,7 +287,7 @@ pub(super) fn denoise_atrous_demod(
         });
     }
 
-    // After 3 passes (0: hdr->scratch, 1: scratch->hdr, 2: hdr->scratch), final denoised result is in `scratch`
+    // After firefly pre-pass (hdr->scratch) + 4 À-Trous passes (0:s->h, 1:h->s, 2:s->h, 3:h->s), final denoised result is in `scratch`
     {
         let mut bands: Vec<(usize, &mut [[f32; 3]], &[[f32; 3]], &[[u8; 4]], &[f32])> = hdr
             .chunks_mut(rows_per_band * w)
@@ -229,5 +315,44 @@ pub(super) fn denoise_atrous_demod(
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svgf_denoiser_clamps_high_sem_firefly_but_preserves_steady_highlight() {
+        let (w, h) = (9usize, 9usize);
+        let n = w * h;
+        let mut hdr = vec![[0.5f32, 0.5, 0.5]; n];
+        let guide_alb = vec![pack_guide_alb([0.5, 0.5, 0.5], 0.65); n];
+        let guide_n = vec![pack_guide_n(Vec3::new(0.0, 1.0, 0.0), 0.65); n];
+        let guide_z = vec![2.0f32; n];
+        let mut guide_sem = vec![0.005f32; n];
+
+        // 1) Isolated Monte Carlo firefly spike at (2, 2) with high SEM
+        let ff_idx = 2 * w + 2;
+        hdr[ff_idx] = [80.0, 80.0, 80.0];
+        guide_sem[ff_idx] = 6.0;
+
+        // 2) Steady bright highlight/emissive at (6, 6) with very low SEM
+        let hi_idx = 6 * w + 6;
+        hdr[hi_idx] = [10.0, 10.0, 10.0];
+        guide_sem[hi_idx] = 0.002;
+
+        denoise_atrous_demod(&mut hdr, &guide_alb, &guide_n, &guide_z, &guide_sem, None, w, h);
+
+        assert!(
+            hdr[ff_idx][0] < 4.0,
+            "high-SEM isolated firefly should be suppressed, got {}",
+            hdr[ff_idx][0]
+        );
+        assert!(
+            hdr[hi_idx][0] > 4.5,
+            "low-SEM steady bright highlight should stay bright, got {}",
+            hdr[hi_idx][0]
+        );
     }
 }

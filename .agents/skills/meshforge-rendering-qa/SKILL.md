@@ -24,7 +24,7 @@ description: >-
 - **Pipeline**:
   1. Cache-hot `TriGeom` (36B) + cold `BlasTriShade` (with welded per-vertex `curv`) + 32B `BvhNode` with 8-bin centroid SAH splits (`src/pathtrace/bvh.rs`).
   2. Multithreaded Monte Carlo tracing (`src/pathtrace/trace.rs`) with NEE, GGX VNDF, clearcoat, dielectric refraction, procedural refractive `water`, curvature `edge`/`cavity` shading, geometry-driven `tex=graph:` masks, full sakuga VFX shader parity (`erode`, `alpha_cut`, `ramp`, `streaks`, `fade_u/v/r`), 3D burning `dissolve`, wrapped backlit `vol` smoke, and skipped bloom when scene has zero emissives.
-  3. In-place ping-pong albedo-demodulated Joint-Bilateral À-Trous denoiser (`src/pathtrace/denoise.rs`) + full HDR `post_cinematic` compositor pass (`streaks`, `star`, `chroma`, `radial_blur`, `vignette`, `sat`, `contrast`) before tonemapping.
+  3. Variance-aware 3x3 edge-preserving firefly outlier clamp + 4-pass SVGF variance-guided albedo-demodulated Joint-Bilateral À-Trous denoiser (`src/pathtrace/denoise.rs`) + full HDR `post_cinematic` compositor pass (`streaks`, `star`, `chroma`, `radial_blur`, `vignette`, `sat`, `contrast`) before tonemapping.
 
 ### 3. Optional Human-Only WebGL2 Viewport (`--features web-ui`)
 - Compiled ONLY when `--features web-ui` is enabled; **NEVER** launch or use it in headless AI workflows.
