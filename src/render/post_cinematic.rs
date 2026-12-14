@@ -30,8 +30,15 @@ fn sample_bilinear(buf: &[[f32; 3]], w: usize, h: usize, fx: f32, fy: f32) -> [f
     ]
 }
 
-/// Downsample bright HDR highlights above `thresh` to quarter-res for fast, long-reach glare streaks.
-fn extract_glare_quarter(hdr: &[[f32; 3]], em_buf: &[[f32; 3]], w: usize, h: usize, thresh: f32) -> (Vec<[f32; 3]>, usize, usize) {
+/// Downsample bright HDR highlights above `thresh` with soft-knee `bloom_clamp` for clean glare streaks.
+fn extract_glare_quarter(
+    hdr: &[[f32; 3]],
+    em_buf: &[[f32; 3]],
+    w: usize,
+    h: usize,
+    thresh: f32,
+    bloom_clamp: f32,
+) -> (Vec<[f32; 3]>, usize, usize) {
     let qw = (w / 4).max(16);
     let qh = (h / 4).max(16);
     let mut dst = vec![[0.0f32; 3]; qw * qh];
@@ -60,12 +67,15 @@ fn extract_glare_quarter(hdr: &[[f32; 3]], em_buf: &[[f32; 3]], w: usize, h: usi
                         let b = p[2].max(e[2] * 1.15);
                         let peak = r.max(g).max(b);
                         if peak > thresh {
-                            // Soft-cap peak + chroma-preserve so anamorphic streaks stay vividly tinted instead of whiteout!
-                            let capped = (peak - thresh).min(2.2) / peak.max(1e-4);
+                            // Soft-knee HDR clamp + chroma-preserve so anamorphic streaks stay cleanly around edges without whiteout!
+                            let raw_ex = peak - thresh;
+                            let cap = bloom_clamp.clamp(0.2, 8.0);
+                            let soft_ex = (raw_ex * cap) / (raw_ex + cap);
+                            let scale = soft_ex / peak.max(1e-4);
                             let min_c = r.min(g).min(b);
-                            acc[0] += (r - min_c * 0.32).max(0.0) * capped;
-                            acc[1] += (g - min_c * 0.32).max(0.0) * capped;
-                            acc[2] += (b - min_c * 0.32).max(0.0) * capped;
+                            acc[0] += (r - min_c * 0.25).max(0.0) * scale;
+                            acc[1] += (g - min_c * 0.25).max(0.0) * scale;
+                            acc[2] += (b - min_c * 0.25).max(0.0) * scale;
                         }
                         n += 1.0;
                     }
@@ -138,24 +148,40 @@ pub(crate) fn apply_cinematic_post_fx(
     let want_streaks = post.glare_streaks > 0.005;
     let want_star = post.glare_star > 0.005;
     if want_streaks || want_star {
-        let (bright, qw, qh) = extract_glare_quarter(hdr, em_buf, w, h, post.glare_thresh.clamp(0.15, 4.0));
+        let (bright, qw, qh) = extract_glare_quarter(
+            hdr,
+            em_buf,
+            w,
+            h,
+            post.glare_thresh.clamp(0.15, 4.0),
+            post.bloom_clamp,
+        );
         let has_bright = bright.iter().any(|p| p[0] > 0.002 || p[1] > 0.002 || p[2] > 0.002);
         if has_bright {
+            let falloff = post.streaks_falloff.clamp(0.25, 4.0);
             let mut glare = vec![[0.0f32; 3]; qw * qh];
             if want_streaks {
-                let s_h = directional_streak_pass(&bright, qw, qh, 1.35, 0.0, 0.92, 4);
-                let k = post.glare_streaks.clamp(0.0, 3.0) * 0.85;
+                // Exponential decay controlled by `streaks_falloff` so glow wraps softly without rigid full-width bars!
+                let streak_decay = (0.86f32).powf(falloff).clamp(0.45, 0.95);
+                let s_h = directional_streak_pass(&bright, qw, qh, 1.15, 0.0, streak_decay, 4);
+                let k = post.glare_streaks.clamp(0.0, 3.0) * 0.72;
+                let cap = post.bloom_clamp.clamp(0.2, 8.0);
                 for i in 0..glare.len() {
-                    // Classic subtle anamorphic blue-cyan lens coating tint on horizontal streak tails
-                    glare[i][0] += s_h[i][0] * k * 0.94;
-                    glare[i][1] += s_h[i][1] * k * 0.98;
-                    glare[i][2] += s_h[i][2] * k * 1.10;
+                    let g0 = s_h[i][0] * k * 0.95;
+                    let g1 = s_h[i][1] * k * 0.98;
+                    let g2 = s_h[i][2] * k * 1.08;
+                    let pk = g0.max(g1).max(g2);
+                    let sc = if pk > cap { cap / pk } else { 1.0 };
+                    glare[i][0] += g0 * sc;
+                    glare[i][1] += g1 * sc;
+                    glare[i][2] += g2 * sc;
                 }
             }
             if want_star {
-                let d1 = directional_streak_pass(&bright, qw, qh, 0.82, 0.82, 0.87, 3);
-                let d2 = directional_streak_pass(&bright, qw, qh, 0.82, -0.82, 0.87, 3);
-                let k = post.glare_star.clamp(0.0, 3.0) * 0.55;
+                let star_decay = (0.84f32).powf(falloff).clamp(0.42, 0.92);
+                let d1 = directional_streak_pass(&bright, qw, qh, 0.82, 0.82, star_decay, 3);
+                let d2 = directional_streak_pass(&bright, qw, qh, 0.82, -0.82, star_decay, 3);
+                let k = post.glare_star.clamp(0.0, 3.0) * 0.50;
                 for i in 0..glare.len() {
                     glare[i][0] += (d1[i][0] + d2[i][0]) * k;
                     glare[i][1] += (d1[i][1] + d2[i][1]) * k;
@@ -233,13 +259,21 @@ pub(crate) fn apply_cinematic_post_fx(
                         src_ref[(start_y + ly) * w + x]
                     };
                     if want_chroma {
+                        // Edge-weighted radial chromatic aberration with HDR highlight guard (eliminates neon-green halos around bright white wings!)
                         let r2 = (nx * nx + ny * ny).min(2.0);
-                        let ox = nx * ca_px * r2;
-                        let oy = ny * ca_px * r2;
-                        let r_s = sample_bilinear(src_ref, w, h, xf + ox, yf + oy)[0];
-                        let b_s = sample_bilinear(src_ref, w, h, xf - ox, yf - oy)[2];
-                        col[0] = lerp_f32(col[0], r_s, 0.78);
-                        col[2] = lerp_f32(col[2], b_s, 0.78);
+                        let edge_w = ((r2 - 0.14) / 0.86).clamp(0.0, 1.0);
+                        if edge_w > 0.005 {
+                            let ox = nx * ca_px * edge_w;
+                            let oy = ny * ca_px * edge_w;
+                            let r_s = sample_bilinear(src_ref, w, h, xf + ox, yf + oy)[0];
+                            let b_s = sample_bilinear(src_ref, w, h, xf - ox, yf - oy)[2];
+                            // Guard against bright-white peak separating G from R/B -> green fringe
+                            let g_cur = col[1];
+                            let peak_diff = (g_cur - r_s.min(b_s)).max(0.0);
+                            let safe_blend = (0.58 * edge_w / (1.0 + peak_diff * 0.85)).clamp(0.0, 0.58);
+                            col[0] = lerp_f32(col[0], r_s.min(g_cur * 1.45 + 0.35), safe_blend);
+                            col[2] = lerp_f32(col[2], b_s.min(g_cur * 1.45 + 0.35), safe_blend);
+                        }
                     }
                     chunk[row + x] = col;
                 }

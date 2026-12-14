@@ -404,12 +404,16 @@ impl RigDef {
         let mut world_pose = vec![Mat4::identity(); n];
         let rt = clip.map(|c| c.remap_time(t)).unwrap_or(t);
         let has_tracks = !track_refs.is_empty();
+        let has_ext = clip.map(|c| c.has_scalar_or_delta_tracks()).unwrap_or(false);
 
         for &i in &topo.topo_order {
             let parent_idx = topo.parent_indices[i];
             let b = &self.bones[i];
             let base_q = euler_deg_to_quat(b.rot);
-            let (rot_q, anim_pos, anim_scl) = if has_tracks {
+            let (rot_q, anim_pos, anim_scl) = if has_ext {
+                let (aq, p, s) = clip.unwrap().sample_bone_channels(&self.id, &b.name, t);
+                (quat_mul(base_q, aq), p, s)
+            } else if has_tracks {
                 let (tr_rot, tr_pos, tr_scl) = track_refs[i];
                 let q = tr_rot.map(|tr| quat_mul(base_q, tr.sample_quat(rt))).unwrap_or(base_q);
                 let p = tr_pos.map(|tr| tr.sample(rt)).unwrap_or([0.0; 3]);

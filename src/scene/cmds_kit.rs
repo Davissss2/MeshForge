@@ -66,6 +66,92 @@ impl SceneEngine {
         self.exec_one(&line)
     }
 
+    /// 1-line PBR weathering layer macro over Layer-1 curvature/cavity/world-up/graph masks:
+    /// `mat_layer <matId> <dust|moss|snow|wear|grime|rust|scratches> [amt=0.5] [c=#hex]`
+    pub(super) fn cmd_mat_layer(&mut self, args: &[String]) -> Result<(), String> {
+        if args.len() < 2 {
+            return Err("usage: mat_layer <matId> <dust|moss|snow|wear|grime|rust|scratches> [amt=0.5] [c=#hex]".into());
+        }
+        let mat_id = &args[0];
+        let layer = args[1].to_lowercase();
+        let mut amt = 0.55f32;
+        let mut col_ov: Option<String> = None;
+        for tok in args.get(2..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "amt" | "a" | "amount" | "strength" => amt = v.parse::<f32>().unwrap_or(amt).clamp(0.0, 1.0),
+                    "c" | "color" => col_ov = Some(v.to_string()),
+                    _ => {}
+                }
+            } else if tok.starts_with('#') {
+                col_ov = Some(tok.clone());
+            } else if let Ok(v) = tok.parse::<f32>() {
+                amt = v.clamp(0.0, 1.0);
+            }
+        }
+        let m = self
+            .state
+            .materials
+            .entry(mat_id.clone())
+            .or_insert_with(|| super::MaterialDef::default_mat(mat_id));
+        match layer.as_str() {
+            "moss" => {
+                m.top_color = Some(col_ov.unwrap_or_else(|| "#3c7434".into()));
+                m.top_amount = amt;
+                m.roughness = (m.roughness + amt * 0.12).min(0.96);
+            }
+            "snow" | "frost" => {
+                m.top_color = Some(col_ov.unwrap_or_else(|| "#eaf1f8".into()));
+                m.top_amount = amt;
+                m.roughness = (m.roughness * (1.0 - amt * 0.25)).max(0.28);
+            }
+            "dust" | "sand" => {
+                m.top_color = Some(col_ov.unwrap_or_else(|| "#9d8d76".into()));
+                m.top_amount = amt;
+                m.roughness = (m.roughness + amt * 0.18).min(0.95);
+            }
+            "wear" | "edge_wear" | "chip" => {
+                m.edge_color = Some(col_ov.unwrap_or_else(|| "#d8e2ee".into()));
+                m.edge_amount = amt;
+            }
+            "grime" | "dirt" | "cavity" => {
+                m.cavity_color = Some(col_ov.unwrap_or_else(|| "#1a1512".into()));
+                m.cavity_amount = amt;
+                m.roughness = (m.roughness + amt * 0.10).min(0.96);
+            }
+            "rust" => {
+                let rc = col_ov.unwrap_or_else(|| "#7a3818".into());
+                m.cavity_color = Some(rc.clone());
+                m.cavity_amount = (amt * 0.9).clamp(0.15, 0.95);
+                let base_col = m.color.clone();
+                let spec = format!(
+                    "graph:solid,c1={}|fbm,c1={},c2=#3d1a0b,s=5,mask=mesh_cav,lo={:.2},hi=0.85,blend=mix",
+                    base_col,
+                    rc,
+                    (0.55 - amt * 0.35).clamp(0.12, 0.65)
+                );
+                m.texture = Some(crate::textures::TextureRecipe::parse(&spec));
+                m.roughness = (m.roughness + amt * 0.22).min(0.92);
+            }
+            "scratches" | "scratch" => {
+                let sc = col_ov.unwrap_or_else(|| "#dbe4ef".into());
+                m.edge_color = Some(sc.clone());
+                m.edge_amount = (amt * 0.85).clamp(0.15, 0.95);
+                let base_col = m.color.clone();
+                let spec = format!(
+                    "graph:solid,c1={}|ridged,c1={},c2={},s=9,mask=mesh_curv,lo={:.2},hi=0.88,blend=mix",
+                    base_col,
+                    base_col,
+                    sc,
+                    (0.58 - amt * 0.32).clamp(0.15, 0.68)
+                );
+                m.texture = Some(crate::textures::TextureRecipe::parse(&spec));
+            }
+            _ => return Err(format!("unknown mat_layer '{}' (use dust|moss|snow|wear|grime|rust|scratches)", layer)),
+        }
+        Ok(())
+    }
+
     /// `kit <id> <pauldron|helm|blade|shield|wheel|thruster|crystal|rock|pillar|panel|wing> [@x,y,z] [r=rx,ry,rz] [s=sx,sy,sz] [m=mat] [acc=mat] [parent=p]`
     pub(super) fn cmd_kit(&mut self, args: &[String]) -> Result<(), String> {
         if args.len() < 2 {

@@ -173,6 +173,14 @@ impl SceneEngine {
             "contacts" | "collisions" | "overlaps" => self.query_contacts(args, t),
             "bones" | "pose" | "rig" => self.query_bones(args, t),
             "rig_audit" | "rig_health" => self.query_rig_json(args),
+            "anim_audit" | "anim" | "animation" => {
+                let samples = args
+                    .iter()
+                    .find_map(|a| a.strip_prefix("samples=").or_else(|| a.strip_prefix("n=")).and_then(|v| v.parse::<usize>().ok()))
+                    .unwrap_or(16)
+                    .clamp(4, 64);
+                Ok(self.audit_animation(samples))
+            }
             "vfx" | "vfx_audit" => self.query_vfx_json(args),
             "obj" | "object" | "xform" | "bounds" | "bbox" => self.query_obj(args, t),
             "stats" | "mesh_stats" | "inspect" => self.query_stats(args, t),
@@ -187,12 +195,14 @@ impl SceneEngine {
                 Ok(self.query_section_json(obj, axis, coord))
             }
             "craft" | "critique" | "quality" => Ok(self.craft_lint_json()),
+            "framing" | "frame" | "cam_check" => Ok(self.query_framing_json(args, t)),
+            "audit" | "check" | "preflight" => Ok(self.query_audit_json(args, t)),
             "lint" | "validate" | "dry_run" => {
                 let dsl = args.join(" ");
                 Ok(self.lint_dsl_json(&dsl))
             }
             _ => Err(format!(
-                "unknown query '{}'. Use: ray | clearance | contacts | bones | rig_audit | vfx | obj | stats | invariants | section | craft | lint",
+                "unknown query '{}'. Use: ray | clearance | contacts | bones | rig_audit | anim_audit | vfx | obj | stats | invariants | section | craft | framing | audit | lint",
                 kind
             )),
         }

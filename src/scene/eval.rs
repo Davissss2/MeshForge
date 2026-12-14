@@ -11,7 +11,7 @@ use crate::rig::{
     compute_auto_skin_weights_for, compute_voxel_heat_skin_weights, RigDef,
     SkinWeights,
 };
-use super::{LightDef, MaterialDef, MeshCacheKey, SceneEngine, SceneObject};
+use super::{LightDef, MaterialDef, MeshCacheKey, PostFxDef, SceneEngine, SceneObject};
 
 fn sample_prefixed_target(clip: &AnimClip, prefix: &str, id: &str, prop: &str, t: f32) -> Option<[f32; 3]> {
     let tr = clip.tracks.iter().find(|tr| {
@@ -117,12 +117,79 @@ impl SceneEngine {
         (eye, tgt, fov)
     }
 
+    /// Resolve compositor `PostFxDef` at time `t`, honoring keyframed `key post <prop> <t> <val>` tracks.
+    pub fn resolved_post_at(&self, t: f32) -> PostFxDef {
+        let mut p = self.state.post.clone();
+        let nla_clip = self.synthesize_nla_clip_at(t, false);
+        let Some(clip) = nla_clip.as_ref().or_else(|| self.active_clip()) else {
+            return p;
+        };
+        if let Some(v) = clip.sample_target("post", "streaks", t) { p.glare_streaks = v[0].clamp(0.0, 3.0); }
+        if let Some(v) = clip.sample_target("post", "star", t) { p.glare_star = v[0].clamp(0.0, 3.0); }
+        if let Some(v) = clip.sample_target("post", "thresh", t) { p.glare_thresh = v[0].clamp(0.15, 4.0); }
+        if let Some(v) = clip.sample_target("post", "chroma", t) { p.chroma = v[0].clamp(0.0, 2.0); }
+        if let Some(v) = clip.sample_target("post", "radial_blur", t) { p.radial_blur = v[0].clamp(0.0, 1.0); }
+        if let Some(v) = clip.sample_target("post", "vignette", t) { p.vignette = v[0].clamp(0.0, 1.0); }
+        if let Some(v) = clip.sample_target("post", "sat", t) { p.saturation = v[0].clamp(0.0, 2.5); }
+        if let Some(v) = clip.sample_target("post", "contrast", t) { p.contrast = v[0].clamp(0.4, 2.5); }
+        if let Some(v) = clip.sample_target("post", "center", t) {
+            p.blur_center = [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0)];
+        }
+        p
+    }
+
+    /// Resolve an `EmitterDef` at time `t`, applying keyframed `rate`, `speed`, `size`, `turb`, and `intensity` tracks.
+    pub fn resolved_emitter_at(&self, em: &EmitterDef, t: f32) -> EmitterDef {
+        let mut out = em.clone();
+        let nla_clip = self.synthesize_nla_clip_at(t, false);
+        let Some(clip) = nla_clip.as_ref().or_else(|| self.active_clip()) else {
+            return out;
+        };
+        let em_pref = format!("emitter:{}", em.id);
+        let sample = |prop: &str| {
+            clip.sample_target(&em_pref, prop, t)
+                .or_else(|| clip.sample_target(&em.id, prop, t))
+        };
+        if let Some(v) = sample("rate") {
+            let mult = v[0].max(0.0);
+            out.count = ((em.count as f32) * mult).round().clamp(0.0, 2048.0) as u32;
+        }
+        if let Some(v) = sample("speed") { out.speed = v[0].max(0.0); }
+        if let Some(v) = sample("size") {
+            let s = v[0].max(0.001);
+            let ratio = if em.size_start > 1e-4 { em.size_end / em.size_start } else { 0.25 };
+            out.size_start = s;
+            out.size_end = (s * ratio).max(0.001);
+        }
+        if let Some(v) = sample("turb") { out.turbulence = v[0].clamp(0.0, 5.0); }
+        if let Some(v) = sample("intensity") { out.intensity = v[0].max(0.0); }
+        out
+    }
+
+    /// Return the active `impact_frame` event arg (`#hex`, `bw`, `invert`) at time `t`, if any.
+    pub fn active_impact_frame_at(&self, t: f32) -> Option<String> {
+        let clip = self.active_clip()?;
+        for ev in &clip.events {
+            if ev.name.eq_ignore_ascii_case("impact_frame") {
+                let mut parts = ev.arg.split(|c| c == ',' || c == ' ').filter(|s| !s.is_empty());
+                let first = parts.next().unwrap_or("#ffffff");
+                let dur = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.065).clamp(0.015, 0.5);
+                if t >= ev.time && t <= ev.time + dur {
+                    return Some(first.to_string());
+                }
+            }
+        }
+        None
+    }
+
     /// Resolve camera `(pos, target, fov, roll_deg)` at time `t`, including keyframed tracks,
     /// `camera.shake`, AND live `cam_shake` AnimClip events!
     pub fn resolved_camera_full_at(&self, t: f32) -> (Vec3, Vec3, f32, f32) {
         let nla_clip = self.synthesize_nla_clip_at(t, false);
         let clip = nla_clip.as_ref().or_else(|| self.active_clip());
-        let mut pos = clip.and_then(|c| c.sample_target("cam", "pos", t)).unwrap_or(self.state.camera.pos);
+        let mut pos = clip
+            .map(|c| c.sample_pos_with_base("cam", self.state.camera.pos, t))
+            .unwrap_or(self.state.camera.pos);
         let mut tgt = clip.and_then(|c| c.sample_target("cam", "target", t)).unwrap_or(self.state.camera.target);
         let fov = clip
             .and_then(|c| c.sample_target("cam", "fov", t))
@@ -555,19 +622,19 @@ impl SceneEngine {
                     })
                     .unwrap_or(false);
                 let pos = if has_post_pos {
-                    clip.and_then(|c| c.sample_target(&o.id, "pos", t))
+                    clip.map(|c| c.sample_pos_with_base(&o.id, sw.offset_pos, t))
                         .unwrap_or(sw.offset_pos)
                 } else {
                     sw.offset_pos
                 };
                 let rot_q = if has_post_rot {
-                    clip.and_then(|c| c.sample_target_quat(&o.id, "rot", t))
+                    clip.map(|c| c.sample_rot_quat_with_base(&o.id, sw.offset_rot, t))
                         .unwrap_or_else(|| euler_deg_to_quat(sw.offset_rot))
                 } else {
                     euler_deg_to_quat(sw.offset_rot)
                 };
                 let scl = clip
-                    .and_then(|c| c.sample_target(&o.id, "scale", t))
+                    .map(|c| c.sample_scale_with_base(&o.id, o.scale, t))
                     .unwrap_or(o.scale);
                 return pmat.mul(mat4_from_tqs(pos, rot_q, scl));
             }
@@ -616,10 +683,14 @@ impl SceneEngine {
             }
         }
         for o in chain.into_iter().rev() {
-            let mut pos = clip.and_then(|c| c.sample_target(&o.id, "pos", t)).unwrap_or(o.pos);
-            let scl = clip.and_then(|c| c.sample_target(&o.id, "scale", t)).unwrap_or(o.scale);
+            let mut pos = clip
+                .map(|c| c.sample_pos_with_base(&o.id, o.pos, t))
+                .unwrap_or(o.pos);
+            let scl = clip
+                .map(|c| c.sample_scale_with_base(&o.id, o.scale, t))
+                .unwrap_or(o.scale);
             let mut rot_q = clip
-                .and_then(|c| c.sample_target_quat(&o.id, "rot", t))
+                .map(|c| c.sample_rot_quat_with_base(&o.id, o.rot, t))
                 .unwrap_or_else(|| euler_deg_to_quat(o.rot));
             if let Some(ref a) = o.anim {
                 let at = t * a.speed;

@@ -316,8 +316,35 @@ fn sample_bilinear_rgb(buf: &[[f32; 3]], bw: usize, bh: usize, fx: f32, fy: f32)
     ]
 }
 
-// 3-Level Multi-Scale Pyramid HDR Bloom + subtle radial chromatic fringe on intense VFX peaks!
+/// Smooth soft-knee HDR pre-bloom compression preserving chromaticity while capping peak energy
+/// below `bloom_clamp` so overlapping white wings + emissive swords never blow out to solid `#FFFFFF`.
+#[inline]
+pub(crate) fn soft_knee_hdr_clamp(c: [f32; 3], bloom_clamp: f32) -> [f32; 3] {
+    let cap = bloom_clamp.clamp(0.2, 8.0);
+    let peak = c[0].max(c[1]).max(c[2]);
+    let knee = cap * 0.55;
+    if peak <= knee || peak <= 1e-5 {
+        return c;
+    }
+    let span = (cap - knee).max(0.05);
+    let excess = peak - knee;
+    let compressed = knee + (excess * span) / (excess + span);
+    let scale = compressed / peak;
+    [c[0] * scale, c[1] * scale, c[2] * scale]
+}
+
+// 3-Level Multi-Scale Pyramid HDR Bloom + soft-knee HDR protection (anti-whiteout!)
 pub(super) fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w: usize, h: usize) {
+    apply_emissive_bloom_clamped(hdr, em_buf, w, h, 1.65);
+}
+
+pub(super) fn apply_emissive_bloom_clamped(
+    hdr: &mut [[f32; 3]],
+    em_buf: &[[f32; 3]],
+    w: usize,
+    h: usize,
+    bloom_clamp: f32,
+) {
     if !em_buf.iter().any(|p| p[0] > 0.002 || p[1] > 0.002 || p[2] > 0.002) {
         return;
     }
@@ -327,12 +354,16 @@ pub(super) fn apply_emissive_bloom(hdr: &mut [[f32; 3]], em_buf: &[[f32; 3]], w:
     let (w4, h4) = ((w / 16).max(6), (h / 16).max(6));
 
     let mut mip1 = downsample_rgb(em_buf, w, h, w1, h1);
+    // Apply soft-knee HDR pre-bloom clamp before pyramid blur so intense overlapping emissives keep clean silhouette edges
+    for p in &mut mip1 {
+        *p = soft_knee_hdr_clamp(*p, bloom_clamp);
+    }
     let mut mip2 = downsample_rgb(&mip1, w1, h1, w2, h2);
     // Soft bloom threshold knee on wide halo mips (keeps razor-sharp core edges without milky fog!)
     for p in &mut mip2 {
         let m = p[0].max(p[1]).max(p[2]);
         if m > 1e-4 {
-            let k = ((m - 0.14).max(0.0) / m).clamp(0.0, 1.0);
+            let k = ((m - 0.16).max(0.0) / m).clamp(0.0, 1.0);
             p[0] *= k; p[1] *= k; p[2] *= k;
         }
     }

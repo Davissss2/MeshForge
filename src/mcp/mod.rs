@@ -176,6 +176,33 @@ fn call_tool_inner(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str
             let rep = engine.lint_dsl_json(&full_dsl);
             tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
         }
+        "scene_check" => {
+            let has_input = args.get("dsl").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false)
+                || args.get("file").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false);
+            let mut target_engine = if has_input {
+                let full_dsl = match load_dsl_from_args(args) {
+                    Ok(s) => s,
+                    Err(e) => return tool_err(e),
+                };
+                let mut dry = engine.snapshot_for_read();
+                let rep = dry.exec(&full_dsl);
+                (dry, rep.errors)
+            } else {
+                (engine.snapshot_for_read(), Vec::new())
+            };
+            let t = args.get("time").and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(target_engine.0.state.timeline.time).max(0.0);
+            target_engine.0.state.timeline.time = t;
+            let mut q_args = Vec::new();
+            if let Some(ar) = args.get("aspect").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                q_args.push(format!("aspect={}", ar));
+            }
+            let mut out = target_engine.0.query_audit_json(&q_args, t);
+            out["dsl_errors"] = json!(target_engine.1);
+            if !target_engine.1.is_empty() {
+                out["ok"] = json!(false);
+            }
+            tool_ok(serde_json::to_string_pretty(&out).unwrap_or_default())
+        }
         "scene_exec" => {
             let full_dsl = match load_dsl_from_args(args) {
                 Ok(s) => s,
@@ -253,6 +280,18 @@ fn call_tool_inner(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str
                     }
                 }
             }
+        }
+        "scene_qa_pack" => {
+            let opts = crate::cli_qa::QaPackOptions {
+                out_dir: args.get("out_dir").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                res: args.get("res").and_then(|v| v.as_u64()).unwrap_or(512) as u32,
+                include_sheet: args.get("sheet").and_then(|v| v.as_bool()).unwrap_or(false),
+                include_skeleton: args.get("skeleton").and_then(|v| v.as_bool()).unwrap_or(true),
+                time: args.get("time").and_then(|v| v.as_f64()).map(|t| t as f32),
+                ..Default::default()
+            };
+            let pack = crate::cli_qa::build_scene_qa_pack(engine, &opts);
+            tool_ok(serde_json::to_string_pretty(&pack).unwrap_or_default())
         }
         "spatial_query" => {
             let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("stats");

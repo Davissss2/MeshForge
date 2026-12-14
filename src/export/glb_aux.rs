@@ -108,7 +108,46 @@ pub(super) fn build_glb_materials(
     extensions_used: &mut BTreeSet<&'static str>,
 ) -> HashMap<String, usize> {
     let mut mat_index_map: HashMap<String, usize> = HashMap::new();
+    let mut img_dedup: HashMap<(usize, u64), usize> = HashMap::new();
+    let mut tex_dedup: HashMap<(usize, bool), usize> = HashMap::new();
     let cur_t = engine.state.timeline.time;
+
+    let mut embed_tex_dedup = |png: &[u8],
+                               nearest: bool,
+                               bin: &mut Vec<u8>,
+                               buffer_views: &mut Vec<Value>,
+                               images_json: &mut Vec<Value>,
+                               textures_json: &mut Vec<Value>|
+     -> usize {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        png.hash(&mut h);
+        let key = (png.len(), h.finish());
+        let img_idx = if let Some(&existing) = img_dedup.get(&key) {
+            existing
+        } else {
+            pad4(bin, 0);
+            let bv = buffer_views.len();
+            let off = bin.len();
+            bin.extend_from_slice(png);
+            buffer_views.push(json!({ "buffer": 0, "byteOffset": off, "byteLength": png.len() }));
+            let id = images_json.len();
+            images_json.push(json!({ "bufferView": bv, "mimeType": "image/png" }));
+            img_dedup.insert(key, id);
+            id
+        };
+        if let Some(&tidx) = tex_dedup.get(&(img_idx, nearest)) {
+            return tidx;
+        }
+        let tidx = textures_json.len();
+        let mut tex_obj = json!({ "source": img_idx });
+        if nearest {
+            tex_obj["sampler"] = json!(0);
+        }
+        textures_json.push(tex_obj);
+        tex_dedup.insert((img_idx, nearest), tidx);
+        tidx
+    };
 
     let mut used_mats: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for o in engine.state.objects.iter().filter(|o| o.visible && !o.is_ref && !o.is_local_helper()) {
@@ -189,15 +228,7 @@ pub(super) fn build_glb_materials(
             if let Some(ref vid) = mat.vfx {
                 if let Some(stack) = engine.state.vfx_stacks.get(vid) {
                     let png_vfx = render_vfx_preview_png(stack, cur_t, 256);
-                    pad4(bin, 0);
-                    let bv_v = buffer_views.len();
-                    let off_v = bin.len();
-                    bin.extend_from_slice(&png_vfx);
-                    buffer_views.push(json!({ "buffer": 0, "byteOffset": off_v, "byteLength": png_vfx.len() }));
-                    let img_v = images_json.len();
-                    images_json.push(json!({ "bufferView": bv_v, "mimeType": "image/png" }));
-                    let tex_v = textures_json.len();
-                    textures_json.push(json!({ "source": img_v }));
+                    let tex_v = embed_tex_dedup(&png_vfx, false, bin, buffer_views, images_json, textures_json);
                     pbr["baseColorFactor"] = json!([1.0, 1.0, 1.0, 1.0]);
                     pbr["baseColorTexture"] = make_tex_info(tex_v, None);
                     mat_obj["emissiveFactor"] = json!([1.0, 1.0, 1.0]);
@@ -217,19 +248,7 @@ pub(super) fn build_glb_materials(
                 } else {
                     get_cached_texture_png(recipe, "albedo")
                 };
-                pad4(bin, 0);
-                let bv_a = buffer_views.len();
-                let off_a = bin.len();
-                bin.extend_from_slice(&png_albedo);
-                buffer_views.push(json!({ "buffer": 0, "byteOffset": off_a, "byteLength": png_albedo.len() }));
-                let img_a = images_json.len();
-                images_json.push(json!({ "bufferView": bv_a, "mimeType": "image/png" }));
-                let tex_a = textures_json.len();
-                let mut tex_obj = json!({ "source": img_a });
-                if recipe.nearest {
-                    tex_obj["sampler"] = json!(0);
-                }
-                textures_json.push(tex_obj);
+                let tex_a = embed_tex_dedup(&png_albedo, recipe.nearest, bin, buffer_views, images_json, textures_json);
                 pbr["baseColorFactor"] = json!([1.0, 1.0, 1.0, mat.opacity]);
                 pbr["baseColorTexture"] = make_tex_info(tex_a, None);
 
@@ -239,46 +258,38 @@ pub(super) fn build_glb_materials(
                     } else {
                         get_cached_texture_png(recipe, "emissive")
                     };
-                    pad4(bin, 0);
-                    let bv_e = buffer_views.len();
-                    let off_e = bin.len();
-                    bin.extend_from_slice(&png_e);
-                    buffer_views.push(json!({ "buffer": 0, "byteOffset": off_e, "byteLength": png_e.len() }));
-                    let img_e = images_json.len();
-                    images_json.push(json!({ "bufferView": bv_e, "mimeType": "image/png" }));
-                    let tex_e = textures_json.len();
-                    let mut em_tex_obj = json!({ "source": img_e });
-                    if recipe.nearest { em_tex_obj["sampler"] = json!(0); }
-                    textures_json.push(em_tex_obj);
+                    let tex_e = embed_tex_dedup(&png_e, recipe.nearest, bin, buffer_views, images_json, textures_json);
                     mat_obj["emissiveFactor"] = json!([1.0, 1.0, 1.0]);
                     mat_obj["emissiveTexture"] = make_tex_info(tex_e, None);
                 }
 
-                // Embed glTF metallicRoughnessTexture (G=Roughness, B=Metallic) so PBR roughness maps survive export!
+                // Embed glTF metallicRoughnessTexture (G=Roughness, B=Metallic) only when roughness varies, deduplicated!
                 {
                     let n_px = (maps.width * maps.height) as usize;
-                    let m_u8 = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    let mut mr_rgba = vec![255u8; n_px * 4];
-                    for pi in 0..n_px {
-                        let rv = maps.roughness_u8(pi);
-                        mr_rgba[pi * 4] = 255;     // R = AO
-                        mr_rgba[pi * 4 + 1] = rv;  // G = Roughness
-                        mr_rgba[pi * 4 + 2] = m_u8;// B = Metallic
-                        mr_rgba[pi * 4 + 3] = 255;
+                    let r0 = if n_px > 0 { maps.roughness_u8(0) } else { 180 };
+                    let mut varies = false;
+                    for pi in 1..n_px {
+                        if (maps.roughness_u8(pi) as i32 - r0 as i32).abs() > 2 {
+                            varies = true;
+                            break;
+                        }
                     }
-                    let png_mr = crate::textures::encode_png(maps.width, maps.height, &mr_rgba);
-                    pad4(bin, 0);
-                    let bv_mr = buffer_views.len();
-                    let off_mr = bin.len();
-                    bin.extend_from_slice(&png_mr);
-                    buffer_views.push(json!({ "buffer": 0, "byteOffset": off_mr, "byteLength": png_mr.len() }));
-                    let img_mr = images_json.len();
-                    images_json.push(json!({ "bufferView": bv_mr, "mimeType": "image/png" }));
-                    let tex_mr = textures_json.len();
-                    textures_json.push(json!({ "source": img_mr }));
-                    pbr["metallicFactor"] = json!(1.0);
-                    pbr["roughnessFactor"] = json!(1.0);
-                    pbr["metallicRoughnessTexture"] = make_tex_info(tex_mr, None);
+                    if varies {
+                        let m_u8 = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        let mut mr_rgba = vec![255u8; n_px * 4];
+                        for pi in 0..n_px {
+                            let rv = maps.roughness_u8(pi);
+                            mr_rgba[pi * 4] = 255;     // R = AO
+                            mr_rgba[pi * 4 + 1] = rv;  // G = Roughness
+                            mr_rgba[pi * 4 + 2] = m_u8;// B = Metallic
+                            mr_rgba[pi * 4 + 3] = 255;
+                        }
+                        let png_mr = crate::textures::encode_png(maps.width, maps.height, &mr_rgba);
+                        let tex_mr = embed_tex_dedup(&png_mr, false, bin, buffer_views, images_json, textures_json);
+                        pbr["metallicFactor"] = json!(1.0);
+                        pbr["roughnessFactor"] = json!(1.0);
+                        pbr["metallicRoughnessTexture"] = make_tex_info(tex_mr, None);
+                    }
                 }
 
                 if recipe.bump > 0.01 {
@@ -287,15 +298,7 @@ pub(super) fn build_glb_materials(
                     } else {
                         get_cached_texture_png(recipe, "normal")
                     };
-                    pad4(bin, 0);
-                    let bv_n = buffer_views.len();
-                    let off_n = bin.len();
-                    bin.extend_from_slice(&png_n);
-                    buffer_views.push(json!({ "buffer": 0, "byteOffset": off_n, "byteLength": png_n.len() }));
-                    let img_n = images_json.len();
-                    images_json.push(json!({ "bufferView": bv_n, "mimeType": "image/png" }));
-                    let tex_n = textures_json.len();
-                    textures_json.push(json!({ "source": img_n }));
+                    let tex_n = embed_tex_dedup(&png_n, false, bin, buffer_views, images_json, textures_json);
                     mat_obj["normalTexture"] = make_tex_info(tex_n, Some(recipe.bump.min(2.0)));
                 }
             }

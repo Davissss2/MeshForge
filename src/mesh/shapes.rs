@@ -32,29 +32,228 @@ pub(super) fn resample_catmull(pts: &[Vec3], steps_per_seg: usize, closed: bool)
     out
 }
 
+/// Machined flat 45-degree chamfered box (1-segment bevel, zero marshmallow bloat on thin plates).
+pub(super) fn make_chamfered_box(w: f32, h: f32, d: f32, bevel: f32) -> Mesh {
+    let w = w.abs().max(0.0005);
+    let h = h.abs().max(0.0005);
+    let d = d.abs().max(0.0005);
+    let max_r = w.min(h).min(d) * 0.25;
+    let r = bevel.clamp(0.0, max_r);
+    if r <= 1e-6 {
+        return make_box(w, h, d, 1);
+    }
+    let (hx, hy, hz) = (w * 0.5, h * 0.5, d * 0.5);
+    let (ix, iy, iz) = ((hx - r).max(0.0), (hy - r).max(0.0), (hz - r).max(0.0));
+    let mut m = Mesh::new();
+
+    let push_oquad = |m: &mut Mesh, a: Vec3, b: Vec3, c: Vec3, d: Vec3, n: Vec3| {
+        let n = n.norm();
+        let ia = m.push_vert(a, n, Vec2::new(0.0, 0.0));
+        let ib = m.push_vert(b, n, Vec2::new(1.0, 0.0));
+        let ic = m.push_vert(c, n, Vec2::new(1.0, 1.0));
+        let id = m.push_vert(d, n, Vec2::new(0.0, 1.0));
+        if (b - a).cross(c - a).dot(n) >= 0.0 {
+            m.push_quad(ia, ib, ic, id);
+        } else {
+            m.push_quad(ia, id, ic, ib);
+        }
+    };
+    let push_otri = |m: &mut Mesh, a: Vec3, b: Vec3, c: Vec3, n: Vec3| {
+        let n = n.norm();
+        let ia = m.push_vert(a, n, Vec2::new(0.0, 0.0));
+        let ib = m.push_vert(b, n, Vec2::new(1.0, 0.0));
+        let ic = m.push_vert(c, n, Vec2::new(0.5, 1.0));
+        if (b - a).cross(c - a).dot(n) >= 0.0 {
+            m.push_tri(ia, ib, ic);
+        } else {
+            m.push_tri(ia, ic, ib);
+        }
+    };
+
+    // 6 crisp flat faces
+    for &sx in &[-1.0f32, 1.0] {
+        push_oquad(
+            &mut m,
+            Vec3::new(sx * hx, -iy, -iz),
+            Vec3::new(sx * hx, -iy, iz),
+            Vec3::new(sx * hx, iy, iz),
+            Vec3::new(sx * hx, iy, -iz),
+            Vec3::new(sx, 0.0, 0.0),
+        );
+    }
+    for &sy in &[-1.0f32, 1.0] {
+        push_oquad(
+            &mut m,
+            Vec3::new(-ix, sy * hy, -iz),
+            Vec3::new(ix, sy * hy, -iz),
+            Vec3::new(ix, sy * hy, iz),
+            Vec3::new(-ix, sy * hy, iz),
+            Vec3::new(0.0, sy, 0.0),
+        );
+    }
+    for &sz in &[-1.0f32, 1.0] {
+        push_oquad(
+            &mut m,
+            Vec3::new(-ix, -iy, sz * hz),
+            Vec3::new(ix, -iy, sz * hz),
+            Vec3::new(ix, iy, sz * hz),
+            Vec3::new(-ix, iy, sz * hz),
+            Vec3::new(0.0, 0.0, sz),
+        );
+    }
+
+    // 12 machined 45-degree edge bevel quads
+    for &sy in &[-1.0f32, 1.0] {
+        for &sz in &[-1.0f32, 1.0] {
+            push_oquad(
+                &mut m,
+                Vec3::new(-ix, sy * hy, sz * iz),
+                Vec3::new(ix, sy * hy, sz * iz),
+                Vec3::new(ix, sy * iy, sz * hz),
+                Vec3::new(-ix, sy * iy, sz * hz),
+                Vec3::new(0.0, sy, sz),
+            );
+        }
+    }
+    for &sx in &[-1.0f32, 1.0] {
+        for &sz in &[-1.0f32, 1.0] {
+            push_oquad(
+                &mut m,
+                Vec3::new(sx * hx, -iy, sz * iz),
+                Vec3::new(sx * hx, iy, sz * iz),
+                Vec3::new(sx * ix, iy, sz * hz),
+                Vec3::new(sx * ix, -iy, sz * hz),
+                Vec3::new(sx, 0.0, sz),
+            );
+        }
+    }
+    for &sx in &[-1.0f32, 1.0] {
+        for &sy in &[-1.0f32, 1.0] {
+            push_oquad(
+                &mut m,
+                Vec3::new(sx * hx, sy * iy, -iz),
+                Vec3::new(sx * hx, sy * iy, iz),
+                Vec3::new(sx * ix, sy * hy, iz),
+                Vec3::new(sx * ix, sy * hy, -iz),
+                Vec3::new(sx, sy, 0.0),
+            );
+        }
+    }
+
+    // 8 corner bevel triangles
+    for &sx in &[-1.0f32, 1.0] {
+        for &sy in &[-1.0f32, 1.0] {
+            for &sz in &[-1.0f32, 1.0] {
+                push_otri(
+                    &mut m,
+                    Vec3::new(sx * hx, sy * iy, sz * iz),
+                    Vec3::new(sx * ix, sy * hy, sz * iz),
+                    Vec3::new(sx * ix, sy * iy, sz * hz),
+                    Vec3::new(sx, sy, sz),
+                );
+            }
+        }
+    }
+
+    m.weld(1e-6);
+    super::ensure_outward_winding(&mut m);
+    super::smart_uv_unwrap(&mut m, 66.0, 0.008);
+    m
+}
+
 pub(super) fn make_rounded_box(w: f32, h: f32, d: f32, bevel: f32, seg: u32) -> Mesh {
-    let w = w.abs().max(0.012);
-    let h = h.abs().max(0.012);
-    let d = d.abs().max(0.012);
-    let max_r = (w.min(h).min(d) * 0.45).max(0.005);
-    let r = bevel.clamp(0.005, max_r);
-    let s = seg.clamp(2, 6);
-    let mut m = make_box(w, h, d, s * 2);
-    let ix = (w * 0.5 - r).max(0.0);
-    let iy = (h * 0.5 - r).max(0.0);
-    let iz = (d * 0.5 - r).max(0.0);
-    for i in 0..m.positions.len() {
-        let p = Vec3::from_arr(m.positions[i]);
+    let w = w.abs().max(0.0005);
+    let h = h.abs().max(0.0005);
+    let d = d.abs().max(0.0005);
+    let max_r = w.min(h).min(d) * 0.25;
+    let r = bevel.clamp(0.0, max_r);
+    if r <= 1e-6 {
+        return make_box(w, h, d, 1);
+    }
+    if seg <= 1 {
+        return make_chamfered_box(w, h, d, r);
+    }
+    let s = seg.clamp(2, 6) as usize;
+    let (hx, hy, hz) = (w * 0.5, h * 0.5, d * 0.5);
+    let (ix, iy, iz) = ((hx - r).max(0.0), (hy - r).max(0.0), (hz - r).max(0.0));
+
+    // 3-zone axis samples keep large flat faces razor-flat even on ultra-thin plates (no marshmallow bloat!)
+    let axis_stops = |half: f32, inner: f32| -> Vec<f32> {
+        let mut v = Vec::with_capacity(2 * s + 2);
+        for k in 0..=s {
+            let f = k as f32 / s as f32;
+            v.push(-half + (half - inner) * f);
+        }
+        for k in 0..=s {
+            let f = k as f32 / s as f32;
+            v.push(inner + (half - inner) * f);
+        }
+        v
+    };
+    let xs = axis_stops(hx, ix);
+    let ys = axis_stops(hy, iy);
+    let zs = axis_stops(hz, iz);
+
+    let project = |p: Vec3| -> (Vec3, Vec3) {
         let clamped = Vec3::new(p.x.clamp(-ix, ix), p.y.clamp(-iy, iy), p.z.clamp(-iz, iz));
         let diff = p - clamped;
         let len = diff.len();
-        if len > 1e-6 {
+        if len > 1e-7 {
             let n = diff / len;
-            m.positions[i] = (clamped + n * r).to_arr();
-            m.normals[i] = n.to_arr();
+            (clamped + n * r, n)
+        } else {
+            (p, Vec3::new(0.0, 1.0, 0.0))
         }
-    }
-    m.weld(1e-4);
+    };
+
+    let mut m = Mesh::new();
+    let nu = xs.len();
+    let nv = ys.len();
+    let nw = zs.len();
+
+    let mut add_grid = |u_len: usize, v_len: usize, make_p: &dyn Fn(usize, usize) -> Vec3, face_n: Vec3| {
+        let base = m.positions.len() as u32;
+        for iv in 0..v_len {
+            for iu in 0..u_len {
+                let raw = make_p(iu, iv);
+                let (pp, pn) = project(raw);
+                let n = if (raw - Vec3::new(raw.x.clamp(-ix, ix), raw.y.clamp(-iy, iy), raw.z.clamp(-iz, iz))).len_sq() > 1e-12 {
+                    pn
+                } else {
+                    face_n
+                };
+                let uv = Vec2::new(iu as f32 / (u_len - 1) as f32, iv as f32 / (v_len - 1) as f32);
+                m.push_vert(pp, n, uv);
+            }
+        }
+        let stride = u_len as u32;
+        for iv in 0..(v_len - 1) as u32 {
+            for iu in 0..(u_len - 1) as u32 {
+                let a = base + iv * stride + iu;
+                let b = a + 1;
+                let c = a + stride + 1;
+                let d = a + stride;
+                let pa = Vec3::from_arr(m.positions[a as usize]);
+                let pb = Vec3::from_arr(m.positions[b as usize]);
+                let pc = Vec3::from_arr(m.positions[c as usize]);
+                let pd = Vec3::from_arr(m.positions[d as usize]);
+                if (pb - pa).cross(pc - pa).dot(face_n) + (pc - pa).cross(pd - pa).dot(face_n) >= 0.0 {
+                    m.push_quad(a, b, c, d);
+                } else {
+                    m.push_quad(a, d, c, b);
+                }
+            }
+        }
+    };
+
+    add_grid(nu, nv, &|iu, iv| Vec3::new(xs[iu], ys[iv], hz), Vec3::new(0.0, 0.0, 1.0));
+    add_grid(nu, nv, &|iu, iv| Vec3::new(xs[iu], ys[iv], -hz), Vec3::new(0.0, 0.0, -1.0));
+    add_grid(nw, nv, &|iw, iv| Vec3::new(hx, ys[iv], zs[iw]), Vec3::new(1.0, 0.0, 0.0));
+    add_grid(nw, nv, &|iw, iv| Vec3::new(-hx, ys[iv], zs[iw]), Vec3::new(-1.0, 0.0, 0.0));
+    add_grid(nu, nw, &|iu, iw| Vec3::new(xs[iu], hy, zs[iw]), Vec3::new(0.0, 1.0, 0.0));
+    add_grid(nu, nw, &|iu, iw| Vec3::new(xs[iu], -hy, zs[iw]), Vec3::new(0.0, -1.0, 0.0));
+
+    m.weld(1e-6);
     super::ensure_outward_winding(&mut m);
     super::smart_uv_unwrap(&mut m, 66.0, 0.008);
     m
@@ -351,7 +550,7 @@ pub(super) fn make_tube_from_points(pts: &[Vec3], radius: f32, rseg: u32, closed
 pub(super) fn make_tapered_spline(spec: &str, rseg: u32) -> Mesh {
     let mut raw_p: Vec<Vec3> = Vec::new();
     let mut raw_r: Vec<f32> = Vec::new();
-    for tok in spec.split('|').filter(|s| !s.trim().is_empty()) {
+    for tok in spec.split(|c| c == '|' || c == ';').filter(|s| !s.trim().is_empty()) {
         let vals: Vec<f32> = tok.trim().split(',').filter_map(|v| v.trim().parse::<f32>().ok()).collect();
         if vals.len() >= 3 {
             raw_p.push(Vec3::new(vals[0], vals[1], vals[2]));

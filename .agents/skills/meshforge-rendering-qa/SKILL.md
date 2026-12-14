@@ -29,21 +29,26 @@ description: >-
 ### 3. Optional Human-Only WebGL2 Viewport (`--features web-ui`)
 - Compiled ONLY when `--features web-ui` is enabled; **NEVER** launch or use it in headless AI workflows.
 
-## Mandatory Visual QA & 1:1 Reference Image Recreation Loop
-**STRICT HEADLESS-ONLY**: NEVER launch `meshforge ui`, NEVER bind any HTTP port, and NEVER preview in a web browser. Render all QA PNGs and filmstrips exclusively via headless CLI (`meshforge exec`, `meshforge render`, `meshforge filmstrip --dsl "..."`).
+## Mandatory Visual QA & AAA Perfection Gate (`>= 9/10`)
+> Global Headless-Only & Zero-Laziness policies live in `.agents/rules/meshforge-core.md`. Always run `meshforge check -i scene.mforge` (`<5 ms` numeric preflight) or `meshforge qa-pack -i scene.mforge -o qa/ --sheet` (fused 1-turn numeric + render framing QA JSON + diagnostic PNGs) BEFORE burning vision tokens. `--qa-json` reports `fill_pct`, `border_clip_sides`, `center_offset`, `whiteout_pct`, `dark_clip_pct`, `mean_luma`, `luma_std`, and `sat_mean`. Available diagnostic AOVs: `--aov wire|normal|depth|uv|albedo|rough|clay|winding|overdraw|id|skeleton|weights[:bone]`.
 
-Never trust headless stdout alone when changing shaders, presets, VFX, or CSG — and run numeric spatial checks (`meshforge query contacts|clearance|bones`) FIRST before burning vision tokens. Available diagnostic AOVs include `--aov wire|normal|depth|uv|albedo|rough|clay|winding|overdraw|id|skeleton` (`id` = Cryptomatte per-object segmentation mask; `skeleton` = X-ray bones + IK targets + COM plumb-line over clay). Whenever the user gives a **reference image** to recreate:
-1. **Audit Bottlenecks First (Generality Test)**: Identify every visual element in the reference that MeshForge cannot yet achieve cleanly in few tokens. Separate **universal primitives** (physical optics, parametric sky channels, composable texture graph nodes, unified scatter/groom) from **scene-specific styling** (colors, proportions, composition).
-2. **Build Universal Parametric Tools in Rust (Layer 1) + Optional Presets (Layer 2)**: Never hardcode single-theme skies, textures, or modifiers in Rust. Implement compact parametric Layer-1 capabilities so the AI can compose this reference *and* any new variation directly from DSL (`env ... zenith= horizon= stars= nebula= clouds= moon=`, `tex=graph:...`, `mod ... coat:...`).
-3. **Render Headless Matching Aspect Ratio**: Render high-res PNG (`--res 720` or `768`) or temporal `--filmstrip` via headless `meshforge.exe`.
-4. **Side-by-Side Visual QA vs Reference**: Delegate visual comparison of BOTH the reference image and rendered PNG to a read-only `research` subagent (preserving prompt cache in heavy sessions) returning terse factual diffs.
-5. **Iterate Until 1:1 AAA Match (DO NOT STOP EARLY)**: Fix every silhouette, pose, proportion, hair/prop, VFX density, rim light, bloom saturation, and camera angle discrepancy. Repeat build -> render -> side-by-side QA until the render achieves professional AAA parity with the original photo.
-6. Check this 8-point visual checklist:
-   - **Reference Fidelity**: Exact camera angle (low-angle/3Q), pose, silhouette, palette, lighting contrast, and VFX composition match the reference image.
-   - **Framing**: Full subject + key VFX/pedestal fits cleanly without awkward unintended clipping.
-   - **Bloom & Saturation**: Only true emissives glow; chroma-preserving HDR bloom keeps tight white cores + deep saturated colored halos (zero whiteout soup or specular fireflies).
-   - **Roughness / Specular**: Foliage, bark, dirt, fabric, and stone look matte/velvety; metals/clearcoat show crisp highlights.
-   - **Backdrop / Void**: Seamless studio cyclorama OR pure pitch-dark `env void` / `env void_purple` with zero unwanted studio floor.
-   - **CSG / Caps / Voxels**: Zero stray floating shards, blocked bores, internal Z-fighting, or hard polygon VFX cutoffs.
-   - **Attachments**: Limbs, hands, fingers, hair tufts, weapons, and VFX origins visibly connect cleanly.
-   - **Token Ratio**: Confirm `dsl~Ntok` stays 95-99.9% below raw `.obj` thanks to reusable 1-line Rust tools.
+### Fast Multi-Pass Refinement Loop (1 Build, Minimal Vision Tokens)
+1. **Audit Bottlenecks First**: Run `meshforge check -i scene.mforge --strict` to catch syntax, framing clipping, floating parts, and rig/VFX issues numerically before rendering.
+2. **Domain-Required Diagnostic Renders (1 Command via `--shots`)**:
+   - **3D Models / Props / Characters**: Define `cam_def` (e.g., `hero`, `back`, `closeup`) or run `meshforge render -i scene.mforge --shots hero,back,closeup,top --contact qa.png` (1 build, 1 contact image!).
+   - **Environments / Worlds**: Define `cam_def` landmarks (`establishing`, `top`, `landmark_*`) and render in 1 pass via `--shots all --contact qa.png` or `-o renders/`.
+   - **Rigs & Animations**: `--shots hero,skeleton --contact rig_qa.png` + 6–8 frame `--filmstrip` covering anticipation, peak action, impact/hitstop, and follow-through.
+   - **Sakuga / Game VFX**: `meshforge check` + multi-frame `--filmstrip` showing buildup, animated `post`/emitter climax + `impact_frame bw|invert`, and clean dissipation.
+3. **Adversarial Visual Critique (Reject Mediocrity)**: Delegate visual inspection (and side-by-side reference diff when a reference exists) to a read-only `research` critic subagent with explicit instruction: **rate 1–10 on silhouette, craft detail, materials/lighting, motion/VFX impact, and composition; REJECT anything `< 9/10` or with ANY clipping, floating, flat plastic shading, stiff pose, or cropped framing**.
+4. **Iterate Relentlessly Until `PASS >= 9/10 — ZERO DEFECTS`**: Fix EVERY reported issue (both major and minor — never dismiss defects as "acceptable" or "optional polish"), re-render, and re-critique until the critic signs off clean!
+5. **10-Point AAA Perfection Checklist**:
+   - **Silhouette & Proportion**: Unmistakable iconic read at thumbnail AND close-up; layered primary/secondary/tertiary craft (zero bare primitive soup).
+   - **Reference / Lore Fidelity**: Exact camera angle, pose, architectural landmarks, palette, and lighting mood.
+   - **Framing & Composition**: Clean sky/ground headroom; zero accidental clipping of crests, weapons, spires, or VFX trails.
+   - **Bloom & VFX Readability**: Only true emissives glow; crisp hot cores + deep saturated colored rims/ink outlines + layered arcs/sparks/cracks (zero milky haze or specular fireflies).
+   - **PBR Material Contrast**: Matte organic stone/wood/foliage/fabric (`r >= 0.82`) contrasting crisp metals/clearcoat/glass/water; subtle `edge`/`cavity` wear.
+   - **Rig & Animation Craft (When Animated)**: Clear anticipation, strong line-of-action, curved arcs, weight shift/COM balance, secondary cape/hair overlap (`spring_bone`/`sim_cloth`), impact hitstop, zero foot-skate or double-offset attachments.
+   - **Lighting, Shadows & Atmosphere**: Crisp directional key shadows + cool/warm rim separation + properly scaled `fog` (zero foreground washout).
+   - **Watertightness & Clean Contacts**: Zero stray floating shards, clipped walls/roofs, blocked bores, Z-fighting, or disconnected stairs/bridges.
+   - **Botanical & Environmental Depth**: Grounded wide-base terrain/mountains, visible water tint/reflections, rich blossom/pine foliage cards (no flat sticker quads).
+   - **Token Ratio & Reuse**: Clean modular `.mforge` (`include` + `param` + `--var`), zero monoliths.

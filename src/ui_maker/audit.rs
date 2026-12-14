@@ -352,6 +352,33 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
     let micro_text_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("micro_text"));
     let flat_label_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("flat_label"));
 
+    // 8. Anti-slop visual hierarchy warnings (spacing rhythm & consistent corner radii)
+    let mut design_warnings: Vec<Value> = Vec::new();
+    let mut panel_radii: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    for l in &spec.layers {
+        if !l.visible { continue; }
+        if l.kind == "panel" && l.radius_px > 0 && !is_backdrop_layer(l, cwi, chi) {
+            panel_radii.insert(l.radius_px);
+        }
+        if !l.layout_kind.is_empty() && l.layout_gap < 4 {
+            let child_cnt = spec.layers.iter().filter(|c| c.visible && c.parent_id.as_deref() == Some(l.id.as_str())).count();
+            if child_cnt >= 3 {
+                design_warnings.push(json!({
+                    "kind": "cramped_container",
+                    "id": l.id,
+                    "detail": format!("Container '{}' has {} children with gap={}px (<4px)", l.id, child_cnt, l.layout_gap)
+                }));
+            }
+        }
+    }
+    if panel_radii.len() > 4 {
+        design_warnings.push(json!({
+            "kind": "inconsistent_radii",
+            "count": panel_radii.len(),
+            "detail": format!("{} distinct panel corner radii detected; standardize to 2-3 radius tokens", panel_radii.len())
+        }));
+    }
+
     json!({
         "ok": issues.is_empty(),
         "canvas": [cw, ch],
@@ -360,6 +387,7 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
         "layer_count": spec.layers.len(),
         "card_count": spec.cards.len(),
         "issue_count": issues.len(),
+        "design_warnings": design_warnings,
         "roblox_audit": {
             "offset_zero_ok": offset_zero_ok,
             "anchor_center_ok": anchor_center_ok,

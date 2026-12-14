@@ -283,6 +283,74 @@ impl SceneEngine {
         Ok(())
     }
 
+    // Time-windowed foot pinning: `pin_foot <rigId> <bone> t=t0..t1 [y=0.0] [blend=0.04]`
+    pub(super) fn cmd_pin_foot(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args.first().ok_or("usage: pin_foot <rigId> <bone> t=t0..t1 [y=0.0] [blend=0.04]")?.clone();
+        let raw_bone = args.get(1).ok_or("missing foot bone name")?;
+        let rig = self.state.rigs.get(&rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
+        let bone_names: Vec<String> = rig.bones.iter().map(|b| b.name.clone()).collect();
+        let resolved = crate::anim::resolve_semantic_bone(raw_bone, &bone_names)
+            .or_else(|| rig.canonical_bone_name(raw_bone).map(|s| s.to_string()))
+            .ok_or_else(|| format!("bone '{}' not found on rig '{}'", raw_bone, rig_id))?;
+        let mut t0 = 0.0f32;
+        let mut t1 = self.state.timeline.duration.max(0.2);
+        let mut floor_y = rig.origin[1];
+        let mut blend = 0.04f32;
+        for tok in args.get(2..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "t" | "time" | "span" => {
+                        if let Some((a, b)) = v.split_once("..") {
+                            if let Ok(av) = a.parse::<f32>() { t0 = av.max(0.0); }
+                            if let Ok(bv) = b.parse::<f32>() { t1 = bv.max(t0); }
+                        }
+                    }
+                    "t0" | "start" => if let Ok(av) = v.parse::<f32>() { t0 = av.max(0.0); },
+                    "t1" | "end" => if let Ok(bv) = v.parse::<f32>() { t1 = bv.max(0.0); },
+                    "y" | "floor" => if let Ok(yv) = v.parse::<f32>() { floor_y = yv; },
+                    "blend" | "fade" => if let Ok(bv) = v.parse::<f32>() { blend = bv.clamp(0.0, 0.25); },
+                    _ => {}
+                }
+            }
+        }
+        if t1 < t0 { std::mem::swap(&mut t0, &mut t1); }
+        let cid = format!("pin_{}_{}", resolved, (t0 * 100.0).round() as i32);
+        let ik = IkConstraint {
+            id: cid.clone(),
+            end_bone: resolved,
+            target: [0.0; 3],
+            pole: None,
+            foot_lock_y: Some(floor_y),
+            weight: 0.0,
+            chain_len: 2,
+            pin_xz: true,
+            target_ref: None,
+            target_offset: [0.0; 3],
+        };
+        if let Some(rig_mut) = self.state.rigs.get_mut(&rig_id) {
+            if let Some(ex) = rig_mut.ik_chains.iter_mut().find(|c| c.id == cid) {
+                *ex = ik;
+            } else {
+                rig_mut.ik_chains.push(ik);
+            }
+        }
+        let clip_name = self.state.timeline.active_clip.clone();
+        let dur = self.state.timeline.duration.max(t1 + blend);
+        let clip = self.state.clips.entry(clip_name.clone()).or_insert_with(|| crate::anim::AnimClip::new(&clip_name, dur));
+        if dur > clip.duration { clip.duration = dur; }
+        let target = format!("{}:ik:{}", rig_id, cid);
+        if t0 > 1e-4 {
+            let pre = (t0 - blend).max(0.0);
+            clip.set_key(&target, "weight", pre, [0.0, 0.0, 0.0], "smooth");
+        }
+        clip.set_key(&target, "weight", t0, [1.0, 1.0, 1.0], "smooth");
+        clip.set_key(&target, "weight", t1, [1.0, 1.0, 1.0], "smooth");
+        if blend > 1e-4 {
+            clip.set_key(&target, "weight", t1 + blend, [0.0, 0.0, 0.0], "smooth");
+        }
+        Ok(())
+    }
+
     // `spring_bone <rigId> <bone|pattern> [stiff=1.2] [damp=0.45] [grav=0.35] [max=45] | spring_bone <rigId> clear`
     pub(super) fn cmd_spring_bone(&mut self, args: &[String]) -> Result<(), String> {
         let rig_id = args.first().ok_or("usage: spring_bone <rigId> <bone|pattern> [stiff=1.2] [damp=0.45] [grav=0.35] [max=45]")?;

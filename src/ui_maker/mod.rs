@@ -611,3 +611,79 @@ pub fn export_ui_pack_zip(spec: &UiGridSpec) -> Vec<u8> {
     zb.add_text("import_umg_ue5.py", umg_py);
     zb.finish()
 }
+
+/// Renders a 2x2 UI States & Responsive Contact Sheet PNG:
+/// Top-Left: Normal | Top-Right: Hover | Bottom-Left: Pressed | Bottom-Right: Mobile Portrait Reflow.
+pub fn render_ui_states_sheet_png(spec: &UiGridSpec) -> Vec<u8> {
+    let mut hover_spec = spec.clone();
+    let mut pressed_spec = spec.clone();
+    for l in &mut hover_spec.layers {
+        if matches!(l.kind.as_str(), "button" | "slot" | "toggle" | "skill_node") {
+            l.state = "hover".into();
+        }
+    }
+    for l in &mut pressed_spec.layers {
+        if matches!(l.kind.as_str(), "button" | "slot" | "toggle" | "skill_node") {
+            l.state = "pressed".into();
+        }
+    }
+    let mut mobile_spec = spec.clone();
+    mobile_spec.apply_format("mobile_portrait");
+
+    let panels = [
+        ("NORMAL", render_ui_grid_rgba(spec)),
+        ("HOVER", render_ui_grid_rgba(&hover_spec)),
+        ("PRESSED", render_ui_grid_rgba(&pressed_spec)),
+        ("MOBILE", render_ui_grid_rgba(&mobile_spec)),
+    ];
+
+    let cell_w = 640usize;
+    let cell_h = 360usize;
+    let pad = 14usize;
+    let hdr = 22usize;
+    let out_w = cell_w * 2 + pad * 3;
+    let out_h = (cell_h + hdr) * 2 + pad * 3;
+    let mut buf = vec![0u8; out_w * out_h * 4];
+    for px in buf.chunks_exact_mut(4) {
+        px.copy_from_slice(&[14, 17, 24, 255]);
+    }
+
+    for (idx, (label, (sw, sh, src))) in panels.iter().enumerate() {
+        let col = idx % 2;
+        let row = idx / 2;
+        let ox = pad + col * (cell_w + pad);
+        let oy = pad + row * (cell_h + hdr + pad);
+        // Header bar background
+        for y in oy..(oy + hdr) {
+            for x in ox..(ox + cell_w) {
+                let di = (y * out_w + x) * 4;
+                buf[di..di + 4].copy_from_slice(&[24, 30, 42, 255]);
+            }
+        }
+        {
+            let mut canvas = draw::Canvas { w: out_w, h: out_h, px: std::mem::take(&mut buf), clip: None };
+            draw::draw_pixel_text(&mut canvas, (ox + 8) as i32, (oy + 5) as i32, label, 2, [226, 232, 240], [10, 14, 22]);
+            buf = canvas.px;
+        }
+        // Fit source inside cell maintaining aspect ratio (letterbox cleanly for mobile portrait)
+        let swf = (*sw).max(1) as f32;
+        let shf = (*sh).max(1) as f32;
+        let scale = (cell_w as f32 / swf).min(cell_h as f32 / shf);
+        let dw = (swf * scale).round().max(1.0) as usize;
+        let dh = (shf * scale).round().max(1.0) as usize;
+        let dx0 = ox + (cell_w.saturating_sub(dw)) / 2;
+        let dy0 = oy + hdr + (cell_h.saturating_sub(dh)) / 2;
+        for y in 0..dh {
+            let sy = ((y as f32 / dh as f32) * shf).floor().min(shf - 1.0) as usize;
+            for x in 0..dw {
+                let sx = ((x as f32 / dw as f32) * swf).floor().min(swf - 1.0) as usize;
+                let si = (sy * (*sw as usize) + sx) * 4;
+                let di = ((dy0 + y) * out_w + (dx0 + x)) * 4;
+                if si + 3 < src.len() && di + 3 < buf.len() {
+                    buf[di..di + 4].copy_from_slice(&src[si..si + 4]);
+                }
+            }
+        }
+    }
+    encode_png(out_w as u32, out_h as u32, &buf)
+}

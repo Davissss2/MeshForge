@@ -3,6 +3,8 @@ mod cmds_ai;
 mod cmds_ai_anim;
 mod cmds_anim;
 mod cmds_anim_ops;
+mod cmds_building;
+mod cmds_check;
 mod cmds_craft;
 mod cmds_env_arch;
 mod cmds_forge;
@@ -15,10 +17,12 @@ mod cmds_query;
 mod cmds_ref;
 mod cmds_rig;
 mod cmds_scene;
+mod cmds_surface_ops;
 mod cmds_utils;
 mod cmds_vfx_audit;
 mod cmds_vox;
 mod dsl_macro;
+mod dsl_math;
 mod eval;
 mod eval_meshes;
 mod serialize;
@@ -98,6 +102,7 @@ pub struct SceneEngine {
     custom_counter: u64,
     pub restrict_fs_import: bool,
     pub base_dir: Option<std::path::PathBuf>,
+    cli_vars: BTreeMap<String, String>,
 }
 
 impl Default for SceneEngine {
@@ -134,16 +139,19 @@ impl SceneEngine {
             custom_counter: 1,
             restrict_fs_import: false,
             base_dir: None,
+            cli_vars: BTreeMap::new(),
         }
     }
 
     /// Pre-seed parametric DSL variables (e.g. from CLI `--var key=val`) before loading a script.
+    /// Pinned so top-level `clear` inside scripts does not wipe CLI overrides.
     #[allow(dead_code)]
     pub fn set_cli_vars(&mut self, vars: &[(String, String)]) {
         for (k, v) in vars {
             let clean = k.trim().trim_start_matches('$');
             if !clean.is_empty() {
                 self.state.dsl_vars.insert(clean.to_string(), v.clone());
+                self.cli_vars.insert(clean.to_string(), v.clone());
             }
         }
     }
@@ -163,6 +171,7 @@ impl SceneEngine {
             custom_counter: self.custom_counter,
             restrict_fs_import: self.restrict_fs_import,
             base_dir: self.base_dir.clone(),
+            cli_vars: self.cli_vars.clone(),
         }
     }
 
@@ -384,10 +393,11 @@ impl SceneEngine {
         };
         let mut next_vars = self.state.dsl_vars.clone();
         let mut next_macros = self.state.dsl_macros.clone();
-        let (expanded, truncated) = dsl_macro::expand_dsl_with_env(
+        let (expanded, truncated) = dsl_macro::expand_dsl_with_env_pinned(
             &resolved_script,
             &mut next_vars,
             &mut next_macros,
+            &self.cli_vars,
         );
         let lines: Vec<String> = expanded
             .into_iter()
@@ -887,6 +897,7 @@ impl SceneEngine {
             "fog" => self.cmd_fog(&tokens[1..]),
             "post" | "compositor" => self.cmd_post(&tokens[1..]),
             "cam" | "camera" => self.cmd_cam(&tokens[1..]),
+            "cam_def" | "shot" => self.cmd_cam_def(&tokens[1..]),
             "anim" => self.cmd_anim(&tokens[1..]),
             // --- AAA VFX, KEYFRAME TIMELINE & CHARACTER RIGGING ---
             "vfx" => self.cmd_vfx(&tokens[1..]),
@@ -932,6 +943,7 @@ impl SceneEngine {
             "ik" => self.cmd_ik(&tokens[1..]),
             "ik_track" | "ik_chain" => self.cmd_ik_track(&tokens[1..]),
             "foot_lock" | "footlock" => self.cmd_foot_lock(&tokens[1..]),
+            "pin_foot" | "foot_pin" => self.cmd_pin_foot(&tokens[1..]),
             "spring_bone" | "jiggle" => self.cmd_spring_bone(&tokens[1..]),
             "look_at" | "aim" => self.cmd_look_at(&tokens[1..]),
             "weight" => self.cmd_weight(&tokens[1..]),
@@ -965,6 +977,10 @@ impl SceneEngine {
             "vox_bevel" => self.cmd_vox_rebuild(&tokens[1..], 0.08),
             "vox_rebuild" => self.cmd_vox_rebuild(&tokens[1..], 0.0),
             "scatter" => self.cmd_scatter(&tokens[1..]),
+            "scatter_path" => self.cmd_scatter_path(&tokens[1..]),
+            "terrain_stamp" => self.cmd_terrain_stamp(&tokens[1..]),
+            "project_curve" => self.cmd_project_curve(&tokens[1..]),
+            "seam_groove" => self.cmd_seam_groove(&tokens[1..]),
             "snap" => self.cmd_snap(&tokens[1..]),
             "attach_surface" | "surface_attach" => self.cmd_attach_surface(&tokens[1..]),
             "mirror_obj" | "mclone" => self.cmd_mirror_obj(&tokens[1..]),
@@ -973,6 +989,7 @@ impl SceneEngine {
             "ring_array" | "ring_clone" => self.cmd_ring_array(&tokens[1..]),
             "palette" | "pal" => self.cmd_palette(&tokens[1..]),
             "mat_preset" | "mp" => self.cmd_mat_preset(&tokens[1..]),
+            "mat_layer" | "weather" => self.cmd_mat_layer(&tokens[1..]),
             "kit" | "kitbash" => self.cmd_kit(&tokens[1..]),
             "forge" | "gen" => self.cmd_forge(&tokens[1..]),
             "shrinkwrap" | "project_onto" => self.cmd_shrinkwrap(&tokens[1..]),
@@ -981,6 +998,7 @@ impl SceneEngine {
             "tree" | "branch_tree" => self.cmd_tree(&tokens[1..]),
             "foliage_cluster" | "leaf_cards" => self.cmd_foliage_cluster(&tokens[1..]),
             "roof" => self.cmd_roof(&tokens[1..]),
+            "building" | "house" => self.cmd_building(&tokens[1..]),
             "stairs_kit" => self.cmd_stairs_kit(&tokens[1..]),
             "wall_kit" => self.cmd_wall_kit(&tokens[1..]),
             "bridge" => self.cmd_bridge(&tokens[1..]),

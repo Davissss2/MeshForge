@@ -598,6 +598,185 @@ impl AnimClip {
         Some(tr.sample_quat(self.remap_time(t)))
     }
 
+    /// Returns true if any track in this clip uses per-axis scalar (`*.x|y|z`) or relative delta (`dpos|drot|dscale`) channels.
+    pub fn has_scalar_or_delta_tracks(&self) -> bool {
+        self.tracks.iter().any(|tr| {
+            tr.prop.contains('.')
+                || tr.prop.starts_with("dpos")
+                || tr.prop.starts_with("drot")
+                || tr.prop.starts_with("dscale")
+        })
+    }
+
+    /// Sample position combining base rest value, `pos` track, scalar `pos.x|y|z` overrides, and relative `dpos` / `dpos.x|y|z` deltas.
+    pub fn sample_pos_with_base(&self, target: &str, base: [f32; 3], t: f32) -> [f32; 3] {
+        let rt = self.remap_time(t);
+        let mut v = self
+            .tracks
+            .iter()
+            .find(|tr| tr.target == target && tr.prop == "pos")
+            .map(|tr| tr.sample(rt))
+            .unwrap_or(base);
+        for tr in &self.tracks {
+            if tr.target != target {
+                continue;
+            }
+            match tr.prop.as_str() {
+                "pos.x" => v[0] = tr.sample(rt)[0],
+                "pos.y" => v[1] = tr.sample(rt)[0],
+                "pos.z" => v[2] = tr.sample(rt)[0],
+                "dpos" => {
+                    let d = tr.sample(rt);
+                    v[0] += d[0];
+                    v[1] += d[1];
+                    v[2] += d[2];
+                }
+                "dpos.x" => v[0] += tr.sample(rt)[0],
+                "dpos.y" => v[1] += tr.sample(rt)[0],
+                "dpos.z" => v[2] += tr.sample(rt)[0],
+                _ => {}
+            }
+        }
+        v
+    }
+
+    /// Sample scale combining base rest value, `scale` track, scalar `scale.x|y|z` overrides, and relative `dscale` deltas.
+    pub fn sample_scale_with_base(&self, target: &str, base: [f32; 3], t: f32) -> [f32; 3] {
+        let rt = self.remap_time(t);
+        let mut v = self
+            .tracks
+            .iter()
+            .find(|tr| tr.target == target && tr.prop == "scale")
+            .map(|tr| tr.sample(rt))
+            .unwrap_or(base);
+        for tr in &self.tracks {
+            if tr.target != target {
+                continue;
+            }
+            match tr.prop.as_str() {
+                "scale.x" => v[0] = tr.sample(rt)[0],
+                "scale.y" => v[1] = tr.sample(rt)[0],
+                "scale.z" => v[2] = tr.sample(rt)[0],
+                "dscale" => {
+                    let d = tr.sample(rt);
+                    v[0] += d[0];
+                    v[1] += d[1];
+                    v[2] += d[2];
+                }
+                "dscale.x" => v[0] += tr.sample(rt)[0],
+                "dscale.y" => v[1] += tr.sample(rt)[0],
+                "dscale.z" => v[2] += tr.sample(rt)[0],
+                _ => {}
+            }
+        }
+        v
+    }
+
+    /// Sample rotation quaternion combining `rot` (SLERP), scalar `rot.x|y|z` overrides, and relative `drot` / `drot.x|y|z` deltas.
+    pub fn sample_rot_quat_with_base(&self, target: &str, base_deg: [f32; 3], t: f32) -> [f32; 4] {
+        let rt = self.remap_time(t);
+        let mut has_extra = false;
+        let mut rot_tr: Option<&AnimTrack> = None;
+        for tr in &self.tracks {
+            if tr.target != target {
+                continue;
+            }
+            if tr.prop == "rot" {
+                rot_tr = Some(tr);
+            } else if matches!(
+                tr.prop.as_str(),
+                "rot.x" | "rot.y" | "rot.z" | "drot" | "drot.x" | "drot.y" | "drot.z"
+            ) {
+                has_extra = true;
+            }
+        }
+        if !has_extra {
+            return rot_tr
+                .map(|tr| tr.sample_quat(rt))
+                .unwrap_or_else(|| euler_deg_to_quat(base_deg));
+        }
+        let mut euler = rot_tr
+            .map(|tr| quat_to_euler_deg(tr.sample_quat(rt)))
+            .unwrap_or(base_deg);
+        for tr in &self.tracks {
+            if tr.target != target {
+                continue;
+            }
+            match tr.prop.as_str() {
+                "rot.x" => euler[0] = tr.sample(rt)[0],
+                "rot.y" => euler[1] = tr.sample(rt)[0],
+                "rot.z" => euler[2] = tr.sample(rt)[0],
+                "drot" => {
+                    let d = tr.sample(rt);
+                    euler[0] += d[0];
+                    euler[1] += d[1];
+                    euler[2] += d[2];
+                }
+                "drot.x" => euler[0] += tr.sample(rt)[0],
+                "drot.y" => euler[1] += tr.sample(rt)[0],
+                "drot.z" => euler[2] += tr.sample(rt)[0],
+                _ => {}
+            }
+        }
+        euler_deg_to_quat(euler)
+    }
+
+    /// Sample bone pos/rot/scale offsets including scalar axis (`*.x|y|z`) and delta (`dpos|drot|dscale`) tracks.
+    pub fn sample_bone_channels(&self, rig_id: &str, bone_name: &str, t: f32) -> ([f32; 4], [f32; 3], [f32; 3]) {
+        let rt = self.remap_time(t);
+        let mut pos = self.find_bone_track(rig_id, bone_name, "pos").map(|tr| tr.sample(rt)).unwrap_or([0.0; 3]);
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "pos.x") { pos[0] = tr.sample(rt)[0]; }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "pos.y") { pos[1] = tr.sample(rt)[0]; }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "pos.z") { pos[2] = tr.sample(rt)[0]; }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "dpos") {
+            let d = tr.sample(rt);
+            pos[0] += d[0]; pos[1] += d[1]; pos[2] += d[2];
+        }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "dpos.x") { pos[0] += tr.sample(rt)[0]; }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "dpos.y") { pos[1] += tr.sample(rt)[0]; }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "dpos.z") { pos[2] += tr.sample(rt)[0]; }
+
+        let mut scl = self.find_bone_track(rig_id, bone_name, "scale").map(|tr| tr.sample(rt)).unwrap_or([1.0, 1.0, 1.0]);
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "scale.x") { scl[0] = tr.sample(rt)[0]; }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "scale.y") { scl[1] = tr.sample(rt)[0]; }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "scale.z") { scl[2] = tr.sample(rt)[0]; }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "dscale") {
+            let d = tr.sample(rt);
+            scl[0] += d[0]; scl[1] += d[1]; scl[2] += d[2];
+        }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "dscale.x") { scl[0] += tr.sample(rt)[0]; }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "dscale.y") { scl[1] += tr.sample(rt)[0]; }
+        if let Some(tr) = self.find_bone_track(rig_id, bone_name, "dscale.z") { scl[2] += tr.sample(rt)[0]; }
+
+        let rot_tr = self.find_bone_track(rig_id, bone_name, "rot");
+        let rx_tr = self.find_bone_track(rig_id, bone_name, "rot.x");
+        let ry_tr = self.find_bone_track(rig_id, bone_name, "rot.y");
+        let rz_tr = self.find_bone_track(rig_id, bone_name, "rot.z");
+        let dr_tr = self.find_bone_track(rig_id, bone_name, "drot");
+        let drx_tr = self.find_bone_track(rig_id, bone_name, "drot.x");
+        let dry_tr = self.find_bone_track(rig_id, bone_name, "drot.y");
+        let drz_tr = self.find_bone_track(rig_id, bone_name, "drot.z");
+        let rot_q = if rx_tr.is_none() && ry_tr.is_none() && rz_tr.is_none()
+            && dr_tr.is_none() && drx_tr.is_none() && dry_tr.is_none() && drz_tr.is_none()
+        {
+            rot_tr.map(|tr| tr.sample_quat(rt)).unwrap_or([0.0, 0.0, 0.0, 1.0])
+        } else {
+            let mut euler = rot_tr.map(|tr| quat_to_euler_deg(tr.sample_quat(rt))).unwrap_or([0.0; 3]);
+            if let Some(tr) = rx_tr { euler[0] = tr.sample(rt)[0]; }
+            if let Some(tr) = ry_tr { euler[1] = tr.sample(rt)[0]; }
+            if let Some(tr) = rz_tr { euler[2] = tr.sample(rt)[0]; }
+            if let Some(tr) = dr_tr {
+                let d = tr.sample(rt);
+                euler[0] += d[0]; euler[1] += d[1]; euler[2] += d[2];
+            }
+            if let Some(tr) = drx_tr { euler[0] += tr.sample(rt)[0]; }
+            if let Some(tr) = dry_tr { euler[1] += tr.sample(rt)[0]; }
+            if let Some(tr) = drz_tr { euler[2] += tr.sample(rt)[0]; }
+            euler_deg_to_quat(euler)
+        };
+        (rot_q, pos, scl)
+    }
+
     /// Zero-alloc lookup matching `"{rig_id}:{bone_name}"` or space-stripped alias `"{rig_id}:{bone_nospace}"`.
     pub fn find_bone_track(&self, rig_id: &str, bone_name: &str, prop: &str) -> Option<&AnimTrack> {
         let rlen = rig_id.len();

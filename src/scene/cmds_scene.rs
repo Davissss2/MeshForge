@@ -33,6 +33,10 @@ impl SceneEngine {
         let mut inline_ei: Option<f32> = None;
         let mut inline_op: Option<f32> = None;
         let mut rig_attach: Option<String> = None;
+        let mut life_span: Option<(f32, f32)> = None;
+        let mut fade_io: (f32, f32) = (0.04, 0.12);
+        let mut scale_curve: Option<Vec<f32>> = None;
+        let mut project_ground = false;
 
         for tok in &args[1..] {
             if let Some(mod_spec) = tok.strip_prefix("mod=").or_else(|| tok.strip_prefix("MOD=")) {
@@ -107,11 +111,39 @@ impl SceneEngine {
                         "fresnel" if is_vfx_prim => { inline_fresnel = v.parse().ok(); params.push(tok.clone()); }
                         "ei" | "emissive_intensity" | "intensity" if is_vfx_prim => { inline_ei = v.parse().ok(); params.push(tok.clone()); }
                         "o" | "opacity" if is_vfx_prim => { inline_op = v.parse().ok(); params.push(tok.clone()); }
+                        "life" => {
+                            if let Some((a, b)) = v.split_once("..") {
+                                if let (Ok(t0), Ok(t1)) = (a.parse::<f32>(), b.parse::<f32>()) {
+                                    life_span = Some((t0.max(0.0), t1.max(t0 + 0.01)));
+                                }
+                            }
+                        }
+                        "fade" | "fade_io" => {
+                            if let Some((a, b)) = v.split_once(',') {
+                                if let Ok(fi) = a.parse::<f32>() { fade_io.0 = fi.max(0.0); }
+                                if let Ok(fo) = b.parse::<f32>() { fade_io.1 = fo.max(0.0); }
+                            } else if let Ok(f) = v.parse::<f32>() {
+                                fade_io = (f.max(0.0), f.max(0.0));
+                            }
+                        }
+                        "scale_curve" | "scurve" => {
+                            let vals: Vec<f32> = v.split("->").filter_map(|s| s.trim().parse::<f32>().ok()).collect();
+                            if vals.len() >= 2 {
+                                scale_curve = Some(vals);
+                            }
+                        }
+                        "project_ground" | "snap_ground" => {
+                            project_ground = v != "0" && !v.eq_ignore_ascii_case("false");
+                        }
                         _ => params.push(tok.clone()),
                     }
                 }
             } else if kind.eq_ignore_ascii_case("text")
-                || matches!(kind_l.as_str(), "sdf" | "sculpt" | "meta")
+                || matches!(
+                    kind_l.as_str(),
+                    "sdf" | "sculpt" | "meta" | "sweep" | "profile_sweep" | "spline" | "taper_tube"
+                        | "tube" | "ribbon_curve" | "hair_lock" | "hair" | "hair_strand"
+                )
                 || tok.contains(':')
             {
                 params.push(tok.clone());
@@ -238,6 +270,13 @@ impl SceneEngine {
             self.state.materials.insert(material.clone(), MaterialDef::default_mat(&material));
         }
 
+        if project_ground {
+            if let Some(hy) = self.sample_ground_y_at(pos[0], pos[2], pos[1] + 50.0, Some(&id)) {
+                pos[1] = hy + 0.015;
+            }
+        }
+
+        let base_scale = scale;
         let obj = SceneObject {
             id: id.clone(),
             kind: kind_l,
@@ -262,7 +301,106 @@ impl SceneEngine {
         } else {
             self.state.objects.push(obj);
         }
+
+        // Apply inline `life=t0..t1 [fade=in,out] [scale_curve=s0->s1[->s2]]` timeline keyframes cleanly
+        if let Some((t0, t1)) = life_span {
+            let span = (t1 - t0).max(0.01);
+            let fi = fade_io.0.min(span * 0.45);
+            let fo = fade_io.1.min(span * 0.45);
+            let clip_name = self.state.timeline.active_clip.clone();
+            let dur = self.state.timeline.duration.max(t1);
+            let clip = self
+                .state
+                .clips
+                .entry(clip_name.clone())
+                .or_insert_with(|| crate::anim::AnimClip::new(&clip_name, dur));
+            if dur > clip.duration {
+                clip.duration = dur;
+            }
+            if t0 > 1e-4 {
+                clip.set_key(&id, "opacity", (t0 - 0.005).max(0.0), [0.0, 0.0, 0.0], "step");
+            }
+            clip.set_key(&id, "opacity", t0, [0.0, 0.0, 0.0], "smooth");
+            clip.set_key(&id, "opacity", t0 + fi.max(0.005), [1.0, 1.0, 1.0], "smooth");
+            if t1 - fo > t0 + fi + 0.005 {
+                clip.set_key(&id, "opacity", t1 - fo, [1.0, 1.0, 1.0], "smooth");
+            }
+            clip.set_key(&id, "opacity", t1, [0.0, 0.0, 0.0], "smooth");
+            if let Some(ref sc) = scale_curve {
+                let n = sc.len();
+                for (si, &mult) in sc.iter().enumerate() {
+                    let frac = si as f32 / (n - 1).max(1) as f32;
+                    let kt = t0 + span * frac;
+                    let sv = [base_scale[0] * mult, base_scale[1] * mult, base_scale[2] * mult];
+                    clip.set_key(&id, "scale", kt, sv, "smooth");
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Downward vertical raycast against ground/terrain meshes (falling back to any opaque mesh) to snap props or VFX onto surfaces.
+    pub(crate) fn sample_ground_y_at(&self, x: f32, z: f32, start_y: f32, exclude_id: Option<&str>) -> Option<f32> {
+        let ro = crate::math::Vec3::new(x, start_y, z);
+        let rd = crate::math::Vec3::new(0.0, -1.0, 0.0);
+        let mut best_ground: Option<f32> = None;
+        let mut best_any: Option<f32> = None;
+        for o in &self.state.objects {
+            if !o.visible || o.is_ref || o.kind.starts_with("vfx_") || exclude_id == Some(o.id.as_str()) {
+                continue;
+            }
+            let mesh = self.get_object_mesh(o);
+            if mesh.indices.len() < 3 {
+                continue;
+            }
+            let idl = o.id.to_ascii_lowercase();
+            let is_ground = matches!(o.kind.as_str(), "plane" | "floor" | "terrain" | "cliff")
+                || idl.contains("ground")
+                || idl.contains("floor")
+                || idl.contains("terrain");
+            let wm = self.world_matrix(&o.id);
+            for tri in mesh.indices.chunks_exact(3) {
+                let v0 = wm.transform_point(crate::math::Vec3::from_arr(mesh.positions[tri[0] as usize]));
+                let v1 = wm.transform_point(crate::math::Vec3::from_arr(mesh.positions[tri[1] as usize]));
+                let v2 = wm.transform_point(crate::math::Vec3::from_arr(mesh.positions[tri[2] as usize]));
+                let min_x = v0.x.min(v1.x).min(v2.x);
+                let max_x = v0.x.max(v1.x).max(v2.x);
+                let min_z = v0.z.min(v1.z).min(v2.z);
+                let max_z = v0.z.max(v1.z).max(v2.z);
+                if x < min_x - 1e-4 || x > max_x + 1e-4 || z < min_z - 1e-4 || z > max_z + 1e-4 {
+                    continue;
+                }
+                let e1 = v1 - v0;
+                let e2 = v2 - v0;
+                let h = rd.cross(e2);
+                let a = e1.dot(h);
+                if a.abs() < 1e-7 {
+                    continue;
+                }
+                let f = 1.0 / a;
+                let s = ro - v0;
+                let u = f * s.dot(h);
+                if u < -1e-5 || u > 1.0 + 1e-5 {
+                    continue;
+                }
+                let q = s.cross(e1);
+                let v = f * rd.dot(q);
+                if v < -1e-5 || u + v > 1.0 + 1e-5 {
+                    continue;
+                }
+                let t = f * e2.dot(q);
+                if t > 0.0 {
+                    let hy = start_y - t;
+                    if is_ground && best_ground.map(|by| hy > by).unwrap_or(true) {
+                        best_ground = Some(hy);
+                    }
+                    if best_any.map(|by| hy > by).unwrap_or(true) {
+                        best_any = Some(hy);
+                    }
+                }
+            }
+        }
+        best_ground.or(best_any)
     }
 
     pub(super) fn cmd_mat(&mut self, args: &[String]) -> Result<(), String> {
@@ -824,10 +962,16 @@ impl SceneEngine {
                 bare_nums.push(num);
             }
         }
-        // Support both `fog #hex near far` (linear distance fade to 100%) and `fog density [#hex]`
+        // Support both `fog #hex <near> <far>` (linear when #hex comes first) and `fog <density> [#hex] [height]` (exponential).
+        let starts_with_hex = args.first().map(|s| s.starts_with('#')).unwrap_or(false);
         if bare_nums.len() >= 2 && far <= 0.01 {
-            near = bare_nums[0].max(0.0);
-            far = bare_nums[1].max(near + 0.1);
+            if starts_with_hex || bare_nums[0] > 1.0 {
+                near = bare_nums[0].max(0.0);
+                far = bare_nums[1].max(near + 0.1);
+            } else {
+                density = bare_nums[0].clamp(0.0, 1.0);
+                height = bare_nums[1].clamp(0.2, 100.0);
+            }
         } else if bare_nums.len() == 1 && first.parse::<f32>().is_ok() {
             density = bare_nums[0].clamp(0.0, 1.0);
         }
@@ -838,6 +982,15 @@ impl SceneEngine {
     pub(super) fn cmd_cam(&mut self, args: &[String]) -> Result<(), String> {
         if args.first().map(|s| s.eq_ignore_ascii_case("auto")).unwrap_or(false) {
             return self.cmd_cam_auto(args);
+        }
+        if args.first().map(|s| s.eq_ignore_ascii_case("focus")).unwrap_or(false) {
+            return self.cmd_cam_focus(args);
+        }
+        if args.first().map(|s| s.eq_ignore_ascii_case("use")).unwrap_or(false) {
+            let name = args.get(1).ok_or("usage: cam use <shotName>")?;
+            let c = self.state.cameras.get(name).ok_or_else(|| format!("camera '{}' not found", name))?.clone();
+            self.state.camera = c;
+            return Ok(());
         }
         if args.first().map(|s| s.eq_ignore_ascii_case("shake")).unwrap_or(false) {
             if args.get(1).map(|s| matches!(s.to_lowercase().as_str(), "off" | "none" | "clear" | "0")).unwrap_or(false) {

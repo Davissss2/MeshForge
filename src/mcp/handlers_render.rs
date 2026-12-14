@@ -6,9 +6,9 @@ use crate::game_export::{export_game_dir_ex, export_game_zip_ex, GameExportOptio
 use crate::mcp_roblox::{import_poses_into_scene, write_file_auto};
 use crate::pathtrace::pathtrace_png_full;
 use crate::render::{
-    compute_render_qa_json, render_anim_gif_opts, render_anim_spritesheet_png, render_aov_png,
+    compute_render_qa_json, render_anim_gif_opts, render_anim_spritesheet_png, render_aov_png_ex,
     render_filmstrip_png_ex, render_png_ex, render_png_motion_blur, render_qa_sheet_png,
-    render_rgba_with_cam_ex, render_sheet_png, render_vfx_time_sheet_png, AovMode,
+    render_rgba_with_cam_ex, render_sheet_png, render_shots_contact_png, render_vfx_time_sheet_png, AovMode,
     FilmstripOptions, GifOptions,
 };
 use crate::scene::SceneEngine;
@@ -82,10 +82,12 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             let sh_res = match quality { "ultra" => 2048, "high" => 1536, _ => 768 };
             let w = (args.get("width").and_then(|v| v.as_u64()).unwrap_or(def_w) as u32).clamp(64, 3840);
             let h = (args.get("height").and_then(|v| v.as_u64()).unwrap_or((w as u64 * 3 / 4).max(64)) as u32).clamp(64, 2160);
+            let shots_spec = args.get("shots").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             let sheet = args.get("sheet").and_then(|v| v.as_bool()).unwrap_or(false);
             let qa_sheet = args.get("qa_sheet").and_then(|v| v.as_bool()).unwrap_or(false);
             let qa_json = args.get("qa_json").and_then(|v| v.as_bool()).unwrap_or(false);
-            let aov_mode = match args.get("aov").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            let aov_str = args.get("aov").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let aov_mode = match aov_str {
                 Some(s) => match AovMode::parse(s) {
                     Some(m) => Some(m),
                     None => return tool_err(format!("Unknown aov mode '{}' (use wire|normal|depth|uv|albedo|rough|clay|winding|overdraw)", s)),
@@ -156,10 +158,13 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                     Ok(b) => b,
                     Err(e) => return tool_err(format!("LIVE render error: {}", e)),
                 }
+            } else if let Some(sspec) = shots_spec {
+                render_shots_contact_png(render_engine, sspec, w.min(640), h.min(480), min_tex, sh_res)
             } else if qa_sheet {
                 render_qa_sheet_png(render_engine, w, h)
             } else if let Some(mode) = aov_mode {
-                render_aov_png(render_engine, w, h, mode)
+                let flt = aov_str.and_then(AovMode::parse_filter);
+                render_aov_png_ex(render_engine, w, h, mode, flt)
             } else if sheet {
                 render_sheet_png(render_engine, w)
             } else if pt {

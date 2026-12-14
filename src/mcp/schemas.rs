@@ -3,11 +3,23 @@ use std::sync::OnceLock;
 
 pub(super) fn tool_in_profile(name: &str, profile: &str) -> bool {
     match profile.to_ascii_lowercase().as_str() {
-        "core" => !name.starts_with("roblox_") && !name.starts_with("ui_") && name != "scene_ui_grid" && name != "prep_icons",
+        "core" => !name.starts_with("roblox_")
+            && !name.starts_with("ui_")
+            && !matches!(
+                name,
+                "scene_ui_grid"
+                    | "prep_icons"
+                    | "scene_vfx_sheet"
+                    | "scene_rig_info"
+                    | "scene_anchors"
+                    | "scene_audit"
+                    | "scene_vfx_audit"
+                    | "scene_anim_audit"
+            ),
         "roblox" => name.starts_with("roblox_")
             || matches!(
                 name,
-                "scene_spec" | "scene_exec" | "scene_lint" | "scene_state" | "scene_render" | "scene_filmstrip"
+                "scene_spec" | "scene_exec" | "scene_lint" | "scene_check" | "scene_state" | "scene_render" | "scene_filmstrip"
                     | "scene_audit" | "scene_vfx_audit" | "scene_anim_audit" | "spatial_query" | "scene_save"
                     | "scene_load" | "scene_export" | "scene_export_game" | "prep_vfx"
                     | "prep_icons" | "pbr_from_albedo"
@@ -59,13 +71,27 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_lint",
-                "description": "Isolated dry-run Micro-DSL validator returning JSON errors, warnings & tri counts without mutating state.",
+                "description": "Dry-run DSL validator returning JSON errors, warnings & tri counts.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "dsl": { "type": "string" },
-                        "file": { "type": "string", "description": "Optional .mforge file path (resolves recursive include directives)" },
-                        "vars": { "type": "object", "description": "Optional param/let overrides" }
+                        "file": { "type": "string" },
+                        "vars": { "type": "object" }
+                    }
+                }
+            }),
+            json!({
+                "name": "scene_check",
+                "description": "1-call <5ms preflight JSON: lint+craft+contacts+invariants+framing+rig+vfx.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "dsl": { "type": "string" },
+                        "file": { "type": "string" },
+                        "vars": { "type": "object" },
+                        "time": { "type": "number" },
+                        "aspect": { "type": "string" }
                     }
                 }
             }),
@@ -114,11 +140,11 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "spatial_query",
-                "description": "Programmatic JSON query: ray|clearance|contacts|bones|stats|invariants|section|craft|lint (numeric truth without rendering).",
+                "description": "JSON query: ray|clearance|contacts|bones|rig_audit|anim_audit|vfx|obj|stats|invariants|section|craft|framing|audit|lint.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "kind": { "type": "string", "description": "ray | clearance | contacts | bones | stats | invariants | section | craft | lint" },
+                        "kind": { "type": "string" },
                         "args": { "type": "array", "items": { "type": "string" } }
                     },
                     "required": ["kind"]
@@ -126,13 +152,14 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_render",
-                "description": "Headless PBR PNG (opt sheet/qa_sheet/aov/qa_json/pathtrace/alpha/motion_blur).",
+                "description": "Headless PBR PNG (opt shots/sheet/qa_sheet/aov/qa_json/pathtrace/alpha/motion_blur).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
                         "width": { "type": "integer" },
                         "height": { "type": "integer" },
+                        "shots": { "type": "string", "description": "all or comma-sep cam_def/virtual shots" },
                         "sheet": { "type": "boolean" },
                         "qa_sheet": { "type": "boolean" },
                         "aov": { "type": "string" },
@@ -598,6 +625,20 @@ pub(super) fn tools_list() -> &'static Value {
                 "name": "scene_anchors",
                 "description": "World AABB anchors for objects.",
                 "inputSchema": { "type": "object", "properties": { "object": { "type": "string" } } }
+            }),
+            json!({
+                "name": "scene_qa_pack",
+                "description": "Fused 1-turn numeric (craft/contacts/invariants/rig/anim/vfx) + render framing QA JSON + opt hero/sheet/skeleton PNGs.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "out_dir": { "type": "string" },
+                        "res": { "type": "integer" },
+                        "sheet": { "type": "boolean" },
+                        "skeleton": { "type": "boolean" },
+                        "time": { "type": "number" }
+                    }
+                }
             }),
             json!({
                 "name": "scene_diff",

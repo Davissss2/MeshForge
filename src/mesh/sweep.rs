@@ -172,7 +172,7 @@ pub fn make_profile_sweep(params: &[String]) -> Mesh {
     let mut raw_p: Vec<Vec3> = Vec::new();
     let mut raw_s: Vec<f32> = Vec::new();
     let mut raw_tw: Vec<f32> = Vec::new();
-    for knot in path_spec.split('|').filter(|s| !s.trim().is_empty()) {
+    for knot in path_spec.split(|c| c == '|' || c == ';').filter(|s| !s.trim().is_empty()) {
         let vals: Vec<f32> = knot.trim().split(',').filter_map(|x| x.trim().parse().ok()).collect();
         if vals.len() >= 3 {
             raw_p.push(Vec3::new(vals[0], vals[1], vals[2]));

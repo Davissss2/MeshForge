@@ -59,13 +59,23 @@ impl SceneEngine {
 
     fn is_key_prop(s: &str) -> bool {
         let low = s.to_lowercase();
+        let base = low.trim_end_matches("+=");
         matches!(
-            low.as_str(),
-            "pos" | "p" | "rot" | "r" | "scale" | "s" | "width" | "w" | "target" | "fov" | "roll"
+            base,
+            "pos" | "p" | "rot" | "r" | "scale" | "s"
+                | "pos.x" | "pos.y" | "pos.z" | "p.x" | "p.y" | "p.z"
+                | "rot.x" | "rot.y" | "rot.z" | "r.x" | "r.y" | "r.z"
+                | "scale.x" | "scale.y" | "scale.z" | "s.x" | "s.y" | "s.z"
+                | "dpos" | "dp" | "dpos.x" | "dpos.y" | "dpos.z" | "dp.x" | "dp.y" | "dp.z"
+                | "drot" | "dr" | "drot.x" | "drot.y" | "drot.z" | "dr.x" | "dr.y" | "dr.z"
+                | "dscale" | "ds" | "dscale.x" | "dscale.y" | "dscale.z" | "ds.x" | "ds.y" | "ds.z"
+                | "width" | "w" | "target" | "fov" | "roll"
                 | "emissive" | "e" | "em" | "opacity" | "o" | "alpha" | "vis" | "visible"
                 | "clip_u" | "uclip" | "reveal" | "reveal_u" | "wipe" | "wipe_u"
                 | "color" | "c" | "col" | "intensity" | "i" | "ei" | "weight" | "wt" | "clear" | "all"
-        ) || low.starts_with("morph:")
+                | "streaks" | "star" | "thresh" | "chroma" | "radial_blur" | "vignette" | "sat" | "contrast" | "center"
+                | "rate" | "speed" | "size" | "turb"
+        ) || base.starts_with("morph:")
     }
 
     fn expand_key_targets(&self, raw_target: &str) -> Result<Vec<String>, String> {
@@ -107,8 +117,14 @@ impl SceneEngine {
         }
         // 3. Direct target with strict existence validation!
         let resolved = self.resolve_rig_target(raw_target);
-        if resolved == "cam" {
+        if resolved == "cam" || resolved == "post" {
             return Ok(vec![resolved]);
+        }
+        if let Some(eid) = resolved.strip_prefix("emitter:") {
+            if self.state.emitters.iter().any(|e| e.id == eid) {
+                return Ok(vec![resolved]);
+            }
+            return Err(format!("key target emitter 'emitter:{}' not found in scene", eid));
         }
         if let Some(mid) = resolved.strip_prefix("mat:") {
             if self.state.materials.contains_key(mid) {
@@ -265,15 +281,45 @@ impl SceneEngine {
             }
             return Ok(());
         }
-        let raw_prop = args.get(prop_idx).ok_or("missing property pos|rot|scale|opacity|vis|emissive|intensity|color|width|weight|fov|roll|morph:<name>")?;
+        let raw_prop = args.get(prop_idx).ok_or("missing property pos|pos.x|pos.y|pos.z|dpos|rot|rot.x|rot.y|rot.z|drot|scale|s.x|s.y|s.z|opacity|vis|emissive|intensity|color|width|weight|fov|roll|morph:<name>")?;
         let raw_low = raw_prop.to_lowercase();
-        let is_vis_alias = matches!(raw_low.as_str(), "vis" | "visible");
-        let is_reveal_alias = matches!(raw_low.as_str(), "reveal" | "reveal_u");
-        let is_wipe_alias = matches!(raw_low.as_str(), "wipe" | "wipe_u");
-        let prop = match raw_low.as_str() {
+        let mut relative_plus = raw_low.ends_with("+=");
+        let prop_clean = raw_low.trim_end_matches("+=");
+        // Support optional standalone `+=` token (`key obj pos += 0.5 0,-3.8,0`)
+        let time_idx = if args.get(prop_idx + 1).map(|s| s.as_str()) == Some("+=") {
+            relative_plus = true;
+            prop_idx + 2
+        } else {
+            prop_idx + 1
+        };
+        let is_vis_alias = matches!(prop_clean, "vis" | "visible");
+        let is_reveal_alias = matches!(prop_clean, "reveal" | "reveal_u");
+        let is_wipe_alias = matches!(prop_clean, "wipe" | "wipe_u");
+        let base_prop = match prop_clean {
             "p" | "pos" => "pos",
+            "p.x" | "pos.x" => "pos.x",
+            "p.y" | "pos.y" => "pos.y",
+            "p.z" | "pos.z" => "pos.z",
+            "dp" | "dpos" => "dpos",
+            "dp.x" | "dpos.x" => "dpos.x",
+            "dp.y" | "dpos.y" => "dpos.y",
+            "dp.z" | "dpos.z" => "dpos.z",
             "r" | "rot" => "rot",
+            "r.x" | "rot.x" => "rot.x",
+            "r.y" | "rot.y" => "rot.y",
+            "r.z" | "rot.z" => "rot.z",
+            "dr" | "drot" => "drot",
+            "dr.x" | "drot.x" => "drot.x",
+            "dr.y" | "drot.y" => "drot.y",
+            "dr.z" | "drot.z" => "drot.z",
             "s" | "scale" => "scale",
+            "s.x" | "scale.x" => "scale.x",
+            "s.y" | "scale.y" => "scale.y",
+            "s.z" | "scale.z" => "scale.z",
+            "ds" | "dscale" => "dscale",
+            "ds.x" | "dscale.x" => "dscale.x",
+            "ds.y" | "dscale.y" => "dscale.y",
+            "ds.z" | "dscale.z" => "dscale.z",
             "w" | "width" => "width",
             "ei" | "i" | "intensity" => "intensity",
             "e" | "em" | "emissive" => "emissive",
@@ -284,14 +330,52 @@ impl SceneEngine {
             "target" => "target",
             "fov" => "fov",
             "roll" => "roll",
-            _ if raw_low.starts_with("morph:") => raw_prop.as_str(),
+            "streaks" => "streaks",
+            "star" => "star",
+            "thresh" => "thresh",
+            "chroma" => "chroma",
+            "radial_blur" => "radial_blur",
+            "vignette" => "vignette",
+            "sat" => "sat",
+            "contrast" => "contrast",
+            "center" => "center",
+            "rate" => "rate",
+            "speed" => "speed",
+            "size" => "size",
+            "turb" => "turb",
+            _ if prop_clean.starts_with("morph:") => raw_prop.as_str(),
             _ => return Err(format!(
-                "unknown key property '{}' (valid: pos/p, rot/r, scale/s, opacity/o/vis, clip_u/reveal/wipe, emissive/e, intensity/i/ei, color/c, width/w, weight/wt, target, fov, roll, morph:<name>)",
+                "unknown key property '{}' (valid: pos/pos.x|y|z/dpos, rot/rot.x|y|z/drot, scale/s.x|y|z/dscale, opacity/o/vis, clip_u/reveal/wipe, emissive/e, intensity/i/ei, color/c, width/w, weight/wt, target, fov, roll, streaks, star, chroma, radial_blur, vignette, sat, contrast, rate, speed, size, turb, morph:<name>)",
                 raw_prop
             )),
         };
-        let t: f32 = args.get(prop_idx + 1).ok_or("missing time")?.parse().map_err(|_| "invalid time")?;
-        let val_tok = args.get(prop_idx + 2).ok_or("missing value (x,y,z | scalar | #hex)")?;
+        let t: f32 = args.get(time_idx).ok_or("missing time")?.parse().map_err(|_| "invalid time")?;
+        let raw_val_tok = args.get(time_idx + 1).ok_or("missing value (x,y,z | scalar | #hex)")?;
+        let val_tok = if let Some(stripped) = raw_val_tok.strip_prefix("+=") {
+            relative_plus = true;
+            stripped
+        } else {
+            raw_val_tok.as_str()
+        };
+        let prop = if relative_plus {
+            match base_prop {
+                "pos" => "dpos",
+                "pos.x" => "dpos.x",
+                "pos.y" => "dpos.y",
+                "pos.z" => "dpos.z",
+                "rot" => "drot",
+                "rot.x" => "drot.x",
+                "rot.y" => "drot.y",
+                "rot.z" => "drot.z",
+                "scale" => "dscale",
+                "scale.x" => "dscale.x",
+                "scale.y" => "dscale.y",
+                "scale.z" => "dscale.z",
+                other => other,
+            }
+        } else {
+            base_prop
+        };
         let mut val = Self::parse_vec3_or_scalar(val_tok);
         if is_vis_alias {
             let v = if val[0] > 0.5 { 1.0 } else { 0.0 };
@@ -305,7 +389,7 @@ impl SceneEngine {
         }
         let mut ease = if is_vis_alias { "step".to_string() } else { "smooth".to_string() };
         let mut tangents: Option<[f32; 4]> = None;
-        for tok in args.get(prop_idx + 3..).unwrap_or(&[]) {
+        for tok in args.get(time_idx + 2..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
                 let kl = k.to_lowercase();
                 if kl == "ease" || kl == "e" || kl == "easing" {

@@ -291,19 +291,33 @@ pub(super) fn parse_points_2d(s: &str) -> Vec<Vec2> {
     pts
 }
 
-pub(super) fn parse_points_3d(s: &str) -> Vec<Vec3> {
+/// Parse 3D points separated by `;` or `|` without silent fallback (used by curve primitives & lint).
+pub(crate) fn parse_points_3d_raw(s: &str) -> Vec<Vec3> {
     let mut pts = Vec::new();
-    for trip in s.split(';').filter(|p| !p.trim().is_empty()) {
-        let mut it = trip.split(',');
-        let x = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
-        let y = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
-        let z = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
-        pts.push(Vec3::new(x, y, z));
-    }
-    if pts.len() < 2 {
-        pts = vec![Vec3::new(-0.8, 0.0, 0.0), Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.8, 0.0, 0.0)];
+    for trip in s.split(|c| c == ';' || c == '|').filter(|p| !p.trim().is_empty()) {
+        let vals: Vec<f32> = trip
+            .trim()
+            .split(',')
+            .filter_map(|v| v.trim().parse::<f32>().ok())
+            .collect();
+        if vals.len() >= 3 {
+            pts.push(Vec3::new(vals[0], vals[1], vals[2]));
+        }
     }
     pts
+}
+
+pub(super) fn parse_points_3d(s: &str) -> Vec<Vec3> {
+    let pts = parse_points_3d_raw(s);
+    if pts.len() < 2 {
+        vec![
+            Vec3::new(-0.8, 0.0, 0.0),
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::new(0.8, 0.0, 0.0),
+        ]
+    } else {
+        pts
+    }
 }
 
 pub(super) fn make_lathe(pts: &[Vec2], seg: u32) -> Mesh {

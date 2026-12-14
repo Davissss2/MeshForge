@@ -252,8 +252,33 @@ fn parse_osc(tok: &str) -> Result<OscKind, String> {
         "noise:crackle" | "crackle" => Ok(OscKind::NoiseCrackle),
         "karplus" | "pluck" | "string" => Ok(OscKind::Karplus),
         "modal" | "metal" | "bell" => Ok(OscKind::Modal),
+        "grain" | "granular" | "cloud" => Ok(OscKind::Grain),
         _ => Err(format!("Unknown oscillator '{}'", tok)),
     }
+}
+
+fn parse_freq_curve(v: &str) -> Option<Vec<(f32, f32)>> {
+    if !v.contains("->") {
+        return None;
+    }
+    let segs: Vec<&str> = v.split("->").collect();
+    if segs.len() < 3 && !v.contains('@') {
+        return None;
+    }
+    let n = segs.len();
+    let mut pts = Vec::with_capacity(n);
+    for (i, seg) in segs.iter().enumerate() {
+        let default_u = i as f32 / (n - 1).max(1) as f32;
+        let (f_str, u_val) = if let Some((fs, us)) = seg.split_once('@') {
+            (fs.trim(), us.trim().parse::<f32>().ok()?.clamp(0.0, 1.0))
+        } else {
+            (seg.trim(), default_u)
+        };
+        let hz = f_str.parse::<f32>().ok()?.max(16.0);
+        pts.push((u_val, hz));
+    }
+    pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    Some(pts)
 }
 
 fn parse_sweep(v: &str) -> Option<(f32, f32)> {
@@ -335,9 +360,14 @@ fn parse_layer(toks: &[&str], idx: u64, warnings: &mut Vec<String>) -> Result<Sf
                 layer.reverse = v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes");
             }
             "f" | "freq" => {
-                if let Some((f0, f1)) = parse_sweep(v) {
+                if let Some(curve) = parse_freq_curve(v) {
+                    layer.freq_start = curve.first().map(|p| p.1).unwrap_or(220.0);
+                    layer.freq_end = curve.last().map(|p| p.1).unwrap_or(220.0);
+                    layer.freq_curve = curve;
+                } else if let Some((f0, f1)) = parse_sweep(v) {
                     layer.freq_start = f0.max(16.0);
                     layer.freq_end = f1.max(16.0);
+                    layer.freq_curve.clear();
                 }
             }
             "freqs" | "modes" => {
@@ -447,6 +477,15 @@ fn parse_layer(toks: &[&str], idx: u64, warnings: &mut Vec<String>) -> Result<Sf
                 layer.bitcrush_bits = p.first().copied().unwrap_or(6.0);
                 layer.bitcrush_rate = p.get(1).copied().unwrap_or(2.0);
             }
+            "duck" | "sidechain" => {
+                let p: Vec<f32> = v.split(',').filter_map(|s| s.parse::<f32>().ok()).collect();
+                if let Some(&src_idx) = p.first() {
+                    let idx_u = src_idx.max(0.0).round() as usize;
+                    let depth = p.get(1).copied().unwrap_or(0.75).clamp(0.0, 0.98);
+                    let rel_ms = p.get(2).copied().unwrap_or(110.0).clamp(10.0, 2000.0);
+                    layer.duck_from = Some((idx_u, depth, rel_ms));
+                }
+            }
             _ => warnings.push(format!("Ignored unknown layer param '{}'", k)),
         }
     }
@@ -484,10 +523,15 @@ fn parse_master_fx(toks: &[&str], warnings: &mut Vec<String>) -> Result<Option<M
             bits: nums.first().copied().unwrap_or(6.0),
             rate_div: nums.get(1).copied().unwrap_or(2.0),
         }),
-        "delay" => Some(MasterFx::Delay {
+        "delay" | "echo" => Some(MasterFx::Delay {
             time_ms: nums.first().copied().unwrap_or(95.0),
             feedback: nums.get(1).copied().unwrap_or(0.35),
             mix: nums.get(2).copied().unwrap_or(0.28),
+        }),
+        "chorus" | "flange" => Some(MasterFx::Chorus {
+            rate_hz: nums.first().copied().unwrap_or(1.4).clamp(0.05, 16.0),
+            depth_ms: nums.get(1).copied().unwrap_or(4.5).clamp(0.2, 24.0),
+            mix: nums.get(2).copied().unwrap_or(0.45).clamp(0.0, 1.0),
         }),
         "reverb" | "verb" => Some(MasterFx::Reverb {
             room: nums.first().copied().unwrap_or(0.55),

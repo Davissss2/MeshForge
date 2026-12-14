@@ -8,8 +8,19 @@ use crate::scene::{MaterialDef, SceneEngine};
 use crate::textures::{generate_texture_maps_min_res, hex_to_rgb_f32};
 use crate::vfx::{evaluate_vfx_frame_cached, VfxFrame};
 use super::env::{load_hdri_cached, srgb_to_lin, RenderEnv, TonemapMode};
-use super::shadow::build_shadow_map;
+use super::shadow::{build_csm_shadow_map, ShadowTri};
+use super::tex_filter::get_or_build_mip_chain;
 use super::{PreparedMat, PreparedRenderScene, PreparedWorldObj, RenderFog, RenderLight};
+
+fn detect_tex_has_alpha(tm: &crate::textures::TextureMaps) -> bool {
+    let step = (tm.albedo.len() / 4 / 2048).max(1);
+    for px in tm.albedo.chunks_exact(4).step_by(step) {
+        if px[3] < 250 {
+            return true;
+        }
+    }
+    false
+}
 pub(crate) fn compute_vertex_curvature(wpos: &[Vec3], wnrm: &[Vec3], indices: &[u32]) -> Vec<f32> {
     let n = wpos.len();
     if n < 3 || indices.len() < 3 {
@@ -191,10 +202,20 @@ fn load_image_as_vfx_frame(path: &str, tint_lin: [f32; 3], em_int: f32, t: f32, 
     Some(Arc::new(VfxFrame { width: out_w, height: out_h, rgba, hdr_emissive: hdr }))
 }
 
-pub(super) fn apply_impact_frame_rgba(rgba: &mut [u8], width: usize, height: usize, hex_tint: &str) {
+pub(crate) fn apply_impact_frame_rgba(rgba: &mut [u8], width: usize, height: usize, hex_tint: &str) {
     // Sakuga high-contrast anime impact frame with adaptive percentile cutoff + aspect-accurate radial focus speedlines
-    let tc = hex_to_rgb_f32(hex_tint);
-    let is_dark = (tc[0] + tc[1] + tc[2]) < 0.45;
+    // Supports `#hex` tint as well as semantic keywords `bw` (pure monochrome) and `invert`/`dark`/`neg` (inverted high-contrast).
+    let low = hex_tint.trim().to_ascii_lowercase();
+    let force_invert = matches!(low.as_str(), "invert" | "neg" | "negative" | "dark");
+    let force_bw = matches!(low.as_str(), "bw" | "mono" | "monochrome" | "ink");
+    let tc = if force_invert {
+        [0.05, 0.05, 0.08]
+    } else if force_bw {
+        [1.0, 1.0, 1.0]
+    } else {
+        hex_to_rgb_f32(hex_tint)
+    };
+    let is_dark = force_invert || (tc[0] + tc[1] + tc[2]) < 0.45;
     let total_px = rgba.len() / 4;
     if total_px == 0 || width == 0 || height == 0 { return; }
     let w = width;
@@ -246,14 +267,70 @@ pub(super) fn apply_impact_frame_rgba(rgba: &mut [u8], width: usize, height: usi
     }
 }
 
-pub(super) fn parse_impact_event_arg(arg: &str) -> (&str, f32) {
+pub(crate) fn parse_impact_event_arg(arg: &str) -> (&str, f32) {
     let mut parts = arg.split(|c| c == ',' || c == ' ').filter(|s| !s.is_empty());
-    let hex = parts.next().filter(|s| s.starts_with('#')).unwrap_or("#ffffff");
-    let dur = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.065).clamp(0.015, 0.5);
-    (hex, dur)
+    let first = parts.next();
+    let (mode, dur_tok) = match first {
+        Some(s) if s.starts_with('#')
+            || matches!(s.to_ascii_lowercase().as_str(), "bw" | "mono" | "monochrome" | "ink" | "invert" | "neg" | "negative" | "dark") =>
+        {
+            (s, parts.next())
+        }
+        Some(s) if s.parse::<f32>().is_ok() => ("#ffffff", Some(s)),
+        _ => ("#ffffff", parts.next()),
+    };
+    let dur = dur_tok.and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.065).clamp(0.015, 0.5);
+    (mode, dur)
 }
 
 pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shadow_res: usize) -> PreparedRenderScene {
+    prepare_render_scene_inner(engine, min_tex_res, shadow_res, None)
+}
+
+pub(super) fn prepare_render_scene_weights(
+    engine: &SceneEngine,
+    min_tex_res: u32,
+    shadow_res: usize,
+    bone_filter: Option<&str>,
+) -> PreparedRenderScene {
+    prepare_render_scene_inner(engine, min_tex_res, shadow_res, Some(bone_filter))
+}
+
+fn weight_heat_rgb(w: f32) -> [f32; 4] {
+    let t = w.clamp(0.0, 1.0);
+    if t < 0.01 {
+        return [0.12, 0.14, 0.22, 1.0];
+    }
+    let (r, g, b) = if t < 0.25 {
+        let u = t / 0.25;
+        (0.08, 0.25 + 0.65 * u, 0.92)
+    } else if t < 0.50 {
+        let u = (t - 0.25) / 0.25;
+        (0.08 + 0.20 * u, 0.90, 0.92 - 0.72 * u)
+    } else if t < 0.75 {
+        let u = (t - 0.50) / 0.25;
+        (0.28 + 0.68 * u, 0.90 - 0.15 * u, 0.20 - 0.15 * u)
+    } else {
+        let u = (t - 0.75) / 0.25;
+        (0.96, 0.75 - 0.65 * u, 0.05)
+    };
+    [r, g, b, 1.0]
+}
+
+fn bone_id_rgb(bi: usize) -> [f32; 4] {
+    let h = (bi as u32).wrapping_add(1).wrapping_mul(2654435761) ^ 0x9E37_79B9;
+    let r = (((h) & 0xFF) as f32 / 255.0) * 0.72 + 0.22;
+    let g = (((h >> 8) & 0xFF) as f32 / 255.0) * 0.72 + 0.22;
+    let b = (((h >> 16) & 0xFF) as f32 / 255.0) * 0.72 + 0.22;
+    [r, g, b, 1.0]
+}
+
+fn prepare_render_scene_inner(
+    engine: &SceneEngine,
+    min_tex_res: u32,
+    shadow_res: usize,
+    weight_mode: Option<Option<&str>>,
+) -> PreparedRenderScene {
     let default_mat = MaterialDef::default_mat("default");
     let mut mats: Vec<PreparedMat> = Vec::with_capacity(engine.state.materials.len().max(1));
     let mut mat_map: HashMap<String, usize> = HashMap::with_capacity(engine.state.materials.len());
@@ -288,6 +365,27 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
                 None
             }
         });
+        let tex_arc = mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res));
+        let tex_has_alpha = tex_arc.as_deref().map(detect_tex_has_alpha).unwrap_or(false);
+        let tex_mips = tex_arc.as_ref().map(get_or_build_mip_chain);
+        let is_water_tex = mat.blend == "water"
+            || ((mat.blend == "opaque" || mat.blend == "water")
+                && mat.texture.as_ref().map(|t| {
+                    matches!(t.kind.as_str(), "water" | "ocean" | "waves" | "sea")
+                }).unwrap_or(false));
+        let is_pbr_alpha_cutout = tex_has_alpha
+            && mat.shade == "pbr"
+            && anim_em_int <= 0.01
+            && vfx_frame.is_none()
+            && mat.volumetric <= 0.01
+            && mat.vfx_ramp.is_empty()
+            && mat.transmission <= 0.03
+            && (mat.blend == "alpha" || mat.alpha_cut[0] > 0.0);
+        let alpha_test = if is_pbr_alpha_cutout {
+            mat.alpha_cut[0].max(0.45).clamp(0.15, 0.92)
+        } else {
+            0.0
+        };
         let has_uv_fx = mat.fade_u[0] > 1e-4
             || mat.fade_u[1] > 1e-4
             || mat.fade_v[0] > 1e-4
@@ -297,12 +395,14 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
             || mat.streaks[1] > 1e-4
             || mat.alpha_noise[1] > 1e-4
             || mat.erode[0] > 1e-4
-            || mat.alpha_cut[0] > 1e-4
+            || (!is_pbr_alpha_cutout && mat.alpha_cut[0] > 1e-4)
             || mat.dissolve[0] > 1e-4
             || mat.volumetric > 0.01;
         let anim_clip_u = engine.resolved_clip_u_at(None, mat, cur_t);
-        let blend = if mat.blend == "water" {
+        let blend = if is_water_tex {
             4
+        } else if is_pbr_alpha_cutout {
+            0
         } else if mat.blend == "refract" || mat.refract > 0.001 {
             3
         } else if vfx_frame.is_some() {
@@ -315,6 +415,16 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
             1
         } else {
             0
+        };
+        let eff_rough = if is_water_tex && mat.roughness >= 0.45 {
+            0.06
+        } else {
+            mat.roughness.clamp(0.06, 1.0)
+        };
+        let eff_cc = if is_water_tex {
+            mat.clearcoat.max(0.75).clamp(0.0, 1.0)
+        } else {
+            mat.clearcoat.clamp(0.0, 1.0)
         };
         let eff_opacity = anim_opacity.clamp(0.0, 1.0);
         let shade = match mat.shade.as_str() {
@@ -344,12 +454,15 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
             base_lin: base_lin_pre,
             em_lin: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
             em_int: anim_em_int,
-            rough: mat.roughness.clamp(0.06, 1.0),
-            metal: mat.metallic.clamp(0.0, 1.0),
-            clearcoat: mat.clearcoat.clamp(0.0, 1.0),
+            rough: eff_rough,
+            metal: if is_water_tex { 0.0 } else { mat.metallic.clamp(0.0, 1.0) },
+            clearcoat: eff_cc,
+            sss: mat.sss.clamp(0.0, 1.0),
             sheen: mat.sheen.clamp(0.0, 1.0),
             iridescence: mat.iridescence.clamp(0.0, 1.0),
             opacity: eff_opacity,
+            alpha_test,
+            tex_has_alpha,
             transmission: mat.transmission.clamp(0.0, 1.0),
             ior: mat.ior.clamp(1.02, 2.5),
             blend,
@@ -409,7 +522,8 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
                     if e[0] + e[1] + e[2] > 0.01 { e } else { srgb_to_lin(hex_to_rgb_f32("#ffaa33")) }
                 }),
             dissolve_int: mat.dissolve_intensity.clamp(0.0, 15.0),
-            tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
+            tex: tex_arc,
+            tex_mips,
             vfx: vfx_frame,
         });
     }
@@ -417,9 +531,9 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
     if mats.is_empty() {
         mats.push(PreparedMat {
             base_lin: srgb_to_lin(hex_to_rgb_f32(&default_mat.color)),
-            em_lin: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1, clearcoat: 0.0,
+            em_lin: [0.0; 3], em_int: 0.0, rough: 0.55, metal: 0.1, clearcoat: 0.0, sss: 0.0,
             sheen: 0.0, iridescence: 0.0,
-            opacity: 1.0, transmission: 0.0, ior: 1.5, blend: 0, shade: 0, outline: 0.0, outline_lin: [0.0006, 0.0005, 0.0014], outline_ei: 0.0, bloom: 1.0,
+            opacity: 1.0, alpha_test: 0.0, tex_has_alpha: false, transmission: 0.0, ior: 1.5, blend: 0, shade: 0, outline: 0.0, outline_lin: [0.0006, 0.0005, 0.0014], outline_ei: 0.0, bloom: 1.0,
             soft_fade: 0.38, fresnel: 0.0, refract: 0.0,
             bump_scale: 0.0, uv_scale: [1.0, 1.0], triplanar: false,
             top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0, edge_lin: [0.0; 3], edge_amt: 0.0,
@@ -427,7 +541,7 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
             ramp_cols: [[0.0; 3]; 3], ramp_stops: 0, ramp_mode: 0, uv_scroll: [0.0; 2],
             fresnel_fade: 0.0, sort_layer: 0, cutout: [0.0; 2], tear_u: 0.0,
             volumetric: 0.0, dissolve: [0.0, 4.0, 0.09], dissolve_lin: [1.0, 0.45, 0.05], dissolve_int: 3.2,
-            tex: None, vfx: None,
+            tex: None, tex_mips: None, vfx: None,
         });
     }
 
@@ -471,7 +585,7 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
 
     let built = engine.build_all_meshes();
     let est_tris: usize = built.iter().map(|(_, m, _)| m.indices.len() / 3).sum();
-    let mut shadow_tris: Vec<(Vec3, Vec3, Vec3)> = Vec::with_capacity(est_tris);
+    let mut shadow_tris: Vec<ShadowTri> = Vec::with_capacity(est_tris);
     let mut objs: Vec<PreparedWorldObj> = Vec::with_capacity(built.len());
     let mut bmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
     let mut bmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
@@ -479,7 +593,56 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
     let mut all_max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
     let mut has_explicit_ground = false;
 
-    for (obj, mesh_arc, wm) in built {
+    for (obj, mut mesh_arc, wm) in built {
+        if let Some(bone_filter) = weight_mode {
+            let n_v = mesh_arc.positions.len();
+            let mut wcols = vec![[0.34f32, 0.35, 0.39, 1.0]; n_v];
+            if let Some(rig) = engine.state.rigs.values().find(|r| r.bindings.iter().any(|b| b == &obj.id)) {
+                {
+                    let raw_m = engine.get_object_mesh(obj);
+                    if raw_m.positions.len() == n_v {
+                        let rest_wm = engine.rest_world_matrix(&obj.id);
+                        let sw = engine.get_skin_weights(obj, &raw_m, rest_wm, rig);
+                        if let Some(pat) = bone_filter {
+                            let pat_low = pat.to_ascii_lowercase();
+                            let match_bones: Vec<bool> = rig
+                                .bones
+                                .iter()
+                                .map(|b| {
+                                    let bl = b.name.to_ascii_lowercase();
+                                    bl == pat_low || bl.contains(&pat_low)
+                                })
+                                .collect();
+                            for vi in 0..n_v {
+                                let mut w_sum = 0.0f32;
+                                for slot in 0..4 {
+                                    let bi = sw.joints[vi][slot] as usize;
+                                    if bi < match_bones.len() && match_bones[bi] {
+                                        w_sum += sw.weights[vi][slot];
+                                    }
+                                }
+                                wcols[vi] = weight_heat_rgb(w_sum);
+                            }
+                        } else {
+                            for vi in 0..n_v {
+                                let mut best_b = 0usize;
+                                let mut best_w = 0.0f32;
+                                for slot in 0..4 {
+                                    if sw.weights[vi][slot] > best_w {
+                                        best_w = sw.weights[vi][slot];
+                                        best_b = sw.joints[vi][slot] as usize;
+                                    }
+                                }
+                                wcols[vi] = if best_w > 0.01 { bone_id_rgb(best_b) } else { [0.22, 0.23, 0.27, 1.0] };
+                            }
+                        }
+                    }
+                }
+            }
+            let mut m_clone = (*mesh_arc).clone();
+            m_clone.colors = wcols;
+            mesh_arc = Arc::new(m_clone);
+        }
         let is_ground_obj = obj.kind == "plane" || obj.kind == "terrain" || obj.kind == "floor";
         if is_ground_obj { has_explicit_ground = true; }
         let base_mat_idx = *mat_map.get(&obj.material).unwrap_or(&def_idx);
@@ -516,9 +679,12 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
                     rough: base.rough,
                     metal: base.metal,
                     clearcoat: base.clearcoat,
+                    sss: base.sss,
                     sheen: base.sheen,
                     iridescence: base.iridescence,
                     opacity: op,
+                    alpha_test: base.alpha_test,
+                    tex_has_alpha: base.tex_has_alpha,
                     transmission: base.transmission,
                     ior: base.ior,
                     blend: if base.blend == 0 && op < 0.99 { 1 } else { base.blend },
@@ -563,6 +729,7 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
                     dissolve_lin: base.dissolve_lin,
                     dissolve_int: base.dissolve_int,
                     tex: base.tex.clone(),
+                    tex_mips: base.tex_mips.clone(),
                     vfx: base.vfx.clone(),
                 };
                 if let Some(c) = col_ov {
@@ -576,7 +743,10 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
             if let Some(ref rec) = src_mat.texture {
                 if crate::textures::texture_needs_mesh_geo(rec) {
                     let mut geo_mat = mats[mat_idx].clone();
-                    geo_mat.tex = Some(crate::textures::generate_texture_maps_for_mesh(rec, &mesh_arc, &wm, min_tex_res));
+                    let gm_tex = crate::textures::generate_texture_maps_for_mesh(rec, &mesh_arc, &wm, min_tex_res);
+                    geo_mat.tex_has_alpha = detect_tex_has_alpha(&gm_tex);
+                    geo_mat.tex_mips = Some(get_or_build_mip_chain(&gm_tex));
+                    geo_mat.tex = Some(gm_tex);
                     mat_idx = mats.len();
                     mats.push(geo_mat);
                 }
@@ -596,9 +766,20 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
             }
         }
         let is_unlit_emissive = mats[mat_idx].shade == 2 && mats[mat_idx].em_int > 0.05;
+        let has_uvs = mesh_arc.uvs.len() == wpos.len();
         if !is_fx && !is_unlit_emissive {
             for t in mesh_arc.indices.chunks_exact(3) {
-                shadow_tris.push((wpos[t[0] as usize], wpos[t[1] as usize], wpos[t[2] as usize]));
+                let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+                let uvs = if has_uvs {
+                    [mesh_arc.uvs[i0], mesh_arc.uvs[i1], mesh_arc.uvs[i2]]
+                } else {
+                    [[0.0; 2]; 3]
+                };
+                shadow_tris.push(ShadowTri {
+                    p: [wpos[i0], wpos[i1], wpos[i2]],
+                    uv: uvs,
+                    mat_idx,
+                });
             }
         }
         let is_open_kind = obj.kind.starts_with("vfx_")
@@ -645,6 +826,7 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
         let cull_mode = if is_fx
             || is_open_kind
             || mats[mat_idx].opacity < 0.99
+            || mats[mat_idx].alpha_test > 0.005
             || mats[mat_idx].blend != 0
             || mats[mat_idx].cutout[1] > 1e-4
             || mats[mat_idx].tear_u > 1e-4
@@ -768,7 +950,8 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
             }
         }
         let Some(em_t) = engine.resolved_emitter_time_at(em, cur_t) else { continue; };
-        let samples = evaluate_emitter_at(em, em_t, origin);
+        let eff_em = engine.resolved_emitter_at(em, cur_t);
+        let samples = evaluate_emitter_at(&eff_em, em_t, origin);
         if em.light_intensity > 0.02 && !samples.is_empty() && proxy_lights_added < 8 {
             let c1 = srgb_to_lin(hex_to_rgb_f32(&em.c1));
             let c2 = srgb_to_lin(hex_to_rgb_f32(&em.c2));
@@ -803,9 +986,12 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
                     rough: if is_emissive { 0.25 } else { 0.72 },
                     metal: 0.15,
                     clearcoat: 0.0,
+                    sss: 0.0,
                     sheen: 0.0,
                     iridescence: 0.0,
                     opacity: 1.0,
+                    alpha_test: 0.0,
+                    tex_has_alpha: false,
                     transmission: 0.0,
                     ior: 1.5,
                     blend: 0,
@@ -850,6 +1036,7 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
                     dissolve_lin: [1.0, 0.45, 0.05],
                     dissolve_int: 3.2,
                     tex: None,
+                    tex_mips: None,
                     vfx: None,
                 });
                 let mut wpos = Vec::with_capacity(base_mesh.positions.len() * samples.len());
@@ -901,7 +1088,19 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
 
     let scenter = if shadow_tris.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
     let srad = if shadow_tris.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
-    let shadow_map = build_shadow_map(&shadow_tris, key_dir, scenter, srad, shadow_res);
+    let cam_pos = Vec3::from_arr(engine.state.camera.pos);
+    let cam_tgt = Vec3::from_arr(engine.state.camera.target);
+    let shadow_map = build_csm_shadow_map(
+        &shadow_tris,
+        &mats,
+        key_dir,
+        scenter,
+        srad,
+        cam_pos,
+        cam_tgt,
+        engine.state.camera.ortho,
+        shadow_res,
+    );
     let floor_y = if shadow_tris.is_empty() { 0.0 } else { bmin.y.min(0.0) };
     let mut env = RenderEnv::from_scene(engine.state.env.as_str(), &engine.state.env_def);
     env.stud_grid_step = 2.0 / engine.studs_scale();

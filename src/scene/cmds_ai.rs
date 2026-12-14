@@ -406,40 +406,117 @@ impl SceneEngine {
             .collect()
     }
 
-    // `cam auto [hero|3/4|front|side|top|icon] [pad=1.25] [fov=40]`
-    pub(super) fn cmd_cam_auto(&mut self, args: &[String]) -> Result<(), String> {
+    // `cam auto [hero|3/4|front|side|top|icon|closeup] [focus=<pat>] [pad=1.25] [fov=40]`
+    // `cam focus <pat> [view=hero|front|back|side|left|top|closeup] [pad=1.22] [fov=36]`
+    pub(super) fn compute_auto_camera(&self, focus_pat: Option<&str>, args: &[String]) -> Option<super::CameraDef> {
         let mut angle = "hero".to_string();
-        let mut pad = 1.28f32;
+        let mut pad_opt: Option<f32> = None;
         let mut fov_opt: Option<f32> = None;
+        let mut pat_opt: Option<String> = focus_pat.map(|s| s.to_string());
         for tok in args {
             if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
                     "angle" | "view" => angle = v.to_lowercase(),
-                    "pad" | "margin" => pad = v.parse::<f32>().unwrap_or(1.28).clamp(0.8, 3.0),
-                    "fov" => fov_opt = v.parse::<f32>().ok().map(|f| f.clamp(18.0, 90.0)),
+                    "pad" | "margin" => pad_opt = v.parse::<f32>().ok().map(|p| p.clamp(0.75, 3.5)),
+                    "fov" => fov_opt = v.parse::<f32>().ok().map(|f| f.clamp(16.0, 95.0)),
+                    "focus" | "target_obj" | "obj" => pat_opt = Some(v.to_string()),
                     _ => {}
                 }
-            } else if !tok.eq_ignore_ascii_case("auto") {
+            } else if !tok.eq_ignore_ascii_case("auto") && !tok.eq_ignore_ascii_case("focus") {
                 angle = tok.to_lowercase();
             }
         }
-        let Some((mn, mx)) = scene_subject_aabb(self) else { return Ok(()); };
+        let (mn, mx) = if let Some(ref pat) = pat_opt {
+            if pat.eq_ignore_ascii_case("all") {
+                scene_subject_aabb(self)?
+            } else {
+                let built = self.build_all_meshes();
+                let mut mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+                let mut mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+                let mut any = false;
+                for (o, m, wm) in &built {
+                    if o.is_ref || !matches_wildcard(&o.id, pat) {
+                        continue;
+                    }
+                    for &p in &m.positions {
+                        let wp = wm.transform_point(Vec3::from_arr(p));
+                        mn = mn.min(wp);
+                        mx = mx.max(wp);
+                        any = true;
+                    }
+                }
+                if any { (mn, mx) } else { scene_subject_aabb(self)? }
+            }
+        } else {
+            scene_subject_aabb(self)?
+        };
         let center = (mn + mx) * 0.5;
-        let radius = ((mx - mn).len() * 0.5).max(0.35);
-        let fov = fov_opt.unwrap_or(if angle == "icon" { 34.0 } else { 40.0 });
+        let radius = ((mx - mn).len() * 0.5).max(0.25);
+        let default_pad = if angle == "closeup" || angle == "detail" { 1.05 } else { 1.28 };
+        let pad = pad_opt.unwrap_or(default_pad);
+        let fov = fov_opt.unwrap_or(match angle.as_str() {
+            "icon" => 34.0,
+            "closeup" | "detail" => 32.0,
+            _ => 40.0,
+        });
         let dist = (radius / (fov.to_radians() * 0.5).sin()) * pad;
         let dir = match angle.as_str() {
             "front" => Vec3::new(0.0, 0.12, 1.0),
-            "back" => Vec3::new(0.0, 0.12, -1.0),
+            "back" | "rear" => Vec3::new(0.0, 0.14, -1.0),
             "side" | "right" => Vec3::new(1.0, 0.12, 0.0),
             "left" => Vec3::new(-1.0, 0.12, 0.0),
-            "top" => Vec3::new(0.0, 1.0, 0.08),
+            "top" | "map" => Vec3::new(0.0, 1.0, 0.08),
+            "closeup" | "detail" => Vec3::new(0.32, 0.16, 0.93),
             "icon" => Vec3::new(0.58, 0.36, 0.73),
             _ => Vec3::new(0.62, 0.34, 0.72),
         }.norm();
-        self.state.camera.pos = (center + dir * dist).to_arr();
-        self.state.camera.target = center.to_arr();
-        self.state.camera.fov = fov;
+        let mut cam = self.state.camera.clone();
+        cam.pos = (center + dir * dist).to_arr();
+        cam.target = center.to_arr();
+        cam.fov = fov;
+        cam.ortho = false;
+        Some(cam)
+    }
+
+    pub(super) fn cmd_cam_auto(&mut self, args: &[String]) -> Result<(), String> {
+        if let Some(cam) = self.compute_auto_camera(None, args) {
+            self.state.camera = cam;
+        }
+        Ok(())
+    }
+
+    pub(super) fn cmd_cam_focus(&mut self, args: &[String]) -> Result<(), String> {
+        let pat = args.get(1).ok_or("usage: cam focus <id|pat|all> [view=hero|front|back|side|top|closeup] [pad=1.2] [fov=36]")?;
+        if let Some(cam) = self.compute_auto_camera(Some(pat), args.get(2..).unwrap_or(&[])) {
+            self.state.camera = cam;
+        }
+        Ok(())
+    }
+
+    // `cam_def <name> [@pos -> tgt [fov=..]] | [focus=<id|pat|all> [view=hero|back|closeup|top] [pad=..] [fov=..]]`
+    pub(super) fn cmd_cam_def(&mut self, args: &[String]) -> Result<(), String> {
+        let name = args.first().ok_or("usage: cam_def <name> [@x,y,z -> tx,ty,tz | focus=<pat> view=hero|back|closeup|top] [fov=40]")?;
+        if name.eq_ignore_ascii_case("clear") {
+            self.state.cameras.clear();
+            return Ok(());
+        }
+        let rest = args.get(1..).unwrap_or(&[]);
+        let has_focus_or_auto = rest.iter().any(|t| {
+            t.eq_ignore_ascii_case("auto")
+                || t.starts_with("focus=")
+                || t.starts_with("view=")
+                || matches!(t.to_ascii_lowercase().as_str(), "hero" | "front" | "back" | "side" | "left" | "top" | "closeup" | "detail")
+        });
+        let saved = self.state.camera.clone();
+        let cam = if has_focus_or_auto && !rest.iter().any(|t| t.starts_with('@')) {
+            self.compute_auto_camera(None, rest).unwrap_or_else(|| saved.clone())
+        } else {
+            self.cmd_cam(rest)?;
+            let c = self.state.camera.clone();
+            self.state.camera = saved;
+            c
+        };
+        self.state.cameras.insert(name.clone(), cam);
         Ok(())
     }
 
@@ -689,12 +766,16 @@ impl SceneEngine {
         let mut align = true;
         let mut scale_end = 1.0f32;
         let mut offset = Vec3::ZERO;
+        let mut snap_ground = false;
+        let mut y_off = 0.0f32;
         for tok in args.get(3..).unwrap_or(&[]) {
             if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
                     "align" | "orient" => align = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "scale_end" | "taper" => scale_end = v.parse::<f32>().unwrap_or(1.0).clamp(0.05, 4.0),
                     "offset" | "off" => offset = Vec3::from_arr(parse_vec3(v)),
+                    "snap_ground" | "ground" => snap_ground = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "y_off" | "yoff" => y_off = v.parse().unwrap_or(0.0),
                     _ => {}
                 }
             }
@@ -723,9 +804,16 @@ impl SceneEngine {
             let p3 = ctrl[(seg + 2).min(n - 1)];
             catmull_point(p0, p1, p2, p3, lt)
         };
+        let (src_mn, _) = self.world_bounds(&src_obj);
+        let src_base_lift = src_obj.pos[1] - src_mn.y;
         for i in 0..count {
             let u = i as f32 / (count - 1) as f32;
-            let pos = sample_curve(u) + offset;
+            let mut pos = sample_curve(u) + offset;
+            if snap_ground {
+                if let Some(hy) = self.sample_ground_y_at(pos.x, pos.z, pos.y + 50.0, Some(curve_id)) {
+                    pos.y = hy + src_base_lift + y_off;
+                }
+            }
             let p_a = sample_curve((u - 0.02).max(0.0));
             let p_b = sample_curve((u + 0.02).min(1.0));
             let tang = (p_b - p_a).norm();

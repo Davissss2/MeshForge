@@ -13,6 +13,38 @@ use crate::math::Vec3;
 use super::eval::{parse_scale3, parse_vec3};
 use super::SceneEngine;
 
+fn split_kf_prop_suffix(lhs: &str) -> Option<(&str, &'static str)> {
+    const SUFFIXES: &[(&str, &str)] = &[
+        (".dpos.x", "dpos.x"), (".dpos.y", "dpos.y"), (".dpos.z", "dpos.z"),
+        (".dp.x", "dpos.x"), (".dp.y", "dpos.y"), (".dp.z", "dpos.z"),
+        (".drot.x", "drot.x"), (".drot.y", "drot.y"), (".drot.z", "drot.z"),
+        (".dr.x", "drot.x"), (".dr.y", "drot.y"), (".dr.z", "drot.z"),
+        (".dscale.x", "dscale.x"), (".dscale.y", "dscale.y"), (".dscale.z", "dscale.z"),
+        (".ds.x", "dscale.x"), (".ds.y", "dscale.y"), (".ds.z", "dscale.z"),
+        (".pos.x", "pos.x"), (".pos.y", "pos.y"), (".pos.z", "pos.z"),
+        (".p.x", "pos.x"), (".p.y", "pos.y"), (".p.z", "pos.z"),
+        (".rot.x", "rot.x"), (".rot.y", "rot.y"), (".rot.z", "rot.z"),
+        (".r.x", "rot.x"), (".r.y", "rot.y"), (".r.z", "rot.z"),
+        (".scale.x", "scale.x"), (".scale.y", "scale.y"), (".scale.z", "scale.z"),
+        (".s.x", "scale.x"), (".s.y", "scale.y"), (".s.z", "scale.z"),
+        (".dpos", "dpos"), (".dp", "dpos"),
+        (".drot", "drot"), (".dr", "drot"),
+        (".dscale", "dscale"), (".ds", "dscale"),
+        (".pos", "pos"), (".p", "pos"),
+        (".rot", "rot"), (".r", "rot"),
+        (".scale", "scale"), (".s", "scale"),
+        (".ik", "ik"),
+    ];
+    for &(suf, prop) in SUFFIXES {
+        if let Some(base) = lhs.strip_suffix(suf) {
+            if !base.is_empty() {
+                return Some((base, prop));
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn parse_bezier_tangents(v: &str) -> Result<[f32; 4], String> {
     let nums: Vec<f32> = v
         .trim_matches(|c| c == '"' || c == '\'' || c == '(' || c == ')')
@@ -98,18 +130,39 @@ impl SceneEngine {
                 _ => {}
             }
 
-            // Support `bone.p=...`, `bone.r=...`, `bone.s=...`, `bone.ik=@x,y,z`,
-            // OR `bone=@x,y,z[|pole:px,py,pz][|r:rx,ry,rz]`, OR `bone=ik:x,y,z[|pole:...]`, OR `bone=p:...|r:...|s:...`, OR `bone=rx,ry,rz`
-            let (raw_bone, explicit_prop) = if let Some(b) = lhs.strip_suffix(".p").or_else(|| lhs.strip_suffix(".pos")) {
-                (b, Some("pos"))
-            } else if let Some(b) = lhs.strip_suffix(".r").or_else(|| lhs.strip_suffix(".rot")) {
-                (b, Some("rot"))
-            } else if let Some(b) = lhs.strip_suffix(".s").or_else(|| lhs.strip_suffix(".scale")) {
-                (b, Some("scale"))
-            } else if let Some(b) = lhs.strip_suffix(".ik") {
-                (b, Some("ik"))
+            // Support `bone.p=...`, `bone.pos.x|y|z=...`, `bone.dpos=...`, `bone.r=...`, `bone.rot.x|y|z=...`, `bone.drot=...`,
+            // `bone.s=...`, `bone.s.x|y|z=...`, `bone.pos+=...`, `bone.rot.y+=...`, `bone.ik=@x,y,z`,
+            // OR `bone=@x,y,z[|pole:px,py,pz][|r:rx,ry,rz]`, OR `bone=p:...|r:...|s:...`, OR `bone=rx,ry,rz`
+            let (lhs_clean, is_plus_eq) = if let Some(stripped) = lhs.strip_suffix('+') {
+                (stripped, true)
             } else {
-                (lhs, None)
+                (lhs, false)
+            };
+            let (raw_bone, explicit_prop) = if let Some((b, suffix)) = split_kf_prop_suffix(lhs_clean) {
+                let mapped = if is_plus_eq {
+                    match suffix {
+                        "pos" => "dpos",
+                        "pos.x" => "dpos.x",
+                        "pos.y" => "dpos.y",
+                        "pos.z" => "dpos.z",
+                        "rot" => "drot",
+                        "rot.x" => "drot.x",
+                        "rot.y" => "drot.y",
+                        "rot.z" => "drot.z",
+                        "scale" => "dscale",
+                        "scale.x" => "dscale.x",
+                        "scale.y" => "dscale.y",
+                        "scale.z" => "dscale.z",
+                        other => other,
+                    }
+                } else {
+                    suffix
+                };
+                (b, Some(mapped))
+            } else if is_plus_eq {
+                (lhs_clean, Some("drot"))
+            } else {
+                (lhs_clean, None)
             };
 
             let resolved = resolve_semantic_bone(raw_bone, &bone_names)
@@ -132,19 +185,49 @@ impl SceneEngine {
                     ik_requests.push((resolved, pt, pole));
                 }
             } else if let Some(prop) = explicit_prop {
-                let val = if prop == "scale" { parse_scale3(rhs) } else { parse_vec3(rhs) };
+                let val = if prop == "scale" {
+                    parse_scale3(rhs)
+                } else if prop.contains('.') {
+                    let sv = rhs.trim().parse::<f32>().unwrap_or(0.0);
+                    [sv, sv, sv]
+                } else {
+                    parse_vec3(rhs)
+                };
                 assignments.push((target, prop.to_string(), val));
             } else if rhs.contains('|')
-                || rhs.starts_with("p:")
-                || rhs.starts_with("r:")
-                || rhs.starts_with("s:")
-                || rhs.starts_with("ik:")
+                || rhs.contains(':')
                 || rhs.starts_with('@')
             {
                 let mut ik_tgt: Option<[f32; 3]> = None;
                 let mut ik_pole: Option<[f32; 3]> = None;
-                for seg in rhs.split('|') {
-                    let s = seg.trim();
+                let mut rot_accum: Option<[f32; 3]> = None;
+                let bone_ref = rig.bone_index(&resolved).map(|bi| &rig.bones[bi]);
+                // Split by `|`, and also allow comma-separated semantic verbs like `lift:45,fwd:60,twist:15`
+                let mut segs: Vec<&str> = Vec::new();
+                for pipe_seg in rhs.split('|') {
+                    let ps = pipe_seg.trim();
+                    let is_multi_verb = ps.contains(',')
+                        && ps.split(',').all(|part| {
+                            let pl = part.trim();
+                            pl.starts_with("bend:")
+                                || pl.starts_with("twist:")
+                                || pl.starts_with("raise:")
+                                || pl.starts_with("lift:")
+                                || pl.starts_with("fwd:")
+                                || pl.starts_with("spread:")
+                                || pl.starts_with("side:")
+                                || pl.starts_with("lean:")
+                                || pl.starts_with("arch:")
+                        });
+                    if is_multi_verb {
+                        for sub in ps.split(',') {
+                            segs.push(sub.trim());
+                        }
+                    } else {
+                        segs.push(ps);
+                    }
+                }
+                for s in segs {
                     if let Some(v) = s.strip_prefix("ik:") {
                         ik_tgt = Some(self.resolve_pos_expr(v.trim_start_matches('@')));
                     } else if let Some(v) = s.strip_prefix('@') {
@@ -154,12 +237,44 @@ impl SceneEngine {
                     } else if let Some(v) = s.strip_prefix("p:").or_else(|| s.strip_prefix("pos:")) {
                         assignments.push((target.clone(), "pos".into(), parse_vec3(v)));
                     } else if let Some(v) = s.strip_prefix("r:").or_else(|| s.strip_prefix("rot:")) {
-                        assignments.push((target.clone(), "rot".into(), parse_vec3(v)));
+                        let rv = parse_vec3(v);
+                        let acc = rot_accum.get_or_insert([0.0; 3]);
+                        acc[0] += rv[0]; acc[1] += rv[1]; acc[2] += rv[2];
+                    } else if let Some(v) = s.strip_prefix("bend:").or_else(|| s.strip_prefix("fwd:")).or_else(|| s.strip_prefix("lean:")) {
+                        let deg = v.parse::<f32>().unwrap_or(0.0);
+                        let d = anatomical_bone_euler(bone_ref, &resolved, "bend", deg);
+                        let acc = rot_accum.get_or_insert([0.0; 3]);
+                        acc[0] += d[0]; acc[1] += d[1]; acc[2] += d[2];
+                    } else if let Some(v) = s.strip_prefix("arch:") {
+                        let deg = v.parse::<f32>().unwrap_or(0.0);
+                        let d = anatomical_bone_euler(bone_ref, &resolved, "bend", -deg);
+                        let acc = rot_accum.get_or_insert([0.0; 3]);
+                        acc[0] += d[0]; acc[1] += d[1]; acc[2] += d[2];
+                    } else if let Some(v) = s.strip_prefix("twist:") {
+                        let deg = v.parse::<f32>().unwrap_or(0.0);
+                        let d = anatomical_bone_euler(bone_ref, &resolved, "twist", deg);
+                        let acc = rot_accum.get_or_insert([0.0; 3]);
+                        acc[0] += d[0]; acc[1] += d[1]; acc[2] += d[2];
+                    } else if let Some(v) = s.strip_prefix("raise:").or_else(|| s.strip_prefix("lift:")) {
+                        let deg = v.parse::<f32>().unwrap_or(0.0);
+                        let d = anatomical_bone_euler(bone_ref, &resolved, "raise", deg);
+                        let acc = rot_accum.get_or_insert([0.0; 3]);
+                        acc[0] += d[0]; acc[1] += d[1]; acc[2] += d[2];
+                    } else if let Some(v) = s.strip_prefix("spread:").or_else(|| s.strip_prefix("side:")) {
+                        let deg = v.parse::<f32>().unwrap_or(0.0);
+                        let d = anatomical_bone_euler(bone_ref, &resolved, "spread", deg);
+                        let acc = rot_accum.get_or_insert([0.0; 3]);
+                        acc[0] += d[0]; acc[1] += d[1]; acc[2] += d[2];
                     } else if let Some(v) = s.strip_prefix("s:").or_else(|| s.strip_prefix("scale:")) {
                         assignments.push((target.clone(), "scale".into(), parse_scale3(v)));
                     } else if !s.is_empty() {
-                        assignments.push((target.clone(), "rot".into(), parse_vec3(s)));
+                        let rv = parse_vec3(s);
+                        let acc = rot_accum.get_or_insert([0.0; 3]);
+                        acc[0] += rv[0]; acc[1] += rv[1]; acc[2] += rv[2];
                     }
+                }
+                if let Some(r_final) = rot_accum {
+                    assignments.push((target.clone(), "rot".into(), r_final));
                 }
                 if let Some(pt) = ik_tgt {
                     ik_requests.push((resolved, pt, ik_pole));
@@ -640,5 +755,64 @@ impl SceneEngine {
             }
             other => Err(format!("unknown nla subcommand '{}' (use add|del|clear)", other)),
         }
+    }
+}
+
+/// Convert normalized anatomical bone rotations (`bend`, `twist`, `raise`, `spread`) into rig-space Euler degrees.
+/// Eliminates `-Y` vs `+Y` limb pitch sign flips and mirrors L/R lateral abduction symmetrically.
+pub(super) fn anatomical_bone_euler(
+    bone: Option<&crate::rig::BoneDef>,
+    bone_name: &str,
+    channel: &str,
+    deg: f32,
+) -> [f32; 3] {
+    let low = bone_name.to_lowercase();
+    let dy = bone.map(|b| b.tail[1] - b.head[1]).unwrap_or(0.0);
+    let hx = bone.map(|b| b.head[0]).unwrap_or(0.0);
+    let side = if low.ends_with("_l") || low.contains("left") || hx > 0.015 {
+        1.0
+    } else if low.ends_with("_r") || low.contains("right") || hx < -0.015 {
+        -1.0
+    } else {
+        1.0
+    };
+    let is_knee = low.contains("shin") || low.contains("lower_leg") || low.contains("lowerleg") || low.contains("calf") || low.contains("knee");
+    let is_elbow = low.contains("lower_arm") || low.contains("lowerarm") || low.contains("forearm") || low.contains("elbow");
+    let is_foot = low.contains("foot") || low.contains("ankle");
+    let points_down = dy < -0.04;
+
+    match channel {
+        "bend" => {
+            if is_knee {
+                [deg, 0.0, 0.0] // knee flexes shin backward (+rx on -Y bone)
+            } else if is_elbow || is_foot {
+                [-deg, 0.0, 0.0] // elbow flexes forearm forward/up; foot dorsiflexes toe up
+            } else if points_down {
+                [-deg, 0.0, 0.0] // thigh/upper_arm/cape forward flexion (-rx moves -Y bone toward +Z)
+            } else {
+                [deg, 0.0, 0.0] // spine/chest/neck/head forward flexion (+rx moves +Y bone toward +Z)
+            }
+        }
+        "raise" => {
+            // Raise limb forward/upward toward +Z/+Y regardless of rest axis
+            if points_down {
+                [-deg, 0.0, 0.0]
+            } else {
+                [-deg, 0.0, 0.0]
+            }
+        }
+        "spread" => {
+            // Abduct outward away from body centerline symmetrically for L (+X) and R (-X)
+            if points_down {
+                [0.0, 0.0, side * deg]
+            } else {
+                [0.0, 0.0, -side * deg]
+            }
+        }
+        "twist" => {
+            // Axial twist around bone Y, mirrored cleanly across L/R
+            [0.0, side * deg, 0.0]
+        }
+        _ => [0.0; 3],
     }
 }

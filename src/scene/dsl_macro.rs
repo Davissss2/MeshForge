@@ -3,12 +3,20 @@
 
 use std::collections::BTreeMap;
 
+use super::dsl_math::{eval_line_tokens, line_needs_math_eval, split_top_level_commas};
+pub use super::dsl_math::eval_math_str;
 use super::eval::fmt_f;
 use super::types::DslMacroDef;
 
-const MAX_REPEAT: usize = 256;
-const MAX_DEPTH: usize = 8;
-const MAX_EXPANDED_LINES: usize = 4096;
+pub(super) struct ExpandResult {
+    pub lines: Vec<String>,
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+}
+
+const MAX_REPEAT: usize = 512;
+const MAX_DEPTH: usize = 24;
+const MAX_EXPANDED_LINES: usize = 16384;
 
 /// Split script into top-level statements while respecting quotes, `#` line comments, and `{ ... }` blocks.
 pub(super) fn split_top_level(script: &str) -> Vec<String> {
@@ -118,29 +126,58 @@ pub fn expand_dsl_checked(script: &str) -> (Vec<String>, bool) {
 }
 
 /// Expand DSL using persistent `vars` and `macros` maps (carried across `SceneEngine::exec` turns).
+#[allow(dead_code)]
 pub(super) fn expand_dsl_with_env(
     script: &str,
     vars: &mut BTreeMap<String, String>,
     macros: &mut BTreeMap<String, DslMacroDef>,
 ) -> (Vec<String>, bool) {
+    let empty_pin = BTreeMap::new();
+    expand_dsl_with_env_pinned(script, vars, macros, &empty_pin)
+}
+
+/// Expand DSL while preserving `pinned_vars` (e.g. CLI `--var`) across top-level `clear`/`reset`.
+pub(super) fn expand_dsl_with_env_pinned(
+    script: &str,
+    vars: &mut BTreeMap<String, String>,
+    macros: &mut BTreeMap<String, DslMacroDef>,
+    pinned_vars: &BTreeMap<String, String>,
+) -> (Vec<String>, bool) {
+    let res = expand_dsl_with_diagnostics(script, vars, macros, pinned_vars);
+    (res.lines, res.truncated)
+}
+
+/// Expand DSL and collect expansion warnings (such as macro argument count mismatches) for `lint`.
+pub(super) fn expand_dsl_with_diagnostics(
+    script: &str,
+    vars: &mut BTreeMap<String, String>,
+    macros: &mut BTreeMap<String, DslMacroDef>,
+    pinned_vars: &BTreeMap<String, String>,
+) -> ExpandResult {
     let mut out: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     let mut truncated = false;
-    expand_block(script, vars, macros, &mut out, 0, &mut truncated);
-    (out, truncated)
+    expand_block(script, vars, macros, pinned_vars, &mut out, &mut warnings, 0, 0.0, &mut truncated);
+    ExpandResult {
+        lines: out,
+        truncated,
+        warnings,
+    }
 }
 
 fn expand_block(
     script: &str,
     vars: &mut BTreeMap<String, String>,
     macros: &mut BTreeMap<String, DslMacroDef>,
+    pinned_vars: &BTreeMap<String, String>,
     out: &mut Vec<String>,
+    warnings: &mut Vec<String>,
     depth: usize,
+    time_offset: f32,
     truncated: &mut bool,
 ) {
     if depth > MAX_DEPTH || out.len() >= MAX_EXPANDED_LINES {
-        if out.len() >= MAX_EXPANDED_LINES {
-            *truncated = true;
-        }
+        *truncated = true;
         return;
     }
     for raw in split_top_level(script) {
@@ -154,10 +191,13 @@ fn expand_block(
         }
         let lower_head = s.split_whitespace().next().unwrap_or("").to_lowercase();
 
-        // Reset persistent vars/macros on top-level `clear`/`reset`
+        // Reset persistent vars/macros on top-level `clear`/`reset`, preserving CLI `--var` overrides
         if depth == 0 && (lower_head == "clear" || lower_head == "reset") {
             vars.clear();
             macros.clear();
+            for (k, v) in pinned_vars {
+                vars.insert(k.clone(), v.clone());
+            }
             out.push(s.to_string());
             continue;
         }
@@ -210,14 +250,29 @@ fn expand_block(
             }
         }
 
+        // `at_time <offset> { body }` (nestable relative timeline shift for reusable VFX/anim blocks)
+        if matches!(lower_head.as_str(), "at_time" | "time_offset" | "tshift") {
+            if let (Some(lb), Some(rb)) = (s.find('{'), s.rfind('}')) {
+                if rb > lb {
+                    let expr_raw = substitute_vars(s[lower_head.len()..lb].trim(), vars);
+                    let dt = eval_math_str(&expr_raw)
+                        .or_else(|| expr_raw.trim().parse::<f32>().ok())
+                        .unwrap_or(0.0);
+                    let body = &s[lb + 1..rb];
+                    expand_block(body, vars, macros, pinned_vars, out, warnings, depth + 1, time_offset + dt, truncated);
+                    continue;
+                }
+            }
+        }
+
         // `if <cond> { body } [else { else_body }]`
         if lower_head == "if" {
             if let Some((cond_raw, then_body, else_body)) = parse_if_block(s) {
                 let cond_sub = substitute_vars(cond_raw, vars);
                 if eval_condition(&cond_sub) {
-                    expand_block(then_body, vars, macros, out, depth + 1, truncated);
+                    expand_block(then_body, vars, macros, pinned_vars, out, warnings, depth + 1, time_offset, truncated);
                 } else if let Some(eb) = else_body {
-                    expand_block(eb, vars, macros, out, depth + 1, truncated);
+                    expand_block(eb, vars, macros, pinned_vars, out, warnings, depth + 1, time_offset, truncated);
                 }
                 continue;
             }
@@ -248,7 +303,7 @@ fn expand_block(
                         if out.len() >= MAX_EXPANDED_LINES { *truncated = true; break; }
                         vars.insert(var_name.clone(), idx.to_string());
                         vars.insert("t".to_string(), fmt_f(idx as f32 / denom));
-                        expand_block(body, vars, macros, out, depth + 1, truncated);
+                        expand_block(body, vars, macros, pinned_vars, out, warnings, depth + 1, time_offset, truncated);
                     }
                     match prev_i {
                         Some(v) => { vars.insert(var_name, v); }
@@ -263,19 +318,23 @@ fn expand_block(
             }
         }
 
-        // `call <macroName> [args...]` (supports space-sep, comma-sep `a,b,c`, `name(a,b)`, and `param=val`)
+        // `call <macroName> [args...]` (supports space-sep, comma-sep `a,b,c`, mixed `id x,y,z rx,ry,rz`, `name(a,b)`, and `param=val`)
         if lower_head == "call" {
-            let expanded_line = eval_line_tokens(&substitute_vars(s, vars));
-            let after_call = expanded_line.get(4..).unwrap_or("").trim();
-            let (mname_raw, raw_args) = split_macro_call_head(after_call);
+            let sub_line = substitute_vars(s, vars);
+            let after_call = sub_line.get(4..).unwrap_or("").trim();
+            let (mname_raw, raw_args_uneval) = split_macro_call_head(after_call);
+            let raw_args = eval_line_tokens(raw_args_uneval);
             if let Some(mdef) = macros.get(&mname_raw.to_lowercase()).cloned() {
-                let bound_args = parse_macro_call_args(raw_args, &mdef.params);
+                let (bound_args, warn) = parse_macro_call_args(mname_raw, &raw_args, &mdef.params);
+                if let Some(w) = warn {
+                    warnings.push(w);
+                }
                 let mut saved: Vec<(String, Option<String>)> = Vec::new();
                 for (pname, arg_val) in bound_args {
                     saved.push((pname.clone(), vars.get(&pname).cloned()));
                     vars.insert(pname, arg_val);
                 }
-                expand_block(&mdef.body, vars, macros, out, depth + 1, truncated);
+                expand_block(&mdef.body, vars, macros, pinned_vars, out, warnings, depth + 1, time_offset, truncated);
                 for (pname, old) in saved {
                     match old {
                         Some(v) => { vars.insert(pname, v); }
@@ -289,15 +348,19 @@ fn expand_block(
         // Direct macro invocation shorthand if first word (or `name(...)`) matches a defined macro
         let direct_head = lower_head.split('(').next().unwrap_or(&lower_head);
         if let Some(mdef) = macros.get(direct_head).cloned() {
-            let expanded_line = eval_line_tokens(&substitute_vars(s, vars));
-            let (_, raw_args) = split_macro_call_head(&expanded_line);
-            let bound_args = parse_macro_call_args(raw_args, &mdef.params);
+            let sub_line = substitute_vars(s, vars);
+            let (mname_raw, raw_args_uneval) = split_macro_call_head(&sub_line);
+            let raw_args = eval_line_tokens(raw_args_uneval);
+            let (bound_args, warn) = parse_macro_call_args(mname_raw, &raw_args, &mdef.params);
+            if let Some(w) = warn {
+                warnings.push(w);
+            }
             let mut saved: Vec<(String, Option<String>)> = Vec::new();
             for (pname, arg_val) in bound_args {
                 saved.push((pname.clone(), vars.get(&pname).cloned()));
                 vars.insert(pname, arg_val);
             }
-            expand_block(&mdef.body, vars, macros, out, depth + 1, truncated);
+            expand_block(&mdef.body, vars, macros, pinned_vars, out, warnings, depth + 1, time_offset, truncated);
             for (pname, old) in saved {
                 match old {
                     Some(v) => { vars.insert(pname, v); }
@@ -308,31 +371,108 @@ fn expand_block(
         }
 
         // Normal DSL statement: substitute $vars and evaluate inline math sub-expressions
-        if vars.is_empty()
-            && !s.contains('%')
-            && !s.contains("sin(")
-            && !s.contains("cos(")
-            && !s.contains("tan(")
-            && !s.contains("sqrt(")
-            && !s.contains("abs(")
-            && !s.contains("rad(")
-            && !s.contains("deg(")
-            && !s.contains("min(")
-            && !s.contains("max(")
-            && !s.contains("clamp(")
-            && !s.contains("floor(")
-            && !s.contains("ceil(")
-            && !s.contains("round(")
-            && !s.contains("pow(")
-            && !s.contains("lerp(")
-            && !s.contains("rand(")
-        {
-            out.push(s.to_string());
+        let emitted = if vars.is_empty() && !line_needs_math_eval(s) {
+            s.to_string()
         } else {
             let sub = substitute_vars(s, vars);
-            out.push(eval_line_tokens(&sub));
+            eval_line_tokens(&sub)
+        };
+        if time_offset.abs() > 1e-6 {
+            out.push(shift_statement_time(&emitted, time_offset));
+        } else {
+            out.push(emitted);
         }
     }
+}
+
+/// Shift timeline timestamps on emitted DSL statements inside `at_time <offset> { ... }`.
+fn shift_statement_time(line: &str, dt: f32) -> String {
+    let mut toks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in line.chars() {
+        if let Some(q) = quote {
+            cur.push(ch);
+            if ch == q { quote = None; }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            cur.push(ch);
+        } else if ch.is_whitespace() {
+            if !cur.is_empty() { toks.push(std::mem::take(&mut cur)); }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() { toks.push(cur); }
+    if toks.is_empty() { return line.to_string(); }
+
+    let shift_idx = |toks: &mut Vec<String>, idx: usize| {
+        if let Some(s) = toks.get(idx) {
+            if let Ok(v) = s.parse::<f32>() {
+                toks[idx] = fmt_f((v + dt).max(0.0));
+            }
+        }
+    };
+    let shift_kv = |toks: &mut Vec<String>, keys: &[&str]| {
+        for tok in toks.iter_mut().skip(1) {
+            if let Some((k, v)) = tok.split_once('=') {
+                let kl = k.to_lowercase();
+                if keys.iter().any(|&kk| kk == kl) {
+                    if let Some((a, b)) = v.split_once("..") {
+                        if let (Ok(va), Ok(vb)) = (a.parse::<f32>(), b.parse::<f32>()) {
+                            *tok = format!("{}={}..{}", k, fmt_f((va + dt).max(0.0)), fmt_f((vb + dt).max(0.0)));
+                        }
+                    } else if let Ok(val) = v.parse::<f32>() {
+                        *tok = format!("{}={}", k, fmt_f((val + dt).max(0.0)));
+                    }
+                }
+            }
+        }
+    };
+
+    let head = toks[0].to_lowercase();
+    match head.as_str() {
+        "kf" => {
+            if toks.len() >= 3 && toks[2].parse::<f32>().is_ok() {
+                shift_idx(&mut toks, 2);
+            } else if toks.len() >= 4 && toks[3].parse::<f32>().is_ok() {
+                shift_idx(&mut toks, 3);
+            }
+        }
+        "key" => {
+            if toks.get(1).map(|s| matches!(s.as_str(), "del" | "rm")).unwrap_or(false) {
+                if toks.len() >= 5 && toks[4].parse::<f32>().is_ok() {
+                    shift_idx(&mut toks, 4);
+                } else if toks.len() >= 6 && toks[5].parse::<f32>().is_ok() {
+                    shift_idx(&mut toks, 5);
+                }
+            } else if toks.len() >= 4 && toks[3].parse::<f32>().is_ok() {
+                shift_idx(&mut toks, 3);
+            } else if toks.len() >= 5 && toks[4].parse::<f32>().is_ok() {
+                shift_idx(&mut toks, 4);
+            }
+        }
+        "sfx" | "cam_fov" => shift_idx(&mut toks, 1),
+        "event" | "space_switch" => shift_idx(&mut toks, 2),
+        "pose_key" => shift_idx(&mut toks, 3),
+        "hitstop" => {
+            if toks.len() >= 2 && toks[1].parse::<f32>().is_ok() {
+                shift_idx(&mut toks, 1);
+            } else if toks.len() >= 3 && toks[2].parse::<f32>().is_ok() {
+                shift_idx(&mut toks, 2);
+            }
+        }
+        "emitter" | "motion_trail" | "follow_path" | "lipsync" => {
+            shift_kv(&mut toks, &["t0", "t1", "start", "end"]);
+        }
+        "fx_anime" | "nla" | "cam" | "camera" => {
+            shift_kv(&mut toks, &["t0", "t1", "start", "t", "t_fire"]);
+        }
+        _ => {
+            shift_kv(&mut toks, &["t0", "t1"]);
+        }
+    }
+    toks.join(" ")
 }
 
 fn split_macro_call_head(s: &str) -> (&str, &str) {
@@ -351,9 +491,23 @@ fn split_macro_call_head(s: &str) -> (&str, &str) {
     }
 }
 
-fn parse_macro_call_args(raw_args: &str, params: &[String]) -> Vec<(String, String)> {
-    let mut raw_toks: Vec<String> = Vec::new();
+fn is_comma_splittable(tok: &str, was_quoted: bool) -> bool {
+    !was_quoted
+        && tok.contains(',')
+        && !tok.contains('=')
+        && !tok.starts_with('@')
+        && !tok.contains(';')
+        && !tok.contains('|')
+}
+
+fn parse_macro_call_args(
+    macro_name: &str,
+    raw_args: &str,
+    params: &[String],
+) -> (Vec<(String, String)>, Option<String>) {
+    let mut raw_toks: Vec<(String, bool)> = Vec::new();
     let mut cur = String::new();
+    let mut cur_quoted = false;
     let mut quote: Option<char> = None;
     let mut depth = 0usize;
     let mut saw_ws = false;
@@ -366,6 +520,7 @@ fn parse_macro_call_args(raw_args: &str, params: &[String]) -> Vec<(String, Stri
             }
         } else if ch == '"' || ch == '\'' {
             quote = Some(ch);
+            cur_quoted = true;
         } else if ch == '(' || ch == '[' {
             depth += 1;
             cur.push(ch);
@@ -374,42 +529,21 @@ fn parse_macro_call_args(raw_args: &str, params: &[String]) -> Vec<(String, Stri
             cur.push(ch);
         } else if ch.is_whitespace() && depth == 0 {
             saw_ws = true;
-            let trimmed = cur.trim().trim_end_matches(',');
-            if !trimmed.is_empty() {
-                raw_toks.push(trimmed.to_string());
+            let trimmed = if cur_quoted { cur.as_str() } else { cur.trim().trim_end_matches(',') };
+            if !trimmed.is_empty() || cur_quoted {
+                raw_toks.push((trimmed.to_string(), cur_quoted));
             }
             cur.clear();
+            cur_quoted = false;
         } else {
             cur.push(ch);
         }
     }
-    let tail = cur.trim().trim_end_matches(',');
-    if !tail.is_empty() {
-        raw_toks.push(tail.to_string());
+    let tail = if cur_quoted { cur.as_str() } else { cur.trim().trim_end_matches(',') };
+    if !tail.is_empty() || cur_quoted {
+        raw_toks.push((tail.to_string(), cur_quoted));
     }
 
-    // If caller wrote comma-separated args with no spaces (`call build_leg l,1,thigh_l_p`),
-    // or passed fewer tokens than params with top-level commas, expand comma-separated tokens cleanly.
-    let mut args: Vec<String> = Vec::new();
-    if params.len() > 1 && raw_toks.len() < params.len() {
-        for tok in raw_toks {
-            if !saw_ws && tok.contains(',') && !tok.contains('=') {
-                for p in split_top_level_commas(&tok) {
-                    args.push(p.trim().to_string());
-                }
-            } else if raw_toks_expandable(&tok, params.len()) {
-                for p in split_top_level_commas(&tok) {
-                    args.push(p.trim().to_string());
-                }
-            } else {
-                args.push(tok);
-            }
-        }
-    } else {
-        args = raw_toks;
-    }
-
-    // Separate optional `param=val` named overrides from positional args
     let param_defs: Vec<(String, String)> = params
         .iter()
         .map(|pspec| match pspec.split_once('=') {
@@ -417,17 +551,123 @@ fn parse_macro_call_args(raw_args: &str, params: &[String]) -> Vec<(String, Stri
             None => (pspec.clone(), String::new()),
         })
         .collect();
-    let mut named: BTreeMap<String, String> = BTreeMap::new();
-    let mut positional: Vec<String> = Vec::new();
-    for a in args {
-        if let Some((k, v)) = a.split_once('=') {
-            if param_defs.iter().any(|(pn, _)| pn == k) {
-                named.insert(k.to_string(), v.to_string());
+    let is_param_name = |k: &str| param_defs.iter().any(|(pn, _)| pn == k);
+
+    // Pre-pass: if no spaces at all (`call m a,b,c` / `m(a,b,mat=gold)`), or an unquoted token
+    // mixes positional and `param=val` via commas, split on top-level commas first.
+    let mut pre_toks: Vec<(String, bool)> = Vec::with_capacity(raw_toks.len());
+    for (tok, quoted) in raw_toks {
+        if !quoted && tok.contains(',') && params.len() > 1 {
+            let parts = split_top_level_commas(&tok);
+            let has_named_part = parts.iter().any(|p| {
+                p.trim()
+                    .split_once('=')
+                    .map(|(k, _)| is_param_name(k.trim()))
+                    .unwrap_or(false)
+            });
+            if (!saw_ws && !tok.starts_with('@') && !tok.contains(';') && !tok.contains('|')) || has_named_part {
+                for p in parts {
+                    let pt = p.trim();
+                    if !pt.is_empty() {
+                        pre_toks.push((pt.to_string(), false));
+                    }
+                }
                 continue;
             }
         }
-        positional.push(a);
+        pre_toks.push((tok, quoted));
     }
+
+    // Separate named `param=val` overrides from raw positional tokens
+    let mut named: BTreeMap<String, String> = BTreeMap::new();
+    let mut raw_pos: Vec<(String, bool)> = Vec::new();
+    for (tok, quoted) in pre_toks {
+        if !quoted {
+            if let Some((k, v)) = tok.split_once('=') {
+                if is_param_name(k.trim()) {
+                    named.insert(k.trim().to_string(), v.trim().to_string());
+                    continue;
+                }
+            }
+        }
+        raw_pos.push((tok, quoted));
+    }
+
+    // Expand mixed whitespace+comma calls (`mi_macro id x,y,z rx,ry,rz sc mat`) when positional
+    // tokens are fewer than unbound params and comma expansion matches or approaches target slots.
+    let unbound_total = param_defs.len().saturating_sub(named.len());
+    let unbound_required = param_defs
+        .iter()
+        .filter(|(pn, def)| !named.contains_key(pn) && def.is_empty())
+        .count();
+
+    let mut positional: Vec<String> = Vec::with_capacity(unbound_total);
+    if unbound_total > 1 && raw_pos.len() < unbound_total {
+        let split_all_len: usize = raw_pos
+            .iter()
+            .map(|(t, q)| {
+                if is_comma_splittable(t, *q) {
+                    split_top_level_commas(t).len()
+                } else {
+                    1
+                }
+            })
+            .sum();
+        if split_all_len == unbound_total
+            || (split_all_len <= unbound_total && split_all_len > raw_pos.len())
+        {
+            for (t, q) in raw_pos {
+                if is_comma_splittable(&t, q) {
+                    for p in split_top_level_commas(&t) {
+                        positional.push(p.trim().to_string());
+                    }
+                } else {
+                    positional.push(t);
+                }
+            }
+        } else if raw_pos.len() < unbound_required {
+            // Greedy fit when splitting everything would overshoot `unbound_total`
+            let mut deficit = unbound_total - raw_pos.len();
+            for (t, q) in raw_pos {
+                if deficit > 0 && is_comma_splittable(&t, q) {
+                    let parts = split_top_level_commas(&t);
+                    let gain = parts.len().saturating_sub(1);
+                    if gain > 0 && gain <= deficit {
+                        deficit -= gain;
+                        for p in parts {
+                            positional.push(p.trim().to_string());
+                        }
+                        continue;
+                    }
+                }
+                positional.push(t);
+            }
+        } else {
+            positional = raw_pos.into_iter().map(|(t, _)| t).collect();
+        }
+    } else {
+        positional = raw_pos.into_iter().map(|(t, _)| t).collect();
+    }
+
+    let required_total = param_defs.iter().filter(|(_, d)| d.is_empty()).count();
+    let supplied_total = positional.len() + named.len();
+    let warn = if positional.len() > unbound_total || supplied_total < required_total {
+        let pnames: Vec<&str> = param_defs.iter().map(|(k, _)| k.as_str()).collect();
+        let expected_str = if required_total == param_defs.len() {
+            format!("{}", param_defs.len())
+        } else {
+            format!("{}..={}", required_total, param_defs.len())
+        };
+        Some(format!(
+            "macro '{}' expects {} arg(s) ({}), got {}",
+            macro_name,
+            expected_str,
+            pnames.join(", "),
+            supplied_total
+        ))
+    } else {
+        None
+    };
 
     let mut out = Vec::with_capacity(param_defs.len());
     let mut pos_idx = 0usize;
@@ -443,15 +683,7 @@ fn parse_macro_call_args(raw_args: &str, params: &[String]) -> Vec<(String, Stri
         };
         out.push((pname, val));
     }
-    out
-}
-
-fn raw_toks_expandable(tok: &str, param_count: usize) -> bool {
-    if !tok.contains(',') || tok.contains('=') || tok.starts_with('@') || tok.contains(';') || tok.contains('|') {
-        return false;
-    }
-    let parts = split_top_level_commas(tok);
-    parts.len() == param_count || parts.iter().any(|p| p.trim().chars().any(|c| c.is_ascii_alphabetic()))
+    (out, warn)
 }
 
 fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
@@ -479,7 +711,7 @@ fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
 fn parse_if_block(s: &str) -> Option<(&str, &str, Option<&str>)> {
     let after_if = s.get(2..)?.trim_start();
     let lb = after_if.find('{')?;
-    let cond = after_if[..lb].trim().trim_start_matches('(').trim_end_matches(')').trim();
+    let cond = after_if[..lb].trim();
     let rb = find_matching_brace(after_if, lb)?;
     let then_body = &after_if[lb + 1..rb];
     let rest = after_if[rb + 1..].trim_start();
@@ -496,8 +728,77 @@ fn parse_if_block(s: &str) -> Option<(&str, &str, Option<&str>)> {
     Some((cond, then_body, else_body))
 }
 
+fn split_top_level_op<'a>(s: &'a str, op: &str) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let bytes = s.as_bytes();
+    let ob = op.as_bytes();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' => { depth += 1; i += 1; }
+            b')' | b']' => { depth = depth.saturating_sub(1); i += 1; }
+            _ if depth == 0 && i + ob.len() <= bytes.len() && &bytes[i..i + ob.len()] == ob => {
+                parts.push(&s[start..i]);
+                i += ob.len();
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+fn strip_outer_parens(s: &str) -> &str {
+    let mut cur = s.trim();
+    loop {
+        if !(cur.starts_with('(') && cur.ends_with(')')) {
+            return cur;
+        }
+        let bytes = cur.as_bytes();
+        let mut depth = 0usize;
+        let mut wraps_all = true;
+        for (idx, &b) in bytes.iter().enumerate() {
+            if b == b'(' { depth += 1; }
+            else if b == b')' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && idx + 1 < bytes.len() {
+                    wraps_all = false;
+                    break;
+                }
+            }
+        }
+        if wraps_all {
+            cur = cur[1..cur.len() - 1].trim();
+        } else {
+            return cur;
+        }
+    }
+}
+
 fn eval_condition(cond: &str) -> bool {
-    let c = cond.trim().trim_start_matches('(').trim_end_matches(')').trim();
+    let c = strip_outer_parens(cond);
+    if c.is_empty() {
+        return false;
+    }
+    // Lowest precedence: logical OR (`||`)
+    let or_parts = split_top_level_op(c, "||");
+    if or_parts.len() > 1 {
+        return or_parts.iter().any(|p| eval_condition(p));
+    }
+    // Next precedence: logical AND (`&&`)
+    let and_parts = split_top_level_op(c, "&&");
+    if and_parts.len() > 1 {
+        return and_parts.iter().all(|p| eval_condition(p));
+    }
+    // Unary logical NOT (`!expr`, avoiding `!=`)
+    if let Some(rest) = c.strip_prefix('!') {
+        if !rest.starts_with('=') {
+            return !eval_condition(rest);
+        }
+    }
     for op in ["==", "!=", "<=", ">=", "<", ">"] {
         if let Some((lhs, rhs)) = c.split_once(op) {
             let ls = lhs.trim();
@@ -618,339 +919,4 @@ fn substitute_vars(input: &str, vars: &BTreeMap<String, String>) -> String {
         i += ch.len_utf8();
     }
     out
-}
-
-/// Evaluate pure math expressions inside comma/operator-separated numeric subfields (never alters IDs or hex).
-fn eval_line_tokens(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut in_quotes = false;
-    let mut paren_depth = 0usize;
-    let mut tok = String::new();
-    let flush = |t: &mut String, dest: &mut String| {
-        if t.is_empty() { return; }
-        dest.push_str(&eval_token_exprs(t));
-        t.clear();
-    };
-    for ch in line.chars() {
-        if ch == '"' {
-            flush(&mut tok, &mut out);
-            in_quotes = !in_quotes;
-            out.push('"');
-        } else if !in_quotes && ch == '(' {
-            paren_depth += 1;
-            tok.push(ch);
-        } else if !in_quotes && ch == ')' && paren_depth > 0 {
-            paren_depth -= 1;
-            tok.push(ch);
-        } else if ch.is_whitespace() && !in_quotes && paren_depth == 0 {
-            flush(&mut tok, &mut out);
-            out.push(ch);
-        } else {
-            tok.push(ch);
-        }
-    }
-    flush(&mut tok, &mut out);
-    out
-}
-
-fn eval_token_exprs(tok: &str) -> String {
-    // Fast skip if no math operators/functions are present
-    if !tok.bytes().any(|b| matches!(b, b'+' | b'*' | b'/' | b'%' | b'(')) && !tok.contains("--") {
-        // Also check infix '-' like "1-0.5"
-        let has_infix_minus = tok.as_bytes().windows(2).any(|w| w[0].is_ascii_digit() && w[1] == b'-');
-        if !has_infix_minus {
-            return tok.to_string();
-        }
-    }
-    // Preserve prefixes like `@`, `key=`
-    if let Some(rest) = tok.strip_prefix('@') {
-        // Support inline math inside `@surf(obj, nx,ny,nz[,off])` and `@bone(rig:bone[,dx,dy,dz])`
-        for fn_name in ["surf(", "bone("] {
-            if let Some(inner) = rest.strip_prefix(fn_name).and_then(|r| r.strip_suffix(')')) {
-                let parts = split_top_level_commas(inner);
-                if parts.len() >= 2 {
-                    let mut out_parts = Vec::with_capacity(parts.len());
-                    out_parts.push(parts[0].trim().to_string());
-                    for p in &parts[1..] {
-                        out_parts.push(eval_csv_math(p.trim()));
-                    }
-                    return format!("@{}{})", fn_name, out_parts.join(","));
-                }
-                return tok.to_string();
-            }
-        }
-        // Keep anchor prefix like `@body.top+0,0.2,0` or `@body.frac(fx,fy,fz)` intact (object ID must start with letter or '_')
-        if let Some(dot_idx) = rest.find('.') {
-            let head = &rest[..dot_idx];
-            if !head.is_empty()
-                && (head.as_bytes()[0].is_ascii_alphabetic() || head.starts_with('_'))
-                && head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
-                let after = &rest[dot_idx + 1..];
-                if let Some(frac_rest) = after.strip_prefix("frac(") {
-                    if let Some(close_idx) = find_matching_paren(frac_rest) {
-                        let inner = &frac_rest[..close_idx];
-                        let tail = &frac_rest[close_idx + 1..];
-                        let eval_inner = eval_csv_math(inner);
-                        if let Some(off) = tail.strip_prefix('+') {
-                            return format!("@{}.frac({})+{}", head, eval_inner, eval_csv_math(off));
-                        } else if let Some(off) = tail.strip_prefix('-') {
-                            return format!("@{}.frac({})-{}", head, eval_inner, eval_csv_math(off));
-                        }
-                        return format!("@{}.frac({}){}", head, eval_inner, tail);
-                    }
-                }
-                if let Some(op_pos) = find_top_level_sign(&rest[dot_idx..]) {
-                    let split_at = dot_idx + op_pos;
-                    let sign = &rest[split_at..split_at + 1];
-                    let off = eval_csv_math(&rest[split_at + 1..]);
-                    return format!("@{}{}{}", &rest[..split_at], sign, off);
-                }
-                return tok.to_string();
-            }
-        }
-        // Support `@socket+dx,dy,dz` / `@socket-dx,dy,dz`
-        if !rest.is_empty()
-            && (rest.as_bytes()[0].is_ascii_alphabetic() || rest.starts_with('_'))
-        {
-            if let Some(op_pos) = find_top_level_sign(rest) {
-                let head = &rest[..op_pos];
-                if head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':') {
-                    let sign = &rest[op_pos..op_pos + 1];
-                    let off = eval_csv_math(&rest[op_pos + 1..]);
-                    return format!("@{}{}{}", head, sign, off);
-                }
-            }
-        }
-        // Support `@(x,y,z)` coordinate tuples (including inline math like `@($x+1,2,3)`)
-        if rest.starts_with('(') && rest.ends_with(')') && find_matching_paren(&rest[1..]) == Some(rest.len() - 2) {
-            let inner = &rest[1..rest.len() - 1];
-            if split_top_level_commas(inner).len() >= 2 {
-                return format!("@{}", eval_csv_math(inner));
-            }
-        }
-        return format!("@{}", eval_csv_math(rest));
-    }
-    if let Some((k, v)) = tok.split_once('=') {
-        if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return format!("{}={}", k, eval_csv_math(v));
-        }
-    }
-    if tok.contains('|') {
-        return tok.split('|').map(eval_pipe_piece).collect::<Vec<_>>().join("|");
-    }
-    eval_csv_math(tok)
-}
-
-fn find_matching_paren(after_open: &str) -> Option<usize> {
-    let mut depth = 1usize;
-    for (i, ch) in after_open.char_indices() {
-        if ch == '(' {
-            depth += 1;
-        } else if ch == ')' {
-            depth -= 1;
-            if depth == 0 {
-                return Some(i);
-            }
-        }
-    }
-    None
-}
-
-fn find_top_level_sign(s: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            '+' | '-' if depth == 0 && i > 0 => return Some(i),
-            _ => {}
-        }
-    }
-    None
-}
-
-fn split_top_level_commas(s: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0usize;
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                out.push(&s[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(&s[start..]);
-    out
-}
-
-fn eval_pipe_piece(piece: &str) -> String {
-    if let Some((head, tail)) = piece.rsplit_once(':') {
-        return format!("{}:{}", head, eval_csv_math(tail));
-    }
-    eval_csv_math(piece)
-}
-
-fn eval_csv_math(s: &str) -> String {
-    if s.contains(';') {
-        return s.split(';').map(eval_csv_math).collect::<Vec<_>>().join(";");
-    }
-    split_top_level_commas(s)
-        .into_iter()
-        .map(|part| {
-            let tr = part.trim();
-            if has_math_op(tr) {
-                eval_math_str(tr).map(fmt_f).unwrap_or_else(|| part.to_string())
-            } else {
-                part.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-fn has_math_op(s: &str) -> bool {
-    if s.is_empty() || s.starts_with('#') { return false; }
-    if s.contains('+') || s.contains('*') || s.contains('/') || s.contains('%') || s.contains('(') { return true; }
-    s.as_bytes().windows(2).any(|w| (w[0].is_ascii_digit() || w[0] == b')') && w[1] == b'-')
-}
-
-// Minimal recursive-descent float evaluator: +, -, *, /, %, unary -, (), sin, cos, tan, abs, sqrt, rad, deg, floor, ceil, round, min, max, clamp, pow, lerp
-struct MathParser<'a> {
-    s: &'a [u8],
-    p: usize,
-}
-
-impl<'a> MathParser<'a> {
-    fn skip_ws(&mut self) {
-        while self.p < self.s.len() && self.s[self.p].is_ascii_whitespace() { self.p += 1; }
-    }
-    fn parse_expr(&mut self) -> Option<f32> {
-        let mut lhs = self.parse_term()?;
-        loop {
-            self.skip_ws();
-            if self.p >= self.s.len() { break; }
-            match self.s[self.p] {
-                b'+' => { self.p += 1; lhs += self.parse_term()?; }
-                b'-' => { self.p += 1; lhs -= self.parse_term()?; }
-                _ => break,
-            }
-        }
-        Some(lhs)
-    }
-    fn parse_term(&mut self) -> Option<f32> {
-        let mut lhs = self.parse_unary()?;
-        loop {
-            self.skip_ws();
-            if self.p >= self.s.len() { break; }
-            match self.s[self.p] {
-                b'*' => { self.p += 1; lhs *= self.parse_unary()?; }
-                b'/' => {
-                    self.p += 1;
-                    let rhs = self.parse_unary()?;
-                    lhs = if rhs.abs() > 1e-8 { lhs / rhs } else { 0.0 };
-                }
-                b'%' => {
-                    self.p += 1;
-                    let rhs = self.parse_unary()?;
-                    lhs = if rhs.abs() > 1e-8 { lhs % rhs } else { 0.0 };
-                }
-                _ => break,
-            }
-        }
-        Some(lhs)
-    }
-    fn parse_unary(&mut self) -> Option<f32> {
-        self.skip_ws();
-        if self.p < self.s.len() && self.s[self.p] == b'-' {
-            self.p += 1;
-            return Some(-self.parse_unary()?);
-        }
-        if self.p < self.s.len() && self.s[self.p] == b'+' {
-            self.p += 1;
-            return self.parse_unary();
-        }
-        self.parse_primary()
-    }
-    fn parse_primary(&mut self) -> Option<f32> {
-        self.skip_ws();
-        if self.p >= self.s.len() { return None; }
-        if self.s[self.p] == b'(' {
-            self.p += 1;
-            let v = self.parse_expr()?;
-            self.skip_ws();
-            if self.p < self.s.len() && self.s[self.p] == b')' { self.p += 1; Some(v) } else { None }
-        } else if self.s[self.p].is_ascii_alphabetic() {
-            let start = self.p;
-            while self.p < self.s.len() && self.s[self.p].is_ascii_alphabetic() { self.p += 1; }
-            let name = std::str::from_utf8(&self.s[start..self.p]).ok()?;
-            if name.eq_ignore_ascii_case("pi") { return Some(std::f32::consts::PI); }
-            if name.eq_ignore_ascii_case("tau") { return Some(std::f32::consts::TAU); }
-            self.skip_ws();
-            if self.p >= self.s.len() || self.s[self.p] != b'(' { return None; }
-            self.p += 1;
-            let mut args = vec![self.parse_expr()?];
-            loop {
-                self.skip_ws();
-                if self.p < self.s.len() && self.s[self.p] == b',' {
-                    self.p += 1;
-                    args.push(self.parse_expr()?);
-                } else {
-                    break;
-                }
-            }
-            self.skip_ws();
-            if self.p >= self.s.len() || self.s[self.p] != b')' { return None; }
-            self.p += 1;
-            match name.to_lowercase().as_str() {
-                "sin" if args.len() == 1 => Some(args[0].sin()),
-                "cos" if args.len() == 1 => Some(args[0].cos()),
-                "tan" if args.len() == 1 => Some(args[0].tan()),
-                "abs" if args.len() == 1 => Some(args[0].abs()),
-                "sqrt" if args.len() == 1 => Some(args[0].max(0.0).sqrt()),
-                "rad" if args.len() == 1 => Some(args[0].to_radians()),
-                "deg" if args.len() == 1 => Some(args[0].to_degrees()),
-                "floor" if args.len() == 1 => Some(args[0].floor()),
-                "ceil" if args.len() == 1 => Some(args[0].ceil()),
-                "round" if args.len() == 1 => Some(args[0].round()),
-                "min" if args.len() >= 2 => Some(args.into_iter().fold(f32::INFINITY, f32::min)),
-                "max" if args.len() >= 2 => Some(args.into_iter().fold(f32::NEG_INFINITY, f32::max)),
-                "pow" if args.len() == 2 => Some(args[0].powf(args[1])),
-                "clamp" if args.len() == 3 => Some(args[0].clamp(args[1].min(args[2]), args[1].max(args[2]))),
-                "lerp" if args.len() == 3 => Some(args[0] + (args[1] - args[0]) * args[2]),
-                "rand" if !args.is_empty() && args.len() <= 2 => {
-                    let i_bits = (args[0].round() as i64) as u64;
-                    let seed_bits = (args.get(1).copied().unwrap_or(0.0).round() as i64) as u64;
-                    let mix = |mut z: u64| -> u64 {
-                        z = z.wrapping_add(0x9e3779b97f4a7c15);
-                        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-                        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-                        z ^ (z >> 31)
-                    };
-                    let h = mix(i_bits ^ mix(seed_bits));
-                    Some(((h >> 11) as f64 / (1u64 << 53) as f64) as f32)
-                }
-                _ => None,
-            }
-        } else {
-            let start = self.p;
-            while self.p < self.s.len() && (self.s[self.p].is_ascii_digit() || self.s[self.p] == b'.') {
-                self.p += 1;
-            }
-            if self.p == start { return None; }
-            std::str::from_utf8(&self.s[start..self.p]).ok()?.parse::<f32>().ok()
-        }
-    }
-}
-
-pub fn eval_math_str(expr: &str) -> Option<f32> {
-    let mut p = MathParser { s: expr.trim().as_bytes(), p: 0 };
-    let v = p.parse_expr()?;
-    p.skip_ws();
-    if p.p == p.s.len() && v.is_finite() { Some(v) } else { None }
 }

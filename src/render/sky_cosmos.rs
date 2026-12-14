@@ -210,9 +210,9 @@ pub(super) fn sample_cosmic_ibl(d: Vec3, rough: f32, env: &RenderEnv) -> [f32; 3
     let t_zen = smoothstep(-0.12, 0.55, y);
     let h_glow = (-((y - 0.01) * lerp_f32(14.0, 4.0, rough)).powi(2)).exp();
 
-    let mut r = lerp_f32(env.low[0] * 1.5, env.high[0] * 1.2, t_zen) + h_glow * env.mid[0] * 0.75;
-    let mut g = lerp_f32(env.low[1] * 1.5, env.high[1] * 1.2, t_zen) + h_glow * env.mid[1] * 0.75;
-    let mut b = lerp_f32(env.low[2] * 1.5, env.high[2] * 1.2, t_zen) + h_glow * env.mid[2] * 0.75;
+    let mut r = lerp_f32(env.bounce_col[0] * 1.2, env.high[0] * 1.2, t_zen) + h_glow * env.mid[0] * 0.75;
+    let mut g = lerp_f32(env.bounce_col[1] * 1.2, env.high[1] * 1.2, t_zen) + h_glow * env.mid[1] * 0.75;
+    let mut b = lerp_f32(env.bounce_col[2] * 1.2, env.high[2] * 1.2, t_zen) + h_glow * env.mid[2] * 0.75;
 
     if sky.nebula > 0.001 {
         let zen_neb = smoothstep(0.12, 0.72, y) * 0.075 * sky.nebula;

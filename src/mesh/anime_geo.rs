@@ -106,7 +106,7 @@ pub fn make_hair_lock(params: &[String]) -> Mesh {
     let (pos, named) = parse_named_or_pos(params);
     let mut pts_raw = pos
         .first()
-        .filter(|s| s.contains(';') || s.contains(','))
+        .filter(|s| s.contains(';') || s.contains('|') || s.contains(','))
         .map(|s| parse_points_3d(s))
         .unwrap_or_default();
     if pts_raw.len() < 2 {
@@ -126,7 +126,7 @@ pub fn make_hair_lock(params: &[String]) -> Mesh {
     let mut segs = 12u32;
     let mut twist_deg = 0.0f32;
 
-    let pos_num_start = if pos.first().map(|s| s.contains(';') || s.contains(',')).unwrap_or(false) { 1 } else { 0 };
+    let pos_num_start = if pos.first().map(|s| s.contains(';') || s.contains('|') || s.contains(',')).unwrap_or(false) { 1 } else { 0 };
     if let Some(s) = pos.get(pos_num_start) { if let Ok(v) = s.parse() { width = v; } }
     if let Some(s) = pos.get(pos_num_start + 1) { if let Ok(v) = s.parse() { thick = v; } }
 
@@ -211,7 +211,7 @@ pub fn make_ribbon_curve(params: &[String]) -> Mesh {
     let (pos, named) = parse_named_or_pos(params);
     let mut pts_raw = pos
         .first()
-        .filter(|s| s.contains(';') || s.contains(','))
+        .filter(|s| s.contains(';') || s.contains('|') || s.contains(','))
         .map(|s| parse_points_3d(s))
         .unwrap_or_default();
     if pts_raw.len() < 2 {
@@ -231,7 +231,7 @@ pub fn make_ribbon_curve(params: &[String]) -> Mesh {
     let mut segs = 32u32;
     let mut custom_up: Option<Vec3> = None;
 
-    let pos_num_start = if pos.first().map(|s| s.contains(';') || s.contains(',')).unwrap_or(false) { 1 } else { 0 };
+    let pos_num_start = if pos.first().map(|s| s.contains(';') || s.contains('|') || s.contains(',')).unwrap_or(false) { 1 } else { 0 };
     if let Some(s) = pos.get(pos_num_start) { if let Ok(v) = s.parse() { width = v; } }
     if let Some(s) = pos.get(pos_num_start + 1) { if let Ok(v) = s.parse() { twist_deg = v; } }
 

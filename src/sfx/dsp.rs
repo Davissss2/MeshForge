@@ -399,6 +399,68 @@ fn render_layer_stereo(layer: &SfxLayer, sr: u32, master_dur: f32, base_seed: u6
                 out[i * 2 + 1] = sr_v * env;
             }
         }
+        OscKind::Grain => {
+            // Stereo Hann-windowed granular synthesis cloud (organic shimmer, magic, fire, debris, wind)
+            let rate = layer.crackle_density.clamp(8.0, 240.0);
+            let grain_dur_s = (1.8 / rate.sqrt()).clamp(0.014, 0.085);
+            let grain_len = (grain_dur_s * sr_f).round().max(16.0) as usize;
+            let scatter = (layer.detune_cents.max(18.0) / 1200.0).clamp(0.01, 1.2);
+            struct GrainVoice {
+                pos: usize,
+                len: usize,
+                phase: f32,
+                freq: f32,
+                gl: f32,
+                gr: f32,
+                amp: f32,
+            }
+            let mut grains: Vec<GrainVoice> = Vec::with_capacity(24);
+            let spawn_p = (rate * dt).clamp(0.0001, 0.12);
+            for i in 0..n {
+                let t = i as f32 * dt;
+                let u = t / dur;
+                let base_f = eval_layer_freq(layer, f0, f1, u, pitch_scale);
+                if grains.len() < 24 && rng_l.unit() < spawn_p {
+                    let jitter_mul = 2.0f32.powf(rng_r.signed() * scatter);
+                    let gpan = rng_l.signed() * width;
+                    let ang = (gpan + 1.0) * 0.25 * PI;
+                    let gl = ang.cos() * std::f32::consts::SQRT_2;
+                    let gr = ang.sin() * std::f32::consts::SQRT_2;
+                    let glen = ((grain_len as f32) * (0.65 + 0.7 * rng_r.unit())).round().max(16.0) as usize;
+                    grains.push(GrainVoice {
+                        pos: 0,
+                        len: glen,
+                        phase: rng_l.unit(),
+                        freq: (base_f * jitter_mul).clamp(24.0, sr_f * 0.44),
+                        gl,
+                        gr,
+                        amp: 0.45 + 0.55 * rng_r.unit(),
+                    });
+                }
+                let mut sl = 0.0f32;
+                let mut sr_v = 0.0f32;
+                let mut idx_g = 0usize;
+                while idx_g < grains.len() {
+                    let g = &mut grains[idx_g];
+                    let gu = g.pos as f32 / g.len.max(1) as f32;
+                    let win = 0.5 * (1.0 - (TAU * gu).cos());
+                    g.phase += g.freq * dt;
+                    if g.phase >= 1.0 { g.phase -= 1.0; }
+                    let s = ((g.phase * TAU).sin() * 0.72 + (g.phase * TAU * 2.0).sin() * 0.28) * win * g.amp;
+                    sl += s * g.gl;
+                    sr_v += s * g.gr;
+                    g.pos += 1;
+                    if g.pos >= g.len {
+                        grains.swap_remove(idx_g);
+                    } else {
+                        idx_g += 1;
+                    }
+                }
+                let env = eval_adsr(&layer.env, t, dur) * 0.42;
+                out[i * 2] = sl * env;
+                out[i * 2 + 1] = sr_v * env;
+            }
+        }
         _ => {
             // Stereo Unison PolyBLEP / FM / Ring oscillator bank
             let voices = (layer.unison as usize).clamp(1, 7);
@@ -436,7 +498,7 @@ fn render_layer_stereo(layer: &SfxLayer, sr: u32, master_dur: f32, base_seed: u6
             for i in 0..n {
                 let t = i as f32 * dt;
                 let u = t / dur;
-                let mut base_freq = eval_sweep(f0, f1, u, layer.exp_pitch);
+                let mut base_freq = eval_layer_freq(layer, f0, f1, u, pitch_scale);
                 let mut amp_lfo = 1.0f32;
                 if let Some(lfo) = &layer.lfo {
                     let lv = (TAU * lfo.rate_hz * t).sin();
@@ -653,6 +715,32 @@ pub fn apply_master_fx(buf: &mut AudioBuffer, fx: &MasterFx) {
                 pos = (pos + 1) % dlen;
             }
         }
+        MasterFx::Chorus { rate_hz, depth_ms, mix } => {
+            let max_d = (((depth_ms.clamp(0.2, 24.0) * 2.5 + 12.0) * 0.001 * sr).ceil() as usize).max(64);
+            let base_d = (depth_ms.clamp(0.2, 24.0) + 4.0) * 0.001 * sr;
+            let amp_d = depth_ms.clamp(0.2, 24.0) * 0.001 * sr;
+            let m = mix.clamp(0.0, 1.0);
+            let mut lines = vec![vec![0.0f32; max_d]; ch];
+            let mut wr = 0usize;
+            for f in 0..frames {
+                let t = f as f32 / sr;
+                for c in 0..ch {
+                    let idx = f * ch + c;
+                    let x = buf.samples[idx];
+                    lines[c][wr] = x;
+                    let phase = TAU * rate_hz.clamp(0.05, 16.0) * t + (c as f32) * (PI * 0.5);
+                    let d_samp = (base_d + phase.sin() * amp_d).clamp(1.0, (max_d - 2) as f32);
+                    let mut rp = wr as f32 - d_samp;
+                    while rp < 0.0 { rp += max_d as f32; }
+                    let i0 = (rp.floor() as usize) % max_d;
+                    let i1 = (i0 + 1) % max_d;
+                    let frac = rp - rp.floor();
+                    let wet = lines[c][i0] * (1.0 - frac) + lines[c][i1] * frac;
+                    buf.samples[idx] = x * (1.0 - m) + wet * m;
+                }
+                wr = (wr + 1) % max_d;
+            }
+        }
         MasterFx::Reverb { room, damp, mix } => {
             apply_hadamard_fdn_reverb(buf, room.clamp(0.05, 0.95), damp.clamp(0.05, 0.95), mix.clamp(0.0, 1.0));
         }
@@ -867,7 +955,31 @@ fn apply_hadamard_fdn_reverb(buf: &mut AudioBuffer, room: f32, damp: f32, mix: f
     }
 }
 
-/// Render an entire `SfxSpec` (all stereo layers + master FX chain) to `AudioBuffer`.
+fn eval_layer_freq(layer: &SfxLayer, f0: f32, f1: f32, u: f32, pitch_scale: f32) -> f32 {
+    if layer.freq_curve.len() < 2 {
+        return eval_sweep(f0, f1, u, layer.exp_pitch);
+    }
+    let uc = u.clamp(0.0, 1.0);
+    let pts = &layer.freq_curve;
+    if uc <= pts[0].0 {
+        return pts[0].1 * pitch_scale;
+    }
+    let last = pts[pts.len() - 1];
+    if uc >= last.0 {
+        return last.1 * pitch_scale;
+    }
+    for w in pts.windows(2) {
+        let (u0, hz0) = w[0];
+        let (u1, hz1) = w[1];
+        if uc >= u0 && uc <= u1 {
+            let local_u = if (u1 - u0).abs() > 1e-5 { (uc - u0) / (u1 - u0) } else { 0.0 };
+            return eval_sweep(hz0 * pitch_scale, hz1 * pitch_scale, local_u, layer.exp_pitch);
+        }
+    }
+    last.1 * pitch_scale
+}
+
+/// Render an entire `SfxSpec` (all stereo layers + sidechain ducking + master FX chain) to `AudioBuffer`.
 pub fn render_sfx_spec(spec: &SfxSpec) -> AudioBuffer {
     let sr = spec.sample_rate.clamp(8000, 96000);
     let ch = spec.channels.clamp(1, 2);
@@ -879,13 +991,14 @@ pub fn render_sfx_spec(spec: &SfxSpec) -> AudioBuffer {
     let has_tail = spec
         .master_fx
         .iter()
-        .any(|fx| matches!(fx, MasterFx::Reverb { .. } | MasterFx::Delay { .. }));
+        .any(|fx| matches!(fx, MasterFx::Reverb { .. } | MasterFx::Delay { .. } | MasterFx::Chorus { .. }));
     if has_tail {
         max_end = (max_end + 0.35).min(30.0);
     }
     let frames = ((max_end * sr as f32).ceil() as usize).max(1);
     let mut out = AudioBuffer::new(sr, ch, frames);
 
+    let mut rendered: Vec<(f32, f32, f32, Vec<f32>)> = Vec::with_capacity(spec.layers.len());
     for (li, layer) in spec.layers.iter().enumerate() {
         let stereo = render_layer_stereo(
             layer,
@@ -894,12 +1007,60 @@ pub fn render_sfx_spec(spec: &SfxSpec) -> AudioBuffer {
             spec.seed.wrapping_add(li as u64 * 7919),
             spec.pitch_scale.clamp(0.1, 8.0),
         );
+        rendered.push((layer.t0, layer.gain, layer.pan, stereo));
+    }
+
+    // Apply optional per-layer sidechain envelope ducking (`duck=triggerIdx[,depth,rel_ms]`)
+    let any_duck = spec.layers.iter().any(|l| l.duck_from.is_some());
+    let envelopes: Vec<Vec<f32>> = if any_duck {
+        rendered
+            .iter()
+            .map(|(t0, gain, _, stereo)| {
+                let mut env = vec![0.0f32; frames];
+                let start_f = (*t0 * sr as f32).round().max(0.0) as usize;
+                let lf = stereo.len() / 2;
+                for i in 0..lf {
+                    let df = start_f + i;
+                    if df >= frames { break; }
+                    let mag = (stereo[i * 2].abs().max(stereo[i * 2 + 1].abs()) * *gain).min(1.5);
+                    env[df] = mag;
+                }
+                env
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    for (li, (t0, gain, pan, mut stereo)) in rendered.into_iter().enumerate() {
+        if let Some((src_idx, depth, rel_ms)) = spec.layers[li].duck_from {
+            if src_idx < envelopes.len() && src_idx != li {
+                let trig = &envelopes[src_idx];
+                let start_f = (t0 * sr as f32).round().max(0.0) as usize;
+                let atk_c = (-1.0 / (0.003 * sr as f32).max(1.0)).exp();
+                let rel_c = (-1.0 / ((rel_ms * 0.001) * sr as f32).max(1.0)).exp();
+                let mut fol = 0.0f32;
+                let lf = stereo.len() / 2;
+                for i in 0..lf {
+                    let df = start_f + i;
+                    let tv = trig.get(df).copied().unwrap_or(0.0);
+                    fol = if tv > fol {
+                        atk_c * fol + (1.0 - atk_c) * tv
+                    } else {
+                        rel_c * fol + (1.0 - rel_c) * tv
+                    };
+                    let duck_g = (1.0 - (fol * 1.4).min(1.0) * depth).clamp(0.02, 1.0);
+                    stereo[i * 2] *= duck_g;
+                    stereo[i * 2 + 1] *= duck_g;
+                }
+            }
+        }
         let layer_buf = AudioBuffer {
             sample_rate: sr,
             channels: 2,
             samples: stereo,
         };
-        out.mix_in(&layer_buf, layer.t0, layer.gain, layer.pan);
+        out.mix_in(&layer_buf, t0, gain, pan);
     }
 
     for fx in &spec.master_fx {

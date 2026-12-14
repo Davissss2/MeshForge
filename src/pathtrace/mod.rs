@@ -10,10 +10,10 @@ use crate::math::{lerp_f32, Mat4, Vec3};
 use crate::particles::evaluate_emitter_at;
 use crate::render::{load_hdri_cached, HdriMap, TonemapMode};
 use crate::scene::{MaterialDef, SceneEngine};
-use crate::textures::{generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
+use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32, TextureMaps};
 use crate::vfx::{evaluate_vfx_frame_cached, VfxFrame};
 use bvh::{get_or_build_blas, Blas, BlasTriShade, BuildTri, Tlas, TlasInstance, TriGeom};
-use trace::{trace_and_resolve, TraceParams};
+use trace::{trace_and_resolve_rgba, TraceParams};
 
 #[inline]
 pub(super) fn srgb_to_lin(c: [f32; 3]) -> [f32; 3] {
@@ -109,6 +109,8 @@ pub(super) struct PtMat {
     pub(super) vfx: Option<Arc<VfxFrame>>,
     pub(super) vfx_add: bool,
     pub(super) is_water: bool,
+    pub(super) alpha_test: f32,
+    pub(super) tex_has_alpha: bool,
     pub(super) has_vfx_shader: bool,
     pub(super) opacity: f32,
     pub(super) fresnel: f32,
@@ -183,6 +185,26 @@ pub(super) fn sample_tap_rgb(buf: &[u8], t: BilinearTap) -> [f32; 3] {
 }
 
 #[inline]
+pub(super) fn sample_tap_a(buf: &[u8], t: BilinearTap) -> f32 {
+    const INV255: f32 = 1.0 / 255.0;
+    lerp_f32(
+        lerp_f32(buf[t.i00 + 3] as f32, buf[t.i10 + 3] as f32, t.fx),
+        lerp_f32(buf[t.i01 + 3] as f32, buf[t.i11 + 3] as f32, t.fx),
+        t.fy,
+    ) * INV255
+}
+
+fn detect_pt_tex_has_alpha(tm: &TextureMaps) -> bool {
+    let step = (tm.albedo.len() / 4 / 2048).max(1);
+    for px in tm.albedo.chunks_exact(4).step_by(step) {
+        if px[3] < 250 {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline]
 pub(super) fn sample_tap_r(buf: &[u8], t: BilinearTap) -> f32 {
     lerp_f32(
         lerp_f32(buf[t.i00 >> 2] as f32, buf[t.i10 >> 2] as f32, t.fx),
@@ -201,6 +223,8 @@ pub(super) struct EnvParams {
     pub(super) strip_col: [f32; 3],
     pub(super) rim_dir: Vec3,
     pub(super) floor_col: [f32; 3],
+    pub(super) bounce_col: [f32; 3],
+    pub(super) is_outdoor: bool,
     pub(super) softbox: f32,
     pub(super) cyclorama: bool,
     pub(super) hdri: Option<Arc<HdriMap>>,
@@ -215,7 +239,16 @@ impl EnvParams {
         };
         if let Some(ref h) = def.zenith { s.high = hex_lin(h); }
         if let Some(ref h) = def.horizon { s.mid = hex_lin(h); }
-        if let Some(ref h) = def.ground { s.low = hex_lin(h); s.floor_col = s.low; }
+        if let Some(ref h) = def.ground {
+            s.low = hex_lin(h);
+            s.floor_col = s.low;
+            if def.bounce.is_none() {
+                s.bounce_col = pt_neutral_bounce(s.low);
+            }
+        }
+        if let Some(ref h) = def.bounce {
+            s.bounce_col = hex_lin(h);
+        }
         if let Some(sd) = def.sun_dir {
             let v = Vec3::from_arr(sd);
             if v.len() > 1e-4 { s.sun_dir = v.norm(); }
@@ -247,64 +280,78 @@ impl EnvParams {
 
     pub(super) fn from_name(env: &str, hdri: Option<Arc<HdriMap>>) -> Self {
         let rim_dir = Vec3::new(-0.72, 0.45, -0.52).norm();
+        let mk = |low: [f32; 3], mid: [f32; 3], high: [f32; 3], sun_dir: Vec3, sun_col: [f32; 3], strip_col: [f32; 3], rim_d: Vec3, floor_col: [f32; 3], is_outdoor: bool, softbox: f32, cyclorama: bool, hdri: Option<Arc<HdriMap>>| Self {
+            low, mid, high, sun_dir, sun_col, strip_col, rim_dir: rim_d, floor_col,
+            bounce_col: pt_neutral_bounce(low), is_outdoor, softbox, cyclorama, hdri,
+        };
         match env {
-            "studio_dark" | "dark_studio" | "turntable" => Self {
-                low: [0.022, 0.026, 0.034], mid: [0.029, 0.035, 0.046], high: [0.011, 0.014, 0.020],
-                sun_dir: Vec3::new(0.55, 0.72, 0.45).norm(), sun_col: [4.2, 3.85, 3.4], strip_col: [2.8, 2.9, 3.1],
-                rim_dir, floor_col: [0.025, 0.030, 0.040], softbox: 1.35, cyclorama: true, hdri,
-            },
-            "day" => Self {
-                low: [0.24, 0.30, 0.28], mid: [0.58, 0.78, 0.96], high: [0.16, 0.44, 0.88],
-                sun_dir: Vec3::new(0.55, 0.72, 0.42).norm(), sun_col: [6.5, 5.8, 4.6], strip_col: [1.2, 1.35, 1.55],
-                rim_dir, floor_col: [0.22, 0.28, 0.24], softbox: 0.45, cyclorama: false, hdri,
-            },
-            "roblox_day" => Self {
-                low: [0.26, 0.30, 0.35], mid: [0.60, 0.74, 0.90], high: [0.24, 0.48, 0.84],
-                sun_dir: Vec3::new(0.50, 0.76, 0.42).norm(), sun_col: [6.0, 5.65, 5.05], strip_col: [1.65, 1.75, 1.90],
-                rim_dir, floor_col: [0.24, 0.27, 0.29], softbox: 0.55, cyclorama: false, hdri,
-            },
-            "roblox_twilight" => Self {
-                low: [0.14, 0.12, 0.19], mid: [0.48, 0.30, 0.28], high: [0.10, 0.15, 0.34],
-                sun_dir: Vec3::new(0.62, 0.38, 0.58).norm(), sun_col: [6.2, 3.6, 2.2], strip_col: [1.25, 1.05, 1.30],
-                rim_dir, floor_col: [0.14, 0.12, 0.16], softbox: 0.50, cyclorama: false, hdri,
-            },
-            "sunset" => Self {
-                low: [0.14, 0.08, 0.09], mid: [0.72, 0.34, 0.16], high: [0.09, 0.13, 0.28],
-                sun_dir: Vec3::new(0.65, 0.42, 0.55).norm(), sun_col: [7.2, 3.6, 1.4], strip_col: [1.3, 0.85, 0.55],
-                rim_dir, floor_col: [0.18, 0.12, 0.11], softbox: 0.45, cyclorama: false, hdri,
-            },
-            "neon" => Self {
-                low: [0.025, 0.02, 0.055], mid: [0.09, 0.045, 0.16], high: [0.02, 0.018, 0.065],
-                sun_dir: Vec3::new(0.5, 0.7, 0.5).norm(), sun_col: [1.6, 3.8, 4.8], strip_col: [1.4, 0.5, 1.8],
-                rim_dir, floor_col: [0.04, 0.045, 0.075], softbox: 0.45, cyclorama: false, hdri,
-            },
-            "night" => Self {
-                low: [0.015, 0.02, 0.04], mid: [0.045, 0.07, 0.13], high: [0.015, 0.025, 0.06],
-                sun_dir: Vec3::new(0.5, 0.7, 0.5).norm(), sun_col: [2.0, 2.4, 3.4], strip_col: [0.8, 1.0, 1.5],
-                rim_dir, floor_col: [0.11, 0.12, 0.14], softbox: 0.35, cyclorama: false, hdri,
-            },
-            "forest" | "jungle" => Self {
-                low: [0.045, 0.065, 0.020], mid: [0.145, 0.245, 0.055], high: [0.220, 0.340, 0.095],
-                sun_dir: Vec3::new(-0.55, 0.72, 0.42).norm(), sun_col: [6.8, 5.6, 3.6], strip_col: [0.65, 0.85, 0.42],
-                rim_dir, floor_col: [0.11, 0.075, 0.045], softbox: 0.35, cyclorama: false, hdri,
-            },
-            "jungle_sun" | "jungle_mist" => Self {
-                low: [0.035, 0.042, 0.022], mid: [0.36, 0.42, 0.26], high: [0.92, 0.94, 0.72],
-                sun_dir: Vec3::new(0.28, 0.68, -0.68).norm(), sun_col: [9.5, 7.8, 4.4], strip_col: [1.35, 1.45, 0.95],
-                rim_dir: Vec3::new(-0.42, 0.62, -0.66).norm(), floor_col: [0.10, 0.07, 0.04], softbox: 0.35, cyclorama: false, hdri,
-            },
-            "void" | "abyss" => Self {
-                low: [0.0008, 0.002, 0.006], mid: [0.0012, 0.003, 0.009], high: [0.0005, 0.0012, 0.004],
-                sun_dir: Vec3::new(0.45, 0.72, 0.55).norm(), sun_col: [0.9, 2.2, 3.6], strip_col: [0.25, 0.85, 1.65],
-                rim_dir, floor_col: [0.002, 0.005, 0.014], softbox: 0.0, cyclorama: false, hdri,
-            },
-            _ => Self {
-                low: [0.075, 0.082, 0.096], mid: [0.165, 0.178, 0.202], high: [0.085, 0.095, 0.115],
-                sun_dir: Vec3::new(0.55, 0.75, 0.45).norm(), sun_col: [4.2, 3.9, 3.5], strip_col: [3.6, 3.7, 3.9],
-                rim_dir, floor_col: [0.11, 0.12, 0.14], softbox: 1.0, cyclorama: true, hdri,
-            },
+            "studio_dark" | "dark_studio" | "turntable" => mk(
+                [0.022, 0.026, 0.034], [0.029, 0.035, 0.046], [0.011, 0.014, 0.020],
+                Vec3::new(0.55, 0.72, 0.45).norm(), [4.2, 3.85, 3.4], [2.8, 2.9, 3.1],
+                rim_dir, [0.025, 0.030, 0.040], false, 1.35, true, hdri,
+            ),
+            "day" => mk(
+                [0.24, 0.30, 0.28], [0.58, 0.78, 0.96], [0.16, 0.44, 0.88],
+                Vec3::new(0.55, 0.72, 0.42).norm(), [6.5, 5.8, 4.6], [0.0, 0.0, 0.0],
+                rim_dir, [0.22, 0.28, 0.24], true, 0.0, false, hdri,
+            ),
+            "roblox_day" => mk(
+                [0.26, 0.30, 0.35], [0.60, 0.74, 0.90], [0.24, 0.48, 0.84],
+                Vec3::new(0.50, 0.76, 0.42).norm(), [6.0, 5.65, 5.05], [0.0, 0.0, 0.0],
+                rim_dir, [0.24, 0.27, 0.29], true, 0.0, false, hdri,
+            ),
+            "twilight" | "roblox_twilight" => mk(
+                [0.055, 0.052, 0.095], [0.42, 0.20, 0.18], [0.04, 0.075, 0.22],
+                Vec3::new(0.76, 0.19, 0.62).norm(), [6.4, 3.1, 1.5], [0.0, 0.0, 0.0],
+                rim_dir, [0.08, 0.075, 0.11], true, 0.0, false, hdri,
+            ),
+            "sunset" => mk(
+                [0.11, 0.065, 0.08], [0.64, 0.25, 0.12], [0.06, 0.09, 0.24],
+                Vec3::new(0.74, 0.20, 0.64).norm(), [7.4, 3.4, 1.2], [0.0, 0.0, 0.0],
+                rim_dir, [0.16, 0.11, 0.11], true, 0.0, false, hdri,
+            ),
+            "neon" => mk(
+                [0.025, 0.02, 0.055], [0.09, 0.045, 0.16], [0.02, 0.018, 0.065],
+                Vec3::new(0.5, 0.7, 0.5).norm(), [1.6, 3.8, 4.8], [1.4, 0.5, 1.8],
+                rim_dir, [0.04, 0.045, 0.075], false, 0.45, false, hdri,
+            ),
+            "night" | "night_moon" | "moon_night" | "moon" => mk(
+                [0.008, 0.012, 0.026], [0.024, 0.042, 0.088], [0.008, 0.016, 0.046],
+                Vec3::new(0.55, 0.48, -0.68).norm(), [1.4, 1.9, 3.0], [0.0, 0.0, 0.0],
+                rim_dir, [0.032, 0.04, 0.06], true, 0.0, false, hdri,
+            ),
+            "forest" | "jungle" => mk(
+                [0.045, 0.065, 0.020], [0.145, 0.245, 0.055], [0.220, 0.340, 0.095],
+                Vec3::new(-0.55, 0.72, 0.42).norm(), [6.8, 5.6, 3.6], [0.0, 0.0, 0.0],
+                rim_dir, [0.11, 0.075, 0.045], true, 0.0, false, hdri,
+            ),
+            "jungle_sun" | "jungle_mist" => mk(
+                [0.035, 0.042, 0.022], [0.36, 0.42, 0.26], [0.92, 0.94, 0.72],
+                Vec3::new(0.28, 0.68, -0.68).norm(), [9.5, 7.8, 4.4], [0.0, 0.0, 0.0],
+                Vec3::new(-0.42, 0.62, -0.66).norm(), [0.10, 0.07, 0.04], true, 0.0, false, hdri,
+            ),
+            "void" | "abyss" => mk(
+                [0.0008, 0.002, 0.006], [0.0012, 0.003, 0.009], [0.0005, 0.0012, 0.004],
+                Vec3::new(0.45, 0.72, 0.55).norm(), [0.9, 2.2, 3.6], [0.25, 0.85, 1.65],
+                rim_dir, [0.002, 0.005, 0.014], false, 0.0, false, hdri,
+            ),
+            _ => mk(
+                [0.075, 0.082, 0.096], [0.165, 0.178, 0.202], [0.085, 0.095, 0.115],
+                Vec3::new(0.55, 0.75, 0.45).norm(), [4.2, 3.9, 3.5], [3.6, 3.7, 3.9],
+                rim_dir, [0.11, 0.12, 0.14], false, 1.0, true, hdri,
+            ),
         }
     }
+}
+
+#[inline]
+fn pt_neutral_bounce(low: [f32; 3]) -> [f32; 3] {
+    let lum = (low[0] * 0.2126 + low[1] * 0.7152 + low[2] * 0.0722).clamp(0.003, 0.35);
+    [
+        lerp_f32(lum, low[0], 0.22),
+        lerp_f32(lum, low[1], 0.22),
+        lerp_f32(lum, low[2], 0.22),
+    ]
 }
 
 #[inline]
@@ -316,29 +363,43 @@ pub(super) fn sample_env(d: Vec3, env: &EnvParams, for_bg: bool) -> [f32; 3] {
     let dy = (d.y - 0.04) * if env.cyclorama { 1.8 } else { 3.0 };
     let h_band = (-dy * dy).exp();
     let hb = h_band * if env.cyclorama { 0.28 } else { 0.65 };
-    let mut r = lerp_f32(lerp_f32(env.low[0], env.high[0], t), env.mid[0], hb);
-    let mut g = lerp_f32(lerp_f32(env.low[1], env.high[1], t), env.mid[1], hb);
-    let mut b = lerp_f32(lerp_f32(env.low[2], env.high[2], t), env.mid[2], hb);
+    let low_c = if for_bg { env.low } else { env.bounce_col };
+    let mut r = lerp_f32(lerp_f32(low_c[0], env.high[0], t), env.mid[0], hb);
+    let mut g = lerp_f32(lerp_f32(low_c[1], env.high[1], t), env.mid[1], hb);
+    let mut b = lerp_f32(lerp_f32(low_c[2], env.high[2], t), env.mid[2], hb);
 
     if !for_bg && (env.low[0] >= 0.002 || env.softbox > 0.005) {
-        let overhead = smoothstep(0.68, 0.88, d.y) * smoothstep(0.58, 0.22, d.x.abs());
-        let key_box = pow_u32(d.dot(env.sun_dir).max(0.0), 18);
-        let rim_box = pow_u32(d.dot(env.rim_dir).max(0.0), 14);
-        r += env.strip_col[0] * overhead + env.sun_col[0] * key_box + 0.75 * rim_box;
-        g += env.strip_col[1] * overhead + env.sun_col[1] * key_box + 1.05 * rim_box;
-        b += env.strip_col[2] * overhead + env.sun_col[2] * key_box + 1.65 * rim_box;
-        if env.softbox > 0.005 {
-            let sb = env.softbox;
-            let right_dir = Vec3::new(0.84, 0.36, 0.41).norm();
-            let left_dir = Vec3::new(-0.76, 0.46, 0.45).norm();
-            let front_dir = Vec3::new(0.18, 0.24, 0.95).norm();
-            let right_box = pow_u32(d.dot(right_dir).max(0.0), 4) * 0.62 * sb;
-            let left_box = pow_u32(d.dot(left_dir).max(0.0), 4) * 0.54 * sb;
-            let top_tent = smoothstep(0.28, 0.85, d.y) * 0.48 * sb;
-            let front_card = pow_u32(d.dot(front_dir).max(0.0), 4) * 0.36 * sb;
-            r += right_box * 1.12 + left_box * 1.05 + top_tent * 0.96 + front_card * 1.02;
-            g += right_box * 1.06 + left_box * 1.04 + top_tent * 0.98 + front_card * 1.00;
-            b += right_box * 0.96 + left_box * 1.12 + top_tent * 1.04 + front_card * 1.02;
+        let key_box = pow_u32(d.dot(env.sun_dir).max(0.0), 18) * smoothstep(-0.06, 0.12, d.y);
+        if env.is_outdoor {
+            r += env.sun_col[0] * key_box;
+            g += env.sun_col[1] * key_box;
+            b += env.sun_col[2] * key_box;
+            if env.softbox > 0.005 {
+                let sb = env.softbox;
+                let top_tent = smoothstep(0.28, 0.85, d.y) * 0.45 * sb;
+                r += top_tent;
+                g += top_tent;
+                b += top_tent * 1.04;
+            }
+        } else {
+            let overhead = smoothstep(0.68, 0.88, d.y) * smoothstep(0.58, 0.22, d.x.abs());
+            let rim_box = pow_u32(d.dot(env.rim_dir).max(0.0), 14);
+            r += env.strip_col[0] * overhead + env.sun_col[0] * key_box + 0.75 * rim_box;
+            g += env.strip_col[1] * overhead + env.sun_col[1] * key_box + 1.05 * rim_box;
+            b += env.strip_col[2] * overhead + env.sun_col[2] * key_box + 1.65 * rim_box;
+            if env.softbox > 0.005 {
+                let sb = env.softbox;
+                let right_dir = Vec3::new(0.84, 0.36, 0.41).norm();
+                let left_dir = Vec3::new(-0.76, 0.46, 0.45).norm();
+                let front_dir = Vec3::new(0.18, 0.24, 0.95).norm();
+                let right_box = pow_u32(d.dot(right_dir).max(0.0), 4) * 0.62 * sb;
+                let left_box = pow_u32(d.dot(left_dir).max(0.0), 4) * 0.54 * sb;
+                let top_tent = smoothstep(0.28, 0.85, d.y) * 0.48 * sb;
+                let front_card = pow_u32(d.dot(front_dir).max(0.0), 4) * 0.36 * sb;
+                r += right_box * 1.12 + left_box * 1.05 + top_tent * 0.96 + front_card * 1.02;
+                g += right_box * 1.06 + left_box * 1.04 + top_tent * 0.98 + front_card * 1.00;
+                b += right_box * 0.96 + left_box * 1.12 + top_tent * 1.04 + front_card * 1.02;
+            }
         }
     }
     [r, g, b]
@@ -382,6 +443,13 @@ pub fn pathtrace_png_ex(engine: &SceneEngine, width: u32, height: u32, samples: 
 }
 
 pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples: u32, min_tex_res: u32, alpha: bool) -> Vec<u8> {
+    let w = width.clamp(64, 3840);
+    let h = height.clamp(64, 2160);
+    let rgba = pathtrace_rgba_full(engine, w, h, samples, min_tex_res, alpha);
+    encode_png(w, h, &rgba)
+}
+
+pub fn pathtrace_rgba_full(engine: &SceneEngine, width: u32, height: u32, samples: u32, min_tex_res: u32, alpha: bool) -> Vec<u8> {
     let w = width.clamp(64, 3840) as usize;
     let h = height.clamp(64, 2160) as usize;
     let spp = samples.clamp(8, 512);
@@ -405,7 +473,26 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             Some("edge") | Some("rim") => 3,
             _ => 0,
         };
-        let is_water = mat.blend == "water";
+        let tex_arc = mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res));
+        let tex_has_alpha = tex_arc.as_deref().map(detect_pt_tex_has_alpha).unwrap_or(false);
+        let is_water = mat.blend == "water"
+            || ((mat.blend == "opaque" || mat.blend == "water")
+                && mat.texture.as_ref().map(|t| {
+                    matches!(t.kind.as_str(), "water" | "ocean" | "waves" | "sea")
+                }).unwrap_or(false));
+        let is_pbr_alpha_cutout = tex_has_alpha
+            && !is_water
+            && vfx_frame.is_none()
+            && anim_em_int <= 0.01
+            && mat.volumetric <= 0.01
+            && mat.vfx_ramp.is_empty()
+            && mat.transmission <= 0.05
+            && (mat.blend == "alpha" || mat.alpha_cut[0] > 0.0);
+        let alpha_test = if is_pbr_alpha_cutout {
+            mat.alpha_cut[0].max(0.45).clamp(0.15, 0.92)
+        } else {
+            0.0
+        };
         let anim_clip_u = engine.resolved_clip_u_at(None, mat, cur_t);
         let has_uv_fx = mat.fade_u[0] > 1e-4
             || mat.fade_u[1] > 1e-4
@@ -416,11 +503,12 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             || mat.streaks[1] > 1e-4
             || mat.alpha_noise[1] > 1e-4
             || mat.erode[0] > 1e-4
-            || mat.alpha_cut[0] > 1e-4
+            || (!is_pbr_alpha_cutout && mat.alpha_cut[0] > 1e-4)
             || anim_clip_u[0] > 1e-4
             || anim_clip_u[1] < 0.9999
             || mat.vfx_ramp.len() >= 2;
         let has_vfx_shader = !is_water
+            && !is_pbr_alpha_cutout
             && vfx_frame.is_none()
             && mat.volumetric <= 0.01
             && mat.transmission <= 0.05
@@ -442,7 +530,11 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             emissive: srgb_to_lin(hex_to_rgb_f32(&mat.emissive)),
             em_int: anim_em_int,
             bloom: mat.bloom.clamp(0.0, 3.0),
-            rough: if is_water { mat.roughness.clamp(0.015, 0.25) } else { mat.roughness.clamp(0.008, 1.0) },
+            rough: if is_water {
+                if mat.roughness >= 0.45 { 0.04 } else { mat.roughness.clamp(0.015, 0.22) }
+            } else {
+                mat.roughness.clamp(0.008, 1.0)
+            },
             metal: if is_water { 0.0 } else { mat.metallic.clamp(0.0, 1.0) },
             clearcoat: if is_water { 0.85 } else { mat.clearcoat.clamp(0.0, 1.0) },
             sheen: mat.sheen.clamp(0.0, 1.0),
@@ -470,10 +562,12 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             edge_amt: if mat.edge_color.is_some() { mat.edge_amount.clamp(0.0, 1.0) } else { 0.0 },
             em_mask,
             em_thresh: mat.em_thresh.clamp(0.05, 0.98),
-            tex: mat.texture.as_ref().map(|r| generate_texture_maps_min_res(r, min_tex_res)),
+            tex: tex_arc,
             vfx_add: mat.blend != "alpha",
             vfx: vfx_frame,
             is_water,
+            alpha_test,
+            tex_has_alpha,
             has_vfx_shader,
             opacity: anim_op.clamp(0.0, 1.0),
             fresnel: mat.fresnel.clamp(0.0, 5.0),
@@ -507,7 +601,7 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             clearcoat: 0.0, sheen: 0.0, iridescence: 0.0, sss: 0.0, transmission: 0.0, ior: 1.5, bump_scale: 0.0, uv_scale: [1.0, 1.0],
             triplanar: false, top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0, edge_lin: [0.0; 3], edge_amt: 0.0,
             em_mask: 0, em_thresh: 0.55, tex: None, vfx: None, vfx_add: true,
-            is_water: false, has_vfx_shader: false, opacity: 1.0, fresnel: 0.0, fresnel_fade: 0.0,
+            is_water: false, alpha_test: 0.0, tex_has_alpha: false, has_vfx_shader: false, opacity: 1.0, fresnel: 0.0, fresnel_fade: 0.0,
             fade_u: [0.0; 2], fade_v: [0.0; 2], fade_r: [0.0; 2], clip_u: [0.0, 1.0],
             streaks: [0.0; 2], alpha_noise: [0.0; 2], erode: [0.0; 2], alpha_cut: [0.0; 2],
             uv_scroll: [0.0; 2], uv_swap: false, ramp_cols: [[0.0; 3]; 3], ramp_stops: 0, ramp_mode: 0,
@@ -733,7 +827,7 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             clearcoat: 0.0, sheen: 0.0, iridescence: 0.0, sss: 0.0, transmission: 0.0, ior: 1.0, bump_scale: 0.0, uv_scale: [1.0, 1.0],
             triplanar: false, top_lin: [0.0; 3], top_amt: 0.0, cav_lin: [0.0; 3], cav_amt: 0.0, edge_lin: [0.0; 3], edge_amt: 0.0,
             em_mask: 0, em_thresh: 0.55, tex: None, vfx: None, vfx_add: true,
-            is_water: false, has_vfx_shader: false, opacity: 1.0, fresnel: 0.0, fresnel_fade: 0.0,
+            is_water: false, alpha_test: 0.0, tex_has_alpha: false, has_vfx_shader: false, opacity: 1.0, fresnel: 0.0, fresnel_fade: 0.0,
             fade_u: [0.0; 2], fade_v: [0.0; 2], fade_r: [0.0; 2], clip_u: [0.0, 1.0],
             streaks: [0.0; 2], alpha_noise: [0.0; 2], erode: [0.0; 2], alpha_cut: [0.0; 2],
             uv_scroll: [0.0; 2], uv_swap: false, ramp_cols: [[0.0; 3]; 3], ramp_stops: 0, ramp_mode: 0,
@@ -790,7 +884,7 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
     let tlas = Tlas::build(instances);
     let mat_transparent: Vec<bool> = mats
         .iter()
-        .map(|m| m.vfx.is_some() || m.has_vfx_shader || m.is_water || m.transmission > 0.35 || m.dissolve[0] > 0.005)
+        .map(|m| m.vfx.is_some() || m.has_vfx_shader || m.is_water || m.alpha_test > 0.005 || m.transmission > 0.35 || m.dissolve[0] > 0.005)
         .collect();
     let scenter = if tlas.is_empty() { Vec3::ZERO } else { (bmin + bmax) * 0.5 };
     let srad = if tlas.is_empty() { 3.0 } else { (bmax - bmin).len() * 0.5 };
@@ -846,10 +940,13 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             || m.tex.as_ref().map(|t| t.emissive.is_some()).unwrap_or(false)
     });
 
-    trace_and_resolve(&TraceParams {
+    let post_eff = engine.resolved_post_at(cur_t);
+    let impact_opt = engine.active_impact_frame_at(cur_t);
+    trace_and_resolve_rgba(&TraceParams {
         w, h, spp, cur_t, eye, fwd, right, up, aspect, tan_hf, ortho, ortho_half_h,
         dof_aperture, focus_dist, floor_y, floor_max_r2, scenter, srad, show_floor, scene_has_emissive, alpha,
         tonemap, tlas: &tlas, mats: &mats, mat_transparent: &mat_transparent, lights: &lights, fog, env_params: &env_params,
-        post_fx: &engine.state.post,
+        post_fx: &post_eff,
+        impact_tint: impact_opt.as_deref(),
     })
 }

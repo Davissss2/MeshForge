@@ -278,11 +278,25 @@ impl SceneEngine {
                 m.metallic = 0.0;
                 m.sss = 0.55;
                 m.blend = "alpha".into();
-                m.alpha_cut = [0.35, 0.05];
-                m.texture = Some(crate::textures::TextureRecipe::parse(&format!(
-                    "leaf_card:{},{},leaves={},aspect={:.2},lobes={:.1},seed={},res=512",
-                    leaf_c1, leaf_c2, tex_leaves, tex_aspect, tex_lobes, fp.seed as i32
-                )));
+                m.alpha_cut = [0.32, 0.06];
+                let ls = fp.leaf_style.to_lowercase();
+                let tex_spec = if matches!(ls.as_str(), "blossom" | "sakura" | "flower") {
+                    format!(
+                        "blossom_cluster:{},{},seed={},res=512",
+                        leaf_c1, leaf_c2, fp.seed as i32
+                    )
+                } else if matches!(ls.as_str(), "pine" | "needle" | "needles" | "conifer") {
+                    format!(
+                        "pine_needles:{},{},seed={},res=512",
+                        leaf_c1, leaf_c2, fp.seed as i32
+                    )
+                } else {
+                    format!(
+                        "leaf_card:{},{},leaves={},aspect={:.2},lobes={:.1},seed={},res=512",
+                        leaf_c1, leaf_c2, tex_leaves, tex_aspect, tex_lobes, fp.seed as i32
+                    )
+                };
+                m.texture = Some(crate::textures::TextureRecipe::parse(&tex_spec));
                 m
             });
             mid

@@ -10,6 +10,7 @@ mod shade;
 mod shadow;
 mod sheets;
 mod sky_cosmos;
+mod tex_filter;
 mod water;
 
 #[allow(unused_imports)]
@@ -17,11 +18,14 @@ pub use env::build_light_rig_preset;
 #[allow(unused_imports)]
 pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex, render_anim_gif_opts, GifOptions};
 pub use qa_diff::compute_render_qa_json;
-pub use sheets::{render_anim_spritesheet_png, render_filmstrip_png, render_filmstrip_png_ex, render_sheet_png, render_vfx_time_sheet_png, FilmstripOptions};
+pub use sheets::{
+    render_anim_spritesheet_png, render_filmstrip_png, render_filmstrip_png_ex, render_named_shots_rgba,
+    render_sheet_png, render_shots_contact_png, render_vfx_time_sheet_png, FilmstripOptions,
+};
 #[cfg(test)]
 pub use sheets::{build_filmstrip_timestamps, build_filmstrip_timestamps_ex};
 #[allow(unused_imports)]
-pub(crate) use prepare::compute_vertex_curvature;
+pub(crate) use prepare::{apply_impact_frame_rgba, compute_vertex_curvature};
 pub(crate) use env::{eval_charlie_sheen, eval_iridescence_rgb, load_hdri_cached, tonemap_rgb, HdriMap, TonemapMode};
 pub(crate) use post_cinematic::apply_cinematic_post_fx;
 
@@ -39,11 +43,16 @@ pub enum AovMode {
     Overdraw,
     IdMask,
     Skeleton,
+    Weights,
 }
 
 impl AovMode {
     pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
+        let low = s.trim().to_ascii_lowercase();
+        if low == "weights" || low == "skin" || low.starts_with("weights:") || low.starts_with("skin:") {
+            return Some(Self::Weights);
+        }
+        match low.as_str() {
             "beauty" | "color" | "rgb" => Some(Self::Beauty),
             "wire" | "wireframe" => Some(Self::Wireframe),
             "normal" | "normals" | "nrm" => Some(Self::Normal),
@@ -59,6 +68,14 @@ impl AovMode {
             _ => None,
         }
     }
+
+    pub fn parse_filter(s: &str) -> Option<&str> {
+        let trimmed = s.trim();
+        trimmed
+            .split_once(':')
+            .map(|(_, f)| f.trim())
+            .filter(|f| !f.is_empty() && *f != "*" && !f.eq_ignore_ascii_case("all"))
+    }
 }
 
 use std::collections::HashMap;
@@ -71,8 +88,11 @@ use crate::scene::SceneEngine;
 use crate::textures::{encode_png, TextureMaps};
 use crate::vfx::VfxFrame;
 use env::{srgb_lut, RenderEnv};
-use prepare::{apply_impact_frame_rgba, is_scene_static_for_turntable, parse_impact_event_arg, prepare_render_scene};
-use post::{apply_dof_preview, apply_emissive_bloom, apply_icon_drop_shadow, apply_ssao, apply_volumetric_light_glow};
+use prepare::{is_scene_static_for_turntable, parse_impact_event_arg, prepare_render_scene};
+use post::{
+    apply_dof_preview, apply_emissive_bloom, apply_emissive_bloom_clamped, apply_icon_drop_shadow,
+    apply_ssao, apply_volumetric_light_glow,
+};
 use raster::{render_hdr_from_scene, render_hdr_from_scene_aov};
 use shadow::ShadowMap;
 use sheets::{apply_preview_env, compute_timeline_camera, draw_filmstrip_badge, has_scene_vfx};
@@ -128,9 +148,12 @@ pub(super) struct PreparedMat {
     pub(super) rough: f32,
     pub(super) metal: f32,
     pub(super) clearcoat: f32,
+    pub(super) sss: f32,
     pub(super) sheen: f32,
     pub(super) iridescence: f32,
     pub(super) opacity: f32,
+    pub(super) alpha_test: f32,
+    pub(super) tex_has_alpha: bool,
     pub(super) transmission: f32,
     pub(super) ior: f32,
     pub(super) blend: u8, // 0=opaque, 1=alpha, 2=add, 3=refract, 4=water, 5=glass/crystal transmission
@@ -175,6 +198,7 @@ pub(super) struct PreparedMat {
     pub(super) dissolve_lin: [f32; 3],
     pub(super) dissolve_int: f32,
     pub(super) tex: Option<Arc<TextureMaps>>,
+    pub(super) tex_mips: Option<Arc<tex_filter::TexMipChain>>,
     pub(super) vfx: Option<Arc<VfxFrame>>,
 }
 
@@ -262,8 +286,9 @@ fn render_hdr_post_from_scene(
     }
     // Free depth buffer BEFORE bloom allocates its pyramid buffers (saves 15-35 MB peak RAM!)
     drop(depth);
-    apply_emissive_bloom(&mut hdr, &em_buf, rw, rh);
-    post_cinematic::apply_cinematic_post_fx(&mut hdr, &em_buf, rw, rh, &engine.state.post);
+    let post_eff = engine.resolved_post_at(engine.state.timeline.time);
+    apply_emissive_bloom_clamped(&mut hdr, &em_buf, rw, rh, post_eff.bloom_clamp);
+    post_cinematic::apply_cinematic_post_fx(&mut hdr, &em_buf, rw, rh, &post_eff);
     // Free emissive buffer immediately after bloom & glare streaks (saves 30-90 MB peak RAM!)
     drop(em_buf);
     if scene.env.is_icon {
@@ -410,12 +435,20 @@ fn render_aov_rgba_from_scene(
 }
 
 pub fn render_aov_png(engine: &SceneEngine, w: u32, h: u32, mode: AovMode) -> Vec<u8> {
+    render_aov_png_ex(engine, w, h, mode, None)
+}
+
+pub fn render_aov_png_ex(engine: &SceneEngine, w: u32, h: u32, mode: AovMode, filter: Option<&str>) -> Vec<u8> {
     let w = w.clamp(64, 3840);
     let h = h.clamp(64, 2160);
     let mut snap = engine.snapshot_for_read();
     let (eye, tgt, fov, roll) = snap.resolved_camera_full_at(snap.state.timeline.time);
     snap.state.camera.roll = roll;
-    let scene = prepare_render_scene(&snap, 512, 768);
+    let scene = if mode == AovMode::Weights {
+        prepare::prepare_render_scene_weights(&snap, 512, 768, filter)
+    } else {
+        prepare_render_scene(&snap, 512, 768)
+    };
     let rgba = render_aov_rgba_from_scene(&snap, &scene, w, h, eye, tgt, fov, mode, true);
     encode_png(w, h, &rgba)
 }

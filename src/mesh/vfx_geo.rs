@@ -221,12 +221,40 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
             make_box(w, h, d, seg)
         }
         "rbox" | "bbox" => {
-            let w = param_f(params, 0, 1.0);
-            let h = param_f(params, 1, w);
-            let d = param_f(params, 2, w);
-            let bev = param_f(params, 3, w.min(h).min(d) * 0.12);
-            let seg = param_u(params, 4, 3, 2, 6);
-            make_rounded_box(w, h, d, bev, seg)
+            let pos: Vec<&String> = params.iter().filter(|p| !p.contains('=')).collect();
+            let mut w = pos.first().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
+            let mut h = pos.get(1).and_then(|s| s.parse::<f32>().ok()).unwrap_or(w);
+            let mut d = pos.get(2).and_then(|s| s.parse::<f32>().ok()).unwrap_or(w);
+            let mut bev_opt: Option<f32> = pos.get(3).and_then(|s| s.parse::<f32>().ok());
+            let mut seg = pos.get(4).and_then(|s| s.parse::<u32>().ok()).unwrap_or(3).clamp(1, 6);
+            let mut chamfer = false;
+            for p in params {
+                if let Some((k, v)) = p.split_once('=') {
+                    match k.to_ascii_lowercase().as_str() {
+                        "w" | "width" => if let Ok(x) = v.parse() { w = x; },
+                        "h" | "height" => if let Ok(x) = v.parse() { h = x; },
+                        "d" | "depth" => if let Ok(x) = v.parse() { d = x; },
+                        "bev" | "bevel" | "rad" => if let Ok(x) = v.parse() { bev_opt = Some(x); },
+                        "seg" | "segs" => if let Ok(x) = v.parse::<u32>() { seg = x.clamp(1, 6); },
+                        "chamfer" | "cham" => {
+                            chamfer = v != "0" && !v.eq_ignore_ascii_case("false");
+                            if let Ok(x) = v.parse::<f32>() {
+                                if x > 0.0 && x != 1.0 {
+                                    bev_opt = Some(x);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let min_dim = w.abs().min(h.abs()).min(d.abs()).max(0.0005);
+            let bev = bev_opt.unwrap_or(min_dim * 0.12).min(min_dim * 0.25);
+            if chamfer || seg <= 1 {
+                make_chamfered_box(w, h, d, bev)
+            } else {
+                make_rounded_box(w, h, d, bev, seg)
+            }
         }
         "rcyl" | "bcyl" => {
             let (mut rt, mut rb, mut h, mut bev, mut seg) = (0.5f32, 0.5f32, 1.0f32, -1.0f32, 28u32);
@@ -412,19 +440,33 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "lathe" => make_lathe(&parse_points_2d(params.first().map(|s| s.as_str()).unwrap_or("")), param_u(params, 1, 24, 6, 48)),
         "extrude" | "extrude2d" => {
             let outer = super::cad_prims::parse_2d_loop(params.first().map(|s| s.as_str()).unwrap_or(""));
-            let depth = param_f(params, 1, 0.4);
+            let mut depth = param_f(params, 1, 0.4);
+            let mut bevel = 0.0f32;
             let mut holes: Vec<Vec<Vec2>> = Vec::new();
             for p in params.iter().skip(1) {
-                if let Some(hspec) = p.strip_prefix("holes=").or_else(|| p.strip_prefix("hole=")) {
-                    for hloop in hspec.split('|').filter(|s| !s.trim().is_empty()) {
-                        let pts = super::cad_prims::parse_2d_loop(hloop);
-                        if pts.len() >= 3 {
-                            holes.push(pts);
+                if let Some((k, v)) = p.split_once('=') {
+                    match k.to_ascii_lowercase().as_str() {
+                        "holes" | "hole" => {
+                            for hloop in v.split('|').filter(|s| !s.trim().is_empty()) {
+                                let pts = super::cad_prims::parse_2d_loop(hloop);
+                                if pts.len() >= 3 {
+                                    holes.push(pts);
+                                }
+                            }
                         }
+                        "depth" | "d" | "h" | "thick" => {
+                            if let Ok(x) = v.parse::<f32>() { depth = x; }
+                        }
+                        "bevel" | "bev" | "chamfer" => {
+                            if let Ok(x) = v.parse::<f32>() { bevel = x.max(0.0); }
+                        }
+                        _ => {}
                     }
                 }
             }
-            if kind.eq_ignore_ascii_case("extrude2d") || !holes.is_empty() {
+            if bevel > 1e-6 {
+                super::cad_prims::make_extrude2d_holes_beveled(&outer, &holes, depth, bevel)
+            } else if kind.eq_ignore_ascii_case("extrude2d") || !holes.is_empty() {
                 super::cad_prims::make_extrude2d_holes(&outer, &holes, depth)
             } else {
                 make_extrude(&outer, depth)

@@ -754,3 +754,129 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
 pub fn render_vfx_time_sheet_png(engine: &SceneEngine, cols: u32, rows: u32, cell: u32) -> Vec<u8> {
     render_filmstrip_png(engine, cols, rows, cell, false)
 }
+
+fn resolve_shot_list(engine: &SceneEngine, spec: &str) -> Vec<String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+        if !engine.state.cameras.is_empty() {
+            return engine.state.cameras.keys().cloned().collect();
+        }
+        let mut defs: Vec<String> = vec!["hero".into(), "back".into(), "side".into(), "top".into()];
+        if !engine.state.rigs.is_empty() {
+            defs.push("skeleton".into());
+        }
+        return defs;
+    }
+    trimmed
+        .split(|c| c == ',' || c == ';')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn resolve_shot_camera(engine: &SceneEngine, scene: &super::PreparedRenderScene, shot: &str) -> (Vec3, Vec3, f32, bool) {
+    if let Some(c) = engine.state.cameras.get(shot) {
+        return (Vec3::from_arr(c.pos), Vec3::from_arr(c.target), c.fov, c.ortho);
+    }
+    let low = shot.to_ascii_lowercase();
+    if low == "active" || low == "main" || low == "current" {
+        let (eye, tgt, fov) = engine.resolved_camera_at(engine.state.timeline.time);
+        return (eye, tgt, fov, engine.state.camera.ortho);
+    }
+    let (tgt, radius) = if scene.objs.is_empty() {
+        (Vec3::from_arr(engine.state.camera.target), 2.0)
+    } else {
+        ((scene.bmin + scene.bmax) * 0.5, ((scene.bmax - scene.bmin).len() * 0.5).max(0.5))
+    };
+    let fov = if low == "closeup" || low == "detail" { 32.0 } else { engine.state.camera.fov.clamp(32.0, 50.0) };
+    let pad = if low == "closeup" || low == "detail" { 0.95 } else { 1.26 };
+    let dist = (radius / (fov.to_radians() * 0.5).sin()) * pad;
+    let dir = match low.as_str() {
+        "front" => Vec3::new(0.0, 0.12, 1.0),
+        "back" | "rear" => Vec3::new(0.0, 0.14, -1.0),
+        "side" | "right" => Vec3::new(1.0, 0.12, 0.0),
+        "left" => Vec3::new(-1.0, 0.12, 0.0),
+        "top" | "map" => Vec3::new(0.0, 1.0, 0.08),
+        "closeup" | "detail" => Vec3::new(0.32, 0.16, 0.93),
+        _ => Vec3::new(0.62, 0.34, 0.72),
+    }.norm();
+    (tgt + dir * dist, tgt, fov, false)
+}
+
+/// Render multiple named `cam_def` or built-in shots sharing ONE `PreparedRenderScene` build.
+pub fn render_named_shots_rgba(
+    engine: &SceneEngine,
+    shots_spec: &str,
+    w: u32,
+    h: u32,
+    min_tex_res: u32,
+    shadow_res: usize,
+) -> Vec<(String, Vec<u8>)> {
+    let shots = resolve_shot_list(engine, shots_spec);
+    if shots.is_empty() {
+        return Vec::new();
+    }
+    let scene = prepare_render_scene(engine, min_tex_res, shadow_res);
+    let mut out = Vec::with_capacity(shots.len());
+    for name in shots {
+        let low = name.to_ascii_lowercase();
+        let rgba = if low == "skeleton" || low == "id" || low == "wire" || low == "normal" || low == "clay" {
+            let mode = super::AovMode::parse(&low).unwrap_or(super::AovMode::Skeleton);
+            let (eye, tgt, fov) = engine.resolved_camera_at(engine.state.timeline.time);
+            super::render_aov_rgba_from_scene(engine, &scene, w, h, eye, tgt, fov, mode, true)
+        } else {
+            let (eye, tgt, fov, _ortho) = resolve_shot_camera(engine, &scene, &name);
+            render_rgba_from_scene(engine, &scene, w, h, eye, tgt, fov, true)
+        };
+        out.push((name, rgba));
+    }
+    out
+}
+
+/// Render multiple named shots into ONE labeled contact-sheet PNG (1 build, 1 image for multi-angle QA).
+pub fn render_shots_contact_png(
+    engine: &SceneEngine,
+    shots_spec: &str,
+    cell_w: u32,
+    cell_h: u32,
+    min_tex_res: u32,
+    shadow_res: usize,
+) -> Vec<u8> {
+    let cw = cell_w.clamp(128, 768) as usize;
+    let ch = cell_h.clamp(96, 768) as usize;
+    let tiles = render_named_shots_rgba(engine, shots_spec, cw as u32, ch as u32, min_tex_res, shadow_res);
+    if tiles.is_empty() {
+        return encode_png(16, 16, &vec![20u8; 16 * 16 * 4]);
+    }
+    let n = tiles.len();
+    let cols = if n <= 2 { n } else if n <= 4 { 2 } else { 3 };
+    let rows = (n + cols - 1) / cols;
+    let full_w = cols * cw;
+    let full_h = rows * ch;
+    let mut full = vec![16u8; full_w * full_h * 4];
+    for px in full.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    for (idx, (name, tile)) in tiles.into_iter().enumerate() {
+        let ox = (idx % cols) * cw;
+        let oy = (idx / cols) * ch;
+        for y in 0..ch {
+            let src = y * cw * 4;
+            let dst = ((oy + y) * full_w + ox) * 4;
+            if src + cw * 4 <= tile.len() && dst + cw * 4 <= full.len() {
+                full[dst..dst + cw * 4].copy_from_slice(&tile[src..src + cw * 4]);
+            }
+        }
+        for x in 0..cw {
+            let p = (oy * full_w + ox + x) * 4;
+            full[p] = 56; full[p + 1] = 66; full[p + 2] = 84; full[p + 3] = 255;
+        }
+        for y in 0..ch {
+            let p = ((oy + y) * full_w + ox) * 4;
+            full[p] = 56; full[p + 1] = 66; full[p + 2] = 84; full[p + 3] = 255;
+        }
+        let tag: String = name.to_uppercase().chars().take(16).collect();
+        draw_filmstrip_badge(&mut full, full_w, full_h, ox + 6, oy + 6, &tag, [120, 235, 255]);
+    }
+    encode_png(full_w as u32, full_h as u32, &full)
+}

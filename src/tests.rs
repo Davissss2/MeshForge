@@ -4625,3 +4625,266 @@ Frame Time: 0.1
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn test_city_scale_dsl_and_arch_upgrades() {
+        // 1. CLI `--var` survives top-level `clear`
+        let mut eng = SceneEngine::empty();
+        eng.set_cli_vars(&[("mode".into(), "twilight".into()), ("keep_size".into(), "7.5".into())]);
+        let r = eng.exec(r#"
+            clear
+            param mode = day
+            param keep_size = 2.0
+            if $mode == twilight && $keep_size > 5.0 {
+                box survived $keep_size,2,2 @0,1,0
+            }
+        "#);
+        assert!(r.ok, "cli_vars + clear + && failed: {:?}", r.errors);
+        let obj = eng.state.objects.iter().find(|o| o.id == "survived").expect("CLI --var must survive clear and satisfy && condition");
+        let m = eng.get_object_mesh(obj);
+        let min_x = m.positions.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let max_x = m.positions.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((max_x - min_x - 7.5).abs() < 0.05, "expected width 7.5, got {}", max_x - min_x);
+
+        // 2. Compound `||` and `!` + numeric comma-tail macro args (`macro mk_b id,x,y,z,w,h,d,ry`)
+        let r2 = eng.exec(r#"
+            clear
+            macro mk_b id,x,y,z,w,h,d,ry {
+                box $id $w,$h,$d @$x,$y,$z r=0,$ry,0
+            }
+            repeat 4 i {
+                if ($i == 1 || $i == 3) && !($i == 0) {
+                    mk_b b_$i $i*10,1,0,6,2,4,45
+                }
+            }
+        "#);
+        assert!(r2.ok, "compound boolean + numeric macro args failed: {:?}", r2.errors);
+        assert!(eng.state.objects.iter().any(|o| o.id == "b_1"));
+        assert!(eng.state.objects.iter().any(|o| o.id == "b_3"));
+        assert!(!eng.state.objects.iter().any(|o| o.id == "b_0" || o.id == "b_2"));
+        let b1 = eng.state.objects.iter().find(|o| o.id == "b_1").unwrap();
+        let b1m = eng.get_object_mesh(b1);
+        let bw = b1m.positions.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max)
+            - b1m.positions.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        assert!((bw - 6.0).abs() < 0.05, "numeric comma-tail macro arg w=6 collapsed to {}", bw);
+        assert!((b1.rot[1] - 45.0).abs() < 0.05, "numeric comma-tail macro arg ry=45 lost: {:?}", b1.rot);
+
+        // 3. `fog` disambiguation: exponential (`fog <density> #hex <h>`) vs linear (`fog #hex <near> <far>`)
+        assert!(eng.exec("fog 0.002 #ebd9c4 36.0").ok);
+        let f_exp = eng.state.fog.as_ref().expect("exp fog missing");
+        assert!((f_exp.density - 0.002).abs() < 1e-4 && f_exp.far <= 0.01 && (f_exp.height - 36.0).abs() < 0.1,
+            "exponential fog misparsed as linear: {:?}", f_exp);
+        assert!(eng.exec("fog #ebd9c4 240 600").ok);
+        let f_lin = eng.state.fog.as_ref().expect("linear fog missing");
+        assert!((f_lin.near - 240.0).abs() < 0.1 && (f_lin.far - 600.0).abs() < 0.1,
+            "linear fog misparsed: {:?}", f_lin);
+
+        // 4. Universal `building`, `cliff style=basalt|mountain`, and inline `r=` on arch primitives
+        let r4 = eng.exec(r#"
+            clear
+            building pag_1 @0,0,0 w=8 h=3.0 d=6 floors=2 style=edo roof=pagoda r=0,35,0
+            building lab_1 @16,0,0 w=7 h=3.2 d=5 floors=2 style=scifi roof=flat r=0,-20,0
+            cliff mesa_1 @-16,0,0 w=14 h=12 d=12 style=basalt r=0,15,0
+            cliff peak_1 @-36,0,0 w=28 h=18 d=24 style=mountain seed=9
+            roof rf_rot @0,8,0 style=irimoya span=6 depth=4 h=2 r=0,90,0
+            bridge br_rot @10,0,10 span=6 w=2.2 arch=1.0 r=0,45,0
+        "#);
+        assert!(r4.ok, "building/cliff/inline-rot failed: {:?}", r4.errors);
+        for id in ["pag_1_wall", "pag_1_roof", "pag_1_win", "lab_1_wall", "mesa_1", "peak_1", "rf_rot", "br_rot_deck"] {
+            assert!(eng.state.objects.iter().any(|o| o.id == id), "missing {}", id);
+        }
+        assert!((eng.state.objects.iter().find(|o| o.id == "pag_1_wall").unwrap().rot[1] - 35.0).abs() < 0.05);
+        assert!((eng.state.objects.iter().find(|o| o.id == "rf_rot").unwrap().rot[1] - 90.0).abs() < 0.05);
+        assert!((eng.state.objects.iter().find(|o| o.id == "br_rot_deck").unwrap().rot[1] - 45.0).abs() < 0.05);
+        let mesa_m = eng.get_object_mesh(eng.state.objects.iter().find(|o| o.id == "mesa_1").unwrap());
+        let mesa_top = mesa_m.positions.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((mesa_top - 12.0).abs() < 0.1, "basalt cliff top must clamp cleanly at h=12.0, got {}", mesa_top);
+
+        // 5. `tree leaf_style=blossom` selects `blossom_cluster` + GLB PNG deduplication shrinks multi-material exports
+        assert!(eng.exec(r#"
+            clear
+            tree sak_a @0,0,0 h=4.2 cards=12 leaf_style=blossom leaf=#f6abc6 leaf2=#fde4ee
+            tree sak_b @6,0,0 h=4.2 cards=12 leaf_style=blossom leaf=#f6abc6 leaf2=#fde4ee
+            tree sak_c @12,0,0 h=4.2 cards=12 leaf_style=blossom leaf=#f6abc6 leaf2=#fde4ee
+        "#).ok);
+        let sak_tex = eng.state.materials.get("sak_a_canopy").and_then(|m| m.texture.as_ref()).expect("sakura texture missing");
+        assert_eq!(sak_tex.kind, "blossom_cluster", "blossom leaf_style must use blossom_cluster texture");
+        let glb_bytes = crate::export::export_glb(&eng);
+        let json_len = u32::from_le_bytes(glb_bytes[12..16].try_into().unwrap()) as usize;
+        let gltf: serde_json::Value = serde_json::from_slice(&glb_bytes[20..20 + json_len]).unwrap();
+        let img_cnt = gltf["images"].as_array().map(|a| a.len()).unwrap_or(0);
+        assert!(img_cnt <= 6, "GLB dedup must share bark/blossom PNGs across 3 trees (<=6 vs 18 undeduped), got {}", img_cnt);
+    }
+
+    #[test]
+    fn test_ai_ergonomics_layer1_upgrades() {
+        let mut eng = SceneEngine::empty();
+
+        // 1. `at_time` relative timeline block (nested) + anatomical `kf` axes (`bend:`, `twist:`, `raise:`, `spread:`)
+        let rep = eng.exec(r#"
+            clear
+            clip combo dur=2.0
+            rig hero humanoid h=1.8
+            rbox orb 0.4,0.4,0.4,0.08,2 @0,1,0
+            emitter sparks sparks @0,1,0 t0=0.0 t1=0.5 count=24
+            at_time 0.5 {
+                kf hero 0.1 spine=bend:20|twist:15 shin_l=bend:60 lower_arm_l=bend:70 upper_arm_l=spread:30 upper_arm_r=spread:30
+                key post radial_blur 0.0 0.0
+                key post radial_blur 0.15 0.45
+                key emitter:sparks speed 0.15 6.0
+                event combo 0.15 impact_frame bw 0.06
+                at_time 0.2 {
+                    key orb pos 0.1 1,2,0
+                }
+            }
+        "#);
+        assert!(rep.ok, "ergonomics DSL errors: {:?}", rep.errors);
+        let clip = eng.state.clips.get("combo").expect("combo clip missing");
+        let spine_tr = clip.find_bone_track("hero", "spine", "rot").expect("spine rot track missing");
+        assert!((spine_tr.keys[0].time - 0.6).abs() < 0.01, "at_time must shift kf to 0.6, got {}", spine_tr.keys[0].time);
+        assert!(spine_tr.keys[0].value[0] > 15.0, "spine bend:+20 must pitch +rx forward");
+        let shin_tr = clip.find_bone_track("hero", "shin_l", "rot").expect("shin_l rot missing");
+        assert!(shin_tr.keys[0].value[0] > 50.0, "knee bend:+60 must pitch +rx backward");
+        let elbow_tr = clip.find_bone_track("hero", "lower_arm_l", "rot").expect("lower_arm_l rot missing");
+        assert!(elbow_tr.keys[0].value[0] < -50.0, "elbow bend:+70 must pitch -rx forward/up");
+        let arm_l = clip.find_bone_track("hero", "upper_arm_l", "rot").expect("arm_l rot missing");
+        let arm_r = clip.find_bone_track("hero", "upper_arm_r", "rot").expect("arm_r rot missing");
+        assert!(arm_l.keys[0].value[2] * arm_r.keys[0].value[2] < 0.0, "L/R spread:+30 must abduct symmetrically");
+        let orb_tr = clip.tracks.iter().find(|t| t.target == "orb" && t.prop == "pos").expect("nested at_time orb pos missing");
+        assert!((orb_tr.keys[0].time - 0.8).abs() < 0.01, "nested at_time 0.5+0.2+0.1=0.8, got {}", orb_tr.keys[0].time);
+
+        // 2. Animated `key post`, `key emitter`, and `impact_frame bw`
+        let p_mid = eng.resolved_post_at(0.65);
+        assert!((p_mid.radial_blur - 0.45).abs() < 0.02, "resolved_post_at must sample radial_blur=0.45, got {}", p_mid.radial_blur);
+        let em0 = eng.state.emitters.first().unwrap().clone();
+        let em_mid = eng.resolved_emitter_at(&em0, 0.65);
+        assert!((em_mid.speed - 6.0).abs() < 0.05, "resolved_emitter_at must sample speed=6.0, got {}", em_mid.speed);
+        assert_eq!(eng.active_impact_frame_at(0.66).as_deref(), Some("bw"));
+        assert_eq!(eng.active_impact_frame_at(0.10), None);
+
+        // 3. `cam_def`, `cam focus`, `query framing`, unified `query audit`, and 1-build multi-shot contact PNG
+        assert!(eng.exec(r#"
+            cam auto hero
+            cam_def hero auto hero
+            cam_def closeup focus=orb view=closeup pad=1.1
+        "#).ok);
+        assert_eq!(eng.state.cameras.len(), 2);
+        let framing = eng.spatial_query_json("framing", &["hero".into()]).unwrap();
+        assert!(framing["fill_pct"].as_f64().unwrap_or(0.0) > 2.0, "framing fill_pct should be > 2%, got {}", framing);
+        let audit = eng.spatial_query_json("audit", &[]).unwrap();
+        assert!(audit["framing"].is_object() && audit["craft"].is_object() && audit["rig_audit"].is_object());
+        let contact = crate::render::render_shots_contact_png(&eng, "hero,closeup,skeleton", 160, 120, 128, 256);
+        assert!(contact.starts_with(b"\x89PNG"), "multi-shot contact sheet must be valid PNG");
+
+        // 4. `terrain_stamp`, `scatter_path`, `project_curve`, `seam_groove`
+        let rep2 = eng.exec(r#"
+            clear
+            terrain ground 12 12 24 0.8 42 @0,0,0
+            terrain_stamp ground crater @0,0,0 r=2.5 depth=1.2
+            rbox post 0.2,0.8,0.2,0.03,2 @0,0,0
+            scatter_path post along "-3,0,0;0,0,0;3,0,2" n=4 on=ground align=1
+            sphere armor 1.0 24 16 @0,1.5,0
+            project_curve trim on armor "-0.6,1.5,1.2;0,1.7,1.2;0.6,1.5,1.2" w=0.05 h=0.02 segs=12
+            seam_groove armor "-0.5,1.2,1.2;0.5,1.2,1.2" w=0.12 depth=0.05
+        "#);
+        assert!(rep2.ok, "surface ops errors: {:?}", rep2.errors);
+        assert!(eng.state.objects.iter().any(|o| o.id == "post_p_3"), "scatter_path must spawn 4 instances");
+        let trim_obj = eng.state.objects.iter().find(|o| o.id == "trim").expect("project_curve trim missing");
+        let trim_m = eng.get_object_mesh(trim_obj);
+        assert!(trim_m.indices.len() >= 60, "project_curve trim mesh must have valid geometry");
+    }
+
+    #[test]
+    fn test_ai_ergonomics_qa_rig_vfx_ui_sfx_upgrades() {
+        // 1. mat_layer + VFX life= + scale_curve= + project_ground=1 + along snap_ground=1
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(r#"
+            plane floor 20,20 @0,0,0
+            mat steel #94a3b8 r=0.25 m=0.9
+            mat_layer steel rust amt=0.6
+            mat_layer steel wear amt=0.5 c=#e2e8f0
+            box post 0.2,1.0,0.2 @0,0.5,0 m=steel
+            spline rail "0,2,0,0.05|4,2,0,0.05" 8
+            along rail post 4 snap_ground=1
+            vfx_sigil seal r=1.4 @0,3.0,0 life=0.2..0.9 fade=0.05,0.1 scale_curve=0.3->1.2->1.0 project_ground=1
+            emitter sparks @0,1,0 t0=0.2 t1=0.9 count=12
+            cam @0,2.5,6 -> 0,1.0,0 fov=45
+        "#);
+        assert!(rep.ok, "ergonomics scene failed: {:?}", rep.errors);
+        let steel = eng.state.materials.get("steel").unwrap();
+        assert!(steel.cavity_amount > 0.3 && steel.edge_amount > 0.3 && steel.texture.is_some());
+        let seal = eng.state.objects.iter().find(|o| o.id == "seal").unwrap();
+        assert!((seal.pos[1] - 0.015).abs() < 0.05, "project_ground failed: y={}", seal.pos[1]);
+        let post_a1 = eng.state.objects.iter().find(|o| o.id == "post_a1").unwrap();
+        assert!((post_a1.pos[1] - 0.5).abs() < 0.08, "along snap_ground failed: y={}", post_a1.pos[1]);
+        let main_clip = eng.state.clips.get(&eng.state.timeline.active_clip).unwrap();
+        assert!(main_clip.tracks.iter().any(|t| t.target == "seal" && t.prop == "opacity"));
+        assert!(main_clip.tracks.iter().any(|t| t.target == "seal" && t.prop == "scale"));
+
+        // 2. Multi-time query vfx + qa-pack + enhanced render_qa metrics
+        let vfx_q = eng.spatial_query_json("vfx", &["times=0.1,0.5,0.95".into()]).unwrap();
+        assert_eq!(vfx_q["timeline_samples"].as_array().map(|a| a.len()), Some(3));
+        let qa = crate::cli_qa::build_scene_qa_pack(&eng, &crate::cli_qa::QaPackOptions { res: 192, ..Default::default() });
+        assert!(qa["render_qa"]["luma_std"].is_number(), "missing luma_std: {}", qa["render_qa"]);
+        assert!(qa["render_qa"]["sat_mean"].is_number(), "missing sat_mean");
+        assert!(qa["render_qa"]["center_offset"].is_array(), "missing center_offset");
+
+        // 3. Rig semantic comma verbs + pin_foot + query anim_audit + Weights AOV
+        let mut reng = SceneEngine::empty();
+        let rrep = reng.exec(r#"
+            rig hero humanoid h=1.8
+            capsule body 0.25,1.1 @0,1.0,0
+            bind body hero
+            clip walk dur=1.0
+            kf hero 0.0 spine=lean:15,twist:-20 upper_arm_r=lift:45,side:25 shin_l=bend:55
+            kf hero 0.5 spine=arch:10 upper_arm_r=fwd:30 shin_l=bend:10
+            pin_foot hero foot_l t=0.0..0.45 y=0.0 blend=0.04
+            cam @0,1.1,3.4 -> 0,0.9,0 fov=42
+        "#);
+        assert!(rrep.ok, "rig upgrade scene failed: {:?}", rrep.errors);
+        let anim_q = reng.spatial_query_json("anim_audit", &["samples=8".into()]).unwrap();
+        assert!(anim_q.is_object(), "query anim_audit must return JSON object");
+        assert_eq!(crate::render::AovMode::parse("weights:spine"), Some(crate::render::AovMode::Weights));
+        assert_eq!(crate::render::AovMode::parse_filter("weights:spine"), Some("spine"));
+        let w_all = crate::render::render_aov_png_ex(&reng, 128, 96, crate::render::AovMode::Weights, None);
+        let w_one = crate::render::render_aov_png_ex(&reng, 128, 96, crate::render::AovMode::Weights, Some("spine"));
+        assert!(w_all.len() > 200 && &w_all[..8] == b"\x89PNG\r\n\x1a\n");
+        assert!(w_one.len() > 200 && &w_one[..8] == b"\x89PNG\r\n\x1a\n");
+
+        // 4. UI percentage sizing, aspect=16:9, align=, states sheet, and design_warnings
+        let (ui_spec, ui_rep) = crate::ui_maker::build_ui_from_dsl(r#"
+            ui 1280x720 mode=hud
+            hstack bar anchor=bc size=50%,12% gap=2 pad=8 align=center bg=#0f172a border=#38bdf8 {
+                btn b1 "PLAY" aspect=16:9 bg=#2563eb fg=#ffffff
+                btn b2 "SHOP" bg=#1e293b fg=#f8fafc
+                btn b3 "BAG" bg=#1e293b fg=#f8fafc
+            }
+        "#);
+        assert!(ui_rep.warnings.is_empty(), "UI warnings: {:?}", ui_rep.warnings);
+        let bar = ui_spec.layers.iter().find(|l| l.id == "bar").unwrap();
+        assert_eq!(bar.w, 640);
+        assert_eq!(bar.h, 86);
+        let ui_audit = crate::ui_maker::audit_ui_spec(&ui_spec);
+        assert!(ui_audit["design_warnings"].as_array().map(|a| !a.is_empty()).unwrap_or(false), "expected cramped_container warning");
+        let states_png = crate::ui_maker::render_ui_states_sheet_png(&ui_spec);
+        assert!(states_png.len() > 1000 && &states_png[..8] == b"\x89PNG\r\n\x1a\n");
+
+        // 5. SFX multi-point freq curve, grain oscillator, sidechain duck, and chorus FX
+        let sfx_dsl = r#"
+            sfx magic_boom dur=0.75
+            layer sine t0=0.05 dur=0.25 f=140->42 gain=1.0 env=0.002,0.18,0,0.06
+            layer grain t0=0.0 dur=0.7 f=220->880@0.6->310 density=60 detune=35 duck=0,0.8,90 gain=0.7 env=0.04,0.2,0.6,0.2
+            fx chorus 1.6,4.0,0.45
+            limiter -0.5
+            norm -1.0
+        "#;
+        let parsed = crate::sfx::parse_sfx_dsl(sfx_dsl).expect("SFX parse failed");
+        assert!(parsed.warnings.is_empty(), "SFX warnings: {:?}", parsed.warnings);
+        assert_eq!(parsed.spec.layers[1].osc, crate::sfx::OscKind::Grain);
+        assert_eq!(parsed.spec.layers[1].freq_curve.len(), 3);
+        assert!(parsed.spec.layers[1].duck_from.is_some());
+        let buf = crate::sfx::render_sfx_spec(&parsed.spec);
+        let audit = crate::sfx::audit_sfx_buffer(&buf);
+        assert_eq!(audit.clipping_samples, 0);
+        assert!(audit.peak_dbfs > -6.0 && audit.peak_dbfs <= 0.01);
+    }

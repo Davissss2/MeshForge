@@ -552,7 +552,8 @@ pub(super) fn render_hdr_from_scene_aov(
                 for &ti in &opaque_bins_ref[strip_idx] {
                     let tri = &tris_ref[ti as usize];
                     let tri_mat = &mats_ref[tri.mat_idx];
-                    let has_cutout = tri_mat.cutout[1] > 1e-4 || tri_mat.tear_u > 1e-4;
+                    let has_alpha_test = tri_mat.alpha_test > 0.005 && tri_mat.tex.is_some();
+                    let has_cutout = tri_mat.cutout[1] > 1e-4 || tri_mat.tear_u > 1e-4 || has_alpha_test;
                     let y0 = tri.min_y.max(y_start);
                     let y1 = tri.max_y.min(y_end - 1);
                     let dw0_dx = (tri.sy[1] - tri.sy[2]) * tri.inv_area;
@@ -580,20 +581,31 @@ pub(super) fn render_hdr_from_scene_aov(
                                         let ru = (tri.uv[0][0] * b0 + tri.uv[1][0] * b1 + tri.uv[2][0] * b2) * tri_mat.uv_scale[0];
                                         let rv = (tri.uv[0][1] * b0 + tri.uv[1][1] * b1 + tri.uv[2][1] * b2) * tri_mat.uv_scale[1];
                                         let (cu, cv) = if tri_mat.uv_swap { (rv, ru) } else { (ru, rv) };
-                                        let sc = tri_mat.cutout[0].max(1.0);
-                                        let n1 = vfx_vnoise2(cu * sc, cv * sc);
-                                        let n2 = vfx_vnoise2(cu * sc * 2.3 + 5.1, cv * sc * 2.3 + 2.7);
-                                        let fbm = n1 * 0.65 + n2 * 0.35;
-                                        let tear_edge = if tri_mat.tear_u > 1e-4 {
-                                            let ue = cu.clamp(0.0, 1.0);
-                                            let edge_v = ((cv - 0.5).abs() * 2.0).clamp(0.0, 1.0);
-                                            tri_mat.tear_u * (ue * ue * 1.15 + edge_v * edge_v * ue * 0.55)
-                                        } else {
-                                            0.0
-                                        };
-                                        let thr = tri_mat.cutout[1] + tear_edge;
-                                        if fbm < thr {
-                                            pass_cutout = false;
+                                        if has_alpha_test {
+                                            if let Some(ref tm) = tri_mat.tex {
+                                                let tap = super::env::bilinear_tap(tm.width, tm.height, cu, cv);
+                                                let tex_a = super::env::sample_tap_a(&tm.albedo, tap);
+                                                if tex_a < tri_mat.alpha_test {
+                                                    pass_cutout = false;
+                                                }
+                                            }
+                                        }
+                                        if pass_cutout && (tri_mat.cutout[1] > 1e-4 || tri_mat.tear_u > 1e-4) {
+                                            let sc = tri_mat.cutout[0].max(1.0);
+                                            let n1 = vfx_vnoise2(cu * sc, cv * sc);
+                                            let n2 = vfx_vnoise2(cu * sc * 2.3 + 5.1, cv * sc * 2.3 + 2.7);
+                                            let fbm = n1 * 0.65 + n2 * 0.35;
+                                            let tear_edge = if tri_mat.tear_u > 1e-4 {
+                                                let ue = cu.clamp(0.0, 1.0);
+                                                let edge_v = ((cv - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+                                                tri_mat.tear_u * (ue * ue * 1.15 + edge_v * edge_v * ue * 0.55)
+                                            } else {
+                                                0.0
+                                            };
+                                            let thr = tri_mat.cutout[1] + tear_edge;
+                                            if fbm < thr {
+                                                pass_cutout = false;
+                                            }
                                         }
                                     }
                                     if pass_cutout {
@@ -712,6 +724,7 @@ pub(super) fn render_hdr_from_scene_aov(
                                                     px, py, w, h, wp, wn, tri.wt, u, v,
                                                     eye, cam_right, cam_up, water_depth, has_sub,
                                                     mat, lights_ref, env_ref, fog_opt, hdr_bg_ref,
+                                                    scene.cur_t,
                                                 );
                                                 hdr_chunk[lidx] = w_col;
                                                 fl_chunk[lidx] |= 2;
@@ -1019,7 +1032,18 @@ pub(super) fn render_hdr_from_scene_aov(
                                                     a_lin[1] * mat.base_lin[1] + (e_lin[1] + a_lin[1] * mat.em_lin[1]) * em_k,
                                                     a_lin[2] * mat.base_lin[2] + (e_lin[2] + a_lin[2] * mat.em_lin[2]) * em_k,
                                                 ];
-                                                let mask_a = a_lin[0].max(a_lin[1]).max(a_lin[2]).max(e_lin[0].max(e_lin[1]).max(e_lin[2])).sqrt().clamp(0.0, 1.0);
+                                                let mask_a = if mat.tex_has_alpha {
+                                                    let raw_a = super::env::sample_tap_a(&tex.albedo, tap);
+                                                    if mat.alpha_cut[0] > 1e-4 {
+                                                        let thr = mat.alpha_cut[0].clamp(0.05, 0.95);
+                                                        let soft = mat.alpha_cut[1].clamp(0.005, 0.25);
+                                                        smoothstep01((raw_a - thr) / soft)
+                                                    } else {
+                                                        raw_a
+                                                    }
+                                                } else {
+                                                    a_lin[0].max(a_lin[1]).max(a_lin[2]).max(e_lin[0].max(e_lin[1]).max(e_lin[2])).sqrt().clamp(0.0, 1.0)
+                                                };
                                                 (col, mask_a)
                                             } else if mat.ramp_stops >= 2 {
                                                 // Universal 2- or 3-stop energy color ramp (#core -> #mid -> #edge)

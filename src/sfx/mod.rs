@@ -112,6 +112,7 @@ pub enum OscKind {
     NoiseCrackle,
     Karplus,
     Modal,
+    Grain,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -181,6 +182,8 @@ pub struct SfxLayer {
     pub reverse: bool,
     pub freq_start: f32,
     pub freq_end: f32,
+    #[serde(default)]
+    pub freq_curve: Vec<(f32, f32)>,
     pub exp_pitch: bool,
     pub pulse_width: f32,
     pub fm_ratio: f32,
@@ -197,6 +200,8 @@ pub struct SfxLayer {
     pub fold: f32,
     pub bitcrush_bits: f32,
     pub bitcrush_rate: f32,
+    #[serde(default)]
+    pub duck_from: Option<(usize, f32, f32)>, // (trigger_layer_idx, depth 0..1, release_ms)
     pub seed_offset: u64,
 }
 
@@ -214,6 +219,7 @@ impl Default for SfxLayer {
             reverse: false,
             freq_start: 220.0,
             freq_end: 220.0,
+            freq_curve: Vec::new(),
             exp_pitch: true,
             pulse_width: 0.5,
             fm_ratio: 2.0,
@@ -230,6 +236,7 @@ impl Default for SfxLayer {
             fold: 0.0,
             bitcrush_bits: 0.0,
             bitcrush_rate: 0.0,
+            duck_from: None,
             seed_offset: 0,
         }
     }
@@ -242,6 +249,7 @@ pub enum MasterFx {
     Fold { drive: f32, mix: f32 },
     Bitcrush { bits: f32, rate_div: f32 },
     Delay { time_ms: f32, feedback: f32, mix: f32 },
+    Chorus { rate_hz: f32, depth_ms: f32, mix: f32 },
     Reverb { room: f32, damp: f32, mix: f32 },
     Comp { thresh_db: f32, ratio: f32, attack_ms: f32, release_ms: f32, makeup_db: f32 },
     Limiter { ceiling_db: f32 },
@@ -336,8 +344,8 @@ pub fn render_sfx_variations(
 pub const SFX_COMPACT_SPEC: &str = r#"# MeshForge Procedural SFX Micro-DSL (~280 tok, 0-dep Pure Rust DSP)
 Commands separated by `|` or newline. Supports `include "file.sfx"` (`include?`), `param k = v` / `let? k = v` (overridable via `--var k=v` / `$k`), and `# comments`.
 Header: `sfx <name|preset> [dur=0.5] [sr=48000] [ch=1|2] [seed=42] [pitch=1.0]` (bare preset name e.g. `slash dur=0.55 pitch=0.9` loads Layer-2 recipe + applies overrides!).
-Layer (stack unlimited): `layer <osc> [t0=0] [dur=..] [gain=0.8] [pan=-1..1] [width=0..1] [unison=1..7] [detune=12] [rev=0|1] [f=220 | f=440->55] [curve=exp|lin] [pw=0.5] [fm=ratio,index[,decay]] [freqs=1400,2310,3890] [decay=0.22] [damp=0.35] [density=120] [env=a,d,s,r] [lp=c0[->c1][,q]] [hp=..] [bp=..] [notch=..] [peak=freq,q,db] [lfo=hz,depth,amp|pitch|filter] [dist=0..20] [fold=0..10] [crush=bits[,rate_div]]`
-Oscillators (Layer 1): `sine` | `tri` | `saw` | `sq` | `pulse` | `fm` | `ring` | `noise:white` | `noise:pink` | `noise:brown` | `noise:crackle` | `karplus` (plucked string/metal) | `modal` (inharmonic metal/glass/stone resonators!).
-Master FX: `fx lp|hp|bp|notch|peak ...` | `fx dist drive[,mix]` | `fx fold drive[,mix]` | `fx crush bits[,rate_div]` | `fx delay ms,fb,mix` | `fx reverb room,damp,mix` | `fx comp thresh_db,ratio[,atk_ms,rel_ms,makeup_db]` | `limiter [-0.5]` | `norm [-1.0]` | `dc` | `trim [-55,10]` | `fade in_ms,out_ms`.
+Layer (stack unlimited): `layer <osc> [t0=0] [dur=..] [gain=0.8] [pan=-1..1] [width=0..1] [unison=1..7] [detune=12] [rev=0|1] [f=220 | f=440->55 | f=80->620@0.6->45] [curve=exp|lin] [pw=0.5] [fm=ratio,index[,decay]] [freqs=1400,2310,3890] [decay=0.22] [damp=0.35] [density=120] [duck=layerIdx[,depth,rel_ms]] [env=a,d,s,r] [lp=c0[->c1][,q]] [hp=..] [bp=..] [notch=..] [peak=freq,q,db] [lfo=hz,depth,amp|pitch|filter] [dist=0..20] [fold=0..10] [crush=bits[,rate_div]]`
+Oscillators (Layer 1): `sine` | `tri` | `saw` | `sq` | `pulse` | `fm` | `ring` | `noise:white` | `noise:pink` | `noise:brown` | `noise:crackle` | `karplus` (plucked string/metal) | `modal` (inharmonic metal/glass/stone resonators!) | `grain` (stereo granular cloud for fire/magic/wind/shimmer!).
+Master FX: `fx lp|hp|bp|notch|peak ...` | `fx dist drive[,mix]` | `fx fold drive[,mix]` | `fx crush bits[,rate_div]` | `fx delay ms,fb,mix` | `fx chorus rate_hz,depth_ms,mix` | `fx reverb room,damp,mix` | `fx comp thresh_db,ratio[,atk_ms,rel_ms,makeup_db]` | `limiter [-0.5]` | `norm [-1.0]` | `dc` | `trim [-55,10]` | `fade in_ms,out_ms`.
 Layer-2 Presets: `whoosh`, `sword_whoosh`, `slash`, `impact`, `hit_thud`, `explosion`, `heavy_slam`, `body_fall`, `parry_clang`, `laser`, `plasma_shot`, `mag_click`, `pickaxe_hit`, `axe_chop`, `jump_launch`, `land_impact`, `wing_beat`, `magic_charge`, `lightning`, `fireball_cast`, `ice_shatter`, `portal_hum`, `black_flash`, `powerup`, `heal_chime`, `ui_click`, `ui_hover`, `ui_confirm`, `ui_error`, `coin`, `loot_drop`, `footstep`, `espresso_steam`, `sip_bite`, `retro_jump`, `retro_hit`.
 CLI: `meshforge sfx <dsl|file.sfx|preset> -o out.wav [--var k=v] [--variations 4] [--bit 16|24] [--autofix] [--audit --strict] [--spectrogram spec.png]` | `meshforge sfx-audit file.wav [--autofix -o fixed.wav]` | `meshforge sfx-sync -i scene.mforge -o audio_dir/ [--spectrogram mix.png]`."#;

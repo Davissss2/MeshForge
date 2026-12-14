@@ -1,5 +1,6 @@
 mod anime_geo;
 pub mod atlas_bake;
+pub mod arch_building;
 pub mod arch_env;
 mod bevel;
 pub mod botanical;
@@ -107,6 +108,8 @@ pub use uv_bake::{
 };
 #[allow(unused_imports)]
 pub use atlas_bake::{bake_scene_pbr_atlas, AtlasTileInfo, BakedAtlasResult};
+#[allow(unused_imports)]
+pub use arch_building::{build_building_parts, build_cliff_mesh_styled, BuildingParams};
 #[allow(unused_imports)]
 pub use arch_env::{
     build_bridge_parts, build_cliff_mesh, build_rock_mesh, build_roof_mesh, build_stairs_mesh,

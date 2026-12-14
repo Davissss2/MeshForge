@@ -7,17 +7,13 @@ description: >-
 ---
 
 # MeshForge AI-First Vision & Parity Playbook
+> Global invariants (Headless-Only, 2-Layer Generality Rule, Zero-Laziness >=9/10 Gate) live in `.agents/rules/meshforge-core.md`.
 
 ## Core Idea (Why MeshForge Exists for AI, Not Humans)
-Blender, Maya, Houdini, and Cascadeur were built around human viewports, mouse gizmos, and heavy GUI ecosystems. MeshForge is designed from the ground up as a **single-binary, zero-dep, headless-first 3D/Animation/VFX/UI engine operated natively by AI agents**:
-1. **Token-Minimal Semantics over Raw Code**: Express AAA models, rigs, animations, lip-sync, VFX, and Game UIs in 1-line compact Micro-DSL commands (95–99% fewer tokens than `bpy` scripts or raw `.obj`).
-2. **Numeric Truth Before Vision Tokens**: Verify raycasts, part clearance, floor/object collisions, bone world positions, Center-of-Mass, and DSL syntax in `<2 ms` via JSON (`meshforge query`, `meshforge lint`, MCP `spatial_query`) BEFORE spending expensive multimodal vision renders.
-3. **Automation-First & 2-Layer Composable Architecture ("Generality Rule")**:
-   - **Zero-Blender-Dependency Goal**: Anyone (and any AI agent) must be able to create AAA 3D, materials, lighting, rigging, animation, VFX, and UI in MeshForge with *better* results than Blender and zero dependency on Blender.
-   - **Layer 1 (Rust = Universal Primitives)**: Never hardcode single-theme skies, textures, or modifiers in Rust. Always build generic parametric tools so an AI can invent *any* style from DSL without recompiling (`env ... zenith= horizon= stars= nebula= clouds= moon=`, `tex=graph:...`, `mod ... coat:shape=strand|clump|spike|crystal|scale|leaf`, physical PBR optics `tr`/`ior`/`sss`/`cc`).
-   - **Layer 2 (DSL / Thin Presets = Fast 1-Token Shortcuts)**: Theme names (`cosmic_horizon`, `nebula`, `fur_coat`, `moss_coat`) live as thin editable defaults over Layer 1 — giving 1-token convenience when standard, and full parametric override/composition when inventing something new.
-   - **Generality Test**: Before touching Rust for any new task or reference image, ask: *"What physical/mathematical/geometric primitive is missing so the AI can build this AND 50 other looks on its own?"*
-4. **Headless-Only Execution**: Zero browser/ports/GUI required; deterministic CLI (`meshforge exec|query|lint|render|filmstrip|export-game`) and MCP stdio (`meshforge mcp`).
+MeshForge is a single-binary, zero-dep, headless-first 3D/Animation/VFX/UI/SFX engine built for AI agents:
+1. **Token-Minimal Semantics**: 1-line Micro-DSL commands + `at_time <t0> { ... }` + anatomical `kf` axes (`bend:`/`twist:`/`raise:`/`spread:`) cut token count ~95–99% vs `bpy` scripts.
+2. **1-Call Numeric Truth Before Vision (`<5 ms`)**: Run `meshforge check -i scene.mforge` (or MCP `scene_check`) to verify DSL lint, craft, contacts, watertightness, camera framing projection, rig audit, and VFX audit in ONE `<5 ms` JSON call before rendering.
+3. **1-Build Multi-Shot QA**: Define `cam_def` / `cam focus <pat>` shots and run `meshforge render -i scene.mforge --shots all --contact qa.png` to inspect hero, back, close-up, top, and skeleton in ONE build and ONE image.
 
 ## AI Disadvantages vs Blender/Maya/Cascadeur — Closed Capabilities
 
@@ -38,30 +34,15 @@ Blender, Maya, Houdini, and Cascadeur were built around human viewports, mouse g
 | **X-Ray Rig & Segmentation QA** | Cryptomatte-style flat per-object ID mask + X-ray skeleton/joints/IK-targets/COM plumb-line overlay | `--aov id` / `--aov skeleton` (CLI `exec`/`render` & MCP `scene_render`) |
 | **Procedural Game SFX & Numeric Audio QA** | 0-dep pure-Rust DSP synthesizer (oscillators, FM, Karplus-Strong, modal resonators, sweeps, reverb, WAV 16/24-bit, variations) + `<5 ms` JSON loudness/clipping/spectral QA + spectrogram PNG + frame-exact clip timeline sync | `meshforge sfx` / `meshforge sfx-audit` / `meshforge sfx-sync` / MCP `sfx_exec` & `sfx_audit` |
 
-## Mandatory AI Workflow Order (Fastest + Lowest Tokens + Zero Drift)
-1. **Self-Service Discovery (Zero Guessing)**:
-   - Run `meshforge doctor [--json]` to verify capabilities/binary, and `meshforge spec core|geo|vfx|anim|ui|sfx|export`, `meshforge ui-spec`, or `meshforge sfx-spec` (or MCP `scene_spec` / `ui_spec` / `sfx_spec`) instead of guessing DSL flags.
-   - Generate client MCP configs via `meshforge mcp-config --client generic|claude|cursor|vscode|antigravity --profile core|sfx|roblox|ui|all`.
-2. **Author Modularly & Parametrically (Zero Monoliths, Zero Hardcodes)**:
-   - Scaffold new workspaces with `meshforge init [dir] [--template scene|hud|vfx|sfx|game]`.
-   - Split reusable materials, rigs, VFX stacks, and UI tokens into separate files imported via `include "file.mforge"` / `include? "optional.mforge"` (relative to the current file, cycle-guarded).
-   - Declare overridable defaults with `param key = val` / `let?` (`.mforge`) and `token? $key val` (`.uidsl`), and render/export variants via CLI `--var key=val` (`-D`) or `meshforge batch jobs.json` (`"vars": {...}`).
-   - Pipe generated DSL straight into MeshForge via `-i -` (stdin) when orchestrating from scripts.
-3. **Dry-Run Validate First**:
-   - Run `meshforge lint -i scene.mforge [--var k=v]` (or `meshforge lint "<dsl>"`) before heavy renders or exports.
-4. **Verify Numerically First (`<2 ms`, 0 Vision Tokens)**:
-   - Check watertightness & solid invariants: `meshforge query invariants all -i scene.mforge`
-   - Check craftsmanship lint (floating parts, thin walls, intersections): `meshforge query craft -i scene.mforge`
-   - Check contacts & floor sinking: `meshforge query contacts all -i scene.mforge`
-   - Check clearance between parts/weapons: `meshforge query clearance hand sword -i scene.mforge`
-   - Check surface hit point before placing props: `meshforge query ray 0,2,5 0,0,-1 -i scene.mforge`
-   - Check live rig pose, `min_foot_y`, and `center_of_mass`: `meshforge query bones hero t=0.5 -i scene.mforge`
-   - Audit rig symmetry/bindings & VFX brightness/clipping numerically: `meshforge query rig_audit -i scene.mforge` | `meshforge query vfx t=0.5 -i scene.mforge`
-5. **Verify Visually with Targeted Diagnostics**:
-   - Use `--aov skeleton` to inspect bone alignment, IK reach, and COM balance over clay.
-   - Use `--aov id` to inspect clean part separation / masks.
-   - Use `--qa-sheet` (6-panel), `meshforge filmstrip`, and `meshforge qa-diff render.png ref.png` for 1:1 reference matching.
-   - For Game UIs (`ui-dsl`), ALWAYS use responsive auto-layout (`anchor`, `hstack`/`vstack`/`grid`, `token?`) and require `--audit --strict` (with optional `--safe roblox|mobile|tv|all --autofix`).
+## Fast AI Workflow Order (Lowest Tokens + Zero Drift)
+1. **Self-Service Discovery**: `meshforge doctor [--json]` and `meshforge spec core|geo|vfx|anim|ui|sfx|export` (or MCP `scene_spec`).
+2. **Author Modularly**: `meshforge init [dir]`, split with `include`/`param`, wrap reusable timed VFX/anim blocks in `at_time <t0> { ... }`, and pass variants via `--var k=v` or `meshforge batch`.
+3. **1-Call Numeric Preflight (`<5 ms`, 0 Vision Tokens)**:
+   - Run `meshforge check -i scene.mforge [--var k=v] [--strict]` (or MCP `scene_check`) — combines `lint`, `craft`, `contacts`, `invariants`, `framing` (frustum clipping/fill check), `rig_audit`, and `vfx`.
+   - Use targeted `meshforge query ray|clearance|bones|framing|section` only when probing specific coordinates/poses.
+4. **1-Build Visual QA**:
+   - Use `cam_def` / `cam focus <pat> view=closeup|back|top` + `meshforge render -i scene.mforge --shots all --contact qa.png` (or `--qa-sheet`, `filmstrip`, `qa-diff`).
+   - For UIs (`ui-dsl`), require auto-layout + `--safe roblox|mobile|tv|all --autofix --audit --strict`.
 
 ## Prioritized Parity Roadmap (Remaining Open Gaps)
 When extending MeshForge further, prioritize in this order:

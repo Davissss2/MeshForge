@@ -3,6 +3,7 @@
 
 mod anim;
 mod cli_dx;
+mod cli_qa;
 mod cli_sfx;
 mod curve;
 mod export;
@@ -40,8 +41,9 @@ use pathtrace::pathtrace_png_full;
 use presets::list_presets;
 use render::{
     compute_render_qa_json, render_anim_gif_ex, render_anim_spritesheet_png, render_aov_png,
-    render_png_ex, render_png_motion_blur, render_qa_sheet_png, render_rgba_with_cam_ex,
-    render_sheet_png, AovMode,
+    render_aov_png_ex, render_png_ex, render_png_motion_blur, render_qa_sheet_png,
+    render_rgba_with_cam_ex, render_named_shots_rgba, render_sheet_png, render_shots_contact_png,
+    AovMode,
 };
 use scene::{compact_spec_topic, SceneEngine};
 use textures::{encode_png, generate_texture_maps, TextureRecipe};
@@ -70,6 +72,8 @@ CORE 3D, RENDERING & QA WORKFLOW:
                                             Programmatic <2ms JSON spatial, collision, bone & watertightness verification
   meshforge lint ["<dsl>"] [-i in.mforge|-] [--var k=v]
                                             Dry-run validate Micro-DSL syntax & stats as JSON without mutating state
+  meshforge qa-pack [-i in.mforge|- | --dsl "..."] [--var k=v] [-o qa_dir] [--res 512] [--sheet] [--strict]
+                                            Fused 1-turn numeric (craft/contacts/rig/anim/vfx) + render framing QA & diagnostic PNGs
   meshforge qa-diff <render.png> <ref.png> [--heatmap diff.png]
                                             Compare render vs reference image (SSIM, Delta-E, Silhouette IoU, palette & fix hints)
   meshforge batch <jobs.json>               Run headless JSON batch manifest (3D/render/AOV/QA/game-export/UI) in 1 process
@@ -898,18 +902,22 @@ fn main() {
             let mut time_opt: Option<f32> = None;
             let mut alpha = false;
             let mut mblur = false;
+            let mut shots_spec: Option<String> = None;
+            let mut contact_out: Option<String> = None;
             let mut cli_vars: Vec<(String, String)> = Vec::new();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
                     "--help" | "-h" => {
-                        println!("Usage: meshforge render [-i in.mforge|-|--dsl \"...\"] [--var k=v] -o out.png [--res W|WxH] [--w W] [--h H] [--square] [--quality draft|high|ultra] [--time 0.5] [--pathtrace --samples 32] [--aov mode] [--sheet|--qa-sheet] [--alpha]");
+                        println!("Usage: meshforge render [-i in.mforge|-|--dsl \"...\"] [--var k=v] -o out.png [--shots all|a,b,c] [--contact qa.png] [--res W|WxH] [--w W] [--h H] [--square] [--quality draft|high|ultra] [--time 0.5] [--pathtrace --samples 32] [--aov mode] [--sheet|--qa-sheet] [--alpha]");
                         return;
                     }
                     "-i" | "-f" | "--file" => { i += 1; in_file = args.get(i).cloned(); }
                     "--var" | "-D" => { i += 1; if let Some(v) = args.get(i).and_then(|s| scene::include::parse_var_arg(s)) { cli_vars.push(v); } }
                     "--dsl" => { i += 1; dsl_inline = args.get(i).cloned(); }
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_file = o.clone(); } }
+                    "--shots" => { i += 1; shots_spec = args.get(i).cloned(); }
+                    "--contact" => { i += 1; contact_out = args.get(i).cloned(); }
                     "--res" => { i += 1; if let Some(r) = args.get(i) { parse_res_arg(r, &mut res_opt, &mut h_opt); } }
                     "--width" | "--w" => { i += 1; if let Some(wv) = args.get(i) { res_opt = wv.parse().ok(); } }
                     "--height" | "--h" => { i += 1; if let Some(hv) = args.get(i) { h_opt = hv.parse().ok(); } }
@@ -960,10 +968,46 @@ fn main() {
             if let Some(t) = time_opt {
                 engine.state.timeline.time = t.max(0.0);
             }
+            if let Some(ref sspec) = shots_spec {
+                if let Some(ref cpath) = contact_out {
+                    let png = render_shots_contact_png(&engine, sspec, res.min(640), h.min(480), min_tex, sh_res);
+                    mcp_roblox::ensure_parent_dir(cpath);
+                    if let Err(e) = fs::write(cpath, &png) {
+                        eprintln!("Failed writing {}: {}", cpath, e);
+                        process::exit(1);
+                    }
+                    println!("Rendered multi-shot contact {} ({} bytes)", cpath, png.len());
+                    return;
+                }
+                if out_file.to_ascii_lowercase().ends_with(".png") {
+                    let png = render_shots_contact_png(&engine, sspec, res.min(640), h.min(480), min_tex, sh_res);
+                    mcp_roblox::ensure_parent_dir(&out_file);
+                    if let Err(e) = fs::write(&out_file, &png) {
+                        eprintln!("Failed writing {}: {}", out_file, e);
+                        process::exit(1);
+                    }
+                    println!("Rendered multi-shot contact {} ({} bytes)", out_file, png.len());
+                    return;
+                }
+                let tiles = render_named_shots_rgba(&engine, sspec, res, h, min_tex, sh_res);
+                let _ = fs::create_dir_all(&out_file);
+                for (name, rgba) in tiles {
+                    let safe_name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+                    let path = std::path::Path::new(&out_file).join(format!("{}.png", safe_name));
+                    let png = textures::encode_png(res, h, &rgba);
+                    if let Err(e) = fs::write(&path, &png) {
+                        eprintln!("Failed writing {}: {}", path.display(), e);
+                        process::exit(1);
+                    }
+                    println!("Rendered shot {} -> {} ({} bytes)", name, path.display(), png.len());
+                }
+                return;
+            }
             let png = if qa_sheet {
                 render_qa_sheet_png(&engine, res, h)
             } else if let Some(mode) = aov_mode {
-                render_aov_png(&engine, res, h, mode)
+                let flt = aov_str.as_deref().and_then(AovMode::parse_filter);
+                render_aov_png_ex(&engine, res, h, mode, flt)
             } else if sheet {
                 render_sheet_png(&engine, res)
             } else if use_pt {
@@ -1006,6 +1050,7 @@ fn main() {
             let mut dsl_src_opt: Option<String> = None;
             let mut in_json: Option<String> = None;
             let mut outs: Vec<String> = Vec::new();
+            let mut states_sheet_out: Option<String> = None;
             let mut fmt_opt: Option<String> = None;
             let mut assets_arg: Option<String> = None;
             let mut safe_platform = String::new();
@@ -1031,6 +1076,7 @@ fn main() {
                     "--roblox" => { i += 1; if let Some(v) = args.get(i) { outs.push(v.clone()); } }
                     "--assets" | "--assets-json" => { i += 1; assets_arg = args.get(i).cloned(); }
                     "--format" => { i += 1; fmt_opt = args.get(i).cloned(); }
+                    "--states-sheet" => { i += 1; states_sheet_out = args.get(i).cloned(); }
                     "--safe" | "--safe-area" => { i += 1; if let Some(v) = args.get(i) { safe_platform = v.clone(); } }
                     "--autofix" => { do_autofix = true; }
                     "--audit" => { run_audit = true; }
@@ -1088,7 +1134,13 @@ fn main() {
                     println!("UI-AUTOFIX ({}): {}", fixes.len(), fixes.join(" | "));
                 }
             }
-            if outs.is_empty() { outs.push("ui_dsl.png".into()); }
+            if outs.is_empty() && states_sheet_out.is_none() { outs.push("ui_dsl.png".into()); }
+            if let Some(ref spath) = states_sheet_out {
+                let bytes = ui_maker::render_ui_states_sheet_png(&spec);
+                mcp_roblox::ensure_parent_dir(spath);
+                if let Err(e) = fs::write(spath, &bytes) { eprintln!("Failed writing {}: {}", spath, e); process::exit(1); }
+                println!("UI-STATES-SHEET {} ({} bytes)", spath, bytes.len());
+            }
             for path in outs {
                 if path == "-" {
                     print!("{}", ui_maker::export_roblox_luau_with_assets(&spec, &asset_map));
@@ -1731,6 +1783,9 @@ fn main() {
                 println!("EXPORTED UNIFIED ROBLOX STUDIO PLUGIN {} ({} bytes)", out_path, src.len());
             }
         }
+        "qa-pack" => {
+            cli_qa::run_qa_pack_cli(&args);
+        }
         "query" => {
             let kind = args.get(2).map(|s| s.as_str()).unwrap_or("");
             if kind.is_empty() || kind == "--help" || kind == "-h" {
@@ -1845,6 +1900,59 @@ fn main() {
             let v = engine.lint_dsl_json(&combined);
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             if !v["ok"].as_bool().unwrap_or(false) {
+                process::exit(1);
+            }
+        }
+        "check" | "preflight" => {
+            let mut in_file: Option<String> = None;
+            let mut dsl_parts: Vec<String> = Vec::new();
+            let mut cli_vars: Vec<(String, String)> = Vec::new();
+            let mut strict = false;
+            let mut time_opt: Option<f32> = None;
+            let mut aspect_opt: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--help" | "-h" => {
+                        println!("Usage: meshforge check [-i in.mforge|- | --dsl \"...\"] [--var k=v] [--time 0.5] [--aspect 16:9] [--strict]");
+                        return;
+                    }
+                    "-i" | "-f" | "--file" => { i += 1; in_file = args.get(i).cloned(); }
+                    "--dsl" => { i += 1; if let Some(d) = args.get(i) { dsl_parts.push(d.clone()); } }
+                    "--var" | "-D" => { i += 1; if let Some(v) = args.get(i).and_then(|s| scene::include::parse_var_arg(s)) { cli_vars.push(v); } }
+                    "--time" | "-t" => { i += 1; time_opt = args.get(i).and_then(|s| s.parse::<f32>().ok()); }
+                    "--aspect" => { i += 1; aspect_opt = args.get(i).cloned(); }
+                    "--strict" => strict = true,
+                    other => dsl_parts.push(other.to_string()),
+                }
+                i += 1;
+            }
+            let mut engine = SceneEngine::empty();
+            engine.set_cli_vars(&cli_vars);
+            let mut dsl_errors: Vec<String> = Vec::new();
+            if let Some(ref p) = in_file {
+                if let Err(e) = engine.load_input_file(p) {
+                    dsl_errors.push(e);
+                }
+            }
+            let inline = dsl_parts.join(" ");
+            if !inline.trim().is_empty() {
+                let rep = engine.exec(&inline);
+                dsl_errors.extend(rep.errors);
+            }
+            let t = time_opt.unwrap_or(engine.state.timeline.time).max(0.0);
+            engine.state.timeline.time = t;
+            let mut q_args: Vec<String> = Vec::new();
+            if let Some(ar) = aspect_opt {
+                q_args.push(format!("aspect={}", ar));
+            }
+            let mut v = engine.query_audit_json(&q_args, t);
+            v["dsl_errors"] = serde_json::json!(dsl_errors);
+            if !dsl_errors.is_empty() {
+                v["ok"] = serde_json::json!(false);
+            }
+            println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            if strict && !v["ok"].as_bool().unwrap_or(false) {
                 process::exit(1);
             }
         }

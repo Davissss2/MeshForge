@@ -220,6 +220,166 @@ pub fn make_thread(r_minor: f32, r_major: f32, pitch: f32, turns: f32, seg: u32)
     m
 }
 
+/// Offset a 2D polygon loop inward (for CCW outer -> shrinks inward; for CW hole -> expands into solid).
+fn offset_2d_loop_inward(pts: &[[f64; 2]], dist: f64) -> Option<Vec<[f64; 2]>> {
+    let n = pts.len();
+    if n < 3 || dist <= 1e-8 {
+        return Some(pts.to_vec());
+    }
+    let orig_area = polygon_signed_area_2d(pts);
+    if orig_area.abs() < 1e-10 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = pts[(i + n - 1) % n];
+        let cur = pts[i];
+        let next = pts[(i + 1) % n];
+        let e0 = [cur[0] - prev[0], cur[1] - prev[1]];
+        let e1 = [next[0] - cur[0], next[1] - cur[1]];
+        let l0 = (e0[0] * e0[0] + e0[1] * e0[1]).sqrt();
+        let l1 = (e1[0] * e1[0] + e1[1] * e1[1]).sqrt();
+        if l0 < 1e-9 || l1 < 1e-9 {
+            out.push(cur);
+            continue;
+        }
+        // Left normal of edge (dx, dy) is (-dy, dx): inward for CCW outer, outward into solid for CW hole
+        let n0 = [-e0[1] / l0, e0[0] / l0];
+        let n1 = [-e1[1] / l1, e1[0] / l1];
+        let bx = n0[0] + n1[0];
+        let by = n0[1] + n1[1];
+        let blen = (bx * bx + by * by).sqrt();
+        if blen < 1e-6 {
+            out.push([cur[0] + n0[0] * dist, cur[1] + n0[1] * dist]);
+        } else {
+            let ux = bx / blen;
+            let uy = by / blen;
+            let cos_half = (ux * n0[0] + uy * n0[1]).clamp(0.35, 1.0);
+            let miter = (dist / cos_half).min(dist * 2.5);
+            out.push([cur[0] + ux * miter, cur[1] + uy * miter]);
+        }
+    }
+    let new_area = polygon_signed_area_2d(&out);
+    if new_area * orig_area <= 0.0 {
+        return None;
+    }
+    Some(out)
+}
+
+/// Watertight 2D polygon extrusion along Z (`-depth/2..+depth/2`) with concave contours,
+/// inner holes, AND optional machined 45-degree edge bevel (`bevel > 0`).
+pub fn make_extrude2d_holes_beveled(outer: &[Vec2], holes: &[Vec<Vec2>], depth: f32, bevel: f32) -> Mesh {
+    if outer.len() < 3 {
+        return Mesh::new();
+    }
+    let d_abs = depth.abs().max(0.0005);
+    let hz = d_abs * 0.5;
+    let mut o2: Vec<[f64; 2]> = outer.iter().map(|p| [p.x as f64, p.y as f64]).collect();
+    if polygon_signed_area_2d(&o2) < 0.0 {
+        o2.reverse();
+    }
+    let h2: Vec<Vec<[f64; 2]>> = holes
+        .iter()
+        .filter(|h| h.len() >= 3)
+        .map(|h| {
+            let mut v: Vec<[f64; 2]> = h.iter().map(|p| [p.x as f64, p.y as f64]).collect();
+            if polygon_signed_area_2d(&v) > 0.0 {
+                v.reverse();
+            }
+            v
+        })
+        .collect();
+
+    let mut b = (bevel.max(0.0) as f64).min((d_abs as f64) * 0.25);
+    let mut inset_o: Option<Vec<[f64; 2]>> = None;
+    let mut inset_h: Vec<Vec<[f64; 2]>> = Vec::new();
+    if b > 1e-6 {
+        for _ in 0..5 {
+            if let Some(io) = offset_2d_loop_inward(&o2, b) {
+                let mut ih_all = Vec::with_capacity(h2.len());
+                let mut ok = true;
+                for hl in &h2 {
+                    if let Some(ih) = offset_2d_loop_inward(hl, b) {
+                        ih_all.push(ih);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    inset_o = Some(io);
+                    inset_h = ih_all;
+                    break;
+                }
+            }
+            b *= 0.5;
+        }
+    }
+    let Some(cap_o) = inset_o else {
+        return make_extrude2d_holes(outer, holes, depth);
+    };
+    let bf = b as f32;
+    let hz_in = (hz - bf).max(0.0);
+
+    let merged = merge_polygon_with_holes(&cap_o, &inset_h);
+    let cap_tris = earclip_polygon_2d(&merged);
+
+    let mut mn = [f64::INFINITY; 2];
+    let mut mx = [f64::NEG_INFINITY; 2];
+    for p in &o2 {
+        mn[0] = mn[0].min(p[0]);
+        mn[1] = mn[1].min(p[1]);
+        mx[0] = mx[0].max(p[0]);
+        mx[1] = mx[1].max(p[1]);
+    }
+    let sx = (mx[0] - mn[0]).max(1e-4);
+    let sy = (mx[1] - mn[1]).max(1e-4);
+
+    let mut m = Mesh::new();
+    let mut f_idx = Vec::with_capacity(merged.len());
+    let mut b_idx = Vec::with_capacity(merged.len());
+    for &[x, y] in &merged {
+        let uv = Vec2::new(((x - mn[0]) / sx) as f32, ((y - mn[1]) / sy) as f32);
+        f_idx.push(m.push_vert(Vec3::new(x as f32, y as f32, hz), Vec3::new(0.0, 0.0, 1.0), uv));
+        b_idx.push(m.push_vert(Vec3::new(x as f32, y as f32, -hz), Vec3::new(0.0, 0.0, -1.0), uv));
+    }
+    for [a, b_i, c] in cap_tris {
+        m.push_tri(f_idx[a], f_idx[b_i], f_idx[c]);
+        m.push_tri(b_idx[a], b_idx[c], b_idx[b_i]);
+    }
+
+    let mut add_ring_strip = |loop_a: &[[f64; 2]], za: f32, loop_b: &[[f64; 2]], zb: f32| {
+        let n = loop_a.len().min(loop_b.len());
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let p0 = Vec3::new(loop_a[i][0] as f32, loop_a[i][1] as f32, za);
+            let p1 = Vec3::new(loop_a[j][0] as f32, loop_a[j][1] as f32, za);
+            let p2 = Vec3::new(loop_b[j][0] as f32, loop_b[j][1] as f32, zb);
+            let p3 = Vec3::new(loop_b[i][0] as f32, loop_b[i][1] as f32, zb);
+            let nrm = (p3 - p0).cross(p1 - p0).norm();
+            let u0 = i as f32 / n as f32;
+            let u1 = (i + 1) as f32 / n as f32;
+            let v0 = m.push_vert(p0, nrm, Vec2::new(u0, 1.0));
+            let v1 = m.push_vert(p1, nrm, Vec2::new(u1, 1.0));
+            let v2 = m.push_vert(p2, nrm, Vec2::new(u1, 0.0));
+            let v3 = m.push_vert(p3, nrm, Vec2::new(u0, 0.0));
+            m.push_quad(v0, v3, v2, v1);
+        }
+    };
+
+    // Outer loop: front bevel -> side wall -> back bevel
+    add_ring_strip(&cap_o, hz, &o2, hz_in);
+    add_ring_strip(&o2, hz_in, &o2, -hz_in);
+    add_ring_strip(&o2, -hz_in, &cap_o, -hz);
+    // Hole loops
+    for (hl, ihl) in h2.iter().zip(inset_h.iter()) {
+        add_ring_strip(ihl, hz, hl, hz_in);
+        add_ring_strip(hl, hz_in, hl, -hz_in);
+        add_ring_strip(hl, -hz_in, ihl, -hz);
+    }
+    m
+}
+
 /// Watertight 2D polygon extrusion along Z (`-depth/2..+depth/2`) with concave contours AND arbitrary inner holes!
 pub fn make_extrude2d_holes(outer: &[Vec2], holes: &[Vec<Vec2>], depth: f32) -> Mesh {
     if outer.len() < 3 {

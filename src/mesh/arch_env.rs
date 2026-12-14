@@ -41,7 +41,7 @@ fn value_noise3(p: Vec3, seed: u64) -> f32 {
     acc * 2.0 - 1.0
 }
 
-fn fbm3(p: Vec3, seed: u64, octaves: u32) -> f32 {
+pub(super) fn fbm3(p: Vec3, seed: u64, octaves: u32) -> f32 {
     let (mut sum, mut amp, mut freq, mut norm) = (0.0f32, 0.5f32, 1.0f32, 0.0f32);
     for o in 0..octaves {
         sum += value_noise3(p * freq, seed.wrapping_add(o as u64 * 1013)) * amp;
@@ -52,7 +52,7 @@ fn fbm3(p: Vec3, seed: u64, octaves: u32) -> f32 {
     if norm > 0.0 { sum / norm } else { 0.0 }
 }
 
-fn append_box_at(out: &mut Mesh, center: Vec3, size: Vec3, uv_scale: f32) {
+pub(super) fn append_box_at(out: &mut Mesh, center: Vec3, size: Vec3, uv_scale: f32) {
     let hx = size.x * 0.5;
     let hy = size.y * 0.5;
     let hz = size.z * 0.5;
@@ -451,61 +451,10 @@ pub fn build_bridge_parts(span: f32, w: f32, arch: f32, rails: bool, posts: u32)
     (m_deck, m_rails, m_posts)
 }
 
-/// Universal parametric stratified rock cliff (`w`, `h`, `d`, `strata`, `overhang`, `seed`).
+/// Universal parametric stratified rock cliff (wrapper over `build_cliff_mesh_styled(..., "strata", seed)`).
+#[allow(dead_code)]
 pub fn build_cliff_mesh(w: f32, h: f32, d: f32, strata: u32, overhang: f32, seed: u64) -> Mesh {
-    let mut m = Mesh::new();
-    let w = w.clamp(1.0, 50.0);
-    let h = h.clamp(1.0, 40.0);
-    let d = d.clamp(1.0, 50.0);
-    let strata_n = strata.clamp(2, 16) as f32;
-    let ov = overhang.clamp(0.0, 0.65);
-
-    let seg_u = 28usize;
-    let seg_v = 16usize;
-    for iv in 0..=seg_v {
-        let fv = iv as f32 / seg_v as f32; // 0 = base, 1 = plateau top
-        let y = fv * h;
-        // Geological terraced strata step profile + overhang bulge near upper third
-        let ledge = (fv * strata_n * TAU).sin() * 0.075;
-        let top_taper = if fv > 0.88 { 1.0 - (fv - 0.88) / 0.12 * 0.25 } else { 1.0 };
-        let overhang_bulge = 1.0 + ov * ((fv * std::f32::consts::PI).sin() * fv.powf(0.6));
-        for iu in 0..=seg_u {
-            let fu = iu as f32 / seg_u as f32;
-            let ang = fu * TAU;
-            let ca = ang.cos();
-            let sa = ang.sin();
-            let n_dir = Vec3::new(ca, 0.0, sa);
-            let crag = fbm3(Vec3::new(ca * 2.1, fv * 2.8, sa * 2.1), seed, 4);
-            let fissure = (fbm3(Vec3::new(ca * 5.2, fv * 1.4, sa * 5.2), seed.wrapping_add(77), 2)).abs();
-            let rad_mul = (top_taper * overhang_bulge + ledge + crag * 0.24 - fissure * 0.10).clamp(0.35, 1.55);
-            let p = Vec3::new(ca * w * 0.5 * rad_mul, y, sa * d * 0.5 * rad_mul);
-            m.push_vert(p, n_dir, Vec2::new(fu * 3.0, fv * 2.0));
-        }
-    }
-    let stride = (seg_u + 1) as u32;
-    for iv in 0..seg_v as u32 {
-        for iu in 0..seg_u as u32 {
-            let a = iv * stride + iu;
-            let b = a + 1;
-            let c = a + stride;
-            let d = c + 1;
-            m.push_tri(a, b, c);
-            m.push_tri(b, d, c);
-        }
-    }
-    // Cap plateau top and grounded bottom
-    let top_c = m.push_vert(Vec3::new(0.0, h + 0.05 * h * fbm3(Vec3::ZERO, seed, 2).abs(), 0.0), Vec3::new(0.0, 1.0, 0.0), Vec2::new(0.5, 0.5));
-    let top_ring = seg_v as u32 * stride;
-    for iu in 0..seg_u as u32 {
-        m.push_tri(top_ring + iu, top_ring + iu + 1, top_c);
-    }
-    let bot_c = m.push_vert(Vec3::ZERO, Vec3::new(0.0, -1.0, 0.0), Vec2::new(0.5, 0.5));
-    for iu in 0..seg_u as u32 {
-        m.push_tri(bot_c, iu + 1, iu);
-    }
-    m.compute_autosmooth_normals(48.0);
-    ensure_outward_winding(&mut m);
-    m
+    super::arch_building::build_cliff_mesh_styled(w, h, d, strata, overhang, "strata", seed)
 }
 
 /// Universal parametric stylized rock (`style=boulder|granite|basalt|crystal|pillar`).

@@ -187,25 +187,55 @@ pub fn compute_render_qa_json(rgba: &[u8], w: u32, h: u32) -> String {
     let mut whiteout_cnt = 0u64;
     let mut dark_cnt = 0u64;
     let mut luma_sum = 0.0f64;
+    let mut luma_sq_sum = 0.0f64;
+    let mut fg_sat_sum = 0.0f64;
+    let mut fg_x_sum = 0.0f64;
+    let mut fg_y_sum = 0.0f64;
 
     for y in 0..ah {
         let sy = ((y as u64 * h as u64) / ah as u64).min(h.saturating_sub(1) as u64) as u32;
         for x in 0..aw {
             let sx = ((x as u64 * w as u64) / aw as u64).min(w.saturating_sub(1) as u64) as u32;
             let c = sample_rgba_nearest(rgba, w, h, sx, sy);
-            luma_sum += luma(c[0], c[1], c[2]) as f64;
+            let lu = luma(c[0], c[1], c[2]) as f64;
+            luma_sum += lu;
+            luma_sq_sum += lu * lu;
             if c[0] >= 248 && c[1] >= 248 && c[2] >= 248 { whiteout_cnt += 1; }
             if c[0] <= 5 && c[1] <= 5 && c[2] <= 5 { dark_cnt += 1; }
             let is_f = is_foreground(c, bg, has_alpha);
             fg[(y * aw + x) as usize] = is_f;
-            if is_f { fg_cnt += 1; }
+            if is_f {
+                fg_cnt += 1;
+                let mx = c[0].max(c[1]).max(c[2]) as f64;
+                let mn = c[0].min(c[1]).min(c[2]) as f64;
+                if mx > 1.0 {
+                    fg_sat_sum += (mx - mn) / mx;
+                }
+                fg_x_sum += (x as f64 + 0.5) / aw as f64;
+                fg_y_sum += (y as f64 + 0.5) / ah as f64;
+            }
         }
     }
 
     let fill_pct = ((fg_cnt as f32 / n_px.max(1) as f32) * 1000.0).round() / 10.0;
     let whiteout_pct = ((whiteout_cnt as f32 / n_px.max(1) as f32) * 1000.0).round() / 10.0;
     let dark_clip_pct = ((dark_cnt as f32 / n_px.max(1) as f32) * 1000.0).round() / 10.0;
-    let mean_luma = ((luma_sum / n_px.max(1) as f64) * 1000.0).round() as f32 / 1000.0;
+    let mean_luma_f = luma_sum / n_px.max(1) as f64;
+    let mean_luma = (mean_luma_f * 1000.0).round() as f32 / 1000.0;
+    let luma_var = (luma_sq_sum / n_px.max(1) as f64 - mean_luma_f * mean_luma_f).max(0.0);
+    let luma_std = (luma_var.sqrt() * 1000.0).round() as f32 / 1000.0;
+    let sat_mean = if fg_cnt > 0 {
+        ((fg_sat_sum / fg_cnt as f64) * 1000.0).round() as f32 / 1000.0
+    } else {
+        0.0
+    };
+    let center_offset = if fg_cnt > 0 {
+        let cx = ((fg_x_sum / fg_cnt as f64 - 0.5) * 2.0 * 1000.0).round() as f32 / 1000.0;
+        let cy = ((fg_y_sum / fg_cnt as f64 - 0.5) * 2.0 * 1000.0).round() as f32 / 1000.0;
+        [cx, cy]
+    } else {
+        [0.0, 0.0]
+    };
     let border_clip_sides = detect_border_clip_sides(&fg, aw as usize, ah as usize);
 
     let mut hints = Vec::new();
@@ -216,6 +246,12 @@ pub fn compute_render_qa_json(rgba: &[u8], w: u32, h: u32) -> String {
     }
     if !border_clip_sides.is_empty() {
         hints.push(format!("Subject clipped at frame border ({}): widen framing or pan camera target.", border_clip_sides.join(",")));
+    }
+    if fill_pct >= 3.0 && (center_offset[0].abs() > 0.42 || center_offset[1].abs() > 0.42) {
+        hints.push(format!("Subject heavily off-center (offset [{:.2}, {:.2}]): re-aim camera target.", center_offset[0], center_offset[1]));
+    }
+    if fill_pct >= 5.0 && luma_std < 0.055 {
+        hints.push(format!("Low tonal contrast (luma_std {:.3}): add directional key/rim light separation.", luma_std));
     }
     if whiteout_pct > 12.0 {
         hints.push(format!("High whiteout clipping ({:.1}%): reduce light/emissive intensity or use `env tonemap=agx`.", whiteout_pct));
@@ -228,9 +264,12 @@ pub fn compute_render_qa_json(rgba: &[u8], w: u32, h: u32) -> String {
     serde_json::json!({
         "fill_pct": fill_pct,
         "border_clip_sides": border_clip_sides,
+        "center_offset": center_offset,
         "whiteout_pct": whiteout_pct,
         "dark_clip_pct": dark_clip_pct,
         "mean_luma": mean_luma,
+        "luma_std": luma_std,
+        "sat_mean": sat_mean,
         "ok": ok,
         "hints": hints,
     })

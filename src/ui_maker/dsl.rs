@@ -22,7 +22,7 @@ INIT/GLOBAL:
   card "<badge>" "<title>" preset=<p> [rarity=#hex] [sub="..."]
   component <Name> ["Title"] [sub="..."] [bg=#top,#bot] [border=#hex] [fg=#hex]
 AUTO-LAYOUT CONTAINERS (native Roblox UIListLayout/UIGridLayout/ScrollingFrame via scroll=y|x|xy or dynamic=true):
-  hstack|vstack <id> [scroll=y|x|xy] [dynamic=true] [anchor=tl|tc|tr|ml|c|mr|bl|bc|br|fill] [off=dx,dy] [size=w,h] [rect=x,y,w,h] [gap=10] [pad=12] [bg=#top,#bot] [border=#hex] [rad=12] [blur=8] { ... }
+  hstack|vstack <id> [scroll=y|x|xy] [dynamic=true] [anchor=tl|tc|tr|ml|c|mr|bl|bc|br|fill] [off=dx,dy] [size=w,h|50%,30%] [rect=x,y,w,h] [gap=10] [pad=12] [justify=start|center|end|between|stretch] [align=start|center|end|stretch] [aspect=16:9] [bg=#top,#bot] [border=#hex] [rad=12] [blur=8] { ... }
   grid <id> cols=4 [scroll=y] [dynamic=true] [anchor=c] [size=w,h] [gap=10] [pad=12] [bg=#top,#bot] { ... }
 WIDGETS (standalone with rect=/anchor= OR inside containers with optional w=/h=/flex=):
   panel|btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node|path <id> ["Text"|"M 0,0 L 100,20 Z"]
@@ -400,7 +400,11 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "cols" | "layout_cols" => if let Ok(n) = v.parse() { layer.layout_cols = n; },
             "justify" => layer.justify = v.to_lowercase(),
             "align_items" | "valign" => layer.align_items = v.to_lowercase(),
-            "aspect" | "aspect_ratio" => if let Ok(f) = v.parse() { layer.aspect_ratio = f; },
+            "aspect" | "aspect_ratio" => {
+                if let Some(f) = parse_aspect_val(v) {
+                    layer.aspect_ratio = f;
+                }
+            }
             "clip" | "clip_children" => layer.clip_children = v != "0" && v != "false",
             "font_px" | "px" => if let Ok(f) = v.parse() { layer.font_px = f; },
             "path" | "d" | "path_data" => layer.path_data = v.clone(),
@@ -685,6 +689,33 @@ fn instantiate_component(
     }
 }
 
+fn parse_dim_px(raw: &str, basis: i32) -> Option<i32> {
+    let t = raw.trim();
+    if let Some(pct_s) = t.strip_suffix('%') {
+        let pct = pct_s.trim().parse::<f32>().ok()?;
+        return Some(((basis as f32 * pct / 100.0).round() as i32).max(8));
+    }
+    t.parse::<f32>().ok().map(|v| v.round() as i32)
+}
+
+fn parse_size_pair(raw: &str, bw: i32, bh: i32) -> Option<(i32, i32)> {
+    let (a, b) = raw.split_once(',').or_else(|| raw.split_once('x'))?;
+    Some((parse_dim_px(a, bw)?, parse_dim_px(b, bh)?))
+}
+
+fn parse_aspect_val(raw: &str) -> Option<f32> {
+    let t = raw.trim();
+    if let Some((a, b)) = t.split_once(':').or_else(|| t.split_once('/')) {
+        let af = a.trim().parse::<f32>().ok()?;
+        let bf = b.trim().parse::<f32>().ok()?;
+        if bf.abs() > 1e-4 && af > 0.0 {
+            return Some(af / bf);
+        }
+        return None;
+    }
+    t.parse::<f32>().ok().filter(|f| *f > 0.01)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_container(
     kind: &str,
@@ -703,9 +734,9 @@ fn layout_container(
     let (bx, by, bw, bh) = box_rect;
     let mut rx = bx;
     let mut ry = by;
-    let mut rw = get_attr(&parsed.kv, "w").and_then(|s| s.parse().ok()).unwrap_or(bw);
-    let mut rh = get_attr(&parsed.kv, "h").and_then(|s| s.parse().ok()).unwrap_or(bh);
-    if let Some(sz) = get_attr(&parsed.kv, "size").and_then(parse_pair_i32) {
+    let mut rw = get_attr(&parsed.kv, "w").and_then(|s| parse_dim_px(s, bw)).unwrap_or(bw);
+    let mut rh = get_attr(&parsed.kv, "h").and_then(|s| parse_dim_px(s, bh)).unwrap_or(bh);
+    if let Some(sz) = get_attr(&parsed.kv, "size").and_then(|s| parse_size_pair(s, bw, bh)) {
         rw = sz.0;
         rh = sz.1;
     }
@@ -750,6 +781,14 @@ fn layout_container(
         bg.layout_cols = cols as u32;
         bg.layout_gap = gap as u32;
         bg.layout_pad = pad as u32;
+        if bg.align_items.is_empty() {
+            if let Some(al) = get_attr(&parsed.kv, "align") {
+                let all = al.to_lowercase();
+                if matches!(all.as_str(), "start" | "center" | "end" | "stretch" | "top" | "bottom") {
+                    bg.align_items = all;
+                }
+            }
+        }
         if kind == "hstack" && bg.align_items.is_empty() {
             bg.align_items = "center".into();
         }

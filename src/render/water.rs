@@ -1,5 +1,8 @@
 use crate::math::{clamp01, lerp_f32, Vec3};
-use super::env::{bilinear_tap, eval_pbr_light, pow_u32, sample_ibl, sample_tap_r, sample_tap_rgb, smoothstep, RenderEnv};
+use super::env::{
+    bilinear_tap, eval_pbr_light, pow_u32, sample_backdrop_with_em, sample_ibl, sample_tap_r,
+    sample_tap_rgb, smoothstep, RenderEnv,
+};
 use super::{PreparedMat, RenderFog, RenderLight};
 
 #[inline]
@@ -53,6 +56,7 @@ pub(super) fn shade_water_pixel(
     env: &RenderEnv,
     fog: Option<RenderFog>,
     hdr_bg_ref: &[[f32; 3]],
+    cur_t: f32,
 ) -> ([f32; 3], [f32; 3]) {
     let view_vec = eye - wp;
     let cam_dist = view_vec.len().max(0.05);
@@ -61,38 +65,40 @@ pub(super) fn shade_water_pixel(
         wn = -wn;
     }
 
-    // Distance-damped micro-wave normal perturbation (prevents horizon moire while staying razor-crisp up close!)
-    let dist_damp = (1.0 / (1.0 + cam_dist * 0.022)).clamp(0.18, 1.0);
-    let mut rough = mat.rough;
+    // Distance-damped animated micro-wave normal perturbation (crisp capillary waves up close, zero horizon moire!)
+    let dist_damp = (1.0 / (1.0 + cam_dist * 0.020)).clamp(0.14, 1.0);
+    let mut rough = mat.rough.clamp(0.025, 0.42);
+    let tw = cur_t * 1.15;
+    let cap_n1 = water_noise2(wp.x * 1.65 + tw * 0.45, wp.z * 2.45 - tw * 0.35) - 0.5;
+    let cap_n2 = water_noise2(wp.x * 4.30 - tw * 0.65 + 7.3, wp.z * 5.20 + tw * 0.52 - 4.1) - 0.5;
+    let cap_amp = 0.16 * dist_damp;
+    let cap_vec = Vec3::new((cap_n1 * 0.65 + cap_n2 * 0.35) * cap_amp, 0.0, (cap_n1 * 0.45 - cap_n2 * 0.55) * cap_amp);
     if let Some(ref tm) = mat.tex {
-        let (tap, r_map, ns) = if mat.triplanar {
+        let (_tap, r_map, ns) = if mat.triplanar {
             let (su, sv) = (mat.uv_scale[0] * 0.25, mat.uv_scale[1] * 0.25);
-            let t = bilinear_tap(tm.width, tm.height, wp.x * su, wp.z * sv);
+            let t = bilinear_tap(tm.width, tm.height, wp.x * su + tw * 0.04, wp.z * sv - tw * 0.03);
             (t, sample_tap_r(&tm.roughness, t), sample_tap_rgb(&tm.normal, t))
         } else {
-            let t = bilinear_tap(tm.width, tm.height, u, v);
+            let t = bilinear_tap(tm.width, tm.height, u + tw * 0.04, v - tw * 0.03);
             (t, sample_tap_r(&tm.roughness, t), sample_tap_rgb(&tm.normal, t))
         };
-        let _ = tap;
-        rough = (mat.rough * 0.72 + r_map * 0.28).clamp(0.035, 0.65);
+        rough = (rough * 0.72 + r_map * 0.18).clamp(0.025, 0.38);
         if mat.bump_scale > 0.005 {
-            let amp = (mat.bump_scale * 0.65).min(0.68) * dist_damp;
+            let amp = (mat.bump_scale * 0.58).min(0.55) * dist_damp;
             let tx = (ns[0] * 2.0 - 1.0) * amp;
             let ty = (ns[1] * 2.0 - 1.0) * amp;
             if mat.triplanar {
-                wn = (wn + Vec3::new(tx, 0.0, ty)).norm();
+                wn = (wn + Vec3::new(tx, 0.0, ty) + cap_vec * 0.55).norm();
             } else {
                 let t_vec = (wt - wn * wt.dot(wn)).norm();
                 let b_vec = wn.cross(t_vec);
-                wn = (wn + t_vec * tx + b_vec * ty).norm();
+                wn = (wn + t_vec * tx + b_vec * ty + cap_vec * 0.55).norm();
             }
+        } else {
+            wn = (wn + cap_vec).norm();
         }
     } else {
-        // Fallback procedural capillary ripple normals when no `tex=water` is specified
-        let n1 = water_noise2(wp.x * 1.4, wp.z * 2.6) - 0.5;
-        let n2 = water_noise2(wp.x * 3.1 + 7.3, wp.z * 5.4 - 4.1) - 0.5;
-        let amp = 0.22 * dist_damp;
-        wn = (wn + Vec3::new((n1 * 0.65 + n2 * 0.35) * amp, 0.0, (n1 * 0.5 - n2 * 0.5) * amp)).norm();
+        wn = (wn + cap_vec * 1.35).norm();
     }
 
     let ndv = wn.dot(view_dir).clamp(0.02, 1.0);
@@ -112,10 +118,12 @@ pub(super) fn shade_water_pixel(
     };
 
     // Deep water scatter / abyssal tint driven by `mat.base_lin` and absorption rate driven by `mat.opacity`
-    // Lower opacity (e.g. o=0.35) = clearer tropical/cosmic water; higher opacity (o=0.85) = deeper dark ocean
-    let absorb_k = 0.14 + mat.opacity.clamp(0.05, 1.0) * 1.05;
+    // Lower opacity (o=0.35) = clear shallow tropical water; higher opacity (o=0.8..1.0) guarantees visible canal/pond tint even over shallow concrete beds.
+    let op = mat.opacity.clamp(0.05, 1.0);
+    let absorb_k = 0.14 + op * 1.45;
+    let shallow_cap = (1.0 - (op - 0.55).max(0.0) * 1.55).clamp(0.18, 1.0);
     let trans = if has_submerged_geo {
-        (-water_depth * absorb_k).exp().clamp(0.0, 1.0)
+        ((-water_depth * absorb_k).exp() * shallow_cap).clamp(0.0, 1.0)
     } else {
         0.0
     };
@@ -133,11 +141,18 @@ pub(super) fn shade_water_pixel(
     let under_g = lerp_f32(deep_g, refr_col[1], tr_g);
     let under_b = lerp_f32(deep_b, refr_col[2], tr_b);
 
-    // 2. Physical water Fresnel + IBL sky/horizon reflection
+    // 2. Physical water Schlick Fresnel + crisp sky/backdrop reflection blended with rough IBL
     let fres_raw = 0.02 + 0.98 * (1.0 - ndv).powi(5);
     let fres_boost = if mat.fresnel > 0.01 { (0.65 + 0.35 * mat.fresnel).min(1.65) } else { 1.0 };
-    let fres = clamp01(fres_raw * fres_boost);
-    let env_refl = sample_ibl(refl, rough, env);
+    let fres = clamp01((fres_raw * fres_boost).max(0.04));
+    let (sky_sharp, _) = sample_backdrop_with_em(Vec3::new(refl.x, refl.y.max(0.015), refl.z).norm(), env);
+    let ibl_refl = sample_ibl(refl, rough, env);
+    let sharp_k = (1.0 - rough * 2.2).clamp(0.0, 0.82);
+    let env_refl = [
+        lerp_f32(ibl_refl[0], sky_sharp[0], sharp_k),
+        lerp_f32(ibl_refl[1], sky_sharp[1], sharp_k),
+        lerp_f32(ibl_refl[2], sky_sharp[2], sharp_k),
+    ];
 
     // Subtle grazing horizon wave sparkle even at low angles
     let mut r = lerp_f32(under_r, env_refl[0], fres);

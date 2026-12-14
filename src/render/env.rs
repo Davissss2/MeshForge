@@ -383,6 +383,8 @@ pub(super) struct RenderEnv {
     key_panel_dir: Vec3,
     rim_panel_dir: Vec3,
     pub(super) floor_base: [f32; 3],
+    pub(super) bounce_col: [f32; 3],
+    pub(super) is_outdoor: bool,
     pub(super) is_white: bool,
     pub(super) is_void: bool,
     pub(super) is_icon: bool,
@@ -415,6 +417,12 @@ impl RenderEnv {
             s.low = hex_lin(h);
             s.floor_base = s.low;
             s.is_white = false;
+            if def.bounce.is_none() {
+                s.bounce_col = neutral_ground_bounce(s.low);
+            }
+        }
+        if let Some(ref h) = def.bounce {
+            s.bounce_col = hex_lin(h);
         }
         if let Some(sd) = def.sun_dir {
             let v = Vec3::from_arr(sd);
@@ -433,15 +441,27 @@ impl RenderEnv {
         }
         if let Some(si) = def.sun_intensity {
             s.sky.sun_intensity = si.clamp(0.0, 6.0);
-            if si > 0.001 { s.sky.enabled = true; }
+            if si > 0.001 {
+                s.sky.enabled = true;
+                s.is_outdoor = true;
+                if def.softbox.is_none() { s.softbox = 0.0; }
+            }
         }
         if let Some(st) = def.stars {
             s.sky.stars = st.clamp(0.0, 2.5);
-            if st > 0.001 { s.sky.enabled = true; }
+            if st > 0.001 {
+                s.sky.enabled = true;
+                s.is_outdoor = true;
+                if def.softbox.is_none() { s.softbox = 0.0; }
+            }
         }
         if let Some(nb) = def.nebula {
             s.sky.nebula = nb.clamp(0.0, 2.5);
-            if nb > 0.001 { s.sky.enabled = true; }
+            if nb > 0.001 {
+                s.sky.enabled = true;
+                s.is_outdoor = true;
+                if def.softbox.is_none() { s.softbox = 0.0; }
+            }
         }
         if let Some(ref h) = def.nebula_c1 {
             let c = hex_lin(h);
@@ -463,7 +483,11 @@ impl RenderEnv {
         }
         if let Some(cl) = def.clouds {
             s.sky.clouds = cl.clamp(0.0, 2.5);
-            if cl > 0.001 { s.sky.enabled = true; }
+            if cl > 0.001 {
+                s.sky.enabled = true;
+                s.is_outdoor = true;
+                if def.softbox.is_none() { s.softbox = 0.0; }
+            }
         }
         if let Some(ch) = def.cloud_height {
             s.sky.cloud_height = ch.clamp(0.01, 0.8);
@@ -516,14 +540,32 @@ impl RenderEnv {
         let has_grid_flag = env.ends_with("+grid") || raw_clean == "vfx";
         let is_night_moon = matches!(raw_clean, "night_moon" | "moon_night" | "moon");
         let is_cosmos = matches!(raw_clean, "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos");
+        let is_outdoor = matches!(
+            raw_clean,
+            "day" | "roblox_day" | "sunset" | "twilight" | "roblox_twilight" | "night"
+                | "night_moon" | "moon_night" | "moon" | "forest" | "jungle"
+                | "jungle_sun" | "jungle_mist"
+                | "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos"
+        );
         let moon_dir = Vec3::new(0.64, 0.31, -0.70).norm();
-        let sun_dir = Vec3::new(0.34, 0.004, -0.94).norm();
+        let mut sun_dir = Vec3::new(0.34, 0.004, -0.94).norm();
         if is_night_moon {
             key_panel_dir = moon_dir;
             rim_panel_dir = Vec3::new(-0.76, -0.18, 0.62).norm();
         } else if is_cosmos {
             key_panel_dir = sun_dir;
             rim_panel_dir = Vec3::new(-0.62, 0.48, 0.62).norm();
+        } else if matches!(raw_clean, "sunset" | "twilight" | "roblox_twilight") {
+            sun_dir = Vec3::new(0.76, 0.19, 0.62).norm();
+            key_panel_dir = sun_dir;
+            rim_panel_dir = Vec3::new(-0.70, 0.32, -0.64).norm();
+        } else if raw_clean == "night" {
+            sun_dir = Vec3::new(0.55, 0.48, -0.68).norm();
+            key_panel_dir = sun_dir;
+            rim_panel_dir = Vec3::new(-0.60, 0.35, 0.72).norm();
+        } else if matches!(raw_clean, "day" | "roblox_day") {
+            sun_dir = Vec3::new(0.56, 0.68, 0.47).norm();
+            key_panel_dir = sun_dir;
         }
         if let Some(hex) = raw_clean.strip_prefix('#') {
             let srgb = crate::textures::hex_to_rgb_f32(&format!("#{}", hex));
@@ -548,6 +590,7 @@ impl RenderEnv {
                 low: lin, mid: lin, high: hi,
                 key_col: [1.65, 1.72, 1.95], rim_col: [1.2, 0.85, 1.55], strip_col: [1.0, 1.1, 1.35],
                 key_panel_dir, rim_panel_dir, floor_base: fl,
+                bounce_col: neutral_ground_bounce(lin), is_outdoor: false,
                 is_white: false, is_void: dark_hex && !has_grid_flag, is_icon: false, show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
                 has_moon: false, moon_dir, sky_clouds: false, sky_cosmos: false, sun_dir, sky: default_sky,
                 softbox: 0.65, cyclorama: false, hdri: None,
@@ -556,8 +599,9 @@ impl RenderEnv {
         let (low, mid, high, is_white) = match raw_clean {
             "vfx" => ([0.0024, 0.0029, 0.0058], [0.0042, 0.0052, 0.011], [0.0020, 0.0025, 0.0052], false),
             "studio_dark" | "dark_studio" | "turntable" => ([0.022, 0.026, 0.034], [0.029, 0.035, 0.046], [0.011, 0.014, 0.020], false),
-            "sunset" => ([0.14, 0.08, 0.09], [0.58, 0.28, 0.16], [0.09, 0.11, 0.24], false),
-            "night" => ([0.015, 0.02, 0.04], [0.04, 0.065, 0.12], [0.015, 0.025, 0.06], false),
+            "sunset" => ([0.11, 0.065, 0.08], [0.64, 0.25, 0.12], [0.06, 0.09, 0.24], false),
+            "twilight" | "roblox_twilight" => ([0.055, 0.052, 0.095], [0.42, 0.20, 0.18], [0.04, 0.075, 0.22], false),
+            "night" => ([0.008, 0.012, 0.026], [0.024, 0.042, 0.088], [0.008, 0.016, 0.046], false),
             "night_moon" | "moon_night" | "moon" => ([0.005, 0.007, 0.016], [0.014, 0.022, 0.045], [0.0025, 0.0045, 0.012], false),
             "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos" => ([0.004, 0.012, 0.036], [0.035, 0.038, 0.075], [0.004, 0.006, 0.020], false),
             "void_purple" | "purple_void" => ([0.0028, 0.0006, 0.0065], [0.0055, 0.0012, 0.014], [0.0008, 0.0002, 0.0024], false),
@@ -566,7 +610,6 @@ impl RenderEnv {
             "jungle_sun" | "jungle_mist" => ([0.035, 0.042, 0.022], [0.36, 0.42, 0.26], [0.88, 0.90, 0.68], false),
             "day" => ([0.22, 0.26, 0.30], [0.52, 0.68, 0.85], [0.16, 0.38, 0.78], false),
             "roblox_day" => ([0.26, 0.30, 0.35], [0.58, 0.72, 0.88], [0.24, 0.48, 0.84], false),
-            "roblox_twilight" => ([0.14, 0.12, 0.19], [0.46, 0.28, 0.26], [0.10, 0.14, 0.32], false),
             "neon" => ([0.025, 0.02, 0.055], [0.085, 0.042, 0.14], [0.02, 0.015, 0.06], false),
             "clay" => ([0.18, 0.185, 0.20], [0.30, 0.31, 0.33], [0.22, 0.23, 0.25], false),
             "white" | "icon" => ([1.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0], true),
@@ -575,8 +618,9 @@ impl RenderEnv {
         let (key_col, rim_col, strip_col) = match raw_clean {
             "vfx" => ([1.55, 1.62, 1.85], [1.15, 0.85, 1.55], [0.95, 1.05, 1.30]),
             "studio_dark" | "dark_studio" | "turntable" => ([2.55, 2.32, 2.02], [1.28, 1.62, 2.15], [2.05, 2.12, 2.24]),
-            "sunset" => ([2.6, 1.35, 0.65], [0.55, 0.68, 1.2], [1.4, 0.95, 0.65]),
-            "night" => ([1.0, 1.25, 1.8], [1.3, 0.48, 1.05], [0.7, 0.9, 1.3]),
+            "sunset" => ([2.85, 1.32, 0.52], [0.22, 0.34, 0.72], [0.0, 0.0, 0.0]),
+            "twilight" | "roblox_twilight" => ([2.45, 1.18, 0.62], [0.18, 0.32, 0.78], [0.0, 0.0, 0.0]),
+            "night" => ([0.55, 0.78, 1.35], [0.16, 0.24, 0.52], [0.0, 0.0, 0.0]),
             "night_moon" | "moon_night" | "moon" => ([1.55, 1.88, 2.55], [1.45, 0.16, 0.24], [0.65, 0.82, 1.20]),
             "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos" => ([2.35, 1.55, 1.05], [0.75, 0.62, 1.85], [0.48, 0.72, 1.35]),
             "void_purple" | "purple_void" => ([1.25, 0.72, 2.25], [1.65, 0.45, 2.45], [0.95, 0.45, 1.65]),
@@ -584,8 +628,7 @@ impl RenderEnv {
             "forest" | "jungle" => ([2.8, 2.35, 1.55], [0.65, 1.05, 0.55], [1.2, 1.45, 0.85]),
             "jungle_sun" | "jungle_mist" => ([3.2, 2.55, 1.50], [1.10, 1.38, 0.72], [1.85, 1.88, 1.35]),
             "day" => ([2.2, 2.05, 1.8], [0.65, 0.9, 1.35], [1.6, 1.7, 1.85]),
-            "roblox_day" => ([2.55, 2.42, 2.18], [0.95, 1.15, 1.48], [1.85, 1.92, 2.05]),
-            "roblox_twilight" => ([2.35, 1.42, 0.95], [0.85, 0.92, 1.45], [1.25, 1.05, 1.15]),
+            "roblox_day" => ([2.55, 2.42, 2.18], [0.55, 0.78, 1.18], [0.0, 0.0, 0.0]),
             "neon" => ([0.45, 1.85, 2.3], [2.1, 0.38, 1.35], [0.85, 1.15, 1.6]),
             "clay" => ([1.5, 1.48, 1.45], [0.75, 0.8, 0.88], [1.1, 1.12, 1.15]),
             _ => ([2.4, 2.25, 2.05], [0.75, 1.05, 1.6], [1.9, 1.95, 2.05]),
@@ -596,7 +639,7 @@ impl RenderEnv {
             "forest" | "jungle" | "jungle_sun" | "jungle_mist" => [0.095, 0.065, 0.038],
             "day" => [0.22, 0.24, 0.26],
             "roblox_day" => [0.24, 0.27, 0.29],
-            "roblox_twilight" => [0.14, 0.12, 0.16],
+            "twilight" | "roblox_twilight" => [0.08, 0.075, 0.11],
             "sunset" => [0.16, 0.11, 0.11],
             "neon" => [0.038, 0.042, 0.072],
             "night" => [0.032, 0.04, 0.06],
@@ -612,11 +655,12 @@ impl RenderEnv {
             1.35
         } else if matches!(raw_clean, "studio" | "clay" | "white" | "icon") {
             1.0
-        } else if is_void {
+        } else if is_void || is_outdoor {
             0.0
         } else {
             0.45
         };
+        let bounce_col = neutral_ground_bounce(low);
         let sky = ParametricSky {
             enabled: is_cosmos,
             stars: if is_cosmos { 1.0 } else { 0.0 },
@@ -632,11 +676,24 @@ impl RenderEnv {
         };
         Self {
             low, mid, high, key_col, rim_col, strip_col, key_panel_dir, rim_panel_dir, floor_base,
+            bounce_col, is_outdoor,
             is_white, is_void, is_icon: raw_clean == "icon", show_stud_grid: has_grid_flag, stud_grid_step: 2.0 / 3.57,
             has_moon: is_night_moon, moon_dir, sky_clouds: is_night_moon, sky_cosmos: is_cosmos, sun_dir, sky,
             softbox, cyclorama, hdri: None,
         }
     }
+}
+
+/// Desaturate ground/terrain color into a physically neutral diffuse bounce so green grass
+/// never casts olive-green stains onto white plaster walls or silver armor.
+#[inline]
+pub(super) fn neutral_ground_bounce(low: [f32; 3]) -> [f32; 3] {
+    let lum = (low[0] * 0.2126 + low[1] * 0.7152 + low[2] * 0.0722).clamp(0.003, 0.35);
+    [
+        lerp_f32(lum, low[0], 0.22),
+        lerp_f32(lum, low[1], 0.22),
+        lerp_f32(lum, low[2], 0.22),
+    ]
 }
 
 #[inline]
@@ -808,7 +865,7 @@ pub(super) fn sample_backdrop(d: Vec3, env: &RenderEnv) -> [f32; 3] {
     ]
 }
 
-// Studio HDRI Softbox Reflections (IBL) — or real `.hdr` equirectangular IBL!
+// Studio HDRI Softbox Reflections (IBL) OR Physically-Separated Outdoor Sky-Dome IBL
 #[inline]
 pub(super) fn sample_ibl(d: Vec3, rough: f32, env: &RenderEnv) -> [f32; 3] {
     if let Some(ref hdr) = env.hdri {
@@ -817,15 +874,62 @@ pub(super) fn sample_ibl(d: Vec3, rough: f32, env: &RenderEnv) -> [f32; 3] {
     if env.sky_cosmos {
         return super::sky_cosmos::sample_cosmic_ibl(d, rough, env);
     }
-    let mut base = sample_backdrop(d, env);
     let soft = lerp_f32(0.06, 0.45, rough);
+    let att = lerp_f32(1.0, 0.28, rough);
+
+    // Outdoor environments: NO white studio overhead strip unless user explicitly sets `softbox > 0`.
+    // Uses physically-separated sky hemisphere + grazing sun lobe + cool opposite-sky shadow fill + neutral `bounce_col`.
+    if env.is_outdoor {
+        let t_sky = smoothstep(-0.08, 0.78, d.y);
+        let dy = (d.y - 0.03) * lerp_f32(3.4, 1.5, rough);
+        let hb = (-dy * dy).exp() * lerp_f32(0.62, 0.32, rough);
+        let sky_rgb = [
+            lerp_f32(env.mid[0], env.high[0], t_sky) + env.mid[0] * hb * 0.28,
+            lerp_f32(env.mid[1], env.high[1], t_sky) + env.mid[1] * hb * 0.28,
+            lerp_f32(env.mid[2], env.high[2], t_sky) + env.mid[2] * hb * 0.28,
+        ];
+        let gnd_t = smoothstep(-0.32, 0.08, d.y);
+        let mut base = [
+            lerp_f32(env.bounce_col[0], sky_rgb[0], gnd_t),
+            lerp_f32(env.bounce_col[1], sky_rgb[1], gnd_t),
+            lerp_f32(env.bounce_col[2], sky_rgb[2], gnd_t),
+        ];
+        // Directional sun/moon specular lobe in upper sky
+        let sun_exp = lerp_f32(42.0, 4.0, rough).round() as u32;
+        let sun_lobe = pow_u32(d.dot(env.key_panel_dir).max(0.0), sun_exp) * smoothstep(-0.06, 0.14, d.y);
+        // Subtle cool-blue anti-solar sky fill (gives shadowed walls rich blue ambient without washing night/twilight)
+        let opp_dir = Vec3::new(-env.key_panel_dir.x, 0.42, -env.key_panel_dir.z).norm();
+        let opp_exp = lerp_f32(12.0, 2.0, rough).round() as u32;
+        let opp_lobe = pow_u32(d.dot(opp_dir).max(0.0), opp_exp) * smoothstep(-0.05, 0.25, d.y) * 0.28;
+        base[0] += (env.key_col[0] * sun_lobe + env.rim_col[0] * opp_lobe) * att;
+        base[1] += (env.key_col[1] * sun_lobe + env.rim_col[1] * opp_lobe) * att;
+        base[2] += (env.key_col[2] * sun_lobe + env.rim_col[2] * opp_lobe) * att;
+
+        if env.softbox > 0.005 {
+            let sb = env.softbox;
+            let sb_att = lerp_f32(1.0, 0.48, rough) * sb;
+            let overhead = smoothstep(0.62 - soft, 0.92, d.y) * smoothstep(0.65 + soft, 0.15, d.x.abs());
+            let top_tent = smoothstep(0.28 - soft * 0.5, 0.85, d.y) * 0.45;
+            base[0] += (overhead * 0.72 + top_tent) * sb_att;
+            base[1] += (overhead * 0.72 + top_tent) * sb_att;
+            base[2] += (overhead * 0.75 + top_tent) * sb_att;
+        }
+        return base;
+    }
+
+    // Studio / turntable / white / icon / dark_studio IBL
+    let mut base = sample_backdrop(d, env);
+    let gnd_t = smoothstep(-0.35, 0.08, d.y);
+    base[0] = lerp_f32(env.bounce_col[0], base[0], gnd_t);
+    base[1] = lerp_f32(env.bounce_col[1], base[1], gnd_t);
+    base[2] = lerp_f32(env.bounce_col[2], base[2], gnd_t);
+
     let overhead = smoothstep(0.62 - soft, 0.92, d.y) * smoothstep(0.65 + soft, 0.15, d.x.abs());
     let key_exp = lerp_f32(28.0, 3.0, rough).round() as u32;
     let rim_exp = lerp_f32(22.0, 3.0, rough).round() as u32;
     let key_panel = pow_u32(d.dot(env.key_panel_dir).max(0.0), key_exp);
     let rim_panel = pow_u32(d.dot(env.rim_panel_dir).max(0.0), rim_exp);
 
-    let att = lerp_f32(1.0, 0.28, rough);
     base[0] += (env.strip_col[0] * overhead * 0.95 + env.key_col[0] * key_panel + env.rim_col[0] * rim_panel) * att;
     base[1] += (env.strip_col[1] * overhead * 0.95 + env.key_col[1] * key_panel + env.rim_col[1] * rim_panel) * att;
     base[2] += (env.strip_col[2] * overhead * 0.95 + env.key_col[2] * key_panel + env.rim_col[2] * rim_panel) * att;
@@ -835,18 +939,13 @@ pub(super) fn sample_ibl(d: Vec3, rough: f32, env: &RenderEnv) -> [f32; 3] {
         let sb = env.softbox;
         let sb_att = lerp_f32(1.0, 0.48, rough) * sb;
         let broad_exp = lerp_f32(5.0, 2.0, rough).round() as u32;
-        // Upper-right warm fill softbox (gives right-facing metallic feathers/armor rich warm highlights!)
         let right_dir = Vec3::new(0.84, 0.36, 0.41).norm();
         let right_box = pow_u32(d.dot(right_dir).max(0.0), broad_exp) * 0.62;
-        // Upper-left warm key softbox
         let left_dir = Vec3::new(-0.76, 0.46, 0.45).norm();
         let left_box = pow_u32(d.dot(left_dir).max(0.0), broad_exp) * 0.54;
-        // Broad overhead softbox canopy
         let top_tent = smoothstep(0.28 - soft * 0.5, 0.85, d.y) * 0.52;
-        // Front-camera gentle beauty fill card (prevents flat front-facing metals from turning black)
         let front_dir = Vec3::new(0.18, 0.24, 0.95).norm();
         let front_card = pow_u32(d.dot(front_dir).max(0.0), broad_exp) * 0.36;
-        // Subtle lower bounce so downward-angled undersides aren't pitch black
         let ground_bounce = smoothstep(0.10, -0.75, d.y) * 0.14 * sb;
 
         base[0] += (right_box * 1.12 + left_box * 1.05 + top_tent * 0.96 + front_card * 1.02) * sb_att + ground_bounce * 0.18;
@@ -904,6 +1003,16 @@ pub(super) fn sample_tap_rgb(buf: &[u8], t: BilinearTap) -> [f32; 3] {
         lerp_f32(lerp_f32(buf[t.i00 + 1] as f32, buf[t.i10 + 1] as f32, t.fx), lerp_f32(buf[t.i01 + 1] as f32, buf[t.i11 + 1] as f32, t.fx), t.fy) * INV255,
         lerp_f32(lerp_f32(buf[t.i00 + 2] as f32, buf[t.i10 + 2] as f32, t.fx), lerp_f32(buf[t.i01 + 2] as f32, buf[t.i11 + 2] as f32, t.fx), t.fy) * INV255,
     ]
+}
+
+#[inline]
+pub(super) fn sample_tap_a(buf: &[u8], t: BilinearTap) -> f32 {
+    const INV255: f32 = 1.0 / 255.0;
+    lerp_f32(
+        lerp_f32(buf[t.i00 + 3] as f32, buf[t.i10 + 3] as f32, t.fx),
+        lerp_f32(buf[t.i01 + 3] as f32, buf[t.i11 + 3] as f32, t.fx),
+        t.fy,
+    ) * INV255
 }
 
 #[inline]

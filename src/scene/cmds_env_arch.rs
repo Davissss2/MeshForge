@@ -3,17 +3,21 @@
 
 use crate::math::Vec3;
 use crate::mesh::{
-    build_bamboo_cluster_mesh, build_bridge_parts, build_bush_mesh, build_cliff_mesh,
+    build_bamboo_cluster_mesh, build_bridge_parts, build_bush_mesh, build_cliff_mesh_styled,
     build_grass_patch_mesh, build_lilypad_mesh, build_rock_mesh, build_roof_mesh,
     build_stairs_mesh, build_vines_mesh, build_wall_kit_parts, RoofParams,
 };
+use super::cmds_building::parse_vec3_csv;
 use super::{MaterialDef, SceneEngine};
 
 impl SceneEngine {
-    /// Universal parametric roof: `roof <id> [@pos] [style=curved|irimoya|pagoda|gable|hip|dome] [span=6 depth=4.5 h=2.0 curve=0.35 eaves=0.45 tiles=14 ridge=0.22 m=mat]`
+    /// Universal parametric roof: `roof <id> [@pos] [style=curved|irimoya|pagoda|gable|hip|dome span=6 depth=4.5 h=2.0 curve=0.35 eaves=0.45 tiles=14 ridge=0.22 r=0,ry,0 s=.. parent=.. m=mat]`
     pub(super) fn cmd_roof(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: roof <id> [@pos] [style=curved|irimoya|pagoda|gable|hip|dome span=6 depth=4.5 h=2.0 curve=0.35 eaves=0.45 tiles=14 ridge=0.22 m=mat]")?.clone();
+        let id = args.first().ok_or("usage: roof <id> [@pos] [style=curved|irimoya|pagoda|gable|hip|dome span=6 depth=4.5 h=2.0 curve=0.35 eaves=0.45 tiles=14 ridge=0.22 r=0,ry,0 m=mat]")?.clone();
         let mut pos = [0.0f32; 3];
+        let mut rot = [0.0f32; 3];
+        let mut scale = [1.0f32; 3];
+        let mut parent: Option<String> = None;
         let mut rp = RoofParams::default();
         let mut mat = String::new();
         for tok in &args[1..] {
@@ -29,6 +33,9 @@ impl SceneEngine {
                     "eaves" | "overhang" => rp.eaves = v.parse().unwrap_or(rp.eaves),
                     "tiles" | "ribs" => rp.tiles = v.parse().unwrap_or(rp.tiles),
                     "ridge" => rp.ridge = v.parse().unwrap_or(rp.ridge),
+                    "r" | "rot" => rot = parse_vec3_csv(v, rot),
+                    "s" | "scale" => scale = parse_vec3_csv(v, scale),
+                    "parent" => parent = Some(v.to_string()),
                     "m" | "mat" => mat = v.to_string(),
                     _ => {}
                 }
@@ -49,14 +56,18 @@ impl SceneEngine {
             mid
         };
         let mesh = build_roof_mesh(&rp);
-        self.upsert_custom_mesh(id, mesh, pos, mat_id);
+        self.upsert_custom_mesh(id.clone(), mesh, pos, mat_id);
+        self.apply_arch_xform(&[id], rot, scale, &parent);
         Ok(())
     }
 
-    /// Universal parametric stairs with optional handrails: `stairs_kit <id> [@pos] [w=2.4 h=1.8 d=3.2 steps=10 rail=1 style=stone|wood|temple m=mat]`
+    /// Universal parametric stairs with optional handrails: `stairs_kit <id> [@pos] [w=2.4 h=1.8 d=3.2 steps=10 rail=1 style=stone|wood|temple r=0,ry,0 s=.. m=mat]`
     pub(super) fn cmd_stairs_kit(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: stairs_kit <id> [@pos] [w=2.4 h=1.8 d=3.2 steps=10 rail=1 m=mat]")?.clone();
+        let id = args.first().ok_or("usage: stairs_kit <id> [@pos] [w=2.4 h=1.8 d=3.2 steps=10 rail=1 r=0,ry,0 m=mat]")?.clone();
         let mut pos = [0.0f32; 3];
+        let mut rot = [0.0f32; 3];
+        let mut scale = [1.0f32; 3];
+        let mut parent: Option<String> = None;
         let (mut w, mut h, mut d) = (2.4f32, 1.8f32, 3.2f32);
         let mut steps = 10u32;
         let mut rail = false;
@@ -73,6 +84,9 @@ impl SceneEngine {
                     "steps" | "n" => steps = v.parse().unwrap_or(steps),
                     "rail" | "rails" => rail = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "style" => style = v.to_lowercase(),
+                    "r" | "rot" => rot = parse_vec3_csv(v, rot),
+                    "s" | "scale" => scale = parse_vec3_csv(v, scale),
+                    "parent" => parent = Some(v.to_string()),
                     "m" | "mat" => mat = v.to_string(),
                     _ => {}
                 }
@@ -103,14 +117,18 @@ impl SceneEngine {
         if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == id) {
             o.collider = Some("ramp".into());
         }
+        self.apply_arch_xform(&[id], rot, scale, &parent);
         Ok(())
     }
 
     /// Universal modular wall kit with separate material parts (plinth, wall, pillars, coping).
-    /// `wall_kit <id> [@pos] [len=8 h=3.2 thick=0.45 pillars=3 coping=0.28 style=plaster|castle|brick|shoji m_wall=.. m_plinth=.. m_pillar=.. m_coping=..]`
+    /// `wall_kit <id> [@pos] [len=8 h=3.2 thick=0.45 pillars=3 coping=0.28 style=plaster|castle|brick|shoji r=0,ry,0 s=.. m_wall=.. m_plinth=.. m_pillar=.. m_coping=..]`
     pub(super) fn cmd_wall_kit(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: wall_kit <id> [@pos] [len=8 h=3.2 thick=0.45 pillars=3 coping=0.28 style=plaster|castle|brick|shoji]")?.clone();
+        let id = args.first().ok_or("usage: wall_kit <id> [@pos] [len=8 h=3.2 thick=0.45 pillars=3 coping=0.28 style=plaster|castle|brick|shoji r=0,ry,0]")?.clone();
         let mut pos = [0.0f32; 3];
+        let mut rot = [0.0f32; 3];
+        let mut scale = [1.0f32; 3];
+        let mut parent: Option<String> = None;
         let (mut len, mut h, mut thick) = (8.0f32, 3.2f32, 0.45f32);
         let mut pillars = 3u32;
         let mut coping = 0.28f32;
@@ -127,6 +145,9 @@ impl SceneEngine {
                     "pillars" | "posts" => pillars = v.parse().unwrap_or(pillars),
                     "coping" | "cap" => coping = v.parse().unwrap_or(coping),
                     "style" => style = v.to_lowercase(),
+                    "r" | "rot" => rot = parse_vec3_csv(v, rot),
+                    "s" | "scale" => scale = parse_vec3_csv(v, scale),
+                    "parent" => parent = Some(v.to_string()),
                     "m_wall" | "m" | "mat" => mw = v.to_string(),
                     "m_plinth" => mpl = v.to_string(),
                     "m_pillar" => mpi = v.to_string(),
@@ -160,24 +181,33 @@ impl SceneEngine {
         let coping_mat = ensure_mat(self, mco, "coping", "#343b46", 0.72, Some("roof_tiles:#3c434f,#1f242c,s=5,b=0.50"));
 
         let (m_wall, m_plinth, m_pillars, m_coping) = build_wall_kit_parts(len, h, thick, pillars, coping);
+        let mut spawned = Vec::with_capacity(4);
         let wall_id = format!("{}_wall", id);
         self.upsert_custom_mesh(wall_id.clone(), m_wall, pos, wall_mat);
         if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == wall_id) { o.collider = Some("box".into()); }
+        spawned.push(wall_id);
         let plinth_id = format!("{}_plinth", id);
         self.upsert_custom_mesh(plinth_id.clone(), m_plinth, pos, plinth_mat);
+        spawned.push(plinth_id);
         let pil_id = format!("{}_pillars", id);
         self.upsert_custom_mesh(pil_id.clone(), m_pillars, pos, pillar_mat);
+        spawned.push(pil_id);
         if !m_coping.positions.is_empty() {
             let cop_id = format!("{}_coping", id);
-            self.upsert_custom_mesh(cop_id, m_coping, pos, coping_mat);
+            self.upsert_custom_mesh(cop_id.clone(), m_coping, pos, coping_mat);
+            spawned.push(cop_id);
         }
+        self.apply_arch_xform(&spawned, rot, scale, &parent);
         Ok(())
     }
 
-    /// Universal parametric bridge: `bridge <id> [@pos] [span=8 w=2.6 arch=1.2 rails=1 posts=6 style=arched|stone|wood|rope m_deck=.. m_rail=..]`
+    /// Universal parametric bridge: `bridge <id> [@pos] [span=8 w=2.6 arch=1.2 rails=1 posts=6 style=arched|stone|wood|rope r=0,ry,0 s=.. m_deck=.. m_rail=..]`
     pub(super) fn cmd_bridge(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: bridge <id> [@pos] [span=8 w=2.6 arch=1.2 rails=1 posts=6 style=arched|stone|wood]")?.clone();
+        let id = args.first().ok_or("usage: bridge <id> [@pos] [span=8 w=2.6 arch=1.2 rails=1 posts=6 style=arched|stone|wood r=0,ry,0]")?.clone();
         let mut pos = [0.0f32; 3];
+        let mut rot = [0.0f32; 3];
+        let mut scale = [1.0f32; 3];
+        let mut parent: Option<String> = None;
         let (mut span, mut w, mut arch) = (8.0f32, 2.6f32, 1.2f32);
         let mut rails = true;
         let mut posts = 6u32;
@@ -194,6 +224,9 @@ impl SceneEngine {
                     "rails" | "rail" => rails = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "posts" => posts = v.parse().unwrap_or(posts),
                     "style" => style = v.to_lowercase(),
+                    "r" | "rot" => rot = parse_vec3_csv(v, rot),
+                    "s" | "scale" => scale = parse_vec3_csv(v, scale),
+                    "parent" => parent = Some(v.to_string()),
                     "m_deck" | "m" | "mat" => m_deck = v.to_string(),
                     "m_rail" | "m_post" => m_rail = v.to_string(),
                     _ => {}
@@ -235,26 +268,37 @@ impl SceneEngine {
         };
 
         let (dm, rm, pm) = build_bridge_parts(span, w, arch, rails, posts);
+        let mut spawned = Vec::with_capacity(3);
         let deck_id = format!("{}_deck", id);
         self.upsert_custom_mesh(deck_id.clone(), dm, pos, deck_mat);
         if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == deck_id) { o.collider = Some("box".into()); }
+        spawned.push(deck_id);
         if !rm.positions.is_empty() {
-            self.upsert_custom_mesh(format!("{}_rails", id), rm, pos, rail_mat.clone());
+            let rid = format!("{}_rails", id);
+            self.upsert_custom_mesh(rid.clone(), rm, pos, rail_mat.clone());
+            spawned.push(rid);
         }
         if !pm.positions.is_empty() {
-            self.upsert_custom_mesh(format!("{}_posts", id), pm, pos, rail_mat);
+            let pid = format!("{}_posts", id);
+            self.upsert_custom_mesh(pid.clone(), pm, pos, rail_mat);
+            spawned.push(pid);
         }
+        self.apply_arch_xform(&spawned, rot, scale, &parent);
         Ok(())
     }
 
-    /// Universal stratified cliff: `cliff <id> [@pos] [w=8 h=6 d=6 strata=6 overhang=0.25 moss=0.75 seed=42 m=mat]`
+    /// Universal stratified/basalt/mountain cliff: `cliff <id> [@pos] [w=8 h=6 d=6 strata=6 overhang=0.25 moss=0.75 style=strata|basalt|crag|mesa|mountain seed=42 r=0,ry,0 s=.. m=mat]`
     pub(super) fn cmd_cliff(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: cliff <id> [@pos] [w=8 h=6 d=6 strata=6 overhang=0.25 moss=0.75 seed=42 m=mat]")?.clone();
+        let id = args.first().ok_or("usage: cliff <id> [@pos] [w=8 h=6 d=6 strata=6 overhang=0.25 moss=0.75 style=strata|basalt|crag|mesa|mountain seed=42 r=0,ry,0 m=mat]")?.clone();
         let mut pos = [0.0f32; 3];
+        let mut rot = [0.0f32; 3];
+        let mut scale = [1.0f32; 3];
+        let mut parent: Option<String> = None;
         let (mut w, mut h, mut d) = (8.0f32, 6.0f32, 6.0f32);
         let mut strata = 6u32;
         let mut overhang = 0.25f32;
         let mut moss = 0.70f32;
+        let mut style = "strata".to_string();
         let mut seed = 42u64;
         let mut mat = String::new();
         for tok in &args[1..] {
@@ -267,7 +311,11 @@ impl SceneEngine {
                     "strata" | "layers" => strata = v.parse().unwrap_or(strata),
                     "overhang" => overhang = v.parse().unwrap_or(overhang),
                     "moss" => moss = v.parse().unwrap_or(moss),
+                    "style" | "type" => style = v.to_lowercase(),
                     "seed" => seed = v.parse().unwrap_or(seed),
+                    "r" | "rot" => rot = parse_vec3_csv(v, rot),
+                    "s" | "scale" => scale = parse_vec3_csv(v, scale),
+                    "parent" => parent = Some(v.to_string()),
                     "m" | "mat" => mat = v.to_string(),
                     _ => {}
                 }
@@ -291,15 +339,19 @@ impl SceneEngine {
             });
             mid
         };
-        let mesh = build_cliff_mesh(w, h, d, strata, overhang, seed);
-        self.upsert_custom_mesh(id, mesh, pos, mat_id);
+        let mesh = build_cliff_mesh_styled(w, h, d, strata, overhang, &style, seed);
+        self.upsert_custom_mesh(id.clone(), mesh, pos, mat_id);
+        self.apply_arch_xform(&[id], rot, scale, &parent);
         Ok(())
     }
 
-    /// Universal rock primitive: `rock <id> [@pos] [r=1.2 style=boulder|granite|basalt|crystal|pillar seed=42 m=mat]`
+    /// Universal rock primitive: `rock <id> [@pos] [r=1.2 style=boulder|granite|basalt|crystal|pillar seed=42 rot=0,ry,0 s=.. m=mat]`
     pub(super) fn cmd_rock(&mut self, args: &[String]) -> Result<(), String> {
         let id = args.first().ok_or("usage: rock <id> [@pos] [r=1.2 style=boulder|granite|basalt|crystal|pillar seed=42 m=mat]")?.clone();
         let mut pos = [0.0f32; 3];
+        let mut rot = [0.0f32; 3];
+        let mut scale = [1.0f32; 3];
+        let mut parent: Option<String> = None;
         let mut r = 1.2f32;
         let mut style = "boulder".to_string();
         let mut seed = 42u64;
@@ -309,6 +361,9 @@ impl SceneEngine {
             else if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
                     "r" | "rad" | "radius" => r = v.parse().unwrap_or(r),
+                    "rot" => rot = parse_vec3_csv(v, rot),
+                    "s" | "scale" => scale = parse_vec3_csv(v, scale),
+                    "parent" => parent = Some(v.to_string()),
                     "style" => style = v.to_lowercase(),
                     "seed" => seed = v.parse().unwrap_or(seed),
                     "m" | "mat" => mat = v.to_string(),
@@ -338,7 +393,8 @@ impl SceneEngine {
             mid
         };
         let mesh = build_rock_mesh(r, &style, seed);
-        self.upsert_custom_mesh(id, mesh, pos, mat_id);
+        self.upsert_custom_mesh(id.clone(), mesh, pos, mat_id);
+        self.apply_arch_xform(&[id], rot, scale, &parent);
         Ok(())
     }
 
@@ -346,6 +402,9 @@ impl SceneEngine {
     pub(super) fn cmd_veg_extra(&mut self, kind: &str, args: &[String]) -> Result<(), String> {
         let id = args.first().ok_or_else(|| format!("usage: {} <id> [@pos] [params...]", kind))?.clone();
         let mut pos = [0.0f32; 3];
+        let mut rot = [0.0f32; 3];
+        let mut scale = [1.0f32; 3];
+        let mut parent: Option<String> = None;
         let mut mat = String::new();
         let mut seed = 42u64;
         let (mut w, mut h, mut d) = (1.6f32, 0.8f32, 1.6f32);
@@ -373,6 +432,9 @@ impl SceneEngine {
                     "leaf_style" | "style" => leaf_style = v.to_lowercase(),
                     "lotus" | "flower" => lotus = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "on" | "target" | "wrap" => on_target = Some(v.to_string()),
+                    "rot" => rot = parse_vec3_csv(v, rot),
+                    "s" | "scale" => scale = parse_vec3_csv(v, scale),
+                    "parent" => parent = Some(v.to_string()),
                     _ => {}
                 }
             }
@@ -445,7 +507,8 @@ impl SceneEngine {
             });
             mid
         };
-        self.upsert_custom_mesh(id, mesh, pos, mat_id);
+        self.upsert_custom_mesh(id.clone(), mesh, pos, mat_id);
+        self.apply_arch_xform(&[id], rot, scale, &parent);
         Ok(())
     }
 

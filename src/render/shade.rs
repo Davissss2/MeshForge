@@ -5,6 +5,10 @@ use super::env::{
     RenderEnv,
 };
 use super::shadow::ShadowMap;
+use super::tex_filter::{
+    footprint_bump_and_rough, sample_trilinear_rgb_r, tri_uv_texel_footprint,
+    triplanar_texel_footprint,
+};
 use super::{AovMode, PreparedMat, PreparedTri, RenderFog, RenderLight};
 
 pub(super) struct StripShadeCtx<'a> {
@@ -308,30 +312,41 @@ pub(super) fn shade_opaque_strip(
             let vc_a = tri.vc[0][3] * b0 + tri.vc[1][3] * b1 + tri.vc[2][3] * b2;
             let curv = tri.curv[0] * b0 + tri.curv[1] * b1 + tri.curv[2] * b2;
 
+            let view_vec = eye - wp;
+            let cam_dist = view_vec.len().max(0.05);
+            let view_dir = if ortho { -cam_fwd } else { view_vec * (1.0 / cam_dist) };
+            let ndv_pre = n.dot(view_dir).abs().clamp(0.05, 1.0);
+
             let mut rough = mat.rough;
             let mut px_em_lin = [0.0f32; 3];
             let mut has_px_em = false;
             let mut albedo = if let Some(ref tm) = mat.tex {
+                let mips_ref = mat.tex_mips.as_deref();
                 if mat.triplanar {
-                    // World-space normal-blended triplanar projection (0 UV stretching on SDF/splines!)
+                    // World-space normal-blended triplanar projection with analytic mipmapping (0 aerial moire!)
                     let ax = n.x.abs().powi(4);
                     let ay = n.y.abs().powi(4);
                     let az = n.z.abs().powi(4);
                     let inv_s = 1.0 / (ax + ay + az).max(1e-5);
                     let (wx, wy, wz) = (ax * inv_s, ay * inv_s, az * inv_s);
                     let (su, sv) = (mat.uv_scale[0] * 0.5, mat.uv_scale[1] * 0.5);
-                    let tx = bilinear_tap(tm.width, tm.height, wp.z * su, wp.y * sv);
-                    let ty = bilinear_tap(tm.width, tm.height, wp.x * su, wp.z * sv);
-                    let tz = bilinear_tap(tm.width, tm.height, wp.x * su, wp.y * sv);
-                    let cx = sample_tap_rgb(&tm.albedo, tx);
-                    let cy = sample_tap_rgb(&tm.albedo, ty);
-                    let cz = sample_tap_rgb(&tm.albedo, tz);
+                    let fp = triplanar_texel_footprint(
+                        cam_dist, tan_half_fov, ortho, ortho_half_h, inv_h_f, ndv_pre,
+                        mat.uv_scale, tm.width, tm.height,
+                    );
+                    let lod = fp.max(1.0).log2();
+                    let (cx, rx) = sample_trilinear_rgb_r(tm, mips_ref, wp.z * su, wp.y * sv, lod);
+                    let (cy, ry) = sample_trilinear_rgb_r(tm, mips_ref, wp.x * su, wp.z * sv, lod);
+                    let (cz, rz) = sample_trilinear_rgb_r(tm, mips_ref, wp.x * su, wp.y * sv, lod);
                     let c = srgb_to_lin([
                         cx[0] * wx + cy[0] * wy + cz[0] * wz,
                         cx[1] * wx + cy[1] * wy + cz[1] * wz,
                         cx[2] * wx + cy[2] * wy + cz[2] * wz,
                     ]);
                     if let Some(ref em_map) = tm.emissive {
+                        let tx = bilinear_tap(tm.width, tm.height, wp.z * su, wp.y * sv);
+                        let ty = bilinear_tap(tm.width, tm.height, wp.x * su, wp.z * sv);
+                        let tz = bilinear_tap(tm.width, tm.height, wp.x * su, wp.y * sv);
                         let ex = sample_tap_rgb(em_map, tx);
                         let ey = sample_tap_rgb(em_map, ty);
                         let ez = sample_tap_rgb(em_map, tz);
@@ -346,10 +361,14 @@ pub(super) fn shade_opaque_strip(
                         }
                     }
                     if mat.shade != 2 {
-                        let r_map = sample_tap_r(&tm.roughness, tx) * wx + sample_tap_r(&tm.roughness, ty) * wy + sample_tap_r(&tm.roughness, tz) * wz;
-                        rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.06, 1.0);
-                        if mat.bump_scale > 0.01 {
-                            let amp = (mat.bump_scale * 0.52).min(0.55);
+                        let r_map = rx * wx + ry * wy + rz * wz;
+                        let (bump_atten, rough_add) = footprint_bump_and_rough(fp, mat.bump_scale);
+                        rough = (mat.rough * 0.65 + r_map * 0.35 + rough_add).clamp(0.06, 1.0);
+                        if mat.bump_scale > 0.01 && bump_atten > 0.06 {
+                            let tx = bilinear_tap(tm.width, tm.height, wp.z * su, wp.y * sv);
+                            let ty = bilinear_tap(tm.width, tm.height, wp.x * su, wp.z * sv);
+                            let tz = bilinear_tap(tm.width, tm.height, wp.x * su, wp.y * sv);
+                            let amp = (mat.bump_scale * 0.52).min(0.55) * bump_atten;
                             let nx_s = sample_tap_rgb(&tm.normal, tx);
                             let ny_s = sample_tap_rgb(&tm.normal, ty);
                             let nz_s = sample_tap_rgb(&tm.normal, tz);
@@ -387,9 +406,19 @@ pub(super) fn shade_opaque_strip(
                     }
                     c
                 } else {
-                    let tap = bilinear_tap(tm.width, tm.height, u, v);
-                    let c = srgb_to_lin(sample_tap_rgb(&tm.albedo, tap));
+                    let fp = tri_uv_texel_footprint(
+                        tri.sx, tri.sy, tri.inv_area, tri.uv, mat.uv_scale, tm.width, tm.height,
+                    );
+                    let lod = fp.max(1.0).log2();
+                    let (c_srgb, r_map) = if lod > 0.15 && mat.alpha_test <= 0.005 {
+                        sample_trilinear_rgb_r(tm, mips_ref, u, v, lod)
+                    } else {
+                        let tap = bilinear_tap(tm.width, tm.height, u, v);
+                        (sample_tap_rgb(&tm.albedo, tap), sample_tap_r(&tm.roughness, tap))
+                    };
+                    let c = srgb_to_lin(c_srgb);
                     if let Some(ref em_map) = tm.emissive {
+                        let tap = bilinear_tap(tm.width, tm.height, u, v);
                         let raw_em = sample_tap_rgb(em_map, tap);
                         if raw_em[0] > 0.01 || raw_em[1] > 0.01 || raw_em[2] > 0.01 {
                             px_em_lin = srgb_to_lin(raw_em);
@@ -397,11 +426,12 @@ pub(super) fn shade_opaque_strip(
                         }
                     }
                     if mat.shade != 2 {
-                        let r_map = sample_tap_r(&tm.roughness, tap);
-                        rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.06, 1.0);
-                        if mat.bump_scale > 0.01 {
+                        let (bump_atten, rough_add) = footprint_bump_and_rough(fp, mat.bump_scale);
+                        rough = (mat.rough * 0.65 + r_map * 0.35 + rough_add).clamp(0.06, 1.0);
+                        if mat.bump_scale > 0.01 && bump_atten > 0.06 {
+                            let tap = bilinear_tap(tm.width, tm.height, u, v);
                             let ns = sample_tap_rgb(&tm.normal, tap);
-                            let amp = (mat.bump_scale * 0.42).min(0.45);
+                            let amp = (mat.bump_scale * 0.42).min(0.45) * bump_atten;
                             let tx = (ns[0] * 2.0 - 1.0) * amp;
                             let ty = (ns[1] * 2.0 - 1.0) * amp;
                             let t_vec = (tri.wt - n * tri.wt.dot(n)).norm();
@@ -464,7 +494,6 @@ pub(super) fn shade_opaque_strip(
                 }
             }
 
-            let view_dir = if ortho { -cam_fwd } else { (eye - wp).norm() };
             if aov != AovMode::Beauty {
                 let mut nv = n;
                 if nv.dot(view_dir) < 0.0 { nv = -nv; }
@@ -540,7 +569,7 @@ pub(super) fn shade_opaque_strip(
                         let ndv_c = nv.dot(view_dir).max(0.0);
                         let hemi = 0.24 + 0.22 * (nv.y * 0.5 + 0.5);
                         let rim = (1.0 - ndv_c).powi(3) * 0.25;
-                        let sh = sm_ref.visibility(wp, ndl);
+                        let sh = sm_ref.visibility_n(wp, nv, ndl);
                         let lit = hemi + ndl * (0.45 + 0.55 * sh) * 0.85 + rim;
                         let mut c = [0.64 * lit, 0.60 * lit, 0.56 * lit];
                         if aov == AovMode::Wireframe {
@@ -562,6 +591,16 @@ pub(super) fn shade_opaque_strip(
                         }
                         hdr_chunk[lidx] = c;
                         fl_chunk[lidx] = 2;
+                        continue;
+                    }
+                    AovMode::Weights => {
+                        let ndl = nv.dot(key_dir).max(0.0);
+                        let lit = 0.42 + 0.58 * (0.35 + 0.65 * ndl);
+                        let vc_r = (tri.vc[0][0] * w0 + tri.vc[1][0] * w1 + tri.vc[2][0] * w2).clamp(0.0, 1.0);
+                        let vc_g = (tri.vc[0][1] * w0 + tri.vc[1][1] * w1 + tri.vc[2][1] * w2).clamp(0.0, 1.0);
+                        let vc_b = (tri.vc[0][2] * w0 + tri.vc[1][2] * w1 + tri.vc[2][2] * w2).clamp(0.0, 1.0);
+                        hdr_chunk[lidx] = [vc_r * lit, vc_g * lit, vc_b * lit];
+                        fl_chunk[lidx] = 3;
                         continue;
                     }
                     AovMode::Beauty | AovMode::Overdraw => {}
@@ -681,13 +720,31 @@ pub(super) fn shade_opaque_strip(
             for (li, l) in lights_ref.iter().enumerate() {
                 let (ldir, mut atten) = eval_light_vec(l, wp);
                 if atten <= 1e-4 { continue; }
-                let ndl = n.dot(ldir).max(0.0);
-                if ndl <= 0.0 { continue; }
+                let ndl_raw = n.dot(ldir);
+                let ndl = ndl_raw.max(0.0);
                 if li == 0 && l.kind == 0 {
-                    atten *= sm_ref.visibility(wp, ndl);
+                    atten *= sm_ref.visibility_n(wp, n, ndl.max(0.05));
+                }
+                if ndl <= 0.0 {
+                    // Clean backlit foliage / skin subsurface translucency when light shines through from behind!
+                    if mat.sss > 0.01 {
+                        let back_view = ((-ldir).dot(view_dir).max(0.0)).powf(2.6);
+                        let wrap = ((-ndl_raw) * 0.55 + 0.25) * mat.sss * (0.28 + 0.62 * back_view) * atten;
+                        r += albedo[0] * l.col[0] * wrap;
+                        g += albedo[1] * l.col[1] * wrap;
+                        b += albedo[2] * l.col[2] * wrap;
+                    }
+                    continue;
                 }
                 let contrib = eval_pbr_light(n, view_dir, ldir, albedo, rough, mat.metal, l.col, atten);
                 r += contrib[0]; g += contrib[1]; b += contrib[2];
+                if mat.sss > 0.01 {
+                    let back_view = ((-ldir).dot(view_dir).max(0.0)).powf(3.0);
+                    let wrap_f = ((ndl + 0.35) / 1.35 * 0.16 + back_view * 0.42) * mat.sss * atten;
+                    r += albedo[0] * l.col[0] * wrap_f;
+                    g += albedo[1] * l.col[1] * wrap_f;
+                    b += albedo[2] * l.col[2] * wrap_f;
+                }
                 if mat.clearcoat > 0.01 || mat.sheen > 0.001 || mat.iridescence > 0.001 {
                     let hvec = (ldir + view_dir).norm();
                     let ndh = n.dot(hvec).max(0.0);

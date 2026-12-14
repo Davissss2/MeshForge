@@ -275,11 +275,18 @@ impl SceneEngine {
         Ok(json!({ "ok": all_ok, "rigs": reports }))
     }
 
-    /// `<2 ms` numeric VFX pre-render audit (`meshforge query vfx [t=0.5]`).
+    /// `<2 ms` numeric VFX pre-render audit (`meshforge query vfx [t=0.5 | times=0.1,0.3,0.6,0.9]`).
     pub(super) fn query_vfx_json(&self, args: &[String]) -> Result<Value, String> {
         let mut t = self.state.timeline.time;
+        let mut multi_times: Vec<f32> = Vec::new();
         for a in args {
-            if let Some(v) = a.strip_prefix("t=").or_else(|| a.strip_prefix("time=")) {
+            if let Some(v) = a.strip_prefix("times=") {
+                for part in v.split(',') {
+                    if let Ok(tv) = part.trim().parse::<f32>() {
+                        multi_times.push(tv.max(0.0));
+                    }
+                }
+            } else if let Some(v) = a.strip_prefix("t=").or_else(|| a.strip_prefix("time=")) {
                 if let Ok(tv) = v.parse::<f32>() {
                     t = tv.max(0.0);
                 }
@@ -301,12 +308,13 @@ impl SceneEngine {
             .cloned()
             .collect();
 
+        let eval_t = if !multi_times.is_empty() { multi_times[0] } else { t };
         let mut total_active_particles = 0usize;
         let mut out_of_timeline = Vec::new();
         let mut whiteout_risk = Vec::new();
         let mut emitter_rows = Vec::new();
         for em in &self.state.emitters {
-            let active = evaluate_emitter_at(em, t, em.pos).len();
+            let active = evaluate_emitter_at(em, eval_t, em.pos).len();
             total_active_particles += active;
             if em.start_time > dur + 1e-4 {
                 out_of_timeline.push(format!("{} (t0={:.2} > dur={:.2})", em.id, em.start_time, dur));
@@ -327,6 +335,37 @@ impl SceneEngine {
             }));
         }
 
+        let timeline_samples: Vec<Value> = multi_times
+            .iter()
+            .map(|&st| {
+                let mut part_n = 0usize;
+                let mut frame_wo = 0usize;
+                for em in &self.state.emitters {
+                    let act = evaluate_emitter_at(em, st, em.pos).len();
+                    part_n += act;
+                    if em.blend.eq_ignore_ascii_case("add") && em.intensity * (act as f32).sqrt() > 28.0 {
+                        frame_wo += 1;
+                    }
+                }
+                let vis_vfx = self
+                    .state
+                    .objects
+                    .iter()
+                    .filter(|o| {
+                        o.visible
+                            && (o.kind.starts_with("vfx_") || o.kind == "ribbon_curve" || o.kind == "motion_trail")
+                            && !self.is_object_hidden_by_opacity_at(o, st)
+                    })
+                    .count();
+                json!({
+                    "t": (st * 1000.0).round() / 1000.0,
+                    "active_particles": part_n,
+                    "active_vfx_objs": vis_vfx,
+                    "whiteout_risk_count": frame_wo
+                })
+            })
+            .collect();
+
         let vfx_objects = self
             .state
             .objects
@@ -341,16 +380,17 @@ impl SceneEngine {
         if !whiteout_risk.is_empty() {
             fix_hints.push("Lower additive emitter i= or switch outer layers to blend=alpha to prevent whiteout".into());
         }
-        let ok = out_of_timeline.is_empty();
+        let ok = out_of_timeline.is_empty() && whiteout_risk.is_empty();
         Ok(json!({
             "ok": ok,
-            "time": t,
+            "time": eval_t,
             "timeline_dur": dur,
             "vfx_objects": vfx_objects,
             "vfx_stacks": self.state.vfx_stacks.len(),
             "unlinked_stacks": unlinked_stacks,
             "emitters": emitter_rows,
             "total_active_particles_at_t": total_active_particles,
+            "timeline_samples": timeline_samples,
             "out_of_timeline_emitters": out_of_timeline,
             "whiteout_risk": whiteout_risk,
             "fix_hints": fix_hints

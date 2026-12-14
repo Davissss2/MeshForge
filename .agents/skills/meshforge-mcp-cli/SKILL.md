@@ -7,8 +7,7 @@ description: >-
 ---
 
 # MeshForge Headless CLI, MCP & Exporters Guide
-
-> **STRICT PROHIBITION — HEADLESS ONLY (NO WEB APP / NO PORTS / NO BROWSER)**: AI agents MUST NEVER start `meshforge ui`, NEVER bind MeshForge to port `3131` or any HTTP port, and NEVER open or operate MeshForge in a web browser. All modeling, VFX authoring, UI creation, visual QA, and exports MUST run purely via headless CLI (`init`, `doctor`, `mcp-config`, `exec`, `render`, `query`, `lint`, `batch`, `filmstrip`, `vfx`, `gif`, `ui-dsl`, `export-game`) or `meshforge mcp` stdio.
+> Headless-Only & Automation-First policies live in `.agents/rules/meshforge-core.md`. Never start `meshforge ui` or bind port `3131`.
 
 ## Open-Source DX & Self-Discovery Commands (`src/cli_dx.rs`)
 - `meshforge --version` (`-V` / `version`): Print binary version, target arch/OS, and enabled features.
@@ -22,9 +21,11 @@ description: >-
 
 ## Core Headless CLI Reference (`src/main.rs`)
 - Global flag `--threads N` (or `MESHFORGE_THREADS=N`): Override worker thread count (defaults to low-priority pool leaving OS CPU headroom).
-- `meshforge exec "<dsl>" [-i in.mforge|-] [--var k=v] [-o out.glb|fbx|obj|stl|vox|png|mforge ...] [--res W|WxH] [--square] [--quality draft|high|ultra] [--aov wire|normal|depth|uv|clay|id|skeleton] [--sheet|--qa-sheet] [--pathtrace --samples 32] [--strict] [--critique]`: Headless batch execution + craftsmanship checks + multi-format export.
-- `meshforge render [-i in.mforge|-|--dsl "<dsl>"] [--var k=v] -o out.png [--time 0.5] [--res W|WxH] [--square] [--quality draft|high|ultra] [--sheet|--qa-sheet] [--aov mode] [--qa-json] [--pathtrace --samples 32]`: Fast GGX PBR or BVH path-traced render (both support `post` cinematic FX, `dissolve`, and `vol` smoke!).
-- `meshforge query <ray|clearance|contacts|bones|rig_audit|vfx|obj|stats|invariants|section|craft|lint> [args...] [-i in.mforge|- | --dsl "<dsl>"] [--var k=v]`: Programmatic JSON spatial/collision/pose/rig/VFX/watertightness introspection (`<2 ms`, zero vision tokens).
+- `meshforge exec "<dsl>" [-i in.mforge|-] [--var k=v] [-o out.glb|fbx|obj|stl|vox|png|mforge ...] [--res W|WxH] [--square] [--quality draft|high|ultra] [--aov wire|normal|depth|uv|clay|id|skeleton|weights[:bone]] [--sheet|--qa-sheet] [--pathtrace --samples 32] [--strict] [--critique]`: Headless batch execution + craftsmanship checks + multi-format export.
+- `meshforge render [-i in.mforge|-|--dsl "<dsl>"] [--var k=v] -o out.png [--shots all|hero,back,closeup,skeleton --contact qa.png] [--time 0.5] [--res W|WxH] [--square] [--quality draft|high|ultra] [--sheet|--qa-sheet] [--aov mode] [--qa-json] [--pathtrace --samples 32]`: Fast GGX PBR, 1-build multi-shot contact sheet, or BVH path-traced render (both support animated `post`, `impact_frame`, `dissolve`, `vol` smoke, `--aov weights[:bone]`, and `--qa-json` framing/contrast/exposure JSON!).
+- `meshforge check [-i in.mforge|- | --dsl "<dsl>"] [--var k=v] [--time 0.5] [--aspect 16:9] [--strict]`: Unified `<5 ms` numeric preflight JSON (DSL lint + craft + contacts + invariants + camera framing projection + rig + VFX audit in 1 call).
+- `meshforge qa-pack [-i in.mforge|- | --dsl "<dsl>"] [--var k=v] [-o qa_dir] [--res 512] [--sheet] [--no-skeleton] [--time 0.5] [--strict]`: Fused 1-turn numeric (`craft`/`contacts`/`invariants`/`rig_audit`/`anim_audit`/multi-time `vfx`) + render framing QA JSON + optional `hero.png`/`sheet.png`/`skeleton.png`.
+- `meshforge query <ray|clearance|contacts|bones|rig_audit|anim_audit|vfx|obj|stats|invariants|section|craft|framing|audit|lint> [args...] [-i in.mforge|- | --dsl "<dsl>"] [--var k=v]`: Programmatic JSON spatial/collision/pose/framing/rig/anim/multi-time-VFX introspection (`<2 ms`, zero vision tokens; e.g. `query vfx times=0.1,0.3,0.6,0.9`).
 - `meshforge lint ["<dsl>"] [-i in.mforge|-] [--var k=v]`: Isolated dry-run DSL syntax & stats validator returning JSON without mutating scene state (also available via MCP `scene_lint`).
 - `meshforge qa-diff <render.png> <ref.png> [--heatmap diff.png]`: Structured JSON comparison (SSIM, Delta-E, Silhouette IoU, whiteout %, palette Delta-E & fix hints; also MCP `scene_diff`).
 - `meshforge batch <jobs.json>`: Run multi-job 3D, variant (`"vars"`), multi-output (`"out": [...]`), UI (`"ui_dsl"` file or inline), and game-export pipelines in 1 process.
@@ -34,7 +35,7 @@ description: >-
 - `meshforge tex "<recipe>" [--res 1024] -o prefix`: Writes `<prefix>_albedo.png`, `<prefix>_normal.png`, `<prefix>_roughness.png`.
 - `meshforge vfx <template|in.mforge> [-o flipbook.png] [--stack id] [--cols 4] [--rows 4] [--res 128] [--mask radial|linear|none] [--mode neutral_rgba|neutral_black|color_rgba] [--style default|anime_sakuga]`: Headless layered VFX flipbook atlas.
 - `meshforge vfx-fluid <fire|smoke|explosion|plasma> -o <prefix> [--res 64 --cols 4 --rows 4 --cell 128]`: 2D Stable Fluids flipbook maps (`_albedo/_normal/_motion.png`).
-- `meshforge ui-dsl <"dsl" | file.uidsl | -> [-i in.json|file.uidsl|-] [--var k=v] [--safe roblox|mobile|tv|all] [--autofix] [-o out.png|svg|html|gif|zip|luau|rbxmx] [--roblox out.luau|-] [--assets ...] [--format fmt] [--audit] [--strict]`: Auto-layout UI Micro-DSL compiler with WCAG + platform safe-area autofix & Roblox Scale-only audit.
+- `meshforge ui-dsl <"dsl" | file.uidsl | -> [-i in.json|file.uidsl|-] [--var k=v] [--safe roblox|mobile|tv|all] [--autofix] [--states-sheet states.png] [-o out.png|svg|html|gif|zip|luau|rbxmx] [--roblox out.luau|-] [--assets ...] [--format fmt] [--audit] [--strict]`: Auto-layout UI Micro-DSL compiler with WCAG + platform safe-area autofix, 2x2 Normal/Hover/Pressed/Mobile `--states-sheet`, & Roblox Scale-only audit.
 - `meshforge ui-grid [template|spec.json] [-o out.png] [--audit] [--gif anim.gif] [--assets "k=id,k2=decal:123"] [--roblox import.luau|-] [--roblox-rbxmx out.rbxmx] [--theme ...] [--zip pack.zip]`: Optional Layer-2 3D-icon UI sheet composer.
 - `meshforge export-game <godot|unreal|unity|roblox> [-i in.mforge|in.mf | --preset hero_rig] -o <pack.zip|dir>`: Complete multi-engine asset bundle.
 - `meshforge roblox-push|roblox-anim|roblox-vfx|roblox-model [options...]`: Direct headless Roblox Open Cloud uploader & raw `.luau`/`.rbxmx` exporters.
@@ -45,9 +46,9 @@ description: >-
 - `meshforge mcp [--profile core|sfx|roblox|ui|all]`: Standard MCP JSON-RPC 2.0 stdio server (use `--profile core` or `sfx` to minimize agent schema tokens; includes `sfx_spec`, `sfx_exec`, `sfx_audit`, `sfx_sync`).
 - `meshforge spec [core|geo|vfx|anim|ui|sfx|export]` | `meshforge ui-spec` | `meshforge sfx-spec` | `meshforge presets`: Compact on-demand LLM references.
 
-## MCP Server (`src/mcp.rs`)
-- Protocol: `2024-11-05` JSON-RPC 2.0 over line-delimited stdio (`handle_rpc_line` with `-32700` parse / `-32601` unknown method errors, cached `tools_list()`).
-- Prefer `--profile core` (or `sfx` / `roblox` / `ui`) when registering MeshForge in an MCP client so only relevant tool schemas enter context. Key parity tools: `scene_lint` (isolated dry-run DSL validator), `scene_exec` & `ui_exec` (accept `"vars": {"k": "v"}` overrides), `spatial_query` (`rig_audit`, `vfx`, `contacts`, `bones`, etc.), `scene_diff` (SSIM/Delta-E/IoU), `ui_audit` (`safe_area` + `autofix: true`), and `sfx_spec`/`sfx_exec`/`sfx_audit`/`sfx_sync`.
+## MCP Server (`src/mcp/mod.rs` & `src/mcp/schemas.rs`)
+- Protocol: `2024-11-05` JSON-RPC 2.0 over line-delimited stdio (`handle_rpc_line` with `-32700` parse / `-32601` unknown method errors, cached `tools_list()`). All stateful tools accept optional `scene_id` / `ui_id` for isolated parallel `/swarm` workflows.
+- Prefer `--profile core` (or `sfx` / `roblox` / `ui`) when registering MeshForge in an MCP client so only relevant tool schemas enter context (`core` omits redundant legacy audit tools in favor of unified `spatial_query` + `scene_check` + `scene_qa_pack`). Key tools: `scene_check`, `scene_qa_pack`, `scene_lint`, `scene_exec` & `ui_exec` (`"vars"` overrides), `scene_render(shots="all")`, `spatial_query`, `scene_diff`, `pbr_from_albedo`, `roblox_scene_export`, `ui_audit` (`safe_area` + `autofix: true`), and `sfx_spec`/`sfx_exec`/`sfx_audit`/`sfx_sync`.
 - **Headless Roblox Delivery (No Port 3131 Required)**:
   1. Export raw unmodified `.luau`, `.rbxmx`, Binary FBX 7.4, `.glb`, or `4x4` flipbooks directly to disk via headless CLI or MCP (`roblox_ui_export`, `roblox_anim_export`, `roblox_vfx_export`, `roblox_model_export`, `roblox_skill_export`, `roblox_upload_asset`).
   2. Sync into Roblox Studio via **file-based import / Polaris / Open Cloud / Roblox Studio MCP** — never spawn `meshforge ui` or bind HTTP ports.

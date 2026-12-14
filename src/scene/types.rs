@@ -228,6 +228,14 @@ pub struct PostFxDef {
     pub saturation: f32,    // 0..2 color saturation/vibrance multiplier
     #[serde(default = "default_one")]
     pub contrast: f32,      // 0.5..1.8 filmic pivot contrast
+    #[serde(default = "default_bloom_clamp")]
+    pub bloom_clamp: f32,   // 0.2..8.0 soft-knee HDR ceiling before bloom/glare (prevents whiteout)
+    #[serde(default = "default_one")]
+    pub streaks_falloff: f32, // 0.25..4.0 exponential falloff exponent for glare streaks
+}
+
+fn default_bloom_clamp() -> f32 {
+    1.65
 }
 
 fn default_glare_thresh() -> f32 {
@@ -250,6 +258,8 @@ impl Default for PostFxDef {
             vignette: 0.0,
             saturation: 1.0,
             contrast: 1.0,
+            bloom_clamp: 1.65,
+            streaks_falloff: 1.0,
         }
     }
 }
@@ -385,6 +395,8 @@ pub struct EnvDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<String>, // #hex lower hemisphere color
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounce: Option<String>, // #hex neutral diffuse ground-bounce override (decoupled from terrain/horizon)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sun_dir: Option<[f32; 3]>, // sun/star-flare direction
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sun_color: Option<String>, // #hex sun/flare tint
@@ -425,6 +437,7 @@ impl EnvDef {
         self.zenith = None;
         self.horizon = None;
         self.ground = None;
+        self.bounce = None;
         self.sun_dir = None;
         self.sun_color = None;
         self.sun_intensity = None;
@@ -443,6 +456,50 @@ impl EnvDef {
         self.softbox = None;
         self.cyclorama = None;
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CamPathDef {
+    pub points: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub targets: Vec<[f32; 3]>,
+    pub t0: f32,
+    pub t1: f32,
+    #[serde(default = "default_ease_smooth")]
+    pub ease: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fov: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll: Option<f32>,
+}
+
+fn default_ease_smooth() -> String {
+    "smooth".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShotDef {
+    pub name: String,
+    pub t0: f32,
+    pub t1: f32,
+    pub pos: [f32; 3],
+    pub target: [f32; 3],
+    #[serde(default = "default_shot_fov")]
+    pub fov: f32,
+    #[serde(default)]
+    pub roll: f32,
+    #[serde(default = "default_shot_trans")]
+    pub transition: String, // "cut" | "fade" | "flash" | "white_flash" | "crossfade"
+    #[serde(default)]
+    pub trans_dur: f32,
+}
+
+fn default_shot_fov() -> f32 {
+    45.0
+}
+
+fn default_shot_trans() -> String {
+    "cut".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -536,6 +593,12 @@ pub struct SceneState {
     pub materials: BTreeMap<String, MaterialDef>,
     pub lights: Vec<LightDef>,
     pub camera: CameraDef,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cameras: BTreeMap<String, CameraDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cam_paths: Vec<CamPathDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<ShotDef>,
     pub version: u64,
     #[serde(default)]
     pub vfx_stacks: BTreeMap<String, VfxStack>,
@@ -621,6 +684,9 @@ impl Default for SceneState {
                 ortho: false,
                 ortho_height: 0.0,
             },
+            cameras: BTreeMap::new(),
+            cam_paths: Vec::new(),
+            shots: Vec::new(),
             version: 1,
             vfx_stacks: BTreeMap::new(),
             rigs: BTreeMap::new(),

@@ -2,14 +2,13 @@ use std::f32::consts::{PI, TAU};
 
 use crate::math::{lerp_f32, Mat4, Vec3};
 use crate::pool::{parallel_for_chunks_mut, pool_threads};
-use crate::render::{apply_cinematic_post_fx, eval_charlie_sheen, eval_iridescence_rgb, tonemap_rgb, TonemapMode};
+use crate::render::{apply_cinematic_post_fx, apply_impact_frame_rgba, eval_charlie_sheen, eval_iridescence_rgb, tonemap_rgb, TonemapMode};
 use crate::scene::PostFxDef;
-use crate::textures::encode_png;
 use super::bvh::{transform_dir, Tlas};
 use super::denoise::{denoise_atrous_demod, pack_guide_alb, pack_guide_n};
 use super::{
     bilinear_tap, make_basis, sample_cone, sample_cosine_hemisphere,
-    sample_env, sample_nearest_idx, sample_tap_r, sample_tap_rgb, smoothstep, srgb_lut,
+    sample_env, sample_nearest_idx, sample_tap_a, sample_tap_r, sample_tap_rgb, smoothstep, srgb_lut,
     srgb_to_lin, EnvParams, PtFog, PtLight, PtMat, Rng,
 };
 
@@ -93,6 +92,7 @@ pub(super) struct TraceParams<'a> {
     pub fog: Option<PtFog>,
     pub env_params: &'a EnvParams,
     pub post_fx: &'a PostFxDef,
+    pub impact_tint: Option<&'a str>,
 }
 
 /// Isotropic GGX Visible Normal Distribution Function (VNDF) importance sampling (Heitz 2018).
@@ -178,7 +178,7 @@ fn concentric_disk(u1: f32, u2: f32) -> (f32, f32) {
     (r * ct, r * st)
 }
 
-pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
+pub(super) fn trace_and_resolve_rgba(p: &TraceParams<'_>) -> Vec<u8> {
     let w = p.w; let h = p.h; let spp = p.spp; let cur_t = p.cur_t;
     let eye = p.eye; let fwd = p.fwd; let right = p.right; let up = p.up;
     let aspect = p.aspect; let tan_hf = p.tan_hf;
@@ -529,7 +529,16 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                                 a_lin[1] * mat.base[1] + (e_lin[1] + a_lin[1] * mat.emissive[1]) * em_k,
                                                 a_lin[2] * mat.base[2] + (e_lin[2] + a_lin[2] * mat.emissive[2]) * em_k,
                                             ];
-                                            let ma = a_lin[0].max(a_lin[1]).max(a_lin[2]).max(e_lin[0].max(e_lin[1]).max(e_lin[2])).sqrt().clamp(0.0, 1.0);
+                                            let ma = if mat.tex_has_alpha {
+                                                let raw_a = sample_tap_a(&tm.albedo, tap);
+                                                if mat.alpha_cut[0] > 1e-4 {
+                                                    smoothstep01((raw_a - mat.alpha_cut[0].clamp(0.05, 0.95)) / mat.alpha_cut[1].clamp(0.005, 0.25))
+                                                } else {
+                                                    raw_a
+                                                }
+                                            } else {
+                                                a_lin[0].max(a_lin[1]).max(a_lin[2]).max(e_lin[0].max(e_lin[1]).max(e_lin[2])).sqrt().clamp(0.0, 1.0)
+                                            };
                                             (c, ma)
                                         } else if mat.ramp_stops >= 2 {
                                             let base_rt = match mat.ramp_mode {
@@ -586,6 +595,17 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     }
                                     ro = hp + rd * 0.0025;
                                     continue;
+                                }
+
+                                // Crisp PBR alpha-tested botanical foliage card cutout (passes ray cleanly through transparent border!)
+                                if mat.alpha_test > 0.005 {
+                                    if let Some(ref tm) = mat.tex {
+                                        let tap = bilinear_tap(tm.width, tm.height, uu, vv);
+                                        if sample_tap_a(&tm.albedo, tap) < mat.alpha_test {
+                                            ro = hp + rd * 0.0025;
+                                            continue;
+                                        }
+                                    }
                                 }
 
                                 // Procedural 3D Burning Dissolve (cutout + glowing ember edge band)
@@ -716,12 +736,13 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     mat.base
                                 };
 
-                                // Procedural refractive water wave micro-normal perturbation
+                                // Procedural refractive water wave micro-normal perturbation (distance-damped to prevent aerial moire)
                                 if mat.is_water {
-                                    let t_w = cur_t * 1.4;
-                                    let w1 = (hp.x * 4.2 + hp.z * 2.8 + t_w).sin() * 0.065;
-                                    let w2 = (hp.z * 5.7 - hp.x * 3.1 - t_w * 1.3).cos() * 0.055;
-                                    let w3 = (pt_vnoise2(hp.x * 3.5 + t_w * 0.4, hp.z * 3.5 - t_w * 0.3) - 0.5) * 0.09;
+                                    let dist_d = (1.0 / (1.0 + t_hit * 0.020)).clamp(0.14, 1.0);
+                                    let t_w = cur_t * 1.2;
+                                    let w1 = (hp.x * 3.8 + hp.z * 2.5 + t_w).sin() * 0.065 * dist_d;
+                                    let w2 = (hp.z * 5.3 - hp.x * 2.9 - t_w * 1.25).cos() * 0.055 * dist_d;
+                                    let w3 = (pt_vnoise2(hp.x * 3.2 + t_w * 0.4, hp.z * 3.2 - t_w * 0.3) - 0.5) * 0.10 * dist_d;
                                     let perturbed = (n + Vec3::new(w1 + w3, 0.0, w2 - w3)).norm();
                                     if perturbed.dot(-rd) > 0.02 { n = perturbed; }
                                 }
@@ -909,7 +930,20 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                     } else {
                                         let refr = (rd * eta + n * (eta * cos_t - (1.0 - sin2_t).sqrt())).norm();
                                         rd = sample_cone(refr, rough * rough * 0.35, &mut rng);
-                                        for c in 0..3 { throughput[c] *= lerp_f32(0.98, albedo[c].max(0.2), 0.32); }
+                                        if mat.is_water {
+                                            // Wavelength-selective Beer-Lambert water absorption (red attenuates fastest -> rich teal/blue depth)
+                                            let depth_k = (0.35 + mat.opacity * 0.85).clamp(0.25, 1.4);
+                                            let absorb = [
+                                                (-depth_k * 0.52).exp(),
+                                                (-depth_k * 0.22).exp(),
+                                                (-depth_k * 0.12).exp(),
+                                            ];
+                                            for c in 0..3 {
+                                                throughput[c] *= lerp_f32(absorb[c], albedo[c].max(0.06), 0.38);
+                                            }
+                                        } else {
+                                            for c in 0..3 { throughput[c] *= lerp_f32(0.98, albedo[c].max(0.2), 0.32); }
+                                        }
                                         ro = hp - gn * 0.0025;
                                     }
                                     continue;
@@ -1068,7 +1102,18 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                 let lrow = ly * bw;
                 for bx in 0..bw {
                     let sx = (bx * w / bw).min(w - 1);
-                    chunk[lrow + bx] = em_ref[sy * w + sx];
+                    let raw_e = em_ref[sy * w + sx];
+                    let cap = p.post_fx.bloom_clamp.clamp(0.2, 8.0);
+                    let pk = raw_e[0].max(raw_e[1]).max(raw_e[2]);
+                    let knee = cap * 0.55;
+                    chunk[lrow + bx] = if pk > knee && pk > 1e-5 {
+                        let span = (cap - knee).max(0.05);
+                        let ex = pk - knee;
+                        let sc = (knee + (ex * span) / (ex + span)) / pk;
+                        [raw_e[0] * sc, raw_e[1] * sc, raw_e[2] * sc]
+                    } else {
+                        raw_e
+                    };
                 }
             }
         });
@@ -1188,6 +1233,11 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
             }
         }
     });
-    encode_png(w as u32, h as u32, &fb)
+    if !alpha_mode {
+        if let Some(tint) = p.impact_tint {
+            apply_impact_frame_rgba(&mut fb, w, h, tint);
+        }
+    }
+    fb
 
 }
