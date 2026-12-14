@@ -318,6 +318,49 @@ impl SceneEngine {
         if let Some(sk) = self.state.sockets.iter().find(|s| s.id == target_ref) {
             let local = Vec3::from_arr(sk.pos);
             if let Some(ref par) = sk.parent {
+                if let Some((rid, bname)) = par.split_once(':') {
+                    if let Some((rig_key, rig)) = self.state.rigs.get_key_value(rid) {
+                        if let Some(bi) = rig.bone_index(bname) {
+                            let poses = pose_cache.entry((rig_key.as_str(), t_ms)).or_insert_with(|| {
+                                rig.compute_pose_matrices(clip, t).0
+                            });
+                            if let Some(pm) = poses.get(bi) {
+                                return Some(pm.transform_point(local));
+                            }
+                        }
+                    }
+                } else if obj_map.contains_key(par.as_str()) {
+                    let mut single_rig: HashMap<&str, Vec<Mat4>> = HashMap::new();
+                    let mut root_attach: Option<&str> = None;
+                    let mut cur = Some(par.as_str());
+                    let mut guard = 0;
+                    while let Some(id) = cur {
+                        if guard > 16 { break; }
+                        guard += 1;
+                        if let Some(o) = obj_map.get(id) {
+                            if o.parent.is_none() { root_attach = o.rig_attach.as_deref(); }
+                            cur = o.parent.as_deref();
+                        } else { break; }
+                    }
+                    if let Some(att) = root_attach {
+                        if let Some((rid, _)) = att.split_once(':') {
+                            if let Some((rig_key, rig)) = self.state.rigs.get_key_value(rid) {
+                                let poses = pose_cache.entry((rig_key.as_str(), t_ms)).or_insert_with(|| {
+                                    rig.compute_pose_matrices(clip, t).0
+                                });
+                                single_rig.insert(rig_key.as_str(), poses.clone());
+                            }
+                        }
+                    }
+                    let wm = self.world_matrix_with_map(
+                        par,
+                        t,
+                        clip,
+                        obj_map,
+                        if single_rig.is_empty() { None } else { Some(&single_rig) },
+                    );
+                    return Some(wm.transform_point(local));
+                }
                 if let Some(p) = self.resolve_anchor_world_pos_cached(par, t, clip, obj_map, pose_cache) {
                     return Some(p + local);
                 }
@@ -380,6 +423,29 @@ impl SceneEngine {
         if let Some(sk) = self.state.sockets.iter().find(|s| s.id == target_ref) {
             let local = Vec3::from_arr(sk.pos);
             if let Some(ref par) = sk.parent {
+                if let Some((rid, bname)) = par.split_once(':') {
+                    if let Some(rig) = self.state.rigs.get(rid) {
+                        if let Some(bi) = rig.bone_index(bname) {
+                            let (world_pose, _, _) = rig.compute_pose_matrices(clip, t);
+                            return Some(world_pose[bi].transform_point(local));
+                        }
+                    }
+                } else if self.state.objects.iter().any(|o| o.id == *par) {
+                    let obj_map: HashMap<&str, &SceneObject> = self.state.objects.iter().map(|o| (o.id.as_str(), o)).collect();
+                    let (rig_poses, _) = if self.state.rigs.is_empty() {
+                        (HashMap::new(), HashMap::new())
+                    } else {
+                        self.solve_all_rigs_at(t, clip, &obj_map)
+                    };
+                    let wm = self.world_matrix_with_map(
+                        par,
+                        t,
+                        clip,
+                        &obj_map,
+                        if rig_poses.is_empty() { None } else { Some(&rig_poses) },
+                    );
+                    return Some(wm.transform_point(local));
+                }
                 if let Some(p) = self.resolve_anchor_world_pos_at(par, t) {
                     return Some(p + local);
                 }

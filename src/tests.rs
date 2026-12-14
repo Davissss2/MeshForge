@@ -4137,3 +4137,491 @@ Frame Time: 0.1
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn test_p0_p1_p2_roblox_vfx_ui_sprint() {
+        let tmp_dir = std::env::temp_dir().join("mf_test_p0_p1_p2_sprint");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let _ = std::fs::create_dir_all(&tmp_dir);
+
+        // P0.1 + P0.2 + P0.3: target_height_studs, DoubleSided auto, EmissiveMaskContent/EmissiveStrength/Neon, walkable colliders
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(r#"
+            mat wood #6e3b24 r=0.82 tex=wood:#784228,#4e2816,s=3,b=0.4
+            mat shoji_glow #fff2cc r=0.35 e=#ffd27a ei=2.4
+            mat leaf_m #4da658 r=0.85 blend=alpha alpha_cut=0.35,0.05 tex=leaf_card:#4da658,#88dd88,res=256
+            box pillar_l 0.4,3.0,0.4 @-1.5,1.5,0 m=wood
+            box pillar_r 0.4,3.0,0.4 @1.5,1.5,0 m=wood
+            box beam_top 4.0,0.4,0.5 @0,3.1,0 m=wood
+            box lantern 0.35,0.5,0.35 @0,2.5,0.35 m=shoji_glow
+            box foliage_card 1.2,0.8,0.05 @1.5,2.4,0 m=leaf_m
+            box bridge_ramp 2.0,0.6,1.2 @0,0.3,1.5 r=15,0,0 m=wood
+            collider pillar_l box
+            collider pillar_r box
+            collider bridge_ramp ramp
+        "#);
+        assert!(rep.ok, "P0 scene exec failed: {:?}", rep.errors);
+
+        let dir_p0 = tmp_dir.join("p0_torii");
+        let req_p0 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 100, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "ToriiGate",
+                    "out_dir": dir_p0.to_string_lossy().to_string(),
+                    "merge_by_material": true,
+                    "atlas_res": 256,
+                    "target_height_studs": 14.0
+                }
+            }
+        }).to_string();
+        let res_p0 = crate::mcp::handle_rpc_line(&mut eng, None, &req_p0).unwrap();
+        assert_eq!(res_p0["result"]["isError"].as_bool(), None, "P0 model export failed: {:?}", res_p0);
+        assert!(dir_p0.join("ToriiGate_shoji_glow_Emissive.png").exists(), "P0.2 emissive PNG must be emitted");
+        let luau_p0 = std::fs::read_to_string(dir_p0.join("ToriiGate.luau")).unwrap();
+        assert!(luau_p0.contains("TARGET_HEIGHT_STUDS = 14.000"), "P0.1 target_height_studs missing");
+        assert!(luau_p0.contains("EXPECTED_HEIGHT_STUDS") && luau_p0.contains("ScaleTo"), "P0.1 auto-calibration missing");
+        assert!(luau_p0.contains("part.DoubleSided = true") && luau_p0.contains("DoubleSided = true"), "P0.1 DoubleSided auto missing");
+        assert!(luau_p0.contains("EmissiveMaskContent") && luau_p0.contains("EmissiveStrength = 2.400"), "P0.2 EmissiveMaskContent/Strength missing");
+        assert!(luau_p0.contains("COLLIDERS") && luau_p0.contains("\"pillar_l\"") && luau_p0.contains("\"Wedge\""), "P0.3 colliders missing");
+        assert!(luau_p0.contains("cp.Transparency = 1") && luau_p0.contains("cp.CanCollide = true"), "P0.3 invisible walkable collider properties missing");
+        let manifest_p0: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir_p0.join("ToriiGate_materials.json")).unwrap()).unwrap();
+        let subs = manifest_p0["submeshes"].as_array().unwrap();
+        let glow_sub = subs.iter().find(|s| s["material"] == "shoji_glow").unwrap();
+        assert!((glow_sub["emissive_strength"].as_f64().unwrap() - 2.4).abs() < 1e-2);
+        assert_eq!(glow_sub["roblox_material"].as_str(), Some("Neon"));
+
+        // P0.2 explicit emissive_mode="neon"
+        let dir_neon = tmp_dir.join("p0_neon");
+        let req_neon = serde_json::json!({
+            "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "ToriiNeon",
+                    "out_dir": dir_neon.to_string_lossy().to_string(),
+                    "merge_by_material": true,
+                    "atlas_res": 256,
+                    "emissive_mode": "neon"
+                }
+            }
+        }).to_string();
+        let _ = crate::mcp::handle_rpc_line(&mut eng, None, &req_neon).unwrap();
+        let luau_neon = std::fs::read_to_string(dir_neon.join("ToriiNeon.luau")).unwrap();
+        assert!(luau_neon.contains("RobloxMaterial = \"Neon\"") && luau_neon.contains("Enum.Material.Neon"));
+
+        // P0.4: scene_audit(budget="roblox") post-merge count & realistic Roblox VRAM (~1.5 MB/set)
+        let mut bud_eng = SceneEngine::empty();
+        let mut bud_dsl = String::new();
+        for m in 0..5 {
+            bud_dsl.push_str(&format!("mat bm_{m} #808080 r=0.8 tex=stone:#888,#444,s=4,res=1024\n"));
+        }
+        for i in 0..80 {
+            let m = i % 5;
+            bud_dsl.push_str(&format!("box p_{i} 0.4,0.4,0.4 @{:.2},0.2,0 m=bm_{m}\n", i as f32 * 0.5));
+        }
+        assert!(bud_eng.exec(&bud_dsl).ok);
+        let bud = bud_eng.budget_check("roblox");
+        assert_eq!(bud["ok"].as_bool(), Some(true), "P0.4 80 objects / 5 mats must pass post-merge Roblox budget: {}", bud);
+        assert_eq!(bud["actual"]["objects"].as_u64(), Some(5));
+        assert_eq!(bud["actual"]["objects_pre_merge"].as_u64(), Some(80));
+        assert_eq!(bud["actual"]["post_merge_parts"].as_u64(), Some(5));
+        let vram = bud["actual"]["est_vram_mb"].as_f64().unwrap();
+        assert!(vram >= 5.0 && vram <= 12.0, "P0.4 5x1024px Roblox PBR sets must estimate ~7.5 MB, got {:.2} MB", vram);
+
+        // P0.5a: tree generates positive outward winding by default (signed_volume > 0)
+        let mut tree_eng = SceneEngine::empty();
+        assert!(tree_eng.exec("tree oak @0,0,0 h=4.0 r=0.22 levels=2 splits=3 canopy=0").ok);
+        let oak_obj = tree_eng.state.objects.iter().find(|o| o.id == "oak").unwrap();
+        let oak_mesh = tree_eng.get_object_mesh(oak_obj);
+        let oak_svol = crate::mesh::signed_volume(&oak_mesh);
+        assert!(oak_svol > 0.0, "P0.5a tree trunk must have positive signed_volume out of the box, got {}", oak_svol);
+
+        // P0.5b: loft sharp_corners=1 keeps sharp architectural corners with subdivZ > 1
+        let mut loft_eng = SceneEngine::empty();
+        let lrep = loft_eng.exec(r#"
+            loft roof_sharp "0:-1,-1;1,-1;1,1;-1,1|2:-1,-1;1,-1;1,1;-1,1" 4 sharp_corners=1
+            loft roof_round "0:-1,-1;1,-1;1,1;-1,1|2:-1,-1;1,-1;1,1;-1,1" 4
+        "#);
+        assert!(lrep.ok, "P0.5b loft exec failed: {:?}", lrep.errors);
+        let m_sharp = loft_eng.get_object_mesh(loft_eng.state.objects.iter().find(|o| o.id == "roof_sharp").unwrap());
+        let m_round = loft_eng.get_object_mesh(loft_eng.state.objects.iter().find(|o| o.id == "roof_round").unwrap());
+        assert!(m_sharp.indices.len() < m_round.indices.len(), "sharp_corners=1 must not Catmull-Rom subdivide ring vertices");
+        let max_corner_dist = m_sharp.positions.iter().map(|p| p[0].abs() + p[1].abs()).fold(0.0f32, f32::max);
+        assert!(max_corner_dist >= 1.99, "sharp_corners=1 must preserve exact (1,1) square corners, got {}", max_corner_dist);
+
+        // P0.5c: mat top=moss configurable saturation & strength
+        let mut moss_eng = SceneEngine::empty();
+        assert!(moss_eng.exec("mat mossy_stone #7a7e85 r=0.85 top=moss:0.95:1.65").ok);
+        let mm = moss_eng.state.materials.get("mossy_stone").unwrap();
+        assert!((mm.top_amount - 0.95).abs() < 1e-3 && (mm.top_sat - 1.65).abs() < 1e-3);
+        assert!(moss_eng.exec("mat mossy_stone2 #7a7e85 top=moss top_sat=1.8 top_strength=1.1").ok);
+        let mm2 = moss_eng.state.materials.get("mossy_stone2").unwrap();
+        assert!((mm2.top_amount - 1.1).abs() < 1e-3 && (mm2.top_sat - 1.8).abs() < 1e-3);
+
+        // P1.1: scene_preset(roblox_r6, weapon=katana|greatsword|spear) + rotating WeaponBase/WeaponTip sockets
+        let mut r6_eng = SceneEngine::empty();
+        let req_r6 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+            "params": { "name": "scene_preset", "arguments": { "name": "roblox_r6", "weapon": "katana" } }
+        }).to_string();
+        let res_r6 = crate::mcp::handle_rpc_line(&mut r6_eng, None, &req_r6).unwrap();
+        assert_eq!(res_r6["result"]["isError"].as_bool(), None, "P1.1 preset failed: {:?}", res_r6);
+        assert!(r6_eng.state.objects.iter().any(|o| o.id == "wpn_blade"), "P1.1 katana blade missing");
+        assert!(r6_eng.state.sockets.iter().any(|s| s.id == "WeaponBase") && r6_eng.state.sockets.iter().any(|s| s.id == "WeaponTip"));
+        assert!(r6_eng.exec("clip swing dur=1.0; kf r6_noob 0.0 arm_r=0,0,0; kf r6_noob 0.5 arm_r=-90,0,0; timeline clip=swing t=0.0").ok);
+        let tip_t0 = r6_eng.resolve_anchor_world_pos_at("WeaponTip", 0.0).unwrap();
+        let base_t0 = r6_eng.resolve_anchor_world_pos_at("WeaponBase", 0.0).unwrap();
+        assert!((tip_t0 - base_t0).len() > 0.9, "P1.1 katana WeaponTip must extend along blade from WeaponBase");
+        // Verify socket rotates 90 deg when Right Arm rotates
+        let tip_rot = r6_eng.resolve_anchor_world_pos_at("WeaponTip", 0.5).unwrap();
+        let base_rot = r6_eng.resolve_anchor_world_pos_at("WeaponBase", 0.5).unwrap();
+        let dir0 = (tip_t0 - base_t0).norm();
+        let dir1 = (tip_rot - base_rot).norm();
+        assert!(dir0.dot(dir1).abs() < 0.15, "P1.1 WeaponTip socket must rotate with RightArm bone: dir0={:?} dir1={:?}", dir0, dir1);
+
+        // P1.2: scene_vfx_audit alpha-weighted occlusion: ground ring + frontal additive beams clean, opaque blocker flagged
+        let mut occ_eng = SceneEngine::empty();
+        assert!(occ_eng.exec(r#"
+            preset roblox_r6
+            mat ring_m #22d3ee blend=add o=0.90 e=#22d3ee ei=3.8
+            mat beam_m #38bdf8 blend=add o=0.95 e=#38bdf8 ei=4.2
+            vfx_ring g_ring 0.4,3.0,32 @0,0.05,0 m=ring_m
+            cyl beam_core 0.14,0.14,2.8,16 @0,1.0,1.4 r=90,0,0 m=beam_m
+            cyl beam_outer 0.22,0.22,2.8,16 @0,1.0,1.4 r=90,0,0 m=beam_m
+            cam @0,1.5,4.2 -> 0,1.0,0 fov=45
+        "#).ok);
+        let occ_clean = occ_eng.audit_vfx(6, &[]);
+        assert_eq!(occ_clean["camera_occlusion"]["silhouette_blocked"].as_bool(), Some(false),
+            "P1.2 ground ring + additive frontal beams must NOT false-positive: {}", occ_clean["camera_occlusion"]);
+        // Add a giant opaque/alpha wall right in front of the character -> MUST be flagged!
+        assert!(occ_eng.exec("mat wall_m #111111 blend=alpha o=0.95; vfx_dome solid_wall 1.6,2.2,16,12 @0,0.2,0.5 m=wall_m").ok);
+        let occ_blocked = occ_eng.audit_vfx(6, &[]);
+        assert_eq!(occ_blocked["camera_occlusion"]["silhouette_blocked"].as_bool(), Some(true),
+            "P1.2 opaque engulfing dome MUST trigger silhouette_blocked: {}", occ_blocked["camera_occlusion"]);
+
+        // P1.3: scene_filmstrip include_phases=true samples all 4 phases (windup, charge peak, impact, dissipation)
+        let mut fs_eng = SceneEngine::empty();
+        assert!(fs_eng.exec(r#"
+            preset roblox_r6
+            clip ult dur=1.2
+            event ult 0.08 cam_fov 50
+            event ult 0.60 impact_frame #ffffff 0.06
+            timeline clip=ult dur=1.2
+        "#).ok);
+        let ts_phases = crate::render::build_filmstrip_timestamps_ex(&fs_eng, 4, true, true);
+        assert_eq!(ts_phases.len(), 4);
+        assert!(ts_phases.iter().any(|&t| (t - 0.60).abs() < 0.02), "P1.3 must include impact_frame 0.60: {:?}", ts_phases);
+        assert!(ts_phases.iter().any(|&t| t > 0.15 && t < 0.55), "P1.3 must include charge peak before impact: {:?}", ts_phases);
+        assert!(ts_phases.iter().any(|&t| t > 0.68 && t < 1.15), "P1.3 must include dissipation after impact: {:?}", ts_phases);
+
+        // P2.1: roblox_ui_export parity (DeviceSafeInsets, embed_animator=false, no _Shadow in ScrollingFrame/UIListLayout,
+        //       scoped repeated names Slot_1.Icon / Slot_2.Icon, multi-modal Visible=false in 1 call)
+        let ui_dsl = r#"
+            screen "ActionHUD" 1280x720 mode=hud
+            panel ListScroll rect=40,120,320,460 bg=#111827 scroll=y layout=vstack gap=8 pad=8
+            panel Slot_1 rect=48,128,304,96 bg=#1f2937 in=ListScroll shadow=1
+            icon3d Slot_1.Icon rect=56,136,64,64 preset=sword
+            panel Slot_2 rect=48,232,304,96 bg=#1f2937 in=ListScroll shadow=1
+            icon3d Slot_2.Icon rect=56,240,64,64 preset=shield
+        "#;
+        let out_ui_luau = tmp_dir.join("ActionHUD.luau");
+        let req_ui = serde_json::json!({
+            "jsonrpc": "2.0", "id": 103, "method": "tools/call",
+            "params": {
+                "name": "roblox_ui_export",
+                "arguments": {
+                    "dsl": ui_dsl,
+                    "out_luau": out_ui_luau.to_string_lossy().to_string(),
+                    "embed_animator": false,
+                    "modals": [
+                        { "name": "InventoryModal", "dsl": "screen \"InventoryModal\" 1280x720\npanel inv_bg rect=240,120,800,480 bg=#141824", "visible": false },
+                        { "name": "ShopModal", "dsl": "screen \"ShopModal\" 1280x720\npanel shop_bg rect=240,120,800,480 bg=#141824", "visible": false }
+                    ]
+                }
+            }
+        }).to_string();
+        let res_ui = crate::mcp::handle_rpc_line(&mut eng, None, &req_ui).unwrap();
+        assert_eq!(res_ui["result"]["isError"].as_bool(), None, "P2.1 roblox_ui_export failed: {:?}", res_ui);
+        let ui_code = std::fs::read_to_string(&out_ui_luau).unwrap();
+        assert!(ui_code.contains("gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets"), "P2.1 DeviceSafeInsets missing");
+        assert!(!ui_code.contains("animator.Source = [["), "P2.1 embed_animator=false must NOT embed UIAnimator");
+        assert!(!ui_code.contains("\"Slot_1\" .. \"_Shadow\"") && !ui_code.contains("\"Slot_2\" .. \"_Shadow\""),
+            "P2.1 must NOT emit _Shadow inside ScrollingFrame/UIListLayout");
+        assert_eq!(ui_code.matches("mkImg(\"Icon\"").count(), 2,
+            "P2.1 Slot_1.Icon and Slot_2.Icon must both emit child named 'Icon' in their own scope");
+        assert!(ui_code.contains("InventoryModal") && ui_code.contains("ShopModal") && ui_code.contains("root.Visible = false"),
+            "P2.1 multi-modal export must include both modals with Visible = false");
+
+        // P2.2: prep_icons green despill + soft alpha over wide 20px bright cyan glow on #00FF00
+        let (iw, ih) = (256usize, 256usize);
+        let mut rgba = vec![0u8; iw * ih * 4];
+        for y in 0..ih {
+            for x in 0..iw {
+                let d = ((x as f32 - 128.0).powi(2) + (y as f32 - 128.0).powi(2)).sqrt();
+                let a = ((84.0 - d) / 20.0).clamp(0.0, 1.0); // wide 20px glow halo
+                let p = (y * iw + x) * 4;
+                rgba[p] = (15.0 * a).round() as u8;
+                rgba[p + 1] = (230.0 * a + 255.0 * (1.0 - a)).round() as u8;
+                rgba[p + 2] = (255.0 * a).round() as u8;
+                rgba[p + 3] = 255;
+            }
+        }
+        crate::ui_maker::clean_icon_chroma(&mut rgba, iw, ih, 46.0);
+        let mut max_g_excess = 0i32;
+        let mut soft_alpha_pixels = 0usize;
+        for px in rgba.chunks_exact(4) {
+            if px[3] > 16 {
+                let ex = px[1] as i32 - (px[0].max(px[2]) as i32);
+                if ex > max_g_excess { max_g_excess = ex; }
+                if px[3] < 245 { soft_alpha_pixels += 1; }
+            }
+        }
+        assert!(max_g_excess <= 8, "P2.2 wide cyan glow over #00FF00 left green excess: {}", max_g_excess);
+        assert!(soft_alpha_pixels > 100, "P2.2 outer green-contaminated glow must have smooth soft alpha feathering");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_roadmap_9_pillars_universal() {
+        let tmp_dir = std::env::temp_dir().join("mf_test_roadmap_9_pillars");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // Pillar 1: Isolated scene_id + ui_id + scene_exec(file=...) with include
+        let mut main_eng = SceneEngine::empty();
+        let inc_mat = tmp_dir.join("shared_mat.mforge");
+        std::fs::write(&inc_mat, "mat gold #d4af37 r=0.28 m=0.92\n").unwrap();
+        let main_scene_file = tmp_dir.join("scene_entry.mforge");
+        std::fs::write(&main_scene_file, "include \"shared_mat.mforge\"\nbox relic 1 1 1 @0,0.5,0 m=gold\n").unwrap();
+
+        let req_s1 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "scene_exec", "arguments": {
+                "scene_id": "worker_a",
+                "file": main_scene_file.to_string_lossy().to_string()
+            }}
+        }).to_string();
+        let req_s2 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "scene_exec", "arguments": {
+                "scene_id": "worker_b",
+                "dsl": "sphere orb_b 0.5 @0,1,0"
+            }}
+        }).to_string();
+        let r1 = crate::mcp::handle_rpc_line(&mut main_eng, None, &req_s1).unwrap();
+        let r2 = crate::mcp::handle_rpc_line(&mut main_eng, None, &req_s2).unwrap();
+        assert_eq!(r1["result"]["isError"].as_bool(), None, "Pillar 1 scene_id worker_a failed: {:?}", r1);
+        assert_eq!(r2["result"]["isError"].as_bool(), None, "Pillar 1 scene_id worker_b failed: {:?}", r2);
+        assert!(main_eng.state.objects.is_empty(), "Pillar 1 default scene must stay isolated from worker_a/worker_b");
+        let st_a = crate::mcp::handle_rpc_line(&mut main_eng, None, &serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "scene_state", "arguments": { "scene_id": "worker_a" } }
+        }).to_string()).unwrap();
+        let st_a_txt = st_a["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(st_a_txt.contains("relic") && !st_a_txt.contains("orb_b"), "Pillar 1 worker_a isolated state mismatch: {}", st_a_txt);
+
+        // UI isolation via ui_id
+        let u1 = crate::mcp::handle_rpc_line(&mut main_eng, None, &serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "ui_exec", "arguments": { "ui_id": "hud_a", "dsl": "screen \"HudA\" 1280x720\npanel alpha_box rect=20,20,200,80 bg=#111827" } }
+        }).to_string()).unwrap();
+        let u2 = crate::mcp::handle_rpc_line(&mut main_eng, None, &serde_json::json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "ui_exec", "arguments": { "ui_id": "hud_b", "dsl": "screen \"HudB\" 1280x720\npanel beta_box rect=20,20,200,80 bg=#111827" } }
+        }).to_string()).unwrap();
+        assert_eq!(u1["result"]["isError"].as_bool(), None);
+        assert_eq!(u2["result"]["isError"].as_bool(), None);
+
+        // Pillar 2: Universal Arch, Vegetation, Cliff/Rock, Tree blossom+wind_vcol, Sweep uv_world_scale, mirror_obj weld_seam
+        let mut eng = SceneEngine::empty();
+        let p2_res = eng.exec(r#"
+            roof pagoda_roof style=irimoya span=5.0 depth=4.0 h=1.8 curve=0.35 eaves=0.6 tiles=10 ridge=0.16 @0,3.0,0
+            stairs_kit temple_steps w=2.0 h=1.6 d=2.4 steps=8 rail=1 style=temple @0,0,4
+            wall_kit yard_wall len=6.0 h=3.0 thick=0.45 pillars=3 coping=0.22 style=plaster @6,0,0
+            bridge arched_walk span=6.0 w=2.2 arch=1.1 rails=1 posts=5 style=arched @-6,0,0
+            cliff crag_1 w=5.0 h=4.5 d=3.5 strata=5 overhang=0.35 moss=0.4 seed=7 @12,0,0
+            rock crystal_1 r=1.1 style=crystal seed=9 @10,0,4
+            tree sakura_1 h=4.2 r=0.22 levels=2 splits=3 cards=18 leaf_style=blossom wind_vcol=1 @-10,0,4
+            bush shrub_1 r=0.8 puffs=5 @-4,0,4
+            grass_patch turf_1 r=1.4 blades=24 @-2,0,4
+            bamboo_cluster bam_1 count=5 h=3.2 @-8,0,-4
+            vines ivy_1 target=yard_wall_wall strands=4 h=2.6 @6,0,0
+            lilypad pond_lily r=0.45 lotus=1 @-6,0.05,5
+            sweep beam_path "0,0,0|0,1.5,0|0,3.0,0.4" profile=rect w=0.24 h=0.18 uv_world_scale=1
+            box half_wing 0.6 0.4 0.2 @0.3,1.0,0
+            mirror_obj half_wing full_wing x weld_seam=1
+        "#);
+        assert!(p2_res.ok, "Pillar 2 universal geometry errors: {:?}", p2_res.errors);
+        for expected in ["pagoda_roof", "temple_steps", "yard_wall_wall", "yard_wall_pillars", "arched_walk_deck", "crag_1", "crystal_1", "sakura_1_trunk", "sakura_1_canopy", "shrub_1", "turf_1", "bam_1", "ivy_1", "pond_lily", "beam_path", "full_wing"] {
+            let obj = eng.state.objects.iter().find(|o| o.id == expected).unwrap_or_else(|| panic!("Missing Pillar 2 object {}", expected));
+            let m = eng.get_object_mesh(obj);
+            assert!(!m.positions.is_empty() && !m.indices.is_empty(), "Empty mesh for {}", expected);
+        }
+        let canopy_obj = eng.state.objects.iter().find(|o| o.id == "sakura_1_canopy").unwrap();
+        let canopy_mesh = eng.get_object_mesh(canopy_obj);
+        assert_eq!(canopy_mesh.colors.len(), canopy_mesh.positions.len(), "Pillar 2 wind_vcol must populate vertex colors");
+        let welded_obj = eng.state.objects.iter().find(|o| o.id == "full_wing").unwrap();
+        let welded_mesh = eng.get_object_mesh(welded_obj);
+        let orig_box = eng.get_object_mesh(eng.state.objects.iter().find(|o| o.id == "half_wing").unwrap());
+        assert!(welded_mesh.positions.len() < orig_box.positions.len() * 2, "Pillar 2 weld_seam=1 must weld shared center seam vertices");
+
+        // Pillar 3: Stylized PBR patterns, blossom/pine alpha cards, edge/cavity bake, UV guide, seam bleed, dielectric metal skip
+        for pat in ["roof_tiles", "lattice_screen", "woven_mat", "ashlar_stone", "bark_striated", "forged_steel", "diamond_wrap"] {
+            let spec = format!("{}:#c8b8a4,#3a322c,s=4,res=64", pat);
+            let rec = crate::textures::TextureRecipe::parse(&spec);
+            let maps = crate::textures::generate_texture_maps_min_res(&rec, 64);
+            assert_eq!(maps.albedo.len(), (maps.width * maps.height * 4) as usize, "Invalid albedo buffer for {}", pat);
+            assert!(maps.albedo.chunks_exact(4).any(|px| px[0] != maps.albedo[0] || px[1] != maps.albedo[1]), "Pattern {} produced flat uniform image", pat);
+        }
+        for leaf_pat in ["blossom_cluster:#ffb7c5,#fff0f5,res=64", "pine_needles:#2d5a27,#4f8a3c,res=64"] {
+            let rec = crate::textures::TextureRecipe::parse(leaf_pat);
+            let maps = crate::textures::generate_texture_maps_min_res(&rec, 64);
+            assert!(maps.albedo.chunks_exact(4).any(|px| px[3] > 200) && maps.albedo.chunks_exact(4).any(|px| px[3] == 0),
+                "Alpha card {} must have both opaque and transparent pixels", leaf_pat);
+        }
+        let uv_guide_png = crate::mesh::render_uv_guide_png(&welded_mesh, 128);
+        assert_eq!(&uv_guide_png[..4], b"\x89PNG");
+        let mut bleed_rgba = vec![0u8; 16 * 16 * 4];
+        let mut bleed_mask = vec![false; 16 * 16];
+        for y in 6..10 {
+            for x in 6..10 {
+                let idx = y * 16 + x;
+                bleed_mask[idx] = true;
+                bleed_rgba[idx * 4] = 220; bleed_rgba[idx * 4 + 1] = 80; bleed_rgba[idx * 4 + 2] = 40; bleed_rgba[idx * 4 + 3] = 255;
+            }
+        }
+        crate::mesh::apply_uv_seam_bleed_rgba(&mut bleed_rgba, &bleed_mask, 16, 16, 4);
+        assert_eq!(bleed_rgba[(4 * 16 + 7) * 4], 220, "Pillar 3 seam bleed must dilate island RGB into gutter");
+
+        // Pillar 4: Sockets -> Attachment, CollisionFidelity, Auto-LODs (lods=3), dielectric MetalnessMap skip, out_uv_guide, roblox_scene_export
+        let mut exp_eng = SceneEngine::empty();
+        assert!(exp_eng.exec(r#"
+            mat stone #8a867e r=0.88 m=0.0 edge=#c8c2b6:0.5 cavity=#282622:0.55 tex=ashlar_stone:#8a867e,#4c4944
+            rbox altar 1.4,1.0,1.0,0.06,2 @0,0.5,0 m=stone
+            socket HandleGrip @0,0.9,0
+            socket PromptAnchor @0,1.05,0.45
+            light torch_1 point @0,1.6,0 c=#ffaa44 i=2.5
+            terrain valley 8 8 4 0.35 12
+        "#).ok);
+        let out_model_luau = tmp_dir.join("AltarExport.luau");
+        let out_model_fbx = tmp_dir.join("AltarExport.fbx");
+        let out_uv_guide = tmp_dir.join("AltarUVGuide.png");
+        let req_m = serde_json::json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": { "name": "roblox_model_export", "arguments": {
+                "name": "AltarExport",
+                "out_luau": out_model_luau.to_string_lossy().to_string(),
+                "out_fbx": out_model_fbx.to_string_lossy().to_string(),
+                "out_uv_guide": out_uv_guide.to_string_lossy().to_string(),
+                "merge_by_material": true,
+                "collision_fidelity": "PreciseConvexDecomposition",
+                "lods": 3,
+                "upload": false
+            }}
+        }).to_string();
+        let res_m = crate::mcp::handle_rpc_line(&mut exp_eng, None, &req_m).unwrap();
+        assert_eq!(res_m["result"]["isError"].as_bool(), None, "Pillar 4 roblox_model_export failed: {:?}", res_m);
+        let m_luau = std::fs::read_to_string(&out_model_luau).unwrap();
+        assert!(m_luau.contains("Instance.new(\"Attachment\")") && m_luau.contains("HandleGrip") && m_luau.contains("PromptAnchor"),
+            "Pillar 4 sockets must export as named Attachments");
+        assert!(m_luau.contains("\"PreciseConvexDecomposition\"") && m_luau.contains("Enum.CollisionFidelity"), "Pillar 4 collision_fidelity missing");
+        assert!(out_uv_guide.is_file(), "Pillar 3/4 out_uv_guide PNG must be written");
+        assert!(tmp_dir.join("AltarExport_LOD1.fbx").is_file() && tmp_dir.join("AltarExport_LOD2.fbx").is_file(),
+            "Pillar 2/4 lods=3 must generate LOD1 and LOD2 FBX files");
+        let mat_manifest = std::fs::read_to_string(tmp_dir.join("AltarExport_materials.json")).unwrap();
+        assert!(mat_manifest.contains("\"metalness_png\": \"\""), "Pillar 3 dielectric material (m=0) must skip MetalnessMap generation: {}", mat_manifest);
+        assert!(!tmp_dir.join("AltarExport_stone_Metal.png").exists(), "Pillar 3 dielectric material must not write *_Metal.png");
+
+        let out_scene_luau = tmp_dir.join("SceneLayout.luau");
+        let req_sc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": { "name": "roblox_scene_export", "arguments": {
+                "name": "CourtyardScene",
+                "out_luau": out_scene_luau.to_string_lossy().to_string(),
+                "include_terrain": true,
+                "terrain_step": 2,
+                "instances": [
+                    { "model": "Altar", "asset_id": "rbxassetid://999001", "pos": [0, 0, 0], "rot": [0, 45, 0] },
+                    { "model": "Altar", "asset_id": "rbxassetid://999001", "pos": [4, 0, 0] }
+                ]
+            }}
+        }).to_string();
+        let res_sc = crate::mcp::handle_rpc_line(&mut exp_eng, None, &req_sc).unwrap();
+        assert_eq!(res_sc["result"]["isError"].as_bool(), None, "Pillar 4 roblox_scene_export failed: {:?}", res_sc);
+        let sc_luau = std::fs::read_to_string(&out_scene_luau).unwrap();
+        assert!(sc_luau.contains("CATALOG") && sc_luau.contains("PromptAnchor") && sc_luau.contains("PointLight") && sc_luau.contains("Terrain:FillBlock"),
+            "Pillar 4 roblox_scene_export must emit deduplicated catalog, prompts, lights, and Smooth Terrain");
+
+        // Pillars 5 & 6: R6 odachi/staff, combat anim presets with events, vfx_slash_arc, vfx_afterimage, flipbook ink_outline
+        let mut combat_eng = SceneEngine::empty();
+        assert!(combat_eng.exec(r#"
+            preset roblox_r6 weapon=odachi
+            anim_preset r6_noob katana_m1_4hit
+            vfx_slash_arc cleave_arc r=1.8 w=0.48 arc=210 thick=0.05 c=#38bdf8 ink=#08080c ei=3.4 @0,1.1,0.5
+            vfx_afterimage dash_ghosts target=r6_noob count=3 dt=0.08 offset=0,0,-0.4 c=#38bdf8 o=0.4
+        "#).ok);
+        let m1_clip = combat_eng.state.clips.get("katana_m1_4hit").expect("Missing katana_m1_4hit clip");
+        assert!(m1_clip.events.iter().any(|e| e.name == "hit_start") && m1_clip.events.iter().any(|e| e.name == "trail_on"),
+            "Pillar 5 combat anim preset must emit hit_start and trail_on events");
+        assert!(combat_eng.state.objects.iter().any(|o| o.id == "cleave_arc"));
+        assert!(combat_eng.state.objects.iter().any(|o| o.id == "dash_ghosts_1"));
+
+        let out_ink_fb = tmp_dir.join("ink_flipbook.png");
+        let req_fb = serde_json::json!({
+            "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+            "params": { "name": "scene_vfx_flipbook", "arguments": {
+                "name": "slash", "path": out_ink_fb.to_string_lossy().to_string(),
+                "cols": 2, "rows": 2, "cell": 64, "style": "anime_sakuga", "ink_outline": true
+            }}
+        }).to_string();
+        let res_fb = crate::mcp::handle_rpc_line(&mut combat_eng, None, &req_fb).unwrap();
+        assert_eq!(res_fb["result"]["isError"].as_bool(), None, "Pillar 6 ink_outline flipbook failed: {:?}", res_fb);
+        assert!(out_ink_fb.is_file());
+
+        // Pillar 7: mkBtn child BgFill UIGradient, ui_audit [MICRO_TEXT] & [FLAT_LABEL], prep_icons optical centering + 8% margin
+        let ui_btn_dsl = r#"
+            screen "AuditCheck" 1280x720
+            button PlayBtn rect=40,40,240,64 bg=#2563eb,#1d4ed8 fg=#ffffff text="PLAY"
+            text TinyLbl rect=40,140,120,10 fg=#ffffff text="TINY" font_px=7
+            text FlatBanner rect=40,180,640,28 fg=#ffffff text="WIDE BANNER" font_px=20
+        "#;
+        let (parsed_ui, _) = crate::ui_maker::build_ui_from_dsl(ui_btn_dsl);
+        let audit_res = crate::ui_maker::audit_ui_spec(&parsed_ui);
+        let issues_arr = audit_res["issues"].as_array().unwrap();
+        assert!(issues_arr.iter().any(|it| it["kind"] == "micro_text"), "Pillar 7 ui_audit must catch micro_text: {}", audit_res);
+        assert!(issues_arr.iter().any(|it| it["kind"] == "flat_label"), "Pillar 7 ui_audit must catch flat_label: {}", audit_res);
+        let btn_luau = crate::ui_maker::export_roblox_luau(&parsed_ui);
+        assert!(btn_luau.contains("bg.Name = \"BgFill\"") && btn_luau.contains("addGrad(bg, c1, c2"),
+            "Pillar 7 mkBtn must place UIGradient on child BgFill Frame, never directly on TextButton");
+        assert_eq!(crate::ui_maker::PrepIconsOptions::default().margin_ratio, 0.08, "Pillar 7 prep_icons default margin must be 8%");
+
+        // Pillar 8: roblox_day / roblox_twilight envs + scene_render(show_r6_ref=true) without mutating scene
+        assert!(exp_eng.exec("env roblox_twilight").ok);
+        let obj_cnt_before = exp_eng.state.objects.len();
+        let out_r6_png = tmp_dir.join("r6_scale_preview.png");
+        let req_r6 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+            "params": { "name": "scene_render", "arguments": {
+                "path": out_r6_png.to_string_lossy().to_string(),
+                "width": 160, "height": 120, "show_r6_ref": true
+            }}
+        }).to_string();
+        let res_r6 = crate::mcp::handle_rpc_line(&mut exp_eng, None, &req_r6).unwrap();
+        assert_eq!(res_r6["result"]["isError"].as_bool(), None, "Pillar 8 show_r6_ref render failed: {:?}", res_r6);
+        assert!(out_r6_png.is_file());
+        assert_eq!(exp_eng.state.objects.len(), obj_cnt_before, "Pillar 8 show_r6_ref must NOT mutate live scene");
+
+        // Pillar 9: Universal combat/VFX SFX presets (>= 0.6s, clean normalized audio audit)
+        for sfx_name in ["katana_draw", "katana_slash_light", "katana_slash_heavy", "metal_parry_clang", "shunpo_whoosh", "reiatsu_hum", "shikai_release_chime", "bankai_boom", "hollow_screech", "cero_charge_fire"] {
+            let parsed = crate::sfx::parse_sfx_dsl_with_base(sfx_name, None, &[]).unwrap_or_else(|e| panic!("SFX preset {} failed: {}", sfx_name, e));
+            let buf = crate::sfx::render_sfx_spec(&parsed.spec);
+            let rep = crate::sfx::audit_sfx_buffer(&buf);
+            assert!(rep.duration_s >= 0.60, "Pillar 9 SFX {} duration {:.2}s < 0.60s", sfx_name, rep.duration_s);
+            assert!(rep.peak_dbfs <= 0.0 && rep.peak_dbfs >= -3.0, "Pillar 9 SFX {} peak {:.2} dBFS out of range", sfx_name, rep.peak_dbfs);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }

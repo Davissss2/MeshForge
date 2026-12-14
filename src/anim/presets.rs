@@ -457,6 +457,139 @@ pub fn build_rig_anim_preset_for(rig_id: &str, preset: &str, bone_names: &[Strin
             clip.add_event(1.0, "beat", "3");
             clip.add_event(1.2, "beat", "jump");
         }
+        "blade_idle" | "katana_idle" => {
+            clip.duration = 2.0;
+            let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3])]| {
+                for &(t, v) in pts { clip.set_key(&b(bone), prop, t, v, "spline"); }
+            };
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, -0.04, 0.0]), (1.0, [0.0, -0.07, 0.0]), (2.0, [0.0, -0.04, 0.0])]);
+            k(&mut clip, "hips", "rot", &[(0.0, [4.0, -24.0, 0.0]), (1.0, [6.0, -20.0, 0.0]), (2.0, [4.0, -24.0, 0.0])]);
+            k(&mut clip, "chest", "rot", &[(0.0, [6.0, -14.0, 0.0]), (1.0, [2.0, -10.0, 0.0]), (2.0, [6.0, -14.0, 0.0])]);
+            k(&mut clip, "head", "rot", &[(0.0, [-4.0, 32.0, 0.0]), (1.0, [-2.0, 28.0, 0.0]), (2.0, [-4.0, 32.0, 0.0])]);
+            k(&mut clip, "upper_arm_r", "rot", &[(0.0, [-42.0, 18.0, 18.0]), (1.0, [-46.0, 20.0, 20.0]), (2.0, [-42.0, 18.0, 18.0])]);
+            k(&mut clip, "lower_arm_r", "rot", &[(0.0, [-52.0, 0.0, 0.0]), (1.0, [-56.0, 0.0, 0.0]), (2.0, [-52.0, 0.0, 0.0])]);
+            k(&mut clip, "upper_arm_l", "rot", &[(0.0, [-28.0, -24.0, -22.0]), (1.0, [-32.0, -26.0, -24.0]), (2.0, [-28.0, -24.0, -22.0])]);
+            k(&mut clip, "thigh_l", "rot", &[(0.0, [-18.0, 0.0, -8.0]), (1.0, [-22.0, 0.0, -8.0]), (2.0, [-18.0, 0.0, -8.0])]);
+            k(&mut clip, "thigh_r", "rot", &[(0.0, [16.0, 0.0, 8.0]), (1.0, [18.0, 0.0, 8.0]), (2.0, [16.0, 0.0, 8.0])]);
+        }
+        "blade_run" | "katana_run" => {
+            clip.duration = 0.72;
+            let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3])]| {
+                for &(t, v) in pts { clip.set_key(&b(bone), prop, t, v, "spline"); }
+            };
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, -0.10, 0.0]), (0.18, [0.0, 0.02, 0.0]), (0.36, [0.0, -0.10, 0.0]), (0.54, [0.0, 0.02, 0.0]), (0.72, [0.0, -0.10, 0.0])]);
+            k(&mut clip, "hips", "rot", &[(0.0, [22.0, -14.0, 0.0]), (0.36, [22.0, 14.0, 0.0]), (0.72, [22.0, -14.0, 0.0])]);
+            k(&mut clip, "chest", "rot", &[(0.0, [18.0, 12.0, 0.0]), (0.36, [18.0, -12.0, 0.0]), (0.72, [18.0, 12.0, 0.0])]);
+            k(&mut clip, "head", "rot", &[(0.0, [-26.0, 0.0, 0.0]), (0.72, [-26.0, 0.0, 0.0])]);
+            // Trailing blade held low & swept back during anime sprint
+            k(&mut clip, "upper_arm_r", "rot", &[(0.0, [48.0, 10.0, 22.0]), (0.36, [54.0, 12.0, 26.0]), (0.72, [48.0, 10.0, 22.0])]);
+            k(&mut clip, "upper_arm_l", "rot", &[(0.0, [-42.0, 0.0, -18.0]), (0.36, [34.0, 0.0, -18.0]), (0.72, [-42.0, 0.0, -18.0])]);
+            k(&mut clip, "thigh_l", "rot", &[(0.0, [-52.0, 0.0, -4.0]), (0.36, [44.0, 0.0, -4.0]), (0.72, [-52.0, 0.0, -4.0])]);
+            k(&mut clip, "thigh_r", "rot", &[(0.0, [44.0, 0.0, 4.0]), (0.36, [-52.0, 0.0, 4.0]), (0.72, [44.0, 0.0, 4.0])]);
+            clip.add_event(0.0, "footstep", "left");
+            clip.add_event(0.36, "footstep", "right");
+        }
+        "blade_combo" | "katana_m1_4hit" => {
+            clip.duration = 2.0;
+            let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3], &str)]| {
+                for &(t, v, e) in pts { clip.set_key(&b(bone), prop, t, v, e); }
+            };
+            k(&mut clip, "hips", "rot", &[
+                (0.0, [6.0, -35.0, 0.0], "smooth"), (0.30, [12.0, 45.0, 0.0], "snap"),
+                (0.75, [10.0, -52.0, 0.0], "snap"), (1.20, [14.0, 58.0, 0.0], "snap"),
+                (1.65, [22.0, 72.0, 8.0], "snap"), (2.0, [6.0, -35.0, 0.0], "smooth"),
+            ]);
+            k(&mut clip, "upper_arm_r", "rot", &[
+                (0.0, [-120.0, -40.0, 35.0], "ease_in"), (0.28, [35.0, 68.0, -30.0], "snap"),
+                (0.55, [28.0, -55.0, 40.0], "ease_in"), (0.75, [-115.0, 48.0, -24.0], "snap"),
+                (1.00, [-145.0, -20.0, 28.0], "ease_in"), (1.20, [42.0, 52.0, -18.0], "snap"),
+                (1.45, [-155.0, -50.0, 42.0], "ease_in"), (1.66, [55.0, 82.0, -38.0], "snap"),
+                (2.0, [-42.0, 18.0, 18.0], "smooth"),
+            ]);
+            k(&mut clip, "upper_arm_l", "rot", &[
+                (0.0, [-40.0, 20.0, -25.0], "smooth"), (0.75, [30.0, -20.0, -35.0], "snap"),
+                (1.66, [45.0, -35.0, -42.0], "snap"), (2.0, [-28.0, -24.0, -22.0], "smooth"),
+            ]);
+            for (t0, t1) in [(0.20, 0.34), (0.66, 0.80), (1.12, 1.26), (1.58, 1.74)] {
+                clip.add_event(t0, "trail_on", "WeaponTip");
+                clip.add_event(t0 + 0.04, "hit_start", "m1");
+                clip.add_event(t1 - 0.02, "hit_end", "m1");
+                clip.add_event(t1, "trail_off", "WeaponTip");
+            }
+            clip.add_event(1.66, "impact_frame", "#ffffff 0.055");
+            clip.add_hitstop(1.66, 0.06, 0.04);
+        }
+        "parry_guard" | "guard" => {
+            clip.duration = 0.8;
+            let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3], &str)]| {
+                for &(t, v, e) in pts { clip.set_key(&b(bone), prop, t, v, e); }
+            };
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, 0.0, 0.0], "smooth"), (0.14, [0.0, -0.10, -0.06], "snap"), (0.8, [0.0, -0.08, -0.04], "smooth")]);
+            k(&mut clip, "chest", "rot", &[(0.0, [0.0, 0.0, 0.0], "smooth"), (0.14, [12.0, -32.0, 0.0], "snap"), (0.8, [10.0, -28.0, 0.0], "smooth")]);
+            k(&mut clip, "upper_arm_r", "rot", &[(0.0, [-40.0, 10.0, 18.0], "smooth"), (0.14, [-92.0, 48.0, -22.0], "snap"), (0.8, [-88.0, 44.0, -20.0], "smooth")]);
+            k(&mut clip, "upper_arm_l", "rot", &[(0.0, [-30.0, -10.0, -18.0], "smooth"), (0.14, [-78.0, -38.0, 18.0], "snap"), (0.8, [-74.0, -34.0, 16.0], "smooth")]);
+            clip.add_event(0.14, "play_sfx", "parry_clang");
+        }
+        "dash_step" | "shunpo_dash" => {
+            clip.duration = 0.55;
+            let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3], &str)]| {
+                for &(t, v, e) in pts { clip.set_key(&b(bone), prop, t, v, e); }
+            };
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, -0.16, 0.0], "ease_in"), (0.18, [0.0, 0.04, 1.4], "snap"), (0.42, [0.0, -0.08, 2.2], "ease_out"), (0.55, [0.0, 0.0, 2.2], "smooth")]);
+            k(&mut clip, "hips", "rot", &[(0.0, [34.0, 0.0, 0.0], "ease_in"), (0.20, [42.0, 12.0, 0.0], "snap"), (0.55, [8.0, 0.0, 0.0], "smooth")]);
+            k(&mut clip, "upper_arm_r", "rot", &[(0.0, [62.0, 0.0, 28.0], "snap"), (0.55, [-24.0, 0.0, 16.0], "smooth")]);
+            k(&mut clip, "upper_arm_l", "rot", &[(0.0, [58.0, 0.0, -28.0], "snap"), (0.55, [-20.0, 0.0, -16.0], "smooth")]);
+            clip.add_event(0.08, "play_sfx", "dash_whoosh");
+        }
+        "meditate" => {
+            clip.duration = 2.4;
+            let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3])]| {
+                for &(t, v) in pts { clip.set_key(&b(bone), prop, t, v, "spline"); }
+            };
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, -0.45, 0.0]), (1.2, [0.0, -0.42, 0.0]), (2.4, [0.0, -0.45, 0.0])]);
+            k(&mut clip, "chest", "rot", &[(0.0, [-2.0, 0.0, 0.0]), (1.2, [-6.0, 0.0, 0.0]), (2.4, [-2.0, 0.0, 0.0])]);
+            k(&mut clip, "upper_arm_l", "rot", &[(0.0, [-24.0, -24.0, -18.0]), (2.4, [-24.0, -24.0, -18.0])]);
+            k(&mut clip, "upper_arm_r", "rot", &[(0.0, [-24.0, 24.0, 18.0]), (2.4, [-24.0, 24.0, 18.0])]);
+            k(&mut clip, "thigh_l", "rot", &[(0.0, [-78.0, -38.0, -32.0]), (2.4, [-78.0, -38.0, -32.0])]);
+            k(&mut clip, "thigh_r", "rot", &[(0.0, [-78.0, 38.0, 32.0]), (2.4, [-78.0, 38.0, 32.0])]);
+        }
+        "power_release" | "release_awaken" => {
+            clip.duration = 1.8;
+            let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3], &str)]| {
+                for &(t, v, e) in pts { clip.set_key(&b(bone), prop, t, v, e); }
+            };
+            k(&mut clip, "hips", "pos", &[(0.0, [0.0, 0.0, 0.0], "smooth"), (0.55, [0.0, -0.18, 0.0], "ease_in"), (0.85, [0.0, 0.12, 0.0], "snap"), (1.8, [0.0, 0.0, 0.0], "smooth")]);
+            k(&mut clip, "chest", "rot", &[(0.0, [4.0, 0.0, 0.0], "smooth"), (0.55, [28.0, 0.0, 0.0], "ease_in"), (0.85, [-26.0, 0.0, 0.0], "snap"), (1.8, [-6.0, 0.0, 0.0], "smooth")]);
+            k(&mut clip, "head", "rot", &[(0.0, [0.0, 0.0, 0.0], "smooth"), (0.55, [24.0, 0.0, 0.0], "ease_in"), (0.85, [-34.0, 0.0, 0.0], "snap"), (1.8, [-4.0, 0.0, 0.0], "smooth")]);
+            k(&mut clip, "upper_arm_l", "rot", &[(0.0, [-20.0, 0.0, -14.0], "smooth"), (0.55, [-58.0, -34.0, 22.0], "ease_in"), (0.85, [-118.0, 26.0, -58.0], "snap"), (1.8, [-32.0, 0.0, -24.0], "smooth")]);
+            k(&mut clip, "upper_arm_r", "rot", &[(0.0, [-20.0, 0.0, 14.0], "smooth"), (0.55, [-58.0, 34.0, -22.0], "ease_in"), (0.85, [-118.0, -26.0, 58.0], "snap"), (1.8, [-32.0, 0.0, 24.0], "smooth")]);
+            clip.add_event(0.20, "charge", "aura");
+            clip.add_event(0.85, "impact_frame", "#ffffff 0.065");
+            clip.add_event(0.85, "play_sfx", "release_boom");
+            clip.add_hitstop(0.85, 0.07, 0.04);
+        }
+        "claw_swipe" | "hollow_claw" => {
+            clip.duration = 1.0;
+            let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3], &str)]| {
+                for &(t, v, e) in pts { clip.set_key(&b(bone), prop, t, v, e); }
+            };
+            k(&mut clip, "chest", "rot", &[(0.0, [14.0, -38.0, 0.0], "ease_in"), (0.42, [24.0, 54.0, 12.0], "snap"), (1.0, [14.0, -38.0, 0.0], "smooth")]);
+            k(&mut clip, "upper_arm_r", "rot", &[(0.0, [-135.0, -45.0, 40.0], "ease_in"), (0.42, [48.0, 74.0, -36.0], "snap"), (1.0, [-135.0, -45.0, 40.0], "smooth")]);
+            clip.add_event(0.32, "hit_start", "claw");
+            clip.add_event(0.50, "hit_end", "claw");
+        }
+        "boss_roar" => {
+            clip.duration = 1.6;
+            let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3], &str)]| {
+                for &(t, v, e) in pts { clip.set_key(&b(bone), prop, t, v, e); }
+            };
+            k(&mut clip, "chest", "rot", &[(0.0, [16.0, 0.0, 0.0], "ease_in"), (0.45, [-28.0, 0.0, 0.0], "snap"), (1.15, [-22.0, 0.0, 0.0], "smooth"), (1.6, [6.0, 0.0, 0.0], "smooth")]);
+            k(&mut clip, "head", "rot", &[(0.0, [12.0, 0.0, 0.0], "ease_in"), (0.45, [-38.0, 0.0, 0.0], "snap"), (1.6, [0.0, 0.0, 0.0], "smooth")]);
+            k(&mut clip, "upper_arm_l", "rot", &[(0.0, [-30.0, 0.0, -18.0], "ease_in"), (0.45, [-138.0, 0.0, -52.0], "snap"), (1.6, [-20.0, 0.0, -16.0], "smooth")]);
+            k(&mut clip, "upper_arm_r", "rot", &[(0.0, [-30.0, 0.0, 18.0], "ease_in"), (0.45, [-138.0, 0.0, 52.0], "snap"), (1.6, [-20.0, 0.0, 16.0], "smooth")]);
+            clip.add_event(0.45, "cam_shake", "0.22,0.55");
+            clip.add_event(0.45, "play_sfx", "monster_screech");
+        }
         "wave" => {
             clip.duration = 1.6;
             let k = |clip: &mut AnimClip, bone: &str, prop: &str, pts: &[(f32, [f32; 3])]| {

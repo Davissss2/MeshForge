@@ -73,6 +73,8 @@ pub struct FoliageClusterParams {
     pub double_sided: bool,
     pub normal_blend: f32,
     pub seed: u64,
+    pub leaf_style: String, // "card" | "cross3" | "blossom" | "hemi" | "cluster"
+    pub wind_vcol: bool,    // paint subtle canopy AO + wind sway weight in vertex alpha
 }
 
 impl Default for FoliageClusterParams {
@@ -87,6 +89,8 @@ impl Default for FoliageClusterParams {
             double_sided: true,
             normal_blend: 0.85,
             seed: 42,
+            leaf_style: "card".into(),
+            wind_vcol: true,
         }
     }
 }
@@ -130,23 +134,28 @@ fn append_spline_tube(out: &mut Mesh, pts: &[Vec3], rads: &[f32], segs: usize, v
         }
     }
     let stride = (s + 1) as u32;
+    // Cap branch base cleanly so every tube is closed with positive outward winding
+    let base_c = out.push_vert(pts[0], -first_dir, Vec2::new(0.5, v_start));
+    for k in 0..s as u32 {
+        out.push_tri(base_c, base + k + 1, base + k);
+    }
     for i in 0..(pts.len() - 1) as u32 {
         for k in 0..s as u32 {
             let a = base + i * stride + k;
             let b = a + 1;
             let c = a + stride;
             let d = c + 1;
-            out.push_tri(a, c, b);
-            out.push_tri(b, c, d);
+            out.push_tri(a, b, c);
+            out.push_tri(b, d, c);
         }
     }
-    // Cap branch tip cleanly so tips are watertight
+    // Cap branch tip cleanly so tips are watertight with positive outward winding
     let tip_p = *pts.last().unwrap();
     let tip_dir = (tip_p - pts[pts.len() - 2]).norm();
     let tip_c = out.push_vert(tip_p + tip_dir * (rads.last().copied().unwrap_or(0.01) * 0.4), tip_dir, Vec2::new(0.5, v_start + accum_len * v_scale));
     let last_ring = base + (pts.len() as u32 - 1) * stride;
     for k in 0..s as u32 {
-        out.push_tri(last_ring + k, tip_c, last_ring + k + 1);
+        out.push_tri(last_ring + k, last_ring + k + 1, tip_c);
     }
 }
 
@@ -369,11 +378,38 @@ pub fn build_foliage_cards(params: &FoliageClusterParams, anchors: Option<&[Bran
 
         append_leaf_card(&mut out, pos, right, up, cw, ch, bend, canopy_center, nblend, params.double_sided);
 
-        if params.cross {
+        let lstyle = params.leaf_style.to_lowercase();
+        let multi_3d = matches!(lstyle.as_str(), "blossom" | "cross3" | "cluster" | "hemi" | "sakura");
+        if params.cross || multi_3d {
             // Intersecting perpendicular card (~75 deg yaw) for lush volumetric silhouette from every angle
             let c_right = (right * 0.25 + fwd * 0.968).norm();
             let c_up = (up * 0.92 + right * 0.38).norm();
             append_leaf_card(&mut out, pos, c_right, c_up, cw * 0.92, ch * 0.92, bend, canopy_center, nblend, params.double_sided);
+        }
+        if multi_3d {
+            // 3rd horizontal / hemispherical crown card so top-down views never show paper-thin edges!
+            let h_right = (right * 0.65 - fwd * 0.76).norm();
+            let h_up = (fwd * 0.65 + right * 0.76).norm();
+            let top_off = Vec3::new(0.0, ch * 0.12, 0.0);
+            append_leaf_card(&mut out, pos + top_off, h_right, h_up, cw * 0.95, ch * 0.95, bend * 1.35, canopy_center, nblend, params.double_sided);
+        }
+    }
+
+    if params.wind_vcol && !out.positions.is_empty() {
+        let mut min_y = f32::MAX;
+        let mut max_y = f32::MIN;
+        for p in &out.positions {
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+        let span_y = (max_y - min_y).max(0.1);
+        out.colors.reserve(out.positions.len());
+        for p in &out.positions {
+            let h_frac = ((p[1] - min_y) / span_y).clamp(0.0, 1.0);
+            let radial = (Vec3::from_arr(*p) - canopy_center).len();
+            let sway = (0.25 + 0.75 * h_frac).clamp(0.0, 1.0);
+            let ao = (0.86 + 0.14 * h_frac + (radial * 0.02).min(0.05)).clamp(0.82, 1.0);
+            out.colors.push([ao, ao, ao, sway]);
         }
     }
 

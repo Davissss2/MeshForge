@@ -138,6 +138,7 @@ pub fn make_profile_sweep(params: &[String]) -> Mesh {
     let mut subdiv = 5usize;
     let mut closed_loop = false;
     let mut uv_repeat = 1.0f32;
+    let mut uv_world_scale = 0.0f32;
 
     for tok in params.get(1..).unwrap_or(&[]) {
         if let Some((k, v)) = tok.split_once('=') {
@@ -158,6 +159,9 @@ pub fn make_profile_sweep(params: &[String]) -> Mesh {
                 "subdiv" | "seg" | "segs" | "steps" => subdiv = v.parse::<usize>().unwrap_or(subdiv).clamp(1, 14),
                 "closed" | "loop" => closed_loop = v == "1" || v.eq_ignore_ascii_case("true"),
                 "uv_repeat" | "uv_len" => uv_repeat = v.parse::<f32>().unwrap_or(1.0).clamp(0.1, 32.0),
+                "uv_world_scale" | "uv_world" => {
+                    uv_world_scale = if v.eq_ignore_ascii_case("true") { 1.0 } else { v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 16.0) };
+                }
                 _ => {}
             }
         } else if profile == "bevel" && !tok.chars().next().map(|c| c.is_ascii_digit() || c == '-').unwrap_or(false) {
@@ -294,8 +298,13 @@ pub fn make_profile_sweep(params: &[String]) -> Mesh {
                 (rx_axis * pt2.x + ry_axis * pt2.y).norm()
             };
             let v_prof = pi as f32 / (ring_verts - 1).max(1) as f32;
-            // Normalized U along path [0..uv_repeat], V across profile [0..1] (matches motion_trail/vfx_ribbon/vfx_arc!)
-            m.push_vert(p, n_approx, Vec2::new(u_path * uv_repeat, v_prof));
+            let (uu, vv) = if uv_world_scale > 1e-4 {
+                (cum_len[ri] * uv_world_scale, v_prof * (w.max(h) * 2.0 * uv_world_scale))
+            } else {
+                (u_path * uv_repeat, v_prof)
+            };
+            // Normalized U along path [0..uv_repeat] (or real meters when uv_world_scale > 0)
+            m.push_vert(p, n_approx, Vec2::new(uu, vv));
         }
     }
 

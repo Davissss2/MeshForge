@@ -366,8 +366,17 @@ pub(super) fn prepare_render_scene(engine: &SceneEngine, min_tex_res: u32, shado
             bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
             uv_scale: mat.uv_scale,
             triplanar: mat.triplanar,
-            top_lin: mat.top_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
-            top_amt: if mat.top_color.is_some() { mat.top_amount.clamp(0.0, 1.0) } else { 0.0 },
+            top_lin: mat.top_color.as_deref().map(|c| {
+                let rgb = hex_to_rgb_f32(c);
+                let sat = mat.top_sat.clamp(0.0, 2.5);
+                let l = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+                srgb_to_lin([
+                    (l + (rgb[0] - l) * sat).clamp(0.0, 1.0),
+                    (l + (rgb[1] - l) * sat).clamp(0.0, 1.0),
+                    (l + (rgb[2] - l) * sat).clamp(0.0, 1.0),
+                ])
+            }).unwrap_or([0.0; 3]),
+            top_amt: if mat.top_color.is_some() { mat.top_amount.clamp(0.0, 1.5) } else { 0.0 },
             cav_lin: mat.cavity_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
             cav_amt: if mat.cavity_color.is_some() { mat.cavity_amount.clamp(0.0, 1.0) } else { 0.0 },
             edge_lin: mat.edge_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),

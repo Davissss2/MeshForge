@@ -268,7 +268,34 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
             make_spring(param_f(params, 0, 0.5), param_f(params, 1, 0.08), param_f(params, 2, 4.0), param_f(params, 3, 1.6))
         }
         "loft" => {
-            make_loft(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 4, 1, 8))
+            let mut spec = "";
+            let mut subdiv_z = 4u32;
+            let mut sharp_corners = false;
+            let mut pos_idx = 0usize;
+            for p in params {
+                if let Some((k, v)) = p.split_once('=') {
+                    match k.to_lowercase().as_str() {
+                        "sharp_corners" | "sharp" | "hard_corners" => {
+                            sharp_corners = v != "0" && !v.eq_ignore_ascii_case("false");
+                        }
+                        "corners" => {
+                            sharp_corners = v.eq_ignore_ascii_case("sharp") || v.eq_ignore_ascii_case("hard");
+                        }
+                        "subdiv" | "subdiv_z" | "subdivz" | "steps" => {
+                            if let Ok(x) = v.parse::<u32>() { subdiv_z = x.clamp(1, 8); }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    if pos_idx == 0 {
+                        spec = p.as_str();
+                    } else if pos_idx == 1 {
+                        if let Ok(x) = p.parse::<u32>() { subdiv_z = x.clamp(1, 8); }
+                    }
+                    pos_idx += 1;
+                }
+            }
+            make_loft(spec, subdiv_z, sharp_corners)
         }
         "sdf" | "sculpt" | "meta" => {
             crate::sdf::build_sdf_mesh(params.first().map(|s| s.as_str()).unwrap_or(""), param_u(params, 1, 44, 16, 128))

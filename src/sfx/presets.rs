@@ -13,6 +13,15 @@ pub fn list_sfx_presets() -> Vec<(&'static str, &'static str)> {
         ("heavy_slam", "Ground-shattering boss slam with low-end seismic decay"),
         ("body_fall", "Dull ragdoll/body thud on ground"),
         ("parry_clang", "Bright metallic sword parry clang with ringing modal harmonics"),
+        ("blade_draw", "Metallic blade unsheathing scrape + ringing steel harmonics (alias: katana_draw)"),
+        ("slash_light", "Fast light blade air slice + crisp steel whistle (alias: katana_slash_light)"),
+        ("slash_heavy", "Wide heavy blade cleave + sub punch + ringing trail (alias: katana_slash_heavy)"),
+        ("dash_whoosh", "Snappy flash-step vacuum snap + stereo air rush (alias: shunpo_whoosh)"),
+        ("aura_hum", "Deep resonant energy aura drone with LFO harmonic shimmer (alias: reiatsu_hum)"),
+        ("release_chime", "Crystalline harmonic power release chime + airy swell (alias: shikai_release_chime)"),
+        ("release_boom", "Reverse intake swell into sub-bass shockwave bloom (alias: bankai_boom)"),
+        ("monster_screech", "Formant-swept FM + distorted resonant creature shriek (alias: hollow_screech)"),
+        ("beam_charge_fire", "Rising harmonic beam charge into wavefold energy discharge (alias: cero_charge_fire)"),
         ("laser", "Sci-fi plasma/laser pew with FM sweep"),
         ("plasma_shot", "Heavy energy blaster shot with wavefold bite"),
         ("mag_click", "Crisp mechanical magazine/latch double click"),
@@ -103,12 +112,79 @@ pub fn get_sfx_preset_dsl(name: &str) -> Option<&'static str> {
              layer noise:pink t0=0.06 gain=0.35 lp=950->220 env=0.003,0.06,0.0,0.10 | \
              dc | norm -1.0",
         ),
-        "parry_clang" => Some(
+        "parry_clang" | "metal_parry_clang" => Some(
             "sfx parry_clang dur=0.72 sr=48000 ch=2 | \
              layer modal gain=0.95 freqs=1220,1980,3140,4680,6420 decay=0.34 env=0.001,0.28,0.0,0.36 | \
              layer fm gain=0.52 f=980->740 fm=2.73,5.5,0.09 env=0.001,0.08,0.0,0.12 | \
              layer noise:white gain=0.42 hp=2200 env=0.001,0.018,0.0,0.025 | \
              fx reverb 0.45,0.35,0.22 | dc | norm -1.0",
+        ),
+        "blade_draw" | "katana_draw" => Some(
+            "sfx blade_draw dur=0.72 sr=48000 ch=2 | \
+             layer noise:white gain=0.62 bp=2400->5800,3.2 env=0.02,0.24,0.05,0.20 pan=-0.12 | \
+             layer modal t0=0.04 gain=0.82 freqs=1840,2960,4420,6280 decay=0.36 env=0.01,0.26,0.0,0.34 pan=0.12 | \
+             layer modal gain=0.45 freqs=920,1540 decay=0.05 env=0.001,0.03,0.0,0.04 | \
+             fx reverb 0.38,0.32,0.18 | dc | limiter -0.5 | norm -1.0",
+        ),
+        "slash_light" | "katana_slash_light" => Some(
+            "sfx slash_light dur=0.62 sr=48000 ch=2 | \
+             layer noise:pink gain=0.95 width=0.90 hp=420 lp=6800->1100,1.2 env=0.012,0.12,0.0,0.26 | \
+             layer noise:white gain=0.46 bp=3200->5400,2.4 env=0.01,0.09,0.0,0.18 pan=0.15 | \
+             layer modal t0=0.03 gain=0.36 freqs=2140,3580,5320 decay=0.22 env=0.002,0.14,0.0,0.22 | \
+             fx reverb 0.36,0.40,0.16 | dc | limiter -0.5 | norm -1.0",
+        ),
+        "slash_heavy" | "katana_slash_heavy" => Some(
+            "sfx slash_heavy dur=0.84 sr=48000 ch=2 | \
+             layer noise:pink gain=0.95 width=1.0 hp=220 lp=5800->480,1.1 env=0.008,0.22,0.0,0.40 | \
+             layer noise:white gain=0.45 width=1.0 bp=1800->4600,1.6 dur=0.14 env=0.005,0.07,0.0,0.06 | \
+             layer sine t0=0.02 gain=0.88 f=155->34 env=0.002,0.14,0.0,0.28 dist=1.8 | \
+             layer modal t0=0.03 gain=0.42 width=0.9 freqs=1280,2140,3480,5120 decay=0.34 env=0.002,0.18,0.0,0.34 | \
+             fx comp -12,4,2,60,3 | fx reverb 0.52,0.48,0.22 | dc | limiter -0.5 | norm -1.0",
+        ),
+        "dash_whoosh" | "shunpo_whoosh" => Some(
+            "sfx dash_whoosh dur=0.68 sr=48000 ch=2 | \
+             layer noise:pink gain=0.96 width=1.0 hp=360 lp=7400->520,1.4 env=0.008,0.12,0.0,0.32 | \
+             layer sine gain=0.72 f=320->52 env=0.002,0.09,0.0,0.16 dist=1.4 | \
+             layer noise:white gain=0.44 bp=2200->6400,2.2 dur=0.18 rev=1 env=0.005,0.08,0.0,0.08 | \
+             fx reverb 0.42,0.40,0.18 | dc | limiter -0.5 | norm -1.0",
+        ),
+        "aura_hum" | "reiatsu_hum" => Some(
+            "sfx aura_hum dur=1.45 sr=48000 ch=2 | \
+             layer saw gain=0.58 unison=5 detune=18 width=0.95 f=65.41 lp=480,1.8 lfo=3.8,0.24,filter env=0.18,0.45,0.65,0.36 | \
+             layer fm gain=0.52 f=130.81 fm=1.5,2.2,1.4 lfo=5.2,0.18,amp lp=1200,1.4 env=0.20,0.40,0.60,0.38 pan=-0.2 | \
+             layer noise:pink gain=0.34 width=1.0 bp=620,1.5 lfo=2.6,0.25,amp env=0.22,0.42,0.55,0.36 pan=0.2 | \
+             fx reverb 0.68,0.45,0.30 | dc | limiter -0.5 | norm -1.0",
+        ),
+        "release_chime" | "shikai_release_chime" => Some(
+            "sfx release_chime dur=1.12 sr=48000 ch=2 | \
+             layer modal gain=0.90 width=0.9 freqs=880,1318.5,1760,2637,3520 decay=0.55 env=0.004,0.38,0.0,0.52 | \
+             layer sine t0=0.04 gain=0.58 f=1760->1764 lfo=6.0,0.14,amp env=0.02,0.35,0.0,0.48 pan=0.22 | \
+             layer noise:pink gain=0.42 width=1.0 bp=900->4200,1.6 env=0.02,0.18,0.0,0.32 | \
+             fx reverb 0.65,0.34,0.32 | dc | limiter -0.5 | norm -1.0",
+        ),
+        "release_boom" | "bankai_boom" => Some(
+            "sfx release_boom dur=1.58 sr=48000 ch=2 | \
+             layer noise:pink dur=0.22 gain=0.88 width=1.0 bp=420->4600,1.4 env=0.004,0.14,0.25,0.06 | \
+             layer sine t0=0.14 dur=1.35 gain=1.0 f=135->26 env=0.002,0.38,0.0,0.72 dist=1.8 | \
+             layer noise:brown t0=0.14 dur=1.38 gain=0.92 width=1.0 lp=1800->120 env=0.003,0.42,0.06,0.72 dist=1.2 | \
+             layer modal t0=0.15 dur=1.18 gain=0.48 width=1.0 freqs=220,440,880,1480,2320 decay=0.52 env=0.004,0.34,0.0,0.56 | \
+             fx comp -12,4,3,80,3 | fx reverb 0.74,0.46,0.30 | dc | limiter -0.5 | norm -1.0",
+        ),
+        "monster_screech" | "hollow_screech" => Some(
+            "sfx monster_screech dur=1.05 sr=48000 ch=2 | \
+             layer fm gain=0.88 f=680->1480 fm=2.85,8.5,0.42 lfo=18.0,0.12,pitch env=0.03,0.35,0.22,0.38 dist=2.8 | \
+             layer saw gain=0.62 unison=3 detune=26 width=0.9 f=420->240 bp=1600->3400,2.8 env=0.04,0.32,0.18,0.42 fold=1.6 | \
+             layer noise:pink gain=0.45 bp=2200->4200,2.0 env=0.03,0.30,0.15,0.38 | \
+             fx reverb 0.58,0.42,0.24 | dc | limiter -0.5 | norm -1.0",
+        ),
+        "beam_charge_fire" | "cero_charge_fire" => Some(
+            "sfx beam_charge_fire dur=1.48 sr=48000 ch=2 | \
+             layer saw dur=0.58 gain=0.56 unison=5 detune=20 width=0.95 f=110->660 lp=320->4200,1.6 env=0.18,0.30,0.10,0.06 | \
+             layer noise:pink dur=0.56 gain=0.48 width=1.0 bp=500->5200,2.0 rev=1 env=0.04,0.32,0.0,0.18 | \
+             layer fm t0=0.56 dur=0.88 gain=0.95 f=920->72 fm=2.1,7.0,0.28 fold=2.2 env=0.002,0.26,0.0,0.48 | \
+             layer sine t0=0.56 dur=0.88 gain=0.92 f=165->32 dist=2.4 env=0.002,0.24,0.0,0.46 | \
+             layer noise:brown t0=0.56 dur=0.88 gain=0.82 width=1.0 lp=2400->160 env=0.004,0.28,0.0,0.48 | \
+             fx comp -12,4,3,70,3 | fx reverb 0.64,0.46,0.26 | dc | limiter -0.5 | norm -1.0",
         ),
         "laser" => Some(
             "sfx laser dur=0.34 sr=48000 ch=2 | \

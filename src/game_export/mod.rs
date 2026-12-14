@@ -5,6 +5,7 @@ mod roblox_anim;
 mod roblox_anim_batch;
 mod roblox_model;
 mod roblox_plugin;
+mod roblox_scene;
 mod roblox_skill;
 mod roblox_skill_runtime;
 mod roblox_vfx;
@@ -25,6 +26,8 @@ pub use roblox_anim::{
 };
 pub use roblox_anim_batch::{build_roblox_anim_bundle_luau, BatchAnimClip};
 pub use roblox_model::export_scene_roblox_model_luau;
+#[allow(unused_imports)]
+pub use roblox_scene::{build_roblox_scene_layout_luau, build_roblox_terrain_luau};
 pub use roblox_plugin::{
     build_unified_roblox_plugin_luau, build_unified_roblox_plugin_luau_ex, RobloxPluginOptions,
 };

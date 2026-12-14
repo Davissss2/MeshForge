@@ -19,7 +19,7 @@ pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex, render_a
 pub use qa_diff::compute_render_qa_json;
 pub use sheets::{render_anim_spritesheet_png, render_filmstrip_png, render_filmstrip_png_ex, render_sheet_png, render_vfx_time_sheet_png, FilmstripOptions};
 #[cfg(test)]
-pub use sheets::build_filmstrip_timestamps;
+pub use sheets::{build_filmstrip_timestamps, build_filmstrip_timestamps_ex};
 #[allow(unused_imports)]
 pub(crate) use prepare::compute_vertex_curvature;
 pub(crate) use env::{eval_charlie_sheen, eval_iridescence_rgb, load_hdri_cached, tonemap_rgb, HdriMap, TonemapMode};

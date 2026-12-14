@@ -16,6 +16,7 @@ Thumbs.db
 .env
 .env.*
 .meshforge_roblox_cache.json
+.meshforge_upload_cache.json
 *.pem
 *.key
 *.pfx

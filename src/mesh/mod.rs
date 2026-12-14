@@ -1,7 +1,9 @@
 mod anime_geo;
 pub mod atlas_bake;
+pub mod arch_env;
 mod bevel;
 pub mod botanical;
+pub mod botanical_extra;
 pub mod bvh_bake;
 pub mod cad_prims;
 pub mod cloth_pbd;
@@ -98,14 +100,23 @@ pub use modifiers::{
 pub use vhacd::decompose_convex_hulls;
 #[allow(unused_imports)]
 pub use uv_bake::{
-    bake_mesh_ao_rgba, ensure_outward_winding, generate_pbr_1024_maps, has_degenerate_uvs,
+    apply_uv_seam_bleed_rgba, bake_mesh_ao_rgba, ensure_outward_winding, generate_pbr_1024_maps,
+    generate_pbr_emissive_mask_png, has_degenerate_uvs, render_uv_guide_png,
     is_mostly_closed, lscm_uv_unwrap, map_uv_trim_strip, signed_volume, smart_uv_unwrap,
     uv_fill_and_texel_density,
 };
 #[allow(unused_imports)]
 pub use atlas_bake::{bake_scene_pbr_atlas, AtlasTileInfo, BakedAtlasResult};
 #[allow(unused_imports)]
-pub use botanical::{build_branch_skeleton, build_foliage_cards, BranchTip, FoliageClusterParams, TreeParams};
+pub use arch_env::{
+    build_bridge_parts, build_cliff_mesh, build_rock_mesh, build_roof_mesh, build_stairs_mesh,
+    build_wall_kit_parts, RoofParams,
+};
+pub use botanical::{build_branch_skeleton, build_foliage_cards, FoliageClusterParams, TreeParams};
+pub use botanical_extra::{
+    build_bamboo_cluster_mesh, build_bush_mesh, build_grass_patch_mesh, build_lilypad_mesh,
+    build_vines_mesh,
+};
 pub use vfx_geo::{create_primitive, displace_vfx_mesh_at_time, make_vfx_ribbon};
 
 use std::collections::{HashMap, HashSet};

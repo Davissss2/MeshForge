@@ -6,6 +6,7 @@ pub(super) enum TexPattern {
     Checker, Brick, Bark, Fur, Foliage, Wood, Marble, Voronoi, Grid, Circuit, Rust,
     Fabric, Stripes, Brushed, Carbon, Tiles, Plaster, Scales, Lava, Ice, Cobble,
     HexArmor, VoxCube, Nebula, Water, Gradient, Solid, Noise,
+    RoofTiles, LatticeScreen, WovenMat, AshlarStone, BarkStriated, ForgedSteel, DiamondWrap,
 }
 
 impl TexPattern {
@@ -36,6 +37,13 @@ impl TexPattern {
             "voxcube" | "voxel_crystal" | "voxel" => Self::VoxCube,
             "nebula" | "galaxy" | "cosmos" => Self::Nebula,
             "water" | "ocean" | "waves" | "sea" => Self::Water,
+            "roof_tiles" | "roof_tiles_jp" | "kawara" => Self::RoofTiles,
+            "lattice_screen" | "shoji_screen" | "shoji" => Self::LatticeScreen,
+            "woven_mat" | "tatami" => Self::WovenMat,
+            "ashlar_stone" | "stone_ashlar" => Self::AshlarStone,
+            "bark_striated" | "bark_cherry" => Self::BarkStriated,
+            "forged_steel" | "damascus_steel" | "damascus" | "hamon" => Self::ForgedSteel,
+            "diamond_wrap" | "tsuka_ito" | "hilt_wrap" => Self::DiamondWrap,
             "gradient" => Self::Gradient,
             "solid" => Self::Solid,
             _ => Self::Noise,
@@ -360,6 +368,13 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             (h, h, r)
         }
         TexPattern::Water => super::nebula::eval_water_pattern(u, v, scale, seed),
+        TexPattern::RoofTiles => super::patterns_stylized::eval_roof_tiles(u, v, scale, seed),
+        TexPattern::LatticeScreen => super::patterns_stylized::eval_lattice_screen(u, v, scale, seed),
+        TexPattern::WovenMat => super::patterns_stylized::eval_woven_mat(u, v, scale, seed),
+        TexPattern::AshlarStone => super::patterns_stylized::eval_ashlar_stone(u, v, scale, seed),
+        TexPattern::BarkStriated => super::patterns_stylized::eval_bark_striated(u, v, scale, seed),
+        TexPattern::ForgedSteel => super::patterns_stylized::eval_forged_steel(u, v, scale, seed),
+        TexPattern::DiamondWrap => super::patterns_stylized::eval_diamond_wrap(u, v, scale, seed),
         TexPattern::Gradient => (clamp01(v), 0.5, 0.5),
         TexPattern::Solid => (0.0, 0.5, 0.5),
         TexPattern::Noise => {
@@ -460,6 +475,13 @@ pub(super) fn default_pattern_palette(name: &str) -> ([u8; 3], [u8; 3]) {
         "carbon" => ([44, 46, 52], [22, 24, 28]),
         "nebula" | "galaxy" | "cosmos" => ([154, 77, 255], [54, 210, 255]),
         "water" | "ocean" | "waves" | "sea" => ([18, 56, 118], [5, 18, 44]),
+        "roof_tiles" | "roof_tiles_jp" | "kawara" => ([68, 76, 88], [30, 34, 42]),
+        "lattice_screen" | "shoji_screen" | "shoji" => ([246, 238, 222], [82, 54, 34]),
+        "woven_mat" | "tatami" => ([196, 186, 134], [52, 68, 48]),
+        "ashlar_stone" | "stone_ashlar" => ([142, 146, 152], [82, 86, 92]),
+        "bark_striated" | "bark_cherry" => ([86, 56, 48], [46, 28, 24]),
+        "forged_steel" | "damascus_steel" | "damascus" | "hamon" => ([224, 234, 246], [96, 108, 124]),
+        "diamond_wrap" | "tsuka_ito" | "hilt_wrap" => ([32, 34, 42], [228, 224, 212]),
         _ => ([180, 180, 180], [90, 90, 90]),
     }
 }

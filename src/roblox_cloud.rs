@@ -7,10 +7,17 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-const CACHE_FILE: &str = ".meshforge_roblox_cache.json";
+const CACHE_FILE: &str = ".meshforge_upload_cache.json";
+const LEGACY_CACHE_FILE: &str = ".meshforge_roblox_cache.json";
+
+fn cache_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 #[derive(Clone, Debug)]
 pub struct RobloxCloudConfig {
@@ -191,16 +198,62 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 fn load_cache() -> HashMap<String, String> {
-    fs::read_to_string(CACHE_FILE)
+    let mut map: HashMap<String, String> = fs::read_to_string(LEGACY_CACHE_FILE)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(cur) = fs::read_to_string(CACHE_FILE)
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
+    {
+        map.extend(cur);
+    }
+    map
 }
 
 fn save_cache(map: &HashMap<String, String>) {
     if let Ok(s) = serde_json::to_string_pretty(map) {
-        let _ = fs::write(CACHE_FILE, s);
+        let _ = fs::write(CACHE_FILE, &s);
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct BatchUploadItem {
+    pub key: String,
+    pub display_name: String,
+    pub asset_type: String,
+    pub filename: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Upload multiple assets concurrently (bounded concurrency, SHA-256 cached, 429/5xx backoff).
+pub fn upload_assets_parallel(
+    cfg: &RobloxCloudConfig,
+    items: &[BatchUploadItem],
+    max_concurrency: usize,
+) -> Vec<(String, Result<RobloxUploadResult, String>)> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let conc = max_concurrency.clamp(1, 6).min(items.len());
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let results: Mutex<Vec<Option<(String, Result<RobloxUploadResult, String>)>>> =
+        Mutex::new(vec![None; items.len()]);
+    thread::scope(|s| {
+        for _ in 0..conc {
+            s.spawn(|| loop {
+                let i = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= items.len() { break; }
+                let it = &items[i];
+                let res = upload_asset_bytes(cfg, &it.display_name, &it.asset_type, &it.filename, &it.mime, &it.bytes);
+                if let Ok(mut guard) = results.lock() {
+                    guard[i] = Some((it.key.clone(), res));
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap_or_default().into_iter().flatten().collect()
 }
 
 /// Resolve a Roblox Decal AssetId -> underlying ImageId via Open Cloud assetdelivery XML if needed.
@@ -258,18 +311,21 @@ pub fn upload_asset_bytes(
 ) -> Result<RobloxUploadResult, String> {
     let digest = sha256_hex(bytes);
     let key_hash = format!("sha256:{}:{}:{}", cfg.creator_id, asset_type, digest);
-    let mut cache = load_cache();
-    if let Some(aid) = cache.get(&key_hash) {
-        let is_img = asset_type.eq_ignore_ascii_case("Image") || asset_type.eq_ignore_ascii_case("Decal");
-        let decal_id = cache.get(&format!("decal:{}", key_hash)).cloned();
-        return Ok(RobloxUploadResult {
-            asset_id: aid.clone(),
-            rbx_url: format!("rbxassetid://{}", aid),
-            decal_id,
-            image_id: if is_img { Some(aid.clone()) } else { None },
-            sha256: digest,
-            cached: true,
-        });
+    {
+        let _g = cache_lock().lock().ok();
+        let cache = load_cache();
+        if let Some(aid) = cache.get(&key_hash) {
+            let is_img = asset_type.eq_ignore_ascii_case("Image") || asset_type.eq_ignore_ascii_case("Decal");
+            let decal_id = cache.get(&format!("decal:{}", key_hash)).cloned();
+            return Ok(RobloxUploadResult {
+                asset_id: aid.clone(),
+                rbx_url: format!("rbxassetid://{}", aid),
+                decal_id,
+                image_id: if is_img { Some(aid.clone()) } else { None },
+                sha256: digest,
+                cached: true,
+            });
+        }
     }
 
     let tmp_dir = std::env::temp_dir();
@@ -294,14 +350,15 @@ pub fn upload_asset_bytes(
     let file_arg = format!("fileContent=@{};type={}", tmp_path.to_string_lossy(), mime);
     let mut body = String::new();
     let mut last_err = String::new();
-    for attempt in 0..3u32 {
+    for attempt in 0..5u32 {
         match run_curl_with_key(
             &cfg.api_key,
             &["-X", "POST", "https://apis.roblox.com/assets/v1/assets", "-F", &req_arg, "-F", &file_arg],
         ) {
             Ok((status, b, _)) if status == 429 || status >= 500 => {
                 last_err = format!("HTTP {}: {}", status, b);
-                thread::sleep(Duration::from_millis(800 * (1u64 << attempt)));
+                let backoff = (750u64 * (1u64 << attempt)).min(12_000);
+                thread::sleep(Duration::from_millis(backoff));
             }
             Ok((status, b, _)) if status >= 400 => {
                 let _ = fs::remove_file(&tmp_path);
@@ -390,11 +447,15 @@ pub fn upload_asset_bytes(
             image_id = Some(raw_aid.clone());
         }
     }
-    cache.insert(key_hash.clone(), aid.clone());
-    if let Some(ref did) = decal_id {
-        cache.insert(format!("decal:{}", key_hash), did.clone());
+    {
+        let _g = cache_lock().lock().ok();
+        let mut cache = load_cache();
+        cache.insert(key_hash.clone(), aid.clone());
+        if let Some(ref did) = decal_id {
+            cache.insert(format!("decal:{}", key_hash), did.clone());
+        }
+        save_cache(&cache);
     }
-    save_cache(&cache);
     Ok(RobloxUploadResult {
         rbx_url: format!("rbxassetid://{}", aid),
         asset_id: aid,
@@ -415,9 +476,10 @@ pub fn upload_file_to_roblox(cfg: &RobloxCloudConfig, path: &Path, display_name:
         "jpg" | "jpeg" => ("Image", "image/jpeg"),
         "glb" => ("Model", "model/gltf-binary"),
         "fbx" => ("Model", "model/fbx"),
+        "wav" => ("Audio", "audio/wav"),
         "ogg" => ("Audio", "audio/ogg"),
         "mp3" => ("Audio", "audio/mpeg"),
-        _ => return Err(format!("Unsupported Roblox upload extension '.{}' (use .png, .jpg, .glb, .fbx, .ogg, .mp3)", ext)),
+        _ => return Err(format!("Unsupported Roblox upload extension '.{}' (use .png, .jpg, .glb, .fbx, .wav, .ogg, .mp3)", ext)),
     };
     upload_asset_bytes(cfg, display_name.unwrap_or(stem), asset_type, fname, mime, &bytes)
 }

@@ -514,7 +514,7 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
         let mut mat_order: Vec<String> = Vec::new();
         let mut by_mat: HashMap<String, Vec<usize>> = HashMap::new();
         for (bi, (obj, _, _)) in built.iter().enumerate() {
-            if obj.is_ref { continue; }
+            if obj.is_ref || obj.id.starts_with("UCX_") { continue; }
             if !by_mat.contains_key(&obj.material) {
                 mat_order.push(obj.material.clone());
             }
@@ -617,7 +617,7 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
         let mut col_idx: Vec<i32> = Vec::new();
 
         for (obj, mesh_arc, wm) in &built {
-            if obj.is_ref { continue; }
+            if obj.is_ref || obj.id.starts_with("UCX_") { continue; }
             let fixed_opt = if crate::mesh::is_mostly_closed(mesh_arc) && crate::mesh::signed_volume(mesh_arc) < -1e-6 {
                 let mut c = (**mesh_arc).clone();
                 crate::mesh::ensure_outward_winding(&mut c);

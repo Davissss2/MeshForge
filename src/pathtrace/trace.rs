@@ -731,7 +731,7 @@ pub(super) fn trace_and_resolve(p: &TraceParams<'_>) -> Vec<u8> {
                                 let vc_lum = vc[0] * 0.299 + vc[1] * 0.587 + vc[2] * 0.114;
                                 albedo = [albedo[0] * vc[0], albedo[1] * vc[1], albedo[2] * vc[2]];
                                 if mat.top_amt > 0.005 {
-                                    let tm_w = smoothstep(0.42, 0.86, n.y) * mat.top_amt;
+                                    let tm_w = (smoothstep(0.38, 0.80, n.y) * mat.top_amt).clamp(0.0, 1.0);
                                     if tm_w > 0.005 {
                                         albedo = [
                                             lerp_f32(albedo[0], mat.top_lin[0], tm_w),

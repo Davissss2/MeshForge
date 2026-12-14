@@ -1,6 +1,8 @@
 // Roblox AAA MeshPart + SurfaceAppearance Luau Assembler & MeshForge -> Blender 5.2 Bridge
 
+use crate::math::Vec3;
 use crate::scene::SceneEngine;
+use super::roblox_anim::mat3_to_quat;
 use super::safe_name;
 
 fn luau_str(s: &str) -> String {
@@ -27,7 +29,12 @@ pub struct MaterialPbrEntry {
     pub normal_map: String,
     pub roughness_map: String,
     pub metalness_map: String,
+    pub emissive_mask: String,
+    pub emissive_strength: f32,
+    pub emissive_color: [u8; 3],
     pub alpha_mode: String,
+    pub double_sided: bool,
+    pub roblox_material: String, // "" (default PBR) | "Neon"
 }
 
 #[derive(Clone, Debug)]
@@ -37,10 +44,15 @@ pub struct PbrAssetIds {
     pub normal_map: String,
     pub roughness_map: String,
     pub metalness_map: String,
+    pub emissive_mask: String,
+    pub emissive_strength: f32,
     pub fbx_path: String,
     pub alpha_mode: String, // "Overlay" (default) | "Transparency"
     pub material_pbr: Vec<MaterialPbrEntry>,
     pub ground_seat: bool,
+    pub target_height_studs: Option<f32>,
+    pub export_colliders: bool,
+    pub collision_fidelity: Option<String>, // "Box" | "Hull" | "Default" | "PreciseConvexDecomposition"
 }
 
 impl Default for PbrAssetIds {
@@ -51,10 +63,15 @@ impl Default for PbrAssetIds {
             normal_map: String::new(),
             roughness_map: String::new(),
             metalness_map: String::new(),
+            emissive_mask: String::new(),
+            emissive_strength: 0.0,
             fbx_path: String::new(),
             alpha_mode: "Overlay".into(),
             material_pbr: Vec::new(),
             ground_seat: true,
+            target_height_studs: None,
+            export_colliders: true,
+            collision_fidelity: None,
         }
     }
 }
@@ -75,17 +92,131 @@ pub fn build_roblox_meshpart_luau(
 ) -> String {
     let mname = safe_name(if model_name.is_empty() { "MeshForgeModel" } else { model_name });
     let sc = scale.clamp(0.1, 10.0);
-    let obj_cnt = engine.state.objects.iter().filter(|o| o.visible).count();
+    let u_scale = engine.studs_scale();
+    let obj_cnt = engine.state.objects.iter().filter(|o| o.visible && !o.is_ref && !o.id.starts_with("UCX_")).count();
     let alpha_enum = match pbr.alpha_mode.trim().to_lowercase().as_str() {
         "transparency" | "alpha" => "Enum.AlphaMode.Transparency",
         _ => "Enum.AlphaMode.Overlay",
     };
 
+    // Compute exact visual scene bounding box in Roblox studs (for 100x cm-vs-m auto-calibration & collider alignment)
+    let mut vis_min = [f32::MAX; 3];
+    let mut vis_max = [f32::MIN; 3];
+    for o in &engine.state.objects {
+        if !o.visible || o.is_ref || o.id.starts_with("UCX_") { continue; }
+        let mesh = engine.get_object_mesh(o);
+        let wm = engine.rest_world_matrix(&o.id);
+        for &vp in &mesh.positions {
+            let wp = wm.transform_point(Vec3::from_arr(vp));
+            let rx = -wp.x * u_scale;
+            let ry = wp.y * u_scale;
+            let rz = -wp.z * u_scale;
+            vis_min[0] = vis_min[0].min(rx); vis_min[1] = vis_min[1].min(ry); vis_min[2] = vis_min[2].min(rz);
+            vis_max[0] = vis_max[0].max(rx); vis_max[1] = vis_max[1].max(ry); vis_max[2] = vis_max[2].max(rz);
+        }
+    }
+    let has_vis_bounds = vis_min[0].is_finite() && vis_max[1] > vis_min[1] + 1e-4;
+    let vis_center = if has_vis_bounds {
+        [(vis_min[0] + vis_max[0]) * 0.5, (vis_min[1] + vis_max[1]) * 0.5, (vis_min[2] + vis_max[2]) * 0.5]
+    } else {
+        [0.0, 0.0, 0.0]
+    };
+    let expected_height_studs = if has_vis_bounds { (vis_max[1] - vis_min[1]).max(0.05) } else { 0.0 };
+    let target_height_studs = pbr.target_height_studs.filter(|h| *h > 0.01).unwrap_or(0.0);
+
+    // Collect walkable/blocking invisible collider OBBs from scene `collider` commands
+    let mut colliders_luau = String::new();
+    if pbr.export_colliders {
+        for o in &engine.state.objects {
+            if o.is_ref { continue; }
+            let Some(ref col_kind) = o.collider else { continue; };
+            let ck = col_kind.trim().to_lowercase();
+            if ck.is_empty() || ck == "none" { continue; }
+            let mesh = engine.get_object_mesh(o);
+            if mesh.positions.is_empty() { continue; }
+            let mut lmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+            let mut lmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+            for &vp in &mesh.positions {
+                let v = Vec3::from_arr(vp);
+                lmin = lmin.min(v);
+                lmax = lmax.max(v);
+            }
+            let lc = (lmin + lmax) * 0.5;
+            let wm = engine.rest_world_matrix(&o.id);
+            let wc = wm.transform_point(lc);
+            let sx = Vec3::new(wm.m[0], wm.m[1], wm.m[2]).len().max(1e-4);
+            let sy = Vec3::new(wm.m[4], wm.m[5], wm.m[6]).len().max(1e-4);
+            let sz = Vec3::new(wm.m[8], wm.m[9], wm.m[10]).len().max(1e-4);
+            let rel = [
+                -wc.x * u_scale - vis_center[0],
+                 wc.y * u_scale - vis_center[1],
+                -wc.z * u_scale - vis_center[2],
+            ];
+            let r = [
+                 wm.m[0] / sx, -wm.m[4] / sy,  wm.m[8] / sz,
+                -wm.m[1] / sx,  wm.m[5] / sy, -wm.m[9] / sz,
+                 wm.m[2] / sx, -wm.m[6] / sy,  wm.m[10] / sz,
+            ];
+            let q = mat3_to_quat(&r);
+            let shape = if o.kind == "wedge" || ck == "wedge" || ck == "ramp" {
+                "Wedge"
+            } else if ck == "cylinder" || ck == "capsule" {
+                "Cylinder"
+            } else {
+                "Block"
+            };
+            let dims = if shape == "Cylinder" {
+                [
+                    ((lmax.y - lmin.y) * sy * u_scale).max(0.05),
+                    ((lmax.x - lmin.x) * sx * u_scale).max(0.05),
+                    ((lmax.z - lmin.z) * sz * u_scale).max(0.05),
+                ]
+            } else {
+                [
+                    ((lmax.x - lmin.x) * sx * u_scale).max(0.05),
+                    ((lmax.y - lmin.y) * sy * u_scale).max(0.05),
+                    ((lmax.z - lmin.z) * sz * u_scale).max(0.05),
+                ]
+            };
+            colliders_luau.push_str(&format!(
+                "\t{{ n = {}, sh = {}, p = {{{:.3}, {:.3}, {:.3}}}, q = {{{:.5}, {:.5}, {:.5}, {:.5}}}, s = {{{:.3}, {:.3}, {:.3}}} }},\n",
+                luau_str(&o.id), luau_str(shape),
+                rel[0], rel[1], rel[2],
+                q[0], q[1], q[2], q[3],
+                dims[0], dims[1], dims[2],
+            ));
+        }
+    }
+
+    // Collect scene sockets -> exported as named Roblox Attachments on PrimaryPart (WeaponBase/WeaponTip/HandleGrip/PromptAnchor)
+    let mut sockets_luau = String::new();
+    for sk in &engine.state.sockets {
+        let wp = engine.resolve_anchor_world_pos_at(&sk.id, 0.0).unwrap_or(Vec3::from_arr(sk.pos));
+        let rel = [
+            -wp.x * u_scale - vis_center[0],
+             wp.y * u_scale - vis_center[1],
+            -wp.z * u_scale - vis_center[2],
+        ];
+        sockets_luau.push_str(&format!(
+            "\t{{ n = {}, p = {{{:.3}, {:.3}, {:.3}}}, r = {{{:.2}, {:.2}, {:.2}}} }},\n",
+            luau_str(&sk.id), rel[0], rel[1], rel[2], sk.rot[0], sk.rot[1], sk.rot[2],
+        ));
+    }
+    let collision_fidelity_str = pbr.collision_fidelity.as_deref().and_then(|cf| {
+        match cf.trim().to_lowercase().as_str() {
+            "box" => Some("Box"),
+            "hull" => Some("Hull"),
+            "default" => Some("Default"),
+            "precise" | "preciseconvexdecomposition" => Some("PreciseConvexDecomposition"),
+            _ => None,
+        }
+    }).unwrap_or("");
+
     let header = if polaris_module {
-        "--!strict\n-- MeshForge AAA Roblox FBX/MeshPart + SurfaceAppearance PBR Polaris Module\nlocal AssetBuilder = {}\n\nlocal function _applyPbr(part: MeshPart, col: string, nrm: string, rgh: string, met: string)\n\tif col == \"\" and nrm == \"\" and rgh == \"\" and met == \"\" then return end\n\tlocal sa = part:FindFirstChildOfClass(\"SurfaceAppearance\") or Instance.new(\"SurfaceAppearance\")\n\tsa.Name = \"MeshForgePBR\"\n\tsa.AlphaMode = "
+        "--!strict\n-- MeshForge AAA Roblox FBX/MeshPart + SurfaceAppearance PBR Polaris Module\nlocal AssetBuilder = {}\n\nlocal function _applyPbr(part: MeshPart, col: string, nrm: string, rgh: string, met: string, emMask: string?, emStr: number?)\n\tif col == \"\" and nrm == \"\" and rgh == \"\" and met == \"\" and (not emMask or emMask == \"\") then return end\n\tlocal sa = part:FindFirstChildOfClass(\"SurfaceAppearance\") or Instance.new(\"SurfaceAppearance\")\n\tsa.Name = \"MeshForgePBR\"\n\tsa.AlphaMode = "
             .to_string()
             + alpha_enum
-            + "\n\tif col ~= \"\" then sa.ColorMap = col end\n\tif nrm ~= \"\" then sa.NormalMap = nrm end\n\tif rgh ~= \"\" then sa.RoughnessMap = rgh end\n\tif met ~= \"\" then sa.MetalnessMap = met end\n\tsa.Parent = part\nend\n\nfunction AssetBuilder.ApplyPBR(target: Instance, overrides: { ColorMap: string?, NormalMap: string?, RoughnessMap: string?, MetalnessMap: string? }?): number\n\tlocal c = (overrides and overrides.ColorMap) or "
+            + "\n\tif sa.AlphaMode == Enum.AlphaMode.Transparency then part.DoubleSided = true end\n\tif col ~= \"\" then sa.ColorMap = col end\n\tif nrm ~= \"\" then sa.NormalMap = nrm end\n\tif rgh ~= \"\" then sa.RoughnessMap = rgh end\n\tif met ~= \"\" then sa.MetalnessMap = met end\n\tif emMask and emMask ~= \"\" then\n\t\tpcall(function() (sa :: any).EmissiveMaskContent = Content.fromUri(emMask) end)\n\t\tpcall(function() (sa :: any).EmissiveStrength = emStr or 1.0 end)\n\tend\n\tsa.Parent = part\nend\n\nfunction AssetBuilder.ApplyPBR(target: Instance, overrides: { ColorMap: string?, NormalMap: string?, RoughnessMap: string?, MetalnessMap: string?, EmissiveMask: string?, EmissiveStrength: number? }?): number\n\tlocal c = (overrides and overrides.ColorMap) or "
             + &luau_str(&pbr.color_map)
             + "\n\tlocal n = (overrides and overrides.NormalMap) or "
             + &luau_str(&pbr.normal_map)
@@ -93,7 +224,10 @@ pub fn build_roblox_meshpart_luau(
             + &luau_str(&pbr.roughness_map)
             + "\n\tlocal m = (overrides and overrides.MetalnessMap) or "
             + &luau_str(&pbr.metalness_map)
-            + "\n\tlocal count = 0\n\tif target:IsA(\"MeshPart\") then _applyPbr(target, c, n, r, m); return 1 end\n\tfor _, d in ipairs(target:GetDescendants()) do\n\t\tif d:IsA(\"MeshPart\") then _applyPbr(d, c, n, r, m); count += 1 end\n\tend\n\treturn count\nend\n\nfunction AssetBuilder.Spawn(parent: Instance?): Model\n"
+            + "\n\tlocal em = (overrides and overrides.EmissiveMask) or "
+            + &luau_str(&pbr.emissive_mask)
+            + &format!("\n\tlocal es = (overrides and overrides.EmissiveStrength) or {:.3}", pbr.emissive_strength)
+            + "\n\tlocal count = 0\n\tif target:IsA(\"MeshPart\") then _applyPbr(target, c, n, r, m, em, es); return 1 end\n\tfor _, d in ipairs(target:GetDescendants()) do\n\t\tif d:IsA(\"MeshPart\") then _applyPbr(d, c, n, r, m, em, es); count += 1 end\n\tend\n\treturn count\nend\n\nfunction AssetBuilder.Spawn(parent: Instance?): Model\n"
     } else {
         "-- MeshForge AAA Roblox 3D Model Assembler (Persistent FBX/MeshPart + SurfaceAppearance PBR)\n".to_string()
     };
@@ -113,10 +247,14 @@ local COLOR_MAP = {col_q}
 local NORMAL_MAP = {nrm_q}
 local ROUGHNESS_MAP = {rgh_q}
 local METALNESS_MAP = {met_q}
+local EMISSIVE_MASK = {em_q}
+local EMISSIVE_STRENGTH = {em_str:.3}
 local TARGET_NAME = {tgt_q}
 local ATTACH_PART = {att_q}
 local SPAWN_POS = Vector3.new({px:.2}, {py:.2}, {pz:.2})
 local SCALE = {sc:.3}
+local TARGET_HEIGHT_STUDS = {target_h:.3}
+local EXPECTED_HEIGHT_STUDS = {expected_h:.3}
 
 -- Optional fallback lookup in Polaris Shared/AssetIds.luau when IDs are managed centrally
 do
@@ -130,12 +268,18 @@ do
             if NORMAL_MAP == "" and type(tbl[MODEL_NAME .. "_Normal"]) == "string" then NORMAL_MAP = tbl[MODEL_NAME .. "_Normal"] end
             if ROUGHNESS_MAP == "" and type(tbl[MODEL_NAME .. "_Roughness"]) == "string" then ROUGHNESS_MAP = tbl[MODEL_NAME .. "_Roughness"] end
             if METALNESS_MAP == "" and type(tbl[MODEL_NAME .. "_Metalness"]) == "string" then METALNESS_MAP = tbl[MODEL_NAME .. "_Metalness"] end
+            if EMISSIVE_MASK == "" and type(tbl[MODEL_NAME .. "_Emissive"]) == "string" then EMISSIVE_MASK = tbl[MODEL_NAME .. "_Emissive"] end
         end
     end
 end
 
-local MATERIAL_PBR: {{ [string]: {{ Material: string, ColorMap: string, NormalMap: string, RoughnessMap: string, MetalnessMap: string, AlphaMode: Enum.AlphaMode }} }} = {{
+local MATERIAL_PBR: {{ [string]: {{ Material: string, ColorMap: string, NormalMap: string, RoughnessMap: string, MetalnessMap: string, EmissiveMask: string, EmissiveStrength: number, EmissiveColor: Color3, AlphaMode: Enum.AlphaMode, DoubleSided: boolean, RobloxMaterial: string }} }} = {{
 {mat_pbr_entries}}}
+local COLLIDERS: {{ {{ n: string, sh: string, p: {{ number }}, q: {{ number }}, s: {{ number }} }} }} = {{
+{colliders_luau}}}
+local SOCKETS: {{ {{ n: string, p: {{ number }}, r: {{ number }} }} }} = {{
+{sockets_luau}}}
+local COLLISION_FIDELITY = {cf_q}
 local GROUND_SEAT = {ground_seat}
 
 local function extractNumericId(raw: string): number?
@@ -158,8 +302,25 @@ local function applySurfaceAppearance(part: MeshPart)
     local nrm = if entry and entry.NormalMap ~= "" then entry.NormalMap else NORMAL_MAP
     local rgh = if entry and entry.RoughnessMap ~= "" then entry.RoughnessMap else ROUGHNESS_MAP
     local met = if entry and entry.MetalnessMap ~= "" then entry.MetalnessMap else METALNESS_MAP
+    local emMask = if entry and entry.EmissiveMask ~= "" then entry.EmissiveMask else EMISSIVE_MASK
+    local emStr = if entry then entry.EmissiveStrength else EMISSIVE_STRENGTH
     local amode = if entry then entry.AlphaMode else {alpha_enum}
-    if col == "" and nrm == "" and rgh == "" and met == "" then
+    if amode == Enum.AlphaMode.Transparency or (entry and entry.DoubleSided) then
+        part.DoubleSided = true
+    end
+    -- Explicit Neon material override (or emissive material with no uploaded PBR maps)
+    if entry and entry.RobloxMaterial == "Neon" and (emMask == "" or (col == "" and nrm == "" and rgh == "" and met == "")) then
+        local oldSa = part:FindFirstChildOfClass("SurfaceAppearance")
+        if oldSa then oldSa:Destroy() end
+        part.Material = Enum.Material.Neon
+        part.Color = entry.EmissiveColor
+        return
+    end
+    if col == "" and nrm == "" and rgh == "" and met == "" and emMask == "" then
+        if entry and emStr > 0 then
+            part.Material = Enum.Material.Neon
+            part.Color = entry.EmissiveColor
+        end
         return
     end
     local sa = part:FindFirstChildOfClass("SurfaceAppearance") or Instance.new("SurfaceAppearance")
@@ -169,6 +330,15 @@ local function applySurfaceAppearance(part: MeshPart)
     if nrm ~= "" then sa.NormalMap = nrm end
     if rgh ~= "" then sa.RoughnessMap = rgh end
     if met ~= "" then sa.MetalnessMap = met end
+    if emStr > 0 then
+        if emMask ~= "" then
+            pcall(function() (sa :: any).EmissiveMaskContent = Content.fromUri(emMask) end)
+        end
+        pcall(function() (sa :: any).EmissiveStrength = emStr end)
+        if entry then
+            pcall(function() (sa :: any).EmissiveTint = entry.EmissiveColor end)
+        end
+    end
     sa.Parent = part
 end
 
@@ -227,7 +397,9 @@ for _, d in ipairs(model:GetDescendants()) do
         d.Anchored = true
         d.CanCollide = false
         d.CastShadow = true
-        if SCALE ~= 1 then d.Size = d.Size * SCALE end
+        if COLLISION_FIDELITY ~= "" then
+            pcall(function() (d :: any).CollisionFidelity = (Enum.CollisionFidelity :: any)[COLLISION_FIDELITY] end)
+        end
         applySurfaceAppearance(d)
         table.insert(meshParts, d)
     end
@@ -243,9 +415,36 @@ if #meshParts > 0 then
     end
 end
 
+-- Calibrate real stud height (fixes 100x cm-vs-m FBX LoadAsset drift and enforces TARGET_HEIGHT_STUDS)
+if #meshParts > 0 then
+    local okInitBb, initBbCf, initBbSz = pcall(function() return model:GetBoundingBox() end)
+    local scaleFactor = SCALE
+    if okInitBb and initBbSz and initBbSz.Y > 1e-4 then
+        if TARGET_HEIGHT_STUDS > 0 then
+            scaleFactor = TARGET_HEIGHT_STUDS / initBbSz.Y
+        elseif EXPECTED_HEIGHT_STUDS > 0.05 then
+            local ratio = initBbSz.Y / EXPECTED_HEIGHT_STUDS
+            if ratio > 10.0 or ratio < 0.1 then
+                scaleFactor = (EXPECTED_HEIGHT_STUDS * SCALE) / initBbSz.Y
+            end
+        end
+    end
+    if math.abs(scaleFactor - 1.0) > 1e-4 then
+        local okScale = pcall(function() model:ScaleTo(model:GetScale() * scaleFactor) end)
+        if not okScale and okInitBb and initBbCf then
+            local piv = initBbCf.Position
+            for _, mp in ipairs(meshParts) do
+                mp.Size = mp.Size * scaleFactor
+                local off = mp.Position - piv
+                mp.CFrame = (mp.CFrame - mp.Position) + (piv + off * scaleFactor)
+            end
+        end
+    end
+end
+
 model.Parent = mountParent
+local host: BasePart? = nil
 if model.PrimaryPart then
-    local host: BasePart? = nil
     if TARGET_NAME ~= "" then
         local t = workspace:FindFirstChild(TARGET_NAME, true)
         if t and t:IsA("Model") and ATTACH_PART ~= "" then
@@ -276,6 +475,66 @@ if model.PrimaryPart then
         end
     end
 end
+
+-- Spawn invisible walkable colliders (Transparency=1, CanCollide=true) aligned to visual bounding box
+if #COLLIDERS > 0 then
+    local okVis, visCf, visSz = pcall(function() return model:GetBoundingBox() end)
+    local colOrigin = if okVis and visCf then visCf else CFrame.new(SPAWN_POS)
+    local colScale = if okVis and visSz and EXPECTED_HEIGHT_STUDS > 1e-4 and visSz.Y > 1e-4 then (visSz.Y / EXPECTED_HEIGHT_STUDS) else SCALE
+    local colFolder = model:FindFirstChild("Colliders") :: Folder?
+    if colFolder then colFolder:Destroy() end
+    local folder = Instance.new("Folder")
+    folder.Name = "Colliders"
+    folder.Parent = model
+    for _, c in ipairs(COLLIDERS) do
+        local cp: BasePart
+        if c.sh == "Wedge" then
+            cp = Instance.new("WedgePart")
+        else
+            local p = Instance.new("Part")
+            p.Shape = if c.sh == "Cylinder" then Enum.PartType.Cylinder else Enum.PartType.Block
+            cp = p
+        end
+        cp.Name = "Col_" .. c.n
+        cp.Size = Vector3.new(math.max(0.05, c.s[1] * colScale), math.max(0.05, c.s[2] * colScale), math.max(0.05, c.s[3] * colScale))
+        local loc = CFrame.new(c.p[1] * colScale, c.p[2] * colScale, c.p[3] * colScale, c.q[1], c.q[2], c.q[3], c.q[4])
+        if c.sh == "Cylinder" then
+            loc = loc * CFrame.Angles(0, 0, math.rad(90))
+        end
+        cp.CFrame = colOrigin * loc
+        cp.Transparency = 1
+        cp.CanCollide = true
+        cp.CanQuery = true
+        cp.CanTouch = true
+        cp.CastShadow = false
+        cp.Material = Enum.Material.SmoothPlastic
+        cp.Color = Color3.fromRGB(0, 255, 128)
+        cp.Anchored = (host == nil)
+        cp.Parent = folder
+        if model.PrimaryPart then
+            local cw = Instance.new("WeldConstraint")
+            cw.Part0 = model.PrimaryPart
+            cw.Part1 = cp
+            cw.Parent = cp
+        end
+    end
+end
+-- Spawn named Attachment sockets (WeaponBase, WeaponTip, HandleGrip, LightOrigin, PromptAnchor)
+if #SOCKETS > 0 and model.PrimaryPart then
+    local okVis, visCf, visSz = pcall(function() return model:GetBoundingBox() end)
+    local skOrigin = if okVis and visCf then visCf else model.PrimaryPart.CFrame
+    local skScale = if okVis and visSz and EXPECTED_HEIGHT_STUDS > 1e-4 and visSz.Y > 1e-4 then (visSz.Y / EXPECTED_HEIGHT_STUDS) else SCALE
+    for _, sk in ipairs(SOCKETS) do
+        local oldAtt = model.PrimaryPart:FindFirstChild(sk.n)
+        if oldAtt and oldAtt:IsA("Attachment") then oldAtt:Destroy() end
+        local att = Instance.new("Attachment")
+        att.Name = sk.n
+        local worldCF = skOrigin * CFrame.new(sk.p[1] * skScale, sk.p[2] * skScale, sk.p[3] * skScale)
+            * CFrame.Angles(math.rad(sk.r[1]), math.rad(sk.r[2]), math.rad(sk.r[3]))
+        att.CFrame = model.PrimaryPart.CFrame:ToObjectSpace(worldCF)
+        att.Parent = model.PrimaryPart
+    end
+end
 {footer}"#,
         header = header,
         mname = mname,
@@ -290,6 +549,8 @@ end
         nrm_q = luau_str(&pbr.normal_map),
         rgh_q = luau_str(&pbr.roughness_map),
         met_q = luau_str(&pbr.metalness_map),
+        em_q = luau_str(&pbr.emissive_mask),
+        em_str = pbr.emissive_strength,
         alpha_enum = alpha_enum,
         mat_pbr_entries = {
             let mut s = String::new();
@@ -298,24 +559,35 @@ end
                     "transparency" | "alpha" => "Enum.AlphaMode.Transparency",
                     _ => "Enum.AlphaMode.Overlay",
                 };
+                let ds = e.double_sided || am == "Enum.AlphaMode.Transparency";
                 s.push_str(&format!(
-                    "\t[{}] = {{ Material = {}, ColorMap = {}, NormalMap = {}, RoughnessMap = {}, MetalnessMap = {}, AlphaMode = {} }},\n",
+                    "\t[{}] = {{ Material = {}, ColorMap = {}, NormalMap = {}, RoughnessMap = {}, MetalnessMap = {}, EmissiveMask = {}, EmissiveStrength = {:.3}, EmissiveColor = Color3.fromRGB({}, {}, {}), AlphaMode = {}, DoubleSided = {}, RobloxMaterial = {} }},\n",
                     luau_str(&e.submesh_name),
                     luau_str(&e.material),
                     luau_str(&e.color_map),
                     luau_str(&e.normal_map),
                     luau_str(&e.roughness_map),
                     luau_str(&e.metalness_map),
+                    luau_str(&e.emissive_mask),
+                    e.emissive_strength,
+                    e.emissive_color[0], e.emissive_color[1], e.emissive_color[2],
                     am,
+                    if ds { "true" } else { "false" },
+                    luau_str(&e.roblox_material),
                 ));
             }
             s
         },
+        colliders_luau = colliders_luau,
+        sockets_luau = sockets_luau,
+        cf_q = luau_str(collision_fidelity_str),
         ground_seat = if pbr.ground_seat { "true" } else { "false" },
         tgt_q = luau_str(target_npc),
         att_q = luau_str(attach_part),
         px = spawn_pos[0], py = spawn_pos[1], pz = spawn_pos[2],
         sc = sc,
+        target_h = target_height_studs,
+        expected_h = expected_height_studs,
         mount_parent = if polaris_module { "parent or workspace" } else { "workspace" },
         footer = if polaris_module {
             "\treturn model\nend\n\nreturn AssetBuilder\n"

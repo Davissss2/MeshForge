@@ -72,13 +72,22 @@ fn eval_leaf(lx: f32, ly: f32, lf: &LeafSprite) -> (f32, f32, f32) {
 /// Generates a parametric RGBA alpha-cutout foliage/blossom cluster card texture (`albedo`, `normal`, `roughness`).
 pub(super) fn generate_leaf_card_maps(recipe: &TextureRecipe) -> TextureMaps {
     let sz = recipe.res.clamp(64, 1024) as usize;
-    let c1 = hex_to_rgb(&recipe.c1);
-    let c2 = hex_to_rgb(&recipe.c2);
+    let is_blossom = matches!(recipe.kind.as_str(), "blossom_cluster" | "sakura_cluster_alpha");
+    let is_pine = matches!(recipe.kind.as_str(), "pine_needles" | "pine_needles_alpha");
+    let mut c1 = hex_to_rgb(&recipe.c1);
+    let mut c2 = hex_to_rgb(&recipe.c2);
+    if is_blossom && recipe.c1 == "#c8ccd4" {
+        c1 = [255, 186, 210];
+        c2 = [255, 242, 246];
+    } else if is_pine && recipe.c1 == "#c8ccd4" {
+        c1 = [32, 86, 44];
+        c2 = [64, 128, 62];
+    }
     let mut stem_col = [74u8, 52u8, 36u8];
-    let mut leaves_cnt: usize = 13;
-    let mut aspect: f32 = 0.58;
-    let mut lobes: f32 = 1.0;
-    let mut serrate: f32 = 0.15;
+    let mut leaves_cnt: usize = if is_blossom { 22 } else if is_pine { 28 } else { 13 };
+    let mut aspect: f32 = if is_blossom { 0.96 } else if is_pine { 0.16 } else { 0.58 };
+    let mut lobes: f32 = if is_blossom { 5.0 } else { 1.0 };
+    let mut serrate: f32 = if is_pine { 0.0 } else { 0.15 };
 
     for tok in recipe.data.split(',').filter(|s| !s.trim().is_empty()) {
         if let Some((k, v)) = tok.split_once('=') {

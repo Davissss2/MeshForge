@@ -6,6 +6,7 @@ mod leaf_card;
 mod nebula;
 mod noise;
 mod patterns;
+mod patterns_stylized;
 mod pixel_png;
 
 pub use img_tex::generate_pbr_from_albedo_png;
@@ -234,7 +235,7 @@ impl TextureRecipe {
                         "filter" => r.nearest = v.trim().eq_ignore_ascii_case("nearest"),
                         "nearest" | "px" => r.nearest = v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"),
                         other => {
-                            if r.kind == "leaf_card" || r.kind == "foliage_card" {
+                            if matches!(r.kind.as_str(), "leaf_card" | "foliage_card" | "blossom_cluster" | "sakura_cluster_alpha" | "pine_needles" | "pine_needles_alpha") {
                                 if !r.data.is_empty() { r.data.push(','); }
                                 r.data.push_str(&format!("{}={}", other, v.trim()));
                             }
@@ -516,7 +517,7 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     if recipe.kind == "graph" {
         return normalize_roughness_r8(graph::generate_graph_maps(recipe));
     }
-    if recipe.kind == "leaf_card" || recipe.kind == "foliage_card" {
+    if matches!(recipe.kind.as_str(), "leaf_card" | "foliage_card" | "blossom_cluster" | "sakura_cluster_alpha" | "pine_needles" | "pine_needles_alpha") {
         return normalize_roughness_r8(leaf_card::generate_leaf_card_maps(recipe));
     }
     let size = recipe.res.clamp(16, 2048) as usize;

@@ -4,6 +4,7 @@ mod cmds_ai_anim;
 mod cmds_anim;
 mod cmds_anim_ops;
 mod cmds_craft;
+mod cmds_env_arch;
 mod cmds_forge;
 mod cmds_fx;
 mod cmds_fx_anime;
@@ -731,6 +732,22 @@ impl SceneEngine {
                         self.exec_one(s)?;
                     }
                 }
+                // Optional weapon preset attachment (`preset roblox_r6 weapon=katana|greatsword|spear`)
+                for tok in tokens.get(2..).unwrap_or(&[]) {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        if matches!(k.to_lowercase().as_str(), "weapon" | "wpn") {
+                            let is_studs = name.eq_ignore_ascii_case("roblox_r6_studs") || self.state.units == "studs";
+                            if let Some(wdsl) = crate::presets::build_r6_weapon_dsl(v, is_studs) {
+                                for sub in dsl_macro::expand_dsl(&wdsl) {
+                                    let s = sub.trim();
+                                    if !s.is_empty() && !s.starts_with('#') && !s.starts_with("//") {
+                                        self.exec_one(s)?;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Ok(())
             }
             "add" => {
@@ -963,6 +980,17 @@ impl SceneEngine {
             "foliage" | "tree_gen" => self.cmd_foliage(&tokens[1..]),
             "tree" | "branch_tree" => self.cmd_tree(&tokens[1..]),
             "foliage_cluster" | "leaf_cards" => self.cmd_foliage_cluster(&tokens[1..]),
+            "roof" => self.cmd_roof(&tokens[1..]),
+            "stairs_kit" => self.cmd_stairs_kit(&tokens[1..]),
+            "wall_kit" => self.cmd_wall_kit(&tokens[1..]),
+            "bridge" => self.cmd_bridge(&tokens[1..]),
+            "cliff" => self.cmd_cliff(&tokens[1..]),
+            "rock" => self.cmd_rock(&tokens[1..]),
+            "bush" | "grass_patch" | "grass" | "bamboo_cluster" | "bamboo" | "vines" | "vine" | "lilypad" | "lotus" => {
+                self.cmd_veg_extra(&cmd, &tokens[1..])
+            }
+            "vfx_slash_arc" => self.cmd_vfx_slash_arc(&tokens[1..]),
+            "vfx_afterimage" | "afterimage" => self.cmd_vfx_afterimage(&tokens[1..]),
             "cable" | "chain" | "rope" => self.cmd_cable(&tokens[1..]),
             "armor_shell" | "cloth_shell" => self.cmd_armor_shell(&tokens[1..]),
             "bake" | "bake_maps" => self.cmd_bake(&tokens[1..]),

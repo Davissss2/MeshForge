@@ -1131,7 +1131,7 @@ pub fn generate_pbr_1024_maps(
     let r_base = (mat.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
     let m_base = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
 
-    let (mut col, nrm, rough) = if let Some(ref rec) = mat.texture {
+    let (mut col, nrm, mut rough) = if let Some(ref rec) = mat.texture {
         let maps = generate_texture_maps_min_res(rec, sz);
         let (mw, mh) = (maps.width as usize, maps.height as usize);
         if mw == sz as usize && mh == sz as usize {
@@ -1160,9 +1160,15 @@ pub fn generate_pbr_1024_maps(
             (c_out, n_out, r_out)
         }
     } else {
-        let c0 = (cr * 255.0).round() as u8;
-        let c1 = (cg * 255.0).round() as u8;
-        let c2 = (cb * 255.0).round() as u8;
+        let [mut r_c, mut g_c, mut b_c] = [cr, cg, cb];
+        let luma = 0.2126 * r_c + 0.7152 * g_c + 0.0722 * b_c;
+        if mat.emissive_intensity > 0.01 && mat.emissive != "#000000" && luma < 0.15 {
+            let [er, eg, eb] = hex_to_rgb_f32(&mat.emissive);
+            r_c = er; g_c = eg; b_c = eb;
+        }
+        let c0 = (r_c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let c1 = (g_c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let c2 = (b_c.clamp(0.0, 1.0) * 255.0).round() as u8;
         let mut c_buf = vec![255u8; n * 4];
         let mut n_buf = vec![255u8; n * 4];
         let mut r_buf = vec![255u8; n * 4];
@@ -1174,6 +1180,51 @@ pub fn generate_pbr_1024_maps(
         (c_buf, n_buf, r_buf)
     };
 
+    // Bake procedural edge wear & cavity darkening directly into ColorMap & RoughnessMap for Studio PBR parity!
+    if mat.edge_color.is_some() || mat.cavity_color.is_some() {
+        let edge_rgb = mat.edge_color.as_deref().map(hex_to_rgb_f32);
+        let edge_amt = mat.edge_amount.clamp(0.0, 1.0);
+        let cav_rgb = mat.cavity_color.as_deref().map(hex_to_rgb_f32);
+        let cav_amt = mat.cavity_amount.clamp(0.0, 1.0);
+        let sz_u = sz as usize;
+        let mut luma = vec![0.0f32; n];
+        for i in 0..n {
+            luma[i] = (0.2126 * col[i * 4] as f32 + 0.7152 * col[i * 4 + 1] as f32 + 0.0722 * col[i * 4 + 2] as f32) / 255.0;
+        }
+        for y in 0..sz_u {
+            let ym = (y + sz_u - 1) % sz_u;
+            let yp = (y + 1) % sz_u;
+            for x in 0..sz_u {
+                let xm = (x + sz_u - 1) % sz_u;
+                let xp = (x + 1) % sz_u;
+                let i = y * sz_u + x;
+                let avg = (luma[ym * sz_u + x] + luma[yp * sz_u + x] + luma[y * sz_u + xm] + luma[y * sz_u + xp]) * 0.25;
+                let curv = (luma[i] - avg) * 6.0; // >0 convex ridge/edge, <0 concave groove/cavity
+                let p4 = i * 4;
+                if let Some(ec) = edge_rgb {
+                    let ew = (curv.max(0.0) * edge_amt * 1.4).clamp(0.0, 0.85);
+                    if ew > 0.01 {
+                        col[p4] = ((col[p4] as f32) * (1.0 - ew) + ec[0] * 255.0 * ew).round().clamp(0.0, 255.0) as u8;
+                        col[p4 + 1] = ((col[p4 + 1] as f32) * (1.0 - ew) + ec[1] * 255.0 * ew).round().clamp(0.0, 255.0) as u8;
+                        col[p4 + 2] = ((col[p4 + 2] as f32) * (1.0 - ew) + ec[2] * 255.0 * ew).round().clamp(0.0, 255.0) as u8;
+                        let r_new = ((rough[p4] as f32) * (1.0 - ew * 0.35)).round().clamp(12.0, 255.0) as u8;
+                        rough[p4] = r_new; rough[p4 + 1] = r_new; rough[p4 + 2] = r_new;
+                    }
+                }
+                if let Some(cc) = cav_rgb {
+                    let cw = ((-curv).max(0.0) * cav_amt * 1.5).clamp(0.0, 0.88);
+                    if cw > 0.01 {
+                        col[p4] = ((col[p4] as f32) * (1.0 - cw) + cc[0] * 255.0 * cw).round().clamp(0.0, 255.0) as u8;
+                        col[p4 + 1] = ((col[p4 + 1] as f32) * (1.0 - cw) + cc[1] * 255.0 * cw).round().clamp(0.0, 255.0) as u8;
+                        col[p4 + 2] = ((col[p4 + 2] as f32) * (1.0 - cw) + cc[2] * 255.0 * cw).round().clamp(0.0, 255.0) as u8;
+                        let r_new = ((rough[p4] as f32) + (255.0 - rough[p4] as f32) * cw * 0.45).round().clamp(0.0, 255.0) as u8;
+                        rough[p4] = r_new; rough[p4 + 1] = r_new; rough[p4 + 2] = r_new;
+                    }
+                }
+            }
+        }
+    }
+
     // Multiply baked AO into ColorMap when `--bake-ao` is active
     if let Some(ao) = ao_rgba {
         if ao.len() == col.len() {
@@ -1182,6 +1233,27 @@ pub fn generate_pbr_1024_maps(
                 col[i * 4] = (col[i * 4] as f32 * k).round().clamp(0.0, 255.0) as u8;
                 col[i * 4 + 1] = (col[i * 4 + 1] as f32 * k).round().clamp(0.0, 255.0) as u8;
                 col[i * 4 + 2] = (col[i * 4 + 2] as f32 * k).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    // Auto 12px UV seam-bleed dilation on opaque UV-painted textures with transparent gutters (prevents black mipmap seams)
+    if mat.blend == "opaque" && mat.opacity >= 0.99 {
+        let mut has_gutter = false;
+        let mut has_opaque = false;
+        let mut mask = vec![false; n];
+        for i in 0..n {
+            if col[i * 4 + 3] >= 16 {
+                mask[i] = true;
+                has_opaque = true;
+            } else {
+                has_gutter = true;
+            }
+        }
+        if has_gutter && has_opaque {
+            apply_uv_seam_bleed_rgba(&mut col, &mask, sz as usize, sz as usize, 12);
+            for px in col.chunks_exact_mut(4) {
+                px[3] = 255;
             }
         }
     }
@@ -1197,6 +1269,156 @@ pub fn generate_pbr_1024_maps(
         encode_png(sz, sz, &rough),
         encode_png(sz, sz, &metal),
     )
+}
+
+/// Generate a Roblox `SurfaceAppearance.EmissiveMaskContent` PNG for emissive materials (`ei > 0`).
+/// White/bright pixels drive glow via `ColorMap * EmissiveMask * EmissiveStrength`.
+pub fn generate_pbr_emissive_mask_png(mat: &MaterialDef, res: u32) -> Vec<u8> {
+    let sz = res.clamp(256, 2048);
+    let n = (sz * sz) as usize;
+    let mut buf = vec![0u8; n * 4];
+    if mat.emissive_intensity <= 0.01 || mat.emissive == "#000000" {
+        for px in buf.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        return encode_png(sz, sz, &buf);
+    }
+    if let (Some(ref mode), Some(ref rec)) = (&mat.em_mask, &mat.texture) {
+        let maps = generate_texture_maps_min_res(rec, sz);
+        let (mw, mh) = (maps.width as usize, maps.height as usize);
+        let thresh = mat.em_thresh.clamp(0.0, 1.0);
+        let mode_l = mode.to_lowercase();
+        for y in 0..(sz as usize) {
+            let sy = (y * mh) / sz as usize;
+            for x in 0..(sz as usize) {
+                let sx = (x * mw) / sz as usize;
+                let si = (sy * mw + sx) * 4;
+                let luma = (0.2126 * maps.albedo[si] as f32
+                    + 0.7152 * maps.albedo[si + 1] as f32
+                    + 0.0722 * maps.albedo[si + 2] as f32) / 255.0;
+                let m = match mode_l.as_str() {
+                    "low" | "dark" | "cavity" => ((thresh - luma) / thresh.max(0.05)).clamp(0.0, 1.0),
+                    "edge" => (1.0 - ((luma - thresh).abs() * 4.0)).clamp(0.0, 1.0),
+                    _ => ((luma - thresh) / (1.0 - thresh).max(0.05)).clamp(0.0, 1.0),
+                };
+                let v = (m * 255.0).round() as u8;
+                let di = (y * sz as usize + x) * 4;
+                buf[di] = v; buf[di + 1] = v; buf[di + 2] = v; buf[di + 3] = 255;
+            }
+        }
+    } else {
+        for px in buf.chunks_exact_mut(4) {
+            px[0] = 255; px[1] = 255; px[2] = 255; px[3] = 255;
+        }
+    }
+    encode_png(sz, sz, &buf)
+}
+
+/// Multi-pass UV island seam-bleed dilation (8-16px padding) to eliminate black mipmap seams in Roblox/Unity/Unreal.
+pub fn apply_uv_seam_bleed_rgba(rgba: &mut [u8], mask: &[bool], w: usize, h: usize, radius: usize) {
+    let rad = radius.clamp(1, 24);
+    if w < 2 || h < 2 || rgba.len() < w * h * 4 || mask.len() < w * h {
+        return;
+    }
+    let mut cur_mask = mask.to_vec();
+    let mut next_mask = cur_mask.clone();
+    let mut next_buf = rgba.to_vec();
+    for _ in 0..rad {
+        let mut changed = false;
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if cur_mask[idx] { continue; }
+                let (mut sr, mut sg, mut sb, mut sa, mut cnt) = (0u32, 0u32, 0u32, 0u32, 0u32);
+                for dy in -1isize..=1 {
+                    let ny = y as isize + dy;
+                    if ny < 0 || ny >= h as isize { continue; }
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 { continue; }
+                        let nx = x as isize + dx;
+                        if nx < 0 || nx >= w as isize { continue; }
+                        let ni = ny as usize * w + nx as usize;
+                        if cur_mask[ni] {
+                            let p = ni * 4;
+                            sr += rgba[p] as u32; sg += rgba[p + 1] as u32;
+                            sb += rgba[p + 2] as u32; sa += rgba[p + 3] as u32;
+                            cnt += 1;
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    let p = idx * 4;
+                    next_buf[p] = (sr / cnt) as u8;
+                    next_buf[p + 1] = (sg / cnt) as u8;
+                    next_buf[p + 2] = (sb / cnt) as u8;
+                    next_buf[p + 3] = (sa / cnt) as u8;
+                    next_mask[idx] = true;
+                    changed = true;
+                }
+            }
+        }
+        rgba.copy_from_slice(&next_buf);
+        cur_mask.copy_from_slice(&next_mask);
+        if !changed { break; }
+    }
+}
+
+/// Render a high-contrast UV wireframe + island-normal template (`uv_guide.png`) for 2D/AI UV-guided texture painting.
+pub fn render_uv_guide_png(mesh: &Mesh, res: u32) -> Vec<u8> {
+    let sz = res.clamp(256, 2048) as usize;
+    let mut rgba = vec![0u8; sz * sz * 4];
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = 16; px[1] = 18; px[2] = 24; px[3] = 255;
+    }
+    if mesh.uvs.len() != mesh.positions.len() || mesh.indices.len() < 3 {
+        return encode_png(sz as u32, sz as u32, &rgba);
+    }
+    fn draw_line(rgba: &mut [u8], sz: usize, x0: f32, y0: f32, x1: f32, y1: f32, col: [u8; 3]) {
+        let steps = ((x1 - x0).abs().max((y1 - y0).abs()).ceil() as usize).max(1);
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let px = ((x0 + (x1 - x0) * t).round() as i32).clamp(0, sz as i32 - 1) as usize;
+            let py = ((y0 + (y1 - y0) * t).round() as i32).clamp(0, sz as i32 - 1) as usize;
+            let p = (py * sz + px) * 4;
+            rgba[p] = col[0]; rgba[p + 1] = col[1]; rgba[p + 2] = col[2]; rgba[p + 3] = 255;
+        }
+    }
+    for tri in mesh.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let u0 = mesh.uvs[i0]; let u1 = mesh.uvs[i1]; let u2 = mesh.uvs[i2];
+        let (ax, ay) = (u0[0].clamp(0.0, 1.0) * (sz - 1) as f32, (1.0 - u0[1].clamp(0.0, 1.0)) * (sz - 1) as f32);
+        let (bx, by) = (u1[0].clamp(0.0, 1.0) * (sz - 1) as f32, (1.0 - u1[1].clamp(0.0, 1.0)) * (sz - 1) as f32);
+        let (cx, cy) = (u2[0].clamp(0.0, 1.0) * (sz - 1) as f32, (1.0 - u2[1].clamp(0.0, 1.0)) * (sz - 1) as f32);
+        // Normal-tinted island interior fill
+        let n = mesh.normals.get(i0).copied().unwrap_or([0.0, 1.0, 0.0]);
+        let fill = [
+            ((n[0] * 0.5 + 0.5) * 140.0 + 30.0) as u8,
+            ((n[1] * 0.5 + 0.5) * 140.0 + 30.0) as u8,
+            ((n[2] * 0.5 + 0.5) * 140.0 + 30.0) as u8,
+        ];
+        let x0 = (ax.min(bx).min(cx).floor() as i32).clamp(0, sz as i32 - 1) as usize;
+        let x1 = (ax.max(bx).max(cx).ceil() as i32).clamp(0, sz as i32 - 1) as usize;
+        let y0 = (ay.min(by).min(cy).floor() as i32).clamp(0, sz as i32 - 1) as usize;
+        let y1 = (ay.max(by).max(cy).ceil() as i32).clamp(0, sz as i32 - 1) as usize;
+        let denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+        if denom.abs() > 1e-5 {
+            let inv_d = 1.0 / denom;
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    let w0 = ((by - cy) * (px as f32 - cx) + (cx - bx) * (py as f32 - cy)) * inv_d;
+                    let w1 = ((cy - ay) * (px as f32 - cx) + (ax - cx) * (py as f32 - cy)) * inv_d;
+                    if w0 >= 0.0 && w1 >= 0.0 && (1.0 - w0 - w1) >= 0.0 {
+                        let p = (py * sz + px) * 4;
+                        rgba[p] = fill[0]; rgba[p + 1] = fill[1]; rgba[p + 2] = fill[2]; rgba[p + 3] = 255;
+                    }
+                }
+            }
+        }
+        draw_line(&mut rgba, sz, ax, ay, bx, by, [235, 245, 255]);
+        draw_line(&mut rgba, sz, bx, by, cx, cy, [235, 245, 255]);
+        draw_line(&mut rgba, sz, cx, cy, ax, ay, [235, 245, 255]);
+    }
+    encode_png(sz as u32, sz as u32, &rgba)
 }
 
 /// Build a single angle-bounded UV chart using true Lévy et al. Least-Squares Conformal Maps (LSCM)

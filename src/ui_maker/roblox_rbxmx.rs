@@ -197,6 +197,21 @@ pub(super) fn build_roblox_ui_rbxmx_with_options(
         )
     };
 
+    let anim_xml = if opts.embed_animator {
+        format!(
+            "    <Item class=\"LocalScript\"><Properties>\
+         <string name=\"Name\">UIAnimator</string>\
+         <ProtectedString name=\"Source\"><![CDATA[{}]]></ProtectedString></Properties></Item>\n",
+            build_ui_animator_luau(spec).replace("]]>", "]]]]><![CDATA[>"),
+        )
+    } else {
+        String::new()
+    };
+    let root_vis_xml = if opts.initial_visible == Some(false) {
+        "<bool name=\"Visible\">false</bool>"
+    } else {
+        ""
+    };
     format!(
         "<roblox version=\"4\">\n  <Item class=\"ScreenGui\"><Properties>\
          <string name=\"Name\">{title}</string><bool name=\"ResetOnSpawn\">false</bool><bool name=\"IgnoreGuiInset\">false</bool><token name=\"ScreenInsets\">1</token><token name=\"ZIndexBehavior\">1</token></Properties>\n\
@@ -207,21 +222,19 @@ pub(super) fn build_roblox_ui_rbxmx_with_options(
          <UDim2 name=\"Size\">{root_sz}</UDim2>\
          <Color3 name=\"BackgroundColor3\">{bg}</Color3>\
          <float name=\"BackgroundTransparency\">{rt}</float>\
-         <bool name=\"Active\">false</bool>\
+         <bool name=\"Active\">false</bool>{root_vis}\
          <int name=\"BorderSizePixel\">0</int></Properties>\n\
 {constraints}{children}    </Item>\n\
-    <Item class=\"LocalScript\"><Properties>\
-         <string name=\"Name\">UIAnimator</string>\
-         <ProtectedString name=\"Source\"><![CDATA[{anim}]]></ProtectedString></Properties></Item>\n\
-  </Item>\n</roblox>\n",
+{anim_xml}  </Item>\n</roblox>\n",
         title = xml_esc(&spec.title),
         backdrop = backdrop_xml,
         root_cls = root_cls,
         root_sz = root_sz,
         bg = rbx_xml_c3(&spec.theme.outer_bg, "#4a2515"),
         rt = root_trans,
+        root_vis = root_vis_xml,
         constraints = modal_constraints,
         children = children,
-        anim = build_ui_animator_luau(spec).replace("]]>", "]]]]><![CDATA[>"),
+        anim_xml = anim_xml,
     )
 }

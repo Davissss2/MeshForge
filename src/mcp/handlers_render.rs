@@ -95,8 +95,54 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             let alpha = args.get("alpha").and_then(|v| v.as_bool()).unwrap_or(false);
             let inline_img = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
             let mblur = args.get("motion_blur").and_then(|v| v.as_bool()).unwrap_or(false);
+            let show_r6_ref = args.get("show_r6_ref").and_then(|v| v.as_bool()).unwrap_or(false)
+                || args.get("scale_ref").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("r6")).unwrap_or(false);
             let pt = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(quality == "ultra" || alpha);
             let spp = (args.get("samples").and_then(|v| v.as_u64()).unwrap_or(def_spp) as u32).clamp(8, 512);
+            let mut r6_overlay_engine: Option<SceneEngine> = if show_r6_ref && live_addr.is_none() {
+                let mut snap = engine.snapshot_for_read();
+                let mut max_x = 0.0f32;
+                let mut min_y = 0.0f32;
+                let mut sum_z = 0.0f32;
+                let mut cnt = 0usize;
+                for o in &snap.state.objects {
+                    if !o.visible || o.id.starts_with('_') { continue; }
+                    let (bmn, bmx) = snap.world_bounds(o);
+                    if cnt == 0 {
+                        max_x = bmx.x;
+                        min_y = bmn.y;
+                    } else {
+                        max_x = max_x.max(bmx.x);
+                        min_y = min_y.min(bmn.y);
+                    }
+                    sum_z += (bmn.z + bmx.z) * 0.5;
+                    cnt += 1;
+                }
+                let rx = if cnt > 0 { max_x + 0.65 } else { 0.85 };
+                let ry = if cnt > 0 { min_y.min(0.0) } else { 0.0 };
+                let rz = if cnt > 0 { sum_z / cnt as f32 } else { 0.0 };
+                // Exact 5-stud (1.8m) Roblox R6 silhouette (1 stud = 0.36m): Legs 0.72m, Torso 0.72m, Head 0.36m
+                let r6_dsl = format!(
+                    "mat r6_scale_ghost #60a5fa r=0.5 o=0.38 blend=alpha e=#38bdf8 ei=0.45\n\
+                     box r6_ref_lleg 0.35 0.72 0.35 @{:.3},{:.3},{:.3} m=r6_scale_ghost\n\
+                     box r6_ref_rleg 0.35 0.72 0.35 @{:.3},{:.3},{:.3} m=r6_scale_ghost\n\
+                     box r6_ref_torso 0.72 0.72 0.36 @{:.3},{:.3},{:.3} m=r6_scale_ghost\n\
+                     box r6_ref_larm 0.34 0.72 0.34 @{:.3},{:.3},{:.3} m=r6_scale_ghost\n\
+                     box r6_ref_rarm 0.34 0.72 0.34 @{:.3},{:.3},{:.3} m=r6_scale_ghost\n\
+                     rbox r6_ref_head 0.36,0.36,0.36,0.06,2 @{:.3},{:.3},{:.3} m=r6_scale_ghost",
+                    rx - 0.18, ry + 0.36, rz,
+                    rx + 0.18, ry + 0.36, rz,
+                    rx, ry + 1.08, rz,
+                    rx - 0.54, ry + 1.08, rz,
+                    rx + 0.54, ry + 1.08, rz,
+                    rx, ry + 1.62, rz
+                );
+                let _ = snap.exec(&r6_dsl);
+                Some(snap)
+            } else {
+                None
+            };
+            let render_engine: &SceneEngine = r6_overlay_engine.as_ref().unwrap_or(engine);
             let png = if let Some(addr) = live_addr {
                 let q_enc = url_encode(quality);
                 let ep = if sheet {
@@ -111,18 +157,19 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                     Err(e) => return tool_err(format!("LIVE render error: {}", e)),
                 }
             } else if qa_sheet {
-                render_qa_sheet_png(engine, w, h)
+                render_qa_sheet_png(render_engine, w, h)
             } else if let Some(mode) = aov_mode {
-                render_aov_png(engine, w, h, mode)
+                render_aov_png(render_engine, w, h, mode)
             } else if sheet {
-                render_sheet_png(engine, w)
+                render_sheet_png(render_engine, w)
             } else if pt {
-                pathtrace_png_full(engine, w, h, spp, min_tex, alpha)
+                pathtrace_png_full(render_engine, w, h, spp, min_tex, alpha)
             } else if mblur {
-                render_png_motion_blur(engine, w, h, min_tex, sh_res)
+                render_png_motion_blur(render_engine, w, h, min_tex, sh_res)
             } else {
-                render_png_ex(engine, w, h, min_tex, sh_res)
+                render_png_ex(render_engine, w, h, min_tex, sh_res)
             };
+            let _ = &mut r6_overlay_engine;
             match write_file_auto(path, &png) {
                 Ok(_) => {
                     let mut msg = format!(
@@ -178,6 +225,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             }
             let mode = FlipbookMode::parse(args.get("mode").and_then(|v| v.as_str()).unwrap_or("neutral_rgba"));
             let style = FlipbookStyle::parse(args.get("style").and_then(|v| v.as_str()).unwrap_or("default"));
+            let ink_outline = args.get("ink_outline").and_then(|v| v.as_bool()).unwrap_or(false);
             let maps = args.get("maps").and_then(|v| v.as_bool()).unwrap_or(false);
             if maps && live_addr.is_none() {
                 let stack = engine.state.vfx_stacks.get(name).cloned().unwrap_or_else(|| vfx_template_stack(name, name));
@@ -201,7 +249,16 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                 }
             } else {
                 let stack = engine.state.vfx_stacks.get(name).cloned().unwrap_or_else(|| vfx_template_stack(name, name));
-                render_vfx_flipbook_png_styled(&stack, cols, rows, cell, stack.duration, mode, style)
+                if ink_outline {
+                    let (w, h, mut rgba) = crate::vfx::render_vfx_flipbook_rgba_masked(
+                        &stack, cols, rows, cell, stack.duration, mode, style, crate::vfx::FlipbookMask::Radial,
+                    );
+                    let thick = (cell / 48).clamp(1, 3);
+                    crate::vfx::apply_flipbook_ink_outline(&mut rgba, w, h, cols, rows, thick);
+                    encode_png(w, h, &rgba)
+                } else {
+                    render_vfx_flipbook_png_styled(&stack, cols, rows, cell, stack.duration, mode, style)
+                }
             };
             match write_file_auto(path, &png) {
                 Ok(_) => tool_ok(format!("Exported seamless VFX flipbook {} ({}x{} @ {}px, {:?}, {:?}, {} bytes)", path, cols, rows, cell, mode, style, png.len())),
@@ -365,6 +422,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(256) as u32;
             let mblur = args.get("motion_blur").and_then(|v| v.as_bool()).unwrap_or(false);
             let include_markers = args.get("include_markers").and_then(|v| v.as_bool()).unwrap_or(true);
+            let include_phases = args.get("include_phases").and_then(|v| v.as_bool()).unwrap_or(false);
             let camera = args.get("camera").and_then(|v| v.as_str()).unwrap_or("current").to_string();
             let dual_view = args.get("dual_view").and_then(|v| v.as_bool()).unwrap_or(false);
             let bg = args.get("bg").and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -397,7 +455,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                     None
                 }
             });
-            let use_custom = used_local_poses || camera != "current" || dual_view || bg.is_some() || grid || !include_markers || ref_image.is_some() || custom_times.is_some();
+            let use_custom = used_local_poses || camera != "current" || dual_view || bg.is_some() || grid || !include_markers || include_phases || ref_image.is_some() || custom_times.is_some();
             let bytes = if let Some(addr) = live_addr.filter(|_| !use_custom) {
                 let q = format!("/api/anim/filmstrip.png?cols={}&rows={}&cell={}&motion_blur={}", cols, rows, cell, if mblur { 1 } else { 0 });
                 match http_call(addr, "GET", &q, "application/octet-stream", None) {
@@ -406,7 +464,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                 }
             } else {
                 render_filmstrip_png_ex(engine, &FilmstripOptions {
-                    cols, rows, cell, motion_blur: mblur, include_markers,
+                    cols, rows, cell, motion_blur: mblur, include_markers, include_phases,
                     camera: camera.clone(), dual_view, bg, grid, ref_image, times: custom_times, show_labels: true,
                     ..Default::default()
                 })

@@ -17,7 +17,7 @@ use super::types::{UiGridSpec, UiLayer};
 
 pub use super::roblox_runtime::build_roblox_studio_plugin_luau;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct RobloxUiExportOptions {
     pub layout_mode: Option<String>, // "hud" | "modal" | "prompt" | "surface_gui" | None
     pub patch_mode: bool,            // true -> restyle existing ScreenGui in-place without destroying paths
@@ -25,6 +25,23 @@ pub struct RobloxUiExportOptions {
     pub polaris_module: bool,        // true -> emit --!strict ModuleScript ready for `polaris push`
     pub surface_face: Option<String>,// SurfaceGui NormalId: Front|Back|Left|Right|Top|Bottom
     pub compact: bool,               // true -> compact single-row ProximityPrompt
+    pub embed_animator: bool,        // false -> omit embedded UIAnimator LocalScript (avoids keybind G clash)
+    pub initial_visible: Option<bool>, // Some(false) -> emit Visible = false on root/modal container
+}
+
+impl Default for RobloxUiExportOptions {
+    fn default() -> Self {
+        Self {
+            layout_mode: None,
+            patch_mode: false,
+            patch_target: None,
+            polaris_module: false,
+            surface_face: None,
+            compact: false,
+            embed_animator: true,
+            initial_visible: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -316,7 +333,7 @@ pub fn build_roblox_import_luau_ex(
         body.push_str("end\n");
     }
     for &ri in &roots {
-        emit_luau_node(&mut body, spec, &nodes, ri, "root", (0.0, 0.0, sw, sh), &rpath_rects, &merged_assets, "");
+        emit_luau_node(&mut body, spec, &nodes, ri, "root", "", (0.0, 0.0, sw, sh), &rpath_rects, &merged_assets, "", false, None);
     }
 
     // Tree-shaking: compute transitive helper usage
@@ -490,6 +507,7 @@ end
     if need_drop_shadow {
         helpers.push_str(
             r#"local function addDropShadow(name: string, parent: Instance, cx: number, cy: number, w: number, h: number, z: number, rScale: number, col: Color3)
+    if parent:IsA("ScrollingFrame") or parent:FindFirstChildOfClass("UIListLayout") or parent:FindFirstChildOfClass("UIGridLayout") then return end
     local sh = findOrNew("Frame", name, parent)
     sh.AnchorPoint = Vector2.new(0.5, 0.5); sh.Position = UDim2.fromScale(cx, cy + math.min(0.018, h * 0.06))
     sh.Size = UDim2.fromScale(w, h); sh.BackgroundColor3 = col; sh.BackgroundTransparency = 0.12
@@ -553,8 +571,13 @@ end
             r#"local function mkBtn(nm, p, cx, cy, w, h, z, txt, c1, c2, brd, shc, rad, st, rb, an, img, fg, fontPx, grot)
     addDropShadow(nm .. "_Shadow", p, cx, cy, w, h, z - 1, rad, shc)
     local b = makeEl("TextButton", nm, p, cx, cy, w, h, z, true)
-    b.BackgroundColor3 = Color3.fromRGB(255, 255, 255); b.AutoButtonColor = false; b.ClipsDescendants = true; b.Text = ""
-    addCorner(b, rad); addStroke(b, brd, st, Enum.ApplyStrokeMode.Border); addGrad(b, c1, c2, rb, grot); addInnerBevel(b, rad)
+    b.BackgroundTransparency = 1; b.AutoButtonColor = false; b.ClipsDescendants = true; b.Text = ""
+    addCorner(b, rad); addStroke(b, brd, st, Enum.ApplyStrokeMode.Border); addInnerBevel(b, rad)
+    local bg = Instance.new("Frame")
+    bg.Name = "BgFill"; bg.AnchorPoint = Vector2.new(0.5, 0.5); bg.Position = UDim2.fromScale(0.5, 0.5)
+    bg.Size = UDim2.fromScale(1, 1); bg.BackgroundColor3 = Color3.fromRGB(255, 255, 255); bg.BorderSizePixel = 0
+    bg.ZIndex = z; bg.Active = false; bg.Parent = b
+    addCorner(bg, rad); addGrad(bg, c1, c2, rb, grot)
     local txtCol = fg or Color3.fromRGB(255, 255, 255)
     local u = resolveImg(img)
     if u ~= "" then
@@ -704,9 +727,9 @@ end
 local root: GuiObject
 if {is_modal} then
     local backdrop = makeEl("Frame", "ModalBackdrop", gui, 0.5, 0.5, 1, 1, 0, true)
-    backdrop.BackgroundColor3 = Color3.fromRGB(14, 10, 8); backdrop.BackgroundTransparency = 0.45
+    backdrop.BackgroundColor3 = Color3.fromRGB(14, 10, 8); backdrop.BackgroundTransparency = 0.45{init_vis_backdrop}
     root = makeEl("Frame", "RootCanvas", gui, 0.5, 0.5, 0.82, 0.84, 1, false)
-    root.BackgroundColor3 = {root_bg}; root.BackgroundTransparency = {root_trans}
+    root.BackgroundColor3 = {root_bg}; root.BackgroundTransparency = {root_trans}{init_vis_root}
     local ar = root:FindFirstChildOfClass("UIAspectRatioConstraint") or Instance.new("UIAspectRatioConstraint", root)
     ar.AspectRatio = {aspect:.4}
     local sc = root:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", root)
@@ -714,7 +737,7 @@ if {is_modal} then
     addCorner(root, 0.03)
 else
     root = makeEl("Frame", "RootCanvas", gui, 0.5, 0.5, 1, 1, 1, false)
-    root.BackgroundTransparency = 1
+    root.BackgroundTransparency = 1{init_vis_root}
 end
 {asset_attrs}
 "#,
@@ -731,8 +754,10 @@ end
                 face = surface_face, w = sheet_w, h = sheet_h
             )
         } else {
-            "gui.IgnoreGuiInset = false\npcall(function() gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets end)".to_string()
+            "gui.IgnoreGuiInset = false\ngui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets".to_string()
         },
+        init_vis_backdrop = if opts.initial_visible == Some(false) { "; backdrop.Visible = false" } else { "" },
+        init_vis_root = if opts.initial_visible == Some(false) { "; root.Visible = false" } else { "" },
         patch_mode = if opts.patch_mode { "true" } else { "false" },
         tot = stats.total_nodes + spec.cards.len(),
         gui_name = luau_str(gui_name),
@@ -758,9 +783,14 @@ end
     out.push_str(&body);
 
     if !opts.polaris_module {
-        out.push_str("\nlocal animator = gui:FindFirstChild(\"UIAnimator\") or Instance.new(\"LocalScript\")\nanimator.Name = \"UIAnimator\"\nanimator.Source = [[\n");
-        out.push_str(&build_ui_animator_luau(spec));
-        out.push_str("]]\nanimator.Parent = gui\n\nif RunService:IsEdit() then\n    pcall(function() ChangeHistoryService:SetWaypoint(\"After MeshForge UI Transform\") end)\nend\nprint(\"[MeshForge Transformer] Built Scale-Only UI -> StarterGui.\" .. GUI_NAME)\n");
+        if opts.embed_animator {
+            out.push_str("\nlocal animator = gui:FindFirstChild(\"UIAnimator\") or Instance.new(\"LocalScript\")\nanimator.Name = \"UIAnimator\"\nanimator.Source = [[\n");
+            out.push_str(&build_ui_animator_luau(spec));
+            out.push_str("]]\nanimator.Parent = gui\n");
+        } else {
+            out.push_str("\nlocal oldAnimator = gui:FindFirstChild(\"UIAnimator\")\nif oldAnimator then oldAnimator:Destroy() end\n");
+        }
+        out.push_str("\nif RunService:IsEdit() then\n    pcall(function() ChangeHistoryService:SetWaypoint(\"After MeshForge UI Transform\") end)\nend\nprint(\"[MeshForge Transformer] Built Scale-Only UI -> StarterGui.\" .. GUI_NAME)\n");
     } else {
         out.push_str("\n\tif RunService:IsEdit() then\n\t\tpcall(function() ChangeHistoryService:SetWaypoint(\"After MeshForge UI Transform\") end)\n\tend\n\treturn gui\nend\n");
         out.push_str(&super::roblox_prod::emit_polaris_component_factory(spec));

@@ -222,6 +222,59 @@ pub fn render_vfx_flipbook_png_ex(
     render_vfx_flipbook_png_styled(stack, cols, rows, cell_res, duration, mode, FlipbookStyle::Default)
 }
 
+/// Cell-isolated cel-ink dark outline pass for anime/sakuga flipbooks (`ink_outline=true`).
+/// Adds crisp dark ink borders around bright flame/slash/smoke silhouettes without bleeding across cell edges.
+pub fn apply_flipbook_ink_outline(rgba: &mut [u8], w: u32, h: u32, cols: u32, rows: u32, thickness: u32) {
+    let cols = cols.max(1) as usize;
+    let rows = rows.max(1) as usize;
+    let cw = (w as usize) / cols;
+    let ch = (h as usize) / rows;
+    if cw < 4 || ch < 4 || rgba.len() < (w as usize) * (h as usize) * 4 {
+        return;
+    }
+    let rad = thickness.clamp(1, 4) as isize;
+    let snap = rgba.to_vec();
+    let ws = w as usize;
+    for r in 0..rows {
+        let y0 = r * ch;
+        let y1 = y0 + ch;
+        for c in 0..cols {
+            let x0 = c * cw;
+            let x1 = x0 + cw;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = (y * ws + x) * 4;
+                    let a = snap[p + 3];
+                    if a >= 140 { continue; }
+                    // Check if any opaque core pixel within `rad` inside the SAME cell
+                    let mut max_nb = 0u8;
+                    for dy in -rad..=rad {
+                        let ny = y as isize + dy;
+                        if ny < y0 as isize || ny >= y1 as isize { continue; }
+                        for dx in -rad..=rad {
+                            if dx * dx + dy * dy > rad * rad + 1 { continue; }
+                            let nx = x as isize + dx;
+                            if nx < x0 as isize || nx >= x1 as isize { continue; }
+                            let na = snap[(ny as usize * ws + nx as usize) * 4 + 3];
+                            if na > max_nb { max_nb = na; }
+                        }
+                    }
+                    if max_nb >= 165 {
+                        // Crisp cel-ink border (#07050c) with clean smooth alpha edge
+                        let ink_a = (((max_nb as f32 - 140.0) / 115.0).clamp(0.0, 1.0) * 245.0) as u8;
+                        if ink_a > a {
+                            rgba[p] = 8;
+                            rgba[p + 1] = 6;
+                            rgba[p + 2] = 14;
+                            rgba[p + 3] = ink_a;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn render_vfx_flipbook_png_styled(
     stack: &VfxStack,
     cols: u32,

@@ -1298,7 +1298,17 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                         let (ax, ay, aw, ah) = resolve_anchor(anc, off, layer.w, layer.h, 0, 0, cw as i32, ch as i32);
                         layer.x = ax; layer.y = ay; layer.w = aw; layer.h = ah;
                     }
-                    if let Some(existing) = spec.layers.iter_mut().find(|l| l.id == wid) {
+                    // Support dot-scoped repeated names (`Slot_1.Icon`, `Slot_2.Icon`) without colliding across scopes
+                    if layer.parent_id.is_none() && layer.roblox_path.is_none() {
+                        if let Some((scope, _)) = wid.rsplit_once('.') {
+                            if spec.layers.iter().any(|l| l.id == scope) {
+                                layer.parent_id = Some(scope.to_string());
+                            }
+                        }
+                    }
+                    if let Some(existing) = spec.layers.iter_mut().find(|l| {
+                        l.id == layer.id && l.parent_id == layer.parent_id && l.roblox_path == layer.roblox_path
+                    }) {
                         *existing = layer;
                     } else {
                         spec.layers.push(layer);

@@ -140,7 +140,7 @@ impl SceneEngine {
         Ok(())
     }
 
-    fn world_bounds(&self, obj: &SceneObject) -> (Vec3, Vec3) {
+    pub fn world_bounds(&self, obj: &SceneObject) -> (Vec3, Vec3) {
         let m = self.get_object_mesh(obj);
         let wm = self.world_matrix(&obj.id);
         if m.positions.is_empty() {

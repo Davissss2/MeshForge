@@ -47,14 +47,14 @@ pub(super) fn tools_list() -> &'static Value {
                     "type": "object",
                     "properties": {
                         "dsl": { "type": "string" },
+                        "file": { "type": "string", "description": "Optional .mforge file path (resolves recursive include directives)" },
                         "vars": { "type": "object", "description": "Optional param/let overrides (same as CLI --var k=v)" },
                         "atomic": { "type": "boolean" },
                         "dry_run": { "type": "boolean" },
                         "summary": { "type": "string", "description": "compact|delta|full|none" },
                         "critique": { "type": "boolean" },
                         "out": { "type": "array", "items": { "type": "string" }, "description": "Fused 1-turn export/render paths (.png/.glb/.obj/.stl)" }
-                    },
-                    "required": ["dsl"]
+                    }
                 }
             }),
             json!({
@@ -64,9 +64,9 @@ pub(super) fn tools_list() -> &'static Value {
                     "type": "object",
                     "properties": {
                         "dsl": { "type": "string" },
+                        "file": { "type": "string", "description": "Optional .mforge file path (resolves recursive include directives)" },
                         "vars": { "type": "object", "description": "Optional param/let overrides" }
-                    },
-                    "required": ["dsl"]
+                    }
                 }
             }),
             json!({
@@ -90,8 +90,15 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_preset",
-                "description": "Load 3D preset or 'list'.",
-                "inputSchema": { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] }
+                "description": "Load 3D preset or 'list' (opt weapon=katana|greatsword|spear for R6).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "weapon": { "type": "string" }
+                    },
+                    "required": ["name"]
+                }
             }),
             json!({
                 "name": "scene_export",
@@ -135,6 +142,8 @@ pub(super) fn tools_list() -> &'static Value {
                         "alpha": { "type": "boolean" },
                         "inline_image": { "type": "boolean" },
                         "motion_blur": { "type": "boolean" },
+                        "show_r6_ref": { "type": "boolean" },
+                        "scale_ref": { "type": "string" },
                         "quality": { "type": "string" }
                     },
                     "required": ["path"]
@@ -153,6 +162,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "cell": { "type": "integer" },
                         "mode": { "type": "string" },
                         "style": { "type": "string" },
+                        "ink_outline": { "type": "boolean" },
                         "maps": { "type": "boolean" },
                         "fluid": { "type": "boolean", "description": "2D Stable Fluids sim (name=fire|smoke|explosion|plasma)" },
                         "grid_res": { "type": "integer", "description": "Fluid grid 32..96 (default 64)" }
@@ -225,6 +235,9 @@ pub(super) fn tools_list() -> &'static Value {
                         "theme": { "type": "string" },
                         "patch_mode": { "type": "boolean" },
                         "patch_target": { "type": "string" },
+                        "embed_animator": { "type": "boolean" },
+                        "visible": { "type": "boolean" },
+                        "modals": { "type": "array" },
                         "polaris_module": { "type": "boolean" },
                         "polaris_root": { "type": "string" },
                         "out_luau": { "type": "string" },
@@ -386,11 +399,19 @@ pub(super) fn tools_list() -> &'static Value {
                         "target": { "type": "string" },
                         "attach": { "type": "string" },
                         "scale": { "type": "number" },
+                        "target_height_studs": { "type": "number" },
                         "mesh_id": { "type": "string" },
                         "color_map": { "type": "string" },
                         "normal_map": { "type": "string" },
                         "roughness_map": { "type": "string" },
                         "metalness_map": { "type": "string" },
+                        "emissive_mask": { "type": "string" },
+                        "emissive_strength": { "type": "number" },
+                        "emissive_mode": { "type": "string" },
+                        "export_colliders": { "type": "boolean" },
+                        "collision_fidelity": { "type": "string" },
+                        "lods": { "type": "integer" },
+                        "out_uv_guide": { "type": "string" },
                         "alpha_mode": { "type": "string" },
                         "pbr_prefix": { "type": "string" },
                         "upload_mesh": { "type": "boolean" },
@@ -415,6 +436,19 @@ pub(super) fn tools_list() -> &'static Value {
                         "env_path": { "type": "string" },
                         "creator_id": { "type": "string" },
                         "is_group": { "type": "boolean" }
+                    }
+                }
+            }),
+            json!({
+                "name": "roblox_scene_export",
+                "description": "Export deduplicated Roblox map layout (.luau) + lights, prompts & Terrain.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "out_luau": { "type": "string" },
+                        "include_terrain": { "type": "boolean" },
+                        "instances": { "type": "array" }
                     }
                 }
             }),
@@ -446,6 +480,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "cell": { "type": "integer" },
                         "motion_blur": { "type": "boolean" },
                         "include_markers": { "type": "boolean" },
+                        "include_phases": { "type": "boolean" },
                         "camera": { "type": "string" },
                         "dual_view": { "type": "boolean" },
                         "bg": { "type": "string" },
@@ -614,6 +649,18 @@ pub(super) fn tools_list() -> &'static Value {
         }
         tools.extend(crate::mcp_ui::ui_tool_schemas());
         tools.extend(crate::mcp_sfx::sfx_tool_schemas());
+        // Inject optional scene_id / ui_id isolation parameter across all stateful tools for parallel /swarm workflows
+        for tool in &mut tools {
+            let tname = tool.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if let Some(props) = tool.pointer_mut("/inputSchema/properties").and_then(|v| v.as_object_mut()) {
+                if tname.starts_with("scene_") || tname.starts_with("roblox_") || tname == "spatial_query" || tname == "sfx_sync" {
+                    props.entry("scene_id".to_string()).or_insert_with(|| json!({ "type": "string" }));
+                }
+                if tname.starts_with("ui_") || tname == "roblox_ui_export" || tname == "scene_ui_grid" {
+                    props.entry("ui_id".to_string()).or_insert_with(|| json!({ "type": "string" }));
+                }
+            }
+        }
         json!({ "tools": tools })
     })
 }

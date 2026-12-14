@@ -6,7 +6,9 @@ mod handlers_roblox;
 mod schemas;
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
+use std::sync::{Mutex, OnceLock};
 #[cfg(feature = "web-ui")]
 use std::io::Read;
 #[cfg(feature = "web-ui")]
@@ -102,11 +104,53 @@ fn prepend_mforge_vars(dsl: &str, vars: Option<&Value>) -> String {
     }
 }
 
+fn scene_pool() -> &'static Mutex<HashMap<String, SceneEngine>> {
+    static POOL: OnceLock<Mutex<HashMap<String, SceneEngine>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn load_dsl_from_args(args: &Value) -> Result<String, String> {
+    let inline = args.get("dsl").and_then(|v| v.as_str()).unwrap_or("");
+    let file_part = if let Some(fpath) = args.get("file").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        let p = std::path::Path::new(fpath);
+        let raw = std::fs::read_to_string(p)
+            .map_err(|e| format!("Failed reading scene file '{}': {}", fpath, e))?;
+        let expanded = crate::scene::include::resolve_includes(raw.trim_start_matches('\u{feff}'), p.parent(), false)?;
+        Some(expanded)
+    } else {
+        None
+    };
+    let combined = match file_part {
+        Some(f) if inline.trim().is_empty() => f,
+        Some(f) => format!("{}\n{}", f, inline),
+        None => {
+            if inline.contains("include") {
+                crate::scene::include::resolve_includes(inline, std::env::current_dir().ok().as_deref(), false)
+                    .unwrap_or_else(|_| inline.to_string())
+            } else {
+                inline.to_string()
+            }
+        }
+    };
+    Ok(prepend_mforge_vars(&combined, args.get("vars")))
+}
+
 pub(crate) fn http_post_helper(addr: &str, endpoint: &str, content_type: &str, body: Option<&[u8]>) -> Result<Vec<u8>, String> {
     http_call(addr, "POST", endpoint, content_type, body)
 }
 
 pub(super) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Value {
+    if let Some(sid) = args.get("scene_id").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty() && *s != "default") {
+        let Ok(mut pool) = scene_pool().lock() else {
+            return tool_err("scene_pool lock poisoned".into());
+        };
+        let sub_eng = pool.entry(sid.to_string()).or_insert_with(SceneEngine::empty);
+        return call_tool_inner(sub_eng, None, name, args);
+    }
+    call_tool_inner(engine, live_addr, name, args)
+}
+
+fn call_tool_inner(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Value {
     if let Some(ui_res) = crate::mcp_ui::try_call_ui_tool(name, args, live_addr, http_post_helper) {
         return ui_res;
     }
@@ -125,14 +169,18 @@ pub(super) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
             tool_ok(crate::scene::compact_spec_topic(topic).to_string())
         }
         "scene_lint" => {
-            let raw_dsl = args.get("dsl").and_then(|v| v.as_str()).unwrap_or("");
-            let full_dsl = prepend_mforge_vars(raw_dsl, args.get("vars"));
+            let full_dsl = match load_dsl_from_args(args) {
+                Ok(s) => s,
+                Err(e) => return tool_err(e),
+            };
             let rep = engine.lint_dsl_json(&full_dsl);
             tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
         }
         "scene_exec" => {
-            let raw_dsl = args.get("dsl").and_then(|v| v.as_str()).unwrap_or("");
-            let full_dsl = prepend_mforge_vars(raw_dsl, args.get("vars"));
+            let full_dsl = match load_dsl_from_args(args) {
+                Ok(s) => s,
+                Err(e) => return tool_err(e),
+            };
             let dsl = full_dsl.as_str();
             if let Some(addr) = live_addr {
                 match http_call(addr, "POST", "/api/exec?source=ai", "text/plain", Some(dsl.as_bytes())) {
@@ -255,8 +303,12 @@ pub(super) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
             if pname == "list" {
                 tool_ok(list_presets().into_iter().map(|(n, d)| format!("- {}: {}", n, d)).collect::<Vec<_>>().join("\n"))
             } else {
-                let cmd = format!("preset {}", pname);
-                call_tool(engine, live_addr, "scene_exec", &json!({ "dsl": cmd }))
+                let weapon = args.get("weapon").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+                let cmd = match weapon {
+                    Some(w) => format!("preset {} weapon={}", pname, w),
+                    None => format!("preset {}", pname),
+                };
+                call_tool_inner(engine, live_addr, "scene_exec", &json!({ "dsl": cmd }))
             }
         }
         "scene_texture" => {

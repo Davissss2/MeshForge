@@ -494,13 +494,25 @@ impl SceneEngine {
                         if v == "none" || v == "-" {
                             entry.top_color = None;
                             entry.top_amount = 0.0;
+                            entry.top_sat = 1.0;
                         } else {
-                            let (c_raw, amt) = match v.split_once(':') {
-                                Some((a, b)) => (a, b.parse::<f32>().unwrap_or(0.65).clamp(0.0, 1.0)),
-                                None => (v, 0.65),
-                            };
+                            let parts: Vec<&str> = v.split(':').collect();
+                            let c_raw = parts[0];
+                            let is_moss = c_raw.eq_ignore_ascii_case("moss");
+                            let def_amt = if is_moss { 0.80 } else { 0.65 };
+                            let amt = parts.get(1)
+                                .and_then(|s| s.parse::<f32>().ok())
+                                .unwrap_or(def_amt)
+                                .clamp(0.0, 1.5);
+                            if let Some(sat_s) = parts.get(2) {
+                                if let Ok(sat) = sat_s.parse::<f32>() {
+                                    entry.top_sat = sat.clamp(0.0, 2.5);
+                                }
+                            } else if is_moss && (entry.top_sat - 1.0).abs() < 1e-4 {
+                                entry.top_sat = 1.25;
+                            }
                             entry.top_color = Some(match c_raw.to_lowercase().as_str() {
-                                "moss" => "#3b6e32".into(),
+                                "moss" => "#245619".into(),
                                 "snow" => "#e8f2fc".into(),
                                 "dust" | "sand" => "#b89c74".into(),
                                 "rust" => "#7a3b22".into(),
@@ -509,6 +521,12 @@ impl SceneEngine {
                             });
                             entry.top_amount = amt;
                         }
+                    }
+                    "top_sat" | "top_saturation" | "moss_sat" => {
+                        entry.top_sat = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 2.5);
+                    }
+                    "top_str" | "top_strength" | "top_amt" | "moss_strength" | "moss_str" => {
+                        entry.top_amount = v.parse::<f32>().unwrap_or(0.80).clamp(0.0, 1.5);
                     }
                     "cavity" | "dirt" => {
                         if v == "none" || v == "-" {

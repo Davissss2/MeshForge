@@ -152,6 +152,7 @@ impl SceneEngine {
                 is_add: bool,
                 mn: Vec3,
                 mx: Vec3,
+                built_idx: Option<usize>,
             }
             let mut vfx_spheres: Vec<VfxSphere> = Vec::new();
             let mut char_min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
@@ -159,7 +160,7 @@ impl SceneEngine {
             let mut has_char = false;
             let mut frame_vfx_energy = 0.0f32;
 
-            for (o, m, wm) in &built {
+            for (bi, (o, m, wm)) in built.iter().enumerate() {
                 if o.is_ref || m.positions.is_empty() { continue; }
                 let mut mn = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
                 let mut mx = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
@@ -181,7 +182,7 @@ impl SceneEngine {
                         let c = (mn + mx) * 0.5;
                         let r = ((mx - mn).len() * 0.5).max(0.05);
                         frame_vfx_energy += r * opacity * em_int.max(0.5);
-                        vfx_spheres.push(VfxSphere { id: o.id.clone(), kind: o.kind.clone(), center: c, radius: r, em_int, opacity, is_add, mn, mx });
+                        vfx_spheres.push(VfxSphere { id: o.id.clone(), kind: o.kind.clone(), center: c, radius: r, em_int, opacity, is_add, mn, mx, built_idx: Some(bi) });
                     }
                 } else if o.rig_attach.is_some() || bound_ids.contains(o.id.as_str()) {
                     char_min = char_min.min(mn);
@@ -210,6 +211,7 @@ impl SceneEngine {
                     is_add: true,
                     mn: origin - ext,
                     mx: origin + ext,
+                    built_idx: None,
                 });
             }
 
@@ -241,52 +243,123 @@ impl SceneEngine {
                 }
             }
 
-            // Check camera / character silhouette occlusion
+            // Check camera / character silhouette occlusion using alpha-weighted 16x16 transmittance grid
+            // (eliminates false 100% AABB occlusion on flat ground rings y=0.05 and narrow frontal additive beams!)
             if has_char {
                 if let Some((cx0, cy0, cx1, cy1, cz)) = project_aabb_ndc(char_min, char_max, &vp) {
-                    let char_area = ((cx1 - cx0).max(0.01) * (cy1 - cy0).max(0.01)).max(1e-4);
+                    const G: usize = 16;
+                    let char_w = (cx1 - cx0).max(0.01);
+                    let char_h_ndc = (cy1 - cy0).max(0.01);
                     let char_h = (char_max.y - char_min.y).max(0.5);
-                    let mut occ_sum = 0.0f32;
+                    let mut trans = [1.0f32; G * G];
                     let mut occ_ids = Vec::new();
                     for vs in &vfx_spheres {
-                        if vs.opacity < 0.35 && !vs.is_add { continue; }
+                        if vs.opacity < 0.25 && !vs.is_add { continue; }
                         let dx = (vs.mx.x - vs.mn.x).max(0.01);
                         let dy = (vs.mx.y - vs.mn.y).max(0.01);
                         let dz = (vs.mx.z - vs.mn.z).max(0.01);
                         let horiz = dx.max(dz);
                         let kl = vs.kind.to_lowercase();
-                        // Flat ground rings / decals / cracks hugging the floor never occlude the character torso silhouette
-                        let is_ground_flat = dy < horiz * 0.25 && vs.mx.y <= char_min.y + char_h * 0.32;
-                        if is_ground_flat || matches!(kl.as_str(), "vfx_ground_crack" | "vfx_ground_veins" | "vfx_sigil") {
+                        // Exclude flat ground rings, shockwaves, runes & floor decals (e.g. y=0.05)
+                        let is_ground_flat = (dy < horiz * 0.30 && vs.mx.y <= char_min.y + char_h * 0.35)
+                            || (vs.center.y <= char_min.y + char_h * 0.20 && dy <= char_h * 0.28);
+                        if is_ground_flat
+                            || matches!(kl.as_str(), "vfx_ground_crack" | "vfx_ground_veins" | "vfx_sigil")
+                            || (matches!(kl.as_str(), "vfx_ring" | "vfx_shockwave" | "torus" | "ring" | "disc" | "plane" | "quad")
+                                && vs.mx.y <= char_min.y + char_h * 0.38)
+                        {
                             continue;
                         }
-                        // Hollow rings / thin ribbons / beams have sparse geometry inside their 3D AABB
-                        let shape_fill = match kl.as_str() {
-                            "vfx_ring" | "torus" | "ring" | "vfx_arc" | "vfx_slash" | "vfx_mesh_slash" => 0.18f32,
-                            "vfx_beam" | "vfx_trail" | "vfx_ribbon" | "ribbon_curve" | "vfx_lightning" | "vfx_tendril" | "vfx_impact_lines" | "emitter" => 0.24f32,
-                            _ => 1.0f32,
-                        };
-                        // Additive glowing VFX adds light rather than blocking pixels unless blindingly intense
-                        let blend_wt = if vs.is_add {
-                            if vs.em_int >= 3.5 && vs.opacity >= 0.7 { 0.55 } else { 0.25 }
+                        // Alpha-weighted blocking factor: additive light only partially washes out silhouette
+                        let alpha_block = if vs.is_add {
+                            (vs.opacity.min(1.0) * (vs.em_int / 8.0).clamp(0.08, 0.38)).clamp(0.0, 0.38)
                         } else {
-                            1.0
+                            vs.opacity.clamp(0.0, 1.0)
                         };
-                        if let Some((vx0, vy0, vx1, vy1, vz)) = project_aabb_ndc(vs.mn, vs.mx, &vp) {
-                            // Blocks character if in front of or engulfing character center
-                            if vz <= cz + vs.radius * 0.85 {
-                                let ox = (cx1.min(vx1) - cx0.max(vx0)).max(0.0);
-                                let oy = (cy1.min(vy1) - cy0.max(vy0)).max(0.0);
-                                let frac = (ox * oy) / char_area;
-                                let eff_occ = frac * vs.opacity.min(1.0) * shape_fill * blend_wt;
-                                if eff_occ > 0.12 {
-                                    occ_sum += eff_occ;
-                                    occ_ids.push(vs.id.clone());
+                        if alpha_block < 0.04 { continue; }
+
+                        let mut hit_cells = [false; G * G];
+                        let mut hit_count = 0usize;
+                        if let Some(bi) = vs.built_idx {
+                            let (_, m, wm) = &built[bi];
+                            let n_tris = m.indices.len() / 3;
+                            let step = (n_tris / 256).max(1);
+                            let proj_pt = |p: [f32; 3]| -> Option<(f32, f32, f32)> {
+                                let wp = wm.transform_point(Vec3::from_arr(p));
+                                let x = vp.m[0]*wp.x + vp.m[4]*wp.y + vp.m[8]*wp.z + vp.m[12];
+                                let y = vp.m[1]*wp.x + vp.m[5]*wp.y + vp.m[9]*wp.z + vp.m[13];
+                                let w = vp.m[3]*wp.x + vp.m[7]*wp.y + vp.m[11]*wp.z + vp.m[15];
+                                if w > 0.05 { Some((x / w, y / w, w)) } else { None }
+                            };
+                            for ti in (0..n_tris).step_by(step) {
+                                let i0 = m.indices[ti * 3] as usize;
+                                let i1 = m.indices[ti * 3 + 1] as usize;
+                                let i2 = m.indices[ti * 3 + 2] as usize;
+                                let (Some(a), Some(b), Some(c)) = (proj_pt(m.positions[i0]), proj_pt(m.positions[i1]), proj_pt(m.positions[i2])) else { continue; };
+                                let tri_z = (a.2 + b.2 + c.2) * (1.0 / 3.0);
+                                // Only triangles strictly in front of or wrapping the front half of the character occlude it
+                                if tri_z > cz + 0.30 { continue; }
+                                let gx0 = (((a.0.min(b.0).min(c.0) - cx0) / char_w) * G as f32).floor() as i32;
+                                let gx1 = (((a.0.max(b.0).max(c.0) - cx0) / char_w) * G as f32).ceil() as i32;
+                                let gy0 = (((a.1.min(b.1).min(c.1) - cy0) / char_h_ndc) * G as f32).floor() as i32;
+                                let gy1 = (((a.1.max(b.1).max(c.1) - cy0) / char_h_ndc) * G as f32).ceil() as i32;
+                                if gx1 < 0 || gx0 >= G as i32 || gy1 < 0 || gy0 >= G as i32 { continue; }
+                                let ux0 = gx0.clamp(0, G as i32 - 1) as usize;
+                                let ux1 = gx1.clamp(0, G as i32 - 1) as usize;
+                                let uy0 = gy0.clamp(0, G as i32 - 1) as usize;
+                                let uy1 = gy1.clamp(0, G as i32 - 1) as usize;
+                                let denom = (b.1 - c.1) * (a.0 - c.0) + (c.0 - b.0) * (a.1 - c.1);
+                                for py in uy0..=uy1 {
+                                    let ny = cy0 + ((py as f32 + 0.5) / G as f32) * char_h_ndc;
+                                    for px in ux0..=ux1 {
+                                        let idx = py * G + px;
+                                        if hit_cells[idx] { continue; }
+                                        let nx = cx0 + ((px as f32 + 0.5) / G as f32) * char_w;
+                                        let inside = if denom.abs() < 1e-6 {
+                                            true
+                                        } else {
+                                            let w0 = ((b.1 - c.1) * (nx - c.0) + (c.0 - b.0) * (ny - c.1)) / denom;
+                                            let w1 = ((c.1 - a.1) * (nx - c.0) + (a.0 - c.0) * (ny - c.1)) / denom;
+                                            w0 >= -0.05 && w1 >= -0.05 && (1.0 - w0 - w1) >= -0.05
+                                        };
+                                        if inside {
+                                            hit_cells[idx] = true;
+                                            hit_count += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        } else if let Some((vx0, vy0, vx1, vy1, vz)) = project_aabb_ndc(vs.mn, vs.mx, &vp) {
+                            // Emitters (sparse particles): fill cell grid weighted down by sparse particle density
+                            if vz <= cz + vs.radius * 0.75 {
+                                let ux0 = (((vx0 - cx0) / char_w) * G as f32).floor().clamp(0.0, (G - 1) as f32) as usize;
+                                let ux1 = (((vx1 - cx0) / char_w) * G as f32).ceil().clamp(0.0, (G - 1) as f32) as usize;
+                                let uy0 = (((vy0 - cy0) / char_h_ndc) * G as f32).floor().clamp(0.0, (G - 1) as f32) as usize;
+                                let uy1 = (((vy1 - cy0) / char_h_ndc) * G as f32).ceil().clamp(0.0, (G - 1) as f32) as usize;
+                                for py in uy0..=uy1 {
+                                    for px in ux0..=ux1 {
+                                        hit_cells[py * G + px] = true;
+                                        hit_count += 1;
+                                    }
                                 }
                             }
                         }
+
+                        let layer_block = if vs.built_idx.is_none() { alpha_block * 0.25 } else { alpha_block };
+                        if hit_count > 0 {
+                            for ci in 0..(G * G) {
+                                if hit_cells[ci] {
+                                    trans[ci] *= 1.0 - layer_block;
+                                }
+                            }
+                            let eff_occ = (hit_count as f32 / (G * G) as f32) * layer_block;
+                            if eff_occ > 0.10 {
+                                occ_ids.push(vs.id.clone());
+                            }
+                        }
                     }
-                    let pct = (occ_sum.min(1.0) * 100.0).round();
+                    let occ_mean: f32 = trans.iter().map(|&tr| 1.0 - tr).sum::<f32>() / (G * G) as f32;
+                    let pct = (occ_mean.clamp(0.0, 1.0) * 100.0).round();
                     if pct > max_occlusion_pct {
                         max_occlusion_pct = pct;
                         occlusion_t = t;

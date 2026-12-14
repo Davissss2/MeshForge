@@ -43,7 +43,7 @@ impl Default for PrepIconsOptions {
             out_dir: "icons_512".into(),
             target_size: 512,
             chroma_tol: 46.0,
-            margin_ratio: 0.06,
+            margin_ratio: 0.08,
             upload: false,
             creator_id: None,
             is_group: false,
@@ -177,7 +177,7 @@ pub fn clean_icon_chroma(rgba: &mut [u8], w: usize, h: usize, tol: f32) {
     }
 
     // 3. Exact color-line chroma decontamination + primary-channel spill suppression over resolution-scaled border band
-    let max_ring = ((w.max(h) / 48).clamp(6, 14)) as u8;
+    let max_ring = ((w.max(h) / 24).clamp(10, 28)) as u8;
     let mut bg_dist = vec![255u8; w * h];
     for i in 0..(w * h) {
         if is_bg[i] { bg_dist[i] = 0; }
@@ -282,24 +282,35 @@ pub fn clean_icon_chroma(rgba: &mut [u8], w: usize, h: usize, tol: f32) {
                 }
             }
 
-            // 4. Primary-channel chroma despill across full border band (eliminates green halo on bright cyan icons over #00FF00!)
+            // 4. Primary-channel chroma despill + smooth soft alpha across full border band
+            // (eliminates green halo on bright cyan/blue glowing icons over #00FF00!)
             if rgba[p + 3] > 0 {
                 let r = rgba[p] as f32;
                 let g = rgba[p + 1] as f32;
                 let b = rgba[p + 2] as f32;
-                let ring_w = if ring <= 3 {
+                let ring_w = if ring <= 6 {
                     1.0f32
                 } else {
-                    (1.0 - (ring.saturating_sub(3) as f32) / (max_ring.saturating_sub(2).max(1) as f32)).clamp(0.5, 1.0)
+                    (1.0 - (ring.saturating_sub(6) as f32) / (max_ring.saturating_sub(5).max(1) as f32)).clamp(0.55, 1.0)
                 };
                 if is_green_screen {
                     let lim = r.max(b);
                     if g > lim {
                         let excess = g - lim;
-                        let eff_w = if r < 95.0 && b > 40.0 { 1.0 } else { ring_w };
+                        let is_cool_glow = b > r + 15.0 || r < 110.0;
+                        let eff_w = if is_cool_glow { 1.0 } else { ring_w };
                         rgba[p + 1] = (g - excess * eff_w).round().clamp(0.0, 255.0) as u8;
-                        if ring <= 2 && excess > 28.0 && r < 85.0 && b < 200.0 {
-                            let keep = (1.0 - (excess / g.max(1.0)) * 1.15).clamp(0.0, 1.0);
+                        // Smooth soft-alpha attenuation on green-contaminated outer glow halo (no hard b<200 cliff!)
+                        if (ring <= 8 || is_semi) && excess > 10.0 && r < 125.0 {
+                            let spill_frac = (excess / g.max(1.0)).clamp(0.0, 1.0);
+                            let band_k = if ring <= 2 {
+                                1.25
+                            } else if ring <= 4 {
+                                0.95
+                            } else {
+                                0.65 * (1.0 - ((ring - 4) as f32 / 6.0).clamp(0.0, 0.75))
+                            };
+                            let keep = (1.0 - spill_frac * band_k).clamp(0.0, 1.0);
                             rgba[p + 3] = ((rgba[p + 3] as f32) * keep).round().clamp(0.0, 255.0) as u8;
                         }
                     }
@@ -321,6 +332,24 @@ pub fn clean_icon_chroma(rgba: &mut [u8], w: usize, h: usize, tol: f32) {
             }
         }
     }
+
+    // 5. Interior cyan/blue glow green-spill cleanup on green-screen sheets (pixels beyond max_ring)
+    if is_green_screen {
+        for idx in 0..(w * h) {
+            if bg_dist[idx] <= max_ring { continue; }
+            let p = idx * 4;
+            if rgba[p + 3] == 0 { continue; }
+            let r = rgba[p] as f32;
+            let g = rgba[p + 1] as f32;
+            let b = rgba[p + 2] as f32;
+            let lim = r.max(b);
+            // Target cool cyan/blue glow contaminated by #00FF00 spill while preserving pure warm/emerald interior art
+            if g > lim + 16.0 && b > r + 28.0 && r < 115.0 {
+                let excess = g - lim;
+                rgba[p + 1] = (g - excess * 0.85).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
 }
 
 /// Crop tight foreground bbox and resample centered into a square `target x target` 1:1 RGBA icon.
@@ -328,11 +357,17 @@ pub fn normalize_icon_square(rgba: &[u8], w: usize, h: usize, target: u32, margi
     let t = target.clamp(64, 1024) as usize;
     let mut out = vec![0u8; t * t * 4];
     let (mut mn_x, mut mn_y, mut mx_x, mut mx_y) = (w, h, 0usize, 0usize);
+    let (mut mass_x, mut mass_y, mut mass_w) = (0.0f64, 0.0f64, 0.0f64);
     for y in 0..h {
         for x in 0..w {
-            if rgba[(y * w + x) * 4 + 3] > 12 {
+            let a = rgba[(y * w + x) * 4 + 3];
+            if a > 12 {
                 mn_x = mn_x.min(x); mn_y = mn_y.min(y);
                 mx_x = mx_x.max(x); mx_y = mx_y.max(y);
+                let wt = a as f64 / 255.0;
+                mass_x += (x as f64 + 0.5) * wt;
+                mass_y += (y as f64 + 0.5) * wt;
+                mass_w += wt;
             }
         }
     }
@@ -344,8 +379,22 @@ pub fn normalize_icon_square(rgba: &[u8], w: usize, h: usize, target: u32, margi
     let scale = (avail / bw.max(bh)).max(1e-4);
     let dw = (bw * scale).round().max(1.0);
     let dh = (bh * scale).round().max(1.0);
-    let ox = (t as f32 - dw) * 0.5;
-    let oy = (t as f32 - dh) * 0.5;
+    // Optical centering: blend geometric bbox center (65%) with visual alpha-mass centroid (35%), clamped inside [pad, t-pad]
+    let bbox_cx = mn_x as f32 + bw * 0.5;
+    let bbox_cy = mn_y as f32 + bh * 0.5;
+    let (com_x, com_y) = if mass_w > 1e-6 {
+        ((mass_x / mass_w) as f32, (mass_y / mass_w) as f32)
+    } else {
+        (bbox_cx, bbox_cy)
+    };
+    let shift_x = (bbox_cx - com_x) * scale * 0.35;
+    let shift_y = (bbox_cy - com_y) * scale * 0.35;
+    let min_ox = pad;
+    let max_ox = (t as f32 - pad - dw).max(min_ox);
+    let min_oy = pad;
+    let max_oy = (t as f32 - pad - dh).max(min_oy);
+    let ox = ((t as f32 - dw) * 0.5 + shift_x).clamp(min_ox, max_ox);
+    let oy = ((t as f32 - dh) * 0.5 + shift_y).clamp(min_oy, max_oy);
 
     for y in 0..t {
         let fy = (y as f32 + 0.5 - oy) / scale + mn_y as f32 - 0.5;

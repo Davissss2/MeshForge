@@ -425,7 +425,7 @@ pub(super) fn shade_opaque_strip(
             albedo = [albedo[0] * vc_lin[0], albedo[1] * vc_lin[1], albedo[2] * vc_lin[2]];
             // Layered upward-facing normal mask (snow / moss / dust)
             if mat.top_amt > 0.005 {
-                let top_m = smoothstep(0.42, 0.86, n.y) * mat.top_amt;
+                let top_m = (smoothstep(0.38, 0.80, n.y) * mat.top_amt).clamp(0.0, 1.0);
                 if top_m > 0.005 {
                     albedo = [
                         lerp_f32(albedo[0], mat.top_lin[0], top_m),

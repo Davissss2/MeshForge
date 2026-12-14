@@ -52,6 +52,8 @@ pub struct MaterialDef {
     pub top_color: Option<String>, // layered up-facing surface tint (moss/snow/dust)
     #[serde(default)]
     pub top_amount: f32,
+    #[serde(default = "default_one")]
+    pub top_sat: f32, // saturation multiplier for top layer (default 1.0, configurable 0..2.5)
     #[serde(default)]
     pub cavity_color: Option<String>, // layered crevice/cavity tint
     #[serde(default)]
@@ -170,6 +172,7 @@ impl MaterialDef {
             triplanar: false,
             top_color: None,
             top_amount: 0.0,
+            top_sat: 1.0,
             cavity_color: None,
             cavity_amount: 0.0,
             edge_color: None,

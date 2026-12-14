@@ -7,10 +7,11 @@ mod templates;
 
 #[allow(unused_imports)]
 pub use flipbook::{
-    render_vfx_flipbook_maps, render_vfx_flipbook_maps_ex, render_vfx_flipbook_maps_masked,
-    render_vfx_flipbook_maps_styled, render_vfx_flipbook_png, render_vfx_flipbook_png_ex,
-    render_vfx_flipbook_png_masked, render_vfx_flipbook_png_styled, render_vfx_flipbook_rgba_ex,
-    render_vfx_flipbook_rgba_masked, FlipbookMask, FlipbookMode, FlipbookStyle,
+    apply_flipbook_ink_outline, render_vfx_flipbook_maps, render_vfx_flipbook_maps_ex,
+    render_vfx_flipbook_maps_masked, render_vfx_flipbook_maps_styled, render_vfx_flipbook_png,
+    render_vfx_flipbook_png_ex, render_vfx_flipbook_png_masked, render_vfx_flipbook_png_styled,
+    render_vfx_flipbook_rgba_ex, render_vfx_flipbook_rgba_masked, FlipbookMask, FlipbookMode,
+    FlipbookStyle,
 };
 #[allow(unused_imports)]
 pub use fluid::render_fluid_flipbook_maps;

@@ -1,6 +1,7 @@
 // MCP AI-First UI Tools: ui_spec, ui_exec, ui_audit, ui_diff & upgraded scene_ui_grid
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::sync::{Mutex, OnceLock};
 
@@ -11,9 +12,19 @@ use crate::ui_maker::{
     UI_COMPACT_SPEC,
 };
 
-pub(crate) fn session_ui_spec() -> &'static Mutex<Option<UiGridSpec>> {
-    static SPEC: OnceLock<Mutex<Option<UiGridSpec>>> = OnceLock::new();
-    SPEC.get_or_init(|| Mutex::new(None))
+pub(crate) fn session_ui_pool() -> &'static Mutex<HashMap<String, UiGridSpec>> {
+    static SPECS: OnceLock<Mutex<HashMap<String, UiGridSpec>>> = OnceLock::new();
+    SPECS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn ui_id_from_args(args: &Value) -> String {
+    args.get("ui_id")
+        .or_else(|| args.get("scene_id"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string()
 }
 
 fn tool_ok(text: String) -> Value {
@@ -31,8 +42,9 @@ pub(crate) fn resolve_ui_spec(args: &Value, default_tpl: &str) -> Result<UiGridS
         build_ui_from_dsl(dsl).0
     } else if let Some(tpl) = args.get("template").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         get_ui_template(tpl).ok_or_else(|| format!("Unknown UI template '{}'", tpl))?
-    } else if let Ok(g) = session_ui_spec().lock() {
-        g.clone().unwrap_or_else(|| get_ui_template(default_tpl).unwrap())
+    } else if let Ok(g) = session_ui_pool().lock() {
+        let uid = ui_id_from_args(args);
+        g.get(&uid).cloned().unwrap_or_else(|| get_ui_template(default_tpl).unwrap())
     } else {
         get_ui_template(default_tpl).unwrap()
     };
@@ -168,6 +180,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
                     "out_dir": { "type": "string" },
                     "target_size": { "type": "integer" },
                     "chroma_tol": { "type": "number" },
+                    "padding": { "type": "number" },
                     "upload": { "type": "boolean" },
                     "creator_id": { "type": "string" },
                     "is_group": { "type": "boolean" },
@@ -208,18 +221,19 @@ pub fn try_call_ui_tool(
                 format!("{}{}", crate::scene::include::format_uidsl_vars(&var_pairs), raw_dsl)
             };
             let dsl = full_dsl.as_str();
+            let uid = ui_id_from_args(args);
             let reset = args.get("reset").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut spec = if reset {
                 build_ui_from_dsl("").0
             } else {
-                session_ui_spec().lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| build_ui_from_dsl("").0)
+                session_ui_pool().lock().ok().and_then(|g| g.get(&uid).cloned()).unwrap_or_else(|| build_ui_from_dsl("").0)
             };
             let rep = exec_ui_dsl(&mut spec, dsl);
             if let Some(fmt) = args.get("format").and_then(|v| v.as_str()) {
                 spec.apply_format(fmt);
             }
-            if let Ok(mut g) = session_ui_spec().lock() {
-                *g = Some(spec.clone());
+            if let Ok(mut g) = session_ui_pool().lock() {
+                g.insert(uid, spec.clone());
             }
             // Push to live Studio server for instant SSE canvas & Roblox auto-sync
             if let Some(addr) = live_addr {
@@ -270,8 +284,8 @@ pub fn try_call_ui_tool(
                 let platform = safe_area.unwrap_or("all");
                 let applied = if do_fix {
                     let fixes = autofix_ui_spec(&mut spec, platform);
-                    if let Ok(mut g) = session_ui_spec().lock() {
-                        *g = Some(spec.clone());
+                    if let Ok(mut g) = session_ui_pool().lock() {
+                        g.insert(ui_id_from_args(args), spec.clone());
                     }
                     Some(fixes)
                 } else {
@@ -329,7 +343,7 @@ pub fn try_call_ui_tool(
             let inline = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
             match resolve_spec(args) {
                 Ok(spec) => {
-                    if let Ok(mut g) = session_ui_spec().lock() { *g = Some(spec.clone()); }
+                    if let Ok(mut g) = session_ui_pool().lock() { g.insert(ui_id_from_args(args), spec.clone()); }
                     if let Some(addr) = live_addr {
                         if let Ok(b) = serde_json::to_vec(&spec) {
                             let _ = http_post(addr, "/api/ui/render.png", "application/json", Some(&b));
@@ -356,7 +370,7 @@ pub fn try_call_ui_tool(
                 out_dir: args.get("out_dir").and_then(|v| v.as_str()).unwrap_or("icons_512").into(),
                 target_size: args.get("target_size").and_then(|v| v.as_u64()).unwrap_or(512) as u32,
                 chroma_tol: args.get("chroma_tol").and_then(|v| v.as_f64()).unwrap_or(46.0) as f32,
-                margin_ratio: 0.06,
+                margin_ratio: args.get("padding").or_else(|| args.get("margin_ratio")).and_then(|v| v.as_f64()).unwrap_or(0.08) as f32,
                 upload: args.get("upload").and_then(|v| v.as_bool()).unwrap_or(false),
                 creator_id: args.get("creator_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 is_group: args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false),

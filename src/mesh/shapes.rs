@@ -118,7 +118,7 @@ pub(super) fn make_spring(r: f32, tube: f32, turns: f32, height: f32) -> Mesh {
 
 // Smooth Bi-Cubic Catmull-Rom Multi-Section Loft (smooth around rings AND along Z + '!' crease support!)
 // Format: "z0:x0,y0;x1,y1!;...|z1:x0,y0;..." — every cross-section has matching ring vertex count
-pub(super) fn make_loft(spec: &str, subdiv_z: u32) -> Mesh {
+pub(super) fn make_loft(spec: &str, subdiv_z: u32, sharp_corners: bool) -> Mesh {
     let mut rings: Vec<Vec<Vec3>> = Vec::new();
     let mut creases: Vec<Vec<bool>> = Vec::new();
     for sec in spec.split('|').filter(|s| !s.trim().is_empty()) {
@@ -208,8 +208,16 @@ pub(super) fn make_loft(spec: &str, subdiv_z: u32) -> Mesh {
         return make_box(1.0, 1.0, 2.0, 2);
     }
 
-    // 1. Closed Catmull-Rom resampling AROUND each cross-section ring (eliminates faceted polygons!)
-    let ring_steps: usize = if raw_ring_len <= 14 && subdiv_z >= 3 { 3 } else if raw_ring_len <= 20 && subdiv_z >= 2 { 2 } else { 1 };
+    // 1. Closed Catmull-Rom resampling AROUND each cross-section ring (disabled when sharp_corners=1 for crisp architecture!)
+    let ring_steps: usize = if sharp_corners {
+        1
+    } else if raw_ring_len <= 14 && subdiv_z >= 3 {
+        3
+    } else if raw_ring_len <= 20 && subdiv_z >= 2 {
+        2
+    } else {
+        1
+    };
     let resampled_rings: Vec<Vec<Vec3>> = rings
         .iter()
         .enumerate()
@@ -298,7 +306,11 @@ pub(super) fn make_loft(spec: &str, subdiv_z: u32) -> Mesh {
         }
     }
 
-    m.compute_smooth_normals();
+    if sharp_corners {
+        m.compute_autosmooth_normals(42.0);
+    } else {
+        m.compute_smooth_normals();
+    }
     super::ensure_outward_winding(&mut m);
     super::smart_uv_unwrap(&mut m, 66.0, 0.008);
     m

@@ -4,7 +4,9 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::mcp_roblox::ensure_parent_dir;
+use crate::roblox_cloud::{upload_asset_bytes, RobloxCloudConfig};
 use crate::scene::SceneEngine;
+use crate::ui_maker::merge_and_write_asset_ids_luau;
 use crate::sfx::{
     audit_sfx_buffer, autofix_sfx_buffer, decode_wav, encode_wav, list_sfx_presets,
     parse_sfx_dsl_with_base, render_scene_sfx_timeline, render_sfx_spec, render_sfx_variations,
@@ -34,58 +36,61 @@ pub fn sfx_tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "sfx_spec",
-            "description": "Return compact Procedural SFX Micro-DSL spec & Layer-2 preset catalog (~280 tokens).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "include_presets": { "type": "boolean", "description": "Include full preset descriptions list (default false)" }
-                }
-            }
+            "description": "Compact SFX Micro-DSL spec & presets.",
+            "inputSchema": { "type": "object", "properties": { "include_presets": { "type": "boolean" } } }
         }),
         json!({
             "name": "sfx_exec",
-            "description": "Synthesize procedural SFX (.wav, 0-dep pure Rust DSP) from Micro-DSL or preset name with optional variations, autofix, numeric audio audit & spectrogram PNG.",
+            "description": "Synthesize procedural SFX (.wav) + opt variations, autofix, audit, spectrogram & Roblox upload.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "dsl": { "type": "string", "description": "SFX Micro-DSL script or preset name (e.g. 'slash dur=0.5')" },
-                    "out_path": { "type": "string", "description": "Output .wav path (e.g. 'out/slash.wav')" },
-                    "vars": { "type": "object", "description": "Optional param/let overrides (same as CLI --var k=v)" },
-                    "variations": { "type": "integer", "description": "Generate N deterministic variations (1..32, default 1)" },
-                    "jitter": { "type": "number", "description": "Variation pitch/filter jitter 0..0.35 (default 0.08)" },
-                    "seed": { "type": "integer", "description": "Optional RNG seed override" },
-                    "bits": { "type": "integer", "description": "PCM bit depth: 16 (default) or 24" },
-                    "autofix": { "type": "boolean", "description": "Auto-fix DC offset, excess silence, clipping & loudness (default false)" },
-                    "spectrogram_path": { "type": "string", "description": "Optional waveform + spectrogram PNG output path" }
+                    "dsl": { "type": "string" },
+                    "out_path": { "type": "string" },
+                    "vars": { "type": "object" },
+                    "variations": { "type": "integer" },
+                    "jitter": { "type": "number" },
+                    "seed": { "type": "integer" },
+                    "bits": { "type": "integer" },
+                    "autofix": { "type": "boolean" },
+                    "spectrogram_path": { "type": "string" },
+                    "sfx_upload": { "type": "boolean" },
+                    "asset_key": { "type": "string" },
+                    "out_assets": { "type": "string" },
+                    "polaris_root": { "type": "string" },
+                    "api_key": { "type": "string" },
+                    "env_path": { "type": "string" },
+                    "creator_id": { "type": "string" },
+                    "is_group": { "type": "boolean" }
                 },
                 "required": ["dsl", "out_path"]
             }
         }),
         json!({
             "name": "sfx_audit",
-            "description": "Numeric Audio QA (<5 ms): measure peak/RMS dBFS, clipping, DC offset, lead/tail silence, spectral centroid & sub/low/mid/high band energy on a .wav file or SFX DSL.",
+            "description": "Numeric audio QA (peak/RMS/clip/DC/silence/spectrum) on .wav or SFX DSL.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to existing .wav file to audit" },
-                    "dsl": { "type": "string", "description": "Alternative: SFX Micro-DSL or preset to synthesize & audit" },
+                    "path": { "type": "string" },
+                    "dsl": { "type": "string" },
                     "vars": { "type": "object" },
-                    "autofix": { "type": "boolean", "description": "Repair DC offset, silence & clipping" },
-                    "out_path": { "type": "string", "description": "Optional output .wav path when autofix=true" },
-                    "spectrogram_path": { "type": "string", "description": "Optional waveform + spectrogram PNG output path" }
+                    "autofix": { "type": "boolean" },
+                    "out_path": { "type": "string" },
+                    "spectrogram_path": { "type": "string" }
                 }
             }
         }),
         json!({
             "name": "sfx_sync",
-            "description": "Render all play_sfx / sfx:* events from the active (or named) 3D scene clip into individual .wav files + frame-exact stereo timeline_mix.wav + sfx_manifest.json.",
+            "description": "Render play_sfx timeline events -> .wavs + timeline_mix.wav + sfx_manifest.json.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "out_dir": { "type": "string", "description": "Output directory for individual .wavs, timeline_mix.wav, and sfx_manifest.json" },
-                    "clip": { "type": "string", "description": "Optional animation clip name (defaults to active clip)" },
-                    "sample_rate": { "type": "integer", "description": "Sample rate in Hz (default 48000)" },
-                    "spectrogram_path": { "type": "string", "description": "Optional spectrogram PNG of the full timeline mix" }
+                    "out_dir": { "type": "string" },
+                    "clip": { "type": "string" },
+                    "sample_rate": { "type": "integer" },
+                    "spectrogram_path": { "type": "string" }
                 },
                 "required": ["out_dir"]
             }
@@ -136,13 +141,29 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
             }
             let variations = args.get("variations").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 32) as usize;
             let jitter = args.get("jitter").and_then(|v| v.as_f64()).unwrap_or(0.08) as f32;
-            let do_autofix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(false);
+            let sfx_upload = args.get("sfx_upload").and_then(|v| v.as_bool()).unwrap_or(false);
+            let do_autofix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(sfx_upload);
             let bits = if args.get("bits").and_then(|v| v.as_u64()) == Some(24) {
                 WavBitDepth::Pcm24
             } else {
                 WavBitDepth::Pcm16
             };
             let spec_png = args.get("spectrogram_path").and_then(|v| v.as_str());
+            let cloud_cfg = if sfx_upload {
+                let api_key = args.get("api_key").and_then(|v| v.as_str());
+                let env_path = args.get("env_path").and_then(|v| v.as_str());
+                let creator_id = args.get("creator_id").and_then(|v| v.as_str());
+                let is_group = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
+                match RobloxCloudConfig::from_env_with_path(api_key, creator_id, is_group, env_path) {
+                    Ok(c) => Some(c),
+                    Err(e) => return Some(err(format!("sfx_upload config error: {}", e))),
+                }
+            } else {
+                None
+            };
+            let asset_key_base = args.get("asset_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&sp.name).to_string();
+            let mut uploaded_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            let mut upload_warnings: Vec<String> = Vec::new();
 
             let rendered = render_sfx_variations(&sp, variations, jitter);
             let mut outputs = Vec::new();
@@ -153,11 +174,32 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
                 if !rep.ok {
                     all_ok = false;
                 }
+                if sfx_upload && rep.duration_s < 0.6 {
+                    upload_warnings.push(format!("{} duration {:.2}s < 0.60s Roblox minimum recommendation", vspec.name, rep.duration_s));
+                }
                 let target = variation_path(out_path, idx, variations);
                 ensure_parent_dir(&target);
                 let bytes = encode_wav(&buf, bits);
                 if let Err(e) = fs::write(&target, &bytes) {
                     return Some(err(format!("Failed writing {}: {}", target, e)));
+                }
+                let mut uploaded_url: Option<String> = None;
+                let mut upload_cached = false;
+                if let Some(ref cfg) = cloud_cfg {
+                    let key = if variations <= 1 {
+                        asset_key_base.clone()
+                    } else {
+                        format!("{}_{:02}", asset_key_base, idx + 1)
+                    };
+                    let fname = Path::new(&target).file_name().and_then(|s| s.to_str()).unwrap_or("sfx.wav");
+                    match upload_asset_bytes(cfg, &key, "Audio", fname, "audio/wav", &bytes) {
+                        Ok(up) => {
+                            uploaded_map.insert(key, up.rbx_url.clone());
+                            uploaded_url = Some(up.rbx_url);
+                            upload_cached = up.cached;
+                        }
+                        Err(e) => return Some(err(format!("sfx_upload failed for {}: {}", target, e))),
+                    }
                 }
                 if idx == 0 {
                     if let Some(spng) = spec_png {
@@ -173,14 +215,40 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
                     "bytes": bytes.len(),
                     "seed": vspec.seed,
                     "autofix_actions": actions,
-                    "audit": rep
+                    "audit": rep,
+                    "rbx_url": uploaded_url,
+                    "upload_cached": upload_cached
                 }));
             }
+            let mut assets_luau: Option<String> = None;
+            if !uploaded_map.is_empty() {
+                let target_luau = args
+                    .get("out_assets")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        args.get("polaris_root")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(|r| Path::new(r).join("src").join("shared").join("AssetIds.luau").display().to_string())
+                    });
+                if let Some(luau_p) = target_luau {
+                    if let Err(e) = merge_and_write_asset_ids_luau(Path::new(&luau_p), &uploaded_map) {
+                        return Some(err(format!("Failed updating {}: {}", luau_p, e)));
+                    }
+                    assets_luau = Some(luau_p);
+                }
+            }
+            let mut all_warnings = parsed.warnings;
+            all_warnings.extend(upload_warnings);
             Some(ok(serde_json::to_string_pretty(&json!({
                 "ok": all_ok,
                 "name": sp.name,
-                "warnings": parsed.warnings,
+                "warnings": all_warnings,
                 "spectrogram": spec_png,
+                "assets_luau": assets_luau,
+                "uploaded_assets": uploaded_map,
                 "outputs": outputs
             }))
             .unwrap_or_default()))

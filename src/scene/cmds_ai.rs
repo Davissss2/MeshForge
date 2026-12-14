@@ -482,15 +482,91 @@ impl SceneEngine {
         Ok(())
     }
 
-    // `mirror_obj <srcId> <dstId> [x|y|z]`
+    // `mirror_obj <srcId> <dstId> [x|y|z] [weld_seam=1]`
     pub(super) fn cmd_mirror_obj(&mut self, args: &[String]) -> Result<(), String> {
-        let src_id = args.first().ok_or("usage: mirror_obj <srcId> <dstId> [x|y|z]")?;
+        let src_id = args.first().ok_or("usage: mirror_obj <srcId> <dstId> [x|y|z] [weld_seam=1]")?;
         let dst_id = args.get(1).ok_or("missing dstId")?.clone();
-        let axis = args.get(2).map(|s| s.to_lowercase()).unwrap_or_else(|| "x".into());
+        let mut axis = "x".to_string();
+        let mut weld_seam = false;
+        for tok in args.get(2..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                if matches!(k.to_lowercase().as_str(), "weld_seam" | "weld" | "merge") {
+                    weld_seam = v != "0" && !v.eq_ignore_ascii_case("false");
+                }
+            } else {
+                axis = tok.to_lowercase();
+            }
+        }
         let orig = self.state.objects.iter().find(|o| o.id == *src_id).cloned().ok_or("source object not found")?;
+        let ax_idx = match axis.as_str() { "y" => 1, "z" => 2, _ => 0 };
+        if weld_seam {
+            // Merge original + mirrored half in world-axis space and snap/weld seam vertices within epsilon
+            let wm = self.rest_world_matrix(src_id);
+            let nm = wm.normal_matrix();
+            let raw = self.get_object_mesh(&orig);
+            let mut merged = crate::mesh::Mesh::new();
+            let has_uvs = raw.uvs.len() == raw.positions.len();
+            let eps = 0.025f32;
+            let mut vmap: HashMap<[i32; 3], u32> = HashMap::new();
+            let mut map_a = Vec::with_capacity(raw.positions.len());
+            let mut map_b = Vec::with_capacity(raw.positions.len());
+            {
+                let mut push_welded = |p: [f32; 3], n: [f32; 3], uv: [f32; 2]| -> u32 {
+                    let mut sp = p;
+                    if sp[ax_idx].abs() <= eps { sp[ax_idx] = 0.0; }
+                    let key = [(sp[0] * 2000.0).round() as i32, (sp[1] * 2000.0).round() as i32, (sp[2] * 2000.0).round() as i32];
+                    if let Some(&idx) = vmap.get(&key) {
+                        return idx;
+                    }
+                    let id = merged.positions.len() as u32;
+                    merged.positions.push(sp);
+                    merged.normals.push(n);
+                    merged.uvs.push(uv);
+                    vmap.insert(key, id);
+                    id
+                };
+                for (i, &p) in raw.positions.iter().enumerate() {
+                    let wp = wm.transform_point(Vec3::from_arr(p));
+                    let wn = Mat4::transform_normal_with(&nm, Vec3::from_arr(raw.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0])));
+                    let uv = if has_uvs { raw.uvs[i] } else { [0.0, 0.0] };
+                    map_a.push(push_welded(wp.to_arr(), wn.to_arr(), uv));
+                }
+                for (i, &p) in raw.positions.iter().enumerate() {
+                    let mut wp = wm.transform_point(Vec3::from_arr(p)).to_arr();
+                    let mut wn = Mat4::transform_normal_with(&nm, Vec3::from_arr(raw.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]))).to_arr();
+                    wp[ax_idx] = -wp[ax_idx];
+                    wn[ax_idx] = -wn[ax_idx];
+                    let uv = if has_uvs { raw.uvs[i] } else { [0.0, 0.0] };
+                    map_b.push(push_welded(wp, wn, uv));
+                }
+            }
+            for tri in raw.indices.chunks_exact(3) {
+                let (a, b, c) = (map_a[tri[0] as usize], map_a[tri[1] as usize], map_a[tri[2] as usize]);
+                if a != b && b != c && a != c { merged.push_tri(a, b, c); }
+            }
+            for tri in raw.indices.chunks_exact(3) {
+                let (a, b, c) = (map_b[tri[0] as usize], map_b[tri[2] as usize], map_b[tri[1] as usize]);
+                if a != b && b != c && a != c { merged.push_tri(a, b, c); }
+            }
+            merged.compute_autosmooth_normals(45.0);
+            let key = format!("mobj_weld_{}_{}", dst_id, self.custom_counter);
+            self.custom_counter += 1;
+            self.custom_meshes.insert(key.clone(), Arc::new(merged));
+            let mut obj = orig.clone();
+            obj.id = dst_id.clone();
+            obj.kind = "custom".into();
+            obj.params = vec![key];
+            obj.pos = [0.0; 3];
+            obj.rot = [0.0; 3];
+            obj.scale = [1.0; 3];
+            obj.parent = None;
+            obj.mods.clear();
+            self.state.objects.retain(|o| o.id != dst_id);
+            self.state.objects.push(obj);
+            return Ok(());
+        }
         let mut obj = orig.clone();
         obj.id = dst_id.clone();
-        let ax_idx = match axis.as_str() { "y" => 1, "z" => 2, _ => 0 };
         obj.pos[ax_idx] = -obj.pos[ax_idx];
         match ax_idx {
             1 => { obj.rot[0] = -obj.rot[0]; obj.rot[2] = -obj.rot[2]; }
@@ -1106,24 +1182,39 @@ impl SceneEngine {
         let mut collider_count = 0usize;
         let mut used_mats: HashSet<&str> = HashSet::new();
         for (o, m, _) in &built {
-            if o.is_ref { continue; }
+            if o.is_ref || o.id.starts_with("UCX_") { continue; }
             obj_count += 1;
             total_tris += m.indices.len() / 3;
             if o.collider.is_some() { collider_count += 1; }
             used_mats.insert(o.material.as_str());
         }
+        // Also count hidden or UCX collider-only objects
+        for o in &self.state.objects {
+            if !o.is_ref && o.collider.is_some() && (!o.visible || o.id.starts_with("UCX_")) {
+                collider_count += 1;
+            }
+        }
+        let post_merge_parts = if obj_count == 0 { 0 } else { used_mats.len().max(1) };
+        let effective_draw_calls = if prof_name == "roblox" { post_merge_parts } else { obj_count };
+
         let mut vram_bytes = 0u64;
         for (mid, mat) in &self.state.materials {
             if !used_mats.contains(mid.as_str()) { continue; }
             if let Some(ref tex) = mat.texture {
-                let r = (tex.res.max(256)) as u64;
-                // Albedo (4B) + Normal (4B) + Roughness/ORM (4B) + mip chain (~1.33x)
-                vram_bytes += r * r * 12 * 4 / 3;
+                if prof_name == "roblox" {
+                    // Roblox compresses SurfaceAppearance PBR sets via BCn/ASTC + streaming (cap 1024px -> ~1.5 MB/set)
+                    let r = tex.res.clamp(256, 1024) as u64;
+                    vram_bytes += r * r * 3 / 2;
+                } else {
+                    // Compressed GPU PBR set (BC7/ASTC ~1 B/px * 3 maps * 1.33 mip chain -> ~4 MB @ 1024px)
+                    let r = tex.res.max(256) as u64;
+                    vram_bytes += r * r * 4;
+                }
             }
         }
         for _ in self.state.vfx_stacks.values() {
-            // 4x4 128px flipbook = 512x512 RGBA
-            vram_bytes += 512 * 512 * 4;
+            // 4x4 128px flipbook = 512x512 BC7 (~256 KB compressed on Roblox, ~1 MB uncompressed)
+            vram_bytes += if prof_name == "roblox" { 256 * 1024 } else { 512 * 512 * 4 };
         }
         let vram_mb = (vram_bytes as f64 / (1024.0 * 1024.0)) as f32;
         let max_rig_bones = self.state.rigs.values().map(|r| r.bones.len()).max().unwrap_or(0);
@@ -1134,8 +1225,8 @@ impl SceneEngine {
         if total_tris > max_tris {
             violations.push(format!("tris {} > {} ({} limit)", total_tris, max_tris, prof_name));
         }
-        if obj_count > max_objs {
-            violations.push(format!("objects/draw_calls {} > {} ({} limit)", obj_count, max_objs, prof_name));
+        if effective_draw_calls > max_objs {
+            violations.push(format!("objects/draw_calls {} > {} ({} limit)", effective_draw_calls, max_objs, prof_name));
         }
         if vram_mb > max_vram_mb {
             violations.push(format!("est_vram_mb {:.1} > {:.1} ({} limit)", vram_mb, max_vram_mb, prof_name));
@@ -1154,7 +1245,10 @@ impl SceneEngine {
             "profile": prof_name,
             "actual": {
                 "tris": total_tris,
-                "objects": obj_count,
+                "objects": effective_draw_calls,
+                "objects_pre_merge": obj_count,
+                "post_merge_parts": post_merge_parts,
+                "materials": used_mats.len(),
                 "est_vram_mb": (vram_mb * 100.0).round() / 100.0,
                 "bones": max_rig_bones,
                 "colliders": collider_count,

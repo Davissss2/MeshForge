@@ -26,7 +26,7 @@ pub(super) fn try_call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&
     if !matches!(
         name,
         "roblox_ui_export" | "roblox_upload_asset" | "roblox_anim_export" | "roblox_skill_export"
-            | "roblox_vfx_export" | "roblox_model_export" | "pbr_from_albedo"
+            | "roblox_vfx_export" | "roblox_model_export" | "roblox_scene_export" | "pbr_from_albedo"
             | "studio_share" | "studio_feedback" | "prep_vfx"
     ) {
         return None;
@@ -60,6 +60,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 polaris_module: args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some()),
                 surface_face: args.get("face").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 compact: args.get("compact").and_then(|v| v.as_bool()).unwrap_or(false),
+                embed_animator: args.get("embed_animator").and_then(|v| v.as_bool()).unwrap_or(true),
+                initial_visible: args.get("visible").and_then(|v| v.as_bool()),
             };
             let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
             if let Some(obj) = args.get("assets").and_then(|v| v.as_object()) {
@@ -70,7 +72,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     }
                 }
             }
-            let (luau, uploaded_map) = if upload {
+            let (mut luau, mut uploaded_map) = if upload {
                 let cfg = match load_cloud_cfg(args) {
                     Ok(c) => c,
                     Err(e) => return tool_err(e),
@@ -86,6 +88,50 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 let code = export_roblox_luau_with_options(&spec, &manual_assets, &export_opts);
                 (code, manual_assets)
             };
+            // Optional 1-call multi-modal export (`modals: [{ name, dsl|template|spec_json, mode="modal", visible=false }]`)
+            let mut modal_count = 0usize;
+            if let Some(modals_arr) = args.get("modals").and_then(|v| v.as_array()) {
+                let has_primary = args.get("dsl").is_some() || args.get("template").is_some() || args.get("spec_json").is_some();
+                if !has_primary {
+                    luau.clear();
+                } else if !export_opts.polaris_module {
+                    luau = format!("do\n{}\nend\n", luau);
+                }
+                for (mi, item) in modals_arr.iter().enumerate() {
+                    let m_spec = match crate::mcp_ui::resolve_ui_spec(item, "roblox_store") {
+                        Ok(s) => s,
+                        Err(e) => return tool_err(format!("Modal[{}] error: {}", mi, e)),
+                    };
+                    let m_name = item.get("name").or_else(|| item.get("target_gui"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| {
+                            if !m_spec.title.is_empty() { m_spec.title.clone() } else { format!("Modal_{}", mi + 1) }
+                        });
+                    let m_mode = item.get("mode").or_else(|| item.get("layout_mode"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("modal")
+                        .to_string();
+                    let m_vis = item.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let m_opts = RobloxUiExportOptions {
+                        layout_mode: Some(m_mode),
+                        patch_mode: export_opts.patch_mode,
+                        patch_target: Some(m_name.clone()),
+                        polaris_module: false,
+                        surface_face: export_opts.surface_face.clone(),
+                        compact: export_opts.compact,
+                        embed_animator: item.get("embed_animator").and_then(|v| v.as_bool()).unwrap_or(false),
+                        initial_visible: Some(m_vis),
+                    };
+                    let m_code = export_roblox_luau_with_options(&m_spec, &uploaded_map, &m_opts);
+                    for (k, v) in crate::ui_maker::collect_spec_asset_map(&m_spec, &uploaded_map) {
+                        uploaded_map.entry(k).or_insert(v);
+                    }
+                    luau.push_str(&format!("\n-- Modal: {} (Visible={})\ndo\n{}\nend\n", m_name, m_vis, m_code));
+                    modal_count += 1;
+                }
+            }
             let merged_assets = crate::ui_maker::collect_spec_asset_map(&spec, &uploaded_map);
             let uploaded_count = merged_assets.len();
             if let Some(addr) = live_addr {
@@ -117,8 +163,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let st = analyze_roblox_transform(&spec);
             let lines = luau.lines().count();
             tool_ok(format!(
-                "Transformed to Scale-only Roblox UI -> {} ({} bytes, {} lines, nodes={}, nested={}, depth={}, scrolls={}, anims={}, assets={}, patch={}, polaris={})",
-                out_luau, luau.len(), lines, st.total_nodes, st.nested_nodes, st.max_depth, st.scroll_frames, st.animated_nodes, uploaded_count, export_opts.patch_mode, export_opts.polaris_module
+                "Transformed to Scale-only Roblox UI -> {} ({} bytes, {} lines, nodes={}, nested={}, depth={}, scrolls={}, anims={}, assets={}, modals={}, embed_animator={}, patch={}, polaris={})",
+                out_luau, luau.len(), lines, st.total_nodes, st.nested_nodes, st.max_depth, st.scroll_frames, st.animated_nodes, uploaded_count, modal_count, export_opts.embed_animator, export_opts.patch_mode, export_opts.polaris_module
             ))
         }
         "roblox_upload_asset" => {
@@ -505,6 +551,11 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let atlas_res = args.get("atlas_res").and_then(|v| v.as_u64()).unwrap_or(1024).clamp(256, 2048) as u32;
             let ground_seat = args.get("ground_seat").and_then(|v| v.as_bool()).unwrap_or(true);
             let roblox_axes = args.get("roblox_axes").and_then(|v| v.as_bool()).unwrap_or(true);
+            let target_height_studs = args.get("target_height_studs").and_then(|v| v.as_f64()).map(|v| v as f32).filter(|h| *h > 0.01);
+            let export_colliders = args.get("export_colliders").and_then(|v| v.as_bool()).unwrap_or(true);
+            let collision_fidelity = args.get("collision_fidelity").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(|s| s.to_string());
+            let lods = args.get("lods").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 3) as usize;
+            let emissive_mode = args.get("emissive_mode").and_then(|v| v.as_str()).unwrap_or("auto").to_lowercase();
 
             let asset_dir = if let Some(od) = out_dir_arg {
                 std::path::PathBuf::from(od)
@@ -551,10 +602,15 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 normal_map: args.get("normal_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 roughness_map: args.get("roughness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 metalness_map: args.get("metalness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                emissive_mask: args.get("emissive_mask").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                emissive_strength: args.get("emissive_strength").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
                 fbx_path: out_fbx.to_string(),
                 alpha_mode: explicit_alpha.unwrap_or("Overlay").to_string(),
                 material_pbr: Vec::new(),
                 ground_seat,
+                target_height_studs,
+                export_colliders,
+                collision_fidelity,
             };
 
             let mut extra = String::new();
@@ -697,68 +753,159 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             if merge_by_material {
                 let mut seen_mats: Vec<String> = Vec::new();
                 for o in &engine.state.objects {
-                    if o.visible && !o.is_ref && !seen_mats.iter().any(|m| m == &o.material) {
+                    if o.visible && !o.is_ref && !o.id.starts_with("UCX_") && !seen_mats.iter().any(|m| m == &o.material) {
                         seen_mats.push(o.material.clone());
                     }
                 }
                 let mut manifest_subs: Vec<Value> = Vec::new();
+                let mut batch_jobs: Vec<crate::roblox_cloud::BatchUploadItem> = Vec::new();
+                let mut sub_meta: Vec<(String, String, String, String, String, String, String, bool)> = Vec::new();
                 for mid in &seen_mats {
                     let sub_name = format!("{}_{}", name, mid);
                     let default_mat = crate::scene::MaterialDef::default_mat(mid);
                     let mat = engine.state.materials.get(mid).unwrap_or(&default_mat);
+                    let is_metallic = mat.metallic > 0.02;
                     let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps(mat, atlas_res, None);
                     let c_path = asset_dir.join(format!("{}_Color.png", sub_name)).to_string_lossy().to_string();
                     let n_path = asset_dir.join(format!("{}_Normal.png", sub_name)).to_string_lossy().to_string();
                     let r_path = asset_dir.join(format!("{}_Roughness.png", sub_name)).to_string_lossy().to_string();
-                    let m_path = asset_dir.join(format!("{}_Metalness.png", sub_name)).to_string_lossy().to_string();
+                    let m_path = if is_metallic {
+                        let p = asset_dir.join(format!("{}_Metalness.png", sub_name)).to_string_lossy().to_string();
+                        let _ = write_file_auto(&p, &m_png);
+                        p
+                    } else {
+                        String::new()
+                    };
                     let _ = write_file_auto(&c_path, &c_png);
                     let _ = write_file_auto(&n_path, &n_png);
                     let _ = write_file_auto(&r_path, &r_png);
-                    let _ = write_file_auto(&m_path, &m_png);
+
+                    let has_emissive = mat.emissive_intensity > 0.01 && mat.emissive != "#000000";
+                    let e_rgb = crate::textures::hex_to_rgb_f32(if has_emissive { &mat.emissive } else { &mat.color });
+                    let em_col_u8 = [
+                        (e_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (e_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (e_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    ];
+                    let mut e_path = String::new();
+                    let mut e_png_opt: Option<Vec<u8>> = None;
+                    if has_emissive {
+                        let e_png = crate::mesh::generate_pbr_emissive_mask_png(mat, atlas_res);
+                        e_path = asset_dir.join(format!("{}_Emissive.png", sub_name)).to_string_lossy().to_string();
+                        let _ = write_file_auto(&e_path, &e_png);
+                        e_png_opt = Some(e_png);
+                    }
 
                     let mat_is_alpha = mat.opacity < 0.99 || mat.blend == "alpha" || mat.alpha_cut[0] > 0.0
-                        || mat.texture.as_ref().map(|t| t.kind.contains("leaf") || t.kind.contains("foliage_card")).unwrap_or(false);
+                        || mat.texture.as_ref().map(|t| t.kind.contains("leaf") || t.kind.contains("foliage_card") || t.kind.contains("blossom") || t.kind.contains("pine")).unwrap_or(false);
                     let amode = if mat_is_alpha { "Transparency".to_string() } else { "Overlay".to_string() };
-                    let mut entry = crate::game_export::MaterialPbrEntry {
+                    let rbx_mat = if has_emissive && emissive_mode == "neon" {
+                        "Neon".to_string()
+                    } else {
+                        String::new()
+                    };
+                    let entry = crate::game_export::MaterialPbrEntry {
                         submesh_name: sub_name.clone(),
                         material: mid.clone(),
                         alpha_mode: amode.clone(),
+                        double_sided: mat_is_alpha,
+                        emissive_strength: if has_emissive { mat.emissive_intensity } else { 0.0 },
+                        emissive_color: em_col_u8,
+                        roblox_material: rbx_mat,
                         ..Default::default()
                     };
-                    if upload_tex {
-                        if let Some(ref cfg) = cfg_opt {
-                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Color", sub_name), "Image", "color.png", "image/png", &c_png) {
-                                entry.color_map = r.rbx_url.clone();
-                                m_assets.insert(format!("{}_Color", sub_name), r.rbx_url);
-                            }
-                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Normal", sub_name), "Image", "normal.png", "image/png", &n_png) {
-                                entry.normal_map = r.rbx_url.clone();
-                                m_assets.insert(format!("{}_Normal", sub_name), r.rbx_url);
-                            }
-                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Rough", sub_name), "Image", "rough.png", "image/png", &r_png) {
-                                entry.roughness_map = r.rbx_url.clone();
-                                m_assets.insert(format!("{}_Roughness", sub_name), r.rbx_url);
-                            }
-                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Metal", sub_name), "Image", "metal.png", "image/png", &m_png) {
-                                entry.metalness_map = r.rbx_url.clone();
-                                m_assets.insert(format!("{}_Metalness", sub_name), r.rbx_url);
+                    let idx_e = pbr.material_pbr.len();
+                    if upload_tex && cfg_opt.is_some() {
+                        batch_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                            key: format!("{}:C:{}", idx_e, sub_name), display_name: format!("{}_Color", sub_name),
+                            asset_type: "Image".into(), filename: "color.png".into(), mime: "image/png".into(), bytes: c_png,
+                        });
+                        batch_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                            key: format!("{}:N:{}", idx_e, sub_name), display_name: format!("{}_Normal", sub_name),
+                            asset_type: "Image".into(), filename: "normal.png".into(), mime: "image/png".into(), bytes: n_png,
+                        });
+                        batch_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                            key: format!("{}:R:{}", idx_e, sub_name), display_name: format!("{}_Rough", sub_name),
+                            asset_type: "Image".into(), filename: "rough.png".into(), mime: "image/png".into(), bytes: r_png,
+                        });
+                        if is_metallic {
+                            batch_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                                key: format!("{}:M:{}", idx_e, sub_name), display_name: format!("{}_Metal", sub_name),
+                                asset_type: "Image".into(), filename: "metal.png".into(), mime: "image/png".into(), bytes: m_png,
+                            });
+                        }
+                        if let Some(e_png) = e_png_opt {
+                            batch_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                                key: format!("{}:E:{}", idx_e, sub_name), display_name: format!("{}_Emissive", sub_name),
+                                asset_type: "Image".into(), filename: "emissive.png".into(), mime: "image/png".into(), bytes: e_png,
+                            });
+                        }
+                    }
+                    sub_meta.push((sub_name, mid.clone(), amode, c_path, n_path, r_path, m_path, has_emissive));
+                    pbr.material_pbr.push(entry);
+                    let _ = e_path;
+                }
+                if let Some(ref cfg) = cfg_opt {
+                    if upload_mesh && pbr.mesh_id.is_empty() {
+                        batch_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                            key: "MESH".into(), display_name: name.to_string(),
+                            asset_type: "Model".into(), filename: format!("{}.fbx", name), mime: "model/fbx".into(), bytes: fbx_bytes.clone(),
+                        });
+                    }
+                    if !batch_jobs.is_empty() {
+                        for (k, res) in crate::roblox_cloud::upload_assets_parallel(cfg, &batch_jobs, 5) {
+                            if k == "MESH" {
+                                match res {
+                                    Ok(r) => pbr.mesh_id = r.rbx_url,
+                                    Err(e) => return tool_err(format!("Binary FBX Open Cloud upload failed: {}", e)),
+                                }
+                            } else if let Ok(r) = res {
+                                let parts: Vec<&str> = k.splitn(3, ':').collect();
+                                if parts.len() == 3 {
+                                    if let Ok(idx_e) = parts[0].parse::<usize>() {
+                                        if let Some(ent) = pbr.material_pbr.get_mut(idx_e) {
+                                            match parts[1] {
+                                                "C" => { ent.color_map = r.rbx_url.clone(); m_assets.insert(format!("{}_Color", parts[2]), r.rbx_url); }
+                                                "N" => { ent.normal_map = r.rbx_url.clone(); m_assets.insert(format!("{}_Normal", parts[2]), r.rbx_url); }
+                                                "R" => { ent.roughness_map = r.rbx_url.clone(); m_assets.insert(format!("{}_Roughness", parts[2]), r.rbx_url); }
+                                                "M" => { ent.metalness_map = r.rbx_url.clone(); m_assets.insert(format!("{}_Metalness", parts[2]), r.rbx_url); }
+                                                "E" => { ent.emissive_mask = r.rbx_url.clone(); m_assets.insert(format!("{}_Emissive", parts[2]), r.rbx_url); }
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
+                }
+                for (idx_e, (sub_name, mid, amode, c_path, n_path, r_path, m_path, has_emissive)) in sub_meta.into_iter().enumerate() {
+                    let entry = &pbr.material_pbr[idx_e];
+                    let e_path = if has_emissive {
+                        asset_dir.join(format!("{}_Emissive.png", sub_name)).to_string_lossy().to_string()
+                    } else {
+                        String::new()
+                    };
+                    let mat_em_hex = engine.state.materials.get(&mid).map(|m| m.emissive.clone()).unwrap_or_default();
                     manifest_subs.push(json!({
                         "submesh": sub_name,
                         "material": mid,
                         "alpha_mode": amode,
+                        "double_sided": entry.double_sided,
+                        "roblox_material": if !entry.roblox_material.is_empty() { entry.roblox_material.clone() } else if has_emissive { "Neon".to_string() } else { "SmoothPlastic".to_string() },
                         "color_png": c_path,
                         "normal_png": n_path,
                         "roughness_png": r_path,
                         "metalness_png": m_path,
+                        "emissive_png": e_path,
                         "color_map": entry.color_map,
                         "normal_map": entry.normal_map,
                         "roughness_map": entry.roughness_map,
-                        "metalness_map": entry.metalness_map
+                        "metalness_map": entry.metalness_map,
+                        "emissive_mask": entry.emissive_mask,
+                        "emissive_strength": entry.emissive_strength,
+                        "emissive_color": if has_emissive { mat_em_hex } else { String::new() }
                     }));
-                    pbr.material_pbr.push(entry);
                 }
                 let manifest_path = asset_dir.join(format!("{}_materials.json", name)).to_string_lossy().to_string();
                 let manifest = json!({
@@ -829,10 +976,62 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 let _ = write_file_auto(bpy, &py_src);
                 extra.push_str(&format!(" + Blender bridge {}", bpy));
             }
+            if let Some(uvg) = args.get("out_uv_guide").and_then(|v| v.as_str()) {
+                if let Some(first_obj) = engine.state.objects.iter().find(|o| o.visible && !o.is_ref && !o.id.starts_with("UCX_")) {
+                    let m = engine.get_object_mesh(first_obj);
+                    let png = crate::mesh::render_uv_guide_png(&m, atlas_res);
+                    let _ = write_file_auto(uvg, &png);
+                    extra.push_str(&format!(" + UV guide {}", uvg));
+                }
+            }
+            if lods > 1 {
+                let ratios: &[f32] = &[1.0, 0.50, 0.20];
+                let mut lod_paths = Vec::new();
+                for li in 1..lods {
+                    let ratio = ratios[li.min(ratios.len() - 1)];
+                    let mut lod_eng = engine.snapshot_for_read();
+                    for o in &mut lod_eng.state.objects {
+                        if o.visible && !o.is_ref && !o.id.starts_with("UCX_") {
+                            o.mods.push(format!("decimate:{:.2}", ratio));
+                        }
+                    }
+                    let lfbx = export_fbx_binary(&lod_eng, &FbxExportOptions {
+                        merge_meshes,
+                        merge_by_material,
+                        roblox_axes,
+                        model_name: format!("{}_LOD{}", name, li),
+                        include_rigs: false,
+                    });
+                    let lp = asset_dir.join(format!("{}_LOD{}.fbx", name, li)).to_string_lossy().to_string();
+                    if write_file_auto(&lp, &lfbx).is_ok() {
+                        lod_paths.push(lp);
+                    }
+                }
+                if !lod_paths.is_empty() {
+                    extra.push_str(&format!(" + Auto-LODs {:?}", lod_paths));
+                }
+            }
             tool_ok(format!(
                 "Exported AAA Roblox MeshPart+SurfaceAppearance '{}' -> {} + {} ({} bytes GLB, mesh_id='{}', polaris={}){}",
                 name, out_luau, out_glb, glb_bytes.len(), pbr.mesh_id, polaris, extra
             ))
+        }
+        "roblox_scene_export" => {
+            let sname = args.get("name").and_then(|v| v.as_str()).unwrap_or("MeshForgeScene");
+            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or("roblox_scene_layout.luau");
+            let include_terrain = args.get("include_terrain").and_then(|v| v.as_bool()).unwrap_or(true);
+            let instances: Vec<Value> = args.get("instances")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let luau = crate::game_export::build_roblox_scene_layout_luau(engine, sname, &instances, include_terrain);
+            match write_file_auto(out_luau, &luau) {
+                Ok(_) => tool_ok(format!(
+                    "Exported deduplicated Roblox Scene Layout '{}' ({} instances, terrain={}) -> {} ({} bytes)",
+                    sname, instances.len(), include_terrain, out_luau, luau.len()
+                )),
+                Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
+            }
         }
         "pbr_from_albedo" => {
             let albedo_path = match args.get("albedo_path").and_then(|v| v.as_str()) {

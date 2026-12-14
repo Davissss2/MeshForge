@@ -133,6 +133,11 @@ attach LeftArm "r6_noob:Left Arm" keep
 attach RightArm "r6_noob:Right Arm" keep
 attach LeftLeg "r6_noob:Left Leg" keep
 attach RightLeg "r6_noob:Right Leg" keep
+socket RightHand @0,-0.34,0 parent=RightArm
+socket LeftHand @0,-0.34,0 parent=LeftArm
+socket Chest @0,0.08,0.19 parent=Torso
+socket WeaponBase @0,-0.34,0.16 parent=RightArm
+socket WeaponTip @0,-0.34,1.24 parent=RightArm
 anim_preset r6_noob dance
 timeline dur=1.6 t=0.4 clip=dance
 cam @2.4,1.6,3.2 -> 0,0.95,0 fov=38"#),
@@ -164,6 +169,11 @@ attach LeftArm "r6_noob:Left Arm" keep
 attach RightArm "r6_noob:Right Arm" keep
 attach LeftLeg "r6_noob:Left Leg" keep
 attach RightLeg "r6_noob:Right Leg" keep
+socket RightHand @0,-0.95,0 parent=RightArm
+socket LeftHand @0,-0.95,0 parent=LeftArm
+socket Chest @0,0.22,0.52 parent=Torso
+socket WeaponBase @0,-0.95,0.45 parent=RightArm
+socket WeaponTip @0,-0.95,3.45 parent=RightArm
 anim_preset r6_noob idle
 timeline dur=1.2 t=0.0 clip=idle
 cam @7.5,5.2,10.5 -> 0,2.8,0 fov=40"#),

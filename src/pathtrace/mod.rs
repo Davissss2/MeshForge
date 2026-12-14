@@ -258,6 +258,16 @@ impl EnvParams {
                 sun_dir: Vec3::new(0.55, 0.72, 0.42).norm(), sun_col: [6.5, 5.8, 4.6], strip_col: [1.2, 1.35, 1.55],
                 rim_dir, floor_col: [0.22, 0.28, 0.24], softbox: 0.45, cyclorama: false, hdri,
             },
+            "roblox_day" => Self {
+                low: [0.26, 0.30, 0.35], mid: [0.60, 0.74, 0.90], high: [0.24, 0.48, 0.84],
+                sun_dir: Vec3::new(0.50, 0.76, 0.42).norm(), sun_col: [6.0, 5.65, 5.05], strip_col: [1.65, 1.75, 1.90],
+                rim_dir, floor_col: [0.24, 0.27, 0.29], softbox: 0.55, cyclorama: false, hdri,
+            },
+            "roblox_twilight" => Self {
+                low: [0.14, 0.12, 0.19], mid: [0.48, 0.30, 0.28], high: [0.10, 0.15, 0.34],
+                sun_dir: Vec3::new(0.62, 0.38, 0.58).norm(), sun_col: [6.2, 3.6, 2.2], strip_col: [1.25, 1.05, 1.30],
+                rim_dir, floor_col: [0.14, 0.12, 0.16], softbox: 0.50, cyclorama: false, hdri,
+            },
             "sunset" => Self {
                 low: [0.14, 0.08, 0.09], mid: [0.72, 0.34, 0.16], high: [0.09, 0.13, 0.28],
                 sun_dir: Vec3::new(0.65, 0.42, 0.55).norm(), sun_col: [7.2, 3.6, 1.4], strip_col: [1.3, 0.85, 0.55],
@@ -443,8 +453,17 @@ pub fn pathtrace_png_full(engine: &SceneEngine, width: u32, height: u32, samples
             bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
             uv_scale: mat.uv_scale,
             triplanar: mat.triplanar,
-            top_lin: mat.top_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
-            top_amt: if mat.top_color.is_some() { mat.top_amount.clamp(0.0, 1.0) } else { 0.0 },
+            top_lin: mat.top_color.as_deref().map(|c| {
+                let rgb = hex_to_rgb_f32(c);
+                let sat = mat.top_sat.clamp(0.0, 2.5);
+                let l = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+                srgb_to_lin([
+                    (l + (rgb[0] - l) * sat).clamp(0.0, 1.0),
+                    (l + (rgb[1] - l) * sat).clamp(0.0, 1.0),
+                    (l + (rgb[2] - l) * sat).clamp(0.0, 1.0),
+                ])
+            }).unwrap_or([0.0; 3]),
+            top_amt: if mat.top_color.is_some() { mat.top_amount.clamp(0.0, 1.5) } else { 0.0 },
             cav_lin: mat.cavity_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),
             cav_amt: if mat.cavity_color.is_some() { mat.cavity_amount.clamp(0.0, 1.0) } else { 0.0 },
             edge_lin: mat.edge_color.as_deref().map(|c| srgb_to_lin(hex_to_rgb_f32(c))).unwrap_or([0.0; 3]),

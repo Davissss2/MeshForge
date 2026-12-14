@@ -24,12 +24,16 @@ pub(super) fn build_spatial_tree(layers: &[UiLayer]) -> (Vec<TreeNode>, Vec<usiz
         let mut best_parent: Option<(usize, i64)> = None;
 
         if l.roblox_path.is_none() {
-            // Priority 1: honor explicit `parent_id` before falling back to 88% spatial overlap
-            if let Some(ref pid) = l.parent_id {
+            // Priority 1: honor explicit `parent_id` OR dot-scoped ID (`Slot_1.Icon` -> parent `Slot_1`)
+            let explicit_pid = l.parent_id.as_deref().or_else(|| {
+                l.id.rsplit_once('.').map(|(scope, _)| scope)
+            });
+            if let Some(pid) = explicit_pid {
                 if let Some((ni, _)) = nodes
                     .iter()
                     .enumerate()
-                    .find(|(_, cand)| layers[cand.layer_idx].id == *pid)
+                    .rev()
+                    .find(|(_, cand)| layers[cand.layer_idx].id == pid)
                 {
                     best_parent = Some((ni, 0));
                 }
@@ -201,14 +205,25 @@ pub(super) fn emit_luau_node(
     nodes: &[TreeNode],
     ni: usize,
     parent_var: &str,
+    parent_id_str: &str,
     parent_rect: (f32, f32, f32, f32),
     rpath_rects: &HashMap<String, (f32, f32, f32, f32)>,
     asset_map: &HashMap<String, String>,
     indent: &str,
+    parent_has_layout: bool,
+    layout_order: Option<usize>,
 ) {
     let node = &nodes[ni];
     let l = &spec.layers[node.layer_idx];
-    let lname = safe_ident(&l.id, node.layer_idx);
+    // Strip parent scope prefix for dot-scoped IDs (`Slot_1.Icon` under `Slot_1` -> child named `Icon`)
+    let scoped_leaf = if !parent_id_str.is_empty() {
+        l.id.strip_prefix(parent_id_str)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let lname = safe_ident(scoped_leaf.unwrap_or(&l.id), node.layer_idx);
     let var = format!("n_{}", ni);
     let (px, py, pw, ph) = resolve_rpath_parent_rect(l.roblox_path.as_deref(), rpath_rects, parent_rect);
     let ws = l.w as f32 / pw.max(1.0);
@@ -269,7 +284,7 @@ pub(super) fn emit_luau_node(
             let active_val = l.active.unwrap_or(node.is_scroll);
             let invisible = l.opacity <= 0.001;
             let seamless = invisible || (l.id == "store_header" && l.stroke_px == 0);
-            if !seamless && l.shadow && !node.is_scroll && !l.stroke_none {
+            if !seamless && l.shadow && !node.is_scroll && !parent_has_layout && !l.stroke_none {
                 out.push_str(&format!(
                     "{ind}addDropShadow({nm} .. \"_Shadow\", {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {zs}, {rad:.4}, {shc})\n",
                     ind = sub_ind, nm = luau_str(node_name), p = p_expr,
@@ -429,20 +444,10 @@ pub(super) fn emit_luau_node(
                     fpx = font_px_arg,
                 ));
             }
+            let this_has_layout = node.is_scroll || !l.layout_kind.is_empty();
             for (c_ord, &ci) in node.children.iter().enumerate() {
-                emit_luau_node(out, spec, nodes, ci, &var, (l.x as f32, l.y as f32, l.w as f32, l.h as f32), rpath_rects, asset_map, &sub_ind);
-                if !l.layout_kind.is_empty() {
-                    let cl = &spec.layers[nodes[ci].layer_idx];
-                    let cname = cl.roblox_path.as_deref()
-                        .and_then(|p| p.rsplit(['.', '/']).next())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| safe_ident(&cl.id, nodes[ci].layer_idx));
-                    out.push_str(&format!(
-                        "{ind}do local _ch = {var}:FindFirstChild({cn}); if _ch and _ch:IsA(\"GuiObject\") then _ch.LayoutOrder = {ord} end end\n",
-                        ind = sub_ind, var = var, cn = luau_str(&cname), ord = c_ord + 1,
-                    ));
-                }
+                let child_ord = if !l.layout_kind.is_empty() { Some(c_ord + 1) } else { None };
+                emit_luau_node(out, spec, nodes, ci, &var, &l.id, (l.x as f32, l.y as f32, l.w as f32, l.h as f32), rpath_rects, asset_map, &sub_ind, this_has_layout, child_ord);
             }
         }
         "button" => {
@@ -498,15 +503,21 @@ pub(super) fn emit_luau_node(
         }
         "slot" => {
             let clip_stmt = if l.clip_children { format!("; {var}.ClipsDescendants = true") } else { String::new() };
+            if !parent_has_layout && l.shadow && !l.stroke_none {
+                out.push_str(&format!(
+                    "{ind}addDropShadow({nm} .. \"_Shadow\", {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {zs}, {rad:.4}, {shc})\n",
+                    ind = sub_ind, nm = luau_str(node_name), p = p_expr,
+                    cx = cx, cy = cy, ws = ws, hs = hs, zs = z.saturating_sub(1), rad = rad_s, shc = shadow_c3,
+                ));
+            }
             out.push_str(&format!(
-                "{ind}addDropShadow({nm} .. \"_Shadow\", {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {zs}, {rad:.4}, {shc})\n\
-                 {ind}local {var} = makeEl(\"Frame\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, false)\n\
+                "{ind}local {var} = makeEl(\"Frame\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, false)\n\
                  {ind}{var}.BackgroundColor3 = Color3.fromRGB(255, 255, 255); {var}:SetAttribute(\"MFKind\", \"slot\"){clip_stmt}\n\
                  {ind}addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, false); addInnerBevel({var}, {rad:.4})\n\
                  {ind}mkImg(\"Icon\", {var}, 0.5, 0.5, 0.78, 0.78, {z2}, {pr}, {img}, nil, \"\")\n",
                 ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
-                cx = cx, cy = cy, ws = ws, hs = hs, z = z, zs = z.saturating_sub(1), z2 = z + 1,
-                rad = rad_s, st = st_s, shc = shadow_c3,
+                cx = cx, cy = cy, ws = ws, hs = hs, z = z, z2 = z + 1,
+                rad = rad_s, st = st_s,
                 brd = luau_c3(stroke_hex, "#2c150b"),
                 top = luau_c3(&l.bg_top, &spec.theme.card_bg_top), bot = luau_c3(&l.bg_bot, &spec.theme.card_bg_bot),
                 pr = luau_str(l.preset.as_deref().unwrap_or("")), img = luau_str(img_url),
@@ -632,6 +643,9 @@ pub(super) fn emit_luau_node(
                 ));
             }
         }
+    }
+    if let Some(ord) = layout_order {
+        out.push_str(&format!("{ind}{var}.LayoutOrder = {ord}\n", ind = sub_ind, var = var, ord = ord));
     }
     out.push_str(&format!("{}end\n", indent));
 }

@@ -145,6 +145,47 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             }
         }
 
+        // 2b. Legibility & Roblox audit_ui.luau checks: [MICRO_TEXT] (<14px @ 1080p) and [FLAT_LABEL] (aspect >= 16:1)
+        if !l.text.is_empty() && matches!(l.kind.as_str(), "text" | "label" | "button" | "badge" | "input" | "tooltip" | "dialogue") {
+            let fstyle = l.font_path.as_deref().unwrap_or(l.font_style.as_str());
+            let sc = l.font_scale.clamp(1, 6) as i32;
+            let eff_px = if l.font_px > 0.5 {
+                l.font_px.clamp(6.0, 240.0)
+            } else if fstyle == "pixel" {
+                (sc * 7) as f32
+            } else {
+                ttf_px_h(sc)
+            };
+            let scale_1080 = 1080.0 / (ch.max(1) as f32);
+            let px_at_1080 = eff_px * scale_1080;
+            let box_h_1080 = (l.h.max(1) as f32) * scale_1080;
+            let eff_1080 = px_at_1080.min(box_h_1080 * 0.92);
+            if eff_1080 < 14.0 {
+                let min_h_canvas = ((14.0 / scale_1080) / 0.85).ceil() as i32;
+                let min_px_canvas = (14.0 / scale_1080).ceil();
+                issues.push(json!({
+                    "kind": "micro_text", "id": l.id,
+                    "detail": format!("[MICRO_TEXT] {:.1}px at 1080p (< 14px legible minimum)", eff_1080),
+                    "px_1080": (eff_1080 * 10.0).round() / 10.0,
+                    "min_px_1080": 14.0
+                }));
+                fix_hints.push(format!("patch {} h={} font_px={:.0}", l.id, l.h.max(min_h_canvas), min_px_canvas));
+            }
+            let aspect = l.w as f32 / l.h.max(1) as f32;
+            let idl = l.id.to_lowercase();
+            let is_divider = idl.contains("divider") || idl.contains("sep") || idl.contains("line");
+            if !is_divider && aspect >= 16.0 {
+                let target_h = ((l.w as f32) / 14.0).ceil() as i32;
+                issues.push(json!({
+                    "kind": "flat_label", "id": l.id,
+                    "detail": format!("[FLAT_LABEL] aspect {:.1}:1 >= 16:1 (causes tiny TextScaled text in Studio)", aspect),
+                    "aspect": (aspect * 10.0).round() / 10.0,
+                    "max_aspect": 16.0
+                }));
+                fix_hints.push(format!("patch {} h={}", l.id, target_h.max(l.h + 8)));
+            }
+        }
+
         // 3. Real WCAG 2.1 contrast check (AA normal >= 4.5, AA large/bold >= 3.0; accounts for average gradient bg & dark text outline)
         if !l.text.is_empty() && matches!(l.kind.as_str(), "button" | "badge" | "panel" | "input" | "tooltip" | "dialogue") {
             let fg = if l.fg.is_empty() { [255, 255, 255] } else { hex_to_rgb(&l.fg) };
@@ -308,6 +349,8 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
     let scaled_stroke_ok = spec.layers.iter().filter(|l| l.visible).all(|l| l.stroke_px <= 16);
     let text_scaled_constrained_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("text_overflow"));
     let scroll_auto_canvas_y_ok = !has_scroll_candidate || spec.layers.iter().any(|l| l.visible && l.h >= 80);
+    let micro_text_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("micro_text"));
+    let flat_label_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("flat_label"));
 
     json!({
         "ok": issues.is_empty(),
@@ -323,6 +366,8 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             "scaled_stroke_ok": scaled_stroke_ok,
             "text_scaled_constrained_ok": text_scaled_constrained_ok,
             "wcag_contrast_ok": wcag_ok,
+            "micro_text_ok": micro_text_ok,
+            "flat_label_ok": flat_label_ok,
             "scroll_auto_canvas_y_ok": scroll_auto_canvas_y_ok,
             "has_scroll_frames": has_scroll_candidate,
             "blocking_overlays": blocking_overlays

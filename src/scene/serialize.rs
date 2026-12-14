@@ -46,7 +46,12 @@ impl SceneEngine {
             if mat.outline_emissive > 0.01 { s.push_str(&format!(" outline_ei={}", fmt_f(mat.outline_emissive))); }
             if (mat.bloom - 1.0).abs() > 0.01 { s.push_str(&format!(" bloom={}", fmt_f(mat.bloom))); }
             if mat.triplanar { s.push_str(" tri=1"); }
-            if let Some(ref tc) = mat.top_color { s.push_str(&format!(" top={}:{}", tc, fmt_f(mat.top_amount))); }
+            if let Some(ref tc) = mat.top_color {
+                s.push_str(&format!(" top={}:{}", tc, fmt_f(mat.top_amount)));
+                if (mat.top_sat - 1.0).abs() > 0.01 {
+                    s.push_str(&format!(" top_sat={}", fmt_f(mat.top_sat)));
+                }
+            }
             if let Some(ref cc) = mat.cavity_color { s.push_str(&format!(" cavity={}:{}", cc, fmt_f(mat.cavity_amount))); }
             if let Some(ref em) = mat.em_mask { s.push_str(&format!(" em_mask={}:{}", em, fmt_f(mat.em_thresh))); }
             if let Some(ref tex) = mat.texture { s.push_str(&format!(" tex={}", tex.format_compact())); }

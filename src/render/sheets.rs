@@ -231,6 +231,7 @@ pub struct FilmstripOptions {
     pub cell_h: Option<u32>,       // Optional cell height (None = square `cell`; e.g. 180 for 320x180 16:9)
     pub motion_blur: bool,
     pub include_markers: bool,
+    pub include_phases: bool, // Sample key animation/VFX phases (windup, charge peak, impact, dissipation)
     pub camera: String, // "current" | "hero_3q" | "side" | "front" | "auto_bounds"
     pub dual_view: bool,
     pub bg: Option<String>,
@@ -249,6 +250,7 @@ impl Default for FilmstripOptions {
             cell_h: None,
             motion_blur: false,
             include_markers: true,
+            include_phases: false,
             camera: "current".into(),
             dual_view: false,
             bg: None,
@@ -343,10 +345,147 @@ pub(super) fn compute_timeline_camera(engine: &SceneEngine, mode: &str, sample_t
     Some((eye, tgt, fov))
 }
 
-/// Build smart filmstrip timestamps: always includes `impact_frame` & combat markers when `include_markers=true`!
+/// Build smart filmstrip timestamps: always includes `impact_frame` & combat markers when `include_markers=true`,
+/// and samples key narrative phases (windup, charge peak, impact/climax, dissipation) when `include_phases=true`!
+#[allow(dead_code)]
 pub fn build_filmstrip_timestamps(engine: &SceneEngine, count: usize, include_markers: bool) -> Vec<f32> {
+    build_filmstrip_timestamps_ex(engine, count, include_markers, false)
+}
+
+pub fn build_filmstrip_timestamps_ex(
+    engine: &SceneEngine,
+    count: usize,
+    include_markers: bool,
+    include_phases: bool,
+) -> Vec<f32> {
     let n = count.max(1);
     let dur = engine.state.timeline.duration.max(0.2);
+
+    if include_phases && n >= 3 {
+        // 1. Detect climax / impact time from explicit combat markers, hitstops, or peak VFX energy
+        let mut t_impact: Option<f32> = None;
+        let mut t_charge_ev: Option<f32> = None;
+        let mut t_dissip_ev: Option<f32> = None;
+        if let Some(c) = engine.active_clip() {
+            for ev in &c.events {
+                let low = ev.name.to_lowercase();
+                if matches!(low.as_str(), "impact_frame" | "impact" | "hit" | "climax" | "burst" | "detonate" | "slash") {
+                    if t_impact.is_none() || low == "impact_frame" {
+                        t_impact = Some(ev.time.clamp(0.0, dur));
+                    }
+                } else if matches!(low.as_str(), "charge" | "charge_peak" | "windup" | "anticipation" | "cast") {
+                    if t_charge_ev.is_none() {
+                        t_charge_ev = Some(ev.time.clamp(0.0, dur));
+                    }
+                } else if matches!(low.as_str(), "dissipate" | "fade" | "recover" | "follow_through" | "afterglow") {
+                    if t_dissip_ev.is_none() {
+                        t_dissip_ev = Some(ev.time.clamp(0.0, dur));
+                    }
+                }
+            }
+            if t_impact.is_none() {
+                if let Some(hs) = c.hitstops.first() {
+                    t_impact = Some(hs.time.clamp(0.0, dur));
+                }
+            }
+        }
+        // Scan timeline energy to find VFX climax and pre-impact charge peak when not explicitly marked
+        let samples = 16usize;
+        let mut energy = vec![0.0f32; samples];
+        for (i, slot) in energy.iter_mut().enumerate() {
+            let t = dur * (i as f32 / (samples - 1) as f32);
+            let mut e = 0.0f32;
+            for o in &engine.state.objects {
+                if !o.visible || o.is_ref { continue; }
+                if let Some(mt) = engine.state.materials.get(&o.material) {
+                    if o.kind.starts_with("vfx_") || mt.blend == "add" || mt.vfx.is_some() {
+                        let (_, ei, op) = engine.resolved_object_mat_at(o, mt, t);
+                        e += op * ei.max(0.3);
+                    }
+                }
+            }
+            for em in &engine.state.emitters {
+                if em.enabled && engine.resolved_emitter_time_at(em, t).is_some() {
+                    e += em.intensity.max(0.5);
+                }
+            }
+            *slot = e;
+        }
+        let peak_t = t_impact.unwrap_or_else(|| {
+            let (mut bi, mut bv) = (samples / 2, -1.0f32);
+            for (i, &v) in energy.iter().enumerate() {
+                if v > bv { bv = v; bi = i; }
+            }
+            if bv > 0.01 { dur * (bi as f32 / (samples - 1) as f32) } else { dur * 0.5 }
+        }).clamp(dur * 0.12, dur * 0.88);
+
+        let charge_t = t_charge_ev.filter(|&ct| ct > 0.02 && ct < peak_t - 0.02).unwrap_or_else(|| {
+            // Find highest energy sample strictly before impact, else 55% of the way to impact
+            let mut best_t = peak_t * 0.55;
+            let mut best_e = -1.0f32;
+            for (i, &v) in energy.iter().enumerate() {
+                let t = dur * (i as f32 / (samples - 1) as f32);
+                if t >= dur * 0.08 && t <= peak_t - dur * 0.08 && v > best_e {
+                    best_e = v;
+                    best_t = t;
+                }
+            }
+            if best_e > 0.01 { best_t } else { (peak_t * 0.55).clamp(dur * 0.12, (peak_t - 0.03).max(dur * 0.12)) }
+        });
+
+        let dissip_t = t_dissip_ev.filter(|&dt| dt > peak_t + 0.02 && dt < dur).unwrap_or_else(|| {
+            (peak_t + (dur - peak_t) * 0.55).clamp((peak_t + 0.04).min(dur * 0.92), dur * 0.92)
+        });
+
+        if n == 3 {
+            let mut out = vec![charge_t, peak_t, dissip_t];
+            out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            return out;
+        }
+        if n == 4 {
+            // 4 canonical phases: Windup/Start -> Charge Peak -> Impact/Climax -> Dissipation
+            let windup_t = if charge_t > dur * 0.22 { (charge_t * 0.35).min(dur * 0.12) } else { 0.0 };
+            let mut out = vec![windup_t, charge_t, peak_t, dissip_t];
+            out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            return out;
+        }
+        // n >= 5: pin [0.0, charge_t, peak_t, dissip_t, dur] and distribute remaining slots proportionally
+        let mut pinned = vec![0.0f32, dur];
+        for cand in [charge_t, peak_t, dissip_t] {
+            if !pinned.iter().any(|&x| (x - cand).abs() < 0.02) && pinned.len() < n {
+                pinned.push(cand);
+            }
+        }
+        pinned.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let extra = n.saturating_sub(pinned.len());
+        if extra > 0 {
+            let gaps: Vec<f32> = pinned.windows(2).map(|w| (w[1] - w[0]).max(0.0)).collect();
+            let mut counts = vec![0usize; gaps.len()];
+            for _ in 0..extra {
+                let mut best_i = 0usize;
+                let mut best_step = -1.0f32;
+                for (i, &g) in gaps.iter().enumerate() {
+                    let step = g / (counts[i] + 1) as f32;
+                    if step > best_step { best_step = step; best_i = i; }
+                }
+                counts[best_i] += 1;
+            }
+            let mut out = Vec::with_capacity(n);
+            for i in 0..gaps.len() {
+                out.push(pinned[i]);
+                let c = counts[i];
+                for k in 1..=c {
+                    out.push(pinned[i] + gaps[i] * (k as f32 / (c + 1) as f32));
+                }
+            }
+            out.push(*pinned.last().unwrap());
+            out.truncate(n);
+            return out;
+        }
+        pinned.truncate(n);
+        return pinned;
+    }
+
     if !include_markers || n <= 2 {
         return (0..n).map(|i| if n > 1 { dur * i as f32 / (n - 1) as f32 } else { 0.0 }).collect();
     }
@@ -360,8 +499,10 @@ pub fn build_filmstrip_timestamps(engine: &SceneEngine, count: usize, include_ma
                 }
             }
         }
+        // Combat/VFX events take priority over auxiliary camera cues (cam_fov / cam_shake)
         for ev in &c.events {
-            if !ev.name.eq_ignore_ascii_case("impact_frame") {
+            let low = ev.name.to_lowercase();
+            if low != "impact_frame" && !low.starts_with("cam_") {
                 let t = ev.time.clamp(0.0, dur);
                 if !pinned.iter().any(|&x| (x - t).abs() < 0.025) && pinned.len() < n {
                     pinned.push(t);
@@ -372,6 +513,15 @@ pub fn build_filmstrip_timestamps(engine: &SceneEngine, count: usize, include_ma
             let t = hs.time.clamp(0.0, dur);
             if !pinned.iter().any(|&x| (x - t).abs() < 0.025) && pinned.len() < n {
                 pinned.push(t);
+            }
+        }
+        for ev in &c.events {
+            let low = ev.name.to_lowercase();
+            if low.starts_with("cam_") {
+                let t = ev.time.clamp(0.0, dur);
+                if !pinned.iter().any(|&x| (x - t).abs() < 0.025) && pinned.len() < n {
+                    pinned.push(t);
+                }
             }
         }
     }
@@ -463,10 +613,10 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
                 .map(|i| custom.get(i).copied().unwrap_or_else(|| *custom.last().unwrap()).max(0.0))
                 .collect()
         } else {
-            build_filmstrip_timestamps(engine, unique_count, opts.include_markers)
+            build_filmstrip_timestamps_ex(engine, unique_count, opts.include_markers, opts.include_phases)
         }
     } else {
-        build_filmstrip_timestamps(engine, unique_count, opts.include_markers)
+        build_filmstrip_timestamps_ex(engine, unique_count, opts.include_markers, opts.include_phases)
     };
     let mut tile_times: Vec<(f32, &str)> = Vec::with_capacity(render_slots);
     if dual {

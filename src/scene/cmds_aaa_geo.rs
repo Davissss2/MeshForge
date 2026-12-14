@@ -29,7 +29,7 @@ fn parse_pts_list(s: &str) -> Vec<Vec3> {
 }
 
 impl SceneEngine {
-    fn upsert_custom_mesh(&mut self, id: String, mesh: crate::mesh::Mesh, pos: [f32; 3], mat: String) {
+    pub(super) fn upsert_custom_mesh(&mut self, id: String, mesh: crate::mesh::Mesh, pos: [f32; 3], mat: String) {
         let key = format!("aaa_{}_{}", id, self.custom_counter);
         self.custom_counter += 1;
         self.custom_meshes.insert(key.clone(), Arc::new(mesh));
@@ -232,6 +232,8 @@ impl SceneEngine {
                     "nblend" | "normal_blend" => fp.normal_blend = v.parse().unwrap_or(fp.normal_blend),
                     "cross" => fp.cross = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "double_sided" | "ds" => fp.double_sided = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "leaf_style" | "canopy_style" => fp.leaf_style = v.to_lowercase(),
+                    "wind_vcol" | "wind" => fp.wind_vcol = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "m_bark" | "bark_mat" | "m" | "mat" => m_bark = Some(v.to_string()),
                     "m_leaf" | "leaf_mat" => m_leaf = Some(v.to_string()),
                     "bark" => bark_hex = v.to_string(),
@@ -338,6 +340,8 @@ impl SceneEngine {
                     "nblend" | "normal_blend" => fp.normal_blend = v.parse().unwrap_or(fp.normal_blend),
                     "cross" => fp.cross = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "double_sided" | "ds" => fp.double_sided = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "leaf_style" | "canopy_style" => fp.leaf_style = v.to_lowercase(),
+                    "wind_vcol" | "wind" => fp.wind_vcol = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "seed" => fp.seed = v.parse().unwrap_or(42),
                     "m" | "mat" => mat = Some(v.to_string()),
                     "c1" | "leaf" => c1 = v.to_string(),
