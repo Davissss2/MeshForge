@@ -315,6 +315,32 @@ pub(super) fn tools_list() -> &'static Value {
                 }
             }),
             json!({
+                "name": "scene_video",
+                "description": "Export cinematic video (.mp4/.webm/.mov via ffmpeg pipe, or zero-dep MJPEG+PCM .avi / adaptive .gif) or multi-scene storyboard with audio & motion blur.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Output .mp4|.webm|.mov|.avi|.gif path" },
+                        "file": { "type": "string", "description": "Optional .mforge file path (otherwise renders current scene)" },
+                        "storyboard": { "description": "Optional storyboard JSON path or inline {clips:[...]} object" },
+                        "width": { "type": "integer" },
+                        "height": { "type": "integer" },
+                        "fps": { "type": "integer" },
+                        "quality": { "type": "string", "description": "draft|high|ultra" },
+                        "pathtrace": { "type": "boolean" },
+                        "samples": { "type": "integer" },
+                        "motion_blur": { "type": "integer", "description": "Sub-frame shutter samples (0=off, 2..8)" },
+                        "shutter": { "type": "number" },
+                        "audio": { "type": "string", "description": "auto|none|<track.wav>" },
+                        "crf": { "type": "integer" },
+                        "keep_frames": { "type": "string" },
+                        "clip": { "type": "string" },
+                        "duration": { "type": "number" }
+                    },
+                    "required": ["path"]
+                }
+            }),
+            json!({
                 "name": "scene_gif",
                 "description": "Export animated GIF89a loop or turntable.",
                 "inputSchema": {

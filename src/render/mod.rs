@@ -1,7 +1,7 @@
 pub mod diag_overlay;
 mod env;
 mod gif;
-mod post;
+pub(crate) mod post;
 mod post_cinematic;
 mod prepare;
 pub mod qa_diff;
@@ -10,7 +10,7 @@ mod shade;
 mod shadow;
 mod sheets;
 mod sky_cosmos;
-mod tex_filter;
+pub(crate) mod tex_filter;
 pub mod vfx_qa;
 mod water;
 

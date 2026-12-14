@@ -193,14 +193,21 @@ impl SceneEngine {
             .map(|c| c.sample_pos_with_base("cam", self.state.camera.pos, t))
             .unwrap_or(self.state.camera.pos);
         let mut tgt = clip.and_then(|c| c.sample_target("cam", "target", t)).unwrap_or(self.state.camera.target);
-        let fov = clip
+        let mut fov = clip
             .and_then(|c| c.sample_target("cam", "fov", t))
             .map(|v| v[0].clamp(15.0, 110.0))
             .unwrap_or(self.state.camera.fov);
-        let roll = clip
+        let mut roll = clip
             .and_then(|c| c.sample_target("cam", "roll", t))
             .map(|v| v[0].clamp(-180.0, 180.0))
             .unwrap_or(self.state.camera.roll);
+
+        if let Some(seq) = crate::video::eval_camera_sequence(&self.state.cam_paths, &self.state.shots, t, tgt) {
+            pos = seq.pos.to_arr();
+            tgt = seq.target.to_arr();
+            if let Some(f) = seq.fov { fov = f; }
+            if let Some(r) = seq.roll { roll = r; }
+        }
 
         let mut apply_shake = |start: f32, dur: f32, amp: f32, freq: f32| {
             if t >= start && t <= start + dur && amp > 1e-4 {

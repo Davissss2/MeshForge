@@ -30,6 +30,7 @@ mod sfx;
 mod textures;
 mod ui_maker;
 mod vfx;
+mod video;
 
 use std::env;
 use std::fs;
@@ -83,6 +84,8 @@ ANIMATION, VFX & TEXTURES:
                                             Export timestamped multi-frame animation/VFX QA contact sheet PNG
   meshforge gif [-i in.mforge | --preset name] [-o loop.gif] [--res 480] [--aspect 16:9 | --h 270] [--frames 20] [--fps 15] [--turntable]
                                             Export pure-Rust animated GIF89a loop or 360 turntable (0 ffmpeg)
+  meshforge video (-i in.mforge | --storyboard board.json) -o out.mp4|out.webm|out.avi|out.gif [--fps 24|30|60] [--res 1280x720] [--quality draft|high|ultra] [--pathtrace --samples 16] [--motion-blur 4] [--audio auto|track.wav|none] [--crf 18] [--keep-frames dir/]
+                                            Export cinema video (0-dep MJPEG+PCM AVI / adaptive GIF, or H.264/VP9/ProRes via ffmpeg pipe)
   meshforge spritesheet [-i in.mforge | --preset name] [-o sheet.png] [--cols 4] [--rows 2] [--cell 192] [--opaque] [--turntable]
                                             Export transparent animated clip spritesheet or 360 turntable PNG
   meshforge tex "<recipe>" [--res 1024] -o prefix
@@ -555,6 +558,14 @@ fn main() {
                     match cli_sfx::run_batch_sfx_job(&label, job, &job_vars, &resolve_rel, &resolve_out, manifest_dir.as_deref()) {
                         Ok(msg) => { println!("[{}] OK SFX {}", label, msg); ok_count += 1; }
                         Err(e) => { eprintln!("[{}] FAIL SFX: {}", label, e); fail_count += 1; }
+                    }
+                    continue;
+                }
+                // Video / Storyboard batch job
+                if job.get("storyboard").is_some() || job.get("video").is_some() {
+                    match video::run_batch_video_job(&label, job, &resolve_rel, &resolve_out, manifest_dir.as_deref()) {
+                        Ok(msg) => { println!("[{}] OK VIDEO {}", label, msg); ok_count += 1; }
+                        Err(e) => { eprintln!("[{}] FAIL VIDEO: {}", label, e); fail_count += 1; }
                     }
                     continue;
                 }
@@ -1429,6 +1440,7 @@ fn main() {
             }
             println!("FILMSTRIP {} ({}x{} @ {}x{}px, {} bytes)", out_png, cols, rows, cell, cell_h.unwrap_or(cell), png.len());
         }
+        "video" | "movie" => video::run_video_cli(&args),
         "gif" => {
             let mut in_file: Option<String> = None;
             let mut preset_opt: Option<String> = None;
@@ -1988,3 +2000,5 @@ mod tests;
 mod tests_upgrades;
 #[cfg(test)]
 mod tests_sfx;
+#[cfg(test)]
+mod tests_video;

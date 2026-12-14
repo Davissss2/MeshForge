@@ -24,7 +24,7 @@ pub(super) fn try_call_render_export_tool(engine: &mut SceneEngine, live_addr: O
     if !matches!(
         name,
         "scene_export" | "scene_render" | "scene_vfx_flipbook" | "vfx_fluid" | "scene_vfx_sheet"
-            | "scene_export_game" | "scene_spritesheet" | "scene_gif" | "scene_filmstrip"
+            | "scene_export_game" | "scene_spritesheet" | "scene_gif" | "scene_video" | "scene_filmstrip"
             | "scene_vfx_audit" | "scene_anim_audit" | "scene_rig_info" | "scene_bake_maps"
             | "scene_audit" | "scene_anchors" | "scene_diff"
     ) {
@@ -386,6 +386,61 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             match write_file_auto(path, &bytes) {
                 Ok(_) => tool_ok(format!("Rendered spritesheet {}x{} -> {} ({} bytes)", cols, rows, path, bytes.len())),
                 Err(e) => tool_err(format!("Write error: {}", e)),
+            }
+        }
+        "scene_video" => {
+            let mut opts = crate::video::VideoOptions::default();
+            opts.out_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("out.avi").to_string();
+            opts.width = args.get("width").and_then(|v| v.as_u64()).unwrap_or(1280) as u32;
+            opts.height = args.get("height").and_then(|v| v.as_u64()).unwrap_or((opts.width as u64 * 9 / 16).max(64)) as u32;
+            opts.fps = args.get("fps").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
+            opts.quality = args.get("quality").and_then(|v| v.as_str()).unwrap_or("high").to_string();
+            opts.pathtrace = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(false);
+            opts.samples = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(16) as u32;
+            opts.motion_blur = args.get("motion_blur").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            opts.shutter = args.get("shutter").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+            opts.crf = args.get("crf").and_then(|v| v.as_u64()).unwrap_or(18) as u32;
+            opts.keep_frames = args.get("keep_frames").and_then(|v| v.as_str()).map(|s| s.to_string());
+            opts.clip = args.get("clip").and_then(|v| v.as_str()).map(|s| s.to_string());
+            opts.duration_override = args.get("duration").and_then(|v| v.as_f64()).map(|d| d as f32);
+            opts.quiet = true;
+            if let Some(a) = args.get("audio").and_then(|v| v.as_str()) {
+                opts.audio = match a.to_ascii_lowercase().as_str() {
+                    "none" | "off" | "0" => crate::video::AudioMode::None,
+                    "auto" => crate::video::AudioMode::Auto,
+                    _ => crate::video::AudioMode::File(a.to_string()),
+                };
+            }
+            let res = if let Some(sb_val) = args.get("storyboard") {
+                let (spec, bdir) = if let Some(p) = sb_val.as_str() {
+                    let raw = match fs::read_to_string(p) {
+                        Ok(s) => s,
+                        Err(e) => return tool_err(format!("Failed reading storyboard '{}': {}", p, e)),
+                    };
+                    let sp: crate::video::StoryboardSpec = match serde_json::from_str(&raw) {
+                        Ok(s) => s,
+                        Err(e) => return tool_err(format!("Invalid storyboard JSON: {}", e)),
+                    };
+                    (sp, std::path::Path::new(p).parent().map(|d| d.to_path_buf()))
+                } else {
+                    match serde_json::from_value::<crate::video::StoryboardSpec>(sb_val.clone()) {
+                        Ok(sp) => (sp, None),
+                        Err(e) => return tool_err(format!("Invalid storyboard object: {}", e)),
+                    }
+                };
+                crate::video::render_storyboard_video(&spec, bdir.as_deref(), &opts)
+            } else if let Some(fpath) = args.get("file").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                let mut tmp = SceneEngine::empty();
+                if let Err(e) = tmp.load_input_file(fpath) {
+                    return tool_err(e);
+                }
+                crate::video::render_scene_video(&tmp, &opts)
+            } else {
+                crate::video::render_scene_video(engine, &opts)
+            };
+            match res {
+                Ok(r) => tool_ok(serde_json::to_string_pretty(&r).unwrap_or_default()),
+                Err(e) => tool_err(format!("scene_video error: {}", e)),
             }
         }
         "scene_gif" => {

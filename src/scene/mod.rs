@@ -903,7 +903,47 @@ impl SceneEngine {
             "fog" => self.cmd_fog(&tokens[1..]),
             "post" | "compositor" => self.cmd_post(&tokens[1..]),
             "cam" | "camera" => self.cmd_cam(&tokens[1..]),
-            "cam_def" | "shot" => self.cmd_cam_def(&tokens[1..]),
+            "cam_path" | "campath" => {
+                match crate::video::parse_cam_path_cmd(&tokens[1..])? {
+                    None => self.state.cam_paths.clear(),
+                    Some(cp) => {
+                        if cp.t1 > self.state.timeline.duration {
+                            self.state.timeline.duration = cp.t1;
+                        }
+                        self.state.cam_paths.push(cp);
+                    }
+                }
+                Ok(())
+            }
+            "cam_def" | "shot" => {
+                if tokens.get(1).map(|s| s.eq_ignore_ascii_case("clear")).unwrap_or(false) {
+                    self.state.shots.clear();
+                    self.state.cameras.clear();
+                    return Ok(());
+                }
+                if let Some(sh) = crate::video::parse_timed_shot_cmd(
+                    &tokens[1..],
+                    self.state.camera.pos,
+                    self.state.camera.target,
+                    self.state.camera.fov,
+                )? {
+                    if sh.t1 > self.state.timeline.duration {
+                        self.state.timeline.duration = sh.t1;
+                    }
+                    let mut c = self.state.camera.clone();
+                    c.pos = sh.pos;
+                    c.target = sh.target;
+                    c.fov = sh.fov;
+                    c.roll = sh.roll;
+                    self.state.cameras.insert(sh.name.clone(), c);
+                    self.state.shots.retain(|ex| ex.name != sh.name);
+                    self.state.shots.push(sh);
+                    self.state.shots.sort_by(|a, b| a.t0.partial_cmp(&b.t0).unwrap_or(std::cmp::Ordering::Equal));
+                    Ok(())
+                } else {
+                    self.cmd_cam_def(&tokens[1..])
+                }
+            }
             "anim" => self.cmd_anim(&tokens[1..]),
             // --- AAA VFX, KEYFRAME TIMELINE & CHARACTER RIGGING ---
             "vfx" => self.cmd_vfx(&tokens[1..]),
