@@ -7,6 +7,7 @@ pub(super) enum TexPattern {
     Fabric, Stripes, Brushed, Carbon, Tiles, Plaster, Rock, Scales, Lava, Ice, Cobble,
     HexArmor, VoxCube, Nebula, Water, Gradient, Solid, Noise,
     RoofTiles, LatticeScreen, WovenMat, AshlarStone, BarkStriated, ForgedSteel, DiamondWrap,
+    Window, Corrugated,
 }
 
 impl TexPattern {
@@ -45,6 +46,8 @@ impl TexPattern {
             "bark_striated" | "bark_cherry" => Self::BarkStriated,
             "forged_steel" | "damascus_steel" | "damascus" | "hamon" => Self::ForgedSteel,
             "diamond_wrap" | "tsuka_ito" | "hilt_wrap" => Self::DiamondWrap,
+            "window" | "win_glass" | "facade_glass" => Self::Window,
+            "corrugated" | "sheet_metal" | "ribbed_metal" => Self::Corrugated,
             "gradient" => Self::Gradient,
             "solid" => Self::Solid,
             _ => Self::Noise,
@@ -482,6 +485,56 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
         TexPattern::DiamondWrap => super::patterns_stylized::eval_diamond_wrap(u, v, scale, seed),
         TexPattern::Gradient => (clamp01(v), 0.5, 0.5),
         TexPattern::Solid => (0.0, 0.5, 0.5),
+        TexPattern::Window => {
+            // Architectural glass facade: t=0 -> c1 (bright sky reflection), t=1 -> c2 (dark interior/frame)
+            let cols = scale.max(1.0);
+            let rows = (scale * 1.25).max(1.0);
+            let gx = u * cols;
+            let gy = v * rows;
+            let ix = gx.floor() as i32;
+            let iy = gy.floor() as i32;
+            let fx = gx.fract();
+            let fy = gy.fract();
+            let pane_h = ((ix.wrapping_mul(374761393) ^ iy.wrapping_mul(668265263) ^ seed.wrapping_mul(1442695041)) as u32)
+                .wrapping_mul(2654435761);
+            let pane_f = (pane_h & 0xFFFF) as f32 / 65535.0;
+            let frame_x = fx < 0.055 || fx > 0.945;
+            let frame_y = fy < 0.055 || fy > 0.945;
+            if frame_x || frame_y {
+                (0.96, 0.88, 0.42)
+            } else {
+                // Sky reflection bright near top (fy small), deep dark interior + venetian blinds below
+                let sky_grad = clamp01(1.0 - fy * 1.30);
+                let diag_streak = (1.0 - ((fx * 0.72 + fy * 0.68 - 0.48).abs() * 5.6)).clamp(0.0, 1.0) * 0.36;
+                let blind_wave = (((fy * 14.0) * std::f32::consts::TAU).sin() * 0.5 + 0.5) * 0.22;
+                let has_blinds = pane_f > 0.42 && fy > 0.34;
+                let dark_int = if has_blinds {
+                    0.66 + blind_wave
+                } else if pane_f > 0.64 {
+                    0.56 + (fx - 0.5).abs() * 0.28
+                } else {
+                    0.82 + tile_noise(u, v, scale * 6.0, seed + 17) * 0.10
+                };
+                let sky_t = clamp01(0.24 - diag_streak);
+                let tv = clamp01(lerp_f32(dark_int, sky_t, sky_grad));
+                let rough = if has_blinds { 0.16 } else { 0.05 + (1.0 - sky_grad) * 0.06 };
+                (tv, 0.46 + if has_blinds { blind_wave * 0.22 } else { 0.0 }, rough)
+            }
+        }
+        TexPattern::Corrugated => {
+            // Weathered galvanized sheet metal: t=0 -> c1 (bright ridge crest), t=1 -> c2 (shadowed flute trough)
+            let ribs = scale.max(1.0) * 2.0;
+            let wave = (u * ribs * std::f32::consts::TAU).sin();
+            let rib_h = clamp01(0.5 + (wave * 1.45).clamp(-1.0, 1.0) * 0.48);
+            let lap_v = (v * (scale * 0.50).max(1.0)).fract();
+            let seam = if lap_v < 0.04 { 0.32 } else { 0.0 };
+            let spangle = tile_noise(u, v, scale * 12.0, seed + 19) * 0.12;
+            let grime = fbm(u, v, scale * 1.4, 4, seed + 31);
+            let drip = fbm_xy(u, v, scale * 3.5, scale * 0.9, 3, seed + 73);
+            let tv = clamp01((1.0 - rib_h) * 0.78 + (1.0 - grime) * 0.14 + (1.0 - drip) * 0.08 + seam - spangle * 0.4);
+            let rough = clamp01(0.28 + (1.0 - rib_h) * 0.22 + (1.0 - grime) * 0.20 + seam * 0.35);
+            (tv, clamp01(rib_h - seam * 0.7), rough)
+        }
         TexPattern::Noise => {
             let w = fbm(u, v, scale, 3, seed + 7) * 0.1;
             let n1 = fbm(u + w, v - w, scale * 2.0, 6, seed);
@@ -595,6 +648,8 @@ pub(super) fn default_pattern_palette(name: &str) -> ([u8; 3], [u8; 3]) {
         "bark_striated" | "bark_cherry" => ([86, 56, 48], [46, 28, 24]),
         "forged_steel" | "damascus_steel" | "damascus" | "hamon" => ([224, 234, 246], [96, 108, 124]),
         "diamond_wrap" | "tsuka_ito" | "hilt_wrap" => ([32, 34, 42], [228, 224, 212]),
+        "window" | "win_glass" | "facade_glass" => ([120, 168, 216], [42, 33, 24]),
+        "corrugated" | "sheet_metal" | "ribbed_metal" => ([192, 202, 212], [116, 128, 140]),
         _ => ([180, 180, 180], [90, 90, 90]),
     }
 }

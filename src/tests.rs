@@ -5433,3 +5433,122 @@ Frame Time: 0.1
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_e2e_hardening_and_arch_upgrades() {
+        let tmp = std::env::temp_dir().join("mf_e2e_hardening_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. UI DSL: --var with spaces preserved, comp numeric label="340" preserved, no wrapper overflow, sibling button font harmony
+        let (mut spec, _) = crate::ui_maker::build_ui_from_dsl("ui 1280x720 mode=hud");
+        spec.tokens.insert("title".into(), "MESHFORGE E2E".into());
+        let dsl = r#"
+comp Pill label="0" {
+  hstack p_row size=150,42 gap=8 pad=8 align=center bg=#182032,#0f172a border=#38bdf8 rad=12 stroke=2 {
+    text val $label flex=1 fg=#ffffff font=bold font_px=18 align=left
+  }
+}
+hstack top_bar anchor=tr off=-20,58 size=330,48 gap=10 align=center {
+  use Pill id=coins label="12,450"
+  use Pill id=gems label="340"
+}
+text title_lbl $title rect=24,80,300,32 fg=#ffffff font=bold font_px=18
+hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#182032,#0f172a border=#334155 rad=16 stroke=2 {
+  btn sk1 "Q SLASH" flex=1 h=54 bg=#1e293b,#0f172a border=#38bdf8 fg=#ffffff rad=10 stroke=2
+  btn sk2 "E DASH" flex=1 h=54 bg=#1e293b,#0f172a border=#a855f7 fg=#ffffff rad=10 stroke=2
+  btn sk3 "R BURST" flex=1 h=54 bg=#3b1d2e,#1e0f18 border=#f43f5e fg=#ffffff rad=10 stroke=2
+}
+"#;
+        let _ = crate::ui_maker::exec_ui_dsl(&mut spec, dsl);
+        let title_l = spec.layers.iter().find(|l| l.id == "title_lbl").unwrap();
+        assert_eq!(title_l.text, "MESHFORGE E2E", "--var value with space must not truncate");
+        let gems_l = spec.layers.iter().find(|l| l.id.contains("gems") && l.kind == "text").unwrap();
+        assert_eq!(gems_l.text, "340", "numeric label in comp/use must not be dropped");
+        let row_l = spec.layers.iter().find(|l| l.id.contains("coins_p_row")).unwrap();
+        assert!(row_l.h <= 48, "component root must not overflow slot height: {}", row_l.h);
+        let _ = crate::ui_maker::autofix_ui_spec(&mut spec, "roblox");
+        let px1 = spec.layers.iter().find(|l| l.id == "sk1").unwrap().font_px;
+        let px2 = spec.layers.iter().find(|l| l.id == "sk2").unwrap().font_px;
+        let px3 = spec.layers.iter().find(|l| l.id == "sk3").unwrap().font_px;
+        assert!((px1 - px2).abs() < 0.5 && (px2 - px3).abs() < 0.5, "sibling buttons must have uniform font_px: {}, {}, {}", px1, px2, px3);
+
+        // 2. Cone must have 0 DEGENERATE_FACES and vfx_slash_arc must honor life=t0..t1
+        let mut eng_cone = SceneEngine::empty();
+        assert!(eng_cone.exec("cone c1 0.3,0.8,8 @0,0.4,0").ok);
+        let chk = eng_cone.query_audit_json(&[], 0.0);
+        let chk_s = chk.to_string();
+        assert!(!chk_s.contains("DEGENERATE_FACES"), "cone must have 0 DEGENERATE_FACES: {}", chk_s);
+        let mut eng = SceneEngine::empty();
+        assert!(eng.exec("clip test_clip dur=1.0\nvfx_slash_arc arc1 r=1.4 life=0.35..0.75 fade=0.05,0.1").ok);
+        let clip = eng.state.clips.get("test_clip").unwrap();
+        assert!(clip.tracks.iter().any(|tr| tr.target == "arc1" && tr.prop == "opacity"), "vfx_slash_arc must emit opacity keys from life=");
+
+        // 3. Render QA on vertical gradient backdrop must NOT false-positive border_clip_sides
+        let mut eng_qa = SceneEngine::empty();
+        assert!(eng_qa.exec("env studio_dark\nrbox b 0.6,0.6,0.6,0.03,1 @0,0.3,0 m=#e2e8f0\ncam auto").ok);
+        let cam = eng_qa.state.camera.clone();
+        let rgba = crate::render::render_rgba_with_cam(
+            &eng_qa,
+            160,
+            120,
+            crate::math::Vec3::new(cam.pos[0], cam.pos[1], cam.pos[2]),
+            crate::math::Vec3::new(cam.target[0], cam.target[1], cam.target[2]),
+            cam.fov,
+            false,
+        );
+        let qa_v: serde_json::Value = serde_json::from_str(&crate::render::compute_render_qa_json(&rgba, 160, 120)).unwrap();
+        assert!(qa_v["border_clip_sides"].as_array().unwrap().is_empty(), "vertical studio gradient must not false-positive border clip: {}", qa_v);
+
+        // 4. Light GLB (<500KB) on merge_by_material + out_catalog unified Luau merge + 1px PNG tweak
+        let cat_path = tmp.join("UnifiedCatalog.luau");
+        let glb_a = tmp.join("WhA.glb");
+        let mut eng_wh = SceneEngine::empty();
+        assert!(eng_wh.exec("building wh style=jp_warehouse seed=3").ok);
+        let req_a = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "roblox_model_export", "arguments": {
+                "name": "WhA", "merge_by_material": true, "atlas_res": 256,
+                "out_dir": tmp.to_string_lossy(), "out_glb": glb_a.to_string_lossy(),
+                "out_catalog": cat_path.to_string_lossy()
+            }}
+        }).to_string();
+        let res_a = crate::mcp::handle_rpc_line(&mut eng_wh, None, &req_a).unwrap();
+        assert_eq!(res_a["result"]["isError"].as_bool(), None, "WhA export failed: {:?}", res_a);
+        assert!(std::fs::metadata(&glb_a).unwrap().len() < 500_000, "merge_by_material GLB must strip embedded PNGs (<500KB)");
+
+        let mut eng_kb = SceneEngine::empty();
+        assert!(eng_kb.exec("building kb style=jp_konbini seed=7").ok);
+        let req_b = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "roblox_model_export", "arguments": {
+                "name": "KbB", "merge_by_material": true, "atlas_res": 256,
+                "out_dir": tmp.to_string_lossy(), "out_catalog": cat_path.to_string_lossy()
+            }}
+        }).to_string();
+        let res_b = crate::mcp::handle_rpc_line(&mut eng_kb, None, &req_b).unwrap();
+        assert_eq!(res_b["result"]["isError"].as_bool(), None, "KbB export failed: {:?}", res_b);
+        let cat_src = std::fs::read_to_string(&cat_path).unwrap();
+        assert!(cat_src.contains("[\"WhA\"]") && cat_src.contains("[\"KbB\"]") && cat_src.contains("SubMats"), "out_catalog must accumulate both models");
+
+        // 5. Building seed variation, industrial warehouse wall AO vcols, window & corrugated PBR + emissive mask + 1px PNG tweak
+        let mut p1 = crate::mesh::BuildingParams::default();
+        p1.apply_style_preset("jp_apartment");
+        p1.seed = 1;
+        let mut p2 = crate::mesh::BuildingParams::default();
+        p2.apply_style_preset("jp_apartment");
+        p2.seed = 2;
+        let (_, w1, _, _, _, a1) = crate::mesh::build_building_parts_ex(&p1);
+        let (_, _, _, _, _, a2) = crate::mesh::build_building_parts_ex(&p2);
+        assert_eq!(w1.colors.len(), w1.positions.len(), "building wall must include vertical AO vertex colors");
+        assert_ne!(a1.positions, a2.positions, "building seed must vary urban accent geometry");
+
+        let wh_win = eng_wh.state.materials.get("wh_win").unwrap();
+        assert_eq!(wh_win.texture.as_ref().unwrap().kind, "window");
+        assert_eq!(wh_win.em_mask.as_deref(), Some("window"));
+        let em_png = crate::mesh::generate_pbr_emissive_mask_png(wh_win, 256);
+        let tweaked = crate::roblox_cloud::tweak_png_1px(&em_png).expect("tweak_png_1px must succeed");
+        assert_ne!(crate::roblox_cloud::sha256_hex(&em_png), crate::roblox_cloud::sha256_hex(&tweaked));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }

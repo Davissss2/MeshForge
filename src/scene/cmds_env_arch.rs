@@ -526,11 +526,21 @@ impl SceneEngine {
         let mut ink = "#05030a".to_string();
         let mut ei = 2.8f32;
         let mut parent: Option<String> = None;
+        let mut life_span: Option<(f32, f32)> = None;
+        let mut fade_io: (f32, f32) = (0.04, 0.12);
+        let mut scale_curve: Option<Vec<f32>> = None;
         for tok in &args[1..] {
             if let Some(rest) = tok.strip_prefix('@') { pos = self.resolve_pos_expr(rest); }
             else if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
-                    "r" | "rad" => r = v.parse().unwrap_or(r),
+                    "r" | "rad" => {
+                        if v.contains(',') {
+                            let ns: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                            if ns.len() >= 3 { rot = [ns[0], ns[1], ns[2]]; }
+                        } else {
+                            r = v.parse().unwrap_or(r);
+                        }
+                    }
                     "w" | "width" => w = v.parse().unwrap_or(w),
                     "arc" | "sweep" => arc = v.parse().unwrap_or(arc),
                     "thick" | "t" => thick = v.parse().unwrap_or(thick),
@@ -542,6 +552,25 @@ impl SceneEngine {
                     "r_deg" | "rot" => {
                         let ns: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                         if ns.len() >= 3 { rot = [ns[0], ns[1], ns[2]]; }
+                    }
+                    "life" => {
+                        if let Some((a, b)) = v.split_once("..") {
+                            if let (Ok(t0), Ok(t1)) = (a.parse::<f32>(), b.parse::<f32>()) {
+                                life_span = Some((t0.max(0.0), t1.max(t0 + 0.01)));
+                            }
+                        }
+                    }
+                    "fade" | "fade_io" => {
+                        if let Some((a, b)) = v.split_once(',') {
+                            if let Ok(fi) = a.parse::<f32>() { fade_io.0 = fi.max(0.0); }
+                            if let Ok(fo) = b.parse::<f32>() { fade_io.1 = fo.max(0.0); }
+                        } else if let Ok(f) = v.parse::<f32>() {
+                            fade_io = (f.max(0.0), f.max(0.0));
+                        }
+                    }
+                    "scale_curve" | "scurve" => {
+                        let vals: Vec<f32> = v.split("->").filter_map(|s| s.trim().parse::<f32>().ok()).collect();
+                        if vals.len() >= 2 { scale_curve = Some(vals); }
                     }
                     _ => {}
                 }
@@ -571,6 +600,7 @@ impl SceneEngine {
             o.rot = rot;
             o.parent = parent;
         }
+        self.apply_life_keyframes(&id, [1.0, 1.0, 1.0], life_span, fade_io, scale_curve.as_deref());
         Ok(())
     }
 

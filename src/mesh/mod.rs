@@ -3,6 +3,7 @@ pub mod atlas_bake;
 pub mod arch_building;
 pub mod arch_env;
 mod arch_facade;
+mod arch_industrial;
 mod bevel;
 pub mod botanical;
 pub mod botanical_extra;

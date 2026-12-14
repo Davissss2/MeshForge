@@ -1146,15 +1146,36 @@ pub fn generate_pbr_emissive_mask_png(mat: &MaterialDef, res: u32) -> Vec<u8> {
         let (mw, mh) = (maps.width as usize, maps.height as usize);
         let thresh = mat.em_thresh.clamp(0.0, 1.0);
         let mode_l = mode.to_lowercase();
+        let seed_w = rec.seed;
+        let sc_w = rec.scale.max(1.0);
         for y in 0..(sz as usize) {
             let sy = (y * mh) / sz as usize;
+            let vf = y as f32 / sz as f32;
             for x in 0..(sz as usize) {
                 let sx = (x * mw) / sz as usize;
+                let uf = x as f32 / sz as f32;
                 let si = (sy * mw + sx) * 4;
                 let luma = (0.2126 * maps.albedo[si] as f32
                     + 0.7152 * maps.albedo[si + 1] as f32
                     + 0.0722 * maps.albedo[si + 2] as f32) / 255.0;
                 let m = match mode_l.as_str() {
+                    "window" => {
+                        let gx = uf * sc_w;
+                        let gy = vf * (sc_w * 1.25);
+                        let ix = gx.floor() as i32;
+                        let iy = gy.floor() as i32;
+                        let fx = gx.fract();
+                        let fy = gy.fract();
+                        let h = ((ix.wrapping_mul(374761393) ^ iy.wrapping_mul(668265263) ^ seed_w.wrapping_mul(1442695041)) as u32)
+                            .wrapping_mul(2654435761);
+                        let pf = (h & 0xFFFF) as f32 / 65535.0;
+                        if fx < 0.06 || fx > 0.94 || fy < 0.06 || fy > 0.94 || pf <= 0.62 {
+                            0.0
+                        } else {
+                            // Warm interior glow strongest in lower 65% of lit panes
+                            ((fy - 0.18) / 0.55).clamp(0.18, 1.0)
+                        }
+                    }
                     "low" | "dark" | "cavity" => ((thresh - luma) / thresh.max(0.05)).clamp(0.0, 1.0),
                     "edge" => (1.0 - ((luma - thresh).abs() * 4.0)).clamp(0.0, 1.0),
                     _ => ((luma - thresh) / (1.0 - thresh).max(0.05)).clamp(0.0, 1.0),

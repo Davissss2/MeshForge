@@ -454,7 +454,7 @@ pub fn handle_roblox_model_batch(
             target_engine: "roblox".into(),
             lod_ratio: 1.0,
             max_tris: 18000,
-            embed_textures: true,
+            embed_textures: !merge_by_material,
         });
         write_file_auto(&glb_path, &glb_bytes).map_err(|e| format!("Write GLB {}: {}", glb_path, e))?;
 
@@ -464,6 +464,15 @@ pub fn handle_roblox_model_batch(
                 .map_err(|e| format!("FBX upload '{}': {}", safe_name, e))?;
             mesh_id = res.rbx_url.clone();
             asset_map.insert(format!("{}_Mesh", safe_name), res.rbx_url);
+        }
+        if let Some(cat_path) = args.get("out_catalog").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            let entry = crate::game_export::ModelCatalogEntry {
+                name: safe_name.clone(),
+                mesh_id: mesh_id.clone(),
+                height: crate::game_export::estimate_scene_height_studs(target_eng),
+                sub_mats: Vec::new(),
+            };
+            let _ = crate::game_export::merge_and_write_model_catalog_luau(Path::new(cat_path), &entry);
         }
         results.push(json!({
             "name": safe_name,

@@ -3,6 +3,7 @@ mod godot_unreal;
 mod roblox;
 mod roblox_anim;
 mod roblox_anim_batch;
+mod roblox_catalog;
 pub mod roblox_materials;
 mod roblox_model;
 mod roblox_plugin;
@@ -26,6 +27,7 @@ pub use roblox_anim::{
     build_roblox_anim_luau_ex, RobloxAnimExportOptions,
 };
 pub use roblox_anim_batch::{build_roblox_anim_bundle_luau, BatchAnimClip};
+pub use roblox_catalog::{estimate_scene_height_studs, merge_and_write_model_catalog_luau, CatalogSubMat, ModelCatalogEntry};
 #[allow(unused_imports)]
 pub use roblox_materials::{
     build_roblox_material_variants_luau, compute_studs_per_tile, infer_roblox_base_material,

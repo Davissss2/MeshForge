@@ -593,7 +593,7 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     let mut nebula_em = if is_nebula { vec![0u8; size * size * 4] } else { Vec::new() };
     let has_proc_metal = matches!(
         kind,
-        TexPattern::Rust | TexPattern::Circuit | TexPattern::HexArmor | TexPattern::ForgedSteel
+        TexPattern::Rust | TexPattern::Circuit | TexPattern::HexArmor | TexPattern::ForgedSteel | TexPattern::Corrugated
     );
     let mut metallic_buf = if has_proc_metal { vec![0u8; size * size] } else { Vec::new() };
 
@@ -659,6 +659,8 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
                     TexPattern::HexArmor => if h > 0.36 { 0.88 } else { 0.08 },
                     // Polished Damascus/hamon steel vs dark forged patina creases
                     TexPattern::ForgedSteel => clamp01(0.62 + h * 0.36),
+                    // Galvanized sheet steel ridges gleam; oxidized seams & grime troughs are rougher
+                    TexPattern::Corrugated => clamp01(0.78 - t * 0.46),
                     _ => 0.0,
                 };
                 if let Some(layer) = smart_layer {
@@ -710,7 +712,7 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     if !is_nebula
         && !matches!(
             kind,
-            TexPattern::Solid | TexPattern::Gradient | TexPattern::Checker | TexPattern::VoxCube | TexPattern::Lava | TexPattern::Water
+            TexPattern::Solid | TexPattern::Gradient | TexPattern::Checker | TexPattern::VoxCube | TexPattern::Lava | TexPattern::Water | TexPattern::Window
         )
     {
         let met_opt = if has_proc_metal { Some(metallic_buf.as_mut_slice()) } else { None };
@@ -745,6 +747,45 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
                 em[p4] = (c1[0] as f32 * glow_c1 + c2[0] as f32 * glow_c2).round().clamp(0.0, 255.0) as u8;
                 em[p4 + 1] = (c1[1] as f32 * glow_c1 + c2[1] as f32 * glow_c2).round().clamp(0.0, 255.0) as u8;
                 em[p4 + 2] = (c1[2] as f32 * glow_c1 + c2[2] as f32 * glow_c2).round().clamp(0.0, 255.0) as u8;
+                em[p4 + 3] = 255;
+            }
+        }
+        Some(em)
+    } else if matches!(kind, TexPattern::Window) {
+        // Selective warm interior glow ONLY in ~35% of lit panes (zero glow on mullions or unlit panes)
+        let mut em = vec![0u8; size * size * 4];
+        let cols = scale.max(1.0);
+        let rows = (scale * 1.25).max(1.0);
+        for y in 0..size {
+            let vf = y as f32 / size as f32;
+            let gy = vf * rows;
+            let iy = gy.floor() as i32;
+            let fy = gy.fract();
+            for x in 0..size {
+                let uf = x as f32 / size as f32;
+                let gx = uf * cols;
+                let ix = gx.floor() as i32;
+                let fx = gx.fract();
+                let p4 = (y * size + x) * 4;
+                if fx < 0.06 || fx > 0.94 || fy < 0.06 || fy > 0.94 {
+                    em[p4 + 3] = 255;
+                    continue;
+                }
+                let pane_h = ((ix.wrapping_mul(374761393) ^ iy.wrapping_mul(668265263) ^ seed.wrapping_mul(1442695041)) as u32)
+                    .wrapping_mul(2654435761);
+                let pane_f = (pane_h & 0xFFFF) as f32 / 65535.0;
+                if pane_f > 0.64 {
+                    let warm = (0.35 + fy * 0.65) * (1.0 - (fx - 0.5).abs() * 0.95).clamp(0.25, 1.0);
+                    let blind = if pane_f < 0.80 && fy > 0.35 {
+                        0.45 + 0.55 * (((fy * 14.0) * std::f32::consts::TAU).sin() * 0.5 + 0.5)
+                    } else {
+                        1.0
+                    };
+                    let g = (warm * blind).clamp(0.0, 1.0);
+                    em[p4] = (255.0 * g).round() as u8;
+                    em[p4 + 1] = (206.0 * g).round() as u8;
+                    em[p4 + 2] = (128.0 * g).round() as u8;
+                }
                 em[p4 + 3] = 255;
             }
         }

@@ -273,6 +273,9 @@ fn parse_attrs(tokens: &[String]) -> ParsedAttrs {
             text = Some(unquote(tok));
         }
     }
+    if nums.len() == 1 && text.is_none() {
+        text = Some(nums[0].to_string());
+    }
     let pos_rect = if nums.len() == 4 { Some((nums[0], nums[1], nums[2], nums[3])) } else { None };
     ParsedAttrs { text, pos_rect, kv }
 }
@@ -513,7 +516,9 @@ fn substitute_vars(src: &str, vars: &HashMap<String, String>) -> String {
                     esc = false;
                 }
             }
-            if in_q.is_none() && prefix.ends_with('=') {
+            let is_plain_text = !val.contains('=') && !val.contains('{') && !val.contains(';');
+            let at_positional = prefix.is_empty() || prefix.chars().last().map(|c| c.is_whitespace()).unwrap_or(false);
+            if in_q.is_none() && (prefix.ends_with('=') || (is_plain_text && at_positional)) {
                 format!("\"{}\"", val.replace('\\', "\\\\").replace('"', "\\\""))
             } else {
                 val.clone()
@@ -643,6 +648,19 @@ fn instantiate_component(
     sub.tokens = vars;
     sub.components = spec.components.clone();
     let _ = exec_ui_dsl_depth(&mut sub, &expanded, depth + 1, warnings);
+    if let Some((_, _, sw, sh)) = slot_override {
+        let mut clamped_any = false;
+        for l in &mut sub.layers {
+            if l.parent_id.is_none() && (l.w > sw || l.h > sh) {
+                l.w = l.w.min(sw).max(16);
+                l.h = l.h.min(sh).max(12);
+                clamped_any = true;
+            }
+        }
+        if clamped_any {
+            super::layout::resolve_retained_layouts(&mut sub);
+        }
+    }
 
     let explicit_id = get_attr(&pa.kv, "id").is_some();
     let existing_ids: HashSet<String> = spec.layers.iter().map(|l| l.id.clone()).collect();
@@ -756,10 +774,6 @@ fn layout_container(
         rx = p.0; ry = p.1;
     }
 
-    let pad: i32 = get_attr(&parsed.kv, "pad").and_then(|s| s.parse().ok()).unwrap_or(if is_nested { 4 } else { 12 }).clamp(0, 64);
-    let gap: i32 = get_attr(&parsed.kv, "gap").and_then(|s| s.parse().ok()).unwrap_or(10).clamp(0, 64);
-    let cols: i32 = get_attr(&parsed.kv, "cols").and_then(|s| s.parse().ok()).unwrap_or(3).clamp(1, 12);
-
     let has_visual_chrome = get_attr(&parsed.kv, "bg").is_some()
         || get_attr(&parsed.kv, "bg_top").is_some()
         || get_attr(&parsed.kv, "border").is_some()
@@ -767,6 +781,10 @@ fn layout_container(
         || get_attr(&parsed.kv, "asset").is_some()
         || get_attr(&parsed.kv, "img").is_some()
         || parsed.text.is_some();
+    let default_pad = if !has_visual_chrome { 0 } else if is_nested { 4 } else { 12 };
+    let pad: i32 = get_attr(&parsed.kv, "pad").and_then(|s| s.parse().ok()).unwrap_or(default_pad).clamp(0, 64);
+    let gap: i32 = get_attr(&parsed.kv, "gap").and_then(|s| s.parse().ok()).unwrap_or(10).clamp(0, 64);
+    let cols: i32 = get_attr(&parsed.kv, "cols").and_then(|s| s.parse().ok()).unwrap_or(3).clamp(1, 12);
     let mut top_extra = 0;
     {
         let mut bg = UiLayer::new(&id, "panel", rx, ry, rw, rh);

@@ -35,6 +35,7 @@ pub(crate) fn build_recessed_story(
     front_full_balcony_doors: bool,
     front_center_door: bool,
     shutters: bool,
+    seed: u32,
     uv_s: f32,
 ) {
     let rec = recess.clamp(0.22, (fw.min(fd) * 0.15).min(0.36));
@@ -132,31 +133,36 @@ pub(crate) fn build_recessed_story(
                     uv_s,
                 );
             }
-            // Symmetric Japanese `amado` exterior shutter cassette + slatted tobukuro side pocket
+            // Symmetric Japanese `amado` exterior shutter cassette + slatted tobukuro side pocket (seed varies open/closed!)
             if shutters {
+                let h_sh = seed.wrapping_add(i as u32 * 17).wrapping_mul(2654435761);
+                let is_closed = seed > 0 && (h_sh & 7) == 0;
                 append_box_at(
                     t.accent,
                     Vec3::new(cx, y_top + 0.13, z_outer + sign_z * 0.09),
                     Vec3::new(win_w + 0.22, 0.22, 0.18),
                     uv_s,
                 );
-                let sb_w = (win_w * 0.24).clamp(0.24, 0.40);
-                // Place tobukuro on outer side of bay (left for left half, right for right half -> always fits cleanly!)
-                let right_x = cx + win_w * 0.5 + sb_w * 0.42;
-                let left_x = cx - win_w * 0.5 - sb_w * 0.42;
-                let sb_x = if right_x + sb_w * 0.5 <= fw * 0.485 {
-                    Some(right_x)
-                } else if left_x - sb_w * 0.5 >= -fw * 0.485 {
-                    Some(left_x)
+                if is_closed {
+                    append_box_at(t.accent, Vec3::new(cx, wy, z_glass + sign_z * 0.08), Vec3::new(win_w - frame_t * 0.6, win_h - frame_t * 0.6, 0.06), uv_s);
                 } else {
-                    None
-                };
-                if let Some(sx_box) = sb_x {
-                    append_box_at(t.accent, Vec3::new(sx_box, wy, z_outer + sign_z * 0.065), Vec3::new(sb_w, win_h + 0.06, 0.13), uv_s);
-                    let n_slat = 6usize;
-                    for si in 0..n_slat {
-                        let sy = y_bot + (si as f32 + 0.5) * (win_h / n_slat as f32);
-                        append_box_at(t.trim, Vec3::new(sx_box, sy, z_outer + sign_z * 0.135), Vec3::new(sb_w - 0.05, 0.036, 0.03), uv_s);
+                    let sb_w = (win_w * 0.24).clamp(0.24, 0.40);
+                    let right_x = cx + win_w * 0.5 + sb_w * 0.42;
+                    let left_x = cx - win_w * 0.5 - sb_w * 0.42;
+                    let sb_x = if right_x + sb_w * 0.5 <= fw * 0.485 {
+                        Some(right_x)
+                    } else if left_x - sb_w * 0.5 >= -fw * 0.485 {
+                        Some(left_x)
+                    } else {
+                        None
+                    };
+                    if let Some(sx_box) = sb_x {
+                        append_box_at(t.accent, Vec3::new(sx_box, wy, z_outer + sign_z * 0.065), Vec3::new(sb_w, win_h + 0.06, 0.13), uv_s);
+                        let n_slat = 6usize;
+                        for si in 0..n_slat {
+                            let sy = y_bot + (si as f32 + 0.5) * (win_h / n_slat as f32);
+                            append_box_at(t.trim, Vec3::new(sx_box, sy, z_outer + sign_z * 0.135), Vec3::new(sb_w - 0.05, 0.036, 0.03), uv_s);
+                        }
                     }
                 }
             }
@@ -245,11 +251,12 @@ pub(crate) fn build_storefront_facade(
     }
     append_box_at(t.wall, Vec3::new(0.0, cur_y + open_h + fascia_h * 0.5, z_mid), Vec3::new(fw, fascia_h, rec), uv_s);
 
-    // Flush-mounted konbini signboard box with clean top/bottom metal frames & proud accent band (zero z-fight!)
+    // Flush-mounted konbini signboard box with crisp twin-stripe fascia bands & steel channel frame
     append_box_at(t.accent, Vec3::new(0.0, cur_y + open_h + fascia_h * 0.50, z_outer + 0.09), Vec3::new(fw + 0.08, fascia_h * 0.86, 0.18), uv_s);
     append_box_at(t.trim, Vec3::new(0.0, cur_y + open_h + fascia_h - 0.03, z_outer + 0.12), Vec3::new(fw + 0.16, 0.08, 0.24), uv_s);
     append_box_at(t.trim, Vec3::new(0.0, cur_y + open_h + 0.03, z_outer + 0.12), Vec3::new(fw + 0.16, 0.08, 0.24), uv_s);
-    append_box_at(t.trim, Vec3::new(0.0, cur_y + open_h + fascia_h * 0.28, z_outer + 0.205), Vec3::new(fw + 0.10, 0.07, 0.03), uv_s);
+    append_box_at(t.trim, Vec3::new(0.0, cur_y + open_h + fascia_h * 0.72, z_outer + 0.205), Vec3::new(fw + 0.10, 0.055, 0.03), uv_s);
+    append_box_at(t.trim, Vec3::new(0.0, cur_y + open_h + fascia_h * 0.26, z_outer + 0.205), Vec3::new(fw + 0.10, 0.065, 0.03), uv_s);
 
     let inner_span = (fw - side_pier * 2.0).max(door_w + 0.4);
     let side_win_w = ((inner_span - door_w) * 0.5).max(0.2);
@@ -280,20 +287,23 @@ pub(crate) fn build_storefront_facade(
 
     if awning {
         let awn_w = (fw - 0.28).max(1.8);
-        let awn_d = (fd * 0.21).clamp(0.82, 1.38);
-        let awn_y = cur_y + open_h - 0.03;
-        let steps = 5usize;
+        let awn_d = (fd * 0.19).clamp(0.76, 1.24);
+        let awn_y = cur_y + open_h - 0.02;
+        let steps = 8usize;
         let step_d = awn_d / steps as f32;
         for si in 0..steps {
             let f = (si as f32 + 0.5) / steps as f32;
-            let sy = awn_y - f * 0.32;
+            let sy = awn_y - f * 0.26;
             let sz = z_outer + (si as f32 + 0.5) * step_d;
-            append_box_at(t.accent, Vec3::new(0.0, sy, sz), Vec3::new(awn_w, 0.09, step_d + 0.04), uv_s);
+            append_box_at(t.accent, Vec3::new(0.0, sy, sz), Vec3::new(awn_w, 0.055, step_d + 0.025), uv_s);
         }
-        append_box_at(t.accent, Vec3::new(0.0, awn_y - 0.42, z_outer + awn_d - 0.02), Vec3::new(awn_w, 0.20, 0.06), uv_s);
-        // Side support struts tucked cleanly underneath lowest awning rib (zero poke-through!)
+        // Crisp front valence + metallic lip trim + wall-anchored side bracket gussets
+        append_box_at(t.accent, Vec3::new(0.0, awn_y - 0.35, z_outer + awn_d - 0.015), Vec3::new(awn_w, 0.15, 0.045), uv_s);
+        append_box_at(t.trim, Vec3::new(0.0, awn_y - 0.43, z_outer + awn_d - 0.015), Vec3::new(awn_w + 0.04, 0.035, 0.055), uv_s);
         for &sx in &[-1.0f32, 1.0f32] {
-            append_box_at(t.trim, Vec3::new(sx * (awn_w * 0.46), awn_y - 0.38, z_outer + awn_d * 0.44), Vec3::new(0.06, 0.06, awn_d * 0.82), uv_s);
+            let bx = sx * (awn_w * 0.47);
+            append_box_at(t.trim, Vec3::new(bx, awn_y - 0.32, z_outer + awn_d * 0.44), Vec3::new(0.06, 0.06, awn_d * 0.86), uv_s);
+            append_box_at(t.trim, Vec3::new(bx, awn_y - 0.42, z_outer + 0.16), Vec3::new(0.06, 0.24, 0.26), uv_s);
         }
     }
 }
@@ -308,6 +318,7 @@ pub(crate) fn build_shutter_ground_facade(
     fd: f32,
     recess: f32,
     bays: u32,
+    seed: u32,
     uv_s: f32,
 ) {
     let rec = recess.clamp(0.24, 0.38);
@@ -353,15 +364,24 @@ pub(crate) fn build_shutter_ground_facade(
     let slat_h = door_h / slats as f32;
     for i in 0..n_bays {
         let cx = -fw * 0.5 + (i as f32 + 0.5) * span;
-        append_box_at(t.accent, Vec3::new(cx, cur_y + door_h * 0.5, z_shut), Vec3::new(bay_w - 0.12, door_h, 0.08), uv_s);
-        for si in 0..slats {
-            let sy = cur_y + (si as f32 + 0.5) * slat_h;
+        let bay_hash = seed.wrapping_add(i as u32 * 23).wrapping_mul(2654435761);
+        let open_frac = if seed > 0 && (bay_hash & 3) == 1 { 0.42f32 } else { 0.0f32 };
+        let shut_h = door_h * (1.0 - open_frac);
+        let shut_bot = cur_y + door_h * open_frac;
+        if open_frac > 0.05 {
+            // Dark recessed loading bay interior visible under half-raised rolling shutter
+            append_box_at(t.trim, Vec3::new(cx, cur_y + door_h * open_frac * 0.5, z_shut - 0.10), Vec3::new(bay_w - 0.16, door_h * open_frac, 0.06), uv_s);
+        }
+        append_box_at(t.accent, Vec3::new(cx, shut_bot + shut_h * 0.5, z_shut), Vec3::new(bay_w - 0.12, shut_h, 0.08), uv_s);
+        let n_vis = ((slats as f32 * (1.0 - open_frac)).round() as usize).max(2);
+        for si in 0..n_vis {
+            let sy = shut_bot + (si as f32 + 0.5) * slat_h;
             append_box_at(t.accent, Vec3::new(cx, sy, z_shut + 0.06), Vec3::new(bay_w - 0.16, slat_h * 0.50, 0.055), uv_s);
         }
         append_box_at(t.trim, Vec3::new(cx, cur_y + door_h + 0.10, z_outer + 0.10), Vec3::new(bay_w + 0.16, 0.26, 0.24), uv_s);
         append_box_at(t.trim, Vec3::new(cx - bay_w * 0.5 + 0.04, cur_y + door_h * 0.5, z_mid), Vec3::new(0.09, door_h, rec * 0.94), uv_s);
         append_box_at(t.trim, Vec3::new(cx + bay_w * 0.5 - 0.04, cur_y + door_h * 0.5, z_mid), Vec3::new(0.09, door_h, rec * 0.94), uv_s);
-        append_box_at(t.trim, Vec3::new(cx, cur_y + 0.12, z_shut + 0.10), Vec3::new(bay_w * 0.35, 0.07, 0.07), uv_s);
+        append_box_at(t.trim, Vec3::new(cx, shut_bot + 0.12, z_shut + 0.10), Vec3::new(bay_w * 0.35, 0.07, 0.07), uv_s);
     }
 }
 
@@ -442,6 +462,7 @@ pub(crate) fn build_flat_parapet_roof(
     fd: f32,
     par_h: f32,
     roof_detail: bool,
+    seed: u32,
     uv_s: f32,
 ) {
     let thick = 0.26f32;
@@ -456,24 +477,23 @@ pub(crate) fn build_flat_parapet_roof(
         append_box_at(t.trim, Vec3::new(sx * (fw * 0.5 - thick * 0.5), top_y + ph + 0.045, 0.0), Vec3::new(thick + 0.10, 0.09, fd + 0.10), uv_s);
     }
     if roof_detail && fw >= 4.0 && fd >= 3.2 {
+        let flip_x = if (seed & 1) == 1 { -1.0f32 } else { 1.0f32 };
         let pw = (fw * 0.26).clamp(1.6, 3.0);
         let pd = (fd * 0.28).clamp(1.6, 2.8);
         let ph_box = 1.85f32;
-        let px = -fw * 0.22;
+        let px = -fw * 0.22 * flip_x;
         let pz = -fd * 0.18;
         let base_y = top_y + 0.12;
         append_box_at(t.wall, Vec3::new(px, base_y + ph_box * 0.5, pz), Vec3::new(pw, ph_box, pd), uv_s);
         append_box_at(t.trim, Vec3::new(px, base_y + ph_box + 0.07, pz), Vec3::new(pw + 0.22, 0.14, pd + 0.22), uv_s);
         let df_z = pz + pd * 0.5;
-        // Smooth neutral steel stairwell door (uses flat-roof sheet metal + dark trim frame, zero brick texture!)
         append_box_at(t.trim, Vec3::new(px, base_y + 0.80, df_z + 0.04), Vec3::new(0.92, 1.56, 0.10), uv_s);
         append_box_at(t.roof, Vec3::new(px, base_y + 0.80, df_z + 0.07), Vec3::new(0.76, 1.42, 0.07), uv_s);
         append_box_at(t.trim, Vec3::new(px + 0.26, base_y + 0.78, df_z + 0.12), Vec3::new(0.05, 0.18, 0.06), uv_s);
 
-        // 2 smooth neutral-metal HVAC chiller units with dark fan shroud & louver bars
         for hi in 0..2 {
-            let hx = fw * 0.16 + hi as f32 * 1.25;
-            if hx + 0.55 < fw * 0.45 {
+            let hx = (fw * 0.16 + hi as f32 * 1.25) * flip_x;
+            if hx.abs() + 0.55 < fw * 0.45 {
                 let hz = fd * 0.12;
                 append_box_at(t.trim, Vec3::new(hx, base_y + 0.06, hz), Vec3::new(0.96, 0.12, 0.72), uv_s);
                 append_box_at(t.roof, Vec3::new(hx, base_y + 0.48, hz), Vec3::new(0.90, 0.72, 0.66), uv_s);
@@ -518,7 +538,7 @@ pub(crate) fn build_gable_pediments(
     }
 }
 
-/// Exterior neutral-metal split-AC condenser units + mounting brackets + conduit & rain downspouts.
+/// Exterior neutral-metal split-AC condenser units + mounting brackets + conduit & rain downspouts (seed-varied side/offset).
 pub(crate) fn build_exterior_utilities(
     t: &mut FacadeTargets<'_>,
     plinth_h: f32,
@@ -526,22 +546,25 @@ pub(crate) fn build_exterior_utilities(
     fw: f32,
     fd: f32,
     floors: u32,
+    seed: u32,
     uv_s: f32,
 ) {
-    let pipe_x = fw * 0.5 + 0.09;
+    let side = if (seed & 2) == 2 { -1.0f32 } else { 1.0f32 };
+    let pipe_x = side * (fw * 0.5 + 0.09);
     let pipe_z = fd * 0.5 - 0.20;
     append_box_at(t.trim, Vec3::new(pipe_x, plinth_h + total_h * 0.5, pipe_z), Vec3::new(0.09, total_h, 0.09), uv_s);
     let fl_h = total_h / floors.max(1) as f32;
+    let z_shift = if (seed & 4) == 4 { 0.14 } else { -0.22 };
     for fi in 0..floors.min(4) {
         let ay = plinth_h + fi as f32 * fl_h + 0.48;
-        let az = -fd * 0.22;
-        append_box_at(t.trim, Vec3::new(fw * 0.5 + 0.22, ay - 0.32, az), Vec3::new(0.42, 0.06, 0.76), uv_s);
-        append_box_at(t.plinth, Vec3::new(fw * 0.5 + 0.23, ay, az), Vec3::new(0.38, 0.58, 0.80), uv_s);
-        append_box_at(t.trim, Vec3::new(fw * 0.5 + 0.43, ay, az + 0.10), Vec3::new(0.04, 0.42, 0.42), uv_s);
+        let az = fd * z_shift;
+        append_box_at(t.trim, Vec3::new(side * (fw * 0.5 + 0.22), ay - 0.32, az), Vec3::new(0.42, 0.06, 0.76), uv_s);
+        append_box_at(t.plinth, Vec3::new(side * (fw * 0.5 + 0.23), ay, az), Vec3::new(0.38, 0.58, 0.80), uv_s);
+        append_box_at(t.trim, Vec3::new(side * (fw * 0.5 + 0.43), ay, az + 0.10), Vec3::new(0.04, 0.42, 0.42), uv_s);
         for li in 0..3 {
             let ly = ay - 0.12 + li as f32 * 0.12;
-            append_box_at(t.plinth, Vec3::new(fw * 0.5 + 0.455, ly, az + 0.10), Vec3::new(0.025, 0.03, 0.38), uv_s);
+            append_box_at(t.plinth, Vec3::new(side * (fw * 0.5 + 0.455), ly, az + 0.10), Vec3::new(0.025, 0.03, 0.38), uv_s);
         }
-        append_box_at(t.trim, Vec3::new(fw * 0.5 + 0.07, ay + 0.44, az - 0.44), Vec3::new(0.07, 0.96, 0.07), uv_s);
+        append_box_at(t.trim, Vec3::new(side * (fw * 0.5 + 0.07), ay + 0.44, az - 0.44), Vec3::new(0.07, 0.96, 0.07), uv_s);
     }
 }

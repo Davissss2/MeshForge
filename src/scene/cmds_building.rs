@@ -94,6 +94,7 @@ impl SceneEngine {
                     "ac" | "ac_units" | "hvac" => bp.ac_units = parse_bool(v),
                     "roof_detail" => bp.roof_detail = parse_bool(v),
                     "uv_scale" | "uv_world_scale" => bp.uv_scale = v.parse().unwrap_or(bp.uv_scale),
+                    "seed" => bp.seed = v.parse().unwrap_or(bp.seed),
                     "r" | "rot" => rot = parse_vec3_csv(v, rot),
                     "s" | "scale" => scale = parse_vec3_csv(v, scale),
                     "parent" => parent = Some(v.to_string()),
@@ -154,42 +155,42 @@ impl SceneEngine {
                 "jp_konbini" | "konbini" | "shop" => (
                     "#ebe7de", 0.72, 0.02, Some("brick:#f2efe8,#c2bbb0,s=6,b=0.42"),
                     "#20262e", 0.34, 0.65,
-                    "#0f263a", "#000000", 0.0, None,
+                    "#4c7ca8", "#ffe2a8", 0.55, Some("window:#8ac4f0,#192330,s=2,b=0.14"),
                     "#585e68", Some("noise:#68707a,#3f454e,s=5,b=0.35"),
-                    "#148a6b", 0.42, 0.08, Some("noise:#1ca17e,#0e644d,s=4,b=0.18"),
+                    "#148a6b", 0.36, 0.14, Some("brushed:#1ba884,#0f6e55,s=3,b=0.12"),
                 ),
                 "jp_apartment" | "apartment" | "mansion" | "danchi" => (
                     "#cfc6b8", 0.78, 0.02, Some("brick:#dcd4c7,#9e9587,s=6,b=0.45"),
                     "#232933", 0.36, 0.62,
-                    "#0d1d2e", "#000000", 0.0, None,
+                    "#467096", "#ffd694", 0.50, Some("window:#82bae8,#17202c,s=2,b=0.14"),
                     "#50565f", Some("noise:#606772,#3b4048,s=5,b=0.35"),
                     "#5f6a77", 0.56, 0.24, Some("brushed:#73808f,#4b545f,s=4,b=0.25"),
                 ),
                 "jp_house" | "house_jp" | "minka_modern" => (
                     "#e4dac8", 0.82, 0.0, Some("noise:#eee6d6,#bfb49e,s=6,b=0.32"),
                     "#35281f", 0.62, 0.12,
-                    "#0e1f30", "#000000", 0.0, None,
+                    "#4a769c", "#ffd898", 0.48, Some("window:#84bce8,#19212c,s=2,b=0.14"),
                     "#242b38", Some("roof_tiles:#323c4e,#131720,s=7,b=0.72"),
                     "#544234", 0.58, 0.25, Some("wood:#6b5442,#3d2e23,s=5,b=0.35"),
                 ),
                 "jp_warehouse" | "warehouse" | "soko" | "factory" => (
-                    "#858f99", 0.68, 0.34, Some("brushed:#9aa4b0,#5a636e,s=6,b=0.48"),
-                    "#222830", 0.42, 0.72,
-                    "#0e2030", "#000000", 0.0, None,
-                    "#3e4752", Some("roof_tiles:#505b69,#262c34,s=7,b=0.62"),
-                    "#4a5e70", 0.48, 0.55, Some("brushed:#5c748a,#32404d,s=6,b=0.45"),
+                    "#b6c2cf", 0.44, 0.62, Some("corrugated:#d4dde8,#5c6978,s=4,b=0.68"),
+                    "#2e3640", 0.38, 0.74,
+                    "#507aa0", "#ffe0a6", 0.38, Some("window:#84b8e2,#1b242e,s=2,b=0.14"),
+                    "#566270", Some("corrugated:#707e8f,#3c4654,s=4,b=0.62"),
+                    "#7a90a6", 0.36, 0.68, Some("corrugated:#95abc2,#55687a,s=4,b=0.58"),
                 ),
                 "scifi" => (
                     "#cfd7e0", 0.28, 0.80, Some("brushed:#dbe2ea,#9ca8b5,s=4,b=0.16"),
                     "#2b3442", 0.36, 0.72,
-                    "#1d4b6b", "#22e8ff", 0.85, None,
+                    "#1d4b6b", "#22e8ff", 0.85, Some("window:#48b8e8,#122436,s=2,b=0.12"),
                     "#364454", Some("brushed:#425266,#222b36,s=4,b=0.18"),
                     "#46586e", 0.38, 0.65, None,
                 ),
                 "modern" => (
                     "#d8dce2", 0.72, 0.05, Some("noise:#e2e6ec,#c0c6cf,s=5,b=0.18"),
                     "#3b424d", 0.45, 0.45,
-                    "#284664", "#ffe4b5", 0.25, None,
+                    "#4a78a4", "#ffe4b5", 0.26, Some("window:#82b6e4,#2a2219,s=2,b=0.14"),
                     "#484f59", Some("noise:#525963,#383e47,s=5,b=0.20"),
                     "#626d7a", 0.52, 0.30, None,
                 ),
@@ -216,25 +217,34 @@ impl SceneEngine {
                 ),
             };
 
+        let is_industrial = matches!(bp.style.as_str(), "jp_warehouse" | "warehouse" | "soko" | "factory");
         let mat_plinth = ensure_mat(
-            self, m_plinth, "plinth", "#6f747d", 0.88, 0.0, "", 0.0,
-            Some("ashlar_stone:#7a808a,#4b5058,s=5,b=0.42"),
+            self, m_plinth, "plinth",
+            if is_industrial { "#7c828c" } else { "#6f747d" }, 0.88, 0.0, "", 0.0,
+            Some(if is_industrial { "noise:#8e959f,#626973,s=4,b=0.22" } else { "ashlar_stone:#7a808a,#4b5058,s=5,b=0.42" }),
             Some(("#2d3138", 0.45)), Some(("#9fa6b0", 0.22)),
         );
         let mat_wall = ensure_mat(
             self, m_wall, "wall", w_hex, w_r, w_m, "", 0.0, w_tex,
-            Some(("#3c3a36", 0.32)), Some(("#f2efe9", 0.18)),
+            Some(if is_industrial { ("#2c3540", 0.30) } else { ("#3c3a36", 0.32) }),
+            Some(if is_industrial { ("#e6eef6", 0.22) } else { ("#f2efe9", 0.18) }),
         );
         let mat_trim = ensure_mat(
             self, m_trim, "trim", tr_hex, tr_r, tr_m, "", 0.0, None,
             Some(("#1c1f24", 0.35)), Some(("#9ea8b5", 0.24)),
         );
         let mat_win = ensure_mat(
-            self, m_win, "win", win_hex, 0.05, 0.25, win_em, win_ei, win_tex,
+            self, m_win, "win", win_hex, 0.06, 0.22, win_em, win_ei, win_tex,
             None, None,
         );
         if let Some(wm) = self.state.materials.get_mut(&mat_win) {
             if wm.clearcoat < 0.01 { wm.clearcoat = 0.95; }
+            if wm.em_mask.is_none() && win_tex.map(|t| t.starts_with("window:")).unwrap_or(false) {
+                wm.em_mask = Some("window".into());
+                if let Some(ref mut rec) = wm.texture {
+                    rec.seed = bp.seed as i32;
+                }
+            }
         }
         let mat_roof = ensure_mat(
             self, m_roof, "roof", rf_hex, 0.64, 0.05, "", 0.0, rf_tex,

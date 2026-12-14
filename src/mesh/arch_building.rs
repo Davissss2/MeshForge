@@ -11,6 +11,10 @@ use super::arch_facade::{
     build_gable_pediments, build_recessed_story, build_shutter_ground_facade,
     build_storefront_facade, FacadeTargets,
 };
+use super::arch_industrial::{
+    apply_building_ao_vcols, build_industrial_roof_details, build_industrial_sides,
+    build_jp_kanban_signs, build_loading_dock, seed_hash,
+};
 use super::{ensure_outward_winding, Mesh};
 
 /// Parameters for the universal parametric `building` primitive (Layer-1).
@@ -35,6 +39,7 @@ pub struct BuildingParams {
     pub ac_units: bool,
     pub roof_detail: bool,
     pub uv_scale: f32,
+    pub seed: u32,
 }
 
 impl Default for BuildingParams {
@@ -59,6 +64,7 @@ impl Default for BuildingParams {
             ac_units: false,
             roof_detail: true,
             uv_scale: 0.5,
+            seed: 0,
         }
     }
 }
@@ -191,6 +197,22 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
         );
     }
 
+    // Dark water-table base kickplate trim at plinth junction (grounds world-tiled facades against pavement)
+    if is_urban {
+        append_box_at(
+            &mut m_trim,
+            Vec3::new(0.0, plinth_h + 0.07, 0.0),
+            Vec3::new(w + 0.12, 0.14, d + 0.12),
+            uv_s,
+        );
+    }
+
+    let is_industrial = matches!(st.as_str(), "jp_warehouse" | "warehouse" | "soko" | "factory");
+    let is_jp_signable = matches!(
+        st.as_str(),
+        "jp_konbini" | "konbini" | "shop" | "jp_apartment" | "apartment" | "mansion" | "danchi"
+    );
+
     let mut cur_y = plinth_h;
     for fi in 0..floors {
         let shrink = if is_pagoda { 0.78f32.powi(fi as i32) } else { 1.0 };
@@ -203,7 +225,7 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
 
         let is_ground = fi == 0;
         let has_storefront = is_ground && p.storefront;
-        let has_shutter_ground = is_ground && p.shutters && !p.storefront && matches!(st.as_str(), "jp_warehouse" | "warehouse" | "soko" | "factory");
+        let has_shutter_ground = is_ground && p.shutters && !p.storefront && is_industrial;
         let has_center_door = is_ground && p.door && !has_storefront && !has_shutter_ground && fw >= 3.2;
         let has_balcony = !is_ground && p.balcony && !is_pagoda;
         let win_bot_f = if is_urban { 0.28 } else { 0.24 };
@@ -218,19 +240,26 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
                 roof: &mut m_roof,
                 accent: &mut m_accent,
             };
-            build_recessed_story(
-                &mut tgt, cur_y, fw, fh, fd, p.win_recess, bays_x, bays_z,
-                win_bot_f, win_top_f,
-                has_storefront || has_shutter_ground,
-                has_balcony,
-                has_center_door,
-                p.shutters && !has_shutter_ground,
-                uv_s,
-            );
+            if is_industrial && has_shutter_ground {
+                build_industrial_sides(&mut tgt, cur_y, fw, fh, fd, p.win_recess, bays_x, bays_z, p.seed, uv_s);
+            } else {
+                build_recessed_story(
+                    &mut tgt, cur_y, fw, fh, fd, p.win_recess, bays_x, bays_z,
+                    win_bot_f, win_top_f,
+                    has_storefront || has_shutter_ground,
+                    has_balcony,
+                    has_center_door,
+                    p.shutters && !has_shutter_ground,
+                    p.seed.wrapping_add(fi * 31),
+                    uv_s,
+                );
+            }
             if has_storefront {
-                build_storefront_facade(&mut tgt, cur_y, fw, fh, fd, p.win_recess, p.awning, uv_s);
+                let show_awn = p.awning && (p.seed == 0 || (seed_hash(p.seed, 7) & 7) != 0);
+                build_storefront_facade(&mut tgt, cur_y, fw, fh, fd, p.win_recess, show_awn, uv_s);
             } else if has_shutter_ground {
-                build_shutter_ground_facade(&mut tgt, cur_y, fw, fh, fd, p.win_recess, bays_x, uv_s);
+                build_shutter_ground_facade(&mut tgt, cur_y, fw, fh, fd, p.win_recess, bays_x, p.seed, uv_s);
+                build_loading_dock(&mut tgt, plinth_h, fw, fh, fd, bays_x, uv_s);
             } else if has_center_door {
                 build_entrance_door(&mut tgt, cur_y, fw, fh, fd, p.win_recess, uv_s);
             }
@@ -267,7 +296,7 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
                     win: &mut m_win, roof: &mut m_roof, accent: &mut m_accent,
                 };
                 let par_h = (fh * 0.22).clamp(0.36, 0.72);
-                build_flat_parapet_roof(&mut tgt, cur_y + fh, fw, fd, par_h, p.roof_detail, uv_s);
+                build_flat_parapet_roof(&mut tgt, cur_y + fh, fw, fd, par_h, p.roof_detail, p.seed, uv_s);
             } else {
                 let rh = if p.roof_h > 0.05 {
                     p.roof_h
@@ -288,6 +317,13 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
                 append_mesh_translated(&mut m_roof, &rm, Vec3::new(0.0, cur_y + fh - 0.04, 0.0));
                 if rstyle == "gable" {
                     build_gable_pediments(&mut m_wall, cur_y + fh, fw, fd, rh, uv_s);
+                    if is_industrial && p.roof_detail {
+                        let mut tgt = FacadeTargets {
+                            plinth: &mut m_plinth, wall: &mut m_wall, trim: &mut m_trim,
+                            win: &mut m_win, roof: &mut m_roof, accent: &mut m_accent,
+                        };
+                        build_industrial_roof_details(&mut tgt, cur_y + fh, rh, fw, fd, p.seed, uv_s);
+                    }
                 }
                 // Projecting eave fascia, rain gutter lip & heavy kawara ridge cap beam
                 let ev = p.eaves.clamp(0.0, 2.0);
@@ -340,8 +376,17 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
             plinth: &mut m_plinth, wall: &mut m_wall, trim: &mut m_trim,
             win: &mut m_win, roof: &mut m_roof, accent: &mut m_accent,
         };
-        build_exterior_utilities(&mut tgt, plinth_h, cur_y - plinth_h, w, d, floors, uv_s);
+        build_exterior_utilities(&mut tgt, plinth_h, cur_y - plinth_h, w, d, floors, p.seed, uv_s);
     }
+    if is_jp_signable && (p.seed > 0 || matches!(st.as_str(), "jp_konbini" | "konbini" | "shop")) {
+        let mut tgt = FacadeTargets {
+            plinth: &mut m_plinth, wall: &mut m_wall, trim: &mut m_trim,
+            win: &mut m_win, roof: &mut m_roof, accent: &mut m_accent,
+        };
+        build_jp_kanban_signs(&mut tgt, plinth_h, cur_y - plinth_h, w, d, p.seed, uv_s);
+    }
+
+    apply_building_ao_vcols(&mut m_wall, plinth_h, cur_y);
 
     for m in [&mut m_plinth, &mut m_wall, &mut m_trim, &mut m_win, &mut m_accent] {
         if !m.positions.is_empty() {

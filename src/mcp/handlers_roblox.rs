@@ -205,9 +205,11 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     let mut id_extra = String::new();
                     if let Some(ref did) = res.decal_id { id_extra.push_str(&format!(", decalId={}", did)); }
                     if let Some(ref iid) = res.image_id { id_extra.push_str(&format!(", imageId={}", iid)); }
+                    if let Some(ref ms) = res.moderation_state { id_extra.push_str(&format!(", moderation={}", ms)); }
+                    let warn_note = res.warning.as_ref().map(|w| format!(" [WARN: {}]", w)).unwrap_or_default();
                     tool_ok(format!(
-                        "Uploaded {} -> {} (assetId={}{}, sha256={}, cached={}){}",
-                        path, res.rbx_url, res.asset_id, id_extra, &res.sha256[..12], res.cached, merged_note
+                        "Uploaded {} -> {} (assetId={}{}, sha256={}, cached={}){}{}",
+                        path, res.rbx_url, res.asset_id, id_extra, &res.sha256[..12], res.cached, merged_note, warn_note
                     ))
                 }
                 Err(e) => tool_err(e),
@@ -630,6 +632,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             };
 
             let mut extra = String::new();
+            let mut upload_warnings: Vec<String> = Vec::new();
             let mut m_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
             let cfg_opt = if upload_mesh || upload_tex {
                 match load_cloud_cfg(args) {
@@ -724,7 +727,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     target_engine: "roblox".into(),
                     lod_ratio: 1.0,
                     max_tris: 18000,
-                    embed_textures: true,
+                    embed_textures: !upload_tex,
                 });
                 let fbx = export_fbx_binary(&tmp, &FbxExportOptions {
                     merge_meshes: true,
@@ -743,7 +746,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         target_engine: "roblox".into(),
                         lod_ratio: 1.0,
                         max_tris: 18000,
-                        embed_textures: true,
+                        embed_textures: !upload_tex && !merge_by_material,
                     },
                 );
                 let fbx = export_fbx_binary(engine, &FbxExportOptions {
@@ -910,6 +913,9 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                                     Err(e) => return tool_err(format!("Binary FBX Open Cloud upload failed: {}", e)),
                                 }
                             } else if let Ok(r) = res {
+                                if let Some(w) = r.warning.clone() {
+                                    upload_warnings.push(w);
+                                }
                                 let parts: Vec<&str> = k.splitn(3, ':').collect();
                                 if parts.len() == 3 {
                                     if let Ok(idx_e) = parts[0].parse::<usize>() {
@@ -925,6 +931,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                                         }
                                     }
                                 }
+                            } else if let Err(e) = res {
+                                upload_warnings.push(format!("Texture upload '{}' failed: {}", k, e));
                             }
                         }
                     }
@@ -1050,6 +1058,22 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 if !m_assets.is_empty() {
                     let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &m_assets);
                 }
+            }
+            if let Some(cat_path) = args.get("out_catalog").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                let exp_h = target_height_studs.unwrap_or_else(|| crate::game_export::estimate_scene_height_studs(engine) * scale);
+                let entry = crate::game_export::ModelCatalogEntry {
+                    name: name.to_string(),
+                    mesh_id: pbr.mesh_id.clone(),
+                    height: exp_h,
+                    sub_mats: pbr.material_pbr.iter().map(crate::game_export::CatalogSubMat::from).collect(),
+                };
+                match crate::game_export::merge_and_write_model_catalog_luau(std::path::Path::new(cat_path), &entry) {
+                    Ok(total) => extra.push_str(&format!(" + Catalog {} ({} models)", cat_path, total)),
+                    Err(e) => upload_warnings.push(e),
+                }
+            }
+            if !upload_warnings.is_empty() {
+                extra.push_str(&format!(" | WARNINGS: {}", upload_warnings.join(" ; ")));
             }
             let luau = crate::game_export::build_roblox_meshpart_luau(
                 engine, name, out_glb, &pbr, target, attach, [0.0, 0.0, 0.0], scale, polaris,

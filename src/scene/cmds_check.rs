@@ -277,7 +277,15 @@ impl SceneEngine {
                         .unwrap_or_else(|| {
                             let code = item.get("code").and_then(|v| v.as_str()).unwrap_or("CRAFT");
                             let part = item.get("part").and_then(|v| v.as_str()).unwrap_or("");
-                            if part.is_empty() { code.to_string() } else { format!("{} ({})", code, part) }
+                            let a = item.get("a").and_then(|v| v.as_str()).unwrap_or("");
+                            let b = item.get("b").and_then(|v| v.as_str()).unwrap_or("");
+                            if !part.is_empty() {
+                                format!("{} ({})", code, part)
+                            } else if !a.is_empty() && !b.is_empty() {
+                                format!("{} ({} <-> {})", code, a, b)
+                            } else {
+                                code.to_string()
+                            }
                         });
                     summary_issues.push(format!("craft({}): {}", sev, msg));
                 }

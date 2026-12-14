@@ -159,7 +159,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "path": { "type": "string" },
                         "width": { "type": "integer" },
                         "height": { "type": "integer" },
-                        "shots": { "type": "string", "description": "all or comma-sep cam_def/virtual shots" },
+                        "shots": { "type": "string" },
                         "sheet": { "type": "boolean" },
                         "qa_sheet": { "type": "boolean" },
                         "aov": { "type": "string" },
@@ -178,7 +178,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_vfx_flipbook",
-                "description": "Export VFX stack/template or 2D fluid (fire|smoke|explosion|plasma) NxN flipbook PNG (+ opt maps).",
+                "description": "Export VFX stack/fluid (fire|smoke|explosion|plasma) NxN flipbook PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -191,8 +191,8 @@ pub(super) fn tools_list() -> &'static Value {
                         "style": { "type": "string" },
                         "ink_outline": { "type": "boolean" },
                         "maps": { "type": "boolean" },
-                        "fluid": { "type": "boolean", "description": "2D Stable Fluids sim (name=fire|smoke|explosion|plasma)" },
-                        "grid_res": { "type": "integer", "description": "Fluid grid 32..96 (default 64)" }
+                        "fluid": { "type": "boolean" },
+                        "grid_res": { "type": "integer" }
                     },
                     "required": ["path"]
                 }
@@ -218,7 +218,7 @@ pub(super) fn tools_list() -> &'static Value {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "engine": { "type": "string", "description": "godot|unreal|unity|roblox" },
+                        "engine": { "type": "string" },
                         "path": { "type": "string" },
                         "name": { "type": "string" },
                         "pbr_res": { "type": "integer" },
@@ -485,6 +485,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "polaris_module": { "type": "boolean" },
                         "polaris_root": { "type": "string" },
                         "out_assets": { "type": "string" },
+                        "out_catalog": { "type": "string" },
                         "legacy_editable_mesh": { "type": "boolean" },
                         "out_luau": { "type": "string" },
                         "out_glb": { "type": "string" },

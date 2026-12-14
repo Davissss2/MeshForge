@@ -303,6 +303,18 @@ impl SceneEngine {
         }
 
         // Apply inline `life=t0..t1 [fade=in,out] [scale_curve=s0->s1[->s2]]` timeline keyframes cleanly
+        self.apply_life_keyframes(&id, base_scale, life_span, fade_io, scale_curve.as_deref());
+        Ok(())
+    }
+
+    pub(super) fn apply_life_keyframes(
+        &mut self,
+        id: &str,
+        base_scale: [f32; 3],
+        life_span: Option<(f32, f32)>,
+        fade_io: (f32, f32),
+        scale_curve: Option<&[f32]>,
+    ) {
         if let Some((t0, t1)) = life_span {
             let span = (t1 - t0).max(0.01);
             let fi = fade_io.0.min(span * 0.45);
@@ -318,25 +330,24 @@ impl SceneEngine {
                 clip.duration = dur;
             }
             if t0 > 1e-4 {
-                clip.set_key(&id, "opacity", (t0 - 0.005).max(0.0), [0.0, 0.0, 0.0], "step");
+                clip.set_key(id, "opacity", (t0 - 0.005).max(0.0), [0.0, 0.0, 0.0], "step");
             }
-            clip.set_key(&id, "opacity", t0, [0.0, 0.0, 0.0], "smooth");
-            clip.set_key(&id, "opacity", t0 + fi.max(0.005), [1.0, 1.0, 1.0], "smooth");
+            clip.set_key(id, "opacity", t0, [0.0, 0.0, 0.0], "smooth");
+            clip.set_key(id, "opacity", t0 + fi.max(0.005), [1.0, 1.0, 1.0], "smooth");
             if t1 - fo > t0 + fi + 0.005 {
-                clip.set_key(&id, "opacity", t1 - fo, [1.0, 1.0, 1.0], "smooth");
+                clip.set_key(id, "opacity", t1 - fo, [1.0, 1.0, 1.0], "smooth");
             }
-            clip.set_key(&id, "opacity", t1, [0.0, 0.0, 0.0], "smooth");
-            if let Some(ref sc) = scale_curve {
+            clip.set_key(id, "opacity", t1, [0.0, 0.0, 0.0], "smooth");
+            if let Some(sc) = scale_curve {
                 let n = sc.len();
                 for (si, &mult) in sc.iter().enumerate() {
                     let frac = si as f32 / (n - 1).max(1) as f32;
                     let kt = t0 + span * frac;
                     let sv = [base_scale[0] * mult, base_scale[1] * mult, base_scale[2] * mult];
-                    clip.set_key(&id, "scale", kt, sv, "smooth");
+                    clip.set_key(id, "scale", kt, sv, "smooth");
                 }
             }
         }
-        Ok(())
     }
 
     /// Downward vertical raycast against ground/terrain meshes (falling back to any opaque mesh) to snap props or VFX onto surfaces.
