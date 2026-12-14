@@ -1,7 +1,7 @@
 use crate::export::{export_glb_ex, export_obj, GlbExportOptions};
 use crate::lod::ZipBuilder;
 use crate::mesh::{
-    bake_mesh_ao_rgba, bake_mesh_vcolor_rgba, ensure_outward_winding, generate_pbr_1024_maps,
+    bake_mesh_ao_rgba, bake_mesh_vcolor_rgba, ensure_outward_winding, generate_pbr_1024_maps_for_mesh,
     has_nonwhite_vcolors, smart_uv_unwrap,
 };
 use crate::scene::SceneEngine;
@@ -36,23 +36,25 @@ pub fn build_roblox_pack_ex(engine: &SceneEngine, asset_name: &str, opts: &GameE
     zip.add_bytes(format!("{}.glb", name), glb);
     zip.add_text(format!("{}.obj", name), export_obj(engine));
 
-    // Optional per-material AO bake (`--bake-ao`): merges meshes using each material, runs Smart UV + AO rasterizer
+    // Collect merged world meshes per material for 3D BVH AO, 3D curvature, Triplanar & geo-mask baking
     let mut mat_ao_rgba: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    let mut by_mat_world: std::collections::HashMap<String, crate::mesh::Mesh> = std::collections::HashMap::new();
+    for (o, m, wm) in engine.build_all_meshes() {
+        if o.is_ref || m.positions.is_empty() { continue; }
+        let mut world_m = (*m).clone();
+        world_m.transform(wm);
+        ensure_outward_winding(&mut world_m);
+        by_mat_world.entry(o.material.clone()).or_default().merge(&world_m);
+    }
     if opts.bake_ao {
-        let mut by_mat: std::collections::HashMap<String, crate::mesh::Mesh> = std::collections::HashMap::new();
-        for (o, m, wm) in engine.build_all_meshes() {
-            if m.positions.is_empty() { continue; }
-            let mut world_m = (*m).clone();
-            world_m.transform(wm);
-            ensure_outward_winding(&mut world_m);
-            by_mat.entry(o.material.clone()).or_default().merge(&world_m);
-        }
-        for (mid, mut combined) in by_mat {
-            smart_uv_unwrap(&mut combined, 66.0, 0.008);
-            let ao = bake_mesh_ao_rgba(&combined, pbr_res);
-            let mname = safe_name(&mid);
+        for (mid, combined) in by_mat_world.iter_mut() {
+            if combined.uvs.len() != combined.positions.len() || crate::mesh::has_degenerate_uvs(combined) {
+                smart_uv_unwrap(combined, 66.0, 0.008);
+            }
+            let ao = bake_mesh_ao_rgba(combined, pbr_res);
+            let mname = safe_name(mid);
             zip.add_bytes(format!("Textures/{}_AO.png", mname), encode_png(pbr_res, pbr_res, &ao));
-            mat_ao_rgba.insert(mid, ao);
+            mat_ao_rgba.insert(mid.clone(), ao);
         }
     }
 
@@ -68,7 +70,10 @@ pub fn build_roblox_pack_ex(engine: &SceneEngine, asset_name: &str, opts: &GameE
         if mid == "default" && mat.texture.is_none() && !opts.bake_ao && !has_vc { continue; }
         let mname = safe_name(mid);
         let ao_opt = mat_ao_rgba.get(mid).map(|v| v.as_slice());
-        let (mut col_png, nrm_png, rgh_png, met_png) = generate_pbr_1024_maps(mat, pbr_res, ao_opt);
+        let world_m_opt = by_mat_world.get(mid);
+        let (mut col_png, nrm_png, rgh_png, met_png) = generate_pbr_1024_maps_for_mesh(
+            mat, pbr_res, world_m_opt, None, ao_opt, opts.bake_ao,
+        );
         if let Some(vc_mesh) = vcolor_by_mat.get(mid) {
             let base_rgb = hex_to_rgb_f32(&mat.color);
             let vc_rgba = bake_mesh_vcolor_rgba(vc_mesh, base_rgb, pbr_res);

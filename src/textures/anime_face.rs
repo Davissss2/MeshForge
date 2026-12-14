@@ -516,6 +516,7 @@ pub(super) fn generate_anime_face_maps(data: &str, default_res: u32) -> TextureM
         roughness,
         normal,
         emissive: if any_em { Some(emissive) } else { None },
+        metallic: None,
         nearest: false,
     }
 }

@@ -233,9 +233,27 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             for n in &m_world.normals { norm_f.extend_from_slice(n); }
             let norm_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &norm_f, "VEC3", m_world.normals.len(), None);
 
+            let uv_sc = if opts.target_engine == "roblox" {
+                engine.state.materials.get(&obj.material)
+                    .filter(|md| !md.triplanar && !md.texture.as_ref().map(crate::textures::texture_needs_mesh_geo).unwrap_or(false))
+                    .map(|md| md.uv_scale)
+                    .unwrap_or([1.0, 1.0])
+            } else {
+                [1.0, 1.0]
+            };
             let mut uv_f = Vec::with_capacity(m_world.uvs.len() * 2);
-            for uv in &m_world.uvs { uv_f.extend_from_slice(uv); }
+            for uv in &m_world.uvs {
+                uv_f.push(uv[0] * uv_sc[0]);
+                uv_f.push(uv[1] * uv_sc[1]);
+            }
             let uv_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &uv_f, "VEC2", m_world.uvs.len(), None);
+
+            let tan_acc = if m_world.uvs.len() == m_world.positions.len() && m_world.normals.len() == m_world.positions.len() {
+                let tans = crate::mesh::compute_mesh_tangents(&m_world);
+                let mut tan_f = Vec::with_capacity(tans.len() * 4);
+                for t in &tans { tan_f.extend_from_slice(t); }
+                Some(push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &tan_f, "VEC4", tans.len(), None))
+            } else { None };
 
             pad4(&mut bin, 0);
             let j_off = bin.len();
@@ -264,6 +282,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc,
                 "JOINTS_0": j_acc, "WEIGHTS_0": w_acc
             });
+            if let Some(ta) = tan_acc { attrs["TANGENT"] = json!(ta); }
             if let Some(ca) = col_acc { attrs["COLOR_0"] = json!(ca); }
             let mut prim = json!({
                 "attributes": attrs,
@@ -333,14 +352,29 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
 
                 pad4(&mut bin, 0);
                 let uv_off = bin.len();
+                let uv_sc = if opts.target_engine == "roblox" {
+                    engine.state.materials.get(&obj.material)
+                        .filter(|md| !md.triplanar && !md.texture.as_ref().map(crate::textures::texture_needs_mesh_geo).unwrap_or(false))
+                        .map(|md| md.uv_scale)
+                        .unwrap_or([1.0, 1.0])
+                } else {
+                    [1.0, 1.0]
+                };
                 for uv in &mesh_arc.uvs {
-                    bin.extend_from_slice(&uv[0].to_le_bytes());
-                    bin.extend_from_slice(&uv[1].to_le_bytes());
+                    bin.extend_from_slice(&(uv[0] * uv_sc[0]).to_le_bytes());
+                    bin.extend_from_slice(&(uv[1] * uv_sc[1]).to_le_bytes());
                 }
                 let uv_bv = buffer_views.len();
                 buffer_views.push(json!({ "buffer": 0, "byteOffset": uv_off, "byteLength": bin.len() - uv_off, "target": 34962 }));
                 let uv_acc = accessors.len();
                 accessors.push(json!({ "bufferView": uv_bv, "componentType": 5126, "count": mesh_arc.uvs.len(), "type": "VEC2" }));
+
+                let tan_acc = if mesh_arc.uvs.len() == mesh_arc.positions.len() && mesh_arc.normals.len() == mesh_arc.positions.len() {
+                    let tans = crate::mesh::compute_mesh_tangents(mesh_arc);
+                    let mut tan_f = Vec::with_capacity(tans.len() * 4);
+                    for t in &tans { tan_f.extend_from_slice(t); }
+                    Some(push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &tan_f, "VEC4", tans.len(), None))
+                } else { None };
 
                 let col_acc = if mesh_arc.colors.len() == mesh_arc.positions.len() {
                     let mut col_f = Vec::with_capacity(mesh_arc.colors.len() * 4);
@@ -350,6 +384,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
 
                 let (morph_targets, morph_names, morph_weights) = build_morphs(mesh_arc, None, &mut bin, &mut buffer_views, &mut accessors);
                 let mut attrs = json!({ "POSITION": pos_acc, "NORMAL": norm_acc, "TEXCOORD_0": uv_acc });
+                if let Some(ta) = tan_acc { attrs["TANGENT"] = json!(ta); }
                 if let Some(ca) = col_acc { attrs["COLOR_0"] = json!(ca); }
 
                 let mut prims: Vec<Value> = Vec::new();

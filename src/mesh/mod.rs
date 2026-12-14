@@ -2,6 +2,7 @@ mod anime_geo;
 pub mod atlas_bake;
 pub mod arch_building;
 pub mod arch_env;
+mod arch_facade;
 mod bevel;
 pub mod botanical;
 pub mod botanical_extra;
@@ -22,12 +23,14 @@ mod modifiers;
 pub mod morph_pack;
 pub mod organic_coat;
 mod organic_sheets;
+pub mod pbr_bake_3d;
 pub mod poly_ops;
 mod primitives;
 pub mod retopo;
 mod roblox_vfx_geo;
 mod shapes;
 mod sweep;
+pub mod tangents;
 pub mod uv_bake;
 mod vcolor;
 mod vfx_aaa_geo;
@@ -109,9 +112,13 @@ pub use uv_bake::{
     uv_fill_and_texel_density,
 };
 #[allow(unused_imports)]
-pub use atlas_bake::{bake_scene_pbr_atlas, AtlasTileInfo, BakedAtlasResult};
+pub use atlas_bake::{bake_scene_pbr_atlas, bake_scene_pbr_atlas_ex, AtlasTileInfo, BakedAtlasResult};
 #[allow(unused_imports)]
-pub use arch_building::{build_building_parts, build_cliff_mesh_styled, BuildingParams};
+pub use pbr_bake_3d::generate_pbr_1024_maps_for_mesh;
+#[allow(unused_imports)]
+pub use tangents::compute_mesh_tangents;
+#[allow(unused_imports)]
+pub use arch_building::{build_building_parts, build_building_parts_ex, build_cliff_mesh_styled, BuildingParams};
 #[allow(unused_imports)]
 pub use arch_env::{
     build_bridge_parts, build_cliff_mesh, build_rock_mesh, build_roof_mesh, build_stairs_mesh,

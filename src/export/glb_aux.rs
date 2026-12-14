@@ -209,7 +209,8 @@ pub(super) fn build_glb_materials(
             mat_obj["emissiveFactor"] = json!([em[0] * s, em[1] * s, em[2] * s]);
         }
 
-        let has_uv_xform = (mat.uv_scale[0] - 1.0).abs() > 1e-4 || (mat.uv_scale[1] - 1.0).abs() > 1e-4;
+        let has_uv_xform = opts.target_engine != "roblox"
+            && ((mat.uv_scale[0] - 1.0).abs() > 1e-4 || (mat.uv_scale[1] - 1.0).abs() > 1e-4);
         let mut make_tex_info = |tex_idx: usize, extra_scale: Option<f32>| -> Value {
             let mut info = json!({ "index": tex_idx });
             if let Some(sc) = extra_scale {
@@ -263,25 +264,31 @@ pub(super) fn build_glb_materials(
                     mat_obj["emissiveTexture"] = make_tex_info(tex_e, None);
                 }
 
-                // Embed glTF metallicRoughnessTexture (G=Roughness, B=Metallic) only when roughness varies, deduplicated!
+                // Embed glTF metallicRoughnessTexture (G=Roughness, B=Per-Pixel Metallic) whenever roughness or metallic varies!
                 {
                     let n_px = (maps.width * maps.height) as usize;
+                    let m_u8 = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
                     let r0 = if n_px > 0 { maps.roughness_u8(0) } else { 180 };
-                    let mut varies = false;
-                    for pi in 1..n_px {
-                        if (maps.roughness_u8(pi) as i32 - r0 as i32).abs() > 2 {
-                            varies = true;
-                            break;
+                    let m0 = if n_px > 0 { maps.metallic_u8(0, m_u8) } else { m_u8 };
+                    let mut varies = maps.metallic.is_some();
+                    if !varies {
+                        for pi in 1..n_px {
+                            if (maps.roughness_u8(pi) as i32 - r0 as i32).abs() > 2
+                                || (maps.metallic_u8(pi, m_u8) as i32 - m0 as i32).abs() > 2
+                            {
+                                varies = true;
+                                break;
+                            }
                         }
                     }
                     if varies {
-                        let m_u8 = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
                         let mut mr_rgba = vec![255u8; n_px * 4];
                         for pi in 0..n_px {
                             let rv = maps.roughness_u8(pi);
+                            let mv = maps.metallic_u8(pi, m_u8);
                             mr_rgba[pi * 4] = 255;     // R = AO
                             mr_rgba[pi * 4 + 1] = rv;  // G = Roughness
-                            mr_rgba[pi * 4 + 2] = m_u8;// B = Metallic
+                            mr_rgba[pi * 4 + 2] = mv;  // B = Per-Pixel Metallic
                             mr_rgba[pi * 4 + 3] = 255;
                         }
                         let png_mr = crate::textures::encode_png(maps.width, maps.height, &mr_rgba);

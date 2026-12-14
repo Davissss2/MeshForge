@@ -256,19 +256,48 @@ pub fn upload_assets_parallel(
     results.into_inner().unwrap_or_default().into_iter().flatten().collect()
 }
 
+/// Poll Roblox Open Cloud / assetdelivery until newly uploaded Image/Decal CDN content representation
+/// finishes generating (prevents Studio/Polaris "Asset content representation is being generated" grey textures).
+fn wait_asset_content_ready(api_key: &str, asset_id: &str) {
+    let url = format!("https://assetdelivery.roblox.com/v1/asset/?id={}", asset_id);
+    for step in 0..10u32 {
+        if let Ok((status, body, _)) = run_curl_with_key(api_key, &["-I", "-L", &url]) {
+            let low = body.to_ascii_lowercase();
+            let pending = low.contains("being generated") || low.contains("pending");
+            if (200..400).contains(&status) && !pending {
+                return;
+            }
+        }
+        let wait_ms = if step < 4 { 700 } else { 1200 };
+        thread::sleep(Duration::from_millis(wait_ms));
+    }
+}
+
 /// Resolve a Roblox Decal AssetId -> underlying ImageId via Open Cloud assetdelivery XML if needed.
 fn try_resolve_decal_image_id(api_key: &str, decal_id: &str) -> Option<String> {
     let url = format!("https://assetdelivery.roblox.com/v1/asset/?id={}", decal_id);
-    let (status, body, _) = run_curl_with_key(api_key, &["-L", &url]).ok()?;
-    if status >= 400 { return None; }
-    for marker in ["rbxassetid://", "http://www.roblox.com/asset/?id=", "https://www.roblox.com/asset/?id="] {
-        if let Some(idx) = body.find(marker) {
-            let rest = &body[idx + marker.len()..];
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if !digits.is_empty() && digits != decal_id {
-                return Some(digits);
+    for step in 0..6u32 {
+        if let Ok((status, body, _)) = run_curl_with_key(api_key, &["-L", &url]) {
+            let low = body.to_ascii_lowercase();
+            if status == 429 || status >= 500 || low.contains("being generated") {
+                thread::sleep(Duration::from_millis(750 + step as u64 * 350));
+                continue;
             }
+            if status >= 400 {
+                return None;
+            }
+            for marker in ["rbxassetid://", "http://www.roblox.com/asset/?id=", "https://www.roblox.com/asset/?id="] {
+                if let Some(idx) = body.find(marker) {
+                    let rest = &body[idx + marker.len()..];
+                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if !digits.is_empty() && digits != decal_id {
+                        return Some(digits);
+                    }
+                }
+            }
+            return None;
         }
+        thread::sleep(Duration::from_millis(600));
     }
     None
 }
@@ -446,6 +475,7 @@ pub fn upload_asset_bytes(
         } else {
             image_id = Some(raw_aid.clone());
         }
+        wait_asset_content_ready(&cfg.api_key, &aid);
     }
     {
         let _g = cache_lock().lock().ok();

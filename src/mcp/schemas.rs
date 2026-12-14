@@ -54,24 +54,24 @@ pub(super) fn tools_list() -> &'static Value {
         let mut tools = vec![
             json!({
                 "name": "scene_exec",
-                "description": "Run Micro-DSL (3D, CSG, SDF, rigs, anims, VFX). Call scene_spec if unsure.",
+                "description": "Run Micro-DSL (3D/CSG/SDF/rig/anim/VFX).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "dsl": { "type": "string" },
-                        "file": { "type": "string", "description": "Optional .mforge file path (resolves recursive include directives)" },
-                        "vars": { "type": "object", "description": "Optional param/let overrides (same as CLI --var k=v)" },
+                        "file": { "type": "string" },
+                        "vars": { "type": "object" },
                         "atomic": { "type": "boolean" },
                         "dry_run": { "type": "boolean" },
-                        "summary": { "type": "string", "description": "compact|delta|full|none" },
+                        "summary": { "type": "string" },
                         "critique": { "type": "boolean" },
-                        "out": { "type": "array", "items": { "type": "string" }, "description": "Fused 1-turn export/render paths (.png/.glb/.obj/.stl)" }
+                        "out": { "type": "array", "items": { "type": "string" } }
                     }
                 }
             }),
             json!({
                 "name": "scene_lint",
-                "description": "Dry-run DSL validator returning JSON errors, warnings & tri counts.",
+                "description": "Dry-run DSL check (errors/warnings/tris).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -83,7 +83,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_check",
-                "description": "1-call <5ms preflight JSON: lint+craft+contacts+invariants+framing+rig+vfx.",
+                "description": "Preflight JSON: lint/craft/contacts/framing/rig/vfx.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -116,7 +116,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_preset",
-                "description": "Load 3D preset or 'list' (opt weapon=katana|greatsword|spear for R6).",
+                "description": "Load 3D preset or 'list' (opt weapon).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -316,22 +316,22 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_video",
-                "description": "Export cinematic video (.mp4/.webm/.mov via ffmpeg pipe, or zero-dep MJPEG+PCM .avi / adaptive .gif) or multi-scene storyboard with audio & motion blur.",
+                "description": "Export video (.mp4/.webm/.mov via ffmpeg, or 0-dep .avi/.gif) or storyboard.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Output .mp4|.webm|.mov|.avi|.gif path" },
-                        "file": { "type": "string", "description": "Optional .mforge file path (otherwise renders current scene)" },
-                        "storyboard": { "description": "Optional storyboard JSON path or inline {clips:[...]} object" },
+                        "path": { "type": "string" },
+                        "file": { "type": "string" },
+                        "storyboard": {},
                         "width": { "type": "integer" },
                         "height": { "type": "integer" },
                         "fps": { "type": "integer" },
-                        "quality": { "type": "string", "description": "draft|high|ultra" },
+                        "quality": { "type": "string" },
                         "pathtrace": { "type": "boolean" },
                         "samples": { "type": "integer" },
-                        "motion_blur": { "type": "integer", "description": "Sub-frame shutter samples (0=off, 2..8)" },
+                        "motion_blur": { "type": "integer" },
                         "shutter": { "type": "number" },
-                        "audio": { "type": "string", "description": "auto|none|<track.wav>" },
+                        "audio": { "type": "string" },
                         "crf": { "type": "integer" },
                         "keep_frames": { "type": "string" },
                         "clip": { "type": "string" },
@@ -444,7 +444,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_model_export",
-                "description": "Export Roblox 3D model (FBX/GLB + SurfaceAppearance PBR + Luau/Polaris).",
+                "description": "Export Roblox model (FBX/GLB+PBR/MaterialVariant+Luau).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -452,6 +452,8 @@ pub(super) fn tools_list() -> &'static Value {
                         "target": { "type": "string" },
                         "attach": { "type": "string" },
                         "scale": { "type": "number" },
+                        "units": { "type": "string", "enum": ["meters", "studs"] },
+                        "uv_world_scale": { "type": "number" },
                         "target_height_studs": { "type": "number" },
                         "mesh_id": { "type": "string" },
                         "color_map": { "type": "string" },
@@ -472,6 +474,9 @@ pub(super) fn tools_list() -> &'static Value {
                         "merge_by_material": { "type": "boolean" },
                         "bake_atlas": { "type": "boolean" },
                         "atlas_res": { "type": "integer" },
+                        "bake_ao": { "type": "boolean" },
+                        "material_variant": { "type": "boolean" },
+                        "studs_per_tile": { "type": "number" },
                         "ground_seat": { "type": "boolean" },
                         "roblox_axes": { "type": "boolean" },
                         "models_batch": { "type": "array" },
@@ -494,12 +499,13 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_scene_export",
-                "description": "Export deduplicated Roblox map layout (.luau) + lights, prompts & Terrain.",
+                "description": "Export Roblox map layout (.luau) + lights & Terrain.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "name": { "type": "string" },
                         "out_luau": { "type": "string" },
+                        "units": { "type": "string", "enum": ["meters", "studs"] },
                         "include_terrain": { "type": "boolean" },
                         "instances": { "type": "array" }
                     }
@@ -507,7 +513,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "pbr_from_albedo",
-                "description": "Derive Normal/Roughness/AO PNGs from albedo PNG.",
+                "description": "Derive Normal/Roughness/Metalness/AO PNGs (delight/seamless).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -516,6 +522,9 @@ pub(super) fn tools_list() -> &'static Value {
                         "bump": { "type": "number" },
                         "rough_min": { "type": "number" },
                         "rough_max": { "type": "number" },
+                        "delight": { "type": "number" },
+                        "seamless": { "type": "boolean" },
+                        "base_metallic": { "type": "number" },
                         "bake_mesh_ao": { "type": "boolean" }
                     },
                     "required": ["albedo_path", "out_prefix"]
@@ -654,7 +663,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_qa_pack",
-                "description": "Fused 1-turn numeric (craft/contacts/invariants/rig/anim/vfx) + render framing QA JSON + opt hero/sheet/skeleton PNGs.",
+                "description": "Fused numeric + framing QA JSON + opt hero/sheet/skeleton PNGs.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

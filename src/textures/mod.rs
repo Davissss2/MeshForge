@@ -7,9 +7,12 @@ mod nebula;
 mod noise;
 mod patterns;
 mod patterns_stylized;
+pub mod pbr_ops;
 mod pixel_png;
 
-pub use img_tex::generate_pbr_from_albedo_png;
+#[allow(unused_imports)]
+#[allow(unused_imports)]
+pub use img_tex::{generate_pbr_from_albedo_ex, generate_pbr_from_albedo_png, PbrFromAlbedoOptions};
 pub use noise::{hex_to_rgb, hex_to_rgb_f32};
 pub use pixel_png::{crc32, encode_png};
 
@@ -322,6 +325,7 @@ pub struct TextureMaps {
     pub roughness: Vec<u8>,
     pub normal: Vec<u8>,
     pub emissive: Option<Vec<u8>>,
+    pub metallic: Option<Vec<u8>>,
     pub nearest: bool,
 }
 
@@ -343,6 +347,43 @@ impl TextureMaps {
             out.push(v);
             out.push(v);
             out.push(255);
+        }
+        out
+    }
+
+    #[inline]
+    pub fn metallic_u8(&self, px_idx: usize, fallback: u8) -> u8 {
+        self.metallic
+            .as_ref()
+            .and_then(|m| m.get(px_idx).copied())
+            .unwrap_or(fallback)
+    }
+
+    #[inline]
+    pub fn metallic_at(&self, px_idx: usize, fallback: f32) -> f32 {
+        match self.metallic.as_ref().and_then(|m| m.get(px_idx).copied()) {
+            Some(v) => v as f32 / 255.0,
+            None => fallback,
+        }
+    }
+
+    pub fn metallic_rgba_bytes(&self, fallback: u8) -> Vec<u8> {
+        let n = (self.width as usize).saturating_mul(self.height as usize);
+        let mut out = Vec::with_capacity(n * 4);
+        if let Some(ref met) = self.metallic {
+            for &v in met {
+                out.push(v);
+                out.push(v);
+                out.push(v);
+                out.push(255);
+            }
+        } else {
+            for _ in 0..n {
+                out.push(fallback);
+                out.push(fallback);
+                out.push(fallback);
+                out.push(255);
+            }
         }
         out
     }
@@ -550,11 +591,17 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     let mut roughness = vec![0u8; size * size];
     let mut height_map = vec![0.5f32; size * size];
     let mut nebula_em = if is_nebula { vec![0u8; size * size * 4] } else { Vec::new() };
+    let has_proc_metal = matches!(
+        kind,
+        TexPattern::Rust | TexPattern::Circuit | TexPattern::HexArmor | TexPattern::ForgedSteel
+    );
+    let mut metallic_buf = if has_proc_metal { vec![0u8; size * size] } else { Vec::new() };
 
     let alb_ptr = SyncMutPtr(albedo.as_mut_ptr());
     let rgh_ptr = SyncMutPtr(roughness.as_mut_ptr());
     let hm_ptr = SyncMutPtr(height_map.as_mut_ptr());
     let nem_ptr = SyncMutPtr(nebula_em.as_mut_ptr());
+    let met_ptr = SyncMutPtr(metallic_buf.as_mut_ptr());
     let inv_size = 1.0 / size as f32;
 
     let eval_rows = |y0: usize, y1: usize| {
@@ -562,6 +609,7 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
         let rgh_base = rgh_ptr.ptr();
         let hm_base = hm_ptr.ptr();
         let nem_base = nem_ptr.ptr();
+        let met_base = met_ptr.ptr();
         for y in y0..y1 {
             let v = y as f32 * inv_size;
             let row = y * size;
@@ -602,6 +650,17 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
                         lerp_f32(c1[2] as f32, c2[2] as f32, t),
                     )
                 };
+                let mut met_f = match kind {
+                    // Bare steel (low t) is metallic; oxidized rust patches (high t) are dielectric!
+                    TexPattern::Rust => clamp01(0.92 - t * 0.88),
+                    // Copper traces/pads are metallic; dark PCB substrate is dielectric!
+                    TexPattern::Circuit => if t > 0.55 { 0.94 } else { 0.06 },
+                    // Armor plates are metallic; recessed dark rubber seams are matte dielectric!
+                    TexPattern::HexArmor => if h > 0.36 { 0.88 } else { 0.08 },
+                    // Polished Damascus/hamon steel vs dark forged patina creases
+                    TexPattern::ForgedSteel => clamp01(0.62 + h * 0.36),
+                    _ => 0.0,
+                };
                 if let Some(layer) = smart_layer {
                     let m = eval_layer_mask(layer.mask, u, v, h, scale, seed, layer.lo, layer.hi);
                     if m > 1e-4 {
@@ -612,9 +671,13 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
                         rf = lerp_f32(rf, or, m);
                         gf = lerp_f32(gf, og, m);
                         bf = lerp_f32(bf, ob, m);
-                        // Subtle flaking/coat lip along mask transition boosts Sobel normal micro-relief
+                        // Subtle flaking/coat lip along mask transition boosts normal micro-relief
                         h = clamp01(lerp_f32(h, oh, m) + m * (1.0 - m) * 0.08);
                         rough = lerp_f32(rough, orough, m);
+                        if has_proc_metal {
+                            let over_m = if matches!(layer.over_pat, TexPattern::Brushed | TexPattern::ForgedSteel | TexPattern::HexArmor) { 0.9 } else { 0.04 };
+                            met_f = lerp_f32(met_f, over_m, m);
+                        }
                     }
                 }
                 let r = rf.round().clamp(0.0, 255.0) as u8;
@@ -625,6 +688,9 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
                 unsafe {
                     *hm_base.add(idx) = h;
                     *rgh_base.add(idx) = rv;
+                    if has_proc_metal {
+                        *met_base.add(idx) = (clamp01(met_f) * 255.0).round() as u8;
+                    }
                     *alb_base.add(p4) = r;
                     *alb_base.add(p4 + 1) = g;
                     *alb_base.add(p4 + 2) = b;
@@ -640,56 +706,19 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
         eval_rows(0, size);
     }
 
-    // Resolution-normalized Sobel Normal Map (skip Sobel entirely when bump <= 0)
-    let mut normal = vec![0u8; size * size * 4];
-    let strength = recipe.bump.clamp(0.0, 1.5) * 2.1 * (size as f32 / 512.0).sqrt();
-    if strength <= 1e-4 {
-        for px in normal.chunks_exact_mut(4) {
-            px[0] = 128; px[1] = 128; px[2] = 255; px[3] = 255;
-        }
-    } else {
-        let hm_ref = &height_map;
-        let norm_ptr = SyncMutPtr(normal.as_mut_ptr());
-        let sobel_rows = |y0: usize, y1: usize| {
-            let norm_base = norm_ptr.ptr();
-            for y in y0..y1 {
-                let ym = if y == 0 { size - 1 } else { y - 1 };
-                let yp = if y + 1 == size { 0 } else { y + 1 };
-                let r_m = ym * size;
-                let r_c = y * size;
-                let r_p = yp * size;
-                for x in 0..size {
-                    let xm = if x == 0 { size - 1 } else { x - 1 };
-                    let xp = if x + 1 == size { 0 } else { x + 1 };
-                    let tl = hm_ref[r_m + xm];
-                    let tc = hm_ref[r_m + x];
-                    let tr = hm_ref[r_m + xp];
-                    let ml = hm_ref[r_c + xm];
-                    let mr = hm_ref[r_c + xp];
-                    let bl = hm_ref[r_p + xm];
-                    let bc = hm_ref[r_p + x];
-                    let br = hm_ref[r_p + xp];
-
-                    let dx = (tr + 2.0 * mr + br - (tl + 2.0 * ml + bl)) * strength;
-                    let dy = (bl + 2.0 * bc + br - (tl + 2.0 * tc + tr)) * strength;
-                    let inv = 1.0 / (dx * dx + dy * dy + 1.0).sqrt();
-                    let p4 = (r_c + x) * 4;
-                    // SAFETY: Each (y0..y1) chunk writes strictly disjoint rows of `normal`.
-                    unsafe {
-                        *norm_base.add(p4) = ((-dx * inv * 0.5 + 0.5) * 255.0).round() as u8;
-                        *norm_base.add(p4 + 1) = ((-dy * inv * 0.5 + 0.5) * 255.0).round() as u8;
-                        *norm_base.add(p4 + 2) = ((inv * 0.5 + 0.5) * 255.0).round() as u8;
-                        *norm_base.add(p4 + 3) = 255;
-                    }
-                }
-            }
-        };
-        if size >= 256 {
-            crate::pool::parallel_chunks(size, 16, sobel_rows);
-        } else {
-            sobel_rows(0, size);
-        }
+    // Substance-grade height-derived crevice micro-AO, correlated roughness breakup & subtle macro tonal variation
+    if !is_nebula
+        && !matches!(
+            kind,
+            TexPattern::Solid | TexPattern::Gradient | TexPattern::Checker | TexPattern::VoxCube | TexPattern::Lava | TexPattern::Water
+        )
+    {
+        let met_opt = if has_proc_metal { Some(metallic_buf.as_mut_slice()) } else { None };
+        pbr_ops::enhance_pbr_from_height(&mut albedo, &mut roughness, met_opt, &height_map, size, size, seed, 0.85);
     }
+
+    // Multi-scale Scharr Normal Map (preserves fine, meso, and macro bevels across GPU mipmaps!)
+    let normal = pbr_ops::height_to_normal_multiscale(&height_map, size, size, recipe.bump, true);
 
     let emissive = if is_nebula {
         Some(nebula_em)
@@ -731,6 +760,7 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
         roughness,
         normal,
         emissive,
+        metallic: if has_proc_metal { Some(metallic_buf) } else { None },
         nearest: recipe.nearest,
     }
 }

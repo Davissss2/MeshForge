@@ -3,7 +3,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use crate::math::{Mat4, Vec3};
+use crate::math::Vec3;
 use crate::mesh::parse_points_3d_raw;
 use super::cmds_ai::matches_wildcard;
 use super::eval::parse_vec3;

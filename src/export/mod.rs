@@ -1,4 +1,4 @@
-mod fbx;
+pub mod fbx;
 mod glb;
 mod glb_aux;
 #[cfg(any(feature = "web-ui", test))]

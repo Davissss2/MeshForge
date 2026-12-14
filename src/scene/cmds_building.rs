@@ -1,6 +1,6 @@
 // Layer-1 Universal Parametric `building` Command & Shared Arch Transform Helper
 
-use crate::mesh::{build_building_parts, BuildingParams};
+use crate::mesh::{build_building_parts_ex, BuildingParams};
 use super::{MaterialDef, SceneEngine};
 
 pub(super) fn parse_vec3_csv(v: &str, default: [f32; 3]) -> [f32; 3] {
@@ -44,21 +44,32 @@ impl SceneEngine {
         }
     }
 
-    /// Universal 1-line multi-material parametric building:
-    /// `building <id> [@pos] [w=6 h=2.8 d=4.4 floors=1 style=edo|timber|stone|modern|scifi roof=irimoya|pagoda|curved|gable|hip|flat|dome eaves=0.48 veranda=1 r=0,ry,0 s=1,1,1 m_wall=.. m_roof=.. m_trim=.. m_win=.. m_plinth=..]`
+    /// Universal 1-line multi-material parametric building (Layer-1 params + Layer-2 thin presets):
+    /// `building <id> [@pos] [w=6 h=2.8 d=4.4 floors=1 style=edo|timber|stone|modern|scifi|jp_konbini|jp_apartment|jp_house|jp_warehouse roof=irimoya|pagoda|curved|gable|hip|flat|dome bays=0 recess=0.16 storefront=0|1 awning=0|1 shutters=0|1 balcony=0|1 door=0|1 ac=0|1 roof_detail=0|1 eaves=0.48 veranda=1 r=0,ry,0 s=1,1,1 m_wall=.. m_roof=.. m_trim=.. m_win=.. m_plinth=.. m_accent=..]`
     pub(super) fn cmd_building(&mut self, args: &[String]) -> Result<(), String> {
         let id = args
             .first()
-            .ok_or("usage: building <id> [@pos] [w=6 h=2.8 d=4.4 floors=1 style=edo|timber|stone|modern|scifi roof=irimoya|pagoda|curved|gable|hip|flat|dome r=0,ry,0]")?
+            .ok_or("usage: building <id> [@pos] [w=6 h=2.8 d=4.4 floors=1 style=edo|timber|stone|modern|scifi|jp_konbini|jp_apartment|jp_house|jp_warehouse roof=irimoya|pagoda|curved|gable|hip|flat|dome r=0,ry,0]")?
             .clone();
         let mut pos = [0.0f32; 3];
         let mut rot = [0.0f32; 3];
         let mut scale = [1.0f32; 3];
         let mut parent: Option<String> = None;
         let mut bp = BuildingParams::default();
-        let (mut m_wall, mut m_roof, mut m_trim, mut m_win, mut m_plinth) =
-            (String::new(), String::new(), String::new(), String::new(), String::new());
+        let (mut m_wall, mut m_roof, mut m_trim, mut m_win, mut m_plinth, mut m_accent) =
+            (String::new(), String::new(), String::new(), String::new(), String::new(), String::new());
 
+        // Pass 1: apply Layer-2 style preset FIRST so every explicit user parameter overrides cleanly
+        for tok in &args[1..] {
+            if let Some((k, v)) = tok.split_once('=') {
+                if k.eq_ignore_ascii_case("style") {
+                    bp.apply_style_preset(v);
+                }
+            }
+        }
+
+        // Pass 2: apply explicit Layer-1 overrides
+        let parse_bool = |v: &str| v != "0" && !v.eq_ignore_ascii_case("false");
         for tok in &args[1..] {
             if let Some(rest) = tok.strip_prefix('@') {
                 pos = self.resolve_pos_expr(rest);
@@ -70,9 +81,19 @@ impl SceneEngine {
                     "floors" | "tiers" | "stories" => bp.floors = v.parse().unwrap_or(bp.floors),
                     "roof" | "roof_style" => bp.roof_style = v.to_lowercase(),
                     "roof_h" => bp.roof_h = v.parse().unwrap_or(bp.roof_h),
-                    "style" => bp.style = v.to_lowercase(),
+                    "style" => {}
                     "eaves" | "overhang" => bp.eaves = v.parse().unwrap_or(bp.eaves),
-                    "veranda" | "engawa" => bp.veranda = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "veranda" | "engawa" => bp.veranda = parse_bool(v),
+                    "bays" => bp.bays = v.parse().unwrap_or(bp.bays),
+                    "recess" | "win_recess" => bp.win_recess = v.parse().unwrap_or(bp.win_recess),
+                    "storefront" | "shopfront" => bp.storefront = parse_bool(v),
+                    "awning" | "canopy" => bp.awning = parse_bool(v),
+                    "shutters" | "shutter" => bp.shutters = parse_bool(v),
+                    "balcony" | "balconies" => bp.balcony = parse_bool(v),
+                    "door" | "entrance" => bp.door = parse_bool(v),
+                    "ac" | "ac_units" | "hvac" => bp.ac_units = parse_bool(v),
+                    "roof_detail" => bp.roof_detail = parse_bool(v),
+                    "uv_scale" | "uv_world_scale" => bp.uv_scale = v.parse().unwrap_or(bp.uv_scale),
                     "r" | "rot" => rot = parse_vec3_csv(v, rot),
                     "s" | "scale" => scale = parse_vec3_csv(v, scale),
                     "parent" => parent = Some(v.to_string()),
@@ -81,6 +102,7 @@ impl SceneEngine {
                     "m_trim" | "m_wood" => m_trim = v.to_string(),
                     "m_win" | "m_shoji" => m_win = v.to_string(),
                     "m_plinth" => m_plinth = v.to_string(),
+                    "m_accent" | "m_sign" | "m_shutter" => m_accent = v.to_string(),
                     _ => {}
                 }
             }
@@ -94,7 +116,9 @@ impl SceneEngine {
                           metal: f32,
                           em: &str,
                           ei: f32,
-                          tex: Option<&str>|
+                          tex: Option<&str>,
+                          cav: Option<(&str, f32)>,
+                          edge: Option<(&str, f32)>|
          -> String {
             if !explicit.is_empty() {
                 return explicit;
@@ -112,62 +136,121 @@ impl SceneEngine {
                 if let Some(t) = tex {
                     m.texture = Some(crate::textures::TextureRecipe::parse(t));
                 }
+                if let Some((cc, ca)) = cav {
+                    m.cavity_color = Some(cc.into());
+                    m.cavity_amount = ca;
+                }
+                if let Some((ec, ea)) = edge {
+                    m.edge_color = Some(ec.into());
+                    m.edge_amount = ea;
+                }
                 m
             });
             mid
         };
 
-        let (w_hex, w_r, w_m, w_tex, tr_hex, tr_r, tr_m, win_hex, win_em, win_ei, win_tex, rf_hex, rf_tex) =
+        let (w_hex, w_r, w_m, w_tex, tr_hex, tr_r, tr_m, win_hex, win_em, win_ei, win_tex, rf_hex, rf_tex, ac_hex, ac_r, ac_m, ac_tex) =
             match bp.style.as_str() {
+                "jp_konbini" | "konbini" | "shop" => (
+                    "#e8e6df", 0.72, 0.02, Some("brick:#eeece6,#cfc9be,s=6,b=0.22"),
+                    "#2b323c", 0.42, 0.55,
+                    "#cce6f5", "#fff4dc", 0.48, None,
+                    "#626870", Some("noise:#6e757e,#4c525a,s=5,b=0.24"),
+                    "#19876b", 0.45, 0.08, Some("noise:#1f997a,#126650,s=4,b=0.14"),
+                ),
+                "jp_apartment" | "apartment" | "mansion" | "danchi" => (
+                    "#d2cbc0", 0.78, 0.02, Some("brick:#dbd4c9,#b3aba0,s=6,b=0.28"),
+                    "#303740", 0.44, 0.52,
+                    "#263b50", "#ffe6ba", 0.22, None,
+                    "#5a6068", Some("noise:#686e77,#454b52,s=5,b=0.26"),
+                    "#737e8a", 0.62, 0.18, Some("brushed:#808c99,#58626e,s=4,b=0.18"),
+                ),
+                "jp_house" | "house_jp" | "minka_modern" => (
+                    "#e6dfd2", 0.82, 0.0, Some("noise:#eee8dc,#cbc2b1,s=6,b=0.20"),
+                    "#3b312a", 0.68, 0.10,
+                    "#364c61", "#ffdfa6", 0.34, Some("lattice_screen:#435c75,#2b2520,s=3,b=0.18"),
+                    "#2b323e", Some("roof_tiles:#363f4f,#1a1f28,s=6,b=0.55"),
+                    "#5c6672", 0.52, 0.35, Some("brushed:#697482,#464f59,s=4,b=0.20"),
+                ),
+                "jp_warehouse" | "warehouse" | "soko" | "factory" => (
+                    "#8b939c", 0.72, 0.28, Some("brushed:#98a0aa,#656d77,s=6,b=0.35"),
+                    "#2c323b", 0.48, 0.62,
+                    "#485e70", "#d8e9f5", 0.18, None,
+                    "#4a535e", Some("roof_tiles:#586370,#323942,s=6,b=0.45"),
+                    "#546575", 0.54, 0.48, Some("brushed:#627588,#3d4b59,s=6,b=0.32"),
+                ),
                 "scifi" => (
                     "#cfd7e0", 0.28, 0.80, Some("brushed:#dbe2ea,#9ca8b5,s=4,b=0.16"),
                     "#2b3442", 0.36, 0.72,
                     "#1d4b6b", "#22e8ff", 0.85, None,
                     "#364454", Some("brushed:#425266,#222b36,s=4,b=0.18"),
+                    "#46586e", 0.38, 0.65, None,
                 ),
                 "modern" => (
-                    "#d8dce2", 0.72, 0.05, Some("noise:#e2e6ec,#c0c6cf,s=5,b=0.12"),
+                    "#d8dce2", 0.72, 0.05, Some("noise:#e2e6ec,#c0c6cf,s=5,b=0.18"),
                     "#3b424d", 0.45, 0.45,
                     "#284664", "#ffe4b5", 0.25, None,
-                    "#484f59", Some("noise:#525963,#383e47,s=5,b=0.15"),
+                    "#484f59", Some("noise:#525963,#383e47,s=5,b=0.20"),
+                    "#626d7a", 0.52, 0.30, None,
                 ),
                 "stone" => (
                     "#92969c", 0.88, 0.0, Some("ashlar_stone:#9ca0a6,#62666e,s=4,b=0.45"),
                     "#4e535c", 0.86, 0.0,
                     "#ffdba0", "#ffae42", 0.45, Some("lattice_screen:#ffe6b8,#33271e,s=3,b=0.25"),
                     "#373e4a", Some("roof_tiles:#404856,#222730,s=5,b=0.50"),
+                    "#5c4635", 0.82, 0.0, None,
                 ),
                 "timber" => (
-                    "#e4dac6", 0.86, 0.0, Some("noise:#ebe2cf,#cfc3ab,s=5,b=0.18"),
+                    "#e4dac6", 0.86, 0.0, Some("noise:#ebe2cf,#cfc3ab,s=5,b=0.20"),
                     "#593822", 0.82, 0.0,
                     "#ffe4ad", "#ffba5a", 0.40, Some("lattice_screen:#ffefc7,#4a2e1b,s=4,b=0.25"),
                     "#6e3a28", Some("roof_tiles:#7a412e,#482317,s=5,b=0.50"),
+                    "#523420", 0.80, 0.0, None,
                 ),
                 _ => ( // "edo" default
-                    "#edeae2", 0.86, 0.0, Some("noise:#f1eee6,#dcd6c9,s=6,b=0.14"),
+                    "#edeae2", 0.86, 0.0, Some("noise:#f1eee6,#dcd6c9,s=6,b=0.16"),
                     "#4b3120", 0.82, 0.0,
                     "#ebe3d0", "#ffbe66", 0.35, Some("lattice_screen:#f4edd9,#462e1d,s=4,b=0.28"),
                     "#2a313d", Some("roof_tiles:#343d4c,#1a2029,s=6,b=0.52"),
+                    "#5b3a24", 0.80, 0.0, None,
                 ),
             };
 
         let mat_plinth = ensure_mat(
             self, m_plinth, "plinth", "#6f747d", 0.88, 0.0, "", 0.0,
             Some("ashlar_stone:#7a808a,#4b5058,s=5,b=0.42"),
+            Some(("#2d3138", 0.45)), Some(("#9fa6b0", 0.22)),
         );
-        let mat_wall = ensure_mat(self, m_wall, "wall", w_hex, w_r, w_m, "", 0.0, w_tex);
-        let mat_trim = ensure_mat(self, m_trim, "trim", tr_hex, tr_r, tr_m, "", 0.0, None);
-        let mat_win = ensure_mat(self, m_win, "win", win_hex, 0.65, 0.05, win_em, win_ei, win_tex);
-        let mat_roof = ensure_mat(self, m_roof, "roof", rf_hex, 0.68, 0.04, "", 0.0, rf_tex);
+        let mat_wall = ensure_mat(
+            self, m_wall, "wall", w_hex, w_r, w_m, "", 0.0, w_tex,
+            Some(("#3c3a36", 0.32)), Some(("#f2efe9", 0.18)),
+        );
+        let mat_trim = ensure_mat(
+            self, m_trim, "trim", tr_hex, tr_r, tr_m, "", 0.0, None,
+            Some(("#1c1f24", 0.35)), Some(("#9ea8b5", 0.24)),
+        );
+        let mat_win = ensure_mat(
+            self, m_win, "win", win_hex, 0.22, 0.08, win_em, win_ei, win_tex,
+            None, None,
+        );
+        let mat_roof = ensure_mat(
+            self, m_roof, "roof", rf_hex, 0.68, 0.04, "", 0.0, rf_tex,
+            Some(("#1a1e24", 0.40)), Some(("#8a94a3", 0.22)),
+        );
+        let mat_accent = ensure_mat(
+            self, m_accent, "accent", ac_hex, ac_r, ac_m, "", 0.0, ac_tex,
+            Some(("#222830", 0.32)), Some(("#d5dde6", 0.22)),
+        );
 
-        let (pl_m, wa_m, tr_m_mesh, wi_m, rf_m) = build_building_parts(&bp);
-        let mut spawned: Vec<String> = Vec::with_capacity(5);
+        let (pl_m, wa_m, tr_m_mesh, wi_m, rf_m, ac_m_mesh) = build_building_parts_ex(&bp);
+        let mut spawned: Vec<String> = Vec::with_capacity(6);
         for (suffix, mesh, mid, is_col) in [
             ("plinth", pl_m, mat_plinth, false),
             ("wall", wa_m, mat_wall, true),
             ("trim", tr_m_mesh, mat_trim, false),
             ("win", wi_m, mat_win, false),
             ("roof", rf_m, mat_roof, false),
+            ("accent", ac_m_mesh, mat_accent, false),
         ] {
             if !mesh.positions.is_empty() {
                 let oid = format!("{}_{}", id, suffix);

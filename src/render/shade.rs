@@ -318,6 +318,7 @@ pub(super) fn shade_opaque_strip(
             let ndv_pre = n.dot(view_dir).abs().clamp(0.05, 1.0);
 
             let mut rough = mat.rough;
+            let mut metal = mat.metal;
             let mut px_em_lin = [0.0f32; 3];
             let mut has_px_em = false;
             let mut albedo = if let Some(ref tm) = mat.tex {
@@ -393,6 +394,9 @@ pub(super) fn shade_opaque_strip(
                     if mat.shade != 2 {
                         let r_map = tm.roughness_at(idx >> 2);
                         rough = (mat.rough * 0.65 + r_map * 0.35).clamp(0.06, 1.0);
+                        if tm.metallic.is_some() {
+                            metal = tm.metallic_at(idx >> 2, mat.metal);
+                        }
                         if mat.bump_scale > 0.01 {
                             let tap = bilinear_tap(tm.width, tm.height, u, v);
                             let ns = sample_tap_rgb(&tm.normal, tap);
@@ -428,6 +432,10 @@ pub(super) fn shade_opaque_strip(
                     if mat.shade != 2 {
                         let (bump_atten, rough_add) = footprint_bump_and_rough(fp, mat.bump_scale);
                         rough = (mat.rough * 0.65 + r_map * 0.35 + rough_add).clamp(0.06, 1.0);
+                        if let Some(ref met_buf) = tm.metallic {
+                            let tap = bilinear_tap(tm.width, tm.height, u, v);
+                            metal = sample_tap_r(met_buf, tap);
+                        }
                         if mat.bump_scale > 0.01 && bump_atten > 0.06 {
                             let tap = bilinear_tap(tm.width, tm.height, u, v);
                             let ns = sample_tap_rgb(&tm.normal, tap);
@@ -680,9 +688,9 @@ pub(super) fn shade_opaque_strip(
             let env_spec = sample_ibl(refl, rough, env_ref);
             let fres = (1.0 - ndv).powi(5);
             let f0 = [
-                lerp_f32(0.04, albedo[0], mat.metal),
-                lerp_f32(0.04, albedo[1], mat.metal),
-                lerp_f32(0.04, albedo[2], mat.metal),
+                lerp_f32(0.04, albedo[0], metal),
+                lerp_f32(0.04, albedo[1], metal),
+                lerp_f32(0.04, albedo[2], metal),
             ];
             let spec_ibl_k = lerp_f32(1.0, 0.25, rough);
             let irid_view = if mat.iridescence > 0.001 {
@@ -695,7 +703,7 @@ pub(super) fn shade_opaque_strip(
             let mut b = 0.0f32;
             for c in 0..3 {
                 let f_ibl = f0[c] + (lerp_f32(1.0, f0[c], rough) - f0[c]) * fres;
-                let kd = (1.0 - f_ibl) * (1.0 - mat.metal);
+                let kd = (1.0 - f_ibl) * (1.0 - metal);
                 let val = kd * albedo[c] * env_diff[c] * 0.68 + f_ibl * irid_view[c] * env_spec[c] * spec_ibl_k;
                 if c == 0 { r = val; } else if c == 1 { g = val; } else { b = val; }
             }
@@ -736,7 +744,7 @@ pub(super) fn shade_opaque_strip(
                     }
                     continue;
                 }
-                let contrib = eval_pbr_light(n, view_dir, ldir, albedo, rough, mat.metal, l.col, atten);
+                let contrib = eval_pbr_light(n, view_dir, ldir, albedo, rough, metal, l.col, atten);
                 r += contrib[0]; g += contrib[1]; b += contrib[2];
                 if mat.sss > 0.01 {
                     let back_view = ((-ldir).dot(view_dir).max(0.0)).powf(3.0);

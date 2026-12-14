@@ -49,6 +49,9 @@ pub struct FbxExportOptions {
     pub model_name: String,
     /// Include rig skeleton LimbNodes (disable when exporting static prop/accessory to Roblox)
     pub include_rigs: bool,
+    /// Optional default world-space box UV projection scale (tiles per scene unit; 0 = use mesh/material UVs).
+    /// Useful with `merge_by_material=true` + seamless `tex=img:...` textures so walls/roofs tile at real world scale.
+    pub uv_world_scale: f32,
 }
 
 impl Default for FbxExportOptions {
@@ -59,8 +62,63 @@ impl Default for FbxExportOptions {
             roblox_axes: true,
             model_name: "MeshForgeModel".into(),
             include_rigs: true,
+            uv_world_scale: 0.0,
         }
     }
+}
+
+/// Project right-handed, non-mirrored world-space box UVs (top-down PNG V convention)
+/// from vertex position and triangle face normal so all 6 faces have +1 tangent handedness.
+#[inline]
+pub(crate) fn project_world_box_uv(wp: Vec3, fnrm: Vec3, scale: f32) -> [f32; 2] {
+    let ax = fnrm.x.abs();
+    let ay = fnrm.y.abs();
+    let az = fnrm.z.abs();
+    if ay >= ax && ay >= az {
+        // Top (+Y): +X right, +Z down (v_fbx = 1 - z = -Z up -> T x B = +X x -Z = +Y)
+        // Bottom (-Y): +X right, -Z down (T x B = +X x +Z = -Y)
+        let v = if fnrm.y >= 0.0 { wp.z * scale } else { -wp.z * scale };
+        [wp.x * scale, v]
+    } else if ax >= az {
+        // +X face: looking at +X from outside, right is -Z, up is +Y (v_png = -Y)
+        // -X face: looking at -X from outside, right is +Z, up is +Y (v_png = -Y)
+        let u = if fnrm.x >= 0.0 { -wp.z * scale } else { wp.z * scale };
+        [u, -wp.y * scale]
+    } else {
+        // +Z face: right is +X, up is +Y; -Z face: right is -X, up is +Y
+        let u = if fnrm.z >= 0.0 { wp.x * scale } else { -wp.x * scale };
+        [u, -wp.y * scale]
+    }
+}
+
+fn fbx_mat_uv_params(engine: &SceneEngine, mat_name: &str, opts: &FbxExportOptions) -> (f32, [f32; 2]) {
+    let mat = engine.state.materials.get(mat_name);
+    let mat_world = mat.map(|m| m.uv_world_scale).unwrap_or(0.0);
+    let needs_geo = mat.and_then(|md| md.texture.as_ref()).map(crate::textures::texture_needs_mesh_geo).unwrap_or(false);
+    let is_alpha_card = mat.map(|m| {
+        m.opacity < 0.99
+            || m.blend == "alpha"
+            || m.alpha_cut[0] > 0.0
+            || m.texture.as_ref().map(|t| {
+                t.kind.contains("leaf") || t.kind.contains("foliage_card") || t.kind.contains("blossom") || t.kind.contains("pine")
+            }).unwrap_or(false)
+    }).unwrap_or(false);
+    let eff_world = if mat_world > 1e-4 {
+        mat_world
+    } else if !is_alpha_card && !needs_geo && mat_name != "atlas" && opts.uv_world_scale > 1e-4 {
+        opts.uv_world_scale
+    } else if !is_alpha_card && !needs_geo && mat_name != "atlas" && mat.map(|m| m.triplanar).unwrap_or(false) {
+        // Auto world-space tile density for triplanar materials when exporting non-baked tiling meshes
+        let uv_avg = mat.map(|m| (m.uv_scale[0].abs() + m.uv_scale[1].abs()) * 0.5).unwrap_or(1.0);
+        (uv_avg * 0.5).max(0.125)
+    } else {
+        0.0
+    };
+    let uv_scale = mat
+        .filter(|md| !md.triplanar && !needs_geo)
+        .map(|md| md.uv_scale)
+        .unwrap_or([1.0, 1.0]);
+    (eff_world, uv_scale)
 }
 
 enum FbxProp {
@@ -304,6 +362,58 @@ fn build_geometry_node(
     mat_all_same: bool,
 ) -> FbxNode {
     let edges = build_edges_from_tris(&poly_idx);
+
+    // Compute per-polygon-vertex tangent basis BEFORE moving verts/poly_idx/normals into FbxNode!
+    let mut tangents_f64: Vec<f64> = Vec::with_capacity(poly_idx.len() * 4);
+    let has_tangents = !uvs.is_empty() && uv_idx.len() == poly_idx.len() && normals.len() == poly_idx.len() * 3;
+    if has_tangents {
+        for ti in (0..poly_idx.len()).step_by(3) {
+            if ti + 2 >= poly_idx.len() { break; }
+            let vi0 = poly_idx[ti].max(0) as usize;
+            let vi1 = poly_idx[ti + 1].max(0) as usize;
+            let vi2 = (!poly_idx[ti + 2]).max(0) as usize;
+            let ui0 = uv_idx[ti].max(0) as usize;
+            let ui1 = uv_idx[ti + 1].max(0) as usize;
+            let ui2 = uv_idx[ti + 2].max(0) as usize;
+            if vi0 * 3 + 2 >= verts.len() || vi1 * 3 + 2 >= verts.len() || vi2 * 3 + 2 >= verts.len()
+                || ui0 * 2 + 1 >= uvs.len() || ui1 * 2 + 1 >= uvs.len() || ui2 * 2 + 1 >= uvs.len()
+            {
+                for _ in 0..3 { tangents_f64.extend_from_slice(&[1.0, 0.0, 0.0, 1.0]); }
+                continue;
+            }
+            let e1 = Vec3::new((verts[vi1*3]-verts[vi0*3]) as f32, (verts[vi1*3+1]-verts[vi0*3+1]) as f32, (verts[vi1*3+2]-verts[vi0*3+2]) as f32);
+            let e2 = Vec3::new((verts[vi2*3]-verts[vi0*3]) as f32, (verts[vi2*3+1]-verts[vi0*3+1]) as f32, (verts[vi2*3+2]-verts[vi0*3+2]) as f32);
+            let du1 = (uvs[ui1*2] - uvs[ui0*2]) as f32;
+            let dv1 = (uvs[ui1*2+1] - uvs[ui0*2+1]) as f32;
+            let du2 = (uvs[ui2*2] - uvs[ui0*2]) as f32;
+            let dv2 = (uvs[ui2*2+1] - uvs[ui0*2+1]) as f32;
+            let det = du1 * dv2 - du2 * dv1;
+            let (sdir, tdir) = if det.abs() > 1e-10 {
+                let id = 1.0 / det;
+                (
+                    Vec3::new((dv2*e1.x - dv1*e2.x)*id, (dv2*e1.y - dv1*e2.y)*id, (dv2*e1.z - dv1*e2.z)*id),
+                    Vec3::new((du1*e2.x - du2*e1.x)*id, (du1*e2.y - du2*e1.y)*id, (du1*e2.z - du2*e1.z)*id),
+                )
+            } else {
+                (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))
+            };
+            for k in 0..3 {
+                let ni = (ti + k) * 3;
+                let nv = Vec3::new(normals[ni] as f32, normals[ni+1] as f32, normals[ni+2] as f32).norm();
+                let mut t = sdir - nv * nv.dot(sdir);
+                let w = if t.len_sq() < 1e-10 {
+                    let fb = if nv.y.abs() < 0.92 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+                    t = fb.cross(nv).norm();
+                    1.0
+                } else {
+                    t = t.norm();
+                    if nv.cross(sdir).dot(tdir) < 0.0 { -1.0 } else { 1.0 }
+                };
+                tangents_f64.extend_from_slice(&[t.x as f64, t.y as f64, t.z as f64, w as f64]);
+            }
+        }
+    }
+
     let mut geo = FbxNode::with_props("Geometry", vec![
         FbxProp::I64(geo_id),
         FbxProp::Str(bin_obj_name(safe_name, "Geometry")),
@@ -324,6 +434,16 @@ fn build_geometry_node(
     le_n.push(FbxNode::with_props("ReferenceInformationType", vec![FbxProp::Str("Direct".into())]));
     le_n.push(FbxNode::with_props("Normals", vec![FbxProp::ArrF64(normals)]));
     geo.push(le_n);
+
+    if has_tangents {
+        let mut le_t = FbxNode::with_props("LayerElementTangent", vec![FbxProp::I32(0)]);
+        le_t.push(FbxNode::with_props("Version", vec![FbxProp::I32(101)]));
+        le_t.push(FbxNode::with_props("Name", vec![FbxProp::Str("UVMap".into())]));
+        le_t.push(FbxNode::with_props("MappingInformationType", vec![FbxProp::Str("ByPolygonVertex".into())]));
+        le_t.push(FbxNode::with_props("ReferenceInformationType", vec![FbxProp::Str("Direct".into())]));
+        le_t.push(FbxNode::with_props("Tangents", vec![FbxProp::ArrF64(tangents_f64)]));
+        geo.push(le_t);
+    }
 
     let mut le_uv = FbxNode::with_props("LayerElementUV", vec![FbxProp::I32(0)]);
     le_uv.push(FbxNode::with_props("Version", vec![FbxProp::I32(101)]));
@@ -359,6 +479,12 @@ fn build_geometry_node(
     for et in ["LayerElementNormal", "LayerElementUV", "LayerElementMaterial"] {
         let mut le = FbxNode::new("LayerElement");
         le.push(FbxNode::with_props("Type", vec![FbxProp::Str(et.into())]));
+        le.push(FbxNode::with_props("TypedIndex", vec![FbxProp::I32(0)]));
+        layer.push(le);
+    }
+    if has_tangents {
+        let mut le = FbxNode::new("LayerElement");
+        le.push(FbxNode::with_props("Type", vec![FbxProp::Str("LayerElementTangent".into())]));
         le.push(FbxNode::with_props("TypedIndex", vec![FbxProp::I32(0)]));
         layer.push(le);
     }
@@ -535,6 +661,7 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
             let mut colors_f64: Vec<f64> = Vec::new();
             let mut col_idx: Vec<i32> = Vec::new();
 
+            let (eff_world_uv, uv_sc) = fbx_mat_uv_params(engine, &mat_name, opts);
             for &bi in indices_list {
                 let (_obj, mesh_arc, wm) = &built[bi];
                 let fixed_opt = if crate::mesh::is_mostly_closed(mesh_arc) && crate::mesh::signed_volume(mesh_arc) < -1e-6 {
@@ -550,16 +677,25 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                 let v_base = (verts.len() / 3) as i32;
                 let uv_base = (uvs.len() / 2) as i32;
                 let nm = wm.normal_matrix();
+                let mut world_pts: Vec<Vec3> = Vec::with_capacity(mesh.positions.len());
                 for &p in &mesh.positions {
-                    verts.extend_from_slice(&xform_pt(wm.transform_point(Vec3::from_arr(p))));
+                    let wp = wm.transform_point(Vec3::from_arr(p));
+                    world_pts.push(wp);
+                    verts.extend_from_slice(&xform_pt(wp));
                 }
-                if !mesh.uvs.is_empty() {
-                    for uv in &mesh.uvs {
-                        uvs.push(uv[0] as f64);
-                        uvs.push(uv[1] as f64);
+                if eff_world_uv <= 1e-4 {
+                    if !mesh.uvs.is_empty() {
+                        for uv in &mesh.uvs {
+                            uvs.push((uv[0] * uv_sc[0]) as f64);
+                            // FBX uses bottom-up V (0=bottom, 1=top), opposite of PNG/glTF top-down V
+                            uvs.push(1.0 - (uv[1] * uv_sc[1]) as f64);
+                        }
+                    } else {
+                        for _ in 0..mesh.positions.len() {
+                            uvs.push(0.0);
+                            uvs.push(1.0);
+                        }
                     }
-                } else {
-                    uvs.resize(uvs.len() + mesh.positions.len() * 2, 0.0);
                 }
                 if any_colors {
                     if mesh.colors.len() == mesh.positions.len() {
@@ -573,9 +709,21 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                     }
                 }
                 for tri in mesh.indices.chunks_exact(3) {
+                    let (t0, t1, t2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                     let (i0, i1, i2) = (v_base + tri[0] as i32, v_base + tri[1] as i32, v_base + tri[2] as i32);
                     poly_idx.extend_from_slice(&[i0, i1, !i2]);
-                    uv_idx.extend_from_slice(&[uv_base + tri[0] as i32, uv_base + tri[1] as i32, uv_base + tri[2] as i32]);
+                    if eff_world_uv > 1e-4 {
+                        let fnrm = (world_pts[t1] - world_pts[t0]).cross(world_pts[t2] - world_pts[t0]);
+                        let base_u = (uvs.len() / 2) as i32;
+                        for &ti in &[t0, t1, t2] {
+                            let wuv = project_world_box_uv(world_pts[ti], fnrm, eff_world_uv);
+                            uvs.push(wuv[0] as f64);
+                            uvs.push(1.0 - wuv[1] as f64);
+                        }
+                        uv_idx.extend_from_slice(&[base_u, base_u + 1, base_u + 2]);
+                    } else {
+                        uv_idx.extend_from_slice(&[uv_base + tri[0] as i32, uv_base + tri[1] as i32, uv_base + tri[2] as i32]);
+                    }
                     if any_colors {
                         col_idx.extend_from_slice(&[i0, i1, i2]);
                     }
@@ -628,19 +776,29 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
             let mesh = fixed_opt.as_ref().unwrap_or(&**mesh_arc);
             if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
 
+            let (eff_world_uv, uv_sc) = fbx_mat_uv_params(engine, &obj.material, opts);
             let v_base = (verts.len() / 3) as i32;
             let uv_base = (uvs.len() / 2) as i32;
             let nm = wm.normal_matrix();
+            let mut world_pts: Vec<Vec3> = Vec::with_capacity(mesh.positions.len());
             for &p in &mesh.positions {
-                verts.extend_from_slice(&xform_pt(wm.transform_point(Vec3::from_arr(p))));
+                let wp = wm.transform_point(Vec3::from_arr(p));
+                world_pts.push(wp);
+                verts.extend_from_slice(&xform_pt(wp));
             }
-            if !mesh.uvs.is_empty() {
-                for uv in &mesh.uvs {
-                    uvs.push(uv[0] as f64);
-                    uvs.push(uv[1] as f64);
+            if eff_world_uv <= 1e-4 {
+                if !mesh.uvs.is_empty() {
+                    for uv in &mesh.uvs {
+                        uvs.push((uv[0] * uv_sc[0]) as f64);
+                        // FBX bottom-up V = 1.0 - PNG top-down V (critical for Roblox Studio atlas/PBR parity!)
+                        uvs.push(1.0 - (uv[1] * uv_sc[1]) as f64);
+                    }
+                } else {
+                    for _ in 0..mesh.positions.len() {
+                        uvs.push(0.0);
+                        uvs.push(1.0);
+                    }
                 }
-            } else {
-                uvs.resize(uvs.len() + mesh.positions.len() * 2, 0.0);
             }
             if any_colors {
                 if mesh.colors.len() == mesh.positions.len() {
@@ -663,9 +821,21 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                 0
             };
             for tri in mesh.indices.chunks_exact(3) {
+                let (t0, t1, t2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                 let (i0, i1, i2) = (v_base + tri[0] as i32, v_base + tri[1] as i32, v_base + tri[2] as i32);
                 poly_idx.extend_from_slice(&[i0, i1, !i2]);
-                uv_idx.extend_from_slice(&[uv_base + tri[0] as i32, uv_base + tri[1] as i32, uv_base + tri[2] as i32]);
+                if eff_world_uv > 1e-4 {
+                    let fnrm = (world_pts[t1] - world_pts[t0]).cross(world_pts[t2] - world_pts[t0]);
+                    let base_u = (uvs.len() / 2) as i32;
+                    for &ti in &[t0, t1, t2] {
+                        let wuv = project_world_box_uv(world_pts[ti], fnrm, eff_world_uv);
+                        uvs.push(wuv[0] as f64);
+                        uvs.push(1.0 - wuv[1] as f64);
+                    }
+                    uv_idx.extend_from_slice(&[base_u, base_u + 1, base_u + 2]);
+                } else {
+                    uv_idx.extend_from_slice(&[uv_base + tri[0] as i32, uv_base + tri[1] as i32, uv_base + tri[2] as i32]);
+                }
                 if any_colors {
                     col_idx.extend_from_slice(&[i0, i1, i2]);
                 }
@@ -842,10 +1012,27 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
             let mut uv_idx = Vec::with_capacity(mesh.indices.len());
             let has_colors = !mesh.colors.is_empty() && mesh.colors.len() == mesh.positions.len();
             let mut col_idx = if has_colors { Vec::with_capacity(mesh.indices.len()) } else { Vec::new() };
+            let (eff_world_uv, uv_sc) = fbx_mat_uv_params(engine, &obj.material, opts);
+            let mut uvs = Vec::with_capacity(if eff_world_uv > 1e-4 { mesh.indices.len() * 2 } else { mesh.positions.len() * 2 });
             for tri in mesh.indices.chunks_exact(3) {
+                let (t0, t1, t2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                 let (i0, i1, i2) = (tri[0] as i32, tri[1] as i32, tri[2] as i32);
                 poly_idx.extend_from_slice(&[i0, i1, !i2]);
-                uv_idx.extend_from_slice(&[i0, i1, i2]);
+                if eff_world_uv > 1e-4 {
+                    let p0 = Vec3::from_arr(mesh.positions[t0]);
+                    let p1 = Vec3::from_arr(mesh.positions[t1]);
+                    let p2 = Vec3::from_arr(mesh.positions[t2]);
+                    let fnrm = (p1 - p0).cross(p2 - p0);
+                    let base_u = (uvs.len() / 2) as i32;
+                    for p in [p0, p1, p2] {
+                        let wuv = project_world_box_uv(p, fnrm, eff_world_uv);
+                        uvs.push(wuv[0] as f64);
+                        uvs.push(1.0 - wuv[1] as f64);
+                    }
+                    uv_idx.extend_from_slice(&[base_u, base_u + 1, base_u + 2]);
+                } else {
+                    uv_idx.extend_from_slice(&[i0, i1, i2]);
+                }
                 if has_colors {
                     col_idx.extend_from_slice(&[i0, i1, i2]);
                 }
@@ -854,14 +1041,18 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                     normals.extend_from_slice(&xform_nrm(Vec3::from_arr(n).norm()));
                 }
             }
-            let mut uvs = Vec::with_capacity(mesh.positions.len() * 2);
-            if !mesh.uvs.is_empty() {
-                for uv in &mesh.uvs {
-                    uvs.push(uv[0] as f64);
-                    uvs.push(uv[1] as f64);
+            if eff_world_uv <= 1e-4 {
+                if !mesh.uvs.is_empty() {
+                    for uv in &mesh.uvs {
+                        uvs.push((uv[0] * uv_sc[0]) as f64);
+                        uvs.push(1.0 - (uv[1] * uv_sc[1]) as f64);
+                    }
+                } else {
+                    for _ in 0..mesh.positions.len() {
+                        uvs.push(0.0);
+                        uvs.push(1.0);
+                    }
                 }
-            } else {
-                uvs.resize(mesh.positions.len() * 2, 0.0);
             }
             let col_opt = if has_colors {
                 let mut cvals = Vec::with_capacity(mesh.colors.len() * 4);

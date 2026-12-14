@@ -409,13 +409,27 @@ pub fn handle_roblox_model_batch(
             item.get("merge_meshes").and_then(|v| v.as_bool()).unwrap_or(true)
         };
         let roblox_axes = item.get("roblox_axes").and_then(|v| v.as_bool()).unwrap_or(true);
+        let uv_world_scale = item.get("uv_world_scale").and_then(|v| v.as_f64())
+            .or_else(|| args.get("uv_world_scale").and_then(|v| v.as_f64()))
+            .unwrap_or(0.0).clamp(0.0, 32.0) as f32;
+        let units_ov = item.get("units").and_then(|v| v.as_str())
+            .or_else(|| args.get("units").and_then(|v| v.as_str()))
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| s == "studs" || s == "meters");
         let mut local_eng;
         let target_eng: &SceneEngine = if let Some(dsl) = item.get("dsl").and_then(|v| v.as_str()) {
             local_eng = SceneEngine::empty();
+            if let Some(ref u) = units_ov {
+                local_eng.state.units = u.clone();
+            }
             let rep = local_eng.exec(dsl);
             if !rep.errors.is_empty() {
                 return Err(format!("Model '{}' DSL errors: {}", safe_name, rep.errors.join(" | ")));
             }
+            &local_eng
+        } else if let Some(ref u) = units_ov {
+            local_eng = engine.snapshot_for_read();
+            local_eng.state.units = u.clone();
             &local_eng
         } else {
             engine
@@ -432,6 +446,7 @@ pub fn handle_roblox_model_batch(
             roblox_axes,
             model_name: safe_name.clone(),
             include_rigs: !merge_meshes && !merge_by_material && !target_eng.state.rigs.is_empty(),
+            uv_world_scale,
         });
         write_file_auto(&fbx_path, &fbx_bytes).map_err(|e| format!("Write FBX {}: {}", fbx_path, e))?;
 

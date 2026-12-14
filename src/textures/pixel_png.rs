@@ -91,6 +91,7 @@ pub(super) fn generate_pixel_art_maps(data: &str) -> TextureMaps {
         roughness,
         normal,
         emissive,
+        metallic: None,
         nearest: true,
     }
 }

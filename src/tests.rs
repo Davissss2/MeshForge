@@ -1899,6 +1899,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
             roblox_axes: true,
             model_name: "UnifiedHelm".into(),
             include_rigs: false,
+            ..Default::default()
         });
         assert!(fbx_merged.starts_with(b"Kaydara FBX Binary  \x00\x1a\x00"));
         assert_eq!(u32::from_le_bytes([fbx_merged[23], fbx_merged[24], fbx_merged[25], fbx_merged[26]]), 7400);
@@ -2175,7 +2176,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let mut fbx_eng = SceneEngine::empty();
         fbx_eng.exec("box cube 1,1,1");
         let fbx_bin = crate::export::export_fbx_binary(&fbx_eng, &crate::export::FbxExportOptions {
-            merge_meshes: true, merge_by_material: false, roblox_axes: true, model_name: "Cube".into(), include_rigs: false,
+            merge_meshes: true, merge_by_material: false, roblox_axes: true, model_name: "Cube".into(), include_rigs: false, ..Default::default()
         });
         let ver_off = fbx_bin.len() - 140;
         assert_eq!(ver_off % 16, 0, "FBX 7.4 footer version must be 16-byte aligned (len={}, ver_off={})", fbx_bin.len(), ver_off);
@@ -4887,4 +4888,368 @@ Frame Time: 0.1
         let audit = crate::sfx::audit_sfx_buffer(&buf);
         assert_eq!(audit.clipping_samples, 0);
         assert!(audit.peak_dbfs > -6.0 && audit.peak_dbfs <= 0.01);
+    }
+
+    #[test]
+    fn test_aaa_roblox_pbr_texture_upgrades() {
+        // 1. Per-pixel Metalness + Substance-grade Graph nodes (grad, slope, bevel, splatter, scratches, ch=metal)
+        let rec_rust = crate::textures::TextureRecipe::parse("rust:#3b3e45,#9a3f1f,s=4,b=0.8,res=128");
+        let rust_maps = crate::textures::generate_texture_maps(&rec_rust);
+        let met = rust_maps.metallic.as_ref().expect("rust must emit per-pixel metallic map");
+        let (min_m, max_m) = met.iter().fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        assert!(max_m.saturating_sub(min_m) > 80, "rust metallic must vary between bare steel & oxide: {}..{}", min_m, max_m);
+
+        let rec_graph = crate::textures::TextureRecipe::parse(
+            "graph:voronoi,grad=#1c1917/#57534e/#a8a29e/#e7e5e4,s=4,slope=0.35,bevel=0.5,m=0.85,res=128\
+             |splatter,#44403c,#78716c,s=6,w=0.45,m=0.05\
+             |scratches,#e2e8f0,s=5,w=0.6,r=0.22,m=0.98,ch=all",
+        );
+        let g_maps = crate::textures::generate_texture_maps(&rec_graph);
+        let g_met = g_maps.metallic.as_ref().expect("graph with metal must emit per-pixel metallic");
+        let (gm_min, gm_max) = g_met.iter().fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        assert!(gm_max.saturating_sub(gm_min) > 40, "graph metallic must vary across layers: {}..{}", gm_min, gm_max);
+
+        // 2. 3D Triplanar + 3D BVH AO + Curvature + Alpha-preserving RGB bleed
+        let mut eng = SceneEngine::empty();
+        let r = eng.exec(
+            "mat stone #78716c r=0.78 m=0.0 tex=rust:#475569,#92400e,s=4,b=0.85 triplanar=true;\
+             mat trim #d4af37 r=0.28 m=0.92;\
+             box wall 6 4 0.6 at 0 2 0 mat=stone;\
+             sphere knob 0.25 at 0 2 0.4 mat=trim",
+        );
+        assert!(r.errors.is_empty(), "scene exec errors: {:?}", r.errors);
+        let wall_obj = eng.state.objects.iter().find(|o| o.id == "wall").unwrap();
+        let wall_mesh = eng.get_object_mesh(wall_obj);
+        let stone_mat = eng.state.materials.get("stone").unwrap();
+        let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps_for_mesh(
+            stone_mat, 256, Some(&wall_mesh), None, None, true,
+        );
+        assert_eq!(&c_png[..4], b"\x89PNG");
+        assert_eq!(&n_png[..4], b"\x89PNG");
+        assert_eq!(&r_png[..4], b"\x89PNG");
+        assert_eq!(&m_png[..4], b"\x89PNG");
+        let (_, _, m_rgba) = crate::ui_maker::decode_image_rgba(&m_png).unwrap();
+        let (mb_lo, mb_hi) = m_rgba.chunks_exact(4).fold((255u8, 0u8), |(lo, hi), px| (lo.min(px[0]), hi.max(px[0])));
+        assert!(mb_hi.saturating_sub(mb_lo) > 50, "baked MetalnessMap must preserve per-pixel contrast: {}..{}", mb_lo, mb_hi);
+
+        // 3. Area-weighted treemap atlas: large 6x4 wall tile area must strictly exceed tiny 0.25 sphere knob!
+        let atlas = crate::mesh::bake_scene_pbr_atlas(&eng, 512).unwrap();
+        let t_wall = atlas.tiles.iter().find(|t| t.material == "stone").unwrap();
+        let t_knob = atlas.tiles.iter().find(|t| t.material == "trim").unwrap();
+        let a_wall = (t_wall.u1 - t_wall.u0) * (t_wall.v1 - t_wall.v0);
+        let a_knob = (t_knob.u1 - t_knob.u0) * (t_knob.v1 - t_knob.v0);
+        assert!(a_wall > a_knob * 2.0, "area-weighted atlas must give huge wall more texels than tiny knob ({} vs {})", a_wall, a_knob);
+
+        // 4. MikkTSpace TANGENT in GLB + LayerElementTangent in FBX + MaterialVariant in Luau
+        let glb = crate::export::export_glb_ex(&eng, &crate::export::GlbExportOptions {
+            target_engine: "roblox".into(), lod_ratio: 1.0, max_tris: 18000, embed_textures: true,
+        });
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let gltf_str = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+        assert!(gltf_str.contains("\"TANGENT\""), "GLB must export TANGENT VEC4 for Roblox normal alignment");
+
+        let fbx = crate::export::export_fbx_binary(&eng, &crate::export::FbxExportOptions {
+            merge_meshes: false, merge_by_material: true, roblox_axes: true, model_name: "Wall".into(), include_rigs: false, uv_world_scale: 0.0,
+        });
+        assert!(fbx.windows(19).any(|w| w == b"LayerElementTangent"), "FBX must export LayerElementTangent");
+
+        let pbr = crate::game_export::PbrAssetIds {
+            color_map: "rbxassetid://111".into(),
+            normal_map: "rbxassetid://222".into(),
+            roughness_map: "rbxassetid://333".into(),
+            material_variant: true,
+            studs_per_tile: 10.0,
+            ..Default::default()
+        };
+        let luau = crate::game_export::build_roblox_meshpart_luau(&eng, "Wall", "wall.glb", &pbr, "", "", [0.0; 3], 1.0, true);
+        assert!(luau.contains("MaterialService") && luau.contains("MaterialVariant") && luau.contains("Enum.MaterialPattern.Organic") && luau.contains("StudsPerTile"));
+
+        // 5. pbr_from_albedo_ex with delight + seamless + base_metallic + alpha bleed
+        let tmp_dir = std::env::temp_dir().join(format!("mf_aaa_pbr_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let src_png = tmp_dir.join("lit_metal.png");
+        let (w, h) = (64usize, 64usize);
+        let mut src_px = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let p4 = (y * w + x) * 4;
+                // Deliberate left-to-right lighting gradient + rust spot
+                let grad = (60.0 + (x as f32 / w as f32) * 160.0) as u8;
+                let rust = x > 24 && x < 40 && y > 24 && y < 40;
+                src_px[p4] = if rust { 185 } else { grad };
+                src_px[p4 + 1] = if rust { 75 } else { grad };
+                src_px[p4 + 2] = if rust { 30 } else { grad };
+                src_px[p4 + 3] = 255;
+            }
+        }
+        std::fs::write(&src_png, crate::textures::encode_png(w as u32, h as u32, &src_px)).unwrap();
+        let out_pref = tmp_dir.join("out_metal");
+        let res = crate::textures::generate_pbr_from_albedo_ex(
+            &src_png.to_string_lossy(),
+            &out_pref.to_string_lossy(),
+            &crate::textures::PbrFromAlbedoOptions {
+                bump: 0.8,
+                rough_min: 0.2,
+                rough_max: 0.9,
+                delight: 0.85,
+                seamless: true,
+                base_metallic: 0.9,
+            },
+            None,
+        ).unwrap();
+        assert!(res["metalness"].as_str().map(|p| std::path::Path::new(p).exists()).unwrap_or(false));
+        // Alpha-preserving RGB bleed test
+        let mut alpha_buf = vec![0u8; 16 * 16 * 4];
+        let c_idx = (8 * 16 + 8) * 4;
+        alpha_buf[c_idx] = 40; alpha_buf[c_idx + 1] = 210; alpha_buf[c_idx + 2] = 60; alpha_buf[c_idx + 3] = 255;
+        crate::textures::pbr_ops::bleed_rgb_preserving_alpha(&mut alpha_buf, 16, 16, 4);
+        let n_idx = (8 * 16 + 9) * 4;
+        assert_eq!(alpha_buf[n_idx + 3], 0, "alpha must remain 0 in transparent pixel");
+        assert!(alpha_buf[n_idx + 1] > 180, "green RGB must bleed into transparent neighbor to kill mipmap halos");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_roblox_material_variants_and_box_uv_handedness() {
+        use crate::game_export::{
+            build_roblox_material_variants_luau, compute_studs_per_tile, infer_roblox_base_material,
+            is_organic_material_pattern, RobloxMaterialVariantSpec,
+        };
+        use crate::math::Vec3;
+        use crate::scene::MaterialDef;
+
+        let mut brick = MaterialDef::default_mat("red_brick");
+        brick.texture = Some(crate::textures::TextureRecipe::parse("brick:#8e3b2e,#3a2d28,s=4,b=0.8"));
+        brick.uv_world_scale = 0.5;
+        assert_eq!(infer_roblox_base_material(&brick), "Brick");
+        assert!(!is_organic_material_pattern(&brick), "Bricks must use Regular pattern, never warped Organic");
+        assert!((compute_studs_per_tile(&brick, 4.0, 8.0) - 8.0).abs() < 0.05);
+
+        let mut stone = MaterialDef::default_mat("mossy_rock");
+        stone.texture = Some(crate::textures::TextureRecipe::parse("stone:#6e7175,#3f4448,s=4,b=0.8"));
+        assert_eq!(infer_roblox_base_material(&stone), "Slate");
+        assert!(is_organic_material_pattern(&stone), "Natural stone should use Organic anti-tiling");
+
+        let specs = vec![
+            RobloxMaterialVariantSpec {
+                variant_name: "Test_red_brick".into(),
+                material_key: "red_brick".into(),
+                base_material: "Brick".into(),
+                organic_pattern: false,
+                studs_per_tile: 8.0,
+                color_map: "rbxassetid://111".into(),
+                normal_map: "rbxassetid://222".into(),
+                roughness_map: "rbxassetid://333".into(),
+                metalness_map: String::new(),
+            },
+            RobloxMaterialVariantSpec {
+                variant_name: "Test_mossy_rock".into(),
+                material_key: "mossy_rock".into(),
+                base_material: "Slate".into(),
+                organic_pattern: true,
+                studs_per_tile: 10.0,
+                color_map: "rbxassetid://444".into(),
+                normal_map: "rbxassetid://555".into(),
+                roughness_map: "rbxassetid://666".into(),
+                metalness_map: String::new(),
+            },
+        ];
+        let luau = build_roblox_material_variants_luau(&specs, true);
+        assert!(luau.contains("Enum.MaterialPattern.Regular"));
+        assert!(luau.contains("Enum.MaterialPattern.Organic"));
+        assert!(luau.contains("Color3.fromRGB(255, 255, 255)"));
+        assert!(luau.contains("BaseMaterial = \"Brick\""));
+
+        // Verify all 6 faces of project_world_box_uv produce right-handed (+1) non-mirrored UVs in FBX bottom-up space
+        let faces: [(Vec3, Vec3, Vec3, Vec3); 6] = [
+            (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 1.0)),
+            (Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(-1.0, 0.0, -1.0), Vec3::new(0.0, 1.0, -1.0)),
+            (Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, -1.0), Vec3::new(1.0, 1.0, 0.0)),
+            (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 1.0), Vec3::new(-1.0, 1.0, 0.0)),
+            (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0)),
+            (Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.0, -1.0, 0.0), Vec3::new(0.0, -1.0, 1.0)),
+        ];
+        for (n, p0, p1, p2) in faces {
+            let uv0 = crate::export::fbx::project_world_box_uv(p0, n, 1.0);
+            let uv1 = crate::export::fbx::project_world_box_uv(p1, n, 1.0);
+            let uv2 = crate::export::fbx::project_world_box_uv(p2, n, 1.0);
+            // Convert to FBX bottom-up V (1 - v)
+            let du1 = uv1[0] - uv0[0];
+            let dv1 = (1.0 - uv1[1]) - (1.0 - uv0[1]);
+            let du2 = uv2[0] - uv0[0];
+            let dv2 = (1.0 - uv2[1]) - (1.0 - uv0[1]);
+            let det = du1 * dv2 - du2 * dv1;
+            assert!(det > 0.5, "Face {:?} UV handedness mirrored! det={}", n, det);
+        }
+    }
+
+    #[test]
+    fn test_atlas_fbx_uv_units_and_jp_buildings() {
+        let tmp_dir = std::env::temp_dir().join("meshforge_test_karakura_fixes");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // 1. bake_atlas must bake real AO, edge/cavity wear, micro-grain (NEVER flat color swatches) & keep UVs strictly inside tile bounds
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(r#"
+            mat plaster #d8d4cc r=0.82 edge=#ffffff:0.65 cavity=#1e1b18:0.70
+            mat trim #384454 r=0.45 m=0.35 edge=#b8c8dc:0.55 cavity=#141820:0.60
+            mat red_glow #c42828 r=0.40 e=#ff3030 ei=1.2
+            mat roof_m #2d3542 r=0.72 tex=roof_tiles:#384252,#1e242e,s=5,b=0.45
+            box body 4,3,3 @0,1.5,0 m=plaster
+            box overhang 4.6,0.3,3.6 @0,3.15,0 m=roof_m
+            box pillar_l 0.4,3,0.4 @-1.9,1.5,1.4 m=trim
+            box orb_top 0.8,0.8,0.8 @0,3.7,0 m=red_glow
+        "#);
+        assert!(rep.ok, "atlas scene errors: {:?}", rep.errors);
+        let baked = crate::mesh::bake_scene_pbr_atlas(&eng, 512).expect("bake_scene_pbr_atlas failed");
+        assert_eq!(baked.tiles.len(), 4);
+        // Decode baked color PNG and verify tile 0 (plaster, untextured!) has real AO/wear tonal variation (not 1 flat RGB)
+        let (aw, ah, rgba) = crate::ui_maker::decode_image_rgba(&baked.color_png).expect("decode atlas PNG");
+        assert_eq!((aw, ah), (512, 512));
+        let t0 = &baked.tiles[0];
+        let x0 = ((t0.u0 * aw as f32).ceil() as usize).min(aw as usize - 1);
+        let x1 = ((t0.u1 * aw as f32).floor() as usize).min(aw as usize - 1);
+        let y0 = ((t0.v0 * ah as f32).ceil() as usize).min(ah as usize - 1);
+        let y1 = ((t0.v1 * ah as f32).floor() as usize).min(ah as usize - 1);
+        let (mut min_l, mut max_l) = (255u8, 0u8);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let p = (y * aw as usize + x) * 4;
+                let l = ((rgba[p] as u32 * 30 + rgba[p + 1] as u32 * 59 + rgba[p + 2] as u32 * 11) / 100) as u8;
+                min_l = min_l.min(l);
+                max_l = max_l.max(l);
+            }
+        }
+        assert!(
+            max_l.saturating_sub(min_l) >= 18,
+            "bake_atlas tile 0 must have real AO/wear/grain variation (not flat color): luma {}..{}",
+            min_l, max_l
+        );
+        // Verify every baked UV sits strictly inside [0, 1] and inside at least one tile rect
+        for uv in &baked.mesh.uvs {
+            assert!(uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0, "UV out of [0,1]: {:?}", uv);
+            let inside = baked.tiles.iter().any(|t| {
+                uv[0] >= t.u0 - 1e-4 && uv[0] <= t.u1 + 1e-4 && uv[1] >= t.v0 - 1e-4 && uv[1] <= t.v1 + 1e-4
+            });
+            assert!(inside, "UV {:?} fell outside all tile anti-bleed bounds!", uv);
+        }
+
+        // 2. FBX V-axis flip check: Row-0 tile (v_png ~ 0.02..0.48) must export as v_fbx > 0.50 in Binary FBX
+        let mut fbx_single = SceneEngine::empty();
+        let mut tri_mesh = Mesh::new();
+        tri_mesh.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        tri_mesh.normals = vec![[0.0, 0.0, 1.0]; 3];
+        tri_mesh.uvs = vec![[0.10, 0.12], [0.20, 0.12], [0.10, 0.22]]; // top row of PNG (v < 0.25)
+        tri_mesh.indices = vec![0, 1, 2];
+        let ckey = fbx_single.register_custom_mesh(tri_mesh);
+        fbx_single.state.objects.push(crate::scene::SceneObject {
+            id: "atlas_tri".into(),
+            kind: "custom".into(),
+            params: vec![ckey],
+            pos: [0.0; 3],
+            rot: [0.0; 3],
+            scale: [1.0; 3],
+            material: "default".into(),
+            parent: None,
+            mods: Vec::new(),
+            visible: true,
+            anim: None,
+            rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
+            is_ref: false,
+            face_mats: Vec::new(),
+        });
+        let fbx_bytes = crate::export::export_fbx_binary(&fbx_single, &crate::export::FbxExportOptions {
+            merge_meshes: true,
+            merge_by_material: false,
+            roblox_axes: true,
+            model_name: "AtlasCheck".into(),
+            include_rigs: false,
+            uv_world_scale: 0.0,
+        });
+        // Search for uncompressed f64 bytes of flipped V = 1.0 - 0.12 = 0.88 (and NOT unflipped 0.12)
+        let v_flipped = (1.0f64 - 0.12f32 as f64).to_le_bytes();
+        assert!(
+            fbx_bytes.windows(8).any(|w| w == v_flipped),
+            "FBX UV must flip V to bottom-up (1.0 - v_png) so Roblox Studio maps atlas Row 0 to Row 0!"
+        );
+
+        // 3. merge_by_material + tex=img:<path.png> + uv_world_scale + units="studs" (1:1 EXPECTED_HEIGHT_STUDS!)
+        let tex_png_path = tmp_dir.join("seamless_brick.png");
+        let mut px = vec![0u8; 64 * 64 * 4];
+        for y in 0..64 {
+            for x in 0..64 {
+                let p = (y * 64 + x) * 4;
+                let mortar = (y % 16 == 0) || ((x + (y / 16) * 16) % 32 == 0);
+                px[p] = if mortar { 190 } else { 155 };
+                px[p + 1] = if mortar { 185 } else { 82 };
+                px[p + 2] = if mortar { 178 } else { 64 };
+                px[p + 3] = 255;
+            }
+        }
+        std::fs::write(&tex_png_path, crate::textures::encode_png(64, 64, &px)).unwrap();
+        let mut wall_eng = SceneEngine::empty();
+        let tex_path_str = tex_png_path.to_string_lossy().replace('\\', "/");
+        let r_w = wall_eng.exec(&format!(
+            "mat brick_wall #c87a60 r=0.82 uv_world_scale=0.25 tex=img:{}; box facade 12,10,1 @0,5,0 m=brick_wall",
+            tex_path_str
+        ));
+        assert!(r_w.ok, "img + uv_world_scale scene failed: {:?}", r_w.errors);
+        assert!((wall_eng.state.materials["brick_wall"].uv_world_scale - 0.25).abs() < 1e-4);
+
+        let dir_studs = tmp_dir.join("studs_out");
+        let req_studs = serde_json::json!({
+            "jsonrpc": "2.0", "id": 91, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "BrickWallStuds",
+                    "out_dir": dir_studs.to_string_lossy().to_string(),
+                    "merge_by_material": true,
+                    "units": "studs",
+                    "uv_world_scale": 0.25,
+                    "atlas_res": 256
+                }
+            }
+        }).to_string();
+        let v_studs = crate::mcp::handle_rpc_line(&mut wall_eng, None, &req_studs).unwrap();
+        assert_eq!(v_studs["result"]["isError"].as_bool(), None, "studs export failed: {:?}", v_studs);
+        assert_eq!(wall_eng.state.units, "meters", "units override must restore engine.state.units cleanly");
+        let luau_studs = std::fs::read_to_string(dir_studs.join("BrickWallStuds.luau")).unwrap();
+        assert!(
+            luau_studs.contains("EXPECTED_HEIGHT_STUDS = 10.000"),
+            "units='studs' must export 1:1 studs (10.000, not 35.700), got:\n{}",
+            luau_studs.lines().find(|l| l.contains("EXPECTED_HEIGHT_STUDS")).unwrap_or("<missing>")
+        );
+        let col_bytes = std::fs::read(dir_studs.join("BrickWallStuds_brick_wall_Color.png")).unwrap();
+        let (_, _, col_rgba) = crate::ui_maker::decode_image_rgba(&col_bytes).unwrap();
+        // Verify brick color came from real external PNG (reddish ~155, not magenta fallback 220,40,190)
+        assert!(col_rgba[4 * (256 * 5 + 5)] > 120 && col_rgba[4 * (256 * 5 + 5) + 2] < 120, "external img PNG must bake into ColorMap");
+
+        // 4. Rich Japanese architectural presets (jp_konbini, jp_apartment, jp_house, jp_warehouse) + Layer-1 overrides
+        let mut jp_eng = SceneEngine::empty();
+        let r_jp = jp_eng.exec(r#"
+            building konbini_1 @0,0,0 style=jp_konbini
+            building apt_1 @14,0,0 style=jp_apartment floors=4
+            building house_1 @28,0,0 style=jp_house
+            building wh_1 @42,0,0 style=jp_warehouse
+            building konbini_custom @0,0,14 style=jp_konbini awning=0 floors=2
+        "#);
+        assert!(r_jp.ok, "JP building presets failed: {:?}", r_jp.errors);
+        for prefix in ["konbini_1", "apt_1", "house_1", "wh_1", "konbini_custom"] {
+            for part in ["plinth", "wall", "trim", "win", "roof", "accent"] {
+                let oid = format!("{}_{}", prefix, part);
+                assert!(jp_eng.state.objects.iter().any(|o| o.id == oid), "missing building part {}", oid);
+            }
+            let wall_o = jp_eng.state.objects.iter().find(|o| o.id == format!("{}_wall", prefix)).unwrap();
+            let trim_o = jp_eng.state.objects.iter().find(|o| o.id == format!("{}_trim", prefix)).unwrap();
+            let wall_tris = jp_eng.get_object_mesh(wall_o).indices.len() / 3;
+            let trim_tris = jp_eng.get_object_mesh(trim_o).indices.len() / 3;
+            assert!(wall_tris >= 80, "{} wall must have real recessed bay geometry (got {} tris)", prefix, wall_tris);
+            assert!(trim_tris >= 80, "{} trim must have real frames/mullions/railings (got {} tris)", prefix, trim_tris);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }

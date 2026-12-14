@@ -431,6 +431,13 @@ impl SceneEngine {
                         if parts.len() == 1 { entry.uv_scale = [parts[0], parts[0]]; }
                         else if parts.len() >= 2 { entry.uv_scale = [parts[0], parts[1]]; }
                     }
+                    "uv_world_scale" | "uv_world" | "world_uv" => {
+                        entry.uv_world_scale = if v.eq_ignore_ascii_case("true") {
+                            1.0
+                        } else {
+                            v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 32.0)
+                        };
+                    }
                     "vfx" => {
                         if v == "none" || v == "-" {
                             entry.vfx = None;

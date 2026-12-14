@@ -188,11 +188,15 @@ impl SceneEngine {
                 {
                     continue;
                 }
-                if filter != "all" && filter != "*"
-                    && !matches_wildcard(&oa.id, filter)
-                    && !matches_wildcard(&ob.id, filter)
-                {
-                    continue;
+                if filter != "all" && filter != "*" {
+                    let is_wild = filter.contains('*') || filter.contains('?');
+                    if is_wild {
+                        if !matches_wildcard(&oa.id, filter) || !matches_wildcard(&ob.id, filter) {
+                            continue;
+                        }
+                    } else if oa.id != filter && ob.id != filter {
+                        continue;
+                    }
                 }
                 if let Some((pen, sep)) = sat_obb_overlap(obb_a, obb_b) {
                     if pen >= min_pen {

@@ -12,7 +12,7 @@ use crate::mcp_roblox::{
 };
 use crate::roblox_cloud::upload_file_to_roblox;
 use crate::scene::SceneEngine;
-use crate::textures::generate_pbr_from_albedo_png;
+use crate::textures::{generate_pbr_from_albedo_ex, PbrFromAlbedoOptions};
 use crate::ui_maker::{
     analyze_roblox_transform, build_roblox_studio_plugin_luau,
     export_roblox_luau_with_cloud_upload_ex,
@@ -360,7 +360,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         single.state.materials.insert(m.id.clone(), m.clone());
                     }
                     let fbx_bytes = export_fbx_binary(&single, &FbxExportOptions {
-                        merge_meshes: true, merge_by_material: false, roblox_axes: true, model_name: o.id.clone(), include_rigs: false,
+                        merge_meshes: true, merge_by_material: false, roblox_axes: true, model_name: o.id.clone(), include_rigs: false, uv_world_scale: 0.0,
                     });
                     let fbx_path = out_dir.join(format!("{}_{}.fbx", sname, o.id));
                     let fbx_str = fbx_path.to_string_lossy().to_string();
@@ -522,6 +522,13 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     Err(e) => tool_err(e),
                 };
             }
+            let prev_units = engine.state.units.clone();
+            if let Some(u_ov) = args.get("units").and_then(|v| v.as_str()).map(|s| s.trim().to_lowercase()) {
+                if u_ov == "studs" || u_ov == "meters" {
+                    engine.state.units = u_ov;
+                }
+            }
+            let export_res = (|| -> Value {
             let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("MeshForgeModel");
             let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
             let attach = args.get("attach").and_then(|v| v.as_str()).unwrap_or("");
@@ -549,6 +556,11 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 args.get("merge_meshes").and_then(|v| v.as_bool()).unwrap_or(true)
             };
             let atlas_res = args.get("atlas_res").and_then(|v| v.as_u64()).unwrap_or(1024).clamp(256, 2048) as u32;
+            let bake_ao = args.get("bake_ao").and_then(|v| v.as_bool()).unwrap_or(true);
+            let uv_world_scale = args.get("uv_world_scale").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0, 32.0) as f32;
+            let material_variant = args.get("material_variant").and_then(|v| v.as_bool()).unwrap_or(false);
+            let export_material_variants = args.get("export_material_variants").and_then(|v| v.as_bool()).unwrap_or(material_variant);
+            let studs_per_tile = args.get("studs_per_tile").and_then(|v| v.as_f64()).unwrap_or(8.0).clamp(1.0, 64.0) as f32;
             let ground_seat = args.get("ground_seat").and_then(|v| v.as_bool()).unwrap_or(true);
             let roblox_axes = args.get("roblox_axes").and_then(|v| v.as_bool()).unwrap_or(true);
             let target_height_studs = args.get("target_height_studs").and_then(|v| v.as_f64()).map(|v| v as f32).filter(|h| *h > 0.01);
@@ -611,6 +623,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 target_height_studs,
                 export_colliders,
                 collision_fidelity,
+                material_variant,
+                studs_per_tile,
             };
 
             let mut extra = String::new();
@@ -625,7 +639,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             };
 
             let (glb_bytes, fbx_bytes) = if bake_atlas {
-                let baked = match crate::mesh::bake_scene_pbr_atlas(engine, atlas_res) {
+                let baked = match crate::mesh::bake_scene_pbr_atlas_ex(engine, atlas_res, bake_ao, uv_world_scale) {
                     Ok(b) => b,
                     Err(e) => return tool_err(format!("bake_atlas error: {}", e)),
                 };
@@ -716,6 +730,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     roblox_axes,
                     model_name: name.to_string(),
                     include_rigs: false,
+                    uv_world_scale: 0.0,
                 });
                 extra.push_str(&format!(" + PBR Atlas {}px ({} materials) + {}", atlas_res, baked.tiles.len(), manifest_path));
                 (glb, fbx)
@@ -735,6 +750,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     roblox_axes,
                     model_name: name.to_string(),
                     include_rigs: !merge_meshes && !merge_by_material && !engine.state.rigs.is_empty(),
+                    uv_world_scale,
                 });
                 (glb, fbx)
             };
@@ -752,10 +768,18 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
 
             if merge_by_material {
                 let mut seen_mats: Vec<String> = Vec::new();
-                for o in &engine.state.objects {
-                    if o.visible && !o.is_ref && !o.id.starts_with("UCX_") && !seen_mats.iter().any(|m| m == &o.material) {
+                let mut by_mat_world: std::collections::HashMap<String, crate::mesh::Mesh> = std::collections::HashMap::new();
+                let mut by_mat_count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+                for (o, m, wm) in engine.build_all_meshes() {
+                    if !o.visible || o.is_ref || o.id.starts_with("UCX_") || m.positions.is_empty() { continue; }
+                    if !seen_mats.iter().any(|x| x == &o.material) {
                         seen_mats.push(o.material.clone());
                     }
+                    *by_mat_count.entry(o.material.clone()).or_insert(0) += 1;
+                    let mut world_m = (*m).clone();
+                    world_m.transform(wm);
+                    crate::mesh::ensure_outward_winding(&mut world_m);
+                    by_mat_world.entry(o.material.clone()).or_default().merge(&world_m);
                 }
                 let mut manifest_subs: Vec<Value> = Vec::new();
                 let mut batch_jobs: Vec<crate::roblox_cloud::BatchUploadItem> = Vec::new();
@@ -764,8 +788,25 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     let sub_name = format!("{}_{}", name, mid);
                     let default_mat = crate::scene::MaterialDef::default_mat(mid);
                     let mat = engine.state.materials.get(mid).unwrap_or(&default_mat);
-                    let is_metallic = mat.metallic > 0.02;
-                    let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps(mat, atlas_res, None);
+                    let tex_has_metal = mat.texture.as_ref().map(|t| {
+                        matches!(t.kind.as_str(), "rust" | "circuit" | "hex_armor" | "scifi_panel" | "forged_steel" | "damascus_steel" | "damascus" | "hamon")
+                            || (t.kind == "graph" && (t.data.contains("metal") || t.data.contains("met=") || t.data.contains(",m=")))
+                            || (t.kind == "img" && (t.data.contains("m=") || t.data.contains("metal=")))
+                    }).unwrap_or(false);
+                    let is_metallic = mat.metallic > 0.02 || tex_has_metal;
+                    let mat_mesh_opt = by_mat_world.get(mid);
+                    let obj_cnt = by_mat_count.get(mid).copied().unwrap_or(1);
+                    let needs_geo = mat.texture.as_ref().map(crate::textures::texture_needs_mesh_geo).unwrap_or(false);
+                    let is_world_tiled = material_variant
+                        || mat.uv_world_scale > 1e-4
+                        || uv_world_scale > 1e-4
+                        || (mat.uv_scale[0] - 1.0).abs() > 0.02
+                        || (mat.uv_scale[1] - 1.0).abs() > 0.02
+                        || (obj_cnt > 1 && !needs_geo);
+                    let bake_mesh_opt = if is_world_tiled && !needs_geo { None } else { mat_mesh_opt };
+                    let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps_for_mesh(
+                        mat, atlas_res, bake_mesh_opt, None, None, bake_ao && !is_world_tiled,
+                    );
                     let c_path = asset_dir.join(format!("{}_Color.png", sub_name)).to_string_lossy().to_string();
                     let n_path = asset_dir.join(format!("{}_Normal.png", sub_name)).to_string_lossy().to_string();
                     let r_path = asset_dir.join(format!("{}_Roughness.png", sub_name)).to_string_lossy().to_string();
@@ -799,11 +840,14 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     let mat_is_alpha = mat.opacity < 0.99 || mat.blend == "alpha" || mat.alpha_cut[0] > 0.0
                         || mat.texture.as_ref().map(|t| t.kind.contains("leaf") || t.kind.contains("foliage_card") || t.kind.contains("blossom") || t.kind.contains("pine")).unwrap_or(false);
                     let amode = if mat_is_alpha { "Transparency".to_string() } else { "Overlay".to_string() };
+                    let base_mat_name = crate::game_export::infer_roblox_base_material(mat).to_string();
                     let rbx_mat = if has_emissive && emissive_mode == "neon" {
                         "Neon".to_string()
                     } else {
                         String::new()
                     };
+                    let organic_pat = crate::game_export::is_organic_material_pattern(mat);
+                    let eff_spt = crate::game_export::compute_studs_per_tile(mat, engine.studs_scale(), studs_per_tile);
                     let entry = crate::game_export::MaterialPbrEntry {
                         submesh_name: sub_name.clone(),
                         material: mid.clone(),
@@ -812,6 +856,10 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         emissive_strength: if has_emissive { mat.emissive_intensity } else { 0.0 },
                         emissive_color: em_col_u8,
                         roblox_material: rbx_mat,
+                        base_material: base_mat_name,
+                        material_variant: material_variant && !mat_is_alpha && !has_emissive,
+                        organic_pattern: organic_pat,
+                        studs_per_tile: eff_spt,
                         ..Default::default()
                     };
                     let idx_e = pbr.material_pbr.len();
@@ -915,6 +963,30 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     "submeshes": manifest_subs
                 });
                 let _ = write_file_auto(&manifest_path, &serde_json::to_string_pretty(&manifest).unwrap_or_default());
+                if export_material_variants {
+                    let mv_specs: Vec<crate::game_export::RobloxMaterialVariantSpec> = pbr
+                        .material_pbr
+                        .iter()
+                        .filter(|e| e.alpha_mode != "Transparency")
+                        .map(|e| crate::game_export::RobloxMaterialVariantSpec {
+                            variant_name: format!("{}_{}", name, e.material),
+                            material_key: e.material.clone(),
+                            base_material: if e.base_material.is_empty() { "SmoothPlastic".into() } else { e.base_material.clone() },
+                            organic_pattern: e.organic_pattern,
+                            studs_per_tile: e.studs_per_tile,
+                            color_map: e.color_map.clone(),
+                            normal_map: e.normal_map.clone(),
+                            roughness_map: e.roughness_map.clone(),
+                            metalness_map: e.metalness_map.clone(),
+                        })
+                        .collect();
+                    if !mv_specs.is_empty() {
+                        let mv_path = asset_dir.join(format!("{}_MaterialVariants.luau", name)).to_string_lossy().to_string();
+                        let mv_luau = crate::game_export::build_roblox_material_variants_luau(&mv_specs, polaris);
+                        let _ = write_file_auto(&mv_path, &mv_luau);
+                        extra.push_str(&format!(" + MaterialVariants {}", mv_path));
+                    }
+                }
                 extra.push_str(&format!(" + {} sub-meshes manifest {}", manifest_subs.len(), manifest_path));
             }
 
@@ -944,7 +1016,19 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         if pbr.roughness_map.is_empty() { if let Some(u) = up_map("Roughness", "Roughness") { pbr.roughness_map = u; } }
                         if pbr.metalness_map.is_empty() { if let Some(u) = up_map("Metalness", "Metalness") { pbr.metalness_map = u; } }
                     } else if let Some((mid, mat)) = engine.state.materials.iter().find(|(k, _)| k.as_str() != "default").or_else(|| engine.state.materials.iter().next()) {
-                        let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps(mat, 1024, None);
+                        let mut merged_m = crate::mesh::Mesh::new();
+                        for (o, m, wm) in engine.build_all_meshes() {
+                            if o.visible && !o.is_ref && o.material == *mid && !m.positions.is_empty() {
+                                let mut wm_m = (*m).clone();
+                                wm_m.transform(wm);
+                                crate::mesh::ensure_outward_winding(&mut wm_m);
+                                merged_m.merge(&wm_m);
+                            }
+                        }
+                        let m_opt = if merged_m.positions.is_empty() { None } else { Some(&merged_m) };
+                        let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps_for_mesh(
+                            mat, atlas_res, m_opt, None, None, bake_ao && !material_variant,
+                        );
                         if pbr.color_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Color", name, mid), "Image", "color.png", "image/png", &c_png) { pbr.color_map = r.rbx_url; } }
                         if pbr.normal_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Normal", name, mid), "Image", "normal.png", "image/png", &n_png) { pbr.normal_map = r.rbx_url; } }
                         if pbr.roughness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Rough", name, mid), "Image", "rough.png", "image/png", &r_png) { pbr.roughness_map = r.rbx_url; } }
@@ -1001,6 +1085,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         roblox_axes,
                         model_name: format!("{}_LOD{}", name, li),
                         include_rigs: false,
+                        uv_world_scale,
                     });
                     let lp = asset_dir.join(format!("{}_LOD{}.fbx", name, li)).to_string_lossy().to_string();
                     if write_file_auto(&lp, &lfbx).is_ok() {
@@ -1012,9 +1097,12 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 }
             }
             tool_ok(format!(
-                "Exported AAA Roblox MeshPart+SurfaceAppearance '{}' -> {} + {} ({} bytes GLB, mesh_id='{}', polaris={}){}",
-                name, out_luau, out_glb, glb_bytes.len(), pbr.mesh_id, polaris, extra
+                "Exported AAA Roblox MeshPart+SurfaceAppearance '{}' -> {} + {} ({} bytes GLB, mesh_id='{}', units='{}', polaris={}){}",
+                name, out_luau, out_glb, glb_bytes.len(), pbr.mesh_id, engine.state.units, polaris, extra
             ))
+            })();
+            engine.state.units = prev_units;
+            export_res
         }
         "roblox_scene_export" => {
             let sname = args.get("name").and_then(|v| v.as_str()).unwrap_or("MeshForgeScene");
@@ -1024,11 +1112,19 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
+            let prev_units = engine.state.units.clone();
+            if let Some(u_ov) = args.get("units").and_then(|v| v.as_str()).map(|s| s.trim().to_lowercase()) {
+                if u_ov == "studs" || u_ov == "meters" {
+                    engine.state.units = u_ov;
+                }
+            }
             let luau = crate::game_export::build_roblox_scene_layout_luau(engine, sname, &instances, include_terrain);
+            let used_units = engine.state.units.clone();
+            engine.state.units = prev_units;
             match write_file_auto(out_luau, &luau) {
                 Ok(_) => tool_ok(format!(
-                    "Exported deduplicated Roblox Scene Layout '{}' ({} instances, terrain={}) -> {} ({} bytes)",
-                    sname, instances.len(), include_terrain, out_luau, luau.len()
+                    "Exported deduplicated Roblox Scene Layout '{}' ({} instances, units='{}', terrain={}) -> {} ({} bytes)",
+                    sname, instances.len(), used_units, include_terrain, out_luau, luau.len()
                 )),
                 Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
             }
@@ -1045,11 +1141,22 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let bump = args.get("bump").and_then(|v| v.as_f64()).unwrap_or(0.75) as f32;
             let rmin = args.get("rough_min").and_then(|v| v.as_f64()).unwrap_or(0.25) as f32;
             let rmax = args.get("rough_max").and_then(|v| v.as_f64()).unwrap_or(0.88) as f32;
+            let delight = args.get("delight").and_then(|v| v.as_f64()).unwrap_or(0.55) as f32;
+            let seamless = args.get("seamless").and_then(|v| v.as_bool()).unwrap_or(false);
+            let base_metallic = args.get("base_metallic").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
             let bake_ao = args.get("bake_mesh_ao").and_then(|v| v.as_bool()).unwrap_or(false);
             let mesh_opt = if bake_ao {
                 engine.state.objects.iter().find(|o| o.visible).map(|o| engine.get_object_mesh(o))
             } else { None };
-            match generate_pbr_from_albedo_png(albedo_path, out_prefix, bump, rmin, rmax, mesh_opt.as_deref()) {
+            let opts = PbrFromAlbedoOptions {
+                bump,
+                rough_min: rmin,
+                rough_max: rmax,
+                delight,
+                seamless,
+                base_metallic,
+            };
+            match generate_pbr_from_albedo_ex(albedo_path, out_prefix, &opts, mesh_opt.as_deref()) {
                 Ok(v) => tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default()),
                 Err(e) => tool_err(e),
             }

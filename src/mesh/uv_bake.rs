@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::math::Vec3;
 use crate::scene::MaterialDef;
-use crate::textures::{encode_png, generate_texture_maps_min_res, hex_to_rgb_f32};
+use crate::textures::{encode_png, generate_texture_maps_min_res};
 use super::Mesh;
 
 #[derive(Clone, Copy, Debug)]
@@ -1120,155 +1120,13 @@ pub fn bake_mesh_ao_rgba(mesh: &Mesh, res: u32) -> Vec<u8> {
 
 /// Generate full-resolution (default 1024x1024) Roblox SurfaceAppearance PBR maps:
 /// `(ColorMap, NormalMap, RoughnessMap, MetalnessMap)` — NEVER 512px or 4x4 84B stubs!
+#[allow(dead_code)]
 pub fn generate_pbr_1024_maps(
     mat: &MaterialDef,
     res: u32,
     ao_rgba: Option<&[u8]>,
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
-    let sz = res.clamp(256, 2048);
-    let n = (sz * sz) as usize;
-    let [cr, cg, cb] = hex_to_rgb_f32(&mat.color);
-    let r_base = (mat.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
-    let m_base = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
-
-    let (mut col, nrm, mut rough) = if let Some(ref rec) = mat.texture {
-        let maps = generate_texture_maps_min_res(rec, sz);
-        let (mw, mh) = (maps.width as usize, maps.height as usize);
-        if mw == sz as usize && mh == sz as usize {
-            (maps.albedo.clone(), maps.normal.clone(), maps.roughness_rgba_bytes())
-        } else {
-            // Resample cleanly to exact `sz x sz`
-            let mut c_out = vec![255u8; n * 4];
-            let mut n_out = vec![255u8; n * 4];
-            let mut r_out = vec![255u8; n * 4];
-            for y in 0..(sz as usize) {
-                let sy = (y * mh) / sz as usize;
-                for x in 0..(sz as usize) {
-                    let sx = (x * mw) / sz as usize;
-                    let sp = sy * mw + sx;
-                    let si = sp * 4;
-                    let di = (y * sz as usize + x) * 4;
-                    c_out[di..di + 4].copy_from_slice(&maps.albedo[si..si + 4]);
-                    n_out[di..di + 4].copy_from_slice(&maps.normal[si..si + 4]);
-                    let rv = maps.roughness_u8(sp);
-                    r_out[di] = rv;
-                    r_out[di + 1] = rv;
-                    r_out[di + 2] = rv;
-                    r_out[di + 3] = 255;
-                }
-            }
-            (c_out, n_out, r_out)
-        }
-    } else {
-        let [mut r_c, mut g_c, mut b_c] = [cr, cg, cb];
-        let luma = 0.2126 * r_c + 0.7152 * g_c + 0.0722 * b_c;
-        if mat.emissive_intensity > 0.01 && mat.emissive != "#000000" && luma < 0.15 {
-            let [er, eg, eb] = hex_to_rgb_f32(&mat.emissive);
-            r_c = er; g_c = eg; b_c = eb;
-        }
-        let c0 = (r_c.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let c1 = (g_c.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let c2 = (b_c.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let mut c_buf = vec![255u8; n * 4];
-        let mut n_buf = vec![255u8; n * 4];
-        let mut r_buf = vec![255u8; n * 4];
-        for i in 0..n {
-            c_buf[i * 4] = c0; c_buf[i * 4 + 1] = c1; c_buf[i * 4 + 2] = c2; c_buf[i * 4 + 3] = 255;
-            n_buf[i * 4] = 128; n_buf[i * 4 + 1] = 128; n_buf[i * 4 + 2] = 255; n_buf[i * 4 + 3] = 255;
-            r_buf[i * 4] = r_base; r_buf[i * 4 + 1] = r_base; r_buf[i * 4 + 2] = r_base; r_buf[i * 4 + 3] = 255;
-        }
-        (c_buf, n_buf, r_buf)
-    };
-
-    // Bake procedural edge wear & cavity darkening directly into ColorMap & RoughnessMap for Studio PBR parity!
-    if mat.edge_color.is_some() || mat.cavity_color.is_some() {
-        let edge_rgb = mat.edge_color.as_deref().map(hex_to_rgb_f32);
-        let edge_amt = mat.edge_amount.clamp(0.0, 1.0);
-        let cav_rgb = mat.cavity_color.as_deref().map(hex_to_rgb_f32);
-        let cav_amt = mat.cavity_amount.clamp(0.0, 1.0);
-        let sz_u = sz as usize;
-        let mut luma = vec![0.0f32; n];
-        for i in 0..n {
-            luma[i] = (0.2126 * col[i * 4] as f32 + 0.7152 * col[i * 4 + 1] as f32 + 0.0722 * col[i * 4 + 2] as f32) / 255.0;
-        }
-        for y in 0..sz_u {
-            let ym = (y + sz_u - 1) % sz_u;
-            let yp = (y + 1) % sz_u;
-            for x in 0..sz_u {
-                let xm = (x + sz_u - 1) % sz_u;
-                let xp = (x + 1) % sz_u;
-                let i = y * sz_u + x;
-                let avg = (luma[ym * sz_u + x] + luma[yp * sz_u + x] + luma[y * sz_u + xm] + luma[y * sz_u + xp]) * 0.25;
-                let curv = (luma[i] - avg) * 6.0; // >0 convex ridge/edge, <0 concave groove/cavity
-                let p4 = i * 4;
-                if let Some(ec) = edge_rgb {
-                    let ew = (curv.max(0.0) * edge_amt * 1.4).clamp(0.0, 0.85);
-                    if ew > 0.01 {
-                        col[p4] = ((col[p4] as f32) * (1.0 - ew) + ec[0] * 255.0 * ew).round().clamp(0.0, 255.0) as u8;
-                        col[p4 + 1] = ((col[p4 + 1] as f32) * (1.0 - ew) + ec[1] * 255.0 * ew).round().clamp(0.0, 255.0) as u8;
-                        col[p4 + 2] = ((col[p4 + 2] as f32) * (1.0 - ew) + ec[2] * 255.0 * ew).round().clamp(0.0, 255.0) as u8;
-                        let r_new = ((rough[p4] as f32) * (1.0 - ew * 0.35)).round().clamp(12.0, 255.0) as u8;
-                        rough[p4] = r_new; rough[p4 + 1] = r_new; rough[p4 + 2] = r_new;
-                    }
-                }
-                if let Some(cc) = cav_rgb {
-                    let cw = ((-curv).max(0.0) * cav_amt * 1.5).clamp(0.0, 0.88);
-                    if cw > 0.01 {
-                        col[p4] = ((col[p4] as f32) * (1.0 - cw) + cc[0] * 255.0 * cw).round().clamp(0.0, 255.0) as u8;
-                        col[p4 + 1] = ((col[p4 + 1] as f32) * (1.0 - cw) + cc[1] * 255.0 * cw).round().clamp(0.0, 255.0) as u8;
-                        col[p4 + 2] = ((col[p4 + 2] as f32) * (1.0 - cw) + cc[2] * 255.0 * cw).round().clamp(0.0, 255.0) as u8;
-                        let r_new = ((rough[p4] as f32) + (255.0 - rough[p4] as f32) * cw * 0.45).round().clamp(0.0, 255.0) as u8;
-                        rough[p4] = r_new; rough[p4 + 1] = r_new; rough[p4 + 2] = r_new;
-                    }
-                }
-            }
-        }
-    }
-
-    // Multiply baked AO into ColorMap when `--bake-ao` is active
-    if let Some(ao) = ao_rgba {
-        if ao.len() == col.len() {
-            for i in 0..n {
-                let k = ao[i * 4] as f32 / 255.0;
-                col[i * 4] = (col[i * 4] as f32 * k).round().clamp(0.0, 255.0) as u8;
-                col[i * 4 + 1] = (col[i * 4 + 1] as f32 * k).round().clamp(0.0, 255.0) as u8;
-                col[i * 4 + 2] = (col[i * 4 + 2] as f32 * k).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-
-    // Auto 12px UV seam-bleed dilation on opaque UV-painted textures with transparent gutters (prevents black mipmap seams)
-    if mat.blend == "opaque" && mat.opacity >= 0.99 {
-        let mut has_gutter = false;
-        let mut has_opaque = false;
-        let mut mask = vec![false; n];
-        for i in 0..n {
-            if col[i * 4 + 3] >= 16 {
-                mask[i] = true;
-                has_opaque = true;
-            } else {
-                has_gutter = true;
-            }
-        }
-        if has_gutter && has_opaque {
-            apply_uv_seam_bleed_rgba(&mut col, &mask, sz as usize, sz as usize, 12);
-            for px in col.chunks_exact_mut(4) {
-                px[3] = 255;
-            }
-        }
-    }
-
-    let mut metal = vec![255u8; n * 4];
-    for px in metal.chunks_exact_mut(4) {
-        px[0] = m_base; px[1] = m_base; px[2] = m_base; px[3] = 255;
-    }
-
-    (
-        encode_png(sz, sz, &col),
-        encode_png(sz, sz, &nrm),
-        encode_png(sz, sz, &rough),
-        encode_png(sz, sz, &metal),
-    )
+    super::pbr_bake_3d::generate_pbr_1024_maps_for_mesh(mat, res, None, None, ao_rgba, false)
 }
 
 /// Generate a Roblox `SurfaceAppearance.EmissiveMaskContent` PNG for emissive materials (`ei > 0`).

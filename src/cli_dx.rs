@@ -83,6 +83,7 @@ pub fn run_doctor(args: &[String]) {
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false);
     let web_ui_enabled = cfg!(feature = "web-ui");
+    let ffmpeg_available = crate::video::detect_ffmpeg();
 
     let report = json!({
         "ok": true,
@@ -101,7 +102,9 @@ pub fn run_doctor(args: &[String]) {
             "solid_csg_f64": true,
             "dsl_include": true,
             "dsl_cli_vars": true,
-            "sfx_dsp": true
+            "sfx_dsp": true,
+            "video_mjpeg_avi": true,
+            "ffmpeg_pipe": ffmpeg_available
         },
         "presets_count": preset_count,
         "sfx_presets_count": crate::sfx::list_sfx_presets().len(),
@@ -122,6 +125,7 @@ pub fn run_doctor(args: &[String]) {
     println!("  Features    : {} (0 external runtime deps)", build_features_label());
     println!("  CPU Threads : {} logical (pool budget: {}, override via --threads N or MESHFORGE_THREADS)", threads, pool_workers);
     println!("  Presets     : {} 3D + {} SFX | Spec topics: core, geo, vfx, anim, ui, sfx, export", preset_count, crate::sfx::list_sfx_presets().len());
+    println!("  Video       : native MJPEG+PCM AVI & GIF ready | ffmpeg pipe: {}", if ffmpeg_available { "available (.mp4/.webm/.mov)" } else { "optional (not in PATH, auto-fallback .avi)" });
     println!("  MCP Stdio   : ready (run `meshforge mcp-config` to generate client JSON)");
     println!("  Roblox Cloud: {}", if roblox_cloud_configured { "configured (env var set)" } else { "optional (not set)" });
 }

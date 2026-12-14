@@ -249,9 +249,9 @@ fn eval_csv_math(s: &str) -> String {
         .map(|part| {
             let tr = part.trim();
             if has_math_op(tr) {
-                eval_math_str(tr).map(fmt_f).unwrap_or_else(|| part.to_string())
+                eval_math_str(tr).map(fmt_f).unwrap_or_else(|| tr.to_string())
             } else {
-                part.to_string()
+                tr.to_string()
             }
         })
         .collect::<Vec<_>>()

@@ -178,9 +178,9 @@ pub(super) fn bake_mesh_geo_masks(
         let uv0 = uvs[i0];
         let uv1 = uvs[i1];
         let uv2 = uvs[i2];
-        let (x0, y0) = (uv0[0].rem_euclid(1.0) * sf, (1.0 - uv0[1].rem_euclid(1.0)) * sf);
-        let (x1, y1) = (uv1[0].rem_euclid(1.0) * sf, (1.0 - uv1[1].rem_euclid(1.0)) * sf);
-        let (x2, y2) = (uv2[0].rem_euclid(1.0) * sf, (1.0 - uv2[1].rem_euclid(1.0)) * sf);
+        let (x0, y0) = (uv0[0].rem_euclid(1.0) * sf, uv0[1].rem_euclid(1.0) * sf);
+        let (x1, y1) = (uv1[0].rem_euclid(1.0) * sf, uv1[1].rem_euclid(1.0) * sf);
+        let (x2, y2) = (uv2[0].rem_euclid(1.0) * sf, uv2[1].rem_euclid(1.0) * sf);
 
         let area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
         if area.abs() < 1e-5 {
