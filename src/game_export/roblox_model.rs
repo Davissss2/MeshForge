@@ -423,8 +423,13 @@ if attachHost then
 elseif target then
     local cf = target:IsA("Model") and target:GetPivot() or target.CFrame
     local pos = cf.Position
-    -- Place cleanly beside target on the ground
-    baseCF = CFrame.new(pos.X + 4.5, math.max(0.5, pos.Y - 2.8), pos.Z)
+    if target:IsA("Model") and target:FindFirstChildOfClass("Humanoid") then
+        baseCF = CFrame.new(pos.X + 4.5, math.max(0.5, pos.Y - 2.8), pos.Z)
+    elseif target:IsA("BasePart") then
+        baseCF = CFrame.new(pos.X, pos.Y + target.Size.Y * 0.5, pos.Z)
+    else
+        baseCF = CFrame.new(pos.X + 4.5, math.max(0.5, pos.Y), pos.Z)
+    end
 end
 root.CFrame = baseCF
 
@@ -514,7 +519,7 @@ for _, d in ipairs(PARTS) do
             part.DoubleSided = true
             part.Size = Vector3.new(d.s[1], d.s[2], d.s[3])
             part.CFrame = baseCF * CFrame.new(d.p[1], d.p[2], d.p[3])
-            table.insert(runtimeSpecs, { n = d.n, p = d.p, s = d.s, c = d.c, m = d.m, tr = d.tr, rf = d.rf, gl = d.gl, v = d.v, t = d.t })
+            table.insert(runtimeSpecs, { n = d.n, p = d.p, s = d.s, c = d.c, m = d.m, tr = d.tr, rf = d.rf, gl = d.gl, v = d.v, t = d.t, u = d.u })
         else
             -- Clean fallback if EditableMesh API is restricted in place
             primCount += 1
@@ -535,13 +540,29 @@ end
 
 _G._MF_EDITABLE_MESHES[mdl] = keptMeshes
 
--- Ensure EditableMesh-backed MeshParts also hydrate cleanly in Play mode (DataModel clone)
+-- Ensure EditableMesh-backed MeshParts also hydrate cleanly in Play mode (chunked <=150KB to avoid Roblox 200KB StringValue limit)
 if #runtimeSpecs > 0 then
     local HttpService = game:GetService("HttpService")
-    local geoVal = Instance.new("StringValue")
-    geoVal.Name = "MeshForgeGeoData"
-    geoVal.Value = HttpService:JSONEncode(runtimeSpecs)
-    geoVal.Parent = mdl
+    local rawJson = HttpService:JSONEncode(runtimeSpecs)
+    local CHUNK_LEN = 150000
+    if #rawJson <= CHUNK_LEN then
+        local geoVal = Instance.new("StringValue")
+        geoVal.Name = "MeshForgeGeoData"
+        geoVal.Value = rawJson
+        geoVal.Parent = mdl
+    else
+        local chunks = Instance.new("Folder")
+        chunks.Name = "MeshForgeGeoChunks"
+        chunks.Parent = mdl
+        local idx = 1
+        for pos = 1, #rawJson, CHUNK_LEN do
+            local sv = Instance.new("StringValue")
+            sv.Name = "Chunk_" .. tostring(idx)
+            sv.Value = string.sub(rawJson, pos, math.min(pos + CHUNK_LEN - 1, #rawJson))
+            sv.Parent = chunks
+            idx += 1
+        end
+    end
     local hyd = Instance.new("Script")
     hyd.Name = "MeshForgeMeshHydrator"
     hyd.RunContext = Enum.RunContext.Client
@@ -549,10 +570,26 @@ if #runtimeSpecs > 0 then
 local HS = game:GetService("HttpService")
 local mdl = script.Parent
 local root = mdl:WaitForChild("ModelRoot", 5)
-local gv = mdl:WaitForChild("MeshForgeGeoData", 5)
-if not root or not gv then return end
+if not root then return end
+local rawJson = nil
+local chunks = mdl:FindFirstChild("MeshForgeGeoChunks")
+if chunks then
+    local parts = {}
+    local idx = 1
+    while true do
+        local ch = chunks:FindFirstChild("Chunk_" .. tostring(idx))
+        if not ch or not ch:IsA("StringValue") then break end
+        parts[idx] = ch.Value
+        idx += 1
+    end
+    rawJson = table.concat(parts)
+else
+    local gv = mdl:WaitForChild("MeshForgeGeoData", 5)
+    if gv and gv:IsA("StringValue") then rawJson = gv.Value end
+end
+if not rawJson or #rawJson == 0 then return end
 local kept = {}
-local specs = HS:JSONDecode(gv.Value)
+local specs = HS:JSONDecode(rawJson)
 for _, d in ipairs(specs) do
     local old = mdl:FindFirstChild(d.n)
     local needsBuild = true
@@ -566,11 +603,23 @@ for _, d in ipairs(specs) do
     if needsBuild then
         local ok, mp, em = pcall(function()
             local m = AS:CreateEditableMesh()
-            local vids = {}
+            local vids, uvids = {}, {}
             for i = 1, #d.v, 3 do vids[#vids + 1] = m:AddVertex(Vector3.new(d.v[i], d.v[i + 1], d.v[i + 2])) end
+            if d.u and #d.u >= 2 then
+                for i = 1, #d.u, 2 do
+                    local okU, uid = pcall(function() return m:AddUV(Vector2.new(d.u[i], d.u[i + 1])) end)
+                    if okU and uid then uvids[#uvids + 1] = uid end
+                end
+            end
             for i = 1, #d.t, 3 do
-                local a, b, c = vids[d.t[i]], vids[d.t[i + 1]], vids[d.t[i + 2]]
-                if a and b and c and a ~= b and b ~= c and a ~= c then pcall(function() m:AddTriangle(a, b, c) end) end
+                local ia, ib, ic = d.t[i], d.t[i + 1], d.t[i + 2]
+                local a, b, c = vids[ia], vids[ib], vids[ic]
+                if a and b and c and a ~= b and b ~= c and a ~= c then
+                    local okF, fid = pcall(function() return m:AddTriangle(a, b, c) end)
+                    if okF and fid and uvids[ia] and uvids[ib] and uvids[ic] then
+                        pcall(function() m:SetFaceUVs(fid, { uvids[ia], uvids[ib], uvids[ic] }) end)
+                    end
+                end
             end
             return AS:CreateMeshPartAsync(Content.fromObject(m)), m
         end)
@@ -580,8 +629,9 @@ for _, d in ipairs(specs) do
             mp.DoubleSided = true
             mp.Size = Vector3.new(d.s[1], d.s[2], d.s[3])
             mp.CFrame = old and old.CFrame or (root.CFrame * CFrame.new(d.p[1], d.p[2], d.p[3]))
-            mp.Color = Color3.fromRGB(d.c[1], d.c[2], d.c[3])
-            mp.Material = Enum.Material[d.m] or Enum.Material.SmoothPlastic
+            mp.Color = old and old.Color or Color3.fromRGB(d.c[1], d.c[2], d.c[3])
+            mp.Material = old and old.Material or (Enum.Material[d.m] or Enum.Material.SmoothPlastic)
+            if old and old.MaterialVariant ~= "" then mp.MaterialVariant = old.MaterialVariant end
             mp.Transparency = d.tr
             mp.Reflectance = d.rf
             mp.Anchored = old and old.Anchored or root.Anchored

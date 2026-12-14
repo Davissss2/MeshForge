@@ -489,6 +489,7 @@ end
     if need_inner_bevel {
         helpers.push_str(
             r#"local function addInnerBevel(parent: GuiObject, rScale: number)
+    if parent:IsA("ScrollingFrame") or parent:FindFirstChildOfClass("UIListLayout") or parent:FindFirstChildOfClass("UIGridLayout") then return end
     local bv = findOrNew("Frame", "InnerBevel", parent)
     bv.AnchorPoint = Vector2.new(0.5, 0.5); bv.Position = UDim2.fromScale(0.5, 0.5)
     bv.Size = UDim2.fromScale(0.96, 0.94); bv.BackgroundTransparency = 1

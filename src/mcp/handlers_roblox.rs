@@ -20,7 +20,7 @@ use crate::ui_maker::{
     merge_and_write_asset_ids_luau, RobloxUiExportOptions,
 };
 use crate::vfx::{render_vfx_flipbook_png_styled, vfx_template_stack};
-use super::{call_tool, http_call, tool_err, tool_ok, url_encode};
+use super::{http_call, tool_err, tool_ok, url_encode};
 
 pub(super) fn try_call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Option<Value> {
     if !matches!(
@@ -225,8 +225,9 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string());
-            let dest_rep = args.get("dest").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("replicated"))
-                .unwrap_or(polaris_root.is_some() || dest_folder.is_some());
+            let dest_rep = args.get("dest").and_then(|v| v.as_str()).map(|s| {
+                matches!(s.trim().to_ascii_lowercase().as_str(), "replicated" | "replicatedstorage" | "replicated_storage" | "rs")
+            }).unwrap_or(polaris_root.is_some() || dest_folder.is_some());
             let polaris = args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some());
             let default_ease = args.get("ease").and_then(|v| v.as_str()).map(|s| s.to_string());
             let rig_type_hint = args.get("rig_type").and_then(|v| v.as_str()).unwrap_or("auto").to_lowercase();
@@ -413,7 +414,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
         }
         "roblox_vfx_export" => {
             if args.get("from_timeline").and_then(|v| v.as_bool()).unwrap_or(false) {
-                return call_tool(engine, live_addr, "roblox_skill_export", args);
+                return try_call_roblox_tool(engine, live_addr, "roblox_skill_export", args)
+                    .unwrap_or_else(|| tool_err("roblox_skill_export dispatch failed".into()));
             }
             let tpl = args.get("template").and_then(|v| v.as_str());
             let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");

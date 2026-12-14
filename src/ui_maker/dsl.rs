@@ -206,7 +206,7 @@ fn parse_rect_i32(s: &str) -> Option<(i32, i32, i32, i32)> {
 
 fn default_anchor_offset(anchor: &str) -> (i32, i32) {
     match anchor.to_lowercase().as_str() {
-        "c" | "center" | "mid" | "fill" => (0, 0),
+        "c" | "cc" | "mc" | "center" | "mid" | "middle" | "fill" => (0, 0),
         "tc" | "top_center" | "top" => (0, 24),
         "bc" | "bot_center" | "bottom_center" | "bottom" => (0, -24),
         "ml" | "mid_left" | "left" => (24, 0),
@@ -236,7 +236,7 @@ fn resolve_anchor(
         "tc" | "top_center" | "top" => (box_x + (box_w - w) / 2 + ox, box_y + oy, w, h),
         "tr" | "top_right" => (box_x + box_w - w + ox, box_y + oy, w, h),
         "ml" | "mid_left" | "left" => (box_x + ox, box_y + (box_h - h) / 2 + oy, w, h),
-        "c" | "center" | "mid" => (box_x + (box_w - w) / 2 + ox, box_y + (box_h - h) / 2 + oy, w, h),
+        "c" | "cc" | "mc" | "center" | "mid" | "middle" => (box_x + (box_w - w) / 2 + ox, box_y + (box_h - h) / 2 + oy, w, h),
         "mr" | "mid_right" | "right" => (box_x + box_w - w + ox, box_y + (box_h - h) / 2 + oy, w, h),
         "bl" | "bot_left" | "bottom_left" => (box_x + ox, box_y + box_h - h + oy, w, h),
         "bc" | "bot_center" | "bottom_center" | "bottom" => (box_x + (box_w - w) / 2 + ox, box_y + box_h - h + oy, w, h),

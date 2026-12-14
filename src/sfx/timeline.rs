@@ -164,7 +164,18 @@ pub fn render_scene_sfx_timeline(
     if pre_audit.clipping_samples > 0 || pre_audit.peak_dbfs > -0.5 {
         super::dsp::apply_master_fx(&mut mix, &super::MasterFx::Limiter { ceiling_db: -0.5 });
     }
-    let mix_audit = audit_sfx_buffer(&mix);
+    let mut mix_audit = audit_sfx_buffer(&mix);
+    // Timeline mixes intentionally begin silent until the first scheduled cue; don't penalize expected cue lead-in.
+    if let Some(first_cue_ms) = cues.iter().map(|c| c.time_s * 1000.0).reduce(f32::min) {
+        if mix_audit.lead_silence_ms <= first_cue_ms + 80.0 {
+            let before = mix_audit.issues.len();
+            mix_audit.issues.retain(|i| !i.starts_with("Excessive leading silence"));
+            if mix_audit.issues.len() != before {
+                mix_audit.hints.retain(|h| !h.contains("trim -55,5"));
+                mix_audit.ok = mix_audit.issues.is_empty();
+            }
+        }
+    }
     let unique_sounds: Vec<String> = individual.keys().cloned().collect();
     let manifest = SfxTimelineManifest {
         clip: clip.name.clone(),

@@ -5253,3 +5253,183 @@ Frame Time: 0.1
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn test_roblox_qa_live_fixes() {
+        // 1. Skill runtime must use valid Roblox Enum.ParticleFlipbookLayout (never Enum.FlipbookLayout)
+        let mut eng = SceneEngine::empty();
+        assert!(eng.exec("preset vfx_slash").ok);
+        let tmp = std::env::temp_dir().join("mf_test_roblox_qa_live_fixes");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let skill_path = tmp.join("skill.luau");
+        let req_skill = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "roblox_skill_export",
+                "arguments": { "name": "QaSkill", "out_luau": skill_path.to_string_lossy().to_string() }
+            }
+        }).to_string();
+        let res_skill = crate::mcp::handle_rpc_line(&mut eng, None, &req_skill).unwrap();
+        assert_eq!(res_skill["result"]["isError"].as_bool(), None, "skill export failed: {:?}", res_skill);
+        let skill_luau = std::fs::read_to_string(&skill_path).unwrap();
+        assert!(skill_luau.contains("Enum.ParticleFlipbookLayout.Grid4x4"), "skill must use Enum.ParticleFlipbookLayout");
+        assert!(!skill_luau.contains("Enum.FlipbookLayout"), "invalid Enum.FlipbookLayout must not appear");
+
+        // 2. UI layout containers (vstack/hstack) must NOT emit addInnerBevel inside UIListLayout & must scale children against padded inner box
+        let hud_dsl = r#"
+            ui 1280x720 mode=hud
+            hstack skill_bar anchor=bc off=0,-24 size=520,86 pad=10 gap=10 bg=#121826,#090d16 border=#334155 stroke=2 rad=14 {
+              btn sk_q "Q" flex=1 bg=#1e293b,#0f172a border=#38bdf8 stroke=2 fg=#f8fafc font=bold font_px=13 rad=8
+              btn sk_e "E" flex=1 bg=#1e293b,#0f172a border=#475569 stroke=2 fg=#f8fafc font=bold font_px=13 rad=8
+              btn sk_r "R" flex=1 bg=#0c4a6e,#082f49 border=#38bdf8 stroke=2 fg=#e0f2fe font=bold font_px=13 rad=8
+            }
+        "#;
+        let ui_path = tmp.join("hud.luau");
+        let req_ui = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": "roblox_ui_export",
+                "arguments": { "dsl": hud_dsl, "out_luau": ui_path.to_string_lossy().to_string(), "embed_animator": false }
+            }
+        }).to_string();
+        let res_ui = crate::mcp::handle_rpc_line(&mut eng, None, &req_ui).unwrap();
+        assert_eq!(res_ui["result"]["isError"].as_bool(), None, "ui export failed: {:?}", res_ui);
+        let ui_luau = std::fs::read_to_string(&ui_path).unwrap();
+        assert!(!ui_luau.contains("addInnerBevel(n_0,"), "layout container n_0 must NOT get InnerBevel child");
+        assert!(ui_luau.contains("0.32000, 1.00000"), "padded hstack buttons must scale to inner box (160/500=0.32, 66/66=1.0), got:\n{}", ui_luau);
+
+        // 3. roblox_anim_export accepts dest="ReplicatedStorage" (case-insensitive)
+        let mut r15 = SceneEngine::empty();
+        assert!(r15.exec("preset roblox_r15").ok);
+        let anim_path = tmp.join("anim.luau");
+        let req_anim = serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {
+                "name": "roblox_anim_export",
+                "arguments": {
+                    "dest": "ReplicatedStorage",
+                    "dest_folder": "QA_Anims",
+                    "fps": 10,
+                    "out_luau": anim_path.to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let res_anim = crate::mcp::handle_rpc_line(&mut r15, None, &req_anim).unwrap();
+        assert_eq!(res_anim["result"]["isError"].as_bool(), None, "anim export failed: {:?}", res_anim);
+        let anim_luau = std::fs::read_to_string(&anim_path).unwrap();
+        assert!(anim_luau.contains("local DEST_REPLICATED = true"), "dest='ReplicatedStorage' must set DEST_REPLICATED = true");
+
+        // 4. roblox_scene_export accepts shorthand p/r/s as well as pos/rot/scale
+        let scene_path = tmp.join("scene.luau");
+        let req_scene = serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {
+                "name": "roblox_scene_export",
+                "arguments": {
+                    "name": "QaScene",
+                    "include_terrain": false,
+                    "out_luau": scene_path.to_string_lossy().to_string(),
+                    "instances": [
+                        { "id": "P1", "model": "Pillar", "p": [10.0, 2.0, -5.0], "r": [0.0, 90.0, 0.0], "s": 1.5 }
+                    ]
+                }
+            }
+        }).to_string();
+        let res_scene = crate::mcp::handle_rpc_line(&mut eng, None, &req_scene).unwrap();
+        assert_eq!(res_scene["result"]["isError"].as_bool(), None, "scene export failed: {:?}", res_scene);
+        let scene_luau = std::fs::read_to_string(&scene_path).unwrap();
+        assert!(scene_luau.contains("p = {10.00, 2.00, -5.00}"), "p shorthand must be parsed: {}", scene_luau);
+        assert!(scene_luau.contains("r = {0.00, 90.00, 0.00}"), "r shorthand must be parsed: {}", scene_luau);
+        assert!(scene_luau.contains("s = 1.500"), "s shorthand must be parsed: {}", scene_luau);
+
+        // 5. ui-dsl anchor=cc/mc/middle centers cleanly (not top-left fallback)
+        let center_dsl = "ui 1280x720 mode=hud\nvstack box anchor=cc size=400,200 bg=#121826 { text t \"HI\" fg=#ffffff }";
+        let center_path = tmp.join("center.luau");
+        let req_center = serde_json::json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "roblox_ui_export", "arguments": { "dsl": center_dsl, "out_luau": center_path.to_string_lossy().to_string(), "embed_animator": false } }
+        }).to_string();
+        let res_center = crate::mcp::handle_rpc_line(&mut eng, None, &req_center).unwrap();
+        assert_eq!(res_center["result"]["isError"].as_bool(), None);
+        let center_luau = std::fs::read_to_string(&center_path).unwrap();
+        assert!(center_luau.contains("\"box\", root, 0.50000, 0.50000"), "anchor=cc must center at 0.5,0.5: {}", center_luau);
+
+        // 6. sfx_sync mix_audit must NOT flag intentional leading silence before first timeline cue
+        let mut sfx_eng = SceneEngine::empty();
+        assert!(sfx_eng.exec("preset hero_rig\nevent slash 0.30 play_sfx slash").ok);
+        let sync_res = crate::sfx::render_scene_sfx_timeline(&sfx_eng, Some("slash"), 48000).unwrap();
+        assert!(sync_res.manifest.mix_audit.ok, "sfx_sync mix_audit should allow expected cue lead-in silence: {:?}", sync_res.manifest.mix_audit.issues);
+
+        // 7. roblox_vfx_export(scene_id=..., from_timeline=true) must NEVER deadlock on scene_pool() mutex
+        let mut dl_eng = SceneEngine::empty();
+        let req_preset = serde_json::json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "scene_preset", "arguments": { "name": "hero_rig", "scene_id": "deadlock_qa" } }
+        }).to_string();
+        let _ = crate::mcp::handle_rpc_line(&mut dl_eng, None, &req_preset).unwrap();
+        let tl_path = tmp.join("tl_skill.luau");
+        let req_tl = serde_json::json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": {
+                "name": "roblox_vfx_export",
+                "arguments": { "scene_id": "deadlock_qa", "from_timeline": true, "name": "NoDeadlock", "out_luau": tl_path.to_string_lossy().to_string() }
+            }
+        }).to_string();
+        let res_tl = crate::mcp::handle_rpc_line(&mut dl_eng, None, &req_tl).unwrap();
+        assert_eq!(res_tl["result"]["isError"].as_bool(), None, "from_timeline=true with scene_id failed: {:?}", res_tl);
+        let tl_luau = std::fs::read_to_string(&tl_path).unwrap();
+        assert!(tl_luau.contains("BONE_ALIASES") && tl_luau.contains("lookupBoneDelta"), "Skill runtime must include R6/R15 bone alias retargeting");
+
+        // 8. legacy_editable_mesh must chunk GeoData <=150KB and preserve UVs in MeshForgeMeshHydrator
+        let mut em_eng = SceneEngine::empty();
+        assert!(em_eng.exec("preset sword").ok);
+        let em_path = tmp.join("sword_em.luau");
+        let req_em = serde_json::json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": { "name": "QaSwordEM", "legacy_editable_mesh": true, "out_luau": em_path.to_string_lossy().to_string() }
+            }
+        }).to_string();
+        let res_em = crate::mcp::handle_rpc_line(&mut em_eng, None, &req_em).unwrap();
+        assert_eq!(res_em["result"]["isError"].as_bool(), None, "editable_mesh export failed: {:?}", res_em);
+        let em_luau = std::fs::read_to_string(&em_path).unwrap();
+        assert!(em_luau.contains("MeshForgeGeoChunks") && em_luau.contains("SetFaceUVs") && em_luau.contains("u = d.u"),
+            "EditableMesh exporter must chunk >150KB GeoData and preserve UVs in hydrator");
+
+        // 9. VfxPack must NEVER write read-only MeshPart.MeshId (must use CreateMeshPartAsync / SpecialMesh fallback)
+        let pack_path = tmp.join("vfx_pack.luau");
+        let req_pack = serde_json::json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {
+                "name": "roblox_vfx_export",
+                "arguments": { "templates": ["slash", "fire"], "out_luau": pack_path.to_string_lossy().to_string() }
+            }
+        }).to_string();
+        let res_pack = crate::mcp::handle_rpc_line(&mut em_eng, None, &req_pack).unwrap();
+        assert_eq!(res_pack["result"]["isError"].as_bool(), None, "vfx pack export failed: {:?}", res_pack);
+        let pack_luau = std::fs::read_to_string(&pack_path).unwrap();
+        assert!(!pack_luau.contains("accent.MeshId ="), "VfxPack must NOT assign read-only MeshPart.MeshId");
+        assert!(pack_luau.contains("CreateMeshPartAsync") && pack_luau.contains("SpecialMesh"), "VfxPack must use CreateMeshPartAsync + SpecialMesh fallback");
+
+        // 10. UIAnimator bar Value tween must update Position alongside Size so center-anchored Fill stays left-aligned
+        let bar_path = tmp.join("bar_anim.luau");
+        let req_bar = serde_json::json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {
+                "name": "roblox_ui_export",
+                "arguments": {
+                    "dsl": "ui 1280x720 mode=hud\nbar hp rect=24,60,240,24 val=0.8 bg=#1e293b accent=#22c55e border=#22c55e",
+                    "out_luau": bar_path.to_string_lossy().to_string(),
+                    "embed_animator": true
+                }
+            }
+        }).to_string();
+        let res_bar = crate::mcp::handle_rpc_line(&mut em_eng, None, &req_bar).unwrap();
+        assert_eq!(res_bar["result"]["isError"].as_bool(), None, "bar ui export failed: {:?}", res_bar);
+        let bar_luau = std::fs::read_to_string(&bar_path).unwrap();
+        assert!(bar_luau.contains("Position = UDim2.fromScale(v * 0.5, 0.5)"), "UIAnimator bar tween must update Position with Size");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }

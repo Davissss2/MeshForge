@@ -35,7 +35,7 @@ local function sampleNum(keys: {any}?, t: number, fb: number): number
 	end; return last.v
 end
 local function hexColor(hex: string): Color3 local c = string.gsub(hex or "", "#", ""); return #c == 6 and Color3.fromRGB(tonumber(string.sub(c, 1, 2), 16) or 255, tonumber(string.sub(c, 3, 4), 16) or 255, tonumber(string.sub(c, 5, 6), 16) or 255) or Color3.new(1, 1, 1) end
-local function fbLayout(fb: string?): Enum.FlipbookLayout return fb == "2x2" and Enum.FlipbookLayout.Grid2x2 or fb == "4x4" and Enum.FlipbookLayout.Grid4x4 or fb == "8x8" and Enum.FlipbookLayout.Grid8x8 or Enum.FlipbookLayout.None end
+local function fbLayout(fb: string?): Enum.ParticleFlipbookLayout return fb == "2x2" and Enum.ParticleFlipbookLayout.Grid2x2 or fb == "4x4" and Enum.ParticleFlipbookLayout.Grid4x4 or fb == "8x8" and Enum.ParticleFlipbookLayout.Grid8x8 or Enum.ParticleFlipbookLayout.None end
 local function triggerImpact(arg: string)
 	local p = string.split(arg, ","); local cc = Instance.new("ColorCorrectionEffect"); cc.Name = "MFImpactFrame"; cc.Contrast = 1.65; cc.Saturation = -0.85; cc.Brightness = 0.12; cc.TintColor = hexColor(p[1] or "#ffffff"); cc.Parent = Lighting
 	task.delay(math.clamp(tonumber(p[2]) or 0.065, 0.016, 0.5), function() if cc.Parent then cc:Destroy() end end)
@@ -47,27 +47,62 @@ local function triggerFov(arg: string)
 end
 local POSE_STYLE: {[string]: Enum.PoseEasingStyle} = { Linear = Enum.PoseEasingStyle.Linear, Constant = Enum.PoseEasingStyle.Constant, Cubic = Enum.PoseEasingStyle.Cubic, CubicV2 = Enum.PoseEasingStyle.CubicV2, Bounce = Enum.PoseEasingStyle.Bounce, Elastic = Enum.PoseEasingStyle.Elastic }
 local POSE_DIR: {[string]: Enum.PoseEasingDirection} = { In = Enum.PoseEasingDirection.In, Out = Enum.PoseEasingDirection.Out, InOut = Enum.PoseEasingDirection.InOut }
+local BONE_ALIASES: {[string]: {string}} = {
+	["Torso"] = { "Torso", "LowerTorso", "UpperTorso", "hips", "mixamorig:Hips" }, ["LowerTorso"] = { "LowerTorso", "Torso", "hips", "mixamorig:Hips" },
+	["UpperTorso"] = { "UpperTorso", "chest", "spine", "mixamorig:Spine2", "mixamorig:Spine" }, ["Head"] = { "Head", "head", "mixamorig:Head" },
+	["Left Arm"] = { "Left Arm", "LeftUpperArm", "upper_arm_l", "mixamorig:LeftArm" }, ["Right Arm"] = { "Right Arm", "RightUpperArm", "upper_arm_r", "mixamorig:RightArm" },
+	["Left Leg"] = { "Left Leg", "LeftUpperLeg", "thigh_l", "mixamorig:LeftUpLeg" }, ["Right Leg"] = { "Right Leg", "RightUpperLeg", "thigh_r", "mixamorig:RightUpLeg" },
+	["LeftUpperArm"] = { "LeftUpperArm", "Left Arm", "upper_arm_l", "mixamorig:LeftArm" }, ["LeftLowerArm"] = { "LeftLowerArm", "lower_arm_l", "mixamorig:LeftForeArm" },
+	["LeftHand"] = { "LeftHand", "hand_l", "mixamorig:LeftHand" }, ["RightUpperArm"] = { "RightUpperArm", "Right Arm", "upper_arm_r", "mixamorig:RightArm" },
+	["RightLowerArm"] = { "RightLowerArm", "lower_arm_r", "mixamorig:RightForeArm" }, ["RightHand"] = { "RightHand", "hand_r", "mixamorig:RightHand" },
+	["LeftUpperLeg"] = { "LeftUpperLeg", "Left Leg", "thigh_l", "mixamorig:LeftUpLeg" }, ["LeftLowerLeg"] = { "LeftLowerLeg", "shin_l", "mixamorig:LeftLeg" },
+	["LeftFoot"] = { "LeftFoot", "foot_l", "mixamorig:LeftFoot" }, ["RightUpperLeg"] = { "RightUpperLeg", "Right Leg", "thigh_r", "mixamorig:RightUpLeg" },
+	["RightLowerLeg"] = { "RightLowerLeg", "shin_r", "mixamorig:RightLeg" }, ["RightFoot"] = { "RightFoot", "foot_r", "mixamorig:RightFoot" },
+}
+local function lookupBoneDelta(pn: string, bm: any): any
+	if bm[pn] then return bm[pn] end; local al = BONE_ALIASES[pn]
+	if al then for _, c in ipairs(al) do if bm[c] then return bm[c] end end end; return nil
+end
 local Skill: any, animHashCache: {[string]: string} = { AnimationIds = {} :: {[string]: string} }, {}
 local function playAnim(character: Model, opts: PlayOptions?)
 	if not ANIM_DATA then return nil end; local ctrl = character:FindFirstChildOfClass("Humanoid") or character:FindFirstChildOfClass("AnimationController")
 	local animator = ctrl and (ctrl:FindFirstChildOfClass("Animator") or Instance.new("Animator", ctrl)) or nil; if not animator then return nil end
-	local animName = ANIM_DATA.name or SKILL_NAME; local key = animName .. ":" .. (ANIM_DATA.rig_type or "r6"); local ot, mt = opts and opts.animationIds, Skill.AnimationIds
+	local targetSig = (ctrl and ctrl:IsA("Humanoid") and ctrl.RigType == Enum.HumanoidRigType.R6) and "r6" or (character:FindFirstChild("UpperTorso") and "r15" or (ANIM_DATA.rig_type or "custom"))
+	local animName = ANIM_DATA.name or SKILL_NAME; local key = animName .. ":" .. targetSig; local ot, mt = opts and opts.animationIds, Skill.AnimationIds
 	local ov = (opts and opts.animationId) or (ot and (ot[key] or ot[animName] or ot[SKILL_NAME])) or (type(mt) == "table" and (mt[key] or mt[animName] or mt[SKILL_NAME]) or nil)
 	local hashId: string? = (type(ov) == "string" and #ov > 0) and ov or animHashCache[key]
 	if not hashId then
 		local kfs = Instance.new("KeyframeSequence"); kfs.Name = animName; kfs.Loop = false; kfs.Priority = Enum.AnimationPriority.Action4
-		local kids: {[string]: {string}} = {}
-		for _, h in ipairs(ANIM_DATA.hierarchy) do if h[2] ~= "" then kids[h[2]] = kids[h[2]] or {}; table.insert(kids[h[2]], h[1]) end end
-		local c0 = ANIM_DATA.rig_type == "r6" and R6_C0_ROT or nil
+		local kids: {[string]: {string}}, motors: {[string]: Motor6D}, allP: {[string]: boolean}, hasP: {[string]: boolean} = {}, {}, {}, {}
+		for _, inst in ipairs(character:GetDescendants()) do
+			if inst:IsA("Motor6D") and inst.Part0 and inst.Part1 then
+				local p0, p1 = inst.Part0.Name, inst.Part1.Name; motors[p1] = inst; hasP[p1] = true; allP[p0] = true; allP[p1] = true
+				kids[p0] = kids[p0] or {}; table.insert(kids[p0], p1)
+			elseif inst:IsA("Bone") and inst.Parent and (inst.Parent:IsA("Bone") or inst.Parent:IsA("BasePart")) then
+				local p0, p1 = inst.Parent.Name, inst.Name; hasP[p1] = true; allP[p0] = true; allP[p1] = true
+				kids[p0] = kids[p0] or {}; table.insert(kids[p0], p1)
+			end
+		end
+		local rootName = "HumanoidRootPart"
+		if next(allP) == nil then
+			for _, h in ipairs(ANIM_DATA.hierarchy) do
+				allP[h[1]] = true
+				if h[2] ~= "" then hasP[h[1]] = true; kids[h[2]] = kids[h[2]] or {}; table.insert(kids[h[2]], h[1]) else rootName = h[1] end
+			end
+		elseif not allP[rootName] then
+			for pname in pairs(allP) do if not hasP[pname] then rootName = pname; break end end
+		end
+		local c0 = targetSig == "r6" and R6_C0_ROT or nil
 		local function build(pn: string, bm: any, par: Instance, es: Enum.PoseEasingStyle, ed: Enum.PoseEasingDirection)
-			local pose = Instance.new("Pose"); pose.Name = pn; pose.EasingStyle = es; pose.EasingDirection = ed; local d = bm[pn]
+			local pose = Instance.new("Pose"); pose.Name = pn; pose.EasingStyle = es; pose.EasingDirection = ed; local d = lookupBoneDelta(pn, bm)
 			if d and pn ~= "HumanoidRootPart" then
 				local cf = #d == 7 and CFrame.new(d[1], d[2], d[3], d[4], d[5], d[6], d[7]) or CFrame.new(0, 0, 0, d[1], d[2], d[3], d[4])
-				local rc = c0 and c0[pn] or nil; pose.CFrame = rc and (rc:Inverse() * cf * rc) or cf; pose.Weight = 1
+				local m = motors[pn]; local rc = m and m.C0.Rotation or (c0 and c0[pn] or nil)
+				pose.CFrame = rc and (rc:Inverse() * cf * rc) or cf; pose.Weight = 1
 			else pose.CFrame = CFrame.identity; pose.Weight = 0 end
 			pose.Parent = par; if kids[pn] then for _, cn in ipairs(kids[pn]) do build(cn, bm, pose, es, ed) end end
 		end
-		for _, fr in ipairs(ANIM_DATA.frames) do local kf = Instance.new("Keyframe"); kf.Time = fr[1]; kf.Parent = kfs; build("HumanoidRootPart", fr[2], kf, POSE_STYLE[fr[3] or ""] or Enum.PoseEasingStyle.Cubic, POSE_DIR[fr[4] or ""] or Enum.PoseEasingDirection.InOut) end
+		for _, fr in ipairs(ANIM_DATA.frames) do local kf = Instance.new("Keyframe"); kf.Time = fr[1]; kf.Parent = kfs; build(rootName, fr[2], kf, POSE_STYLE[fr[3] or ""] or Enum.PoseEasingStyle.Cubic, POSE_DIR[fr[4] or ""] or Enum.PoseEasingDirection.InOut) end
 		local ok, id = pcall(function() return AnimationClipProvider:RegisterAnimationClip(kfs) end)
 		if ok and type(id) == "string" and #id > 0 then hashId = id; animHashCache[key] = id end
 	end

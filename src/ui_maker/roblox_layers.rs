@@ -296,10 +296,11 @@ pub(super) fn emit_luau_node(
                 ind = sub_ind, var = var, cls = cls, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, act = if active_val { "true" } else { "false" },
             ));
+            let this_has_layout = node.is_scroll || !l.layout_kind.is_empty();
             if seamless {
                 out.push_str(&format!("{ind}{var}.BackgroundTransparency = 1\n", ind = sub_ind, var = var));
             } else {
-                let bevel_stmt = if l.stroke_none || l.opacity < 0.70 {
+                let bevel_stmt = if l.stroke_none || l.opacity < 0.70 || this_has_layout {
                     String::new()
                 } else {
                     format!("{ind}addInnerBevel({var}, {rad:.4})\n", ind = sub_ind, var = var, rad = rad_s)
@@ -327,20 +328,29 @@ pub(super) fn emit_luau_node(
             } else if l.clip_children && !l.id.starts_with("card_") {
                 out.push_str(&format!("{ind}{var}.ClipsDescendants = true\n", ind = sub_ind, var = var));
             }
+            let mut child_parent_rect = (l.x as f32, l.y as f32, l.w as f32, l.h as f32);
             if !l.layout_kind.is_empty() {
                 let lw_f = l.w.max(1) as f32;
                 let lh_f = l.h.max(1) as f32;
+                let (px_s, py_s) = if l.layout_pad > 0 {
+                    let px = (l.layout_pad as f32 / lw_f).clamp(0.0, 0.20);
+                    let py = (l.layout_pad as f32 / lh_f).clamp(0.0, 0.20);
+                    out.push_str(&format!("{ind}addPad({var}, {px:.4}, {py:.4})\n", ind = sub_ind, var = var));
+                    (px, py)
+                } else {
+                    (0.0, 0.0)
+                };
+                let inner_w = (lw_f * (1.0 - 2.0 * px_s)).max(1.0);
+                let inner_h = (lh_f * (1.0 - 2.0 * py_s)).max(1.0);
                 if l.layout_pad > 0 {
-                    let px_s = (l.layout_pad as f32 / lw_f).clamp(0.0, 0.20);
-                    let py_s = (l.layout_pad as f32 / lh_f).clamp(0.0, 0.20);
-                    out.push_str(&format!("{ind}addPad({var}, {px_s:.4}, {py_s:.4})\n", ind = sub_ind, var = var));
+                    child_parent_rect = (l.x as f32 + lw_f * px_s, l.y as f32 + lh_f * py_s, inner_w, inner_h);
                 }
                 let lk = l.layout_kind.to_lowercase();
                 match lk.as_str() {
                     "hstack" | "flex_row" | "row" | "vstack" | "flex_col" | "col" | "column" => {
                         let horiz = matches!(lk.as_str(), "hstack" | "flex_row" | "row");
                         let dir = if horiz { "Enum.FillDirection.Horizontal" } else { "Enum.FillDirection.Vertical" };
-                        let pad_s = (l.layout_gap as f32 / if horiz { lw_f } else { lh_f }).clamp(0.0, 0.15);
+                        let pad_s = (l.layout_gap as f32 / if horiz { inner_w } else { inner_h }).clamp(0.0, 0.15);
                         let j = l.justify.to_lowercase();
                         let ai = l.align_items.to_lowercase();
                         let (h_align, v_align, flex_code) = if horiz {
@@ -395,8 +405,8 @@ pub(super) fn emit_luau_node(
                     }
                     "grid" => {
                         let cols = l.layout_cols.clamp(1, 12) as f32;
-                        let gx = (l.layout_gap as f32 / lw_f).clamp(0.0, 0.08);
-                        let gy = (l.layout_gap as f32 / lh_f).clamp(0.0, 0.08);
+                        let gx = (l.layout_gap as f32 / inner_w).clamp(0.0, 0.08);
+                        let gy = (l.layout_gap as f32 / inner_h).clamp(0.0, 0.08);
                         let cell_w = ((1.0 - gx * (cols - 1.0)) / cols).clamp(0.08, 0.98);
                         let rows = ((node.children.len().max(1) as f32) / cols).ceil().max(1.0);
                         let cell_h = if node.is_scroll {
@@ -444,10 +454,9 @@ pub(super) fn emit_luau_node(
                     fpx = font_px_arg,
                 ));
             }
-            let this_has_layout = node.is_scroll || !l.layout_kind.is_empty();
             for (c_ord, &ci) in node.children.iter().enumerate() {
                 let child_ord = if !l.layout_kind.is_empty() { Some(c_ord + 1) } else { None };
-                emit_luau_node(out, spec, nodes, ci, &var, &l.id, (l.x as f32, l.y as f32, l.w as f32, l.h as f32), rpath_rects, asset_map, &sub_ind, this_has_layout, child_ord);
+                emit_luau_node(out, spec, nodes, ci, &var, &l.id, child_parent_rect, rpath_rects, asset_map, &sub_ind, this_has_layout, child_ord);
             }
         }
         "button" => {

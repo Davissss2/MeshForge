@@ -242,7 +242,7 @@ for _, obj in ipairs(root:GetDescendants()) do
             local v = math.clamp(tonumber(obj:GetAttribute("Value")) or 0, 0, 1)
             local fl = obj:FindFirstChild("Fill")
             if fl then
-                TweenService:Create(fl, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = UDim2.fromScale(v, 1) }):Play()
+                TweenService:Create(fl, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = UDim2.fromScale(v, 1), Position = UDim2.fromScale(v * 0.5, 0.5) }):Play()
             end
         end)
     end
