@@ -765,7 +765,17 @@ fn generate_graph_maps_inner(recipe: &TextureRecipe, geo: Option<&GeoMaskBuffers
                     let target_r = layer.rough.unwrap_or(lr);
                     let is_sparse_overlay = li > 0
                         && matches!(layer.mask, GraphMask::None)
-                        && matches!(layer.gen, GraphGen::Splatter | GraphGen::Scratches);
+                        && matches!(
+                            layer.gen,
+                            GraphGen::Splatter
+                                | GraphGen::Scratches
+                                | GraphGen::Dots
+                                | GraphGen::Stars
+                                | GraphGen::Ring
+                                | GraphGen::GlyphRing
+                                | GraphGen::VoronoiEdge
+                                | GraphGen::Ridged
+                        );
                     let layer_w = if is_sparse_overlay { eff_w * t } else { eff_w };
                     if layer_w <= 1e-4 {
                         continue;
@@ -803,14 +813,18 @@ fn generate_graph_maps_inner(recipe: &TextureRecipe, geo: Option<&GeoMaskBuffers
                             }
                         }
                         GraphChannel::Emissive => {
-                            let mode = if matches!(layer.blend, GraphBlend::Mix) && !has_em {
-                                GraphBlend::Add
-                            } else {
-                                layer.blend
-                            };
-                            em = blend_rgb(em, col, layer_w, mode);
-                            // Also subtly lift albedo so unlit/diffuse views see emissive features clearly
-                            alb = blend_rgb(alb, col, layer_w * 0.45, GraphBlend::Add);
+                            // Non-solid emissive layers must modulate emission by `t` so t=0 stays pitch black (no full-surface glow flood!)
+                            let em_w = if matches!(layer.gen, GraphGen::Solid) { layer_w } else { (eff_w * t).clamp(0.0, 1.0) };
+                            if em_w > 1e-4 {
+                                let mode = if matches!(layer.blend, GraphBlend::Mix) && !has_em {
+                                    GraphBlend::Add
+                                } else {
+                                    layer.blend
+                                };
+                                em = blend_rgb(em, col, em_w, mode);
+                                // Lift albedo only along active emissive features so Roblox EmissiveMaskContent*ColorMap glows crisply
+                                alb = blend_rgb(alb, col, em_w * 0.72, GraphBlend::Add);
+                            }
                         }
                         GraphChannel::Rough => {
                             rough = clamp01(lerp_f32(rough, layer.rough.unwrap_or(t), layer_w.min(1.0)));

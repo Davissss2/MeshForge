@@ -8,7 +8,8 @@ use crate::math::{Vec2, Vec3};
 use super::arch_env::{append_box_at, build_roof_mesh, fbm3, RoofParams};
 use super::arch_facade::{
     build_balcony, build_entrance_door, build_exterior_utilities, build_flat_parapet_roof,
-    build_recessed_story, build_shutter_ground_facade, build_storefront_facade, FacadeTargets,
+    build_gable_pediments, build_recessed_story, build_shutter_ground_facade,
+    build_storefront_facade, FacadeTargets,
 };
 use super::{ensure_outward_winding, Mesh};
 
@@ -203,6 +204,7 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
         let is_ground = fi == 0;
         let has_storefront = is_ground && p.storefront;
         let has_shutter_ground = is_ground && p.shutters && !p.storefront && matches!(st.as_str(), "jp_warehouse" | "warehouse" | "soko" | "factory");
+        let has_center_door = is_ground && p.door && !has_storefront && !has_shutter_ground && fw >= 3.2;
         let has_balcony = !is_ground && p.balcony && !is_pagoda;
         let win_bot_f = if is_urban { 0.28 } else { 0.24 };
         let win_top_f = if is_urban { 0.80 } else { 0.74 };
@@ -221,6 +223,7 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
                 win_bot_f, win_top_f,
                 has_storefront || has_shutter_ground,
                 has_balcony,
+                has_center_door,
                 p.shutters && !has_shutter_ground,
                 uv_s,
             );
@@ -228,8 +231,8 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
                 build_storefront_facade(&mut tgt, cur_y, fw, fh, fd, p.win_recess, p.awning, uv_s);
             } else if has_shutter_ground {
                 build_shutter_ground_facade(&mut tgt, cur_y, fw, fh, fd, p.win_recess, bays_x, uv_s);
-            } else if is_ground && p.door && fw >= 3.2 {
-                build_entrance_door(&mut tgt, cur_y, fw, fh, fd, uv_s);
+            } else if has_center_door {
+                build_entrance_door(&mut tgt, cur_y, fw, fh, fd, p.win_recess, uv_s);
             }
             if has_balcony {
                 build_balcony(&mut tgt, cur_y, fw, fh, fd, bays_x, uv_s);
@@ -283,15 +286,35 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
                 };
                 let rm = build_roof_mesh(&rp);
                 append_mesh_translated(&mut m_roof, &rm, Vec3::new(0.0, cur_y + fh - 0.04, 0.0));
-                // Projecting eave fascia & rain gutter lip underneath pitched roof
+                if rstyle == "gable" {
+                    build_gable_pediments(&mut m_wall, cur_y + fh, fw, fd, rh, uv_s);
+                }
+                // Projecting eave fascia, rain gutter lip & heavy kawara ridge cap beam
                 let ev = p.eaves.clamp(0.0, 2.0);
                 for &sz in &[-1.0f32, 1.0f32] {
                     append_box_at(
                         &mut m_trim,
                         Vec3::new(0.0, cur_y + fh - 0.06, sz * (fd * 0.5 + ev * 0.85)),
-                        Vec3::new(fw + ev * 1.7, 0.11, 0.10),
+                        Vec3::new(fw + ev * 1.7, 0.12, 0.11),
                         uv_s,
                     );
+                }
+                if matches!(rstyle.as_str(), "gable" | "hip" | "irimoya" | "curved") {
+                    let ridge_len = if rstyle == "hip" { (fw * 0.55).max(1.0) } else { fw + ev * 1.4 };
+                    append_box_at(
+                        &mut m_trim,
+                        Vec3::new(0.0, cur_y + fh + rh + 0.06, 0.0),
+                        Vec3::new(ridge_len, 0.20, 0.24),
+                        uv_s,
+                    );
+                    for &sx in &[-1.0f32, 1.0f32] {
+                        append_box_at(
+                            &mut m_trim,
+                            Vec3::new(sx * (ridge_len * 0.5), cur_y + fh + rh + 0.14, 0.0),
+                            Vec3::new(0.18, 0.30, 0.28),
+                            uv_s,
+                        );
+                    }
                 }
             }
         } else if is_pagoda {
@@ -320,11 +343,16 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
         build_exterior_utilities(&mut tgt, plinth_h, cur_y - plinth_h, w, d, floors, uv_s);
     }
 
-    for m in [&mut m_plinth, &mut m_wall, &mut m_trim, &mut m_win, &mut m_roof, &mut m_accent] {
+    for m in [&mut m_plinth, &mut m_wall, &mut m_trim, &mut m_win, &mut m_accent] {
         if !m.positions.is_empty() {
-            m.compute_autosmooth_normals(42.0);
+            m.compute_autosmooth_normals(30.0);
             ensure_outward_winding(m);
         }
+    }
+    if !m_roof.positions.is_empty() {
+        // Sharp 16-deg crease keeps gable/hip roof slopes & tile ribs crisp (zero blurry halo!)
+        m_roof.compute_autosmooth_normals(16.0);
+        ensure_outward_winding(&mut m_roof);
     }
     (m_plinth, m_wall, m_trim, m_win, m_roof, m_accent)
 }

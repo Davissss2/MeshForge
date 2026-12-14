@@ -152,32 +152,32 @@ impl SceneEngine {
         let (w_hex, w_r, w_m, w_tex, tr_hex, tr_r, tr_m, win_hex, win_em, win_ei, win_tex, rf_hex, rf_tex, ac_hex, ac_r, ac_m, ac_tex) =
             match bp.style.as_str() {
                 "jp_konbini" | "konbini" | "shop" => (
-                    "#e8e6df", 0.72, 0.02, Some("brick:#eeece6,#cfc9be,s=6,b=0.22"),
-                    "#2b323c", 0.42, 0.55,
-                    "#cce6f5", "#fff4dc", 0.48, None,
-                    "#626870", Some("noise:#6e757e,#4c525a,s=5,b=0.24"),
-                    "#19876b", 0.45, 0.08, Some("noise:#1f997a,#126650,s=4,b=0.14"),
+                    "#ebe7de", 0.72, 0.02, Some("brick:#f2efe8,#c2bbb0,s=6,b=0.42"),
+                    "#20262e", 0.34, 0.65,
+                    "#0f263a", "#000000", 0.0, None,
+                    "#585e68", Some("noise:#68707a,#3f454e,s=5,b=0.35"),
+                    "#148a6b", 0.42, 0.08, Some("noise:#1ca17e,#0e644d,s=4,b=0.18"),
                 ),
                 "jp_apartment" | "apartment" | "mansion" | "danchi" => (
-                    "#d2cbc0", 0.78, 0.02, Some("brick:#dbd4c9,#b3aba0,s=6,b=0.28"),
-                    "#303740", 0.44, 0.52,
-                    "#263b50", "#ffe6ba", 0.22, None,
-                    "#5a6068", Some("noise:#686e77,#454b52,s=5,b=0.26"),
-                    "#737e8a", 0.62, 0.18, Some("brushed:#808c99,#58626e,s=4,b=0.18"),
+                    "#cfc6b8", 0.78, 0.02, Some("brick:#dcd4c7,#9e9587,s=6,b=0.45"),
+                    "#232933", 0.36, 0.62,
+                    "#0d1d2e", "#000000", 0.0, None,
+                    "#50565f", Some("noise:#606772,#3b4048,s=5,b=0.35"),
+                    "#5f6a77", 0.56, 0.24, Some("brushed:#73808f,#4b545f,s=4,b=0.25"),
                 ),
                 "jp_house" | "house_jp" | "minka_modern" => (
-                    "#e6dfd2", 0.82, 0.0, Some("noise:#eee8dc,#cbc2b1,s=6,b=0.20"),
-                    "#3b312a", 0.68, 0.10,
-                    "#364c61", "#ffdfa6", 0.34, Some("lattice_screen:#435c75,#2b2520,s=3,b=0.18"),
-                    "#2b323e", Some("roof_tiles:#363f4f,#1a1f28,s=6,b=0.55"),
-                    "#5c6672", 0.52, 0.35, Some("brushed:#697482,#464f59,s=4,b=0.20"),
+                    "#e4dac8", 0.82, 0.0, Some("noise:#eee6d6,#bfb49e,s=6,b=0.32"),
+                    "#35281f", 0.62, 0.12,
+                    "#0e1f30", "#000000", 0.0, None,
+                    "#242b38", Some("roof_tiles:#323c4e,#131720,s=7,b=0.72"),
+                    "#544234", 0.58, 0.25, Some("wood:#6b5442,#3d2e23,s=5,b=0.35"),
                 ),
                 "jp_warehouse" | "warehouse" | "soko" | "factory" => (
-                    "#8b939c", 0.72, 0.28, Some("brushed:#98a0aa,#656d77,s=6,b=0.35"),
-                    "#2c323b", 0.48, 0.62,
-                    "#485e70", "#d8e9f5", 0.18, None,
-                    "#4a535e", Some("roof_tiles:#586370,#323942,s=6,b=0.45"),
-                    "#546575", 0.54, 0.48, Some("brushed:#627588,#3d4b59,s=6,b=0.32"),
+                    "#858f99", 0.68, 0.34, Some("brushed:#9aa4b0,#5a636e,s=6,b=0.48"),
+                    "#222830", 0.42, 0.72,
+                    "#0e2030", "#000000", 0.0, None,
+                    "#3e4752", Some("roof_tiles:#505b69,#262c34,s=7,b=0.62"),
+                    "#4a5e70", 0.48, 0.55, Some("brushed:#5c748a,#32404d,s=6,b=0.45"),
                 ),
                 "scifi" => (
                     "#cfd7e0", 0.28, 0.80, Some("brushed:#dbe2ea,#9ca8b5,s=4,b=0.16"),
@@ -230,12 +230,15 @@ impl SceneEngine {
             Some(("#1c1f24", 0.35)), Some(("#9ea8b5", 0.24)),
         );
         let mat_win = ensure_mat(
-            self, m_win, "win", win_hex, 0.22, 0.08, win_em, win_ei, win_tex,
+            self, m_win, "win", win_hex, 0.05, 0.25, win_em, win_ei, win_tex,
             None, None,
         );
+        if let Some(wm) = self.state.materials.get_mut(&mat_win) {
+            if wm.clearcoat < 0.01 { wm.clearcoat = 0.95; }
+        }
         let mat_roof = ensure_mat(
-            self, m_roof, "roof", rf_hex, 0.68, 0.04, "", 0.0, rf_tex,
-            Some(("#1a1e24", 0.40)), Some(("#8a94a3", 0.22)),
+            self, m_roof, "roof", rf_hex, 0.64, 0.05, "", 0.0, rf_tex,
+            Some(("#10141a", 0.32)), None,
         );
         let mat_accent = ensure_mat(
             self, m_accent, "accent", ac_hex, ac_r, ac_m, "", 0.0, ac_tex,

@@ -467,7 +467,7 @@ pub fn generate_pbr_1024_maps_for_mesh(
         if let Some(trgb) = top_rgb {
             let tamt = if mat.top_amount > 0.01 { mat.top_amount } else { 0.65 };
             let up_buf = bake_world_up_mask(mesh, wm_opt, sz_u);
-            apply_top_layer_rgba(&mut col, &mut rough, &mut metal, &up_buf, trgb, tamt);
+            apply_top_layer_rgba(&mut col, &mut rough, &mut metal, &up_buf, sz_u, sz_u, trgb, tamt);
         }
     } else {
         // Fallback 2D edge/cavity + linear AO when no 3D mesh is supplied

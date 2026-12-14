@@ -755,44 +755,70 @@ pub fn enhance_pbr_from_height(
 }
 
 /// Blend an upward-facing world-space slope layer (`mat.top_color` / `mat.top_amount`: moss, snow, dust)
-/// directly into linear-space Albedo + Roughness + Metalness maps for Roblox parity with internal render.
+/// directly into linear-space Albedo + Roughness + Metalness maps with organic fBm clumping & tonal breakup.
 pub fn apply_top_layer_rgba(
     col: &mut [u8],
     rough: &mut [u8],
     metal: &mut [u8],
     up_buf: &[f32],
+    w: usize,
+    h: usize,
     top_rgb: [f32; 3],
     top_amt: f32,
 ) {
-    let n = col.len() / 4;
+    let n = w * h;
     let amt = clamp01(top_amt);
-    if amt <= 1e-4 || up_buf.len() < n {
+    if amt <= 1e-4 || up_buf.len() < n || col.len() < n * 4 {
         return;
     }
-    let tr = top_rgb[0].powf(2.2);
-    let tg = top_rgb[1].powf(2.2);
-    let tb = top_rgb[2].powf(2.2);
-    for i in 0..n {
-        let m = clamp01(up_buf[i] * amt);
-        if m <= 0.005 {
-            continue;
+    let tr_base = top_rgb[0].powf(2.2);
+    let tg_base = top_rgb[1].powf(2.2);
+    let tb_base = top_rgb[2].powf(2.2);
+    let inv_w = 1.0 / w.max(1) as f32;
+    let inv_h = 1.0 / h.max(1) as f32;
+    for y in 0..h {
+        let vf = y as f32 * inv_h;
+        let row = y * w;
+        for x in 0..w {
+            let i = row + x;
+            let slope = up_buf[i];
+            if slope <= 0.01 {
+                continue;
+            }
+            let uf = x as f32 * inv_w;
+            // Multi-scale organic clumping breaks flat horizontal faces into natural patchy moss/snow/dust!
+            let clump = super::noise::fbm(uf, vf, 5.0, 4, 701) * 0.65
+                + super::noise::fbm(uf, vf, 16.0, 3, 1217) * 0.35;
+            let p4 = i * 4;
+            let base_luma = (0.2126 * col[p4] as f32 + 0.7152 * col[p4 + 1] as f32 + 0.0722 * col[p4 + 2] as f32) * (1.0 / 255.0);
+            // Bias slightly into darker crevices/joints so moss/dust roots in grooves first
+            let crevice_bias = (0.55 - base_luma).clamp(0.0, 0.35) * 0.75;
+            let patch = super::noise::smoothstep(0.32, 0.68, clump + crevice_bias + (amt - 0.5) * 0.25);
+            let m = clamp01(slope * amt * patch);
+            if m <= 0.005 {
+                continue;
+            }
+            // Organic 2-tone foliage/moss/snow tint modulation
+            let tone = 0.72 + super::noise::fbm(uf, vf, 12.0, 3, 1907) * 0.58;
+            let tr = (tr_base * tone).clamp(0.0, 0.96);
+            let tg = (tg_base * (tone * 1.04)).clamp(0.0, 0.96);
+            let tb = (tb_base * (tone * 0.92)).clamp(0.0, 0.96);
+            let r = lerp_f32(srgb_u8_to_linear(col[p4]), tr, m);
+            let g = lerp_f32(srgb_u8_to_linear(col[p4 + 1]), tg, m);
+            let b = lerp_f32(srgb_u8_to_linear(col[p4 + 2]), tb, m);
+            col[p4] = linear_to_srgb_u8(r);
+            col[p4 + 1] = linear_to_srgb_u8(g);
+            col[p4 + 2] = linear_to_srgb_u8(b);
+            let rgh = lerp_f32(rough[p4] as f32 * (1.0 / 255.0), 0.93, m * 0.85);
+            let rv = (rgh * 255.0).round().clamp(0.0, 255.0) as u8;
+            rough[p4] = rv;
+            rough[p4 + 1] = rv;
+            rough[p4 + 2] = rv;
+            let met = metal[p4] as f32 * (1.0 - m * 0.92);
+            let mv = met.round().clamp(0.0, 255.0) as u8;
+            metal[p4] = mv;
+            metal[p4 + 1] = mv;
+            metal[p4 + 2] = mv;
         }
-        let p4 = i * 4;
-        let r = lerp_f32(srgb_u8_to_linear(col[p4]), tr, m);
-        let g = lerp_f32(srgb_u8_to_linear(col[p4 + 1]), tg, m);
-        let b = lerp_f32(srgb_u8_to_linear(col[p4 + 2]), tb, m);
-        col[p4] = linear_to_srgb_u8(r);
-        col[p4 + 1] = linear_to_srgb_u8(g);
-        col[p4 + 2] = linear_to_srgb_u8(b);
-        let rgh = lerp_f32(rough[p4] as f32 * (1.0 / 255.0), 0.88, m * 0.75);
-        let rv = (rgh * 255.0).round().clamp(0.0, 255.0) as u8;
-        rough[p4] = rv;
-        rough[p4 + 1] = rv;
-        rough[p4 + 2] = rv;
-        let met = metal[p4] as f32 * (1.0 - m * 0.85);
-        let mv = met.round().clamp(0.0, 255.0) as u8;
-        metal[p4] = mv;
-        metal[p4 + 1] = mv;
-        metal[p4 + 2] = mv;
     }
 }

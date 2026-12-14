@@ -461,16 +461,27 @@ pub(super) fn shade_opaque_strip(
                 srgb_to_lin([vc[0].clamp(0.0, 1.0), vc[1].clamp(0.0, 1.0), vc[2].clamp(0.0, 1.0)])
             };
             albedo = [albedo[0] * vc_lin[0], albedo[1] * vc_lin[1], albedo[2] * vc_lin[2]];
-            // Layered upward-facing normal mask (snow / moss / dust)
+            // Layered upward-facing normal mask (snow / moss / dust) with organic world-space clumping & crevice bias
             if mat.top_amt > 0.005 {
-                let top_m = (smoothstep(0.38, 0.80, n.y) * mat.top_amt).clamp(0.0, 1.0);
-                if top_m > 0.005 {
-                    albedo = [
-                        lerp_f32(albedo[0], mat.top_lin[0], top_m),
-                        lerp_f32(albedo[1], mat.top_lin[1], top_m),
-                        lerp_f32(albedo[2], mat.top_lin[2], top_m),
-                    ];
-                    rough = lerp_f32(rough, 0.85, top_m * 0.65);
+                let slope = smoothstep(0.38, 0.80, n.y);
+                if slope > 0.005 {
+                    let c1 = (wp.x * 2.7 + (wp.z * 1.9).sin() * 0.9).sin() * (wp.z * 2.3 + (wp.x * 2.1).cos() * 0.9).cos();
+                    let c2 = (wp.x * 7.3 + wp.z * 5.9).sin() * (wp.z * 8.1 - wp.x * 4.7).cos();
+                    let clump = 0.5 + c1 * 0.32 + c2 * 0.18;
+                    let alb_luma = (albedo[0] * 0.2126 + albedo[1] * 0.7152 + albedo[2] * 0.0722).sqrt();
+                    let crev_bias = (0.50 - alb_luma).clamp(0.0, 0.30) * 0.85;
+                    let patch = smoothstep(0.30, 0.68, clump + crev_bias + (mat.top_amt - 0.5) * 0.22);
+                    let top_m = (slope * mat.top_amt * patch).clamp(0.0, 1.0);
+                    if top_m > 0.005 {
+                        let tone = 0.74 + (0.5 + c2 * 0.5) * 0.48;
+                        albedo = [
+                            lerp_f32(albedo[0], (mat.top_lin[0] * tone).min(0.95), top_m),
+                            lerp_f32(albedo[1], (mat.top_lin[1] * tone * 1.04).min(0.95), top_m),
+                            lerp_f32(albedo[2], (mat.top_lin[2] * tone * 0.92).min(0.95), top_m),
+                        ];
+                        rough = lerp_f32(rough, 0.93, top_m * 0.85);
+                        metal *= 1.0 - top_m * 0.90;
+                    }
                 }
             }
             // Layered cavity mask (auto geometric concavity + vertex AO + dark crevice darkening)
