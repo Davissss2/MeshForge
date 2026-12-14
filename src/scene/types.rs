@@ -585,6 +585,13 @@ pub struct MorphDriverDef {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InstanceTransform {
+    pub pos: [f32; 3],
+    pub rot: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SceneState {
     pub env: String,
     #[serde(default)]
@@ -636,6 +643,8 @@ pub struct SceneState {
     pub drivers: Vec<MorphDriverDef>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sfx_defs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub instance_arrays: BTreeMap<String, Vec<InstanceTransform>>,
 }
 
 fn default_units() -> String {
@@ -706,6 +715,7 @@ impl Default for SceneState {
             space_switches: Vec::new(),
             drivers: Vec::new(),
             sfx_defs: BTreeMap::new(),
+            instance_arrays: BTreeMap::new(),
         }
     }
 }

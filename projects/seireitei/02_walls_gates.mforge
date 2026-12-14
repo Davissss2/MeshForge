@@ -1,0 +1,102 @@
+# ============================================================================
+# SEIREITEI — 02: Seireiheki Sekkiseki Wall, Detailed Four Great Gates & Shakonmaku V2
+# ============================================================================
+
+macro great_gate id,x,z,ry,accent,slab_lift {
+  # Flanking massive Sekkiseki fortress piers with stepped stone plinths & dark corner quoins
+  rbox ${id}_pl 6.8,14.5,6.4,0.14,2 @$x-cos(rad($ry))*7.8,7.25,$z+sin(rad($ry))*7.8 r=0,$ry,0 m=sekkiseki
+  rbox ${id}_pr 6.8,14.5,6.4,0.14,2 @$x+cos(rad($ry))*7.8,7.25,$z-sin(rad($ry))*7.8 r=0,$ry,0 m=sekkiseki
+  rbox ${id}_bl 7.8,2.8,7.4,0.12,2 @$x-cos(rad($ry))*7.8,1.4,$z+sin(rad($ry))*7.8 r=0,$ry,0 m=sekkiseki_dark
+  rbox ${id}_br 7.8,2.8,7.4,0.12,2 @$x+cos(rad($ry))*7.8,1.4,$z-sin(rad($ry))*7.8 r=0,$ry,0 m=sekkiseki_dark
+  # Horizontal Sekkiseki fortress cornice bands on piers
+  rbox ${id}_cl 7.2,0.65,6.8,0.06,1 @$x-cos(rad($ry))*7.8,14.3,$z+sin(rad($ry))*7.8 r=0,$ry,0 m=sekkiseki_dark
+  rbox ${id}_cr 7.2,0.65,6.8,0.06,1 @$x+cos(rad($ry))*7.8,14.3,$z-sin(rad($ry))*7.8 r=0,$ry,0 m=sekkiseki_dark
+  # Upper crisp shikkui watchhouse tier with timber corner posts & lattice shoji screens
+  rbox ${id}_tl 5.2,3.4,4.8,0.03,1 @$x-cos(rad($ry))*7.8,16.1,$z+sin(rad($ry))*7.8 r=0,$ry,0 m=shikkui
+  rbox ${id}_tlw 3.8,1.45,4.90,0.015,1 @$x-cos(rad($ry))*7.8,16.1,$z+sin(rad($ry))*7.8 r=0,$ry,0 m=shoji_lit
+  rbox ${id}_tlt 5.4,0.32,5.0,0.02,1 @$x-cos(rad($ry))*7.8,14.6,$z+sin(rad($ry))*7.8 r=0,$ry,0 m=timber_dark
+  rbox ${id}_tr 5.2,3.4,4.8,0.03,1 @$x+cos(rad($ry))*7.8,16.1,$z-sin(rad($ry))*7.8 r=0,$ry,0 m=shikkui
+  rbox ${id}_trw 3.8,1.45,4.90,0.015,1 @$x+cos(rad($ry))*7.8,16.1,$z-sin(rad($ry))*7.8 r=0,$ry,0 m=shoji_lit
+  rbox ${id}_trt 5.4,0.32,5.0,0.02,1 @$x+cos(rad($ry))*7.8,14.6,$z-sin(rad($ry))*7.8 r=0,$ry,0 m=timber_dark
+  roof ${id}_rfl @$x-cos(rad($ry))*7.8,17.75,$z+sin(rad($ry))*7.8 style=pagoda span=6.2 depth=5.8 h=3.2 curve=0.40 eaves=0.88 tiles=14 ridge=0.22 m=kawara_royal
+  set ${id}_rfl r=0,$ry,0
+  roof ${id}_rfr @$x+cos(rad($ry))*7.8,17.75,$z-sin(rad($ry))*7.8 style=pagoda span=6.2 depth=5.8 h=3.2 curve=0.40 eaves=0.88 tiles=14 ridge=0.22 m=kawara_royal
+  set ${id}_rfr r=0,$ry,0
+  # Monumental central gate lintel & timber-framed upper gatehouse gallery
+  rbox ${id}_lintel 10.6,4.0,5.6,0.06,1 @$x,12.2,$z r=0,$ry,0 m=sekkiseki_dark
+  rbox ${id}_hall 11.4,3.4,4.8,0.03,1 @$x,15.8,$z r=0,$ry,0 m=shikkui
+  rbox ${id}_hwin 9.4,1.5,4.90,0.015,1 @$x,15.9,$z r=0,$ry,0 m=shoji_lit
+  rbox ${id}_trim 11.8,0.68,5.2,0.03,1 @$x,14.3,$z r=0,$ry,0 m=timber_dark
+  rbox ${id}_trm2 11.8,0.38,5.1,0.02,1 @$x,17.3,$z r=0,$ry,0 m=timber_dark
+  # Timber gallery pillars across central gatehouse
+  rbox ${id}_gp1 0.32,3.4,5.0,0.02,1 @$x-cos(rad($ry))*3.2,15.8,$z+sin(rad($ry))*3.2 r=0,$ry,0 m=timber_dark
+  rbox ${id}_gp2 0.32,3.4,5.0,0.02,1 @$x+cos(rad($ry))*3.2,15.8,$z-sin(rad($ry))*3.2 r=0,$ry,0 m=timber_dark
+  roof ${id}_roof @$x,17.45,$z style=irimoya span=13.4 depth=6.4 h=4.3 curve=0.38 eaves=1.05 tiles=16 ridge=0.28 m=kawara_royal
+  set ${id}_roof r=0,$ry,0
+  # Recessed heavy stone guide jambs & winch track grooves
+  rbox ${id}_jl 0.90,10.2,3.6,0.04,1 @$x-cos(rad($ry))*4.40,5.1,$z+sin(rad($ry))*4.40 r=0,$ry,0 m=sekkiseki_dark
+  rbox ${id}_jr 0.90,10.2,3.6,0.04,1 @$x+cos(rad($ry))*4.40,5.1,$z-sin(rad($ry))*4.40 r=0,$ry,0 m=sekkiseki_dark
+  # Giant sliding Sekkiseki gate slab with iron reinforcing crossbars
+  rbox ${id}_slab 8.2,7.6,1.35,0.06,1 @$x,3.8+$slab_lift,$z r=0,$ry,0 m=sekkiseki
+  rbox ${id}_srib 8.0,0.65,1.65,0.04,1 @$x,0.65+$slab_lift,$z r=0,$ry,0 m=sekkiseki_dark
+  rbox ${id}_srib2 8.0,0.55,1.60,0.04,1 @$x,4.2+$slab_lift,$z r=0,$ry,0 m=sekkiseki_dark
+  # Sharp High-Contrast Framed Heraldic Crest Plaque
+  rbox ${id}_cfr1 3.6,2.8,0.42,0.04,1 @$x+sin(rad($ry))*2.92,12.2,$z+cos(rad($ry))*2.92 r=0,$ry,0 m=timber_dark
+  rbox ${id}_crest 2.9,2.1,0.52,0.03,1 @$x+sin(rad($ry))*2.96,12.2,$z+cos(rad($ry))*2.96 r=0,$ry,0 m=$accent
+  rbox ${id}_cem1 1.7,1.45,0.58,0.02,1 @$x+sin(rad($ry))*3.00,12.2,$z+cos(rad($ry))*3.00 r=0,$ry,0 m=gold_trim
+  rbox ${id}_ck1a 1.15,0.22,0.64,0.01,1 @$x+sin(rad($ry))*3.03,12.44,$z+cos(rad($ry))*3.03 r=0,$ry,0 m=timber_dark
+  rbox ${id}_ck1b 0.22,0.98,0.64,0.01,1 @$x+sin(rad($ry))*3.03,12.2,$z+cos(rad($ry))*3.03 r=0,$ry,0 m=timber_dark
+  rbox ${id}_ck1c 0.95,0.20,0.64,0.01,1 @$x+sin(rad($ry))*3.03,11.95,$z+cos(rad($ry))*3.03 r=0,$ry,0 m=timber_dark
+  rbox ${id}_cfr2 3.6,2.8,0.42,0.04,1 @$x-sin(rad($ry))*2.92,12.2,$z-cos(rad($ry))*2.92 r=0,$ry,0 m=timber_dark
+  rbox ${id}_crest2 2.9,2.1,0.52,0.03,1 @$x-sin(rad($ry))*2.96,12.2,$z-cos(rad($ry))*2.96 r=0,$ry,0 m=$accent
+  rbox ${id}_cem2 1.7,1.45,0.58,0.02,1 @$x-sin(rad($ry))*3.00,12.2,$z-cos(rad($ry))*3.00 r=0,$ry,0 m=gold_trim
+  rbox ${id}_ck2a 1.15,0.22,0.64,0.01,1 @$x-sin(rad($ry))*3.03,12.44,$z-cos(rad($ry))*3.03 r=0,$ry,0 m=timber_dark
+  rbox ${id}_ck2b 0.22,0.98,0.64,0.01,1 @$x-sin(rad($ry))*3.03,12.2,$z-cos(rad($ry))*3.03 r=0,$ry,0 m=timber_dark
+  rbox ${id}_ck2c 0.95,0.20,0.64,0.01,1 @$x-sin(rad($ry))*3.03,11.95,$z-cos(rad($ry))*3.03 r=0,$ry,0 m=timber_dark
+  # Flanking Ceremonial Stone Lanterns on stepped pedestals
+  toro_lantern ${id}_ln1 $x-cos(rad($ry))*6.6+sin(rad($ry))*5.8,0,$z+sin(rad($ry))*6.6+cos(rad($ry))*5.8
+  toro_lantern ${id}_ln2 $x+cos(rad($ry))*6.6+sin(rad($ry))*5.8,0,$z-sin(rad($ry))*6.6+cos(rad($ry))*5.8
+  toro_lantern ${id}_ln3 $x-cos(rad($ry))*6.6-sin(rad($ry))*5.8,0,$z+sin(rad($ry))*6.6-cos(rad($ry))*5.8
+  toro_lantern ${id}_ln4 $x+cos(rad($ry))*6.6-sin(rad($ry))*5.8,0,$z-sin(rad($ry))*6.6-cos(rad($ry))*5.8
+}
+
+# --- Circular Seireiheki Sekkiseki Wall (32 segments at R=94, openings at 0,8,16,24) ---
+repeat 32 w {
+  if $w != 0 && $w != 8 && $w != 16 && $w != 24 {
+    let ang = $w * 11.25
+    let wx = cos(rad($ang)) * 94.0
+    let wz = sin(rad($ang)) * 94.0
+    let ry = 90 - $ang
+    rbox wall_base_$w 19.6,3.0,4.8,0.12,2 @$wx,1.5,$wz r=0,$ry,0 m=sekkiseki_dark
+    rbox wall_body_$w 19.3,8.6,3.6,0.10,2 @$wx,6.9,$wz r=0,$ry,0 m=sekkiseki
+    rbox wall_cap_$w 19.5,0.9,4.2,0.08,1 @$wx,11.55,$wz r=0,$ry,0 m=sekkiseki_dark
+  }
+}
+
+# --- 12 Armored Perimeter Watchtowers along Seireiheki ---
+repeat 16 tw {
+  if $tw != 0 && $tw != 4 && $tw != 8 && $tw != 12 {
+    let ang = $tw * 22.5
+    let tx = cos(rad($ang)) * 94.0
+    let tz = sin(rad($ang)) * 94.0
+    let ry = 90 - $ang
+    rbox wt_base_$tw 5.8,12.8,5.8,0.06,1 @$tx,6.4,$tz r=0,$ry,0 m=sekkiseki_dark
+    rbox wt_top_$tw 4.8,3.0,4.8,0.03,1 @$tx,14.2,$tz r=0,$ry,0 m=shikkui
+    rbox wt_win_$tw 3.6,1.2,4.90,0.015,1 @$tx,14.2,$tz r=0,$ry,0 m=shoji_lit
+    roof wt_rf_$tw @$tx,15.65,$tz style=pagoda span=5.4 depth=5.4 h=2.6 curve=0.38 eaves=0.65 tiles=10 ridge=0.18 m=kawara
+    set wt_rf_$tw r=0,$ry,0
+  }
+}
+
+# --- THE FOUR GREAT PURE SOUL GATES ---
+great_gate gate_west -94.0,0.0,90,banner_white,3.2
+great_gate gate_east 94.0,0.0,90,banner_blue,0.0
+great_gate gate_south 0.0,94.0,0,vermilion,0.0
+torii_gate south_torii 0.0,0.0,104.5,11.5,9.5,0,vermilion
+great_gate gate_north 0.0,-94.0,0,banner_black,0.0
+
+# --- THE SHAKONMAKU (Crystal-Clear Luminous Rim Energy Barrier — ZERO cut-off wire ring!) ---
+if $shakonmaku == 1 {
+  torus shakonmaku_base R=94.0 r=0.45 seg=64 tube=8 @0,11.8,0 m=shakonmaku_ring
+  vfx_dome shakonmaku_dome 94.4,72.0,48,20 @0,11.2,0 m=shakonmaku_mat
+}

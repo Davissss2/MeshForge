@@ -1,0 +1,119 @@
+# ============================================================================
+# SEIREITEI — Materials & High-Craft Traditional Japanese Architectural Macros V2
+# ============================================================================
+
+# --- Core Architectural Materials (Zero Moire, Deep Shadow Contrast, Authentic Craft) ---
+mat shikkui #ebe6dc r=0.88 m=0.0 edge=#f8f5ee:0.22 cavity=#a8a092:0.42 tex=noise:#f0ece2,#d4cdbf,s=2.4,b=0.10
+mat senzaikyu_white #f2efe8 r=0.84 m=0.0 edge=#ffffff:0.28 cavity=#b5b0a4:0.45 tri=1 tex=ashlar_stone:#f5f3ec,#d6d2c8,s=2.4,b=0.18
+mat kawara #242b36 r=0.64 m=0.06 edge=#4a566b:0.40 cavity=#0f131a:0.60 tex=roof_tiles:#2f3847,#151b24,s=4.2,b=0.45
+mat kawara_royal #1c2638 r=0.58 m=0.10 edge=#4a6080:0.44 cavity=#0c111a:0.62 tex=roof_tiles:#243248,#101724,s=4.2,b=0.48
+mat sekkiseki #535c68 r=0.86 m=0.05 edge=#7b8798:0.35 cavity=#282e38:0.58 tri=1 tex=ashlar_stone:#5e6875,#353c47,s=2.0,b=0.34
+mat sekkiseki_dark #363d47 r=0.82 m=0.08 edge=#566170:0.35 cavity=#181c24:0.62 tri=1 tex=ashlar_stone:#424a57,#222730,s=2.0,b=0.38
+mat stone_light #b4b0a5 r=0.88 m=0.0 edge=#d4d0c5:0.26 cavity=#6e6b62:0.48 tri=1 tex=ashlar_stone:#c0bcb1,#8d897e,s=2.2,b=0.22
+mat stone_dark #666c75 r=0.90 m=0.0 edge=#878e99:0.28 cavity=#3b3f47:0.55 tri=1 tex=ashlar_stone:#727882,#454a52,s=2.2,b=0.28
+mat road_stone #cac4b7 r=0.90 m=0.0 tex=ashlar_stone:#d2ccc0,#b8b1a3,s=1.2,b=0.06
+mat city_ground #c0b9aa r=0.92 m=0.0 tex=noise:#c6bfb0,#b4ad9e,s=1.0,b=0.04
+mat arena_sand #c4b18e r=0.94 m=0.0 tex=noise:#cfbda0,#ad9976,s=2.4,b=0.16
+mat timber_dark #422a1b r=0.82 m=0.0 edge=#66442e:0.25 cavity=#21140c:0.52 tex=wood:#4d3221,#29190f,s=3.2,b=0.26
+mat wood_warm #70492b r=0.76 m=0.0 tex=wood:#7d5232,#4c301c,s=3.2,b=0.24
+# Crisp dark kumiko wood-lattice Shoji panels (NO featureless flat yellow rectangles!)
+mat shoji #e4dbc7 r=0.86 m=0.0 e=#ffdfb0 ei=0.05 tex=lattice_screen:#efe8d6,#362214,s=6,b=0.36
+mat shoji_lit #f0d399 r=0.82 m=0.0 e=#ffa63d ei=0.28 bloom=0.12 tex=lattice_screen:#ffe6b5,#362113,s=6,b=0.36
+
+# --- Heraldic, Noble & Gate Accent Materials ---
+mat vermilion #9e221b r=0.48 m=0.05 cc=0.28 edge=#cf3e34:0.32 cavity=#4f0e0a:0.50
+mat gold_trim #d6a840 r=0.24 m=0.90 edge=#ffe48a:0.45 cavity=#6e4e10:0.55
+mat banner_blue #255f94 r=0.78 m=0.0
+mat banner_white #e8ecf2 r=0.84 m=0.0
+mat banner_black #181c24 r=0.78 m=0.05
+mat banner_ice #7abce0 r=0.52 m=0.12 cc=0.22
+
+# --- Squad 12 SRDI (Detailed Futuristic Science Institute) ---
+mat srdi_metal #cad3de r=0.26 m=0.85 edge=#edf4fc:0.38 cavity=#657282:0.50 tex=brushed:#d8e0ea,#95a2b2,s=3.2,b=0.14
+mat srdi_dark #27313d r=0.34 m=0.76 edge=#526278:0.38 cavity=#11161d:0.55 tex=brushed:#334050,#1a222b,s=3.2,b=0.16
+mat srdi_glass #16324a r=0.08 m=0.24 cc=0.95 tr=0.42 ior=1.45 e=#1cc4e0 ei=0.35 bloom=0.22
+mat srdi_glow #38e8ff r=0.18 m=0.10 e=#22e8ff ei=2.4 bloom=0.65
+
+# --- Terrain, Cliff, Reflective Deep Water & Lush Botanical Materials ---
+mat rukongai_grass #4b6137 r=0.95 m=0.0 tex=noise:#597042,#394b28,s=2.0,b=0.18
+mat mountain_rock #525a63 r=0.93 m=0.0 tri=1 top=#455a34:0.55 top_sat=0.95 tex=stone:#5f6873,#383f47,s=2.0,b=0.38
+mat sokyoku_cliff #5e5952 r=0.92 m=0.0 tri=1 edge=#857f75:0.30 cavity=#302d29:0.60 tex=stone:#6e6960,#3e3b36,s=2.2,b=0.48
+# Deep dark reflective emerald-sapphire water (ZERO MS-Paint flat turquoise!)
+mat canal_water #07283b r=0.03 m=0.58 cc=1.0 edge=#4690b8:0.35 tex=water:#0e405e,#041621,s=2.4,b=0.04
+mat koi_water #083236 r=0.03 m=0.58 cc=1.0 edge=#4aa3a1:0.35 tex=water:#0f4f52,#041c1e,s=2.2,b=0.04
+mat sakura_leaf #ee9ab8 r=0.90 m=0.0 sss=0.55
+mat pine_leaf #214526 r=0.92 m=0.0 sss=0.35
+mat pale_tree_bark #c9c3b8 r=0.88 m=0.0 tex=bark_striated:#d6d0c4,#9e978c,s=3.0,b=0.30
+mat pale_tree_leaf #e6c6d4 r=0.90 m=0.0 sss=0.48
+mat lantern_glow #ffd078 r=0.28 m=0.0 e=#ffa638 ei=2.4 bloom=0.55
+
+# --- Iconic Bleach VFX Materials (Sculpted Kikoou Phoenix & Crystal Shakonmaku Barrier) ---
+mat rope_seal #bfa57a r=0.92 m=0.0 tex=woven_mat:#cfb68a,#8a724d,s=4,b=0.32
+mat kikoou_body #ff7412 r=0.22 m=0.15 e=#e64400 ei=2.8 bloom=0.65 edge=#ffe28a:0.75
+mat kikoou_core #ffe89e r=0.18 m=0.0 blend=add e=#ff6a10 ei=3.0 bloom=0.72 ramp=#fff7cc,#ff7a14,#b31404 ramp_mode=center_v fade_u=0.16,0.08 fade_v=0.22,0.22 streaks=14,0.62 alpha_noise=3.8,0.42 erode=0.24,4.8
+mat kikoou_wing #ff600a r=0.18 m=0.0 blend=add e=#d93600 ei=2.8 bloom=0.68 ramp=#ffe484,#ff5206,#7a0a02 ramp_mode=center_v fade_u=0.26,0.08 fade_v=0.26,0.26 streaks=16,0.68 alpha_noise=4.2,0.48 erode=0.32,5.2 alpha_cut=0.16,0.04
+# Crisp luminous crystalline Fresnel Shakonmaku barrier dome
+mat shakonmaku_mat #8ae6ff r=0.08 m=0.0 blend=add o=0.065 fresnel=2.8 fresnel_fade=0.24 e=#58d4ff ei=1.55 bloom=0.32 alpha_noise=5.0,0.20
+mat shakonmaku_ring #bcefff r=0.15 m=0.0 blend=add o=0.48 e=#72e4ff ei=1.9 bloom=0.45
+mat kido_sigil #38bdf8 r=0.20 m=0.0 blend=add e=#38d9ff ei=2.4 bloom=0.50
+
+# ============================================================================
+# HIGH-CRAFT JAPANESE ARCHITECTURAL MACROS (Timber Framing, Verandas & Lattice!)
+# ============================================================================
+
+# Traditional Seireitei Hall: stone plinth + engawa + corner cedar columns + shoji lattice + timber beams + irimoya roof
+macro jp_hall id,x,y,z,w,h,d,ry,rmat {
+  rbox ${id}_pl $w+0.9,0.60,$d+0.9,0.04,1 @$x,$y+0.30,$z r=0,$ry,0 m=stone_dark
+  rbox ${id}_en $w+0.55,0.20,$d+0.55,0.02,1 @$x,$y+0.68,$z r=0,$ry,0 m=wood_warm
+  rbox ${id}_bd $w,$h,$d,0.03,1 @$x,$y+0.60+$h*0.5,$z r=0,$ry,0 m=shikkui
+  rbox ${id}_sh $w*0.80,$h*0.54,$d+0.08,0.015,1 @$x,$y+0.60+$h*0.44,$z r=0,$ry,0 m=shoji
+  # Dark cedar architectural beam grid (base sill, mid transom, eaves lintel)
+  rbox ${id}_t0 $w+0.14,0.18,$d+0.14,0.02,1 @$x,$y+0.68,$z r=0,$ry,0 m=timber_dark
+  rbox ${id}_t1 $w+0.16,0.20,$d+0.16,0.02,1 @$x,$y+0.60+$h*0.72,$z r=0,$ry,0 m=timber_dark
+  rbox ${id}_t2 $w+0.20,0.24,$d+0.20,0.02,1 @$x,$y+0.60+$h*0.92,$z r=0,$ry,0 m=timber_dark
+  # Corner & center structural timber posts framing facade
+  rbox ${id}_p1 0.24,$h+0.08,$d+0.18,0.02,1 @$x-cos(rad($ry))*$w*0.46,$y+0.60+$h*0.5,$z+sin(rad($ry))*$w*0.46 r=0,$ry,0 m=timber_dark
+  rbox ${id}_p2 0.24,$h+0.08,$d+0.18,0.02,1 @$x+cos(rad($ry))*$w*0.46,$y+0.60+$h*0.5,$z-sin(rad($ry))*$w*0.46 r=0,$ry,0 m=timber_dark
+  rbox ${id}_p3 0.20,$h*0.74,$d+0.14,0.02,1 @$x,$y+0.60+$h*0.37,$z r=0,$ry,0 m=timber_dark
+  roof ${id}_rf @$x,$y+0.56+$h,$z style=irimoya span=$w+0.55 depth=$d+0.55 h=$h*0.74 curve=0.36 eaves=0.64 tiles=14 ridge=0.18 m=$rmat
+  set ${id}_rf r=0,$ry,0
+}
+
+# Two-tier Japanese Castle/Pagoda Pavilion (Squad HQs & Grand Landmarks with full timber framing!)
+macro jp_pagoda2 id,x,y,z,w,h1,d,ry,rmat {
+  rbox ${id}_pl $w+1.2,1.05,$d+1.2,0.05,1 @$x,$y+0.525,$z r=0,$ry,0 m=stone_dark
+  rbox ${id}_en $w+0.65,0.22,$d+0.65,0.02,1 @$x,$y+1.12,$z r=0,$ry,0 m=wood_warm
+  rbox ${id}_b1 $w,$h1,$d,0.03,1 @$x,$y+1.05+$h1*0.5,$z r=0,$ry,0 m=shikkui
+  rbox ${id}_s1 $w*0.78,$h1*0.50,$d+0.10,0.015,1 @$x,$y+1.05+$h1*0.44,$z r=0,$ry,0 m=shoji
+  rbox ${id}_b1t $w+0.20,0.26,$d+0.20,0.02,1 @$x,$y+1.05+$h1*0.86,$z r=0,$ry,0 m=timber_dark
+  rbox ${id}_c1 0.28,$h1+0.08,$d+0.20,0.02,1 @$x-cos(rad($ry))*$w*0.47,$y+1.05+$h1*0.5,$z+sin(rad($ry))*$w*0.47 r=0,$ry,0 m=timber_dark
+  rbox ${id}_c2 0.28,$h1+0.08,$d+0.20,0.02,1 @$x+cos(rad($ry))*$w*0.47,$y+1.05+$h1*0.5,$z-sin(rad($ry))*$w*0.47 r=0,$ry,0 m=timber_dark
+  rbox ${id}_cm 0.22,$h1*0.76,$d+0.14,0.02,1 @$x,$y+1.05+$h1*0.38,$z r=0,$ry,0 m=timber_dark
+  roof ${id}_r1 @$x,$y+1.00+$h1,$z style=irimoya span=$w+0.7 depth=$d+0.7 h=$h1*0.56 curve=0.38 eaves=0.84 tiles=16 ridge=0.20 m=$rmat
+  set ${id}_r1 r=0,$ry,0
+  rbox ${id}_b2 $w*0.66,$h1*0.78,$d*0.66,0.03,1 @$x,$y+1.05+$h1+$h1*0.39,$z r=0,$ry,0 m=shikkui
+  rbox ${id}_s2 $w*0.50,$h1*0.38,$d*0.66+0.09,0.015,1 @$x,$y+1.05+$h1+$h1*0.40,$z r=0,$ry,0 m=shoji_lit
+  rbox ${id}_b2t $w*0.68,0.22,$d*0.68,0.02,1 @$x,$y+1.05+$h1+$h1*0.70,$z r=0,$ry,0 m=timber_dark
+  roof ${id}_r2 @$x,$y+1.00+$h1+$h1*0.76,$z style=pagoda span=$w*0.74 depth=$d*0.74 h=$h1*0.70 curve=0.42 eaves=0.70 tiles=14 ridge=0.22 m=$rmat
+  set ${id}_r2 r=0,$ry,0
+}
+
+# Traditional Stone Lantern (Toro) with stepped base pedestal
+macro toro_lantern id,x,y,z {
+  rbox ${id}_bs 0.56,0.22,0.56,0.03,1 @$x,$y+0.11,$z m=stone_dark
+  rcyl ${id}_st 0.14,0.20,1.05,0.03,8 @$x,$y+0.72,$z m=stone_light
+  rbox ${id}_gl 0.36,0.36,0.36,0.04,1 @$x,$y+1.40,$z m=lantern_glow
+  roof ${id}_cp @$x,$y+1.56,$z style=pagoda span=0.72 depth=0.72 h=0.38 curve=0.36 eaves=0.14 tiles=6 ridge=0.06 m=stone_dark
+}
+
+# Torii Gate with Stone Base Pedestals (Nemaki)
+macro torii_gate id,x,y,z,w,h,ry,cmat {
+  rcyl ${id}_bl 0.36,0.44,0.85,0.04,10 @$x-cos(rad($ry))*$w*0.42,$y+0.425,$z+sin(rad($ry))*$w*0.42 m=stone_dark
+  rcyl ${id}_br 0.36,0.44,0.85,0.04,10 @$x+cos(rad($ry))*$w*0.42,$y+0.425,$z-sin(rad($ry))*$w*0.42 m=stone_dark
+  rcyl ${id}_pl 0.24,0.30,$h,0.03,10 @$x-cos(rad($ry))*$w*0.42,$y+$h*0.5,$z+sin(rad($ry))*$w*0.42 m=$cmat
+  rcyl ${id}_pr 0.24,0.30,$h,0.03,10 @$x+cos(rad($ry))*$w*0.42,$y+$h*0.5,$z-sin(rad($ry))*$w*0.42 m=$cmat
+  rbox ${id}_b1 $w*1.24,0.38,0.54,0.06,2 @$x,$y+$h-0.05,$z r=0,$ry,0 m=$cmat
+  rbox ${id}_b2 $w*1.04,0.26,0.36,0.04,1 @$x,$y+$h-0.95,$z r=0,$ry,0 m=$cmat
+  rbox ${id}_plq 0.56,0.72,0.42,0.03,1 @$x,$y+$h-0.48,$z r=0,$ry,0 m=gold_trim
+  rbox ${id}_cap $w*1.32,0.24,0.64,0.04,1 @$x,$y+$h+0.20,$z r=0,$ry,0 m=kawara
+}

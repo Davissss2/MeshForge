@@ -1,0 +1,120 @@
+# ============================================================================
+# ATTACK 03 — BANKAI: SENKEI — SENBONZAKURA KAGEYOSHI (Slaughter Scene V3 AAA)
+# ============================================================================
+# Pure space-separated macro args -> 112 gleaming curved pink-steel katanas in
+# 4 towering concentric tiers inside a solemn dark crimson-violet void chamber!
+# ZERO hula-hoops, ZERO hexagrams, ZERO detached floating slashes, ZERO top crop!
+
+clear
+param sword_style = senkei
+
+include "byakuya_common.mforge"
+
+# --- Iconic Solemn Dark Crimson-Violet Senkei Void Colosseum ---
+env void zenith=#05020b horizon=#22061c ground=#05020a stars=0.30 nebula=0.42 neb_c1=#640c40 neb_c2=#120428 void=1 tonemap=agx
+fog #0c0312 near=12 far=34
+
+light key_top dir @2.8,7.2,4.8 -> 0,1.3,0 c=#ffe8f4 i=1.95
+light rim_magenta dir @-4.4,3.6,-4.8 -> 0,1.5,0 c=#ff429e i=2.45
+light fill_indigo dir @3.5,2.2,3.8 -> 0,1.2,0 c=#7a92e6 i=0.72
+light senkei_core point @0.65,1.45,0.85 c=#ff58ad i=2.20
+
+post streaks=0.32 star=0.16 thresh=1.34 chroma=0.03 vignette=0.28 sat=1.12 contrast=1.08
+
+# --- Seamless Dark Obsidian Senkei Floor fading smoothly into deep void fog ---
+rcyl senkei_floor r=36.0 h=0.30 seg=48 @0,-0.15,0 m=arena_dark_stone
+vfx_ring senkei_rip 0.85,3.45,48 @0,0.024,0 m=sb_ripple_ring
+
+# --- Modular Aristocratic Kuchiki Byakuya Rig V3 (Wielding Gleaming Lofted Senkei Katana!) ---
+include "byakuya_rig.mforge"
+
+# --- DENSE 4-TIER COLOSSEUM OF 112 GLEAMING CURVED PINK-STEEL KATANA BLADES! ---
+pivot senkei_cage @0,0,0
+
+# Tier 1 (Ground Duelist Tier, y=0.65, R=4.20, 28 blades)
+repeat 28 i {
+  let ang = $i * 12.857
+  if $ang < 56 || $ang > 124 {
+    let sx = cos(rad($ang)) * 4.20
+    let sz = sin(rad($ang)) * 4.20
+    let ry = 90 - $ang
+    summoned_katana sk1_$i $sx 0.65 $sz 0 $ry 0 1.05 sb_senkei_blade sb_senkei_hilt sb_gold
+    parent sk1_${i}_p senkei_cage keep
+  }
+}
+
+# Tier 2 (Mid-Lower Tier, y=2.05, R=4.60, 30 blades, staggered)
+repeat 30 i {
+  let ang = $i * 12 + 6
+  if $ang < 54 || $ang > 126 {
+    let sx = cos(rad($ang)) * 4.60
+    let sz = sin(rad($ang)) * 4.60
+    let ry = 90 - $ang
+    summoned_katana sk2_$i $sx 2.05 $sz 0 $ry 0 1.12 sb_bankai_blade sb_senkei_hilt sb_gold
+    parent sk2_${i}_p senkei_cage keep
+  }
+}
+
+# Tier 3 (Mid-Upper Tier, y=3.45, R=5.00, 30 blades)
+repeat 30 i {
+  let ang = $i * 12
+  if $ang < 52 || $ang > 128 {
+    let sx = cos(rad($ang)) * 5.00
+    let sz = sin(rad($ang)) * 5.00
+    let ry = 90 - $ang
+    summoned_katana sk3_$i $sx 3.45 $sz 0 $ry 0 1.16 sb_senkei_blade sb_senkei_hilt sb_gold
+    parent sk3_${i}_p senkei_cage keep
+  }
+}
+
+# Tier 4 (Crown Tier, y=4.85, R=5.40, 30 blades — 100% framed below top border!)
+repeat 30 i {
+  let ang = $i * 12 + 6
+  if $ang < 50 || $ang > 130 {
+    let sx = cos(rad($ang)) * 5.40
+    let sz = sin(rad($ang)) * 5.40
+    let ry = 90 - $ang
+    summoned_katana sk4_$i $sx 4.85 $sz 0 $ry 0 1.18 sb_bankai_blade sb_senkei_hilt sb_gold
+    parent sk4_${i}_p senkei_cage keep
+  }
+}
+
+# --- LIVE CONNECTED SWORD MOTION TRAIL + DRIFTING GLOWING SAKURA PETALS ---
+# Only live sword motion_trail attached directly to Byakuya's glowing Senkei blade (ZERO detached floating crescent!)
+motion_trail sk_sword_trail target=bya_sw_blade t0=0.46 t1=0.98 fade_out=0.20 window=0.22 base=0,0.20,0 tip=0,1.62,0 taper=0.28 steps=28 mode=sweep m=sb_slash_pink
+
+# 54 Glowing Pink Sakura Petals drifting solemnly inside the sword chamber
+repeat 54 p {
+  let ang = $p * 137.5
+  let r = 2.0 + ($p % 5) * 0.42
+  let px = cos(rad($ang)) * $r
+  let py = 0.55 + ($p % 7) * 0.62
+  let pz = sin(rad($ang)) * $r
+  let rx = ($p * 47) % 180 - 90
+  let ry = ($p * 67) % 360
+  let rz = ($p * 31) % 180 - 90
+  sakura_petal sk_pt_$p $px $py $pz $rx $ry $rz 1.12 sb_petal_metal
+}
+emitter sk_sparks burst @0.75,1.25,1.15 t0=0.70 t1=1.35 oneshot=1 count=72 speed=4.8 spread=68 grav=-2.4 floor_y=0.02 size=0.044,0.008 c1=#ffffff c2=#ff7ac2 c3=#b8146a i=2.4 stretch=2.2 orient=vel
+
+# --- 1.4s SENKEI ARISTOCRATIC DUEL CHOREOGRAPHY (Hero Peak at t=0.78s, ZERO horizontal flag!) ---
+clip main dur=1.4
+timeline t=0.78 dur=1.4 fps=30 clip=main
+
+kf byakuya 0.00 ease=smooth HumanoidRootPart=p:-0.20,-0.05,-0.20|r:5,-26,0 UpperTorso=r:6,-14,2 Head=r:-4,32,-2 RightUpperArm=r:22,14,-20 RightLowerArm=r:-44,0,0 RightHand=r:12,10,-8 LeftUpperArm=r:-26,-12,16 LeftLowerArm=r:-44,0,0 RightUpperLeg=r:-24,8,-6 RightLowerLeg=r:40,0,0 LeftUpperLeg=r:14,-8,8 LeftLowerLeg=r:24,0,0 haori_b_1=r:6,0,0 haori_b_2=r:8,0,0
+
+kf byakuya 0.44 ease=smooth HumanoidRootPart=p:-0.12,0.03,0.08|r:-3,-14,-2 UpperTorso=r:-6,-10,-2 Head=r:3,20,2 RightUpperArm=r:-118,12,-18 RightLowerArm=r:-24,0,0 RightHand=r:-14,8,4 LeftUpperArm=r:-18,14,28 LeftLowerArm=r:-36,0,0 RightUpperLeg=r:-22,8,-6 RightLowerLeg=r:38,0,0 LeftUpperLeg=r:18,-8,8 LeftLowerLeg=r:30,0,0 haori_b_1=r:10,2,0 haori_b_2=r:12,3,0
+
+# t=0.78 (HERO PEAK): Crisp Aristocratic Forward-Right Senkei Slash with connected glowing motion trail!
+kf byakuya 0.78 ease=expo_out HumanoidRootPart=p:-0.08,-0.05,0.40|r:8,20,2 UpperTorso=r:8,14,2 Head=r:-6,-24,-2 RightUpperArm=r:-58,22,-42 RightLowerArm=r:-14,0,0 RightHand=r:10,-14,16 LeftUpperArm=r:18,14,26 LeftLowerArm=r:-30,0,0 RightUpperLeg=r:-28,10,-8 RightLowerLeg=r:42,0,0 LeftUpperLeg=r:18,-10,10 LeftLowerLeg=r:30,0,0 haori_b_1=r:12,4,2 haori_b_2=r:14,5,2
+
+kf byakuya 1.40 ease=smooth HumanoidRootPart=p:-0.06,-0.03,0.44|r:5,12,1 UpperTorso=r:5,10,1 Head=r:-3,-16,-1 RightUpperArm=r:-40,12,-28 RightLowerArm=r:-20,0,0 RightHand=r:8,-10,12 LeftUpperArm=r:12,10,20 LeftLowerArm=r:-26,0,0 RightUpperLeg=r:-18,6,-6 RightLowerLeg=r:28,0,0 LeftUpperLeg=r:10,-6,8 LeftLowerLeg=r:20,0,0 haori_b_1=r:8,2,1 haori_b_2=r:10,3,1
+
+key senkei_cage rot 0.00 0,0,0
+key senkei_cage rot 1.40 0,20,0
+
+# Wide dramatic low-angle framing fitting ALL 4 sword tiers cleanly with headroom!
+cam @-0.12,1.86,8.10 -> 0.08,2.25,-0.55 fov=52
+key cam pos 0.00 -0.32,1.78,8.25
+key cam pos 0.78 -0.12,1.86,8.10 ease=expo_out
+key cam pos 1.40 0.08,1.90,8.15

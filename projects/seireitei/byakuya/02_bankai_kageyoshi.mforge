@@ -1,0 +1,136 @@
+# ============================================================================
+# ATTACK 02 — BANKAI: SENBONZAKURA KAGEYOSHI (Twin Colossal Blade Rows + Sakura Tsunami V3)
+# ============================================================================
+# Pure space-separated macro args + ZERO pos-key overwrite -> BOTH Left & Right
+# rows of 16 towering gleaming 4.5m curved katana blades frame Kuchiki Byakuya
+# as a roaring 260-petal sakura tsunami crests overhead!
+
+clear
+param sword_style = none
+
+include "byakuya_common.mforge"
+
+# --- Dramatic Magenta-Indigo Soul Society Twilight ---
+env night zenith=#080b1d horizon=#52183c ground=#080710 stars=0.45 nebula=0.35 neb_c1=#7a1652 neb_c2=#151646 clouds=0.34 tonemap=agx
+fog #180c1f near=20 far=56
+
+light sun_rim dir @-6.0,5.2,-7.0 -> 0,2.4,0 c=#ff78b8 i=2.35
+light key_front dir @4.8,6.2,6.0 -> 0,1.6,0 c=#fff0e4 i=2.05
+light fill_cool dir @-4.0,3.2,4.2 -> 0,1.5,0 c=#7ea4e8 i=0.68
+light bankai_pt1 point @0,2.8,-2.2 c=#ff4ca0 i=2.85
+light bankai_pt2 point @0,1.2,1.8 c=#ffa8d6 i=1.45
+
+post streaks=0.32 star=0.16 thresh=1.34 chroma=0.03 vignette=0.22 sat=1.12 contrast=1.08
+
+# --- Seamless Dark Seireitei Ceremonial Stone Plaza ---
+rcyl arena_ground r=42.0 h=0.40 seg=48 @0,-0.20,0 m=arena_dark_stone
+# Distant Seireitei Fortress Wall Silhouette
+rbox bg_plinth 38.0,1.0,1.0,0.04,1 @0,0.5,-16.5 m=arena_dark_stone
+rbox bg_wall 38.0,4.2,0.7,0.04,1 @0,3.0,-16.5 m=arena_shikkui
+roof bg_roof @0,5.05,-16.5 style=irimoya span=39.0 depth=2.2 h=1.8 curve=0.36 eaves=0.60 tiles=28 ridge=0.18 m=arena_kawara
+
+# --- Modular Aristocratic Kuchiki Byakuya Rig V3 ---
+include "byakuya_rig.mforge"
+
+# --- Sinking Zanpakuto (drops blade-first into floor ripples at t=0.00..0.38, hidden after!) ---
+summoned_katana dropped_sb 0.42 0.35 0.68 180 15 0 0.92 sb_steel_raw sb_ito sb_bronze
+
+# --- TWIN SYMMETRICAL COLONNADES OF 16 COLOSSAL CURVED KATANA BLADES! ---
+# Left Row (8 towering 4.2m-5.6m gleaming pink-steel katana blades, curved edges facing inward!)
+repeat 8 i {
+  let bx = -1.95 - $i * 0.38
+  let bz = 1.55 - $i * 1.40
+  let sc = 2.65 + $i * 0.16
+  summoned_katana col_l_$i $bx 1.10 $bz 0 90 0 $sc sb_bankai_blade sb_ito sb_gold
+}
+# Right Row (8 towering 4.2m-5.6m gleaming pink-steel katana blades mirroring symmetrically!)
+repeat 8 i {
+  let bx = 1.95 + $i * 0.38
+  let bz = 1.55 - $i * 1.40
+  let sc = 2.65 + $i * 0.16
+  summoned_katana col_r_$i $bx 1.10 $bz 0 -90 0 $sc sb_bankai_blade sb_ito sb_gold
+}
+
+# --- ROARING CRESTING SAKURA PETAL TSUNAMI (260 Distinct Glowing Pink 3D Petals!) ---
+ribbon_curve wave_1 "-5.6,1.2,-5.0;-3.5,3.8,-5.6;-0.8,5.6,-5.8;1.8,5.5,-5.4;4.2,3.8,-4.4;5.6,1.4,-3.4" w=1.00 segs=48 up=0,0,1 crescent=1 m=sb_slash_pink
+ribbon_curve wave_2 "-5.0,2.0,-3.4;-2.6,4.5,-4.0;0.2,6.0,-4.4;2.8,4.6,-3.8;5.0,2.0,-2.6" w=0.68 segs=44 up=0,0,1 crescent=1 m=sb_slash_deep
+ribbon_curve wave_3 "-6.0,0.8,-2.0;-3.8,3.0,-2.6;-1.4,4.6,-3.4;1.4,4.6,-3.4;3.8,3.0,-2.6;6.0,0.8,-2.0" w=0.82 segs=46 up=0,0,1 crescent=1 m=sb_slash_pink
+
+# 140 Metallic-Rose Razor Petals surging forward from behind the colossal blades!
+repeat 140 p {
+  let u = $p / 139.0
+  let ang = -155 + $u * 310
+  let rad = 2.5 + ($p % 6) * 0.70
+  let px = cos(rad($ang)) * $rad * 1.18
+  let py = 0.85 + sin($u * 3.14159) * 5.0 + ($p % 4) * 0.44
+  let pz = -2.8 + sin(rad($ang)) * $rad * 0.82 - ($p % 3) * 0.55
+  let rx = ($p * 43) % 180 - 90
+  let ry = ($p * 67) % 360
+  let rz = ($p * 53) % 180 - 90
+  let sc = 1.55 + ($p % 4) * 0.45
+  sakura_petal bk_pt_$p $px $py $pz $rx $ry $rz $sc sb_petal_metal
+}
+# 120 Luminous Glowing Sakura Petals forming the cresting tidal arch overhead!
+repeat 120 q {
+  let u = $q / 119.0
+  let px = -5.8 + $u * 11.6 + sin($q * 1.7) * 0.55
+  let py = 2.4 + sin($u * 3.14159) * 3.8 + cos($q * 2.3) * 0.65
+  let pz = -4.4 - ($q % 5) * 0.65 + sin($q * 3.1) * 0.45
+  let rx = ($q * 37) % 180 - 90
+  let ry = ($q * 83) % 360
+  let rz = ($q * 61) % 180 - 90
+  let sc = 1.65 + ($q % 4) * 0.48
+  sakura_petal bk_wv_$q $px $py $pz $rx $ry $rz $sc sb_petal_glow
+}
+
+# Luminous Concentric Floor Ripples & Subtle Pink Energy Cracks
+vfx_ring bk_rip1 0.55,2.30,48 @0,0.028,0.35 m=sb_ripple_ring
+vfx_ring bk_rip2 2.30,4.50,48 @0,0.026,0.15 m=sb_ripple_ring
+vfx_ground_crack bk_cracks r=5.6 inner_r=0.9 branches=12 w=0.055 @0,0.024,0.20 m=sb_crack_pink
+
+emitter bk_storm vortex @0,2.8,-2.8 t0=0.42 t1=1.60 count=160 shape=ring rad=3.8 life=1.2 speed=3.2 radial=1.0 spread=55 grav=0.7 size=0.068,0.016 c1=#ffd6ec c2=#f54c9e c3=#9e1058 i=2.2 vortex=2.4 turb=0.60 stretch=2.0 orient=vel
+emitter bk_rise sparks @0,0.25,0.20 t0=0.20 t1=1.60 count=80 shape=ring rad=2.8 life=1.1 speed=2.6 spread=32 grav=1.6 size=0.040,0.008 c1=#ffffff c2=#ffaad8 c3=#e63890 i=2.4 orient=orb
+
+# --- 1.6s BANKAI ACTIVATION TIMELINE (Hero Peak at t=0.95s, ZERO horizontal haori flag!) ---
+clip main dur=1.6
+timeline t=0.95 dur=1.6 fps=30 clip=main
+
+kf byakuya 0.00 ease=smooth HumanoidRootPart=p:0,0,0.65|r:0,0,0 UpperTorso=r:2,0,0 Head=r:4,0,0 RightUpperArm=r:-28,-8,-12 RightLowerArm=r:-16,0,0 LeftUpperArm=r:6,8,10 LeftLowerArm=r:-14,0,0 RightUpperLeg=r:-10,4,-4 RightLowerLeg=r:16,0,0 LeftUpperLeg=r:8,-4,4 LeftLowerLeg=r:12,0,0 haori_b_1=r:4,0,0 haori_b_2=r:6,0,0
+
+kf byakuya 0.40 ease=smooth HumanoidRootPart=p:0,-0.02,0.65|r:-2,-6,0 UpperTorso=r:-2,-5,0 Head=r:0,6,0 RightUpperArm=r:-42,-10,-20 RightLowerArm=r:-20,0,0 LeftUpperArm=r:8,8,14 LeftLowerArm=r:-22,0,0 RightUpperLeg=r:-12,5,-5 RightLowerLeg=r:20,0,0 LeftUpperLeg=r:10,-5,5 LeftLowerLeg=r:16,0,0 haori_b_1=r:8,2,0 haori_b_2=r:10,3,0
+
+# t=0.95 (HERO PEAK): Calm Imperial Bankai Stance — right palm commanding forward-upward, left arm composed!
+kf byakuya 0.95 ease=expo_out HumanoidRootPart=p:0.0,-0.02,0.72|r:2,14,0 UpperTorso=r:3,10,0 Head=r:-2,-14,0 RightUpperArm=r:-56,16,-28 RightLowerArm=r:-22,0,0 LeftUpperArm=r:10,-8,16 LeftLowerArm=r:-24,0,0 RightUpperLeg=r:-16,7,-6 RightLowerLeg=r:24,0,0 LeftUpperLeg=r:12,-7,6 LeftLowerLeg=r:18,0,0 haori_b_1=r:12,4,2 haori_b_2=r:14,5,2
+
+kf byakuya 1.60 ease=smooth HumanoidRootPart=p:0.0,-0.01,0.72|r:1,10,0 UpperTorso=r:2,8,0 Head=r:-1,-12,0 RightUpperArm=r:-48,12,-24 RightLowerArm=r:-20,0,0 LeftUpperArm=r:8,-6,14 LeftLowerArm=r:-20,0,0 RightUpperLeg=r:-12,5,-5 RightLowerLeg=r:18,0,0 LeftUpperLeg=r:10,-5,5 LeftLowerLeg=r:14,0,0 haori_b_1=r:8,2,1 haori_b_2=r:10,3,1
+
+# Dropped sword sinks cleanly into the floor ripple pool and disappears completely by t=0.38!
+key dropped_sb_p pos 0.00 0.42,1.25,0.68
+key dropped_sb_p pos 0.36 0.42,-1.15,0.68 ease=smooth
+key dropped_sb_p vis 0.00 1
+key dropped_sb_p vis 0.38 0
+
+# BOTH Left & Right Colossal Blade Colonnades erupt cleanly in place (NO pos overwrite!)
+key col_l_*_p vis 0.00 0
+key col_l_*_p vis 0.36 1
+key col_r_*_p vis 0.00 0
+key col_r_*_p vis 0.36 1
+key col_l_*_p s 0.36 2.8,0.05,2.8
+key col_l_*_p s 0.78 2.85,2.85,2.85 ease=expo_out
+key col_r_*_p s 0.36 2.8,0.05,2.8
+key col_r_*_p s 0.78 2.85,2.85,2.85 ease=expo_out
+
+key wave_* s 0.00 0.01,0.01,0.01
+key wave_* s 0.56 0.05,0.05,0.05
+key wave_* s 0.95 1.04,1.04,1.04 ease=expo_out
+key wave_* s 1.60 1.18,1.18,1.18
+
+key bk_rip1 s 0.00 0.15,1.0,0.15
+key bk_rip1 s 0.42 1.0,1.0,1.0 ease=expo_out
+key bk_rip1 s 1.60 1.50,1.0,1.50
+
+cam @0.0,2.05,8.25 -> 0.0,2.45,-1.50 fov=48
+key cam pos 0.00 0.0,1.75,6.40
+key cam pos 0.45 0.0,1.90,7.30
+key cam pos 0.95 0.0,2.05,8.25 ease=expo_out
+key cam pos 1.60 0.0,2.15,8.45

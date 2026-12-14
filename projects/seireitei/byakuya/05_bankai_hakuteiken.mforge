@@ -1,0 +1,114 @@
+# ============================================================================
+# ATTACK 05 — BANKAI: SHUKEI — HAKUTEIKEN (End Scene: White Imperial Sword V3 AAA)
+# ============================================================================
+# Lush 14-feather shingled seraphic white-ice spiritual wings + 120 swirling
+# white-sakura petals + sleek pure-white halo (ZERO stray spoke, ZERO detached
+# boomerang slash, ZERO hovering feet, ZERO nuclear whiteout!)
+
+clear
+param sword_style = hakuteiken
+
+include "byakuya_common.mforge"
+
+# --- Deep Midnight-Indigo Sky & Seamless Dark Slate Courtyard ---
+env night zenith=#040714 horizon=#121028 ground=#050710 stars=0.70 nebula=0.34 neb_c1=#2c124e neb_c2=#0a1e46 clouds=0.22 tonemap=agx
+fog #070a16 near=16 far=48
+
+light key_front dir @3.2,6.4,5.2 -> 0,1.4,0 c=#e8f2ff i=1.85
+light rim_ice dir @-4.2,4.4,-5.4 -> 0,1.7,0 c=#7ad8ff i=2.10
+light fill_sakura dir @-3.2,2.2,3.4 -> 0,1.3,0 c=#f598c8 i=0.72
+light haku_core point @0.0,1.95,-0.50 c=#b8e8ff i=1.55
+
+# Zero heavy horizontal linear streaks (keeps feathered wings crisp & refined!)
+post streaks=0.14 star=0.14 thresh=1.42 chroma=0.02 vignette=0.26 sat=1.10 contrast=1.08
+
+# --- Seamless Dark Obsidian-Slate Ground ---
+rcyl arena_ground r=36.0 h=0.40 seg=48 @0,-0.20,0 m=arena_dark_stone
+vfx_ring haku_rip 0.70,2.85,48 @0,0.024,0.15 m=sb_ripple_ring
+
+# --- Modular Aristocratic Kuchiki Byakuya Rig V3 (Grounded Feet, Blazing Lofted Hakuteiken!) ---
+include "byakuya_rig.mforge"
+
+# --- LUSH MULTI-LAYERED SHINGLED SERAPHIC WHITE-ICE WINGS + SLEEK HALO ---
+pivot haku_wings_root @0,1.44,-0.22
+
+# Refined Double-Ring Pure-White Halo cleanly behind shoulders (ZERO stray diagonal spoke!)
+torus haku_halo_outer R=1.22 r=0.024 seg=56 tube=10 @0,0.34,-0.28 r=90,0,0 m=sb_hakutei_blade parent=haku_wings_root
+torus haku_halo_inner R=1.04 r=0.012 seg=56 tube=8 @0,0.34,-0.28 r=90,0,0 m=sb_petal_glow parent=haku_wings_root
+
+# Left Arching Seraphic Wing — 11 Shingled Overlapping Primary + Secondary Feathers (ZERO rake gaps!)
+hair_lock hw_l_spar "-0.14,0.06,0;-0.68,0.52,-0.12;-1.42,0.96,-0.24;-2.22,1.22,-0.36" w=0.14 t=0.05 sec=diamond tip=0.022 segs=12 m=sb_hakutei_blade parent=haku_wings_root
+# Primary long outer flight feathers (overlapping richly!)
+hair_lock hw_l_p1 "-0.26,0.16,-0.04;-0.50,-0.22,-0.14;-0.66,-0.68,-0.24" w=0.26 t=0.026 sec=blade tip=0.014 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_l_p2 "-0.48,0.34,-0.08;-0.84,-0.08,-0.18;-1.12,-0.58,-0.28" w=0.29 t=0.028 sec=blade tip=0.014 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_l_p3 "-0.72,0.52,-0.12;-1.20,0.14,-0.22;-1.60,-0.40,-0.32" w=0.31 t=0.030 sec=blade tip=0.016 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_l_p4 "-0.98,0.70,-0.16;-1.56,0.36,-0.26;-2.06,-0.16,-0.36" w=0.32 t=0.030 sec=blade tip=0.016 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_l_p5 "-1.24,0.86,-0.20;-1.90,0.58,-0.30;-2.48,0.14,-0.40" w=0.32 t=0.030 sec=blade tip=0.016 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_l_p6 "-1.52,1.00,-0.24;-2.22,0.84,-0.34;-2.86,0.48,-0.44" w=0.30 t=0.028 sec=blade tip=0.014 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_l_p7 "-1.80,1.12,-0.28;-2.52,1.10,-0.38;-3.16,0.88,-0.48" w=0.28 t=0.026 sec=blade tip=0.012 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_l_p8 "-2.06,1.20,-0.32;-2.76,1.34,-0.42;-3.38,1.36,-0.52" w=0.24 t=0.024 sec=blade tip=0.010 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+# Secondary bright covert upper feathers layered cleanly over the primary roots!
+hair_lock hw_l_c1 "-0.36,0.28,-0.02;-0.72,0.08,-0.10;-1.04,-0.18,-0.18" w=0.24 t=0.022 sec=blade tip=0.012 segs=10 m=sb_hakutei_blade parent=haku_wings_root
+hair_lock hw_l_c2 "-0.80,0.62,-0.08;-1.34,0.46,-0.16;-1.84,0.22,-0.24" w=0.26 t=0.024 sec=blade tip=0.012 segs=10 m=sb_hakutei_blade parent=haku_wings_root
+hair_lock hw_l_c3 "-1.32,0.92,-0.14;-1.96,0.88,-0.22;-2.56,0.72,-0.30" w=0.24 t=0.022 sec=blade tip=0.010 segs=10 m=sb_hakutei_blade parent=haku_wings_root
+
+# Right Arching Seraphic Wing — Exact Mirrored 11 Shingled Feathers!
+hair_lock hw_r_spar "0.14,0.06,0;0.68,0.52,-0.12;1.42,0.96,-0.24;2.22,1.22,-0.36" w=0.14 t=0.05 sec=diamond tip=0.022 segs=12 m=sb_hakutei_blade parent=haku_wings_root
+hair_lock hw_r_p1 "0.26,0.16,-0.04;0.50,-0.22,-0.14;0.66,-0.68,-0.24" w=0.26 t=0.026 sec=blade tip=0.014 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_r_p2 "0.48,0.34,-0.08;0.84,-0.08,-0.18;1.12,-0.58,-0.28" w=0.29 t=0.028 sec=blade tip=0.014 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_r_p3 "0.72,0.52,-0.12;1.20,0.14,-0.22;1.60,-0.40,-0.32" w=0.31 t=0.030 sec=blade tip=0.016 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_r_p4 "0.98,0.70,-0.16;1.56,0.36,-0.26;2.06,-0.16,-0.36" w=0.32 t=0.030 sec=blade tip=0.016 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_r_p5 "1.24,0.86,-0.20;1.90,0.58,-0.30;2.48,0.14,-0.40" w=0.32 t=0.030 sec=blade tip=0.016 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_r_p6 "1.52,1.00,-0.24;2.22,0.84,-0.34;2.86,0.48,-0.44" w=0.30 t=0.028 sec=blade tip=0.014 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_r_p7 "1.80,1.12,-0.28;2.52,1.10,-0.38;3.16,0.88,-0.48" w=0.28 t=0.026 sec=blade tip=0.012 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_r_p8 "2.06,1.20,-0.32;2.76,1.34,-0.42;3.38,1.36,-0.52" w=0.24 t=0.024 sec=blade tip=0.010 segs=12 m=sb_hakutei_wing parent=haku_wings_root
+hair_lock hw_r_c1 "0.36,0.28,-0.02;0.72,0.08,-0.10;1.04,-0.18,-0.18" w=0.24 t=0.022 sec=blade tip=0.012 segs=10 m=sb_hakutei_blade parent=haku_wings_root
+hair_lock hw_r_c2 "0.80,0.62,-0.08;1.34,0.46,-0.16;1.84,0.22,-0.24" w=0.26 t=0.024 sec=blade tip=0.012 segs=10 m=sb_hakutei_blade parent=haku_wings_root
+hair_lock hw_r_c3 "1.32,0.92,-0.14;1.96,0.88,-0.22;2.56,0.72,-0.30" w=0.24 t=0.022 sec=blade tip=0.010 segs=10 m=sb_hakutei_blade parent=haku_wings_root
+
+attach haku_wings_root byakuya:UpperTorso keep
+
+# --- LIVE CONNECTED HAKUTEIKEN BLADE TRAIL + 110 SWIRLING WHITE-PINK SAKURA PETALS ---
+# ZERO detached floating boomerang slash! Only live motion_trail sweeping directly off Hakuteiken!
+motion_trail haku_trail target=bya_sw_blade t0=0.45 t1=1.05 fade_out=0.22 window=0.22 base=0,0.20,0 tip=0,1.88,0 taper=0.26 steps=28 mode=sweep m=sb_slash_white
+
+repeat 110 p {
+  let u = $p / 109.0
+  let ang = -165 + $u * 330
+  let r = 1.9 + ($p % 5) * 0.55
+  let px = cos(rad($ang)) * $r * 1.18
+  let py = 0.55 + ($p % 7) * 0.54
+  let pz = -0.35 + sin(rad($ang)) * $r * 0.52
+  let rx = ($p * 47) % 180 - 90
+  let ry = ($p * 61) % 360
+  let rz = ($p * 37) % 180 - 90
+  let sc = 1.15 + ($p % 3) * 0.35
+  sakura_petal hk_pt_$p $px $py $pz $rx $ry $rz $sc sb_petal_soft
+}
+
+emitter haku_rise sparks @0,0.30,0.10 t0=0.0 t1=1.5 count=96 shape=ring rad=2.5 life=1.2 speed=2.8 spread=26 grav=1.8 size=0.036,0.008 c1=#ffffff c2=#a6e6ff c3=#ff8ad0 i=2.1 orient=orb
+emitter haku_sparks burst @0.95,1.35,1.05 t0=0.72 t1=1.40 oneshot=1 count=76 speed=5.5 spread=68 grav=-2.4 floor_y=0.04 size=0.046,0.008 c1=#ffffff c2=#a6ecff c3=#ff7ac2 i=2.4 stretch=2.4 orient=vel
+
+# --- 1.5s HAKUTEIKEN ULTIMATE GROUNDED HERO SLASH (Hero Peak at t=0.82s, ZERO hovering feet!) ---
+clip main dur=1.5
+timeline t=0.82 dur=1.5 fps=30 clip=main
+
+kf byakuya 0.00 ease=smooth HumanoidRootPart=p:0,-0.04,-0.25|r:6,-22,0 UpperTorso=r:8,-12,2 Head=r:-6,28,-1 RightUpperArm=r:24,14,-18 RightLowerArm=r:-42,0,0 RightHand=r:12,10,-8 LeftUpperArm=r:-28,-12,16 LeftLowerArm=r:-44,0,0 RightUpperLeg=r:-22,8,-6 RightLowerLeg=r:34,0,0 LeftUpperLeg=r:14,-8,8 LeftLowerLeg=r:24,0,0 haori_b_1=r:6,0,0 haori_b_2=r:8,0,0
+
+kf byakuya 0.45 ease=smooth HumanoidRootPart=p:0,0.04,0.05|r:-4,-12,-2 UpperTorso=r:-6,-8,-2 Head=r:4,16,1 RightUpperArm=r:-122,12,-18 RightLowerArm=r:-22,0,0 RightHand=r:-14,8,4 LeftUpperArm=r:-16,18,32 LeftLowerArm=r:-34,0,0 RightUpperLeg=r:-16,6,-6 RightLowerLeg=r:26,0,0 LeftUpperLeg=r:12,-6,8 LeftLowerLeg=r:20,0,0 haori_b_1=r:10,2,0 haori_b_2=r:12,3,0
+
+# t=0.82 (HERO PEAK): Grounded Heroic Imperial Sword Slash — feet firmly planted, 22-feather wings & halo 100% crisp!
+kf byakuya 0.82 ease=expo_out HumanoidRootPart=p:-0.08,-0.04,0.36|r:6,16,2 UpperTorso=r:6,12,2 Head=r:-5,-20,-1 RightUpperArm=r:-52,20,-42 RightLowerArm=r:-14,0,0 RightHand=r:10,-14,16 LeftUpperArm=r:20,16,28 LeftLowerArm=r:-30,0,0 RightUpperLeg=r:-24,8,-6 RightLowerLeg=r:36,0,0 LeftUpperLeg=r:16,-8,8 LeftLowerLeg=r:26,0,0 haori_b_1=r:12,4,2 haori_b_2=r:14,5,2
+
+kf byakuya 1.50 ease=smooth HumanoidRootPart=p:-0.06,-0.02,0.40|r:3,10,1 UpperTorso=r:3,8,1 Head=r:-2,-12,0 RightUpperArm=r:-36,12,-26 RightLowerArm=r:-20,0,0 RightHand=r:8,-10,12 LeftUpperArm=r:14,10,20 LeftLowerArm=r:-26,0,0 RightUpperLeg=r:-14,6,-6 RightLowerLeg=r:22,0,0 LeftUpperLeg=r:10,-6,8 LeftLowerLeg=r:18,0,0 haori_b_1=r:8,2,1 haori_b_2=r:10,3,1
+
+key haku_wings_root s 0.00 0.28,0.28,0.28
+key haku_wings_root s 0.45 0.80,0.80,0.80 ease=smooth
+key haku_wings_root s 0.82 1.00,1.00,1.00 ease=expo_out
+key haku_wings_root s 1.50 0.96,0.96,0.96
+
+cam @0.0,1.78,7.95 -> 0.0,1.88,-0.15 fov=50
+key cam pos 0.00 -0.28,1.62,7.55
+key cam pos 0.45 -0.10,1.82,7.75
+key cam pos 0.82 0.0,1.78,7.95 ease=expo_out
+key cam pos 1.50 0.16,1.74,7.85

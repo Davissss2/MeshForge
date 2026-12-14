@@ -1,0 +1,88 @@
+# ============================================================================
+# KUCHIKI BYAKUYA & SENBONZAKURA — Shared Materials & Reusable Macros V2
+# ============================================================================
+
+# --- Senbonzakura Katana Materials (Crisp Forged Metalwork + Hamon Contrast) ---
+mat sb_steel #cfd9e6 r=0.14 m=0.95 edge=#ffffff:0.75 cavity=#3f4959:0.52 tex=graph:brushed,c1=#d8e2f0,c2=#8795a8,s=5|solid,c1=#f2f7ff,mask=world_up,lo=0.25,hi=0.72
+mat sb_steel_raw #d6e0ec r=0.15 m=0.94 edge=#ffffff:0.70 cavity=#455061:0.48 tex=brushed:#e2ebf6,#92a0b2,s=5,b=0.10
+mat sb_gold #d6a63e r=0.20 m=0.92 edge=#ffeb9c:0.55 cavity=#5e400b:0.60 tex=brushed:#e4ba58,#966e1a,s=6,b=0.10
+mat sb_bronze #b38334 r=0.24 m=0.88 edge=#f0cb78:0.48 cavity=#472f0a:0.64 tex=metal:#c49544,#6e4d18,s=6,b=0.14
+mat sb_samegawa #e8e2d5 r=0.72 m=0.0 tex=noise:#f7f3ea,#807768,s=64,b=0.85 cavity=#696154:0.58
+mat sb_ito #8865ab r=0.82 m=0.0 sheen=0.35 edge=#b89cd4:0.28 cavity=#35224a:0.64 tex=woven_mat:#9e7bc2,#52366e,s=24,b=0.45
+mat sb_ito_dark #634482 r=0.84 m=0.0 sheen=0.28 cavity=#241636:0.66 tex=woven_mat:#775699,#3b2454,s=24,b=0.45
+mat sb_saya #0f0d18 r=0.08 m=0.16 cc=1.0 edge=#423861:0.35 cavity=#040308:0.65
+mat sb_stand_wood #211510 r=0.34 m=0.06 cc=0.45 edge=#4a3024:0.30 cavity=#0b0705:0.68 tex=wood:#2c1c15,#120b08,s=5,b=0.24
+mat sb_stand_red #6e151f r=0.28 m=0.06 cc=0.68 edge=#b02d3c:0.32 cavity=#2b070b:0.58
+
+# --- Kuchiki Byakuya Character Materials ---
+mat bya_skin #f0cdb5 r=0.62 m=0.0 sss=0.22 shade=toon edge=#ffe6d4:0.18 cavity=#bf9278:0.38
+mat bya_hair #101320 r=0.42 m=0.08 sheen=0.32 shade=toon edge=#444e73:0.38 cavity=#05060b:0.65
+mat bya_eye_iris #5e6d87 r=0.18 m=0.08 e=#7d92b5 ei=0.30
+mat bya_eye_white #eef2f7 shade=unlit e=#dfe5f0 ei=0.14
+mat bya_shihakusho #10111a r=0.82 m=0.0 sheen=0.15 shade=toon edge=#2b2f45:0.25 cavity=#050508:0.68 tex=fabric:#161824,#0a0b12,s=10,b=0.18
+mat bya_haori #eceef4 r=0.78 m=0.0 sheen=0.24 shade=toon edge=#ffffff:0.28 cavity=#a4aec2:0.48 tex=fabric:#f2f4fa,#d2d8e6,s=10,b=0.14
+mat bya_haori_in #2a3347 r=0.80 m=0.0 shade=toon cavity=#141926:0.55
+mat bya_scarf #d4e0ef r=0.56 m=0.10 sheen=0.72 irid=0.22 shade=toon edge=#ffffff:0.45 cavity=#8b9eb8:0.48 tex=fabric:#e6effa,#aec0d6,s=14,b=0.16
+mat bya_kenseikan #f5f2eb r=0.22 m=0.14 cc=0.62 edge=#ffffff:0.45 cavity=#ada698:0.40
+mat bya_obi #e8ebf2 r=0.80 m=0.0 sheen=0.20 shade=toon cavity=#9ea7ba:0.48
+mat bya_tabi #e8ebf0 r=0.82 m=0.0 shade=toon
+mat bya_gloves #161720 r=0.56 m=0.06 edge=#3c3f54:0.32
+
+# --- Authentic Sakura Petal & Disciplined Non-Whiteout Bankai VFX Materials ---
+# Saturated cherry-blossom pinks (NEVER blown out to pure white!)
+mat sb_petal_real #e86da4 r=0.74 m=0.02 sss=0.20 edge=#fbc4dc:0.25
+mat sb_petal_soft #f296be r=0.70 m=0.04 sss=0.24 edge=#ffdce9:0.28
+mat sb_petal_metal #f06ba8 r=0.22 m=0.64 cc=0.45 edge=#ffd4ea:0.55 e=#e63e8c ei=0.78 bloom=0.26
+mat sb_petal_glow #ff85c0 shade=unlit e=#f5479b ei=1.45 bloom=0.38 edge=#ffd6ec:0.55
+# Gleaming metallic-steel Bankai & Senkei blades (real steel specular + crisp sakura pink rim!)
+mat sb_bankai_blade #c8d4e3 r=0.14 m=0.92 edge=#ff85c2:0.85 cavity=#2b1629:0.55 e=#ff4ca0 ei=0.38 bloom=0.16
+mat sb_senkei_blade #d4c4d8 r=0.14 m=0.90 edge=#ff78be:0.85 cavity=#301028:0.55 e=#f03c98 ei=0.58 bloom=0.22
+mat sb_senkei_hilt #2a1838 r=0.68 m=0.15 edge=#8f6eb0:0.45 cavity=#12091c:0.65
+# Hakuteiken pure-white silver-ice sword with crisp icy-cyan edge outline for wing separation!
+mat sb_hakutei_blade #f4f9ff r=0.10 m=0.88 outline=0.014 outline_c=#38bdf8 outline_ei=2.2 edge=#ffffff:0.90 e=#c4ecff ei=1.45 bloom=0.38
+mat sb_hakutei_wing #d8edff r=0.26 m=0.25 edge=#ffffff:0.78 cavity=#7aa8d6:0.45 e=#96d6ff ei=1.15 bloom=0.32
+mat sb_hakutei_wing_glow #dff4ff blend=add shade=unlit ramp=#ffffff,#a8e4ff,#4a82cc ramp_mode=center_v fade_u=0.24,0.10 fade_v=0.32,0.32 streaks=12,0.50 erode=0.28,4.6 ei=1.05 bloom=0.32 o=0.42
+# Translucent wind-shear sakura ribbons (NEVER opaque white beams blocking characters!)
+mat sb_slash_pink #ff85c2 blend=add shade=unlit ramp=#ffd4ea,#f0469c,#7a0c48 ramp_mode=center_v fade_u=0.35,0.12 fade_v=0.30,0.30 streaks=14,0.65 erode=0.38,5.4 alpha_cut=0.18,0.045 scroll=-2.2,0 ei=1.15 bloom=0.34 o=0.58
+mat sb_slash_deep #d93082 blend=alpha shade=unlit ramp=#ffb3d9,#c91e72,#360520 ramp_mode=center_v fade_u=0.32,0.14 fade_v=0.28,0.28 streaks=12,0.60 erode=0.42,5.0 alpha_cut=0.20,0.04 scroll=-1.6,0 ei=0.85 bloom=0.22 o=0.52
+mat sb_slash_white #e6f5ff blend=add shade=unlit ramp=#ffffff,#a8e2ff,#ff7ac2 ramp_mode=center_v fade_u=0.34,0.12 fade_v=0.30,0.30 streaks=14,0.68 erode=0.32,5.2 alpha_cut=0.16,0.04 scroll=-2.4,0 ei=1.25 bloom=0.36 o=0.56
+mat sb_ripple_ring #ffa8d6 blend=add shade=unlit ramp=#ffe8f4,#f0469c,#4d062a ramp_mode=radial fade_r=0.24,0.36 streaks=18,0.45 ei=1.20 bloom=0.36 o=0.62
+mat sb_crack_pink #f25ca8 shade=unlit e=#e63890 ei=1.65 bloom=0.42
+mat sb_crack_white #b8ecff shade=unlit e=#78d6ff ei=1.75 bloom=0.45
+
+# --- Dark High-Contrast Seireitei Battleground Materials (White Captain Haori POPS!) ---
+mat arena_seireitei #2e3140 r=0.86 m=0.0 edge=#555a72:0.28 cavity=#12141c:0.65 tri=1 tex=ashlar_stone:#3a3e50,#1c1f29,s=4,b=0.32
+mat arena_dark_stone #161822 r=0.88 m=0.0 edge=#32364a:0.25 cavity=#08090e:0.70 tri=1 tex=ashlar_stone:#1e212e,#0d0f16,s=4,b=0.34
+mat arena_shikkui #383c4c r=0.88 m=0.0 edge=#5c6278:0.22 cavity=#1a1c26:0.55 tex=noise:#424759,#272a36,s=4,b=0.16
+mat arena_kawara #181e29 r=0.64 m=0.06 edge=#3b465c:0.35 cavity=#0a0d14:0.62 tex=roof_tiles:#222a38,#0e121a,s=5,b=0.42
+mat arena_timber #2b1d14 r=0.82 m=0.0 tex=wood:#362419,#1a110b,s=4,b=0.30
+mat arena_lantern #ffc870 r=0.28 m=0.0 e=#ff9e38 ei=1.8 bloom=0.38
+
+# ============================================================================
+# REUSABLE MACROS (100% Watertight Lofted Blades + Authentic Notched Petals!)
+# ============================================================================
+
+# Upright Summoned / Colossal Katana (Bankai Kageyoshi / Senkei / Ikka Senjinka)
+# Uses exact 5-slice shinogi-zukuri LOFT blade pointing straight UP (+Y) with graceful sori curve!
+macro summoned_katana id,x,y,z,rx,ry,rz,sc,bmat,hmat,gmat {
+  pivot ${id}_p @$x,$y,$z r=$rx,$ry,$rz s=$sc,$sc,$sc
+  # Genuine curved single-edge katana blade (loft along Z rotated -90 X -> points straight UP +Y!)
+  loft ${id}_bl "0.02:-0.011,-0.028;0.011,-0.028;0.015,0.002;0.000,0.036;-0.015,0.002|0.42:-0.010,-0.022;0.010,-0.022;0.014,0.008;0.000,0.042;-0.014,0.008|0.86:-0.009,-0.004;0.009,-0.004;0.012,0.024;0.000,0.056;-0.012,0.024|1.22:-0.007,0.024;0.007,0.024;0.009,0.048;0.000,0.076;-0.009,0.048|1.42:-0.001,0.058;0.001,0.058;0.001,0.064;0.000,0.088;-0.001,0.064" 4 sharp_corners=1 @0,0,0 r=-90,0,0 m=$bmat mod=wnormals:24 parent=${id}_p
+  # Crisp forged Habaki collar
+  box ${id}_hb 0.034,0.055,0.072 @0,0.028,0 m=$gmat parent=${id}_p
+  # Crisp flat 2x2 open rectangular window tsuba!
+  box ${id}_tb1 0.112,0.014,0.014 @0,-0.005,0.066 m=$gmat parent=${id}_p
+  box ${id}_tb2 0.112,0.014,0.014 @0,-0.005,-0.066 m=$gmat parent=${id}_p
+  box ${id}_tb3 0.014,0.014,0.146 @0.050,-0.005,0 m=$gmat parent=${id}_p
+  box ${id}_tb4 0.014,0.014,0.146 @-0.050,-0.005,0 m=$gmat parent=${id}_p
+  box ${id}_tbx 0.100,0.010,0.010 @0,-0.005,0 m=$gmat parent=${id}_p
+  box ${id}_tbz 0.010,0.010,0.132 @0,-0.005,0 m=$gmat parent=${id}_p
+  # Slim oval Tsuka handle + kashira pommel
+  rcyl ${id}_hd 0.020,0.021,0.42,0.003,8 @0,-0.220,0.008 r=-4,0,0 s=0.76,1.0,1.22 m=$hmat parent=${id}_p
+  box ${id}_pm 0.036,0.026,0.052 @0,-0.435,0.018 m=$gmat parent=${id}_p
+}
+
+# Authentic 3D Notched Cherry-Blossom Sakura Petal (extrude2d heart-notched silhouette)
+macro sakura_petal id,x,y,z,rx,ry,rz,sc,pmat {
+  extrude2d ${id} "0,-0.024;0.012,-0.014;0.019,0.005;0.014,0.022;0.005,0.024;0,0.013;-0.005,0.024;-0.014,0.022;-0.019,0.005;-0.012,-0.014" 0.0022 @$x,$y,$z r=$rx,$ry,$rz s=$sc,$sc,$sc m=$pmat
+}

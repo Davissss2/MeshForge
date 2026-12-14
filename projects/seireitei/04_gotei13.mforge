@@ -1,0 +1,219 @@
+# ============================================================================
+# SEIREITEI — 04: The Gotei 13 V2 (Upgraded 1st Div Palace & Detailed Geodesic SRDI!)
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# 1ST DIVISION — Head Captain's Grand Palace & Captains' Assembly (0, 0, -42)
+# ----------------------------------------------------------------------------
+rbox sq1_courtyard 22.4,0.38,16.6,0.04,1 @0,0.19,-42.5 m=road_stone
+rbox sq1_walkway 3.8,0.42,8.5,0.02,1 @0,0.22,-36.8 m=stone_light
+wall_kit sq1_wn @0,0,-50.8 len=22.4 h=2.8 thick=0.48 pillars=6 coping=0.24 style=plaster m_wall=shikkui m_plinth=stone_dark m_pillar=timber_dark m_coping=kawara_royal
+wall_kit sq1_ww @-11.2,0,-42.5 len=16.6 h=2.8 thick=0.48 pillars=5 coping=0.24 style=plaster m_wall=shikkui m_plinth=stone_dark m_pillar=timber_dark m_coping=kawara_royal
+set sq1_ww_* r=0,90,0
+wall_kit sq1_we @11.2,0,-42.5 len=16.6 h=2.8 thick=0.48 pillars=5 coping=0.24 style=plaster m_wall=shikkui m_plinth=stone_dark m_pillar=timber_dark m_coping=kawara_royal
+set sq1_we_* r=0,90,0
+# Grand 3-Tiered 1st Division Castle Keep (Tenshukaku) with full timber framing & twin gold shachihoko!
+jp_pagoda2 sq1_keep 0,0.38,-44.8,11.2,4.2,8.4,0,kawara_royal
+rbox sq1_door 2.8,2.6,0.35,0.03,1 @0,2.75,-40.5 m=timber_dark
+rbox sq1_t3 5.2,2.8,4.4,0.04,1 @0,9.9,-44.8 m=shikkui
+rbox sq1_t3w 3.8,1.3,4.50,0.015,1 @0,9.9,-44.8 m=shoji_lit
+rbox sq1_t3b 5.4,0.24,4.6,0.02,1 @0,11.1,-44.8 m=timber_dark
+roof sq1_r3 @0,11.25,-44.8 style=pagoda span=6.2 depth=5.4 h=2.8 curve=0.42 eaves=0.78 tiles=14 ridge=0.25 m=kawara_royal
+# Twin Sculpted Golden Shachihoko Roof Ridge Finials (NO chunky yellow cube!)
+rbox sq1_ridge 2.2,0.22,0.26,0.03,1 @0,14.08,-44.8 m=gold_trim
+spline sq1_shachi_l "-0.95,14.15,-44.8,0.16|-1.18,14.55,-44.8,0.14|-1.05,15.05,-44.8,0.08|-0.82,15.20,-44.8,0.04" 8 m=gold_trim
+spline sq1_shachi_r "0.95,14.15,-44.8,0.16|1.18,14.55,-44.8,0.14|1.05,15.05,-44.8,0.08|0.82,15.20,-44.8,0.04" 8 m=gold_trim
+# Flanking Captains' Meeting Wings
+jp_hall sq1_wing_w -8.0,0.38,-42.2,4.4,2.8,7.0,0,kawara_royal
+jp_hall sq1_wing_e 8.0,0.38,-42.2,4.4,2.8,7.0,0,kawara_royal
+# Ceremonial Vermilion Torii with stepped stone entrance & cleanly spaced stone lanterns
+rbox sq1_step_1 5.0,0.22,1.6,0.02,1 @0,0.11,-33.2 m=stone_light
+torii_gate sq1_torii 0,0.35,-34.8,6.8,5.4,0,vermilion
+toro_lantern sq1_ln_l -5.2,0.35,-35.6
+toro_lantern sq1_ln_r 5.2,0.35,-35.6
+
+# ----------------------------------------------------------------------------
+# 2ND DIVISION — Stealth Force / Onmitsukido (-28, 0, -35)
+# ----------------------------------------------------------------------------
+rbox sq2_yard 16.0,0.25,14.0,0.05,1 @-28,0.12,-35 m=stone_dark
+jp_pagoda2 sq2_keep -28,0.25,-37,7.6,3.4,6.4,20,kawara
+jp_hall sq2_dojo -22.5,0.25,-31.5,5.2,2.4,4.2,20,kawara
+jp_hall sq2_wing -33.2,0.25,-32.0,4.4,2.4,6.2,110,kawara
+rbox sq2_wt 2.6,6.8,2.6,0.06,2 @-35.0,3.4,-39.5 m=sekkiseki_dark
+roof sq2_wtr @-35.0,6.75,-39.5 style=pagoda span=3.2 depth=3.2 h=1.8 curve=0.40 eaves=0.45 tiles=8 ridge=0.14 m=kawara
+
+# ----------------------------------------------------------------------------
+# 3RD DIVISION — Serene Traditional Courtyard Barracks (+26, 0, -35)
+# ----------------------------------------------------------------------------
+rbox sq3_yard 15.0,0.25,13.5,0.05,1 @26,0.12,-35 m=road_stone
+jp_hall sq3_main 26,0.25,-37.5,9.0,3.1,5.2,-20,kawara
+jp_hall sq3_east 31.2,0.25,-32.5,4.2,2.4,6.0,70,kawara
+jp_hall sq3_west 20.8,0.25,-32.0,4.2,2.4,5.4,70,kawara
+
+# ----------------------------------------------------------------------------
+# 4TH DIVISION — Medical Relief Station & Healing Gardens (+34, 0, +26)
+# ----------------------------------------------------------------------------
+pipe sq4_pond_rim 7.4,6.7,0.44,28 @34,0.22,26 m=stone_dark
+cyl sq4_pond 6.8,6.8,0.22,28 @34,0.20,26 m=koi_water
+bridge sq4_bridge @34,0.32,26 span=7.8 w=2.2 arch=1.15 rails=1 posts=5 style=arched m_deck=wood_warm m_rail=vermilion
+set sq4_bridge_* r=0,35,0
+jp_hall sq4_hosp_n 31.5,0.15,17.2,10.0,3.0,4.6,-25,kawara
+jp_hall sq4_hosp_e 43.2,0.15,24.5,8.8,2.8,4.4,65,kawara
+jp_hall sq4_hosp_s 35.5,0.15,35.2,9.2,2.8,4.4,-25,kawara
+jp_hall sq4_hosp_w 24.8,0.15,27.5,7.2,2.6,4.0,65,kawara
+
+# ----------------------------------------------------------------------------
+# 5TH DIVISION — Formal Symmetrical Administrative Compound (+40, 0, -14)
+# ----------------------------------------------------------------------------
+rbox sq5_yard 15.0,0.25,14.0,0.05,1 @40,0.12,-14 m=road_stone
+jp_pagoda2 sq5_main 41.5,0.25,-14,7.6,3.2,6.4,90,kawara_royal
+jp_hall sq5_n 37.5,0.25,-20.2,7.0,2.5,3.8,0,kawara
+jp_hall sq5_s 37.5,0.25,-7.8,7.0,2.5,3.8,0,kawara
+
+# ----------------------------------------------------------------------------
+# 6TH DIVISION — Noble Guard Barracks (+38, 0, -40)
+# ----------------------------------------------------------------------------
+rbox sq6_yard 14.5,0.28,13.5,0.04,1 @38,0.14,-40 m=road_stone
+jp_pagoda2 sq6_main 38.5,0.28,-42.0,7.8,3.4,5.8,-30,kawara_royal
+jp_hall sq6_hall 34.0,0.28,-35.5,6.8,2.6,4.0,-30,kawara_royal
+jp_hall sq6_barr 42.5,0.28,-36.0,4.6,2.4,4.6,60,kawara
+wall_kit sq6_w @37,0,-32.5 len=11.5 h=2.4 thick=0.40 pillars=4 coping=0.20 style=plaster m_wall=shikkui m_plinth=stone_dark m_pillar=timber_dark m_coping=kawara_royal
+set sq6_w_* r=0,-30,0
+
+# ----------------------------------------------------------------------------
+# 7TH DIVISION — Sturdy Martial Fortress Barracks (-38, 0, +16)
+# ----------------------------------------------------------------------------
+rbox sq7_yard 16.0,0.25,14.0,0.05,1 @-38,0.12,16 m=arena_sand
+jp_hall sq7_main -41.5,0.25,16.0,9.4,3.4,5.4,90,kawara
+jp_hall sq7_dojo1 -35.0,0.25,10.2,7.2,2.7,4.2,0,kawara
+jp_hall sq7_dojo2 -35.0,0.25,21.8,7.2,2.7,4.2,0,kawara
+
+# ----------------------------------------------------------------------------
+# 8TH DIVISION — Tranquil Courtyard Villas & Verandas (-42, 0, -20)
+# ----------------------------------------------------------------------------
+rbox sq8_yard 15.0,0.25,14.0,0.05,1 @-42,0.12,-20 m=road_stone
+jp_hall sq8_main -43.5,0.25,-21.5,8.6,3.0,5.2,25,kawara
+jp_hall sq8_tea -37.2,0.25,-16.5,5.2,2.3,4.2,25,kawara
+jp_hall sq8_res -45.5,0.25,-14.0,5.6,2.4,4.0,115,kawara
+
+# ----------------------------------------------------------------------------
+# 9TH DIVISION — Seireitei Communication & Security Spire (-28, 0, +42)
+# ----------------------------------------------------------------------------
+rbox sq9_yard 15.0,0.25,14.0,0.05,1 @-28,0.12,42 m=road_stone
+jp_hall sq9_press -25.0,0.25,41.0,8.2,2.9,4.8,25,kawara
+jp_hall sq9_admin -31.0,0.25,46.0,7.0,2.6,4.2,25,kawara
+rbox sq9_sp_b 4.2,9.5,4.2,0.08,2 @-32.5,4.8,37.5 m=shikkui
+rbox sq9_sp_t 3.4,3.2,3.4,0.06,2 @-32.5,11.0,37.5 m=timber_dark
+roof sq9_sp_r1 @-32.5,9.4,37.5 style=pagoda span=5.0 depth=5.0 h=1.8 curve=0.38 eaves=0.65 tiles=10 ridge=0.14 m=kawara_royal
+roof sq9_sp_r2 @-32.5,12.5,37.5 style=pagoda span=4.2 depth=4.2 h=2.4 curve=0.45 eaves=0.60 tiles=10 ridge=0.18 m=kawara_royal
+
+# ----------------------------------------------------------------------------
+# 10TH DIVISION — Orderly Administrative HQ with Frost-Blue Trim (-13, 0, +41)
+# ----------------------------------------------------------------------------
+rbox sq10_yard 14.5,0.25,13.5,0.05,1 @-13,0.12,41 m=road_stone
+jp_pagoda2 sq10_main -13,0.25,43.0,7.8,3.2,5.8,0,kawara_royal
+rbox sq10_trim 8.1,0.35,6.1,0.04,1 @-13,4.2,43.0 m=banner_ice
+jp_hall sq10_w -18.5,0.25,38.0,4.0,2.4,5.4,90,kawara
+jp_hall sq10_e -7.5,0.25,38.0,4.0,2.4,5.4,90,kawara
+
+# ----------------------------------------------------------------------------
+# 11TH DIVISION — Kenpachi Zaraki's Combat Division & Arena (-68, 0, -16)
+# ----------------------------------------------------------------------------
+cyl sq11_ring 11.4,11.8,0.85,24 @-68,0.42,-16 m=stone_dark
+cyl sq11_sand 9.8,9.8,0.35,24 @-68,0.72,-16 m=arena_sand
+jp_hall sq11_hq -68,0.2,-29.2,11.5,3.4,5.2,0,kawara
+jp_hall sq11_bar_w -80.5,0.2,-16.0,10.5,2.8,4.6,90,kawara
+jp_hall sq11_bar_e -56.0,0.2,-12.0,8.2,2.8,4.2,90,kawara
+jp_hall sq11_dojo -66.0,0.2,-4.0,8.5,2.8,4.4,0,kawara
+
+# ----------------------------------------------------------------------------
+# 12TH DIVISION & SRDI — Detailed Geodesic Science Institute (+73, 0, +16)
+# ----------------------------------------------------------------------------
+cyl srdi_apron 14.8,15.4,0.24,32 @73,0.12,16 m=stone_dark
+cyl srdi_pad 11.8,12.4,0.84,28 @73,0.42,16 m=srdi_dark
+cyl srdi_pad_top 11.0,11.2,0.28,28 @73,0.92,16 m=srdi_metal
+# Flush Grounded Stepped Steel Access Ramp & Airlock Deck (ZERO floating stairs!)
+repeat 5 ss {
+  let sx = 59.8 + $ss * 0.65
+  let sh = 0.22 + $ss * 0.21
+  rbox srdi_step_$ss 0.72,$sh,4.2,0.03,1 @$sx,$sh*0.5,16 m=srdi_metal
+}
+rbox srdi_ramp_rail_n 3.4,0.85,0.18,0.03,1 @61.2,0.85,13.9 m=srdi_dark
+rbox srdi_ramp_rail_s 3.4,0.85,0.18,0.03,1 @61.2,0.85,18.1 m=srdi_dark
+rbox srdi_airlock 3.0,3.6,4.2,0.08,1 @66.8,2.7,16 m=srdi_dark
+rbox srdi_airlock_fr 0.45,2.8,2.8,0.04,1 @65.3,2.5,16 m=srdi_metal
+rbox srdi_door 0.25,2.3,2.1,0.03,1 @65.2,2.4,16 m=srdi_glow
+
+# Main Multi-Tiered Metallic Laboratory Core + Glowing Internal Reactor Column!
+cyl srdi_lab_b 5.8,6.2,5.0,20 @73,3.5,16 m=srdi_metal
+pipe srdi_lab_seam 6.3,5.9,0.30,24 @73,3.2,16 m=srdi_dark
+pipe srdi_lab_ring1 6.6,5.7,0.72,24 @73,6.0,16 m=srdi_dark
+cyl srdi_lab_m 5.1,5.3,3.6,20 @73,7.8,16 m=srdi_glass
+# Internal Glowing Spiritual-Energy Core + Structural Reactor Rings visible through glass!
+cyl srdi_core_col 1.25,1.25,8.2,16 @73,8.5,16 m=srdi_glow
+torus srdi_core_r1 R=2.2 r=0.22 seg=24 tube=8 @73,7.6,16 m=srdi_dark
+torus srdi_core_r2 R=2.2 r=0.22 seg=24 tube=8 @73,10.6,16 m=srdi_dark
+pipe srdi_lab_ring2 5.6,4.9,0.58,24 @73,9.6,16 m=srdi_metal
+
+# 8 Vertical Structural Ribs + Armored Viewport Frames
+repeat 8 sr {
+  let ang = $sr * 45
+  let rx = 73 + cos(rad($ang)) * 6.08
+  let rz = 16 + sin(rad($ang)) * 6.08
+  rbox srdi_rib_$sr 0.58,8.8,0.58,0.04,1 @$rx,5.4,$rz r=0,-$ang,0 m=srdi_dark
+  let wang = $sr * 45 + 22.5
+  let wx = 73 + cos(rad($wang)) * 6.05
+  let wz = 16 + sin(rad($wang)) * 6.05
+  rbox srdi_win_$sr 0.22,1.25,1.65,0.02,1 @$wx,4.4,$wz r=0,-$wang,0 m=srdi_glass
+}
+
+# Iconic Geodesic Observation Dome WITH 4 Intersecting Steel Arch Ribs + Polar Crown Ring!
+roof srdi_dome @73,9.8,16 style=dome span=10.0 depth=10.0 h=5.2 tiles=16 ridge=0.35 m=srdi_glass
+torus srdi_halo R=5.15 r=0.24 seg=36 tube=8 @73,9.9,16 m=srdi_glow
+torus srdi_dome_lat R=3.65 r=0.16 seg=32 tube=8 @73,13.4,16 m=srdi_dark
+torus srdi_dome_cap R=1.45 r=0.18 seg=24 tube=8 @73,14.8,16 m=srdi_metal
+repeat 4 da {
+  let dry = $da * 45
+  arc_tube srdi_arch_$da 5.05,5.15,0,180,0.18,24,8 @73,9.8,16 r=0,$dry,0 m=srdi_dark
+}
+
+# Tall Futuristic Sensor & Spiritual Monitoring Spire + Industrial Conduits
+cyl srdi_spire_b 2.0,2.4,14.5,14 @80.0,8.1,12.0 m=srdi_dark
+pipe srdi_sp_r1 2.48,2.05,0.38,16 @80.0,5.5,12.0 m=srdi_metal
+pipe srdi_sp_r2 2.38,1.95,0.38,16 @80.0,10.5,12.0 m=srdi_metal
+cyl srdi_spire_t 0.95,1.5,9.0,14 @80.0,19.6,12.0 m=srdi_metal
+rcyl srdi_ant 0.16,0.34,6.5,0.03,8 @80.0,26.9,12.0 m=srdi_glow
+torus srdi_dish1 R=3.2 r=0.24 seg=28 tube=8 @80.0,15.8,12.0 m=srdi_metal
+torus srdi_dish2 R=2.3 r=0.18 seg=28 tube=8 @80.0,20.2,12.0 m=srdi_glow
+
+# Flanking Containment Tanks WITH Glowing Internal Specimen Cores + Overhead Pipe Conduits!
+cyl srdi_t1_p 1.85,1.95,1.2,14 @66.0,1.5,11.6 m=srdi_dark
+cyl srdi_tank1 1.45,1.45,5.8,14 @66.0,5.0,11.6 m=srdi_glass
+cyl srdi_t1_core 0.55,0.55,4.8,12 @66.0,5.0,11.6 m=srdi_glow
+cyl srdi_t1_c 1.68,1.68,0.58,14 @66.0,8.1,11.6 m=srdi_metal
+tube srdi_pipe1 "66.0,8.1,11.6;66.0,9.4,11.6;69.2,9.4,13.6;71.2,7.8,14.8" 0.34 10 m=srdi_metal
+
+cyl srdi_t2_p 1.85,1.95,1.2,14 @66.0,1.5,20.4 m=srdi_dark
+cyl srdi_tank2 1.45,1.45,5.8,14 @66.0,5.0,20.4 m=srdi_glass
+cyl srdi_t2_core 0.55,0.55,4.8,12 @66.0,5.0,20.4 m=srdi_glow
+cyl srdi_t2_c 1.68,1.68,0.58,14 @66.0,8.1,20.4 m=srdi_metal
+tube srdi_pipe2 "66.0,8.1,20.4;66.0,9.4,20.4;69.2,9.4,18.4;71.2,7.8,17.2" 0.34 10 m=srdi_metal
+
+# Detailed South Annex Laboratory Wing with Ribbed Buttresses & Cooling Vents
+rbox srdi_wing 7.8,3.8,4.8,0.10,2 @73.0,2.8,24.4 m=srdi_metal
+rbox srdi_wing_win 6.6,1.15,4.95,0.03,1 @73.0,3.2,24.4 m=srdi_glass
+rbox srdi_wing_cap 8.2,0.50,5.1,0.05,1 @73.0,4.9,24.4 m=srdi_dark
+rbox srdi_vent_1 1.6,0.9,1.6,0.04,1 @71.0,5.55,24.4 m=srdi_dark
+rbox srdi_vent_2 1.6,0.9,1.6,0.04,1 @75.0,5.55,24.4 m=srdi_dark
+light srdi_cyan point @73,15.5,16 c=#22e8ff i=2.8
+
+# ----------------------------------------------------------------------------
+# 13TH DIVISION — Ukitake's Ugendo Pondside Estate (+22, 0, +68)
+# ----------------------------------------------------------------------------
+pipe sq13_pond_rim 8.6,7.9,0.44,28 @22,0.22,68 m=stone_dark
+cyl sq13_pond 8.0,8.0,0.22,28 @22,0.20,68 m=koi_water
+rbox sq13_deck 8.6,0.55,6.4,0.06,1 @22,0.58,64.2 m=wood_warm
+jp_hall sq13_ugendo 22,0.82,63.2,7.8,2.9,5.0,0,kawara_royal
+bridge sq13_br @22,0.32,71.8 span=7.4 w=2.2 arch=1.05 rails=1 posts=5 style=arched m_deck=wood_warm m_rail=vermilion
+jp_hall sq13_east 31.8,0.15,67.5,6.8,2.6,4.2,90,kawara
+jp_hall sq13_west 12.2,0.15,67.5,6.4,2.5,4.0,90,kawara

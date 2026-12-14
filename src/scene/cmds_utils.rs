@@ -373,14 +373,33 @@ impl SceneEngine {
             .filter(|o| o.visible && (o.kind.starts_with("vfx_") || o.kind == "ribbon_curve" || o.kind == "motion_trail"))
             .count();
 
+        let burn_occ = crate::render::vfx_qa::compute_vfx_burn_and_occlusion(self, eval_t);
+        if burn_occ.occlusion_alert {
+            whiteout_risk.push(format!(
+                "Hero character occluded {:.1}% (>25%) by additive VFX at t={:.2}s: {:?}",
+                burn_occ.char_occlusion_pct, eval_t, burn_occ.culprits
+            ));
+        }
+        if burn_occ.whiteout_alert {
+            whiteout_risk.push(format!(
+                "HDR #FFFFFF whiteout burn detected (>12%): char={:.1}%, frame={:.1}% at t={:.2}s",
+                burn_occ.char_whiteout_pct, burn_occ.frame_whiteout_pct, eval_t
+            ));
+        }
+
         let mut fix_hints: Vec<String> = Vec::new();
         if !out_of_timeline.is_empty() {
             fix_hints.push("Adjust emitter t0= or extend timeline dur=".into());
         }
-        if !whiteout_risk.is_empty() {
+        if burn_occ.occlusion_alert {
+            fix_hints.push("Offset additive VFX away from hero silhouette or lower `o=`/`ei=` so character occlusion stays <= 25%.".into());
+        }
+        if burn_occ.whiteout_alert {
+            fix_hints.push("Set `post bloom_clamp=1.15 streaks_falloff=1.6` or reduce overlapping emissive intensities so #FFFFFF burn stays <= 12%.".into());
+        } else if !whiteout_risk.is_empty() {
             fix_hints.push("Lower additive emitter i= or switch outer layers to blend=alpha to prevent whiteout".into());
         }
-        let ok = out_of_timeline.is_empty() && whiteout_risk.is_empty();
+        let ok = out_of_timeline.is_empty() && whiteout_risk.is_empty() && !burn_occ.occlusion_alert && !burn_occ.whiteout_alert;
         Ok(json!({
             "ok": ok,
             "time": eval_t,
@@ -393,6 +412,11 @@ impl SceneEngine {
             "timeline_samples": timeline_samples,
             "out_of_timeline_emitters": out_of_timeline,
             "whiteout_risk": whiteout_risk,
+            "char_occlusion_pct": burn_occ.char_occlusion_pct,
+            "char_whiteout_pct": burn_occ.char_whiteout_pct,
+            "frame_whiteout_pct": burn_occ.frame_whiteout_pct,
+            "occlusion_alert": burn_occ.occlusion_alert,
+            "whiteout_alert": burn_occ.whiteout_alert,
             "fix_hints": fix_hints
         }))
     }
@@ -437,6 +461,12 @@ impl SceneEngine {
                     }
                     "contrast" | "con" => {
                         self.state.post.contrast = v.parse::<f32>().unwrap_or(1.0).clamp(0.5, 1.8);
+                    }
+                    "bloom_clamp" | "bclamp" | "hdr_clamp" => {
+                        self.state.post.bloom_clamp = v.parse::<f32>().unwrap_or(1.65).clamp(0.2, 8.0);
+                    }
+                    "streaks_falloff" | "streak_falloff" | "falloff" => {
+                        self.state.post.streaks_falloff = v.parse::<f32>().unwrap_or(1.0).clamp(0.25, 4.0);
                     }
                     _ => {}
                 }

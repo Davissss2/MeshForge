@@ -132,6 +132,8 @@ impl SceneEngine {
         if let Some(v) = clip.sample_target("post", "vignette", t) { p.vignette = v[0].clamp(0.0, 1.0); }
         if let Some(v) = clip.sample_target("post", "sat", t) { p.saturation = v[0].clamp(0.0, 2.5); }
         if let Some(v) = clip.sample_target("post", "contrast", t) { p.contrast = v[0].clamp(0.4, 2.5); }
+        if let Some(v) = clip.sample_target("post", "bloom_clamp", t) { p.bloom_clamp = v[0].clamp(0.2, 8.0); }
+        if let Some(v) = clip.sample_target("post", "streaks_falloff", t) { p.streaks_falloff = v[0].clamp(0.25, 4.0); }
         if let Some(v) = clip.sample_target("post", "center", t) {
             p.blur_center = [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0)];
         }

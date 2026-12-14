@@ -1,0 +1,93 @@
+# ============================================================================
+# SEIREITEI — 01: Outer Rukongai Terrain, Sweeping Mountain Range, Canals & Bridges V2
+# ============================================================================
+
+# --- Vast Seamless Outer Rukongai Plains (Melts smoothly into atmospheric mist!) ---
+cyl rukongai_plain 380,380,1.2,64 @0,-1.1,0 m=rukongai_grass
+
+# --- Distant Sweeping Japanese Mountain Range (Broad Natural Foothills — ZERO Pyramids!) ---
+repeat 16 m {
+  let ang = $m * 22.5 + 11.25
+  let mr = 215 + ($m % 3) * 14
+  let mx = cos(rad($ang)) * $mr
+  let mz = sin(rad($ang)) * $mr
+  let mh = 15 + ($m % 4) * 3.8
+  let mw = 135 + ($m % 3) * 20
+  cliff ruko_mtn_$m @$mx,-2.4,$mz w=$mw h=$mh d=$mw*0.88 style=mountain seed=$m*23+7 r=0,$ang,0 m=mountain_rock
+}
+
+# --- South Ceremonial Gate Approach Road (grounds South Torii cleanly!) ---
+rbox ruko_south_road 8.4,0.26,28.0,0.03,1 @0,-0.34,108 m=road_stone
+
+# --- Outer Rukongai Gate-Town (West Approach outside Hakutomon — Natural Village Layout!) ---
+rbox ruko_west_road 68,0.26,8.4,0.04,1 @-128,-0.34,0 m=road_stone
+rbox ruko_west_curb_n 66,0.34,0.45,0.03,1 @-128,-0.26,-4.4 m=stone_dark
+rbox ruko_west_curb_s 66,0.34,0.45,0.03,1 @-128,-0.26,4.4 m=stone_dark
+repeat 6 rv {
+  let rx = -108 - $rv * 6.4
+  let rzn = -10.0 - ($rv % 2) * 1.8
+  let rzp = 10.0 + (($rv + 1) % 2) * 1.8
+  building ruko_hn_$rv @$rx,-0.35,$rzn w=5.0 h=2.4 d=3.8 floors=1 style=edo roof=curved r=0,0,0 m_wall=shikkui m_roof=kawara m_trim=timber_dark m_win=shoji m_plinth=stone_dark
+  building ruko_hp_$rv @$rx,-0.35,$rzp w=5.0 h=2.4 d=3.8 floors=1 style=edo roof=curved r=0,180,0 m_wall=shikkui m_roof=kawara m_trim=timber_dark m_win=shoji m_plinth=stone_dark
+}
+# Lush Pine Groves flanking West Approach & Valley
+tree ruko_wg_t1 @-106,-0.45,-16.5 h=6.8 r=0.28 levels=3 splits=3 spread=38 gnarl=0.22 canopy=1 cards=44 card_sz=1.35 leaf_style=card leaf=#224626 leaf2=#355e36
+tree ruko_wg_t2 @-106,-0.45,16.5 h=6.5 r=0.27 levels=3 splits=3 spread=38 gnarl=0.22 canopy=1 cards=44 card_sz=1.35 leaf_style=card leaf=#224626 leaf2=#355e36
+tree ruko_wg_t3 @-122,-0.45,17.5 h=7.2 r=0.29 levels=3 splits=3 spread=38 gnarl=0.22 canopy=1 cards=44 card_sz=1.35 leaf_style=card leaf=#224626 leaf2=#355e36
+tree ruko_wg_t4 @-122,-0.45,-17.5 h=6.8 r=0.28 levels=3 splits=3 spread=38 gnarl=0.22 canopy=1 cards=44 card_sz=1.35 leaf_style=card leaf=#224626 leaf2=#355e36
+repeat 12 rt {
+  let ang = $rt * 30 + 15
+  let tr = 116 + ($rt % 3) * 14
+  let tx = cos(rad($ang)) * $tr
+  let tz = sin(rad($ang)) * $tr
+  tree ruko_tr_$rt @$tx,-0.5,$tz h=6.8 r=0.28 levels=3 splits=3 spread=38 gnarl=0.22 canopy=1 cards=40 card_sz=1.35 leaf_style=card leaf=#224626 leaf2=#355e36
+}
+
+# --- Main Circular Seireitei Raised City Plateau (R = 95.5, top at y = 0.0) ---
+cyl seireitei_base 96.5,97.5,1.4,64 @0,-0.72,0 m=stone_dark
+cyl seireitei_deck 94.8,95.2,0.5,64 @0,-0.25,0 m=city_ground
+
+# --- Grand Paved Central Plaza around Sokyoku Hill & Senzaikyu ---
+cyl plaza_center 25.4,25.6,0.16,48 @0,0.02,0 m=road_stone
+
+# --- Concentric Ring Roads (R=31, R=53, R=78) ---
+pipe ring_road_1 33.0,29.0,0.12,56 @0,0.02,0 m=road_stone
+pipe ring_road_2 55.2,51.2,0.12,64 @0,0.02,0 m=road_stone
+pipe ring_road_3 80.5,76.8,0.12,64 @0,0.02,0 m=road_stone
+pipe ring_road_wall 91.5,87.5,0.12,64 @0,0.02,0 m=stone_light
+
+# --- Four Grand Cardinal Avenues (Segmented cleanly so they never clip canals!) ---
+rbox ave_ew_c 50.8,0.14,6.4,0.03,1 @0,0.03,0 m=road_stone
+rbox ave_ns_c 6.4,0.14,50.8,0.03,1 @0,0.03,0 m=road_stone
+rbox ave_w_m 26.2,0.14,6.4,0.03,1 @-42.1,0.03,0 m=road_stone
+rbox ave_e_m 26.2,0.14,6.4,0.03,1 @42.1,0.03,0 m=road_stone
+rbox ave_n_m 6.4,0.14,26.2,0.03,1 @0,0.03,-42.1 m=road_stone
+rbox ave_s_m 6.4,0.14,26.2,0.03,1 @0,0.03,42.1 m=road_stone
+rbox ave_w_o 35.0,0.14,6.4,0.03,1 @-76.5,0.03,0 m=road_stone
+rbox ave_e_o 35.0,0.14,6.4,0.03,1 @76.5,0.03,0 m=road_stone
+rbox ave_n_o 6.4,0.14,35.0,0.03,1 @0,0.03,-76.5 m=road_stone
+rbox ave_s_o 6.4,0.14,35.0,0.03,1 @0,0.03,76.5 m=road_stone
+
+# --- Inner Circular Canal / Moat (Deep Dark Reflective Water + Dressed Stone Embankment) ---
+pipe canal_inner_water 28.8,25.6,0.22,56 @0,0.14,0 m=canal_water
+pipe canal_inner_rim_in 25.8,25.1,0.48,56 @0,0.22,0 m=stone_dark
+pipe canal_inner_rim_out 29.3,28.6,0.48,56 @0,0.22,0 m=stone_dark
+
+# --- Middle Circular Waterway (Deep Dark Reflective Water + Dressed Stone Embankment) ---
+pipe canal_mid_water 58.8,55.5,0.22,64 @0,0.14,0 m=canal_water
+pipe canal_mid_rim_in 55.7,55.0,0.48,64 @0,0.22,0 m=stone_dark
+pipe canal_mid_rim_out 59.3,58.6,0.48,64 @0,0.22,0 m=stone_dark
+
+# --- 4 Crimson-Railed Arched Bridges over Inner Canal ---
+bridge br_in_w @-27.2,0.22,0 span=5.8 w=5.6 arch=1.10 rails=1 posts=5 style=arched m_deck=stone_light m_rail=vermilion
+bridge br_in_e @27.2,0.22,0 span=5.8 w=5.6 arch=1.10 rails=1 posts=5 style=arched m_deck=stone_light m_rail=vermilion
+bridge br_in_n @0,0.22,-27.2 span=5.8 w=5.6 arch=1.10 rails=1 posts=5 style=arched r=0,90,0 m_deck=stone_light m_rail=vermilion
+bridge br_in_s @0,0.22,27.2 span=5.8 w=5.6 arch=1.10 rails=1 posts=5 style=arched r=0,90,0 m_deck=stone_light m_rail=vermilion
+
+# --- 8 Arched Bridges over Middle Ring Canal ---
+repeat 8 mb {
+  let ang = $mb * 45
+  let bx = cos(rad($ang)) * 57.15
+  let bz = sin(rad($ang)) * 57.15
+  bridge br_mid_$mb @$bx,0.22,$bz span=5.8 w=4.6 arch=1.10 rails=1 posts=5 style=arched r=0,-$ang,0 m_deck=stone_light m_rail=vermilion
+}

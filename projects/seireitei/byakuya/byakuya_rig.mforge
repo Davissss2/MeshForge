@@ -1,0 +1,166 @@
+# ============================================================================
+# KUCHIKI BYAKUYA — Aristocratic Anime Shinigami Captain Rig V3 (Zero Clipping!)
+# ============================================================================
+# V3 Upgrades:
+#   - Wide flared pleated black Hakama skirts + hanging flared white Captain Haori sleeves
+#   - Clean vertical pleated Haori back drape (ZERO horizontal cardboard flag!)
+#   - Side haori panels flared outside hips (ZERO leg clipping!)
+#   - Sculpted silver-white Ginpakukazahana scarf cascading cleanly down collar/chest/back
+#   - Jet-black raven parted anime hair + bold vertical white porcelain Kenseikan hairpieces
+#   - Tapered wrists/hands gripping lofted curved katana cleanly!
+
+param sword_style = sealed
+
+# --- 1. ROBLOX R15 HUMANOID RIG + SUBTLE CONTROLLED CLOTH CHAINS ---
+rig byakuya r15
+bone_chain byakuya haori_b UpperTorso 2 0.0,-0.32,-0.02 start=@0.0,1.20,-0.14 spring=1
+bone_chain byakuya hair_bk Head 2 0.0,-0.18,-0.03 start=@0.0,1.56,-0.13 spring=1
+
+# --- 2. SLIM ARISTOCRATIC SHIHAKUSHO TORSO, WHITE OBI & OPEN CAPTAIN HAORI ---
+rbox bya_torso_u 0.35,0.38,0.19,0.036,2 @0,1.26,0 m=bya_shihakusho
+rbox bya_torso_l 0.33,0.20,0.18,0.030,2 @0,1.00,0 m=bya_shihakusho
+rbox bya_collar_l 0.042,0.23,0.030,0.008,1 @-0.055,1.35,0.092 r=0,0,-24 m=bya_haori
+rbox bya_collar_r 0.042,0.23,0.030,0.008,1 @0.055,1.35,0.092 r=0,0,24 m=bya_haori
+rbox bya_neck_v 0.088,0.11,0.030,0.010,1 @0,1.42,0.080 m=bya_skin
+
+# Crisp White Obi Waist Sash + Front Folded Knot
+rbox bya_obi_main 0.37,0.13,0.215,0.024,2 @0,1.01,0 m=bya_obi
+rbox bya_obi_knot 0.11,0.09,0.056,0.018,2 @0.02,1.01,0.112 m=bya_obi
+rbox bya_obi_cord 0.385,0.022,0.228,0.006,1 @0,1.01,0 m=bya_haori_in
+
+# Crisp White Open Captain Haori (broad noble shoulders, open front lapels, dark slate lining!)
+rbox bya_haori_fl 0.122,0.44,0.214,0.024,2 @-0.142,1.24,0.004 m=bya_haori
+rbox bya_haori_fr 0.122,0.44,0.214,0.024,2 @0.142,1.24,0.004 m=bya_haori
+rbox bya_haori_bk_u 0.39,0.44,0.056,0.020,2 @0,1.24,-0.094 m=bya_haori
+rbox bya_haori_trim_l 0.020,0.44,0.026,0.005,1 @-0.080,1.24,0.106 m=bya_haori_in
+rbox bya_haori_trim_r 0.020,0.44,0.026,0.005,1 @0.080,1.24,0.106 m=bya_haori_in
+
+# Bold Readable Squad 6 Diamond Emblem on Captain Haori Upper Back
+rbox bya_sq6_dia 0.17,0.17,0.012,0.004,1 @0,1.25,-0.124 r=0,0,45 m=bya_shihakusho
+rbox bya_sq6_in 0.12,0.12,0.014,0.003,1 @0,1.25,-0.126 r=0,0,45 m=bya_haori
+rbox bya_sq6_bar1 0.086,0.016,0.016,0.002,1 @0,1.268,-0.128 m=bya_shihakusho
+rbox bya_sq6_bar2 0.022,0.044,0.016,0.002,1 @0,1.244,-0.128 m=bya_shihakusho
+rbox bya_sq6_bar3 0.024,0.036,0.016,0.002,1 @-0.028,1.224,-0.128 r=0,0,-24 m=bya_shihakusho
+rbox bya_sq6_bar4 0.024,0.036,0.016,0.002,1 @0.028,1.224,-0.128 r=0,0,24 m=bya_shihakusho
+
+# Flared Lower Captain Haori Coat-Tails strictly behind leg plane (ZERO leg/hakama clipping!)
+plate bya_haori_side_l w=0.18 h=0.62 thick=0.015 curve_x=20 curve_y=8 wt=0.84 wb=1.18 @-0.25,0.68,-0.12 r=8,-112,0 m=bya_haori
+plate bya_haori_side_r w=0.18 h=0.62 thick=0.015 curve_x=20 curve_y=8 wt=0.84 wb=1.18 @0.25,0.68,-0.12 r=8,112,0 m=bya_haori
+drape bya_haori_tail_b wt=0.38 wb=0.56 h=0.68 thick=0.018 wrap=22 billow=8 pleats=5 fold=0.014 @0,0.68,-0.18 r=4,180,0 m=bya_haori
+
+attach bya_torso_u byakuya:UpperTorso keep
+attach bya_collar_* byakuya:UpperTorso keep
+attach bya_neck_v byakuya:UpperTorso keep
+attach bya_haori_f* byakuya:UpperTorso keep
+attach bya_haori_bk_u byakuya:UpperTorso keep
+attach bya_haori_trim_* byakuya:UpperTorso keep
+attach bya_sq6_* byakuya:UpperTorso keep
+attach bya_torso_l byakuya:LowerTorso keep
+attach bya_obi_* byakuya:LowerTorso keep
+attach bya_haori_side_* byakuya:LowerTorso keep
+bind bya_haori_tail_b byakuya bones=haori_b_*
+
+# --- 3. SCULPTED SILVER-WHITE SCARF (Ginpakukazahana — Hugs Collar & Drapes Downward!) ---
+torus bya_scarf_ring1 R=0.142 r=0.046 seg=28 tube=12 @0,1.445,0.006 r=10,0,0 s=1.12,0.80,1.04 m=bya_scarf
+torus bya_scarf_ring2 R=0.164 r=0.042 seg=28 tube=12 @0,1.392,0.014 r=16,0,-4 s=1.15,0.76,1.00 m=bya_scarf
+sweep bya_scarf_front "0.09,1.39,0.120|0.12,1.26,0.148|0.11,1.08,0.142|0.12,0.92,0.126" profile=ribbon w=0.13 h=0.014 up=0,0,1 m=bya_scarf
+sweep bya_scarf_back "-0.08,1.40,-0.110|-0.11,1.22,-0.150|-0.13,1.00,-0.185|-0.15,0.78,-0.205" profile=ribbon w=0.15 h=0.014 up=0,0,-1 m=bya_scarf
+attach bya_scarf_* byakuya:UpperTorso keep
+
+# --- 4. WIDE FLARED KIMONO HAORI SLEEVES, SLIM WRISTS & WIDE PLEATED HAKAMA ---
+# Wide hanging Shinigami Captain Haori sleeves + tapered dark forearm tekkou + slim sculpted hands!
+limb bya_r_uarm byakuya:RightUpperArm 0.21,0.26 shape=rcyl len=1.08 bevel=0.028 m=bya_haori
+limb bya_r_larm byakuya:RightLowerArm 0.110,0.115 shape=rcyl len=1.04 bevel=0.018 m=bya_gloves
+limb bya_r_hand byakuya:RightHand 0.082,0.072 shape=rbox len=0.92 bevel=0.016 m=bya_skin
+
+limb bya_l_uarm byakuya:LeftUpperArm 0.21,0.26 shape=rcyl len=1.08 bevel=0.028 m=bya_haori
+limb bya_l_larm byakuya:LeftLowerArm 0.110,0.115 shape=rcyl len=1.04 bevel=0.018 m=bya_gloves
+limb bya_l_hand byakuya:LeftHand 0.082,0.072 shape=rbox len=0.92 bevel=0.016 m=bya_skin
+
+# Wide Flared Pleated Black Hakama Trousers (authentic wide kimono trouser silhouette!) + white Tabi!
+limb bya_r_uleg byakuya:RightUpperLeg 0.26,0.28 shape=rcyl len=1.08 bevel=0.032 m=bya_shihakusho
+limb bya_r_lleg byakuya:RightLowerLeg 0.24,0.27 shape=rcyl len=1.06 bevel=0.030 m=bya_shihakusho
+limb bya_r_foot byakuya:RightFoot 0.112,0.165 shape=rbox len=0.90 bevel=0.020 m=bya_tabi
+
+limb bya_l_uleg byakuya:LeftUpperLeg 0.26,0.28 shape=rcyl len=1.08 bevel=0.032 m=bya_shihakusho
+limb bya_l_lleg byakuya:LeftLowerLeg 0.24,0.27 shape=rcyl len=1.06 bevel=0.030 m=bya_shihakusho
+limb bya_l_foot byakuya:LeftFoot 0.112,0.165 shape=rbox len=0.90 bevel=0.020 m=bya_tabi
+
+# --- 5. SCULPTED ARISTOCRATIC ANIME HEAD, JET-BLACK HAIR & VERTICAL KENSEIKAN ---
+rcyl bya_neck 0.042,0.046,0.11,0.010,12 @0,1.49,0 m=bya_skin
+anime_head bya_head r=0.110 h=0.142 jaw=0.58 @0,1.622,0 m=bya_skin
+rbox bya_eye_lw 0.048,0.020,0.010,0.004,1 @0.045,1.622,0.100 m=bya_eye_white
+rbox bya_eye_li 0.024,0.019,0.010,0.004,1 @0.045,1.622,0.105 m=bya_eye_iris
+rbox bya_lash_l 0.052,0.007,0.010,0.002,1 @0.045,1.634,0.106 r=0,0,6 m=bya_hair
+rbox bya_eye_rw 0.048,0.020,0.010,0.004,1 @-0.045,1.622,0.100 m=bya_eye_white
+rbox bya_eye_ri 0.024,0.019,0.010,0.004,1 @-0.045,1.622,0.105 m=bya_eye_iris
+rbox bya_lash_r 0.052,0.007,0.010,0.002,1 @-0.045,1.634,0.106 r=0,0,-6 m=bya_hair
+rbox bya_brow_l 0.056,0.009,0.009,0.002,1 @0.047,1.648,0.106 r=0,0,8 m=bya_hair
+rbox bya_brow_r 0.056,0.009,0.009,0.002,1 @-0.047,1.648,0.106 r=0,0,-8 m=bya_hair
+rbox bya_mouth 0.036,0.005,0.008,0.002,1 @0,1.552,0.100 m=bya_hair
+
+# Sleek Parted Jet-Black Shoulder-Length Anime Hair (zero helmet-blob!)
+mat bya_hair_jet #090b12 r=0.45 m=0.06 sheen=0.28 shade=toon edge=#2a314a:0.32 cavity=#030408:0.70
+sphere bya_hair_cap 0.122 @0,1.676,-0.016 s=1.00,0.86,1.04 m=bya_hair_jet
+hair_lock bya_hair_f1 "0.0,1.74,0.08;-0.01,1.68,0.122;-0.02,1.60,0.125" w=0.040 t=0.020 sec=blade tip=0.007 segs=10 m=bya_hair_jet
+hair_lock bya_hair_f2 "0.04,1.74,0.08;0.08,1.68,0.112;0.10,1.58,0.102" w=0.054 t=0.024 sec=blade tip=0.009 segs=10 m=bya_hair_jet
+hair_lock bya_hair_f3 "-0.04,1.74,0.08;-0.08,1.68,0.112;-0.10,1.58,0.102" w=0.054 t=0.024 sec=blade tip=0.009 segs=10 m=bya_hair_jet
+hair_lock bya_hair_sl "0.10,1.70,0.01;0.13,1.57,0.01;0.14,1.42,-0.01" w=0.072 t=0.028 sec=blade tip=0.012 segs=10 m=bya_hair_jet
+hair_lock bya_hair_sr "-0.10,1.70,0.01;-0.13,1.57,0.01;-0.14,1.42,-0.01" w=0.072 t=0.028 sec=blade tip=0.012 segs=10 m=bya_hair_jet
+hair_lock bya_hair_b1 "0.0,1.71,-0.08;0.0,1.55,-0.13;0.0,1.34,-0.16" w=0.135 t=0.038 sec=blade tip=0.020 segs=12 m=bya_hair_jet
+hair_lock bya_hair_b2 "0.07,1.69,-0.07;0.10,1.54,-0.12;0.11,1.35,-0.14" w=0.100 t=0.032 sec=blade tip=0.016 segs=10 m=bya_hair_jet
+hair_lock bya_hair_b3 "-0.07,1.69,-0.07;-0.10,1.54,-0.12;-0.11,1.35,-0.14" w=0.100 t=0.032 sec=blade tip=0.016 segs=10 m=bya_hair_jet
+
+# Sleek Upright Ornate White Porcelain Kenseikan Hairpieces with Crisp Gold Bands!
+rcyl bya_kens_top 0.024,0.026,0.115,0.003,14 @-0.062,1.785,0.012 r=6,0,14 m=bya_kenseikan
+torus bya_kens_top_r1 R=0.026 r=0.004 seg=18 tube=6 @-0.056,1.755,0.008 r=6,0,14 m=sb_gold
+torus bya_kens_top_r2 R=0.026 r=0.004 seg=18 tube=6 @-0.068,1.815,0.016 r=6,0,14 m=sb_gold
+
+rcyl bya_kens_side 0.020,0.022,0.088,0.003,14 @-0.122,1.635,0.038 r=0,0,8 m=bya_kenseikan
+torus bya_kens_side_r1 R=0.022 r=0.0035 seg=18 tube=6 @-0.120,1.615,0.038 r=0,0,8 m=sb_gold
+torus bya_kens_side_r2 R=0.022 r=0.0035 seg=18 tube=6 @-0.124,1.655,0.038 r=0,0,8 m=sb_gold
+
+attach bya_neck byakuya:Head keep
+attach bya_head byakuya:Head keep
+attach bya_eye_* byakuya:Head keep
+attach bya_lash_* byakuya:Head keep
+attach bya_brow_* byakuya:Head keep
+attach bya_mouth byakuya:Head keep
+attach bya_hair_cap byakuya:Head keep
+attach bya_hair_f* byakuya:Head keep
+attach bya_hair_s* byakuya:Head keep
+attach bya_kens_* byakuya:Head keep
+bind bya_hair_b* byakuya bones=hair_bk_*
+
+# --- 6. PARAMETRIC RIGHT-HAND ZANPAKUTO (Exact Lofted Curved Katana Blade!) ---
+if $sword_style != none {
+  pivot bya_sw_root @-0.54,0.89,0.04 r=84,0,0
+  rcyl bya_sw_grip 0.016,0.017,0.32,0.003,10 @0,-0.02,0 s=0.78,1.0,1.20 m=sb_ito parent=bya_sw_root
+  box bya_sw_kash 0.030,0.022,0.042 @0,-0.185,0 m=sb_bronze parent=bya_sw_root
+  box bya_sw_fuchi 0.030,0.018,0.042 @0,0.145,0 m=sb_bronze parent=bya_sw_root
+  box bya_sw_t1 0.088,0.010,0.010 @0,0.165,0.052 m=sb_bronze parent=bya_sw_root
+  box bya_sw_t2 0.088,0.010,0.010 @0,0.165,-0.052 m=sb_bronze parent=bya_sw_root
+  box bya_sw_t3 0.010,0.010,0.114 @0.040,0.165,0 m=sb_bronze parent=bya_sw_root
+  box bya_sw_t4 0.010,0.010,0.114 @-0.040,0.165,0 m=sb_bronze parent=bya_sw_root
+  box bya_sw_tx 0.080,0.008,0.008 @0,0.165,0 m=sb_gold parent=bya_sw_root
+  box bya_sw_tz 0.008,0.008,0.106 @0,0.165,0 m=sb_gold parent=bya_sw_root
+  box bya_sw_hab 0.022,0.036,0.046 @0,0.188,0 m=sb_gold parent=bya_sw_root
+
+  if $sword_style == sealed {
+    loft bya_sw_blade "0.20:-0.007,-0.020;0.007,-0.020;0.010,0.002;0.000,0.026;-0.010,0.002|0.62:-0.007,-0.015;0.007,-0.015;0.009,0.006;0.000,0.030;-0.009,0.006|1.05:-0.006,-0.002;0.006,-0.002;0.008,0.018;0.000,0.040;-0.008,0.018|1.38:-0.004,0.020;0.004,0.020;0.005,0.035;0.000,0.054;-0.005,0.035|1.52:-0.001,0.042;0.001,0.042;0.001,0.046;0.000,0.062;-0.001,0.046" 5 sharp_corners=1 @0,0,0 r=-90,0,0 m=sb_steel_raw mod=wnormals:22 parent=bya_sw_root
+  } else {
+    if $sword_style == shikai_hilt {
+      # Dissolving Shikai blade stub actively shattering into gleaming pink sakura petals!
+      loft bya_sw_stub "0.20:-0.007,-0.020;0.007,-0.020;0.010,0.002;0.000,0.026;-0.010,0.002|0.36:-0.006,-0.016;0.006,-0.016;0.008,0.004;0.000,0.024;-0.008,0.004|0.48:-0.002,-0.008;0.002,-0.008;0.003,0.002;0.000,0.012;-0.003,0.002" 3 sharp_corners=1 @0,0,0 r=-90,0,0 m=sb_bankai_blade mod=wnormals:22 parent=bya_sw_root
+    } else {
+      if $sword_style == senkei {
+        loft bya_sw_blade "0.20:-0.009,-0.024;0.009,-0.024;0.012,0.002;0.000,0.032;-0.012,0.002|0.65:-0.008,-0.018;0.008,-0.018;0.011,0.008;0.000,0.036;-0.011,0.008|1.12:-0.007,-0.002;0.007,-0.002;0.009,0.022;0.000,0.048;-0.009,0.022|1.48:-0.005,0.022;0.005,0.022;0.006,0.040;0.000,0.064;-0.006,0.040|1.64:-0.001,0.048;0.001,0.048;0.001,0.054;0.000,0.074;-0.001,0.054" 5 sharp_corners=1 @0,0,0 r=-90,0,0 m=sb_senkei_blade mod=wnormals:22 parent=bya_sw_root
+      } else {
+        if $sword_style == hakuteiken {
+          loft bya_sw_blade "0.20:-0.011,-0.030;0.011,-0.030;0.015,0.004;0.000,0.040;-0.015,0.004|0.72:-0.010,-0.022;0.010,-0.022;0.014,0.010;0.000,0.045;-0.014,0.010|1.28:-0.009,-0.002;0.009,-0.002;0.012,0.026;0.000,0.058;-0.012,0.026|1.70:-0.006,0.026;0.006,0.026;0.008,0.048;0.000,0.076;-0.008,0.048|1.90:-0.001,0.058;0.001,0.058;0.001,0.064;0.000,0.088;-0.001,0.064" 5 sharp_corners=1 @0,0,0 r=-90,0,0 m=sb_hakutei_blade mod=wnormals:22 parent=bya_sw_root
+        }
+      }
+    }
+  }
+  attach bya_sw_root byakuya:RightHand keep
+}

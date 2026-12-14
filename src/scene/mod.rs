@@ -3,6 +3,7 @@ mod cmds_ai;
 mod cmds_ai_anim;
 mod cmds_anim;
 mod cmds_anim_ops;
+mod cmds_audit_pro;
 mod cmds_building;
 mod cmds_check;
 mod cmds_craft;
@@ -11,6 +12,7 @@ mod cmds_forge;
 mod cmds_fx;
 mod cmds_fx_anime;
 mod cmds_geo;
+mod cmds_instancing;
 mod cmds_kit;
 mod cmds_physics;
 mod cmds_query;
@@ -531,6 +533,7 @@ impl SceneEngine {
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
             | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
             | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve"
+            | "blade" | "katana_blade" | "sword_blade" | "wing_kit" | "wings" | "garment" | "haori" | "kimono" | "sleeve" | "hakama" | "hand_l" | "hand_r" | "hand"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
@@ -666,6 +669,7 @@ impl SceneEngine {
                             "zenith" | "top" | "high" | "sky" => self.state.env_def.zenith = opt_hex(vl),
                             "horizon" | "mid" | "hor" => self.state.env_def.horizon = opt_hex(vl),
                             "ground" | "low" | "bot" => self.state.env_def.ground = opt_hex(vl),
+                            "bounce" | "ground_bounce" | "amb_bounce" => self.state.env_def.bounce = opt_hex(vl),
                             "sun" | "sun_dir" => self.state.env_def.sun_dir = Some(eval::parse_vec3(vl)),
                             "sun_c" | "sun_color" => self.state.env_def.sun_color = opt_hex(vl),
                             "sun_i" | "sun_int" | "sun_intensity" | "flare" => {
@@ -772,6 +776,7 @@ impl SceneEngine {
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
             | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
             | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve"
+            | "blade" | "katana_blade" | "sword_blade" | "wing_kit" | "wings" | "garment" | "haori" | "kimono" | "sleeve" | "hakama" | "hand_l" | "hand_r" | "hand"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
@@ -826,6 +831,7 @@ impl SceneEngine {
             "del" | "rm" | "delete" => {
                 let pat = tokens.get(1).ok_or("missing object id")?;
                 self.state.objects.retain(|o| !cmds_ai::matches_wildcard(&o.id, pat));
+                self.state.instance_arrays.retain(|k, _| !cmds_ai::matches_wildcard(k, pat));
                 Ok(())
             }
             "hide" => {
@@ -943,6 +949,7 @@ impl SceneEngine {
             "ik" => self.cmd_ik(&tokens[1..]),
             "ik_track" | "ik_chain" => self.cmd_ik_track(&tokens[1..]),
             "foot_lock" | "footlock" => self.cmd_foot_lock(&tokens[1..]),
+            "foot_plant" | "footplant" => self.cmd_foot_plant(&tokens[1..]),
             "pin_foot" | "foot_pin" => self.cmd_pin_foot(&tokens[1..]),
             "spring_bone" | "jiggle" => self.cmd_spring_bone(&tokens[1..]),
             "look_at" | "aim" => self.cmd_look_at(&tokens[1..]),
@@ -985,7 +992,10 @@ impl SceneEngine {
             "attach_surface" | "surface_attach" => self.cmd_attach_surface(&tokens[1..]),
             "mirror_obj" | "mclone" => self.cmd_mirror_obj(&tokens[1..]),
             "mirror_group" | "mgroup" => self.cmd_mirror_group(&tokens[1..]),
-            "along" | "curve_array" => self.cmd_along(&tokens[1..]),
+            "along" | "curve_array" => self.cmd_curve_array(&tokens[1..]),
+            "shell_array" => self.cmd_shell_array(&tokens[1..]),
+            "aim_at" => self.cmd_aim_at(&tokens[1..]),
+            "wrap_handle" | "tsuka_wrap" => self.cmd_wrap_handle(&tokens[1..]),
             "ring_array" | "ring_clone" => self.cmd_ring_array(&tokens[1..]),
             "palette" | "pal" => self.cmd_palette(&tokens[1..]),
             "mat_preset" | "mp" => self.cmd_mat_preset(&tokens[1..]),

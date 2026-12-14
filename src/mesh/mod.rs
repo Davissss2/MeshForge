@@ -7,6 +7,7 @@ pub mod botanical;
 pub mod botanical_extra;
 pub mod bvh_bake;
 pub mod cad_prims;
+pub mod character_kit;
 pub mod cloth_pbd;
 pub mod csg_f64;
 pub mod curved_prims;
@@ -39,6 +40,7 @@ pub mod vhacd;
 mod voxel_forge;
 mod voxel_hero;
 mod voxel_io;
+pub mod weapon_kit;
 
 #[allow(unused_imports)]
 pub use bevel::{bevel_mesh_edges_selected, csg_boolean_remesh};
@@ -121,6 +123,7 @@ pub use botanical_extra::{
     build_vines_mesh,
 };
 pub use vfx_geo::{create_primitive, displace_vfx_mesh_at_time, make_vfx_ribbon};
+pub(crate) use primitives::parse_points_3d_raw;
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};

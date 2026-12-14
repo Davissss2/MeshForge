@@ -1,0 +1,131 @@
+# ============================================================================
+# ATTACK 04 — BANKAI: GOKEI — SENBONZAKURA KAGEYOSHI (Pivot Scene V3 AAA)
+# ============================================================================
+# Dense 360-degree hollow spherical vortex woven from 300 glowing pink 3D
+# sakura petal blades collapsing inward (ZERO atom rings, ZERO whiteout ball!)
+
+clear
+param sword_style = none
+
+include "byakuya_common.mforge"
+
+# --- Deep Violet-Indigo Moonlit Seireitei Courtyard ---
+env night zenith=#070818 horizon=#34102c ground=#080710 stars=0.55 nebula=0.34 neb_c1=#681246 neb_c2=#12143e clouds=0.30 tonemap=agx
+fog #120918 near=16 far=48
+
+light key_front dir @3.8,6.0,5.2 -> 0.5,1.4,0 c=#ffedf4 i=1.95
+light rim_back dir @-4.5,4.2,-5.0 -> 0.5,1.5,0 c=#ff4da6 i=2.25
+light gokei_core point @1.45,1.95,0.0 c=#ff52a8 i=2.85
+light bya_fill point @-1.8,1.75,2.4 c=#8eb0f0 i=1.00
+
+post streaks=0.30 star=0.16 thresh=1.36 chroma=0.03 vignette=0.24 sat=1.12 contrast=1.08
+
+# --- Seamless Dark Seireitei Courtyard + Background Wall Silhouette ---
+rcyl arena_ground r=36.0 h=0.40 seg=48 @0,-0.20,0 m=arena_dark_stone
+rbox bg_w_base 32.0,0.95,0.80,0.04,1 @0,0.475,-9.8 m=arena_dark_stone
+rbox bg_w_body 32.0,3.8,0.55,0.04,1 @0,2.75,-9.8 m=arena_shikkui
+repeat 11 wp {
+  let px = -12.0 + $wp * 2.4
+  rbox bg_w_p_$wp 0.24,4.0,0.66,0.02,1 @$px,2.75,-9.8 m=arena_timber
+}
+rbox bg_w_beam 32.4,0.28,0.70,0.02,1 @0,4.65,-9.8 m=arena_timber
+roof bg_w_roof @0,4.72,-9.8 style=irimoya span=33.0 depth=2.0 h=1.55 curve=0.34 eaves=0.55 tiles=28 ridge=0.16 m=arena_kawara
+# Widely spaced Stone Lanterns strictly clear of Gokei sphere!
+rbox ln_l_b 0.50,0.18,0.50,0.02,1 @-6.2,0.09,-7.2 m=arena_dark_stone
+rcyl ln_l_p 0.13,0.18,1.15,0.02,10 @-6.2,0.74,-7.2 m=arena_dark_stone
+rbox ln_l_g 0.28,0.30,0.28,0.03,1 @-6.2,1.44,-7.2 m=arena_lantern
+roof ln_l_r @-6.2,1.58,-7.2 style=pagoda span=0.62 depth=0.62 h=0.34 curve=0.36 eaves=0.12 tiles=8 ridge=0.06 m=arena_dark_stone
+rbox ln_r_b 0.50,0.18,0.50,0.02,1 @6.8,0.09,-7.2 m=arena_dark_stone
+rcyl ln_r_p 0.13,0.18,1.15,0.02,10 @6.8,0.74,-7.2 m=arena_dark_stone
+rbox ln_r_g 0.28,0.30,0.28,0.03,1 @6.8,1.44,-7.2 m=arena_lantern
+roof ln_r_r @6.8,1.58,-7.2 style=pagoda span=0.62 depth=0.62 h=0.34 curve=0.36 eaves=0.12 tiles=8 ridge=0.06 m=arena_dark_stone
+
+# --- Modular Aristocratic Kuchiki Byakuya Rig V3 ---
+include "byakuya_rig.mforge"
+
+# --- THE ICONIC GOKEI 360-DEGREE SPHERICAL SAKURA PETAL VORTEX (@1.45, 1.95, 0.0) ---
+pivot gokei_sphere @1.45,1.95,0.0
+
+# 300 DENSE 3D NOTCHED SAKURA PETALS WOVEN TIGHTLY ACROSS THE ENTIRE 360-DEGREE SPHERE!
+# Outer Layer (150 vibrant pink petals wrapping the full 360 shell R=1.88..2.22)
+repeat 150 p {
+  let u = ($p + 0.5) / 150.0
+  let lat = -84 + $u * 168
+  let theta = $p * 137.5
+  let r = 1.88 + ($p % 4) * 0.10
+  let px = cos(rad($lat)) * cos(rad($theta)) * $r
+  let py = sin(rad($lat)) * $r
+  let pz = cos(rad($lat)) * sin(rad($theta)) * $r
+  let rx = ($p * 53) % 180 - 90
+  let ry = ($p * 79) % 360
+  let rz = ($p * 41) % 180 - 90
+  let sc = 1.65 + ($p % 4) * 0.45
+  sakura_petal gk_pa_$p $px $py $pz $rx $ry $rz $sc sb_petal_real
+  parent gk_pa_$p gokei_sphere keep
+}
+# Inner Layer (150 gleaming glowing metallic-rose razor petals swirling inward R=1.18..1.72!)
+repeat 150 q {
+  let u = ($q + 0.5) / 150.0
+  let lat = -80 + $u * 160
+  let theta = $q * 137.5 + 68.7
+  let r = 1.18 + ($q % 5) * 0.13
+  let px = cos(rad($lat)) * cos(rad($theta)) * $r
+  let py = sin(rad($lat)) * $r
+  let pz = cos(rad($lat)) * sin(rad($theta)) * $r
+  let rx = ($q * 47) % 180 - 90
+  let ry = ($q * 61) % 360
+  let rz = ($q * 37) % 180 - 90
+  let sc = 1.50 + ($q % 3) * 0.40
+  sakura_petal gk_pb_$q $px $py $pz $rx $ry $rz $sc sb_petal_glow
+  parent gk_pb_$q gokei_sphere keep
+}
+
+# Soft Subtle Swirling Wind-Shear Ribbons nestled inside the petal shell (NO neon atom-orbital rings!)
+mat gk_swirl_soft #ff7ac2 blend=add shade=unlit ramp=#ffb8df,#d92b82,#4a0526 ramp_mode=center_v fade_u=0.35,0.15 fade_v=0.34,0.34 streaks=12,0.55 erode=0.45,5.0 alpha_cut=0.22,0.05 scroll=-2.2,0 ei=0.95 bloom=0.26 o=0.38
+ribbon_curve gk_eq1 "-1.85,-0.15,0.0;-1.32,0.12,1.35;0.0,0.22,1.88;1.32,0.12,1.35;1.85,-0.15,0.0;1.32,-0.25,-1.35;0.0,-0.18,-1.88;-1.32,-0.25,-1.35;-1.85,-0.15,0.0" w=0.52 segs=56 up=0,1,0 crescent=0 m=gk_swirl_soft parent=gokei_sphere
+ribbon_curve gk_diag1 "-1.35,-1.28,0.0;-0.98,-0.50,1.45;0.0,0.50,1.78;0.98,1.35,0.88;1.35,1.28,0.0;0.98,0.50,-1.45;0.0,-0.50,-1.78;-0.98,-1.35,-0.88;-1.35,-1.28,0.0" w=0.48 segs=56 up=0,0,1 crescent=0 m=gk_swirl_soft parent=gokei_sphere
+
+# Deep Magenta-Rose Implosion Core (warm magenta center, ZERO flat white ping-pong ball!)
+mat gk_core_mat #ff7ac2 shade=unlit blend=add ramp=#ffd4ea,#e62e88,#4a0526 ramp_mode=fresnel ei=1.45 bloom=0.38 o=0.52
+vfx_sphere gk_core 0.45,24,16 @1.45,1.95,0.0 m=gk_core_mat
+
+vfx_ring gk_ground_ring 0.65,2.65,48 @1.45,0.028,0.0 m=sb_ripple_ring
+
+emitter gk_vortex vortex @1.45,1.95,0.0 t0=0.0 t1=1.5 count=160 shape=sphere rad=2.15 life=1.0 speed=2.6 pull=3.4 spread=180 grav=0.0 size=0.052,0.014 c1=#ffd6ec c2=#f54c9e c3=#8c0e4e i=2.0 vortex=4.2 stretch=2.2 orient=vel
+emitter gk_burst sparks @1.45,1.95,0.0 t0=0.80 t1=1.45 oneshot=1 count=88 speed=6.0 radial=2.8 spread=180 grav=-2.0 floor_y=0.04 size=0.046,0.010 c1=#ffffff c2=#ff7ac2 c3=#b81068 i=2.2 stretch=2.4 orient=vel
+
+# --- 1.5s GOKEI IMPLOSION CHOREOGRAPHY (Hero Peak at t=0.88s, Three-Quarter Commanding Stance!) ---
+clip main dur=1.5
+timeline t=0.88 dur=1.5 fps=30 clip=main
+
+kf byakuya 0.00 ease=smooth HumanoidRootPart=p:-1.65,0,1.65|r:0,32,0 UpperTorso=r:2,10,0 Head=r:-2,-12,0 RightUpperArm=r:-52,-12,-20 RightLowerArm=r:-26,0,0 LeftUpperArm=r:6,8,12 LeftLowerArm=r:-18,0,0 RightUpperLeg=r:-12,4,-4 RightLowerLeg=r:18,0,0 LeftUpperLeg=r:8,-4,4 LeftLowerLeg=r:14,0,0 haori_b_1=r:6,0,0 haori_b_2=r:8,0,0
+
+kf byakuya 0.52 ease=smooth HumanoidRootPart=p:-1.65,-0.02,1.65|r:-2,36,0 UpperTorso=r:-2,12,0 Head=r:-4,-14,0 RightUpperArm=r:-82,-14,-22 RightLowerArm=r:-14,0,0 LeftUpperArm=r:10,10,16 LeftLowerArm=r:-22,0,0 RightUpperLeg=r:-14,6,-5 RightLowerLeg=r:22,0,0 LeftUpperLeg=r:10,-6,5 LeftLowerLeg=r:16,0,0 haori_b_1=r:8,2,0 haori_b_2=r:10,3,0
+
+# t=0.88 (HERO PEAK): Regal Three-Quarter Front Stance clenching right palm to implode Gokei!
+kf byakuya 0.88 ease=expo_out HumanoidRootPart=p:-1.68,-0.03,1.68|r:3,38,1 UpperTorso=r:4,14,1 Head=r:-3,-16,0 RightUpperArm=r:-68,14,-30 RightLowerArm=r:-28,0,0 RightHand=r:16,0,0 LeftUpperArm=r:12,12,18 LeftLowerArm=r:-24,0,0 RightUpperLeg=r:-16,7,-6 RightLowerLeg=r:24,0,0 LeftUpperLeg=r:12,-7,6 LeftLowerLeg=r:18,0,0 haori_b_1=r:10,3,2 haori_b_2=r:12,4,2
+
+kf byakuya 1.50 ease=smooth HumanoidRootPart=p:-1.66,0,1.66|r:0,34,0 UpperTorso=r:2,10,0 Head=r:-2,-12,0 RightUpperArm=r:-44,10,-22 RightLowerArm=r:-22,0,0 LeftUpperArm=r:8,8,14 LeftLowerArm=r:-18,0,0 RightUpperLeg=r:-12,4,-4 RightLowerLeg=r:18,0,0 LeftUpperLeg=r:8,-4,4 LeftLowerLeg=r:14,0,0 haori_b_1=r:6,2,1 haori_b_2=r:8,2,1
+
+key gokei_sphere s 0.00 0.25,0.25,0.25
+key gokei_sphere s 0.50 1.14,1.14,1.14 ease=smooth
+key gokei_sphere s 0.78 0.90,0.90,0.90 ease=smooth
+key gokei_sphere s 0.88 1.04,1.04,1.04 ease=expo_out
+key gokei_sphere s 1.50 1.26,1.26,1.26
+key gokei_sphere rot 0.00 0,0,0
+key gokei_sphere rot 0.88 18,185,14
+key gokei_sphere rot 1.50 32,310,24
+
+key gk_core s 0.00 0.05,0.05,0.05
+key gk_core s 0.74 0.35,0.35,0.35
+key gk_core s 0.88 1.25,1.25,1.25 ease=expo_out
+key gk_core s 1.50 0.55,0.55,0.55
+
+key gk_ground_ring s 0.00 0.2,1.0,0.2
+key gk_ground_ring s 0.88 1.30,1.0,1.30 ease=expo_out
+key gk_ground_ring s 1.50 1.90,1.0,1.90
+
+cam @0.10,1.88,6.95 -> 0.18,1.72,0.10 fov=46
+key cam pos 0.00 0.04,1.82,7.10
+key cam pos 0.88 0.10,1.88,6.95 ease=expo_out
+key cam pos 1.50 0.18,1.92,7.10

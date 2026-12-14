@@ -11,6 +11,7 @@ mod shadow;
 mod sheets;
 mod sky_cosmos;
 mod tex_filter;
+pub mod vfx_qa;
 mod water;
 
 #[allow(unused_imports)]

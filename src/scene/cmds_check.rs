@@ -95,6 +95,7 @@ impl SceneEngine {
         let mut any_subject = false;
         let mut clipped_objects: Vec<String> = Vec::new();
         let mut offscreen_objects: Vec<String> = Vec::new();
+        let mut object_details: Vec<Value> = Vec::new();
         let (mut clip_l, mut clip_r, mut clip_t, mut clip_b) = (false, false, false, false);
 
         for (obj, mesh, wm) in &built {
@@ -141,15 +142,44 @@ impl SceneEngine {
                 omax_y = omax_y.max(ny);
             }
             any_subject = true;
+            let tot_area = ((omax_x - omin_x).max(0.0) * (omax_y - omin_y).max(0.0)).max(0.0);
+            let vis_w = (omax_x.min(1.0) - omin_x.max(-1.0)).max(0.0);
+            let vis_h = (omax_y.min(1.0) - omin_y.max(-1.0)).max(0.0);
+            let vis_area = vis_w * vis_h;
+            let obj_fill = round2((vis_w * 0.5) * (vis_h * 0.5) * 100.0);
             if behind_near == 8 || omax_x < -1.0 || omin_x > 1.0 || omax_y < -1.0 || omin_y > 1.0 {
                 offscreen_objects.push(obj.id.clone());
+                object_details.push(json!({
+                    "id": obj.id,
+                    "cropped_pct": 100.0,
+                    "fill_pct": 0.0,
+                    "clipped_sides": ["offscreen"],
+                    "offscreen": true
+                }));
                 continue;
             }
+            let mut obj_sides: Vec<&str> = Vec::new();
             let mut obj_clipped = behind_near > 0;
-            if omin_x < -1.0 { clip_l = true; obj_clipped = true; }
-            if omax_x > 1.0 { clip_r = true; obj_clipped = true; }
-            if omax_y > 1.0 { clip_t = true; obj_clipped = true; }
-            if omin_y < -1.0 { clip_b = true; obj_clipped = true; }
+            if omin_x < -1.0 { clip_l = true; obj_clipped = true; obj_sides.push("left"); }
+            if omax_x > 1.0 { clip_r = true; obj_clipped = true; obj_sides.push("right"); }
+            if omax_y > 1.0 { clip_t = true; obj_clipped = true; obj_sides.push("top"); }
+            if omin_y < -1.0 { clip_b = true; obj_clipped = true; obj_sides.push("bottom"); }
+            let cropped_pct = if behind_near > 0 && tot_area <= 1e-6 {
+                round2((behind_near as f32 / 8.0) * 100.0)
+            } else if tot_area > 1e-6 {
+                let area_crop = ((1.0 - (vis_area / tot_area).clamp(0.0, 1.0)) * 100.0).clamp(0.0, 100.0);
+                let near_crop = (behind_near as f32 / 8.0) * 100.0;
+                round2(area_crop.max(near_crop))
+            } else {
+                0.0
+            };
+            object_details.push(json!({
+                "id": obj.id,
+                "cropped_pct": cropped_pct,
+                "fill_pct": obj_fill,
+                "clipped_sides": obj_sides,
+                "offscreen": false
+            }));
             if obj_clipped {
                 clipped_objects.push(obj.id.clone());
             }
@@ -206,6 +236,7 @@ impl SceneEngine {
             "border_clip_sides": border_clip_sides,
             "clipped_objects": clipped_objects.into_iter().take(12).collect::<Vec<_>>(),
             "offscreen_objects": offscreen_objects.into_iter().take(12).collect::<Vec<_>>(),
+            "objects": object_details,
             "ok": ok,
             "hints": hints
         })

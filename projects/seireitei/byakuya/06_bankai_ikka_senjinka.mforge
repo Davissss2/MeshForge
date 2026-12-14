@@ -1,0 +1,132 @@
+# ============================================================================
+# ATTACK 06 — BANKAI (TYBW): SENKEI — IKKA SENJINKA (Thousand Blade-Flower Petals V3 AAA)
+# ============================================================================
+# Pure space-separated macro args -> ALL 48 gleaming curved lofted katana blades
+# aim their sharp tips RADIALLY INWARD at the focal convergence target in 3
+# dramatic concentric flower halos, surrounded by 120 glowing pink sakura petals!
+
+clear
+param sword_style = none
+
+include "byakuya_common.mforge"
+
+# --- Dramatic Royal Crimson-Indigo TYBW Battlefield ---
+env void zenith=#060312 horizon=#2a0720 ground=#06030c stars=0.45 nebula=0.40 neb_c1=#700e46 neb_c2=#140736 void=1 tonemap=agx
+fog #100416 near=16 far=46
+
+light key_front dir @3.8,6.0,5.4 -> 0.4,1.6,0 c=#ffeaf4 i=1.95
+light rim_back dir @-4.5,4.2,-5.0 -> 0.8,1.8,0 c=#ff3c9e i=2.45
+light ikka_core point @1.25,2.05,-0.35 c=#ff5cae i=3.10
+light bya_fill point @-2.0,1.75,2.6 c=#90b2f5 i=1.05
+
+post streaks=0.34 star=0.18 thresh=1.34 chroma=0.03 vignette=0.26 sat=1.12 contrast=1.08
+
+# --- Seamless Dark Obsidian-Stone Ground ---
+rcyl arena_ground r=38.0 h=0.40 seg=48 @0,-0.20,0 m=arena_dark_stone
+
+# --- Modular Aristocratic Kuchiki Byakuya Rig V3 (Distinct Fierce Commanding Front-3/4 Stance!) ---
+include "byakuya_rig.mforge"
+
+# --- IKKA SENJINKA: 3 CONCENTRIC RADIAL HALOS OF 48 CONVERGING CURVED KATANA BLADES! ---
+# Mathematical radial aim: blade points +Y; at circle angle `$ang`, `rz = 90 + $ang` aims tip 100% INWARD at (0,0)!
+pivot ikka_ring_inner @1.15,2.10,-0.40
+pivot ikka_ring_mid @1.15,2.10,-0.40
+pivot ikka_ring_outer @1.15,2.10,-0.40
+
+# Inner Converging Halo (12 gleaming silver-white curved katanas aimed straight inward at focal point!)
+repeat 12 i {
+  let ang = $i * 30
+  let sx = cos(rad($ang)) * 2.45
+  let sy = sin(rad($ang)) * 2.45
+  let rz = 90 + $ang
+  summoned_katana ik1_$i $sx $sy 0.35 0 0 $rz 1.08 sb_hakutei_blade sb_senkei_hilt sb_gold
+  parent ik1_${i}_p ikka_ring_inner keep
+}
+
+# Middle Converging Halo (16 glowing pink-steel Senkei katanas aimed straight inward!)
+repeat 16 i {
+  let ang = $i * 22.5 + 11.25
+  let sx = cos(rad($ang)) * 3.45
+  let sy = sin(rad($ang)) * 3.45
+  let rz = 90 + $ang
+  summoned_katana ik2_$i $sx $sy -0.55 0 0 $rz 1.18 sb_senkei_blade sb_senkei_hilt sb_gold
+  parent ik2_${i}_p ikka_ring_mid keep
+}
+
+# Outer Converging Halo (20 towering rose-steel Bankai katanas forming the grand blade-flower!)
+repeat 20 i {
+  let ang = $i * 18
+  let sx = cos(rad($ang)) * 4.45
+  let sy = sin(rad($ang)) * 4.45
+  let rz = 90 + $ang
+  summoned_katana ik3_$i $sx $sy -1.45 0 0 $rz 1.24 sb_bankai_blade sb_senkei_hilt sb_gold
+  parent ik3_${i}_p ikka_ring_outer keep
+}
+
+# --- FOCAL SAKURA-CRIMSON CONVERGENCE CORE + 120 EXPLODING PINK SAKURA PETALS ---
+mat ik_core_m #ff7ac2 shade=unlit blend=add ramp=#ffe6f4,#f03492,#590630 ramp_mode=fresnel ei=1.65 bloom=0.45 o=0.62
+vfx_sphere ik_core 0.44,24,16 @1.15,2.10,-0.40 m=ik_core_m
+
+vfx_ring ik_shock_g 0.85,3.25,48 @1.15,0.028,-0.40 m=sb_ripple_ring
+
+# 120 Sculpted 3D Glowing Pink Sakura Petals bursting radially from the converging blade-flower!
+repeat 120 p {
+  let ang = $p * 137.5
+  let r = 0.72 + ($p % 8) * 0.44
+  let px = 1.15 + cos(rad($ang)) * $r
+  let py = 2.10 + sin(rad($ang)) * $r * 0.92
+  let pz = -0.40 + sin($p * 1.9) * 1.15
+  let rx = ($p * 47) % 180 - 90
+  let ry = ($p * 71) % 360
+  let rz = ($p * 37) % 180 - 90
+  let sc = 1.20 + ($p % 4) * 0.36
+  sakura_petal ik_pt_$p $px $py $pz $rx $ry $rz $sc sb_petal_metal
+}
+
+emitter ik_sparks burst @1.15,2.10,-0.40 t0=0.70 t1=1.40 oneshot=1 count=110 speed=7.0 radial=3.4 spread=180 grav=-2.0 floor_y=0.04 size=0.052,0.010 c1=#ffffff c2=#ff7ac2 c3=#9e1058 i=2.4 stretch=2.6 orient=vel
+emitter ik_motes vortex @1.15,2.10,-0.40 t0=0.0 t1=1.4 count=84 shape=sphere rad=3.2 life=1.1 speed=2.2 pull=3.2 spread=180 grav=0.0 size=0.040,0.010 c1=#ffd6ec c2=#ff7ac2 c3=#b8146a i=2.0 vortex=2.4 orient=orb
+
+# --- 1.4s IKKA SENJINKA CONVERGENCE TIMELINE (Hero Peak at t=0.82s, Unique Front-3/4 Stance!) ---
+clip main dur=1.4
+timeline t=0.82 dur=1.4 fps=30 clip=main
+
+# Byakuya standing heroically lower-left foreground (-2.05, 0, 2.25) facing forward-right with BOTH hands directing!
+kf byakuya 0.00 ease=smooth HumanoidRootPart=p:-2.05,0,2.25|r:0,24,0 UpperTorso=r:2,8,0 Head=r:-2,-12,0 RightUpperArm=r:-46,-10,-16 RightLowerArm=r:-32,0,0 LeftUpperArm=r:-34,12,14 LeftLowerArm=r:-38,0,0 RightUpperLeg=r:-12,4,-4 RightLowerLeg=r:18,0,0 LeftUpperLeg=r:10,-4,4 LeftLowerLeg=r:16,0,0 haori_b_1=r:6,0,0 haori_b_2=r:8,0,0
+
+kf byakuya 0.45 ease=smooth HumanoidRootPart=p:-2.05,-0.02,2.25|r:2,28,0 UpperTorso=r:3,10,0 Head=r:-3,-14,0 RightUpperArm=r:-76,-8,-22 RightLowerArm=r:-16,0,0 LeftUpperArm=r:-48,14,22 LeftLowerArm=r:-26,0,0 RightUpperLeg=r:-16,6,-5 RightLowerLeg=r:24,0,0 LeftUpperLeg=r:12,-6,6 LeftLowerLeg=r:20,0,0 haori_b_1=r:8,2,0 haori_b_2=r:10,3,0
+
+# t=0.82 (HERO PEAK): Dramatic Dual-Hand Commanding Gesture as all 48 curved blades slam radially inward!
+kf byakuya 0.82 ease=expo_out HumanoidRootPart=p:-2.02,-0.04,2.30|r:4,32,1 UpperTorso=r:5,12,1 Head=r:-3,-18,0 RightUpperArm=r:-86,10,-28 RightLowerArm=r:-10,0,0 LeftUpperArm=r:-62,18,30 LeftLowerArm=r:-18,0,0 RightUpperLeg=r:-18,7,-6 RightLowerLeg=r:28,0,0 LeftUpperLeg=r:14,-7,8 LeftLowerLeg=r:22,0,0 haori_b_1=r:10,3,2 haori_b_2=r:12,4,2
+
+kf byakuya 1.40 ease=smooth HumanoidRootPart=p:-2.04,-0.02,2.28|r:2,26,0 UpperTorso=r:3,10,0 Head=r:-2,-14,0 RightUpperArm=r:-62,6,-20 RightLowerArm=r:-18,0,0 LeftUpperArm=r:-40,12,20 LeftLowerArm=r:-26,0,0 RightUpperLeg=r:-14,6,-5 RightLowerLeg=r:20,0,0 LeftUpperLeg=r:10,-6,6 LeftLowerLeg=r:16,0,0 haori_b_1=r:6,2,1 haori_b_2=r:8,2,1
+
+key ikka_ring_inner s 0.00 1.28,1.28,1.28
+key ikka_ring_inner s 0.50 1.18,1.18,1.18
+key ikka_ring_inner s 0.82 0.80,0.80,0.80 ease=expo_out
+key ikka_ring_inner s 1.40 0.72,0.72,0.72
+key ikka_ring_inner rot 0.00 0,0,0
+key ikka_ring_inner rot 1.40 0,0,28
+
+key ikka_ring_mid s 0.00 1.24,1.24,1.24
+key ikka_ring_mid s 0.55 1.14,1.14,1.14
+key ikka_ring_mid s 0.82 0.88,0.88,0.88 ease=expo_out
+key ikka_ring_mid s 1.40 0.80,0.80,0.80
+key ikka_ring_mid rot 0.00 0,0,0
+key ikka_ring_mid rot 1.40 0,0,-22
+
+key ikka_ring_outer s 0.00 1.20,1.20,1.20
+key ikka_ring_outer s 0.58 1.10,1.10,1.10
+key ikka_ring_outer s 0.82 0.96,0.96,0.96 ease=expo_out
+key ikka_ring_outer s 1.40 0.90,0.90,0.90
+key ikka_ring_outer rot 0.00 0,0,0
+key ikka_ring_outer rot 1.40 0,0,16
+
+key ik_core s 0.00 0.10,0.10,0.10
+key ik_core s 0.68 0.38,0.38,0.38
+key ik_core s 0.82 1.30,1.30,1.30 ease=expo_out
+key ik_core s 1.40 0.72,0.72,0.72
+
+cam @0.18,2.18,9.15 -> 0.35,2.05,-0.35 fov=48
+key cam pos 0.00 0.12,2.10,9.35
+key cam pos 0.82 0.18,2.18,9.15 ease=expo_out
+key cam pos 1.40 0.25,2.22,9.30

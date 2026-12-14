@@ -454,6 +454,18 @@ impl SceneEngine {
                             _ => "opaque".into(),
                         };
                     }
+                    "water" => {
+                        if v != "0" && !v.eq_ignore_ascii_case("false") {
+                            entry.blend = "water".into();
+                            if (entry.roughness - 0.55).abs() < 1e-3 {
+                                entry.roughness = 0.06;
+                            }
+                            if entry.clearcoat < 0.1 {
+                                entry.clearcoat = 0.85;
+                            }
+                            entry.ior = 1.333;
+                        }
+                    }
                     "soft" | "soft_fade" | "depth_fade" => entry.soft_fade = v.parse::<f32>().unwrap_or(0.38).clamp(0.0, 3.0),
                     "fresnel" | "rim" => entry.fresnel = v.parse::<f32>().unwrap_or(1.2).clamp(0.0, 5.0),
                     "fresnel_fade" | "edge_soft" | "vol_fade" => {

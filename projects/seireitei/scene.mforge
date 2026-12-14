@@ -1,0 +1,71 @@
+# ============================================================================
+# SEIREITEI (Soul Society — Bleach) — Complete Modular Master Scene V3 (AAA)
+# ============================================================================
+clear
+param time = golden
+param shakonmaku = 1
+param kikoou = 1
+param cam_preset = aerial
+
+include "materials.mforge"
+include "01_terrain_water.mforge"
+include "02_walls_gates.mforge"
+include "03_central_core.mforge"
+include "04_gotei13.mforge"
+include "05_nobles_city_nature.mforge"
+
+# --- Crisp Directional Shadows & Warm/Cool Lighting (Neutral Stone Ground Bounce — ZERO Green Bleed!) ---
+if $time == day {
+  env day zenith=#2262ba horizon=#cde4fc ground=#7a766d sun=0.62,0.54,0.52 sun_c=#fff4db sun_i=2.3 clouds=0.40 cloud_h=0.15 tonemap=agx
+  light sun_key dir @115,96,92 -> 0,6,0 c=#fff2d6 i=3.10
+  light sky_fill dir @-100,72,-85 -> 0,8,0 c=#7aa6e8 i=0.34
+  fog #d0e3f6 near=195 far=460
+} else {
+  if $time == twilight {
+    # True dramatic Bleach sunset/dusk: warm crimson-orange low sun + deep blue shadows + glowing lanterns!
+    env night zenith=#060a1c horizon=#a8381d ground=#181620 sun=-0.78,0.12,-0.60 sun_c=#ff6b2c sun_i=1.15 stars=0.80 clouds=0.44 cloud_h=0.12 moon=0.45 tonemap=agx
+    light sun_key dir @-135,28,-96 -> 0,8,0 c=#ff6e2e i=2.10
+    light sky_fill dir @92,64,80 -> 0,8,0 c=#29448a i=0.18
+    fog #332036 near=185 far=440
+  } else {
+    # Default: Crisp Soul Society Golden Hour (rich blue zenith, golden horizon, long grounded shadows!)
+    env day zenith=#1b4d9c horizon=#edc492 ground=#757066 sun=0.68,0.32,0.58 sun_c=#ffd28c sun_i=2.30 clouds=0.38 cloud_h=0.14 tonemap=agx
+    light sun_key dir @118,52,96 -> 0,6,0 c=#ffd492 i=3.05
+    light sky_fill dir @-105,68,-90 -> 0,8,0 c=#608ed6 i=0.28
+    fog #dfd0be near=195 far=450
+  }
+}
+
+post streaks=0.22 star=0.12 thresh=1.28 chroma=0.03 vignette=0.16 sat=1.08 contrast=1.08
+
+# --- Unobstructed Framing-Verified Camera Presets ---
+if $cam_preset == top {
+  cam @0,268,24 -> 0,0,0 fov=48
+} else {
+  if $cam_preset == sokyoku {
+    cam @56,40,62 -> 2,26,-3.5 fov=48
+  } else {
+    if $cam_preset == gate {
+      cam @-134,15,22 -> -94,9.5,0 fov=42
+    } else {
+      if $cam_preset == srdi {
+        cam @38,25,46 -> 73,13.5,16 fov=48
+      } else {
+        if $cam_preset == kuchiki {
+          cam @34,26,-16 -> 64,4,-44 fov=46
+        } else {
+          if $cam_preset == squad1 {
+            # Cleanly North of Sokyoku Hill (ZERO foreground cliff occlusion!)
+            cam @-14,18,-21 -> 0,7.5,-44 fov=46
+          } else {
+            if $cam_preset == academy {
+              cam @26,26,76 -> 54,5,52 fov=44
+            } else {
+              cam @-144,104,144 -> 0,10,-2 fov=48
+            }
+          }
+        }
+      }
+    }
+  }
+}

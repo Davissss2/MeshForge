@@ -438,6 +438,32 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                     continue;
                 }
             }
+            if let Some(insts) = engine.state.instance_arrays.get(&obj.id) {
+                if !insts.is_empty() {
+                    let mut child_indices = Vec::with_capacity(insts.len());
+                    nodes_json.push(json!({
+                        "name": node_name,
+                        "translation": obj.pos,
+                        "rotation": euler_deg_to_quat(obj.rot),
+                        "scale": obj.scale
+                    }));
+                    for (ii, inst) in insts.iter().enumerate() {
+                        let cidx = nodes_json.len();
+                        nodes_json.push(json!({
+                            "name": format!("{}_{}", node_name, ii),
+                            "mesh": mesh_idx,
+                            "translation": inst.pos,
+                            "rotation": euler_deg_to_quat(inst.rot),
+                            "scale": inst.scale
+                        }));
+                        child_indices.push(cidx);
+                    }
+                    nodes_json[node_idx]["children"] = json!(child_indices);
+                    obj_node_map.insert(obj.id.clone(), node_idx);
+                    pending_obj_parents.push((node_idx, obj.parent.clone()));
+                    continue;
+                }
+            }
             nodes_json.push(json!({
                 "name": node_name,
                 "mesh": mesh_idx,

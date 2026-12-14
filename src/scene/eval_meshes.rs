@@ -450,6 +450,15 @@ impl SceneEngine {
                 out.push((obj, Arc::new(deformed), Mat4::identity()));
             } else {
                 let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
+                if let Some(insts) = self.state.instance_arrays.get(&obj.id) {
+                    if !insts.is_empty() {
+                        for inst in insts {
+                            let im = wm.mul(Mat4::from_trs(inst.pos, inst.rot, inst.scale));
+                            out.push((obj, Arc::clone(&m), im));
+                        }
+                        continue;
+                    }
+                }
                 out.push((obj, m, wm));
             }
         }

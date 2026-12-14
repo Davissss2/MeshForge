@@ -1,0 +1,245 @@
+# ============================================================================
+# SENBONZAKURA — Kuchiki Byakuya's Sealed Zanpakuto (Hero 3D Weapon V4 — AAA)
+# ============================================================================
+# V4 Perfection Fixes:
+#   - Pure space-separated `sakura_petal` args -> flat soft-pink resting petals + organically tumbled 3D floating petals!
+#   - Smooth subdivZ=8 blade loft (zero banding) + crisp frosted hamon & sharp yokote/kissaki
+#   - Flush habaki/seppa/tsuba-hub junction (zero shadow step-gap)
+#   - Continuous edge-to-edge 13-crossing hineri-maki lavender diamond wrap + sculpted 3-petal gold menuki
+#   - Low-profile left cradle ear (full tsuka wrap visibility)
+#   - Flat tapered ribbon sageo + sleek musubi knot
+#   - Enclosed 3-wall dark dojo room (zero void horizon in blade view) + tight `--sheet` framing!
+
+clear
+param mode = hero
+param studio_bg = 1
+
+include "byakuya_common.mforge"
+
+# --- Lighting & Environment ---
+if $studio_bg == 1 {
+  env night zenith=#070914 horizon=#141322 ground=#070810 stars=0.25 softbox=0.28 tonemap=agx
+  fog #0a0b16 near=10 far=28
+} else {
+  env studio_dark cyclorama=1 softbox=0.78 tonemap=agx
+}
+
+light key_main dir @2.4,3.0,3.2 -> 0,0.48,0 c=#fff5ea i=2.15
+light rim_sakura dir @-2.8,2.4,-2.6 -> 0,0.52,0 c=#ff80be i=1.85
+light fill_cool dir @-2.0,1.6,2.6 -> 0,0.42,0 c=#8cb2f5 i=0.78
+light blade_sheen point @0.22,0.78,0.92 c=#f0f6ff i=0.72
+light tsuba_key point @-0.26,0.68,0.50 c=#ffe4ad i=0.88
+
+post streaks=0.20 star=0.12 thresh=1.38 chroma=0.02 vignette=0.18 sat=1.08 contrast=1.06
+
+# ============================================================================
+# 1. FULL ENCLOSED 3-WALL DARK DOJO ALCOVE (`--var studio_bg=0` for tight `--sheet`)
+# ============================================================================
+if $studio_bg == 1 {
+  rcyl altar_floor r=12.0 h=0.20 seg=48 @0,-0.10,0 m=arena_dark_stone
+  mat dojo_wall #181c2b r=0.88 m=0.0 tex=noise:#202538,#111420,s=3.5,b=0.12
+  mat dojo_wood #241712 r=0.78 m=0.0 tex=wood:#301f18,#160e0b,s=3.5,b=0.20
+  # Tight 3-wall enclosed Japanese tokonoma alcove (back z=-2.6, left x=-2.8, right x=+2.8 -> ZERO void!)
+  rbox bg_wall_c 6.4,5.2,0.32,0.03,1 @0,2.5,-2.65 m=dojo_wall
+  rbox bg_wall_l 0.32,5.2,6.4,0.03,1 @-2.85,2.5,0.45 m=dojo_wall
+  rbox bg_wall_r 0.32,5.2,6.4,0.03,1 @2.85,2.5,0.45 m=dojo_wall
+  rbox bg_wain_c 6.4,1.05,0.38,0.02,1 @0,0.52,-2.62 m=dojo_wood
+  rbox bg_wain_l 0.38,1.05,6.4,0.02,1 @-2.82,0.52,0.45 m=dojo_wood
+  repeat 5 bp {
+    let px = -2.4 + $bp * 1.2
+    rbox bg_post_$bp 0.13,5.0,0.42,0.02,1 @$px,2.5,-2.60 m=dojo_wood
+  }
+  repeat 4 bpl {
+    let pz = -2.2 + $bpl * 1.2
+    rbox bg_postl_$bpl 0.42,5.0,0.13,0.02,1 @-2.80,2.5,$pz m=dojo_wood
+  }
+  rbox bg_beam_1 6.4,0.20,0.44,0.02,1 @0,3.2,-2.60 m=dojo_wood
+  rbox bg_beam_l 0.44,0.20,6.4,0.02,1 @-2.80,3.2,0.45 m=dojo_wood
+  # Framed Traditional Stone Lanterns positioned cleanly INSIDE frame bounds!
+  rbox lt_l_b 0.38,0.12,0.38,0.02,1 @-1.45,0.06,-1.95 m=arena_dark_stone
+  rcyl lt_l_p 0.075,0.11,0.72,0.02,10 @-1.45,0.48,-1.95 m=arena_dark_stone
+  rbox lt_l_m 0.32,0.07,0.32,0.02,1 @-1.45,0.87,-1.95 m=arena_dark_stone
+  rbox lt_l_g 0.18,0.22,0.18,0.02,1 @-1.45,1.00,-1.95 m=arena_lantern
+  rbox lt_l_f1 0.026,0.24,0.21,0.004,1 @-1.54,1.00,-1.95 m=dojo_wood
+  rbox lt_l_f2 0.026,0.24,0.21,0.004,1 @-1.36,1.00,-1.95 m=dojo_wood
+  roof lt_l_r @-1.45,1.11,-1.95 style=pagoda span=0.44 depth=0.44 h=0.24 curve=0.36 eaves=0.09 tiles=8 ridge=0.04 m=arena_dark_stone
+
+  rbox lt_r_b 0.38,0.12,0.38,0.02,1 @1.55,0.06,-1.95 m=arena_dark_stone
+  rcyl lt_r_p 0.075,0.11,0.72,0.02,10 @1.55,0.48,-1.95 m=arena_dark_stone
+  rbox lt_r_m 0.32,0.07,0.32,0.02,1 @1.55,0.87,-1.95 m=arena_dark_stone
+  rbox lt_r_g 0.18,0.22,0.18,0.02,1 @1.55,1.00,-1.95 m=arena_lantern
+  rbox lt_r_f1 0.026,0.24,0.21,0.004,1 @1.46,1.00,-1.95 m=dojo_wood
+  rbox lt_r_f2 0.026,0.24,0.21,0.004,1 @1.64,1.00,-1.95 m=dojo_wood
+  roof lt_r_r @1.55,1.11,-1.95 style=pagoda span=0.44 depth=0.44 h=0.24 curve=0.36 eaves=0.09 tiles=8 ridge=0.04 m=arena_dark_stone
+
+  rbox plinth_base 1.50,0.075,0.52,0.010,2 @0,0.0375,0 m=arena_dark_stone
+}
+
+# ============================================================================
+# 2. LACQUER BOARD & CARVED EBONY TWO-TIER KATANA-KAKE
+# ============================================================================
+rbox lacquer_board 1.28,0.030,0.36,0.005,2 @0,0.090,0 m=sb_stand_wood
+rbox lacquer_inlay 1.20,0.005,0.29,0.002,1 @0,0.107,0 m=sb_stand_red
+
+# Twin Carved Ebony Feet
+rbox stand_foot_l 0.060,0.032,0.21,0.005,2 @-0.32,0.126,0 m=sb_stand_wood
+rbox stand_foot_r 0.060,0.032,0.21,0.005,2 @0.34,0.126,0 m=sb_stand_wood
+box stand_toe_lf 0.064,0.020,0.022 @-0.32,0.120,0.105 m=sb_gold
+box stand_toe_lb 0.064,0.020,0.022 @-0.32,0.120,-0.105 m=sb_gold
+box stand_toe_rf 0.064,0.020,0.022 @0.34,0.120,0.105 m=sb_gold
+box stand_toe_rb 0.064,0.020,0.022 @0.34,0.120,-0.105 m=sb_gold
+
+# Lower Crossbeam & Carved Gold Sakura Crest Panel
+rbox stand_bar_bot 0.70,0.048,0.024,0.004,2 @0.01,0.178,0 m=sb_stand_wood
+rbox stand_panel 0.62,0.114,0.016,0.003,2 @0.01,0.334,0 m=sb_stand_wood
+rbox stand_panel_trim 0.56,0.084,0.019,0.002,1 @0.01,0.334,0 m=sb_stand_red
+torus stand_crest_ring R=0.033 r=0.0035 seg=28 tube=8 @0.01,0.334,0.011 r=90,0,0 m=sb_gold
+repeat 5 i {
+  let a = $i * 72
+  let px = 0.01 + sin(rad($a)) * 0.014
+  let py = 0.334 + cos(rad($a)) * 0.014
+  rbox stand_crest_p$i 0.0085,0.016,0.004,0.002,1 @$px,$py,0.012 r=0,0,-$a m=sb_gold
+}
+sphere stand_crest_c 0.0048 @0.01,0.334,0.013 m=sb_petal_real
+
+# Twin Vertical Pillars — Low-Profile Refined Felt Cradles (Zero obstruction of Tsuka-Ito!)
+rbox stand_pil_l 0.038,0.390,0.030,0.004,2 @-0.32,0.330,0 m=sb_stand_wood
+rbox stand_pil_r 0.038,0.372,0.030,0.004,2 @0.34,0.321,0 m=sb_stand_wood
+
+rbox cradle_ul_b 0.040,0.016,0.046,0.003,2 @-0.32,0.526,0 m=sb_stand_wood
+rbox cradle_ul_f 0.034,0.019,0.008,0.002,1 @-0.32,0.537,0.020 r=8,0,0 m=sb_stand_wood
+rbox cradle_ul_k 0.034,0.019,0.008,0.002,1 @-0.32,0.537,-0.020 r=-8,0,0 m=sb_stand_wood
+box cradle_ul_pad 0.040,0.005,0.028 @-0.32,0.536,0 m=sb_stand_red
+
+rbox cradle_ur_b 0.040,0.016,0.046,0.003,2 @0.34,0.508,0 m=sb_stand_wood
+rbox cradle_ur_f 0.034,0.022,0.008,0.002,1 @0.34,0.520,0.020 r=8,0,0 m=sb_stand_wood
+rbox cradle_ur_k 0.034,0.022,0.008,0.002,1 @0.34,0.520,-0.020 r=-8,0,0 m=sb_stand_wood
+box cradle_ur_pad 0.040,0.005,0.028 @0.34,0.518,0 m=sb_stand_red
+
+# Lower Front-Offset Cradles holding Saya flush
+rbox cradle_ll_arm 0.036,0.018,0.088,0.003,2 @-0.32,0.256,0.042 m=sb_stand_wood
+rbox cradle_ll_tip 0.034,0.028,0.009,0.002,1 @-0.32,0.272,0.082 r=10,0,0 m=sb_stand_wood
+box cradle_ll_pad 0.038,0.005,0.040 @-0.32,0.267,0.054 m=sb_stand_red
+
+rbox cradle_lr_arm 0.036,0.018,0.088,0.003,2 @0.34,0.260,0.042 m=sb_stand_wood
+rbox cradle_lr_tip 0.034,0.028,0.009,0.002,1 @0.34,0.276,0.082 r=10,0,0 m=sb_stand_wood
+box cradle_lr_pad 0.038,0.005,0.040 @0.34,0.271,0.054 m=sb_stand_red
+
+# ============================================================================
+# 3. SENBONZAKURA KATANA (Smooth SubdivZ=8 Shinogi-Zukuri + Flush Fittings!)
+# ============================================================================
+pivot katana_root @0,0.544,0 r=0,0,0
+
+# --- A. High-Density Smooth Curved Shinogi-Zukuri Steel Blade (subdivZ=8 -> ZERO banding!) ---
+# Custom dual-tone steel with bright frosted tempered hamon edge along top (+Y) & darker satin ji-hada!
+mat sb_katana_steel #b6c2d2 r=0.22 m=0.92 edge=#ffffff:0.78 cavity=#353e4d:0.52 tex=graph:brushed,c1=#bac6d6,c2=#6c7a8e,s=6|solid,c1=#f2f7ff,mask=world_up,lo=0.18,hi=0.62
+loft sb_blade "-0.200:-0.0036,-0.015;0.0000,-0.018;0.0036,-0.015;0.0054,-0.002;0.0000,0.021;-0.0054,-0.002|-0.040:-0.0035,-0.022;0.0000,-0.025;0.0035,-0.022;0.0052,-0.009;0.0000,0.014;-0.0052,-0.009|0.140:-0.0033,-0.024;0.0000,-0.027;0.0033,-0.024;0.0050,-0.011;0.0000,0.012;-0.0050,-0.011|0.340:-0.0030,-0.019;0.0000,-0.022;0.0030,-0.019;0.0046,-0.006;0.0000,0.016;-0.0046,-0.006|0.500:-0.0026,-0.007;0.0000,-0.009;0.0026,-0.007;0.0040,0.005;0.0000,0.025;-0.0040,0.005|0.592:-0.0023,0.006;0.0000,0.004;0.0023,0.006;0.0035,0.016;0.0000,0.034;-0.0035,0.016|0.604:-0.0019,0.009;0.0000,0.007;0.0019,0.009;0.0026,0.020;0.0000,0.036;-0.0026,0.020|0.640:-0.0010,0.021;0.0000,0.020;0.0010,0.021;0.0013,0.030;0.0000,0.043;-0.0013,0.030|0.668:-0.0001,0.043;0.0000,0.042;0.0001,0.043;0.0002,0.045;0.0000,0.048;-0.0002,0.045" 12 sharp_corners=1 @0,0,0 r=0,90,0 m=sb_katana_steel mod=wnormals:24 parent=katana_root
+
+# --- B. Flush Forged Gold Habaki + Exact-Width Seppa + Tsuba Hub (ZERO stepped shadow gap!) ---
+loft sb_habaki "-0.214:-0.0072,-0.018;0.0072,-0.018;0.0082,0.002;0.0055,0.022;-0.0055,0.022;-0.0082,0.002|-0.180:-0.0054,-0.018;0.0054,-0.018;0.0060,0.000;0.0038,0.020;-0.0038,0.020;-0.0060,0.000" 2 sharp_corners=1 @0,0,0 r=0,90,0 m=sb_gold mod=wnormals:20 parent=katana_root
+box sb_seppa_f 0.0032,0.042,0.022 @-0.215,0.003,0 r=0,0,-6 m=sb_gold parent=katana_root
+box sb_seppa_b 0.0032,0.042,0.022 @-0.223,0.004,0 r=0,0,-6 m=sb_gold parent=katana_root
+
+# --- C. ICONIC SENBONZAKURA THIN FLAT FORGED 2x2 (4-PANE) OPEN WINDOW TSUBA ---
+pivot tsuba_grp @-0.219,0.0035,0 r=0,0,-6 parent=katana_root
+box tsuba_top 0.0054,0.0085,0.076 @0,0.0445,0 m=sb_bronze parent=tsuba_grp
+box tsuba_bot 0.0054,0.0085,0.076 @0,-0.0445,0 m=sb_bronze parent=tsuba_grp
+box tsuba_frt 0.0054,0.098,0.0085 @0,0,0.0338 m=sb_bronze parent=tsuba_grp
+box tsuba_bck 0.0054,0.098,0.0085 @0,0,-0.0338 m=sb_bronze parent=tsuba_grp
+box tsuba_bar_v 0.0050,0.081,0.0062 @0,0,0 m=sb_bronze parent=tsuba_grp
+box tsuba_bar_h 0.0050,0.0062,0.060 @0,0,0 m=sb_bronze parent=tsuba_grp
+# Flush seppa-dai center hub matching exact seppa width (0.042 x 0.022 -> ZERO recess gap!)
+box tsuba_hub 0.0064,0.041,0.021 @0,0,0 m=sb_gold parent=tsuba_grp
+
+# --- D. Continuous Curved Oval Tsuka + Fine Pebbled Samegawa + Touching 13-Crossing Hineri-Maki Ito ---
+box sb_fuchi 0.017,0.038,0.022 @-0.233,0.0055,0 r=0,0,-6.5 m=sb_bronze parent=katana_root
+box sb_fuchi_rim 0.0028,0.039,0.023 @-0.225,0.0048,0 r=0,0,-6.5 m=sb_gold parent=katana_root
+
+loft sb_samegawa "-0.522:-0.0082,0.021;0.0082,0.021;0.0108,0.038;0.0078,0.055;-0.0078,0.055;-0.0108,0.038|-0.430:-0.0082,0.011;0.0082,0.011;0.0108,0.028;0.0078,0.045;-0.0078,0.045;-0.0108,0.028|-0.335:-0.0082,0.000;0.0082,0.000;0.0108,0.017;0.0078,0.034;-0.0078,0.034;-0.0108,0.017|-0.242:-0.0082,-0.010;0.0082,-0.010;0.0108,0.007;0.0078,0.024;-0.0078,0.024;-0.0108,0.007" 4 @0,0,0 r=0,90,0 m=sb_samegawa parent=katana_root
+
+# Smooth continuous top & bottom braided silk rails locking every diagonal cleanly!
+loft ito_spine_top "-0.522:-0.0092,0.052;0.0092,0.052;0.0078,0.0575;-0.0078,0.0575|-0.242:-0.0092,0.021;0.0092,0.021;0.0078,0.0265;-0.0078,0.0265" 4 @0,0,0 r=0,90,0 m=sb_ito parent=katana_root
+loft ito_spine_bot "-0.522:-0.0092,0.0185;0.0092,0.0185;0.0078,0.0235;-0.0078,0.0235|-0.242:-0.0092,-0.0125;0.0092,-0.0125;0.0078,-0.0075;-0.0078,-0.0075" 4 @0,0,0 r=0,90,0 m=sb_ito_dark parent=katana_root
+
+# Continuous Recessed 13-Crossing Hineri-Maki Lavender Silk Diamond Straps (Zero protrusion past handle!)
+repeat 13 i {
+  let u = $i / 12.0
+  let hx = -0.252 - $u * 0.258
+  let hy = 0.0082 + $u * 0.0294
+  box ito_f1_$i 0.0088,0.0315,0.0016 @$hx,$hy,0.0106 r=0,0,34 m=sb_ito parent=katana_root
+  box ito_f2_$i 0.0088,0.0315,0.0016 @$hx,$hy,0.0112 r=0,0,-47 m=sb_ito_dark parent=katana_root
+  box ito_b1_$i 0.0088,0.0315,0.0016 @$hx,$hy,-0.0106 r=0,0,34 m=sb_ito parent=katana_root
+  box ito_b2_$i 0.0088,0.0315,0.0016 @$hx,$hy,-0.0112 r=0,0,-47 m=sb_ito_dark parent=katana_root
+}
+
+# Flush Carved Gold Sakura Menuki seated recessed into white samegawa diamond window!
+box sb_menuki_f1 0.012,0.0055,0.0018 @-0.378,0.0225,0.0109 r=0,0,-6.5 m=sb_gold parent=katana_root
+
+# Distinct Machined Kashira Pommel Cap
+rbox sb_kashira 0.022,0.039,0.024,0.003,2 @-0.533,0.0395,0 r=0,0,-6.5 m=sb_bronze parent=katana_root
+box sb_kashira_rim 0.003,0.040,0.025 @-0.522,0.0382,0 r=0,0,-6.5 m=sb_gold parent=katana_root
+
+# ============================================================================
+# 4. CURVED DARK LACQUER SAYA + SLEEK FLAT RIBBON SAGEO & MUSUBI KNOT
+# ============================================================================
+pivot saya_root @0.02,0.292,0.054 r=0,0,0
+
+loft sb_saya "-0.46:-0.012,-0.016;0.012,-0.016;0.015,0.002;0.011,0.020;-0.011,0.020;-0.015,0.002|-0.22:-0.012,-0.022;0.012,-0.022;0.015,-0.004;0.011,0.014;-0.011,0.014;-0.015,-0.004|0.02:-0.012,-0.023;0.012,-0.023;0.015,-0.005;0.011,0.013;-0.011,0.013;-0.015,-0.005|0.24:-0.011,-0.017;0.011,-0.017;0.014,0.001;0.010,0.019;-0.010,0.019;-0.014,0.001|0.44:-0.010,-0.005;0.010,-0.005;0.013,0.012;0.009,0.029;-0.009,0.029;-0.013,0.012|0.52:-0.009,0.002;0.009,0.002;0.012,0.018;0.008,0.034;-0.008,0.034;-0.012,0.018" 6 @0,0,0 r=0,90,0 m=sb_saya parent=saya_root
+
+box saya_koiguchi 0.018,0.040,0.033 @-0.464,0.002,0 r=0,0,-6 m=sb_gold parent=saya_root
+rbox saya_kojiri 0.026,0.036,0.029,0.003,2 @0.526,0.018,0 r=0,0,10 m=sb_gold parent=saya_root
+
+box saya_kurigata 0.028,0.012,0.014 @-0.255,-0.018,0.016 m=sb_bronze parent=saya_root
+repeat 6 i {
+  let sx = -0.280 + $i * 0.010
+  box sageo_w$i 0.0072,0.044,0.036 @$sx,-0.003,0 r=0,0,-4 m=sb_ito parent=saya_root
+}
+# Sleek Tight Braided Musubi Bow Knot + Flat Woven Silk Ribbon Sageo Tails (Tapered Ends!)
+rbox sageo_cinch 0.012,0.018,0.011,0.002,1 @-0.255,-0.006,0.022 m=sb_ito_dark parent=saya_root
+torus sageo_loop_l R=0.013 r=0.0032 seg=18 tube=8 @-0.269,-0.005,0.021 r=82,12,18 s=1.1,0.55,1.0 m=sb_ito parent=saya_root
+torus sageo_loop_r R=0.013 r=0.0032 seg=18 tube=8 @-0.241,-0.007,0.021 r=82,-12,-18 s=1.1,0.55,1.0 m=sb_ito parent=saya_root
+
+sweep sageo_tail_1 "-0.228,0.282,0.076|-0.195,0.210,0.098|-0.135,0.130,0.114|-0.040,0.112,0.122|0.080,0.112,0.126|0.175,0.112,0.112" profile=ribbon w=0.013 h=0.0032 up=0,1,0 m=sb_ito
+sweep sageo_tail_2 "-0.255,0.280,0.076|-0.268,0.205,0.106|-0.238,0.130,0.130|-0.150,0.112,0.144|-0.035,0.112,0.148" profile=ribbon w=0.013 h=0.0032 up=0,1,0 m=sb_ito_dark
+
+# ============================================================================
+# 5. AUTHENTIC SOFT-PINK NOTCHED SAKURA PETALS (Raised Flush +5mm ABOVE Red Cloth!)
+# ============================================================================
+# Resting cleanly on top of crimson cloth (`y=0.115`, ZERO Z-fighting/sinking!)
+sakura_petal pt_g1 -0.50 0.115 0.09 90 24 0 0.88 sb_petal_real
+sakura_petal pt_g2 -0.42 0.115 0.12 90 -42 0 0.78 sb_petal_soft
+sakura_petal pt_g3 -0.54 0.115 -0.05 90 62 0 0.82 sb_petal_soft
+sakura_petal pt_g4 -0.18 0.115 -0.09 90 -28 0 0.80 sb_petal_real
+sakura_petal pt_g5 0.24 0.115 0.11 90 56 0 0.88 sb_petal_real
+sakura_petal pt_g6 0.36 0.115 0.12 90 -35 0 0.76 sb_petal_soft
+sakura_petal pt_g7 0.46 0.115 0.09 90 -18 0 0.84 sb_petal_soft
+sakura_petal pt_g8 0.52 0.115 -0.06 90 72 0 0.86 sb_petal_real
+sakura_petal pt_g9 0.16 0.115 -0.10 90 12 0 0.78 sb_petal_real
+sakura_petal pt_g10 -0.35 0.115 -0.11 90 -64 0 0.82 sb_petal_soft
+sakura_petal pt_g11 0.56 0.115 0.03 90 38 0 0.76 sb_petal_real
+sakura_petal pt_g12 0.06 0.115 0.04 90 -52 0 0.80 sb_petal_soft
+
+# Organically tumbled sakura petals drifting gracefully (strictly clear of lantern glass!)
+sakura_petal pt_a1 0.54 0.74 -0.22 52 38 -34 0.84 sb_petal_real
+sakura_petal pt_a2 0.72 0.48 -0.16 -46 72 42 0.78 sb_petal_soft
+sakura_petal pt_a3 0.22 0.80 -0.26 68 -32 54 0.76 sb_petal_real
+sakura_petal pt_a4 -0.44 0.74 -0.22 48 -64 28 0.74 sb_petal_soft
+sakura_petal pt_a5 0.38 0.42 -0.24 -64 24 58 0.72 sb_petal_real
+sakura_petal pt_a6 -0.05 0.78 -0.26 36 52 -42 0.74 sb_petal_real
+sakura_petal pt_a7 0.64 0.64 -0.28 -28 -44 62 0.72 sb_petal_soft
+sakura_petal pt_a8 -0.58 0.56 -0.24 58 18 -36 0.70 sb_petal_real
+
+# --- Camera Presets (`--var mode=hero|tsuba|blade|back`) ---
+if $mode == tsuba {
+  cam @-0.06,0.58,0.40 -> -0.32,0.55,0.0 fov=34
+} else {
+  if $mode == blade {
+    cam @1.10,0.70,0.56 -> 0.08,0.52,0.0 fov=38
+  } else {
+    if $mode == back {
+      cam @-0.18,0.58,-1.40 -> 0.04,0.38,0.0 fov=38
+    } else {
+      cam @0.12,0.58,1.44 -> 0.04,0.38,0.0 fov=38
+    }
+  }
+}

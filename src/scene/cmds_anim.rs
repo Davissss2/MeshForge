@@ -283,6 +283,128 @@ impl SceneEngine {
         Ok(())
     }
 
+    /// `foot_plant <rigId> [floor=0] [sole=0] [clip=name]`
+    /// Automatically adjusts `hips.y` at every keyframe so the lowest foot joint touches `floor + sole` (zero floating/sinking).
+    pub(super) fn cmd_foot_plant(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args.first().ok_or("usage: foot_plant <rigId> [floor=0] [sole=0] [clip=name]")?.clone();
+        let mut floor_y = 0.0f32;
+        let mut sole_off = 0.0f32;
+        let mut clip_name = self.state.timeline.active_clip.clone();
+        for tok in args.get(1..).unwrap_or(&[]) {
+            if let Some((k, v)) = tok.split_once('=') {
+                match k.to_ascii_lowercase().as_str() {
+                    "floor" | "y" => if let Ok(y) = v.parse::<f32>() { floor_y = y; },
+                    "sole" | "pad" => if let Ok(s) = v.parse::<f32>() { sole_off = s; },
+                    "clip" | "c" => clip_name = v.to_string(),
+                    _ => {}
+                }
+            } else if let Ok(y) = tok.parse::<f32>() {
+                floor_y = y;
+            }
+        }
+        let target_y = floor_y + sole_off;
+        let rig = self
+            .state
+            .rigs
+            .get(&rig_id)
+            .cloned()
+            .ok_or_else(|| format!("foot_plant: rig '{}' not found", rig_id))?;
+        let hips_idx = rig
+            .bones
+            .iter()
+            .position(|b| {
+                let l = b.name.to_ascii_lowercase();
+                l == "hips" || l == "pelvis" || l == "lowertorso" || l == "humanoidrootpart" || l.ends_with(":hips")
+            })
+            .or_else(|| rig.bones.iter().position(|b| b.parent.is_none()))
+            .ok_or_else(|| format!("foot_plant: rig '{}' has no root/hips bone", rig_id))?;
+        let hips_name = rig.bones[hips_idx].name.clone();
+        let foot_indices: Vec<usize> = rig
+            .bones
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                let l = b.name.to_ascii_lowercase();
+                l.contains("foot") || l.contains("toe") || l.contains("ankle") || l.contains("leg")
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if foot_indices.is_empty() {
+            return Err(format!("foot_plant: rig '{}' has no foot/leg bones", rig_id));
+        }
+
+        let rig_prefix = format!("{}:", rig_id);
+        let hips_target = format!("{}:{}", rig_id, hips_name);
+        let mut times: Vec<f32> = Vec::new();
+        if let Some(clip) = self.state.clips.get(&clip_name) {
+            for tr in &clip.tracks {
+                if tr.target.starts_with(&rig_prefix) {
+                    for k in &tr.keys {
+                        if !times.iter().any(|&et| (et - k.time).abs() < 1e-4) {
+                            times.push(k.time);
+                        }
+                    }
+                }
+            }
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+        let min_foot_y_of = |world_pose: &[crate::math::Mat4]| -> f32 {
+            let mut mfy = f32::INFINITY;
+            for &bi in &foot_indices {
+                let wm = world_pose[bi];
+                let b = &rig.bones[bi];
+                let head = wm.transform_point(Vec3::ZERO);
+                let tail = wm.transform_point(Vec3::from_arr(b.tail) - Vec3::from_arr(b.head));
+                mfy = mfy.min(head.y).min(tail.y);
+            }
+            mfy
+        };
+
+        if times.is_empty() {
+            // Static pose: adjust hips rest `pos_offset[1]`
+            let (wp, _, _) = rig.compute_pose_matrices(None, 0.0);
+            let mfy = min_foot_y_of(&wp);
+            if mfy.is_finite() {
+                if let Some(rm) = self.state.rigs.get_mut(&rig_id) {
+                    rm.bones[hips_idx].pos_offset[1] += target_y - mfy;
+                }
+            }
+            return Ok(());
+        }
+
+        // Compute per-keyframe delta without mutating clip during evaluation
+        let clip_snap = self.state.clips.get(&clip_name).cloned().unwrap();
+        let mut updates: Vec<(f32, [f32; 3], String)> = Vec::with_capacity(times.len());
+        for &t in &times {
+            let (wp, _, _) = rig.compute_pose_matrices(Some(&clip_snap), t);
+            let mfy = min_foot_y_of(&wp);
+            if !mfy.is_finite() {
+                continue;
+            }
+            let dy = target_y - mfy;
+            let cur_pos = clip_snap.sample_pos_with_base(&hips_target, [0.0; 3], t);
+            let ease = clip_snap
+                .find_bone_track(&rig_id, &hips_name, "pos")
+                .and_then(|tr| tr.keys.iter().find(|k| (k.time - t).abs() < 1e-4))
+                .map(|k| k.ease.clone())
+                .unwrap_or_else(|| "smooth".to_string());
+            updates.push((t, [cur_pos[0], cur_pos[1] + dy, cur_pos[2]], ease));
+        }
+
+        if let Some(clip) = self.state.clips.get_mut(&clip_name) {
+            // Clear any conflicting scalar/delta pos tracks on hips so planted `pos` is exact
+            clip.tracks.retain(|tr| {
+                !(tr.target == hips_target
+                    && matches!(tr.prop.as_str(), "pos.y" | "dpos" | "dpos.y"))
+            });
+            for (t, val, ease) in updates {
+                clip.set_key(&hips_target, "pos", t, val, &ease);
+            }
+        }
+        Ok(())
+    }
+
     // Time-windowed foot pinning: `pin_foot <rigId> <bone> t=t0..t1 [y=0.0] [blend=0.04]`
     pub(super) fn cmd_pin_foot(&mut self, args: &[String]) -> Result<(), String> {
         let rig_id = args.first().ok_or("usage: pin_foot <rigId> <bone> t=t0..t1 [y=0.0] [blend=0.04]")?.clone();

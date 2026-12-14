@@ -1,0 +1,84 @@
+{
+  "jobs": [
+    {
+      "name": "seireitei_master",
+      "input": "../scene.mforge",
+      "res": "1280x720",
+      "quality": "high",
+      "out": [
+        "../renders/01_seireitei_aerial_shakonmaku.png",
+        "../seireitei.glb"
+      ]
+    },
+    {
+      "name": "senbonzakura_katana",
+      "input": "senbonzakura_katana.mforge",
+      "res": "1280x720",
+      "quality": "high",
+      "out": [
+        "renders/katana_hero.png",
+        "exports/senbonzakura_katana.glb"
+      ]
+    },
+    {
+      "name": "01_shikai_chire",
+      "input": "01_shikai_chire.mforge",
+      "res": "1280x720",
+      "quality": "high",
+      "out": [
+        "renders/01_shikai_chire.png",
+        "exports/01_shikai_chire.glb"
+      ]
+    },
+    {
+      "name": "02_bankai_kageyoshi",
+      "input": "02_bankai_kageyoshi.mforge",
+      "res": "1280x720",
+      "quality": "high",
+      "out": [
+        "renders/02_bankai_kageyoshi.png",
+        "exports/02_bankai_kageyoshi.glb"
+      ]
+    },
+    {
+      "name": "03_bankai_senkei",
+      "input": "03_bankai_senkei.mforge",
+      "res": "1280x720",
+      "quality": "high",
+      "out": [
+        "renders/03_bankai_senkei.png",
+        "exports/03_bankai_senkei.glb"
+      ]
+    },
+    {
+      "name": "04_bankai_gokei",
+      "input": "04_bankai_gokei.mforge",
+      "res": "1280x720",
+      "quality": "high",
+      "out": [
+        "renders/04_bankai_gokei.png",
+        "exports/04_bankai_gokei.glb"
+      ]
+    },
+    {
+      "name": "05_bankai_hakuteiken",
+      "input": "05_bankai_hakuteiken.mforge",
+      "res": "1280x720",
+      "quality": "high",
+      "out": [
+        "renders/05_bankai_hakuteiken.png",
+        "exports/05_bankai_hakuteiken.glb"
+      ]
+    },
+    {
+      "name": "06_bankai_ikka_senjinka",
+      "input": "06_bankai_ikka_senjinka.mforge",
+      "res": "1280x720",
+      "quality": "high",
+      "out": [
+        "renders/06_bankai_ikka_senjinka.png",
+        "exports/06_bankai_ikka_senjinka.glb"
+      ]
+    }
+  ]
+}

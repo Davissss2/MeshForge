@@ -170,7 +170,9 @@ impl SceneEngine {
         match kind.to_ascii_lowercase().as_str() {
             "ray" | "raycast" => self.query_ray(args, t),
             "clearance" | "dist" | "distance" => self.query_clearance(args, t),
-            "contacts" | "collisions" | "overlaps" => self.query_contacts(args, t),
+            "contacts" | "collisions" => self.query_contacts(args, t),
+            "overlaps" | "obb" => self.query_overlaps_json(args, t),
+            "grounded" | "floating" => self.query_grounded_json(args, t),
             "bones" | "pose" | "rig" => self.query_bones(args, t),
             "rig_audit" | "rig_health" => self.query_rig_json(args),
             "anim_audit" | "anim" | "animation" => {
@@ -683,10 +685,52 @@ impl SceneEngine {
     }
 
     /// Dry-run DSL validator: executes DSL on an isolated snapshot and returns structured errors, warnings & stats.
+    /// Supports `--strict` flag (passed as line/token from `meshforge lint --strict`) enabling proactive numeric audits.
     pub fn lint_dsl_json(&self, dsl: &str) -> Value {
+        let mut strict = false;
+        let mut cleaned_lines: Vec<&str> = Vec::new();
+        for raw_line in dsl.lines() {
+            let tr = raw_line.trim();
+            if tr == "--strict" || tr == "strict=1" {
+                strict = true;
+                continue;
+            }
+            if let Some(prefix) = tr.strip_suffix(" --strict") {
+                strict = true;
+                cleaned_lines.push(prefix);
+            } else {
+                cleaned_lines.push(raw_line);
+            }
+        }
+        let cleaned_dsl = cleaned_lines.join("\n");
+
         let mut dry = self.snapshot_for_read();
-        let rep = dry.exec(dsl);
-        let mut warnings: Vec<String> = Vec::new();
+        // Run preprocessor diagnostics directly to capture macro argument count mismatches
+        let mut macro_warnings: Vec<String> = Vec::new();
+        if let Ok(resolved) = if cleaned_dsl.contains("include") {
+            super::include::resolve_includes(
+                cleaned_dsl.trim_start_matches('\u{feff}'),
+                dry.base_dir.as_deref(),
+                dry.restrict_fs_import,
+            )
+        } else {
+            Ok(cleaned_dsl.trim_start_matches('\u{feff}').to_string())
+        } {
+            let mut diag_vars = dry.state.dsl_vars.clone();
+            let mut diag_macros = dry.state.dsl_macros.clone();
+            let diag = super::dsl_macro::expand_dsl_with_diagnostics(
+                &resolved,
+                &mut diag_vars,
+                &mut diag_macros,
+                &dry.cli_vars,
+            );
+            macro_warnings = diag.warnings;
+        }
+
+        let rep = dry.exec(&cleaned_dsl);
+        let mut errors = rep.errors;
+        let mut warnings: Vec<String> = macro_warnings;
+
         for o in &dry.state.objects {
             if o.is_ref {
                 continue;
@@ -701,22 +745,71 @@ impl SceneEngine {
                 ));
             }
         }
+
+        // Curve < 2 valid points -> explicit lint error!
+        errors.extend(dry.audit_curve_objects());
+
+        // Loft ring jumps / Z-reversals / winding flips / inverted normals -> explicit warning!
+        let loft_issues = dry.audit_loft_objects();
+        warnings.extend(loft_issues.iter().cloned());
+
         let total_tris: usize = dry
             .state
             .objects
             .iter()
             .filter(|o| o.visible && !o.is_ref)
-            .map(|o| dry.get_object_mesh(o).indices.len() / 3)
+            .map(|o| {
+                let count = dry.state.instance_arrays.get(&o.id).map(|v| v.len().max(1)).unwrap_or(1);
+                (dry.get_object_mesh(o).indices.len() / 3) * count
+            })
             .sum();
-        json!({
-            "ok": rep.ok,
+
+        let mut out = json!({
+            "ok": errors.is_empty() && (!strict || warnings.is_empty()),
+            "strict": strict,
             "executed": rep.executed,
-            "errors": rep.errors,
+            "errors": errors,
             "warnings": warnings,
             "objects": dry.state.objects.len(),
             "rigs": dry.state.rigs.len(),
             "clips": dry.state.clips.len(),
             "total_tris": total_tris
-        })
+        });
+
+        if strict {
+            let t = dry.state.timeline.time;
+            let ov = dry.query_overlaps_json(&[], t).unwrap_or_else(|_| json!({}));
+            let gr = dry.query_grounded_json(&[], t).unwrap_or_else(|_| json!({}));
+            let fr = dry.query_framing_json(&[], t);
+            if let Some(n) = ov["overlap_count"].as_u64() {
+                if n > 0 {
+                    if let Some(arr) = out["warnings"].as_array_mut() {
+                        arr.push(json!(format!("strict audit: {} OBB overlap(s) detected", n)));
+                    }
+                }
+            }
+            if let Some(n) = gr["floating_count"].as_u64() {
+                if n > 0 {
+                    if let Some(arr) = out["warnings"].as_array_mut() {
+                        arr.push(json!(format!("strict audit: {} floating object(s) detected", n)));
+                    }
+                }
+            }
+            if let Some(arr_f) = fr["clipped_objects"].as_array() {
+                if !arr_f.is_empty() {
+                    if let Some(arr) = out["warnings"].as_array_mut() {
+                        arr.push(json!(format!("strict audit: {} object(s) cropped by active camera frustum", arr_f.len())));
+                    }
+                }
+            }
+            let has_err = !out["errors"].as_array().map(|a| a.is_empty()).unwrap_or(true);
+            let has_warn = !out["warnings"].as_array().map(|a| a.is_empty()).unwrap_or(true);
+            out["ok"] = json!(!has_err && !has_warn);
+            out["overlaps"] = ov;
+            out["grounded"] = gr;
+            out["framing"] = fr;
+            out["loft_issues"] = json!(loft_issues);
+        }
+        out
     }
 }

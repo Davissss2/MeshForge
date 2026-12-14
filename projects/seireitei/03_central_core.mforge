@@ -1,0 +1,173 @@
+# ============================================================================
+# SEIREITEI — 03: Central Core V2 (Sokyoku Hill, Kikoou Phoenix, Senzaikyu, Central 46)
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# 1. SOKYOKU HILL (Sokyoku no Oka) — Craggy Stratified Sheer Basalt Mesa
+# ----------------------------------------------------------------------------
+cliff sokyoku_core @-8.2,0.0,-3.5 w=22.5 h=26.6 d=19.5 style=strata strata=7 overhang=0.22 seed=19 m=sokyoku_cliff
+cliff sok_crag_w @-15.4,0.0,-5.0 w=13.5 h=24.2 d=14.0 style=crag overhang=0.14 seed=41 r=0,32,0 m=sokyoku_cliff
+cliff sok_crag_n @-8.6,0.0,-11.0 w=14.0 h=23.4 d=11.5 style=crag overhang=0.12 seed=73 r=0,-18,0 m=sokyoku_cliff
+cliff sok_crag_s @-9.6,0.0,3.2 w=11.5 h=22.2 d=10.0 style=strata strata=6 overhang=0.10 seed=53 r=0,42,0 m=sokyoku_cliff
+cliff sok_crag_e @-1.2,0.0,-3.5 w=9.5 h=25.0 d=12.5 style=basalt overhang=0.08 seed=89 r=0,-12,0 m=sokyoku_cliff
+# Grounded Talus Boulders seamlessly rooting cliff base into plaza
+rock sok_tal1 @-17.8,1.8,-1.5 r=3.6 style=granite seed=14 m=sokyoku_cliff
+rock sok_tal2 @-15.4,1.6,4.8 r=3.2 style=granite seed=28 m=sokyoku_cliff
+rock sok_tal3 @-3.5,1.8,-12.8 r=3.5 style=granite seed=42 m=sokyoku_cliff
+
+# Broad Leveled Execution Summit Plateau (y = 26.6..27.8)
+cyl sokyoku_plateau 11.4,12.4,1.4,24 @-7.6,27.0,-3.5 m=stone_dark
+cyl sokyoku_arena 9.8,10.2,0.42,28 @-7.2,27.75,-3.5 m=stone_light
+
+# --- Continuous Grounded 2-Flight Stone Switchback Staircase (100% Connected, Zero Floating Steps!) ---
+repeat 12 st1 {
+  let sx = -14.2 + $st1 * 1.00
+  let sh = 1.2 + $st1 * 1.15
+  rbox sok_st1_$st1 1.40,$sh,3.2,0.04,1 @$sx,$sh*0.5,8.2 m=stone_dark
+  rbox sok_tr1_$st1 1.35,0.22,3.0,0.02,1 @$sx,$sh+0.11,8.2 m=stone_light
+}
+# Solid Mid-Slope Stone Landing Bastion bridging flight 1 -> flight 2 cleanly
+rbox sok_land_mid 4.2,14.5,5.4,0.06,1 @-1.6,7.25,6.8 m=stone_dark
+rbox sok_land_cap 4.4,0.35,5.6,0.03,1 @-1.6,14.65,6.8 m=stone_light
+# Continuous Upper Flight climbing flush into Sokyoku Summit Plateau
+repeat 12 st2 {
+  let sx = -3.2 - $st2 * 0.78
+  let sh = 15.2 + $st2 * 1.08
+  rbox sok_st2_$st2 1.20,$sh,3.0,0.04,1 @$sx,$sh*0.5,5.2 m=stone_dark
+  rbox sok_tr2_$st2 1.15,0.22,2.8,0.02,1 @$sx,$sh+0.11,5.2 m=stone_light
+}
+rbox sok_top_land 3.6,27.2,4.2,0.05,1 @-12.6,13.6,4.2 m=stone_dark
+rbox sok_top_cap 3.8,0.40,4.4,0.03,1 @-12.6,27.35,4.2 m=stone_light
+# Ceremonial stone entrance torii at stair foot
+torii_gate sok_foot_torii -15.6,0.0,8.2,4.8,4.6,90,vermilion
+
+# --- Urahara's Hidden Underground Bankai Cave Entrance (base of NW cliff) ---
+rbox cave_frame 4.4,4.2,2.4,0.12,2 @-17.8,2.1,-9.5 r=0,38,0 m=sokyoku_cliff
+rbox cave_void 2.6,3.1,1.6,0.06,1 @-18.3,1.55,-9.9 r=0,38,0 m=banner_black
+rock cave_rk1 @-20.4,0.8,-7.8 r=1.8 style=granite seed=12 m=sokyoku_cliff
+rock cave_rk2 @-16.2,0.7,-12.2 r=1.5 style=boulder seed=29 m=sokyoku_cliff
+
+# --- Lush Pale/White Forest on Western Rim of Sokyoku Hill ---
+tree pale_tr_1 @-13.8,26.6,-6.2 h=5.8 r=0.28 levels=3 splits=3 spread=38 gnarl=0.26 canopy=1 cards=44 card_sz=1.20 leaf_style=blossom m_bark=pale_tree_bark m_leaf=pale_tree_leaf
+tree pale_tr_2 @-15.6,25.0,-2.6 h=5.2 r=0.24 levels=3 splits=3 spread=36 gnarl=0.22 canopy=1 cards=40 card_sz=1.15 leaf_style=blossom m_bark=pale_tree_bark m_leaf=pale_tree_leaf
+tree pale_tr_3 @-12.5,26.8,-9.8 h=5.5 r=0.26 levels=3 splits=3 spread=35 gnarl=0.24 canopy=1 cards=42 card_sz=1.15 leaf_style=blossom m_bark=pale_tree_bark m_leaf=pale_tree_leaf
+
+# --- The Execution Scaffold (Monumental Timber & Stone Frame on Eastern Overhang) ---
+rbox scaf_base 5.6,1.8,7.4,0.08,2 @-0.2,27.3,-3.5 m=stone_dark
+rbox scaf_deck 4.8,0.8,6.6,0.06,2 @-0.1,28.5,-3.5 m=stone_light
+rbox scaf_step 2.2,0.65,4.6,0.05,1 @-3.2,28.1,-3.5 m=stone_light
+rbox scaf_p1 0.85,7.8,0.85,0.05,2 @0.2,32.7,-5.6 m=timber_dark
+rbox scaf_p2 0.85,7.8,0.85,0.05,2 @0.2,32.7,-1.4 m=timber_dark
+rbox scaf_beam 1.05,0.95,6.8,0.06,2 @0.2,36.2,-3.5 m=timber_dark
+rbox scaf_beam2 0.72,0.62,5.4,0.05,1 @0.2,34.4,-3.5 m=vermilion
+rbox scaf_mid 0.58,0.52,4.6,0.04,1 @0.2,31.6,-3.5 m=timber_dark
+# 4 Kido Corps Execution Seal Pillars
+repeat 4 kp {
+  let ang = $kp * 90 + 45
+  let px = -7.2 + cos(rad($ang)) * 9.0
+  let pz = -3.5 + sin(rad($ang)) * 9.0
+  rcyl kido_pil_$kp 0.38,0.48,3.6,0.04,10 @$px,29.6,$pz m=sekkiseki
+  rbox kido_orb_$kp 0.52,0.52,0.52,0.06,1 @$px,31.7,$pz m=lantern_glow
+}
+
+# --- The Sokyoku Halberd (Naginata) + Heavy Braided Sealing Ropes ---
+rcyl sok_shaft 0.36,0.44,14.8,0.04,12 @-7.2,34.9,-3.5 m=gold_trim
+sweep sok_blade "-7.2,39.4,-3.5,1.0,0|-6.3,41.8,-3.5,1.45,0|-5.8,44.4,-3.5,1.05,0|-6.9,46.8,-3.5,0.22,0" profile=blade w=1.95 h=0.28 up=0,0,1 m=srdi_metal
+torus sok_collar R=0.68 r=0.20 seg=20 tube=8 @-7.2,39.2,-3.5 m=gold_trim
+tube sok_rope1 "-7.2,38.4,-3.5;-10.2,33.2,-6.5;-12.2,28.1,-8.5" 0.24 8 m=rope_seal
+tube sok_rope2 "-7.2,38.4,-3.5;-10.2,33.2,-0.5;-12.2,28.1,1.5" 0.24 8 m=rope_seal
+tube sok_rope3 "-7.2,36.8,-3.5;-4.6,32.2,-6.8;-2.6,28.1,-8.6" 0.24 8 m=rope_seal
+tube sok_rope4 "-7.2,36.8,-3.5;-4.6,32.2,-0.2;-2.6,28.1,1.6" 0.24 8 m=rope_seal
+
+# --- KIKOOU (The Blaze Fledgling King — Sculpted Fiery Sakuga Phoenix!) ---
+if $kikoou == 1 {
+  # Proud sculpted avian body, arched muscular neck & sharp hooked phoenix beak
+  spline kikoou_torso "-10.2,41.6,-3.5,0.65|-7.4,43.0,-3.5,1.45|-4.8,44.2,-3.5,1.15|-2.8,46.4,-3.5,0.75|-1.0,46.2,-3.5,0.52|0.8,44.6,-3.5,0.14" 16 m=kikoou_body
+  # Blazing Head Crest Plumes sweeping dynamically backward
+  ribbon_curve kikoou_crest1 "-2.0,46.6,-3.5;-4.4,49.0,-4.0;-7.6,49.8,-4.4" w=1.35 segs=22 up=0,0,1 crescent=1 m=kikoou_core
+  ribbon_curve kikoou_crest2 "-2.0,46.6,-3.5;-4.4,49.0,-3.0;-7.6,49.8,-2.6" w=1.35 segs=22 up=0,0,1 crescent=1 m=kikoou_core
+  # 4-Layered Dramatic Soaring Left Flame Wings (32u wingspan with crisp flame feather arcs!)
+  ribbon_curve kikoou_wl1 "-6.4,43.6,-4.2;-9.2,48.2,-8.8;-13.8,53.2,-14.0;-19.2,54.8,-17.8" w=4.4 segs=32 up=0,1,0 crescent=1 m=kikoou_wing
+  ribbon_curve kikoou_wl2 "-6.6,43.2,-4.4;-10.2,46.4,-9.2;-15.2,49.8,-13.6;-20.0,49.2,-16.8" w=3.4 segs=28 up=0,1,0 crescent=1 m=kikoou_core
+  ribbon_curve kikoou_wl3 "-7.0,42.8,-4.2;-11.0,44.6,-8.2;-15.4,46.0,-11.6;-19.0,44.2,-14.0" w=2.6 segs=24 up=0,1,0 crescent=1 m=kikoou_wing
+  ribbon_curve kikoou_wl4 "-7.4,42.4,-4.0;-11.2,42.8,-7.2;-14.8,42.4,-10.0;-17.6,40.4,-11.8" w=2.0 segs=20 up=0,1,0 crescent=1 m=kikoou_core
+  # 4-Layered Dramatic Soaring Right Flame Wings
+  ribbon_curve kikoou_wr1 "-6.4,43.6,-2.8;-9.2,48.2,1.8;-13.8,53.2,7.0;-19.2,54.8,10.8" w=4.4 segs=32 up=0,1,0 crescent=1 m=kikoou_wing
+  ribbon_curve kikoou_wr2 "-6.6,43.2,-2.6;-10.2,46.4,2.2;-15.2,49.8,6.6;-20.0,49.2,9.8" w=3.4 segs=28 up=0,1,0 crescent=1 m=kikoou_core
+  ribbon_curve kikoou_wr3 "-7.0,42.8,-2.8;-11.0,44.6,1.2;-15.4,46.0,4.6;-19.0,44.2,7.0" w=2.6 segs=24 up=0,1,0 crescent=1 m=kikoou_wing
+  ribbon_curve kikoou_wr4 "-7.4,42.4,-3.0;-11.2,42.8,0.2;-14.8,42.4,3.0;-17.6,40.4,4.8" w=2.0 segs=20 up=0,1,0 crescent=1 m=kikoou_core
+  # Three Long Sinuous Streaming Phoenix Tail Plumes
+  ribbon_curve kikoou_tail1 "-10.0,41.6,-3.5;-14.0,40.2,-5.0;-19.0,42.4,-6.4;-24.2,46.2,-7.2" w=2.4 segs=28 up=0,1,0 crescent=1 m=kikoou_wing
+  ribbon_curve kikoou_tail2 "-10.0,41.6,-3.5;-14.4,39.6,-3.5;-19.6,41.2,-3.5;-25.2,44.4,-3.5" w=2.6 segs=28 up=0,1,0 crescent=1 m=kikoou_core
+  ribbon_curve kikoou_tail3 "-10.0,41.6,-3.5;-14.0,40.2,-2.0;-19.0,42.4,-0.6;-24.2,46.2,0.2" w=2.4 segs=28 up=0,1,0 crescent=1 m=kikoou_wing
+  vfx_sigil sok_sigil @-7.2,28.05,-3.5 r=8.0 points=8 rings=3 ticks=32 spikes=8 w=0.14 c1=#ff9b26 c2=#ff3c14 c3=#fff4cc
+  emitter kikoou_embers fire @-6.8,43.0,-3.5 count=72 shape=sphere rad=6.4 life=1.4 speed=4.0 grav=2.6 size=0.45,0.08 c1=#fff4c4 c2=#ff7b14 c3=#b81808 i=3.4 blend=add orient=orb prewarm=1
+  light kikoou_light point @-2.5,44.0,-3.5 c=#ff7d24 i=5.2
+}
+
+# ----------------------------------------------------------------------------
+# 2. THE SENZAIKYU (Palace of Penitence) — Fluted White Monolith Tower
+# ----------------------------------------------------------------------------
+cyl senz_plinth 6.8,7.6,3.0,16 @15.8,1.5,-3.5 m=stone_dark
+cyl senz_base 5.5,6.0,5.0,16 @15.8,5.4,-3.5 m=senzaikyu_white
+cyl senz_shaft 4.4,4.8,24.5,20 @15.8,18.4,-3.5 m=senzaikyu_white
+# 12 Vertical Architectural Fluted Buttress Pilasters (kills flat cylinder look!)
+repeat 12 sp {
+  let ang = $sp * 30
+  let px = 15.8 + cos(rad($ang)) * 4.62
+  let pz = -3.5 + sin(rad($ang)) * 4.62
+  rbox senz_pil_$sp 0.45,24.2,0.52,0.04,1 @$px,18.4,$pz r=0,-$ang,0 m=stone_light
+}
+torus senz_band1 R=4.80 r=0.24 seg=28 tube=8 @15.8,11.5,-3.5 m=stone_light
+torus senz_band2 R=4.68 r=0.24 seg=28 tube=8 @15.8,19.2,-3.5 m=stone_light
+torus senz_band3 R=4.56 r=0.26 seg=28 tube=8 @15.8,26.8,-3.5 m=stone_light
+# Recessed Deep-Set Lancet Embrasures framed by Stone Lintels
+repeat 8 sw {
+  let ang = $sw * 45 + 15
+  let sx = 15.8 + cos(rad($ang)) * 4.60
+  let sz = -3.5 + sin(rad($ang)) * 4.60
+  rbox senz_slit_a_$sw 0.28,4.6,0.48,0.02,1 @$sx,15.3,$sz r=0,-$ang,0 m=sekkiseki_dark
+  rbox senz_slit_b_$sw 0.28,4.6,0.48,0.02,1 @$sx,22.9,$sz r=0,-$ang,0 m=sekkiseki_dark
+}
+# Cantilevered Upper Penitence Chamber Crown (Rukia's Cell)
+cyl senz_crown_b 5.4,4.5,1.8,16 @15.8,30.2,-3.5 m=stone_light
+cyl senz_crown 5.4,5.4,4.4,16 @15.8,33.2,-3.5 m=senzaikyu_white
+repeat 8 cw {
+  let ang = $cw * 45 + 22.5
+  let cx = 15.8 + cos(rad($ang)) * 5.36
+  let cz = -3.5 + sin(rad($ang)) * 5.36
+  rbox senz_cwin_$cw 0.24,1.8,0.82,0.02,1 @$cx,33.2,$cz r=0,-$ang,0 m=shoji_lit
+}
+pipe senz_parapet 5.7,5.1,0.9,16 @15.8,35.8,-3.5 m=senzaikyu_white
+roof senz_roof @15.8,36.1,-3.5 style=pagoda span=9.0 depth=9.0 h=3.8 curve=0.38 eaves=0.85 tiles=14 ridge=0.24 m=kawara_royal
+# Elegant Stepped Stone Bridge Corbel Bracket & Dark-Timber Archway facing West (-X)
+rbox senz_corb 2.2,2.2,3.4,0.05,1 @11.2,25.6,-3.5 m=stone_dark
+rbox senz_balc 2.6,0.9,3.8,0.04,1 @11.0,26.8,-3.5 m=stone_light
+rbox senz_arch 1.2,4.4,3.4,0.04,1 @11.2,29.3,-3.5 m=senzaikyu_white
+rbox senz_door 0.6,2.8,1.8,0.02,1 @10.7,28.5,-3.5 m=timber_dark
+
+# ----------------------------------------------------------------------------
+# 3. SENZAIKYU-TO-SOKYOKU ELEVATED BRIDGE (Clean Centered Pier, Proper Abutments)
+# ----------------------------------------------------------------------------
+bridge sok_senz_bridge @5.6,26.85,-3.5 span=11.0 w=2.5 arch=0.55 rails=1 posts=8 style=stone m_deck=stone_light m_rail=senzaikyu_white
+rbox sok_br_pier1 1.55,26.8,2.3,0.06,1 @5.6,13.4,-3.5 m=stone_light
+rbox sok_br_pbase 2.4,2.4,3.2,0.06,1 @5.6,1.2,-3.5 m=stone_dark
+rbox sok_br_cap 2.4,0.95,2.6,0.04,1 @5.6,26.4,-3.5 m=stone_dark
+
+# ----------------------------------------------------------------------------
+# 4. CENTRAL 46 COMPOUND (Chuo Shijuroku — Judicial & Legislative Fortress)
+# ----------------------------------------------------------------------------
+wall_kit c46_wn @0,0,10.2 len=14.0 h=3.2 thick=0.55 pillars=5 coping=0.26 style=plaster m_wall=shikkui m_plinth=stone_dark m_pillar=timber_dark m_coping=kawara_royal
+wall_kit c46_ws @0,0,22.2 len=14.0 h=3.2 thick=0.55 pillars=5 coping=0.26 style=plaster m_wall=shikkui m_plinth=stone_dark m_pillar=timber_dark m_coping=kawara_royal
+wall_kit c46_ww @-7.0,0,16.2 len=12.0 h=3.2 thick=0.55 pillars=4 coping=0.26 style=plaster m_wall=shikkui m_plinth=stone_dark m_pillar=timber_dark m_coping=kawara_royal
+set c46_ww_* r=0,90,0
+wall_kit c46_we @7.0,0,16.2 len=12.0 h=3.2 thick=0.55 pillars=4 coping=0.26 style=plaster m_wall=shikkui m_plinth=stone_dark m_pillar=timber_dark m_coping=kawara_royal
+set c46_we_* r=0,90,0
+rbox c46_gate_b 4.2,3.6,1.8,0.06,2 @0,1.8,10.2 m=timber_dark
+roof c46_gate_r @0,3.55,10.2 style=irimoya span=5.0 depth=2.6 h=1.5 curve=0.35 eaves=0.45 tiles=10 ridge=0.14 m=kawara_royal
+jp_pagoda2 c46_main 0,0,16.5,9.6,3.8,7.4,0,kawara_royal
+jp_hall c46_wing_w -4.8,0,16.5,2.6,2.4,5.4,90,kawara_royal
+jp_hall c46_wing_e 4.8,0,16.5,2.6,2.4,5.4,90,kawara_royal
+rbox maggot_vault 3.4,2.4,3.2,0.08,2 @-9.8,1.2,17.0 m=sekkiseki_dark
+rbox maggot_door 1.6,1.8,0.5,0.04,1 @-9.8,0.9,15.4 m=banner_black
+roof maggot_rf @-9.8,2.35,17.0 style=gable span=3.8 depth=3.6 h=1.1 curve=0.20 eaves=0.35 tiles=8 ridge=0.10 m=kawara
