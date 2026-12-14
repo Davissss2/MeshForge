@@ -648,6 +648,8 @@ pub struct SceneState {
     pub sfx_defs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub instance_arrays: BTreeMap<String, Vec<InstanceTransform>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_assets: BTreeMap<String, String>,
 }
 
 fn default_units() -> String {
@@ -719,6 +721,7 @@ impl Default for SceneState {
             drivers: Vec::new(),
             sfx_defs: BTreeMap::new(),
             instance_arrays: BTreeMap::new(),
+            resolved_assets: BTreeMap::new(),
         }
     }
 }

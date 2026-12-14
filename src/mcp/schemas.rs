@@ -281,11 +281,12 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_upload_asset",
-                "description": "Upload .png/.jpg/.glb/.fbx to Roblox Open Cloud + opt AssetIds.luau.",
+                "description": "Upload .png/.jpg/.glb/.fbx/.wav (or batch) -> ImageId + AssetIds.luau.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
+                        "files": { "type": "array" },
                         "display_name": { "type": "string" },
                         "asset_key": { "type": "string" },
                         "out_assets": { "type": "string" },
@@ -294,8 +295,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "env_path": { "type": "string" },
                         "creator_id": { "type": "string" },
                         "is_group": { "type": "boolean" }
-                    },
-                    "required": ["path"]
+                    }
                 }
             }),
             json!({
@@ -420,7 +420,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_skill_export",
-                "description": "1:1 Timeline -> Polaris --!strict Skill.Play (anim+VFX+events).",
+                "description": "Timeline -> Polaris Skill.Play (anim+VFX+SFX+events).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -433,6 +433,9 @@ pub(super) fn tools_list() -> &'static Value {
                         "origin_mode": { "type": "string" },
                         "textures": { "type": "object" },
                         "meshes": { "type": "object" },
+                        "audio": { "type": "object" },
+                        "sfx_dsl": { "type": "string" },
+                        "upload_audio": { "type": "boolean" },
                         "export_vfx_meshes": { "type": "boolean" },
                         "upload_meshes": { "type": "boolean" },
                         "api_key": { "type": "string" },
@@ -488,6 +491,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "out_catalog": { "type": "string" },
                         "legacy_editable_mesh": { "type": "boolean" },
                         "out_luau": { "type": "string" },
+                        "out_rbxmx": { "type": "string" },
                         "out_glb": { "type": "string" },
                         "out_fbx": { "type": "string" },
                         "out_blender_py": { "type": "string" },

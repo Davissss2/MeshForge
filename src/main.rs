@@ -2002,3 +2002,5 @@ mod tests_upgrades;
 mod tests_sfx;
 #[cfg(test)]
 mod tests_video;
+#[cfg(test)]
+mod tests_pillars;

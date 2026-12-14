@@ -28,6 +28,7 @@ pub struct RobloxSkillExportOptions {
     pub origin_mode: String, // "hrp" (default) | "feet"
     pub textures: HashMap<String, String>,
     pub meshes: HashMap<String, String>, // obj_id -> rbxassetid:// mesh for vfx_mesh_*
+    pub audio: HashMap<String, String>,  // sfx_name -> rbxassetid:// audio SoundId
 }
 
 impl Default for RobloxSkillExportOptions {
@@ -41,6 +42,7 @@ impl Default for RobloxSkillExportOptions {
             origin_mode: "hrp".into(),
             textures: HashMap::new(),
             meshes: HashMap::new(),
+            audio: HashMap::new(),
         }
     }
 }
@@ -530,6 +532,16 @@ pub fn build_roblox_skill_luau_split(engine: &SceneEngine, opts: &RobloxSkillExp
     let ev_tbl = emit_events_table(engine, dur);
     let vfx_tbl = emit_vfx_objects_table(engine, opts);
     let em_tbl = emit_emitters_table(engine, opts);
+    let audio_tbl = {
+        let mut pairs: Vec<(&String, &String)> = opts.audio.iter().collect();
+        pairs.sort_by(|a, b| a.0.cmp(b.0));
+        if pairs.is_empty() {
+            "{}".to_string()
+        } else {
+            let rows: Vec<String> = pairs.into_iter().map(|(k, v)| format!("[{}]={}", luau_str(k), luau_str(v))).collect();
+            format!("{{{}}}", rows.join(","))
+        }
+    };
 
     let mut main = String::with_capacity(12_000);
     if opts.polaris_module { main.push_str("--!strict\n"); }
@@ -547,15 +559,15 @@ pub fn build_roblox_skill_luau_split(engine: &SceneEngine, opts: &RobloxSkillExp
         main.push_str(&format!(
             "local Data: any = require(script.Parent.{})\n\
              local SKILL_NAME: string, DURATION: number, DEFAULT_ORIGIN_MODE: string = Data.SKILL_NAME, Data.DURATION, Data.DEFAULT_ORIGIN_MODE\n\
-             local ANIM_DATA: any, TIMELINE_EVENTS: {{any}}, VFX_OBJECTS: {{any}}, VFX_EMITTERS: {{any}} = Data.ANIM_DATA, Data.TIMELINE_EVENTS, Data.VFX_OBJECTS, Data.VFX_EMITTERS\n",
+             local ANIM_DATA: any, TIMELINE_EVENTS: {{any}}, VFX_OBJECTS: {{any}}, VFX_EMITTERS: {{any}}, SKILL_AUDIO: {{[string]: string}} = Data.ANIM_DATA, Data.TIMELINE_EVENTS, Data.VFX_OBJECTS, Data.VFX_EMITTERS, Data.SKILL_AUDIO or {{}}\n",
             mod_name
         ));
         let data_luau = format!(
             "--!strict\n-- MeshForge Skill Data ({})\nreturn {{\n\
              SKILL_NAME = {},\nDURATION = {},\nDEFAULT_ORIGIN_MODE = {},\n\
-             ANIM_DATA = {},\nTIMELINE_EVENTS = {},\nVFX_OBJECTS = {},\nVFX_EMITTERS = {},\n}}\n",
+             ANIM_DATA = {},\nTIMELINE_EVENTS = {},\nVFX_OBJECTS = {},\nVFX_EMITTERS = {},\nSKILL_AUDIO = {},\n}}\n",
             safe_name, luau_str(&safe_name), fmt_f(dur, 3), luau_str(origin_mode),
-            anim_tbl, ev_tbl, vfx_tbl, em_tbl
+            anim_tbl, ev_tbl, vfx_tbl, em_tbl, audio_tbl
         );
         Some(data_luau)
     } else {
@@ -564,9 +576,10 @@ pub fn build_roblox_skill_luau_split(engine: &SceneEngine, opts: &RobloxSkillExp
              local ANIM_DATA: any = {}\n\
              local TIMELINE_EVENTS: {{{{t: number, name: string, arg: string}}}} = {}\n\
              local VFX_OBJECTS: {{any}} = {}\n\
-             local VFX_EMITTERS: {{any}} = {}\n",
+             local VFX_EMITTERS: {{any}} = {}\n\
+             local SKILL_AUDIO: {{[string]: string}} = {}\n",
             luau_str(&safe_name), fmt_f(dur, 3), luau_str(origin_mode),
-            anim_tbl, ev_tbl, vfx_tbl, em_tbl
+            anim_tbl, ev_tbl, vfx_tbl, em_tbl, audio_tbl
         ));
         None
     };

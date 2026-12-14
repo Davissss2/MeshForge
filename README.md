@@ -16,7 +16,7 @@
 [![Zero Deps](https://img.shields.io/badge/Runtime-0%20GPU%20%C2%B7%200%20Blender%20%C2%B7%200%20Node-06b6d4?style=flat-square)](#why-meshforge)
 [![Composable](https://img.shields.io/badge/Architecture-Zero--Hardcode%20Layer--1%20Primitives-a855f7?style=flat-square)](#why-meshforge)
 [![MCP Native](https://img.shields.io/badge/MCP-JSON--RPC%202.0%20Stdio-f59e0b?style=flat-square)](#ai-agent--mcp-integration)
-[![Tests](https://img.shields.io/badge/Tests-77%2F77%20Passing-22c55e?style=flat-square)](#quickstart)
+[![Tests](https://img.shields.io/badge/Tests-112%2F112%20Passing-22c55e?style=flat-square)](#quickstart)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
 
 [MeshForge vs Blender Benchmark](#meshforge-vs-blender-522-lts--anime-head-to-head-benchmark) · [3D Character & Inline IK](#1-zero-hardcode-3d-character-modeling-armorcloth-primitives--inline-ik) · [Anim & Crisp Sakuga VFX](#2-custom-3d-animation--parametric-anime-vfx-zero-hardcodes) · [Complete Game UI Maker](#3-complete-game-ui-maker--live-3d-icons-scale-only-roblox-export) · [Solid CAD & CSG](#4-watertight-solid-modeling-f64-csg--craftsmanship-lint) · [Voxel Dioramas](#5-aaa-voxel-sculpting--anime-dioramas) · [Rigging & Mocap](#6-character-rigging-bvh-mocap-lip-sync--game-kits) · [Path Tracing & PBR](#7-bvh-path-tracing-sdf-3d-furmoss--2k-procedural-pbr) · [MCP & Numeric QA](#ai-agent--mcp-integration) · [Quickstart](#quickstart)
@@ -54,6 +54,29 @@ Traditional 3D/UI pipelines (Blender `bpy`, Maya, Figma, After Effects) were des
 | **Procedural Game SFX & Audio QA** | External DAWs, stock libraries, manual loudness/clipping checks | **0-dep pure-Rust DSP**: PolyBLEP oscillators, FM, Karplus-Strong, modal resonators, stereo unison & `rev=1` suction, Cytomic ZDF SVF sweeps, 4× oversampled drive, 8-channel modulated Hadamard FDN reverb, 36 presets, deterministic `--variations`, `<5 ms` JSON `sfx-audit --autofix --strict` + spectrogram PNG, and frame-exact clip `sfx-sync` |
 | **Spatial & Quality Verification** | Burn vision tokens guessing if feet sink or buttons overlap | **`<2 ms` JSON numeric truth**: exact point-to-triangle `query clearance`, `query bones --time`, `query contacts`, `query rig_audit`, `query vfx`, `query craft`, `query invariants`, `assert` |
 | **LLM Token Efficiency** | 50,000–4,000,000 tokens for `.obj` or verbose `bpy` scripts | **176–3,700 Micro-DSL tokens** (`-96%` to `-99.98%`) + delta-first MCP responses |
+
+---
+
+## Recommended AI Workflow: Use Blender + MeshForge Together
+
+> **Important Note:** MeshForge is built as a **high-speed AI companion and production pipeline — not a full replacement for Blender**. For the best results in AI-assisted 3D and game development, **we recommend using Blender and MeshForge together**, letting each tool do what it does best:
+
+- **Use Blender for:** Hero character sculpting, intricate custom buildings/props, complex topology/UVs, custom anime VFX base meshes, and final offline Cycles/OIDN hero stills.
+- **Use MeshForge for:** Fast AI-driven assembly, WYSIWYG animation + VFX timelines (`vfx_crescent`, `vfx_tornado`, `vfx_crater`, `vfx_mesh`), `ik_foot`/`ik_hand` combat animation polishing, living maps (`road_spline`/`wall_spline`/`fence_spline` + `scatter avoid=Road,Spawn slope<25 ground_seat`), world-space triplanar UVs (`uv:box_world studs=10`), dual-viewport Game UIs (`1920x1080` + `844x390` mobile + Roblox TopBar), layered normalized SFX (`mix sub_punch + hit_crack + impact_tail`), `<2 ms` numeric QA, reusable local libraries (`save_asset`/`use_asset`), and 1-step native export (`.rbxmx`, `AssetIds.luau`, Roblox/Godot/Unity/UE5).
+
+### Seamless Blender -> MeshForge Bridge (`import_mesh`)
+
+Model your hero assets or custom VFX meshes in Blender, export `.glb` or `.fbx`, and drop them straight into MeshForge's timeline, rig, PBR, QA, and Open Cloud pipeline:
+
+```text
+# Import a Blender/Meshy .glb or .fbx, bind to a rig bone, split by material, and preview under Roblox Future lighting:
+env roblox_future
+rig hero humanoid
+import_mesh blade assets/hero_sword.glb attach=hero:hand_r merge_by_material=1
+vfx_mesh slash_fx src=assets/custom_slash.fbx uv_scroll=2.0 erode=0.25 @0,1.2,0
+```
+
+You get **Blender's 3D artistry ceiling** combined with **MeshForge's AI ergonomics, speed, numeric verification, and 1-click engine publishing**.
 
 ---
 

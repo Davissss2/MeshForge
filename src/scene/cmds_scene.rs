@@ -834,9 +834,16 @@ impl SceneEngine {
             }
             return Ok(());
         }
+        let full_spec = if spec == "clear" || extra.is_empty() {
+            spec.clone()
+        } else if spec.contains(':') {
+            format!("{},{}", spec, extra.join(","))
+        } else {
+            format!("{}:{}", spec, extra.join(","))
+        };
         for idx in idxs {
             let obj = &mut self.state.objects[idx];
-            if spec == "clear" { obj.mods.clear(); } else { obj.mods.push(spec.clone()); }
+            if full_spec == "clear" { obj.mods.clear(); } else { obj.mods.push(full_spec.clone()); }
         }
         Ok(())
     }

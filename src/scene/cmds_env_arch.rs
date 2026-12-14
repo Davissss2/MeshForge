@@ -667,4 +667,143 @@ impl SceneEngine {
         }
         Ok(())
     }
+
+    /// Curved living-map splines (`road_spline`, `wall_spline`, `fence_spline`) with continuous arc-length UVs
+    /// and optional terrain ground-projection (`on=<terrain>`).
+    pub(super) fn cmd_env_spline(&mut self, kind: &str, args: &[String]) -> Result<(), String> {
+        let id = args
+            .first()
+            .ok_or_else(|| format!("usage: {} <id> \"x0,y0,z0;x1,y1,z1;...\" [w=4 h=3 segs=32 uv_tile=4 on=<terrain> m=mat]", kind))?
+            .clone();
+        let mut pts_raw = String::new();
+        let mut w = 4.0f32;
+        let mut curb = 0.35f32;
+        let mut curb_h = 0.16f32;
+        let mut crown = 0.04f32;
+        let mut h = if kind == "fence_spline" { 1.25 } else { 3.0 };
+        let mut thick = 0.45f32;
+        let mut cap = 0.10f32;
+        let mut pillars = 0usize;
+        let mut post_step = 2.0f32;
+        let mut rails = 2usize;
+        let mut post_r = 0.06f32;
+        let mut rail_h = 0.08f32;
+        let mut segs = 32usize;
+        let mut uv_tile = 4.0f32;
+        let mut mat = "default".to_string();
+        let mut mat_curb: Option<String> = None;
+        let mut on_surf: Option<String> = None;
+        let mut pos = [0.0f32; 3];
+
+        for tok in args.get(1..).unwrap_or(&[]) {
+            if let Some(rest) = tok.strip_prefix('@') {
+                pos = super::eval::parse_vec3(rest);
+            } else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "pts" | "path" | "points" => pts_raw = v.to_string(),
+                    "w" | "width" => w = v.parse().unwrap_or(w),
+                    "curb" | "sidewalk" => curb = v.parse().unwrap_or(curb),
+                    "curb_h" => curb_h = v.parse().unwrap_or(curb_h),
+                    "crown" => crown = v.parse().unwrap_or(crown),
+                    "h" | "height" => h = v.parse().unwrap_or(h),
+                    "thick" | "t" => thick = v.parse().unwrap_or(thick),
+                    "cap" | "coping" => cap = v.parse().unwrap_or(cap),
+                    "pillars" | "posts" => pillars = v.parse().unwrap_or(pillars),
+                    "post_step" | "step" => post_step = v.parse().unwrap_or(post_step),
+                    "rails" => rails = v.parse().unwrap_or(rails),
+                    "post_r" => post_r = v.parse().unwrap_or(post_r),
+                    "rail_h" => rail_h = v.parse().unwrap_or(rail_h),
+                    "segs" | "seg" => segs = v.parse().unwrap_or(segs),
+                    "uv_tile" | "studs" | "tile" => uv_tile = v.parse().unwrap_or(uv_tile),
+                    "m" | "mat" | "material" => mat = v.to_string(),
+                    "m_curb" | "curb_mat" => mat_curb = Some(v.to_string()),
+                    "on" | "ground" | "terrain" => on_surf = Some(v.to_string()),
+                    _ => {}
+                }
+            } else if pts_raw.is_empty() && (tok.contains(';') || tok.contains('|')) {
+                pts_raw = tok.clone();
+            }
+        }
+
+        let mut ctrl: Vec<Vec3> = Vec::new();
+        for seg in pts_raw.split([';', '|']).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            let nums: Vec<f32> = seg.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if nums.len() >= 3 {
+                ctrl.push(Vec3::new(nums[0], nums[1], nums[2]));
+            } else if nums.len() == 2 {
+                ctrl.push(Vec3::new(nums[0], 0.0, nums[1]));
+            }
+        }
+        if ctrl.len() < 2 {
+            return Err(format!("{} requires >= 2 control points (e.g. \"0,0,0;10,0,4;20,0,0\")", kind));
+        }
+
+        // Optional surface height sampler via vertical downward raycast onto `on=<terrain>`
+        let surf_tris: Option<Vec<(Vec3, Vec3, Vec3)>> = on_surf.as_deref().and_then(|sid| {
+            let sobj = self.state.objects.iter().find(|o| o.id == sid)?;
+            let mut sm = (*self.get_object_mesh(sobj)).clone();
+            sm.transform(self.world_matrix(sid));
+            let mut tris = Vec::with_capacity(sm.indices.len() / 3);
+            for tri in sm.indices.chunks_exact(3) {
+                let (Some(&a), Some(&b), Some(&c)) = (
+                    sm.positions.get(tri[0] as usize),
+                    sm.positions.get(tri[1] as usize),
+                    sm.positions.get(tri[2] as usize),
+                ) else { continue; };
+                tris.push((Vec3::from_arr(a), Vec3::from_arr(b), Vec3::from_arr(c)));
+            }
+            Some(tris)
+        });
+
+        let height_sampler = |x: f32, z: f32| -> f32 {
+            if let Some(ref tris) = surf_tris {
+                let mut best_y: Option<f32> = None;
+                for &(a, b, c) in tris {
+                    let v0x = c.x - a.x; let v0z = c.z - a.z;
+                    let v1x = b.x - a.x; let v1z = b.z - a.z;
+                    let v2x = x - a.x;   let v2z = z - a.z;
+                    let dot00 = v0x * v0x + v0z * v0z;
+                    let dot01 = v0x * v1x + v0z * v1z;
+                    let dot02 = v0x * v2x + v0z * v2z;
+                    let dot11 = v1x * v1x + v1z * v1z;
+                    let dot12 = v1x * v2x + v1z * v2z;
+                    let denom = dot00 * dot11 - dot01 * dot01;
+                    if denom.abs() < 1e-8 { continue; }
+                    let inv = 1.0 / denom;
+                    let u = (dot11 * dot02 - dot01 * dot12) * inv;
+                    let v = (dot00 * dot12 - dot01 * dot02) * inv;
+                    if u >= -1e-4 && v >= -1e-4 && u + v <= 1.0001 {
+                        let y = a.y + (c.y - a.y) * u + (b.y - a.y) * v;
+                        best_y = Some(best_y.map(|by| by.max(y)).unwrap_or(y));
+                    }
+                }
+                if let Some(y) = best_y { return y; }
+            }
+            0.0
+        };
+        let hf_opt: Option<&dyn Fn(f32, f32) -> f32> = if surf_tris.is_some() { Some(&height_sampler) } else { None };
+
+        match kind {
+            "road_spline" => {
+                let (road_m, curbs_opt) = crate::mesh::build_road_spline_meshes(
+                    &ctrl, w, curb, curb_h, crown, segs, uv_tile, hf_opt,
+                );
+                self.upsert_custom_mesh(id.clone(), road_m, pos, mat.clone());
+                if let Some(cm) = curbs_opt {
+                    let cmat = mat_curb.unwrap_or(mat);
+                    self.upsert_custom_mesh(format!("{}_curbs", id), cm, pos, cmat);
+                }
+            }
+            "wall_spline" => {
+                let wm = crate::mesh::build_wall_spline_mesh(&ctrl, h, thick, cap, pillars, segs, uv_tile, hf_opt);
+                self.upsert_custom_mesh(id, wm, pos, mat);
+            }
+            "fence_spline" => {
+                let fm = crate::mesh::build_fence_spline_mesh(&ctrl, h, post_step, rails, post_r, rail_h, segs, uv_tile, hf_opt);
+                self.upsert_custom_mesh(id, fm, pos, mat);
+            }
+            _ => return Err(format!("unknown spline kind '{}'", kind)),
+        }
+        Ok(())
+    }
 }

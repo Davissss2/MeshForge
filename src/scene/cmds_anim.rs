@@ -283,6 +283,230 @@ impl SceneEngine {
         Ok(())
     }
 
+    /// `ik_foot <rigId> [side=both|l|r] [ground=true|false] [y=0.0] [pin=1] [weight=1.0] [t0=0 t1=1] [fade=0.08] [ease=cubic_in_out] [off]`
+    /// High-level foot IK & ground lock with optional smooth timeline weight curve (prevents foot skating without hand-editing Eulers).
+    pub(super) fn cmd_ik_foot(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args.first().ok_or("usage: ik_foot <rigId> [side=both|l|r] [ground=true] [y=0.0] [weight=1.0] [t0=.. t1=..]")?.clone();
+        if args.get(1).map(|s| matches!(s.to_lowercase().as_str(), "off" | "clear" | "none" | "0")).unwrap_or(false) {
+            if let Some(rig) = self.state.rigs.get_mut(&rig_id) {
+                rig.ik_chains.retain(|c| !c.id.starts_with("ik_foot_") && c.foot_lock_y.is_none());
+            }
+            return Ok(());
+        }
+        let mut side = "both".to_string();
+        let mut ground = true;
+        let mut floor_y: Option<f32> = None;
+        let mut pin_xz = true;
+        let mut weight = 1.0f32;
+        let mut t0_opt: Option<f32> = None;
+        let mut t1_opt: Option<f32> = None;
+        let mut fade = 0.08f32;
+        let mut ease = "cubic_in_out".to_string();
+        let mut target_pos: Option<[f32; 3]> = None;
+
+        for tok in args.get(1..).unwrap_or(&[]) {
+            if let Some(rest) = tok.strip_prefix('@') {
+                target_pos = Some(self.resolve_pos_expr(rest));
+            } else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "side" | "foot" => side = v.to_lowercase(),
+                    "ground" | "lock" | "floor_lock" => ground = !matches!(v.to_lowercase().as_str(), "0" | "false" | "off" | "no"),
+                    "y" | "floor" => floor_y = v.parse().ok(),
+                    "pin" | "pin_xz" => pin_xz = !matches!(v.to_lowercase().as_str(), "0" | "false" | "off" | "no"),
+                    "w" | "weight" => weight = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0),
+                    "t0" | "start" => t0_opt = v.parse().ok(),
+                    "t1" | "end" => t1_opt = v.parse().ok(),
+                    "fade" | "blend" => fade = v.parse::<f32>().unwrap_or(0.08).clamp(0.01, 2.0),
+                    "ease" => ease = v.to_lowercase(),
+                    "target" => target_pos = Some(self.resolve_pos_expr(v.trim_start_matches('@'))),
+                    _ => {}
+                }
+            }
+        }
+        let rig = self.state.rigs.get_mut(&rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
+        let eff_y = floor_y.unwrap_or(rig.origin[1]);
+        let matches_side = |bname: &str| -> bool {
+            let l = bname.to_lowercase();
+            let is_l = l.ends_with("_l") || l.contains("left") || l.ends_with(".l");
+            let is_r = l.ends_with("_r") || l.contains("right") || l.ends_with(".r");
+            match side.as_str() {
+                "l" | "left" => is_l,
+                "r" | "right" => is_r,
+                _ => true,
+            }
+        };
+        let mut foot_bones: Vec<String> = rig.bones.iter()
+            .filter(|b| {
+                let l = b.name.to_lowercase();
+                (l.contains("foot") || l.contains("ankle") || l.contains("lower_l") || l.contains("lower_r")) && matches_side(&b.name)
+            })
+            .map(|b| b.name.clone())
+            .collect();
+        if foot_bones.is_empty() {
+            foot_bones = rig.bones.iter()
+                .filter(|b| {
+                    let l = b.name.to_lowercase();
+                    (l.contains("leg") || l.contains("shin")) && matches_side(&b.name)
+                })
+                .map(|b| b.name.clone())
+                .collect();
+        }
+        if foot_bones.is_empty() {
+            return Err(format!("no matching foot bones found in rig '{}' for side='{}'", rig_id, side));
+        }
+        let mut created_ids = Vec::new();
+        for fb in foot_bones {
+            let cid = format!("ik_foot_{}", fb);
+            let ik = IkConstraint {
+                id: cid.clone(),
+                end_bone: fb,
+                target: target_pos.unwrap_or([0.0, eff_y, 0.0]),
+                pole: None,
+                foot_lock_y: if ground { Some(eff_y) } else { None },
+                weight,
+                chain_len: 2,
+                pin_xz: ground && pin_xz,
+                target_ref: None,
+                target_offset: [0.0; 3],
+            };
+            if let Some(ex) = rig.ik_chains.iter_mut().find(|c| c.id == cid) { *ex = ik; }
+            else { rig.ik_chains.push(ik); }
+            created_ids.push(cid);
+        }
+        if let (Some(t0), Some(t1)) = (t0_opt, t1_opt) {
+            let cname = self.state.timeline.active_clip.clone();
+            let dur = self.state.timeline.duration.max(t1 + fade).max(0.2);
+            let clip = self.state.clips.entry(cname.clone()).or_insert_with(|| crate::anim::AnimClip::new(&cname, dur));
+            for cid in created_ids {
+                let key = format!("{}:ik:{}", rig_id, cid);
+                let pre = (t0 - fade).max(0.0);
+                let post = (t1 + fade).min(clip.duration.max(t1 + fade));
+                clip.set_key(&key, "weight", pre, [0.0, 0.0, 0.0], &ease);
+                clip.set_key(&key, "weight", t0, [weight, 0.0, 0.0], &ease);
+                clip.set_key(&key, "weight", t1, [weight, 0.0, 0.0], &ease);
+                clip.set_key(&key, "weight", post, [0.0, 0.0, 0.0], &ease);
+            }
+        }
+        Ok(())
+    }
+
+    /// `ik_hand <rigId> [side=r|l|both] target=<obj|socket|rig:bone|@x,y,z> [pole=x,y,z] [off=dx,dy,dz] [weight=1.0] [t0=.. t1=..] [fade=0.08] [ease=cubic_in_out] [off]`
+    /// High-level hand IK with target tracking & smooth timeline weight curves for weapon grips, grabs & impactful strikes.
+    pub(super) fn cmd_ik_hand(&mut self, args: &[String]) -> Result<(), String> {
+        let rig_id = args.first().ok_or("usage: ik_hand <rigId> [side=r|l|both] target=<obj|@x,y,z|rig:bone> [weight=1.0] [t0=.. t1=..]")?.clone();
+        if args.get(1).map(|s| matches!(s.to_lowercase().as_str(), "off" | "clear" | "none" | "0")).unwrap_or(false) {
+            if let Some(rig) = self.state.rigs.get_mut(&rig_id) {
+                rig.ik_chains.retain(|c| !c.id.starts_with("ik_hand_"));
+            }
+            return Ok(());
+        }
+        let mut side = "r".to_string();
+        let mut target = [0.0f32; 3];
+        let mut target_ref: Option<String> = None;
+        let mut target_offset = [0.0f32; 3];
+        let mut pole: Option<[f32; 3]> = None;
+        let mut weight = 1.0f32;
+        let mut t0_opt: Option<f32> = None;
+        let mut t1_opt: Option<f32> = None;
+        let mut fade = 0.08f32;
+        let mut ease = "cubic_in_out".to_string();
+
+        for tok in args.get(1..).unwrap_or(&[]) {
+            if let Some(rest) = tok.strip_prefix('@') {
+                target = self.resolve_pos_expr(rest);
+                target_ref = None;
+            } else if let Some((k, v)) = tok.split_once('=') {
+                match k.to_lowercase().as_str() {
+                    "side" | "hand" => side = v.to_lowercase(),
+                    "target" | "t" | "follow" => {
+                        if v.starts_with('@') || v.contains(',') {
+                            target = self.resolve_pos_expr(v.trim_start_matches('@'));
+                            target_ref = None;
+                        } else {
+                            target_ref = Some(self.resolve_rig_target(v));
+                        }
+                    }
+                    "pole" | "p" => pole = Some(self.resolve_pos_expr(v)),
+                    "off" | "offset" => target_offset = parse_vec3(v),
+                    "w" | "weight" => weight = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0),
+                    "t0" | "start" => t0_opt = v.parse().ok(),
+                    "t1" | "end" => t1_opt = v.parse().ok(),
+                    "fade" | "blend" => fade = v.parse::<f32>().unwrap_or(0.08).clamp(0.01, 2.0),
+                    "ease" => ease = v.to_lowercase(),
+                    _ => {}
+                }
+            } else if matches!(tok.to_lowercase().as_str(), "l" | "r" | "left" | "right" | "both") {
+                side = tok.to_lowercase();
+            } else {
+                target_ref = Some(self.resolve_rig_target(tok));
+            }
+        }
+        let rig = self.state.rigs.get_mut(&rig_id).ok_or_else(|| format!("rig '{}' not found", rig_id))?;
+        let matches_side = |bname: &str| -> bool {
+            let l = bname.to_lowercase();
+            let is_l = l.ends_with("_l") || l.contains("left") || l.ends_with(".l");
+            let is_r = l.ends_with("_r") || l.contains("right") || l.ends_with(".r");
+            match side.as_str() {
+                "l" | "left" => is_l,
+                "r" | "right" => is_r,
+                _ => true,
+            }
+        };
+        let mut hand_bones: Vec<String> = rig.bones.iter()
+            .filter(|b| {
+                let l = b.name.to_lowercase();
+                (l.contains("hand") || l.contains("wrist")) && matches_side(&b.name)
+            })
+            .map(|b| b.name.clone())
+            .collect();
+        if hand_bones.is_empty() {
+            hand_bones = rig.bones.iter()
+                .filter(|b| {
+                    let l = b.name.to_lowercase();
+                    (l.contains("lower_arm") || l.contains("forearm") || l.contains("arm")) && matches_side(&b.name)
+                })
+                .map(|b| b.name.clone())
+                .collect();
+        }
+        if hand_bones.is_empty() {
+            return Err(format!("no matching hand bones found in rig '{}' for side='{}'", rig_id, side));
+        }
+        let mut created_ids = Vec::new();
+        for hb in hand_bones {
+            let cid = format!("ik_hand_{}", hb);
+            let ik = IkConstraint {
+                id: cid.clone(),
+                end_bone: hb,
+                target,
+                pole,
+                foot_lock_y: None,
+                weight,
+                chain_len: 2,
+                pin_xz: false,
+                target_ref: target_ref.clone(),
+                target_offset,
+            };
+            if let Some(ex) = rig.ik_chains.iter_mut().find(|c| c.id == cid) { *ex = ik; }
+            else { rig.ik_chains.push(ik); }
+            created_ids.push(cid);
+        }
+        if let (Some(t0), Some(t1)) = (t0_opt, t1_opt) {
+            let cname = self.state.timeline.active_clip.clone();
+            let dur = self.state.timeline.duration.max(t1 + fade).max(0.2);
+            let clip = self.state.clips.entry(cname.clone()).or_insert_with(|| crate::anim::AnimClip::new(&cname, dur));
+            for cid in created_ids {
+                let key = format!("{}:ik:{}", rig_id, cid);
+                let pre = (t0 - fade).max(0.0);
+                let post = (t1 + fade).min(clip.duration.max(t1 + fade));
+                clip.set_key(&key, "weight", pre, [0.0, 0.0, 0.0], &ease);
+                clip.set_key(&key, "weight", t0, [weight, 0.0, 0.0], &ease);
+                clip.set_key(&key, "weight", t1, [weight, 0.0, 0.0], &ease);
+                clip.set_key(&key, "weight", post, [0.0, 0.0, 0.0], &ease);
+            }
+        }
+        Ok(())
+    }
+
     /// `foot_plant <rigId> [floor=0] [sole=0] [clip=name]`
     /// Automatically adjusts `hips.y` at every keyframe so the lowest foot joint touches `floor + sole` (zero floating/sinking).
     pub(super) fn cmd_foot_plant(&mut self, args: &[String]) -> Result<(), String> {

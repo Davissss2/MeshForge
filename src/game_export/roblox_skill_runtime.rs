@@ -166,7 +166,11 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 				fired[idx] = true
 				if ev.name == "impact_frame" then triggerImpact(ev.arg) elseif ev.name == "cam_fov" then usedFov = true; triggerFov(ev.arg)
 				elseif ev.name == "hitstop" and animTrack then local p = string.split(ev.arg, ","); local hd, hs = tonumber(p[1]) or 0.06, tonumber(p[2]) or 0.05; animTrack:AdjustSpeed(hs); task.delay(hd, function() if animTrack and animTrack.IsPlaying then animTrack:AdjustSpeed(1) end end)
-				elseif ev.name == "cam_shake" and hum then local p = string.split(ev.arg, ","); shakeAmp = tonumber(p[1]) or 0.35; shakeStart = elapsed; shakeDur = math.clamp(tonumber(p[2]) or 0.28, 0.05, 2.0) end
+				elseif ev.name == "cam_shake" and hum then local p = string.split(ev.arg, ","); shakeAmp = tonumber(p[1]) or 0.35; shakeStart = elapsed; shakeDur = math.clamp(tonumber(p[2]) or 0.28, 0.05, 2.0)
+				elseif ev.name == "play_sfx" or ev.name == "sfx" or ev.name == "sound" or string.sub(ev.name, 1, 4) == "sfx:" then
+					local skey = string.sub(ev.name, 1, 4) == "sfx:" and string.sub(ev.name, 5) or (string.split(ev.arg, " ")[1] or ev.arg)
+					local sid = (SKILL_AUDIO and SKILL_AUDIO[skey]) or (string.sub(ev.arg, 1, 13) == "rbxassetid://" and ev.arg or nil)
+					if sid and sid ~= "" then local snd = Instance.new("Sound"); snd.Name = "SFX_" .. skey; snd.SoundId = sid; snd.Volume = (opts and opts.sfxVolume) or 0.9; snd.RollOffMaxDistance = 85; snd.Parent = hrp or folder; snd:Play(); Debris:AddItem(snd, 6) end end
 				if opts and opts.onMarker then opts.onMarker(ev.name, ev.arg) end
 			end
 		end

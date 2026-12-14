@@ -6,7 +6,7 @@ use super::AnimClip;
 #[allow(dead_code)]
 pub const ALL_GAME_ANIM_PRESETS: &[&str] = &[
     "idle", "walk", "stomp", "run", "slash", "attack", "cleave", "combo", "cast", "jump", "dance", "wave",
-    "m1_combo", "dash", "block", "parry", "hit_react", "knockback", "death", "dodge_roll",
+    "m1_combo", "dash", "block", "parry", "hit", "hit_react", "knockback", "death", "dodge_roll",
     "uppercut", "ground_slam", "boss_slam", "boss_roar", "charge_power", "bow_shoot", "reload",
     "barista_brew", "sit_eat", "carry_box", "celebrate", "chop_tree", "mine_ore", "fish_cast",
     "interact", "open_chest", "crouch_walk", "swim", "climb",
@@ -70,7 +70,7 @@ pub(super) fn try_build_extended_preset(preset: &str, b: &dyn Fn(&str) -> String
             ]);
             clip.add_event(0.14, if is_parry { "parry_window" } else { "guard_up" }, "active");
         }
-        "hit_react" | "knockback" => {
+        "hit" | "hit_react" | "knockback" => {
             let kb = preset == "knockback";
             let dur = if kb { 0.90 } else { 0.52 };
             clip.duration = dur;

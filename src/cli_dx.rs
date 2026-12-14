@@ -385,6 +385,22 @@ fx norm -1.0
     if matches!(template.as_str(), "sfx" | "game") {
         write_scaffold_file(&dir.join("slash.sfx"), sfx_dsl, force, &mut created, &mut skipped)?;
     }
+    if template == "game" {
+        let milestones_md = "# Playable Micro-Milestone Plan\n\n\
+            ## Session 1 - Core Feel Slice\n\
+            - [ ] 1 playable zone + movement\n\
+            - [ ] Core mechanic + feedback (layered normalized SFX, camera shake/FOV, hit-stop)\n\n\
+            ## Session 2 - Combat/Interaction + Minimal HUD\n\
+            - [ ] Enemies or core interactables + win/fail loop\n\
+            - [ ] Minimal HUD verified with dual preview (1920x1080 + 844x390 + Roblox TopBar)\n\n\
+            ## Session 3 - Living Map, Art & Lighting\n\
+            - [ ] Concrete visual references locked\n\
+            - [ ] Curved splines (`road_spline`/`wall_spline`/`fence_spline`) + `scatter avoid=Road,Spawn slope<25 ground_seat`\n\
+            - [ ] Reusable `save_asset`/`use_asset` library + `env roblox_future` lighting\n\n\
+            ## Session 4 - Progression, Shop & Retention (Last)\n\
+            - [ ] Progression, inventory/shop UI, rewards, polish\n";
+        write_scaffold_file(&dir.join("MILESTONES.md"), milestones_md, force, &mut created, &mut skipped)?;
+    }
     if template != "hud" {
         write_scaffold_file(&dir.join("meshforge.json"), &manifest_str, force, &mut created, &mut skipped)?;
     }

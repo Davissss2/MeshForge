@@ -15,7 +15,11 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
         match kind.as_str() {
             "subdiv" => {
                 let iters = (arg_f(0, 1.0).round() as u32).clamp(1, 3);
-                if args.get(1).map(|s| s.eq_ignore_ascii_case("crease")).unwrap_or(false) {
+                let second = args.get(1).copied().unwrap_or("");
+                if second.eq_ignore_ascii_case("crease")
+                    || second.eq_ignore_ascii_case("catmull")
+                    || second.eq_ignore_ascii_case("cc")
+                {
                     let deg = arg_f(2, 35.0);
                     super::poly_ops::crease_subdiv(mesh, iters, deg);
                 } else {
@@ -218,11 +222,26 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
             "wireframe" => mesh.to_wireframe_mesh(arg_f(0, 0.03)),
             "voxelize" | "voxel" => mesh.voxelize_ex(arg_f(0, 0.14), arg_f(1, 0.0), arg_f(2, 7.0) as u32),
             "uv" => {
-                let mode = args.first().copied().unwrap_or("box");
+                let mode = args.first().copied().unwrap_or("box").trim();
                 if mode.eq_ignore_ascii_case("smart") || mode.eq_ignore_ascii_case("unwrap") {
                     let angle = arg_f(1, 66.0);
                     let margin = arg_f(2, 0.008);
                     super::smart_uv_unwrap(mesh, angle, margin);
+                } else if mode.eq_ignore_ascii_case("box_world")
+                    || mode.eq_ignore_ascii_case("triplanar_world")
+                    || mode.eq_ignore_ascii_case("world")
+                {
+                    let mut studs = 10.0f32;
+                    for a in args.iter().skip(1) {
+                        if let Some((k, v)) = a.split_once('=') {
+                            if matches!(k.trim().to_ascii_lowercase().as_str(), "studs" | "tile" | "scale" | "size") {
+                                studs = v.trim().parse().unwrap_or(10.0);
+                            }
+                        } else if let Ok(v) = a.trim().parse::<f32>() {
+                            studs = v;
+                        }
+                    }
+                    mesh.project_uv_world(studs, None, 1.0);
                 } else {
                     let scale = arg_f(1, 1.0);
                     mesh.project_uv(mode, scale);
@@ -378,11 +397,92 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                 }
                 mesh.compute_smooth_normals();
             }
-            "noise" | "displace" => {
-                let (amp, freq, seed) = (arg_f(0, 0.12), arg_f(1, 2.2), arg_f(2, 1.0) as i32);
+            "noise" | "displace" | "displace_noise" => {
+                let mut amp = 0.12f32;
+                let mut freq = 2.2f32;
+                let mut seed = 1i32;
+                let mut mask_spec: Option<String> = None;
+                let mut invert_mask = false;
+                let mut pos_idx = 0usize;
+                for a in &args {
+                    if let Some((k, v)) = a.split_once('=') {
+                        match k.trim().to_ascii_lowercase().as_str() {
+                            "amp" | "a" | "strength" | "s" => amp = v.trim().parse().unwrap_or(amp),
+                            "freq" | "f" | "scale" => freq = v.trim().parse().unwrap_or(freq),
+                            "seed" => seed = v.trim().parse().unwrap_or(seed),
+                            "mask" | "m" => mask_spec = Some(v.trim().to_string()),
+                            "invert" | "inv" => invert_mask = v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"),
+                            _ => {}
+                        }
+                    } else {
+                        match pos_idx {
+                            0 => amp = a.trim().parse().unwrap_or(amp),
+                            1 => freq = a.trim().parse().unwrap_or(freq),
+                            2 => seed = a.trim().parse::<f32>().map(|x| x as i32).unwrap_or(seed),
+                            3 => mask_spec = Some(a.trim().to_string()),
+                            _ => {}
+                        }
+                        pos_idx += 1;
+                    }
+                }
+                let (mn, mx) = mesh.bounds();
+                let center = (mn + mx) * 0.5;
+                let half_ext = ((mx - mn) * 0.5).max(Vec3::new(1e-4, 1e-4, 1e-4));
+                let span = (mx - mn).max(Vec3::new(1e-4, 1e-4, 1e-4));
+                let parse_range = |s: &str, def: (f32, f32)| -> (f32, f32) {
+                    if let Some((a, b)) = s.split_once("..") {
+                        (a.parse().unwrap_or(def.0), b.parse().unwrap_or(def.1))
+                    } else {
+                        def
+                    }
+                };
+                let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+                    if (e1 - e0).abs() < 1e-5 { return if x >= e0 { 1.0 } else { 0.0 }; }
+                    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                };
                 for i in 0..mesh.positions.len() {
                     let (p, n) = (mesh.positions[i], mesh.normals[i]);
-                    let d = fbm3(p[0] * freq, p[1] * freq, p[2] * freq, seed) * amp;
+                    let mut w = if let Some(ref ms) = mask_spec {
+                        let mlow = ms.to_ascii_lowercase();
+                        if let Some(rest) = mlow.strip_prefix("y:") {
+                            let (lo, hi) = parse_range(rest, (0.0, 1.0));
+                            let t = (p[1] - mn.y) / span.y;
+                            smoothstep(lo, (lo + 0.12).min(hi), t) * (1.0 - smoothstep((hi - 0.12).max(lo), hi, t))
+                        } else if let Some(rest) = mlow.strip_prefix("x:") {
+                            let (lo, hi) = parse_range(rest, (0.0, 1.0));
+                            let t = (p[0] - mn.x) / span.x;
+                            smoothstep(lo, (lo + 0.12).min(hi), t) * (1.0 - smoothstep((hi - 0.12).max(lo), hi, t))
+                        } else if let Some(rest) = mlow.strip_prefix("z:") {
+                            let (lo, hi) = parse_range(rest, (0.0, 1.0));
+                            let t = (p[2] - mn.z) / span.z;
+                            smoothstep(lo, (lo + 0.12).min(hi), t) * (1.0 - smoothstep((hi - 0.12).max(lo), hi, t))
+                        } else if mlow == "up" || mlow.starts_with("up:") {
+                            let (lo, hi) = mlow.strip_prefix("up:").map(|r| parse_range(r, (0.2, 0.9))).unwrap_or((0.2, 0.9));
+                            smoothstep(lo, hi, n[1])
+                        } else if mlow == "top" {
+                            smoothstep(0.5, 0.95, (p[1] - mn.y) / span.y)
+                        } else if mlow == "bottom" {
+                            1.0 - smoothstep(0.05, 0.5, (p[1] - mn.y) / span.y)
+                        } else if mlow == "radial" || mlow.starts_with("radial:") {
+                            let (lo, hi) = mlow.strip_prefix("radial:").map(|r| parse_range(r, (0.15, 0.95))).unwrap_or((0.15, 0.95));
+                            let dx = (p[0] - center.x) / half_ext.x;
+                            let dz = (p[2] - center.z) / half_ext.z;
+                            smoothstep(lo, hi, (dx * dx + dz * dz).sqrt())
+                        } else if let Some(rest) = mlow.strip_prefix("noise:") {
+                            let mut parts = rest.split(':');
+                            let mf = parts.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.4);
+                            let (lo, hi) = parts.next().map(|r| parse_range(r, (0.25, 0.75))).unwrap_or((0.25, 0.75));
+                            let nv = fbm3(p[0] * mf, p[1] * mf, p[2] * mf, seed.wrapping_add(97)) * 0.5 + 0.5;
+                            smoothstep(lo, hi, nv)
+                        } else {
+                            1.0
+                        }
+                    } else {
+                        1.0
+                    };
+                    if invert_mask { w = 1.0 - w; }
+                    let d = fbm3(p[0] * freq, p[1] * freq, p[2] * freq, seed) * amp * w;
                     mesh.positions[i] = [p[0] + n[0] * d, p[1] + n[1] * d, p[2] + n[2] * d];
                 }
                 mesh.compute_smooth_normals();

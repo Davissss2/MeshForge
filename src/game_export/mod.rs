@@ -6,6 +6,7 @@ mod roblox_anim_batch;
 mod roblox_catalog;
 pub mod roblox_materials;
 mod roblox_model;
+mod roblox_model_rbxmx;
 mod roblox_plugin;
 mod roblox_scene;
 mod roblox_skill;
@@ -34,6 +35,7 @@ pub use roblox_materials::{
     is_organic_material_pattern, RobloxMaterialVariantSpec,
 };
 pub use roblox_model::export_scene_roblox_model_luau;
+pub use roblox_model_rbxmx::export_scene_roblox_model_rbxmx;
 #[allow(unused_imports)]
 pub use roblox_scene::{build_roblox_scene_layout_luau, build_roblox_terrain_luau};
 pub use roblox_plugin::{

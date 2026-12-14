@@ -52,14 +52,38 @@ local function tweenScale(sc, target, dur, style)
     return tw
 end
 
+local function applyDisabledVisual(btn)
+    local dis = (btn:GetAttribute("Disabled") == true) or (btn:GetAttribute("MFState") == "disabled")
+    btn.Active = not dis
+    if btn:IsA("TextButton") then btn.AutoButtonColor = false end
+    local targetTr = dis and 0.45 or 0
+    if btn:IsA("CanvasGroup") then
+        TweenService:Create(btn, TweenInfo.new(0.14), { GroupTransparency = targetTr }):Play()
+    else
+        for _, d in ipairs(btn:GetDescendants()) do
+            if d:IsA("TextLabel") then
+                TweenService:Create(d, TweenInfo.new(0.14), { TextTransparency = dis and 0.45 or 0 }):Play()
+            elseif d:IsA("ImageLabel") then
+                TweenService:Create(d, TweenInfo.new(0.14), { ImageTransparency = dis and 0.50 or 0 }):Play()
+            end
+        end
+    end
+    return dis
+end
+
 local function bindHoverPress(btn, shine, hoverScale, pressScale)
     local sc = btn:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", btn)
-    local hScale = hoverScale or 1.06
-    local pScale = pressScale or 0.92
+    local hScale = tonumber(btn:GetAttribute("HoverScale")) or hoverScale or 1.06
+    local pScale = tonumber(btn:GetAttribute("PressScale")) or pressScale or 0.92
     local hovered = false
+    applyDisabledVisual(btn)
+    btn:GetAttributeChangedSignal("Disabled"):Connect(function() applyDisabledVisual(btn) end)
+    btn:GetAttributeChangedSignal("MFState"):Connect(function() applyDisabledVisual(btn) end)
     btn.MouseEnter:Connect(function()
+        if btn:GetAttribute("Disabled") == true or btn:GetAttribute("MFState") == "disabled" then return end
         hovered = true
         btn:SetAttribute("_Hovered", true)
+        btn:SetAttribute("MFState", "hover")
         tweenScale(sc, hScale, 0.14, Enum.EasingStyle.Back)
         if shine then
             shine.Position = UDim2.fromScale(-0.6, 0)
@@ -69,12 +93,17 @@ local function bindHoverPress(btn, shine, hoverScale, pressScale)
     btn.MouseLeave:Connect(function()
         hovered = false
         btn:SetAttribute("_Hovered", false)
+        if btn:GetAttribute("Disabled") ~= true then btn:SetAttribute("MFState", "normal") end
         tweenScale(sc, 1.0, 0.16, Enum.EasingStyle.Quad)
     end)
     btn.MouseButton1Down:Connect(function()
+        if btn:GetAttribute("Disabled") == true or btn:GetAttribute("MFState") == "disabled" then return end
+        btn:SetAttribute("MFState", "press")
         tweenScale(sc, pScale, 0.08, Enum.EasingStyle.Quad)
     end)
     btn.MouseButton1Up:Connect(function()
+        if btn:GetAttribute("Disabled") == true or btn:GetAttribute("MFState") == "disabled" then return end
+        btn:SetAttribute("MFState", hovered and "hover" or "normal")
         tweenScale(sc, hovered and (hScale - 0.02) or 1.0, 0.16, Enum.EasingStyle.Back)
     end)
     return sc
@@ -225,6 +254,76 @@ for _, obj in ipairs(root:GetDescendants()) do
                 entry.obj.Visible = match
             end
         end)
+    elseif kind == "cooldown_radial" then
+        -- Live Cooldown Radial Micro-Controller: set attribute `CooldownDuration` (seconds) to run smooth radial sweep!
+        local rClip = obj:FindFirstChild("RightClip")
+        local lClip = obj:FindFirstChild("LeftClip")
+        local rFill = rClip and rClip:FindFirstChild("Fill")
+        local lFill = lClip and lClip:FindFirstChild("Fill")
+        local cdLbl = obj:FindFirstChild("CooldownLabel")
+        local cdConn = nil
+        local function setRadialFrac(v)
+            v = math.clamp(v, 0, 1)
+            if rClip then rClip.Visible = v > 0.001 end
+            if lClip then lClip.Visible = v > 0.5 end
+            if rFill then rFill.Rotation = math.min(v * 360, 180) end
+            if lFill then lFill.Rotation = math.max(v * 360 - 180, 0) end
+        end
+        setRadialFrac(tonumber(obj:GetAttribute("Value")) or 0)
+        obj:GetAttributeChangedSignal("CooldownDuration"):Connect(function()
+            local dur = tonumber(obj:GetAttribute("CooldownDuration")) or 0
+            if cdConn then cdConn:Disconnect(); cdConn = nil end
+            if dur <= 0.01 then
+                obj:SetAttribute("Disabled", false)
+                setRadialFrac(0)
+                if cdLbl and cdLbl:IsA("TextLabel") then cdLbl.Text = "" end
+                return
+            end
+            obj:SetAttribute("Disabled", true)
+            local tEnd = os.clock() + dur
+            cdConn = RunService.Heartbeat:Connect(function()
+                local rem = math.max(0, tEnd - os.clock())
+                local frac = rem / dur
+                obj:SetAttribute("Value", frac)
+                setRadialFrac(frac)
+                if cdLbl and cdLbl:IsA("TextLabel") then
+                    cdLbl.Text = rem > 0.05 and string.format("%.1fs", rem) or ""
+                end
+                if rem <= 0 then
+                    if cdConn then cdConn:Disconnect(); cdConn = nil end
+                    obj:SetAttribute("Disabled", false)
+                    local sc = obj:FindFirstChildOfClass("UIScale")
+                    if sc then tweenScale(sc, 1.10, 0.14, Enum.EasingStyle.Back); task.delay(0.16, function() if sc.Parent then tweenScale(sc, 1.0, 0.14) end end) end
+                end
+            end)
+        end)
+    elseif kind == "viewport_card" then
+        -- Live 3D Viewport Card Micro-Controller: auto-frames child Model/BasePart & spins smoothly on hover!
+        local vp = obj:FindFirstChild("Viewport")
+        if vp and vp:IsA("ViewportFrame") then
+            local cam = vp:FindFirstChildOfClass("Camera") or Instance.new("Camera")
+            cam.FieldOfView = 38
+            cam.Parent = vp
+            vp.CurrentCamera = cam
+            local yaw = 0.45
+            local function frameViewport()
+                local mdl = vp:FindFirstChildOfClass("Model") or vp:FindFirstChildOfClass("BasePart")
+                if not mdl then return end
+                local cf, sz
+                if mdl:IsA("Model") then cf, sz = mdl:GetBoundingBox() else cf, sz = mdl.CFrame, mdl.Size end
+                local rad = math.max(sz.X, sz.Y, sz.Z, 0.5) * 0.5
+                local dist = rad * 2.65
+                cam.CFrame = CFrame.lookAt(cf.Position + Vector3.new(math.sin(yaw) * dist, rad * 0.42, math.cos(yaw) * dist), cf.Position)
+            end
+            frameViewport()
+            vp.ChildAdded:Connect(function() task.defer(frameViewport) end)
+            table.insert(cleanupConns, RunService.RenderStepped:Connect(function(dt)
+                if obj:GetAttribute("_Hovered") == true then
+                    yaw += dt * 1.45
+                    frameViewport()
+                end
+            end))
+        end
     elseif kind == "radial" then
         -- Live Radial Gauge API: set attribute Value (0..1) to animate ring smoothly!
         local function applyRadial()

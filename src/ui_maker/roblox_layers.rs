@@ -632,6 +632,51 @@ pub(super) fn emit_luau_node(
                 txt = luau_str(&l.text), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg,
             ));
         }
+        "cooldown_radial" => {
+            let pct = l.value.clamp(0.0, 1.0);
+            let is_dis = l.state == "disabled";
+            out.push_str(&format!(
+                "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
+                 {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.BackgroundColor3 = Color3.fromRGB(255,255,255)\n\
+                 {ind}{var}:SetAttribute(\"MFKind\", \"cooldown_radial\"); {var}:SetAttribute(\"MFState\", {stt}); {var}:SetAttribute(\"Disabled\", {dis}); {var}:SetAttribute(\"Value\", {pct:.3}); {var}:SetAttribute(\"CooldownDuration\", 0)\n\
+                 {ind}Instance.new(\"UIAspectRatioConstraint\", {var}).AspectRatio = 1; addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, false)\n\
+                 {ind}mkImg(\"Icon\", {var}, 0.5, 0.5, 0.76, 0.76, {z2}, {pr}, {img}, nil, \"\")\n\
+                 {ind}local rc = makeEl(\"Frame\", \"RightClip\", {var}, 0.75, 0.5, 0.5, 1, {z3}, false); rc.BackgroundTransparency = 1; rc.ClipsDescendants = true\n\
+                 {ind}local rf = makeEl(\"Frame\", \"Fill\", rc, 0.0, 0.5, 2, 1, {z3}, false); rf.BackgroundColor3 = Color3.fromRGB(6,10,18); rf.BackgroundTransparency = 0.28; addCorner(rf, 0.5)\n\
+                 {ind}local lc = makeEl(\"Frame\", \"LeftClip\", {var}, 0.25, 0.5, 0.5, 1, {z3}, false); lc.BackgroundTransparency = 1; lc.ClipsDescendants = true\n\
+                 {ind}local lf = makeEl(\"Frame\", \"Fill\", lc, 1.0, 0.5, 2, 1, {z3}, false); lf.BackgroundColor3 = Color3.fromRGB(6,10,18); lf.BackgroundTransparency = 0.28; addCorner(lf, 0.5)\n\
+                 {ind}mkLabel(\"CooldownLabel\", {var}, 0.5, 0.5, 0.84, 0.44, {z4}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {fpx})\n",
+                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                cx = cx, cy = cy, ws = ws, hs = hs, z = z, z2 = z + 1, z3 = z + 2, z4 = z + 3,
+                stt = luau_str(&l.state), dis = if is_dis { "true" } else { "false" }, pct = pct,
+                rad = rad_s, st = st_s, acc = luau_c3(&l.accent, "#38bdf8"),
+                top = luau_c3(&l.bg_top, &spec.theme.card_bg_top), bot = luau_c3(&l.bg_bot, &spec.theme.card_bg_bot),
+                pr = luau_str(l.preset.as_deref().unwrap_or("")), img = luau_str(img_url),
+                txt = luau_str(if !l.sub_text.is_empty() { &l.sub_text } else { &l.text }),
+                fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#0b1120"), fpx = font_px_arg,
+            ));
+        }
+        "viewport_card" => {
+            let is_dis = l.state == "disabled";
+            out.push_str(&format!(
+                "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
+                 {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.BackgroundColor3 = Color3.fromRGB(255,255,255)\n\
+                 {ind}{var}:SetAttribute(\"MFKind\", \"viewport_card\"); {var}:SetAttribute(\"MFState\", {stt}); {var}:SetAttribute(\"Disabled\", {dis}); {var}:SetAttribute(\"MeshForgePreset\", {pr})\n\
+                 {ind}addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, false); addInnerBevel({var}, {rad:.4})\n\
+                 {ind}local vp = makeEl(\"ViewportFrame\", \"Viewport\", {var}, 0.5, 0.39, 0.88, 0.66, {z2}, false)\n\
+                 {ind}vp.BackgroundColor3 = Color3.fromRGB(8, 13, 24); vp.BackgroundTransparency = 0.22; vp.Ambient = Color3.fromRGB(200, 210, 230); vp.LightColor = Color3.fromRGB(255, 248, 235); vp:SetAttribute(\"MeshForgePreset\", {pr}); addCorner(vp, {rad:.4})\n\
+                 {ind}mkLabel(\"Title\", {var}, 0.5, 0.80, 0.90, 0.16, {z3}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {fpx})\n\
+                 {ind}mkLabel(\"Rarity\", {var}, 0.5, 0.92, 0.86, 0.12, {z3}, {sub}, {acc}, {brd}, Enum.TextXAlignment.Center, {fpx})\n",
+                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                cx = cx, cy = cy, ws = ws, hs = hs, z = z, z2 = z + 1, z3 = z + 2,
+                stt = luau_str(&l.state), dis = if is_dis { "true" } else { "false" },
+                pr = luau_str(l.preset.as_deref().unwrap_or("")),
+                rad = rad_s, st = st_s, acc = luau_c3(&l.accent, "#38bdf8"),
+                top = luau_c3(&l.bg_top, &spec.theme.card_bg_top), bot = luau_c3(&l.bg_bot, &spec.theme.card_bg_bot),
+                txt = luau_str(&l.text), sub = luau_str(&l.sub_text),
+                fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#0b1120"), fpx = font_px_arg,
+            ));
+        }
         _ => {
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"Frame\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, false)\n",

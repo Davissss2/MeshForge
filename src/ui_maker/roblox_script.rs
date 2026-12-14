@@ -219,7 +219,19 @@ pub fn merge_and_write_asset_ids_luau(
         std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating {:?}: {}", parent, e))?;
     }
     let code = build_asset_ids_luau(&merged);
-    std::fs::write(path, code).map_err(|e| format!("Failed writing {:?}: {}", path, e))?;
+    // Atomic write: flush to sibling `.tmp` first, then rename so AssetIds.luau is never half-written
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("AssetIds.luau"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    std::fs::write(&tmp_path, &code).map_err(|e| format!("Failed writing temp {:?}: {}", tmp_path, e))?;
+    if std::fs::rename(&tmp_path, path).is_err() {
+        // Windows fallback when destination already exists
+        std::fs::write(path, &code).map_err(|e| format!("Failed writing {:?}: {}", path, e))?;
+        let _ = std::fs::remove_file(&tmp_path);
+    }
     Ok(merged.len())
 }
 

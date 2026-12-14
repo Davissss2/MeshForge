@@ -48,6 +48,12 @@ Follow this exact order in every MeshForge session — do NOT improvise ad-hoc w
 4. **Targeted Visual QA & Clean Export**:
    - Render with `meshforge render`, `meshforge filmstrip`, `meshforge gif`, `--aov id|skeleton`, `--qa-sheet`, and `meshforge qa-diff render.png ref.png`.
    - Export directly via `meshforge exec -o ...`, `meshforge export-game <roblox|godot|unreal|unity>`, `meshforge ui-dsl --roblox ...`, or `meshforge batch` — strictly raw unmodified output.
+5. **Playable Micro-Milestone Session Protocol (Never Build "The Whole Game" in 1 Turn)**:
+   - Break game production into 4 playable vertical-slice sessions instead of monolithic rewrites:
+     - **Session 1 (Core Feel Slice)**: 1 playable zone + movement + core combat/interaction mechanic + immediate game-feel feedback (layered normalized SFX, camera shake/FOV, hit-stop).
+     - **Session 2 (Loop & HUD Slice)**: Enemies/interactables + damage/state loop + minimal responsive HUD (`ui_exec dual_preview=true` verified on 1920x1080 + mobile 844x390 + TopBar).
+     - **Session 3 (Art, Living Map & Lighting Slice)**: Concrete visual references + `road_spline`/`wall_spline`/`fence_spline` + smart `scatter avoid=... slope<25 ground_seat` + `save_asset`/`use_asset` library + `env roblox_future`.
+     - **Session 4 (Meta & Retention Slice)**: Progression, economy, shop/inventory, quests, and monetization polish last — only after Sessions 1–3 play and feel great.
 
 ### Hard Anti-Patterns (Strictly Forbidden for Any AI)
 - **NEVER** start `meshforge ui`, bind HTTP port `3131`, or open MeshForge in a browser.

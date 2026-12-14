@@ -649,3 +649,58 @@ pub fn upload_file_to_roblox(cfg: &RobloxCloudConfig, path: &Path, display_name:
     };
     upload_asset_bytes(cfg, display_name.unwrap_or(stem), asset_type, fname, mime, &bytes)
 }
+
+/// Public helper to resolve a Roblox DecalId -> underlying ImageId via Open Cloud assetdelivery XML.
+#[allow(dead_code)]
+pub fn resolve_image_id(api_key: &str, decal_or_image_id: &str) -> String {
+    let clean = decal_or_image_id
+        .trim()
+        .strip_prefix("rbxassetid://")
+        .unwrap_or(decal_or_image_id.trim());
+    try_resolve_decal_image_id(api_key, clean).unwrap_or_else(|| clean.to_string())
+}
+
+/// Atomic batch upload to Roblox Open Cloud + guaranteed ImageId resolution + atomic `AssetIds.luau` update.
+/// If ANY upload in the batch fails, returns `Err` WITHOUT partially mutating `AssetIds.luau`.
+pub fn upload_assets_atomic(
+    cfg: &RobloxCloudConfig,
+    items: Vec<BatchUploadItem>,
+    asset_ids_path: Option<&Path>,
+) -> Result<Vec<(String, RobloxUploadResult)>, String> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let results = upload_assets_parallel(cfg, &items, 4);
+    let mut succeeded: Vec<(String, RobloxUploadResult)> = Vec::with_capacity(results.len());
+    let mut failures: Vec<String> = Vec::new();
+    for (key, res) in results {
+        match res {
+            Ok(mut up) => {
+                // Guarantee resolved ImageId URL when present (avoiding DecalId vs ImageId Studio mismatch)
+                if let Some(ref iid) = up.image_id {
+                    if !iid.is_empty() && up.asset_id != *iid {
+                        up.asset_id = iid.clone();
+                        up.rbx_url = format!("rbxassetid://{}", iid);
+                    }
+                }
+                succeeded.push((key, up));
+            }
+            Err(e) => failures.push(format!("{}: {}", key, e)),
+        }
+    }
+    if !failures.is_empty() {
+        return Err(format!(
+            "Atomic batch upload aborted ({} failed; AssetIds.luau NOT modified): {}",
+            failures.len(),
+            failures.join(" | ")
+        ));
+    }
+    if let Some(apath) = asset_ids_path {
+        let mut updates = HashMap::new();
+        for (k, up) in &succeeded {
+            updates.insert(k.clone(), up.rbx_url.clone());
+        }
+        crate::ui_maker::merge_and_write_asset_ids_luau(apath, &updates)?;
+    }
+    Ok(succeeded)
+}

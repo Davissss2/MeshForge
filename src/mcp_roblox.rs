@@ -402,7 +402,7 @@ pub fn handle_roblox_model_batch(
         let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Model");
         let safe_name = if name.is_empty() { format!("Model_{}", idx + 1) } else { name.to_string() };
         let merge_by_material = item.get("merge_by_material").and_then(|v| v.as_bool())
-            .or_else(|| args.get("merge_by_material").and_then(|v| v.as_bool())).unwrap_or(false);
+            .or_else(|| args.get("merge_by_material").and_then(|v| v.as_bool())).unwrap_or(true);
         let merge_meshes = if merge_by_material {
             false
         } else {

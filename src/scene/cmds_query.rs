@@ -186,6 +186,25 @@ impl SceneEngine {
             "vfx" | "vfx_audit" => self.query_vfx_json(args),
             "obj" | "object" | "xform" | "bounds" | "bbox" => self.query_obj(args, t),
             "stats" | "mesh_stats" | "inspect" => self.query_stats(args, t),
+            "library" | "assets" | "list_assets" => {
+                let mut dir_opt: Option<&str> = None;
+                let mut tag_opt: Option<&str> = None;
+                for tok in args {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        match k.to_ascii_lowercase().as_str() {
+                            "dir" | "lib" | "library" => dir_opt = Some(v),
+                            "tag" | "filter" => tag_opt = Some(v),
+                            _ => {}
+                        }
+                    } else if tag_opt.is_none() {
+                        tag_opt = Some(tok.as_str());
+                    }
+                }
+                let lib_dir = super::asset_lib::default_library_dir(self.base_dir.as_deref(), dir_opt);
+                let mut res = super::asset_lib::list_library_assets_json(&lib_dir, tag_opt);
+                res["scene_resolved_assets"] = json!(self.state.resolved_assets);
+                Ok(res)
+            }
             "invariants" | "wt" | "topology" => {
                 let target = args.first().map(|s| s.as_str()).unwrap_or("all");
                 Ok(self.query_invariants_json(target))
@@ -730,6 +749,16 @@ impl SceneEngine {
         let rep = dry.exec(&cleaned_dsl);
         let mut errors = rep.errors;
         let mut warnings: Vec<String> = macro_warnings;
+
+        // Validate every expanded command's key=val parameters with exact suggestions (e.g. `radius` -> `expand_from`/`expand_to`)
+        for raw_ln in cleaned_dsl.lines() {
+            for stmt in raw_ln.split(';') {
+                let st = stmt.trim();
+                if st.is_empty() || st.starts_with('#') || st.starts_with("//") { continue; }
+                let toks = super::eval::tokenize(st);
+                warnings.extend(super::dsl_suggest::validate_command_params(&toks));
+            }
+        }
 
         for o in &dry.state.objects {
             if o.is_ref {

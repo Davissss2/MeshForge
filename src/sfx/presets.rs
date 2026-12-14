@@ -7,6 +7,10 @@ pub fn list_sfx_presets() -> Vec<(&'static str, &'static str)> {
         ("whoosh", "Sweeping air whoosh for swings and dashes"),
         ("sword_whoosh", "Crisp katana/sword air slice with subtle steel whistle"),
         ("slash", "Anime sword slash: air whoosh + sub punch + metallic shimmer"),
+        ("sub_punch", "Deep sub-bass punch transient (150->36Hz) for layered hit/ability feel"),
+        ("hit_crack", "Crisp mid-high strike crack & slice bite for combat impact layering"),
+        ("impact_tail", "Dark resonant rumble + stereo reverb tail for cinematic impact decay"),
+        ("combat_hit_layered", "3-layer normalized combat hit: sub-bass punch + mid/high crack + stereo tail"),
         ("impact", "Heavy punchy physical impact with sub drop and crunch"),
         ("hit_thud", "Blunt melee hit thud"),
         ("explosion", "Layered sub-boom, roaring fire rumble, and debris crackle"),
@@ -76,6 +80,32 @@ pub fn get_sfx_preset_dsl(name: &str) -> Option<&'static str> {
              layer sine t0=0.05 gain=0.72 f=140->42 env=0.002,0.08,0.0,0.12 dist=0.8 | \
              layer modal t0=0.06 gain=0.28 width=0.9 freqs=1680,2740,4320,6180 decay=0.22 lp=4800 env=0.002,0.12,0.0,0.20 | \
              fx reverb 0.42,0.52,0.18 | dc | limiter -0.5 | norm -1.0",
+        ),
+        "sub_punch" => Some(
+            "sfx sub_punch dur=0.38 sr=48000 ch=2 | \
+             layer sine gain=1.0 f=155->36 env=0.001,0.09,0.0,0.18 dist=1.1 | \
+             layer tri gain=0.42 f=92->30 env=0.001,0.05,0.0,0.10 lp=420 | \
+             dc | limiter -0.5 | norm -1.0",
+        ),
+        "hit_crack" | "slice_hit" => Some(
+            "sfx hit_crack dur=0.32 sr=48000 ch=2 | \
+             layer noise:white gain=0.95 bp=2200->900,1.3 env=0.001,0.045,0.0,0.09 dist=0.9 | \
+             layer modal t0=0.004 gain=0.48 width=0.8 freqs=1420,2580,3960,5640 decay=0.14 env=0.001,0.06,0.0,0.12 | \
+             dc | limiter -0.5 | norm -1.0",
+        ),
+        "impact_tail" | "energy_tail" => Some(
+            "sfx impact_tail dur=0.85 sr=48000 ch=2 | \
+             layer noise:brown gain=0.75 width=0.95 lp=680->140,1.0 env=0.02,0.25,0.0,0.48 | \
+             layer noise:pink t0=0.02 gain=0.35 width=1.0 bp=950->380,1.4 env=0.03,0.22,0.0,0.45 | \
+             fx reverb 0.68,0.58,0.34 | dc | limiter -0.5 | norm -1.0",
+        ),
+        "combat_hit_layered" => Some(
+            "sfx combat_hit_layered dur=0.72 sr=48000 ch=2 | \
+             layer sine t0=0.0 gain=1.0 f=155->36 env=0.001,0.09,0.0,0.16 dist=1.2 | \
+             layer noise:white t0=0.005 gain=0.88 width=0.75 bp=2400->850,1.2 env=0.001,0.05,0.0,0.10 dist=0.8 | \
+             layer modal t0=0.008 gain=0.38 width=0.85 freqs=1480,2620,4180 decay=0.16 env=0.001,0.07,0.0,0.14 | \
+             layer noise:brown t0=0.04 gain=0.62 width=1.0 lp=620->140,1.0 env=0.02,0.22,0.0,0.38 | \
+             fx reverb 0.56,0.54,0.24 | dc | limiter -0.5 | norm -1.0",
         ),
         "impact" => Some(
             "sfx impact dur=0.46 sr=48000 ch=2 | \

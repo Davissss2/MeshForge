@@ -168,12 +168,6 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             ))
         }
         "roblox_upload_asset" => {
-            let path = match args.get("path").and_then(|v| v.as_str()) {
-                Some(p) => p,
-                None => return tool_err("Missing required 'path'".into()),
-            };
-            let display_name = args.get("display_name").and_then(|v| v.as_str());
-            let asset_key = args.get("asset_key").and_then(|v| v.as_str());
             let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             let out_assets = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
                 polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())
@@ -182,6 +176,72 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 Ok(c) => c,
                 Err(e) => return tool_err(e),
             };
+            // Atomic multi-file batch upload (`files: [{ path, key?, display_name? }, ...]`) + guaranteed ImageId + atomic AssetIds.luau
+            if let Some(files_arr) = args.get("files").or_else(|| args.get("batch")).and_then(|v| v.as_array()) {
+                let mut batch_items: Vec<crate::roblox_cloud::BatchUploadItem> = Vec::with_capacity(files_arr.len());
+                for (idx, item) in files_arr.iter().enumerate() {
+                    let fpath = match item.get("path").and_then(|v| v.as_str()).or_else(|| item.as_str()) {
+                        Some(p) => p,
+                        None => return tool_err(format!("files[{}] missing 'path'", idx)),
+                    };
+                    let bytes = match std::fs::read(fpath) {
+                        Ok(b) => b,
+                        Err(e) => return tool_err(format!("Failed reading {}: {}", fpath, e)),
+                    };
+                    let p = std::path::Path::new(fpath);
+                    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("asset.png").to_string();
+                    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Asset");
+                    let (asset_type, mime) = match ext.as_str() {
+                        "png" => ("Image", "image/png"),
+                        "jpg" | "jpeg" => ("Image", "image/jpeg"),
+                        "glb" => ("Model", "model/gltf-binary"),
+                        "fbx" => ("Model", "model/fbx"),
+                        "wav" => ("Audio", "audio/wav"),
+                        "ogg" => ("Audio", "audio/ogg"),
+                        "mp3" => ("Audio", "audio/mpeg"),
+                        _ => return tool_err(format!("Unsupported extension '.{}' in {}", ext, fpath)),
+                    };
+                    let key = item.get("asset_key").or_else(|| item.get("key")).and_then(|v| v.as_str()).unwrap_or(stem).to_string();
+                    let dname = item.get("display_name").and_then(|v| v.as_str()).unwrap_or(&key).to_string();
+                    batch_items.push(crate::roblox_cloud::BatchUploadItem {
+                        key,
+                        display_name: dname,
+                        asset_type: asset_type.into(),
+                        filename: fname,
+                        mime: mime.into(),
+                        bytes,
+                    });
+                }
+                let apath_ref = out_assets.as_deref().map(std::path::Path::new);
+                return match crate::roblox_cloud::upload_assets_atomic(&cfg, batch_items, apath_ref) {
+                    Ok(done) => {
+                        let entries: Vec<Value> = done.iter().map(|(k, r)| json!({
+                            "key": k,
+                            "rbx_url": r.rbx_url,
+                            "asset_id": r.asset_id,
+                            "image_id": r.image_id,
+                            "decal_id": r.decal_id,
+                            "cached": r.cached,
+                            "moderation": r.moderation_state,
+                            "warning": r.warning
+                        })).collect();
+                        tool_ok(serde_json::to_string_pretty(&json!({
+                            "atomic": true,
+                            "uploaded": entries.len(),
+                            "asset_ids_file": out_assets,
+                            "assets": entries
+                        })).unwrap_or_default())
+                    }
+                    Err(e) => tool_err(e),
+                };
+            }
+            let path = match args.get("path").and_then(|v| v.as_str()) {
+                Some(p) => p,
+                None => return tool_err("Missing required 'path' (or 'files' array for atomic batch)".into()),
+            };
+            let display_name = args.get("display_name").and_then(|v| v.as_str());
+            let asset_key = args.get("asset_key").and_then(|v| v.as_str());
             match upload_file_to_roblox(&cfg, std::path::Path::new(path), display_name) {
                 Ok(res) => {
                     let mut merged_note = String::new();
@@ -378,6 +438,57 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     }
                 }
             }
+            let mut audio = std::collections::HashMap::new();
+            if let Some(obj) = args.get("audio").and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() { audio.insert(k.clone(), s.to_string()); }
+                }
+            }
+            for (k, v) in &engine.state.resolved_assets {
+                if k.ends_with("_audio_id") || k == "audio_id" || k.starts_with("Sfx_") {
+                    audio.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+            let upload_audio = args.get("upload_audio").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mut exported_wav_cnt = 0usize;
+            let mut uploaded_audio_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            let sfx_dsl_opt = args.get("sfx_dsl").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            if !engine.state.sfx_defs.is_empty() || sfx_dsl_opt.is_some() {
+                let out_dir = std::path::Path::new(out_luau).parent().filter(|p| !p.as_os_str().is_empty())
+                    .map(|p| p.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."));
+                let cfg = if upload_audio { load_cloud_cfg(args).ok() } else { None };
+                let mut jobs: Vec<(String, String)> = engine.state.sfx_defs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                if let Some(sdsl) = sfx_dsl_opt {
+                    jobs.push((sname.to_string(), sdsl.to_string()));
+                }
+                for (k, sdsl) in jobs {
+                    if let Ok(parsed) = crate::sfx::parse_sfx_dsl(&sdsl) {
+                        let mut buf = crate::sfx::render_sfx_spec(&parsed.spec);
+                        crate::sfx::autofix_sfx_buffer(&mut buf);
+                        let wav = crate::sfx::encode_wav(&buf, crate::sfx::WavBitDepth::Pcm16);
+                        let wpath = out_dir.join(format!("{}_{}.wav", sname, k));
+                        let wstr = wpath.to_string_lossy().to_string();
+                        if write_file_auto(&wstr, &wav).is_ok() {
+                            exported_wav_cnt += 1;
+                            if let Some(ref c) = cfg {
+                                let dname = format!("Sfx_{}_{}", sname, k);
+                                if let Ok(up) = crate::roblox_cloud::upload_asset_bytes(c, &dname, "Audio", &format!("{}.wav", k), "audio/wav", &wav) {
+                                    audio.insert(k.clone(), up.rbx_url.clone());
+                                    uploaded_audio_map.insert(dname, up.rbx_url);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !uploaded_audio_map.is_empty() {
+                    let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
+                        polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())
+                    });
+                    if let Some(apath) = assets_out {
+                        let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &uploaded_audio_map);
+                    }
+                }
+            }
             let (luau, data_opt) = build_roblox_skill_luau_split(engine, &RobloxSkillExportOptions {
                 skill_name: sname.to_string(),
                 polaris_module: polaris,
@@ -387,8 +498,12 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 origin_mode: origin_mode.clone(),
                 textures,
                 meshes,
+                audio,
             });
             let mut extra = String::new();
+            if exported_wav_cnt > 0 {
+                extra.push_str(&format!(" + {} SFX WAV (uploaded={})", exported_wav_cnt, uploaded_audio_map.len()));
+            }
             if let (Some(data_src), Some(mod_name)) = (data_opt, data_mod_name) {
                 let data_path = std::path::Path::new(out_luau)
                     .parent()
@@ -551,7 +666,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let upload_mesh = args.get("upload_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
             let upload_tex = args.get("upload_textures").and_then(|v| v.as_bool()).unwrap_or(false);
             let bake_atlas = args.get("bake_atlas").and_then(|v| v.as_bool()).unwrap_or(false);
-            let merge_by_material = args.get("merge_by_material").and_then(|v| v.as_bool()).unwrap_or(false) && !bake_atlas;
+            let merge_by_material = args.get("merge_by_material").and_then(|v| v.as_bool()).unwrap_or(true) && !bake_atlas;
             let merge_meshes = if bake_atlas {
                 true
             } else if merge_by_material {
@@ -612,13 +727,24 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             }
 
             let explicit_alpha = args.get("alpha_mode").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let resolve_scene_asset = |arg_key: &str, suffix: &str| -> String {
+                if let Some(s) = args.get(arg_key).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                    return s.to_string();
+                }
+                let nlow = name.to_ascii_lowercase();
+                engine.state.resolved_assets.get(&format!("{}_{}", nlow, arg_key))
+                    .or_else(|| engine.state.resolved_assets.get(&format!("{}_{}", name, suffix)))
+                    .or_else(|| engine.state.resolved_assets.get(arg_key))
+                    .cloned()
+                    .unwrap_or_default()
+            };
             let mut pbr = crate::game_export::PbrAssetIds {
-                mesh_id: args.get("mesh_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                color_map: args.get("color_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                normal_map: args.get("normal_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                roughness_map: args.get("roughness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                metalness_map: args.get("metalness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                emissive_mask: args.get("emissive_mask").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                mesh_id: resolve_scene_asset("mesh_id", "Mesh"),
+                color_map: resolve_scene_asset("color_map", "Color"),
+                normal_map: resolve_scene_asset("normal_map", "Normal"),
+                roughness_map: resolve_scene_asset("roughness_map", "Roughness"),
+                metalness_map: resolve_scene_asset("metalness_map", "Metalness"),
+                emissive_mask: resolve_scene_asset("emissive_mask", "Emissive"),
                 emissive_strength: args.get("emissive_strength").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
                 fbx_path: out_fbx.to_string(),
                 alpha_mode: explicit_alpha.unwrap_or("Overlay").to_string(),
@@ -1080,6 +1206,15 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             );
             if let Err(e) = write_file_auto(out_luau, &luau) {
                 return tool_err(format!("Write error {}: {}", out_luau, e));
+            }
+            if let Some(rbxmx_path) = args.get("out_rbxmx").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                let rbxmx_xml = crate::game_export::export_scene_roblox_model_rbxmx(
+                    engine, name, &pbr, scale, merge_by_material,
+                );
+                if let Err(e) = write_file_auto(rbxmx_path, &rbxmx_xml) {
+                    return tool_err(format!("Write error {}: {}", rbxmx_path, e));
+                }
+                extra.push_str(&format!(" + RBXMX {}", rbxmx_path));
             }
             if let Some(bpy) = args.get("out_blender_py").and_then(|v| v.as_str()) {
                 let py_src = crate::game_export::build_blender_bridge_py(out_glb, name);

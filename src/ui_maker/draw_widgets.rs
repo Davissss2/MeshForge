@@ -385,6 +385,80 @@ pub(super) fn draw_freeform_layer(
         "radial" => {
             draw_radial_gauge(canvas, layer.x, layer.y, layer.w, layer.h, layer.value, [18, 28, 44], accent, fg, &layer.text, base_px, fstyle);
         }
+        "cooldown_radial" => {
+            draw_layer_shadow(canvas, layer, anim_t);
+            let mut st = base_rect(top, bot, false, true, layer.state == "active");
+            st.border = accent;
+            st.stroke_px = stroke.max(3);
+            draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &st);
+            if let Some(icon) = icon_opt {
+                composite_icon_rect(canvas, layer.x + 6, layer.y + 6, layer.w - 12, layer.h - 12, icon, 0.92, 0.0, 0.0, 0.35, 0.04);
+            } else if !layer.icon.is_empty() {
+                let ir = (layer.w.min(layer.h) / 3).clamp(10, 36);
+                draw_vector_icon(canvas, &layer.icon, layer.x + layer.w / 2, layer.y + layer.h / 2, ir, fg, [10, 12, 18]);
+            }
+            let frac = layer.value.clamp(0.0, 1.0);
+            if frac > 0.005 {
+                let cx = layer.x + layer.w / 2;
+                let cy = layer.y + layer.h / 2;
+                let rad_sq = ((layer.w.min(layer.h) / 2).max(4) as f32).powi(2);
+                let sweep = frac * std::f32::consts::TAU;
+                for py in layer.y..(layer.y + layer.h) {
+                    let dy = (py - cy) as f32;
+                    for px in layer.x..(layer.x + layer.w) {
+                        let dx = (px - cx) as f32;
+                        if dx * dx + dy * dy <= rad_sq {
+                            let mut ang = dx.atan2(-dy);
+                            if ang < 0.0 { ang += std::f32::consts::TAU; }
+                            if ang <= sweep {
+                                canvas.blend(px, py, [6, 10, 18], 0.72);
+                            }
+                        }
+                    }
+                }
+            }
+            let lbl = if !layer.sub_text.is_empty() {
+                layer.sub_text.clone()
+            } else if !layer.text.is_empty() {
+                layer.text.clone()
+            } else if frac > 0.01 {
+                format!("{:.1}s", frac * 5.0)
+            } else {
+                String::new()
+            };
+            if !lbl.is_empty() {
+                let tw = styled_text_width_px(&lbl, base_px, fstyle);
+                draw_styled_text_px(canvas, layer.x + (layer.w - tw) / 2, y0_center_px(layer.y, layer.h, base_px, fstyle), &lbl, base_px, fstyle, fg, [8, 10, 14]);
+            }
+        }
+        "viewport_card" => {
+            draw_layer_shadow(canvas, layer, anim_t);
+            let mut st = base_rect(top, bot, false, true, layer.state == "active" || layer.state == "hover");
+            st.border = accent;
+            st.stroke_px = stroke.max(3);
+            draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &st);
+            let stage_pad = (layer.w.min(layer.h) / 14).clamp(6, 14);
+            let stage_h = (layer.h * 66 / 100).max(24);
+            canvas.fill_rect_alpha(layer.x + stage_pad, layer.y + stage_pad, (layer.w - stage_pad * 2).max(8), stage_h, [8, 13, 24], 0.78);
+            if let Some(icon) = icon_opt {
+                composite_icon_rect(canvas, layer.x + stage_pad + 4, layer.y + stage_pad + 4 + bob_y, (layer.w - stage_pad * 2 - 8).max(8), (stage_h - 8).max(8), icon, 0.96, 0.0, 0.0, 0.40, 0.04);
+            } else if !layer.icon.is_empty() {
+                let ir = ((layer.w.min(stage_h)) / 3).clamp(10, 38);
+                draw_vector_icon(canvas, &layer.icon, layer.x + layer.w / 2, layer.y + stage_pad + stage_h / 2 + bob_y, ir, fg, [10, 12, 18]);
+            }
+            let title_y = layer.y + stage_pad + stage_h + 6;
+            if !layer.text.is_empty() {
+                let shown = truncate_ellipsis_px(&layer.text, base_px, fstyle, (layer.w - 16).max(16));
+                let tw = styled_text_width_px(&shown, base_px, fstyle);
+                draw_styled_text_px(canvas, layer.x + (layer.w - tw) / 2, title_y, &shown, base_px, fstyle, fg, [8, 10, 14]);
+            }
+            if !layer.sub_text.is_empty() {
+                let sub_px = (base_px * 0.74).max(11.0);
+                let shown = truncate_ellipsis_px(&layer.sub_text, sub_px, fstyle, (layer.w - 16).max(16));
+                let tw = styled_text_width_px(&shown, sub_px, fstyle);
+                draw_styled_text_px(canvas, layer.x + (layer.w - tw) / 2, title_y + (base_px * 1.15).round() as i32, &shown, sub_px, fstyle, accent, [8, 10, 14]);
+            }
+        }
         "divider" => {
             canvas.fill_rect_alpha(layer.x, layer.y, layer.w, layer.h.max(2), border, eff_opacity);
             if layer.h >= 3 {
