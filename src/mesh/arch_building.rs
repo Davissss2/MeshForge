@@ -6,9 +6,18 @@ use std::f32::consts::TAU;
 
 use crate::math::{Vec2, Vec3};
 use super::arch_env::{append_box_at, build_roof_mesh, fbm3, RoofParams};
+use super::arch_facade::{
+    build_balcony, build_entrance_door, build_exterior_utilities, build_flat_parapet_roof,
+    build_gable_pediments, build_recessed_story, build_shutter_ground_facade,
+    build_storefront_facade, FacadeTargets,
+};
+use super::arch_industrial::{
+    apply_building_ao_vcols, build_industrial_roof_details, build_industrial_sides,
+    build_jp_kanban_signs, build_loading_dock, seed_hash,
+};
 use super::{ensure_outward_winding, Mesh};
 
-/// Parameters for the universal parametric `building` primitive.
+/// Parameters for the universal parametric `building` primitive (Layer-1).
 #[derive(Clone, Debug)]
 pub struct BuildingParams {
     pub w: f32,
@@ -20,6 +29,17 @@ pub struct BuildingParams {
     pub eaves: f32,
     pub veranda: bool,
     pub roof_h: f32,
+    pub bays: u32,
+    pub win_recess: f32,
+    pub storefront: bool,
+    pub awning: bool,
+    pub shutters: bool,
+    pub balcony: bool,
+    pub door: bool,
+    pub ac_units: bool,
+    pub roof_detail: bool,
+    pub uv_scale: f32,
+    pub seed: u32,
 }
 
 impl Default for BuildingParams {
@@ -34,6 +54,68 @@ impl Default for BuildingParams {
             eaves: 0.48,
             veranda: true,
             roof_h: 0.0,
+            bays: 0,
+            win_recess: 0.16,
+            storefront: false,
+            awning: false,
+            shutters: false,
+            balcony: false,
+            door: true,
+            ac_units: false,
+            roof_detail: true,
+            uv_scale: 0.5,
+            seed: 0,
+        }
+    }
+}
+
+impl BuildingParams {
+    /// Apply Layer-2 architectural style defaults (called BEFORE explicit user CLI/DSL overrides).
+    pub fn apply_style_preset(&mut self, style_name: &str) {
+        let st = style_name.trim().to_lowercase();
+        self.style = st.clone();
+        match st.as_str() {
+            "jp_konbini" | "konbini" | "shop" => {
+                self.w = 8.4; self.h = 3.5; self.d = 6.2; self.floors = 1;
+                self.roof_style = "flat".into(); self.eaves = 0.0; self.veranda = false;
+                self.bays = 4; self.win_recess = 0.22; self.storefront = true; self.awning = true;
+                self.shutters = false; self.balcony = false; self.door = false; self.ac_units = true; self.roof_detail = true;
+            }
+            "jp_apartment" | "apartment" | "mansion" | "danchi" => {
+                self.w = 10.0; self.h = 2.9; self.d = 6.8; self.floors = 3;
+                self.roof_style = "flat".into(); self.eaves = 0.0; self.veranda = false;
+                self.bays = 4; self.win_recess = 0.20; self.storefront = false; self.awning = false;
+                self.shutters = false; self.balcony = true; self.door = true; self.ac_units = true; self.roof_detail = true;
+            }
+            "jp_house" | "house_jp" | "minka_modern" => {
+                self.w = 7.2; self.h = 2.75; self.d = 5.6; self.floors = 2;
+                self.roof_style = "gable".into(); self.eaves = 0.56; self.veranda = false;
+                self.bays = 3; self.win_recess = 0.18; self.storefront = false; self.awning = false;
+                self.shutters = true; self.balcony = true; self.door = true; self.ac_units = true; self.roof_detail = true;
+            }
+            "jp_warehouse" | "warehouse" | "soko" | "factory" => {
+                self.w = 11.0; self.h = 4.6; self.d = 8.0; self.floors = 1;
+                self.roof_style = "gable".into(); self.roof_h = 1.5; self.eaves = 0.36; self.veranda = false;
+                self.bays = 4; self.win_recess = 0.22; self.storefront = false; self.awning = false;
+                self.shutters = true; self.balcony = false; self.door = false; self.ac_units = true; self.roof_detail = true;
+            }
+            "modern" => {
+                self.roof_style = "flat".into(); self.veranda = false;
+                self.win_recess = 0.18; self.balcony = false; self.door = true; self.roof_detail = true;
+            }
+            "scifi" => {
+                self.roof_style = "flat".into(); self.veranda = false;
+                self.win_recess = 0.20; self.door = true; self.roof_detail = true;
+            }
+            "stone" => {
+                self.roof_style = "hip".into(); self.veranda = false;
+                self.win_recess = 0.20; self.door = true;
+            }
+            "timber" => {
+                self.roof_style = "gable".into(); self.veranda = true;
+                self.win_recess = 0.16; self.door = true;
+            }
+            _ => {}
         }
     }
 }
@@ -55,19 +137,38 @@ fn append_mesh_translated(dst: &mut Mesh, src: &Mesh, off: Vec3) {
     }
 }
 
-/// Build a multi-material architectural building returning `(plinth, wall, trim, windows, roof)`.
-/// Base sits cleanly at `y = 0.0`, centered in XZ.
+/// Backward-compatible 5-part builder returning `(plinth, wall, trim, windows, roof)`.
+#[allow(dead_code)]
+#[allow(dead_code)]
 pub fn build_building_parts(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, Mesh) {
-    let w = p.w.clamp(1.2, 48.0);
-    let floor_h = p.h.clamp(1.2, 14.0);
-    let d = p.d.clamp(1.2, 48.0);
-    let floors = p.floors.clamp(1, 6);
+    let (pl, wa, mut tr, wi, rf, ac) = build_building_parts_ex(p);
+    if !ac.positions.is_empty() {
+        tr.merge(&ac);
+    }
+    (pl, wa, tr, wi, rf)
+}
+
+/// Full 6-part architectural building builder returning `(plinth, wall, trim, windows, roof, accent)`.
+/// Base sits cleanly at `y = 0.0`, centered in XZ, with real recessed window/door/balcony/roof depth.
+pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, Mesh, Mesh) {
+    let w = p.w.clamp(1.6, 48.0);
+    let floor_h = p.h.clamp(1.6, 14.0);
+    let d = p.d.clamp(1.6, 48.0);
+    let floors = p.floors.clamp(1, 8);
     let st = p.style.to_lowercase();
     let rstyle = p.roof_style.to_lowercase();
     let is_pagoda = rstyle == "pagoda" || (st == "edo" && floors >= 2);
+    let uv_s = p.uv_scale.clamp(0.05, 8.0);
+    let is_urban = matches!(
+        st.as_str(),
+        "modern" | "scifi" | "jp_konbini" | "konbini" | "shop"
+            | "jp_apartment" | "apartment" | "mansion" | "danchi"
+            | "jp_house" | "house_jp" | "minka_modern"
+            | "jp_warehouse" | "warehouse" | "soko" | "factory"
+    );
 
-    let plinth_h = if st == "modern" || st == "scifi" {
-        0.35
+    let plinth_h = if is_urban {
+        0.28
     } else {
         (floor_h * 0.20).clamp(0.32, 0.95)
     };
@@ -77,81 +178,125 @@ pub fn build_building_parts(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, Mesh
     let mut m_trim = Mesh::new();
     let mut m_win = Mesh::new();
     let mut m_roof = Mesh::new();
+    let mut m_accent = Mesh::new();
 
-    // Stone foundation plinth + optional timber/stone veranda deck
-    let pad = if p.veranda { 0.72 } else { 0.32 };
+    // Stone/concrete foundation plinth + optional timber veranda deck
+    let pad = if p.veranda { 0.72 } else if is_urban { 0.20 } else { 0.32 };
     append_box_at(
         &mut m_plinth,
         Vec3::new(0.0, plinth_h * 0.5, 0.0),
         Vec3::new(w + pad, plinth_h, d + pad),
-        0.5,
+        uv_s,
     );
-    if p.veranda && !matches!(st.as_str(), "modern" | "scifi") {
+    if p.veranda && !is_urban {
         append_box_at(
             &mut m_trim,
             Vec3::new(0.0, plinth_h + 0.09, 0.0),
             Vec3::new(w + 0.44, 0.18, d + 0.44),
-            0.5,
+            uv_s,
         );
     }
+
+    // Dark water-table base kickplate trim at plinth junction (grounds world-tiled facades against pavement)
+    if is_urban {
+        append_box_at(
+            &mut m_trim,
+            Vec3::new(0.0, plinth_h + 0.07, 0.0),
+            Vec3::new(w + 0.12, 0.14, d + 0.12),
+            uv_s,
+        );
+    }
+
+    let is_industrial = matches!(st.as_str(), "jp_warehouse" | "warehouse" | "soko" | "factory");
+    let is_jp_signable = matches!(
+        st.as_str(),
+        "jp_konbini" | "konbini" | "shop" | "jp_apartment" | "apartment" | "mansion" | "danchi"
+    );
 
     let mut cur_y = plinth_h;
     for fi in 0..floors {
         let shrink = if is_pagoda { 0.78f32.powi(fi as i32) } else { 1.0 };
-        let fw = (w * shrink).max(1.2);
-        let fd = (d * shrink).max(1.2);
-        let fh = floor_h * if fi == 0 { 1.0 } else { 0.88 };
+        let fw = (w * shrink).max(1.6);
+        let fd = (d * shrink).max(1.6);
+        let fh = floor_h * if fi == 0 || is_urban { 1.0 } else { 0.90 };
         let cy = cur_y + fh * 0.5;
+        let bays_x = if p.bays > 0 { p.bays } else { (fw / 2.2).round().clamp(2.0, 8.0) as u32 };
+        let bays_z = (fd / 2.4).round().clamp(1.0, 6.0) as u32;
 
-        // Main floor structural wall body
-        append_box_at(&mut m_wall, Vec3::new(0.0, cy, 0.0), Vec3::new(fw, fh, fd), 0.5);
+        let is_ground = fi == 0;
+        let has_storefront = is_ground && p.storefront;
+        let has_shutter_ground = is_ground && p.shutters && !p.storefront && is_industrial;
+        let has_center_door = is_ground && p.door && !has_storefront && !has_shutter_ground && fw >= 3.2;
+        let has_balcony = !is_ground && p.balcony && !is_pagoda;
+        let win_bot_f = if is_urban { 0.28 } else { 0.24 };
+        let win_top_f = if is_urban { 0.80 } else { 0.74 };
 
-        // Recessed/proud window screen bands on front/back and side walls
-        let win_h = fh * if matches!(st.as_str(), "modern" | "scifi") { 0.56 } else { 0.48 };
-        let win_y = cur_y + fh * 0.46;
-        append_box_at(
-            &mut m_win,
-            Vec3::new(0.0, win_y, 0.0),
-            Vec3::new(fw * 0.82, win_h, fd + 0.09),
-            0.5,
-        );
-        append_box_at(
-            &mut m_win,
-            Vec3::new(0.0, win_y, 0.0),
-            Vec3::new(fw + 0.09, win_h, fd * 0.76),
-            0.5,
-        );
+        {
+            let mut tgt = FacadeTargets {
+                plinth: &mut m_plinth,
+                wall: &mut m_wall,
+                trim: &mut m_trim,
+                win: &mut m_win,
+                roof: &mut m_roof,
+                accent: &mut m_accent,
+            };
+            if is_industrial && has_shutter_ground {
+                build_industrial_sides(&mut tgt, cur_y, fw, fh, fd, p.win_recess, bays_x, bays_z, p.seed, uv_s);
+            } else {
+                build_recessed_story(
+                    &mut tgt, cur_y, fw, fh, fd, p.win_recess, bays_x, bays_z,
+                    win_bot_f, win_top_f,
+                    has_storefront || has_shutter_ground,
+                    has_balcony,
+                    has_center_door,
+                    p.shutters && !has_shutter_ground,
+                    p.seed.wrapping_add(fi * 31),
+                    uv_s,
+                );
+            }
+            if has_storefront {
+                let show_awn = p.awning && (p.seed == 0 || (seed_hash(p.seed, 7) & 7) != 0);
+                build_storefront_facade(&mut tgt, cur_y, fw, fh, fd, p.win_recess, show_awn, uv_s);
+            } else if has_shutter_ground {
+                build_shutter_ground_facade(&mut tgt, cur_y, fw, fh, fd, p.win_recess, bays_x, p.seed, uv_s);
+                build_loading_dock(&mut tgt, plinth_h, fw, fh, fd, bays_x, uv_s);
+            } else if has_center_door {
+                build_entrance_door(&mut tgt, cur_y, fw, fh, fd, p.win_recess, uv_s);
+            }
+            if has_balcony {
+                build_balcony(&mut tgt, cur_y, fw, fh, fd, bays_x, uv_s);
+            }
+        }
 
-        // Architectural corner columns + upper eave/floor cornice beam
-        let post_w = (fw.min(fd) * 0.065).clamp(0.14, 0.42);
+        // Architectural corner columns + horizontal floor stringcourse / cornice band
+        let post_w = (fw.min(fd) * 0.052).clamp(0.14, 0.36);
         for &sx in &[-0.5, 0.5] {
             for &sz in &[-0.5, 0.5] {
                 append_box_at(
                     &mut m_trim,
                     Vec3::new(sx * fw, cy, sz * fd),
                     Vec3::new(post_w, fh + 0.04, post_w),
-                    0.5,
+                    uv_s,
                 );
             }
         }
-        let beam_h = (fh * 0.13).clamp(0.16, 0.40);
+        let beam_h = (fh * 0.09).clamp(0.14, 0.30);
         append_box_at(
             &mut m_trim,
             Vec3::new(0.0, cur_y + fh - beam_h * 0.5, 0.0),
-            Vec3::new(fw + 0.18, beam_h, fd + 0.18),
-            0.5,
+            Vec3::new(fw + 0.16, beam_h, fd + 0.16),
+            uv_s,
         );
 
         let is_top = fi + 1 == floors;
         if is_top {
             if rstyle == "flat" {
-                let par_h = (fh * 0.18).clamp(0.22, 0.65);
-                append_box_at(
-                    &mut m_roof,
-                    Vec3::new(0.0, cur_y + fh + par_h * 0.5, 0.0),
-                    Vec3::new(fw + 0.24, par_h, fd + 0.24),
-                    0.5,
-                );
+                let mut tgt = FacadeTargets {
+                    plinth: &mut m_plinth, wall: &mut m_wall, trim: &mut m_trim,
+                    win: &mut m_win, roof: &mut m_roof, accent: &mut m_accent,
+                };
+                let par_h = (fh * 0.22).clamp(0.36, 0.72);
+                build_flat_parapet_roof(&mut tgt, cur_y + fh, fw, fd, par_h, p.roof_detail, p.seed, uv_s);
             } else {
                 let rh = if p.roof_h > 0.05 {
                     p.roof_h
@@ -160,19 +305,55 @@ pub fn build_building_parts(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, Mesh
                 };
                 let rp = RoofParams {
                     style: rstyle.clone(),
-                    span: fw + 0.34,
-                    depth: fd + 0.34,
+                    span: fw + 0.36,
+                    depth: fd + 0.36,
                     height: rh,
-                    curve: if matches!(rstyle.as_str(), "curved" | "irimoya" | "pagoda") { 0.34 } else { 0.08 },
+                    curve: if matches!(rstyle.as_str(), "curved" | "irimoya" | "pagoda") { 0.34 } else { 0.05 },
                     eaves: p.eaves.clamp(0.0, 2.0),
-                    tiles: 12,
-                    ridge: 0.14,
+                    tiles: 18,
+                    ridge: 0.16,
                 };
                 let rm = build_roof_mesh(&rp);
                 append_mesh_translated(&mut m_roof, &rm, Vec3::new(0.0, cur_y + fh - 0.04, 0.0));
+                if rstyle == "gable" {
+                    build_gable_pediments(&mut m_wall, cur_y + fh, fw, fd, rh, uv_s);
+                    if is_industrial && p.roof_detail {
+                        let mut tgt = FacadeTargets {
+                            plinth: &mut m_plinth, wall: &mut m_wall, trim: &mut m_trim,
+                            win: &mut m_win, roof: &mut m_roof, accent: &mut m_accent,
+                        };
+                        build_industrial_roof_details(&mut tgt, cur_y + fh, rh, fw, fd, p.seed, uv_s);
+                    }
+                }
+                // Projecting eave fascia, rain gutter lip & heavy kawara ridge cap beam
+                let ev = p.eaves.clamp(0.0, 2.0);
+                for &sz in &[-1.0f32, 1.0f32] {
+                    append_box_at(
+                        &mut m_trim,
+                        Vec3::new(0.0, cur_y + fh - 0.06, sz * (fd * 0.5 + ev * 0.85)),
+                        Vec3::new(fw + ev * 1.7, 0.12, 0.11),
+                        uv_s,
+                    );
+                }
+                if matches!(rstyle.as_str(), "gable" | "hip" | "irimoya" | "curved") {
+                    let ridge_len = if rstyle == "hip" { (fw * 0.55).max(1.0) } else { fw + ev * 1.4 };
+                    append_box_at(
+                        &mut m_trim,
+                        Vec3::new(0.0, cur_y + fh + rh + 0.06, 0.0),
+                        Vec3::new(ridge_len, 0.20, 0.24),
+                        uv_s,
+                    );
+                    for &sx in &[-1.0f32, 1.0f32] {
+                        append_box_at(
+                            &mut m_trim,
+                            Vec3::new(sx * (ridge_len * 0.5), cur_y + fh + rh + 0.14, 0.0),
+                            Vec3::new(0.18, 0.30, 0.28),
+                            uv_s,
+                        );
+                    }
+                }
             }
         } else if is_pagoda {
-            // Intermediate flared tier roof skirt on multi-story pagodas/castles
             let rp = RoofParams {
                 style: "irimoya".into(),
                 span: fw + 0.45,
@@ -180,7 +361,7 @@ pub fn build_building_parts(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, Mesh
                 height: (fh * 0.48).clamp(0.55, 4.5),
                 curve: 0.38,
                 eaves: (p.eaves * 1.15).clamp(0.25, 2.0),
-                tiles: 12,
+                tiles: 16,
                 ridge: 0.0,
             };
             let rm = build_roof_mesh(&rp);
@@ -190,13 +371,35 @@ pub fn build_building_parts(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, Mesh
         cur_y += fh;
     }
 
-    for m in [&mut m_plinth, &mut m_wall, &mut m_trim, &mut m_win, &mut m_roof] {
+    if p.ac_units && !is_pagoda {
+        let mut tgt = FacadeTargets {
+            plinth: &mut m_plinth, wall: &mut m_wall, trim: &mut m_trim,
+            win: &mut m_win, roof: &mut m_roof, accent: &mut m_accent,
+        };
+        build_exterior_utilities(&mut tgt, plinth_h, cur_y - plinth_h, w, d, floors, p.seed, uv_s);
+    }
+    if is_jp_signable && (p.seed > 0 || matches!(st.as_str(), "jp_konbini" | "konbini" | "shop")) {
+        let mut tgt = FacadeTargets {
+            plinth: &mut m_plinth, wall: &mut m_wall, trim: &mut m_trim,
+            win: &mut m_win, roof: &mut m_roof, accent: &mut m_accent,
+        };
+        build_jp_kanban_signs(&mut tgt, plinth_h, cur_y - plinth_h, w, d, p.seed, uv_s);
+    }
+
+    apply_building_ao_vcols(&mut m_wall, plinth_h, cur_y);
+
+    for m in [&mut m_plinth, &mut m_wall, &mut m_trim, &mut m_win, &mut m_accent] {
         if !m.positions.is_empty() {
-            m.compute_autosmooth_normals(42.0);
+            m.compute_autosmooth_normals(30.0);
             ensure_outward_winding(m);
         }
     }
-    (m_plinth, m_wall, m_trim, m_win, m_roof)
+    if !m_roof.positions.is_empty() {
+        // Sharp 16-deg crease keeps gable/hip roof slopes & tile ribs crisp (zero blurry halo!)
+        m_roof.compute_autosmooth_normals(16.0);
+        ensure_outward_winding(&mut m_roof);
+    }
+    (m_plinth, m_wall, m_trim, m_win, m_roof, m_accent)
 }
 
 /// Universal parametric cliff/mesa/mountain generator with explicit style control:

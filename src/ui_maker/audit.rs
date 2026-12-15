@@ -619,6 +619,39 @@ pub fn autofix_ui_spec(spec: &mut UiGridSpec, platform: &str) -> Vec<String> {
         }
     }
 
+    // Pass 2b: Harmonize font_px across sibling buttons in the same container so clamping one button
+    // never leaves adjacent hotbar/dock buttons with mismatched typography sizes.
+    let mut parent_min_btn_px: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
+    let mut parent_btn_clamped: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for l in &spec.layers {
+        if !l.visible || l.kind != "button" || l.text.is_empty() {
+            continue;
+        }
+        let Some(ref pid) = l.parent_id else { continue; };
+        if l.font_px > 0.5 {
+            parent_btn_clamped.insert(pid.clone());
+            parent_min_btn_px
+                .entry(pid.clone())
+                .and_modify(|m| *m = m.min(l.font_px))
+                .or_insert(l.font_px);
+        }
+    }
+    for l in &mut spec.layers {
+        if !l.visible || l.kind != "button" || l.text.is_empty() {
+            continue;
+        }
+        let Some(ref pid) = l.parent_id else { continue; };
+        if parent_btn_clamped.contains(pid) {
+            if let Some(&min_px) = parent_min_btn_px.get(pid) {
+                let cur_px = if l.font_px > 0.5 { l.font_px } else { ttf_px_h(l.font_scale.clamp(1, 6) as i32) };
+                if cur_px > min_px + 0.5 {
+                    l.font_px = min_px;
+                    fixes.push(format!("harmonized sibling button font_px on '{}' ({:.0} -> {:.0})", l.id, cur_px, min_px));
+                }
+            }
+        }
+    }
+
     fixes
 }
 

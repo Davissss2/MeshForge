@@ -1,3 +1,4 @@
+pub(crate) mod asset_lib;
 mod cmds_aaa_geo;
 mod cmds_ai;
 mod cmds_ai_anim;
@@ -25,6 +26,7 @@ mod cmds_vfx_audit;
 mod cmds_vox;
 mod dsl_macro;
 mod dsl_math;
+pub(crate) mod dsl_suggest;
 mod eval;
 mod eval_meshes;
 mod serialize;
@@ -511,12 +513,23 @@ impl SceneEngine {
             }
         }
 
+        let mut param_hints: Vec<String> = Vec::new();
+        for line in &lines {
+            let toks = tokenize(line);
+            param_hints.extend(dsl_suggest::validate_command_params(&toks));
+        }
+
+        let mut summary = make_summary(self);
+        if !param_hints.is_empty() && summary_mode != "none" {
+            summary.push_str(&format!("\nDSL_HINTS: {}", param_hints.join(" ; ")));
+        }
+
         ExecReport {
             ok: errors.is_empty(),
             executed,
             errors,
             version: self.state.version,
-            summary: make_summary(self),
+            summary,
         }
     }
 
@@ -536,7 +549,8 @@ impl SceneEngine {
             | "blade" | "katana_blade" | "sword_blade" | "wing_kit" | "wings" | "garment" | "haori" | "kimono" | "sleeve" | "hakama" | "hand_l" | "hand_r" | "hand"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
-            | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
+            | "vfx_mesh" | "vfx_mesh_slash" | "vfx_crescent" | "vfx_tornado" | "vfx_crater" | "vfx_ground_debris"
+            | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
             | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
             | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor"
@@ -711,7 +725,16 @@ impl SceneEngine {
                             _ => {}
                         }
                     } else {
-                        self.state.env = tok.to_lowercase();
+                        let env_low = tok.to_lowercase();
+                        if env_low.starts_with("roblox_future") {
+                            self.state.env_def.tonemap = "aces".into();
+                            self.state.post.bloom_clamp = 2.15;
+                            self.state.post.glare_thresh = 0.90;
+                            self.state.post.glare_streaks = self.state.post.glare_streaks.max(0.18);
+                            self.state.post.contrast = 1.06;
+                            self.state.post.saturation = 1.05;
+                        }
+                        self.state.env = env_low;
                     }
                 }
                 Ok(())
@@ -779,7 +802,8 @@ impl SceneEngine {
             | "blade" | "katana_blade" | "sword_blade" | "wing_kit" | "wings" | "garment" | "haori" | "kimono" | "sleeve" | "hakama" | "hand_l" | "hand_r" | "hand"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
-            | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
+            | "vfx_mesh" | "vfx_mesh_slash" | "vfx_crescent" | "vfx_tornado" | "vfx_crater" | "vfx_ground_debris"
+            | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
             | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
             | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor" => {
@@ -988,6 +1012,8 @@ impl SceneEngine {
             "pose" => self.cmd_pose(&tokens[1..]),
             "ik" => self.cmd_ik(&tokens[1..]),
             "ik_track" | "ik_chain" => self.cmd_ik_track(&tokens[1..]),
+            "ik_foot" => self.cmd_ik_foot(&tokens[1..]),
+            "ik_hand" => self.cmd_ik_hand(&tokens[1..]),
             "foot_lock" | "footlock" => self.cmd_foot_lock(&tokens[1..]),
             "foot_plant" | "footplant" => self.cmd_foot_plant(&tokens[1..]),
             "pin_foot" | "foot_pin" => self.cmd_pin_foot(&tokens[1..]),
@@ -1052,6 +1078,7 @@ impl SceneEngine {
             "stairs_kit" => self.cmd_stairs_kit(&tokens[1..]),
             "wall_kit" => self.cmd_wall_kit(&tokens[1..]),
             "bridge" => self.cmd_bridge(&tokens[1..]),
+            "road_spline" | "wall_spline" | "fence_spline" => self.cmd_env_spline(&cmd, &tokens[1..]),
             "cliff" => self.cmd_cliff(&tokens[1..]),
             "rock" => self.cmd_rock(&tokens[1..]),
             "bush" | "grass_patch" | "grass" | "bamboo_cluster" | "bamboo" | "vines" | "vine" | "lilypad" | "lotus" => {
@@ -1066,11 +1093,14 @@ impl SceneEngine {
             "decal" => self.cmd_decal(&tokens[1..]),
             "budget" | "budget_check" => self.cmd_budget(&tokens[1..]),
             "import" => self.cmd_import(&tokens[1..]),
+            "import_mesh" | "mesh_import" => self.cmd_import_mesh(&tokens[1..]),
             "import_glb" | "glb_import" => self.cmd_import_glb(&tokens[1..]),
+            "save_asset" | "asset_save" => self.cmd_save_asset(&tokens[1..]),
+            "use_asset" | "asset_use" => self.cmd_use_asset(&tokens[1..]),
             "fracture" | "shatter" => self.cmd_fracture(&tokens[1..]),
             "sim_rigid" | "rigid_sim" => self.cmd_sim_rigid(&tokens[1..]),
             "sim_cloth" | "cloth_sim" => self.cmd_sim_cloth(&tokens[1..]),
-            _ => Err(format!("unknown command '{}'", cmd)),
+            _ => Err(dsl_suggest::suggest_unknown_command(&cmd)),
         }
     }
 }

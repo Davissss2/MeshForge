@@ -206,7 +206,7 @@ fn parse_rect_i32(s: &str) -> Option<(i32, i32, i32, i32)> {
 
 fn default_anchor_offset(anchor: &str) -> (i32, i32) {
     match anchor.to_lowercase().as_str() {
-        "c" | "center" | "mid" | "fill" => (0, 0),
+        "c" | "cc" | "mc" | "center" | "mid" | "middle" | "fill" => (0, 0),
         "tc" | "top_center" | "top" => (0, 24),
         "bc" | "bot_center" | "bottom_center" | "bottom" => (0, -24),
         "ml" | "mid_left" | "left" => (24, 0),
@@ -236,7 +236,7 @@ fn resolve_anchor(
         "tc" | "top_center" | "top" => (box_x + (box_w - w) / 2 + ox, box_y + oy, w, h),
         "tr" | "top_right" => (box_x + box_w - w + ox, box_y + oy, w, h),
         "ml" | "mid_left" | "left" => (box_x + ox, box_y + (box_h - h) / 2 + oy, w, h),
-        "c" | "center" | "mid" => (box_x + (box_w - w) / 2 + ox, box_y + (box_h - h) / 2 + oy, w, h),
+        "c" | "cc" | "mc" | "center" | "mid" | "middle" => (box_x + (box_w - w) / 2 + ox, box_y + (box_h - h) / 2 + oy, w, h),
         "mr" | "mid_right" | "right" => (box_x + box_w - w + ox, box_y + (box_h - h) / 2 + oy, w, h),
         "bl" | "bot_left" | "bottom_left" => (box_x + ox, box_y + box_h - h + oy, w, h),
         "bc" | "bot_center" | "bottom_center" | "bottom" => (box_x + (box_w - w) / 2 + ox, box_y + box_h - h + oy, w, h),
@@ -272,6 +272,9 @@ fn parse_attrs(tokens: &[String]) -> ParsedAttrs {
         } else if text.is_none() {
             text = Some(unquote(tok));
         }
+    }
+    if nums.len() == 1 && text.is_none() {
+        text = Some(nums[0].to_string());
     }
     let pos_rect = if nums.len() == 4 { Some((nums[0], nums[1], nums[2], nums[3])) } else { None };
     ParsedAttrs { text, pos_rect, kv }
@@ -420,6 +423,7 @@ fn canonical_widget_kind(cmd: &str) -> Option<&'static str> {
         "btn" | "button" => Some("button"),
         "bar" | "progress" => Some("bar"),
         "radial" | "gauge" => Some("radial"),
+        "cooldown_radial" | "cd_radial" | "cooldown" => Some("cooldown_radial"),
         "divider" | "sep" => Some("divider"),
         "badge" | "pill" => Some("badge"),
         "text" | "label" => Some("text"),
@@ -427,6 +431,7 @@ fn canonical_widget_kind(cmd: &str) -> Option<&'static str> {
         "icon2d" | "ico" => Some("icon2d"),
         "image" | "img" => Some("image"),
         "slot" | "item" => Some("slot"),
+        "viewport_card" | "vp_card" | "item_card" => Some("viewport_card"),
         "input" | "search" => Some("input"),
         "toggle" | "switch" => Some("toggle"),
         "slider" | "range" => Some("slider"),
@@ -513,7 +518,9 @@ fn substitute_vars(src: &str, vars: &HashMap<String, String>) -> String {
                     esc = false;
                 }
             }
-            if in_q.is_none() && prefix.ends_with('=') {
+            let is_plain_text = !val.contains('=') && !val.contains('{') && !val.contains(';');
+            let at_positional = prefix.is_empty() || prefix.chars().last().map(|c| c.is_whitespace()).unwrap_or(false);
+            if in_q.is_none() && (prefix.ends_with('=') || (is_plain_text && at_positional)) {
                 format!("\"{}\"", val.replace('\\', "\\\\").replace('"', "\\\""))
             } else {
                 val.clone()
@@ -643,6 +650,19 @@ fn instantiate_component(
     sub.tokens = vars;
     sub.components = spec.components.clone();
     let _ = exec_ui_dsl_depth(&mut sub, &expanded, depth + 1, warnings);
+    if let Some((_, _, sw, sh)) = slot_override {
+        let mut clamped_any = false;
+        for l in &mut sub.layers {
+            if l.parent_id.is_none() && (l.w > sw || l.h > sh) {
+                l.w = l.w.min(sw).max(16);
+                l.h = l.h.min(sh).max(12);
+                clamped_any = true;
+            }
+        }
+        if clamped_any {
+            super::layout::resolve_retained_layouts(&mut sub);
+        }
+    }
 
     let explicit_id = get_attr(&pa.kv, "id").is_some();
     let existing_ids: HashSet<String> = spec.layers.iter().map(|l| l.id.clone()).collect();
@@ -756,10 +776,6 @@ fn layout_container(
         rx = p.0; ry = p.1;
     }
 
-    let pad: i32 = get_attr(&parsed.kv, "pad").and_then(|s| s.parse().ok()).unwrap_or(if is_nested { 4 } else { 12 }).clamp(0, 64);
-    let gap: i32 = get_attr(&parsed.kv, "gap").and_then(|s| s.parse().ok()).unwrap_or(10).clamp(0, 64);
-    let cols: i32 = get_attr(&parsed.kv, "cols").and_then(|s| s.parse().ok()).unwrap_or(3).clamp(1, 12);
-
     let has_visual_chrome = get_attr(&parsed.kv, "bg").is_some()
         || get_attr(&parsed.kv, "bg_top").is_some()
         || get_attr(&parsed.kv, "border").is_some()
@@ -767,6 +783,10 @@ fn layout_container(
         || get_attr(&parsed.kv, "asset").is_some()
         || get_attr(&parsed.kv, "img").is_some()
         || parsed.text.is_some();
+    let default_pad = if !has_visual_chrome { 0 } else if is_nested { 4 } else { 12 };
+    let pad: i32 = get_attr(&parsed.kv, "pad").and_then(|s| s.parse().ok()).unwrap_or(default_pad).clamp(0, 64);
+    let gap: i32 = get_attr(&parsed.kv, "gap").and_then(|s| s.parse().ok()).unwrap_or(10).clamp(0, 64);
+    let cols: i32 = get_attr(&parsed.kv, "cols").and_then(|s| s.parse().ok()).unwrap_or(3).clamp(1, 12);
     let mut top_extra = 0;
     {
         let mut bg = UiLayer::new(&id, "panel", rx, ry, rw, rh);

@@ -3,7 +3,10 @@ mod godot_unreal;
 mod roblox;
 mod roblox_anim;
 mod roblox_anim_batch;
+mod roblox_catalog;
+pub mod roblox_materials;
 mod roblox_model;
+mod roblox_model_rbxmx;
 mod roblox_plugin;
 mod roblox_scene;
 mod roblox_skill;
@@ -25,7 +28,14 @@ pub use roblox_anim::{
     build_roblox_anim_luau_ex, RobloxAnimExportOptions,
 };
 pub use roblox_anim_batch::{build_roblox_anim_bundle_luau, BatchAnimClip};
+pub use roblox_catalog::{estimate_scene_height_studs, merge_and_write_model_catalog_luau, CatalogSubMat, ModelCatalogEntry};
+#[allow(unused_imports)]
+pub use roblox_materials::{
+    build_roblox_material_variants_luau, compute_studs_per_tile, infer_roblox_base_material,
+    is_organic_material_pattern, RobloxMaterialVariantSpec,
+};
 pub use roblox_model::export_scene_roblox_model_luau;
+pub use roblox_model_rbxmx::export_scene_roblox_model_rbxmx;
 #[allow(unused_imports)]
 pub use roblox_scene::{build_roblox_scene_layout_luau, build_roblox_terrain_luau};
 pub use roblox_plugin::{

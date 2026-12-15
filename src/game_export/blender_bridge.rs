@@ -35,6 +35,10 @@ pub struct MaterialPbrEntry {
     pub alpha_mode: String,
     pub double_sided: bool,
     pub roblox_material: String, // "" (default PBR) | "Neon"
+    pub base_material: String,   // e.g. "Slate" | "Brick" | "WoodPlanks" | "Metal" | "SmoothPlastic"
+    pub organic_pattern: bool,   // true -> MaterialPattern.Organic (stone/grass), false -> Regular (bricks/planks/panels)
+    pub material_variant: bool,  // true -> register MaterialService MaterialVariant with StudsPerTile
+    pub studs_per_tile: f32,     // e.g. 8.0 studs per tile when material_variant == true
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +57,8 @@ pub struct PbrAssetIds {
     pub target_height_studs: Option<f32>,
     pub export_colliders: bool,
     pub collision_fidelity: Option<String>, // "Box" | "Hull" | "Default" | "PreciseConvexDecomposition"
+    pub material_variant: bool,
+    pub studs_per_tile: f32,
 }
 
 impl Default for PbrAssetIds {
@@ -72,6 +78,8 @@ impl Default for PbrAssetIds {
             target_height_studs: None,
             export_colliders: true,
             collision_fidelity: None,
+            material_variant: false,
+            studs_per_tile: 8.0,
         }
     }
 }
@@ -236,6 +244,7 @@ pub fn build_roblox_meshpart_luau(
         r#"{header}-- Model: {mname} | Objects: {obj_cnt} | FBX: {fbx} | GLB: {glb}
 local InsertService = game:GetService("InsertService")
 local AssetService = game:GetService("AssetService")
+local MaterialService = game:GetService("MaterialService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Selection = game:GetService("Selection")
 
@@ -273,8 +282,10 @@ do
     end
 end
 
-local MATERIAL_PBR: {{ [string]: {{ Material: string, ColorMap: string, NormalMap: string, RoughnessMap: string, MetalnessMap: string, EmissiveMask: string, EmissiveStrength: number, EmissiveColor: Color3, AlphaMode: Enum.AlphaMode, DoubleSided: boolean, RobloxMaterial: string }} }} = {{
+local MATERIAL_PBR: {{ [string]: {{ Material: string, ColorMap: string, NormalMap: string, RoughnessMap: string, MetalnessMap: string, EmissiveMask: string, EmissiveStrength: number, EmissiveColor: Color3, AlphaMode: Enum.AlphaMode, DoubleSided: boolean, RobloxMaterial: string, BaseMaterial: string, OrganicPattern: boolean, MaterialVariant: boolean, StudsPerTile: number }} }} = {{
 {mat_pbr_entries}}}
+local USE_MATERIAL_VARIANT = {use_mat_variant}
+local DEFAULT_STUDS_PER_TILE = {default_studs_per_tile:.2}
 local COLLIDERS: {{ {{ n: string, sh: string, p: {{ number }}, q: {{ number }}, s: {{ number }} }} }} = {{
 {colliders_luau}}}
 local SOCKETS: {{ {{ n: string, p: {{ number }}, r: {{ number }} }} }} = {{
@@ -287,17 +298,70 @@ local function extractNumericId(raw: string): number?
     return digits and tonumber(digits) or nil
 end
 
-local function applySurfaceAppearance(part: MeshPart)
-    local entry = MATERIAL_PBR[part.Name]
-    if not entry then
-        local low = string.lower(part.Name)
-        for k, v in pairs(MATERIAL_PBR) do
-            if string.lower(k) == low or string.sub(low, -(#k)) == string.lower(k) then
-                entry = v
-                break
-            end
+local function ensureMaterialVariant(variantName: string, baseMatName: string, organicPattern: boolean, col: string, nrm: string, rgh: string, met: string, studsPerTile: number): (string, Enum.Material)
+    local baseEnum: Enum.Material = (Enum.Material :: any)[baseMatName] or Enum.Material.SmoothPlastic
+    local mv = MaterialService:FindFirstChild(variantName)
+    if not (mv and mv:IsA("MaterialVariant")) then
+        mv = Instance.new("MaterialVariant")
+        mv.Name = variantName
+        mv.Parent = MaterialService
+    end
+    local mvObj = mv :: MaterialVariant
+    mvObj.BaseMaterial = baseEnum
+    mvObj.StudsPerTile = math.max(1, studsPerTile)
+    pcall(function()
+        mvObj.MaterialPattern = if organicPattern then Enum.MaterialPattern.Organic else Enum.MaterialPattern.Regular
+    end)
+    if col ~= "" then mvObj.ColorMap = col end
+    if nrm ~= "" then mvObj.NormalMap = nrm end
+    if rgh ~= "" then mvObj.RoughnessMap = rgh end
+    if met ~= "" then mvObj.MetalnessMap = met end
+    return mvObj.Name, baseEnum
+end
+
+local function findMaterialEntry(nameKey: string)
+    local entry = MATERIAL_PBR[nameKey]
+    if entry then return entry end
+    local low = string.lower(nameKey)
+    for k, v in pairs(MATERIAL_PBR) do
+        if string.lower(k) == low or string.lower(v.Material) == low or string.sub(low, -(#k)) == string.lower(k) then
+            return v
         end
     end
+    return nil
+end
+
+local function applyMaterialVariantToPart(part: BasePart, matKey: string?, tint: Color3?): boolean
+    local entry = if matKey and matKey ~= "" then findMaterialEntry(matKey) else nil
+    if not entry then
+        for _, v in pairs(MATERIAL_PBR) do
+            entry = v
+            break
+        end
+    end
+    local col = if entry and entry.ColorMap ~= "" then entry.ColorMap else COLOR_MAP
+    local nrm = if entry and entry.NormalMap ~= "" then entry.NormalMap else NORMAL_MAP
+    local rgh = if entry and entry.RoughnessMap ~= "" then entry.RoughnessMap else ROUGHNESS_MAP
+    local met = if entry and entry.MetalnessMap ~= "" then entry.MetalnessMap else METALNESS_MAP
+    if col == "" and nrm == "" and rgh == "" and met == "" then return false end
+    local spt = if entry and entry.StudsPerTile > 0 then entry.StudsPerTile else DEFAULT_STUDS_PER_TILE
+    local baseMat = if entry and entry.BaseMaterial ~= "" then entry.BaseMaterial else "SmoothPlastic"
+    local isOrg = if entry then entry.OrganicPattern else false
+    local vname = MODEL_NAME .. "_" .. (if entry then entry.Material else "PBR")
+    if part:IsA("MeshPart") then
+        local oldSa = part:FindFirstChildOfClass("SurfaceAppearance")
+        if oldSa then oldSa:Destroy() end
+    end
+    local mvName, baseEnum = ensureMaterialVariant(vname, baseMat, isOrg, col, nrm, rgh, met, spt)
+    part.Material = baseEnum
+    part.MaterialVariant = mvName
+    -- Neutral white avoids Roblox default Medium Stone Grey darkening ColorMap by ~40%
+    part.Color = tint or Color3.fromRGB(255, 255, 255)
+    return true
+end
+
+local function applySurfaceAppearance(part: MeshPart)
+    local entry = findMaterialEntry(part.Name)
     local col = if entry and entry.ColorMap ~= "" then entry.ColorMap else COLOR_MAP
     local nrm = if entry and entry.NormalMap ~= "" then entry.NormalMap else NORMAL_MAP
     local rgh = if entry and entry.RoughnessMap ~= "" then entry.RoughnessMap else ROUGHNESS_MAP
@@ -305,6 +369,10 @@ local function applySurfaceAppearance(part: MeshPart)
     local emMask = if entry and entry.EmissiveMask ~= "" then entry.EmissiveMask else EMISSIVE_MASK
     local emStr = if entry then entry.EmissiveStrength else EMISSIVE_STRENGTH
     local amode = if entry then entry.AlphaMode else {alpha_enum}
+    local useVariant = if entry then entry.MaterialVariant else USE_MATERIAL_VARIANT
+    local spt = if entry and entry.StudsPerTile > 0 then entry.StudsPerTile else DEFAULT_STUDS_PER_TILE
+    local baseMat = if entry and entry.BaseMaterial ~= "" then entry.BaseMaterial else "SmoothPlastic"
+    local isOrg = if entry then entry.OrganicPattern else false
     if amode == Enum.AlphaMode.Transparency or (entry and entry.DoubleSided) then
         part.DoubleSided = true
     end
@@ -323,10 +391,26 @@ local function applySurfaceAppearance(part: MeshPart)
         end
         return
     end
+    -- Roblox MaterialService MaterialVariant (exact BaseMaterial + StudsPerTile + Regular/Organic pattern + White base!)
+    if useVariant and amode ~= Enum.AlphaMode.Transparency and emMask == "" then
+        local oldSa = part:FindFirstChildOfClass("SurfaceAppearance")
+        if oldSa then oldSa:Destroy() end
+        local vname = MODEL_NAME .. "_" .. (if entry then entry.Material else "PBR")
+        local mvName, baseEnum = ensureMaterialVariant(vname, baseMat, isOrg, col, nrm, rgh, met, spt)
+        part.Material = baseEnum
+        part.MaterialVariant = mvName
+        part.Color = Color3.fromRGB(255, 255, 255)
+        return
+    end
     local sa = part:FindFirstChildOfClass("SurfaceAppearance") or Instance.new("SurfaceAppearance")
     sa.Name = "MeshForgePBR"
     sa.AlphaMode = amode
-    if col ~= "" then sa.ColorMap = col end
+    if col ~= "" then
+        sa.ColorMap = col
+        if amode == Enum.AlphaMode.Overlay then
+            part.Color = Color3.fromRGB(255, 255, 255)
+        end
+    end
     if nrm ~= "" then sa.NormalMap = nrm end
     if rgh ~= "" then sa.RoughnessMap = rgh end
     if met ~= "" then sa.MetalnessMap = met end
@@ -341,6 +425,7 @@ local function applySurfaceAppearance(part: MeshPart)
     end
     sa.Parent = part
 end
+local _applyMaterialVariantToPart = applyMaterialVariantToPart
 
 local mountParent = {mount_parent}
 local model: Model
@@ -560,8 +645,9 @@ end
                     _ => "Enum.AlphaMode.Overlay",
                 };
                 let ds = e.double_sided || am == "Enum.AlphaMode.Transparency";
+                let bm = if e.base_material.is_empty() { "SmoothPlastic" } else { e.base_material.as_str() };
                 s.push_str(&format!(
-                    "\t[{}] = {{ Material = {}, ColorMap = {}, NormalMap = {}, RoughnessMap = {}, MetalnessMap = {}, EmissiveMask = {}, EmissiveStrength = {:.3}, EmissiveColor = Color3.fromRGB({}, {}, {}), AlphaMode = {}, DoubleSided = {}, RobloxMaterial = {} }},\n",
+                    "\t[{}] = {{ Material = {}, ColorMap = {}, NormalMap = {}, RoughnessMap = {}, MetalnessMap = {}, EmissiveMask = {}, EmissiveStrength = {:.3}, EmissiveColor = Color3.fromRGB({}, {}, {}), AlphaMode = {}, DoubleSided = {}, RobloxMaterial = {}, BaseMaterial = {}, OrganicPattern = {}, MaterialVariant = {}, StudsPerTile = {:.2} }},\n",
                     luau_str(&e.submesh_name),
                     luau_str(&e.material),
                     luau_str(&e.color_map),
@@ -574,10 +660,16 @@ end
                     am,
                     if ds { "true" } else { "false" },
                     luau_str(&e.roblox_material),
+                    luau_str(bm),
+                    if e.organic_pattern { "true" } else { "false" },
+                    if e.material_variant { "true" } else { "false" },
+                    if e.studs_per_tile > 0.01 { e.studs_per_tile } else { 8.0 },
                 ));
             }
             s
         },
+        use_mat_variant = if pbr.material_variant { "true" } else { "false" },
+        default_studs_per_tile = if pbr.studs_per_tile > 0.01 { pbr.studs_per_tile } else { 8.0 },
         colliders_luau = colliders_luau,
         sockets_luau = sockets_luau,
         cf_q = luau_str(collision_fidelity_str),
@@ -590,9 +682,9 @@ end
         expected_h = expected_height_studs,
         mount_parent = if polaris_module { "parent or workspace" } else { "workspace" },
         footer = if polaris_module {
-            "\treturn model\nend\n\nreturn AssetBuilder\n"
+            "\tAssetBuilder.ApplyMaterialToPart = _applyMaterialVariantToPart\n\treturn model\nend\n\nreturn AssetBuilder\n"
         } else {
-            "Selection:Set({ model })\nprint(\"[MeshForge AAA Model] Ready -> \" .. model:GetFullName() .. \" (MeshParts=\" .. tostring(#meshParts) .. \")\")\n"
+            "local _ = _applyMaterialVariantToPart\nSelection:Set({ model })\nprint(\"[MeshForge AAA Model] Ready -> \" .. model:GetFullName() .. \" (MeshParts=\" .. tostring(#meshParts) .. \")\")\n"
         },
     );
     body

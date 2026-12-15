@@ -33,6 +33,8 @@ pub struct MaterialDef {
     pub texture: Option<TextureRecipe>,
     pub uv_scale: [f32; 2],
     #[serde(default)]
+    pub uv_world_scale: f32, // >0: world-space box/triplanar UV tiling density (tiles per world unit)
+    #[serde(default)]
     pub vfx: Option<String>,
     #[serde(default = "default_blend")]
     pub blend: String, // opaque | alpha | add
@@ -162,6 +164,7 @@ impl MaterialDef {
             ior: 1.5,
             texture: None,
             uv_scale: [1.0, 1.0],
+            uv_world_scale: 0.0,
             vfx: None,
             blend: "opaque".into(),
             shade: "pbr".into(),
@@ -645,6 +648,8 @@ pub struct SceneState {
     pub sfx_defs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub instance_arrays: BTreeMap<String, Vec<InstanceTransform>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_assets: BTreeMap<String, String>,
 }
 
 fn default_units() -> String {
@@ -716,6 +721,7 @@ impl Default for SceneState {
             drivers: Vec::new(),
             sfx_defs: BTreeMap::new(),
             instance_arrays: BTreeMap::new(),
+            resolved_assets: BTreeMap::new(),
         }
     }
 }

@@ -543,7 +543,35 @@ impl SceneEngine {
                 }
                 Ok(())
             }
-            _ => Err(format!("unknown uv mode '{}' (use lscm | trim)", mode)),
+            "box_world" | "triplanar_world" | "world" => {
+                let mut studs = 10.0f32;
+                for tok in args.get(2..).unwrap_or(&[]) {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        if matches!(k.to_lowercase().as_str(), "studs" | "tile" | "scale" | "size") {
+                            studs = v.parse::<f32>().unwrap_or(10.0).clamp(0.1, 256.0);
+                        }
+                    } else if let Ok(v) = tok.parse::<f32>() {
+                        studs = v.clamp(0.1, 256.0);
+                    }
+                }
+                let u_scale = self.studs_scale();
+                for oi in idxs {
+                    let obj_snap = self.state.objects[oi].clone();
+                    let wm = self.rest_world_matrix(&obj_snap.id);
+                    let mut m = (*self.get_object_mesh(&obj_snap)).clone();
+                    if m.positions.is_empty() { continue; }
+                    m.project_uv_world(studs, Some(&wm), u_scale);
+                    let key = format!("uv_world_{}_{}", obj_snap.id, self.custom_counter);
+                    self.custom_counter += 1;
+                    self.custom_meshes.insert(key.clone(), Arc::new(m));
+                    let obj = &mut self.state.objects[oi];
+                    obj.kind = "custom".into();
+                    obj.params = vec![key];
+                    obj.mods.clear();
+                }
+                Ok(())
+            }
+            _ => Err(format!("unknown uv mode '{}' (use lscm | trim | box_world)", mode)),
         }
     }
 

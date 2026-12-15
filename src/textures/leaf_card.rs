@@ -209,6 +209,7 @@ pub(super) fn generate_leaf_card_maps(recipe: &TextureRecipe) -> TextureMaps {
         roughness,
         normal,
         emissive: None,
+        metallic: None,
         nearest: false,
     }
 }

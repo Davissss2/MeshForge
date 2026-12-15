@@ -543,8 +543,8 @@ pub fn pathtrace_rgba_full(engine: &SceneEngine, width: u32, height: u32, sample
             transmission: if is_water { 0.86 } else { mat.transmission.clamp(0.0, 1.0) },
             ior: if is_water { 1.333 } else { mat.ior.clamp(1.0, 2.6) },
             bump_scale: mat.texture.as_ref().map(|t| t.bump).unwrap_or(0.0),
-            uv_scale: mat.uv_scale,
-            triplanar: mat.triplanar,
+            uv_scale: if mat.uv_world_scale > 1e-4 { [mat.uv_world_scale * 2.0, mat.uv_world_scale * 2.0] } else { mat.uv_scale },
+            triplanar: mat.triplanar || mat.uv_world_scale > 1e-4,
             top_lin: mat.top_color.as_deref().map(|c| {
                 let rgb = hex_to_rgb_f32(c);
                 let sat = mat.top_sat.clamp(0.0, 2.5);

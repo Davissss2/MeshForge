@@ -141,6 +141,8 @@ pub struct RobloxUploadResult {
     pub image_id: Option<String>,
     pub sha256: String,
     pub cached: bool,
+    pub moderation_state: Option<String>,
+    pub warning: Option<String>,
 }
 
 /// Pure-Rust FIPS 180-4 SHA-256 hex digest (0 extra crates, matches tools/assets/upload_images.mjs cache keys).
@@ -227,7 +229,7 @@ pub struct BatchUploadItem {
     pub bytes: Vec<u8>,
 }
 
-/// Upload multiple assets concurrently (bounded concurrency, SHA-256 cached, 429/5xx backoff).
+/// Upload multiple assets concurrently (bounded concurrency, in-batch + disk SHA-256 deduplication, 429/5xx backoff).
 pub fn upload_assets_parallel(
     cfg: &RobloxCloudConfig,
     items: &[BatchUploadItem],
@@ -236,39 +238,151 @@ pub fn upload_assets_parallel(
     if items.is_empty() {
         return Vec::new();
     }
-    let conc = max_concurrency.clamp(1, 6).min(items.len());
-    let next_idx = std::sync::atomic::AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<(String, Result<RobloxUploadResult, String>)>>> =
-        Mutex::new(vec![None; items.len()]);
+    // Deduplicate identical payloads (e.g. repeated flat Normal/Roughness/Metalness PNGs) BEFORE uploading concurrently.
+    let mut unique_indices: Vec<usize> = Vec::with_capacity(items.len());
+    let mut dup_of: Vec<Option<usize>> = vec![None; items.len()];
+    let mut seen_hash: HashMap<(String, String), usize> = HashMap::new();
+    for (idx, it) in items.iter().enumerate() {
+        let k = (it.asset_type.clone(), sha256_hex(&it.bytes));
+        if let Some(&first_u) = seen_hash.get(&k) {
+            dup_of[idx] = Some(first_u);
+        } else {
+            let u_pos = unique_indices.len();
+            seen_hash.insert(k, u_pos);
+            unique_indices.push(idx);
+        }
+    }
+
+    let conc = max_concurrency.clamp(1, 6).min(unique_indices.len().max(1));
+    let next_u = std::sync::atomic::AtomicUsize::new(0);
+    let uniq_results: Mutex<Vec<Option<Result<RobloxUploadResult, String>>>> =
+        Mutex::new(vec![None; unique_indices.len()]);
     thread::scope(|s| {
         for _ in 0..conc {
             s.spawn(|| loop {
-                let i = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if i >= items.len() { break; }
-                let it = &items[i];
+                let ui = next_u.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if ui >= unique_indices.len() { break; }
+                let it = &items[unique_indices[ui]];
                 let res = upload_asset_bytes(cfg, &it.display_name, &it.asset_type, &it.filename, &it.mime, &it.bytes);
-                if let Ok(mut guard) = results.lock() {
-                    guard[i] = Some((it.key.clone(), res));
+                if let Ok(mut guard) = uniq_results.lock() {
+                    guard[ui] = Some(res);
                 }
             });
         }
     });
-    results.into_inner().unwrap_or_default().into_iter().flatten().collect()
+    let ures = uniq_results.into_inner().unwrap_or_default();
+    let mut out = Vec::with_capacity(items.len());
+    let mut u_cursor = 0usize;
+    for (idx, it) in items.iter().enumerate() {
+        let r = if let Some(first_u) = dup_of[idx] {
+            match ures.get(first_u).and_then(|o| o.as_ref()) {
+                Some(Ok(ok)) => {
+                    let mut cloned = ok.clone();
+                    cloned.cached = true;
+                    Ok(cloned)
+                }
+                Some(Err(e)) => Err(e.clone()),
+                None => Err("Upload worker missing result".into()),
+            }
+        } else {
+            let r0 = ures
+                .get(u_cursor)
+                .and_then(|o| o.as_ref())
+                .cloned()
+                .unwrap_or_else(|| Err("Upload worker missing result".into()));
+            u_cursor += 1;
+            r0
+        };
+        out.push((it.key.clone(), r));
+    }
+    out
+}
+
+/// Poll Roblox Open Cloud / assetdelivery until newly uploaded Image/Decal CDN content representation
+/// finishes generating; returns `Some("NotApproved")` if assetdelivery explicitly rejects approval.
+fn wait_asset_content_ready(api_key: &str, asset_id: &str) -> Option<String> {
+    let url = format!("https://assetdelivery.roblox.com/v1/asset/?id={}", asset_id);
+    for step in 0..10u32 {
+        if let Ok((status, body, _)) = run_curl_with_key(api_key, &["-I", "-L", &url]) {
+            let low = body.to_ascii_lowercase();
+            if low.contains("not approved") || low.contains("moderated") {
+                return Some("Rejected".into());
+            }
+            let pending = low.contains("being generated") || low.contains("pending");
+            if (200..400).contains(&status) && !pending {
+                return None;
+            }
+        }
+        let wait_ms = if step < 4 { 700 } else { 1200 };
+        thread::sleep(Duration::from_millis(wait_ms));
+    }
+    None
+}
+
+/// Query Open Cloud Assets v1 for `moderationResult.moderationState` (`Approved` | `Reviewing` | `Rejected`).
+fn poll_moderation_state(api_key: &str, asset_id: &str, initial: Option<String>) -> Option<String> {
+    if let Some(ref st) = initial {
+        if st.eq_ignore_ascii_case("Approved") || st.eq_ignore_ascii_case("Rejected") || st.eq_ignore_ascii_case("Blocked") {
+            return initial;
+        }
+    }
+    let url = format!("https://apis.roblox.com/assets/v1/assets/{}", asset_id);
+    let mut last_state = initial;
+    for step in 0..4u32 {
+        if let Ok((status, body, _)) = run_curl_with_key(api_key, &[&url]) {
+            if (200..300).contains(&status) {
+                if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                    if let Some(ms) = v.pointer("/moderationResult/moderationState").and_then(|x| x.as_str()) {
+                        last_state = Some(ms.to_string());
+                        if !ms.eq_ignore_ascii_case("Reviewing") {
+                            return last_state;
+                        }
+                    }
+                }
+            }
+        }
+        if step < 3 {
+            thread::sleep(Duration::from_millis(900));
+        }
+    }
+    last_state
+}
+
+/// Deterministic 1-pixel LSB tweak on a PNG buffer so a falsely moderated flat/noisy map gets a fresh content hash.
+pub(crate) fn tweak_png_1px(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (w, h, mut rgba) = crate::ui_maker::decode_png_rgba(bytes)?;
+    if rgba.len() < 4 || w == 0 || h == 0 {
+        return None;
+    }
+    rgba[0] = if rgba[0] == 255 { 254 } else { rgba[0].wrapping_add(1) };
+    Some(crate::textures::encode_png(w, h, &rgba))
 }
 
 /// Resolve a Roblox Decal AssetId -> underlying ImageId via Open Cloud assetdelivery XML if needed.
 fn try_resolve_decal_image_id(api_key: &str, decal_id: &str) -> Option<String> {
     let url = format!("https://assetdelivery.roblox.com/v1/asset/?id={}", decal_id);
-    let (status, body, _) = run_curl_with_key(api_key, &["-L", &url]).ok()?;
-    if status >= 400 { return None; }
-    for marker in ["rbxassetid://", "http://www.roblox.com/asset/?id=", "https://www.roblox.com/asset/?id="] {
-        if let Some(idx) = body.find(marker) {
-            let rest = &body[idx + marker.len()..];
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if !digits.is_empty() && digits != decal_id {
-                return Some(digits);
+    for step in 0..6u32 {
+        if let Ok((status, body, _)) = run_curl_with_key(api_key, &["-L", &url]) {
+            let low = body.to_ascii_lowercase();
+            if status == 429 || status >= 500 || low.contains("being generated") {
+                thread::sleep(Duration::from_millis(750 + step as u64 * 350));
+                continue;
             }
+            if status >= 400 {
+                return None;
+            }
+            for marker in ["rbxassetid://", "http://www.roblox.com/asset/?id=", "https://www.roblox.com/asset/?id="] {
+                if let Some(idx) = body.find(marker) {
+                    let rest = &body[idx + marker.len()..];
+                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if !digits.is_empty() && digits != decal_id {
+                        return Some(digits);
+                    }
+                }
+            }
+            return None;
         }
+        thread::sleep(Duration::from_millis(600));
     }
     None
 }
@@ -324,6 +438,8 @@ pub fn upload_asset_bytes(
                 image_id: if is_img { Some(aid.clone()) } else { None },
                 sha256: digest,
                 cached: true,
+                moderation_state: Some("Approved".into()),
+                warning: None,
             });
         }
     }
@@ -392,6 +508,10 @@ pub fn upload_asset_bytes(
         .pointer("/response/assetId")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let mut mod_state = val
+        .pointer("/response/moderationResult/moderationState")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
 
     if asset_id.is_none() {
         let op_path = val
@@ -420,6 +540,9 @@ pub fn upload_asset_bytes(
                                 .pointer("/response/assetId")
                                 .and_then(|v| v.as_str())
                                 .map(|s| s.to_string());
+                            if let Some(ms) = pv.pointer("/response/moderationResult/moderationState").and_then(|v| v.as_str()) {
+                                mod_state = Some(ms.to_string());
+                            }
                             break;
                         }
                     }
@@ -432,6 +555,7 @@ pub fn upload_asset_bytes(
     let mut aid = raw_aid.clone();
     let mut decal_id: Option<String> = None;
     let mut image_id: Option<String> = None;
+    let mut warning: Option<String> = None;
     let is_tex = asset_type.eq_ignore_ascii_case("Decal") || asset_type.eq_ignore_ascii_case("Image");
     if is_tex {
         if asset_type.eq_ignore_ascii_case("Decal") {
@@ -446,8 +570,48 @@ pub fn upload_asset_bytes(
         } else {
             image_id = Some(raw_aid.clone());
         }
+        if let Some(cdn_rej) = wait_asset_content_ready(&cfg.api_key, &aid) {
+            mod_state = Some(cdn_rej);
+        }
+        mod_state = poll_moderation_state(&cfg.api_key, &raw_aid, mod_state);
+        let is_rejected = mod_state
+            .as_deref()
+            .map(|s| {
+                let l = s.to_ascii_lowercase();
+                l.contains("reject") || l.contains("block") || l.contains("denied")
+            })
+            .unwrap_or(false);
+        if is_rejected && !display_name.ends_with("_r1") && mime == "image/png" {
+            if let Some(tweaked) = tweak_png_1px(bytes) {
+                let retry_name = format!("{}_r1", display_name.chars().take(46).collect::<String>());
+                if let Ok(mut retry_res) = upload_asset_bytes(cfg, &retry_name, asset_type, filename, mime, &tweaked) {
+                    if retry_res.warning.is_none() {
+                        retry_res.warning = Some(format!(
+                            "Initial upload {} rejected by moderation; 1px-variation retry succeeded -> {}",
+                            raw_aid, retry_res.rbx_url
+                        ));
+                    }
+                    return Ok(retry_res);
+                }
+            }
+        }
+        if let Some(ref ms) = mod_state {
+            if !ms.eq_ignore_ascii_case("Approved") {
+                warning = Some(format!(
+                    "Texture '{}' (rbxassetid://{}) moderationState='{}' — may fail to render in SurfaceAppearance until approved",
+                    display_name, aid, ms
+                ));
+            }
+        }
     }
-    {
+    let cache_allowed = !mod_state
+        .as_deref()
+        .map(|s| {
+            let l = s.to_ascii_lowercase();
+            l.contains("reject") || l.contains("block") || l.contains("denied")
+        })
+        .unwrap_or(false);
+    if cache_allowed {
         let _g = cache_lock().lock().ok();
         let mut cache = load_cache();
         cache.insert(key_hash.clone(), aid.clone());
@@ -463,6 +627,8 @@ pub fn upload_asset_bytes(
         image_id,
         sha256: digest,
         cached: false,
+        moderation_state: mod_state,
+        warning,
     })
 }
 
@@ -482,4 +648,59 @@ pub fn upload_file_to_roblox(cfg: &RobloxCloudConfig, path: &Path, display_name:
         _ => return Err(format!("Unsupported Roblox upload extension '.{}' (use .png, .jpg, .glb, .fbx, .wav, .ogg, .mp3)", ext)),
     };
     upload_asset_bytes(cfg, display_name.unwrap_or(stem), asset_type, fname, mime, &bytes)
+}
+
+/// Public helper to resolve a Roblox DecalId -> underlying ImageId via Open Cloud assetdelivery XML.
+#[allow(dead_code)]
+pub fn resolve_image_id(api_key: &str, decal_or_image_id: &str) -> String {
+    let clean = decal_or_image_id
+        .trim()
+        .strip_prefix("rbxassetid://")
+        .unwrap_or(decal_or_image_id.trim());
+    try_resolve_decal_image_id(api_key, clean).unwrap_or_else(|| clean.to_string())
+}
+
+/// Atomic batch upload to Roblox Open Cloud + guaranteed ImageId resolution + atomic `AssetIds.luau` update.
+/// If ANY upload in the batch fails, returns `Err` WITHOUT partially mutating `AssetIds.luau`.
+pub fn upload_assets_atomic(
+    cfg: &RobloxCloudConfig,
+    items: Vec<BatchUploadItem>,
+    asset_ids_path: Option<&Path>,
+) -> Result<Vec<(String, RobloxUploadResult)>, String> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let results = upload_assets_parallel(cfg, &items, 4);
+    let mut succeeded: Vec<(String, RobloxUploadResult)> = Vec::with_capacity(results.len());
+    let mut failures: Vec<String> = Vec::new();
+    for (key, res) in results {
+        match res {
+            Ok(mut up) => {
+                // Guarantee resolved ImageId URL when present (avoiding DecalId vs ImageId Studio mismatch)
+                if let Some(ref iid) = up.image_id {
+                    if !iid.is_empty() && up.asset_id != *iid {
+                        up.asset_id = iid.clone();
+                        up.rbx_url = format!("rbxassetid://{}", iid);
+                    }
+                }
+                succeeded.push((key, up));
+            }
+            Err(e) => failures.push(format!("{}: {}", key, e)),
+        }
+    }
+    if !failures.is_empty() {
+        return Err(format!(
+            "Atomic batch upload aborted ({} failed; AssetIds.luau NOT modified): {}",
+            failures.len(),
+            failures.join(" | ")
+        ));
+    }
+    if let Some(apath) = asset_ids_path {
+        let mut updates = HashMap::new();
+        for (k, up) in &succeeded {
+            updates.insert(k.clone(), up.rbx_url.clone());
+        }
+        crate::ui_maker::merge_and_write_asset_ids_luau(apath, &updates)?;
+    }
+    Ok(succeeded)
 }

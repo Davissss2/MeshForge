@@ -4,6 +4,7 @@ mod audit;
 mod draw;
 mod draw_widgets;
 mod dsl;
+pub mod dual_preview;
 mod engine_export;
 mod export_web;
 mod font;
@@ -30,6 +31,8 @@ pub use audit::{audit_ui_safe_areas, audit_ui_spec, autofix_ui_spec, diff_ui_vs_
 #[allow(unused_imports)]
 pub use audit::UiAuditIssue;
 pub use dsl::{build_ui_from_dsl, exec_ui_dsl, exec_ui_dsl_with_base, UI_COMPACT_SPEC};
+#[allow(unused_imports)]
+pub use dual_preview::{adapt_spec_to_viewport, render_dual_roblox_preview_png};
 #[cfg(test)]
 pub use prep_icons::clean_icon_chroma;
 pub use prep_icons::{run_prep_icons, PrepIconsOptions};

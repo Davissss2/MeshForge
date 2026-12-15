@@ -83,6 +83,7 @@ pub fn run_doctor(args: &[String]) {
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false);
     let web_ui_enabled = cfg!(feature = "web-ui");
+    let ffmpeg_available = crate::video::detect_ffmpeg();
 
     let report = json!({
         "ok": true,
@@ -101,7 +102,9 @@ pub fn run_doctor(args: &[String]) {
             "solid_csg_f64": true,
             "dsl_include": true,
             "dsl_cli_vars": true,
-            "sfx_dsp": true
+            "sfx_dsp": true,
+            "video_mjpeg_avi": true,
+            "ffmpeg_pipe": ffmpeg_available
         },
         "presets_count": preset_count,
         "sfx_presets_count": crate::sfx::list_sfx_presets().len(),
@@ -122,6 +125,7 @@ pub fn run_doctor(args: &[String]) {
     println!("  Features    : {} (0 external runtime deps)", build_features_label());
     println!("  CPU Threads : {} logical (pool budget: {}, override via --threads N or MESHFORGE_THREADS)", threads, pool_workers);
     println!("  Presets     : {} 3D + {} SFX | Spec topics: core, geo, vfx, anim, ui, sfx, export", preset_count, crate::sfx::list_sfx_presets().len());
+    println!("  Video       : native MJPEG+PCM AVI & GIF ready | ffmpeg pipe: {}", if ffmpeg_available { "available (.mp4/.webm/.mov)" } else { "optional (not in PATH, auto-fallback .avi)" });
     println!("  MCP Stdio   : ready (run `meshforge mcp-config` to generate client JSON)");
     println!("  Roblox Cloud: {}", if roblox_cloud_configured { "configured (env var set)" } else { "optional (not set)" });
 }
@@ -380,6 +384,22 @@ fx norm -1.0
     }
     if matches!(template.as_str(), "sfx" | "game") {
         write_scaffold_file(&dir.join("slash.sfx"), sfx_dsl, force, &mut created, &mut skipped)?;
+    }
+    if template == "game" {
+        let milestones_md = "# Playable Micro-Milestone Plan\n\n\
+            ## Session 1 - Core Feel Slice\n\
+            - [ ] 1 playable zone + movement\n\
+            - [ ] Core mechanic + feedback (layered normalized SFX, camera shake/FOV, hit-stop)\n\n\
+            ## Session 2 - Combat/Interaction + Minimal HUD\n\
+            - [ ] Enemies or core interactables + win/fail loop\n\
+            - [ ] Minimal HUD verified with dual preview (1920x1080 + 844x390 + Roblox TopBar)\n\n\
+            ## Session 3 - Living Map, Art & Lighting\n\
+            - [ ] Concrete visual references locked\n\
+            - [ ] Curved splines (`road_spline`/`wall_spline`/`fence_spline`) + `scatter avoid=Road,Spawn slope<25 ground_seat`\n\
+            - [ ] Reusable `save_asset`/`use_asset` library + `env roblox_future` lighting\n\n\
+            ## Session 4 - Progression, Shop & Retention (Last)\n\
+            - [ ] Progression, inventory/shop UI, rewards, polish\n";
+        write_scaffold_file(&dir.join("MILESTONES.md"), milestones_md, force, &mut created, &mut skipped)?;
     }
     if template != "hud" {
         write_scaffold_file(&dir.join("meshforge.json"), &manifest_str, force, &mut created, &mut skipped)?;

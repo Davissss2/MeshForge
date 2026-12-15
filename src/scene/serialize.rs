@@ -260,6 +260,39 @@ impl SceneEngine {
         if let Some(ref sh) = self.state.camera.shake {
             lines.push(format!("cam shake amp={} freq={} start={} dur={}", fmt_f(sh.amp), fmt_f(sh.freq), fmt_f(sh.start), fmt_f(sh.dur)));
         }
+        for cp in &self.state.cam_paths {
+            let pts: Vec<String> = cp.points.iter().map(|p| fmt_v3(*p)).collect();
+            let mut s = format!("cam_path \"{}\" t0={} t1={} ease={}", pts.join("|"), fmt_f(cp.t0), fmt_f(cp.t1), cp.ease);
+            if !cp.targets.is_empty() {
+                let tgts: Vec<String> = cp.targets.iter().map(|t| fmt_v3(*t)).collect();
+                s.push_str(&format!(" target=\"{}\"", tgts.join("|")));
+            }
+            if let Some(fov) = cp.fov {
+                s.push_str(&format!(" fov={}", fmt_f(fov)));
+            }
+            if let Some(roll) = cp.roll {
+                s.push_str(&format!(" roll={}", fmt_f(roll)));
+            }
+            lines.push(s);
+        }
+        for sh in &self.state.shots {
+            let mut s = format!(
+                "shot {} t={}..{} cam=@{} -> {} fov={}",
+                sh.name,
+                fmt_f(sh.t0),
+                fmt_f(sh.t1),
+                fmt_v3(sh.pos),
+                fmt_v3(sh.target),
+                fmt_f(sh.fov)
+            );
+            if sh.roll.abs() > 0.01 {
+                s.push_str(&format!(" roll={}", fmt_f(sh.roll)));
+            }
+            if sh.transition != "cut" {
+                s.push_str(&format!(" trans={}:{}", sh.transition, fmt_f(sh.trans_dur)));
+            }
+            lines.push(s);
+        }
         lines.join("\n")
     }
 

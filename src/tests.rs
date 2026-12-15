@@ -1899,6 +1899,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
             roblox_axes: true,
             model_name: "UnifiedHelm".into(),
             include_rigs: false,
+            ..Default::default()
         });
         assert!(fbx_merged.starts_with(b"Kaydara FBX Binary  \x00\x1a\x00"));
         assert_eq!(u32::from_le_bytes([fbx_merged[23], fbx_merged[24], fbx_merged[25], fbx_merged[26]]), 7400);
@@ -2175,7 +2176,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let mut fbx_eng = SceneEngine::empty();
         fbx_eng.exec("box cube 1,1,1");
         let fbx_bin = crate::export::export_fbx_binary(&fbx_eng, &crate::export::FbxExportOptions {
-            merge_meshes: true, merge_by_material: false, roblox_axes: true, model_name: "Cube".into(), include_rigs: false,
+            merge_meshes: true, merge_by_material: false, roblox_axes: true, model_name: "Cube".into(), include_rigs: false, ..Default::default()
         });
         let ver_off = fbx_bin.len() - 140;
         assert_eq!(ver_off % 16, 0, "FBX 7.4 footer version must be 16-byte aligned (len={}, ver_off={})", fbx_bin.len(), ver_off);
@@ -4887,4 +4888,667 @@ Frame Time: 0.1
         let audit = crate::sfx::audit_sfx_buffer(&buf);
         assert_eq!(audit.clipping_samples, 0);
         assert!(audit.peak_dbfs > -6.0 && audit.peak_dbfs <= 0.01);
+    }
+
+    #[test]
+    fn test_aaa_roblox_pbr_texture_upgrades() {
+        // 1. Per-pixel Metalness + Substance-grade Graph nodes (grad, slope, bevel, splatter, scratches, ch=metal)
+        let rec_rust = crate::textures::TextureRecipe::parse("rust:#3b3e45,#9a3f1f,s=4,b=0.8,res=128");
+        let rust_maps = crate::textures::generate_texture_maps(&rec_rust);
+        let met = rust_maps.metallic.as_ref().expect("rust must emit per-pixel metallic map");
+        let (min_m, max_m) = met.iter().fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        assert!(max_m.saturating_sub(min_m) > 80, "rust metallic must vary between bare steel & oxide: {}..{}", min_m, max_m);
+
+        let rec_graph = crate::textures::TextureRecipe::parse(
+            "graph:voronoi,grad=#1c1917/#57534e/#a8a29e/#e7e5e4,s=4,slope=0.35,bevel=0.5,m=0.85,res=128\
+             |splatter,#44403c,#78716c,s=6,w=0.45,m=0.05\
+             |scratches,#e2e8f0,s=5,w=0.6,r=0.22,m=0.98,ch=all",
+        );
+        let g_maps = crate::textures::generate_texture_maps(&rec_graph);
+        let g_met = g_maps.metallic.as_ref().expect("graph with metal must emit per-pixel metallic");
+        let (gm_min, gm_max) = g_met.iter().fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        assert!(gm_max.saturating_sub(gm_min) > 40, "graph metallic must vary across layers: {}..{}", gm_min, gm_max);
+
+        // 2. 3D Triplanar + 3D BVH AO + Curvature + Alpha-preserving RGB bleed
+        let mut eng = SceneEngine::empty();
+        let r = eng.exec(
+            "mat stone #78716c r=0.78 m=0.0 tex=rust:#475569,#92400e,s=4,b=0.85 triplanar=true;\
+             mat trim #d4af37 r=0.28 m=0.92;\
+             box wall 6 4 0.6 at 0 2 0 mat=stone;\
+             sphere knob 0.25 at 0 2 0.4 mat=trim",
+        );
+        assert!(r.errors.is_empty(), "scene exec errors: {:?}", r.errors);
+        let wall_obj = eng.state.objects.iter().find(|o| o.id == "wall").unwrap();
+        let wall_mesh = eng.get_object_mesh(wall_obj);
+        let stone_mat = eng.state.materials.get("stone").unwrap();
+        let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps_for_mesh(
+            stone_mat, 256, Some(&wall_mesh), None, None, true,
+        );
+        assert_eq!(&c_png[..4], b"\x89PNG");
+        assert_eq!(&n_png[..4], b"\x89PNG");
+        assert_eq!(&r_png[..4], b"\x89PNG");
+        assert_eq!(&m_png[..4], b"\x89PNG");
+        let (_, _, m_rgba) = crate::ui_maker::decode_image_rgba(&m_png).unwrap();
+        let (mb_lo, mb_hi) = m_rgba.chunks_exact(4).fold((255u8, 0u8), |(lo, hi), px| (lo.min(px[0]), hi.max(px[0])));
+        assert!(mb_hi.saturating_sub(mb_lo) > 50, "baked MetalnessMap must preserve per-pixel contrast: {}..{}", mb_lo, mb_hi);
+
+        // 3. Area-weighted treemap atlas: large 6x4 wall tile area must strictly exceed tiny 0.25 sphere knob!
+        let atlas = crate::mesh::bake_scene_pbr_atlas(&eng, 512).unwrap();
+        let t_wall = atlas.tiles.iter().find(|t| t.material == "stone").unwrap();
+        let t_knob = atlas.tiles.iter().find(|t| t.material == "trim").unwrap();
+        let a_wall = (t_wall.u1 - t_wall.u0) * (t_wall.v1 - t_wall.v0);
+        let a_knob = (t_knob.u1 - t_knob.u0) * (t_knob.v1 - t_knob.v0);
+        assert!(a_wall > a_knob * 2.0, "area-weighted atlas must give huge wall more texels than tiny knob ({} vs {})", a_wall, a_knob);
+
+        // 4. MikkTSpace TANGENT in GLB + LayerElementTangent in FBX + MaterialVariant in Luau
+        let glb = crate::export::export_glb_ex(&eng, &crate::export::GlbExportOptions {
+            target_engine: "roblox".into(), lod_ratio: 1.0, max_tris: 18000, embed_textures: true,
+        });
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let gltf_str = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+        assert!(gltf_str.contains("\"TANGENT\""), "GLB must export TANGENT VEC4 for Roblox normal alignment");
+
+        let fbx = crate::export::export_fbx_binary(&eng, &crate::export::FbxExportOptions {
+            merge_meshes: false, merge_by_material: true, roblox_axes: true, model_name: "Wall".into(), include_rigs: false, uv_world_scale: 0.0,
+        });
+        assert!(fbx.windows(19).any(|w| w == b"LayerElementTangent"), "FBX must export LayerElementTangent");
+
+        let pbr = crate::game_export::PbrAssetIds {
+            color_map: "rbxassetid://111".into(),
+            normal_map: "rbxassetid://222".into(),
+            roughness_map: "rbxassetid://333".into(),
+            material_variant: true,
+            studs_per_tile: 10.0,
+            ..Default::default()
+        };
+        let luau = crate::game_export::build_roblox_meshpart_luau(&eng, "Wall", "wall.glb", &pbr, "", "", [0.0; 3], 1.0, true);
+        assert!(luau.contains("MaterialService") && luau.contains("MaterialVariant") && luau.contains("Enum.MaterialPattern.Organic") && luau.contains("StudsPerTile"));
+
+        // 5. pbr_from_albedo_ex with delight + seamless + base_metallic + alpha bleed
+        let tmp_dir = std::env::temp_dir().join(format!("mf_aaa_pbr_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let src_png = tmp_dir.join("lit_metal.png");
+        let (w, h) = (64usize, 64usize);
+        let mut src_px = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let p4 = (y * w + x) * 4;
+                // Deliberate left-to-right lighting gradient + rust spot
+                let grad = (60.0 + (x as f32 / w as f32) * 160.0) as u8;
+                let rust = x > 24 && x < 40 && y > 24 && y < 40;
+                src_px[p4] = if rust { 185 } else { grad };
+                src_px[p4 + 1] = if rust { 75 } else { grad };
+                src_px[p4 + 2] = if rust { 30 } else { grad };
+                src_px[p4 + 3] = 255;
+            }
+        }
+        std::fs::write(&src_png, crate::textures::encode_png(w as u32, h as u32, &src_px)).unwrap();
+        let out_pref = tmp_dir.join("out_metal");
+        let res = crate::textures::generate_pbr_from_albedo_ex(
+            &src_png.to_string_lossy(),
+            &out_pref.to_string_lossy(),
+            &crate::textures::PbrFromAlbedoOptions {
+                bump: 0.8,
+                rough_min: 0.2,
+                rough_max: 0.9,
+                delight: 0.85,
+                seamless: true,
+                base_metallic: 0.9,
+            },
+            None,
+        ).unwrap();
+        assert!(res["metalness"].as_str().map(|p| std::path::Path::new(p).exists()).unwrap_or(false));
+        // Alpha-preserving RGB bleed test
+        let mut alpha_buf = vec![0u8; 16 * 16 * 4];
+        let c_idx = (8 * 16 + 8) * 4;
+        alpha_buf[c_idx] = 40; alpha_buf[c_idx + 1] = 210; alpha_buf[c_idx + 2] = 60; alpha_buf[c_idx + 3] = 255;
+        crate::textures::pbr_ops::bleed_rgb_preserving_alpha(&mut alpha_buf, 16, 16, 4);
+        let n_idx = (8 * 16 + 9) * 4;
+        assert_eq!(alpha_buf[n_idx + 3], 0, "alpha must remain 0 in transparent pixel");
+        assert!(alpha_buf[n_idx + 1] > 180, "green RGB must bleed into transparent neighbor to kill mipmap halos");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_roblox_material_variants_and_box_uv_handedness() {
+        use crate::game_export::{
+            build_roblox_material_variants_luau, compute_studs_per_tile, infer_roblox_base_material,
+            is_organic_material_pattern, RobloxMaterialVariantSpec,
+        };
+        use crate::math::Vec3;
+        use crate::scene::MaterialDef;
+
+        let mut brick = MaterialDef::default_mat("red_brick");
+        brick.texture = Some(crate::textures::TextureRecipe::parse("brick:#8e3b2e,#3a2d28,s=4,b=0.8"));
+        brick.uv_world_scale = 0.5;
+        assert_eq!(infer_roblox_base_material(&brick), "Brick");
+        assert!(!is_organic_material_pattern(&brick), "Bricks must use Regular pattern, never warped Organic");
+        assert!((compute_studs_per_tile(&brick, 4.0, 8.0) - 8.0).abs() < 0.05);
+
+        let mut stone = MaterialDef::default_mat("mossy_rock");
+        stone.texture = Some(crate::textures::TextureRecipe::parse("stone:#6e7175,#3f4448,s=4,b=0.8"));
+        assert_eq!(infer_roblox_base_material(&stone), "Slate");
+        assert!(is_organic_material_pattern(&stone), "Natural stone should use Organic anti-tiling");
+
+        let specs = vec![
+            RobloxMaterialVariantSpec {
+                variant_name: "Test_red_brick".into(),
+                material_key: "red_brick".into(),
+                base_material: "Brick".into(),
+                organic_pattern: false,
+                studs_per_tile: 8.0,
+                color_map: "rbxassetid://111".into(),
+                normal_map: "rbxassetid://222".into(),
+                roughness_map: "rbxassetid://333".into(),
+                metalness_map: String::new(),
+            },
+            RobloxMaterialVariantSpec {
+                variant_name: "Test_mossy_rock".into(),
+                material_key: "mossy_rock".into(),
+                base_material: "Slate".into(),
+                organic_pattern: true,
+                studs_per_tile: 10.0,
+                color_map: "rbxassetid://444".into(),
+                normal_map: "rbxassetid://555".into(),
+                roughness_map: "rbxassetid://666".into(),
+                metalness_map: String::new(),
+            },
+        ];
+        let luau = build_roblox_material_variants_luau(&specs, true);
+        assert!(luau.contains("Enum.MaterialPattern.Regular"));
+        assert!(luau.contains("Enum.MaterialPattern.Organic"));
+        assert!(luau.contains("Color3.fromRGB(255, 255, 255)"));
+        assert!(luau.contains("BaseMaterial = \"Brick\""));
+
+        // Verify all 6 faces of project_world_box_uv produce right-handed (+1) non-mirrored UVs in FBX bottom-up space
+        let faces: [(Vec3, Vec3, Vec3, Vec3); 6] = [
+            (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 1.0)),
+            (Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(-1.0, 0.0, -1.0), Vec3::new(0.0, 1.0, -1.0)),
+            (Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, -1.0), Vec3::new(1.0, 1.0, 0.0)),
+            (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 1.0), Vec3::new(-1.0, 1.0, 0.0)),
+            (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0)),
+            (Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.0, -1.0, 0.0), Vec3::new(0.0, -1.0, 1.0)),
+        ];
+        for (n, p0, p1, p2) in faces {
+            let uv0 = crate::export::fbx::project_world_box_uv(p0, n, 1.0);
+            let uv1 = crate::export::fbx::project_world_box_uv(p1, n, 1.0);
+            let uv2 = crate::export::fbx::project_world_box_uv(p2, n, 1.0);
+            // Convert to FBX bottom-up V (1 - v)
+            let du1 = uv1[0] - uv0[0];
+            let dv1 = (1.0 - uv1[1]) - (1.0 - uv0[1]);
+            let du2 = uv2[0] - uv0[0];
+            let dv2 = (1.0 - uv2[1]) - (1.0 - uv0[1]);
+            let det = du1 * dv2 - du2 * dv1;
+            assert!(det > 0.5, "Face {:?} UV handedness mirrored! det={}", n, det);
+        }
+    }
+
+    #[test]
+    fn test_atlas_fbx_uv_units_and_jp_buildings() {
+        let tmp_dir = std::env::temp_dir().join("meshforge_test_karakura_fixes");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // 1. bake_atlas must bake real AO, edge/cavity wear, micro-grain (NEVER flat color swatches) & keep UVs strictly inside tile bounds
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(r#"
+            mat plaster #d8d4cc r=0.82 edge=#ffffff:0.65 cavity=#1e1b18:0.70
+            mat trim #384454 r=0.45 m=0.35 edge=#b8c8dc:0.55 cavity=#141820:0.60
+            mat red_glow #c42828 r=0.40 e=#ff3030 ei=1.2
+            mat roof_m #2d3542 r=0.72 tex=roof_tiles:#384252,#1e242e,s=5,b=0.45
+            box body 4,3,3 @0,1.5,0 m=plaster
+            box overhang 4.6,0.3,3.6 @0,3.15,0 m=roof_m
+            box pillar_l 0.4,3,0.4 @-1.9,1.5,1.4 m=trim
+            box orb_top 0.8,0.8,0.8 @0,3.7,0 m=red_glow
+        "#);
+        assert!(rep.ok, "atlas scene errors: {:?}", rep.errors);
+        let baked = crate::mesh::bake_scene_pbr_atlas(&eng, 512).expect("bake_scene_pbr_atlas failed");
+        assert_eq!(baked.tiles.len(), 4);
+        // Decode baked color PNG and verify tile 0 (plaster, untextured!) has real AO/wear tonal variation (not 1 flat RGB)
+        let (aw, ah, rgba) = crate::ui_maker::decode_image_rgba(&baked.color_png).expect("decode atlas PNG");
+        assert_eq!((aw, ah), (512, 512));
+        let t0 = &baked.tiles[0];
+        let x0 = ((t0.u0 * aw as f32).ceil() as usize).min(aw as usize - 1);
+        let x1 = ((t0.u1 * aw as f32).floor() as usize).min(aw as usize - 1);
+        let y0 = ((t0.v0 * ah as f32).ceil() as usize).min(ah as usize - 1);
+        let y1 = ((t0.v1 * ah as f32).floor() as usize).min(ah as usize - 1);
+        let (mut min_l, mut max_l) = (255u8, 0u8);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let p = (y * aw as usize + x) * 4;
+                let l = ((rgba[p] as u32 * 30 + rgba[p + 1] as u32 * 59 + rgba[p + 2] as u32 * 11) / 100) as u8;
+                min_l = min_l.min(l);
+                max_l = max_l.max(l);
+            }
+        }
+        assert!(
+            max_l.saturating_sub(min_l) >= 18,
+            "bake_atlas tile 0 must have real AO/wear/grain variation (not flat color): luma {}..{}",
+            min_l, max_l
+        );
+        // Verify every baked UV sits strictly inside [0, 1] and inside at least one tile rect
+        for uv in &baked.mesh.uvs {
+            assert!(uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0, "UV out of [0,1]: {:?}", uv);
+            let inside = baked.tiles.iter().any(|t| {
+                uv[0] >= t.u0 - 1e-4 && uv[0] <= t.u1 + 1e-4 && uv[1] >= t.v0 - 1e-4 && uv[1] <= t.v1 + 1e-4
+            });
+            assert!(inside, "UV {:?} fell outside all tile anti-bleed bounds!", uv);
+        }
+
+        // 2. FBX V-axis flip check: Row-0 tile (v_png ~ 0.02..0.48) must export as v_fbx > 0.50 in Binary FBX
+        let mut fbx_single = SceneEngine::empty();
+        let mut tri_mesh = Mesh::new();
+        tri_mesh.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        tri_mesh.normals = vec![[0.0, 0.0, 1.0]; 3];
+        tri_mesh.uvs = vec![[0.10, 0.12], [0.20, 0.12], [0.10, 0.22]]; // top row of PNG (v < 0.25)
+        tri_mesh.indices = vec![0, 1, 2];
+        let ckey = fbx_single.register_custom_mesh(tri_mesh);
+        fbx_single.state.objects.push(crate::scene::SceneObject {
+            id: "atlas_tri".into(),
+            kind: "custom".into(),
+            params: vec![ckey],
+            pos: [0.0; 3],
+            rot: [0.0; 3],
+            scale: [1.0; 3],
+            material: "default".into(),
+            parent: None,
+            mods: Vec::new(),
+            visible: true,
+            anim: None,
+            rig_attach: None,
+            collider: None,
+            morphs: Vec::new(),
+            is_ref: false,
+            face_mats: Vec::new(),
+        });
+        let fbx_bytes = crate::export::export_fbx_binary(&fbx_single, &crate::export::FbxExportOptions {
+            merge_meshes: true,
+            merge_by_material: false,
+            roblox_axes: true,
+            model_name: "AtlasCheck".into(),
+            include_rigs: false,
+            uv_world_scale: 0.0,
+        });
+        // Search for uncompressed f64 bytes of flipped V = 1.0 - 0.12 = 0.88 (and NOT unflipped 0.12)
+        let v_flipped = (1.0f64 - 0.12f32 as f64).to_le_bytes();
+        assert!(
+            fbx_bytes.windows(8).any(|w| w == v_flipped),
+            "FBX UV must flip V to bottom-up (1.0 - v_png) so Roblox Studio maps atlas Row 0 to Row 0!"
+        );
+
+        // 3. merge_by_material + tex=img:<path.png> + uv_world_scale + units="studs" (1:1 EXPECTED_HEIGHT_STUDS!)
+        let tex_png_path = tmp_dir.join("seamless_brick.png");
+        let mut px = vec![0u8; 64 * 64 * 4];
+        for y in 0..64 {
+            for x in 0..64 {
+                let p = (y * 64 + x) * 4;
+                let mortar = (y % 16 == 0) || ((x + (y / 16) * 16) % 32 == 0);
+                px[p] = if mortar { 190 } else { 155 };
+                px[p + 1] = if mortar { 185 } else { 82 };
+                px[p + 2] = if mortar { 178 } else { 64 };
+                px[p + 3] = 255;
+            }
+        }
+        std::fs::write(&tex_png_path, crate::textures::encode_png(64, 64, &px)).unwrap();
+        let mut wall_eng = SceneEngine::empty();
+        let tex_path_str = tex_png_path.to_string_lossy().replace('\\', "/");
+        let r_w = wall_eng.exec(&format!(
+            "mat brick_wall #c87a60 r=0.82 uv_world_scale=0.25 tex=img:{}; box facade 12,10,1 @0,5,0 m=brick_wall",
+            tex_path_str
+        ));
+        assert!(r_w.ok, "img + uv_world_scale scene failed: {:?}", r_w.errors);
+        assert!((wall_eng.state.materials["brick_wall"].uv_world_scale - 0.25).abs() < 1e-4);
+
+        let dir_studs = tmp_dir.join("studs_out");
+        let req_studs = serde_json::json!({
+            "jsonrpc": "2.0", "id": 91, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "BrickWallStuds",
+                    "out_dir": dir_studs.to_string_lossy().to_string(),
+                    "merge_by_material": true,
+                    "units": "studs",
+                    "uv_world_scale": 0.25,
+                    "atlas_res": 256
+                }
+            }
+        }).to_string();
+        let v_studs = crate::mcp::handle_rpc_line(&mut wall_eng, None, &req_studs).unwrap();
+        assert_eq!(v_studs["result"]["isError"].as_bool(), None, "studs export failed: {:?}", v_studs);
+        assert_eq!(wall_eng.state.units, "meters", "units override must restore engine.state.units cleanly");
+        let luau_studs = std::fs::read_to_string(dir_studs.join("BrickWallStuds.luau")).unwrap();
+        assert!(
+            luau_studs.contains("EXPECTED_HEIGHT_STUDS = 10.000"),
+            "units='studs' must export 1:1 studs (10.000, not 35.700), got:\n{}",
+            luau_studs.lines().find(|l| l.contains("EXPECTED_HEIGHT_STUDS")).unwrap_or("<missing>")
+        );
+        let col_bytes = std::fs::read(dir_studs.join("BrickWallStuds_brick_wall_Color.png")).unwrap();
+        let (_, _, col_rgba) = crate::ui_maker::decode_image_rgba(&col_bytes).unwrap();
+        // Verify brick color came from real external PNG (reddish ~155, not magenta fallback 220,40,190)
+        assert!(col_rgba[4 * (256 * 5 + 5)] > 120 && col_rgba[4 * (256 * 5 + 5) + 2] < 120, "external img PNG must bake into ColorMap");
+
+        // 4. Rich Japanese architectural presets (jp_konbini, jp_apartment, jp_house, jp_warehouse) + Layer-1 overrides
+        let mut jp_eng = SceneEngine::empty();
+        let r_jp = jp_eng.exec(r#"
+            building konbini_1 @0,0,0 style=jp_konbini
+            building apt_1 @14,0,0 style=jp_apartment floors=4
+            building house_1 @28,0,0 style=jp_house
+            building wh_1 @42,0,0 style=jp_warehouse
+            building konbini_custom @0,0,14 style=jp_konbini awning=0 floors=2
+        "#);
+        assert!(r_jp.ok, "JP building presets failed: {:?}", r_jp.errors);
+        for prefix in ["konbini_1", "apt_1", "house_1", "wh_1", "konbini_custom"] {
+            for part in ["plinth", "wall", "trim", "win", "roof", "accent"] {
+                let oid = format!("{}_{}", prefix, part);
+                assert!(jp_eng.state.objects.iter().any(|o| o.id == oid), "missing building part {}", oid);
+            }
+            let wall_o = jp_eng.state.objects.iter().find(|o| o.id == format!("{}_wall", prefix)).unwrap();
+            let trim_o = jp_eng.state.objects.iter().find(|o| o.id == format!("{}_trim", prefix)).unwrap();
+            let wall_tris = jp_eng.get_object_mesh(wall_o).indices.len() / 3;
+            let trim_tris = jp_eng.get_object_mesh(trim_o).indices.len() / 3;
+            assert!(wall_tris >= 80, "{} wall must have real recessed bay geometry (got {} tris)", prefix, wall_tris);
+            assert!(trim_tris >= 80, "{} trim must have real frames/mullions/railings (got {} tris)", prefix, trim_tris);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_roblox_qa_live_fixes() {
+        // 1. Skill runtime must use valid Roblox Enum.ParticleFlipbookLayout (never Enum.FlipbookLayout)
+        let mut eng = SceneEngine::empty();
+        assert!(eng.exec("preset vfx_slash").ok);
+        let tmp = std::env::temp_dir().join("mf_test_roblox_qa_live_fixes");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let skill_path = tmp.join("skill.luau");
+        let req_skill = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "roblox_skill_export",
+                "arguments": { "name": "QaSkill", "out_luau": skill_path.to_string_lossy().to_string() }
+            }
+        }).to_string();
+        let res_skill = crate::mcp::handle_rpc_line(&mut eng, None, &req_skill).unwrap();
+        assert_eq!(res_skill["result"]["isError"].as_bool(), None, "skill export failed: {:?}", res_skill);
+        let skill_luau = std::fs::read_to_string(&skill_path).unwrap();
+        assert!(skill_luau.contains("Enum.ParticleFlipbookLayout.Grid4x4"), "skill must use Enum.ParticleFlipbookLayout");
+        assert!(!skill_luau.contains("Enum.FlipbookLayout"), "invalid Enum.FlipbookLayout must not appear");
+
+        // 2. UI layout containers (vstack/hstack) must NOT emit addInnerBevel inside UIListLayout & must scale children against padded inner box
+        let hud_dsl = r#"
+            ui 1280x720 mode=hud
+            hstack skill_bar anchor=bc off=0,-24 size=520,86 pad=10 gap=10 bg=#121826,#090d16 border=#334155 stroke=2 rad=14 {
+              btn sk_q "Q" flex=1 bg=#1e293b,#0f172a border=#38bdf8 stroke=2 fg=#f8fafc font=bold font_px=13 rad=8
+              btn sk_e "E" flex=1 bg=#1e293b,#0f172a border=#475569 stroke=2 fg=#f8fafc font=bold font_px=13 rad=8
+              btn sk_r "R" flex=1 bg=#0c4a6e,#082f49 border=#38bdf8 stroke=2 fg=#e0f2fe font=bold font_px=13 rad=8
+            }
+        "#;
+        let ui_path = tmp.join("hud.luau");
+        let req_ui = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": "roblox_ui_export",
+                "arguments": { "dsl": hud_dsl, "out_luau": ui_path.to_string_lossy().to_string(), "embed_animator": false }
+            }
+        }).to_string();
+        let res_ui = crate::mcp::handle_rpc_line(&mut eng, None, &req_ui).unwrap();
+        assert_eq!(res_ui["result"]["isError"].as_bool(), None, "ui export failed: {:?}", res_ui);
+        let ui_luau = std::fs::read_to_string(&ui_path).unwrap();
+        assert!(!ui_luau.contains("addInnerBevel(n_0,"), "layout container n_0 must NOT get InnerBevel child");
+        assert!(ui_luau.contains("0.32000, 1.00000"), "padded hstack buttons must scale to inner box (160/500=0.32, 66/66=1.0), got:\n{}", ui_luau);
+
+        // 3. roblox_anim_export accepts dest="ReplicatedStorage" (case-insensitive)
+        let mut r15 = SceneEngine::empty();
+        assert!(r15.exec("preset roblox_r15").ok);
+        let anim_path = tmp.join("anim.luau");
+        let req_anim = serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {
+                "name": "roblox_anim_export",
+                "arguments": {
+                    "dest": "ReplicatedStorage",
+                    "dest_folder": "QA_Anims",
+                    "fps": 10,
+                    "out_luau": anim_path.to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let res_anim = crate::mcp::handle_rpc_line(&mut r15, None, &req_anim).unwrap();
+        assert_eq!(res_anim["result"]["isError"].as_bool(), None, "anim export failed: {:?}", res_anim);
+        let anim_luau = std::fs::read_to_string(&anim_path).unwrap();
+        assert!(anim_luau.contains("local DEST_REPLICATED = true"), "dest='ReplicatedStorage' must set DEST_REPLICATED = true");
+
+        // 4. roblox_scene_export accepts shorthand p/r/s as well as pos/rot/scale
+        let scene_path = tmp.join("scene.luau");
+        let req_scene = serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {
+                "name": "roblox_scene_export",
+                "arguments": {
+                    "name": "QaScene",
+                    "include_terrain": false,
+                    "out_luau": scene_path.to_string_lossy().to_string(),
+                    "instances": [
+                        { "id": "P1", "model": "Pillar", "p": [10.0, 2.0, -5.0], "r": [0.0, 90.0, 0.0], "s": 1.5 }
+                    ]
+                }
+            }
+        }).to_string();
+        let res_scene = crate::mcp::handle_rpc_line(&mut eng, None, &req_scene).unwrap();
+        assert_eq!(res_scene["result"]["isError"].as_bool(), None, "scene export failed: {:?}", res_scene);
+        let scene_luau = std::fs::read_to_string(&scene_path).unwrap();
+        assert!(scene_luau.contains("p = {10.00, 2.00, -5.00}"), "p shorthand must be parsed: {}", scene_luau);
+        assert!(scene_luau.contains("r = {0.00, 90.00, 0.00}"), "r shorthand must be parsed: {}", scene_luau);
+        assert!(scene_luau.contains("s = 1.500"), "s shorthand must be parsed: {}", scene_luau);
+
+        // 5. ui-dsl anchor=cc/mc/middle centers cleanly (not top-left fallback)
+        let center_dsl = "ui 1280x720 mode=hud\nvstack box anchor=cc size=400,200 bg=#121826 { text t \"HI\" fg=#ffffff }";
+        let center_path = tmp.join("center.luau");
+        let req_center = serde_json::json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "roblox_ui_export", "arguments": { "dsl": center_dsl, "out_luau": center_path.to_string_lossy().to_string(), "embed_animator": false } }
+        }).to_string();
+        let res_center = crate::mcp::handle_rpc_line(&mut eng, None, &req_center).unwrap();
+        assert_eq!(res_center["result"]["isError"].as_bool(), None);
+        let center_luau = std::fs::read_to_string(&center_path).unwrap();
+        assert!(center_luau.contains("\"box\", root, 0.50000, 0.50000"), "anchor=cc must center at 0.5,0.5: {}", center_luau);
+
+        // 6. sfx_sync mix_audit must NOT flag intentional leading silence before first timeline cue
+        let mut sfx_eng = SceneEngine::empty();
+        assert!(sfx_eng.exec("preset hero_rig\nevent slash 0.30 play_sfx slash").ok);
+        let sync_res = crate::sfx::render_scene_sfx_timeline(&sfx_eng, Some("slash"), 48000).unwrap();
+        assert!(sync_res.manifest.mix_audit.ok, "sfx_sync mix_audit should allow expected cue lead-in silence: {:?}", sync_res.manifest.mix_audit.issues);
+
+        // 7. roblox_vfx_export(scene_id=..., from_timeline=true) must NEVER deadlock on scene_pool() mutex
+        let mut dl_eng = SceneEngine::empty();
+        let req_preset = serde_json::json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "scene_preset", "arguments": { "name": "hero_rig", "scene_id": "deadlock_qa" } }
+        }).to_string();
+        let _ = crate::mcp::handle_rpc_line(&mut dl_eng, None, &req_preset).unwrap();
+        let tl_path = tmp.join("tl_skill.luau");
+        let req_tl = serde_json::json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": {
+                "name": "roblox_vfx_export",
+                "arguments": { "scene_id": "deadlock_qa", "from_timeline": true, "name": "NoDeadlock", "out_luau": tl_path.to_string_lossy().to_string() }
+            }
+        }).to_string();
+        let res_tl = crate::mcp::handle_rpc_line(&mut dl_eng, None, &req_tl).unwrap();
+        assert_eq!(res_tl["result"]["isError"].as_bool(), None, "from_timeline=true with scene_id failed: {:?}", res_tl);
+        let tl_luau = std::fs::read_to_string(&tl_path).unwrap();
+        assert!(tl_luau.contains("BONE_ALIASES") && tl_luau.contains("lookupBoneDelta"), "Skill runtime must include R6/R15 bone alias retargeting");
+
+        // 8. legacy_editable_mesh must chunk GeoData <=150KB and preserve UVs in MeshForgeMeshHydrator
+        let mut em_eng = SceneEngine::empty();
+        assert!(em_eng.exec("preset sword").ok);
+        let em_path = tmp.join("sword_em.luau");
+        let req_em = serde_json::json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": { "name": "QaSwordEM", "legacy_editable_mesh": true, "out_luau": em_path.to_string_lossy().to_string() }
+            }
+        }).to_string();
+        let res_em = crate::mcp::handle_rpc_line(&mut em_eng, None, &req_em).unwrap();
+        assert_eq!(res_em["result"]["isError"].as_bool(), None, "editable_mesh export failed: {:?}", res_em);
+        let em_luau = std::fs::read_to_string(&em_path).unwrap();
+        assert!(em_luau.contains("MeshForgeGeoChunks") && em_luau.contains("SetFaceUVs") && em_luau.contains("u = d.u"),
+            "EditableMesh exporter must chunk >150KB GeoData and preserve UVs in hydrator");
+
+        // 9. VfxPack must NEVER write read-only MeshPart.MeshId (must use CreateMeshPartAsync / SpecialMesh fallback)
+        let pack_path = tmp.join("vfx_pack.luau");
+        let req_pack = serde_json::json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {
+                "name": "roblox_vfx_export",
+                "arguments": { "templates": ["slash", "fire"], "out_luau": pack_path.to_string_lossy().to_string() }
+            }
+        }).to_string();
+        let res_pack = crate::mcp::handle_rpc_line(&mut em_eng, None, &req_pack).unwrap();
+        assert_eq!(res_pack["result"]["isError"].as_bool(), None, "vfx pack export failed: {:?}", res_pack);
+        let pack_luau = std::fs::read_to_string(&pack_path).unwrap();
+        assert!(!pack_luau.contains("accent.MeshId ="), "VfxPack must NOT assign read-only MeshPart.MeshId");
+        assert!(pack_luau.contains("CreateMeshPartAsync") && pack_luau.contains("SpecialMesh"), "VfxPack must use CreateMeshPartAsync + SpecialMesh fallback");
+
+        // 10. UIAnimator bar Value tween must update Position alongside Size so center-anchored Fill stays left-aligned
+        let bar_path = tmp.join("bar_anim.luau");
+        let req_bar = serde_json::json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {
+                "name": "roblox_ui_export",
+                "arguments": {
+                    "dsl": "ui 1280x720 mode=hud\nbar hp rect=24,60,240,24 val=0.8 bg=#1e293b accent=#22c55e border=#22c55e",
+                    "out_luau": bar_path.to_string_lossy().to_string(),
+                    "embed_animator": true
+                }
+            }
+        }).to_string();
+        let res_bar = crate::mcp::handle_rpc_line(&mut em_eng, None, &req_bar).unwrap();
+        assert_eq!(res_bar["result"]["isError"].as_bool(), None, "bar ui export failed: {:?}", res_bar);
+        let bar_luau = std::fs::read_to_string(&bar_path).unwrap();
+        assert!(bar_luau.contains("Position = UDim2.fromScale(v * 0.5, 0.5)"), "UIAnimator bar tween must update Position with Size");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_e2e_hardening_and_arch_upgrades() {
+        let tmp = std::env::temp_dir().join("mf_e2e_hardening_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. UI DSL: --var with spaces preserved, comp numeric label="340" preserved, no wrapper overflow, sibling button font harmony
+        let (mut spec, _) = crate::ui_maker::build_ui_from_dsl("ui 1280x720 mode=hud");
+        spec.tokens.insert("title".into(), "MESHFORGE E2E".into());
+        let dsl = r#"
+comp Pill label="0" {
+  hstack p_row size=150,42 gap=8 pad=8 align=center bg=#182032,#0f172a border=#38bdf8 rad=12 stroke=2 {
+    text val $label flex=1 fg=#ffffff font=bold font_px=18 align=left
+  }
+}
+hstack top_bar anchor=tr off=-20,58 size=330,48 gap=10 align=center {
+  use Pill id=coins label="12,450"
+  use Pill id=gems label="340"
+}
+text title_lbl $title rect=24,80,300,32 fg=#ffffff font=bold font_px=18
+hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#182032,#0f172a border=#334155 rad=16 stroke=2 {
+  btn sk1 "Q SLASH" flex=1 h=54 bg=#1e293b,#0f172a border=#38bdf8 fg=#ffffff rad=10 stroke=2
+  btn sk2 "E DASH" flex=1 h=54 bg=#1e293b,#0f172a border=#a855f7 fg=#ffffff rad=10 stroke=2
+  btn sk3 "R BURST" flex=1 h=54 bg=#3b1d2e,#1e0f18 border=#f43f5e fg=#ffffff rad=10 stroke=2
+}
+"#;
+        let _ = crate::ui_maker::exec_ui_dsl(&mut spec, dsl);
+        let title_l = spec.layers.iter().find(|l| l.id == "title_lbl").unwrap();
+        assert_eq!(title_l.text, "MESHFORGE E2E", "--var value with space must not truncate");
+        let gems_l = spec.layers.iter().find(|l| l.id.contains("gems") && l.kind == "text").unwrap();
+        assert_eq!(gems_l.text, "340", "numeric label in comp/use must not be dropped");
+        let row_l = spec.layers.iter().find(|l| l.id.contains("coins_p_row")).unwrap();
+        assert!(row_l.h <= 48, "component root must not overflow slot height: {}", row_l.h);
+        let _ = crate::ui_maker::autofix_ui_spec(&mut spec, "roblox");
+        let px1 = spec.layers.iter().find(|l| l.id == "sk1").unwrap().font_px;
+        let px2 = spec.layers.iter().find(|l| l.id == "sk2").unwrap().font_px;
+        let px3 = spec.layers.iter().find(|l| l.id == "sk3").unwrap().font_px;
+        assert!((px1 - px2).abs() < 0.5 && (px2 - px3).abs() < 0.5, "sibling buttons must have uniform font_px: {}, {}, {}", px1, px2, px3);
+
+        // 2. Cone must have 0 DEGENERATE_FACES and vfx_slash_arc must honor life=t0..t1
+        let mut eng_cone = SceneEngine::empty();
+        assert!(eng_cone.exec("cone c1 0.3,0.8,8 @0,0.4,0").ok);
+        let chk = eng_cone.query_audit_json(&[], 0.0);
+        let chk_s = chk.to_string();
+        assert!(!chk_s.contains("DEGENERATE_FACES"), "cone must have 0 DEGENERATE_FACES: {}", chk_s);
+        let mut eng = SceneEngine::empty();
+        assert!(eng.exec("clip test_clip dur=1.0\nvfx_slash_arc arc1 r=1.4 life=0.35..0.75 fade=0.05,0.1").ok);
+        let clip = eng.state.clips.get("test_clip").unwrap();
+        assert!(clip.tracks.iter().any(|tr| tr.target == "arc1" && tr.prop == "opacity"), "vfx_slash_arc must emit opacity keys from life=");
+
+        // 3. Render QA on vertical gradient backdrop must NOT false-positive border_clip_sides
+        let mut eng_qa = SceneEngine::empty();
+        assert!(eng_qa.exec("env studio_dark\nrbox b 0.6,0.6,0.6,0.03,1 @0,0.3,0 m=#e2e8f0\ncam auto").ok);
+        let cam = eng_qa.state.camera.clone();
+        let rgba = crate::render::render_rgba_with_cam(
+            &eng_qa,
+            160,
+            120,
+            crate::math::Vec3::new(cam.pos[0], cam.pos[1], cam.pos[2]),
+            crate::math::Vec3::new(cam.target[0], cam.target[1], cam.target[2]),
+            cam.fov,
+            false,
+        );
+        let qa_v: serde_json::Value = serde_json::from_str(&crate::render::compute_render_qa_json(&rgba, 160, 120)).unwrap();
+        assert!(qa_v["border_clip_sides"].as_array().unwrap().is_empty(), "vertical studio gradient must not false-positive border clip: {}", qa_v);
+
+        // 4. Light GLB (<500KB) on merge_by_material + out_catalog unified Luau merge + 1px PNG tweak
+        let cat_path = tmp.join("UnifiedCatalog.luau");
+        let glb_a = tmp.join("WhA.glb");
+        let mut eng_wh = SceneEngine::empty();
+        assert!(eng_wh.exec("building wh style=jp_warehouse seed=3").ok);
+        let req_a = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "roblox_model_export", "arguments": {
+                "name": "WhA", "merge_by_material": true, "atlas_res": 256,
+                "out_dir": tmp.to_string_lossy(), "out_glb": glb_a.to_string_lossy(),
+                "out_catalog": cat_path.to_string_lossy()
+            }}
+        }).to_string();
+        let res_a = crate::mcp::handle_rpc_line(&mut eng_wh, None, &req_a).unwrap();
+        assert_eq!(res_a["result"]["isError"].as_bool(), None, "WhA export failed: {:?}", res_a);
+        assert!(std::fs::metadata(&glb_a).unwrap().len() < 500_000, "merge_by_material GLB must strip embedded PNGs (<500KB)");
+
+        let mut eng_kb = SceneEngine::empty();
+        assert!(eng_kb.exec("building kb style=jp_konbini seed=7").ok);
+        let req_b = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "roblox_model_export", "arguments": {
+                "name": "KbB", "merge_by_material": true, "atlas_res": 256,
+                "out_dir": tmp.to_string_lossy(), "out_catalog": cat_path.to_string_lossy()
+            }}
+        }).to_string();
+        let res_b = crate::mcp::handle_rpc_line(&mut eng_kb, None, &req_b).unwrap();
+        assert_eq!(res_b["result"]["isError"].as_bool(), None, "KbB export failed: {:?}", res_b);
+        let cat_src = std::fs::read_to_string(&cat_path).unwrap();
+        assert!(cat_src.contains("[\"WhA\"]") && cat_src.contains("[\"KbB\"]") && cat_src.contains("SubMats"), "out_catalog must accumulate both models");
+
+        // 5. Building seed variation, industrial warehouse wall AO vcols, window & corrugated PBR + emissive mask + 1px PNG tweak
+        let mut p1 = crate::mesh::BuildingParams::default();
+        p1.apply_style_preset("jp_apartment");
+        p1.seed = 1;
+        let mut p2 = crate::mesh::BuildingParams::default();
+        p2.apply_style_preset("jp_apartment");
+        p2.seed = 2;
+        let (_, w1, _, _, _, a1) = crate::mesh::build_building_parts_ex(&p1);
+        let (_, _, _, _, _, a2) = crate::mesh::build_building_parts_ex(&p2);
+        assert_eq!(w1.colors.len(), w1.positions.len(), "building wall must include vertical AO vertex colors");
+        assert_ne!(a1.positions, a2.positions, "building seed must vary urban accent geometry");
+
+        let wh_win = eng_wh.state.materials.get("wh_win").unwrap();
+        assert_eq!(wh_win.texture.as_ref().unwrap().kind, "window");
+        assert_eq!(wh_win.em_mask.as_deref(), Some("window"));
+        let em_png = crate::mesh::generate_pbr_emissive_mask_png(wh_win, 256);
+        let tweaked = crate::roblox_cloud::tweak_png_1px(&em_png).expect("tweak_png_1px must succeed");
+        assert_ne!(crate::roblox_cloud::sha256_hex(&em_png), crate::roblox_cloud::sha256_hex(&tweaked));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }

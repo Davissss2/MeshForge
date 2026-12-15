@@ -272,7 +272,21 @@ impl SceneEngine {
             for item in arr.iter().take(10) {
                 let sev = item.get("severity").and_then(|v| v.as_str()).unwrap_or("warn");
                 if sev == "error" || sev == "warn" || sev == "warning" {
-                    let msg = item.get("message").and_then(|v| v.as_str()).unwrap_or("craft issue");
+                    let msg = item.get("message").and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| {
+                            let code = item.get("code").and_then(|v| v.as_str()).unwrap_or("CRAFT");
+                            let part = item.get("part").and_then(|v| v.as_str()).unwrap_or("");
+                            let a = item.get("a").and_then(|v| v.as_str()).unwrap_or("");
+                            let b = item.get("b").and_then(|v| v.as_str()).unwrap_or("");
+                            if !part.is_empty() {
+                                format!("{} ({})", code, part)
+                            } else if !a.is_empty() && !b.is_empty() {
+                                format!("{} ({} <-> {})", code, a, b)
+                            } else {
+                                code.to_string()
+                            }
+                        });
                     summary_issues.push(format!("craft({}): {}", sev, msg));
                 }
             }

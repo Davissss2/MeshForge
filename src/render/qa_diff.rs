@@ -180,7 +180,13 @@ fn sobel_edge_iou(cur_luma: &[f32], ref_luma: &[f32], w: usize, h: usize) -> f32
 pub fn compute_render_qa_json(rgba: &[u8], w: u32, h: u32) -> String {
     let aw = w.min(384).max(16);
     let ah = ((aw as f64 * h as f64 / w.max(1) as f64).round() as u32).clamp(16, 384);
-    let (bg, has_alpha) = estimate_bg_rgb(rgba, w, h);
+    let (_, has_alpha) = estimate_bg_rgb(rgba, w, h);
+    let tl = sample_rgba_nearest(rgba, w, h, 0, 0);
+    let tr = sample_rgba_nearest(rgba, w, h, w.saturating_sub(1), 0);
+    let bl = sample_rgba_nearest(rgba, w, h, 0, h.saturating_sub(1));
+    let br = sample_rgba_nearest(rgba, w, h, w.saturating_sub(1), h.saturating_sub(1));
+    let top_bg = [(tl[0] as f32 + tr[0] as f32) * 0.5, (tl[1] as f32 + tr[1] as f32) * 0.5, (tl[2] as f32 + tr[2] as f32) * 0.5];
+    let bot_bg = [(bl[0] as f32 + br[0] as f32) * 0.5, (bl[1] as f32 + br[1] as f32) * 0.5, (bl[2] as f32 + br[2] as f32) * 0.5];
     let n_px = (aw * ah) as usize;
     let mut fg = vec![false; n_px];
     let mut fg_cnt = 0u64;
@@ -194,6 +200,22 @@ pub fn compute_render_qa_json(rgba: &[u8], w: u32, h: u32) -> String {
 
     for y in 0..ah {
         let sy = ((y as u64 * h as u64) / ah as u64).min(h.saturating_sub(1) as u64) as u32;
+        let fy = if ah > 1 { y as f32 / (ah - 1) as f32 } else { 0.0 };
+        let grad_bg = [
+            top_bg[0] + (bot_bg[0] - top_bg[0]) * fy,
+            top_bg[1] + (bot_bg[1] - top_bg[1]) * fy,
+            top_bg[2] + (bot_bg[2] - top_bg[2]) * fy,
+        ];
+        let el = sample_rgba_nearest(rgba, w, h, 0, sy);
+        let er = sample_rgba_nearest(rgba, w, h, w.saturating_sub(1), sy);
+        let lr_d2 = (el[0] as f32 - er[0] as f32).powi(2)
+            + (el[1] as f32 - er[1] as f32).powi(2)
+            + (el[2] as f32 - er[2] as f32).powi(2);
+        let row_bg = if !has_alpha && lr_d2 <= 20.0 * 20.0 {
+            [(el[0] as f32 + er[0] as f32) * 0.5, (el[1] as f32 + er[1] as f32) * 0.5, (el[2] as f32 + er[2] as f32) * 0.5]
+        } else {
+            grad_bg
+        };
         for x in 0..aw {
             let sx = ((x as u64 * w as u64) / aw as u64).min(w.saturating_sub(1) as u64) as u32;
             let c = sample_rgba_nearest(rgba, w, h, sx, sy);
@@ -202,7 +224,7 @@ pub fn compute_render_qa_json(rgba: &[u8], w: u32, h: u32) -> String {
             luma_sq_sum += lu * lu;
             if c[0] >= 248 && c[1] >= 248 && c[2] >= 248 { whiteout_cnt += 1; }
             if c[0] <= 5 && c[1] <= 5 && c[2] <= 5 { dark_cnt += 1; }
-            let is_f = is_foreground(c, bg, has_alpha);
+            let is_f = is_foreground(c, row_bg, has_alpha);
             fg[(y * aw + x) as usize] = is_f;
             if is_f {
                 fg_cnt += 1;

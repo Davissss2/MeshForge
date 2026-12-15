@@ -542,7 +542,8 @@ impl RenderEnv {
         let is_cosmos = matches!(raw_clean, "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos");
         let is_outdoor = matches!(
             raw_clean,
-            "day" | "roblox_day" | "sunset" | "twilight" | "roblox_twilight" | "night"
+            "day" | "roblox_day" | "roblox_future" | "roblox_future_sunset" | "roblox_future_night"
+                | "sunset" | "twilight" | "roblox_twilight" | "night"
                 | "night_moon" | "moon_night" | "moon" | "forest" | "jungle"
                 | "jungle_sun" | "jungle_mist"
                 | "cosmic_horizon" | "cosmos" | "cosmic" | "starlight" | "ocean_cosmos"
@@ -555,17 +556,18 @@ impl RenderEnv {
         } else if is_cosmos {
             key_panel_dir = sun_dir;
             rim_panel_dir = Vec3::new(-0.62, 0.48, 0.62).norm();
-        } else if matches!(raw_clean, "sunset" | "twilight" | "roblox_twilight") {
+        } else if matches!(raw_clean, "sunset" | "twilight" | "roblox_twilight" | "roblox_future_sunset") {
             sun_dir = Vec3::new(0.76, 0.19, 0.62).norm();
             key_panel_dir = sun_dir;
             rim_panel_dir = Vec3::new(-0.70, 0.32, -0.64).norm();
-        } else if raw_clean == "night" {
+        } else if matches!(raw_clean, "night" | "roblox_future_night") {
             sun_dir = Vec3::new(0.55, 0.48, -0.68).norm();
             key_panel_dir = sun_dir;
             rim_panel_dir = Vec3::new(-0.60, 0.35, 0.72).norm();
-        } else if matches!(raw_clean, "day" | "roblox_day") {
-            sun_dir = Vec3::new(0.56, 0.68, 0.47).norm();
+        } else if matches!(raw_clean, "day" | "roblox_day" | "roblox_future") {
+            sun_dir = Vec3::new(0.54, 0.70, 0.47).norm();
             key_panel_dir = sun_dir;
+            rim_panel_dir = Vec3::new(-0.58, 0.34, -0.74).norm();
         }
         if let Some(hex) = raw_clean.strip_prefix('#') {
             let srgb = crate::textures::hex_to_rgb_f32(&format!("#{}", hex));
@@ -610,6 +612,9 @@ impl RenderEnv {
             "jungle_sun" | "jungle_mist" => ([0.035, 0.042, 0.022], [0.36, 0.42, 0.26], [0.88, 0.90, 0.68], false),
             "day" => ([0.22, 0.26, 0.30], [0.52, 0.68, 0.85], [0.16, 0.38, 0.78], false),
             "roblox_day" => ([0.26, 0.30, 0.35], [0.58, 0.72, 0.88], [0.24, 0.48, 0.84], false),
+            "roblox_future" => ([0.14, 0.17, 0.22], [0.46, 0.64, 0.86], [0.14, 0.36, 0.76], false),
+            "roblox_future_sunset" => ([0.045, 0.038, 0.075], [0.54, 0.22, 0.14], [0.045, 0.075, 0.22], false),
+            "roblox_future_night" => ([0.006, 0.009, 0.020], [0.018, 0.032, 0.068], [0.005, 0.010, 0.032], false),
             "neon" => ([0.025, 0.02, 0.055], [0.085, 0.042, 0.14], [0.02, 0.015, 0.06], false),
             "clay" => ([0.18, 0.185, 0.20], [0.30, 0.31, 0.33], [0.22, 0.23, 0.25], false),
             "white" | "icon" => ([1.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0], true),
@@ -629,6 +634,9 @@ impl RenderEnv {
             "jungle_sun" | "jungle_mist" => ([3.2, 2.55, 1.50], [1.10, 1.38, 0.72], [1.85, 1.88, 1.35]),
             "day" => ([2.2, 2.05, 1.8], [0.65, 0.9, 1.35], [1.6, 1.7, 1.85]),
             "roblox_day" => ([2.55, 2.42, 2.18], [0.55, 0.78, 1.18], [0.0, 0.0, 0.0]),
+            "roblox_future" => ([3.15, 2.95, 2.65], [0.68, 0.92, 1.42], [0.35, 0.42, 0.55]),
+            "roblox_future_sunset" => ([3.25, 1.42, 0.62], [0.32, 0.48, 1.05], [0.25, 0.20, 0.35]),
+            "roblox_future_night" => ([0.85, 1.15, 1.85], [0.35, 0.48, 0.95], [0.18, 0.24, 0.42]),
             "neon" => ([0.45, 1.85, 2.3], [2.1, 0.38, 1.35], [0.85, 1.15, 1.6]),
             "clay" => ([1.5, 1.48, 1.45], [0.75, 0.8, 0.88], [1.1, 1.12, 1.15]),
             _ => ([2.4, 2.25, 2.05], [0.75, 1.05, 1.6], [1.9, 1.95, 2.05]),
@@ -639,6 +647,9 @@ impl RenderEnv {
             "forest" | "jungle" | "jungle_sun" | "jungle_mist" => [0.095, 0.065, 0.038],
             "day" => [0.22, 0.24, 0.26],
             "roblox_day" => [0.24, 0.27, 0.29],
+            "roblox_future" => [0.18, 0.21, 0.24],
+            "roblox_future_sunset" => [0.10, 0.085, 0.11],
+            "roblox_future_night" => [0.022, 0.028, 0.046],
             "twilight" | "roblox_twilight" => [0.08, 0.075, 0.11],
             "sunset" => [0.16, 0.11, 0.11],
             "neon" => [0.038, 0.042, 0.072],

@@ -3,7 +3,8 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 
 use crate::math::{Mat4, Vec3};
-use crate::mesh::{csg_boolean_batch_f64, csg_boolean_checked, import_glb_scene, Mesh};
+use crate::mesh::{csg_boolean_batch_f64, csg_boolean_checked, import_fbx_scene, import_glb_scene, Mesh};
+use crate::textures::TextureRecipe;
 use crate::rig::SkinWeights;
 use super::{MaterialDef, SceneEngine, SceneObject};
 use super::eval::{parse_scale3, parse_vec3};
@@ -399,9 +400,9 @@ impl SceneEngine {
     }
 
     pub(super) fn cmd_scatter(&mut self, args: &[String]) -> Result<(), String> {
-        // scatter <srcId> [on] <surfId> <count> [seed] [smin,smax]
+        // scatter <srcId> [on] <surfId> <count> [seed] [smin,smax] [avoid=Road,Spawn] [avoid_pad=0.5] [slope<25|slope=25] [ground_seat=1] [sink=0.03] [scale=0.8..1.3] [rot_y=0..360] [tilt=0..8] [min_dist=2.0]
         if args.len() < 3 {
-            return Err("usage: scatter <srcId> on <surfId> <count> [seed] [smin,smax]".into());
+            return Err("usage: scatter <srcId> on <surfId> <count> [seed] [scale=0.8..1.3] [avoid=Road,Spawn] [slope<25] [ground_seat=1] [min_dist=1.5]".into());
         }
         let src_id = &args[0];
         let (surf_id, off) = if args[1].eq_ignore_ascii_case("on") && args.len() >= 4 {
@@ -413,24 +414,72 @@ impl SceneEngine {
         let mut seed: u64 = 42;
         let mut smin = 0.75f32;
         let mut smax = 1.25f32;
+        let mut rot_y_min = 0.0f32;
+        let mut rot_y_max = 360.0f32;
+        let mut tilt_max = 0.0f32;
         let mut align_normal = false;
+        let mut ground_seat = true;
+        let mut sink = 0.0f32;
         let mut min_dist = 0.0f32;
         let mut max_slope_deg = 90.0f32;
         let mut y_min = f32::NEG_INFINITY;
         let mut y_max = f32::INFINITY;
+        let mut avoid_patterns: Vec<String> = Vec::new();
+        let mut avoid_pad = 0.45f32;
         let mut pos_idx = 0usize;
+
+        let parse_range2 = |v: &str, d0: f32, d1: f32| -> (f32, f32) {
+            if let Some((a, b)) = v.split_once("..") {
+                let x0 = a.trim().parse().unwrap_or(d0);
+                let x1 = b.trim().parse().unwrap_or(d1);
+                (x0.min(x1), x0.max(x1))
+            } else {
+                let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if p.len() >= 2 { (p[0].min(p[1]), p[0].max(p[1])) }
+                else if p.len() == 1 { (p[0], p[0]) }
+                else { (d0, d1) }
+            }
+        };
+
         for tok in args.get(off + 1..).unwrap_or(&[]) {
+            let low_tok = tok.to_ascii_lowercase();
+            if let Some(rest) = low_tok.strip_prefix("slope<") {
+                max_slope_deg = rest.trim_start_matches('=').parse::<f32>().unwrap_or(25.0).clamp(0.0, 90.0);
+                continue;
+            }
+            if low_tok == "ground_seat" || low_tok == "ground" {
+                ground_seat = true;
+                continue;
+            }
             if let Some((k, v)) = tok.split_once('=') {
                 match k.to_lowercase().as_str() {
                     "seed" => seed = v.parse().unwrap_or(42),
-                    "align" | "normal" => align_normal = v == "1" || v == "true",
+                    "align" | "normal" => align_normal = v == "1" || v.eq_ignore_ascii_case("true"),
+                    "ground_seat" | "ground" | "seat" => ground_seat = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "sink" | "embed" => sink = v.parse::<f32>().unwrap_or(0.0).clamp(-2.0, 4.0),
                     "min_dist" | "spacing" | "poisson" => min_dist = v.parse::<f32>().unwrap_or(0.0).max(0.0),
-                    "slope" | "slope_max" => max_slope_deg = v.parse::<f32>().unwrap_or(90.0).clamp(0.0, 90.0),
+                    "slope" | "slope_max" | "max_slope" => max_slope_deg = v.parse::<f32>().unwrap_or(90.0).clamp(0.0, 90.0),
                     "ymin" => y_min = v.parse().unwrap_or(f32::NEG_INFINITY),
                     "ymax" => y_max = v.parse().unwrap_or(f32::INFINITY),
                     "scale" | "s" => {
-                        let p: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
-                        if !p.is_empty() { smin = p[0]; smax = p.get(1).copied().unwrap_or(p[0]); }
+                        let (a, b) = parse_range2(v, smin, smax);
+                        smin = a; smax = b;
+                    }
+                    "rot_y" | "yaw" | "rot" => {
+                        let (a, b) = parse_range2(v, 0.0, 360.0);
+                        rot_y_min = a; rot_y_max = b;
+                    }
+                    "tilt" | "lean" => {
+                        let (_, b) = parse_range2(v, 0.0, 8.0);
+                        tilt_max = b.clamp(0.0, 45.0);
+                    }
+                    "avoid" | "exclude" | "no_overlap" => {
+                        for item in v.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                            avoid_patterns.push(item.to_ascii_lowercase());
+                        }
+                    }
+                    "avoid_pad" | "margin" | "clearance" => {
+                        avoid_pad = v.parse::<f32>().unwrap_or(0.45).clamp(0.0, 50.0);
                     }
                     _ => {}
                 }
@@ -438,8 +487,8 @@ impl SceneEngine {
                 if pos_idx == 0 {
                     if let Ok(sd) = tok.parse::<u64>() { seed = sd; }
                 } else if pos_idx == 1 {
-                    let p: Vec<f32> = tok.split(',').filter_map(|x| x.parse().ok()).collect();
-                    if !p.is_empty() { smin = p[0]; smax = p.get(1).copied().unwrap_or(p[0]); }
+                    let (a, b) = parse_range2(tok, smin, smax);
+                    smin = a; smax = b;
                 }
                 pos_idx += 1;
             }
@@ -448,8 +497,72 @@ impl SceneEngine {
         let src = self.state.objects.iter().find(|o| o.id == *src_id).ok_or("source object not found")?.clone();
         let surf = self.state.objects.iter().find(|o| o.id == *surf_id).ok_or("surface object not found")?.clone();
 
-        let (src_mn, _) = self.world_bounds(&src);
+        let (src_mn, src_mx) = self.world_bounds(&src);
         let src_base_offset = src.pos[1] - src_mn.y;
+        let src_rad_xz = ((src_mx.x - src_mn.x).max(src_mx.z - src_mn.z) * 0.5).max(0.15);
+
+        // Build spatial exclusion boxes (XZ AABBs + optional triangle proximity for curved roads)
+        let mut avoid_boxes: Vec<([f32; 2], [f32; 2])> = Vec::new();
+        let mut avoid_tris_xz: Vec<([f32; 2], [f32; 2], [f32; 2], f32)> = Vec::new();
+        if !avoid_patterns.is_empty() {
+            for o in &self.state.objects {
+                if !o.visible || o.id == *src_id || o.id == *surf_id { continue; }
+                let id_low = o.id.to_ascii_lowercase();
+                let matched = avoid_patterns.iter().any(|pat| {
+                    if pat.contains('*') {
+                        super::cmds_ai::matches_wildcard(&id_low, pat)
+                    } else {
+                        id_low == *pat || id_low.starts_with(pat) || id_low.contains(pat)
+                    }
+                });
+                if !matched { continue; }
+                let (amn, amx) = self.world_bounds(o);
+                let pad = avoid_pad + src_rad_xz;
+                // For curved roads/splines (large thin shapes), also check per-triangle XZ distance so curves don't waste huge AABB corners!
+                if id_low.contains("road") || id_low.contains("path") || id_low.contains("spline") {
+                    let mut am = (*self.get_object_mesh(o)).clone();
+                    am.transform(self.world_matrix(&o.id));
+                    for tri in am.indices.chunks_exact(3) {
+                        let (Some(&a0), Some(&a1), Some(&a2)) = (
+                            am.positions.get(tri[0] as usize),
+                            am.positions.get(tri[1] as usize),
+                            am.positions.get(tri[2] as usize),
+                        ) else { continue; };
+                        avoid_tris_xz.push(([a0[0], a0[2]], [a1[0], a1[2]], [a2[0], a2[2]], pad));
+                    }
+                } else {
+                    avoid_boxes.push(([amn.x - pad, amn.z - pad], [amx.x + pad, amx.z + pad]));
+                }
+            }
+        }
+
+        let pt_near_tri_xz = |px: f32, pz: f32, a: [f32; 2], b: [f32; 2], c: [f32; 2], pad: f32| -> bool {
+            let min_x = a[0].min(b[0]).min(c[0]) - pad;
+            let max_x = a[0].max(b[0]).max(c[0]) + pad;
+            let min_z = a[1].min(b[1]).min(c[1]) - pad;
+            let max_z = a[1].max(b[1]).max(c[1]) + pad;
+            if px < min_x || px > max_x || pz < min_z || pz > max_z {
+                return false;
+            }
+            // Point-in-triangle OR within `pad` of triangle centroid/edges
+            let d1 = (px - b[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (pz - b[1]);
+            let d2 = (px - c[0]) * (b[1] - c[1]) - (b[0] - c[0]) * (pz - c[1]);
+            let d3 = (px - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (pz - a[1]);
+            let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+            let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+            if !(has_neg && has_pos) { return true; }
+            let pad2 = pad * pad;
+            for &(u, v) in &[(a, b), (b, c), (c, a)] {
+                let dx = v[0] - u[0];
+                let dz = v[1] - u[1];
+                let l2 = dx * dx + dz * dz;
+                let t = if l2 > 1e-6 { (((px - u[0]) * dx + (pz - u[1]) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                let ex = px - (u[0] + dx * t);
+                let ez = pz - (u[1] + dz * t);
+                if ex * ex + ez * ez <= pad2 { return true; }
+            }
+            false
+        };
 
         let mut sm = (*self.get_object_mesh(&surf)).clone();
         sm.transform(self.world_matrix(surf_id));
@@ -457,7 +570,6 @@ impl SceneEngine {
             return Err("surface has no triangles".into());
         }
         let tri_count = sm.indices.len() / 3;
-        // Build area-weighted CDF (filtered by slope_max) so large tris get proportional scatter density
         let min_ny = max_slope_deg.to_radians().cos();
         let mut cdf: Vec<(f32, usize, Vec3)> = Vec::with_capacity(tri_count);
         let mut total_area = 0.0f32;
@@ -489,7 +601,7 @@ impl SceneEngine {
 
         let mut placed: Vec<Vec3> = Vec::with_capacity(count);
         let min_d2 = min_dist * min_dist;
-        let max_attempts = count * 12;
+        let max_attempts = count * 24;
         let mut created_n = 0usize;
         for _ in 0..max_attempts {
             if created_n >= count { break; }
@@ -504,6 +616,12 @@ impl SceneEngine {
             if r1 + r2 > 1.0 { r1 = 1.0 - r1; r2 = 1.0 - r2; }
             let pt = p0 + (p1 - p0) * r1 + (p2 - p0) * r2;
             if pt.y < y_min || pt.y > y_max { continue; }
+            if avoid_boxes.iter().any(|(mn, mx)| pt.x >= mn[0] && pt.x <= mx[0] && pt.z >= mn[1] && pt.z <= mx[1]) {
+                continue;
+            }
+            if avoid_tris_xz.iter().any(|&(a, b, c, pad)| pt_near_tri_xz(pt.x, pt.z, a, b, c, pad)) {
+                continue;
+            }
             if min_dist > 1e-4 && placed.iter().any(|p| (*p - pt).len_sq() < min_d2) {
                 continue;
             }
@@ -511,18 +629,21 @@ impl SceneEngine {
             created_n += 1;
 
             let sc = smin + (smax - smin) * next_f();
-            let rot_y = next_f() * 360.0;
+            let rot_y = rot_y_min + (rot_y_max - rot_y_min) * next_f();
+            let tilt_x = if tilt_max > 0.01 { (next_f() * 2.0 - 1.0) * tilt_max } else { 0.0 };
+            let tilt_z = if tilt_max > 0.01 { (next_f() * 2.0 - 1.0) * tilt_max } else { 0.0 };
             let mut inst = src.clone();
             inst.id = format!("{}_sc{}", src_id, created_n);
             inst.scale = [src.scale[0] * sc, src.scale[1] * sc, src.scale[2] * sc];
             if align_normal {
-                let pitch = tri_n.z.atan2(tri_n.y.max(1e-4)).to_degrees();
-                let roll = (-tri_n.x).atan2(tri_n.y.max(1e-4)).to_degrees();
+                let pitch = tri_n.z.atan2(tri_n.y.max(1e-4)).to_degrees() + tilt_x;
+                let roll = (-tri_n.x).atan2(tri_n.y.max(1e-4)).to_degrees() + tilt_z;
                 inst.rot = [pitch, rot_y, roll];
             } else {
-                inst.rot = [src.rot[0], rot_y, src.rot[2]];
+                inst.rot = [src.rot[0] + tilt_x, rot_y, src.rot[2] + tilt_z];
             }
-            inst.pos = [pt.x, pt.y + src_base_offset * sc, pt.z];
+            let y_pos = if ground_seat { pt.y + src_base_offset * sc - sink } else { pt.y - sink };
+            inst.pos = [pt.x, y_pos, pt.z];
             inst.parent = None;
             self.state.objects.push(inst);
         }
@@ -595,11 +716,11 @@ impl SceneEngine {
         Ok(())
     }
 
-    /// `import_glb <prefix> <path.glb> [scale=1.0] [rig=1] [anim=1] [@x,y,z]`
-    /// Full glTF 2.0 Binary scene/rig/skin/animation/PBR-material importer.
-    pub(super) fn cmd_import_glb(&mut self, args: &[String]) -> Result<(), String> {
+    /// `import_mesh <prefix> <path.(glb|fbx|obj|vox)> [scale=1.0] [rig=1] [anim=1] [attach=<rig:bone|obj>] [pbr_albedo=<path>] [mat=<mat>] [merge_by_material=0|1] [@x,y,z] [rot=rx,ry,rz]`
+    /// Unified Blender / Meshy / glTF 2.0 / Binary+ASCII FBX / OBJ / VOX importer with direct rig attach, PBR albedo binding & material grouping.
+    pub(super) fn cmd_import_mesh(&mut self, args: &[String]) -> Result<(), String> {
         if args.len() < 2 {
-            return Err("usage: import_glb <prefix> <path.glb> [scale=1.0] [rig=1] [anim=1] [@x,y,z]".into());
+            return Err("usage: import_mesh <prefix> <path.(glb|fbx|obj|vox)> [scale=1.0] [rig=1] [anim=1] [attach=<rig:bone|obj>] [pbr_albedo=<path>] [mat=<mat>] [merge_by_material=0|1] [@x,y,z] [rot=rx,ry,rz]".into());
         }
         let prefix = &args[0];
         let path = &args[1];
@@ -609,13 +730,18 @@ impl SceneEngine {
                 || p.components()
                     .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_) | Component::RootDir))
             {
-                return Err("import_glb path must be relative to workspace without '..'".into());
+                return Err("import_mesh path must be relative to workspace without '..'".into());
             }
         }
         let mut scale = 1.0f32;
         let mut want_rig = true;
         let mut want_anim = true;
         let mut offset = [0.0f32; 3];
+        let mut rot = [0.0f32; 3];
+        let mut attach: Option<String> = None;
+        let mut pbr_albedo: Option<String> = None;
+        let mut mat_override: Option<String> = None;
+        let mut merge_by_mat = false;
         for tok in &args[2..] {
             if let Some(rest) = tok.strip_prefix('@') {
                 offset = parse_vec3(rest);
@@ -624,14 +750,114 @@ impl SceneEngine {
                     "s" | "scale" => scale = v.parse().unwrap_or(1.0),
                     "rig" => want_rig = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "anim" => want_anim = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "rot" | "r" => rot = parse_vec3(v),
+                    "attach" | "rig_attach" | "parent" | "p" => {
+                        if !v.is_empty() && v != "none" { attach = Some(v.to_string()); }
+                    }
+                    "pbr_albedo" | "albedo" | "tex" => {
+                        if !v.is_empty() && v != "none" { pbr_albedo = Some(v.to_string()); }
+                    }
+                    "m" | "mat" | "material" => {
+                        if !v.is_empty() { mat_override = Some(v.to_string()); }
+                    }
+                    "merge_by_material" | "merge_mat" => {
+                        merge_by_mat = v != "0" && !v.eq_ignore_ascii_case("false");
+                    }
                     _ => {}
                 }
             }
         }
         let bytes = fs::read(path).map_err(|e| format!("read {}: {}", path, e))?;
-        let imported = import_glb_scene(&bytes, prefix, scale)?;
+        let ext = Path::new(path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
 
-        // 1. Register PBR materials
+        let mut imported = match ext.as_str() {
+            "glb" => import_glb_scene(&bytes, prefix, scale)?,
+            "fbx" => import_fbx_scene(&bytes, prefix, scale)?,
+            "vox" => {
+                let (mut m, _) = crate::mesh::import_vox_bytes(&bytes, 0.06 * scale)?;
+                if m.uvs.len() != m.positions.len() { m.project_uv("box", 1.0); }
+                crate::mesh::glb_import::ImportedGlbScene {
+                    objects: vec![crate::mesh::glb_import::ImportedGlbObject {
+                        name: prefix.clone(),
+                        mesh: m,
+                        material_idx: None,
+                        skin_idx: None,
+                        joints: Vec::new(),
+                        weights: Vec::new(),
+                    }],
+                    materials: Vec::new(),
+                    rigs: Vec::new(),
+                    clips: Vec::new(),
+                }
+            }
+            "obj" => {
+                let txt = std::str::from_utf8(&bytes).map_err(|_| "OBJ must be valid UTF-8")?;
+                let mut m = Mesh::from_obj(txt);
+                if m.positions.is_empty() { return Err("OBJ file had 0 vertices".into()); }
+                if (scale - 1.0).abs() > 1e-5 {
+                    for p in &mut m.positions { p[0] *= scale; p[1] *= scale; p[2] *= scale; }
+                }
+                if m.uvs.len() != m.positions.len() { m.project_uv("box", 1.0); }
+                crate::mesh::glb_import::ImportedGlbScene {
+                    objects: vec![crate::mesh::glb_import::ImportedGlbObject {
+                        name: prefix.clone(),
+                        mesh: m,
+                        material_idx: None,
+                        skin_idx: None,
+                        joints: Vec::new(),
+                        weights: Vec::new(),
+                    }],
+                    materials: Vec::new(),
+                    rigs: Vec::new(),
+                    clips: Vec::new(),
+                }
+            }
+            other => {
+                return Err(format!(
+                    "import_mesh unsupported extension '.{}' (supported: .glb, .fbx, .obj, .vox)",
+                    other
+                ));
+            }
+        };
+
+        // Optional merge_by_material grouping inside the imported scene before registering objects
+        if merge_by_mat && imported.objects.len() > 1 {
+            let mut order: Vec<Option<usize>> = Vec::new();
+            let mut grouped: std::collections::HashMap<Option<usize>, crate::mesh::glb_import::ImportedGlbObject> = std::collections::HashMap::new();
+            for obj in imported.objects.drain(..) {
+                if let Some(acc) = grouped.get_mut(&obj.material_idx) {
+                    acc.mesh.merge(&obj.mesh);
+                } else {
+                    order.push(obj.material_idx);
+                    let mname = obj.material_idx
+                        .and_then(|mi| imported.materials.get(mi).map(|m| m.name.clone()))
+                        .unwrap_or_else(|| format!("{}_default", prefix));
+                    grouped.insert(obj.material_idx, crate::mesh::glb_import::ImportedGlbObject {
+                        name: mname,
+                        mesh: obj.mesh,
+                        material_idx: obj.material_idx,
+                        skin_idx: None,
+                        joints: Vec::new(),
+                        weights: Vec::new(),
+                    });
+                }
+            }
+            for k in order {
+                if let Some(g) = grouped.remove(&k) {
+                    imported.objects.push(g);
+                }
+            }
+        }
+
+        // 1. Register PBR materials (+ optional pbr_albedo binding)
+        let albedo_tex = pbr_albedo.as_deref().map(|p| {
+            let spec = if p.starts_with("img:") || p.contains(':') { p.to_string() } else { format!("img:{}", p) };
+            TextureRecipe::parse(&spec)
+        });
         let mut mat_ids: Vec<String> = Vec::with_capacity(imported.materials.len());
         for im in imported.materials {
             let mut m = MaterialDef::default_mat(&im.name);
@@ -642,20 +868,32 @@ impl SceneEngine {
             m.emissive_intensity = im.emissive_intensity;
             m.opacity = im.opacity;
             m.blend = im.blend;
+            if let Some(ref tx) = albedo_tex {
+                m.texture = Some(tx.clone());
+                m.color = "#ffffff".into();
+            }
             mat_ids.push(im.name.clone());
             self.state.materials.insert(im.name, m);
         }
+        let fallback_mat = if let Some(ov) = mat_override.clone() {
+            ov
+        } else if let Some(ref tx) = albedo_tex {
+            let mid = format!("{}_pbr", prefix);
+            let mut m = MaterialDef::default_mat(&mid);
+            m.color = "#ffffff".into();
+            m.texture = Some(tx.clone());
+            self.state.materials.insert(mid.clone(), m);
+            mid
+        } else {
+            "default".to_string()
+        };
 
         // 2. Register Rigs (shifted by @offset)
         let mut rig_bone_heads: Vec<Vec<[f32; 3]>> = Vec::with_capacity(imported.rigs.len());
         for mut rig in imported.rigs {
             for b in &mut rig.bones {
-                b.head[0] += offset[0];
-                b.head[1] += offset[1];
-                b.head[2] += offset[2];
-                b.tail[0] += offset[0];
-                b.tail[1] += offset[1];
-                b.tail[2] += offset[2];
+                b.head[0] += offset[0]; b.head[1] += offset[1]; b.head[2] += offset[2];
+                b.tail[0] += offset[0]; b.tail[1] += offset[1]; b.tail[2] += offset[2];
             }
             let heads: Vec<[f32; 3]> = rig.bones.iter().map(|b| b.head).collect();
             rig_bone_heads.push(heads);
@@ -664,14 +902,24 @@ impl SceneEngine {
             }
         }
 
+        // Resolve attach target: "rig:bone" -> rig_attach, otherwise -> parent object
+        let (rig_attach_opt, parent_opt) = match attach {
+            Some(ref a) if a.contains(':') => (Some(a.clone()), None),
+            Some(a) => (None, Some(a)),
+            None => (None, None),
+        };
+
         // 3. Register Objects + preserve exact JOINTS_0/WEIGHTS_0 skin weights
         for obj in imported.objects {
             let vcount = obj.mesh.positions.len();
             let ckey = self.register_custom_mesh(obj.mesh);
-            let mat = obj
-                .material_idx
-                .and_then(|mi| mat_ids.get(mi).cloned())
-                .unwrap_or_else(|| "default".to_string());
+            let mat = if let Some(ref ov) = mat_override {
+                ov.clone()
+            } else {
+                obj.material_idx
+                    .and_then(|mi| mat_ids.get(mi).cloned())
+                    .unwrap_or_else(|| fallback_mat.clone())
+            };
             if want_rig {
                 if let Some(si) = obj.skin_idx {
                     if obj.joints.len() == vcount && obj.weights.len() == vcount {
@@ -694,14 +942,14 @@ impl SceneEngine {
                 kind: "custom".into(),
                 params: vec![ckey],
                 pos: offset,
-                rot: [0.0; 3],
+                rot,
                 scale: [1.0, 1.0, 1.0],
                 material: mat,
-                parent: None,
+                parent: parent_opt.clone(),
                 mods: Vec::new(),
                 visible: true,
                 anim: None,
-                rig_attach: None,
+                rig_attach: rig_attach_opt.clone(),
                 collider: None,
                 morphs: Vec::new(),
                 is_ref: false,
@@ -725,6 +973,12 @@ impl SceneEngine {
             }
         }
         Ok(())
+    }
+
+    /// `import_glb <prefix> <path.glb> [scale=1.0] [rig=1] [anim=1] [@x,y,z]`
+    /// Full glTF 2.0 Binary scene/rig/skin/animation/PBR-material importer (delegates to unified `import_mesh`).
+    pub(super) fn cmd_import_glb(&mut self, args: &[String]) -> Result<(), String> {
+        self.cmd_import_mesh(args)
     }
 
     #[allow(dead_code)]

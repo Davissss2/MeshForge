@@ -128,7 +128,7 @@ fn test_csm_large_world_shadow_visibility_without_peter_panning() {
     );
     assert!(rep.errors.is_empty(), "CSM test DSL errors: {:?}", rep.errors);
 
-    // Render top-angled view over the tower base; pixels on the shadowed side (-X,-Z) must be clearly darker than sunlit side (+X,+Z)
+    // Render top-angled view over the tower base; pixels on the shadowed side (-X,-Z, upper-left) must be clearly darker than sunlit side (+X,+Z, lower-right)
     let rgba = render_rgba_with_cam_ex(
         &eng,
         160,
@@ -140,24 +140,32 @@ fn test_csm_large_world_shadow_visibility_without_peter_panning() {
         128,
         512,
     );
-    let mut dark_shadow_px = 0usize;
-    let mut bright_lit_px = 0usize;
-    for y in 40..95 {
-        for x in 20..140 {
+    // Measure shadowed ground band behind tower base (-X,-Z -> left/upper-left of screen) vs sunlit ground (+X -> right of screen)
+    let mut shadow_lums: Vec<u32> = Vec::new();
+    let mut lit_lums: Vec<u32> = Vec::new();
+    for y in 30..75 {
+        for x in 25..72 {
             let p = (y * 160 + x) * 4;
-            let lum = rgba[p] as u32 * 3 + rgba[p + 1] as u32 * 6 + rgba[p + 2] as u32;
-            if lum < 950 {
-                dark_shadow_px += 1;
-            } else if lum > 1450 {
-                bright_lit_px += 1;
-            }
+            shadow_lums.push(rgba[p] as u32 * 3 + rgba[p + 1] as u32 * 6 + rgba[p + 2] as u32);
         }
     }
+    for y in 40..95 {
+        for x in 100..145 {
+            let p = (y * 160 + x) * 4;
+            lit_lums.push(rgba[p] as u32 * 3 + rgba[p + 1] as u32 * 6 + rgba[p + 2] as u32);
+        }
+    }
+    let lit_avg = lit_lums.iter().sum::<u32>() / lit_lums.len().max(1) as u32;
+    let dark_thr = (lit_avg * 78) / 100; // clearly shadowed ground (>22% darker than sunlit ground)
+    let dark_shadow_px = shadow_lums.iter().filter(|&&l| l < dark_thr).count();
+    let min_shadow = shadow_lums.iter().copied().min().unwrap_or(2550);
     assert!(
-        dark_shadow_px > 25 && bright_lit_px > 100,
-        "Expected crisp CSM contact shadow + sunlit ground in 400u world (shadow_px={}, lit_px={})",
+        dark_shadow_px > 60 && lit_avg > 1500 && min_shadow + 350 < lit_avg,
+        "Expected crisp CSM contact shadow + sunlit ground in 400u world (shadow_px={}, min_shadow={}, lit_avg={}, thr={})",
         dark_shadow_px,
-        bright_lit_px
+        min_shadow,
+        lit_avg,
+        dark_thr
     );
 }
 
@@ -226,4 +234,193 @@ fn test_bloom_soft_knee_hdr_clamp_and_query_vfx_alerts() {
     // Also verify PNG render succeeds with bloom_clamp & outdoor night IBL
     let png = render_png_ex(&eng, 96, 72, 64, 128);
     assert!(png.len() > 200 && &png[0..4] == b"\x89PNG");
+}
+
+#[test]
+fn test_render_scene_video_avi_gif_motion_blur_audio_and_keep_frames() {
+    let tmp = std::env::temp_dir().join(format!("mf_vid_scene_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let mut eng = SceneEngine::empty();
+    let rep = eng.exec(
+        r#"
+        env studio_dark
+        mat hero_m #38bdf8 r=0.35 m=0.6
+        box hero 1 1 1 @0,0.5,0 m=hero_m
+        clip main dur=0.4
+        key hero pos 0.0 0,0.5,0
+        key hero pos 0.4 1.2,0.5,0
+        cam_path "0,2,5|2,2.5,4|0,2,5" target="0,0.5,0|0.6,0.5,0|1.2,0.5,0" t0=0 t1=0.4 ease=smooth
+        sfx_def ping "osc sine 440 -> 880 dur=0.12 env=0.005,0.08,0,0.02"
+        sfx 0.05 ping vol=0.8
+        "#,
+    );
+    assert!(rep.errors.is_empty(), "video scene DSL errors: {:?}", rep.errors);
+
+    let avi_path = tmp.join("clip.avi");
+    let frames_dir = tmp.join("frames");
+    let mut opts = crate::video::VideoOptions::default();
+    opts.out_path = avi_path.display().to_string();
+    opts.width = 96;
+    opts.height = 64;
+    opts.fps = 10;
+    opts.quality = "draft".into();
+    opts.motion_blur = 2;
+    opts.keep_frames = Some(frames_dir.display().to_string());
+    opts.quiet = true;
+
+    let res = crate::video::render_scene_video(&eng, &opts).expect("render_scene_video AVI must succeed");
+    assert_eq!(res.format, "avi");
+    assert_eq!(res.frames, 4);
+    assert!(res.has_audio, "auto SFX cue must be muxed into AVI");
+    assert!(!res.used_ffmpeg);
+    let avi_bytes = std::fs::read(&avi_path).expect("AVI file written");
+    assert_eq!(&avi_bytes[0..4], b"RIFF");
+    assert_eq!(&avi_bytes[8..12], b"AVI ");
+    assert!(avi_bytes.windows(4).any(|w| w == b"01wb"), "AVI must contain 01wb audio stream");
+    let frame1 = std::fs::read(frames_dir.join("frame_0001.png")).expect("keep_frames frame_0001.png");
+    assert_eq!(&frame1[0..4], b"\x89PNG");
+
+    // Verify zero-dep GIF output
+    let gif_path = tmp.join("clip.gif");
+    opts.out_path = gif_path.display().to_string();
+    opts.motion_blur = 0;
+    opts.keep_frames = None;
+    let gres = crate::video::render_scene_video(&eng, &opts).expect("render_scene_video GIF must succeed");
+    assert_eq!(gres.format, "gif");
+    assert_eq!(gres.frames, 4);
+    let gif_bytes = std::fs::read(&gif_path).expect("GIF file written");
+    assert_eq!(&gif_bytes[0..6], b"GIF89a");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_render_storyboard_video_transitions_and_batch_job() {
+    let tmp = std::env::temp_dir().join(format!("mf_vid_sb_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let sb_json = serde_json::json!({
+        "title": "mini_trailer",
+        "width": 96,
+        "height": 64,
+        "fps": 10,
+        "quality": "draft",
+        "clips": [
+            {
+                "name": "intro",
+                "dsl": "env studio_dark; box a 1 1 1 @0,0.5,0 m=#ef4444; cam @0,2,4 -> 0,0.5,0; sfx_def thud \"osc sine 120 -> 50 dur=0.1\"; sfx 0.0 thud",
+                "duration": 0.3
+            },
+            {
+                "name": "climax",
+                "dsl": "env night; sphere b 0.8 @0,0.8,0 m=#38bdf8; cam @2,2,3 -> 0,0.8,0; sfx_def ping \"osc sine 660 dur=0.1\"; sfx 0.05 ping",
+                "duration": 0.3,
+                "transition": "crossfade",
+                "trans_dur": 0.2
+            }
+        ]
+    });
+    let spec: crate::video::StoryboardSpec = serde_json::from_value(sb_json.clone()).unwrap();
+    let out_avi = tmp.join("trailer.avi");
+    let mut opts = crate::video::VideoOptions::default();
+    opts.out_path = out_avi.display().to_string();
+    opts.quiet = true;
+
+    let res = crate::video::render_storyboard_video(&spec, Some(&tmp), &opts)
+        .expect("storyboard render must succeed");
+    assert_eq!(res.format, "avi");
+    assert_eq!(res.frames, 6);
+    assert!(res.has_audio, "storyboard clips with sfx must mix into master audio");
+    let bytes = std::fs::read(&out_avi).unwrap();
+    assert_eq!(&bytes[0..4], b"RIFF");
+    assert!(bytes.windows(4).any(|w| w == b"01wb"));
+
+    // Verify batch video job wrapper with inline storyboard
+    let batch_out = tmp.join("batch_sb.avi");
+    let job = serde_json::json!({
+        "storyboard": sb_json,
+        "out": batch_out.display().to_string(),
+        "quiet": true
+    });
+    let msg = crate::video::run_batch_video_job(
+        "trailer",
+        &job,
+        &|s| s.to_string(),
+        &|s| s.to_string(),
+        Some(&tmp),
+    )
+    .expect("run_batch_video_job must succeed");
+    assert!(msg.contains("6f@10fps"), "unexpected batch summary: {}", msg);
+    assert!(batch_out.exists());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_mcp_scene_video_and_dsl_sequencer_roundtrip() {
+    let tmp = std::env::temp_dir().join(format!("mf_vid_mcp_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. to_dsl() roundtrip preserves cam_path and timed shots
+    let mut eng = SceneEngine::empty();
+    let rep = eng.exec(
+        r#"
+        env studio_dark
+        box b 1 1 1 @0,0.5,0 m=#f59e0b
+        cam_path "0,2,6|4,3,4|0,4,2" target="0,0.5,0|0,0.8,0|0,1,0" t0=0 t1=1.0 ease=smooth fov=40 roll=2
+        shot s1 t=0.0..0.5 cam=@0,2,5 -> 0,0.5,0 fov=46 trans=fade:0.2
+        shot s2 t=0.5..1.0 cam=@3,2,4 -> 0,0.5,0 fov=34 roll=-3 trans=crossfade:0.15
+        "#,
+    );
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let serialized = eng.to_dsl();
+    assert!(serialized.contains("cam_path "), "to_dsl missing cam_path: {}", serialized);
+    assert!(serialized.contains("shot s1 t="), "to_dsl missing timed shot: {}", serialized);
+
+    let mut eng2 = SceneEngine::empty();
+    let rep2 = eng2.exec(&serialized);
+    assert!(rep2.errors.is_empty(), "roundtrip DSL errors: {:?}", rep2.errors);
+    assert_eq!(eng2.state.cam_paths.len(), 1);
+    assert_eq!(eng2.state.shots.len(), 2);
+    let c1 = eng.resolved_camera_full_at(0.75);
+    let c2 = eng2.resolved_camera_full_at(0.75);
+    assert!((c1.0 - c2.0).len() < 1e-3 && (c1.2 - c2.2).abs() < 1e-2 && (c1.3 - c2.3).abs() < 1e-2);
+
+    // 2. MCP `tools/list` exposes `scene_video` in core profile & calling it renders valid AVI
+    let list_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
+    let list_resp = crate::mcp::handle_rpc_line_with_profile(&mut eng, None, "core", list_req)
+        .expect("tools/list response")
+        .to_string();
+    assert!(list_resp.contains("\"scene_video\""), "core profile must expose scene_video");
+
+    let out_avi = tmp.join("mcp_out.avi");
+    let call_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "scene_video",
+            "arguments": {
+                "path": out_avi.display().to_string(),
+                "width": 96,
+                "height": 64,
+                "fps": 8,
+                "quality": "draft",
+                "duration": 0.25,
+                "audio": "none"
+            }
+        }
+    })
+    .to_string();
+    let call_resp = crate::mcp::handle_rpc_line_with_profile(&mut eng, None, "core", &call_req)
+        .expect("scene_video response")
+        .to_string();
+    assert!(!call_resp.contains("\"isError\":true"), "scene_video failed: {}", call_resp);
+    assert!(out_avi.exists() && std::fs::metadata(&out_avi).unwrap().len() > 200);
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -116,15 +116,17 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_exec",
-            "description": "Run UI DSL + opt export (.png/.svg/.html/.gif/.zip) + audit.",
+            "description": "Run UI DSL + export + opt dual 1080p/mobile TopBar preview + audit.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "dsl": { "type": "string" },
-                    "vars": { "type": "object", "description": "Optional token overrides (same as CLI --var k=v)" },
+                    "vars": { "type": "object" },
                     "reset": { "type": "boolean" },
                     "format": { "type": "string" },
                     "path": { "type": "string" },
+                    "dual_preview": { "type": "boolean" },
+                    "dual_path": { "type": "string" },
                     "inline_image": { "type": "boolean" }
                 },
                 "required": ["dsl"]
@@ -132,7 +134,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_audit",
-            "description": "Audit UI overflow/clipping/overlap/WCAG + opt safe_area & autofix.",
+            "description": "Audit UI overflow/overlap/WCAG + opt safe_area, dual_viewport & autofix.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -141,6 +143,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
                     "spec_json": { "type": "string" },
                     "format": { "type": "string" },
                     "safe_area": { "type": "string" },
+                    "dual_viewport": { "type": "boolean" },
                     "autofix": { "type": "boolean" }
                 }
             }
@@ -252,6 +255,44 @@ pub fn try_call_ui_tool(
                 })
                 .unwrap_or_default();
             let inline = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
+            let dual_preview = args.get("dual_preview").and_then(|v| v.as_bool()).unwrap_or(false);
+            let dual_path_arg = args.get("dual_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            if dual_preview || dual_path_arg.is_some() {
+                let (dpng, drep) = crate::ui_maker::render_dual_roblox_preview_png(&spec);
+                let d_out = dual_path_arg.map(|s| s.to_string()).or_else(|| {
+                    args.get("path").and_then(|v| v.as_str()).map(|p| {
+                        let pb = std::path::Path::new(p);
+                        let stem = pb.file_stem().and_then(|s| s.to_str()).unwrap_or("ui");
+                        pb.with_file_name(format!("{}_dual_preview.png", stem)).to_string_lossy().to_string()
+                    })
+                });
+                if let Some(ref dp) = d_out {
+                    if let Some(par) = std::path::Path::new(dp).parent() {
+                        if !par.as_os_str().is_empty() { let _ = std::fs::create_dir_all(par); }
+                    }
+                    let _ = std::fs::write(dp, &dpng);
+                }
+                if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
+                    let _ = write_ui_output(&spec, path, false);
+                }
+                let pass = drep.get("pass").and_then(|v| v.as_bool()).unwrap_or(false);
+                let d_cnt = drep.pointer("/desktop/issue_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                let m_cnt = drep.pointer("/mobile/issue_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                let summary = format!(
+                    "UI_EXEC dual_preview (1920x1080 + 844x390 + Roblox TopBar) pass={} desktop_issues={} mobile_issues={}{}",
+                    pass, d_cnt, m_cnt,
+                    d_out.as_deref().map(|p| format!(" saved={}", p)).unwrap_or_default()
+                );
+                if inline {
+                    return Some(json!({
+                        "content": [
+                            { "type": "text", "text": summary },
+                            { "type": "image", "data": encode_base64(&dpng), "mimeType": "image/png" }
+                        ]
+                    }));
+                }
+                return Some(tool_ok(format!("{}\n{}", summary, serde_json::to_string_pretty(&drep).unwrap_or_default())));
+            }
             if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
                 let mut res = write_ui_output(&spec, path, inline);
                 if let Some(arr) = res.get_mut("content").and_then(|v| v.as_array_mut()) {
@@ -299,6 +340,10 @@ pub fn try_call_ui_tool(
                 }
                 if let Some(fixes) = applied {
                     rep["applied_fixes"] = json!(fixes);
+                }
+                if args.get("dual_viewport").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    let (_png, drep) = crate::ui_maker::render_dual_roblox_preview_png(&spec);
+                    rep["dual_viewport"] = drep;
                 }
                 Some(tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default()))
             }

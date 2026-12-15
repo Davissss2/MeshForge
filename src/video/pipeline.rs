@@ -156,11 +156,16 @@ pub fn render_video_frame_rgba(
                     snap.state.camera.roll = proll;
                     if opts.pathtrace {
                         let old_c = snap.state.camera.clone();
+                        let old_shots = std::mem::take(&mut snap.state.shots);
+                        let old_paths = std::mem::take(&mut snap.state.cam_paths);
                         snap.state.camera.pos = pe.to_arr();
                         snap.state.camera.target = pt.to_arr();
                         snap.state.camera.fov = pfov;
+                        snap.state.camera.roll = proll;
                         let px = pathtrace_rgba_full(&snap, w, h, opts.samples.clamp(8, 256), min_tex, false);
                         snap.state.camera = old_c;
+                        snap.state.shots = old_shots;
+                        snap.state.cam_paths = old_paths;
                         px
                     } else {
                         render_rgba_with_cam_ex(&snap, w, h, pe, pt, pfov, ssaa, min_tex, sh_res)

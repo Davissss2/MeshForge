@@ -114,6 +114,7 @@ local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
+local AssetService = game:GetService("AssetService")
 
 export type VfxPreset = {{
 	c1: Color3,
@@ -240,14 +241,27 @@ function VfxPack.Play(name: string, cframe: CFrame, scale: number?, opts: PlayOp
 	-- 6. 25% Light Accent Mesh (`vfx_arc` / `vfx_ring` / `vfx_dome`) with SurfaceAppearance AlphaMode=Transparency
 	local meshId = o.accentMeshId or ACCENT_MESHES[p.accent] or ""
 	if meshId ~= "" then
-		local accent = Instance.new("MeshPart")
-		accent.Name = "Accent_" .. p.accent; accent.MeshId = meshId; accent.CFrame = cframe
+		local okMp, mp = pcall(function() return AssetService:CreateMeshPartAsync(Content.fromUri(meshId)) end)
+		local accent: BasePart
+		if okMp and mp then
+			accent = mp
+		else
+			local fb = Instance.new("Part")
+			local sm = Instance.new("SpecialMesh")
+			sm.MeshType = Enum.MeshType.FileMesh; sm.MeshId = meshId
+			if ACCENT_ALPHA_TEX ~= "" then sm.TextureId = ACCENT_ALPHA_TEX elseif tex ~= "" then sm.TextureId = tex end
+			sm.Parent = fb
+			accent = fb
+		end
+		accent.Name = "Accent_" .. p.accent; accent.CFrame = cframe
 		accent.Size = Vector3.new(1.2, 1.2, 1.2) * sc; accent.Anchored = true; accent.CanCollide = false; accent.CastShadow = false
 		accent.Material = Enum.Material.Neon; accent.Color = p.c2; accent.Transparency = 0.25; accent.Parent = root
-		local sa = Instance.new("SurfaceAppearance")
-		sa.AlphaMode = Enum.AlphaMode.Transparency
-		if ACCENT_ALPHA_TEX ~= "" then sa.ColorMap = ACCENT_ALPHA_TEX elseif tex ~= "" then sa.ColorMap = tex end
-		sa.Parent = accent
+		if accent:IsA("MeshPart") then
+			local sa = Instance.new("SurfaceAppearance")
+			sa.AlphaMode = Enum.AlphaMode.Transparency
+			if ACCENT_ALPHA_TEX ~= "" then sa.ColorMap = ACCENT_ALPHA_TEX elseif tex ~= "" then sa.ColorMap = tex end
+			sa.Parent = accent
+		end
 		TweenService:Create(accent, TweenInfo.new(dur * 0.55, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out), {{
 			Size = Vector3.new(3.8, 3.8, 3.8) * sc,
 			Transparency = 1,

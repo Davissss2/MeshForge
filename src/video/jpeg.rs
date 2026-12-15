@@ -147,11 +147,6 @@ fn scale_quant_table(base: &[u8; 64], quality: u8) -> ([u8; 64], [f32; 64]) {
 
 /// Fast AAN-style 8x8 2D FDCT (exact standard cosine transform, scaled by 8x for quantizer fusion).
 fn fdct_8x8(block: &mut [f32; 64]) {
-    const C: [f32; 64] = {
-        // Precomputed cos((2x+1)*u*pi/16) * alpha(u) table via const-safe runtime init fallback below
-        [0.0; 64]
-    };
-    let _ = C;
     static COS_T: std::sync::OnceLock<[[f32; 8]; 8]> = std::sync::OnceLock::new();
     let cos_t = COS_T.get_or_init(|| {
         let mut t = [[0.0f32; 8]; 8];
@@ -216,8 +211,8 @@ fn encode_du(
         zz[ZIGZAG[i]] = (block[i] * inv_q[i]).round() as i32;
     }
 
-    let dc_diff = zz[0] - *dc_prev;
-    *dc_prev = zz[0];
+    let dc_diff = (zz[0] - *dc_prev).clamp(-2047, 2047);
+    *dc_prev += dc_diff;
     let (dc_cat, dc_bits) = encode_val(dc_diff);
     let (hc, hl) = dc_huff.codes[dc_cat as usize];
     bw.write_bits(hc, hl);
@@ -245,7 +240,7 @@ fn encode_du(
             bw.write_bits(zc, zl);
             zeros -= 16;
         }
-        let (cat, bits) = encode_val(zz[i]);
+        let (cat, bits) = encode_val(zz[i].clamp(-1023, 1023));
         let sym = ((zeros as u8) << 4) | cat;
         let (hc, hl) = ac_huff.codes[sym as usize];
         bw.write_bits(hc, hl);

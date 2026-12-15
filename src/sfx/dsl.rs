@@ -118,6 +118,45 @@ fn parse_sfx_dsl_inner(
                 let layer = parse_layer(&toks[1..], spec.layers.len() as u64, &mut warnings)?;
                 spec.layers.push(layer);
             }
+            "mix" | "add_preset" => {
+                // `mix sub_punch + hit_crack + impact_tail` OR `mix slash gain=0.85 t0=0.04`
+                let mut gain_mul = 1.0f32;
+                let mut t_off = 0.0f32;
+                let mut pnames: Vec<String> = Vec::new();
+                for &tk in &toks[1..] {
+                    if let Some((k, v)) = tk.split_once('=') {
+                        match k.to_ascii_lowercase().as_str() {
+                            "gain" | "g" | "vol" => gain_mul = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 4.0),
+                            "t0" | "delay" | "at" => t_off = v.parse::<f32>().unwrap_or(0.0).max(0.0),
+                            _ => {}
+                        }
+                    } else {
+                        for part in tk.split('+').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                            pnames.push(part.to_string());
+                        }
+                    }
+                }
+                if pnames.is_empty() {
+                    return Err("usage: mix <preset1> [+ <preset2> ...] [gain=1.0] [t0=0.0]".into());
+                }
+                for pname in pnames {
+                    let p_dsl = get_sfx_preset_dsl(&pname)
+                        .ok_or_else(|| format!("Unknown SFX preset '{}' in mix", pname))?;
+                    let sub = parse_sfx_dsl_inner(p_dsl, None, &[], false)?;
+                    let sub_end = t_off + sub.spec.duration_s;
+                    if sub_end > spec.duration_s {
+                        spec.duration_s = sub_end;
+                    }
+                    for mut l in sub.spec.layers {
+                        l.t0 += t_off;
+                        l.gain = (l.gain * gain_mul).clamp(0.0, 4.0);
+                        spec.layers.push(l);
+                    }
+                    if spec.master_fx.is_empty() {
+                        spec.master_fx.extend(sub.spec.master_fx);
+                    }
+                }
+            }
             "fx" => {
                 if let Some(fx) = parse_master_fx(&toks[1..], &mut warnings)? {
                     spec.master_fx.push(fx);

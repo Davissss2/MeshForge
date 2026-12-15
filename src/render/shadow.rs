@@ -12,7 +12,6 @@ pub(crate) struct ShadowCascade {
     pub(crate) size: usize,
     pub(crate) depth: Vec<f32>,
     pub(crate) light_vp: Mat4,
-    pub(crate) radius: f32,
     pub(crate) depth_range: f32,
     pub(crate) texel_world: f32,
 }
@@ -192,7 +191,6 @@ fn build_cascade(
         size,
         depth,
         light_vp,
-        radius: r,
         depth_range,
         texel_world,
     }

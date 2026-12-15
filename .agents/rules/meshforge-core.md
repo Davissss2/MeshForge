@@ -12,7 +12,7 @@ description: MeshForge project invariants, architecture map, build/test commands
 - **Single standalone Rust binary**: Keep crate deps minimal (`serde`, `serde_json`, `flate2`). Zero Node/Python/Blender/Figma/ffmpeg/CDN runtime dependencies. Anyone in the world must be able to run MeshForge comfortably out of the box (prebuilt GitHub Release binaries or `cargo build --release`).
 - **License**: Clean-room MIT only. Never copy GPLv3 code from `blender/blender`; implement standard graphics algorithms cleanly in Rust.
 - **Token efficiency & Automation-First (Fix the Tool, Never Patch Manually)**: Every new DSL feature must stay compact (single-line shorthand, batchable with `;`), keep `AI_COMPACT_SPEC` compact, and return dense `summarize()` output. NEVER hand-write or patch target engine scripts (e.g., Roblox UI Luau, Godot `.tscn`, Unity `.uxml`) manually per task. Always author/verify inside MeshForge and import its **raw unmodified output**. If a Studio/engine test fails, looks off, or requires repetitive manual work, fix and automate MeshForge's own exporter/runtime/CLI/MCP once so every future run costs minimal tokens.
-- **STRICT HEADLESS-ONLY POLICY (NO WEB APP / NO PORTS / NO BROWSER)**: NEVER launch `meshforge ui` / HTTP server, NEVER bind MeshForge to any port (e.g. `3131`), and NEVER open or operate MeshForge through a web browser. Always execute exclusively via headless CLI (`meshforge init|doctor|mcp-config|exec|render|query|lint|batch|filmstrip|gif|vfx|ui-dsl|sfx|sfx-audit|sfx-sync|export-game`) or `meshforge mcp` stdio.
+- **STRICT HEADLESS-ONLY POLICY (NO WEB APP / NO PORTS / NO BROWSER)**: NEVER launch `meshforge ui` / HTTP server, NEVER bind MeshForge to any port (e.g. `3131`), and NEVER open or operate MeshForge through a web browser. Always execute exclusively via headless CLI (`meshforge init|doctor|mcp-config|exec|render|query|lint|batch|filmstrip|gif|video|vfx|ui-dsl|sfx|sfx-audit|sfx-sync|export-game`) or `meshforge mcp` stdio.
 - **2-Layer Composable Architecture ("Generality Rule": Primitives in Rust, Recipes in DSL)**:
   - **NEVER hardcode single-theme looks, personal asset IDs, or local paths in Rust** (no one-off `env <theme>`, `tex <theme>`, `mod <theme>`, or personal `rbxassetid://...` baked into core generators).
   - **Layer 1 — Universal Parametric Primitives (Rust)**: Every new Rust capability must be a reusable mathematical, geometric, optical, or procedural building block controllable via DSL parameters (e.g. parametric sky `env ... zenith= horizon= sun= stars= nebula= clouds= moon= void=`, composable texture graph `tex=graph:...`, unified surface `coat:shape=strand|clump|spike|crystal|scale|leaf,...`, physical shader optics `tr`/`ior`/`sss`/`cc`, modular `include`/`param`/`--var`).
@@ -48,6 +48,12 @@ Follow this exact order in every MeshForge session — do NOT improvise ad-hoc w
 4. **Targeted Visual QA & Clean Export**:
    - Render with `meshforge render`, `meshforge filmstrip`, `meshforge gif`, `--aov id|skeleton`, `--qa-sheet`, and `meshforge qa-diff render.png ref.png`.
    - Export directly via `meshforge exec -o ...`, `meshforge export-game <roblox|godot|unreal|unity>`, `meshforge ui-dsl --roblox ...`, or `meshforge batch` — strictly raw unmodified output.
+5. **Playable Micro-Milestone Session Protocol (Never Build "The Whole Game" in 1 Turn)**:
+   - Break game production into 4 playable vertical-slice sessions instead of monolithic rewrites:
+     - **Session 1 (Core Feel Slice)**: 1 playable zone + movement + core combat/interaction mechanic + immediate game-feel feedback (layered normalized SFX, camera shake/FOV, hit-stop).
+     - **Session 2 (Loop & HUD Slice)**: Enemies/interactables + damage/state loop + minimal responsive HUD (`ui_exec dual_preview=true` verified on 1920x1080 + mobile 844x390 + TopBar).
+     - **Session 3 (Art, Living Map & Lighting Slice)**: Concrete visual references + `road_spline`/`wall_spline`/`fence_spline` + smart `scatter avoid=... slope<25 ground_seat` + `save_asset`/`use_asset` library + `env roblox_future`.
+     - **Session 4 (Meta & Retention Slice)**: Progression, economy, shop/inventory, quests, and monetization polish last — only after Sessions 1–3 play and feel great.
 
 ### Hard Anti-Patterns (Strictly Forbidden for Any AI)
 - **NEVER** start `meshforge ui`, bind HTTP port `3131`, or open MeshForge in a browser.

@@ -122,21 +122,21 @@ pub fn build_roblox_scene_layout_luau(
         if !catalog.iter().any(|(m, _)| m == model) {
             catalog.push((model.to_string(), mid.to_string()));
         }
-        let pos = it.get("pos").and_then(|v| v.as_array()).map(|a| {
+        let pos = it.get("pos").or_else(|| it.get("p")).or_else(|| it.get("position")).and_then(|v| v.as_array()).map(|a| {
             [
                 a.first().and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
                 a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
                 a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
             ]
         }).unwrap_or([0.0; 3]);
-        let rot = it.get("rot").and_then(|v| v.as_array()).map(|a| {
+        let rot = it.get("rot").or_else(|| it.get("r")).or_else(|| it.get("rotation")).and_then(|v| v.as_array()).map(|a| {
             [
                 a.first().and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
                 a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
                 a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
             ]
         }).unwrap_or([0.0; 3]);
-        let sc = it.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+        let sc = it.get("scale").or_else(|| it.get("s")).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
         let prompt = it.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
         let label = it.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("{}_{}", model, idx + 1));
         inst_rows.push_str(&format!(

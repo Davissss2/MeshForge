@@ -132,9 +132,17 @@ pub(super) fn make_cylinder(rt: f32, rb: f32, h: f32, seg: u32, hseg: u32) -> Me
     }
     let stride = seg + 1;
     for iy in 0..hseg {
+        let r0 = lerp_f32(rb, rt, iy as f32 / hseg as f32);
+        let r1 = lerp_f32(rb, rt, (iy + 1) as f32 / hseg as f32);
         for ix in 0..seg {
             let a = base + iy * stride + ix;
-            m.push_quad(a, a + stride, a + stride + 1, a + 1);
+            if r1 <= 1e-5 {
+                m.push_tri(a, a + stride, a + 1);
+            } else if r0 <= 1e-5 {
+                m.push_tri(a, a + stride, a + stride + 1);
+            } else {
+                m.push_quad(a, a + stride, a + stride + 1, a + 1);
+            }
         }
     }
     if rt > 1e-5 {

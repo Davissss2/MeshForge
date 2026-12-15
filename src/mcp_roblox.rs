@@ -402,20 +402,34 @@ pub fn handle_roblox_model_batch(
         let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Model");
         let safe_name = if name.is_empty() { format!("Model_{}", idx + 1) } else { name.to_string() };
         let merge_by_material = item.get("merge_by_material").and_then(|v| v.as_bool())
-            .or_else(|| args.get("merge_by_material").and_then(|v| v.as_bool())).unwrap_or(false);
+            .or_else(|| args.get("merge_by_material").and_then(|v| v.as_bool())).unwrap_or(true);
         let merge_meshes = if merge_by_material {
             false
         } else {
             item.get("merge_meshes").and_then(|v| v.as_bool()).unwrap_or(true)
         };
         let roblox_axes = item.get("roblox_axes").and_then(|v| v.as_bool()).unwrap_or(true);
+        let uv_world_scale = item.get("uv_world_scale").and_then(|v| v.as_f64())
+            .or_else(|| args.get("uv_world_scale").and_then(|v| v.as_f64()))
+            .unwrap_or(0.0).clamp(0.0, 32.0) as f32;
+        let units_ov = item.get("units").and_then(|v| v.as_str())
+            .or_else(|| args.get("units").and_then(|v| v.as_str()))
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| s == "studs" || s == "meters");
         let mut local_eng;
         let target_eng: &SceneEngine = if let Some(dsl) = item.get("dsl").and_then(|v| v.as_str()) {
             local_eng = SceneEngine::empty();
+            if let Some(ref u) = units_ov {
+                local_eng.state.units = u.clone();
+            }
             let rep = local_eng.exec(dsl);
             if !rep.errors.is_empty() {
                 return Err(format!("Model '{}' DSL errors: {}", safe_name, rep.errors.join(" | ")));
             }
+            &local_eng
+        } else if let Some(ref u) = units_ov {
+            local_eng = engine.snapshot_for_read();
+            local_eng.state.units = u.clone();
             &local_eng
         } else {
             engine
@@ -432,6 +446,7 @@ pub fn handle_roblox_model_batch(
             roblox_axes,
             model_name: safe_name.clone(),
             include_rigs: !merge_meshes && !merge_by_material && !target_eng.state.rigs.is_empty(),
+            uv_world_scale,
         });
         write_file_auto(&fbx_path, &fbx_bytes).map_err(|e| format!("Write FBX {}: {}", fbx_path, e))?;
 
@@ -439,7 +454,7 @@ pub fn handle_roblox_model_batch(
             target_engine: "roblox".into(),
             lod_ratio: 1.0,
             max_tris: 18000,
-            embed_textures: true,
+            embed_textures: !merge_by_material,
         });
         write_file_auto(&glb_path, &glb_bytes).map_err(|e| format!("Write GLB {}: {}", glb_path, e))?;
 
@@ -449,6 +464,15 @@ pub fn handle_roblox_model_batch(
                 .map_err(|e| format!("FBX upload '{}': {}", safe_name, e))?;
             mesh_id = res.rbx_url.clone();
             asset_map.insert(format!("{}_Mesh", safe_name), res.rbx_url);
+        }
+        if let Some(cat_path) = args.get("out_catalog").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            let entry = crate::game_export::ModelCatalogEntry {
+                name: safe_name.clone(),
+                mesh_id: mesh_id.clone(),
+                height: crate::game_export::estimate_scene_height_studs(target_eng),
+                sub_mats: Vec::new(),
+            };
+            let _ = crate::game_export::merge_and_write_model_catalog_luau(Path::new(cat_path), &entry);
         }
         results.push(json!({
             "name": safe_name,

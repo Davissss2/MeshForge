@@ -2,6 +2,8 @@ mod anime_geo;
 pub mod atlas_bake;
 pub mod arch_building;
 pub mod arch_env;
+mod arch_facade;
+mod arch_industrial;
 mod bevel;
 pub mod botanical;
 pub mod botanical_extra;
@@ -11,6 +13,8 @@ pub mod character_kit;
 pub mod cloth_pbd;
 pub mod csg_f64;
 pub mod curved_prims;
+pub mod env_splines;
+pub mod fbx_import;
 pub mod fracture;
 mod generators_aaa;
 pub mod glb_import;
@@ -22,12 +26,14 @@ mod modifiers;
 pub mod morph_pack;
 pub mod organic_coat;
 mod organic_sheets;
+pub mod pbr_bake_3d;
 pub mod poly_ops;
 mod primitives;
 pub mod retopo;
 mod roblox_vfx_geo;
 mod shapes;
 mod sweep;
+pub mod tangents;
 pub mod uv_bake;
 mod vcolor;
 mod vfx_aaa_geo;
@@ -48,6 +54,7 @@ pub use bevel::{bevel_mesh_edges_selected, csg_boolean_remesh};
 pub use csg_f64::{csg_boolean_batch_f64, csg_boolean_checked, csg_boolean_f64};
 pub use fracture::{quad_smooth_mesh, voronoi_fracture};
 pub use retopo::quad_retopo_mesh;
+pub use fbx_import::import_fbx_scene;
 pub use glb_import::import_glb_scene;
 #[allow(unused_imports)]
 pub use invariants::{
@@ -91,8 +98,9 @@ pub use roblox_vfx_geo::{
     make_vfx_trail_helix, make_vfx_trail_points,
 };
 pub use vfx_aaa_geo::{
-    make_vfx_debris, make_vfx_fractured_dome, make_vfx_ground_crack, make_vfx_mesh,
-    make_vfx_mesh_slash, make_vfx_pillar, make_vfx_vortex_cone,
+    apply_vfx_uv_and_erosion, make_vfx_crater, make_vfx_crescent, make_vfx_debris,
+    make_vfx_fractured_dome, make_vfx_ground_crack, make_vfx_ground_debris, make_vfx_mesh,
+    make_vfx_mesh_slash, make_vfx_pillar, make_vfx_tornado, make_vfx_vortex_cone,
 };
 
 #[allow(unused_imports)]
@@ -109,14 +117,19 @@ pub use uv_bake::{
     uv_fill_and_texel_density,
 };
 #[allow(unused_imports)]
-pub use atlas_bake::{bake_scene_pbr_atlas, AtlasTileInfo, BakedAtlasResult};
+pub use atlas_bake::{bake_scene_pbr_atlas, bake_scene_pbr_atlas_ex, AtlasTileInfo, BakedAtlasResult};
 #[allow(unused_imports)]
-pub use arch_building::{build_building_parts, build_cliff_mesh_styled, BuildingParams};
+pub use pbr_bake_3d::generate_pbr_1024_maps_for_mesh;
+#[allow(unused_imports)]
+pub use tangents::compute_mesh_tangents;
+#[allow(unused_imports)]
+pub use arch_building::{build_building_parts, build_building_parts_ex, build_cliff_mesh_styled, BuildingParams};
 #[allow(unused_imports)]
 pub use arch_env::{
     build_bridge_parts, build_cliff_mesh, build_rock_mesh, build_roof_mesh, build_stairs_mesh,
     build_wall_kit_parts, RoofParams,
 };
+pub use env_splines::{build_fence_spline_mesh, build_road_spline_meshes, build_wall_spline_mesh};
 pub use botanical::{build_branch_skeleton, build_foliage_cards, FoliageClusterParams, TreeParams};
 pub use botanical_extra::{
     build_bamboo_cluster_mesh, build_bush_mesh, build_grass_patch_mesh, build_lilypad_mesh,
@@ -508,6 +521,38 @@ impl Mesh {
                 }
             };
             self.uvs[i] = uv;
+        }
+    }
+
+    /// World-space triplanar box UV projection (`1.0 / studs_per_tile` density).
+    /// Keeps walls, roofs, and giant architectural props crisp at Roblox's 1024px texture cap.
+    pub fn project_uv_world(&mut self, studs_per_tile: f32, world_mat: Option<&Mat4>, unit_to_studs: f32) {
+        let spt = studs_per_tile.max(0.05);
+        let inv = unit_to_studs.max(1e-4) / spt;
+        self.uvs.resize(self.positions.len(), [0.0, 0.0]);
+        for i in 0..self.positions.len() {
+            let lp = Vec3::from_arr(self.positions[i]);
+            let ln = Vec3::from_arr(self.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]));
+            let (wp, wn) = if let Some(wm) = world_mat {
+                let p = wm.transform_point(lp);
+                // Transform normal by upper 3x3 (ignoring translation)
+                let nx = wm.m[0] * ln.x + wm.m[4] * ln.y + wm.m[8] * ln.z;
+                let ny = wm.m[1] * ln.x + wm.m[5] * ln.y + wm.m[9] * ln.z;
+                let nz = wm.m[2] * ln.x + wm.m[6] * ln.y + wm.m[10] * ln.z;
+                (p, Vec3::new(nx, ny, nz).norm())
+            } else {
+                (lp, ln.norm())
+            };
+            let ax = wn.x.abs();
+            let ay = wn.y.abs();
+            let az = wn.z.abs();
+            self.uvs[i] = if ay >= ax && ay >= az {
+                [wp.x * inv, wp.z * inv]
+            } else if ax >= ay && ax >= az {
+                [wp.z * inv, wp.y * inv]
+            } else {
+                [wp.x * inv, wp.y * inv]
+            };
         }
     }
 

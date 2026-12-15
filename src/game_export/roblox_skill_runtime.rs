@@ -35,10 +35,14 @@ local function sampleNum(keys: {any}?, t: number, fb: number): number
 	end; return last.v
 end
 local function hexColor(hex: string): Color3 local c = string.gsub(hex or "", "#", ""); return #c == 6 and Color3.fromRGB(tonumber(string.sub(c, 1, 2), 16) or 255, tonumber(string.sub(c, 3, 4), 16) or 255, tonumber(string.sub(c, 5, 6), 16) or 255) or Color3.new(1, 1, 1) end
-local function fbLayout(fb: string?): Enum.FlipbookLayout return fb == "2x2" and Enum.FlipbookLayout.Grid2x2 or fb == "4x4" and Enum.FlipbookLayout.Grid4x4 or fb == "8x8" and Enum.FlipbookLayout.Grid8x8 or Enum.FlipbookLayout.None end
+local function fbLayout(fb: string?): Enum.ParticleFlipbookLayout return fb == "2x2" and Enum.ParticleFlipbookLayout.Grid2x2 or fb == "4x4" and Enum.ParticleFlipbookLayout.Grid4x4 or fb == "8x8" and Enum.ParticleFlipbookLayout.Grid8x8 or Enum.ParticleFlipbookLayout.None end
 local function triggerImpact(arg: string)
-	local p = string.split(arg, ","); local cc = Instance.new("ColorCorrectionEffect"); cc.Name = "MFImpactFrame"; cc.Contrast = 1.65; cc.Saturation = -0.85; cc.Brightness = 0.12; cc.TintColor = hexColor(p[1] or "#ffffff"); cc.Parent = Lighting
-	task.delay(math.clamp(tonumber(p[2]) or 0.065, 0.016, 0.5), function() if cc.Parent then cc:Destroy() end end)
+	local p = string.split(arg or "", ","); local mode = string.lower(p[1] or "#ffffff"); local dur = tonumber(p[2]) or tonumber(string.match(arg or "", "dur=([%d%.]+)")) or 0.065
+	local cc = Instance.new("ColorCorrectionEffect"); cc.Name = "MFImpactFrame"
+	if mode == "invert" then cc.Contrast = -2.0; cc.Saturation = -1.0; cc.Brightness = 0.05; cc.TintColor = Color3.new(1, 1, 1)
+	elseif mode == "bw" then cc.Contrast = 2.0; cc.Saturation = -1.0; cc.Brightness = 0.14; cc.TintColor = Color3.new(1, 1, 1)
+	else cc.Contrast = 1.65; cc.Saturation = -0.85; cc.Brightness = 0.12; cc.TintColor = hexColor(p[1] or "#ffffff") end
+	cc.Parent = Lighting; task.delay(math.clamp(dur, 0.016, 0.5), function() if cc.Parent then cc:Destroy() end end)
 end
 local function triggerFov(arg: string)
 	local cam = workspace.CurrentCamera; if not cam then return end; local p = string.split(arg, ","); local fov, d, e = math.clamp(tonumber(p[1]) or 70, 15, 120), math.clamp(tonumber(p[2]) or 0.12, 0.02, 2.0), p[3] or "expo_out"
@@ -47,35 +51,46 @@ local function triggerFov(arg: string)
 end
 local POSE_STYLE: {[string]: Enum.PoseEasingStyle} = { Linear = Enum.PoseEasingStyle.Linear, Constant = Enum.PoseEasingStyle.Constant, Cubic = Enum.PoseEasingStyle.Cubic, CubicV2 = Enum.PoseEasingStyle.CubicV2, Bounce = Enum.PoseEasingStyle.Bounce, Elastic = Enum.PoseEasingStyle.Elastic }
 local POSE_DIR: {[string]: Enum.PoseEasingDirection} = { In = Enum.PoseEasingDirection.In, Out = Enum.PoseEasingDirection.Out, InOut = Enum.PoseEasingDirection.InOut }
+local BONE_ALIASES: {[string]: {string}} = {
+	["Torso"] = { "Torso", "LowerTorso", "UpperTorso", "hips", "mixamorig:Hips" }, ["LowerTorso"] = { "LowerTorso", "Torso", "hips", "mixamorig:Hips" }, ["UpperTorso"] = { "UpperTorso", "chest", "spine", "mixamorig:Spine2", "mixamorig:Spine" }, ["Head"] = { "Head", "head", "mixamorig:Head" },
+	["Left Arm"] = { "Left Arm", "LeftUpperArm", "upper_arm_l", "mixamorig:LeftArm" }, ["Right Arm"] = { "Right Arm", "RightUpperArm", "upper_arm_r", "mixamorig:RightArm" }, ["Left Leg"] = { "Left Leg", "LeftUpperLeg", "thigh_l", "mixamorig:LeftUpLeg" }, ["Right Leg"] = { "Right Leg", "RightUpperLeg", "thigh_r", "mixamorig:RightUpLeg" },
+	["LeftUpperArm"] = { "LeftUpperArm", "Left Arm", "upper_arm_l", "mixamorig:LeftArm" }, ["LeftLowerArm"] = { "LeftLowerArm", "lower_arm_l", "mixamorig:LeftForeArm" }, ["LeftHand"] = { "LeftHand", "hand_l", "mixamorig:LeftHand" },
+	["RightUpperArm"] = { "RightUpperArm", "Right Arm", "upper_arm_r", "mixamorig:RightArm" }, ["RightLowerArm"] = { "RightLowerArm", "lower_arm_r", "mixamorig:RightForeArm" }, ["RightHand"] = { "RightHand", "hand_r", "mixamorig:RightHand" },
+	["LeftUpperLeg"] = { "LeftUpperLeg", "Left Leg", "thigh_l", "mixamorig:LeftUpLeg" }, ["LeftLowerLeg"] = { "LeftLowerLeg", "shin_l", "mixamorig:LeftLeg" }, ["LeftFoot"] = { "LeftFoot", "foot_l", "mixamorig:LeftFoot" },
+	["RightUpperLeg"] = { "RightUpperLeg", "Right Leg", "thigh_r", "mixamorig:RightUpLeg" }, ["RightLowerLeg"] = { "RightLowerLeg", "shin_r", "mixamorig:RightLeg" }, ["RightFoot"] = { "RightFoot", "foot_r", "mixamorig:RightFoot" },
+}
+local function lookupBoneDelta(pn: string, bm: any): any if bm[pn] then return bm[pn] end; local al = BONE_ALIASES[pn]; if al then for _, c in ipairs(al) do if bm[c] then return bm[c] end end end; return nil end
 local Skill: any, animHashCache: {[string]: string} = { AnimationIds = {} :: {[string]: string} }, {}
 local function playAnim(character: Model, opts: PlayOptions?)
 	if not ANIM_DATA then return nil end; local ctrl = character:FindFirstChildOfClass("Humanoid") or character:FindFirstChildOfClass("AnimationController")
 	local animator = ctrl and (ctrl:FindFirstChildOfClass("Animator") or Instance.new("Animator", ctrl)) or nil; if not animator then return nil end
-	local animName = ANIM_DATA.name or SKILL_NAME; local key = animName .. ":" .. (ANIM_DATA.rig_type or "r6"); local ot, mt = opts and opts.animationIds, Skill.AnimationIds
+	local targetSig = (ctrl and ctrl:IsA("Humanoid") and ctrl.RigType == Enum.HumanoidRigType.R6) and "r6" or (character:FindFirstChild("UpperTorso") and "r15" or (ANIM_DATA.rig_type or "custom"))
+	local animName = ANIM_DATA.name or SKILL_NAME; local key = animName .. ":" .. targetSig; local ot, mt = opts and opts.animationIds, Skill.AnimationIds
 	local ov = (opts and opts.animationId) or (ot and (ot[key] or ot[animName] or ot[SKILL_NAME])) or (type(mt) == "table" and (mt[key] or mt[animName] or mt[SKILL_NAME]) or nil)
 	local hashId: string? = (type(ov) == "string" and #ov > 0) and ov or animHashCache[key]
 	if not hashId then
 		local kfs = Instance.new("KeyframeSequence"); kfs.Name = animName; kfs.Loop = false; kfs.Priority = Enum.AnimationPriority.Action4
-		local kids: {[string]: {string}} = {}
-		for _, h in ipairs(ANIM_DATA.hierarchy) do if h[2] ~= "" then kids[h[2]] = kids[h[2]] or {}; table.insert(kids[h[2]], h[1]) end end
-		local c0 = ANIM_DATA.rig_type == "r6" and R6_C0_ROT or nil
+		local kids: {[string]: {string}}, motors: {[string]: Motor6D}, allP: {[string]: boolean}, hasP: {[string]: boolean} = {}, {}, {}, {}
+		for _, inst in ipairs(character:GetDescendants()) do
+			if inst:IsA("Motor6D") and inst.Part0 and inst.Part1 then local p0, p1 = inst.Part0.Name, inst.Part1.Name; motors[p1] = inst; hasP[p1] = true; allP[p0] = true; allP[p1] = true; kids[p0] = kids[p0] or {}; table.insert(kids[p0], p1)
+			elseif inst:IsA("Bone") and inst.Parent and (inst.Parent:IsA("Bone") or inst.Parent:IsA("BasePart")) then local p0, p1 = inst.Parent.Name, inst.Name; hasP[p1] = true; allP[p0] = true; allP[p1] = true; kids[p0] = kids[p0] or {}; table.insert(kids[p0], p1) end
+		end
+		local rootName = "HumanoidRootPart"
+		if next(allP) == nil then for _, h in ipairs(ANIM_DATA.hierarchy) do allP[h[1]] = true; if h[2] ~= "" then hasP[h[1]] = true; kids[h[2]] = kids[h[2]] or {}; table.insert(kids[h[2]], h[1]) else rootName = h[1] end end
+		elseif not allP[rootName] then for pname in pairs(allP) do if not hasP[pname] then rootName = pname; break end end end
+		local c0 = targetSig == "r6" and R6_C0_ROT or nil
 		local function build(pn: string, bm: any, par: Instance, es: Enum.PoseEasingStyle, ed: Enum.PoseEasingDirection)
-			local pose = Instance.new("Pose"); pose.Name = pn; pose.EasingStyle = es; pose.EasingDirection = ed; local d = bm[pn]
+			local pose = Instance.new("Pose"); pose.Name = pn; pose.EasingStyle = es; pose.EasingDirection = ed; local d = lookupBoneDelta(pn, bm)
 			if d and pn ~= "HumanoidRootPart" then
 				local cf = #d == 7 and CFrame.new(d[1], d[2], d[3], d[4], d[5], d[6], d[7]) or CFrame.new(0, 0, 0, d[1], d[2], d[3], d[4])
-				local rc = c0 and c0[pn] or nil; pose.CFrame = rc and (rc:Inverse() * cf * rc) or cf; pose.Weight = 1
+				local m = motors[pn]; local rc = m and m.C0.Rotation or (c0 and c0[pn] or nil); pose.CFrame = rc and (rc:Inverse() * cf * rc) or cf; pose.Weight = 1
 			else pose.CFrame = CFrame.identity; pose.Weight = 0 end
 			pose.Parent = par; if kids[pn] then for _, cn in ipairs(kids[pn]) do build(cn, bm, pose, es, ed) end end
 		end
-		for _, fr in ipairs(ANIM_DATA.frames) do local kf = Instance.new("Keyframe"); kf.Time = fr[1]; kf.Parent = kfs; build("HumanoidRootPart", fr[2], kf, POSE_STYLE[fr[3] or ""] or Enum.PoseEasingStyle.Cubic, POSE_DIR[fr[4] or ""] or Enum.PoseEasingDirection.InOut) end
-		local ok, id = pcall(function() return AnimationClipProvider:RegisterAnimationClip(kfs) end)
-		if ok and type(id) == "string" and #id > 0 then hashId = id; animHashCache[key] = id end
+		for _, fr in ipairs(ANIM_DATA.frames) do local kf = Instance.new("Keyframe"); kf.Time = fr[1]; kf.Parent = kfs; build(rootName, fr[2], kf, POSE_STYLE[fr[3] or ""] or Enum.PoseEasingStyle.Cubic, POSE_DIR[fr[4] or ""] or Enum.PoseEasingDirection.InOut) end
+		local ok, id = pcall(function() return AnimationClipProvider:RegisterAnimationClip(kfs) end); if ok and type(id) == "string" and #id > 0 then hashId = id; animHashCache[key] = id end
 	end
-	if hashId then
-		local anim = Instance.new("Animation"); anim.AnimationId = hashId
-		local ok, tr = pcall(function() return animator:LoadAnimation(anim) end)
-		if ok and tr then tr.Priority = Enum.AnimationPriority.Action4; tr:Play(0.05); return tr end
-	end; return nil
+	if hashId then local anim = Instance.new("Animation"); anim.AnimationId = hashId; local ok, tr = pcall(function() return animator:LoadAnimation(anim) end); if ok and tr then tr.Priority = Enum.AnimationPriority.Action4; tr:Play(0.05); return tr end end; return nil
 end
 function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, opts: PlayOptions?)
 	local sc, mode = (opts and opts.scale) or 1.0, (opts and opts.originMode) or DEFAULT_ORIGIN_MODE
@@ -89,25 +104,19 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 	local shakeAmp, shakeStart, shakeDur = 0, 0, 0
 	local animTrack, items, cleanups = character and playAnim(character, opts) or nil, {} :: {any}, {} :: {Instance}
 	local function track(inst: Instance) table.insert(cleanups, inst); return inst end
-	local function findBone(n: string?): BasePart?
-		if character and n and n ~= "" then local f = character:FindFirstChild(n, true); if f and f:IsA("BasePart") then return f end end; return nil
-	end
-	local function mkAnchor(n: string, cf: CFrame): Part
-		local p = Instance.new("Part"); p.Name = n; p.Anchored = true; p.CanCollide = false; p.CanQuery = false; p.CanTouch = false; p.Transparency = 1; p.Size = Vector3.new(0.2, 0.2, 0.2); p.CFrame = cf; p.Parent = folder; return p
-	end
+	local function findBone(n: string?): BasePart? if character and n and n ~= "" then local f = character:FindFirstChild(n, true); if f and f:IsA("BasePart") then return f end end; return nil end
+	local function mkAnchor(n: string, cf: CFrame): Part local p = Instance.new("Part"); p.Name = n; p.Anchored = true; p.CanCollide = false; p.CanQuery = false; p.CanTouch = false; p.Transparency = 1; p.Size = Vector3.new(0.2, 0.2, 0.2); p.CFrame = cf; p.Parent = folder; return p end
 	for _, sp in ipairs(VFX_OBJECTS) do
 		local host = findBone(sp.attach); local anchor = mkAnchor(sp.id, (host and host.CFrame or rootCF) * CFrame.new((sp.pos or Vector3.zero) * sc))
 		local livePar: BasePart = host or anchor; local it: any = { sp = sp, host = host, anchor = anchor, emitted = false }
 		local isAdd, col, op0, w0, w1 = (sp.blend or "add") == "add", sp.color or Color3.new(1, 1, 1), sp.opacity or 0.92, (sp.w0 or 1.2) * sc, (sp.w1 or 0.18) * sc
 		if sp.kind == "vfx_beam" or sp.kind == "vfx_ribbon" then
 			local par = (sp.kind == "vfx_ribbon" and (sp.orbit_speed or 0) ~= 0) and anchor or livePar; local off = par == host and (sp.pos or Vector3.zero) or Vector3.zero
-			local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment"); a0.Position = ((sp.a0 or Vector3.zero) + off) * sc; a1.Position = ((sp.a1 or Vector3.new(0, 0, -8.5)) + off) * sc; a0.Parent = par; a1.Parent = par
-			if par == host then track(a0); track(a1) end
+			local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment"); a0.Position = ((sp.a0 or Vector3.zero) + off) * sc; a1.Position = ((sp.a1 or Vector3.new(0, 0, -8.5)) + off) * sc; a0.Parent = par; a1.Parent = par; if par == host then track(a0); track(a1) end
 			local bm = Instance.new("Beam"); bm.Attachment0 = a0; bm.Attachment1 = a1; bm.CurveSize0 = (sp.curve0 or 0) * sc; bm.CurveSize1 = (sp.curve1 or 0) * sc; bm.Width0 = w0; bm.Width1 = sp.kind == "vfx_ribbon" and (w0 * (sp.taper or 0.15)) or w1
 			bm.Texture = sp.tex or ""; bm.TextureSpeed = sp.tex_speed or 1.5; bm.Color = ColorSequence.new(col); bm.LightEmission = isAdd and 1 or 0; bm.Transparency = NumberSequence.new(1 - op0); bm.FaceCamera = true; bm.Parent = folder; it.beam = bm
 		elseif sp.kind == "vfx_trail" then
-			local par = (not sp.orbit and host) or anchor; local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment")
-			a0.Position = Vector3.new(0, w0 * 0.5, 0); a1.Position = Vector3.new(0, -w0 * 0.5, 0); a0.Parent = par; a1.Parent = par; if par == host then track(a0); track(a1) end
+			local par = (not sp.orbit and host) or anchor; local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment"); a0.Position = Vector3.new(0, w0 * 0.5, 0); a1.Position = Vector3.new(0, -w0 * 0.5, 0); a0.Parent = par; a1.Parent = par; if par == host then track(a0); track(a1) end
 			local tr = Instance.new("Trail"); tr.Attachment0 = a0; tr.Attachment1 = a1; tr.Lifetime = sp.life or 0.45; tr.Color = ColorSequence.new(col); tr.LightEmission = isAdd and 1 or 0; tr.Texture = sp.tex or ""
 			tr.WidthScale = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, math.clamp(w1 / math.max(w0, 0.01), 0.02, 1)) }); tr.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1 - op0), NumberSequenceKeypoint.new(1, 1) }); tr.Parent = folder; it.trail = tr
 		elseif sp.kind == "vfx_lightning" then
@@ -118,8 +127,7 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 		elseif sp.kind == "vfx_burst" then
 			local att = Instance.new("Attachment"); att.Position = (livePar == host and (sp.pos or Vector3.zero) or Vector3.zero) * sc; att.Parent = livePar; if livePar == host then track(att) end
 			local pe = Instance.new("ParticleEmitter"); pe.Name = sp.id; pe.Color = ColorSequence.new(col); pe.Size = NumberSequence.new(w0 * 0.5, 0); pe.Lifetime = NumberRange.new((sp.life or 0.45) * 0.65, sp.life or 0.45)
-			local spd, spr = (sp.speed or 14) * sc, sp.spread or 45; pe.Speed = NumberRange.new(spd * 0.65, spd); pe.SpreadAngle = Vector2.new(spr, spr); pe.LightEmission = isAdd and 1 or 0; pe.Rate = 0
-			if sp.vel_par ~= false then pe.Orientation = Enum.ParticleOrientation.VelocityParallel end
+			local spd, spr = (sp.speed or 14) * sc, sp.spread or 45; pe.Speed = NumberRange.new(spd * 0.65, spd); pe.SpreadAngle = Vector2.new(spr, spr); pe.LightEmission = isAdd and 1 or 0; pe.Rate = 0; if sp.vel_par ~= false then pe.Orientation = Enum.ParticleOrientation.VelocityParallel end
 			if sp.tex and sp.tex ~= "" then pe.Texture = sp.tex end; if sp.fb then pe.FlipbookLayout = fbLayout(sp.fb); pe.FlipbookMode = Enum.ParticleFlipbookMode.OneShot end; pe.Parent = att; it.burst = pe
 		elseif sp.kind == "vfx_orb" then
 			local r = (sp.orb_r or 1.5) * sc
@@ -132,15 +140,13 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 		elseif sp.kind == "vfx_debris" then it.debrisSpawned = false; it.debris = {}
 		elseif sp.kind == "vfx_ground_crack" then
 			local cr = Instance.new("Part"); cr.Name = sp.id .. "_Crack"; cr.Anchored = true; cr.CanCollide = false; cr.Color = col; cr.Material = Enum.Material.Neon; cr.Transparency = (sp.tex and sp.tex ~= "") and 1 or (1 - op0); cr.Size = Vector3.new((sp.r or 6) * 2 * sc, 0.12 * sc, (sp.r or 6) * 2 * sc); cr.CFrame = rootCF * CFrame.new(0, 0.06 * sc, 0); cr.Parent = folder
-			if sp.tex and sp.tex ~= "" then local d = Instance.new("Decal"); d.Texture = sp.tex; d.Color3 = col; d.Transparency = 1 - op0; d.Face = Enum.NormalId.Top; d.Parent = cr; it.crackDecal = d end
-			local gl = Instance.new("PointLight"); gl.Color = col; gl.Brightness = 2.2; gl.Range = (sp.r or 6) * 2.5 * sc; gl.Parent = cr; it.crack = cr; it.crackLight = gl
+			if sp.tex and sp.tex ~= "" then local d = Instance.new("Decal"); d.Texture = sp.tex; d.Color3 = col; d.Transparency = 1 - op0; d.Face = Enum.NormalId.Top; d.Parent = cr; it.crackDecal = d end; local gl = Instance.new("PointLight"); gl.Color = col; gl.Brightness = 2.2; gl.Range = (sp.r or 6) * 2.5 * sc; gl.Parent = cr; it.crack = cr; it.crackLight = gl
 		elseif sp.kind == "vfx_mesh" or sp.kind == "vfx_mesh_slash" or sp.kind == "vfx_vortex_cone" or sp.kind == "vfx_dome" then
 			local pt = Instance.new("Part"); pt.Name = sp.id .. "_Mesh"; pt.Anchored = true; pt.CanCollide = false; pt.Material = isAdd and Enum.Material.Neon or Enum.Material.ForceField; pt.Color = col; pt.Transparency = 1 - op0; pt.Size = Vector3.new((sp.r or 4) * 2 * sc, (sp.h or 4) * sc, (sp.r or 4) * 2 * sc); pt.CFrame = anchor.CFrame; pt.Parent = folder
 			if sp.mesh_id and sp.mesh_id ~= "" then local sm = Instance.new("SpecialMesh"); sm.MeshType = Enum.MeshType.FileMesh; sm.MeshId = sp.mesh_id; if sp.tex and sp.tex ~= "" then sm.TextureId = sp.tex end; sm.Parent = pt; it.sMesh = sm elseif sp.kind == "vfx_dome" then pt.Shape = Enum.PartType.Ball end
 			if sp.tex and sp.tex ~= "" and not it.sMesh then local tx = Instance.new("Texture"); tx.Texture = sp.tex; tx.Color3 = col; tx.Face = Enum.NormalId.Front; tx.Parent = pt; it.scrollTex = tx end; it.vfxMesh = pt
-		else
-			local pt = Instance.new("Part"); pt.Name = sp.id .. "_Vfx"; pt.Shape = sp.kind == "vfx_sphere" and Enum.PartType.Ball or Enum.PartType.Block; pt.Material = isAdd and Enum.Material.Neon or Enum.Material.SmoothPlastic; pt.Color = col; pt.Transparency = 1 - op0; pt.Anchored = true; pt.CanCollide = false; pt.Size = Vector3.new(2, 2, 2) * sc; pt.CFrame = anchor.CFrame; pt.Parent = folder; it.part = pt
-		end; table.insert(items, it)
+		else local pt = Instance.new("Part"); pt.Name = sp.id .. "_Vfx"; pt.Shape = sp.kind == "vfx_sphere" and Enum.PartType.Ball or Enum.PartType.Block; pt.Material = isAdd and Enum.Material.Neon or Enum.Material.SmoothPlastic; pt.Color = col; pt.Transparency = 1 - op0; pt.Anchored = true; pt.CanCollide = false; pt.Size = Vector3.new(2, 2, 2) * sc; pt.CFrame = anchor.CFrame; pt.Parent = folder; it.part = pt end
+		table.insert(items, it)
 	end
 	for _, em in ipairs(VFX_EMITTERS) do
 		local host = findBone(em.attach); local p: Instance = host or mkAnchor("Em_" .. em.id, rootCF * CFrame.new(em.pos * sc))
@@ -149,8 +155,7 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 	end
 	local fired: {[number]: boolean} = {}; local elapsed = 0; local conn: RBXScriptConnection? = nil
 	local function stop()
-		if conn then conn:Disconnect(); conn = nil end; if animTrack then pcall(function() animTrack:Stop(0.1) end) end
-		if hum then hum.CameraOffset = Vector3.zero end
+		if conn then conn:Disconnect(); conn = nil end; if animTrack then pcall(function() animTrack:Stop(0.1) end) end; if hum then hum.CameraOffset = Vector3.zero end
 		if usedFov and workspace.CurrentCamera then TweenService:Create(workspace.CurrentCamera, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { FieldOfView = baseFov }):Play() end
 		for _, c in ipairs(cleanups) do if c and c.Parent then c:Destroy() end end; if folder and folder.Parent then folder:Destroy() end
 	end
@@ -161,14 +166,15 @@ function Skill.Play(character: Model?, originCF: CFrame?, targetPos: Vector3?, o
 				fired[idx] = true
 				if ev.name == "impact_frame" then triggerImpact(ev.arg) elseif ev.name == "cam_fov" then usedFov = true; triggerFov(ev.arg)
 				elseif ev.name == "hitstop" and animTrack then local p = string.split(ev.arg, ","); local hd, hs = tonumber(p[1]) or 0.06, tonumber(p[2]) or 0.05; animTrack:AdjustSpeed(hs); task.delay(hd, function() if animTrack and animTrack.IsPlaying then animTrack:AdjustSpeed(1) end end)
-				elseif ev.name == "cam_shake" and hum then local p = string.split(ev.arg, ","); shakeAmp = tonumber(p[1]) or 0.35; shakeStart = elapsed; shakeDur = math.clamp(tonumber(p[2]) or 0.28, 0.05, 2.0) end
+				elseif ev.name == "cam_shake" and hum then local p = string.split(ev.arg, ","); shakeAmp = tonumber(p[1]) or 0.35; shakeStart = elapsed; shakeDur = math.clamp(tonumber(p[2]) or 0.28, 0.05, 2.0)
+				elseif ev.name == "play_sfx" or ev.name == "sfx" or ev.name == "sound" or string.sub(ev.name, 1, 4) == "sfx:" then
+					local skey = string.sub(ev.name, 1, 4) == "sfx:" and string.sub(ev.name, 5) or (string.split(ev.arg, " ")[1] or ev.arg)
+					local sid = (SKILL_AUDIO and SKILL_AUDIO[skey]) or (string.sub(ev.arg, 1, 13) == "rbxassetid://" and ev.arg or nil)
+					if sid and sid ~= "" then local snd = Instance.new("Sound"); snd.Name = "SFX_" .. skey; snd.SoundId = sid; snd.Volume = (opts and opts.sfxVolume) or 0.9; snd.RollOffMaxDistance = 85; snd.Parent = hrp or folder; snd:Play(); Debris:AddItem(snd, 6) end end
 				if opts and opts.onMarker then opts.onMarker(ev.name, ev.arg) end
 			end
 		end
-		if hum and shakeDur > 0 then
-			local u = (elapsed - shakeStart) / shakeDur
-			if u >= 1 then shakeDur = 0; hum.CameraOffset = Vector3.zero else local env = (1 - u) * (1 - u) * shakeAmp; hum.CameraOffset = Vector3.new((math.random() - 0.5) * 2 * env, (math.random() - 0.5) * 2 * env, 0) end
-		end
+		if hum and shakeDur > 0 then local u = (elapsed - shakeStart) / shakeDur; if u >= 1 then shakeDur = 0; hum.CameraOffset = Vector3.zero else local env = (1 - u) * (1 - u) * shakeAmp; hum.CameraOffset = Vector3.new((math.random() - 0.5) * 2 * env, (math.random() - 0.5) * 2 * env, 0) end end
 		for _, it in ipairs(items) do
 			local sp = it.sp; local baseCF = it.host and it.host.CFrame or rootCF
 			local lp, lr, ls = sampleV3(sp.k_pos, elapsed, sp.pos or Vector3.zero) * sc, sampleV3(sp.k_rot, elapsed, sp.rot or Vector3.zero), sampleV3(sp.k_scale, elapsed, sp.scale or Vector3.one)

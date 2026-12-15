@@ -139,29 +139,87 @@ impl SceneEngine {
                 }
                 continue;
             }
-            if matches!(obj.kind.as_str(), "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_mesh")
-                || (obj.kind == "vfx_dome" && obj.params.iter().any(|p| p.starts_with("uv_scroll=") || p.starts_with("r=")))
+            if matches!(
+                obj.kind.as_str(),
+                "vfx_mesh_slash" | "vfx_crescent" | "vfx_tornado" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_mesh"
+            ) || (obj.kind == "vfx_dome" && obj.params.iter().any(|p| p.starts_with("uv_scroll=") || p.starts_with("r=") || p.starts_with("erode=")))
             {
-                let m = Arc::new(match obj.kind.as_str() {
-                    "vfx_mesh_slash" => crate::mesh::make_vfx_mesh_slash(&obj.params, t),
-                    "vfx_vortex_cone" => crate::mesh::make_vfx_vortex_cone(&obj.params, t),
-                    "vfx_pillar" => crate::mesh::make_vfx_pillar(&obj.params, t),
-                    "vfx_dome" => crate::mesh::make_vfx_fractured_dome(&obj.params, t),
-                    _ => crate::mesh::make_vfx_mesh(&obj.params, t),
+                // Support `vfx_mesh <id> src=<path.glb|fbx|obj>` OR `mesh=<obj_id>` (custom Blender/scene VFX mesh with live UV scroll & alpha erosion!)
+                let custom_vfx_mesh: Option<Mesh> = if obj.kind == "vfx_mesh" {
+                    let uv_scroll = obj.params.iter()
+                        .find_map(|p| p.split_once('=').filter(|(k, _)| matches!(k.to_lowercase().as_str(), "uv_scroll" | "tex_speed" | "scroll")).and_then(|(_, v)| v.parse::<f32>().ok()))
+                        .unwrap_or(1.5);
+                    let erode = obj.params.iter()
+                        .find_map(|p| p.split_once('=').filter(|(k, _)| matches!(k.to_lowercase().as_str(), "erode" | "alpha_cut" | "dissolve")).and_then(|(_, v)| v.parse::<f32>().ok()))
+                        .unwrap_or(0.0);
+                    let src_ref = obj.params.iter().find_map(|p| p.strip_prefix("src=").or_else(|| p.strip_prefix("file=")));
+                    let mesh_obj_ref = obj.params.iter().find_map(|p| p.strip_prefix("obj=").or_else(|| p.strip_prefix("from=")));
+                    if let Some(mref) = mesh_obj_ref.and_then(|id| obj_map.get(id).copied()) {
+                        let mut cm = (*self.get_object_mesh(mref)).clone();
+                        crate::mesh::apply_vfx_uv_and_erosion(&mut cm, uv_scroll, erode, t);
+                        Some(cm)
+                    } else if let Some(spath) = src_ref {
+                        let scale = obj.params.iter()
+                            .find_map(|p| p.split_once('=').filter(|(k, _)| matches!(k.to_lowercase().as_str(), "s" | "scale")).and_then(|(_, v)| v.parse::<f32>().ok()))
+                            .unwrap_or(1.0);
+                        std::fs::read(spath).ok().and_then(|bytes| {
+                            let ext = std::path::Path::new(spath).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                            let loaded = match ext.as_str() {
+                                "glb" => crate::mesh::import_glb_scene(&bytes, &obj.id, scale).ok().map(|sc| {
+                                    let mut acc = Mesh::new();
+                                    for o in sc.objects { acc.merge(&o.mesh); }
+                                    acc
+                                }),
+                                "fbx" => crate::mesh::import_fbx_scene(&bytes, &obj.id, scale).ok().map(|sc| {
+                                    let mut acc = Mesh::new();
+                                    for o in sc.objects { acc.merge(&o.mesh); }
+                                    acc
+                                }),
+                                "obj" => std::str::from_utf8(&bytes).ok().map(|s| {
+                                    let mut m = Mesh::from_obj(s);
+                                    if (scale - 1.0).abs() > 1e-5 { for p in &mut m.positions { p[0] *= scale; p[1] *= scale; p[2] *= scale; } }
+                                    m
+                                }),
+                                _ => None,
+                            };
+                            loaded.map(|mut cm| {
+                                crate::mesh::apply_vfx_uv_and_erosion(&mut cm, uv_scroll, erode, t);
+                                cm
+                            })
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let m = Arc::new(if let Some(cm) = custom_vfx_mesh {
+                    cm
+                } else {
+                    match obj.kind.as_str() {
+                        "vfx_mesh_slash" => crate::mesh::make_vfx_mesh_slash(&obj.params, t),
+                        "vfx_crescent" => crate::mesh::make_vfx_crescent(&obj.params, t),
+                        "vfx_tornado" => crate::mesh::make_vfx_tornado(&obj.params, t),
+                        "vfx_vortex_cone" => crate::mesh::make_vfx_vortex_cone(&obj.params, t),
+                        "vfx_pillar" => crate::mesh::make_vfx_pillar(&obj.params, t),
+                        "vfx_dome" => crate::mesh::make_vfx_fractured_dome(&obj.params, t),
+                        _ => crate::mesh::make_vfx_mesh(&obj.params, t),
+                    }
                 });
                 let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
                 out.push((obj, m, wm));
                 continue;
             }
-            if matches!(obj.kind.as_str(), "vfx_debris" | "vfx_ground_crack") {
+            if matches!(obj.kind.as_str(), "vfx_debris" | "vfx_ground_crack" | "vfx_crater" | "vfx_ground_debris") {
                 let t0 = clip.and_then(|c| {
                     c.tracks.iter().find(|tr| tr.target == obj.id && tr.prop == "opacity")
                         .and_then(|tr| tr.keys.iter().find(|k| k.value[0] > 0.01).map(|k| k.time))
                 }).unwrap_or(0.0);
-                let m = Arc::new(if obj.kind == "vfx_debris" {
-                    crate::mesh::make_vfx_debris(&obj.params, t, t0)
-                } else {
-                    crate::mesh::make_vfx_ground_crack(&obj.params, t, t0)
+                let m = Arc::new(match obj.kind.as_str() {
+                    "vfx_debris" => crate::mesh::make_vfx_debris(&obj.params, t, t0),
+                    "vfx_crater" => crate::mesh::make_vfx_crater(&obj.params, t, t0),
+                    "vfx_ground_debris" => crate::mesh::make_vfx_ground_debris(&obj.params, t, t0),
+                    _ => crate::mesh::make_vfx_ground_crack(&obj.params, t, t0),
                 });
                 let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
                 out.push((obj, m, wm));
@@ -450,6 +508,29 @@ impl SceneEngine {
                 out.push((obj, Arc::new(deformed), Mat4::identity()));
             } else {
                 let wm = self.world_matrix_with_map(&obj.id, t, clip, &obj_map, Some(&rig_world_poses));
+                // Re-project true world-space triplanar UVs when `uv:box_world` is attached as a modifier
+                let world_uv_studs = obj.mods.iter().rev().find_map(|raw| {
+                    let low = raw.trim().to_ascii_lowercase();
+                    let rest = low.strip_prefix("uv:box_world")
+                        .or_else(|| low.strip_prefix("uv:triplanar_world"))
+                        .or_else(|| low.strip_prefix("uv:world"))?;
+                    let mut studs = 10.0f32;
+                    for tok in rest.split([',', ' ']).filter(|s| !s.is_empty()) {
+                        if let Some((k, v)) = tok.split_once('=') {
+                            if matches!(k, "studs" | "tile" | "scale" | "size") {
+                                studs = v.parse().unwrap_or(10.0);
+                            }
+                        } else if let Ok(v) = tok.parse::<f32>() {
+                            studs = v;
+                        }
+                    }
+                    Some(studs)
+                });
+                if let Some(studs) = world_uv_studs {
+                    let mut wm_mesh = (*m).clone();
+                    wm_mesh.project_uv_world(studs, Some(&wm), self.studs_scale());
+                    m = Arc::new(wm_mesh);
+                }
                 if let Some(insts) = self.state.instance_arrays.get(&obj.id) {
                     if !insts.is_empty() {
                         for inst in insts {

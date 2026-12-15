@@ -243,13 +243,17 @@ pub fn export_scene_roblox_model_luau(
                     (dims[2] * wsc[2] * u_scale * sc).max(0.05),
                 ]
             };
+            let spt = super::compute_studs_per_tile(mat, u_scale, 8.0);
+            let org = super::is_organic_material_pattern(mat);
             out.push_str(&format!(
-                "  {{k=\"P\", n={}, sh={}, p={{{:.3},{:.3},{:.3}}}, q={{{:.5},{:.5},{:.5},{:.5}}}, s={{{:.3},{:.3},{:.3}}}, c={{{},{},{}}}, m={}, tr={:.2}, rf={:.2}, gl={}}},\n",
+                "  {{k=\"P\", n={}, sh={}, p={{{:.3},{:.3},{:.3}}}, q={{{:.5},{:.5},{:.5},{:.5}}}, s={{{:.3},{:.3},{:.3}}}, c={{{},{},{}}}, m={}, mk={}, spt={:.2}, org={}, tr={:.2}, rf={:.2}, gl={}}},\n",
                 luau_str(&o.id), luau_str(shape),
                 pos[0], pos[1], pos[2],
                 q[0], q[1], q[2], q[3],
                 sz[0], sz[1], sz[2],
-                col.0, col.1, col.2, luau_str(rmat), transp, refl,
+                col.0, col.1, col.2, luau_str(rmat), luau_str(&o.material), spt,
+                if org { "true" } else { "false" },
+                transp, refl,
                 if glow_light { "true" } else { "false" }
             ));
         } else {
@@ -289,17 +293,28 @@ pub fn export_scene_roblox_model_luau(
                 (bmax[1] - bmin[1]).max(0.08),
                 (bmax[2] - bmin[2]).max(0.08),
             ];
+            let spt = super::compute_studs_per_tile(mat, u_scale, 8.0);
+            let org = super::is_organic_material_pattern(mat);
             out.push_str(&format!(
-                "  {{k=\"M\", n={}, p={{{:.3},{:.3},{:.3}}}, s={{{:.3},{:.3},{:.3}}}, c={{{},{},{}}}, m={}, tr={:.2}, rf={:.2}, gl={}, v={{",
+                "  {{k=\"M\", n={}, p={{{:.3},{:.3},{:.3}}}, s={{{:.3},{:.3},{:.3}}}, c={{{},{},{}}}, m={}, mk={}, spt={:.2}, org={}, tr={:.2}, rf={:.2}, gl={}, v={{",
                 luau_str(&o.id),
                 center[0], center[1], center[2],
                 bsz[0], bsz[1], bsz[2],
-                col.0, col.1, col.2, luau_str(rmat), transp, refl,
+                col.0, col.1, col.2, luau_str(rmat), luau_str(&o.material), spt,
+                if org { "true" } else { "false" },
+                transp, refl,
                 if glow_light { "true" } else { "false" }
             ));
             for (vi, vp) in verts.iter().enumerate() {
                 if vi > 0 { out.push(','); }
                 out.push_str(&format!("{:.3},{:.3},{:.3}", vp[0] - center[0], vp[1] - center[1], vp[2] - center[2]));
+            }
+            out.push_str("}, u={");
+            let has_uvs = mesh.uvs.len() == mesh.positions.len();
+            for vi in 0..mesh.positions.len() {
+                if vi > 0 { out.push(','); }
+                let uv = if has_uvs { mesh.uvs[vi] } else { [0.0, 0.0] };
+                out.push_str(&format!("{:.4},{:.4}", uv[0] * mat.uv_scale[0], uv[1] * mat.uv_scale[1]));
             }
             out.push_str("}, t={");
             for (ii, &idx) in mesh.indices.iter().enumerate() {
@@ -316,8 +331,49 @@ pub fn export_scene_roblox_model_luau(
 }
 
 const ROBLOX_MODEL_RUNTIME: &str = r#"local AssetService = game:GetService("AssetService")
+local MaterialService = game:GetService("MaterialService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Selection = game:GetService("Selection")
 _G._MF_EDITABLE_MESHES = _G._MF_EDITABLE_MESHES or {}
+
+-- Optional Shared.AssetIds lookup so native Parts & EditableMeshes auto-bind 1024px MaterialVariants!
+local assetIds = {}
+do
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local aid = shared and shared:FindFirstChild("AssetIds")
+    if aid and aid:IsA("ModuleScript") then
+        local ok, tbl = pcall(require, aid)
+        if ok and type(tbl) == "table" then assetIds = tbl end
+    end
+end
+
+local function resolvePbrVariant(d)
+    local mk = d.mk or ""
+    if mk == "" then return nil, nil end
+    local vname = MODEL_NAME .. "_" .. mk
+    local existing = MaterialService:FindFirstChild(vname) or MaterialService:FindFirstChild(mk)
+    if existing and existing:IsA("MaterialVariant") then
+        return existing.Name, existing.BaseMaterial
+    end
+    local col = assetIds[vname .. "_Color"] or assetIds[mk .. "_Color"] or ""
+    local nrm = assetIds[vname .. "_Normal"] or assetIds[mk .. "_Normal"] or ""
+    local rgh = assetIds[vname .. "_Roughness"] or assetIds[mk .. "_Roughness"] or ""
+    local met = assetIds[vname .. "_Metalness"] or assetIds[mk .. "_Metalness"] or ""
+    if col == "" and nrm == "" and rgh == "" and met == "" then return nil, nil end
+    local mv = Instance.new("MaterialVariant")
+    mv.Name = vname
+    mv.BaseMaterial = Enum.Material[d.m] or Enum.Material.SmoothPlastic
+    mv.StudsPerTile = math.max(1, d.spt or 8)
+    pcall(function()
+        mv.MaterialPattern = if d.org then Enum.MaterialPattern.Organic else Enum.MaterialPattern.Regular
+    end)
+    if col ~= "" then mv.ColorMap = col end
+    if nrm ~= "" then mv.NormalMap = nrm end
+    if rgh ~= "" then mv.RoughnessMap = rgh end
+    if met ~= "" then mv.MetalnessMap = met end
+    mv.Parent = MaterialService
+    return mv.Name, mv.BaseMaterial
+end
 
 local function findTarget()
     if TARGET_NAME ~= "" then
@@ -367,24 +423,39 @@ if attachHost then
 elseif target then
     local cf = target:IsA("Model") and target:GetPivot() or target.CFrame
     local pos = cf.Position
-    -- Place cleanly beside target on the ground
-    baseCF = CFrame.new(pos.X + 4.5, math.max(0.5, pos.Y - 2.8), pos.Z)
+    if target:IsA("Model") and target:FindFirstChildOfClass("Humanoid") then
+        baseCF = CFrame.new(pos.X + 4.5, math.max(0.5, pos.Y - 2.8), pos.Z)
+    elseif target:IsA("BasePart") then
+        baseCF = CFrame.new(pos.X, pos.Y + target.Size.Y * 0.5, pos.Z)
+    else
+        baseCF = CFrame.new(pos.X + 4.5, math.max(0.5, pos.Y), pos.Z)
+    end
 end
 root.CFrame = baseCF
 
 local meshPartCount, primCount = 0, 0
 local keptMeshes = {}
 local runtimeSpecs = {}
-local function buildEditableMesh(v, t)
+local function buildEditableMesh(v, t, u)
     local em = AssetService:CreateEditableMesh()
-    local vids = {}
+    local vids, uvids = {}, {}
     for i = 1, #v, 3 do
         vids[#vids + 1] = em:AddVertex(Vector3.new(v[i], v[i + 1], v[i + 2]))
     end
+    if u and #u >= 2 then
+        for i = 1, #u, 2 do
+            local okU, uid = pcall(function() return em:AddUV(Vector2.new(u[i], u[i + 1])) end)
+            if okU and uid then uvids[#uvids + 1] = uid end
+        end
+    end
     for i = 1, #t, 3 do
-        local a, b, c = vids[t[i]], vids[t[i + 1]], vids[t[i + 2]]
+        local ia, ib, ic = t[i], t[i + 1], t[i + 2]
+        local a, b, c = vids[ia], vids[ib], vids[ic]
         if a and b and c and a ~= b and b ~= c and a ~= c then
-            pcall(function() em:AddTriangle(a, b, c) end)
+            local okF, fid = pcall(function() return em:AddTriangle(a, b, c) end)
+            if okF and fid and uvids[ia] and uvids[ib] and uvids[ic] then
+                pcall(function() em:SetFaceUVs(fid, { uvids[ia], uvids[ib], uvids[ic] }) end)
+            end
         end
     end
     return em
@@ -392,8 +463,15 @@ end
 
 local function applyStyle(part, d)
     part.Name = d.n
-    part.Color = Color3.fromRGB(d.c[1], d.c[2], d.c[3])
-    part.Material = Enum.Material[d.m] or Enum.Material.SmoothPlastic
+    local mvName, mvBase = resolvePbrVariant(d)
+    if mvName then
+        part.Material = mvBase or Enum.Material[d.m] or Enum.Material.SmoothPlastic
+        part.MaterialVariant = mvName
+        part.Color = Color3.fromRGB(255, 255, 255)
+    else
+        part.Color = Color3.fromRGB(d.c[1], d.c[2], d.c[3])
+        part.Material = Enum.Material[d.m] or Enum.Material.SmoothPlastic
+    end
     part.Transparency = d.tr
     part.Reflectance = d.rf
     part.CanCollide = (attachHost == nil)
@@ -403,7 +481,7 @@ local function applyStyle(part, d)
     part.BottomSurface = Enum.SurfaceType.Smooth
     if d.gl then
         local pl = Instance.new("PointLight")
-        pl.Color = part.Color
+        pl.Color = Color3.fromRGB(d.c[1], d.c[2], d.c[3])
         pl.Brightness = 1.6
         pl.Range = 9
         pl.Parent = part
@@ -430,7 +508,7 @@ for _, d in ipairs(PARTS) do
         part.CFrame = baseCF * loc
     elseif d.k == "M" then
         local okMesh, mp, emKeep = pcall(function()
-            local em = buildEditableMesh(d.v, d.t)
+            local em = buildEditableMesh(d.v, d.t, d.u)
             local res = AssetService:CreateMeshPartAsync(Content.fromObject(em))
             return res, em
         end)
@@ -441,7 +519,7 @@ for _, d in ipairs(PARTS) do
             part.DoubleSided = true
             part.Size = Vector3.new(d.s[1], d.s[2], d.s[3])
             part.CFrame = baseCF * CFrame.new(d.p[1], d.p[2], d.p[3])
-            table.insert(runtimeSpecs, { n = d.n, p = d.p, s = d.s, c = d.c, m = d.m, tr = d.tr, rf = d.rf, gl = d.gl, v = d.v, t = d.t })
+            table.insert(runtimeSpecs, { n = d.n, p = d.p, s = d.s, c = d.c, m = d.m, tr = d.tr, rf = d.rf, gl = d.gl, v = d.v, t = d.t, u = d.u })
         else
             -- Clean fallback if EditableMesh API is restricted in place
             primCount += 1
@@ -462,13 +540,29 @@ end
 
 _G._MF_EDITABLE_MESHES[mdl] = keptMeshes
 
--- Ensure EditableMesh-backed MeshParts also hydrate cleanly in Play mode (DataModel clone)
+-- Ensure EditableMesh-backed MeshParts also hydrate cleanly in Play mode (chunked <=150KB to avoid Roblox 200KB StringValue limit)
 if #runtimeSpecs > 0 then
     local HttpService = game:GetService("HttpService")
-    local geoVal = Instance.new("StringValue")
-    geoVal.Name = "MeshForgeGeoData"
-    geoVal.Value = HttpService:JSONEncode(runtimeSpecs)
-    geoVal.Parent = mdl
+    local rawJson = HttpService:JSONEncode(runtimeSpecs)
+    local CHUNK_LEN = 150000
+    if #rawJson <= CHUNK_LEN then
+        local geoVal = Instance.new("StringValue")
+        geoVal.Name = "MeshForgeGeoData"
+        geoVal.Value = rawJson
+        geoVal.Parent = mdl
+    else
+        local chunks = Instance.new("Folder")
+        chunks.Name = "MeshForgeGeoChunks"
+        chunks.Parent = mdl
+        local idx = 1
+        for pos = 1, #rawJson, CHUNK_LEN do
+            local sv = Instance.new("StringValue")
+            sv.Name = "Chunk_" .. tostring(idx)
+            sv.Value = string.sub(rawJson, pos, math.min(pos + CHUNK_LEN - 1, #rawJson))
+            sv.Parent = chunks
+            idx += 1
+        end
+    end
     local hyd = Instance.new("Script")
     hyd.Name = "MeshForgeMeshHydrator"
     hyd.RunContext = Enum.RunContext.Client
@@ -476,10 +570,26 @@ if #runtimeSpecs > 0 then
 local HS = game:GetService("HttpService")
 local mdl = script.Parent
 local root = mdl:WaitForChild("ModelRoot", 5)
-local gv = mdl:WaitForChild("MeshForgeGeoData", 5)
-if not root or not gv then return end
+if not root then return end
+local rawJson = nil
+local chunks = mdl:FindFirstChild("MeshForgeGeoChunks")
+if chunks then
+    local parts = {}
+    local idx = 1
+    while true do
+        local ch = chunks:FindFirstChild("Chunk_" .. tostring(idx))
+        if not ch or not ch:IsA("StringValue") then break end
+        parts[idx] = ch.Value
+        idx += 1
+    end
+    rawJson = table.concat(parts)
+else
+    local gv = mdl:WaitForChild("MeshForgeGeoData", 5)
+    if gv and gv:IsA("StringValue") then rawJson = gv.Value end
+end
+if not rawJson or #rawJson == 0 then return end
 local kept = {}
-local specs = HS:JSONDecode(gv.Value)
+local specs = HS:JSONDecode(rawJson)
 for _, d in ipairs(specs) do
     local old = mdl:FindFirstChild(d.n)
     local needsBuild = true
@@ -493,11 +603,23 @@ for _, d in ipairs(specs) do
     if needsBuild then
         local ok, mp, em = pcall(function()
             local m = AS:CreateEditableMesh()
-            local vids = {}
+            local vids, uvids = {}, {}
             for i = 1, #d.v, 3 do vids[#vids + 1] = m:AddVertex(Vector3.new(d.v[i], d.v[i + 1], d.v[i + 2])) end
+            if d.u and #d.u >= 2 then
+                for i = 1, #d.u, 2 do
+                    local okU, uid = pcall(function() return m:AddUV(Vector2.new(d.u[i], d.u[i + 1])) end)
+                    if okU and uid then uvids[#uvids + 1] = uid end
+                end
+            end
             for i = 1, #d.t, 3 do
-                local a, b, c = vids[d.t[i]], vids[d.t[i + 1]], vids[d.t[i + 2]]
-                if a and b and c and a ~= b and b ~= c and a ~= c then pcall(function() m:AddTriangle(a, b, c) end) end
+                local ia, ib, ic = d.t[i], d.t[i + 1], d.t[i + 2]
+                local a, b, c = vids[ia], vids[ib], vids[ic]
+                if a and b and c and a ~= b and b ~= c and a ~= c then
+                    local okF, fid = pcall(function() return m:AddTriangle(a, b, c) end)
+                    if okF and fid and uvids[ia] and uvids[ib] and uvids[ic] then
+                        pcall(function() m:SetFaceUVs(fid, { uvids[ia], uvids[ib], uvids[ic] }) end)
+                    end
+                end
             end
             return AS:CreateMeshPartAsync(Content.fromObject(m)), m
         end)
@@ -507,8 +629,9 @@ for _, d in ipairs(specs) do
             mp.DoubleSided = true
             mp.Size = Vector3.new(d.s[1], d.s[2], d.s[3])
             mp.CFrame = old and old.CFrame or (root.CFrame * CFrame.new(d.p[1], d.p[2], d.p[3]))
-            mp.Color = Color3.fromRGB(d.c[1], d.c[2], d.c[3])
-            mp.Material = Enum.Material[d.m] or Enum.Material.SmoothPlastic
+            mp.Color = old and old.Color or Color3.fromRGB(d.c[1], d.c[2], d.c[3])
+            mp.Material = old and old.Material or (Enum.Material[d.m] or Enum.Material.SmoothPlastic)
+            if old and old.MaterialVariant ~= "" then mp.MaterialVariant = old.MaterialVariant end
             mp.Transparency = d.tr
             mp.Reflectance = d.rf
             mp.Anchored = old and old.Anchored or root.Anchored

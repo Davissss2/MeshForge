@@ -4,9 +4,10 @@ use super::noise::*;
 #[derive(Clone, Copy)]
 pub(super) enum TexPattern {
     Checker, Brick, Bark, Fur, Foliage, Wood, Marble, Voronoi, Grid, Circuit, Rust,
-    Fabric, Stripes, Brushed, Carbon, Tiles, Plaster, Scales, Lava, Ice, Cobble,
+    Fabric, Stripes, Brushed, Carbon, Tiles, Plaster, Rock, Scales, Lava, Ice, Cobble,
     HexArmor, VoxCube, Nebula, Water, Gradient, Solid, Noise,
     RoofTiles, LatticeScreen, WovenMat, AshlarStone, BarkStriated, ForgedSteel, DiamondWrap,
+    Window, Corrugated,
 }
 
 impl TexPattern {
@@ -28,7 +29,8 @@ impl TexPattern {
             "brushed" | "metal" | "steel" | "iron" | "gold" | "brass" | "copper" | "chrome" => Self::Brushed,
             "carbon" => Self::Carbon,
             "tiles" => Self::Tiles,
-            "plaster" | "stone" | "rock" | "concrete" | "basalt" | "snow" => Self::Plaster,
+            "plaster" | "concrete" | "snow" => Self::Plaster,
+            "stone" | "rock" | "basalt" | "cliff" => Self::Rock,
             "scales" => Self::Scales,
             "lava" | "magma" => Self::Lava,
             "ice" | "crystal" => Self::Ice,
@@ -44,6 +46,8 @@ impl TexPattern {
             "bark_striated" | "bark_cherry" => Self::BarkStriated,
             "forged_steel" | "damascus_steel" | "damascus" | "hamon" => Self::ForgedSteel,
             "diamond_wrap" | "tsuka_ito" | "hilt_wrap" => Self::DiamondWrap,
+            "window" | "win_glass" | "facade_glass" => Self::Window,
+            "corrugated" | "sheet_metal" | "ribbed_metal" => Self::Corrugated,
             "gradient" => Self::Gradient,
             "solid" => Self::Solid,
             _ => Self::Noise,
@@ -61,25 +65,37 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             (tv, if tv > 0.5 { 0.65 } else { 0.35 }, if tv > 0.5 { 0.3 } else { 0.6 })
         }
         TexPattern::Brick => {
+            // AAA fired-clay masonry: chipped mortar borders, rich per-brick kiln tone, fine clay pitting & matte roughness
             let rows = scale * 2.0;
             let cols = scale;
-            let w_u = u + fbm(u, v, scale * 2.0, 2, seed + 9) * 0.008;
-            let w_v = v + fbm(u, v, scale * 2.0, 2, seed + 19) * 0.008;
+            let edge_chip = (fbm(u, v, scale * 6.0, 3, seed + 9) - 0.5) * 0.016
+                + (tile_noise(u, v, scale * 22.0, seed + 27) - 0.5) * 0.008;
+            let w_u = u + edge_chip;
+            let w_v = v + edge_chip * 0.85;
             let ry = w_v * rows;
             let row = ry.floor() as i32;
             let rx = w_u * cols + (row & 1) as f32 * 0.5;
             let fx = rx.fract();
             let fy = ry.fract();
-            let bx = smoothstep(0.035, 0.09, fx) * smoothstep(0.035, 0.09, 1.0 - fx);
-            let by = smoothstep(0.06, 0.14, fy) * smoothstep(0.06, 0.14, 1.0 - fy);
+            let bx = smoothstep(0.028, 0.075, fx) * smoothstep(0.028, 0.075, 1.0 - fx);
+            let by = smoothstep(0.050, 0.125, fy) * smoothstep(0.050, 0.125, 1.0 - fy);
             let mask = bx * by;
-            let fine = fbm(u, v, scale * 8.0, 4, seed + 3);
-            let micro = tile_noise(u, v, scale * 24.0, seed + 51);
-            let tone = hash2((rx.floor() as i32).rem_euclid(cols.max(1.0) as i32), row.rem_euclid(rows.max(1.0) as i32), seed);
-            let brick_t = clamp01(tone * 0.38 + fine * 0.28 + micro * 0.08);
-            let tv = lerp_f32(0.95 - fine * 0.15, brick_t, mask);
-            let h = lerp_f32(0.12 + fine * 0.14, 0.72 + fine * 0.2 + micro * 0.08, mask);
-            let rough = lerp_f32(0.94, 0.62 + fine * 0.25, mask);
+            let b_col = (rx.floor() as i32).rem_euclid(cols.max(1.0) as i32);
+            let b_row = row.rem_euclid(rows.max(1.0) as i32);
+            let tone = hash2(b_col, b_row, seed);
+            let kiln_grad = hash2(b_col + 13, b_row + 7, seed + 41);
+            let fine = fbm(u, v, scale * 10.0, 4, seed + 3);
+            let pit = smoothstep(0.62, 0.86, tile_noise(u, v, scale * 34.0, seed + 51));
+            let grit = tile_noise(u, v, scale * 48.0, seed + 83);
+            // Brick albedo stays mostly in [0.0..0.42] (c1=brick), mortar in [0.82..0.98] (c2=warm lime mortar)
+            let brick_t = clamp01(tone * 0.28 + kiln_grad * fx * 0.10 + fine * 0.14 + pit * 0.08);
+            let mortar_t = clamp01(0.86 + (grit - 0.5) * 0.14 + (fine - 0.5) * 0.08);
+            let tv = lerp_f32(mortar_t, brick_t, mask);
+            let brick_h = clamp01(0.68 + (tone - 0.5) * 0.12 + (fine - 0.5) * 0.22 - pit * 0.16 + (grit - 0.5) * 0.08);
+            let mortar_h = clamp01(0.10 + grit * 0.10 + fine * 0.08);
+            let h = lerp_f32(mortar_h, brick_h, mask);
+            let brick_rough = clamp01(0.76 + (1.0 - tone) * 0.08 + fine * 0.08 + pit * 0.08);
+            let rough = lerp_f32(0.96, brick_rough, mask);
             (tv, h, rough)
         }
         TexPattern::Bark => {
@@ -287,6 +303,28 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             let tv = clamp01(n1 * 0.42 + n2 * 0.36 + speck * 0.22);
             (tv, clamp01(0.25 + n1 * 0.32 + n2 * 0.28 + speck * 0.15), clamp01(0.76 + n2 * 0.2))
         }
+        TexPattern::Rock => {
+            // Layered fractured cliff/boulder rock: multi-scale macro boulders + varied fissures + strata + mineral micro-grit
+            let wu = (fbm(u, v, scale * 1.8, 4, seed + 7) - 0.5) * 0.11;
+            let wv = (fbm(u + 0.37, v + 0.19, scale * 1.8, 4, seed + 29) - 0.5) * 0.11;
+            let (_, edge_macro, cid_m) = tile_voronoi(u + wu, v + wv, (scale * 0.75).max(1.0), seed + 3);
+            let (_, edge1, cid1) = tile_voronoi(u + wu * 0.85, v + wv * 0.85, scale * 1.5, seed);
+            let (_, edge2, _) = tile_voronoi(u + wu * 0.45, v + wv * 0.45, scale * 3.4, seed + 53);
+            // Weight secondary cracks by macro boulder variation so spacing never reads as uniform spiderweb
+            let break_mask = smoothstep(0.28, 0.74, fbm(u + wu * 0.5, v - wv * 0.5, scale * 1.6, 3, seed + 89));
+            let macro_fissure = smoothstep(0.012, 0.16, edge_macro);
+            let crack1 = lerp_f32(1.0, smoothstep(0.014, 0.12, edge1), 0.35 + 0.65 * break_mask);
+            let crack2 = lerp_f32(1.0, smoothstep(0.012, 0.10, edge2), 0.25 + 0.55 * (1.0 - break_mask));
+            let strata = ridged_fbm_xy(u + wu * 0.6, v + wv * 0.4, scale * 2.0, scale * 5.0, 4, seed + 71);
+            let grit = fbm(u, v, scale * 14.0, 4, seed + 97);
+            let mineral = tile_noise(u, v, scale * 40.0, seed + 131);
+            let crevice = macro_fissure * (0.38 + 0.62 * crack1) * (0.68 + 0.32 * crack2);
+            let block_tone = cid_m * 0.65 + cid1 * 0.35;
+            let h = clamp01(crevice * (0.44 + strata * 0.34 + grit * 0.15 + mineral * 0.07));
+            let tv = clamp01((1.0 - crevice) * 0.88 + (1.0 - strata) * 0.20 + (block_tone - 0.5) * 0.24 + (grit - 0.5) * 0.14);
+            let rough = clamp01(0.75 + (1.0 - crevice) * 0.22 + (1.0 - strata) * 0.07 - mineral * 0.06);
+            (tv, h, rough)
+        }
         TexPattern::Scales => {
             let cols = scale * 2.0;
             let rows = scale * 2.0;
@@ -331,17 +369,87 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
             (t, h, r)
         }
         TexPattern::HexArmor => {
-            let sx = u * scale * 2.0;
-            let sy = v * scale * 2.0 * 1.1547;
-            let gx = sx - (sx + 0.5).floor();
-            let gy = sy - (sy + 0.5).floor();
-            let d = gx.abs().max(gx.abs() * 0.5 + gy.abs() * 0.866);
-            let seam = smoothstep(0.42, 0.48, d);
-            let bevel = smoothstep(0.35, 0.42, d) * (1.0 - seam);
-            let grain = tile_noise(u, v, scale * 18.0, seed + 41) * 0.12;
-            let t = clamp01(seam * 0.9 + bevel * 0.35 + grain);
-            let h = clamp01((1.0 - seam) * (0.85 - bevel * 0.28));
-            let r = clamp01(0.24 + seam * 0.6 + grain * 0.4);
+            // Mathematically exact seamless 6-sided hexagonal armor plating (nx:ny ≈ sqrt(3))
+            // Exact perpendicular-bisector edge distance -> flat beveled 6-sided plateaus, crisp uniform seams, zero corner pinches!
+            let nx_f = (scale * 2.0).max(4.0).round();
+            let ny_f = (nx_f / 1.7320508).round().max(2.0);
+            let aspect = nx_f / ny_f; // ≈ sqrt(3) so every cell is an isotropic regular 6-sided hexagon
+            let px = u * nx_f;
+            let py = v * ny_f;
+            let ix0 = px.floor() as i32;
+            let iy0 = py.floor() as i32;
+            let nx_i = nx_f as i32;
+            let ny_i = ny_f as i32;
+
+            // Find closest hex center (c1) among the 2 sub-lattices (i, j) and (i+0.5, j+0.5)
+            let mut best_d2 = f32::MAX;
+            let mut best_dx = 0.0f32;
+            let mut best_dy = 0.0f32;
+            let mut best_cid = (0i32, 0i32);
+            let mut centers: [(f32, f32, i32, i32); 18] = [(0.0, 0.0, 0, 0); 18];
+            let mut c_len = 0usize;
+            for oy in -1..=1 {
+                for ox in -1..=1 {
+                    let cx0 = (ix0 + ox) as f32;
+                    let cy0 = (iy0 + oy) as f32;
+                    for sub in 0..2 {
+                        let (cx, cy, id_x, id_y) = if sub == 0 {
+                            (cx0, cy0, (ix0 + ox).rem_euclid(nx_i), (iy0 + oy).rem_euclid(ny_i))
+                        } else {
+                            (
+                                cx0 + 0.5,
+                                cy0 + 0.5,
+                                (ix0 + ox).rem_euclid(nx_i) + 1024,
+                                (iy0 + oy).rem_euclid(ny_i) + 1024,
+                            )
+                        };
+                        let dx = cx - px;
+                        let dy = (cy - py) * aspect;
+                        let d2 = dx * dx + dy * dy;
+                        centers[c_len] = (dx, dy, id_x, id_y);
+                        c_len += 1;
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                            best_dx = dx;
+                            best_dy = dy;
+                            best_cid = (id_x, id_y);
+                        }
+                    }
+                }
+            }
+            // Exact perpendicular distance to nearest Voronoi hex edge (uniform across all 6 straight sides!)
+            let mut edge_dist = f32::MAX;
+            for &(dx, dy, id_x, id_y) in &centers[..c_len] {
+                if id_x == best_cid.0 && id_y == best_cid.1 {
+                    continue;
+                }
+                let vx = dx - best_dx;
+                let vy = dy - best_dy;
+                let vlen = (vx * vx + vy * vy).sqrt();
+                if vlen > 1e-4 {
+                    // Midpoint relative to p is 0.5*(best + c); distance from p to bisector along unit (c - best)
+                    let mx = 0.5 * (best_dx + dx);
+                    let my = 0.5 * (best_dy + dy);
+                    let dist = (mx * vx + my * vy) / vlen;
+                    if dist < edge_dist {
+                        edge_dist = dist;
+                    }
+                }
+            }
+            // For a regular hex with inradius = 0.5, edge_dist = 0 at seam, 0.5 at hex center
+            let seam = 1.0 - smoothstep(0.024, 0.052, edge_dist);
+            let bevel = smoothstep(0.024, 0.052, edge_dist) * (1.0 - smoothstep(0.052, 0.105, edge_dist));
+            let plateau = smoothstep(0.052, 0.105, edge_dist);
+            let plate_id = hash2(best_cid.0, best_cid.1, seed + 17);
+            let brushed = fbm_xy(u, v, scale * 20.0, scale * 3.0, 4, seed + 41);
+            let hammer = fbm(u, v, scale * 9.0, 3, seed + 67);
+            let micro = tile_noise(u, v, scale * 36.0, seed + 93);
+            // Low t = forged gunmetal plate (c1), high t = dark recessed seam (c2); bright machined bevel rim
+            let plate_t = clamp01(0.16 + plate_id * 0.22 + (brushed - 0.5) * 0.14 + (hammer - 0.5) * 0.08 - bevel * 0.16);
+            let t = clamp01(lerp_f32(plate_t, 0.96, seam));
+            // Crisp flat raised plateau (0.88), clean sloped chamfer bevel (0.45..0.88), deep uniform dark groove (0.08)
+            let h = clamp01(0.08 + (1.0 - seam) * (0.42 + plateau * 0.38 + (brushed - 0.5) * 0.04 + (micro - 0.5) * 0.02));
+            let r = clamp01(lerp_f32(0.24 + plate_id * 0.12 + brushed * 0.10 - bevel * 0.10, 0.88, seam));
             (t, h, r)
         }
         TexPattern::VoxCube => {
@@ -377,6 +485,56 @@ pub(super) fn eval_pattern(kind: TexPattern, u: f32, v: f32, scale: f32, seed: i
         TexPattern::DiamondWrap => super::patterns_stylized::eval_diamond_wrap(u, v, scale, seed),
         TexPattern::Gradient => (clamp01(v), 0.5, 0.5),
         TexPattern::Solid => (0.0, 0.5, 0.5),
+        TexPattern::Window => {
+            // Architectural glass facade: t=0 -> c1 (bright sky reflection), t=1 -> c2 (dark interior/frame)
+            let cols = scale.max(1.0);
+            let rows = (scale * 1.25).max(1.0);
+            let gx = u * cols;
+            let gy = v * rows;
+            let ix = gx.floor() as i32;
+            let iy = gy.floor() as i32;
+            let fx = gx.fract();
+            let fy = gy.fract();
+            let pane_h = ((ix.wrapping_mul(374761393) ^ iy.wrapping_mul(668265263) ^ seed.wrapping_mul(1442695041)) as u32)
+                .wrapping_mul(2654435761);
+            let pane_f = (pane_h & 0xFFFF) as f32 / 65535.0;
+            let frame_x = fx < 0.055 || fx > 0.945;
+            let frame_y = fy < 0.055 || fy > 0.945;
+            if frame_x || frame_y {
+                (0.96, 0.88, 0.42)
+            } else {
+                // Sky reflection bright near top (fy small), deep dark interior + venetian blinds below
+                let sky_grad = clamp01(1.0 - fy * 1.30);
+                let diag_streak = (1.0 - ((fx * 0.72 + fy * 0.68 - 0.48).abs() * 5.6)).clamp(0.0, 1.0) * 0.36;
+                let blind_wave = (((fy * 14.0) * std::f32::consts::TAU).sin() * 0.5 + 0.5) * 0.22;
+                let has_blinds = pane_f > 0.42 && fy > 0.34;
+                let dark_int = if has_blinds {
+                    0.66 + blind_wave
+                } else if pane_f > 0.64 {
+                    0.56 + (fx - 0.5).abs() * 0.28
+                } else {
+                    0.82 + tile_noise(u, v, scale * 6.0, seed + 17) * 0.10
+                };
+                let sky_t = clamp01(0.24 - diag_streak);
+                let tv = clamp01(lerp_f32(dark_int, sky_t, sky_grad));
+                let rough = if has_blinds { 0.16 } else { 0.05 + (1.0 - sky_grad) * 0.06 };
+                (tv, 0.46 + if has_blinds { blind_wave * 0.22 } else { 0.0 }, rough)
+            }
+        }
+        TexPattern::Corrugated => {
+            // Weathered galvanized sheet metal: t=0 -> c1 (bright ridge crest), t=1 -> c2 (shadowed flute trough)
+            let ribs = scale.max(1.0) * 2.0;
+            let wave = (u * ribs * std::f32::consts::TAU).sin();
+            let rib_h = clamp01(0.5 + (wave * 1.45).clamp(-1.0, 1.0) * 0.48);
+            let lap_v = (v * (scale * 0.50).max(1.0)).fract();
+            let seam = if lap_v < 0.04 { 0.32 } else { 0.0 };
+            let spangle = tile_noise(u, v, scale * 12.0, seed + 19) * 0.12;
+            let grime = fbm(u, v, scale * 1.4, 4, seed + 31);
+            let drip = fbm_xy(u, v, scale * 3.5, scale * 0.9, 3, seed + 73);
+            let tv = clamp01((1.0 - rib_h) * 0.78 + (1.0 - grime) * 0.14 + (1.0 - drip) * 0.08 + seam - spangle * 0.4);
+            let rough = clamp01(0.28 + (1.0 - rib_h) * 0.22 + (1.0 - grime) * 0.20 + seam * 0.35);
+            (tv, clamp01(rib_h - seam * 0.7), rough)
+        }
         TexPattern::Noise => {
             let w = fbm(u, v, scale, 3, seed + 7) * 0.1;
             let n1 = fbm(u + w, v - w, scale * 2.0, 6, seed);
@@ -392,6 +550,7 @@ pub(super) enum LayerMaskKind {
     Noise,
     Top,
     Curv,
+    Cavity,
     Edge,
     Grad,
 }
@@ -400,7 +559,8 @@ impl LayerMaskKind {
     pub(super) fn from_str(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
             "top" | "up" => Self::Top,
-            "curv" | "curvature" | "cavity" => Self::Curv,
+            "cavity" | "crevice" | "groove" => Self::Cavity,
+            "curv" | "curvature" | "peak" => Self::Curv,
             "edge" | "wear" | "rim" => Self::Edge,
             "grad" | "gradient" | "bottom" => Self::Grad,
             _ => Self::Noise,
@@ -433,10 +593,16 @@ pub(super) fn eval_layer_mask(
             clamp01((1.0 - v) + drip + fine)
         }
         LayerMaskKind::Curv => {
-            // Height-driven convexity/crevice proxy modulated by surface micro-detail
+            // Height-driven convexity/peak mask modulated by surface micro-detail
             let low_freq = fbm(u, v, scale * 1.6, 3, seed + 157);
             let rel = (base_h - 0.5) * 0.85 + (low_freq - 0.5) * 0.35 + 0.5;
             clamp01(rel)
+        }
+        LayerMaskKind::Cavity => {
+            // Recessed crevice/crack/groove mask (1.0 in deep low-height cracks, 0.0 on raised peaks)
+            let patch = fbm(u, v, scale * 1.8, 4, seed + 163);
+            let edge_break = tile_noise(u, v, scale * 12.0, seed + 223) * 0.12;
+            clamp01((1.0 - base_h) * 0.92 + (patch - 0.5) * 0.38 + edge_break)
         }
         LayerMaskKind::Edge => {
             // Edge-wear / chipping mask along panel ridges & tile borders
@@ -482,6 +648,8 @@ pub(super) fn default_pattern_palette(name: &str) -> ([u8; 3], [u8; 3]) {
         "bark_striated" | "bark_cherry" => ([86, 56, 48], [46, 28, 24]),
         "forged_steel" | "damascus_steel" | "damascus" | "hamon" => ([224, 234, 246], [96, 108, 124]),
         "diamond_wrap" | "tsuka_ito" | "hilt_wrap" => ([32, 34, 42], [228, 224, 212]),
+        "window" | "win_glass" | "facade_glass" => ([120, 168, 216], [42, 33, 24]),
+        "corrugated" | "sheet_metal" | "ribbed_metal" => ([192, 202, 212], [116, 128, 140]),
         _ => ([180, 180, 180], [90, 90, 90]),
     }
 }

@@ -41,20 +41,23 @@ pub fn sfx_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "sfx_exec",
-            "description": "Synthesize procedural SFX (.wav) + opt variations, autofix, audit, spectrogram & Roblox upload.",
+            "description": "Synth SFX (.wav) + layers/variations/normalize/audit/Roblox upload.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "dsl": { "type": "string" },
+                    "layers": { "type": "array" },
                     "out_path": { "type": "string" },
                     "vars": { "type": "object" },
                     "variations": { "type": "integer" },
                     "jitter": { "type": "number" },
                     "seed": { "type": "integer" },
                     "bits": { "type": "integer" },
+                    "normalize": { "type": "boolean" },
                     "autofix": { "type": "boolean" },
                     "spectrogram_path": { "type": "string" },
                     "sfx_upload": { "type": "boolean" },
+                    "upload": { "type": "boolean" },
                     "asset_key": { "type": "string" },
                     "out_assets": { "type": "string" },
                     "polaris_root": { "type": "string" },
@@ -63,12 +66,12 @@ pub fn sfx_tool_schemas() -> Vec<Value> {
                     "creator_id": { "type": "string" },
                     "is_group": { "type": "boolean" }
                 },
-                "required": ["dsl", "out_path"]
+                "required": ["out_path"]
             }
         }),
         json!({
             "name": "sfx_audit",
-            "description": "Numeric audio QA (peak/RMS/clip/DC/silence/spectrum) on .wav or SFX DSL.",
+            "description": "Audio QA (peak/RMS/clip/DC/silence) on .wav or SFX DSL.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -126,23 +129,62 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
         }
         "sfx_exec" => {
             let dsl = args.get("dsl").and_then(|v| v.as_str()).unwrap_or("");
+            let layers_arr = args.get("layers").and_then(|v| v.as_array());
             let out_path = args.get("out_path").and_then(|v| v.as_str()).unwrap_or("");
-            if dsl.trim().is_empty() || out_path.trim().is_empty() {
-                return Some(err("sfx_exec requires 'dsl' and 'out_path'".into()));
+            if (dsl.trim().is_empty() && layers_arr.is_none()) || out_path.trim().is_empty() {
+                return Some(err("sfx_exec requires ('dsl' or 'layers') and 'out_path'".into()));
             }
             let vars = extract_vars(args);
-            let parsed = match parse_sfx_dsl_with_base(dsl, None, &vars) {
-                Ok(p) => p,
-                Err(e) => return Some(err(format!("SFX parse error: {}", e))),
+            let mut parsed_warnings: Vec<String> = Vec::new();
+            let mut sp = if !dsl.trim().is_empty() {
+                match parse_sfx_dsl_with_base(dsl, None, &vars) {
+                    Ok(p) => {
+                        parsed_warnings.extend(p.warnings);
+                        p.spec
+                    }
+                    Err(e) => return Some(err(format!("SFX parse error: {}", e))),
+                }
+            } else {
+                crate::sfx::SfxSpec::default()
             };
-            let mut sp = parsed.spec;
+            if let Some(larr) = layers_arr {
+                for (li, item) in larr.iter().enumerate() {
+                    let ldsl = item.get("dsl").or_else(|| item.get("preset")).and_then(|v| v.as_str()).or_else(|| item.as_str()).unwrap_or("");
+                    if ldsl.trim().is_empty() { continue; }
+                    let lgain = item.get("gain").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    let lt0 = item.get("t0").or_else(|| item.get("delay")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let sub = match parse_sfx_dsl_with_base(ldsl, None, &vars) {
+                        Ok(p) => p,
+                        Err(e) => return Some(err(format!("SFX layer[{}] parse error: {}", li, e))),
+                    };
+                    parsed_warnings.extend(sub.warnings);
+                    if lt0 + sub.spec.duration_s > sp.duration_s {
+                        sp.duration_s = lt0 + sub.spec.duration_s;
+                    }
+                    for mut l in sub.spec.layers {
+                        l.t0 += lt0.max(0.0);
+                        l.gain = (l.gain * lgain).clamp(0.0, 4.0);
+                        sp.layers.push(l);
+                    }
+                    if sp.master_fx.is_empty() {
+                        sp.master_fx.extend(sub.spec.master_fx);
+                    }
+                }
+                if sp.name == "sfx" || sp.name.is_empty() {
+                    sp.name = args.get("name").and_then(|v| v.as_str()).unwrap_or("layered_sfx").to_string();
+                }
+            }
+            if sp.layers.is_empty() {
+                return Some(err("SFX has no layers after parsing dsl/layers".into()));
+            }
             if let Some(s) = args.get("seed").and_then(|v| v.as_u64()) {
                 sp.seed = s;
             }
             let variations = args.get("variations").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 32) as usize;
             let jitter = args.get("jitter").and_then(|v| v.as_f64()).unwrap_or(0.08) as f32;
-            let sfx_upload = args.get("sfx_upload").and_then(|v| v.as_bool()).unwrap_or(false);
-            let do_autofix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(sfx_upload);
+            let sfx_upload = args.get("sfx_upload").or_else(|| args.get("upload")).and_then(|v| v.as_bool()).unwrap_or(false);
+            let normalize = args.get("normalize").and_then(|v| v.as_bool()).unwrap_or(sfx_upload || layers_arr.is_some());
+            let do_autofix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(normalize);
             let bits = if args.get("bits").and_then(|v| v.as_u64()) == Some(24) {
                 WavBitDepth::Pcm24
             } else {
@@ -240,7 +282,7 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
                     assets_luau = Some(luau_p);
                 }
             }
-            let mut all_warnings = parsed.warnings;
+            let mut all_warnings = parsed_warnings;
             all_warnings.extend(upload_warnings);
             Some(ok(serde_json::to_string_pretty(&json!({
                 "ok": all_ok,

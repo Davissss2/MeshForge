@@ -88,14 +88,17 @@ pub(super) fn eval_ashlar_stone(u: f32, v: f32, scale: f32, seed: i32) -> (f32, 
     let col = rx.floor() as i32;
     let fx = rx.fract();
     let fy = ry.fract();
-    let bx = smoothstep(0.03, 0.10, fx) * smoothstep(0.03, 0.10, 1.0 - fx);
-    let by = smoothstep(0.04, 0.12, fy) * smoothstep(0.04, 0.12, 1.0 - fy);
+    let bx = smoothstep(0.025, 0.09, fx) * smoothstep(0.025, 0.09, 1.0 - fx);
+    let by = smoothstep(0.035, 0.11, fy) * smoothstep(0.035, 0.11, 1.0 - fy);
     let mask = bx * by;
     let block_tone = hash2(col.rem_euclid(cols as i32), row.rem_euclid(rows as i32), seed + 41);
-    let grain = fbm(u, v, scale * 7.0, 4, seed + 71);
-    let tv = lerp_f32(0.92, clamp01(block_tone * 0.42 + grain * 0.44), mask);
-    let h = lerp_f32(0.10, clamp01(0.62 + grain * 0.28 + block_tone * 0.10), mask);
-    let rough = lerp_f32(0.96, clamp01(0.72 + grain * 0.22), mask);
+    let grain = fbm(u, v, scale * 8.0, 4, seed + 71);
+    let chisel = ridged_fbm_xy(u, v, scale * 14.0, scale * 14.0, 3, seed + 109);
+    // Dark recessed mortar crevices (low t -> c1 dark) vs varied chiseled stone blocks (high t -> c2 light)
+    let block_t = clamp01(0.32 + block_tone * 0.36 + grain * 0.24 + chisel * 0.10);
+    let tv = lerp_f32(0.05 + grain * 0.08, block_t, mask);
+    let h = lerp_f32(0.04 + grain * 0.06, clamp01(0.56 + grain * 0.22 + chisel * 0.14 + block_tone * 0.08), mask);
+    let rough = lerp_f32(0.97, clamp01(0.68 + grain * 0.22 - chisel * 0.08), mask);
     (tv, h, rough)
 }
 
