@@ -4,6 +4,7 @@ mod cmds_ai;
 mod cmds_ai_anim;
 mod cmds_anim;
 mod cmds_anim_ops;
+mod cmds_arch_craft;
 mod cmds_audit_pro;
 mod cmds_building;
 mod cmds_check;
@@ -545,7 +546,7 @@ impl SceneEngine {
             | "ring" | "pipe" | "arc_tube" | "arctube" | "thread" | "screw" | "lathe" | "extrude" | "extrude2d" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
             | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
-            | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve"
+            | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve" | "chain_links" | "chain_spline"
             | "blade" | "katana_blade" | "sword_blade" | "wing_kit" | "wings" | "garment" | "haori" | "kimono" | "sleeve" | "hakama" | "hand_l" | "hand_r" | "hand"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
@@ -798,7 +799,7 @@ impl SceneEngine {
             | "ring" | "pipe" | "arc_tube" | "arctube" | "thread" | "screw" | "lathe" | "extrude" | "extrude2d" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
             | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
-            | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve"
+            | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve" | "chain_links" | "chain_spline"
             | "blade" | "katana_blade" | "sword_blade" | "wing_kit" | "wings" | "garment" | "haori" | "kimono" | "sleeve" | "hakama" | "hand_l" | "hand_r" | "hand"
             | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
@@ -1074,6 +1075,9 @@ impl SceneEngine {
             "tree" | "branch_tree" => self.cmd_tree(&tokens[1..]),
             "foliage_cluster" | "leaf_cards" => self.cmd_foliage_cluster(&tokens[1..]),
             "roof" => self.cmd_roof(&tokens[1..]),
+            "balustrade" | "railing" => self.cmd_balustrade(&tokens[1..]),
+            "bracket_set" | "corbel" | "dougong" => self.cmd_bracket_set(&tokens[1..]),
+            "lattice_panel" | "shoji_panel" | "door_panel" => self.cmd_lattice_panel(&tokens[1..]),
             "building" | "house" => self.cmd_building(&tokens[1..]),
             "stairs_kit" => self.cmd_stairs_kit(&tokens[1..]),
             "wall_kit" => self.cmd_wall_kit(&tokens[1..]),
@@ -1090,6 +1094,9 @@ impl SceneEngine {
             "armor_shell" | "cloth_shell" => self.cmd_armor_shell(&tokens[1..]),
             "bake" | "bake_maps" => self.cmd_bake(&tokens[1..]),
             "uv" => self.cmd_uv(&tokens[1..]),
+            "normals" | "recalc_normals" | "recalc_outside" | "flip_normals" => {
+                self.cmd_normals(&cmd, &tokens[1..])
+            }
             "decal" => self.cmd_decal(&tokens[1..]),
             "budget" | "budget_check" => self.cmd_budget(&tokens[1..]),
             "import" => self.cmd_import(&tokens[1..]),

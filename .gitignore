@@ -22,3 +22,15 @@ Thumbs.db
 *.key
 *.pfx
 *.p12
+
+# Local test renders, binary exports & scratch QA projects (keep repo lean)
+projects/*/renders/
+projects/*/*.glb
+projects/*/*.fbx
+projects/*/*.png
+projects/*/*.gif
+projects/*/*.wav
+projects/crimson_shrine/
+projects/chibi_frog/
+projects/hollow_r6/
+projects/bankai_vfx/

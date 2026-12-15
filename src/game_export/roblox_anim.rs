@@ -311,6 +311,7 @@ pub fn build_keyframe_sequence_item_scaled(rig: &RigDef, clip: &AnimClip, fps: f
 
     let kf_ind = format!("{}  ", base_indent);
     let pose_ind = format!("{}    ", base_indent);
+    let baked_dense = times.len() >= 6;
     for (ti, &t) in times.iter().enumerate() {
         let deltas = &all_deltas[ti];
         out.push_str(&format!(
@@ -322,7 +323,10 @@ pub fn build_keyframe_sequence_item_scaled(rig: &RigDef, clip: &AnimClip, fps: f
             ind = kf_ind,
             t = t,
         ));
-        let (_, _, es_tok, ed_tok) = frame_roblox_easing(clip, t, None);
+        let (_, _, raw_es, raw_ed) = frame_roblox_easing(clip, t, None);
+        // Densely baked 24-60fps keyframes already encode exact easing curves -> emit Linear (0) to eliminate
+        // Roblox Cubic start-stop stutter while preserving Constant (1) on hitstop/step impact frames!
+        let (es_tok, ed_tok) = if baked_dense && raw_es != 1 { (0u8, 2u8) } else { (raw_es, raw_ed) };
         for &ri in &roots {
             emit_pose_tree(&mut out, rig, is_r6, &children, deltas, ri, (es_tok, ed_tok), &pose_ind, u_scale);
         }
@@ -463,9 +467,15 @@ pub fn build_roblox_anim_luau_ex(
         dur,
     ));
 
+    let baked_dense = times.len() >= 6;
     for (ti, &t) in times.iter().enumerate() {
         let deltas = &all_deltas[ti];
-        let (es_name, ed_name, _, _) = frame_roblox_easing(clip, t, opts.default_ease.as_deref());
+        let (raw_es_name, raw_ed_name, raw_es_tok, _) = frame_roblox_easing(clip, t, opts.default_ease.as_deref());
+        let (es_name, ed_name) = if baked_dense && opts.default_ease.is_none() && raw_es_tok != 1 {
+            ("Linear", "InOut")
+        } else {
+            (raw_es_name, raw_ed_name)
+        };
         out.push_str(&format!("  {{{:.4}, {{", t));
         let mut first = true;
         for (bi, b) in rig.bones.iter().enumerate() {

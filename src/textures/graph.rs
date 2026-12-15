@@ -7,6 +7,10 @@ use crate::mesh::Mesh;
 use super::geo_mask::{bake_mesh_geo_masks, GeoMaskBuffers};
 use super::nebula::{eval_star_layer, eval_water_pattern};
 use super::noise::{fbm, fbm_xy, hash2, hex_to_rgb, ridged_fbm_xy, smoothstep, tile_voronoi};
+use super::paint3d::{
+    eval_ell3d, eval_grad3d, eval_stroke3d, parse_pts_colon, parse_vec3_slash, FillSide,
+    Paint3dSpec, StrokeProj,
+};
 use super::patterns::{eval_pattern, TexPattern};
 use super::pbr_ops::height_to_normal_multiscale;
 use super::{SyncMutPtr, TextureMaps, TextureRecipe};
@@ -31,12 +35,20 @@ enum GraphGen {
     Radial,
     Ring,
     GlyphRing,
+    Rosette,
     Splatter,
     Scratches,
+    Grad3d,
+    Ell3d,
+    Stroke3d,
     Pattern(TexPattern),
 }
 
 impl GraphGen {
+    fn is_3d(self) -> bool {
+        matches!(self, Self::Grad3d | Self::Ell3d | Self::Stroke3d)
+    }
+
     fn parse(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
             "solid" | "flat" => Self::Solid,
@@ -57,8 +69,12 @@ impl GraphGen {
             "radial" | "vignette" => Self::Radial,
             "ring" | "rings" | "circle" => Self::Ring,
             "glyph_ring" | "runes" | "rune_ring" | "reticle" => Self::GlyphRing,
+            "rosette" | "crest" | "emblem" | "floral" | "medallion" => Self::Rosette,
             "splatter" | "tile_sampler" | "chips" | "specks" | "stains" => Self::Splatter,
             "scratches" | "scratch" | "wear_lines" => Self::Scratches,
+            "grad3d" | "ramp3d" => Self::Grad3d,
+            "ell3d" | "spot3d" | "patch3d" | "paint3d" => Self::Ell3d,
+            "stroke3d" | "curve3d" | "line3d" => Self::Stroke3d,
             other => Self::Pattern(TexPattern::from_str(other)),
         }
     }
@@ -159,7 +175,7 @@ pub(super) fn recipe_needs_mesh_geo(recipe: &TextureRecipe) -> bool {
         return false;
     }
     let (layers, _, _) = parse_graph_layers(&recipe.data, recipe.seed);
-    layers.iter().any(|l| l.mask.is_mesh_geo())
+    layers.iter().any(|l| l.mask.is_mesh_geo() || l.gen.is_3d())
 }
 
 #[derive(Clone, Copy)]
@@ -171,6 +187,9 @@ struct GraphLayer {
     grad_len: u8,
     sx: f32,
     sy: f32,
+    cx: f32,
+    cy: f32,
+    rad: f32,
     warp: f32,
     slope: f32,
     bevel: f32,
@@ -179,6 +198,7 @@ struct GraphLayer {
     gamma: f32,
     invert: bool,
     polar: bool,
+    rot90: bool,
     weight: f32,
     seed: i32,
     rough: Option<f32>,
@@ -190,6 +210,7 @@ struct GraphLayer {
     mask_scale: f32,
     mask_lo: f32,
     mask_hi: f32,
+    p3: Paint3dSpec,
 }
 
 fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32) {
@@ -210,6 +231,9 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
         let mut scale = 4.0f32;
         let mut sx_opt: Option<f32> = None;
         let mut sy_opt: Option<f32> = None;
+        let mut cx = 0.5f32;
+        let mut cy = 0.5f32;
+        let mut rad = 0.24f32;
         let mut warp = 0.0f32;
         let mut slope = 0.0f32;
         let mut bevel = 0.0f32;
@@ -218,6 +242,7 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
         let mut gamma = 1.0f32;
         let mut invert = false;
         let mut polar = false;
+        let mut rot90 = false;
         let mut weight = 1.0f32;
         let mut seed = base_seed.wrapping_add((idx as i32) * 53);
         let mut rough: Option<f32> = None;
@@ -229,6 +254,7 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
         let mut mask_scale = 3.0f32;
         let mut mask_lo = 0.35f32;
         let mut mask_hi = 0.72f32;
+        let mut p3 = Paint3dSpec::default();
 
         for (ti, tok) in seg.split(',').enumerate() {
             let t = tok.trim();
@@ -259,8 +285,93 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
                         }
                     }
                     "s" | "scale" => scale = vl.parse::<f32>().unwrap_or(4.0).clamp(0.5, 64.0),
-                    "sx" => sx_opt = vl.parse::<f32>().ok().map(|x| x.clamp(0.5, 64.0)),
-                    "sy" => sy_opt = vl.parse::<f32>().ok().map(|x| x.clamp(0.5, 64.0)),
+                    "sx" => sx_opt = vl.parse::<f32>().ok().map(|x| x.clamp(0.25, 64.0)),
+                    "sy" => sy_opt = vl.parse::<f32>().ok().map(|x| x.clamp(0.25, 64.0)),
+                    "cx" | "u0" => cx = vl.parse::<f32>().unwrap_or(0.5).clamp(0.0, 1.0),
+                    "cy" | "v0" => cy = vl.parse::<f32>().unwrap_or(0.5).clamp(0.0, 1.0),
+                    "rad" | "radius" => {
+                        if vl.contains('/') {
+                            p3.rad = parse_vec3_slash(vl, p3.rad);
+                        } else {
+                            let rv = vl.parse::<f32>().unwrap_or(0.24);
+                            rad = rv.clamp(0.02, 0.5);
+                            p3.rad = [rv.max(0.002), rv.max(0.002), rv.max(0.002)];
+                        }
+                    }
+                    "r3" | "rad3" => p3.rad = parse_vec3_slash(vl, p3.rad),
+                    "p" | "pos" | "p3" => p3.pos = parse_vec3_slash(vl, p3.pos),
+                    "rot3" | "ang3" => p3.rot_deg = parse_vec3_slash(vl, [0.0, 0.0, 0.0]),
+                    "axis" => {
+                        p3.axis = match vl.to_lowercase().as_str() {
+                            "x" => 0,
+                            "z" => 2,
+                            _ => 1,
+                        };
+                    }
+                    "lo3" | "y0" => p3.lo3 = vl.parse::<f32>().unwrap_or(0.0),
+                    "hi3" | "y1" => p3.hi3 = vl.parse::<f32>().unwrap_or(1.0),
+                    "soft" | "feather" => p3.soft = vl.parse::<f32>().unwrap_or(0.15).clamp(0.01, 1.0),
+                    "sym" => p3.sym_x = vl.eq_ignore_ascii_case("x") || vl == "1" || vl.eq_ignore_ascii_case("true"),
+                    "front" => {
+                        p3.use_nrm = true;
+                        p3.nrm_dir = [0.0, 0.0, 1.0];
+                        p3.nrm_min = if vl == "1" || vl.eq_ignore_ascii_case("true") {
+                            0.05
+                        } else {
+                            vl.parse::<f32>().unwrap_or(0.05).clamp(-1.0, 1.0)
+                        };
+                    }
+                    "back" => {
+                        p3.use_nrm = true;
+                        p3.nrm_dir = [0.0, 0.0, -1.0];
+                        p3.nrm_min = if vl == "1" || vl.eq_ignore_ascii_case("true") {
+                            0.05
+                        } else {
+                            vl.parse::<f32>().unwrap_or(0.05).clamp(-1.0, 1.0)
+                        };
+                    }
+                    "up" => {
+                        p3.use_nrm = true;
+                        p3.nrm_dir = [0.0, 1.0, 0.0];
+                        p3.nrm_min = if vl == "1" || vl.eq_ignore_ascii_case("true") {
+                            0.05
+                        } else {
+                            vl.parse::<f32>().unwrap_or(0.05).clamp(-1.0, 1.0)
+                        };
+                    }
+                    "down" => {
+                        p3.use_nrm = true;
+                        p3.nrm_dir = [0.0, -1.0, 0.0];
+                        p3.nrm_min = if vl == "1" || vl.eq_ignore_ascii_case("true") {
+                            0.05
+                        } else {
+                            vl.parse::<f32>().unwrap_or(0.05).clamp(-1.0, 1.0)
+                        };
+                    }
+                    "ymin" => p3.ymin = vl.parse::<f32>().unwrap_or(-1e9),
+                    "ymax" => p3.ymax = vl.parse::<f32>().unwrap_or(1e9),
+                    "zmin" => p3.zmin = vl.parse::<f32>().unwrap_or(-1e9),
+                    "zmax" => p3.zmax = vl.parse::<f32>().unwrap_or(1e9),
+                    "sw" | "lw" | "thick" => p3.stroke_w = vl.parse::<f32>().unwrap_or(0.03).clamp(0.002, 2.0),
+                    "pts" => p3.pts_len = parse_pts_colon(vl, &mut p3.pts),
+                    "fill" => {
+                        p3.fill = match vl.to_lowercase().as_str() {
+                            "below" | "down" | "bottom" => FillSide::Below,
+                            "above" | "up" | "top" => FillSide::Above,
+                            "band" | "ribbon" | "stripe" => FillSide::Band,
+                            _ => FillSide::Stroke,
+                        };
+                    }
+                    "proj" => {
+                        p3.proj = match vl.to_lowercase().as_str() {
+                            "z" | "xy" | "front" => StrokeProj::ProjZ,
+                            "x" | "yz" | "side" => StrokeProj::ProjX,
+                            _ => StrokeProj::Full3d,
+                        };
+                    }
+                    "wrap" => {
+                        p3.wrap_cyl = matches!(vl.to_lowercase().as_str(), "cyl" | "cylinder" | "360" | "1" | "true");
+                    }
                     "warp" => warp = vl.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.5),
                     "slope" | "sblur" => slope = vl.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.5),
                     "bevel" => bevel = vl.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
@@ -269,6 +380,8 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
                     "pow" | "gamma" => gamma = vl.parse::<f32>().unwrap_or(1.0).clamp(0.1, 8.0),
                     "inv" | "invert" => invert = vl != "0" && !vl.eq_ignore_ascii_case("false"),
                     "polar" => polar = vl != "0" && !vl.eq_ignore_ascii_case("false"),
+                    "rot90" | "swap_uv" | "vert" => rot90 = vl != "0" && !vl.eq_ignore_ascii_case("false"),
+                    "rot" => rot90 = vl == "90" || vl == "270" || vl == "1",
                     "w" | "weight" | "amt" | "alpha" => weight = vl.parse::<f32>().unwrap_or(1.0).clamp(0.0, 3.0),
                     "seed" => seed = vl.parse::<i32>().unwrap_or(seed),
                     "r" | "rough" => rough = vl.parse::<f32>().ok().map(clamp01),
@@ -301,11 +414,14 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
         let is_glow_add = matches!(blend, GraphBlend::Add | GraphBlend::Screen | GraphBlend::Max)
             || matches!(channel, GraphChannel::Emissive)
             || matches!(gen, GraphGen::Stars);
+        let is_flat_paint = matches!(gen, GraphGen::Ell3d | GraphGen::Stroke3d);
         let (c1, c2) = match (c1_opt, c2_opt) {
             (Some(a), Some(b)) => (a, b),
             (Some(a), None) => {
                 if is_glow_add {
                     ([0.0, 0.0, 0.0], a)
+                } else if is_flat_paint {
+                    (a, a)
                 } else {
                     ([a[0] * 0.45, a[1] * 0.45, a[2] * 0.45], a)
                 }
@@ -314,7 +430,9 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
             (None, None) => ([32.0, 32.0, 38.0], [220.0, 224.0, 235.0]),
         };
 
-        let def_hw = if matches!(channel, GraphChannel::Emissive | GraphChannel::Rough | GraphChannel::Metal) {
+        let def_hw = if matches!(channel, GraphChannel::Emissive | GraphChannel::Rough | GraphChannel::Metal)
+            || gen.is_3d()
+        {
             0.0
         } else {
             0.55
@@ -329,6 +447,9 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
             grad_len,
             sx: sx_opt.unwrap_or(scale),
             sy: sy_opt.unwrap_or(scale),
+            cx,
+            cy,
+            rad,
             warp,
             slope,
             bevel,
@@ -337,6 +458,7 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
             gamma,
             invert,
             polar,
+            rot90,
             weight,
             seed,
             rough,
@@ -348,6 +470,7 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
             mask_scale,
             mask_lo,
             mask_hi: mask_hi.max(mask_lo + 0.005),
+            p3,
         });
     }
 
@@ -355,7 +478,8 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
 }
 
 #[inline]
-fn eval_graph_gen(layer: &GraphLayer, u: f32, v: f32) -> (f32, f32, f32) {
+fn eval_graph_gen(layer: &GraphLayer, u_in: f32, v_in: f32, geo: Option<&GeoMaskBuffers>, px_idx: usize) -> (f32, f32, f32) {
+    let (u, v) = if layer.rot90 { (v_in, u_in) } else { (u_in, v_in) };
     let (pu, pv) = if layer.polar {
         let dx = u - 0.5;
         let dy = v - 0.5;
@@ -506,6 +630,33 @@ fn eval_graph_gen(layer: &GraphLayer, u: f32, v: f32) -> (f32, f32, f32) {
             let t = clamp01(ring_o.max(ring_i).max(ring_mid * 0.75).max(glyph * 0.95));
             (t, t, 0.3)
         }
+        GraphGen::Rosette => {
+            // Crisp 2-color circular heraldic medallion: solid `c1` dark badge with razor-sharp `c2` floral crest linework
+            let du_wrap = (wu - layer.cx + 0.5).rem_euclid(1.0) - 0.5;
+            let dv = wv - layer.cy;
+            let aspect_x = if (layer.sx - layer.sy).abs() > 1e-3 { layer.sx / layer.sy.max(0.25) } else { 1.0 };
+            let dx = du_wrap * aspect_x;
+            let dy = dv;
+            let r = (dx * dx + dy * dy).sqrt() / layer.rad.max(0.02);
+            let petals = layer.sy.round().clamp(4.0, 16.0);
+            let ang = dy.atan2(dx);
+            let mut motif = 0.0f32;
+            if r < 1.02 {
+                // Fine inner hairline circle + chrysanthemum/floral petal outlines + radiating spokes + center bud
+                let inner_ring = (1.0 - smoothstep(0.86, 0.90, r)) * smoothstep(0.80, 0.84, r);
+                let p_wave = 0.5 + 0.5 * (ang * petals).cos();
+                let outer_r = 0.48 + 0.28 * p_wave.powf(0.65);
+                let petal_outline = (1.0 - smoothstep(0.035, 0.065, (r - outer_r).abs())) * smoothstep(0.22, 0.28, r);
+                let inner_r = 0.24 + 0.12 * (0.5 + 0.5 * (ang * petals + std::f32::consts::PI).cos()).powf(0.75);
+                let inner_outline = (1.0 - smoothstep(0.028, 0.055, (r - inner_r).abs())) * smoothstep(0.14, 0.18, r);
+                let spoke = (1.0 - smoothstep(0.04, 0.11, (ang * petals * 0.5).sin().abs()))
+                    * smoothstep(0.18, 0.22, r)
+                    * (1.0 - smoothstep(outer_r - 0.02, outer_r + 0.02, r));
+                let center_ring = (1.0 - smoothstep(0.13, 0.16, r)) * smoothstep(0.07, 0.10, r);
+                motif = inner_ring.max(petal_outline).max(inner_outline * 0.92).max(spoke * 0.85).max(center_ring);
+            }
+            (clamp01(motif), clamp01(0.50 + motif * 0.06), 0.72)
+        }
         GraphGen::Splatter => {
             // Procedural TileSampler / Splatter: jittered elliptical chips/stones/rivets with random rotation, scale & tone
             let gx = layer.sx.max(1.0).round();
@@ -583,6 +734,24 @@ fn eval_graph_gen(layer: &GraphLayer, u: f32, v: f32) -> (f32, f32, f32) {
                 }
             }
             (clamp01(best), clamp01(0.55 - best * 0.42), clamp01(0.55 - best * 0.32))
+        }
+        GraphGen::Grad3d => {
+            let p = geo.and_then(|g| g.pos.get(px_idx).copied()).unwrap_or([u_in, v_in, 0.0]);
+            let n = geo.and_then(|g| g.nrm.get(px_idx).copied()).unwrap_or([0.0, 1.0, 0.0]);
+            let t = eval_grad3d(&layer.p3, p, n);
+            (t, 0.5, 0.65)
+        }
+        GraphGen::Ell3d => {
+            let p = geo.and_then(|g| g.pos.get(px_idx).copied()).unwrap_or([u_in, v_in, 0.0]);
+            let n = geo.and_then(|g| g.nrm.get(px_idx).copied()).unwrap_or([0.0, 1.0, 0.0]);
+            let t = eval_ell3d(&layer.p3, p, n);
+            (t, 0.5, 0.65)
+        }
+        GraphGen::Stroke3d => {
+            let p = geo.and_then(|g| g.pos.get(px_idx).copied()).unwrap_or([u_in, v_in, 0.0]);
+            let n = geo.and_then(|g| g.nrm.get(px_idx).copied()).unwrap_or([0.0, 1.0, 0.0]);
+            let t = eval_stroke3d(&layer.p3, p, n);
+            (t, 0.5, 0.65)
         }
         GraphGen::Pattern(p) => eval_pattern(p, wu, wv, layer.sx, layer.seed),
     };
@@ -713,7 +882,8 @@ pub(super) fn generate_graph_maps_for_mesh(recipe: &TextureRecipe, mesh: &Mesh, 
     let size = (if recipe.res != 1024 { recipe.res } else { parsed_res }).clamp(32, 2048) as usize;
     let need_ao = layers.iter().any(|l| matches!(l.mask, GraphMask::MeshAo));
     let need_thin = layers.iter().any(|l| matches!(l.mask, GraphMask::Thickness));
-    let geo = bake_mesh_geo_masks(mesh, wm, size, need_ao, need_thin);
+    let need_pos = layers.iter().any(|l| l.gen.is_3d());
+    let geo = bake_mesh_geo_masks(mesh, wm, size, need_ao, need_thin, need_pos);
     generate_graph_maps_inner(recipe, Some(&geo))
 }
 
@@ -760,9 +930,10 @@ fn generate_graph_maps_inner(recipe: &TextureRecipe, geo: Option<&GeoMaskBuffers
                     if eff_w <= 1e-4 {
                         continue;
                     }
-                    let (t, lh, lr) = eval_graph_gen(layer, u, v);
+                    let (t, lh, lr) = eval_graph_gen(layer, u, v, geo, row + x);
                     let col = sample_layer_color(layer, t);
                     let target_r = layer.rough.unwrap_or(lr);
+                    let is_rosette = matches!(layer.gen, GraphGen::Rosette);
                     let is_sparse_overlay = li > 0
                         && matches!(layer.mask, GraphMask::None)
                         && matches!(
@@ -775,8 +946,20 @@ fn generate_graph_maps_inner(recipe: &TextureRecipe, geo: Option<&GeoMaskBuffers
                                 | GraphGen::GlyphRing
                                 | GraphGen::VoronoiEdge
                                 | GraphGen::Ridged
+                                | GraphGen::Ell3d
+                                | GraphGen::Stroke3d
                         );
-                    let layer_w = if is_sparse_overlay { eff_w * t } else { eff_w };
+                    let layer_w = if is_rosette && li > 0 && matches!(layer.mask, GraphMask::None) {
+                        let (ru, rv) = if layer.rot90 { (v, u) } else { (u, v) };
+                        let du_w = (ru - layer.cx + 0.5).rem_euclid(1.0) - 0.5;
+                        let ax = if (layer.sx - layer.sy).abs() > 1e-3 { layer.sx / layer.sy.max(0.25) } else { 1.0 };
+                        let rr = ((du_w * ax).powi(2) + (rv - layer.cy).powi(2)).sqrt() / layer.rad.max(0.02);
+                        eff_w * (1.0 - smoothstep(0.96, 1.02, rr))
+                    } else if is_sparse_overlay {
+                        eff_w * t
+                    } else {
+                        eff_w
+                    };
                     if layer_w <= 1e-4 {
                         continue;
                     }

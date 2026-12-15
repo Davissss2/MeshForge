@@ -1,0 +1,13 @@
+{
+  "name": "meshforge",
+  "displayName": "MeshForge Studio",
+  "version": "0.6.0",
+  "description": "Live AI-Native 3D/Rig/Anim/VFX/UI/SFX Studio panel for Antigravity (interactive WebGL2 viewport, CPU PBR & AOV preview, Shift+N normals, numeric QA, real-time AI activity stream, and Roblox/GLB/FBX export).",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open MeshForge Studio to watch my 3D scene build in real time",
+    "Load projects/crimson_shrine/scene.mforge in MeshForge Studio and inspect winding & framing",
+    "Run Shift+N recalculate outside normals and export my scene for Roblox"
+  ],
+  "repository": "https://github.com/Davissss2/MeshForge"
+}

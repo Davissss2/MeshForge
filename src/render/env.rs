@@ -405,18 +405,25 @@ impl RenderEnv {
     pub(super) fn from_scene(env: &str, def: &crate::scene::EnvDef) -> Self {
         let mut s = Self::from_name(env);
         let hex_lin = |h: &str| srgb_to_lin(crate::textures::hex_to_rgb_f32(h));
+        let is_pure_white = |c: [f32; 3]| c[0] >= 0.99 && c[1] >= 0.99 && c[2] >= 0.99;
         if let Some(ref h) = def.zenith {
             s.high = hex_lin(h);
-            s.is_white = false;
+            if !(s.is_white && is_pure_white(s.high)) {
+                s.is_white = false;
+            }
         }
         if let Some(ref h) = def.horizon {
             s.mid = hex_lin(h);
-            s.is_white = false;
+            if !(s.is_white && is_pure_white(s.mid)) {
+                s.is_white = false;
+            }
         }
         if let Some(ref h) = def.ground {
             s.low = hex_lin(h);
             s.floor_base = s.low;
-            s.is_white = false;
+            if !(s.is_white && is_pure_white(s.low)) {
+                s.is_white = false;
+            }
             if def.bounce.is_none() {
                 s.bounce_col = neutral_ground_bounce(s.low);
             }

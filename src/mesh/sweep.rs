@@ -108,6 +108,11 @@ fn build_2d_profile(profile: &str, w: f32, h: f32) -> Vec<Vec2> {
             let k = if i % 2 == 0 { 1.0 } else { 0.45 };
             Vec2::new(a.cos() * hw * k, a.sin() * hh * k)
         }).collect(),
+        "rope" | "braid" | "cord" => (0..18).map(|i| {
+            let a = (i as f32 / 18.0) * TAU;
+            let lobe = 0.78 + 0.24 * (a * 3.0).cos();
+            Vec2::new(a.cos() * hw * lobe, a.sin() * hh * lobe)
+        }).collect(),
         "arch" | "dome" => vec![
             Vec2::new(-hw, -hh), Vec2::new(hw, -hh),
             Vec2::new(hw, hh * 0.1), Vec2::new(hw * 0.72, hh * 0.72),

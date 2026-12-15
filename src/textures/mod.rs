@@ -5,12 +5,12 @@ mod img_tex;
 mod leaf_card;
 mod nebula;
 mod noise;
+mod paint3d;
 mod patterns;
 mod patterns_stylized;
 pub mod pbr_ops;
 mod pixel_png;
 
-#[allow(unused_imports)]
 #[allow(unused_imports)]
 pub use img_tex::{generate_pbr_from_albedo_ex, generate_pbr_from_albedo_png, PbrFromAlbedoOptions};
 pub use noise::{hex_to_rgb, hex_to_rgb_f32};

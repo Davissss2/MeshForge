@@ -19,7 +19,8 @@ pub(super) fn tool_in_profile(name: &str, profile: &str) -> bool {
         "roblox" => name.starts_with("roblox_")
             || matches!(
                 name,
-                "scene_spec" | "scene_exec" | "scene_lint" | "scene_check" | "scene_state" | "scene_render" | "scene_filmstrip"
+                "meshforge_studio" | "meshforge_studio_action"
+                    | "scene_spec" | "scene_exec" | "scene_lint" | "scene_check" | "scene_state" | "scene_render" | "scene_filmstrip"
                     | "scene_audit" | "scene_vfx_audit" | "scene_anim_audit" | "spatial_query" | "scene_save"
                     | "scene_load" | "scene_export" | "scene_export_game" | "prep_vfx"
                     | "prep_icons" | "pbr_from_albedo"
@@ -71,7 +72,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_lint",
-                "description": "Dry-run DSL check (errors/warnings/tris).",
+                "description": "Dry-run DSL lint.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -83,7 +84,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_check",
-                "description": "Preflight JSON: lint/craft/contacts/framing/rig/vfx.",
+                "description": "Numeric preflight JSON.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -102,7 +103,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_texture",
-                "description": "Procedural PBR maps -> assign mat or save PNGs.",
+                "description": "Procedural PBR maps.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -116,7 +117,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_preset",
-                "description": "Load 3D preset or 'list' (opt weapon).",
+                "description": "Load 3D preset.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -128,7 +129,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_export",
-                "description": "Export .glb/.fbx/.obj/.stl/.vox/.mforge + opt Blender bridge.",
+                "description": "Export 3D scene.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -140,7 +141,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "spatial_query",
-                "description": "JSON query: ray|clearance|contacts|bones|rig_audit|anim_audit|vfx|obj|stats|invariants|section|craft|framing|audit|lint.",
+                "description": "Spatial JSON query (ray|contacts|bones|craft|framing|lint).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -152,7 +153,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_render",
-                "description": "Headless PBR PNG (opt shots/sheet/qa_sheet/aov/qa_json/pathtrace/alpha/motion_blur).",
+                "description": "Render PBR/AOV PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -178,7 +179,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_vfx_flipbook",
-                "description": "Export VFX stack/fluid (fire|smoke|explosion|plasma) NxN flipbook PNG.",
+                "description": "VFX NxN flipbook PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -420,7 +421,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_skill_export",
-                "description": "Timeline -> Polaris Skill.Play (anim+VFX+SFX+events).",
+                "description": "Export Polaris skill.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -447,7 +448,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_model_export",
-                "description": "Export Roblox model (FBX/GLB+PBR/MaterialVariant+Luau).",
+                "description": "Export Roblox 3D model.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -504,7 +505,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_scene_export",
-                "description": "Export Roblox map layout (.luau) + lights & Terrain.",
+                "description": "Export Roblox scene.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -518,7 +519,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "pbr_from_albedo",
-                "description": "Derive Normal/Roughness/Metalness/AO PNGs (delight/seamless).",
+                "description": "Derive PBR PNGs.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -537,7 +538,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_filmstrip",
-                "description": "Timestamped anim/VFX filmstrip PNG (opt dual_view/ref_image).",
+                "description": "Anim/VFX filmstrip PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -590,7 +591,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "prep_vfx",
-                "description": "Clean VFX sprite alpha + opt Roblox upload.",
+                "description": "Clean VFX alpha.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -613,7 +614,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_anim_audit",
-                "description": "Audit clip/poses_json (foot-slide/ground/spikes/loops, opt fix).",
+                "description": "Audit anim clip.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -627,12 +628,12 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_rig_info",
-                "description": "Rig bones, world pos, IK, springs & bindings.",
+                "description": "Rig bones/IK info.",
                 "inputSchema": { "type": "object", "properties": { "rig": { "type": "string" } } }
             }),
             json!({
                 "name": "scene_bake_maps",
-                "description": "Bake BVH AO, Curvature, Thickness & High->Low Normal PNGs.",
+                "description": "Bake AO/curv/normal PNGs.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -650,7 +651,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_audit",
-                "description": "Spatial 3D audit + opt engine budget check (roblox|mobile|unity|ue5).",
+                "description": "3D spatial/budget audit.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -668,7 +669,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_qa_pack",
-                "description": "Fused numeric + framing QA JSON + opt hero/sheet/skeleton PNGs.",
+                "description": "Numeric+render QA pack.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -682,7 +683,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_diff",
-                "description": "Perceptual QA diff vs ref PNG (SSIM, Delta-E, IoU, hints).",
+                "description": "QA diff vs ref PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -695,7 +696,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_spec",
-                "description": "Tiered Micro-DSL spec (core|geo|vfx|anim|ui|export|all).",
+                "description": "Micro-DSL spec.",
                 "inputSchema": { "type": "object", "properties": { "topic": { "type": "string" } } }
             }),
         ];
@@ -728,6 +729,7 @@ pub(super) fn tools_list() -> &'static Value {
                 }
             }));
         }
+        tools.extend(super::app_studio::studio_tool_schemas());
         tools.extend(crate::mcp_ui::ui_tool_schemas());
         tools.extend(crate::mcp_sfx::sfx_tool_schemas());
         // Inject optional scene_id / ui_id isolation parameter across all stateful tools for parallel /swarm workflows

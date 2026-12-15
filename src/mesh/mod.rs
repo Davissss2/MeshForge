@@ -1,14 +1,18 @@
 mod anime_geo;
 pub mod atlas_bake;
 pub mod arch_building;
+pub mod arch_craft_kit;
 pub mod arch_env;
 mod arch_facade;
 mod arch_industrial;
+pub mod arch_roof_craft;
+mod arch_roof_ornaments;
 mod bevel;
 pub mod botanical;
 pub mod botanical_extra;
 pub mod bvh_bake;
 pub mod cad_prims;
+pub mod chain;
 pub mod character_kit;
 pub mod cloth_pbd;
 pub mod csg_f64;
@@ -24,6 +28,7 @@ mod io;
 mod lego_forge;
 mod modifiers;
 pub mod morph_pack;
+pub mod normals_fix;
 pub mod organic_coat;
 mod organic_sheets;
 pub mod pbr_bake_3d;
@@ -60,6 +65,10 @@ pub use glb_import::import_glb_scene;
 pub use invariants::{
     compute_invariants, compute_mesh_section, probe_wall_thickness, select_bevel_edges,
     select_triangles, MeshInvariants, SectionReport,
+};
+#[allow(unused_imports)]
+pub use normals_fix::{
+    flip_normals, recalculate_normals_inside, recalculate_normals_outside, RecalcNormalsStats,
 };
 #[allow(unused_imports)]
 pub use organic_coat::{apply_fur_coat, apply_moss_coat, apply_surface_coat, parse_coat_params, CoatParams, CoatShape};
@@ -125,10 +134,16 @@ pub use tangents::compute_mesh_tangents;
 #[allow(unused_imports)]
 pub use arch_building::{build_building_parts, build_building_parts_ex, build_cliff_mesh_styled, BuildingParams};
 #[allow(unused_imports)]
+pub use arch_craft_kit::{
+    build_balustrade_parts, build_bracket_set_parts, build_lattice_panel_parts,
+    BalustradeParams, BracketSetParams, LatticePanelParams,
+};
+#[allow(unused_imports)]
 pub use arch_env::{
     build_bridge_parts, build_cliff_mesh, build_rock_mesh, build_roof_mesh, build_stairs_mesh,
-    build_wall_kit_parts, RoofParams,
+    build_stairs_mesh_ex, build_wall_kit_parts, RoofParams,
 };
+pub use arch_roof_craft::{build_craft_roof_parts, CraftRoofParams};
 pub use env_splines::{build_fence_spline_mesh, build_road_spline_meshes, build_wall_spline_mesh};
 pub use botanical::{build_branch_skeleton, build_foliage_cards, FoliageClusterParams, TreeParams};
 pub use botanical_extra::{

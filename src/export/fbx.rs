@@ -664,19 +664,19 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
             let (eff_world_uv, uv_sc) = fbx_mat_uv_params(engine, &mat_name, opts);
             for &bi in indices_list {
                 let (_obj, mesh_arc, wm) = &built[bi];
-                let fixed_opt = if crate::mesh::is_mostly_closed(mesh_arc) && crate::mesh::signed_volume(mesh_arc) < -1e-6 {
-                    let mut c = (**mesh_arc).clone();
-                    crate::mesh::ensure_outward_winding(&mut c);
-                    Some(c)
-                } else {
-                    None
-                };
-                let mesh = fixed_opt.as_ref().unwrap_or(&**mesh_arc);
+                let wm_det3 = wm.m[0] * (wm.m[5] * wm.m[10] - wm.m[6] * wm.m[9])
+                    - wm.m[4] * (wm.m[1] * wm.m[10] - wm.m[2] * wm.m[9])
+                    + wm.m[8] * (wm.m[1] * wm.m[6] - wm.m[2] * wm.m[5]);
+                let neg_det = wm_det3 < 0.0;
+                let mut fixed_mesh = (**mesh_arc).clone();
+                crate::mesh::recalculate_normals_outside(&mut fixed_mesh);
+                let mesh = &fixed_mesh;
                 if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
 
                 let v_base = (verts.len() / 3) as i32;
                 let uv_base = (uvs.len() / 2) as i32;
                 let nm = wm.normal_matrix();
+                let nrm_sign = if neg_det { -1.0f32 } else { 1.0f32 };
                 let mut world_pts: Vec<Vec3> = Vec::with_capacity(mesh.positions.len());
                 for &p in &mesh.positions {
                     let wp = wm.transform_point(Vec3::from_arr(p));
@@ -709,8 +709,9 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                     }
                 }
                 for tri in mesh.indices.chunks_exact(3) {
-                    let (t0, t1, t2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-                    let (i0, i1, i2) = (v_base + tri[0] as i32, v_base + tri[1] as i32, v_base + tri[2] as i32);
+                    let (ta, tb, tc) = if neg_det { (tri[0], tri[2], tri[1]) } else { (tri[0], tri[1], tri[2]) };
+                    let (t0, t1, t2) = (ta as usize, tb as usize, tc as usize);
+                    let (i0, i1, i2) = (v_base + ta as i32, v_base + tb as i32, v_base + tc as i32);
                     poly_idx.extend_from_slice(&[i0, i1, !i2]);
                     if eff_world_uv > 1e-4 {
                         let fnrm = (world_pts[t1] - world_pts[t0]).cross(world_pts[t2] - world_pts[t0]);
@@ -722,14 +723,14 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                         }
                         uv_idx.extend_from_slice(&[base_u, base_u + 1, base_u + 2]);
                     } else {
-                        uv_idx.extend_from_slice(&[uv_base + tri[0] as i32, uv_base + tri[1] as i32, uv_base + tri[2] as i32]);
+                        uv_idx.extend_from_slice(&[uv_base + ta as i32, uv_base + tb as i32, uv_base + tc as i32]);
                     }
                     if any_colors {
                         col_idx.extend_from_slice(&[i0, i1, i2]);
                     }
-                    for &vi in tri {
+                    for &vi in &[ta, tb, tc] {
                         let n = mesh.normals.get(vi as usize).copied().unwrap_or([0.0, 1.0, 0.0]);
-                        normals.extend_from_slice(&xform_nrm(Mat4::transform_normal_with(&nm, Vec3::from_arr(n))));
+                        normals.extend_from_slice(&xform_nrm(Mat4::transform_normal_with(&nm, Vec3::from_arr(n)) * nrm_sign));
                     }
                 }
             }
@@ -766,20 +767,20 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
 
         for (obj, mesh_arc, wm) in &built {
             if obj.is_ref || obj.id.starts_with("UCX_") { continue; }
-            let fixed_opt = if crate::mesh::is_mostly_closed(mesh_arc) && crate::mesh::signed_volume(mesh_arc) < -1e-6 {
-                let mut c = (**mesh_arc).clone();
-                crate::mesh::ensure_outward_winding(&mut c);
-                Some(c)
-            } else {
-                None
-            };
-            let mesh = fixed_opt.as_ref().unwrap_or(&**mesh_arc);
+            let wm_det3 = wm.m[0] * (wm.m[5] * wm.m[10] - wm.m[6] * wm.m[9])
+                - wm.m[4] * (wm.m[1] * wm.m[10] - wm.m[2] * wm.m[9])
+                + wm.m[8] * (wm.m[1] * wm.m[6] - wm.m[2] * wm.m[5]);
+            let neg_det = wm_det3 < 0.0;
+            let mut fixed_mesh = (**mesh_arc).clone();
+            crate::mesh::recalculate_normals_outside(&mut fixed_mesh);
+            let mesh = &fixed_mesh;
             if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
 
             let (eff_world_uv, uv_sc) = fbx_mat_uv_params(engine, &obj.material, opts);
             let v_base = (verts.len() / 3) as i32;
             let uv_base = (uvs.len() / 2) as i32;
             let nm = wm.normal_matrix();
+            let nrm_sign = if neg_det { -1.0f32 } else { 1.0f32 };
             let mut world_pts: Vec<Vec3> = Vec::with_capacity(mesh.positions.len());
             for &p in &mesh.positions {
                 let wp = wm.transform_point(Vec3::from_arr(p));
@@ -821,8 +822,9 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                 0
             };
             for tri in mesh.indices.chunks_exact(3) {
-                let (t0, t1, t2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-                let (i0, i1, i2) = (v_base + tri[0] as i32, v_base + tri[1] as i32, v_base + tri[2] as i32);
+                let (ta, tb, tc) = if neg_det { (tri[0], tri[2], tri[1]) } else { (tri[0], tri[1], tri[2]) };
+                let (t0, t1, t2) = (ta as usize, tb as usize, tc as usize);
+                let (i0, i1, i2) = (v_base + ta as i32, v_base + tb as i32, v_base + tc as i32);
                 poly_idx.extend_from_slice(&[i0, i1, !i2]);
                 if eff_world_uv > 1e-4 {
                     let fnrm = (world_pts[t1] - world_pts[t0]).cross(world_pts[t2] - world_pts[t0]);
@@ -834,14 +836,14 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                     }
                     uv_idx.extend_from_slice(&[base_u, base_u + 1, base_u + 2]);
                 } else {
-                    uv_idx.extend_from_slice(&[uv_base + tri[0] as i32, uv_base + tri[1] as i32, uv_base + tri[2] as i32]);
+                    uv_idx.extend_from_slice(&[uv_base + ta as i32, uv_base + tb as i32, uv_base + tc as i32]);
                 }
                 if any_colors {
                     col_idx.extend_from_slice(&[i0, i1, i2]);
                 }
-                for &vi in tri {
+                for &vi in &[ta, tb, tc] {
                     let n = mesh.normals.get(vi as usize).copied().unwrap_or([0.0, 1.0, 0.0]);
-                    normals.extend_from_slice(&xform_nrm(Mat4::transform_normal_with(&nm, Vec3::from_arr(n))));
+                    normals.extend_from_slice(&xform_nrm(Mat4::transform_normal_with(&nm, Vec3::from_arr(n)) * nrm_sign));
                 }
                 poly_mats.push(slot_idx);
             }
@@ -936,14 +938,9 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                 continue;
             };
 
-            let fixed_opt = if crate::mesh::is_mostly_closed(&src_mesh_arc) && crate::mesh::signed_volume(&src_mesh_arc) < -1e-6 {
-                let mut c = (*src_mesh_arc).clone();
-                crate::mesh::ensure_outward_winding(&mut c);
-                Some(c)
-            } else {
-                None
-            };
-            let rest_local_mesh = fixed_opt.as_ref().unwrap_or(&*src_mesh_arc);
+            let mut rest_local_owned = (*src_mesh_arc).clone();
+            crate::mesh::recalculate_normals_outside(&mut rest_local_owned);
+            let rest_local_mesh = &rest_local_owned;
 
             let geo_id = alloc_id();
             let model_id = alloc_id();
@@ -955,6 +952,13 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                 let rest_wm = engine.rest_world_matrix(&obj.id);
                 let mut m_world = rest_local_mesh.clone();
                 m_world.transform(rest_wm);
+                let wm_det3 = rest_wm.m[0] * (rest_wm.m[5] * rest_wm.m[10] - rest_wm.m[6] * rest_wm.m[9])
+                    - rest_wm.m[4] * (rest_wm.m[1] * rest_wm.m[10] - rest_wm.m[2] * rest_wm.m[9])
+                    + rest_wm.m[8] * (rest_wm.m[1] * rest_wm.m[6] - rest_wm.m[2] * rest_wm.m[5]);
+                if wm_det3 < 0.0 {
+                    crate::mesh::flip_normals(&mut m_world);
+                }
+                crate::mesh::recalculate_normals_outside(&mut m_world);
                 build_fbx_skin_deformer(
                     engine, obj, rest_local_mesh, rest_wm, rig, geo_id, &safe,
                     &bone_model_ids, cm_scale, axis_sign, &mut alloc_id, &mut objects, &mut conns, &mut extra_counts,
@@ -993,10 +997,23 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                         [sc[0] as f64, sc[1] as f64, sc[2] as f64],
                     )
                 };
+                let (mesh_cow, s_clean) = if s[0] * s[1] * s[2] < 0.0 {
+                    let mut mc = rest_local_mesh.clone();
+                    let sx = if s[0] < 0.0 { -1.0f32 } else { 1.0 };
+                    let sy = if s[1] < 0.0 { -1.0f32 } else { 1.0 };
+                    let sz = if s[2] < 0.0 { -1.0f32 } else { 1.0 };
+                    for p in &mut mc.positions { p[0] *= sx; p[1] *= sy; p[2] *= sz; }
+                    for n in &mut mc.normals { n[0] *= sx; n[1] *= sy; n[2] *= sz; }
+                    crate::mesh::flip_normals(&mut mc);
+                    crate::mesh::recalculate_normals_outside(&mut mc);
+                    (std::borrow::Cow::Owned(mc), [s[0].abs(), s[1].abs(), s[2].abs()])
+                } else {
+                    (std::borrow::Cow::Borrowed(rest_local_mesh), s)
+                };
                 (
-                    std::borrow::Cow::Borrowed(rest_local_mesh),
+                    mesh_cow,
                     None,
-                    t, r, s,
+                    t, r, s_clean,
                     if parent_ok { obj.parent.clone() } else { None },
                     if rig_att_ok { obj.rig_attach.clone() } else { None },
                 )

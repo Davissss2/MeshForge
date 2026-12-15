@@ -247,8 +247,14 @@ pub fn apply_modifiers(mesh: &mut Mesh, mods: &[String]) {
                     mesh.project_uv(mode, scale);
                 }
             }
-            "fix_winding" | "recalc_normals" => {
-                super::ensure_outward_winding(mesh);
+            "fix_winding" | "recalc_normals" | "recalc_outside" | "shift_n" | "normals_out" => {
+                super::recalculate_normals_outside(mesh);
+            }
+            "recalc_inside" | "normals_in" => {
+                super::recalculate_normals_inside(mesh);
+            }
+            "flip_normals" | "flip_winding" | "flip" => {
+                super::flip_normals(mesh);
             }
             "repair" | "cleanup" => {
                 let eps = arg_f(0, 1e-4).clamp(1e-6, 0.05);

@@ -470,6 +470,34 @@ impl SceneEngine {
         Ok(())
     }
 
+    /// Blender-style normal/winding operations:
+    /// `normals <obj|pat|all> outside|inside|flip` (aliases: `recalc_outside <pat>`, `flip_normals <pat>`).
+    pub(super) fn cmd_normals(&mut self, cmd: &str, args: &[String]) -> Result<(), String> {
+        let pat = args
+            .first()
+            .ok_or("usage: normals <obj|pat|all> [outside|inside|flip]")?;
+        let default_mode = match cmd {
+            "flip_normals" => "flip",
+            _ => "outside",
+        };
+        let mode = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| default_mode.into());
+        let idxs = self.matching_indices(pat);
+        if idxs.is_empty() {
+            return Err(format!("normals target '{}' not found", pat));
+        }
+        let mod_spec = match mode.as_str() {
+            "in" | "inside" | "recalc_inside" => "recalc_inside",
+            "flip" | "invert" | "reverse" => "flip_normals",
+            _ => "recalc_outside",
+        };
+        for oi in idxs {
+            let obj = &mut self.state.objects[oi];
+            obj.mods.retain(|m| !matches!(m.as_str(), "recalc_outside" | "recalc_inside" | "flip_normals"));
+            obj.mods.push(mod_spec.to_string());
+        }
+        Ok(())
+    }
+
     // `uv <obj|pat> lscm [angle=66]` | `uv <obj|pat> trim <idx>/<count> [horiz=1]`
     pub(super) fn cmd_uv(&mut self, args: &[String]) -> Result<(), String> {
         let pat = args

@@ -52,18 +52,11 @@ pub fn is_mostly_closed(mesh: &Mesh) -> bool {
     (paired as f32 / edge_cnt.len() as f32) >= 0.85
 }
 
-/// Flips inverted closed meshes so signed_volume > 0 and normals point outward.
+/// Recalculates per-component consistent outward winding & normals (Blender `Shift+N`).
+/// Handles closed single shells, multi-shell compound meshes, mixed-winding faces & open shells.
 pub fn ensure_outward_winding(mesh: &mut Mesh) -> bool {
-    if is_mostly_closed(mesh) && signed_volume(mesh) < -1e-6 {
-        for tri in mesh.indices.chunks_exact_mut(3) {
-            tri.swap(1, 2);
-        }
-        for n in &mut mesh.normals {
-            n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2];
-        }
-        return true;
-    }
-    false
+    let st = super::normals_fix::recalculate_normals_outside(mesh);
+    st.flipped_faces > 0 || st.flipped_components > 0
 }
 
 /// Checks if a mesh has missing or degenerate UVs (all UV coords collapsed or out-of-range overlap).

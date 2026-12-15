@@ -4,22 +4,32 @@
 use crate::math::Vec3;
 use crate::mesh::{
     build_bamboo_cluster_mesh, build_bridge_parts, build_bush_mesh, build_cliff_mesh_styled,
-    build_grass_patch_mesh, build_lilypad_mesh, build_rock_mesh, build_roof_mesh,
-    build_stairs_mesh, build_vines_mesh, build_wall_kit_parts, RoofParams,
+    build_craft_roof_parts, build_grass_patch_mesh, build_lilypad_mesh, build_rock_mesh,
+    build_roof_mesh, build_stairs_mesh_ex, build_vines_mesh, build_wall_kit_parts, CraftRoofParams,
+    RoofParams,
 };
 use super::cmds_building::parse_vec3_csv;
 use super::{MaterialDef, SceneEngine};
 
 impl SceneEngine {
-    /// Universal parametric roof: `roof <id> [@pos] [style=curved|irimoya|pagoda|gable|hip|dome span=6 depth=4.5 h=2.0 curve=0.35 eaves=0.45 tiles=14 ridge=0.22 r=0,ry,0 s=.. parent=.. m=mat]`
+    /// Universal parametric roof: `roof <id> [@pos] [style=curved|irimoya|mokoshi|karahafu|pagoda|gable|hip|dome span=6 depth=4.5 h=2.0 curve=0.35 eaves=0.45 tiles=14 ridge=0.22 detail=0|1 corner_lift=0.45 gable_h=0.54 cutout=w,d rafters=1 finials=1 r=0,ry,0 s=.. parent=.. m=mat m_trim=.. m_wall=.. m_gold=..]`
     pub(super) fn cmd_roof(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: roof <id> [@pos] [style=curved|irimoya|pagoda|gable|hip|dome span=6 depth=4.5 h=2.0 curve=0.35 eaves=0.45 tiles=14 ridge=0.22 r=0,ry,0 m=mat]")?.clone();
+        let id = args.first().ok_or("usage: roof <id> [@pos] [style=curved|irimoya|mokoshi|karahafu|pagoda|gable|hip|dome span=6 depth=4.5 h=2.0 curve=0.35 eaves=0.45 tiles=14 ridge=0.22 detail=0|1 r=0,ry,0 m=mat]")?.clone();
         let mut pos = [0.0f32; 3];
         let mut rot = [0.0f32; 3];
         let mut scale = [1.0f32; 3];
         let mut parent: Option<String> = None;
         let mut rp = RoofParams::default();
-        let mut mat = String::new();
+        let mut detail = false;
+        let mut corner_lift = 0.45f32;
+        let mut gable_h = 0.54f32;
+        let mut cutout = (3.4f32, 2.6f32);
+        let mut notch_w = 0.0f32;
+        let mut rafters = true;
+        let mut finials = true;
+        let mut bells = true;
+        let mut gold_caps = true;
+        let (mut mat, mut m_trim, mut m_wall, mut m_gold) = (String::new(), String::new(), String::new(), String::new());
         for tok in &args[1..] {
             if let Some(rest) = tok.strip_prefix('@') {
                 pos = self.resolve_pos_expr(rest);
@@ -33,10 +43,27 @@ impl SceneEngine {
                     "eaves" | "overhang" => rp.eaves = v.parse().unwrap_or(rp.eaves),
                     "tiles" | "ribs" => rp.tiles = v.parse().unwrap_or(rp.tiles),
                     "ridge" => rp.ridge = v.parse().unwrap_or(rp.ridge),
+                    "detail" | "kawara" | "craft" => detail = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "corner_lift" | "lift" => corner_lift = v.parse().unwrap_or(corner_lift),
+                    "gable_h" | "gable" => gable_h = v.parse().unwrap_or(gable_h),
+                    "cutout" | "inner" => {
+                        if let Some((cw, cd)) = v.split_once(',') {
+                            cutout.0 = cw.trim().parse().unwrap_or(cutout.0);
+                            cutout.1 = cd.trim().parse().unwrap_or(cutout.1);
+                        }
+                    }
+                    "notch" | "notch_w" | "porch_cut" => notch_w = v.parse().unwrap_or(notch_w),
+                    "rafters" => rafters = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "finials" => finials = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "bells" => bells = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "gold_caps" | "caps" => gold_caps = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "r" | "rot" => rot = parse_vec3_csv(v, rot),
                     "s" | "scale" => scale = parse_vec3_csv(v, scale),
                     "parent" => parent = Some(v.to_string()),
-                    "m" | "mat" => mat = v.to_string(),
+                    "m" | "mat" | "m_tiles" => mat = v.to_string(),
+                    "m_trim" | "m_rafter" => m_trim = v.to_string(),
+                    "m_wall" | "m_gable" => m_wall = v.to_string(),
+                    "m_gold" | "m_accent" => m_gold = v.to_string(),
                     _ => {}
                 }
             }
@@ -55,6 +82,53 @@ impl SceneEngine {
             });
             mid
         };
+        let st_low = rp.style.to_lowercase();
+        let use_craft = detail || matches!(st_low.as_str(), "mokoshi" | "karahafu" | "irimoya_craft");
+        if use_craft {
+            let cp = CraftRoofParams {
+                style: rp.style.clone(),
+                span: rp.span,
+                depth: rp.depth,
+                height: rp.height,
+                curve: rp.curve,
+                eaves: rp.eaves,
+                corner_lift,
+                tiles: rp.tiles,
+                ridge: rp.ridge,
+                gable_h,
+                cutout_w: cutout.0,
+                cutout_d: cutout.1,
+                notch_w,
+                rafters,
+                finials,
+                bells,
+                gold_caps,
+            };
+            let (mt, mtr, mw, mg) = build_craft_roof_parts(&cp);
+            let trim_mat = if !m_trim.is_empty() { m_trim } else { mat_id.clone() };
+            let wall_mat = if !m_wall.is_empty() { m_wall } else { trim_mat.clone() };
+            let gold_mat = if !m_gold.is_empty() { m_gold } else { trim_mat.clone() };
+            let mut spawned = Vec::with_capacity(4);
+            self.upsert_custom_mesh(id.clone(), mt, pos, mat_id);
+            spawned.push(id.clone());
+            if !mtr.positions.is_empty() {
+                let tid = format!("{}_trim", id);
+                self.upsert_custom_mesh(tid.clone(), mtr, pos, trim_mat);
+                spawned.push(tid);
+            }
+            if !mw.positions.is_empty() {
+                let wid = format!("{}_gable", id);
+                self.upsert_custom_mesh(wid.clone(), mw, pos, wall_mat);
+                spawned.push(wid);
+            }
+            if !mg.positions.is_empty() {
+                let gid = format!("{}_gold", id);
+                self.upsert_custom_mesh(gid.clone(), mg, pos, gold_mat);
+                spawned.push(gid);
+            }
+            self.apply_arch_xform(&spawned, rot, scale, &parent);
+            return Ok(());
+        }
         let mesh = build_roof_mesh(&rp);
         self.upsert_custom_mesh(id.clone(), mesh, pos, mat_id);
         self.apply_arch_xform(&[id], rot, scale, &parent);
@@ -71,6 +145,7 @@ impl SceneEngine {
         let (mut w, mut h, mut d) = (2.4f32, 1.8f32, 3.2f32);
         let mut steps = 10u32;
         let mut rail = false;
+        let mut cheek = false;
         let mut style = "stone".to_string();
         let mut mat = String::new();
         for tok in &args[1..] {
@@ -83,6 +158,7 @@ impl SceneEngine {
                     "d" | "depth" => d = v.parse().unwrap_or(d),
                     "steps" | "n" => steps = v.parse().unwrap_or(steps),
                     "rail" | "rails" => rail = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "cheek" | "cheeks" | "parapet" => cheek = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "style" => style = v.to_lowercase(),
                     "r" | "rot" => rot = parse_vec3_csv(v, rot),
                     "s" | "scale" => scale = parse_vec3_csv(v, scale),
@@ -112,7 +188,7 @@ impl SceneEngine {
             });
             mid
         };
-        let mesh = build_stairs_mesh(w, h, d, steps, rail);
+        let mesh = build_stairs_mesh_ex(w, h, d, steps, rail, cheek);
         self.upsert_custom_mesh(id.clone(), mesh, pos, mat_id);
         if let Some(o) = self.state.objects.iter_mut().find(|o| o.id == id) {
             o.collider = Some("ramp".into());

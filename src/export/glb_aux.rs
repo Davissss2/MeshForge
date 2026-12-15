@@ -157,6 +157,29 @@ pub(super) fn build_glb_materials(
         }
     }
 
+    // Pre-collect per-material merged world meshes for accurate multi-part geo-mask & Roblox vertex-color baking
+    let is_roblox = opts.target_engine == "roblox";
+    let mut mat_merged_world: HashMap<String, crate::mesh::Mesh> = HashMap::new();
+    let mut mat_has_vcolor: HashSet<String> = HashSet::new();
+    if opts.embed_textures {
+        for (o, m, wm) in engine.build_all_meshes() {
+            if o.is_ref || m.positions.is_empty() { continue; }
+            let needs_geo = engine.state.materials.get(&o.material)
+                .and_then(|md| md.texture.as_ref())
+                .map(crate::textures::texture_needs_mesh_geo)
+                .unwrap_or(false);
+            let has_vc = is_roblox && crate::mesh::has_nonwhite_vcolors(&m);
+            if has_vc {
+                mat_has_vcolor.insert(o.material.clone());
+            }
+            if needs_geo || has_vc {
+                let mut wm_mesh = (*m).clone();
+                wm_mesh.transform(wm);
+                mat_merged_world.entry(o.material.clone()).or_default().merge(&wm_mesh);
+            }
+        }
+    }
+
     for (mat_id, mat) in &engine.state.materials {
         if !used_mats.is_empty() && !used_mats.contains(mat_id.as_str()) {
             continue;
@@ -237,8 +260,8 @@ pub(super) fn build_glb_materials(
                 }
             } else if let Some(ref recipe) = mat.texture {
                 let geo_baked = if crate::textures::texture_needs_mesh_geo(recipe) {
-                    engine.build_all_meshes().into_iter().find(|(o, _, _)| o.material == *mat_id).map(|(_, m, wm)| {
-                        crate::textures::generate_texture_maps_for_mesh(recipe, &m, &wm, 512)
+                    mat_merged_world.get(mat_id).map(|merged| {
+                        crate::textures::generate_texture_maps_for_mesh(recipe, merged, &Mat4::identity(), 512)
                     })
                 } else {
                     None
@@ -307,6 +330,15 @@ pub(super) fn build_glb_materials(
                     };
                     let tex_n = embed_tex_dedup(&png_n, false, bin, buffer_views, images_json, textures_json);
                     mat_obj["normalTexture"] = make_tex_info(tex_n, Some(recipe.bump.min(2.0)));
+                }
+            } else if is_roblox && mat_has_vcolor.contains(mat_id) {
+                // Roblox 3D Importer drops glTF COLOR_0 vertex colors on skinned MeshParts -> bake into baseColorTexture PNG!
+                if let Some(vc_mesh) = mat_merged_world.get(mat_id) {
+                    let vc_rgba = crate::mesh::bake_mesh_vcolor_rgba(vc_mesh, col, 512);
+                    let png_vc = crate::textures::encode_png(512, 512, &vc_rgba);
+                    let tex_vc = embed_tex_dedup(&png_vc, false, bin, buffer_views, images_json, textures_json);
+                    pbr["baseColorFactor"] = json!([1.0, 1.0, 1.0, mat.opacity]);
+                    pbr["baseColorTexture"] = make_tex_info(tex_vc, None);
                 }
             }
         }
@@ -479,10 +511,13 @@ pub(super) fn build_glb_sockets_and_anims(
         let mut channels: Vec<Value> = Vec::new();
         let mut baked_rigs: HashSet<String> = HashSet::new();
 
-        // Auto-bake rigs that use IK / foot_lock / spring_bone / look_at constraints so exported GLB matches preview 1:1
+        // Auto-bake ALL animated or constrained rigs through the full pose evaluator (guarantees scalar channels
+        // pos.x/y/z, rot.x/y/z, dpos/drot, easings, hitstops, IK, foot_lock & springs export 1:1 into Roblox/Blender/UE5!)
         let clip_dur = clip.duration.max(0.1);
         for (rid, rig) in &engine.state.rigs {
-            if rig.bones.is_empty() || !rig_uses_constraints(rig, Some(clip)) {
+            let rig_pref = format!("{}:", rid);
+            let rig_has_tracks = clip.tracks.iter().any(|tr| tr.target.starts_with(&rig_pref) && !tr.keys.is_empty());
+            if rig.bones.is_empty() || (!rig_uses_constraints(rig, Some(clip)) && !rig_has_tracks) {
                 continue;
             }
             baked_rigs.insert(rid.clone());

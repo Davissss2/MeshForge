@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "studio": {
+      "command": "${PLUGIN_ROOT}/bin/meshforge",
+      "args": ["mcp", "--profile", "all"]
+    }
+  }
+}

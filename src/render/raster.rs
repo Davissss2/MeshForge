@@ -961,6 +961,7 @@ pub(super) fn render_hdr_from_scene_aov(
                                                 uv_mask = (uv_mask - cut_v).clamp(0.0, 1.0);
                                                 wisp_shift += (1.0 - fbm) * amp * 0.62;
                                             }
+                                            let uv_mask_pre_cut = uv_mask;
                                             if mat.alpha_cut[0] > 1e-4 && uv_mask > 0.003 {
                                                 // Crisp stylized cel / sakuga alpha cutoff (eliminates blurry/hazy edges!)
                                                 let thresh = mat.alpha_cut[0].clamp(0.01, 0.95);
@@ -1080,10 +1081,18 @@ pub(super) fn render_hdr_from_scene_aov(
                                                 ([rc[0] * core_hot, rc[1] * core_hot, rc[2] * core_hot], 1.0)
                                             } else if is_alpha_edge_rim {
                                                 // Universal dark-core + glowing-rim alpha material (`blend=alpha em_mask=edge`):
-                                                // solid dark interior with luminous emissive fringe along ragged UV/noise & Fresnel edges!
-                                                let edge_band = (4.0 * uv_mask * (1.0 - uv_mask)).clamp(0.0, 1.0).powf(1.15);
-                                                let edge_k = (edge_band * 0.92 + fres_rim * (0.45 + mat.fresnel * 0.45)).clamp(0.0, 1.0);
-                                                let ek = edge_k * mat.em_int * 2.2;
+                                                // Pure matte dark core with crisp glowing rim band right inside the eroded alpha contour!
+                                                // Only adds normal Fresnel rim when `fresnel > 0.01` so curved ribbons stay 100% free of faceted polygon shimmer.
+                                                let edge_band = if mat.alpha_cut[0] > 1e-4 {
+                                                    let thr = mat.alpha_cut[0].clamp(0.01, 0.95);
+                                                    let rim_w = (mat.alpha_cut[1].max(0.03) + 0.14).clamp(0.06, 0.35);
+                                                    (1.0 - smoothstep01((uv_mask_pre_cut - thr) / rim_w)).powf(1.25)
+                                                } else {
+                                                    (4.0 * uv_mask * (1.0 - uv_mask)).clamp(0.0, 1.0).powf(1.15)
+                                                };
+                                                let fres_k = if mat.fresnel > 0.01 { fres_rim * mat.fresnel.clamp(0.0, 2.0) * 0.65 } else { 0.0 };
+                                                let edge_k = (edge_band * 0.95 + fres_k).clamp(0.0, 1.0);
+                                                let ek = edge_k * mat.em_int * 2.1;
                                                 (
                                                     [
                                                         mat.base_lin[0] + mat.em_lin[0] * ek,

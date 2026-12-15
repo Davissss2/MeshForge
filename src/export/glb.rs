@@ -123,11 +123,22 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
         }
         let mat_idx = *mat_index_map.get(&obj.material).unwrap_or(&0);
         let bound_rig = engine.find_rig_for_obj(&obj.id);
-        let can_inst = bound_rig.is_none() && obj.morphs.is_empty() && obj.face_mats.is_empty();
+        let is_roblox = opts.target_engine == "roblox";
+        let has_neg_scale = is_roblox
+            && bound_rig.is_none()
+            && (obj.scale[0] * obj.scale[1] * obj.scale[2] < 0.0);
+        let export_node_scale = if has_neg_scale {
+            [obj.scale[0].abs(), obj.scale[1].abs(), obj.scale[2].abs()]
+        } else {
+            obj.scale
+        };
+        let can_inst = bound_rig.is_none() && !has_neg_scale && obj.morphs.is_empty() && obj.face_mats.is_empty();
         let inst_key = (obj.mesh_cache_key(), mat_idx);
         let cached_mesh_idx = if can_inst { mesh_instance_map.get(&inst_key).copied() } else { None };
 
-        let needs_winding_fix = crate::mesh::is_mostly_closed(&raw_mesh) && crate::mesh::signed_volume(&raw_mesh) < -1e-6;
+        let needs_winding_fix = is_roblox
+            || has_neg_scale
+            || (crate::mesh::is_mostly_closed(&raw_mesh) && crate::mesh::signed_volume(&raw_mesh) < -1e-6);
         let needs_uv_fix = matches!(opts.target_engine.as_str(), "roblox" | "blender")
             && crate::mesh::has_degenerate_uvs(&raw_mesh);
         let needs_budget = tri_budget_scale < 0.999;
@@ -146,7 +157,20 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                     m = decimate_to_budget(&m, obj_budget);
                 }
             }
-            crate::mesh::ensure_outward_winding(&mut m);
+            if has_neg_scale {
+                // Bake negative mirror signs into vertices so Roblox 3D Importer never sees negative node scale (inside-out!)
+                let sx = if obj.scale[0] < 0.0 { -1.0f32 } else { 1.0 };
+                let sy = if obj.scale[1] < 0.0 { -1.0f32 } else { 1.0 };
+                let sz = if obj.scale[2] < 0.0 { -1.0f32 } else { 1.0 };
+                for p in &mut m.positions {
+                    p[0] *= sx; p[1] *= sy; p[2] *= sz;
+                }
+                for n in &mut m.normals {
+                    n[0] *= sx; n[1] *= sy; n[2] *= sz;
+                }
+                crate::mesh::flip_normals(&mut m);
+            }
+            crate::mesh::recalculate_normals_outside(&mut m);
             if matches!(opts.target_engine.as_str(), "roblox" | "blender") && crate::mesh::has_degenerate_uvs(&m) {
                 crate::mesh::smart_uv_unwrap(&mut m, 66.0, 0.008);
             }
@@ -223,6 +247,19 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             let sw = engine.get_skin_weights(obj, mesh_arc, rest_wm, rig);
             let mut m_world = mesh_arc.clone();
             m_world.transform(rest_wm);
+            // Fix inverted winding caused by mirrored/negative-scale limb transforms (Shift+N) & verify UVs!
+            let wm_det3 = rest_wm.m[0] * (rest_wm.m[5] * rest_wm.m[10] - rest_wm.m[6] * rest_wm.m[9])
+                - rest_wm.m[4] * (rest_wm.m[1] * rest_wm.m[10] - rest_wm.m[2] * rest_wm.m[9])
+                + rest_wm.m[8] * (rest_wm.m[1] * rest_wm.m[6] - rest_wm.m[2] * rest_wm.m[5]);
+            if wm_det3 < 0.0 {
+                crate::mesh::flip_normals(&mut m_world);
+            }
+            if is_roblox || wm_det3 < 0.0 {
+                crate::mesh::recalculate_normals_outside(&mut m_world);
+            }
+            if is_roblox && crate::mesh::has_degenerate_uvs(&m_world) {
+                crate::mesh::smart_uv_unwrap(&mut m_world, 66.0, 0.008);
+            }
             let (mn, mx) = m_world.bounds();
 
             let mut pos_f = Vec::with_capacity(m_world.positions.len() * 3);
@@ -244,7 +281,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             let mut uv_f = Vec::with_capacity(m_world.uvs.len() * 2);
             for uv in &m_world.uvs {
                 uv_f.push(uv[0] * uv_sc[0]);
-                uv_f.push(uv[1] * uv_sc[1]);
+                uv_f.push((1.0 - uv[1]) * uv_sc[1]);
             }
             let uv_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &uv_f, "VEC2", m_world.uvs.len(), None);
 
@@ -265,8 +302,19 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
             let j_acc = accessors.len();
             accessors.push(json!({ "bufferView": j_bv, "componentType": 5123, "count": sw.joints.len(), "type": "VEC4" }));
 
+            // Strictly normalize glTF WEIGHTS_0 (sum == 1.0, >= 0) so Roblox SkinnedMesh never collapses vertices!
             let mut w_f = Vec::with_capacity(sw.weights.len() * 4);
-            for ws in &sw.weights { w_f.extend_from_slice(ws); }
+            for ws in &sw.weights {
+                let mut nw = [ws[0].max(0.0), ws[1].max(0.0), ws[2].max(0.0), ws[3].max(0.0)];
+                let sum = nw[0] + nw[1] + nw[2] + nw[3];
+                if sum > 1e-6 {
+                    let inv = 1.0 / sum;
+                    nw = [nw[0] * inv, nw[1] * inv, nw[2] * inv, nw[3] * inv];
+                } else {
+                    nw = [1.0, 0.0, 0.0, 0.0];
+                }
+                w_f.extend_from_slice(&nw);
+            }
             let w_acc = push_f32_accessor(&mut bin, &mut buffer_views, &mut accessors, &w_f, "VEC4", sw.weights.len(), None);
 
             let idx_acc = push_index_accessor(&mut bin, &mut buffer_views, &mut accessors, &m_world.indices, m_world.positions.len());
@@ -362,7 +410,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 };
                 for uv in &mesh_arc.uvs {
                     bin.extend_from_slice(&(uv[0] * uv_sc[0]).to_le_bytes());
-                    bin.extend_from_slice(&(uv[1] * uv_sc[1]).to_le_bytes());
+                    bin.extend_from_slice(&((1.0 - uv[1]) * uv_sc[1]).to_le_bytes());
                 }
                 let uv_bv = buffer_views.len();
                 buffer_views.push(json!({ "buffer": 0, "byteOffset": uv_off, "byteLength": bin.len() - uv_off, "target": 34962 }));
@@ -504,7 +552,7 @@ pub fn export_glb_ex(engine: &SceneEngine, opts: &GlbExportOptions) -> Vec<u8> {
                 "mesh": mesh_idx,
                 "translation": obj.pos,
                 "rotation": euler_deg_to_quat(obj.rot),
-                "scale": obj.scale
+                "scale": export_node_scale
             }));
             obj_node_map.insert(obj.id.clone(), node_idx);
             pending_obj_parents.push((node_idx, obj.parent.clone()));

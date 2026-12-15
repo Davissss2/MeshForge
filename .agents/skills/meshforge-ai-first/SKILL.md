@@ -10,7 +10,8 @@ description: >-
 > Global invariants (Headless-Only, 2-Layer Generality Rule, Zero-Laziness >=9/10 Gate) live in `.agents/rules/meshforge-core.md`.
 
 ## Core Idea (Why MeshForge Exists for AI, Not Humans)
-MeshForge is a single-binary, zero-dep, headless-first 3D/Animation/VFX/UI/SFX engine built for AI agents:
+MeshForge is a single-binary, zero-dep, headless-first 3D/Animation/VFX/UI/SFX engine & MCP built for AI agents:
+0. **Universal Tool-First Mandate (NEVER Hardcode Pieces)**: MeshForge gives AI agents clean, reusable, parametric tools so an AI can build *anything it imagines* purely in DSL — NEVER hardcode specific props, asset pieces, or one-off looks in Rust. When you hit ANY visual or geometric limitation, **improve or add the universal Layer-1 tool** (passing the 50-style Generality Test) and then use that tool from DSL/MCP.
 1. **Token-Minimal Semantics**: 1-line Micro-DSL commands + `at_time <t0> { ... }` + anatomical `kf` axes (`bend:`/`twist:`/`raise:`/`spread:`) cut token count ~95–99% vs `bpy` scripts.
 2. **1-Call Numeric Truth Before Vision (`<5 ms`)**: Run `meshforge check -i scene.mforge` (or MCP `scene_check`) to verify DSL lint, craft, contacts, watertightness, camera framing projection, rig audit, and VFX audit in ONE `<5 ms` JSON call before rendering.
 3. **1-Build Multi-Shot QA**: Define `cam_def` / `cam focus <pat>` shots and run `meshforge render -i scene.mforge --shots all --contact qa.png` to inspect hero, back, close-up, top, and skeleton in ONE build and ONE image.
@@ -43,6 +44,44 @@ MeshForge is a single-binary, zero-dep, headless-first 3D/Animation/VFX/UI/SFX e
 4. **1-Build Visual QA**:
    - Use `cam_def` / `cam focus <pat> view=closeup|back|top` + `meshforge render -i scene.mforge --shots all --contact qa.png` (or `--qa-sheet`, `filmstrip`, `qa-diff`).
    - For UIs (`ui-dsl`), require auto-layout + `--safe roblox|mobile|tv|all --autofix --audit --strict`.
+
+## Image-to-3D Reference Recreation & Autonomous Engine-Upgrade Workflow
+Whenever the user supplies a reference image (character, creature, prop, building, vehicle, VFX, or scene) to recreate in MeshForge, execute this exact 5-phase autonomous loop — **never hack around engine limits and never hardcode asset pieces in Rust**:
+
+### Phase 1 — Reference Dissection & Bottleneck Audit (Before Authoring)
+1. **Deconstruct the Reference Visually & Numerically**:
+   - Measure silhouette aspect (`H:W`), framing margins, backdrop (`#FFFFFF` pure white vs dark studio vs sky), primary/secondary/tertiary forms, surface markings/seams, material roughness/palette, lighting direction, and implied 360° side/back anatomy.
+   - Check available primitives via `meshforge spec core|geo|mat|light` (never guess flags).
+2. **Spot Missing Layer-1 Capabilities Early**:
+   - Ask: *"What universal capability is missing or awkward in MeshForge that would force ugly hacks (floating geometry, Z-fighting overlays, raw box soup, broken UVs, grey white-backdrop, or inside-out normals)?"*
+   - Examples of universal Layer-1 upgrades already born from this loop: parametric `roof`/`balustrade`/`bracket_set`/`lattice_panel`/`stairs_kit`, `tex=graph:rosette`, `normals <pat> outside|inside|flip`, and 3D world-space surface painting (`grad3d`/`ell3d`/`stroke3d` with `fill=below|above` + normal gates).
+
+### Phase 2 — Universal Layer-1 Engine Upgrade & Root-Cause Bug Fix Loop
+1. **Mandatory 50-Style Generality Test (Before ANY Rust Edit)**:
+   - Verify the new/upgraded Rust capability can build medieval, sci-fi, Japanese, classical, stylized character, and modern assets purely via DSL parameters — zero asset names, themes, or hardcoded parts in Rust.
+2. **Fix Engine Bugs at the Root (Never Work Around in DSL)**:
+   - If a render exposes a systemic engine/exporter bug (e.g., V-flipped UV baking in `geo_mask.rs`, wrong GLB UV orientation, `env white` losing pure `#FFFFFF`, or mirrored negative-scale normals), fix it directly in Rust (`<= ~500` lines/file), update `src/scene/spec_docs.rs`, and add a **real regression unit test** asserting exact rendered/baked pixel or geometry truth (not just non-empty output).
+3. **Zero-Warning Build Gate**:
+   - Run `$env:RUSTFLAGS="-D warnings"; cargo build --release`, sync root `meshforge.exe`, and verify `cargo test --quiet` passes 100% before iterating in DSL.
+
+### Phase 3 — Modular Parametric DSL Authoring (`projects/<name>/`)
+1. **Zero Monoliths**: Split into `projects/<name>/materials.mforge` + `projects/<name>/scene.mforge` (`include "materials.mforge"`).
+2. **Genuine 4-Angle Turnaround Parameterization**:
+   - Always declare `param shot = hero` + `cam_def hero|three_quarter|side|back` + `cam use $shot` so CLI `--var shot=hero|three_quarter|side|back` renders **4 true distinct angles** (`hero` at exact reference aspect/resolution + `640x640` `3/4`, `90° side`, `180° back`) — never assume `--sheet` includes `back` or let a hardcoded `cam` override turnaround renders!
+3. **Clean Unified Geometry + 3D Surface Painting**:
+   - Prefer unified `sdf` + `retopo:target=...,loops=0,crease=...,smooth=...` + `uv <id> lscm` + `smooth`/`wnormals` + `tex=graph:` (`grad3d`/`ell3d`/`stroke3d`) over detached shrinkwrapped stickers or protruding sub-meshes.
+
+### Phase 4 — Numeric Gate + Adversarial 360° Visual Critic Loop (`>= 9.0/10`)
+1. **Numeric Preflight (`<5 ms`)**: Pass `meshforge lint -i scene.mforge` (`0` errors, `0` warnings) and `meshforge qa-diff hero.png ref.png` (`border_clip_sides: []`, `size_ratio ~ 0.95..1.02`, strong `silhouette_iou` and low `palette_delta_e`).
+2. **Persistent Adversarial Critic Subagent**:
+   - Spawn ONE read-only `research` Visual QA Critic subagent and **reuse it across V1..Vn via `send_message`** (keeps main context lean and gives the critic full memory of prior defects).
+   - Feed Reference + ALL 4 genuine views (`hero`, `three_quarter`, `side`, `back`) every pass; require explicit subscores (`Backdrop`, `Proportions/Silhouette`, `Face/Paint/Detail`, `Hero Focal Feature`, `Limbs/Secondary Craft`, `Lighting/Palette`, `360-Back/Side`) and strict **REJECT** for anything `< 9.0/10` or with ANY major/minor defect.
+3. **Relentless Iteration (Upgrade Rust Again If Blocked)**:
+   - Fix EVERY reported defect (major and minor) cleanly in DSL — or loop back to Phase 2 whenever a new universal engine bottleneck appears — until the critic explicitly signs off **`PASS (>= 9.0/10 — ZERO REMAINING DEFECTS)`**.
+
+### Phase 5 — Final Export & Visual Proof Artifact
+1. Export raw unmodified `.glb` (`meshforge exec -i projects/<name>/scene.mforge -o projects/<name>/<name>.glb`) and verify `cargo test --quiet` if Rust changed.
+2. Copy final `hero`, `3/4`, `side`, `back` PNGs into the conversation artifact dir and create a user-facing `<name>_qa.md` artifact with side-by-side carousel (Final Hero vs Reference + 360° turnaround) plus a summary of universal Layer-1 engine upgrades added.
 
 ## Prioritized Parity Roadmap (Remaining Open Gaps & Follow-Ups)
 When extending MeshForge further, prioritize in this order:

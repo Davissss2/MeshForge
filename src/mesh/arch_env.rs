@@ -280,8 +280,13 @@ pub fn build_roof_mesh(p: &RoofParams) -> Mesh {
     m
 }
 
-/// Parametric staircase grounded at y=0, ascending from -Z to +Z with optional side handrails & posts.
+/// Parametric staircase grounded at y=0, ascending from -Z to +Z with optional handrails & solid cheek parapets.
+#[allow(dead_code)]
 pub fn build_stairs_mesh(w: f32, h: f32, d: f32, steps: u32, rail: bool) -> Mesh {
+    build_stairs_mesh_ex(w, h, d, steps, rail, false)
+}
+
+pub fn build_stairs_mesh_ex(w: f32, h: f32, d: f32, steps: u32, rail: bool, cheek: bool) -> Mesh {
     let mut m = Mesh::new();
     let w = w.clamp(0.4, 20.0);
     let h = h.clamp(0.2, 16.0);
@@ -294,6 +299,54 @@ pub fn build_stairs_mesh(w: f32, h: f32, d: f32, steps: u32, rail: bool) -> Mesh
         let cur_h = step_h * (i + 1) as f32;
         let cz = -d * 0.5 + step_d * (i as f32 + 0.5);
         append_box_at(&mut m, Vec3::new(0.0, cur_h * 0.5, cz), Vec3::new(w, cur_h, step_d + 0.004), 0.5);
+        // Subtle overhanging stone tread nosing slab for crisp shadow lines between steps
+        if cheek {
+            let nos_h = (step_h * 0.34).clamp(0.03, 0.09);
+            append_box_at(
+                &mut m,
+                Vec3::new(0.0, cur_h - nos_h * 0.5, cz - 0.025),
+                Vec3::new(w + 0.02, nos_h, step_d + 0.055),
+                0.5,
+            );
+        }
+    }
+    if cheek {
+        // Monumental continuous smooth sloped stone stringers (cheek walls) with beveled cap & front pedestal
+        let cw = (w * 0.095).clamp(0.20, 0.42);
+        let par_add = (step_h * 0.65).clamp(0.10, 0.24);
+        let z0 = -d * 0.5 - cw * 0.42;
+        let z1 = d * 0.5 + 0.02;
+        let y0 = (step_h + par_add * 0.85).max(0.24);
+        let y1 = h + par_add;
+        let push_quad = |mesh: &mut Mesh, a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
+            let n = (b - a).cross(d - a).norm();
+            let base = mesh.positions.len() as u32;
+            mesh.push_vert(a, n, Vec2::new(0.0, 0.0));
+            mesh.push_vert(b, n, Vec2::new(1.0, 0.0));
+            mesh.push_vert(c, n, Vec2::new(1.0, 1.0));
+            mesh.push_vert(d, n, Vec2::new(0.0, 1.0));
+            mesh.push_tri(base, base + 1, base + 2);
+            mesh.push_tri(base, base + 2, base + 3);
+        };
+        for &sx in &[-w * 0.5 - cw * 0.46, w * 0.5 + cw * 0.46] {
+            let xl = sx - cw * 0.5;
+            let xr = sx + cw * 0.5;
+            let p_blf = Vec3::new(xl, 0.0, z0);
+            let p_brf = Vec3::new(xr, 0.0, z0);
+            let p_blb = Vec3::new(xl, 0.0, z1);
+            let p_brb = Vec3::new(xr, 0.0, z1);
+            let p_tlf = Vec3::new(xl, y0, z0);
+            let p_trf = Vec3::new(xr, y0, z0);
+            let p_tlb = Vec3::new(xl, y1, z1);
+            let p_trb = Vec3::new(xr, y1, z1);
+            // Continuous sloped top, outer/inner sides, front & back caps, bottom
+            push_quad(&mut m, p_tlf, p_trf, p_trb, p_tlb);
+            push_quad(&mut m, p_blf, p_blb, p_tlb, p_tlf);
+            push_quad(&mut m, p_brb, p_brf, p_trf, p_trb);
+            push_quad(&mut m, p_brf, p_blf, p_tlf, p_trf);
+            push_quad(&mut m, p_blb, p_brb, p_trb, p_tlb);
+            push_quad(&mut m, p_blb, p_blf, p_brf, p_brb);
+        }
     }
     if rail {
         let rh = 0.88f32;

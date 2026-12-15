@@ -577,6 +577,7 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "hair_crown" | "hair_cluster" => super::organic_sheets::make_hair_crown(params),
         "membrane" | "wing_sheet" | "cape_sheet" => super::organic_sheets::make_membrane(params),
         "ribbon_curve" => super::anime_geo::make_ribbon_curve(params),
+        "chain_links" | "chain_spline" => super::chain::make_chain(params),
         "vfx_beam" => super::roblox_vfx_geo::make_vfx_beam(params, 0.0),
         "vfx_trail" => super::roblox_vfx_geo::make_vfx_trail_helix(params, 0.0),
         "vfx_lightning" => super::roblox_vfx_geo::make_vfx_lightning(params, 0.0),

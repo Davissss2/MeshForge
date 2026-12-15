@@ -1,6 +1,7 @@
 // Standard Model Context Protocol (MCP) stdio JSON-RPC 2.0 server
 // Bidirectional --live proxy to running AIBlend Studio HTTP server OR 100% standalone headless!
 
+mod app_studio;
 mod handlers_render;
 mod handlers_roblox;
 mod schemas;
@@ -151,6 +152,9 @@ pub(super) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
 }
 
 fn call_tool_inner(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Value {
+    if let Some(st_res) = app_studio::try_call_studio_tool(engine, name, args) {
+        return st_res;
+    }
     if let Some(ui_res) = crate::mcp_ui::try_call_ui_tool(name, args, live_addr, http_post_helper) {
         return ui_res;
     }
@@ -570,6 +574,22 @@ fn summarize_tool_args(name: &str, args: &Value) -> String {
     name.to_string()
 }
 
+fn summarize_tool_brief(name: &str, args: &Value) -> String {
+    if let Some(dsl) = args.get("dsl").and_then(|v| v.as_str()) {
+        let first = dsl.lines().map(|l| l.trim()).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or(dsl);
+        let n_lines = dsl.lines().filter(|l| !l.trim().is_empty()).count();
+        let snip: String = first.chars().take(52).collect();
+        return if n_lines > 1 { format!("{} (+{}L)", snip, n_lines - 1) } else { snip };
+    }
+    if let Some(p) = args.get("file").or_else(|| args.get("path")).and_then(|v| v.as_str()) {
+        return p.chars().take(52).collect();
+    }
+    if let Some(n) = args.get("name").or_else(|| args.get("kind")).and_then(|v| v.as_str()) {
+        return n.to_string();
+    }
+    name.to_string()
+}
+
 #[allow(dead_code)]
 pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>, trimmed: &str) -> Option<Value> {
     handle_rpc_line_with_profile(engine, live_addr, "all", trimmed)
@@ -600,23 +620,29 @@ pub(crate) fn handle_rpc_line_with_profile(
         "initialize" => {
             let client_ver = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("2024-11-05");
             let ver = match client_ver {
-                "2025-03-26" | "2024-11-05" | "2024-10-07" => client_ver,
+                "2026-01-26" | "2025-06-18" | "2025-03-26" | "2024-11-05" | "2024-10-07" => client_ver,
                 _ => "2024-11-05",
             };
             Ok(Some(json!({
                 "protocolVersion": ver,
-                "capabilities": { "tools": {} },
+                "capabilities": { "tools": {}, "resources": {} },
                 "serverInfo": { "name": "meshforge", "version": env!("CARGO_PKG_VERSION") }
             })))
         }
         "notifications/initialized" => Ok(None),
         "ping" => Ok(Some(json!({}))),
+        "resources/list" => Ok(Some(app_studio::studio_resources_list())),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+            app_studio::read_studio_resource(uri).map(Some)
+        }
         "tools/list" => Ok(Some(tools_list_for_profile(profile))),
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").unwrap_or(&empty_obj);
+            let call_t0 = std::time::Instant::now();
             #[cfg(feature = "web-ui")]
-            let (brief, t0) = (summarize_tool_args(name, args), std::time::Instant::now());
+            let (brief, t0) = (summarize_tool_args(name, args), call_t0);
             #[cfg(feature = "web-ui")]
             if let Some(addr) = live_addr {
                 if is_mutating_mcp_tool(name) {
@@ -639,6 +665,14 @@ pub(crate) fn handle_rpc_line_with_profile(
             let mut res = call_tool(engine, live_addr, name, args);
             #[cfg(not(feature = "web-ui"))]
             let res = call_tool(engine, live_addr, name, args);
+            let call_ok = !res.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+            app_studio::record_activity(
+                name,
+                summarize_tool_brief(name, args),
+                call_ok,
+                call_t0.elapsed().as_millis() as u64,
+                engine.state.version,
+            );
             #[cfg(feature = "web-ui")]
             if let Some(addr) = live_addr {
                 let is_err = res.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
