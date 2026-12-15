@@ -11,7 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
 
-use crate::roblox_cloud::{upload_file_to_roblox, RobloxCloudConfig};
+use crate::roblox_cloud::{upload_assets_parallel, BatchUploadItem, RobloxCloudConfig};
 use crate::textures::encode_png;
 use super::img_decode::decode_image_rgba;
 use super::roblox_script::merge_and_write_asset_ids_luau;
@@ -31,6 +31,7 @@ pub struct PrepIconsOptions {
     pub is_group: bool,
     pub out_assets: Option<String>,
     pub polaris_root: Option<String>,
+    pub concurrency: usize,
 }
 
 impl Default for PrepIconsOptions {
@@ -49,6 +50,7 @@ impl Default for PrepIconsOptions {
             is_group: false,
             out_assets: None,
             polaris_root: None,
+            concurrency: 4,
         }
     }
 }
@@ -457,8 +459,13 @@ pub fn run_prep_icons(opts: &PrepIconsOptions) -> Result<Value, String> {
     };
 
     let mut asset_map: HashMap<String, String> = HashMap::new();
-    let mut items: Vec<Value> = Vec::new();
     let total = cols * rows;
+    let mut prepared: Vec<(String, std::path::PathBuf, usize)> = Vec::with_capacity(total);
+    let mut batch_items: Vec<BatchUploadItem> = if cloud_cfg.is_some() {
+        Vec::with_capacity(total)
+    } else {
+        Vec::new()
+    };
 
     for idx in 0..total {
         let r = idx / cols;
@@ -476,20 +483,57 @@ pub fn run_prep_icons(opts: &PrepIconsOptions) -> Result<Value, String> {
         let out_png = Path::new(&opts.out_dir).join(format!("{}.png", name));
         let png_bytes = encode_png(opts.target_size, opts.target_size, &norm);
         fs::write(&out_png, &png_bytes).map_err(|e| format!("Failed writing {:?}: {}", out_png, e))?;
-
-        let mut rbx_url = String::new();
-        let mut cached = false;
-        if let Some(ref cfg) = cloud_cfg {
-            let up = upload_file_to_roblox(cfg, &out_png, Some(&name))?;
-            rbx_url = up.rbx_url.clone();
-            cached = up.cached;
-            asset_map.insert(name.clone(), up.rbx_url);
+        let byte_len = png_bytes.len();
+        if cloud_cfg.is_some() {
+            batch_items.push(BatchUploadItem {
+                key: name.clone(),
+                display_name: name.clone(),
+                asset_type: "Image".into(),
+                filename: format!("{}.png", name),
+                mime: "image/png".into(),
+                bytes: png_bytes,
+            });
         }
+        prepared.push((name, out_png, byte_len));
+    }
+
+    let mut uploaded_map: HashMap<String, (String, bool)> = HashMap::new();
+    if let Some(ref cfg) = cloud_cfg {
+        let conc = if opts.concurrency == 0 { 4 } else { opts.concurrency.clamp(1, 6) };
+        let results = upload_assets_parallel(cfg, &batch_items, conc);
+        let mut failures: Vec<String> = Vec::new();
+        for (key, res) in results {
+            match res {
+                Ok(mut up) => {
+                    if let Some(ref iid) = up.image_id {
+                        if !iid.is_empty() && up.asset_id != *iid {
+                            up.asset_id = iid.clone();
+                            up.rbx_url = format!("rbxassetid://{}", iid);
+                        }
+                    }
+                    asset_map.insert(key.clone(), up.rbx_url.clone());
+                    uploaded_map.insert(key, (up.rbx_url, up.cached));
+                }
+                Err(e) => failures.push(format!("{}: {}", key, e)),
+            }
+        }
+        if !failures.is_empty() {
+            return Err(format!(
+                "prep_icons parallel upload failed ({} icon(s)): {}",
+                failures.len(),
+                failures.join(" | ")
+            ));
+        }
+    }
+
+    let mut items: Vec<Value> = Vec::with_capacity(prepared.len());
+    for (name, out_png, byte_len) in prepared {
+        let (rbx_url, cached) = uploaded_map.remove(&name).unwrap_or_default();
         items.push(json!({
             "name": name,
             "path": out_png.to_string_lossy(),
             "size": opts.target_size,
-            "bytes": png_bytes.len(),
+            "bytes": byte_len,
             "asset_id": rbx_url,
             "cached": cached,
         }));
@@ -510,6 +554,7 @@ pub fn run_prep_icons(opts: &PrepIconsOptions) -> Result<Value, String> {
         "sheet": opts.sheet_path,
         "grid": format!("{}x{}", cols, rows),
         "target_size": opts.target_size,
+        "concurrency": if opts.concurrency == 0 { 4 } else { opts.concurrency.clamp(1, 6) },
         "icons": items,
         "uploaded": asset_map.len(),
         "assets_luau": assets_written,

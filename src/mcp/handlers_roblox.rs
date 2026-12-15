@@ -214,7 +214,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     });
                 }
                 let apath_ref = out_assets.as_deref().map(std::path::Path::new);
-                return match crate::roblox_cloud::upload_assets_atomic(&cfg, batch_items, apath_ref) {
+                let conc = args.get("concurrency").and_then(|v| v.as_u64()).unwrap_or(4).clamp(1, 6) as usize;
+                return match crate::roblox_cloud::upload_assets_atomic_ex(&cfg, batch_items, apath_ref, conc) {
                     Ok(done) => {
                         let entries: Vec<Value> = done.iter().map(|(k, r)| json!({
                             "key": k,
@@ -665,11 +666,15 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let legacy = args.get("legacy_editable_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
             let upload_mesh = args.get("upload_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
             let upload_tex = args.get("upload_textures").and_then(|v| v.as_bool()).unwrap_or(false);
-            let bake_atlas = args.get("bake_atlas").and_then(|v| v.as_bool()).unwrap_or(false);
-            let merge_by_material = args.get("merge_by_material").and_then(|v| v.as_bool()).unwrap_or(true) && !bake_atlas;
+            let split_by_material = args.get("split_by_material").and_then(|v| v.as_bool()).unwrap_or(false);
+            let material_textures = args.get("material_textures").and_then(|v| v.as_object());
+            let pbr_textures_dir = args.get("pbr_textures_dir").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let concurrency = args.get("concurrency").and_then(|v| v.as_u64()).unwrap_or(4).clamp(1, 6) as usize;
+            let bake_atlas = args.get("bake_atlas").and_then(|v| v.as_bool()).unwrap_or(false) && !split_by_material;
+            let merge_by_material = args.get("merge_by_material").and_then(|v| v.as_bool()).unwrap_or(true) && !bake_atlas && !split_by_material;
             let merge_meshes = if bake_atlas {
                 true
-            } else if merge_by_material {
+            } else if merge_by_material || split_by_material {
                 false
             } else {
                 args.get("merge_meshes").and_then(|v| v.as_bool()).unwrap_or(true)
@@ -806,19 +811,50 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 });
                 let _ = write_file_auto(&manifest_path, &serde_json::to_string_pretty(&manifest).unwrap_or_default());
 
+                let area_stud2 = super::handlers_roblox_split::compute_scene_surface_area_stud2(engine);
+                if area_stud2 > 64.0 {
+                    upload_warnings.push(format!(
+                        "Surface area {:.1} stud^2 > 64 stud^2: bake_atlas packs all materials into 1 {}px atlas (low texel density). Use split_by_material=true + material_textures/pbr_textures_dir for 120-200 px/stud.",
+                        area_stud2, atlas_res
+                    ));
+                }
                 if upload_tex {
                     if let Some(ref cfg) = cfg_opt {
+                        let mut atlas_jobs: Vec<crate::roblox_cloud::BatchUploadItem> = Vec::new();
                         if pbr.color_map.is_empty() {
-                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Atlas_Color", name), "Image", "atlas_color.png", "image/png", &baked.color_png) { pbr.color_map = r.rbx_url; }
+                            atlas_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                                key: "C".into(), display_name: format!("{}_Atlas_Color", name),
+                                asset_type: "Image".into(), filename: "atlas_color.png".into(), mime: "image/png".into(), bytes: baked.color_png.clone(),
+                            });
                         }
                         if pbr.normal_map.is_empty() {
-                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Atlas_Normal", name), "Image", "atlas_normal.png", "image/png", &baked.normal_png) { pbr.normal_map = r.rbx_url; }
+                            atlas_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                                key: "N".into(), display_name: format!("{}_Atlas_Normal", name),
+                                asset_type: "Image".into(), filename: "atlas_normal.png".into(), mime: "image/png".into(), bytes: baked.normal_png.clone(),
+                            });
                         }
                         if pbr.roughness_map.is_empty() {
-                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Atlas_Rough", name), "Image", "atlas_rough.png", "image/png", &baked.roughness_png) { pbr.roughness_map = r.rbx_url; }
+                            atlas_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                                key: "R".into(), display_name: format!("{}_Atlas_Rough", name),
+                                asset_type: "Image".into(), filename: "atlas_rough.png".into(), mime: "image/png".into(), bytes: baked.roughness_png.clone(),
+                            });
                         }
                         if pbr.metalness_map.is_empty() {
-                            if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_Atlas_Metal", name), "Image", "atlas_metal.png", "image/png", &baked.metalness_png) { pbr.metalness_map = r.rbx_url; }
+                            atlas_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                                key: "M".into(), display_name: format!("{}_Atlas_Metal", name),
+                                asset_type: "Image".into(), filename: "atlas_metal.png".into(), mime: "image/png".into(), bytes: baked.metalness_png.clone(),
+                            });
+                        }
+                        for (k, res) in crate::roblox_cloud::upload_assets_parallel(cfg, &atlas_jobs, concurrency) {
+                            if let Ok(r) = res {
+                                match k.as_str() {
+                                    "C" => pbr.color_map = r.rbx_url,
+                                    "N" => pbr.normal_map = r.rbx_url,
+                                    "R" => pbr.roughness_map = r.rbx_url,
+                                    "M" => pbr.metalness_map = r.rbx_url,
+                                    _ => {}
+                                }
+                            }
                         }
                     }
                 }
@@ -893,11 +929,36 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 return tool_err(format!("Write FBX error {}: {}", out_fbx, e));
             }
             extra.push_str(&format!(
-                " + Binary FBX 7.4 {} ({} B, merge_meshes={}, merge_by_material={}, bake_atlas={})",
-                out_fbx, fbx_bytes.len(), merge_meshes, merge_by_material, bake_atlas
+                " + Binary FBX 7.4 {} ({} B, merge_meshes={}, merge_by_material={}, split_by_material={}, bake_atlas={})",
+                out_fbx, fbx_bytes.len(), merge_meshes, merge_by_material, split_by_material, bake_atlas
             ));
 
-            if merge_by_material {
+            if split_by_material {
+                match super::handlers_roblox_split::export_split_by_material(
+                    engine,
+                    name,
+                    &asset_dir,
+                    atlas_res,
+                    bake_ao,
+                    uv_world_scale,
+                    roblox_axes,
+                    material_variant,
+                    studs_per_tile,
+                    &emissive_mode,
+                    upload_mesh,
+                    upload_tex,
+                    concurrency,
+                    cfg_opt.as_ref(),
+                    material_textures,
+                    pbr_textures_dir,
+                    &mut pbr,
+                    &mut m_assets,
+                    &mut upload_warnings,
+                ) {
+                    Ok(split_note) => extra.push_str(&split_note),
+                    Err(e) => return tool_err(e),
+                }
+            } else if merge_by_material {
                 let mut seen_mats: Vec<String> = Vec::new();
                 let mut by_mat_world: std::collections::HashMap<String, crate::mesh::Mesh> = std::collections::HashMap::new();
                 let mut by_mat_count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -1070,10 +1131,19 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     } else {
                         String::new()
                     };
+                    let (rbx_size, rbx_center) = by_mat_world
+                        .get(&mid)
+                        .map(|wm_m| {
+                            let (_, _, sz, ctr) = super::handlers_roblox_split::compute_mesh_roblox_bounds(wm_m, engine.studs_scale(), roblox_axes);
+                            (sz, ctr)
+                        })
+                        .unwrap_or(([0.0; 3], [0.0; 3]));
                     let mat_em_hex = engine.state.materials.get(&mid).map(|m| m.emissive.clone()).unwrap_or_default();
                     manifest_subs.push(json!({
                         "submesh": sub_name,
                         "material": mid,
+                        "roblox_size": rbx_size,
+                        "roblox_center": rbx_center,
                         "alpha_mode": amode,
                         "double_sided": entry.double_sided,
                         "roblox_material": if !entry.roblox_material.is_empty() { entry.roblox_material.clone() } else if has_emissive { "Neon".to_string() } else { "SmoothPlastic".to_string() },
@@ -1127,6 +1197,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             }
 
             let pbr_prefix = args.get("pbr_prefix").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            if !split_by_material {
             if let Some(ref cfg) = cfg_opt {
                 if upload_mesh && pbr.mesh_id.is_empty() {
                     // Roblox Open Cloud Assets API v1 requires Binary FBX 7.4 for Model/Mesh ingestion!
@@ -1136,21 +1207,23 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     }
                 }
                 if upload_tex && !bake_atlas && !merge_by_material {
+                    let mut tex_jobs: Vec<crate::roblox_cloud::BatchUploadItem> = Vec::new();
                     if let Some(pref) = pbr_prefix {
-                        let up_map = |suffix: &str, label: &str| -> Option<String> {
+                        for (code, suffix, already) in [
+                            ("C", "Color", !pbr.color_map.is_empty()),
+                            ("N", "Normal", !pbr.normal_map.is_empty()),
+                            ("R", "Roughness", !pbr.roughness_map.is_empty()),
+                            ("M", "Metalness", !pbr.metalness_map.is_empty()),
+                        ] {
+                            if already { continue; }
                             let p = format!("{}_{}.png", pref, suffix);
-                            if std::path::Path::new(&p).exists() {
-                                upload_file_to_roblox(cfg, std::path::Path::new(&p), Some(&format!("{}_{}", name, label)))
-                                    .ok()
-                                    .map(|r| r.rbx_url)
-                            } else {
-                                None
+                            if let Ok(bytes) = std::fs::read(&p) {
+                                tex_jobs.push(crate::roblox_cloud::BatchUploadItem {
+                                    key: code.into(), display_name: format!("{}_{}", name, suffix),
+                                    asset_type: "Image".into(), filename: format!("{}.png", suffix.to_lowercase()), mime: "image/png".into(), bytes,
+                                });
                             }
-                        };
-                        if pbr.color_map.is_empty() { if let Some(u) = up_map("Color", "Color") { pbr.color_map = u; } }
-                        if pbr.normal_map.is_empty() { if let Some(u) = up_map("Normal", "Normal") { pbr.normal_map = u; } }
-                        if pbr.roughness_map.is_empty() { if let Some(u) = up_map("Roughness", "Roughness") { pbr.roughness_map = u; } }
-                        if pbr.metalness_map.is_empty() { if let Some(u) = up_map("Metalness", "Metalness") { pbr.metalness_map = u; } }
+                        }
                     } else if let Some((mid, mat)) = engine.state.materials.iter().find(|(k, _)| k.as_str() != "default").or_else(|| engine.state.materials.iter().next()) {
                         let mut merged_m = crate::mesh::Mesh::new();
                         for (o, m, wm) in engine.build_all_meshes() {
@@ -1165,12 +1238,26 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps_for_mesh(
                             mat, atlas_res, m_opt, None, None, bake_ao && !material_variant,
                         );
-                        if pbr.color_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Color", name, mid), "Image", "color.png", "image/png", &c_png) { pbr.color_map = r.rbx_url; } }
-                        if pbr.normal_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Normal", name, mid), "Image", "normal.png", "image/png", &n_png) { pbr.normal_map = r.rbx_url; } }
-                        if pbr.roughness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Rough", name, mid), "Image", "rough.png", "image/png", &r_png) { pbr.roughness_map = r.rbx_url; } }
-                        if pbr.metalness_map.is_empty() { if let Ok(r) = crate::roblox_cloud::upload_asset_bytes(cfg, &format!("{}_{}_Metal", name, mid), "Image", "metal.png", "image/png", &m_png) { pbr.metalness_map = r.rbx_url; } }
+                        if pbr.color_map.is_empty() { tex_jobs.push(crate::roblox_cloud::BatchUploadItem { key: "C".into(), display_name: format!("{}_{}_Color", name, mid), asset_type: "Image".into(), filename: "color.png".into(), mime: "image/png".into(), bytes: c_png }); }
+                        if pbr.normal_map.is_empty() { tex_jobs.push(crate::roblox_cloud::BatchUploadItem { key: "N".into(), display_name: format!("{}_{}_Normal", name, mid), asset_type: "Image".into(), filename: "normal.png".into(), mime: "image/png".into(), bytes: n_png }); }
+                        if pbr.roughness_map.is_empty() { tex_jobs.push(crate::roblox_cloud::BatchUploadItem { key: "R".into(), display_name: format!("{}_{}_Rough", name, mid), asset_type: "Image".into(), filename: "rough.png".into(), mime: "image/png".into(), bytes: r_png }); }
+                        if pbr.metalness_map.is_empty() { tex_jobs.push(crate::roblox_cloud::BatchUploadItem { key: "M".into(), display_name: format!("{}_{}_Metal", name, mid), asset_type: "Image".into(), filename: "metal.png".into(), mime: "image/png".into(), bytes: m_png }); }
+                    }
+                    if !tex_jobs.is_empty() {
+                        for (k, res) in crate::roblox_cloud::upload_assets_parallel(cfg, &tex_jobs, concurrency) {
+                            if let Ok(r) = res {
+                                match k.as_str() {
+                                    "C" => pbr.color_map = r.rbx_url,
+                                    "N" => pbr.normal_map = r.rbx_url,
+                                    "R" => pbr.roughness_map = r.rbx_url,
+                                    "M" => pbr.metalness_map = r.rbx_url,
+                                    _ => {}
+                                }
+                            }
+                        }
                     }
                 }
+            }
             }
             let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
                 polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string())

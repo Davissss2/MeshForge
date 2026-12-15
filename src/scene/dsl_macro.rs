@@ -239,7 +239,7 @@ fn expand_block(
                     };
                     if !mname_raw.is_empty() {
                         let params: Vec<String> = rest_params
-                            .split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')')
+                            .split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')' || c == '[' || c == ']')
                             .map(|p| p.trim().trim_start_matches('$').to_string())
                             .filter(|p| !p.is_empty())
                             .collect();
@@ -293,7 +293,10 @@ fn expand_block(
                         .min(MAX_REPEAT);
                     let var_name = htoks
                         .get(1)
-                        .map(|v| v.trim_start_matches('$').to_string())
+                        .map(|v| {
+                            v.trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | '$' | ','))
+                                .to_string()
+                        })
                         .filter(|v| !v.is_empty())
                         .unwrap_or_else(|| "i".to_string());
                     let prev_i = vars.get(&var_name).cloned();

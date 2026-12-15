@@ -73,24 +73,57 @@ pub fn has_degenerate_uvs(mesh: &Mesh) -> bool {
     (umax - umin) < 1e-4 || (vmax - vmin) < 1e-4
 }
 
-/// Computes `(uv_fill_pct, texel_density_1024_px_per_stud)` in Roblox world space (1m = 3.57 studs).
-pub fn uv_fill_and_texel_density(mesh: &Mesh, wm: &crate::math::Mat4, meters_to_studs: f32) -> (f32, f32) {
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UvAuditStats {
+    pub uv_fill_pct: f32,
+    pub texel_density_1024: f32,
+    pub degenerate_faces: usize,
+    pub total_faces: usize,
+    pub out_of_unit_bounds: bool,
+}
+
+/// Detailed UV audit metrics distinguishing `[0..1]` atlas fill from world-space tiling (`box_world`).
+pub fn uv_audit_stats(mesh: &Mesh, wm: &crate::math::Mat4, meters_to_studs: f32) -> UvAuditStats {
     if mesh.uvs.len() != mesh.positions.len() || mesh.indices.len() < 3 {
-        return (0.0, 0.0);
+        return UvAuditStats::default();
     }
     const G: usize = 64;
     let mut grid = [0u8; G * G];
     let mut world_area = 0.0f64;
     let mut uv_area = 0.0f64;
+    let mut degenerate_faces = 0usize;
+    let mut total_faces = 0usize;
+    let (mut umin, mut umax, mut vmin, mut vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for uv in &mesh.uvs {
+        if uv[0].is_finite() && uv[1].is_finite() {
+            umin = umin.min(uv[0]);
+            umax = umax.max(uv[0]);
+            vmin = vmin.min(uv[1]);
+            vmax = vmax.max(uv[1]);
+        }
+    }
+    let out_of_unit_bounds = umin.is_finite()
+        && (umin < -0.05 || umax > 1.05 || vmin < -0.05 || vmax > 1.05);
+
     for tri in mesh.indices.chunks_exact(3) {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
         if i0 >= mesh.positions.len() || i1 >= mesh.positions.len() || i2 >= mesh.positions.len() { continue; }
         let p0 = wm.transform_point(Vec3::from_arr(mesh.positions[i0])) * meters_to_studs;
         let p1 = wm.transform_point(Vec3::from_arr(mesh.positions[i1])) * meters_to_studs;
         let p2 = wm.transform_point(Vec3::from_arr(mesh.positions[i2])) * meters_to_studs;
-        world_area += 0.5 * (p1 - p0).cross(p2 - p0).len() as f64;
+        let tri_world_area = 0.5 * (p1 - p0).cross(p2 - p0).len() as f64;
+        world_area += tri_world_area;
         let (u0, u1, u2) = (mesh.uvs[i0], mesh.uvs[i1], mesh.uvs[i2]);
-        uv_area += 0.5 * ((u1[0] - u0[0]) as f64 * (u2[1] - u0[1]) as f64 - (u2[0] - u0[0]) as f64 * (u1[1] - u0[1]) as f64).abs();
+        let tri_uv_area = 0.5 * ((u1[0] - u0[0]) as f64 * (u2[1] - u0[1]) as f64 - (u2[0] - u0[0]) as f64 * (u1[1] - u0[1]) as f64).abs();
+        uv_area += tri_uv_area;
+        if tri_world_area > 1e-6 {
+            total_faces += 1;
+            if !u0[0].is_finite() || !u0[1].is_finite() || !u1[0].is_finite() || !u1[1].is_finite()
+                || !u2[0].is_finite() || !u2[1].is_finite() || tri_uv_area < 1e-8
+            {
+                degenerate_faces += 1;
+            }
+        }
         let (ax, ay) = (u0[0].clamp(0.0, 1.0) * G as f32, u0[1].clamp(0.0, 1.0) * G as f32);
         let (bx, by) = (u1[0].clamp(0.0, 1.0) * G as f32, u1[1].clamp(0.0, 1.0) * G as f32);
         let (cx, cy) = (u2[0].clamp(0.0, 1.0) * G as f32, u2[1].clamp(0.0, 1.0) * G as f32);
@@ -115,7 +148,19 @@ pub fn uv_fill_and_texel_density(mesh: &Mesh, wm: &crate::math::Mat4, meters_to_
     }
     let fill = (grid.iter().filter(|&&v| v != 0).count() as f32 / (G * G) as f32) * 100.0;
     let td = if world_area > 1e-6 { ((uv_area * 1024.0 * 1024.0) / world_area).sqrt() as f32 } else { 0.0 };
-    ((fill * 10.0).round() / 10.0, (td * 10.0).round() / 10.0)
+    UvAuditStats {
+        uv_fill_pct: (fill * 10.0).round() / 10.0,
+        texel_density_1024: (td * 10.0).round() / 10.0,
+        degenerate_faces,
+        total_faces,
+        out_of_unit_bounds,
+    }
+}
+
+/// Computes `(uv_fill_pct, texel_density_1024_px_per_stud)` in Roblox world space (1m = 3.57 studs).
+pub fn uv_fill_and_texel_density(mesh: &Mesh, wm: &crate::math::Mat4, meters_to_studs: f32) -> (f32, f32) {
+    let st = uv_audit_stats(mesh, wm, meters_to_studs);
+    (st.uv_fill_pct, st.texel_density_1024)
 }
 
 #[derive(Clone)]

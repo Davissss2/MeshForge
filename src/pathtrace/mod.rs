@@ -510,9 +510,8 @@ pub fn pathtrace_rgba_full(engine: &SceneEngine, width: u32, height: u32, sample
         let has_vfx_shader = !is_water
             && !is_pbr_alpha_cutout
             && vfx_frame.is_none()
-            && mat.volumetric <= 0.01
             && mat.transmission <= 0.05
-            && (mat.blend == "add" || mat.blend == "alpha" || has_uv_fx || anim_op < 0.99);
+            && (mat.blend == "add" || mat.blend == "alpha" || mat.volumetric > 0.01 || has_uv_fx || anim_op < 0.99);
         let mut ramp_cols = [[0.0f32; 3]; 3];
         let ramp_stops = mat.vfx_ramp.len().min(3) as u8;
         for (ri, hex) in mat.vfx_ramp.iter().take(3).enumerate() {

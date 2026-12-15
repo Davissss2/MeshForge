@@ -662,15 +662,26 @@ pub fn resolve_image_id(api_key: &str, decal_or_image_id: &str) -> String {
 
 /// Atomic batch upload to Roblox Open Cloud + guaranteed ImageId resolution + atomic `AssetIds.luau` update.
 /// If ANY upload in the batch fails, returns `Err` WITHOUT partially mutating `AssetIds.luau`.
+#[allow(dead_code)]
 pub fn upload_assets_atomic(
     cfg: &RobloxCloudConfig,
     items: Vec<BatchUploadItem>,
     asset_ids_path: Option<&Path>,
 ) -> Result<Vec<(String, RobloxUploadResult)>, String> {
+    upload_assets_atomic_ex(cfg, items, asset_ids_path, 4)
+}
+
+/// Atomic batch upload with configurable concurrency (`1..=6`, default `4`).
+pub fn upload_assets_atomic_ex(
+    cfg: &RobloxCloudConfig,
+    items: Vec<BatchUploadItem>,
+    asset_ids_path: Option<&Path>,
+    max_concurrency: usize,
+) -> Result<Vec<(String, RobloxUploadResult)>, String> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let results = upload_assets_parallel(cfg, &items, 4);
+    let results = upload_assets_parallel(cfg, &items, max_concurrency.clamp(1, 6));
     let mut succeeded: Vec<(String, RobloxUploadResult)> = Vec::with_capacity(results.len());
     let mut failures: Vec<String> = Vec::new();
     for (key, res) in results {

@@ -10,7 +10,7 @@ use super::{ensure_outward_winding, Mesh};
 #[inline]
 fn lcg(state: &mut u64) -> f32 {
     *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-    (((*state >> 33) as u32) as f32) / (u32::MAX as f32)
+    (((*state >> 32) as u32) as f32) / (u32::MAX as f32)
 }
 
 /// Dense low multi-cluster shrub grounded cleanly at y = 0.
@@ -27,6 +27,7 @@ pub fn build_bush_mesh(rx: f32, ry: f32, rz: f32, cards: u32, card_sz: f32, leaf
         seed,
         leaf_style: leaf_style.to_string(),
         wind_vcol: true,
+        ..Default::default()
     };
     let mut m = build_foliage_cards(&fp, None);
     // Ground shrub cleanly so its base sits at y = 0

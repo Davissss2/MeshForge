@@ -295,7 +295,8 @@ pub(super) fn tools_list() -> &'static Value {
                         "api_key": { "type": "string" },
                         "env_path": { "type": "string" },
                         "creator_id": { "type": "string" },
-                        "is_group": { "type": "boolean" }
+                        "is_group": { "type": "boolean" },
+                        "concurrency": { "type": "integer" }
                     }
                 }
             }),
@@ -476,6 +477,10 @@ pub(super) fn tools_list() -> &'static Value {
                         "upload_mesh": { "type": "boolean" },
                         "merge_meshes": { "type": "boolean" },
                         "merge_by_material": { "type": "boolean" },
+                        "split_by_material": { "type": "boolean" },
+                        "material_textures": { "type": "object" },
+                        "pbr_textures_dir": { "type": "string" },
+                        "concurrency": { "type": "integer" },
                         "bake_atlas": { "type": "boolean" },
                         "atlas_res": { "type": "integer" },
                         "bake_ao": { "type": "boolean" },

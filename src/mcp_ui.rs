@@ -200,7 +200,8 @@ pub fn ui_tool_schemas() -> Vec<Value> {
                     "creator_id": { "type": "string" },
                     "is_group": { "type": "boolean" },
                     "out_assets": { "type": "string" },
-                    "polaris_root": { "type": "string" }
+                    "polaris_root": { "type": "string" },
+                    "concurrency": { "type": "integer" }
                 },
                 "required": ["sheet_path"]
             }
@@ -445,6 +446,7 @@ pub fn try_call_ui_tool(
                 is_group: args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false),
                 out_assets: args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 polaris_root: args.get("polaris_root").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                concurrency: args.get("concurrency").and_then(|v| v.as_u64()).unwrap_or(4).clamp(1, 6) as usize,
             };
             match crate::ui_maker::run_prep_icons(&opts) {
                 Ok(v) => Some(tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default())),

@@ -49,6 +49,21 @@ impl CoatShape {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoatOrient {
+    Normal,
+    Shingle,
+    Up,
+    Radial,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoatGrad {
+    Blade,
+    Ny,
+    Y,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CoatParams {
     pub shape: CoatShape,
@@ -60,8 +75,19 @@ pub struct CoatParams {
     pub max_ny: f32,
     pub cluster: f32,
     pub c1: Option<[f32; 4]>,
+    pub cmid: Option<[f32; 4]>,
     pub c2: Option<[f32; 4]>,
     pub seed: u32,
+    pub orient: CoatOrient,
+    pub grad: CoatGrad,
+    pub fold: f32,
+    pub nblend: f32,
+    pub double_sided: bool,
+    pub var: f32,
+    pub keep_base: bool,
+    pub base_c: Option<[f32; 4]>,
+    pub base_shrink: f32,
+    pub rosette: u32,
 }
 
 impl Default for CoatParams {
@@ -76,8 +102,19 @@ impl Default for CoatParams {
             max_ny: 1.0,
             cluster: 0.0,
             c1: None,
+            cmid: None,
             c2: None,
             seed: 42,
+            orient: CoatOrient::Normal,
+            grad: CoatGrad::Blade,
+            fold: 0.0,
+            nblend: 0.0,
+            double_sided: false,
+            var: 0.15,
+            keep_base: true,
+            base_c: None,
+            base_shrink: 0.0,
+            rosette: 1,
         }
     }
 }
@@ -104,6 +141,7 @@ pub fn parse_coat_params(args: &[&str]) -> CoatParams {
                 "max_ny" => p.max_ny = vl.parse::<f32>().unwrap_or(1.0),
                 "cluster" | "patch" => p.cluster = vl.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
                 "c1" | "root" | "base" => p.c1 = Some(hex4(vl)),
+                "cmid" | "mid" => p.cmid = Some(hex4(vl)),
                 "c2" | "tip" | "top" => p.c2 = Some(hex4(vl)),
                 "c" | "color" => {
                     let c = hex4(vl);
@@ -111,6 +149,25 @@ pub fn parse_coat_params(args: &[&str]) -> CoatParams {
                     p.c2 = Some(c);
                 }
                 "seed" => p.seed = vl.parse::<f32>().unwrap_or(42.0).round() as u32,
+                "orient" | "mode" => p.orient = match vl.to_lowercase().as_str() {
+                    "shingle" | "canopy" | "cascade" | "overlap" => CoatOrient::Shingle,
+                    "up" | "tuft" => CoatOrient::Up,
+                    "radial" | "out" => CoatOrient::Radial,
+                    _ => CoatOrient::Normal,
+                },
+                "grad" | "gradient" => p.grad = match vl.to_lowercase().as_str() {
+                    "ny" | "normal_y" | "dome" => CoatGrad::Ny,
+                    "y" | "height" => CoatGrad::Y,
+                    _ => CoatGrad::Blade,
+                },
+                "fold" | "crease" | "midrib" => p.fold = vl.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.85),
+                "nblend" | "normal_blend" => p.nblend = vl.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
+                "ds" | "double_sided" | "double" => p.double_sided = vl != "0" && !vl.eq_ignore_ascii_case("false"),
+                "var" | "jitter" => p.var = vl.parse::<f32>().unwrap_or(0.15).clamp(0.0, 0.45),
+                "keep_base" | "base_keep" => p.keep_base = vl != "0" && !vl.eq_ignore_ascii_case("false"),
+                "base_c" | "core_c" => p.base_c = Some(hex4(vl)),
+                "base_shrink" | "core_shrink" => p.base_shrink = vl.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.5),
+                "rosette" | "sprig" | "fan" => p.rosette = vl.parse::<f32>().unwrap_or(1.0).round().clamp(1.0, 5.0) as u32,
                 _ => {}
             }
         } else if i == 0 && tok.chars().next().map(|c| c.is_alphabetic()).unwrap_or(false) {
@@ -147,11 +204,8 @@ pub fn apply_fur_coat(
         width,
         droop,
         min_ny,
-        max_ny: 1.0,
-        cluster: 0.0,
-        c1: None,
-        c2: None,
         seed,
+        ..CoatParams::default()
     });
 }
 
@@ -170,29 +224,42 @@ pub fn apply_moss_coat(
         width: size,
         droop: 0.0,
         min_ny: min_ny.clamp(-0.2, 0.92),
-        max_ny: 1.0,
         cluster: 0.92,
         c1: Some([0.11, 0.25, 0.04, 1.0]),
         c2: Some([0.36, 0.58, 0.09, 1.0]),
         seed,
+        ..CoatParams::default()
     });
 }
 
+#[inline]
+fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let t = t.clamp(0.0, 1.0);
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1.0]
+}
+
+#[inline]
+fn scale4(c: [f32; 4], k: f32) -> [f32; 4] {
+    [(c[0] * k).clamp(0.0, 1.0), (c[1] * k).clamp(0.0, 1.0), (c[2] * k).clamp(0.0, 1.0), 1.0]
+}
+
 /// Universal parametric Layer-1 surface scatter / groom primitive (`mod <id> coat:...`).
-/// Generates area-weighted strands, clumps, spikes, crystals, scales, or leaf blades across any mesh
-/// with normal-Y filtering, organic spatial clustering, gravity/combing droop, and root-to-tip vertex colors.
+/// Generates area-weighted strands, clumps, spikes, crystals, scales, or 3D ovate folded leaf blades
+/// across any mesh with normal-Y filtering, organic clustering, shingle orientation, dome gradients & vertex colors.
 pub fn apply_surface_coat(mesh: &mut Mesh, params: &CoatParams) {
     let tri_cnt = mesh.indices.len() / 3;
     if tri_cnt == 0 || mesh.positions.is_empty() {
         return;
     }
-    let n_items = params.count.clamp(12, 6500) as usize;
+    let n_items = params.count.clamp(12, 12000) as usize;
     let base_len = params.length.clamp(0.01, 2.5);
-    let base_w = params.width.clamp(0.004, 1.2);
+    let base_w = params.width.clamp(0.004, 1.5);
     let droop_f = params.droop.clamp(-0.95, 0.95);
     let ny_min = params.min_ny.clamp(-1.01, 0.99);
     let ny_max = params.max_ny.clamp(ny_min + 0.01, 1.01);
     let cluster = params.cluster.clamp(0.0, 1.0);
+    let (mn_b, mx_b) = mesh.bounds();
+    let span_y = (mx_b.y - mn_b.y).max(1e-4);
 
     if mesh.colors.len() != mesh.positions.len() {
         mesh.colors.resize(mesh.positions.len(), [1.0, 1.0, 1.0, 1.0]);
@@ -240,7 +307,7 @@ pub fn apply_surface_coat(mesh: &mut Mesh, params: &CoatParams) {
 
     for k in 0..n_items {
         let h = s0.wrapping_add((k as u32).wrapping_mul(747_796_405));
-        let pick = rand01(h) * total_w;
+        let pick = ((k as f32 + rand01(h)) / n_items as f32) * total_w;
         let idx = cdf
             .binary_search_by(|e| e.0.total_cmp(&pick))
             .unwrap_or_else(|i| i.min(cdf.len() - 1));
@@ -253,24 +320,44 @@ pub fn apply_surface_coat(mesh: &mut Mesh, params: &CoatParams) {
             r2 = 1.0 - r2;
         }
         let pos = p0 * (1.0 - r1 - r2) + p1 * r1 + p2 * r2;
-        let len = base_len * (0.65 + 0.70 * rand01(h ^ 0x1234_5678));
-        let wid = base_w * (0.72 + 0.56 * rand01(h ^ 0x8765_4321));
-        let jitter = 0.85 + 0.30 * rand01(h ^ 0xabcd_ef01);
+        let len = base_len * (0.70 + 0.58 * rand01(h ^ 0x1234_5678));
+        let wid = base_w * (0.76 + 0.48 * rand01(h ^ 0x8765_4321));
+        let var = params.var.clamp(0.0, 0.45);
+        let jitter = (1.0 - var) + 2.0 * var * rand01(h ^ 0xabcd_ef01);
 
-        let root_c = params.c1.map(|c| [(c[0] * jitter).min(1.0), (c[1] * jitter).min(1.0), (c[2] * jitter).min(1.0), 1.0]).unwrap_or([
-            (surf_c[0] * 0.48 * jitter).clamp(0.0, 1.0),
-            (surf_c[1] * 0.45 * jitter).clamp(0.0, 1.0),
-            (surf_c[2] * 0.42 * jitter).clamp(0.0, 1.0),
-            1.0,
-        ]);
-        let warm_rim = 1.0 + (n.y.max(0.0) * 0.22);
-        let tip_c = params.c2.map(|c| [(c[0] * jitter).min(1.0), (c[1] * jitter).min(1.0), (c[2] * jitter).min(1.0), 1.0]).unwrap_or([
-            (surf_c[0] * 1.28 * warm_rim * jitter).clamp(0.0, 1.0),
-            (surf_c[1] * 1.18 * warm_rim * jitter).clamp(0.0, 1.0),
-            (surf_c[2] * 1.04 * warm_rim * jitter).clamp(0.0, 1.0),
-            1.0,
-        ]);
-        let mid_c = [(root_c[0] + tip_c[0]) * 0.5, (root_c[1] + tip_c[1]) * 0.5, (root_c[2] + tip_c[2]) * 0.5, 1.0];
+        let (root_c, mid_c, tip_c) = if !matches!(params.grad, CoatGrad::Blade) && params.c1.is_some() && params.c2.is_some() {
+            let c1 = params.c1.unwrap();
+            let c2 = params.c2.unwrap();
+            let t_raw = match params.grad {
+                CoatGrad::Ny => (n.y * 0.58 + 0.42).clamp(0.0, 1.0),
+                CoatGrad::Y => ((pos.y - mn_b.y) / span_y).clamp(0.0, 1.0),
+                CoatGrad::Blade => 0.5,
+            };
+            let t = (t_raw + (rand01(h ^ 0x7135_2199) - 0.5) * var * 1.4).clamp(0.0, 1.0);
+            let base = if let Some(cm) = params.cmid {
+                if t < 0.5 { lerp4(c1, cm, t * 2.0) } else { lerp4(cm, c2, (t - 0.5) * 2.0) }
+            } else {
+                lerp4(c1, c2, t)
+            };
+            let bc = scale4(base, (0.90 + 0.20 * rand01(h ^ 0x2468_ace1)).clamp(0.75, 1.15));
+            (scale4(bc, 0.78), bc, scale4(bc, 1.10))
+        } else {
+            let rc = params.c1.map(|c| scale4(c, jitter)).unwrap_or([
+                (surf_c[0] * 0.48 * jitter).clamp(0.0, 1.0),
+                (surf_c[1] * 0.45 * jitter).clamp(0.0, 1.0),
+                (surf_c[2] * 0.42 * jitter).clamp(0.0, 1.0),
+                1.0,
+            ]);
+            let warm_rim = 1.0 + (n.y.max(0.0) * 0.22);
+            let tc = params.c2.map(|c| scale4(c, jitter)).unwrap_or([
+                (surf_c[0] * 1.28 * warm_rim * jitter).clamp(0.0, 1.0),
+                (surf_c[1] * 1.18 * warm_rim * jitter).clamp(0.0, 1.0),
+                (surf_c[2] * 1.04 * warm_rim * jitter).clamp(0.0, 1.0),
+                1.0,
+            ]);
+            let mc = params.cmid.map(|c| scale4(c, jitter)).unwrap_or_else(|| lerp4(rc, tc, 0.5));
+            (rc, mc, tc)
+        };
 
         let (tx, ty) = basis_from_dir(n);
         let ang0 = rand01(h ^ 0x3333_7777) * std::f32::consts::TAU;
@@ -369,28 +456,51 @@ pub fn apply_surface_coat(mesh: &mut Mesh, params: &CoatParams) {
             }
             CoatShape::Scale | CoatShape::Leaf => {
                 let is_scale = matches!(params.shape, CoatShape::Scale);
-                let fwd = if is_scale {
-                    let g = Vec3::new(0.0, -1.0, 0.0);
-                    let proj = g - n * g.dot(n);
-                    if proj.len() > 0.05 { proj.norm() } else { tx }
+                let rich_blade = params.fold > 1e-3 || params.double_sided || params.rosette > 1 || !matches!(params.orient, CoatOrient::Normal);
+                if !rich_blade {
+                    let fwd = if is_scale {
+                        let g = Vec3::new(0.0, -1.0, 0.0);
+                        let proj = g - n * g.dot(n);
+                        if proj.len() > 0.05 { proj.norm() } else { tx }
+                    } else {
+                        (n * 0.72 + (tx * ang0.cos() + ty * ang0.sin()) * 0.68).norm()
+                    };
+                    let lift = if is_scale { n * (wid * 0.32) } else { n * (len * 0.24) };
+                    let side = fwd.cross(n).norm();
+                    let p_root = pos + n * (wid * 0.08);
+                    let p_l = p_root + fwd * (len * 0.48) + side * wid + lift * 0.5;
+                    let p_r = p_root + fwd * (len * 0.48) - side * wid + lift * 0.5;
+                    let p_tip = p_root + fwd * len + lift + Vec3::new(0.0, -droop_f * len * 0.25, 0.0);
+                    let a = out.push_vert(p_root, n, Vec2::new(0.5, 0.0)); out.colors.push(root_c);
+                    let b = out.push_vert(p_l, n, Vec2::new(1.0, 0.5)); out.colors.push(mid_c);
+                    let c = out.push_vert(p_r, n, Vec2::new(0.0, 0.5)); out.colors.push(mid_c);
+                    let d = out.push_vert(p_tip, n, Vec2::new(0.5, 1.0)); out.colors.push(tip_c);
+                    out.push_tri(a, b, d);
+                    out.push_tri(a, d, c);
                 } else {
-                    (n * 0.72 + (tx * ang0.cos() + ty * ang0.sin()) * 0.68).norm()
-                };
-                let lift = if is_scale { n * (wid * 0.32) } else { n * (len * 0.24) };
-                let side = fwd.cross(n).norm();
-                let p_root = pos + n * (wid * 0.08);
-                let p_l = p_root + fwd * (len * 0.48) + side * wid + lift * 0.5;
-                let p_r = p_root + fwd * (len * 0.48) - side * wid + lift * 0.5;
-                let p_tip = p_root + fwd * len + lift + Vec3::new(0.0, -droop_f * len * 0.25, 0.0);
-                let a = out.push_vert(p_root, n, Vec2::new(0.5, 0.0)); out.colors.push(root_c);
-                let b = out.push_vert(p_l, n, Vec2::new(1.0, 0.5)); out.colors.push(mid_c);
-                let c = out.push_vert(p_r, n, Vec2::new(0.0, 0.5)); out.colors.push(mid_c);
-                let d = out.push_vert(p_tip, n, Vec2::new(0.5, 1.0)); out.colors.push(tip_c);
-                out.push_tri(a, b, d);
-                out.push_tri(a, d, c);
+                    super::organic_coat_blade::emit_folded_blade_rosette(
+                        &mut out, pos, n, tx, ty, ang0, h, len, wid, droop_f, root_c, mid_c, tip_c, params,
+                    );
+                }
             }
         }
     }
 
+    if !params.keep_base {
+        *mesh = out;
+        return;
+    }
+    if params.base_shrink > 1e-4 && mesh.normals.len() == mesh.positions.len() {
+        for i in 0..mesh.positions.len() {
+            mesh.positions[i][0] -= mesh.normals[i][0] * params.base_shrink;
+            mesh.positions[i][1] -= mesh.normals[i][1] * params.base_shrink;
+            mesh.positions[i][2] -= mesh.normals[i][2] * params.base_shrink;
+        }
+    }
+    if let Some(bc) = params.base_c {
+        for c in &mut mesh.colors {
+            *c = bc;
+        }
+    }
     mesh.merge(&out);
 }

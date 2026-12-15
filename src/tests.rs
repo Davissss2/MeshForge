@@ -5552,3 +5552,197 @@ hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#1820
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_session_six_fixes_verified() {
+        let tmp = std::env::temp_dir().join(format!("mf_six_fixes_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. `repeat 12 [i]` interpolates `$i` / `${i}` in IDs and numeric `@pos` expressions
+        let mut eng1 = SceneEngine::empty();
+        let r1 = eng1.exec(
+            "units studs;\
+             mat wood #8b5a2b r=0.85;\
+             repeat 12 [i] { rbox plank_$i 10,0.2,0.8,0.03,2 @0,0,-5.5+$i*1.0 m=wood };\
+             repeat 3 [j] { box post_${j}_cap 0.4,0.4,0.4 @-4+$j*4,1,0 m=wood }",
+        );
+        assert!(r1.ok, "repeat [i] failed: {:?}", r1.errors);
+        assert_eq!(eng1.state.objects.len(), 15, "expected 12 planks + 3 posts");
+        assert!(eng1.state.objects.iter().any(|o| o.id == "plank_0" && (o.pos[2] - (-5.5)).abs() < 1e-3));
+        assert!(eng1.state.objects.iter().any(|o| o.id == "plank_11" && (o.pos[2] - 5.5).abs() < 1e-3));
+        assert!(eng1.state.objects.iter().any(|o| o.id == "post_2_cap" && (o.pos[0] - 4.0).abs() < 1e-3));
+
+        // 2. `scene_audit` distinguishes tiling (`uv all box_world studs=8`) vs atlas (`0..1`) -> 0 false-positive bad_uvs!
+        let r2 = eng1.exec("uv all box_world studs=8; cam auto hero");
+        assert!(r2.ok, "uv box_world failed: {:?}", r2.errors);
+        let audit = eng1.audit_scene_ex(true);
+        let bad_uvs = audit["bad_uvs"].as_array().unwrap();
+        assert!(bad_uvs.is_empty(), "box_world tiling must not trigger false bad_uvs, got {:?}", bad_uvs);
+        let objs = audit["objects"].as_array().unwrap();
+        let p0 = objs.iter().find(|o| o["id"] == "plank_0").unwrap();
+        assert_eq!(p0["uv_mode"], "tiling");
+        assert_eq!(p0["degenerate_uv_faces"], 0);
+        let td = p0["texel_density_1024_px_per_stud"].as_f64().unwrap();
+        assert!((td - 128.0).abs() < 4.0, "expected ~128 px/stud @1024 for studs=8, got {}", td);
+
+        // 3. Binary FBX 7.4 1:1 scale in `units studs` (NOT 28x cm!) + `split_by_material=true` + external seamless PBR folder
+        let mut rock_eng = SceneEngine::empty();
+        assert!(rock_eng.exec("units studs; box rock_box 9.0,5.9,7.3 @0,2.95,0").ok);
+        let fbx_studs = crate::export::export_fbx_binary(&rock_eng, &crate::export::FbxExportOptions {
+            merge_meshes: true,
+            merge_by_material: false,
+            roblox_axes: true,
+            model_name: "ScaleCheck".into(),
+            include_rigs: false,
+            uv_world_scale: 0.0,
+        });
+        // Parse Binary FBX 7.4 vertices via fbx_import: must be exact 9.0x5.9x7.3 studs, NEVER 252.8x164.7x204.4 (~28x cm)!
+        let parsed = crate::mesh::fbx_import::import_fbx_scene(&fbx_studs, "chk", 1.0).expect("parse FBX 7.4");
+        let pm = &parsed.objects[0].mesh;
+        let (mut mnx, mut mxx, mut mny, mut mxy) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for p in &pm.positions {
+            mnx = mnx.min(p[0]); mxx = mxx.max(p[0]);
+            mny = mny.min(p[1]); mxy = mxy.max(p[1]);
+        }
+        assert!((mxx - mnx - 9.0).abs() < 0.05, "FBX X span must be 9.0 studs, got {}", mxx - mnx);
+        assert!((mxy - mny - 5.9).abs() < 0.05, "FBX Y span must be 5.9 studs, got {}", mxy - mny);
+
+        // External seamless PBR folder + split_by_material + manifest.json (roblox_size, roblox_center)
+        let pbr_dir = tmp.join("ext_pbr");
+        std::fs::create_dir_all(pbr_dir.join("Walls")).unwrap();
+        let tiny_png = crate::textures::encode_png(8, 8, &vec![180u8; 8 * 8 * 4]);
+        std::fs::write(pbr_dir.join("Walls").join("Walls_Color.png"), &tiny_png).unwrap();
+        std::fs::write(pbr_dir.join("Walls").join("Walls_Normal.png"), &tiny_png).unwrap();
+        std::fs::write(pbr_dir.join("Walls").join("Walls_Roughness.png"), &tiny_png).unwrap();
+
+        let mut bld_eng = SceneEngine::empty();
+        assert!(bld_eng.exec(
+            "units studs;\
+             mat Walls #d8cbb8 r=0.85 uv_world_scale=0.125;\
+             mat Roof #5a3324 r=0.80 uv_world_scale=0.125;\
+             box walls 14,10,10 @0,5,0 m=Walls;\
+             box roof 16,2,12 @0,11,0 m=Roof"
+        ).ok);
+        let split_dir = tmp.join("split_shop");
+        let split_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "TackleShop",
+                    "units": "studs",
+                    "split_by_material": true,
+                    "pbr_textures_dir": pbr_dir.to_string_lossy(),
+                    "out_dir": split_dir.to_string_lossy()
+                }
+            }
+        }).to_string();
+        let split_res = crate::mcp::handle_rpc_line(&mut bld_eng, None, &split_req).unwrap();
+        assert_eq!(split_res["result"]["isError"].as_bool(), None, "split_by_material failed: {:?}", split_res);
+        assert!(split_dir.join("TackleShop__Walls.fbx").exists());
+        assert!(split_dir.join("TackleShop__Roof.fbx").exists());
+        let mf_raw = std::fs::read_to_string(split_dir.join("manifest.json")).unwrap();
+        let mf_json: serde_json::Value = serde_json::from_str(&mf_raw).unwrap();
+        assert_eq!(mf_json["mode"], "split_by_material");
+        let parts = mf_json["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        let wpart = parts.iter().find(|p| p["material"] == "Walls").unwrap();
+        assert_eq!(wpart["external_pbr"], true);
+        assert!((wpart["roblox_size"][0].as_f64().unwrap() - 14.0).abs() < 1e-2);
+        assert!((wpart["roblox_center"][1].as_f64().unwrap() - 5.0).abs() < 1e-2);
+
+        // 4. `tree`: `leaf_atlas` (2x2 alpha-cutout) + ellipsoid proxy normals + coupled `__Bark.fbx` & `__Leaves.fbx`
+        let atlas_png_path = tmp.join("leaf_atlas_2x2.png");
+        let mut atlas_rgba = vec![0u8; 32 * 32 * 4];
+        for y in 4..28 {
+            for x in 4..28 {
+                let p4 = (y * 32 + x) * 4;
+                atlas_rgba[p4] = 48;
+                atlas_rgba[p4 + 1] = 128;
+                atlas_rgba[p4 + 2] = 52;
+                atlas_rgba[p4 + 3] = 255;
+            }
+        }
+        std::fs::write(&atlas_png_path, crate::textures::encode_png(32, 32, &atlas_rgba)).unwrap();
+        let mut tree_eng = SceneEngine::empty();
+        let atlas_s = atlas_png_path.to_string_lossy().replace('\\', "/");
+        assert!(tree_eng.exec(&format!(
+            "units studs; tree coastal h=10 r=0.6 levels=2 splits=3 cards=18 leaf_style=hemi leaf_atlas={}",
+            atlas_s
+        )).ok);
+        let canopy_obj = tree_eng.state.objects.iter().find(|o| o.id == "coastal_canopy").unwrap();
+        let canopy_mesh = tree_eng.get_object_mesh(canopy_obj);
+        // 2x2 atlas UVs should populate both left/right and top/bottom quadrants
+        assert!(canopy_mesh.uvs.iter().any(|uv| uv[0] < 0.45) && canopy_mesh.uvs.iter().any(|uv| uv[0] > 0.55));
+        assert!(canopy_mesh.uvs.iter().any(|uv| uv[1] < 0.45) && canopy_mesh.uvs.iter().any(|uv| uv[1] > 0.55));
+        let tree_dir = tmp.join("tree_split");
+        let tree_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "CoastalTree",
+                    "units": "studs",
+                    "split_by_material": true,
+                    "out_dir": tree_dir.to_string_lossy()
+                }
+            }
+        }).to_string();
+        let tree_res = crate::mcp::handle_rpc_line(&mut tree_eng, None, &tree_req).unwrap();
+        assert_eq!(tree_res["result"]["isError"].as_bool(), None, "tree split export failed: {:?}", tree_res);
+        assert!(tree_dir.join("CoastalTree__Bark.fbx").exists());
+        assert!(tree_dir.join("CoastalTree__Leaves.fbx").exists());
+        let tmf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tree_dir.join("manifest.json")).unwrap()).unwrap();
+        let bark_p = tmf["parts"].as_array().unwrap().iter().find(|p| p["suffix"] == "Bark").unwrap();
+        let leaf_p = tmf["parts"].as_array().unwrap().iter().find(|p| p["suffix"] == "Leaves").unwrap();
+        assert_eq!(bark_p["alpha_mode"], "Overlay");
+        assert_eq!(bark_p["double_sided"], false);
+        assert_eq!(leaf_p["alpha_mode"], "Transparency");
+        assert_eq!(leaf_p["double_sided"], true);
+
+        // 5. `prep_icons` 3x3 (9 icons) with `concurrency=4`
+        let sheet_path = tmp.join("sheet_3x3.png");
+        let mut sheet_rgba = vec![255u8; 96 * 96 * 4];
+        for r in 0..3 {
+            for c in 0..3 {
+                for y in 8..24 {
+                    for x in 8..24 {
+                        let px = c * 32 + x;
+                        let py = r * 32 + y;
+                        let p4 = (py * 96 + px) * 4;
+                        sheet_rgba[p4] = (40 + r * 60) as u8;
+                        sheet_rgba[p4 + 1] = (60 + c * 60) as u8;
+                        sheet_rgba[p4 + 2] = 180;
+                        sheet_rgba[p4 + 3] = 255;
+                    }
+                }
+            }
+        }
+        std::fs::write(&sheet_path, crate::textures::encode_png(96, 96, &sheet_rgba)).unwrap();
+        let pi = crate::ui_maker::run_prep_icons(&crate::ui_maker::PrepIconsOptions {
+            sheet_path: sheet_path.to_string_lossy().to_string(),
+            cols: 3,
+            rows: 3,
+            out_dir: tmp.join("icons_out").to_string_lossy().to_string(),
+            target_size: 64,
+            concurrency: 4,
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(pi["icons"].as_array().unwrap().len(), 9);
+        assert_eq!(pi["concurrency"], 4);
+
+        // 6. `rock` `skirt=<studs>` + `mound` preset (extends cleanly below Y=0, closed positive signed volume)
+        let mut r_eng = SceneEngine::empty();
+        assert!(r_eng.exec("units studs; rock coastal_rock r=3.0 skirt=1.2 seed=7; mound dirt_mound r=2.5 skirt=0.9 seed=11").ok);
+        let rock_m = r_eng.get_object_mesh(r_eng.state.objects.iter().find(|o| o.id == "coastal_rock").unwrap());
+        let rock_min_y = rock_m.positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        assert!(rock_min_y <= -1.15, "rock skirt=1.2 must extend below Y=0, got min_y={}", rock_min_y);
+        assert!(crate::mesh::is_mostly_closed(&rock_m) && crate::mesh::signed_volume(&rock_m) > 0.5);
+        let mound_m = r_eng.get_object_mesh(r_eng.state.objects.iter().find(|o| o.id == "dirt_mound").unwrap());
+        let mound_min_y = mound_m.positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        assert!(mound_min_y <= -0.85, "mound skirt=0.9 must extend below Y=0, got min_y={}", mound_min_y);
+        assert!(crate::mesh::is_mostly_closed(&mound_m) && crate::mesh::signed_volume(&mound_m) > 0.5);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }

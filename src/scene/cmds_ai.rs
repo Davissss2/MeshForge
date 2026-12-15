@@ -1070,8 +1070,9 @@ impl SceneEngine {
             if has_rig_anim && mn.y > 0.12 && o.parent.is_none() && o.rig_attach.is_none() && !bound_ids.contains(o.id.as_str()) && !is_env {
                 unbound_animated.push(o.id.clone());
             }
+            let mat_opt = self.state.materials.get(&o.material);
             // Check degenerate UVs on textured materials
-            if let Some(mat) = self.state.materials.get(&o.material) {
+            if let Some(mat) = mat_opt {
                 if mat.texture.is_some() && !mat.triplanar && !m.uvs.is_empty() {
                     let (mut umin, mut umax, mut vmin, mut vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
                     for uv in &m.uvs {
@@ -1085,12 +1086,44 @@ impl SceneEngine {
             }
             let svol = crate::mesh::signed_volume(m);
             let closed = crate::mesh::is_mostly_closed(m);
-            let (uv_fill_pct, texel_density_1024) = crate::mesh::uv_fill_and_texel_density(m, wm, 3.57);
+            let uv_stats = crate::mesh::uv_audit_stats(m, wm, self.studs_scale());
+            let uv_fill_pct = uv_stats.uv_fill_pct;
+            let texel_density_1024 = uv_stats.texel_density_1024;
+            let is_box_world_custom = o.kind == "custom"
+                && o.params.first().map(|p| p.starts_with("uv_world_")).unwrap_or(false);
+            let has_world_uv_mod = o.mods.iter().any(|md| {
+                let l = md.to_lowercase();
+                l.starts_with("uv:box_world") || l.starts_with("uv:triplanar") || l.starts_with("uv:world")
+            });
+            let is_tiling_mat = mat_opt
+                .map(|mt| {
+                    mt.triplanar
+                        || mt.uv_world_scale > 1e-4
+                        || (mt.uv_scale[0] - 1.0).abs() > 0.02
+                        || (mt.uv_scale[1] - 1.0).abs() > 0.02
+                })
+                .unwrap_or(false);
+            let is_tiling_uv = is_box_world_custom || has_world_uv_mod || is_tiling_mat || uv_stats.out_of_unit_bounds;
+
             if closed && svol < -1e-5 {
                 inverted_winding.push(format!("{} (signed_volume={})", o.id, fmt_f(svol)));
             }
-            if !is_env && uv_fill_pct < 55.0 && !bad_uvs.contains(&o.id) {
-                bad_uvs.push(format!("{} (uv_fill={:.1}%)", o.id, uv_fill_pct));
+            if !is_env && !bad_uvs.contains(&o.id) {
+                if is_tiling_uv {
+                    if uv_stats.degenerate_faces > 0 {
+                        bad_uvs.push(format!(
+                            "{} (tiling degenerate_uv_faces={}/{}, texel_density={:.1} px/stud)",
+                            o.id, uv_stats.degenerate_faces, uv_stats.total_faces, texel_density_1024
+                        ));
+                    } else if uv_stats.total_faces > 0 && texel_density_1024 < 1.0 {
+                        bad_uvs.push(format!(
+                            "{} (tiling texel_density={:.1} px/stud)",
+                            o.id, texel_density_1024
+                        ));
+                    }
+                } else if uv_fill_pct < 55.0 {
+                    bad_uvs.push(format!("{} (uv_fill={:.1}%)", o.id, uv_fill_pct));
+                }
             }
             nodes.push(AuditNode {
                 id: o.id.clone(),
@@ -1104,8 +1137,10 @@ impl SceneEngine {
                 objects_info.push(json!({
                     "id": o.id, "kind": o.kind, "tris": tris, "in_view": in_view,
                     "signed_volume": svol, "closed": closed,
+                    "uv_mode": if is_tiling_uv { "tiling" } else { "atlas" },
                     "uv_fill_pct": uv_fill_pct,
                     "texel_density_1024_px_per_stud": texel_density_1024,
+                    "degenerate_uv_faces": uv_stats.degenerate_faces,
                     "min": [mn.x, mn.y, mn.z], "max": [mx.x, mx.y, mx.z],
                     "anchors": {
                         "top": [c.x, mx.y, c.z], "bottom": [c.x, mn.y, c.z],

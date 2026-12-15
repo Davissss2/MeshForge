@@ -4,7 +4,7 @@
 use crate::math::Vec3;
 use crate::mesh::{
     build_bamboo_cluster_mesh, build_bridge_parts, build_bush_mesh, build_cliff_mesh_styled,
-    build_craft_roof_parts, build_grass_patch_mesh, build_lilypad_mesh, build_rock_mesh,
+    build_craft_roof_parts, build_grass_patch_mesh, build_lilypad_mesh, build_rock_mesh_ex,
     build_roof_mesh, build_stairs_mesh_ex, build_vines_mesh, build_wall_kit_parts, CraftRoofParams,
     RoofParams,
 };
@@ -423,13 +423,22 @@ impl SceneEngine {
 
     /// Universal rock primitive: `rock <id> [@pos] [r=1.2 style=boulder|granite|basalt|crystal|pillar seed=42 rot=0,ry,0 s=.. m=mat]`
     pub(super) fn cmd_rock(&mut self, args: &[String]) -> Result<(), String> {
-        let id = args.first().ok_or("usage: rock <id> [@pos] [r=1.2 style=boulder|granite|basalt|crystal|pillar seed=42 m=mat]")?.clone();
+        self.cmd_rock_with_default_style(args, "boulder")
+    }
+
+    pub(super) fn cmd_mound(&mut self, args: &[String]) -> Result<(), String> {
+        self.cmd_rock_with_default_style(args, "mound")
+    }
+
+    fn cmd_rock_with_default_style(&mut self, args: &[String], default_style: &str) -> Result<(), String> {
+        let id = args.first().ok_or("usage: rock|mound <id> [@pos] [r=1.2 style=boulder|granite|basalt|crystal|pillar|mound skirt=0 seed=42 m=mat]")?.clone();
         let mut pos = [0.0f32; 3];
         let mut rot = [0.0f32; 3];
         let mut scale = [1.0f32; 3];
         let mut parent: Option<String> = None;
-        let mut r = 1.2f32;
-        let mut style = "boulder".to_string();
+        let mut r = if default_style == "mound" { 1.6f32 } else { 1.2f32 };
+        let mut style = default_style.to_string();
+        let mut skirt: Option<f32> = None;
         let mut seed = 42u64;
         let mut mat = String::new();
         for tok in &args[1..] {
@@ -441,12 +450,20 @@ impl SceneEngine {
                     "s" | "scale" => scale = parse_vec3_csv(v, scale),
                     "parent" => parent = Some(v.to_string()),
                     "style" => style = v.to_lowercase(),
+                    "skirt" | "embed" | "ground_skirt" => skirt = v.parse::<f32>().ok().map(|x| x.max(0.0)),
                     "seed" => seed = v.parse().unwrap_or(seed),
                     "m" | "mat" => mat = v.to_string(),
                     _ => {}
                 }
             }
         }
+        let eff_skirt = skirt.unwrap_or_else(|| {
+            if matches!(style.as_str(), "mound" | "berm" | "hillock") {
+                (r * 0.30).max(0.25)
+            } else {
+                0.0
+            }
+        });
         let mat_id = if !mat.is_empty() { mat } else {
             let mid = format!("{}_mat", id);
             self.state.materials.entry(mid.clone()).or_insert_with(|| {
@@ -458,6 +475,11 @@ impl SceneEngine {
                     m.transmission = 0.65;
                     m.emissive = "#38bdf8".into();
                     m.emissive_intensity = 1.4;
+                } else if matches!(style.as_str(), "mound" | "berm" | "hillock") {
+                    m.color = "#6b543e".into();
+                    m.roughness = 0.94;
+                    m.triplanar = true;
+                    m.texture = Some(crate::textures::TextureRecipe::parse("stone:#7a6148,#49392a,s=4,b=0.45"));
                 } else {
                     m.color = "#70767e".into();
                     m.roughness = 0.90;
@@ -468,7 +490,7 @@ impl SceneEngine {
             });
             mid
         };
-        let mesh = build_rock_mesh(r, &style, seed);
+        let mesh = build_rock_mesh_ex(r, &style, eff_skirt, seed);
         self.upsert_custom_mesh(id.clone(), mesh, pos, mat_id);
         self.apply_arch_xform(&[id], rot, scale, &parent);
         Ok(())

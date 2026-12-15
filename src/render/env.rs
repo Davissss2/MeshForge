@@ -936,7 +936,13 @@ pub(super) fn sample_ibl(d: Vec3, rough: f32, env: &RenderEnv) -> [f32; 3] {
     }
 
     // Studio / turntable / white / icon / dark_studio IBL
-    let mut base = sample_backdrop(d, env);
+    // Keep pure-white camera backdrop decoupled from diffuse IBL so `env white` subjects stay vivid & shaded!
+    let mut base = if env.is_white {
+        let t = (d.y * 0.5 + 0.5).clamp(0.0, 1.0);
+        [lerp_f32(0.11, 0.24, t), lerp_f32(0.12, 0.26, t), lerp_f32(0.13, 0.30, t)]
+    } else {
+        sample_backdrop(d, env)
+    };
     let gnd_t = smoothstep(-0.35, 0.08, d.y);
     base[0] = lerp_f32(env.bounce_col[0], base[0], gnd_t);
     base[1] = lerp_f32(env.bounce_col[1], base[1], gnd_t);

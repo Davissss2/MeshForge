@@ -39,6 +39,9 @@ pub struct MaterialPbrEntry {
     pub organic_pattern: bool,   // true -> MaterialPattern.Organic (stone/grass), false -> Regular (bricks/planks/panels)
     pub material_variant: bool,  // true -> register MaterialService MaterialVariant with StudsPerTile
     pub studs_per_tile: f32,     // e.g. 8.0 studs per tile when material_variant == true
+    pub mesh_id: String,         // optional per-subpart uploaded MeshId when split_by_material=true
+    pub roblox_size: [f32; 3],   // exact subpart bounds size in studs
+    pub roblox_center: [f32; 3], // exact subpart center in studs relative to model origin
 }
 
 #[derive(Clone, Debug)]
@@ -282,8 +285,10 @@ do
     end
 end
 
-local MATERIAL_PBR: {{ [string]: {{ Material: string, ColorMap: string, NormalMap: string, RoughnessMap: string, MetalnessMap: string, EmissiveMask: string, EmissiveStrength: number, EmissiveColor: Color3, AlphaMode: Enum.AlphaMode, DoubleSided: boolean, RobloxMaterial: string, BaseMaterial: string, OrganicPattern: boolean, MaterialVariant: boolean, StudsPerTile: number }} }} = {{
+local MATERIAL_PBR: {{ [string]: {{ Material: string, ColorMap: string, NormalMap: string, RoughnessMap: string, MetalnessMap: string, EmissiveMask: string, EmissiveStrength: number, EmissiveColor: Color3, AlphaMode: Enum.AlphaMode, DoubleSided: boolean, RobloxMaterial: string, BaseMaterial: string, OrganicPattern: boolean, MaterialVariant: boolean, StudsPerTile: number, MeshId: string, Size: Vector3, Center: Vector3 }} }} = {{
 {mat_pbr_entries}}}
+local SPLIT_PARTS: {{ {{ Name: string, MeshId: string, Center: Vector3, Size: Vector3 }} }} = {{
+{split_parts_luau}}}
 local USE_MATERIAL_VARIANT = {use_mat_variant}
 local DEFAULT_STUDS_PER_TILE = {default_studs_per_tile:.2}
 local COLLIDERS: {{ {{ n: string, sh: string, p: {{ number }}, q: {{ number }}, s: {{ number }} }} }} = {{
@@ -430,7 +435,29 @@ local _applyMaterialVariantToPart = applyMaterialVariantToPart
 local mountParent = {mount_parent}
 local model: Model
 local numId = extractNumericId(MESH_ASSET_ID)
-if numId then
+if #SPLIT_PARTS > 0 then
+    local existing = mountParent:FindFirstChild(MODEL_NAME)
+    if existing then existing:Destroy() end
+    model = Instance.new("Model")
+    model.Name = MODEL_NAME
+    for _, sp in ipairs(SPLIT_PARTS) do
+        local pid = extractNumericId(sp.MeshId)
+        if pid then
+            local okMp, mp = pcall(function()
+                return AssetService:CreateMeshPartAsync(Content.fromAssetId(pid))
+            end)
+            if okMp and mp then
+                mp.Name = sp.Name
+                mp.Anchored = true
+                if sp.Size.Magnitude > 0.01 then
+                    mp.Size = sp.Size * SCALE
+                end
+                mp.CFrame = CFrame.new(sp.Center * SCALE)
+                mp.Parent = model
+            end
+        end
+    end
+elseif numId then
     local existing = mountParent:FindFirstChild(MODEL_NAME)
     if existing then existing:Destroy() end
     local ok, loaded = pcall(function() return InsertService:LoadAsset(numId) end)
@@ -647,7 +674,7 @@ end
                 let ds = e.double_sided || am == "Enum.AlphaMode.Transparency";
                 let bm = if e.base_material.is_empty() { "SmoothPlastic" } else { e.base_material.as_str() };
                 s.push_str(&format!(
-                    "\t[{}] = {{ Material = {}, ColorMap = {}, NormalMap = {}, RoughnessMap = {}, MetalnessMap = {}, EmissiveMask = {}, EmissiveStrength = {:.3}, EmissiveColor = Color3.fromRGB({}, {}, {}), AlphaMode = {}, DoubleSided = {}, RobloxMaterial = {}, BaseMaterial = {}, OrganicPattern = {}, MaterialVariant = {}, StudsPerTile = {:.2} }},\n",
+                    "\t[{}] = {{ Material = {}, ColorMap = {}, NormalMap = {}, RoughnessMap = {}, MetalnessMap = {}, EmissiveMask = {}, EmissiveStrength = {:.3}, EmissiveColor = Color3.fromRGB({}, {}, {}), AlphaMode = {}, DoubleSided = {}, RobloxMaterial = {}, BaseMaterial = {}, OrganicPattern = {}, MaterialVariant = {}, StudsPerTile = {:.2}, MeshId = {}, Size = Vector3.new({:.4}, {:.4}, {:.4}), Center = Vector3.new({:.4}, {:.4}, {:.4}) }},\n",
                     luau_str(&e.submesh_name),
                     luau_str(&e.material),
                     luau_str(&e.color_map),
@@ -664,9 +691,27 @@ end
                     if e.organic_pattern { "true" } else { "false" },
                     if e.material_variant { "true" } else { "false" },
                     if e.studs_per_tile > 0.01 { e.studs_per_tile } else { 8.0 },
+                    luau_str(&e.mesh_id),
+                    e.roblox_size[0], e.roblox_size[1], e.roblox_size[2],
+                    e.roblox_center[0], e.roblox_center[1], e.roblox_center[2],
                 ));
             }
             s
+        },
+        split_parts_luau = {
+            let mut sp = String::new();
+            for e in &pbr.material_pbr {
+                if !e.mesh_id.is_empty() {
+                    sp.push_str(&format!(
+                        "\t{{ Name = {}, MeshId = {}, Size = Vector3.new({:.4}, {:.4}, {:.4}), Center = Vector3.new({:.4}, {:.4}, {:.4}) }},\n",
+                        luau_str(&e.submesh_name),
+                        luau_str(&e.mesh_id),
+                        e.roblox_size[0], e.roblox_size[1], e.roblox_size[2],
+                        e.roblox_center[0], e.roblox_center[1], e.roblox_center[2],
+                    ));
+                }
+            }
+            sp
         },
         use_mat_variant = if pbr.material_variant { "true" } else { "false" },
         default_studs_per_tile = if pbr.studs_per_tile > 0.01 { pbr.studs_per_tile } else { 8.0 },

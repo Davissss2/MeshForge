@@ -1,6 +1,6 @@
 // Compact `--!strict` Roblox Luau runtime embedded by `roblox_skill.rs`.
 
-pub(super) const SKILL_RUNTIME_LUAU: &str = r##"export type PlayOptions = { scale: number?, originMode: ("hrp" | "feet")?, animationId: string?, animationIds: {[string]: string}?, onMarker: ((name: string, arg: string) -> ())? }
+pub(super) const SKILL_RUNTIME_LUAU: &str = r##"export type PlayOptions = { scale: number?, originMode: ("hrp" | "feet")?, animationId: string?, animationIds: {[string]: string}?, sfxVolume: number?, onMarker: ((name: string, arg: string) -> ())? }
 local R6_ROOT, R6_R, R6_L = CFrame.new(0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 1, 0), CFrame.new(0, 0, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0), CFrame.new(0, 0, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0)
 local R6_C0_ROT: {[string]: CFrame} = { ["Torso"] = R6_ROOT, ["Head"] = R6_ROOT, ["Right Arm"] = R6_R, ["Right Leg"] = R6_R, ["Left Arm"] = R6_L, ["Left Leg"] = R6_L }
 local function evalEase(e: string, u: number): number

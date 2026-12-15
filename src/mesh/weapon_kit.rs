@@ -128,8 +128,8 @@ pub fn make_blade(params: &[String]) -> Mesh {
                 "rapier" => thick * 0.45,
                 _ => thick * 0.70,
             };
-            let tip_floor = if is_tip { 0.0001 } else { 0.0004 };
-            ((base_w * fukura).max(tip_floor), (base_t * (1.0 - ku * 0.92)).max(tip_floor * 0.5))
+            let tip_floor = if is_tip { 0.0010 } else { 0.0012 };
+            ((base_w * fukura).max(tip_floor), (base_t * (1.0 - ku * 0.92)).max(tip_floor * 0.65))
         };
 
         let ht = t_here * 0.5;
@@ -264,7 +264,7 @@ pub fn make_blade(params: &[String]) -> Mesh {
         "naginata" => curve * 1.45,
         _ => curve,
     };
-    let tip_c = m.push_vert(Vec3::new(0.0, len + 0.0005, tip_z), Vec3::new(0.0, 1.0, 0.0), Vec2::new(0.5, 1.0));
+    let tip_c = m.push_vert(Vec3::new(0.0, len + 0.0012, tip_z), Vec3::new(0.0, 1.0, 0.0), Vec2::new(0.5, 1.0));
     m.colors.push([0.98, 0.99, 1.0, 1.0]);
     for vi in 0..RING_N {
         let vn = (vi + 1) % RING_N;

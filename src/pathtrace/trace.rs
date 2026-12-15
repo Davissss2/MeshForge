@@ -340,7 +340,7 @@ pub(super) fn trace_and_resolve_rgba(p: &TraceParams<'_>) -> Vec<u8> {
                                             let ndl = n.dot(ldir).max(0.0);
                                             let occluded = if ndl > 0.0 {
                                                 if has_transparent {
-                                                    tlas_ref.occluded_alpha_aware(hp + n * 0.002, ldir, max_d, mat_trans_ref)
+                                                    tlas_ref.occluded_alpha_aware(hp + n * 0.002, ldir, max_d, mat_trans_ref, mats_ref)
                                                 } else {
                                                     tlas_ref.occluded_opaque(hp + n * 0.002, ldir, max_d)
                                                 }
@@ -520,13 +520,26 @@ pub(super) fn trace_and_resolve_rgba(p: &TraceParams<'_>) -> Vec<u8> {
                                     if mat.fresnel_fade > 0.005 {
                                         uv_mask *= ndv_fx.powf(mat.fresnel_fade);
                                     }
+                                    let mut dissolve_edge = 0.0f32;
+                                    if mat.dissolve[0] > 0.005 && uv_mask > 0.004 {
+                                        let d_amt = mat.dissolve[0].clamp(0.0, 1.0);
+                                        let d_freq = mat.dissolve[1].max(0.5);
+                                        let d_edge = mat.dissolve[2].clamp(0.01, 0.35);
+                                        let nval = fbm3_dissolve(hp * d_freq);
+                                        if nval < d_amt {
+                                            uv_mask = 0.0;
+                                        } else if nval < d_amt + d_edge {
+                                            let band = 1.0 - ((nval - d_amt) / d_edge).clamp(0.0, 1.0);
+                                            dissolve_edge = band * band;
+                                        }
+                                    }
                                     if uv_mask > 0.004 {
                                         let vc_f = [
                                             tr.vc0[0] * w_b + tr.vc1[0] * u_b + tr.vc2[0] * v_b,
                                             tr.vc0[1] * w_b + tr.vc1[1] * u_b + tr.vc2[1] * v_b,
                                             tr.vc0[2] * w_b + tr.vc1[2] * u_b + tr.vc2[2] * v_b,
                                         ];
-                                        let (rgb, tex_a) = if let Some(ref tm) = mat.tex {
+                                        let (mut rgb, tex_a) = if let Some(ref tm) = mat.tex {
                                             let tap = bilinear_tap(tm.width, tm.height, su, sv);
                                             let a_lin = srgb_to_lin(sample_tap_rgb(&tm.albedo, tap));
                                             let e_lin = tm.emissive.as_ref().map(|eb| srgb_to_lin(sample_tap_rgb(eb, tap))).unwrap_or([0.0; 3]);
@@ -579,6 +592,23 @@ pub(super) fn trace_and_resolve_rgba(p: &TraceParams<'_>) -> Vec<u8> {
                                             };
                                             let core_hot = (1.30 - 0.45 * rt) * (0.45 + mat.em_int * 1.65);
                                             ([rc[0] * core_hot, rc[1] * core_hot, rc[2] * core_hot], 1.0)
+                                        } else if mat.volumetric > 0.01 && !mat.vfx_add {
+                                            // Lit volumetric smoke/explosion/cloud scattering (matches rasterizer Pass-2 parity!)
+                                            let vk = mat.volumetric.clamp(0.0, 1.0);
+                                            let ndl_wrap = ((n.dot(env_ref.sun_dir) + 0.55) / 1.55).clamp(0.0, 1.0);
+                                            let back_hg = (rd.dot(env_ref.sun_dir)).max(0.0).powf(3.6) * (0.35 + 0.65 * fres_rim);
+                                            let lit = [
+                                                0.18 + env_ref.sun_col[0] * (ndl_wrap * 0.65 + back_hg * 0.55),
+                                                0.20 + env_ref.sun_col[1] * (ndl_wrap * 0.65 + back_hg * 0.55),
+                                                0.24 + env_ref.sun_col[2] * (ndl_wrap * 0.65 + back_hg * 0.55),
+                                            ];
+                                            let core_heat = ((1.0 - fres_rim).powf(1.6) * (0.45 + 0.55 * vc_f[1])).clamp(0.0, 1.0);
+                                            let em_k = core_heat * mat.em_int * 1.15;
+                                            ([
+                                                mat.base[0] * lerp_f32(1.0, lit[0], vk) + mat.emissive[0] * em_k,
+                                                mat.base[1] * lerp_f32(1.0, lit[1], vk) + mat.emissive[1] * em_k,
+                                                mat.base[2] * lerp_f32(1.0, lit[2], vk) + mat.emissive[2] * em_k,
+                                            ], 1.0)
                                         } else {
                                             let em_k = mat.em_int.max(0.0);
                                             let f_boost = 1.0 + fres_rim * mat.fresnel;
@@ -588,9 +618,16 @@ pub(super) fn trace_and_resolve_rgba(p: &TraceParams<'_>) -> Vec<u8> {
                                                 (mat.base[2] + mat.emissive[2] * em_k) * f_boost,
                                             ], 1.0)
                                         };
+                                        if dissolve_edge > 0.005 {
+                                            let dk = dissolve_edge * mat.dissolve_int;
+                                            rgb[0] += mat.dissolve_lin[0] * dk;
+                                            rgb[1] += mat.dissolve_lin[1] * dk;
+                                            rgb[2] += mat.dissolve_lin[2] * dk;
+                                        }
                                         let a = (uv_mask * tex_a).clamp(0.0, 1.0);
                                         for c in 0..3 {
-                                            let contrib = throughput[c] * rgb[c] * vc_f[c] * a * streak_boost;
+                                            let vc_mul = if mat.volumetric > 0.01 && !mat.vfx_add { 1.0 } else { vc_f[c] };
+                                            let contrib = throughput[c] * rgb[c] * vc_mul * a * streak_boost;
                                             rad[c] += contrib;
                                             if bounce == 0 && mat.bloom > 0.005 {
                                                 em_acc[c] += contrib * mat.bloom * 0.65;
@@ -863,7 +900,7 @@ pub(super) fn trace_and_resolve_rgba(p: &TraceParams<'_>) -> Vec<u8> {
                                     let ndl_raw = n.dot(ldir);
                                     if ndl_raw > 0.0 {
                                         let occluded = if has_transparent {
-                                            tlas_ref.occluded_alpha_aware(hp + gn * 0.0025, ldir, max_d, mat_trans_ref)
+                                            tlas_ref.occluded_alpha_aware(hp + gn * 0.0025, ldir, max_d, mat_trans_ref, mats_ref)
                                         } else {
                                             tlas_ref.occluded_opaque(hp + gn * 0.0025, ldir, max_d)
                                         };
@@ -914,7 +951,14 @@ pub(super) fn trace_and_resolve_rgba(p: &TraceParams<'_>) -> Vec<u8> {
                                             }
                                         }
                                     } else if mat.sss > 0.01 {
-                                        let wrap = ((-ndl_raw) * 0.55 + 0.25) * mat.sss * 0.55;
+                                        // Attenuate backlit transmission when deep inside canopy shadow vs sunlit outer leaf
+                                        let back_occ = if has_transparent {
+                                            tlas_ref.occluded_alpha_aware(hp - gn * 0.003, ldir, max_d, mat_trans_ref, mats_ref)
+                                        } else {
+                                            tlas_ref.occluded_opaque(hp - gn * 0.003, ldir, max_d)
+                                        };
+                                        let trans_k = if back_occ { 0.24 } else { 1.0 };
+                                        let wrap = ((-ndl_raw) * 0.55 + 0.25) * mat.sss * 0.55 * trans_k;
                                         for c in 0..3 { rad[c] += throughput[c] * albedo[c] * lcol[c] * atten * wrap; }
                                     }
                                 }

@@ -10,6 +10,7 @@ mod arch_roof_ornaments;
 mod bevel;
 pub mod botanical;
 pub mod botanical_extra;
+pub mod botanical_foliage;
 pub mod bvh_bake;
 pub mod cad_prims;
 pub mod chain;
@@ -30,6 +31,7 @@ mod modifiers;
 pub mod morph_pack;
 pub mod normals_fix;
 pub mod organic_coat;
+mod organic_coat_blade;
 mod organic_sheets;
 pub mod pbr_bake_3d;
 pub mod poly_ops;
@@ -125,7 +127,7 @@ pub use uv_bake::{
     apply_uv_seam_bleed_rgba, bake_mesh_ao_rgba, ensure_outward_winding, generate_pbr_1024_maps,
     generate_pbr_emissive_mask_png, has_degenerate_uvs, render_uv_guide_png,
     is_mostly_closed, lscm_uv_unwrap, map_uv_trim_strip, signed_volume, smart_uv_unwrap,
-    uv_fill_and_texel_density,
+    uv_audit_stats, uv_fill_and_texel_density, UvAuditStats,
 };
 #[allow(unused_imports)]
 pub use atlas_bake::{bake_scene_pbr_atlas, bake_scene_pbr_atlas_ex, AtlasTileInfo, BakedAtlasResult};
@@ -142,7 +144,7 @@ pub use arch_craft_kit::{
 };
 #[allow(unused_imports)]
 pub use arch_env::{
-    build_bridge_parts, build_cliff_mesh, build_rock_mesh, build_roof_mesh, build_stairs_mesh,
+    build_bridge_parts, build_cliff_mesh, build_rock_mesh, build_rock_mesh_ex, build_roof_mesh, build_stairs_mesh,
     build_stairs_mesh_ex, build_wall_kit_parts, RoofParams,
 };
 pub use arch_roof_craft::{build_craft_roof_parts, CraftRoofParams};
@@ -542,35 +544,80 @@ impl Mesh {
     }
 
     /// World-space triplanar box UV projection (`1.0 / studs_per_tile` density).
-    /// Keeps walls, roofs, and giant architectural props crisp at Roblox's 1024px texture cap.
+    /// Projects per-triangle by dominant face axis and splits only seam vertices shared across
+    /// different projection planes so beveled `rbox`/curved meshes have zero UV stretch and exact texel density.
     pub fn project_uv_world(&mut self, studs_per_tile: f32, world_mat: Option<&Mat4>, unit_to_studs: f32) {
         let spt = studs_per_tile.max(0.05);
         let inv = unit_to_studs.max(1e-4) / spt;
-        self.uvs.resize(self.positions.len(), [0.0, 0.0]);
-        for i in 0..self.positions.len() {
-            let lp = Vec3::from_arr(self.positions[i]);
-            let ln = Vec3::from_arr(self.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]));
-            let (wp, wn) = if let Some(wm) = world_mat {
-                let p = wm.transform_point(lp);
-                // Transform normal by upper 3x3 (ignoring translation)
-                let nx = wm.m[0] * ln.x + wm.m[4] * ln.y + wm.m[8] * ln.z;
-                let ny = wm.m[1] * ln.x + wm.m[5] * ln.y + wm.m[9] * ln.z;
-                let nz = wm.m[2] * ln.x + wm.m[6] * ln.y + wm.m[10] * ln.z;
-                (p, Vec3::new(nx, ny, nz).norm())
-            } else {
-                (lp, ln.norm())
-            };
-            let ax = wn.x.abs();
-            let ay = wn.y.abs();
-            let az = wn.z.abs();
-            self.uvs[i] = if ay >= ax && ay >= az {
-                [wp.x * inv, wp.z * inv]
-            } else if ax >= ay && ax >= az {
-                [wp.z * inv, wp.y * inv]
-            } else {
-                [wp.x * inv, wp.y * inv]
-            };
+        if self.positions.is_empty() {
+            return;
         }
+        if self.indices.len() < 3 {
+            self.uvs.resize(self.positions.len(), [0.0, 0.0]);
+            return;
+        }
+        let has_colors = self.colors.len() == self.positions.len();
+        let mut world_pts = Vec::with_capacity(self.positions.len());
+        for &lp in &self.positions {
+            let v = Vec3::from_arr(lp);
+            let wp = if let Some(wm) = world_mat { wm.transform_point(v) } else { v };
+            world_pts.push(wp);
+        }
+
+        let mut new_pos: Vec<[f32; 3]> = Vec::with_capacity(self.positions.len());
+        let mut new_nrm: Vec<[f32; 3]> = Vec::with_capacity(self.positions.len());
+        let mut new_uvs: Vec<[f32; 2]> = Vec::with_capacity(self.positions.len());
+        let mut new_col: Vec<[f32; 4]> = if has_colors { Vec::with_capacity(self.colors.len()) } else { Vec::new() };
+        let mut new_idx: Vec<u32> = Vec::with_capacity(self.indices.len());
+        let mut vert_map: HashMap<(u32, u8), u32> = HashMap::with_capacity(self.positions.len());
+
+        for tri in self.indices.chunks_exact(3) {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if i0 >= self.positions.len() || i1 >= self.positions.len() || i2 >= self.positions.len() {
+                continue;
+            }
+            let fnrm = (world_pts[i1] - world_pts[i0]).cross(world_pts[i2] - world_pts[i0]);
+            let (ax, ay, az) = (fnrm.x.abs(), fnrm.y.abs(), fnrm.z.abs());
+            let axis: u8 = if ay >= ax && ay >= az {
+                if fnrm.y >= 0.0 { 0 } else { 1 }
+            } else if ax >= az {
+                if fnrm.x >= 0.0 { 2 } else { 3 }
+            } else if fnrm.z >= 0.0 {
+                4
+            } else {
+                5
+            };
+            for &vi in tri {
+                let nid = *vert_map.entry((vi, axis)).or_insert_with(|| {
+                    let idx_u = vi as usize;
+                    let wp = world_pts[idx_u];
+                    let uv = match axis {
+                        0 => [wp.x * inv, wp.z * inv],
+                        1 => [wp.x * inv, -wp.z * inv],
+                        2 => [-wp.z * inv, -wp.y * inv],
+                        3 => [wp.z * inv, -wp.y * inv],
+                        4 => [wp.x * inv, -wp.y * inv],
+                        _ => [-wp.x * inv, -wp.y * inv],
+                    };
+                    let out_i = new_pos.len() as u32;
+                    new_pos.push(self.positions[idx_u]);
+                    new_nrm.push(self.normals.get(idx_u).copied().unwrap_or([0.0, 1.0, 0.0]));
+                    new_uvs.push(uv);
+                    if has_colors {
+                        new_col.push(self.colors[idx_u]);
+                    }
+                    out_i
+                });
+                new_idx.push(nid);
+            }
+        }
+        self.positions = new_pos;
+        self.normals = new_nrm;
+        self.uvs = new_uvs;
+        if has_colors {
+            self.colors = new_col;
+        }
+        self.indices = new_idx;
     }
 
     // Solidify modifier: adds inner shell + rim walls for open/thin meshes

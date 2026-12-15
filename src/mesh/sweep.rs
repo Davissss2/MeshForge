@@ -144,6 +144,10 @@ pub fn make_profile_sweep(params: &[String]) -> Mesh {
     let mut closed_loop = false;
     let mut uv_repeat = 1.0f32;
     let mut uv_world_scale = 0.0f32;
+    let mut flutes = 0usize;
+    let mut flute_amp = 0.14f32;
+    let mut flute_sharp = 1.0f32;
+    let mut flute_var = 0.0f32;
 
     for tok in params.get(1..).unwrap_or(&[]) {
         if let Some((k, v)) = tok.split_once('=') {
@@ -167,6 +171,10 @@ pub fn make_profile_sweep(params: &[String]) -> Mesh {
                 "uv_world_scale" | "uv_world" => {
                     uv_world_scale = if v.eq_ignore_ascii_case("true") { 1.0 } else { v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 16.0) };
                 }
+                "flutes" | "ribs" | "lobes" => flutes = v.parse::<usize>().unwrap_or(0).clamp(0, 32),
+                "flute_amp" | "rib_amp" | "lobe_amp" => flute_amp = v.parse::<f32>().unwrap_or(0.14).clamp(0.0, 0.45),
+                "flute_sharp" | "rib_sharp" => flute_sharp = v.parse::<f32>().unwrap_or(1.0).clamp(0.35, 3.0),
+                "flute_var" | "rib_var" => flute_var = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 0.65),
                 _ => {}
             }
         } else if profile == "bevel" && !tok.chars().next().map(|c| c.is_ascii_digit() || c == '-').unwrap_or(false) {
@@ -202,6 +210,24 @@ pub fn make_profile_sweep(params: &[String]) -> Mesh {
                 let xn = f * 2.0 - 1.0; // -1..+1
                 let cy = h * (1.0 - xn * xn);
                 Vec2::new(xn * hw, cy)
+            })
+            .collect()
+    } else if flutes > 0 && flute_amp > 1e-4 {
+        let hw = (w * 0.5).max(0.005);
+        let hh = (h * 0.5).max(0.005);
+        let segs_c = (flutes * 6).clamp(24, 96);
+        let nf = flutes as f32;
+        (0..segs_c)
+            .map(|i| {
+                let a = (i as f32 / segs_c as f32) * TAU;
+                let primary = (0.5 + 0.5 * (a * nf).cos()).powf(flute_sharp) * 2.0 - 1.0;
+                let asym = if flute_var > 1e-4 {
+                    flute_var * (0.38 * (a * (nf - 1.0).max(1.0) + 1.1).sin() + 0.24 * (a * (nf * 0.5).max(1.0) - 0.7).cos())
+                } else {
+                    0.0
+                };
+                let r_mod = (1.0 + flute_amp * (primary + asym)).max(0.35);
+                Vec2::new(a.cos() * hw * r_mod, a.sin() * hh * r_mod)
             })
             .collect()
     } else {

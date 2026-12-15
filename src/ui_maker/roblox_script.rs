@@ -355,7 +355,7 @@ pub fn build_roblox_import_luau_ex(
     let need_mk_bar = body.contains("mkBar(");
     let need_watermark = body.contains("addWatermark(");
     let need_attach_art = body.contains("attachArt(") || need_mk_txt;
-    let need_mk_label = body.contains("mkLabel(") || need_mk_btn || need_mk_bar;
+    let need_mk_label = body.contains("mkLabel(") || need_mk_btn || need_mk_bar || need_mk_txt;
     let need_drop_shadow = body.contains("addDropShadow(") || need_mk_btn;
     let need_inner_bevel = body.contains("addInnerBevel(") || need_mk_btn || need_mk_bar;
     let need_grad = body.contains("addGrad(") || need_mk_btn || need_mk_txt;
@@ -610,14 +610,25 @@ end
     if need_mk_txt {
         helpers.push_str(
             r#"local function mkTxt(nm, p, cx, cy, w, h, z, txt, fg, outc, al, isB, c1, c2, rad, st, an, img, fontPx, grot)
+    if isB then
+        local box = makeEl("Frame", nm, p, cx, cy, w, h, z, false)
+        box.BackgroundTransparency = 1; box.ClipsDescendants = true
+        addCorner(box, rad); addStroke(box, outc, st, Enum.ApplyStrokeMode.Border)
+        local bg = Instance.new("Frame")
+        bg.Name = "BgFill"; bg.AnchorPoint = Vector2.new(0.5, 0.5); bg.Position = UDim2.fromScale(0.5, 0.5)
+        bg.Size = UDim2.fromScale(1, 1); bg.BackgroundColor3 = Color3.fromRGB(255, 255, 255); bg.BorderSizePixel = 0
+        bg.ZIndex = z; bg.Active = false; bg.Parent = box
+        addCorner(bg, rad); addGrad(bg, c1, c2, false, grot)
+        if resolveImg(img) ~= "" then attachArt(box, img, z + 1, nil) end
+        mkLabel("Label", box, 0.5, 0.5, 0.88, 0.80, z + 2, txt, fg, outc, al, fontPx)
+        if an ~= "" then box:SetAttribute("Anim", an) end
+        return box
+    end
     local t = makeEl("TextLabel", nm, p, cx, cy, w, h, z, false)
-    t.BackgroundTransparency = isB and 0 or 1; t.Text = txt; t.FontFace = THEME_FONT; t.TextColor3 = fg; t.TextXAlignment = al
+    t.BackgroundTransparency = 1; t.Text = txt; t.FontFace = THEME_FONT; t.TextColor3 = fg; t.TextXAlignment = al
     if string.find(txt, "<font ", 1, true) then t.RichText = true end
     t.TextScaled = true; addTextLimit(t, 8, if fontPx and fontPx > 0 then math.clamp(fontPx, 8, 96) else 52)
     addTextStroke(t, fg, outc, 0.04)
-    if isB then
-        t.BackgroundColor3 = Color3.fromRGB(255, 255, 255); addCorner(t, rad); addStroke(t, outc, st, Enum.ApplyStrokeMode.Border); addGrad(t, c1, c2, false, grot)
-    end
     if resolveImg(img) ~= "" then attachArt(t, img, z + 1, nil) end
     if an ~= "" then t:SetAttribute("Anim", an) end
     return t
@@ -652,7 +663,7 @@ end
     addCorner(b, rad); addStroke(b, brd, st, Enum.ApplyStrokeMode.Border); addInnerBevel(b, rad)
     local fl = makeEl("Frame", "Fill", b, pct * 0.5, 0.5, pct, 1, z + 1, false)
     fl.BackgroundColor3 = acc; addCorner(fl, rad)
-    if txt ~= "" then mkLabel("Label", b, 0.5, 0.5, 0.90, 0.78, z + 2, txt, fg, brd, Enum.TextXAlignment.Left, fontPx) end
+    if txt ~= "" then mkLabel("Label", b, 0.5, 0.5, 0.90, 0.78, z + 2, txt, fg, brd, Enum.TextXAlignment.Center, fontPx) end
     return b
 end
 "#,

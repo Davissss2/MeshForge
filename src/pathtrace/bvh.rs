@@ -586,6 +586,99 @@ impl Blas {
         }
         false
     }
+
+    #[inline(always)]
+    fn occluded_alpha_tested(
+        &self,
+        orig: Vec3,
+        dir: Vec3,
+        t_max: f32,
+        tm: &crate::textures::TextureMaps,
+        uv_scale: [f32; 2],
+        alpha_thr: u8,
+    ) -> bool {
+        if self.nodes.is_empty() || tm.width == 0 || tm.height == 0 {
+            return false;
+        }
+        let inv_dir = safe_inv_dir(dir);
+        if self.nodes[0].bounds.hit_t(orig, inv_dir, t_max) >= t_max {
+            return false;
+        }
+        let mut stack = [0usize; 128];
+        let mut sp = 1usize;
+        stack[0] = 0;
+        let tw = tm.width as f32;
+        let th = tm.height as f32;
+        let w_max = tm.width - 1;
+        let h_max = tm.height - 1;
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp]];
+            if node.count > 0 {
+                let s = node.first as usize;
+                let e = s + node.count as usize;
+                for ti in s..e {
+                    let tr = &self.geoms[ti];
+                    let pvec = dir.cross(tr.e2);
+                    let det = tr.e1.dot(pvec);
+                    if det.abs() < 1e-9 {
+                        continue;
+                    }
+                    let inv_det = 1.0 / det;
+                    let tvec = orig - tr.p0;
+                    let u = tvec.dot(pvec) * inv_det;
+                    if u < 0.0 || u > 1.0 {
+                        continue;
+                    }
+                    let qvec = tvec.cross(tr.e1);
+                    let v = dir.dot(qvec) * inv_det;
+                    if v < 0.0 || u + v > 1.0 {
+                        continue;
+                    }
+                    let t = tr.e2.dot(qvec) * inv_det;
+                    if t > 1e-4 && t < t_max {
+                        let sh = &self.shades[ti];
+                        let w = 1.0 - u - v;
+                        let uu = (sh.uv0[0] * w + sh.uv1[0] * u + sh.uv2[0] * v) * uv_scale[0];
+                        let vv = (sh.uv0[1] * w + sh.uv1[1] * u + sh.uv2[1] * v) * uv_scale[1];
+                        let fu = (uu - uu.floor()) * tw;
+                        let fv = (1.0 - vv - (1.0 - vv).floor()) * th;
+                        let tx = (fu as u32).min(w_max) as usize;
+                        let ty = (fv as u32).min(h_max) as usize;
+                        let a = tm.albedo[(ty * tm.width as usize + tx) * 4 + 3];
+                        if a >= alpha_thr {
+                            return true;
+                        }
+                    }
+                }
+            } else {
+                let l = node.first as usize;
+                let r = l + 1;
+                let tl = self.nodes[l].bounds.hit_t(orig, inv_dir, t_max);
+                let tr = self.nodes[r].bounds.hit_t(orig, inv_dir, t_max);
+                if tl < t_max && tr < t_max {
+                    if tl < tr {
+                        if sp < 126 {
+                            stack[sp] = r;
+                            stack[sp + 1] = l;
+                            sp += 2;
+                        }
+                    } else if sp < 126 {
+                        stack[sp] = l;
+                        stack[sp + 1] = r;
+                        sp += 2;
+                    }
+                } else if tl < t_max && sp < 127 {
+                    stack[sp] = l;
+                    sp += 1;
+                } else if tr < t_max && sp < 127 {
+                    stack[sp] = r;
+                    sp += 1;
+                }
+            }
+        }
+        false
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
@@ -1076,6 +1169,7 @@ impl Tlas {
         dir: Vec3,
         t_max: f32,
         is_transparent: &[bool],
+        mats: &[super::PtMat],
     ) -> bool {
         if self.nodes.is_empty() {
             return false;
@@ -1095,7 +1189,10 @@ impl Tlas {
                 let e = s + node.count as usize;
                 for ii in s..e {
                     let inst = &self.instances[ii];
-                    if is_transparent.get(inst.mat_idx).copied().unwrap_or(false) {
+                    let mat_opt = mats.get(inst.mat_idx);
+                    let alpha_cut = mat_opt.map(|m| m.alpha_test).unwrap_or(0.0);
+                    let is_alpha_tested = alpha_cut > 0.005 && mat_opt.and_then(|m| m.tex.as_ref()).is_some();
+                    if !is_alpha_tested && is_transparent.get(inst.mat_idx).copied().unwrap_or(false) {
                         continue;
                     }
                     if inst.world_bounds.hit_t(orig, inv_dir, t_max) >= t_max {
@@ -1103,7 +1200,15 @@ impl Tlas {
                     }
                     let ro_obj = inst.inv_wm.transform_point(orig);
                     let rd_obj = transform_dir(&inst.inv_wm, dir);
-                    if inst.blas.occluded_opaque(ro_obj, rd_obj, t_max) {
+                    if is_alpha_tested {
+                        let m = mat_opt.unwrap();
+                        if let Some(ref tm) = m.tex {
+                            let thr = (alpha_cut * 255.0).round().clamp(1.0, 254.0) as u8;
+                            if inst.blas.occluded_alpha_tested(ro_obj, rd_obj, t_max, tm, m.uv_scale, thr) {
+                                return true;
+                            }
+                        }
+                    } else if inst.blas.occluded_opaque(ro_obj, rd_obj, t_max) {
                         return true;
                     }
                 }

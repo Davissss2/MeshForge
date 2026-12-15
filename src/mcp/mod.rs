@@ -6,6 +6,7 @@ pub mod app_studio_bus;
 pub(crate) mod app_studio_live;
 mod handlers_render;
 mod handlers_roblox;
+mod handlers_roblox_split;
 mod schemas;
 
 use serde_json::{json, Value};

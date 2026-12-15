@@ -191,11 +191,19 @@ impl SceneEngine {
         let mut m_bark: Option<String> = None;
         let mut m_leaf: Option<String> = None;
         let mut bark_hex = "#5a3e28".to_string();
-        let mut leaf_c1 = "#3f8f48".to_string();
-        let mut leaf_c2 = "#82cc6e".to_string();
+        let mut leaf_c1 = "#2e6b34".to_string();
+        let mut leaf_c2 = "#549b46".to_string();
+        let mut leaf_c3: Option<String> = None;
+        let mut stem_hex: Option<String> = None;
+        let mut leaf_atlas: Option<String> = None;
+        let mut explicit_atlas_grid = false;
         let mut tex_leaves = 13u32;
         let mut tex_aspect = 0.58f32;
         let mut tex_lobes = 1.0f32;
+        let mut tex_serrate = 0.15f32;
+        let mut tex_layout = "spiral".to_string();
+        let mut tex_sub_twigs = 4u32;
+        let mut tex_res = 512u32;
 
         for tok in &args[1..] {
             if let Some(rest) = tok.strip_prefix('@') {
@@ -212,6 +220,11 @@ impl SceneEngine {
                     "droop" => tp.droop = v.parse().unwrap_or(tp.droop),
                     "roots" => tp.roots = v.parse().unwrap_or(tp.roots),
                     "segs" | "radial_segs" => tp.radial_segs = v.parse().unwrap_or(tp.radial_segs),
+                    "trunk_frac" | "fork_h" => tp.trunk_frac = v.parse().unwrap_or(tp.trunk_frac),
+                    "flare" | "root_flare" => tp.flare = v.parse().unwrap_or(tp.flare),
+                    "bark_bump" | "flute" => tp.bark_bump = v.parse().unwrap_or(tp.bark_bump),
+                    "up_bias" | "photo" => tp.up_bias = v.parse().unwrap_or(tp.up_bias),
+                    "crown_aspect" | "aspect_crown" => tp.crown_aspect = v.parse().unwrap_or(tp.crown_aspect),
                     "seed" => {
                         let s: u64 = v.parse().unwrap_or(42);
                         tp.seed = s;
@@ -234,14 +247,51 @@ impl SceneEngine {
                     "double_sided" | "ds" => fp.double_sided = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "leaf_style" | "canopy_style" => fp.leaf_style = v.to_lowercase(),
                     "wind_vcol" | "wind" => fp.wind_vcol = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "cluster_spread" | "cspread" => fp.cluster_spread = v.parse().unwrap_or(fp.cluster_spread),
+                    "twig_align" | "align" => fp.twig_align = v.parse().unwrap_or(fp.twig_align),
+                    "card_droop" | "leaf_droop" => fp.card_droop = v.parse().unwrap_or(fp.card_droop),
+                    "canopy_ao" | "ao" => fp.canopy_ao = v.parse().unwrap_or(fp.canopy_ao),
+                    "sun_tint" => fp.sun_tint = v.parse().unwrap_or(fp.sun_tint),
+                    "leaf_atlas" | "atlas" | "leaf_tex" => {
+                        let cleaned = v.trim().trim_matches('"').trim_matches('\'');
+                        if !cleaned.is_empty() {
+                            leaf_atlas = Some(cleaned.to_string());
+                            if !explicit_atlas_grid {
+                                fp.atlas_grid = [2, 2];
+                            }
+                        }
+                    }
+                    "atlas_grid" => {
+                        let parts: Vec<u32> = v
+                            .split(|c: char| c == 'x' || c == 'X' || c == ',')
+                            .filter_map(|p| p.trim().parse::<u32>().ok())
+                            .collect();
+                        if parts.len() >= 2 {
+                            fp.atlas_grid = [parts[0].clamp(1, 8), parts[1].clamp(1, 8)];
+                            explicit_atlas_grid = true;
+                        } else if parts.len() == 1 {
+                            let n = parts[0].clamp(1, 8);
+                            fp.atlas_grid = [n, n];
+                            explicit_atlas_grid = true;
+                        }
+                    }
+                    "ellipsoid_normals" | "proxy_normals" => {
+                        fp.ellipsoid_normals = v != "0" && !v.eq_ignore_ascii_case("false");
+                    }
                     "m_bark" | "bark_mat" | "m" | "mat" => m_bark = Some(v.to_string()),
                     "m_leaf" | "leaf_mat" => m_leaf = Some(v.to_string()),
                     "bark" => bark_hex = v.to_string(),
                     "leaf" | "c1" => leaf_c1 = v.to_string(),
                     "leaf2" | "c2" => leaf_c2 = v.to_string(),
+                    "leaf3" | "c3" => leaf_c3 = Some(v.to_string()),
+                    "stem" => stem_hex = Some(v.to_string()),
                     "leaves" => tex_leaves = v.parse().unwrap_or(13),
                     "aspect" => tex_aspect = v.parse().unwrap_or(0.58),
                     "lobes" | "petals" => tex_lobes = v.parse().unwrap_or(1.0),
+                    "serrate" => tex_serrate = v.parse().unwrap_or(0.15),
+                    "layout" | "phyllotaxis" => tex_layout = v.to_lowercase(),
+                    "sub_twigs" | "twigs" => tex_sub_twigs = v.parse().unwrap_or(4),
+                    "tex_res" | "res" => tex_res = v.parse().unwrap_or(512).clamp(128, 1024),
                     _ => {}
                 }
             }
@@ -274,27 +324,38 @@ impl SceneEngine {
             self.state.materials.entry(mid.clone()).or_insert_with(|| {
                 let mut m = super::MaterialDef::default_mat(&mid);
                 m.color = "#ffffff".into();
-                m.roughness = 0.88;
+                m.roughness = if leaf_atlas.is_some() { 0.78 } else { 0.88 };
                 m.metallic = 0.0;
                 m.sss = 0.55;
                 m.blend = "alpha".into();
-                m.alpha_cut = [0.32, 0.06];
-                let ls = fp.leaf_style.to_lowercase();
-                let tex_spec = if matches!(ls.as_str(), "blossom" | "sakura" | "flower") {
-                    format!(
-                        "blossom_cluster:{},{},seed={},res=512",
-                        leaf_c1, leaf_c2, fp.seed as i32
-                    )
-                } else if matches!(ls.as_str(), "pine" | "needle" | "needles" | "conifer") {
-                    format!(
-                        "pine_needles:{},{},seed={},res=512",
-                        leaf_c1, leaf_c2, fp.seed as i32
-                    )
+                m.alpha_cut = [0.35, 0.05];
+                let tex_spec = if let Some(ref atlas_path) = leaf_atlas {
+                    format!("img:{}", atlas_path)
                 } else {
-                    format!(
-                        "leaf_card:{},{},leaves={},aspect={:.2},lobes={:.1},seed={},res=512",
-                        leaf_c1, leaf_c2, tex_leaves, tex_aspect, tex_lobes, fp.seed as i32
-                    )
+                    let ls = fp.leaf_style.to_lowercase();
+                    if matches!(ls.as_str(), "blossom" | "sakura" | "flower") {
+                        format!(
+                            "blossom_cluster:{},{},seed={},res={}",
+                            leaf_c1, leaf_c2, fp.seed as i32, tex_res
+                        )
+                    } else if matches!(ls.as_str(), "pine" | "needle" | "needles" | "conifer") {
+                        format!(
+                            "pine_needles:{},{},seed={},res={}",
+                            leaf_c1, leaf_c2, fp.seed as i32, tex_res
+                        )
+                    } else {
+                        let mut s = format!(
+                            "leaf_card:{},{},leaves={},aspect={:.2},lobes={:.1},serrate={:.2},layout={},sub_twigs={},seed={},res={}",
+                            leaf_c1, leaf_c2, tex_leaves, tex_aspect, tex_lobes, tex_serrate, tex_layout, tex_sub_twigs, fp.seed as i32, tex_res
+                        );
+                        if let Some(ref c3) = leaf_c3 {
+                            s.push_str(&format!(",c3={}", c3));
+                        }
+                        if let Some(ref st) = stem_hex {
+                            s.push_str(&format!(",stem={}", st));
+                        }
+                        s
+                    }
                 };
                 m.texture = Some(crate::textures::TextureRecipe::parse(&tex_spec));
                 m
@@ -321,11 +382,17 @@ impl SceneEngine {
         let mut fp = crate::mesh::FoliageClusterParams::default();
         fp.cards = 32;
         let mut mat: Option<String> = None;
-        let mut c1 = "#3f8f48".to_string();
-        let mut c2 = "#82cc6e".to_string();
+        let mut c1 = "#2e6b34".to_string();
+        let mut c2 = "#549b46".to_string();
+        let mut c3_opt: Option<String> = None;
+        let mut leaf_atlas: Option<String> = None;
+        let mut explicit_atlas_grid = false;
         let mut tex_leaves = 13u32;
         let mut tex_aspect = 0.58f32;
         let mut tex_lobes = 1.0f32;
+        let mut tex_serrate = 0.15f32;
+        let mut tex_layout = "spiral".to_string();
+        let mut tex_res = 512u32;
 
         for tok in &args[1..] {
             if let Some(rest) = tok.strip_prefix('@') {
@@ -356,13 +423,42 @@ impl SceneEngine {
                     "double_sided" | "ds" => fp.double_sided = v != "0" && !v.eq_ignore_ascii_case("false"),
                     "leaf_style" | "canopy_style" => fp.leaf_style = v.to_lowercase(),
                     "wind_vcol" | "wind" => fp.wind_vcol = v != "0" && !v.eq_ignore_ascii_case("false"),
+                    "canopy_ao" | "ao" => fp.canopy_ao = v.parse().unwrap_or(fp.canopy_ao),
+                    "sun_tint" => fp.sun_tint = v.parse().unwrap_or(fp.sun_tint),
+                    "leaf_atlas" | "atlas" | "leaf_tex" => {
+                        let cleaned = v.trim().trim_matches('"').trim_matches('\'');
+                        if !cleaned.is_empty() {
+                            leaf_atlas = Some(cleaned.to_string());
+                            if !explicit_atlas_grid {
+                                fp.atlas_grid = [2, 2];
+                            }
+                        }
+                    }
+                    "atlas_grid" => {
+                        let parts: Vec<u32> = v
+                            .split(|c: char| c == 'x' || c == 'X' || c == ',')
+                            .filter_map(|p| p.trim().parse::<u32>().ok())
+                            .collect();
+                        if parts.len() >= 2 {
+                            fp.atlas_grid = [parts[0].clamp(1, 8), parts[1].clamp(1, 8)];
+                            explicit_atlas_grid = true;
+                        } else if parts.len() == 1 {
+                            let n = parts[0].clamp(1, 8);
+                            fp.atlas_grid = [n, n];
+                            explicit_atlas_grid = true;
+                        }
+                    }
                     "seed" => fp.seed = v.parse().unwrap_or(42),
                     "m" | "mat" => mat = Some(v.to_string()),
                     "c1" | "leaf" => c1 = v.to_string(),
                     "c2" | "leaf2" => c2 = v.to_string(),
+                    "c3" | "leaf3" => c3_opt = Some(v.to_string()),
                     "leaves" => tex_leaves = v.parse().unwrap_or(13),
                     "aspect" => tex_aspect = v.parse().unwrap_or(0.58),
                     "lobes" | "petals" => tex_lobes = v.parse().unwrap_or(1.0),
+                    "serrate" => tex_serrate = v.parse().unwrap_or(0.15),
+                    "layout" | "phyllotaxis" => tex_layout = v.to_lowercase(),
+                    "tex_res" | "res" => tex_res = v.parse().unwrap_or(512).clamp(128, 1024),
                     _ => {}
                 }
             }
@@ -372,15 +468,24 @@ impl SceneEngine {
             self.state.materials.entry(mid.clone()).or_insert_with(|| {
                 let mut m = super::MaterialDef::default_mat(&mid);
                 m.color = "#ffffff".into();
-                m.roughness = 0.88;
+                m.roughness = if leaf_atlas.is_some() { 0.78 } else { 0.88 };
                 m.metallic = 0.0;
                 m.sss = 0.55;
                 m.blend = "alpha".into();
                 m.alpha_cut = [0.35, 0.05];
-                m.texture = Some(crate::textures::TextureRecipe::parse(&format!(
-                    "leaf_card:{},{},leaves={},aspect={:.2},lobes={:.1},seed={},res=512",
-                    c1, c2, tex_leaves, tex_aspect, tex_lobes, fp.seed as i32
-                )));
+                let ts = if let Some(ref atlas_path) = leaf_atlas {
+                    format!("img:{}", atlas_path)
+                } else {
+                    let mut s = format!(
+                        "leaf_card:{},{},leaves={},aspect={:.2},lobes={:.1},serrate={:.2},layout={},seed={},res={}",
+                        c1, c2, tex_leaves, tex_aspect, tex_lobes, tex_serrate, tex_layout, fp.seed as i32, tex_res
+                    );
+                    if let Some(ref c3) = c3_opt {
+                        s.push_str(&format!(",c3={}", c3));
+                    }
+                    s
+                };
+                m.texture = Some(crate::textures::TextureRecipe::parse(&ts));
                 m
             });
             mid

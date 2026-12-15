@@ -1126,7 +1126,7 @@ fn prepare_render_scene_inner(
     env.stud_grid_step = 2.0 / engine.studs_scale();
     env.hdri = load_hdri_cached(&engine.state.env_def.hdri_path);
     let tonemap = TonemapMode::parse(&engine.state.env_def.tonemap);
-    let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty() && !env.is_white && !env.is_void;
+    let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty() && !env.is_void && (!env.is_white || env.cyclorama);
 
     PreparedRenderScene {
         mats, lights, fog, key_dir, objs, emitter_vfx, shadow_map,

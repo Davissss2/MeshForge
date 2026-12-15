@@ -198,6 +198,19 @@ pub(super) fn shade_opaque_strip(
                             let fade = 1.0 - smoothstep(srad * 1.1, floor_max_r, d2.sqrt());
                             if fade > 0.002 {
                                 let sh = sm_ref.visibility(hp, 0.82);
+                                if env_ref.is_white && env_ref.cyclorama {
+                                    // Pure #FFFFFF studio backdrop + tight localized contact shadow only.
+                                    // Do NOT write z_chunk (prevents SSAO greying the floor / horizon seam) and set fl=1!
+                                    let dist = d2.sqrt();
+                                    let contact_r = (srad * 0.50).max(0.35);
+                                    let c_fade = 1.0 - smoothstep(contact_r * 0.35, contact_r * 0.98, dist);
+                                    let ao_pool = lerp_f32(0.84, 1.0, smoothstep(0.0, contact_r * 0.85, dist));
+                                    let sh_local = lerp_f32(1.0, lerp_f32(0.80, 1.0, sh), c_fade);
+                                    let wc = (sh_local * ao_pool).clamp(0.76, 1.0);
+                                    hdr_chunk[lidx] = [wc, wc, (wc * 0.996).min(1.0)];
+                                    fl_chunk[lidx] = 1;
+                                    continue;
+                                }
                                 let floor_base = if env_ref.cyclorama { bg } else { env_ref.floor_base };
                                 let refl_dir = Vec3::new(ray_dir.x, -ray_dir.y, ray_dir.z);
                                 let refl = sample_ibl(refl_dir, if env_ref.cyclorama { 0.72 } else { 0.42 }, env_ref);
@@ -302,8 +315,13 @@ pub(super) fn shade_opaque_strip(
 
             let wp = tri.wp[0] * b0 + tri.wp[1] * b1 + tri.wp[2] * b2;
             let mut n = (tri.wn[0] * b0 + tri.wn[1] * b1 + tri.wn[2] * b2).norm();
-            let u = (tri.uv[0][0] * b0 + tri.uv[1][0] * b1 + tri.uv[2][0] * b2) * mat.uv_scale[0];
-            let v = (tri.uv[0][1] * b0 + tri.uv[1][1] * b1 + tri.uv[2][1] * b2) * mat.uv_scale[1];
+            let raw_u = tri.uv[0][0] * b0 + tri.uv[1][0] * b1 + tri.uv[2][0] * b2;
+            let raw_v = tri.uv[0][1] * b0 + tri.uv[1][1] * b1 + tri.uv[2][1] * b2;
+            let (u, v) = if mat.uv_swap {
+                (raw_v * mat.uv_scale[0], raw_u * mat.uv_scale[1])
+            } else {
+                (raw_u * mat.uv_scale[0], raw_v * mat.uv_scale[1])
+            };
             let vc = [
                 tri.vc[0][0] * b0 + tri.vc[1][0] * b1 + tri.vc[2][0] * b2,
                 tri.vc[0][1] * b0 + tri.vc[1][1] * b1 + tri.vc[2][1] * b2,

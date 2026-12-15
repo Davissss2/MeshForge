@@ -510,47 +510,100 @@ pub fn build_cliff_mesh(w: f32, h: f32, d: f32, strata: u32, overhang: f32, seed
     super::arch_building::build_cliff_mesh_styled(w, h, d, strata, overhang, "strata", seed)
 }
 
-/// Universal parametric stylized rock (`style=boulder|granite|basalt|crystal|pillar`).
+/// Universal parametric stylized rock (`style=boulder|granite|basalt|crystal|pillar|mound`).
+#[allow(dead_code)]
 pub fn build_rock_mesh(radius: f32, style: &str, seed: u64) -> Mesh {
+    build_rock_mesh_ex(radius, style, 0.0, seed)
+}
+
+/// Parametric stylized rock or terrain mound with optional flared grounding skirt (`skirt > 0` extends below `Y=0`
+/// so rocks/mounds seat cleanly on sloped Terrain with zero floating gaps or undercut shadows).
+pub fn build_rock_mesh_ex(radius: f32, style: &str, skirt: f32, seed: u64) -> Mesh {
     let r = radius.clamp(0.15, 25.0);
     let st = style.to_lowercase();
+    let eff_skirt = skirt.clamp(0.0, r * 3.0);
+    let is_mound = matches!(st.as_str(), "mound" | "berm" | "hillock");
     let (seg_u, seg_v, y_stretch, facet_sharpness) = match st.as_str() {
         "basalt" | "pillar" => (6usize, 8usize, 2.2f32, 0.05f32),
         "crystal" => (6usize, 4usize, 2.5f32, 0.02f32),
         "granite" => (14usize, 10usize, 0.92f32, 0.28f32),
+        "mound" | "berm" | "hillock" => (18usize, 10usize, 0.44f32, 0.14f32),
         _ => (16usize, 11usize, 0.78f32, 0.22f32), // boulder
     };
+    let use_seated_base = eff_skirt > 1e-4 || is_mound;
+    let has_skirt_rings = eff_skirt > 1e-4;
+    let skirt_ring_cnt: usize = if has_skirt_rings { 2 } else { 0 };
     let mut m = Mesh::new();
+
+    let push_ring = |m: &mut Mesh, y_fixed: Option<f32>, ring_r: f32, phi_sin: f32, y_raw: f32, v_coord: f32, rad_mult: f32| {
+        for iu in 0..=seg_u {
+            let fu = iu as f32 / seg_u as f32;
+            let ang = fu * TAU;
+            let dir = Vec3::new(ang.cos() * ring_r, phi_sin, ang.sin() * ring_r);
+            let n1 = fbm3(dir * 1.9, seed, 3);
+            let ridge = 1.0 - (fbm3(dir * 3.4, seed.wrapping_add(313), 2)).abs();
+            let disp = 1.0 + n1 * facet_sharpness + (ridge - 0.5) * facet_sharpness * 0.7;
+            let x = ang.cos() * ring_r * r * disp * rad_mult;
+            let z = ang.sin() * ring_r * r * disp * rad_mult;
+            let y = match y_fixed {
+                Some(yf) => yf,
+                None => (y_raw * (0.94 + n1 * 0.08)).max(0.0),
+            };
+            m.push_vert(Vec3::new(x, y, z), dir.norm(), Vec2::new(fu * 2.0, v_coord));
+        }
+    };
+
+    let base_phi = if use_seated_base { -0.14 * std::f32::consts::PI } else { -0.5 * std::f32::consts::PI };
+    let base_ring_r = if st == "crystal" {
+        0.85
+    } else if st == "basalt" || st == "pillar" {
+        0.92
+    } else if is_mound {
+        1.0
+    } else {
+        base_phi.cos().max(0.02)
+    };
+
+    if has_skirt_rings {
+        // Two flared grounding skirt rings below Y=0 (`-eff_skirt` -> `-0.42*eff_skirt`) so sloped terrain never exposes gaps
+        push_ring(&mut m, Some(-eff_skirt), base_ring_r, base_phi.sin(), 0.0, -0.35, 1.22);
+        push_ring(&mut m, Some(-eff_skirt * 0.42), base_ring_r, base_phi.sin(), 0.0, -0.15, 1.09);
+    }
+
+    let sin0 = base_phi.sin();
+    let sin_span = (1.0 - sin0).max(1e-4);
     for iv in 0..=seg_v {
         let fv = iv as f32 / seg_v as f32;
-        let phi = (fv - 0.5) * std::f32::consts::PI;
+        let phi = if use_seated_base {
+            base_phi + fv * (0.5 * std::f32::consts::PI - base_phi)
+        } else {
+            (fv - 0.5) * std::f32::consts::PI
+        };
         let ring_r = if st == "crystal" {
             if fv > 0.78 { (1.0 - (fv - 0.78) / 0.22).max(0.02) } else if fv < 0.08 { 0.85 } else { 1.0 }
         } else if st == "basalt" || st == "pillar" {
             if fv < 0.06 || fv > 0.94 { 0.88 } else { 1.0 + 0.05 * (fv * 12.0).sin() }
+        } else if is_mound {
+            // Smooth broad cosine bell profile for natural terrain mounds
+            (fv * 0.5 * std::f32::consts::PI).cos().max(0.02)
         } else {
             phi.cos().max(0.02)
         };
         let y_raw = if matches!(st.as_str(), "basalt" | "pillar" | "crystal") {
             fv * r * y_stretch
+        } else if is_mound {
+            (fv * 0.5 * std::f32::consts::PI).sin() * r * 2.0 * y_stretch
+        } else if use_seated_base {
+            ((phi.sin() - sin0) / sin_span) * r * 1.75 * y_stretch
         } else {
             (phi.sin() * 0.5 + 0.5) * r * 2.0 * y_stretch
         };
-        for iu in 0..=seg_u {
-            let fu = iu as f32 / seg_u as f32;
-            let ang = fu * TAU;
-            let dir = Vec3::new(ang.cos() * ring_r, phi.sin(), ang.sin() * ring_r);
-            let n1 = fbm3(dir * 1.9, seed, 3);
-            let ridge = 1.0 - (fbm3(dir * 3.4, seed.wrapping_add(313), 2)).abs();
-            let disp = 1.0 + n1 * facet_sharpness + (ridge - 0.5) * facet_sharpness * 0.7;
-            let x = ang.cos() * ring_r * r * disp;
-            let z = ang.sin() * ring_r * r * disp;
-            let y = (y_raw * (0.94 + n1 * 0.08)).max(0.0);
-            m.push_vert(Vec3::new(x, y, z), dir.norm(), Vec2::new(fu * 2.0, fv * 2.0));
-        }
+        push_ring(&mut m, None, ring_r, phi.sin(), y_raw, fv * 2.0, 1.0);
     }
+
+    let total_v_rings = seg_v + skirt_ring_cnt;
     let stride = (seg_u + 1) as u32;
-    for iv in 0..seg_v as u32 {
+    for iv in 0..total_v_rings as u32 {
         for iu in 0..seg_u as u32 {
             let a = iv * stride + iu;
             let b = a + 1;
@@ -560,17 +613,28 @@ pub fn build_rock_mesh(radius: f32, style: &str, seed: u64) -> Mesh {
             m.push_tri(b, d, c);
         }
     }
-    let bot_c = m.push_vert(Vec3::ZERO, Vec3::new(0.0, -1.0, 0.0), Vec2::new(0.5, 0.5));
+    let bot_y = if has_skirt_rings { -eff_skirt } else { 0.0 };
+    let bot_c = m.push_vert(Vec3::new(0.0, bot_y, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec2::new(0.5, 0.5));
     for iu in 0..seg_u as u32 {
         m.push_tri(bot_c, iu + 1, iu);
     }
-    let top_ring = seg_v as u32 * stride;
+    let top_ring = total_v_rings as u32 * stride;
     let top_y = m.positions[top_ring as usize][1];
-    let top_c = m.push_vert(Vec3::new(0.0, top_y + if st == "crystal" { r * 0.45 } else { 0.02 }, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec2::new(0.5, 0.5));
+    let top_c = m.push_vert(
+        Vec3::new(0.0, top_y + if st == "crystal" { r * 0.45 } else { 0.02 }, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec2::new(0.5, 0.5),
+    );
     for iu in 0..seg_u as u32 {
         m.push_tri(top_ring + iu, top_ring + iu + 1, top_c);
     }
-    let crease = if matches!(st.as_str(), "basalt" | "crystal" | "pillar" | "granite") { 32.0 } else { 52.0 };
+    let crease = if matches!(st.as_str(), "basalt" | "crystal" | "pillar" | "granite") {
+        32.0
+    } else if is_mound {
+        65.0
+    } else {
+        52.0
+    };
     m.compute_autosmooth_normals(crease);
     ensure_outward_winding(&mut m);
     m

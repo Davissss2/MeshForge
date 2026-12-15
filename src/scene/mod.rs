@@ -1085,6 +1085,7 @@ impl SceneEngine {
             "road_spline" | "wall_spline" | "fence_spline" => self.cmd_env_spline(&cmd, &tokens[1..]),
             "cliff" => self.cmd_cliff(&tokens[1..]),
             "rock" => self.cmd_rock(&tokens[1..]),
+            "mound" => self.cmd_mound(&tokens[1..]),
             "bush" | "grass_patch" | "grass" | "bamboo_cluster" | "bamboo" | "vines" | "vine" | "lilypad" | "lotus" => {
                 self.cmd_veg_extra(&cmd, &tokens[1..])
             }

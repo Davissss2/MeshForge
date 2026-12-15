@@ -498,6 +498,51 @@ pub fn autofix_ui_spec(spec: &mut UiGridSpec, platform: &str) -> Vec<String> {
         .map(|l| l.id.clone())
         .collect();
 
+    // Pass 1a: shift freeform backdrop panels that intrude into safe area together with all layers contained inside them (rigid group shift -> zero sibling overlap!)
+    let mut panel_shifts: Vec<((i32, i32, i32, i32), (i32, i32), usize)> = Vec::new();
+    for (idx, l) in spec.layers.iter_mut().enumerate() {
+        if !l.visible || l.w <= 0 || l.h <= 0 || l.kind != "panel" || !l.layout_kind.is_empty() {
+            continue;
+        }
+        let is_managed_child = l.parent_id.as_deref().map(|pid| managed_containers.contains(pid)).unwrap_or(false);
+        let is_bg = l.id.starts_with("back_") || (l.x <= 2 && l.y <= 2 && l.w >= cw - 4 && l.h >= ch - 4);
+        if is_managed_child || is_bg || !has_safe {
+            continue;
+        }
+        if l.x < sx0 || l.y < sy0 || l.x + l.w > sx1 || l.y + l.h > sy1 {
+            let orig = (l.x, l.y, l.w, l.h);
+            let nw = l.w.min(sw).max(16);
+            let nh = l.h.min(sh).max(12);
+            let nx = l.x.clamp(sx0, (sx1 - nw).max(sx0));
+            let ny = l.y.clamp(sy0, (sy1 - nh).max(sy0));
+            let (dx, dy) = (nx - l.x, ny - l.y);
+            if (dx, dy) != (0, 0) || nw != l.w || nh != l.h {
+                l.x = nx; l.y = ny; l.w = nw; l.h = nh;
+                fixes.push(format!("shifted '{}' group into {} safe area -> rect={},{},{},{}", l.id, platform, nx, ny, nw, nh));
+                if (dx, dy) != (0, 0) {
+                    panel_shifts.push((orig, (dx, dy), idx));
+                }
+            }
+        }
+    }
+    if !panel_shifts.is_empty() {
+        for (idx, l) in spec.layers.iter_mut().enumerate() {
+            if !l.visible || l.w <= 0 || l.h <= 0 { continue; }
+            if l.parent_id.as_deref().map(|pid| managed_containers.contains(pid)).unwrap_or(false) { continue; }
+            for &(orig, (dx, dy), pidx) in &panel_shifts {
+                if idx == pidx { continue; }
+                let (ox, oy, ow, oh) = orig;
+                let cx = l.x + l.w / 2;
+                let cy = l.y + l.h / 2;
+                if cx >= ox - 2 && cx <= ox + ow + 2 && cy >= oy - 2 && cy <= oy + oh + 2 && l.w <= ow + 4 && l.h <= oh + 4 {
+                    l.x += dx;
+                    l.y += dy;
+                    break;
+                }
+            }
+        }
+    }
+
     for l in &mut spec.layers {
         if !l.visible || l.w <= 0 || l.h <= 0 {
             continue;
@@ -576,6 +621,19 @@ pub fn autofix_ui_spec(spec: &mut UiGridSpec, platform: &str) -> Vec<String> {
                 if target_px < eff_px - 0.5 {
                     l.font_px = target_px;
                     fixes.push(format!("clamped font_px on '{}' ({:.0} -> {:.0})", l.id, eff_px, target_px));
+                }
+            }
+            if l.kind == "text" {
+                let idl = l.id.to_lowercase();
+                let is_divider = idl.contains("divider") || idl.contains("sep") || idl.contains("line");
+                let aspect = l.w as f32 / l.h.max(1) as f32;
+                if !is_divider && aspect >= 16.0 {
+                    let target_h = ((l.w as f32) / 14.0).ceil() as i32;
+                    let nh = target_h.max(l.h + 4).min((ch - l.y).max(l.h));
+                    if nh > l.h {
+                        l.h = nh;
+                        fixes.push(format!("expanded flat_label '{}' height -> h={}", l.id, nh));
+                    }
                 }
             }
         }

@@ -91,18 +91,22 @@ pub(crate) fn project_world_box_uv(wp: Vec3, fnrm: Vec3, scale: f32) -> [f32; 2]
     }
 }
 
-fn fbx_mat_uv_params(engine: &SceneEngine, mat_name: &str, opts: &FbxExportOptions) -> (f32, [f32; 2]) {
-    let mat = engine.state.materials.get(mat_name);
-    let mat_world = mat.map(|m| m.uv_world_scale).unwrap_or(0.0);
-    let needs_geo = mat.and_then(|md| md.texture.as_ref()).map(crate::textures::texture_needs_mesh_geo).unwrap_or(false);
-    let is_alpha_card = mat.map(|m| {
+fn fbx_mat_is_alpha_foliage(engine: &SceneEngine, mat_name: &str) -> bool {
+    engine.state.materials.get(mat_name).map(|m| {
         m.opacity < 0.99
             || m.blend == "alpha"
             || m.alpha_cut[0] > 0.0
             || m.texture.as_ref().map(|t| {
                 t.kind.contains("leaf") || t.kind.contains("foliage_card") || t.kind.contains("blossom") || t.kind.contains("pine")
             }).unwrap_or(false)
-    }).unwrap_or(false);
+    }).unwrap_or(false)
+}
+
+fn fbx_mat_uv_params(engine: &SceneEngine, mat_name: &str, opts: &FbxExportOptions) -> (f32, [f32; 2]) {
+    let mat = engine.state.materials.get(mat_name);
+    let mat_world = mat.map(|m| m.uv_world_scale).unwrap_or(0.0);
+    let needs_geo = mat.and_then(|md| md.texture.as_ref()).map(crate::textures::texture_needs_mesh_geo).unwrap_or(false);
+    let is_alpha_card = fbx_mat_is_alpha_foliage(engine, mat_name);
     let eff_world = if mat_world > 1e-4 {
         mat_world
     } else if !is_alpha_card && !needs_geo && mat_name != "atlas" && opts.uv_world_scale > 1e-4 {
@@ -565,7 +569,13 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
     }
 
     let axis_sign = if opts.roblox_axes { -1.0f64 } else { 1.0f64 };
-    let cm_scale = (engine.studs_scale() as f64 / 3.57) * 100.0;
+    // Roblox Open Cloud / AssetService:CreateMeshPartAsync imports raw FBX vertex coordinates 1:1 as studs
+    // when UnitScaleFactor=1.0 (avoiding the ~28x cm-to-studs inflation). Non-Roblox DCC targets stay in cm.
+    let cm_scale = if opts.roblox_axes {
+        engine.studs_scale() as f64
+    } else {
+        (engine.studs_scale() as f64 / 3.57) * 100.0
+    };
     let xform_pt = |wp: Vec3| -> [f64; 3] {
         [wp.x as f64 * cm_scale * axis_sign, wp.y as f64 * cm_scale, wp.z as f64 * cm_scale * axis_sign]
     };
@@ -662,6 +672,7 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
             let mut col_idx: Vec<i32> = Vec::new();
 
             let (eff_world_uv, uv_sc) = fbx_mat_uv_params(engine, &mat_name, opts);
+            let preserve_normals = fbx_mat_is_alpha_foliage(engine, &mat_name);
             for &bi in indices_list {
                 let (_obj, mesh_arc, wm) = &built[bi];
                 let wm_det3 = wm.m[0] * (wm.m[5] * wm.m[10] - wm.m[6] * wm.m[9])
@@ -669,7 +680,9 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                     + wm.m[8] * (wm.m[1] * wm.m[6] - wm.m[2] * wm.m[5]);
                 let neg_det = wm_det3 < 0.0;
                 let mut fixed_mesh = (**mesh_arc).clone();
-                crate::mesh::recalculate_normals_outside(&mut fixed_mesh);
+                if !preserve_normals {
+                    crate::mesh::recalculate_normals_outside(&mut fixed_mesh);
+                }
                 let mesh = &fixed_mesh;
                 if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
 
@@ -772,7 +785,9 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                 + wm.m[8] * (wm.m[1] * wm.m[6] - wm.m[2] * wm.m[5]);
             let neg_det = wm_det3 < 0.0;
             let mut fixed_mesh = (**mesh_arc).clone();
-            crate::mesh::recalculate_normals_outside(&mut fixed_mesh);
+            if !fbx_mat_is_alpha_foliage(engine, &obj.material) {
+                crate::mesh::recalculate_normals_outside(&mut fixed_mesh);
+            }
             let mesh = &fixed_mesh;
             if mesh.positions.is_empty() || mesh.indices.is_empty() { continue; }
 
@@ -938,8 +953,11 @@ pub fn export_fbx_binary(engine: &SceneEngine, opts: &FbxExportOptions) -> Vec<u
                 continue;
             };
 
+            let preserve_normals = fbx_mat_is_alpha_foliage(engine, &obj.material);
             let mut rest_local_owned = (*src_mesh_arc).clone();
-            crate::mesh::recalculate_normals_outside(&mut rest_local_owned);
+            if !preserve_normals {
+                crate::mesh::recalculate_normals_outside(&mut rest_local_owned);
+            }
             let rest_local_mesh = &rest_local_owned;
 
             let geo_id = alloc_id();

@@ -349,3 +349,115 @@ fn test_ribbon_curve_closed_loop_and_directional_taper() {
     let dw_near_head = dist3(dash.positions[dash.positions.len() - 7], dash.positions[dash.positions.len() - 8]);
     assert!(dw_tail < 0.01 && dw_near_head > 0.25, "taper=head must be razor tail ({dw_tail}) and bold head ({dw_near_head})");
 }
+
+#[test]
+fn test_sweep_fluted_and_coat_leaf_shingle() {
+    let mut eng = SceneEngine::empty();
+    let rep = eng.exec(
+        r##"clear;
+        sweep col "0,0,0,1|0,1,0,1|0,2,0,1" w=1.0 h=1.0 flutes=8 flute_amp=0.16 flute_sharp=0.55 twist=60 subdiv=4;
+        sphere dome 1.0 16;
+        mod dome coat:shape=leaf,n=64,len=0.32,w=0.20,droop=0.35,orient=shingle,fold=0.28,nblend=0.5,ds=1,grad=ny,c1=#0a3b12,cmid=#2fa318,c2=#b8f218,keep_base=0,seed=7"##,
+    );
+    assert!(rep.errors.is_empty(), "DSL errors: {:?}", rep.errors);
+    let meshes = eng.build_all_meshes();
+    let col = meshes.iter().find(|(o, _, _)| o.id == "col").map(|(_, m, _)| m).expect("col");
+    let mut min_r = f32::MAX;
+    let mut max_r = 0.0f32;
+    for p in &col.positions {
+        if p[1] > 0.4 && p[1] < 1.6 {
+            let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
+            min_r = min_r.min(r);
+            max_r = max_r.max(r);
+        }
+    }
+    assert!(max_r / min_r.max(1e-4) > 1.25, "fluted sweep must create real radial ribs: min_r={min_r} max_r={max_r}");
+
+    let dome = meshes.iter().find(|(o, _, _)| o.id == "dome").map(|(_, m, _)| m).expect("dome");
+    // 64 double-sided 14-vert rounded ovate leaves = 1792 verts, 2048 tris
+    assert_eq!(dome.positions.len(), 64 * 28, "expected 64 double-sided 14-vert rounded ovate leaves");
+    assert_eq!(dome.indices.len() / 3, 64 * 32, "expected 32 tris per double-sided rounded ovate leaf");
+    let mut top_r = 0.0f32; let mut top_n = 0u32;
+    let mut bot_r = 0.0f32; let mut bot_n = 0u32;
+    for (p, c) in dome.positions.iter().zip(dome.colors.iter()) {
+        if p[1] > 0.55 { top_r += c[0]; top_n += 1; }
+        else if p[1] < -0.55 { bot_r += c[0]; bot_n += 1; }
+    }
+    assert!(top_n > 0 && bot_n > 0, "leaves must cover top & bottom of dome");
+    assert!(top_r / top_n as f32 > bot_r / bot_n as f32 + 0.25, "ny 3-stop gradient must brighten top chartreuse vs deep bottom");
+}
+
+#[test]
+fn test_botanical_twig_cards_and_pathtrace_alpha_shadows() {
+    // 1. Compound twig phyllotaxis leaf_card generates crisp alpha cutout + transparent corners
+    let recipe = crate::textures::TextureRecipe::parse(
+        "leaf_card:#223d10,#527d1c,c3=#9bc23c,layout=twig,sub_twigs=4,leaves=44,aspect=0.46,serrate=0.25,res=256,seed=7",
+    );
+    let maps = crate::textures::generate_texture_maps(&recipe);
+    assert_eq!(maps.width, 256);
+    let mut opaque = 0usize;
+    let mut transparent = 0usize;
+    for px in maps.albedo.chunks_exact(4) {
+        if px[3] >= 200 { opaque += 1; } else if px[3] <= 10 { transparent += 1; }
+    }
+    let total = (maps.width * maps.height) as usize;
+    assert!(opaque > total / 10 && opaque < total * 8 / 10, "twig leaf_card must have airy cutout silhouette: opaque={opaque}/{total}");
+    assert!(transparent > total / 5, "twig leaf_card must keep crisp transparent gaps: transparent={transparent}/{total}");
+    // Corner pixel (0,0) must be transparent (no border clipping)
+    assert!(maps.albedo[3] < 20, "corner pixel must stay transparent");
+
+    // 2. Parametric tree with fluted root flare, 4 levels, >240 cards, and 3D canopy AO
+    let mut eng = SceneEngine::empty();
+    let rep = eng.exec(
+        r##"clear;
+        tree oak @0,0,0 h=6.5 r=0.38 levels=4 splits=4 spread=48 gnarl=0.28 trunk_frac=0.30 flare=0.65 bark_bump=0.08 up_bias=0.35 crown_aspect=1.35 roots=6 cards=420 card_sz=0.58 cluster_spread=0.72 twig_align=0.55 canopy_ao=0.50 sun_tint=0.18 layout=twig sub_twigs=4 leaves=40 aspect=0.45 leaf=#233b10 leaf2=#547e1d leaf3=#96bc38 seed=19"##,
+    );
+    assert!(rep.errors.is_empty(), "DSL errors: {:?}", rep.errors);
+    let meshes = eng.build_all_meshes();
+    let trunk = meshes.iter().find(|(o, _, _)| o.id == "oak_trunk").map(|(_, m, _)| m).expect("oak_trunk");
+    let canopy = meshes.iter().find(|(o, _, _)| o.id == "oak_canopy").map(|(_, m, _)| m).expect("oak_canopy");
+    // Root flare must widen base radius substantially above mid-trunk radius
+    let mut base_max_r = 0.0f32;
+    let mut mid_max_r = 0.0f32;
+    for p in &trunk.positions {
+        let rr = (p[0] * p[0] + p[2] * p[2]).sqrt();
+        if p[1] >= -0.03 && p[1] <= 0.15 { base_max_r = base_max_r.max(rr); }
+        if p[1] >= 0.90 && p[1] <= 1.25 { mid_max_r = mid_max_r.max(rr); }
+    }
+    assert!(base_max_r > mid_max_r * 1.25, "root flare must widen base: base={base_max_r} mid={mid_max_r}");
+    // 420 crossed double-sided cards = 420 * 2 * 18 verts = 15120 verts
+    assert!(canopy.positions.len() >= 420 * 18, "high card cap (>240) must be active: verts={}", canopy.positions.len());
+    // Canopy AO: upper/outer vertices must be brighter than lower/inner vertices
+    let mut hi_sum = 0.0f32; let mut hi_n = 0u32;
+    let mut lo_sum = 0.0f32; let mut lo_n = 0u32;
+    let max_y = canopy.positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+    let min_y = canopy.positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+    for (p, c) in canopy.positions.iter().zip(canopy.colors.iter()) {
+        let f = (p[1] - min_y) / (max_y - min_y).max(0.1);
+        if f > 0.80 { hi_sum += c[1]; hi_n += 1; } else if f < 0.25 { lo_sum += c[1]; lo_n += 1; }
+    }
+    assert!(hi_n > 0 && lo_n > 0 && hi_sum / hi_n as f32 > lo_sum / lo_n as f32 + 0.12, "canopy_ao must shade lower/inner foliage darker than upper crown");
+
+    // 3. Path tracer alpha-tested shadow rays cast real shadows from opaque leaf areas onto floor
+    let mut pt_eng = SceneEngine::empty();
+    let rep2 = pt_eng.exec(
+        r##"clear;
+        env void softbox=0;
+        light sun dir @0,10,0 -> 0,0,0 c=#ffffff i=2.4;
+        mat floor #b0b0b0 r=0.95 m=0.0;
+        mat leaf #ffffff r=0.88 m=0.0 blend=alpha alpha_cut=0.35,0.05 tex=leaf_card:#2d6a1e,#6aa82e,layout=spiral,leaves=32,res=128,seed=3;
+        box ground 8,0.1,8 @0,-0.05,0 m=floor;
+        plane card 2.6,2.6 @0,2.6,0 m=leaf;
+        cam @0,1.2,4.2 -> 0,0.0,0 fov=45"##,
+    );
+    assert!(rep2.errors.is_empty(), "pt DSL errors: {:?}", rep2.errors);
+    let png = crate::pathtrace::pathtrace_png_ex(&pt_eng, 64, 64, 8, 128);
+    let (w, h, rgba) = crate::ui_maker::decode_image_rgba(&png).expect("decode pathtrace png");
+    assert_eq!((w, h), (64, 64));
+    // Compare center floor pixel (directly under overhead leaf card shadow) vs outer edge floor pixel (sunlit)
+    let center_px = ((32 * 64 + 32) * 4) as usize;
+    let outer_px = ((32 * 64 + 4) * 4) as usize;
+    let c_lum = rgba[center_px] as f32 + rgba[center_px + 1] as f32 + rgba[center_px + 2] as f32;
+    let o_lum = rgba[outer_px] as f32 + rgba[outer_px + 1] as f32 + rgba[outer_px + 2] as f32;
+    assert!(c_lum < o_lum - 30.0, "alpha-tested leaf card must cast real shadow onto floor in pathtrace: center={c_lum} outer={o_lum}");
+}
