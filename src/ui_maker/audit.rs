@@ -197,8 +197,15 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
                 ((bg_t[2] as u16 + bg_b[2] as u16) / 2) as u8,
             ];
             let raw_ratio = contrast_ratio(fg, bg_mid);
-            let outlined = matches!(l.kind.as_str(), "button" | "badge");
-            let eff_ratio = if outlined { raw_ratio.max(contrast_ratio(fg, [bg_mid[0] / 2, bg_mid[1] / 2, bg_mid[2] / 2]) * 0.62) } else { raw_ratio };
+            let outlined = matches!(l.kind.as_str(), "button" | "badge") || l.text_stroke >= 1.5;
+            let eff_ratio = if l.text_stroke >= 2.0 {
+                let out_rgb = if !l.text_border.is_empty() { hex_to_rgb(&l.text_border) } else { [12, 8, 6] };
+                raw_ratio.max(contrast_ratio(fg, out_rgb) * 0.72)
+            } else if outlined {
+                raw_ratio.max(contrast_ratio(fg, [bg_mid[0] / 2, bg_mid[1] / 2, bg_mid[2] / 2]) * 0.62)
+            } else {
+                raw_ratio
+            };
             let is_large = if l.font_px > 0.5 { l.font_px >= 18.0 } else { (l.font_scale >= 2 && outlined) || l.font_scale >= 3 };
             let min_wcag = if is_large { 3.0 } else { 4.5 };
             if eff_ratio < min_wcag && l.pattern != "rainbow" {

@@ -224,6 +224,31 @@ fn test_tex_graph_3d_surface_paint() {
         if px[0] > 140 && px[1] < 50 && px[2] < 50 { has_red = true; }
     }
     assert!(has_blk && has_wht && has_red, "wrap=cyl + proj=z tapered stroke must paint black ({has_blk}), white ({has_wht}), and red ({has_red})");
+
+    // Verify arbitrary 3D diagonal gradient direction (`grad3d,dir=dx/dy/dz`)
+    let mut eng3 = SceneEngine::empty();
+    let rep3 = eng3.exec(
+        r##"clear;
+        mat diag #ffffff r=0.7 tex=graph:grad3d,dir=1/1/0,lo3=-0.4,hi3=0.4,c1=#110022,c2=#ee33ff,b=0,res=128;
+        rbox slab 1.0,1.0,0.2,0.02,1 @0,0,0 m=diag;
+        uv slab lscm"##,
+    );
+    assert!(rep3.errors.is_empty(), "grad3d dir errors: {:?}", rep3.errors);
+    let rec3 = eng3.state.materials.get("diag").and_then(|m| m.texture.clone()).expect("diag recipe");
+    let (_, slab_m, slab_wm) = eng3.build_all_meshes().into_iter().next().expect("slab mesh");
+    let maps3 = generate_texture_maps_for_mesh(&rec3, &slab_m, &slab_wm, 128);
+    let hi_vi = (0..slab_m.positions.len()).max_by(|&a, &b| (slab_m.positions[a][0] + slab_m.positions[a][1]).total_cmp(&(slab_m.positions[b][0] + slab_m.positions[b][1]))).unwrap();
+    let lo_vi = (0..slab_m.positions.len()).min_by(|&a, &b| (slab_m.positions[a][0] + slab_m.positions[a][1]).total_cmp(&(slab_m.positions[b][0] + slab_m.positions[b][1]))).unwrap();
+    let sample_slab = |vi: usize| -> [u8; 3] {
+        let uv = slab_m.uvs[vi];
+        let x = ((uv[0] - uv[0].floor()) * maps3.width as f32).floor() as usize % maps3.width as usize;
+        let y = (((1.0 - uv[1]) - (1.0 - uv[1]).floor()) * maps3.height as f32).floor() as usize % maps3.height as usize;
+        let i = (y * maps3.width as usize + x) * 4;
+        [maps3.albedo[i], maps3.albedo[i + 1], maps3.albedo[i + 2]]
+    };
+    let hi_rgb = sample_slab(hi_vi);
+    let lo_rgb = sample_slab(lo_vi);
+    assert!(hi_rgb[0] > lo_rgb[0] + 120 && hi_rgb[2] > lo_rgb[2] + 120, "diagonal grad3d dir=1/1/0 must paint +X+Y corner bright magenta vs dark -X-Y (hi={hi_rgb:?}, lo={lo_rgb:?})");
 }
 
 #[test]
@@ -243,4 +268,84 @@ fn test_chain_primitive_and_sakuga_ink_rim() {
     assert!(ch_m.indices.len() > 1500, "interlocking chain should have rich link geometry (tris={})", ch_m.indices.len() / 3);
     let png = render_png(&eng, 96, 64);
     assert!(png.starts_with(b"\x89PNG") && png.len() > 800);
+}
+
+#[test]
+fn test_vfx_blossom_petal_particles_and_ui_screen_blend() {
+    let mut eng = SceneEngine::empty();
+    let rep = eng.exec(
+        r##"clear; env #000000 void=1;
+        vfx_blossom b5 petals=5 r=1.0 notch=0.22 cup=0.14 layers=2 c1=#ffffff c2=#ff8ae8 c3=#ff1cc8 @0,0,0;
+        vfx_blossom p1 petals=1 r=0.4 notch=0.20 @1.2,0.2,0;
+        emitter ep sparks @0,0,0 count=24 shape=sphere rad=0.8 size=0.14,0.06 orient=petal c1=#ffffff c2=#ff1cc8 i=2.4;
+        emitter eb magic @0,0,0 count=12 shape=ring rad=0.9 size=0.18,0.08 orient=blossom c1=#ffffff c2=#ff5ce6 i=2.5;
+        cam @0,0,3.2 -> 0,0,0 fov=38"##,
+    );
+    assert!(rep.errors.is_empty(), "vfx_blossom/petal errors: {:?}", rep.errors);
+    let meshes = eng.build_all_meshes();
+    let b5 = meshes.iter().find(|(o, _, _)| o.id == "b5").map(|(_, m, _)| m).expect("b5 blossom");
+    assert!(b5.indices.len() >= 1000 && b5.colors.len() == b5.positions.len(), "5-petal 2-layer blossom must have rich vertex-colored mesh");
+    let png = render_png(&eng, 128, 128);
+    assert!(png.starts_with(b"\x89PNG") && png.len() > 1200);
+
+    // Verify UI Maker `blend=screen` parsing & compositing
+    let (spec, errs) = crate::ui_maker::build_ui_from_dsl(
+        r##"canvas 256 256
+        panel bg rect=0,0,256,256 bg=#000000 stroke=0
+        image p1 rect=0,0,160,160 blend=screen"##,
+    );
+    assert!(errs.warnings.is_empty(), "ui blend dsl warnings: {:?}", errs.warnings);
+    assert_eq!(spec.layers.last().map(|l| l.blend_mode.as_str()), Some("screen"));
+}
+
+#[test]
+fn test_vfx_flares_all_modes_and_ink_core() {
+    let mut eng = SceneEngine::empty();
+    let rep = eng.exec(
+        r##"clear; env #000000 void=1;
+        vfx_flares fl_ring mode=ring count=18 r=1.2 h=2.0 w=0.24 core=ink c1=#ffffff c2=#ff1224 @0,0,0;
+        vfx_flares fl_curt mode=curtain count=20 r=2.4 h=2.6 w=0.28 core=ink c1=#ffffff c2=#ff1224 @0,0,-1.5;
+        vfx_flares fl_rad mode=radial count=24 r_in=0.15 h=1.8 w=0.22 core=bright c1=#ffffff c2=#ff1828 c3=#0a0004 @2.5,1.2,0;
+        vfx_flares fl_col mode=column count=16 r=0.6 h=2.2 w=0.20 core=ink @-2.5,0,0;
+        vfx_flares fl_fan mode=fan count=14 r_in=0.15 h=1.5 w=0.18 arc=150 core=bright @0,0.2,1.5;
+        cam @0,1.4,6.2 -> 0,1.2,0 fov=42"##,
+    );
+    assert!(rep.errors.is_empty(), "vfx_flares errors: {:?}", rep.errors);
+    let meshes = eng.build_all_meshes();
+    let ring = meshes.iter().find(|(o, _, _)| o.id == "fl_ring").map(|(_, m, _)| m).expect("fl_ring");
+    assert!(ring.indices.len() >= 1500 && ring.colors.len() == ring.positions.len());
+    // Ink core must contain pure black vertices AND HDR rim vertices
+    let has_black = ring.colors.iter().any(|c| c[0] < 0.01 && c[1] < 0.01 && c[2] < 0.01);
+    let has_hdr_rim = ring.colors.iter().any(|c| c[0] > 1.2);
+    assert!(has_black && has_hdr_rim, "ink-core vfx_flares must emit both pure-black core and HDR rim vertices");
+    let png = render_png(&eng, 160, 120);
+    assert!(png.starts_with(b"\x89PNG") && png.len() > 1500);
+}
+
+#[test]
+fn test_ribbon_curve_closed_loop_and_directional_taper() {
+    let mut eng = SceneEngine::empty();
+    let rep = eng.exec(
+        r##"clear; env #000000 void=1;
+        ribbon_curve ring "1,0,0;0,1,0;-1,0,0;0,-1,0" w=0.30 segs=32 up=0,0,1 closed=1;
+        ribbon_curve comet "-1,0,0;0,0.2,0;1,0.5,0" w=0.40 segs=24 up=0,0,1 taper=tail;
+        ribbon_curve dash "-1,0,0;0,0.1,0;1,0.2,0" w=0.40 segs=24 up=0,0,1 taper=head"##,
+    );
+    assert!(rep.errors.is_empty(), "ribbon_curve errors: {:?}", rep.errors);
+    let meshes = eng.build_all_meshes();
+    let dist3 = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    let ring = meshes.iter().find(|(o, _, _)| o.id == "ring").map(|(_, m, _)| m).expect("ring");
+    // Periodic closed loop: seam vertices at i=0 and i=last have full width (~0.30) & alpha=1.0, zero pinch!
+    let w0 = dist3(ring.positions[1], ring.positions[0]);
+    let wn = dist3(ring.positions[ring.positions.len() - 1], ring.positions[ring.positions.len() - 2]);
+    assert!((w0 - 0.30).abs() < 0.02 && (wn - 0.30).abs() < 0.02, "closed ribbon seam pinched: w0={w0} wn={wn}");
+    assert!(ring.colors[0][3] > 0.99 && ring.colors[ring.colors.len() - 1][3] > 0.99, "closed ribbon must not fade alpha at seam");
+    let comet = meshes.iter().find(|(o, _, _)| o.id == "comet").map(|(_, m, _)| m).expect("comet");
+    let cw_near_head = dist3(comet.positions[5], comet.positions[4]);
+    let cw_tip = dist3(comet.positions[comet.positions.len() - 1], comet.positions[comet.positions.len() - 2]);
+    assert!(cw_near_head > 0.25 && cw_tip < 0.01, "taper=tail must be wide near head ({cw_near_head}) and razor tip ({cw_tip})");
+    let dash = meshes.iter().find(|(o, _, _)| o.id == "dash").map(|(_, m, _)| m).expect("dash");
+    let dw_tail = dist3(dash.positions[1], dash.positions[0]);
+    let dw_near_head = dist3(dash.positions[dash.positions.len() - 7], dash.positions[dash.positions.len() - 8]);
+    assert!(dw_tail < 0.01 && dw_near_head > 0.25, "taper=head must be razor tail ({dw_tail}) and bold head ({dw_near_head})");
 }

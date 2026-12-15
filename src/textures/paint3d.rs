@@ -28,6 +28,8 @@ pub(super) struct Paint3dSpec {
     pub rad: [f32; 3],
     pub rot_deg: [f32; 3],
     pub axis: u8,
+    pub use_grad_dir: bool,
+    pub grad_dir: [f32; 3],
     pub lo3: f32,
     pub hi3: f32,
     pub soft: f32,
@@ -54,6 +56,8 @@ impl Default for Paint3dSpec {
             rad: [0.15, 0.15, 0.15],
             rot_deg: [0.0, 0.0, 0.0],
             axis: 1,
+            use_grad_dir: false,
+            grad_dir: [0.0, 1.0, 0.0],
             lo3: 0.0,
             hi3: 1.0,
             soft: 0.15,
@@ -153,10 +157,17 @@ fn inv_rotate_deg(v: [f32; 3], deg: [f32; 3]) -> [f32; 3] {
 
 #[inline]
 pub(super) fn eval_grad3d(spec: &Paint3dSpec, p: [f32; 3], n: [f32; 3]) -> f32 {
-    let coord = match spec.axis {
-        0 => if spec.sym_x { p[0].abs() } else { p[0] },
-        2 => p[2],
-        _ => p[1],
+    let coord = if spec.use_grad_dir {
+        let d = spec.grad_dir;
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-5);
+        let px = if spec.sym_x { p[0].abs() } else { p[0] };
+        (px * d[0] + p[1] * d[1] + p[2] * d[2]) / len
+    } else {
+        match spec.axis {
+            0 => if spec.sym_x { p[0].abs() } else { p[0] },
+            2 => p[2],
+            _ => p[1],
+        }
     };
     let span = (spec.hi3 - spec.lo3).abs().max(1e-4);
     let raw = if spec.hi3 >= spec.lo3 {

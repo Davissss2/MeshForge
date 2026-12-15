@@ -414,7 +414,7 @@ impl TtfFont {
         w.round() as i32
     }
 
-    pub fn draw_text(
+    pub fn draw_text_ex(
         &self,
         canvas: &mut Canvas,
         x0: i32,
@@ -423,6 +423,7 @@ impl TtfFont {
         px_size: f32,
         fg: [u8; 3],
         outline: [u8; 3],
+        stroke_override: f32,
     ) {
         let cap_h = self.cap_ratio * px_size;
         let baseline_y = y0 as f32 + cap_h;
@@ -430,6 +431,8 @@ impl TtfFont {
         let sym_font = resolve_symbol_fallback_ttf();
         let mut prev_gid: Option<u16> = None;
         let self_s = px_size / self.units_per_em;
+        let custom_stroke = stroke_override > 0.01;
+        let no_stroke = stroke_override < -0.01;
 
         for ch in text.chars() {
             if ch == ' ' {
@@ -470,7 +473,11 @@ impl TtfFont {
                 prev_gid = None;
             }
             let s = px_size / f.units_per_em;
-            let stroke_r = (px_size * 0.065).clamp(1.2, 3.2);
+            let stroke_r = if custom_stroke {
+                stroke_override.clamp(0.6, 10.0)
+            } else {
+                (px_size * 0.065).clamp(1.2, 3.2)
+            };
             let adv = f.advance_width(use_gid) * s;
             let px_q = (px_size * 4.0).round() as u32;
             let sr_q = (stroke_r * 10.0).round() as u32;
@@ -484,7 +491,9 @@ impl TtfFont {
             if cg.bw > 0 && cg.bh > 0 {
                 let fg_luma = (0.2126 * fg[0] as f32 + 0.7152 * fg[1] as f32 + 0.0722 * fg[2] as f32) / 255.0;
                 let out_luma = (0.2126 * outline[0] as f32 + 0.7152 * outline[1] as f32 + 0.0722 * outline[2] as f32) / 255.0;
-                let use_dark_halo = fg_luma >= 0.42 || out_luma >= 0.72;
+                let use_dark_halo = !no_stroke && (custom_stroke || fg_luma >= 0.42 || out_luma >= 0.72);
+                let halo_alpha = if custom_stroke { 0.98 } else { 0.86 };
+                let sh_alpha = if custom_stroke { 0.40 } else { 0.32 };
                 let ox_base = cursor_x.round() as i32 + cg.rel_x0;
                 let oy_base = baseline_y.round() as i32 + cg.rel_y0;
                 for by in 0..cg.bh {
@@ -498,8 +507,8 @@ impl TtfFont {
                             let h_u8 = cg.halo[idx];
                             if h_u8 > 5 {
                                 let max_n = h_u8 as f32 * (1.0 / 255.0);
-                                canvas.blend(px + 1, py + 2, [0, 0, 0], max_n * 0.32);
-                                canvas.blend(px, py, outline, max_n * 0.86);
+                                canvas.blend(px + 1, py + 2, [0, 0, 0], max_n * sh_alpha);
+                                canvas.blend(px, py, outline, max_n * halo_alpha);
                             }
                         }
                         if c_u8 > 5 {
@@ -747,6 +756,38 @@ pub(super) fn rasterize_edges_aa(
 
 fn dilate_halo_separable(cov: &[u8], bw: usize, bh: usize, stroke_r: f32) -> Vec<u8> {
     let sr = (stroke_r.ceil() as usize).max(1);
+    if stroke_r > 2.2 {
+        // True Euclidean circular disk dilation for smooth rounded thick cartoon/display outlines
+        let mut kernel: Vec<(isize, isize, u16)> = Vec::new();
+        let sri = sr as isize;
+        for dy in -sri..=sri {
+            for dx in -sri..=sri {
+                let d = ((dx * dx + dy * dy) as f32).sqrt();
+                let wf = ((stroke_r + 0.65 - d) / 1.15).clamp(0.0, 1.0);
+                if wf > 0.01 {
+                    kernel.push((dx, dy, (wf * 256.0).round() as u16));
+                }
+            }
+        }
+        let mut halo = vec![0u8; bw * bh];
+        for by in 0..bh {
+            let row = by * bw;
+            for bx in 0..bw {
+                let c = cov[row + bx] as u16;
+                if c == 0 { continue; }
+                for &(dx, dy, w) in &kernel {
+                    let nx = bx as isize + dx;
+                    let ny = by as isize + dy;
+                    if nx >= 0 && nx < bw as isize && ny >= 0 && ny < bh as isize {
+                        let v = ((c * w) >> 8).min(255) as u8;
+                        let dst = &mut halo[ny as usize * bw + nx as usize];
+                        if v > *dst { *dst = v; }
+                    }
+                }
+            }
+        }
+        return halo;
+    }
     let mut w_lut = Vec::with_capacity(sr + 1);
     for d in 0..=sr {
         let wf = ((stroke_r + 0.5 - d as f32) / 1.2).clamp(0.0, 1.0);

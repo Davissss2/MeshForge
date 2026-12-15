@@ -361,6 +361,16 @@ fn resolve_particle_style(orient: &str, additive: bool, gravity: f32, shape: &st
         || orient.eq_ignore_ascii_case("bokeh")
     {
         7
+    } else if orient.eq_ignore_ascii_case("petal")
+        || orient.eq_ignore_ascii_case("leaf")
+        || orient.eq_ignore_ascii_case("feather")
+    {
+        8
+    } else if orient.eq_ignore_ascii_case("blossom")
+        || orient.eq_ignore_ascii_case("flower")
+        || orient.eq_ignore_ascii_case("rosette")
+    {
+        9
     } else if !additive {
         if gravity > 0.0 { 2 } else { 3 }
     } else if shape == "ring" {

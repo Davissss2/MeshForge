@@ -332,12 +332,11 @@ pub(super) fn render_hdr_from_scene_aov(
             for t in indices.chunks_exact(3) {
                 let (p0, p1, p2) = (obj.wpos[t[0] as usize], obj.wpos[t[1] as usize], obj.wpos[t[2] as usize]);
                 let fn_raw = (p1 - p0).cross(p2 - p0);
-                let l = fn_raw.len();
-                if l > 1e-7 {
-                    let fn_u = fn_raw * (1.0 / l);
+                // Area-weighted normal accumulation so tiny cap triangles at sharp tips cannot hijack outline direction
+                if fn_raw.len_sq() > 1e-12 {
                     for p in [p0, p1, p2] {
                         let e = weld_n.entry(qkey(p)).or_insert(Vec3::ZERO);
-                        *e = *e + fn_u;
+                        *e = *e + fn_raw;
                     }
                 }
             }
@@ -924,17 +923,20 @@ pub(super) fn render_hdr_from_scene_aov(
                                             if mat.streaks[1] > 1e-4 && uv_mask > 0.003 {
                                                 let f = mat.streaks[0].max(1.0);
                                                 let amt = mat.streaks[1].clamp(0.0, 1.0);
-                                                // Organic noise-warped energy filaments instead of uniform straight zebra stripes
-                                                let warp = (vfx_vnoise2(su * 2.4 - scene.cur_t * 1.3, sv * 3.1 + 1.7) - 0.5) * 0.32;
-                                                let v_w = sv + warp;
-                                                let n_fil1 = vfx_vnoise2(su * 1.6 - scene.cur_t * 1.9, v_w * f * 1.45);
-                                                let n_fil2 = vfx_vnoise2(su * 3.4 - scene.cur_t * 2.6 + 5.1, v_w * f * 2.9 + 2.3);
-                                                let ridge = (1.0 - (n_fil1 * 2.0 - 1.0).abs()).powf(1.8);
-                                                let spine = (1.0 - ((v - 0.68).abs() * 2.4).clamp(0.0, 1.0)).powf(1.5);
-                                                let band = (ridge * 0.58 + n_fil2 * 0.24 + spine * 0.36).clamp(0.0, 1.0);
+                                                // Organic domain-warped anime energy filaments stretched along flow U
+                                                let warp_v = (vfx_vnoise2(su * 2.4 - scene.cur_t * 1.3, sv * 3.1 + 1.7) - 0.5) * 0.34;
+                                                let warp_u = (vfx_vnoise2(su * 1.8 + 4.3, sv * 4.2 - scene.cur_t * 1.1) - 0.5) * 0.16;
+                                                let v_w = sv + warp_v;
+                                                let u_w = su + warp_u;
+                                                let n_fil1 = vfx_vnoise2(u_w * 1.35 - scene.cur_t * 1.9, v_w * f * 1.55);
+                                                let n_fil2 = vfx_vnoise2(u_w * 2.9 - scene.cur_t * 2.6 + 5.1, v_w * f * 3.1 + 2.3);
+                                                let ridge1 = (1.0 - (n_fil1 * 2.0 - 1.0).abs()).powf(2.1);
+                                                let ridge2 = (1.0 - (n_fil2 * 2.0 - 1.0).abs()).powf(1.8);
+                                                let spine = (1.0 - ((v - 0.50).abs() * 2.2).clamp(0.0, 1.0)).powf(1.6);
+                                                let band = (ridge1 * 0.56 + ridge2 * 0.26 + spine * 0.30).clamp(0.0, 1.0);
                                                 uv_mask *= lerp_f32(1.0, band, amt);
-                                                streak_boost = 1.0 + band * amt * 0.55;
-                                                wisp_shift += (1.0 - band) * amt * 0.28;
+                                                streak_boost = 1.0 + (ridge1 * 0.72 + spine * 0.28) * amt * 0.68;
+                                                wisp_shift += (1.0 - band) * amt * 0.38;
                                             }
                                             if mat.alpha_noise[1] > 1e-4 && uv_mask > 0.003 {
                                                 let sc = mat.alpha_noise[0].max(0.5);
@@ -944,22 +946,27 @@ pub(super) fn render_hdr_from_scene_aov(
                                                 let fbm = n1 * 0.65 + n2 * 0.35;
                                                 let wisp = smoothstep01((fbm - 0.18) / 0.68);
                                                 uv_mask *= lerp_f32(1.0, wisp, amt);
-                                                wisp_shift += (1.0 - wisp) * amt * 0.28;
+                                                wisp_shift += (1.0 - wisp) * amt * 0.32;
                                             }
                                             if mat.erode[0] > 1e-4 && uv_mask > 0.003 {
-                                                // Anisotropic UV-stretched domain-warped fBm flame/energy edge erosion
+                                                // Painterly directional 2D domain-warped fBm + ridged anime flame-tongue edge erosion
                                                 let amp = mat.erode[0].clamp(0.0, 1.0);
                                                 let fq = mat.erode[1].max(1.0);
                                                 let t_e = scene.cur_t;
-                                                let warp = (vfx_vnoise2(su * fq * 0.45 - t_e * 1.6, sv * fq * 0.75 + 2.1) - 0.5) * 0.52;
-                                                let e1 = vfx_vnoise2(su * fq * 0.65 - t_e * 2.4, (sv + warp) * fq * 1.35);
-                                                let e2 = vfx_vnoise2(su * fq * 1.45 - t_e * 3.8 + 4.3, (sv - warp * 0.7) * fq * 2.6 + 1.9);
-                                                let e3 = vfx_vnoise2(su * fq * 3.10 - t_e * 5.2 + 9.7, sv * fq * 4.4 - 3.1);
-                                                let fbm = e1 * 0.55 + e2 * 0.30 + e3 * 0.15;
+                                                let wu = (vfx_vnoise2(su * fq * 0.42 - t_e * 1.5, sv * fq * 0.85 + 2.1) - 0.5) * 0.46;
+                                                let wv = (vfx_vnoise2(su * fq * 0.55 + 6.7 - t_e * 1.8, sv * fq * 0.92 - 3.3) - 0.5) * 0.58;
+                                                let e1 = vfx_vnoise2((su + wu) * fq * 0.58 - t_e * 2.4, (sv + wv) * fq * 1.55);
+                                                let e2 = vfx_vnoise2((su - wu * 0.6) * fq * 1.35 - t_e * 3.8 + 4.3, (sv - wv * 0.75) * fq * 3.0 + 1.9);
+                                                let e3 = vfx_vnoise2(su * fq * 2.95 - t_e * 5.2 + 9.7, (sv + wv * 0.4) * fq * 5.2 - 3.1);
+                                                let ridge = (1.0 - (e2 * 2.0 - 1.0).abs()).powf(1.55);
+                                                let fbm = (e1 * 0.46 + ridge * 0.36 + e3 * 0.18).clamp(0.0, 1.0);
                                                 let edge_d = (1.0 - uv_mask).clamp(0.0, 1.0);
-                                                let cut_v = (1.0 - fbm) * amp * (0.35 + 0.90 * edge_d);
-                                                uv_mask = (uv_mask - cut_v).clamp(0.0, 1.0);
-                                                wisp_shift += (1.0 - fbm) * amp * 0.62;
+                                                let cut_v = (1.0 - fbm) * amp * (0.30 + 1.05 * edge_d);
+                                                let raw_m = (uv_mask - cut_v).clamp(0.0, 1.0);
+                                                // Painterly feathery edge contrast (crisp curling flame tongues, zero muddy linear fog)
+                                                let sharp_m = smoothstep01((raw_m - 0.05 * amp) / (1.0 - 0.28 * amp).max(0.25));
+                                                uv_mask = lerp_f32(raw_m, sharp_m, amp * 0.72);
+                                                wisp_shift += ((1.0 - fbm) * 0.72 + (1.0 - uv_mask) * 0.28) * amp * 0.82;
                                             }
                                             let uv_mask_pre_cut = uv_mask;
                                             if mat.alpha_cut[0] > 1e-4 && uv_mask > 0.003 {
@@ -1338,14 +1345,16 @@ pub(super) fn render_hdr_from_scene_aov(
                                             clamp01(star_h.max(star_v).powf(1.35) + core * 0.9)
                                         }
                                         2 => {
+                                            // Silky fluffy volumetric smoke puff: smooth radial Gaussian core + gentle outer cloud lobes (ZERO central pinwheel pinch!)
                                             let rx = (dx * cr - dy * sr) * inv_r;
                                             let ry = (dx * sr + dy * cr) * inv_r;
                                             let r = (rx * rx + ry * ry).sqrt();
-                                            if r >= 1.35 { 0.0 } else {
+                                            if r >= 1.22 { 0.0 } else {
                                                 let ang = ry.atan2(rx);
-                                                let lobe = 0.82 + 0.24 * (ang * 3.0 + sp.rot).sin() + 0.14 * (ang * 5.0 - sp.rot * 1.3).cos();
-                                                let wisp = (1.0 - (r / lobe)).max(0.0);
-                                                wisp * wisp * 0.65
+                                                let edge_w = (r * 1.45).min(1.0);
+                                                let lobe = 0.94 + edge_w * (0.14 * (ang * 3.0 + sp.rot).sin() + 0.08 * (ang * 5.0 - sp.rot * 1.3).cos());
+                                                let u = (r / lobe).clamp(0.0, 1.0);
+                                                (1.0 - u * u).powf(1.85) * 0.72
                                             }
                                         }
                                         4 => {
@@ -1377,6 +1386,44 @@ pub(super) fn render_hdr_from_scene_aov(
                                             // Soft glowing circular ember / magic mote / bokeh orb
                                             let r = (dx * inv_r).hypot(dy * inv_r);
                                             if r >= 1.0 { 0.0 } else { (1.0 - r * r).powf(2.2) }
+                                        }
+                                        8 => {
+                                            // Silky filled tumbling notched petal / leaf / feather billboard (soft center-weighted gradient, zero hollow ring!)
+                                            let rx = (dx * cr - dy * sr) * inv_r;
+                                            let ry = (dx * sr + dy * cr) * inv_r;
+                                            let sx = rx * 0.88;
+                                            let sy = ry * (1.42 - 0.24 * sx.clamp(-1.0, 1.0));
+                                            let d = sx.hypot(sy);
+                                            let notch = if sx > 0.32 {
+                                                let nt = ((sx - 0.32) / 0.68).clamp(0.0, 1.0);
+                                                let nc = (1.0 - (sy.abs() / 0.28).min(1.0)).max(0.0);
+                                                nt * nc * 0.28
+                                            } else { 0.0 };
+                                            let eff = d + notch;
+                                            if eff >= 1.0 { 0.0 } else {
+                                                let edge = ((1.0 - eff) / 0.28).clamp(0.0, 1.0);
+                                                let body = (1.0 - eff * 0.45).clamp(0.0, 1.0);
+                                                let tip_glow = ((sx * 0.5 + 0.5).clamp(0.0, 1.0)) * 0.22;
+                                                (edge * (0.52 + 0.38 * body + tip_glow)).clamp(0.0, 0.92)
+                                            }
+                                        }
+                                        9 => {
+                                            // Crisp filled 5-petal notched rosette / flower billboard with soft luminous core
+                                            let rx = (dx * cr - dy * sr) * inv_r;
+                                            let ry = (dx * sr + dy * cr) * inv_r;
+                                            let r = rx.hypot(ry);
+                                            if r >= 1.05 { 0.0 } else {
+                                                let ang = ry.atan2(rx);
+                                                let c5 = (ang * 5.0).cos();
+                                                let cleft = c5.max(0.0).powi(4) * 0.14;
+                                                let r_lim = 0.76 + 0.24 * c5 - cleft;
+                                                if r >= r_lim { 0.0 } else {
+                                                    let u = r / r_lim.max(0.1);
+                                                    let aa = ((1.0 - u) / 0.18).clamp(0.0, 1.0);
+                                                    let core = (1.0 - (r / 0.26).min(1.0)).powf(1.8) * 0.45;
+                                                    (aa * (0.58 + 0.25 * (1.0 - u * 0.5) + core)).clamp(0.0, 0.95)
+                                                }
+                                            }
                                         }
                                         _ => {
                                             let rx = (dx * cr - dy * sr) * inv_r;

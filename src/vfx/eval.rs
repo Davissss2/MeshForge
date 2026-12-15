@@ -342,11 +342,18 @@ pub(super) fn eval_prepared_pattern(
             clamp01(ridge * 0.85 + c0 * c0 * 0.45)
         }
         VfxPattern::Cracks => {
-            let (_, e1) = voronoi_tile(su, sv, tx, ty, layer.seed);
-            let (_, e2) = voronoi_tile(su * 2.0, sv * 2.0 + 3.1, tx * 2, ty * 2, layer.seed + 41);
-            let primary = 1.0 - smoothstep(0.008, 0.11, e1);
-            let fine = (1.0 - smoothstep(0.005, 0.08, e2)) * 0.55;
-            clamp01((primary + fine).powf(1.25))
+            // Jagged tectonic / lightning-kinked branching fracture web with tapered forks (zero blobby noodles!)
+            let kx = (ridged(su * 3.6 + 1.7, sv * 3.6 - 2.3, 2, layer.seed + 71) - 0.5) * 0.24;
+            let ky = (ridged(su * 3.6 - 3.1, sv * 3.6 + 1.9, 2, layer.seed + 113) - 0.5) * 0.24;
+            let (_, e1) = voronoi_tile(su + kx, sv + ky, tx, ty, layer.seed);
+            let (_, e2) = voronoi_tile((su + kx * 0.8) * 2.1, (sv + ky * 0.8) * 2.1 + 3.1, tx * 2, ty * 2, layer.seed + 41);
+            // Variable fracture width: bright hot thick junctions tapering smoothly to hairline secondary forks
+            let thick_mod = fbm(su * 1.15 + 0.7, sv * 1.15 - 1.3, 2, layer.seed + 19);
+            let w1 = 0.022 + 0.050 * thick_mod;
+            let primary = (1.0 - smoothstep(0.002, w1, e1)).powf(1.85);
+            let fine_mask = smoothstep(0.32, 0.76, fbm(su * 1.8 - 2.1, sv * 1.8 + 4.3, 2, layer.seed + 83));
+            let fine = (1.0 - smoothstep(0.001, 0.036, e2)).powf(1.9) * 0.62 * (0.35 + 0.65 * fine_mask);
+            clamp01((primary + fine).powf(1.15))
         }
         VfxPattern::Ridged => {
             let r = if is_tiled { ridged_tile(su, sv, tx, ty, 4, layer.seed) } else { ridged(su, sv, 4, layer.seed) };
@@ -391,11 +398,26 @@ pub(super) fn eval_prepared_pattern(
             let dx = u - 0.5;
             let dy = v - 0.5;
             let r = (dx * dx + dy * dy).sqrt() * 2.0;
-            let ang = dy.atan2(dx) + r * 4.2 - t * 2.6;
-            let arms = (ang * layer.scale[0].max(2.0)).sin() * 0.5 + 0.5;
-            let n = fbm(ang * 0.8, r * 3.0 - t * 1.4, 3, layer.seed);
-            let mask = smoothstep(0.06, 0.28, r) * (1.0 - smoothstep(0.68, 0.98, r));
-            clamp01((arms * 0.65 + n * 0.55) * mask)
+            let twist = layer.scale[1].max(1.0) * 2.2;
+            let base_ang = dy.atan2(dx);
+            let ang = base_ang + r.powf(0.84) * twist - t * 2.4;
+            let arm_n = layer.scale[0].max(2.0).round();
+            // Seamless rotated-polar Cartesian lookup (ZERO +-PI horizontal branch-cut seam!)
+            let (sa, ca) = ang.sin_cos();
+            let px = ca * r * 2.8;
+            let py = sa * r * 2.8;
+            let f1 = fbm(px + 1.3, py - 0.7, 3, layer.seed);
+            let rd = ridged(px * 1.55 + f1 * 0.85, py * 1.55 - f1 * 0.85, 3, layer.seed + 29);
+            // Bounded sinuous angular warp preserves legible grand-design spiral arms even at high warp
+            let warp_scale = (0.32 + layer.warp.clamp(0.0, 1.5) * 0.52) / arm_n.max(1.0);
+            let warped_ang = ang + (f1 - 0.5) * warp_scale;
+            // `curl` controls arm sharpness & contrasting dark dust-lane carving (0=soft nebula, 1=crisp grand-design arms)
+            let arm_sharp = 1.45 + layer.curl.clamp(0.0, 1.5) * 2.85;
+            let arms = ((warped_ang * arm_n).sin() * 0.5 + 0.5).powf(arm_sharp);
+            let lane_fill = (1.0 - layer.curl.clamp(0.0, 1.0) * 0.68).max(0.10);
+            let inner_hole = smoothstep(0.04, 0.20, r);
+            let outer_fade = 1.0 - smoothstep(0.62, 0.98, r);
+            clamp01((arms * (0.54 + 0.82 * rd) + rd * 0.30 * f1 * lane_fill) * inner_hole * outer_fade * 1.28)
         }
         VfxPattern::Flames => {
             // Double-domain curl-fluid warp for organic turbulent flames from frame 0 through frame 15 (no smooth circular fallback!)
@@ -531,14 +553,22 @@ pub(super) fn eval_prepared_pattern(
             clamp01(core + (ray1 * 0.75 + ray2 * 0.55) * falloff)
         }
         VfxPattern::Hex => {
-            let hx = su;
-            let hy = sv * 1.1547;
-            let gx = hx - (hx + 0.5).floor();
-            let gy = hy - (hy + 0.5).floor();
-            let d = gx.abs().max(gx.abs() * 0.5 + gy.abs() * 0.866);
-            let border = smoothstep(0.41, 0.49, d);
-            let pulse = 0.65 + 0.35 * ((raw_v * 6.28 - t * 4.0).sin());
-            clamp01(border * pulse)
+            // Exact seamless Euclidean honeycomb hexagon SDF (dual offset lattice)
+            let s_x = 1.0f32;
+            let s_y = 1.7320508f32;
+            let ax = (su / s_x - (su / s_x + 0.5).floor()) * s_x;
+            let ay = (sv / s_y - (sv / s_y + 0.5).floor()) * s_y;
+            let b_u = su - 0.5 * s_x;
+            let b_v = sv - 0.5 * s_y;
+            let bx = (b_u / s_x - (b_u / s_x + 0.5).floor()) * s_x;
+            let by = (b_v / s_y - (b_v / s_y + 0.5).floor()) * s_y;
+            let (hx, hy) = if ax * ax + ay * ay < bx * bx + by * by { (ax, ay) } else { (bx, by) };
+            let px = hx.abs();
+            let py = hy.abs();
+            let d = (px * 0.5 + py * 0.8660254).max(px);
+            let border = smoothstep(0.42, 0.495, d);
+            let core_glow = (1.0 - smoothstep(0.32, 0.49, d)) * 0.14;
+            clamp01(border + core_glow)
         }
         VfxPattern::Scanline => {
             let s0 = (sv * std::f32::consts::TAU).sin() * 0.5 + 0.5;

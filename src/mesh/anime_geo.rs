@@ -205,8 +205,8 @@ pub fn make_hair_lock(params: &[String]) -> Mesh {
     m
 }
 
-/// Parametric smooth Catmull-Rom ribbon curve for energy trails, anime sashes, scarves & slash arcs.
-/// DSL: `ribbon_curve <id> ["x0,y0,z0;x1,y1,z1;..."] [w=0.25] [twist=0] [taper=1] [crescent=0] [up=nx,ny,nz] [segs=32] [double=1]`
+/// Parametric smooth Catmull-Rom ribbon curve for energy trails, anime sashes, scarves, rings & slash arcs.
+/// DSL: `ribbon_curve <id> ["x0,y0,z0;x1,y1,z1;..."] [w=0.25] [twist=0] [taper=1|0|tail|head] [closed=0|1] [crescent=0] [up=nx,ny,nz] [segs=32] [double=1]`
 pub fn make_ribbon_curve(params: &[String]) -> Mesh {
     let (pos, named) = parse_named_or_pos(params);
     let mut pts_raw = pos
@@ -225,8 +225,10 @@ pub fn make_ribbon_curve(params: &[String]) -> Mesh {
 
     let mut width = 0.25f32;
     let mut twist_deg = 0.0f32;
-    let mut taper = true;
+    let mut taper_arg: Option<String> = None;
+    let mut closed_arg: Option<bool> = None;
     let mut crescent = false;
+    let mut sharp = 0.0f32;
     let mut double_sided = true;
     let mut segs = 32u32;
     let mut custom_up: Option<Vec3> = None;
@@ -239,8 +241,10 @@ pub fn make_ribbon_curve(params: &[String]) -> Mesh {
         match k.to_lowercase().as_str() {
             "w" | "width" => if let Ok(x) = v.parse::<f32>() { width = x.clamp(0.005, 8.0); },
             "twist" => if let Ok(x) = v.parse::<f32>() { twist_deg = x; },
-            "taper" => taper = v != "0" && !v.eq_ignore_ascii_case("false"),
+            "taper" => taper_arg = Some(v.to_lowercase()),
+            "closed" | "loop" => closed_arg = Some(v != "0" && !v.eq_ignore_ascii_case("false")),
             "crescent" => crescent = v != "0" && !v.eq_ignore_ascii_case("false"),
+            "sharp" | "whip" => if let Ok(x) = v.parse::<f32>() { sharp = x.clamp(0.0, 2.0); },
             "double" | "ds" => double_sided = v != "0" && !v.eq_ignore_ascii_case("false"),
             "seg" | "segs" | "steps" => if let Ok(x) = v.parse::<u32>() { segs = x.clamp(4, 128); },
             "up" | "normal" | "nrm" => {
@@ -254,10 +258,33 @@ pub fn make_ribbon_curve(params: &[String]) -> Mesh {
         }
     }
 
-    // Resample densely via Catmull-Rom, then arc-length resample to EXACTLY `segs` uniform steps!
-    let spans = (pts_raw.len() - 1).max(1);
+    let auto_closed = pts_raw.len() >= 4
+        && (pts_raw[0] - pts_raw[pts_raw.len() - 1]).len() < 1e-3;
+    let closed = closed_arg.unwrap_or(auto_closed) && pts_raw.len() >= 3;
+    if closed {
+        while pts_raw.len() >= 4 && (pts_raw[0] - pts_raw[pts_raw.len() - 1]).len() < 1e-3 {
+            pts_raw.pop();
+        }
+    }
+
+    // Taper mode: `none` (default for closed loops), `both` (default for open), `tail` (comet/whip), `head` (dash blade).
+    let taper_mode = match taper_arg.as_deref() {
+        Some("0" | "false" | "none" | "off") => "none",
+        Some("tail" | "comet" | "whip" | "out") => "tail",
+        Some("head" | "dash" | "in") => "head",
+        Some(_) => "both",
+        None => if closed { "none" } else { "both" },
+    };
+
+    // Resample densely via Catmull-Rom (periodic when closed!), then arc-length resample to EXACTLY `segs` uniform steps!
+    let spans = if closed { pts_raw.len().max(1) } else { (pts_raw.len() - 1).max(1) };
     let sub_per_span = ((segs as usize * 2) / spans).clamp(4, 24);
-    let dense = resample_catmull(&pts_raw, sub_per_span, false);
+    let mut dense = resample_catmull(&pts_raw, sub_per_span, closed);
+    if closed {
+        if let Some(&first) = dense.first() {
+            dense.push(first);
+        }
+    }
     let mut cum = Vec::with_capacity(dense.len());
     cum.push(0.0f32);
     for w_pair in dense.windows(2) {
@@ -276,6 +303,9 @@ pub fn make_ribbon_curve(params: &[String]) -> Mesh {
         let f = ((target_d - cum[cursor]) / span).clamp(0.0, 1.0);
         curve.push(dense[cursor] * (1.0 - f) + dense[cursor + 1] * f);
     }
+    if closed && n >= 2 {
+        curve[n - 1] = curve[0];
+    }
 
     let frames = parallel_transport_frames(&curve);
     let half_w = width * 0.5;
@@ -284,7 +314,17 @@ pub fn make_ribbon_curve(params: &[String]) -> Mesh {
     let mut m = Mesh::new();
     for i in 0..n {
         let u = i as f32 / (n - 1).max(1) as f32;
-        let (tg, mut side, mut normal) = frames[i];
+        let (mut tg, mut side, mut normal) = frames[i];
+        if closed && (i == 0 || i == n - 1) && n >= 3 {
+            let wrap_tg = curve[1] - curve[n - 2];
+            if wrap_tg.len_sq() > 1e-8 {
+                tg = wrap_tg.norm();
+            }
+            if custom_up.is_none() && i == n - 1 {
+                side = frames[0].1;
+                normal = frames[0].2;
+            }
+        }
         if let Some(up_lock) = custom_up {
             // Lock ribbon surface normal toward `up_lock` so curved 3D slash ribbons face the camera cleanly!
             let s_raw = tg.cross(up_lock);
@@ -301,16 +341,38 @@ pub fn make_ribbon_curve(params: &[String]) -> Mesh {
             normal = nn;
         }
         let scale_w = if crescent {
-            // Asymmetric anime crescent: wispy tail -> bold leading crest (~u=0.68) -> sharp tip
-            let s = (u * std::f32::consts::PI).sin().max(0.0).powf(0.55);
-            (s * (0.35 + 0.75 * u.powf(0.65))).clamp(0.03, 1.1)
-        } else if taper {
-            ((u * std::f32::consts::PI).sin().max(0.0).powf(0.55)).clamp(0.04, 1.0)
+            // Asymmetric anime crescent: wispy tail -> bold leading crest (~u=0.68) -> needle-sharp tip
+            let p_exp = 0.55 + sharp * 0.85;
+            let s = (u * std::f32::consts::PI).sin().max(0.0).powf(p_exp);
+            let asym = if sharp > 0.05 { 0.14 + 0.96 * u.powf(0.80) } else { 0.35 + 0.75 * u.powf(0.65) };
+            let min_w = if sharp > 0.05 { 0.002 } else { 0.03 };
+            (s * asym).clamp(min_w, 1.15)
         } else {
-            1.0
+            match taper_mode {
+                "tail" => {
+                    let head_in = (u / 0.08).min(1.0).powf(0.45);
+                    let tail_out = (1.0 - u).max(0.0).powf(1.15 + sharp * 0.45);
+                    (head_in * tail_out).clamp(0.002, 1.0)
+                }
+                "head" => {
+                    let tail_in = u.max(0.0).powf(1.15 + sharp * 0.45);
+                    let head_out = ((1.0 - u) / 0.14).min(1.0).powf(0.55);
+                    (tail_in * head_out).clamp(0.002, 1.0)
+                }
+                "both" => {
+                    let p_exp = 0.55 + sharp * 0.85;
+                    let min_w = if sharp > 0.05 { 0.002 } else { 0.04 };
+                    ((u * std::f32::consts::PI).sin().max(0.0).powf(p_exp)).clamp(min_w, 1.0)
+                }
+                _ => 1.0,
+            }
         };
-        let end_a = if taper || crescent {
+        let end_a = if crescent || taper_mode == "both" {
             ((u / 0.08).min(1.0) * ((1.0 - u) / 0.08).min(1.0)).clamp(0.0, 1.0)
+        } else if taper_mode == "tail" {
+            ((u / 0.03).min(1.0) * ((1.0 - u) / 0.06).min(1.0)).clamp(0.0, 1.0)
+        } else if taper_mode == "head" {
+            ((u / 0.06).min(1.0) * ((1.0 - u) / 0.03).min(1.0)).clamp(0.0, 1.0)
         } else {
             1.0
         };

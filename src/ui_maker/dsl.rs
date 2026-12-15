@@ -403,6 +403,7 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "cols" | "layout_cols" => if let Ok(n) = v.parse() { layer.layout_cols = n; },
             "justify" => layer.justify = v.to_lowercase(),
             "align_items" | "valign" => layer.align_items = v.to_lowercase(),
+            "blend" | "blend_mode" => layer.blend_mode = v.to_lowercase(),
             "aspect" | "aspect_ratio" => {
                 if let Some(f) = parse_aspect_val(v) {
                     layer.aspect_ratio = f;
@@ -410,6 +411,9 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             }
             "clip" | "clip_children" => layer.clip_children = v != "0" && v != "false",
             "font_px" | "px" => if let Ok(f) = v.parse() { layer.font_px = f; },
+            "tstroke" | "text_stroke" => if let Ok(f) = v.parse() { layer.text_stroke = f; },
+            "tborder" | "text_border" => layer.text_border = if v == "none" { String::new() } else { v.clone() },
+            "glossy" => layer.glossy = Some(v != "0" && !v.eq_ignore_ascii_case("false")),
             "path" | "d" | "path_data" => layer.path_data = v.clone(),
             "visible" => layer.visible = v != "0" && v != "false",
             _ => {}
@@ -1040,6 +1044,28 @@ pub fn exec_ui_dsl_with_base(
         dsl.to_string()
     };
     let executed = exec_ui_dsl_depth(spec, &expanded_src, 0, &mut warnings);
+    if let Some(bd) = base_dir {
+        for layer in &mut spec.layers {
+            if let Some(ref p) = layer.image_path {
+                let path = std::path::Path::new(p);
+                if path.is_relative() {
+                    let cand = bd.join(path);
+                    if cand.exists() {
+                        layer.image_path = Some(cand.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            if let Some(ref p) = layer.font_path {
+                let path = std::path::Path::new(p);
+                if path.is_relative() {
+                    let cand = bd.join(path);
+                    if cand.exists() {
+                        layer.font_path = Some(cand.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+    }
     super::layout::resolve_retained_layouts(spec);
     UiDslReport {
         commands: executed,

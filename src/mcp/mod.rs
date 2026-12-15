@@ -2,6 +2,8 @@
 // Bidirectional --live proxy to running AIBlend Studio HTTP server OR 100% standalone headless!
 
 mod app_studio;
+pub mod app_studio_bus;
+pub(crate) mod app_studio_live;
 mod handlers_render;
 mod handlers_roblox;
 mod schemas;
@@ -626,7 +628,12 @@ pub(crate) fn handle_rpc_line_with_profile(
             Ok(Some(json!({
                 "protocolVersion": ver,
                 "capabilities": { "tools": {}, "resources": {} },
-                "serverInfo": { "name": "meshforge", "version": env!("CARGO_PKG_VERSION") }
+                "serverInfo": {
+                    "name": "meshforge",
+                    "title": "MeshForge Studio",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "icons": app_studio::studio_icons_json()
+                }
             })))
         }
         "notifications/initialized" => Ok(None),
@@ -666,13 +673,32 @@ pub(crate) fn handle_rpc_line_with_profile(
             #[cfg(not(feature = "web-ui"))]
             let res = call_tool(engine, live_addr, name, args);
             let call_ok = !res.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
-            app_studio::record_activity(
+            let brief_s = summarize_tool_brief(name, args);
+            let elapsed_ms = call_t0.elapsed().as_millis() as u64;
+            app_studio_live::record_activity(
                 name,
-                summarize_tool_brief(name, args),
+                brief_s.clone(),
                 call_ok,
-                call_t0.elapsed().as_millis() as u64,
+                elapsed_ms,
                 engine.state.version,
             );
+            if call_ok {
+                app_studio_live::capture_tool_media_output(name, args);
+            }
+            if name != "meshforge_studio_action" && name != "meshforge_studio" {
+                let inp = args.get("file").and_then(|v| v.as_str());
+                let outp = args.get("path").or_else(|| args.get("out_path")).and_then(|v| v.as_str());
+                app_studio_bus::emit_bus_event(
+                    "mcp",
+                    name,
+                    app_studio_live::classify_tool_domain(name),
+                    inp,
+                    outp,
+                    &brief_s,
+                    call_ok,
+                    elapsed_ms,
+                );
+            }
             #[cfg(feature = "web-ui")]
             if let Some(addr) = live_addr {
                 let is_err = res.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);

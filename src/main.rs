@@ -291,6 +291,8 @@ fn main() {
         }
     }
 
+    let _cli_bus_guard = mcp::app_studio_bus::CliBusGuard::start(cmd, &args);
+
     match cmd {
         "-h" | "--help" | "help" => print_help(),
         "-V" | "--version" | "version" => cli_dx::print_version(),
@@ -645,7 +647,8 @@ fn main() {
                 }
                 let quality = job.get("quality").and_then(|v| v.as_str()).unwrap_or("draft");
                 let res_opt = job.get("res").and_then(|v| v.as_u64()).map(|v| v as u32);
-                let h_opt = job.get("height").and_then(|v| v.as_u64()).map(|v| v as u32);
+                let h_opt = job.get("height").and_then(|v| v.as_u64()).map(|v| v as u32)
+                    .or_else(|| if job.get("square").and_then(|v| v.as_bool()).unwrap_or(false) { res_opt } else { None });
                 let pt = job.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(false);
                 let alpha = job.get("alpha").and_then(|v| v.as_bool()).unwrap_or(false);
                 let sheet = job.get("sheet").and_then(|v| v.as_bool()).unwrap_or(false);

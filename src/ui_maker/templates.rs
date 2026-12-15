@@ -104,6 +104,10 @@ fn mk_layer(
         rot_deg: 0.0,
         stroke_none: false,
         role: String::new(),
+        blend_mode: String::new(),
+        text_stroke: 0.0,
+        text_border: String::new(),
+        glossy: None,
     }
 }
 

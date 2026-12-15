@@ -109,7 +109,7 @@ pub fn make_vfx_cone(r_bot: f32, r_top: f32, height: f32, seg: u32) -> Mesh {
 // Flat radial disc/ring for ground AoE, magic circles, shockwaves (centered UV 0..1)
 pub fn make_vfx_ring(inner_r: f32, outer_r: f32, seg: u32) -> Mesh {
     let mut m = Mesh::new();
-    let s = seg.max(16) as usize;
+    let s = seg.max(3) as usize;
     let up = Vec3::new(0.0, 1.0, 0.0);
     for i in 0..=s {
         let u = i as f32 / s as f32;
@@ -568,8 +568,10 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         }
         "vfx_dome" | "dome" => make_vfx_dome(param_f(params, 0, 1.2), param_f(params, 1, param_f(params, 0, 1.2)), param_u(params, 2, 28, 12, 48), param_u(params, 3, 14, 6, 24)),
         "vfx_cone" | "beam" => make_vfx_cone(param_f(params, 0, 0.45), param_f(params, 1, 1.1), param_f(params, 2, 2.2), param_u(params, 3, 28, 12, 48)),
-        "vfx_ring" | "disc" => make_vfx_ring(param_f(params, 0, 0.0), param_f(params, 1, 1.6), param_u(params, 2, 36, 12, 64)),
+        "vfx_ring" | "disc" => make_vfx_ring(param_f(params, 0, 0.0), param_f(params, 1, 1.6), param_u(params, 2, 36, 3, 64)),
         "vfx_sigil" | "sigil" | "magic_circle" => super::vfx_sigil::make_vfx_sigil(params),
+        "vfx_blossom" | "blossom" | "vfx_petal" | "petal" => super::vfx_blossom::make_vfx_blossom(params),
+        "vfx_flares" | "vfx_spikes" | "vfx_crown" => super::vfx_flares::make_vfx_flares(params),
         "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" => super::vfx_cinematic::make_vfx_cloud(params),
         "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" => super::vfx_cinematic::make_vfx_impact_lines(params),
         "vfx_sphere" | "vfx_shell" | "orb" => make_vfx_sphere(param_f(params, 0, 0.85), param_u(params, 1, 24, 12, 48), param_u(params, 2, 16, 8, 32)),

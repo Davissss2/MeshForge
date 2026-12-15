@@ -244,13 +244,24 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
                     }
                 }
                 if idx == 0 {
+                    let png = render_spectrogram_png(&buf, 720, 360);
                     if let Some(spng) = spec_png {
                         ensure_parent_dir(spng);
-                        let png = render_spectrogram_png(&buf, 720, 360);
                         if let Err(e) = fs::write(spng, &png) {
                             return Some(err(format!("Failed writing spectrogram {}: {}", spng, e)));
                         }
                     }
+                    crate::mcp::app_studio_live::record_live_sfx(
+                        &vspec.name,
+                        &target,
+                        rep.duration_s,
+                        rep.peak_dbfs,
+                        rep.rms_dbfs,
+                        rep.ok,
+                        Some(&bytes),
+                        Some(&png),
+                        if dsl.trim().is_empty() { None } else { Some(dsl) },
+                    );
                 }
                 outputs.push(json!({
                     "file": target,
@@ -359,15 +370,29 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
                 let _ = fs::write(&p, encode_wav(buf, WavBitDepth::Pcm16));
             }
             let mix_p = dir.join("timeline_mix.wav");
-            if let Err(e) = fs::write(&mix_p, encode_wav(&res.mix, WavBitDepth::Pcm16)) {
+            let mix_wav = encode_wav(&res.mix, WavBitDepth::Pcm16);
+            if let Err(e) = fs::write(&mix_p, &mix_wav) {
                 return Some(err(format!("Failed writing {}: {}", mix_p.display(), e)));
             }
             let manifest_json = serde_json::to_string_pretty(&res.manifest).unwrap_or_default();
             let _ = fs::write(dir.join("sfx_manifest.json"), &manifest_json);
+            let mix_spec_png = render_spectrogram_png(&res.mix, 800, 360);
             if let Some(spng) = args.get("spectrogram_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                 ensure_parent_dir(spng);
-                let _ = fs::write(spng, render_spectrogram_png(&res.mix, 800, 360));
+                let _ = fs::write(spng, &mix_spec_png);
             }
+            let mix_rep = audit_sfx_buffer(&res.mix);
+            crate::mcp::app_studio_live::record_live_sfx(
+                "timeline_mix",
+                &mix_p.display().to_string(),
+                mix_rep.duration_s,
+                mix_rep.peak_dbfs,
+                mix_rep.rms_dbfs,
+                mix_rep.ok,
+                Some(&mix_wav),
+                Some(&mix_spec_png),
+                None,
+            );
             Some(ok(manifest_json))
         }
         _ => None,

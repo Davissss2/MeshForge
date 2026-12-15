@@ -660,7 +660,7 @@ pub(super) fn draw_styled_text(
     draw_styled_text_px(canvas, x0, y0, text, ttf_px_h(scale), font_style, fg, outline);
 }
 
-fn draw_plain_text_px(
+fn draw_plain_text_px_ex(
     canvas: &mut Canvas,
     x0: i32,
     y0: i32,
@@ -669,6 +669,7 @@ fn draw_plain_text_px(
     font_style: &str,
     fg: [u8; 3],
     outline: [u8; 3],
+    stroke_override: f32,
 ) {
     if text.is_empty() { return; }
     let px = px_h.clamp(6.0, 240.0);
@@ -678,7 +679,7 @@ fn draw_plain_text_px(
         return;
     }
     if let Some(ttf) = super::ttf::resolve_ttf_font(font_style) {
-        ttf.draw_text(canvas, x0, y0, text, px, fg, outline);
+        ttf.draw_text_ex(canvas, x0, y0, text, px, fg, outline, stroke_override);
         return;
     }
     match font_style {
@@ -701,8 +702,22 @@ pub(super) fn draw_styled_text_px(
     fg: [u8; 3],
     outline: [u8; 3],
 ) {
+    draw_styled_text_px_ex(canvas, x0, y0, text, px_h, font_style, fg, outline, 0.0);
+}
+
+pub(super) fn draw_styled_text_px_ex(
+    canvas: &mut Canvas,
+    x0: i32,
+    y0: i32,
+    text: &str,
+    px_h: f32,
+    font_style: &str,
+    fg: [u8; 3],
+    outline: [u8; 3],
+    stroke_override: f32,
+) {
     if !has_rich_markup(text) {
-        draw_plain_text_px(canvas, x0, y0, text, px_h, font_style, fg, outline);
+        draw_plain_text_px_ex(canvas, x0, y0, text, px_h, font_style, fg, outline, stroke_override);
         return;
     }
     let cap_h = text_visual_h_px(px_h, font_style);
@@ -711,7 +726,7 @@ pub(super) fn draw_styled_text_px(
     for seg in parse_rich_segments(text) {
         match seg {
             RichSeg::Text { s, color } => {
-                draw_plain_text_px(canvas, cur_x, y0, s, px_h, font_style, color.unwrap_or(fg), outline);
+                draw_plain_text_px_ex(canvas, cur_x, y0, s, px_h, font_style, color.unwrap_or(fg), outline, stroke_override);
                 cur_x += plain_text_width_px(s, px_h, font_style);
             }
             RichSeg::Icon { name, color } => {
@@ -832,6 +847,23 @@ pub(super) fn draw_styled_text_fit_px(
     outline: [u8; 3],
     allow_shrink: bool,
 ) {
+    draw_styled_text_fit_px_ex(canvas, box_x, y0, max_w, align, text, px_h, font_style, fg, outline, allow_shrink, 0.0);
+}
+
+pub(super) fn draw_styled_text_fit_px_ex(
+    canvas: &mut Canvas,
+    box_x: i32,
+    y0: i32,
+    max_w: i32,
+    align: &str,
+    text: &str,
+    px_h: f32,
+    font_style: &str,
+    fg: [u8; 3],
+    outline: [u8; 3],
+    allow_shrink: bool,
+    stroke_override: f32,
+) {
     let safe_w = max_w.max(16);
     let base_px = px_h.clamp(6.0, 240.0);
     let raw_w = styled_text_width_px(text, base_px, font_style);
@@ -841,7 +873,7 @@ pub(super) fn draw_styled_text_fit_px(
             "center" => box_x + (safe_w - raw_w) / 2,
             _ => box_x,
         };
-        draw_styled_text_px(canvas, lx, y0, text, base_px, font_style, fg, outline);
+        draw_styled_text_px_ex(canvas, lx, y0, text, base_px, font_style, fg, outline, stroke_override);
         return;
     }
     if !allow_shrink {
@@ -852,7 +884,7 @@ pub(super) fn draw_styled_text_fit_px(
             "center" => box_x + (safe_w - tw) / 2,
             _ => box_x,
         };
-        draw_styled_text_px(canvas, lx, y0, &trunc, base_px, font_style, fg, outline);
+        draw_styled_text_px_ex(canvas, lx, y0, &trunc, base_px, font_style, fg, outline, stroke_override);
         return;
     }
     let min_px = if font_style == "pixel" { 7.0 } else { 9.0 };
@@ -867,13 +899,13 @@ pub(super) fn draw_styled_text_fit_px(
             "center" => box_x + (safe_w - tw) / 2,
             _ => box_x,
         };
-        draw_styled_text_px(canvas, lx, y0 + dy, &trunc, eff_px, font_style, fg, outline);
+        draw_styled_text_px_ex(canvas, lx, y0 + dy, &trunc, eff_px, font_style, fg, outline, stroke_override);
     } else {
         let lx = match align {
             "right" => box_x + safe_w - eff_w,
             "center" => box_x + (safe_w - eff_w) / 2,
             _ => box_x,
         };
-        draw_styled_text_px(canvas, lx, y0 + dy, text, eff_px, font_style, fg, outline);
+        draw_styled_text_px_ex(canvas, lx, y0 + dy, text, eff_px, font_style, fg, outline, stroke_override);
     }
 }

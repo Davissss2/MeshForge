@@ -1,8 +1,8 @@
 {
   "name": "meshforge",
   "displayName": "MeshForge Studio",
-  "version": "0.6.0",
-  "description": "Live AI-Native 3D/Rig/Anim/VFX/UI/SFX Studio panel for Antigravity (interactive WebGL2 viewport, CPU PBR & AOV preview, Shift+N normals, numeric QA, real-time AI activity stream, and Roblox/GLB/FBX export).",
+  "version": "0.7.0",
+  "description": "Live AI-Native 3D/Rig/Anim/VFX/UI/SFX Studio panel for Antigravity (real-time WebGL2 3D + X-Ray Rig Skeleton + Additive VFX/Particles, CPU PBR/AOV/VFX Sheet, live 2D UI canvas, live SFX player/spectrogram, Auto-Follow AI stream & Roblox/GLB/FBX export).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open MeshForge Studio to watch my 3D scene build in real time",

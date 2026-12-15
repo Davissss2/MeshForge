@@ -131,6 +131,26 @@ impl Canvas {
         self.px[i + 3] = ((da + sa * (1.0 - da)) * 255.0).round().clamp(0.0, 255.0) as u8;
     }
 
+    pub(super) fn blend_mode_px(&mut self, x: i32, y: i32, rgb: [u8; 3], a: f32, mode: &str) {
+        if a <= 0.001 { return; }
+        let (cx0, cy0, cx1, cy1) = self.effective_bounds();
+        if x < cx0 || y < cy0 || x >= cx1 || y >= cy1 { return; }
+        let i = (y as usize * self.w + x as usize) * 4;
+        let sa = a.clamp(0.0, 1.0);
+        for c in 0..3 {
+            let dst = self.px[i + c] as f32 / 255.0;
+            let src = (rgb[c] as f32 / 255.0) * sa;
+            let out = match mode {
+                "add" => (dst + src).min(1.0),
+                "lighten" | "max" => dst.max(src),
+                _ => 1.0 - (1.0 - dst) * (1.0 - src), // "screen"
+            };
+            self.px[i + c] = (out * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        let da = self.px[i + 3] as f32 / 255.0;
+        self.px[i + 3] = ((da + sa * (1.0 - da)).max(da) * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+
     /// Bilinearly composites transparent scratch canvas `src` rotated clockwise by `deg` around `(dst_cx, dst_cy)`.
     pub(super) fn stamp_rotated(&mut self, src: &Canvas, dst_cx: f32, dst_cy: f32, deg: f32) {
         let (sw, sh) = (src.w as f32, src.h as f32);
@@ -436,6 +456,53 @@ pub(super) fn composite_icon_rect(
     }
 }
 
+pub(super) fn composite_icon_rect_blended(
+    canvas: &mut Canvas, rx: i32, ry: i32, rw: i32, rh: i32,
+    icon: &RenderedIcon, opacity: f32, blend_mode: &str,
+) {
+    let (iw, ih) = (icon.w as usize, icon.h as usize);
+    if iw == 0 || ih == 0 || rw <= 0 || rh <= 0 || icon.rgba.len() < iw * ih * 4 { return; }
+    let op = opacity.clamp(0.0, 1.0);
+    if op <= 0.004 { return; }
+    // Aspect-preserving contain fit with zero shrink padding so VFX panels blend edge-to-edge
+    let fit = (rw as f32 / iw as f32).min(rh as f32 / ih as f32);
+    let dst_w = (iw as f32 * fit).round().max(1.0) as i32;
+    let dst_h = (ih as f32 * fit).round().max(1.0) as i32;
+    let dst_x = rx + (rw - dst_w) / 2;
+    let dst_y = ry + (rh - dst_h) / 2;
+    let mode = blend_mode.to_lowercase();
+    for dy in 0..dst_h {
+        let sy = (dy as f32 / (dst_h - 1).max(1) as f32) * (ih - 1) as f32;
+        let y0 = (sy.floor() as usize).min(ih - 1);
+        let y1 = (y0 + 1).min(ih - 1);
+        let fy = (sy - y0 as f32).clamp(0.0, 1.0);
+        for dx in 0..dst_w {
+            let sx = (dx as f32 / (dst_w - 1).max(1) as f32) * (iw - 1) as f32;
+            let x0 = (sx.floor() as usize).min(iw - 1);
+            let x1 = (x0 + 1).min(iw - 1);
+            let fx = (sx - x0 as f32).clamp(0.0, 1.0);
+            let p = |x: usize, y: usize| {
+                let k = (y * iw + x) * 4;
+                [icon.rgba[k] as f32, icon.rgba[k + 1] as f32, icon.rgba[k + 2] as f32, icon.rgba[k + 3] as f32 / 255.0]
+            };
+            let (p00, p10, p01, p11) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
+            let mut s = [0.0f32; 4];
+            for c in 0..4 { s[c] = lerp_f32(lerp_f32(p00[c], p10[c], fx), lerp_f32(p01[c], p11[c], fx), fy); }
+            let a = s[3] * op;
+            if a <= 0.004 { continue; }
+            let rgb = [s[0].clamp(0.0, 255.0) as u8, s[1].clamp(0.0, 255.0) as u8, s[2].clamp(0.0, 255.0) as u8];
+            if rgb[0] == 0 && rgb[1] == 0 && rgb[2] == 0 && matches!(mode.as_str(), "screen" | "add" | "lighten" | "max") {
+                continue;
+            }
+            if matches!(mode.as_str(), "screen" | "add" | "lighten" | "max") {
+                canvas.blend_mode_px(dst_x + dx, dst_y + dy, rgb, a, &mode);
+            } else {
+                canvas.blend(dst_x + dx, dst_y + dy, rgb, a);
+            }
+        }
+    }
+}
+
 /// True 9-slice image compositor (`slice = [x0, y0, x1, y1]` in source PNG pixel coords)
 /// Matches Roblox `ScaleType.Slice` + `SliceCenter = Rect.new(x0, y0, x1, y1)` 1:1.
 pub(super) fn composite_9slice_rect(
@@ -500,6 +567,159 @@ pub(super) fn composite_9slice_rect(
     }
 }
 
+/// Universal image compositor for `image` / `panel(img=)` widgets:
+/// supports edge-to-edge cover crop (backdrops, circular avatars, minimaps) or full-rect contain fit (transparent icons),
+/// smooth AA rounded-rect / circular SDF clipping (`radius_px`), crisp border ring, optional drop shadow, and post-composite blur.
+pub(super) fn composite_image_box(
+    canvas: &mut Canvas,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
+    icon: &RenderedIcon,
+    cover: bool,
+    radius_px: i32,
+    border: Option<([u8; 3], i32)>,
+    opacity: f32,
+    shadow_alpha: f32,
+    blur_px: u32,
+) {
+    let (iw, ih) = (icon.w as usize, icon.h as usize);
+    if iw == 0 || ih == 0 || rw <= 0 || rh <= 0 || icon.rgba.len() < iw * ih * 4 { return; }
+    let op = opacity.clamp(0.01, 1.0);
+    let rad = radius_px.min(rw / 2).min(rh / 2).max(0) as f32;
+    let (bw_ring, ring_col) = match border {
+        Some((c, s)) if s > 0 => (s as f32, c),
+        _ => (0.0, [0, 0, 0]),
+    };
+
+    let sample_uv = |u: f32, v: f32| -> [f32; 4] {
+        let sx = (u.clamp(0.0, 1.0) * (iw - 1) as f32).clamp(0.0, (iw - 1) as f32);
+        let sy = (v.clamp(0.0, 1.0) * (ih - 1) as f32).clamp(0.0, (ih - 1) as f32);
+        let x0 = sx.floor() as usize;
+        let y0 = sy.floor() as usize;
+        let x1 = (x0 + 1).min(iw - 1);
+        let y1 = (y0 + 1).min(ih - 1);
+        let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
+        let p = |x: usize, y: usize| {
+            let i = (y * iw + x) * 4;
+            let a = icon.rgba[i + 3] as f32 * (1.0 / 255.0);
+            [icon.rgba[i] as f32 * a, icon.rgba[i + 1] as f32 * a, icon.rgba[i + 2] as f32 * a, a]
+        };
+        let (p00, p10, p01, p11) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
+        let mut o = [0.0f32; 4];
+        for c in 0..4 { o[c] = lerp_f32(lerp_f32(p00[c], p10[c], fx), lerp_f32(p01[c], p11[c], fx), fy); }
+        if o[3] > 1e-4 { o[0] /= o[3]; o[1] /= o[3]; o[2] /= o[3]; }
+        o
+    };
+
+    let hw = rw as f32 * 0.5;
+    let hh = rh as f32 * 0.5;
+    let src_asp = iw as f32 / ih.max(1) as f32;
+    let dst_asp = rw as f32 / rh.max(1) as f32;
+
+    if !cover {
+        // Crisp aspect-preserving full-rect contain fit (zero artificial margin!)
+        let (fit_w, fit_h) = if src_asp > dst_asp {
+            (rw as f32, (rw as f32 / src_asp).max(1.0))
+        } else {
+            ((rh as f32 * src_asp).max(1.0), rh as f32)
+        };
+        let dx0 = rx + ((rw as f32 - fit_w) * 0.5).round() as i32;
+        let dy0 = ry + ((rh as f32 - fit_h) * 0.5).round() as i32;
+        let dw = fit_w.round().max(1.0) as i32;
+        let dh = fit_h.round().max(1.0) as i32;
+        if shadow_alpha > 0.01 {
+            let (sdx, sdy) = ((dw / 28).clamp(2, 5), (dh / 22).clamp(3, 6));
+            for ly in 0..dh {
+                let v = (ly as f32 + 0.5) / dh as f32;
+                for lx in 0..dw {
+                    let u = (lx as f32 + 0.5) / dw as f32;
+                    let a = sample_uv(u, v)[3];
+                    if a > 0.06 {
+                        canvas.blend(dx0 + lx + sdx, dy0 + ly + sdy, [6, 10, 22], a * shadow_alpha * op);
+                    }
+                }
+            }
+        }
+        for ly in 0..dh {
+            let v = (ly as f32 + 0.5) / dh as f32;
+            for lx in 0..dw {
+                let u = (lx as f32 + 0.5) / dw as f32;
+                let s = sample_uv(u, v);
+                if s[3] > 0.01 {
+                    let a = s[3] * op;
+                    canvas.blend(
+                        dx0 + lx,
+                        dy0 + ly,
+                        [s[0].clamp(0.0, 255.0) as u8, s[1].clamp(0.0, 255.0) as u8, s[2].clamp(0.0, 255.0) as u8],
+                        a,
+                    );
+                }
+            }
+        }
+        if blur_px > 0 {
+            blur_region(canvas, dx0, dy0, dw, dh, blur_px, rad);
+        }
+        return;
+    }
+
+    // Cover mode (center-cropped edge-to-edge) with smooth AA rounded-rect / circular SDF clip + optional border ring
+    let (u_scale, v_scale) = if src_asp > dst_asp {
+        (dst_asp / src_asp, 1.0)
+    } else {
+        (1.0, src_asp / dst_asp)
+    };
+    let u_off = (1.0 - u_scale) * 0.5;
+    let v_off = (1.0 - v_scale) * 0.5;
+
+    for ly in 0..rh {
+        let fy = (ly as f32 + 0.5) / rh as f32;
+        let v = v_off + fy * v_scale;
+        let py = (ly as f32 + 0.5 - hh).abs() - (hh - rad);
+        for lx in 0..rw {
+            let fx = (lx as f32 + 0.5) / rw as f32;
+            let sd = if rad > 0.0 {
+                let px = (lx as f32 + 0.5 - hw).abs() - (hw - rad);
+                px.max(0.0).hypot(py.max(0.0)) + px.max(py).min(0.0) - rad
+            } else {
+                -((lx.min(rw - 1 - lx).min(ly).min(rh - 1 - ly)) as f32) - 0.5
+            };
+            if sd > 0.5 { continue; }
+            let cov = (0.5 - sd).clamp(0.0, 1.0);
+            if bw_ring > 0.0 && sd > -bw_ring {
+                let edge_t = ((sd + bw_ring) + 0.5).clamp(0.0, 1.0);
+                if edge_t < 0.99 {
+                    let s = sample_uv(u_off + fx * u_scale, v);
+                    if s[3] > 0.01 {
+                        canvas.blend(
+                            rx + lx,
+                            ry + ly,
+                            [s[0].clamp(0.0, 255.0) as u8, s[1].clamp(0.0, 255.0) as u8, s[2].clamp(0.0, 255.0) as u8],
+                            s[3] * op * cov,
+                        );
+                    }
+                }
+                canvas.blend(rx + lx, ry + ly, ring_col, cov * edge_t * op);
+            } else {
+                let s = sample_uv(u_off + fx * u_scale, v);
+                if s[3] > 0.01 {
+                    let a = s[3] * op * cov;
+                    let col = [s[0].clamp(0.0, 255.0) as u8, s[1].clamp(0.0, 255.0) as u8, s[2].clamp(0.0, 255.0) as u8];
+                    if a >= 0.99 {
+                        canvas.put(rx + lx, ry + ly, col);
+                    } else {
+                        canvas.blend(rx + lx, ry + ly, col, a);
+                    }
+                }
+            }
+        }
+    }
+    if blur_px > 0 {
+        blur_region(canvas, rx, ry, rw, rh, blur_px, rad);
+    }
+}
+
 pub(super) struct RectStyle<'a> {
     pub top: [u8; 3],
     pub bot: [u8; 3],
@@ -524,7 +744,7 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
     let bw = st.stroke_px.max(0);
     let alpha = st.opacity.clamp(0.01, 1.0);
     let radial_fade = st.grad_angle <= -1.5;
-    let rad = if st.skew_px != 0 { 0.0 } else { st.radius.min(rw / 2).min(rh / 2).max(0) as f32 };
+    let rad = st.radius.min(rw / 2).min(rh / 2).max(0) as f32;
     if st.blur_px > 0 {
         blur_region(canvas, x0, y0, rw, rh, st.blur_px, rad);
     }
@@ -538,29 +758,35 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
     let hh = rh as f32 * 0.5;
     let c = st.cut.min(rw.min(rh) / 3).max(0);
     let sk_abs = st.skew_px.abs();
+    let sk_pad = (sk_abs + 1) / 2 + 1;
+    let lx_min = if st.skew_px != 0 { -sk_pad } else { 0 };
+    let lx_max = if st.skew_px != 0 { rw + sk_pad } else { rw };
     let fill_alpha = if st.blur_px > 0 && alpha >= 0.99 { 0.68 } else { alpha };
+    let inner_h = (rh - bw * 2).max(4) as f32;
 
     for ly in 0..rh {
         let ty = ly as f32 / (rh - 1).max(1) as f32;
-        let row_shift = ((0.5 - ty) * st.skew_px as f32).round() as i32;
-        let py = (ly as f32 + 0.5 - hh).abs() - (hh - rad);
-        for lx in 0..rw {
-            let px = (lx as f32 + 0.5 - hw).abs() - (hw - rad);
+        let skew_shift = (0.5 - ty) * st.skew_px as f32;
+        let fy = ly as f32 + 0.5;
+        let py = (fy - hh).abs() - (hh - rad);
+        for lx in lx_min..lx_max {
+            let ux = lx as f32 + 0.5 - skew_shift;
             let sd = if rad > 0.0 {
+                let px = (ux - hw).abs() - (hw - rad);
                 px.max(0.0).hypot(py.max(0.0)) + px.max(py).min(0.0) - rad
             } else if c > 0 {
                 // True 4-corner chamfered octagon SDF (crisp metallic/RPG beveled panels!)
-                let d_box = -((lx.min(rw - 1 - lx).min(ly).min(rh - 1 - ly)) as f32) - 0.5;
-                let dx_c = (lx as f32 + 0.5 - hw).abs();
-                let dy_c = (ly as f32 + 0.5 - hh).abs();
+                let d_box = -(ux.min(rw as f32 - ux).min(fy).min(rh as f32 - fy));
+                let dx_c = (ux - hw).abs();
+                let dy_c = (fy - hh).abs();
                 let d_cham = (dx_c + dy_c - (hw + hh - c as f32)) * 0.70710677;
                 d_box.max(d_cham)
             } else {
-                -((lx.min(rw - 1 - lx).min(ly).min(rh - 1 - ly)) as f32) - 0.5
+                -(ux.min(rw as f32 - ux).min(fy).min(rh as f32 - fy))
             };
             if sd > 0.5 { continue; }
             let is_border = bw > 0 && sd > -(bw as f32);
-            let tx = lx as f32 / (rw - 1).max(1) as f32;
+            let tx = (ux / rw.max(1) as f32).clamp(0.0, 1.0);
             let (col, extra_a) = if is_border {
                 (st.border, 1.0f32)
             } else {
@@ -576,29 +802,39 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
                     base = lerp_rgb(base, [255, 255, 255], rad_g * 0.18);
                 }
                 if st.glossy {
-                    if ly < bw + (rh - bw * 2) / 5 {
-                        base = lerp_rgb(base, [255, 255, 255], 0.24);
-                    } else if ly > rh - bw - 5 {
-                        base = lerp_rgb(base, [0, 0, 0], 0.26);
+                    let inner_y = (fy - bw as f32) / inner_h;
+                    let inner_d = -(sd + bw as f32);
+                    // Smooth inset upper specular gloss band following rounded/pill contour
+                    if inner_y > 0.05 && inner_y < 0.40 && inner_d > 2.2 {
+                        let y_soft = ((inner_y - 0.05) / 0.08).clamp(0.0, 1.0)
+                            * ((0.40 - inner_y) / 0.14).clamp(0.0, 1.0);
+                        let edge_soft = ((inner_d - 2.2) / 3.0).clamp(0.0, 1.0);
+                        base = lerp_rgb(base, [255, 255, 255], 0.28 * y_soft * edge_soft);
+                    }
+                    // Smooth 3D darker bottom lip bevel
+                    let lip_h = (inner_h * 0.17).clamp(4.0, 10.0);
+                    let dist_bot = (rh - bw) as f32 - fy;
+                    if dist_bot < lip_h {
+                        let lip_t = ((lip_h - dist_bot) / 2.2).clamp(0.0, 1.0);
+                        base = lerp_rgb(base, [0, 0, 0], 0.24 * lip_t);
                     }
                 }
-                base = apply_pattern_rgb(base, st.pattern, lx + sk_abs, ly, rw, ty, st.anim_t);
+                base = apply_pattern_rgb(base, st.pattern, (ux.round() as i32) + sk_abs, ly, rw, ty, st.anim_t);
                 if st.shine {
                     base = apply_shine_rgb(base, tx, ty, st.anim_t);
                 }
                 if bw > 0 && sd > -(bw as f32 + 2.0) && ly < rh / 2 {
-                    base = lerp_rgb(base, [255, 255, 255], 0.24);
+                    base = lerp_rgb(base, [255, 255, 255], 0.20);
                 }
-                let out_c = base;
-                (out_c, rf_a)
+                (base, rf_a)
             };
             let cov = (0.5 - sd).clamp(0.0, 1.0) * extra_a * if is_border { alpha } else { fill_alpha };
             if radial_fade && !is_border {
-                canvas.blend_add_soft(x0 + lx + row_shift, y0 + ly, col, cov);
+                canvas.blend_add_soft(x0 + lx, y0 + ly, col, cov);
             } else if cov >= 0.99 {
-                canvas.put(x0 + lx + row_shift, y0 + ly, col);
+                canvas.put(x0 + lx, y0 + ly, col);
             } else {
-                canvas.blend(x0 + lx + row_shift, y0 + ly, col, cov);
+                canvas.blend(x0 + lx, y0 + ly, col, cov);
             }
         }
     }

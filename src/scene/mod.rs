@@ -548,12 +548,12 @@ impl SceneEngine {
             | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
             | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve" | "chain_links" | "chain_spline"
             | "blade" | "katana_blade" | "sword_blade" | "wing_kit" | "wings" | "garment" | "haori" | "kimono" | "sleeve" | "hakama" | "hand_l" | "hand_r" | "hand"
-            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_blossom" | "blossom" | "vfx_petal" | "petal" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_crescent" | "vfx_tornado" | "vfx_crater" | "vfx_ground_debris"
             | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
-            | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
+            | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" | "vfx_flares" | "vfx_spikes" | "vfx_crown" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
             | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor"
             | "set" | "clone" | "dup" | "fx" | "vfx_fx" | "kit" | "kitbash" | "foliage" | "tree_gen" => {
                 let start = if cmd == "add" { 2 } else { 1 };
@@ -801,12 +801,12 @@ impl SceneEngine {
             | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
             | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve" | "chain_links" | "chain_spline"
             | "blade" | "katana_blade" | "sword_blade" | "wing_kit" | "wings" | "garment" | "haori" | "kimono" | "sleeve" | "hakama" | "hand_l" | "hand_r" | "hand"
-            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
+            | "vfx_quad" | "billboard" | "vfx_arc" | "slash" | "vfx_dome" | "dome" | "vfx_cone" | "beam" | "vfx_ring" | "disc" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_blossom" | "blossom" | "vfx_petal" | "petal" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_shell" | "orb" | "vfx_ribbon" | "ribbon"
             | "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
             | "vfx_mesh" | "vfx_mesh_slash" | "vfx_crescent" | "vfx_tornado" | "vfx_crater" | "vfx_ground_debris"
             | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
             | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
-            | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
+            | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" | "vfx_flares" | "vfx_spikes" | "vfx_crown" | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine"
             | "lego_leaf" | "brick_leaf" | "lego_floor" | "brick_floor" => {
                 if tokens.len() < 2 {
                     return Err(format!("usage: {} <id> [params] [@x,y,z]", cmd));

@@ -302,11 +302,16 @@ fn parse_graph_layers(data: &str, base_seed: i32) -> (Vec<GraphLayer>, u32, f32)
                     "p" | "pos" | "p3" => p3.pos = parse_vec3_slash(vl, p3.pos),
                     "rot3" | "ang3" => p3.rot_deg = parse_vec3_slash(vl, [0.0, 0.0, 0.0]),
                     "axis" => {
+                        p3.use_grad_dir = false;
                         p3.axis = match vl.to_lowercase().as_str() {
                             "x" => 0,
                             "z" => 2,
                             _ => 1,
                         };
+                    }
+                    "dir" | "dir3" => {
+                        p3.grad_dir = parse_vec3_slash(vl, [0.0, 1.0, 0.0]);
+                        p3.use_grad_dir = true;
                     }
                     "lo3" | "y0" => p3.lo3 = vl.parse::<f32>().unwrap_or(0.0),
                     "hi3" | "y1" => p3.hi3 = vl.parse::<f32>().unwrap_or(1.0),

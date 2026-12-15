@@ -173,22 +173,24 @@ pub fn make_vfx_impact_lines(params: &[String]) -> Mesh {
 
         let p_in = dir * (r_in * (0.78 + 0.48 * r3));
         let p_out = dir * (r_out * (0.72 + 0.52 * r4));
-        let p_mid = p_in * 0.35 + p_out * 0.65;
+        let p_mid1 = p_in * 0.65 + p_out * 0.35;
+        let p_mid2 = p_in * 0.28 + p_out * 0.72;
         let w_mid = base_w * (0.6 + 0.9 * r1);
-        let w_out = w_mid * 0.32;
+        let w_mid2 = w_mid * 0.42;
 
-        // Crossed orthogonal tapered ribbons so every streak is crisp from any viewing angle
+        // Crossed orthogonal razor-tapered needles (sharp inner tip -> bold belly -> sleek taper -> razor needle outer tip!)
         for &(side, nrm) in &[(side1, side2), (side2, side1)] {
             let bv = mesh.positions.len() as u32;
-            // Inner razor tip (u=0) -> thick mid-section (u=0.45) -> tapered outer tail (u=1.0)
             mesh.push_vert(p_in, nrm, Vec2::new(0.0, 0.5));
-            mesh.push_vert(p_mid - side * w_mid, nrm, Vec2::new(0.45, 0.0));
-            mesh.push_vert(p_mid + side * w_mid, nrm, Vec2::new(0.45, 1.0));
-            mesh.push_vert(p_out - side * w_out, nrm, Vec2::new(1.0, 0.15));
-            mesh.push_vert(p_out + side * w_out, nrm, Vec2::new(1.0, 0.85));
+            mesh.push_vert(p_mid1 - side * w_mid, nrm, Vec2::new(0.35, 0.0));
+            mesh.push_vert(p_mid1 + side * w_mid, nrm, Vec2::new(0.35, 1.0));
+            mesh.push_vert(p_mid2 - side * w_mid2, nrm, Vec2::new(0.72, 0.12));
+            mesh.push_vert(p_mid2 + side * w_mid2, nrm, Vec2::new(0.72, 0.88));
+            mesh.push_vert(p_out, nrm, Vec2::new(1.0, 0.5));
             mesh.push_tri(bv, bv + 1, bv + 2);
             mesh.push_tri(bv + 1, bv + 3, bv + 2);
             mesh.push_tri(bv + 2, bv + 3, bv + 4);
+            mesh.push_tri(bv + 3, bv + 5, bv + 4);
         }
     }
     mesh

@@ -472,16 +472,19 @@ pub(super) fn trace_and_resolve_rgba(p: &TraceParams<'_>) -> Vec<u8> {
                                     if mat.streaks[1] > 1e-4 && uv_mask > 0.003 {
                                         let f = mat.streaks[0].max(1.0);
                                         let amt = mat.streaks[1].clamp(0.0, 1.0);
-                                        let warp = (pt_vnoise2(su * 2.4 - cur_t * 1.3, sv * 3.1 + 1.7) - 0.5) * 0.32;
-                                        let v_w = sv + warp;
-                                        let n_fil1 = pt_vnoise2(su * 1.6 - cur_t * 1.9, v_w * f * 1.45);
-                                        let n_fil2 = pt_vnoise2(su * 3.4 - cur_t * 2.6 + 5.1, v_w * f * 2.9 + 2.3);
-                                        let ridge = (1.0 - (n_fil1 * 2.0 - 1.0).abs()).powf(1.8);
-                                        let spine = (1.0 - ((v0 - 0.68).abs() * 2.4).clamp(0.0, 1.0)).powf(1.5);
-                                        let band = (ridge * 0.58 + n_fil2 * 0.24 + spine * 0.36).clamp(0.0, 1.0);
+                                        let warp_v = (pt_vnoise2(su * 2.4 - cur_t * 1.3, sv * 3.1 + 1.7) - 0.5) * 0.34;
+                                        let warp_u = (pt_vnoise2(su * 1.8 + 4.3, sv * 4.2 - cur_t * 1.1) - 0.5) * 0.16;
+                                        let v_w = sv + warp_v;
+                                        let u_w = su + warp_u;
+                                        let n_fil1 = pt_vnoise2(u_w * 1.35 - cur_t * 1.9, v_w * f * 1.55);
+                                        let n_fil2 = pt_vnoise2(u_w * 2.9 - cur_t * 2.6 + 5.1, v_w * f * 3.1 + 2.3);
+                                        let ridge1 = (1.0 - (n_fil1 * 2.0 - 1.0).abs()).powf(2.1);
+                                        let ridge2 = (1.0 - (n_fil2 * 2.0 - 1.0).abs()).powf(1.8);
+                                        let spine = (1.0 - ((v0 - 0.50).abs() * 2.2).clamp(0.0, 1.0)).powf(1.6);
+                                        let band = (ridge1 * 0.56 + ridge2 * 0.26 + spine * 0.30).clamp(0.0, 1.0);
                                         uv_mask *= lerp_f32(1.0, band, amt);
-                                        streak_boost = 1.0 + band * amt * 0.55;
-                                        wisp_shift += (1.0 - band) * amt * 0.28;
+                                        streak_boost = 1.0 + (ridge1 * 0.72 + spine * 0.28) * amt * 0.68;
+                                        wisp_shift += (1.0 - band) * amt * 0.38;
                                     }
                                     if mat.alpha_noise[1] > 1e-4 && uv_mask > 0.003 {
                                         let sc = mat.alpha_noise[0].max(0.5);
@@ -490,20 +493,24 @@ pub(super) fn trace_and_resolve_rgba(p: &TraceParams<'_>) -> Vec<u8> {
                                         let n2 = pt_vnoise2(su * sc * 2.1 + 3.7, sv * sc * 2.1 - cur_t * 1.9);
                                         let wisp = smoothstep01(((n1 * 0.65 + n2 * 0.35) - 0.18) / 0.68);
                                         uv_mask *= lerp_f32(1.0, wisp, amt);
-                                        wisp_shift += (1.0 - wisp) * amt * 0.28;
+                                        wisp_shift += (1.0 - wisp) * amt * 0.32;
                                     }
                                     if mat.erode[0] > 1e-4 && uv_mask > 0.003 {
                                         let amp = mat.erode[0].clamp(0.0, 1.0);
                                         let fq = mat.erode[1].max(1.0);
                                         let te = cur_t;
-                                        let warp = (pt_vnoise2(su * fq * 0.45 - te * 1.6, sv * fq * 0.75 + 2.1) - 0.5) * 0.52;
-                                        let e1 = pt_vnoise2(su * fq * 0.65 - te * 2.4, (sv + warp) * fq * 1.35);
-                                        let e2 = pt_vnoise2(su * fq * 1.45 - te * 3.8 + 4.3, (sv - warp * 0.7) * fq * 2.6 + 1.9);
-                                        let e3 = pt_vnoise2(su * fq * 3.10 - te * 5.2 + 9.7, sv * fq * 4.4 - 3.1);
-                                        let fbm = e1 * 0.55 + e2 * 0.30 + e3 * 0.15;
+                                        let wu = (pt_vnoise2(su * fq * 0.42 - te * 1.5, sv * fq * 0.85 + 2.1) - 0.5) * 0.46;
+                                        let wv = (pt_vnoise2(su * fq * 0.55 + 6.7 - te * 1.8, sv * fq * 0.92 - 3.3) - 0.5) * 0.58;
+                                        let e1 = pt_vnoise2((su + wu) * fq * 0.58 - te * 2.4, (sv + wv) * fq * 1.55);
+                                        let e2 = pt_vnoise2((su - wu * 0.6) * fq * 1.35 - te * 3.8 + 4.3, (sv - wv * 0.75) * fq * 3.0 + 1.9);
+                                        let e3 = pt_vnoise2(su * fq * 2.95 - te * 5.2 + 9.7, (sv + wv * 0.4) * fq * 5.2 - 3.1);
+                                        let ridge = (1.0 - (e2 * 2.0 - 1.0).abs()).powf(1.55);
+                                        let fbm = (e1 * 0.46 + ridge * 0.36 + e3 * 0.18).clamp(0.0, 1.0);
                                         let edge_d = (1.0 - uv_mask).clamp(0.0, 1.0);
-                                        uv_mask = (uv_mask - (1.0 - fbm) * amp * (0.35 + 0.90 * edge_d)).clamp(0.0, 1.0);
-                                        wisp_shift += (1.0 - fbm) * amp * 0.62;
+                                        let raw_m = (uv_mask - (1.0 - fbm) * amp * (0.30 + 1.05 * edge_d)).clamp(0.0, 1.0);
+                                        let sharp_m = smoothstep01((raw_m - 0.05 * amp) / (1.0 - 0.28 * amp).max(0.25));
+                                        uv_mask = lerp_f32(raw_m, sharp_m, amp * 0.72);
+                                        wisp_shift += ((1.0 - fbm) * 0.72 + (1.0 - uv_mask) * 0.28) * amp * 0.82;
                                     }
                                     if mat.alpha_cut[0] > 1e-4 && uv_mask > 0.003 {
                                         uv_mask = smoothstep01((uv_mask - mat.alpha_cut[0].clamp(0.01, 0.95)) / mat.alpha_cut[1].clamp(0.005, 0.45));

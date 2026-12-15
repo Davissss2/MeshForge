@@ -1,19 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <defs>
-    <linearGradient id="mf_grad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FF6B35"/>
-      <stop offset="55%" stop-color="#E11D48"/>
-      <stop offset="100%" stop-color="#7C3AED"/>
+    <linearGradient id="mf_bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1D29"/>
+      <stop offset="100%" stop-color="#0C0E15"/>
     </linearGradient>
-    <linearGradient id="mf_top" x1="16" y1="8" x2="48" y2="30" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FDE68A"/>
-      <stop offset="100%" stop-color="#F97316"/>
+    <linearGradient id="mf_ring" x1="14" y1="14" x2="114" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="48%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#E11D48"/>
+    </linearGradient>
+    <linearGradient id="mf_top" x1="36" y1="22" x2="92" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="55%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+    <linearGradient id="mf_left" x1="28" y1="46" x2="64" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#BE123C"/>
+    </linearGradient>
+    <linearGradient id="mf_right" x1="64" y1="46" x2="100" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E11D48"/>
+      <stop offset="100%" stop-color="#6D28D9"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="#12131A" stroke="url(#mf_grad)" stroke-width="2.5"/>
-  <polygon points="32,12 50,22 32,32 14,22" fill="url(#mf_top)"/>
-  <polygon points="14,22 32,32 32,52 14,42" fill="#E11D48" opacity="0.92"/>
-  <polygon points="50,22 32,32 32,52 50,42" fill="#7C3AED" opacity="0.92"/>
-  <path d="M32 12V32M32 32L14 22M32 32L50 22M32 32V52" stroke="#FFF7ED" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>
-  <circle cx="32" cy="32" r="3" fill="#FFFBEB"/>
+  <!-- 10% safe margin baked in for Antigravity square icon cropping -->
+  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#mf_bg)" stroke="url(#mf_ring)" stroke-width="4.5"/>
+  <!-- Isometric forged prism / anvil crystal -->
+  <polygon points="64,26 98,45 64,64 30,45" fill="url(#mf_top)"/>
+  <polygon points="30,45 64,64 64,102 30,83" fill="url(#mf_left)"/>
+  <polygon points="98,45 64,64 64,102 98,83" fill="url(#mf_right)"/>
+  <!-- Subtle inner forge M-cut bevel -->
+  <path d="M40 51L52 58V78M88 51L76 58V78" stroke="#FFFBEB" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+  <!-- Crisp wireframe edges -->
+  <path d="M64 26L98 45V83L64 102L30 83V45Z" stroke="#FFF7ED" stroke-width="2.4" stroke-linejoin="round" opacity="0.88"/>
+  <path d="M64 26V64M64 64L30 45M64 64L98 45M64 64V102" stroke="#FFF7ED" stroke-width="2.6" stroke-linecap="round" opacity="0.92"/>
+  <!-- Hot core spark vertex -->
+  <circle cx="64" cy="64" r="6" fill="#FFFBEB"/>
+  <circle cx="64" cy="64" r="10.5" stroke="#FDE68A" stroke-width="1.8" opacity="0.65"/>
 </svg>

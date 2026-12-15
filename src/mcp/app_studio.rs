@@ -1,57 +1,49 @@
 // Native Antigravity 2.0 MCP App Server Support (SEP-1865: Zero-Port / Zero-Browser Studio Panel)
 // Serves `ui://meshforge/studio.html` (`text/html;profile=mcp-app`), `meshforge_studio` entrypoint tool
-// (`aux_pane` + `global`), and app-only `meshforge_studio_action` tool for live 3D WebGL2 streaming,
-// CPU PBR/AOV previews, Shift+N normals, numeric QA, workspace .mforge loading, and real-time AI feed.
+// (`aux_pane` + `global`), and app-only `meshforge_studio_action` tool for live 3D/Rig/VFX WebGL2 streaming,
+// CPU PBR/AOV/VFX-sheet previews, live 2D UI preview, live SFX audio/spectrogram, and real-time AI feed.
 
 use serde_json::{json, Value};
-use std::collections::VecDeque;
-use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
 
 use crate::export::{export_fbx, export_glb, export_obj, export_stl};
 use crate::game_export::build_roblox_pack;
 use crate::lod::decimate_to_budget;
 use crate::math::Vec3;
 use crate::mcp_roblox::write_file_auto;
-use crate::render::{render_aov_png_ex, render_png_ex, AovMode};
+use crate::mcp_ui::session_ui_pool;
+use crate::particles::evaluate_emitter_at;
+use crate::render::{render_aov_png_ex, render_png_ex, render_vfx_time_sheet_png, AovMode};
 use crate::scene::SceneEngine;
+use crate::sfx::{
+    audit_sfx_buffer, autofix_sfx_buffer, encode_wav, parse_sfx_dsl_with_base, render_sfx_spec,
+    render_spectrogram_png, WavBitDepth,
+};
 use crate::textures::hex_to_rgb_f32;
-use crate::ui_maker::encode_base64;
+use crate::ui_maker::{
+    audit_ui_spec, build_ui_from_dsl, compute_ui_dimensions, encode_base64, exec_ui_dsl,
+    render_dual_roblox_preview_png, render_ui_grid_png,
+};
+
+use super::app_studio_bus::{poll_external_activity, render_project_preview_cached};
+use super::app_studio_live::{
+    get_live_sfx_snapshot, get_live_ui_snapshot, get_media_item_json, live_hub_state_fields,
+    record_live_media, record_live_sfx, record_live_ui, resolve_workspace_path,
+    scan_workspace_files_cached,
+};
 
 pub(super) const STUDIO_APP_URI: &str = "ui://meshforge/studio.html";
 pub(super) const STUDIO_APP_MIME: &str = "text/html;profile=mcp-app";
 const EMBEDDED_STUDIO_HTML: &str = include_str!("../../plugins/meshforge/app/studio.html");
+const EMBEDDED_LOGO_SVG: &[u8] = include_bytes!("../../plugins/meshforge/assets/logo.svg");
 
-#[derive(Clone)]
-struct ActivityEntry {
-    tool: String,
-    summary: String,
-    ok: bool,
-    ms: u64,
-    version: u64,
-}
-
-fn activity_log() -> &'static Mutex<VecDeque<ActivityEntry>> {
-    static LOG: OnceLock<Mutex<VecDeque<ActivityEntry>>> = OnceLock::new();
-    LOG.get_or_init(|| Mutex::new(VecDeque::with_capacity(64)))
-}
-
-pub(super) fn record_activity(tool: &str, summary: String, ok: bool, ms: u64, version: u64) {
-    if tool == "meshforge_studio_action" {
-        return;
-    }
-    if let Ok(mut log) = activity_log().lock() {
-        if log.len() >= 64 {
-            log.pop_front();
-        }
-        log.push_back(ActivityEntry {
-            tool: tool.to_string(),
-            summary,
-            ok,
-            ms,
-            version,
-        });
-    }
+pub(super) fn studio_icons_json() -> Value {
+    let data_uri = format!("data:image/svg+xml;base64,{}", encode_base64(EMBEDDED_LOGO_SVG));
+    json!([{
+        "src": data_uri,
+        "mimeType": "image/svg+xml",
+        "sizes": ["any"]
+    }])
 }
 
 pub(super) fn studio_resources_list() -> Value {
@@ -59,8 +51,9 @@ pub(super) fn studio_resources_list() -> Value {
         "resources": [{
             "uri": STUDIO_APP_URI,
             "name": "MeshForge Studio",
-            "description": "Live interactive 3D WebGL2 viewport, CPU PBR/AOV preview, Shift+N normals, numeric QA & AI activity panel.",
+            "description": "Live Multi-AI Monitor, interactive 3D/Rig/VFX WebGL2 viewport, CPU PBR/AOV, 2D UI canvas, SFX audio player & real-time activity.",
             "mimeType": STUDIO_APP_MIME,
+            "icons": studio_icons_json(),
             "_meta": { "ui": { "prefersBorder": false } }
         }]
     })
@@ -89,7 +82,7 @@ pub(super) fn studio_tool_schemas() -> Vec<Value> {
         json!({
             "name": "meshforge_studio",
             "title": "MeshForge Studio",
-            "description": "Live 3D Studio UI panel.",
+            "description": "Live Multi-AI 3D/Rig/VFX/UI/SFX Studio monitor.",
             "_meta": {
                 "ui": { "resourceUri": STUDIO_APP_URI },
                 "com.google.antigravity/ui": {
@@ -110,32 +103,18 @@ pub(super) fn studio_tool_schemas() -> Vec<Value> {
     ]
 }
 
-fn scan_workspace_mforge_files() -> Vec<String> {
-    let mut found = Vec::new();
-    for root in ["projects", "examples"] {
-        collect_mforge_recursive(Path::new(root), 3, &mut found);
-    }
-    found.sort();
-    found.truncate(48);
-    found
-}
-
-fn collect_mforge_recursive(dir: &Path, depth: usize, out: &mut Vec<String>) {
-    if depth == 0 || !dir.is_dir() {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_mforge_recursive(&p, depth - 1, out);
-        } else if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("mforge")).unwrap_or(false) {
-            out.push(p.to_string_lossy().replace('\\', "/"));
-        }
+fn bone_rgb(name: &str) -> [f32; 3] {
+    let low = name.to_ascii_lowercase();
+    if low.ends_with("_l") || low.contains("left") {
+        [0.24, 0.92, 1.0] // Cyan = Left
+    } else if low.ends_with("_r") || low.contains("right") {
+        [1.0, 0.63, 0.20] // Orange = Right
+    } else {
+        [1.0, 0.94, 0.30] // Yellow = Spine / Center
     }
 }
 
-pub(super) fn build_studio_state_json(engine: &SceneEngine) -> Value {
+pub(super) fn build_studio_state_json(engine: &SceneEngine, force_files: bool) -> Value {
     let mut total_tris = 0usize;
     let mut objs = Vec::with_capacity(engine.state.objects.len().min(200));
     for o in &engine.state.objects {
@@ -164,26 +143,60 @@ pub(super) fn build_studio_state_json(engine: &SceneEngine) -> Value {
                 "id": m.id,
                 "color": m.color,
                 "rough": (m.roughness * 100.0).round() / 100.0,
-                "metal": (m.metallic * 100.0).round() / 100.0
+                "metal": (m.metallic * 100.0).round() / 100.0,
+                "emissive": m.emissive,
+                "em_int": (m.emissive_intensity * 100.0).round() / 100.0,
+                "blend": m.blend
             })
         })
         .collect();
-    let activity: Vec<Value> = activity_log()
-        .lock()
-        .map(|log| {
-            log.iter()
-                .map(|a| {
-                    json!({
-                        "tool": a.tool,
-                        "summary": a.summary,
-                        "ok": a.ok,
-                        "ms": a.ms,
-                        "version": a.version
-                    })
-                })
-                .collect()
+    let total_bones: usize = engine.state.rigs.values().map(|r| r.bones.len()).sum();
+    let rigs: Vec<Value> = engine
+        .state
+        .rigs
+        .values()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "bones": r.bones.len(),
+                "ik_chains": r.ik_chains.len(),
+                "bindings": r.bindings.len()
+            })
         })
-        .unwrap_or_default();
+        .collect();
+    let clips: Vec<Value> = engine
+        .state
+        .clips
+        .values()
+        .map(|c| json!({ "id": c.name, "duration": (c.duration * 100.0).round() / 100.0 }))
+        .collect();
+    let emitters: Vec<Value> = engine
+        .state
+        .emitters
+        .iter()
+        .map(|e| {
+            json!({
+                "id": e.id,
+                "shape": e.shape,
+                "count": e.count,
+                "blend": e.blend,
+                "enabled": e.enabled
+            })
+        })
+        .collect();
+    let vfx_stacks: Vec<Value> = engine
+        .state
+        .vfx_stacks
+        .values()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "layers": s.layers.len(),
+                "duration": (s.duration * 100.0).round() / 100.0,
+                "blend": s.blend
+            })
+        })
+        .collect();
     let dur = engine
         .state
         .clips
@@ -191,14 +204,18 @@ pub(super) fn build_studio_state_json(engine: &SceneEngine) -> Value {
         .map(|c| c.duration)
         .unwrap_or(engine.state.timeline.duration)
         .max(0.1);
-    json!({
+
+    let mut out = json!({
         "version": engine.state.version,
         "env": engine.state.env,
         "stats": {
             "objects": engine.state.objects.iter().filter(|o| o.visible && !o.is_ref).count(),
             "tris": total_tris,
             "rigs": engine.state.rigs.len(),
-            "clips": engine.state.clips.len()
+            "bones": total_bones,
+            "clips": engine.state.clips.len(),
+            "emitters": engine.state.emitters.len(),
+            "vfx_stacks": engine.state.vfx_stacks.len()
         },
         "timeline": {
             "time": engine.state.timeline.time,
@@ -207,15 +224,41 @@ pub(super) fn build_studio_state_json(engine: &SceneEngine) -> Value {
         },
         "objects": objs,
         "materials": mats,
-        "activity": activity,
-        "files": scan_workspace_mforge_files()
-    })
+        "rigs": rigs,
+        "clips": clips,
+        "emitters": emitters,
+        "vfx_stacks": vfx_stacks,
+        "files": scan_workspace_files_cached(force_files)
+    });
+
+    if let (Some(dst), Some(src)) = (out.as_object_mut(), live_hub_state_fields().as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+fn expand_bounds(bmin: &mut Vec3, bmax: &mut Vec3, p: Vec3) {
+    if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+        return;
+    }
+    bmin.x = bmin.x.min(p.x);
+    bmin.y = bmin.y.min(p.y);
+    bmin.z = bmin.z.min(p.z);
+    bmax.x = bmax.x.max(p.x);
+    bmax.y = bmax.y.max(p.y);
+    bmax.z = bmax.z.max(p.z);
 }
 
 fn build_viewport_mesh_payload(engine: &SceneEngine) -> Value {
+    let cur_t = engine.state.timeline.time;
     let built = engine.build_all_meshes();
-    let total_raw_tris: usize = built.iter().filter(|(o, _, _)| !o.is_ref).map(|(_, m, _)| m.indices.len() / 3).sum();
-    // Keep interactive WebGL2 JSON-RPC payload fast & under 450KB by grouping by material + capping to 24k preview tris
+    let total_raw_tris: usize = built
+        .iter()
+        .filter(|(o, _, _)| !o.is_ref)
+        .map(|(_, m, _)| m.indices.len() / 3)
+        .sum();
     let max_preview_tris = 24000usize;
     let scale = if total_raw_tris > max_preview_tris && total_raw_tris > 0 {
         max_preview_tris as f32 / total_raw_tris as f32
@@ -234,8 +277,8 @@ fn build_viewport_mesh_payload(engine: &SceneEngine) -> Value {
         let mut world_m = (*m).clone();
         world_m.transform(wm);
         let (mn, mx) = world_m.bounds();
-        bmin = Vec3::new(bmin.x.min(mn.x), bmin.y.min(mn.y), bmin.z.min(mn.z));
-        bmax = Vec3::new(bmax.x.max(mx.x), bmax.y.max(mx.y), bmax.z.max(mx.z));
+        expand_bounds(&mut bmin, &mut bmax, mn);
+        expand_bounds(&mut bmin, &mut bmax, mx);
         by_mat.entry(o.material.clone()).or_default().merge(&world_m);
     }
 
@@ -252,9 +295,15 @@ fn build_viewport_mesh_payload(engine: &SceneEngine) -> Value {
         if m.normals.len() != m.positions.len() {
             m.compute_autosmooth_normals(45.0);
         }
-        let mut vbytes = Vec::with_capacity(m.positions.len() * 24);
-        for (p, n) in m.positions.iter().zip(m.normals.iter()) {
-            for f in [p[0], p[1], p[2], n[0], n[1], n[2]] {
+        let has_vcol = m.colors.len() == m.positions.len();
+        let has_uv = m.uvs.len() == m.positions.len();
+        let mut vbytes = Vec::with_capacity(m.positions.len() * 44);
+        for vi in 0..m.positions.len() {
+            let p = m.positions[vi];
+            let n = m.normals[vi];
+            let uv = if has_uv { m.uvs[vi] } else { [0.5, 0.5] };
+            let vc = if has_vcol { m.colors[vi] } else { [1.0, 1.0, 1.0, 1.0] };
+            for f in [p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], vc[0], vc[1], vc[2]] {
                 vbytes.extend_from_slice(&f.to_le_bytes());
             }
         }
@@ -262,35 +311,253 @@ fn build_viewport_mesh_payload(engine: &SceneEngine) -> Value {
         for &ix in &m.indices {
             ibytes.extend_from_slice(&ix.to_le_bytes());
         }
-        let rgb = engine
-            .state
-            .materials
-            .get(&mid)
-            .map(|md| hex_to_rgb_f32(&md.color))
-            .unwrap_or([0.74, 0.78, 0.84]);
+        let (rgb, em_rgb, em_int, opacity, additive, unlit, fade_mode, ramp_edge) =
+            if let Some(md) = engine.state.materials.get(&mid) {
+                let (col_ov, anim_em, anim_op) = engine.resolved_material_at(md, cur_t);
+                let base = col_ov.unwrap_or_else(|| hex_to_rgb_f32(&md.color));
+                let em = hex_to_rgb_f32(&md.emissive);
+                let is_add = md.blend.eq_ignore_ascii_case("add");
+                let is_unlit = md.shade.eq_ignore_ascii_case("unlit") || is_add || anim_em > 0.65;
+                let fmode: u8 = if md.ramp_mode.eq_ignore_ascii_case("radial") || md.fade_r[1] > 0.01 {
+                    1
+                } else if md.fade_v[0] > 0.01 || md.fade_v[1] > 0.01 || md.ramp_mode.eq_ignore_ascii_case("center_v") {
+                    2
+                } else {
+                    0
+                };
+                let edge_col = md
+                    .vfx_ramp
+                    .get(1)
+                    .or_else(|| md.vfx_ramp.first())
+                    .map(|h| hex_to_rgb_f32(h))
+                    .unwrap_or(base);
+                (base, em, anim_em.clamp(0.0, 8.0), anim_op.clamp(0.02, 1.0), is_add, is_unlit, fmode, edge_col)
+            } else {
+                ([0.74, 0.78, 0.84], [0.0, 0.0, 0.0], 0.0, 1.0, false, false, 0, [0.74, 0.78, 0.84])
+            };
         out_meshes.push(json!({
             "mat": mid,
             "color": [rgb[0], rgb[1], rgb[2]],
+            "edge_color": [ramp_edge[0], ramp_edge[1], ramp_edge[2]],
+            "emissive": [em_rgb[0], em_rgb[1], em_rgb[2]],
+            "em_int": em_int,
+            "opacity": opacity,
+            "additive": additive,
+            "unlit": unlit,
+            "fade_mode": fade_mode,
             "v_b64": encode_base64(&vbytes),
             "i_b64": encode_base64(&ibytes)
         }));
     }
-    let bounds = if bmin.x < bmax.x {
+
+    // Live Rig / Skeleton X-Ray bone lines, joints & IK targets
+    let mut bone_lines: Vec<Value> = Vec::new();
+    let mut bone_joints: Vec<Value> = Vec::new();
+    let mut ik_targets: Vec<Value> = Vec::new();
+    if !engine.state.rigs.is_empty() {
+        let has_springs = engine.state.rigs.values().any(|r| !r.springs.is_empty());
+        let nla_clip = engine.synthesize_nla_clip_at(cur_t, has_springs);
+        let clip = nla_clip.as_ref().or_else(|| engine.active_clip());
+        let obj_map: HashMap<&str, &crate::scene::SceneObject> =
+            engine.state.objects.iter().map(|o| (o.id.as_str(), o)).collect();
+        let (rig_world_poses, _) = engine.solve_all_rigs_at(cur_t, clip, &obj_map);
+        for (rid, rig) in &engine.state.rigs {
+            let Some(world_pose) = rig_world_poses.get(rid.as_str()) else { continue };
+            for (bi, b) in rig.bones.iter().enumerate() {
+                let wm = world_pose[bi];
+                let head = wm.transform_point(Vec3::ZERO);
+                let local_tail = Vec3::from_arr(b.tail) - Vec3::from_arr(b.head);
+                let tail = wm.transform_point(local_tail);
+                expand_bounds(&mut bmin, &mut bmax, head);
+                expand_bounds(&mut bmin, &mut bmax, tail);
+                let c = bone_rgb(&b.name);
+                bone_lines.push(json!([head.x, head.y, head.z, tail.x, tail.y, tail.z, c[0], c[1], c[2]]));
+                bone_joints.push(json!([head.x, head.y, head.z, c[0], c[1], c[2]]));
+            }
+            for ik in &rig.ik_chains {
+                let pos = if let Some(ref tref) = ik.target_ref {
+                    engine
+                        .resolve_anchor_world_pos_at(tref, cur_t)
+                        .map(|p| (p + Vec3::from_arr(ik.target_offset)).to_arr())
+                        .unwrap_or(ik.target)
+                } else {
+                    let ik_key = format!("{}:ik:{}", rig.id, ik.id);
+                    clip.and_then(|c| c.sample_target(&ik_key, "pos", cur_t)).unwrap_or(ik.target)
+                };
+                expand_bounds(&mut bmin, &mut bmax, Vec3::from_arr(pos));
+                ik_targets.push(json!([pos[0], pos[1], pos[2]]));
+            }
+        }
+    }
+
+    // Live 3D Particle Emitters evaluated at cur_t
+    let mut particles_out: Vec<Value> = Vec::new();
+    for em in &engine.state.emitters {
+        if !em.enabled || particles_out.len() >= 1400 {
+            continue;
+        }
+        let origin = em
+            .parent
+            .as_deref()
+            .and_then(|p| engine.resolve_anchor_world_pos_at(p, cur_t))
+            .map(|v| v.to_arr())
+            .unwrap_or(em.pos);
+        let is_add = em.blend.eq_ignore_ascii_case("add");
+        for s in evaluate_emitter_at(em, cur_t, origin) {
+            if particles_out.len() >= 1400 {
+                break;
+            }
+            expand_bounds(&mut bmin, &mut bmax, Vec3::from_arr(s.pos));
+            let r = s.rgb_lin[0].max(0.0).powf(1.0 / 2.2).clamp(0.0, 2.0);
+            let g = s.rgb_lin[1].max(0.0).powf(1.0 / 2.2).clamp(0.0, 2.0);
+            let b = s.rgb_lin[2].max(0.0).powf(1.0 / 2.2).clamp(0.0, 2.0);
+            particles_out.push(json!([
+                s.pos[0], s.pos[1], s.pos[2], r, g, b, s.size.max(0.03), s.alpha.clamp(0.05, 1.0), if is_add { 1 } else { 0 }
+            ]));
+        }
+    }
+
+    let bounds = if bmin.x <= bmax.x && bmin.x.is_finite() {
         json!({ "min": [bmin.x, bmin.y, bmin.z], "max": [bmax.x, bmax.y, bmax.z] })
     } else {
         json!({ "min": [-2.0, 0.0, -2.0], "max": [2.0, 2.0, 2.0] })
     };
     json!({
         "version": engine.state.version,
+        "time": cur_t,
         "bounds": bounds,
-        "meshes": out_meshes
+        "meshes": out_meshes,
+        "skeleton": {
+            "lines": bone_lines,
+            "joints": bone_joints,
+            "ik": ik_targets
+        },
+        "particles": particles_out
     })
+}
+
+fn handle_ui_action(args: &Value, is_exec: bool) -> Result<Value, String> {
+    let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("single");
+    let uid = args.get("ui_id").and_then(|v| v.as_str()).unwrap_or("default").to_string();
+    let mut spec = if is_exec {
+        let reset = args.get("reset").and_then(|v| v.as_bool()).unwrap_or(false);
+        let raw_dsl = if let Some(fpath) = args.get("file").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            let p = resolve_workspace_path(fpath);
+            std::fs::read_to_string(&p).map_err(|e| format!("Failed reading '{}': {}", fpath, e))?
+        } else {
+            args.get("dsl").and_then(|v| v.as_str()).unwrap_or("").to_string()
+        };
+        let mut s = if reset || args.get("file").is_some() {
+            build_ui_from_dsl("").0
+        } else {
+            session_ui_pool()
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&uid).cloned())
+                .unwrap_or_else(|| build_ui_from_dsl("").0)
+        };
+        if !raw_dsl.trim().is_empty() {
+            let _ = exec_ui_dsl(&mut s, &raw_dsl);
+        }
+        if let Ok(mut g) = session_ui_pool().lock() {
+            g.insert(uid.clone(), s.clone());
+        }
+        let audit = audit_ui_spec(&s);
+        let issues = audit.get("issue_count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let (cw, ch) = compute_ui_dimensions(&s);
+        let png = render_ui_grid_png(&s);
+        record_live_ui(&uid, cw, ch, s.layers.len(), s.cards.len(), issues, Some(&raw_dsl), Some(&png), None);
+        s
+    } else {
+        let snap = get_live_ui_snapshot();
+        let active_id = if snap.ui_id.is_empty() { uid } else { snap.ui_id };
+        session_ui_pool()
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&active_id).cloned())
+            .unwrap_or_else(|| build_ui_from_dsl("").0)
+    };
+    let (cw, ch) = compute_ui_dimensions(&spec);
+    let has_content = !spec.layers.is_empty() || !spec.cards.is_empty();
+    let audit = audit_ui_spec(&spec);
+    let issues = audit.get("issue_count").and_then(|v| v.as_u64()).unwrap_or(0);
+    let data_url = if !has_content {
+        String::new()
+    } else if mode == "dual" {
+        let (dpng, _) = render_dual_roblox_preview_png(&spec);
+        format!("data:image/png;base64,{}", encode_base64(&dpng))
+    } else {
+        let png = render_ui_grid_png(&spec);
+        format!("data:image/png;base64,{}", encode_base64(&png))
+    };
+    let snap = get_live_ui_snapshot();
+    // Keep spec used cleanly
+    spec.format = spec.format.clone();
+    Ok(json!({
+        "has_content": has_content,
+        "mode": mode,
+        "width": cw,
+        "height": ch,
+        "layers": spec.layers.len(),
+        "cards": spec.cards.len(),
+        "audit_issues": issues,
+        "audit": audit,
+        "last_dsl": snap.last_dsl,
+        "data_url": data_url
+    }))
+}
+
+fn handle_sfx_action(args: &Value, is_exec: bool) -> Result<Value, String> {
+    if is_exec {
+        let raw_dsl = if let Some(fpath) = args.get("file").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            let p = resolve_workspace_path(fpath);
+            std::fs::read_to_string(&p).map_err(|e| format!("Failed reading '{}': {}", fpath, e))?
+        } else {
+            args.get("dsl").and_then(|v| v.as_str()).unwrap_or("preset slash").to_string()
+        };
+        let parsed = parse_sfx_dsl_with_base(&raw_dsl, None, &[]).map_err(|e| format!("SFX parse error: {}", e))?;
+        let mut buf = render_sfx_spec(&parsed.spec);
+        let _ = autofix_sfx_buffer(&mut buf);
+        let rep = audit_sfx_buffer(&buf);
+        let wav = encode_wav(&buf, WavBitDepth::Pcm16);
+        let spec_png = render_spectrogram_png(&buf, 760, 340);
+        let label = args.get("file").and_then(|v| v.as_str()).unwrap_or(&parsed.spec.name);
+        record_live_sfx(
+            &parsed.spec.name,
+            label,
+            rep.duration_s,
+            rep.peak_dbfs,
+            rep.rms_dbfs,
+            rep.ok,
+            Some(&wav),
+            Some(&spec_png),
+            Some(&raw_dsl),
+        );
+    }
+    let snap = get_live_sfx_snapshot();
+    Ok(json!({
+        "version": snap.version,
+        "has_audio": snap.wav_data_url.is_some(),
+        "name": snap.name,
+        "file": snap.file,
+        "duration_s": (snap.duration_s * 100.0).round() / 100.0,
+        "peak_dbfs": (snap.peak_dbfs * 10.0).round() / 10.0,
+        "rms_dbfs": (snap.rms_dbfs * 10.0).round() / 10.0,
+        "ok": snap.ok,
+        "last_dsl": snap.last_dsl,
+        "wav_data_url": snap.wav_data_url.unwrap_or_default(),
+        "spectrogram_data_url": snap.spectrogram_data_url.unwrap_or_default()
+    }))
 }
 
 fn handle_studio_action(engine: &mut SceneEngine, args: &Value) -> Result<Value, String> {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("state");
     match action {
-        "state" => Ok(build_studio_state_json(engine)),
+        "state" => {
+            let force = args.get("force_files").and_then(|v| v.as_bool()).unwrap_or(false);
+            poll_external_activity(engine, force);
+            Ok(build_studio_state_json(engine, force))
+        }
         "viewport_mesh" => Ok(build_viewport_mesh_payload(engine)),
         "render_preview" => {
             let res = args.get("res").and_then(|v| v.as_u64()).unwrap_or(640).clamp(256, 1280) as u32;
@@ -308,10 +575,72 @@ fn handle_studio_action(engine: &mut SceneEngine, args: &Value) -> Result<Value,
                 "data_url": format!("data:image/png;base64,{}", encode_base64(&png))
             }))
         }
+        "vfx_sheet" => {
+            let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(4).clamp(2, 6) as u32;
+            let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(2).clamp(1, 4) as u32;
+            let cell = args.get("cell").and_then(|v| v.as_u64()).unwrap_or(240).clamp(128, 384) as u32;
+            let png = render_vfx_time_sheet_png(engine, cols, rows, cell);
+            Ok(json!({
+                "version": engine.state.version,
+                "aov": "vfx_sheet",
+                "data_url": format!("data:image/png;base64,{}", encode_base64(&png))
+            }))
+        }
+        "ui_preview" => handle_ui_action(args, false),
+        "ui_exec" => handle_ui_action(args, true),
+        "sfx_preview" => handle_sfx_action(args, false),
+        "sfx_exec" => handle_sfx_action(args, true),
+        "media_item" => {
+            let id = args.get("id").and_then(|v| v.as_u64());
+            get_media_item_json(id)
+        }
+        "project_preview" => {
+            let src = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
+            let sig = args.get("sig").and_then(|v| v.as_str()).unwrap_or("");
+            if src.trim().is_empty() {
+                return Err("project_preview requires 'source'".into());
+            }
+            render_project_preview_cached(src, sig)
+        }
+        "set_clip" => {
+            if let Some(cid) = args.get("clip").and_then(|v| v.as_str()) {
+                engine.state.timeline.active_clip = cid.to_string();
+                engine.state.timeline.time = 0.0;
+                engine.state.version += 1;
+            }
+            Ok(build_studio_state_json(engine, false))
+        }
         "exec" => {
             if let Some(fpath) = args.get("file").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
-                let p = Path::new(fpath);
-                let raw = std::fs::read_to_string(p)
+                let low = fpath.to_ascii_lowercase();
+                if low.ends_with(".uidsl") {
+                    let _ = handle_ui_action(&json!({ "file": fpath, "reset": true }), true)?;
+                    return Ok(build_studio_state_json(engine, false));
+                }
+                if low.ends_with(".sfx") || low.ends_with(".wav") {
+                    if low.ends_with(".wav") {
+                        let p = resolve_workspace_path(fpath);
+                        let bytes = std::fs::read(&p).map_err(|e| format!("Failed reading '{}': {}", fpath, e))?;
+                        let buf = crate::sfx::decode_wav(&bytes).map_err(|e| format!("WAV decode error: {}", e))?;
+                        let rep = audit_sfx_buffer(&buf);
+                        let png = render_spectrogram_png(&buf, 760, 340);
+                        let nm = p.file_stem().and_then(|s| s.to_str()).unwrap_or("audio");
+                        record_live_sfx(nm, fpath, rep.duration_s, rep.peak_dbfs, rep.rms_dbfs, rep.ok, Some(&bytes), Some(&png), None);
+                    } else {
+                        let _ = handle_sfx_action(&json!({ "file": fpath }), true)?;
+                    }
+                    return Ok(build_studio_state_json(engine, false));
+                }
+                if low.ends_with(".png") || low.ends_with(".gif") {
+                    let p = resolve_workspace_path(fpath);
+                    let bytes = std::fs::read(&p).map_err(|e| format!("Failed reading '{}': {}", fpath, e))?;
+                    let mime = if low.ends_with(".gif") { "image/gif" } else { "image/png" };
+                    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or(fpath);
+                    record_live_media(fname, "media", mime, &bytes);
+                    return Ok(build_studio_state_json(engine, false));
+                }
+                let p = resolve_workspace_path(fpath);
+                let raw = std::fs::read_to_string(&p)
                     .map_err(|e| format!("Failed reading '{}': {}", fpath, e))?;
                 let expanded = crate::scene::include::resolve_includes(raw.trim_start_matches('\u{feff}'), p.parent(), false)?;
                 let rep = engine.exec(&expanded);
@@ -324,7 +653,7 @@ fn handle_studio_action(engine: &mut SceneEngine, args: &Value) -> Result<Value,
                     return Err(rep.errors.join(" | "));
                 }
             }
-            Ok(build_studio_state_json(engine))
+            Ok(build_studio_state_json(engine, false))
         }
         "check" => {
             let t = engine.state.timeline.time;
@@ -354,20 +683,28 @@ pub(super) fn try_call_studio_tool(engine: &mut SceneEngine, name: &str, args: &
     match name {
         "meshforge_studio" => {
             if let Some(fpath) = args.get("file").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
-                let p = Path::new(fpath);
-                if let Ok(raw) = std::fs::read_to_string(p) {
-                    let expanded = crate::scene::include::resolve_includes(raw.trim_start_matches('\u{feff}'), p.parent(), false)
-                        .unwrap_or(raw);
-                    let _ = engine.exec(&expanded);
+                let low = fpath.to_ascii_lowercase();
+                if low.ends_with(".uidsl") {
+                    let _ = handle_ui_action(&json!({ "file": fpath, "reset": true }), true);
+                } else if low.ends_with(".sfx") {
+                    let _ = handle_sfx_action(&json!({ "file": fpath }), true);
+                } else {
+                    let p = resolve_workspace_path(fpath);
+                    if let Ok(raw) = std::fs::read_to_string(&p) {
+                        let expanded = crate::scene::include::resolve_includes(raw.trim_start_matches('\u{feff}'), p.parent(), false)
+                            .unwrap_or(raw);
+                        let _ = engine.exec(&expanded);
+                    }
                 }
             }
             if let Some(dsl) = args.get("dsl").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
                 let _ = engine.exec(dsl);
             }
-            let st = build_studio_state_json(engine);
+            poll_external_activity(engine, true);
+            let st = build_studio_state_json(engine, true);
             let txt = format!(
-                "MeshForge Studio ready (v={}, objects={}, tris={}).",
-                st["version"], st["stats"]["objects"], st["stats"]["tris"]
+                "MeshForge Studio ready (v={}, objects={}, rigs={}, emitters={}, ui_v={}, sfx_v={}).",
+                st["version"], st["stats"]["objects"], st["stats"]["rigs"], st["stats"]["emitters"], st["ui_version"], st["sfx_version"]
             );
             Some(json!({
                 "content": [{ "type": "text", "text": txt }],
@@ -407,10 +744,22 @@ mod tests {
         let html = rread["result"]["contents"][0]["text"].as_str().unwrap();
         assert!(html.contains("ui/initialize") && html.contains("meshforge_studio_action"));
 
-        let open = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"meshforge_studio","arguments":{"dsl":"box b1 1,1,1"}}}"#).unwrap();
+        let open = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"meshforge_studio","arguments":{"dsl":"rig r1 humanoid; emitter e1 fire @0,1,0; box b1 1,1,1"}}}"#).unwrap();
         assert_eq!(open["result"]["structuredContent"]["stats"]["objects"], 1);
+        assert_eq!(open["result"]["structuredContent"]["stats"]["rigs"], 1);
+        assert_eq!(open["result"]["structuredContent"]["stats"]["emitters"], 1);
 
         let vp = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"meshforge_studio_action","arguments":{"action":"viewport_mesh"}}}"#).unwrap();
-        assert_eq!(vp["result"]["structuredContent"]["meshes"].as_array().unwrap().len(), 1);
+        let sc = &vp["result"]["structuredContent"];
+        assert_eq!(sc["meshes"].as_array().unwrap().len(), 1);
+        assert!(!sc["skeleton"]["lines"].as_array().unwrap().is_empty());
+        assert!(!sc["particles"].as_array().unwrap().is_empty());
+
+        let ui_res = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"meshforge_studio_action","arguments":{"action":"ui_exec","dsl":"canvas 640 360\npanel p1 rect=20,20,200,80 fill=#1e293b"}}}"#).unwrap();
+        assert!(ui_res["result"]["structuredContent"]["data_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+
+        let sfx_res = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"meshforge_studio_action","arguments":{"action":"sfx_exec","dsl":"preset slash"}}}"#).unwrap();
+        assert!(sfx_res["result"]["structuredContent"]["wav_data_url"].as_str().unwrap().starts_with("data:audio/wav;base64,"));
+        assert!(sfx_res["result"]["structuredContent"]["spectrogram_data_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
     }
 }

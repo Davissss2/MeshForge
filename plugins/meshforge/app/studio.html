@@ -4,6 +4,7 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>MeshForge Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' rx='14' fill='%2312141E' stroke='%23F97316' stroke-width='3'/%3E%3Cpolygon points='32,12 50,22 32,32 14,22' fill='%23FB923C'/%3E%3Cpolygon points='14,22 32,32 32,52 14,42' fill='%23E11D48'/%3E%3Cpolygon points='50,22 32,32 32,52 50,42' fill='%237C3AED'/%3E%3Ccircle cx='32' cy='32' r='3.5' fill='%23FFFBEB'/%3E%3C/svg%3E"/>
 <style>
 :root{
   --bg:var(--color-background-primary,#0e1016);
@@ -13,91 +14,219 @@
   --fg2:var(--color-text-secondary,#9aa3b5);
   --bd:var(--color-border-primary,#272e3f);
   --acc:#f97316;--acc2:#e11d48;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;
+  --c-3d:#60a5fa;--c-rig:#22d3ee;--c-vfx:#fb923c;--c-ui:#c084fc;--c-sfx:#34d399;--c-media:#f472b6;
   --font:var(--font-sans,system-ui,-apple-system,Segoe UI,Roboto,sans-serif);
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;background:var(--bg);color:var(--fg);font:12px/1.4 var(--font);overflow:hidden}
 #app{display:flex;flex-direction:column;height:100%}
-header{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--bg2);border-bottom:1px solid var(--bd);flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px;letter-spacing:.2px}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+header{display:flex;align-items:center;gap:7px;padding:6px 10px;background:var(--bg2);border-bottom:1px solid var(--bd);flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:7px;font-weight:700;font-size:13px;letter-spacing:.2px}
+.brand-logo{width:22px;height:22px;flex-shrink:0;filter:drop-shadow(0 0 6px rgba(249,115,22,.4))}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
 .dot.busy{background:var(--warn);box-shadow:0 0 8px var(--warn)}
-.pill{padding:2px 7px;border-radius:999px;background:var(--bg3);border:1px solid var(--bd);color:var(--fg2);font-size:11px}
+.pill{padding:2px 7px;border-radius:999px;background:var(--bg3);border:1px solid var(--bd);color:var(--fg2);font-size:11px;white-space:nowrap}
+.pill.live{border-color:var(--ok);color:#bbf7d0;background:rgba(34,197,94,.12);cursor:pointer;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+#fileSelect{max-width:185px;min-width:110px;text-overflow:ellipsis}
 .spacer{flex:1}
 button,select,input{background:var(--bg3);color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer}
 button:hover,select:hover{border-color:var(--acc)}
 button.primary{background:linear-gradient(135deg,var(--acc),var(--acc2));border:none;color:#fff;font-weight:600}
-button.active{border-color:var(--acc);color:var(--acc)}
-.tabs{display:flex;gap:4px;padding:5px 10px;background:var(--bg2);border-bottom:1px solid var(--bd);overflow-x:auto}
-.tabs button{padding:4px 10px;font-size:11px;border-radius:5px}
+button.active{border-color:var(--acc);color:var(--acc);background:rgba(249,115,22,.1)}
+.tabs{display:flex;gap:4px;padding:5px 10px;background:var(--bg2);border-bottom:1px solid var(--bd);overflow-x:auto;align-items:center}
+.tabs button{padding:4px 9px;font-size:11px;border-radius:5px;white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
+.badge{font-size:10px;padding:0 5px;border-radius:999px;background:rgba(255,255,255,.08);color:var(--fg2)}
+.tag{font-size:9px;font-weight:700;text-transform:uppercase;padding:1px 5px;border-radius:4px;letter-spacing:.4px}
+.tag-3d{background:rgba(96,165,250,.18);color:var(--c-3d)}
+.tag-rig{background:rgba(34,211,238,.18);color:var(--c-rig)}
+.tag-vfx{background:rgba(251,146,60,.18);color:var(--c-vfx)}
+.tag-ui{background:rgba(192,132,252,.18);color:var(--c-ui)}
+.tag-sfx{background:rgba(52,211,153,.18);color:var(--c-sfx)}
+.tag-media{background:rgba(244,114,182,.18);color:var(--c-media)}
 main{flex:1;display:flex;min-height:0;overflow:hidden}
 .stage{flex:1;position:relative;display:flex;flex-direction:column;min-width:0;background:#090b10}
 #glCanvas{width:100%;height:100%;display:block;cursor:grab}
 #glCanvas:active{cursor:grabbing}
-#renderWrap{display:none;flex:1;align-items:center;justify-content:center;overflow:hidden;position:relative;padding:8px}
-#renderImg{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;border:1px solid var(--bd);background:#000}
-.hud-top{position:absolute;top:8px;left:8px;right:8px;display:flex;gap:6px;align-items:center;pointer-events:none;flex-wrap:wrap}
+.view-pane{display:none;flex:1;flex-direction:column;align-items:center;justify-content:center;overflow:auto;position:relative;padding:12px;gap:10px}
+.view-pane.active{display:flex}
+.stage-img{max-width:100%;max-height:calc(100% - 44px);object-fit:contain;border-radius:8px;border:1px solid var(--bd);background:#05060a}
+.pane-bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:center;width:100%}
+.empty-box{max-width:440px;text-align:center;padding:20px;border-radius:10px;background:var(--bg2);border:1px dashed var(--bd);color:var(--fg2);display:flex;flex-direction:column;gap:8px;align-items:center}
+.empty-box strong{color:var(--fg);font-size:13px}
+.hud-top{position:absolute;top:8px;left:8px;right:8px;display:flex;gap:6px;align-items:center;pointer-events:none;flex-wrap:wrap;z-index:4}
 .hud-top>*{pointer-events:auto}
-.hud-bot{position:absolute;bottom:8px;left:8px;right:8px;display:flex;gap:6px;align-items:center;background:rgba(14,16,22,.82);backdrop-filter:blur(6px);padding:6px 8px;border:1px solid var(--bd);border-radius:8px}
-.side{width:270px;min-width:210px;background:var(--bg2);border-left:1px solid var(--bd);display:flex;flex-direction:column;overflow:hidden}
-@media(max-width:720px){main{flex-direction:column}.side{width:100%;height:42%;border-left:none;border-top:1px solid var(--bd)}}
+.hud-bot{position:absolute;bottom:8px;left:8px;right:8px;display:flex;gap:6px;align-items:center;background:rgba(14,16,22,.85);backdrop-filter:blur(6px);padding:6px 8px;border:1px solid var(--bd);border-radius:8px;z-index:4}
+.side{width:280px;min-width:220px;background:var(--bg2);border-left:1px solid var(--bd);display:flex;flex-direction:column;overflow:hidden}
+@media(max-width:760px){main{flex-direction:column}.side{width:100%;height:42%;border-left:none;border-top:1px solid var(--bd)}}
 .side-body{flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px}
 .card{background:var(--bg3);border:1px solid var(--bd);border-radius:7px;padding:8px}
-.card h4{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--fg2);margin-bottom:6px;display:flex;justify-content:space-between}
-.list{display:flex;flex-direction:column;gap:4px;max-height:210px;overflow-y:auto}
+.card h4{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--fg2);margin-bottom:6px;display:flex;justify-content:space-between;align-items:center}
+.list{display:flex;flex-direction:column;gap:4px;max-height:200px;overflow-y:auto}
 .row{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;border-radius:5px;background:var(--bg2);border:1px solid transparent;font-size:11px}
+.row.clickable{cursor:pointer}
 .row:hover{border-color:var(--bd)}
 .swatch{width:10px;height:10px;border-radius:3px;border:1px solid rgba(255,255,255,.25);flex-shrink:0}
 .log-ok{color:var(--ok)}.log-err{color:var(--err)}
-textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px solid var(--bd);border-radius:6px;padding:6px;font:11px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace;resize:vertical}
+textarea{width:100%;min-height:92px;background:#0b0d13;color:#e5e7eb;border:1px solid var(--bd);border-radius:6px;padding:6px;font:11px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace;resize:vertical}
 .toast{position:fixed;bottom:14px;right:14px;background:var(--bg3);border:1px solid var(--acc);color:var(--fg);padding:6px 10px;border-radius:6px;font-size:11px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20}
 .toast.show{opacity:1}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px}
 .muted{color:var(--fg2);font-size:11px}
+audio{width:100%;max-width:560px;height:36px}
+#paneMonitor{align-items:stretch;justify-content:flex-start;padding:10px;gap:10px}
+.mon-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mon-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px;width:100%;align-content:start}
+.pcard{background:var(--bg2);border:1px solid var(--bd);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;transition:border-color .2s}
+.pcard.is-live{border-color:rgba(34,197,94,.65);box-shadow:0 0 0 1px rgba(34,197,94,.2)}
+.pcard-head{display:flex;align-items:center;gap:7px;padding:8px 10px;background:var(--bg3);border-bottom:1px solid var(--bd)}
+.pcard-title{font-weight:700;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pcard-status{font-size:9px;font-weight:700;padding:1px 6px;border-radius:999px;text-transform:uppercase;letter-spacing:.4px}
+.st-LIVE{background:rgba(34,197,94,.2);color:#4ade80;border:1px solid rgba(34,197,94,.5)}
+.st-RECENT{background:rgba(249,115,22,.16);color:#fb923c;border:1px solid rgba(249,115,22,.4)}
+.st-IDLE{background:rgba(148,163,184,.12);color:var(--fg2);border:1px solid var(--bd)}
+.pcard-media{position:relative;aspect-ratio:16/10;background:#05060b;display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer}
+.pcard-media img{width:100%;height:100%;object-fit:contain;display:block}
+.pcard-media .pcard-meta{position:absolute;bottom:6px;left:6px;background:rgba(10,12,18,.82);border:1px solid var(--bd);border-radius:5px;padding:2px 6px;font-size:10px;color:var(--fg2)}
+.pcard-body{padding:7px 9px;display:flex;flex-direction:column;gap:5px}
+.pcard-files{display:flex;flex-direction:column;gap:3px}
+.pcard-file{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10.5px;color:var(--fg2);padding:2px 4px;border-radius:4px;cursor:pointer}
+.pcard-file:hover{background:var(--bg3);color:var(--fg)}
+.pcard-actions{display:flex;gap:5px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--bd)}
+.pcard-actions button{padding:3px 8px;font-size:10.5px}
 </style>
 </head>
 <body>
 <div id="app">
   <header>
-    <div class="brand"><span id="liveDot" class="dot"></span>MeshForge Studio</div>
-    <span id="statPill" class="pill">v0 · 0 objs · 0 tris</span>
+    <div class="brand">
+      <svg class="brand-logo" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="h_ring" x1="14" y1="14" x2="114" y2="114" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FBBF24"/><stop offset="50%" stop-color="#F97316"/><stop offset="100%" stop-color="#E11D48"/></linearGradient>
+          <linearGradient id="h_top" x1="36" y1="22" x2="92" y2="60" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FEF08A"/><stop offset="100%" stop-color="#EA580C"/></linearGradient>
+          <linearGradient id="h_left" x1="28" y1="46" x2="64" y2="104" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#F97316"/><stop offset="100%" stop-color="#BE123C"/></linearGradient>
+          <linearGradient id="h_right" x1="64" y1="46" x2="100" y2="104" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#E11D48"/><stop offset="100%" stop-color="#6D28D9"/></linearGradient>
+        </defs>
+        <rect x="10" y="10" width="108" height="108" rx="26" fill="#131622" stroke="url(#h_ring)" stroke-width="5"/>
+        <polygon points="64,25 98,44 64,63 30,44" fill="url(#h_top)"/>
+        <polygon points="30,44 64,63 64,102 30,83" fill="url(#h_left)"/>
+        <polygon points="98,44 64,63 64,102 98,83" fill="url(#h_right)"/>
+        <path d="M64 25V63M64 63L30 44M64 63L98 44M64 63V102" stroke="#FFF7ED" stroke-width="3" stroke-linecap="round" opacity=".9"/>
+        <circle cx="64" cy="63" r="6" fill="#FFFBEB"/>
+      </svg>
+      <span>MeshForge Studio</span>
+      <span id="liveDot" class="dot" title="MCP Connected"></span>
+    </div>
+    <span id="statPill" class="pill">v0 · 0 objs · 0 rigs · 0 vfx</span>
+    <span id="focusPill" class="pill" style="display:none" title="Latest file/tool touched by any AI (CLI, MCP, or disk)"></span>
     <span id="qaPill" class="pill">QA: —</span>
     <span class="spacer"></span>
-    <select id="fileSelect" title="Workspace .mforge files"><option value="">Load .mforge...</option></select>
-    <button id="btnNormals" title="Blender Shift+N: Recalculate Outside Normals on all objects">Shift+N Normals</button>
+    <button id="btnAutoFollow" class="active" title="Automatically switch viewport when AI updates 3D, Rig, VFX, UI, or SFX">Auto-Follow</button>
+    <select id="fileSelect" title="Load .mforge, .uidsl, or .sfx from workspace"><option value="">Load file...</option></select>
+    <button id="btnNormals" title="Blender Shift+N: Recalculate Outside Normals on all objects">Shift+N</button>
     <button id="btnCheck" title="Run <5ms Numeric QA Check">QA Check</button>
-    <button id="btnRefresh" title="Sync scene now">Sync</button>
+    <button id="btnRefresh" title="Sync all domains now">Sync</button>
   </header>
 
   <div class="tabs">
-    <button data-mode="gl" class="active">3D Viewport (Live)</button>
+    <button data-mode="monitor" class="active">Live Monitor <span id="bmon" class="badge">0</span></button>
+    <button data-mode="gl">3D / Rig / VFX <span id="b3d" class="badge">0</span></button>
     <button data-mode="render">CPU Render / AOV</button>
+    <button data-mode="ui">UI 2D <span id="bui" class="badge">0</span></button>
+    <button data-mode="sfx">SFX Audio <span id="bsfx" class="badge">0</span></button>
+    <button data-mode="media">Live Media <span id="bmedia" class="badge">0</span></button>
     <span class="spacer"></span>
-    <button id="btnWire">Wireframe</button>
+    <button id="btnBones" class="active" title="Toggle X-Ray Rig Skeleton overlay in 3D">Bones</button>
+    <button id="btnWire">Wire</button>
     <button id="btnGrid" class="active">Grid</button>
     <select id="aovSelect" title="Render AOV">
       <option value="beauty">Beauty PBR</option>
+      <option value="skeleton">Skeleton X-Ray</option>
       <option value="winding">Winding (Inside-Out)</option>
       <option value="normal">Normals</option>
       <option value="wire">Wireframe</option>
       <option value="clay">Clay</option>
-      <option value="skeleton">Skeleton X-Ray</option>
       <option value="id">Object ID</option>
     </select>
+    <button id="btnVfxSheet" title="Render 4x2 VFX Time Filmstrip">VFX Sheet</button>
     <button id="btnRenderNow" class="primary">Render</button>
   </div>
 
   <main>
     <section class="stage">
-      <canvas id="glCanvas"></canvas>
-      <div id="renderWrap"><img id="renderImg" alt="CPU Render Preview"/></div>
-      <div class="hud-top">
+      <div id="paneMonitor" class="view-pane active">
+        <div class="mon-bar">
+          <span id="monSummary" class="pill">Watching all parallel AIs...</span>
+          <span class="spacer"></span>
+          <button id="btnMonActive" class="active">Active Only</button>
+          <button id="btnMonAll">All Projects</button>
+        </div>
+        <div id="monGrid" class="mon-grid"></div>
+      </div>
+
+      <canvas id="glCanvas" style="display:none"></canvas>
+
+      <div id="paneRender" class="view-pane">
+        <img id="renderImg" class="stage-img" alt="CPU Render Preview" style="display:none"/>
+        <div id="renderEmpty" class="empty-box">
+          <strong>CPU PBR / AOV &amp; VFX Sheet Preview</strong>
+          <span>Click <b>Render</b> or <b>VFX Sheet</b> to inspect physical GGX lighting, Skeleton X-Ray, or Winding AOV.</span>
+        </div>
+      </div>
+
+      <div id="paneUi" class="view-pane">
+        <div class="pane-bar">
+          <button id="btnUiSingle" class="active">Single Canvas</button>
+          <button id="btnUiDual">Dual 1080p + Mobile TopBar</button>
+          <button id="btnUiReload">Refresh UI</button>
+          <span id="uiMetaPill" class="pill">No active UI</span>
+        </div>
+        <img id="uiImg" class="stage-img" alt="Live 2D UI Preview" style="display:none"/>
+        <div id="uiEmpty" class="empty-box">
+          <strong>Live 2D UI Canvas</strong>
+          <span>Run <code>ui_exec</code> from AI, pick a <code>.uidsl</code> file above, or test one right now:</span>
+          <button id="btnUiDemo" class="primary">Load Sample HUD</button>
+        </div>
+      </div>
+
+      <div id="paneSfx" class="view-pane">
+        <div class="pane-bar">
+          <span id="sfxMetaPill" class="pill">No active SFX</span>
+          <button data-sfx-preset="preset slash">Slash</button>
+          <button data-sfx-preset="preset explosion">Explosion</button>
+          <button data-sfx-preset="preset hit">Hit</button>
+          <button data-sfx-preset="preset laser">Laser</button>
+          <button data-sfx-preset="preset ui_click">UI Click</button>
+        </div>
+        <img id="sfxSpecImg" class="stage-img" alt="SFX Spectrogram" style="display:none;max-height:calc(100% - 96px)"/>
+        <audio id="sfxAudio" controls style="display:none"></audio>
+        <div id="sfxEmpty" class="empty-box">
+          <strong>Live Procedural SFX Player &amp; Spectrogram</strong>
+          <span>Run <code>sfx_exec</code> / <code>sfx_sync</code> from AI, load a <code>.sfx</code> file, or click a preset above to synthesize &amp; listen live.</span>
+        </div>
+      </div>
+
+      <div id="paneMedia" class="view-pane">
+        <div class="pane-bar">
+          <span id="mediaTitlePill" class="pill">No AI renders yet</span>
+          <button id="btnMediaPrev">Prev</button>
+          <button id="btnMediaNext">Next</button>
+        </div>
+        <img id="mediaImg" class="stage-img" alt="Live AI Media" style="display:none"/>
+        <div id="mediaEmpty" class="empty-box">
+          <strong>Live AI Media Feed</strong>
+          <span>Every PNG, GIF, Filmstrip, VFX Flipbook, and Sheet rendered by AI tools appears here automatically in real time.</span>
+        </div>
+      </div>
+
+      <div class="hud-top" id="glHudTop">
         <span id="camInfo" class="pill">Drag: Orbit · Shift+Drag: Pan · Wheel: Zoom</span>
         <button id="btnResetCam">Reset View</button>
         <button id="btnSendChat" style="display:none">Ask AI</button>
       </div>
       <div class="hud-bot" id="timelineBar">
         <button id="btnPlay">Play</button>
+        <select id="clipSelect" style="display:none" title="Active Animation Clip"></select>
         <input id="timeSlider" type="range" min="0" max="1" step="0.02" value="0" style="flex:1"/>
         <span id="timeLabel" class="muted">0.00s / 1.00s</span>
       </div>
@@ -118,16 +247,30 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
 
 <script>
 (() => {
-  // === Minimal Zero-Dep Antigravity SEP-1865 MCP Apps Bridge ===
+  // === Zero-Dep Antigravity SEP-1865 MCP Apps Bridge ===
   let rpcId = 1;
   const pending = new Map();
   let hostCaps = {};
-  let mode = 'gl';
+  let mode = 'monitor';
+  let monFilter = 'active';
+  const cardPreviewCache = new Map(); // sig -> { data_url, meta }
+  const cardPreviewInFlight = new Set();
+  let uiMode = 'single';
+  let dslKind = '3d';
   let sideTab = 'activity';
-  let showWire = false, showGrid = true;
-  let playing = false, playRaf = 0;
-  let lastVersion = -1;
-  let state = { version: 0, objects: [], materials: [], rigs: [], clips: [], activity: [], files: [], stats: { objects: 0, tris: 0 }, timeline: { time: 0, duration: 1 }, dsl: '' };
+  let autoFollow = true;
+  let showWire = false, showGrid = true, showBones = true;
+  let playing = false, playRaf = 0, polling = false;
+  let lastVersion = -1, lastUiVer = -1, lastSfxVer = -1, lastMediaVer = -1, lastDomainSeq = -1, lastFocusKey = '';
+  let selectedMediaIdx = 0;
+  let hasFramedOnce = false;
+  let state = {
+    version: 0, ui_version: 0, sfx_version: 0, media_version: 0, domain_seq: 0, active_domain: '3d',
+    objects: [], materials: [], rigs: [], clips: [], emitters: [], vfx_stacks: [],
+    activity: [], media: [], files: [], recent_files: [], live_projects: [], live_focus: {},
+    stats: { objects: 0, tris: 0, rigs: 0, bones: 0, clips: 0, emitters: 0, vfx_stacks: 0 },
+    timeline: { time: 0, duration: 1, clip: '' }, ui_summary: {}, sfx_summary: {}
+  };
   let qaReport = null;
 
   function toast(msg) {
@@ -193,46 +336,116 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
     }
   }
 
-  // === Interactive WebGL2 3D Viewport ===
+  // === Interactive WebGL2 3D + Emissive/Additive VFX + Particle + Rig Skeleton Viewport ===
   const canvas = document.getElementById('glCanvas');
   const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
-  let prog = null, gridBuf = null, gridCount = 0;
-  let meshes = []; // { vao, count, color, wireIdxBuf, wireCount }
-  let cam = { yaw: 0.72, pitch: 0.34, dist: 14.0, tx: 0, ty: 2.2, tz: 0 };
+  let prog = null, ptProg = null, lineProg = null;
+  let gridBuf = null, gridCount = 0;
+  let boneLineBuf = null, boneLineCount = 0, boneJointBuf = null, boneJointCount = 0, ikBuf = null, ikCount = 0;
+  let partBuf = null, partCount = 0;
+  let meshes = []; // { vao, vbo, ibo, count, color, emissive, emInt, opacity, additive, unlit }
+  let cam = { yaw: 0.72, pitch: 0.34, dist: 12.0, tx: 0, ty: 1.6, tz: 0 };
+
+  function compileProgram(vs, fs) {
+    const comp = (t, s) => { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; };
+    const p = gl.createProgram();
+    gl.attachShader(p, comp(gl.VERTEX_SHADER, vs));
+    gl.attachShader(p, comp(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    return p;
+  }
 
   function initGL() {
     if (!gl) return;
-    const vs = `#version 300 es
-      in vec3 aPos; in vec3 aNrm;
-      uniform mat4 uMVP; uniform mat4 uModel;
-      out vec3 vNrm; out vec3 vPos;
-      void main(){ vec4 wp = uModel * vec4(aPos,1.0); vPos = wp.xyz; vNrm = mat3(uModel) * aNrm; gl_Position = uMVP * wp; }`;
-    const fs = `#version 300 es
-      precision highp float;
-      in vec3 vNrm; in vec3 vPos;
-      uniform vec3 uColor; uniform vec3 uEye; uniform float uUnlit;
-      out vec4 oCol;
-      void main(){
-        if(uUnlit > 0.5){ oCol = vec4(uColor, 1.0); return; }
-        vec3 N = normalize(vNrm);
-        vec3 V = normalize(uEye - vPos);
-        if(!gl_FrontFacing) N = -N;
-        vec3 L1 = normalize(vec3(-0.6, 0.85, 0.7));
-        vec3 L2 = normalize(vec3(0.7, 0.45, -0.5));
-        float d1 = max(dot(N, L1), 0.0);
-        float d2 = max(dot(N, L2), 0.0);
-        float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-        vec3 H = normalize(L1 + V);
-        float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.25;
-        vec3 col = uColor * (0.24 + d1 * 0.78 + d2 * 0.28) + vec3(0.75, 0.85, 1.0) * (rim * 0.22 + spec);
-        oCol = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0/2.2)), 1.0);
-      }`;
-    const comp = (t, s) => { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; };
-    prog = gl.createProgram();
-    gl.attachShader(prog, comp(gl.VERTEX_SHADER, vs));
-    gl.attachShader(prog, comp(gl.FRAGMENT_SHADER, fs));
-    gl.linkProgram(prog);
-    // Ground grid
+    prog = compileProgram(
+      `#version 300 es
+       in vec3 aPos; in vec3 aNrm; in vec2 aUv; in vec3 aVCol;
+       uniform mat4 uMVP;
+       out vec3 vNrm; out vec3 vPos; out vec2 vUv; out vec3 vCol;
+       void main(){ vPos = aPos; vNrm = aNrm; vUv = aUv; vCol = aVCol; gl_Position = uMVP * vec4(aPos,1.0); }`,
+      `#version 300 es
+       precision highp float;
+       in vec3 vNrm; in vec3 vPos; in vec2 vUv; in vec3 vCol;
+       uniform vec3 uColor; uniform vec3 uEdgeColor; uniform vec3 uEmissive; uniform float uEmInt;
+       uniform float uOpacity; uniform vec3 uEye; uniform float uUnlit; uniform float uFadeMode;
+       out vec4 oCol;
+       void main(){
+         float mask = 1.0;
+         vec3 baseC = uColor * vCol;
+         if(uFadeMode > 0.5 && uFadeMode < 1.5){
+           float r = length(vUv * 2.0 - 1.0);
+           if(r > 1.0) discard;
+           mask = pow(max(1.0 - r, 0.0), 1.85);
+           baseC = mix(uEdgeColor, uColor, mask) * vCol;
+         } else if(uFadeMode >= 1.5){
+           float d = abs(vUv.y - 0.5) * 2.0;
+           mask = pow(max(1.0 - d, 0.0), 1.35);
+           baseC = mix(uEdgeColor, uColor, mask) * vCol;
+         }
+         vec3 em = uEmissive * uEmInt;
+         if(uUnlit > 0.5){
+           vec3 c = max(baseC * (uEmInt > 0.05 ? 0.55 : 1.0) + em * mask, baseC * 0.25);
+           oCol = vec4(pow(clamp(c, 0.0, 1.6), vec3(1.0/2.2)), uOpacity * mask);
+           return;
+         }
+         vec3 N = normalize(vNrm);
+         vec3 V = normalize(uEye - vPos);
+         if(!gl_FrontFacing) N = -N;
+         vec3 L1 = normalize(vec3(-0.6, 0.85, 0.7));
+         vec3 L2 = normalize(vec3(0.7, 0.45, -0.5));
+         float d1 = max(dot(N, L1), 0.0);
+         float d2 = max(dot(N, L2), 0.0);
+         float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+         vec3 H = normalize(L1 + V);
+         float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.25;
+         vec3 col = baseC * (0.24 + d1 * 0.78 + d2 * 0.28) + vec3(0.75, 0.85, 1.0) * (rim * 0.22 + spec) + em;
+         oCol = vec4(pow(clamp(col, 0.0, 1.5), vec3(1.0/2.2)), uOpacity * mask);
+       }`
+    );
+    lineProg = compileProgram(
+      `#version 300 es
+       in vec3 aPos; in vec3 aCol;
+       uniform mat4 uMVP; uniform float uPtSize;
+       out vec3 vCol;
+       void main(){ vCol = aCol; gl_Position = uMVP * vec4(aPos,1.0); gl_PointSize = uPtSize; }`,
+      `#version 300 es
+       precision highp float;
+       in vec3 vCol; uniform float uRound;
+       out vec4 oCol;
+       void main(){
+         if(uRound > 0.5){
+           vec2 p = gl_PointCoord * 2.0 - 1.0;
+           float r = dot(p, p);
+           if(r > 1.0) discard;
+           float core = smoothstep(1.0, 0.2, r);
+           oCol = vec4(mix(vCol, vec3(1.0), core * 0.45), 1.0);
+         } else { oCol = vec4(vCol, 1.0); }
+       }`
+    );
+    ptProg = compileProgram(
+      `#version 300 es
+       in vec3 aPos; in vec3 aCol; in float aSize; in float aAlpha;
+       uniform mat4 uMVP; uniform float uScale;
+       out vec3 vCol; out float vAlpha;
+       void main(){
+         vec4 clip = uMVP * vec4(aPos,1.0);
+         gl_Position = clip;
+         float dist = max(clip.w, 0.25);
+         gl_PointSize = clamp((aSize * uScale) / dist, 3.0, 56.0);
+         vCol = aCol; vAlpha = aAlpha;
+       }`,
+      `#version 300 es
+       precision highp float;
+       in vec3 vCol; in float vAlpha;
+       out vec4 oCol;
+       void main(){
+         vec2 p = gl_PointCoord * 2.0 - 1.0;
+         float r2 = dot(p, p);
+         if(r2 > 1.0) discard;
+         float glow = exp(-r2 * 3.2);
+         oCol = vec4(vCol * (0.8 + glow * 0.8), glow * vAlpha);
+       }`
+    );
     const g = [];
     for (let i = -10; i <= 10; i++) {
       g.push(i, 0, -10, 0, 1, 0, i, 0, 10, 0, 1, 0);
@@ -242,6 +455,10 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
     gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(g), gl.STATIC_DRAW);
     gridCount = g.length / 6;
+    boneLineBuf = gl.createBuffer();
+    boneJointBuf = gl.createBuffer();
+    ikBuf = gl.createBuffer();
+    partBuf = gl.createBuffer();
     gl.enable(gl.DEPTH_TEST);
   }
 
@@ -266,12 +483,14 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
   }
 
   function loadViewportPayload(vp) {
-    if (!gl || !vp || !vp.meshes) return;
-    for (const m of meshes) { gl.deleteBuffer(m.vbo); gl.deleteBuffer(m.ibo); }
+    if (!gl || !vp) return;
+    for (const m of meshes) { gl.deleteBuffer(m.vbo); gl.deleteBuffer(m.ibo); gl.deleteVertexArray(m.vao); }
     meshes = [];
     const aPos = gl.getAttribLocation(prog, 'aPos');
     const aNrm = gl.getAttribLocation(prog, 'aNrm');
-    for (const item of vp.meshes) {
+    const aUv = gl.getAttribLocation(prog, 'aUv');
+    const aVCol = gl.getAttribLocation(prog, 'aVCol');
+    for (const item of (vp.meshes || [])) {
       const raw = Uint8Array.from(atob(item.v_b64), c => c.charCodeAt(0));
       const vdata = new Float32Array(raw.buffer);
       const iraw = Uint8Array.from(atob(item.i_b64), c => c.charCodeAt(0));
@@ -281,19 +500,66 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
       const vbo = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       gl.bufferData(gl.ARRAY_BUFFER, vdata, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 24, 0);
-      gl.enableVertexAttribArray(aNrm); gl.vertexAttribPointer(aNrm, 3, gl.FLOAT, false, 24, 12);
+      gl.enableVertexAttribArray(aPos);  gl.vertexAttribPointer(aPos,  3, gl.FLOAT, false, 44, 0);
+      gl.enableVertexAttribArray(aNrm);  gl.vertexAttribPointer(aNrm,  3, gl.FLOAT, false, 44, 12);
+      if (aUv >= 0)   { gl.enableVertexAttribArray(aUv);   gl.vertexAttribPointer(aUv,   2, gl.FLOAT, false, 44, 24); }
+      if (aVCol >= 0) { gl.enableVertexAttribArray(aVCol); gl.vertexAttribPointer(aVCol, 3, gl.FLOAT, false, 44, 32); }
       const ibo = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idata, gl.STATIC_DRAW);
-      meshes.push({ vao, vbo, ibo, count: idata.length, color: item.color || [0.75, 0.78, 0.84] });
+      meshes.push({
+        vao, vbo, ibo, count: idata.length,
+        color: item.color || [0.75, 0.78, 0.84],
+        edgeColor: item.edge_color || item.color || [0.75, 0.78, 0.84],
+        emissive: item.emissive || [0, 0, 0],
+        emInt: item.em_int || 0,
+        opacity: item.opacity !== undefined ? item.opacity : 1.0,
+        additive: !!item.additive,
+        unlit: !!item.unlit,
+        fadeMode: item.fade_mode || 0
+      });
     }
-    if (vp.bounds && meshes.length > 0 && lastVersion <= 0) {
+    gl.bindVertexArray(null);
+
+    // Skeleton buffers
+    const sk = vp.skeleton || { lines: [], joints: [], ik: [] };
+    const bl = [];
+    for (const seg of (sk.lines || [])) {
+      bl.push(seg[0], seg[1], seg[2], seg[6], seg[7], seg[8], seg[3], seg[4], seg[5], seg[6], seg[7], seg[8]);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, boneLineBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(bl), gl.DYNAMIC_DRAW);
+    boneLineCount = bl.length / 6;
+
+    const bj = [];
+    for (const j of (sk.joints || [])) { bj.push(j[0], j[1], j[2], j[3], j[4], j[5]); }
+    gl.bindBuffer(gl.ARRAY_BUFFER, boneJointBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(bj), gl.DYNAMIC_DRAW);
+    boneJointCount = bj.length / 6;
+
+    const ik = [];
+    for (const p of (sk.ik || [])) { ik.push(p[0], p[1], p[2], 1.0, 0.22, 0.35); }
+    gl.bindBuffer(gl.ARRAY_BUFFER, ikBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(ik), gl.DYNAMIC_DRAW);
+    ikCount = ik.length / 6;
+
+    // Particle buffer: [x,y,z, r,g,b, size, alpha]
+    const pt = [];
+    for (const p of (vp.particles || [])) {
+      pt.push(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, partBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pt), gl.DYNAMIC_DRAW);
+    partCount = pt.length / 8;
+
+    const hasAny3d = meshes.length > 0 || boneLineCount > 0 || partCount > 0;
+    if (vp.bounds && hasAny3d && !hasFramedOnce) {
+      hasFramedOnce = true;
       const b = vp.bounds;
       cam.tx = (b.min[0] + b.max[0]) * 0.5;
       cam.ty = (b.min[1] + b.max[1]) * 0.5;
       cam.tz = (b.min[2] + b.max[2]) * 0.5;
-      cam.dist = Math.max(3.5, Math.hypot(b.max[0]-b.min[0], b.max[1]-b.min[1], b.max[2]-b.min[2]) * 1.35);
+      cam.dist = Math.max(3.2, Math.hypot(b.max[0]-b.min[0], b.max[1]-b.min[1], b.max[2]-b.min[2]) * 1.45);
     }
     drawGL();
   }
@@ -307,38 +573,110 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
     gl.viewport(0, 0, w, h);
     gl.clearColor(0.035, 0.043, 0.063, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.useProgram(prog);
     const eye = [
       cam.tx + cam.dist * Math.cos(cam.pitch) * Math.sin(cam.yaw),
       cam.ty + cam.dist * Math.sin(cam.pitch),
       cam.tz + cam.dist * Math.cos(cam.pitch) * Math.cos(cam.yaw),
     ];
-    const mvp = mat4Mul(mat4Persp(0.66, w / h, 0.05, 500), mat4Look(eye, [cam.tx, cam.ty, cam.tz]));
-    const ident = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+    const mvp = mat4Mul(mat4Persp(0.66, w / h, 0.05, 600), mat4Look(eye, [cam.tx, cam.ty, cam.tz]));
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.useProgram(prog);
     gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uMVP'), false, mvp);
-    gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uModel'), false, ident);
     gl.uniform3fv(gl.getUniformLocation(prog, 'uEye'), eye);
 
     if (showGrid && gridBuf) {
       gl.bindVertexArray(null);
       gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
       const aPos = gl.getAttribLocation(prog, 'aPos'), aNrm = gl.getAttribLocation(prog, 'aNrm');
+      const aUv = gl.getAttribLocation(prog, 'aUv'), aVCol = gl.getAttribLocation(prog, 'aVCol');
       gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 24, 0);
       gl.enableVertexAttribArray(aNrm); gl.vertexAttribPointer(aNrm, 3, gl.FLOAT, false, 24, 12);
+      if (aUv >= 0) { gl.disableVertexAttribArray(aUv); gl.vertexAttrib2f(aUv, 0.5, 0.5); }
+      if (aVCol >= 0) { gl.disableVertexAttribArray(aVCol); gl.vertexAttrib3f(aVCol, 1.0, 1.0, 1.0); }
       gl.uniform1f(gl.getUniformLocation(prog, 'uUnlit'), 1.0);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uFadeMode'), 0.0);
       gl.uniform3f(gl.getUniformLocation(prog, 'uColor'), 0.16, 0.19, 0.27);
+      gl.uniform3f(gl.getUniformLocation(prog, 'uEdgeColor'), 0.16, 0.19, 0.27);
+      gl.uniform3f(gl.getUniformLocation(prog, 'uEmissive'), 0, 0, 0);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uEmInt'), 0);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uOpacity'), 1);
       gl.drawArrays(gl.LINES, 0, gridCount);
     }
 
-    gl.uniform1f(gl.getUniformLocation(prog, 'uUnlit'), 0.0);
-    for (const m of meshes) {
+    // Pass 1: Opaque meshes
+    const drawMesh = (m) => {
       gl.bindVertexArray(m.vao);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uUnlit'), m.unlit ? 1.0 : 0.0);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uFadeMode'), m.fadeMode || 0.0);
       gl.uniform3fv(gl.getUniformLocation(prog, 'uColor'), m.color);
+      gl.uniform3fv(gl.getUniformLocation(prog, 'uEdgeColor'), m.edgeColor || m.color);
+      gl.uniform3fv(gl.getUniformLocation(prog, 'uEmissive'), m.emissive);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uEmInt'), m.emInt);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uOpacity'), m.opacity);
       gl.drawElements(showWire ? gl.LINES : gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
+    };
+    for (const m of meshes) { if (!m.additive && m.opacity >= 0.98) drawMesh(m); }
+
+    // Pass 2: Transparent & Additive VFX meshes
+    gl.enable(gl.BLEND);
+    gl.depthMask(false);
+    for (const m of meshes) {
+      if (!m.additive && m.opacity >= 0.98) continue;
+      if (m.additive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      drawMesh(m);
     }
+
+    // Pass 3: Live 3D Particle Emitters
+    if (partCount > 0) {
+      gl.bindVertexArray(null);
+      gl.useProgram(ptProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(ptProg, 'uMVP'), false, mvp);
+      gl.uniform1f(gl.getUniformLocation(ptProg, 'uScale'), h * 0.65);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.bindBuffer(gl.ARRAY_BUFFER, partBuf);
+      const pPos = gl.getAttribLocation(ptProg, 'aPos');
+      const pCol = gl.getAttribLocation(ptProg, 'aCol');
+      const pSz = gl.getAttribLocation(ptProg, 'aSize');
+      const pAl = gl.getAttribLocation(ptProg, 'aAlpha');
+      gl.enableVertexAttribArray(pPos); gl.vertexAttribPointer(pPos, 3, gl.FLOAT, false, 32, 0);
+      gl.enableVertexAttribArray(pCol); gl.vertexAttribPointer(pCol, 3, gl.FLOAT, false, 32, 12);
+      gl.enableVertexAttribArray(pSz);  gl.vertexAttribPointer(pSz,  1, gl.FLOAT, false, 32, 24);
+      gl.enableVertexAttribArray(pAl);  gl.vertexAttribPointer(pAl,  1, gl.FLOAT, false, 32, 28);
+      gl.drawArrays(gl.POINTS, 0, partCount);
+    }
+
+    // Pass 4: X-Ray Rig Skeleton Overlay (bones + joints + IK)
+    if (showBones && (boneLineCount > 0 || boneJointCount > 0 || ikCount > 0)) {
+      gl.bindVertexArray(null);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+      gl.useProgram(lineProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, 'uMVP'), false, mvp);
+      const lPos = gl.getAttribLocation(lineProg, 'aPos');
+      const lCol = gl.getAttribLocation(lineProg, 'aCol');
+      const drawColored = (buf, cnt, prim, ptSz, round) => {
+        if (cnt <= 0) return;
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.enableVertexAttribArray(lPos); gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 24, 0);
+        gl.enableVertexAttribArray(lCol); gl.vertexAttribPointer(lCol, 3, gl.FLOAT, false, 24, 12);
+        gl.uniform1f(gl.getUniformLocation(lineProg, 'uPtSize'), ptSz);
+        gl.uniform1f(gl.getUniformLocation(lineProg, 'uRound'), round);
+        gl.drawArrays(prim, 0, cnt);
+      };
+      drawColored(boneLineBuf, boneLineCount, gl.LINES, 1.0, 0.0);
+      drawColored(boneJointBuf, boneJointCount, gl.POINTS, 7.5 * dpr, 1.0);
+      drawColored(ikBuf, ikCount, gl.POINTS, 11.0 * dpr, 1.0);
+    }
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
   }
 
-  // Orbit / Pan / Zoom mouse handlers
+  // Orbit / Pan / Zoom
   let drag = null;
   canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, pan: e.shiftKey || e.button === 2 }; });
   canvas.addEventListener('pointerup', () => { drag = null; });
@@ -358,33 +696,193 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
     }
     drawGL();
   });
-  canvas.addEventListener('wheel', (e) => { e.preventDefault(); cam.dist = Math.max(0.8, Math.min(200, cam.dist * (1 + e.deltaY * 0.0012))); drawGL(); }, { passive: false });
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); cam.dist = Math.max(0.6, Math.min(240, cam.dist * (1 + e.deltaY * 0.0012))); drawGL(); }, { passive: false });
   window.addEventListener('resize', drawGL);
 
-  // === State Ingestion & Sidebar UI ===
+  // === Mode Switching ===
+  function setMode(nextMode, skipSync) {
+    mode = nextMode;
+    document.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('active', x.dataset.mode === mode));
+    document.getElementById('paneMonitor').classList.toggle('active', mode === 'monitor');
+    canvas.style.display = mode === 'gl' ? 'block' : 'none';
+    document.getElementById('glHudTop').style.display = mode === 'gl' ? 'flex' : 'none';
+    document.getElementById('timelineBar').style.display = (mode === 'gl' || mode === 'render') ? 'flex' : 'none';
+    document.getElementById('paneRender').classList.toggle('active', mode === 'render');
+    document.getElementById('paneUi').classList.toggle('active', mode === 'ui');
+    document.getElementById('paneSfx').classList.toggle('active', mode === 'sfx');
+    document.getElementById('paneMedia').classList.toggle('active', mode === 'media');
+    if (mode === 'monitor') renderMonitor();
+    else if (!skipSync) syncVisuals();
+  }
+
+  function renderMonitor() {
+    const grid = document.getElementById('monGrid');
+    const projs = state.live_projects || [];
+    const liveCnt = projs.filter(p => p.status === 'LIVE').length;
+    const recentCnt = projs.filter(p => p.status !== 'IDLE').length;
+    document.getElementById('bmon').textContent = `${liveCnt || recentCnt || projs.length}`;
+    let shown = monFilter === 'active'
+      ? projs.filter(p => p.status === 'LIVE' || p.status === 'RECENT')
+      : projs;
+    if (shown.length === 0) shown = projs.slice(0, 4);
+    document.getElementById('monSummary').textContent = liveCnt > 0
+      ? `${liveCnt} AI${liveCnt > 1 ? 's' : ''} working LIVE right now · ${shown.length} shown`
+      : `${shown.length} workspace project${shown.length === 1 ? '' : 's'} (auto-refreshing every 1.2s)`;
+
+    if (!shown.length) {
+      grid.innerHTML = '<div class="empty-box" style="grid-column:1/-1;margin:auto"><strong>Waiting for AI projects...</strong><span>Start 1, 2, or more AIs in MeshForge — each active project appears here side by side in real time.</span></div>';
+      return;
+    }
+
+    grid.innerHTML = shown.map(p => {
+      const cached = cardPreviewCache.get(p.preview_sig);
+      const imgHtml = cached && cached.data_url
+        ? `<img src="${cached.data_url}" alt="${p.id}"/><span class="pcard-meta">${cached.meta || p.preview_kind}</span>`
+        : `<div class="muted" style="padding:18px;text-align:center">Rendering live preview...<br/><code>${(p.preview_source||'').split('/').pop()}</code></div>`;
+      const recHtml = (p.recent || []).slice(0, 3).map(r =>
+        `<div class="pcard-file" data-open-file="${r.path}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="tag tag-${r.domain}">${r.domain}</span> ${r.name}</span><span>${fmtAge(r.age_s||0)}</span></div>`
+      ).join('');
+      return `<div class="pcard ${p.status === 'LIVE' ? 'is-live' : ''}">
+        <div class="pcard-head">
+          <span class="dot" style="background:${p.status==='LIVE'?'var(--ok)':p.status==='RECENT'?'var(--warn)':'var(--fg2)'};box-shadow:${p.status==='LIVE'?'0 0 8px var(--ok)':'none'}"></span>
+          <span class="pcard-title">${p.id}</span>
+          <span class="pcard-status st-${p.status}">${p.status} · ${fmtAge(p.age_s||0)}</span>
+          <span class="spacer"></span>
+          <span class="muted">${p.file_count} files</span>
+        </div>
+        <div class="pcard-media" data-inspect-proj="${p.id}" data-src="${p.preview_source}">${imgHtml}</div>
+        <div class="pcard-body">
+          <div class="pcard-files">${recHtml}</div>
+          <div class="pcard-actions">
+            ${p.latest_mforge ? `<button class="primary" data-act-3d="${p.latest_mforge}">3D Orbit</button>` : ''}
+            ${p.latest_mforge ? `<button data-act-render="${p.latest_mforge}">CPU PBR</button>` : ''}
+            ${p.latest_uidsl ? `<button data-act-ui="${p.latest_uidsl}">UI 2D</button>` : ''}
+            ${p.latest_sfx ? `<button data-act-sfx="${p.latest_sfx}">SFX</button>` : ''}
+            ${p.latest_image ? `<button data-act-img="${p.latest_image}">Full PNG</button>` : ''}
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+
+    grid.querySelectorAll('[data-open-file]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.openFile));
+    grid.querySelectorAll('[data-act-3d]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.act3d));
+    grid.querySelectorAll('[data-act-render]').forEach(el => el.onclick = async () => {
+      await callStudio('exec', { file: el.dataset.actRender });
+      setMode('render', true); await runRenderPreview();
+    });
+    grid.querySelectorAll('[data-act-ui]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.actUi));
+    grid.querySelectorAll('[data-act-sfx]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.actSfx));
+    grid.querySelectorAll('[data-act-img]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.actImg));
+    grid.querySelectorAll('[data-inspect-proj]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.src));
+
+    // Fetch missing/updated previews asynchronously without blocking UI
+    for (const p of shown) {
+      if (!p.preview_source || !p.preview_sig) continue;
+      if (cardPreviewCache.has(p.preview_sig) || cardPreviewInFlight.has(p.preview_sig)) continue;
+      cardPreviewInFlight.add(p.preview_sig);
+      callStudio('project_preview', { source: p.preview_source, sig: p.preview_sig })
+        .then(r => {
+          if (r && r.data_url) {
+            cardPreviewCache.set(p.preview_sig, { data_url: r.data_url, meta: r.meta || '' });
+            if (mode === 'monitor') renderMonitor();
+          }
+        })
+        .catch(() => {})
+        .finally(() => cardPreviewInFlight.delete(p.preview_sig));
+    }
+  }
+
+  // === State Ingestion ===
   function ingestState(s) {
-    const versionChanged = s.version !== lastVersion;
+    const vChanged = s.version !== lastVersion;
+    const uiChanged = (s.ui_version || 0) !== lastUiVer;
+    const sfxChanged = (s.sfx_version || 0) !== lastSfxVer;
+    const mediaChanged = (s.media_version || 0) !== lastMediaVer;
+    const domChanged = (s.domain_seq || 0) !== lastDomainSeq && lastDomainSeq >= 0;
     state = s;
-    document.getElementById('statPill').textContent = `v${s.version} · ${s.stats.objects} objs · ${s.stats.tris.toLocaleString()} tris`;
+
+    const st = s.stats || {};
+    const vfxCnt = (st.emitters || 0) + (st.vfx_stacks || 0);
+    document.getElementById('statPill').textContent = `v${s.version} · ${st.objects||0} objs · ${st.rigs||0} rigs · ${vfxCnt} vfx`;
+    const fp = document.getElementById('focusPill');
+    const lf = s.live_focus || {};
+    if (lf.target) {
+      const shortT = lf.target.split('/').slice(-2).join('/');
+      const ageTxt = lf.age_s < 60 ? `${lf.age_s}s` : (lf.age_s < 3600 ? `${Math.floor(lf.age_s/60)}m` : `${Math.floor(lf.age_s/3600)}h`);
+      fp.style.display = 'inline-block';
+      fp.textContent = `LIVE: ${shortT} (${ageTxt})`;
+      fp.classList.toggle('live', lf.age_s <= 180);
+      fp.onclick = () => openWorkspaceFile(lf.target);
+    } else {
+      fp.style.display = 'none';
+    }
+    document.getElementById('b3d').textContent = `${(st.objects||0) + (st.rigs||0) + vfxCnt}`;
+    document.getElementById('bui').textContent = `${(s.ui_summary && s.ui_summary.layers) || 0}`;
+    document.getElementById('bsfx').textContent = (s.sfx_summary && s.sfx_summary.has_audio) ? '1' : '0';
+    document.getElementById('bmedia').textContent = `${(s.media || []).length}`;
+
+    // Workspace files dropdown (.mforge, .uidsl, .sfx)
     const fsel = document.getElementById('fileSelect');
-    if (s.files && fsel.options.length <= 1) {
+    if (s.files && s.files.length > 0 && fsel.options.length !== s.files.length + 1) {
+      const prev = fsel.value;
+      fsel.innerHTML = '<option value="">Load file...</option>';
       for (const f of s.files) {
         const opt = document.createElement('option');
         opt.value = f; opt.textContent = f;
         fsel.appendChild(opt);
       }
+      if (prev) fsel.value = prev;
     }
+
+    // Clips dropdown
+    const csel = document.getElementById('clipSelect');
+    const clips = s.clips || [];
+    if (clips.length > 0) {
+      csel.style.display = 'inline-block';
+      if (csel.options.length !== clips.length) {
+        csel.innerHTML = clips.map(c => `<option value="${c.id}">${c.id} (${c.duration}s)</option>`).join('');
+      }
+      if (s.timeline && s.timeline.clip) csel.value = s.timeline.clip;
+    } else {
+      csel.style.display = 'none';
+    }
+
     if (s.timeline) {
       const sl = document.getElementById('timeSlider');
       sl.max = Math.max(0.1, s.timeline.duration || 1).toFixed(2);
       sl.value = (s.timeline.time || 0).toFixed(2);
       document.getElementById('timeLabel').textContent = `${(s.timeline.time||0).toFixed(2)}s / ${(s.timeline.duration||1).toFixed(2)}s`;
     }
-    renderSide();
-    if (versionChanged) {
-      lastVersion = s.version;
-      syncVisuals();
+
+    const focusKey = `${lf.target || ''}|${lf.domain || ''}`;
+    const focusChanged = focusKey !== lastFocusKey && !!lf.target;
+    if (focusChanged) {
+      lastFocusKey = focusKey;
+      hasFramedOnce = false;
     }
+
+    // In Live Monitor mode, stay on the split-grid so ALL parallel AIs update side by side without hijacking!
+    if (mode === 'monitor') {
+      renderMonitor();
+    } else if (autoFollow && s.active_domain && (domChanged || focusChanged || (lastDomainSeq < 0 && s.domain_seq > 0))) {
+      if (s.active_domain === 'ui' && (uiChanged || focusChanged)) setMode('ui', true);
+      else if (s.active_domain === 'sfx' && (sfxChanged || focusChanged)) setMode('sfx', true);
+      else if (s.active_domain === 'media' && (mediaChanged || focusChanged)) { selectedMediaIdx = 0; setMode('media', true); }
+      else if ((s.active_domain === '3d' || s.active_domain === 'rig' || s.active_domain === 'vfx') && (vChanged || focusChanged)) {
+        if (mode !== 'render') setMode('gl', true);
+      }
+    } else {
+      const lp = s.live_projects || [];
+      document.getElementById('bmon').textContent = `${lp.filter(p => p.status === 'LIVE').length || lp.length}`;
+    }
+
+    renderSide();
+
+    if (vChanged || (focusChanged && (mode === 'gl' || mode === 'render'))) { lastVersion = s.version; if (mode === 'gl' || mode === 'render') syncVisuals(); }
+    if (uiChanged || (focusChanged && mode === 'ui')) { lastUiVer = s.ui_version || 0; if (mode === 'ui') loadUiPreview(); }
+    if (sfxChanged || (focusChanged && mode === 'sfx')) { lastSfxVer = s.sfx_version || 0; if (mode === 'sfx') loadSfxPreview(); }
+    if (mediaChanged || (focusChanged && mode === 'media')) { lastMediaVer = s.media_version || 0; selectedMediaIdx = 0; if (mode === 'media') loadMediaItem(); }
+    lastDomainSeq = s.domain_seq || 0;
   }
 
   async function syncVisuals() {
@@ -392,46 +890,162 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
       if (mode === 'gl') {
         const vp = await callStudio('viewport_mesh');
         loadViewportPayload(vp);
-      } else {
+      } else if (mode === 'render') {
         await runRenderPreview();
+      } else if (mode === 'ui') {
+        await loadUiPreview();
+      } else if (mode === 'sfx') {
+        await loadSfxPreview();
+      } else if (mode === 'media') {
+        await loadMediaItem();
       }
-    } catch (e) { /* keep current frame */ }
+    } catch (_) {}
   }
 
   async function runRenderPreview() {
     const aov = document.getElementById('aovSelect').value;
     const res = await callStudio('render_preview', { aov, res: 768 });
     if (res && res.data_url) {
-      document.getElementById('renderImg').src = res.data_url;
+      const img = document.getElementById('renderImg');
+      img.src = res.data_url; img.style.display = 'block';
+      document.getElementById('renderEmpty').style.display = 'none';
     }
+  }
+
+  async function loadUiPreview() {
+    const r = await callStudio('ui_preview', { mode: uiMode });
+    const img = document.getElementById('uiImg'), emp = document.getElementById('uiEmpty'), pill = document.getElementById('uiMetaPill');
+    if (r && r.has_content && r.data_url) {
+      img.src = r.data_url; img.style.display = 'block'; emp.style.display = 'none';
+      pill.textContent = `${r.width}x${r.height} · ${r.layers} layers · ${r.audit_issues} audit issues`;
+      pill.style.borderColor = r.audit_issues === 0 ? 'var(--ok)' : 'var(--warn)';
+    } else {
+      img.style.display = 'none'; emp.style.display = 'flex';
+      pill.textContent = 'No active UI'; pill.style.borderColor = 'var(--bd)';
+    }
+  }
+
+  async function loadSfxPreview() {
+    const r = await callStudio('sfx_preview');
+    const img = document.getElementById('sfxSpecImg'), aud = document.getElementById('sfxAudio'), emp = document.getElementById('sfxEmpty'), pill = document.getElementById('sfxMetaPill');
+    if (r && r.has_audio && r.wav_data_url) {
+      if (r.spectrogram_data_url) { img.src = r.spectrogram_data_url; img.style.display = 'block'; }
+      aud.src = r.wav_data_url; aud.style.display = 'block'; emp.style.display = 'none';
+      pill.textContent = `${r.name || 'sfx'} · ${r.duration_s}s · peak ${r.peak_dbfs}dB · RMS ${r.rms_dbfs}dB · ${r.ok ? 'PASS' : 'CHECK'}`;
+      pill.style.borderColor = r.ok ? 'var(--ok)' : 'var(--warn)';
+    } else {
+      img.style.display = 'none'; aud.style.display = 'none'; emp.style.display = 'flex';
+      pill.textContent = 'No active SFX'; pill.style.borderColor = 'var(--bd)';
+    }
+  }
+
+  async function loadMediaItem() {
+    const list = state.media || [];
+    const img = document.getElementById('mediaImg'), emp = document.getElementById('mediaEmpty'), pill = document.getElementById('mediaTitlePill');
+    if (!list.length) { img.style.display = 'none'; emp.style.display = 'flex'; pill.textContent = 'No AI renders yet'; return; }
+    selectedMediaIdx = Math.max(0, Math.min(list.length - 1, selectedMediaIdx));
+    const meta = list[selectedMediaIdx];
+    const r = await callStudio('media_item', { id: meta.id });
+    if (r && r.data_url) {
+      img.src = r.data_url; img.style.display = 'block'; emp.style.display = 'none';
+      pill.textContent = `[${selectedMediaIdx + 1}/${list.length}] ${r.title} (${Math.round((r.bytes||0)/1024)} KB)`;
+    }
+  }
+
+  function fmtAge(sec) {
+    if (sec < 60) return `${sec}s`;
+    if (sec < 3600) return `${Math.floor(sec / 60)}m`;
+    return `${Math.floor(sec / 3600)}h`;
+  }
+
+  async function openWorkspaceFile(f) {
+    if (!f) return;
+    hasFramedOnce = false;
+    const s = await callStudio('exec', { file: f });
+    const low = f.toLowerCase();
+    if (low.endsWith('.uidsl')) setMode('ui', true);
+    else if (low.endsWith('.sfx') || low.endsWith('.wav')) setMode('sfx', true);
+    else if (low.endsWith('.png') || low.endsWith('.gif')) { selectedMediaIdx = 0; setMode('media', true); }
+    else setMode('gl', true);
+    ingestState(s);
+    toast('Loaded ' + f.split('/').pop());
   }
 
   function renderSide() {
     const body = document.getElementById('sideBody');
     if (sideTab === 'activity') {
       const acts = (state.activity || []).slice().reverse();
-      body.innerHTML = `<div class="card"><h4>Live AI Activity <span>${acts.length}</span></h4>
-        <div class="list">${acts.length ? acts.map(a =>
-          `<div class="row"><span class="${a.ok ? 'log-ok' : 'log-err'}">${a.ok ? '●' : '✕'} ${a.tool}</span><span class="muted">${a.summary || ''} (${a.ms}ms)</span></div>`
-        ).join('') : '<div class="muted">Waiting for AI tool calls (scene_exec, scene_render, etc.)...</div>'}</div></div>` +
+      const rec = (state.recent_files || []).slice(0, 16);
+      const lf = state.live_focus || {};
+      body.innerHTML =
+        (lf.target ? `<div class="card" style="border-color:${lf.age_s <= 180 ? 'var(--ok)' : 'var(--bd)'}"><h4>Live Focus <span>${(lf.source||'watch').toUpperCase()} · ${fmtAge(lf.age_s||0)}</span></h4>
+          <div class="row clickable" data-open-file="${lf.target}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="tag tag-${lf.domain||'3d'}">${lf.domain||'3d'}</span> ${lf.target}</span><span class="muted">Open</span></div></div>` : '') +
+        (rec.length ? `<div class="card"><h4>Workspace Live Watcher <span>${rec.length}</span></h4>
+          <div class="list">${rec.map(f => `<div class="row clickable" data-open-file="${f.path}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${f.path}"><span class="tag tag-${f.domain||'3d'}">${f.domain||'3d'}</span> ${f.path.split('/').slice(-2).join('/')}</span><span class="muted">${fmtAge(f.age_s||0)}</span></div>`).join('')}</div></div>` : '') +
+        `<div class="card"><h4>Live AI Activity <span>${acts.length}</span></h4>
+        <div class="list">${acts.length ? acts.map(a => {
+          const dom = a.domain || '3d';
+          const lbl = a.summary || a.tool;
+          return `<div class="row"><span class="${a.ok ? 'log-ok' : 'log-err'}" style="display:flex;align-items:center;gap:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${a.tool}: ${lbl}"><span class="tag tag-${dom}">${dom}</span>${lbl}</span><span class="muted">${a.ms ? a.ms+'ms' : a.tool}</span></div>`;
+        }).join('') : '<div class="muted">Watching CLI, MCP &amp; workspace files automatically...</div>'}</div></div>` +
+        ((state.media && state.media.length) ? `<div class="card"><h4>Live Renders &amp; Flipbooks <span>${state.media.length}</span></h4>
+          <div class="list">${state.media.map((m, i) => `<div class="row clickable" data-m-idx="${i}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="tag tag-${m.domain||'media'}">${m.domain||'img'}</span> ${m.title}</span><span class="muted">${Math.round((m.bytes||0)/1024)}KB</span></div>`).join('')}</div></div>` : '') +
         (qaReport ? `<div class="card"><h4>Numeric QA <span>${qaReport.ok ? 'PASS' : qaReport.issue_count + ' issues'}</span></h4>
           <div class="list">${(qaReport.summary_issues||[]).map(i => `<div class="row">${i}</div>`).join('') || '<div class="row log-ok">0 lint / framing / contact issues</div>'}</div></div>` : '');
+      body.querySelectorAll('[data-open-file]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.openFile));
+      body.querySelectorAll('[data-m-idx]').forEach(el => el.onclick = () => {
+        selectedMediaIdx = parseInt(el.dataset.mIdx, 10) || 0;
+        setMode('media');
+      });
     } else if (sideTab === 'scene') {
-      body.innerHTML = `<div class="card"><h4>Objects <span>${state.objects.length}</span></h4>
-        <div class="list">${state.objects.slice(0, 120).map(o => `<div class="row"><span>${o.id}</span><span class="muted">${o.kind} · ${o.mat}</span></div>`).join('')}</div></div>
+      const rigs = state.rigs || [], clips = state.clips || [], emitters = state.emitters || [], stacks = state.vfx_stacks || [];
+      body.innerHTML =
+        (rigs.length ? `<div class="card"><h4>Rigs &amp; Skeletons <span>${rigs.length}</span></h4>
+          <div class="list">${rigs.map(r => `<div class="row"><span><span class="tag tag-rig">rig</span> ${r.id}</span><span class="muted">${r.bones} bones · ${r.ik_chains} IK</span></div>`).join('')}</div></div>` : '') +
+        (clips.length ? `<div class="card"><h4>Animation Clips <span>${clips.length}</span></h4>
+          <div class="list">${clips.map(c => `<div class="row clickable" data-clip="${c.id}"><span>${c.id}</span><span class="muted">${c.duration}s</span></div>`).join('')}</div></div>` : '') +
+        ((emitters.length || stacks.length) ? `<div class="card"><h4>VFX Emitters &amp; Stacks <span>${emitters.length + stacks.length}</span></h4>
+          <div class="list">${emitters.map(e => `<div class="row"><span><span class="tag tag-vfx">emit</span> ${e.id}</span><span class="muted">${e.shape} · ${e.count}p</span></div>`).join('')}${stacks.map(v => `<div class="row"><span><span class="tag tag-vfx">stack</span> ${v.id}</span><span class="muted">${v.layers}L · ${v.duration}s</span></div>`).join('')}</div></div>` : '') +
+        `<div class="card"><h4>Objects <span>${state.objects.length}</span></h4>
+          <div class="list">${state.objects.slice(0, 120).map(o => `<div class="row"><span>${o.id}</span><span class="muted">${o.kind} · ${o.mat}</span></div>`).join('') || '<div class="muted">Empty 3D scene</div>'}</div></div>
         <div class="card"><h4>Materials <span>${state.materials.length}</span></h4>
-        <div class="list">${state.materials.map(m => `<div class="row"><span style="display:flex;align-items:center;gap:6px"><span class="swatch" style="background:${m.color}"></span>${m.id}</span><span class="muted">r=${m.rough} m=${m.metal}</span></div>`).join('')}</div></div>`;
+          <div class="list">${state.materials.map(m => `<div class="row"><span style="display:flex;align-items:center;gap:6px"><span class="swatch" style="background:${m.color}"></span>${m.id}</span><span class="muted">${m.blend !== 'opaque' ? m.blend+' ' : ''}${m.em_int > 0 ? 'em='+m.em_int : 'r='+m.rough}</span></div>`).join('')}</div></div>`;
+      body.querySelectorAll('[data-clip]').forEach(el => el.onclick = async () => {
+        const s = await callStudio('set_clip', { clip: el.dataset.clip });
+        ingestState(s); toast('Clip: ' + el.dataset.clip);
+      });
     } else if (sideTab === 'dsl') {
-      body.innerHTML = `<div class="card"><h4>Quick DSL Console</h4>
-        <textarea id="dslBox" placeholder="e.g. normals all outside&#10;preset katana&#10;cam auto"></textarea>
-        <div class="grid2" style="margin-top:6px"><button id="btnRunDsl" class="primary">Run DSL</button><button id="btnClear">Clear Scene</button></div></div>`;
+      const placeholders = {
+        '3d': 'rig hero humanoid\nemitter aura magic @0,1,0\nbox base 1.2,0.4,1.2\ncam auto',
+        'ui': 'canvas 960 540\npanel hud rect=24,24,320,120 fill=#111827 stroke=#f97316\ntext title "HP 100 / 100" rect=42,50,260,36 color=#f8fafc size=24',
+        'sfx': 'preset slash'
+      };
+      body.innerHTML = `<div class="card"><h4>Live Console</h4>
+        <div class="grid3" style="margin-bottom:6px">
+          <button data-dk="3d" class="${dslKind==='3d'?'active':''}">3D/Rig/VFX</button>
+          <button data-dk="ui" class="${dslKind==='ui'?'active':''}">UI (.uidsl)</button>
+          <button data-dk="sfx" class="${dslKind==='sfx'?'active':''}">SFX (.sfx)</button>
+        </div>
+        <textarea id="dslBox" placeholder="${placeholders[dslKind]}"></textarea>
+        <div class="grid2" style="margin-top:6px"><button id="btnRunDsl" class="primary">Run Live</button><button id="btnClear">Clear 3D</button></div></div>`;
+      body.querySelectorAll('[data-dk]').forEach(b => b.onclick = () => { dslKind = b.dataset.dk; renderSide(); });
       document.getElementById('btnRunDsl').onclick = async () => {
         const code = document.getElementById('dslBox').value.trim();
         if (!code) return;
-        const s = await callStudio('exec', { dsl: code });
-        ingestState(s); toast('DSL executed');
+        if (dslKind === 'ui') {
+          await callStudio('ui_exec', { dsl: code, reset: true });
+          setMode('ui'); toast('UI updated');
+        } else if (dslKind === 'sfx') {
+          await callStudio('sfx_exec', { dsl: code });
+          setMode('sfx'); toast('SFX synthesized');
+        } else {
+          hasFramedOnce = false;
+          const s = await callStudio('exec', { dsl: code });
+          setMode('gl', true); ingestState(s); toast('3D DSL executed');
+        }
       };
       document.getElementById('btnClear').onclick = async () => {
+        hasFramedOnce = false;
         const s = await callStudio('exec', { dsl: 'clear' });
         ingestState(s); toast('Scene cleared');
       };
@@ -454,30 +1068,44 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
   }
 
   // === Controls ===
-  document.querySelectorAll('[data-mode]').forEach(b => b.onclick = async () => {
-    mode = b.dataset.mode;
-    document.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('active', x.dataset.mode === mode));
-    canvas.style.display = mode === 'gl' ? 'block' : 'none';
-    document.getElementById('renderWrap').style.display = mode === 'render' ? 'flex' : 'none';
-    await syncVisuals();
-  });
+  document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+  document.getElementById('btnMonActive').onclick = () => { monFilter = 'active'; document.getElementById('btnMonActive').classList.add('active'); document.getElementById('btnMonAll').classList.remove('active'); renderMonitor(); };
+  document.getElementById('btnMonAll').onclick = () => { monFilter = 'all'; document.getElementById('btnMonAll').classList.add('active'); document.getElementById('btnMonActive').classList.remove('active'); renderMonitor(); };
   document.querySelectorAll('#sideTabs button').forEach(b => b.onclick = () => {
     sideTab = b.dataset.tab;
     document.querySelectorAll('#sideTabs button').forEach(x => x.classList.toggle('active', x.dataset.tab === sideTab));
     renderSide();
   });
+  document.getElementById('btnAutoFollow').onclick = (e) => { autoFollow = !autoFollow; e.target.classList.toggle('active', autoFollow); };
+  document.getElementById('btnBones').onclick = (e) => { showBones = !showBones; e.target.classList.toggle('active', showBones); drawGL(); };
   document.getElementById('btnWire').onclick = (e) => { showWire = !showWire; e.target.classList.toggle('active', showWire); drawGL(); };
   document.getElementById('btnGrid').onclick = (e) => { showGrid = !showGrid; e.target.classList.toggle('active', showGrid); drawGL(); };
-  document.getElementById('btnResetCam').onclick = () => { lastVersion = -1; syncVisuals(); };
+  document.getElementById('btnResetCam').onclick = () => { hasFramedOnce = false; syncVisuals(); };
   document.getElementById('btnRefresh').onclick = () => refreshState(true);
-  document.getElementById('btnRenderNow').onclick = async () => {
-    mode = 'render';
-    document.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('active', x.dataset.mode === 'render'));
-    canvas.style.display = 'none';
-    document.getElementById('renderWrap').style.display = 'flex';
-    await runRenderPreview();
-    toast('Render updated');
+  document.getElementById('btnRenderNow').onclick = async () => { setMode('render', true); await runRenderPreview(); toast('Render updated'); };
+  document.getElementById('btnVfxSheet').onclick = async () => {
+    setMode('render', true);
+    const r = await callStudio('vfx_sheet', { cols: 4, rows: 2, cell: 240 });
+    if (r && r.data_url) {
+      const img = document.getElementById('renderImg');
+      img.src = r.data_url; img.style.display = 'block';
+      document.getElementById('renderEmpty').style.display = 'none';
+      toast('VFX 4x2 sheet rendered');
+    }
   };
+  document.getElementById('btnUiSingle').onclick = () => { uiMode = 'single'; document.getElementById('btnUiSingle').classList.add('active'); document.getElementById('btnUiDual').classList.remove('active'); loadUiPreview(); };
+  document.getElementById('btnUiDual').onclick = () => { uiMode = 'dual'; document.getElementById('btnUiDual').classList.add('active'); document.getElementById('btnUiSingle').classList.remove('active'); loadUiPreview(); };
+  document.getElementById('btnUiReload').onclick = () => loadUiPreview();
+  document.getElementById('btnUiDemo').onclick = async () => {
+    await callStudio('ui_exec', { reset: true, dsl: 'canvas 1280 720\npanel bar rect=32,600,420,84 fill=#111827 stroke=#f97316 radius=14\npanel hp rect=48,620,290,22 fill=#ef4444 radius=8\ntext lbl "HP 920 / 1000" rect=48,648,260,24 color=#f8fafc size=18' });
+    await loadUiPreview(); toast('Sample HUD loaded');
+  };
+  document.querySelectorAll('[data-sfx-preset]').forEach(b => b.onclick = async () => {
+    await callStudio('sfx_exec', { dsl: b.dataset.sfxPreset });
+    await loadSfxPreview(); toast('Synthesized ' + b.dataset.sfxPreset);
+  });
+  document.getElementById('btnMediaPrev').onclick = () => { selectedMediaIdx = Math.max(0, selectedMediaIdx - 1); loadMediaItem(); };
+  document.getElementById('btnMediaNext').onclick = () => { selectedMediaIdx = Math.min((state.media||[]).length - 1, selectedMediaIdx + 1); loadMediaItem(); };
   document.getElementById('btnNormals').onclick = async () => {
     const s = await callStudio('exec', { dsl: 'normals all outside' });
     ingestState(s); toast('Shift+N: Recalculate Outside applied');
@@ -493,16 +1121,22 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
   };
   document.getElementById('fileSelect').onchange = async (e) => {
     const f = e.target.value; if (!f) return;
-    const s = await callStudio('exec', { file: f });
-    lastVersion = -1;
-    ingestState(s); toast('Loaded ' + f);
+    await openWorkspaceFile(f);
+  };
+  document.getElementById('clipSelect').onchange = async (e) => {
+    const s = await callStudio('set_clip', { clip: e.target.value });
+    ingestState(s);
   };
   document.getElementById('timeSlider').oninput = async (e) => {
     const t = parseFloat(e.target.value) || 0;
-    const s = await callStudio('exec', { dsl: `timeline t=${t.toFixed(3)}` });
+    const s = await callStudio('exec', { dsl: `time ${t.toFixed(3)}` });
     ingestState(s);
   };
   document.getElementById('btnPlay').onclick = (e) => {
+    const st = state.stats || {};
+    if (!playing && (st.objects||0) === 0 && (st.rigs||0) === 0 && (st.emitters||0) === 0) {
+      toast('Load a 3D / Rig / VFX scene first'); return;
+    }
     playing = !playing; e.target.textContent = playing ? 'Pause' : 'Play';
     if (playing) {
       const tick = async () => {
@@ -511,29 +1145,34 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
         const mx = parseFloat(sl.max) || 1;
         const nt = ((parseFloat(sl.value) || 0) + 0.05) % mx;
         sl.value = nt.toFixed(2);
-        try { const s = await callStudio('exec', { dsl: `timeline t=${nt.toFixed(3)}` }); ingestState(s); } catch (_) {}
+        try { const s = await callStudio('exec', { dsl: `time ${nt.toFixed(3)}` }); ingestState(s); } catch (_) {}
         playRaf = setTimeout(tick, 120);
       };
       tick();
     } else clearTimeout(playRaf);
   };
   document.getElementById('btnSendChat').onclick = () => {
-    sendReq('ui/message', { role: 'user', content: [{ type: 'text', text: `Inspect active MeshForge scene (v${state.version}, ${state.stats.objects} objects) and suggest craft/lighting improvements.` }] }).catch(() => {});
+    sendReq('ui/message', { role: 'user', content: [{ type: 'text', text: `Inspect active MeshForge Studio (${mode} mode, v${state.version}, ${state.stats.objects} objs, ${state.stats.rigs} rigs) and suggest improvements.` }] }).catch(() => {});
   };
 
   async function refreshState(force) {
+    if (polling && !force) return;
+    polling = true;
     try {
-      if (force) lastVersion = -1;
-      const s = await callStudio('state');
+      if (force) { lastVersion = -1; lastUiVer = -1; lastSfxVer = -1; lastMediaVer = -1; }
+      const s = await callStudio('state', { force_files: !!force });
       ingestState(s);
-    } catch (_) {}
+    } catch (_) {} finally {
+      polling = false;
+    }
   }
 
   async function boot() {
     initGL();
+    setMode('monitor', true);
     try {
       const initRes = await sendReq('ui/initialize', {
-        appInfo: { name: 'MeshForge Studio', version: '0.6.0' },
+        appInfo: { name: 'MeshForge Studio', version: '0.7.0' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       });
@@ -544,9 +1183,9 @@ textarea{width:100%;min-height:84px;background:#0b0d13;color:#e5e7eb;border:1px 
       }
       sendNotif('ui/notifications/initialized', {});
       await refreshState(true);
-      setInterval(() => refreshState(false), 1500);
+      setInterval(() => refreshState(false), 1200);
     } catch (_) {
-      document.getElementById('sideBody').innerHTML = '<div class="card"><h4>Standalone Preview</h4><div class="muted">Open inside Antigravity 2.0 to connect live to MeshForge MCP.</div></div>';
+      document.getElementById('sideBody').innerHTML = '<div class="card"><h4>Standalone Preview</h4><div class="muted">Open inside Antigravity to connect live to MeshForge MCP.</div></div>';
     }
   }
   boot();

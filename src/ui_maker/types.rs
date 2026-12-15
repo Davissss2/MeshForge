@@ -525,6 +525,14 @@ pub struct UiLayer {
     pub stroke_none: bool, // true when `stroke=0` explicitly disables border rendering
     #[serde(default)]
     pub role: String, // "" | "backdrop" | "fx" | "glow" | "chrome" (semantic hint for audit & auto-parenting)
+    #[serde(default)]
+    pub blend_mode: String, // "" | "screen" | "add" | "lighten" (for seamless glowing image/VFX compositing)
+    #[serde(default)]
+    pub text_stroke: f32, // 0 = auto outline, >0 = explicit AA text outline radius px, <0 = no outline
+    #[serde(default)]
+    pub text_border: String, // explicit text outline hex color ("#0f172a")
+    #[serde(default)]
+    pub glossy: Option<bool>, // explicit glossy highlight + 3D bottom lip override
 }
 
 impl UiLayer {
@@ -592,6 +600,10 @@ impl UiLayer {
             rot_deg: 0.0,
             stroke_none: false,
             role: String::new(),
+            blend_mode: String::new(),
+            text_stroke: 0.0,
+            text_border: String::new(),
+            glossy: None,
         }
     }
 

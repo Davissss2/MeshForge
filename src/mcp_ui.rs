@@ -235,6 +235,7 @@ pub fn try_call_ui_tool(
             if let Some(fmt) = args.get("format").and_then(|v| v.as_str()) {
                 spec.apply_format(fmt);
             }
+            let uid_for_live = uid.clone();
             if let Ok(mut g) = session_ui_pool().lock() {
                 g.insert(uid, spec.clone());
             }
@@ -245,6 +246,17 @@ pub fn try_call_ui_tool(
             }
             let audit = audit_ui_spec(&spec);
             let issues = audit.get("issue_count").and_then(|v| v.as_u64()).unwrap_or(0);
+            crate::mcp::app_studio_live::record_live_ui(
+                &uid_for_live,
+                rep.canvas.0,
+                rep.canvas.1,
+                rep.layers,
+                rep.cards,
+                issues,
+                Some(dsl),
+                None,
+                None,
+            );
             let hints_str = audit
                 .get("fix_hints")
                 .and_then(|v| v.as_array())
@@ -388,7 +400,11 @@ pub fn try_call_ui_tool(
             let inline = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
             match resolve_spec(args) {
                 Ok(spec) => {
-                    if let Ok(mut g) = session_ui_pool().lock() { g.insert(ui_id_from_args(args), spec.clone()); }
+                    let uid_s = ui_id_from_args(args);
+                    if let Ok(mut g) = session_ui_pool().lock() { g.insert(uid_s.clone(), spec.clone()); }
+                    let (cw, ch) = crate::ui_maker::compute_ui_dimensions(&spec);
+                    let aud_i = audit_ui_spec(&spec).get("issue_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                    crate::mcp::app_studio_live::record_live_ui(&uid_s, cw, ch, spec.layers.len(), spec.cards.len(), aud_i, None, None, None);
                     if let Some(addr) = live_addr {
                         if let Ok(b) = serde_json::to_vec(&spec) {
                             let _ = http_post(addr, "/api/ui/render.png", "application/json", Some(&b));

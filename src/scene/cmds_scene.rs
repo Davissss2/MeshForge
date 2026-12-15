@@ -19,10 +19,10 @@ impl SceneEngine {
         let is_vfx_prim = matches!(
             kind_l.as_str(),
             "vfx_beam" | "vfx_trail" | "motion_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst"
-                | "vfx_quad" | "vfx_arc" | "vfx_dome" | "vfx_cone" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_ribbon" | "ribbon"
+                | "vfx_quad" | "vfx_arc" | "vfx_dome" | "vfx_cone" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_blossom" | "blossom" | "vfx_petal" | "petal" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_ribbon" | "ribbon"
                 | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_debris" | "vfx_ground_crack"
                 | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris"
-                | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools"
+                | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" | "vfx_flares" | "vfx_spikes" | "vfx_crown"
         );
         let mut explicit_mat = false;
         let mut inline_color: Option<String> = None;
@@ -56,7 +56,7 @@ impl SceneEngine {
                         "cyl" | "cylinder" | "rcyl" | "bcyl" | "sphere" | "ball" | "cone" | "pyramid" | "capsule" | "ico" | "dodeca"
                             | "gear" | "pipe" | "ring" | "torus" | "arc_tube"
                             | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine" | "hair_crown" | "hair_cluster"
-                            | "vfx_orb" | "vfx_trail" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_dome" | "vfx_ribbon" | "ribbon" | "vfx_arc" | "slash"
+                            | "vfx_orb" | "vfx_trail" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_blossom" | "blossom" | "vfx_petal" | "petal" | "vfx_flares" | "vfx_spikes" | "vfx_crown" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_dome" | "vfx_ribbon" | "ribbon" | "vfx_arc" | "slash"
                     );
                 if r_is_radius {
                     params.push(tok.clone());
@@ -192,7 +192,7 @@ impl SceneEngine {
             explicit_mat = true;
         }
 
-        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_dome" | "vfx_debris" | "vfx_ground_crack" | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools")) {
+        if !explicit_mat && is_vfx_prim && (inline_color.is_some() || inline_blend.is_some() || inline_tex.is_some() || matches!(kind_l.as_str(), "vfx_beam" | "vfx_trail" | "vfx_lightning" | "vfx_orb" | "vfx_burst" | "vfx_ribbon" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_blossom" | "blossom" | "vfx_petal" | "petal" | "vfx_flares" | "vfx_spikes" | "vfx_crown" | "vfx_mesh" | "vfx_mesh_slash" | "vfx_vortex_cone" | "vfx_pillar" | "vfx_dome" | "vfx_debris" | "vfx_ground_crack" | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools")) {
             let mat_id = format!("__vfx_{}", id);
             let mut m = MaterialDef::default_mat(&mat_id);
             let col = inline_color.clone().unwrap_or_else(|| match kind_l.as_str() {
@@ -201,10 +201,10 @@ impl SceneEngine {
                 "vfx_trail" | "vfx_ribbon" => "#ff3355".into(),
                 "vfx_burst" => "#ffaa33".into(),
                 "vfx_debris" => "#3a3542".into(),
-                "vfx_sigil" | "sigil" | "magic_circle" | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" => "#ffffff".into(),
+                "vfx_sigil" | "sigil" | "magic_circle" | "vfx_blossom" | "blossom" | "vfx_petal" | "petal" | "vfx_flares" | "vfx_spikes" | "vfx_crown" | "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_vox_debris" | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" => "#ffffff".into(),
                 _ => "#22ccff".into(),
             });
-            let is_vox_emissive = matches!(kind_l.as_str(), "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools");
+            let is_vox_emissive = matches!(kind_l.as_str(), "vfx_vox_orb" | "vfx_vox_spiral" | "vfx_vox_plume" | "vfx_tendril" | "vfx_ground_veins" | "vfx_black_flash" | "vfx_crimson_pools" | "vfx_flares" | "vfx_spikes" | "vfx_crown");
             let blend = inline_blend.clone().unwrap_or_else(|| {
                 if kind_l == "vfx_debris" || kind_l == "vfx_vox_debris" || is_vox_emissive { "opaque".into() } else { "add".into() }
             });
