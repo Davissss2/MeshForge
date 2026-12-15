@@ -447,7 +447,7 @@ fn cache_budget_mb(env_key: &str, default_mb: usize) -> usize {
 pub fn get_cached_texture_maps(recipe: &TextureRecipe) -> Arc<TextureMaps> {
     let key = recipe.cache_key();
     let cache = TEX_CACHE.get_or_init(|| {
-        let mb = cache_budget_mb("MESHFORGE_TEX_CACHE_MB", 24);
+        let mb = cache_budget_mb("MESHFORGE_TEX_CACHE_MB", 16);
         Mutex::new(ByteLruCache::new(16, mb * 1024 * 1024))
     });
     if let Ok(mut guard) = cache.lock() {

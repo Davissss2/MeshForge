@@ -20,7 +20,7 @@ description: >-
   5. **Low-Priority Worker Pool & Lean RAM (`src/pool.rs`)**: Leaves OS CPU headroom by default (`--threads N` overrides), cutting peak render/filmstrip/GIF RAM 2–5x.
 
 ### 2. Mini-Cycles BVH Path Tracer (`src/pathtrace/`)
-- **Best for**: Hero renders (`--pathtrace --samples 32..48`), refractive glass, clearcoat lacquer, organic SDF trees with `sss`, real GI, and cinematic VFX 3.0 renders.
+- **Best for**: Final hero renders (`--pathtrace --samples 32..48`), refractive glass, clearcoat lacquer, organic SDF trees with `sss`, real GI, and cinematic VFX 3.0 renders (use fast GGX rasterizer `--res 512..640` during blockout/iteration passes before spending path-tracer samples).
 - **Pipeline**:
   1. Cache-hot `TriGeom` (36B) + cold `BlasTriShade` (with welded per-vertex `curv`) + 32B `BvhNode` with 8-bin centroid SAH splits (`src/pathtrace/bvh.rs`).
   2. Multithreaded Monte Carlo tracing (`src/pathtrace/trace.rs`) with NEE, GGX VNDF, clearcoat, dielectric refraction, procedural refractive `water`, curvature `edge`/`cavity` shading, geometry-driven `tex=graph:` masks, full sakuga VFX shader parity (`erode`, `alpha_cut`, `ramp`, `streaks`, `fade_u/v/r`), 3D burning `dissolve`, wrapped backlit `vol` smoke, and skipped bloom when scene has zero emissives.

@@ -754,7 +754,7 @@ pub(crate) fn render_project_preview_cached(source: &str, sig: &str) -> Result<V
 
     if !sig.is_empty() {
         if let Ok(mut g) = cache.lock() {
-            if g.len() >= 24 {
+            if g.len() >= 12 {
                 g.clear();
             }
             g.insert(sig.to_string(), result.clone());

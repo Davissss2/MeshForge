@@ -70,27 +70,51 @@ impl TexMipChain {
         }
         Self { levels }
     }
+    fn byte_size(&self) -> usize {
+        self.levels.iter().map(|l| l.albedo.len() + l.roughness.len()).sum()
+    }
 }
 
-/// Small LRU cache keyed by `Arc::as_ptr(tm)` so shared materials build their mip chain once.
+/// Byte-budgeted LRU cache keyed by `Arc::as_ptr(tm)` so shared materials build their mip chain once.
 pub(crate) fn get_or_build_mip_chain(tm: &Arc<TextureMaps>) -> Arc<TexMipChain> {
+    struct MipLru {
+        entries: Vec<((usize, u32, u32, usize), Arc<TexMipChain>, usize)>,
+        total_bytes: usize,
+        max_bytes: usize,
+    }
     let key = (Arc::as_ptr(tm) as usize, tm.width, tm.height, tm.albedo.len());
-    static CACHE: OnceLock<Mutex<Vec<((usize, u32, u32, usize), Arc<TexMipChain>)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(24)));
+    static CACHE: OnceLock<Mutex<MipLru>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        let mb = std::env::var("MESHFORGE_MIP_CACHE_MB")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(16)
+            .clamp(4, 256);
+        Mutex::new(MipLru {
+            entries: Vec::with_capacity(16),
+            total_bytes: 0,
+            max_bytes: mb * 1024 * 1024,
+        })
+    });
     if let Ok(mut guard) = cache.lock() {
-        if let Some(pos) = guard.iter().position(|(k, _)| *k == key) {
-            let entry = guard.remove(pos);
+        if let Some(pos) = guard.entries.iter().position(|(k, _, _)| *k == key) {
+            let entry = guard.entries.remove(pos);
             let arc = Arc::clone(&entry.1);
-            guard.push(entry);
+            guard.entries.push(entry);
             return arc;
         }
     }
     let chain = Arc::new(TexMipChain::build(tm));
+    let bytes = chain.byte_size();
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= 24 {
-            guard.remove(0);
+        while !guard.entries.is_empty() && (guard.entries.len() >= 16 || guard.total_bytes + bytes > guard.max_bytes) {
+            let removed = guard.entries.remove(0);
+            guard.total_bytes = guard.total_bytes.saturating_sub(removed.2);
         }
-        guard.push((key, Arc::clone(&chain)));
+        if bytes <= guard.max_bytes {
+            guard.total_bytes += bytes;
+            guard.entries.push((key, Arc::clone(&chain), bytes));
+        }
     }
     chain
 }

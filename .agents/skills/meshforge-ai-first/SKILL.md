@@ -61,8 +61,9 @@ Whenever the user supplies a reference image (character, creature, prop, buildin
    - Verify the new/upgraded Rust capability can build medieval, sci-fi, Japanese, classical, stylized character, and modern assets purely via DSL parameters — zero asset names, themes, or hardcoded parts in Rust.
 2. **Fix Engine Bugs at the Root (Never Work Around in DSL)**:
    - If a render exposes a systemic engine/exporter bug (e.g., V-flipped UV baking in `geo_mask.rs`, wrong GLB UV orientation, `env white` losing pure `#FFFFFF`, or mirrored negative-scale normals), fix it directly in Rust (`<= ~500` lines/file), update `src/scene/spec_docs.rs`, and add a **real regression unit test** asserting exact rendered/baked pixel or geometry truth (not just non-empty output).
-3. **Zero-Warning Build Gate**:
-   - Run `$env:RUSTFLAGS="-D warnings"; cargo build --release`, sync root `meshforge.exe`, and verify `cargo test --quiet` passes 100% before iterating in DSL.
+3. **Zero-Warning Lean Build Gate**:
+   - Iterate fast with `cargo check` and targeted `cargo test <test_name> -- --test-threads=2 --quiet`.
+   - Once ready, run `$env:RUSTFLAGS="-D warnings"; cargo build --release; cargo test -- --test-threads=2 --quiet` (same `RUSTFLAGS` avoids Cargo cache invalidation), and sync root `meshforge.exe` before iterating in DSL.
 
 ### Phase 3 — Modular Parametric DSL Authoring (`projects/<name>/`)
 1. **Zero Monoliths**: Split into `projects/<name>/materials.mforge` + `projects/<name>/scene.mforge` (`include "materials.mforge"`).
@@ -80,7 +81,7 @@ Whenever the user supplies a reference image (character, creature, prop, buildin
    - Fix EVERY reported defect (major and minor) cleanly in DSL — or loop back to Phase 2 whenever a new universal engine bottleneck appears — until the critic explicitly signs off **`PASS (>= 9.0/10 — ZERO REMAINING DEFECTS)`**.
 
 ### Phase 5 — Final Export & Visual Proof Artifact
-1. Export raw unmodified `.glb` (`meshforge exec -i projects/<name>/scene.mforge -o projects/<name>/<name>.glb`) and verify `cargo test --quiet` if Rust changed.
+1. Export raw unmodified `.glb` (`meshforge exec -i projects/<name>/scene.mforge -o projects/<name>/<name>.glb`) and verify `cargo test -- --test-threads=2 --quiet` if Rust changed.
 2. Copy final `hero`, `3/4`, `side`, `back` PNGs into the conversation artifact dir and create a user-facing `<name>_qa.md` artifact with side-by-side carousel (Final Hero vs Reference + 360° turnaround) plus a summary of universal Layer-1 engine upgrades added.
 
 ## Prioritized Parity Roadmap (Remaining Open Gaps & Follow-Ups)

@@ -107,9 +107,39 @@ fn prepend_mforge_vars(dsl: &str, vars: Option<&Value>) -> String {
     }
 }
 
-fn scene_pool() -> &'static Mutex<HashMap<String, SceneEngine>> {
-    static POOL: OnceLock<Mutex<HashMap<String, SceneEngine>>> = OnceLock::new();
-    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+struct ScenePoolLru {
+    map: HashMap<String, (SceneEngine, u64)>,
+    tick: u64,
+}
+
+impl ScenePoolLru {
+    fn new() -> Self {
+        Self { map: HashMap::with_capacity(8), tick: 0 }
+    }
+
+    fn get_or_insert_mut(&mut self, sid: &str) -> &mut SceneEngine {
+        const MAX_SCENES: usize = 6;
+        self.tick = self.tick.wrapping_add(1);
+        let t = self.tick;
+        if let Some((_, ts)) = self.map.get_mut(sid) {
+            *ts = t;
+            return &mut self.map.get_mut(sid).unwrap().0;
+        }
+        while self.map.len() >= MAX_SCENES {
+            if let Some(oldest) = self.map.iter().min_by_key(|(_, (_, ts))| *ts).map(|(k, _)| k.clone()) {
+                self.map.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.map.insert(sid.to_string(), (SceneEngine::empty(), t));
+        &mut self.map.get_mut(sid).unwrap().0
+    }
+}
+
+fn scene_pool() -> &'static Mutex<ScenePoolLru> {
+    static POOL: OnceLock<Mutex<ScenePoolLru>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(ScenePoolLru::new()))
 }
 
 fn load_dsl_from_args(args: &Value) -> Result<String, String> {
@@ -147,7 +177,7 @@ pub(super) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
         let Ok(mut pool) = scene_pool().lock() else {
             return tool_err("scene_pool lock poisoned".into());
         };
-        let sub_eng = pool.entry(sid.to_string()).or_insert_with(SceneEngine::empty);
+        let sub_eng = pool.get_or_insert_mut(sid);
         return call_tool_inner(sub_eng, None, name, args);
     }
     call_tool_inner(engine, live_addr, name, args)

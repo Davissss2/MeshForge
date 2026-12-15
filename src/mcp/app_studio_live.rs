@@ -178,15 +178,21 @@ pub(crate) fn set_live_focus(source: &str, domain: &str, target: &str, ts_ms: u6
 }
 
 pub(crate) fn record_live_media(title: &str, domain: &str, mime: &str, bytes: &[u8]) {
-    if bytes.is_empty() || bytes.len() > 6_000_000 {
+    const MAX_ITEM_BYTES: usize = 3_000_000;
+    const MAX_TOTAL_BYTES: usize = 8_000_000;
+    const MAX_MEDIA_ITEMS: usize = 8;
+    if bytes.is_empty() || bytes.len() > MAX_ITEM_BYTES {
         return;
     }
     let data_url = format!("data:{};base64,{}", mime, encode_base64(bytes));
     if let Ok(mut h) = hub().lock() {
         let id = h.next_media_id;
         h.next_media_id += 1;
-        if h.media.len() >= 12 {
-            h.media.pop_front();
+        let mut cur_bytes: usize = h.media.iter().map(|m| m.bytes).sum();
+        while !h.media.is_empty() && (h.media.len() >= MAX_MEDIA_ITEMS || cur_bytes + bytes.len() > MAX_TOTAL_BYTES) {
+            if let Some(old) = h.media.pop_front() {
+                cur_bytes = cur_bytes.saturating_sub(old.bytes);
+            }
         }
         h.media.push_back(LiveMediaEntry {
             id,

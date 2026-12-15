@@ -657,14 +657,21 @@ impl BlasCacheKey {
 struct BlasLruCache {
     map: HashMap<BlasCacheKey, (Arc<Blas>, u64)>,
     total_tris: usize,
+    max_tris: usize,
     tick: u64,
 }
 
 impl BlasLruCache {
     fn new() -> Self {
+        let max_tris = std::env::var("MESHFORGE_BLAS_MAX_TRIS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(400_000)
+            .clamp(50_000, 3_000_000);
         Self {
             map: HashMap::with_capacity(32),
             total_tris: 0,
+            max_tris,
             tick: 0,
         }
     }
@@ -679,10 +686,10 @@ impl BlasLruCache {
     }
 
     fn insert(&mut self, key: BlasCacheKey, blas: Arc<Blas>) {
-        const MAX_ENTRIES: usize = 48;
-        const MAX_TRIS: usize = 1_500_000;
+        const MAX_ENTRIES: usize = 32;
+        let max_tris = self.max_tris;
         let tris = blas.geoms.len();
-        if tris > MAX_TRIS {
+        if tris > max_tris {
             return;
         }
         self.tick = self.tick.wrapping_add(1);
@@ -691,7 +698,7 @@ impl BlasLruCache {
             self.total_tris = self.total_tris.saturating_sub(old.geoms.len());
         }
         self.total_tris += tris;
-        if self.map.len() > MAX_ENTRIES || self.total_tris > MAX_TRIS {
+        if self.map.len() > MAX_ENTRIES || self.total_tris > max_tris {
             let mut order: Vec<(u64, BlasCacheKey)> = self
                 .map
                 .iter()
@@ -699,7 +706,7 @@ impl BlasLruCache {
                 .collect();
             order.sort_unstable_by_key(|(ts, _)| *ts);
             for (_, k) in order {
-                if self.map.len() <= MAX_ENTRIES - 8 && self.total_tris <= MAX_TRIS * 3 / 4 {
+                if self.map.len() <= MAX_ENTRIES - 6 && self.total_tris <= max_tris * 3 / 4 {
                     break;
                 }
                 if let Some((removed, _)) = self.map.remove(&k) {

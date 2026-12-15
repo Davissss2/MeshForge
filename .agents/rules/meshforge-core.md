@@ -28,7 +28,7 @@ description: MeshForge project invariants, architecture map, build/test commands
     3. **Harsh Critic Rejection Loop**: Inspect renders adversarially (delegating bulk/multi-angle visual audits to a read-only `research` critic subagent instructed to **REJECT** anything below `9/10` or with ANY defect). Fix **every** defect — major OR minor — and re-render until the critic explicitly signs off **`PASS >= 9/10 — ZERO REMAINING DEFECTS`**.
     4. **Upgrade the Engine When Needed**: If MeshForge lacks a universal Layer-1 primitive, optical/shader feature, or geometry detail needed to hit `>= 9/10` cleanly, apply the **Generality Test**, implement the reusable Layer-1 Rust capability (`0` warnings + tests), and re-render to AAA perfection.
   - **BANNED LAZY AI EXCUSES (STRICTLY FORBIDDEN)**: NEVER rationalize flaws with *"minor clipping"*, *"slightly sparse"*, *"acceptable approximation"*, *"good enough for a first pass"*, or *"optional polish for later"*. If a render shows a flaw, flat/plastic shading, stiff pose, muddy VFX, awkward framing, or missing secondary detail — **FIX IT BEFORE FINISHING**.
-- **Zero compiler warnings**: Always verify `RUSTFLAGS="-D warnings" cargo build --release` (or `cargo check --release`) exits 0 with 0 warnings, run `cargo test`, and update root `meshforge.exe` (gitignored) when unlocked locally.
+- **Zero compiler warnings & lean dev builds**: Iterate fast with `cargo check` and targeted `cargo test <filter> -- --test-threads=2 --quiet`. Before finishing Rust edits, run `$env:RUSTFLAGS="-D warnings"; cargo build --release; cargo test -- --test-threads=2 --quiet` (keep `RUSTFLAGS` consistent across both commands so Cargo doesn't bust its build cache, and reserve `cargo build --profile dist` for GitHub Releases), then update root `meshforge.exe` (gitignored) when unlocked locally.
 - **File modularity (`<= ~500` lines)**: Keep new/edited source files under ~500 lines (`src/<mod>/*.rs`). Split growing subsystems into clean submodules instead of creating monolithic files.
 - **Zero Personal Data & Secrets in Git (Strict Commit Policy)**: NEVER commit personal information (real names, personal email addresses, local user-home paths), `.env` / `.env.*` files, API keys, tokens, Roblox cookies, private keys, or `.meshforge_roblox_cache.json`. Always verify `git config user.email` uses the GitHub `@users.noreply.github.com` address and audit staged diffs before committing (also enforced by `privacy-guard` in `.github/workflows/ci.yml`).
 
@@ -79,8 +79,9 @@ Follow this exact order in every MeshForge session — do NOT improvise ad-hoc w
   - **Roblox Studio / Polaris / Open Cloud / FigCraft**: `roblox-game`, `polaris-roblox`, `roblox-cloud-mcp`, `roblox-dev-ecosystem`, `roblox-game-factory`, `figcraft-to-roblox-ui`, `roblox-ui-workflow`, `roblox-icon-hud-ui`
 
 ## Quick Commands
-- Build release (zero warnings): `$env:RUSTFLAGS="-D warnings"; cargo build --release`
-- Run full test suite: `cargo test`
+- Fast Rust iteration: `cargo check` | `cargo test <filter> -- --test-threads=2 --quiet`
+- Final release + tests (zero warnings, shared Cargo cache): `$env:RUSTFLAGS="-D warnings"; cargo build --release; cargo test -- --test-threads=2 --quiet`
+- Distribution fat-LTO release (GitHub Releases only): `cargo build --profile dist`
 - Environment & MCP config: `.\target\release\meshforge.exe doctor` | `.\target\release\meshforge.exe mcp-config --client generic --profile core`
 - Scaffold & batch-build modular project: `.\target\release\meshforge.exe init my_proj` -> `.\target\release\meshforge.exe batch my_proj/meshforge.json`
 - Parametric render with CLI overrides: `.\target\release\meshforge.exe render -i my_proj/scene.mforge --var accent=#f97316 -o out.png --res 960`

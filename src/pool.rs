@@ -152,7 +152,8 @@ fn ensure_workers_started(pool: &'static ThreadPool) {
 }
 
 /// Effective worker thread count.
-/// By default leaves CPU headroom so the OS/desktop never freezes at 100% CPU (`cores-1` on 3..8 cores, `75%` on 9+).
+/// By default targets physical-core headroom so the OS/desktop/IDE never freezes at 100% CPU
+/// (`cores/2` capped 4..12 on SMT CPUs >=8 logical threads; `2` under `cargo test` to avoid `N*M` oversubscription).
 /// Override anytime via `--threads N` or `MESHFORGE_THREADS=N` (or `max`).
 #[inline]
 pub fn pool_threads() -> usize {
@@ -177,12 +178,17 @@ pub fn pool_threads() -> usize {
                 }
             }
         }
+        #[cfg(test)]
+        let balanced = cores.min(2);
+        #[cfg(not(test))]
         let balanced = if cores <= 2 {
             cores
-        } else if cores <= 8 {
+        } else if cores <= 4 {
             cores - 1
+        } else if cores <= 7 {
+            cores - 2
         } else {
-            (cores * 3 / 4).min(16)
+            (cores / 2).clamp(4, 12)
         };
         balanced.clamp(1, 24)
     })

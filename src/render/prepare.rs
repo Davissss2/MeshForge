@@ -127,25 +127,46 @@ pub(super) fn is_scene_static_for_turntable(engine: &SceneEngine) -> bool {
         .unwrap_or(true)
 }
 
-/// LRU disk/image decode cache for external `img:` VFX flipbooks & sprites (avoids re-decoding every GIF/filmstrip frame!)
+/// Byte-budgeted LRU decode cache for external `img:` VFX flipbooks & sprites (avoids re-decoding every GIF/filmstrip frame!).
 fn decode_image_cached(clean_path: &str) -> Option<Arc<(u32, u32, Vec<u8>)>> {
-    static CACHE: OnceLock<Mutex<Vec<(String, Arc<(u32, u32, Vec<u8>)>)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(32)));
+    struct ImgLru {
+        entries: Vec<(String, Arc<(u32, u32, Vec<u8>)>, usize)>,
+        total_bytes: usize,
+        max_bytes: usize,
+    }
+    static CACHE: OnceLock<Mutex<ImgLru>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        let mb = std::env::var("MESHFORGE_IMG_CACHE_MB")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(16)
+            .clamp(4, 256);
+        Mutex::new(ImgLru {
+            entries: Vec::with_capacity(8),
+            total_bytes: 0,
+            max_bytes: mb * 1024 * 1024,
+        })
+    });
     if let Ok(mut guard) = cache.lock() {
-        if let Some(pos) = guard.iter().position(|(k, _)| k == clean_path) {
-            let entry = guard.remove(pos);
+        if let Some(pos) = guard.entries.iter().position(|(k, _, _)| k == clean_path) {
+            let entry = guard.entries.remove(pos);
             let arc = Arc::clone(&entry.1);
-            guard.push(entry);
+            guard.entries.push(entry);
             return Some(arc);
         }
     }
     let bytes = std::fs::read(clean_path).ok()?;
     let decoded = Arc::new(crate::ui_maker::decode_image_rgba(&bytes)?);
+    let mem_bytes = decoded.2.len();
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= 8 {
-            guard.drain(0..2);
+        while !guard.entries.is_empty() && (guard.entries.len() >= 8 || guard.total_bytes + mem_bytes > guard.max_bytes) {
+            let removed = guard.entries.remove(0);
+            guard.total_bytes = guard.total_bytes.saturating_sub(removed.2);
         }
-        guard.push((clean_path.to_string(), Arc::clone(&decoded)));
+        if mem_bytes <= guard.max_bytes {
+            guard.total_bytes += mem_bytes;
+            guard.entries.push((clean_path.to_string(), Arc::clone(&decoded), mem_bytes));
+        }
     }
     Some(decoded)
 }

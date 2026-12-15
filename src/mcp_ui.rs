@@ -17,6 +17,18 @@ pub(crate) fn session_ui_pool() -> &'static Mutex<HashMap<String, UiGridSpec>> {
     SPECS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn insert_session_ui(uid: String, spec: UiGridSpec) {
+    const MAX_UI_SESSIONS: usize = 8;
+    if let Ok(mut g) = session_ui_pool().lock() {
+        if !g.contains_key(&uid) && g.len() >= MAX_UI_SESSIONS {
+            if let Some(evict_k) = g.keys().find(|k| k.as_str() != "default").cloned().or_else(|| g.keys().next().cloned()) {
+                g.remove(&evict_k);
+            }
+        }
+        g.insert(uid, spec);
+    }
+}
+
 fn ui_id_from_args(args: &Value) -> String {
     args.get("ui_id")
         .or_else(|| args.get("scene_id"))
@@ -236,9 +248,7 @@ pub fn try_call_ui_tool(
                 spec.apply_format(fmt);
             }
             let uid_for_live = uid.clone();
-            if let Ok(mut g) = session_ui_pool().lock() {
-                g.insert(uid, spec.clone());
-            }
+            insert_session_ui(uid, spec.clone());
             // Push to live Studio server for instant SSE canvas & Roblox auto-sync
             if let Some(addr) = live_addr {
                 let ep = if reset { "/api/ui/dsl?reset=1" } else { "/api/ui/dsl" };
@@ -337,9 +347,7 @@ pub fn try_call_ui_tool(
                 let platform = safe_area.unwrap_or("all");
                 let applied = if do_fix {
                     let fixes = autofix_ui_spec(&mut spec, platform);
-                    if let Ok(mut g) = session_ui_pool().lock() {
-                        g.insert(ui_id_from_args(args), spec.clone());
-                    }
+                    insert_session_ui(ui_id_from_args(args), spec.clone());
                     Some(fixes)
                 } else {
                     None
@@ -401,7 +409,7 @@ pub fn try_call_ui_tool(
             match resolve_spec(args) {
                 Ok(spec) => {
                     let uid_s = ui_id_from_args(args);
-                    if let Ok(mut g) = session_ui_pool().lock() { g.insert(uid_s.clone(), spec.clone()); }
+                    insert_session_ui(uid_s.clone(), spec.clone());
                     let (cw, ch) = crate::ui_maker::compute_ui_dimensions(&spec);
                     let aud_i = audit_ui_spec(&spec).get("issue_count").and_then(|v| v.as_u64()).unwrap_or(0);
                     crate::mcp::app_studio_live::record_live_ui(&uid_s, cw, ch, spec.layers.len(), spec.cards.len(), aud_i, None, None, None);
