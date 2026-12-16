@@ -66,6 +66,18 @@ description: >-
 - **`.obj` / `.stl` / `.vox`**: World-baked Wavefront OBJ, 3D-printing binary STL, MagicaVoxel `.vox`.
 - **`.mforge`**: Reversible ultra-compact Micro-DSL script.
 
+## Mandatory Local Binary Deploy Sync (After Every Rust Build)
+Never leave the live MCP server or PATH running a stale binary after compiling `target/release/meshforge.exe`:
+```powershell
+Stop-Process -Name meshforge -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 300
+$src = ".\target\release\meshforge.exe"
+$pluginBin = Join-Path $env:USERPROFILE ".gemini\config\plugins\meshforge\bin\meshforge.exe"
+Copy-Item -Force $src ".\meshforge.exe"
+if (Test-Path (Split-Path $pluginBin)) { Copy-Item -Force $src $pluginBin }
+Get-FileHash $src, ".\meshforge.exe", $pluginBin -Algorithm SHA256
+```
+
 ## Smoke-Test Verification Script (PowerShell)
 ```powershell
 $exe = ".\target\release\meshforge.exe"

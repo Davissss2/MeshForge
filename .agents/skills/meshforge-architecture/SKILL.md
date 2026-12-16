@@ -61,6 +61,14 @@ description: >-
 1. First compose it in DSL via parametric `env [base] zenith=#.. horizon=#.. ground=#.. sun=dx,dy,dz sun_c=#.. sun_i=.. sun_size=.. stars=.. nebula=.. neb_c1=#.. neb_c2=#.. clouds=.. cloud_h=.. cloud_rim=#.. moon=.. moon_dir=.. key_c=#.. rim_c=#.. void=1` (`src/render/env.rs` + `src/render/sky_cosmos.rs` + `src/pathtrace/mod.rs`).
 2. Never hardcode a new theme-specific sky file in Rust; extend the universal parametric sky channels if a real atmospheric/optical layer is missing.
 
+### Mandatory Post-Build Local Binary Sync (NEVER Leave Stale MCP Binary)
+After EVERY `cargo build --release` (before finishing or testing via MCP):
+1. Stop any running `meshforge` process so file locks release (`Stop-Process -Name meshforge -Force -ErrorAction SilentlyContinue`).
+2. Copy `target/release/meshforge.exe` to **BOTH**:
+   - Workspace root `.\meshforge.exe`
+   - Installed plugin/MCP path `$env:USERPROFILE\.gemini\config\plugins\meshforge\bin\meshforge.exe` (Unix: `$HOME/.gemini/config/plugins/meshforge/bin/meshforge`)
+3. Verify identical SHA256 hashes across `target/release/meshforge.exe`, `.\meshforge.exe`, and plugin `bin/meshforge.exe` (and reconnect MCP if a client held the old process).
+
 ### Important Implementation Details
 - **BSP CSG (`src/mesh/csg_f64.rs` / `src/mesh/csg.rs`)**: Disjoint mesh AABBs short-circuit in O(N); overlapping AABBs run localized f64 BSP and crease-aware smoothing.
 - **Optional Web UI (`--features web-ui`)**: Never used in headless AI workflows; only touch `ui/*` or `src/server.rs` if explicitly tasked with human WebGL2 UI work.

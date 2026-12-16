@@ -63,7 +63,7 @@ Whenever the user supplies a reference image (character, creature, prop, buildin
    - If a render exposes a systemic engine/exporter bug (e.g., V-flipped UV baking in `geo_mask.rs`, wrong GLB UV orientation, `env white` losing pure `#FFFFFF`, or mirrored negative-scale normals), fix it directly in Rust (`<= ~500` lines/file), update `src/scene/spec_docs.rs`, and add a **real regression unit test** asserting exact rendered/baked pixel or geometry truth (not just non-empty output).
 3. **Zero-Warning Lean Build Gate**:
    - Iterate fast with `cargo check` and targeted `cargo test <test_name> -- --test-threads=2 --quiet`.
-   - Once ready, run `$env:RUSTFLAGS="-D warnings"; cargo build --release; cargo test -- --test-threads=2 --quiet` (same `RUSTFLAGS` avoids Cargo cache invalidation), and sync root `meshforge.exe` before iterating in DSL.
+   - Once ready, run `$env:RUSTFLAGS="-D warnings"; cargo build --release; cargo test -- --test-threads=2 --quiet` (same `RUSTFLAGS` avoids Cargo cache invalidation), then **ALWAYS** stop running `meshforge.exe` processes, sync `target/release/meshforge.exe` to **BOTH** root `.\meshforge.exe` AND `$env:USERPROFILE\.gemini\config\plugins\meshforge\bin\meshforge.exe`, and verify matching SHA256 hashes before iterating in DSL/MCP.
 
 ### Phase 3 — Modular Parametric DSL Authoring (`projects/<name>/`)
 1. **Zero Monoliths**: Split into `projects/<name>/materials.mforge` + `projects/<name>/scene.mforge` (`include "materials.mforge"`).
