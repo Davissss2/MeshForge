@@ -6,6 +6,7 @@ pub mod app_studio_bus;
 pub(crate) mod app_studio_live;
 mod handlers_render;
 mod handlers_roblox;
+mod handlers_roblox_rig;
 mod handlers_roblox_split;
 mod schemas;
 
@@ -115,11 +116,11 @@ struct ScenePoolLru {
 
 impl ScenePoolLru {
     fn new() -> Self {
-        Self { map: HashMap::with_capacity(8), tick: 0 }
+        Self { map: HashMap::with_capacity(24), tick: 0 }
     }
 
     fn get_or_insert_mut(&mut self, sid: &str) -> &mut SceneEngine {
-        const MAX_SCENES: usize = 6;
+        const MAX_SCENES: usize = 24;
         self.tick = self.tick.wrapping_add(1);
         let t = self.tick;
         if let Some((_, ts)) = self.map.get_mut(sid) {
@@ -136,11 +137,30 @@ impl ScenePoolLru {
         self.map.insert(sid.to_string(), (SceneEngine::empty(), t));
         &mut self.map.get_mut(sid).unwrap().0
     }
+
+    fn list_sessions(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.map.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    fn remove(&mut self, sid: &str) -> bool {
+        self.map.remove(sid).is_some()
+    }
 }
 
 fn scene_pool() -> &'static Mutex<ScenePoolLru> {
     static POOL: OnceLock<Mutex<ScenePoolLru>> = OnceLock::new();
     POOL.get_or_init(|| Mutex::new(ScenePoolLru::new()))
+}
+
+pub(crate) fn scene_id_from_args(args: &Value) -> Option<String> {
+    args.get("scene_id")
+        .or_else(|| args.get("session"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "default")
+        .map(|s| s.to_string())
 }
 
 fn load_dsl_from_args(args: &Value) -> Result<String, String> {
@@ -174,11 +194,38 @@ pub(crate) fn http_post_helper(addr: &str, endpoint: &str, content_type: &str, b
 }
 
 pub(super) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Value {
-    if let Some(sid) = args.get("scene_id").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty() && *s != "default") {
+    if name == "scene_state" {
+        if args.get("drop_session").and_then(|v| v.as_bool()).unwrap_or(false)
+            || args.get("action").and_then(|v| v.as_str()) == Some("drop_session")
+        {
+            if let Some(sid) = scene_id_from_args(args) {
+                let removed = scene_pool().lock().map(|mut p| p.remove(&sid)).unwrap_or(false);
+                return tool_ok(serde_json::to_string_pretty(&json!({
+                    "dropped": removed,
+                    "scene_id": sid
+                })).unwrap_or_default());
+            }
+            return tool_err("drop_session requires non-default 'scene_id' or 'session'".into());
+        }
+        if args.get("list_sessions").and_then(|v| v.as_bool()).unwrap_or(false)
+            || args.get("action").and_then(|v| v.as_str()) == Some("list_sessions")
+        {
+            let mut sessions = vec!["default".to_string()];
+            if let Ok(p) = scene_pool().lock() {
+                sessions.extend(p.list_sessions());
+            }
+            return tool_ok(serde_json::to_string_pretty(&json!({
+                "sessions": sessions,
+                "count": sessions.len(),
+                "max_named_sessions": 24
+            })).unwrap_or_default());
+        }
+    }
+    if let Some(sid) = scene_id_from_args(args) {
         let Ok(mut pool) = scene_pool().lock() else {
             return tool_err("scene_pool lock poisoned".into());
         };
-        let sub_eng = pool.get_or_insert_mut(sid);
+        let sub_eng = pool.get_or_insert_mut(&sid);
         return call_tool_inner(sub_eng, None, name, args);
     }
     call_tool_inner(engine, live_addr, name, args)
@@ -303,10 +350,13 @@ fn call_tool_inner(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str
                             }
                         }
                     }
+                    let sid_tag = scene_id_from_args(args)
+                        .map(|s| format!("[scene_id={}] ", s))
+                        .unwrap_or_default();
                     if rep.summary.is_empty() {
-                        tool_ok(format!("OK {}({} ops, v={}){}", tag, rep.executed, rep.version, extra))
+                        tool_ok(format!("OK {}{}({} ops, v={}){}", sid_tag, tag, rep.executed, rep.version, extra))
                     } else {
-                        tool_ok(format!("OK {}({} ops)\n{}{}", tag, rep.executed, rep.summary, extra))
+                        tool_ok(format!("OK {}{}({} ops)\n{}{}", sid_tag, tag, rep.executed, rep.summary, extra))
                     }
                 } else {
                     let prefix = if atomic && !dry_run { "ROLLED_BACK" } else { "PARTIAL" };
@@ -367,11 +417,15 @@ fn call_tool_inner(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str
                         Err(e) => tool_err(format!("LIVE server error: {}", e)),
                     }
                 }
-            } else if inc {
-                let dsl = engine.to_dsl();
-                tool_ok(format!("{}\n---DSL---\n{}", engine.summarize_with_dsl_len(Some(dsl.len())), dsl))
             } else {
-                tool_ok(engine.summarize())
+                let sid_lbl = scene_id_from_args(args).unwrap_or_else(|| "default".into());
+                let sid_hdr = if sid_lbl != "default" { format!("[scene_id={}]\n", sid_lbl) } else { String::new() };
+                if inc {
+                    let dsl = engine.to_dsl();
+                    tool_ok(format!("{}{}\n---DSL---\n{}", sid_hdr, engine.summarize_with_dsl_len(Some(dsl.len())), dsl))
+                } else {
+                    tool_ok(format!("{}{}", sid_hdr, engine.summarize()))
+                }
             }
         }
         "scene_preset" => {

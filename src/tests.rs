@@ -6021,3 +6021,267 @@ hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#1820
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_parallel_scene_sessions_and_session_alias() {
+        let mut default_eng = crate::scene::SceneEngine::empty();
+        let rpc = |id: u32, name: &str, args: serde_json::Value| -> String {
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            }).to_string()
+        };
+
+        // 1. Default session vs two named parallel sessions (`scene_id` and `session` alias) must not collide
+        let r0 = crate::mcp::handle_rpc_line(&mut default_eng, None, &rpc(1, "scene_exec", serde_json::json!({
+            "dsl": "box def_box 1,1,1 @0,0.5,0"
+        }))).unwrap();
+        assert_ne!(r0["result"]["isError"], serde_json::json!(true));
+
+        let r1 = crate::mcp::handle_rpc_line(&mut default_eng, None, &rpc(2, "scene_exec", serde_json::json!({
+            "scene_id": "rods_test_s1",
+            "dsl": "cyl rod_handle 0.05,0.4 @0,0.2,0; cyl rod_tip 0.02,1.2 @0,1.0,0"
+        }))).unwrap();
+        assert_ne!(r1["result"]["isError"], serde_json::json!(true));
+        let r1_txt = r1["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(r1_txt.contains("[scene_id=rods_test_s1]"), "expected scene_id tag: {}", r1_txt);
+
+        let r2 = crate::mcp::handle_rpc_line(&mut default_eng, None, &rpc(3, "scene_exec", serde_json::json!({
+            "session": "tacklebox_test_s2",
+            "dsl": "rbox tb_base 0.6,0.3,0.4,0.02,2 @0,0.15,0"
+        }))).unwrap();
+        assert_ne!(r2["result"]["isError"], serde_json::json!(true));
+
+        // Verify isolation via scene_state
+        let st_rods = crate::mcp::handle_rpc_line(&mut default_eng, None, &rpc(4, "scene_state", serde_json::json!({
+            "scene_id": "rods_test_s1", "include_dsl": true
+        }))).unwrap();
+        let st_rods_txt = st_rods["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(st_rods_txt.contains("rod_handle") && !st_rods_txt.contains("tb_base") && !st_rods_txt.contains("def_box"));
+
+        let st_tb = crate::mcp::handle_rpc_line(&mut default_eng, None, &rpc(5, "scene_state", serde_json::json!({
+            "session": "tacklebox_test_s2", "include_dsl": true
+        }))).unwrap();
+        let st_tb_txt = st_tb["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(st_tb_txt.contains("tb_base") && !st_tb_txt.contains("rod_handle") && !st_tb_txt.contains("def_box"));
+
+        // Verify list_sessions + drop_session cleanup
+        let ls = crate::mcp::handle_rpc_line(&mut default_eng, None, &rpc(6, "scene_state", serde_json::json!({
+            "list_sessions": true
+        }))).unwrap();
+        let ls_json: serde_json::Value = serde_json::from_str(ls["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let arr = ls_json["sessions"].as_array().unwrap();
+        assert!(arr.iter().any(|v| v == "rods_test_s1") && arr.iter().any(|v| v == "tacklebox_test_s2"));
+
+        let dr1 = crate::mcp::handle_rpc_line(&mut default_eng, None, &rpc(7, "scene_state", serde_json::json!({
+            "scene_id": "rods_test_s1", "drop_session": true
+        }))).unwrap();
+        let dr1_json: serde_json::Value = serde_json::from_str(dr1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(dr1_json["dropped"], serde_json::json!(true));
+        let _ = crate::mcp::handle_rpc_line(&mut default_eng, None, &rpc(8, "scene_state", serde_json::json!({
+            "session": "tacklebox_test_s2", "drop_session": true
+        })));
+    }
+
+    #[test]
+    fn test_attach_rig_hand_preview_and_articulated_export_manifest() {
+        let mut eng = crate::scene::SceneEngine::empty();
+        // Articulated fishing rod (Handle + Seg1 + ReelRotor) + sockets (RodTip, ReelLineOrigin) + explicit joint + RightHand attach_rig preview
+        let dsl = r#"
+            units studs
+            mat cork #b07d4f r=0.82
+            mat carbon #222630 r=0.35 m=0.4
+            mat metal #9aa5b1 r=0.28 m=0.9
+            cyl handle_grip 0.14,1.2 @0,0.6,0 m=cork
+            cyl seg1_shaft 0.08,2.4 @0,2.4,0 m=carbon parent=handle_grip
+            cyl reel_rotor 0.22,0.3 @0,0.8,0.32 r=90,0,0 m=metal parent=handle_grip
+            group @Handle handle_grip
+            group @Seg1 seg1_shaft
+            group @ReelRotor reel_rotor
+            joint Seg1Joint Handle Seg1 @0,1.2,0
+            joint ReelRotorJoint Handle ReelRotor @0,0.8,0.22
+            socket RodTip @0,3.6,0 parent=seg1_shaft
+            socket ReelLineOrigin @0,0.8,0.48 parent=reel_rotor
+            attach_rig all RightHand c0=0,-0.2,-0.1,90,0,0 c1=0,0,0
+        "#;
+        let rep = eng.exec(dsl);
+        assert!(rep.errors.is_empty(), "DSL errors: {:?}", rep.errors);
+
+        // Verify R15 ghost mannequin was auto-spawned with RightHand socket and prop was transformed to RightHand in preview!
+        let hand_obj = eng.state.objects.iter().find(|o| o.id == "__ref_RightHand").expect("R15 RightHand ref part missing");
+        assert!(hand_obj.is_ref);
+        let handle_world_preview = eng.world_matrix("handle_grip").transform_point(crate::math::Vec3::ZERO);
+        let dist_to_hand = (handle_world_preview - crate::math::Vec3::from_arr(hand_obj.pos)).len();
+        assert!(dist_to_hand < 1.5, "handle_grip must be positioned near RightHand in preview (dist={})", dist_to_hand);
+
+        // Verify ref_fit reports rig_previews
+        let fit = eng.compute_ref_fit_json().expect("compute_ref_fit_json must return Some");
+        assert_eq!(fit["rig_previews"][0]["limb"], serde_json::json!("RightHand"));
+
+        // Export articulated multi-part model via roblox_model_export(split_by="group", emit_rig_manifest=true)
+        let tmp = std::env::temp_dir().join("mf_test_articulated_rig");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let rpc_exp = serde_json::json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "ProRod",
+                    "out_dir": tmp.to_string_lossy().to_string(),
+                    "split_by": "group",
+                    "emit_rig_manifest": true,
+                    "shared_atlas": true,
+                    "atlas_res": 256,
+                    "bake_ao": false,
+                    "polaris_module": true
+                }
+            }
+        }).to_string();
+        let res = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_exp).unwrap();
+        assert_ne!(res["result"]["isError"], serde_json::json!(true), "export failed: {}", res);
+        let txt = res["result"]["content"][0]["text"].as_str().unwrap();
+        let out_json: serde_json::Value = serde_json::from_str(txt).expect("expected JSON with rig_manifest");
+        let man = &out_json["rig_manifest"];
+        assert_eq!(man["axes_verified"], serde_json::json!(true));
+        assert_eq!(man["primary_part"], serde_json::json!("Handle"));
+        assert_eq!(man["shared_surface_appearance"]["clone_template"], serde_json::json!(true));
+
+        let parts = man["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 3, "expected 3 group parts (Handle, Seg1, ReelRotor): {}", man);
+        // Verify model-local space was preserved (NOT displaced to RightHand during export!)
+        let handle_part = parts.iter().find(|p| p["name"] == "Handle").unwrap();
+        let h_ctr = handle_part["roblox_center"].as_array().unwrap();
+        assert!(h_ctr[0].as_f64().unwrap().abs() < 0.05 && (h_ctr[1].as_f64().unwrap() - 0.6).abs() < 0.05,
+            "Handle center must remain in model-local space: {:?}", h_ctr);
+        // Verify Z-axis sign conversion: MeshForge ReelRotor at +0.32 Z -> Roblox -0.32 Z (roblox_axes=true)
+        let reel_part = parts.iter().find(|p| p["name"] == "ReelRotor").unwrap();
+        assert!(reel_part["roblox_center"][2].as_f64().unwrap() < -0.25,
+            "ReelRotor must flip +Z -> -Z in Roblox axes: {}", reel_part);
+
+        // Verify Motor6D rest-pose mathematical identity: P0 + C0 == P1 + C1 == Pivot!
+        let joints = man["joints"].as_array().unwrap();
+        assert_eq!(joints.len(), 2, "expected 2 Motor6D joints: {}", man);
+        for j in joints {
+            let p0_name = j["part0"].as_str().unwrap();
+            let p1_name = j["part1"].as_str().unwrap();
+            let p0 = parts.iter().find(|p| p["name"] == p0_name).unwrap()["roblox_center"].as_array().unwrap();
+            let p1 = parts.iter().find(|p| p["name"] == p1_name).unwrap()["roblox_center"].as_array().unwrap();
+            let c0 = j["c0"]["pos"].as_array().unwrap();
+            let c1 = j["c1"]["pos"].as_array().unwrap();
+            for k in 0..3 {
+                let lhs = p0[k].as_f64().unwrap() + c0[k].as_f64().unwrap();
+                let rhs = p1[k].as_f64().unwrap() + c1[k].as_f64().unwrap();
+                assert!((lhs - rhs).abs() < 1e-3, "Motor6D {} axis {} mismatch: P0+C0={} != P1+C1={}", j["name"], k, lhs, rhs);
+            }
+        }
+
+        // Verify Attachments (RodTip on Seg1, ReelLineOrigin on ReelRotor) & grip_attachments (RightHand)
+        let atts = man["attachments"].as_array().unwrap();
+        assert_eq!(atts.len(), 2);
+        assert!(atts.iter().any(|a| a["name"] == "RodTip" && a["parent"] == "Seg1"));
+        assert!(atts.iter().any(|a| a["name"] == "ReelLineOrigin" && a["parent"] == "ReelRotor"));
+        assert_eq!(man["grip_attachments"][0]["limb"], serde_json::json!("RightHand"));
+
+        // Verify anti-429 RigInstaller.luau clones ONE SurfaceAppearance template
+        let inst_path = tmp.join("ProRod_RigInstaller.luau");
+        assert!(inst_path.is_file(), "RigInstaller.luau must exist");
+        let inst_src = std::fs::read_to_string(&inst_path).unwrap();
+        assert!(inst_src.contains("templateSA:Clone().Parent = part"), "installer must clone 1 SurfaceAppearance template");
+        assert!(inst_src.contains("Instance.new(\"Motor6D\")") && inst_src.contains("Instance.new(\"Attachment\")"));
+
+        // Also test standalone `roblox_install_rig` tool from manifest_path
+        let inst2 = tmp.join("StandaloneInstaller.luau");
+        let rpc_inst = serde_json::json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {
+                "name": "roblox_install_rig",
+                "arguments": {
+                    "manifest_path": tmp.join("ProRod_rig_manifest.json").to_string_lossy().to_string(),
+                    "out_luau": inst2.to_string_lossy().to_string(),
+                    "polaris_module": true
+                }
+            }
+        }).to_string();
+        let res_i = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_inst).unwrap();
+        assert_ne!(res_i["result"]["isError"], serde_json::json!(true), "roblox_install_rig failed: {}", res_i);
+        assert!(inst2.is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_roblox_ui_export_component_patch_mode() {
+        let mut eng = crate::scene::SceneEngine::empty();
+        let hud_dsl = r#"
+            canvas 1920 1080
+            theme dark_glass
+            panel TopBar rect=40,20,600,72 fill=#101827
+            label TopBar.Coins rect=60,34,200,44 text="500g" color=#facc15
+            panel UnhookPanel rect=660,760,600,220 fill=#0f172a border=#38bdf8
+            label UnhookPanel.Title rect=690,780,540,48 text="UNHOOK FISH" color=#f8fafc
+            button UnhookPanel.ReleaseBtn rect=740,860,200,80 text="RELEASE" fill=#22c55e
+            button UnhookPanel.KeepBtn rect=980,860,200,80 text="KEEP" fill=#3b82f6
+        "#;
+
+        // 1. ui_exec with patch_mode="component" and isolated session
+        let rpc_ui = serde_json::json!({
+            "jsonrpc": "2.0", "id": 20, "method": "tools/call",
+            "params": {
+                "name": "ui_exec",
+                "arguments": {
+                    "session": "hud_patch_test",
+                    "dsl": hud_dsl,
+                    "patch_mode": "component",
+                    "component": "UnhookPanel"
+                }
+            }
+        }).to_string();
+        let r_ui = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_ui).unwrap();
+        assert_ne!(r_ui["result"]["isError"], serde_json::json!(true), "ui_exec component failed: {}", r_ui);
+
+        // 2. roblox_ui_export(patch_mode="component", component="UnhookPanel")
+        let tmp = std::env::temp_dir().join("mf_test_ui_patch_comp");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let out_luau = tmp.join("UnhookPanel.luau");
+        let rpc_exp = serde_json::json!({
+            "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+            "params": {
+                "name": "roblox_ui_export",
+                "arguments": {
+                    "session": "hud_patch_test",
+                    "patch_mode": "component",
+                    "component": "UnhookPanel",
+                    "out_luau": out_luau.to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let r_exp = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_exp).unwrap();
+        assert_ne!(r_exp["result"]["isError"], serde_json::json!(true), "roblox_ui_export component failed: {}", r_exp);
+
+        let luau = std::fs::read_to_string(&out_luau).unwrap();
+        assert!(luau.contains("Component.Name = \"UnhookPanel\""), "missing Component.Name");
+        assert!(luau.contains("function Component.Mount(parent: Instance"), "missing Component.Mount");
+        assert!(luau.contains("ReleaseBtn") && luau.contains("KeepBtn"), "missing component children in Luau");
+        assert!(!luau.contains("TopBar") && !luau.contains("Coins"), "sibling HUD nodes must NOT leak into component patch module");
+        assert!(!luau.contains("Instance.new(\"ScreenGui\")"), "component patch module must NOT create/overwrite ScreenGui");
+
+        // 3. Unknown component returns helpful error instead of exporting whole HUD
+        let rpc_bad = serde_json::json!({
+            "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+            "params": {
+                "name": "roblox_ui_export",
+                "arguments": {
+                    "session": "hud_patch_test",
+                    "patch_mode": "component",
+                    "component": "NonExistentPanel",
+                    "out_luau": tmp.join("Bad.luau").to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let r_bad = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_bad).unwrap();
+        assert_eq!(r_bad["result"]["isError"], serde_json::json!(true), "missing component must error cleanly");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }

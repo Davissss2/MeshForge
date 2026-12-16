@@ -55,7 +55,7 @@ pub(super) fn tools_list() -> &'static Value {
         let mut tools = vec![
             json!({
                 "name": "scene_exec",
-                "description": "Run Micro-DSL (3D/CSG/SDF/rig/anim/VFX).",
+                "description": "Run Micro-DSL (scene_id/session).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -72,7 +72,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_lint",
-                "description": "Dry-run DSL lint.",
+                "description": "DSL lint.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -84,7 +84,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_check",
-                "description": "Numeric preflight JSON.",
+                "description": "Preflight JSON.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -98,12 +98,18 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_state",
-                "description": "Scene summary + opt full DSL.",
-                "inputSchema": { "type": "object", "properties": { "include_dsl": { "type": "boolean" } } }
+                "description": "Scene summary/sessions.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "include_dsl": { "type": "boolean" },
+                        "action": { "type": "string" }
+                    }
+                }
             }),
             json!({
                 "name": "scene_texture",
-                "description": "Procedural PBR maps.",
+                "description": "PBR maps.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -261,7 +267,8 @@ pub(super) fn tools_list() -> &'static Value {
                         "face": { "type": "string" },
                         "compact": { "type": "boolean" },
                         "theme": { "type": "string" },
-                        "patch_mode": { "type": "boolean" },
+                        "patch_mode": {},
+                        "component": { "type": "string" },
                         "patch_target": { "type": "string" },
                         "embed_animator": { "type": "boolean" },
                         "visible": { "type": "boolean" },
@@ -304,7 +311,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_spritesheet",
-                "description": "Animated spritesheet or 360 turntable PNG.",
+                "description": "Spritesheet/turntable PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -320,7 +327,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_video",
-                "description": "Export video (.mp4/.webm/.avi/.gif) or storyboard.",
+                "description": "Export video/storyboard.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -346,7 +353,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_gif",
-                "description": "Export animated GIF89a loop or turntable.",
+                "description": "Export GIF loop/turntable.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -366,7 +373,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_anim_export",
-                "description": "Export R6/R15/Skinned anim(s) or poses_json -> .luau/.rbxmx/Polaris.",
+                "description": "Export Roblox anim(s).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -393,7 +400,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_vfx_export",
-                "description": "Export Roblox VFX (.luau/VfxPack/flipbooks). from_timeline=true -> Skill.Play.",
+                "description": "Export Roblox VFX/Skill.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -479,7 +486,10 @@ pub(super) fn tools_list() -> &'static Value {
                         "upload_mesh": { "type": "boolean" },
                         "merge_meshes": { "type": "boolean" },
                         "merge_by_material": { "type": "boolean" },
+                        "split_by": { "type": "string" },
                         "split_by_material": { "type": "boolean" },
+                        "emit_rig_manifest": { "type": "boolean" },
+                        "shared_atlas": { "type": "boolean" },
                         "material_textures": { "type": "object" },
                         "pbr_textures_dir": { "type": "string" },
                         "concurrency": { "type": "integer" },
@@ -511,8 +521,23 @@ pub(super) fn tools_list() -> &'static Value {
                 }
             }),
             json!({
+                "name": "roblox_install_rig",
+                "description": "Emit RigInstaller Luau.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "manifest_path": { "type": "string" },
+                        "target_parent": { "type": "string" },
+                        "polaris_module": { "type": "boolean" },
+                        "polaris_root": { "type": "string" },
+                        "out_luau": { "type": "string" }
+                    }
+                }
+            }),
+            json!({
                 "name": "roblox_scene_export",
-                "description": "Export Roblox scene + MaterialLibrary.",
+                "description": "Export Roblox scene.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -576,7 +601,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_vfx_audit",
-                "description": "Audit VFX timeline/flipbooks (opt auto_fix).",
+                "description": "Audit VFX/flipbooks.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -589,7 +614,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_save",
-                "description": "Save scene to .mf JSON project.",
+                "description": "Save .mf project.",
                 "inputSchema": {
                     "type": "object",
                     "properties": { "path": { "type": "string" }, "project": { "type": "string" } },
@@ -598,7 +623,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_load",
-                "description": "Load .mf project file.",
+                "description": "Load .mf project.",
                 "inputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }
             }),
             json!({
@@ -626,7 +651,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_anim_audit",
-                "description": "Audit anim + ref_tool.",
+                "description": "Audit anim.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -641,12 +666,12 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_rig_info",
-                "description": "Rig bones/IK info.",
+                "description": "Rig info.",
                 "inputSchema": { "type": "object", "properties": { "rig": { "type": "string" } } }
             }),
             json!({
                 "name": "scene_bake_maps",
-                "description": "Bake AO/curv/normal PNGs.",
+                "description": "Bake PBR maps.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -664,7 +689,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_audit",
-                "description": "3D spatial/budget audit.",
+                "description": "3D audit.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -677,12 +702,12 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_anchors",
-                "description": "World AABB anchors for objects.",
+                "description": "AABB anchors.",
                 "inputSchema": { "type": "object", "properties": { "object": { "type": "string" } } }
             }),
             json!({
                 "name": "scene_qa_pack",
-                "description": "Numeric+render QA pack.",
+                "description": "QA pack.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -745,14 +770,18 @@ pub(super) fn tools_list() -> &'static Value {
         tools.extend(super::app_studio::studio_tool_schemas());
         tools.extend(crate::mcp_ui::ui_tool_schemas());
         tools.extend(crate::mcp_sfx::sfx_tool_schemas());
-        // Inject optional scene_id / ui_id isolation parameter across all stateful tools for parallel /swarm workflows
+        // Inject compact scene_id / ui_id isolation params across stateful tools (session alias also accepted at runtime)
         for tool in &mut tools {
             let tname = tool.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if let Some(props) = tool.pointer_mut("/inputSchema/properties").and_then(|v| v.as_object_mut()) {
-                if tname.starts_with("scene_") || tname.starts_with("roblox_") || tname == "spatial_query" || tname == "sfx_sync" {
+                let is_ui = tname.starts_with("ui_") || tname == "roblox_ui_export" || tname == "scene_ui_grid";
+                let is_scene = !is_ui
+                    && !matches!(tname.as_str(), "scene_spec" | "roblox_upload_asset")
+                    && (tname.starts_with("scene_") || tname.starts_with("roblox_") || tname == "spatial_query" || tname == "sfx_sync");
+                if is_scene {
                     props.entry("scene_id".to_string()).or_insert_with(|| json!({ "type": "string" }));
                 }
-                if tname.starts_with("ui_") || tname == "roblox_ui_export" || tname == "scene_ui_grid" {
+                if is_ui && tname != "ui_spec" {
                     props.entry("ui_id".to_string()).or_insert_with(|| json!({ "type": "string" }));
                 }
             }

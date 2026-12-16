@@ -18,7 +18,7 @@ pub(crate) fn session_ui_pool() -> &'static Mutex<HashMap<String, UiGridSpec>> {
 }
 
 fn insert_session_ui(uid: String, spec: UiGridSpec) {
-    const MAX_UI_SESSIONS: usize = 8;
+    const MAX_UI_SESSIONS: usize = 24;
     if let Ok(mut g) = session_ui_pool().lock() {
         if !g.contains_key(&uid) && g.len() >= MAX_UI_SESSIONS {
             if let Some(evict_k) = g.keys().find(|k| k.as_str() != "default").cloned().or_else(|| g.keys().next().cloned()) {
@@ -31,6 +31,7 @@ fn insert_session_ui(uid: String, spec: UiGridSpec) {
 
 fn ui_id_from_args(args: &Value) -> String {
     args.get("ui_id")
+        .or_else(|| args.get("session"))
         .or_else(|| args.get("scene_id"))
         .and_then(|v| v.as_str())
         .map(|s| s.trim())
@@ -128,7 +129,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_exec",
-            "description": "Run UI DSL + export + opt dual 1080p/mobile TopBar preview + audit.",
+            "description": "Run UI DSL + export/preview/patch.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -136,6 +137,8 @@ pub fn ui_tool_schemas() -> Vec<Value> {
                     "vars": { "type": "object" },
                     "reset": { "type": "boolean" },
                     "format": { "type": "string" },
+                    "patch_mode": {},
+                    "component": { "type": "string" },
                     "path": { "type": "string" },
                     "dual_preview": { "type": "boolean" },
                     "dual_path": { "type": "string" },
@@ -146,7 +149,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_audit",
-            "description": "Audit UI overflow/overlap/WCAG + opt safe_area, dual_viewport & autofix.",
+            "description": "Audit UI WCAG/safe_area/component.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -154,6 +157,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
                     "dsl": { "type": "string" },
                     "spec_json": { "type": "string" },
                     "format": { "type": "string" },
+                    "component": { "type": "string" },
                     "safe_area": { "type": "string" },
                     "dual_viewport": { "type": "boolean" },
                     "autofix": { "type": "boolean" }
@@ -162,7 +166,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_state",
-            "description": "Inspect resolved UI layer rects & canvas.",
+            "description": "Inspect UI layer rects.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": { "type": "string" } }
@@ -238,7 +242,11 @@ pub fn try_call_ui_tool(
             };
             let dsl = full_dsl.as_str();
             let uid = ui_id_from_args(args);
-            let reset = args.get("reset").and_then(|v| v.as_bool()).unwrap_or(false);
+            let patch_mode_str = args.get("patch_mode").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+            let patch_active = args.get("patch_mode").and_then(|v| v.as_bool()).unwrap_or(false)
+                || matches!(patch_mode_str.as_str(), "component" | "merge" | "restyle" | "panel");
+            let comp_filter = args.get("component").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+            let reset = if patch_active { false } else { args.get("reset").and_then(|v| v.as_bool()).unwrap_or(false) };
             let mut spec = if reset {
                 build_ui_from_dsl("").0
             } else {
@@ -255,7 +263,15 @@ pub fn try_call_ui_tool(
                 let ep = if reset { "/api/ui/dsl?reset=1" } else { "/api/ui/dsl" };
                 let _ = http_post(addr, ep, "text/plain; charset=utf-8", Some(dsl.as_bytes()));
             }
-            let audit = audit_ui_spec(&spec);
+            let eval_spec = if let Some(cname) = comp_filter {
+                match crate::ui_maker::extract_component_spec(&spec, cname) {
+                    Ok((sub, _)) => sub,
+                    Err(e) => return Some(tool_err(e)),
+                }
+            } else {
+                spec.clone()
+            };
+            let audit = audit_ui_spec(&eval_spec);
             let issues = audit.get("issue_count").and_then(|v| v.as_u64()).unwrap_or(0);
             crate::mcp::app_studio_live::record_live_ui(
                 &uid_for_live,
@@ -343,6 +359,12 @@ pub fn try_call_ui_tool(
         }
         "ui_audit" => match resolve_spec(args) {
             Ok(mut spec) => {
+                if let Some(cname) = args.get("component").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    match crate::ui_maker::extract_component_spec(&spec, cname) {
+                        Ok((sub, _)) => spec = sub,
+                        Err(e) => return Some(tool_err(e)),
+                    }
+                }
                 let safe_area = args.get("safe_area").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
                 let do_fix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(false);
                 let platform = safe_area.unwrap_or("all");
@@ -388,6 +410,7 @@ pub fn try_call_ui_tool(
                 }))
                 .collect();
             Some(tool_ok(serde_json::to_string_pretty(&json!({
+                "ui_id": ui_id_from_args(args),
                 "canvas": crate::ui_maker::compute_ui_dimensions(&spec),
                 "format": spec.format,
                 "layer_count": spec.layers.len(),

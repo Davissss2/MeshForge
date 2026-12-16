@@ -1085,6 +1085,8 @@ fn main() {
             let mut do_autofix = false;
             let mut run_audit = false;
             let mut strict = false;
+            let mut patch_mode_opt: Option<String> = None;
+            let mut component_opt: Option<String> = None;
             let mut cli_vars: Vec<(String, String)> = Vec::new();
             let mut i = 2;
             while i < args.len() {
@@ -1102,6 +1104,8 @@ fn main() {
                     "--var" | "-D" => { i += 1; if let Some(v) = args.get(i).and_then(|s| scene::include::parse_var_arg(s)) { cli_vars.push(v); } }
                     "-o" => { i += 1; if let Some(v) = args.get(i) { outs.push(v.clone()); } }
                     "--roblox" => { i += 1; if let Some(v) = args.get(i) { outs.push(v.clone()); } }
+                    "--patch-mode" => { i += 1; patch_mode_opt = args.get(i).cloned(); }
+                    "--component" => { i += 1; component_opt = args.get(i).cloned(); }
                     "--assets" | "--assets-json" => { i += 1; assets_arg = args.get(i).cloned(); }
                     "--format" => { i += 1; fmt_opt = args.get(i).cloned(); }
                     "--states-sheet" => { i += 1; states_sheet_out = args.get(i).cloned(); }
@@ -1169,14 +1173,20 @@ fn main() {
                 if let Err(e) = fs::write(spath, &bytes) { eprintln!("Failed writing {}: {}", spath, e); process::exit(1); }
                 println!("UI-STATES-SHEET {} ({} bytes)", spath, bytes.len());
             }
+            let ui_export_opts = ui_maker::RobloxUiExportOptions {
+                patch_mode: patch_mode_opt.is_some() || component_opt.is_some(),
+                patch_kind: patch_mode_opt.clone().or_else(|| component_opt.as_ref().map(|_| "component".into())),
+                component: component_opt.clone(),
+                ..Default::default()
+            };
             for path in outs {
                 if path == "-" {
-                    print!("{}", ui_maker::export_roblox_luau_with_assets(&spec, &asset_map));
+                    print!("{}", ui_maker::export_roblox_luau_with_options(&spec, &asset_map, &ui_export_opts));
                     continue;
                 }
                 let low = path.to_lowercase();
                 let bytes = if low.ends_with(".zip") { ui_maker::export_ui_pack_zip(&spec) }
-                    else if low.ends_with(".luau") || low.ends_with(".lua") { ui_maker::export_roblox_luau_with_assets(&spec, &asset_map).into_bytes() }
+                    else if low.ends_with(".luau") || low.ends_with(".lua") { ui_maker::export_roblox_luau_with_options(&spec, &asset_map, &ui_export_opts).into_bytes() }
                     else if low.ends_with(".rbxmx") { ui_maker::export_roblox_rbxmx_with_assets(&spec, &asset_map).into_bytes() }
                     else if low.ends_with(".gif") { ui_maker::render_ui_animated_gif(&spec, 16, 12) }
                     else if low.ends_with(".svg") { ui_maker::export_ui_svg(&spec).into_bytes() }

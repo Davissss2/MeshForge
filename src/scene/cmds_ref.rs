@@ -42,10 +42,14 @@ fn ref_limb_display_name(ref_id: &str) -> &str {
         "__ref_RightUpperArm" => "RightUpperArm",
         "__ref_LeftLowerArm" => "LeftLowerArm",
         "__ref_RightLowerArm" => "RightLowerArm",
+        "__ref_LeftHand" => "LeftHand",
+        "__ref_RightHand" => "RightHand",
         "__ref_LeftUpperLeg" => "LeftUpperLeg",
         "__ref_RightUpperLeg" => "RightUpperLeg",
         "__ref_LeftLowerLeg" => "LeftLowerLeg",
         "__ref_RightLowerLeg" => "RightLowerLeg",
+        "__ref_LeftFoot" => "LeftFoot",
+        "__ref_RightFoot" => "RightFoot",
         other => other.strip_prefix("__ref_").unwrap_or(other),
     }
 }
@@ -55,6 +59,7 @@ impl SceneEngine {
         let mode = args.first().map(|s| s.to_lowercase()).unwrap_or_else(|| "roblox_r6".into());
         if mode == "clear" || mode == "off" || mode == "rm" || mode == "none" {
             self.state.objects.retain(|o| !o.is_ref);
+            self.state.rig_previews.clear();
             return Ok(());
         }
         if mode == "fit" {
@@ -117,16 +122,37 @@ impl SceneEngine {
             objs.push(ref_part(&format!("{}RightUpperArm", prefix), "rbox", vec![&ss(0.90), &ss(1.28), &ss(0.90), &ss(0.08), "2"], pt(-1.55, 3.30, 0.02), [0.0; 3]));
             objs.push(ref_part(&format!("{}LeftLowerArm", prefix), "rbox", vec![&ss(0.82), &ss(0.74), &ss(1.28), &ss(0.08), "2"], pt(1.52, 2.66, 0.66), [0.0; 3]));
             objs.push(ref_part(&format!("{}RightLowerArm", prefix), "rbox", vec![&ss(0.82), &ss(0.74), &ss(1.28), &ss(0.08), "2"], pt(-1.52, 2.66, 0.66), [0.0; 3]));
+            objs.push(ref_part(&format!("{}LeftHand", prefix), "rbox", vec![&ss(0.68), &ss(0.56), &ss(0.68), &ss(0.10), "2"], pt(1.52, 2.66, 1.48), [0.0; 3]));
+            objs.push(ref_part(&format!("{}RightHand", prefix), "rbox", vec![&ss(0.68), &ss(0.56), &ss(0.68), &ss(0.10), "2"], pt(-1.52, 2.66, 1.48), [0.0; 3]));
         };
 
+        let is_hold_pose = matches!(pair_pose.as_str(), "hold" | "grip" | "tool" | "cast" | "aim");
         let spawn_r15_standing = |objs: &mut Vec<SceneObject>, prefix: &str, base_off: [f32; 3]| {
-            objs.push(ref_part(&format!("{}LowerTorso", prefix), "rbox", vec![&sp(0.44), &sp(0.22), &sp(0.26), &sp(0.03), "2"], [base_off[0], base_off[1] + 0.98 * sc, base_off[2]], [0.0; 3]));
-            objs.push(ref_part(&format!("{}UpperTorso", prefix), "rbox", vec![&sp(0.48), &sp(0.44), &sp(0.28), &sp(0.04), "2"], [base_off[0], base_off[1] + 1.28 * sc, base_off[2]], [0.0; 3]));
-            objs.push(ref_part(&format!("{}Head", prefix), "rbox", vec![&sp(0.36), &sp(0.36), &sp(0.36), &sp(0.06), "3"], [base_off[0], base_off[1] + 1.66 * sc, base_off[2]], [0.0; 3]));
-            objs.push(ref_part(&format!("{}LeftUpperArm", prefix), "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [base_off[0] + 0.36 * sc, base_off[1] + 1.22 * sc, base_off[2]], [0.0; 3]));
-            objs.push(ref_part(&format!("{}RightUpperArm", prefix), "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [base_off[0] - 0.36 * sc, base_off[1] + 1.22 * sc, base_off[2]], [0.0; 3]));
-            objs.push(ref_part(&format!("{}LeftUpperLeg", prefix), "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [base_off[0] + 0.13 * sc, base_off[1] + 0.44 * sc, base_off[2]], [0.0; 3]));
-            objs.push(ref_part(&format!("{}RightUpperLeg", prefix), "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [base_off[0] - 0.13 * sc, base_off[1] + 0.44 * sc, base_off[2]], [0.0; 3]));
+            let ss = |v: f32| format!("{:.4}", v * stud_u);
+            let pt = |x: f32, y: f32, z: f32| [base_off[0] + x * stud_u, base_off[1] + y * stud_u, base_off[2] + z * stud_u];
+            // Exact 1:1 Roblox R15 standing mannequin (~5.2 studs tall) with full Left/Right Hand sockets
+            objs.push(ref_part(&format!("{}LeftFoot", prefix), "rbox", vec![&ss(0.88), &ss(0.32), &ss(0.96), &ss(0.06), "2"], pt(0.52, 0.16, 0.04), [0.0; 3]));
+            objs.push(ref_part(&format!("{}RightFoot", prefix), "rbox", vec![&ss(0.88), &ss(0.32), &ss(0.96), &ss(0.06), "2"], pt(-0.52, 0.16, 0.04), [0.0; 3]));
+            objs.push(ref_part(&format!("{}LeftLowerLeg", prefix), "rbox", vec![&ss(0.86), &ss(0.86), &ss(0.86), &ss(0.07), "2"], pt(0.52, 0.75, 0.0), [0.0; 3]));
+            objs.push(ref_part(&format!("{}RightLowerLeg", prefix), "rbox", vec![&ss(0.86), &ss(0.86), &ss(0.86), &ss(0.07), "2"], pt(-0.52, 0.75, 0.0), [0.0; 3]));
+            objs.push(ref_part(&format!("{}LeftUpperLeg", prefix), "rbox", vec![&ss(0.92), &ss(0.96), &ss(0.92), &ss(0.08), "2"], pt(0.52, 1.66, 0.0), [0.0; 3]));
+            objs.push(ref_part(&format!("{}RightUpperLeg", prefix), "rbox", vec![&ss(0.92), &ss(0.96), &ss(0.92), &ss(0.08), "2"], pt(-0.52, 1.66, 0.0), [0.0; 3]));
+            objs.push(ref_part(&format!("{}LowerTorso", prefix), "rbox", vec![&ss(1.94), &ss(0.56), &ss(1.02), &ss(0.08), "2"], pt(0.0, 2.42, 0.0), [0.0; 3]));
+            objs.push(ref_part(&format!("{}UpperTorso", prefix), "rbox", vec![&ss(2.04), &ss(1.42), &ss(1.04), &ss(0.10), "2"], pt(0.0, 3.41, 0.0), [0.0; 3]));
+            objs.push(ref_part(&format!("{}Head", prefix), "rbox", vec![&ss(1.20), &ss(1.20), &ss(1.20), &ss(0.16), "3"], pt(0.0, 4.72, 0.0), [0.0; 3]));
+            objs.push(ref_part(&format!("{}LeftUpperArm", prefix), "rbox", vec![&ss(0.88), &ss(0.96), &ss(0.88), &ss(0.08), "2"], pt(1.48, 3.60, 0.0), [0.0; 3]));
+            objs.push(ref_part(&format!("{}LeftLowerArm", prefix), "rbox", vec![&ss(0.80), &ss(0.82), &ss(0.80), &ss(0.07), "2"], pt(1.48, 2.72, 0.0), [0.0; 3]));
+            objs.push(ref_part(&format!("{}LeftHand", prefix), "rbox", vec![&ss(0.68), &ss(0.46), &ss(0.68), &ss(0.09), "2"], pt(1.48, 2.08, 0.0), [0.0; 3]));
+            if is_hold_pose {
+                // Standard Roblox Tool-Hold right arm pose (forearm pitched forward +Z in MeshForge = -Z Roblox front)
+                objs.push(ref_part(&format!("{}RightUpperArm", prefix), "rbox", vec![&ss(0.88), &ss(0.96), &ss(0.88), &ss(0.08), "2"], pt(-1.48, 3.60, 0.14), [-18.0, 0.0, 0.0]));
+                objs.push(ref_part(&format!("{}RightLowerArm", prefix), "rbox", vec![&ss(0.80), &ss(0.82), &ss(0.80), &ss(0.07), "2"], pt(-1.48, 3.04, 0.68), [-72.0, 0.0, 0.0]));
+                objs.push(ref_part(&format!("{}RightHand", prefix), "rbox", vec![&ss(0.68), &ss(0.48), &ss(0.68), &ss(0.09), "2"], pt(-1.48, 2.86, 1.32), [-90.0, 0.0, 0.0]));
+            } else {
+                objs.push(ref_part(&format!("{}RightUpperArm", prefix), "rbox", vec![&ss(0.88), &ss(0.96), &ss(0.88), &ss(0.08), "2"], pt(-1.48, 3.60, 0.0), [0.0; 3]));
+                objs.push(ref_part(&format!("{}RightLowerArm", prefix), "rbox", vec![&ss(0.80), &ss(0.82), &ss(0.80), &ss(0.07), "2"], pt(-1.48, 2.72, 0.0), [0.0; 3]));
+                objs.push(ref_part(&format!("{}RightHand", prefix), "rbox", vec![&ss(0.68), &ss(0.46), &ss(0.68), &ss(0.09), "2"], pt(-1.48, 2.08, 0.0), [0.0; 3]));
+            }
         };
 
         match mode.as_str() {
@@ -170,7 +196,11 @@ impl SceneEngine {
                 self.state.objects.push(ref_part("__ref_Torso", "rbox", vec![&sp(0.72), &sp(0.72), &sp(0.36), &sp(0.025), "2"], [off[0], off[1] + 1.08 * sc, off[2]], [0.0; 3]));
                 self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&sp(0.42), &sp(0.38), &sp(0.42), &sp(0.07), "3"], [off[0], off[1] + 1.63 * sc, off[2]], [0.0; 3]));
                 self.state.objects.push(ref_part("__ref_LeftArm", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] + 0.54 * sc, off[1] + 1.08 * sc, off[2]], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightArm", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] - 0.54 * sc, off[1] + 1.08 * sc, off[2]], [0.0; 3]));
+                if is_hold_pose {
+                    self.state.objects.push(ref_part("__ref_RightArm", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] - 0.54 * sc, off[1] + 1.26 * sc, off[2] + 0.28 * sc], [-90.0, 0.0, 0.0]));
+                } else {
+                    self.state.objects.push(ref_part("__ref_RightArm", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] - 0.54 * sc, off[1] + 1.08 * sc, off[2]], [0.0; 3]));
+                }
                 self.state.objects.push(ref_part("__ref_LeftLeg", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] + 0.18 * sc, off[1] + 0.36 * sc, off[2]], [0.0; 3]));
                 self.state.objects.push(ref_part("__ref_RightLeg", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] - 0.18 * sc, off[1] + 0.36 * sc, off[2]], [0.0; 3]));
             }
@@ -266,6 +296,18 @@ impl SceneEngine {
         }
         if !parts_map.is_empty() {
             map.insert("parts".into(), Value::Object(parts_map));
+        }
+        if !self.state.rig_previews.is_empty() {
+            let previews: Vec<Value> = self.state.rig_previews.iter().map(|rp| json!({
+                "target": rp.target,
+                "limb": rp.limb,
+                "members": rp.members,
+                "c0": rp.c0,
+                "c1": rp.c1,
+                "c0_luau": super::cmds_rig_attach::format_cframe6_luau(rp.c0),
+                "c1_luau": super::cmds_rig_attach::format_cframe6_luau(rp.c1),
+            })).collect();
+            map.insert("rig_previews".into(), Value::Array(previews));
         }
         Some(Value::Object(map))
     }

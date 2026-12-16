@@ -16,6 +16,7 @@ mod jpeg_decode;
 pub(crate) mod layout;
 mod prep_icons;
 mod roblox_layers;
+mod roblox_patch;
 mod roblox_prod;
 mod roblox_rbxmx;
 mod roblox_runtime;
@@ -38,6 +39,7 @@ pub use prep_icons::clean_icon_chroma;
 pub use prep_icons::{run_prep_icons, PrepIconsOptions};
 #[cfg(test)]
 pub use roblox_script::build_asset_ids_luau;
+pub use roblox_patch::extract_component_spec;
 pub use roblox_script::{
     analyze_roblox_transform, build_roblox_import_luau,
     build_roblox_import_luau_with_assets, build_roblox_import_luau_with_options,

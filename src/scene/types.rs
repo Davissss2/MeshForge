@@ -308,6 +308,36 @@ pub struct SocketDef {
     pub parent: Option<String>, // objId OR "rigId:boneName"
 }
 
+fn default_joint_kind() -> String {
+    "motor6d".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JointDef {
+    pub id: String,
+    pub part0: String,
+    pub part1: String,
+    #[serde(default)]
+    pub pivot: Option<[f32; 3]>,
+    #[serde(default)]
+    pub rot: [f32; 3],
+    #[serde(default)]
+    pub c0: Option<[f32; 6]>,
+    #[serde(default)]
+    pub c1: Option<[f32; 6]>,
+    #[serde(default = "default_joint_kind")]
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RigPreviewAttach {
+    pub target: String,
+    pub members: Vec<String>,
+    pub limb: String,
+    pub c0: [f32; 6],
+    pub c1: [f32; 6],
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SceneObject {
     pub id: String,
@@ -650,6 +680,10 @@ pub struct SceneState {
     pub instance_arrays: BTreeMap<String, Vec<InstanceTransform>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resolved_assets: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<JointDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rig_previews: Vec<RigPreviewAttach>,
 }
 
 fn default_units() -> String {
@@ -722,6 +756,8 @@ impl Default for SceneState {
             sfx_defs: BTreeMap::new(),
             instance_arrays: BTreeMap::new(),
             resolved_assets: BTreeMap::new(),
+            joints: Vec::new(),
+            rig_previews: Vec::new(),
         }
     }
 }

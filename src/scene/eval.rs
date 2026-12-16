@@ -689,6 +689,10 @@ impl SceneEngine {
                         mat = base_mat.mul(mat4_from_tqs(sk.pos, euler_deg_to_quat(sk.rot), [1.0, 1.0, 1.0]));
                     }
                 }
+            } else if !root_obj.is_ref && !self.state.rig_previews.is_empty() {
+                if let Some(pm) = self.resolve_rig_preview_for_root(&root_obj.id, t, clip, map, rig_world_poses) {
+                    mat = pm;
+                }
             }
         }
         for o in chain.into_iter().rev() {

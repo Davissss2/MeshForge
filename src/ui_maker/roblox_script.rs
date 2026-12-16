@@ -21,6 +21,8 @@ pub use super::roblox_runtime::build_roblox_studio_plugin_luau;
 pub struct RobloxUiExportOptions {
     pub layout_mode: Option<String>, // "hud" | "modal" | "prompt" | "surface_gui" | "view_module" | None
     pub patch_mode: bool,            // true -> restyle existing ScreenGui in-place without destroying paths
+    pub patch_kind: Option<String>,  // None | Some("restyle") | Some("component") | Some("merge")
+    pub component: Option<String>,   // target component/sub-panel ID for patch_mode="component"
     pub patch_target: Option<String>,// override ScreenGui name
     pub polaris_module: bool,        // true -> emit --!strict ModuleScript ready for `polaris push`
     pub view_module: bool,           // true -> emit lightweight HUDView.luau returning { Gui, Root, Refs, Destroy }
@@ -35,6 +37,8 @@ impl Default for RobloxUiExportOptions {
         Self {
             layout_mode: None,
             patch_mode: false,
+            patch_kind: None,
+            component: None,
             patch_target: None,
             polaris_module: false,
             view_module: false,
@@ -97,7 +101,7 @@ pub(super) fn safe_ident(s: &str, idx: usize) -> String {
     }
 }
 
-fn pascal_ref_key(s: &str) -> String {
+pub(super) fn pascal_ref_key(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut cap_next = true;
     for ch in s.chars() {
@@ -289,8 +293,40 @@ pub fn build_roblox_import_luau_ex(
     asset_map: &HashMap<String, String>,
     opts: &RobloxUiExportOptions,
 ) -> String {
+    let is_component_patch = opts
+        .patch_kind
+        .as_deref()
+        .map(|k| k.eq_ignore_ascii_case("component"))
+        .unwrap_or(false)
+        || opts.component.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let is_merge_patch = opts
+        .patch_kind
+        .as_deref()
+        .map(|k| k.eq_ignore_ascii_case("merge"))
+        .unwrap_or(false);
     let mut resolved = spec.clone();
     super::layout::resolve_retained_layouts(&mut resolved);
+    let mut component_resolved_name = opts
+        .component
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            resolved
+                .layers
+                .first()
+                .map(|l| l.id.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| resolved.title.clone())
+        });
+    if is_component_patch {
+        if let Some(ref comp_q) = opts.component.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Ok((sub_spec, cname)) = super::roblox_patch::extract_component_spec(&resolved, comp_q) {
+                resolved = sub_spec;
+                component_resolved_name = cname;
+            }
+        }
+    }
     let spec = &resolved;
     let sw = sheet_w.max(1) as f32;
     let sh = sheet_h.max(1) as f32;
@@ -300,13 +336,13 @@ pub fn build_roblox_import_luau_ex(
         .unwrap_or(&spec.layout_mode)
         .to_lowercase();
     let (base_mode, mode_arg) = raw_mode.split_once(':').unwrap_or((raw_mode.as_str(), ""));
-    if matches!(base_mode, "prompt" | "proximity_prompt") {
+    if matches!(base_mode, "prompt" | "proximity_prompt") && !is_component_patch {
         let mut p_opts = opts.clone();
         if mode_arg == "compact" { p_opts.compact = true; }
         return super::roblox_prod::build_roblox_prompt_luau(spec, &p_opts);
     }
-    let is_view_module = opts.view_module || matches!(base_mode, "view_module" | "view");
-    let is_surface = matches!(base_mode, "surface_gui" | "surface" | "kds" | "diegetic");
+    let is_view_module = !is_component_patch && (opts.view_module || matches!(base_mode, "view_module" | "view"));
+    let is_surface = !is_component_patch && matches!(base_mode, "surface_gui" | "surface" | "kds" | "diegetic");
     let surface_face = {
         let raw_f = opts.surface_face.as_deref()
             .filter(|s| !s.trim().is_empty())
@@ -321,7 +357,7 @@ pub fn build_roblox_import_luau_ex(
             _ => "Front",
         }
     };
-    let is_modal = if is_surface {
+    let is_modal = if is_surface || is_component_patch {
         false
     } else {
         is_modal_spec(spec, if is_view_module && matches!(base_mode, "view_module" | "view") { None } else { opts.layout_mode.as_deref() })
@@ -715,6 +751,29 @@ end
         );
     }
 
+    if is_component_patch {
+        let single_root_name = if roots.len() == 1 {
+            let l = &spec.layers[nodes[roots[0]].layer_idx];
+            Some(safe_ident(&l.id, nodes[roots[0]].layer_idx))
+        } else {
+            None
+        };
+        return super::roblox_patch::build_roblox_component_patch_luau(
+            spec,
+            sheet_w,
+            sheet_h,
+            &component_resolved_name,
+            font_url,
+            font_weight,
+            &merged_assets,
+            need_resolve_img,
+            &helpers,
+            &body,
+            single_root_name.as_deref(),
+            opts.initial_visible,
+        );
+    }
+
     let gui_class = if is_surface { "SurfaceGui" } else { "ScreenGui" };
     if is_view_module {
         let mut ref_names: Vec<String> = Vec::new();
@@ -857,7 +916,7 @@ end
         },
         init_vis_backdrop = if opts.initial_visible == Some(false) { "; backdrop.Visible = false" } else { "" },
         init_vis_root = if opts.initial_visible == Some(false) { "; root.Visible = false" } else { "" },
-        patch_mode = if opts.patch_mode { "true" } else { "false" },
+        patch_mode = if opts.patch_mode || is_merge_patch { "true" } else { "false" },
         tot = stats.total_nodes + spec.cards.len(),
         gui_name = luau_str(gui_name),
         font_url = luau_str(font_url),

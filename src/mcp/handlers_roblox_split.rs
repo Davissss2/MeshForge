@@ -282,7 +282,7 @@ pub(super) fn split_part_suffix(model_name: &str, mat_name: &str, used: &mut Has
     cand
 }
 
-fn mat_is_alpha_cutout(mat: &MaterialDef) -> bool {
+pub(super) fn mat_is_alpha_cutout(mat: &MaterialDef) -> bool {
     mat.opacity < 0.99
         || mat.blend == "alpha"
         || mat.alpha_cut[0] > 0.0

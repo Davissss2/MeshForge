@@ -20,6 +20,7 @@ mod cmds_physics;
 mod cmds_query;
 mod cmds_ref;
 mod cmds_rig;
+pub(crate) mod cmds_rig_attach;
 mod cmds_scene;
 mod cmds_surface_ops;
 mod cmds_utils;
@@ -1008,6 +1009,7 @@ impl SceneEngine {
             "bone_chain" => self.cmd_bone_chain(&tokens[1..]),
             "ref_rig" | "ref" => self.cmd_ref_rig(&tokens[1..]),
             "ref_tool" | "tool_ref" => self.cmd_ref_tool(&tokens[1..]),
+            "attach_rig" | "rig_preview" => self.cmd_attach_rig(&tokens[1..]),
             "bind" | "skin" => self.cmd_bind(&tokens[1..]),
             "attach" => self.cmd_attach(&tokens[1..]),
             "limb" | "bone_mesh" => self.cmd_limb(&tokens[1..]),
@@ -1026,6 +1028,7 @@ impl SceneEngine {
             // --- MULTI-ENGINE GAME DEV (GODOT 4 / UNREAL 5 / ROBLOX) ---
             "collider" | "col" => self.cmd_collider(&tokens[1..]),
             "socket" | "marker" => self.cmd_socket(&tokens[1..]),
+            "joint" | "motor6d" => self.cmd_joint(&tokens[1..]),
             "morph" | "blendshape" => self.cmd_morph(&tokens[1..]),
             "morph_pack" | "morphpack" => self.cmd_morph_pack(&tokens[1..]),
             "event" | "notify" => self.cmd_event(&tokens[1..]),
