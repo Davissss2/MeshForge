@@ -739,14 +739,28 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             }
             let prev_units = engine.state.units.clone();
             let prev_rig_previews = engine.state.rig_previews.clone();
+            let mut work_eng = engine.snapshot_for_read();
             if let Some(u_ov) = args.get("units").and_then(|v| v.as_str()).map(|s| s.trim().to_lowercase()) {
                 if u_ov == "studs" || u_ov == "meters" {
-                    engine.state.units = u_ov;
+                    work_eng.state.units = u_ov;
                 }
             }
             // Temporarily clear ghost hand-preview transforms during model export so GLB/FBX stay in clean model-local space
             // while `prev_rig_previews` are still emitted verbatim into `rig_manifest.grip_attachments`.
-            engine.state.rig_previews.clear();
+            work_eng.state.rig_previews.clear();
+            let pivot_mode = args
+                .get("pivot_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("bottom_center")
+                .trim()
+                .to_ascii_lowercase();
+            let split_by_raw_pre = args.get("split_by").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+            let is_split_art_pre = matches!(split_by_raw_pre.as_str(), "group" | "groups" | "part" | "parts");
+            if pivot_mode == "bottom_center" {
+                // Bake minY = 0 (and horizontal bottom-center for non-articulated props) so Build Mode never sinks below floor!
+                super::handlers_roblox_split::bake_engine_pivot_bottom_center(&mut work_eng, !is_split_art_pre);
+            }
+            let engine = &mut work_eng;
             let export_res = (|| -> Value {
             let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("MeshForgeModel");
             let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
@@ -791,7 +805,20 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let material_variant = args.get("material_variant").and_then(|v| v.as_bool()).unwrap_or(false);
             let export_material_variants = args.get("export_material_variants").and_then(|v| v.as_bool()).unwrap_or(material_variant);
             let studs_per_tile = args.get("studs_per_tile").and_then(|v| v.as_f64()).unwrap_or(8.0).clamp(1.0, 64.0) as f32;
-            let ground_seat = args.get("ground_seat").and_then(|v| v.as_bool()).unwrap_or(true);
+            let ground_seat = args.get("ground_seat").and_then(|v| v.as_bool()).unwrap_or(pivot_mode == "bottom_center");
+            let fp_attrs = crate::game_export::compute_model_footprint_attrs(engine, scale);
+            let attrs_json = {
+                let mut m = serde_json::Map::new();
+                m.insert("PivotMode".into(), json!(pivot_mode));
+                m.insert("FootprintX".into(), json!(fp_attrs.footprint_x));
+                m.insert("FootprintZ".into(), json!(fp_attrs.footprint_z));
+                m.insert("SurfaceY".into(), json!(fp_attrs.surface_y));
+                m.insert("ModelHeight".into(), json!(fp_attrs.model_height));
+                if let Some(sh) = fp_attrs.seat_height {
+                    m.insert("SeatHeight".into(), json!(sh));
+                }
+                Value::Object(m)
+            };
             let roblox_axes = args.get("roblox_axes").and_then(|v| v.as_bool()).unwrap_or(true);
             let target_height_studs = args.get("target_height_studs").and_then(|v| v.as_f64()).map(|v| v as f32).filter(|h| *h > 0.01);
             let export_colliders = args.get("export_colliders").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -945,6 +972,9 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     "roblox_max": m_max,
                     "model_size": m_sz,
                     "model_center": m_ctr,
+                    "pivot_mode": pivot_mode,
+                    "baked_min_y": m_min[1],
+                    "attributes": attrs_json,
                     "atlas_res": atlas_res,
                     "alpha_mode": pbr.alpha_mode,
                     "color_map": col_path,
@@ -1365,6 +1395,9 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     "roblox_max": m_max,
                     "model_size": m_sz,
                     "model_center": m_ctr,
+                    "pivot_mode": pivot_mode,
+                    "baked_min_y": m_min[1],
+                    "attributes": attrs_json,
                     "submeshes": manifest_subs
                 });
                 let manifest_str = serde_json::to_string_pretty(&manifest).unwrap_or_default();
@@ -1439,6 +1472,9 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     "roblox_max": m_max,
                     "model_size": m_sz,
                     "model_center": m_ctr,
+                    "pivot_mode": pivot_mode,
+                    "baked_min_y": m_min[1],
+                    "attributes": attrs_json,
                     "submeshes": part_subs
                 });
                 let manifest_str = serde_json::to_string_pretty(&manifest).unwrap_or_default();
@@ -1619,8 +1655,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 name, out_luau, out_glb, glb_bytes.len(), pbr.mesh_id, engine.state.units, polaris, extra
             ))
             })();
-            engine.state.units = prev_units;
-            engine.state.rig_previews = prev_rig_previews;
+            let _ = (prev_units, prev_rig_previews);
             export_res
         }
         "roblox_install_rig" => {

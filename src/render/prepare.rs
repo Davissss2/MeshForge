@@ -1125,7 +1125,14 @@ fn prepare_render_scene_inner(
     let mut env = RenderEnv::from_scene(engine.state.env.as_str(), &engine.state.env_def);
     env.stud_grid_step = 2.0 / engine.studs_scale();
     env.hdri = load_hdri_cached(&engine.state.env_def.hdri_path);
-    let tonemap = TonemapMode::parse(&engine.state.env_def.tonemap);
+    let env_low = engine.state.env.to_ascii_lowercase();
+    let tonemap = if engine.state.env_def.tonemap.trim().is_empty()
+        && (env_low.starts_with("roblox_realistic") || env_low == "realistic")
+    {
+        TonemapMode::RobloxRealistic
+    } else {
+        TonemapMode::parse(&engine.state.env_def.tonemap)
+    };
     let show_studio_floor = !has_explicit_ground && !shadow_tris.is_empty() && !env.is_void && (!env.is_white || env.cyclorama);
 
     PreparedRenderScene {

@@ -732,4 +732,38 @@ impl UiGridSpec {
         super::layout::resolve_retained_layouts(self);
         true
     }
+
+    pub fn display_order(&self) -> Option<i32> {
+        self.tokens.get("__display_order").and_then(|s| s.trim().parse::<i32>().ok())
+    }
+
+    pub fn set_display_order(&mut self, order: i32) {
+        self.tokens.insert("__display_order".into(), order.to_string());
+    }
+
+    pub fn peer_guis(&self) -> Vec<(String, i32)> {
+        self.tokens
+            .get("__peer_guis")
+            .map(|raw| {
+                raw.split(';')
+                    .filter_map(|item| {
+                        let (n, o) = item.split_once('=')?;
+                        Some((n.trim().to_string(), o.trim().parse::<i32>().ok()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn add_peer_gui(&mut self, name: &str, order: i32) {
+        let mut peers = self.peer_guis();
+        peers.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        peers.push((name.to_string(), order));
+        let enc = peers
+            .into_iter()
+            .map(|(n, o)| format!("{}={}", n.replace([';', '='], "_"), o))
+            .collect::<Vec<_>>()
+            .join(";");
+        self.tokens.insert("__peer_guis".into(), enc);
+    }
 }

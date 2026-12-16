@@ -173,8 +173,22 @@ pub fn ui_tool_schemas() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ui_import",
+            "description": "Import UI (JSON/rbxmx/luau).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "source": { "type": "string" },
+                    "format": { "type": "string" },
+                    "target_gui": { "type": "string" },
+                    "include_dsl": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
             "name": "ui_diff",
-            "description": "Compare UI vs ref PNG.",
+            "description": "UI vs ref PNG.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -188,7 +202,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "prep_icons",
-            "description": "Slice/clean icon sheet -> 512px PNGs + opt Roblox upload.",
+            "description": "Slice icon sheet -> PNGs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -365,6 +379,17 @@ pub fn try_call_ui_tool(
                         Err(e) => return Some(tool_err(e)),
                     }
                 }
+                if let Some(d_ord) = args.get("display_order").and_then(|v| v.as_i64()) {
+                    spec.set_display_order(d_ord as i32);
+                }
+                if let Some(peers) = args.get("peer_guis").and_then(|v| v.as_array()) {
+                    for p in peers {
+                        if let Some(pn) = p.get("name").and_then(|v| v.as_str()) {
+                            let po = p.get("display_order").or_else(|| p.get("order")).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                            spec.add_peer_gui(pn, po);
+                        }
+                    }
+                }
                 let safe_area = args.get("safe_area").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
                 let do_fix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(false);
                 let platform = safe_area.unwrap_or("all");
@@ -384,7 +409,10 @@ pub fn try_call_ui_tool(
                 if let Some(fixes) = applied {
                     rep["applied_fixes"] = json!(fixes);
                 }
-                if args.get("dual_viewport").and_then(|v| v.as_bool()).unwrap_or(false) {
+                let want_dual = args.get("dual_viewport").and_then(|v| v.as_bool()).unwrap_or_else(|| {
+                    safe_area.map(|s| s.contains("19.5") || s.eq_ignore_ascii_case("all") || s.contains("mobile")).unwrap_or(false)
+                });
+                if want_dual {
                     let (_png, drep) = crate::ui_maker::render_dual_roblox_preview_png(&spec);
                     rep["dual_viewport"] = drep;
                 }
@@ -416,6 +444,48 @@ pub fn try_call_ui_tool(
                 "layer_count": spec.layers.len(),
                 "layers": layers
             })).unwrap_or_default()))
+        }
+        "ui_import" => {
+            let src = if let Some(s) = args.get("source").or_else(|| args.get("json")).or_else(|| args.get("rbxmx")).or_else(|| args.get("luau")).and_then(|v| v.as_str()) {
+                s.to_string()
+            } else if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
+                match fs::read_to_string(p) {
+                    Ok(s) => s,
+                    Err(e) => return Some(tool_err(format!("Failed reading '{}': {}", p, e))),
+                }
+            } else if let Some(tree_obj) = args.get("tree").filter(|v| v.is_object() || v.is_array()) {
+                serde_json::to_string(tree_obj).unwrap_or_default()
+            } else {
+                return Some(tool_err("ui_import requires 'path', 'source', or 'tree'".into()));
+            };
+            let fmt = args.get("format").and_then(|v| v.as_str()).or_else(|| {
+                args.get("path").and_then(|v| v.as_str()).and_then(|p| std::path::Path::new(p).extension().and_then(|e| e.to_str()))
+            });
+            let target_gui = args.get("target_gui").and_then(|v| v.as_str());
+            let cw = args.get("width").and_then(|v| v.as_u64()).unwrap_or(1920) as u32;
+            let ch = args.get("height").and_then(|v| v.as_u64()).unwrap_or(1080) as u32;
+            match crate::ui_maker::import_roblox_ui(&src, fmt, target_gui, cw, ch) {
+                Ok(imp) => {
+                    let uid = ui_id_from_args(args);
+                    insert_session_ui(uid.clone(), imp.spec.clone());
+                    let audit = audit_ui_spec(&imp.spec);
+                    let inc_dsl = args.get("include_dsl").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let mut resp = json!({
+                        "ui_id": uid,
+                        "screen_gui": imp.screen_gui_name,
+                        "display_order": imp.display_order,
+                        "peer_guis": imp.peer_guis,
+                        "node_count": imp.node_count,
+                        "paths": imp.paths,
+                        "audit_issue_count": audit["issue_count"]
+                    });
+                    if inc_dsl {
+                        resp["dsl"] = json!(imp.dsl);
+                    }
+                    Some(tool_ok(serde_json::to_string_pretty(&resp).unwrap_or_default()))
+                }
+                Err(e) => Some(tool_err(e)),
+            }
         }
         "ui_diff" => {
             let ref_path = match args.get("ref_path").and_then(|v| v.as_str()) {

@@ -10,6 +10,7 @@ mod cmds_building;
 mod cmds_check;
 mod cmds_craft;
 mod cmds_env_arch;
+mod cmds_ergonomics;
 mod cmds_forge;
 mod cmds_fx;
 mod cmds_fx_anime;

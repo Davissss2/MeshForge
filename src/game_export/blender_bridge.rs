@@ -87,6 +87,84 @@ impl Default for PbrAssetIds {
     }
 }
 
+/// Verified Build-Mode placement attributes computed in Roblox studs (minY = 0 bottom-center basis).
+#[derive(Clone, Debug)]
+pub struct ModelFootprintAttrs {
+    pub footprint_x: f32,
+    pub footprint_z: f32,
+    pub model_height: f32,
+    pub surface_y: f32,
+    pub seat_height: Option<f32>,
+}
+
+/// Compute `FootprintX`, `FootprintZ`, `ModelHeight`, `SurfaceY` (usable top counter/table/seat height above `minY = 0`),
+/// and optional `SeatHeight` in Roblox studs from the scene's visible non-ref meshes.
+pub fn compute_model_footprint_attrs(engine: &SceneEngine, scale: f32) -> ModelFootprintAttrs {
+    let sc = scale.clamp(0.05, 20.0);
+    let u_scale = engine.studs_scale() * sc;
+    let r4 = |v: f32| (v * 10000.0).round() / 10000.0;
+    let mut g_min = [f32::MAX; 3];
+    let mut g_max = [f32::MIN; 3];
+    let mut named_surface_max_y: Option<f32> = None;
+    let mut named_seat_max_y: Option<f32> = None;
+
+    for (o, mesh, wm) in engine.build_all_meshes() {
+        if !o.visible || o.is_ref || o.id.starts_with("UCX_") || mesh.positions.is_empty() {
+            continue;
+        }
+        let mut o_min_y = f32::MAX;
+        let mut o_max_y = f32::MIN;
+        for &vp in &mesh.positions {
+            let wp = wm.transform_point(Vec3::from_arr(vp));
+            g_min[0] = g_min[0].min(wp.x); g_min[1] = g_min[1].min(wp.y); g_min[2] = g_min[2].min(wp.z);
+            g_max[0] = g_max[0].max(wp.x); g_max[1] = g_max[1].max(wp.y); g_max[2] = g_max[2].max(wp.z);
+            o_min_y = o_min_y.min(wp.y);
+            o_max_y = o_max_y.max(wp.y);
+        }
+        let idl = o.id.to_ascii_lowercase();
+        let _ = o_min_y;
+        if idl.contains("seat") || idl.contains("cushion") || idl.contains("stool_top") || idl.contains("bench_top") {
+            named_seat_max_y = Some(named_seat_max_y.map(|m| m.max(o_max_y)).unwrap_or(o_max_y));
+        }
+        if idl.contains("tabletop")
+            || idl.contains("table_top")
+            || idl.contains("counter")
+            || idl.contains("surface")
+            || idl.contains("desk_top")
+            || idl.contains("shelf")
+            || idl.contains("bar_top")
+            || idl.ends_with("_top")
+        {
+            named_surface_max_y = Some(named_surface_max_y.map(|m| m.max(o_max_y)).unwrap_or(o_max_y));
+        }
+    }
+
+    if !g_min[0].is_finite() {
+        return ModelFootprintAttrs {
+            footprint_x: 0.0,
+            footprint_z: 0.0,
+            model_height: 0.0,
+            surface_y: 0.0,
+            seat_height: None,
+        };
+    }
+    let fx = r4(((g_max[0] - g_min[0]) * u_scale).max(0.0));
+    let fz = r4(((g_max[2] - g_min[2]) * u_scale).max(0.0));
+    let mh = r4(((g_max[1] - g_min[1]) * u_scale).max(0.0));
+    let sy = named_surface_max_y
+        .or(named_seat_max_y)
+        .map(|y| r4(((y - g_min[1]) * u_scale).max(0.0)))
+        .unwrap_or(mh);
+    let sh = named_seat_max_y.map(|y| r4(((y - g_min[1]) * u_scale).max(0.0)));
+    ModelFootprintAttrs {
+        footprint_x: fx,
+        footprint_z: fz,
+        model_height: mh,
+        surface_y: sy,
+        seat_height: sh,
+    }
+}
+
 /// Generates a production-ready Roblox Studio Luau script that instantiates a persistent
 /// MeshPart/Model (via uploaded FBX/GLB Model AssetId or Studio Import 3D `.fbx`) and binds a full
 /// PBR `SurfaceAppearance` (ColorMap, NormalMap, RoughnessMap, MetalnessMap) — zero EditableMesh!
@@ -134,6 +212,8 @@ pub fn build_roblox_meshpart_luau(
     };
     let expected_height_studs = if has_vis_bounds { (vis_max[1] - vis_min[1]).max(0.05) } else { 0.0 };
     let target_height_studs = pbr.target_height_studs.filter(|h| *h > 0.01).unwrap_or(0.0);
+    let fp_attrs = compute_model_footprint_attrs(engine, sc);
+    let pivot_mode_str = if pbr.ground_seat { "bottom_center" } else { "center" };
 
     // Collect walkable/blocking invisible collider OBBs from scene `collider` commands
     let mut colliders_luau = String::new();
@@ -297,6 +377,10 @@ local SOCKETS: {{ {{ n: string, p: {{ number }}, r: {{ number }} }} }} = {{
 {sockets_luau}}}
 local COLLISION_FIDELITY = {cf_q}
 local GROUND_SEAT = {ground_seat}
+local PIVOT_MODE = {pivot_mode_q}
+local FOOTPRINT_X = {fp_x:.4}
+local FOOTPRINT_Z = {fp_z:.4}
+local SURFACE_Y = {surf_y:.4}
 
 local function extractNumericId(raw: string): number?
     local digits = string.match(raw, "%d+")
@@ -583,10 +667,17 @@ if model.PrimaryPart then
                 if math.abs(dy) > 1e-4 then
                     model:PivotTo(model:GetPivot() + Vector3.new(0, dy, 0))
                 end
+                -- Bake bottom-center WorldPivot so Build Mode PivotTo(CFrame.new(x, floorY, z)) never sinks below floor
+                model.WorldPivot = CFrame.new(bbCf.Position.X, bottomY + dy, bbCf.Position.Z)
             end
         end
     end
 end
+model:SetAttribute("PivotMode", PIVOT_MODE)
+model:SetAttribute("FootprintX", FOOTPRINT_X)
+model:SetAttribute("FootprintZ", FOOTPRINT_Z)
+model:SetAttribute("SurfaceY", SURFACE_Y)
+model:SetAttribute("ModelHeight", EXPECTED_HEIGHT_STUDS)
 
 -- Spawn invisible walkable colliders (Transparency=1, CanCollide=true) aligned to visual bounding box
 if #COLLIDERS > 0 then
@@ -719,6 +810,10 @@ end
         sockets_luau = sockets_luau,
         cf_q = luau_str(collision_fidelity_str),
         ground_seat = if pbr.ground_seat { "true" } else { "false" },
+        pivot_mode_q = luau_str(pivot_mode_str),
+        fp_x = fp_attrs.footprint_x,
+        fp_z = fp_attrs.footprint_z,
+        surf_y = fp_attrs.surface_y,
         tgt_q = luau_str(target_npc),
         att_q = luau_str(attach_part),
         px = spawn_pos[0], py = spawn_pos[1], pz = spawn_pos[2],

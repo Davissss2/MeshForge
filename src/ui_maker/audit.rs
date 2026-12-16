@@ -30,14 +30,16 @@ fn platform_safe_insets(platform: &str, cw: i32, ch: i32) -> Vec<(&'static str, 
     }
     let tv_x = (cw as f32 * 0.05).round() as i32;
     let tv_y = (ch as f32 * 0.05).round() as i32;
+    let is_land = cw > ch;
+    let mob_insets = if is_land { (44, 58, 44, 21) } else { (0, 58, 0, 34) };
     let mut out: Vec<(&'static str, (i32, i32, i32, i32))> = Vec::new();
     let mut push_one = |name: &str| match name.trim() {
-        "roblox" | "rbx" => out.push(("roblox", (0, 58, 0, 0))),
-        "mobile" | "ios" | "android" | "phone" => out.push(("mobile", (0, 44, 0, 34))),
+        "roblox" | "rbx" | "pc" | "pc_16_9" | "desktop" => out.push(("roblox", (0, 58, 0, 0))),
+        "mobile" | "ios" | "android" | "phone" | "mobile_19_5_9" | "19.5:9" | "notch" => out.push(("mobile", mob_insets)),
         "tv" | "console" | "overscan" => out.push(("tv", (tv_x, tv_y, tv_x, tv_y))),
         "all" => {
             out.push(("roblox", (0, 58, 0, 0)));
-            out.push(("mobile", (0, 44, 0, 34)));
+            out.push(("mobile", mob_insets));
             out.push(("tv", (tv_x, tv_y, tv_x, tv_y)));
         }
         _ => {}
@@ -188,41 +190,91 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             }
         }
 
-        // 3. Real WCAG 2.1 contrast check (AA normal >= 4.5, AA large/bold >= 3.0; accounts for average gradient bg & dark text outline)
-        if !l.text.is_empty() && matches!(l.kind.as_str(), "button" | "badge" | "panel" | "input" | "tooltip" | "dialogue") {
+        // 3. Real WCAG 2.1 contrast check (AA normal >= 4.5, AA large/bold >= 3.0) + worst-stop light gradient check (e.g. GRADS.Amber)
+        if !l.text.is_empty() && matches!(l.kind.as_str(), "button" | "badge" | "panel" | "label" | "input" | "tooltip" | "dialogue") {
             let fg = if l.fg.is_empty() { [255, 255, 255] } else { hex_to_rgb(&l.fg) };
-            let bg_t = if l.bg_top.is_empty() { hex_to_rgb(&spec.theme.card_bg_top) } else { hex_to_rgb(&l.bg_top) };
-            let bg_b = if l.bg_bot.is_empty() { bg_t } else { hex_to_rgb(&l.bg_bot) };
-            let bg_mid = [
-                ((bg_t[0] as u16 + bg_b[0] as u16) / 2) as u8,
-                ((bg_t[1] as u16 + bg_b[1] as u16) / 2) as u8,
-                ((bg_t[2] as u16 + bg_b[2] as u16) / 2) as u8,
-            ];
-            let raw_ratio = contrast_ratio(fg, bg_mid);
-            let outlined = matches!(l.kind.as_str(), "button" | "badge") || l.text_stroke >= 1.5;
-            let eff_ratio = if l.text_stroke >= 2.0 {
-                let out_rgb = if !l.text_border.is_empty() { hex_to_rgb(&l.text_border) } else { [12, 8, 6] };
-                raw_ratio.max(contrast_ratio(fg, out_rgb) * 0.72)
-            } else if outlined {
-                raw_ratio.max(contrast_ratio(fg, [bg_mid[0] / 2, bg_mid[1] / 2, bg_mid[2] / 2]) * 0.62)
+            // For labels with transparent/empty own bg, inherit enclosing parent panel gradient!
+            let inherited_parent = if l.kind == "label" && l.bg_top.is_empty() {
+                l.parent_id
+                    .as_deref()
+                    .and_then(|pid| spec.layers.iter().find(|p| p.id == pid && p.visible && !p.bg_top.is_empty()))
+                    .or_else(|| {
+                        spec.layers.iter().rev().find(|p| {
+                            p.id != l.id && p.visible && p.kind == "panel" && !p.bg_top.is_empty() && contains_layer(p, l)
+                        })
+                    })
             } else {
-                raw_ratio
+                None
             };
-            let is_large = if l.font_px > 0.5 { l.font_px >= 18.0 } else { (l.font_scale >= 2 && outlined) || l.font_scale >= 3 };
-            let min_wcag = if is_large { 3.0 } else { 4.5 };
-            if eff_ratio < min_wcag && l.pattern != "rainbow" {
-                let suggested = if rel_luminance(bg_mid) > 0.45 { "#1e120a" } else { "#ffffff" };
-                let fg_already_white = fg[0] >= 245 && fg[1] >= 245 && fg[2] >= 245;
-                issues.push(json!({
-                    "kind": "low_contrast", "id": l.id,
-                    "ratio": (raw_ratio * 100.0).round() / 100.0,
-                    "required_wcag": min_wcag,
-                    "wcag_level": if raw_ratio >= 3.0 { "AA_LARGE_ONLY" } else { "FAIL" }
-                }));
-                if fg_already_white && suggested == "#ffffff" {
-                    fix_hints.push(format!("patch {} bg=#{:02x}{:02x}{:02x},#{:02x}{:02x}{:02x}", l.id, bg_t[0] * 3 / 4, bg_t[1] * 3 / 4, bg_t[2] * 3 / 4, bg_b[0] * 3 / 4, bg_b[1] * 3 / 4, bg_b[2] * 3 / 4));
+            let has_own_or_parent_bg = l.kind != "label" || !l.bg_top.is_empty() || inherited_parent.is_some();
+            if has_own_or_parent_bg {
+                let (bg_t_hex, bg_b_hex) = if !l.bg_top.is_empty() {
+                    (l.bg_top.as_str(), if l.bg_bot.is_empty() { l.bg_top.as_str() } else { l.bg_bot.as_str() })
+                } else if let Some(par) = inherited_parent {
+                    (par.bg_top.as_str(), if par.bg_bot.is_empty() { par.bg_top.as_str() } else { par.bg_bot.as_str() })
                 } else {
-                    fix_hints.push(format!("patch {} fg={}", l.id, suggested));
+                    (spec.theme.card_bg_top.as_str(), spec.theme.card_bg_bot.as_str())
+                };
+                let bg_t = hex_to_rgb(bg_t_hex);
+                let bg_b = hex_to_rgb(bg_b_hex);
+                let bg_mid = [
+                    ((bg_t[0] as u16 + bg_b[0] as u16) / 2) as u8,
+                    ((bg_t[1] as u16 + bg_b[1] as u16) / 2) as u8,
+                    ((bg_t[2] as u16 + bg_b[2] as u16) / 2) as u8,
+                ];
+                let raw_ratio = contrast_ratio(fg, bg_mid);
+                let worst_stop_ratio = contrast_ratio(fg, bg_t).min(contrast_ratio(fg, bg_b));
+                let bright_lum = rel_luminance(bg_t).max(rel_luminance(bg_b));
+                let has_explicit_dark_stroke = l.text_stroke >= 2.0
+                    && rel_luminance(if !l.text_border.is_empty() { hex_to_rgb(&l.text_border) } else { [12, 8, 6] }) < 0.15;
+
+                // Dedicated light-gradient contrast trap check (e.g. white text on GRADS.Amber #fde68a -> #f59e0b)
+                if l.pattern != "rainbow"
+                    && bright_lum > 0.42
+                    && rel_luminance(fg) > 0.50
+                    && worst_stop_ratio < 3.0
+                    && !has_explicit_dark_stroke
+                {
+                    issues.push(json!({
+                        "kind": "light_gradient_low_contrast",
+                        "id": l.id,
+                        "fg": if l.fg.is_empty() { "#ffffff" } else { l.fg.as_str() },
+                        "bg_top": bg_t_hex,
+                        "bg_bot": bg_b_hex,
+                        "worst_stop_ratio": (worst_stop_ratio * 100.0).round() / 100.0,
+                        "detail": format!(
+                            "Light text on bright gradient ({} -> {}) on '{}' drops to {:.2}:1 contrast at lightest stop; use dark text (#1e120a) or dark text_stroke>=2.",
+                            bg_t_hex, bg_b_hex, l.id, worst_stop_ratio
+                        )
+                    }));
+                    fix_hints.push(format!("patch {} fg=#1e120a", l.id));
+                } else if l.kind != "label" {
+                    let outlined = matches!(l.kind.as_str(), "button" | "badge") || l.text_stroke >= 1.5;
+                    let eff_ratio = if l.text_stroke >= 2.0 {
+                        let out_rgb = if !l.text_border.is_empty() { hex_to_rgb(&l.text_border) } else { [12, 8, 6] };
+                        raw_ratio.max(contrast_ratio(fg, out_rgb) * 0.72)
+                    } else if outlined {
+                        raw_ratio.max(contrast_ratio(fg, [bg_mid[0] / 2, bg_mid[1] / 2, bg_mid[2] / 2]) * 0.62)
+                    } else {
+                        raw_ratio
+                    };
+                    let is_large = if l.font_px > 0.5 { l.font_px >= 18.0 } else { (l.font_scale >= 2 && outlined) || l.font_scale >= 3 };
+                    let min_wcag = if is_large { 3.0 } else { 4.5 };
+                    if eff_ratio < min_wcag && l.pattern != "rainbow" {
+                        let suggested = if rel_luminance(bg_mid) > 0.45 { "#1e120a" } else { "#ffffff" };
+                        let fg_already_white = fg[0] >= 245 && fg[1] >= 245 && fg[2] >= 245;
+                        issues.push(json!({
+                            "kind": "low_contrast", "id": l.id,
+                            "ratio": (raw_ratio * 100.0).round() / 100.0,
+                            "required_wcag": min_wcag,
+                            "wcag_level": if raw_ratio >= 3.0 { "AA_LARGE_ONLY" } else { "FAIL" }
+                        }));
+                        if fg_already_white && suggested == "#ffffff" {
+                            fix_hints.push(format!("patch {} bg=#{:02x}{:02x}{:02x},#{:02x}{:02x}{:02x}", l.id, bg_t[0] * 3 / 4, bg_t[1] * 3 / 4, bg_t[2] * 3 / 4, bg_b[0] * 3 / 4, bg_b[1] * 3 / 4, bg_b[2] * 3 / 4));
+                        } else {
+                            fix_hints.push(format!("patch {} fg={}", l.id, suggested));
+                        }
+                    }
                 }
             }
         }
@@ -359,12 +411,84 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             }
         }
     }
+    // 7b. Automatic DisplayOrder conflict check across sibling ScreenGuis
+    let my_order = spec.display_order();
+    let peers = spec.peer_guis();
+    let is_modal_mode = spec.layout_mode.to_ascii_lowercase().starts_with("modal");
+    if let Some(ord) = my_order {
+        if is_modal_mode && ord <= 0 {
+            issues.push(json!({
+                "kind": "display_order_conflict",
+                "id": spec.title,
+                "display_order": ord,
+                "detail": format!("Modal ScreenGui '{}' has DisplayOrder={} (<= 0); may render behind HUD ScreenGuis", spec.title, ord)
+            }));
+            fix_hints.push("display_order 10".into());
+        }
+    }
+    for (pname, pord) in &peers {
+        let cur_ord = my_order.unwrap_or(0);
+        if *pord == cur_ord {
+            issues.push(json!({
+                "kind": "display_order_conflict",
+                "id": spec.title,
+                "peer": pname,
+                "display_order": cur_ord,
+                "detail": format!("ScreenGui '{}' and peer '{}' share DisplayOrder={} (z-order race in PlayerGui)", spec.title, pname, cur_ord)
+            }));
+            fix_hints.push(format!("display_order {}", cur_ord + 10));
+        } else if !is_modal_mode {
+            let pl = pname.to_ascii_lowercase();
+            let peer_is_modal = pl.contains("modal") || pl.contains("shop") || pl.contains("popup") || pl.contains("dialog");
+            if peer_is_modal && *pord <= cur_ord {
+                issues.push(json!({
+                    "kind": "display_order_conflict",
+                    "id": spec.title,
+                    "peer": pname,
+                    "display_order": cur_ord,
+                    "peer_display_order": pord,
+                    "detail": format!("HUD '{}' (DisplayOrder={}) renders above modal '{}' (DisplayOrder={})", spec.title, cur_ord, pname, pord)
+                }));
+                fix_hints.push(format!("display_order {}", (*pord - 5).max(0)));
+            }
+        }
+    }
+
+    // 7c. Automatic UICorner/UIStroke clipping check on ScrollingFrame / UIGridLayout without UIPadding
+    for l in &spec.layers {
+        if !l.visible { continue; }
+        let is_scroll_or_grid = !l.scroll.is_empty() || l.layout_kind == "grid";
+        if is_scroll_or_grid && l.layout_pad == 0 {
+            let child_has_corner_or_stroke = spec.layers.iter().any(|c| {
+                c.visible
+                    && c.id != l.id
+                    && (c.parent_id.as_deref() == Some(l.id.as_str()) || contains_layer(l, c))
+                    && (c.radius_px > 0 || c.stroke_px > 0)
+            });
+            if l.radius_px > 0 || child_has_corner_or_stroke {
+                let rec_pad = (l.radius_px / 2).max(8);
+                issues.push(json!({
+                    "kind": "scroll_corner_clip",
+                    "id": l.id,
+                    "layout_pad": 0,
+                    "detail": format!(
+                        "ScrollingFrame/UIGridLayout '{}' has ClipsDescendants=true with UIPadding=0; child UICorner/UIStroke borders clip against container edges",
+                        l.id
+                    )
+                }));
+                fix_hints.push(format!("patch {} pad={}", l.id, rec_pad));
+            }
+        }
+    }
+
     let has_scroll_candidate = !spec.cards.is_empty()
         || spec.layers.iter().any(|l| {
             let idl = l.id.to_lowercase();
-            idl.contains("grid_tray") || idl.contains("scroll")
+            !l.scroll.is_empty() || idl.contains("grid_tray") || idl.contains("scroll")
         });
-    let wcag_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("low_contrast"));
+    let wcag_ok = !issues.iter().any(|it| matches!(it.get("kind").and_then(|v| v.as_str()), Some("low_contrast" | "light_gradient_low_contrast")));
+    let display_order_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("display_order_conflict"));
+    let scroll_padding_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("scroll_corner_clip"));
 
     let offset_zero_ok = spec.layers.iter().filter(|l| l.visible).all(|l| l.w > 0 && l.h > 0);
     let anchor_center_ok = spec.layers.iter().filter(|l| l.visible).all(|l| l.x >= -(cw as i32) && l.y >= -(ch as i32));
@@ -485,6 +609,8 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             "scaled_stroke_ok": scaled_stroke_ok,
             "text_scaled_constrained_ok": text_scaled_constrained_ok,
             "wcag_contrast_ok": wcag_ok,
+            "display_order_ok": display_order_ok,
+            "scroll_padding_ok": scroll_padding_ok,
             "micro_text_ok": micro_text_ok,
             "flat_label_ok": flat_label_ok,
             "scroll_auto_canvas_y_ok": scroll_auto_canvas_y_ok,
@@ -828,6 +954,18 @@ pub fn autofix_ui_spec(spec: &mut UiGridSpec, platform: &str) -> Vec<String> {
                     fixes.push(format!("harmonized sibling button font_px on '{}' ({:.0} -> {:.0})", l.id, cur_px, min_px));
                 }
             }
+        }
+    }
+
+    // Pass 2c: Add UIPadding to ScrollingFrame / UIGridLayout containers with zero padding to prevent UICorner/UIStroke clipping
+    for i in 0..spec.layers.len() {
+        let is_sg = spec.layers[i].visible
+            && spec.layers[i].layout_pad == 0
+            && (!spec.layers[i].scroll.is_empty() || spec.layers[i].layout_kind == "grid");
+        if is_sg {
+            let pad_px = (spec.layers[i].radius_px / 2).max(8);
+            spec.layers[i].layout_pad = pad_px;
+            fixes.push(format!("added UIPadding pad={}px on '{}' to prevent UICorner clipping", pad_px, spec.layers[i].id));
         }
     }
 

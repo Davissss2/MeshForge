@@ -48,6 +48,7 @@ pub(crate) enum TonemapMode {
     Aces,
     Agx,
     Neutral,
+    RobloxRealistic,
 }
 
 impl TonemapMode {
@@ -61,6 +62,8 @@ impl TonemapMode {
             || t.eq_ignore_ascii_case("pbr_neutral")
         {
             Self::Neutral
+        } else if t.eq_ignore_ascii_case("roblox_realistic") || t.eq_ignore_ascii_case("realistic") {
+            Self::RobloxRealistic
         } else {
             Self::Aces
         }
@@ -82,6 +85,12 @@ pub(crate) fn tonemap_rgb(col: [f32; 3], mode: TonemapMode) -> [f32; 3] {
     let b = col[2].max(0.0);
     match mode {
         TonemapMode::Aces => [aces_tonemap(r), aces_tonemap(g), aces_tonemap(b)],
+        TonemapMode::RobloxRealistic => {
+            // Aligned with Roblox Studio LightingStyle = Realistic (ACES Filmic + Unified Lighting exposure 1.14x + crisp toe)
+            let exp = 1.14f32;
+            let f = |x: f32| aces_tonemap((x * exp).powf(1.04));
+            [f(r), f(g), f(b)]
+        }
         TonemapMode::Agx => {
             let ir = (0.84247906 * r + 0.07843360 * g + 0.07922375 * b).max(1e-10);
             let ig = (0.04232824 * r + 0.87846864 * g + 0.07916613 * b).max(1e-10);
@@ -550,6 +559,7 @@ impl RenderEnv {
         let is_outdoor = matches!(
             raw_clean,
             "day" | "roblox_day" | "roblox_future" | "roblox_future_sunset" | "roblox_future_night"
+                | "roblox_realistic" | "realistic" | "roblox_realistic_sunset"
                 | "sunset" | "twilight" | "roblox_twilight" | "night"
                 | "night_moon" | "moon_night" | "moon" | "forest" | "jungle"
                 | "jungle_sun" | "jungle_mist"
@@ -563,7 +573,7 @@ impl RenderEnv {
         } else if is_cosmos {
             key_panel_dir = sun_dir;
             rim_panel_dir = Vec3::new(-0.62, 0.48, 0.62).norm();
-        } else if matches!(raw_clean, "sunset" | "twilight" | "roblox_twilight" | "roblox_future_sunset") {
+        } else if matches!(raw_clean, "sunset" | "twilight" | "roblox_twilight" | "roblox_future_sunset" | "roblox_realistic_sunset") {
             sun_dir = Vec3::new(0.76, 0.19, 0.62).norm();
             key_panel_dir = sun_dir;
             rim_panel_dir = Vec3::new(-0.70, 0.32, -0.64).norm();
@@ -571,7 +581,7 @@ impl RenderEnv {
             sun_dir = Vec3::new(0.55, 0.48, -0.68).norm();
             key_panel_dir = sun_dir;
             rim_panel_dir = Vec3::new(-0.60, 0.35, 0.72).norm();
-        } else if matches!(raw_clean, "day" | "roblox_day" | "roblox_future") {
+        } else if matches!(raw_clean, "day" | "roblox_day" | "roblox_future" | "roblox_realistic" | "realistic" | "roblox_realistic_indoor") {
             sun_dir = Vec3::new(0.54, 0.70, 0.47).norm();
             key_panel_dir = sun_dir;
             rim_panel_dir = Vec3::new(-0.58, 0.34, -0.74).norm();
@@ -620,6 +630,9 @@ impl RenderEnv {
             "day" => ([0.22, 0.26, 0.30], [0.52, 0.68, 0.85], [0.16, 0.38, 0.78], false),
             "roblox_day" => ([0.26, 0.30, 0.35], [0.58, 0.72, 0.88], [0.24, 0.48, 0.84], false),
             "roblox_future" => ([0.14, 0.17, 0.22], [0.46, 0.64, 0.86], [0.14, 0.36, 0.76], false),
+            "roblox_realistic" | "realistic" => ([0.13, 0.15, 0.19], [0.50, 0.67, 0.88], [0.16, 0.40, 0.80], false),
+            "roblox_realistic_indoor" => ([0.16, 0.14, 0.12], [0.34, 0.33, 0.35], [0.18, 0.24, 0.34], false),
+            "roblox_realistic_sunset" => ([0.055, 0.044, 0.080], [0.60, 0.26, 0.15], [0.052, 0.088, 0.24], false),
             "roblox_future_sunset" => ([0.045, 0.038, 0.075], [0.54, 0.22, 0.14], [0.045, 0.075, 0.22], false),
             "roblox_future_night" => ([0.006, 0.009, 0.020], [0.018, 0.032, 0.068], [0.005, 0.010, 0.032], false),
             "neon" => ([0.025, 0.02, 0.055], [0.085, 0.042, 0.14], [0.02, 0.015, 0.06], false),
@@ -642,6 +655,9 @@ impl RenderEnv {
             "day" => ([2.2, 2.05, 1.8], [0.65, 0.9, 1.35], [1.6, 1.7, 1.85]),
             "roblox_day" => ([2.55, 2.42, 2.18], [0.55, 0.78, 1.18], [0.0, 0.0, 0.0]),
             "roblox_future" => ([3.15, 2.95, 2.65], [0.68, 0.92, 1.42], [0.35, 0.42, 0.55]),
+            "roblox_realistic" | "realistic" => ([3.48, 3.24, 2.94], [0.76, 1.02, 1.56], [0.22, 0.26, 0.34]),
+            "roblox_realistic_indoor" => ([2.68, 2.38, 2.02], [0.85, 1.08, 1.48], [0.45, 0.42, 0.38]),
+            "roblox_realistic_sunset" => ([3.55, 1.58, 0.68], [0.38, 0.54, 1.12], [0.20, 0.18, 0.28]),
             "roblox_future_sunset" => ([3.25, 1.42, 0.62], [0.32, 0.48, 1.05], [0.25, 0.20, 0.35]),
             "roblox_future_night" => ([0.85, 1.15, 1.85], [0.35, 0.48, 0.95], [0.18, 0.24, 0.42]),
             "neon" => ([0.45, 1.85, 2.3], [2.1, 0.38, 1.35], [0.85, 1.15, 1.6]),
@@ -655,6 +671,9 @@ impl RenderEnv {
             "day" => [0.22, 0.24, 0.26],
             "roblox_day" => [0.24, 0.27, 0.29],
             "roblox_future" => [0.18, 0.21, 0.24],
+            "roblox_realistic" | "realistic" => [0.16, 0.19, 0.22],
+            "roblox_realistic_indoor" => [0.22, 0.19, 0.16],
+            "roblox_realistic_sunset" => [0.11, 0.09, 0.11],
             "roblox_future_sunset" => [0.10, 0.085, 0.11],
             "roblox_future_night" => [0.022, 0.028, 0.046],
             "twilight" | "roblox_twilight" => [0.08, 0.075, 0.11],

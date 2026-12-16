@@ -1230,6 +1230,18 @@ impl SceneEngine {
         report.insert("unbound_animated".into(), json!(unbound_animated));
         report.insert("applied_fixes".into(), json!(applied_fixes));
         report.insert("warnings".into(), json!(warnings));
+        if let Some(erg) = self.audit_avatar_ergonomics_json(4.0) {
+            if let Some(arr) = erg.get("issues").and_then(|v| v.as_array()) {
+                for it in arr {
+                    if let Some(d) = it.get("detail").and_then(|v| v.as_str()) {
+                        warnings.push(format!("Ergonomics: {}", d));
+                    }
+                }
+            }
+            report.insert("avatar_ergonomics".into(), erg);
+            report.insert("warnings".into(), json!(warnings));
+            report.insert("ok".into(), json!(warnings.is_empty()));
+        }
         if let Some(rf) = self.compute_ref_fit_json() {
             report.insert("ref_fit".into(), rf);
         }

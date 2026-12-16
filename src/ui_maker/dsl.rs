@@ -1156,6 +1156,24 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                     warnings.push("token: expected `token $name value`".into());
                 }
             }
+            "display_order" | "displayorder" => {
+                if let Some(ord) = rest.first().and_then(|s| s.parse::<i32>().ok()) {
+                    spec.set_display_order(ord);
+                } else {
+                    warnings.push("display_order: expected integer (e.g. `display_order 10`)".into());
+                }
+            }
+            "peer_gui" | "screen_order" => {
+                if let Some(pname) = rest.first().map(|s| unquote(s)) {
+                    let pa = parse_attrs(if rest.len() > 1 { &rest[1..] } else { &[] });
+                    let ord = get_attr(&pa.kv, "order")
+                        .or_else(|| get_attr(&pa.kv, "display_order"))
+                        .or_else(|| rest.get(1).map(|s| s.as_str()))
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .unwrap_or(0);
+                    spec.add_peer_gui(&pname, ord);
+                }
+            }
             "use" => {
                 if let Some(cname) = rest.first().map(|s| unquote(s)) {
                     instantiate_component(&cname, &rest[1..], None, None, depth, spec, warnings);
@@ -1211,6 +1229,9 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                 }
                 if let Some(cell) = get_attr(&pa.kv, "cell").and_then(|s| s.parse().ok()) {
                     spec.cell_w = cell; spec.cell_h = cell;
+                }
+                if let Some(d_ord) = get_attr(&pa.kv, "display_order").or_else(|| get_attr(&pa.kv, "order")).and_then(|s| s.parse::<i32>().ok()) {
+                    spec.set_display_order(d_ord);
                 }
                 if get_attr(&pa.kv, "clear").is_some() {
                     spec.layers.clear(); spec.cards.clear();

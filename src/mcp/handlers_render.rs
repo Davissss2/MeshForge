@@ -101,7 +101,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                 || args.get("scale_ref").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("r6")).unwrap_or(false);
             let pt = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(quality == "ultra" || alpha);
             let spp = (args.get("samples").and_then(|v| v.as_u64()).unwrap_or(def_spp) as u32).clamp(8, 512);
-            let mut r6_overlay_engine: Option<SceneEngine> = if show_r6_ref && live_addr.is_none() {
+            let r6_overlay_engine: Option<SceneEngine> = if show_r6_ref && live_addr.is_none() {
                 let mut snap = engine.snapshot_for_read();
                 let mut max_x = 0.0f32;
                 let mut min_y = 0.0f32;
@@ -144,7 +144,39 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             } else {
                 None
             };
-            let render_engine: &SceneEngine = r6_overlay_engine.as_ref().unwrap_or(engine);
+            let profile_opt = args
+                .get("profile")
+                .or_else(|| args.get("lighting"))
+                .or_else(|| args.get("env"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let is_realistic_profile = profile_opt
+                .as_deref()
+                .map(|p| p.starts_with("roblox_realistic") || p == "realistic")
+                .unwrap_or(false);
+            let profile_overlay_engine: Option<SceneEngine> = if let Some(ref prof) = profile_opt {
+                if live_addr.is_none() {
+                    let mut snap = r6_overlay_engine.as_ref().unwrap_or(engine).snapshot_for_read();
+                    snap.state.env = prof.clone();
+                    if is_realistic_profile {
+                        snap.state.env_def.tonemap = "roblox_realistic".into();
+                        // Calibrate default key light to Roblox Studio LightingStyle = Realistic (Brightness 3.0)
+                        if let Some(first_dir) = snap.state.lights.iter_mut().find(|l| l.kind == "dir") {
+                            first_dir.intensity = first_dir.intensity.max(1.85);
+                        }
+                    }
+                    Some(snap)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let render_engine: &SceneEngine = profile_overlay_engine
+                .as_ref()
+                .or(r6_overlay_engine.as_ref())
+                .unwrap_or(engine);
             let png = if let Some(addr) = live_addr {
                 let q_enc = url_encode(quality);
                 let ep = if sheet {
@@ -174,22 +206,66 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             } else {
                 render_png_ex(render_engine, w, h, min_tex, sh_res)
             };
-            let _ = &mut r6_overlay_engine;
             match write_file_auto(path, &png) {
                 Ok(_) => {
                     let mut msg = format!(
-                        "Rendered {} ({} bytes{}{})",
+                        "Rendered {} ({} bytes{}{}{})",
                         path,
                         png.len(),
                         if qa_sheet { ", 6-panel QA sheet" } else if sheet { ", 4-view sheet" } else { "" },
-                        if alpha { ", alpha" } else { "" }
+                        if alpha { ", alpha" } else { "" },
+                        profile_opt.as_deref().map(|p| format!(", profile={}", p)).unwrap_or_default()
                     );
-                    if qa_json && live_addr.is_none() {
-                        let mut snap = engine.snapshot_for_read();
+                    if (qa_json || is_realistic_profile) && live_addr.is_none() {
+                        let mut snap = render_engine.snapshot_for_read();
                         let (eye, tgt, fov, roll) = snap.resolved_camera_full_at(snap.state.timeline.time);
                         snap.state.camera.roll = roll;
                         let rgba = render_rgba_with_cam_ex(&snap, w, h, eye, tgt, fov, true, min_tex, sh_res);
-                        msg.push_str(&format!("\nQA: {}", compute_render_qa_json(&rgba, w, h)));
+                        if qa_json {
+                            msg.push_str(&format!("\nQA: {}", compute_render_qa_json(&rgba, w, h)));
+                        }
+                        if is_realistic_profile {
+                            // Exposure / burned-albedo / low-contrast diagnostic aligned with Studio LightingStyle = Realistic
+                            let n_px = (w as usize * h as usize).max(1);
+                            let mut clipped = 0usize;
+                            let mut crushed = 0usize;
+                            let mut sum_l = 0.0f64;
+                            let mut sum_l2 = 0.0f64;
+                            for px in rgba.chunks_exact(4) {
+                                let mx = px[0].max(px[1]).max(px[2]);
+                                let l = (0.2126 * px[0] as f64 + 0.7152 * px[1] as f64 + 0.0722 * px[2] as f64) / 255.0;
+                                if mx >= 250 { clipped += 1; }
+                                if l <= 0.032 { crushed += 1; }
+                                sum_l += l;
+                                sum_l2 += l * l;
+                            }
+                            let clip_pct = ((clipped as f64 / n_px as f64) * 10000.0).round() / 100.0;
+                            let crush_pct = ((crushed as f64 / n_px as f64) * 10000.0).round() / 100.0;
+                            let mean_l = ((sum_l / n_px as f64) * 1000.0).round() / 1000.0;
+                            let rms_c = (((sum_l2 / n_px as f64) - (sum_l / n_px as f64).powi(2)).max(0.0).sqrt() * 1000.0).round() / 1000.0;
+                            let mut warns: Vec<&str> = Vec::new();
+                            if clip_pct > 6.0 {
+                                warns.push("Burned/clipped highlights (>6%) under LightingStyle=Realistic -> darken albedo below #dcdcdc or increase roughness");
+                            }
+                            if rms_c < 0.12 {
+                                warns.push("Low tonal contrast (RMS < 0.12) under LightingStyle=Realistic -> deepen cavity/roughness separation");
+                            }
+                            msg.push_str(&format!(
+                                "\nEXPOSURE_QA: {}",
+                                json!({
+                                    "profile": profile_opt.as_deref().unwrap_or("roblox_realistic"),
+                                    "lighting_style": "Realistic",
+                                    "tonemap": "ACES_Realistic",
+                                    "clipped_highlights_pct": clip_pct,
+                                    "crushed_shadows_pct": crush_pct,
+                                    "mean_luma": mean_l,
+                                    "rms_contrast": rms_c,
+                                    "albedo_burned": clip_pct > 6.0,
+                                    "low_contrast": rms_c < 0.12,
+                                    "warnings": warns
+                                })
+                            ));
+                        }
                     }
                     if inline_img {
                         json!({

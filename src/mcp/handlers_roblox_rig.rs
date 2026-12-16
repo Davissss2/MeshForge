@@ -470,10 +470,24 @@ fn build_rig_manifest_from_buckets(
         })
         .collect();
 
+    let fp_attrs = crate::game_export::compute_model_footprint_attrs(export_eng, 1.0);
+    let mut attr_map = serde_json::Map::new();
+    attr_map.insert("PivotMode".into(), json!("bottom_center"));
+    attr_map.insert("FootprintX".into(), json!(fp_attrs.footprint_x));
+    attr_map.insert("FootprintZ".into(), json!(fp_attrs.footprint_z));
+    attr_map.insert("SurfaceY".into(), json!(fp_attrs.surface_y));
+    attr_map.insert("ModelHeight".into(), json!(fp_attrs.model_height));
+    if let Some(sh) = fp_attrs.seat_height {
+        attr_map.insert("SeatHeight".into(), json!(sh));
+    }
+
     json!({
         "mode": format!("split_by_{}", split_by),
         "model": model_name,
         "primary_part": primary_part,
+        "pivot_mode": "bottom_center",
+        "baked_min_y": r4(global_min[1]),
+        "attributes": Value::Object(attr_map),
         "units": export_eng.state.units,
         "axes_verified": true,
         "roblox_axes": roblox_axes,
@@ -653,11 +667,18 @@ function RigInstaller.Build(parent: Instance?, overrides: {{ MeshIds: {{ [string
 		end
 	end
 
+	model:SetAttribute("PivotMode", "bottom_center")
+	model:SetAttribute("FootprintX", {fp_x:.4})
+	model:SetAttribute("FootprintZ", {fp_z:.4})
+	model:SetAttribute("SurfaceY", {surf_y:.4})
 	if parent then model.Parent = parent end
 	return model
 end
 "#,
-        alpha_enum = alpha_enum
+        alpha_enum = alpha_enum,
+        fp_x = manifest.pointer("/attributes/FootprintX").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        fp_z = manifest.pointer("/attributes/FootprintZ").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        surf_y = manifest.pointer("/attributes/SurfaceY").and_then(|v| v.as_f64()).unwrap_or(0.0)
     ));
 
     if polaris_module {

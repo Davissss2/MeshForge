@@ -245,6 +245,55 @@ pub(super) fn compute_scene_roblox_axes_summary(
     (mn, mx, sz, ctr, offset, look)
 }
 
+/// Shift all non-ref root objects (and unparented sockets / explicit joint pivots) so global visible `minY = 0.0`
+/// (and optionally horizontal center `(cx, cz) = (0, 0)` when `center_xz = true`).
+/// Returns the applied shift `[dx, dy, dz]` in MeshForge scene units.
+pub(super) fn bake_engine_pivot_bottom_center(engine: &mut SceneEngine, center_xz: bool) -> [f32; 3] {
+    let mut mn = [f32::MAX; 3];
+    let mut mx = [f32::MIN; 3];
+    for (o, m, wm) in engine.build_all_meshes() {
+        if !o.visible || o.is_ref || o.id.starts_with("UCX_") || m.positions.is_empty() {
+            continue;
+        }
+        for &p in &m.positions {
+            let wp = wm.transform_point(crate::math::Vec3::from_arr(p));
+            mn[0] = mn[0].min(wp.x); mn[1] = mn[1].min(wp.y); mn[2] = mn[2].min(wp.z);
+            mx[0] = mx[0].max(wp.x); mx[1] = mx[1].max(wp.y); mx[2] = mx[2].max(wp.z);
+        }
+    }
+    if !mn[0].is_finite() {
+        return [0.0; 3];
+    }
+    let dx = if center_xz { -(mn[0] + mx[0]) * 0.5 } else { 0.0 };
+    let dy = -mn[1];
+    let dz = if center_xz { -(mn[2] + mx[2]) * 0.5 } else { 0.0 };
+    if dx.abs() < 1e-5 && dy.abs() < 1e-5 && dz.abs() < 1e-5 {
+        return [0.0; 3];
+    }
+    for o in &mut engine.state.objects {
+        if !o.is_ref && o.parent.is_none() {
+            o.pos[0] += dx;
+            o.pos[1] += dy;
+            o.pos[2] += dz;
+        }
+    }
+    for sk in &mut engine.state.sockets {
+        if sk.parent.is_none() {
+            sk.pos[0] += dx;
+            sk.pos[1] += dy;
+            sk.pos[2] += dz;
+        }
+    }
+    for j in &mut engine.state.joints {
+        if let Some(ref mut piv) = j.pivot {
+            piv[0] += dx;
+            piv[1] += dy;
+            piv[2] += dz;
+        }
+    }
+    [dx, dy, dz]
+}
+
 fn sanitize_part_token(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {

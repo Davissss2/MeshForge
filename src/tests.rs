@@ -6285,3 +6285,261 @@ hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#1820
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_roundtrip_ui_import_audit_and_patch() {
+        let mut eng = crate::scene::SceneEngine::empty();
+        // 1. Import wired Studio/Polaris JSON tree (CafeRushUI + sibling ShopModal)
+        let studio_tree = serde_json::json!([
+            {
+                "Name": "CafeRushUI",
+                "ClassName": "ScreenGui",
+                "Properties": { "DisplayOrder": 5 },
+                "Children": [
+                    {
+                        "Name": "HUD",
+                        "ClassName": "Frame",
+                        "Properties": { "Position": [0.0, 0, 0.0, 0], "Size": [1.0, 0, 1.0, 0], "BackgroundTransparency": 1.0 },
+                        "Children": [
+                            {
+                                "Name": "OrderPanel",
+                                "ClassName": "Frame",
+                                "Properties": { "Position": [0.05, 0, 0.12, 0], "Size": [0.24, 0, 0.30, 0], "BackgroundColor3": [0.1, 0.12, 0.18] },
+                                "Children": [
+                                    {
+                                        "Name": "AcceptBtn",
+                                        "ClassName": "TextButton",
+                                        "Properties": { "Position": [0.1, 0, 0.65, 0], "Size": [0.8, 0, 0.25, 0], "Text": "ACCEPT", "BackgroundColor3": [0.13, 0.77, 0.37], "TextColor3": [1.0, 1.0, 1.0] }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "Name": "ShopModal",
+                "ClassName": "ScreenGui",
+                "Properties": { "DisplayOrder": 5 },
+                "Children": []
+            }
+        ]);
+
+        let rpc_imp = serde_json::json!({
+            "jsonrpc": "2.0", "id": 30, "method": "tools/call",
+            "params": {
+                "name": "ui_import",
+                "arguments": {
+                    "ui_id": "cafe_rt",
+                    "target_gui": "CafeRushUI",
+                    "source": studio_tree.to_string()
+                }
+            }
+        }).to_string();
+        let res_imp = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_imp).unwrap();
+        assert_ne!(res_imp["result"]["isError"], serde_json::json!(true), "ui_import failed: {}", res_imp);
+        let imp_json: serde_json::Value = serde_json::from_str(res_imp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(imp_json["screen_gui"], serde_json::json!("CafeRushUI"));
+        assert_eq!(imp_json["display_order"], serde_json::json!(5));
+        let paths = imp_json["paths"].as_array().unwrap();
+        assert!(paths.iter().any(|p| p == "HUD.OrderPanel.AcceptBtn"), "must preserve controller path: {:?}", paths);
+
+        // 2. Patch in ui_exec and export in-place restyle preserving exact Name/hierarchy
+        let rpc_edit = serde_json::json!({
+            "jsonrpc": "2.0", "id": 31, "method": "tools/call",
+            "params": {
+                "name": "ui_exec",
+                "arguments": { "ui_id": "cafe_rt", "dsl": "patch AcceptBtn bg=#16a34a,#15803d text=\"SERVE\"" }
+            }
+        }).to_string();
+        let res_ed = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_edit).unwrap();
+        assert_ne!(res_ed["result"]["isError"], serde_json::json!(true));
+
+        let tmp = std::env::temp_dir().join("mf_test_ui_roundtrip");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let out_luau = tmp.join("CafeRushPatch.luau");
+        let rpc_exp = serde_json::json!({
+            "jsonrpc": "2.0", "id": 32, "method": "tools/call",
+            "params": {
+                "name": "roblox_ui_export",
+                "arguments": {
+                    "ui_id": "cafe_rt",
+                    "patch_mode": "restyle",
+                    "out_luau": out_luau.to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let res_exp = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_exp).unwrap();
+        assert_ne!(res_exp["result"]["isError"], serde_json::json!(true));
+        let luau = std::fs::read_to_string(&out_luau).unwrap();
+        assert!(luau.contains("local PATCH_MODE = true"));
+        assert!(luau.contains("gui.DisplayOrder = 5"), "DisplayOrder must round-trip into Luau");
+        assert!(luau.contains("HUD.OrderPanel.AcceptBtn") || (luau.contains("OrderPanel") && luau.contains("AcceptBtn")));
+
+        // 3. Also test .rbxmx and .luau import formats
+        let rbxmx = r#"<roblox><Item class="ScreenGui"><Properties><string name="Name">LiveHUD</string><int name="DisplayOrder">12</int></Properties><Item class="Frame"><Properties><string name="Name">Tray</string><UDim2 name="Position"><XS>0.1</XS><XO>0</XO><YS>0.2</YS><YO>0</YO></UDim2><UDim2 name="Size"><XS>0.3</XS><XO>0</XO><YS>0.4</YS><YO>0</YO></UDim2></Properties></Item></Item></roblox>"#;
+        let imp_xml = crate::ui_maker::import_roblox_ui(rbxmx, Some("rbxmx"), None, 1920, 1080).unwrap();
+        assert_eq!(imp_xml.screen_gui_name, "LiveHUD");
+        assert_eq!(imp_xml.display_order, Some(12));
+        assert_eq!(imp_xml.node_count, 1);
+
+        let luau_src = "local gui = Instance.new(\"ScreenGui\"); gui.Name = \"LuaHUD\"; gui.DisplayOrder = 7\nlocal f = Instance.new(\"Frame\", gui); f.Name = \"MainCard\"; f.Position = UDim2.fromScale(0.2, 0.2); f.Size = UDim2.fromScale(0.4, 0.3)";
+        let imp_lua = crate::ui_maker::import_roblox_ui(luau_src, Some("luau"), None, 1920, 1080).unwrap();
+        assert_eq!(imp_lua.screen_gui_name, "LuaHUD");
+        assert_eq!(imp_lua.node_count, 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ui_audit_safe_areas_display_order_scroll_clip_and_amber_gradient() {
+        let dsl = r#"
+            canvas 1920 1080 title="CafeHUD"
+            display_order 5
+            peer_gui "ShopModal" order=5
+            panel TopOverlap rect=20,10,300,60 bg=#1e293b
+            panel MenuScroll rect=100,200,500,400 bg=#0f172a scroll=y radius=16 pad=0
+            button MenuScroll.Item1 rect=108,210,480,72 bg=#fde68a,#f59e0b fg=#ffffff text="BUY LATTE" radius=12
+        "#;
+        let (mut spec, _) = crate::ui_maker::build_ui_from_dsl(dsl);
+        let rep = crate::ui_maker::audit_ui_spec(&spec);
+        let issues = rep["issues"].as_array().unwrap();
+        let kinds: Vec<&str> = issues.iter().filter_map(|i| i["kind"].as_str()).collect();
+        assert!(kinds.contains(&"display_order_conflict"), "expected display_order_conflict: {:?}", kinds);
+        assert!(kinds.contains(&"scroll_corner_clip"), "expected scroll_corner_clip: {:?}", kinds);
+        assert!(kinds.contains(&"light_gradient_low_contrast"), "expected light_gradient_low_contrast on Amber gradient: {:?}", kinds);
+        assert_eq!(rep["roblox_audit"]["display_order_ok"], serde_json::json!(false));
+        assert_eq!(rep["roblox_audit"]["scroll_padding_ok"], serde_json::json!(false));
+        assert_eq!(rep["roblox_audit"]["wcag_contrast_ok"], serde_json::json!(false));
+
+        // Safe area checks on both CoreGui TopBar (16:9) and Mobile 19.5:9 notch
+        let sa_mob = crate::ui_maker::audit_ui_safe_areas(&spec, "mobile_19_5_9");
+        assert!(sa_mob.iter().any(|i| i.id == "TopOverlap"), "TopOverlap must trigger mobile_19_5_9 safe area intrusion");
+
+        // Autofix adds UIPadding to MenuScroll
+        let fixes = crate::ui_maker::autofix_ui_spec(&mut spec, "roblox,mobile_19_5_9");
+        assert!(fixes.iter().any(|f| f.contains("UIPadding")), "autofix must fix scroll_corner_clip: {:?}", fixes);
+    }
+
+    #[test]
+    fn test_roblox_model_export_bottom_center_pivot_and_footprint_attrs() {
+        let mut eng = crate::scene::SceneEngine::empty();
+        // Floating cafe counter offset off-center at (3, 2, -1) -> pivot_mode="bottom_center" (default) MUST bake minY = 0!
+        let dsl = r#"
+            units studs
+            mat wood #8b5a2b r=0.6
+            mat marble #e2e8f0 r=0.25
+            box leg_base 6.0,3.0,3.0 @3.0,3.5,-1.0 m=wood
+            box counter_top 6.4,0.3,3.4 @3.0,5.15,-1.0 m=marble
+        "#;
+        let rep = eng.exec(dsl);
+        assert!(rep.errors.is_empty());
+
+        let tmp = std::env::temp_dir().join("mf_test_bottom_center_pivot");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let rpc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 40, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "CafeCounter",
+                    "out_dir": tmp.to_string_lossy().to_string(),
+                    "polaris_module": true
+                }
+            }
+        }).to_string();
+        let res = crate::mcp::handle_rpc_line(&mut eng, None, &rpc).unwrap();
+        assert_ne!(res["result"]["isError"], serde_json::json!(true), "export failed: {}", res);
+
+        let mf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tmp.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(mf["pivot_mode"], serde_json::json!("bottom_center"));
+        assert!(mf["baked_min_y"].as_f64().unwrap().abs() < 1e-3, "minY must be baked to 0.0: {}", mf);
+        let attrs = &mf["attributes"];
+        assert!((attrs["FootprintX"].as_f64().unwrap() - 6.4).abs() < 0.05, "FootprintX mismatch: {}", attrs);
+        assert!((attrs["FootprintZ"].as_f64().unwrap() - 3.4).abs() < 0.05, "FootprintZ mismatch: {}", attrs);
+        assert!((attrs["SurfaceY"].as_f64().unwrap() - 3.3).abs() < 0.05, "SurfaceY mismatch: {}", attrs);
+
+        let luau = std::fs::read_to_string(tmp.join("CafeCounter.luau")).unwrap();
+        assert!(luau.contains("model:SetAttribute(\"FootprintX\""));
+        assert!(luau.contains("model:SetAttribute(\"FootprintZ\""));
+        assert!(luau.contains("model:SetAttribute(\"SurfaceY\""));
+        assert!(luau.contains("model.WorldPivot = CFrame.new("));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_scene_audit_seated_avatar_4stud_passage_and_seat_height() {
+        let mut eng = crate::scene::SceneEngine::empty();
+        // Bad layout: low seat (0.9 studs < 1.4), low table (2.2 < seat+0.85), narrow 2.0-stud aisle between TableA and TableB (< 4.0)
+        let bad_dsl = r#"
+            units studs
+            ref_rig roblox_r15_seated
+            box cafe_seat 2.0,0.9,2.0 @0,0.45,0
+            box table_a 3.0,2.2,3.0 @0,1.1,2.6
+            box table_b 3.0,3.2,3.0 @5.0,1.6,2.6
+        "#;
+        let rep = eng.exec(bad_dsl);
+        assert!(rep.errors.is_empty());
+        let aud = eng.audit_scene_ex(false);
+        let erg = &aud["avatar_ergonomics"];
+        assert_eq!(erg["ok"], serde_json::json!(false), "bad ergonomics must fail: {}", erg);
+        assert_eq!(erg["avatar_width_rule_studs"], serde_json::json!(4.0));
+        let kinds: Vec<&str> = erg["issues"].as_array().unwrap().iter().filter_map(|i| i["kind"].as_str()).collect();
+        assert!(kinds.contains(&"seat_height_out_of_range"), "expected seat_height_out_of_range: {:?}", kinds);
+        assert!(kinds.contains(&"narrow_avatar_passage"), "expected narrow_avatar_passage (<4.0 studs): {:?}", kinds);
+
+        // Good layout: SeatHeight = 1.85 studs, table height = 3.2 studs, aisle between TableA and TableB = 4.6 studs (>= 4.0)
+        let mut eng_ok = crate::scene::SceneEngine::empty();
+        let good_dsl = r#"
+            units studs
+            box cafe_seat 2.0,1.85,2.0 @0,0.925,0
+            box table_a 3.0,3.2,3.0 @0,1.6,3.0
+            box table_b 3.0,3.2,3.0 @7.6,1.6,3.0
+        "#;
+        let rep2 = eng_ok.exec(good_dsl);
+        assert!(rep2.errors.is_empty());
+        let aud2 = eng_ok.audit_scene_ex(false);
+        assert_eq!(aud2["avatar_ergonomics"]["ok"], serde_json::json!(true), "good ergonomics must pass: {}", aud2["avatar_ergonomics"]);
+    }
+
+    #[test]
+    fn test_scene_render_roblox_realistic_profile_and_exposure_qa() {
+        let mut eng = crate::scene::SceneEngine::empty();
+        let rep = eng.exec("mat wall #ffffff r=0.1; box b 2,2,2 @0,1,0 m=wall; cam auto hero");
+        assert!(rep.errors.is_empty());
+
+        let tmp = std::env::temp_dir().join("mf_test_roblox_realistic");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let out_png = tmp.join("realistic.png");
+
+        let rpc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 50, "method": "tools/call",
+            "params": {
+                "name": "scene_render",
+                "arguments": {
+                    "path": out_png.to_string_lossy().to_string(),
+                    "width": 160,
+                    "height": 120,
+                    "profile": "roblox_realistic"
+                }
+            }
+        }).to_string();
+        let res = crate::mcp::handle_rpc_line(&mut eng, None, &rpc).unwrap();
+        assert_ne!(res["result"]["isError"], serde_json::json!(true), "scene_render roblox_realistic failed: {}", res);
+        let txt = res["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(out_png.is_file());
+        assert!(txt.contains("profile=roblox_realistic"), "expected profile tag: {}", txt);
+        assert!(txt.contains("EXPOSURE_QA:"), "expected EXPOSURE_QA JSON: {}", txt);
+        let qa_part = txt.split("EXPOSURE_QA:").nth(1).unwrap().trim();
+        let qa_json: serde_json::Value = serde_json::from_str(qa_part).unwrap();
+        assert_eq!(qa_json["lighting_style"], serde_json::json!("Realistic"));
+        assert_eq!(qa_json["tonemap"], serde_json::json!("ACES_Realistic"));
+        assert!(qa_json["clipped_highlights_pct"].as_f64().is_some());
+        assert!(qa_json["rms_contrast"].as_f64().is_some());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }

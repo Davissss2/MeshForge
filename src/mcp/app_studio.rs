@@ -82,7 +82,7 @@ pub(super) fn studio_tool_schemas() -> Vec<Value> {
         json!({
             "name": "meshforge_studio",
             "title": "MeshForge Studio",
-            "description": "Live Multi-AI 3D/Rig/VFX/UI/SFX Studio monitor.",
+            "description": "MeshForge Studio monitor.",
             "_meta": {
                 "ui": { "resourceUri": STUDIO_APP_URI },
                 "com.google.antigravity/ui": {

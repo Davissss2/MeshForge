@@ -1214,6 +1214,61 @@ fn main() {
                 }
             }
         }
+        "ui-import" => {
+            if args.len() < 3 {
+                println!("Usage: meshforge ui-import <file.rbxmx|tree.json|ui.luau> [--target-gui Name] [--res 1920x1080] [-o out.uidsl|out.json|preview.png] [--audit]");
+                return;
+            }
+            let in_path = &args[2];
+            let raw = fs::read_to_string(in_path).unwrap_or_else(|e| { eprintln!("Failed reading {}: {}", in_path, e); process::exit(1); });
+            let ext = std::path::Path::new(in_path).extension().and_then(|s| s.to_str());
+            let mut target_gui: Option<String> = None;
+            let mut outs: Vec<String> = Vec::new();
+            let mut cw = 1920u32;
+            let mut ch = 1080u32;
+            let mut run_audit = false;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--target-gui" => { i += 1; target_gui = args.get(i).cloned(); }
+                    "-o" => { i += 1; if let Some(v) = args.get(i) { outs.push(v.clone()); } }
+                    "--res" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            if let Some((a, b)) = v.split_once(['x', 'X']) {
+                                if let (Ok(w), Ok(h)) = (a.parse(), b.parse()) { cw = w; ch = h; }
+                            }
+                        }
+                    }
+                    "--audit" => { run_audit = true; }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let imp = ui_maker::import_roblox_ui(&raw, ext, target_gui.as_deref(), cw, ch).unwrap_or_else(|e| {
+                eprintln!("ui-import error: {}", e);
+                process::exit(1);
+            });
+            if outs.is_empty() {
+                println!("{}", imp.dsl);
+            } else {
+                for p in outs {
+                    let low = p.to_lowercase();
+                    mcp_roblox::ensure_parent_dir(&p);
+                    if low.ends_with(".json") {
+                        let _ = fs::write(&p, serde_json::to_vec_pretty(&imp.spec).unwrap_or_default());
+                    } else if low.ends_with(".png") {
+                        let _ = fs::write(&p, ui_maker::render_ui_grid_png(&imp.spec));
+                    } else {
+                        let _ = fs::write(&p, &imp.dsl);
+                    }
+                    println!("UI-IMPORT {} ({} nodes, gui='{}')", p, imp.node_count, imp.screen_gui_name);
+                }
+            }
+            if run_audit {
+                println!("{}", serde_json::to_string_pretty(&ui_maker::audit_ui_spec(&imp.spec)).unwrap_or_default());
+            }
+        }
         "ui-grid" | "uimaker" => {
             let src = args.get(2).map(|s| s.as_str()).unwrap_or("armory_18");
             let mut out_png: Option<String> = None;

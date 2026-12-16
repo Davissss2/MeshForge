@@ -36,12 +36,12 @@ pub fn sfx_tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "sfx_spec",
-            "description": "Compact SFX Micro-DSL spec & presets.",
+            "description": "SFX DSL spec.",
             "inputSchema": { "type": "object", "properties": { "include_presets": { "type": "boolean" } } }
         }),
         json!({
             "name": "sfx_exec",
-            "description": "Synth SFX (.wav) + layers/variations/normalize/audit/Roblox upload.",
+            "description": "Synth SFX (.wav).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -71,7 +71,7 @@ pub fn sfx_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "sfx_audit",
-            "description": "Audio QA (peak/RMS/clip/DC/silence) on .wav or SFX DSL.",
+            "description": "Audit SFX audio.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -86,7 +86,7 @@ pub fn sfx_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "sfx_sync",
-            "description": "Render play_sfx timeline events -> .wavs + timeline_mix.wav + sfx_manifest.json.",
+            "description": "Sync timeline SFX.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

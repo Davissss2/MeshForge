@@ -55,7 +55,7 @@ pub(super) fn tools_list() -> &'static Value {
         let mut tools = vec![
             json!({
                 "name": "scene_exec",
-                "description": "Run Micro-DSL (scene_id/session).",
+                "description": "Run Micro-DSL.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -123,7 +123,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_preset",
-                "description": "Load 3D preset.",
+                "description": "Load preset.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -135,7 +135,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_export",
-                "description": "Export 3D scene.",
+                "description": "Export 3D.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -147,7 +147,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "spatial_query",
-                "description": "Spatial JSON query.",
+                "description": "Spatial query.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -159,7 +159,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_render",
-                "description": "Render PBR/AOV PNG.",
+                "description": "Render PNG/AOV.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -178,6 +178,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "motion_blur": { "type": "boolean" },
                         "show_r6_ref": { "type": "boolean" },
                         "scale_ref": { "type": "string" },
+                        "profile": { "type": "string" },
                         "quality": { "type": "string" }
                     },
                     "required": ["path"]
@@ -185,7 +186,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_vfx_flipbook",
-                "description": "VFX NxN flipbook PNG.",
+                "description": "VFX flipbook.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -206,7 +207,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_vfx_sheet",
-                "description": "VFX sheet PNG.",
+                "description": "VFX sheet.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -221,7 +222,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_export_game",
-                "description": "Export game pack.",
+                "description": "Game pack.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -236,7 +237,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_ui_grid",
-                "description": "Render Game UI.",
+                "description": "Render UI.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -499,6 +500,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "material_variant": { "type": "boolean" },
                         "studs_per_tile": { "type": "number" },
                         "ground_seat": { "type": "boolean" },
+                        "pivot_mode": { "type": "string" },
                         "roblox_axes": { "type": "boolean" },
                         "models_batch": { "type": "array" },
                         "out_dir": { "type": "string" },
@@ -574,7 +576,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_filmstrip",
-                "description": "Anim/VFX filmstrip PNG.",
+                "description": "Filmstrip PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -721,7 +723,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_diff",
-                "description": "QA diff vs ref PNG.",
+                "description": "QA diff.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

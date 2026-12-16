@@ -909,10 +909,16 @@ end
                 "gui.Face = Enum.NormalId.{face}\ngui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize\ngui.CanvasSize = Vector2.new({w}, {h})\ngui.LightInfluence = 0.15\ngui.AlwaysOnTop = false\nif ADORNEE_PART then gui.Adornee = ADORNEE_PART end",
                 face = surface_face, w = sheet_w, h = sheet_h
             )
-        } else if base_mode == "fullscreen" {
-            "gui.IgnoreGuiInset = true\ngui.ScreenInsets = Enum.ScreenInsets.None".to_string()
         } else {
-            "gui.IgnoreGuiInset = false\ngui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets".to_string()
+            let mut s = if base_mode == "fullscreen" {
+                "gui.IgnoreGuiInset = true\ngui.ScreenInsets = Enum.ScreenInsets.None".to_string()
+            } else {
+                "gui.IgnoreGuiInset = false\ngui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets".to_string()
+            };
+            if let Some(d_ord) = spec.display_order() {
+                s.push_str(&format!("\ngui.DisplayOrder = {}", d_ord));
+            }
+            s
         },
         init_vis_backdrop = if opts.initial_visible == Some(false) { "; backdrop.Visible = false" } else { "" },
         init_vis_root = if opts.initial_visible == Some(false) { "; root.Visible = false" } else { "" },

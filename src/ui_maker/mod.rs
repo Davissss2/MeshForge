@@ -24,6 +24,7 @@ mod roblox_script;
 mod templates;
 mod ttf;
 mod types;
+mod ui_import;
 mod webp_decode;
 mod webp_vp8;
 mod webp_vp8_tables;
@@ -50,6 +51,8 @@ pub use roblox_script::{
 pub use templates::{get_ui_template, list_ui_templates};
 #[allow(unused_imports)]
 pub use types::{list_ui_formats, list_ui_themes, UiGridSpec, UiLayer, UiTheme};
+#[allow(unused_imports)]
+pub use ui_import::{import_roblox_ui, spec_to_uidsl, UiImportResult};
 #[allow(unused_imports)]
 pub(crate) use img_decode::{decode_image_rgba, decode_png_rgba, encode_base64};
 
