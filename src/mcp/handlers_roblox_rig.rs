@@ -894,7 +894,13 @@ pub(super) fn export_split_articulated(
         "roughness_map": pbr.roughness_map,
         "metalness_map": pbr.metalness_map
     });
-    let manifest = build_rig_manifest_from_buckets(engine, &export_eng, name, split_by, roblox_axes, &buckets, shared_sa);
+    let mut manifest = build_rig_manifest_from_buckets(engine, &export_eng, name, split_by, roblox_axes, &buckets, shared_sa);
+    let rbxmx_xml = crate::game_export::build_articulated_rbxmx_from_manifest(&manifest);
+    let rbxmx_path = asset_dir.join(format!("{}_Articulated.rbxmx", name)).to_string_lossy().to_string();
+    let _ = write_file_auto(&rbxmx_path, &rbxmx_xml);
+    if let Some(obj) = manifest.as_object_mut() {
+        obj.insert("articulated_rbxmx".into(), json!(rbxmx_path));
+    }
     let manifest_str = serde_json::to_string_pretty(&manifest).unwrap_or_default();
     let rig_manifest_path = asset_dir.join(format!("{}_rig_manifest.json", name)).to_string_lossy().to_string();
     let unified_manifest_path = asset_dir.join("manifest.json").to_string_lossy().to_string();
@@ -906,13 +912,14 @@ pub(super) fn export_split_articulated(
     let _ = write_file_auto(&installer_path, &installer_luau);
 
     let note = format!(
-        " + split_by={} ({} parts, {} Motor6D joints, {} attachments, 1 shared SurfaceAppearance) + {} + {}",
+        " + split_by={} ({} parts, {} Motor6D joints, {} attachments, 1 shared SurfaceAppearance) + {} + {} + {}",
         split_by,
         buckets.len(),
         manifest["joints"].as_array().map(|a| a.len()).unwrap_or(0),
         manifest["attachments"].as_array().map(|a| a.len()).unwrap_or(0),
         rig_manifest_path,
-        installer_path
+        installer_path,
+        rbxmx_path
     );
     Ok((note, manifest, installer_path))
 }

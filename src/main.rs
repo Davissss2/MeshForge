@@ -1444,6 +1444,7 @@ fn main() {
             let mut cell_h: Option<u32> = None;
             let mut mblur = false;
             let mut dual_view = false;
+            let mut views_opt: Option<Vec<String>> = None;
             let mut camera = "current".to_string();
             let mut times: Option<Vec<f32>> = None;
             let mut show_labels = true;
@@ -1498,6 +1499,14 @@ fn main() {
                         }
                     }
                     "--motion-blur" | "--blur" => mblur = true,
+                    "--views" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            let vs: Vec<String> = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                            if vs.len() >= 2 { dual_view = true; }
+                            if !vs.is_empty() { views_opt = Some(vs); }
+                        }
+                    }
                     _ => {}
                 }
                 i += 1;
@@ -1514,7 +1523,7 @@ fn main() {
                 engine.exec(code);
             }
             let png = render::render_filmstrip_png_ex(&engine, &render::FilmstripOptions {
-                cols, rows, cell, cell_h, motion_blur: mblur, camera, dual_view, ref_image: ref_img, include_markers: true, times, show_labels, grid: show_grid, ..Default::default()
+                cols, rows, cell, cell_h, motion_blur: mblur, camera, dual_view, views: views_opt, ref_image: ref_img, include_markers: true, times, show_labels, grid: show_grid, ..Default::default()
             });
             if let Err(e) = fs::write(&out_png, &png) {
                 eprintln!("Failed writing {}: {}", out_png, e);

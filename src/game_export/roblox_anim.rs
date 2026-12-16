@@ -140,7 +140,7 @@ pub(crate) fn sample_clip_deltas(rig: &RigDef, clip: &AnimClip, fps: f32) -> (Ve
         || clip_low.contains("swim")
         || clip_low.contains("hover")
         || clip_low.contains("dive");
-    let pelvis_idx = ["Torso", "LowerTorso", "hips", "mixamorig:Hips"]
+    let pelvis_idx = ["Torso", "LowerTorso", "Pelvis", "pelvis", "Hips", "hips", "mixamorig:Hips"]
         .iter()
         .find_map(|name| idx_map.get(name).copied());
     let foot_specs: Vec<(usize, f32, f32, f32)> = if skip_ground_clamp {
@@ -291,10 +291,23 @@ pub fn build_keyframe_sequence_item(rig: &RigDef, clip: &AnimClip, fps: f32, bas
 }
 
 pub fn build_keyframe_sequence_item_scaled(rig: &RigDef, clip: &AnimClip, fps: f32, base_indent: &str, u_scale: f32) -> String {
+    build_keyframe_sequence_item_ex(rig, clip, fps, base_indent, u_scale, None, true)
+}
+
+pub fn build_keyframe_sequence_item_ex(
+    rig: &RigDef,
+    clip: &AnimClip,
+    fps: f32,
+    base_indent: &str,
+    u_scale: f32,
+    rig_type_hint: Option<&str>,
+    looping: bool,
+) -> String {
     if rig.bones.is_empty() {
         return String::new();
     }
-    let is_r6 = rig.bones.iter().any(|b| b.name == "Torso") && rig.bones.iter().any(|b| b.name == "Left Arm");
+    let resolved_rig = detect_rig_type(rig, rig_type_hint);
+    let is_r6 = resolved_rig == "r6";
     let (times, all_deltas, children, roots) = sample_clip_deltas(rig, clip, fps);
     let dur = clip.duration.max(0.1);
 
@@ -302,11 +315,12 @@ pub fn build_keyframe_sequence_item_scaled(rig: &RigDef, clip: &AnimClip, fps: f
         "{ind}<Item class=\"KeyframeSequence\">\n\
          {ind}  <Properties>\n\
          {ind}    <string name=\"Name\">{name}</string>\n\
-         {ind}    <bool name=\"Loop\">true</bool>\n\
+         {ind}    <bool name=\"Loop\">{loop_s}</bool>\n\
          {ind}    <token name=\"Priority\">2</token>\n\
          {ind}  </Properties>\n",
         ind = base_indent,
         name = xml_escape(&clip.name),
+        loop_s = if looping { "true" } else { "false" },
     );
 
     let kf_ind = format!("{}  ", base_indent);
@@ -357,8 +371,19 @@ pub fn build_keyframe_sequence_rbxmx(rig: &RigDef, clip: &AnimClip, fps: f32) ->
 }
 
 pub fn build_keyframe_sequence_rbxmx_scaled(rig: &RigDef, clip: &AnimClip, fps: f32, u_scale: f32) -> String {
+    build_keyframe_sequence_rbxmx_ex(rig, clip, fps, u_scale, None, true)
+}
+
+pub fn build_keyframe_sequence_rbxmx_ex(
+    rig: &RigDef,
+    clip: &AnimClip,
+    fps: f32,
+    u_scale: f32,
+    rig_type_hint: Option<&str>,
+    looping: bool,
+) -> String {
     let mut xml = String::from("<roblox version=\"4\">\n");
-    xml.push_str(&build_keyframe_sequence_item_scaled(rig, clip, fps, "  ", u_scale));
+    xml.push_str(&build_keyframe_sequence_item_ex(rig, clip, fps, "  ", u_scale, rig_type_hint, looping));
     xml.push_str("</roblox>\n");
     xml
 }
@@ -385,15 +410,18 @@ pub struct RobloxAnimExportOptions {
     pub dest_folder: Option<String>, // custom ReplicatedStorage subfolder/path (default "Animations", e.g. "AnimationSources")
     pub polaris_module: bool,  // true -> emit --!strict ModuleScript ready for `polaris push`
     pub default_ease: Option<String>,
-    pub rig_type: Option<String>, // optional explicit "r6" | "r15" | "custom"
+    pub rig_type: Option<String>, // optional explicit "r6" | "r15" | "skinned" | "custom"
     pub studs_scale: Option<f32>, // None -> 3.57 (meters), Some(engine.studs_scale()) -> 1.0 in `units studs`
+    pub bone_transform_luau: bool, // true -> emit standalone Bone.Transform runtime Luau player (pre-Creator Hub)
 }
 
 pub(crate) fn detect_rig_type(rig: &RigDef, hint: Option<&str>) -> &'static str {
     if let Some(h) = hint {
-        let low = h.to_lowercase();
+        let low = h.trim().to_lowercase();
         if low == "r6" { return "r6"; }
         if low == "r15" { return "r15"; }
+        if low == "skinned" || low == "skinned_mesh" || low == "skeletal" { return "skinned"; }
+        if low == "custom" { return "custom"; }
     }
     let has = |name: &str| rig.bones.iter().any(|b| b.name == name);
     if has("UpperTorso") || has("LowerTorso") || has("RightUpperArm") || has("LeftUpperArm") {
@@ -401,7 +429,7 @@ pub(crate) fn detect_rig_type(rig: &RigDef, hint: Option<&str>) -> &'static str 
     } else if has("Torso") && (has("Right Arm") || has("Left Arm") || has("Right Leg") || has("Left Leg")) {
         "r6"
     } else {
-        "custom"
+        "skinned"
     }
 }
 
@@ -427,6 +455,11 @@ pub fn build_roblox_anim_luau_ex(
     auto_play: bool,
     opts: &RobloxAnimExportOptions,
 ) -> String {
+    if opts.bone_transform_luau {
+        return super::roblox_anim_bone::build_roblox_bone_transform_luau(
+            rig, clip, fps, looping, target_npc, auto_play, opts,
+        );
+    }
     let (times, all_deltas, _, _) = sample_clip_deltas(rig, clip, fps);
     let dur = clip.duration.max(0.1);
     let safe_clip = clip.name.replace(['\r', '\n'], " ");
@@ -648,12 +681,25 @@ if next(allParts) == nil then
     end
 end
 
-local rootName = "HumanoidRootPart"
-if not allParts[rootName] then
-    for pname in pairs(allParts) do
-        if not hasParent[pname] then rootName = pname break end
+local rootNames = {}
+if RIG_TYPE == "skinned" or RIG_TYPE == "custom" then
+    for _, entry in ipairs(RIG_HIERARCHY) do
+        local bn, pn = entry[1], entry[2]
+        if pn == "" and allParts[bn] then
+            table.insert(rootNames, bn)
+        end
     end
 end
+if #rootNames == 0 then
+    if allParts["HumanoidRootPart"] then
+        table.insert(rootNames, "HumanoidRootPart")
+    else
+        for pname in pairs(allParts) do
+            if not hasParent[pname] then table.insert(rootNames, pname) end
+        end
+    end
+end
+local rootName = rootNames[1] or "HumanoidRootPart"
 
 -- Destination: ReplicatedStorage.<DEST_FOLDER> (supports dotted paths e.g. "AnimationSources" or "Shared.AnimationSources") OR npc.AnimSaves
 local destContainer
@@ -785,7 +831,9 @@ for _, fr in ipairs(FRAMES) do
     kf.Name = "Keyframe"
     kf.Time = t
     kf.Parent = kfs
-    buildPoseNode(rootName, boneMap, esStyle, esDir, kf)
+    for _, rn in ipairs(rootNames) do
+        buildPoseNode(rn, boneMap, esStyle, esDir, kf)
+    end
     for _, ev in ipairs(EVENTS) do
         if math.abs(ev[1] - t) < 0.002 then
             local mk = Instance.new("KeyframeMarker")

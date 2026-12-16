@@ -113,6 +113,7 @@ pub enum OscKind {
     Karplus,
     Modal,
     Grain,
+    Ratchet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -257,6 +258,8 @@ pub enum MasterFx {
     DcBlock,
     Trim { thresh_db: f32, pad_ms: f32 },
     Fade { in_ms: f32, out_ms: f32 },
+    LoopSeam { xfade_s: f32 },
+    Spectral { lo_hz: f32, hi_hz: f32, tilt_db: f32 },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -343,9 +346,9 @@ pub fn render_sfx_variations(
 
 pub const SFX_COMPACT_SPEC: &str = r#"# MeshForge Procedural SFX Micro-DSL (~280 tok, 0-dep Pure Rust DSP)
 Commands separated by `|` or newline. Supports `include "file.sfx"` (`include?`), `param k = v` / `let? k = v` (overridable via `--var k=v` / `$k`), and `# comments`.
-Header: `sfx <name|preset> [dur=0.5] [sr=48000] [ch=1|2] [seed=42] [pitch=1.0]` (bare preset name e.g. `slash dur=0.55 pitch=0.9` loads Layer-2 recipe + applies overrides!).
+Header: `sfx <name|preset> [dur=0.5..60] [sr=48000] [ch=1|2] [seed=42] [pitch=1.0] [loop=1|xfade_s]` (bare preset name e.g. `ocean_waves dur=16` or `slash dur=0.55 pitch=0.9` loads Layer-2 recipe + applies overrides!).
 Layer (stack unlimited): `layer <osc> [t0=0] [dur=..] [gain=0.8] [pan=-1..1] [width=0..1] [unison=1..7] [detune=12] [rev=0|1] [f=220 | f=440->55 | f=80->620@0.6->45] [curve=exp|lin] [pw=0.5] [fm=ratio,index[,decay]] [freqs=1400,2310,3890] [decay=0.22] [damp=0.35] [density=120] [duck=layerIdx[,depth,rel_ms]] [env=a,d,s,r] [lp=c0[->c1][,q]] [hp=..] [bp=..] [notch=..] [peak=freq,q,db] [lfo=hz,depth,amp|pitch|filter] [dist=0..20] [fold=0..10] [crush=bits[,rate_div]]`
-Oscillators (Layer 1): `sine` | `tri` | `saw` | `sq` | `pulse` | `fm` | `ring` | `noise:white` | `noise:pink` | `noise:brown` | `noise:crackle` | `karplus` (plucked string/metal) | `modal` (inharmonic metal/glass/stone resonators!) | `grain` (stereo granular cloud for fire/magic/wind/shimmer!).
-Master FX: `fx lp|hp|bp|notch|peak ...` | `fx dist drive[,mix]` | `fx fold drive[,mix]` | `fx crush bits[,rate_div]` | `fx delay ms,fb,mix` | `fx chorus rate_hz,depth_ms,mix` | `fx reverb room,damp,mix` | `fx comp thresh_db,ratio[,atk_ms,rel_ms,makeup_db]` | `limiter [-0.5]` | `norm [-1.0]` | `dc` | `trim [-55,10]` | `fade in_ms,out_ms`.
-Layer-2 Presets: `whoosh`, `sword_whoosh`, `slash`, `impact`, `hit_thud`, `explosion`, `heavy_slam`, `body_fall`, `parry_clang`, `laser`, `plasma_shot`, `mag_click`, `pickaxe_hit`, `axe_chop`, `jump_launch`, `land_impact`, `wing_beat`, `magic_charge`, `lightning`, `fireball_cast`, `ice_shatter`, `portal_hum`, `black_flash`, `powerup`, `heal_chime`, `ui_click`, `ui_hover`, `ui_confirm`, `ui_error`, `coin`, `loot_drop`, `footstep`, `espresso_steam`, `sip_bite`, `retro_jump`, `retro_hit`.
+Oscillators (Layer 1): `sine` | `tri` | `saw` | `sq` | `pulse` | `fm` | `ring` | `noise:white` | `noise:pink` | `noise:brown` | `noise:crackle` | `karplus` (plucked string/metal) | `modal` (inharmonic metal/glass/stone resonators!) | `grain` (stereo granular cloud) | `ratchet` (periodic/modulated mechanical click-train for reels/gears/clockwork!).
+Master FX: `fx lp|hp|bp|notch|peak ...` | `fx spectral lo_hz,hi_hz[,tilt_db]` (zero-dep FFT linear-phase filter!) | `fx loop [xfade_s]` (guaranteed seamless loop crossfade, seam < 0.001!) | `fx dist drive[,mix]` | `fx fold drive[,mix]` | `fx crush bits[,rate_div]` | `fx delay ms,fb,mix` | `fx chorus rate_hz,depth_ms,mix` | `fx reverb room,damp,mix` | `fx comp thresh_db,ratio[,atk_ms,rel_ms,makeup_db]` | `limiter [-0.5]` | `norm [-1.0]` | `dc` | `trim [-55,10]` | `fade in_ms,out_ms`.
+Layer-2 Presets: `whoosh`, `sword_whoosh`, `slash`, `impact`, `hit_thud`, `explosion`, `heavy_slam`, `body_fall`, `parry_clang`, `laser`, `plasma_shot`, `mag_click`, `pickaxe_hit`, `axe_chop`, `jump_launch`, `land_impact`, `wing_beat`, `magic_charge`, `lightning`, `fireball_cast`, `ice_shatter`, `portal_hum`, `black_flash`, `powerup`, `heal_chime`, `ui_click`, `ui_hover`, `ui_confirm`, `ui_error`, `coin`, `loot_drop`, `footstep`, `espresso_steam`, `sip_bite`, `retro_jump`, `retro_hit`, `ocean_waves`, `coastal_breeze`, `rain`, `forest_wind`, `bird_call` (`seagull_call`), `mechanical_ratchet` (`reel_drag`).
 CLI: `meshforge sfx <dsl|file.sfx|preset> -o out.wav [--var k=v] [--variations 4] [--bit 16|24] [--autofix] [--audit --strict] [--spectrogram spec.png]` | `meshforge sfx-audit file.wav [--autofix -o fixed.wav]` | `meshforge sfx-sync -i scene.mforge -o audio_dir/ [--spectrogram mix.png]`."#;

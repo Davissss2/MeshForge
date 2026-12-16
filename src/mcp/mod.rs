@@ -682,6 +682,18 @@ pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>,
     handle_rpc_line_with_profile(engine, live_addr, "all", trimmed)
 }
 
+const MCP_SERVER_INSTRUCTIONS: &str = "\
+MeshForge MCP Server — Zero-Blender Rust 3D, Rig/Anim, Sakuga VFX, Game UI & Procedural SFX Engine.
+Capabilities (call scene_spec / ui_spec / sfx_spec for exact DSL syntax):
+- 3D & Skinned Rigs: `scene_exec` with `import_mesh <file.glb|.fbx|.obj> rig=1` preserves full custom bone hierarchy & weights; `scene_check` + `scene_qa_pack` run numeric spatial invariants and multi-angle contact sheets.
+- Direct Pose Bridge: `import_poses` and `poses_json` accept inline JSON or file paths (e.g. fwjelaa `out/<Name>.json`), auto-normalizing `Right Arm`->`RightArm`, `Left Leg`->`LeftLeg`, `Handle`->`ref_tool` and importing markers (`Windup`/`TrailOn`/`Hit`/`TrailOff`) as timeline `event`s.
+- Animation QA & Filmstrip: `scene_anim_audit` returns full geometric checks (`foot_floor_penetration`, `planted_foot_slide`, `limb_torso_clip`, `weapon_body_clip`, `single_frame_snap`, `loop_seam_delta`, `missing_hit_marker`) on R6/R15/Skinned rigs; `scene_filmstrip(views=\"three_quarter,side\")` renders a dual-angle contact sheet in 1 call.
+- Roblox Anim Export: `roblox_anim_export` supports `rig_type=\"Skinned\"|\"R6\"|\"R15\"` (exact arbitrary bone names in `.rbxmx` KeyframeSequence), `bone_transform_luau=true` (runtime `Bone.Transform` Luau player before Creator Hub publish), and `clips_batch`.
+- Game UI & Legacy Patching: `ui_exec(dual_preview=true)` renders desktop 1920x1080 + mobile 844x390 + TopBar; `ui_import_tree` converts `polaris_tree` ScreenGui JSON into editable `.uidsl` + `tokens.uidsl`; `ui_audit` enforces WCAG + safe areas.
+- Roblox UI Export: `roblox_ui_export` emits 100% Scale-only Luau with `patch_mode=\"restyle\"|\"component\"|\"merge\"`, `view_module=true`, and `theme_module=\"UIStyle\"` (shared Luau palette references).
+- Procedural Audio: `sfx_exec`, `sfx_audit`, and `sfx_sync` synthesize deterministic `.wav` SFX, variations, numeric loudness QA, and clip-marker timeline sync.
+- Headless-only: never launch web UI or bind local HTTP ports; use headless MCP/CLI tools and export raw unmodified engine outputs.";
+
 pub(crate) fn handle_rpc_line_with_profile(
     engine: &mut SceneEngine,
     live_addr: Option<&str>,
@@ -718,7 +730,8 @@ pub(crate) fn handle_rpc_line_with_profile(
                     "title": "MeshForge Studio",
                     "version": env!("CARGO_PKG_VERSION"),
                     "icons": app_studio::studio_icons_json()
-                }
+                },
+                "instructions": MCP_SERVER_INSTRUCTIONS
             })))
         }
         "notifications/initialized" => Ok(None),

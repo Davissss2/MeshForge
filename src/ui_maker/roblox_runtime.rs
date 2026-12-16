@@ -297,9 +297,9 @@ for _, obj in ipairs(root:GetDescendants()) do
                 end
             end)
         end)
-    elseif kind == "viewport_card" then
-        -- Live 3D Viewport Card Micro-Controller: auto-frames child Model/BasePart & spins smoothly on hover!
-        local vp = obj:FindFirstChild("Viewport")
+    elseif kind == "viewport" or kind == "viewport_card" then
+        -- Live 3D Viewport Micro-Controller: auto-frames child Model/BasePart & spins smoothly on hover!
+        local vp = if obj:IsA("ViewportFrame") then obj else obj:FindFirstChild("Viewport")
         if vp and vp:IsA("ViewportFrame") then
             local cam = vp:FindFirstChildOfClass("Camera") or Instance.new("Camera")
             cam.FieldOfView = 38

@@ -132,6 +132,7 @@ pub(super) fn load_external_image_maps(recipe: &TextureRecipe) -> TextureMaps {
     });
 
     TextureMaps {
+        uid: super::next_texture_uid(),
         width: w,
         height: h,
         albedo,

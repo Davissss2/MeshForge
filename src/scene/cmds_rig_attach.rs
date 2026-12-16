@@ -133,6 +133,8 @@ impl SceneEngine {
 
         let mut c0 = [0.0f32; 6];
         let mut c1 = [0.0f32; 6];
+        let mut explicit_c1 = false;
+        let mut grip_anchor_opt: Option<String> = None;
         let mut rig_kind: Option<String> = None;
         let mut pose_opt: Option<String> = None;
 
@@ -140,7 +142,15 @@ impl SceneEngine {
             if let Some((k, v)) = tok.split_once('=') {
                 match k.to_ascii_lowercase().as_str() {
                     "c0" => c0 = parse_cframe6(v)?,
-                    "c1" => c1 = parse_cframe6(v)?,
+                    "c1" => {
+                        c1 = parse_cframe6(v)?;
+                        explicit_c1 = true;
+                    }
+                    "grip" | "grip_anchor" | "attachment" => {
+                        if !v.trim().is_empty() {
+                            grip_anchor_opt = Some(v.trim().to_string());
+                        }
+                    }
                     "pos" | "p" | "offset" => {
                         let p = parse_cframe6(v)?;
                         c0[0] = p[0]; c0[1] = p[1]; c0[2] = p[2];
@@ -153,6 +163,26 @@ impl SceneEngine {
                     "pose" => pose_opt = Some(v.to_ascii_lowercase()),
                     _ => {}
                 }
+            }
+        }
+
+        // Auto-snap to named `GripAttachment` / `RightGripAttachment` / `Grip` socket when `c1` wasn't explicitly specified!
+        if !explicit_c1 {
+            let wanted = grip_anchor_opt.as_deref();
+            let found_sock = self.state.sockets.iter().find(|s| {
+                if let Some(w) = wanted {
+                    s.id.eq_ignore_ascii_case(w)
+                } else {
+                    let low = s.id.to_ascii_lowercase();
+                    low == "gripattachment" || low == "rightgripattachment" || low == "leftgripattachment" || low == "grip"
+                }
+            });
+            if let Some(sk) = found_sock {
+                let st = self.studs_scale();
+                let wp = self.resolve_anchor_world_pos_at(&sk.id, self.state.timeline.time)
+                    .unwrap_or_else(|| Vec3::from_arr(sk.pos));
+                // Convert MeshForge local grip coords -> Roblox studs (Z flipped)
+                c1 = [wp.x * st, wp.y * st, -wp.z * st, sk.rot[0], sk.rot[1], sk.rot[2]];
             }
         }
 
@@ -283,6 +313,61 @@ impl SceneEngine {
             self.state.joints.push(j);
         }
         Ok(())
+    }
+
+    /// Summarize active `rig_previews` with Roblox `Motor6D`/`Tool.Grip` CFrame expressions and sleeve/arm overlap diagnostics.
+    #[allow(dead_code)]
+    pub fn compute_grip_preview_report_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        let mut items = Vec::new();
+        let arm_ids = ["__ref_RightLowerArm", "__ref_RightUpperArm", "__ref_RightArm", "__ref_LeftLowerArm", "__ref_LeftUpperArm", "__ref_LeftArm"];
+        let arm_boxes: Vec<(&str, Vec3, Vec3)> = self
+            .state
+            .objects
+            .iter()
+            .filter(|o| o.is_ref && arm_ids.iter().any(|&a| o.id == a))
+            .map(|o| {
+                let (mn, mx) = self.world_bounds(o);
+                (o.id.as_str(), mn, mx)
+            })
+            .collect();
+
+        for rp in &self.state.rig_previews {
+            let mut pmin = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+            let mut pmax = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+            let mut any_prop = false;
+            for o in &self.state.objects {
+                if o.is_ref || !o.visible { continue; }
+                if rp.members.iter().any(|m| m == &o.id) || o.parent.as_deref().map(|p| rp.members.iter().any(|m| m == p)).unwrap_or(false) {
+                    let (mn, mx) = self.world_bounds(o);
+                    pmin = pmin.min(mn);
+                    pmax = pmax.max(mx);
+                    any_prop = true;
+                }
+            }
+            let mut clipped_limbs = Vec::new();
+            if any_prop {
+                for &(aid, amn, amx) in &arm_boxes {
+                    // Check meaningful intersection volume (> 1.5cm overlap on all 3 axes)
+                    let ox = pmax.x.min(amx.x) - pmin.x.max(amn.x);
+                    let oy = pmax.y.min(amx.y) - pmin.y.max(amn.y);
+                    let oz = pmax.z.min(amx.z) - pmin.z.max(amn.z);
+                    if ox > 0.025 && oy > 0.025 && oz > 0.025 {
+                        clipped_limbs.push(aid.trim_start_matches("__ref_").to_string());
+                    }
+                }
+            }
+            items.push(json!({
+                "target": rp.target,
+                "limb": rp.limb,
+                "c0_luau": format_cframe6_luau(rp.c0),
+                "c1_luau": format_cframe6_luau(rp.c1),
+                "tool_grip_luau": format_cframe6_luau(rp.c1),
+                "arm_clipping": !clipped_limbs.is_empty(),
+                "clipped_limbs": clipped_limbs
+            }));
+        }
+        json!(items)
     }
 
     /// Resolve world matrix of an attached `RigPreviewAttach` for a root object during rendering/preview.

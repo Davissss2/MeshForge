@@ -383,6 +383,15 @@ pub(super) fn shade_opaque_strip(
                         let r_map = rx * wx + ry * wy + rz * wz;
                         let (bump_atten, rough_add) = footprint_bump_and_rough(fp, mat.bump_scale);
                         rough = (mat.rough * 0.65 + r_map * 0.35 + rough_add).clamp(0.06, 1.0);
+                        if let Some(ref met_map) = tm.metallic {
+                            let tx = bilinear_tap(tm.width, tm.height, wp.z * su, wp.y * sv);
+                            let ty = bilinear_tap(tm.width, tm.height, wp.x * su, wp.z * sv);
+                            let tz = bilinear_tap(tm.width, tm.height, wp.x * su, wp.y * sv);
+                            let mx = sample_tap_r(met_map, tx);
+                            let my = sample_tap_r(met_map, ty);
+                            let mz = sample_tap_r(met_map, tz);
+                            metal = (mx * wx + my * wy + mz * wz).clamp(0.0, 1.0);
+                        }
                         if mat.bump_scale > 0.01 && bump_atten > 0.06 {
                             let tx = bilinear_tap(tm.width, tm.height, wp.z * su, wp.y * sv);
                             let ty = bilinear_tap(tm.width, tm.height, wp.x * su, wp.z * sv);

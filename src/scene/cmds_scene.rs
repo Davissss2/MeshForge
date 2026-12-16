@@ -417,6 +417,7 @@ impl SceneEngine {
     pub(super) fn cmd_mat(&mut self, args: &[String]) -> Result<(), String> {
         let id = args.first().ok_or("usage: mat <id> [#hex] [r=0.5] [m=0.2] [e=#hex] [ei=1] [tex=recipe]")?.clone();
         let entry = self.state.materials.entry(id.clone()).or_insert_with(|| MaterialDef::default_mat(&id));
+        let mut pending_tex: Option<&str> = None;
         for tok in &args[1..] {
             if tok.starts_with('#') {
                 entry.color = tok.clone();
@@ -435,7 +436,7 @@ impl SceneEngine {
                     "tr" | "transmission" | "glass" => entry.transmission = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
                     "ior" => entry.ior = v.parse::<f32>().unwrap_or(1.5).clamp(1.0, 2.6),
                     "tex" | "texture" => {
-                        entry.texture = if v == "none" || v == "-" { None } else { Some(TextureRecipe::parse(v)) };
+                        pending_tex = Some(v);
                     }
                     "uv" => {
                         let parts: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
@@ -741,6 +742,16 @@ impl SceneEngine {
                 }
             }
         }
+        if let Some(v) = pending_tex {
+            if v == "none" || v == "-" {
+                entry.texture = None;
+            } else {
+                let rec = TextureRecipe::parse_with_base_color(v, &entry.color);
+                crate::textures::validate_texture_recipe(&rec)
+                    .map_err(|e| format!("mat '{}' invalid tex='{}': {}", id, v, e))?;
+                entry.texture = Some(rec);
+            }
+        }
         Ok(())
     }
 
@@ -748,7 +759,14 @@ impl SceneEngine {
         let mat_id = args.first().ok_or("usage: tex <matId> <recipe>")?.clone();
         let recipe_str = args.get(1).ok_or("missing texture recipe")?.as_str();
         let entry = self.state.materials.entry(mat_id.clone()).or_insert_with(|| MaterialDef::default_mat(&mat_id));
-        entry.texture = if recipe_str == "none" { None } else { Some(TextureRecipe::parse(recipe_str)) };
+        if recipe_str == "none" || recipe_str == "-" {
+            entry.texture = None;
+        } else {
+            let rec = TextureRecipe::parse_with_base_color(recipe_str, &entry.color);
+            crate::textures::validate_texture_recipe(&rec)
+                .map_err(|e| format!("tex '{}' invalid recipe '{}': {}", mat_id, recipe_str, e))?;
+            entry.texture = Some(rec);
+        }
         Ok(())
     }
 

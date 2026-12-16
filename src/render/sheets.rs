@@ -7,6 +7,10 @@ use super::{
     render_rgba_motion_blur_cam, render_rgba_with_cam_ex,
 };
 pub fn render_sheet_png(engine: &SceneEngine, total_size: u32) -> Vec<u8> {
+    render_sheet_png_ex(engine, total_size, true)
+}
+
+pub fn render_sheet_png_ex(engine: &SceneEngine, total_size: u32, axis_gizmo: bool) -> Vec<u8> {
     let half = (total_size / 2).clamp(128, 512);
     let fov = engine.state.camera.fov.clamp(35.0, 50.0);
 
@@ -19,16 +23,26 @@ pub fn render_sheet_png(engine: &SceneEngine, total_size: u32) -> Vec<u8> {
 
     let dist = (radius / (fov.to_radians() * 0.5).sin()) * 1.24;
     let views = [
-        (0, 0, Vec3::new(tgt.x + dist * 0.62, tgt.y + dist * 0.34, tgt.z + dist * 0.72)), // 3/4 Persp
-        (1, 0, Vec3::new(tgt.x, tgt.y + dist * 0.08, tgt.z + dist)),                      // Front
-        (0, 1, Vec3::new(tgt.x + dist, tgt.y + dist * 0.08, tgt.z)),                      // Side
-        (1, 1, Vec3::new(tgt.x, tgt.y + dist * 1.04, tgt.z + 0.08)),                      // Top
+        (0, 0, Vec3::new(tgt.x + dist * 0.62, tgt.y + dist * 0.34, tgt.z + dist * 0.72), "3/4"),
+        (1, 0, Vec3::new(tgt.x, tgt.y + dist * 0.08, tgt.z + dist), "FRONT"),
+        (0, 1, Vec3::new(tgt.x + dist, tgt.y + dist * 0.08, tgt.z), "SIDE"),
+        (1, 1, Vec3::new(tgt.x, tgt.y + dist * 1.04, tgt.z + 0.08), "TOP"),
     ];
 
     let full = (half * 2) as usize;
     let mut canvas = vec![24u8; full * full * 4];
-    for (gx, gy, eye) in views {
-        let tile = render_rgba_from_scene(engine, &scene, half, half, eye, tgt, fov, true);
+    for (gx, gy, eye, badge) in views {
+        let mut tile = render_rgba_from_scene(engine, &scene, half, half, eye, tgt, fov, true);
+        if axis_gizmo {
+            super::diag_overlay::draw_axis_gizmo_overlay_rgba(
+                &mut tile,
+                half as usize,
+                half as usize,
+                eye,
+                tgt,
+                Some(badge),
+            );
+        }
         let ox = gx * half as usize;
         let oy = gy * half as usize;
         for y in 0..half as usize {
@@ -128,7 +142,7 @@ pub fn render_anim_spritesheet_png(
     encode_png(full_w as u32, full_h as u32, &sheet)
 }
 
-fn glyph_3x5(ch: char) -> [u8; 5] {
+pub(super) fn glyph_3x5(ch: char) -> [u8; 5] {
     match ch.to_ascii_uppercase() {
         '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
         '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
@@ -232,8 +246,9 @@ pub struct FilmstripOptions {
     pub motion_blur: bool,
     pub include_markers: bool,
     pub include_phases: bool, // Sample key animation/VFX phases (windup, charge peak, impact, dissipation)
-    pub camera: String, // "current" | "hero_3q" | "side" | "front" | "auto_bounds"
+    pub camera: String, // "current" | "hero_3q" | "three_quarter" | "side" | "front" | "back" | "auto_bounds"
     pub dual_view: bool,
+    pub views: Option<Vec<String>>, // Multi-angle preset e.g. ["three_quarter", "side"] (fwjelaa dual sheet in 1 call)
     pub bg: Option<String>,
     pub grid: bool,
     pub ref_image: Option<String>, // Optional reference PNG/JPG/WebP placed in cell 0 labeled [REF]
@@ -253,6 +268,7 @@ impl Default for FilmstripOptions {
             include_phases: false,
             camera: "current".into(),
             dual_view: false,
+            views: None,
             bg: None,
             grid: false,
             ref_image: None,
@@ -287,8 +303,30 @@ pub(super) fn apply_preview_env(snap: &mut SceneEngine, bg: Option<&str>, force_
 /// Compute timeline camera bounds: `hero_3q`/`front` prioritize character + nearby active VFX
 /// (ignoring hidden opacity<=0.01 VFX and clamping long beams so character never shrinks tiny),
 /// while `auto_bounds`/`side` frame all active geometry across the timeline.
+pub(super) fn normalize_filmstrip_view(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "three_quarter" | "three-quarter" | "3q" | "3/4" | "hero" | "hero_3q" | "hero3q" => "hero_3q".into(),
+        "side" | "profile" | "right" | "left" => "side".into(),
+        "back" | "rear" | "behind" => "back".into(),
+        "front" => "front".into(),
+        "auto" | "auto_bounds" => "auto_bounds".into(),
+        other => other.to_string(),
+    }
+}
+
+fn view_badge_label(view: &str) -> &'static str {
+    match view {
+        "hero_3q" => "3/4 ",
+        "side" => "SIDE ",
+        "back" => "BACK ",
+        "front" => "FRONT ",
+        "auto_bounds" => "AUTO ",
+        _ => "",
+    }
+}
+
 pub(super) fn compute_timeline_camera(engine: &SceneEngine, mode: &str, sample_times: &[f32]) -> Option<(Vec3, Vec3, f32)> {
-    let m = mode.to_lowercase();
+    let m = normalize_filmstrip_view(mode);
     if m.is_empty() || m == "current" {
         return None;
     }
@@ -339,6 +377,7 @@ pub(super) fn compute_timeline_camera(engine: &SceneEngine, mode: &str, sample_t
     let (eye, tgt) = match m.as_str() {
         "side" => (center + Vec3::new(dist * 1.05, sz.y * 0.18 + 0.35, 0.0), center),
         "front" => (center + Vec3::new(0.0, sz.y * 0.12 + 0.25, dist * 1.05), center),
+        "back" => (center + Vec3::new(0.0, sz.y * 0.16 + 0.30, -dist * 1.05), center),
         "auto_bounds" => (center + Vec3::new(dist * 0.68, dist * 0.34 + 0.35, dist * 0.72), center),
         _ => (center + Vec3::new(dist * 0.62, dist * 0.28 + 0.32, dist * 0.78), center),
     };
@@ -571,8 +610,19 @@ pub fn render_filmstrip_png(engine: &SceneEngine, cols: u32, rows: u32, cell: u3
 }
 
 pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) -> Vec<u8> {
+    let norm_views: Vec<String> = opts
+        .views
+        .as_ref()
+        .map(|vs| vs.iter().map(|v| normalize_filmstrip_view(v)).filter(|v| !v.is_empty()).collect())
+        .unwrap_or_default();
+    let has_ref_img = opts.ref_image.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let multi_views = norm_views.len() >= 2 && !has_ref_img;
     let cols = opts.cols.clamp(1, 6) as usize;
-    let rows = opts.rows.clamp(1, 4) as usize;
+    let rows = if multi_views {
+        opts.rows.max(norm_views.len() as u32).clamp(1, 4) as usize
+    } else {
+        opts.rows.clamp(1, 4) as usize
+    };
     let cell_w = opts.cell.clamp(128, 640) as usize;
     let cell_h = opts.cell_h.unwrap_or(opts.cell).clamp(96, 640) as usize;
     let total = cols * rows;
@@ -604,7 +654,17 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
             out
         });
 
-    let dual = opts.dual_view && rows >= 2 && ref_tile.is_none();
+    let dual = (opts.dual_view || multi_views) && rows >= 2 && ref_tile.is_none();
+    let active_views: Vec<String> = if multi_views {
+        norm_views.clone()
+    } else if dual {
+        let top_cam = if opts.camera == "current" { "hero_3q".to_string() } else { normalize_filmstrip_view(&opts.camera) };
+        vec![top_cam, "side".to_string()]
+    } else if norm_views.len() == 1 {
+        vec![norm_views[0].clone()]
+    } else {
+        vec![normalize_filmstrip_view(&opts.camera)]
+    };
     let render_slots = if ref_tile.is_some() { total.saturating_sub(1).max(1) } else { total };
     let unique_count = if dual { cols } else { render_slots };
     let base_times = if let Some(ref custom) = opts.times {
@@ -618,24 +678,29 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
     } else {
         build_filmstrip_timestamps_ex(engine, unique_count, opts.include_markers, opts.include_phases)
     };
-    let mut tile_times: Vec<(f32, &str)> = Vec::with_capacity(render_slots);
+    let mut tile_times: Vec<(f32, String)> = Vec::with_capacity(render_slots);
     if dual {
-        let top_cam = if opts.camera == "current" { "hero_3q" } else { opts.camera.as_str() };
-        let bot_cam = "side";
+        let nv = active_views.len().max(1);
         for r in 0..rows {
-            let cm = if r < rows / 2 { top_cam } else { bot_cam };
+            let v_idx = ((r * nv) / rows).min(nv - 1);
+            let cm = active_views[v_idx].clone();
             for c in 0..cols {
-                tile_times.push((base_times[c.min(base_times.len() - 1)], cm));
+                tile_times.push((base_times[c.min(base_times.len() - 1)], cm.clone()));
             }
         }
     } else {
+        let cm = active_views.first().cloned().unwrap_or_else(|| "current".into());
         for &t in &base_times {
-            tile_times.push((t, opts.camera.as_str()));
+            tile_times.push((t, cm.clone()));
         }
     }
 
-    let cam_hero = compute_timeline_camera(engine, if opts.camera == "current" { "hero_3q" } else { &opts.camera }, &base_times);
-    let cam_side = if dual { compute_timeline_camera(engine, "side", &base_times) } else { None };
+    let mut cam_by_view: std::collections::HashMap<String, Option<(Vec3, Vec3, f32)>> = std::collections::HashMap::new();
+    for v in &active_views {
+        cam_by_view
+            .entry(v.clone())
+            .or_insert_with(|| compute_timeline_camera(engine, v, &base_times));
+    }
     let show_grid = opts.grid || dual;
 
     // Sequential per-frame loop (each frame already parallelizes across all pool workers internally):
@@ -645,12 +710,11 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
     let mut snap = engine.snapshot_for_read();
     apply_preview_env(&mut snap, bg_ref, show_grid);
     let base_cam = snap.state.camera.clone();
-    for &(t, cam_mode) in &tile_times {
+    for (t, cam_mode) in &tile_times {
+        let t = *t;
         snap.state.camera = base_cam.clone();
-        let cam_ov = if dual && cam_mode == "side" {
-            cam_side
-        } else if cam_mode != "current" {
-            cam_hero
+        let cam_ov = if cam_mode != "current" {
+            cam_by_view.get(cam_mode).and_then(|c| *c)
         } else {
             None
         };
@@ -667,7 +731,7 @@ pub fn render_filmstrip_png_ex(engine: &SceneEngine, opts: &FilmstripOptions) ->
             snap.state.camera.roll = roll;
             render_rgba_with_cam_ex(&snap, cell_w as u32, cell_h as u32, ce, ct, cf, true, 256, 512)
         };
-        let view_lbl = if dual { if cam_mode == "side" { "SIDE " } else { "3/4 " } } else { "" };
+        let view_lbl = if dual { view_badge_label(cam_mode) } else { "" };
         tiles.push(Some((t, view_lbl.to_string(), tile)));
     }
 

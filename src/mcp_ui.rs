@@ -129,7 +129,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_exec",
-            "description": "Run UI DSL + export/preview/patch.",
+            "description": "Run UI DSL/preview/patch.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -149,7 +149,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_audit",
-            "description": "Audit UI WCAG/safe_area/component.",
+            "description": "Audit UI WCAG/safe_area.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -187,6 +187,22 @@ pub fn ui_tool_schemas() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ui_import_tree",
+            "description": "Polaris tree -> .uidsl.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "source": { "type": "string" },
+                    "tree": {},
+                    "target_gui": { "type": "string" },
+                    "out_dir": { "type": "string" },
+                    "out_dsl": { "type": "string" },
+                    "out_tokens": { "type": "string" }
+                }
+            }
+        }),
+        json!({
             "name": "ui_diff",
             "description": "UI vs ref PNG.",
             "inputSchema": {
@@ -209,14 +225,12 @@ pub fn ui_tool_schemas() -> Vec<Value> {
                     "sheet_path": { "type": "string" },
                     "cols": { "type": "integer" },
                     "rows": { "type": "integer" },
-                    "names": { "type": "array", "items": { "type": "string" } },
+                    "names": { "type": "array" },
                     "out_dir": { "type": "string" },
                     "target_size": { "type": "integer" },
                     "chroma_tol": { "type": "number" },
                     "padding": { "type": "number" },
                     "upload": { "type": "boolean" },
-                    "creator_id": { "type": "string" },
-                    "is_group": { "type": "boolean" },
                     "out_assets": { "type": "string" },
                     "polaris_root": { "type": "string" },
                     "concurrency": { "type": "integer" }
@@ -481,6 +495,74 @@ pub fn try_call_ui_tool(
                     });
                     if inc_dsl {
                         resp["dsl"] = json!(imp.dsl);
+                    }
+                    Some(tool_ok(serde_json::to_string_pretty(&resp).unwrap_or_default()))
+                }
+                Err(e) => Some(tool_err(e)),
+            }
+        }
+        "ui_import_tree" => {
+            let src = if let Some(s) = args.get("source").or_else(|| args.get("json")).and_then(|v| v.as_str()) {
+                s.to_string()
+            } else if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
+                match fs::read_to_string(p) {
+                    Ok(s) => s,
+                    Err(e) => return Some(tool_err(format!("Failed reading '{}': {}", p, e))),
+                }
+            } else if let Some(tree_obj) = args.get("tree").filter(|v| v.is_object() || v.is_array()) {
+                serde_json::to_string(tree_obj).unwrap_or_default()
+            } else {
+                return Some(tool_err("ui_import_tree requires 'tree' (polaris_tree JSON), 'source', or 'path'".into()));
+            };
+            let target_gui = args.get("target_gui").and_then(|v| v.as_str());
+            let cw = args.get("width").and_then(|v| v.as_u64()).unwrap_or(1920) as u32;
+            let ch = args.get("height").and_then(|v| v.as_u64()).unwrap_or(1080) as u32;
+            match crate::ui_maker::import_polaris_ui_tree(&src, target_gui, cw, ch) {
+                Ok(res) => {
+                    let uid = ui_id_from_args(args);
+                    insert_session_ui(uid.clone(), res.import.spec.clone());
+                    let audit = audit_ui_spec(&res.import.spec);
+                    let mut written_files: Vec<String> = Vec::new();
+                    let safe_gui: String = res.import.screen_gui_name.chars()
+                        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                        .collect();
+                    let gui_stem = if safe_gui.is_empty() { "ImportedUI".to_string() } else { safe_gui };
+                    let out_dir = args.get("out_dir").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+                    let out_dsl = args.get("out_dsl").and_then(|v| v.as_str()).map(|s| s.to_string())
+                        .or_else(|| out_dir.map(|d| std::path::Path::new(d).join(format!("{}.uidsl", gui_stem)).to_string_lossy().to_string()));
+                    let out_tokens = args.get("out_tokens").and_then(|v| v.as_str()).map(|s| s.to_string())
+                        .or_else(|| out_dir.map(|d| std::path::Path::new(d).join("tokens.uidsl").to_string_lossy().to_string()));
+                    if let Some(ref tp) = out_tokens {
+                        if let Err(e) = crate::mcp_roblox::write_file_auto(tp, &res.tokens_dsl) {
+                            return Some(tool_err(format!("Failed writing '{}': {}", tp, e)));
+                        }
+                        written_files.push(tp.clone());
+                    }
+                    if let Some(ref dp) = out_dsl {
+                        if let Err(e) = crate::mcp_roblox::write_file_auto(dp, &res.dsl_with_tokens) {
+                            return Some(tool_err(format!("Failed writing '{}': {}", dp, e)));
+                        }
+                        written_files.push(dp.clone());
+                    }
+                    let inc_dsl = args.get("include_dsl").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let tokens_map: serde_json::Map<String, Value> = res.tokens.iter()
+                        .map(|(k, v)| (format!("${}", k), Value::String(v.clone())))
+                        .collect();
+                    let mut resp = json!({
+                        "ui_id": uid,
+                        "screen_gui": res.import.screen_gui_name,
+                        "display_order": res.import.display_order,
+                        "peer_guis": res.import.peer_guis,
+                        "node_count": res.import.node_count,
+                        "paths": res.import.paths,
+                        "tokens": tokens_map,
+                        "patch_examples": res.patch_examples,
+                        "written_files": written_files,
+                        "audit_issue_count": audit["issue_count"]
+                    });
+                    if inc_dsl {
+                        resp["dsl"] = json!(res.dsl_with_tokens);
+                        resp["tokens_dsl"] = json!(res.tokens_dsl);
                     }
                     Some(tool_ok(serde_json::to_string_pretty(&resp).unwrap_or_default()))
                 }

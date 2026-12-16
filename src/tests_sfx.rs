@@ -178,3 +178,36 @@ fn sfx_mcp_tools_and_profile() {
     let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(parsed["ok"], true);
 }
+
+#[test]
+fn sfx_loopable_ambient_presets_seamless_and_ratchet() {
+    use crate::sfx::{parse_sfx_dsl, render_sfx_spec};
+    // 1. Default ocean_waves header is 16s loopable stereo
+    let ocean_spec = parse_sfx_dsl("ocean_waves").expect("parse ocean_waves").spec;
+    assert!((ocean_spec.duration_s - 16.0).abs() < 0.01, "expected 16s default ocean_waves, got {}", ocean_spec.duration_s);
+
+    // 2. All 4 loopable ambient presets render cleanly with guaranteed loop_seam_delta < 0.001
+    for preset in ["ocean_waves", "coastal_breeze", "rain", "forest_wind"] {
+        let dsl = format!("{} dur=1.5 sr=22050 loop=0.35", preset);
+        let parsed = parse_sfx_dsl(&dsl).expect(preset);
+        let buf = render_sfx_spec(&parsed.spec);
+        let rep = audit_sfx_buffer(&buf);
+        assert!(rep.ok, "preset {} failed audit: {:?}", preset, rep.issues);
+        assert!(
+            rep.loop_seam_delta < 0.001,
+            "preset {} loop seam {} >= 0.001!",
+            preset,
+            rep.loop_seam_delta
+        );
+    }
+
+    // 3. Organic bird_call/seagull_call & mechanical_ratchet/reel_drag presets + pure-Rust spectral FFT
+    for preset in ["bird_call", "seagull_call", "mechanical_ratchet", "reel_drag"] {
+        let dsl = format!("{} sr=22050", preset);
+        let parsed = parse_sfx_dsl(&dsl).expect(preset);
+        let buf = render_sfx_spec(&parsed.spec);
+        let rep = audit_sfx_buffer(&buf);
+        assert!(rep.ok, "preset {} failed audit: {:?}", preset, rep.issues);
+        assert!(rep.peak_dbfs > -12.0 && rep.clipping_samples == 0);
+    }
+}

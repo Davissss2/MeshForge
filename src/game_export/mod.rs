@@ -3,6 +3,7 @@ mod godot_unreal;
 mod roblox;
 mod roblox_anim;
 mod roblox_anim_batch;
+mod roblox_anim_bone;
 mod roblox_catalog;
 pub mod roblox_materials;
 mod roblox_model;
@@ -27,9 +28,12 @@ pub use godot_unreal::{build_godot_pack, build_godot_pack_ex, build_unreal_pack,
 pub use roblox::build_roblox_pack;
 #[allow(unused_imports)]
 pub use roblox_anim::{
-    build_keyframe_sequence_rbxmx, build_keyframe_sequence_rbxmx_scaled, build_roblox_anim_luau,
-    build_roblox_anim_luau_ex, RobloxAnimExportOptions,
+    build_keyframe_sequence_rbxmx, build_keyframe_sequence_rbxmx_ex,
+    build_keyframe_sequence_rbxmx_scaled, build_roblox_anim_luau, build_roblox_anim_luau_ex,
+    RobloxAnimExportOptions,
 };
+#[allow(unused_imports)]
+pub use roblox_anim_bone::build_roblox_bone_transform_luau;
 pub use roblox_anim_batch::{build_roblox_anim_bundle_luau, BatchAnimClip};
 pub use roblox_catalog::{estimate_scene_height_studs, merge_and_write_model_catalog_luau, CatalogSubMat, ModelCatalogEntry};
 #[allow(unused_imports)]
@@ -39,7 +43,7 @@ pub use roblox_materials::{
     RobloxMaterialVariantSpec,
 };
 pub use roblox_model::export_scene_roblox_model_luau;
-pub use roblox_model_rbxmx::export_scene_roblox_model_rbxmx;
+pub use roblox_model_rbxmx::{build_articulated_rbxmx_from_manifest, export_scene_roblox_model_rbxmx};
 #[allow(unused_imports)]
 pub use roblox_scene::{build_roblox_scene_layout_luau, build_roblox_terrain_luau};
 pub use roblox_plugin::{
@@ -104,6 +108,16 @@ pub fn export_scene_roblox_anim_rbxmx(
     clip_name: Option<&str>,
     fps: f32,
 ) -> Result<(String, String), String> {
+    export_scene_roblox_anim_rbxmx_ex(engine, clip_name, fps, None, engine.state.timeline.looping)
+}
+
+pub fn export_scene_roblox_anim_rbxmx_ex(
+    engine: &SceneEngine,
+    clip_name: Option<&str>,
+    fps: f32,
+    rig_type: Option<&str>,
+    looping: bool,
+) -> Result<(String, String), String> {
     let rig = engine
         .state
         .rigs
@@ -119,7 +133,10 @@ pub fn export_scene_roblox_anim_rbxmx(
         .get(wanted)
         .or_else(|| engine.state.clips.values().next())
         .ok_or_else(|| "Scene has no animation clip".to_string())?;
-    Ok((clip.name.clone(), build_keyframe_sequence_rbxmx_scaled(rig, clip, fps, engine.studs_scale())))
+    Ok((
+        clip.name.clone(),
+        build_keyframe_sequence_rbxmx_ex(rig, clip, fps, engine.studs_scale(), rig_type, looping),
+    ))
 }
 
 use serde_json::json;

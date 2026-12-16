@@ -23,7 +23,7 @@ pub(super) fn tool_in_profile(name: &str, profile: &str) -> bool {
                     | "scene_spec" | "scene_exec" | "scene_lint" | "scene_check" | "scene_state" | "scene_render" | "scene_filmstrip"
                     | "scene_audit" | "scene_vfx_audit" | "scene_anim_audit" | "spatial_query" | "scene_save"
                     | "scene_load" | "scene_export" | "scene_export_game" | "prep_vfx"
-                    | "prep_icons" | "pbr_from_albedo"
+                    | "prep_icons" | "pbr_from_albedo" | "ui_import" | "ui_import_tree"
             ),
         "ui" => name.starts_with("ui_")
             || matches!(name, "scene_ui_grid" | "prep_icons" | "roblox_ui_export" | "roblox_upload_asset"),
@@ -66,7 +66,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "dry_run": { "type": "boolean" },
                         "summary": { "type": "string" },
                         "critique": { "type": "boolean" },
-                        "out": { "type": "array", "items": { "type": "string" } }
+                        "out": { "type": "array" }
                     }
                 }
             }),
@@ -152,7 +152,7 @@ pub(super) fn tools_list() -> &'static Value {
                     "type": "object",
                     "properties": {
                         "kind": { "type": "string" },
-                        "args": { "type": "array", "items": { "type": "string" } }
+                        "args": { "type": "array" }
                     },
                     "required": ["kind"]
                 }
@@ -176,6 +176,9 @@ pub(super) fn tools_list() -> &'static Value {
                         "alpha": { "type": "boolean" },
                         "inline_image": { "type": "boolean" },
                         "motion_blur": { "type": "boolean" },
+                        "axis_gizmo": { "type": "boolean" },
+                        "ref_rig": { "type": "string" },
+                        "grip_attach": {},
                         "show_r6_ref": { "type": "boolean" },
                         "scale_ref": { "type": "string" },
                         "profile": { "type": "string" },
@@ -268,8 +271,11 @@ pub(super) fn tools_list() -> &'static Value {
                         "face": { "type": "string" },
                         "compact": { "type": "boolean" },
                         "theme": { "type": "string" },
+                        "theme_module": { "type": "string" },
                         "patch_mode": {},
                         "component": { "type": "string" },
+                        "components": { "type": "array" },
+                        "out_dir": { "type": "string" },
                         "patch_target": { "type": "string" },
                         "embed_animator": { "type": "boolean" },
                         "visible": { "type": "boolean" },
@@ -281,11 +287,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "out_assets": { "type": "string" },
                         "out_rbxmx": { "type": "string" },
                         "out_plugin": { "type": "string" },
-                        "upload_assets": { "type": "boolean" },
-                        "api_key": { "type": "string" },
-                        "env_path": { "type": "string" },
-                        "creator_id": { "type": "string" },
-                        "is_group": { "type": "boolean" }
+                        "upload_assets": { "type": "boolean" }
                     }
                 }
             }),
@@ -297,6 +299,8 @@ pub(super) fn tools_list() -> &'static Value {
                     "properties": {
                         "path": { "type": "string" },
                         "files": { "type": "array" },
+                        "assets": { "type": "array" },
+                        "batch": { "type": "array" },
                         "resolve_decal_id": { "type": "string" },
                         "display_name": { "type": "string" },
                         "asset_key": { "type": "string" },
@@ -305,6 +309,8 @@ pub(super) fn tools_list() -> &'static Value {
                         "api_key": { "type": "string" },
                         "env_path": { "type": "string" },
                         "creator_id": { "type": "string" },
+                        "group_id": { "type": "string" },
+                        "universe_id": { "type": "string" },
                         "is_group": { "type": "boolean" },
                         "concurrency": { "type": "integer" }
                     }
@@ -383,6 +389,8 @@ pub(super) fn tools_list() -> &'static Value {
                         "dest": { "type": "string" },
                         "dest_folder": { "type": "string" },
                         "rig_type": { "type": "string" },
+                        "bone_transform_luau": { "type": "boolean" },
+                        "out_bone_luau": { "type": "string" },
                         "ease": { "type": "string" },
                         "poses_json": { "type": "string" },
                         "clips_batch": { "type": "array" },
@@ -406,7 +414,7 @@ pub(super) fn tools_list() -> &'static Value {
                     "type": "object",
                     "properties": {
                         "template": { "type": "string" },
-                        "templates": { "type": "array", "items": { "type": "string" } },
+                        "templates": { "type": "array" },
                         "out_dir": { "type": "string" },
                         "out_assets": { "type": "string" },
                         "target": { "type": "string" },
@@ -422,11 +430,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "flipbook_mode": { "type": "string" },
                         "out_flipbook": { "type": "string" },
                         "scale": { "type": "number" },
-                        "out_luau": { "type": "string" },
-                        "api_key": { "type": "string" },
-                        "env_path": { "type": "string" },
-                        "creator_id": { "type": "string" },
-                        "is_group": { "type": "boolean" }
+                        "out_luau": { "type": "string" }
                     }
                 }
             }),
@@ -449,11 +453,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "sfx_dsl": { "type": "string" },
                         "upload_audio": { "type": "boolean" },
                         "export_vfx_meshes": { "type": "boolean" },
-                        "upload_meshes": { "type": "boolean" },
-                        "api_key": { "type": "string" },
-                        "env_path": { "type": "string" },
-                        "creator_id": { "type": "string" },
-                        "is_group": { "type": "boolean" }
+                        "upload_meshes": { "type": "boolean" }
                     }
                 }
             }),
@@ -467,7 +467,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "target": { "type": "string" },
                         "attach": { "type": "string" },
                         "scale": { "type": "number" },
-                        "units": { "type": "string", "enum": ["meters", "studs"] },
+                        "units": { "type": "string" },
                         "uv_world_scale": { "type": "number" },
                         "target_height_studs": { "type": "number" },
                         "mesh_id": { "type": "string" },
@@ -515,10 +515,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "out_glb": { "type": "string" },
                         "out_fbx": { "type": "string" },
                         "out_blender_py": { "type": "string" },
-                        "api_key": { "type": "string" },
-                        "env_path": { "type": "string" },
-                        "creator_id": { "type": "string" },
-                        "is_group": { "type": "boolean" }
+                        "articulated": { "type": "boolean" }
                     }
                 }
             }),
@@ -588,6 +585,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "include_markers": { "type": "boolean" },
                         "include_phases": { "type": "boolean" },
                         "camera": { "type": "string" },
+                        "views": {},
                         "dual_view": { "type": "boolean" },
                         "bg": { "type": "string" },
                         "grid": { "type": "boolean" },
@@ -609,7 +607,7 @@ pub(super) fn tools_list() -> &'static Value {
                     "properties": {
                         "samples": { "type": "integer" },
                         "auto_fix": { "type": "boolean" },
-                        "flipbook_paths": { "type": "array", "items": { "type": "string" } },
+                        "flipbook_paths": { "type": "array" },
                         "workspace_root": { "type": "string" }
                     }
                 }
@@ -642,11 +640,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "upload": { "type": "boolean" },
                         "name": { "type": "string" },
                         "polaris_root": { "type": "string" },
-                        "out_assets": { "type": "string" },
-                        "api_key": { "type": "string" },
-                        "env_path": { "type": "string" },
-                        "creator_id": { "type": "string" },
-                        "is_group": { "type": "boolean" }
+                        "out_assets": { "type": "string" }
                     },
                     "required": ["path"]
                 }
@@ -744,7 +738,7 @@ pub(super) fn tools_list() -> &'static Value {
         {
             tools.push(json!({
                 "name": "studio_share",
-                "description": "Push PNG/GIF or live capture to Studio AI panel.",
+                "description": "Push capture to Studio.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -757,7 +751,7 @@ pub(super) fn tools_list() -> &'static Value {
             }));
             tools.push(json!({
                 "name": "studio_feedback",
-                "description": "Read/resolve Studio notes or switch/create project.",
+                "description": "Studio notes/projects.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

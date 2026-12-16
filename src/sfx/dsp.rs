@@ -239,7 +239,7 @@ fn apply_warm_drive_channel(samples: &mut [f32], stride: usize, offset: usize, d
 
 /// Render a single layer into true stereo (interleaved L,R Vec<f32>) with PolyBLEP, Unison, ZDF SVF & reverse support.
 fn render_layer_stereo(layer: &SfxLayer, sr: u32, master_dur: f32, base_seed: u64, pitch_scale: f32) -> Vec<f32> {
-    let dur = layer.dur.unwrap_or_else(|| (master_dur - layer.t0).max(0.02)).clamp(0.005, 30.0);
+    let dur = layer.dur.unwrap_or_else(|| (master_dur - layer.t0).max(0.02)).clamp(0.005, 68.0);
     let n = ((dur * sr as f32).ceil() as usize).max(1);
     let mut out = vec![0.0f32; n * 2];
     let sr_f = sr as f32;
@@ -253,6 +253,63 @@ fn render_layer_stereo(layer: &SfxLayer, sr: u32, master_dur: f32, base_seed: u6
     let width = layer.width.clamp(0.0, 1.0);
 
     match layer.osc {
+        OscKind::Ratchet => {
+            // Periodic / LFO-modulated mechanical impulse click-train (fishing reel drag, gears, clockwork, winch)
+            let base_rate = layer.crackle_density.clamp(1.0, 180.0);
+            let tooth_tau = layer.modal_decay.clamp(0.002, 0.065);
+            let damp = layer.karplus_damp.clamp(0.05, 0.95);
+            let mut phase_clicks = 0.0f32;
+            let mut active: Vec<(f32, f32, f32, f32, f32)> = Vec::with_capacity(16); // (age, freq, amp, pan_l, pan_r)
+            for i in 0..n {
+                let t = i as f32 * dt;
+                let u = t / dur;
+                let mut rate = base_rate;
+                let mut amp_lfo = 1.0f32;
+                let mut freq = eval_layer_freq(layer, f0, f1, u, pitch_scale);
+                if let Some(lfo) = &layer.lfo {
+                    let lv = (TAU * lfo.rate_hz * t).sin();
+                    match lfo.target {
+                        LfoTarget::Pitch => {
+                            rate = (rate * (1.0 + lv * lfo.depth.clamp(-0.6, 1.5))).clamp(1.0, 220.0);
+                            freq *= 1.0 + lv * lfo.depth.clamp(-0.3, 0.5) * 0.25;
+                        }
+                        LfoTarget::Amp => amp_lfo = (1.0 - lfo.depth.clamp(0.0, 1.0) * 0.5 * (1.0 - lv)).max(0.0),
+                        LfoTarget::Filter => {}
+                    }
+                }
+                phase_clicks += rate * dt;
+                if phase_clicks >= 1.0 || i == 0 {
+                    phase_clicks -= phase_clicks.floor();
+                    let jitter_f = freq * (1.0 + rng_l.signed() * 0.07);
+                    let amp = 0.72 + 0.35 * rng_l.unit();
+                    let pan = rng_r.signed() * width * 0.32;
+                    let ang = (pan + 1.0) * 0.25 * PI;
+                    if active.len() < 24 {
+                        active.push((0.0, jitter_f, amp, ang.cos() * std::f32::consts::SQRT_2, ang.sin() * std::f32::consts::SQRT_2));
+                    }
+                }
+                let mut sl = 0.0f32;
+                let mut sr_s = 0.0f32;
+                active.retain_mut(|(age, cf, amp, gl, gr)| {
+                    let dec = (-*age / tooth_tau).exp();
+                    if dec < 0.002 {
+                        return false;
+                    }
+                    // Crisp pawl strike: short burst + dual metallic harmonic ring
+                    let burst = if *age < 0.0012 { (1.0 - *age / 0.0012) * rng_l.signed() * (1.0 - damp * 0.5) } else { 0.0 };
+                    let ring = (TAU * *cf * *age).sin() * 0.65
+                        + (TAU * (*cf * 2.38).min(sr_f * 0.45) * *age).sin() * 0.35 * (1.0 - damp * 0.6);
+                    let sig = (ring + burst) * dec * *amp;
+                    sl += sig * *gl;
+                    sr_s += sig * *gr;
+                    *age += dt;
+                    true
+                });
+                let env = eval_adsr(&layer.env, t, dur) * amp_lfo;
+                out[i * 2] = sl * env;
+                out[i * 2 + 1] = sr_s * env;
+            }
+        }
         OscKind::Karplus => {
             // Stereo dual-detuned Karplus-Strong physical string/blade
             for ch in 0..2 {
@@ -860,7 +917,145 @@ pub fn apply_master_fx(buf: &mut AudioBuffer, fx: &MasterFx) {
                 }
             }
         }
+        MasterFx::LoopSeam { xfade_s } => {
+            apply_loop_seam_in_place(buf, *xfade_s);
+        }
+        MasterFx::Spectral { lo_hz, hi_hz, tilt_db } => {
+            apply_spectral_filter(buf, *lo_hz, *hi_hz, *tilt_db);
+        }
     }
+}
+
+/// Pure-Rust zero-dependency STFT Hann overlap-add spectral bandpass & tilt filter.
+fn apply_spectral_filter(buf: &mut AudioBuffer, lo_hz: f32, hi_hz: f32, tilt_db: f32) {
+    let frames = buf.frames();
+    let ch = buf.channels.max(1) as usize;
+    let sr = buf.sample_rate as f32;
+    if frames < 64 {
+        return;
+    }
+    let fft_n = 1024usize;
+    let hop = fft_n / 2;
+    let lo = lo_hz.clamp(0.0, sr * 0.48);
+    let hi = hi_hz.max(lo + 40.0).clamp(40.0, sr * 0.49);
+    let hann: Vec<f32> = (0..fft_n)
+        .map(|k| 0.5 * (1.0 - (TAU * k as f32 / fft_n as f32).cos()))
+        .collect();
+    let mut gains = vec![1.0f32; fft_n / 2 + 1];
+    for (k, g) in gains.iter_mut().enumerate() {
+        let freq = k as f32 * sr / fft_n as f32;
+        let lo_w = if lo <= 1.0 {
+            1.0
+        } else {
+            let t = ((freq - lo * 0.80) / (lo * 0.40).max(15.0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let hi_w = if hi >= sr * 0.47 {
+            1.0
+        } else {
+            let t = ((hi * 1.20 - freq) / (hi * 0.40).max(30.0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let tilt = if tilt_db.abs() > 0.01 && freq > 20.0 {
+            let oct = (freq / 1000.0).log2().clamp(-5.0, 4.0);
+            10.0f32.powf((tilt_db * oct * 0.25) / 20.0)
+        } else {
+            1.0
+        };
+        *g = (lo_w * hi_w * tilt).clamp(0.0, 4.0);
+    }
+
+    let mut re = vec![0.0f32; fft_n];
+    let mut im = vec![0.0f32; fft_n];
+    for c in 0..ch {
+        let mut acc = vec![0.0f32; frames + fft_n];
+        let mut wsum = vec![0.0f32; frames + fft_n];
+        let mut pos = 0usize;
+        while pos < frames {
+            for k in 0..fft_n {
+                let s = if pos + k < frames { buf.samples[(pos + k) * ch + c] } else { 0.0 };
+                re[k] = s * hann[k];
+                im[k] = 0.0;
+            }
+            super::audit::fft_radix2(&mut re, &mut im);
+            // Apply symmetric frequency response
+            re[0] *= gains[0];
+            im[0] *= gains[0];
+            let half = fft_n / 2;
+            re[half] *= gains[half];
+            im[half] *= gains[half];
+            for k in 1..half {
+                let g = gains[k];
+                re[k] *= g;
+                im[k] *= g;
+                re[fft_n - k] *= g;
+                im[fft_n - k] *= g;
+            }
+            // Inverse FFT via conjugate -> FFT -> conjugate / N
+            for v in &mut im { *v = -*v; }
+            super::audit::fft_radix2(&mut re, &mut im);
+            let inv_n = 1.0 / fft_n as f32;
+            for k in 0..fft_n {
+                let w = hann[k];
+                acc[pos + k] += (re[k] * inv_n) * w;
+                wsum[pos + k] += w * w;
+            }
+            pos += hop;
+        }
+        for f in 0..frames {
+            let d = wsum[f];
+            buf.samples[f * ch + c] = if d > 1e-6 { acc[f] / d } else { acc[f] };
+        }
+    }
+}
+
+/// Apply an equal-power loop seam bridge guaranteeing `|sample[0] - sample[last]| < 0.001` across all channels.
+fn bridge_loop_boundary_micro(buf: &mut AudioBuffer) {
+    let frames = buf.frames();
+    let ch = buf.channels.max(1) as usize;
+    if frames < 32 {
+        return;
+    }
+    let half_w = 16usize.min(frames / 4);
+    for c in 0..ch {
+        let first = buf.samples[c];
+        let last = buf.samples[(frames - 1) * ch + c];
+        let delta = first - last;
+        if delta.abs() <= 0.0002 {
+            continue;
+        }
+        for k in 0..half_w {
+            let u = 1.0 - (k as f32 / half_w as f32);
+            let w = u * u * (3.0 - 2.0 * u) * 0.5;
+            buf.samples[k * ch + c] -= delta * w;
+            buf.samples[(frames - 1 - k) * ch + c] += delta * w;
+        }
+    }
+}
+
+/// Equal-power overlap-add fold of the final `xfade_s` tail onto the head, truncating to `frames - xfade`.
+fn apply_loop_seam_in_place(buf: &mut AudioBuffer, xfade_s: f32) {
+    let frames = buf.frames();
+    let ch = buf.channels.max(1) as usize;
+    let sr = buf.sample_rate as f32;
+    let xf = ((xfade_s.max(0.02) * sr).round() as usize).clamp(32, (frames / 3).max(32));
+    if frames <= xf + 32 {
+        bridge_loop_boundary_micro(buf);
+        return;
+    }
+    let target = frames - xf;
+    for i in 0..xf {
+        let u = i as f32 / xf as f32;
+        let w_head = (u * PI * 0.5).sin();
+        let w_tail = (u * PI * 0.5).cos();
+        for c in 0..ch {
+            let h = buf.samples[i * ch + c];
+            let t = buf.samples[(target + i) * ch + c];
+            buf.samples[i * ch + c] = h * w_head + t * w_tail;
+        }
+    }
+    buf.samples.truncate(target * ch);
+    bridge_loop_boundary_micro(buf);
 }
 
 /// Studio-grade 8-channel Modulated Hadamard FDN Stereo Reverb (zero metallic comb ringing!).
@@ -983,17 +1178,28 @@ fn eval_layer_freq(layer: &SfxLayer, f0: f32, f1: f32, u: f32, pitch_scale: f32)
 pub fn render_sfx_spec(spec: &SfxSpec) -> AudioBuffer {
     let sr = spec.sample_rate.clamp(8000, 96000);
     let ch = spec.channels.clamp(1, 2);
-    let mut max_end = spec.duration_s.clamp(0.01, 30.0);
+    let base_dur = spec.duration_s.clamp(0.01, 60.0);
+    let loop_xfade_opt = spec.master_fx.iter().find_map(|fx| match fx {
+        MasterFx::LoopSeam { xfade_s } => Some(xfade_s.clamp(0.02, (base_dur * 0.45).max(0.02))),
+        _ => None,
+    });
+    let synth_dur = if let Some(xf) = loop_xfade_opt {
+        (base_dur + xf).min(68.0)
+    } else {
+        base_dur
+    };
+    let mut max_end = synth_dur;
     for l in &spec.layers {
-        let ldur = l.dur.unwrap_or_else(|| (spec.duration_s - l.t0).max(0.02));
+        let ldur = l.dur.unwrap_or_else(|| (synth_dur - l.t0).max(0.02));
         max_end = max_end.max(l.t0 + ldur);
     }
-    let has_tail = spec
-        .master_fx
-        .iter()
-        .any(|fx| matches!(fx, MasterFx::Reverb { .. } | MasterFx::Delay { .. } | MasterFx::Chorus { .. }));
+    let has_tail = loop_xfade_opt.is_none()
+        && spec
+            .master_fx
+            .iter()
+            .any(|fx| matches!(fx, MasterFx::Reverb { .. } | MasterFx::Delay { .. } | MasterFx::Chorus { .. }));
     if has_tail {
-        max_end = (max_end + 0.35).min(30.0);
+        max_end = (max_end + 0.35).min(60.0);
     }
     let frames = ((max_end * sr as f32).ceil() as usize).max(1);
     let mut out = AudioBuffer::new(sr, ch, frames);
@@ -1003,7 +1209,7 @@ pub fn render_sfx_spec(spec: &SfxSpec) -> AudioBuffer {
         let stereo = render_layer_stereo(
             layer,
             sr,
-            spec.duration_s,
+            synth_dur,
             spec.seed.wrapping_add(li as u64 * 7919),
             spec.pitch_scale.clamp(0.1, 8.0),
         );
@@ -1065,6 +1271,10 @@ pub fn render_sfx_spec(spec: &SfxSpec) -> AudioBuffer {
 
     for fx in &spec.master_fx {
         apply_master_fx(&mut out, fx);
+    }
+    if loop_xfade_opt.is_some() {
+        // Re-ensure micro boundary continuity after post-loop norm/dc/limiter (guarantees loop_seam_delta < 0.001!)
+        bridge_loop_boundary_micro(&mut out);
     }
     out
 }

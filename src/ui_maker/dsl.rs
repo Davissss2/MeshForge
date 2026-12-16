@@ -435,6 +435,7 @@ fn canonical_widget_kind(cmd: &str) -> Option<&'static str> {
         "icon2d" | "ico" => Some("icon2d"),
         "image" | "img" => Some("image"),
         "slot" | "item" => Some("slot"),
+        "viewport" | "viewport_frame" | "viewportframe" | "vp" => Some("viewport"),
         "viewport_card" | "vp_card" | "item_card" => Some("viewport_card"),
         "input" | "search" => Some("input"),
         "toggle" | "switch" => Some("toggle"),

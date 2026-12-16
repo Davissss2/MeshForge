@@ -4,7 +4,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::mcp_roblox::ensure_parent_dir;
-use crate::roblox_cloud::{upload_asset_bytes, RobloxCloudConfig};
+use crate::roblox_cloud::upload_asset_bytes;
 use crate::scene::SceneEngine;
 use crate::ui_maker::merge_and_write_asset_ids_luau;
 use crate::sfx::{
@@ -64,6 +64,8 @@ pub fn sfx_tool_schemas() -> Vec<Value> {
                     "api_key": { "type": "string" },
                     "env_path": { "type": "string" },
                     "creator_id": { "type": "string" },
+                    "group_id": { "type": "string" },
+                    "universe_id": { "type": "string" },
                     "is_group": { "type": "boolean" }
                 },
                 "required": ["out_path"]
@@ -192,11 +194,7 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
             };
             let spec_png = args.get("spectrogram_path").and_then(|v| v.as_str());
             let cloud_cfg = if sfx_upload {
-                let api_key = args.get("api_key").and_then(|v| v.as_str());
-                let env_path = args.get("env_path").and_then(|v| v.as_str());
-                let creator_id = args.get("creator_id").and_then(|v| v.as_str());
-                let is_group = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
-                match RobloxCloudConfig::from_env_with_path(api_key, creator_id, is_group, env_path) {
+                match crate::mcp_roblox::load_cloud_cfg(args) {
                     Ok(c) => Some(c),
                     Err(e) => return Some(err(format!("sfx_upload config error: {}", e))),
                 }
@@ -227,6 +225,7 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
                 }
                 let mut uploaded_url: Option<String> = None;
                 let mut upload_cached = false;
+                let mut upload_meta: Option<Value> = None;
                 if let Some(ref cfg) = cloud_cfg {
                     let key = if variations <= 1 {
                         asset_key_base.clone()
@@ -236,9 +235,23 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
                     let fname = Path::new(&target).file_name().and_then(|s| s.to_str()).unwrap_or("sfx.wav");
                     match upload_asset_bytes(cfg, &key, "Audio", fname, "audio/wav", &bytes) {
                         Ok(up) => {
+                            if let Some(ref w) = up.warning {
+                                upload_warnings.push(w.clone());
+                            }
                             uploaded_map.insert(key, up.rbx_url.clone());
-                            uploaded_url = Some(up.rbx_url);
+                            uploaded_url = Some(up.rbx_url.clone());
                             upload_cached = up.cached;
+                            upload_meta = Some(json!({
+                                "asset_id": up.asset_id,
+                                "audio_id": up.audio_id,
+                                "creator_type": up.creator_type,
+                                "creator_id": cfg.creator_id,
+                                "universe_id": up.universe_id,
+                                "universe_permission_status": up.universe_permission_status,
+                                "moderation_state": up.moderation_state,
+                                "dashboard_url": up.dashboard_url,
+                                "warning": up.warning
+                            }));
                         }
                         Err(e) => return Some(err(format!("sfx_upload failed for {}: {}", target, e))),
                     }
@@ -270,7 +283,8 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
                     "autofix_actions": actions,
                     "audit": rep,
                     "rbx_url": uploaded_url,
-                    "upload_cached": upload_cached
+                    "upload_cached": upload_cached,
+                    "audio_access": upload_meta
                 }));
             }
             let mut assets_luau: Option<String> = None;

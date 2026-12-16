@@ -30,6 +30,7 @@ pub struct SfxAuditReport {
     pub spectral_centroid_hz: f32,
     pub zero_crossing_rate: f32,
     pub stereo_balance_db: f32,
+    pub loop_seam_delta: f32,
     pub band_energy: BandEnergy,
     pub issues: Vec<String>,
     pub hints: Vec<String>,
@@ -44,7 +45,7 @@ fn lin_to_db(v: f32) -> f32 {
 }
 
 /// Fast in-place radix-2 Cooley-Tukey FFT (`re.len() == im.len() == power of two`).
-fn fft_radix2(re: &mut [f32], im: &mut [f32]) {
+pub(super) fn fft_radix2(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     if n <= 1 {
         return;
@@ -273,6 +274,16 @@ pub fn audit_sfx_buffer(buf: &AudioBuffer) -> SfxAuditReport {
         hints.push("Add `trim -55,5` or pass `--autofix`".into());
     }
 
+    let mut loop_seam_delta = 0.0f32;
+    if frames >= 2 {
+        for c in 0..ch {
+            let d = (buf.samples[c] - buf.samples[(frames - 1) * ch + c]).abs();
+            if d > loop_seam_delta {
+                loop_seam_delta = d;
+            }
+        }
+    }
+
     let r1 = |v: f32| (v * 10.0).round() / 10.0;
     SfxAuditReport {
         ok: issues.is_empty(),
@@ -290,6 +301,7 @@ pub fn audit_sfx_buffer(buf: &AudioBuffer) -> SfxAuditReport {
         spectral_centroid_hz: spectral_centroid_hz.round(),
         zero_crossing_rate: (zero_crossing_rate * 1000.0).round() / 1000.0,
         stereo_balance_db: r1(stereo_balance_db),
+        loop_seam_delta: (loop_seam_delta * 1_000_000.0).round() / 1_000_000.0,
         band_energy,
         issues,
         hints,
@@ -300,11 +312,12 @@ pub fn audit_sfx_buffer(buf: &AudioBuffer) -> SfxAuditReport {
 pub fn autofix_sfx_buffer(buf: &mut AudioBuffer) -> Vec<String> {
     let mut actions = Vec::new();
     let rep = audit_sfx_buffer(buf);
+    let is_seamless_loop = rep.duration_s >= 4.0 && rep.loop_seam_delta < 0.001 && rep.lead_silence_ms < 25.0;
     if rep.dc_offset.abs() > 0.005 {
         apply_master_fx(buf, &MasterFx::DcBlock);
         actions.push("Applied 20Hz DC blocker".into());
     }
-    if rep.lead_silence_ms > 40.0 || rep.tail_silence_ms > 300.0 {
+    if !is_seamless_loop && (rep.lead_silence_ms > 40.0 || rep.tail_silence_ms > 300.0) {
         apply_master_fx(buf, &MasterFx::Trim { thresh_db: -55.0, pad_ms: 8.0 });
         apply_master_fx(buf, &MasterFx::Fade { in_ms: 2.0, out_ms: 10.0 });
         actions.push("Trimmed excess silence and applied click-free 2ms/10ms edge fades".into());

@@ -163,6 +163,7 @@ fn parse_sfx_dsl_inner(
                 }
             }
             "limiter" | "norm" | "normalize" | "dc" | "dc_block" | "trim" | "fade"
+            | "loop" | "loop_seam" | "seamless" | "spectral" | "fft"
             | "reverb" | "delay" | "comp" | "dist" | "fold" | "crush" | "bitcrush"
             | "lp" | "hp" | "bp" | "notch" | "peak" => {
                 if let Some(fx) = parse_master_fx(&toks[0..], &mut warnings)? {
@@ -246,7 +247,7 @@ fn apply_header_kv(spec: &mut SfxSpec, toks: &[&str]) {
             match k.to_ascii_lowercase().as_str() {
                 "dur" | "duration" => {
                     if let Ok(d) = v.parse::<f32>() {
-                        spec.duration_s = d.clamp(0.01, 30.0);
+                        spec.duration_s = d.clamp(0.01, 60.0);
                     }
                 }
                 "sr" | "rate" => {
@@ -267,6 +268,27 @@ fn apply_header_kv(spec: &mut SfxSpec, toks: &[&str]) {
                 "pitch" | "pitch_scale" => {
                     if let Ok(p) = v.parse::<f32>() {
                         spec.pitch_scale = p.clamp(0.1, 8.0);
+                    }
+                }
+                "loop" | "seamless" | "xfade" => {
+                    let xf = if v.eq_ignore_ascii_case("true") || v == "1" {
+                        (spec.duration_s * 0.14).clamp(0.15, 2.5)
+                    } else if v.eq_ignore_ascii_case("false") || v == "0" {
+                        spec.master_fx.retain(|m| !matches!(m, MasterFx::LoopSeam { .. }));
+                        0.0
+                    } else {
+                        v.parse::<f32>().unwrap_or(1.5).clamp(0.02, 8.0)
+                    };
+                    if xf > 0.0 {
+                        if let Some(MasterFx::LoopSeam { xfade_s }) = spec
+                            .master_fx
+                            .iter_mut()
+                            .find(|m| matches!(m, MasterFx::LoopSeam { .. }))
+                        {
+                            *xfade_s = xf;
+                        } else {
+                            spec.master_fx.push(MasterFx::LoopSeam { xfade_s: xf });
+                        }
                     }
                 }
                 "name" => spec.name = v.to_string(),
@@ -292,6 +314,7 @@ fn parse_osc(tok: &str) -> Result<OscKind, String> {
         "karplus" | "pluck" | "string" => Ok(OscKind::Karplus),
         "modal" | "metal" | "bell" => Ok(OscKind::Modal),
         "grain" | "granular" | "cloud" => Ok(OscKind::Grain),
+        "ratchet" | "click_train" | "ticks" | "gear" => Ok(OscKind::Ratchet),
         _ => Err(format!("Unknown oscillator '{}'", tok)),
     }
 }
@@ -598,6 +621,14 @@ fn parse_master_fx(toks: &[&str], warnings: &mut Vec<String>) -> Result<Option<M
         "fade" => Some(MasterFx::Fade {
             in_ms: nums.first().copied().unwrap_or(3.0),
             out_ms: nums.get(1).copied().unwrap_or(15.0),
+        }),
+        "loop" | "loop_seam" | "seamless" => Some(MasterFx::LoopSeam {
+            xfade_s: nums.first().copied().unwrap_or(1.5).clamp(0.02, 8.0),
+        }),
+        "spectral" | "fft" => Some(MasterFx::Spectral {
+            lo_hz: nums.first().copied().unwrap_or(40.0).clamp(0.0, 22000.0),
+            hi_hz: nums.get(1).copied().unwrap_or(14000.0).clamp(40.0, 24000.0),
+            tilt_db: nums.get(2).copied().unwrap_or(0.0).clamp(-18.0, 18.0),
         }),
         _ => {
             warnings.push(format!("Unknown master FX '{}'", kind));

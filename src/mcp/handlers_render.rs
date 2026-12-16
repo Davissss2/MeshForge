@@ -6,10 +6,10 @@ use crate::game_export::{export_game_dir_ex, export_game_zip_ex, GameExportOptio
 use crate::mcp_roblox::{import_poses_into_scene, write_file_auto};
 use crate::pathtrace::pathtrace_png_full;
 use crate::render::{
-    compute_render_qa_json, render_anim_gif_opts, render_anim_spritesheet_png, render_aov_png_ex,
-    render_filmstrip_png_ex, render_png_ex, render_png_motion_blur, render_qa_sheet_png,
-    render_rgba_with_cam_ex, render_sheet_png, render_shots_contact_png, render_vfx_time_sheet_png, AovMode,
-    FilmstripOptions, GifOptions,
+    compute_render_qa_json, diag_overlay::draw_axis_gizmo_overlay_rgba, render_anim_gif_opts,
+    render_anim_spritesheet_png, render_aov_png_ex, render_filmstrip_png_ex, render_png_ex,
+    render_png_motion_blur, render_qa_sheet_png, render_rgba_with_cam_ex, render_sheet_png_ex,
+    render_shots_contact_png, render_vfx_time_sheet_png, AovMode, FilmstripOptions, GifOptions,
 };
 use crate::scene::SceneEngine;
 use crate::textures::encode_png;
@@ -97,6 +97,9 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             let alpha = args.get("alpha").and_then(|v| v.as_bool()).unwrap_or(false);
             let inline_img = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
             let mblur = args.get("motion_blur").and_then(|v| v.as_bool()).unwrap_or(false);
+            let axis_gizmo = args.get("axis_gizmo").and_then(|v| v.as_bool()).unwrap_or(sheet);
+            let ref_rig_arg = args.get("ref_rig").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+            let grip_attach_val = args.get("grip_attach").or_else(|| args.get("attach_rig"));
             let show_r6_ref = args.get("show_r6_ref").and_then(|v| v.as_bool()).unwrap_or(false)
                 || args.get("scale_ref").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("r6")).unwrap_or(false);
             let pt = args.get("pathtrace").and_then(|v| v.as_bool()).unwrap_or(quality == "ultra" || alpha);
@@ -173,8 +176,80 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             } else {
                 None
             };
-            let render_engine: &SceneEngine = profile_overlay_engine
+            let grip_overlay_engine: Option<SceneEngine> = if (ref_rig_arg.is_some() || grip_attach_val.is_some()) && live_addr.is_none() {
+                let mut snap = profile_overlay_engine
+                    .as_ref()
+                    .or(r6_overlay_engine.as_ref())
+                    .unwrap_or(engine)
+                    .snapshot_for_read();
+                let mut cmds: Vec<String> = Vec::new();
+                if let Some(rr) = ref_rig_arg {
+                    let rr_low = rr.to_ascii_lowercase();
+                    let norm = match rr_low.as_str() {
+                        "r15" | "roblox_r15" => "roblox_r15",
+                        "r6" | "roblox_r6" => "roblox_r6",
+                        "r15_seated" | "roblox_r15_seated" => "roblox_r15_seated",
+                        "r6_seated" | "roblox_r6_seated" => "roblox_r6_seated",
+                        other => other,
+                    };
+                    let pose = if grip_attach_val.is_some() { "hold" } else { "stand" };
+                    cmds.push(format!("ref_rig {} pose={}", norm, pose));
+                }
+                if let Some(gv) = grip_attach_val {
+                    let enabled = match gv {
+                        Value::Bool(b) => *b,
+                        Value::Null => false,
+                        _ => true,
+                    };
+                    if enabled {
+                        let (target, limb, rig_s, pose_s, c0_s, c1_s, grip_s) = match gv {
+                            Value::String(s) => {
+                                let t = s.trim();
+                                let lmb = if t.is_empty() || t.eq_ignore_ascii_case("true") { "RightHand" } else { t };
+                                ("all".to_string(), lmb.to_string(), ref_rig_arg.unwrap_or("roblox_r15").to_string(), "hold".to_string(), None, None, None)
+                            }
+                            Value::Object(map) => {
+                                let fmt_cf = |k: &str| -> Option<String> {
+                                    map.get(k).and_then(|v| {
+                                        v.as_str().map(|s| s.to_string()).or_else(|| {
+                                            v.as_array().map(|arr| {
+                                                arr.iter().filter_map(|x| x.as_f64()).map(|n| format!("{}", n)).collect::<Vec<_>>().join(",")
+                                            })
+                                        })
+                                    }).filter(|s| !s.is_empty())
+                                };
+                                (
+                                    map.get("target").and_then(|v| v.as_str()).unwrap_or("all").to_string(),
+                                    map.get("limb").or_else(|| map.get("socket")).and_then(|v| v.as_str()).unwrap_or("RightHand").to_string(),
+                                    map.get("rig").and_then(|v| v.as_str()).or(ref_rig_arg).unwrap_or("roblox_r15").to_string(),
+                                    map.get("pose").and_then(|v| v.as_str()).unwrap_or("hold").to_string(),
+                                    fmt_cf("c0"),
+                                    fmt_cf("c1"),
+                                    map.get("grip").or_else(|| map.get("grip_anchor")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+                                )
+                            }
+                            _ => ("all".to_string(), "RightHand".to_string(), ref_rig_arg.unwrap_or("roblox_r15").to_string(), "hold".to_string(), None, None, None),
+                        };
+                        let mut line = format!("grip_attach {} {} rig={} pose={}", target, limb, rig_s, pose_s);
+                        if let Some(c0) = c0_s { line.push_str(&format!(" c0={}", c0)); }
+                        if let Some(c1) = c1_s { line.push_str(&format!(" c1={}", c1)); }
+                        if let Some(ga) = grip_s { line.push_str(&format!(" grip={}", ga)); }
+                        cmds.push(line);
+                    }
+                }
+                if !cmds.is_empty() {
+                    let rep = snap.exec(&cmds.join("\n"));
+                    if !rep.errors.is_empty() {
+                        return tool_err(format!("ref_rig/grip_attach error: {}", rep.errors.join("; ")));
+                    }
+                }
+                Some(snap)
+            } else {
+                None
+            };
+            let render_engine: &SceneEngine = grip_overlay_engine
                 .as_ref()
+                .or(profile_overlay_engine.as_ref())
                 .or(r6_overlay_engine.as_ref())
                 .unwrap_or(engine);
             let png = if let Some(addr) = live_addr {
@@ -198,24 +273,35 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                 let flt = aov_str.and_then(AovMode::parse_filter);
                 render_aov_png_ex(render_engine, w, h, mode, flt)
             } else if sheet {
-                render_sheet_png(render_engine, w)
+                render_sheet_png_ex(render_engine, w, axis_gizmo)
             } else if pt {
                 pathtrace_png_full(render_engine, w, h, spp, min_tex, alpha)
             } else if mblur {
                 render_png_motion_blur(render_engine, w, h, min_tex, sh_res)
+            } else if axis_gizmo {
+                let mut snap = render_engine.snapshot_for_read();
+                let (eye, tgt, fov, roll) = snap.resolved_camera_full_at(snap.state.timeline.time);
+                snap.state.camera.roll = roll;
+                let mut rgba = render_rgba_with_cam_ex(&snap, w, h, eye, tgt, fov, true, min_tex, sh_res);
+                draw_axis_gizmo_overlay_rgba(&mut rgba, w as usize, h as usize, eye, tgt, None);
+                encode_png(w, h, &rgba)
             } else {
                 render_png_ex(render_engine, w, h, min_tex, sh_res)
             };
             match write_file_auto(path, &png) {
                 Ok(_) => {
                     let mut msg = format!(
-                        "Rendered {} ({} bytes{}{}{})",
+                        "Rendered {} ({} bytes{}{}{}{})",
                         path,
                         png.len(),
                         if qa_sheet { ", 6-panel QA sheet" } else if sheet { ", 4-view sheet" } else { "" },
+                        if axis_gizmo { ", axis_gizmo(+X/+Y/+Z,F=-Z)" } else { "" },
                         if alpha { ", alpha" } else { "" },
                         profile_opt.as_deref().map(|p| format!(", profile={}", p)).unwrap_or_default()
                     );
+                    if !render_engine.state.rig_previews.is_empty() && live_addr.is_none() {
+                        msg.push_str(&format!("\nGripPreview: {}", render_engine.compute_grip_preview_report_json()));
+                    }
                     if (qa_json || is_realistic_profile) && live_addr.is_none() {
                         let mut snap = render_engine.snapshot_for_read();
                         let (eye, tgt, fov, roll) = snap.resolved_camera_full_at(snap.state.timeline.time);
@@ -560,13 +646,25 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             let include_markers = args.get("include_markers").and_then(|v| v.as_bool()).unwrap_or(true);
             let include_phases = args.get("include_phases").and_then(|v| v.as_bool()).unwrap_or(false);
             let camera = args.get("camera").and_then(|v| v.as_str()).unwrap_or("current").to_string();
-            let dual_view = args.get("dual_view").and_then(|v| v.as_bool()).unwrap_or(false);
+            let views: Option<Vec<String>> = args.get("views").and_then(|v| {
+                if let Some(s) = v.as_str() {
+                    let parts: Vec<String> = s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+                    if parts.is_empty() { None } else { Some(parts) }
+                } else if let Some(arr) = v.as_array() {
+                    let parts: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|p| !p.is_empty()).collect();
+                    if parts.is_empty() { None } else { Some(parts) }
+                } else {
+                    None
+                }
+            });
+            let dual_view = args.get("dual_view").and_then(|v| v.as_bool()).unwrap_or(false)
+                || views.as_ref().map(|v| v.len() >= 2).unwrap_or(false);
             let bg = args.get("bg").and_then(|v| v.as_str()).map(|s| s.to_string());
             let grid = args.get("grid").and_then(|v| v.as_bool()).unwrap_or(false);
             let ref_image = args.get("ref_image").and_then(|v| v.as_str()).map(|s| s.to_string());
             let inline_img = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut used_local_poses = false;
-            if let Some(pv) = args.get("poses_json") {
+            if let Some(pv) = args.get("poses_json").or_else(|| args.get("poses_path")).or_else(|| args.get("poses_file")) {
                 let pjson = if let Some(s) = pv.as_str() { s.to_string() } else { pv.to_string() };
                 let cname = args.get("clip").and_then(|v| v.as_str()).unwrap_or("ref_imported");
                 let rhint = args.get("rig_type").and_then(|v| v.as_str()).unwrap_or("auto");
@@ -617,7 +715,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                     used_local_poses = true;
                 }
             }
-            let use_custom = used_local_poses || camera != "current" || dual_view || bg.is_some() || grid || !include_markers || include_phases || ref_image.is_some() || custom_times.is_some();
+            let use_custom = used_local_poses || camera != "current" || dual_view || views.is_some() || bg.is_some() || grid || !include_markers || include_phases || ref_image.is_some() || custom_times.is_some();
             let bytes = if let Some(addr) = live_addr.filter(|_| !use_custom) {
                 let q = format!("/api/anim/filmstrip.png?cols={}&rows={}&cell={}&motion_blur={}", cols, rows, cell, if mblur { 1 } else { 0 });
                 match http_call(addr, "GET", &q, "application/octet-stream", None) {
@@ -627,7 +725,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             } else {
                 render_filmstrip_png_ex(engine, &FilmstripOptions {
                     cols, rows, cell, motion_blur: mblur, include_markers, include_phases,
-                    camera: camera.clone(), dual_view, bg, grid, ref_image, times: custom_times, show_labels: true,
+                    camera: camera.clone(), dual_view, views: views.clone(), bg, grid, ref_image, times: custom_times, show_labels: true,
                     ..Default::default()
                 })
             };
@@ -685,7 +783,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
             let samples = args.get("samples").and_then(|v| v.as_u64()).unwrap_or(16) as usize;
             let auto_fix = args.get("fix").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut used_local_poses = false;
-            if let Some(pv) = args.get("poses_json") {
+            if let Some(pv) = args.get("poses_json").or_else(|| args.get("poses_path")).or_else(|| args.get("poses_file")) {
                 let pjson = if let Some(s) = pv.as_str() { s.to_string() } else { pv.to_string() };
                 let cname = args.get("clip").and_then(|v| v.as_str()).unwrap_or("ref_imported");
                 let rhint = args.get("rig_type").and_then(|v| v.as_str()).unwrap_or("auto");

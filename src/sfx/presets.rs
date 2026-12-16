@@ -55,6 +55,13 @@ pub fn list_sfx_presets() -> Vec<(&'static str, &'static str)> {
         ("sip_bite", "Quick crisp stylized bite/crunch foley"),
         ("retro_jump", "Classic 8-bit chiptune upward jump"),
         ("retro_hit", "Bitcrushed 8-bit retro damage hit"),
+        // Seamless Loopable Ambients & Organic/Mechanical Foley
+        ("ocean_waves", "16s seamless loopable stereo coastal surf waves + foam wash (seam < 0.001)"),
+        ("coastal_breeze", "16s seamless loopable coastal wind/breeze with drifting bandpass gusts"),
+        ("rain", "16s seamless loopable stereo rain wash + surface droplet crackle"),
+        ("forest_wind", "16s seamless loopable woodland foliage rustle + canopy gust swells"),
+        ("bird_call", "Organic formant-swept coastal bird/seagull cry with vibrato (alias: seagull_call)"),
+        ("mechanical_ratchet", "Crisp metallic click-train ratchet for fishing reel drag/gears (alias: reel_drag)"),
     ]
 }
 
@@ -393,6 +400,48 @@ pub fn get_sfx_preset_dsl(name: &str) -> Option<&'static str> {
              layer noise:white gain=0.85 lp=2800->420 crush=5,6 env=0.001,0.10,0.0,0.12 | \
              layer sq gain=0.65 f=190->58 crush=5,4 env=0.001,0.08,0.0,0.10 | \
              dc | norm -2.0",
+        ),
+        "ocean_waves" | "amb_ocean_waves" => Some(
+            "sfx ocean_waves dur=16.0 sr=48000 ch=2 | \
+             layer noise:brown gain=0.82 width=0.92 lp=360,0.9 lfo=0.125,0.62,amp env=0.05,0.2,1.0,0.05 | \
+             layer noise:pink gain=0.58 width=1.0 bp=780,0.85 lfo=0.1875,0.68,filter env=0.05,0.2,1.0,0.05 | \
+             layer noise:white gain=0.22 width=0.95 hp=2200 lp=6200 lfo=0.125,0.75,amp env=0.05,0.2,1.0,0.05 | \
+             fx spectral 38,9500,-1.5 | fx loop 2.2 | dc | limiter -0.5 | norm -1.8",
+        ),
+        "coastal_breeze" | "amb_coastal_breeze" => Some(
+            "sfx coastal_breeze dur=16.0 sr=48000 ch=2 | \
+             layer noise:pink gain=0.72 width=0.96 bp=520,1.6 lfo=0.125,0.52,filter env=0.05,0.2,1.0,0.05 | \
+             layer noise:pink gain=0.45 width=1.0 bp=1180,2.2 lfo=0.1875,0.48,filter pan=0.25 env=0.05,0.2,1.0,0.05 | \
+             layer noise:brown gain=0.35 width=0.80 lp=240,0.8 lfo=0.0625,0.35,amp env=0.05,0.2,1.0,0.05 | \
+             fx spectral 65,7200,-2.0 | fx loop 2.0 | dc | limiter -0.5 | norm -2.2",
+        ),
+        "rain" | "amb_rain" => Some(
+            "sfx rain dur=16.0 sr=48000 ch=2 | \
+             layer noise:pink gain=0.68 width=0.95 hp=320 lp=7600,0.85 lfo=0.125,0.18,amp env=0.05,0.2,1.0,0.05 | \
+             layer noise:crackle gain=0.44 width=1.0 density=340 bp=2600,1.2 env=0.05,0.2,1.0,0.05 | \
+             layer noise:brown gain=0.32 width=0.75 lp=380,0.8 env=0.05,0.2,1.0,0.05 | \
+             fx spectral 90,11000,-1.0 | fx loop 1.8 | dc | limiter -0.5 | norm -2.0",
+        ),
+        "forest_wind" | "amb_forest_wind" => Some(
+            "sfx forest_wind dur=16.0 sr=48000 ch=2 | \
+             layer noise:pink gain=0.64 width=0.98 bp=920,1.4 lfo=0.125,0.58,filter env=0.05,0.2,1.0,0.05 | \
+             layer noise:white gain=0.28 width=1.0 bp=3100,1.8 lfo=0.1875,0.55,amp env=0.05,0.2,1.0,0.05 | \
+             layer noise:brown gain=0.42 width=0.82 lp=260,0.9 lfo=0.0625,0.45,amp env=0.05,0.2,1.0,0.05 | \
+             fx spectral 55,8200,-1.8 | fx loop 2.0 | dc | limiter -0.5 | norm -2.2",
+        ),
+        "bird_call" | "seagull_call" | "sfx_seagull_call" => Some(
+            "sfx bird_call dur=1.45 sr=48000 ch=2 | \
+             layer tri t0=0.02 dur=0.52 gain=0.85 f=1480->2380@0.28->1720@0.75->1180 lfo=18,0.035,pitch bp=1950,1.8 env=0.035,0.16,0.45,0.18 | \
+             layer sine t0=0.02 dur=0.50 gain=0.38 f=2960->4760@0.28->3440@0.75->2360 lfo=18,0.035,pitch bp=3600,2.2 env=0.04,0.14,0.35,0.16 | \
+             layer tri t0=0.62 dur=0.58 gain=0.78 f=1620->2520@0.24->1840@0.72->1120 lfo=16,0.04,pitch bp=2050,1.7 pan=0.18 env=0.035,0.18,0.42,0.20 | \
+             layer noise:pink t0=0.02 dur=0.48 gain=0.16 bp=2200,2.6 env=0.03,0.12,0.25,0.15 | \
+             fx reverb 0.62,0.46,0.32 | dc | limiter -0.5 | norm -1.2",
+        ),
+        "mechanical_ratchet" | "reel_drag" | "ratchet" => Some(
+            "sfx mechanical_ratchet dur=1.20 sr=48000 ch=2 | \
+             layer ratchet gain=0.92 width=0.55 f=2450->2180 density=24 decay=0.008 damp=0.30 lfo=2.2,0.35,pitch hp=750 lp=7800 env=0.01,0.15,0.85,0.08 | \
+             layer modal gain=0.22 width=0.45 freqs=1420,2890,4620 decay=0.035 env=0.005,0.08,0.15,0.06 | \
+             dc | limiter -0.5 | norm -1.2",
         ),
         _ => None,
     }

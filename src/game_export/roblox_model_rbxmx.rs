@@ -343,3 +343,172 @@ pub fn export_scene_roblox_model_rbxmx(
     xml.push_str("  </Item>\n</roblox>\n");
     xml
 }
+
+fn cframe_xml_euler(tag_name: &str, pos: [f64; 3], rot_deg: [f64; 3]) -> String {
+    let (sx, cx) = (rot_deg[0].to_radians()).sin_cos();
+    let (sy, cy) = (rot_deg[1].to_radians()).sin_cos();
+    let (sz, cz) = (rot_deg[2].to_radians()).sin_cos();
+    // Roblox CFrame.Angles(rx, ry, rz) = Rx * Ry * Rz
+    let r00 = cy * cz;
+    let r01 = -cy * sz;
+    let r02 = sy;
+    let r10 = cx * sz + sx * sy * cz;
+    let r11 = cx * cz - sx * sy * sz;
+    let r12 = -sx * cy;
+    let r20 = sx * sz - cx * sy * cz;
+    let r21 = sx * cz + cx * sy * sz;
+    let r22 = cx * cy;
+    format!(
+        "<CoordinateFrame name=\"{}\"><X>{:.4}</X><Y>{:.4}</Y><Z>{:.4}</Z><R00>{:.5}</R00><R01>{:.5}</R01><R02>{:.5}</R02><R10>{:.5}</R10><R11>{:.5}</R11><R12>{:.5}</R12><R20>{:.5}</R20><R21>{:.5}</R21><R22>{:.5}</R22></CoordinateFrame>",
+        tag_name, pos[0], pos[1], pos[2], r00, r01, r02, r10, r11, r12, r20, r21, r22
+    )
+}
+
+fn json_vec3(v: Option<&serde_json::Value>, def: [f64; 3]) -> [f64; 3] {
+    v.and_then(|a| a.as_array())
+        .map(|arr| [
+            arr.first().and_then(|x| x.as_f64()).unwrap_or(def[0]),
+            arr.get(1).and_then(|x| x.as_f64()).unwrap_or(def[1]),
+            arr.get(2).and_then(|x| x.as_f64()).unwrap_or(def[2]),
+        ])
+        .unwrap_or(def)
+}
+
+/// Emit an assembled articulated Roblox `.rbxmx` Model with per-part `MeshPart`, shared `SurfaceAppearance`,
+/// exact `Motor6D` (`Part0`, `Part1`, `C0`, `C1`) / `HingeConstraint` / `WeldConstraint` joints, and `Attachment`s.
+pub fn build_articulated_rbxmx_from_manifest(manifest: &serde_json::Value) -> String {
+    let model_name = manifest.get("model").and_then(|v| v.as_str()).unwrap_or("ArticulatedModel");
+    let primary_name = manifest.get("primary_part").and_then(|v| v.as_str()).unwrap_or("Handle");
+    let parts = manifest.get("parts").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let joints = manifest.get("joints").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let attachments = manifest.get("attachments").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let sa = manifest.get("shared_surface_appearance");
+    let sa_col = sa.and_then(|v| v.get("color_map")).and_then(|v| v.as_str()).unwrap_or("");
+    let sa_nrm = sa.and_then(|v| v.get("normal_map")).and_then(|v| v.as_str()).unwrap_or("");
+    let sa_rgh = sa.and_then(|v| v.get("roughness_map")).and_then(|v| v.as_str()).unwrap_or("");
+    let sa_met = sa.and_then(|v| v.get("metalness_map")).and_then(|v| v.as_str()).unwrap_or("");
+    let sa_alpha = alpha_mode_token(sa.and_then(|v| v.get("alpha_mode")).and_then(|v| v.as_str()).unwrap_or("Overlay"));
+    let has_sa = !sa_col.is_empty() || !sa_nrm.is_empty() || !sa_rgh.is_empty() || !sa_met.is_empty();
+
+    let mut name_to_ref: HashMap<String, String> = HashMap::new();
+    let mut primary_ref = "RBX_PART_0".to_string();
+    for (i, p) in parts.iter().enumerate() {
+        let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("Part").to_string();
+        let pref = format!("RBX_PART_{}", i);
+        if pname == primary_name {
+            primary_ref = pref.clone();
+        }
+        name_to_ref.insert(pname, pref);
+    }
+
+    let mut xml = String::with_capacity(8192);
+    xml.push_str("<roblox xmlns:xmime=\"http://www.w3.org/2005/05/xmlmime\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"http://www.roblox.com/roblox.xsd\" version=\"4\">\n");
+    xml.push_str("  <External>null</External>\n");
+    xml.push_str("  <External>nil</External>\n");
+    xml.push_str("  <Item class=\"Model\" referent=\"RBX_MODEL_0\">\n");
+    xml.push_str("    <Properties>\n");
+    xml.push_str(&format!("      <string name=\"Name\">{}</string>\n", xml_esc(model_name)));
+    if !parts.is_empty() {
+        xml.push_str(&format!("      <Ref name=\"PrimaryPart\">{}</Ref>\n", primary_ref));
+    }
+    xml.push_str("    </Properties>\n");
+
+    let mut joint_counter = 0usize;
+    let mut att_counter = 0usize;
+
+    for (i, p) in parts.iter().enumerate() {
+        let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("Part");
+        let pref = format!("RBX_PART_{}", i);
+        let mesh_id = p.get("mesh_id").and_then(|v| v.as_str()).unwrap_or("");
+        let sz = json_vec3(p.get("roblox_size"), [1.0, 1.0, 1.0]);
+        let ctr = json_vec3(p.get("roblox_center"), [0.0, 0.0, 0.0]);
+        let is_primary = pname == primary_name || (i == 0 && primary_ref == pref);
+
+        xml.push_str(&format!("    <Item class=\"MeshPart\" referent=\"{}\">\n", pref));
+        xml.push_str("      <Properties>\n");
+        xml.push_str(&format!("        <string name=\"Name\">{}</string>\n", xml_esc(pname)));
+        xml.push_str(&format!("        <Content name=\"MeshId\"><url>{}</url></Content>\n", xml_esc(mesh_id)));
+        xml.push_str(&format!("        <Vector3 name=\"Size\"><X>{:.4}</X><Y>{:.4}</Y><Z>{:.4}</Z></Vector3>\n", sz[0].max(0.05), sz[1].max(0.05), sz[2].max(0.05)));
+        xml.push_str(&format!("        {}\n", cframe_xml_euler("CFrame", ctr, [0.0, 0.0, 0.0])));
+        xml.push_str("        <bool name=\"Anchored\">false</bool>\n");
+        xml.push_str("        <bool name=\"CanCollide\">false</bool>\n");
+        xml.push_str(&format!("        <bool name=\"Massless\">{}</bool>\n", if is_primary { "false" } else { "true" }));
+        xml.push_str("        <token name=\"CollisionFidelity\">2</token>\n");
+        xml.push_str("      </Properties>\n");
+
+        if has_sa {
+            xml.push_str(&format!("      <Item class=\"SurfaceAppearance\" referent=\"RBX_SA_{}\">\n", i));
+            xml.push_str("        <Properties>\n");
+            xml.push_str("          <string name=\"Name\">MeshForgeSharedPBR</string>\n");
+            xml.push_str(&format!("          <token name=\"AlphaMode\">{}</token>\n", sa_alpha));
+            if !sa_col.is_empty() { xml.push_str(&format!("          <Content name=\"ColorMap\"><url>{}</url></Content>\n", xml_esc(sa_col))); }
+            if !sa_nrm.is_empty() { xml.push_str(&format!("          <Content name=\"NormalMap\"><url>{}</url></Content>\n", xml_esc(sa_nrm))); }
+            if !sa_rgh.is_empty() { xml.push_str(&format!("          <Content name=\"RoughnessMap\"><url>{}</url></Content>\n", xml_esc(sa_rgh))); }
+            if !sa_met.is_empty() { xml.push_str(&format!("          <Content name=\"MetalnessMap\"><url>{}</url></Content>\n", xml_esc(sa_met))); }
+            xml.push_str("        </Properties>\n");
+            xml.push_str("      </Item>\n");
+        }
+
+        // Emit all Motor6D / WeldConstraint / HingeConstraint joints whose Part0 is this MeshPart
+        for j in &joints {
+            let p0 = j.get("part0").and_then(|v| v.as_str()).unwrap_or(primary_name);
+            let p1 = j.get("part1").and_then(|v| v.as_str()).unwrap_or("");
+            if p0 != pname || p1.is_empty() {
+                continue;
+            }
+            let Some(p1_ref) = name_to_ref.get(p1) else { continue; };
+            let jname = j.get("name").and_then(|v| v.as_str()).unwrap_or("Joint");
+            let jcls = j.get("class").and_then(|v| v.as_str()).unwrap_or("Motor6D");
+            let c0_pos = json_vec3(j.pointer("/c0/pos"), [0.0; 3]);
+            let c0_rot = json_vec3(j.pointer("/c0/rot_deg"), [0.0; 3]);
+            let c1_pos = json_vec3(j.pointer("/c1/pos"), [0.0; 3]);
+            let c1_rot = json_vec3(j.pointer("/c1/rot_deg"), [0.0; 3]);
+            joint_counter += 1;
+            if jcls == "WeldConstraint" {
+                xml.push_str(&format!("      <Item class=\"WeldConstraint\" referent=\"RBX_JNT_{}\">\n", joint_counter));
+                xml.push_str("        <Properties>\n");
+                xml.push_str(&format!("          <string name=\"Name\">{}</string>\n", xml_esc(jname)));
+                xml.push_str("          <bool name=\"Enabled\">true</bool>\n");
+                xml.push_str(&format!("          <Ref name=\"Part0\">{}</Ref>\n", pref));
+                xml.push_str(&format!("          <Ref name=\"Part1\">{}</Ref>\n", p1_ref));
+                xml.push_str("        </Properties>\n");
+                xml.push_str("      </Item>\n");
+            } else {
+                // Default Motor6D (also cleanly supports hinge rigs driven by Motor6D.Transform!)
+                xml.push_str(&format!("      <Item class=\"Motor6D\" referent=\"RBX_JNT_{}\">\n", joint_counter));
+                xml.push_str("        <Properties>\n");
+                xml.push_str(&format!("          <string name=\"Name\">{}</string>\n", xml_esc(jname)));
+                xml.push_str("          <bool name=\"Enabled\">true</bool>\n");
+                xml.push_str(&format!("          <Ref name=\"Part0\">{}</Ref>\n", pref));
+                xml.push_str(&format!("          <Ref name=\"Part1\">{}</Ref>\n", p1_ref));
+                xml.push_str(&format!("          {}\n", cframe_xml_euler("C0", c0_pos, c0_rot)));
+                xml.push_str(&format!("          {}\n", cframe_xml_euler("C1", c1_pos, c1_rot)));
+                xml.push_str("        </Properties>\n");
+                xml.push_str("      </Item>\n");
+            }
+        }
+
+        // Emit all Attachments belonging to this MeshPart
+        for a in &attachments {
+            let apar = a.get("parent").and_then(|v| v.as_str()).unwrap_or(primary_name);
+            if apar != pname {
+                continue;
+            }
+            let aname = a.get("name").and_then(|v| v.as_str()).unwrap_or("Attachment");
+            let apos = json_vec3(a.get("position"), [0.0; 3]);
+            let arot = json_vec3(a.get("rot_deg"), [0.0; 3]);
+            att_counter += 1;
+            xml.push_str(&format!("      <Item class=\"Attachment\" referent=\"RBX_ATT_{}\">\n", att_counter));
+            xml.push_str("        <Properties>\n");
+            xml.push_str(&format!("          <string name=\"Name\">{}</string>\n", xml_esc(aname)));
+            xml.push_str(&format!("          {}\n", cframe_xml_euler("CFrame", apos, arot)));
+            xml.push_str("        </Properties>\n");
+            xml.push_str("      </Item>\n");
+        }
+
+        xml.push_str("    </Item>\n");
+    }
+
+    xml.push_str("  </Item>\n</roblox>\n");
+    xml
+}

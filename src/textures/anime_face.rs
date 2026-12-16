@@ -510,6 +510,7 @@ pub(super) fn generate_anime_face_maps(data: &str, default_res: u32) -> TextureM
     }
 
     TextureMaps {
+        uid: super::next_texture_uid(),
         width: w as u32,
         height: h as u32,
         albedo,

@@ -451,12 +451,13 @@ impl SceneEngine {
         Ok(())
     }
 
-    /// DSL: `import_poses <rigId> <clipName> '<poses_json>'`
-    /// Imports keyframe poses (accepts "bones" or "poses", space-free R6 aliases like RightArm) directly into active clip.
+    /// DSL: `import_poses <rigId> <clipName> '<poses_json_or_file_path>'`
+    /// Imports keyframe poses from inline JSON or fwjelaa `out/<Name>.json` path directly into active clip,
+    /// normalizing spaced limb names (`Right Arm` -> `RightArm`, `Handle` -> `ref_tool`) and importing markers as timeline events.
     pub(super) fn cmd_import_poses(&mut self, args: &[String]) -> Result<(), String> {
-        let rig_id = args.first().ok_or("usage: import_poses <rigId> <clipName> '<poses_json>'")?;
+        let rig_id = args.first().ok_or("usage: import_poses <rigId> <clipName> '<poses_json_or_path>'")?;
         let clip_name = args.get(1).ok_or("missing clipName")?;
-        let raw_json = args.get(2).ok_or("missing poses_json string")?;
+        let raw_or_path = args.get(2).ok_or("missing poses_json string or .json file path")?;
         let eff_rig = if self.state.rigs.contains_key(rig_id) {
             rig_id.clone()
         } else if rig_id.eq_ignore_ascii_case("r6") || rig_id.eq_ignore_ascii_case("roblox_r6") {
@@ -468,12 +469,22 @@ impl SceneEngine {
         } else {
             return Err(format!("rig '{}' not found (load e.g. `preset roblox_r6` first)", rig_id));
         };
-        let clip = crate::anim::import_poses_from_json(clip_name, &eff_rig, raw_json)?;
+        let (clip, meta) = crate::anim::import_poses_from_json_ex(clip_name, &eff_rig, raw_or_path)?;
         let dur = clip.duration;
         self.state.clips.insert(clip_name.clone(), clip);
         self.state.timeline.active_clip = clip_name.clone();
         self.state.timeline.duration = dur;
         self.state.timeline.time = 0.0;
+        if let Some(lp) = meta.looping {
+            self.state.timeline.looping = lp;
+        }
+        // Auto-attach a matching `ref_tool` when fwjelaa JSON animates `Handle` or declares `props`
+        if (meta.has_ref_tool_track || !meta.props.is_empty())
+            && !self.state.objects.iter().any(|o| o.id == "ref_tool" || o.id.starts_with("__ref_tool_"))
+        {
+            let prop_style = meta.props.first().map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "sword".into());
+            let _ = self.exec(&format!("ref_tool {}", prop_style));
+        }
         Ok(())
     }
 
@@ -507,6 +518,14 @@ impl SceneEngine {
         let id = args.first().ok_or("usage: rig <id> humanoid|r6|r15|mixamo|quadruped|dragon|winged|serpent|mech|auto_fit|skin|root_motion|bone ...")?.clone();
         let sub = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "humanoid".into());
         match sub.as_str() {
+            "empty" | "custom" | "skinned" => {
+                let mut origin = [0.0f32; 3];
+                for tok in &args[2..] {
+                    if let Some(rest) = tok.strip_prefix('@') { origin = parse_vec3(rest); }
+                }
+                self.state.rigs.insert(id.clone(), RigDef::empty(&id, origin));
+                Ok(())
+            }
             "humanoid" | "biped" | "r6" | "roblox_r6" | "r15" | "roblox" | "mixamo" | "quadruped" | "quad"
             | "dragon" | "winged" | "serpent" | "tentacle" | "mech" => {
                 let mut h = match sub.as_str() {

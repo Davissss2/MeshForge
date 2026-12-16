@@ -11,47 +11,52 @@ pub(super) enum TexPattern {
 }
 
 impl TexPattern {
-    pub(super) fn from_str(kind: &str) -> Self {
+    pub(super) fn try_from_str(kind: &str) -> Option<Self> {
         match kind {
-            "checker" => Self::Checker,
-            "brick" => Self::Brick,
-            "bark" => Self::Bark,
-            "fur" | "hair" | "pelt" => Self::Fur,
-            "foliage" | "leaves" | "moss" | "grass" => Self::Foliage,
-            "wood" => Self::Wood,
-            "marble" => Self::Marble,
-            "voronoi" => Self::Voronoi,
-            "grid" => Self::Grid,
-            "circuit" => Self::Circuit,
-            "rust" => Self::Rust,
-            "fabric" => Self::Fabric,
-            "stripes" => Self::Stripes,
-            "brushed" | "metal" | "steel" | "iron" | "gold" | "brass" | "copper" | "chrome" => Self::Brushed,
-            "carbon" => Self::Carbon,
-            "tiles" => Self::Tiles,
-            "plaster" | "concrete" | "snow" => Self::Plaster,
-            "stone" | "rock" | "basalt" | "cliff" => Self::Rock,
-            "scales" => Self::Scales,
-            "lava" | "magma" => Self::Lava,
-            "ice" | "crystal" => Self::Ice,
-            "cobble" | "cobblestone" => Self::Cobble,
-            "hex_armor" | "scifi_panel" => Self::HexArmor,
-            "voxcube" | "voxel_crystal" | "voxel" => Self::VoxCube,
-            "nebula" | "galaxy" | "cosmos" => Self::Nebula,
-            "water" | "ocean" | "waves" | "sea" => Self::Water,
-            "roof_tiles" | "roof_tiles_jp" | "kawara" => Self::RoofTiles,
-            "lattice_screen" | "shoji_screen" | "shoji" => Self::LatticeScreen,
-            "woven_mat" | "tatami" => Self::WovenMat,
-            "ashlar_stone" | "stone_ashlar" => Self::AshlarStone,
-            "bark_striated" | "bark_cherry" => Self::BarkStriated,
-            "forged_steel" | "damascus_steel" | "damascus" | "hamon" => Self::ForgedSteel,
-            "diamond_wrap" | "tsuka_ito" | "hilt_wrap" => Self::DiamondWrap,
-            "window" | "win_glass" | "facade_glass" => Self::Window,
-            "corrugated" | "sheet_metal" | "ribbed_metal" => Self::Corrugated,
-            "gradient" => Self::Gradient,
-            "solid" => Self::Solid,
-            _ => Self::Noise,
+            "checker" => Some(Self::Checker),
+            "brick" => Some(Self::Brick),
+            "bark" => Some(Self::Bark),
+            "fur" | "hair" | "pelt" => Some(Self::Fur),
+            "foliage" | "leaves" | "moss" | "grass" => Some(Self::Foliage),
+            "wood" => Some(Self::Wood),
+            "marble" => Some(Self::Marble),
+            "voronoi" => Some(Self::Voronoi),
+            "grid" => Some(Self::Grid),
+            "circuit" => Some(Self::Circuit),
+            "rust" => Some(Self::Rust),
+            "fabric" => Some(Self::Fabric),
+            "stripes" => Some(Self::Stripes),
+            "brushed" | "metal" | "steel" | "iron" | "gold" | "brass" | "copper" | "chrome" => Some(Self::Brushed),
+            "carbon" => Some(Self::Carbon),
+            "tiles" => Some(Self::Tiles),
+            "plaster" | "concrete" | "snow" => Some(Self::Plaster),
+            "stone" | "rock" | "basalt" | "cliff" => Some(Self::Rock),
+            "scales" => Some(Self::Scales),
+            "lava" | "magma" => Some(Self::Lava),
+            "ice" | "crystal" => Some(Self::Ice),
+            "cobble" | "cobblestone" => Some(Self::Cobble),
+            "hex_armor" | "scifi_panel" => Some(Self::HexArmor),
+            "voxcube" | "voxel_crystal" | "voxel" => Some(Self::VoxCube),
+            "nebula" | "galaxy" | "cosmos" => Some(Self::Nebula),
+            "water" | "ocean" | "waves" | "sea" => Some(Self::Water),
+            "roof_tiles" | "roof_tiles_jp" | "kawara" => Some(Self::RoofTiles),
+            "lattice_screen" | "shoji_screen" | "shoji" => Some(Self::LatticeScreen),
+            "woven_mat" | "tatami" => Some(Self::WovenMat),
+            "ashlar_stone" | "stone_ashlar" => Some(Self::AshlarStone),
+            "bark_striated" | "bark_cherry" => Some(Self::BarkStriated),
+            "forged_steel" | "damascus_steel" | "damascus" | "hamon" => Some(Self::ForgedSteel),
+            "diamond_wrap" | "tsuka_ito" | "hilt_wrap" => Some(Self::DiamondWrap),
+            "window" | "win_glass" | "facade_glass" => Some(Self::Window),
+            "corrugated" | "sheet_metal" | "ribbed_metal" => Some(Self::Corrugated),
+            "gradient" => Some(Self::Gradient),
+            "solid" => Some(Self::Solid),
+            "noise" | "fbm" | "perlin" | "simplex" | "dirt" | "mud" | "grime" | "sand" => Some(Self::Noise),
+            _ => None,
         }
+    }
+
+    pub(super) fn from_str(kind: &str) -> Self {
+        Self::try_from_str(kind).unwrap_or(Self::Noise)
     }
 }
 
@@ -556,15 +561,20 @@ pub(super) enum LayerMaskKind {
 }
 
 impl LayerMaskKind {
-    pub(super) fn from_str(s: &str) -> Self {
+    pub(super) fn try_from_str(s: &str) -> Option<Self> {
         match s.trim().to_lowercase().as_str() {
-            "top" | "up" => Self::Top,
-            "cavity" | "crevice" | "groove" => Self::Cavity,
-            "curv" | "curvature" | "peak" => Self::Curv,
-            "edge" | "wear" | "rim" => Self::Edge,
-            "grad" | "gradient" | "bottom" => Self::Grad,
-            _ => Self::Noise,
+            "top" | "up" => Some(Self::Top),
+            "cavity" | "crevice" | "groove" => Some(Self::Cavity),
+            "curv" | "curvature" | "peak" => Some(Self::Curv),
+            "edge" | "wear" | "rim" => Some(Self::Edge),
+            "grad" | "gradient" | "bottom" => Some(Self::Grad),
+            "noise" | "fbm" | "perlin" => Some(Self::Noise),
+            _ => None,
         }
+    }
+
+    pub(super) fn from_str(s: &str) -> Self {
+        Self::try_from_str(s).unwrap_or(Self::Noise)
     }
 }
 

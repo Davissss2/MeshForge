@@ -6,7 +6,14 @@ pub mod lipsync;
 pub mod nla;
 pub mod ops;
 mod physics;
+pub mod pose_import;
 mod presets;
+
+#[allow(unused_imports)]
+pub use pose_import::{
+    import_poses_from_json, import_poses_from_json_ex, normalize_pose_bone_alias,
+    normalize_r6_alias, resolve_poses_json_input, PoseImportMeta,
+};
 
 #[allow(unused_imports)]
 pub use game_presets::ALL_GAME_ANIM_PRESETS;
@@ -310,123 +317,6 @@ pub fn eval_ease(ease: &str, u: f32) -> f32 {
         }
     } else {
         x
-    }
-}
-
-/// Import timestamped bone pose keyframes from reference/video pose JSON:
-/// `[{"time": 0.0, "ease": "cubic_in_out", "bones": {"Right Arm": [rx, ry, rz]}, "pos": {"Torso": [x,y,z]}}]`
-#[allow(dead_code)]
-pub fn import_poses_from_json(clip_name: &str, rig_name: &str, raw_json: &str) -> Result<AnimClip, String> {
-    let val: serde_json::Value = serde_json::from_str(raw_json)
-        .map_err(|e| format!("Invalid poses_json: {}", e))?;
-    let frames = val.as_array()
-        .or_else(|| val.get("frames").and_then(|v| v.as_array()))
-        .ok_or_else(|| "poses_json must be a JSON array or {\"frames\": [...]}".to_string())?;
-    let mut max_t = 0.5f32;
-    let mut clip = AnimClip::new(clip_name, 1.0);
-    for fr in frames {
-        let t = fr
-            .get("time")
-            .or_else(|| fr.get("t"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0) as f32;
-        max_t = max_t.max(t);
-        let ease = fr.get("ease").and_then(|v| v.as_str()).unwrap_or("cubic_in_out");
-        if let Some(bones) = fr.get("bones").or_else(|| fr.get("poses")).and_then(|v| v.as_object()) {
-            for (bname, arr) in bones {
-                if let Some(a) = arr.as_array() {
-                    if a.len() >= 3 {
-                        let v3 = [
-                            a[0].as_f64().unwrap_or(0.0) as f32,
-                            a[1].as_f64().unwrap_or(0.0) as f32,
-                            a[2].as_f64().unwrap_or(0.0) as f32,
-                        ];
-                        let canon = normalize_r6_alias(bname);
-                        let target = format!("{}:{}", rig_name, canon);
-                        clip.set_key(&target, "rot", t, v3, ease);
-                    }
-                }
-            }
-        }
-        if let Some(pos_map) = fr.get("pos").and_then(|v| v.as_object()) {
-            for (bname, arr) in pos_map {
-                if let Some(a) = arr.as_array() {
-                    if a.len() >= 3 {
-                        let v3 = [
-                            a[0].as_f64().unwrap_or(0.0) as f32,
-                            a[1].as_f64().unwrap_or(0.0) as f32,
-                            a[2].as_f64().unwrap_or(0.0) as f32,
-                        ];
-                        let canon = normalize_r6_alias(bname);
-                        let target = format!("{}:{}", rig_name, canon);
-                        clip.set_key(&target, "pos", t, v3, ease);
-                    }
-                }
-            }
-        }
-        let frame_arg = fr
-            .get("marker_value")
-            .or_else(|| fr.get("value"))
-            .or_else(|| fr.get("arg"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let push_marker_val = |mv: &serde_json::Value, clip: &mut AnimClip| {
-            if let Some(name) = mv.as_str() {
-                if !name.trim().is_empty() {
-                    clip.add_event(t, name.trim(), frame_arg);
-                }
-            } else if let Some(obj) = mv.as_object() {
-                if let Some(name) = obj.get("name").or_else(|| obj.get("marker")).and_then(|v| v.as_str()) {
-                    let arg = obj
-                        .get("value")
-                        .or_else(|| obj.get("arg"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(frame_arg);
-                    if !name.trim().is_empty() {
-                        clip.add_event(t, name.trim(), arg);
-                    }
-                }
-            }
-        };
-        if let Some(m) = fr.get("marker").or_else(|| fr.get("event")) {
-            push_marker_val(m, &mut clip);
-        }
-        if let Some(arr) = fr.get("markers").or_else(|| fr.get("events")).and_then(|v| v.as_array()) {
-            for m in arr {
-                push_marker_val(m, &mut clip);
-            }
-        }
-    }
-    if let Some(top_evs) = val.get("events").or_else(|| val.get("markers")).and_then(|v| v.as_array()) {
-        for ev in top_evs {
-            let et = ev.get("time").or_else(|| ev.get("t")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-            max_t = max_t.max(et);
-            if let Some(name) = ev.get("name").or_else(|| ev.get("marker")).and_then(|v| v.as_str()) {
-                let arg = ev.get("value").or_else(|| ev.get("arg")).and_then(|v| v.as_str()).unwrap_or("");
-                if !name.trim().is_empty() {
-                    clip.add_event(et, name.trim(), arg);
-                }
-            }
-        }
-    }
-    if clip.tracks.is_empty() {
-        return Err(
-            "poses_json produced 0 animated bone tracks. Expected format: \
-             [{\"t\":0.0,\"bones\":{\"Torso\":[0,15,0],\"Right Arm\":[-90,0,0]},\"events\":[\"Hit\"]}] \
-             (accepts 'bones' or 'poses' with [rx,ry,rz] degree arrays)".to_string()
-        );
-    }
-    clip.duration = max_t.max(0.1);
-    Ok(clip)
-}
-
-pub fn normalize_r6_alias(name: &str) -> &str {
-    match name {
-        "RightArm" | "right_arm" => "Right Arm",
-        "LeftArm" | "left_arm" => "Left Arm",
-        "RightLeg" | "right_leg" => "Right Leg",
-        "LeftLeg" | "left_leg" => "Left Leg",
-        _ => name,
     }
 }
 
@@ -777,7 +667,7 @@ impl AnimClip {
         (rot_q, pos, scl)
     }
 
-    /// Zero-alloc lookup matching `"{rig_id}:{bone_name}"` or space-stripped alias `"{rig_id}:{bone_nospace}"`.
+    /// Zero-alloc lookup matching `"{rig_id}:{bone_name}"` or space/underscore-stripped aliases in either direction.
     pub fn find_bone_track(&self, rig_id: &str, bone_name: &str, prop: &str) -> Option<&AnimTrack> {
         let rlen = rig_id.len();
         self.tracks.iter().find(|tr| {
@@ -792,18 +682,14 @@ impl AnimClip {
             if rest == bone_name {
                 return true;
             }
-            if bone_name.contains(' ') {
-                let mut bi = bone_name.bytes().filter(|&c| c != b' ');
-                let mut ri = rest.bytes();
-                loop {
-                    match (bi.next(), ri.next()) {
-                        (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b) => {}
-                        (None, None) => return true,
-                        _ => return false,
-                    }
+            let mut bi = bone_name.bytes().filter(|&c| c != b' ' && c != b'_' && c != b'-');
+            let mut ri = rest.bytes().filter(|&c| c != b' ' && c != b'_' && c != b'-');
+            loop {
+                match (bi.next(), ri.next()) {
+                    (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b) => {}
+                    (None, None) => return true,
+                    _ => return false,
                 }
-            } else {
-                false
             }
         })
     }

@@ -140,7 +140,7 @@ fn parse_color_hex(v: &Value) -> Option<String> {
 
 fn raw_node_from_json(v: &Value) -> RawNode {
     let name = v.get("Name").or_else(|| v.get("name")).and_then(|x| x.as_str()).unwrap_or("Node").to_string();
-    let class_name = v.get("ClassName").or_else(|| v.get("class")).or_else(|| v.get("type")).and_then(|x| x.as_str()).unwrap_or("Frame").to_string();
+    let class_name = v.get("ClassName").or_else(|| v.get("className")).or_else(|| v.get("class")).or_else(|| v.get("type")).and_then(|x| x.as_str()).unwrap_or("Frame").to_string();
     let mut props = HashMap::new();
     if let Some(pobj) = v.get("Properties").or_else(|| v.get("properties")).or_else(|| v.get("props")).and_then(|x| x.as_object()) {
         for (k, val) in pobj {
@@ -492,6 +492,7 @@ fn convert_tree_to_layers(
         "TextLabel" => "label",
         "ImageLabel" => "image",
         "TextBox" => "input",
+        "ViewportFrame" => "viewport",
         _ => "panel",
     };
     let text = node.props.get("Text").and_then(|v| v.as_str()).unwrap_or("").to_string();

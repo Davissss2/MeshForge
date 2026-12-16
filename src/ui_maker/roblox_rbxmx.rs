@@ -49,6 +49,7 @@ fn emit_rbxmx_node(
         "button" | "toggle" | "skill_node" => "TextButton",
         "text" | "badge" | "icon2d" => "TextLabel",
         "icon3d" | "image" => "ImageLabel",
+        "viewport" => "ViewportFrame",
         _ => "Frame",
     };
     let (px, py, pw, ph) = resolve_rpath_parent_rect(l.roblox_path.as_deref(), rpath_rects, parent_rect);
@@ -110,6 +111,9 @@ fn emit_rbxmx_node(
             "<Content name=\"Image\"><url>{}</url></Content><token name=\"ScaleType\">{}</token>",
             xml_esc(live_rbx), scale_tok
         ));
+    }
+    if cls == "ViewportFrame" {
+        extra_props.push_str("<Color3 name=\"Ambient\"><R>0.8</R><G>0.84</G><B>0.91</B></Color3><Color3 name=\"LightColor\"><R>1</R><G>0.97</G><B>0.92</B></Color3><bool name=\"ClipsDescendants\">true</bool>");
     }
     if l.clip_children || matches!(cls, "TextButton" | "ScrollingFrame") || l.kind == "bar" || l.kind == "minimap" {
         extra_props.push_str("<bool name=\"ClipsDescendants\">true</bool>");

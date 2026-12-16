@@ -696,14 +696,21 @@ impl SceneEngine {
             }
         }
         for o in chain.into_iter().rev() {
+            let track_id = if o.id.starts_with("__ref_tool_")
+                && clip.map(|c| !c.tracks.iter().any(|tr| tr.target == o.id) && c.tracks.iter().any(|tr| tr.target == "ref_tool")).unwrap_or(false)
+            {
+                "ref_tool"
+            } else {
+                o.id.as_str()
+            };
             let mut pos = clip
-                .map(|c| c.sample_pos_with_base(&o.id, o.pos, t))
+                .map(|c| c.sample_pos_with_base(track_id, o.pos, t))
                 .unwrap_or(o.pos);
             let scl = clip
-                .map(|c| c.sample_scale_with_base(&o.id, o.scale, t))
+                .map(|c| c.sample_scale_with_base(track_id, o.scale, t))
                 .unwrap_or(o.scale);
             let mut rot_q = clip
-                .map(|c| c.sample_rot_quat_with_base(&o.id, o.rot, t))
+                .map(|c| c.sample_rot_quat_with_base(track_id, o.rot, t))
                 .unwrap_or_else(|| euler_deg_to_quat(o.rot));
             if let Some(ref a) = o.anim {
                 let at = t * a.speed;

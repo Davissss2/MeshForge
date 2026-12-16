@@ -657,6 +657,22 @@ pub(super) fn emit_luau_node(
                 fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#0b1120"), fpx = font_px_arg,
             ));
         }
+        "viewport" => {
+            let bg_tr = (1.0 - l.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            out.push_str(&format!(
+                "{ind}local {var} = makeEl(\"ViewportFrame\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, false)\n\
+                 {ind}{var}.BackgroundColor3 = {bg}; {var}.BackgroundTransparency = {tr:.2}; {var}.ClipsDescendants = true\n\
+                 {ind}{var}.Ambient = Color3.fromRGB(205, 215, 232); {var}.LightColor = Color3.fromRGB(255, 248, 235); {var}.LightDirection = Vector3.new(-1, -1, -1)\n\
+                 {ind}{var}:SetAttribute(\"MFKind\", \"viewport\"); {var}:SetAttribute(\"MeshForgePreset\", {pr})\n\
+                 {ind}addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
+                 {ind}local {var}_cam = Instance.new(\"Camera\"); {var}_cam.Name = \"Camera\"; {var}_cam.FieldOfView = 38; {var}_cam.Parent = {var}; {var}.CurrentCamera = {var}_cam\n",
+                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                cx = cx, cy = cy, ws = ws, hs = hs, z = z,
+                bg = luau_c3(&l.bg_top, "#080d18"), tr = bg_tr,
+                pr = luau_str(l.preset.as_deref().unwrap_or("")),
+                rad = rad_s, brd = luau_c3(stroke_hex, &l.accent), st = st_s,
+            ));
+        }
         "viewport_card" => {
             let is_dis = l.state == "disabled";
             out.push_str(&format!(

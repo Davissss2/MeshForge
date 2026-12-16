@@ -85,6 +85,7 @@ pub(super) fn generate_pixel_art_maps(data: &str) -> TextureMaps {
     }
 
     TextureMaps {
+        uid: super::next_texture_uid(),
         width: w as u32,
         height: h as u32,
         albedo,

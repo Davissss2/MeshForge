@@ -1304,7 +1304,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         aeng.state.clips.insert("slash_ref".into(), imp);
         let (_, anim_luau) = crate::game_export::export_scene_roblox_anim_luau_ex(
             &aeng, Some("slash_ref"), 24.0, false, "", false,
-            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: None, polaris_module: true, default_ease: Some("cubic_in_out".into()), rig_type: None, studs_scale: None },
+            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: None, polaris_module: true, default_ease: Some("cubic_in_out".into()), rig_type: None, studs_scale: None, ..Default::default() },
         ).unwrap();
         assert!(anim_luau.contains("--!strict") && anim_luau.contains("ReplicatedStorage") && anim_luau.contains("b.Transform ="));
         assert!(anim_luau.contains("Enum.PoseEasingStyle.Constant") && anim_luau.contains("Enum.PoseEasingStyle.Elastic"));
@@ -1812,7 +1812,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let r6 = crate::rig::RigDef::r6("__r6", 1.75, [0.0; 3]);
         let anim_luau = crate::game_export::build_roblox_anim_luau_ex(
             &r6, &mclip, 30.0, false, "", false,
-            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: Some("AnimationSources".into()), polaris_module: true, default_ease: None, rig_type: None, studs_scale: None },
+            &crate::game_export::RobloxAnimExportOptions { dest_replicated: true, dest_folder: Some("AnimationSources".into()), polaris_module: true, default_ease: None, rig_type: None, studs_scale: None, ..Default::default() },
         );
         assert!(anim_luau.contains("\"Cast\"") && anim_luau.contains("\"Blue\"") && anim_luau.contains("\"Hit\""), "v7 #2: EVENTS must emit Cast/Hit markers");
         assert!(anim_luau.contains("KeyframeMarker"), "v7 #2: Luau runtime must instantiate KeyframeMarker");
@@ -1927,6 +1927,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
                 dest_replicated: true, dest_folder: Some("AnimationSources".into()),
                 polaris_module: false, default_ease: None, rig_type: Some("r6".into()),
                 studs_scale: None,
+                ..Default::default()
             },
         );
         assert!(luau_rep.contains("local RIG_TYPE = \"r6\""));
@@ -6540,6 +6541,400 @@ hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#1820
         assert_eq!(qa_json["tonemap"], serde_json::json!("ACES_Realistic"));
         assert!(qa_json["clipped_highlights_pct"].as_f64().is_some());
         assert!(qa_json["rms_contrast"].as_f64().is_some());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_p0_p1_p2_fwjelaa_skinned_audit_dual_filmstrip_ui_tree_theme_mcp_instructions() {
+        let tmp = std::env::temp_dir().join(format!("mf_test_p0_p1_p2_suite_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. [P0] Direct fwjelaa .json file path -> import_poses / poses_json + space/Handle normalization + markers
+        let fw_json_path = tmp.join("R6_SwordM1_1.json");
+        let fw_payload = serde_json::json!({
+            "name": "R6_SwordM1_1",
+            "rig": "R6",
+            "fps": 60,
+            "length": 30,
+            "loop": false,
+            "props": ["Sword"],
+            "frames": [
+                {
+                    "frame": 0,
+                    "ease": "cubic_in",
+                    "poses": {
+                        "Torso": [0, 20, 0, 0.0, 0.0, 0.0],
+                        "Right Arm": [-40, 0, 15],
+                        "Left Leg": [15, 0, 0],
+                        "Handle": [0, 0, 0]
+                    }
+                },
+                {
+                    "frame": 12,
+                    "ease": "cubic_out",
+                    "poses": {
+                        "Torso": [-10, -35, 0, 0.0, -0.1, -0.5],
+                        "Right Arm": [-120, -25, 10],
+                        "Left Leg": [-20, 0, 0],
+                        "Handle": [45, 0, 0]
+                    }
+                },
+                {
+                    "frame": 30,
+                    "ease": "cubic_in_out",
+                    "poses": {
+                        "Torso": [0, 0, 0, 0.0, 0.0, 0.0],
+                        "Right Arm": [-15, 0, 5],
+                        "Left Leg": [0, 0, 0],
+                        "Handle": [0, 0, 0]
+                    }
+                }
+            ],
+            "markers": [
+                { "frame": 3, "name": "Windup" },
+                { "frame": 9, "name": "TrailOn", "value": "blade" },
+                { "frame": 12, "name": "Hit", "value": "light" },
+                { "frame": 18, "name": "TrailOff" }
+            ]
+        });
+        std::fs::write(&fw_json_path, serde_json::to_string_pretty(&fw_payload).unwrap()).unwrap();
+
+        let mut eng_fw = crate::scene::SceneEngine::empty();
+        let dsl_fw = format!(
+            "preset roblox_r6; import_poses r6_noob R6_SwordM1_1 \"{}\"",
+            fw_json_path.to_string_lossy().replace('\\', "/")
+        );
+        let rep_fw = eng_fw.exec(&dsl_fw);
+        assert!(rep_fw.errors.is_empty(), "fwjelaa import_poses failed: {:?}", rep_fw.errors);
+        let clip_fw = eng_fw.state.clips.get("R6_SwordM1_1").unwrap();
+        assert!(clip_fw.tracks.iter().any(|t| t.target == "r6_noob:RightArm"), "Right Arm must normalize to RightArm: {:?}", clip_fw.tracks.iter().map(|t| &t.target).collect::<Vec<_>>());
+        assert!(clip_fw.tracks.iter().any(|t| t.target == "r6_noob:LeftLeg"), "Left Leg must normalize to LeftLeg");
+        assert!(clip_fw.tracks.iter().any(|t| t.target == "ref_tool"), "Handle must normalize to ref_tool");
+        assert_eq!(clip_fw.events.len(), 4, "All 4 fwjelaa markers must import as timeline events");
+        let ev_names: Vec<&str> = clip_fw.events.iter().map(|e| e.name.as_str()).collect();
+        assert!(ev_names.contains(&"Windup") && ev_names.contains(&"TrailOn") && ev_names.contains(&"Hit") && ev_names.contains(&"TrailOff"));
+        assert!(eng_fw.state.objects.iter().any(|o| o.id.starts_with("__ref_tool_")), "Handle/props must auto-attach ref_tool");
+
+        // 2. [P0] Skinned custom rig -> exact arbitrary bone names in .rbxmx + bone_transform_luau=true
+        let mut eng_skin = crate::scene::SceneEngine::empty();
+        let skin_dsl = r#"
+            rig beast empty
+            add_bone beast Pelvis none @0,1.0,0 -> 0,1.2,0
+            add_bone beast Spine Pelvis @0,1.2,0 -> 0,1.5,0
+            add_bone beast Chest Spine @0,1.5,0 -> 0,1.8,0
+            add_bone beast Tail_1 Pelvis @0,1.0,-0.2 -> 0,0.9,-0.8
+            add_bone beast Tail_2 Tail_1 @0,0.9,-0.8 -> 0,0.8,-1.4
+            add_bone beast Paw_L Pelvis @0.3,0.4,0.2 -> 0.3,0.02,0.35
+            clip TailSwipe dur=0.6
+            key beast:Pelvis rot 0.0 0,0,0
+            key beast:Spine rot 0.3 10,20,0
+            key beast:Chest rot 0.3 15,35,0
+            key beast:Tail_1 rot 0.0 0,-30,0
+            key beast:Tail_1 rot 0.3 0,55,0
+            key beast:Tail_2 rot 0.3 5,45,0
+            event TailSwipe 0.3 Hit heavy
+        "#;
+        let rep_s = eng_skin.exec(skin_dsl);
+        assert!(rep_s.errors.is_empty(), "Skinned rig setup errors: {:?}", rep_s.errors);
+        let out_bone = tmp.join("BeastTailSwipe_Bone.luau");
+        let out_rbxmx = tmp.join("BeastTailSwipe.rbxmx");
+        let rpc_skin = serde_json::json!({
+            "jsonrpc": "2.0", "id": 60, "method": "tools/call",
+            "params": {
+                "name": "roblox_anim_export",
+                "arguments": {
+                    "clip": "TailSwipe",
+                    "rig_type": "Skinned",
+                    "looping": false,
+                    "bone_transform_luau": true,
+                    "polaris_module": true,
+                    "out_luau": out_bone.to_string_lossy().to_string(),
+                    "out_rbxmx": out_rbxmx.to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let res_skin = crate::mcp::handle_rpc_line(&mut eng_skin, None, &rpc_skin).unwrap();
+        assert_ne!(res_skin["result"]["isError"], serde_json::json!(true), "Skinned anim export failed: {}", res_skin);
+        let rbxmx = std::fs::read_to_string(&out_rbxmx).unwrap();
+        assert!(rbxmx.contains("<string name=\"Name\">Pelvis</string>"));
+        assert!(rbxmx.contains("<string name=\"Name\">Spine</string>"));
+        assert!(rbxmx.contains("<string name=\"Name\">Chest</string>"));
+        assert!(rbxmx.contains("<string name=\"Name\">Tail_1</string>"));
+        assert!(rbxmx.contains("<string name=\"Name\">Tail_2</string>"));
+        assert!(rbxmx.contains("<bool name=\"Loop\">false</bool>"));
+        let bone_luau = std::fs::read_to_string(&out_bone).unwrap();
+        assert!(bone_luau.contains("bone.Transform ="), "bone_transform_luau must drive Bone.Transform directly");
+        assert!(bone_luau.contains("\"Tail_1\"") && bone_luau.contains("\"Pelvis\"") && bone_luau.contains("\"Hit\""));
+        assert!(bone_luau.contains("return BoneAnimPlayer"));
+
+        // 3. [P1] scene_anim_audit full geometric checks (on both fwjelaa R6 + Skinned custom) + dual views filmstrip
+        let aud_fw = eng_fw.audit_animation(10);
+        for key in [
+            "foot_floor_penetration",
+            "planted_foot_slide",
+            "limb_torso_clip",
+            "weapon_body_clip",
+            "single_frame_snap",
+            "loop_seam_delta",
+            "missing_hit_marker",
+        ] {
+            assert!(aud_fw.get(key).is_some(), "scene_anim_audit missing '{}': {}", key, aud_fw);
+        }
+        assert_eq!(aud_fw["weapon_body_clip"]["tool_attached"], serde_json::json!(true));
+        assert_eq!(aud_fw["missing_hit_marker"]["ok"], serde_json::json!(true));
+        assert_eq!(aud_fw["missing_hit_marker"]["has_hit_marker"], serde_json::json!(true));
+
+        let aud_skin = eng_skin.audit_animation(10);
+        assert!(aud_skin["foot_floor_penetration"]["ok"].is_boolean());
+        assert!(aud_skin["limb_torso_clip"]["ok"].is_boolean());
+        assert!(aud_skin["single_frame_snap"]["max_deg_per_frame"].as_f64().is_some());
+        assert!(aud_skin["loop_seam_delta"]["max_rot_deg"].as_f64().is_some());
+
+        // Attack clip without Hit marker must flag missing_hit_marker.ok == false
+        let mut eng_nohit = crate::scene::SceneEngine::empty();
+        eng_nohit.exec("preset roblox_r6; clip R6_SlashHeavy dur=0.5; key r6_noob:RightArm rot 0.0 0,0,0; key r6_noob:RightArm rot 0.25 -110,0,0");
+        let aud_nohit = eng_nohit.audit_animation(8);
+        assert_eq!(aud_nohit["missing_hit_marker"]["is_attack_clip"], serde_json::json!(true));
+        assert_eq!(aud_nohit["missing_hit_marker"]["ok"], serde_json::json!(false));
+
+        // scene_filmstrip preset views="three_quarter,side" (dual fwjelaa sheet in 1 call)
+        let dual_png = tmp.join("dual_3q_side.png");
+        let rpc_film = serde_json::json!({
+            "jsonrpc": "2.0", "id": 61, "method": "tools/call",
+            "params": {
+                "name": "scene_filmstrip",
+                "arguments": {
+                    "path": dual_png.to_string_lossy().to_string(),
+                    "poses_json": fw_json_path.to_string_lossy().to_string(),
+                    "cols": 3,
+                    "rows": 2,
+                    "cell": 128,
+                    "views": "three_quarter,side"
+                }
+            }
+        }).to_string();
+        let res_film = crate::mcp::handle_rpc_line(&mut eng_fw, None, &rpc_film).unwrap();
+        assert_ne!(res_film["result"]["isError"], serde_json::json!(true), "dual filmstrip failed: {}", res_film);
+        assert!(dual_png.is_file() && std::fs::metadata(&dual_png).unwrap().len() > 2000);
+
+        // 4. [P1] ui_import_tree (polaris_tree JSON -> .uidsl + tokens.uidsl) + roblox_ui_export(theme_module="UIStyle")
+        let polaris_tree = serde_json::json!({
+            "tree": {
+                "name": "LegacyHUD",
+                "className": "ScreenGui",
+                "properties": { "DisplayOrder": 3 },
+                "children": [
+                    {
+                        "name": "TopBar",
+                        "className": "Frame",
+                        "properties": { "Position": [0.02, 0, 0.02, 0], "Size": [0.30, 0, 0.08, 0], "BackgroundColor3": [24, 20, 34] },
+                        "children": [
+                            {
+                                "name": "PlayBtn",
+                                "className": "TextButton",
+                                "properties": { "Position": [0.55, 0, 0.15, 0], "Size": [0.40, 0, 0.70, 0], "Text": "PLAY", "BackgroundColor3": [245, 158, 11], "TextColor3": [255, 255, 255] }
+                            }
+                        ]
+                    }
+                ]
+            }
+        });
+        let ui_out_dir = tmp.join("imported_ui");
+        let rpc_tree = serde_json::json!({
+            "jsonrpc": "2.0", "id": 62, "method": "tools/call",
+            "params": {
+                "name": "ui_import_tree",
+                "arguments": {
+                    "ui_id": "legacy_hud",
+                    "tree": polaris_tree,
+                    "out_dir": ui_out_dir.to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let res_tree = crate::mcp::handle_rpc_line(&mut eng_fw, None, &rpc_tree).unwrap();
+        assert_ne!(res_tree["result"]["isError"], serde_json::json!(true), "ui_import_tree failed: {}", res_tree);
+        let tree_json: serde_json::Value = serde_json::from_str(res_tree["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(tree_json["screen_gui"], serde_json::json!("LegacyHUD"));
+        assert!(tree_json["tokens_dsl"].as_str().unwrap().contains("token? $"));
+        assert!(tree_json["dsl"].as_str().unwrap().contains("include? \"tokens.uidsl\""));
+        assert!(ui_out_dir.join("tokens.uidsl").is_file());
+        assert!(ui_out_dir.join("LegacyHUD.uidsl").is_file());
+
+        let themed_luau = tmp.join("LegacyHUD_Themed.luau");
+        let rpc_theme = serde_json::json!({
+            "jsonrpc": "2.0", "id": 63, "method": "tools/call",
+            "params": {
+                "name": "roblox_ui_export",
+                "arguments": {
+                    "ui_id": "legacy_hud",
+                    "patch_mode": true,
+                    "theme_module": "UIStyle",
+                    "out_luau": themed_luau.to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let res_theme = crate::mcp::handle_rpc_line(&mut eng_fw, None, &rpc_theme).unwrap();
+        assert_ne!(res_theme["result"]["isError"], serde_json::json!(true), "theme_module export failed: {}", res_theme);
+        let luau_themed = std::fs::read_to_string(&themed_luau).unwrap();
+        assert!(luau_themed.contains("_loadThemeModule(\"UIStyle\")"), "must reference UIStyle module");
+        assert!(luau_themed.contains("local C_"), "must deduplicate Color3 into palette vars");
+        assert!(luau_themed.contains("local PATCH_MODE = true"));
+
+        // 5. [P2] MCP initialize exposes server.instructions listing real capabilities
+        let init = crate::mcp::handle_rpc_line(&mut eng_fw, None, r#"{"jsonrpc":"2.0","id":64,"method":"initialize"}"#).unwrap();
+        let instr = init["result"]["instructions"].as_str().expect("initialize must include instructions");
+        for cap in ["import_mesh", "scene_anim_audit", "roblox_anim_export", "scene_check", "scene_qa_pack", "dual_preview", "patch_mode", "sfx_exec", "sfx_sync"] {
+            assert!(instr.contains(cap), "MCP instructions missing '{}': {}", cap, instr);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_meshforge_audit_fixes_tex_tri_gizmo_grip_articulated_viewport_cloud() {
+        // 1. Bug 1: strict tex= validation in scene_lint & cmd_mat + zero mip aliasing across multi-material tri=1
+        let mut eng = crate::scene::SceneEngine::empty();
+        let bad_lint = eng.lint_dsl_json("mat bad #ffffff tri=1 tex=totally_invalid_shader\nbox b 1,1,1 m=bad");
+        assert_eq!(bad_lint["ok"], serde_json::json!(false), "invalid tex= must fail scene_lint: {}", bad_lint);
+        let errs_s = bad_lint["errors"].to_string();
+        assert!(errs_s.contains("unknown tex= kind 'totally_invalid_shader'"), "must report explicit unknown tex error: {}", errs_s);
+
+        let good_dsl = "\
+            mat white_bucket #f8f5ef r=0.55 tri=1 tex=noise\n\
+            mat warm_wood #c98542 r=0.72 tri=1 tex=wood\n\
+            mat cool_metal #64748b r=0.35 m=0.85 tri=1 tex=brushed\n\
+            mat coral_bait #d96b6b r=0.50 tri=1 tex=noise\n\
+            box b1 1,1,1 @-1.5,0.5,0 m=white_bucket\n\
+            box b2 1,1,1 @-0.5,0.5,0 m=warm_wood\n\
+            box b3 1,1,1 @0.5,0.5,0 m=cool_metal\n\
+            box b4 1,1,1 @1.5,0.5,0 m=coral_bait";
+        let good_lint = eng.lint_dsl_json(good_dsl);
+        assert_eq!(good_lint["ok"], serde_json::json!(true), "valid tex=noise + tri=1 must pass lint: {}", good_lint);
+        let rep = eng.exec(good_dsl);
+        assert!(rep.errors.is_empty(), "exec errors: {:?}", rep.errors);
+        // Verify bare `tex=noise` preserved white base color instead of overwriting with dark #cccccc/#444444
+        let wb_tex = eng.state.materials["white_bucket"].texture.as_ref().unwrap();
+        assert_eq!(wb_tex.c1, "#f8f5ef", "bare tex=noise must inherit material #hex base color");
+        // Verify unique monotonic UIDs prevent MIP_CACHE aliasing across distinct textures
+        let m1 = crate::textures::generate_texture_maps_min_res(wb_tex, 64);
+        let m2 = crate::textures::generate_texture_maps_min_res(eng.state.materials["coral_bait"].texture.as_ref().unwrap(), 64);
+        assert_ne!(m1.uid, m2.uid, "distinct TextureMaps must have distinct UIDs");
+        let mip1 = crate::render::tex_filter::get_or_build_mip_chain(&m1);
+        let mip2 = crate::render::tex_filter::get_or_build_mip_chain(&m2);
+        assert_ne!(mip1.levels[0].albedo[..4], mip2.levels[0].albedo[..4], "mip chains must never alias across materials");
+
+        // 2. Bug 4 + Imp 6: Axis gizmo in scene_render(sheet=true) + non-destructive ref_rig + grip_attach hand preview
+        let tmp = std::env::temp_dir().join("mf_test_audit_fixes_pack");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut prop_eng = crate::scene::SceneEngine::empty();
+        let prop_rep = prop_eng.exec("\
+            mat handle_m #8b5a2b r=0.7\n\
+            mat blade_m #94a3b8 r=0.3 m=0.9\n\
+            cyl handle 0.04,0.04,1.2,12 @0,0.6,0 m=handle_m\n\
+            box blade 0.25,0.35,0.04 @0,1.25,0 m=blade_m\n\
+            socket GripAttachment @0,0.25,0 parent=handle");
+        assert!(prop_rep.errors.is_empty(), "prop errors: {:?}", prop_rep.errors);
+        let sheet_with = crate::render::render_sheet_png_ex(&prop_eng, 256, true);
+        let sheet_without = crate::render::render_sheet_png_ex(&prop_eng, 256, false);
+        assert_ne!(sheet_with, sheet_without, "axis_gizmo=true must draw axis gizmo overlay onto 4-view sheet");
+
+        let grip_png = tmp.join("shovel_grip_sheet.png");
+        let rpc_grip = serde_json::json!({
+            "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+            "params": {
+                "name": "scene_render",
+                "arguments": {
+                    "path": grip_png.to_string_lossy().to_string(),
+                    "width": 256,
+                    "sheet": true,
+                    "axis_gizmo": true,
+                    "ref_rig": "r15",
+                    "grip_attach": "RightHand"
+                }
+            }
+        }).to_string();
+        let r_grip = crate::mcp::handle_rpc_line(&mut prop_eng, None, &rpc_grip).unwrap();
+        assert_ne!(r_grip["result"]["isError"], serde_json::json!(true), "grip preview render failed: {}", r_grip);
+        let grip_txt = r_grip["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(grip_txt.contains("axis_gizmo(+X/+Y/+Z,F=-Z)"), "missing axis_gizmo confirmation: {}", grip_txt);
+        assert!(grip_txt.contains("GripPreview:") && grip_txt.contains("RightHand"), "missing GripPreview report: {}", grip_txt);
+        assert!(prop_eng.state.rig_previews.is_empty(), "scene_render grip_attach must be non-destructive");
+
+        // 3. Imp 5: Articulated multi-part Motor6D export auto-triggered by `joint` + articulated .rbxmx
+        let mut rod_eng = crate::scene::SceneEngine::empty();
+        let rod_rep = rod_eng.exec("\
+            mat cork #b88b5a r=0.8\n\
+            mat blank #22262f r=0.35 m=0.3\n\
+            cyl handle_part 0.03,0.03,0.4,10 @0,0.2,0 m=cork\n\
+            cyl seg1_part 0.018,0.012,0.8,10 @0,0.8,0 m=blank\n\
+            group Handle handle_part\n\
+            group Seg1 seg1_part\n\
+            joint Bend1 Handle Seg1 @0,0.4,0 kind=motor6d\n\
+            socket GripAttachment @0,0.18,0 parent=handle_part");
+        assert!(rod_rep.errors.is_empty(), "rod errors: {:?}", rod_rep.errors);
+        let rod_rbxmx = tmp.join("FishingRod.rbxmx");
+        let rpc_rod = serde_json::json!({
+            "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "FishingRod",
+                    "out_dir": tmp.to_string_lossy().to_string(),
+                    "out_rbxmx": rod_rbxmx.to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let r_rod = crate::mcp::handle_rpc_line(&mut rod_eng, None, &rpc_rod).unwrap();
+        assert_ne!(r_rod["result"]["isError"], serde_json::json!(true), "articulated rod export failed: {}", r_rod);
+        let rbxmx_src = std::fs::read_to_string(&rod_rbxmx).expect("articulated .rbxmx written");
+        assert!(rbxmx_src.contains("class=\"Motor6D\""), "articulated .rbxmx must contain Motor6D");
+        assert!(rbxmx_src.contains("Bend1"), "articulated .rbxmx must include Bend1 joint");
+        assert!(rbxmx_src.contains("class=\"Attachment\"") && rbxmx_src.contains("GripAttachment"), "articulated .rbxmx must include GripAttachment");
+
+        // 4. Imp 7: Native `viewport` (ViewportFrame) in .uidsl + multi-component partial patch export
+        let ui_dsl = "\
+            canvas 1920 1080\n\
+            panel HUDRoot rect=0,0,1920,1080 opacity=0\n\
+            panel FightPanel rect=640,800,640,180 fill=#0f172a border=#f97316\n\
+            label FightPanel.Title rect=660,820,600,44 text=\"REEL TENSION\" color=#ffffff\n\
+            panel InspectorPanel3D rect=1340,220,520,620 fill=#0b1220 border=#38bdf8\n\
+            viewport InspectorPanel3D.ModelStage rect=1370,270,460,420 fill=#080d18 border=#38bdf8 preset=fish_bass\n\
+            label InspectorPanel3D.Name rect=1370,710,460,48 text=\"GOLDEN TROUT\" color=#f8fafc";
+        let rpc_ui_batch = serde_json::json!({
+            "jsonrpc": "2.0", "id": 103, "method": "tools/call",
+            "params": {
+                "name": "roblox_ui_export",
+                "arguments": {
+                    "dsl": ui_dsl,
+                    "patch_mode": "partial",
+                    "components": ["FightPanel", "InspectorPanel3D"],
+                    "out_dir": tmp.to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let r_ui_batch = crate::mcp::handle_rpc_line(&mut prop_eng, None, &rpc_ui_batch).unwrap();
+        assert_ne!(r_ui_batch["result"]["isError"], serde_json::json!(true), "partial ui batch failed: {}", r_ui_batch);
+        let insp_luau = std::fs::read_to_string(tmp.join("InspectorPanel3D.luau")).expect("InspectorPanel3D.luau");
+        let fight_luau = std::fs::read_to_string(tmp.join("FightPanel.luau")).expect("FightPanel.luau");
+        assert!(insp_luau.contains("\"ViewportFrame\"") && insp_luau.contains("CurrentCamera"), "native viewport must emit ViewportFrame + Camera");
+        assert!(!insp_luau.contains("FightPanel") && !fight_luau.contains("InspectorPanel3D"), "partial component exports must stay isolated");
+
+        // 5. Bug 3 & Imp 8: group_id / universe_id config + Model MeshId XML extraction
+        let env_file = tmp.join(".env.cloud");
+        std::fs::write(&env_file, "ROBLOX_API_KEY=test_key_123\nROBLOX_GROUP_ID=987654\nROBLOX_UNIVERSE_ID=11223344\n").unwrap();
+        let cfg = crate::roblox_cloud::RobloxCloudConfig::from_env_with_options(
+            None, None, None, false, None, Some(env_file.to_str().unwrap()),
+        ).unwrap();
+        assert!(cfg.is_group && cfg.creator_id == "987654");
+        assert_eq!(cfg.universe_id.as_deref(), Some("11223344"));
+        let sample_model_xml = b"<roblox><Item class=\"MeshPart\"><Properties><Content name=\"MeshId\"><url>rbxassetid://555444333</url></Content></Properties></Item></roblox>";
+        assert_eq!(
+            crate::roblox_cloud::extract_mesh_id_from_model_payload(sample_model_xml, "999888777").as_deref(),
+            Some("555444333")
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

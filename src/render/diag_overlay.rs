@@ -186,3 +186,120 @@ pub(super) fn draw_skeleton_overlay_rgba(
         }
     }
 }
+
+fn draw_tiny_str(rgba: &mut [u8], w: usize, h: usize, x0: i32, y0: i32, text: &str, col: [u8; 3]) {
+    for (ci, ch) in text.chars().enumerate() {
+        let g = super::sheets::glyph_3x5(ch);
+        let gx = x0 + (ci as i32) * 4;
+        for row in 0..5 {
+            for col_i in 0..3 {
+                if (g[row] >> (2 - col_i)) & 1 != 0 {
+                    // 1px dark halo for instant readability over bright/dark backgrounds
+                    put_px(rgba, w, h, gx + col_i as i32 + 1, y0 + row as i32 + 1, [10, 14, 22]);
+                    put_px(rgba, w, h, gx + col_i as i32, y0 + row as i32, col);
+                }
+            }
+        }
+    }
+}
+
+/// Draw a 3D-projected orientation axis gizmo (`+X` red, `+Y` green UP, `+Z` blue, `-Z` cyan Roblox Front `F`)
+/// in the bottom-right corner of any rendered RGBA tile, plus an optional top-left view badge.
+pub fn draw_axis_gizmo_overlay_rgba(
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    eye: Vec3,
+    target: Vec3,
+    badge: Option<&str>,
+) {
+    if w < 96 || h < 96 {
+        return;
+    }
+    if let Some(lbl) = badge {
+        if !lbl.is_empty() {
+            super::sheets::draw_filmstrip_badge(rgba, w, h, 8, 8, lbl, [226, 232, 240]);
+        }
+    }
+    let cam_fwd = (target - eye).norm();
+    let up_hint = if cam_fwd.y.abs() > 0.96 {
+        Vec3::new(0.0, 0.0, -1.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    let cam_right = cam_fwd.cross(up_hint).norm();
+    let cam_up = cam_right.cross(cam_fwd).norm();
+
+    let arm = ((w.min(h) as f32) * 0.085).clamp(16.0, 32.0);
+    let pad = (arm + 16.0).round();
+    let cx = (w as f32 - pad).max(arm + 8.0);
+    let cy = (h as f32 - pad).max(arm + 8.0);
+    let bg_r = (arm + 11.0).round() as i32;
+    let bg_r2 = bg_r * bg_r;
+    let icx = cx.round() as i32;
+    let icy = cy.round() as i32;
+
+    // Translucent dark circular compass backing for clean contrast on any backdrop
+    for dy in -bg_r..=bg_r {
+        let py = icy + dy;
+        if py < 0 || py >= h as i32 { continue; }
+        for dx in -bg_r..=bg_r {
+            let d2 = dx * dx + dy * dy;
+            if d2 > bg_r2 { continue; }
+            let px = icx + dx;
+            if px < 0 || px >= w as i32 { continue; }
+            let idx = (py as usize * w + px as usize) * 4;
+            if idx + 3 >= rgba.len() { continue; }
+            let is_ring = d2 >= (bg_r - 1) * (bg_r - 1);
+            if is_ring {
+                rgba[idx] = 74; rgba[idx + 1] = 88; rgba[idx + 2] = 112; rgba[idx + 3] = 255;
+            } else {
+                rgba[idx] = ((rgba[idx] as u16 * 3 + 12 * 7) / 10) as u8;
+                rgba[idx + 1] = ((rgba[idx + 1] as u16 * 3 + 16 * 7) / 10) as u8;
+                rgba[idx + 2] = ((rgba[idx + 2] as u16 * 3 + 26 * 7) / 10) as u8;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+
+    // 4 world axes: +X (Right), +Y (Up), +Z (+Z), and -Z (Roblox Front = F)
+    let mut axes = [
+        (Vec3::new(1.0, 0.0, 0.0), [248, 88, 88], "X", false),
+        (Vec3::new(0.0, 1.0, 0.0), [74, 222, 128], "Y", false),
+        (Vec3::new(0.0, 0.0, 1.0), [96, 165, 250], "Z", false),
+        (Vec3::new(0.0, 0.0, -1.0), [34, 211, 238], "F", true),
+    ];
+    // Depth-sort back-to-front along camera forward so closer axes paint cleanly on top
+    axes.sort_by(|a, b| {
+        let da = a.0.dot(cam_fwd);
+        let db = b.0.dot(cam_fwd);
+        db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    for (dir, col, lbl, is_front) in axes {
+        let sx = dir.dot(cam_right) * arm;
+        let sy = -dir.dot(cam_up) * arm;
+        let ex = cx + sx;
+        let ey = cy + sy;
+        let len = sx.hypot(sy);
+        if is_front {
+            // Dashed cyan ray + bright tip dot for Roblox Front (-Z)
+            let steps = len.ceil().max(1.0) as i32;
+            for s in 0..=steps {
+                if (s / 3) % 2 == 1 { continue; }
+                let u = s as f32 / steps as f32;
+                put_px(rgba, w, h, (cx + sx * u).round() as i32, (cy + sy * u).round() as i32, col);
+            }
+            draw_disc(rgba, w, h, ex, ey, 2, col);
+        } else {
+            draw_line(rgba, w, h, cx, cy, ex, ey, 1, col);
+            draw_disc(rgba, w, h, ex, ey, 2, col);
+        }
+        if len >= 4.0 {
+            let lx = (cx + sx * ((len + 6.0) / len)).round() as i32 - 1;
+            let ly = (cy + sy * ((len + 6.0) / len)).round() as i32 - 2;
+            draw_tiny_str(rgba, w, h, lx, ly, lbl, col);
+        }
+    }
+    draw_disc(rgba, w, h, cx, cy, 2, [241, 245, 249]);
+}

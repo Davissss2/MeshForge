@@ -30,6 +30,7 @@ pub struct RobloxUiExportOptions {
     pub compact: bool,               // true -> compact single-row ProximityPrompt
     pub embed_animator: bool,        // false -> omit embedded UIAnimator LocalScript (avoids keybind G clash)
     pub initial_visible: Option<bool>, // Some(false) -> emit Visible = false on root/modal container
+    pub theme_module: Option<String>,  // e.g. Some("UIStyle") -> reference shared Luau palette instead of repeated Color3
 }
 
 impl Default for RobloxUiExportOptions {
@@ -46,6 +47,7 @@ impl Default for RobloxUiExportOptions {
             compact: false,
             embed_animator: true,
             initial_visible: None,
+            theme_module: None,
         }
     }
 }
@@ -412,6 +414,12 @@ pub fn build_roblox_import_luau_ex(
     for &ri in &roots {
         emit_luau_node(&mut body, spec, &nodes, ri, "root", "", (0.0, 0.0, sw, sh), &rpath_rects, &merged_assets, "", false, None);
     }
+    let theme_palette_header = opts
+        .theme_module
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|tm| super::ui_import_tree::apply_theme_module_palette(&mut body, spec, tm))
+        .unwrap_or_default();
 
     // Tree-shaking: compute transitive helper usage
     let need_mk_btn = body.contains("mkBtn(");
@@ -758,6 +766,11 @@ end
         } else {
             None
         };
+        let eff_helpers = if theme_palette_header.is_empty() {
+            helpers.clone()
+        } else {
+            format!("{}\n{}", theme_palette_header, helpers)
+        };
         return super::roblox_patch::build_roblox_component_patch_luau(
             spec,
             sheet_w,
@@ -767,7 +780,7 @@ end
             font_weight,
             &merged_assets,
             need_resolve_img,
-            &helpers,
+            &eff_helpers,
             &body,
             single_root_name.as_deref(),
             opts.initial_visible,
@@ -849,7 +862,7 @@ local StarterGui = game:GetService("StarterGui")
 local GUI_NAME = {gui_name}
 local PATCH_MODE = {patch_mode}
 local THEME_FONT = Font.new({font_url}, {font_weight})
-{mount_setup}
+{theme_palette_header}{mount_setup}
 
 local existing = MOUNT_PARENT:FindFirstChild(GUI_NAME)
 local gui: {gui_class}
@@ -902,6 +915,7 @@ end
         insert_svc = insert_svc_line,
         edit_waypoint_header = edit_waypoint_header,
         gui_class = gui_class,
+        theme_palette_header = theme_palette_header,
         mount_setup = mount_setup,
         helpers = helpers,
         gui_extra = if is_surface {

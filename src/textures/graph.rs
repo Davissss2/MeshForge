@@ -1065,6 +1065,7 @@ fn generate_graph_maps_inner(recipe: &TextureRecipe, geo: Option<&GeoMaskBuffers
     let normal = height_to_normal_multiscale(&height_map, size, size, bump_val, true);
 
     TextureMaps {
+        uid: super::next_texture_uid(),
         width: size as u32,
         height: size as u32,
         albedo,

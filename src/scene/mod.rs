@@ -1,3 +1,4 @@
+mod anim_audit;
 pub(crate) mod asset_lib;
 mod cmds_aaa_geo;
 mod cmds_ai;
@@ -1010,7 +1011,7 @@ impl SceneEngine {
             "bone_chain" => self.cmd_bone_chain(&tokens[1..]),
             "ref_rig" | "ref" => self.cmd_ref_rig(&tokens[1..]),
             "ref_tool" | "tool_ref" => self.cmd_ref_tool(&tokens[1..]),
-            "attach_rig" | "rig_preview" => self.cmd_attach_rig(&tokens[1..]),
+            "attach_rig" | "rig_preview" | "grip_attach" => self.cmd_attach_rig(&tokens[1..]),
             "bind" | "skin" => self.cmd_bind(&tokens[1..]),
             "attach" => self.cmd_attach(&tokens[1..]),
             "limb" | "bone_mesh" => self.cmd_limb(&tokens[1..]),

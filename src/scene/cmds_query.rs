@@ -775,6 +775,15 @@ impl SceneEngine {
             }
         }
 
+        // Validate all material tex= recipes explicitly (never allow silent fallback to unknown texture shaders)
+        for (mid, mat) in &dry.state.materials {
+            if let Some(ref rec) = mat.texture {
+                if let Err(e) = crate::textures::validate_texture_recipe(rec) {
+                    errors.push(format!("material '{}' invalid tex=: {}", mid, e));
+                }
+            }
+        }
+
         // Curve < 2 valid points -> explicit lint error!
         errors.extend(dry.audit_curve_objects());
 

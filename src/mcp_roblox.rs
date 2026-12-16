@@ -27,29 +27,70 @@ pub fn write_file_auto(path: &str, data: impl AsRef<[u8]>) -> std::io::Result<()
     fs::write(path, data)
 }
 
+fn arg_id_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(|v| {
+        v.as_str()
+            .map(|s| s.trim().to_string())
+            .or_else(|| v.as_u64().map(|n| n.to_string()))
+            .or_else(|| v.as_i64().filter(|&n| n > 0).map(|n| n.to_string()))
+    }).filter(|s| !s.is_empty())
+}
+
 pub fn load_cloud_cfg(args: &Value) -> Result<RobloxCloudConfig, String> {
     let api_key = args.get("api_key").and_then(|v| v.as_str());
-    let cid = args.get("creator_id").and_then(|v| v.as_str());
-    let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false);
+    let cid = arg_id_str(args, "creator_id");
+    let gid = arg_id_str(args, "group_id");
+    let uid = arg_id_str(args, "universe_id").or_else(|| arg_id_str(args, "experience_id"));
+    let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false) || gid.is_some();
     let env_path = args.get("env_path").and_then(|v| v.as_str());
-    RobloxCloudConfig::from_env_with_path(api_key, cid, is_grp, env_path)
+    RobloxCloudConfig::from_env_with_options(
+        api_key,
+        cid.as_deref(),
+        gid.as_deref(),
+        is_grp,
+        uid.as_deref(),
+        env_path,
+    )
 }
 
 fn scan_pose_bones(raw_json: &str) -> Vec<String> {
     let mut pose_bones = Vec::new();
+    let push_bone = |bname: &str, out: &mut Vec<String>| {
+        let norm_spacefree = crate::anim::normalize_pose_bone_alias(bname);
+        if norm_spacefree == "ref_tool" {
+            return;
+        }
+        let norm = crate::anim::normalize_r6_alias(norm_spacefree).to_string();
+        if !out.contains(&norm) {
+            out.push(norm);
+        }
+    };
     if let Ok(val) = serde_json::from_str::<Value>(raw_json) {
-        let arr = val.as_array().or_else(|| val.get("frames").and_then(|v| v.as_array()));
+        let arr = val
+            .as_array()
+            .or_else(|| val.get("frames").and_then(|v| v.as_array()))
+            .or_else(|| val.get("keyframes").and_then(|v| v.as_array()))
+            .or_else(|| val.get("keys").and_then(|v| v.as_array()));
         if let Some(frames) = arr {
             for fr in frames {
-                for key in ["bones", "poses", "pos"] {
+                for key in ["bones", "poses", "joints", "pose", "pos"] {
                     if let Some(obj) = fr.get(key).and_then(|v| v.as_object()) {
                         for bname in obj.keys() {
-                            let norm = crate::anim::normalize_r6_alias(bname).to_string();
-                            if !pose_bones.contains(&norm) {
-                                pose_bones.push(norm);
-                            }
+                            push_bone(bname, &mut pose_bones);
                         }
                     }
+                }
+            }
+        }
+        if pose_bones.is_empty() {
+            if let Some(jmap) = val
+                .get("joints")
+                .or_else(|| val.get("tracks"))
+                .or_else(|| val.get("bones"))
+                .and_then(|v| v.as_object())
+            {
+                for bname in jmap.keys() {
+                    push_bone(bname, &mut pose_bones);
                 }
             }
         }
@@ -58,18 +99,19 @@ fn scan_pose_bones(raw_json: &str) -> Vec<String> {
 }
 
 fn build_rig_for_bones(rig_id: &str, pose_bones: &[String], rig_type_hint: &str) -> (crate::rig::RigDef, &'static str) {
-    let looks_r15 = rig_type_hint == "r15" || pose_bones.iter().any(|b| {
+    let is_skinned = matches!(rig_type_hint, "skinned" | "custom");
+    let looks_r15 = !is_skinned && (rig_type_hint == "r15" || pose_bones.iter().any(|b| {
         matches!(
             b.as_str(),
             "UpperTorso" | "LowerTorso" | "RightUpperArm" | "LeftUpperArm" | "RightUpperLeg" | "LeftUpperLeg"
         )
-    });
-    let looks_r6 = rig_type_hint == "r6" || pose_bones.iter().any(|b| {
+    }));
+    let looks_r6 = !is_skinned && (rig_type_hint == "r6" || pose_bones.iter().any(|b| {
         matches!(
             b.as_str(),
-            "Torso" | "Right Arm" | "Left Arm" | "Right Leg" | "Left Leg" | "Head"
+            "Torso" | "Right Arm" | "Left Arm" | "Right Leg" | "Left Leg" | "RightArm" | "LeftArm" | "RightLeg" | "LeftLeg" | "Head"
         )
-    });
+    }));
     let (mut rig, kind) = if looks_r15 {
         (crate::rig::RigDef::r15(rig_id, 1.75, [0.0; 3]), "r15")
     } else if looks_r6 {
@@ -109,11 +151,19 @@ fn build_rig_for_bones(rig_id: &str, pose_bones: &[String], rig_type_hint: &str)
 pub fn import_poses_into_scene(
     engine: &mut SceneEngine,
     clip_name: &str,
-    raw_json: &str,
+    raw_or_path: &str,
     rig_type_hint: &str,
 ) -> Result<(String, String), String> {
-    let pose_bones = scan_pose_bones(raw_json);
-    let hint = rig_type_hint.to_lowercase();
+    let (raw_json, _) = crate::anim::resolve_poses_json_input(raw_or_path)?;
+    let pose_bones = scan_pose_bones(&raw_json);
+    let json_rig_hint = serde_json::from_str::<Value>(&raw_json)
+        .ok()
+        .and_then(|v| v.get("rig").or_else(|| v.get("rig_type")).and_then(|x| x.as_str()).map(|s| s.to_lowercase()));
+    let hint = if rig_type_hint.is_empty() || rig_type_hint.eq_ignore_ascii_case("auto") {
+        json_rig_hint.unwrap_or_else(|| "auto".to_string())
+    } else {
+        rig_type_hint.to_lowercase()
+    };
     let scene_rig_matches = engine.state.rigs.values().next().map(|r| {
         let hint_ok = match hint.as_str() {
             "r6" => r.bone_index("Torso").is_some() && r.bone_index("Right Arm").is_some(),
@@ -185,13 +235,23 @@ pub fn import_poses_into_scene(
         }
     };
 
-    let clip = crate::anim::import_poses_from_json(clip_name, &rig_name, raw_json)?;
+    let (clip, meta) = crate::anim::import_poses_from_json_ex(clip_name, &rig_name, &raw_json)?;
+    let final_clip_name = clip.name.clone();
     let dur = clip.duration;
-    engine.state.clips.insert(clip_name.to_string(), clip);
-    engine.state.timeline.active_clip = clip_name.to_string();
+    engine.state.clips.insert(final_clip_name.clone(), clip);
+    engine.state.timeline.active_clip = final_clip_name.clone();
     engine.state.timeline.duration = dur;
     engine.state.timeline.time = 0.0;
-    Ok((rig_name, clip_name.to_string()))
+    if let Some(lp) = meta.looping {
+        engine.state.timeline.looping = lp;
+    }
+    if (meta.has_ref_tool_track || !meta.props.is_empty())
+        && !engine.state.objects.iter().any(|o| o.id == "ref_tool" || o.id.starts_with("__ref_tool_"))
+    {
+        let prop_style = meta.props.first().map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "sword".into());
+        let _ = engine.exec(&format!("ref_tool {}", prop_style));
+    }
+    Ok((rig_name, final_clip_name))
 }
 
 /// Export N clips in 1 call into a single Roblox bundle installer script (`ReplicatedStorage.<dest_folder>` + optional `ServerStorage.Animations`).

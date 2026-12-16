@@ -447,6 +447,31 @@ pub(super) fn draw_freeform_layer(
                 draw_styled_text_px(canvas, layer.x + (layer.w - tw) / 2, y0_center_px(layer.y, layer.h, base_px, fstyle), &lbl, base_px, fstyle, fg, [8, 10, 14]);
             }
         }
+        "viewport" => {
+            draw_layer_shadow(canvas, layer, anim_t);
+            let mut st = base_rect(top, bot, false, true, layer.state == "active" || layer.state == "hover");
+            st.border = if !layer.border.is_empty() { border } else { accent };
+            st.stroke_px = stroke.max(2);
+            draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &st);
+            let pad = (layer.w.min(layer.h) / 18).clamp(4, 12);
+            let iw = (layer.w - pad * 2).max(8);
+            let ih = (layer.h - pad * 2).max(8);
+            canvas.fill_rect_alpha(layer.x + pad, layer.y + pad, iw, ih, [10, 16, 28], 0.82 * eff_opacity);
+            // Subtle 3D viewport floor horizon & corner framing ticks
+            let hy = layer.y + pad + (ih * 68 / 100);
+            canvas.fill_rect_alpha(layer.x + pad + 6, hy, (iw - 12).max(4), 1, accent, 0.35);
+            if let Some(icon) = icon_opt {
+                composite_icon_rect(canvas, layer.x + pad + 4, layer.y + pad + 4 + bob_y, (iw - 8).max(8), (ih - 8).max(8), icon, 0.96, 0.0, 0.0, 0.35, 0.04);
+            } else if !layer.icon.is_empty() {
+                let ir = (iw.min(ih) / 3).clamp(10, 44);
+                draw_vector_icon(canvas, &layer.icon, layer.x + layer.w / 2, layer.y + layer.h / 2 + bob_y, ir, fg, [10, 12, 18]);
+            }
+            if !layer.text.is_empty() {
+                let shown = truncate_ellipsis_px(&layer.text, base_px, fstyle, (iw - 12).max(16));
+                let tw = styled_text_width_px(&shown, base_px, fstyle);
+                draw_styled_text_px(canvas, layer.x + (layer.w - tw) / 2, layer.y + layer.h - pad - (base_px * 1.25).round() as i32, &shown, base_px, fstyle, fg, [8, 10, 14]);
+            }
+        }
         "viewport_card" => {
             draw_layer_shadow(canvas, layer, anim_t);
             let mut st = base_rect(top, bot, false, true, layer.state == "active" || layer.state == "hover");

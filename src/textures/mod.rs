@@ -18,11 +18,70 @@ pub use pixel_png::{crc32, encode_png};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::math::{clamp01, lerp_f32};
 use patterns::{default_pattern_palette, eval_layer_mask, eval_pattern, LayerMaskKind, TexPattern};
 use pixel_png::generate_pixel_art_maps;
+
+static NEXT_TEXTURE_UID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_texture_uid() -> u64 {
+    NEXT_TEXTURE_UID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Validate a parsed `TextureRecipe` against known procedural patterns, smart-layers, and special kinds.
+/// Never allows unknown `tex=` kinds to silently fall back to corrupt defaults.
+pub fn validate_texture_recipe(recipe: &TextureRecipe) -> Result<(), String> {
+    let k = recipe.kind.trim().to_ascii_lowercase();
+    if k.is_empty() {
+        return Err("empty texture kind".into());
+    }
+    if matches!(
+        k.as_str(),
+        "px" | "img"
+            | "anime_face"
+            | "graph"
+            | "leaf_card"
+            | "foliage_card"
+            | "blossom_cluster"
+            | "sakura_cluster_alpha"
+            | "pine_needles"
+            | "pine_needles_alpha"
+    ) {
+        return Ok(());
+    }
+    if k.contains('+') && k.contains('@') {
+        let Some((base_s, after_plus)) = k.split_once('+') else {
+            return Err(format!("invalid smart-layer texture '{}'", recipe.kind));
+        };
+        let Some((over_s, after_at)) = after_plus.split_once('@') else {
+            return Err(format!("invalid smart-layer texture '{}'", recipe.kind));
+        };
+        let mask_s = after_at.split(':').next().unwrap_or(after_at).trim();
+        if TexPattern::try_from_str(base_s.trim()).is_none() {
+            return Err(format!("unknown smart-layer base texture '{}' in '{}'", base_s.trim(), recipe.kind));
+        }
+        if TexPattern::try_from_str(over_s.trim()).is_none() {
+            return Err(format!("unknown smart-layer overlay texture '{}' in '{}'", over_s.trim(), recipe.kind));
+        }
+        if LayerMaskKind::try_from_str(mask_s).is_none() {
+            return Err(format!(
+                "unknown smart-layer mask '{}' in '{}' (valid masks: noise, top, cavity, curv, edge, grad)",
+                mask_s, recipe.kind
+            ));
+        }
+        return Ok(());
+    }
+    if TexPattern::try_from_str(&k).is_some() {
+        return Ok(());
+    }
+    Err(format!(
+        "unknown tex= kind '{}' (valid: noise, wood, bark, stone, rock, brick, marble, cobble, plaster, brushed, metal, forged_steel, rust, circuit, carbon, fabric, tiles, scales, fur, foliage, water, lava, ice, checker, grid, stripes, voronoi, hex_armor, voxcube, nebula, roof_tiles, lattice_screen, woven_mat, ashlar_stone, bark_striated, diamond_wrap, window, corrugated, gradient, solid, leaf_card, graph:<...>, img:<path>, px:<...>, anime_face:<...>)",
+        recipe.kind
+    ))
+}
 
 #[derive(Clone, Copy)]
 struct SmartLayerSpec {
@@ -257,6 +316,51 @@ impl TextureRecipe {
         r
     }
 
+    /// Parse `tex=...` and, when the caller omitted explicit `c1`/`c2` colors on a procedural pattern,
+    /// derive a harmonious palette from the material's `#hex` base color instead of overwriting it with `#cccccc/#444444`.
+    pub fn parse_with_base_color(input: &str, base_hex: &str) -> Self {
+        let mut r = Self::parse(input);
+        let trimmed = input.trim();
+        let is_special = matches!(
+            r.kind.as_str(),
+            "px" | "img"
+                | "anime_face"
+                | "graph"
+                | "leaf_card"
+                | "foliage_card"
+                | "blossom_cluster"
+                | "sakura_cluster_alpha"
+                | "pine_needles"
+                | "pine_needles_alpha"
+        ) || (r.kind.contains('+') && r.kind.contains('@'));
+        if !is_special && base_hex.trim().starts_with('#') {
+            let has_explicit_color = trimmed
+                .split_once(':')
+                .map(|(_, rest)| {
+                    rest.split(',').any(|part| {
+                        let p = part.trim();
+                        if let Some((k, _)) = p.split_once('=') {
+                            matches!(k.trim().to_ascii_lowercase().as_str(), "c1" | "c2")
+                        } else {
+                            p.starts_with('#')
+                        }
+                    })
+                })
+                .unwrap_or(false);
+            if !has_explicit_color {
+                let rgb = hex_to_rgb(base_hex);
+                let dark = [
+                    (rgb[0] as f32 * 0.76).round().clamp(0.0, 255.0) as u8,
+                    (rgb[1] as f32 * 0.76).round().clamp(0.0, 255.0) as u8,
+                    (rgb[2] as f32 * 0.76).round().clamp(0.0, 255.0) as u8,
+                ];
+                r.c1 = rgb_to_hex_str(rgb);
+                r.c2 = rgb_to_hex_str(dark);
+            }
+        }
+        r
+    }
+
     pub fn with_min_res(&self, min_res: u32) -> Self {
         if self.kind == "px" || self.kind == "img" || self.kind == "anime_face" {
             return self.clone();
@@ -319,6 +423,7 @@ fn fmt_num(v: f32) -> String {
 }
 
 pub struct TextureMaps {
+    pub uid: u64,
     pub width: u32,
     pub height: u32,
     pub albedo: Vec<u8>,
@@ -447,8 +552,8 @@ fn cache_budget_mb(env_key: &str, default_mb: usize) -> usize {
 pub fn get_cached_texture_maps(recipe: &TextureRecipe) -> Arc<TextureMaps> {
     let key = recipe.cache_key();
     let cache = TEX_CACHE.get_or_init(|| {
-        let mb = cache_budget_mb("MESHFORGE_TEX_CACHE_MB", 16);
-        Mutex::new(ByteLruCache::new(16, mb * 1024 * 1024))
+        let mb = cache_budget_mb("MESHFORGE_TEX_CACHE_MB", 64);
+        Mutex::new(ByteLruCache::new(64, mb * 1024 * 1024))
     });
     if let Ok(mut guard) = cache.lock() {
         if let Some(hit) = guard.get(&key) {
@@ -795,6 +900,7 @@ fn generate_texture_maps_uncached(recipe: &TextureRecipe) -> TextureMaps {
     };
 
     TextureMaps {
+        uid: next_texture_uid(),
         width: size as u32,
         height: size as u32,
         albedo,

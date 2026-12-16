@@ -19,9 +19,11 @@ pub use env::build_light_rig_preset;
 #[allow(unused_imports)]
 pub use gif::{encode_animated_gif, render_anim_gif, render_anim_gif_ex, render_anim_gif_opts, GifOptions};
 pub use qa_diff::compute_render_qa_json;
+#[allow(unused_imports)]
 pub use sheets::{
     render_anim_spritesheet_png, render_filmstrip_png, render_filmstrip_png_ex, render_named_shots_rgba,
-    render_sheet_png, render_shots_contact_png, render_vfx_time_sheet_png, FilmstripOptions,
+    render_sheet_png, render_sheet_png_ex, render_shots_contact_png, render_vfx_time_sheet_png,
+    FilmstripOptions,
 };
 #[cfg(test)]
 pub use sheets::{build_filmstrip_timestamps, build_filmstrip_timestamps_ex};

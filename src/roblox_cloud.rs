@@ -24,6 +24,7 @@ pub struct RobloxCloudConfig {
     pub api_key: String,
     pub creator_id: String,
     pub is_group: bool,
+    pub universe_id: Option<String>,
 }
 
 fn parse_dotenv_file(path: &Path, out: &mut HashMap<String, String>) {
@@ -105,13 +106,25 @@ fn env_or_dotenv(names: &[&str], dotenv: &HashMap<String, String>) -> Option<(St
 
 impl RobloxCloudConfig {
     pub fn from_env_or(api_key: Option<&str>, creator_id: Option<&str>, is_group: bool) -> Result<Self, String> {
-        Self::from_env_with_path(api_key, creator_id, is_group, None)
+        Self::from_env_with_options(api_key, creator_id, None, is_group, None, None)
     }
 
+    #[allow(dead_code)]
     pub fn from_env_with_path(
         api_key: Option<&str>,
         creator_id: Option<&str>,
         is_group: bool,
+        env_path: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::from_env_with_options(api_key, creator_id, None, is_group, None, env_path)
+    }
+
+    pub fn from_env_with_options(
+        api_key: Option<&str>,
+        creator_id: Option<&str>,
+        group_id: Option<&str>,
+        is_group: bool,
+        universe_id: Option<&str>,
         env_path: Option<&str>,
     ) -> Result<Self, String> {
         let dotenv = load_dotenv_candidates(env_path);
@@ -121,27 +134,49 @@ impl RobloxCloudConfig {
             .or_else(|| env_or_dotenv(&["ROBLOX_API_KEY", "ROBLOX_OPEN_CLOUD_API_KEY", "OPEN_CLOUD_API_KEY"], &dotenv).map(|(_, v)| v))
             .ok_or_else(|| "Missing Roblox Open Cloud API key (set ROBLOX_API_KEY in env or .env, or pass api_key / env_path)".to_string())?;
         let mut eff_group = is_group;
-        let cid = if let Some(c) = creator_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        let cid = if let Some(g) = group_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            eff_group = true;
+            g
+        } else if let Some(c) = creator_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
             c
-        } else if let Some((matched_key, val)) = env_or_dotenv(&["ROBLOX_CREATOR_ID", "ROBLOX_USER_ID", "ROBLOX_GROUP_ID"], &dotenv) {
+        } else if eff_group {
+            if let Some((_, val)) = env_or_dotenv(&["ROBLOX_GROUP_ID", "ROBLOX_CREATOR_ID"], &dotenv) {
+                val
+            } else {
+                return Err("Missing Roblox Group ID (set ROBLOX_GROUP_ID in env or .env, or pass group_id)".to_string());
+            }
+        } else if let Some((matched_key, val)) = env_or_dotenv(&["ROBLOX_GROUP_ID", "ROBLOX_CREATOR_ID", "ROBLOX_USER_ID"], &dotenv) {
             if matched_key == "ROBLOX_GROUP_ID" { eff_group = true; }
             val
         } else {
-            return Err("Missing Roblox Creator User/Group ID (set ROBLOX_CREATOR_ID or ROBLOX_USER_ID in env or .env, or pass creator_id)".to_string());
+            return Err("Missing Roblox Creator User/Group ID (set ROBLOX_GROUP_ID, ROBLOX_CREATOR_ID or ROBLOX_USER_ID in env or .env, or pass creator_id / group_id)".to_string());
         };
-        Ok(Self { api_key: key, creator_id: cid, is_group: eff_group })
+        let eff_universe = universe_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| env_or_dotenv(&["ROBLOX_UNIVERSE_ID", "ROBLOX_EXPERIENCE_ID"], &dotenv).map(|(_, v)| v));
+        Ok(Self { api_key: key, creator_id: cid, is_group: eff_group, universe_id: eff_universe })
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct RobloxUploadResult {
+    pub asset_type: String,
     pub asset_id: String,
     pub rbx_url: String,
+    pub model_id: Option<String>,
+    pub mesh_id: Option<String>,
+    pub audio_id: Option<String>,
     pub decal_id: Option<String>,
     pub image_id: Option<String>,
     pub image_id_resolved: bool,
     pub sha256: String,
     pub cached: bool,
+    pub creator_type: String,
+    pub universe_id: Option<String>,
+    pub universe_permission_status: Option<String>,
+    pub dashboard_url: String,
     pub moderation_state: Option<String>,
     pub warning: Option<String>,
 }
@@ -501,6 +536,115 @@ fn try_resolve_decal_image_id(api_key: &str, decal_id: &str) -> Option<String> {
     try_resolve_decal_image_id_ex(api_key, decal_id).0
 }
 
+/// Extract underlying MeshId from a Roblox Model payload (XML/gzipped XML/binary RBXM) when MeshPart wraps a mesh asset.
+pub fn extract_mesh_id_from_model_payload(payload: &[u8], model_id: &str) -> Option<String> {
+    if payload.is_empty() {
+        return None;
+    }
+    let decoded: Vec<u8> = if payload.len() >= 2 && payload[0] == 0x1f && payload[1] == 0x8b {
+        use std::io::Read;
+        let mut gz = flate2::read::GzDecoder::new(payload);
+        let mut out = Vec::new();
+        if gz.read_to_end(&mut out).is_ok() && !out.is_empty() { out } else { payload.to_vec() }
+    } else {
+        payload.to_vec()
+    };
+    let text = String::from_utf8_lossy(&decoded);
+    // Prioritize explicit MeshId XML/RBXM tag region if present
+    if let Some(mpos) = text.find("MeshId").or_else(|| text.find("MeshContent")) {
+        let slice = &text[mpos..(mpos + 512).min(text.len())];
+        if let Some(id) = extract_image_id_from_decal_payload(slice.as_bytes(), model_id) {
+            return Some(id);
+        }
+    }
+    extract_image_id_from_decal_payload(&decoded, model_id)
+}
+
+fn try_resolve_model_mesh_id(api_key: &str, model_id: &str) -> Option<String> {
+    let oc_delivery = format!("https://apis.roblox.com/asset-delivery-api/v1/assetId/{}", model_id);
+    if let Ok((status, body, _)) = run_curl_with_key(api_key, &[&oc_delivery]) {
+        if (200..300).contains(&status) {
+            if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                if let Some(loc) = v.get("location").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+                    if let Ok((st2, bytes)) = run_curl_bytes(None, &["-L", loc]) {
+                        if (200..300).contains(&st2) {
+                            if let Some(mid) = extract_mesh_id_from_model_payload(&bytes, model_id) {
+                                return Some(mid);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Grant a Roblox Universe (`experience`) `Use` permission on an uploaded Audio/Model asset via Open Cloud Asset Permissions API.
+pub fn grant_universe_use_permission(api_key: &str, asset_id: &str, universe_id: &str) -> Result<(), String> {
+    let uid = universe_id.trim();
+    if uid.is_empty() {
+        return Err("universe_id is empty".into());
+    }
+    let url = format!("https://apis.roblox.com/asset-permissions-api/v1/assets/{}/permissions", asset_id.trim());
+    let payload = json!({
+        "requests": [{
+            "subjectType": "Universe",
+            "subjectId": uid,
+            "action": "Use"
+        }]
+    })
+    .to_string();
+    match run_curl_with_key(
+        api_key,
+        &["-X", "PATCH", &url, "-H", "Content-Type: application/json", "-d", &payload],
+    ) {
+        Ok((status, _, _)) if (200..300).contains(&status) => Ok(()),
+        Ok((status, body, _)) => Err(format!("HTTP {}: {}", status, body.chars().take(180).collect::<String>())),
+        Err(e) => Err(e),
+    }
+}
+
+fn evaluate_audio_permissions(
+    cfg: &RobloxCloudConfig,
+    display_name: &str,
+    aid: &str,
+    mod_state: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let dash = format!("https://create.roblox.com/dashboard/creations/store/{}/configure", aid);
+    let mut warnings: Vec<String> = Vec::new();
+    let perm_status = if let Some(ref uid) = cfg.universe_id {
+        match grant_universe_use_permission(&cfg.api_key, aid, uid) {
+            Ok(()) => Some(format!("granted:universe:{}", uid)),
+            Err(e) => {
+                warnings.push(format!(
+                    "Audio '{}' (rbxassetid://{}) could not auto-grant universe {} permission ({}) — verify Open Cloud API key has asset-permissions scope or approve manually at {}",
+                    display_name, aid, uid, e, dash
+                ));
+                Some(format!("grant_failed:universe:{}", uid))
+            }
+        }
+    } else if cfg.is_group {
+        Some(format!("group_owned:{}", cfg.creator_id))
+    } else {
+        warnings.push(format!(
+            "Audio '{}' (rbxassetid://{}) uploaded to personal userId {} without group_id or universe_id — players outside Studio will NOT hear it until you grant experience permission at {} or re-upload with group_id / universe_id",
+            display_name, aid, cfg.creator_id, dash
+        ));
+        Some("personal_user_restricted".into())
+    };
+    if let Some(ms) = mod_state {
+        if !ms.eq_ignore_ascii_case("Approved") {
+            warnings.push(format!(
+                "Audio '{}' (rbxassetid://{}) moderationState='{}' — may remain silent in live servers until moderation approves",
+                display_name, aid, ms
+            ));
+        }
+    }
+    let warn_opt = if warnings.is_empty() { None } else { Some(warnings.join(" | ")) };
+    (perm_status, warn_opt)
+}
+
 fn curl_bin() -> &'static str {
     if cfg!(windows) { "curl.exe" } else { "curl" }
 }
@@ -538,15 +682,28 @@ pub fn upload_asset_bytes(
     bytes: &[u8],
 ) -> Result<RobloxUploadResult, String> {
     let digest = sha256_hex(bytes);
-    let key_hash = format!("sha256:{}:{}:{}", cfg.creator_id, asset_type, digest);
+    let creator_kind = if cfg.is_group { "group" } else { "user" };
+    let key_hash = format!("sha256:{}:{}:{}:{}", creator_kind, cfg.creator_id, asset_type, digest);
+    let legacy_key_hash = format!("sha256:{}:{}:{}", cfg.creator_id, asset_type, digest);
     {
         let _g = cache_lock().lock().ok();
         let cache = load_cache();
-        if let Some(aid_cached) = cache.get(&key_hash).cloned() {
+        let hit_key = if cache.contains_key(&key_hash) {
+            Some(key_hash.clone())
+        } else if !cfg.is_group && cache.contains_key(&legacy_key_hash) {
+            Some(legacy_key_hash.clone())
+        } else {
+            None
+        };
+        if let Some(hk) = hit_key {
+            let aid_cached = cache.get(&hk).cloned().unwrap_or_default();
             let is_img = asset_type.eq_ignore_ascii_case("Image") || asset_type.eq_ignore_ascii_case("Decal");
+            let is_model = asset_type.eq_ignore_ascii_case("Model");
+            let is_audio = asset_type.eq_ignore_ascii_case("Audio");
             let mut aid = aid_cached;
-            let mut decal_id = cache.get(&format!("decal:{}", key_hash)).cloned();
-            let mut resolved_flag = cache.get(&format!("img_resolved:{}", key_hash)).map(|v| v == "1").unwrap_or(false);
+            let mut decal_id = cache.get(&format!("decal:{}", hk)).cloned();
+            let mesh_id = cache.get(&format!("mesh:{}", hk)).cloned();
+            let mut resolved_flag = cache.get(&format!("img_resolved:{}", hk)).map(|v| v == "1").unwrap_or(false);
             // Upgrade stale cache hits that may have stored an unresolved DecalId from older runs
             if is_img && !resolved_flag {
                 drop(cache);
@@ -558,26 +715,40 @@ pub fn upload_asset_bytes(
                     aid = real_img;
                     resolved_flag = confirmed;
                     let mut cache2 = load_cache();
-                    cache2.insert(key_hash.clone(), aid.clone());
+                    cache2.insert(hk.clone(), aid.clone());
                     if let Some(ref did) = decal_id {
-                        cache2.insert(format!("decal:{}", key_hash), did.clone());
+                        cache2.insert(format!("decal:{}", hk), did.clone());
                     }
                     if resolved_flag {
-                        cache2.insert(format!("img_resolved:{}", key_hash), "1".into());
+                        cache2.insert(format!("img_resolved:{}", hk), "1".into());
                     }
                     save_cache(&cache2);
                 }
             }
+            let (perm_status, warn) = if is_audio {
+                evaluate_audio_permissions(cfg, display_name, &aid, Some("Approved"))
+            } else {
+                (None, None)
+            };
+            let dash = format!("https://create.roblox.com/dashboard/creations/store/{}/configure", aid);
             return Ok(RobloxUploadResult {
+                asset_type: asset_type.to_string(),
                 asset_id: aid.clone(),
                 rbx_url: format!("rbxassetid://{}", aid),
+                model_id: if is_model { Some(aid.clone()) } else { None },
+                mesh_id: if is_model { mesh_id.or_else(|| Some(aid.clone())) } else { None },
+                audio_id: if is_audio { Some(aid.clone()) } else { None },
                 decal_id,
                 image_id: if is_img { Some(aid.clone()) } else { None },
                 image_id_resolved: !is_img || resolved_flag,
                 sha256: digest,
                 cached: true,
+                creator_type: creator_kind.to_string(),
+                universe_id: cfg.universe_id.clone(),
+                universe_permission_status: perm_status,
+                dashboard_url: dash,
                 moderation_state: Some("Approved".into()),
-                warning: None,
+                warning: warn,
             });
         }
     }
@@ -696,6 +867,12 @@ pub fn upload_asset_bytes(
     let mut image_id_resolved = true;
     let mut warning: Option<String> = None;
     let is_tex = asset_type.eq_ignore_ascii_case("Decal") || asset_type.eq_ignore_ascii_case("Image");
+    let is_model = asset_type.eq_ignore_ascii_case("Model");
+    let is_audio = asset_type.eq_ignore_ascii_case("Audio");
+    let mut model_id: Option<String> = None;
+    let mut mesh_id: Option<String> = None;
+    let mut audio_id: Option<String> = None;
+    let mut universe_permission_status: Option<String> = None;
     if is_tex {
         if asset_type.eq_ignore_ascii_case("Decal") {
             decal_id = Some(raw_aid.clone());
@@ -751,6 +928,17 @@ pub fn upload_asset_bytes(
                 ));
             }
         }
+    } else if is_model {
+        model_id = Some(raw_aid.clone());
+        mesh_id = try_resolve_model_mesh_id(&cfg.api_key, &raw_aid).or_else(|| Some(raw_aid.clone()));
+    } else if is_audio {
+        audio_id = Some(raw_aid.clone());
+        mod_state = poll_moderation_state(&cfg.api_key, &raw_aid, mod_state);
+        let (pstat, pwarn) = evaluate_audio_permissions(cfg, display_name, &raw_aid, mod_state.as_deref());
+        universe_permission_status = pstat;
+        if let Some(w) = pwarn {
+            warning = Some(w);
+        }
     }
     let cache_allowed = !mod_state
         .as_deref()
@@ -766,19 +954,31 @@ pub fn upload_asset_bytes(
         if let Some(ref did) = decal_id {
             cache.insert(format!("decal:{}", key_hash), did.clone());
         }
+        if let Some(ref mid) = mesh_id {
+            cache.insert(format!("mesh:{}", key_hash), mid.clone());
+        }
         if is_tex && image_id_resolved {
             cache.insert(format!("img_resolved:{}", key_hash), "1".into());
         }
         save_cache(&cache);
     }
+    let dash = format!("https://create.roblox.com/dashboard/creations/store/{}/configure", aid);
     Ok(RobloxUploadResult {
+        asset_type: asset_type.to_string(),
         rbx_url: format!("rbxassetid://{}", aid),
         asset_id: aid,
+        model_id,
+        mesh_id,
+        audio_id,
         decal_id,
         image_id,
         image_id_resolved,
         sha256: digest,
         cached: false,
+        creator_type: creator_kind.to_string(),
+        universe_id: cfg.universe_id.clone(),
+        universe_permission_status,
+        dashboard_url: dash,
         moderation_state: mod_state,
         warning,
     })

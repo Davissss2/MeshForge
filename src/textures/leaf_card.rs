@@ -454,6 +454,7 @@ pub(super) fn generate_leaf_card_maps(recipe: &TextureRecipe) -> TextureMaps {
     }
 
     TextureMaps {
+        uid: super::next_texture_uid(),
         width: sz as u32,
         height: sz as u32,
         albedo,

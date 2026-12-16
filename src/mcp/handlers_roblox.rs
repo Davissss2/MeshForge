@@ -59,19 +59,77 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let (patch_bool, patch_kind) = match args.get("patch_mode") {
                 Some(Value::Bool(b)) => (*b, if *b { Some("restyle".to_string()) } else { None }),
                 Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
-                    "component" | "panel" | "module" => (true, Some("component".to_string())),
+                    "component" | "panel" | "module" | "partial" | "patch" => (true, Some("component".to_string())),
                     "merge" | "upsert" => (true, Some("merge".to_string())),
                     "restyle" | "true" | "1" => (true, Some("restyle".to_string())),
                     _ => (false, None),
                 },
                 _ => {
-                    if component_arg.is_some() {
+                    if component_arg.is_some() || args.get("components").and_then(|v| v.as_array()).is_some() {
                         (true, Some("component".to_string()))
                     } else {
                         (false, None)
                     }
                 }
             };
+            // Multi-panel partial patch export (`components: ["FightPanel", "BiteBanner", "InspectorPanel3D"]`) without overwriting HUDController
+            if let Some(comps_arr) = args.get("components").and_then(|v| v.as_array()) {
+                let comp_names: Vec<String> = comps_arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+                    .collect();
+                if !comp_names.is_empty() {
+                    let out_dir_p = args
+                        .get("out_dir")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(std::path::PathBuf::from)
+                        .or_else(|| polaris_root.map(|pr| std::path::Path::new(pr).join("src/Client/UI")))
+                        .or_else(|| args.get("out_luau").and_then(|v| v.as_str()).and_then(|p| std::path::Path::new(p).parent()).filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf()))
+                        .unwrap_or_else(|| std::path::PathBuf::from("."));
+                    let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+                    if let Some(obj) = args.get("assets").and_then(|v| v.as_object()) {
+                        for (k, v) in obj {
+                            if let Some(s) = v.as_str() {
+                                let norm = if s.chars().all(|c| c.is_ascii_digit()) && !s.is_empty() { format!("rbxassetid://{}", s) } else { s.to_string() };
+                                manual_assets.insert(k.clone(), norm);
+                            }
+                        }
+                    }
+                    let mut exported = Vec::new();
+                    for cname in &comp_names {
+                        if let Err(e) = crate::ui_maker::extract_component_spec(&spec, cname) {
+                            return tool_err(e);
+                        }
+                        let c_opts = RobloxUiExportOptions {
+                            layout_mode: raw_mode_opt.clone(),
+                            patch_mode: true,
+                            patch_kind: Some("component".into()),
+                            component: Some(cname.clone()),
+                            patch_target: args.get("target_gui").or_else(|| args.get("patch_target")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+                            polaris_module: false,
+                            view_module: false,
+                            surface_face: args.get("face").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                            compact: args.get("compact").and_then(|v| v.as_bool()).unwrap_or(false),
+                            embed_animator: false,
+                            initial_visible: args.get("visible").and_then(|v| v.as_bool()),
+                            theme_module: args.get("theme_module").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                        };
+                        let code = export_roblox_luau_with_options(&spec, &manual_assets, &c_opts);
+                        let safe_c: String = cname.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+                        let out_p = out_dir_p.join(format!("{}.luau", safe_c));
+                        let out_s = out_p.to_string_lossy().to_string();
+                        if let Err(e) = write_file_auto(&out_s, &code) {
+                            return tool_err(format!("Write error {}: {}", out_s, e));
+                        }
+                        exported.push(json!({ "component": cname, "file": out_s, "bytes": code.len() }));
+                    }
+                    return tool_ok(serde_json::to_string_pretty(&json!({
+                        "patch_mode": "component",
+                        "exported_components": exported
+                    })).unwrap_or_default());
+                }
+            }
             let is_comp_patch = patch_kind.as_deref() == Some("component");
             if is_comp_patch {
                 if let Some(ref cname) = component_arg {
@@ -118,6 +176,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 compact: args.get("compact").and_then(|v| v.as_bool()).unwrap_or(false),
                 embed_animator: if view_module || is_comp_patch { false } else { args.get("embed_animator").and_then(|v| v.as_bool()).unwrap_or(true) },
                 initial_visible: args.get("visible").and_then(|v| v.as_bool()),
+                theme_module: args.get("theme_module").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             };
             let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
             if let Some(obj) = args.get("assets").and_then(|v| v.as_object()) {
@@ -182,6 +241,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         compact: export_opts.compact,
                         embed_animator: item.get("embed_animator").and_then(|v| v.as_bool()).unwrap_or(false),
                         initial_visible: Some(m_vis),
+                        theme_module: item.get("theme_module").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).or_else(|| export_opts.theme_module.clone()),
                     };
                     let m_code = export_roblox_luau_with_options(&m_spec, &uploaded_map, &m_opts);
                     for (k, v) in crate::ui_maker::collect_spec_asset_map(&m_spec, &uploaded_map) {
@@ -256,13 +316,19 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     "asset_ids_file": out_assets
                 })).unwrap_or_default());
             }
-            // Atomic multi-file batch upload (`files: [{ path, key?, display_name? }, ...]`) + guaranteed ImageId + atomic AssetIds.luau
-            if let Some(files_arr) = args.get("files").or_else(|| args.get("batch")).and_then(|v| v.as_array()) {
+            // Atomic multi-file batch upload (`assets` | `files` | `batch`: [{ path, key?, display_name? }, ...])
+            // Returns a unified manifest with resolved ModelId, MeshId, ImageId, AudioId + atomic AssetIds.luau!
+            if let Some(files_arr) = args
+                .get("assets")
+                .or_else(|| args.get("files"))
+                .or_else(|| args.get("batch"))
+                .and_then(|v| v.as_array())
+            {
                 let mut batch_items: Vec<crate::roblox_cloud::BatchUploadItem> = Vec::with_capacity(files_arr.len());
                 for (idx, item) in files_arr.iter().enumerate() {
                     let fpath = match item.get("path").and_then(|v| v.as_str()).or_else(|| item.as_str()) {
                         Some(p) => p,
-                        None => return tool_err(format!("files[{}] missing 'path'", idx)),
+                        None => return tool_err(format!("assets[{}] missing 'path'", idx)),
                     };
                     let bytes = match std::fs::read(fpath) {
                         Ok(b) => b,
@@ -297,22 +363,57 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 let conc = args.get("concurrency").and_then(|v| v.as_u64()).unwrap_or(4).clamp(1, 6) as usize;
                 return match crate::roblox_cloud::upload_assets_atomic_ex(&cfg, batch_items, apath_ref, conc) {
                     Ok(done) => {
-                        let entries: Vec<Value> = done.iter().map(|(k, r)| json!({
-                            "key": k,
-                            "rbx_url": r.rbx_url,
-                            "image_url": r.image_id.as_ref().map(|id| format!("rbxassetid://{}", id)),
-                            "asset_id": r.asset_id,
-                            "image_id": r.image_id,
-                            "image_id_resolved": r.image_id_resolved,
-                            "decal_id": r.decal_id,
-                            "cached": r.cached,
-                            "moderation": r.moderation_state,
-                            "warning": r.warning
-                        })).collect();
+                        let mut manifest_map = serde_json::Map::new();
+                        let entries: Vec<Value> = done.iter().map(|(k, r)| {
+                            let model_url = r.model_id.as_ref().map(|id| format!("rbxassetid://{}", id));
+                            let mesh_url = r.mesh_id.as_ref().map(|id| format!("rbxassetid://{}", id));
+                            let image_url = r.image_id.as_ref().map(|id| format!("rbxassetid://{}", id));
+                            let audio_url = r.audio_id.as_ref().map(|id| format!("rbxassetid://{}", id));
+                            manifest_map.insert(k.clone(), json!({
+                                "AssetType": r.asset_type,
+                                "AssetId": r.asset_id,
+                                "RbxUrl": r.rbx_url,
+                                "ModelId": model_url,
+                                "MeshId": mesh_url,
+                                "ImageId": image_url,
+                                "AudioId": audio_url,
+                                "DecalId": r.decal_id.as_ref().map(|id| format!("rbxassetid://{}", id)),
+                                "ModerationState": r.moderation_state,
+                                "UniversePermission": r.universe_permission_status,
+                                "DashboardUrl": r.dashboard_url
+                            }));
+                            json!({
+                                "key": k,
+                                "asset_type": r.asset_type,
+                                "rbx_url": r.rbx_url,
+                                "model_id": r.model_id,
+                                "model_url": model_url,
+                                "mesh_id": r.mesh_id,
+                                "mesh_url": mesh_url,
+                                "image_id": r.image_id,
+                                "image_url": image_url,
+                                "audio_id": r.audio_id,
+                                "audio_url": audio_url,
+                                "image_id_resolved": r.image_id_resolved,
+                                "asset_id": r.asset_id,
+                                "decal_id": r.decal_id,
+                                "creator_type": r.creator_type,
+                                "universe_id": r.universe_id,
+                                "universe_permission_status": r.universe_permission_status,
+                                "dashboard_url": r.dashboard_url,
+                                "cached": r.cached,
+                                "moderation": r.moderation_state,
+                                "warning": r.warning
+                            })
+                        }).collect();
                         tool_ok(serde_json::to_string_pretty(&json!({
                             "atomic": true,
                             "uploaded": entries.len(),
+                            "creator_type": if cfg.is_group { "group" } else { "user" },
+                            "creator_id": cfg.creator_id,
+                            "universe_id": cfg.universe_id,
                             "asset_ids_file": out_assets,
+                            "manifest": Value::Object(manifest_map),
                             "assets": entries
                         })).unwrap_or_default())
                     }
@@ -321,7 +422,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             }
             let path = match args.get("path").and_then(|v| v.as_str()) {
                 Some(p) => p,
-                None => return tool_err("Missing required 'path' (or 'files' array for atomic batch, or 'resolve_decal_id')".into()),
+                None => return tool_err("Missing required 'path' (or 'assets'/'files'/'batch' array for atomic batch, or 'resolve_decal_id')".into()),
             };
             let display_name = args.get("display_name").and_then(|v| v.as_str());
             let asset_key = args.get("asset_key").and_then(|v| v.as_str());
@@ -354,12 +455,20 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     tool_ok(serde_json::to_string_pretty(&json!({
                         "path": path,
                         "key": key_used,
+                        "asset_type": res.asset_type,
                         "rbx_url": res.rbx_url,
+                        "model_id": res.model_id,
+                        "mesh_id": res.mesh_id,
+                        "audio_id": res.audio_id,
                         "image_url": res.image_id.as_ref().map(|id| format!("rbxassetid://{}", id)),
                         "asset_id": res.asset_id,
                         "image_id": res.image_id,
                         "image_id_resolved": res.image_id_resolved,
                         "decal_id": res.decal_id,
+                        "creator_type": res.creator_type,
+                        "universe_id": res.universe_id,
+                        "universe_permission_status": res.universe_permission_status,
+                        "dashboard_url": res.dashboard_url,
                         "sha256": &res.sha256[..12],
                         "cached": res.cached,
                         "moderation": res.moderation_state,
@@ -389,6 +498,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let polaris = args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some());
             let default_ease = args.get("ease").and_then(|v| v.as_str()).map(|s| s.to_string());
             let rig_type_hint = args.get("rig_type").and_then(|v| v.as_str()).unwrap_or("auto").to_lowercase();
+            let bone_transform_luau = args.get("bone_transform_luau").and_then(|v| v.as_bool()).unwrap_or(false);
+            let out_bone_luau = args.get("out_bone_luau").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             let default_anim_path = if let Some(pr) = polaris_root {
                 let cn = clip.filter(|s| !s.is_empty()).unwrap_or("ActiveClip");
                 std::path::Path::new(pr).join("src/Shared/Animations").join(format!("{}.luau", cn)).to_string_lossy().to_string()
@@ -417,10 +528,11 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 default_ease,
                 rig_type: if rig_type_hint == "auto" { None } else { Some(rig_type_hint.clone()) },
                 studs_scale: None,
+                bone_transform_luau: bone_transform_luau && out_bone_luau.is_none(),
             };
 
             let mut imported_clip_name: Option<String> = None;
-            if let Some(pv) = args.get("poses_json") {
+            if let Some(pv) = args.get("poses_json").or_else(|| args.get("poses_path")).or_else(|| args.get("poses_file")) {
                 let pjson = if let Some(s) = pv.as_str() { s.to_string() } else { pv.to_string() };
                 let cname = clip.unwrap_or("ref_imported");
                 match import_poses_into_scene(engine, cname, &pjson, &rig_type_hint) {
@@ -430,7 +542,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             }
             let eff_clip = imported_clip_name.as_deref().or(clip);
             let luau_res = match live_addr {
-                Some(addr) if !dest_rep && !polaris && imported_clip_name.is_none() => {
+                Some(addr) if !dest_rep && !polaris && !bone_transform_luau && imported_clip_name.is_none() => {
                     let q = format!(
                         "/api/anim/roblox.luau?target={}&fps={}&loop={}&play={}{}",
                         target, fps, if looping { 1 } else { 0 }, if auto_play { 1 } else { 0 },
@@ -447,10 +559,24 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         return tool_err(format!("Write error {}: {}", out_luau, e));
                     }
                     let mut extra = String::new();
+                    if let Some(bp) = out_bone_luau.filter(|_| bone_transform_luau || args.get("out_bone_luau").is_some()) {
+                        let mut bopts = anim_opts.clone();
+                        bopts.bone_transform_luau = true;
+                        if let Ok((_, bluau)) = crate::game_export::export_scene_roblox_anim_luau_ex(engine, eff_clip, fps, looping, target, auto_play, &bopts) {
+                            let _ = write_file_auto(bp, &bluau);
+                            extra.push_str(&format!(" + {}", bp));
+                        }
+                    }
                     if let Some(rxp) = out_rbxmx {
-                        if let Ok((_, xml)) = crate::game_export::export_scene_roblox_anim_rbxmx(engine, eff_clip, fps) {
+                        if let Ok((_, xml)) = crate::game_export::export_scene_roblox_anim_rbxmx_ex(
+                            engine,
+                            eff_clip,
+                            fps,
+                            anim_opts.rig_type.as_deref(),
+                            looping,
+                        ) {
                             let _ = write_file_auto(rxp, &xml);
-                            extra = format!(" + {}", rxp);
+                            extra.push_str(&format!(" + {}", rxp));
                         }
                     }
                     let dest_lbl = if dest_rep {
@@ -459,8 +585,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         "AnimSaves".to_string()
                     };
                     tool_ok(format!(
-                        "Exported Roblox anim '{}' -> {}{} ({} bytes, dest={}, polaris={})",
-                        cname, out_luau, extra, luau.len(), dest_lbl, polaris
+                        "Exported Roblox anim '{}' -> {}{} ({} bytes, rig_type={}, dest={}, polaris={}, bone_transform={})",
+                        cname, out_luau, extra, luau.len(), rig_type_hint, dest_lbl, polaris, bone_transform_luau
                     ))
                 }
                 Err(e) => tool_err(e),
@@ -755,7 +881,10 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 .trim()
                 .to_ascii_lowercase();
             let split_by_raw_pre = args.get("split_by").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
-            let is_split_art_pre = matches!(split_by_raw_pre.as_str(), "group" | "groups" | "part" | "parts");
+            let articulated_arg = args.get("articulated").and_then(|v| v.as_bool());
+            let auto_articulated = articulated_arg.unwrap_or_else(|| split_by_raw_pre.is_empty() && !work_eng.state.joints.is_empty());
+            let is_split_art_pre = matches!(split_by_raw_pre.as_str(), "group" | "groups" | "part" | "parts")
+                || (auto_articulated && split_by_raw_pre != "none" && split_by_raw_pre != "material");
             if pivot_mode == "bottom_center" {
                 // Bake minY = 0 (and horizontal bottom-center for non-articulated props) so Build Mode never sinks below floor!
                 super::handlers_roblox_split::bake_engine_pivot_bottom_center(&mut work_eng, !is_split_art_pre);
@@ -780,7 +909,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let upload_mesh = args.get("upload_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
             let upload_tex = args.get("upload_textures").and_then(|v| v.as_bool()).unwrap_or(false);
             let split_by_raw = args.get("split_by").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
-            let split_articulated = matches!(split_by_raw.as_str(), "group" | "groups" | "part" | "parts");
+            let split_articulated = is_split_art_pre;
             let split_by_kind = if matches!(split_by_raw.as_str(), "part" | "parts") { "part" } else { "group" };
             let emit_rig_manifest = args.get("emit_rig_manifest").and_then(|v| v.as_bool()).unwrap_or(split_articulated);
             let shared_atlas = args.get("shared_atlas").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -1582,9 +1711,13 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 return tool_err(format!("Write error {}: {}", out_luau, e));
             }
             if let Some(rbxmx_path) = args.get("out_rbxmx").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
-                let rbxmx_xml = crate::game_export::export_scene_roblox_model_rbxmx(
-                    engine, name, &pbr, scale, merge_by_material,
-                );
+                let rbxmx_xml = if let Some(ref man) = rig_manifest_out {
+                    crate::game_export::build_articulated_rbxmx_from_manifest(man)
+                } else {
+                    crate::game_export::export_scene_roblox_model_rbxmx(
+                        engine, name, &pbr, scale, merge_by_material,
+                    )
+                };
                 if let Err(e) = write_file_auto(rbxmx_path, &rbxmx_xml) {
                     return tool_err(format!("Write error {}: {}", rbxmx_path, e));
                 }
