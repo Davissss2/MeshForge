@@ -74,6 +74,8 @@ impl SceneEngine {
 
         let mut off = [0.0f32; 3];
         let mut seat_y_override: Option<f32> = None;
+        let mut spacing_studs = 5.2f32;
+        let mut pair_pose = "seated".to_string();
         for a in args.iter().skip(1) {
             if let Some(rest) = a.strip_prefix('@') {
                 let nums: Vec<f32> = rest.split(',').filter_map(|v| v.trim().parse().ok()).collect();
@@ -81,50 +83,87 @@ impl SceneEngine {
                     off = [nums[0], nums[1], nums[2]];
                 }
             } else if let Some((k, v)) = a.split_once('=') {
-                if matches!(k.to_ascii_lowercase().as_str(), "seat_y" | "y") {
-                    if let Ok(sy) = v.parse::<f32>() {
-                        seat_y_override = Some(sy);
-                    }
+                match k.to_ascii_lowercase().as_str() {
+                    "seat_y" | "y" => if let Ok(sy) = v.parse::<f32>() { seat_y_override = Some(sy); },
+                    "spacing" | "sep" | "gap" => if let Ok(sp) = v.parse::<f32>() { spacing_studs = sp.clamp(2.5, 32.0); },
+                    "pose" => pair_pose = v.to_ascii_lowercase(),
+                    _ => {}
                 }
             }
         }
 
         let sc = if self.state.units.eq_ignore_ascii_case("studs") { 5.0 / 1.8 } else { 1.0 };
+        let stud_u = 1.0 / self.studs_scale();
         let sp = |v: f32| format!("{:.3}", v * sc);
+
+        let spawn_r15_seated = |objs: &mut Vec<SceneObject>, prefix: &str, base_off: [f32; 3]| {
+            // Exact Roblox R15 Seated reference silhouette: 5.20H x 4.00W studs, seated at Y=1.85 studs with resting arms.
+            let dy = seat_y_override.map(|sy| sy - 1.85 * stud_u).unwrap_or(0.0);
+            let ss = |v: f32| format!("{:.4}", v * stud_u);
+            let pt = |x: f32, y: f32, z: f32| [base_off[0] + x * stud_u, base_off[1] + y * stud_u + dy, base_off[2] + z * stud_u];
+            // Shins: feet planted at Y=0.0, knees up to Y=1.85
+            objs.push(ref_part(&format!("{}LeftLowerLeg", prefix), "rbox", vec![&ss(0.90), &ss(1.85), &ss(0.90), &ss(0.08), "2"], pt(0.55, 0.925, 1.48), [0.0; 3]));
+            objs.push(ref_part(&format!("{}RightLowerLeg", prefix), "rbox", vec![&ss(0.90), &ss(1.85), &ss(0.90), &ss(0.08), "2"], pt(-0.55, 0.925, 1.48), [0.0; 3]));
+            // Thighs: bottom flush on seat pan Y=1.85, extending forward (+Z)
+            objs.push(ref_part(&format!("{}LeftUpperLeg", prefix), "rbox", vec![&ss(0.92), &ss(0.78), &ss(1.78), &ss(0.08), "2"], pt(0.55, 2.24, 0.80), [0.0; 3]));
+            objs.push(ref_part(&format!("{}RightUpperLeg", prefix), "rbox", vec![&ss(0.92), &ss(0.78), &ss(1.78), &ss(0.08), "2"], pt(-0.55, 2.24, 0.80), [0.0; 3]));
+            // Pelvis & Torso resting cleanly on seat pan (Y=1.85) against backrest
+            objs.push(ref_part(&format!("{}LowerTorso", prefix), "rbox", vec![&ss(2.00), &ss(0.62), &ss(1.05), &ss(0.08), "2"], pt(0.0, 2.16, -0.05), [0.0; 3]));
+            objs.push(ref_part(&format!("{}UpperTorso", prefix), "rbox", vec![&ss(2.10), &ss(1.48), &ss(1.05), &ss(0.10), "2"], pt(0.0, 3.21, -0.08), [0.0; 3]));
+            // Head: exact top at Y = 4.575 + 0.625 = 5.200 studs
+            objs.push(ref_part(&format!("{}Head", prefix), "rbox", vec![&ss(1.25), &ss(1.25), &ss(1.25), &ss(0.16), "3"], pt(0.0, 4.575, -0.05), [0.0; 3]));
+            // Arms resting forward on armrests/lap: exact outer X span = +/- (1.55 + 0.45) = +/- 2.000 -> 4.000 studs width
+            objs.push(ref_part(&format!("{}LeftUpperArm", prefix), "rbox", vec![&ss(0.90), &ss(1.28), &ss(0.90), &ss(0.08), "2"], pt(1.55, 3.30, 0.02), [0.0; 3]));
+            objs.push(ref_part(&format!("{}RightUpperArm", prefix), "rbox", vec![&ss(0.90), &ss(1.28), &ss(0.90), &ss(0.08), "2"], pt(-1.55, 3.30, 0.02), [0.0; 3]));
+            objs.push(ref_part(&format!("{}LeftLowerArm", prefix), "rbox", vec![&ss(0.82), &ss(0.74), &ss(1.28), &ss(0.08), "2"], pt(1.52, 2.66, 0.66), [0.0; 3]));
+            objs.push(ref_part(&format!("{}RightLowerArm", prefix), "rbox", vec![&ss(0.82), &ss(0.74), &ss(1.28), &ss(0.08), "2"], pt(-1.52, 2.66, 0.66), [0.0; 3]));
+        };
+
+        let spawn_r15_standing = |objs: &mut Vec<SceneObject>, prefix: &str, base_off: [f32; 3]| {
+            objs.push(ref_part(&format!("{}LowerTorso", prefix), "rbox", vec![&sp(0.44), &sp(0.22), &sp(0.26), &sp(0.03), "2"], [base_off[0], base_off[1] + 0.98 * sc, base_off[2]], [0.0; 3]));
+            objs.push(ref_part(&format!("{}UpperTorso", prefix), "rbox", vec![&sp(0.48), &sp(0.44), &sp(0.28), &sp(0.04), "2"], [base_off[0], base_off[1] + 1.28 * sc, base_off[2]], [0.0; 3]));
+            objs.push(ref_part(&format!("{}Head", prefix), "rbox", vec![&sp(0.36), &sp(0.36), &sp(0.36), &sp(0.06), "3"], [base_off[0], base_off[1] + 1.66 * sc, base_off[2]], [0.0; 3]));
+            objs.push(ref_part(&format!("{}LeftUpperArm", prefix), "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [base_off[0] + 0.36 * sc, base_off[1] + 1.22 * sc, base_off[2]], [0.0; 3]));
+            objs.push(ref_part(&format!("{}RightUpperArm", prefix), "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [base_off[0] - 0.36 * sc, base_off[1] + 1.22 * sc, base_off[2]], [0.0; 3]));
+            objs.push(ref_part(&format!("{}LeftUpperLeg", prefix), "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [base_off[0] + 0.13 * sc, base_off[1] + 0.44 * sc, base_off[2]], [0.0; 3]));
+            objs.push(ref_part(&format!("{}RightUpperLeg", prefix), "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [base_off[0] - 0.13 * sc, base_off[1] + 0.44 * sc, base_off[2]], [0.0; 3]));
+        };
+
         match mode.as_str() {
             "roblox_r15_seated" | "r15_seated" | "seated" => {
-                // Exact Roblox R15 Seated reference silhouette: 5.20 studs tall x 4.00 studs wide (facing +Z in MeshForge -> -Z in Roblox).
-                // Seat pan surface rests at Y=1.65 studs (overrideable via seat_y=<val>) for chair/bleacher/vehicle clearance QA.
-                let stud_u = 1.0 / self.studs_scale();
-                let dy = seat_y_override.map(|sy| sy - 1.65 * stud_u).unwrap_or(0.0);
+                spawn_r15_seated(&mut self.state.objects, "__ref_", off);
+            }
+            "roblox_r6_seated" | "r6_seated" => {
+                // Exact Roblox R6 blocky seated avatar (5.05H x 4.00W studs, seated at Y=1.85 studs, resting arms)
+                let dy = seat_y_override.map(|sy| sy - 1.85 * stud_u).unwrap_or(0.0);
                 let ss = |v: f32| format!("{:.4}", v * stud_u);
                 let pt = |x: f32, y: f32, z: f32| [off[0] + x * stud_u, off[1] + y * stud_u + dy, off[2] + z * stud_u];
-                // Shins (feet planted at Y=0.0 studs)
-                self.state.objects.push(ref_part("__ref_LeftLowerLeg", "rbox", vec![&ss(0.90), &ss(1.80), &ss(0.90), &ss(0.08), "2"], pt(0.55, 0.90, 1.55), [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightLowerLeg", "rbox", vec![&ss(0.90), &ss(1.80), &ss(0.90), &ss(0.08), "2"], pt(-0.55, 0.90, 1.55), [0.0; 3]));
-                // Thighs extending forward (+Z) over seat pan (bottom at Y=1.55..1.65)
-                self.state.objects.push(ref_part("__ref_LeftUpperLeg", "rbox", vec![&ss(0.92), &ss(0.90), &ss(1.85), &ss(0.08), "2"], pt(0.55, 2.00, 0.85), [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightUpperLeg", "rbox", vec![&ss(0.92), &ss(0.90), &ss(1.85), &ss(0.08), "2"], pt(-0.55, 2.00, 0.85), [0.0; 3]));
-                // Pelvis & Torso resting on seat pan (Y=1.65) against backrest (Z=-0.60)
-                self.state.objects.push(ref_part("__ref_LowerTorso", "rbox", vec![&ss(2.00), &ss(0.70), &ss(1.05), &ss(0.08), "2"], pt(0.0, 2.00, -0.05), [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_UpperTorso", "rbox", vec![&ss(2.10), &ss(1.55), &ss(1.05), &ss(0.10), "2"], pt(0.0, 3.125, -0.08), [0.0; 3]));
-                // Head: exact top at Y = 4.575 + 0.625 = 5.200 studs
-                self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&ss(1.25), &ss(1.25), &ss(1.25), &ss(0.16), "3"], pt(0.0, 4.575, -0.05), [0.0; 3]));
-                // Arms: exact outer X span = +/- (1.55 + 0.45) = +/- 2.000 studs -> 4.000 studs total width
-                self.state.objects.push(ref_part("__ref_LeftUpperArm", "rbox", vec![&ss(0.90), &ss(1.35), &ss(0.90), &ss(0.08), "2"], pt(1.55, 3.22, 0.02), [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightUpperArm", "rbox", vec![&ss(0.90), &ss(1.35), &ss(0.90), &ss(0.08), "2"], pt(-1.55, 3.22, 0.02), [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftLowerArm", "rbox", vec![&ss(0.82), &ss(0.80), &ss(1.25), &ss(0.08), "2"], pt(1.52, 2.45, 0.62), [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightLowerArm", "rbox", vec![&ss(0.82), &ss(0.80), &ss(1.25), &ss(0.08), "2"], pt(-1.52, 2.45, 0.62), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_Torso", "rbox", vec![&ss(2.00), &ss(2.00), &ss(1.00), &ss(0.06), "2"], pt(0.0, 2.85, -0.05), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&ss(1.20), &ss(1.20), &ss(1.20), &ss(0.16), "3"], pt(0.0, 4.45, -0.05), [0.0; 3]));
+                // Blocky R6 arms pitched forward resting over armrests/thighs (outer X = +/- 2.00 -> 4.00W)
+                self.state.objects.push(ref_part("__ref_LeftArm", "rbox", vec![&ss(1.00), &ss(1.00), &ss(2.00), &ss(0.06), "2"], pt(1.50, 2.95, 0.55), [18.0, 0.0, 0.0]));
+                self.state.objects.push(ref_part("__ref_RightArm", "rbox", vec![&ss(1.00), &ss(1.00), &ss(2.00), &ss(0.06), "2"], pt(-1.50, 2.95, 0.55), [18.0, 0.0, 0.0]));
+                // Blocky R6 legs bent forward from seat pan Y=1.85 + vertical feet clearance down to Y=0.0
+                self.state.objects.push(ref_part("__ref_LeftLeg", "rbox", vec![&ss(1.00), &ss(1.00), &ss(2.00), &ss(0.06), "2"], pt(0.52, 2.35, 0.95), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightLeg", "rbox", vec![&ss(1.00), &ss(1.00), &ss(2.00), &ss(0.06), "2"], pt(-0.52, 2.35, 0.95), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LeftFootDrop", "rbox", vec![&ss(0.94), &ss(1.85), &ss(0.94), &ss(0.06), "2"], pt(0.52, 0.925, 1.50), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightFootDrop", "rbox", vec![&ss(0.94), &ss(1.85), &ss(0.94), &ss(0.06), "2"], pt(-0.52, 0.925, 1.50), [0.0; 3]));
+            }
+            "roblox_r15_pair" | "r15_pair" | "pair" => {
+                // Two 1:1 Roblox R15 mannequins separated by 5.2 studs (overrideable via spacing=) to validate chairs/bleachers/aisles
+                let half_sep = (spacing_studs * 0.5) * stud_u;
+                let left_off = [off[0] - half_sep, off[1], off[2]];
+                let right_off = [off[0] + half_sep, off[1], off[2]];
+                if pair_pose == "standing" || pair_pose == "stand" {
+                    spawn_r15_standing(&mut self.state.objects, "__ref_A_", left_off);
+                    spawn_r15_standing(&mut self.state.objects, "__ref_B_", right_off);
+                } else {
+                    spawn_r15_seated(&mut self.state.objects, "__ref_A_", left_off);
+                    spawn_r15_seated(&mut self.state.objects, "__ref_B_", right_off);
+                }
             }
             "roblox_r15" | "r15" => {
-                // Exact 1:1 Roblox R15 5-stud proportions (auto-scales for meters or units studs!)
-                self.state.objects.push(ref_part("__ref_LowerTorso", "rbox", vec![&sp(0.44), &sp(0.22), &sp(0.26), &sp(0.03), "2"], [off[0], off[1] + 0.98 * sc, off[2]], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_UpperTorso", "rbox", vec![&sp(0.48), &sp(0.44), &sp(0.28), &sp(0.04), "2"], [off[0], off[1] + 1.28 * sc, off[2]], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&sp(0.36), &sp(0.36), &sp(0.36), &sp(0.06), "3"], [off[0], off[1] + 1.66 * sc, off[2]], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftUpperArm", "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [off[0] + 0.36 * sc, off[1] + 1.22 * sc, off[2]], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightUpperArm", "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [off[0] - 0.36 * sc, off[1] + 1.22 * sc, off[2]], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftUpperLeg", "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [off[0] + 0.13 * sc, off[1] + 0.44 * sc, off[2]], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightUpperLeg", "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [off[0] - 0.13 * sc, off[1] + 0.44 * sc, off[2]], [0.0; 3]));
+                spawn_r15_standing(&mut self.state.objects, "__ref_", off);
             }
             "roblox_r6" | "r6" => {
                 // Exact 1:1 Roblox R6 blocky 5-stud proportions (matches preset roblox_r6 & roblox_r6_studs)
@@ -135,7 +174,7 @@ impl SceneEngine {
                 self.state.objects.push(ref_part("__ref_LeftLeg", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] + 0.18 * sc, off[1] + 0.36 * sc, off[2]], [0.0; 3]));
                 self.state.objects.push(ref_part("__ref_RightLeg", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] - 0.18 * sc, off[1] + 0.36 * sc, off[2]], [0.0; 3]));
             }
-            other => return Err(format!("unknown ref_rig '{}' (use roblox_r6 | roblox_r15 | roblox_r15_seated | clear | fit)", other)),
+            other => return Err(format!("unknown ref_rig '{}' (use roblox_r6 | roblox_r15 | roblox_r15_seated | roblox_r6_seated | roblox_r15_pair | clear | fit)", other)),
         }
         Ok(())
     }
@@ -229,5 +268,151 @@ impl SceneEngine {
             map.insert("parts".into(), Value::Object(parts_map));
         }
         Some(Value::Object(map))
+    }
+
+    /// Attach a visible reference tool/prop (`ref_tool`) to a rig bone (e.g. `RightHand`) for
+    /// `scene_filmstrip` preview and `scene_anim_audit` (`tool_tip_up_y` & `clipping_check`).
+    /// DSL: `ref_tool <rod|sword|axe|spear|staff|hammer|clear|existing_id> [bone=RightHand | attach=<rig>:<bone>] [len=2.4] [r=0.028] [axis=+y|-z|+z|+x] [offset=x,y,z] [rot=rx,ry,rz]`
+    pub(super) fn cmd_ref_tool(&mut self, args: &[String]) -> Result<(), String> {
+        let first = args.first().map(|s| s.as_str()).unwrap_or("rod");
+        let first_low = first.to_ascii_lowercase();
+        if matches!(first_low.as_str(), "clear" | "off" | "rm" | "none") {
+            self.state.objects.retain(|o| !o.id.starts_with("__ref_tool_"));
+            return Ok(());
+        }
+
+        let mut bone_arg: Option<String> = None;
+        let mut attach_arg: Option<String> = None;
+        let mut len_opt: Option<f32> = None;
+        let mut rad_opt: Option<f32> = None;
+        let mut axis_str = "+y".to_string();
+        let mut offset = [0.0f32; 3];
+        let mut rot = [0.0f32; 3];
+        let mut style = first_low.clone();
+
+        for a in args.iter().skip(1) {
+            if let Some((k, v)) = a.split_once('=') {
+                match k.to_ascii_lowercase().as_str() {
+                    "bone" | "limb" | "hand" => bone_arg = Some(v.to_string()),
+                    "attach" | "rig_attach" | "parent" => attach_arg = Some(v.to_string()),
+                    "len" | "length" | "l" => if let Ok(x) = v.parse::<f32>() { len_opt = Some(x.clamp(0.15, 16.0)); },
+                    "r" | "rad" | "radius" => if let Ok(x) = v.parse::<f32>() { rad_opt = Some(x.clamp(0.005, 0.5)); },
+                    "axis" | "dir" => axis_str = v.to_ascii_lowercase(),
+                    "style" | "kind" => style = v.to_ascii_lowercase(),
+                    "offset" | "pos" | "p" => {
+                        let ns: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                        if ns.len() >= 3 { offset = [ns[0], ns[1], ns[2]]; }
+                    }
+                    "rot" | "angle" => {
+                        let ns: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                        if ns.len() >= 3 { rot = [ns[0], ns[1], ns[2]]; }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Resolve rig:bone target cleanly across R15, R6, Mixamo & generic rigs
+        let resolved_attach = if let Some(att) = attach_arg {
+            self.resolve_rig_target(&att)
+        } else {
+            let want_bone = bone_arg.as_deref().unwrap_or("RightHand");
+            let mut found = None;
+            if let Some((rid, rig)) = self.state.rigs.iter().next() {
+                let candidates: Vec<&str> = match want_bone.to_ascii_lowercase().as_str() {
+                    "righthand" | "right_hand" | "rhand" | "hand_r" | "right arm" => vec![
+                        want_bone, "RightHand", "RightLowerArm", "Right Arm", "mixamorig:RightHand", "hand_r", "arm_r", "lower_arm_r",
+                    ],
+                    "lefthand" | "left_hand" | "lhand" | "hand_l" | "left arm" => vec![
+                        want_bone, "LeftHand", "LeftLowerArm", "Left Arm", "mixamorig:LeftHand", "hand_l", "arm_l", "lower_arm_l",
+                    ],
+                    _ => vec![want_bone],
+                };
+                for cand in candidates {
+                    if let Some(bi) = rig.bone_index(cand) {
+                        found = Some(format!("{}:{}", rid, rig.bones[bi].name));
+                        break;
+                    }
+                }
+                if found.is_none() {
+                    if let Some(b) = rig.bones.iter().find(|b| b.name.to_ascii_lowercase().contains("right") && (b.name.to_ascii_lowercase().contains("hand") || b.name.to_ascii_lowercase().contains("arm"))) {
+                        found = Some(format!("{}:{}", rid, b.name));
+                    } else if let Some(b) = rig.bones.first() {
+                        found = Some(format!("{}:{}", rid, b.name));
+                    }
+                }
+            }
+            found.ok_or_else(|| "ref_tool requires a rig in the scene (add `rig r r15` or `preset roblox_r6` first)".to_string())?
+        };
+
+        // If `first` matches an existing user object in the scene, attach it directly!
+        if let Some(obj) = self.state.objects.iter_mut().find(|o| o.id == first && !o.is_ref) {
+            obj.rig_attach = Some(resolved_attach);
+            if offset != [0.0; 3] { obj.pos = offset; }
+            if rot != [0.0; 3] { obj.rot = rot; }
+            return Ok(());
+        }
+
+        // Otherwise build a clean visible parametric reference tool mesh (excluded from FBX/GLB export via is_ref=true, rendered in filmstrip!)
+        let (def_len, def_r, color_hex) = match style.as_str() {
+            "rod" | "fishing_rod" | "cana" | "pole" => (2.4f32, 0.026f32, "#f59e0b"),
+            "sword" | "katana" | "espada" | "blade" => (1.35f32, 0.042f32, "#38bdf8"),
+            "spear" | "lance" | "staff" => (2.20f32, 0.032f32, "#a855f7"),
+            "axe" | "hammer" | "club" => (1.15f32, 0.048f32, "#ef4444"),
+            _ => (1.50f32, 0.035f32, "#22d3ee"),
+        };
+        let stud_u = 1.0 / self.studs_scale();
+        let unit_k = if self.state.units.eq_ignore_ascii_case("studs") { 1.0 } else { stud_u * 2.7778 };
+        let len = len_opt.unwrap_or(def_len * unit_k);
+        let r = rad_opt.unwrap_or(def_r * unit_k);
+
+        let mat_id = format!("__ref_tool_mat_{}", style);
+        let mut tmat = MaterialDef::default_mat(&mat_id);
+        tmat.color = color_hex.into();
+        tmat.roughness = 0.35;
+        tmat.metallic = 0.25;
+        tmat.emissive = color_hex.into();
+        tmat.emissive_intensity = 0.32;
+        self.state.materials.insert(mat_id.clone(), tmat);
+
+        // Build tapered shaft + grip + tip marker along requested axis (default +Y upward from hand grip)
+        let dir = match axis_str.as_str() {
+            "-z" | "forward" | "roblox_forward" => Vec3::new(0.0, 0.0, -1.0),
+            "+z" | "z" => Vec3::new(0.0, 0.0, 1.0),
+            "+x" | "x" => Vec3::new(1.0, 0.0, 0.0),
+            "-x" => Vec3::new(-1.0, 0.0, 0.0),
+            "-y" => Vec3::new(0.0, -1.0, 0.0),
+            _ => Vec3::new(0.0, 1.0, 0.0),
+        };
+        let p_grip = dir * (-len * 0.08);
+        let p_mid = dir * (len * 0.55);
+        let p_tip = dir * len;
+        let path_spec = format!(
+            "{:.4},{:.4},{:.4},{:.4}|{:.4},{:.4},{:.4},{:.4}|{:.4},{:.4},{:.4},{:.4}",
+            p_grip.x, p_grip.y, p_grip.z, r * 1.25,
+            p_mid.x, p_mid.y, p_mid.z, r * 0.85,
+            p_tip.x, p_tip.y, p_tip.z, (r * 0.42).max(0.008)
+        );
+        let obj_id = format!("__ref_tool_{}", style);
+        self.state.objects.retain(|o| o.id != obj_id);
+        self.state.objects.push(SceneObject {
+            id: obj_id,
+            kind: "tube_path".into(),
+            params: vec![path_spec, format!("r={:.4}", r), "bend=0.0".into(), "segs=10".into(), "cap=round".into()],
+            pos: offset,
+            rot,
+            scale: [1.0, 1.0, 1.0],
+            material: mat_id,
+            parent: None,
+            mods: Vec::new(),
+            visible: true,
+            anim: None,
+            rig_attach: Some(resolved_attach),
+            collider: None,
+            morphs: Vec::new(),
+            is_ref: true,
+            face_mats: Vec::new(),
+        });
+        Ok(())
     }
 }

@@ -43,24 +43,39 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 Err(e) => return tool_err(e),
             };
             let clean_title: String = spec.title.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+            let raw_mode_opt = args.get("mode").or_else(|| args.get("layout_mode")).and_then(|v| v.as_str()).map(|s| s.to_string());
+            let export_mode_str = args.get("export_mode").and_then(|v| v.as_str()).unwrap_or("");
+            let view_module = args.get("view_module").and_then(|v| v.as_bool()).unwrap_or(false)
+                || export_mode_str.eq_ignore_ascii_case("view_module")
+                || export_mode_str.eq_ignore_ascii_case("view")
+                || raw_mode_opt.as_deref().map(|m| m.eq_ignore_ascii_case("view_module") || m.eq_ignore_ascii_case("view")).unwrap_or(false);
             let default_ui_path = if let Some(pr) = polaris_root {
+                let base_name = if clean_title.is_empty() { "MainUI".to_string() } else { clean_title.clone() };
+                let fname = if view_module && !base_name.ends_with("View") {
+                    format!("{}View.luau", base_name)
+                } else {
+                    format!("{}.luau", base_name)
+                };
                 std::path::Path::new(pr)
                     .join("src/Client/UI")
-                    .join(format!("{}.luau", if clean_title.is_empty() { "MainUI" } else { &clean_title }))
+                    .join(fname)
                     .to_string_lossy().to_string()
+            } else if view_module {
+                "HUDView.luau".to_string()
             } else {
                 "roblox_import.luau".to_string()
             };
             let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_ui_path);
             let upload = args.get("upload_assets").and_then(|v| v.as_bool()).unwrap_or(false);
             let export_opts = RobloxUiExportOptions {
-                layout_mode: args.get("mode").or_else(|| args.get("layout_mode")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+                layout_mode: raw_mode_opt,
                 patch_mode: args.get("patch_mode").and_then(|v| v.as_bool()).unwrap_or(false),
                 patch_target: args.get("target_gui").or_else(|| args.get("patch_target")).and_then(|v| v.as_str()).map(|s| s.to_string()),
-                polaris_module: args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some()),
+                polaris_module: !view_module && args.get("polaris_module").and_then(|v| v.as_bool()).unwrap_or(polaris_root.is_some()),
+                view_module,
                 surface_face: args.get("face").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 compact: args.get("compact").and_then(|v| v.as_bool()).unwrap_or(false),
-                embed_animator: args.get("embed_animator").and_then(|v| v.as_bool()).unwrap_or(true),
+                embed_animator: if view_module { false } else { args.get("embed_animator").and_then(|v| v.as_bool()).unwrap_or(true) },
                 initial_visible: args.get("visible").and_then(|v| v.as_bool()),
             };
             let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -119,6 +134,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         patch_mode: export_opts.patch_mode,
                         patch_target: Some(m_name.clone()),
                         polaris_module: false,
+                        view_module: false,
                         surface_face: export_opts.surface_face.clone(),
                         compact: export_opts.compact,
                         embed_animator: item.get("embed_animator").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -163,8 +179,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let st = analyze_roblox_transform(&spec);
             let lines = luau.lines().count();
             tool_ok(format!(
-                "Transformed to Scale-only Roblox UI -> {} ({} bytes, {} lines, nodes={}, nested={}, depth={}, scrolls={}, anims={}, assets={}, modals={}, embed_animator={}, patch={}, polaris={})",
-                out_luau, luau.len(), lines, st.total_nodes, st.nested_nodes, st.max_depth, st.scroll_frames, st.animated_nodes, uploaded_count, modal_count, export_opts.embed_animator, export_opts.patch_mode, export_opts.polaris_module
+                "Transformed to Scale-only Roblox UI -> {} ({} bytes, {} lines, nodes={}, nested={}, depth={}, scrolls={}, anims={}, assets={}, modals={}, embed_animator={}, patch={}, polaris={}, view_module={})",
+                out_luau, luau.len(), lines, st.total_nodes, st.nested_nodes, st.max_depth, st.scroll_frames, st.animated_nodes, uploaded_count, modal_count, export_opts.embed_animator, export_opts.patch_mode, export_opts.polaris_module, export_opts.view_module
             ))
         }
         "roblox_upload_asset" => {
@@ -835,6 +851,25 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     "triangles": t.tri_count,
                     "has_alpha": t.has_alpha
                 })).collect();
+                let r4 = |v: f32| (v * 10000.0).round() / 10000.0;
+                let mut atlas_subs: Vec<Value> = Vec::new();
+                for (o, m, wm) in engine.build_all_meshes() {
+                    if !o.visible || o.is_ref || o.id.starts_with("UCX_") || m.positions.is_empty() {
+                        continue;
+                    }
+                    let mut wm_m = (*m).clone();
+                    wm_m.transform(wm);
+                    let (_, _, rbx_size, rbx_center) = super::handlers_roblox_split::compute_mesh_roblox_bounds(&wm_m, engine.studs_scale(), roblox_axes);
+                    let sub_off = [r4(rbx_center[0] - m_ctr[0]), r4(rbx_center[1] - m_min[1]), r4(rbx_center[2] - m_ctr[2])];
+                    atlas_subs.push(json!({
+                        "submesh": o.id,
+                        "material": o.material,
+                        "roblox_size": rbx_size,
+                        "roblox_center": rbx_center,
+                        "roblox_offset": sub_off,
+                        "roblox_look_vector": m_look
+                    }));
+                }
                 let manifest = json!({
                     "mode": "bake_atlas",
                     "model": name,
@@ -860,7 +895,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     "normal_map": nrm_path,
                     "roughness_map": rgh_path,
                     "metalness_map": met_path,
-                    "tiles": tiles_json
+                    "tiles": tiles_json,
+                    "submeshes": atlas_subs
                 });
                 let manifest_str = serde_json::to_string_pretty(&manifest).unwrap_or_default();
                 let _ = write_file_auto(&manifest_path, &manifest_str);
@@ -1276,6 +1312,26 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             } else if !bake_atlas {
                 let (m_min, m_max, m_sz, m_ctr, m_off, m_look) =
                     super::handlers_roblox_split::compute_scene_roblox_axes_summary(engine, roblox_axes);
+                let r4 = |v: f32| (v * 10000.0).round() / 10000.0;
+                let mut part_subs: Vec<Value> = Vec::new();
+                for (o, m, wm) in engine.build_all_meshes() {
+                    if !o.visible || o.is_ref || o.id.starts_with("UCX_") || m.positions.is_empty() {
+                        continue;
+                    }
+                    let mut wm_m = (*m).clone();
+                    wm_m.transform(wm);
+                    let (_, _, rbx_size, rbx_center) = super::handlers_roblox_split::compute_mesh_roblox_bounds(&wm_m, engine.studs_scale(), roblox_axes);
+                    let sub_off = [r4(rbx_center[0] - m_ctr[0]), r4(rbx_center[1] - m_min[1]), r4(rbx_center[2] - m_ctr[2])];
+                    part_subs.push(json!({
+                        "submesh": o.id,
+                        "material": o.material,
+                        "roblox_size": rbx_size,
+                        "roblox_center": rbx_center,
+                        "roblox_offset": sub_off,
+                        "roblox_look_vector": m_look
+                    }));
+                }
+                let manifest_path = asset_dir.join(format!("{}_materials.json", name)).to_string_lossy().to_string();
                 let unified_manifest_path = asset_dir.join("manifest.json").to_string_lossy().to_string();
                 let manifest = json!({
                     "mode": if merge_meshes { "merge_meshes" } else { "scene_parts" },
@@ -1296,9 +1352,12 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     "roblox_min": m_min,
                     "roblox_max": m_max,
                     "model_size": m_sz,
-                    "model_center": m_ctr
+                    "model_center": m_ctr,
+                    "submeshes": part_subs
                 });
-                let _ = write_file_auto(&unified_manifest_path, &serde_json::to_string_pretty(&manifest).unwrap_or_default());
+                let manifest_str = serde_json::to_string_pretty(&manifest).unwrap_or_default();
+                let _ = write_file_auto(&manifest_path, &manifest_str);
+                let _ = write_file_auto(&unified_manifest_path, &manifest_str);
                 extra.push_str(&format!(" + manifest {}", unified_manifest_path));
             }
 
@@ -1462,6 +1521,9 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let sname = args.get("name").and_then(|v| v.as_str()).unwrap_or("MeshForgeScene");
             let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or("roblox_scene_layout.luau");
             let include_terrain = args.get("include_terrain").and_then(|v| v.as_bool()).unwrap_or(true);
+            let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let emit_mat_lib = args.get("material_library").and_then(|v| v.as_bool()).unwrap_or(true);
+            let use_variants = args.get("material_variant").and_then(|v| v.as_bool()).unwrap_or(false);
             let instances: Vec<Value> = args.get("instances")
                 .and_then(|v| v.as_array())
                 .cloned()
@@ -1473,12 +1535,62 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 }
             }
             let luau = crate::game_export::build_roblox_scene_layout_luau(engine, sname, &instances, include_terrain);
+            let u_scale = engine.studs_scale();
+            let mut mat_lib_note = String::new();
+            if emit_mat_lib {
+                let mut entries: Vec<crate::game_export::RobloxMaterialLibEntry> = Vec::new();
+                let mut mat_keys: Vec<&String> = engine.state.materials.keys().filter(|k| !k.starts_with("__ref")).collect();
+                mat_keys.sort();
+                for mk in mat_keys {
+                    if let Some(mat) = engine.state.materials.get(mk) {
+                        let mut ent = crate::game_export::RobloxMaterialLibEntry::from_material_def(mat, u_scale, 4.0);
+                        ent.use_material_variant = use_variants && ent.alpha_mode != "Transparency";
+                        entries.push(ent);
+                    }
+                }
+                if let Some(extra_mats) = args.get("materials").and_then(|v| v.as_array()) {
+                    for m in extra_mats {
+                        let Some(mk) = m.get("name").or_else(|| m.get("material")).and_then(|v| v.as_str()) else { continue; };
+                        entries.retain(|e| e.material_key != mk);
+                        entries.push(crate::game_export::RobloxMaterialLibEntry {
+                            material_key: mk.to_string(),
+                            base_material: m.get("base_material").and_then(|v| v.as_str()).unwrap_or("SmoothPlastic").to_string(),
+                            alpha_mode: m.get("alpha_mode").and_then(|v| v.as_str()).unwrap_or("Overlay").to_string(),
+                            use_material_variant: m.get("material_variant").and_then(|v| v.as_bool()).unwrap_or(use_variants),
+                            organic_pattern: m.get("organic_pattern").and_then(|v| v.as_bool()).unwrap_or(false),
+                            studs_per_tile: m.get("studs_per_tile").and_then(|v| v.as_f64()).unwrap_or(4.0) as f32,
+                            color_rgb: [255, 255, 255],
+                            color_map: m.get("color_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            normal_map: m.get("normal_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            roughness_map: m.get("roughness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            metalness_map: m.get("metalness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        });
+                    }
+                }
+                if !entries.is_empty() {
+                    let lib_path = args.get("out_material_library").and_then(|v| v.as_str()).map(|s| s.to_string())
+                        .or_else(|| polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/MaterialLibrary.luau").to_string_lossy().to_string()))
+                        .unwrap_or_else(|| {
+                            std::path::Path::new(out_luau)
+                                .parent()
+                                .filter(|p| !p.as_os_str().is_empty())
+                                .unwrap_or_else(|| std::path::Path::new("."))
+                                .join("MaterialLibrary.luau")
+                                .to_string_lossy()
+                                .to_string()
+                        });
+                    let lib_luau = crate::game_export::build_roblox_material_library_luau(&entries, polaris_root.is_some());
+                    if write_file_auto(&lib_path, &lib_luau).is_ok() {
+                        mat_lib_note = format!(" + MaterialLibrary {} ({} unique materials)", lib_path, entries.len());
+                    }
+                }
+            }
             let used_units = engine.state.units.clone();
             engine.state.units = prev_units;
             match write_file_auto(out_luau, &luau) {
                 Ok(_) => tool_ok(format!(
-                    "Exported deduplicated Roblox Scene Layout '{}' ({} instances, units='{}', terrain={}) -> {} ({} bytes)",
-                    sname, instances.len(), used_units, include_terrain, out_luau, luau.len()
+                    "Exported deduplicated Roblox Scene Layout '{}' ({} instances, units='{}', terrain={}) -> {} ({} bytes){}",
+                    sname, instances.len(), used_units, include_terrain, out_luau, luau.len(), mat_lib_note
                 )),
                 Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
             }

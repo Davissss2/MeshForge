@@ -334,8 +334,11 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "tube_path" | "tubepath" => {
             super::tube_hull::make_tube_path(params)
         }
-        "loft_hull" | "lofthull" | "hull" => {
+        "loft_hull" | "lofthull" | "hull" | "boat_hull" | "boathull" => {
             super::tube_hull::make_loft_hull(params)
+        }
+        "truss_beam" | "truss" => {
+            super::truss::make_truss_beam(params)
         }
         "sphere" | "ball" => {
             let pos: Vec<&String> = params.iter().filter(|p| !p.contains('=')).collect();

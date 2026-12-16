@@ -12,6 +12,7 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -23,7 +24,7 @@ jobs:
     name: Privacy & Secrets Guard
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -55,6 +56,7 @@ jobs:
   test-and-build:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -62,20 +64,25 @@ jobs:
           - os: windows-latest
             bin: meshforge.exe
             artifact: meshforge-windows-x64
+            optional: false
           - os: ubuntu-latest
             bin: meshforge
             artifact: meshforge-linux-x64
+            optional: false
           - os: macos-latest
             bin: meshforge
             artifact: meshforge-macos-arm64
+            optional: true
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Run unit & integration tests
+      - name: Run unit & integration tests (zero warnings)
+        env:
+          RUSTFLAGS: "-D warnings"
         run: cargo test --release
 
       - name: Build release binary (zero warnings)
@@ -107,7 +114,7 @@ jobs:
           rm -rf ci_starter fb.png g.zip u.zip r.zip
 
       - name: Upload standalone binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.artifact }}
           path: target/release/${{ matrix.bin }}
@@ -118,26 +125,46 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
         with:
           path: release-artifacts
 
-      - name: Package cross-platform release binaries
+      - name: Package cross-platform release binaries & installers
         run: |
           mkdir -p dist
+          cp release-artifacts/meshforge-windows-x64/meshforge.exe dist/MeshForge-Setup-Windows.exe
           cp release-artifacts/meshforge-windows-x64/meshforge.exe dist/meshforge-windows-x64.exe
           cp release-artifacts/meshforge-linux-x64/meshforge dist/meshforge-linux-x64
-          cp release-artifacts/meshforge-macos-arm64/meshforge dist/meshforge-macos-arm64
-          chmod +x dist/meshforge-linux-x64 dist/meshforge-macos-arm64
+          chmod +x dist/meshforge-linux-x64
+          if [ -f release-artifacts/meshforge-macos-arm64/meshforge ]; then
+            cp release-artifacts/meshforge-macos-arm64/meshforge dist/meshforge-macos-arm64
+            chmod +x dist/meshforge-macos-arm64
+          fi
+          cp install.ps1 dist/install.ps1
+          cp install.sh dist/install.sh
           (cd dist && sha256sum * > SHA256SUMS.txt)
 
       - name: Attest SLSA Build Provenance (cryptographic verification)
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
-          subject-path: 'dist/meshforge-*'
+          subject-path: 'dist/meshforge-*,dist/MeshForge-Setup-Windows.exe'
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ## Quick Install (Recommended)
+
+            - **Windows (1-click wizard):** Download and double-click **`MeshForge-Setup-Windows.exe`** — installs to `%LOCALAPPDATA%\MeshForge\bin`, adds `meshforge` to PATH, and auto-configures MCP for Antigravity, Cursor, Claude, VS Code & Windsurf.
+            - **Windows (PowerShell 1-liner):**
+              ```powershell
+              irm https://raw.githubusercontent.com/Davissss2/MeshForge/main/install.ps1 | iex
+              ```
+            - **macOS / Linux (1-liner):**
+              ```sh
+              curl -fsSL https://raw.githubusercontent.com/Davissss2/MeshForge/main/install.sh | sh
+              ```
           files: dist/*

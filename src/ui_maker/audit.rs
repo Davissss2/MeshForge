@@ -94,7 +94,9 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
     let spec = &resolved;
     let (cw, ch) = compute_ui_dimensions(spec);
     let (cwi, chi) = (cw as i32, ch as i32);
-    let is_mobile = spec.format.as_deref().map(|f| f.contains("mobile")).unwrap_or(false);
+    let is_mobile = spec.format.as_deref().map(|f| f.contains("mobile")).unwrap_or(false)
+        || (cw <= 960 && ch <= 540)
+        || (cw <= 540 && ch <= 960);
 
     let mut issues: Vec<Value> = Vec::new();
     let mut fix_hints: Vec<String> = Vec::new();
@@ -225,10 +227,23 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             }
         }
 
-        // 4. Mobile touch target check
+        // 4. Mobile touch target check (and warning when missing UIAspectRatioConstraint)
         if is_mobile && matches!(l.kind.as_str(), "button" | "toggle" | "slot") && (l.w < 44 || l.h < 44) {
+            let missing_ar = l.aspect_ratio <= 0.0;
             issues.push(json!({
-                "kind": "small_touch_target", "id": l.id, "size": [l.w, l.h], "min": [44, 44]
+                "kind": "small_touch_target",
+                "id": l.id,
+                "size": [l.w, l.h],
+                "min": [44, 44],
+                "missing_aspect_ratio_constraint": missing_ar,
+                "detail": if missing_ar {
+                    format!(
+                        "Mobile touch target '{}' is {}x{}px (<44x44px) without UIAspectRatioConstraint (will squash/shrink further across mobile aspect ratios)",
+                        l.id, l.w, l.h
+                    )
+                } else {
+                    format!("Mobile touch target '{}' is {}x{}px (<44x44px minimum)", l.id, l.w, l.h)
+                }
             }));
             fix_hints.push(format!("patch {} w={} h={}", l.id, l.w.max(48), l.h.max(48)));
         }
@@ -359,16 +374,17 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
     let micro_text_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("micro_text"));
     let flat_label_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("flat_label"));
 
-    // 8. Anti-slop visual hierarchy warnings (spacing rhythm, consistent corner radii & Roblox TextButton UIGradient safety)
+    // 8. Anti-slop visual hierarchy warnings (spacing rhythm, consistent corner radii, Roblox TextButton UIGradient multiply & mobile touch target aspect constraint)
     let mut design_warnings: Vec<Value> = Vec::new();
     let mut textbutton_grad_warnings: Vec<Value> = Vec::new();
+    let mut mobile_touch_warnings: Vec<Value> = Vec::new();
     let mut panel_radii: std::collections::HashSet<u32> = std::collections::HashSet::new();
     for l in &spec.layers {
         if !l.visible { continue; }
         if l.kind == "panel" && l.radius_px > 0 && !is_backdrop_layer(l, cwi, chi) {
             panel_radii.insert(l.radius_px);
         }
-        // Roblox trap detector: direct dark UIGradient on a TextButton multiplies TextColor3, making labels unreadable!
+        // Roblox trap detector (`textbutton_dark_gradient_multiply`): direct dark UIGradient on a TextButton multiplies TextColor3, making labels unreadable!
         if !l.text.is_empty()
             && matches!(l.kind.as_str(), "button" | "toggle" | "skill_node" | "cooldown_radial" | "viewport_card")
             && !l.bg_top.is_empty()
@@ -393,7 +409,7 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             let mult_ratio = contrast_ratio(fg_mult, bg_mid);
             if rel_luminance(dark_stop) < 0.35 && mult_ratio < 3.0 {
                 let w = json!({
-                    "kind": "dark_gradient_on_text_button",
+                    "kind": "textbutton_dark_gradient_multiply",
                     "id": l.id,
                     "bg_top": l.bg_top,
                     "bg_bot": l.bg_bot,
@@ -406,6 +422,32 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
                     "fix_hint": "Use roblox_ui_export (separates BgFill + Label) or light UIGradient 255->208 over BackgroundColor3"
                 });
                 textbutton_grad_warnings.push(w.clone());
+                design_warnings.push(w);
+            }
+        }
+        // Mobile small_touch_target without UIAspectRatioConstraint check (both mobile canvas and desktop->844x390 downscale)
+        if matches!(l.kind.as_str(), "button" | "toggle" | "slot") && l.aspect_ratio <= 0.0 {
+            let (mob_w, mob_h) = if is_mobile {
+                (l.w as f32, l.h as f32)
+            } else {
+                (l.w as f32 * (844.0 / cw.max(1) as f32), l.h as f32 * (390.0 / ch.max(1) as f32))
+            };
+            if mob_w < 44.0 || mob_h < 44.0 {
+                let ar = ((l.w as f32 / l.h.max(1) as f32) * 100.0).round() / 100.0;
+                let w = json!({
+                    "kind": "small_touch_target_no_aspect_ratio",
+                    "id": l.id,
+                    "canvas_size": [l.w, l.h],
+                    "mobile_844x390_px": [mob_w.round() as i32, mob_h.round() as i32],
+                    "min_mobile_px": [44, 44],
+                    "missing_aspect_ratio_constraint": true,
+                    "detail": format!(
+                        "Control '{}' scales to {}x{}px on mobile 844x390 (<44x44px small_touch_target) and has no UIAspectRatioConstraint (aspect={:.2}); add UIAspectRatioConstraint or increase size for touch ergonomics.",
+                        l.id, mob_w.round() as i32, mob_h.round() as i32, ar
+                    ),
+                    "fix_hint": format!("Add UIAspectRatioConstraint (aspect={:.2}) and/or enlarge '{}' so mobile size >= 44x44px", ar, l.id)
+                });
+                mobile_touch_warnings.push(w.clone());
                 design_warnings.push(w);
             }
         }
@@ -447,9 +489,10 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             "flat_label_ok": flat_label_ok,
             "scroll_auto_canvas_y_ok": scroll_auto_canvas_y_ok,
             "has_scroll_frames": has_scroll_candidate,
-            "screen_insets": "CoreUISafeInsets",
+            "screen_insets": if spec.layout_mode.eq_ignore_ascii_case("fullscreen") { "None" } else { "CoreUISafeInsets" },
             "text_button_gradient_safe": true,
             "text_button_gradient_warnings": textbutton_grad_warnings,
+            "mobile_touch_warnings": mobile_touch_warnings,
             "blocking_overlays": blocking_overlays
         },
         "issues": issues,

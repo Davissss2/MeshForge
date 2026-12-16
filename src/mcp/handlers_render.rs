@@ -515,6 +515,32 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                     None
                 }
             });
+            if let Some(rt) = args.get("ref_tool") {
+                let cmd_str = if let Some(s) = rt.as_str() {
+                    if s.trim().starts_with("ref_tool") { s.to_string() } else { format!("ref_tool {}", s) }
+                } else if let Some(obj) = rt.as_object() {
+                    let st = obj.get("style").or_else(|| obj.get("kind")).and_then(|v| v.as_str()).unwrap_or("rod");
+                    let mut parts = vec![format!("ref_tool {}", st)];
+                    for (k, v) in obj {
+                        if matches!(k.as_str(), "style" | "kind") { continue; }
+                        if let Some(sv) = v.as_str() {
+                            parts.push(format!("{}={}", k, sv));
+                        } else if let Some(nv) = v.as_f64() {
+                            parts.push(format!("{}={}", k, nv));
+                        } else if let Some(arr) = v.as_array() {
+                            let csv: Vec<String> = arr.iter().filter_map(|x| x.as_f64().map(|f| f.to_string())).collect();
+                            if !csv.is_empty() { parts.push(format!("{}={}", k, csv.join(","))); }
+                        }
+                    }
+                    parts.join(" ")
+                } else {
+                    String::new()
+                };
+                if !cmd_str.is_empty() {
+                    let _ = engine.exec(&cmd_str);
+                    used_local_poses = true;
+                }
+            }
             let use_custom = used_local_poses || camera != "current" || dual_view || bg.is_some() || grid || !include_markers || include_phases || ref_image.is_some() || custom_times.is_some();
             let bytes = if let Some(addr) = live_addr.filter(|_| !use_custom) {
                 let q = format!("/api/anim/filmstrip.png?cols={}&rows={}&cell={}&motion_blur={}", cols, rows, cell, if mblur { 1 } else { 0 });
@@ -595,6 +621,32 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                 if let Some(c) = engine.state.clips.get(cname) {
                     engine.state.timeline.active_clip = cname.to_string();
                     engine.state.timeline.duration = c.duration;
+                }
+            }
+            if let Some(rt) = args.get("ref_tool") {
+                let cmd_str = if let Some(s) = rt.as_str() {
+                    if s.trim().starts_with("ref_tool") { s.to_string() } else { format!("ref_tool {}", s) }
+                } else if let Some(obj) = rt.as_object() {
+                    let st = obj.get("style").or_else(|| obj.get("kind")).and_then(|v| v.as_str()).unwrap_or("rod");
+                    let mut parts = vec![format!("ref_tool {}", st)];
+                    for (k, v) in obj {
+                        if matches!(k.as_str(), "style" | "kind") { continue; }
+                        if let Some(sv) = v.as_str() {
+                            parts.push(format!("{}={}", k, sv));
+                        } else if let Some(nv) = v.as_f64() {
+                            parts.push(format!("{}={}", k, nv));
+                        } else if let Some(arr) = v.as_array() {
+                            let csv: Vec<String> = arr.iter().filter_map(|x| x.as_f64().map(|f| f.to_string())).collect();
+                            if !csv.is_empty() { parts.push(format!("{}={}", k, csv.join(","))); }
+                        }
+                    }
+                    parts.join(" ")
+                } else {
+                    String::new()
+                };
+                if !cmd_str.is_empty() {
+                    let _ = engine.exec(&cmd_str);
+                    used_local_poses = true;
                 }
             }
             if let Some(addr) = live_addr.filter(|_| !used_local_poses) {

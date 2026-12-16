@@ -232,36 +232,57 @@ pub fn build_roof_mesh(p: &RoofParams) -> Mesh {
     let top_base = build_skin(&mut m, true);
     let bot_base = build_skin(&mut m, false);
     let stride = (nx + 1) as u32;
-    // Stitch 4 perimeter fascia edges so roof is watertight
+    // Stitch 4 perimeter fascia edges with dedicated non-degenerate edge UVs (zero-area UV fix!)
+    let mut push_fascia_quad = |t0i: u32, t1i: u32, b0i: u32, b1i: u32, u0: f32, u1: f32, nrm: Vec3, flip: bool| {
+        let pt0 = Vec3::from_arr(m.positions[t0i as usize]);
+        let pt1 = Vec3::from_arr(m.positions[t1i as usize]);
+        let pb0 = Vec3::from_arr(m.positions[b0i as usize]);
+        let pb1 = Vec3::from_arr(m.positions[b1i as usize]);
+        let v_top = thick.max(0.05);
+        let base = m.positions.len() as u32;
+        m.push_vert(pt0, nrm, Vec2::new(u0, v_top));
+        m.push_vert(pt1, nrm, Vec2::new(u1, v_top));
+        m.push_vert(pb1, nrm, Vec2::new(u1, 0.0));
+        m.push_vert(pb0, nrm, Vec2::new(u0, 0.0));
+        if flip {
+            m.push_tri(base, base + 2, base + 1);
+            m.push_tri(base, base + 3, base + 2);
+        } else {
+            m.push_tri(base, base + 1, base + 2);
+            m.push_tri(base, base + 2, base + 3);
+        }
+    };
+    let u_span = (span + eaves * 2.0) * 0.5;
+    let u_depth = (depth + eaves * 2.0) * 0.5;
     for ix in 0..nx as u32 {
+        let u0 = (ix as f32 / nx as f32) * u_span;
+        let u1 = ((ix + 1) as f32 / nx as f32) * u_span;
         let t0 = top_base + ix;
         let t1 = t0 + 1;
         let b0 = bot_base + ix;
         let b1 = b0 + 1;
-        m.push_tri(t0, t1, b1);
-        m.push_tri(t0, b1, b0);
+        push_fascia_quad(t0, t1, b0, b1, u0, u1, Vec3::new(0.0, 0.0, -1.0), false);
 
         let rt0 = top_base + nz as u32 * stride + ix;
         let rt1 = rt0 + 1;
         let rb0 = bot_base + nz as u32 * stride + ix;
         let rb1 = rb0 + 1;
-        m.push_tri(rt0, rb1, rt1);
-        m.push_tri(rt0, rb0, rb1);
+        push_fascia_quad(rt0, rt1, rb0, rb1, u0, u1, Vec3::new(0.0, 0.0, 1.0), true);
     }
     for iz in 0..nz as u32 {
+        let u0 = (iz as f32 / nz as f32) * u_depth;
+        let u1 = ((iz + 1) as f32 / nz as f32) * u_depth;
         let t0 = top_base + iz * stride;
         let t1 = t0 + stride;
         let b0 = bot_base + iz * stride;
         let b1 = b0 + stride;
-        m.push_tri(t0, b1, t1);
-        m.push_tri(t0, b0, b1);
+        push_fascia_quad(t0, t1, b0, b1, u0, u1, Vec3::new(-1.0, 0.0, 0.0), true);
 
         let rt0 = top_base + iz * stride + nx as u32;
         let rt1 = rt0 + stride;
         let rb0 = bot_base + iz * stride + nx as u32;
         let rb1 = rb0 + stride;
-        m.push_tri(rt0, rt1, rb1);
-        m.push_tri(rt0, rb1, rb0);
+        push_fascia_quad(rt0, rt1, rb0, rb1, u0, u1, Vec3::new(1.0, 0.0, 0.0), false);
     }
 
     // Ornamental ridge beam + end finials

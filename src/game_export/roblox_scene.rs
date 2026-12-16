@@ -206,14 +206,23 @@ local LIGHTS = {{
 local PROMPT_ANCHORS = {{
 {prompt_rows}}}
 
--- Optional AssetIds.luau fallback lookup
+-- Optional AssetIds.luau & anti-429 MaterialLibrary.luau lookup
 local assetIds: {{ [string]: string }} = {{}}
+local materialLib: any = nil
 do
     local shared = ReplicatedStorage:FindFirstChild("Shared")
     local mod = shared and shared:FindFirstChild("AssetIds")
     if mod and mod:IsA("ModuleScript") then
         local ok, tbl = pcall(require, mod)
         if ok and type(tbl) == "table" then assetIds = tbl end
+    end
+    local mlMod = shared and shared:FindFirstChild("MaterialLibrary")
+    if mlMod and mlMod:IsA("ModuleScript") then
+        local ok, lib = pcall(require, mlMod)
+        if ok and type(lib) == "table" then
+            materialLib = lib
+            if type(lib.InitTemplates) == "function" then pcall(lib.InitTemplates) end
+        end
     end
 end
 
@@ -260,6 +269,9 @@ for _, it in ipairs(INSTANCES) do
                 pp.ObjectText = it.id
                 pp.Parent = host
             end
+        end
+        if materialLib and type(materialLib.ApplyToModel) == "function" then
+            pcall(materialLib.ApplyToModel, clone)
         end
         clone.Parent = sceneFolder
         spawned += 1

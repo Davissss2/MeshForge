@@ -5,6 +5,10 @@
 use std::f32::consts::TAU;
 
 use crate::math::{Vec2, Vec3};
+use super::arch_coastal::{
+    build_arched_arcade_facade, build_glazed_gallery, build_pitched_roof_dormers,
+    build_wrought_iron_balcony,
+};
 use super::arch_env::{append_box_at, build_roof_mesh, fbm3, RoofParams};
 use super::arch_facade::{
     build_balcony, build_entrance_door, build_exterior_utilities, build_flat_parapet_roof,
@@ -38,6 +42,9 @@ pub struct BuildingParams {
     pub door: bool,
     pub ac_units: bool,
     pub roof_detail: bool,
+    pub arcade: bool,
+    pub gallery: bool,
+    pub balcony_style: String,
     pub uv_scale: f32,
     pub seed: u32,
 }
@@ -63,6 +70,9 @@ impl Default for BuildingParams {
             door: true,
             ac_units: false,
             roof_detail: true,
+            arcade: false,
+            gallery: false,
+            balcony_style: String::new(),
             uv_scale: 0.5,
             seed: 0,
         }
@@ -110,6 +120,14 @@ impl BuildingParams {
             "stone" => {
                 self.roof_style = "hip".into(); self.veranda = false;
                 self.win_recess = 0.20; self.door = true;
+            }
+            "coastal_eu" | "harbor" | "port" | "galician" | "mediterranean" => {
+                self.w = 9.2; self.h = 3.1; self.d = 6.8; self.floors = 3;
+                self.roof_style = "hip".into(); self.roof_h = 2.1; self.eaves = 0.42; self.veranda = false;
+                self.bays = 4; self.win_recess = 0.22; self.storefront = false; self.awning = false;
+                self.shutters = true; self.balcony = true; self.door = false; self.ac_units = false;
+                self.roof_detail = true; self.arcade = true; self.gallery = true;
+                self.balcony_style = "wrought_iron".into();
             }
             "timber" => {
                 self.roof_style = "gable".into(); self.veranda = true;
@@ -165,6 +183,7 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
             | "jp_apartment" | "apartment" | "mansion" | "danchi"
             | "jp_house" | "house_jp" | "minka_modern"
             | "jp_warehouse" | "warehouse" | "soko" | "factory"
+            | "coastal_eu" | "harbor" | "port" | "galician" | "mediterranean"
     );
 
     let plinth_h = if is_urban {
@@ -224,10 +243,12 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
         let bays_z = (fd / 2.4).round().clamp(1.0, 6.0) as u32;
 
         let is_ground = fi == 0;
-        let has_storefront = is_ground && p.storefront;
-        let has_shutter_ground = is_ground && p.shutters && !p.storefront && is_industrial;
-        let has_center_door = is_ground && p.door && !has_storefront && !has_shutter_ground && fw >= 3.2;
-        let has_balcony = !is_ground && p.balcony && !is_pagoda;
+        let has_arcade = is_ground && p.arcade && !is_pagoda;
+        let has_storefront = is_ground && p.storefront && !has_arcade;
+        let has_shutter_ground = is_ground && p.shutters && !p.storefront && !has_arcade && is_industrial;
+        let has_center_door = is_ground && p.door && !has_storefront && !has_shutter_ground && !has_arcade && fw >= 3.2;
+        let has_gallery = !is_ground && p.gallery && !is_pagoda && (fi == floors - 1 || !p.balcony);
+        let has_balcony = !is_ground && p.balcony && !has_gallery && !is_pagoda;
         let win_bot_f = if is_urban { 0.28 } else { 0.24 };
         let win_top_f = if is_urban { 0.80 } else { 0.74 };
 
@@ -246,7 +267,7 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
                 build_recessed_story(
                     &mut tgt, cur_y, fw, fh, fd, p.win_recess, bays_x, bays_z,
                     win_bot_f, win_top_f,
-                    has_storefront || has_shutter_ground,
+                    has_storefront || has_shutter_ground || has_arcade,
                     has_balcony,
                     has_center_door,
                     p.shutters && !has_shutter_ground,
@@ -254,7 +275,9 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
                     uv_s,
                 );
             }
-            if has_storefront {
+            if has_arcade {
+                build_arched_arcade_facade(&mut tgt, cur_y, fw, fh, fd, bays_x, uv_s);
+            } else if has_storefront {
                 let show_awn = p.awning && (p.seed == 0 || (seed_hash(p.seed, 7) & 7) != 0);
                 build_storefront_facade(&mut tgt, cur_y, fw, fh, fd, p.win_recess, show_awn, uv_s);
             } else if has_shutter_ground {
@@ -263,8 +286,14 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
             } else if has_center_door {
                 build_entrance_door(&mut tgt, cur_y, fw, fh, fd, p.win_recess, uv_s);
             }
-            if has_balcony {
-                build_balcony(&mut tgt, cur_y, fw, fh, fd, bays_x, uv_s);
+            if has_gallery {
+                build_glazed_gallery(&mut tgt, cur_y, fw, fh, fd, bays_x, uv_s);
+            } else if has_balcony {
+                if p.balcony_style.eq_ignore_ascii_case("wrought_iron") || p.balcony_style.eq_ignore_ascii_case("iron") || p.balcony_style.eq_ignore_ascii_case("forja") {
+                    build_wrought_iron_balcony(&mut tgt, cur_y, fw, fh, fd, bays_x, uv_s);
+                } else {
+                    build_balcony(&mut tgt, cur_y, fw, fh, fd, bays_x, uv_s);
+                }
             }
         }
 
@@ -324,6 +353,13 @@ pub fn build_building_parts_ex(p: &BuildingParams) -> (Mesh, Mesh, Mesh, Mesh, M
                         };
                         build_industrial_roof_details(&mut tgt, cur_y + fh, rh, fw, fd, p.seed, uv_s);
                     }
+                }
+                if p.roof_detail && (p.arcade || p.gallery) && matches!(rstyle.as_str(), "hip" | "gable") {
+                    let mut tgt = FacadeTargets {
+                        plinth: &mut m_plinth, wall: &mut m_wall, trim: &mut m_trim,
+                        win: &mut m_win, roof: &mut m_roof, accent: &mut m_accent,
+                    };
+                    build_pitched_roof_dormers(&mut tgt, cur_y + fh, rh, fw, fd, bays_x, uv_s);
                 }
                 // Projecting eave fascia, rain gutter lip & heavy kawara ridge cap beam
                 let ev = p.eaves.clamp(0.0, 2.0);

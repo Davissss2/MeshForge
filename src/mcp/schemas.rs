@@ -141,7 +141,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "spatial_query",
-                "description": "Spatial JSON query (ray|contacts|bones|craft|framing|lint).",
+                "description": "Spatial JSON query.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -200,7 +200,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_vfx_sheet",
-                "description": "Render cols x rows VFX timeline sheet.",
+                "description": "VFX sheet PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -215,7 +215,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_export_game",
-                "description": "Export game pack (.zip/dir) for godot|unreal|unity|roblox.",
+                "description": "Export game pack.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -230,7 +230,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_ui_grid",
-                "description": "Render Game UI (.png/.svg/.html/.gif/.zip).",
+                "description": "Render Game UI.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -249,7 +249,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_ui_export",
-                "description": "Export Roblox ScreenGui (.luau/.rbxmx/Polaris) + opt upload.",
+                "description": "Export Roblox UI.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -267,6 +267,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "visible": { "type": "boolean" },
                         "modals": { "type": "array" },
                         "polaris_module": { "type": "boolean" },
+                        "view_module": { "type": "boolean" },
                         "polaris_root": { "type": "string" },
                         "out_luau": { "type": "string" },
                         "out_assets": { "type": "string" },
@@ -282,7 +283,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_upload_asset",
-                "description": "Upload PNG/GLB/FBX/WAV -> ImageId + AssetIds.luau.",
+                "description": "Upload Roblox asset.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -511,13 +512,17 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_scene_export",
-                "description": "Export Roblox scene.",
+                "description": "Export Roblox scene + MaterialLibrary.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "name": { "type": "string" },
                         "out_luau": { "type": "string" },
-                        "units": { "type": "string", "enum": ["meters", "studs"] },
+                        "out_material_library": { "type": "string" },
+                        "polaris_root": { "type": "string" },
+                        "material_library": { "type": "boolean" },
+                        "material_variant": { "type": "boolean" },
+                        "units": { "type": "string" },
                         "include_terrain": { "type": "boolean" },
                         "instances": { "type": "array" }
                     }
@@ -563,7 +568,8 @@ pub(super) fn tools_list() -> &'static Value {
                         "inline_image": { "type": "boolean" },
                         "poses_json": { "type": "string" },
                         "clip": { "type": "string" },
-                        "rig_type": { "type": "string" }
+                        "rig_type": { "type": "string" },
+                        "ref_tool": {}
                     },
                     "required": ["path"]
                 }
@@ -620,7 +626,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_anim_audit",
-                "description": "Audit anim clip.",
+                "description": "Audit anim + ref_tool.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -628,7 +634,8 @@ pub(super) fn tools_list() -> &'static Value {
                         "fix": { "type": "boolean" },
                         "poses_json": { "type": "string" },
                         "clip": { "type": "string" },
-                        "rig_type": { "type": "string" }
+                        "rig_type": { "type": "string" },
+                        "ref_tool": {}
                     }
                 }
             }),

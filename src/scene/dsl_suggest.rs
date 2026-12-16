@@ -34,12 +34,12 @@ fn closest_match<'a>(needle: &str, candidates: &[&'a str], max_dist: usize) -> O
 
 const KNOWN_COMMANDS: &[&str] = &[
     "box", "rbox", "sphere", "ico", "cyl", "cone", "torus", "capsule", "plane", "floor", "wedge",
-    "loft", "loft_hull", "lathe", "tube", "tube_path", "extrude", "sdf", "building", "roof", "stairs_kit", "wall_kit", "bridge",
+    "loft", "loft_hull", "boat_hull", "lathe", "tube", "tube_path", "truss_beam", "extrude", "sdf", "building", "roof", "stairs_kit", "wall_kit", "bridge",
     "cliff", "rock", "tree", "foliage", "foliage_cluster", "bush", "grass_patch", "bamboo_cluster", "vines", "lilypad",
     "road_spline", "wall_spline", "fence_spline", "scatter", "scatter_path", "save_asset", "use_asset",
     "mat", "mod", "uv", "pos", "rot", "scale", "parent", "group", "clone", "del", "clear", "env", "light", "fog", "post", "cam", "cam_def", "cam_path",
     "import_mesh", "import_glb", "import", "import_bvh", "import_poses",
-    "rig", "ref_rig", "bind", "kf", "key", "clip", "clip_blend", "nla", "anim_preset", "anim_edit", "seq", "act", "pose_key", "hitstop",
+    "rig", "ref_rig", "ref_tool", "bind", "kf", "key", "clip", "clip_blend", "nla", "anim_preset", "anim_edit", "seq", "act", "pose_key", "hitstop",
     "ik_track", "ik_foot", "ik_hand", "foot_lock", "foot_plant", "spring_bone", "look_at", "space_switch", "driver", "lipsync", "motion_trail",
     "vfx", "fx", "vfx_orb", "vfx_ring", "vfx_beam", "vfx_ribbon", "vfx_burst", "vfx_lightning",
     "vfx_slash_arc", "vfx_mesh_slash", "vfx_crescent", "vfx_dome", "vfx_tornado", "vfx_vortex_cone",

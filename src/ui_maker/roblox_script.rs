@@ -19,10 +19,11 @@ pub use super::roblox_runtime::build_roblox_studio_plugin_luau;
 
 #[derive(Clone, Debug)]
 pub struct RobloxUiExportOptions {
-    pub layout_mode: Option<String>, // "hud" | "modal" | "prompt" | "surface_gui" | None
+    pub layout_mode: Option<String>, // "hud" | "modal" | "prompt" | "surface_gui" | "view_module" | None
     pub patch_mode: bool,            // true -> restyle existing ScreenGui in-place without destroying paths
     pub patch_target: Option<String>,// override ScreenGui name
     pub polaris_module: bool,        // true -> emit --!strict ModuleScript ready for `polaris push`
+    pub view_module: bool,           // true -> emit lightweight HUDView.luau returning { Gui, Root, Refs, Destroy }
     pub surface_face: Option<String>,// SurfaceGui NormalId: Front|Back|Left|Right|Top|Bottom
     pub compact: bool,               // true -> compact single-row ProximityPrompt
     pub embed_animator: bool,        // false -> omit embedded UIAnimator LocalScript (avoids keybind G clash)
@@ -36,6 +37,7 @@ impl Default for RobloxUiExportOptions {
             patch_mode: false,
             patch_target: None,
             polaris_module: false,
+            view_module: false,
             surface_face: None,
             compact: false,
             embed_animator: true,
@@ -92,6 +94,28 @@ pub(super) fn safe_ident(s: &str, idx: usize) -> String {
         format!("_{}", clean)
     } else {
         clean
+    }
+}
+
+fn pascal_ref_key(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut cap_next = true;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if cap_next {
+                out.push(ch.to_ascii_uppercase());
+                cap_next = false;
+            } else {
+                out.push(ch);
+            }
+        } else {
+            cap_next = true;
+        }
+    }
+    if out.is_empty() || out.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        format!("Node{}", out)
+    } else {
+        out
     }
 }
 
@@ -281,6 +305,7 @@ pub fn build_roblox_import_luau_ex(
         if mode_arg == "compact" { p_opts.compact = true; }
         return super::roblox_prod::build_roblox_prompt_luau(spec, &p_opts);
     }
+    let is_view_module = opts.view_module || matches!(base_mode, "view_module" | "view");
     let is_surface = matches!(base_mode, "surface_gui" | "surface" | "kds" | "diegetic");
     let surface_face = {
         let raw_f = opts.surface_face.as_deref()
@@ -296,7 +321,11 @@ pub fn build_roblox_import_luau_ex(
             _ => "Front",
         }
     };
-    let is_modal = if is_surface { false } else { is_modal_spec(spec, opts.layout_mode.as_deref()) };
+    let is_modal = if is_surface {
+        false
+    } else {
+        is_modal_spec(spec, if is_view_module && matches!(base_mode, "view_module" | "view") { None } else { opts.layout_mode.as_deref() })
+    };
     let (nodes, mut roots, stats) = build_spatial_tree(&spec.layers);
     let rpath_rects = build_rpath_rect_map(&spec.layers);
     let merged_assets = collect_spec_asset_map(spec, asset_map);
@@ -687,7 +716,28 @@ end
     }
 
     let gui_class = if is_surface { "SurfaceGui" } else { "ScreenGui" };
-    if opts.polaris_module {
+    if is_view_module {
+        let mut ref_names: Vec<String> = Vec::new();
+        for l in &spec.layers {
+            if !l.visible || l.id.is_empty() { continue; }
+            let pk = pascal_ref_key(&l.id);
+            if !ref_names.contains(&pk) {
+                ref_names.push(pk);
+            }
+        }
+        let ref_doc = if ref_names.is_empty() { "Root".to_string() } else { ref_names.join(", ") };
+        if is_surface {
+            out.push_str(&format!(
+                "--!strict\n-- MeshForge Lightweight View Module (SurfaceGui, 100% Scale-only, Offset = 0)\n-- Refs: {ref_doc}\nexport type ViewHandle = {{\n\tGui: SurfaceGui,\n\tRoot: GuiObject,\n\tRefs: {{ [string]: GuiObject }},\n\tDestroy: () -> (),\n}}\n\nlocal View = {{}}\n\nfunction View.Mount(adorneePart: BasePart?, targetParent: Instance?): ViewHandle\n",
+                ref_doc = ref_doc
+            ));
+        } else {
+            out.push_str(&format!(
+                "--!strict\n-- MeshForge Lightweight View Module (100% Scale-only, Offset = 0)\n-- Refs: {ref_doc}\nexport type ViewHandle = {{\n\tGui: ScreenGui,\n\tRoot: GuiObject,\n\tRefs: {{ [string]: GuiObject }},\n\tDestroy: () -> (),\n}}\n\nlocal View = {{}}\n\nfunction View.Mount(targetParent: Instance?): ViewHandle\n",
+                ref_doc = ref_doc
+            ));
+        }
+    } else if opts.polaris_module {
         if is_surface {
             out.push_str("--!strict\n-- MeshForge Polaris Interactive SurfaceGui Module (PlayerGui + Adornee, 100% Scale-only)\nlocal Builder = {}\n\nfunction Builder.Mount(adorneePart: BasePart?, targetParent: Instance?): SurfaceGui\n");
         } else {
@@ -696,7 +746,7 @@ end
     }
 
     let mount_setup = if is_surface {
-        if opts.polaris_module {
+        if opts.polaris_module || is_view_module {
             r#"local Players = game:GetService("Players")
 local localPg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 local ADORNEE_PART: BasePart? = if adorneePart and adorneePart:IsA("BasePart") then adorneePart else nil
@@ -707,7 +757,7 @@ local localPg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChildOfClas
 local ADORNEE_PART: BasePart? = nil
 local MOUNT_PARENT: Instance = localPg or StarterGui"#.to_string()
         }
-    } else if opts.polaris_module {
+    } else if opts.polaris_module || is_view_module {
         "local MOUNT_PARENT = targetParent or StarterGui".to_string()
     } else {
         "local MOUNT_PARENT = StarterGui".to_string()
@@ -719,18 +769,24 @@ local MOUNT_PARENT: Instance = localPg or StarterGui"#.to_string()
         ""
     };
 
+    let edit_waypoint_header = if is_view_module {
+        String::new()
+    } else {
+        r#"local RunService = game:GetService("RunService")
+local ChangeHistoryService = game:GetService("ChangeHistoryService")
+if RunService:IsEdit() then
+    pcall(function() ChangeHistoryService:SetWaypoint("Before MeshForge UI Transform") end)
+end
+"#.to_string()
+    };
+
     out.push_str(&format!(
         r#"-- =====================================================================
 -- MeshForge -> Roblox Front-Page UI Compiler (100% Scale-Only, Offset=0)
 -- UI: {title} ({w}x{h}) | Mode: {mode_lbl} | Patch: {patch_mode} | Nodes: {tot}
 -- =====================================================================
 local StarterGui = game:GetService("StarterGui")
-{insert_svc}local RunService = game:GetService("RunService")
-local ChangeHistoryService = game:GetService("ChangeHistoryService")
-if RunService:IsEdit() then
-    pcall(function() ChangeHistoryService:SetWaypoint("Before MeshForge UI Transform") end)
-end
-
+{insert_svc}{edit_waypoint_header}
 local GUI_NAME = {gui_name}
 local PATCH_MODE = {patch_mode}
 local THEME_FONT = Font.new({font_url}, {font_weight})
@@ -785,6 +841,7 @@ end
         mode_lbl = if is_surface { "surface_gui" } else if is_modal { "modal_centered" } else { "hud_fullscreen" },
         mode_str = luau_str(if is_surface { "surface_gui" } else if is_modal { "modal_centered" } else { "hud_fullscreen" }),
         insert_svc = insert_svc_line,
+        edit_waypoint_header = edit_waypoint_header,
         gui_class = gui_class,
         mount_setup = mount_setup,
         helpers = helpers,
@@ -793,6 +850,8 @@ end
                 "gui.Face = Enum.NormalId.{face}\ngui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize\ngui.CanvasSize = Vector2.new({w}, {h})\ngui.LightInfluence = 0.15\ngui.AlwaysOnTop = false\nif ADORNEE_PART then gui.Adornee = ADORNEE_PART end",
                 face = surface_face, w = sheet_w, h = sheet_h
             )
+        } else if base_mode == "fullscreen" {
+            "gui.IgnoreGuiInset = true\ngui.ScreenInsets = Enum.ScreenInsets.None".to_string()
         } else {
             "gui.IgnoreGuiInset = false\ngui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets".to_string()
         },
@@ -822,7 +881,61 @@ end
 
     out.push_str(&body);
 
-    if !opts.polaris_module {
+    if is_view_module {
+        out.push_str(
+            r#"
+local Refs: { [string]: GuiObject } = {}
+local _INTERNAL_NAMES: { [string]: boolean } = {
+	BgFill = true, DropShadow = true, InnerBevel = true, InnerGloss = true,
+	RightClip = true, LeftClip = true, CenterMask = true, ModalBackdrop = true,
+	Label = true, Icon = true, Fill = true, Track = true, Knob = true,
+	Title = true, Rarity = true, CooldownLabel = true, Viewport = true,
+}
+local function _isInternalName(name: string): boolean
+	if _INTERNAL_NAMES[name] then return true end
+	if string.sub(name, -7) == "_Shadow" then return true end
+	return false
+end
+for _, desc in ipairs(root:GetDescendants()) do
+	if desc:IsA("GuiObject") and not _isInternalName(desc.Name) then
+		if Refs[desc.Name] == nil then
+			Refs[desc.Name] = desc
+		end
+	end
+end
+"#,
+        );
+        for l in &spec.layers {
+            if !l.visible || l.id.is_empty() { continue; }
+            let raw_name = l.roblox_path.as_deref()
+                .and_then(|rp| normalize_rpath(rp).rsplit('.').next().map(|s| s.to_string()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| l.id.clone());
+            let pk = pascal_ref_key(&raw_name);
+            if pk != raw_name {
+                out.push_str(&format!(
+                    "if Refs[{raw}] and Refs[{pk}] == nil then Refs[{pk}] = Refs[{raw}] end\n",
+                    raw = luau_str(&raw_name),
+                    pk = luau_str(&pk),
+                ));
+            }
+        }
+        out.push_str(
+            r#"
+return {
+	Gui = gui,
+	Root = root,
+	Refs = Refs,
+	Destroy = function()
+		if gui and gui.Parent then gui:Destroy() end
+	end,
+}
+end
+
+return View
+"#,
+        );
+    } else if !opts.polaris_module {
         if opts.embed_animator {
             out.push_str("\nlocal animator = gui:FindFirstChild(\"UIAnimator\") or Instance.new(\"LocalScript\")\nanimator.Name = \"UIAnimator\"\nanimator.Source = [[\n");
             out.push_str(&build_ui_animator_luau(spec));

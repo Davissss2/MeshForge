@@ -393,9 +393,14 @@ pub fn handle_roblox_model_batch(
     }
 
     let upload_mesh = args.get("upload_mesh").and_then(|v| v.as_bool()).unwrap_or(false);
+    let upload_tex = args.get("upload_textures").and_then(|v| v.as_bool()).unwrap_or(false);
+    let emit_mat_lib = args.get("material_library").and_then(|v| v.as_bool()).unwrap_or(true);
+    let use_variants = args.get("material_variant").and_then(|v| v.as_bool()).unwrap_or(false);
+    let atlas_res = args.get("atlas_res").and_then(|v| v.as_u64()).unwrap_or(512).clamp(256, 1024) as u32;
     let out_dir = args.get("out_dir").and_then(|v| v.as_str()).unwrap_or("models_export");
-    let cfg_opt = if upload_mesh { Some(load_cloud_cfg(args)?) } else { None };
+    let cfg_opt = if upload_mesh || upload_tex { Some(load_cloud_cfg(args)?) } else { None };
     let mut asset_map: HashMap<String, String> = HashMap::new();
+    let mut unique_mats: std::collections::BTreeMap<String, (crate::scene::MaterialDef, f32)> = std::collections::BTreeMap::new();
     let mut results: Vec<Value> = Vec::with_capacity(items.len());
 
     for (idx, item) in items.iter().enumerate() {
@@ -474,6 +479,16 @@ pub fn handle_roblox_model_batch(
             };
             let _ = crate::game_export::merge_and_write_model_catalog_luau(Path::new(cat_path), &entry);
         }
+        // Collect unique scene materials across the entire batch (anti-429 deduplication)
+        if emit_mat_lib {
+            let us = target_eng.studs_scale();
+            for o in &target_eng.state.objects {
+                if !o.visible || o.is_ref || o.id.starts_with("UCX_") { continue; }
+                if let Some(mdef) = target_eng.state.materials.get(&o.material) {
+                    unique_mats.entry(mdef.id.clone()).or_insert_with(|| (mdef.clone(), us));
+                }
+            }
+        }
         results.push(json!({
             "name": safe_name,
             "fbx": fbx_path,
@@ -484,6 +499,55 @@ pub fn handle_roblox_model_batch(
             "merge_by_material": merge_by_material,
             "mesh_id": mesh_id
         }));
+    }
+
+    // Anti-429 deduplicated PBR MaterialLibrary.luau: 1 template SurfaceAppearance/MaterialVariant per unique material
+    let mut mat_lib_file: Option<String> = None;
+    let unique_mat_count = unique_mats.len();
+    if emit_mat_lib && !unique_mats.is_empty() {
+        let mut lib_entries: Vec<crate::game_export::RobloxMaterialLibEntry> = Vec::with_capacity(unique_mats.len());
+        let mut tex_jobs: Vec<crate::roblox_cloud::BatchUploadItem> = Vec::new();
+        for (idx_m, (mk, (mdef, us))) in unique_mats.iter().enumerate() {
+            let mut ent = crate::game_export::RobloxMaterialLibEntry::from_material_def(mdef, *us, 4.0);
+            ent.use_material_variant = use_variants && ent.alpha_mode != "Transparency";
+            if upload_tex && cfg_opt.is_some() {
+                let (c_png, n_png, r_png, m_png) = crate::mesh::generate_pbr_1024_maps(mdef, atlas_res, None);
+                tex_jobs.push(crate::roblox_cloud::BatchUploadItem { key: format!("{}:C:{}", idx_m, mk), display_name: format!("Mat_{}_Color", mk), asset_type: "Image".into(), filename: "color.png".into(), mime: "image/png".into(), bytes: c_png });
+                tex_jobs.push(crate::roblox_cloud::BatchUploadItem { key: format!("{}:N:{}", idx_m, mk), display_name: format!("Mat_{}_Normal", mk), asset_type: "Image".into(), filename: "normal.png".into(), mime: "image/png".into(), bytes: n_png });
+                tex_jobs.push(crate::roblox_cloud::BatchUploadItem { key: format!("{}:R:{}", idx_m, mk), display_name: format!("Mat_{}_Rough", mk), asset_type: "Image".into(), filename: "rough.png".into(), mime: "image/png".into(), bytes: r_png });
+                tex_jobs.push(crate::roblox_cloud::BatchUploadItem { key: format!("{}:M:{}", idx_m, mk), display_name: format!("Mat_{}_Metal", mk), asset_type: "Image".into(), filename: "metal.png".into(), mime: "image/png".into(), bytes: m_png });
+            }
+            lib_entries.push(ent);
+        }
+        if let Some(ref cfg) = cfg_opt {
+            if !tex_jobs.is_empty() {
+                for (k, res) in crate::roblox_cloud::upload_assets_parallel(cfg, &tex_jobs, 4) {
+                    if let Ok(r) = res {
+                        let url = r.image_id.as_ref().map(|id| format!("rbxassetid://{}", id)).unwrap_or(r.rbx_url);
+                        let parts: Vec<&str> = k.splitn(3, ':').collect();
+                        if parts.len() == 3 {
+                            if let Ok(idx_m) = parts[0].parse::<usize>() {
+                                if let Some(ent) = lib_entries.get_mut(idx_m) {
+                                    match parts[1] {
+                                        "C" => { ent.color_map = url.clone(); asset_map.insert(format!("Mat_{}_Color", parts[2]), url); }
+                                        "N" => { ent.normal_map = url.clone(); asset_map.insert(format!("Mat_{}_Normal", parts[2]), url); }
+                                        "R" => { ent.roughness_map = url.clone(); asset_map.insert(format!("Mat_{}_Roughness", parts[2]), url); }
+                                        "M" => { ent.metalness_map = url.clone(); asset_map.insert(format!("Mat_{}_Metalness", parts[2]), url); }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let lib_path = args.get("out_material_library").and_then(|v| v.as_str()).map(|s| s.to_string())
+            .or_else(|| polaris_root.map(|pr| Path::new(pr).join("src/Shared/MaterialLibrary.luau").to_string_lossy().to_string()))
+            .unwrap_or_else(|| Path::new(out_dir).join("MaterialLibrary.luau").to_string_lossy().to_string());
+        let lib_luau = crate::game_export::build_roblox_material_library_luau(&lib_entries, polaris_root.is_some());
+        write_file_auto(&lib_path, &lib_luau).map_err(|e| format!("Write MaterialLibrary {}: {}", lib_path, e))?;
+        mat_lib_file = Some(lib_path);
     }
 
     let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
@@ -499,6 +563,8 @@ pub fn handle_roblox_model_batch(
         "ok": true,
         "count": results.len(),
         "models": results,
+        "unique_materials": unique_mat_count,
+        "material_library_file": mat_lib_file,
         "asset_ids_file": assets_out
     })).unwrap_or_default())
 }

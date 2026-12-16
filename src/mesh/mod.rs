@@ -1,6 +1,7 @@
 mod anime_geo;
 pub mod atlas_bake;
 pub mod arch_building;
+mod arch_coastal;
 pub mod arch_craft_kit;
 pub mod arch_env;
 mod arch_facade;
@@ -41,6 +42,7 @@ mod roblox_vfx_geo;
 mod shapes;
 mod sweep;
 pub mod tangents;
+pub mod truss;
 pub mod tube_hull;
 pub mod uv_bake;
 mod vcolor;
@@ -117,6 +119,8 @@ pub use vfx_aaa_geo::{
     make_vfx_mesh_slash, make_vfx_pillar, make_vfx_tornado, make_vfx_vortex_cone,
 };
 
+#[allow(unused_imports)]
+pub use truss::make_truss_beam;
 #[allow(unused_imports)]
 pub use tube_hull::{make_loft_hull, make_tube_path};
 #[allow(unused_imports)]

@@ -31,8 +31,9 @@ pub use roblox_anim_batch::{build_roblox_anim_bundle_luau, BatchAnimClip};
 pub use roblox_catalog::{estimate_scene_height_studs, merge_and_write_model_catalog_luau, CatalogSubMat, ModelCatalogEntry};
 #[allow(unused_imports)]
 pub use roblox_materials::{
-    build_roblox_material_variants_luau, compute_studs_per_tile, infer_roblox_base_material,
-    is_organic_material_pattern, RobloxMaterialVariantSpec,
+    build_roblox_material_library_luau, build_roblox_material_variants_luau, compute_studs_per_tile,
+    infer_roblox_base_material, is_organic_material_pattern, RobloxMaterialLibEntry,
+    RobloxMaterialVariantSpec,
 };
 pub use roblox_model::export_scene_roblox_model_luau;
 pub use roblox_model_rbxmx::export_scene_roblox_model_rbxmx;

@@ -269,6 +269,7 @@ pub fn make_tube_path(params: &[String]) -> Mesh {
 
     let ring = build_profile_ring(segs, &profile);
     let r_len = ring.len();
+    let ring_stride = r_len + 1;
     let mut mesh = Mesh::new();
     let mut arc_len = 0.0f32;
     let ring_uv_scale = (TAU * radius.max(0.01)).max(0.05);
@@ -278,13 +279,14 @@ pub fn make_tube_path(params: &[String]) -> Mesh {
         let idx = ri % m;
         if ri > 0 {
             let prev_idx = (ri - 1) % m;
-            arc_len += (spine[idx].p - spine[prev_idx].p).len();
+            arc_len += (spine[idx].p - spine[prev_idx].p).len().max(1e-3);
         }
         let wp = spine[idx];
         let n = normals[idx];
         let b = binormals[idx];
         let v_coord = arc_len / ring_uv_scale;
-        for (j, &(cx, cy)) in ring.iter().enumerate() {
+        for j in 0..=r_len {
+            let (cx, cy) = ring[j % r_len];
             let dir = n * cx + b * cy;
             let pos = wp.p + dir * wp.r;
             mesh.push_vert(pos, dir.norm(), Vec2::new(j as f32 / r_len as f32, v_coord));
@@ -292,36 +294,41 @@ pub fn make_tube_path(params: &[String]) -> Mesh {
     }
 
     for ri in 0..(ring_count - 1) {
-        let r0 = (ri * r_len) as u32;
-        let r1 = ((ri + 1) * r_len) as u32;
-        for j in 0..r_len {
-            let jn = ((j + 1) % r_len) as u32;
-            let jj = j as u32;
-            mesh.push_tri(r0 + jj, r1 + jj, r1 + jn);
-            mesh.push_tri(r0 + jj, r1 + jn, r0 + jn);
+        let r0 = (ri * ring_stride) as u32;
+        let r1 = ((ri + 1) * ring_stride) as u32;
+        for j in 0..r_len as u32 {
+            mesh.push_tri(r0 + j, r1 + j, r1 + j + 1);
+            mesh.push_tri(r0 + j, r1 + j + 1, r0 + j + 1);
         }
     }
 
-    // Watertight end caps for open paths
+    // Watertight end caps for open paths with clean planar polar UVs (zero degenerate UV faces!)
     if !closed && cap_mode != "open" && cap_mode != "none" {
-        let add_cap = |mesh: &mut Mesh, end_idx: usize, outward_sign: f32, ring_base: u32| {
+        let add_cap = |mesh: &mut Mesh, end_idx: usize, outward_sign: f32| {
             let wp = spine[end_idx];
             let t = tangents[end_idx] * outward_sign;
             let n = normals[end_idx];
             let b = binormals[end_idx];
             if cap_mode == "round" || cap_mode == "dome" || cap_mode == "hemisphere" {
                 let dome_rings = 3usize;
-                let mut prev_base = ring_base;
+                // Ring 0 sits flush with the tube end rim, with dedicated polar disc UVs
+                let mut prev_base = mesh.positions.len() as u32;
+                for &(cx, cy) in &ring {
+                    let rad_dir = n * cx + b * cy;
+                    let pos = wp.p + rad_dir * wp.r;
+                    mesh.push_vert(pos, rad_dir.norm(), Vec2::new(0.5 + 0.48 * cx, 0.5 + 0.48 * cy));
+                }
                 for dr in 1..dome_rings {
                     let phi = (dr as f32 / dome_rings as f32) * FRAC_PI_2;
                     let cr = phi.cos() * wp.r;
                     let ax = phi.sin() * wp.r;
+                    let uv_r = 0.48 * (1.0 - dr as f32 / dome_rings as f32);
                     let cur_base = mesh.positions.len() as u32;
-                    for (j, &(cx, cy)) in ring.iter().enumerate() {
+                    for &(cx, cy) in &ring {
                         let rad_dir = n * cx + b * cy;
                         let pos = wp.p + rad_dir * cr + t * ax;
                         let nrm = (rad_dir * phi.cos() + t * phi.sin()).norm();
-                        mesh.push_vert(pos, nrm, Vec2::new(j as f32 / r_len as f32, 0.0));
+                        mesh.push_vert(pos, nrm, Vec2::new(0.5 + uv_r * cx, 0.5 + uv_r * cy));
                     }
                     for j in 0..r_len {
                         let jj = j as u32;
@@ -347,21 +354,26 @@ pub fn make_tube_path(params: &[String]) -> Mesh {
                     }
                 }
             } else {
-                // Flat cap
+                // Flat cap with dedicated polar disc UVs
+                let rim_base = mesh.positions.len() as u32;
+                for &(cx, cy) in &ring {
+                    let rad_dir = n * cx + b * cy;
+                    mesh.push_vert(wp.p + rad_dir * wp.r, t, Vec2::new(0.5 + 0.48 * cx, 0.5 + 0.48 * cy));
+                }
                 let ctr = mesh.push_vert(wp.p, t, Vec2::new(0.5, 0.5));
                 for j in 0..r_len {
                     let jj = j as u32;
                     let jn = ((j + 1) % r_len) as u32;
                     if outward_sign > 0.0 {
-                        mesh.push_tri(ring_base + jj, ctr, ring_base + jn);
+                        mesh.push_tri(rim_base + jj, ctr, rim_base + jn);
                     } else {
-                        mesh.push_tri(ring_base + jj, ring_base + jn, ctr);
+                        mesh.push_tri(rim_base + jj, rim_base + jn, ctr);
                     }
                 }
             }
         };
-        add_cap(&mut mesh, 0, -1.0, 0);
-        add_cap(&mut mesh, m - 1, 1.0, ((m - 1) * r_len) as u32);
+        add_cap(&mut mesh, 0, -1.0);
+        add_cap(&mut mesh, m - 1, 1.0);
     }
 
     if closed || (cap_mode != "open" && cap_mode != "none") {
@@ -483,6 +495,7 @@ fn to_world_axis(x_lat: f32, y_up: f32, s_long: f32, axis_x: bool) -> Vec3 {
 
 /// Build a parametric sectioned hull/fuselage (`solid` or watertight open-top `hollow=thickness`).
 /// DSL: `loft_hull <id> "s0:w0,h0[,keel,deck,flare,y_off]|..." [segs=24] [rings=4] [hollow=0.0] [cap=1|0] [axis=z|x]`
+/// Also supports parametric boat-hull shorthand (`boat_hull <id> [len=6.0 beam=2.2 depth=0.95 sheer=0.28 bow=0.92 stern=0.55 hollow=0.12 segs=24 rings=4 axis=z|x]`).
 pub fn make_loft_hull(params: &[String]) -> Mesh {
     let mut spec = "";
     let mut segs = 24usize;
@@ -490,6 +503,12 @@ pub fn make_loft_hull(params: &[String]) -> Mesh {
     let mut hollow = 0.0f32;
     let mut cap = true;
     let mut axis_x = false;
+    let mut p_len: Option<f32> = None;
+    let mut p_beam: Option<f32> = None;
+    let mut p_depth: Option<f32> = None;
+    let mut p_sheer: Option<f32> = None;
+    let mut p_bow: Option<f32> = None;
+    let mut p_stern: Option<f32> = None;
     let mut pos_idx = 0usize;
 
     for p in params {
@@ -497,10 +516,16 @@ pub fn make_loft_hull(params: &[String]) -> Mesh {
             match k.to_ascii_lowercase().as_str() {
                 "seg" | "segs" => if let Ok(x) = v.parse::<usize>() { segs = x.clamp(8, 64); },
                 "rings" | "subdiv" | "steps" => if let Ok(x) = v.parse::<usize>() { rings = x.clamp(1, 16); },
-                "hollow" | "wall" | "shell" | "thick" => if let Ok(x) = v.parse::<f32>() { hollow = x.max(0.0); },
+                "hollow" | "wall" | "shell" | "thick" | "bulwark" => if let Ok(x) = v.parse::<f32>() { hollow = x.max(0.0); },
                 "cap" | "caps" | "closed" => cap = v != "0" && !v.eq_ignore_ascii_case("false"),
                 "axis" => axis_x = v.eq_ignore_ascii_case("x"),
                 "stations" | "spec" => spec = v,
+                "len" | "length" | "l" => if let Ok(x) = v.parse::<f32>() { p_len = Some(x.clamp(0.6, 80.0)); },
+                "beam" | "w" | "width" => if let Ok(x) = v.parse::<f32>() { p_beam = Some(x.clamp(0.3, 24.0)); },
+                "depth" | "h" | "height" => if let Ok(x) = v.parse::<f32>() { p_depth = Some(x.clamp(0.15, 12.0)); },
+                "sheer" | "arrufo" => if let Ok(x) = v.parse::<f32>() { p_sheer = Some(x.clamp(0.0, 2.5)); },
+                "bow" | "bow_sharp" => if let Ok(x) = v.parse::<f32>() { p_bow = Some(x.clamp(0.1, 1.0)); },
+                "stern" | "transom" => if let Ok(x) = v.parse::<f32>() { p_stern = Some(x.clamp(0.05, 1.0)); },
                 _ => {}
             }
         } else {
@@ -511,15 +536,31 @@ pub fn make_loft_hull(params: &[String]) -> Mesh {
         }
     }
 
-    let raw = if spec.is_empty() {
+    let raw = if !spec.is_empty() {
+        parse_hull_stations(spec)
+    } else if p_len.is_some() || p_beam.is_some() || p_depth.is_some() || p_sheer.is_some() || p_bow.is_some() || p_stern.is_some() {
+        let hl = p_len.unwrap_or(5.6) * 0.5;
+        let beam = p_beam.unwrap_or(2.1);
+        let depth = p_depth.unwrap_or(0.92);
+        let sheer = p_sheer.unwrap_or(depth * 0.28);
+        let bow_sharp = p_bow.unwrap_or(0.92);
+        let stern_w = beam * p_stern.unwrap_or(0.56);
+        let bow_w = (beam * (1.0 - bow_sharp * 0.94)).max(0.06);
+        let deck_camber = if hollow > 1e-4 { 0.0 } else { depth * 0.14 };
+        vec![
+            HullStation { s: -hl, w: stern_w, h: depth * 0.88, keel: 0.20, deck: deck_camber, flare: 0.12, y_off: sheer * 0.55 },
+            HullStation { s: -hl * 0.42, w: beam * 0.98, h: depth, keel: 0.34, deck: deck_camber, flare: 0.18, y_off: 0.0 },
+            HullStation { s: hl * 0.22, w: beam, h: depth * 1.02, keel: 0.42, deck: deck_camber, flare: 0.22, y_off: sheer * 0.08 },
+            HullStation { s: hl * 0.72, w: beam * 0.56, h: depth * 1.08, keel: 0.72, deck: deck_camber, flare: 0.28, y_off: sheer * 0.52 },
+            HullStation { s: hl, w: bow_w, h: depth * 1.16, keel: bow_sharp, deck: deck_camber, flare: 0.24, y_off: sheer },
+        ]
+    } else {
         vec![
             HullStation { s: -1.8, w: 0.9, h: 0.55, keel: 0.25, deck: 0.08, flare: 0.1, y_off: 0.06 },
             HullStation { s: -0.6, w: 1.6, h: 0.68, keel: 0.35, deck: 0.12, flare: 0.15, y_off: 0.0 },
             HullStation { s: 0.8, w: 1.5, h: 0.72, keel: 0.45, deck: 0.14, flare: 0.2, y_off: 0.0 },
             HullStation { s: 2.0, w: 0.12, h: 0.84, keel: 0.95, deck: 0.12, flare: 0.2, y_off: 0.14 },
         ]
-    } else {
-        parse_hull_stations(spec)
     };
     if raw.len() < 2 {
         return Mesh::new();

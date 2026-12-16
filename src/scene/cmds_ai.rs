@@ -1543,6 +1543,171 @@ impl SceneEngine {
             velocity_spikes.extend(spike_bones);
         }
 
+        // Audit attached tools/props (`ref_tool` or any `rig_attach` object): `tool_tip_up_y` & `clipping_check`
+        let mut tool_reports: Vec<Value> = Vec::new();
+        let r3 = |v: f32| (v * 1000.0).round() / 1000.0;
+        let attached_tools: Vec<&SceneObject> = self
+            .state
+            .objects
+            .iter()
+            .filter(|o| o.visible && o.rig_attach.is_some())
+            .collect();
+        for tool in &attached_tools {
+            let Some(ref att) = tool.rig_attach else { continue; };
+            let Some((rid, bname)) = att.split_once(':') else { continue; };
+            let Some(rig) = self.state.rigs.get(rid) else { continue; };
+            let Some(hand_bi) = rig.bone_index(bname) else { continue; };
+            let mesh = self.get_object_mesh(tool);
+            if mesh.positions.is_empty() { continue; }
+            let local_m = Mat4::from_trs(tool.pos, tool.rot, tool.scale);
+            // Identify grip (closest vertex to local hand origin) and tip (farthest vertex from hand origin)
+            let mut grip_local = Vec3::ZERO;
+            let mut tip_local = Vec3::new(0.0, 1.0, 0.0);
+            let mut min_d2 = f32::MAX;
+            let mut max_d2 = -1.0f32;
+            for &vp in &mesh.positions {
+                let lp = local_m.transform_point(Vec3::from_arr(vp));
+                let d2 = lp.len_sq();
+                if d2 < min_d2 { min_d2 = d2; grip_local = lp; }
+                if d2 > max_d2 { max_d2 = d2; tip_local = lp; }
+            }
+            let tool_len = (tip_local - grip_local).len();
+            let hand_parent = rig.bones[hand_bi].parent.as_deref().and_then(|pn| rig.bone_index(pn));
+            let hand_grandparent = hand_parent.and_then(|pi| rig.bones.get(pi).and_then(|b| b.parent.as_deref()).and_then(|pn| rig.bone_index(pn)));
+
+            let mut tip_y_min = f32::MAX;
+            let mut tip_y_max = f32::MIN;
+            let mut tip_y_start = 0.0f32;
+            let mut tip_y_end = 0.0f32;
+            let mut peak_t = 0.0f32;
+            let mut peak_above_hand = f32::MIN;
+            let mut sum_above_hand = 0.0f32;
+            let mut pitch_min = f32::MAX;
+            let mut pitch_max = f32::MIN;
+            let mut ground_clips = 0usize;
+            let mut body_clips = 0usize;
+            let mut min_ground_clear = f32::MAX;
+            let mut min_body_clear = f32::MAX;
+            let mut worst_frame_t = 0.0f32;
+            let mut clip_details: Vec<String> = Vec::new();
+            let mut frames_json: Vec<Value> = Vec::with_capacity(n);
+
+            let ground_y = rig.origin[1];
+            let unit_scale = 1.0 / self.studs_scale();
+            for s in 0..n {
+                let t = dur * (s as f32 / (n - 1).max(1) as f32);
+                let (wpose, _, _) = rig.compute_pose_matrices(clip_opt, t);
+                let bm = wpose[hand_bi];
+                let hand_w = bm.transform_point(Vec3::ZERO);
+                let grip_w = bm.transform_point(grip_local);
+                let tip_w = bm.transform_point(tip_local);
+                let shaft = tip_w - grip_w;
+                let horiz = shaft.x.hypot(shaft.z).max(1e-5);
+                let pitch_deg = shaft.y.atan2(horiz).to_degrees();
+                let up_y = tip_w.y - hand_w.y;
+
+                if s == 0 { tip_y_start = tip_w.y; }
+                if s + 1 == n { tip_y_end = tip_w.y; }
+                if tip_w.y < tip_y_min { tip_y_min = tip_w.y; }
+                if tip_w.y > tip_y_max { tip_y_max = tip_w.y; peak_t = t; }
+                if up_y > peak_above_hand { peak_above_hand = up_y; }
+                sum_above_hand += up_y;
+                pitch_min = pitch_min.min(pitch_deg);
+                pitch_max = pitch_max.max(pitch_deg);
+
+                // Sample 5 points along shaft (25%..100%) to detect ground and body clipping
+                let mut frame_g_clip = false;
+                let mut frame_b_clip = false;
+                for si in 1..=5 {
+                    let f = 0.25 + 0.75 * (si as f32 / 5.0);
+                    let pt = grip_w + shaft * f;
+                    let g_clear = pt.y - ground_y;
+                    if g_clear < min_ground_clear {
+                        min_ground_clear = g_clear;
+                        if g_clear < 0.02 { worst_frame_t = t; }
+                    }
+                    if g_clear < 0.02 && !frame_g_clip {
+                        frame_g_clip = true;
+                        ground_clips += 1;
+                        if clip_details.len() < 8 {
+                            clip_details.push(format!("ground clip y={:.2} @ {:.2}s", pt.y, t));
+                        }
+                    }
+                    for (bi, b) in rig.bones.iter().enumerate() {
+                        if bi == hand_bi || Some(bi) == hand_parent || Some(bi) == hand_grandparent {
+                            continue;
+                        }
+                        let bl = b.name.to_ascii_lowercase();
+                        let b_rad = if bl.contains("head") {
+                            0.42 * unit_scale
+                        } else if bl.contains("torso") || bl.contains("chest") || bl.contains("spine") {
+                            0.55 * unit_scale
+                        } else if bl.contains("leg") || bl.contains("thigh") || bl.contains("shin") {
+                            0.30 * unit_scale
+                        } else {
+                            continue;
+                        };
+                        let bp = wpose[bi].transform_point(Vec3::ZERO);
+                        let clear = (pt - bp).len() - b_rad;
+                        if clear < min_body_clear {
+                            min_body_clear = clear;
+                            if clear < 0.0 { worst_frame_t = t; }
+                        }
+                        if clear < 0.0 && !frame_b_clip {
+                            frame_b_clip = true;
+                            body_clips += 1;
+                            if clip_details.len() < 8 {
+                                clip_details.push(format!("body clip '{}' (clear={:.2}) @ {:.2}s", b.name, clear, t));
+                            }
+                        }
+                    }
+                }
+
+                frames_json.push(json!({
+                    "t": r3(t),
+                    "tip_y": r3(tip_w.y),
+                    "hand_y": r3(hand_w.y),
+                    "tip_up_y": r3(up_y),
+                    "tip_pitch_deg": r3(pitch_deg)
+                }));
+            }
+
+            let clip_ok = ground_clips == 0 && body_clips == 0;
+            if !clip_ok {
+                warnings.push(format!(
+                    "Attached tool '{}' clips during animation (ground_clips={}, body_clips={}, worst @ {:.2}s): {:?}",
+                    tool.id, ground_clips, body_clips, worst_frame_t, clip_details
+                ));
+            }
+            tool_reports.push(json!({
+                "id": tool.id,
+                "attach": att,
+                "length": r3(tool_len),
+                "tool_tip_up_y": {
+                    "min": r3(tip_y_min),
+                    "max": r3(tip_y_max),
+                    "start": r3(tip_y_start),
+                    "peak": r3(tip_y_max),
+                    "peak_t": r3(peak_t),
+                    "end": r3(tip_y_end),
+                    "peak_above_hand_y": r3(peak_above_hand),
+                    "avg_above_hand_y": r3(sum_above_hand / n as f32),
+                    "tip_pitch_deg_min": r3(pitch_min),
+                    "tip_pitch_deg_max": r3(pitch_max)
+                },
+                "clipping_check": {
+                    "ok": clip_ok,
+                    "ground_clips": ground_clips,
+                    "body_clips": body_clips,
+                    "min_ground_clearance": r3(min_ground_clear),
+                    "min_body_clearance": if min_body_clear < 1e8 { r3(min_body_clear) } else { 999.0 },
+                    "worst_frame_t": r3(worst_frame_t),
+                    "details": clip_details
+                },
+                "frames": frames_json
+            }));
+        }
+
         if clip_opt.is_none() {
             warnings.push("No active animation clip -> fix: `act <rig> cleave` or `anim_preset <rig> walk`".into());
         }
@@ -1565,7 +1730,9 @@ impl SceneEngine {
             warnings.push(format!("Anatomical joint-limit violations: {:?} -> fix: `scene_anim_audit fix=true`", joint_limit_violations));
         }
 
-        json!({
+        let primary_tip = tool_reports.first().and_then(|r| r.get("tool_tip_up_y")).cloned();
+        let primary_clip = tool_reports.first().and_then(|r| r.get("clipping_check")).cloned();
+        let mut out = json!({
             "ok": warnings.is_empty(),
             "active_clip": self.state.timeline.active_clip,
             "duration": dur,
@@ -1579,7 +1746,15 @@ impl SceneEngine {
             "loop_seam_pops": loop_seam_pops,
             "joint_limit_violations": joint_limit_violations,
             "warnings": warnings
-        })
+        });
+        if !tool_reports.is_empty() {
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("tools".into(), Value::Array(tool_reports));
+                if let Some(pt) = primary_tip { obj.insert("tool_tip_up_y".into(), pt); }
+                if let Some(pc) = primary_clip { obj.insert("clipping_check".into(), pc); }
+            }
+        }
+        out
     }
 
     /// Audit AND auto-fix common animation issues: joint hyperextension clamp, foot_lock pin activation, and seamless loop closure!

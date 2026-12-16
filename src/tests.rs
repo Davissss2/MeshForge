@@ -5861,3 +5861,163 @@ hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#1820
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn meshforge_050_parity_primitives_view_module_ref_tool_and_material_library() {
+        let tmp = std::env::temp_dir().join("mf_test_050_parity");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. ui_audit: textbutton_dark_gradient_multiply + mobile small_touch_target without UIAspectRatioConstraint
+        let ui_dsl = r#"
+            ui 844x390 mode=hud title="FishingHUD"
+            label coins_label "1,250" rect=24,72,160,44 fg=#ffffff font_px=24
+            btn close_btn "X" rect=780,72,36,36 bg=#2b1116,#0d0608 border=#ef4444 fg=#ffffff font_px=20 rad=8
+        "#;
+        let (ui_spec, _) = crate::ui_maker::build_ui_from_dsl(ui_dsl);
+        let audit = crate::ui_maker::audit_ui_spec(&ui_spec);
+        let warns = audit["design_warnings"].as_array().unwrap();
+        assert!(
+            warns.iter().any(|w| w["kind"] == "textbutton_dark_gradient_multiply"),
+            "expected textbutton_dark_gradient_multiply warning: {:?}", warns
+        );
+        assert!(
+            warns.iter().any(|w| w["kind"] == "small_touch_target_no_aspect_ratio"),
+            "expected small_touch_target_no_aspect_ratio warning: {:?}", warns
+        );
+        let issues = audit["issues"].as_array().unwrap();
+        assert!(
+            issues.iter().any(|i| i["kind"] == "small_touch_target" && i["missing_aspect_ratio_constraint"] == true),
+            "expected small_touch_target with missing_aspect_ratio_constraint=true: {:?}", issues
+        );
+
+        // 2. roblox_ui_export lightweight view_module returning { Gui, Root, Refs = { CoinsLabel, CloseBtn } }
+        let mut vopts = crate::ui_maker::RobloxUiExportOptions::default();
+        vopts.view_module = true;
+        vopts.layout_mode = Some("hud".into());
+        let view_luau = crate::ui_maker::export_roblox_luau_with_options(
+            &ui_spec, &std::collections::HashMap::new(), &vopts
+        );
+        assert!(view_luau.contains("export type ViewHandle"), "view_module must export ViewHandle type");
+        assert!(view_luau.contains("Enum.ScreenInsets.CoreUISafeInsets"), "view_module must use CoreUISafeInsets");
+        assert!(view_luau.contains("Refs[\"CoinsLabel\"]"), "view_module must expose Refs.CoinsLabel");
+        assert!(view_luau.contains("Refs[\"CloseBtn\"]"), "view_module must expose Refs.CloseBtn");
+        assert!(view_luau.contains("\"_Shadow\"") && view_luau.contains("Label = true") && view_luau.contains("Icon = true"), "view_module must filter _Shadow/Label/Icon helpers from Refs");
+        assert!(!view_luau.contains("UIAnimator"), "view_module must NOT embed UIAnimator controller");
+        assert!(!view_luau.contains("Builder.CreateCard"), "view_module must NOT duplicate factory helpers");
+
+        // 3. ref_rig: roblox_r15_seated (Y=1.85 seat, 5.2H x 4.0W), roblox_r6_seated & roblox_r15_pair (5.2 studs apart)
+        let mut eng_r6 = SceneEngine::empty();
+        assert!(eng_r6.exec("units studs; ref_rig roblox_r6_seated").ok);
+        let r6_count = eng_r6.state.objects.iter().filter(|o| o.is_ref).count();
+        assert!(r6_count >= 6, "roblox_r6_seated expected >=6 ref parts, got {}", r6_count);
+
+        let mut eng_pair = SceneEngine::empty();
+        assert!(eng_pair.exec("units studs; ref_rig roblox_r15_pair").ok);
+        let head_a = eng_pair.state.objects.iter().find(|o| o.id == "__ref_A_Head").unwrap();
+        let head_b = eng_pair.state.objects.iter().find(|o| o.id == "__ref_B_Head").unwrap();
+        let sep = (head_b.pos[0] - head_a.pos[0]).abs();
+        assert!((sep - 5.2).abs() < 0.05, "roblox_r15_pair expected 5.2 stud separation, got {:.3}", sep);
+
+        // 4. New 3D primitives: truss_beam, boat_hull (parametric), building style=coastal_eu (arcade + gallery + wrought_iron)
+        let mut eng_geo = SceneEngine::empty();
+        let rep = eng_geo.exec(
+            r#"
+            mat steel #475569 r=0.3 m=0.85
+            mat wood #8b5a2b r=0.62 m=0.05
+            tube_path pipe_clean "0,0,0|0,1.2,0|1.2,1.2,0|1.2,0,0" r=0.06 bend=0.18 segs=12 cap=round m=steel @-10,0,0
+            truss_beam crane_boom len=8.0 w=0.9 h=0.9 bays=6 r=0.05 shape=box pattern=warren taper=0.65 end_plates=1 m=steel @0,3,0
+            truss_beam stage_tri len=5.0 w=0.6 h=0.6 bays=5 r=0.04 shape=tri pattern=x axis=y m=steel @-6,0,0
+            boat_hull harbor_skiff len=6.2 beam=2.3 depth=0.95 sheer=0.28 bow=0.94 stern=0.52 hollow=0.14 segs=20 rings=4 m=wood @8,0,0
+            building harbor_house style=coastal_eu floors=3 w=9.2 h=3.1 d=6.8 @0,0,-10
+            "#,
+        );
+        assert!(rep.ok && rep.errors.is_empty(), "0.5.0 primitives DSL errors: {:?}", rep.errors);
+        for oid in ["pipe_clean", "crane_boom", "stage_tri", "harbor_skiff"] {
+            let obj = eng_geo.state.objects.iter().find(|o| o.id == oid).unwrap();
+            let mesh = eng_geo.get_object_mesh(obj);
+            assert!(mesh.positions.len() > 80 && mesh.indices.len() > 160, "{} geometry too sparse", oid);
+            assert!(crate::mesh::is_mostly_closed(&mesh), "{} must be watertight", oid);
+            assert!(crate::mesh::signed_volume(&mesh) > 0.01, "{} must have positive volume", oid);
+        }
+        // Zero degenerate UVs out-of-the-box on tube_path & coastal_eu roof (before mod uv:smart)
+        for uv_oid in ["pipe_clean", "harbor_house_roof"] {
+            let obj = eng_geo.state.objects.iter().find(|o| o.id == uv_oid).unwrap();
+            let mesh = eng_geo.get_object_mesh(obj);
+            let uv_st = crate::mesh::uv_audit_stats(&mesh, &crate::math::Mat4::identity(), eng_geo.studs_scale());
+            assert_eq!(uv_st.degenerate_faces, 0, "{} must have 0 degenerate UV faces by default, got {}", uv_oid, uv_st.degenerate_faces);
+        }
+        let coastal_parts: Vec<&str> = eng_geo.state.objects.iter()
+            .filter(|o| o.id.starts_with("harbor_house_"))
+            .map(|o| o.id.as_str())
+            .collect();
+        assert!(coastal_parts.len() >= 5, "coastal_eu building expected >=5 material subparts, got {:?}", coastal_parts);
+
+        // 5. Animation + ref_tool attached to RightHand -> tool_tip_up_y & clipping_check in scene_anim_audit
+        let mut eng_anim = SceneEngine::empty();
+        let rep_a = eng_anim.exec(
+            r#"
+            rig hero r15
+            clip cast dur=0.8
+            kf hero 0.0 upper_arm_r=raise:35 lower_arm_r=bend:30
+            kf hero 0.35 upper_arm_r=raise:115 lower_arm_r=bend:20
+            kf hero 0.8 upper_arm_r=raise:65 lower_arm_r=bend:25
+            ref_tool rod bone=RightHand len=2.4 axis=+y
+            "#,
+        );
+        assert!(rep_a.ok && rep_a.errors.is_empty(), "ref_tool anim DSL errors: {:?}", rep_a.errors);
+        let anim_aud = eng_anim.audit_animation(8);
+        assert!(anim_aud["tool_tip_up_y"]["peak"].as_f64().is_some(), "expected tool_tip_up_y report: {}", anim_aud);
+        assert!(anim_aud["clipping_check"]["ok"].is_boolean(), "expected clipping_check report: {}", anim_aud);
+        assert_eq!(anim_aud["tools"].as_array().unwrap().len(), 1);
+
+        // 6. Anti-429 MaterialLibrary.luau in roblox_scene_export & models_batch
+        let scene_luau = tmp.join("SceneLayout.luau");
+        let mat_lib_path = tmp.join("MaterialLibrary.luau");
+        let rpc_scene = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": "roblox_scene_export",
+                "arguments": {
+                    "name": "HarborTown",
+                    "out_luau": scene_luau.to_string_lossy().to_string(),
+                    "out_material_library": mat_lib_path.to_string_lossy().to_string(),
+                    "instances": [
+                        { "id": "House_1", "model": "HarborHouse", "pos": [0, 0, 0] }
+                    ]
+                }
+            }
+        }).to_string();
+        let res_sc = crate::mcp::handle_rpc_line(&mut eng_geo, None, &rpc_scene).unwrap();
+        assert_ne!(res_sc["result"]["isError"], serde_json::json!(true), "roblox_scene_export failed: {}", res_sc);
+        assert!(mat_lib_path.is_file(), "MaterialLibrary.luau must be generated");
+        let ml_src = std::fs::read_to_string(&mat_lib_path).unwrap();
+        assert!(ml_src.contains("MeshForgeMaterialTemplates"), "MaterialLibrary must create shared template folder");
+        assert!(ml_src.contains("tpl:Clone()"), "MaterialLibrary must :Clone() single SurfaceAppearance template");
+        let sc_src = std::fs::read_to_string(&scene_luau).unwrap();
+        assert!(sc_src.contains("MaterialLibrary"), "SceneLayout must hook MaterialLibrary.ApplyToModel");
+
+        // Also test models_batch deduplicating shared materials into 1 MaterialLibrary.luau
+        let batch_dir = tmp.join("batch_props");
+        let rpc_batch = serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "out_dir": batch_dir.to_string_lossy().to_string(),
+                    "models_batch": [
+                        { "name": "CrateA", "dsl": "mat wood #8b5a2b r=0.6; box b 1,1,1 m=wood" },
+                        { "name": "CrateB", "dsl": "mat wood #8b5a2b r=0.6; mat iron #334155 r=0.3 m=0.9; box b 1,1,1 m=wood; cyl c 0.2,1 m=iron" }
+                    ]
+                }
+            }
+        }).to_string();
+        let res_b = crate::mcp::handle_rpc_line(&mut eng_geo, None, &rpc_batch).unwrap();
+        assert_ne!(res_b["result"]["isError"], serde_json::json!(true), "models_batch failed: {}", res_b);
+        let b_txt = res_b["result"]["content"][0]["text"].as_str().unwrap();
+        let b_json: serde_json::Value = serde_json::from_str(b_txt).unwrap();
+        assert_eq!(b_json["unique_materials"], 2, "wood + iron must deduplicate to 2 unique materials: {}", b_json);
+        assert!(batch_dir.join("MaterialLibrary.luau").is_file(), "models_batch must emit MaterialLibrary.luau");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
