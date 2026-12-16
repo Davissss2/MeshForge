@@ -282,12 +282,13 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_upload_asset",
-                "description": "Upload .png/.jpg/.glb/.fbx/.wav (or batch) -> ImageId + AssetIds.luau.",
+                "description": "Upload PNG/GLB/FBX/WAV -> ImageId + AssetIds.luau.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
                         "files": { "type": "array" },
+                        "resolve_decal_id": { "type": "string" },
                         "display_name": { "type": "string" },
                         "asset_key": { "type": "string" },
                         "out_assets": { "type": "string" },
@@ -318,7 +319,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_video",
-                "description": "Export video (.mp4/.webm/.mov via ffmpeg, or 0-dep .avi/.gif) or storyboard.",
+                "description": "Export video (.mp4/.webm/.avi/.gif) or storyboard.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

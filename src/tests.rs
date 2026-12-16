@@ -4112,13 +4112,13 @@ Frame Time: 0.1
         let center_p = (128 * w + 128) * 4;
         assert!(rgba[center_p + 2] >= 245 && rgba[center_p + 3] == 255, "core cyan must stay intact");
 
-        // 6. roblox_ui_export emits DeviceSafeInsets and does NOT hijack KeyCode.G
+        // 6. roblox_ui_export emits CoreUISafeInsets and does NOT hijack KeyCode.G
         let (ui_spec, _) = crate::ui_maker::build_ui_from_dsl("screen \"Modal\" 1280x720\npanel box rect=300,150,680,420 bg=#111827");
         let ui_luau = crate::ui_maker::export_roblox_luau_with_assets(&ui_spec, &std::collections::HashMap::new());
-        assert!(ui_luau.contains("Enum.ScreenInsets.DeviceSafeInsets"), "UI Luau must set DeviceSafeInsets");
+        assert!(ui_luau.contains("Enum.ScreenInsets.CoreUISafeInsets"), "UI Luau must set CoreUISafeInsets");
         assert!(!ui_luau.contains("Enum.KeyCode.G"), "UIAnimator must NOT hijack KeyCode.G");
         let ui_rbxmx = crate::ui_maker::export_roblox_rbxmx_with_assets(&ui_spec, &std::collections::HashMap::new());
-        assert!(ui_rbxmx.contains("<token name=\"ScreenInsets\">1</token>"), "RBXMX must set ScreenInsets=DeviceSafeInsets");
+        assert!(ui_rbxmx.contains("<token name=\"ScreenInsets\">2</token>"), "RBXMX must set ScreenInsets=CoreUISafeInsets");
         assert!(!ui_rbxmx.contains("Enum.KeyCode.G"), "RBXMX UIAnimator must NOT hijack KeyCode.G");
 
         // 7. scene_vfx_audit must NOT false-positive camera_occlusion: 100% on ground rings / additive beams
@@ -4346,7 +4346,7 @@ Frame Time: 0.1
         let res_ui = crate::mcp::handle_rpc_line(&mut eng, None, &req_ui).unwrap();
         assert_eq!(res_ui["result"]["isError"].as_bool(), None, "P2.1 roblox_ui_export failed: {:?}", res_ui);
         let ui_code = std::fs::read_to_string(&out_ui_luau).unwrap();
-        assert!(ui_code.contains("gui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets"), "P2.1 DeviceSafeInsets missing");
+        assert!(ui_code.contains("gui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets"), "P2.1 CoreUISafeInsets missing");
         assert!(!ui_code.contains("animator.Source = [["), "P2.1 embed_animator=false must NOT embed UIAnimator");
         assert!(!ui_code.contains("\"Slot_1\" .. \"_Shadow\"") && !ui_code.contains("\"Slot_2\" .. \"_Shadow\""),
             "P2.1 must NOT emit _Shadow inside ScrollingFrame/UIListLayout");
@@ -5743,6 +5743,121 @@ hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#1820
         let mound_min_y = mound_m.positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
         assert!(mound_min_y <= -0.85, "mound skirt=0.9 must extend below Y=0, got min_y={}", mound_min_y);
         assert!(crate::mesh::is_mostly_closed(&mound_m) && crate::mesh::signed_volume(&mound_m) > 0.5);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn roblox_ui_gradient_axes_seated_rig_image_id_and_tube_hull_primitives() {
+        let tmp = std::env::temp_dir().join("mf_test_4upgrades");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. UI audit detects dark UIGradient on TextButton + roblox_ui_export isolates BgFill/Label & exports CoreUISafeInsets
+        let ui_dsl = r#"
+            ui 1280x720 mode=hud title="ShopHUD"
+            btn close_x "X" rect=1180,72,56,56 bg=#2b1116,#120709 border=#ef4444 fg=#e2e8f0 font_px=24 rad=10
+            btn withdraw_btn "Retirar" rect=960,580,220,64 bg=#1e293b,#090d16 border=#38bdf8 fg=#ffffff font_px=22 rad=10
+        "#;
+        let (mut ui_spec, ui_rep) = crate::ui_maker::build_ui_from_dsl(ui_dsl);
+        assert!(ui_rep.layers >= 2, "ui_dsl expected >=2 layers, got {}", ui_rep.layers);
+        let audit = crate::ui_maker::audit_ui_spec(&ui_spec);
+        assert_eq!(audit["roblox_audit"]["screen_insets"], "CoreUISafeInsets");
+        assert_eq!(audit["roblox_audit"]["text_button_gradient_safe"], true);
+        let grad_warns = audit["roblox_audit"]["text_button_gradient_warnings"].as_array().unwrap();
+        assert!(grad_warns.len() >= 2, "expected dark_gradient_on_text_button warnings for close_x & withdraw_btn: {:?}", grad_warns);
+        let _ = crate::ui_maker::autofix_ui_spec(&mut ui_spec, "roblox");
+        let luau = crate::ui_maker::export_roblox_luau_with_options(
+            &ui_spec, &std::collections::HashMap::new(), &Default::default()
+        );
+        assert!(luau.contains("Enum.ScreenInsets.CoreUISafeInsets"), "Luau must export CoreUISafeInsets");
+        assert!(luau.contains("BgFill"), "TextButton gradient must isolate onto BgFill");
+        let rbxmx = crate::ui_maker::export_roblox_rbxmx_with_options(
+            &ui_spec, &std::collections::HashMap::new(), &Default::default()
+        );
+        assert!(rbxmx.contains("<token name=\"ScreenInsets\">2</token>"), "RBXMX must export CoreUISafeInsets token 2");
+        assert!(rbxmx.contains("<string name=\"Name\">BgFill</string>"), "RBXMX TextButton gradient must isolate onto BgFill");
+
+        // 2. ref_rig roblox_r15_seated (exact 5.20H x 4.00W studs) + verified manifest.json in roblox_model_export
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(
+            r#"
+            units studs
+            ref_rig roblox_r15_seated
+            mat steel #64748b r=0.28 m=0.88
+            mat wood #8b5a2b r=0.62 m=0.04
+            tube_path chair_frame "-0.9,0,-0.9|-0.9,1.65,-0.9|-0.9,1.65,0.9|-0.9,0,0.9" r=0.09 bend=0.22 segs=14 cap=round m=steel
+            loft_hull boat_hull "-3.0:1.6,0.9,0.2,0.0,0.12,0.12|-1.0:3.0,1.2,0.35,0.0,0.18,0.0|1.2:2.8,1.25,0.45,0.0,0.22,0.0|3.2:0.15,1.45,0.95,0.0,0.25,0.25" hollow=0.14 segs=20 rings=4 m=wood @5,0,0
+            loft_hull solid_hull "-2.0:1.2,0.8,0.2,0.15,0.1,0.0|0.0:2.2,1.0,0.4,0.2,0.15,0.0|2.0:0.1,0.9,0.95,0.1,0.1,0.1" segs=18 rings=3 m=wood @-5,0,0
+            "#,
+        );
+        assert!(rep.ok && rep.errors.is_empty(), "seated rig + tube_path + loft_hull DSL errors: {:?}", rep.errors);
+
+        // Verify ref_rig roblox_r15_seated exact 5.2H x 4.0W studs bounding box
+        let mut rmin = [f32::MAX; 3];
+        let mut rmax = [f32::MIN; 3];
+        for (o, m, wm) in eng.build_all_meshes() {
+            if !o.is_ref { continue; }
+            for &p in &m.positions {
+                let wp = wm.transform_point(crate::math::Vec3::from_arr(p));
+                rmin[0] = rmin[0].min(wp.x); rmin[1] = rmin[1].min(wp.y); rmin[2] = rmin[2].min(wp.z);
+                rmax[0] = rmax[0].max(wp.x); rmax[1] = rmax[1].max(wp.y); rmax[2] = rmax[2].max(wp.z);
+            }
+        }
+        let seated_w = rmax[0] - rmin[0];
+        let seated_h = rmax[1] - rmin[1];
+        assert!((seated_h - 5.2).abs() < 0.05, "roblox_r15_seated height expected 5.2 studs, got {:.3}", seated_h);
+        assert!((seated_w - 4.0).abs() < 0.05, "roblox_r15_seated width expected 4.0 studs, got {:.3}", seated_w);
+
+        // Verify tube_path & loft_hull (hollow + solid) geometry quality (watertight + positive volume)
+        for oid in ["chair_frame", "boat_hull", "solid_hull"] {
+            let obj = eng.state.objects.iter().find(|o| o.id == oid).unwrap();
+            let mesh = eng.get_object_mesh(obj);
+            assert!(mesh.positions.len() > 60 && mesh.indices.len() > 120, "{} mesh too small", oid);
+            assert!(crate::mesh::is_mostly_closed(&mesh), "{} must be watertight", oid);
+            assert!(crate::mesh::signed_volume(&mesh) > 0.01, "{} must have positive outward volume", oid);
+        }
+
+        // Verify roblox_model_export emits manifest.json with verified roblox_offset & roblox_look_vector
+        let exp_dir = tmp.join("export_chair");
+        let rpc_req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "ChairKit",
+                    "out_dir": exp_dir.to_string_lossy().to_string(),
+                    "roblox_axes": true
+                }
+            }
+        }).to_string();
+        let rpc_res = crate::mcp::handle_rpc_line(&mut eng, None, &rpc_req).unwrap();
+        assert_ne!(rpc_res["result"]["isError"], serde_json::json!(true), "roblox_model_export failed: {}", rpc_res);
+        let mf_path = exp_dir.join("manifest.json");
+        assert!(mf_path.is_file(), "manifest.json must be emitted by roblox_model_export");
+        let mf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&mf_path).unwrap()).unwrap();
+        assert_eq!(mf["axes_verified"], true);
+        assert_eq!(mf["roblox_look_vector"], serde_json::json!([0.0, 0.0, -1.0]));
+        assert!(mf["roblox_offset"].as_array().unwrap().len() == 3);
+
+        // 3. Decal -> ImageId payload extraction (plain XML, gzipped XML, binary RBXM)
+        let xml = b"<roblox><Item class=\"Decal\"><Properties><Content name=\"Texture\"><url>http://www.roblox.com/asset/?id=987654321</url></Content></Properties></Item></roblox>";
+        assert_eq!(
+            crate::roblox_cloud::extract_image_id_from_decal_payload(xml, "111222333").as_deref(),
+            Some("987654321")
+        );
+        let mut gz_enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz_enc, xml).unwrap();
+        let gz_bytes = gz_enc.finish().unwrap();
+        assert_eq!(
+            crate::roblox_cloud::extract_image_id_from_decal_payload(&gz_bytes, "111222333").as_deref(),
+            Some("987654321")
+        );
+        let rbxm = b"<roblox!\x89\xff\x0d\x0a\x1a\x0aMETA...rbxassetid://555666777\x00END";
+        assert_eq!(
+            crate::roblox_cloud::extract_image_id_from_decal_payload(rbxm, "111222333").as_deref(),
+            Some("555666777")
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

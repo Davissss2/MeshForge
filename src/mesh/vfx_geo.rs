@@ -331,6 +331,12 @@ pub fn create_primitive(kind: &str, params: &[String]) -> Mesh {
         "sweep" | "profile_sweep" => {
             super::sweep::make_profile_sweep(params)
         }
+        "tube_path" | "tubepath" => {
+            super::tube_hull::make_tube_path(params)
+        }
+        "loft_hull" | "lofthull" | "hull" => {
+            super::tube_hull::make_loft_hull(params)
+        }
         "sphere" | "ball" => {
             let pos: Vec<&String> = params.iter().filter(|p| !p.contains('=')).collect();
             let mut r = pos.first().and_then(|s| s.parse().ok()).unwrap_or(0.5);

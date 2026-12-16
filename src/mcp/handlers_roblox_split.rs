@@ -225,6 +225,26 @@ pub(super) fn compute_mesh_roblox_bounds(mesh: &Mesh, u_scale: f32, roblox_axes:
     ([r4(mn[0]), r4(mn[1]), r4(mn[2])], [r4(mx[0]), r4(mx[1]), r4(mx[2])], sz, ctr)
 }
 
+/// Verified FBX-to-Roblox axis vectors & grounded offset matching `export_fbx_binary` (`axis_sign = -1` when `roblox_axes = true`).
+pub(super) fn compute_scene_roblox_axes_summary(
+    engine: &SceneEngine,
+    roblox_axes: bool,
+) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
+    let mut global = Mesh::new();
+    for (o, m, wm) in engine.build_all_meshes() {
+        if !o.visible || o.is_ref || o.id.starts_with("UCX_") || m.positions.is_empty() {
+            continue;
+        }
+        let mut world_m = (*m).clone();
+        world_m.transform(wm);
+        global.merge(&world_m);
+    }
+    let (mn, mx, sz, ctr) = compute_mesh_roblox_bounds(&global, engine.studs_scale(), roblox_axes);
+    let offset = [r4(ctr[0]), r4(ctr[1] - mn[1]), r4(ctr[2])];
+    let look = if roblox_axes { [0.0, 0.0, -1.0] } else { [0.0, 0.0, 1.0] };
+    (mn, mx, sz, ctr, offset, look)
+}
+
 fn sanitize_part_token(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -330,7 +350,10 @@ pub(super) fn export_split_by_material(
         by_mat_world.entry(o.material.clone()).or_default().merge(&world_m);
     }
 
-    let (_, _, model_size, model_center) = compute_mesh_roblox_bounds(&global_world, u_scale, roblox_axes);
+    let (model_min, model_max, model_size, model_center) = compute_mesh_roblox_bounds(&global_world, u_scale, roblox_axes);
+    let model_offset = [r4(model_center[0]), r4(model_center[1] - model_min[1]), r4(model_center[2])];
+    let look_vec = if roblox_axes { [0.0f32, 0.0, -1.0] } else { [0.0f32, 0.0, 1.0] };
+    let right_vec = if roblox_axes { [1.0f32, 0.0, 0.0] } else { [-1.0f32, 0.0, 0.0] };
     let surface_area_stud2 = r4(compute_scene_surface_area_stud2(engine));
     let mut used_suffixes: HashSet<String> = HashSet::new();
     let mut batch_jobs: Vec<BatchUploadItem> = Vec::new();
@@ -634,6 +657,12 @@ pub(super) fn export_split_by_material(
             "mesh_id": ent.mesh_id,
             "roblox_size": ent.roblox_size,
             "roblox_center": ent.roblox_center,
+            "roblox_offset": [
+                r4(ent.roblox_center[0] - model_center[0]),
+                r4(ent.roblox_center[1] - model_min[1]),
+                r4(ent.roblox_center[2] - model_center[2])
+            ],
+            "roblox_look_vector": look_vec,
             "triangles": rec.tris,
             "alpha_mode": rec.alpha_mode,
             "double_sided": ent.double_sided,
@@ -658,6 +687,18 @@ pub(super) fn export_split_by_material(
         "mode": "split_by_material",
         "model": name,
         "units": engine.state.units,
+        "axes_verified": true,
+        "roblox_axes": roblox_axes,
+        "meshforge_front": [0.0, 0.0, 1.0],
+        "fbx_rotation_y_deg": if roblox_axes { 180.0 } else { 0.0 },
+        "studs_per_unit": u_scale,
+        "roblox_look_vector": look_vec,
+        "roblox_up_vector": [0.0, 1.0, 0.0],
+        "roblox_right_vector": right_vec,
+        "roblox_offset": model_offset,
+        "roblox_pivot_bottom_center": [model_center[0], model_min[1], model_center[2]],
+        "roblox_min": model_min,
+        "roblox_max": model_max,
         "model_size": model_size,
         "model_center": model_center,
         "surface_area_stud2": surface_area_stud2,

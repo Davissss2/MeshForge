@@ -41,6 +41,7 @@ mod roblox_vfx_geo;
 mod shapes;
 mod sweep;
 pub mod tangents;
+pub mod tube_hull;
 pub mod uv_bake;
 mod vcolor;
 mod vfx_aaa_geo;
@@ -116,6 +117,8 @@ pub use vfx_aaa_geo::{
     make_vfx_mesh_slash, make_vfx_pillar, make_vfx_tornado, make_vfx_vortex_cone,
 };
 
+#[allow(unused_imports)]
+pub use tube_hull::{make_loft_hull, make_tube_path};
 #[allow(unused_imports)]
 pub use csg_f64::csg_boolean_f64 as csg_boolean;
 pub use modifiers::{

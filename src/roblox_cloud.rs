@@ -139,6 +139,7 @@ pub struct RobloxUploadResult {
     pub rbx_url: String,
     pub decal_id: Option<String>,
     pub image_id: Option<String>,
+    pub image_id_resolved: bool,
     pub sha256: String,
     pub cached: bool,
     pub moderation_state: Option<String>,
@@ -358,33 +359,146 @@ pub(crate) fn tweak_png_1px(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(crate::textures::encode_png(w, h, &rgba))
 }
 
-/// Resolve a Roblox Decal AssetId -> underlying ImageId via Open Cloud assetdelivery XML if needed.
-fn try_resolve_decal_image_id(api_key: &str, decal_id: &str) -> Option<String> {
-    let url = format!("https://assetdelivery.roblox.com/v1/asset/?id={}", decal_id);
-    for step in 0..6u32 {
-        if let Ok((status, body, _)) = run_curl_with_key(api_key, &["-L", &url]) {
-            let low = body.to_ascii_lowercase();
-            if status == 429 || status >= 500 || low.contains("being generated") {
-                thread::sleep(Duration::from_millis(750 + step as u64 * 350));
+/// Extract underlying Roblox ImageId from a Decal payload (plain XML, gzipped XML, or binary RBXM).
+pub fn extract_image_id_from_decal_payload(payload: &[u8], decal_id: &str) -> Option<String> {
+    if payload.is_empty() {
+        return None;
+    }
+    let decoded: Vec<u8> = if payload.len() >= 2 && payload[0] == 0x1f && payload[1] == 0x8b {
+        use std::io::Read;
+        let mut gz = flate2::read::GzDecoder::new(payload);
+        let mut out = Vec::new();
+        if gz.read_to_end(&mut out).is_ok() && !out.is_empty() {
+            out
+        } else {
+            payload.to_vec()
+        }
+    } else {
+        payload.to_vec()
+    };
+    let text = String::from_utf8_lossy(&decoded);
+    for marker in [
+        "rbxassetid://",
+        "http://www.roblox.com/asset/?id=",
+        "https://www.roblox.com/asset/?id=",
+        "http://assetgame.roblox.com/asset/?id=",
+        "https://assetgame.roblox.com/asset/?id=",
+    ] {
+        let mut search = text.as_ref();
+        while let Some(idx) = search.find(marker) {
+            let rest = &search[idx + marker.len()..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() && digits != decal_id {
+                return Some(digits);
+            }
+            search = rest;
+        }
+    }
+    None
+}
+
+fn run_curl_bytes(api_key: Option<&str>, args: &[&str]) -> Result<(u16, Vec<u8>), String> {
+    let mut cmd = Command::new(curl_bin());
+    cmd.args(["-sS", "--compressed", "--connect-timeout", "10", "--max-time", "30", "-w", "\n%{http_code}"]);
+    if api_key.is_some() {
+        cmd.args(["-K", "-"]);
+    }
+    cmd.args(args)
+        .stdin(if api_key.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("Failed invoking {}: {}", curl_bin(), e))?;
+    if let (Some(key), Some(mut stdin)) = (api_key, child.stdin.take()) {
+        let safe_key: String = key.chars().filter(|&c| c != '"' && c != '\n' && c != '\r').collect();
+        let _ = writeln!(stdin, "header = \"x-api-key: {}\"", safe_key);
+    }
+    let out = child.wait_with_output().map_err(|e| format!("curl wait failed: {}", e))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).to_string());
+    }
+    let raw = out.stdout;
+    if let Some(pos) = raw.iter().rposition(|&b| b == b'\n') {
+        let code = std::str::from_utf8(&raw[pos + 1..]).unwrap_or("0").trim().parse::<u16>().unwrap_or(0);
+        return Ok((code, raw[..pos].to_vec()));
+    }
+    Ok((0, raw))
+}
+
+/// Resolve a Roblox Decal/Image AssetId -> guaranteed usable ImageId (never leaves a raw DecalId when XML/RBXM/Open Cloud resolves it).
+/// Returns `(resolved_image_id, is_confirmed_image)`.
+fn try_resolve_decal_image_id_ex(api_key: &str, raw_id: &str) -> (Option<String>, bool) {
+    // Strategy 1: Open Cloud Asset Delivery API -> signed CDN URL -> gunzip/XML/RBXM parse
+    let oc_delivery = format!("https://apis.roblox.com/asset-delivery-api/v1/assetId/{}", raw_id);
+    for step in 0..4u32 {
+        if let Ok((status, body, _)) = run_curl_with_key(api_key, &[&oc_delivery]) {
+            if status == 429 || status >= 500 {
+                thread::sleep(Duration::from_millis(650 + step as u64 * 350));
                 continue;
             }
-            if status >= 400 {
-                return None;
-            }
-            for marker in ["rbxassetid://", "http://www.roblox.com/asset/?id=", "https://www.roblox.com/asset/?id="] {
-                if let Some(idx) = body.find(marker) {
-                    let rest = &body[idx + marker.len()..];
-                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                    if !digits.is_empty() && digits != decal_id {
-                        return Some(digits);
+            if (200..300).contains(&status) {
+                if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                    if let Some(loc) = v.get("location").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+                        if let Ok((st2, bytes)) = run_curl_bytes(None, &["-L", loc]) {
+                            if (200..300).contains(&st2) {
+                                // PNG/JPEG magic bytes => this asset IS ALREADY a direct ImageId (not a Decal wrapper)!
+                                if bytes.starts_with(&[0x89, b'P', b'N', b'G']) || bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                                    return (Some(raw_id.to_string()), true);
+                                }
+                                if let Some(img_id) = extract_image_id_from_decal_payload(&bytes, raw_id) {
+                                    return (Some(img_id), true);
+                                }
+                            }
+                        }
                     }
                 }
             }
-            return None;
+            break;
         }
-        thread::sleep(Duration::from_millis(600));
+        thread::sleep(Duration::from_millis(500));
     }
-    None
+
+    // Strategy 2: Legacy AssetDelivery v1 with `--compressed` + binary-safe gzip/RBXM extraction (no x-api-key first, then with key)
+    let legacy_url = format!("https://assetdelivery.roblox.com/v1/asset/?id={}", raw_id);
+    for use_key in [false, true] {
+        for step in 0..3u32 {
+            let key_opt = if use_key { Some(api_key) } else { None };
+            if let Ok((status, bytes)) = run_curl_bytes(key_opt, &["-L", &legacy_url]) {
+                let low = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+                if status == 429 || status >= 500 || low.contains("being generated") {
+                    thread::sleep(Duration::from_millis(750 + step as u64 * 350));
+                    continue;
+                }
+                if (200..300).contains(&status) {
+                    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) || bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                        return (Some(raw_id.to_string()), true);
+                    }
+                    if let Some(img_id) = extract_image_id_from_decal_payload(&bytes, raw_id) {
+                        return (Some(img_id), true);
+                    }
+                }
+                break;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    // Strategy 3: Check Open Cloud Assets v1 metadata (`assetType == "Image"`)
+    let meta_url = format!("https://apis.roblox.com/assets/v1/assets/{}", raw_id);
+    if let Ok((status, body, _)) = run_curl_with_key(api_key, &[&meta_url]) {
+        if (200..300).contains(&status) {
+            if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                if v.get("assetType").and_then(|x| x.as_str()).map(|s| s.eq_ignore_ascii_case("Image")).unwrap_or(false) {
+                    return (Some(raw_id.to_string()), true);
+                }
+            }
+        }
+    }
+
+    (None, false)
+}
+
+fn try_resolve_decal_image_id(api_key: &str, decal_id: &str) -> Option<String> {
+    try_resolve_decal_image_id_ex(api_key, decal_id).0
 }
 
 fn curl_bin() -> &'static str {
@@ -428,14 +542,38 @@ pub fn upload_asset_bytes(
     {
         let _g = cache_lock().lock().ok();
         let cache = load_cache();
-        if let Some(aid) = cache.get(&key_hash) {
+        if let Some(aid_cached) = cache.get(&key_hash).cloned() {
             let is_img = asset_type.eq_ignore_ascii_case("Image") || asset_type.eq_ignore_ascii_case("Decal");
-            let decal_id = cache.get(&format!("decal:{}", key_hash)).cloned();
+            let mut aid = aid_cached;
+            let mut decal_id = cache.get(&format!("decal:{}", key_hash)).cloned();
+            let mut resolved_flag = cache.get(&format!("img_resolved:{}", key_hash)).map(|v| v == "1").unwrap_or(false);
+            // Upgrade stale cache hits that may have stored an unresolved DecalId from older runs
+            if is_img && !resolved_flag {
+                drop(cache);
+                let (res_opt, confirmed) = try_resolve_decal_image_id_ex(&cfg.api_key, &aid);
+                if let Some(real_img) = res_opt {
+                    if real_img != aid && decal_id.is_none() {
+                        decal_id = Some(aid.clone());
+                    }
+                    aid = real_img;
+                    resolved_flag = confirmed;
+                    let mut cache2 = load_cache();
+                    cache2.insert(key_hash.clone(), aid.clone());
+                    if let Some(ref did) = decal_id {
+                        cache2.insert(format!("decal:{}", key_hash), did.clone());
+                    }
+                    if resolved_flag {
+                        cache2.insert(format!("img_resolved:{}", key_hash), "1".into());
+                    }
+                    save_cache(&cache2);
+                }
+            }
             return Ok(RobloxUploadResult {
                 asset_id: aid.clone(),
                 rbx_url: format!("rbxassetid://{}", aid),
                 decal_id,
                 image_id: if is_img { Some(aid.clone()) } else { None },
+                image_id_resolved: !is_img || resolved_flag,
                 sha256: digest,
                 cached: true,
                 moderation_state: Some("Approved".into()),
@@ -555,20 +693,30 @@ pub fn upload_asset_bytes(
     let mut aid = raw_aid.clone();
     let mut decal_id: Option<String> = None;
     let mut image_id: Option<String> = None;
+    let mut image_id_resolved = true;
     let mut warning: Option<String> = None;
     let is_tex = asset_type.eq_ignore_ascii_case("Decal") || asset_type.eq_ignore_ascii_case("Image");
     if is_tex {
         if asset_type.eq_ignore_ascii_case("Decal") {
             decal_id = Some(raw_aid.clone());
         }
-        if let Some(real_img_id) = try_resolve_decal_image_id(&cfg.api_key, &raw_aid) {
-            if decal_id.is_none() {
+        let (resolved_opt, confirmed) = try_resolve_decal_image_id_ex(&cfg.api_key, &raw_aid);
+        if let Some(real_img_id) = resolved_opt {
+            if real_img_id != raw_aid && decal_id.is_none() {
                 decal_id = Some(raw_aid.clone());
             }
             aid = real_img_id.clone();
             image_id = Some(real_img_id);
+            image_id_resolved = confirmed;
         } else {
             image_id = Some(raw_aid.clone());
+            image_id_resolved = asset_type.eq_ignore_ascii_case("Image");
+            if !image_id_resolved {
+                warning = Some(format!(
+                    "Could not resolve DecalId {} to underlying ImageId via Open Cloud/AssetDelivery; verify assetType=Image or re-run roblox_upload_asset with resolve_decal_id={}",
+                    raw_aid, raw_aid
+                ));
+            }
         }
         if let Some(cdn_rej) = wait_asset_content_ready(&cfg.api_key, &aid) {
             mod_state = Some(cdn_rej);
@@ -618,6 +766,9 @@ pub fn upload_asset_bytes(
         if let Some(ref did) = decal_id {
             cache.insert(format!("decal:{}", key_hash), did.clone());
         }
+        if is_tex && image_id_resolved {
+            cache.insert(format!("img_resolved:{}", key_hash), "1".into());
+        }
         save_cache(&cache);
     }
     Ok(RobloxUploadResult {
@@ -625,6 +776,7 @@ pub fn upload_asset_bytes(
         asset_id: aid,
         decal_id,
         image_id,
+        image_id_resolved,
         sha256: digest,
         cached: false,
         moderation_state: mod_state,

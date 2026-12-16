@@ -543,7 +543,7 @@ impl SceneEngine {
             }
             "add" | "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
-            | "ring" | "pipe" | "arc_tube" | "arctube" | "thread" | "screw" | "lathe" | "extrude" | "extrude2d" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
+            | "ring" | "pipe" | "arc_tube" | "arctube" | "thread" | "screw" | "lathe" | "extrude" | "extrude2d" | "tube" | "tube_path" | "tubepath" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "loft_hull" | "lofthull" | "hull" | "sdf" | "sculpt" | "meta"
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
             | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
             | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve" | "chain_links" | "chain_spline"
@@ -796,7 +796,7 @@ impl SceneEngine {
             }
             "box" | "cube" | "rbox" | "bbox" | "sphere" | "ball" | "cyl" | "cylinder" | "rcyl" | "bcyl"
             | "cone" | "pyramid" | "torus" | "donut" | "knot" | "plane" | "floor" | "capsule" | "ico" | "dodeca"
-            | "ring" | "pipe" | "arc_tube" | "arctube" | "thread" | "screw" | "lathe" | "extrude" | "extrude2d" | "tube" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "sdf" | "sculpt" | "meta"
+            | "ring" | "pipe" | "arc_tube" | "arctube" | "thread" | "screw" | "lathe" | "extrude" | "extrude2d" | "tube" | "tube_path" | "tubepath" | "spline" | "taper_tube" | "sweep" | "profile_sweep" | "spring" | "helix" | "loft" | "loft_hull" | "lofthull" | "hull" | "sdf" | "sculpt" | "meta"
             | "terrain" | "gear" | "arch" | "stairs" | "text" | "text3d" | "vtext" | "quad" | "empty" | "pivot"
             | "plate" | "curved_plate" | "shell_plate" | "drape" | "cloth_panel" | "banner"
             | "hair_lock" | "hair" | "hair_strand" | "hair_crown" | "hair_cluster" | "membrane" | "wing_sheet" | "cape_sheet" | "ribbon_curve" | "chain_links" | "chain_spline"

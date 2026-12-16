@@ -1,6 +1,6 @@
-// Ghost Reference Rig (`ref_rig roblox_r6 | roblox_r15 | clear | fit`)
-// Spawns non-exportable semi-transparent 1:1 Roblox R6/R15 body guide so AI can model
-// hair, armor, helmets, and weapons directly on the avatar and obtain exact Roblox offsetCF!
+// Ghost Reference Rig (`ref_rig roblox_r6 | roblox_r15 | roblox_r15_seated | clear | fit`)
+// Spawns non-exportable semi-transparent 1:1 Roblox R6/R15 standing or seated body guide so AI can model
+// hair, armor, chairs, bleachers, vehicles, and weapons directly on the avatar and obtain exact Roblox offsetCF!
 
 use serde_json::{json, Value};
 
@@ -40,8 +40,12 @@ fn ref_limb_display_name(ref_id: &str) -> &str {
         "__ref_LowerTorso" => "LowerTorso",
         "__ref_LeftUpperArm" => "LeftUpperArm",
         "__ref_RightUpperArm" => "RightUpperArm",
+        "__ref_LeftLowerArm" => "LeftLowerArm",
+        "__ref_RightLowerArm" => "RightLowerArm",
         "__ref_LeftUpperLeg" => "LeftUpperLeg",
         "__ref_RightUpperLeg" => "RightUpperLeg",
+        "__ref_LeftLowerLeg" => "LeftLowerLeg",
+        "__ref_RightLowerLeg" => "RightLowerLeg",
         other => other.strip_prefix("__ref_").unwrap_or(other),
     }
 }
@@ -68,29 +72,70 @@ impl SceneEngine {
         ghost_mat.opacity = 0.28;
         self.state.materials.insert("__ref_ghost".into(), ghost_mat);
 
+        let mut off = [0.0f32; 3];
+        let mut seat_y_override: Option<f32> = None;
+        for a in args.iter().skip(1) {
+            if let Some(rest) = a.strip_prefix('@') {
+                let nums: Vec<f32> = rest.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                if nums.len() >= 3 {
+                    off = [nums[0], nums[1], nums[2]];
+                }
+            } else if let Some((k, v)) = a.split_once('=') {
+                if matches!(k.to_ascii_lowercase().as_str(), "seat_y" | "y") {
+                    if let Ok(sy) = v.parse::<f32>() {
+                        seat_y_override = Some(sy);
+                    }
+                }
+            }
+        }
+
         let sc = if self.state.units.eq_ignore_ascii_case("studs") { 5.0 / 1.8 } else { 1.0 };
         let sp = |v: f32| format!("{:.3}", v * sc);
         match mode.as_str() {
+            "roblox_r15_seated" | "r15_seated" | "seated" => {
+                // Exact Roblox R15 Seated reference silhouette: 5.20 studs tall x 4.00 studs wide (facing +Z in MeshForge -> -Z in Roblox).
+                // Seat pan surface rests at Y=1.65 studs (overrideable via seat_y=<val>) for chair/bleacher/vehicle clearance QA.
+                let stud_u = 1.0 / self.studs_scale();
+                let dy = seat_y_override.map(|sy| sy - 1.65 * stud_u).unwrap_or(0.0);
+                let ss = |v: f32| format!("{:.4}", v * stud_u);
+                let pt = |x: f32, y: f32, z: f32| [off[0] + x * stud_u, off[1] + y * stud_u + dy, off[2] + z * stud_u];
+                // Shins (feet planted at Y=0.0 studs)
+                self.state.objects.push(ref_part("__ref_LeftLowerLeg", "rbox", vec![&ss(0.90), &ss(1.80), &ss(0.90), &ss(0.08), "2"], pt(0.55, 0.90, 1.55), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightLowerLeg", "rbox", vec![&ss(0.90), &ss(1.80), &ss(0.90), &ss(0.08), "2"], pt(-0.55, 0.90, 1.55), [0.0; 3]));
+                // Thighs extending forward (+Z) over seat pan (bottom at Y=1.55..1.65)
+                self.state.objects.push(ref_part("__ref_LeftUpperLeg", "rbox", vec![&ss(0.92), &ss(0.90), &ss(1.85), &ss(0.08), "2"], pt(0.55, 2.00, 0.85), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightUpperLeg", "rbox", vec![&ss(0.92), &ss(0.90), &ss(1.85), &ss(0.08), "2"], pt(-0.55, 2.00, 0.85), [0.0; 3]));
+                // Pelvis & Torso resting on seat pan (Y=1.65) against backrest (Z=-0.60)
+                self.state.objects.push(ref_part("__ref_LowerTorso", "rbox", vec![&ss(2.00), &ss(0.70), &ss(1.05), &ss(0.08), "2"], pt(0.0, 2.00, -0.05), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_UpperTorso", "rbox", vec![&ss(2.10), &ss(1.55), &ss(1.05), &ss(0.10), "2"], pt(0.0, 3.125, -0.08), [0.0; 3]));
+                // Head: exact top at Y = 4.575 + 0.625 = 5.200 studs
+                self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&ss(1.25), &ss(1.25), &ss(1.25), &ss(0.16), "3"], pt(0.0, 4.575, -0.05), [0.0; 3]));
+                // Arms: exact outer X span = +/- (1.55 + 0.45) = +/- 2.000 studs -> 4.000 studs total width
+                self.state.objects.push(ref_part("__ref_LeftUpperArm", "rbox", vec![&ss(0.90), &ss(1.35), &ss(0.90), &ss(0.08), "2"], pt(1.55, 3.22, 0.02), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightUpperArm", "rbox", vec![&ss(0.90), &ss(1.35), &ss(0.90), &ss(0.08), "2"], pt(-1.55, 3.22, 0.02), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LeftLowerArm", "rbox", vec![&ss(0.82), &ss(0.80), &ss(1.25), &ss(0.08), "2"], pt(1.52, 2.45, 0.62), [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightLowerArm", "rbox", vec![&ss(0.82), &ss(0.80), &ss(1.25), &ss(0.08), "2"], pt(-1.52, 2.45, 0.62), [0.0; 3]));
+            }
             "roblox_r15" | "r15" => {
                 // Exact 1:1 Roblox R15 5-stud proportions (auto-scales for meters or units studs!)
-                self.state.objects.push(ref_part("__ref_LowerTorso", "rbox", vec![&sp(0.44), &sp(0.22), &sp(0.26), &sp(0.03), "2"], [0.0, 0.98 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_UpperTorso", "rbox", vec![&sp(0.48), &sp(0.44), &sp(0.28), &sp(0.04), "2"], [0.0, 1.28 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&sp(0.36), &sp(0.36), &sp(0.36), &sp(0.06), "3"], [0.0, 1.66 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftUpperArm", "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [0.36 * sc, 1.22 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightUpperArm", "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [-0.36 * sc, 1.22 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftUpperLeg", "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [0.13 * sc, 0.44 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightUpperLeg", "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [-0.13 * sc, 0.44 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LowerTorso", "rbox", vec![&sp(0.44), &sp(0.22), &sp(0.26), &sp(0.03), "2"], [off[0], off[1] + 0.98 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_UpperTorso", "rbox", vec![&sp(0.48), &sp(0.44), &sp(0.28), &sp(0.04), "2"], [off[0], off[1] + 1.28 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&sp(0.36), &sp(0.36), &sp(0.36), &sp(0.06), "3"], [off[0], off[1] + 1.66 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LeftUpperArm", "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [off[0] + 0.36 * sc, off[1] + 1.22 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightUpperArm", "rbox", vec![&sp(0.20), &sp(0.56), &sp(0.20), &sp(0.03), "2"], [off[0] - 0.36 * sc, off[1] + 1.22 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LeftUpperLeg", "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [off[0] + 0.13 * sc, off[1] + 0.44 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightUpperLeg", "rbox", vec![&sp(0.20), &sp(0.84), &sp(0.22), &sp(0.03), "2"], [off[0] - 0.13 * sc, off[1] + 0.44 * sc, off[2]], [0.0; 3]));
             }
             "roblox_r6" | "r6" => {
                 // Exact 1:1 Roblox R6 blocky 5-stud proportions (matches preset roblox_r6 & roblox_r6_studs)
-                self.state.objects.push(ref_part("__ref_Torso", "rbox", vec![&sp(0.72), &sp(0.72), &sp(0.36), &sp(0.025), "2"], [0.0, 1.08 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&sp(0.42), &sp(0.38), &sp(0.42), &sp(0.07), "3"], [0.0, 1.63 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftArm", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [0.54 * sc, 1.08 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightArm", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [-0.54 * sc, 1.08 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_LeftLeg", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [0.18 * sc, 0.36 * sc, 0.0], [0.0; 3]));
-                self.state.objects.push(ref_part("__ref_RightLeg", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [-0.18 * sc, 0.36 * sc, 0.0], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_Torso", "rbox", vec![&sp(0.72), &sp(0.72), &sp(0.36), &sp(0.025), "2"], [off[0], off[1] + 1.08 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_Head", "rbox", vec![&sp(0.42), &sp(0.38), &sp(0.42), &sp(0.07), "3"], [off[0], off[1] + 1.63 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LeftArm", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] + 0.54 * sc, off[1] + 1.08 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightArm", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] - 0.54 * sc, off[1] + 1.08 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_LeftLeg", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] + 0.18 * sc, off[1] + 0.36 * sc, off[2]], [0.0; 3]));
+                self.state.objects.push(ref_part("__ref_RightLeg", "rbox", vec![&sp(0.34), &sp(0.72), &sp(0.34), &sp(0.025), "2"], [off[0] - 0.18 * sc, off[1] + 0.36 * sc, off[2]], [0.0; 3]));
             }
-            other => return Err(format!("unknown ref_rig '{}' (use roblox_r6 | roblox_r15 | clear | fit)", other)),
+            other => return Err(format!("unknown ref_rig '{}' (use roblox_r6 | roblox_r15 | roblox_r15_seated | clear | fit)", other)),
         }
         Ok(())
     }

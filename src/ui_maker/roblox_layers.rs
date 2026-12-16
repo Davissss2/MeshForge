@@ -637,9 +637,10 @@ pub(super) fn emit_luau_node(
             let is_dis = l.state == "disabled";
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
-                 {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.BackgroundColor3 = Color3.fromRGB(255,255,255)\n\
+                 {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.BackgroundTransparency = 1; {var}.ClipsDescendants = true\n\
                  {ind}{var}:SetAttribute(\"MFKind\", \"cooldown_radial\"); {var}:SetAttribute(\"MFState\", {stt}); {var}:SetAttribute(\"Disabled\", {dis}); {var}:SetAttribute(\"Value\", {pct:.3}); {var}:SetAttribute(\"CooldownDuration\", 0)\n\
-                 {ind}Instance.new(\"UIAspectRatioConstraint\", {var}).AspectRatio = 1; addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, false)\n\
+                 {ind}Instance.new(\"UIAspectRatioConstraint\", {var}).AspectRatio = 1; addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
+                 {ind}local {var}_bg = makeEl(\"Frame\", \"BgFill\", {var}, 0.5, 0.5, 1, 1, {z}, false); {var}_bg.BackgroundColor3 = Color3.fromRGB(255,255,255); addCorner({var}_bg, {rad:.4}); addGrad({var}_bg, {top}, {bot}, false)\n\
                  {ind}mkImg(\"Icon\", {var}, 0.5, 0.5, 0.76, 0.76, {z2}, {pr}, {img}, nil, \"\")\n\
                  {ind}local rc = makeEl(\"Frame\", \"RightClip\", {var}, 0.75, 0.5, 0.5, 1, {z3}, false); rc.BackgroundTransparency = 1; rc.ClipsDescendants = true\n\
                  {ind}local rf = makeEl(\"Frame\", \"Fill\", rc, 0.0, 0.5, 2, 1, {z3}, false); rf.BackgroundColor3 = Color3.fromRGB(6,10,18); rf.BackgroundTransparency = 0.28; addCorner(rf, 0.5)\n\
@@ -660,9 +661,10 @@ pub(super) fn emit_luau_node(
             let is_dis = l.state == "disabled";
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
-                 {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.BackgroundColor3 = Color3.fromRGB(255,255,255)\n\
+                 {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.BackgroundTransparency = 1; {var}.ClipsDescendants = true\n\
                  {ind}{var}:SetAttribute(\"MFKind\", \"viewport_card\"); {var}:SetAttribute(\"MFState\", {stt}); {var}:SetAttribute(\"Disabled\", {dis}); {var}:SetAttribute(\"MeshForgePreset\", {pr})\n\
-                 {ind}addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, false); addInnerBevel({var}, {rad:.4})\n\
+                 {ind}addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border); addInnerBevel({var}, {rad:.4})\n\
+                 {ind}local {var}_bg = makeEl(\"Frame\", \"BgFill\", {var}, 0.5, 0.5, 1, 1, {z}, false); {var}_bg.BackgroundColor3 = Color3.fromRGB(255,255,255); addCorner({var}_bg, {rad:.4}); addGrad({var}_bg, {top}, {bot}, false)\n\
                  {ind}local vp = makeEl(\"ViewportFrame\", \"Viewport\", {var}, 0.5, 0.39, 0.88, 0.66, {z2}, false)\n\
                  {ind}vp.BackgroundColor3 = Color3.fromRGB(8, 13, 24); vp.BackgroundTransparency = 0.22; vp.Ambient = Color3.fromRGB(200, 210, 230); vp.LightColor = Color3.fromRGB(255, 248, 235); vp:SetAttribute(\"MeshForgePreset\", {pr}); addCorner(vp, {rad:.4})\n\
                  {ind}mkLabel(\"Title\", {var}, 0.5, 0.80, 0.90, 0.16, {z3}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {fpx})\n\

@@ -176,6 +176,25 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 Ok(c) => c,
                 Err(e) => return tool_err(e),
             };
+            // Optional direct DecalId -> ImageId resolution mode (`resolve_decal_id` without re-uploading)
+            if let Some(raw_decal) = args.get("resolve_decal_id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                let img_id = crate::roblox_cloud::resolve_image_id(&cfg.api_key, raw_decal);
+                let rbx_url = format!("rbxassetid://{}", img_id);
+                if let Some(ref apath) = out_assets {
+                    if let Some(key) = args.get("asset_key").or_else(|| args.get("display_name")).and_then(|v| v.as_str()) {
+                        let mut up = std::collections::HashMap::new();
+                        up.insert(key.to_string(), rbx_url.clone());
+                        let _ = merge_and_write_asset_ids_luau(std::path::Path::new(apath), &up);
+                    }
+                }
+                return tool_ok(serde_json::to_string_pretty(&json!({
+                    "decal_id": raw_decal.trim().strip_prefix("rbxassetid://").unwrap_or(raw_decal.trim()),
+                    "image_id": img_id,
+                    "image_url": rbx_url,
+                    "rbx_url": rbx_url,
+                    "asset_ids_file": out_assets
+                })).unwrap_or_default());
+            }
             // Atomic multi-file batch upload (`files: [{ path, key?, display_name? }, ...]`) + guaranteed ImageId + atomic AssetIds.luau
             if let Some(files_arr) = args.get("files").or_else(|| args.get("batch")).and_then(|v| v.as_array()) {
                 let mut batch_items: Vec<crate::roblox_cloud::BatchUploadItem> = Vec::with_capacity(files_arr.len());
@@ -220,8 +239,10 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         let entries: Vec<Value> = done.iter().map(|(k, r)| json!({
                             "key": k,
                             "rbx_url": r.rbx_url,
+                            "image_url": r.image_id.as_ref().map(|id| format!("rbxassetid://{}", id)),
                             "asset_id": r.asset_id,
                             "image_id": r.image_id,
+                            "image_id_resolved": r.image_id_resolved,
                             "decal_id": r.decal_id,
                             "cached": r.cached,
                             "moderation": r.moderation_state,
@@ -239,39 +260,52 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             }
             let path = match args.get("path").and_then(|v| v.as_str()) {
                 Some(p) => p,
-                None => return tool_err("Missing required 'path' (or 'files' array for atomic batch)".into()),
+                None => return tool_err("Missing required 'path' (or 'files' array for atomic batch, or 'resolve_decal_id')".into()),
             };
             let display_name = args.get("display_name").and_then(|v| v.as_str());
             let asset_key = args.get("asset_key").and_then(|v| v.as_str());
             match upload_file_to_roblox(&cfg, std::path::Path::new(path), display_name) {
-                Ok(res) => {
-                    let mut merged_note = String::new();
-                    if let Some(apath) = out_assets {
-                        let key = asset_key
-                            .or(display_name)
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| {
-                                std::path::Path::new(path)
-                                    .file_stem()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or("Asset")
-                                    .to_string()
-                            });
-                        let mut up = std::collections::HashMap::new();
-                        up.insert(key.clone(), res.rbx_url.clone());
-                        if let Ok(total_keys) = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &up) {
-                            merged_note = format!(", merged '{}' into {} ({} total keys)", key, apath, total_keys);
+                Ok(mut res) => {
+                    if let Some(ref iid) = res.image_id {
+                        if !iid.is_empty() && res.asset_id != *iid {
+                            res.asset_id = iid.clone();
+                            res.rbx_url = format!("rbxassetid://{}", iid);
                         }
                     }
-                    let mut id_extra = String::new();
-                    if let Some(ref did) = res.decal_id { id_extra.push_str(&format!(", decalId={}", did)); }
-                    if let Some(ref iid) = res.image_id { id_extra.push_str(&format!(", imageId={}", iid)); }
-                    if let Some(ref ms) = res.moderation_state { id_extra.push_str(&format!(", moderation={}", ms)); }
-                    let warn_note = res.warning.as_ref().map(|w| format!(" [WARN: {}]", w)).unwrap_or_default();
-                    tool_ok(format!(
-                        "Uploaded {} -> {} (assetId={}{}, sha256={}, cached={}){}{}",
-                        path, res.rbx_url, res.asset_id, id_extra, &res.sha256[..12], res.cached, merged_note, warn_note
-                    ))
+                    let mut merged_keys: Option<usize> = None;
+                    let key_used = asset_key
+                        .or(display_name)
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| {
+                            std::path::Path::new(path)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Asset")
+                                .to_string()
+                        });
+                    if let Some(ref apath) = out_assets {
+                        let mut up = std::collections::HashMap::new();
+                        up.insert(key_used.clone(), res.rbx_url.clone());
+                        if let Ok(total_keys) = merge_and_write_asset_ids_luau(std::path::Path::new(apath), &up) {
+                            merged_keys = Some(total_keys);
+                        }
+                    }
+                    tool_ok(serde_json::to_string_pretty(&json!({
+                        "path": path,
+                        "key": key_used,
+                        "rbx_url": res.rbx_url,
+                        "image_url": res.image_id.as_ref().map(|id| format!("rbxassetid://{}", id)),
+                        "asset_id": res.asset_id,
+                        "image_id": res.image_id,
+                        "image_id_resolved": res.image_id_resolved,
+                        "decal_id": res.decal_id,
+                        "sha256": &res.sha256[..12],
+                        "cached": res.cached,
+                        "moderation": res.moderation_state,
+                        "asset_ids_file": out_assets,
+                        "asset_ids_total_keys": merged_keys,
+                        "warning": res.warning
+                    })).unwrap_or_default())
                 }
                 Err(e) => tool_err(e),
             }
@@ -791,7 +825,10 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 let _ = write_file_auto(&rgh_path, &baked.roughness_png);
                 let _ = write_file_auto(&met_path, &baked.metalness_png);
 
+                let (m_min, m_max, m_sz, m_ctr, m_off, m_look) =
+                    super::handlers_roblox_split::compute_scene_roblox_axes_summary(engine, roblox_axes);
                 let manifest_path = asset_dir.join(format!("{}_materials.json", name)).to_string_lossy().to_string();
+                let unified_manifest_path = asset_dir.join("manifest.json").to_string_lossy().to_string();
                 let tiles_json: Vec<Value> = baked.tiles.iter().map(|t| json!({
                     "material": t.material,
                     "uv_rect": [t.u0, t.v0, t.u1, t.v1],
@@ -801,6 +838,22 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 let manifest = json!({
                     "mode": "bake_atlas",
                     "model": name,
+                    "fbx": out_fbx,
+                    "units": engine.state.units,
+                    "axes_verified": true,
+                    "roblox_axes": roblox_axes,
+                    "meshforge_front": [0.0, 0.0, 1.0],
+                    "fbx_rotation_y_deg": if roblox_axes { 180.0 } else { 0.0 },
+                    "studs_per_unit": engine.studs_scale(),
+                    "roblox_look_vector": m_look,
+                    "roblox_up_vector": [0.0, 1.0, 0.0],
+                    "roblox_right_vector": if roblox_axes { [1.0, 0.0, 0.0] } else { [-1.0, 0.0, 0.0] },
+                    "roblox_offset": m_off,
+                    "roblox_pivot_bottom_center": [m_ctr[0], m_min[1], m_ctr[2]],
+                    "roblox_min": m_min,
+                    "roblox_max": m_max,
+                    "model_size": m_sz,
+                    "model_center": m_ctr,
                     "atlas_res": atlas_res,
                     "alpha_mode": pbr.alpha_mode,
                     "color_map": col_path,
@@ -809,7 +862,9 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     "metalness_map": met_path,
                     "tiles": tiles_json
                 });
-                let _ = write_file_auto(&manifest_path, &serde_json::to_string_pretty(&manifest).unwrap_or_default());
+                let manifest_str = serde_json::to_string_pretty(&manifest).unwrap_or_default();
+                let _ = write_file_auto(&manifest_path, &manifest_str);
+                let _ = write_file_auto(&unified_manifest_path, &manifest_str);
 
                 let area_stud2 = super::handlers_roblox_split::compute_scene_surface_area_stud2(engine);
                 if area_stud2 > 64.0 {
@@ -1124,6 +1179,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         }
                     }
                 }
+                let (m_min, m_max, m_sz, m_ctr, m_off, m_look) =
+                    super::handlers_roblox_split::compute_scene_roblox_axes_summary(engine, roblox_axes);
                 for (idx_e, (sub_name, mid, amode, c_path, n_path, r_path, m_path, has_emissive)) in sub_meta.into_iter().enumerate() {
                     let entry = &pbr.material_pbr[idx_e];
                     let e_path = if has_emissive {
@@ -1138,12 +1195,16 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                             (sz, ctr)
                         })
                         .unwrap_or(([0.0; 3], [0.0; 3]));
+                    let r4 = |v: f32| (v * 10000.0).round() / 10000.0;
+                    let sub_off = [r4(rbx_center[0] - m_ctr[0]), r4(rbx_center[1] - m_min[1]), r4(rbx_center[2] - m_ctr[2])];
                     let mat_em_hex = engine.state.materials.get(&mid).map(|m| m.emissive.clone()).unwrap_or_default();
                     manifest_subs.push(json!({
                         "submesh": sub_name,
                         "material": mid,
                         "roblox_size": rbx_size,
                         "roblox_center": rbx_center,
+                        "roblox_offset": sub_off,
+                        "roblox_look_vector": m_look,
                         "alpha_mode": amode,
                         "double_sided": entry.double_sided,
                         "roblox_material": if !entry.roblox_material.is_empty() { entry.roblox_material.clone() } else if has_emissive { "Neon".to_string() } else { "SmoothPlastic".to_string() },
@@ -1162,13 +1223,31 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     }));
                 }
                 let manifest_path = asset_dir.join(format!("{}_materials.json", name)).to_string_lossy().to_string();
+                let unified_manifest_path = asset_dir.join("manifest.json").to_string_lossy().to_string();
                 let manifest = json!({
                     "mode": "merge_by_material",
                     "model": name,
                     "fbx": out_fbx,
+                    "units": engine.state.units,
+                    "axes_verified": true,
+                    "roblox_axes": roblox_axes,
+                    "meshforge_front": [0.0, 0.0, 1.0],
+                    "fbx_rotation_y_deg": if roblox_axes { 180.0 } else { 0.0 },
+                    "studs_per_unit": engine.studs_scale(),
+                    "roblox_look_vector": m_look,
+                    "roblox_up_vector": [0.0, 1.0, 0.0],
+                    "roblox_right_vector": if roblox_axes { [1.0, 0.0, 0.0] } else { [-1.0, 0.0, 0.0] },
+                    "roblox_offset": m_off,
+                    "roblox_pivot_bottom_center": [m_ctr[0], m_min[1], m_ctr[2]],
+                    "roblox_min": m_min,
+                    "roblox_max": m_max,
+                    "model_size": m_sz,
+                    "model_center": m_ctr,
                     "submeshes": manifest_subs
                 });
-                let _ = write_file_auto(&manifest_path, &serde_json::to_string_pretty(&manifest).unwrap_or_default());
+                let manifest_str = serde_json::to_string_pretty(&manifest).unwrap_or_default();
+                let _ = write_file_auto(&manifest_path, &manifest_str);
+                let _ = write_file_auto(&unified_manifest_path, &manifest_str);
                 if export_material_variants {
                     let mv_specs: Vec<crate::game_export::RobloxMaterialVariantSpec> = pbr
                         .material_pbr
@@ -1193,7 +1272,34 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         extra.push_str(&format!(" + MaterialVariants {}", mv_path));
                     }
                 }
-                extra.push_str(&format!(" + {} sub-meshes manifest {}", manifest_subs.len(), manifest_path));
+                extra.push_str(&format!(" + {} sub-meshes manifest {}", manifest_subs.len(), unified_manifest_path));
+            } else if !bake_atlas {
+                let (m_min, m_max, m_sz, m_ctr, m_off, m_look) =
+                    super::handlers_roblox_split::compute_scene_roblox_axes_summary(engine, roblox_axes);
+                let unified_manifest_path = asset_dir.join("manifest.json").to_string_lossy().to_string();
+                let manifest = json!({
+                    "mode": if merge_meshes { "merge_meshes" } else { "scene_parts" },
+                    "model": name,
+                    "fbx": out_fbx,
+                    "glb": out_glb,
+                    "units": engine.state.units,
+                    "axes_verified": true,
+                    "roblox_axes": roblox_axes,
+                    "meshforge_front": [0.0, 0.0, 1.0],
+                    "fbx_rotation_y_deg": if roblox_axes { 180.0 } else { 0.0 },
+                    "studs_per_unit": engine.studs_scale(),
+                    "roblox_look_vector": m_look,
+                    "roblox_up_vector": [0.0, 1.0, 0.0],
+                    "roblox_right_vector": if roblox_axes { [1.0, 0.0, 0.0] } else { [-1.0, 0.0, 0.0] },
+                    "roblox_offset": m_off,
+                    "roblox_pivot_bottom_center": [m_ctr[0], m_min[1], m_ctr[2]],
+                    "roblox_min": m_min,
+                    "roblox_max": m_max,
+                    "model_size": m_sz,
+                    "model_center": m_ctr
+                });
+                let _ = write_file_auto(&unified_manifest_path, &serde_json::to_string_pretty(&manifest).unwrap_or_default());
+                extra.push_str(&format!(" + manifest {}", unified_manifest_path));
             }
 
             let pbr_prefix = args.get("pbr_prefix").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());

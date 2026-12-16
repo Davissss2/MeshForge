@@ -34,7 +34,7 @@ fn closest_match<'a>(needle: &str, candidates: &[&'a str], max_dist: usize) -> O
 
 const KNOWN_COMMANDS: &[&str] = &[
     "box", "rbox", "sphere", "ico", "cyl", "cone", "torus", "capsule", "plane", "floor", "wedge",
-    "loft", "lathe", "tube", "extrude", "sdf", "building", "roof", "stairs_kit", "wall_kit", "bridge",
+    "loft", "loft_hull", "lathe", "tube", "tube_path", "extrude", "sdf", "building", "roof", "stairs_kit", "wall_kit", "bridge",
     "cliff", "rock", "tree", "foliage", "foliage_cluster", "bush", "grass_patch", "bamboo_cluster", "vines", "lilypad",
     "road_spline", "wall_spline", "fence_spline", "scatter", "scatter_path", "save_asset", "use_asset",
     "mat", "mod", "uv", "pos", "rot", "scale", "parent", "group", "clone", "del", "clear", "env", "light", "fog", "post", "cam", "cam_def", "cam_path",

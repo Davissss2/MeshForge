@@ -54,7 +54,7 @@ impl SceneEngine {
                     && matches!(
                         kind_l.as_str(),
                         "cyl" | "cylinder" | "rcyl" | "bcyl" | "sphere" | "ball" | "cone" | "pyramid" | "capsule" | "ico" | "dodeca"
-                            | "gear" | "pipe" | "ring" | "torus" | "arc_tube"
+                            | "gear" | "pipe" | "ring" | "torus" | "arc_tube" | "tube_path" | "tubepath"
                             | "anime_head" | "vox_hair" | "vox_pagoda" | "vox_shrine" | "hair_crown" | "hair_cluster"
                             | "vfx_orb" | "vfx_trail" | "vfx_ring" | "vfx_sigil" | "sigil" | "magic_circle" | "vfx_blossom" | "blossom" | "vfx_petal" | "petal" | "vfx_flares" | "vfx_spikes" | "vfx_crown" | "vfx_cloud" | "vfx_smoke_cloud" | "vfx_plume" | "vfx_impact_lines" | "vfx_speedlines" | "impact_lines" | "vfx_sphere" | "vfx_dome" | "vfx_ribbon" | "ribbon" | "vfx_arc" | "slash"
                     );
@@ -142,7 +142,7 @@ impl SceneEngine {
                 || matches!(
                     kind_l.as_str(),
                     "sdf" | "sculpt" | "meta" | "sweep" | "profile_sweep" | "spline" | "taper_tube"
-                        | "tube" | "ribbon_curve" | "hair_lock" | "hair" | "hair_strand"
+                        | "tube" | "tube_path" | "tubepath" | "loft_hull" | "lofthull" | "hull" | "ribbon_curve" | "hair_lock" | "hair" | "hair_strand"
                 )
                 || tok.contains(':')
             {

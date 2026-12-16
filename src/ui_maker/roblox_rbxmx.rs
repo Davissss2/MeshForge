@@ -70,8 +70,18 @@ fn emit_rbxmx_node(
     };
     let is_active = l.active.unwrap_or(matches!(cls, "TextButton" | "TextBox" | "ScrollingFrame"));
 
+    let bg_bot = if l.bg_bot.is_empty() { bg } else { &l.bg_bot };
+    let split_btn_grad = cls == "TextButton" && !invisible && !bg_bot.eq_ignore_ascii_case(bg);
+    let eff_bg_trans = if split_btn_grad { 1.0 } else { bg_trans };
+
     let mut extra_props = String::new();
-    if matches!(cls, "TextButton" | "TextLabel" | "TextBox") {
+    if cls == "TextButton" {
+        extra_props.push_str("<bool name=\"AutoButtonColor\">false</bool>");
+    }
+    if split_btn_grad {
+        // Isolate UIGradient onto BgFill + Text onto child Label so UIGradient NEVER multiplies TextColor3 in Roblox!
+        extra_props.push_str("<string name=\"Text\"></string>");
+    } else if matches!(cls, "TextButton" | "TextLabel" | "TextBox") {
         let (rtxt, is_rich) = rich_to_roblox_richtext(&l.text);
         let rich_xml = if is_rich { "<bool name=\"RichText\">true</bool>" } else { "" };
         if l.font_px > 0.5 {
@@ -118,11 +128,11 @@ fn emit_rbxmx_node(
          <int name=\"ZIndex\">{z}</int>{tp}</Properties>\n",
         ind = indent, cls = cls, name = xml_esc(&safe_ident(&l.id, node.layer_idx)),
         pos = rbx_scale_udim2(cx, cy), sz = rbx_scale_udim2(ws, hs),
-        bg = rbx_xml_c3(bg, "#167ad0"), bt = bg_trans,
+        bg = rbx_xml_c3(bg, "#167ad0"), bt = eff_bg_trans,
         act = if is_active { "true" } else { "false" },
         z = node.layer_idx + 1, tp = extra_props,
     ));
-    if matches!(cls, "TextButton" | "TextLabel" | "TextBox") && l.font_px <= 0.5 {
+    if !split_btn_grad && matches!(cls, "TextButton" | "TextLabel" | "TextBox") && l.font_px <= 0.5 {
         out.push_str(&format!(
             "{ind}  <Item class=\"UITextSizeConstraint\"><Properties><int name=\"MinTextSize\">8</int><int name=\"MaxTextSize\">48</int></Properties></Item>\n",
             ind = indent
@@ -134,6 +144,38 @@ fn emit_rbxmx_node(
              {ind}  <Item class=\"UIStroke\"><Properties><Color3 name=\"Color\">{bc}</Color3><float name=\"Thickness\">{st:.4}</float><token name=\"ApplyStrokeMode\">1</token><token name=\"StrokeSizingMode\">1</token></Properties></Item>\n",
             ind = indent, cs = r_scale, bc = rbx_xml_c3(brd, "#2c150b"), st = st_scale
         ));
+    }
+    if split_btn_grad {
+        let [tr, tg, tb] = hex_to_rgb_f32(bg);
+        let [br, bgc, bb] = hex_to_rgb_f32(bg_bot);
+        out.push_str(&format!(
+            "{ind}  <Item class=\"Frame\"><Properties><string name=\"Name\">BgFill</string><Vector2 name=\"AnchorPoint\"><X>0.5</X><Y>0.5</Y></Vector2><UDim2 name=\"Position\"><XS>0.5</XS><XO>0</XO><YS>0.5</YS><YO>0</YO></UDim2><UDim2 name=\"Size\"><XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO></UDim2><Color3 name=\"BackgroundColor3\"><R>1</R><G>1</G><B>1</B></Color3><float name=\"BackgroundTransparency\">{bt}</float><bool name=\"Active\">false</bool><int name=\"BorderSizePixel\">0</int><int name=\"ZIndex\">{z}</int></Properties>\n\
+             {ind}    <Item class=\"UICorner\"><Properties><UDim name=\"CornerRadius\"><S>{cs:.4}</S><O>0</O></UDim></Properties></Item>\n\
+             {ind}    <Item class=\"UIGradient\"><Properties><float name=\"Rotation\">90</float><ColorSequence name=\"Color\">0 {tr:.3} {tg:.3} {tb:.3} 0 1 {br:.3} {bgc:.3} {bb:.3} 0 </ColorSequence></Properties></Item>\n\
+             {ind}  </Item>\n",
+            ind = indent, bt = bg_trans, z = node.layer_idx + 1, cs = r_scale,
+            tr = tr, tg = tg, tb = tb, br = br, bgc = bgc, bb = bb,
+        ));
+        if !l.text.is_empty() {
+            let (rtxt, is_rich) = rich_to_roblox_richtext(&l.text);
+            let rich_xml = if is_rich { "<bool name=\"RichText\">true</bool>" } else { "" };
+            let txt_sz_xml = if l.font_px > 0.5 {
+                format!("<bool name=\"TextScaled\">false</bool><float name=\"TextSize\">{:.1}</float>", l.font_px.clamp(6.0, 240.0))
+            } else {
+                "<bool name=\"TextScaled\">true</bool>".to_string()
+            };
+            out.push_str(&format!(
+                "{ind}  <Item class=\"TextLabel\"><Properties><string name=\"Name\">Label</string><Vector2 name=\"AnchorPoint\"><X>0.5</X><Y>0.5</Y></Vector2><UDim2 name=\"Position\"><XS>0.5</XS><XO>0</XO><YS>0.5</YS><YO>0</YO></UDim2><UDim2 name=\"Size\"><XS>0.88</XS><XO>0</XO><YS>0.74</YS><YO>0</YO></UDim2><float name=\"BackgroundTransparency\">1</float><bool name=\"Active\">false</bool><int name=\"BorderSizePixel\">0</int><int name=\"ZIndex\">{z2}</int><string name=\"Text\">{txt}</string><Color3 name=\"TextColor3\">{fgc}</Color3>{rich}{tsz}</Properties>\n",
+                ind = indent, z2 = node.layer_idx + 3, txt = xml_esc(&rtxt), fgc = rbx_xml_c3(fg, "#ffffff"), rich = rich_xml, tsz = txt_sz_xml,
+            ));
+            if l.font_px <= 0.5 {
+                out.push_str(&format!(
+                    "{ind}    <Item class=\"UITextSizeConstraint\"><Properties><int name=\"MinTextSize\">8</int><int name=\"MaxTextSize\">48</int></Properties></Item>\n",
+                    ind = indent
+                ));
+            }
+            out.push_str(&format!("{ind}  </Item>\n", ind = indent));
+        }
     }
     let child_ind = format!("{}  ", indent);
     for &ci in &node.children {
@@ -214,7 +256,7 @@ pub(super) fn build_roblox_ui_rbxmx_with_options(
     };
     format!(
         "<roblox version=\"4\">\n  <Item class=\"ScreenGui\"><Properties>\
-         <string name=\"Name\">{title}</string><bool name=\"ResetOnSpawn\">false</bool><bool name=\"IgnoreGuiInset\">false</bool><token name=\"ScreenInsets\">1</token><token name=\"ZIndexBehavior\">1</token></Properties>\n\
+         <string name=\"Name\">{title}</string><bool name=\"ResetOnSpawn\">false</bool><bool name=\"IgnoreGuiInset\">false</bool><token name=\"ScreenInsets\">2</token><token name=\"ZIndexBehavior\">1</token></Properties>\n\
 {backdrop}    <Item class=\"{root_cls}\"><Properties>\
          <string name=\"Name\">RootCanvas</string>\
          <Vector2 name=\"AnchorPoint\"><X>0.5</X><Y>0.5</Y></Vector2>\

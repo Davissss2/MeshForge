@@ -482,7 +482,23 @@ end
     if need_grad {
         helpers.push_str(
             r#"local function addGrad(parent: Instance, topCol: Color3, botCol: Color3, isRainbow: boolean, rotDeg: number?)
-    local g = parent:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient", parent)
+    local target: Instance = parent
+    -- Roblox multiplies TextColor3 by a TextButton's direct UIGradient: isolate onto BgFill if Text is non-empty.
+    if parent:IsA("TextButton") and parent.Text ~= "" then
+        local bg = parent:FindFirstChild("BgFill")
+        if not bg then
+            local f = Instance.new("Frame")
+            f.Name = "BgFill"; f.AnchorPoint = Vector2.new(0.5, 0.5); f.Position = UDim2.fromScale(0.5, 0.5)
+            f.Size = UDim2.fromScale(1, 1); f.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+            f.BorderSizePixel = 0; f.Active = false; f.ZIndex = math.max(1, parent.ZIndex); f.Parent = parent
+            local pc = parent:FindFirstChildOfClass("UICorner")
+            if pc then pc:Clone().Parent = f end
+            parent.BackgroundTransparency = 1
+            bg = f
+        end
+        target = bg
+    end
+    local g = target:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient", target)
     if isRainbow then
         g.Rotation = 15
         g.Color = ColorSequence.new({
@@ -778,7 +794,7 @@ end
                 face = surface_face, w = sheet_w, h = sheet_h
             )
         } else {
-            "gui.IgnoreGuiInset = false\ngui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets".to_string()
+            "gui.IgnoreGuiInset = false\ngui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets".to_string()
         },
         init_vis_backdrop = if opts.initial_visible == Some(false) { "; backdrop.Visible = false" } else { "" },
         init_vis_root = if opts.initial_visible == Some(false) { "; root.Visible = false" } else { "" },

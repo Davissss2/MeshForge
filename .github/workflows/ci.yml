@@ -15,6 +15,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   privacy-guard:
@@ -88,6 +90,8 @@ jobs:
           BIN="./target/release/${{ matrix.bin }}"
           "$BIN" --version
           "$BIN" doctor --json
+          "$BIN" setup --help > /dev/null
+          "$BIN" setup --dry-run --json > /dev/null
           "$BIN" mcp-config --client generic --profile core
           "$BIN" init ci_starter
           "$BIN" batch ci_starter/meshforge.json
@@ -126,6 +130,11 @@ jobs:
           cp release-artifacts/meshforge-macos-arm64/meshforge dist/meshforge-macos-arm64
           chmod +x dist/meshforge-linux-x64 dist/meshforge-macos-arm64
           (cd dist && sha256sum * > SHA256SUMS.txt)
+
+      - name: Attest SLSA Build Provenance (cryptographic verification)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/meshforge-*'
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

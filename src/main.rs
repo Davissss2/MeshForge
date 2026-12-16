@@ -4,6 +4,7 @@
 mod anim;
 mod cli_dx;
 mod cli_qa;
+mod cli_setup;
 mod cli_sfx;
 mod curve;
 mod export;
@@ -56,6 +57,8 @@ fn print_help() {
 Single standalone Rust binary · Zero GPU · Zero Blender · Zero Figma · Zero external runtime deps
 
 GETTING STARTED:
+  meshforge setup [--auto] [--client antigravity,cursor,claude,vscode,windsurf] [--profile all|core|ui|sfx|roblox] [--dry-run|--uninstall]
+                                            Install MeshForge to PATH & auto-configure MCP for detected AI editors
   meshforge init [dir] [--template scene|hud|vfx|game] [--force]
                                             Scaffold a modular, zero-hardcode starter project (include + --var + auto-layout UI)
   meshforge doctor [--json]                 Verify installation, features, CPU/pool threads, presets & MCP readiness
@@ -276,7 +279,11 @@ fn main() {
     #[cfg(feature = "web-ui")]
     let default_cmd = "ui";
     #[cfg(not(feature = "web-ui"))]
-    let default_cmd = "help";
+    let default_cmd = if args.len() <= 1 && cli_setup::is_launched_from_explorer_double_click() {
+        "__wizard"
+    } else {
+        "help"
+    };
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or(default_cmd);
 
     // Windows: GUI subsystem prevents black CMD window on double-click (web-ui builds only);
@@ -294,8 +301,15 @@ fn main() {
     let _cli_bus_guard = mcp::app_studio_bus::CliBusGuard::start(cmd, &args);
 
     match cmd {
+        "__wizard" => cli_setup::run_interactive_wizard(true),
         "-h" | "--help" | "help" => print_help(),
         "-V" | "--version" | "version" => cli_dx::print_version(),
+        "setup" | "install" => {
+            if let Err(e) = cli_setup::run_setup_cli(&args) {
+                eprintln!("setup error: {}", e);
+                process::exit(1);
+            }
+        }
         "doctor" => cli_dx::run_doctor(&args),
         "mcp-config" | "mcp_config" => cli_dx::run_mcp_config(&args),
         "init" | "new" => {

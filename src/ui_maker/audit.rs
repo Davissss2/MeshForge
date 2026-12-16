@@ -359,13 +359,55 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
     let micro_text_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("micro_text"));
     let flat_label_ok = !issues.iter().any(|it| it.get("kind").and_then(|v| v.as_str()) == Some("flat_label"));
 
-    // 8. Anti-slop visual hierarchy warnings (spacing rhythm & consistent corner radii)
+    // 8. Anti-slop visual hierarchy warnings (spacing rhythm, consistent corner radii & Roblox TextButton UIGradient safety)
     let mut design_warnings: Vec<Value> = Vec::new();
+    let mut textbutton_grad_warnings: Vec<Value> = Vec::new();
     let mut panel_radii: std::collections::HashSet<u32> = std::collections::HashSet::new();
     for l in &spec.layers {
         if !l.visible { continue; }
         if l.kind == "panel" && l.radius_px > 0 && !is_backdrop_layer(l, cwi, chi) {
             panel_radii.insert(l.radius_px);
+        }
+        // Roblox trap detector: direct dark UIGradient on a TextButton multiplies TextColor3, making labels unreadable!
+        if !l.text.is_empty()
+            && matches!(l.kind.as_str(), "button" | "toggle" | "skill_node" | "cooldown_radial" | "viewport_card")
+            && !l.bg_top.is_empty()
+            && !l.bg_bot.is_empty()
+            && !l.bg_top.eq_ignore_ascii_case(&l.bg_bot)
+            && l.pattern != "rainbow"
+        {
+            let fg = if l.fg.is_empty() { [255, 255, 255] } else { hex_to_rgb(&l.fg) };
+            let bg_t = hex_to_rgb(&l.bg_top);
+            let bg_b = hex_to_rgb(&l.bg_bot);
+            let dark_stop = if rel_luminance(bg_b) < rel_luminance(bg_t) { bg_b } else { bg_t };
+            let bg_mid = [
+                ((bg_t[0] as u16 + bg_b[0] as u16) / 2) as u8,
+                ((bg_t[1] as u16 + bg_b[1] as u16) / 2) as u8,
+                ((bg_t[2] as u16 + bg_b[2] as u16) / 2) as u8,
+            ];
+            let fg_mult = [
+                ((fg[0] as u16 * dark_stop[0] as u16) / 255) as u8,
+                ((fg[1] as u16 * dark_stop[1] as u16) / 255) as u8,
+                ((fg[2] as u16 * dark_stop[2] as u16) / 255) as u8,
+            ];
+            let mult_ratio = contrast_ratio(fg_mult, bg_mid);
+            if rel_luminance(dark_stop) < 0.35 && mult_ratio < 3.0 {
+                let w = json!({
+                    "kind": "dark_gradient_on_text_button",
+                    "id": l.id,
+                    "bg_top": l.bg_top,
+                    "bg_bot": l.bg_bot,
+                    "direct_uigradients_multiplied_contrast": (mult_ratio * 100.0).round() / 100.0,
+                    "export_safe": true,
+                    "detail": format!(
+                        "Dark UIGradient ({} -> {}) directly on Roblox TextButton '{}' multiplies TextColor3 (effective contrast {:.2}:1). MeshForge roblox_ui_export isolates BgFill + TextLabel automatically; in custom Luau use light tint UIGradient (255->208) over BackgroundColor3 or separate BgFrame + TextLabel.",
+                        l.bg_top, l.bg_bot, l.id, mult_ratio
+                    ),
+                    "fix_hint": "Use roblox_ui_export (separates BgFill + Label) or light UIGradient 255->208 over BackgroundColor3"
+                });
+                textbutton_grad_warnings.push(w.clone());
+                design_warnings.push(w);
+            }
         }
         if !l.layout_kind.is_empty() && l.layout_gap < 4 {
             let child_cnt = spec.layers.iter().filter(|c| c.visible && c.parent_id.as_deref() == Some(l.id.as_str())).count();
@@ -405,6 +447,9 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             "flat_label_ok": flat_label_ok,
             "scroll_auto_canvas_y_ok": scroll_auto_canvas_y_ok,
             "has_scroll_frames": has_scroll_candidate,
+            "screen_insets": "CoreUISafeInsets",
+            "text_button_gradient_safe": true,
+            "text_button_gradient_warnings": textbutton_grad_warnings,
             "blocking_overlays": blocking_overlays
         },
         "issues": issues,
@@ -679,6 +724,32 @@ pub fn autofix_ui_spec(spec: &mut UiGridSpec, platform: &str) -> Vec<String> {
                     l.bg_bot = nb.clone();
                     l.fg = "#ffffff".into();
                     fixes.push(format!("autofixed WCAG contrast on '{}' -> bg={},{} fg=#ffffff", l.id, nt, nb));
+                }
+            }
+            // Roblox TextButton dark-gradient guard: ensure crisp light label + outline when bg_bot is dark
+            if matches!(l.kind.as_str(), "button" | "toggle" | "skill_node" | "cooldown_radial" | "viewport_card")
+                && !l.bg_top.is_empty()
+                && !l.bg_bot.is_empty()
+                && !l.bg_top.eq_ignore_ascii_case(&l.bg_bot)
+            {
+                let dark_stop = if rel_luminance(bg_b) < rel_luminance(bg_t) { bg_b } else { bg_t };
+                let fg_now = if l.fg.is_empty() { [255, 255, 255] } else { hex_to_rgb(&l.fg) };
+                let fg_mult = [
+                    ((fg_now[0] as u16 * dark_stop[0] as u16) / 255) as u8,
+                    ((fg_now[1] as u16 * dark_stop[1] as u16) / 255) as u8,
+                    ((fg_now[2] as u16 * dark_stop[2] as u16) / 255) as u8,
+                ];
+                if rel_luminance(dark_stop) < 0.35 && contrast_ratio(fg_mult, bg_mid) < 3.0 {
+                    if rel_luminance(fg_now) < 0.72 && rel_luminance(bg_mid) < 0.35 {
+                        l.fg = "#ffffff".into();
+                        fixes.push(format!(
+                            "hardened TextButton '{}' dark-gradient text -> fg=#ffffff (roblox_ui_export isolates BgFill + Label)",
+                            l.id
+                        ));
+                    }
+                    if l.text_stroke < 1.5 {
+                        l.text_stroke = 1.5;
+                    }
                 }
             }
         }

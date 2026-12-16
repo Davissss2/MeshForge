@@ -19,7 +19,7 @@
 [![Tests](https://img.shields.io/badge/Tests-112%2F112%20Passing-22c55e?style=flat-square)](#quickstart)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
 
-[MeshForge vs Blender Benchmark](#meshforge-vs-blender-522-lts--anime-head-to-head-benchmark) · [3D Character & Inline IK](#1-zero-hardcode-3d-character-modeling-armorcloth-primitives--inline-ik) · [Anim & Crisp Sakuga VFX](#2-custom-3d-animation--parametric-anime-vfx-zero-hardcodes) · [Complete Game UI Maker](#3-complete-game-ui-maker--live-3d-icons-scale-only-roblox-export) · [Solid CAD & CSG](#4-watertight-solid-modeling-f64-csg--craftsmanship-lint) · [Voxel Dioramas](#5-aaa-voxel-sculpting--anime-dioramas) · [Rigging & Mocap](#6-character-rigging-bvh-mocap-lip-sync--game-kits) · [Path Tracing & PBR](#7-bvh-path-tracing-sdf-3d-furmoss--2k-procedural-pbr) · [MCP & Numeric QA](#ai-agent--mcp-integration) · [Quickstart](#quickstart)
+[Install in 10s](#install--connect-mcp-in-10-seconds) · [MeshForge vs Blender Benchmark](#meshforge-vs-blender-522-lts--anime-head-to-head-benchmark) · [3D Character & Inline IK](#1-zero-hardcode-3d-character-modeling-armorcloth-primitives--inline-ik) · [Anim & Crisp Sakuga VFX](#2-custom-3d-animation--parametric-anime-vfx-zero-hardcodes) · [Complete Game UI Maker](#3-complete-game-ui-maker--live-3d-icons-scale-only-roblox-export) · [Solid CAD & CSG](#4-watertight-solid-modeling-f64-csg--craftsmanship-lint) · [Voxel Dioramas](#5-aaa-voxel-sculpting--anime-dioramas) · [Rigging & Mocap](#6-character-rigging-bvh-mocap-lip-sync--game-kits) · [Path Tracing & PBR](#7-bvh-path-tracing-sdf-3d-furmoss--2k-procedural-pbr) · [MCP & Numeric QA](#ai-agent--mcp-integration) · [Quickstart](#quickstart)
 
 </div>
 
@@ -36,6 +36,39 @@
 | :---: | :---: | :---: | :---: |
 | <img src="docs/demo-kitsune-shrine-turntable.gif" width="215" alt="360 Turntable GIF of Anime Kitsune Torii Katana Diorama" /> | <img src="docs/demo-cyber-samurai-anim.gif" width="215" alt="Animated 27-Bone Cyber-Samurai Ronin 4-Pose Action Loop GIF" /> | <img src="docs/demo-sakuga-vortex-v2.gif" width="215" alt="Crisp Sakuga Crimson & Cyan Slash Vortex VFX GIF with erode, alpha_cut & vfx_sigil" /> | <img src="docs/demo-ui-kitsune-armory.png" width="215" alt="1280x720 Anime Action-RPG Armory UI with 9 Live 3D Icons" /> |
 | *214-line DSL · SDF Kitsune mask · Torii gate · refractive crystals* | *19 humanoid + 8 `bone_chain` scarf · grounded `query bones` · Roblox `.luau`* | *`erode` + `alpha_cut` + 1-line `vfx_sigil` · 3.4% whiteout · 1.5s render* | *`0.44s` render + WCAG `0 issues` + 24-file Roblox/Godot/Unity/UE5 pack* |
+
+---
+
+## Install & Connect MCP in 10 Seconds
+
+> **Important:** MeshForge is a **headless CLI + MCP server for AI editors** (Antigravity, Cursor, Claude Desktop, Claude Code, Windsurf, VS Code) — not a traditional click-around desktop app. Once installed, your AI editor launches and controls MeshForge automatically.
+
+### Option 1 — 1-Command Auto-Installer (Downloads + Verifies SHA-256 + Wires MCP Automatically)
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/Davissss2/MeshForge/main/install.ps1 | iex
+```
+
+**macOS (Apple Silicon) / Linux (x64):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/Davissss2/MeshForge/main/install.sh | sh
+```
+
+The installer verifies `SHA256SUMS.txt`, installs `meshforge` into your user `PATH`, detects installed AI editors (**Antigravity, Cursor, Claude Desktop, Claude Code, Windsurf, VS Code**), backs up existing JSON configs (`.bak`), and safely merges the `"meshforge"` MCP entry without touching your other MCP servers. Restart your AI editor and ask it: *"Use MeshForge to render a stylized crystal sword."*
+
+### Option 2 — Compile Locally from Source (Zero Prebuilt Binary Trust / Zero Antivirus Warnings)
+
+```bash
+cargo install --git https://github.com/Davissss2/MeshForge
+meshforge setup
+```
+
+### Option 3 — Manual Download from Releases
+
+Download the binary from [Releases](https://github.com/Davissss2/MeshForge/releases). On Windows, **double-clicking `meshforge-windows-x64.exe` opens the built-in Interactive Setup Wizard** (installs to `%LOCALAPPDATA%\MeshForge\bin`, updates `PATH`, and connects MCP for your AI editors in 1 press of Enter).
+
+> **Security & VirusTotal Note:** MeshForge is 100% open-source Rust with only 3 crates (`serde`, `serde_json`, `flate2`). Release binaries are compiled exclusively on clean GitHub Actions runners with `SHA256SUMS.txt` and **GitHub SLSA Build Provenance** (`gh attestation verify meshforge-windows-x64.exe -R Davissss2/MeshForge`). Because release binaries are currently unsigned open-source Rust executables, a few heuristic antivirus engines on VirusTotal or Windows SmartScreen may show false positives — if you prefer zero binary trust, use **Option 2 (`cargo install --git ...`)** to compile straight from source in ~30 seconds.
 
 ---
 
@@ -403,10 +436,19 @@ sphere orb 1.2 @0,1.2,0 m=cosmic; mod orb coat:shape=crystal,n=180,len=0.22,w=0.
 
 ## AI Agent & MCP Integration
 
-MeshForge speaks standard **MCP JSON-RPC 2.0 over stdio** and pairs it with **`<2 ms` numeric introspection** so agents verify contacts, point-to-triangle clearances, watertightness, cross-sections, and bone world poses *before* spending multimodal vision tokens. Generate a ready-to-paste config for **Claude Desktop, Cursor, Windsurf, VS Code, or Antigravity** with your exact local binary path in 1 command:
+MeshForge speaks standard **MCP JSON-RPC 2.0 over stdio** and pairs it with **`<2 ms` numeric introspection** so agents verify contacts, point-to-triangle clearances, watertightness, cross-sections, and bone world poses *before* spending multimodal vision tokens. Auto-configure **Antigravity, Cursor, Claude Desktop, Claude Code, Windsurf, or VS Code** in 1 command (safe JSON merge + `.bak` backup):
 
 ```bash
-meshforge mcp-config --client generic --profile core   # or --client vscode | --profile all
+meshforge setup                                        # interactive wizard (or --auto for CI/scripts)
+meshforge setup --client cursor,claude,antigravity     # target specific AI editors
+meshforge setup --dry-run                              # preview without modifying files
+meshforge setup --uninstall                            # cleanly remove MeshForge MCP entries
+```
+
+Or print raw JSON for manual pasting:
+
+```bash
+meshforge mcp-config --client generic --profile all    # or --client vscode | --profile core
 ```
 
 ```json
@@ -414,7 +456,7 @@ meshforge mcp-config --client generic --profile core   # or --client vscode | --
   "mcpServers": {
     "meshforge": {
       "command": "/path/to/meshforge",
-      "args": ["mcp", "--profile", "core"]
+      "args": ["mcp"]
     }
   }
 }
@@ -451,10 +493,19 @@ meshforge mcp-config --client generic --profile core   # or --client vscode | --
 
 ## Quickstart
 
-### Option A — Download Prebuilt Binary (No Rust Required)
-Download the standalone binary for **Windows, macOS, or Linux** from the [Releases](https://github.com/Davissss2/MeshForge/releases) page (published automatically on every `v*` tag with `SHA256SUMS.txt`).
+### Option A — 1-Command Installer (Recommended, No Rust Required)
+- **Windows (PowerShell):** `irm https://raw.githubusercontent.com/Davissss2/MeshForge/main/install.ps1 | iex`
+- **macOS / Linux:** `curl -fsSL https://raw.githubusercontent.com/Davissss2/MeshForge/main/install.sh | sh`
+- **Manual Download:** grab the standalone binary from [Releases](https://github.com/Davissss2/MeshForge/releases) (published automatically on every `v*` tag with `SHA256SUMS.txt` + SLSA Build Provenance) and run `meshforge setup` (or double-click on Windows).
 
 ### Option B — Build from Source (Rust 1.75+ · Only 3 Minimal Crates: `serde`, `serde_json`, `flate2`)
+
+```bash
+cargo install --git https://github.com/Davissss2/MeshForge
+meshforge setup
+```
+
+Or clone and build locally:
 
 ```bash
 git clone https://github.com/Davissss2/MeshForge.git
@@ -466,13 +517,13 @@ cargo test
 ### Start a Modular Project in 10 Seconds (Zero Hardcodes)
 
 ```bash
-# 1) Verify your install & print ready-to-paste MCP client config
-./target/release/meshforge doctor
-./target/release/meshforge mcp-config --client generic --profile core
+# 1) Auto-configure MCP for your AI editors & verify installation
+meshforge setup --auto
+meshforge doctor
 
 # 2) Scaffold a clean modular project (`include` + `param` + auto-layout HUD + batch manifest)
-./target/release/meshforge init my_project
-./target/release/meshforge batch my_project/meshforge.json
+meshforge init my_project
+meshforge batch my_project/meshforge.json
 
 # 3) Override any color, size, or title live from CLI without editing the script
 ./target/release/meshforge render -i my_project/scene.mforge --var accent=#f97316 -o my_project/out/orange.png --res 960
