@@ -362,11 +362,11 @@ impl SceneEngine {
             let mut found = None;
             if let Some((rid, rig)) = self.state.rigs.iter().next() {
                 let candidates: Vec<&str> = match want_bone.to_ascii_lowercase().as_str() {
-                    "righthand" | "right_hand" | "rhand" | "hand_r" | "right arm" => vec![
-                        want_bone, "RightHand", "RightLowerArm", "Right Arm", "mixamorig:RightHand", "hand_r", "arm_r", "lower_arm_r",
+                    "righthand" | "right_hand" | "rhand" | "hand_r" | "right arm" | "rightarm" => vec![
+                        want_bone, "RightHand", "RightLowerArm", "Right Arm", "RightArm", "mixamorig:RightHand", "hand_r", "arm_r", "lower_arm_r",
                     ],
-                    "lefthand" | "left_hand" | "lhand" | "hand_l" | "left arm" => vec![
-                        want_bone, "LeftHand", "LeftLowerArm", "Left Arm", "mixamorig:LeftHand", "hand_l", "arm_l", "lower_arm_l",
+                    "lefthand" | "left_hand" | "lhand" | "hand_l" | "left arm" | "leftarm" => vec![
+                        want_bone, "LeftHand", "LeftLowerArm", "Left Arm", "LeftArm", "mixamorig:LeftHand", "hand_l", "arm_l", "lower_arm_l",
                     ],
                     _ => vec![want_bone],
                 };

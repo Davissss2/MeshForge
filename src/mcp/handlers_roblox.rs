@@ -500,18 +500,18 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let rig_type_hint = args.get("rig_type").and_then(|v| v.as_str()).unwrap_or("auto").to_lowercase();
             let bone_transform_luau = args.get("bone_transform_luau").and_then(|v| v.as_bool()).unwrap_or(false);
             let out_bone_luau = args.get("out_bone_luau").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let out_rbxmx = args.get("out_rbxmx").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let explicit_out_luau = args.get("out_luau").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             let default_anim_path = if let Some(pr) = polaris_root {
                 let cn = clip.filter(|s| !s.is_empty()).unwrap_or("ActiveClip");
                 std::path::Path::new(pr).join("src/Shared/Animations").join(format!("{}.luau", cn)).to_string_lossy().to_string()
             } else {
                 "roblox_anim_import.luau".to_string()
             };
-            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or(&default_anim_path);
-            let out_rbxmx = args.get("out_rbxmx").and_then(|v| v.as_str());
 
             // Batch animation bundle export (1 call -> N clips in 1 unified installer Luau script)
             if let Some(batch_val) = args.get("clips_batch") {
-                let bundle_path = args.get("out_bundle_luau").and_then(|v| v.as_str()).unwrap_or(out_luau);
+                let bundle_path = args.get("out_bundle_luau").and_then(|v| v.as_str()).or(explicit_out_luau).unwrap_or(&default_anim_path);
                 let df = dest_folder.as_deref().unwrap_or("AnimationSources");
                 return match handle_roblox_anim_batch(
                     engine, args, batch_val, fps, looping, df, default_ease.as_deref(), bundle_path,
@@ -520,6 +520,15 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     Err(e) => tool_err(e),
                 };
             }
+
+            // Omit default `roblox_anim_import.luau` when caller explicitly requests `out_rbxmx` or `out_bone_luau` without `out_luau`
+            let out_luau_opt = explicit_out_luau.or_else(|| {
+                if out_rbxmx.is_some() || out_bone_luau.is_some() {
+                    None
+                } else {
+                    Some(default_anim_path.as_str())
+                }
+            });
 
             let anim_opts = crate::game_export::RobloxAnimExportOptions {
                 dest_replicated: dest_rep,
@@ -541,56 +550,81 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 }
             }
             let eff_clip = imported_clip_name.as_deref().or(clip);
-            let luau_res = match live_addr {
-                Some(addr) if !dest_rep && !polaris && !bone_transform_luau && imported_clip_name.is_none() => {
-                    let q = format!(
-                        "/api/anim/roblox.luau?target={}&fps={}&loop={}&play={}{}",
-                        target, fps, if looping { 1 } else { 0 }, if auto_play { 1 } else { 0 },
-                        eff_clip.map(|c| format!("&clip={}", c)).unwrap_or_default()
-                    );
-                    http_call(addr, "GET", &q, "text/plain", None)
-                        .map(|b| (eff_clip.unwrap_or("active").to_string(), String::from_utf8_lossy(&b).to_string()))
-                }
-                _ => crate::game_export::export_scene_roblox_anim_luau_ex(engine, eff_clip, fps, looping, target, auto_play, &anim_opts),
-            };
-            match luau_res {
-                Ok((cname, luau)) => {
-                    if let Err(e) = write_file_auto(out_luau, &luau) {
-                        return tool_err(format!("Write error {}: {}", out_luau, e));
+            let mut written: Vec<String> = Vec::new();
+            let mut total_bytes = 0usize;
+            let mut cname = eff_clip.unwrap_or("active").to_string();
+
+            if let Some(out_luau) = out_luau_opt {
+                let luau_res = match live_addr {
+                    Some(addr) if !dest_rep && !polaris && !bone_transform_luau && imported_clip_name.is_none() => {
+                        let q = format!(
+                            "/api/anim/roblox.luau?target={}&fps={}&loop={}&play={}{}",
+                            target, fps, if looping { 1 } else { 0 }, if auto_play { 1 } else { 0 },
+                            eff_clip.map(|c| format!("&clip={}", c)).unwrap_or_default()
+                        );
+                        http_call(addr, "GET", &q, "text/plain", None)
+                            .map(|b| (eff_clip.unwrap_or("active").to_string(), String::from_utf8_lossy(&b).to_string()))
                     }
-                    let mut extra = String::new();
-                    if let Some(bp) = out_bone_luau.filter(|_| bone_transform_luau || args.get("out_bone_luau").is_some()) {
-                        let mut bopts = anim_opts.clone();
-                        bopts.bone_transform_luau = true;
-                        if let Ok((_, bluau)) = crate::game_export::export_scene_roblox_anim_luau_ex(engine, eff_clip, fps, looping, target, auto_play, &bopts) {
-                            let _ = write_file_auto(bp, &bluau);
-                            extra.push_str(&format!(" + {}", bp));
+                    _ => crate::game_export::export_scene_roblox_anim_luau_ex(engine, eff_clip, fps, looping, target, auto_play, &anim_opts),
+                };
+                match luau_res {
+                    Ok((cn, luau)) => {
+                        if let Err(e) = write_file_auto(out_luau, &luau) {
+                            return tool_err(format!("Write error {}: {}", out_luau, e));
                         }
+                        cname = cn;
+                        total_bytes += luau.len();
+                        written.push(out_luau.to_string());
                     }
-                    if let Some(rxp) = out_rbxmx {
-                        if let Ok((_, xml)) = crate::game_export::export_scene_roblox_anim_rbxmx_ex(
-                            engine,
-                            eff_clip,
-                            fps,
-                            anim_opts.rig_type.as_deref(),
-                            looping,
-                        ) {
-                            let _ = write_file_auto(rxp, &xml);
-                            extra.push_str(&format!(" + {}", rxp));
-                        }
-                    }
-                    let dest_lbl = if dest_rep {
-                        format!("ReplicatedStorage.{}", dest_folder.as_deref().unwrap_or("Animations"))
-                    } else {
-                        "AnimSaves".to_string()
-                    };
-                    tool_ok(format!(
-                        "Exported Roblox anim '{}' -> {}{} ({} bytes, rig_type={}, dest={}, polaris={}, bone_transform={})",
-                        cname, out_luau, extra, luau.len(), rig_type_hint, dest_lbl, polaris, bone_transform_luau
-                    ))
+                    Err(e) => return tool_err(e),
                 }
-                Err(e) => tool_err(e),
             }
+
+            if let Some(bp) = out_bone_luau {
+                let mut bopts = anim_opts.clone();
+                bopts.bone_transform_luau = true;
+                match crate::game_export::export_scene_roblox_anim_luau_ex(engine, eff_clip, fps, looping, target, auto_play, &bopts) {
+                    Ok((cn, bluau)) => {
+                        if let Err(e) = write_file_auto(bp, &bluau) {
+                            return tool_err(format!("Write error {}: {}", bp, e));
+                        }
+                        cname = cn;
+                        total_bytes += bluau.len();
+                        written.push(bp.to_string());
+                    }
+                    Err(e) => return tool_err(e),
+                }
+            }
+
+            if let Some(rxp) = out_rbxmx {
+                match crate::game_export::export_scene_roblox_anim_rbxmx_ex(
+                    engine,
+                    eff_clip,
+                    fps,
+                    anim_opts.rig_type.as_deref(),
+                    looping,
+                ) {
+                    Ok((cn, xml)) => {
+                        if let Err(e) = write_file_auto(rxp, &xml) {
+                            return tool_err(format!("Write error {}: {}", rxp, e));
+                        }
+                        cname = cn;
+                        total_bytes += xml.len();
+                        written.push(rxp.to_string());
+                    }
+                    Err(e) => return tool_err(e),
+                }
+            }
+
+            let dest_lbl = if dest_rep {
+                format!("ReplicatedStorage.{}", dest_folder.as_deref().unwrap_or("Animations"))
+            } else {
+                "AnimSaves".to_string()
+            };
+            tool_ok(format!(
+                "Exported Roblox anim '{}' -> {} ({} bytes, rig_type={}, dest={}, polaris={}, bone_transform={})",
+                cname, written.join(" + "), total_bytes, rig_type_hint, dest_lbl, polaris, bone_transform_luau || out_bone_luau.is_some()
+            ))
         }
         "roblox_skill_export" => {
             let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());

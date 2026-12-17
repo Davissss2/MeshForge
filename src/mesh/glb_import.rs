@@ -140,6 +140,7 @@ struct GlbAccessor<'a> {
     ctype: u64,
     stride: usize,
     atype: &'a str,
+    normalized: bool,
 }
 
 fn read_accessor<'a>(
@@ -158,6 +159,7 @@ fn read_accessor<'a>(
     let ctype = acc.get("componentType")?.as_u64()?;
     let stride = bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let atype = acc.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let normalized = acc.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
     if start >= bin.len() {
         return None;
     }
@@ -167,6 +169,7 @@ fn read_accessor<'a>(
         ctype,
         stride,
         atype,
+        normalized,
     })
 }
 
@@ -174,58 +177,114 @@ fn read_f32_le(b: &[u8], off: usize) -> f32 {
     f32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
-fn read_scalars_f32(acc: &GlbAccessor<'_>) -> Vec<f32> {
-    if acc.ctype != 5126 {
-        return Vec::new();
+fn component_byte_size(ctype: u64) -> Option<usize> {
+    match ctype {
+        5120 | 5121 => Some(1), // BYTE (i8) | UNSIGNED_BYTE (u8)
+        5122 | 5123 => Some(2), // SHORT (i16) | UNSIGNED_SHORT (u16)
+        5125 | 5126 => Some(4), // UNSIGNED_INT (u32) | FLOAT (f32)
+        _ => None,
     }
-    let step = acc.stride.max(4);
+}
+
+#[inline]
+fn read_component_f32(b: &[u8], off: usize, ctype: u64, normalized: bool) -> f32 {
+    match ctype {
+        5126 => read_f32_le(b, off),
+        5120 => {
+            let v = b[off] as i8 as f32;
+            if normalized { (v / 127.0).max(-1.0) } else { v }
+        }
+        5121 => {
+            let v = b[off] as f32;
+            if normalized { v / 255.0 } else { v }
+        }
+        5122 => {
+            let v = i16::from_le_bytes([b[off], b[off + 1]]) as f32;
+            if normalized { (v / 32767.0).max(-1.0) } else { v }
+        }
+        5123 => {
+            let v = u16::from_le_bytes([b[off], b[off + 1]]) as f32;
+            if normalized { v / 65535.0 } else { v }
+        }
+        5125 => u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]) as f32,
+        _ => 0.0,
+    }
+}
+
+fn read_scalars_f32(acc: &GlbAccessor<'_>) -> Vec<f32> {
+    let Some(elem_sz) = component_byte_size(acc.ctype) else {
+        return Vec::new();
+    };
+    let step = acc.stride.max(elem_sz);
     let mut out = Vec::with_capacity(acc.count);
     for i in 0..acc.count {
         let o = i * step;
-        if o + 4 > acc.data.len() {
+        if o + elem_sz > acc.data.len() {
             break;
         }
-        out.push(read_f32_le(acc.data, o));
+        out.push(read_component_f32(acc.data, o, acc.ctype, acc.normalized));
+    }
+    out
+}
+
+fn read_vec2s_f32(acc: &GlbAccessor<'_>) -> Vec<[f32; 2]> {
+    let Some(elem_sz) = component_byte_size(acc.ctype) else {
+        return Vec::new();
+    };
+    let min_sz = elem_sz * 2;
+    let step = acc.stride.max(min_sz);
+    let mut out = Vec::with_capacity(acc.count);
+    for i in 0..acc.count {
+        let o = i * step;
+        if o + min_sz > acc.data.len() {
+            break;
+        }
+        out.push([
+            read_component_f32(acc.data, o, acc.ctype, acc.normalized),
+            read_component_f32(acc.data, o + elem_sz, acc.ctype, acc.normalized),
+        ]);
     }
     out
 }
 
 fn read_vec3s_f32(acc: &GlbAccessor<'_>) -> Vec<[f32; 3]> {
-    if acc.ctype != 5126 {
+    let Some(elem_sz) = component_byte_size(acc.ctype) else {
         return Vec::new();
-    }
-    let step = acc.stride.max(12);
+    };
+    let min_sz = elem_sz * 3;
+    let step = acc.stride.max(min_sz);
     let mut out = Vec::with_capacity(acc.count);
     for i in 0..acc.count {
         let o = i * step;
-        if o + 12 > acc.data.len() {
+        if o + min_sz > acc.data.len() {
             break;
         }
         out.push([
-            read_f32_le(acc.data, o),
-            read_f32_le(acc.data, o + 4),
-            read_f32_le(acc.data, o + 8),
+            read_component_f32(acc.data, o, acc.ctype, acc.normalized),
+            read_component_f32(acc.data, o + elem_sz, acc.ctype, acc.normalized),
+            read_component_f32(acc.data, o + elem_sz * 2, acc.ctype, acc.normalized),
         ]);
     }
     out
 }
 
 fn read_vec4s_f32(acc: &GlbAccessor<'_>) -> Vec<[f32; 4]> {
-    if acc.ctype != 5126 {
+    let Some(elem_sz) = component_byte_size(acc.ctype) else {
         return Vec::new();
-    }
-    let step = acc.stride.max(16);
+    };
+    let min_sz = elem_sz * 4;
+    let step = acc.stride.max(min_sz);
     let mut out = Vec::with_capacity(acc.count);
     for i in 0..acc.count {
         let o = i * step;
-        if o + 16 > acc.data.len() {
+        if o + min_sz > acc.data.len() {
             break;
         }
         out.push([
-            read_f32_le(acc.data, o),
-            read_f32_le(acc.data, o + 4),
-            read_f32_le(acc.data, o + 8),
-            read_f32_le(acc.data, o + 12),
+            read_component_f32(acc.data, o, acc.ctype, acc.normalized),
+            read_component_f32(acc.data, o + elem_sz, acc.ctype, acc.normalized),
+            read_component_f32(acc.data, o + elem_sz * 2, acc.ctype, acc.normalized),
+            read_component_f32(acc.data, o + elem_sz * 3, acc.ctype, acc.normalized),
         ]);
     }
     out
@@ -354,7 +413,23 @@ fn read_weights(acc: &GlbAccessor<'_>) -> Vec<[f32; 4]> {
 }
 
 fn transform_mesh_by_mat(mesh: &mut Mesh, wm: Mat4) {
-    let nm = wm.normal_matrix();
+    // Rescale upper 3x3 before computing cofactor so KHR_mesh_quantization tiny scales
+    // (e.g. 1/32767 ~ 3e-5) never underflow cofactor^2 < 1e-8 in Vec3::norm().
+    let mut upper_max = 0.0f32;
+    for &idx in &[0, 1, 2, 4, 5, 6, 8, 9, 10] {
+        upper_max = upper_max.max(wm.m[idx].abs());
+    }
+    let norm_wm = if upper_max > 0.0 && (upper_max < 1e-2 || upper_max > 1e2) {
+        let inv = 1.0 / upper_max;
+        let mut m = wm.m;
+        for &idx in &[0, 1, 2, 4, 5, 6, 8, 9, 10] {
+            m[idx] *= inv;
+        }
+        Mat4 { m }
+    } else {
+        wm
+    };
+    let nm = norm_wm.normal_matrix();
     for p in &mut mesh.positions {
         let wp = wm.transform_point(Vec3::from_arr(*p));
         *p = wp.to_arr();
@@ -650,20 +725,17 @@ pub fn import_glb_scene(bytes: &[u8], prefix: &str, scale: f32) -> Result<Import
             if let Some(nacc) = read_accessor(&gltf, bin, na as usize) {
                 let ns = read_vec3s_f32(&nacc);
                 for (i, n) in ns.into_iter().take(vc).enumerate() {
-                    mesh.normals[i] = n;
+                    let nv = Vec3::from_arr(n);
+                    mesh.normals[i] = if nv.len_sq() > 1e-10 { nv.norm().to_arr() } else { [0.0, 1.0, 0.0] };
                     has_normals = true;
                 }
             }
         }
         if let Some(ua) = attrs.get("TEXCOORD_0").and_then(|v| v.as_u64()) {
             if let Some(uacc) = read_accessor(&gltf, bin, ua as usize) {
-                if uacc.ctype == 5126 {
-                    let step = uacc.stride.max(8);
-                    for i in 0..uacc.count.min(vc) {
-                        let o = i * step;
-                        if o + 8 > uacc.data.len() { break; }
-                        mesh.uvs[i] = [read_f32_le(uacc.data, o), read_f32_le(uacc.data, o + 4)];
-                    }
+                let uvs = read_vec2s_f32(&uacc);
+                for (i, uv) in uvs.into_iter().take(vc).enumerate() {
+                    mesh.uvs[i] = uv;
                 }
             }
         }

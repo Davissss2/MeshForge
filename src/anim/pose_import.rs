@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
+use crate::math::{mat4_to_quat_trans, quat_to_euler_deg, Mat4, Vec3};
 use super::AnimClip;
 
 const FWJELAA_STUDS_TO_METERS: f32 = 1.0 / 3.57;
@@ -104,6 +105,41 @@ fn time_from_entry(obj: &serde_json::Map<String, Value>, fps: f32) -> f32 {
     0.0
 }
 
+/// Decompose Roblox 12-float CFrame `[px, py, pz, r00, r01, r02, r10, r11, r12, r20, r21, r22]`
+/// (row-major 3x3 rotation) into `(pos_scaled, euler_deg)`.
+fn cf12_to_pos_rot(cf: &[Value], pos_unit_scale: f32) -> Option<([f32; 3], [f32; 3])> {
+    if cf.len() < 12 {
+        return None;
+    }
+    let f = |i: usize| cf.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let pos = [
+        f(0) * pos_unit_scale,
+        f(1) * pos_unit_scale,
+        f(2) * pos_unit_scale,
+    ];
+    let (r00, r01, r02) = (f(3), f(4), f(5));
+    let (r10, r11, r12) = (f(6), f(7), f(8));
+    let (r20, r21, r22) = (f(9), f(10), f(11));
+    let c0 = Vec3::new(r00, r10, r20);
+    let c1 = Vec3::new(r01, r11, r21);
+    let c2 = Vec3::new(r02, r12, r22);
+    let rot = if c0.len() < 1e-5 || c1.len() < 1e-5 || c2.len() < 1e-5 {
+        [0.0, 0.0, 0.0]
+    } else {
+        let mat = Mat4 {
+            m: [
+                r00, r10, r20, 0.0,
+                r01, r11, r21, 0.0,
+                r02, r12, r22, 0.0,
+                0.0, 0.0, 0.0, 1.0,
+            ],
+        };
+        let (q, _) = mat4_to_quat_trans(mat);
+        quat_to_euler_deg(q)
+    };
+    Some((pos, rot))
+}
+
 fn record_bone_entry(
     clip: &mut AnimClip,
     meta: &mut PoseImportMeta,
@@ -132,7 +168,12 @@ fn record_bone_entry(
     };
 
     if let Some(a) = val.as_array() {
-        if a.len() >= 3 {
+        if a.len() == 12 {
+            if let Some((pos, rot)) = cf12_to_pos_rot(a, pos_unit_scale) {
+                clip.set_key(&target, "rot", t, rot, default_ease);
+                clip.set_key(&target, "pos", t, pos, default_ease);
+            }
+        } else if a.len() >= 3 {
             clip.set_key(&target, "rot", t, json_to_v3(a), default_ease);
             // fwjelaa root 6-tuple `[rx, ry, rz, px, py, pz]` (degrees + studs)
             if a.len() >= 6 {
@@ -146,6 +187,12 @@ fn record_bone_entry(
         }
     } else if let Some(obj) = val.as_object() {
         let ease = obj.get("ease").or_else(|| obj.get("easing")).and_then(|v| v.as_str()).unwrap_or(default_ease);
+        if let Some(cfa) = obj.get("cf").or_else(|| obj.get("cframe")).and_then(|v| v.as_array()) {
+            if let Some((pos, rot)) = cf12_to_pos_rot(cfa, pos_unit_scale) {
+                clip.set_key(&target, "rot", t, rot, ease);
+                clip.set_key(&target, "pos", t, pos, ease);
+            }
+        }
         if let Some(ra) = obj
             .get("rot")
             .or_else(|| obj.get("r"))
@@ -178,6 +225,27 @@ fn push_marker_val(mv: &Value, t: f32, default_arg: &str, clip: &mut AnimClip) {
         let n = name.trim();
         if !n.is_empty() {
             clip.add_event(t, n, default_arg);
+        }
+    } else if let Some(pair) = mv.as_array() {
+        if let Some(name) = pair.first().and_then(|v| v.as_str()) {
+            let arg_owned;
+            let arg = match pair.get(1) {
+                Some(Value::String(s)) => s.as_str(),
+                Some(Value::Number(n)) => {
+                    arg_owned = n.to_string();
+                    arg_owned.as_str()
+                }
+                Some(Value::Bool(b)) => if *b { "true" } else { "false" },
+                _ => default_arg,
+            };
+            let n = name.trim();
+            if !n.is_empty() {
+                clip.add_event(t, n, arg);
+            }
+        } else {
+            for item in pair {
+                push_marker_val(item, t, default_arg, clip);
+            }
         }
     } else if let Some(obj) = mv.as_object() {
         if let Some(name) = obj

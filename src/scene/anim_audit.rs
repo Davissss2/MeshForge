@@ -438,13 +438,38 @@ impl SceneEngine {
             limb_torso_clips.extend(torso_clip_set);
         }
 
-        // Audit attached tools/props (`ref_tool` or any `rig_attach` object): `tool_tip_up_y`, `clipping_check`, `weapon_body_clip`
+        // Audit attached tools/props (`ref_tool` or any non-body-part `rig_attach` object): `tool_tip_up_y`, `clipping_check`, `weapon_body_clip`
         let mut tool_reports: Vec<Value> = Vec::new();
         let attached_tools: Vec<&SceneObject> = self
             .state
             .objects
             .iter()
-            .filter(|o| o.visible && o.rig_attach.is_some())
+            .filter(|o| {
+                if !o.visible {
+                    return false;
+                }
+                let Some(ref att) = o.rig_attach else {
+                    return false;
+                };
+                if o.id == "ref_tool" || o.id.starts_with("__ref_tool_") {
+                    return true;
+                }
+                if o.is_ref {
+                    return false;
+                }
+                let id_low = o.id.to_ascii_lowercase();
+                if matches!(id_low.as_str(), "eye_l" | "eye_r" | "smile" | "mouth" | "nose" | "brow_l" | "brow_r") {
+                    return false;
+                }
+                if let Some((rid, _)) = att.split_once(':') {
+                    if let Some(rig) = self.state.rigs.get(rid) {
+                        if rig.bone_index(&o.id).is_some() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            })
             .collect();
         for tool in &attached_tools {
             let Some(ref att) = tool.rig_attach else { continue; };
@@ -541,10 +566,12 @@ impl SceneEngine {
                         }
                     }
                     for (bi, b) in rig.bones.iter().enumerate() {
-                        if bi == hand_bi || Some(bi) == hand_parent || Some(bi) == hand_grandparent {
+                        let bl = b.name.to_ascii_lowercase();
+                        let skip_parent = Some(bi) == hand_parent && !is_torso_core_bone(&bl);
+                        let skip_grand = Some(bi) == hand_grandparent && !is_torso_core_bone(&bl);
+                        if bi == hand_bi || skip_parent || skip_grand {
                             continue;
                         }
-                        let bl = b.name.to_ascii_lowercase();
                         let b_rad = if bl.contains("head") {
                             0.42 * unit_scale
                         } else if bl.contains("torso") || bl.contains("chest") || bl.contains("spine") || bl.contains("pelvis") || bl.contains("hips") {
@@ -663,12 +690,23 @@ impl SceneEngine {
             warnings.push(format!("Anatomical joint-limit violations: {:?} -> fix: `scene_anim_audit fix=true`", joint_limit_violations));
         }
 
-        let primary_tip = tool_reports.first().and_then(|r| r.get("tool_tip_up_y")).cloned();
-        let primary_clip = tool_reports.first().and_then(|r| r.get("clipping_check")).cloned();
+        let primary_tool = tool_reports
+            .iter()
+            .find(|r| {
+                r.get("id")
+                    .and_then(|v| v.as_str())
+                    .map(|id| id == "ref_tool" || id.starts_with("__ref_tool_"))
+                    .unwrap_or(false)
+            })
+            .or_else(|| tool_reports.first());
+        let primary_tip = primary_tool.and_then(|r| r.get("tool_tip_up_y")).cloned();
+        let primary_clip = primary_tool.and_then(|r| r.get("clipping_check")).cloned();
         let weapon_body_clip = if let Some(ref pc) = primary_clip {
             json!({
                 "ok": pc["ok"],
                 "tool_attached": true,
+                "tool_id": primary_tool.and_then(|r| r.get("id")).cloned().unwrap_or(Value::Null),
+                "attach": primary_tool.and_then(|r| r.get("attach")).cloned().unwrap_or(Value::Null),
                 "ground_clips": pc["ground_clips"],
                 "body_clips": pc["body_clips"],
                 "min_ground_clearance": pc["min_ground_clearance"],

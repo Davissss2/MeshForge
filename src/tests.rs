@@ -6938,3 +6938,203 @@ hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#1820
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_fwjelaa_cframe_quantized_glb_and_anim_export_defaults() {
+        let tmp = std::env::temp_dir().join("mf_fix_cf_glb_anim_defaults");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. [BUG P0] fwjelaa JSON with 12-float CFrame ("cf") + tuple markers [["Windup", ""], ["TrailOn", ""], ["Hit", "1"]]
+        let fw_json = r#"{
+            "name": "R6_Bleach_Slash1_Weighty",
+            "rig": "R6",
+            "fps": 60,
+            "loop": false,
+            "frames": [
+                {
+                    "frame": 0,
+                    "bones": {
+                        "Torso": {"cf": [0.0, 0.357, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0]},
+                        "Right Arm": {"cf": [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0]},
+                        "Handle": {"cf": [0.714, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]}
+                    },
+                    "markers": [["Windup", ""], ["TrailOn", ""]]
+                },
+                {
+                    "frame": 18,
+                    "bones": {
+                        "Torso": {"cf": [0.0, 0.0, -0.357, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]},
+                        "Right Arm": {"cf": [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]}
+                    },
+                    "markers": [["Hit", "1"]]
+                }
+            ]
+        }"#;
+        let (clip, meta) = crate::anim::import_poses_from_json_ex("Slash1", "r6_noob", fw_json)
+            .expect("fwjelaa CFrame JSON must import cleanly");
+        assert!(meta.has_ref_tool_track, "Handle must normalize to ref_tool");
+        assert!(clip.tracks.iter().any(|t| t.target == "r6_noob:Torso" && t.prop == "rot" && t.keys.len() == 2));
+        assert!(clip.tracks.iter().any(|t| t.target == "r6_noob:Torso" && t.prop == "pos" && t.keys.len() == 2));
+        assert!(clip.tracks.iter().any(|t| t.target == "r6_noob:RightArm" && t.prop == "rot" && t.keys.len() == 2));
+        assert!(clip.tracks.iter().any(|t| t.target == "ref_tool" && t.prop == "pos"));
+        let torso_rot = clip.tracks.iter().find(|t| t.target == "r6_noob:Torso" && t.prop == "rot").unwrap();
+        assert!((torso_rot.keys[0].value[1] - 90.0).abs() < 0.1, "90deg Y CFrame expected, got {:?}", torso_rot.keys[0].value);
+        let torso_pos = clip.tracks.iter().find(|t| t.target == "r6_noob:Torso" && t.prop == "pos").unwrap();
+        assert!((torso_pos.keys[0].value[1] - 0.1).abs() < 0.002, "0.357 studs -> 0.1m, got {:?}", torso_pos.keys[0].value);
+        let arm_rot = clip.tracks.iter().find(|t| t.target == "r6_noob:RightArm" && t.prop == "rot").unwrap();
+        assert!((arm_rot.keys[0].value[0] - 90.0).abs() < 0.1, "90deg X CFrame expected, got {:?}", arm_rot.keys[0].value);
+        assert_eq!(clip.events.len(), 3, "Must import all 3 tuple markers, got {:?}", clip.events);
+        assert_eq!(clip.events[0].name, "Windup");
+        assert_eq!(clip.events[0].arg, "");
+        assert_eq!(clip.events[1].name, "TrailOn");
+        assert_eq!(clip.events[2].name, "Hit");
+        assert_eq!(clip.events[2].arg, "1");
+
+        // 2. [BUG EXTRA] GLB with KHR_mesh_quantization (I16 POSITION stride=8 + I8 NORMAL normalized + U16 TEXCOORD_0 normalized) + EXT_texture_webp
+        let mut bin: Vec<u8> = Vec::new();
+        // Accessor 0: POSITION (3 verts, VEC3, I16 5122, unnormalized, byteStride=8)
+        let pos_off = bin.len();
+        let q_verts: [[i16; 3]; 3] = [[0, 0, 0], [16384, 0, 0], [0, 16384, 0]];
+        for v in q_verts {
+            bin.extend_from_slice(&v[0].to_le_bytes());
+            bin.extend_from_slice(&v[1].to_le_bytes());
+            bin.extend_from_slice(&v[2].to_le_bytes());
+            bin.extend_from_slice(&0i16.to_le_bytes()); // 4-byte alignment padding for stride=8
+        }
+        let pos_len = bin.len() - pos_off;
+
+        // Accessor 1: NORMAL (3 verts, VEC3, I8 5120, normalized=true, byteStride=4)
+        let nrm_off = bin.len();
+        for _ in 0..3 {
+            bin.extend_from_slice(&[0u8, 0u8, 127u8, 0u8]); // (0, 0, +1)
+        }
+        let nrm_len = bin.len() - nrm_off;
+
+        // Accessor 2: TEXCOORD_0 (3 verts, VEC2, U16 5123, normalized=true, byteStride=4)
+        let uv_off = bin.len();
+        let q_uvs: [[u16; 2]; 3] = [[0, 0], [65535, 0], [0, 65535]];
+        for uv in q_uvs {
+            bin.extend_from_slice(&uv[0].to_le_bytes());
+            bin.extend_from_slice(&uv[1].to_le_bytes());
+        }
+        let uv_len = bin.len() - uv_off;
+
+        // Accessor 3: indices (3 u16)
+        let idx_off = bin.len();
+        for idx in [0u16, 1u16, 2u16] {
+            bin.extend_from_slice(&idx.to_le_bytes());
+        }
+        let idx_len = bin.len() - idx_off;
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+
+        let inv_scale = 1.0f64 / 16384.0;
+        let gltf_json = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "extensionsUsed": ["KHR_mesh_quantization", "EXT_texture_webp"],
+            "extensionsRequired": ["KHR_mesh_quantization", "EXT_texture_webp"],
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "name": "HollowQuant", "mesh": 0, "scale": [inv_scale, inv_scale, inv_scale] }],
+            "meshes": [{
+                "name": "HollowMesh",
+                "primitives": [{
+                    "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+                    "indices": 3
+                }]
+            }],
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": pos_off, "byteLength": pos_len, "byteStride": 8 },
+                { "buffer": 0, "byteOffset": nrm_off, "byteLength": nrm_len, "byteStride": 4 },
+                { "buffer": 0, "byteOffset": uv_off, "byteLength": uv_len, "byteStride": 4 },
+                { "buffer": 0, "byteOffset": idx_off, "byteLength": idx_len }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5122, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5120, "normalized": true, "count": 3, "type": "VEC3" },
+                { "bufferView": 2, "componentType": 5123, "normalized": true, "count": 3, "type": "VEC2" },
+                { "bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR" }
+            ]
+        });
+        let mut json_bytes = serde_json::to_vec(&gltf_json).unwrap();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb: Vec<u8> = Vec::with_capacity(total_len);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes()); // JSON
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E4942u32.to_le_bytes()); // BIN\0
+        glb.extend_from_slice(&bin);
+
+        let imported = crate::mesh::import_glb_scene(&glb, "hollow", 1.0)
+            .expect("Quantized Meshy GLB must import cleanly");
+        assert_eq!(imported.objects.len(), 1);
+        let obj = &imported.objects[0];
+        assert_eq!(obj.mesh.positions.len(), 3);
+        assert!((obj.mesh.positions[1][0] - 1.0).abs() < 1e-4, "Quantized X=16384*inv_scale must be 1.0, got {:?}", obj.mesh.positions[1]);
+        assert!((obj.mesh.positions[2][1] - 1.0).abs() < 1e-4, "Quantized Y=16384*inv_scale must be 1.0, got {:?}", obj.mesh.positions[2]);
+        assert!((obj.mesh.normals[0][2] - 1.0).abs() < 1e-3, "Quantized normal +Z must survive tiny node scale, got {:?}", obj.mesh.normals[0]);
+        assert!((obj.mesh.uvs[1][0] - 1.0).abs() < 1e-4 && (obj.mesh.uvs[2][1] - 1.0).abs() < 1e-4, "Quantized U16 UVs must decode, got {:?}", obj.mesh.uvs);
+
+        // 3. [Menor] roblox_anim_export with out_rbxmx + out_bone_luau and NO out_luau omits default roblox_anim_import.luau
+        let mut eng = SceneEngine::empty();
+        let out_rbxmx = tmp.join("Slash1.rbxmx");
+        let out_bone = tmp.join("Slash1_Bone.luau");
+        let stray_default = std::path::Path::new("roblox_anim_import.luau");
+        let existed_before = stray_default.exists();
+        let rpc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 77, "method": "tools/call",
+            "params": {
+                "name": "roblox_anim_export",
+                "arguments": {
+                    "clip": "Slash1",
+                    "poses_json": fw_json,
+                    "out_rbxmx": out_rbxmx.to_string_lossy().to_string(),
+                    "out_bone_luau": out_bone.to_string_lossy().to_string()
+                }
+            }
+        }).to_string();
+        let res = crate::mcp::handle_rpc_line(&mut eng, None, &rpc).unwrap();
+        assert_ne!(res["result"]["isError"], serde_json::json!(true), "roblox_anim_export failed: {}", res);
+        let txt = res["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(!txt.contains("roblox_anim_import.luau"), "Must not mention default roblox_anim_import.luau: {}", txt);
+        assert!(out_rbxmx.exists() && out_bone.exists(), "Both out_rbxmx and out_bone_luau must be written");
+        if !existed_before {
+            assert!(!stray_default.exists(), "Must not write stray roblox_anim_import.luau in cwd");
+        }
+
+        // 4. [Micro-fix] scene_anim_audit with rig_type="R6" + ref_tool="sword" must audit __ref_tool_sword on r6_noob:Right Arm (not Torso body part!)
+        let mut r6_aud_eng = SceneEngine::empty();
+        let rpc_aud = serde_json::json!({
+            "jsonrpc": "2.0", "id": 78, "method": "tools/call",
+            "params": {
+                "name": "scene_anim_audit",
+                "arguments": {
+                    "rig_type": "R6",
+                    "poses_json": fw_json,
+                    "ref_tool": "sword",
+                    "samples": 8
+                }
+            }
+        }).to_string();
+        let res_aud = crate::mcp::handle_rpc_line(&mut r6_aud_eng, None, &rpc_aud).unwrap();
+        assert_ne!(res_aud["result"]["isError"], serde_json::json!(true), "scene_anim_audit R6 failed: {}", res_aud);
+        let aud_json: serde_json::Value = serde_json::from_str(res_aud["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let tools_arr = aud_json["tools"].as_array().expect("tools report expected");
+        assert_eq!(tools_arr.len(), 1, "R6 body parts (Torso/Head/etc.) must not pollute tools list: {}", aud_json);
+        assert_eq!(tools_arr[0]["id"], serde_json::json!("__ref_tool_sword"));
+        assert_eq!(tools_arr[0]["attach"], serde_json::json!("r6_noob:Right Arm"));
+        assert_eq!(aud_json["weapon_body_clip"]["attach"], serde_json::json!("r6_noob:Right Arm"));
+        assert_eq!(aud_json["weapon_body_clip"]["tool_id"], serde_json::json!("__ref_tool_sword"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
