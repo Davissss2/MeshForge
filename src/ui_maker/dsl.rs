@@ -26,7 +26,7 @@ AUTO-LAYOUT CONTAINERS (native Roblox UIListLayout/UIGridLayout/ScrollingFrame v
   grid <id> cols=4 [scroll=y] [dynamic=true] [anchor=c] [size=w,h] [gap=10] [pad=12] [bg=#top,#bot] { ... }
 WIDGETS (standalone with rect=/anchor= OR inside containers with optional w=/h=/flex=):
   panel|btn|img_btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node|path <id> ["Text"|"M 0,0 L 100,20 Z"]
-  attrs: path="M..." font_px=N clip=1 img="path.png" asset="rbxassetid://..." tint=#hex clickable=true scale=fit|crop|stretch|tile|slice|1..6 slice=l,t,r,b|x0,y0,x1,y1 slice_scale=1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot]|#RRGGBBAA|transparent border=#hex fg=#hex accent=#hex r|rad=N cut=N stroke=N skew=N rot=deg glow=#hex glow_r=N glow_op=0..1 role=backdrop|fx|glow|chrome val=0..1 font=black|extrabold|bold|semibold|regular|nunito|montserrat|buildersans|fredoka|sans|pixel font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg|radial|radial_fade icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
+  attrs: path="M..." viewbox="0 0 W H" font_px=N clip=1 img="path.png" asset="rbxassetid://..." tint=#hex clickable=true scale=fit|crop|stretch|tile|slice|1..6 slice=l,t,r,b|x0,y0,x1,y1 slice_scale=1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot]|#RRGGBBAA|transparent border=#hex fg=#hex accent=#hex r|rad=N cut=N stroke=N skew=N rot=deg glow=#hex glow_r=N glow_op=0..1 role=backdrop|fx|glow|chrome val=0..1 font=black|extrabold|bold|semibold|regular|nunito|montserrat|buildersans|fredoka|sans|pixel font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg|radial|radial_fade icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
   icon2d names: coin|coin_round|gem|star|sparkle|heart|shield|sword|slash|gear|search|close|crown|lock|check|play|bag|bolt|flame|trophy|plus|minus|arrow_r|arrow_l|volume|helmet|dice|scroll|shop|book|skull|hand|portal|user|bell|mail|map|home|refresh
   rich text inline markup in labels: [#RRGGBB]colored[/] and [ico:star|heart|coin|sword|shield|bolt|flame|gem|crown|check|play]
 INCREMENTAL PATCH:
@@ -463,6 +463,18 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
                 layer.tint = if v.is_empty() || v.eq_ignore_ascii_case("none") { String::new() } else { v.clone() };
             }
             "path" | "d" | "path_data" => layer.path_data = v.clone(),
+            "viewbox" | "vb" => {
+                let nums: Vec<f32> = v
+                    .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+                    layer.viewbox = Some([nums[0], nums[1], nums[2], nums[3]]);
+                } else if nums.len() == 2 && nums[0] > 0.0 && nums[1] > 0.0 {
+                    layer.viewbox = Some([0.0, 0.0, nums[0], nums[1]]);
+                }
+            }
             "visible" => layer.visible = v != "0" && v != "false",
             _ => {}
         }

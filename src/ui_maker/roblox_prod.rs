@@ -31,7 +31,8 @@ local function _fCorner(p: Instance, r: number)
 end
 
 local function _fStroke(p: Instance, col: Color3, th: number, mode: Enum.ApplyStrokeMode)
-	local s = Instance.new("UIStroke"); s.Color = col; s.Thickness = math.clamp(th, 0.02, 0.065)
+	local maxTh = if mode == Enum.ApplyStrokeMode.Contextual then 0.08 else 0.025
+	local s = Instance.new("UIStroke"); s.Color = col; s.Thickness = math.clamp(th, 0.004, maxTh)
 	s.LineJoinMode = Enum.LineJoinMode.Round; s.ApplyStrokeMode = mode
 	pcall(function() s.StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize end)
 	s.Parent = p

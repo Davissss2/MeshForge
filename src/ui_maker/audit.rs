@@ -31,14 +31,15 @@ fn platform_safe_insets(platform: &str, cw: i32, ch: i32) -> Vec<(&'static str, 
     let tv_x = (cw as f32 * 0.05).round() as i32;
     let tv_y = (ch as f32 * 0.05).round() as i32;
     let is_land = cw > ch;
-    let mob_insets = if is_land { (44, 58, 44, 21) } else { (0, 58, 0, 34) };
+    let rbx_top = if ch <= 450 { 44 } else { 58 };
+    let mob_insets = if is_land { (44, rbx_top, 44, 21) } else { (0, rbx_top, 0, 34) };
     let mut out: Vec<(&'static str, (i32, i32, i32, i32))> = Vec::new();
     let mut push_one = |name: &str| match name.trim() {
-        "roblox" | "rbx" | "pc" | "pc_16_9" | "desktop" => out.push(("roblox", (0, 58, 0, 0))),
+        "roblox" | "rbx" | "pc" | "pc_16_9" | "desktop" => out.push(("roblox", (0, rbx_top, 0, 0))),
         "mobile" | "ios" | "android" | "phone" | "mobile_19_5_9" | "19.5:9" | "notch" => out.push(("mobile", mob_insets)),
         "tv" | "console" | "overscan" => out.push(("tv", (tv_x, tv_y, tv_x, tv_y))),
         "all" => {
-            out.push(("roblox", (0, 58, 0, 0)));
+            out.push(("roblox", (0, rbx_top, 0, 0)));
             out.push(("mobile", mob_insets));
             out.push(("tv", (tv_x, tv_y, tv_x, tv_y)));
         }

@@ -199,6 +199,7 @@ pub(super) fn resolve_layer_image<'a>(l: &'a UiLayer, asset_map: &'a HashMap<Str
     ""
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_luau_node(
     out: &mut String,
     spec: &UiGridSpec,
@@ -212,6 +213,7 @@ pub(super) fn emit_luau_node(
     indent: &str,
     parent_has_layout: bool,
     layout_order: Option<usize>,
+    rasterize_shapes: bool,
 ) {
     let node = &nodes[ni];
     let l = &spec.layers[node.layer_idx];
@@ -280,11 +282,48 @@ pub(super) fn emit_luau_node(
             ));
         }
         "panel" => {
-            let cls = if node.is_scroll { "ScrollingFrame" } else { "Frame" };
-            let active_val = l.active.unwrap_or(node.is_scroll);
+            let is_raster_shape = super::shapes::layer_needs_shape_raster(l, rasterize_shapes);
+            let leaf_shape = is_raster_shape && node.children.is_empty() && l.text.is_empty() && l.layout_kind.is_empty() && !node.is_scroll;
+            if leaf_shape {
+                let shape_cls = if l.clickable { "ImageButton" } else { "ImageLabel" };
+                let scale_enum = if !l.path_data.is_empty() { "Enum.ScaleType.Fit" } else { "Enum.ScaleType.Stretch" };
+                let rel_png = super::shapes::shape_rel_path(l, node.layer_idx);
+                let auto_btn = if l.clickable { format!("; {var}.AutoButtonColor = false") } else { String::new() };
+                let op_stmt = if l.opacity < 0.999 {
+                    format!("; {var}.ImageTransparency = {:.3}", (1.0 - l.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0))
+                } else {
+                    String::new()
+                };
+                out.push_str(&format!(
+                    "{ind}local {var} = makeEl(\"{cls}\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {act})\n\
+                     {ind}{var}.BackgroundTransparency = 1{auto_btn}; {var}.ScaleType = {sc}; {var}.Image = resolveImg({img}){op_stmt}\n\
+                     {ind}{var}:SetAttribute(\"MFKind\", \"shape\"); {var}:SetAttribute(\"MFShapePng\", {spng})\n{rot_stmt}",
+                    ind = sub_ind, var = var, cls = shape_cls, nm = luau_str(node_name), p = p_expr,
+                    cx = cx, cy = cy, ws = ws, hs = hs, z = z, act = if l.clickable { "true" } else { "false" },
+                    auto_btn = auto_btn, sc = scale_enum, img = luau_str(img_url), op_stmt = op_stmt,
+                    spng = luau_str(&rel_png),
+                ));
+                if !l.anim.is_empty() {
+                    out.push_str(&format!("{ind}{var}:SetAttribute(\"Anim\", {})\n", luau_str(&l.anim), ind = sub_ind, var = var));
+                }
+            } else {
+            let cls = if node.is_scroll {
+                "ScrollingFrame"
+            } else if l.clickable {
+                "TextButton"
+            } else {
+                "Frame"
+            };
+            let active_val = l.active.unwrap_or(node.is_scroll || l.clickable);
             let invisible = l.opacity <= 0.001;
-            let seamless = invisible || (l.id == "store_header" && l.stroke_px == 0);
-            if !seamless && l.shadow && !node.is_scroll && !parent_has_layout && !l.stroke_none {
+            let bg_trans = (1.0 - l.opacity.clamp(0.0, 1.0) * l.bg_alpha()).clamp(0.0, 1.0);
+            let is_transparent_bg = invisible || bg_trans >= 0.99;
+            let has_explicit_border = !l.stroke_none && (!l.border.is_empty() || (l.stroke_explicit && l.stroke_px > 0));
+            let seamless = invisible
+                || is_raster_shape
+                || (l.id == "store_header" && l.stroke_px == 0)
+                || (is_transparent_bg && !has_explicit_border);
+            if !seamless && !is_transparent_bg && l.shadow && !node.is_scroll && !parent_has_layout && !l.stroke_none {
                 out.push_str(&format!(
                     "{ind}addDropShadow({nm} .. \"_Shadow\", {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {zs}, {rad:.4}, {shc})\n",
                     ind = sub_ind, nm = luau_str(node_name), p = p_expr,
@@ -296,10 +335,45 @@ pub(super) fn emit_luau_node(
                 ind = sub_ind, var = var, cls = cls, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, act = if active_val { "true" } else { "false" },
             ));
+            if cls == "TextButton" {
+                out.push_str(&format!("{ind}{var}.Text = \"\"; {var}.AutoButtonColor = false; {var}.FontFace = THEME_FONT\n", ind = sub_ind, var = var));
+            }
             let this_has_layout = node.is_scroll || !l.layout_kind.is_empty();
+            let emit_corner = !(l.radius_explicit && l.radius_px == 0);
             if seamless {
                 out.push_str(&format!("{ind}{var}.BackgroundTransparency = 1\n", ind = sub_ind, var = var));
+                if is_raster_shape {
+                    let rel_png = super::shapes::shape_rel_path(l, node.layer_idx);
+                    let scale_enum = if !l.path_data.is_empty() { "Enum.ScaleType.Fit" } else { "Enum.ScaleType.Stretch" };
+                    out.push_str(&format!(
+                        "{ind}{var}:SetAttribute(\"MFShapePng\", {spng})\n\
+                         {ind}local {var}_sh = makeEl(\"ImageLabel\", \"ShapeArt\", {var}, 0.5, 0.5, 1, 1, {z}, false)\n\
+                         {ind}{var}_sh.BackgroundTransparency = 1; {var}_sh.ScaleType = {sc}; {var}_sh.Image = resolveImg({img})\n",
+                        ind = sub_ind, var = var, spng = luau_str(&rel_png), z = z, sc = scale_enum, img = luau_str(img_url),
+                    ));
+                }
+            } else if is_transparent_bg {
+                out.push_str(&format!("{ind}{var}.BackgroundTransparency = 1\n", ind = sub_ind, var = var));
+                if emit_corner {
+                    out.push_str(&format!("{ind}addCorner({var}, {rad:.4})\n", ind = sub_ind, var = var, rad = rad_s));
+                }
+                if st_s > 0.0 {
+                    out.push_str(&format!(
+                        "{ind}addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n",
+                        ind = sub_ind, var = var, brd = luau_c3(stroke_hex, "#2c150b"), st = st_s,
+                    ));
+                }
             } else {
+                let corner_stmt = if emit_corner {
+                    format!("addCorner({var}, {rad:.4}); ", var = var, rad = rad_s)
+                } else {
+                    String::new()
+                };
+                let stroke_stmt = if !l.stroke_none && st_s > 0.0 {
+                    format!("addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); ", var = var, brd = luau_c3(stroke_hex, "#2c150b"), st = st_s)
+                } else {
+                    String::new()
+                };
                 let bevel_stmt = if l.stroke_none || l.opacity < 0.70 || this_has_layout {
                     String::new()
                 } else {
@@ -307,9 +381,9 @@ pub(super) fn emit_luau_node(
                 };
                 out.push_str(&format!(
                     "{ind}{var}.BackgroundColor3 = Color3.fromRGB(255, 255, 255); {var}.BackgroundTransparency = {tr:.3}\n\
-                     {ind}addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, {rb}, {grot})\n{bevel_stmt}",
-                    ind = sub_ind, var = var, tr = (1.0 - l.opacity.clamp(0.0, 1.0) * l.bg_alpha()).clamp(0.0, 1.0), rad = rad_s,
-                    brd = luau_c3(stroke_hex, "#2c150b"), st = st_s,
+                     {ind}{corner_stmt}{stroke_stmt}addGrad({var}, {top}, {bot}, {rb}, {grot})\n{bevel_stmt}",
+                    ind = sub_ind, var = var, tr = bg_trans,
+                    corner_stmt = corner_stmt, stroke_stmt = stroke_stmt,
                     top = luau_c3(&l.bg_top, &spec.theme.card_bg_top), bot = luau_c3(&l.bg_bot, &spec.theme.card_bg_bot),
                     rb = if is_rb { "true" } else { "false" }, grot = grot,
                 ));
@@ -436,7 +510,7 @@ pub(super) fn emit_luau_node(
                     out.push_str(&format!("{ind}addWatermark({var}, {wn}, {wu}, {wz})\n", ind = sub_ind, var = var, wn = luau_str(&wm_name), wu = luau_str(wm_url), wz = z + 1));
                 }
             }
-            if !img_url.is_empty() {
+            if !img_url.is_empty() && !is_raster_shape {
                 out.push_str(&format!(
                     "{ind}attachArt({var}, {u}, {z2}, {sl})\n",
                     ind = sub_ind, var = var, u = luau_str(img_url), z2 = z + 1,
@@ -456,19 +530,76 @@ pub(super) fn emit_luau_node(
             }
             for (c_ord, &ci) in node.children.iter().enumerate() {
                 let child_ord = if !l.layout_kind.is_empty() { Some(c_ord + 1) } else { None };
-                emit_luau_node(out, spec, nodes, ci, &var, &l.id, child_parent_rect, rpath_rects, asset_map, &sub_ind, this_has_layout, child_ord);
+                emit_luau_node(out, spec, nodes, ci, &var, &l.id, child_parent_rect, rpath_rects, asset_map, &sub_ind, this_has_layout, child_ord, rasterize_shapes);
+            }
             }
         }
         "button" => {
-            out.push_str(&format!(
-                "{ind}local {var} = mkBtn({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {top}, {bot}, {brd}, {shc}, {rad:.4}, {st:.4}, {rb}, {an}, {img}, {fg}, {fpx}, {grot})\n{rot_stmt}",
-                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
-                cx = cx, cy = cy, ws = ws, hs = hs, z = z,
-                txt = luau_str(&rich_txt), top = luau_c3(&l.bg_top, "#ffe033"), bot = luau_c3(&l.bg_bot, "#ef8608"),
-                brd = luau_c3(stroke_hex, "#2c150b"), shc = shadow_c3,
-                rad = rad_s, st = st_s, rb = if is_rb { "true" } else { "false" },
-                an = luau_str(&l.anim), img = luau_str(img_url), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg, grot = grot,
-            ));
+            let is_raster_shape = super::shapes::layer_needs_shape_raster(l, rasterize_shapes);
+            let bg_trans = (1.0 - l.opacity.clamp(0.0, 1.0) * l.bg_alpha()).clamp(0.0, 1.0);
+            let is_transparent_bg = l.opacity <= 0.001 || bg_trans >= 0.99;
+            let has_explicit_border = !l.stroke_none && (!l.border.is_empty() || (l.stroke_explicit && l.stroke_px > 0));
+            if is_raster_shape {
+                let rel_png = super::shapes::shape_rel_path(l, node.layer_idx);
+                out.push_str(&format!(
+                    "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
+                     {ind}{var}.BackgroundTransparency = 1; {var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.FontFace = THEME_FONT\n\
+                     {ind}{var}:SetAttribute(\"MFShapePng\", {spng})\n\
+                     {ind}local {var}_sh = makeEl(\"ImageLabel\", \"ShapeArt\", {var}, 0.5, 0.5, 1, 1, {z}, false)\n\
+                     {ind}{var}_sh.BackgroundTransparency = 1; {var}_sh.ScaleType = Enum.ScaleType.Stretch; {var}_sh.Image = resolveImg({img})\n{rot_stmt}",
+                    ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                    cx = cx, cy = cy, ws = ws, hs = hs, z = z,
+                    spng = luau_str(&rel_png), img = luau_str(img_url),
+                ));
+                if !rich_txt.is_empty() {
+                    out.push_str(&format!(
+                        "{ind}mkLabel(\"Label\", {var}, 0.5, 0.5, 0.86, 0.72, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {fpx})\n",
+                        ind = sub_ind, var = var, z2 = z + 1, txt = luau_str(&rich_txt),
+                        fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#2c150b"), fpx = font_px_arg,
+                    ));
+                }
+                if !l.anim.is_empty() {
+                    out.push_str(&format!("{ind}{var}:SetAttribute(\"Anim\", {})\n", luau_str(&l.anim), ind = sub_ind, var = var));
+                }
+            } else if is_transparent_bg {
+                out.push_str(&format!(
+                    "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
+                     {ind}{var}.BackgroundTransparency = 1; {var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.FontFace = THEME_FONT\n{rot_stmt}",
+                    ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                    cx = cx, cy = cy, ws = ws, hs = hs, z = z,
+                ));
+                if has_explicit_border {
+                    if !(l.radius_explicit && l.radius_px == 0) {
+                        out.push_str(&format!("{ind}addCorner({var}, {rad:.4})\n", ind = sub_ind, var = var, rad = rad_s));
+                    }
+                    if st_s > 0.0 {
+                        out.push_str(&format!(
+                            "{ind}addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n",
+                            ind = sub_ind, var = var, brd = luau_c3(stroke_hex, "#2c150b"), st = st_s,
+                        ));
+                    }
+                }
+                if !rich_txt.is_empty() {
+                    out.push_str(&format!(
+                        "{ind}mkLabel(\"Label\", {var}, 0.5, 0.5, 0.86, 0.72, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {fpx})\n",
+                        ind = sub_ind, var = var, z2 = z + 1, txt = luau_str(&rich_txt),
+                        fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#2c150b"), fpx = font_px_arg,
+                    ));
+                }
+                if !l.anim.is_empty() {
+                    out.push_str(&format!("{ind}{var}:SetAttribute(\"Anim\", {})\n", luau_str(&l.anim), ind = sub_ind, var = var));
+                }
+            } else {
+                out.push_str(&format!(
+                    "{ind}local {var} = mkBtn({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {top}, {bot}, {brd}, {shc}, {rad:.4}, {st:.4}, {rb}, {an}, {img}, {fg}, {fpx}, {grot})\n{rot_stmt}",
+                    ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                    cx = cx, cy = cy, ws = ws, hs = hs, z = z,
+                    txt = luau_str(&rich_txt), top = luau_c3(&l.bg_top, "#ffe033"), bot = luau_c3(&l.bg_bot, "#ef8608"),
+                    brd = luau_c3(stroke_hex, "#2c150b"), shc = shadow_c3,
+                    rad = rad_s, st = st_s, rb = if is_rb { "true" } else { "false" },
+                    an = luau_str(&l.anim), img = luau_str(img_url), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg, grot = grot,
+                ));
+            }
         }
         "bar" => {
             out.push_str(&format!(
@@ -487,16 +618,30 @@ pub(super) fn emit_luau_node(
                 _ if is_badge => "Center",
                 _ => "Left",
             };
-            out.push_str(&format!(
-                "{ind}local {var} = mkTxt({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {fg}, {outc}, Enum.TextXAlignment.{al}, {ib}, {top}, {bot}, {rad:.4}, {st:.4}, {an}, {img}, {fpx}, {grot})\n{rot_stmt}",
-                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
-                cx = cx, cy = cy, ws = ws, hs = hs, z = z,
-                txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"),
-                outc = luau_c3(if l.accent.is_empty() { stroke_hex } else { &l.accent }, "#2c150b"),
-                al = al, ib = if is_badge { "true" } else { "false" },
-                top = luau_c3(&l.bg_top, "#ffb830"), bot = luau_c3(&l.bg_bot, "#d97706"),
-                rad = rad_s, st = st_s, an = luau_str(&l.anim), img = luau_str(img_url), fpx = font_px_arg, grot = grot,
-            ));
+            if l.clickable && !is_badge {
+                out.push_str(&format!(
+                    "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
+                     {ind}{var}.BackgroundTransparency = 1; {var}.AutoButtonColor = false; {var}.Text = {txt}; {var}.FontFace = THEME_FONT; {var}.TextColor3 = {fg}; {var}.TextXAlignment = Enum.TextXAlignment.{al}\n\
+                     {ind}if string.find({txt}, \"<font \", 1, true) then {var}.RichText = true end\n\
+                     {ind}{var}.TextScaled = true; addTextLimit({var}, 8, {max_fpx}); addTextStroke({var}, {fg}, {outc}, 0.04)\n{rot_stmt}",
+                    ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                    cx = cx, cy = cy, ws = ws, hs = hs, z = z,
+                    txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"),
+                    outc = luau_c3(if l.accent.is_empty() { stroke_hex } else { &l.accent }, "#2c150b"),
+                    al = al, max_fpx = if l.font_px > 0.5 { l.font_px.round().clamp(8.0, 96.0) as i32 } else { 52 },
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{ind}local {var} = mkTxt({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {fg}, {outc}, Enum.TextXAlignment.{al}, {ib}, {top}, {bot}, {rad:.4}, {st:.4}, {an}, {img}, {fpx}, {grot})\n{rot_stmt}",
+                    ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                    cx = cx, cy = cy, ws = ws, hs = hs, z = z,
+                    txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"),
+                    outc = luau_c3(if l.accent.is_empty() { stroke_hex } else { &l.accent }, "#2c150b"),
+                    al = al, ib = if is_badge { "true" } else { "false" },
+                    top = luau_c3(&l.bg_top, "#ffb830"), bot = luau_c3(&l.bg_bot, "#d97706"),
+                    rad = rad_s, st = st_s, an = luau_str(&l.anim), img = luau_str(img_url), fpx = font_px_arg, grot = grot,
+                ));
+            }
         }
         "icon3d" | "image" | "icon2d" | "path" => {
             let preset_name = l.preset.as_deref()
@@ -510,18 +655,23 @@ pub(super) fn emit_luau_node(
             if !l.tint.is_empty() {
                 img_extras.push_str(&format!("{ind}{var}.ImageColor3 = {}\n", luau_c3(&l.tint, "#ffffff"), ind = sub_ind, var = var));
             }
-            if l.clickable && matches!(l.kind.as_str(), "image" | "icon3d") {
+            let shape_attr = if super::shapes::layer_is_vector_path(l) {
+                format!("{ind}{var}:SetAttribute(\"MFShapePng\", {})\n", luau_str(&super::shapes::shape_rel_path(l, node.layer_idx)), ind = sub_ind, var = var)
+            } else {
+                String::new()
+            };
+            if l.clickable {
                 out.push_str(&format!(
                     "{ind}local {var} = makeEl(\"ImageButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                      {ind}{var}.BackgroundTransparency = 1; {var}.AutoButtonColor = false; {var}.ScaleType = Enum.ScaleType.Fit; {var}.Image = resolveImg({img})\n\
-                     {ind}{var}:SetAttribute(\"MFKind\", {kd})\n{img_extras}{rot_stmt}",
+                     {ind}{var}:SetAttribute(\"MFKind\", {kd})\n{shape_attr}{img_extras}{rot_stmt}",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z,
                     img = luau_str(img_url), kd = luau_str(&l.kind),
                 ));
             } else {
                 out.push_str(&format!(
-                    "{ind}local {var} = mkImg({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pr}, {img}, {sl}, {an})\n{ind}{var}:SetAttribute(\"MFKind\", {kd})\n{img_extras}{rot_stmt}",
+                    "{ind}local {var} = mkImg({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pr}, {img}, {sl}, {an})\n{ind}{var}:SetAttribute(\"MFKind\", {kd})\n{shape_attr}{img_extras}{rot_stmt}",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z,
                     pr = luau_str(preset_name), img = luau_str(img_url), sl = sl, an = luau_str(&l.anim), kd = luau_str(&l.kind),
@@ -577,7 +727,7 @@ pub(super) fn emit_luau_node(
             if l.text.is_empty() {
                 out.push_str(&format!(
                     "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
-                     {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.BackgroundColor3 = {bg}; {var}:SetAttribute(\"MFKind\", \"toggle\"); {var}:SetAttribute(\"Checked\", {chk})\n\
+                     {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.FontFace = THEME_FONT; {var}.BackgroundColor3 = {bg}; {var}:SetAttribute(\"MFKind\", \"toggle\"); {var}:SetAttribute(\"Checked\", {chk})\n\
                      {ind}addCorner({var}, 0.5); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
                      {ind}local kn = makeEl(\"Frame\", \"Knob\", {var}, {kx}, 0.5, 0.42, 0.76, {z2}, false); kn.BackgroundColor3 = Color3.fromRGB(255,255,255); Instance.new(\"UIAspectRatioConstraint\", kn).AspectRatio = 1; addCorner(kn, 0.5)\n",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
@@ -589,7 +739,7 @@ pub(super) fn emit_luau_node(
             } else {
                 out.push_str(&format!(
                     "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
-                     {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.BackgroundTransparency = 1; {var}:SetAttribute(\"MFKind\", \"toggle\"); {var}:SetAttribute(\"Checked\", {chk})\n\
+                     {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.FontFace = THEME_FONT; {var}.BackgroundTransparency = 1; {var}:SetAttribute(\"MFKind\", \"toggle\"); {var}:SetAttribute(\"Checked\", {chk})\n\
                      {ind}mkLabel(\"Label\", {var}, 0.34, 0.5, 0.66, 0.84, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Left, {fpx})\n\
                      {ind}local trk = makeEl(\"Frame\", \"Track\", {var}, 0.84, 0.5, 0.30, 0.78, {z2}, false); trk.BackgroundColor3 = {bg}; addCorner(trk, 0.5); addStroke(trk, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
                      {ind}local kn = makeEl(\"Frame\", \"Knob\", trk, {kx}, 0.5, 0.42, 0.76, {z3}, false); kn.BackgroundColor3 = Color3.fromRGB(255,255,255); Instance.new(\"UIAspectRatioConstraint\", kn).AspectRatio = 1; addCorner(kn, 0.5)\n",
@@ -655,7 +805,7 @@ pub(super) fn emit_luau_node(
             let is_dis = l.state == "disabled";
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
-                 {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.BackgroundTransparency = 1; {var}.ClipsDescendants = true\n\
+                 {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.FontFace = THEME_FONT; {var}.BackgroundTransparency = 1; {var}.ClipsDescendants = true\n\
                  {ind}{var}:SetAttribute(\"MFKind\", \"cooldown_radial\"); {var}:SetAttribute(\"MFState\", {stt}); {var}:SetAttribute(\"Disabled\", {dis}); {var}:SetAttribute(\"Value\", {pct:.3}); {var}:SetAttribute(\"CooldownDuration\", 0)\n\
                  {ind}Instance.new(\"UIAspectRatioConstraint\", {var}).AspectRatio = 1; addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
                  {ind}local {var}_bg = makeEl(\"Frame\", \"BgFill\", {var}, 0.5, 0.5, 1, 1, {z}, false); {var}_bg.BackgroundColor3 = Color3.fromRGB(255,255,255); addCorner({var}_bg, {rad:.4}); addGrad({var}_bg, {top}, {bot}, false)\n\
@@ -695,7 +845,7 @@ pub(super) fn emit_luau_node(
             let is_dis = l.state == "disabled";
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
-                 {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.BackgroundTransparency = 1; {var}.ClipsDescendants = true\n\
+                 {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.FontFace = THEME_FONT; {var}.BackgroundTransparency = 1; {var}.ClipsDescendants = true\n\
                  {ind}{var}:SetAttribute(\"MFKind\", \"viewport_card\"); {var}:SetAttribute(\"MFState\", {stt}); {var}:SetAttribute(\"Disabled\", {dis}); {var}:SetAttribute(\"MeshForgePreset\", {pr})\n\
                  {ind}addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border); addInnerBevel({var}, {rad:.4})\n\
                  {ind}local {var}_bg = makeEl(\"Frame\", \"BgFill\", {var}, 0.5, 0.5, 1, 1, {z}, false); {var}_bg.BackgroundColor3 = Color3.fromRGB(255,255,255); addCorner({var}_bg, {rad:.4}); addGrad({var}_bg, {top}, {bot}, false)\n\
@@ -714,21 +864,36 @@ pub(super) fn emit_luau_node(
             ));
         }
         _ => {
+            let cls = if l.clickable { "TextButton" } else { "Frame" };
+            let bg_trans = (1.0 - l.opacity.clamp(0.0, 1.0) * l.bg_alpha()).clamp(0.0, 1.0);
+            let is_transparent_bg = l.opacity <= 0.001 || bg_trans >= 0.99;
+            let has_explicit_border = !l.stroke_none && (!l.border.is_empty() || (l.stroke_explicit && l.stroke_px > 0));
             out.push_str(&format!(
-                "{ind}local {var} = makeEl(\"Frame\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, false)\n",
-                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
-                cx = cx, cy = cy, ws = ws, hs = hs, z = z,
+                "{ind}local {var} = makeEl(\"{cls}\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {act})\n",
+                ind = sub_ind, var = var, cls = cls, nm = luau_str(node_name), p = p_expr,
+                cx = cx, cy = cy, ws = ws, hs = hs, z = z, act = if l.clickable { "true" } else { "false" },
             ));
+            if cls == "TextButton" {
+                out.push_str(&format!("{ind}{var}.Text = \"\"; {var}.AutoButtonColor = false; {var}.FontFace = THEME_FONT\n", ind = sub_ind, var = var));
+            }
             if l.clip_children {
                 out.push_str(&format!("{ind}{var}.ClipsDescendants = true\n", ind = sub_ind, var = var));
             }
-            if l.opacity <= 0.001 {
+            if is_transparent_bg && !has_explicit_border {
                 out.push_str(&format!("{ind}{var}.BackgroundTransparency = 1\n", ind = sub_ind, var = var));
+            } else if is_transparent_bg {
+                out.push_str(&format!("{ind}{var}.BackgroundTransparency = 1\n", ind = sub_ind, var = var));
+                if !(l.radius_explicit && l.radius_px == 0) {
+                    out.push_str(&format!("{ind}addCorner({var}, {rad:.4})\n", ind = sub_ind, var = var, rad = rad_s));
+                }
+                if st_s > 0.0 {
+                    out.push_str(&format!("{ind}addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n", ind = sub_ind, var = var, brd = luau_c3(stroke_hex, "#2c150b"), st = st_s));
+                }
             } else {
                 out.push_str(&format!(
                     "{ind}{var}.BackgroundColor3 = {bg}; {var}.BackgroundTransparency = {tr:.2}; addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n",
                     ind = sub_ind, var = var,
-                    bg = luau_c3(&l.bg_top, &spec.theme.card_bg_top), tr = (1.0 - l.opacity.clamp(0.0, 1.0)),
+                    bg = luau_c3(&l.bg_top, &spec.theme.card_bg_top), tr = bg_trans,
                     rad = rad_s, brd = luau_c3(stroke_hex, "#2c150b"), st = st_s,
                 ));
             }

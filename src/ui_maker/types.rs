@@ -547,6 +547,8 @@ pub struct UiLayer {
     pub slice_scale: f32, // Roblox SliceScale multiplier (<=0 defaults to 1.0)
     #[serde(default)]
     pub slice_insets: bool, // true when slice_center holds [left, top, right, bottom] border insets
+    #[serde(default)]
+    pub viewbox: Option<[f32; 4]>, // optional SVG viewBox [x, y, w, h] mapping path_data into node (w, h)
 }
 
 /// Parses optional alpha from `transparent`/`none`, `#RRGGBBAA`, or `#RGBA` (returns 0.0..=1.0; opaque hex -> 1.0).
@@ -655,6 +657,7 @@ impl UiLayer {
             image_scale: String::new(),
             slice_scale: 0.0,
             slice_insets: false,
+            viewbox: None,
         }
     }
 
@@ -820,12 +823,16 @@ impl UiGridSpec {
             self.cell_w = cell;
             self.cell_h = cell;
         }
+        let orig_dims: Vec<(i32, i32)> = self.layers.iter().map(|l| (l.w, l.h)).collect();
         for l in &mut self.layers {
             l.x = (l.x as f32 * sx).round() as i32;
             l.y = (l.y as f32 * sy).round() as i32;
             l.w = (l.w as f32 * sx).round().max(16.0) as i32;
             l.h = (l.h as f32 * sy).round().max(12.0) as i32;
             l.radius_px = (l.radius_px as f32 * s_min).round() as u32;
+            if !l.stroke_none && l.stroke_px > 0 {
+                l.stroke_px = (l.stroke_px as f32 * s_min).round().max(1.0) as u32;
+            }
             l.skew_px = (l.skew_px as f32 * sx).round() as i32;
             if l.font_px > 0.5 {
                 l.font_px = (l.font_px * s_min).clamp(8.0, 240.0);
@@ -834,6 +841,21 @@ impl UiGridSpec {
             }
         }
         super::layout::resolve_retained_layouts(self);
+        for (l, (ow_l, oh_l)) in self.layers.iter_mut().zip(orig_dims.into_iter()) {
+            let has_path = !l.path_data.is_empty() || (l.kind == "path" && !l.text.is_empty());
+            if !has_path || l.viewbox.is_some() {
+                continue;
+            }
+            let psx = if ow_l > 0 { l.w as f32 / ow_l as f32 } else { sx };
+            let psy = if oh_l > 0 { l.h as f32 / oh_l as f32 } else { sy };
+            if (psx - 1.0).abs() > 1e-4 || (psy - 1.0).abs() > 1e-4 {
+                if !l.path_data.is_empty() {
+                    l.path_data = super::ttf::scale_svg_path_data(&l.path_data, psx, psy);
+                } else if l.kind == "path" && !l.text.is_empty() {
+                    l.text = super::ttf::scale_svg_path_data(&l.text, psx, psy);
+                }
+            }
+        }
         true
     }
 

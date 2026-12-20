@@ -12,10 +12,28 @@ use super::types::UiGridSpec;
 use super::{compute_ui_dimensions, render_ui_grid_rgba};
 
 /// Clone `spec` adapted proportionally + responsively to target `(tw, th)` viewport.
+#[allow(dead_code)]
 pub fn adapt_spec_to_viewport(spec: &UiGridSpec, tw: u32, th: u32, format_name: &str) -> UiGridSpec {
+    adapt_spec_to_viewport_with_insets(spec, tw, th, format_name, (0, 0, 0, 0))
+}
+
+/// Clone `spec` adapted to target `(tw, th)` viewport inside optional Roblox `CoreUISafeInsets` `(left, top, right, bottom)`.
+/// Automatically rescales SVG `path` coordinates to each layer's final adapted `(w, h)` so vector shapes never explode on mobile.
+pub fn adapt_spec_to_viewport_with_insets(
+    spec: &UiGridSpec,
+    tw: u32,
+    th: u32,
+    format_name: &str,
+    insets: (i32, i32, i32, i32),
+) -> UiGridSpec {
     let (ow, oh) = compute_ui_dimensions(spec);
-    let sx = tw as f32 / ow.max(1) as f32;
-    let sy = th as f32 / oh.max(1) as f32;
+    let (il, it, ir, ib) = insets;
+    let inner_x = il.clamp(0, (tw as i32 / 2).max(0));
+    let inner_y = it.clamp(0, (th as i32 / 2).max(0));
+    let inner_w = (tw as i32 - inner_x - ir.max(0)).max(32);
+    let inner_h = (th as i32 - inner_y - ib.max(0)).max(32);
+    let sx = inner_w as f32 / ow.max(1) as f32;
+    let sy = inner_h as f32 / oh.max(1) as f32;
     let sc = sx.min(sy);
 
     let mut out = spec.clone();
@@ -23,19 +41,44 @@ pub fn adapt_spec_to_viewport(spec: &UiGridSpec, tw: u32, th: u32, format_name: 
     out.canvas_h = Some(th);
     out.format = Some(format_name.to_string());
 
+    let orig_dims: Vec<(i32, i32)> = out.layers.iter().map(|l| (l.w, l.h)).collect();
     for l in &mut out.layers {
-        l.x = (l.x as f32 * sx).round() as i32;
-        l.y = (l.y as f32 * sy).round() as i32;
-        l.w = ((l.w as f32 * sx).round() as i32).max(8);
-        l.h = ((l.h as f32 * sy).round() as i32).max(8);
+        let x0 = inner_x + (l.x as f32 * sx).round() as i32;
+        let y0 = inner_y + (l.y as f32 * sy).round() as i32;
+        let x1 = inner_x + ((l.x + l.w) as f32 * sx).round() as i32;
+        let y1 = inner_y + ((l.y + l.h) as f32 * sy).round() as i32;
+        l.x = x0;
+        l.y = y0;
+        l.w = (x1 - x0).max(8);
+        l.h = (y1 - y0).max(8);
         if l.font_px > 0.5 {
             l.font_px = (l.font_px * sc).clamp(8.0, 120.0);
         }
         l.radius_px = (l.radius_px as f32 * sc).round().max(0.0) as u32;
+        if !l.stroke_none && l.stroke_px > 0 {
+            l.stroke_px = (l.stroke_px as f32 * sc).round().max(1.0) as u32;
+        }
         l.layout_gap = (l.layout_gap as f32 * sc).round().max(0.0) as u32;
         l.layout_pad = (l.layout_pad as f32 * sc).round().max(0.0) as u32;
     }
     resolve_retained_layouts(&mut out);
+
+    // Rescale raw SVG `path` coordinates to each layer's final adapted `(w, h)` (when `viewBox` is not set).
+    for (l, (ow_l, oh_l)) in out.layers.iter_mut().zip(orig_dims.into_iter()) {
+        let has_path = !l.path_data.is_empty() || (l.kind == "path" && !l.text.is_empty());
+        if !has_path || l.viewbox.is_some() {
+            continue;
+        }
+        let psx = if ow_l > 0 { l.w as f32 / ow_l as f32 } else { sx };
+        let psy = if oh_l > 0 { l.h as f32 / oh_l as f32 } else { sy };
+        if (psx - 1.0).abs() > 1e-4 || (psy - 1.0).abs() > 1e-4 {
+            if !l.path_data.is_empty() {
+                l.path_data = super::ttf::scale_svg_path_data(&l.path_data, psx, psy);
+            } else if l.kind == "path" && !l.text.is_empty() {
+                l.text = super::ttf::scale_svg_path_data(&l.text, psx, psy);
+            }
+        }
+    }
     out
 }
 
@@ -203,8 +246,32 @@ fn collect_issue_rects(audit: &Value, safe_issues: &[super::audit::UiAuditIssue]
 /// Render Desktop (1920x1080) + Mobile Landscape (844x390) dual preview sheet with Roblox TopBar chrome
 /// and return `(png_bytes, dual_audit_report_json)`.
 pub fn render_dual_roblox_preview_png(spec: &UiGridSpec) -> (Vec<u8>, Value) {
+    render_dual_roblox_preview_png_with_safe_area(spec, None)
+}
+
+/// Render Desktop (1920x1080) + Mobile Landscape (844x390) dual preview sheet.
+/// When `safe_area` includes `"roblox"` (and layout mode is not `fullscreen`), simulates Roblox Studio's
+/// `ScreenInsets.CoreUISafeInsets` by applying the TopBar/notch safe inset to the root container so
+/// mobile/desktop collision checks match live Studio runtime 1:1.
+pub fn render_dual_roblox_preview_png_with_safe_area(spec: &UiGridSpec, safe_area: Option<&str>) -> (Vec<u8>, Value) {
+    let simulate_core_insets = safe_area
+        .map(|sa| {
+            let low = sa.to_lowercase();
+            low.split([',', '+', '|']).any(|p| {
+                matches!(
+                    p.trim(),
+                    "roblox" | "rbx" | "core_ui_safe_insets" | "safe_insets"
+                )
+            })
+        })
+        .unwrap_or(false)
+        && !spec.layout_mode.eq_ignore_ascii_case("fullscreen");
+
+    let desk_insets = if simulate_core_insets { (0, 58, 0, 0) } else { (0, 0, 0, 0) };
+    let mob_insets = if simulate_core_insets { (44, 44, 44, 21) } else { (0, 0, 0, 0) };
+
     // 1. Desktop 1920x1080 render + Roblox TopBar (58px) audit
-    let desk_spec = adapt_spec_to_viewport(spec, 1920, 1080, "desktop_16_9");
+    let desk_spec = adapt_spec_to_viewport_with_insets(spec, 1920, 1080, "desktop_16_9", desk_insets);
     let desk_audit = audit_ui_spec(&desk_spec);
     let desk_safe = audit_ui_safe_areas(&desk_spec, "roblox");
     let desk_rects = collect_issue_rects(&desk_audit, &desk_safe);
@@ -212,7 +279,7 @@ pub fn render_dual_roblox_preview_png(spec: &UiGridSpec) -> (Vec<u8>, Value) {
     overlay_roblox_topbar_and_issues(&mut desk_rgba, dw_full, dh_full, 58, &desk_rects);
 
     // 2. Mobile Landscape 844x390 render + Roblox + Mobile Safe-Area (44px top) audit
-    let mob_spec = adapt_spec_to_viewport(spec, 844, 390, "mobile_landscape");
+    let mob_spec = adapt_spec_to_viewport_with_insets(spec, 844, 390, "mobile_landscape", mob_insets);
     let mob_audit = audit_ui_spec(&mob_spec);
     let mob_safe = audit_ui_safe_areas(&mob_spec, "roblox,mobile");
     let mob_rects = collect_issue_rects(&mob_audit, &mob_safe);
@@ -232,9 +299,11 @@ pub fn render_dual_roblox_preview_png(spec: &UiGridSpec) -> (Vec<u8>, Value) {
 
     let d_issues = desk_audit.get("issue_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize + desk_safe.len();
     let m_issues = mob_audit.get("issue_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize + mob_safe.len();
+    let inset_tag = if simulate_core_insets { " [CoreUISafeInsets]" } else { "" };
 
     let d_hdr = format!(
-        "DESKTOP 1920x1080 + ROBLOX TOPBAR (58px)  |  {}",
+        "DESKTOP 1920x1080 + ROBLOX TOPBAR (58px){}  |  {}",
+        inset_tag,
         if d_issues == 0 { "PASS (0 issues)".into() } else { format!("{} ISSUE(S) DETECTED", d_issues) }
     );
     let d_col = if d_issues == 0 { [74, 222, 128] } else { [248, 113, 113] };
@@ -245,7 +314,8 @@ pub fn render_dual_roblox_preview_png(spec: &UiGridSpec) -> (Vec<u8>, Value) {
     let my0 = pad + hdr_h + desk_thumb_h as i32 + pad;
     let mx0 = (sheet_w - mw as i32) / 2;
     let m_hdr = format!(
-        "MOBILE 844x390 + ROBLOX TOPBAR (44px)  |  {}",
+        "MOBILE 844x390 + ROBLOX TOPBAR (44px){}  |  {}",
+        inset_tag,
         if m_issues == 0 { "PASS (0 issues)".into() } else { format!("{} ISSUE(S) DETECTED", m_issues) }
     );
     let m_col = if m_issues == 0 { [74, 222, 128] } else { [248, 113, 113] };
@@ -256,9 +326,11 @@ pub fn render_dual_roblox_preview_png(spec: &UiGridSpec) -> (Vec<u8>, Value) {
     let png = encode_png(sheet_w as u32, sheet_h as u32, &sheet.px);
     let report = json!({
         "pass": d_issues == 0 && m_issues == 0,
+        "core_ui_safe_insets": simulate_core_insets,
         "desktop": {
             "viewport": [1920, 1080],
             "topbar_px": 58,
+            "safe_insets": [desk_insets.0, desk_insets.1, desk_insets.2, desk_insets.3],
             "issue_count": d_issues,
             "audit": desk_audit,
             "topbar_collisions": desk_safe
@@ -266,6 +338,7 @@ pub fn render_dual_roblox_preview_png(spec: &UiGridSpec) -> (Vec<u8>, Value) {
         "mobile": {
             "viewport": [844, 390],
             "topbar_px": 44,
+            "safe_insets": [mob_insets.0, mob_insets.1, mob_insets.2, mob_insets.3],
             "issue_count": m_issues,
             "audit": mob_audit,
             "topbar_collisions": mob_safe

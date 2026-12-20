@@ -1034,6 +1034,111 @@ fn parse_svg_path_edges(d: &str) -> Vec<(f32, f32, f32, f32)> {
     edges
 }
 
+/// Scales all SVG path command coordinates (`M/L/H/V/Q/C/S/T/A/Z`, absolute & relative) by `(sx, sy)`.
+pub(super) fn scale_svg_path_data(d: &str, sx: f32, sy: f32) -> String {
+    let toks = tokenize_svg_path(d);
+    if toks.is_empty() {
+        return d.to_string();
+    }
+    let fmt_n = |v: f32| -> String {
+        if (v - v.round()).abs() < 1e-3 {
+            format!("{}", v.round() as i32)
+        } else {
+            let s = format!("{:.2}", v);
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        }
+    };
+    let next_num = |toks: &[PathTok], idx: &mut usize| -> Option<f32> {
+        if let Some(PathTok::Num(v)) = toks.get(*idx) {
+            *idx += 1;
+            Some(*v)
+        } else {
+            None
+        }
+    };
+
+    let mut out = String::with_capacity(d.len() + 32);
+    let mut cmd = '\0';
+    let mut ti = 0usize;
+    while ti < toks.len() {
+        if let PathTok::Cmd(c) = toks[ti] {
+            cmd = c;
+            ti += 1;
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push(c);
+            if c == 'Z' || c == 'z' {
+                continue;
+            }
+        }
+        match cmd {
+            'M' | 'm' | 'L' | 'l' | 'T' | 't' => {
+                let (Some(x), Some(y)) = (next_num(&toks, &mut ti), next_num(&toks, &mut ti)) else { break; };
+                out.push(' ');
+                out.push_str(&fmt_n(x * sx));
+                out.push(' ');
+                out.push_str(&fmt_n(y * sy));
+            }
+            'H' | 'h' => {
+                let Some(x) = next_num(&toks, &mut ti) else { break; };
+                out.push(' ');
+                out.push_str(&fmt_n(x * sx));
+            }
+            'V' | 'v' => {
+                let Some(y) = next_num(&toks, &mut ti) else { break; };
+                out.push(' ');
+                out.push_str(&fmt_n(y * sy));
+            }
+            'Q' | 'q' | 'S' | 's' => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                ) else { break; };
+                for v in [x1 * sx, y1 * sy, x2 * sx, y2 * sy] {
+                    out.push(' ');
+                    out.push_str(&fmt_n(v));
+                }
+            }
+            'C' | 'c' => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                ) else { break; };
+                for v in [x1 * sx, y1 * sy, x2 * sx, y2 * sy, x3 * sx, y3 * sy] {
+                    out.push(' ');
+                    out.push_str(&fmt_n(v));
+                }
+            }
+            'A' | 'a' => {
+                let (Some(rx), Some(ry), Some(rot), Some(la), Some(sw), Some(x), Some(y)) = (
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                ) else { break; };
+                for v in [rx * sx, ry * sy, rot, la, sw, x * sx, y * sy] {
+                    out.push(' ');
+                    out.push_str(&fmt_n(v));
+                }
+            }
+            _ => {
+                ti += 1;
+            }
+        }
+    }
+    out
+}
+
 /// Renders an SVG vector path (`M/L/H/V/Q/C/Z`) with 4x4 supersampled AA fill gradient, optional outer glow & outline.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_vector_path(
@@ -1043,6 +1148,7 @@ pub(super) fn draw_vector_path(
     rw: i32,
     rh: i32,
     d: &str,
+    viewbox: Option<[f32; 4]>,
     fill_top: [u8; 3],
     fill_bot: [u8; 3],
     grad_angle: f32,
@@ -1053,7 +1159,19 @@ pub(super) fn draw_vector_path(
     glow_op: f32,
     opacity: f32,
 ) {
-    let edges = parse_svg_path_edges(d);
+    let mut edges = parse_svg_path_edges(d);
+    if let Some([vx, vy, vw, vh]) = viewbox {
+        if vw > 1e-3 && vh > 1e-3 && rw > 0 && rh > 0 {
+            let sx = rw as f32 / vw;
+            let sy = rh as f32 / vh;
+            for e in &mut edges {
+                e.0 = (e.0 - vx) * sx;
+                e.1 = (e.1 - vy) * sy;
+                e.2 = (e.2 - vx) * sx;
+                e.3 = (e.3 - vy) * sy;
+            }
+        }
+    }
     let st_pad = if stroke_col.is_some() && stroke_px > 0.5 { stroke_px.ceil() as i32 + 1 } else { 1 };
     let gl_pad = if glow_col.is_some() && glow_r > 1.0 { (glow_r.ceil() as i32).min(36) + 2 } else { 0 };
     let pad = st_pad.max(gl_pad);

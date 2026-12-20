@@ -120,6 +120,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                             theme_module: args.get("theme_module").and_then(|v| v.as_str()).map(|s| s.to_string()),
                             fullscreen_modal: args.get("fullscreen_modal").and_then(|v| v.as_bool()).unwrap_or(false),
                             canvas_scale: args.get("canvas_scale").and_then(|v| v.as_f64()).map(|f| f as f32),
+                            rasterize_shapes: args.get("rasterize_shapes").and_then(|v| v.as_bool()).unwrap_or(false),
                         };
                         let code = export_roblox_luau_with_options(&spec, &manual_assets, &c_opts);
                         let safe_c: String = cname.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
@@ -189,6 +190,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 theme_module: args.get("theme_module").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
                 fullscreen_modal: args.get("fullscreen_modal").and_then(|v| v.as_bool()).unwrap_or(false),
                 canvas_scale: args.get("canvas_scale").and_then(|v| v.as_f64()).map(|f| f as f32),
+                rasterize_shapes: args.get("rasterize_shapes").and_then(|v| v.as_bool()).unwrap_or(false),
             };
             let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
             if let Some(obj) = args.get("assets").and_then(|v| v.as_object()) {
@@ -259,6 +261,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         theme_module: item.get("theme_module").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).or_else(|| export_opts.theme_module.clone()),
                         fullscreen_modal: item.get("fullscreen_modal").and_then(|v| v.as_bool()).unwrap_or(export_opts.fullscreen_modal),
                         canvas_scale: item.get("canvas_scale").and_then(|v| v.as_f64()).map(|f| f as f32).or(export_opts.canvas_scale),
+                        rasterize_shapes: item.get("rasterize_shapes").and_then(|v| v.as_bool()).unwrap_or(export_opts.rasterize_shapes),
                     };
                     let m_code = export_roblox_luau_with_options(&m_spec, &uploaded_map, &m_opts);
                     for (k, v) in crate::ui_maker::collect_spec_asset_map(&m_spec, &uploaded_map) {
@@ -328,6 +331,38 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             if let Some(ppath) = args.get("out_plugin").and_then(|v| v.as_str()) {
                 let _ = write_file_auto(ppath, build_roblox_studio_plugin_luau());
             }
+            // Automatically rasterize vector `path="M..."` (and `cut=N` when `rasterize_shapes=true`) to `<out_dir>/shapes/<id>.png`
+            let shapes_out_dir = args
+                .get("out_dir")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::path::Path::new(out_luau)
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(|p| p.to_path_buf())
+                })
+                .or_else(|| {
+                    out_rbxmx_opt
+                        .and_then(|p| std::path::Path::new(p).parent())
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(|p| p.to_path_buf())
+                })
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let rasterized_shapes = match crate::ui_maker::export_spec_shapes_to_dir(&spec, &shapes_out_dir, export_opts.rasterize_shapes) {
+                Ok(v) => v,
+                Err(e) => return tool_err(e),
+            };
+            let shapes_note = if rasterized_shapes.is_empty() {
+                String::new()
+            } else {
+                let list: Vec<String> = rasterized_shapes
+                    .iter()
+                    .map(|s| format!("{}={} ({}x{})", s.id, s.abs_path, s.w, s.h))
+                    .collect();
+                format!(", shapes=[{}]", list.join(", "))
+            };
             let st = analyze_roblox_transform(&spec);
             let lines = luau.lines().count();
             let patch_desc = export_opts.patch_kind.as_deref().unwrap_or(if export_opts.patch_mode { "restyle" } else { "false" });
@@ -339,8 +374,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 format!(", WARNING_missing_image_assets=[{}]", missing_images.join(", "))
             };
             tool_ok(format!(
-                "Transformed to Scale-only Roblox UI -> {} ({} bytes, {} lines, nodes={}, nested={}, depth={}, scrolls={}, anims={}, assets={}, modals={}, embed_animator={}, patch={}, component={}, polaris={}, view_module={}{}{})",
-                out_luau, luau.len(), lines, st.total_nodes, st.nested_nodes, st.max_depth, st.scroll_frames, st.animated_nodes, uploaded_count, modal_count, export_opts.embed_animator, patch_desc, comp_desc, export_opts.polaris_module, export_opts.view_module, uidsl_note, missing_note
+                "Transformed to Scale-only Roblox UI -> {} ({} bytes, {} lines, nodes={}, nested={}, depth={}, scrolls={}, anims={}, assets={}, modals={}, embed_animator={}, patch={}, component={}, polaris={}, view_module={}{}{}{})",
+                out_luau, luau.len(), lines, st.total_nodes, st.nested_nodes, st.max_depth, st.scroll_frames, st.animated_nodes, uploaded_count, modal_count, export_opts.embed_animator, patch_desc, comp_desc, export_opts.polaris_module, export_opts.view_module, uidsl_note, shapes_note, missing_note
             ))
         }
         "roblox_upload_asset" => {

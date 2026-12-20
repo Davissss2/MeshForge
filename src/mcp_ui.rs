@@ -174,6 +174,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
                     "preview_blur": { "type": "integer" },
                     "dual_preview": { "type": "boolean" },
                     "dual_path": { "type": "string" },
+                    "safe_area": { "type": "string" },
                     "inline_image": { "type": "boolean" }
                 },
                 "required": ["dsl"]
@@ -363,8 +364,9 @@ pub fn try_call_ui_tool(
             let inline = args.get("inline_image").and_then(|v| v.as_bool()).unwrap_or(false);
             let dual_preview = args.get("dual_preview").and_then(|v| v.as_bool()).unwrap_or(false);
             let dual_path_arg = args.get("dual_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let exec_safe_area = args.get("safe_area").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
             if dual_preview || dual_path_arg.is_some() {
-                let (dpng, drep) = crate::ui_maker::render_dual_roblox_preview_png(&spec);
+                let (dpng, drep) = crate::ui_maker::render_dual_roblox_preview_png_with_safe_area(&spec, exec_safe_area);
                 let d_out = dual_path_arg.map(|s| s.to_string()).or_else(|| {
                     args.get("path").and_then(|v| v.as_str()).map(|p| {
                         let pb = std::path::Path::new(p);
@@ -466,7 +468,7 @@ pub fn try_call_ui_tool(
                     safe_area.map(|s| s.contains("19.5") || s.eq_ignore_ascii_case("all") || s.contains("mobile")).unwrap_or(false)
                 });
                 if want_dual {
-                    let (_png, drep) = crate::ui_maker::render_dual_roblox_preview_png(&spec);
+                    let (_png, drep) = crate::ui_maker::render_dual_roblox_preview_png_with_safe_area(&spec, safe_area);
                     rep["dual_viewport"] = drep;
                 }
                 Some(tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default()))

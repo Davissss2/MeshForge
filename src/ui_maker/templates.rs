@@ -115,6 +115,7 @@ fn mk_layer(
         image_scale: String::new(),
         slice_scale: 0.0,
         slice_insets: false,
+        viewbox: None,
     }
 }
 

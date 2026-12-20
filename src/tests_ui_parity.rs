@@ -7,8 +7,9 @@ use serde_json::json;
 use crate::scene::SceneEngine;
 use crate::textures::encode_png;
 use crate::ui_maker::{
-    audit_ui_spec, build_ui_from_dsl, export_roblox_rbxmx_with_options,
-    find_missing_roblox_image_assets, render_ui_grid_rgba, RobloxUiExportOptions,
+    adapt_spec_to_viewport_with_insets, audit_ui_spec, build_roblox_import_luau_with_options,
+    build_ui_from_dsl, export_roblox_rbxmx_with_options, find_missing_roblox_image_assets,
+    render_dual_roblox_preview_png_with_safe_area, render_ui_grid_rgba, RobloxUiExportOptions,
 };
 
 /// Extract the XML block `<Item ...>...<string name="Name">{name}</string>...</Item>` matching `name` (balancing nested `<Item>`).
@@ -204,10 +205,11 @@ text headline "SUPER SHOP" rect=100,40,500,80 align=center
         "theme=cartoon_sim default font must emit FredokaOne Weight 400:\n{}",
         hl
     );
-    // Default modal keeps 0.82 x 0.84 + 0.025 UICorner
+    // Default modal RootCanvas is transparent 1x1 without UICorner (no giant black frame or content shrink)
     let root_xml = extract_item_xml(&xml, "RootCanvas");
-    assert!(root_xml.contains("<XS>0.82</XS><XO>0</XO><YS>0.84</YS><YO>0</YO>"));
-    assert!(root_xml.contains("<S>0.025</S>"));
+    assert!(root_xml.contains("<XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO>"));
+    assert!(root_xml.contains("<float name=\"BackgroundTransparency\">1</float>"));
+    assert!(!root_xml.contains("<S>0.025</S>"));
 }
 
 #[test]
@@ -528,6 +530,373 @@ panel win rect=80,32,96,64 bg=#ffffff border=#222222 stroke=2 r=12
         !rbxmx.contains("world_shot") && !rbxmx.contains("class=\"ImageLabel\""),
         "preview_bg must NEVER be exported to .rbxmx"
     );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn studio_live_parity_six_bugs_regression() {
+    let dsl = r#"
+ui 1920x1080 mode=modal theme=clean_pro title="QuestModal"
+panel ModalCard rect=460,210,1000,660 bg=#0f172a,#1e293b border=#38bdf8 stroke=2 r=16 shadow=0
+panel TitlePlaque rect=660,176,600,68 bg=#1d4ed8,#1e40af border=#93c5fd stroke=2 r=14 shadow=0 text="DAILY QUESTS" fg=#ffffff align=center font=black font_px=34
+hstack HeaderRow rect=484,244,952,58 gap=12 pad=0 {
+    panel CloseSpacer w=54 h=54 bg=transparent
+    text HeaderTitle "COMPLETE MISSIONS" w=780 h=48 font=bold font_px=26 align=center fg=#e2e8f0
+    panel CloseSpacerR w=54 h=54 bg=transparent
+}
+hstack ActionRow rect=500,340,920,84 gap=16 pad=12 bg=#1e293b,#0f172a border=#64748b stroke=3 r=12 clickable=true {
+    text RowLabel "DEFEAT 10 SLIMES" w=600 h=48 font=bold font_px=24 align=left fg=#f8fafc
+    badge RowReward "+500 GOLD" w=220 h=44 bg=#f59e0b,#d97706 fg=#0f172a r=10
+}
+vstack ClickCol rect=500,450,400,120 gap=8 pad=8 bg=#1e293b border=#475569 stroke=2 r=10 clickable=true {
+    text ColTitle "BONUS" w=360 h=40 font=bold font_px=22 align=left fg=#ffffff
+}
+panel ClickBox rect=940,450,480,120 bg=#1e293b border=#38bdf8 stroke=2 r=10 clickable=true
+panel CloseHex rect=1400,180,88,88 path="M 44 0 L 84 22 L 84 66 L 44 88 L 4 66 L 4 22 Z" bg=#ef4444,#b91c1c border=#fecaca stroke=2
+text CloseX "X" rect=1400,180,88,88 font=black font_px=34 align=center fg=#ffffff
+btn ClaimBtn "CLAIM REWARD" rect=780,760,360,64 bg=#22c55e,#16a34a border=#bbf7d0 stroke=2 r=16 shadow=0 fg=#052e16
+"#;
+    let (spec, rep) = build_ui_from_dsl(dsl);
+    assert!(rep.warnings.is_empty(), "unexpected DSL warnings: {:?}", rep.warnings);
+
+    // --- BUG #1: modal_centered RootCanvas transparent 1x1 + no UICorner + Refs.ModalBackdrop ---
+    let view_opts = RobloxUiExportOptions {
+        view_module: true,
+        layout_mode: Some("modal".into()),
+        ..Default::default()
+    };
+    let luau = build_roblox_import_luau_with_options(&spec, 1920, 1080, &HashMap::new(), &view_opts);
+    assert!(
+        luau.contains("root = makeEl(\"Frame\", \"RootCanvas\", gui, 0.5, 0.5, 1, 1, 1, false)"),
+        "modal RootCanvas must be Size=(1,1):\n{}",
+        luau
+    );
+    assert!(
+        luau.contains("root.BackgroundTransparency = 1"),
+        "modal RootCanvas must have BackgroundTransparency = 1"
+    );
+    assert!(
+        !luau.contains("addCorner(root, 0.03)") && !luau.contains("0.82, 0.84"),
+        "modal RootCanvas must NOT emit 0.82x0.84 or addCorner(root, 0.03)"
+    );
+    assert!(
+        luau.contains("local backdrop = makeEl(\"Frame\", \"ModalBackdrop\", bdGui, 0.5, 0.5, 1, 1, 0, true)"),
+        "ModalBackdrop must be full-screen 1x1 with Active=true inside companion bdGui"
+    );
+    assert!(
+        luau.contains("bdGui.IgnoreGuiInset = true")
+            && luau.contains("bdGui.ScreenInsets = Enum.ScreenInsets.None")
+            && luau.contains("bdGui.DisplayOrder = gui.DisplayOrder - 1")
+            && luau.contains("if backdropGui and backdropGui.Parent then backdropGui:Destroy() end"),
+        "Companion backdrop ScreenGui must use IgnoreGuiInset=true, ScreenInsets.None, DisplayOrder-1, and destroy in View.Destroy"
+    );
+    assert!(
+        luau.contains("Refs.ModalBackdrop = modalBackdrop"),
+        "View module must export Refs.ModalBackdrop"
+    );
+
+    let xml = export_roblox_rbxmx_with_options(&spec, &HashMap::new(), &RobloxUiExportOptions::default());
+    let root_xml = extract_item_xml(&xml, "RootCanvas");
+    assert!(root_xml.contains("<XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO>"));
+    assert!(root_xml.contains("<float name=\"BackgroundTransparency\">1</float>"));
+    assert!(!root_xml.contains("<S>0.025</S>"));
+    let bd_xml = extract_item_xml(&xml, "ModalBackdrop");
+    assert!(bd_xml.contains("<XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO>"));
+    assert!(bd_xml.contains("<bool name=\"Active\">true</bool>"));
+
+    // --- BUG #2: bg=transparent spacer without border/stroke emits ZERO stroke/bevel/corner ---
+    let extract_luau_block = |needle: &str| -> String {
+        let pos = luau.find(needle).unwrap_or_else(|| panic!("missing '{}' in luau", needle));
+        let start = luau[..pos].rfind("do\n").unwrap_or(0);
+        let tail = &luau[pos..];
+        let end = tail.find("\n  end\n").or_else(|| tail.find("\nend\n")).unwrap_or(tail.len());
+        luau[start..pos + end].to_string()
+    };
+    let spacer_block = extract_luau_block("\"CloseSpacer\"");
+    assert!(
+        spacer_block.contains("BackgroundTransparency = 1"),
+        "CloseSpacer must be transparent:\n{}",
+        spacer_block
+    );
+    assert!(
+        !spacer_block.contains("addStroke(")
+            && !spacer_block.contains("addInnerBevel(")
+            && !spacer_block.contains("addCorner(")
+            && !spacer_block.contains("addGrad(")
+            && !spacer_block.contains("addDropShadow("),
+        "CloseSpacer must NOT emit ghost box stroke/bevel/corner/grad/shadow:\n{}",
+        spacer_block
+    );
+    let spacer_xml = extract_item_xml(&xml, "CloseSpacer");
+    assert!(spacer_xml.contains("<float name=\"BackgroundTransparency\">1.000</float>"));
+    assert!(!spacer_xml.contains("class=\"UIStroke\"") && !spacer_xml.contains("class=\"UICorner\""));
+
+    // --- BUG #3: UIStroke ScaledSize calibrated proportionally (0.004..0.025) ---
+    assert!(
+        luau.contains("local maxTh = if mode == Enum.ApplyStrokeMode.Contextual then 0.08 else 0.025")
+            && luau.contains("math.clamp(thickScale, 0.004, maxTh)"),
+        "addStroke helper must clamp Border thickness to 0.004..0.025"
+    );
+    let modal_block = extract_luau_block("\"ModalCard\"");
+    assert!(
+        modal_block.contains("0.0040, Enum.ApplyStrokeMode.Border"),
+        "ModalCard stroke=2 on 1000x660 must export 0.0040:\n{}",
+        modal_block
+    );
+    let clickbox_block = extract_luau_block("\"ClickBox\"");
+    assert!(
+        clickbox_block.contains("0.0167, Enum.ApplyStrokeMode.Border"),
+        "ClickBox stroke=2 on 480x120 must export 0.0167:\n{}",
+        clickbox_block
+    );
+    let action_block = extract_luau_block("\"ActionRow\"");
+    assert!(
+        action_block.contains("0.0250, Enum.ApplyStrokeMode.Border"),
+        "ActionRow stroke=3 on 920x84 must cap at 0.0250:\n{}",
+        action_block
+    );
+
+    // --- BUG #4: hstack/vstack/panel with clickable=true export as TextButton ---
+    assert!(
+        action_block.contains("makeEl(\"TextButton\", \"ActionRow\"")
+            && action_block.contains(".Text = \"\"; ")
+            && action_block.contains(".AutoButtonColor = false")
+            && action_block.contains("UIListLayout"),
+        "clickable hstack must export as TextButton + AutoButtonColor=false + UIListLayout:\n{}",
+        action_block
+    );
+    let col_block = extract_luau_block("\"ClickCol\"");
+    assert!(
+        col_block.contains("makeEl(\"TextButton\", \"ClickCol\"")
+            && col_block.contains(".AutoButtonColor = false")
+            && col_block.contains("UIListLayout"),
+        "clickable vstack must export as TextButton + UIListLayout:\n{}",
+        col_block
+    );
+    assert!(
+        clickbox_block.contains("makeEl(\"TextButton\", \"ClickBox\"")
+            && clickbox_block.contains(".AutoButtonColor = false"),
+        "clickable panel must export as TextButton:\n{}",
+        clickbox_block
+    );
+
+    // --- BUG #5A: SVG path coordinates rescale to mobile 844x390 (no 2.5x explosion) ---
+    let mob_spec = adapt_spec_to_viewport_with_insets(&spec, 844, 390, "mobile_landscape", (44, 44, 44, 21));
+    let hex_mob = mob_spec.layers.iter().find(|l| l.id == "CloseHex").expect("CloseHex layer");
+    assert!(
+        hex_mob.w <= 42 && hex_mob.h <= 36,
+        "CloseHex must shrink proportionally on mobile, got {}x{}",
+        hex_mob.w, hex_mob.h
+    );
+    let nums: Vec<f32> = hex_mob
+        .path_data
+        .split_whitespace()
+        .filter_map(|t| t.parse::<f32>().ok())
+        .collect();
+    assert!(!nums.is_empty(), "scaled path_data must have vertices");
+    let max_coord = nums.iter().copied().fold(0.0f32, f32::max);
+    assert!(
+        max_coord <= (hex_mob.w.max(hex_mob.h) as f32 + 1.0),
+        "CloseHex path_data exploded on mobile (max_coord={} vs {}x{}): '{}'",
+        max_coord, hex_mob.w, hex_mob.h, hex_mob.path_data
+    );
+    let (mw, _mh, mrgba) = render_ui_grid_rgba(&mob_spec);
+    let probe_x = (hex_mob.x + hex_mob.w + 18).min(mw as i32 - 2) as u32;
+    let probe_y = (hex_mob.y + hex_mob.h + 18).min(388) as u32;
+    let pi = ((probe_y * mw + probe_x) * 4) as usize;
+    assert!(
+        !(mrgba[pi] > 180 && mrgba[pi + 1] < 90 && mrgba[pi + 2] < 90),
+        "CloseHex leaked red outside its mobile bbox at ({},{}): {:?}",
+        probe_x, probe_y, &mrgba[pi..pi + 3]
+    );
+
+    // --- BUG #5B: rounded btn bottom corners have NO dark bevel corner leak ---
+    let dsl_btn = r#"
+ui 240x120 mode=hud theme=clean_pro title="BevelCornerTest"
+panel bg rect=0,0,240,120 bg=#ffffff stroke=0 r=0 shadow=0
+btn pill "OK" rect=20,20,200,80 bg=#4ade80,#4ade80 stroke=0 r=24 shadow=0 fg=#ffffff
+"#;
+    let (btn_spec, _) = build_ui_from_dsl(dsl_btn);
+    let (bw, _bh, brgba) = render_ui_grid_rgba(&btn_spec);
+    let px = |x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * bw + x) * 4) as usize;
+        [brgba[i], brgba[i + 1], brgba[i + 2]]
+    };
+    let corner_inside = px(28, 92);
+    let corner_outside = px(21, 98);
+    assert_eq!(corner_outside, [255, 255, 255], "outside rounded btn corner must remain clean white bg");
+    assert!(
+        corner_inside[1] >= 195,
+        "bottom-left rounded btn corner must not have dark bevel smudge, got {:?}",
+        corner_inside
+    );
+
+    // --- BUG #6: ui_exec(dual_preview=true, safe_area="roblox") simulates CoreUISafeInsets ---
+    let dsl_hud = r#"
+ui 1920x1080 mode=hud theme=clean_pro title="SafeInsetHUD"
+panel TopBarCard rect=24,18,420,64 bg=#0f172a border=#38bdf8 stroke=2 r=12 text="HP 100%" fg=#f8fafc
+panel BottomCard rect=24,990,420,68 bg=#0f172a border=#38bdf8 stroke=2 r=12 text="XP 50%" fg=#f8fafc
+"#;
+    let (hud_spec, _) = build_ui_from_dsl(dsl_hud);
+    let (_png_sa, rep_sa) = render_dual_roblox_preview_png_with_safe_area(&hud_spec, Some("roblox"));
+    assert_eq!(rep_sa["core_ui_safe_insets"], json!(true));
+    assert_eq!(rep_sa["desktop"]["topbar_collisions"].as_array().unwrap().len(), 0, "CoreUISafeInsets desktop collisions: {}", rep_sa);
+    assert_eq!(rep_sa["mobile"]["topbar_collisions"].as_array().unwrap().len(), 0, "CoreUISafeInsets mobile collisions: {}", rep_sa);
+    assert_eq!(rep_sa["pass"], json!(true), "CoreUISafeInsets dual preview must pass without fake off=108,166: {}", rep_sa);
+
+    let mut eng = SceneEngine::empty();
+    let rpc = json!({
+        "jsonrpc": "2.0", "id": 601, "method": "tools/call",
+        "params": {
+            "name": "ui_exec",
+            "arguments": {
+                "dsl": dsl_hud,
+                "reset": true,
+                "dual_preview": true,
+                "safe_area": "roblox"
+            }
+        }
+    });
+    let resp = crate::mcp::handle_rpc_line(&mut eng, None, &rpc.to_string()).expect("ui_exec response");
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        text.contains("pass=true") && text.contains("\"core_ui_safe_insets\": true"),
+        "MCP ui_exec(dual_preview=true, safe_area='roblox') must simulate CoreUISafeInsets and pass:\n{}",
+        text
+    );
+
+    let dsl_overflow = r#"
+ui 1920x1080 mode=hud theme=clean_pro title="OverflowHUD"
+panel OutOfBounds rect=100,-40,300,60 bg=#ef4444 border=#ffffff stroke=2 r=8 text="OOB" fg=#ffffff
+"#;
+    let (oob_spec, _) = build_ui_from_dsl(dsl_overflow);
+    let (_png_oob, rep_oob) = render_dual_roblox_preview_png_with_safe_area(&oob_spec, Some("roblox"));
+    assert!(
+        !rep_oob["desktop"]["topbar_collisions"].as_array().unwrap().is_empty(),
+        "negative-Y layer must still trigger desktop TopBar collision under CoreUISafeInsets"
+    );
+}
+
+#[test]
+fn companion_backdrop_screengui_rasterized_shapes_and_fontface_hygiene() {
+    let mut eng = SceneEngine::empty();
+    let tmp = std::env::temp_dir().join(format!("mf_shapes_backdrop_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let out_luau = tmp.join("QuestModalView.luau");
+    let out_rbxmx = tmp.join("QuestModal.rbxmx");
+
+    let dsl = r#"
+ui 1920x1080 mode=modal theme=clean_pro title="QuestModal"
+display_order 10
+panel BevelPlaque rect=660,180,600,72 bg=#1d4ed8,#1e40af border=#93c5fd stroke=2 cut=14 text="DAILY QUESTS" fg=#ffffff align=center font=black font_px=34
+hstack ClickRow rect=500,320,920,84 gap=16 pad=12 bg=#1e293b,#0f172a border=#64748b stroke=2 r=12 clickable=true {
+    text RowLabel "SLAY 10 SLIMES" w=600 h=48 font=bold font_px=24 align=left fg=#f8fafc
+}
+panel CloseHex rect=1400,180,88,88 path="M 44 0 L 84 22 L 84 66 L 44 88 L 4 66 L 4 22 Z" bg=#ef4444,#b91c1c border=#fecaca stroke=2 clickable=true
+btn CutBtn "CLAIM" rect=780,740,360,68 bg=#22c55e,#16a34a border=#bbf7d0 stroke=2 cut=12 fg=#052e16
+"#;
+
+    // 1. Export via MCP with rasterize_shapes=true
+    let req = json!({
+        "jsonrpc": "2.0", "id": 701, "method": "tools/call",
+        "params": {
+            "name": "roblox_ui_export",
+            "arguments": {
+                "dsl": dsl,
+                "mode": "modal",
+                "view_module": true,
+                "rasterize_shapes": true,
+                "assets": { "CloseHex": "rbxassetid://777111" },
+                "out_dir": tmp.to_string_lossy().to_string(),
+                "out_luau": out_luau.to_string_lossy().to_string(),
+                "out_rbxmx": out_rbxmx.to_string_lossy().to_string()
+            }
+        }
+    });
+    let resp = crate::mcp::handle_rpc_line(&mut eng, None, &req.to_string()).expect("export response");
+    let txt = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(txt.contains("shapes=["), "response must list rasterized shapes:\n{}", txt);
+
+    // 2. Verify transparent PNG silhouettes were written to out_dir/shapes/<id>.png
+    let shapes_dir = tmp.join("shapes");
+    for name in ["CloseHex.png", "BevelPlaque.png", "CutBtn.png"] {
+        let p = shapes_dir.join(name);
+        assert!(p.exists(), "expected rasterized shape PNG '{}'", p.display());
+        let bytes = std::fs::read(&p).unwrap();
+        let (w, h, rgba) = crate::ui_maker::decode_png_rgba(&bytes).expect("valid PNG");
+        assert!(w >= 64 && h >= 64, "{} too small: {}x{}", name, w, h);
+        // Top-left corner (0,0) of hexagon / chamfered cut shape MUST be transparent (alpha == 0)
+        assert_eq!(rgba[3], 0, "{} corner (0,0) must have alpha=0 for clean silhouette", name);
+        // Center pixel MUST be opaque (alpha >= 250)
+        let ci = (((h / 2) * w + (w / 2)) * 4) as usize;
+        assert!(rgba[ci + 3] >= 250, "{} center must be opaque, got alpha={}", name, rgba[ci + 3]);
+    }
+
+    // 3. Verify Luau companion backdrop ScreenGui, rasterized shapes, and FontFace hygiene
+    let luau = std::fs::read_to_string(&out_luau).unwrap();
+    assert!(luau.contains("local bdGuiName = GUI_NAME .. \"_Backdrop\""));
+    assert!(luau.contains("bdGui.IgnoreGuiInset = true"));
+    assert!(luau.contains("bdGui.ScreenInsets = Enum.ScreenInsets.None"));
+    assert!(luau.contains("bdGui.DisplayOrder = gui.DisplayOrder - 1"));
+    assert!(luau.contains("Refs.ModalBackdrop = modalBackdrop"));
+    assert!(luau.contains("if backdropGui and backdropGui.Parent then backdropGui:Destroy() end"));
+
+    // CloseHex -> ImageButton with resolved asset URL + MFShapePng attr (not invisible Frame!)
+    assert!(
+        luau.contains("makeEl(\"ImageButton\", \"CloseHex\"")
+            && luau.contains("resolveImg(\"rbxassetid://777111\")")
+            && luau.contains("SetAttribute(\"MFShapePng\", \"shapes/CloseHex.png\")"),
+        "CloseHex must export as ImageButton with MFShapePng and resolved asset:\n{}",
+        luau
+    );
+    // BevelPlaque & CutBtn -> transparent container + ShapeArt ImageLabel + MFShapePng
+    assert!(
+        luau.contains("SetAttribute(\"MFShapePng\", \"shapes/BevelPlaque.png\")")
+            && luau.contains("SetAttribute(\"MFShapePng\", \"shapes/CutBtn.png\")")
+            && luau.contains("makeEl(\"ImageLabel\", \"ShapeArt\""),
+        "BevelPlaque & CutBtn must emit ShapeArt + MFShapePng when rasterize_shapes=true:\n{}",
+        luau
+    );
+    // Bonus hygiene: every TextButton with Text="" assigns FontFace = THEME_FONT (never Legacy default)
+    for line in luau.lines() {
+        if line.contains(".Text = \"\"") && !line.contains("PlaceholderText") {
+            assert!(
+                line.contains("FontFace = THEME_FONT"),
+                "Empty-text TextButton line missing FontFace = THEME_FONT:\n{}",
+                line
+            );
+        }
+    }
+
+    // 4. Verify .rbxmx companion backdrop ScreenGui (IgnoreGuiInset=true, ScreenInsets=0, DisplayOrder=9)
+    let xml = std::fs::read_to_string(&out_rbxmx).unwrap();
+    let bd_gui = extract_item_xml(&xml, "QuestModal_Backdrop");
+    assert!(bd_gui.contains("<bool name=\"IgnoreGuiInset\">true</bool>"));
+    assert!(bd_gui.contains("<token name=\"ScreenInsets\">0</token>"));
+    assert!(bd_gui.contains("<int name=\"DisplayOrder\">9</int>"));
+    assert!(bd_gui.contains("<string name=\"Name\">ModalBackdrop</string>"));
+
+    // 5. Verify rasterize_shapes=false still rasterizes `path="M..."` (CloseHex) but NOT `cut=N`
+    let tmp2 = tmp.join("no_cut");
+    let out_luau2 = tmp2.join("NoCut.luau");
+    let req2 = json!({
+        "jsonrpc": "2.0", "id": 702, "method": "tools/call",
+        "params": {
+            "name": "roblox_ui_export",
+            "arguments": {
+                "dsl": dsl,
+                "mode": "modal",
+                "rasterize_shapes": false,
+                "out_dir": tmp2.to_string_lossy().to_string(),
+                "out_luau": out_luau2.to_string_lossy().to_string()
+            }
+        }
+    });
+    let _ = crate::mcp::handle_rpc_line(&mut eng, None, &req2.to_string()).expect("export2");
+    assert!(tmp2.join("shapes").join("CloseHex.png").exists(), "vector path must ALWAYS rasterize");
+    assert!(!tmp2.join("shapes").join("BevelPlaque.png").exists(), "cut=N must NOT rasterize when rasterize_shapes=false");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

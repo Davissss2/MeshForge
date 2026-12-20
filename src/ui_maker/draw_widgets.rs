@@ -238,7 +238,7 @@ pub(super) fn draw_freeform_layer(
             if !layer.path_data.is_empty() && !invisible {
                 let st_opt = if !layer.stroke_none && layer.stroke_px > 0 && !layer.border.is_empty() { Some(border) } else { None };
                 super::ttf::draw_vector_path(
-                    canvas, layer.x, layer.y + bob_y, layer.w, layer.h, &layer.path_data,
+                    canvas, layer.x, layer.y + bob_y, layer.w, layer.h, &layer.path_data, layer.viewbox,
                     top, bot, layer.grad_angle, st_opt, layer.stroke_px as f32,
                     glow_rgb, glow_rad as f32, glow_alpha, eff_opacity,
                 );
@@ -368,7 +368,7 @@ pub(super) fn draw_freeform_layer(
                 return;
             }
             draw_layer_shadow(canvas, layer, anim_t);
-            let use_styled = has_font_px || layer.stroke_none || layer.radius_px > 0 || layer.stroke_px > 2 || !layer.pattern.is_empty()
+            let use_styled = has_font_px || layer.stroke_none || layer.radius_px > 0 || layer.cut_px > 0 || layer.stroke_px > 2 || !layer.pattern.is_empty()
                 || layer.skew_px != 0 || !layer.icon.is_empty() || layer.blur_px > 0 || shine || layer.grad_angle.abs() > 0.5
                 || tstroke.abs() > 0.01 || layer.glossy.is_some();
             if use_styled {
@@ -903,7 +903,7 @@ pub(super) fn draw_freeform_layer(
             if !d.is_empty() && !invisible {
                 let st_opt = if !layer.stroke_none && layer.stroke_px > 0 && !layer.border.is_empty() { Some(border) } else { None };
                 super::ttf::draw_vector_path(
-                    canvas, layer.x, layer.y + bob_y, layer.w, layer.h, d,
+                    canvas, layer.x, layer.y + bob_y, layer.w, layer.h, d, layer.viewbox,
                     top, bot, layer.grad_angle, st_opt, layer.stroke_px as f32,
                     glow_rgb, glow_rad as f32, glow_alpha, eff_opacity,
                 );

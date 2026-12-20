@@ -280,7 +280,7 @@ function Component.Mount(parent: Instance, opts: ComponentMountOptions?): Compon
 	local Refs: { [string]: GuiObject } = {}
 	Refs[compRoot.Name] = compRoot
 	local _INTERNAL_NAMES: { [string]: boolean } = {
-		BgFill = true, DropShadow = true, InnerBevel = true, InnerGloss = true,
+		BgFill = true, ShapeArt = true, DropShadow = true, InnerBevel = true, InnerGloss = true,
 		RightClip = true, LeftClip = true, CenterMask = true, ModalBackdrop = true,
 		Label = true, Icon = true, Fill = true, Track = true, Knob = true,
 		Title = true, Rarity = true, CooldownLabel = true, Viewport = true,

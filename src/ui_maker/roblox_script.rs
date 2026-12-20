@@ -33,6 +33,7 @@ pub struct RobloxUiExportOptions {
     pub theme_module: Option<String>,  // e.g. Some("UIStyle") -> reference shared Luau palette instead of repeated Color3
     pub fullscreen_modal: bool,        // true -> mode=modal exports RootCanvas at Size=(1, 1) without UICorner
     pub canvas_scale: Option<f32>,     // optional explicit canvas scale (1.0 -> full screen Size=(1, 1) without UICorner)
+    pub rasterize_shapes: bool,        // true -> also rasterize chamfered `cut=N` shapes to PNG (vector `path` always rasterizes)
 }
 
 impl Default for RobloxUiExportOptions {
@@ -52,6 +53,7 @@ impl Default for RobloxUiExportOptions {
             theme_module: None,
             fullscreen_modal: false,
             canvas_scale: None,
+            rasterize_shapes: false,
         }
     }
 }
@@ -164,14 +166,9 @@ pub(super) fn layer_stroke_scale(l: &UiLayer) -> f32 {
     if l.stroke_none {
         return 0.0;
     }
-    match l.stroke_px {
-        0 => 0.042,
-        1 => 0.035,
-        2 => 0.040,
-        3 => 0.045,
-        4 => 0.050,
-        _ => 0.055,
-    }
+    let px = if l.stroke_px > 0 { l.stroke_px as f32 } else { 2.0 };
+    let min_dim = l.w.min(l.h).max(16) as f32;
+    (px / min_dim).clamp(0.004, 0.025)
 }
 
 pub(super) fn layer_grad_rot_deg(grad_angle: f32) -> i32 {
@@ -406,7 +403,7 @@ pub fn build_roblox_import_luau_ex(
             let pkey = card.preset.as_deref().unwrap_or("");
             let live_rbx = merged_assets.get(pkey).map(|s| s.as_str()).unwrap_or("");
             body.push_str(&format!(
-                "  do\n    local c = makeEl(\"Frame\", \"card_{:02}\", grid, 0.5, 0.5, 1, 1, 6, false); c.LayoutOrder = {}\n    c.BackgroundColor3 = Color3.fromRGB(255,255,255); addCorner(c, 0.12); addStroke(c, {}, 0.042, Enum.ApplyStrokeMode.Border); addGrad(c, {}, {}, false); addInnerBevel(c, 0.12)\n    mkImg(\"Icon\", c, 0.5, 0.52, 0.80, 0.74, 7, {}, {}, nil, \"\")\n    mkLabel(\"Badge\", c, 0.5, 0.14, 0.86, 0.22, 8, {}, {}, {}, Enum.TextXAlignment.Left, nil)\n  end\n",
+                "  do\n    local c = makeEl(\"Frame\", \"card_{:02}\", grid, 0.5, 0.5, 1, 1, 6, false); c.LayoutOrder = {}\n    c.BackgroundColor3 = Color3.fromRGB(255,255,255); addCorner(c, 0.12); addStroke(c, {}, 0.012, Enum.ApplyStrokeMode.Border); addGrad(c, {}, {}, false); addInnerBevel(c, 0.12)\n    mkImg(\"Icon\", c, 0.5, 0.52, 0.80, 0.74, 7, {}, {}, nil, \"\")\n    mkLabel(\"Badge\", c, 0.5, 0.14, 0.86, 0.22, 8, {}, {}, {}, Enum.TextXAlignment.Left, nil)\n  end\n",
                 idx + 1, idx + 1, luau_c3(brd, "#2c150b"),
                 luau_c3(&spec.theme.card_bg_top, "#fff6e5"), luau_c3(&spec.theme.card_bg_bot, "#f3dec0"),
                 luau_str(pkey), luau_str(live_rbx), luau_str(&card.badge),
@@ -416,7 +413,7 @@ pub fn build_roblox_import_luau_ex(
         body.push_str("end\n");
     }
     for &ri in &roots {
-        emit_luau_node(&mut body, spec, &nodes, ri, "root", "", (0.0, 0.0, sw, sh), &rpath_rects, &merged_assets, "", false, None);
+        emit_luau_node(&mut body, spec, &nodes, ri, "root", "", (0.0, 0.0, sw, sh), &rpath_rects, &merged_assets, "", false, None, opts.rasterize_shapes);
     }
     let theme_palette_header = opts
         .theme_module
@@ -440,7 +437,7 @@ pub fn build_roblox_import_luau_ex(
     let need_text_limit = body.contains("addTextLimit(") || need_mk_label || need_mk_txt;
     let need_text_stroke = body.contains("addTextStroke(") || need_mk_label || need_mk_txt;
     let need_stroke = body.contains("addStroke(") || need_text_stroke || need_mk_btn || need_mk_txt || need_mk_bar;
-    let need_corner = body.contains("addCorner(") || is_modal || need_drop_shadow || need_inner_bevel || need_mk_btn || need_mk_txt || need_mk_bar;
+    let need_corner = body.contains("addCorner(") || need_drop_shadow || need_inner_bevel || need_mk_btn || need_mk_txt || need_mk_bar;
     let need_resolve_img = !merged_assets.is_empty() || body.contains("resolveImg(") || need_attach_art || need_watermark || need_mk_btn || need_mk_img;
     let need_resolve_parent = body.contains("resolveParent(");
 
@@ -512,7 +509,8 @@ end
     local strokeName = if mode == Enum.ApplyStrokeMode.Contextual then "TextStroke" else "BorderStroke"
     local s = parent:FindFirstChild(strokeName) or parent:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
     s.Name = strokeName; s.Parent = parent
-    s.Color = col; s.Thickness = math.clamp(thickScale, 0.02, 0.065)
+    local maxTh = if mode == Enum.ApplyStrokeMode.Contextual then 0.08 else 0.025
+    s.Color = col; s.Thickness = math.clamp(thickScale, 0.004, maxTh)
     s.LineJoinMode = Enum.LineJoinMode.Round
     pcall(function() s.StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize end)
     if mode then s.ApplyStrokeMode = mode end
@@ -601,7 +599,7 @@ end
     bv.BorderSizePixel = 0; bv.Active = false; bv.ZIndex = parent.ZIndex + 1
     addCorner(bv, math.max(0.03, (rScale or 0.14) * 0.85))
     local st = bv:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke", bv)
-    st.Color = Color3.fromRGB(255, 255, 255); st.Thickness = 0.025; st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    st.Color = Color3.fromRGB(255, 255, 255); st.Thickness = 0.006; st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     pcall(function() st.StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize end)
     local g = st:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient", st)
     g.Rotation = 90
@@ -677,7 +675,7 @@ end
             r#"local function mkBtn(nm, p, cx, cy, w, h, z, txt, c1, c2, brd, shc, rad, st, rb, an, img, fg, fontPx, grot)
     addDropShadow(nm .. "_Shadow", p, cx, cy, w, h, z - 1, rad, shc)
     local b = makeEl("TextButton", nm, p, cx, cy, w, h, z, true)
-    b.BackgroundTransparency = 1; b.AutoButtonColor = false; b.ClipsDescendants = true; b.Text = ""
+    b.BackgroundTransparency = 1; b.AutoButtonColor = false; b.ClipsDescendants = true; b.Text = ""; b.FontFace = THEME_FONT
     addCorner(b, rad); addStroke(b, brd, st, Enum.ApplyStrokeMode.Border); addInnerBevel(b, rad)
     local bg = Instance.new("Frame")
     bg.Name = "BgFill"; bg.AnchorPoint = Vector2.new(0.5, 0.5); bg.Position = UDim2.fromScale(0.5, 0.5)
@@ -897,19 +895,9 @@ local function findOrNew(cls: string, name: string, parent: Instance): any
 end
 {helpers}
 local root: GuiObject
-if {is_modal} then
-    local backdrop = makeEl("Frame", "ModalBackdrop", gui, 0.5, 0.5, 1, 1, 0, true)
-    backdrop.BackgroundColor3 = Color3.fromRGB(14, 10, 8); backdrop.BackgroundTransparency = 0.45{init_vis_backdrop}
-    root = makeEl("Frame", "RootCanvas", gui, 0.5, 0.5, {modal_w}, {modal_h}, 1, false)
-    root.BackgroundColor3 = {root_bg}; root.BackgroundTransparency = {root_trans}{init_vis_root}
-    local ar = root:FindFirstChildOfClass("UIAspectRatioConstraint") or Instance.new("UIAspectRatioConstraint", root)
-    ar.AspectRatio = {aspect:.4}
-    local sc = root:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", root)
-    sc.Scale = 1{modal_corner}
-else
-    root = makeEl("Frame", "RootCanvas", gui, 0.5, 0.5, 1, 1, 1, false)
-    root.BackgroundTransparency = 1{init_vis_root}
-end
+local backdropGui: ScreenGui? = nil
+local modalBackdrop: Frame? = nil
+{root_setup}
 {asset_attrs}
 "#,
         title = clean_comment(&spec.title), w = sheet_w, h = sheet_h,
@@ -937,36 +925,60 @@ end
             }
             s
         },
-        init_vis_backdrop = if opts.initial_visible == Some(false) { "; backdrop.Visible = false" } else { "" },
-        init_vis_root = if opts.initial_visible == Some(false) { "; root.Visible = false" } else { "" },
         patch_mode = if opts.patch_mode || is_merge_patch { "true" } else { "false" },
         tot = stats.total_nodes + spec.cards.len(),
         gui_name = luau_str(gui_name),
         font_url = luau_str(font_url),
         font_weight = font_weight,
         is_modal = if is_modal { "true" } else { "false" },
-        root_bg = luau_c3(&spec.theme.outer_bg, "#4a2515"),
-        root_trans = if matches!(spec.theme.name.as_str(), "roblox_sim" | "anime_emerald" | "cozy_choco" | "cartoon_sim") { "1" } else { "0" },
-        modal_w = if opts.fullscreen_modal || opts.canvas_scale.map(|s| s >= 0.999).unwrap_or(false) {
-            "1".to_string()
-        } else if let Some(cs) = opts.canvas_scale {
-            format!("{:.4}", cs.clamp(0.2, 1.0))
-        } else {
-            "0.82".to_string()
+        root_setup = {
+            let init_vis_backdrop = if opts.initial_visible == Some(false) { "; backdrop.Visible = false" } else { "" };
+            let init_vis_root = if opts.initial_visible == Some(false) { "; root.Visible = false" } else { "" };
+            if is_modal {
+                let modal_sz = if let Some(cs) = opts.canvas_scale {
+                    if cs >= 0.999 { "1".to_string() } else { format!("{:.4}", cs.clamp(0.2, 1.0)) }
+                } else {
+                    "1".to_string()
+                };
+                format!(
+                    r#"local bdGuiName = GUI_NAME .. "_Backdrop"
+local exBd = MOUNT_PARENT:FindFirstChild(bdGuiName)
+local bdGui: ScreenGui
+if PATCH_MODE and exBd and exBd:IsA("ScreenGui") then
+    bdGui = exBd
+else
+    if exBd then exBd:Destroy() end
+    bdGui = Instance.new("ScreenGui")
+    bdGui.Name = bdGuiName
+    bdGui.Parent = MOUNT_PARENT
+end
+bdGui.ResetOnSpawn = false
+bdGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+bdGui.IgnoreGuiInset = true
+bdGui.ScreenInsets = Enum.ScreenInsets.None
+bdGui.DisplayOrder = gui.DisplayOrder - 1
+backdropGui = bdGui
+local backdrop = makeEl("Frame", "ModalBackdrop", bdGui, 0.5, 0.5, 1, 1, 0, true)
+backdrop.BackgroundColor3 = Color3.fromRGB(14, 10, 8); backdrop.BackgroundTransparency = 0.45{init_vis_backdrop}
+modalBackdrop = backdrop
+root = makeEl("Frame", "RootCanvas", gui, 0.5, 0.5, {modal_sz}, {modal_sz}, 1, false)
+root.BackgroundTransparency = 1{init_vis_root}
+local ar = root:FindFirstChildOfClass("UIAspectRatioConstraint") or Instance.new("UIAspectRatioConstraint", root)
+ar.AspectRatio = {aspect:.4}
+local sc = root:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", root)
+sc.Scale = 1"#,
+                    init_vis_backdrop = init_vis_backdrop,
+                    init_vis_root = init_vis_root,
+                    modal_sz = modal_sz,
+                    aspect = aspect,
+                )
+            } else {
+                format!(
+                    "root = makeEl(\"Frame\", \"RootCanvas\", gui, 0.5, 0.5, 1, 1, 1, false)\nroot.BackgroundTransparency = 1{init_vis_root}",
+                    init_vis_root = init_vis_root,
+                )
+            }
         },
-        modal_h = if opts.fullscreen_modal || opts.canvas_scale.map(|s| s >= 0.999).unwrap_or(false) {
-            "1".to_string()
-        } else if let Some(cs) = opts.canvas_scale {
-            format!("{:.4}", cs.clamp(0.2, 1.0))
-        } else {
-            "0.84".to_string()
-        },
-        modal_corner = if opts.fullscreen_modal || opts.canvas_scale.map(|s| s >= 0.999).unwrap_or(false) {
-            ""
-        } else {
-            "\n    addCorner(root, 0.03)"
-        },
-        aspect = aspect,
         asset_attrs = {
             let mut s = String::new();
             let mut keys: Vec<&String> = merged_assets.keys().collect();
@@ -987,7 +999,7 @@ end
             r#"
 local Refs: { [string]: GuiObject } = {}
 local _INTERNAL_NAMES: { [string]: boolean } = {
-	BgFill = true, DropShadow = true, InnerBevel = true, InnerGloss = true,
+	BgFill = true, ShapeArt = true, DropShadow = true, InnerBevel = true, InnerGloss = true,
 	RightClip = true, LeftClip = true, CenterMask = true, ModalBackdrop = true,
 	Label = true, Icon = true, Fill = true, Track = true, Knob = true,
 	Title = true, Rarity = true, CooldownLabel = true, Viewport = true,
@@ -1003,6 +1015,9 @@ for _, desc in ipairs(root:GetDescendants()) do
 			Refs[desc.Name] = desc
 		end
 	end
+end
+if modalBackdrop then
+	Refs.ModalBackdrop = modalBackdrop
 end
 "#,
         );
@@ -1025,9 +1040,11 @@ end
             r#"
 return {
 	Gui = gui,
+	BackdropGui = backdropGui,
 	Root = root,
 	Refs = Refs,
 	Destroy = function()
+		if backdropGui and backdropGui.Parent then backdropGui:Destroy() end
 		if gui and gui.Parent then gui:Destroy() end
 	end,
 }

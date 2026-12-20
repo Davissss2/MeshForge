@@ -21,6 +21,7 @@ mod roblox_prod;
 mod roblox_rbxmx;
 mod roblox_runtime;
 mod roblox_script;
+mod shapes;
 mod templates;
 mod ttf;
 mod types;
@@ -35,7 +36,10 @@ pub use audit::{audit_ui_safe_areas, audit_ui_spec, autofix_ui_spec, diff_ui_vs_
 pub use audit::UiAuditIssue;
 pub use dsl::{build_ui_from_dsl, exec_ui_dsl, exec_ui_dsl_with_base, UI_COMPACT_SPEC};
 #[allow(unused_imports)]
-pub use dual_preview::{adapt_spec_to_viewport, render_dual_roblox_preview_png};
+pub use dual_preview::{
+    adapt_spec_to_viewport, adapt_spec_to_viewport_with_insets,
+    render_dual_roblox_preview_png, render_dual_roblox_preview_png_with_safe_area,
+};
 #[cfg(test)]
 pub use prep_icons::clean_icon_chroma;
 pub use prep_icons::{run_prep_icons, PrepIconsOptions};
@@ -48,6 +52,8 @@ pub use roblox_script::{
     build_roblox_studio_plugin_luau, collect_spec_asset_map, merge_and_write_asset_ids_luau,
     RobloxUiExportOptions,
 };
+#[allow(unused_imports)]
+pub use shapes::{export_spec_shapes_to_dir, rasterize_layer_shape_png, RasterizedShape};
 #[allow(unused_imports)]
 pub use templates::{get_ui_template, list_ui_templates};
 #[allow(unused_imports)]
@@ -523,6 +529,19 @@ pub fn export_roblox_luau_with_cloud_upload_ex(
                         return Err(format!("Image widget '{}' failed reading '{}': {}", layer.id, trimmed, e));
                     }
                 }
+            }
+        }
+        if shapes::layer_needs_shape_raster(layer, opts.rasterize_shapes) {
+            if let Some((_, _, png)) = shapes::rasterize_layer_shape_png(layer, &spec.theme) {
+                let sname = format!("{}.png", layer.id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect::<String>());
+                let res = crate::roblox_cloud::upload_asset_bytes(
+                    cfg, &format!("MeshForge_Shape_{}", layer.id), "Image", &sname, "image/png", &png,
+                )?;
+                if !res.rbx_url.contains("rbxassetid://") {
+                    return Err(format!("Shape upload for '{}' returned empty/invalid URL '{}'", layer.id, res.rbx_url));
+                }
+                uploaded.insert(layer.id.clone(), res.rbx_url);
+                continue;
             }
         }
         if !layer_needs_3d_icon(layer) && layer.kind != "image" { continue; }

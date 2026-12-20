@@ -876,12 +876,19 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
                         let edge_soft = ((inner_d - 2.2) / 3.0).clamp(0.0, 1.0);
                         base = lerp_rgb(base, [255, 255, 255], 0.28 * y_soft * edge_soft);
                     }
-                    // Smooth 3D darker bottom lip bevel
-                    let lip_h = (inner_h * 0.17).clamp(4.0, 10.0);
+                    // Smooth 3D darker bottom lip bevel (tapered along rounded corners & strictly inside contour)
+                    let lip_h = (inner_h * 0.14).clamp(3.0, 8.0);
                     let dist_bot = (rh - bw) as f32 - fy;
-                    if dist_bot < lip_h {
-                        let lip_t = ((lip_h - dist_bot) / 2.2).clamp(0.0, 1.0);
-                        base = lerp_rgb(base, [0, 0, 0], 0.24 * lip_t);
+                    if dist_bot < lip_h && inner_d > 0.5 {
+                        let lip_t = ((lip_h - dist_bot) / lip_h).clamp(0.0, 1.0);
+                        let edge_soft = ((inner_d - 0.5) / 2.0).clamp(0.0, 1.0);
+                        let corner_fade = if rad > 1.0 {
+                            let dx_c = ((ux - hw).abs() - (hw - rad)).max(0.0);
+                            (1.0 - (dx_c / rad).powi(2)).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        base = lerp_rgb(base, [0, 0, 0], 0.20 * lip_t * edge_soft * corner_fade);
                     }
                 }
                 base = apply_pattern_rgb(base, st.pattern, (ux.round() as i32) + sk_abs, ly, rw, ty, st.anim_t);

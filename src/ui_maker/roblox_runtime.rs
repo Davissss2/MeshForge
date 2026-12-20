@@ -582,7 +582,8 @@ end)
 const UI_ANIMATOR_CORE_MID: &str = r#"
 -- Modal Open / Close with Declarative Open Tween + Staggered Card Cascade + Optional Blur
 local isModal = gui:GetAttribute("IsModal") ~= false
-local backdrop = gui:FindFirstChild("ModalBackdrop")
+local bdGui = gui.Parent and gui.Parent:FindFirstChild(gui.Name .. "_Backdrop")
+local backdrop = (bdGui and bdGui:FindFirstChild("ModalBackdrop")) or gui:FindFirstChild("ModalBackdrop")
 local modalFrame = root:FindFirstChild("store_modal_frame", true)
 local hasHudDock = root:FindFirstChild("hotbar_slot_1", true) ~= nil
 local modalScale = modalFrame and (modalFrame:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", modalFrame)) or rootScale

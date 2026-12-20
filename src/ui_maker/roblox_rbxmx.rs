@@ -98,6 +98,7 @@ fn emit_text_stroke_xml(out: &mut String, l: &UiLayer, indent: &str) {
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_rbxmx_node(
     out: &mut String,
     spec: &UiGridSpec,
@@ -107,21 +108,28 @@ fn emit_rbxmx_node(
     rpath_rects: &HashMap<String, (f32, f32, f32, f32)>,
     asset_map: &HashMap<String, String>,
     indent: &str,
+    rasterize_shapes: bool,
 ) {
     let node = &nodes[ni];
     let l = &spec.layers[node.layer_idx];
-    let cls = match l.kind.as_str() {
-        "panel" if l.id.to_lowercase().contains("search") => "TextBox",
-        "input" => "TextBox",
-        "panel" if node.is_scroll => "ScrollingFrame",
-        "panel" if l.clickable => "TextButton",
-        "button" | "toggle" | "skill_node" => "TextButton",
-        "text" | "badge" | "icon2d" if l.clickable => "TextButton",
-        "text" | "badge" | "icon2d" => "TextLabel",
-        "icon3d" | "image" if l.clickable => "ImageButton",
-        "icon3d" | "image" => "ImageLabel",
-        "viewport" => "ViewportFrame",
-        _ => "Frame",
+    let is_raster_shape = super::shapes::layer_needs_shape_raster(l, rasterize_shapes);
+    let leaf_shape = is_raster_shape && node.children.is_empty() && l.text.is_empty() && l.layout_kind.is_empty() && !node.is_scroll;
+    let cls = if leaf_shape {
+        if l.clickable { "ImageButton" } else { "ImageLabel" }
+    } else {
+        match l.kind.as_str() {
+            "panel" if l.id.to_lowercase().contains("search") => "TextBox",
+            "input" => "TextBox",
+            "panel" if node.is_scroll => "ScrollingFrame",
+            "panel" if l.clickable => "TextButton",
+            "button" | "toggle" | "skill_node" => "TextButton",
+            "text" | "badge" | "icon2d" if l.clickable => "TextButton",
+            "text" | "badge" | "icon2d" => "TextLabel",
+            "icon3d" | "image" | "path" if l.clickable => "ImageButton",
+            "icon3d" | "image" | "path" => "ImageLabel",
+            "viewport" => "ViewportFrame",
+            _ => "Frame",
+        }
     };
     let (px, py, pw, ph) = resolve_rpath_parent_rect(l.roblox_path.as_deref(), rpath_rects, parent_rect);
     let ws = l.w as f32 / pw.max(1.0);
@@ -142,8 +150,9 @@ fn emit_rbxmx_node(
         l.kind.as_str(),
         "panel" | "button" | "badge" | "slot" | "input" | "tooltip" | "dialogue" | "bar" | "toggle" | "slider" | "minimap" | "skill_node"
     );
-    let draw_box_chrome = !invisible && !transparent_bg && is_box_kind;
+    let draw_box_chrome = !invisible && !transparent_bg && is_box_kind && !is_raster_shape;
     let emit_border_stroke = !invisible
+        && !is_raster_shape
         && !l.stroke_none
         && is_box_kind
         && if l.kind == "panel" {
@@ -152,6 +161,7 @@ fn emit_rbxmx_node(
             !transparent_bg
         };
     let emit_corner = !invisible
+        && !is_raster_shape
         && is_box_kind
         && (draw_box_chrome || (l.kind == "panel" && (emit_border_stroke || (l.radius_explicit && l.radius_px > 0))))
         && !(l.role == "backdrop" && !l.radius_explicit)
@@ -166,14 +176,12 @@ fn emit_rbxmx_node(
         layer_corner_scale(l)
     };
     let st_scale = if l.stroke_explicit && l.stroke_px > 0 {
-        (l.stroke_px as f32 / min_dim).clamp(0.002, 0.25)
-    } else if l.kind == "panel" {
-        (l.stroke_px.max(1) as f32 / min_dim).clamp(0.002, 0.25)
+        (l.stroke_px as f32 / min_dim).clamp(0.004, 0.025)
     } else {
         layer_stroke_scale(l)
     };
 
-    let bg_trans = if invisible || transparent_bg || matches!(l.kind.as_str(), "text" | "icon3d" | "image" | "icon2d") {
+    let bg_trans = if invisible || transparent_bg || is_raster_shape || matches!(l.kind.as_str(), "text" | "icon3d" | "image" | "icon2d" | "path") {
         1.0
     } else {
         (1.0 - l.opacity.clamp(0.0, 1.0) * bg_alpha).clamp(0.0, 1.0)
@@ -205,7 +213,7 @@ fn emit_rbxmx_node(
     }
     if split_btn_grad {
         // Isolate UIGradient onto BgFill + Text onto child Label so UIGradient NEVER multiplies TextColor3 in Roblox!
-        extra_props.push_str("<string name=\"Text\"></string>");
+        extra_props.push_str(&format!("<string name=\"Text\"></string>{}", font_face_xml));
     } else if matches!(cls, "TextButton" | "TextLabel" | "TextBox") {
         let (rtxt, is_rich) = rich_to_roblox_richtext(&l.text);
         let rich_xml = if is_rich { "<bool name=\"RichText\">true</bool>" } else { "" };
@@ -337,9 +345,17 @@ fn emit_rbxmx_node(
             out.push_str(&format!("{ind}  </Item>\n", ind = indent));
         }
     }
+    if is_raster_shape && !leaf_shape {
+        let live_rbx = resolve_layer_image(l, asset_map);
+        let sc_tok = if !l.path_data.is_empty() { 3 } else { 0 };
+        out.push_str(&format!(
+            "{ind}  <Item class=\"ImageLabel\"><Properties><string name=\"Name\">ShapeArt</string><Vector2 name=\"AnchorPoint\"><X>0.5</X><Y>0.5</Y></Vector2><UDim2 name=\"Position\"><XS>0.5</XS><XO>0</XO><YS>0.5</YS><YO>0</YO></UDim2><UDim2 name=\"Size\"><XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO></UDim2><float name=\"BackgroundTransparency\">1</float><bool name=\"Active\">false</bool><int name=\"BorderSizePixel\">0</int><int name=\"ZIndex\">{z}</int><Content name=\"Image\"><url>{img}</url></Content><token name=\"ScaleType\">{sc}</token></Properties></Item>\n",
+            ind = indent, z = node.layer_idx + 1, img = xml_esc(live_rbx), sc = sc_tok,
+        ));
+    }
     let child_ind = format!("{}  ", indent);
     for &ci in &node.children {
-        emit_rbxmx_node(out, spec, nodes, ci, (l.x as f32, l.y as f32, l.w as f32, l.h as f32), rpath_rects, asset_map, &child_ind);
+        emit_rbxmx_node(out, spec, nodes, ci, (l.x as f32, l.y as f32, l.w as f32, l.h as f32), rpath_rects, asset_map, &child_ind, rasterize_shapes);
     }
     out.push_str(&format!("{}</Item>\n", indent));
 }
@@ -375,7 +391,7 @@ pub(super) fn build_roblox_ui_rbxmx_with_options(
     let mut children = String::new();
 
     for &ri in &roots {
-        emit_rbxmx_node(&mut children, spec, &nodes, ri, (0.0, 0.0, sw, sh), &rpath_rects, asset_map, "      ");
+        emit_rbxmx_node(&mut children, spec, &nodes, ri, (0.0, 0.0, sw, sh), &rpath_rects, asset_map, "      ", opts.rasterize_shapes);
     }
 
     let root_vis_xml = if start_hidden {
@@ -383,35 +399,42 @@ pub(super) fn build_roblox_ui_rbxmx_with_options(
     } else {
         ""
     };
+    let main_order = spec.display_order().unwrap_or(0);
+    let main_order_xml = if spec.display_order().is_some() {
+        format!("<int name=\"DisplayOrder\">{}</int>", main_order)
+    } else {
+        String::new()
+    };
 
-    let (root_cls, root_sz, root_trans, backdrop_xml, modal_constraints) = if is_modal {
-        let (sz_xml, corner_xml) = if full_modal {
-            ("<XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO>".to_string(), "")
-        } else if let Some(cs) = opts.canvas_scale {
-            let s = cs.clamp(0.2, 1.0);
-            (
-                format!("<XS>{:.4}</XS><XO>0</XO><YS>{:.4}</YS><YO>0</YO>", s, s),
-                "      <Item class=\"UICorner\"><Properties><UDim name=\"CornerRadius\"><S>0.025</S><O>0</O></UDim></Properties></Item>\n",
-            )
+    let (root_cls, root_sz, root_trans, companion_bd_gui_xml, modal_constraints) = if is_modal {
+        let sz_xml = if let Some(cs) = opts.canvas_scale {
+            if cs >= 0.999 {
+                "<XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO>".to_string()
+            } else {
+                let s = cs.clamp(0.2, 1.0);
+                format!("<XS>{:.4}</XS><XO>0</XO><YS>{:.4}</YS><YO>0</YO>", s, s)
+            }
         } else {
-            (
-                "<XS>0.82</XS><XO>0</XO><YS>0.84</YS><YO>0</YO>".to_string(),
-                "      <Item class=\"UICorner\"><Properties><UDim name=\"CornerRadius\"><S>0.025</S><O>0</O></UDim></Properties></Item>\n",
-            )
+            "<XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO>".to_string()
         };
-        let bd_xml = format!(
-            "    <Item class=\"Frame\"><Properties><string name=\"Name\">ModalBackdrop</string><Vector2 name=\"AnchorPoint\"><X>0.5</X><Y>0.5</Y></Vector2><UDim2 name=\"Position\"><XS>0.5</XS><XO>0</XO><YS>0.5</YS><YO>0</YO></UDim2><UDim2 name=\"Size\"><XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO></UDim2><Color3 name=\"BackgroundColor3\"><R>0.03</R><G>0.02</G><B>0.02</B></Color3><float name=\"BackgroundTransparency\">0.45</float><bool name=\"Active\">true</bool>{vis}<int name=\"BorderSizePixel\">0</int><int name=\"ZIndex\">0</int></Properties></Item>\n",
-            vis = root_vis_xml
+        let bd_gui_xml = format!(
+            "  <Item class=\"ScreenGui\"><Properties><string name=\"Name\">{title}_Backdrop</string><bool name=\"ResetOnSpawn\">false</bool><bool name=\"IgnoreGuiInset\">true</bool><token name=\"ScreenInsets\">0</token><int name=\"DisplayOrder\">{bd_ord}</int><token name=\"ZIndexBehavior\">1</token></Properties>\n\
+             \x20   <Item class=\"Frame\"><Properties><string name=\"Name\">ModalBackdrop</string><Vector2 name=\"AnchorPoint\"><X>0.5</X><Y>0.5</Y></Vector2><UDim2 name=\"Position\"><XS>0.5</XS><XO>0</XO><YS>0.5</YS><YO>0</YO></UDim2><UDim2 name=\"Size\"><XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO></UDim2><Color3 name=\"BackgroundColor3\"><R>0.03</R><G>0.02</G><B>0.02</B></Color3><float name=\"BackgroundTransparency\">0.45</float><bool name=\"Active\">true</bool>{vis}<int name=\"BorderSizePixel\">0</int><int name=\"ZIndex\">0</int></Properties></Item>\n\
+             \x20 </Item>\n",
+            title = xml_esc(&spec.title),
+            bd_ord = main_order - 1,
+            vis = root_vis_xml,
         );
+        let _ = full_modal;
         (
             "Frame",
             sz_xml,
-            if matches!(spec.theme.name.as_str(), "roblox_sim" | "anime_emerald" | "cozy_choco" | "cartoon_sim") { 1.0 } else { 0.0 },
-            bd_xml,
+            1.0,
+            bd_gui_xml,
             format!(
                 "      <Item class=\"UIAspectRatioConstraint\"><Properties><float name=\"AspectRatio\">{:.4}</float></Properties></Item>\n\
-                 \x20     <Item class=\"UIScale\"><Properties><float name=\"Scale\">1</float></Properties></Item>\n{}",
-                aspect, corner_xml
+                 \x20     <Item class=\"UIScale\"><Properties><float name=\"Scale\">1</float></Properties></Item>\n",
+                aspect
             ),
         )
     } else {
@@ -436,9 +459,9 @@ pub(super) fn build_roblox_ui_rbxmx_with_options(
     };
 
     format!(
-        "<roblox version=\"4\">\n  <Item class=\"ScreenGui\"><Properties>\
-         <string name=\"Name\">{title}</string><bool name=\"ResetOnSpawn\">false</bool><bool name=\"IgnoreGuiInset\">false</bool><token name=\"ScreenInsets\">2</token><token name=\"ZIndexBehavior\">1</token></Properties>\n\
-{backdrop}    <Item class=\"{root_cls}\"><Properties>\
+        "<roblox version=\"4\">\n{companion_bd}  <Item class=\"ScreenGui\"><Properties>\
+         <string name=\"Name\">{title}</string><bool name=\"ResetOnSpawn\">false</bool><bool name=\"IgnoreGuiInset\">false</bool><token name=\"ScreenInsets\">2</token>{main_ord}<token name=\"ZIndexBehavior\">1</token></Properties>\n\
+         \x20   <Item class=\"{root_cls}\"><Properties>\
          <string name=\"Name\">RootCanvas</string>\
          <Vector2 name=\"AnchorPoint\"><X>0.5</X><Y>0.5</Y></Vector2>\
          <UDim2 name=\"Position\"><XS>0.5</XS><XO>0</XO><YS>0.5</YS><YO>0</YO></UDim2>\
@@ -449,8 +472,9 @@ pub(super) fn build_roblox_ui_rbxmx_with_options(
          <int name=\"BorderSizePixel\">0</int></Properties>\n\
 {constraints}{children}    </Item>\n\
 {anim_xml}  </Item>\n</roblox>\n",
+        companion_bd = companion_bd_gui_xml,
         title = xml_esc(&spec.title),
-        backdrop = backdrop_xml,
+        main_ord = main_order_xml,
         root_cls = root_cls,
         root_sz = root_sz,
         bg = rbx_xml_c3(&spec.theme.outer_bg, "#4a2515"),

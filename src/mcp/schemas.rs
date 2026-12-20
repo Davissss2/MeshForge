@@ -291,7 +291,8 @@ pub(super) fn tools_list() -> &'static Value {
                         "out_rbxmx": { "type": "string" },
                         "out_dsl": { "type": "string" },
                         "out_plugin": { "type": "string" },
-                        "upload_assets": { "type": "boolean" }
+                        "upload_assets": { "type": "boolean" },
+                        "rasterize_shapes": { "type": "boolean" }
                     }
                 }
             }),
