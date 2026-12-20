@@ -133,6 +133,24 @@ pub(crate) fn decode_image_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     None
 }
 
+/// Fast image dimensions probe: reads PNG IHDR in 24 bytes without full zlib decode; falls back to full decode for JPEG/WebP.
+pub(crate) fn probe_image_dimensions(path: &str) -> Option<(u32, u32)> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(trimmed).ok()?;
+    if bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        if w > 0 && h > 0 && w <= 8192 && h <= 8192 {
+            return Some((w, h));
+        }
+    }
+    let (w, h, _) = decode_image_rgba(&bytes)?;
+    Some((w, h))
+}
+
 pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);

@@ -112,6 +112,9 @@ fn mk_layer(
         tint: String::new(),
         stroke_explicit: false,
         radius_explicit: false,
+        image_scale: String::new(),
+        slice_scale: 0.0,
+        slice_insets: false,
     }
 }
 

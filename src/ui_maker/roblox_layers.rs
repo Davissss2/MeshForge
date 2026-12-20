@@ -306,9 +306,9 @@ pub(super) fn emit_luau_node(
                     format!("{ind}addInnerBevel({var}, {rad:.4})\n", ind = sub_ind, var = var, rad = rad_s)
                 };
                 out.push_str(&format!(
-                    "{ind}{var}.BackgroundColor3 = Color3.fromRGB(255, 255, 255); {var}.BackgroundTransparency = {tr:.2}\n\
+                    "{ind}{var}.BackgroundColor3 = Color3.fromRGB(255, 255, 255); {var}.BackgroundTransparency = {tr:.3}\n\
                      {ind}addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, {rb}, {grot})\n{bevel_stmt}",
-                    ind = sub_ind, var = var, tr = (1.0 - l.opacity.clamp(0.0, 1.0)), rad = rad_s,
+                    ind = sub_ind, var = var, tr = (1.0 - l.opacity.clamp(0.0, 1.0) * l.bg_alpha()).clamp(0.0, 1.0), rad = rad_s,
                     brd = luau_c3(stroke_hex, "#2c150b"), st = st_s,
                     top = luau_c3(&l.bg_top, &spec.theme.card_bg_top), bot = luau_c3(&l.bg_bot, &spec.theme.card_bg_bot),
                     rb = if is_rb { "true" } else { "false" }, grot = grot,

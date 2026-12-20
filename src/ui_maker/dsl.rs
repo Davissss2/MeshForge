@@ -26,7 +26,7 @@ AUTO-LAYOUT CONTAINERS (native Roblox UIListLayout/UIGridLayout/ScrollingFrame v
   grid <id> cols=4 [scroll=y] [dynamic=true] [anchor=c] [size=w,h] [gap=10] [pad=12] [bg=#top,#bot] { ... }
 WIDGETS (standalone with rect=/anchor= OR inside containers with optional w=/h=/flex=):
   panel|btn|img_btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node|path <id> ["Text"|"M 0,0 L 100,20 Z"]
-  attrs: path="M..." font_px=N clip=1 img="path.png" asset="rbxassetid://..." tint=#hex clickable=true slice=x0,y0,x1,y1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot]|transparent border=#hex fg=#hex accent=#hex r|rad=N cut=N stroke=N skew=N rot=deg glow=#hex glow_r=N glow_op=0..1 role=backdrop|fx|glow|chrome val=0..1 scale=1..6 font=black|extrabold|bold|semibold|regular|nunito|montserrat|buildersans|fredoka|sans|pixel font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg|radial|radial_fade icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
+  attrs: path="M..." font_px=N clip=1 img="path.png" asset="rbxassetid://..." tint=#hex clickable=true scale=fit|crop|stretch|tile|slice|1..6 slice=l,t,r,b|x0,y0,x1,y1 slice_scale=1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot]|#RRGGBBAA|transparent border=#hex fg=#hex accent=#hex r|rad=N cut=N stroke=N skew=N rot=deg glow=#hex glow_r=N glow_op=0..1 role=backdrop|fx|glow|chrome val=0..1 font=black|extrabold|bold|semibold|regular|nunito|montserrat|buildersans|fredoka|sans|pixel font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg|radial|radial_fade icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
   icon2d names: coin|coin_round|gem|star|sparkle|heart|shield|sword|slash|gear|search|close|crown|lock|check|play|bag|bolt|flame|trophy|plus|minus|arrow_r|arrow_l|volume|helmet|dice|scroll|shop|book|skull|hand|portal|user|bell|mail|map|home|refresh
   rich text inline markup in labels: [#RRGGBB]colored[/] and [ico:star|heart|coin|sword|shield|bolt|flame|gem|crown|check|play]
 INCREMENTAL PATCH:
@@ -331,7 +331,33 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "glow_op" | "glow_alpha" => if let Ok(f) = v.parse() { layer.glow_op = f; },
             "role" => layer.role = v.to_lowercase(),
             "val" | "value" => if let Ok(f) = v.parse() { layer.value = f; },
-            "scale" | "font_scale" => if let Ok(n) = v.parse() { layer.font_scale = n; },
+            "scale" => {
+                if let Ok(n) = v.parse::<u32>() {
+                    layer.font_scale = n;
+                } else {
+                    let sv = v.trim().to_ascii_lowercase();
+                    layer.image_scale = match sv.as_str() {
+                        "fit" | "contain" => "fit".into(),
+                        "crop" | "cover" => "crop".into(),
+                        "stretch" => "stretch".into(),
+                        "tile" => "tile".into(),
+                        "slice" | "9slice" => "slice".into(),
+                        _ => sv,
+                    };
+                }
+            }
+            "scale_type" | "img_scale" => {
+                let sv = v.trim().to_ascii_lowercase();
+                layer.image_scale = match sv.as_str() {
+                    "fit" | "contain" => "fit".into(),
+                    "crop" | "cover" => "crop".into(),
+                    "stretch" => "stretch".into(),
+                    "tile" => "tile".into(),
+                    "slice" | "9slice" => "slice".into(),
+                    _ => sv,
+                };
+            }
+            "font_scale" => if let Ok(n) = v.parse() { layer.font_scale = n; },
             "font" | "font_style" => layer.font_style = v.clone(),
             "pat" | "pattern" => layer.pattern = v.clone(),
             "anim" => layer.anim = v.clone(),
@@ -370,8 +396,22 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "slice" | "slice_center" | "9slice" => {
                 if let Some((x0, y0, x1, y1)) = parse_rect_i32(v) {
                     layer.slice_center = Some([x0, y0, x1, y1]);
+                    layer.slice_insets = false;
+                } else if let Ok(u) = v.trim().parse::<i32>() {
+                    layer.slice_center = Some([u, u, u, u]);
+                    layer.slice_insets = true;
                 }
             }
+            "slice_insets" => {
+                if let Some((l, t, r, b)) = parse_rect_i32(v) {
+                    layer.slice_center = Some([l, t, r, b]);
+                    layer.slice_insets = true;
+                } else if let Ok(u) = v.trim().parse::<i32>() {
+                    layer.slice_center = Some([u, u, u, u]);
+                    layer.slice_insets = true;
+                }
+            }
+            "slice_scale" => if let Ok(f) = v.parse::<f32>() { layer.slice_scale = f; },
             "font_path" | "ttf" | "otf" => {
                 layer.font_path = if v.is_empty() || v == "none" { None } else { Some(v.clone()) };
             }
@@ -1245,8 +1285,25 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                 if let Some(d_ord) = get_attr(&pa.kv, "display_order").or_else(|| get_attr(&pa.kv, "order")).and_then(|s| s.parse::<i32>().ok()) {
                     spec.set_display_order(d_ord);
                 }
+                if let Some(pbg) = get_attr(&pa.kv, "preview_bg") {
+                    spec.set_preview_bg(Some(pbg));
+                }
+                if let Some(pblur) = get_attr(&pa.kv, "preview_blur").and_then(|s| s.parse::<u32>().ok()) {
+                    spec.set_preview_blur(pblur);
+                }
                 if get_attr(&pa.kv, "clear").is_some() {
                     spec.layers.clear(); spec.cards.clear();
+                }
+            }
+            "preview_bg" => {
+                let pa = parse_attrs(rest);
+                if let Some(ref p) = pa.text {
+                    spec.set_preview_bg(Some(p));
+                } else if let Some(p) = get_attr(&pa.kv, "path").or_else(|| get_attr(&pa.kv, "img")) {
+                    spec.set_preview_bg(Some(p));
+                }
+                if let Some(b) = get_attr(&pa.kv, "blur").or_else(|| get_attr(&pa.kv, "preview_blur")).and_then(|s| s.parse::<u32>().ok()) {
+                    spec.set_preview_blur(b);
                 }
             }
             "layout" | "mode" => {

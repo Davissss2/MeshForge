@@ -55,7 +55,7 @@ fn is_backdrop_layer(l: &UiLayer, cw: i32, ch: i32) -> bool {
     l.opacity <= 0.001
         || matches!(l.role.as_str(), "backdrop" | "fx" | "glow" | "chrome")
         || l.grad_angle <= -1.5
-        || (l.kind == "panel" && l.opacity < 0.55 && l.text.is_empty())
+        || (l.kind == "panel" && (l.opacity < 0.55 || l.bg_alpha() < 0.55) && l.text.is_empty())
         || idl.starts_with("back_")
         || idl.starts_with("bg_")
         || idl.ends_with("_glow")
@@ -117,6 +117,40 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
                 "rect": [l.x, l.y, l.w, l.h], "canvas": [cw, ch]
             }));
             fix_hints.push(format!("patch {} rect={},{},{},{}", l.id, nx, ny, nw, nh));
+        }
+
+        // 1b. Image aspect-ratio mismatch check (>3% diff between rect w/h and source PNG w/h when scale != stretch/tile/slice)
+        if (l.kind == "image" || l.image_path.is_some())
+            && l.slice_center.is_none()
+            && !matches!(l.effective_image_scale(), "stretch" | "tile" | "slice")
+            && l.w > 0
+            && l.h > 0
+        {
+            if let Some(ref ipath) = l.image_path {
+                if let Some((iw, ih)) = super::img_decode::probe_image_dimensions(ipath) {
+                    let img_asp = iw as f32 / ih.max(1) as f32;
+                    let rect_asp = l.w as f32 / l.h.max(1) as f32;
+                    let rel_diff = (rect_asp - img_asp).abs() / img_asp.max(1e-5);
+                    if rel_diff > 0.03 {
+                        let fit_w = (l.h as f32 * img_asp).round().max(8.0) as i32;
+                        let diff_pct = (rel_diff * 100.0).round() as i32;
+                        issues.push(json!({
+                            "kind": "image_aspect_mismatch",
+                            "id": l.id,
+                            "img_size": [iw, ih],
+                            "rect": [l.x, l.y, l.w, l.h],
+                            "img_aspect": (img_asp * 1000.0).round() / 1000.0,
+                            "rect_aspect": (rect_asp * 1000.0).round() / 1000.0,
+                            "diff_pct": diff_pct,
+                            "detail": format!(
+                                "Image '{}' rect {}x{} differs {}% from source {}x{} aspect ratio (scale={}); match rect aspect or use slice=l,t,r,b / scale=stretch.",
+                                l.id, l.w, l.h, diff_pct, iw, ih, l.effective_image_scale()
+                            )
+                        }));
+                        fix_hints.push(format!("patch {} w={} # or slice=24,24,24,24 / scale=stretch", l.id, fit_w));
+                    }
+                }
+            }
         }
 
         // 2. Text overflow check (honors exact font_px when set, falls back to font_scale)

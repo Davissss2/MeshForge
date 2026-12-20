@@ -1090,6 +1090,8 @@ fn main() {
             let mut start_hidden = false;
             let mut fullscreen_modal = false;
             let mut canvas_scale_opt: Option<f32> = None;
+            let mut preview_bg_opt: Option<String> = None;
+            let mut preview_blur_opt: Option<u32> = None;
             let mut cli_vars: Vec<(String, String)> = Vec::new();
             let mut i = 2;
             while i < args.len() {
@@ -1119,6 +1121,8 @@ fn main() {
                     "--start-hidden" => { start_hidden = true; }
                     "--fullscreen-modal" => { fullscreen_modal = true; }
                     "--canvas-scale" => { i += 1; canvas_scale_opt = args.get(i).and_then(|s| s.parse().ok()); }
+                    "--preview-bg" => { i += 1; preview_bg_opt = args.get(i).cloned(); }
+                    "--preview-blur" => { i += 1; preview_blur_opt = args.get(i).and_then(|s| s.parse().ok()); }
                     other => {
                         if dsl_src_opt.is_none() {
                             dsl_src_opt = Some(other.to_string());
@@ -1166,6 +1170,8 @@ fn main() {
                 }
             }
             if let Some(ref fmt) = fmt_opt { spec.apply_format(fmt); }
+            if let Some(ref pbg) = preview_bg_opt { spec.set_preview_bg(Some(pbg)); }
+            if let Some(pblur) = preview_blur_opt { spec.set_preview_blur(pblur); }
             if do_autofix {
                 let fixes = ui_maker::autofix_ui_spec(&mut spec, &safe_platform);
                 if !fixes.is_empty() {

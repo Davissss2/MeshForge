@@ -11,7 +11,7 @@ mod font;
 mod food_store_tpl;
 mod fx;
 mod icons2d;
-mod img_decode;
+pub(crate) mod img_decode;
 mod jpeg_decode;
 pub(crate) mod layout;
 mod prep_icons;

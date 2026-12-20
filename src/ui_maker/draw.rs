@@ -720,6 +720,67 @@ pub(super) fn composite_image_box(
     }
 }
 
+/// Bilinear full-rect stretch compositor matching Roblox `ScaleType.Stretch`.
+pub(super) fn composite_image_stretch(
+    canvas: &mut Canvas, rx: i32, ry: i32, rw: i32, rh: i32, icon: &RenderedIcon, opacity: f32,
+) {
+    let (iw, ih) = (icon.w as usize, icon.h as usize);
+    if iw == 0 || ih == 0 || rw <= 0 || rh <= 0 || icon.rgba.len() < iw * ih * 4 { return; }
+    let op = opacity.clamp(0.0, 1.0);
+    if op <= 0.004 { return; }
+    for ly in 0..rh {
+        let sy = ((ly as f32 + 0.5) / rh as f32 * (ih - 1) as f32).clamp(0.0, (ih - 1) as f32);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(ih - 1);
+        let fy = sy - y0 as f32;
+        for lx in 0..rw {
+            let sx = ((lx as f32 + 0.5) / rw as f32 * (iw - 1) as f32).clamp(0.0, (iw - 1) as f32);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(iw - 1);
+            let fx = sx - x0 as f32;
+            let p = |x: usize, y: usize| {
+                let i = (y * iw + x) * 4;
+                let a = icon.rgba[i + 3] as f32 * (1.0 / 255.0);
+                [icon.rgba[i] as f32 * a, icon.rgba[i + 1] as f32 * a, icon.rgba[i + 2] as f32 * a, a]
+            };
+            let (p00, p10, p01, p11) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
+            let mut o = [0.0f32; 4];
+            for c in 0..4 { o[c] = lerp_f32(lerp_f32(p00[c], p10[c], fx), lerp_f32(p01[c], p11[c], fx), fy); }
+            let a = o[3] * op;
+            if a > 0.01 {
+                let inv = if o[3] > 1e-4 { 1.0 / o[3] } else { 0.0 };
+                canvas.blend(
+                    rx + lx, ry + ly,
+                    [(o[0] * inv).clamp(0.0, 255.0) as u8, (o[1] * inv).clamp(0.0, 255.0) as u8, (o[2] * inv).clamp(0.0, 255.0) as u8],
+                    a,
+                );
+            }
+        }
+    }
+}
+
+/// Repeating pixel-accurate tile compositor matching Roblox `ScaleType.Tile`.
+pub(super) fn composite_image_tile(
+    canvas: &mut Canvas, rx: i32, ry: i32, rw: i32, rh: i32, icon: &RenderedIcon, opacity: f32,
+) {
+    let (iw, ih) = (icon.w as usize, icon.h as usize);
+    if iw == 0 || ih == 0 || rw <= 0 || rh <= 0 || icon.rgba.len() < iw * ih * 4 { return; }
+    let op = opacity.clamp(0.0, 1.0);
+    if op <= 0.004 { return; }
+    for ly in 0..rh {
+        let sy = (ly as usize) % ih;
+        let row = sy * iw;
+        for lx in 0..rw {
+            let sx = (lx as usize) % iw;
+            let i = (row + sx) * 4;
+            let a = (icon.rgba[i + 3] as f32 / 255.0) * op;
+            if a > 0.01 {
+                canvas.blend(rx + lx, ry + ly, [icon.rgba[i], icon.rgba[i + 1], icon.rgba[i + 2]], a);
+            }
+        }
+    }
+}
+
 pub(super) struct RectStyle<'a> {
     pub top: [u8; 3],
     pub bot: [u8; 3],
@@ -734,6 +795,7 @@ pub(super) struct RectStyle<'a> {
     pub show_glow: bool,
     pub glossy: bool,
     pub opacity: f32,
+    pub fill_opacity: f32,
     pub blur_px: u32,
     pub grad_angle: f32,
     pub shine: bool,
@@ -749,7 +811,7 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
         blur_region(canvas, x0, y0, rw, rh, st.blur_px, rad);
     }
     if st.radius <= 0 && st.pattern.is_empty() && bw == 2 && st.skew_px == 0
-        && !st.glossy && alpha >= 0.99 && st.blur_px == 0 && st.grad_angle.abs() < 0.5 && !st.shine && !st.brackets
+        && !st.glossy && alpha >= 0.99 && st.fill_opacity >= 0.99 && st.blur_px == 0 && st.grad_angle.abs() < 0.5 && !st.shine && !st.brackets
     {
         draw_panel_box(canvas, x0, y0, rw, rh, st.top, st.bot, st.border, st.corner, st.cut, st.show_glow, false);
         return;
@@ -761,7 +823,7 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
     let sk_pad = (sk_abs + 1) / 2 + 1;
     let lx_min = if st.skew_px != 0 { -sk_pad } else { 0 };
     let lx_max = if st.skew_px != 0 { rw + sk_pad } else { rw };
-    let fill_alpha = if st.blur_px > 0 && alpha >= 0.99 { 0.68 } else { alpha };
+    let fill_alpha = (if st.blur_px > 0 && alpha >= 0.99 { 0.68 } else { alpha }) * st.fill_opacity.clamp(0.0, 1.0);
     let inner_h = (rh - bw * 2).max(4) as f32;
 
     for ly in 0..rh {
@@ -786,6 +848,9 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
             };
             if sd > 0.5 { continue; }
             let is_border = bw > 0 && sd > -(bw as f32);
+            if !is_border && fill_alpha <= 0.001 {
+                continue;
+            }
             let tx = (ux / rw.max(1) as f32).clamp(0.0, 1.0);
             let (col, extra_a) = if is_border {
                 (st.border, 1.0f32)
@@ -940,7 +1005,22 @@ pub(super) fn compose_ui_document_at(
 
     let bg_rgb = hex_to_rgb(&spec.theme.outer_bg);
     let mut canvas = Canvas::new(total_w as usize, total_h as usize, bg_rgb);
-    if spec.theme.name == "roblox_sim" {
+    let mut drew_preview_bg = false;
+    if let Some(pbg_path) = spec.preview_bg() {
+        if let Ok(bytes) = std::fs::read(pbg_path) {
+            if let Some((bw, bh, brgba)) = super::img_decode::decode_image_rgba(&bytes) {
+                let bg_icon = RenderedIcon::from_rgba(bw, bh, brgba);
+                composite_image_box(
+                    &mut canvas, 0, 0, total_w, total_h, &bg_icon,
+                    true, 0, None, 1.0, 0.0, spec.preview_blur(),
+                );
+                drew_preview_bg = true;
+            }
+        }
+    }
+    if drew_preview_bg {
+        // Preview-only reference world screenshot drawn; keep it unobscured behind floating modals
+    } else if spec.theme.name == "roblox_sim" {
         for y in 0..total_h {
             let ty = y as f32 / (total_h - 1).max(1) as f32;
             let sky = lerp_rgb([38, 198, 224], [62, 212, 232], ty);

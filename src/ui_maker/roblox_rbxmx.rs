@@ -129,6 +129,7 @@ fn emit_rbxmx_node(
     // AnchorPoint = (0.5, 0.5) center-aligned Scale-only Position
     let cx = (l.x as f32 - px) / pw.max(1.0) + ws * 0.5;
     let cy = (l.y as f32 - py) / ph.max(1.0) + hs * 0.5;
+    let bg_alpha = l.bg_alpha();
     let transparent_bg = l.has_transparent_bg();
     let invisible = l.opacity <= 0.001;
     let bg = if l.bg_top.is_empty() { &spec.theme.card_bg_top } else { &l.bg_top };
@@ -142,7 +143,17 @@ fn emit_rbxmx_node(
         "panel" | "button" | "badge" | "slot" | "input" | "tooltip" | "dialogue" | "bar" | "toggle" | "slider" | "minimap" | "skill_node"
     );
     let draw_box_chrome = !invisible && !transparent_bg && is_box_kind;
-    let emit_corner = draw_box_chrome
+    let emit_border_stroke = !invisible
+        && !l.stroke_none
+        && is_box_kind
+        && if l.kind == "panel" {
+            !l.border.is_empty() || (l.stroke_explicit && l.stroke_px > 0)
+        } else {
+            !transparent_bg
+        };
+    let emit_corner = !invisible
+        && is_box_kind
+        && (draw_box_chrome || (l.kind == "panel" && (emit_border_stroke || (l.radius_explicit && l.radius_px > 0))))
         && !(l.role == "backdrop" && !l.radius_explicit)
         && !(l.radius_explicit && l.radius_px == 0);
     let r_scale = if l.radius_explicit {
@@ -154,13 +165,6 @@ fn emit_rbxmx_node(
     } else {
         layer_corner_scale(l)
     };
-    let emit_border_stroke = draw_box_chrome
-        && !l.stroke_none
-        && if l.kind == "panel" {
-            !l.border.is_empty() || (l.stroke_explicit && l.stroke_px > 0)
-        } else {
-            true
-        };
     let st_scale = if l.stroke_explicit && l.stroke_px > 0 {
         (l.stroke_px as f32 / min_dim).clamp(0.002, 0.25)
     } else if l.kind == "panel" {
@@ -172,7 +176,7 @@ fn emit_rbxmx_node(
     let bg_trans = if invisible || transparent_bg || matches!(l.kind.as_str(), "text" | "icon3d" | "image" | "icon2d") {
         1.0
     } else {
-        1.0 - l.opacity.clamp(0.0, 1.0)
+        (1.0 - l.opacity.clamp(0.0, 1.0) * bg_alpha).clamp(0.0, 1.0)
     };
     let is_active = l.active.unwrap_or(
         l.clickable || matches!(cls, "TextButton" | "ImageButton" | "TextBox" | "ScrollingFrame"),
@@ -215,16 +219,30 @@ fn emit_rbxmx_node(
     }
     if matches!(cls, "ImageLabel" | "ImageButton") {
         let live_rbx = resolve_layer_image(l, asset_map);
-        let scale_tok = if l.slice_center.is_some() { 1 } else { 3 };
+        let scale_mode = l.effective_image_scale();
+        let scale_tok = match scale_mode {
+            "stretch" => 0,
+            "slice" => 1,
+            "tile" => 2,
+            "crop" => 4,
+            _ => 3, // "fit" (default)
+        };
         extra_props.push_str(&format!(
             "<Content name=\"Image\"><url>{}</url></Content><token name=\"ScaleType\">{}</token>",
             xml_esc(live_rbx), scale_tok
         ));
-        if let Some([x0, y0, x1, y1]) = l.slice_center {
-            extra_props.push_str(&format!(
-                "<Rect2D name=\"SliceCenter\"><min><X>{}</X><Y>{}</Y></min><max><X>{}</X><Y>{}</Y></max></Rect2D>",
-                x0, y0, x1, y1
-            ));
+        if l.slice_center.is_some() {
+            let (iw, ih) = l.image_path
+                .as_deref()
+                .and_then(super::img_decode::probe_image_dimensions)
+                .unwrap_or((0, 0));
+            if let Some([x0, y0, x1, y1]) = l.resolve_slice_center(iw as i32, ih as i32) {
+                let sscale = if l.slice_scale > 0.001 { l.slice_scale } else { 1.0 };
+                extra_props.push_str(&format!(
+                    "<Rect2D name=\"SliceCenter\"><min><X>{}</X><Y>{}</Y></min><max><X>{}</X><Y>{}</Y></max></Rect2D><float name=\"SliceScale\">{}</float>",
+                    x0, y0, x1, y1, sscale
+                ));
+            }
         }
         if l.opacity < 0.999 {
             let img_tr = (1.0 - l.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);

@@ -154,12 +154,12 @@ pub fn ui_tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "ui_spec",
-            "description": "UI Micro-DSL syntax spec.",
+            "description": "UI DSL spec.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
             "name": "ui_exec",
-            "description": "Run UI DSL/preview/patch.",
+            "description": "Run UI DSL/preview.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -170,6 +170,8 @@ pub fn ui_tool_schemas() -> Vec<Value> {
                     "patch_mode": {},
                     "component": { "type": "string" },
                     "path": { "type": "string" },
+                    "preview_bg": { "type": "string" },
+                    "preview_blur": { "type": "integer" },
                     "dual_preview": { "type": "boolean" },
                     "dual_path": { "type": "string" },
                     "inline_image": { "type": "boolean" }
@@ -179,7 +181,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_audit",
-            "description": "Audit UI WCAG/safe_area.",
+            "description": "Audit UI.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -196,7 +198,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_state",
-            "description": "Inspect UI layer rects.",
+            "description": "UI layer rects.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": { "type": "string" } }
@@ -204,7 +206,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_import",
-            "description": "Import UI (JSON/rbxmx/luau).",
+            "description": "Import UI.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -218,7 +220,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_import_tree",
-            "description": "Polaris tree -> .uidsl.",
+            "description": "Tree -> .uidsl.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -248,7 +250,7 @@ pub fn ui_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "prep_icons",
-            "description": "Slice icon sheet -> PNGs.",
+            "description": "Slice icons.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -313,6 +315,12 @@ pub fn try_call_ui_tool(
             let rep = exec_ui_dsl(&mut spec, dsl);
             if let Some(fmt) = args.get("format").and_then(|v| v.as_str()) {
                 spec.apply_format(fmt);
+            }
+            if let Some(pbg) = args.get("preview_bg").and_then(|v| v.as_str()) {
+                spec.set_preview_bg(Some(pbg));
+            }
+            if let Some(pblur) = args.get("preview_blur").and_then(|v| v.as_u64()) {
+                spec.set_preview_blur(pblur as u32);
             }
             let uid_for_live = uid.clone();
             record_session_ui_dsl(&uid, dsl, reset);

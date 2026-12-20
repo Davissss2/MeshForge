@@ -541,6 +541,42 @@ pub struct UiLayer {
     pub stroke_explicit: bool, // true when `stroke=N` was explicitly declared in DSL
     #[serde(default)]
     pub radius_explicit: bool, // true when `r=`/`rad=`/`radius=` was explicitly declared in DSL
+    #[serde(default)]
+    pub image_scale: String, // "" (default "fit") | "fit" | "crop" | "stretch" | "tile" | "slice"
+    #[serde(default)]
+    pub slice_scale: f32, // Roblox SliceScale multiplier (<=0 defaults to 1.0)
+    #[serde(default)]
+    pub slice_insets: bool, // true when slice_center holds [left, top, right, bottom] border insets
+}
+
+/// Parses optional alpha from `transparent`/`none`, `#RRGGBBAA`, or `#RGBA` (returns 0.0..=1.0; opaque hex -> 1.0).
+pub fn hex_alpha_f32(s: &str) -> f32 {
+    let t = s.trim();
+    if t.is_empty() {
+        return 1.0;
+    }
+    if t.eq_ignore_ascii_case("transparent") || t.eq_ignore_ascii_case("none") {
+        return 0.0;
+    }
+    let b = t.trim_start_matches('#').as_bytes();
+    let nib = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    if b.len() == 8 {
+        if let (Some(hi), Some(lo)) = (nib(b[6]), nib(b[7])) {
+            return ((hi << 4) | lo) as f32 / 255.0;
+        }
+    } else if b.len() == 4 {
+        if let Some(a) = nib(b[3]) {
+            return ((a << 4) | a) as f32 / 255.0;
+        }
+    }
+    1.0
 }
 
 impl UiLayer {
@@ -616,21 +652,63 @@ impl UiLayer {
             tint: String::new(),
             stroke_explicit: false,
             radius_explicit: false,
+            image_scale: String::new(),
+            slice_scale: 0.0,
+            slice_insets: false,
         }
     }
 
-    /// Returns true when the layer explicitly declares a transparent background (`bg=transparent`, `bg=none`, `bg=#00000000`, or `#RRGGBB00`).
+    /// Background fill alpha extracted from `bg_top`/`bg_bot` (`transparent`, `#00000000`, `#RRGGBBAA`, `#RGBA`).
+    #[inline]
+    pub fn bg_alpha(&self) -> f32 {
+        if self.bg_top.is_empty() {
+            return 1.0;
+        }
+        let a_top = hex_alpha_f32(&self.bg_top);
+        if self.bg_bot.is_empty() {
+            a_top
+        } else {
+            (a_top + hex_alpha_f32(&self.bg_bot)) * 0.5
+        }
+    }
+
+    /// Returns true when the layer explicitly declares a fully transparent background (`bg=transparent`, `bg=none`, `bg=#00000000`, or `#RRGGBB00`).
     #[inline]
     pub fn has_transparent_bg(&self) -> bool {
-        fn is_tr(s: &str) -> bool {
-            let t = s.trim();
-            t.eq_ignore_ascii_case("transparent")
-                || t.eq_ignore_ascii_case("none")
-                || t.eq_ignore_ascii_case("#00000000")
-                || t.eq_ignore_ascii_case("00000000")
-                || (t.starts_with('#') && t.len() == 9 && &t[7..9] == "00")
+        !self.bg_top.is_empty() && self.bg_alpha() <= 0.001
+    }
+
+    /// Effective image scale mode (defaults to `"slice"` when `slice_center` is set, otherwise `"fit"` matching Roblox `ScaleType.Fit`).
+    #[inline]
+    pub fn effective_image_scale(&self) -> &str {
+        if self.slice_center.is_some() && self.image_scale.is_empty() {
+            return "slice";
         }
-        !self.bg_top.is_empty() && is_tr(&self.bg_top) && (self.bg_bot.is_empty() || is_tr(&self.bg_bot))
+        match self.image_scale.trim().to_ascii_lowercase().as_str() {
+            "crop" | "cover" => "crop",
+            "stretch" => "stretch",
+            "tile" => "tile",
+            "slice" | "9slice" => "slice",
+            _ => "fit",
+        }
+    }
+
+    /// Resolves `slice_center` to Roblox `[x0, y0, x1, y1]` pixel coordinates given source image `(iw, ih)`.
+    /// Supports both `[x0, y0, x1, y1]` (`x1 > x0 && y1 > y0`) and `[left, top, right, bottom]` insets (`slice_insets` or `x1 <= x0 || y1 <= y0`).
+    pub fn resolve_slice_center(&self, iw: i32, ih: i32) -> Option<[i32; 4]> {
+        let sl = self.slice_center?;
+        let use_insets = self.slice_insets || sl[2] <= sl[0] || sl[3] <= sl[1];
+        if use_insets && iw > 2 && ih > 2 {
+            let l = sl[0].clamp(0, iw - 2);
+            let t = sl[1].clamp(0, ih - 2);
+            let r = sl[2].clamp(0, iw - 1);
+            let b = sl[3].clamp(0, ih - 1);
+            let x1 = (iw - r).max(l + 1).min(iw);
+            let y1 = (ih - b).max(t + 1).min(ih);
+            Some([l, t, x1, y1])
+        } else {
+            Some(sl)
+        }
     }
 
     /// Effective font height in pixels: honors exact `font_px > 0`, otherwise falls back to `font_scale`.
@@ -791,5 +869,33 @@ impl UiGridSpec {
             .collect::<Vec<_>>()
             .join(";");
         self.tokens.insert("__peer_guis".into(), enc);
+    }
+
+    /// Optional preview-only backdrop image path (`ui_exec` PNG preview ONLY; never exported to `.rbxmx`/`.luau`).
+    pub fn preview_bg(&self) -> Option<&str> {
+        self.tokens.get("__preview_bg").map(|s| s.as_str()).filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn set_preview_bg(&mut self, path: Option<&str>) {
+        match path.map(|s| s.trim()).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none")) {
+            Some(p) => { self.tokens.insert("__preview_bg".into(), p.to_string()); }
+            None => { self.tokens.remove("__preview_bg"); }
+        }
+    }
+
+    pub fn preview_blur(&self) -> u32 {
+        self.tokens
+            .get("__preview_blur")
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0)
+            .min(24)
+    }
+
+    pub fn set_preview_blur(&mut self, blur: u32) {
+        if blur == 0 {
+            self.tokens.remove("__preview_blur");
+        } else {
+            self.tokens.insert("__preview_blur".into(), blur.min(24).to_string());
+        }
     }
 }

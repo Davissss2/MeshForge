@@ -5,7 +5,8 @@
 use crate::textures::hex_to_rgb;
 
 use super::draw::{
-    composite_9slice_rect, composite_icon_rect, composite_icon_rect_blended, composite_image_box, draw_bevel_button,
+    composite_9slice_rect, composite_icon_rect, composite_icon_rect_blended, composite_image_box,
+    composite_image_stretch, composite_image_tile, draw_bevel_button,
     draw_styled_rect, y0_center_px, Canvas, RectStyle, RenderedIcon,
 };
 use super::font::{
@@ -95,7 +96,7 @@ fn draw_layer_shadow(canvas: &mut Canvas, layer: &UiLayer, anim_t: f32) {
         let st = RectStyle {
             top: [4, 8, 4], bot: [4, 8, 4], border: [4, 8, 4], corner: [4, 8, 4],
             cut: 0, radius: 0, stroke_px: 2, skew_px: layer.skew_px, pattern: "", anim_t,
-            show_glow: false, glossy: false, opacity: 0.45, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
+            show_glow: false, glossy: false, opacity: 0.45, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
         };
         draw_styled_rect(canvas, layer.x + 5, layer.y + 6, layer.w, layer.h, &st);
     } else if layer.radius_px == 0 {
@@ -210,11 +211,12 @@ pub(super) fn draw_freeform_layer(
 
     let tstroke = layer.text_stroke;
     let tborder = if !layer.text_border.is_empty() { hex_to_rgb(&layer.text_border) } else { [12, 8, 6] };
+    let bg_alpha = layer.bg_alpha();
     let base_rect = |t_c: [u8; 3], b_c: [u8; 3], glossy: bool, glow: bool, brackets: bool| RectStyle {
         top: t_c, bot: b_c, border, corner: accent,
         cut: layer.cut_px as i32, radius: layer.radius_px as i32, stroke_px: stroke,
         skew_px: layer.skew_px, pattern: &layer.pattern, anim_t, show_glow: glow,
-        glossy: layer.glossy.unwrap_or(glossy), opacity: eff_opacity, blur_px: layer.blur_px, grad_angle: layer.grad_angle,
+        glossy: layer.glossy.unwrap_or(glossy), opacity: eff_opacity, fill_opacity: bg_alpha, blur_px: layer.blur_px, grad_angle: layer.grad_angle,
         shine, brackets,
     };
 
@@ -241,28 +243,39 @@ pub(super) fn draw_freeform_layer(
                     glow_rgb, glow_rad as f32, glow_alpha, eff_opacity,
                 );
             } else if let (true, Some(icon)) = (has_img, icon_opt) {
-                if let Some(sl) = layer.slice_center {
+                if let Some(sl) = layer.resolve_slice_center(icon.w as i32, icon.h as i32) {
                     composite_9slice_rect(canvas, layer.x, layer.y, layer.w, layer.h, icon, sl, eff_opacity.max(0.01));
                 } else if !layer.blend_mode.is_empty() {
                     composite_icon_rect_blended(canvas, layer.x, layer.y, layer.w, layer.h, icon, eff_opacity, &layer.blend_mode);
                 } else {
-                    let cover = layer.radius_px > 0 || layer.clip_children || layer.role == "backdrop";
-                    let ring = if !layer.stroke_none && stroke > 0 && !layer.border.is_empty() && (layer.radius_px > 0 || layer.clip_children) {
-                        Some((border, stroke))
-                    } else {
-                        None
-                    };
-                    composite_image_box(
-                        canvas, layer.x, layer.y, layer.w, layer.h, icon,
-                        cover, layer.radius_px as i32, ring, eff_opacity, 0.0, layer.blur_px,
-                    );
+                    match layer.effective_image_scale() {
+                        "stretch" => composite_image_stretch(canvas, layer.x, layer.y, layer.w, layer.h, icon, eff_opacity),
+                        "tile" => composite_image_tile(canvas, layer.x, layer.y, layer.w, layer.h, icon, eff_opacity),
+                        mode => {
+                            let cover = mode == "crop" || (layer.image_scale.is_empty() && (layer.role == "backdrop" || (layer.radius_explicit && layer.radius_px > 0)));
+                            let ring = if !layer.stroke_none && stroke > 0 && !layer.border.is_empty() && (layer.radius_explicit || layer.clip_children) {
+                                Some((border, stroke))
+                            } else {
+                                None
+                            };
+                            composite_image_box(
+                                canvas, layer.x, layer.y, layer.w, layer.h, icon,
+                                cover, layer.radius_px as i32, ring, eff_opacity, 0.0, layer.blur_px,
+                            );
+                        }
+                    }
                 }
-            } else if !invisible && !layer.has_transparent_bg() {
-                draw_layer_shadow(canvas, layer, anim_t);
-                let is_pure_dark = (top[0] as u16 + top[1] as u16 + top[2] as u16) <= 12
-                    && (bot[0] as u16 + bot[1] as u16 + bot[2] as u16) <= 12;
-                let glow_box = theme.show_glow && layer.grad_angle > -1.5 && layer.role != "backdrop" && !is_pure_dark;
-                draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &base_rect(top, bot, false, glow_box, layer.extra == "brackets"));
+            } else if !invisible {
+                let has_explicit_border = !layer.stroke_none && stroke > 0 && (!layer.border.is_empty() || (layer.stroke_explicit && layer.stroke_px > 0));
+                if bg_alpha > 0.001 || has_explicit_border {
+                    if bg_alpha > 0.01 {
+                        draw_layer_shadow(canvas, layer, anim_t);
+                    }
+                    let is_pure_dark = (top[0] as u16 + top[1] as u16 + top[2] as u16) <= 12
+                        && (bot[0] as u16 + bot[1] as u16 + bot[2] as u16) <= 12;
+                    let glow_box = theme.show_glow && bg_alpha > 0.01 && layer.grad_angle > -1.5 && layer.role != "backdrop" && !is_pure_dark;
+                    draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &base_rect(top, bot, false, glow_box, layer.extra == "brackets"));
+                }
             }
             if !layer.icon.is_empty() {
                 let ir = (layer.h / 3).clamp(8, 20);
@@ -316,7 +329,7 @@ pub(super) fn draw_freeform_layer(
             };
             let has_img = icon_opt.is_some() && (layer.image_path.is_some() || layer.image_b64.is_some());
             if let (true, Some(icon)) = (has_img, icon_opt) {
-                if let Some(sl) = layer.slice_center {
+                if let Some(sl) = layer.resolve_slice_center(icon.w as i32, icon.h as i32) {
                     composite_9slice_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, icon, sl, eff_opacity);
                 } else {
                     composite_icon_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, icon, 1.0, 0.0, 0.0, 0.0, 0.0);
@@ -417,7 +430,7 @@ pub(super) fn draw_freeform_layer(
             let bar_st = RectStyle {
                 top: track_top, bot: track_bot, border, corner: accent,
                 cut: layer.cut_px as i32, radius: bar_rad, stroke_px: stroke, skew_px: layer.skew_px,
-                pattern: "", anim_t, show_glow: false, glossy: false, opacity: eff_opacity,
+                pattern: "", anim_t, show_glow: false, glossy: false, opacity: eff_opacity, fill_opacity: 1.0,
                 blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
             };
             draw_styled_rect(canvas, bx, by, bw_track, bh_track, &bar_st);
@@ -432,7 +445,7 @@ pub(super) fn draw_freeform_layer(
                     bot: if horiz { lerp_rgb(accent, [255, 255, 255], 0.35) } else { lerp_rgb(accent, [0, 0, 0], 0.16) },
                     border: accent, corner: accent, cut: 0,
                     radius: (bar_rad - inset).max(0), stroke_px: 0, skew_px: layer.skew_px,
-                    pattern: "", anim_t, show_glow: false, glossy: !is_stat_row, opacity: eff_opacity,
+                    pattern: "", anim_t, show_glow: false, glossy: !is_stat_row, opacity: eff_opacity, fill_opacity: 1.0,
                     blur_px: 0, grad_angle: if horiz { 90.0 } else { 0.0 }, shine, brackets: false,
                 };
                 draw_styled_rect(canvas, bx + inset, by + inset, fill_w, inner_h, &fill_st);
@@ -617,22 +630,30 @@ pub(super) fn draw_freeform_layer(
         }
         "icon3d" | "image" => {
             if let Some(icon) = icon_opt {
-                if let Some(sl) = layer.slice_center {
+                let scale_mode = layer.effective_image_scale();
+                if let Some(sl) = layer.resolve_slice_center(icon.w as i32, icon.h as i32) {
                     composite_9slice_rect(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, sl, eff_opacity);
                 } else if !layer.blend_mode.is_empty() {
                     composite_icon_rect_blended(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, eff_opacity, &layer.blend_mode);
                 } else if layer.kind == "image" && (layer.image_path.is_some() || layer.image_b64.is_some()) {
-                    let cover = layer.radius_px > 0 || layer.clip_children || layer.role == "backdrop";
-                    let ring = if !layer.stroke_none && stroke > 0 && !layer.border.is_empty() && (layer.radius_px > 0 || layer.clip_children) {
-                        Some((border, stroke))
-                    } else {
-                        None
-                    };
-                    let sh = if layer.shadow && !cover { 0.34 } else { 0.0 };
-                    composite_image_box(
-                        canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon,
-                        cover, layer.radius_px as i32, ring, eff_opacity, sh, layer.blur_px,
-                    );
+                    match scale_mode {
+                        "stretch" => composite_image_stretch(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, eff_opacity),
+                        "tile" => composite_image_tile(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, eff_opacity),
+                        _ => {
+                            let cover = scale_mode == "crop";
+                            let ring = if !layer.stroke_none && stroke > 0 && !layer.border.is_empty() && (layer.radius_explicit || layer.clip_children) {
+                                Some((border, stroke))
+                            } else {
+                                None
+                            };
+                            let sh = if layer.shadow && !cover { 0.34 } else { 0.0 };
+                            let clip_rad = if cover && layer.radius_explicit { layer.radius_px as i32 } else { 0 };
+                            composite_image_box(
+                                canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon,
+                                cover, clip_rad, ring, eff_opacity, sh, layer.blur_px,
+                            );
+                        }
+                    }
                 } else {
                     let sh = if layer.shadow && layer.image_path.is_none() { theme.shadow_alpha } else { 0.0 };
                     composite_icon_rect(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, 1.0, 0.0, 0.0, sh, 0.02);
@@ -750,7 +771,7 @@ pub(super) fn draw_freeform_layer(
             let st = RectStyle {
                 top: fill, bot: lerp_rgb(fill, [0, 0, 0], 0.25), border, corner: accent,
                 cut: 0, radius: track_h / 2, stroke_px: 2, skew_px: 0, pattern: "", anim_t,
-                show_glow: on, glossy: true, opacity: eff_opacity, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
+                show_glow: on, glossy: true, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
             };
             draw_styled_rect(canvas, tx, ty, track_w, track_h, &st);
             let kr = (track_h / 2 - 4).max(5);
@@ -783,7 +804,7 @@ pub(super) fn draw_freeform_layer(
             let st_bg = RectStyle {
                 top: [20, 28, 42], bot: [12, 18, 28], border, corner: accent,
                 cut: 0, radius: track_h / 2, stroke_px: 1, skew_px: 0, pattern: "", anim_t,
-                show_glow: false, glossy: false, opacity: eff_opacity, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
+                show_glow: false, glossy: false, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
             };
             draw_styled_rect(canvas, layer.x, ty, layer.w, track_h, &st_bg);
             let fw = ((layer.w as f32) * layer.value.clamp(0.0, 1.0)).round() as i32;
@@ -819,7 +840,7 @@ pub(super) fn draw_freeform_layer(
                 let tag_st = RectStyle {
                     top: accent, bot: lerp_rgb(accent, [0, 0, 0], 0.25), border: [16, 18, 26], corner: accent,
                     cut: 0, radius: 6, stroke_px: 2, skew_px: 0, pattern: "", anim_t,
-                    show_glow: false, glossy: true, opacity: eff_opacity, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
+                    show_glow: false, glossy: true, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
                 };
                 draw_styled_rect(canvas, layer.x + 14, layer.y - 16, tag_w, 28, &tag_st);
                 draw_styled_text_px(canvas, layer.x + 25, y0_center_px(layer.y - 16, 28, tag_px, fstyle), &layer.sub_text, tag_px, fstyle, [255, 255, 255], [10, 12, 16]);

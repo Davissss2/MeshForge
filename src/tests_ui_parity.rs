@@ -7,8 +7,8 @@ use serde_json::json;
 use crate::scene::SceneEngine;
 use crate::textures::encode_png;
 use crate::ui_maker::{
-    build_ui_from_dsl, export_roblox_rbxmx_with_options, find_missing_roblox_image_assets,
-    render_ui_grid_rgba, RobloxUiExportOptions,
+    audit_ui_spec, build_ui_from_dsl, export_roblox_rbxmx_with_options,
+    find_missing_roblox_image_assets, render_ui_grid_rgba, RobloxUiExportOptions,
 };
 
 /// Extract the XML block `<Item ...>...<string name="Name">{name}</string>...</Item>` matching `name` (balancing nested `<Item>`).
@@ -320,6 +320,214 @@ image missing_art rect=100,100,256,256 img="nonexistent_icon.png" op=0.5
     let mut resolved_map = HashMap::new();
     resolved_map.insert("missing_art".to_string(), "rbxassetid://999888".to_string());
     assert!(find_missing_roblox_image_assets(&spec, &resolved_map).is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn image_scale_fit_9slice_and_aspect_audit() {
+    let tmp = std::env::temp_dir().join(format!("mf_fit_slice_{}.png", std::process::id()));
+    let (iw, ih) = (64usize, 32usize);
+    let mut img = vec![0u8; iw * ih * 4];
+    for y in 0..ih {
+        for x in 0..iw {
+            let i = (y * iw + x) * 4;
+            let is_border = x < 4 || x >= iw - 4 || y < 4 || y >= ih - 4;
+            let c = if is_border { [255u8, 0, 0] } else { [0, 102, 255] };
+            img[i] = c[0];
+            img[i + 1] = c[1];
+            img[i + 2] = c[2];
+            img[i + 3] = 255;
+        }
+    }
+    std::fs::write(&tmp, encode_png(iw as u32, ih as u32, &img)).expect("write 64x32 png");
+    let p_str = tmp.to_string_lossy().replace('\\', "/");
+
+    let dsl = format!(
+        "ui 400x200 mode=hud theme=clean_pro title=\"ScaleSliceTest\"\n\
+         panel bg rect=0,0,400,200 bg=#00ff00 stroke=0 r=0 shadow=0\n\
+         image img_fit rect=10,10,100,100 img=\"{p}\" shadow=0\n\
+         image img_stretch rect=120,10,100,100 img=\"{p}\" scale=stretch shadow=0\n\
+         image img_crop rect=230,10,60,60 img=\"{p}\" scale=crop shadow=0\n\
+         image img_tile rect=300,10,80,80 img=\"{p}\" scale=tile shadow=0\n\
+         image img_slice rect=10,120,180,60 img=\"{p}\" slice=8,8,8,8 shadow=0\n",
+        p = p_str
+    );
+    let (spec, rep) = build_ui_from_dsl(&dsl);
+    assert!(rep.warnings.is_empty(), "Unexpected warnings: {:?}", rep.warnings);
+
+    // 1) Render verification: default `image` uses Fit (no cover-crop of left/right red borders!)
+    let (w, _h, rgba) = render_ui_grid_rgba(&spec);
+    let px = |x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    // img_fit is 100x100 at (10,10); 2:1 source fits as 100x50 at y=35..85:
+    // top letterbox (y=15) stays green #00ff00, left red border (x=12, y=60) is preserved (NOT cropped!)
+    assert_eq!(px(60, 15), [0, 255, 0], "Fit mode must letterbox top/bottom instead of cover-cropping");
+    let left_edge = px(12, 60);
+    assert!(left_edge[0] >= 220 && left_edge[2] <= 30, "Fit mode must preserve left red border, got {:?}", left_edge);
+    // img_slice stretched 180x60 at (10,120) must preserve crisp red border at (11,150) & blue center at (100,150)
+    let sl_edge = px(11, 150);
+    assert!(sl_edge[0] >= 220 && sl_edge[2] <= 30, "9-slice must preserve crisp left border, got {:?}", sl_edge);
+    let sl_mid = px(100, 150);
+    assert!(sl_mid[2] >= 220 && sl_mid[0] <= 30, "9-slice center must stay blue, got {:?}", sl_mid);
+
+    // 2) Audit verification: img_fit & img_crop (>3% aspect mismatch) flagged; img_stretch, img_tile, img_slice NOT flagged!
+    let audit = audit_ui_spec(&spec);
+    let issues = audit["issues"].as_array().unwrap();
+    let mismatch_ids: Vec<&str> = issues
+        .iter()
+        .filter(|it| it["kind"].as_str() == Some("image_aspect_mismatch"))
+        .filter_map(|it| it["id"].as_str())
+        .collect();
+    assert!(mismatch_ids.contains(&"img_fit"), "img_fit must trigger image_aspect_mismatch: {:?}", mismatch_ids);
+    assert!(!mismatch_ids.contains(&"img_stretch"), "stretch must not trigger aspect mismatch");
+    assert!(!mismatch_ids.contains(&"img_tile"), "tile must not trigger aspect mismatch");
+    assert!(!mismatch_ids.contains(&"img_slice"), "slice must not trigger aspect mismatch");
+
+    // 3) .rbxmx verification: ScaleType tokens + SliceCenter (l,t,r,b -> [8,8,56,24]) + SliceScale=1
+    let xml = export_roblox_rbxmx_with_options(&spec, &HashMap::new(), &RobloxUiExportOptions::default());
+    assert!(extract_item_xml(&xml, "img_fit").contains("<token name=\"ScaleType\">3</token>"));
+    assert!(extract_item_xml(&xml, "img_stretch").contains("<token name=\"ScaleType\">0</token>"));
+    assert!(extract_item_xml(&xml, "img_crop").contains("<token name=\"ScaleType\">4</token>"));
+    assert!(extract_item_xml(&xml, "img_tile").contains("<token name=\"ScaleType\">2</token>"));
+    let slice_xml = extract_item_xml(&xml, "img_slice");
+    assert!(slice_xml.contains("<token name=\"ScaleType\">1</token>"), "9-slice must emit ScaleType=1:\n{}", slice_xml);
+    assert!(
+        slice_xml.contains("<Rect2D name=\"SliceCenter\"><min><X>8</X><Y>8</Y></min><max><X>56</X><Y>24</Y></max></Rect2D>"),
+        "slice=8,8,8,8 on 64x32 PNG must resolve to SliceCenter (8,8)-(56,24):\n{}",
+        slice_xml
+    );
+    assert!(slice_xml.contains("<float name=\"SliceScale\">1</float>"), "9-slice must emit SliceScale=1:\n{}", slice_xml);
+
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn panel_transparent_and_rrggbbaa_alpha_parity() {
+    let dsl = r#"
+ui 300x150 mode=hud theme=clean_pro title="PanelAlphaTest"
+panel bg rect=0,0,300,150 bg=#00ff00 stroke=0 r=0 shadow=0
+panel sel_ring rect=20,20,100,100 bg=#00000000 border=#eab354 stroke=6 r=12
+panel glass_box rect=150,20,100,100 bg=#0000ff80 border=#ffffff stroke=2 r=8
+"#;
+    let (spec, _) = build_ui_from_dsl(dsl);
+    let (w, _h, rgba) = render_ui_grid_rgba(&spec);
+    let px = |x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+
+    // sel_ring interior MUST stay pure green #00ff00 (NOT solid black!), while its 6px border is #eab354
+    assert_eq!(px(70, 70), [0, 255, 0], "panel bg=#00000000 interior must be 100% transparent");
+    let brd = px(22, 70);
+    assert!(
+        (225..=245).contains(&brd[0]) && (170..=190).contains(&brd[1]) && (74..=94).contains(&brd[2]),
+        "panel border=#eab354 must still render, got {:?}",
+        brd
+    );
+
+    // glass_box interior (#0000ff80 over #00ff00) must blend ~50% green + ~50% blue
+    let mid = px(200, 70);
+    assert!(
+        mid[0] <= 10 && (115..=140).contains(&mid[1]) && (115..=140).contains(&mid[2]),
+        "panel bg=#0000ff80 must alpha-blend over background, got {:?}",
+        mid
+    );
+
+    // .rbxmx parity: sel_ring has BackgroundTransparency=1.000 + UICorner + UIStroke; glass_box has ~0.498
+    let xml = export_roblox_rbxmx_with_options(&spec, &HashMap::new(), &RobloxUiExportOptions::default());
+    let sel_xml = extract_item_xml(&xml, "sel_ring");
+    assert!(sel_xml.contains("<float name=\"BackgroundTransparency\">1.000</float>"), "sel_ring:\n{}", sel_xml);
+    assert!(sel_xml.contains("class=\"UICorner\""), "sel_ring with r=12 must emit UICorner");
+    assert!(sel_xml.contains("class=\"UIStroke\""), "sel_ring with border/stroke must emit UIStroke");
+
+    let glass_xml = extract_item_xml(&xml, "glass_box");
+    assert!(glass_xml.contains("<float name=\"BackgroundTransparency\">0.498</float>"), "glass_box:\n{}", glass_xml);
+}
+
+#[test]
+fn ui_exec_preview_bg_and_blur_never_exported_to_rbxmx() {
+    let mut eng = SceneEngine::empty();
+    let tmp = std::env::temp_dir().join(format!("mf_preview_bg_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let bg_png = tmp.join("world_shot.png");
+    let out_png = tmp.join("preview.png");
+    let out_luau = tmp.join("FloatModal.luau");
+    let out_rbxmx = tmp.join("FloatModal.rbxmx");
+
+    // 64x32 world screenshot: left half cyan (#00c8ff), right half magenta (#ff00c8)
+    let mut wimg = vec![0u8; 64 * 32 * 4];
+    for y in 0..32 {
+        for x in 0..64 {
+            let i = (y * 64 + x) * 4;
+            let c = if x < 32 { [0u8, 200, 255] } else { [255, 0, 200] };
+            wimg[i] = c[0];
+            wimg[i + 1] = c[1];
+            wimg[i + 2] = c[2];
+            wimg[i + 3] = 255;
+        }
+    }
+    std::fs::write(&bg_png, encode_png(64, 32, &wimg)).expect("write world_shot.png");
+
+    let dsl = r#"
+ui 256x128 mode=modal theme=clean_pro title="FloatingPetShop"
+panel win rect=80,32,96,64 bg=#ffffff border=#222222 stroke=2 r=12
+"#;
+    let exec_req = json!({
+        "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+        "params": {
+            "name": "ui_exec",
+            "arguments": {
+                "ui_id": "preview_bg_sess",
+                "reset": true,
+                "dsl": dsl,
+                "preview_bg": bg_png.to_string_lossy().to_string(),
+                "preview_blur": 4,
+                "path": out_png.to_string_lossy().to_string()
+            }
+        }
+    });
+    let _ = crate::mcp::handle_rpc_line(&mut eng, None, &exec_req.to_string()).unwrap();
+    assert!(out_png.exists(), "preview.png must be written");
+
+    // Decode preview.png and check outer-left (cyan), outer-right (magenta), center modal (white)
+    let png_bytes = std::fs::read(&out_png).unwrap();
+    let (pw, _ph, prgba) = crate::ui_maker::img_decode::decode_image_rgba(&png_bytes).unwrap();
+    let ppx = |x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * pw + x) * 4) as usize;
+        [prgba[i], prgba[i + 1], prgba[i + 2]]
+    };
+    let left_bg = ppx(10, 64);
+    assert!(left_bg[0] <= 10 && left_bg[1] >= 190 && left_bg[2] >= 240, "Left preview_bg must be cyan, got {:?}", left_bg);
+    let right_bg = ppx(245, 64);
+    assert!(right_bg[0] >= 240 && right_bg[1] <= 10 && right_bg[2] >= 190, "Right preview_bg must be magenta, got {:?}", right_bg);
+    // Seam at x=128, y=10 (above modal) should be blurred between cyan and magenta (both R > 40 and G > 40)
+    let seam = ppx(128, 10);
+    assert!(seam[0] >= 40 && seam[1] >= 40, "preview_blur=4 must soften world seam, got {:?}", seam);
+
+    // Export .rbxmx from same session -> preview_bg MUST NOT appear in .rbxmx!
+    let exp_req = json!({
+        "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+        "params": {
+            "name": "roblox_ui_export",
+            "arguments": {
+                "ui_id": "preview_bg_sess",
+                "mode": "modal",
+                "out_luau": out_luau.to_string_lossy().to_string(),
+                "out_rbxmx": out_rbxmx.to_string_lossy().to_string()
+            }
+        }
+    });
+    let exp_res = crate::mcp::handle_rpc_line(&mut eng, None, &exp_req.to_string()).unwrap();
+    let exp_txt = exp_res["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(!exp_txt.contains("WARNING_missing_image_assets"), "preview_bg must not trigger missing-asset warning: {}", exp_txt);
+    let rbxmx = std::fs::read_to_string(&out_rbxmx).unwrap();
+    assert!(
+        !rbxmx.contains("world_shot") && !rbxmx.contains("class=\"ImageLabel\""),
+        "preview_bg must NEVER be exported to .rbxmx"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
