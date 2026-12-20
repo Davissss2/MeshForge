@@ -544,15 +544,20 @@ pub(super) fn tools_list() -> &'static Value {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "name": { "type": "string" },
-                        "out_luau": { "type": "string" },
-                        "out_material_library": { "type": "string" },
-                        "polaris_root": { "type": "string" },
-                        "material_library": { "type": "boolean" },
-                        "material_variant": { "type": "boolean" },
-                        "units": { "type": "string" },
-                        "include_terrain": { "type": "boolean" },
-                        "instances": { "type": "array" }
+                        "name": {},
+                        "out_luau": {},
+                        "out_rbxmx": {},
+                        "ground_seat": {},
+                        "include_scene_objects": {},
+                        "mesh_ids": {},
+                        "materials": {},
+                        "out_material_library": {},
+                        "polaris_root": {},
+                        "material_library": {},
+                        "material_variant": {},
+                        "units": {},
+                        "include_terrain": {},
+                        "instances": {}
                     }
                 }
             }),
@@ -562,15 +567,19 @@ pub(super) fn tools_list() -> &'static Value {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "albedo_path": { "type": "string" },
-                        "out_prefix": { "type": "string" },
-                        "bump": { "type": "number" },
-                        "rough_min": { "type": "number" },
-                        "rough_max": { "type": "number" },
-                        "delight": { "type": "number" },
-                        "seamless": { "type": "boolean" },
-                        "base_metallic": { "type": "number" },
-                        "bake_mesh_ao": { "type": "boolean" }
+                        "albedo_path": {},
+                        "out_prefix": {},
+                        "stylized": {},
+                        "normal_strength": {},
+                        "bump": {},
+                        "roughness_range": {},
+                        "rough_min": {},
+                        "rough_max": {},
+                        "micro_contrast": {},
+                        "delight": {},
+                        "seamless": {},
+                        "base_metallic": {},
+                        "bake_mesh_ao": {}
                     },
                     "required": ["albedo_path", "out_prefix"]
                 }

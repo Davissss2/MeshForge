@@ -4995,6 +4995,7 @@ Frame Time: 0.1
                 delight: 0.85,
                 seamless: true,
                 base_metallic: 0.9,
+                ..Default::default()
             },
             None,
         ).unwrap();

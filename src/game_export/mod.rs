@@ -10,6 +10,7 @@ mod roblox_model;
 mod roblox_model_rbxmx;
 mod roblox_plugin;
 mod roblox_scene;
+mod roblox_scene_rbxmx;
 mod roblox_skill;
 mod roblox_skill_runtime;
 mod roblox_vfx;
@@ -46,6 +47,11 @@ pub use roblox_model::export_scene_roblox_model_luau;
 pub use roblox_model_rbxmx::{build_articulated_rbxmx_from_manifest, export_scene_roblox_model_rbxmx};
 #[allow(unused_imports)]
 pub use roblox_scene::{build_roblox_scene_layout_luau, build_roblox_terrain_luau};
+#[allow(unused_imports)]
+pub use roblox_scene_rbxmx::{
+    build_roblox_scene_rbxmx, classify_scene_collision, roblox_base_material_token,
+    RobloxSceneRbxmxOptions,
+};
 pub use roblox_plugin::{
     build_unified_roblox_plugin_luau, build_unified_roblox_plugin_luau_ex, RobloxPluginOptions,
 };

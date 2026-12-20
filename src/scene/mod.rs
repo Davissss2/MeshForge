@@ -24,6 +24,7 @@ mod cmds_ref;
 mod cmds_rig;
 pub(crate) mod cmds_rig_attach;
 mod cmds_scene;
+mod cmds_stylized_kit;
 mod cmds_surface_ops;
 mod cmds_utils;
 mod cmds_vfx_audit;
@@ -1079,6 +1080,17 @@ impl SceneEngine {
             "sculpt_stroke" | "stroke" => self.cmd_sculpt_stroke(&tokens[1..]),
             "foliage" | "tree_gen" => self.cmd_foliage(&tokens[1..]),
             "tree" | "branch_tree" => self.cmd_tree(&tokens[1..]),
+            "tree_stylized" => self.cmd_tree_stylized(&tokens[1..]),
+            "bush_cluster" => self.cmd_bush_cluster(&tokens[1..]),
+            "stylized_rock" => self.cmd_stylized_rock(&tokens[1..]),
+            "flower_patch" => self.cmd_flower_patch(&tokens[1..]),
+            "building_kit" => self.cmd_building_kit(&tokens[1..]),
+            "pitched_roof" => self.cmd_pitched_roof(&tokens[1..]),
+            "framed_window" => self.cmd_framed_window(&tokens[1..]),
+            "awning_canopy" => self.cmd_awning_canopy(&tokens[1..]),
+            "arched_bridge" => self.cmd_arched_bridge(&tokens[1..]),
+            "cobble_curb" => self.cmd_cobble_curb(&tokens[1..]),
+            "fence_segment" => self.cmd_fence_segment(&tokens[1..]),
             "foliage_cluster" | "leaf_cards" => self.cmd_foliage_cluster(&tokens[1..]),
             "roof" => self.cmd_roof(&tokens[1..]),
             "balustrade" | "railing" => self.cmd_balustrade(&tokens[1..]),

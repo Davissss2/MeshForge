@@ -1935,8 +1935,11 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
         }
         "roblox_scene_export" => {
             let sname = args.get("name").and_then(|v| v.as_str()).unwrap_or("MeshForgeScene");
-            let out_luau = args.get("out_luau").and_then(|v| v.as_str()).unwrap_or("roblox_scene_layout.luau");
+            let out_rbxmx = args.get("out_rbxmx").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let explicit_luau = args.get("out_luau").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let out_luau_opt = explicit_luau.or_else(|| if out_rbxmx.is_none() { Some("roblox_scene_layout.luau") } else { None });
             let include_terrain = args.get("include_terrain").and_then(|v| v.as_bool()).unwrap_or(true);
+            let ground_seat = args.get("ground_seat").and_then(|v| v.as_bool()).unwrap_or(true);
             let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             let emit_mat_lib = args.get("material_library").and_then(|v| v.as_bool()).unwrap_or(true);
             let use_variants = args.get("material_variant").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1944,72 +1947,109 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
+            let include_scene_objects = args
+                .get("include_scene_objects")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(instances.is_empty());
+            let mut mesh_ids: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            if let Some(map) = args.get("mesh_ids").and_then(|v| v.as_object()) {
+                for (k, v) in map {
+                    if let Some(s) = v.as_str() {
+                        mesh_ids.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
             let prev_units = engine.state.units.clone();
             if let Some(u_ov) = args.get("units").and_then(|v| v.as_str()).map(|s| s.trim().to_lowercase()) {
                 if u_ov == "studs" || u_ov == "meters" {
                     engine.state.units = u_ov;
                 }
             }
-            let luau = crate::game_export::build_roblox_scene_layout_luau(engine, sname, &instances, include_terrain);
             let u_scale = engine.studs_scale();
-            let mut mat_lib_note = String::new();
-            if emit_mat_lib {
-                let mut entries: Vec<crate::game_export::RobloxMaterialLibEntry> = Vec::new();
-                let mut mat_keys: Vec<&String> = engine.state.materials.keys().filter(|k| !k.starts_with("__ref")).collect();
-                mat_keys.sort();
-                for mk in mat_keys {
-                    if let Some(mat) = engine.state.materials.get(mk) {
-                        let mut ent = crate::game_export::RobloxMaterialLibEntry::from_material_def(mat, u_scale, 4.0);
-                        ent.use_material_variant = use_variants && ent.alpha_mode != "Transparency";
-                        entries.push(ent);
-                    }
+
+            // Build unified material library entries (shared by MaterialLibrary.luau and .rbxmx!)
+            let mut entries: Vec<crate::game_export::RobloxMaterialLibEntry> = Vec::new();
+            let mut mat_keys: Vec<&String> = engine.state.materials.keys().filter(|k| !k.starts_with("__ref")).collect();
+            mat_keys.sort();
+            for mk in mat_keys {
+                if let Some(mat) = engine.state.materials.get(mk) {
+                    let mut ent = crate::game_export::RobloxMaterialLibEntry::from_material_def(mat, u_scale, 4.0);
+                    ent.use_material_variant = use_variants && ent.alpha_mode != "Transparency";
+                    entries.push(ent);
                 }
-                if let Some(extra_mats) = args.get("materials").and_then(|v| v.as_array()) {
-                    for m in extra_mats {
-                        let Some(mk) = m.get("name").or_else(|| m.get("material")).and_then(|v| v.as_str()) else { continue; };
-                        entries.retain(|e| e.material_key != mk);
-                        entries.push(crate::game_export::RobloxMaterialLibEntry {
-                            material_key: mk.to_string(),
-                            base_material: m.get("base_material").and_then(|v| v.as_str()).unwrap_or("SmoothPlastic").to_string(),
-                            alpha_mode: m.get("alpha_mode").and_then(|v| v.as_str()).unwrap_or("Overlay").to_string(),
-                            use_material_variant: m.get("material_variant").and_then(|v| v.as_bool()).unwrap_or(use_variants),
-                            organic_pattern: m.get("organic_pattern").and_then(|v| v.as_bool()).unwrap_or(false),
-                            studs_per_tile: m.get("studs_per_tile").and_then(|v| v.as_f64()).unwrap_or(4.0) as f32,
-                            color_rgb: [255, 255, 255],
-                            color_map: m.get("color_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                            normal_map: m.get("normal_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                            roughness_map: m.get("roughness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                            metalness_map: m.get("metalness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                        });
-                    }
+            }
+            if let Some(extra_mats) = args.get("materials").and_then(|v| v.as_array()) {
+                for m in extra_mats {
+                    let Some(mk) = m.get("name").or_else(|| m.get("material")).and_then(|v| v.as_str()) else { continue; };
+                    entries.retain(|e| e.material_key != mk);
+                    entries.push(crate::game_export::RobloxMaterialLibEntry {
+                        material_key: mk.to_string(),
+                        base_material: m.get("base_material").and_then(|v| v.as_str()).unwrap_or("SmoothPlastic").to_string(),
+                        alpha_mode: m.get("alpha_mode").and_then(|v| v.as_str()).unwrap_or("Overlay").to_string(),
+                        use_material_variant: m.get("material_variant").and_then(|v| v.as_bool()).unwrap_or(use_variants),
+                        organic_pattern: m.get("organic_pattern").and_then(|v| v.as_bool()).unwrap_or(false),
+                        studs_per_tile: m.get("studs_per_tile").and_then(|v| v.as_f64()).unwrap_or(4.0) as f32,
+                        color_rgb: [255, 255, 255],
+                        color_map: m.get("color_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        normal_map: m.get("normal_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        roughness_map: m.get("roughness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        metalness_map: m.get("metalness_map").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    });
                 }
-                if !entries.is_empty() {
-                    let lib_path = args.get("out_material_library").and_then(|v| v.as_str()).map(|s| s.to_string())
-                        .or_else(|| polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/MaterialLibrary.luau").to_string_lossy().to_string()))
-                        .unwrap_or_else(|| {
-                            std::path::Path::new(out_luau)
-                                .parent()
-                                .filter(|p| !p.as_os_str().is_empty())
-                                .unwrap_or_else(|| std::path::Path::new("."))
-                                .join("MaterialLibrary.luau")
-                                .to_string_lossy()
-                                .to_string()
-                        });
-                    let lib_luau = crate::game_export::build_roblox_material_library_luau(&entries, polaris_root.is_some());
-                    if write_file_auto(&lib_path, &lib_luau).is_ok() {
-                        mat_lib_note = format!(" + MaterialLibrary {} ({} unique materials)", lib_path, entries.len());
-                    }
+            }
+
+            let mut notes: Vec<String> = Vec::new();
+            if let Some(out_luau) = out_luau_opt {
+                let luau = crate::game_export::build_roblox_scene_layout_luau(engine, sname, &instances, include_terrain);
+                if let Err(e) = write_file_auto(out_luau, &luau) {
+                    engine.state.units = prev_units;
+                    return tool_err(format!("Write error {}: {}", out_luau, e));
+                }
+                notes.push(format!("Luau {} ({} bytes)", out_luau, luau.len()));
+            }
+            if let Some(rbxmx_path) = out_rbxmx {
+                let rbx_opts = crate::game_export::RobloxSceneRbxmxOptions {
+                    ground_seat,
+                    use_material_variant: use_variants,
+                    include_scene_objects,
+                    mesh_ids,
+                };
+                let (rbxmx, part_cnt, grp_cnt) = crate::game_export::build_roblox_scene_rbxmx(
+                    engine, sname, &instances, &entries, &rbx_opts,
+                );
+                if let Err(e) = write_file_auto(rbxmx_path, &rbxmx) {
+                    engine.state.units = prev_units;
+                    return tool_err(format!("Write error {}: {}", rbxmx_path, e));
+                }
+                notes.push(format!(
+                    "RBXMX {} ({} MeshParts, {} groups, ground_seat={}, {} bytes — import in 1 call via polaris_import_rbxmx)",
+                    rbxmx_path, part_cnt, grp_cnt, ground_seat, rbxmx.len()
+                ));
+            }
+            if emit_mat_lib && !entries.is_empty() && out_luau_opt.is_some() {
+                let base_ref = out_luau_opt.or(out_rbxmx).unwrap_or("roblox_scene_layout.luau");
+                let lib_path = args.get("out_material_library").and_then(|v| v.as_str()).map(|s| s.to_string())
+                    .or_else(|| polaris_root.map(|pr| std::path::Path::new(pr).join("src/Shared/MaterialLibrary.luau").to_string_lossy().to_string()))
+                    .unwrap_or_else(|| {
+                        std::path::Path::new(base_ref)
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or_else(|| std::path::Path::new("."))
+                            .join("MaterialLibrary.luau")
+                            .to_string_lossy()
+                            .to_string()
+                    });
+                let lib_luau = crate::game_export::build_roblox_material_library_luau(&entries, polaris_root.is_some());
+                if write_file_auto(&lib_path, &lib_luau).is_ok() {
+                    notes.push(format!("MaterialLibrary {} ({} unique materials)", lib_path, entries.len()));
                 }
             }
             let used_units = engine.state.units.clone();
             engine.state.units = prev_units;
-            match write_file_auto(out_luau, &luau) {
-                Ok(_) => tool_ok(format!(
-                    "Exported deduplicated Roblox Scene Layout '{}' ({} instances, units='{}', terrain={}) -> {} ({} bytes){}",
-                    sname, instances.len(), used_units, include_terrain, out_luau, luau.len(), mat_lib_note
-                )),
-                Err(e) => tool_err(format!("Write error {}: {}", out_luau, e)),
-            }
+            tool_ok(format!(
+                "Exported Roblox Scene '{}' (units='{}', terrain={}) -> {}",
+                sname, used_units, include_terrain, notes.join(" + ")
+            ))
         }
         "pbr_from_albedo" => {
             let albedo_path = match args.get("albedo_path").and_then(|v| v.as_str()) {
@@ -2020,12 +2060,36 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 Some(p) => p,
                 None => return tool_err("Missing required 'out_prefix'".into()),
             };
-            let bump = args.get("bump").and_then(|v| v.as_f64()).unwrap_or(0.75) as f32;
-            let rmin = args.get("rough_min").and_then(|v| v.as_f64()).unwrap_or(0.25) as f32;
-            let rmax = args.get("rough_max").and_then(|v| v.as_f64()).unwrap_or(0.88) as f32;
-            let delight = args.get("delight").and_then(|v| v.as_f64()).unwrap_or(0.55) as f32;
+            let stylized = args.get("stylized").and_then(|v| v.as_bool()).unwrap_or(false);
+            let default_bump = if stylized { 0.35 } else { 0.75 };
+            let default_rmin = if stylized { 0.74 } else { 0.25 };
+            let default_rmax = if stylized { 0.92 } else { 0.88 };
+            let default_delight = if stylized { 0.62 } else { 0.55 };
+            let default_micro = if stylized { 0.32 } else { 1.0 };
+
+            let bump = args
+                .get("normal_strength")
+                .or_else(|| args.get("bump"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(default_bump) as f32;
+            let range_arr = args.get("roughness_range").and_then(|v| v.as_array());
+            let rmin = range_arr
+                .and_then(|a| a.first())
+                .and_then(|x| x.as_f64())
+                .or_else(|| args.get("rough_min").and_then(|v| v.as_f64()))
+                .unwrap_or(default_rmin) as f32;
+            let rmax = range_arr
+                .and_then(|a| a.get(1))
+                .and_then(|x| x.as_f64())
+                .or_else(|| args.get("rough_max").and_then(|v| v.as_f64()))
+                .unwrap_or(default_rmax) as f32;
+            let delight = args.get("delight").and_then(|v| v.as_f64()).unwrap_or(default_delight) as f32;
             let seamless = args.get("seamless").and_then(|v| v.as_bool()).unwrap_or(false);
             let base_metallic = args.get("base_metallic").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            let micro_contrast = args
+                .get("micro_contrast")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(default_micro) as f32;
             let bake_ao = args.get("bake_mesh_ao").and_then(|v| v.as_bool()).unwrap_or(false);
             let mesh_opt = if bake_ao {
                 engine.state.objects.iter().find(|o| o.visible).map(|o| engine.get_object_mesh(o))
@@ -2037,6 +2101,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 delight,
                 seamless,
                 base_metallic,
+                stylized,
+                micro_contrast,
             };
             match generate_pbr_from_albedo_ex(albedo_path, out_prefix, &opts, mesh_opt.as_deref()) {
                 Ok(v) => tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default()),

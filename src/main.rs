@@ -2112,3 +2112,5 @@ mod tests_video;
 mod tests_pillars;
 #[cfg(test)]
 mod tests_ui_parity;
+#[cfg(test)]
+mod tests_stylized_roblox;

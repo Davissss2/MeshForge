@@ -6,9 +6,9 @@ use std::fs;
 
 use crate::ui_maker::decode_image_rgba;
 use super::pbr_ops::{
-    apply_linear_ao_and_curvature, bilateral_luma_height, delight_albedo_rgba,
-    height_to_normal_multiscale, make_seamless_rgba, metallic_from_albedo,
-    resample_normal_bilinear, resample_rgba_bilinear,
+    apply_linear_ao_and_curvature, bilateral_luma_height, box_blur_f32, delight_albedo_rgba,
+    height_to_normal_multiscale, linear_to_srgb_u8, make_seamless_rgba, metallic_from_albedo,
+    resample_normal_bilinear, resample_rgba_bilinear, srgb_u8_to_linear,
 };
 use super::{TextureMaps, TextureRecipe};
 
@@ -149,9 +149,11 @@ pub struct PbrFromAlbedoOptions {
     pub bump: f32,
     pub rough_min: f32,
     pub rough_max: f32,
-    pub delight: f32,       // 0..1 directional lighting removal strength (default 0.55)
-    pub seamless: bool,     // auto-make tileable before deriving normal/roughness
-    pub base_metallic: f32, // >0.01 generates per-pixel MetalnessMap PNG
+    pub delight: f32,        // 0..1 directional lighting removal strength (default 0.55)
+    pub seamless: bool,      // auto-make tileable before deriving normal/roughness
+    pub base_metallic: f32,  // >0.01 generates per-pixel MetalnessMap PNG
+    pub stylized: bool,      // soft matte-warm stylized PBR mode (low normal relief, high matte roughness, softened micro-contrast)
+    pub micro_contrast: f32, // 0..1.5 micro-contrast detail scale in roughness/albedo (default 1.0; stylized 0.32)
 }
 
 impl Default for PbrFromAlbedoOptions {
@@ -163,6 +165,25 @@ impl Default for PbrFromAlbedoOptions {
             delight: 0.55,
             seamless: false,
             base_metallic: 0.0,
+            stylized: false,
+            micro_contrast: 1.0,
+        }
+    }
+}
+
+impl PbrFromAlbedoOptions {
+    /// Matte-warm stylized PBR preset for cartoon grass, cobble, roofs, and cozy village surfaces.
+    #[allow(dead_code)]
+    pub fn stylized_defaults() -> Self {
+        Self {
+            bump: 0.35,
+            rough_min: 0.74,
+            rough_max: 0.92,
+            delight: 0.62,
+            seamless: false,
+            base_metallic: 0.0,
+            stylized: true,
+            micro_contrast: 0.32,
         }
     }
 }
@@ -211,13 +232,49 @@ pub fn generate_pbr_from_albedo_ex(
     }
 
     // Edge-aware bilateral luma height -> multi-scale Scharr NormalMap (zero painted-color bump noise!)
-    let height = bilateral_luma_height(&albedo, wu, hu);
+    let raw_height = bilateral_luma_height(&albedo, wu, hu);
+    let micro_c = opts.micro_contrast.clamp(0.0, 1.5);
+    let height = if opts.stylized && wu >= 16 && hu >= 16 {
+        // Soften high-frequency pixel/brush jitter so stylized grass, cobble & roofs never sparkle or look plastic
+        let r1 = (wu.min(hu) / 192).clamp(2, 5);
+        let r2 = (wu.min(hu) / 112).clamp(3, 8);
+        let h_s1 = box_blur_f32(&raw_height, wu, hu, r1, true);
+        let h_s2 = box_blur_f32(&h_s1, wu, hu, r2, true);
+        let mut h_out = vec![0.5f32; wu * hu];
+        for i in 0..h_out.len() {
+            h_out[i] = raw_height[i] * 0.22 + h_s1[i] * 0.48 + h_s2[i] * 0.30;
+        }
+        // Gently damp harsh high-frequency luminance tiling jitter in stylized albedo while keeping hues vibrant
+        let smooth_amt = (1.0 - micro_c).clamp(0.0, 0.75) * 0.48;
+        if smooth_amt > 0.01 {
+            let mut lin_lum = vec![0.0f32; wu * hu];
+            for i in 0..(wu * hu) {
+                let p4 = i * 4;
+                lin_lum[i] = 0.2126 * srgb_u8_to_linear(albedo[p4])
+                    + 0.7152 * srgb_u8_to_linear(albedo[p4 + 1])
+                    + 0.0722 * srgb_u8_to_linear(albedo[p4 + 2]);
+            }
+            let lum_blur = box_blur_f32(&lin_lum, wu, hu, (wu.min(hu) / 256).clamp(1, 3), true);
+            for i in 0..(wu * hu) {
+                let l_cur = lin_lum[i].max(1e-4);
+                let l_tgt = l_cur + (lum_blur[i] - l_cur) * smooth_amt;
+                let gain = (l_tgt / l_cur).clamp(0.84, 1.18);
+                let p4 = i * 4;
+                albedo[p4] = linear_to_srgb_u8(srgb_u8_to_linear(albedo[p4]) * gain);
+                albedo[p4 + 1] = linear_to_srgb_u8(srgb_u8_to_linear(albedo[p4 + 1]) * gain);
+                albedo[p4 + 2] = linear_to_srgb_u8(srgb_u8_to_linear(albedo[p4 + 2]) * gain);
+            }
+        }
+        h_out
+    } else {
+        raw_height
+    };
     let normal = height_to_normal_multiscale(&height, wu, hu, opts.bump, true);
 
-    // Roughness from local luminance + micro-contrast variance
+    // Roughness from local luminance + micro-contrast variance (smoothed & matte-warm in stylized mode)
     let rmin = opts.rough_min.clamp(0.05, 0.98);
     let rmax = opts.rough_max.clamp(rmin + 0.02, 1.0);
-    let mut roughness = vec![0u8; wu * hu * 4];
+    let mut rough_f = vec![0.5f32; wu * hu];
     let mut cavity_ao = vec![0u8; wu * hu * 4];
     for y in 0..hu {
         let ym = if y == 0 { hu - 1 } else { y - 1 };
@@ -227,22 +284,33 @@ pub fn generate_pbr_from_albedo_ex(
             let xp = if x + 1 == wu { 0 } else { x + 1 };
             let lc = height[y * wu + x];
             let lavg = 0.25 * (height[y * wu + xm] + height[y * wu + xp] + height[ym * wu + x] + height[yp * wu + x]);
-            let detail = (lc - lavg).abs() * 2.5;
-            let r_f = (rmax - lc * (rmax - rmin) + detail * 0.20).clamp(rmin, rmax);
-            let rv = (r_f * 255.0).round() as u8;
-            let p = (y * wu + x) * 4;
-            roughness[p] = rv;
-            roughness[p + 1] = rv;
-            roughness[p + 2] = rv;
-            roughness[p + 3] = 255;
+            let detail = (lc - lavg).abs() * 2.5 * micro_c;
+            rough_f[y * wu + x] = (rmax - lc * (rmax - rmin) + detail * 0.20).clamp(rmin, rmax);
 
-            let cav = (0.76 + (lc - lavg + 0.12) * 1.35).clamp(0.38, 1.0);
+            let cav = if opts.stylized {
+                (0.88 + (lc - lavg + 0.08) * 0.72 * micro_c.max(0.35)).clamp(0.76, 1.0)
+            } else {
+                (0.76 + (lc - lavg + 0.12) * 1.35).clamp(0.38, 1.0)
+            };
             let av = (cav * 255.0).round() as u8;
+            let p = (y * wu + x) * 4;
             cavity_ao[p] = av;
             cavity_ao[p + 1] = av;
             cavity_ao[p + 2] = av;
             cavity_ao[p + 3] = 255;
         }
+    }
+    if opts.stylized && wu >= 16 && hu >= 16 {
+        rough_f = box_blur_f32(&rough_f, wu, hu, (wu.min(hu) / 256).clamp(1, 3), true);
+    }
+    let mut roughness = vec![0u8; wu * hu * 4];
+    for i in 0..(wu * hu) {
+        let rv = (rough_f[i].clamp(rmin, rmax) * 255.0).round() as u8;
+        let p = i * 4;
+        roughness[p] = rv;
+        roughness[p + 1] = rv;
+        roughness[p + 2] = rv;
+        roughness[p + 3] = 255;
     }
 
     let mut metalness = metallic_from_albedo(&albedo, wu, hu, opts.base_metallic);
@@ -307,6 +375,10 @@ pub fn generate_pbr_from_albedo_ex(
         "roughness": p_rgh,
         "ao": p_ao,
         "metalness": p_met,
+        "stylized": opts.stylized,
+        "normal_strength": opts.bump,
+        "roughness_range": [rmin, rmax],
+        "micro_contrast": micro_c,
         "delight": opts.delight,
         "seamless": opts.seamless,
         "baked_mesh_ao": baked_mesh_ao,
