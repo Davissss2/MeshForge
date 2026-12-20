@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::textures::hex_to_rgb_f32;
 use super::engine_export::grid_start_y;
-use super::roblox_runtime::build_ui_animator_luau;
+use super::roblox_runtime::build_ui_animator_luau_ex;
 pub(super) use super::roblox_layers::{
     build_rpath_rect_map, build_spatial_tree, emit_luau_node, normalize_rpath, resolve_rpath_parent_rect,
 };
@@ -31,6 +31,8 @@ pub struct RobloxUiExportOptions {
     pub embed_animator: bool,        // false -> omit embedded UIAnimator LocalScript (avoids keybind G clash)
     pub initial_visible: Option<bool>, // Some(false) -> emit Visible = false on root/modal container
     pub theme_module: Option<String>,  // e.g. Some("UIStyle") -> reference shared Luau palette instead of repeated Color3
+    pub fullscreen_modal: bool,        // true -> mode=modal exports RootCanvas at Size=(1, 1) without UICorner
+    pub canvas_scale: Option<f32>,     // optional explicit canvas scale (1.0 -> full screen Size=(1, 1) without UICorner)
 }
 
 impl Default for RobloxUiExportOptions {
@@ -48,6 +50,8 @@ impl Default for RobloxUiExportOptions {
             embed_animator: true,
             initial_visible: None,
             theme_module: None,
+            fullscreen_modal: false,
+            canvas_scale: None,
         }
     }
 }
@@ -896,13 +900,12 @@ local root: GuiObject
 if {is_modal} then
     local backdrop = makeEl("Frame", "ModalBackdrop", gui, 0.5, 0.5, 1, 1, 0, true)
     backdrop.BackgroundColor3 = Color3.fromRGB(14, 10, 8); backdrop.BackgroundTransparency = 0.45{init_vis_backdrop}
-    root = makeEl("Frame", "RootCanvas", gui, 0.5, 0.5, 0.82, 0.84, 1, false)
+    root = makeEl("Frame", "RootCanvas", gui, 0.5, 0.5, {modal_w}, {modal_h}, 1, false)
     root.BackgroundColor3 = {root_bg}; root.BackgroundTransparency = {root_trans}{init_vis_root}
     local ar = root:FindFirstChildOfClass("UIAspectRatioConstraint") or Instance.new("UIAspectRatioConstraint", root)
     ar.AspectRatio = {aspect:.4}
     local sc = root:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", root)
-    sc.Scale = 1
-    addCorner(root, 0.03)
+    sc.Scale = 1{modal_corner}
 else
     root = makeEl("Frame", "RootCanvas", gui, 0.5, 0.5, 1, 1, 1, false)
     root.BackgroundTransparency = 1{init_vis_root}
@@ -944,6 +947,25 @@ end
         is_modal = if is_modal { "true" } else { "false" },
         root_bg = luau_c3(&spec.theme.outer_bg, "#4a2515"),
         root_trans = if matches!(spec.theme.name.as_str(), "roblox_sim" | "anime_emerald" | "cozy_choco" | "cartoon_sim") { "1" } else { "0" },
+        modal_w = if opts.fullscreen_modal || opts.canvas_scale.map(|s| s >= 0.999).unwrap_or(false) {
+            "1".to_string()
+        } else if let Some(cs) = opts.canvas_scale {
+            format!("{:.4}", cs.clamp(0.2, 1.0))
+        } else {
+            "0.82".to_string()
+        },
+        modal_h = if opts.fullscreen_modal || opts.canvas_scale.map(|s| s >= 0.999).unwrap_or(false) {
+            "1".to_string()
+        } else if let Some(cs) = opts.canvas_scale {
+            format!("{:.4}", cs.clamp(0.2, 1.0))
+        } else {
+            "0.84".to_string()
+        },
+        modal_corner = if opts.fullscreen_modal || opts.canvas_scale.map(|s| s >= 0.999).unwrap_or(false) {
+            ""
+        } else {
+            "\n    addCorner(root, 0.03)"
+        },
         aspect = aspect,
         asset_attrs = {
             let mut s = String::new();
@@ -1017,7 +1039,7 @@ return View
     } else if !opts.polaris_module {
         if opts.embed_animator {
             out.push_str("\nlocal animator = gui:FindFirstChild(\"UIAnimator\") or Instance.new(\"LocalScript\")\nanimator.Name = \"UIAnimator\"\nanimator.Source = [[\n");
-            out.push_str(&build_ui_animator_luau(spec));
+            out.push_str(&build_ui_animator_luau_ex(spec, opts.initial_visible == Some(false)));
             out.push_str("]]\nanimator.Parent = gui\n");
         } else {
             out.push_str("\nlocal oldAnimator = gui:FindFirstChild(\"UIAnimator\")\nif oldAnimator then oldAnimator:Destroy() end\n");

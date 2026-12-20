@@ -446,6 +446,31 @@ pub fn export_roblox_rbxmx_with_options(
     roblox_rbxmx::build_roblox_ui_rbxmx_with_options(&resolved, w, h, asset_map, opts)
 }
 
+/// Returns widget descriptions for every visible `image` / `icon3d` (or `image_path`-backed) layer
+/// that does not resolve to a valid `rbxassetid://` (or `rbxthumb://`) URL in `asset_map`.
+pub fn find_missing_roblox_image_assets(spec: &UiGridSpec, asset_map: &HashMap<String, String>) -> Vec<String> {
+    let mut missing = Vec::new();
+    for l in &spec.layers {
+        if !l.visible || l.w <= 0 || l.h <= 0 {
+            continue;
+        }
+        let needs_img = matches!(l.kind.as_str(), "image" | "icon3d") || l.image_path.is_some();
+        if !needs_img {
+            continue;
+        }
+        let url = roblox_layers::resolve_layer_image(l, asset_map).trim();
+        let ok = !url.is_empty()
+            && (url.starts_with("rbxassetid://") || url.starts_with("rbxthumb://") || url.starts_with("http://") || url.starts_with("https://"));
+        if !ok {
+            let src = l.image_path.as_deref()
+                .or(l.preset.as_deref())
+                .unwrap_or("no_source");
+            missing.push(format!("{} ({})", l.id, src));
+        }
+    }
+    missing
+}
+
 pub fn export_roblox_luau_with_cloud_upload(
     spec: &UiGridSpec,
     cfg: &crate::roblox_cloud::RobloxCloudConfig,
@@ -478,17 +503,25 @@ pub fn export_roblox_luau_with_cloud_upload_ex(
                     uploaded.insert(layer.id.clone(), existing_url);
                     continue;
                 }
-                if let Ok(raw_png) = std::fs::read(trimmed) {
-                    let fname = std::path::Path::new(trimmed)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("ui_piece.png");
-                    let res = crate::roblox_cloud::upload_asset_bytes(
-                        cfg, &format!("MeshForge_{}", layer.id), "Image", fname, "image/png", &raw_png,
-                    )?;
-                    uploaded.insert(trimmed.to_string(), res.rbx_url.clone());
-                    uploaded.insert(layer.id.clone(), res.rbx_url);
-                    continue;
+                match std::fs::read(trimmed) {
+                    Ok(raw_png) => {
+                        let fname = std::path::Path::new(trimmed)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("ui_piece.png");
+                        let res = crate::roblox_cloud::upload_asset_bytes(
+                            cfg, &format!("MeshForge_{}", layer.id), "Image", fname, "image/png", &raw_png,
+                        )?;
+                        if !res.rbx_url.contains("rbxassetid://") {
+                            return Err(format!("Image upload for '{}' ({}) returned empty/invalid URL '{}'", layer.id, trimmed, res.rbx_url));
+                        }
+                        uploaded.insert(trimmed.to_string(), res.rbx_url.clone());
+                        uploaded.insert(layer.id.clone(), res.rbx_url);
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(format!("Image widget '{}' failed reading '{}': {}", layer.id, trimmed, e));
+                    }
                 }
             }
         }

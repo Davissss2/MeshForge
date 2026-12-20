@@ -533,6 +533,14 @@ pub struct UiLayer {
     pub text_border: String, // explicit text outline hex color ("#0f172a")
     #[serde(default)]
     pub glossy: Option<bool>, // explicit glossy highlight + 3D bottom lip override
+    #[serde(default)]
+    pub clickable: bool, // true -> export image/text/panel as ImageButton/TextButton with Active=true, AutoButtonColor=false
+    #[serde(default)]
+    pub tint: String, // optional hex color tint multiplied onto image RGB (maps to Roblox ImageColor3)
+    #[serde(default)]
+    pub stroke_explicit: bool, // true when `stroke=N` was explicitly declared in DSL
+    #[serde(default)]
+    pub radius_explicit: bool, // true when `r=`/`rad=`/`radius=` was explicitly declared in DSL
 }
 
 impl UiLayer {
@@ -604,7 +612,25 @@ impl UiLayer {
             text_stroke: 0.0,
             text_border: String::new(),
             glossy: None,
+            clickable: false,
+            tint: String::new(),
+            stroke_explicit: false,
+            radius_explicit: false,
         }
+    }
+
+    /// Returns true when the layer explicitly declares a transparent background (`bg=transparent`, `bg=none`, `bg=#00000000`, or `#RRGGBB00`).
+    #[inline]
+    pub fn has_transparent_bg(&self) -> bool {
+        fn is_tr(s: &str) -> bool {
+            let t = s.trim();
+            t.eq_ignore_ascii_case("transparent")
+                || t.eq_ignore_ascii_case("none")
+                || t.eq_ignore_ascii_case("#00000000")
+                || t.eq_ignore_ascii_case("00000000")
+                || (t.starts_with('#') && t.len() == 9 && &t[7..9] == "00")
+        }
+        !self.bg_top.is_empty() && is_tr(&self.bg_top) && (self.bg_bot.is_empty() || is_tr(&self.bg_bot))
     }
 
     /// Effective font height in pixels: honors exact `font_px > 0`, otherwise falls back to `font_scale`.

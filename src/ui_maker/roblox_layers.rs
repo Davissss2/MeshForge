@@ -503,12 +503,30 @@ pub(super) fn emit_luau_node(
                 .filter(|s| !s.is_empty())
                 .unwrap_or(if l.kind == "icon2d" && !l.icon.is_empty() { l.icon.as_str() } else { l.id.as_str() });
             let sl = l.slice_center.map(|s| format!("Rect.new({}, {}, {}, {})", s[0], s[1], s[2], s[3])).unwrap_or_else(|| "nil".into());
-            out.push_str(&format!(
-                "{ind}local {var} = mkImg({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pr}, {img}, {sl}, {an})\n{ind}{var}:SetAttribute(\"MFKind\", {kd})\n{rot_stmt}",
-                ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
-                cx = cx, cy = cy, ws = ws, hs = hs, z = z,
-                pr = luau_str(preset_name), img = luau_str(img_url), sl = sl, an = luau_str(&l.anim), kd = luau_str(&l.kind),
-            ));
+            let mut img_extras = String::new();
+            if l.opacity < 0.999 {
+                img_extras.push_str(&format!("{ind}{var}.ImageTransparency = {:.3}\n", (1.0 - l.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0), ind = sub_ind, var = var));
+            }
+            if !l.tint.is_empty() {
+                img_extras.push_str(&format!("{ind}{var}.ImageColor3 = {}\n", luau_c3(&l.tint, "#ffffff"), ind = sub_ind, var = var));
+            }
+            if l.clickable && matches!(l.kind.as_str(), "image" | "icon3d") {
+                out.push_str(&format!(
+                    "{ind}local {var} = makeEl(\"ImageButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
+                     {ind}{var}.BackgroundTransparency = 1; {var}.AutoButtonColor = false; {var}.ScaleType = Enum.ScaleType.Fit; {var}.Image = resolveImg({img})\n\
+                     {ind}{var}:SetAttribute(\"MFKind\", {kd})\n{img_extras}{rot_stmt}",
+                    ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                    cx = cx, cy = cy, ws = ws, hs = hs, z = z,
+                    img = luau_str(img_url), kd = luau_str(&l.kind),
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{ind}local {var} = mkImg({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pr}, {img}, {sl}, {an})\n{ind}{var}:SetAttribute(\"MFKind\", {kd})\n{img_extras}{rot_stmt}",
+                    ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                    cx = cx, cy = cy, ws = ws, hs = hs, z = z,
+                    pr = luau_str(preset_name), img = luau_str(img_url), sl = sl, an = luau_str(&l.anim), kd = luau_str(&l.kind),
+                ));
+            }
         }
         "slot" => {
             let clip_stmt = if l.clip_children { format!("; {var}.ClipsDescendants = true") } else { String::new() };

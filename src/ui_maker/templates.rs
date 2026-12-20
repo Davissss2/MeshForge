@@ -108,6 +108,10 @@ fn mk_layer(
         text_stroke: 0.0,
         text_border: String::new(),
         glossy: None,
+        clickable: false,
+        tint: String::new(),
+        stroke_explicit: false,
+        radius_explicit: false,
     }
 }
 

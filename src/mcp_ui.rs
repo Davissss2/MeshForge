@@ -17,6 +17,36 @@ pub(crate) fn session_ui_pool() -> &'static Mutex<HashMap<String, UiGridSpec>> {
     SPECS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn session_ui_dsl_pool() -> &'static Mutex<HashMap<String, String>> {
+    static DSLS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    DSLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn get_session_ui_dsl(args: &Value) -> Option<String> {
+    if let Some(d) = args.get("dsl").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        return Some(d.to_string());
+    }
+    let uid = ui_id_from_args(args);
+    session_ui_dsl_pool()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&uid).cloned())
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn record_session_ui_dsl(uid: &str, dsl: &str, reset: bool) {
+    if let Ok(mut g) = session_ui_dsl_pool().lock() {
+        if reset || !g.contains_key(uid) {
+            g.insert(uid.to_string(), dsl.to_string());
+        } else if let Some(prev) = g.get_mut(uid) {
+            if !prev.ends_with('\n') {
+                prev.push('\n');
+            }
+            prev.push_str(dsl);
+        }
+    }
+}
+
 fn insert_session_ui(uid: String, spec: UiGridSpec) {
     const MAX_UI_SESSIONS: usize = 24;
     if let Ok(mut g) = session_ui_pool().lock() {
@@ -285,6 +315,7 @@ pub fn try_call_ui_tool(
                 spec.apply_format(fmt);
             }
             let uid_for_live = uid.clone();
+            record_session_ui_dsl(&uid, dsl, reset);
             insert_session_ui(uid, spec.clone());
             // Push to live Studio server for instant SSE canvas & Roblox auto-sync
             if let Some(addr) = live_addr {

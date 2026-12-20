@@ -1087,6 +1087,9 @@ fn main() {
             let mut strict = false;
             let mut patch_mode_opt: Option<String> = None;
             let mut component_opt: Option<String> = None;
+            let mut start_hidden = false;
+            let mut fullscreen_modal = false;
+            let mut canvas_scale_opt: Option<f32> = None;
             let mut cli_vars: Vec<(String, String)> = Vec::new();
             let mut i = 2;
             while i < args.len() {
@@ -1113,6 +1116,9 @@ fn main() {
                     "--autofix" => { do_autofix = true; }
                     "--audit" => { run_audit = true; }
                     "--strict" => { strict = true; }
+                    "--start-hidden" => { start_hidden = true; }
+                    "--fullscreen-modal" => { fullscreen_modal = true; }
+                    "--canvas-scale" => { i += 1; canvas_scale_opt = args.get(i).and_then(|s| s.parse().ok()); }
                     other => {
                         if dsl_src_opt.is_none() {
                             dsl_src_opt = Some(other.to_string());
@@ -1177,6 +1183,9 @@ fn main() {
                 patch_mode: patch_mode_opt.is_some() || component_opt.is_some(),
                 patch_kind: patch_mode_opt.clone().or_else(|| component_opt.as_ref().map(|_| "component".into())),
                 component: component_opt.clone(),
+                initial_visible: if start_hidden { Some(false) } else { None },
+                fullscreen_modal,
+                canvas_scale: canvas_scale_opt,
                 ..Default::default()
             };
             for path in outs {
@@ -1187,7 +1196,7 @@ fn main() {
                 let low = path.to_lowercase();
                 let bytes = if low.ends_with(".zip") { ui_maker::export_ui_pack_zip(&spec) }
                     else if low.ends_with(".luau") || low.ends_with(".lua") { ui_maker::export_roblox_luau_with_options(&spec, &asset_map, &ui_export_opts).into_bytes() }
-                    else if low.ends_with(".rbxmx") { ui_maker::export_roblox_rbxmx_with_assets(&spec, &asset_map).into_bytes() }
+                    else if low.ends_with(".rbxmx") { ui_maker::export_roblox_rbxmx_with_options(&spec, &asset_map, &ui_export_opts).into_bytes() }
                     else if low.ends_with(".gif") { ui_maker::render_ui_animated_gif(&spec, 16, 12) }
                     else if low.ends_with(".svg") { ui_maker::export_ui_svg(&spec).into_bytes() }
                     else if low.ends_with(".html") { ui_maker::export_ui_html(&spec).into_bytes() }
@@ -2095,3 +2104,5 @@ mod tests_sfx;
 mod tests_video;
 #[cfg(test)]
 mod tests_pillars;
+#[cfg(test)]
+mod tests_ui_parity;

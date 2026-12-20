@@ -11,13 +11,25 @@ pub(super) fn is_food_store_spec(spec: &UiGridSpec) -> bool {
 /// Builds the UIAnimator LocalScript tailored to `spec`:
 /// - Clean declarative hover/press/open tween helpers on every UI
 /// - Gates the `food_store` demo catalog (Apple/Bananas/Cookie) strictly to `food_store` specs!
-pub(super) fn build_ui_animator_luau(spec: &UiGridSpec) -> String {
-    let mut out = String::with_capacity(UI_ANIMATOR_CORE_TOP.len() + UI_ANIMATOR_CORE_BOTTOM.len() + 256);
+/// Builds the UIAnimator LocalScript tailored to `spec` and `start_hidden`.
+/// When `start_hidden = true`, initializes `isOpen = false`, sets `Open = false`, hides `ModalBackdrop`,
+/// and skips `task.defer(function() setOpen(true) end)` so modals stay closed on Play.
+pub(super) fn build_ui_animator_luau_ex(spec: &UiGridSpec, start_hidden: bool) -> String {
+    let init_block = if start_hidden {
+        UI_ANIMATOR_INIT_HIDDEN
+    } else {
+        UI_ANIMATOR_INIT_DEFAULT
+    };
+    let mut out = String::with_capacity(
+        UI_ANIMATOR_CORE_TOP.len() + UI_ANIMATOR_CORE_MID.len() + init_block.len() + UI_ANIMATOR_CORE_TAIL.len() + 256,
+    );
     out.push_str(UI_ANIMATOR_CORE_TOP);
     if is_food_store_spec(spec) {
         out.push_str(UI_ANIMATOR_FOOD_STORE_ADDON);
     }
-    out.push_str(UI_ANIMATOR_CORE_BOTTOM);
+    out.push_str(UI_ANIMATOR_CORE_MID);
+    out.push_str(init_block);
+    out.push_str(UI_ANIMATOR_CORE_TAIL);
     out
 }
 
@@ -55,7 +67,7 @@ end
 local function applyDisabledVisual(btn)
     local dis = (btn:GetAttribute("Disabled") == true) or (btn:GetAttribute("MFState") == "disabled")
     btn.Active = not dis
-    if btn:IsA("TextButton") then btn.AutoButtonColor = false end
+    if btn:IsA("GuiButton") then btn.AutoButtonColor = false end
     local targetTr = dis and 0.45 or 0
     if btn:IsA("CanvasGroup") then
         TweenService:Create(btn, TweenInfo.new(0.14), { GroupTransparency = targetTr }):Play()
@@ -162,14 +174,14 @@ for _, obj in ipairs(root:GetDescendants()) do
         if grad then table.insert(rainbows, grad) end
     end
     if anim == "bob" and obj:IsA("GuiObject") then
-        table.insert(bobbers, { obj = obj, basePos = obj.Position, phase = #bobbers * 0.8 })
+        table.insert(bobbers, { obj = obj, basePos = obj.Position, baseRot = obj.Rotation, phase = #bobbers * 0.8 })
     end
     if string.sub(obj.Name, 1, 5) == "card_" or string.sub(obj.Name, 1, 5) == "slot_" then
         local cs = obj:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", obj)
         table.insert(cascadeCards, { obj = obj, scale = cs })
     end
 
-    if obj:IsA("TextButton") then
+    if obj:IsA("GuiButton") then
         local shine = obj:FindFirstChild("ShineSweep")
         if shine then table.insert(shines, { frame = shine, phase = #shines * 0.9 }) end
         local sc = bindHoverPress(obj, shine, 1.06, 0.92)
@@ -216,8 +228,18 @@ for _, obj in ipairs(root:GetDescendants()) do
                 end)
             else
                 local lblObj = obj:FindFirstChild("Label")
-                local function getBtnText() return (lblObj and lblObj:IsA("TextLabel")) and lblObj.Text or obj.Text end
-                local function setBtnText(s) if lblObj and lblObj:IsA("TextLabel") then lblObj.Text = s else obj.Text = s end end
+                local isTextBtn = obj:IsA("TextButton")
+                local function getBtnText()
+                    if lblObj and lblObj:IsA("TextLabel") then return lblObj.Text end
+                    return isTextBtn and obj.Text or ""
+                end
+                local function setBtnText(s)
+                    if lblObj and lblObj:IsA("TextLabel") then
+                        lblObj.Text = s
+                    elseif isTextBtn then
+                        obj.Text = s
+                    end
+                end
                 local origText = getBtnText()
                 obj.Activated:Connect(function()
                     events.ActionTriggered:Fire(obj.Name)
@@ -557,14 +579,14 @@ events.ActionTriggered.Event:Connect(function(aname)
 end)
 "#;
 
-const UI_ANIMATOR_CORE_BOTTOM: &str = r#"
+const UI_ANIMATOR_CORE_MID: &str = r#"
 -- Modal Open / Close with Declarative Open Tween + Staggered Card Cascade + Optional Blur
 local isModal = gui:GetAttribute("IsModal") ~= false
-local isOpen = true
 local backdrop = gui:FindFirstChild("ModalBackdrop")
 local modalFrame = root:FindFirstChild("store_modal_frame", true)
 local hasHudDock = root:FindFirstChild("hotbar_slot_1", true) ~= nil
 local modalScale = modalFrame and (modalFrame:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", modalFrame)) or rootScale
+local isOpen = false
 local function setOpen(openState)
     isOpen = openState
     local base = tonumber(root:GetAttribute("BaseScale")) or 1.0
@@ -607,13 +629,32 @@ local function setOpen(openState)
         end)
     end
 end
+"#;
 
-gui:SetAttribute("Open", true)
+const UI_ANIMATOR_INIT_HIDDEN: &str = r#"
+isOpen = false
+if backdrop and backdrop:IsA("GuiObject") then backdrop.Visible = false end
+root.Visible = false
+gui:SetAttribute("Open", false)
 gui:GetAttributeChangedSignal("Open"):Connect(function()
     setOpen(gui:GetAttribute("Open") == true)
 end)
-task.defer(function() setOpen(true) end)
+"#;
 
+const UI_ANIMATOR_INIT_DEFAULT: &str = r#"
+isOpen = root.Visible
+gui:SetAttribute("Open", isOpen)
+gui:GetAttributeChangedSignal("Open"):Connect(function()
+    setOpen(gui:GetAttribute("Open") == true)
+end)
+if isOpen then
+    task.defer(function() setOpen(true) end)
+elseif backdrop and backdrop:IsA("GuiObject") then
+    backdrop.Visible = false
+end
+"#;
+
+const UI_ANIMATOR_CORE_TAIL: &str = r#"
 -- Optional modal toggle keybind (opt-in via gui:SetAttribute("ToggleKey", "M") so gameplay keys like G are never hijacked)
 table.insert(cleanupConns, UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
@@ -637,9 +678,9 @@ table.insert(cleanupConns, RunService.RenderStepped:Connect(function(dt)
         grad.Offset = Vector2.new((u * 2) - 1, 0)
     end
     for _, b in ipairs(bobbers) do
-        local dy = math.sin(t * 2.8 + b.phase) * 0.032
+        local dy = math.sin(t * 2.8 + b.phase) * 0.010
         b.obj.Position = UDim2.fromScale(b.basePos.X.Scale, b.basePos.Y.Scale + dy)
-        b.obj.Rotation = math.sin(t * 2.0 + b.phase) * 3.5
+        b.obj.Rotation = b.baseRot + math.sin(t * 2.0 + b.phase) * 2.2
     end
     for _, p in ipairs(pulsers) do
         if not p.obj:GetAttribute("_Hovered") then

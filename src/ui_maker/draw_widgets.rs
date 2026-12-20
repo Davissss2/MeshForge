@@ -135,10 +135,30 @@ fn align_x(x: i32, w: i32, tw: i32, pad: i32, align: &str, default_center: bool)
     }
 }
 
+fn tint_rendered_icon(icon: &RenderedIcon, tint_hex: &str) -> RenderedIcon {
+    let [tr, tg, tb] = hex_to_rgb(tint_hex);
+    let (fr, fg, fb) = (tr as f32 / 255.0, tg as f32 / 255.0, tb as f32 / 255.0);
+    let mut rgba = Vec::with_capacity(icon.rgba.len());
+    for px in icon.rgba.chunks_exact(4) {
+        rgba.push((px[0] as f32 * fr).round().clamp(0.0, 255.0) as u8);
+        rgba.push((px[1] as f32 * fg).round().clamp(0.0, 255.0) as u8);
+        rgba.push((px[2] as f32 * fb).round().clamp(0.0, 255.0) as u8);
+        rgba.push(px[3]);
+    }
+    RenderedIcon { w: icon.w, h: icon.h, rgba, bbox: icon.bbox }
+}
+
 pub(super) fn draw_freeform_layer(
     canvas: &mut Canvas, layer: &UiLayer, icon_opt: Option<&RenderedIcon>, theme: &UiTheme, anim_t: f32,
 ) {
     if !layer.visible || layer.w <= 0 || layer.h <= 0 { return; }
+    // Universal RGB tint multiplier for sprites/icons (preserving alpha)
+    let tinted_storage = if !layer.tint.is_empty() {
+        icon_opt.map(|ic| tint_rendered_icon(ic, &layer.tint))
+    } else {
+        None
+    };
+    let icon_opt = tinted_storage.as_ref().or(icon_opt);
     // Universal rotation: render into a tight transparent scratch canvas and stamp rotated onto main canvas
     if layer.rot_deg.abs() > 0.1 {
         let glow_pad = if !layer.glow.is_empty() {
@@ -155,6 +175,7 @@ pub(super) fn draw_freeform_layer(
             shifted.x = pad;
             shifted.y = pad;
             shifted.rot_deg = 0.0;
+            shifted.tint.clear(); // already tinted in icon_opt
             shifted.blur_px = 0; // backdrop blur cannot sample main canvas inside scratch
             draw_freeform_layer(&mut scratch, &shifted, icon_opt, theme, anim_t);
             let dst_cx = layer.x as f32 + layer.w as f32 * 0.5;
@@ -236,7 +257,7 @@ pub(super) fn draw_freeform_layer(
                         cover, layer.radius_px as i32, ring, eff_opacity, 0.0, layer.blur_px,
                     );
                 }
-            } else if !invisible {
+            } else if !invisible && !layer.has_transparent_bg() {
                 draw_layer_shadow(canvas, layer, anim_t);
                 let is_pure_dark = (top[0] as u16 + top[1] as u16 + top[2] as u16) <= 12
                     && (bot[0] as u16 + bot[1] as u16 + bot[2] as u16) <= 12;
@@ -306,6 +327,30 @@ pub(super) fn draw_freeform_layer(
                     let tw = styled_text_width_px(&shown, bpx, fstyle);
                     let tx = align_x(layer.x, layer.w, tw, 12, &layer.align, true);
                     draw_styled_text_px(canvas, tx, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, [12, 8, 6]);
+                }
+                return;
+            }
+            let transparent_bg = invisible || layer.has_transparent_bg();
+            if transparent_bg {
+                if !layer.icon.is_empty() {
+                    let ir = (layer.h / 4).clamp(7, 14);
+                    let gap = if layer.text.is_empty() { 0 } else { 10 };
+                    let avail_w = (layer.w - ir * 2 - gap - 20).max(16);
+                    let shown = if layer.text.is_empty() { String::new() } else { truncate_ellipsis_px(&layer.text, bpx, fstyle, avail_w) };
+                    let tw = styled_text_width_px(&shown, bpx, fstyle);
+                    let sx = layer.x + (layer.w - (ir * 2 + gap + tw)) / 2;
+                    draw_vector_icon(canvas, &layer.icon, sx + ir, layer.y + press_dy + layer.h / 2, ir, fg, tborder);
+                    if !shown.is_empty() {
+                        draw_styled_text_px_ex(canvas, sx + ir * 2 + gap, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, tborder, tstroke);
+                    }
+                } else if !layer.text.is_empty() {
+                    let out = if !layer.text_border.is_empty() { tborder } else if !layer.border.is_empty() { border } else { tborder };
+                    let txt_st = if tstroke.abs() > 0.01 { tstroke } else if layer.stroke_none { -1.0 } else if layer.stroke_explicit && layer.stroke_px > 0 { layer.stroke_px as f32 } else { 0.0 };
+                    let avail_w = (layer.w - 20).max(16);
+                    let shown = truncate_ellipsis_px(&layer.text, bpx, fstyle, avail_w);
+                    let tw = styled_text_width_px(&shown, bpx, fstyle);
+                    let tx = align_x(layer.x, layer.w, tw, 12, &layer.align, true);
+                    draw_styled_text_px_ex(canvas, tx, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, out, txt_st);
                 }
                 return;
             }

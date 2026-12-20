@@ -98,7 +98,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_state",
-                "description": "Scene summary/sessions.",
+                "description": "Scene state.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -259,7 +259,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_ui_export",
-                "description": "Export Roblox UI.",
+                "description": "Roblox UI.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -279,6 +279,9 @@ pub(super) fn tools_list() -> &'static Value {
                         "patch_target": { "type": "string" },
                         "embed_animator": { "type": "boolean" },
                         "visible": { "type": "boolean" },
+                        "start_hidden": { "type": "boolean" },
+                        "fullscreen_modal": { "type": "boolean" },
+                        "canvas_scale": { "type": "number" },
                         "modals": { "type": "array" },
                         "polaris_module": { "type": "boolean" },
                         "view_module": { "type": "boolean" },
@@ -286,6 +289,7 @@ pub(super) fn tools_list() -> &'static Value {
                         "out_luau": { "type": "string" },
                         "out_assets": { "type": "string" },
                         "out_rbxmx": { "type": "string" },
+                        "out_dsl": { "type": "string" },
                         "out_plugin": { "type": "string" },
                         "upload_assets": { "type": "boolean" }
                     }
@@ -293,7 +297,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_upload_asset",
-                "description": "Upload Roblox asset.",
+                "description": "Upload asset.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -318,7 +322,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_spritesheet",
-                "description": "Spritesheet/turntable PNG.",
+                "description": "Spritesheet PNG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -334,7 +338,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_video",
-                "description": "Export video/storyboard.",
+                "description": "Export video.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -360,7 +364,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "scene_gif",
-                "description": "Export GIF loop/turntable.",
+                "description": "Export GIF.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -380,7 +384,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_anim_export",
-                "description": "Export Roblox anim(s).",
+                "description": "Roblox anim.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -409,7 +413,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_vfx_export",
-                "description": "Export Roblox VFX/Skill.",
+                "description": "Roblox VFX.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -436,7 +440,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_skill_export",
-                "description": "Export Polaris skill.",
+                "description": "Polaris skill.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -459,7 +463,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_model_export",
-                "description": "Export Roblox 3D model.",
+                "description": "Roblox model.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -536,7 +540,7 @@ pub(super) fn tools_list() -> &'static Value {
             }),
             json!({
                 "name": "roblox_scene_export",
-                "description": "Export Roblox scene.",
+                "description": "Roblox scene.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

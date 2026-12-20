@@ -25,8 +25,8 @@ AUTO-LAYOUT CONTAINERS (native Roblox UIListLayout/UIGridLayout/ScrollingFrame v
   hstack|vstack <id> [scroll=y|x|xy] [dynamic=true] [anchor=tl|tc|tr|ml|c|mr|bl|bc|br|fill] [off=dx,dy] [size=w,h|50%,30%] [rect=x,y,w,h] [gap=10] [pad=12] [justify=start|center|end|between|stretch] [align=start|center|end|stretch] [aspect=16:9] [bg=#top,#bot] [border=#hex] [rad=12] [blur=8] { ... }
   grid <id> cols=4 [scroll=y] [dynamic=true] [anchor=c] [size=w,h] [gap=10] [pad=12] [bg=#top,#bot] { ... }
 WIDGETS (standalone with rect=/anchor= OR inside containers with optional w=/h=/flex=):
-  panel|btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node|path <id> ["Text"|"M 0,0 L 100,20 Z"]
-  attrs: path="M..." font_px=N clip=1 img="path.png" asset="rbxassetid://..." slice=x0,y0,x1,y1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot] border=#hex fg=#hex accent=#hex rad=N cut=N stroke=N skew=N rot=deg glow=#hex glow_r=N glow_op=0..1 role=backdrop|fx|glow|chrome val=0..1 scale=1..6 font=nunito|montserrat|buildersans|sans|black|pixel|bold font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg|radial|radial_fade icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
+  panel|btn|img_btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node|path <id> ["Text"|"M 0,0 L 100,20 Z"]
+  attrs: path="M..." font_px=N clip=1 img="path.png" asset="rbxassetid://..." tint=#hex clickable=true slice=x0,y0,x1,y1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot]|transparent border=#hex fg=#hex accent=#hex r|rad=N cut=N stroke=N skew=N rot=deg glow=#hex glow_r=N glow_op=0..1 role=backdrop|fx|glow|chrome val=0..1 scale=1..6 font=black|extrabold|bold|semibold|regular|nunito|montserrat|buildersans|fredoka|sans|pixel font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg|radial|radial_fade icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
   icon2d names: coin|coin_round|gem|star|sparkle|heart|shield|sword|slash|gear|search|close|crown|lock|check|play|bag|bolt|flame|trophy|plus|minus|arrow_r|arrow_l|volume|helmet|dice|scroll|shop|book|skull|hand|portal|user|bell|mail|map|home|refresh
   rich text inline markup in labels: [#RRGGBB]colored[/] and [ico:star|heart|coin|sword|shield|bolt|flame|gem|crown|check|play]
 INCREMENTAL PATCH:
@@ -116,7 +116,7 @@ fn split_statements(src: &str) -> Vec<String> {
             }
             continue;
         }
-        if ch == '/' && chars.peek() == Some(&'/') {
+        if ch == '/' && chars.peek() == Some(&'/') && !cur.ends_with(':') {
             chars.next();
             while let Some(&nc) = chars.peek() {
                 if nc == '\n' { break; }
@@ -314,11 +314,15 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "border" | "brd" => layer.border = v.clone(),
             "fg" | "color" => layer.fg = v.clone(),
             "accent" | "ac" => layer.accent = v.clone(),
-            "rad" | "radius" => if let Ok(n) = v.parse() { layer.radius_px = n; },
+            "r" | "rad" | "radius" => if let Ok(n) = v.parse() {
+                layer.radius_px = n;
+                layer.radius_explicit = true;
+            },
             "cut" => if let Ok(n) = v.parse() { layer.cut_px = n; },
             "stroke" => if let Ok(n) = v.parse::<u32>() {
                 layer.stroke_px = n;
                 layer.stroke_none = n == 0;
+                layer.stroke_explicit = true;
             },
             "skew" => if let Ok(n) = v.parse() { layer.skew_px = n; },
             "rot" | "rotation" | "angle" => if let Ok(f) = v.parse() { layer.rot_deg = f; },
@@ -414,6 +418,10 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "tstroke" | "text_stroke" => if let Ok(f) = v.parse() { layer.text_stroke = f; },
             "tborder" | "text_border" => layer.text_border = if v == "none" { String::new() } else { v.clone() },
             "glossy" => layer.glossy = Some(v != "0" && !v.eq_ignore_ascii_case("false")),
+            "clickable" | "click" => layer.clickable = v != "0" && !v.eq_ignore_ascii_case("false"),
+            "tint" | "img_tint" | "image_color" => {
+                layer.tint = if v.is_empty() || v.eq_ignore_ascii_case("none") { String::new() } else { v.clone() };
+            }
             "path" | "d" | "path_data" => layer.path_data = v.clone(),
             "visible" => layer.visible = v != "0" && v != "false",
             _ => {}
@@ -433,7 +441,7 @@ fn canonical_widget_kind(cmd: &str) -> Option<&'static str> {
         "text" | "label" => Some("text"),
         "icon3d" | "model" => Some("icon3d"),
         "icon2d" | "ico" => Some("icon2d"),
-        "image" | "img" => Some("image"),
+        "image" | "img" | "img_btn" | "image_button" | "imagebutton" => Some("image"),
         "slot" | "item" => Some("slot"),
         "viewport" | "viewport_frame" | "viewportframe" | "vp" => Some("viewport"),
         "viewport_card" | "vp_card" | "item_card" => Some("viewport_card"),
@@ -983,6 +991,9 @@ fn layout_container(
             let wid = item.tokens.get(1).map(|s| unquote(s)).unwrap_or_else(|| format!("{}_{}", wkind, spec.layers.len() + 1));
             let pa = parse_attrs(if item.tokens.len() > 2 { &item.tokens[2..] } else { &[] });
             let mut layer = UiLayer::new(&wid, wkind, crect.0, crect.1, crect.2, crect.3);
+            if matches!(item.cmd.as_str(), "img_btn" | "image_button" | "imagebutton") {
+                layer.clickable = true;
+            }
             apply_layer_attrs(&mut layer, &pa);
             // Always honor container-allocated slot unless explicit rect/pos was set, and clamp size to slot!
             if get_attr(&pa.kv, "rect").is_none() && get_attr(&pa.kv, "pos").is_none() {
@@ -1393,6 +1404,9 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                         (32, 32, 220, 64)
                     };
                     let mut layer = UiLayer::new(&wid, wkind, def_x, def_y, def_w, def_h);
+                    if matches!(other, "img_btn" | "image_button" | "imagebutton") {
+                        layer.clickable = true;
+                    }
                     apply_layer_attrs(&mut layer, &pa);
                     if wkind == "icon2d" {
                         let iname = if layer.icon.is_empty() { layer.text.as_str() } else { layer.icon.as_str() };

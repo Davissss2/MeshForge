@@ -112,8 +112,14 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                             surface_face: args.get("face").and_then(|v| v.as_str()).map(|s| s.to_string()),
                             compact: args.get("compact").and_then(|v| v.as_bool()).unwrap_or(false),
                             embed_animator: false,
-                            initial_visible: args.get("visible").and_then(|v| v.as_bool()),
+                            initial_visible: if args.get("start_hidden").and_then(|v| v.as_bool()) == Some(true) {
+                                Some(false)
+                            } else {
+                                args.get("visible").and_then(|v| v.as_bool())
+                            },
                             theme_module: args.get("theme_module").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                            fullscreen_modal: args.get("fullscreen_modal").and_then(|v| v.as_bool()).unwrap_or(false),
+                            canvas_scale: args.get("canvas_scale").and_then(|v| v.as_f64()).map(|f| f as f32),
                         };
                         let code = export_roblox_luau_with_options(&spec, &manual_assets, &c_opts);
                         let safe_c: String = cname.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
@@ -175,8 +181,14 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 surface_face: args.get("face").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 compact: args.get("compact").and_then(|v| v.as_bool()).unwrap_or(false),
                 embed_animator: if view_module || is_comp_patch { false } else { args.get("embed_animator").and_then(|v| v.as_bool()).unwrap_or(true) },
-                initial_visible: args.get("visible").and_then(|v| v.as_bool()),
+                initial_visible: match args.get("start_hidden").and_then(|v| v.as_bool()) {
+                    Some(true) => Some(false),
+                    Some(false) => Some(true),
+                    None => args.get("visible").and_then(|v| v.as_bool()),
+                },
                 theme_module: args.get("theme_module").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                fullscreen_modal: args.get("fullscreen_modal").and_then(|v| v.as_bool()).unwrap_or(false),
+                canvas_scale: args.get("canvas_scale").and_then(|v| v.as_f64()).map(|f| f as f32),
             };
             let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
             if let Some(obj) = args.get("assets").and_then(|v| v.as_object()) {
@@ -228,7 +240,10 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         .and_then(|v| v.as_str())
                         .unwrap_or("modal")
                         .to_string();
-                    let m_vis = item.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let m_vis = match item.get("start_hidden").and_then(|v| v.as_bool()) {
+                        Some(sh) => !sh,
+                        None => item.get("visible").and_then(|v| v.as_bool()).unwrap_or(false),
+                    };
                     let m_opts = RobloxUiExportOptions {
                         layout_mode: Some(m_mode),
                         patch_mode: export_opts.patch_mode,
@@ -242,6 +257,8 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         embed_animator: item.get("embed_animator").and_then(|v| v.as_bool()).unwrap_or(false),
                         initial_visible: Some(m_vis),
                         theme_module: item.get("theme_module").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).or_else(|| export_opts.theme_module.clone()),
+                        fullscreen_modal: item.get("fullscreen_modal").and_then(|v| v.as_bool()).unwrap_or(export_opts.fullscreen_modal),
+                        canvas_scale: item.get("canvas_scale").and_then(|v| v.as_f64()).map(|f| f as f32).or(export_opts.canvas_scale),
                     };
                     let m_code = export_roblox_luau_with_options(&m_spec, &uploaded_map, &m_opts);
                     for (k, v) in crate::ui_maker::collect_spec_asset_map(&m_spec, &uploaded_map) {
@@ -253,6 +270,14 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             }
             let merged_assets = crate::ui_maker::collect_spec_asset_map(&spec, &uploaded_map);
             let uploaded_count = merged_assets.len();
+            let missing_images = crate::ui_maker::find_missing_roblox_image_assets(&spec, &merged_assets);
+            if upload && !missing_images.is_empty() {
+                return tool_err(format!(
+                    "upload_assets=true failed: {} image widget(s) missing rbxassetid:// -> [{}]. Verify image files exist and Open Cloud upload succeeded.",
+                    missing_images.len(),
+                    missing_images.join(", ")
+                ));
+            }
             if let Some(addr) = live_addr {
                 if !merged_assets.is_empty() {
                     if let Ok(abody) = serde_json::to_vec(&merged_assets) {
@@ -273,9 +298,33 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             if let Some(apath) = assets_out {
                 let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &merged_assets);
             }
-            if let Some(rpath) = args.get("out_rbxmx").and_then(|v| v.as_str()) {
-                let _ = write_file_auto(rpath, export_roblox_rbxmx_with_options(&spec, &merged_assets, &export_opts));
+            let out_rbxmx_opt = args.get("out_rbxmx").and_then(|v| v.as_str());
+            if let Some(rpath) = out_rbxmx_opt {
+                if let Err(e) = write_file_auto(rpath, export_roblox_rbxmx_with_options(&spec, &merged_assets, &export_opts)) {
+                    return tool_err(format!("Failed writing {}: {}", rpath, e));
+                }
             }
+            // Export sibling `.uidsl` source file alongside `.rbxmx` (or to explicit `out_dsl`) for reproducible editing
+            let uidsl_written = if let Some(dsl_src) = crate::mcp_ui::get_session_ui_dsl(args) {
+                let dsl_out_path = args
+                    .get("out_dsl")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        out_rbxmx_opt.map(|rp| {
+                            std::path::Path::new(rp).with_extension("uidsl").to_string_lossy().to_string()
+                        })
+                    });
+                if let Some(dp) = dsl_out_path {
+                    let _ = write_file_auto(&dp, dsl_src);
+                    Some(dp)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             if let Some(ppath) = args.get("out_plugin").and_then(|v| v.as_str()) {
                 let _ = write_file_auto(ppath, build_roblox_studio_plugin_luau());
             }
@@ -283,9 +332,15 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             let lines = luau.lines().count();
             let patch_desc = export_opts.patch_kind.as_deref().unwrap_or(if export_opts.patch_mode { "restyle" } else { "false" });
             let comp_desc = export_opts.component.as_deref().unwrap_or("");
+            let uidsl_note = uidsl_written.as_deref().map(|p| format!(", uidsl={}", p)).unwrap_or_default();
+            let missing_note = if missing_images.is_empty() {
+                String::new()
+            } else {
+                format!(", WARNING_missing_image_assets=[{}]", missing_images.join(", "))
+            };
             tool_ok(format!(
-                "Transformed to Scale-only Roblox UI -> {} ({} bytes, {} lines, nodes={}, nested={}, depth={}, scrolls={}, anims={}, assets={}, modals={}, embed_animator={}, patch={}, component={}, polaris={}, view_module={})",
-                out_luau, luau.len(), lines, st.total_nodes, st.nested_nodes, st.max_depth, st.scroll_frames, st.animated_nodes, uploaded_count, modal_count, export_opts.embed_animator, patch_desc, comp_desc, export_opts.polaris_module, export_opts.view_module
+                "Transformed to Scale-only Roblox UI -> {} ({} bytes, {} lines, nodes={}, nested={}, depth={}, scrolls={}, anims={}, assets={}, modals={}, embed_animator={}, patch={}, component={}, polaris={}, view_module={}{}{})",
+                out_luau, luau.len(), lines, st.total_nodes, st.nested_nodes, st.max_depth, st.scroll_frames, st.animated_nodes, uploaded_count, modal_count, export_opts.embed_animator, patch_desc, comp_desc, export_opts.polaris_module, export_opts.view_module, uidsl_note, missing_note
             ))
         }
         "roblox_upload_asset" => {
