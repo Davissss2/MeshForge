@@ -262,6 +262,53 @@ impl UiTheme {
         }
     }
 
+    /// Maps a DSL `font=` / `$font` token name to an official Roblox FontFace URL + weight.
+    pub fn roblox_font_face_for_name(name: &str) -> Option<(&'static str, &'static str)> {
+        let low = name.trim().to_ascii_lowercase();
+        let tok = low.as_str();
+        if tok.is_empty() || tok == "sans" {
+            return None;
+        }
+        if tok.contains("nunito") {
+            let w = if tok.contains("black") || tok.contains("heavy") { "Enum.FontWeight.Heavy" }
+                else if tok.contains("semi") { "Enum.FontWeight.SemiBold" }
+                else if tok.contains("regular") || tok.contains("normal") { "Enum.FontWeight.Regular" }
+                else if tok.contains("bold") && !tok.contains("extra") { "Enum.FontWeight.Bold" }
+                else { "Enum.FontWeight.ExtraBold" };
+            return Some(("rbxasset://fonts/families/Nunito.json", w));
+        }
+        if tok.contains("fredoka") {
+            return Some(("rbxasset://fonts/families/FredokaOne.json", "Enum.FontWeight.Regular"));
+        }
+        if tok.contains("montserrat") {
+            let w = if tok.contains("black") || tok.contains("heavy") { "Enum.FontWeight.Heavy" }
+                else if tok.contains("semi") { "Enum.FontWeight.SemiBold" }
+                else if tok.contains("regular") || tok.contains("normal") { "Enum.FontWeight.Regular" }
+                else if tok.contains("bold") && !tok.contains("extra") { "Enum.FontWeight.Bold" }
+                else { "Enum.FontWeight.ExtraBold" };
+            return Some(("rbxasset://fonts/families/Montserrat.json", w));
+        }
+        if tok.contains("builder") {
+            return Some(("rbxasset://fonts/families/BuilderSans.json", "Enum.FontWeight.ExtraBold"));
+        }
+        if tok.contains("gotham") {
+            return Some(("rbxasset://fonts/families/GothamSSm.json", "Enum.FontWeight.ExtraBold"));
+        }
+        if tok.contains("ubuntu") {
+            return Some(("rbxasset://fonts/families/Ubuntu.json", "Enum.FontWeight.Bold"));
+        }
+        if tok.contains("source") {
+            return Some(("rbxasset://fonts/families/SourceSansPro.json", "Enum.FontWeight.Bold"));
+        }
+        if tok.contains("serif") || tok.contains("merriweather") {
+            return Some(("rbxasset://fonts/families/Merriweather.json", "Enum.FontWeight.Bold"));
+        }
+        if tok == "pixel" || tok == "arcade" {
+            return Some(("rbxasset://fonts/families/PressStart2P.json", "Enum.FontWeight.Regular"));
+        }
+        None
+    }
+
     /// Harmonic dark stroke color (never thick pure black #000000).
     pub fn harmonic_stroke_hex(&self) -> &str {
         match self.name.as_str() {
@@ -542,6 +589,12 @@ pub struct UiLayer {
     #[serde(default)]
     pub radius_explicit: bool, // true when `r=`/`rad=`/`radius=` was explicitly declared in DSL
     #[serde(default)]
+    pub shadow_explicit: bool, // true when `shadow=`/`sblur=` was explicitly declared in DSL
+    #[serde(default)]
+    pub bevel: bool, // true when `bevel=true` / `inner_bevel=true` explicitly requests InnerBevel
+    #[serde(default)]
+    pub anchor: String, // declared anchor (`tl|tc|tr|ml|c|mr|bl|bc|br|fill`) for HUD corner pinning
+    #[serde(default)]
     pub image_scale: String, // "" (default "fit") | "fit" | "crop" | "stretch" | "tile" | "slice"
     #[serde(default)]
     pub slice_scale: f32, // Roblox SliceScale multiplier (<=0 defaults to 1.0)
@@ -549,6 +602,18 @@ pub struct UiLayer {
     pub slice_insets: bool, // true when slice_center holds [left, top, right, bottom] border insets
     #[serde(default)]
     pub viewbox: Option<[f32; 4]>, // optional SVG viewBox [x, y, w, h] mapping path_data into node (w, h)
+    #[serde(default)]
+    pub lip: String, // optional Front-Page 3D bottom lip hex color (`lip=#hex`)
+    #[serde(default)]
+    pub hide_on_touch: bool, // true -> hide keycaps/desktop hints on touch-only mobile devices
+    #[serde(default)]
+    pub auto_w: bool, // true -> `w=auto` snug width computed from real text metrics + padding
+    #[serde(default)]
+    pub auto_h: bool, // true -> `h=auto` snug height computed from real text metrics + padding
+    #[serde(default)]
+    pub child_anchor: String, // relative anchor inside `zstack`/`overlay` (`tl|tr|bl|br|center|...`)
+    #[serde(default)]
+    pub child_off: Option<[i32; 2]>, // relative pixel offset inside `zstack`/`overlay` (allows protruding badges)
 }
 
 /// Parses optional alpha from `transparent`/`none`, `#RRGGBBAA`, or `#RGBA` (returns 0.0..=1.0; opaque hex -> 1.0).
@@ -654,10 +719,19 @@ impl UiLayer {
             tint: String::new(),
             stroke_explicit: false,
             radius_explicit: false,
+            shadow_explicit: false,
+            bevel: false,
+            anchor: String::new(),
             image_scale: String::new(),
             slice_scale: 0.0,
             slice_insets: false,
             viewbox: None,
+            lip: String::new(),
+            hide_on_touch: false,
+            auto_w: false,
+            auto_h: false,
+            child_anchor: String::new(),
+            child_off: None,
         }
     }
 
@@ -920,4 +994,36 @@ impl UiGridSpec {
             self.tokens.insert("__preview_blur".into(), blur.min(24).to_string());
         }
     }
+
+    /// Resolves the effective Roblox `THEME_FONT` URL + weight, honoring `ui font=...`, `token $font ...`,
+    /// or the dominant explicit font family declared on layers before falling back to `self.theme`.
+    pub fn resolve_roblox_font_face(&self) -> (&'static str, &'static str) {
+        if let Some(f) = self.tokens.get("__font").and_then(|s| UiTheme::roblox_font_face_for_name(s)) {
+            return f;
+        }
+        if let Some(f) = self.tokens.get("font").and_then(|s| UiTheme::roblox_font_face_for_name(s)) {
+            return f;
+        }
+        let mut counts: std::collections::HashMap<(&'static str, &'static str), usize> = std::collections::HashMap::new();
+        let mut best: Option<((&'static str, &'static str), usize)> = None;
+        for l in &self.layers {
+            if !l.visible { continue; }
+            if let Some(pair) = UiTheme::roblox_font_face_for_name(&l.font_style) {
+                let c = counts.entry(pair).or_insert(0);
+                *c += 1;
+                if best.map(|(_, bc)| *c > bc).unwrap_or(true) {
+                    best = Some((pair, *c));
+                }
+            }
+        }
+        if let Some((pair, _)) = best {
+            return pair;
+        }
+        self.theme.roblox_font_face()
+    }
+}
+
+/// True when `text` is a standalone close glyph (`✕`, `×`, `✖`, `✗`, `✘`, `⨯`, `╳`) that renders as tofu `▯` in Roblox fonts.
+pub fn is_close_glyph_text(text: &str) -> bool {
+    matches!(text.trim(), "✕" | "×" | "✖" | "✗" | "✘" | "⨯" | "╳")
 }

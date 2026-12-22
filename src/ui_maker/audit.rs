@@ -90,6 +90,45 @@ fn contains_layer(outer: &UiLayer, inner: &UiLayer) -> bool {
     (inter_w * inter_h) as f32 / inner_area >= 0.72
 }
 
+/// Returns unique characters in `text` likely to render as tofu `▯` in standard Roblox built-in fonts
+/// (`Nunito`, `Montserrat`, `FredokaOne`, `BuilderSans`). Strips MeshForge rich-text tags first.
+fn detect_unsupported_roblox_glyphs(text: &str) -> Vec<char> {
+    let mut bad: Vec<char> = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '[' {
+            let mut buf = String::new();
+            let mut closed = false;
+            while let Some(&nc) = chars.peek() {
+                if nc == ']' {
+                    chars.next();
+                    closed = true;
+                    break;
+                }
+                if buf.len() > 20 {
+                    break;
+                }
+                buf.push(nc);
+                chars.next();
+            }
+            if closed && (buf == "/" || buf.starts_with('#') || buf.starts_with("ico:")) {
+                continue;
+            }
+        }
+        let cp = ch as u32;
+        let safe = ch == '\n'
+            || ch == '\r'
+            || ch == '\t'
+            || (0x20..=0x7E).contains(&cp)
+            || (0x00A0..=0x00FF).contains(&cp)
+            || matches!(ch, '⏣' | '¤' | '€' | '–' | '—' | '‘' | '’' | '“' | '”' | '…' | '•' | '·');
+        if !safe && !bad.contains(&ch) {
+            bad.push(ch);
+        }
+    }
+    bad
+}
+
 /// Audits a `UiGridSpec` for visual/ergonomic defects and returns exact `ui_exec` patch hints.
 pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
     let mut resolved = spec.clone();
@@ -159,14 +198,19 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             let fstyle = l.font_path.as_deref().unwrap_or(l.font_style.as_str());
             let sc = l.font_scale.clamp(1, 6) as i32;
             let eff_px = if l.font_px > 0.5 {
-                l.font_px.clamp(6.0, 240.0)
+                l.font_px.clamp(5.0, 240.0)
             } else if fstyle == "pixel" {
                 (sc * 7) as f32
             } else {
                 ttf_px_h(sc)
             };
             let max_line_w = l.text.split('\n').map(|ln| styled_text_width_px(ln, eff_px, fstyle)).max().unwrap_or(0);
-            let pad = if l.icon.is_empty() { 20 } else { 52 };
+            let vp_sc = (ch as f32 / 1080.0).clamp(0.30, 1.0);
+            let pad = if l.icon.is_empty() {
+                ((20.0 * vp_sc).round() as i32).clamp(4, 20)
+            } else {
+                ((52.0 * vp_sc).round() as i32).clamp(14, 52)
+            };
             // Allow modest cross-OS fallback font-metric variance (e.g. DejaVuSans-Bold vs Arial/Segoe on Linux CI)
             let eff_w = (max_line_w as f32 * 0.90).round() as i32;
             if eff_w + pad > l.w {
@@ -175,7 +219,8 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
                     "text": l.text, "needed_w": max_line_w + pad, "actual_w": l.w
                 }));
                 if l.font_px > 0.5 {
-                    let target_px = (eff_px * (l.w.saturating_sub(pad).max(16) as f32 / max_line_w.max(1) as f32)).floor().clamp(8.0, eff_px);
+                    let min_t = 5.0f32.min(eff_px);
+                    let target_px = (eff_px * (l.w.saturating_sub(pad).max(16) as f32 / max_line_w.max(1) as f32)).floor().clamp(min_t, eff_px);
                     fix_hints.push(format!("patch {} w={} # or font_px={:.0}", l.id, max_line_w + pad + 8, target_px));
                 } else {
                     let target_sc = (sc - 1).max(1);
@@ -189,7 +234,7 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             let fstyle = l.font_path.as_deref().unwrap_or(l.font_style.as_str());
             let sc = l.font_scale.clamp(1, 6) as i32;
             let eff_px = if l.font_px > 0.5 {
-                l.font_px.clamp(6.0, 240.0)
+                l.font_px.clamp(5.0, 240.0)
             } else if fstyle == "pixel" {
                 (sc * 7) as f32
             } else {
@@ -537,9 +582,41 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
     let mut design_warnings: Vec<Value> = Vec::new();
     let mut textbutton_grad_warnings: Vec<Value> = Vec::new();
     let mut mobile_touch_warnings: Vec<Value> = Vec::new();
+    let mut unsupported_glyph_warnings: Vec<Value> = Vec::new();
     let mut panel_radii: std::collections::HashSet<u32> = std::collections::HashSet::new();
     for l in &spec.layers {
         if !l.visible { continue; }
+        if !l.text.is_empty() {
+            let bad_glyphs = detect_unsupported_roblox_glyphs(&l.text);
+            if !bad_glyphs.is_empty() {
+                let chars_str: Vec<String> = bad_glyphs.iter().map(|c| c.to_string()).collect();
+                let codes: Vec<String> = bad_glyphs.iter().map(|c| format!("U+{:04X}", *c as u32)).collect();
+                let is_close = super::types::is_close_glyph_text(&l.text);
+                let hint = if is_close {
+                    format!("patch {} icon=close text=\"\" # auto-exports native 2-Frame vector X without tofu", l.id)
+                } else {
+                    format!("Replace unsupported Roblox glyph(s) [{}] in '{}' with ASCII, icon2d, or image asset", chars_str.join(", "), l.id)
+                };
+                let w = json!({
+                    "kind": "unsupported_roblox_glyph",
+                    "id": l.id,
+                    "glyphs": chars_str,
+                    "codepoints": codes,
+                    "auto_vector_close": is_close && matches!(l.kind.as_str(), "button" | "badge"),
+                    "detail": format!(
+                        "Layer '{}' text contains glyph(s) [{}] ({}) unsupported in Roblox fonts (renders as tofu ▯). {}",
+                        l.id,
+                        bad_glyphs.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", "),
+                        codes.join(", "),
+                        if is_close { "Use `icon=close` (roblox_ui_export auto-converts close buttons to native 2-Frame vector X)." } else { "Use ASCII text, native `icon2d`, or an uploaded image asset." }
+                    ),
+                    "fix_hint": hint.clone(),
+                });
+                unsupported_glyph_warnings.push(w.clone());
+                design_warnings.push(w);
+                fix_hints.push(hint);
+            }
+        }
         if l.kind == "panel" && l.radius_px > 0 && !is_backdrop_layer(l, cwi, chi) {
             panel_radii.insert(l.radius_px);
         }
@@ -654,6 +731,8 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
             "text_button_gradient_safe": true,
             "text_button_gradient_warnings": textbutton_grad_warnings,
             "mobile_touch_warnings": mobile_touch_warnings,
+            "roblox_glyphs_ok": unsupported_glyph_warnings.is_empty(),
+            "unsupported_glyph_warnings": unsupported_glyph_warnings,
             "blocking_overlays": blocking_overlays
         },
         "issues": issues,
@@ -856,7 +935,7 @@ pub fn autofix_ui_spec(spec: &mut UiGridSpec, platform: &str) -> Vec<String> {
             let fstyle = l.font_path.as_deref().unwrap_or(l.font_style.as_str());
             let sc = l.font_scale.clamp(1, 6) as i32;
             let eff_px = if l.font_px > 0.5 {
-                l.font_px.clamp(6.0, 240.0)
+                l.font_px.clamp(5.0, 240.0)
             } else if fstyle == "pixel" {
                 (sc * 7) as f32
             } else {
@@ -866,7 +945,8 @@ pub fn autofix_ui_spec(spec: &mut UiGridSpec, platform: &str) -> Vec<String> {
             let pad = if l.kind == "text" { 4 } else if l.icon.is_empty() { 20 } else { 52 };
             let avail = (l.w - pad).max(16);
             if max_line_w > avail {
-                let target_px = (eff_px * (avail as f32 / max_line_w.max(1) as f32)).floor().clamp(10.0, eff_px);
+                let min_t = 10.0f32.min(eff_px);
+                let target_px = (eff_px * (avail as f32 / max_line_w.max(1) as f32)).floor().clamp(min_t, eff_px);
                 if target_px < eff_px - 0.5 {
                     l.font_px = target_px;
                     fixes.push(format!("clamped font_px on '{}' ({:.0} -> {:.0})", l.id, eff_px, target_px));

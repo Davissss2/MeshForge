@@ -315,7 +315,7 @@ pub(super) fn text_visual_h_px(px_h: f32, font_style: &str) -> i32 {
         let sc = (px_h / 7.0).round().clamp(1.0, 12.0) as i32;
         7 * sc
     } else {
-        (px_h.clamp(6.0, 240.0) * 0.72).round().max(6.0) as i32
+        (px_h.clamp(5.0, 240.0) * 0.72).round().max(4.0) as i32
     }
 }
 
@@ -419,7 +419,7 @@ pub(super) fn styled_text_width(text: &str, scale: i32, font_style: &str) -> i32
 
 fn plain_text_width_px(text: &str, px_h: f32, font_style: &str) -> i32 {
     if text.is_empty() { return 0; }
-    let px = px_h.clamp(6.0, 240.0);
+    let px = px_h.clamp(5.0, 240.0);
     if font_style == "pixel" {
         let sc = (px / 7.0).round().clamp(1.0, 12.0) as i32;
         return text_px_width(text, sc);
@@ -565,7 +565,7 @@ fn draw_vector_text_px(
     fg: [u8; 3],
     outline: [u8; 3],
 ) {
-    let px = px_h.clamp(6.0, 240.0);
+    let px = px_h.clamp(5.0, 240.0);
     let h = px * 0.72;
     let stroke_r = (h * weight).clamp(1.1, 6.0);
     let out_r = stroke_r + (h * 0.085).clamp(1.0, 3.2);
@@ -672,7 +672,7 @@ fn draw_plain_text_px_ex(
     stroke_override: f32,
 ) {
     if text.is_empty() { return; }
-    let px = px_h.clamp(6.0, 240.0);
+    let px = px_h.clamp(5.0, 240.0);
     if font_style == "pixel" {
         let sc = (px / 7.0).round().clamp(1.0, 12.0) as i32;
         super::draw::draw_pixel_text(canvas, x0, y0, text, sc, fg, outline);
@@ -865,7 +865,7 @@ pub(super) fn draw_styled_text_fit_px_ex(
     stroke_override: f32,
 ) {
     let safe_w = max_w.max(16);
-    let base_px = px_h.clamp(6.0, 240.0);
+    let base_px = px_h.clamp(5.0, 240.0);
     let raw_w = styled_text_width_px(text, base_px, font_style);
     if raw_w <= safe_w {
         let lx = match align {

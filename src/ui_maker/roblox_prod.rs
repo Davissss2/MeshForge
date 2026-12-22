@@ -8,7 +8,7 @@ use super::types::UiGridSpec;
 
 /// Emit `--!strict` reusable component factory helpers on `Builder` (when `polaris_module = true`).
 pub(super) fn emit_polaris_component_factory(spec: &UiGridSpec) -> String {
-    let (font_url, font_weight) = spec.theme.roblox_font_face();
+    let (font_url, font_weight) = spec.resolve_roblox_font_face();
     let card_top = luau_c3(&spec.theme.card_bg_top, "#fff6e5");
     let card_bot = luau_c3(&spec.theme.card_bg_bot, "#f3dec0");
     let brd = luau_c3(spec.theme.harmonic_stroke_hex(), "#2c150b");
@@ -190,7 +190,7 @@ end
 /// Compile `mode=prompt` into an ultra-compact `--!strict` ProximityPromptService custom prompt module/script
 /// with full Keyboard + Touch (tap/hold button) + Gamepad glyph support and compact single-row sizing.
 pub(super) fn build_roblox_prompt_luau(spec: &UiGridSpec, opts: &RobloxUiExportOptions) -> String {
-    let (font_url, font_weight) = spec.theme.roblox_font_face();
+    let (font_url, font_weight) = spec.resolve_roblox_font_face();
     let card_l = spec.layers.first();
     let top_hex = card_l.map(|l| l.bg_top.as_str()).filter(|s| !s.is_empty()).unwrap_or(&spec.theme.card_bg_top);
     let bot_hex = card_l.map(|l| l.bg_bot.as_str()).filter(|s| !s.is_empty()).unwrap_or(&spec.theme.card_bg_bot);

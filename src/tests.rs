@@ -1248,7 +1248,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         }
         let (spec, _) = crate::ui_maker::build_ui_from_dsl(
             "ui 1280x720 mode=modal theme=cozy_choco title=\"CozyShop\"; \
-             panel win rect=240,120,800,480 bg=#fff6e5,#f3dec0 border=#2c150b rad=20; \
+             panel win rect=240,120,800,480 bg=#fff6e5,#f3dec0 border=#2c150b rad=20 shadow=1 bevel=1; \
              btn buy_btn \"BUY\" rect=480,460,320,76 bg=#ffb830,#e07b00 border=#2c150b rad=18 rpath=\"HUD.Shop.BuyBtn\"",
         );
         let audit = crate::ui_maker::audit_ui_spec(&spec);
@@ -3986,7 +3986,8 @@ Frame Time: 0.1
         let lint_req = r##"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scene_lint","arguments":{"dsl":"param accent = #38bdf8\nmat m $accent\nbox b 1,1,1 m=m","vars":{"accent":"#f43f5e"}}}}"##;
         let v = crate::mcp::handle_rpc_line(&mut eng, None, lint_req).expect("scene_lint response");
         let txt = v["result"]["content"][0]["text"].as_str().unwrap_or("");
-        assert!(txt.contains("\"ok\": true"), "scene_lint should return ok JSON: {}", txt);
+        let parsed: serde_json::Value = serde_json::from_str(txt).unwrap_or_default();
+        assert_eq!(parsed["ok"], serde_json::json!(true), "scene_lint should return ok JSON: {}", txt);
         assert!(eng.state.objects.is_empty(), "scene_lint must not mutate live scene");
 
         let exec_req = r##"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scene_exec","arguments":{"dsl":"param accent = #38bdf8\nmat m $accent\nbox b 1,1,1 m=m","vars":{"accent":"#f43f5e"}}}}"##;

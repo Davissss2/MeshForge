@@ -123,10 +123,19 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                         } else if stretch_cross {
                             nh = inner_h;
                             if c.aspect_ratio > 0.01 {
-                                nw = (nh as f32 * c.aspect_ratio).round().max(8.0) as i32;
+                                nw = (nh as f32 * c.aspect_ratio).round().min(inner_w as f32).max(8.0) as i32;
                             }
-                        } else if c.aspect_ratio > 0.01 && nw > 0 {
-                            nh = (nw as f32 / c.aspect_ratio).round().max(8.0) as i32;
+                        } else if c.aspect_ratio > 0.01 {
+                            nh = nh.min(inner_h).max(8);
+                            let fit_w = (nh as f32 * c.aspect_ratio).round().max(8.0) as i32;
+                            if fit_w <= inner_w {
+                                nw = fit_w;
+                            } else {
+                                nw = inner_w;
+                                nh = (inner_w as f32 / c.aspect_ratio).round().min(inner_h as f32).max(8.0) as i32;
+                            }
+                        } else {
+                            nh = nh.min(inner_h).max(8);
                         }
                         if c.w != nw || c.h != nh {
                             c.w = nw;
@@ -135,16 +144,40 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                         }
                     }
 
-                    let sum_w: i32 = child_indices.iter().map(|&ci| spec.layers[ci].w.max(1)).sum();
-                    let total_used = sum_w + total_gaps;
+                    let mut sum_w: i32 = child_indices.iter().map(|&ci| spec.layers[ci].w.max(1)).sum();
+                    let mut eff_gap_base = gap;
+                    if sum_w + total_gaps > inner_w && n > 1 {
+                        eff_gap_base = ((inner_w - sum_w) / (n - 1)).clamp(1, gap);
+                    }
+                    let adj_gaps = eff_gap_base * (n - 1).max(0);
+                    if sum_w + adj_gaps > inner_w && sum_w > 0 {
+                        let avail = (inner_w - adj_gaps).max(n * 4);
+                        let k = (avail as f32 / sum_w as f32).clamp(0.25, 1.0);
+                        for &ci in &child_indices {
+                            let c = &mut spec.layers[ci];
+                            let nw = ((c.w as f32 * k).floor() as i32).max(4);
+                            let nh = if c.aspect_ratio > 0.01 {
+                                (nw as f32 / c.aspect_ratio).round().min(inner_h as f32).max(4.0) as i32
+                            } else {
+                                c.h
+                            };
+                            if c.w != nw || c.h != nh {
+                                c.w = nw;
+                                c.h = nh;
+                                changed = true;
+                            }
+                        }
+                        sum_w = child_indices.iter().map(|&ci| spec.layers[ci].w.max(1)).sum();
+                    }
+                    let total_used = sum_w + adj_gaps;
                     let (mut cur_x, eff_gap) = match justify.as_str() {
-                        "center" => (inner_x + ((inner_w - total_used) / 2).max(0), gap),
-                        "end" | "right" => (inner_x + (inner_w - total_used).max(0), gap),
+                        "center" => (inner_x + ((inner_w - total_used) / 2).max(0), eff_gap_base),
+                        "end" | "right" => (inner_x + (inner_w - total_used).max(0), eff_gap_base),
                         "between" | "space_between" if n > 1 => {
-                            let sp = ((inner_w - sum_w) / (n - 1)).max(gap);
+                            let sp = ((inner_w - sum_w) / (n - 1)).max(eff_gap_base);
                             (inner_x, sp)
                         }
-                        _ => (inner_x, gap),
+                        _ => (inner_x, eff_gap_base),
                     };
                     for &ci in &child_indices {
                         let c = &mut spec.layers[ci];
@@ -193,10 +226,19 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                         } else if stretch_cross {
                             nw = inner_w;
                             if c.aspect_ratio > 0.01 {
-                                nh = (nw as f32 / c.aspect_ratio).round().max(8.0) as i32;
+                                nh = (nw as f32 / c.aspect_ratio).round().min(inner_h as f32).max(8.0) as i32;
                             }
-                        } else if c.aspect_ratio > 0.01 && nw > 0 {
-                            nh = (nw as f32 / c.aspect_ratio).round().max(8.0) as i32;
+                        } else if c.aspect_ratio > 0.01 {
+                            nw = nw.min(inner_w).max(8);
+                            let fit_h = (nw as f32 / c.aspect_ratio).round().max(8.0) as i32;
+                            if fit_h <= inner_h {
+                                nh = fit_h;
+                            } else {
+                                nh = inner_h;
+                                nw = (inner_h as f32 * c.aspect_ratio).round().min(inner_w as f32).max(8.0) as i32;
+                            }
+                        } else {
+                            nw = nw.min(inner_w).max(8);
                         }
                         if c.w != nw || c.h != nh {
                             c.w = nw;
@@ -205,16 +247,40 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                         }
                     }
 
-                    let sum_h: i32 = child_indices.iter().map(|&ci| spec.layers[ci].h.max(1)).sum();
-                    let total_used = sum_h + total_gaps;
+                    let mut sum_h: i32 = child_indices.iter().map(|&ci| spec.layers[ci].h.max(1)).sum();
+                    let mut eff_gap_base = gap;
+                    if sum_h + total_gaps > inner_h && n > 1 {
+                        eff_gap_base = ((inner_h - sum_h) / (n - 1)).clamp(1, gap);
+                    }
+                    let adj_gaps = eff_gap_base * (n - 1).max(0);
+                    if sum_h + adj_gaps > inner_h && sum_h > 0 {
+                        let avail = (inner_h - adj_gaps).max(n * 4);
+                        let k = (avail as f32 / sum_h as f32).clamp(0.25, 1.0);
+                        for &ci in &child_indices {
+                            let c = &mut spec.layers[ci];
+                            let nh = ((c.h as f32 * k).floor() as i32).max(4);
+                            let nw = if c.aspect_ratio > 0.01 {
+                                (nh as f32 * c.aspect_ratio).round().min(inner_w as f32).max(4.0) as i32
+                            } else {
+                                c.w
+                            };
+                            if c.h != nh || c.w != nw {
+                                c.h = nh;
+                                c.w = nw;
+                                changed = true;
+                            }
+                        }
+                        sum_h = child_indices.iter().map(|&ci| spec.layers[ci].h.max(1)).sum();
+                    }
+                    let total_used = sum_h + adj_gaps;
                     let (mut cur_y, eff_gap) = match justify.as_str() {
-                        "center" => (inner_y + ((inner_h - total_used) / 2).max(0), gap),
-                        "end" | "bottom" => (inner_y + (inner_h - total_used).max(0), gap),
+                        "center" => (inner_y + ((inner_h - total_used) / 2).max(0), eff_gap_base),
+                        "end" | "bottom" => (inner_y + (inner_h - total_used).max(0), eff_gap_base),
                         "between" | "space_between" if n > 1 => {
-                            let sp = ((inner_h - sum_h) / (n - 1)).max(gap);
+                            let sp = ((inner_h - sum_h) / (n - 1)).max(eff_gap_base);
                             (inner_y, sp)
                         }
-                        _ => (inner_y, gap),
+                        _ => (inner_y, eff_gap_base),
                     };
                     for &ci in &child_indices {
                         let c = &mut spec.layers[ci];
@@ -260,6 +326,34 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                             c.y = ny;
                             c.w = nw;
                             c.h = nh;
+                            changed = true;
+                        }
+                    }
+                }
+                "zstack" | "overlay" => {
+                    for &ci in &child_indices {
+                        let c = &mut spec.layers[ci];
+                        let nw = c.w.max(8);
+                        let mut nh = c.h.max(8);
+                        if c.aspect_ratio > 0.01 {
+                            nh = (nw as f32 / c.aspect_ratio).round().max(8.0) as i32;
+                        }
+                        let anc = if c.child_anchor.is_empty() { "center" } else { c.child_anchor.as_str() };
+                        let [ox, oy] = c.child_off.unwrap_or([0, 0]);
+                        let (nx, ny, fw, fh) = match anc.to_lowercase().as_str() {
+                            "fill" => (inner_x + ox, inner_y + oy, (inner_w - ox * 2).max(12), (inner_h - oy * 2).max(12)),
+                            "tl" | "top_left" => (inner_x + ox, inner_y + oy, nw, nh),
+                            "tc" | "top_center" | "top" => (inner_x + (inner_w - nw) / 2 + ox, inner_y + oy, nw, nh),
+                            "tr" | "top_right" => (inner_x + inner_w - nw + ox, inner_y + oy, nw, nh),
+                            "ml" | "mid_left" | "left" => (inner_x + ox, inner_y + (inner_h - nh) / 2 + oy, nw, nh),
+                            "mr" | "mid_right" | "right" => (inner_x + inner_w - nw + ox, inner_y + (inner_h - nh) / 2 + oy, nw, nh),
+                            "bl" | "bot_left" | "bottom_left" => (inner_x + ox, inner_y + inner_h - nh + oy, nw, nh),
+                            "bc" | "bot_center" | "bottom_center" | "bottom" => (inner_x + (inner_w - nw) / 2 + ox, inner_y + inner_h - nh + oy, nw, nh),
+                            "br" | "bot_right" | "bottom_right" => (inner_x + inner_w - nw + ox, inner_y + inner_h - nh + oy, nw, nh),
+                            _ => (inner_x + (inner_w - nw) / 2 + ox, inner_y + (inner_h - nh) / 2 + oy, nw, nh),
+                        };
+                        if c.x != nx || c.y != ny || c.w != fw || c.h != fh {
+                            c.x = nx; c.y = ny; c.w = fw; c.h = fh;
                             changed = true;
                         }
                     }

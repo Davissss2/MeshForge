@@ -11,7 +11,6 @@ use std::path::Path;
 pub use audit::{audit_sfx_buffer, autofix_sfx_buffer, render_spectrogram_png};
 pub use dsp::render_sfx_spec;
 pub use dsl::{parse_sfx_dsl, parse_sfx_dsl_with_base};
-#[cfg(test)]
 pub use presets::get_sfx_preset_dsl;
 pub use presets::list_sfx_presets;
 pub use timeline::render_scene_sfx_timeline;

@@ -4,6 +4,7 @@
 mod app_studio;
 pub mod app_studio_bus;
 pub(crate) mod app_studio_live;
+mod app_studio_projects;
 mod handlers_render;
 mod handlers_roblox;
 mod handlers_roblox_rig;
@@ -13,7 +14,8 @@ mod schemas;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+use std::thread;
 #[cfg(feature = "web-ui")]
 use std::io::Read;
 #[cfg(feature = "web-ui")]
@@ -200,7 +202,7 @@ pub(super) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
         {
             if let Some(sid) = scene_id_from_args(args) {
                 let removed = scene_pool().lock().map(|mut p| p.remove(&sid)).unwrap_or(false);
-                return tool_ok(serde_json::to_string_pretty(&json!({
+                return tool_ok(serde_json::to_string(&json!({
                     "dropped": removed,
                     "scene_id": sid
                 })).unwrap_or_default());
@@ -214,7 +216,7 @@ pub(super) fn call_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name:
             if let Ok(p) = scene_pool().lock() {
                 sessions.extend(p.list_sessions());
             }
-            return tool_ok(serde_json::to_string_pretty(&json!({
+            return tool_ok(serde_json::to_string(&json!({
                 "sessions": sessions,
                 "count": sessions.len(),
                 "max_named_sessions": 24
@@ -258,7 +260,7 @@ fn call_tool_inner(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str
                 Err(e) => return tool_err(e),
             };
             let rep = engine.lint_dsl_json(&full_dsl);
-            tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
+            tool_ok(serde_json::to_string(&rep).unwrap_or_default())
         }
         "scene_check" => {
             let has_input = args.get("dsl").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false)
@@ -285,7 +287,7 @@ fn call_tool_inner(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str
             if !target_engine.1.is_empty() {
                 out["ok"] = json!(false);
             }
-            tool_ok(serde_json::to_string_pretty(&out).unwrap_or_default())
+            tool_ok(serde_json::to_string(&out).unwrap_or_default())
         }
         "scene_exec" => {
             let full_dsl = match load_dsl_from_args(args) {
@@ -378,7 +380,7 @@ fn call_tool_inner(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str
                 ..Default::default()
             };
             let pack = crate::cli_qa::build_scene_qa_pack(engine, &opts);
-            tool_ok(serde_json::to_string_pretty(&pack).unwrap_or_default())
+            tool_ok(serde_json::to_string(&pack).unwrap_or_default())
         }
         "spatial_query" => {
             let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("stats");
@@ -392,7 +394,7 @@ fn call_tool_inner(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str
                 })
                 .unwrap_or_default();
             match engine.spatial_query_json(kind, &q_args) {
-                Ok(v) => tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Ok(v) => tool_ok(serde_json::to_string(&v).unwrap_or_default()),
                 Err(e) => tool_err(e),
             }
         }
@@ -683,16 +685,11 @@ pub(crate) fn handle_rpc_line(engine: &mut SceneEngine, live_addr: Option<&str>,
 }
 
 const MCP_SERVER_INSTRUCTIONS: &str = "\
-MeshForge MCP Server — Zero-Blender Rust 3D, Rig/Anim, Sakuga VFX, Game UI & Procedural SFX Engine.
-Capabilities (call scene_spec / ui_spec / sfx_spec for exact DSL syntax):
-- 3D & Skinned Rigs: `scene_exec` with `import_mesh <file.glb|.fbx|.obj> rig=1` preserves full custom bone hierarchy & weights; `scene_check` + `scene_qa_pack` run numeric spatial invariants and multi-angle contact sheets.
-- Direct Pose Bridge: `import_poses` and `poses_json` accept inline JSON or file paths (e.g. fwjelaa `out/<Name>.json`), auto-normalizing `Right Arm`->`RightArm`, `Left Leg`->`LeftLeg`, `Handle`->`ref_tool` and importing markers (`Windup`/`TrailOn`/`Hit`/`TrailOff`) as timeline `event`s.
-- Animation QA & Filmstrip: `scene_anim_audit` returns full geometric checks (`foot_floor_penetration`, `planted_foot_slide`, `limb_torso_clip`, `weapon_body_clip`, `single_frame_snap`, `loop_seam_delta`, `missing_hit_marker`) on R6/R15/Skinned rigs; `scene_filmstrip(views=\"three_quarter,side\")` renders a dual-angle contact sheet in 1 call.
-- Roblox Anim Export: `roblox_anim_export` supports `rig_type=\"Skinned\"|\"R6\"|\"R15\"` (exact arbitrary bone names in `.rbxmx` KeyframeSequence), `bone_transform_luau=true` (runtime `Bone.Transform` Luau player before Creator Hub publish), and `clips_batch`.
-- Game UI & Legacy Patching: `ui_exec(dual_preview=true)` renders desktop 1920x1080 + mobile 844x390 + TopBar; `ui_import_tree` converts `polaris_tree` ScreenGui JSON into editable `.uidsl` + `tokens.uidsl`; `ui_audit` enforces WCAG + safe areas.
-- Roblox UI Export: `roblox_ui_export` emits 100% Scale-only Luau with `patch_mode=\"restyle\"|\"component\"|\"merge\"`, `view_module=true`, and `theme_module=\"UIStyle\"` (shared Luau palette references).
-- Procedural Audio: `sfx_exec`, `sfx_audit`, and `sfx_sync` synthesize deterministic `.wav` SFX, variations, numeric loudness QA, and clip-marker timeline sync.
-- Headless-only: never launch web UI or bind local HTTP ports; use headless MCP/CLI tools and export raw unmodified engine outputs.";
+MeshForge MCP — Headless Rust 3D/Rig/Anim/VFX/UI/SFX engine (zero Blender/web ports).
+- Specs on demand: call `scene_spec(topic=core|geo|vfx|anim|export)`, `ui_spec`, `sfx_spec` before guessing DSL.
+- 3D/Rig/Anim/VFX: `scene_exec` (`import_mesh ... rig=1`, `import_poses`), numeric QA (`scene_check`, `scene_anim_audit`, `scene_vfx_audit`, `spatial_query`) before renders (`scene_render`, `scene_filmstrip`, `scene_qa_pack`).
+- UI & SFX: `ui_exec(dual_preview=true)` + `ui_audit` + `ui_import_tree`; `sfx_exec` + `sfx_audit` + `sfx_sync`.
+- Roblox raw export (never hand-patch): `roblox_model_export`, `roblox_anim_export`, `roblox_vfx_export`, `roblox_ui_export` (`patch_mode`, `ui_bundle`, `shared_gui`), `roblox_skill_export`, `roblox_upload_asset`.";
 
 pub(crate) fn handle_rpc_line_with_profile(
     engine: &mut SceneEngine,
@@ -784,12 +781,34 @@ pub(crate) fn handle_rpc_line_with_profile(
                 app_studio_live::capture_tool_media_output(name, args);
             }
             if name != "meshforge_studio_action" && name != "meshforge_studio" {
-                let inp = args.get("file").and_then(|v| v.as_str());
-                let outp = args.get("path").or_else(|| args.get("out_path")).and_then(|v| v.as_str());
+                let first_path = |keys: &[&str]| -> Option<&str> {
+                    keys.iter().find_map(|k| {
+                        args.get(*k)
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty() && (s.contains('/') || s.contains('\\') || s.contains('.')))
+                    })
+                };
+                let inp = first_path(&[
+                    "file", "dsl_file", "in_path", "in_dir", "source", "src", "mesh", "model",
+                    "ref_path", "input", "fbx_path", "glb_path",
+                ]);
+                let outp = first_path(&[
+                    "path", "out_path", "dual_path", "out_dir", "out", "output", "output_path",
+                    "dest", "sheet_path", "export_path",
+                ]);
+                let dom = app_studio_live::classify_tool_domain(name);
+                app_studio_live::update_live_3d_stats(
+                    engine.state.version,
+                    engine.state.objects.iter().filter(|o| o.visible && !o.is_ref).count(),
+                    engine.state.rigs.len(),
+                    engine.state.emitters.len() + engine.state.vfx_stacks.len(),
+                );
+                app_studio_bus::observe_local_tool_event(name, dom, inp, outp, &brief_s, call_ok);
                 app_studio_bus::emit_bus_event(
                     "mcp",
                     name,
-                    app_studio_live::classify_tool_domain(name),
+                    dom,
                     inp,
                     outp,
                     &brief_s,
@@ -855,22 +874,209 @@ pub(crate) fn handle_rpc_line_with_profile(
     }
 }
 
-pub fn run_mcp_stdio(live_addr: Option<String>, profile: Option<String>) {
-    let mut engine = SceneEngine::empty();
-    let stdin = io::stdin();
-    let mut stdout = io::stdout();
-    let eff_profile = profile.unwrap_or_else(|| "all".into());
+fn write_rpc_line(stdout: &Arc<Mutex<io::Stdout>>, resp: &Value) {
+    if let Ok(mut out) = stdout.lock() {
+        let _ = writeln!(out, "{}", resp);
+        let _ = out.flush();
+    }
+}
 
+enum RpcLane {
+    /// Instant protocol / resource / schema calls that never touch `SceneEngine`.
+    FastDirect,
+    /// Network/UI/SFX calls that do not touch `SceneEngine` (e.g. `roblox_upload_asset`, `ui_exec`, `sfx_exec`).
+    AsyncDetached,
+    /// MeshForge Studio UI open / state / read-only polling — never stalls behind long 3D renders or uploads.
+    StudioFast { is_open: bool, force_files: bool, read_only_action: bool },
+    /// Stateful 3D/Rig/VFX calls serialized FIFO on the dedicated `SceneEngine` worker thread.
+    EngineQueue,
+}
+
+fn classify_rpc_lane(trimmed: &str) -> RpcLane {
+    let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
+        return RpcLane::FastDirect;
+    };
+    let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    match method {
+        "initialize" | "notifications/initialized" | "ping" | "resources/list" | "resources/read" | "tools/list" => {
+            RpcLane::FastDirect
+        }
+        "tools/call" => {
+            let params = req.get("params");
+            let name = params.and_then(|p| p.get("name")).and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.and_then(|p| p.get("arguments"));
+            match name {
+                "scene_spec" | "ui_spec" | "sfx_spec" => RpcLane::FastDirect,
+                // Independent slow network/disk tools that never read/mutate SceneEngine or UI session pools
+                "roblox_upload_asset" | "pbr_from_albedo" | "prep_icons" => RpcLane::AsyncDetached,
+                "meshforge_studio" => {
+                    let has_input = args
+                        .and_then(|a| a.get("file").or_else(|| a.get("dsl")))
+                        .and_then(|v| v.as_str())
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false);
+                    if has_input {
+                        RpcLane::EngineQueue
+                    } else {
+                        RpcLane::StudioFast { is_open: true, force_files: true, read_only_action: false }
+                    }
+                }
+                "meshforge_studio_action" => {
+                    let action = args.and_then(|a| a.get("action")).and_then(|v| v.as_str()).unwrap_or("state");
+                    let force_files = args.and_then(|a| a.get("force_files")).and_then(|v| v.as_bool()).unwrap_or(false);
+                    match action {
+                        "state" => RpcLane::StudioFast { is_open: false, force_files, read_only_action: false },
+                        "media_item" | "ui_preview" | "sfx_preview" | "ui_snapshot" | "sfx_snapshot" => {
+                            RpcLane::StudioFast { is_open: false, force_files, read_only_action: true }
+                        }
+                        "project_preview" => {
+                            let src = args.and_then(|a| a.get("source")).and_then(|v| v.as_str()).unwrap_or("");
+                            if src == "live:3d" {
+                                RpcLane::EngineQueue
+                            } else {
+                                RpcLane::StudioFast { is_open: false, force_files, read_only_action: true }
+                            }
+                        }
+                        _ => RpcLane::EngineQueue,
+                    }
+                }
+                _ => RpcLane::EngineQueue,
+            }
+        }
+        _ => RpcLane::FastDirect,
+    }
+}
+
+pub fn run_mcp_stdio(live_addr: Option<String>, profile: Option<String>) {
+    let engine = Arc::new(Mutex::new(SceneEngine::empty()));
+    let stdout = Arc::new(Mutex::new(io::stdout()));
+    let eff_profile = Arc::new(profile.unwrap_or_else(|| "all".into()));
+    let live_addr = Arc::new(live_addr);
+    let inflight = Arc::new((Mutex::new(0usize), Condvar::new()));
+
+    let inc_inflight = |inf: &Arc<(Mutex<usize>, Condvar)>| {
+        if let Ok(mut n) = inf.0.lock() {
+            *n += 1;
+        }
+    };
+    let dec_inflight = |inf: &Arc<(Mutex<usize>, Condvar)>| {
+        if let Ok(mut n) = inf.0.lock() {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                inf.1.notify_all();
+            }
+        }
+    };
+
+    // Dedicated FIFO worker thread for stateful SceneEngine & UI/SFX calls so sequential tool chains
+    // preserve strict ordering while NEVER blocking stdin, resources/read, meshforge_studio, or roblox_upload_asset.
+    let (tx, rx) = mpsc::channel::<String>();
+    let engine_worker = {
+        let eng_w = Arc::clone(&engine);
+        let out_w = Arc::clone(&stdout);
+        let prof_w = Arc::clone(&eff_profile);
+        let live_w = Arc::clone(&live_addr);
+        thread::spawn(move || {
+            while let Ok(line) = rx.recv() {
+                let auto_live = if live_w.is_none() { probe_live_studio_addr() } else { None };
+                let eff_live = live_w.as_deref().or(auto_live.as_deref());
+                let resp = if let Ok(mut guard) = eng_w.lock() {
+                    handle_rpc_line_with_profile(&mut guard, eff_live, &prof_w, &line)
+                } else {
+                    None
+                };
+                if let Some(r) = resp {
+                    write_rpc_line(&out_w, &r);
+                }
+            }
+        })
+    };
+
+    let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let Ok(raw) = line else { break };
         let trimmed = raw.trim();
         if trimmed.is_empty() { continue; }
-        // Auto-detect an open Desktop Studio instance on 127.0.0.1:3131 when --live wasn't explicitly passed
-        let auto_live = if live_addr.is_none() { probe_live_studio_addr() } else { None };
-        let eff_live = live_addr.as_deref().or(auto_live.as_deref());
-        if let Some(resp) = handle_rpc_line_with_profile(&mut engine, eff_live, &eff_profile, trimmed) {
-            let _ = writeln!(stdout, "{}", resp);
-            let _ = stdout.flush();
+        let line_owned = trimmed.to_string();
+        match classify_rpc_lane(trimmed) {
+            RpcLane::FastDirect => {
+                let mut dummy = SceneEngine::empty();
+                if let Some(resp) = handle_rpc_line_with_profile(&mut dummy, None, &eff_profile, &line_owned) {
+                    write_rpc_line(&stdout, &resp);
+                }
+            }
+            RpcLane::AsyncDetached => {
+                inc_inflight(&inflight);
+                let out_c = Arc::clone(&stdout);
+                let prof_c = Arc::clone(&eff_profile);
+                let live_c = Arc::clone(&live_addr);
+                let inf_c = Arc::clone(&inflight);
+                thread::spawn(move || {
+                    let auto_live = if live_c.is_none() { probe_live_studio_addr() } else { None };
+                    let eff_live = live_c.as_deref().or(auto_live.as_deref());
+                    let mut scratch = SceneEngine::empty();
+                    if let Some(resp) = handle_rpc_line_with_profile(&mut scratch, eff_live, &prof_c, &line_owned) {
+                        write_rpc_line(&out_c, &resp);
+                    }
+                    dec_inflight(&inf_c);
+                });
+            }
+            RpcLane::StudioFast { is_open, force_files, read_only_action } => {
+                inc_inflight(&inflight);
+                let eng_c = Arc::clone(&engine);
+                let out_c = Arc::clone(&stdout);
+                let prof_c = Arc::clone(&eff_profile);
+                let inf_c = Arc::clone(&inflight);
+                thread::spawn(move || {
+                    if read_only_action {
+                        let mut scratch = SceneEngine::empty();
+                        if let Some(resp) = handle_rpc_line_with_profile(&mut scratch, None, &prof_c, &line_owned) {
+                            write_rpc_line(&out_c, &resp);
+                        }
+                        dec_inflight(&inf_c);
+                        return;
+                    }
+                    let resp = match eng_c.try_lock() {
+                        Ok(mut guard) => handle_rpc_line_with_profile(&mut guard, None, &prof_c, &line_owned),
+                        Err(_) => {
+                            let req_id = serde_json::from_str::<Value>(&line_owned)
+                                .ok()
+                                .and_then(|v| v.get("id").cloned());
+                            req_id.map(|id| {
+                                let res = if is_open {
+                                    app_studio::build_busy_studio_open_response()
+                                } else {
+                                    let st = app_studio::build_busy_studio_state_json(force_files);
+                                    json!({
+                                        "content": [{ "type": "text", "text": "ok" }],
+                                        "structuredContent": st
+                                    })
+                                };
+                                json!({ "jsonrpc": "2.0", "id": id, "result": res })
+                            })
+                        }
+                    };
+                    if let Some(r) = resp {
+                        write_rpc_line(&out_c, &r);
+                    }
+                    dec_inflight(&inf_c);
+                });
+            }
+            RpcLane::EngineQueue => {
+                let _ = tx.send(line_owned);
+            }
         }
     }
+
+    // Drain FIFO engine worker and any in-flight detached/studio RPCs cleanly before process exit on EOF
+    drop(tx);
+    let _ = engine_worker.join();
+    if let Ok(mut n) = inflight.0.lock() {
+        while *n > 0 {
+            n = match inflight.1.wait(n) {
+                Ok(g) => g,
+                Err(_) => break,
+            };
+        }
+    };
 }

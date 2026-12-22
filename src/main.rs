@@ -1,37 +1,21 @@
 #![cfg_attr(all(windows, not(test), feature = "web-ui"), windows_subsystem = "windows")]
 #![recursion_limit = "256"]
 
-mod anim;
+pub use meshforge::{
+    anim, curve, export, fs_util, game_export, lod, math, mesh, particles, pathtrace, pool,
+    presets, render, rig, roblox_cloud, scene, sdf, sfx, textures, ui_maker, vfx, video,
+};
+
 mod cli_dx;
 mod cli_qa;
 mod cli_setup;
 mod cli_sfx;
-mod curve;
-mod export;
-mod game_export;
-mod lod;
-mod math;
 mod mcp;
 mod mcp_roblox;
 mod mcp_sfx;
 mod mcp_ui;
-mod mesh;
-mod particles;
-mod pathtrace;
-mod pool;
-mod presets;
-mod render;
-mod rig;
-mod roblox_cloud;
-mod scene;
-mod sdf;
 #[cfg(feature = "web-ui")]
 mod server;
-mod sfx;
-mod textures;
-mod ui_maker;
-mod vfx;
-mod video;
 
 use std::env;
 use std::fs;

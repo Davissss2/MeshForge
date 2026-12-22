@@ -319,7 +319,7 @@ fn sample_bilinear_rgb(buf: &[[f32; 3]], bw: usize, bh: usize, fx: f32, fy: f32)
 /// Smooth soft-knee HDR pre-bloom compression preserving chromaticity while capping peak energy
 /// below `bloom_clamp` so overlapping white wings + emissive swords never blow out to solid `#FFFFFF`.
 #[inline]
-pub(crate) fn soft_knee_hdr_clamp(c: [f32; 3], bloom_clamp: f32) -> [f32; 3] {
+pub fn soft_knee_hdr_clamp(c: [f32; 3], bloom_clamp: f32) -> [f32; 3] {
     let cap = bloom_clamp.clamp(0.2, 8.0);
     let peak = c[0].max(c[1]).max(c[2]);
     let knee = cap * 0.55;

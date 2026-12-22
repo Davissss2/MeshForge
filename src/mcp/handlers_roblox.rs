@@ -17,7 +17,7 @@ use crate::ui_maker::{
     analyze_roblox_transform, build_roblox_studio_plugin_luau,
     export_roblox_luau_with_cloud_upload_ex,
     export_roblox_luau_with_options, export_roblox_rbxmx_with_options,
-    merge_and_write_asset_ids_luau, RobloxUiExportOptions,
+    merge_and_write_asset_ids_luau, merge_and_write_asset_ids_section, RobloxUiExportOptions,
 };
 use crate::vfx::{render_vfx_flipbook_png_styled, vfx_template_stack};
 use super::{http_call, tool_err, tool_ok, url_encode};
@@ -121,6 +121,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                             fullscreen_modal: args.get("fullscreen_modal").and_then(|v| v.as_bool()).unwrap_or(false),
                             canvas_scale: args.get("canvas_scale").and_then(|v| v.as_f64()).map(|f| f as f32),
                             rasterize_shapes: args.get("rasterize_shapes").and_then(|v| v.as_bool()).unwrap_or(false),
+                            shared_gui: args.get("shared_gui").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
                         };
                         let code = export_roblox_luau_with_options(&spec, &manual_assets, &c_opts);
                         let safe_c: String = cname.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
@@ -131,7 +132,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         }
                         exported.push(json!({ "component": cname, "file": out_s, "bytes": code.len() }));
                     }
-                    return tool_ok(serde_json::to_string_pretty(&json!({
+                    return tool_ok(serde_json::to_string(&json!({
                         "patch_mode": "component",
                         "exported_components": exported
                     })).unwrap_or_default());
@@ -191,6 +192,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 fullscreen_modal: args.get("fullscreen_modal").and_then(|v| v.as_bool()).unwrap_or(false),
                 canvas_scale: args.get("canvas_scale").and_then(|v| v.as_f64()).map(|f| f as f32),
                 rasterize_shapes: args.get("rasterize_shapes").and_then(|v| v.as_bool()).unwrap_or(false),
+                shared_gui: args.get("shared_gui").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             };
             let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
             if let Some(obj) = args.get("assets").and_then(|v| v.as_object()) {
@@ -217,6 +219,104 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 let code = export_roblox_luau_with_options(&spec, &manual_assets, &export_opts);
                 (code, manual_assets)
             };
+            // Multi-view shared-ScreenGui bundle mode (`ui_bundle: [...]`, `views: [...]`, or `modals` + `shared_gui` / `ui_bundle=true`)
+            let bundle_items_opt = args
+                .get("ui_bundle")
+                .and_then(|v| v.as_array())
+                .or_else(|| args.get("views").and_then(|v| v.as_array()));
+            let modals_as_bundle = args.get("modals").and_then(|v| v.as_array()).is_some()
+                && (export_opts.shared_gui.is_some()
+                    || args.get("ui_bundle").and_then(|v| v.as_bool()) == Some(true));
+            if bundle_items_opt.is_some() || modals_as_bundle {
+                let mut bundle_views: Vec<crate::ui_maker::UiBundleView> = Vec::new();
+                let has_primary = args.get("dsl").is_some() || args.get("template").is_some() || args.get("spec_json").is_some();
+                if has_primary {
+                    let p_mode = export_opts.layout_mode.as_deref().unwrap_or(&spec.layout_mode).to_lowercase();
+                    let p_is_modal = p_mode == "modal" || p_mode == "modal_centered" || p_mode == "window";
+                    let p_vis = export_opts.initial_visible.unwrap_or(!p_is_modal);
+                    let p_name = if !spec.title.trim().is_empty() { spec.title.clone() } else { "HUD".to_string() };
+                    for (k, val) in crate::ui_maker::collect_spec_asset_map(&spec, &uploaded_map) {
+                        uploaded_map.entry(k).or_insert(val);
+                    }
+                    bundle_views.push(crate::ui_maker::UiBundleView {
+                        name: p_name,
+                        spec: spec.clone(),
+                        is_modal: p_is_modal,
+                        initial_visible: p_vis,
+                    });
+                }
+                let extra_arr = bundle_items_opt
+                    .or_else(|| args.get("modals").and_then(|v| v.as_array()))
+                    .unwrap();
+                for (vi, item) in extra_arr.iter().enumerate() {
+                    let v_spec = match crate::mcp_ui::resolve_ui_spec(item, "roblox_store") {
+                        Ok(s) => s,
+                        Err(e) => return tool_err(format!("Bundle view[{}] error: {}", vi, e)),
+                    };
+                    let v_name = item
+                        .get("name")
+                        .or_else(|| item.get("target_gui"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| {
+                            if !v_spec.title.is_empty() { v_spec.title.clone() } else { format!("View_{}", vi + 1) }
+                        });
+                    let raw_m = item
+                        .get("mode")
+                        .or_else(|| item.get("layout_mode"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_lowercase())
+                        .unwrap_or_else(|| {
+                            if !v_spec.layout_mode.is_empty() { v_spec.layout_mode.to_lowercase() }
+                            else if bundle_items_opt.is_some() && vi == 0 && !has_primary { "hud".into() }
+                            else { "modal".into() }
+                        });
+                    let v_is_modal = !matches!(raw_m.as_str(), "hud" | "hud_fullscreen" | "fullscreen");
+                    let v_vis = match item.get("start_hidden").and_then(|v| v.as_bool()) {
+                        Some(sh) => !sh,
+                        None => item.get("visible").and_then(|v| v.as_bool()).unwrap_or(!v_is_modal),
+                    };
+                    for (k, val) in crate::ui_maker::collect_spec_asset_map(&v_spec, &uploaded_map) {
+                        uploaded_map.entry(k).or_insert(val);
+                    }
+                    bundle_views.push(crate::ui_maker::UiBundleView {
+                        name: v_name,
+                        spec: v_spec,
+                        is_modal: v_is_modal,
+                        initial_visible: v_vis,
+                    });
+                }
+                let shared_name = export_opts
+                    .shared_gui
+                    .clone()
+                    .or_else(|| export_opts.patch_target.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| if !spec.title.trim().is_empty() { spec.title.clone() } else { "GameUI".to_string() });
+                let mut b_opts = export_opts.clone();
+                if args.get("view_module").is_none() && args.get("polaris_module").is_none() {
+                    b_opts.view_module = true;
+                }
+                let bundle_code = crate::ui_maker::build_roblox_ui_bundle_luau(&shared_name, &bundle_views, &uploaded_map, &b_opts);
+                if let Err(e) = write_file_auto(out_luau, &bundle_code) {
+                    return tool_err(format!("Failed writing {}: {}", out_luau, e));
+                }
+                let default_assets = polaris_root.map(|pr| {
+                    std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string()
+                });
+                let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or(default_assets);
+                if let Some(apath) = assets_out {
+                    let _ = merge_and_write_asset_ids_section(std::path::Path::new(&apath), Some("UI"), &uploaded_map);
+                }
+                let view_names: Vec<&str> = bundle_views.iter().map(|v| v.name.as_str()).collect();
+                return tool_ok(serde_json::to_string(&json!({
+                    "mode": "ui_bundle",
+                    "shared_gui": shared_name,
+                    "views": view_names,
+                    "out_luau": out_luau,
+                    "bytes": bundle_code.len(),
+                })).unwrap_or_default());
+            }
             // Optional 1-call multi-modal export (`modals: [{ name, dsl|template|spec_json, mode="modal", visible=false }]`)
             let mut modal_count = 0usize;
             if let Some(modals_arr) = args.get("modals").and_then(|v| v.as_array()) {
@@ -262,6 +362,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         fullscreen_modal: item.get("fullscreen_modal").and_then(|v| v.as_bool()).unwrap_or(export_opts.fullscreen_modal),
                         canvas_scale: item.get("canvas_scale").and_then(|v| v.as_f64()).map(|f| f as f32).or(export_opts.canvas_scale),
                         rasterize_shapes: item.get("rasterize_shapes").and_then(|v| v.as_bool()).unwrap_or(export_opts.rasterize_shapes),
+                        shared_gui: export_opts.shared_gui.clone(),
                     };
                     let m_code = export_roblox_luau_with_options(&m_spec, &uploaded_map, &m_opts);
                     for (k, v) in crate::ui_maker::collect_spec_asset_map(&m_spec, &uploaded_map) {
@@ -299,7 +400,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             });
             let assets_out = args.get("out_assets").and_then(|v| v.as_str()).map(|s| s.to_string()).or(default_assets);
             if let Some(apath) = assets_out {
-                let _ = merge_and_write_asset_ids_luau(std::path::Path::new(&apath), &merged_assets);
+                let _ = merge_and_write_asset_ids_section(std::path::Path::new(&apath), Some("UI"), &merged_assets);
             }
             let out_rbxmx_opt = args.get("out_rbxmx").and_then(|v| v.as_str());
             if let Some(rpath) = out_rbxmx_opt {
@@ -398,7 +499,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                         let _ = merge_and_write_asset_ids_luau(std::path::Path::new(apath), &up);
                     }
                 }
-                return tool_ok(serde_json::to_string_pretty(&json!({
+                return tool_ok(serde_json::to_string(&json!({
                     "decal_id": raw_decal.trim().strip_prefix("rbxassetid://").unwrap_or(raw_decal.trim()),
                     "image_id": img_id,
                     "image_url": rbx_url,
@@ -496,7 +597,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                                 "warning": r.warning
                             })
                         }).collect();
-                        tool_ok(serde_json::to_string_pretty(&json!({
+                        tool_ok(serde_json::to_string(&json!({
                             "atomic": true,
                             "uploaded": entries.len(),
                             "creator_type": if cfg.is_group { "group" } else { "user" },
@@ -542,7 +643,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                             merged_keys = Some(total_keys);
                         }
                     }
-                    tool_ok(serde_json::to_string_pretty(&json!({
+                    tool_ok(serde_json::to_string(&json!({
                         "path": path,
                         "key": key_used,
                         "asset_type": res.asset_type,
@@ -1902,7 +2003,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     "Exported AAA Roblox Articulated Model '{}' -> {} + {} ({} bytes GLB, mesh_id='{}', units='{}', polaris={}){}",
                     name, out_luau, out_glb, glb_bytes.len(), pbr.mesh_id, engine.state.units, polaris, extra
                 );
-                return tool_ok(serde_json::to_string_pretty(&json!({
+                return tool_ok(serde_json::to_string(&json!({
                     "summary": summary,
                     "rig_manifest": man
                 })).unwrap_or(summary));
@@ -1957,7 +2058,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
             if let Err(e) = write_file_auto(out_luau, &luau) {
                 return tool_err(format!("Write error {}: {}", out_luau, e));
             }
-            tool_ok(serde_json::to_string_pretty(&json!({
+            tool_ok(serde_json::to_string(&json!({
                 "model": mname,
                 "out_luau": out_luau,
                 "polaris_module": polaris,
@@ -2140,7 +2241,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 micro_contrast,
             };
             match generate_pbr_from_albedo_ex(albedo_path, out_prefix, &opts, mesh_opt.as_deref()) {
-                Ok(v) => tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Ok(v) => tool_ok(serde_json::to_string(&v).unwrap_or_default()),
                 Err(e) => tool_err(e),
             }
         }
@@ -2236,7 +2337,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 is_group: args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false),
             };
             match crate::vfx::run_prep_vfx(&opts) {
-                Ok(v) => tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Ok(v) => tool_ok(serde_json::to_string(&v).unwrap_or_default()),
                 Err(e) => tool_err(e),
             }
         }

@@ -25,11 +25,11 @@ use crate::ui_maker::{
     render_dual_roblox_preview_png, render_ui_grid_png,
 };
 
-use super::app_studio_bus::{poll_external_activity, render_project_preview_cached};
+use super::app_studio_bus::{poll_bus_light, poll_external_activity, render_project_preview_cached};
 use super::app_studio_live::{
     get_live_sfx_snapshot, get_live_ui_snapshot, get_media_item_json, live_hub_state_fields,
     record_live_media, record_live_sfx, record_live_ui, resolve_workspace_path,
-    scan_workspace_files_cached,
+    scan_workspace_files_cached, update_live_3d_stats,
 };
 
 pub(super) const STUDIO_APP_URI: &str = "ui://meshforge/studio.html";
@@ -231,12 +231,68 @@ pub(super) fn build_studio_state_json(engine: &SceneEngine, force_files: bool) -
         "files": scan_workspace_files_cached(force_files)
     });
 
+    update_live_3d_stats(
+        engine.state.version,
+        objs.len(),
+        rigs.len(),
+        emitters.len() + vfx_stacks.len(),
+    );
     if let (Some(dst), Some(src)) = (out.as_object_mut(), live_hub_state_fields().as_object()) {
         for (k, v) in src {
             dst.insert(k.clone(), v.clone());
         }
     }
     out
+}
+
+/// Non-blocking snapshot used by MeshForge Studio UI while `SceneEngine` is busy running a long 3D render/export.
+pub(super) fn build_busy_studio_state_json(force_files: bool) -> Value {
+    poll_bus_light(force_files);
+    let mut out = json!({
+        "version": 0,
+        "busy": true,
+        "env": "studio",
+        "stats": {
+            "objects": 0,
+            "tris": 0,
+            "rigs": 0,
+            "bones": 0,
+            "clips": 0,
+            "emitters": 0,
+            "vfx_stacks": 0
+        },
+        "timeline": { "time": 0.0, "duration": 1.0, "clip": "" },
+        "objects": [],
+        "materials": [],
+        "rigs": [],
+        "clips": [],
+        "emitters": [],
+        "vfx_stacks": [],
+        "files": scan_workspace_files_cached(force_files)
+    });
+    if let (Some(dst), Some(src)) = (out.as_object_mut(), live_hub_state_fields().as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+pub(super) fn build_busy_studio_open_response() -> Value {
+    let st = build_busy_studio_state_json(true);
+    let compact = json!({
+        "version": st["version"],
+        "busy": true,
+        "stats": st["stats"],
+        "ui_version": st["ui_version"],
+        "sfx_version": st["sfx_version"],
+        "live_projects_count": st["live_projects"].as_array().map(|a| a.len()).unwrap_or(0),
+        "library_total": st["library_total"]
+    });
+    json!({
+        "content": [{ "type": "text", "text": "MeshForge Studio ready (busy; live monitor active)." }],
+        "structuredContent": compact
+    })
 }
 
 fn expand_bounds(bmin: &mut Vec3, bmax: &mut Vec3, p: Vec3) {
@@ -597,10 +653,29 @@ fn handle_studio_action(engine: &mut SceneEngine, args: &Value) -> Result<Value,
         "project_preview" => {
             let src = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
             let sig = args.get("sig").and_then(|v| v.as_str()).unwrap_or("");
+            let thumb = args.get("thumb").and_then(|v| v.as_bool()).unwrap_or(false);
             if src.trim().is_empty() {
                 return Err("project_preview requires 'source'".into());
             }
-            render_project_preview_cached(src, sig)
+            if src == "live:3d" {
+                let objs = engine.state.objects.iter().filter(|o| o.visible && !o.is_ref).count();
+                let rigs = engine.state.rigs.len();
+                let vfx = engine.state.emitters.len() + engine.state.vfx_stacks.len();
+                let (rw, rh) = if thumb { (360, 240) } else { (480, 326) };
+                let png = if objs == 0 && rigs > 0 {
+                    render_aov_png_ex(engine, rw, rh, AovMode::Skeleton, None)
+                } else {
+                    render_png_ex(engine, rw, rh, 192, 512)
+                };
+                return Ok(json!({
+                    "ok": true,
+                    "kind": "3d",
+                    "source": src,
+                    "meta": format!("Live 3D · {} objs · {} rigs · {} vfx", objs, rigs, vfx),
+                    "data_url": format!("data:image/png;base64,{}", encode_base64(&png))
+                }));
+            }
+            render_project_preview_cached(src, sig, thumb)
         }
         "set_clip" => {
             if let Some(cid) = args.get("clip").and_then(|v| v.as_str()) {
@@ -702,20 +777,30 @@ pub(super) fn try_call_studio_tool(engine: &mut SceneEngine, name: &str, args: &
             }
             poll_external_activity(engine, true);
             let st = build_studio_state_json(engine, true);
+            let lp_cnt = st["live_projects"].as_array().map(|a| a.len()).unwrap_or(0);
+            let lib_tot = st["library_total"].as_u64().unwrap_or(0);
             let txt = format!(
-                "MeshForge Studio ready (v={}, objects={}, rigs={}, emitters={}, ui_v={}, sfx_v={}).",
-                st["version"], st["stats"]["objects"], st["stats"]["rigs"], st["stats"]["emitters"], st["ui_version"], st["sfx_version"]
+                "MeshForge Studio ready (v={}, objs={}, rigs={}, emitters={}, ui_v={}, sfx_v={}, projects={}, assets={}).",
+                st["version"], st["stats"]["objects"], st["stats"]["rigs"], st["stats"]["emitters"], st["ui_version"], st["sfx_version"], lp_cnt, lib_tot
             );
+            let compact = json!({
+                "version": st["version"],
+                "stats": st["stats"],
+                "ui_version": st["ui_version"],
+                "sfx_version": st["sfx_version"],
+                "live_projects_count": lp_cnt,
+                "library_total": lib_tot
+            });
             Some(json!({
                 "content": [{ "type": "text", "text": txt }],
-                "structuredContent": st
+                "structuredContent": compact
             }))
         }
         "meshforge_studio_action" => {
             let payload = handle_studio_action(engine, args);
             Some(match payload {
                 Ok(v) => json!({
-                    "content": [{ "type": "text", "text": serde_json::to_string(&v).unwrap_or_default() }],
+                    "content": [{ "type": "text", "text": "ok" }],
                     "structuredContent": v
                 }),
                 Err(e) => super::tool_err(e),
@@ -761,5 +846,16 @@ mod tests {
         let sfx_res = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"meshforge_studio_action","arguments":{"action":"sfx_exec","dsl":"preset slash"}}}"#).unwrap();
         assert!(sfx_res["result"]["structuredContent"]["wav_data_url"].as_str().unwrap().starts_with("data:audio/wav;base64,"));
         assert!(sfx_res["result"]["structuredContent"]["spectrogram_data_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+
+        // Verify Live Monitor exposes active live session + live:ui / live:3d previews even without disk files
+        let st_res = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"meshforge_studio_action","arguments":{"action":"state"}}}"#).unwrap();
+        let projs = st_res["result"]["structuredContent"]["live_projects"].as_array().unwrap();
+        assert!(!projs.is_empty(), "live_projects must never be empty when live UI/3D/SFX session is active");
+
+        let p_ui = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"meshforge_studio_action","arguments":{"action":"project_preview","source":"live:ui","sig":"live:ui:test"}}}"#).unwrap();
+        assert!(p_ui["result"]["structuredContent"]["data_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+
+        let p_3d = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"meshforge_studio_action","arguments":{"action":"project_preview","source":"live:3d","sig":"live:3d:test"}}}"#).unwrap();
+        assert!(p_3d["result"]["structuredContent"]["data_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
     }
 }

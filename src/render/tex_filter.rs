@@ -7,19 +7,19 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::math::lerp_f32;
 use crate::textures::TextureMaps;
 
-pub(crate) struct MipLevel {
+pub struct MipLevel {
     pub width: u32,
     pub height: u32,
     pub albedo: Vec<u8>,    // RGBA8
     pub roughness: Vec<u8>, // R8
 }
 
-pub(crate) struct TexMipChain {
+pub struct TexMipChain {
     pub levels: Vec<MipLevel>, // level 0 = 1/2 res, level 1 = 1/4 res, ...
 }
 
 impl TexMipChain {
-    pub(crate) fn build(tm: &TextureMaps) -> Self {
+    pub fn build(tm: &TextureMaps) -> Self {
         let mut levels = Vec::new();
         let mut pw = tm.width as usize;
         let mut ph = tm.height as usize;
@@ -76,7 +76,7 @@ impl TexMipChain {
 }
 
 /// Byte-budgeted LRU cache keyed by monotonic `TextureMaps.uid` (never raw heap pointer, preventing ABA aliasing!).
-pub(crate) fn get_or_build_mip_chain(tm: &Arc<TextureMaps>) -> Arc<TexMipChain> {
+pub fn get_or_build_mip_chain(tm: &Arc<TextureMaps>) -> Arc<TexMipChain> {
     struct MipLru {
         entries: Vec<((u64, u32, u32, usize), Arc<TexMipChain>, usize)>,
         total_bytes: usize,
@@ -159,7 +159,7 @@ fn sample_bilinear_rgba_r(
 
 /// Trilinear filtered albedo (sRGB 0..1) and roughness (0..1) at continuous `lod >= 0.0`.
 #[inline]
-pub(crate) fn sample_trilinear_rgb_r(
+pub fn sample_trilinear_rgb_r(
     tm: &TextureMaps,
     mips: Option<&TexMipChain>,
     u: f32,
@@ -257,7 +257,7 @@ pub(crate) fn triplanar_texel_footprint(
 
 /// Bump attenuation factor `[0.0..1.0]` & roughness boost from texel footprint (prevents distant sparkle/moire).
 #[inline]
-pub(crate) fn footprint_bump_and_rough(footprint: f32, bump_scale: f32) -> (f32, f32) {
+pub fn footprint_bump_and_rough(footprint: f32, bump_scale: f32) -> (f32, f32) {
     let excess = (footprint - 1.0).max(0.0);
     let bump_atten = (1.0 / (1.0 + excess * 0.52)).clamp(0.04, 1.0);
     let rough_add = ((1.0 - bump_atten) * bump_scale.clamp(0.0, 2.0) * 0.20).min(0.28);

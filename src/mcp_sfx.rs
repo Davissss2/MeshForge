@@ -309,7 +309,7 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
             }
             let mut all_warnings = parsed_warnings;
             all_warnings.extend(upload_warnings);
-            Some(ok(serde_json::to_string_pretty(&json!({
+            Some(ok(serde_json::to_string(&json!({
                 "ok": all_ok,
                 "name": sp.name,
                 "warnings": all_warnings,
@@ -357,7 +357,7 @@ pub fn try_call_sfx_tool(engine: &SceneEngine, name: &str, args: &Value) -> Opti
                 }
             }
             let rep = audit_sfx_buffer(&buf);
-            Some(ok(serde_json::to_string_pretty(&json!({
+            Some(ok(serde_json::to_string(&json!({
                 "ok": rep.ok,
                 "autofix_actions": actions,
                 "audit": rep

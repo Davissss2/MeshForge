@@ -815,25 +815,25 @@ impl SceneEngine {
             high_w.transform(high_wm);
             let rgba = bake_high_to_low_normal_rgba(&low_w, &high_w, res, 0.15);
             let p = format!("{}_normal.png", out_prefix);
-            crate::mcp_roblox::ensure_parent_dir(&p);
+            crate::fs_util::ensure_parent_dir(&p);
             std::fs::write(&p, encode_png(res, res, &rgba)).map_err(|e| e.to_string())?;
         }
         if maps.contains("ao") {
             let rgba = bake_high_to_low_ao_rgba(&low_w, &high_m, high_wm, res, samples);
             let p = format!("{}_ao.png", out_prefix);
-            crate::mcp_roblox::ensure_parent_dir(&p);
+            crate::fs_util::ensure_parent_dir(&p);
             std::fs::write(&p, encode_png(res, res, &rgba)).map_err(|e| e.to_string())?;
         }
         if maps.contains("thickness") || maps.contains("thick") || maps.contains("sss") {
             let rgba = bake_high_to_low_thickness_rgba(&low_w, &high_m, high_wm, res, samples);
             let p = format!("{}_thickness.png", out_prefix);
-            crate::mcp_roblox::ensure_parent_dir(&p);
+            crate::fs_util::ensure_parent_dir(&p);
             std::fs::write(&p, encode_png(res, res, &rgba)).map_err(|e| e.to_string())?;
         }
         if maps.contains("curv") {
             let rgba = bake_curvature_rgba(&low_m, res);
             let p = format!("{}_curv.png", out_prefix);
-            crate::mcp_roblox::ensure_parent_dir(&p);
+            crate::fs_util::ensure_parent_dir(&p);
             std::fs::write(&p, encode_png(res, res, &rgba)).map_err(|e| e.to_string())?;
         }
         Ok(())

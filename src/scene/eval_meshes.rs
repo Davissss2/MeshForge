@@ -9,7 +9,7 @@ use super::{SceneEngine, SceneObject};
 use super::eval::{parse_vec3, sample_prefixed_prop};
 
 impl SceneEngine {
-    pub(crate) fn solve_all_rigs_at<'a>(
+    pub fn solve_all_rigs_at<'a>(
         &'a self,
         t: f32,
         clip: Option<&AnimClip>,

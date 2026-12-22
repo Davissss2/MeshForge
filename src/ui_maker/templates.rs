@@ -112,10 +112,19 @@ fn mk_layer(
         tint: String::new(),
         stroke_explicit: false,
         radius_explicit: false,
+        shadow_explicit: false,
+        bevel: false,
+        anchor: String::new(),
         image_scale: String::new(),
         slice_scale: 0.0,
         slice_insets: false,
         viewbox: None,
+        lip: String::new(),
+        hide_on_touch: false,
+        auto_w: false,
+        auto_h: false,
+        child_anchor: String::new(),
+        child_off: None,
     }
 }
 

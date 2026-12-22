@@ -1,7 +1,7 @@
 pub mod diag_overlay;
 mod env;
 mod gif;
-pub(crate) mod post;
+pub mod post;
 mod post_cinematic;
 mod prepare;
 pub mod qa_diff;
@@ -10,7 +10,7 @@ mod shade;
 mod shadow;
 mod sheets;
 mod sky_cosmos;
-pub(crate) mod tex_filter;
+pub mod tex_filter;
 pub mod vfx_qa;
 mod water;
 
@@ -25,7 +25,6 @@ pub use sheets::{
     render_sheet_png, render_sheet_png_ex, render_shots_contact_png, render_vfx_time_sheet_png,
     FilmstripOptions,
 };
-#[cfg(test)]
 pub use sheets::{build_filmstrip_timestamps, build_filmstrip_timestamps_ex};
 #[allow(unused_imports)]
 pub(crate) use prepare::{apply_impact_frame_rgba, compute_vertex_curvature};

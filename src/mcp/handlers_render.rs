@@ -601,7 +601,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                 crate::video::render_scene_video(engine, &opts)
             };
             match res {
-                Ok(r) => tool_ok(serde_json::to_string_pretty(&r).unwrap_or_default()),
+                Ok(r) => tool_ok(serde_json::to_string(&r).unwrap_or_default()),
                 Err(e) => tool_err(format!("scene_video error: {}", e)),
             }
         }
@@ -776,7 +776,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                         obj.insert("auto_fixed".into(), json!(fixed));
                     }
                 }
-                tool_ok(serde_json::to_string_pretty(&aud).unwrap_or_default())
+                tool_ok(serde_json::to_string(&aud).unwrap_or_default())
             }
         }
         "scene_anim_audit" => {
@@ -831,7 +831,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                 }
             } else {
                 let res = if auto_fix { engine.audit_animation_fix(samples) } else { engine.audit_animation(samples) };
-                tool_ok(serde_json::to_string_pretty(&res).unwrap_or_default())
+                tool_ok(serde_json::to_string(&res).unwrap_or_default())
             }
         }
         "scene_rig_info" => {
@@ -846,7 +846,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                     Err(e) => tool_err(format!("LIVE rig_info error: {}", e)),
                 }
             } else {
-                tool_ok(serde_json::to_string_pretty(&engine.rig_info_json(rig_filter)).unwrap_or_default())
+                tool_ok(serde_json::to_string(&engine.rig_info_json(rig_filter)).unwrap_or_default())
             }
         }
         "scene_bake_maps" => {
@@ -923,7 +923,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                 if let Some(bp) = budget_prof {
                     rep["budget"] = engine.budget_check(bp);
                 }
-                tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
+                tool_ok(serde_json::to_string(&rep).unwrap_or_default())
             }
         }
         "scene_anchors" => {
@@ -938,7 +938,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                     Err(e) => tool_err(format!("LIVE anchors error: {}", e)),
                 }
             } else {
-                tool_ok(serde_json::to_string_pretty(&engine.object_anchors_json(obj_filter)).unwrap_or_default())
+                tool_ok(serde_json::to_string(&engine.object_anchors_json(obj_filter)).unwrap_or_default())
             }
         }
         "scene_diff" => {
@@ -974,7 +974,7 @@ fn call_render_export_tool(engine: &mut SceneEngine, live_addr: Option<&str>, na
                 crate::mcp_roblox::ensure_parent_dir(hp);
                 let _ = fs::write(hp, png);
             }
-            tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default())
+            tool_ok(serde_json::to_string(&rep).unwrap_or_default())
         }
         _ => tool_err(format!("Unknown tool '{}'", name)),
     }

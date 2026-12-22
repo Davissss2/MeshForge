@@ -269,7 +269,7 @@ pub(super) fn apply_theme_module_palette(
         r#"-- Shared Theme Palette (references `{mod_name}` ModuleScript with safe fallback)
 local _ThemeRS = game:GetService("ReplicatedStorage")
 local function _loadThemeModule(modPath: string): any
-	local ok, mod = pcall(function()
+	local ok, mod: any = pcall(function()
 		local cur: Instance? = nil
 		if string.find(modPath, ".", 1, true) or string.find(modPath, "/", 1, true) then
 			local segs = string.split(string.gsub(modPath, "/", "."), ".")
@@ -279,15 +279,17 @@ local function _loadThemeModule(modPath: string): any
 			else cur = _ThemeRS end
 			for idx = startIdx, #segs do
 				if not cur then break end
-				if segs[idx] == "Parent" then cur = cur.Parent
-				else cur = cur:FindFirstChild(segs[idx]) end
+				local node: Instance = cur
+				if segs[idx] == "Parent" then cur = node.Parent
+				else cur = node:FindFirstChild(segs[idx]) end
 			end
 		else
-			cur = (script and script.Parent and script.Parent:FindFirstChild(modPath))
+			local sp = script.Parent
+			cur = (if sp then sp:FindFirstChild(modPath) else nil)
 				or _ThemeRS:FindFirstChild(modPath, true)
 		end
 		if cur and cur:IsA("ModuleScript") then
-			return require(cur)
+			return (require :: any)(cur)
 		end
 		return nil
 	end)

@@ -800,6 +800,7 @@ pub(super) struct RectStyle<'a> {
     pub grad_angle: f32,
     pub shine: bool,
     pub brackets: bool,
+    pub lip: Option<[u8; 3]>,
 }
 
 pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, st: &RectStyle<'_>) {
@@ -811,7 +812,7 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
         blur_region(canvas, x0, y0, rw, rh, st.blur_px, rad);
     }
     if st.radius <= 0 && st.pattern.is_empty() && bw == 2 && st.skew_px == 0
-        && !st.glossy && alpha >= 0.99 && st.fill_opacity >= 0.99 && st.blur_px == 0 && st.grad_angle.abs() < 0.5 && !st.shine && !st.brackets
+        && !st.glossy && st.lip.is_none() && alpha >= 0.99 && st.fill_opacity >= 0.99 && st.blur_px == 0 && st.grad_angle.abs() < 0.5 && !st.shine && !st.brackets
     {
         draw_panel_box(canvas, x0, y0, rw, rh, st.top, st.bot, st.border, st.corner, st.cut, st.show_glow, false);
         return;
@@ -855,7 +856,16 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
             let (col, extra_a) = if is_border {
                 (st.border, 1.0f32)
             } else {
-                let mut base = sample_gradient(st.top, st.bot, tx, ty, st.grad_angle);
+                let mut base = if st.pattern == "stripes" && st.top != st.bot {
+                    // Alternating 2-tone awning stripes with vertical volume shading (1:1 parity with Roblox addStripes)
+                    let band_cnt = ((rw as f32 / (rh.max(1) as f32 * 0.65)).round() as i32).clamp(6, 20);
+                    let band_w = (rw as f32 / band_cnt as f32).max(4.0);
+                    let idx = ((ux / band_w).floor() as i32).rem_euclid(2);
+                    let stripe_col = if idx == 0 { st.top } else { st.bot };
+                    lerp_rgb(stripe_col, [0, 0, 0], ty * 0.14)
+                } else {
+                    sample_gradient(st.top, st.bot, tx, ty, st.grad_angle)
+                };
                 let mut rf_a = 1.0f32;
                 if radial_fade {
                     let r = ((tx - 0.5) * 2.0).hypot((ty - 0.5) * 2.0);
@@ -876,22 +886,36 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
                         let edge_soft = ((inner_d - 2.2) / 3.0).clamp(0.0, 1.0);
                         base = lerp_rgb(base, [255, 255, 255], 0.28 * y_soft * edge_soft);
                     }
-                    // Smooth 3D darker bottom lip bevel (tapered along rounded corners & strictly inside contour)
-                    let lip_h = (inner_h * 0.14).clamp(3.0, 8.0);
-                    let dist_bot = (rh - bw) as f32 - fy;
-                    if dist_bot < lip_h && inner_d > 0.5 {
-                        let lip_t = ((lip_h - dist_bot) / lip_h).clamp(0.0, 1.0);
-                        let edge_soft = ((inner_d - 0.5) / 2.0).clamp(0.0, 1.0);
-                        let corner_fade = if rad > 1.0 {
-                            let dx_c = ((ux - hw).abs() - (hw - rad)).max(0.0);
-                            (1.0 - (dx_c / rad).powi(2)).clamp(0.0, 1.0)
-                        } else {
-                            1.0
-                        };
-                        base = lerp_rgb(base, [0, 0, 0], 0.20 * lip_t * edge_soft * corner_fade);
+                    // Smooth 3D darker bottom lip bevel (when explicit lip color is unset)
+                    if st.lip.is_none() {
+                        let lip_h = (inner_h * 0.12).clamp(1.5, 8.0);
+                        let dist_bot = (rh - bw) as f32 - fy;
+                        if dist_bot < lip_h && inner_d > 0.5 {
+                            let lip_t = ((lip_h - dist_bot) / lip_h).clamp(0.0, 1.0);
+                            let edge_soft = ((inner_d - 0.5) / 2.0).clamp(0.0, 1.0);
+                            let corner_fade = if rad > 1.0 {
+                                let dx_c = ((ux - hw).abs() - (hw - rad)).max(0.0);
+                                (1.0 - (dx_c / rad).powi(2)).clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            };
+                            base = lerp_rgb(base, [0, 0, 0], 0.20 * lip_t * edge_soft * corner_fade);
+                        }
                     }
                 }
-                base = apply_pattern_rgb(base, st.pattern, (ux.round() as i32) + sk_abs, ly, rw, ty, st.anim_t);
+                if let Some(lip_rgb) = st.lip {
+                    let inner_d = -(sd + bw as f32);
+                    let lip_h = (inner_h * 0.10).clamp(1.5, 10.0);
+                    let dist_bot = (rh - bw) as f32 - fy;
+                    if dist_bot < lip_h && inner_d > 0.5 {
+                        let edge_soft = ((inner_d - 0.5) / 1.5).clamp(0.0, 1.0);
+                        let top_blend = ((lip_h - dist_bot) / 1.8).clamp(0.0, 1.0);
+                        base = lerp_rgb(base, lip_rgb, top_blend * edge_soft);
+                    }
+                }
+                if !(st.pattern == "stripes" && st.top != st.bot) {
+                    base = apply_pattern_rgb(base, st.pattern, (ux.round() as i32) + sk_abs, ly, rw, ty, st.anim_t);
+                }
                 if st.shine {
                     base = apply_shine_rgb(base, tx, ty, st.anim_t);
                 }

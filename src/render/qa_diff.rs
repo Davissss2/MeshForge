@@ -688,7 +688,7 @@ pub fn compare_image_files(
     let (rw, rh, ref_rgba) = decode_image_rgba(&ref_bytes).ok_or_else(|| format!("Invalid image: {}", ref_path))?;
     let (rep, hmap) = compare_rgba_vs_ref(&cur_rgba, cw, ch, &ref_rgba, rw, rh, heatmap_out.is_some());
     if let (Some(hp), Some(png)) = (heatmap_out, hmap) {
-        crate::mcp_roblox::ensure_parent_dir(hp);
+        crate::fs_util::ensure_parent_dir(hp);
         std::fs::write(hp, png).map_err(|e| format!("Failed writing heatmap {}: {}", hp, e))?;
     }
     Ok(rep)

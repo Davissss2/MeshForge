@@ -11,8 +11,8 @@ use super::types::{
 
 pub const UI_COMPACT_SPEC: &str = r#"MeshForge UI Micro-DSL (AI-first, newline or ';' separated, supports auto-layout, tokens, multi-node components, rich text, vector paths & 9-slice PNG art):
 INIT/GLOBAL:
-  ui [WxH] [mode=hud|modal|prompt|surface_gui] [format=desktop_16_9|hd_720|mobile_portrait|mobile_landscape|tablet_4_3|square_card|steam_capsule|roblox_thumb] [theme=cozy_choco|cartoon_sim|anime_jjs|horror_diegetic|cyber_hud|roblox_sim|anime_emerald|pixel_armory|rpg_bronze|tactical_dark|pastel_arcade|clean_pro] [title="..."]
-  template <name> | theme <name> | format <fmt> | mode hud|modal|prompt|surface_gui | clear
+  ui [WxH] [mode=hud|modal|prompt|surface_gui] [format=desktop_16_9|hd_720|mobile_portrait|mobile_landscape|tablet_4_3|square_card|steam_capsule|roblox_thumb] [theme=cozy_choco|cartoon_sim|anime_jjs|horror_diegetic|cyber_hud|roblox_sim|anime_emerald|pixel_armory|rpg_bronze|tactical_dark|pastel_arcade|clean_pro] [font=nunito|montserrat|fredoka|buildersans|gotham|serif|pixel] [title="..."]
+  template <name> | theme <name> | font <name> | format <fmt> | mode hud|modal|prompt|surface_gui | clear
   token $<name> <value>  # live design token (`token?` / `param` sets default only if unset by --var)
   include "tokens.uidsl" # modular file import (`include?` skips silently if missing)
   comp <Name> [k=def ...] { <widgets...> } | use <Name> [id=..] [k=val ...] [x=.. y=.. w=.. h=..]
@@ -22,11 +22,12 @@ INIT/GLOBAL:
   card "<badge>" "<title>" preset=<p> [rarity=#hex] [sub="..."]
   component <Name> ["Title"] [sub="..."] [bg=#top,#bot] [border=#hex] [fg=#hex]
 AUTO-LAYOUT CONTAINERS (native Roblox UIListLayout/UIGridLayout/ScrollingFrame via scroll=y|x|xy or dynamic=true):
-  hstack|vstack <id> [scroll=y|x|xy] [dynamic=true] [anchor=tl|tc|tr|ml|c|mr|bl|bc|br|fill] [off=dx,dy] [size=w,h|50%,30%] [rect=x,y,w,h] [gap=10] [pad=12] [justify=start|center|end|between|stretch] [align=start|center|end|stretch] [aspect=16:9] [bg=#top,#bot] [border=#hex] [rad=12] [blur=8] { ... }
+  hstack|vstack <id> [scroll=y|x|xy] [dynamic=true] [anchor=tl|tc|tr|ml|c|mr|bl|bc|br|fill] [off=dx,dy] [size=w,h|50%,30%] [w=auto] [rect=x,y,w,h] [gap=10] [pad=12] [justify=start|center|end|between|stretch] [align=start|center|end|stretch] [aspect=16:9] [bg=#top,#bot] [border=#hex] [rad=12] [gloss=true] [lip=#hex] [pat=stripes] [blur=8] { ... }
+  zstack|overlay <id> [anchor=...] [off=dx,dy] [size=w,h] [w=auto] [bg=#top,#bot] [rad=12] [clip=0|1] { child anchor=tl|tr|bl|br|center off=dx,dy [hide_on_touch=true] ... }
   grid <id> cols=4 [scroll=y] [dynamic=true] [anchor=c] [size=w,h] [gap=10] [pad=12] [bg=#top,#bot] { ... }
-WIDGETS (standalone with rect=/anchor= OR inside containers with optional w=/h=/flex=):
+WIDGETS (standalone with rect=/anchor= OR inside containers with optional w=/h=/w=auto/flex=):
   panel|btn|img_btn|bar|radial|divider|badge|text|image|icon3d|icon2d|slot|input|toggle|slider|tooltip|dialogue|minimap|skill_node|path <id> ["Text"|"M 0,0 L 100,20 Z"]
-  attrs: path="M..." viewbox="0 0 W H" font_px=N clip=1 img="path.png" asset="rbxassetid://..." tint=#hex clickable=true scale=fit|crop|stretch|tile|slice|1..6 slice=l,t,r,b|x0,y0,x1,y1 slice_scale=1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot]|#RRGGBBAA|transparent border=#hex fg=#hex accent=#hex r|rad=N cut=N stroke=N skew=N rot=deg glow=#hex glow_r=N glow_op=0..1 role=backdrop|fx|glow|chrome val=0..1 font=black|extrabold|bold|semibold|regular|nunito|montserrat|buildersans|fredoka|sans|pixel font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg|radial|radial_fade icon=... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
+  attrs: w=auto h=auto aspect=W:H gloss=true lip=#hex hide_on_touch=true path="M..." viewbox="0 0 W H" font_px=N clip=1 img="path.png" asset="rbxassetid://..." tint=#hex clickable=true scale=fit|crop|stretch|tile|slice|1..6 slice=l,t,r,b|x0,y0,x1,y1 slice_scale=1 rpath="HUD.Coins.ValueLabel" active=false scroll=y|x|xy bg=#top[,#bot]|#RRGGBBAA|transparent border=#hex fg=#hex accent=#hex r|rad=N cut=N stroke=N skew=N rot=deg glow=#hex glow_r=N glow_op=0..1 role=backdrop|fx|glow|chrome val=0..1 font=black|extrabold|bold|semibold|regular|nunito|montserrat|buildersans|fredoka|sans|pixel font_path="font.ttf" pat=stripes|rainbow|halftone|grid|hex anim=bob|pulse|rainbow|shine blur=N sblur=N op=0..1 grad=deg|radial|radial_fade icon=close|... preset=<3d> dsl="..." yaw=N pitch=N state=normal|hover|pressed|disabled|active align=left|center|right sub="..." extra="x99|CD:0.4|parent_id"
   icon2d names: coin|coin_round|gem|star|sparkle|heart|shield|sword|slash|gear|search|close|crown|lock|check|play|bag|bolt|flame|trophy|plus|minus|arrow_r|arrow_l|volume|helmet|dice|scroll|shop|book|skull|hand|portal|user|bell|mail|map|home|refresh
   rich text inline markup in labels: [#RRGGBB]colored[/] and [ico:star|heart|coin|sword|shield|bolt|flame|gem|crown|check|play]
 INCREMENTAL PATCH:
@@ -297,8 +298,22 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "sub" | "sub_text" => layer.sub_text = v.clone(),
             "x" => if let Ok(n) = v.parse() { layer.x = n; },
             "y" => if let Ok(n) = v.parse() { layer.y = n; },
-            "w" => if let Ok(n) = v.parse() { layer.w = n; },
-            "h" => if let Ok(n) = v.parse() { layer.h = n; },
+            "w" => {
+                if v.eq_ignore_ascii_case("auto") {
+                    layer.auto_w = true;
+                } else if let Ok(n) = v.parse() {
+                    layer.w = n;
+                    layer.auto_w = false;
+                }
+            }
+            "h" => {
+                if v.eq_ignore_ascii_case("auto") {
+                    layer.auto_h = true;
+                } else if let Ok(n) = v.parse() {
+                    layer.h = n;
+                    layer.auto_h = false;
+                }
+            }
             "pos" => if let Some((x, y)) = parse_pair_i32(v) { layer.x = x; layer.y = y; },
             "size" => if let Some((w, h)) = parse_pair_i32(v) { layer.w = w; layer.h = h; },
             "rect" => if let Some((x, y, w, h)) = parse_rect_i32(v) { layer.x = x; layer.y = y; layer.w = w; layer.h = h; },
@@ -309,11 +324,22 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
                     layer.bg_bot = sp.next().map(|s| s.trim().into()).unwrap_or_else(|| t.trim().into());
                 }
             }
+            "fill" => {
+                if matches!(layer.kind.as_str(), "bar" | "radial" | "slider" | "toggle") {
+                    layer.accent = v.clone();
+                } else {
+                    let mut sp = v.split(',');
+                    if let Some(t) = sp.next() {
+                        layer.bg_top = t.trim().into();
+                        layer.bg_bot = sp.next().map(|s| s.trim().into()).unwrap_or_else(|| t.trim().into());
+                    }
+                }
+            }
             "bg_top" => layer.bg_top = v.clone(),
             "bg_bot" => layer.bg_bot = v.clone(),
             "border" | "brd" => layer.border = v.clone(),
             "fg" | "color" => layer.fg = v.clone(),
-            "accent" | "ac" => layer.accent = v.clone(),
+            "accent" | "ac" | "bar_color" | "fill_color" => layer.accent = v.clone(),
             "r" | "rad" | "radius" => if let Ok(n) = v.parse() {
                 layer.radius_px = n;
                 layer.radius_explicit = true;
@@ -362,8 +388,17 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "pat" | "pattern" => layer.pattern = v.clone(),
             "anim" => layer.anim = v.clone(),
             "blur" | "blur_px" => if let Ok(n) = v.parse() { layer.blur_px = n; },
-            "sblur" | "shadow_blur" => if let Ok(n) = v.parse() { layer.shadow_blur = n; },
-            "shadow" => layer.shadow = v != "0" && v != "false",
+            "sblur" | "shadow_blur" => if let Ok(n) = v.parse() {
+                layer.shadow_blur = n;
+                if n > 0 {
+                    layer.shadow = true;
+                    layer.shadow_explicit = true;
+                }
+            },
+            "shadow" => {
+                layer.shadow = v != "0" && v != "false" && v != "none";
+                layer.shadow_explicit = true;
+            }
             "op" | "opacity" => if let Ok(f) = v.parse() { layer.opacity = f; },
             "grad" | "grad_angle" => {
                 let low = v.to_lowercase();
@@ -457,7 +492,14 @@ fn apply_layer_attrs(layer: &mut UiLayer, parsed: &ParsedAttrs) {
             "font_px" | "px" => if let Ok(f) = v.parse() { layer.font_px = f; },
             "tstroke" | "text_stroke" => if let Ok(f) = v.parse() { layer.text_stroke = f; },
             "tborder" | "text_border" => layer.text_border = if v == "none" { String::new() } else { v.clone() },
-            "glossy" => layer.glossy = Some(v != "0" && !v.eq_ignore_ascii_case("false")),
+            "gloss" | "glossy" => layer.glossy = Some(v != "0" && !v.eq_ignore_ascii_case("false")),
+            "bevel" | "inner_bevel" => layer.bevel = v != "0" && !v.eq_ignore_ascii_case("false"),
+            "lip" | "lip_color" => {
+                layer.lip = if v.is_empty() || v.eq_ignore_ascii_case("none") { String::new() } else { v.clone() };
+            }
+            "hide_on_touch" | "desktop_only" => {
+                layer.hide_on_touch = v != "0" && !v.eq_ignore_ascii_case("false");
+            }
             "clickable" | "click" => layer.clickable = v != "0" && !v.eq_ignore_ascii_case("false"),
             "tint" | "img_tint" | "image_color" => {
                 layer.tint = if v.is_empty() || v.eq_ignore_ascii_case("none") { String::new() } else { v.clone() };
@@ -801,6 +843,65 @@ fn parse_aspect_val(raw: &str) -> Option<f32> {
     t.parse::<f32>().ok().filter(|f| *f > 0.01)
 }
 
+/// Computes snug pixel width (`w=auto`) from real font metrics + horizontal padding (+ optional icon).
+pub(super) fn compute_snug_layer_w(layer: &UiLayer) -> i32 {
+    let fstyle = layer.font_path.as_deref().unwrap_or(layer.font_style.as_str());
+    let sc = layer.font_scale.clamp(1, 6) as i32;
+    let eff_px = if layer.font_px > 0.5 {
+        layer.font_px.clamp(6.0, 240.0)
+    } else if fstyle == "pixel" {
+        (sc * 7) as f32
+    } else {
+        super::font::ttf_px_h(sc)
+    };
+    let text_w = if layer.text.is_empty() {
+        0
+    } else {
+        layer
+            .text
+            .split('\n')
+            .map(|ln| super::font::styled_text_width_px(ln, eff_px, fstyle))
+            .max()
+            .unwrap_or(0)
+    };
+    let pad_x = if layer.layout_pad > 0 {
+        layer.layout_pad as i32
+    } else if layer.kind == "text" {
+        8
+    } else {
+        18
+    };
+    let icon_extra = if layer.icon.is_empty() {
+        0
+    } else {
+        let ir = (layer.h.max(24) / 4).clamp(7, 16);
+        ir * 2 + if layer.text.is_empty() { 0 } else { 10 }
+    };
+    let safety = if layer.text.is_empty() { 0 } else { 6 };
+    (text_w + icon_extra + pad_x * 2 + safety).max(28)
+}
+
+/// Computes snug pixel height (`h=auto`) from real font metrics + vertical padding.
+pub(super) fn compute_snug_layer_h(layer: &UiLayer) -> i32 {
+    let fstyle = layer.font_path.as_deref().unwrap_or(layer.font_style.as_str());
+    let sc = layer.font_scale.clamp(1, 6) as i32;
+    let eff_px = if layer.font_px > 0.5 {
+        layer.font_px.clamp(6.0, 240.0)
+    } else if fstyle == "pixel" {
+        (sc * 7) as f32
+    } else {
+        super::font::ttf_px_h(sc)
+    };
+    let lines = layer.text.split('\n').count().max(1) as i32;
+    let lh = super::font::text_visual_h_px(eff_px, fstyle);
+    let pad_y = if layer.layout_pad > 0 { layer.layout_pad as i32 } else if layer.kind == "text" { 4 } else { 10 };
+    (lh * lines + (lines - 1) * 6 + pad_y * 2).max(24)
+}
+
+fn is_container_cmd(cmd: &str) -> bool {
+    matches!(cmd, "hstack" | "vstack" | "grid" | "zstack" | "overlay")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_container(
     kind: &str,
@@ -815,6 +916,11 @@ fn layout_container(
 ) {
     let id = header_tokens.get(1).map(|s| unquote(s)).unwrap_or_else(|| format!("{}_{}", kind, spec.layers.len() + 1));
     let parsed = parse_attrs(if header_tokens.len() > 2 { &header_tokens[2..] } else { &[] });
+
+    let is_zstack = matches!(kind, "zstack" | "overlay");
+    let canonical_kind = if is_zstack { "zstack" } else { kind };
+    let container_auto_w = get_attr(&parsed.kv, "w").map(|s| s.eq_ignore_ascii_case("auto")).unwrap_or(false);
+    let container_auto_h = get_attr(&parsed.kv, "h").map(|s| s.eq_ignore_ascii_case("auto")).unwrap_or(false);
 
     let (bx, by, bw, bh) = box_rect;
     let mut rx = bx;
@@ -841,18 +947,38 @@ fn layout_container(
         rx = p.0; ry = p.1;
     }
 
-    let has_visual_chrome = get_attr(&parsed.kv, "bg").is_some()
-        || get_attr(&parsed.kv, "bg_top").is_some()
+    let is_opaque_bg = |key: &str| -> bool {
+        get_attr(&parsed.kv, key)
+            .map(|raw| {
+                let t = raw.trim();
+                if t.is_empty()
+                    || t.eq_ignore_ascii_case("transparent")
+                    || t.eq_ignore_ascii_case("none")
+                    || t.eq_ignore_ascii_case("clear")
+                {
+                    return false;
+                }
+                if t.starts_with('#') && t.len() == 9 && &t[7..9] == "00" {
+                    return false;
+                }
+                true
+            })
+            .unwrap_or(false)
+    };
+    let has_visual_chrome = is_opaque_bg("bg")
+        || is_opaque_bg("bg_top")
         || get_attr(&parsed.kv, "border").is_some()
         || get_attr(&parsed.kv, "blur").is_some()
         || get_attr(&parsed.kv, "asset").is_some()
         || get_attr(&parsed.kv, "img").is_some()
+        || get_attr(&parsed.kv, "lip").is_some()
         || parsed.text.is_some();
-    let default_pad = if !has_visual_chrome { 0 } else if is_nested { 4 } else { 12 };
+    let default_pad = if !has_visual_chrome || is_zstack { 0 } else if is_nested { 4 } else { 12 };
     let pad: i32 = get_attr(&parsed.kv, "pad").and_then(|s| s.parse().ok()).unwrap_or(default_pad).clamp(0, 64);
     let gap: i32 = get_attr(&parsed.kv, "gap").and_then(|s| s.parse().ok()).unwrap_or(10).clamp(0, 64);
     let cols: i32 = get_attr(&parsed.kv, "cols").and_then(|s| s.parse().ok()).unwrap_or(3).clamp(1, 12);
     let mut top_extra = 0;
+    let bg_layer_idx = spec.layers.len();
     {
         let mut bg = UiLayer::new(&id, "panel", rx, ry, rw, rh);
         if !has_visual_chrome {
@@ -861,8 +987,11 @@ fn layout_container(
         }
         apply_layer_attrs(&mut bg, &parsed);
         bg.x = rx; bg.y = ry; bg.w = rw; bg.h = rh;
+        if let Some(anc) = get_attr(&parsed.kv, "anchor") {
+            bg.anchor = anc.to_lowercase();
+        }
         // Always retain container layout metadata so `resolve_retained_layouts` & `apply_format` reflow DSL blocks live!
-        bg.layout_kind = kind.to_string();
+        bg.layout_kind = canonical_kind.to_string();
         bg.layout_cols = cols as u32;
         bg.layout_gap = gap as u32;
         bg.layout_pad = pad as u32;
@@ -874,7 +1003,7 @@ fn layout_container(
                 }
             }
         }
-        if kind == "hstack" && bg.align_items.is_empty() {
+        if canonical_kind == "hstack" && bg.align_items.is_empty() {
             bg.align_items = "center".into();
         }
         if bg.parent_id.is_none() {
@@ -892,12 +1021,26 @@ fn layout_container(
     }
 
     let child_stmts = split_statements(inner_body);
-    if child_stmts.is_empty() { return; }
+    if child_stmts.is_empty() {
+        if container_auto_w && !spec.layers[bg_layer_idx].text.is_empty() {
+            let snug = compute_snug_layer_w(&spec.layers[bg_layer_idx]).min(bw);
+            spec.layers[bg_layer_idx].w = snug;
+            if !is_nested {
+                if let Some(anc) = get_attr(&parsed.kv, "anchor") {
+                    let off = get_attr(&parsed.kv, "off").and_then(parse_pair_i32).unwrap_or_else(|| default_anchor_offset(anc));
+                    let (ax, ay, aw, ah) = resolve_anchor(anc, off, snug, rh, bx, by, bw, bh);
+                    spec.layers[bg_layer_idx].x = ax; spec.layers[bg_layer_idx].y = ay;
+                    spec.layers[bg_layer_idx].w = aw; spec.layers[bg_layer_idx].h = ah;
+                }
+            }
+        }
+        return;
+    }
 
-    let ix = rx + pad;
-    let iy = ry + pad + top_extra;
-    let iw = (rw - pad * 2).max(16);
-    let ih = (rh - pad * 2 - top_extra).max(16);
+    let mut ix = rx + pad;
+    let mut iy = ry + pad + top_extra;
+    let mut iw = (rw - pad * 2).max(16);
+    let mut ih = (rh - pad * 2 - top_extra).max(16);
 
     struct ChildItem {
         is_container: bool,
@@ -907,6 +1050,9 @@ fn layout_container(
         req_w: Option<i32>,
         req_h: Option<i32>,
         flex: f32,
+        anchor: Option<String>,
+        off: Option<(i32, i32)>,
+        aspect: Option<f32>,
     }
     let mut items = Vec::with_capacity(child_stmts.len());
     for st in child_stmts {
@@ -917,9 +1063,12 @@ fn layout_container(
             if toks.is_empty() { continue; }
             let cmd = toks[0].to_lowercase();
             let pa = parse_attrs(if toks.len() > 2 { &toks[2..] } else { &[] });
-            let sz_pair = get_attr(&pa.kv, "size").and_then(parse_pair_i32);
-            let req_w = get_attr(&pa.kv, "w").and_then(|s| s.parse().ok()).or_else(|| sz_pair.map(|p| p.0));
-            let req_h = get_attr(&pa.kv, "h").and_then(|s| s.parse().ok()).or_else(|| sz_pair.map(|p| p.1));
+            let sz_pair = get_attr(&pa.kv, "size").and_then(|s| parse_size_pair(s, iw, ih));
+            let req_w = get_attr(&pa.kv, "w").and_then(|s| parse_dim_px(s, iw)).or_else(|| sz_pair.map(|p| p.0));
+            let req_h = get_attr(&pa.kv, "h").and_then(|s| parse_dim_px(s, ih)).or_else(|| sz_pair.map(|p| p.1));
+            let aspect = get_attr(&pa.kv, "aspect").or_else(|| get_attr(&pa.kv, "aspect_ratio")).and_then(parse_aspect_val);
+            let anchor = get_attr(&pa.kv, "anchor").map(|s| s.to_string());
+            let off = get_attr(&pa.kv, "off").and_then(parse_pair_i32);
             // Give nested grids generous default flex based on row count so cards don't get squeezed or overflow
             let default_flex = if cmd == "grid" {
                 let gcols = get_attr(&pa.kv, "cols").and_then(|s| s.parse::<usize>().ok()).unwrap_or(2).max(1);
@@ -930,48 +1079,135 @@ fn layout_container(
                 1.0f32
             };
             let flex = get_attr(&pa.kv, "flex").and_then(|s| s.parse().ok()).unwrap_or(default_flex).max(0.1);
-            items.push(ChildItem { is_container: true, cmd, tokens: toks, body, req_w, req_h, flex });
+            items.push(ChildItem { is_container: true, cmd, tokens: toks, body, req_w, req_h, flex, anchor, off, aspect });
         } else {
             let toks = tokenize_line(&st);
             if toks.is_empty() { continue; }
             let cmd = toks[0].to_lowercase();
             let pa = parse_attrs(if toks.len() > 2 { &toks[2..] } else { &[] });
-            let sz_pair = get_attr(&pa.kv, "size").and_then(parse_pair_i32);
-            let req_w = get_attr(&pa.kv, "w").and_then(|s| s.parse().ok()).or_else(|| sz_pair.map(|p| p.0));
-            let req_h = get_attr(&pa.kv, "h").and_then(|s| s.parse().ok()).or_else(|| sz_pair.map(|p| p.1));
+            let sz_pair = get_attr(&pa.kv, "size").and_then(|s| parse_size_pair(s, iw, ih));
+            let mut req_w = get_attr(&pa.kv, "w").and_then(|s| parse_dim_px(s, iw)).or_else(|| sz_pair.map(|p| p.0));
+            let mut req_h = get_attr(&pa.kv, "h").and_then(|s| parse_dim_px(s, ih)).or_else(|| sz_pair.map(|p| p.1));
+            let is_auto_w = get_attr(&pa.kv, "w").map(|s| s.eq_ignore_ascii_case("auto")).unwrap_or(false);
+            let is_auto_h = get_attr(&pa.kv, "h").map(|s| s.eq_ignore_ascii_case("auto")).unwrap_or(false);
+            if is_auto_w || is_auto_h {
+                if let Some(wkind) = canonical_widget_kind(&cmd) {
+                    let mut tmp = UiLayer::new("auto", wkind, 0, 0, req_w.unwrap_or(iw), req_h.unwrap_or(ih));
+                    apply_layer_attrs(&mut tmp, &pa);
+                    if is_auto_w {
+                        req_w = Some(compute_snug_layer_w(&tmp));
+                    }
+                    if is_auto_h {
+                        req_h = Some(compute_snug_layer_h(&tmp));
+                    }
+                }
+            }
+            let aspect = get_attr(&pa.kv, "aspect").or_else(|| get_attr(&pa.kv, "aspect_ratio")).and_then(parse_aspect_val);
+            let anchor = get_attr(&pa.kv, "anchor").map(|s| s.to_string());
+            let off = get_attr(&pa.kv, "off").and_then(parse_pair_i32);
             let flex = get_attr(&pa.kv, "flex").and_then(|s| s.parse().ok()).unwrap_or(1.0f32).max(0.1);
-            items.push(ChildItem { is_container: false, cmd, tokens: toks, body: String::new(), req_w, req_h, flex });
+            items.push(ChildItem { is_container: false, cmd, tokens: toks, body: String::new(), req_w, req_h, flex, anchor, off, aspect });
         }
     }
     if items.is_empty() { return; }
 
+    // Support `w=auto` / `h=auto` on `hstack`/`vstack`/`zstack` containers from children intrinsic widths!
+    if container_auto_w && (canonical_kind == "hstack" || is_zstack) {
+        let sum_children: i32 = if canonical_kind == "hstack" {
+            let cw_sum: i32 = items.iter().map(|c| {
+                if let Some(w) = c.req_w { w }
+                else if let (Some(ar), Some(h)) = (c.aspect, c.req_h.or(Some(ih))) { (h as f32 * ar).round() as i32 }
+                else { 48 }
+            }).sum();
+            cw_sum + gap * (items.len() as i32 - 1).max(0)
+        } else {
+            items.iter().filter_map(|c| c.req_w).max().unwrap_or(iw)
+        };
+        let target_w = (sum_children + pad * 2).clamp(32, bw);
+        rw = target_w;
+        if !is_nested {
+            if let Some(anc) = get_attr(&parsed.kv, "anchor") {
+                let off = get_attr(&parsed.kv, "off").and_then(parse_pair_i32).unwrap_or_else(|| default_anchor_offset(anc));
+                let (ax, ay, aw, ah) = resolve_anchor(anc, off, rw, rh, bx, by, bw, bh);
+                rx = ax; ry = ay; rw = aw; rh = ah;
+            }
+        }
+        spec.layers[bg_layer_idx].x = rx;
+        spec.layers[bg_layer_idx].y = ry;
+        spec.layers[bg_layer_idx].w = rw;
+        spec.layers[bg_layer_idx].h = rh;
+        ix = rx + pad;
+        iy = ry + pad + top_extra;
+        iw = (rw - pad * 2).max(16);
+        ih = (rh - pad * 2 - top_extra).max(16);
+    }
+    if container_auto_h && canonical_kind == "vstack" {
+        let ch_sum: i32 = items.iter().map(|c| c.req_h.unwrap_or(36)).sum();
+        let target_h = (ch_sum + gap * (items.len() as i32 - 1).max(0) + pad * 2 + top_extra).clamp(28, bh);
+        rh = target_h;
+        if !is_nested {
+            if let Some(anc) = get_attr(&parsed.kv, "anchor") {
+                let off = get_attr(&parsed.kv, "off").and_then(parse_pair_i32).unwrap_or_else(|| default_anchor_offset(anc));
+                let (ax, ay, aw, ah) = resolve_anchor(anc, off, rw, rh, bx, by, bw, bh);
+                rx = ax; ry = ay; rw = aw; rh = ah;
+            }
+        }
+        spec.layers[bg_layer_idx].x = rx;
+        spec.layers[bg_layer_idx].y = ry;
+        spec.layers[bg_layer_idx].w = rw;
+        spec.layers[bg_layer_idx].h = rh;
+        ix = rx + pad;
+        iy = ry + pad + top_extra;
+        iw = (rw - pad * 2).max(16);
+        ih = (rh - pad * 2 - top_extra).max(16);
+    }
+
     let n = items.len() as i32;
     let mut rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(items.len());
-    match kind {
+    match canonical_kind {
         "hstack" => {
             let total_gap = gap * (n - 1).max(0);
             let avail_w = (iw - total_gap).max(n * 16);
-            let fixed_w: i32 = items.iter().filter_map(|c| c.req_w).sum();
-            let flex_cnt = items.iter().filter(|c| c.req_w.is_none()).count() as i32;
+            // Derive fixed width from aspect_ratio when w is omitted on an aspect-locked child in hstack
+            let eff_req_w: Vec<Option<i32>> = items.iter().map(|c| {
+                if c.req_w.is_some() {
+                    c.req_w
+                } else if let Some(ar) = c.aspect {
+                    let ch = c.req_h.unwrap_or(ih).min(ih).max(12);
+                    Some((ch as f32 * ar).round().max(12.0) as i32)
+                } else {
+                    None
+                }
+            }).collect();
+            let fixed_w: i32 = eff_req_w.iter().filter_map(|w| *w).sum();
+            let flex_cnt = eff_req_w.iter().filter(|w| w.is_none()).count() as i32;
             let flex_reserve = flex_cnt * 24;
             let fixed_scale = if fixed_w > 0 && fixed_w + flex_reserve > avail_w {
                 ((avail_w - flex_reserve).max(16) as f32) / (fixed_w as f32)
             } else {
                 1.0
             };
-            let scaled_fixed: i32 = items.iter().filter_map(|c| c.req_w).map(|w| ((w as f32 * fixed_scale).round() as i32).max(16)).sum();
-            let flex_sum: f32 = items.iter().filter(|c| c.req_w.is_none()).map(|c| c.flex).sum::<f32>().max(0.1);
+            let scaled_fixed: i32 = eff_req_w.iter().filter_map(|w| *w).map(|w| ((w as f32 * fixed_scale).round() as i32).max(16)).sum();
+            let flex_sum: f32 = items.iter().zip(eff_req_w.iter()).filter(|(_, rw)| rw.is_none()).map(|(c, _)| c.flex).sum::<f32>().max(0.1);
             let rem_w = (avail_w - scaled_fixed).max(16);
             let mut cx = ix;
             for (idx, c) in items.iter().enumerate() {
-                let mut cw = match c.req_w {
+                let mut cw = match eff_req_w[idx] {
                     Some(rw_i) => ((rw_i as f32 * fixed_scale).round() as i32).max(16),
                     None => ((rem_w as f32) * (c.flex / flex_sum)).round().max(16.0) as i32,
                 };
                 if idx + 1 == items.len() && cx + cw > ix + iw {
                     cw = (ix + iw - cx).max(16);
                 }
-                let ch = c.req_h.unwrap_or(ih).min(ih).max(12);
+                let mut ch = c.req_h.unwrap_or(ih).min(ih).max(12);
+                if let Some(ar) = c.aspect {
+                    let fit_w = (ch as f32 * ar).round().max(12.0) as i32;
+                    if fit_w <= cw {
+                        cw = fit_w;
+                    } else {
+                        ch = (cw as f32 / ar).round().min(ih as f32).max(12.0) as i32;
+                    }
+                }
                 let cy = iy + (ih - ch) / 2;
                 rects.push((cx, cy, cw, ch));
                 cx += cw + gap;
@@ -980,27 +1216,45 @@ fn layout_container(
         "vstack" => {
             let total_gap = gap * (n - 1).max(0);
             let avail_h = (ih - total_gap).max(n * 16);
-            let fixed_h: i32 = items.iter().filter_map(|c| c.req_h).sum();
-            let flex_cnt = items.iter().filter(|c| c.req_h.is_none()).count() as i32;
+            let eff_req_h: Vec<Option<i32>> = items.iter().map(|c| {
+                if c.req_h.is_some() {
+                    c.req_h
+                } else if let Some(ar) = c.aspect {
+                    let cw = c.req_w.unwrap_or(iw).min(iw).max(12);
+                    Some((cw as f32 / ar).round().min(ih as f32).max(12.0) as i32)
+                } else {
+                    None
+                }
+            }).collect();
+            let fixed_h: i32 = eff_req_h.iter().filter_map(|h| *h).sum();
+            let flex_cnt = eff_req_h.iter().filter(|h| h.is_none()).count() as i32;
             let flex_reserve = flex_cnt * 32;
             let fixed_scale = if fixed_h > 0 && fixed_h + flex_reserve > avail_h {
                 ((avail_h - flex_reserve).max(16) as f32) / (fixed_h as f32)
             } else {
                 1.0
             };
-            let scaled_fixed: i32 = items.iter().filter_map(|c| c.req_h).map(|h| ((h as f32 * fixed_scale).round() as i32).max(14)).sum();
-            let flex_sum: f32 = items.iter().filter(|c| c.req_h.is_none()).map(|c| c.flex).sum::<f32>().max(0.1);
+            let scaled_fixed: i32 = eff_req_h.iter().filter_map(|h| *h).map(|h| ((h as f32 * fixed_scale).round() as i32).max(14)).sum();
+            let flex_sum: f32 = items.iter().zip(eff_req_h.iter()).filter(|(_, rh)| rh.is_none()).map(|(c, _)| c.flex).sum::<f32>().max(0.1);
             let rem_h = (avail_h - scaled_fixed).max(16);
             let mut cy = iy;
             for (idx, c) in items.iter().enumerate() {
-                let mut ch = match c.req_h {
+                let mut ch = match eff_req_h[idx] {
                     Some(rh_i) => ((rh_i as f32 * fixed_scale).round() as i32).max(14),
                     None => ((rem_h as f32) * (c.flex / flex_sum)).round().max(14.0) as i32,
                 };
                 if idx + 1 == items.len() && cy + ch > iy + ih {
                     ch = (iy + ih - cy).max(14);
                 }
-                let cw = c.req_w.unwrap_or(iw).min(iw).max(16);
+                let mut cw = c.req_w.unwrap_or(iw).min(iw).max(16);
+                if let Some(ar) = c.aspect {
+                    let fit_h = (cw as f32 / ar).round().max(12.0) as i32;
+                    if fit_h <= ch {
+                        ch = fit_h;
+                    } else {
+                        cw = (ch as f32 * ar).round().min(iw as f32).max(12.0) as i32;
+                    }
+                }
                 rects.push((ix, cy, cw, ch));
                 cy += ch + gap;
             }
@@ -1015,12 +1269,43 @@ fn layout_container(
                 rects.push((ix + c * (cw + gap), iy + r * (ch + gap), cw, ch));
             }
         }
+        "zstack" => {
+            for c in &items {
+                let mut cw = c.req_w.unwrap_or(iw).max(12);
+                let mut ch = c.req_h.unwrap_or(ih).max(12);
+                if let Some(ar) = c.aspect {
+                    if c.req_w.is_some() && c.req_h.is_none() {
+                        ch = (cw as f32 / ar).round().max(12.0) as i32;
+                    } else if c.req_h.is_some() && c.req_w.is_none() {
+                        cw = (ch as f32 * ar).round().max(12.0) as i32;
+                    } else {
+                        let fit_h = (cw as f32 / ar).round().max(12.0) as i32;
+                        if fit_h <= ch {
+                            ch = fit_h;
+                        } else {
+                            cw = (ch as f32 * ar).round().max(12.0) as i32;
+                        }
+                    }
+                }
+                let anc = c.anchor.as_deref().unwrap_or("center");
+                let off = c.off.unwrap_or((0, 0));
+                let (ax, ay, aw, ah) = resolve_anchor(anc, off, cw, ch, ix, iy, iw, ih);
+                rects.push((ax, ay, aw, ah));
+            }
+        }
         _ => {}
     }
 
     for (item, crect) in items.into_iter().zip(rects.into_iter()) {
-        if item.is_container && matches!(item.cmd.as_str(), "hstack" | "vstack" | "grid") {
+        if item.is_container && is_container_cmd(&item.cmd) {
+            let before_idx = spec.layers.len();
             layout_container(&item.cmd, &item.tokens, &item.body, crect, true, Some(&id), depth, spec, warnings);
+            if is_zstack {
+                if let Some(l) = spec.layers.get_mut(before_idx) {
+                    l.child_anchor = item.anchor.clone().unwrap_or_else(|| "center".into());
+                    l.child_off = item.off.map(|(ox, oy)| [ox, oy]);
+                }
+            }
         } else if item.cmd == "use" {
             if let Some(cname) = item.tokens.get(1).map(|s| unquote(s)) {
                 let wrap_id = format!("{}_{}", cname, spec.layers.len() + 1);
@@ -1028,6 +1313,10 @@ fn layout_container(
                 wrap.opacity = 0.0;
                 wrap.shadow = false;
                 wrap.parent_id = Some(id.clone());
+                if is_zstack {
+                    wrap.child_anchor = item.anchor.clone().unwrap_or_else(|| "center".into());
+                    wrap.child_off = item.off.map(|(ox, oy)| [ox, oy]);
+                }
                 spec.layers.push(wrap);
                 instantiate_component(
                     &cname,
@@ -1047,7 +1336,11 @@ fn layout_container(
                 layer.clickable = true;
             }
             apply_layer_attrs(&mut layer, &pa);
-            // Always honor container-allocated slot unless explicit rect/pos was set, and clamp size to slot!
+            if is_zstack {
+                layer.child_anchor = item.anchor.clone().unwrap_or_else(|| "center".into());
+                layer.child_off = item.off.map(|(ox, oy)| [ox, oy]);
+            }
+            // Always honor container-allocated slot unless explicit rect/pos was set
             if get_attr(&pa.kv, "rect").is_none() && get_attr(&pa.kv, "pos").is_none() {
                 layer.x = crect.0;
                 layer.y = crect.1;
@@ -1056,16 +1349,21 @@ fn layout_container(
                 }
             }
             if get_attr(&pa.kv, "rect").is_none() {
-                layer.w = if get_attr(&pa.kv, "w").is_some() || get_attr(&pa.kv, "size").is_some() {
-                    layer.w.min(crect.2).max(12)
+                if is_zstack {
+                    layer.w = crect.2;
+                    layer.h = crect.3;
                 } else {
-                    crect.2
-                };
-                layer.h = if get_attr(&pa.kv, "h").is_some() || get_attr(&pa.kv, "size").is_some() {
-                    layer.h.min(crect.3).max(12)
-                } else {
-                    crect.3
-                };
+                    layer.w = if get_attr(&pa.kv, "w").is_some() || get_attr(&pa.kv, "size").is_some() {
+                        if layer.auto_w { crect.2 } else { layer.w.min(crect.2).max(12) }
+                    } else {
+                        crect.2
+                    };
+                    layer.h = if get_attr(&pa.kv, "h").is_some() || get_attr(&pa.kv, "size").is_some() {
+                        if layer.auto_h { crect.3 } else { layer.h.min(crect.3).max(12) }
+                    } else {
+                        crect.3
+                    };
+                }
             }
             spec.layers.push(layer);
         } else {
@@ -1188,7 +1486,7 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
             let toks = tokenize_line(head);
             if toks.is_empty() { continue; }
             let cmd = toks[0].to_lowercase();
-            if matches!(cmd.as_str(), "hstack" | "vstack" | "grid") {
+            if is_container_cmd(&cmd) {
                 let (cw, ch) = compute_ui_dimensions(spec);
                 layout_container(&cmd, &toks, body, (0, 0, cw as i32, ch as i32), false, None, depth, spec, warnings);
                 continue;
@@ -1208,10 +1506,11 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                         .trim_start_matches('$')
                         .trim_matches(|c| c == '{' || c == '}')
                         .to_string();
-                    let val = if rest.len() == 2 {
-                        unquote(&rest[1])
+                    let val_tokens = if rest.len() >= 3 && rest[1] == "=" { &rest[2..] } else { &rest[1..] };
+                    let val = if val_tokens.len() == 1 {
+                        unquote(&val_tokens[0])
                     } else {
-                        rest[1..].iter().map(|t| unquote(t)).collect::<Vec<_>>().join(" ")
+                        val_tokens.iter().map(|t| unquote(t)).collect::<Vec<_>>().join(" ")
                     };
                     if !key.is_empty() && (!is_default || !spec.tokens.contains_key(&key)) {
                         spec.tokens.insert(key, val);
@@ -1273,6 +1572,11 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                 }
                 if let Some(th) = get_attr(&pa.kv, "theme") {
                     if let Some(t) = UiTheme::by_name(th) { spec.theme = t; }
+                }
+                if let Some(fnt) = get_attr(&pa.kv, "font") {
+                    if !fnt.trim().is_empty() {
+                        spec.tokens.insert("__font".into(), fnt.trim().to_string());
+                    }
                 }
                 if let Some(title) = get_attr(&pa.kv, "title") {
                     spec.title = title.into();
@@ -1336,6 +1640,13 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                 if let Some(name) = rest.first().map(|s| unquote(s)) {
                     if let Some(t) = UiTheme::by_name(&name) { spec.theme = t; }
                     else { warnings.push(format!("Unknown theme '{}'", name)); }
+                }
+            }
+            "font" => {
+                if let Some(name) = rest.first().map(|s| unquote(s)) {
+                    if !name.trim().is_empty() {
+                        spec.tokens.insert("__font".into(), name.trim().to_string());
+                    }
                 }
             }
             "format" => {
@@ -1477,6 +1788,12 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                         layer.clickable = true;
                     }
                     apply_layer_attrs(&mut layer, &pa);
+                    if layer.auto_w {
+                        layer.w = compute_snug_layer_w(&layer);
+                    }
+                    if layer.auto_h {
+                        layer.h = compute_snug_layer_h(&layer);
+                    }
                     if wkind == "icon2d" {
                         let iname = if layer.icon.is_empty() { layer.text.as_str() } else { layer.icon.as_str() };
                         if !iname.is_empty() && !super::icons2d::is_known_icon2d(iname) {
@@ -1487,6 +1804,7 @@ fn exec_ui_dsl_depth(spec: &mut UiGridSpec, dsl: &str, depth: u8, warnings: &mut
                         let off = get_attr(&pa.kv, "off").and_then(parse_pair_i32).unwrap_or_else(|| default_anchor_offset(anc));
                         let (ax, ay, aw, ah) = resolve_anchor(anc, off, layer.w, layer.h, 0, 0, cw as i32, ch as i32);
                         layer.x = ax; layer.y = ay; layer.w = aw; layer.h = ah;
+                        layer.anchor = anc.to_lowercase();
                     }
                     // Support dot-scoped repeated names (`Slot_1.Icon`, `Slot_2.Icon`) without colliding across scopes
                     if layer.parent_id.is_none() && layer.roblox_path.is_none() {

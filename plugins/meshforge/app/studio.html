@@ -94,6 +94,28 @@ audio{width:100%;max-width:560px;height:36px}
 .pcard-file:hover{background:var(--bg3);color:var(--fg)}
 .pcard-actions{display:flex;gap:5px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--bd)}
 .pcard-actions button{padding:3px 8px;font-size:10.5px}
+.search-in{background:var(--bg2);color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:4px 9px;font-size:11.5px;min-width:160px;outline:none}
+.search-in:focus{border-color:var(--acc)}
+#paneMedia{align-items:stretch;justify-content:flex-start;padding:10px;gap:10px}
+.gal-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.gal-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;width:100%;align-content:start}
+.gcard{background:var(--bg2);border:1px solid var(--bd);border-radius:8px;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;transition:border-color .15s,transform .12s}
+.gcard:hover{border-color:var(--acc);transform:translateY(-1px)}
+.gcard-thumb{position:relative;aspect-ratio:16/11;background:#05060b;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.gcard-thumb img{width:100%;height:100%;object-fit:contain;display:block}
+.gcard-badge{position:absolute;top:5px;left:5px;background:rgba(10,12,18,.84);border:1px solid var(--bd);border-radius:4px;padding:1px 5px;font-size:9px;font-weight:700;text-transform:uppercase;color:var(--fg)}
+.gcard-age{position:absolute;bottom:5px;right:5px;background:rgba(10,12,18,.84);border:1px solid var(--bd);border-radius:4px;padding:1px 5px;font-size:9px;color:var(--fg2)}
+.gcard-info{padding:6px 8px;display:flex;flex-direction:column;gap:2px}
+.gcard-name{font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg)}
+.gcard-sub{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:10px;color:var(--fg2)}
+.gcard-proj{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gal-more{grid-column:1/-1;display:flex;justify-content:center;padding:8px 0}
+.lb-backdrop{position:fixed;inset:0;background:rgba(5,7,12,.92);z-index:100;display:none;flex-direction:column;padding:14px;gap:10px}
+.lb-backdrop.open{display:flex}
+.lb-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lb-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+.lb-stage img{max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;border:1px solid var(--bd);background:#05060b}
+.lb-meta{font-size:11px;color:var(--fg2);text-align:center}
 </style>
 </head>
 <body>
@@ -134,7 +156,7 @@ audio{width:100%;max-width:560px;height:36px}
     <button data-mode="render">CPU Render / AOV</button>
     <button data-mode="ui">UI 2D <span id="bui" class="badge">0</span></button>
     <button data-mode="sfx">SFX Audio <span id="bsfx" class="badge">0</span></button>
-    <button data-mode="media">Live Media <span id="bmedia" class="badge">0</span></button>
+    <button data-mode="media">Gallery <span id="bmedia" class="badge">0</span></button>
     <span class="spacer"></span>
     <button id="btnBones" class="active" title="Toggle X-Ray Rig Skeleton overlay in 3D">Bones</button>
     <button id="btnWire">Wire</button>
@@ -157,9 +179,11 @@ audio{width:100%;max-width:560px;height:36px}
       <div id="paneMonitor" class="view-pane active">
         <div class="mon-bar">
           <span id="monSummary" class="pill">Watching all parallel AIs...</span>
+          <input id="monSearch" class="search-in" type="search" placeholder="Filter projects..."/>
           <span class="spacer"></span>
-          <button id="btnMonActive" class="active">Active Only</button>
-          <button id="btnMonAll">All Projects</button>
+          <button id="btnMonGallery">Open Full Gallery</button>
+          <button id="btnMonActive">Active Only</button>
+          <button id="btnMonAll" class="active">All Projects</button>
         </div>
         <div id="monGrid" class="mon-grid"></div>
       </div>
@@ -207,16 +231,17 @@ audio{width:100%;max-width:560px;height:36px}
       </div>
 
       <div id="paneMedia" class="view-pane">
-        <div class="pane-bar">
-          <span id="mediaTitlePill" class="pill">No AI renders yet</span>
-          <button id="btnMediaPrev">Prev</button>
-          <button id="btnMediaNext">Next</button>
+        <div class="gal-bar">
+          <span id="galCount" class="pill">0 assets</span>
+          <select id="galProj" title="Filter by project"><option value="">All Projects</option></select>
+          <button data-gal-dom="all" class="active">All</button>
+          <button data-gal-dom="media">Images</button>
+          <button data-gal-dom="3d">3D</button>
+          <button data-gal-dom="ui">UI</button>
+          <button data-gal-dom="sfx">SFX</button>
+          <input id="galSearch" class="search-in" type="search" placeholder="Search files or projects..."/>
         </div>
-        <img id="mediaImg" class="stage-img" alt="Live AI Media" style="display:none"/>
-        <div id="mediaEmpty" class="empty-box">
-          <strong>Live AI Media Feed</strong>
-          <span>Every PNG, GIF, Filmstrip, VFX Flipbook, and Sheet rendered by AI tools appears here automatically in real time.</span>
-        </div>
+        <div id="galGrid" class="gal-grid"></div>
       </div>
 
       <div class="hud-top" id="glHudTop">
@@ -243,6 +268,22 @@ audio{width:100%;max-width:560px;height:36px}
     </aside>
   </main>
 </div>
+<div id="lightbox" class="lb-backdrop">
+  <div class="lb-top">
+    <span id="lbTitle" class="pill" style="max-width:460px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Preview</span>
+    <span id="lbPos" class="muted"></span>
+    <span class="spacer"></span>
+    <button id="lbPrev">Prev</button>
+    <button id="lbNext">Next</button>
+    <button id="lbOpenTool" class="primary" style="display:none">Open in Tab</button>
+    <button id="lbClose">Close (Esc)</button>
+  </div>
+  <div class="lb-stage">
+    <img id="lbImg" alt="Full Resolution Preview" style="display:none"/>
+    <div id="lbLoading" class="muted">Loading full resolution...</div>
+  </div>
+  <div id="lbMeta" class="lb-meta"></div>
+</div>
 <div id="toast" class="toast"></div>
 
 <script>
@@ -252,9 +293,22 @@ audio{width:100%;max-width:560px;height:36px}
   const pending = new Map();
   let hostCaps = {};
   let mode = 'monitor';
-  let monFilter = 'active';
+  let monFilter = 'all';
+  let monSearch = '';
+  let galProj = '';
+  let galDom = 'all';
+  let galSearch = '';
+  let galLimit = 60;
+  let lastMonKey = '';
+  let lastGalKey = '';
+  let currentGalItems = [];
+  let lbIdx = -1;
   const cardPreviewCache = new Map(); // sig -> { data_url, meta }
   const cardPreviewInFlight = new Set();
+  const thumbQueue = [];
+  let thumbRunning = 0;
+  const THUMB_CONCURRENCY = 4;
+  let thumbObserver = null;
   let uiMode = 'single';
   let dslKind = '3d';
   let sideTab = 'activity';
@@ -267,7 +321,7 @@ audio{width:100%;max-width:560px;height:36px}
   let state = {
     version: 0, ui_version: 0, sfx_version: 0, media_version: 0, domain_seq: 0, active_domain: '3d',
     objects: [], materials: [], rigs: [], clips: [], emitters: [], vfx_stacks: [],
-    activity: [], media: [], files: [], recent_files: [], live_projects: [], live_focus: {},
+    activity: [], media: [], files: [], recent_files: [], live_projects: [], library: [], library_total: 0, live_focus: {},
     stats: { objects: 0, tris: 0, rigs: 0, bones: 0, clips: 0, emitters: 0, vfx_stacks: 0 },
     timeline: { time: 0, duration: 1, clip: '' }, ui_summary: {}, sfx_summary: {}
   };
@@ -283,6 +337,9 @@ audio{width:100%;max-width:560px;height:36px}
 
   function applyHostContext(ctx) {
     if (!ctx) return;
+    if (ctx.theme) {
+      document.documentElement.setAttribute('data-theme', ctx.theme);
+    }
     if (ctx.styles && ctx.styles.variables) {
       const r = document.documentElement.style;
       for (const [k, v] of Object.entries(ctx.styles.variables)) {
@@ -293,19 +350,27 @@ audio{width:100%;max-width:560px;height:36px}
 
   window.addEventListener('message', (ev) => {
     const msg = ev.data;
-    if (!msg || msg.jsonrpc !== '2.0') return;
-    if (msg.id !== undefined && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(msg.error.message || 'RPC error'));
-      else resolve(msg.result);
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+    if (msg.id !== undefined && !msg.method) {
+      const entry = pending.get(msg.id);
+      if (entry) {
+        pending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(msg.error.message || 'RPC error'));
+        else entry.resolve(msg.result);
+      }
+      return;
+    }
+    if ((msg.method === 'ping' || msg.method === 'ui/resource-teardown') && msg.id !== undefined) {
+      window.parent.postMessage({ jsonrpc: '2.0', id: msg.id, result: {} }, '*');
       return;
     }
     if (msg.method === 'ui/notifications/host-context-changed') {
       applyHostContext(msg.params);
+    } else if (msg.method === 'ui/notifications/tool-input') {
+      // Tool launch acknowledged; state arrives on tool-result or initial refreshState
     } else if (msg.method === 'ui/notifications/tool-result') {
       const sc = msg.params && msg.params.structuredContent;
-      if (sc && sc.version !== undefined) ingestState(sc);
+      if (sc && sc.live_projects !== undefined) ingestState(sc);
       else refreshState(true);
     }
   });
@@ -711,60 +776,157 @@ audio{width:100%;max-width:560px;height:36px}
     document.getElementById('paneUi').classList.toggle('active', mode === 'ui');
     document.getElementById('paneSfx').classList.toggle('active', mode === 'sfx');
     document.getElementById('paneMedia').classList.toggle('active', mode === 'media');
-    if (mode === 'monitor') renderMonitor();
+    if (mode === 'monitor') renderMonitor(true);
+    else if (mode === 'media') renderGallery(true);
     else if (!skipSync) syncVisuals();
   }
 
-  function renderMonitor() {
+  function escHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function applyThumbToSlot(sig, data) {
+    document.querySelectorAll(`[data-thumb-sig="${CSS.escape(sig)}"]`).forEach(slot => {
+      const kind = slot.dataset.thumbKind || '';
+      const alt = slot.dataset.thumbAlt || '';
+      const badge = slot.dataset.thumbBadge || '';
+      const age = slot.dataset.thumbAge || '';
+      if (slot.classList.contains('gcard-thumb')) {
+        slot.innerHTML = `<img src="${data.data_url}" alt="${escHtml(alt)}" loading="lazy"/>` +
+          (badge ? `<span class="gcard-badge">${escHtml(badge)}</span>` : '') +
+          (age ? `<span class="gcard-age">${escHtml(age)}</span>` : '');
+      } else {
+        slot.innerHTML = `<img src="${data.data_url}" alt="${escHtml(alt)}" loading="lazy"/><span class="pcard-meta">${escHtml(data.meta || kind)}</span>`;
+      }
+    });
+  }
+
+  function pumpThumbQueue() {
+    while (thumbRunning < THUMB_CONCURRENCY && thumbQueue.length > 0) {
+      const job = thumbQueue.shift();
+      if (!job || cardPreviewCache.has(job.sig) || cardPreviewInFlight.has(job.sig)) continue;
+      cardPreviewInFlight.add(job.sig);
+      thumbRunning++;
+      callStudio('project_preview', { source: job.source, sig: job.sig, thumb: true })
+        .then(r => {
+          if (r && r.data_url) {
+            if (cardPreviewCache.size > 240) {
+              const firstKey = cardPreviewCache.keys().next().value;
+              cardPreviewCache.delete(firstKey);
+            }
+            const entry = { data_url: r.data_url, meta: r.meta || '' };
+            cardPreviewCache.set(job.sig, entry);
+            applyThumbToSlot(job.sig, entry);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          cardPreviewInFlight.delete(job.sig);
+          thumbRunning--;
+          pumpThumbQueue();
+        });
+    }
+  }
+
+  function observeThumbSlots(rootEl) {
+    if (!thumbObserver && typeof IntersectionObserver !== 'undefined') {
+      thumbObserver = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue;
+          const el = e.target;
+          thumbObserver.unobserve(el);
+          const src = el.dataset.thumbSrc, sig = el.dataset.thumbSig;
+          if (!src || !sig) continue;
+          const hit = cardPreviewCache.get(sig);
+          if (hit) { applyThumbToSlot(sig, hit); continue; }
+          if (!cardPreviewInFlight.has(sig)) {
+            thumbQueue.push({ source: src, sig });
+            pumpThumbQueue();
+          }
+        }
+      }, { rootMargin: '220px 0px' });
+    }
+    rootEl.querySelectorAll('[data-thumb-sig]').forEach(el => {
+      const sig = el.dataset.thumbSig, src = el.dataset.thumbSrc;
+      if (!sig || !src || cardPreviewCache.has(sig)) return;
+      if (thumbObserver) thumbObserver.observe(el);
+      else { thumbQueue.push({ source: src, sig }); pumpThumbQueue(); }
+    });
+  }
+
+  function openProjectGallery(projId) {
+    galProj = projId || '';
+    galDom = 'all';
+    galLimit = 60;
+    const sel = document.getElementById('galProj');
+    if (sel) sel.value = galProj;
+    document.querySelectorAll('[data-gal-dom]').forEach(b => b.classList.toggle('active', b.dataset.galDom === 'all'));
+    setMode('media', true);
+    renderGallery(true);
+  }
+
+  function renderMonitor(forceRebuild) {
     const grid = document.getElementById('monGrid');
     const projs = state.live_projects || [];
     const liveCnt = projs.filter(p => p.status === 'LIVE').length;
-    const recentCnt = projs.filter(p => p.status !== 'IDLE').length;
-    document.getElementById('bmon').textContent = `${liveCnt || recentCnt || projs.length}`;
+    document.getElementById('bmon').textContent = `${projs.length}`;
     let shown = monFilter === 'active'
       ? projs.filter(p => p.status === 'LIVE' || p.status === 'RECENT')
       : projs;
-    if (shown.length === 0) shown = projs.slice(0, 4);
+    if (monFilter === 'active' && shown.length === 0) shown = projs;
+    const q = monSearch.trim().toLowerCase();
+    if (q) shown = shown.filter(p => (p.id || '').toLowerCase().includes(q) || (p.latest_file || '').toLowerCase().includes(q));
+
+    const libTot = state.library_total || (state.library || []).length;
     document.getElementById('monSummary').textContent = liveCnt > 0
-      ? `${liveCnt} AI${liveCnt > 1 ? 's' : ''} working LIVE right now · ${shown.length} shown`
-      : `${shown.length} workspace project${shown.length === 1 ? '' : 's'} (auto-refreshing every 1.2s)`;
+      ? `${liveCnt} LIVE · ${shown.length}/${projs.length} projects · ${libTot} assets`
+      : `${shown.length}/${projs.length} projects · ${libTot} assets (auto-refreshing)`;
+
+    const renderKey = `${monFilter}|${q}|` + shown.map(p => `${p.id}:${p.status}:${p.file_count}:${p.preview_sig}`).join(';');
+    if (!forceRebuild && renderKey === lastMonKey) return;
+    lastMonKey = renderKey;
 
     if (!shown.length) {
-      grid.innerHTML = '<div class="empty-box" style="grid-column:1/-1;margin:auto"><strong>Waiting for AI projects...</strong><span>Start 1, 2, or more AIs in MeshForge — each active project appears here side by side in real time.</span></div>';
+      grid.innerHTML = '<div class="empty-box" style="grid-column:1/-1;margin:auto"><strong>Waiting for AI projects...</strong><span>Start 1, 2, or more AIs in MeshForge — each project &amp; asset appears here automatically in real time.</span></div>';
       return;
     }
 
     grid.innerHTML = shown.map(p => {
       const cached = cardPreviewCache.get(p.preview_sig);
+      const srcLeaf = (p.preview_source || '').split(/[\\/]/).pop();
       const imgHtml = cached && cached.data_url
-        ? `<img src="${cached.data_url}" alt="${p.id}"/><span class="pcard-meta">${cached.meta || p.preview_kind}</span>`
-        : `<div class="muted" style="padding:18px;text-align:center">Rendering live preview...<br/><code>${(p.preview_source||'').split('/').pop()}</code></div>`;
-      const recHtml = (p.recent || []).slice(0, 3).map(r =>
-        `<div class="pcard-file" data-open-file="${r.path}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="tag tag-${r.domain}">${r.domain}</span> ${r.name}</span><span>${fmtAge(r.age_s||0)}</span></div>`
+        ? `<img src="${cached.data_url}" alt="${escHtml(p.id)}" loading="lazy"/><span class="pcard-meta">${escHtml(cached.meta || p.preview_kind)}</span>`
+        : p.preview_source
+          ? `<div class="muted" style="padding:18px;text-align:center">Loading preview...<br/><code>${escHtml(srcLeaf)}</code></div>`
+          : `<div class="muted" style="padding:18px;text-align:center"><strong style="color:var(--fg)">${escHtml(p.latest_tool || p.latest_domain || 'Active')}</strong><br/><span>${escHtml(p.latest_summary || 'AI working in project...')}</span></div>`;
+      const recHtml = (p.recent || []).slice(0, 4).map(r =>
+        `<div class="pcard-file" data-open-file="${escHtml(r.path)}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="tag tag-${escHtml(r.domain)}">${escHtml(r.domain)}</span> ${escHtml(r.name)}</span><span>${fmtAge(r.age_s||0)}</span></div>`
       ).join('');
+      const imgCnt = p.image_count || 0;
       return `<div class="pcard ${p.status === 'LIVE' ? 'is-live' : ''}">
         <div class="pcard-head">
           <span class="dot" style="background:${p.status==='LIVE'?'var(--ok)':p.status==='RECENT'?'var(--warn)':'var(--fg2)'};box-shadow:${p.status==='LIVE'?'0 0 8px var(--ok)':'none'}"></span>
-          <span class="pcard-title">${p.id}</span>
-          <span class="pcard-status st-${p.status}">${p.status} · ${fmtAge(p.age_s||0)}</span>
+          <span class="pcard-title">${escHtml(p.id)}</span>
+          <span class="pcard-status st-${escHtml(p.status)}">${escHtml(p.status)} · ${fmtAge(p.age_s||0)}</span>
           <span class="spacer"></span>
-          <span class="muted">${p.file_count} files</span>
+          <span class="muted">${p.file_count} ${p.preview_source && p.preview_source.startsWith('live:') ? 'items' : 'files'}</span>
         </div>
-        <div class="pcard-media" data-inspect-proj="${p.id}" data-src="${p.preview_source}">${imgHtml}</div>
+        <div class="pcard-media" data-inspect-proj="${escHtml(p.id)}" data-src="${escHtml(p.preview_source || '')}" data-thumb-src="${escHtml(p.preview_source || '')}" data-thumb-sig="${escHtml(p.preview_sig || '')}" data-thumb-kind="${escHtml(p.preview_kind || '')}" data-thumb-alt="${escHtml(p.id)}">${imgHtml}</div>
         <div class="pcard-body">
           <div class="pcard-files">${recHtml}</div>
           <div class="pcard-actions">
-            ${p.latest_mforge ? `<button class="primary" data-act-3d="${p.latest_mforge}">3D Orbit</button>` : ''}
-            ${p.latest_mforge ? `<button data-act-render="${p.latest_mforge}">CPU PBR</button>` : ''}
-            ${p.latest_uidsl ? `<button data-act-ui="${p.latest_uidsl}">UI 2D</button>` : ''}
-            ${p.latest_sfx ? `<button data-act-sfx="${p.latest_sfx}">SFX</button>` : ''}
-            ${p.latest_image ? `<button data-act-img="${p.latest_image}">Full PNG</button>` : ''}
+            <button class="primary" data-act-gal="${escHtml(p.id)}">Gallery (${imgCnt || p.file_count})</button>
+            ${p.latest_mforge ? `<button data-act-3d="${escHtml(p.latest_mforge)}">3D Orbit</button>` : ''}
+            ${p.latest_mforge && !p.latest_mforge.startsWith('live:') ? `<button data-act-render="${escHtml(p.latest_mforge)}">CPU PBR</button>` : ''}
+            ${p.latest_uidsl ? `<button data-act-ui="${escHtml(p.latest_uidsl)}">UI 2D</button>` : ''}
+            ${p.latest_sfx ? `<button data-act-sfx="${escHtml(p.latest_sfx)}">SFX</button>` : ''}
           </div>
         </div>
       </div>`;
     }).join('');
 
     grid.querySelectorAll('[data-open-file]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.openFile));
+    grid.querySelectorAll('[data-act-gal]').forEach(el => el.onclick = () => openProjectGallery(el.dataset.actGal));
     grid.querySelectorAll('[data-act-3d]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.act3d));
     grid.querySelectorAll('[data-act-render]').forEach(el => el.onclick = async () => {
       await callStudio('exec', { file: el.dataset.actRender });
@@ -772,24 +934,116 @@ audio{width:100%;max-width:560px;height:36px}
     });
     grid.querySelectorAll('[data-act-ui]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.actUi));
     grid.querySelectorAll('[data-act-sfx]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.actSfx));
-    grid.querySelectorAll('[data-act-img]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.actImg));
-    grid.querySelectorAll('[data-inspect-proj]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.src));
+    grid.querySelectorAll('[data-inspect-proj]').forEach(el => el.onclick = () => {
+      const src = el.dataset.src;
+      if (src && (src.toLowerCase().endsWith('.png') || src.toLowerCase().endsWith('.gif') || src.toLowerCase().endsWith('.jpg') || src.toLowerCase().endsWith('.jpeg'))) {
+        openProjectGallery(el.dataset.inspectProj);
+      } else {
+        openWorkspaceFile(src);
+      }
+    });
+    observeThumbSlots(grid);
+  }
 
-    // Fetch missing/updated previews asynchronously without blocking UI
-    for (const p of shown) {
-      if (!p.preview_source || !p.preview_sig) continue;
-      if (cardPreviewCache.has(p.preview_sig) || cardPreviewInFlight.has(p.preview_sig)) continue;
-      cardPreviewInFlight.add(p.preview_sig);
-      callStudio('project_preview', { source: p.preview_source, sig: p.preview_sig })
-        .then(r => {
-          if (r && r.data_url) {
-            cardPreviewCache.set(p.preview_sig, { data_url: r.data_url, meta: r.meta || '' });
-            if (mode === 'monitor') renderMonitor();
-          }
-        })
-        .catch(() => {})
-        .finally(() => cardPreviewInFlight.delete(p.preview_sig));
+  function renderGallery(forceRebuild) {
+    const grid = document.getElementById('galGrid');
+    const allLib = state.library || [];
+    const projCounts = new Map();
+    for (const item of allLib) {
+      projCounts.set(item.project, (projCounts.get(item.project) || 0) + 1);
     }
+    const sel = document.getElementById('galProj');
+    const projOpts = Array.from(projCounts.entries()).sort((a, b) => b[1] - a[1]);
+    const optKey = projOpts.map(([k, v]) => `${k}:${v}`).join('|');
+    if (sel.dataset.optKey !== optKey) {
+      sel.dataset.optKey = optKey;
+      const cur = galProj;
+      sel.innerHTML = `<option value="">All Projects (${allLib.length})</option>` +
+        projOpts.map(([k, v]) => `<option value="${escHtml(k)}">${escHtml(k)} (${v})</option>`).join('');
+      sel.value = cur;
+    }
+
+    let items = allLib;
+    if (galProj) items = items.filter(i => i.project === galProj);
+    if (galDom !== 'all') items = items.filter(i => i.domain === galDom);
+    const q = galSearch.trim().toLowerCase();
+    if (q) items = items.filter(i => (i.name || '').toLowerCase().includes(q) || (i.project || '').toLowerCase().includes(q) || (i.path || '').toLowerCase().includes(q));
+    currentGalItems = items;
+
+    const total = items.length;
+    const shown = items.slice(0, galLimit);
+    document.getElementById('galCount').textContent = total > shown.length
+      ? `Showing ${shown.length} / ${total} assets`
+      : `${total} asset${total === 1 ? '' : 's'}`;
+
+    const galKey = `${galProj}|${galDom}|${q}|${galLimit}|${total}|` + (shown[0] ? shown[0].sig : '') + '|' + (shown[shown.length - 1] ? shown[shown.length - 1].sig : '');
+    if (!forceRebuild && galKey === lastGalKey) return;
+    lastGalKey = galKey;
+
+    if (!shown.length) {
+      grid.innerHTML = '<div class="empty-box" style="grid-column:1/-1;margin:auto"><strong>No assets match filter</strong><span>Clear filters or run AI tools to see every PNG, GIF, 3D scene, UI, and SFX here in real time.</span></div>';
+      return;
+    }
+
+    grid.innerHTML = shown.map((it, idx) => {
+      const cached = cardPreviewCache.get(it.sig);
+      const thumbInner = cached && cached.data_url
+        ? `<img src="${cached.data_url}" alt="${escHtml(it.name)}" loading="lazy"/><span class="gcard-badge">${escHtml(it.domain)}</span><span class="gcard-age">${fmtAge(it.age_s||0)}</span>`
+        : `<div class="muted" style="padding:10px;text-align:center;font-size:10px">${escHtml(it.domain.toUpperCase())}<br/>${Math.round((it.bytes||0)/1024)} KB</div><span class="gcard-badge">${escHtml(it.domain)}</span><span class="gcard-age">${fmtAge(it.age_s||0)}</span>`;
+      return `<div class="gcard" data-gal-idx="${idx}" title="${escHtml(it.path)}">
+        <div class="gcard-thumb" data-thumb-src="${escHtml(it.path)}" data-thumb-sig="${escHtml(it.sig)}" data-thumb-kind="${escHtml(it.domain)}" data-thumb-alt="${escHtml(it.name)}" data-thumb-badge="${escHtml(it.domain)}" data-thumb-age="${fmtAge(it.age_s||0)}">${thumbInner}</div>
+        <div class="gcard-info">
+          <div class="gcard-name">${escHtml(it.name)}</div>
+          <div class="gcard-sub"><span class="gcard-proj">${escHtml(it.project)}</span><span>${Math.round((it.bytes||0)/1024)} KB</span></div>
+        </div>
+      </div>`;
+    }).join('') + (total > shown.length
+      ? `<div class="gal-more"><button id="btnGalMore" class="primary">Load more (${total - shown.length} remaining)</button></div>`
+      : '');
+
+    grid.querySelectorAll('[data-gal-idx]').forEach(el => el.onclick = () => openLightbox(parseInt(el.dataset.galIdx, 10) || 0));
+    const moreBtn = document.getElementById('btnGalMore');
+    if (moreBtn) moreBtn.onclick = () => { galLimit += 60; renderGallery(true); };
+    observeThumbSlots(grid);
+  }
+
+  async function openLightbox(idx) {
+    if (!currentGalItems.length) return;
+    lbIdx = Math.max(0, Math.min(currentGalItems.length - 1, idx));
+    const it = currentGalItems[lbIdx];
+    const lb = document.getElementById('lightbox');
+    const img = document.getElementById('lbImg');
+    const loadEl = document.getElementById('lbLoading');
+    const openBtn = document.getElementById('lbOpenTool');
+    lb.classList.add('open');
+    document.getElementById('lbTitle').textContent = `[${it.project}] ${it.name}`;
+    document.getElementById('lbPos').textContent = `${lbIdx + 1} / ${currentGalItems.length}`;
+    document.getElementById('lbMeta').textContent = `${it.path} · ${Math.round((it.bytes||0)/1024)} KB · ${fmtAge(it.age_s||0)} ago`;
+    if (it.domain === '3d' || it.domain === 'ui' || it.domain === 'sfx') {
+      openBtn.style.display = 'inline-block';
+      openBtn.textContent = it.domain === '3d' ? 'Open in 3D Orbit' : (it.domain === 'ui' ? 'Open in UI 2D' : 'Open in SFX');
+      openBtn.onclick = () => { closeLightbox(); openWorkspaceFile(it.path); };
+    } else {
+      openBtn.style.display = 'none';
+    }
+    const cachedThumb = cardPreviewCache.get(it.sig);
+    if (cachedThumb && cachedThumb.data_url) {
+      img.src = cachedThumb.data_url; img.style.display = 'block'; loadEl.style.display = 'none';
+    } else {
+      img.style.display = 'none'; loadEl.style.display = 'block';
+    }
+    try {
+      const r = await callStudio('project_preview', { source: it.path, sig: it.sig, thumb: false });
+      if (lbIdx >= 0 && currentGalItems[lbIdx] && currentGalItems[lbIdx].sig === it.sig && r && r.data_url) {
+        img.src = r.data_url; img.style.display = 'block'; loadEl.style.display = 'none';
+        if (r.meta) document.getElementById('lbMeta').textContent = `${r.meta} · ${it.path} · ${fmtAge(it.age_s||0)} ago`;
+      }
+    } catch (_) {}
+  }
+
+  function closeLightbox() {
+    lbIdx = -1;
+    document.getElementById('lightbox').classList.remove('open');
   }
 
   // === State Ingestion ===
@@ -807,7 +1061,7 @@ audio{width:100%;max-width:560px;height:36px}
     const fp = document.getElementById('focusPill');
     const lf = s.live_focus || {};
     if (lf.target) {
-      const shortT = lf.target.split('/').slice(-2).join('/');
+      const shortT = lf.target.split(/[\\/]/).slice(-2).join('/');
       const ageTxt = lf.age_s < 60 ? `${lf.age_s}s` : (lf.age_s < 3600 ? `${Math.floor(lf.age_s/60)}m` : `${Math.floor(lf.age_s/3600)}h`);
       fp.style.display = 'inline-block';
       fp.textContent = `LIVE: ${shortT} (${ageTxt})`;
@@ -819,7 +1073,9 @@ audio{width:100%;max-width:560px;height:36px}
     document.getElementById('b3d').textContent = `${(st.objects||0) + (st.rigs||0) + vfxCnt}`;
     document.getElementById('bui').textContent = `${(s.ui_summary && s.ui_summary.layers) || 0}`;
     document.getElementById('bsfx').textContent = (s.sfx_summary && s.sfx_summary.has_audio) ? '1' : '0';
-    document.getElementById('bmedia').textContent = `${(s.media || []).length}`;
+    const libTot = s.library_total || (s.library || []).length || (s.media || []).length;
+    document.getElementById('bmedia').textContent = `${libTot}`;
+    document.getElementById('bmon').textContent = `${(s.live_projects || []).length}`;
 
     // Workspace files dropdown (.mforge, .uidsl, .sfx)
     const fsel = document.getElementById('fileSelect');
@@ -861,19 +1117,18 @@ audio{width:100%;max-width:560px;height:36px}
       hasFramedOnce = false;
     }
 
-    // In Live Monitor mode, stay on the split-grid so ALL parallel AIs update side by side without hijacking!
+    // Stay in Live Monitor or Gallery without hijacking when user is browsing!
     if (mode === 'monitor') {
-      renderMonitor();
+      renderMonitor(false);
+    } else if (mode === 'media') {
+      renderGallery(false);
     } else if (autoFollow && s.active_domain && (domChanged || focusChanged || (lastDomainSeq < 0 && s.domain_seq > 0))) {
       if (s.active_domain === 'ui' && (uiChanged || focusChanged)) setMode('ui', true);
       else if (s.active_domain === 'sfx' && (sfxChanged || focusChanged)) setMode('sfx', true);
-      else if (s.active_domain === 'media' && (mediaChanged || focusChanged)) { selectedMediaIdx = 0; setMode('media', true); }
+      else if (s.active_domain === 'media' && (mediaChanged || focusChanged)) { setMode('media', true); renderGallery(false); }
       else if ((s.active_domain === '3d' || s.active_domain === 'rig' || s.active_domain === 'vfx') && (vChanged || focusChanged)) {
         if (mode !== 'render') setMode('gl', true);
       }
-    } else {
-      const lp = s.live_projects || [];
-      document.getElementById('bmon').textContent = `${lp.filter(p => p.status === 'LIVE').length || lp.length}`;
     }
 
     renderSide();
@@ -881,7 +1136,7 @@ audio{width:100%;max-width:560px;height:36px}
     if (vChanged || (focusChanged && (mode === 'gl' || mode === 'render'))) { lastVersion = s.version; if (mode === 'gl' || mode === 'render') syncVisuals(); }
     if (uiChanged || (focusChanged && mode === 'ui')) { lastUiVer = s.ui_version || 0; if (mode === 'ui') loadUiPreview(); }
     if (sfxChanged || (focusChanged && mode === 'sfx')) { lastSfxVer = s.sfx_version || 0; if (mode === 'sfx') loadSfxPreview(); }
-    if (mediaChanged || (focusChanged && mode === 'media')) { lastMediaVer = s.media_version || 0; selectedMediaIdx = 0; if (mode === 'media') loadMediaItem(); }
+    if (mediaChanged) { lastMediaVer = s.media_version || 0; if (mode === 'media') renderGallery(false); }
     lastDomainSeq = s.domain_seq || 0;
   }
 
@@ -897,7 +1152,7 @@ audio{width:100%;max-width:560px;height:36px}
       } else if (mode === 'sfx') {
         await loadSfxPreview();
       } else if (mode === 'media') {
-        await loadMediaItem();
+        renderGallery(true);
       }
     } catch (_) {}
   }
@@ -939,63 +1194,76 @@ audio{width:100%;max-width:560px;height:36px}
     }
   }
 
-  async function loadMediaItem() {
-    const list = state.media || [];
-    const img = document.getElementById('mediaImg'), emp = document.getElementById('mediaEmpty'), pill = document.getElementById('mediaTitlePill');
-    if (!list.length) { img.style.display = 'none'; emp.style.display = 'flex'; pill.textContent = 'No AI renders yet'; return; }
-    selectedMediaIdx = Math.max(0, Math.min(list.length - 1, selectedMediaIdx));
-    const meta = list[selectedMediaIdx];
-    const r = await callStudio('media_item', { id: meta.id });
-    if (r && r.data_url) {
-      img.src = r.data_url; img.style.display = 'block'; emp.style.display = 'none';
-      pill.textContent = `[${selectedMediaIdx + 1}/${list.length}] ${r.title} (${Math.round((r.bytes||0)/1024)} KB)`;
-    }
-  }
-
   function fmtAge(sec) {
     if (sec < 60) return `${sec}s`;
     if (sec < 3600) return `${Math.floor(sec / 60)}m`;
-    return `${Math.floor(sec / 3600)}h`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)}h`;
+    return `${Math.floor(sec / 86400)}d`;
   }
 
   async function openWorkspaceFile(f) {
     if (!f) return;
+    if (f === 'live:ui') { setMode('ui'); return; }
+    if (f === 'live:3d') { setMode('gl'); return; }
+    if (f === 'live:sfx') { setMode('sfx'); return; }
+    if (f === 'live:media') { setMode('media'); return; }
+    const low = f.toLowerCase();
+    if (low.endsWith('.png') || low.endsWith('.gif') || low.endsWith('.jpg') || low.endsWith('.jpeg')) {
+      const idx = (state.library || []).findIndex(i => i.path === f);
+      if (idx >= 0) {
+        galProj = ''; galDom = 'all'; galSearch = '';
+        currentGalItems = state.library || [];
+        openLightbox(idx);
+        return;
+      }
+    }
     hasFramedOnce = false;
     const s = await callStudio('exec', { file: f });
-    const low = f.toLowerCase();
     if (low.endsWith('.uidsl')) setMode('ui', true);
     else if (low.endsWith('.sfx') || low.endsWith('.wav')) setMode('sfx', true);
-    else if (low.endsWith('.png') || low.endsWith('.gif')) { selectedMediaIdx = 0; setMode('media', true); }
+    else if (low.endsWith('.png') || low.endsWith('.gif') || low.endsWith('.jpg') || low.endsWith('.jpeg')) { setMode('media', true); renderGallery(true); }
     else setMode('gl', true);
     ingestState(s);
-    toast('Loaded ' + f.split('/').pop());
+    toast('Loaded ' + f.split(/[\\/]/).pop());
   }
 
   function renderSide() {
     const body = document.getElementById('sideBody');
     if (sideTab === 'activity') {
       const acts = (state.activity || []).slice().reverse();
-      const rec = (state.recent_files || []).slice(0, 16);
+      const rec = (state.recent_files || []).slice(0, 30);
       const lf = state.live_focus || {};
       body.innerHTML =
         (lf.target ? `<div class="card" style="border-color:${lf.age_s <= 180 ? 'var(--ok)' : 'var(--bd)'}"><h4>Live Focus <span>${(lf.source||'watch').toUpperCase()} · ${fmtAge(lf.age_s||0)}</span></h4>
-          <div class="row clickable" data-open-file="${lf.target}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="tag tag-${lf.domain||'3d'}">${lf.domain||'3d'}</span> ${lf.target}</span><span class="muted">Open</span></div></div>` : '') +
+          <div class="row clickable" data-open-file="${escHtml(lf.target)}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="tag tag-${escHtml(lf.domain||'3d')}">${escHtml(lf.domain||'3d')}</span> ${escHtml(lf.target)}</span><span class="muted">Open</span></div></div>` : '') +
         (rec.length ? `<div class="card"><h4>Workspace Live Watcher <span>${rec.length}</span></h4>
-          <div class="list">${rec.map(f => `<div class="row clickable" data-open-file="${f.path}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${f.path}"><span class="tag tag-${f.domain||'3d'}">${f.domain||'3d'}</span> ${f.path.split('/').slice(-2).join('/')}</span><span class="muted">${fmtAge(f.age_s||0)}</span></div>`).join('')}</div></div>` : '') +
+          <div class="list">${rec.map(f => `<div class="row clickable" data-open-file="${escHtml(f.path)}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(f.path)}"><span class="tag tag-${escHtml(f.domain||'3d')}">${escHtml(f.domain||'3d')}</span> ${escHtml(f.path.split(/[\\/]/).slice(-2).join('/'))}</span><span class="muted">${fmtAge(f.age_s||0)}</span></div>`).join('')}</div></div>` : '') +
         `<div class="card"><h4>Live AI Activity <span>${acts.length}</span></h4>
         <div class="list">${acts.length ? acts.map(a => {
           const dom = a.domain || '3d';
           const lbl = a.summary || a.tool;
-          return `<div class="row"><span class="${a.ok ? 'log-ok' : 'log-err'}" style="display:flex;align-items:center;gap:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${a.tool}: ${lbl}"><span class="tag tag-${dom}">${dom}</span>${lbl}</span><span class="muted">${a.ms ? a.ms+'ms' : a.tool}</span></div>`;
+          return `<div class="row"><span class="${a.ok ? 'log-ok' : 'log-err'}" style="display:flex;align-items:center;gap:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(a.tool)}: ${escHtml(lbl)}"><span class="tag tag-${escHtml(dom)}">${escHtml(dom)}</span>${escHtml(lbl)}</span><span class="muted">${a.ms ? a.ms+'ms' : escHtml(a.tool)}</span></div>`;
         }).join('') : '<div class="muted">Watching CLI, MCP &amp; workspace files automatically...</div>'}</div></div>` +
         ((state.media && state.media.length) ? `<div class="card"><h4>Live Renders &amp; Flipbooks <span>${state.media.length}</span></h4>
-          <div class="list">${state.media.map((m, i) => `<div class="row clickable" data-m-idx="${i}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="tag tag-${m.domain||'media'}">${m.domain||'img'}</span> ${m.title}</span><span class="muted">${Math.round((m.bytes||0)/1024)}KB</span></div>`).join('')}</div></div>` : '') +
+          <div class="list">${state.media.map((m, i) => `<div class="row clickable" data-m-idx="${i}" data-m-id="${m.id}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="tag tag-${escHtml(m.domain||'media')}">${escHtml(m.domain||'img')}</span> ${escHtml(m.title)}</span><span class="muted">${Math.round((m.bytes||0)/1024)}KB</span></div>`).join('')}</div></div>` : '') +
         (qaReport ? `<div class="card"><h4>Numeric QA <span>${qaReport.ok ? 'PASS' : qaReport.issue_count + ' issues'}</span></h4>
-          <div class="list">${(qaReport.summary_issues||[]).map(i => `<div class="row">${i}</div>`).join('') || '<div class="row log-ok">0 lint / framing / contact issues</div>'}</div></div>` : '');
+          <div class="list">${(qaReport.summary_issues||[]).map(i => `<div class="row">${escHtml(i)}</div>`).join('') || '<div class="row log-ok">0 lint / framing / contact issues</div>'}</div></div>` : '');
       body.querySelectorAll('[data-open-file]').forEach(el => el.onclick = () => openWorkspaceFile(el.dataset.openFile));
-      body.querySelectorAll('[data-m-idx]').forEach(el => el.onclick = () => {
-        selectedMediaIdx = parseInt(el.dataset.mIdx, 10) || 0;
-        setMode('media');
+      body.querySelectorAll('[data-m-id]').forEach(el => el.onclick = async () => {
+        const mid = parseInt(el.dataset.mId, 10) || 0;
+        const r = await callStudio('media_item', { id: mid });
+        if (r && r.data_url) {
+          lbIdx = 0; currentGalItems = [];
+          const lb = document.getElementById('lightbox');
+          const img = document.getElementById('lbImg');
+          document.getElementById('lbTitle').textContent = r.title || 'Live Media';
+          document.getElementById('lbPos').textContent = 'LIVE';
+          document.getElementById('lbMeta').textContent = `${r.mime || ''} · ${Math.round((r.bytes||0)/1024)} KB`;
+          document.getElementById('lbOpenTool').style.display = 'none';
+          document.getElementById('lbLoading').style.display = 'none';
+          img.src = r.data_url; img.style.display = 'block';
+          lb.classList.add('open');
+        }
       });
     } else if (sideTab === 'scene') {
       const rigs = state.rigs || [], clips = state.clips || [], emitters = state.emitters || [], stacks = state.vfx_stacks || [];
@@ -1069,8 +1337,34 @@ audio{width:100%;max-width:560px;height:36px}
 
   // === Controls ===
   document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
-  document.getElementById('btnMonActive').onclick = () => { monFilter = 'active'; document.getElementById('btnMonActive').classList.add('active'); document.getElementById('btnMonAll').classList.remove('active'); renderMonitor(); };
-  document.getElementById('btnMonAll').onclick = () => { monFilter = 'all'; document.getElementById('btnMonAll').classList.add('active'); document.getElementById('btnMonActive').classList.remove('active'); renderMonitor(); };
+  document.getElementById('btnMonActive').onclick = () => { monFilter = 'active'; document.getElementById('btnMonActive').classList.add('active'); document.getElementById('btnMonAll').classList.remove('active'); renderMonitor(true); };
+  document.getElementById('btnMonAll').onclick = () => { monFilter = 'all'; document.getElementById('btnMonAll').classList.add('active'); document.getElementById('btnMonActive').classList.remove('active'); renderMonitor(true); };
+  document.getElementById('btnMonGallery').onclick = () => openProjectGallery('');
+  document.getElementById('monSearch').oninput = (e) => { monSearch = e.target.value || ''; renderMonitor(true); };
+  document.getElementById('galProj').onchange = (e) => { galProj = e.target.value || ''; galLimit = 60; renderGallery(true); };
+  document.getElementById('galSearch').oninput = (e) => { galSearch = e.target.value || ''; galLimit = 60; renderGallery(true); };
+  document.querySelectorAll('[data-gal-dom]').forEach(b => b.onclick = () => {
+    galDom = b.dataset.galDom; galLimit = 60;
+    document.querySelectorAll('[data-gal-dom]').forEach(x => x.classList.toggle('active', x.dataset.galDom === galDom));
+    renderGallery(true);
+  });
+  document.getElementById('paneMedia').addEventListener('scroll', (e) => {
+    const el = e.target;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 280 && currentGalItems.length > galLimit) {
+      galLimit += 60;
+      renderGallery(true);
+    }
+  });
+  document.getElementById('lbClose').onclick = closeLightbox;
+  document.getElementById('lbPrev').onclick = () => { if (lbIdx > 0) openLightbox(lbIdx - 1); };
+  document.getElementById('lbNext').onclick = () => { if (lbIdx >= 0 && lbIdx < currentGalItems.length - 1) openLightbox(lbIdx + 1); };
+  document.getElementById('lightbox').onclick = (e) => { if (e.target.id === 'lightbox') closeLightbox(); };
+  window.addEventListener('keydown', (e) => {
+    if (lbIdx < 0) return;
+    if (e.key === 'Escape') closeLightbox();
+    else if (e.key === 'ArrowLeft' && lbIdx > 0) openLightbox(lbIdx - 1);
+    else if (e.key === 'ArrowRight' && lbIdx < currentGalItems.length - 1) openLightbox(lbIdx + 1);
+  });
   document.querySelectorAll('#sideTabs button').forEach(b => b.onclick = () => {
     sideTab = b.dataset.tab;
     document.querySelectorAll('#sideTabs button').forEach(x => x.classList.toggle('active', x.dataset.tab === sideTab));
@@ -1104,8 +1398,6 @@ audio{width:100%;max-width:560px;height:36px}
     await callStudio('sfx_exec', { dsl: b.dataset.sfxPreset });
     await loadSfxPreview(); toast('Synthesized ' + b.dataset.sfxPreset);
   });
-  document.getElementById('btnMediaPrev').onclick = () => { selectedMediaIdx = Math.max(0, selectedMediaIdx - 1); loadMediaItem(); };
-  document.getElementById('btnMediaNext').onclick = () => { selectedMediaIdx = Math.min((state.media||[]).length - 1, selectedMediaIdx + 1); loadMediaItem(); };
   document.getElementById('btnNormals').onclick = async () => {
     const s = await callStudio('exec', { dsl: 'normals all outside' });
     ingestState(s); toast('Shift+N: Recalculate Outside applied');
@@ -1168,8 +1460,8 @@ audio{width:100%;max-width:560px;height:36px}
   }
 
   async function boot() {
-    initGL();
-    setMode('monitor', true);
+    try { initGL(); } catch (_) {}
+    try { setMode('monitor', true); } catch (_) {}
     try {
       const initRes = await sendReq('ui/initialize', {
         appInfo: { name: 'MeshForge Studio', version: '0.7.0' },
@@ -1183,7 +1475,7 @@ audio{width:100%;max-width:560px;height:36px}
       }
       sendNotif('ui/notifications/initialized', {});
       await refreshState(true);
-      setInterval(() => refreshState(false), 1200);
+      setInterval(() => { if (!document.hidden) refreshState(false); }, 1500);
     } catch (_) {
       document.getElementById('sideBody').innerHTML = '<div class="card"><h4>Standalone Preview</h4><div class="muted">Open inside Antigravity to connect live to MeshForge MCP.</div></div>';
     }

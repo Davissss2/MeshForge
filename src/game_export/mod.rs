@@ -59,7 +59,6 @@ pub use roblox_plugin::{
 pub use roblox_skill::{build_roblox_skill_luau, build_roblox_skill_luau_split, RobloxSkillExportOptions};
 pub use roblox_vfx::export_scene_roblox_vfx_luau;
 pub use roblox_vfx_pack::{build_roblox_vfx_pack_luau, RobloxVfxPackOptions};
-#[cfg(test)]
 pub use shaders::generate_unreal_vfx_hlsl;
 
 /// Resolve active (or named) clip + primary rig from a SceneEngine and compile a self-contained Roblox Luau importer.
@@ -153,7 +152,7 @@ use crate::scene::SceneEngine;
 use crate::textures::encode_png;
 
 // Collect repeated/scattered mesh groups for Godot MultiMeshInstance3D / Unreal HISM GPU instancing
-pub(crate) fn collect_instanced_groups(engine: &SceneEngine) -> serde_json::Value {
+pub fn collect_instanced_groups(engine: &SceneEngine) -> serde_json::Value {
     let mut groups: std::collections::BTreeMap<String, Vec<serde_json::Value>> = std::collections::BTreeMap::new();
     for o in &engine.state.objects {
         if !o.visible || o.kind == "terrain" || o.kind == "plane" { continue; }
@@ -171,7 +170,7 @@ pub(crate) fn collect_instanced_groups(engine: &SceneEngine) -> serde_json::Valu
 }
 
 // Bake Heightmap (grayscale PNG) + RGBA Splatmap (R=grass, G=rock/slope, B=sand/low, A=snow/peak) for any `terrain` object
-pub(crate) fn bake_terrain_maps(engine: &SceneEngine) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+pub fn bake_terrain_maps(engine: &SceneEngine) -> Vec<(String, Vec<u8>, Vec<u8>)> {
     let mut out = Vec::new();
     for o in &engine.state.objects {
         if o.kind != "terrain" { continue; }

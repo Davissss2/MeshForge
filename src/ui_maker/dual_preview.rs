@@ -41,18 +41,65 @@ pub fn adapt_spec_to_viewport_with_insets(
     out.canvas_h = Some(th);
     out.format = Some(format_name.to_string());
 
+    let is_touch_viewport = {
+        let fl = format_name.to_ascii_lowercase();
+        fl.contains("mobile") || fl.contains("touch") || fl.contains("phone")
+    };
+    if is_touch_viewport {
+        let mut hidden_ids: std::collections::HashSet<String> = out
+            .layers
+            .iter()
+            .filter(|l| l.hide_on_touch)
+            .map(|l| l.id.clone())
+            .collect();
+        if !hidden_ids.is_empty() {
+            for _ in 0..4 {
+                let prev = hidden_ids.len();
+                for l in &out.layers {
+                    if let Some(ref pid) = l.parent_id {
+                        if hidden_ids.contains(pid) {
+                            hidden_ids.insert(l.id.clone());
+                        }
+                    }
+                }
+                if hidden_ids.len() == prev {
+                    break;
+                }
+            }
+            for l in &mut out.layers {
+                if l.hide_on_touch || hidden_ids.contains(&l.id) {
+                    l.visible = false;
+                }
+            }
+        }
+    }
+
+    let min_font_px = (14.2 * (th as f32 / 1080.0)).clamp(5.0, 8.0);
     let orig_dims: Vec<(i32, i32)> = out.layers.iter().map(|l| (l.w, l.h)).collect();
     for l in &mut out.layers {
         let x0 = inner_x + (l.x as f32 * sx).round() as i32;
         let y0 = inner_y + (l.y as f32 * sy).round() as i32;
         let x1 = inner_x + ((l.x + l.w) as f32 * sx).round() as i32;
         let y1 = inner_y + ((l.y + l.h) as f32 * sy).round() as i32;
-        l.x = x0;
-        l.y = y0;
-        l.w = (x1 - x0).max(8);
-        l.h = (y1 - y0).max(8);
+        if l.aspect_ratio > 0.01 {
+            // Scale aspect-locked icons/buttons uniformly by `sc = sx.min(sy)` so wide mobile viewports
+            // never inflate square children vertically inside vstack cards.
+            let uw = (l.w as f32 * sc).round().max(6.0) as i32;
+            let uh = (l.h as f32 * sc).round().max(6.0) as i32;
+            let cx = x0 + (x1 - x0) / 2;
+            let cy = y0 + (y1 - y0) / 2;
+            l.w = uw;
+            l.h = uh;
+            l.x = cx - uw / 2;
+            l.y = cy - uh / 2;
+        } else {
+            l.x = x0;
+            l.y = y0;
+            l.w = (x1 - x0).max(4);
+            l.h = (y1 - y0).max(4);
+        }
         if l.font_px > 0.5 {
-            l.font_px = (l.font_px * sc).clamp(8.0, 120.0);
+            l.font_px = (l.font_px * sc).clamp(min_font_px, 120.0);
         }
         l.radius_px = (l.radius_px as f32 * sc).round().max(0.0) as u32;
         if !l.stroke_none && l.stroke_px > 0 {

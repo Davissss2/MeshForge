@@ -280,14 +280,15 @@ function Component.Mount(parent: Instance, opts: ComponentMountOptions?): Compon
 	local Refs: { [string]: GuiObject } = {}
 	Refs[compRoot.Name] = compRoot
 	local _INTERNAL_NAMES: { [string]: boolean } = {
-		BgFill = true, ShapeArt = true, DropShadow = true, InnerBevel = true, InnerGloss = true,
+		BgFill = true, Content = true, ShapeArt = true, DropShadow = true, InnerBevel = true, InnerGloss = true,
+		Gloss = true, Lip = true, LipBack = true, StripesClip = true, CloseIcon = true, Bar1 = true, Bar2 = true,
 		RightClip = true, LeftClip = true, CenterMask = true, ModalBackdrop = true,
 		Label = true, Icon = true, Fill = true, Track = true, Knob = true,
 		Title = true, Rarity = true, CooldownLabel = true, Viewport = true,
 	}
 	local function _isInternalName(name: string): boolean
 		if _INTERNAL_NAMES[name] then return true end
-		if string.sub(name, -7) == "_Shadow" then return true end
+		if string.sub(name, -7) == "_Shadow" or string.sub(name, -13) == "_Shadow_Outer" then return true end
 		return false
 	end
 	for _, desc in ipairs(compRoot:GetDescendants()) do

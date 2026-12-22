@@ -37,7 +37,7 @@ impl SceneEngine {
 
     /// Non-destructively evaluate active `nla_strips` at time `t` into an ephemeral `AnimClip`.
     /// Returns `None` when `nla_strips` is empty (zero overhead for non-NLA scenes).
-    pub(crate) fn synthesize_nla_clip_at(&self, t: f32, need_spring_history: bool) -> Option<AnimClip> {
+    pub fn synthesize_nla_clip_at(&self, t: f32, need_spring_history: bool) -> Option<AnimClip> {
         if self.state.nla_strips.is_empty() {
             return None;
         }

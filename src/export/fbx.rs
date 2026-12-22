@@ -70,7 +70,7 @@ impl Default for FbxExportOptions {
 /// Project right-handed, non-mirrored world-space box UVs (top-down PNG V convention)
 /// from vertex position and triangle face normal so all 6 faces have +1 tangent handedness.
 #[inline]
-pub(crate) fn project_world_box_uv(wp: Vec3, fnrm: Vec3, scale: f32) -> [f32; 2] {
+pub fn project_world_box_uv(wp: Vec3, fnrm: Vec3, scale: f32) -> [f32; 2] {
     let ax = fnrm.x.abs();
     let ay = fnrm.y.abs();
     let az = fnrm.z.abs();

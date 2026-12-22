@@ -67,6 +67,14 @@ pub(crate) struct LiveFocus {
     pub ts_ms: u64,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct Live3dStats {
+    pub version: u64,
+    pub objects: usize,
+    pub rigs: usize,
+    pub vfx: usize,
+}
+
 struct LiveHub {
     activity: VecDeque<ActivityEntry>,
     media: VecDeque<LiveMediaEntry>,
@@ -74,6 +82,7 @@ struct LiveHub {
     media_version: u64,
     ui: LiveUiSnapshot,
     sfx: LiveSfxSnapshot,
+    scene_3d: Live3dStats,
     active_domain: String,
     domain_seq: u64,
     focus: LiveFocus,
@@ -93,6 +102,7 @@ impl Default for LiveHub {
                 ..Default::default()
             },
             sfx: LiveSfxSnapshot::default(),
+            scene_3d: Live3dStats::default(),
             active_domain: "3d".into(),
             domain_seq: 0,
             focus: LiveFocus::default(),
@@ -178,9 +188,9 @@ pub(crate) fn set_live_focus(source: &str, domain: &str, target: &str, ts_ms: u6
 }
 
 pub(crate) fn record_live_media(title: &str, domain: &str, mime: &str, bytes: &[u8]) {
-    const MAX_ITEM_BYTES: usize = 3_000_000;
-    const MAX_TOTAL_BYTES: usize = 8_000_000;
-    const MAX_MEDIA_ITEMS: usize = 8;
+    const MAX_ITEM_BYTES: usize = 4_000_000;
+    const MAX_TOTAL_BYTES: usize = 24_000_000;
+    const MAX_MEDIA_ITEMS: usize = 24;
     if bytes.is_empty() || bytes.len() > MAX_ITEM_BYTES {
         return;
     }
@@ -293,27 +303,45 @@ pub(crate) fn record_live_sfx(
 }
 
 pub(crate) fn capture_tool_media_output(tool: &str, args: &Value) {
-    let path_opt = match tool {
+    let mut paths: Vec<&str> = Vec::new();
+    match tool {
         "scene_render" | "scene_gif" | "scene_spritesheet" | "scene_vfx_sheet"
-        | "scene_vfx_flipbook" | "scene_filmstrip" | "scene_ui_grid" | "vfx_fluid" => {
-            args.get("path").or_else(|| args.get("out_path")).and_then(|v| v.as_str())
+        | "scene_vfx_flipbook" | "scene_filmstrip" | "scene_ui_grid" | "vfx_fluid"
+        | "ui_exec" | "ui_diff" | "prep_vfx" | "pbr_from_albedo" => {
+            for k in ["path", "out_path", "dual_path", "sheet_path", "output"] {
+                if let Some(p) = args.get(k).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                    paths.push(p);
+                }
+            }
         }
-        _ => None,
-    };
-    let Some(p) = path_opt else { return };
-    let low = p.to_ascii_lowercase();
-    let mime = if low.ends_with(".gif") {
-        "image/gif"
-    } else if low.ends_with(".png") {
-        "image/png"
-    } else {
-        return;
-    };
-    if let Ok(bytes) = std::fs::read(p) {
-        let fname = Path::new(p).file_name().and_then(|s| s.to_str()).unwrap_or(tool);
-        let dom = classify_tool_domain(tool);
-        record_live_media(&format!("{}: {}", tool, fname), dom, mime, &bytes);
+        _ => {}
     }
+    for p in paths {
+        let low = p.to_ascii_lowercase();
+        let mime = if low.ends_with(".gif") {
+            "image/gif"
+        } else if low.ends_with(".png") {
+            "image/png"
+        } else {
+            continue;
+        };
+        if let Ok(bytes) = std::fs::read(p) {
+            let fname = Path::new(p).file_name().and_then(|s| s.to_str()).unwrap_or(tool);
+            let dom = classify_tool_domain(tool);
+            record_live_media(&format!("{}: {}", tool, fname), dom, mime, &bytes);
+        }
+    }
+}
+
+fn is_valid_meshforge_workspace(p: &Path) -> bool {
+    let norm = p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    if norm.contains("/.gemini/") || norm.ends_with("/.gemini") {
+        return false;
+    }
+    if p.join("meshforge.json").is_file() || (p.join("Cargo.toml").is_file() && p.join("projects").is_dir()) {
+        return true;
+    }
+    p.join("projects").is_dir() && p.join("examples").is_dir()
 }
 
 pub(crate) fn resolve_workspace_root() -> PathBuf {
@@ -324,23 +352,23 @@ pub(crate) fn resolve_workspace_root() -> PathBuf {
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        if cwd.join("projects").is_dir() || cwd.join("examples").is_dir() {
+        if is_valid_meshforge_workspace(&cwd) {
             return cwd;
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors().skip(1).take(5) {
-            if anc.join("projects").is_dir() || anc.join("examples").is_dir() {
+            if is_valid_meshforge_workspace(anc) {
                 return anc.to_path_buf();
             }
         }
     }
     if let Ok(txt) = std::fs::read_to_string(std::env::temp_dir().join("meshforge_studio_bus.jsonl")) {
-        for line in txt.lines().rev().take(16) {
+        for line in txt.lines().rev().take(256) {
             if let Ok(v) = serde_json::from_str::<Value>(line) {
                 if let Some(c) = v.get("cwd").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
                     let p = PathBuf::from(c);
-                    if p.join("projects").is_dir() || p.join("examples").is_dir() {
+                    if is_valid_meshforge_workspace(&p) {
                         return p;
                     }
                 }
@@ -407,79 +435,87 @@ fn collect_supported_recursive(base: &Path, dir: &Path, depth: usize, out: &mut 
 }
 
 pub(crate) fn live_hub_state_fields() -> Value {
-    let Ok(h) = hub().lock() else {
-        return json!({});
+    let mut out = {
+        let Ok(h) = hub().lock() else {
+            return json!({});
+        };
+        let activity: Vec<Value> = h
+            .activity
+            .iter()
+            .map(|a| {
+                json!({
+                    "tool": a.tool,
+                    "domain": a.domain,
+                    "summary": a.summary,
+                    "ok": a.ok,
+                    "ms": a.ms,
+                    "version": a.version
+                })
+            })
+            .collect();
+        let media_meta: Vec<Value> = h
+            .media
+            .iter()
+            .rev()
+            .map(|m| {
+                json!({
+                    "id": m.id,
+                    "title": m.title,
+                    "domain": m.domain,
+                    "mime": m.mime,
+                    "bytes": m.bytes
+                })
+            })
+            .collect();
+        let latest_media_id = h.media.back().map(|m| m.id).unwrap_or(0);
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let focus_age_s = if h.focus.ts_ms > 0 { now_ms.saturating_sub(h.focus.ts_ms) / 1000 } else { 0 };
+        json!({
+            "active_domain": h.active_domain,
+            "domain_seq": h.domain_seq,
+            "activity_seq": ACTIVITY_SEQ.load(Ordering::Relaxed),
+            "live_focus": {
+                "source": h.focus.source,
+                "domain": h.focus.domain,
+                "target": h.focus.target,
+                "age_s": focus_age_s
+            },
+            "ui_version": h.ui.version,
+            "sfx_version": h.sfx.version,
+            "media_version": h.media_version,
+            "latest_media_id": latest_media_id,
+            "ui_summary": {
+                "ui_id": h.ui.ui_id,
+                "width": h.ui.width,
+                "height": h.ui.height,
+                "layers": h.ui.layers,
+                "cards": h.ui.cards,
+                "audit_issues": h.ui.audit_issues
+            },
+            "sfx_summary": {
+                "name": h.sfx.name,
+                "file": h.sfx.file,
+                "duration_s": (h.sfx.duration_s * 100.0).round() / 100.0,
+                "peak_dbfs": (h.sfx.peak_dbfs * 10.0).round() / 10.0,
+                "rms_dbfs": (h.sfx.rms_dbfs * 10.0).round() / 10.0,
+                "ok": h.sfx.ok,
+                "has_audio": h.sfx.wav_data_url.is_some()
+            },
+            "media": media_meta,
+            "activity": activity
+        })
     };
-    let activity: Vec<Value> = h
-        .activity
-        .iter()
-        .map(|a| {
-            json!({
-                "tool": a.tool,
-                "domain": a.domain,
-                "summary": a.summary,
-                "ok": a.ok,
-                "ms": a.ms,
-                "version": a.version
-            })
-        })
-        .collect();
-    let media_meta: Vec<Value> = h
-        .media
-        .iter()
-        .rev()
-        .map(|m| {
-            json!({
-                "id": m.id,
-                "title": m.title,
-                "domain": m.domain,
-                "mime": m.mime,
-                "bytes": m.bytes
-            })
-        })
-        .collect();
-    let latest_media_id = h.media.back().map(|m| m.id).unwrap_or(0);
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let focus_age_s = if h.focus.ts_ms > 0 { now_ms.saturating_sub(h.focus.ts_ms) / 1000 } else { 0 };
-    json!({
-        "active_domain": h.active_domain,
-        "domain_seq": h.domain_seq,
-        "activity_seq": ACTIVITY_SEQ.load(Ordering::Relaxed),
-        "live_focus": {
-            "source": h.focus.source,
-            "domain": h.focus.domain,
-            "target": h.focus.target,
-            "age_s": focus_age_s
-        },
-        "recent_files": super::app_studio_bus::recent_workspace_files_json(),
-        "live_projects": super::app_studio_bus::live_projects_json(),
-        "ui_version": h.ui.version,
-        "sfx_version": h.sfx.version,
-        "media_version": h.media_version,
-        "latest_media_id": latest_media_id,
-        "ui_summary": {
-            "ui_id": h.ui.ui_id,
-            "width": h.ui.width,
-            "height": h.ui.height,
-            "layers": h.ui.layers,
-            "cards": h.ui.cards,
-            "audit_issues": h.ui.audit_issues
-        },
-        "sfx_summary": {
-            "name": h.sfx.name,
-            "file": h.sfx.file,
-            "duration_s": (h.sfx.duration_s * 100.0).round() / 100.0,
-            "peak_dbfs": (h.sfx.peak_dbfs * 10.0).round() / 10.0,
-            "rms_dbfs": (h.sfx.rms_dbfs * 10.0).round() / 10.0,
-            "ok": h.sfx.ok,
-            "has_audio": h.sfx.wav_data_url.is_some()
-        },
-        "media": media_meta,
-        "activity": activity
-    })
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("recent_files".into(), json!(super::app_studio_bus::recent_workspace_files_json()));
+        obj.insert("live_projects".into(), json!(super::app_studio_bus::live_projects_json()));
+        let (lib_items, lib_total) = super::app_studio_bus::library_items_json();
+        obj.insert("library".into(), json!(lib_items));
+        obj.insert("library_total".into(), json!(lib_total));
+    }
+    out
 }
 
 pub(crate) fn get_media_item_json(id_opt: Option<u64>) -> Result<Value, String> {
@@ -507,4 +543,14 @@ pub(crate) fn get_live_ui_snapshot() -> LiveUiSnapshot {
 
 pub(crate) fn get_live_sfx_snapshot() -> LiveSfxSnapshot {
     hub().lock().map(|h| h.sfx.clone()).unwrap_or_default()
+}
+
+pub(crate) fn update_live_3d_stats(version: u64, objects: usize, rigs: usize, vfx: usize) {
+    if let Ok(mut h) = hub().lock() {
+        h.scene_3d = Live3dStats { version, objects, rigs, vfx };
+    }
+}
+
+pub(crate) fn get_live_3d_stats() -> Live3dStats {
+    hub().lock().map(|h| h.scene_3d.clone()).unwrap_or_default()
 }

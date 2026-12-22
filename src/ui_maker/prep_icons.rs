@@ -14,7 +14,7 @@ use std::path::Path;
 use crate::roblox_cloud::{upload_assets_parallel, BatchUploadItem, RobloxCloudConfig};
 use crate::textures::encode_png;
 use super::img_decode::decode_image_rgba;
-use super::roblox_script::merge_and_write_asset_ids_luau;
+use super::roblox_assets::merge_and_write_asset_ids_section;
 
 #[derive(Clone, Debug)]
 pub struct PrepIconsOptions {
@@ -546,7 +546,7 @@ pub fn run_prep_icons(opts: &PrepIconsOptions) -> Result<Value, String> {
         })
     });
     if let Some(apath) = assets_target {
-        let _ = merge_and_write_asset_ids_luau(Path::new(&apath), &asset_map)?;
+        let _ = merge_and_write_asset_ids_section(Path::new(&apath), Some("UI"), &asset_map)?;
         assets_written = Some(apath);
     }
 

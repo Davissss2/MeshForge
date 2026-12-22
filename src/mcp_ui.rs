@@ -399,7 +399,7 @@ pub fn try_call_ui_tool(
                         ]
                     }));
                 }
-                return Some(tool_ok(format!("{}\n{}", summary, serde_json::to_string_pretty(&drep).unwrap_or_default())));
+                return Some(tool_ok(format!("{}\n{}", summary, serde_json::to_string(&drep).unwrap_or_default())));
             }
             if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
                 let mut res = write_ui_output(&spec, path, inline);
@@ -471,7 +471,7 @@ pub fn try_call_ui_tool(
                     let (_png, drep) = crate::ui_maker::render_dual_roblox_preview_png_with_safe_area(&spec, safe_area);
                     rep["dual_viewport"] = drep;
                 }
-                Some(tool_ok(serde_json::to_string_pretty(&rep).unwrap_or_default()))
+                Some(tool_ok(serde_json::to_string(&rep).unwrap_or_default()))
             }
             Err(e) => Some(tool_err(e)),
         },
@@ -492,7 +492,7 @@ pub fn try_call_ui_tool(
                     "layout": l.layout_kind, "text": l.text
                 }))
                 .collect();
-            Some(tool_ok(serde_json::to_string_pretty(&json!({
+            Some(tool_ok(serde_json::to_string(&json!({
                 "ui_id": ui_id_from_args(args),
                 "canvas": crate::ui_maker::compute_ui_dimensions(&spec),
                 "format": spec.format,
@@ -537,7 +537,7 @@ pub fn try_call_ui_tool(
                     if inc_dsl {
                         resp["dsl"] = json!(imp.dsl);
                     }
-                    Some(tool_ok(serde_json::to_string_pretty(&resp).unwrap_or_default()))
+                    Some(tool_ok(serde_json::to_string(&resp).unwrap_or_default()))
                 }
                 Err(e) => Some(tool_err(e)),
             }
@@ -605,7 +605,7 @@ pub fn try_call_ui_tool(
                         resp["dsl"] = json!(res.dsl_with_tokens);
                         resp["tokens_dsl"] = json!(res.tokens_dsl);
                     }
-                    Some(tool_ok(serde_json::to_string_pretty(&resp).unwrap_or_default()))
+                    Some(tool_ok(serde_json::to_string(&resp).unwrap_or_default()))
                 }
                 Err(e) => Some(tool_err(e)),
             }
@@ -616,7 +616,7 @@ pub fn try_call_ui_tool(
                 None => return Some(tool_err("Missing required 'ref_path'".into())),
             };
             match resolve_spec(args).and_then(|spec| diff_ui_vs_ref(&spec, ref_path)) {
-                Ok(v) => Some(tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default())),
+                Ok(v) => Some(tool_ok(serde_json::to_string(&v).unwrap_or_default())),
                 Err(e) => Some(tool_err(e)),
             }
         }
@@ -665,7 +665,7 @@ pub fn try_call_ui_tool(
                 concurrency: args.get("concurrency").and_then(|v| v.as_u64()).unwrap_or(4).clamp(1, 6) as usize,
             };
             match crate::ui_maker::run_prep_icons(&opts) {
-                Ok(v) => Some(tool_ok(serde_json::to_string_pretty(&v).unwrap_or_default())),
+                Ok(v) => Some(tool_ok(serde_json::to_string(&v).unwrap_or_default())),
                 Err(e) => Some(tool_err(e)),
             }
         }

@@ -22,7 +22,7 @@ mod cmds_physics;
 mod cmds_query;
 mod cmds_ref;
 mod cmds_rig;
-pub(crate) mod cmds_rig_attach;
+pub mod cmds_rig_attach;
 mod cmds_scene;
 mod cmds_stylized_kit;
 mod cmds_surface_ops;
@@ -104,7 +104,7 @@ pub struct SceneEngine {
     redo_stack: Vec<SceneState>,
     mesh_cache: Arc<Mutex<MeshLruCache>>,
     skin_cache: Arc<Mutex<HashMap<u64, Arc<SkinWeights>>>>,
-    pub(crate) custom_skin_weights: HashMap<String, Arc<SkinWeights>>,
+    pub custom_skin_weights: HashMap<String, Arc<SkinWeights>>,
     custom_meshes: HashMap<String, Arc<Mesh>>,
     pub(crate) voxel_grids: HashMap<String, Arc<VoxelGrid>>,
     checkpoints: HashMap<String, SceneState>,
@@ -279,7 +279,7 @@ impl SceneEngine {
         };
         let json = serde_json::to_string_pretty(&proj)
             .map_err(|e| format!("serialize scene failed: {}", e))?;
-        crate::mcp_roblox::write_file_auto(path, &json).map_err(|e| format!("write error: {}", e))?;
+        crate::fs_util::write_file_auto(path, &json).map_err(|e| format!("write error: {}", e))?;
         Ok(json.len())
     }
 

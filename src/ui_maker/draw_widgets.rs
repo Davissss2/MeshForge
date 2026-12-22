@@ -96,7 +96,7 @@ fn draw_layer_shadow(canvas: &mut Canvas, layer: &UiLayer, anim_t: f32) {
         let st = RectStyle {
             top: [4, 8, 4], bot: [4, 8, 4], border: [4, 8, 4], corner: [4, 8, 4],
             cut: 0, radius: 0, stroke_px: 2, skew_px: layer.skew_px, pattern: "", anim_t,
-            show_glow: false, glossy: false, opacity: 0.45, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
+            show_glow: false, glossy: false, opacity: 0.45, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None,
         };
         draw_styled_rect(canvas, layer.x + 5, layer.y + 6, layer.w, layer.h, &st);
     } else if layer.radius_px == 0 {
@@ -190,7 +190,13 @@ pub(super) fn draw_freeform_layer(
     let raw_bot = if layer.bg_bot.is_empty() { hex_to_rgb(&theme.card_bg_bot) } else { hex_to_rgb(&layer.bg_bot) };
     let (top, bot, state_alpha) = apply_state_tint(raw_top, raw_bot, &layer.state);
     let border = if layer.border.is_empty() { hex_to_rgb(&theme.card_border) } else { hex_to_rgb(&layer.border) };
-    let accent = if layer.accent.is_empty() { border } else { hex_to_rgb(&layer.accent) };
+    let (accent, accent_bot_opt) = if layer.accent.is_empty() {
+        (hex_to_rgb(&theme.card_corner_accent), None)
+    } else if let Some((a1, a2)) = layer.accent.split_once(',') {
+        (hex_to_rgb(a1.trim()), Some(hex_to_rgb(a2.trim())))
+    } else {
+        (hex_to_rgb(&layer.accent), None)
+    };
     let sc = layer.font_scale.clamp(1, 6) as i32;
     let stroke = if layer.stroke_none { 0 } else if layer.stroke_px > 0 { layer.stroke_px as i32 } else { 2 };
     let phase = (anim_t * std::f32::consts::TAU).sin();
@@ -203,7 +209,7 @@ pub(super) fn draw_freeform_layer(
     let scale_to_px = |s: i32| -> f32 {
         if fstyle == "pixel" { (s.clamp(1, 12) * 7) as f32 } else { ttf_px_h(s) }
     };
-    let base_px = if has_font_px { layer.font_px.clamp(6.0, 240.0) } else { scale_to_px(sc) };
+    let base_px = if has_font_px { layer.font_px.clamp(5.0, 240.0) } else { scale_to_px(sc) };
     let shine = layer.anim == "shine";
     let glow_rgb = if layer.glow.is_empty() { None } else { Some(hex_to_rgb(&layer.glow)) };
     let glow_rad = if layer.glow_r > 0 { layer.glow_r as i32 } else { 14 };
@@ -212,12 +218,13 @@ pub(super) fn draw_freeform_layer(
     let tstroke = layer.text_stroke;
     let tborder = if !layer.text_border.is_empty() { hex_to_rgb(&layer.text_border) } else { [12, 8, 6] };
     let bg_alpha = layer.bg_alpha();
+    let lip_rgb = if layer.lip.is_empty() { None } else { Some(hex_to_rgb(&layer.lip)) };
     let base_rect = |t_c: [u8; 3], b_c: [u8; 3], glossy: bool, glow: bool, brackets: bool| RectStyle {
         top: t_c, bot: b_c, border, corner: accent,
         cut: layer.cut_px as i32, radius: layer.radius_px as i32, stroke_px: stroke,
         skew_px: layer.skew_px, pattern: &layer.pattern, anim_t, show_glow: glow,
         glossy: layer.glossy.unwrap_or(glossy), opacity: eff_opacity, fill_opacity: bg_alpha, blur_px: layer.blur_px, grad_angle: layer.grad_angle,
-        shine, brackets,
+        shine, brackets, lip: lip_rgb,
     };
 
     // Universal outer neon bloom behind box-based widgets (`panel`, `button`, `bar`, `badge`, `slot`, `input`, `skill_node`)
@@ -368,12 +375,18 @@ pub(super) fn draw_freeform_layer(
                 return;
             }
             draw_layer_shadow(canvas, layer, anim_t);
+            let is_close_btn = layer.icon.eq_ignore_ascii_case("close")
+                || layer.icon.eq_ignore_ascii_case("x")
+                || (layer.icon.is_empty() && super::types::is_close_glyph_text(&layer.text));
             let use_styled = has_font_px || layer.stroke_none || layer.radius_px > 0 || layer.cut_px > 0 || layer.stroke_px > 2 || !layer.pattern.is_empty()
-                || layer.skew_px != 0 || !layer.icon.is_empty() || layer.blur_px > 0 || shine || layer.grad_angle.abs() > 0.5
+                || layer.skew_px != 0 || !layer.icon.is_empty() || is_close_btn || !layer.lip.is_empty() || layer.blur_px > 0 || shine || layer.grad_angle.abs() > 0.5
                 || tstroke.abs() > 0.01 || layer.glossy.is_some();
             if use_styled {
                 draw_styled_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, &base_rect(btop, bbot, true, false, false));
-                if let Some(rest) = layer.text.strip_prefix("⏣ ") {
+                if is_close_btn && (layer.text.is_empty() || super::types::is_close_glyph_text(&layer.text)) {
+                    let ir = (layer.w.min(layer.h) / 3).clamp(7, 18);
+                    draw_vector_icon(canvas, "close", layer.x + layer.w / 2, layer.y + press_dy + layer.h / 2, ir, fg, tborder);
+                } else if let Some(rest) = layer.text.strip_prefix("⏣ ") {
                     let coin_r = (layer.h / 4).clamp(7, 13);
                     let avail_w = (layer.w - coin_r * 2 - 26).max(16);
                     let shown = truncate_ellipsis_px(rest, bpx, fstyle, avail_w);
@@ -431,7 +444,7 @@ pub(super) fn draw_freeform_layer(
                 top: track_top, bot: track_bot, border, corner: accent,
                 cut: layer.cut_px as i32, radius: bar_rad, stroke_px: stroke, skew_px: layer.skew_px,
                 pattern: "", anim_t, show_glow: false, glossy: false, opacity: eff_opacity, fill_opacity: 1.0,
-                blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
+                blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None,
             };
             draw_styled_rect(canvas, bx, by, bw_track, bh_track, &bar_st);
             let inset = (stroke + 1).clamp(1, 3);
@@ -440,13 +453,20 @@ pub(super) fn draw_freeform_layer(
             let fill_w = (inner_w as f32 * layer.value.clamp(0.0, 1.0)).round() as i32;
             if fill_w > 2 {
                 let horiz = layer.grad_angle.abs() > 1.0 || is_stat_row;
+                let (fill_top, fill_bot) = if let Some(ab) = accent_bot_opt {
+                    (accent, ab)
+                } else if horiz {
+                    (lerp_rgb(accent, [0, 0, 0], 0.14), lerp_rgb(accent, [255, 255, 255], 0.16))
+                } else {
+                    (lerp_rgb(accent, [255, 255, 255], 0.14), lerp_rgb(accent, [0, 0, 0], 0.14))
+                };
                 let fill_st = RectStyle {
-                    top: if horiz { lerp_rgb(accent, [0, 0, 0], 0.28) } else { lerp_rgb(accent, [255, 255, 255], 0.22) },
-                    bot: if horiz { lerp_rgb(accent, [255, 255, 255], 0.35) } else { lerp_rgb(accent, [0, 0, 0], 0.16) },
+                    top: fill_top,
+                    bot: fill_bot,
                     border: accent, corner: accent, cut: 0,
                     radius: (bar_rad - inset).max(0), stroke_px: 0, skew_px: layer.skew_px,
-                    pattern: "", anim_t, show_glow: false, glossy: !is_stat_row, opacity: eff_opacity, fill_opacity: 1.0,
-                    blur_px: 0, grad_angle: if horiz { 90.0 } else { 0.0 }, shine, brackets: false,
+                    pattern: "", anim_t, show_glow: false, glossy: layer.glossy.unwrap_or(!is_stat_row), opacity: eff_opacity, fill_opacity: 1.0,
+                    blur_px: 0, grad_angle: if horiz { 90.0 } else { 0.0 }, shine, brackets: false, lip: lip_rgb,
                 };
                 draw_styled_rect(canvas, bx + inset, by + inset, fill_w, inner_h, &fill_st);
             }
@@ -771,7 +791,7 @@ pub(super) fn draw_freeform_layer(
             let st = RectStyle {
                 top: fill, bot: lerp_rgb(fill, [0, 0, 0], 0.25), border, corner: accent,
                 cut: 0, radius: track_h / 2, stroke_px: 2, skew_px: 0, pattern: "", anim_t,
-                show_glow: on, glossy: true, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
+                show_glow: on, glossy: true, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None,
             };
             draw_styled_rect(canvas, tx, ty, track_w, track_h, &st);
             let kr = (track_h / 2 - 4).max(5);
@@ -804,7 +824,7 @@ pub(super) fn draw_freeform_layer(
             let st_bg = RectStyle {
                 top: [20, 28, 42], bot: [12, 18, 28], border, corner: accent,
                 cut: 0, radius: track_h / 2, stroke_px: 1, skew_px: 0, pattern: "", anim_t,
-                show_glow: false, glossy: false, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
+                show_glow: false, glossy: false, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None,
             };
             draw_styled_rect(canvas, layer.x, ty, layer.w, track_h, &st_bg);
             let fw = ((layer.w as f32) * layer.value.clamp(0.0, 1.0)).round() as i32;
@@ -840,7 +860,7 @@ pub(super) fn draw_freeform_layer(
                 let tag_st = RectStyle {
                     top: accent, bot: lerp_rgb(accent, [0, 0, 0], 0.25), border: [16, 18, 26], corner: accent,
                     cut: 0, radius: 6, stroke_px: 2, skew_px: 0, pattern: "", anim_t,
-                    show_glow: false, glossy: true, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false,
+                    show_glow: false, glossy: true, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None,
                 };
                 draw_styled_rect(canvas, layer.x + 14, layer.y - 16, tag_w, 28, &tag_st);
                 draw_styled_text_px(canvas, layer.x + 25, y0_center_px(layer.y - 16, 28, tag_px, fstyle), &layer.sub_text, tag_px, fstyle, [255, 255, 255], [10, 12, 16]);

@@ -35,7 +35,7 @@ fn extract_item_xml<'a>(xml: &'a str, name: &str) -> &'a str {
                 return &xml[start..i];
             }
         } else {
-            i += 1;
+            i += xml[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
         }
     }
     panic!("Unbalanced <Item> for '{}'", name);
@@ -632,11 +632,11 @@ btn ClaimBtn "CLAIM REWARD" rect=780,760,360,64 bg=#22c55e,#16a34a border=#bbf7d
     assert!(spacer_xml.contains("<float name=\"BackgroundTransparency\">1.000</float>"));
     assert!(!spacer_xml.contains("class=\"UIStroke\"") && !spacer_xml.contains("class=\"UICorner\""));
 
-    // --- BUG #3: UIStroke ScaledSize calibrated proportionally (0.004..0.025) ---
+    // --- BUG #3: UIStroke ScaledSize calibrated proportionally (0.004..0.12) ---
     assert!(
-        luau.contains("local maxTh = if mode == Enum.ApplyStrokeMode.Contextual then 0.08 else 0.025")
+        luau.contains("local maxTh = if mode == Enum.ApplyStrokeMode.Contextual then 0.08 else 0.12")
             && luau.contains("math.clamp(thickScale, 0.004, maxTh)"),
-        "addStroke helper must clamp Border thickness to 0.004..0.025"
+        "addStroke helper must clamp Border thickness to 0.004..0.12"
     );
     let modal_block = extract_luau_block("\"ModalCard\"");
     assert!(
@@ -652,8 +652,8 @@ btn ClaimBtn "CLAIM REWARD" rect=780,760,360,64 bg=#22c55e,#16a34a border=#bbf7d
     );
     let action_block = extract_luau_block("\"ActionRow\"");
     assert!(
-        action_block.contains("0.0250, Enum.ApplyStrokeMode.Border"),
-        "ActionRow stroke=3 on 920x84 must cap at 0.0250:\n{}",
+        action_block.contains("0.0357, Enum.ApplyStrokeMode.Border"),
+        "ActionRow stroke=3 on 920x84 must export exact 3/84=0.0357:\n{}",
         action_block
     );
 
@@ -761,7 +761,7 @@ panel BottomCard rect=24,990,420,68 bg=#0f172a border=#38bdf8 stroke=2 r=12 text
     let resp = crate::mcp::handle_rpc_line(&mut eng, None, &rpc.to_string()).expect("ui_exec response");
     let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
     assert!(
-        text.contains("pass=true") && text.contains("\"core_ui_safe_insets\": true"),
+        text.contains("pass=true") && (text.contains("\"core_ui_safe_insets\":true") || text.contains("\"core_ui_safe_insets\": true")),
         "MCP ui_exec(dual_preview=true, safe_area='roblox') must simulate CoreUISafeInsets and pass:\n{}",
         text
     );
@@ -899,4 +899,545 @@ btn CutBtn "CLAIM" rect=780,740,360,68 bg=#22c55e,#16a34a border=#bbf7d0 stroke=
     assert!(!tmp2.join("shapes").join("BevelPlaque.png").exists(), "cut=N must NOT rasterize when rasterize_shapes=false");
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn uidsl_to_roblox_1to1_parity_all_9_improvements() {
+    // Tests Requirements #1-#6 and #9 in one comprehensive DSL + Luau + RBXMX + 2D preview + ui_audit check
+    let dsl = r#"
+token $font nunito
+ui 1920x1080 mode=modal theme=anime_jjs title="CafeShop"
+panel AwningHeader rect=160,60,1600,90 bg=#E6533C,#FFF7EA pat=stripes r=18 stroke=3 border=#3a1c0e gloss=true lip=#B93822
+hstack HeaderRow rect=180,170,1560,64 pad=10 gap=12 bg=#FFF7EA,#F3DEC0 border=#3a1c0e r=16 gloss=true lip=#D6B892 {
+    panel HeaderPlate "CAFE MENU" w=auto h=44 bg=#3a1c0e,#241109 fg=#ffffff font=$font font_px=26 r=14 align=center
+    badge OpenDot "ON" w=44 h=44 aspect=1:1 bg=#22c55e,#15803d fg=#ffffff r=99
+    btn CloseBtn "✕" w=60 h=60 aspect=1:1 bg=#ef4444,#b91c1c fg=#ffffff r=99 gloss=true lip=#7f1d1d
+}
+vstack Sidebar rect=180,260,120,320 pad=10 gap=10 bg=#241109,#180b06 r=14 {
+    btn OpenBuildBtn "BUILD" w=120 h=120 aspect=1:1 bg=#f59e0b,#d97706 fg=#ffffff r=16
+    image BadgeArt w=80 h=80 aspect=4:3 asset=rbxassetid://555111
+}
+zstack ActionSlot rect=400,260,96,96 {
+    btn ActionBtn "" w=96 h=96 bg=#3b82f6,#1d4ed8 r=18 icon=close fg=#ffffff
+    badge AlertPip "!" w=28 h=28 aspect=1:1 anchor=tr off=8,-8 bg=#ef4444,#b91c1c fg=#ffffff r=99
+    badge KeyF "F" w=30 h=30 aspect=1:1 anchor=bl off=-4,4 bg=#1e293b,#0f172a fg=#ffffff r=8 hide_on_touch=true
+}
+zstack StreakTrack rect=400,400,420,44 {
+    bar StreakBar "" val=0.65 accent=#f59e0b border=#3a1c0e r=14 gloss=true lip=#b45309
+    text StreakLabel "STREAK x5" anchor=center w=220 h=32 fg=#ffffff font_px=22 align=center
+}
+text TofuWarn "★ PREMIUM 🔥" rect=400,480,320,48 fg=#ffffff font_px=24
+"#;
+    let (spec, rep) = build_ui_from_dsl(dsl);
+    assert!(rep.warnings.is_empty(), "Unexpected DSL warnings: {:?}", rep.warnings);
+
+    // #6c: `w=auto` computes snug width for HeaderPlate (compact, not full flex width)
+    let plate = spec.layers.iter().find(|l| l.id == "HeaderPlate").expect("HeaderPlate");
+    assert!(plate.w >= 100 && plate.w < 450, "HeaderPlate w=auto must be snug, got w={}", plate.w);
+
+    // #3c: ui_audit flags unsupported Roblox glyphs (`✕`, `★`, `🔥`)
+    let aud = audit_ui_spec(&spec);
+    assert_eq!(aud["roblox_audit"]["roblox_glyphs_ok"], json!(false), "ui_audit must flag unsupported Roblox glyphs");
+    let gw = aud["roblox_audit"]["unsupported_glyph_warnings"].as_array().expect("unsupported_glyph_warnings");
+    assert!(gw.iter().any(|w| w["id"] == "CloseBtn"), "CloseBtn ✕ should be flagged in glyph warnings");
+    assert!(gw.iter().any(|w| w["id"] == "TofuWarn"), "TofuWarn ★/🔥 should be flagged in glyph warnings");
+
+    // #4 2D preview renders alternating stripes on AwningHeader
+    let (pw, _ph, rgba) = render_ui_grid_rgba(&spec);
+    let mut saw_reddish = false;
+    let mut saw_cream = false;
+    for sx in (180..600).step_by(4) {
+        let i = ((105 * pw + sx) * 4) as usize;
+        let (r, g, b) = (rgba[i], rgba[i + 1], rgba[i + 2]);
+        if r > 180 && g < 130 { saw_reddish = true; }
+        if r > 200 && g > 200 && b > 180 { saw_cream = true; }
+    }
+    assert!(saw_reddish && saw_cream, "AwningHeader pat=stripes 2D preview must alternate red & cream stripes");
+
+    // Export ViewModule with theme_module to validate #1-#6 and #9 (--!strict)
+    let opts = RobloxUiExportOptions {
+        layout_mode: Some("modal".into()),
+        view_module: true,
+        theme_module: Some("UIStyle".into()),
+        ..Default::default()
+    };
+    let luau = build_roblox_import_luau_with_options(&spec, 1920, 1080, &HashMap::new(), &opts);
+
+    // #3a: THEME_FONT respects token `$font nunito` (even though theme=anime_jjs defaults to Montserrat!)
+    assert!(
+        luau.contains("local THEME_FONT = Font.new(\"rbxasset://fonts/families/Nunito.json\", Enum.FontWeight.ExtraBold)"),
+        "THEME_FONT must honor $font=nunito instead of hardcoding Montserrat:\n{}",
+        &luau[..luau.len().min(1200)]
+    );
+
+    // #1: aspect=W:H emits addAspect on btn, badge, image with DominantAxis.Height in hstack & Width in vstack
+    assert!(luau.contains("local function addAspect("), "must emit addAspect helper");
+    assert!(luau.contains("1.0000, Enum.DominantAxis.Height)"), "hstack children (CloseBtn/OpenDot) must use DominantAxis.Height");
+    assert!(luau.contains("1.0000, Enum.DominantAxis.Width)"), "vstack child (OpenBuildBtn) must use DominantAxis.Width");
+    assert!(luau.contains("1.3333, Enum.DominantAxis.Width)"), "image aspect=4:3 must emit 1.3333");
+
+    // #2: Padded parent children NEVER have Scale > 1.0 (check CloseBtn & OpenBuildBtn args)
+    for target_name in ["\"CloseBtn\"", "\"OpenBuildBtn\"", "\"OpenDot\""] {
+        let line = luau.lines().find(|l| l.contains(target_name) && (l.contains("mkBtn(") || l.contains("mkTxt(")))
+            .unwrap_or_else(|| panic!("Missing line for {}", target_name));
+        let args_part = line.split_once(target_name).unwrap().1;
+        let nums: Vec<f32> = args_part.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).collect();
+        // nums[0]=cx, nums[1]=cy, nums[2]=ws, nums[3]=hs
+        assert!(nums.len() >= 4, "Expected numeric scale args in: {}", line);
+        assert!(nums[2] <= 1.0001 && nums[3] <= 1.0001, "{} Scale exceeded 1.0: ws={}, hs={} in {}", target_name, nums[2], nums[3], line);
+    }
+
+    // #3b: CloseBtn ("✕") and ActionBtn (icon=close) emit addCloseX (2 rotated Frames ±45°) and NO tofu "✕" text!
+    assert!(luau.contains("local function addCloseX("), "must emit addCloseX vector helper");
+    assert!(luau.contains("addCloseX("), "must call addCloseX for CloseBtn / icon=close");
+    assert!(!luau.contains("\"✕\""), "CloseBtn must NOT emit raw tofu ✕ string into Luau");
+
+    // #4: pat=stripes emits addStripes with ClipsDescendants=true and vertical UIGradient volume
+    assert!(luau.contains("local function addStripes(") && luau.contains("clip.ClipsDescendants = true"), "pat=stripes must emit ClipsDescendants stripe container");
+    assert!(luau.contains("addStripes("), "AwningHeader must call addStripes");
+
+    // #5: mkBar uses AnchorPoint (0, 0.5), Position (0, 0.5), Size (clampedPct, 1) + ViewHandle exposes SetBar
+    assert!(luau.contains("fl.AnchorPoint = Vector2.new(0, 0.5); fl.Position = UDim2.fromScale(0, 0.5)"), "mkBar Fill must anchor left (0, 0.5)");
+    assert!(luau.contains("fl.Size = UDim2.fromScale(clampedPct, 1)"), "mkBar Fill must size by clampedPct");
+    assert!(luau.contains("SetBar: (refName: string, ratio: number) -> ()"), "ViewHandle must declare SetBar");
+
+    // #6a: zstack emits protruding AlertPip and hide_on_touch KeyF with UserInputService check
+    assert!(luau.contains("local UserInputService = game:GetService(\"UserInputService\")"), "hide_on_touch must import UserInputService");
+    assert!(luau.contains("SetAttribute(\"HideOnTouch\", true)") && luau.contains("UserInputService.TouchEnabled"), "hide_on_touch must guard visibility on touch");
+
+    // #6b: gloss=true and lip=#hex live inside BgFill, and HeaderRow isolates UIListLayout inside Content frame
+    assert!(luau.contains("local function addGloss(") && luau.contains("local function addLip("), "must emit addGloss and addLip helpers");
+    assert!(luau.contains("makeEl(\"Frame\", \"Content\""), "layout panel with BgFill must isolate UIListLayout in separate Content frame");
+
+    // #9: --!strict Luau typing on helpers, addStroke, and _loadThemeModule
+    assert!(luau.contains("--!strict"), "ViewModule must start with --!strict");
+    assert!(luau.contains("local function mkBtn(nm: string, p: Instance"), "mkBtn parameters must be strictly typed");
+    assert!(luau.contains("local function mkTxt(nm: string, p: Instance"), "mkTxt parameters must be strictly typed");
+    assert!(luau.contains("local function mkBar(nm: string, p: Instance"), "mkBar parameters must be strictly typed");
+    assert!(luau.contains("return (require :: any)(cur)"), "_loadThemeModule must use safe strict cast on dynamic require");
+    assert!(luau.contains("(s :: any).StrokeSizingMode"), "addStroke must use safe strict cast for StrokeSizingMode");
+    assert!(luau.contains("BackdropGui: ScreenGui?"), "ViewHandle must include BackdropGui to match returned table");
+
+    // Also verify RBXMX emits UIAspectRatioConstraint, CloseIcon, and left-anchored Bar Fill
+    let xml = export_roblox_rbxmx_with_options(&spec, &HashMap::new(), &opts);
+    let close_xml = extract_item_xml(&xml, "CloseBtn");
+    assert!(close_xml.contains("class=\"UIAspectRatioConstraint\""), "RBXMX CloseBtn must emit UIAspectRatioConstraint");
+    assert!(close_xml.contains("<token name=\"DominantAxis\">1</token>"), "RBXMX hstack CloseBtn must use DominantAxis=1 (Height)");
+    assert!(close_xml.contains("CloseIcon") && close_xml.contains("<float name=\"Rotation\">45</float>"), "RBXMX CloseBtn must emit native vector X");
+    let bar_xml = extract_item_xml(&xml, "StreakBar");
+    assert!(bar_xml.contains("<Vector2 name=\"AnchorPoint\"><X>0</X><Y>0.5</Y></Vector2>"), "RBXMX bar Fill must anchor left (0, 0.5)");
+}
+
+#[test]
+fn roblox_ui_bundle_shared_gui_and_nondestructive_asset_ids_merge() {
+    let tmp = std::env::temp_dir().join(format!("mf_bundle_assets_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let shared_dir = tmp.join("src").join("Shared");
+    std::fs::create_dir_all(&shared_dir).unwrap();
+
+    // #8: Pre-populate a realistic multi-section AssetIds.luau
+    let asset_path = shared_dir.join("AssetIds.luau");
+    let initial_assets = r#"--!strict
+-- Project Master Asset Registry
+local AssetIds = {
+	TerrainPBR = {
+		CafeFloor = "rbxassetid://1001",
+		WoodWall = "rbxassetid://1002",
+	},
+	VFX = {
+		SteamPuff = "rbxassetid://2001",
+	},
+	Audio = {
+		EspressoPull = "rbxassetid://3001",
+	},
+	RecipeIcons = {
+		MatchaLatte = "rbxassetid://4001",
+	},
+	UI = {
+		LegacyCoin = "rbxassetid://5001",
+	},
+}
+
+return AssetIds
+"#;
+    std::fs::write(&asset_path, initial_assets).unwrap();
+
+    // #7 + #8: Export HUD + 2 Modals in ONE bundle via MCP `roblox_ui_export` with `polaris_root` + `shared_gui`
+    let mut eng = SceneEngine::empty();
+    let hud_dsl = "ui 1920x1080 mode=hud font=nunito title=\"HUD\"\nbar EnergyBar \"100%\" rect=40,40,260,36 val=0.8 accent=#22c55e\nimage CoinIco rect=320,40,40,40 asset=rbxassetid://9001";
+    let shop_dsl = "ui 1920x1080 mode=modal font=nunito title=\"ShopModal\"\nbtn CloseShop \"✕\" rect=1760,40,64,64 aspect=1:1 bg=#ef4444,#b91c1c fg=#ffffff";
+    let build_dsl = "ui 1920x1080 mode=modal font=nunito title=\"BuildModal\"\nbtn CloseBuild \"✕\" rect=1760,40,64,64 aspect=1:1 bg=#ef4444,#b91c1c fg=#ffffff";
+    let out_bundle = tmp.join("src").join("Client").join("UI").join("CafeRushBundle.luau");
+
+    let req = json!({
+        "jsonrpc": "2.0", "id": 801, "method": "tools/call",
+        "params": {
+            "name": "roblox_ui_export",
+            "arguments": {
+                "polaris_root": tmp.to_string_lossy().to_string(),
+                "shared_gui": "CafeRushUI",
+                "dsl": hud_dsl,
+                "modals": [
+                    { "name": "ShopModal", "dsl": shop_dsl, "visible": false },
+                    { "name": "BuildModal", "dsl": build_dsl, "visible": false }
+                ],
+                "out_luau": out_bundle.to_string_lossy().to_string()
+            }
+        }
+    });
+    let resp = crate::mcp::handle_rpc_line(&mut eng, None, &req.to_string()).expect("bundle response");
+    let txt = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    let parsed: serde_json::Value = serde_json::from_str(txt).unwrap_or_default();
+    assert_eq!(parsed["mode"], serde_json::json!("ui_bundle"), "Expected ui_bundle response:\n{}", txt);
+    assert!(txt.contains("CafeRushUI"), "Expected CafeRushUI in response:\n{}", txt);
+
+    let bundle_luau = std::fs::read_to_string(&out_bundle).unwrap();
+    assert!(bundle_luau.contains("local GUI_NAME = \"CafeRushUI\""), "Must use shared_gui name CafeRushUI");
+    assert!(bundle_luau.contains("bdGui.IgnoreGuiInset = true") && bundle_luau.contains("bdGui.ScreenInsets = Enum.ScreenInsets.None"), "Shared ModalBackdrop must use IgnoreGuiInset=true & ScreenInsets.None");
+    assert!(bundle_luau.contains("\"ShopModal_RootCanvas\"") && bundle_luau.contains("\"BuildModal_RootCanvas\""), "Each modal must keep its own intact RootCanvas");
+    assert!(bundle_luau.contains("AspectRatio = 1.7778"), "Modal RootCanvas must preserve 1.7778 UIAspectRatioConstraint");
+    assert!(bundle_luau.contains("OpenModal = openModal") && bundle_luau.contains("CloseModals = closeModals"), "BundleHandle must expose OpenModal/CloseModals");
+    assert!(bundle_luau.contains("SetBar = function("), "BundleHandle must expose SetBar");
+
+    // Verify AssetIds.luau preserved TerrainPBR, VFX, Audio, RecipeIcons, AND existing UI.LegacyCoin while adding UI.CoinIco!
+    let merged_assets_src = std::fs::read_to_string(&asset_path).unwrap();
+    assert!(merged_assets_src.contains("TerrainPBR = {"), "Must preserve TerrainPBR sub-table");
+    assert!(merged_assets_src.contains("CafeFloor = \"rbxassetid://1001\""), "Must preserve TerrainPBR keys");
+    assert!(merged_assets_src.contains("SteamPuff = \"rbxassetid://2001\""), "Must preserve VFX sub-table");
+    assert!(merged_assets_src.contains("EspressoPull = \"rbxassetid://3001\""), "Must preserve Audio sub-table");
+    assert!(merged_assets_src.contains("MatchaLatte = \"rbxassetid://4001\""), "Must preserve RecipeIcons sub-table");
+    assert!(merged_assets_src.contains("LegacyCoin = \"rbxassetid://5001\""), "Must preserve existing UI keys");
+    assert!(merged_assets_src.contains("CoinIco = \"rbxassetid://9001\""), "Must merge new UI key into AssetIds.UI");
+
+    // Also verify single-view `shared_gui` mode reuses shared ScreenGui & Backdrop without destroying siblings
+    let single_opts = RobloxUiExportOptions {
+        layout_mode: Some("modal".into()),
+        view_module: true,
+        shared_gui: Some("CafeRushUI".into()),
+        initial_visible: Some(false),
+        ..Default::default()
+    };
+    let (shop_spec, _) = build_ui_from_dsl(shop_dsl);
+    let single_luau = build_roblox_import_luau_with_options(&shop_spec, 1920, 1080, &HashMap::new(), &single_opts);
+    assert!(single_luau.contains("local GUI_NAME = \"CafeRushUI\""));
+    assert!(single_luau.contains("\"ShopModal_RootCanvas\""));
+    assert!(single_luau.contains("if (true or PATCH_MODE) and existing"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn roblox_ui_export_mkimg_scale_aspect_shadow_sync_and_strict_theme_loader() {
+    let dsl = r#"
+ui 1920x1080 mode=modal theme=cozy_choco title="ShopModal"
+panel ShopShell rect=256,120,1408,840 bg=#3b2314,#25140b border=#140b06 rad=24
+image AwningTrim rect=256,120,1408,74 scale=stretch img=rbxassetid://1001
+image CropArt rect=280,220,300,120 scale=crop img=rbxassetid://1002
+image TileArt rect=600,220,300,120 scale=tile img=rbxassetid://1003
+image SliceArt rect=920,220,300,120 slice=16,16,48,48 img=rbxassetid://1004
+image FitArt rect=1240,220,300,120 img=rbxassetid://1005
+image AspectArt rect=280,360,160,120 aspect=4:3 img=rbxassetid://1006
+image ClickBanner rect=480,360,400,80 scale=stretch clickable=true img=rbxassetid://1007
+panel RivetTL rect=272,136,8,8 bg=#6b4423 border=#140b06 rad=4
+btn PlainBtn "OK" rect=280,520,180,60 bg=#ffb830,#e07b00 border=#2c150b rad=14
+panel BuildModeDock rect=500,520,320,80 bg=#2a1a10,#180e08 border=#140b06 rad=16 shadow=1
+panel GlowCard rect=860,520,240,80 bg=#2a1a10,#180e08 border=#140b06 rad=16 glow=#38bdf8
+btn ShadowBtn "BUY" rect=1140,520,180,60 bg=#22c55e,#15803d border=#140b06 rad=14 shadow=1
+"#;
+    let (spec, _) = build_ui_from_dsl(dsl);
+    let opts = RobloxUiExportOptions {
+        layout_mode: Some("modal".into()),
+        view_module: true,
+        theme_module: Some("ReplicatedStorage.Shared.UIStyle".into()),
+        ..Default::default()
+    };
+    let luau = build_roblox_import_luau_with_options(&spec, 1920, 1080, &HashMap::new(), &opts);
+
+    // 1. mkImg supports stretch|crop|tile|slice|fit and NEVER unconditionally adds AspectRatio = 1
+    assert!(luau.contains("scaleMode: string?, hasAspect: boolean?"), "mkImg must accept scaleMode and hasAspect");
+    assert!(luau.contains("Enum.ScaleType.Stretch"), "mkImg must map stretch -> Enum.ScaleType.Stretch");
+    assert!(luau.contains("Enum.ScaleType.Crop"), "mkImg must map crop -> Enum.ScaleType.Crop");
+    assert!(luau.contains("Enum.ScaleType.Tile"), "mkImg must map tile -> Enum.ScaleType.Tile");
+    assert!(luau.contains("Enum.ScaleType.Slice"), "mkImg must map slice -> Enum.ScaleType.Slice");
+    assert!(luau.contains("Enum.ScaleType.Fit"), "mkImg must map fit -> Enum.ScaleType.Fit");
+    assert!(luau.contains("if hasAspect then"), "mkImg must guard UIAspectRatioConstraint behind hasAspect");
+
+    let extract_block = |needle: &str| -> String {
+        let pos = luau.find(needle).unwrap_or_else(|| panic!("missing {} in luau", needle));
+        let start = luau[..pos].rfind("do\n").unwrap_or(0);
+        let tail = &luau[pos..];
+        let end = tail.find("\n  end\n").or_else(|| tail.find("\nend\n")).unwrap_or(tail.len());
+        luau[start..pos + end].to_string()
+    };
+
+    let awning = extract_block("\"AwningTrim\"");
+    assert!(awning.contains("\"stretch\", false)"), "AwningTrim must pass scale=stretch and hasAspect=false:\n{}", awning);
+    assert!(!awning.contains("addAspect("), "AwningTrim without aspect= must NOT emit addAspect:\n{}", awning);
+
+    let crop = extract_block("\"CropArt\"");
+    assert!(crop.contains("\"crop\", false)"), "CropArt must pass scale=crop:\n{}", crop);
+    let tile = extract_block("\"TileArt\"");
+    assert!(tile.contains("\"tile\", false)"), "TileArt must pass scale=tile:\n{}", tile);
+    let slice = extract_block("\"SliceArt\"");
+    assert!(slice.contains("\"slice\", false)") && slice.contains("Rect.new(16, 16, 48, 48)"), "SliceArt must pass slice:\n{}", slice);
+    let fit = extract_block("\"FitArt\"");
+    assert!(fit.contains("\"fit\", false)") && !fit.contains("addAspect("), "FitArt without aspect= must NOT emit addAspect:\n{}", fit);
+    let aspect_img = extract_block("\"AspectArt\"");
+    assert!(aspect_img.contains("addAspect(") && aspect_img.contains("1.3333"), "AspectArt with aspect=4:3 must emit addAspect:\n{}", aspect_img);
+    let click_banner = extract_block("\"ClickBanner\"");
+    assert!(click_banner.contains("ImageButton") && click_banner.contains("Enum.ScaleType.Stretch"), "Clickable image must honor scale=stretch:\n{}", click_banner);
+
+    // 2. addDropShadow emitted ONLY on explicit shadow=/glow= and syncs Visible with target
+    assert!(!extract_block("\"RivetTL\"").contains("addDropShadow("), "8x8 RivetTL without shadow=/glow= must NOT emit addDropShadow");
+    assert!(!extract_block("\"PlainBtn\"").contains("addDropShadow("), "PlainBtn without shadow=/glow= must NOT emit addDropShadow");
+    assert!(!luau.contains("\"ShopShell\" .. \"_Shadow\""), "ShopShell without shadow=/glow= must NOT emit _Shadow");
+
+    let dock = extract_block("\"BuildModeDock\"");
+    assert!(dock.contains("addDropShadow(\"BuildModeDock\" .. \"_Shadow\""), "BuildModeDock with shadow=1 must emit addDropShadow:\n{}", dock);
+    let dock_var = dock.lines().find(|l| l.contains("\"BuildModeDock\"") && l.contains("local ")).unwrap();
+    let dock_shadow = dock.lines().find(|l| l.contains("addDropShadow(")).unwrap();
+    let var_name = dock_var.trim().strip_prefix("local ").unwrap().split_whitespace().next().unwrap();
+    assert!(dock_shadow.contains(&format!(", {}, ", var_name)), "addDropShadow must pass target var:\n{}", dock_shadow);
+
+    let glow_card = extract_block("\"GlowCard\"");
+    assert!(glow_card.contains("addDropShadow(\"GlowCard\" .. \"_Shadow\""), "GlowCard with glow= must emit addDropShadow:\n{}", glow_card);
+    let shadow_btn = extract_block("\"ShadowBtn\"");
+    assert!(shadow_btn.contains("addDropShadow(\"ShadowBtn\" .. \"_Shadow\""), "ShadowBtn with shadow=1 must emit addDropShadow:\n{}", shadow_btn);
+
+    assert!(
+        luau.contains("target:GetPropertyChangedSignal(\"Visible\"):Connect(function()")
+            && luau.contains("sh.Visible = target.Visible"),
+        "addDropShadow must bind target Visible signal to sh.Visible"
+    );
+
+    // Spec with NO explicit shadow=/glow= must completely omit addDropShadow & C_Shadow
+    let flat_dsl = "ui 1280x720 mode=hud theme=cozy_choco title=\"FlatHud\"\npanel Rivet rect=10,10,8,8 bg=#6b4423 border=#140b06 rad=4\nbtn Go \"GO\" rect=40,40,140,48 bg=#ffb830,#e07b00 border=#140b06 rad=10";
+    let (flat_spec, _) = build_ui_from_dsl(flat_dsl);
+    let flat_luau = build_roblox_import_luau_with_options(&flat_spec, 1280, 720, &HashMap::new(), &opts);
+    assert!(!flat_luau.contains("addDropShadow"), "Flat UI with no explicit shadow=/glow= must omit addDropShadow entirely");
+    assert!(!flat_luau.contains("C_Shadow"), "Flat UI with no explicit shadow=/glow= must omit C_Shadow palette entry");
+
+    // 3. _loadThemeModule narrows cur: Instance? -> local node: Instance = cur before :FindFirstChild
+    assert!(
+        luau.contains("local node: Instance = cur")
+            && luau.contains("node:FindFirstChild(segs[idx])")
+            && !luau.contains("cur:FindFirstChild(segs[idx])"),
+        "_loadThemeModule must narrow cur to local node: Instance before :FindFirstChild for --!strict"
+    );
+}
+
+#[test]
+fn roblox_ui_export_6_parity_fixes_lip_gloss_shadow_stroke_hud_bar_text() {
+    let dsl = r#"
+token $espresso #2C150B
+token $track_bg = #1B100A
+token $gold_hi #FFE46B
+ui 1920x1080 mode=hud theme=cozy_choco title="CafeHudParity"
+hstack TopLeftCluster anchor=tl off=24,64 size=360,72 gap=12 pad=8 bg=#FFF6E5,#F3DEC0 border=$espresso r=20 stroke=4 glow=$espresso glow_r=18 glow_op=0.45 {
+    btn CircleBtn "GO" w=56 h=56 aspect=1:1 bg=#FFB830,#E07B00 border=$espresso rad=999 stroke=4 gloss=true lip=#9A4E04
+    text CleanTitle "CAFE" w=180 h=40 fg=#2C150B align=left
+}
+hstack TopRightCluster anchor=tr off=-24,64 size=260,64 gap=10 pad=8 bg=#24140B,#180C06 border=$espresso r=18 stroke=3 {
+    text OutlinedScore "999" w=120 h=40 fg=#FFFFFF tstroke=2 tborder=#140B06 align=center
+    btn BevelBtn "B" w=48 h=48 aspect=1:1 bg=#38BDF8,#0284C7 border=$espresso rad=999 stroke=4 bevel=true
+}
+hstack BottomBarDock anchor=bc off=0,-24 size=480,60 gap=10 pad=8 bg=#2C150B,#1B0D06 border=$espresso r=18 stroke=3 {
+    bar ShiftBar "" w=420 h=32 val=0.70 bg=$track_bg accent=$gold_hi border=$espresso r=14 stroke=3
+}
+"#;
+    let (spec, rep) = build_ui_from_dsl(dsl);
+    assert!(rep.warnings.is_empty(), "Unexpected warnings: {:?}", rep.warnings);
+
+    // #5c: Verify 2D ui_exec preview renders ShiftBar fill in warm gold (#FFE46B), NOT teal!
+    let (pw, _ph, rgba) = render_ui_grid_rgba(&spec);
+    let bar_l = spec.layers.iter().find(|l| l.id == "ShiftBar").expect("ShiftBar");
+    let sx = (bar_l.x + bar_l.w / 4) as u32;
+    let sy = (bar_l.y + bar_l.h / 2) as u32;
+    let pi = ((sy * pw + sx) * 4) as usize;
+    let (r, g, b) = (rgba[pi], rgba[pi + 1], rgba[pi + 2]);
+    assert!(
+        r > 200 && g > 170 && b < 160,
+        "ShiftBar fill in ui_exec 2D preview must be warm gold (#FFE46B), got RGB({}, {}, {})",
+        r, g, b
+    );
+
+    let opts = RobloxUiExportOptions {
+        layout_mode: Some("hud".into()),
+        view_module: true,
+        ..Default::default()
+    };
+    let luau = build_roblox_import_luau_with_options(&spec, 1920, 1080, &HashMap::new(), &opts);
+
+    // #1: addLip uses LipBack sibling behind lifted BgFill with same UICorner (0 bleed), addGloss inscribes round nodes (gw=0.64)
+    assert!(luau.contains("findOrNew(\"Frame\", \"LipBack\", par)"), "addLip must render LipBack sibling behind BgFill");
+    assert!(luau.contains("target.Size = UDim2.fromScale(1, 0.88)"), "addLip must lift BgFill above LipBack so lip follows UICorner");
+    assert!(luau.contains("local isRound = r >= 0.4") && luau.contains("if isRound then 0.64"), "addGloss must inscribe inside circles/pills");
+
+    // #2: addDropShadow uses 2 soft concentric layers respecting glow_op (NEVER 0.12 solid brick!)
+    assert!(!luau.contains("BackgroundTransparency = 0.12"), "addDropShadow must NEVER emit opaque 0.12 solid brick");
+    assert!(luau.contains("name .. \"_Outer\"") && luau.contains("math.clamp(1 - op * 0.55, 0.55, 0.92)"), "addDropShadow must emit soft 2-layer shadow respecting glow_op");
+    assert!(luau.contains("outer.Visible = target.Visible"), "addDropShadow must sync Visible for outer halo too");
+    assert!(luau.contains("0.450,"), "TopLeftCluster glow_op=0.45 must be forwarded to addDropShadow");
+
+    // #3: addStroke raises Border clamp to 0.12 and CircleBtn (56px, stroke=4 -> 4/56 = 0.0714) is NOT crushed to 0.025
+    assert!(luau.contains("else 0.12"), "addStroke Border clamp must be 0.12");
+    assert!(luau.contains("0.0714"), "CircleBtn 4px/56px stroke must export as ~0.0714, not clamped to 0.025");
+
+    // #4: mode=hud top-level anchored clusters use real corner AnchorPoint + group UIAspectRatioConstraint
+    assert!(luau.contains("AnchorPoint = Vector2.new(0.0, 0.0)") && luau.contains("addAspect("), "TopLeftCluster must pin to (0,0) with group aspect ratio");
+    assert!(luau.contains("AnchorPoint = Vector2.new(1.0, 0.0)"), "TopRightCluster must pin to (1,0)");
+    assert!(luau.contains("AnchorPoint = Vector2.new(0.5, 1.0)"), "BottomBarDock must pin to (0.5,1)");
+    assert!(luau.contains("5.0000, Enum.DominantAxis.Width)"), "TopLeftCluster 360/72 must lock 5.0 aspect ratio");
+    assert!(luau.contains("8.0000, Enum.DominantAxis.Width)"), "BottomBarDock 480/60 must lock 8.0 aspect ratio");
+
+    // #5: InnerBevel only emitted when bevel=true (square 0.94x0.94 on 1:1), mkBar uses real bg=#1B100A & accent=#FFE46B + addPad
+    let bevel_calls = luau.lines().filter(|l| l.contains("addInnerBevel(") && !l.contains("local function addInnerBevel(")).count();
+    assert_eq!(bevel_calls, 1, "Only BevelBtn (bevel=true) should call addInnerBevel");
+    assert!(luau.contains("if sq then UDim2.fromScale(0.94, 0.94)"), "addInnerBevel must use 0.94x0.94 on square/round nodes");
+    assert!(!luau.contains("Color3.fromRGB(32, 22, 18)"), "mkBar must NOT hardcode dark brown (32,22,18)");
+    assert!(luau.contains("Color3.fromRGB(27, 16, 10)"), "ShiftBar must pass real bg=$track_bg (#1B100A -> 27,16,10)");
+    assert!(luau.contains("Color3.fromRGB(255, 228, 107)"), "ShiftBar must pass real accent=$gold_hi (#FFE46B -> 255,228,107)");
+    assert!(luau.contains("addPad(b, 0.012, 0.10)"), "mkBar must inset Fill with UIPadding inside UICorner");
+
+    // #6: No unsolicited TextStroke and no fixed-pixel UITextSizeConstraint MaxTextSize cap
+    assert!(!luau.contains("local function addTextLimit("), "Must NOT emit fixed-pixel addTextLimit cap");
+    assert!(!luau.contains("UITextSizeConstraint"), "Must NOT cap TextScaled with fixed pixel UITextSizeConstraint");
+    let clean_line = luau.lines().find(|l| l.contains("\"CleanTitle\"") && l.contains("mkTxt(")).expect("CleanTitle line");
+    assert!(clean_line.contains(", nil, 90)"), "CleanTitle without text_stroke must pass nil tStroke:\n{}", clean_line);
+    let outlined_line = luau.lines().find(|l| l.contains("\"OutlinedScore\"") && l.contains("mkTxt(")).expect("OutlinedScore line");
+    assert!(!outlined_line.contains(", nil, 90)"), "OutlinedScore with tstroke=2 must pass numeric tStroke:\n{}", outlined_line);
+}
+
+#[test]
+fn roblox_ui_export_rpath_containers_transparent_pad_font_scale_and_mobile_parity() {
+    // 1. RoomModal pattern: vstack CodeCard with rpath children + start_hidden=true
+    let room_dsl = r#"
+ui 1920x1080 mode=modal font=nunito title="RoomModal"
+vstack RoomRoot anchor=c off=0,0 size=640,496 pad=20 gap=16 align=stretch justify=start bg=#F5FAFF,#E3F0FF border=#1B2B44 stroke=4 rad=20 lip=#9AB5D4 rpath="RoomModal.Root" {
+  vstack CodeCard size=600,164 pad=14 gap=6 align=center justify=center bg=#FFFFFF,#E8F3FF border=#1B2B44 stroke=3 rad=20 lip=#B6CBE0 {
+    text CurrentCodeLabel "CÓDIGO DE TU SALA" size=360,36 font=bold font_px=17 fg=#3E5472 align=center
+    text CurrentCodeValue "PK4821" size=400,48 font=extrabold font_px=38 fg=#1B2B44 align=center rpath="RoomModal.CodeValue"
+    text MembersLabel "Jugadores: 1/4" size=360,36 font=bold font_px=17 fg=#3E5472 align=center rpath="RoomModal.MembersLabel"
+  }
+}
+"#;
+    let (room_spec, _) = build_ui_from_dsl(room_dsl);
+    let modal_opts = RobloxUiExportOptions {
+        layout_mode: Some("modal".into()),
+        view_module: true,
+        initial_visible: Some(false),
+        ..Default::default()
+    };
+    let room_luau = build_roblox_import_luau_with_options(&room_spec, 1920, 1080, &HashMap::new(), &modal_opts);
+    // resolveParent MUST anchor under fallback (RootCanvas), never rootGui, so root.Visible=false hides 100% of modal
+    assert!(room_luau.contains("local cur: Instance = fallback"), "resolveParent must descend from fallback (RootCanvas)");
+    assert!(!room_luau.contains("local cur: Instance = rootGui"), "resolveParent must NEVER parent rpath outside RootCanvas");
+    assert!(room_luau.contains("root.Visible = false"), "start_hidden=true must hide RootCanvas");
+    assert!(room_luau.contains("_refNode:GetPropertyChangedSignal(\"Visible\")"), "start_hidden=true must sync Refs.Root.Visible -> root.Visible for modal routers");
+    // CodeValue and MembersLabel MUST stay inside CodeCard's Content (UIListLayout), NOT detached via resolveParent!
+    let cv_line = room_luau.lines().find(|l| l.contains("\"CodeValue\"") && l.contains("mkTxt(")).expect("CodeValue");
+    let ml_line = room_luau.lines().find(|l| l.contains("\"MembersLabel\"") && l.contains("mkTxt(")).expect("MembersLabel");
+    assert!(!cv_line.contains("resolveParent("), "CodeValue inside vstack must stay in parent Content:\n{}", cv_line);
+    assert!(!ml_line.contains("resolveParent("), "MembersLabel inside vstack must stay in parent Content:\n{}", ml_line);
+    assert!(room_luau.contains(".LayoutOrder = 1") && room_luau.contains(".LayoutOrder = 2") && room_luau.contains(".LayoutOrder = 3"), "CodeCard children must keep LayoutOrder 1, 2, 3");
+    // Oversized-box 17px text in 36px height gets Scale-only vertical UIPadding (no fixed-pixel UITextSizeConstraint)
+    assert!(!room_luau.contains("UITextSizeConstraint"), "Must stay 100% Scale-only without UITextSizeConstraint");
+    assert!(room_luau.contains("addPad(_n_2, 0.0000,"), "CurrentCodeLabel (17px in 36px box) should align scale via vertical UIPadding");
+
+    // 2. ShopModal pattern: hstack ShopRightGroup with rpath CloseBtn + ShopCashBadge -> rpath CashText
+    let shop_dsl = r#"
+ui 1920x1080 mode=modal font=nunito title="ShopModal"
+vstack ShopRoot anchor=c off=0,0 size=860,640 pad=18 gap=14 align=stretch justify=start bg=#F5FAFF,#E3F0FF border=#1B2B44 stroke=4 rad=20 lip=#9AB5D4 rpath="ShopModal.Root" {
+  hstack ShopTopBar size=824,66 gap=12 align=center justify=between bg=transparent {
+    hstack ShopTitlePill size=276,60 pad=10 gap=10 align=center justify=center bg=#2DA9F8,#0E6FD4 border=#1B2B44 stroke=3 rad=14 lip=#0B4F9E gloss=true {
+      text ShopHeaderTitle "TIENDA" size=170,34 font=extrabold font_px=26 fg=#FFFFFF align=center
+    }
+    hstack ShopRightGroup size=268,60 gap=12 align=center justify=end bg=transparent {
+      hstack ShopCashBadge size=172,54 pad=8 gap=6 align=center justify=center bg=#FFFFFF,#E8F3FF border=#1B2B44 stroke=3 rad=14 lip=#B6CBE0 {
+        image ShopCashIco size=34,34 aspect=1:1 asset=rbxassetid://99333093608846 scale=fit bg=transparent
+        text ShopCashText "$60" size=108,34 font=extrabold font_px=22 fg=#1B2B44 align=center rpath="ShopModal.CashText"
+      }
+      btn CloseBtn "X" size=62,62 aspect=1:1 bg=#EE4B65,#C41E3A border=#1B2B44 stroke=3 rad=14 lip=#8C1327 gloss=true font=extrabold font_px=26 fg=#FFFFFF rpath="ShopModal.CloseBtn"
+    }
+  }
+}
+"#;
+    let (shop_spec, _) = build_ui_from_dsl(shop_dsl);
+    let topbar = shop_spec.layers.iter().find(|l| l.id == "ShopTopBar").expect("ShopTopBar");
+    let right_grp = shop_spec.layers.iter().find(|l| l.id == "ShopRightGroup").expect("ShopRightGroup");
+    assert_eq!(topbar.layout_pad, 0, "bg=transparent ShopTopBar must have pad=0, not default pad=4");
+    assert_eq!(right_grp.layout_pad, 0, "bg=transparent ShopRightGroup must have pad=0");
+    let shop_luau = build_roblox_import_luau_with_options(&shop_spec, 1920, 1080, &HashMap::new(), &modal_opts);
+    let close_line = shop_luau.lines().find(|l| l.contains("\"CloseBtn\"") && l.contains("mkBtn(")).expect("CloseBtn");
+    let cash_txt_line = shop_luau.lines().find(|l| l.contains("\"CashText\"") && l.contains("mkTxt(")).expect("CashText");
+    assert!(!close_line.contains("resolveParent("), "CloseBtn inside ShopRightGroup must stay inside its hstack:\n{}", close_line);
+    assert!(!cash_txt_line.contains("resolveParent("), "CashText inside ShopCashBadge must stay inside its hstack:\n{}", cash_txt_line);
+
+    // 3 & 4. HUD pattern: bg=transparent pad=0 preserves ParkTitle/RoomHeader/RoomStatus/EnergyLabel heights,
+    // CashPill keeps CashIcon + CashValue in hstack, mobile 844x390 hides hide_on_touch and prevents Hotbar Slot overflow.
+    let hud_dsl = r#"
+ui 1920x1080 mode=hud font=nunito title="ParkRevivalHUD"
+hstack TopCenterCluster anchor=tc off=0,64 size=640,86 gap=16 align=center justify=center bg=transparent {
+  hstack ParkBadge size=360,82 pad=12 gap=10 align=center justify=center bg=#2DA9F8,#0E6FD4 border=#1B2B44 stroke=3 rad=20 lip=#0B4F9E gloss=true rpath="HUD.ParkBadge" {
+    image ParkStarIcon size=52,52 aspect=1:1 asset=rbxassetid://104122833288306 scale=fit bg=transparent
+    vstack ParkTextCol size=266,64 gap=4 align=center justify=center bg=transparent {
+      text ParkTitle "MI PARQUE · 42%" size=258,28 font=extrabold font_px=20 fg=#FFFFFF align=center rpath="HUD.ParkTitle"
+      bar CleanBar size=252,22 val=0.42 bg=#1D3554 accent=#27B94B border=#1B2B44 stroke=2 rad=8 rpath="HUD.CleanBar"
+    }
+  }
+  hstack CashPill size=236,74 pad=12 gap=10 align=center justify=center bg=#FFFFFF,#E8F3FF border=#1B2B44 stroke=3 rad=20 lip=#B6CBE0 gloss=true rpath="HUD.CashPill" {
+    image CashIcon size=48,48 aspect=1:1 asset=rbxassetid://99333093608846 scale=fit bg=transparent
+    text CashValue "$60" size=144,44 font=extrabold font_px=30 fg=#1B2B44 align=center rpath="HUD.CashValue"
+  }
+}
+hstack Hotbar anchor=bc off=0,-20 size=660,142 gap=12 align=end justify=center bg=transparent rpath="HUD.Hotbar" {
+  vstack Slot1 size=122,136 pad=12 gap=8 align=center justify=center bg=#2DA9F8,#0E6FD4 border=#1B2B44 stroke=3 rad=20 lip=#0B4F9E gloss=true clickable=true rpath="HUD.Slot1" {
+    image Slot1Icon size=54,54 aspect=1:1 asset=rbxassetid://71397159751708 scale=fit bg=transparent
+    text Slot1Name "Escoba" size=104,28 font=extrabold font_px=16 fg=#FFFFFF align=center rpath="HUD.Slot1Name"
+  }
+}
+badge KeyHint "E" anchor=br off=-36,-26 size=38,38 aspect=1:1 bg=#1B2B44,#0F172A fg=#FFFFFF rad=10 font_px=18 hide_on_touch=true
+"#;
+    let (hud_spec, _) = build_ui_from_dsl(hud_dsl);
+    let park_title = hud_spec.layers.iter().find(|l| l.id == "ParkTitle").expect("ParkTitle");
+    let slot1 = hud_spec.layers.iter().find(|l| l.id == "Slot1").expect("Slot1");
+    assert_eq!(park_title.h, 28, "ParkTitle must keep full 28px height (not crushed by transparent container pad)");
+    assert_eq!((slot1.w, slot1.h), (122, 136), "Hotbar Slot1 must keep full 122x136 size");
+
+    let hud_opts = RobloxUiExportOptions {
+        layout_mode: Some("hud".into()),
+        view_module: true,
+        ..Default::default()
+    };
+    let hud_luau = build_roblox_import_luau_with_options(&hud_spec, 1920, 1080, &HashMap::new(), &hud_opts);
+    let cash_val_line = hud_luau.lines().find(|l| l.contains("\"CashValue\"") && l.contains("mkTxt(")).expect("CashValue");
+    assert!(!cash_val_line.contains("resolveParent("), "CashValue must stay inside CashPill Content hstack:\n{}", cash_val_line);
+    let park_title_line = hud_luau.lines().find(|l| l.contains("\"ParkTitle\"") && l.contains("mkTxt(")).expect("ParkTitle");
+    assert!(!park_title_line.contains("resolveParent("), "ParkTitle must stay inside ParkTextCol:\n{}", park_title_line);
+    // Anchored top-level Hotbar with rpath gets bottom-center AnchorPoint + group aspect ratio
+    assert!(hud_luau.contains("AnchorPoint = Vector2.new(0.5, 1.0)"), "Anchored Hotbar with rpath must get bottom-center AnchorPoint");
+
+    // Mobile 844x390 dual_preview checks
+    let desk_spec = adapt_spec_to_viewport_with_insets(&hud_spec, 1920, 1080, "desktop_16_9", (0, 58, 0, 0));
+    let mob_spec = adapt_spec_to_viewport_with_insets(&hud_spec, 844, 390, "mobile_landscape", (44, 44, 44, 21));
+    let desk_key = desk_spec.layers.iter().find(|l| l.id == "KeyHint").expect("desk KeyHint");
+    let mob_key = mob_spec.layers.iter().find(|l| l.id == "KeyHint").expect("mob KeyHint");
+    assert!(desk_key.visible, "hide_on_touch badge must remain visible on desktop preview");
+    assert!(!mob_key.visible, "hide_on_touch badge must be hidden on mobile 844x390 preview");
+
+    let mob_slot1 = mob_spec.layers.iter().find(|l| l.id == "Slot1").expect("mob Slot1");
+    let mob_slot1_name = mob_spec.layers.iter().find(|l| l.id == "Slot1Name").expect("mob Slot1Name");
+    let mob_slot1_ico = mob_spec.layers.iter().find(|l| l.id == "Slot1Icon").expect("mob Slot1Icon");
+    assert!(
+        mob_slot1_name.y + mob_slot1_name.h <= mob_slot1.y + mob_slot1.h - mob_slot1.layout_pad as i32,
+        "Slot1Name ({}..{}) must NOT overflow Slot1 padded bottom ({}) on 844x390 mobile (ico={}x{})",
+        mob_slot1_name.y, mob_slot1_name.y + mob_slot1_name.h,
+        mob_slot1.y + mob_slot1.h - mob_slot1.layout_pad as i32,
+        mob_slot1_ico.w, mob_slot1_ico.h
+    );
+    assert!(
+        mob_slot1_name.font_px < 7.5,
+        "Mobile font_px must scale proportionally below 8px clamp (got {:.2})",
+        mob_slot1_name.font_px
+    );
 }

@@ -11,47 +11,13 @@ use crate::game_export::{
     build_roblox_anim_bundle_luau, build_roblox_vfx_pack_luau, BatchAnimClip,
     RobloxVfxPackOptions,
 };
-use crate::roblox_cloud::{upload_asset_bytes, RobloxCloudConfig};
+use crate::roblox_cloud::upload_asset_bytes;
 use crate::scene::SceneEngine;
 use crate::ui_maker::merge_and_write_asset_ids_luau;
 use crate::vfx::{render_vfx_flipbook_png_styled, vfx_template_stack, FlipbookMode, FlipbookStyle};
 
-pub fn ensure_parent_dir(path: &str) {
-    if let Some(par) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
-        let _ = fs::create_dir_all(par);
-    }
-}
-
-pub fn write_file_auto(path: &str, data: impl AsRef<[u8]>) -> std::io::Result<()> {
-    ensure_parent_dir(path);
-    fs::write(path, data)
-}
-
-fn arg_id_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key).and_then(|v| {
-        v.as_str()
-            .map(|s| s.trim().to_string())
-            .or_else(|| v.as_u64().map(|n| n.to_string()))
-            .or_else(|| v.as_i64().filter(|&n| n > 0).map(|n| n.to_string()))
-    }).filter(|s| !s.is_empty())
-}
-
-pub fn load_cloud_cfg(args: &Value) -> Result<RobloxCloudConfig, String> {
-    let api_key = args.get("api_key").and_then(|v| v.as_str());
-    let cid = arg_id_str(args, "creator_id");
-    let gid = arg_id_str(args, "group_id");
-    let uid = arg_id_str(args, "universe_id").or_else(|| arg_id_str(args, "experience_id"));
-    let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false) || gid.is_some();
-    let env_path = args.get("env_path").and_then(|v| v.as_str());
-    RobloxCloudConfig::from_env_with_options(
-        api_key,
-        cid.as_deref(),
-        gid.as_deref(),
-        is_grp,
-        uid.as_deref(),
-        env_path,
-    )
-}
+pub use crate::fs_util::{ensure_parent_dir, write_file_auto};
+pub use crate::roblox_cloud::load_cloud_cfg;
 
 fn scan_pose_bones(raw_json: &str) -> Vec<String> {
     let mut pose_bones = Vec::new();

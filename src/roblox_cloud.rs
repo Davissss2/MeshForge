@@ -385,7 +385,7 @@ fn poll_moderation_state(api_key: &str, asset_id: &str, initial: Option<String>)
 }
 
 /// Deterministic 1-pixel LSB tweak on a PNG buffer so a falsely moderated flat/noisy map gets a fresh content hash.
-pub(crate) fn tweak_png_1px(bytes: &[u8]) -> Option<Vec<u8>> {
+pub fn tweak_png_1px(bytes: &[u8]) -> Option<Vec<u8>> {
     let (w, h, mut rgba) = crate::ui_maker::decode_png_rgba(bytes)?;
     if rgba.len() < 4 || w == 0 || h == 0 {
         return None;
@@ -1066,4 +1066,32 @@ pub fn upload_assets_atomic_ex(
         crate::ui_maker::merge_and_write_asset_ids_luau(apath, &updates)?;
     }
     Ok(succeeded)
+}
+
+fn arg_id_str(args: &serde_json::Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(|v| {
+            v.as_str()
+                .map(|s| s.trim().to_string())
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+                .or_else(|| v.as_i64().filter(|&n| n > 0).map(|n| n.to_string()))
+        })
+        .filter(|s| !s.is_empty())
+}
+
+pub fn load_cloud_cfg(args: &serde_json::Value) -> Result<RobloxCloudConfig, String> {
+    let api_key = args.get("api_key").and_then(|v| v.as_str());
+    let cid = arg_id_str(args, "creator_id");
+    let gid = arg_id_str(args, "group_id");
+    let uid = arg_id_str(args, "universe_id").or_else(|| arg_id_str(args, "experience_id"));
+    let is_grp = args.get("is_group").and_then(|v| v.as_bool()).unwrap_or(false) || gid.is_some();
+    let env_path = args.get("env_path").and_then(|v| v.as_str());
+    RobloxCloudConfig::from_env_with_options(
+        api_key,
+        cid.as_deref(),
+        gid.as_deref(),
+        is_grp,
+        uid.as_deref(),
+        env_path,
+    )
 }

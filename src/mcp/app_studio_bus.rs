@@ -1,7 +1,7 @@
-// Cross-Process Live Event Bus + Workspace File Watcher for MeshForge Studio
+// Cross-Process Live Event Bus + Multi-Workspace File Watcher for MeshForge Studio
 // Zero ports, zero sockets: bridges CLI runs (`meshforge render|batch|ui-dsl|sfx|exec`),
-// separate MCP server processes, and direct file edits (.mforge/.uidsl/.sfx/.png/.gif/.wav)
-// into MeshForge Studio in real time (~1.2s live sync).
+// same-process & separate MCP server processes, and direct file edits (.mforge/.uidsl/.sfx/.png/.gif/.wav)
+// across ANY workspace or external project folder in real time (~1.2s live sync).
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -9,7 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::mcp_ui::session_ui_pool;
 use crate::scene::SceneEngine;
@@ -23,26 +23,16 @@ use super::app_studio_live::{
     bump_active_domain, record_activity_ex, record_live_media, record_live_sfx, record_live_ui,
     resolve_workspace_path, resolve_workspace_root, set_live_focus,
 };
+use super::app_studio_projects::{
+    build_library_items, build_live_projects_cards, canonical_key, classify_file_ext,
+    collect_external_project_files, discover_sibling_projects, infer_project_for_path,
+    is_fragment_mforge, is_temp_or_test_path, load_saved_roots, norm_slash, now_ms, save_roots,
+    ProjectActivity,
+};
+pub(crate) use super::app_studio_projects::render_project_preview_cached;
 
 fn bus_path() -> PathBuf {
     std::env::temp_dir().join("meshforge_studio_bus.jsonl")
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn mtime_ms(p: &Path) -> Option<u64> {
-    fs::metadata(p)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_millis() as u64)
 }
 
 pub(crate) fn emit_bus_event(
@@ -55,11 +45,14 @@ pub(crate) fn emit_bus_event(
     ok: bool,
     ms: u64,
 ) {
+    if cfg!(test) {
+        return;
+    }
     let p = bus_path();
     if let Ok(meta) = fs::metadata(&p) {
         if meta.len() > 65_536 {
             if let Ok(txt) = fs::read_to_string(&p) {
-                let tail: Vec<&str> = txt.lines().rev().take(48).collect();
+                let tail: Vec<&str> = txt.lines().rev().take(64).collect();
                 let kept = tail.into_iter().rev().collect::<Vec<_>>().join("\n") + "\n";
                 let _ = fs::write(&p, kept);
             }
@@ -123,7 +116,13 @@ impl CliBusGuard {
                 i += 2;
                 continue;
             }
-            if !a.starts_with('-') && input.is_none() && (a.ends_with(".mforge") || a.ends_with(".uidsl") || a.ends_with(".sfx") || a.ends_with(".json")) {
+            if !a.starts_with('-')
+                && input.is_none()
+                && (a.ends_with(".mforge")
+                    || a.ends_with(".uidsl")
+                    || a.ends_with(".sfx")
+                    || a.ends_with(".json"))
+            {
                 input = Some(a.to_string());
             }
             i += 1;
@@ -169,24 +168,15 @@ pub(crate) struct RecentFileEntry {
     pub bytes: u64,
 }
 
+#[derive(Default)]
 struct WatcherState {
     initialized: bool,
     last_poll: Option<Instant>,
     last_bus_ts: u64,
     seen_files: HashMap<String, (u64, u64)>,
     recent_files: Vec<RecentFileEntry>,
-}
-
-impl Default for WatcherState {
-    fn default() -> Self {
-        Self {
-            initialized: false,
-            last_poll: None,
-            last_bus_ts: 0,
-            seen_files: HashMap::new(),
-            recent_files: Vec::new(),
-        }
-    }
+    external_roots: HashMap<String, (PathBuf, u64)>,
+    project_activity: HashMap<String, ProjectActivity>,
 }
 
 fn watcher() -> &'static Mutex<WatcherState> {
@@ -194,38 +184,113 @@ fn watcher() -> &'static Mutex<WatcherState> {
     W.get_or_init(|| Mutex::new(WatcherState::default()))
 }
 
-fn classify_file_ext(path: &str) -> Option<&'static str> {
-    let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "mforge" => Some("3d"),
-        "uidsl" => Some("ui"),
-        "sfx" | "wav" => Some("sfx"),
-        "png" | "gif" => Some("media"),
-        _ => None,
+fn register_path_in_watcher(
+    w: &mut WatcherState,
+    raw_path: &str,
+    domain: &str,
+    tool: &str,
+    summary: &str,
+    ts_ms: u64,
+    ok: bool,
+) {
+    let norm = norm_slash(raw_path);
+    if norm.is_empty() || is_temp_or_test_path(&norm) {
+        return;
+    }
+    if let Some((proj_key, ext_root)) = infer_project_for_path(&norm) {
+        if let Some(root) = ext_root {
+            if root.is_dir() {
+                let mut changed_roots = false;
+                let entry = w.external_roots.entry(proj_key.clone()).or_insert_with(|| {
+                    changed_roots = true;
+                    (root.clone(), ts_ms)
+                });
+                if ts_ms >= entry.1 {
+                    if entry.0 != root {
+                        changed_roots = true;
+                    }
+                    *entry = (root.clone(), ts_ms);
+                }
+                for (sib_key, sib_path) in discover_sibling_projects(&root) {
+                    w.external_roots.entry(sib_key).or_insert_with(|| {
+                        changed_roots = true;
+                        (sib_path, ts_ms.saturating_sub(1))
+                    });
+                }
+                if w.external_roots.len() > 64 {
+                    if let Some(oldest_k) = w
+                        .external_roots
+                        .iter()
+                        .min_by_key(|(_, (_, t))| *t)
+                        .map(|(k, _)| k.clone())
+                    {
+                        w.external_roots.remove(&oldest_k);
+                        changed_roots = true;
+                    }
+                }
+                if changed_roots {
+                    save_roots(&w.external_roots);
+                }
+            }
+        }
+        let update_act = w
+            .project_activity
+            .get(&proj_key)
+            .map(|prev| ts_ms >= prev.ts_ms)
+            .unwrap_or(true);
+        if update_act {
+            w.project_activity.insert(
+                proj_key,
+                ProjectActivity {
+                    domain: domain.to_string(),
+                    tool: tool.to_string(),
+                    summary: summary.to_string(),
+                    last_file: norm.clone(),
+                    ts_ms,
+                    ok,
+                },
+            );
+        }
+    }
+
+    // Directly register the touched file if it exists and has a Studio-supported extension
+    if classify_file_ext(&norm).is_some() {
+        let p = resolve_workspace_path(&norm);
+        if let Ok(meta) = fs::metadata(&p) {
+            if let Ok(mod_t) = meta.modified() {
+                if let Ok(dur) = mod_t.duration_since(UNIX_EPOCH) {
+                    let stored = if p.is_absolute() { norm } else { norm };
+                    w.seen_files
+                        .insert(stored, (dur.as_millis() as u64, meta.len()));
+                }
+            }
+        }
     }
 }
 
-fn is_fragment_mforge(path: &str) -> bool {
-    let fname = Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(
-        fname.as_str(),
-        "materials.mforge" | "env.mforge" | "lighting.mforge" | "palette.mforge" | "common.mforge" | "shared.mforge" | "macros.mforge"
-    )
-}
-
-fn project_key_for_path(rel_path: &str) -> String {
-    let norm = rel_path.replace('\\', "/");
-    let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.len() >= 2 && (parts[0] == "projects" || parts[0] == "exports" || parts[0] == "renders") {
-        parts[1].to_string()
-    } else if !parts.is_empty() && parts[0] == "examples" {
-        "examples".to_string()
-    } else {
-        "workspace".to_string()
+/// Called directly after EVERY in-process MCP tool call so same-PID work updates Live Monitor immediately.
+pub(crate) fn observe_local_tool_event(
+    tool: &str,
+    domain: &str,
+    input_file: Option<&str>,
+    output_file: Option<&str>,
+    summary: &str,
+    ok: bool,
+) {
+    let ts = now_ms();
+    if let Ok(mut w) = watcher().lock() {
+        if let Some(outp) = output_file.filter(|s| !s.trim().is_empty()) {
+            register_path_in_watcher(&mut w, outp, domain, tool, summary, ts, ok);
+        }
+        if let Some(inp) = input_file.filter(|s| !s.trim().is_empty()) {
+            register_path_in_watcher(&mut w, inp, domain, tool, summary, ts, ok);
+        }
+    }
+    let focus_target = output_file
+        .filter(|s| !s.trim().is_empty() && !is_temp_or_test_path(s))
+        .or_else(|| input_file.filter(|s| !s.trim().is_empty() && !is_temp_or_test_path(s)));
+    if let Some(target) = focus_target {
+        set_live_focus("mcp", domain, &norm_slash(target), ts);
     }
 }
 
@@ -243,7 +308,11 @@ fn collect_watched_files(base: &Path, dir: &Path, depth: usize, out: &mut Vec<Re
             }
             collect_watched_files(base, &p, depth - 1, out);
         } else {
-            let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            let rel = p
+                .strip_prefix(base)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
             if let Some(dom) = classify_file_ext(&rel) {
                 if let Ok(meta) = fs::metadata(&p) {
                     if let Ok(mod_t) = meta.modified() {
@@ -265,15 +334,19 @@ fn collect_watched_files(base: &Path, dir: &Path, depth: usize, out: &mut Vec<Re
 fn load_mforge_into_engine(engine: &mut SceneEngine, fpath: &str) -> bool {
     let p = resolve_workspace_path(fpath);
     let Ok(raw) = fs::read_to_string(&p) else { return false };
-    let expanded = crate::scene::include::resolve_includes(raw.trim_start_matches('\u{feff}'), p.parent(), false)
-        .unwrap_or(raw);
+    let expanded =
+        crate::scene::include::resolve_includes(raw.trim_start_matches('\u{feff}'), p.parent(), false)
+            .unwrap_or(raw);
     let mut fresh = SceneEngine::empty();
-    let rep = fresh.exec(&expanded);
-    if !fresh.state.objects.is_empty() || !fresh.state.rigs.is_empty() || !fresh.state.emitters.is_empty() || !fresh.state.vfx_stacks.is_empty() {
+    let _rep = fresh.exec(&expanded);
+    if !fresh.state.objects.is_empty()
+        || !fresh.state.rigs.is_empty()
+        || !fresh.state.emitters.is_empty()
+        || !fresh.state.vfx_stacks.is_empty()
+    {
         let next_ver = engine.state.version + 1;
         *engine = fresh;
         engine.state.version = next_ver;
-        let _ = rep;
         return true;
     }
     false
@@ -293,7 +366,17 @@ fn load_uidsl_live(fpath: &str) -> bool {
     let audit = audit_ui_spec(&spec);
     let issues = audit.get("issue_count").and_then(|v| v.as_u64()).unwrap_or(0);
     let (cw, ch) = compute_ui_dimensions(&spec);
-    record_live_ui("default", cw, ch, spec.layers.len(), spec.cards.len(), issues, Some(&raw), None, None);
+    record_live_ui(
+        "default",
+        cw,
+        ch,
+        spec.layers.len(),
+        spec.cards.len(),
+        issues,
+        Some(&raw),
+        None,
+        None,
+    );
     true
 }
 
@@ -306,7 +389,17 @@ fn load_sfx_or_wav_live(fpath: &str) -> bool {
         let rep = audit_sfx_buffer(&buf);
         let png = render_spectrogram_png(&buf, 760, 340);
         let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("audio");
-        record_live_sfx(name, fpath, rep.duration_s, rep.peak_dbfs, rep.rms_dbfs, rep.ok, Some(&bytes), Some(&png), None);
+        record_live_sfx(
+            name,
+            fpath,
+            rep.duration_s,
+            rep.peak_dbfs,
+            rep.rms_dbfs,
+            rep.ok,
+            Some(&bytes),
+            Some(&png),
+            None,
+        );
         return true;
     }
     let Ok(raw) = fs::read_to_string(&p) else { return false };
@@ -316,7 +409,17 @@ fn load_sfx_or_wav_live(fpath: &str) -> bool {
     let rep = audit_sfx_buffer(&buf);
     let wav = encode_wav(&buf, WavBitDepth::Pcm16);
     let png = render_spectrogram_png(&buf, 760, 340);
-    record_live_sfx(&parsed.spec.name, fpath, rep.duration_s, rep.peak_dbfs, rep.rms_dbfs, rep.ok, Some(&wav), Some(&png), Some(&raw));
+    record_live_sfx(
+        &parsed.spec.name,
+        fpath,
+        rep.duration_s,
+        rep.peak_dbfs,
+        rep.rms_dbfs,
+        rep.ok,
+        Some(&wav),
+        Some(&png),
+        Some(&raw),
+    );
     true
 }
 
@@ -340,92 +443,97 @@ fn load_media_file_live(fpath: &str, label_prefix: &str) -> bool {
     true
 }
 
-pub(crate) fn poll_external_activity(engine: &mut SceneEngine, force: bool) {
+fn scan_bus_and_files(force: bool) -> Option<(bool, Vec<RecentFileEntry>, Vec<Value>)> {
     let my_pid = std::process::id();
     let now = now_ms();
-    let (should_scan, is_first, last_bus_ts) = {
-        let Ok(mut w) = watcher().lock() else { return };
+    let (is_first, last_bus_ts) = {
+        let Ok(mut w) = watcher().lock() else { return None };
         if !force {
             if let Some(lp) = w.last_poll {
                 if lp.elapsed() < Duration::from_millis(950) {
-                    return;
+                    return None;
                 }
             }
         }
         w.last_poll = Some(Instant::now());
         let first = !w.initialized;
         w.initialized = true;
-        (true, first, w.last_bus_ts)
+        if first {
+            for (k, v) in load_saved_roots() {
+                w.external_roots.entry(k).or_insert(v);
+            }
+        }
+        (first, w.last_bus_ts)
     };
-    if !should_scan {
-        return;
-    }
 
-    // 1) Read cross-process event bus (CLI runs + other MCP servers)
+    // 1) Read cross-process event bus:
+    //    - Learn external project roots & activity from ALL PIDs (incl. my_pid on boot so Studio hydrates immediately!)
+    //    - Emit cross-process activity/focus events only for external PIDs (`pid != my_pid`)
     let mut newest_bus_ts = last_bus_ts;
+    let mut external_events: Vec<Value> = Vec::new();
     if let Ok(txt) = fs::read_to_string(bus_path()) {
-        for line in txt.lines().rev().take(32).collect::<Vec<_>>().into_iter().rev() {
+        let lines: Vec<&str> = txt.lines().rev().take(512).collect();
+        let Ok(mut w) = watcher().lock() else { return None };
+        for line in lines.into_iter().rev() {
             let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
             let ts = v.get("ts_ms").and_then(|x| x.as_u64()).unwrap_or(0);
             let pid = v.get("pid").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let tool = v.get("tool").and_then(|x| x.as_str()).unwrap_or("cli");
+            let dom = v.get("domain").and_then(|x| x.as_str()).unwrap_or("3d");
+            let summary = v.get("summary").and_then(|x| x.as_str()).unwrap_or(tool);
+            let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(true);
+            let inp = v.get("input").and_then(|x| x.as_str()).unwrap_or("");
+            let outp = v.get("output").and_then(|x| x.as_str()).unwrap_or("");
+
+            // Learn external project paths & timestamps across ALL PIDs
+            if !outp.is_empty() {
+                register_path_in_watcher(&mut w, outp, dom, tool, summary, ts, ok);
+            }
+            if !inp.is_empty() {
+                register_path_in_watcher(&mut w, inp, dom, tool, summary, ts, ok);
+            }
+
             if ts <= last_bus_ts || pid == my_pid {
                 continue;
             }
             if ts > newest_bus_ts {
                 newest_bus_ts = ts;
             }
-            // Ignore ancient bus events older than 15 min on initial boot
             if is_first && now.saturating_sub(ts) > 15 * 60 * 1000 {
                 continue;
             }
-            let src = v.get("source").and_then(|x| x.as_str()).unwrap_or("cli");
-            let tool = v.get("tool").and_then(|x| x.as_str()).unwrap_or("cli");
-            let dom = v.get("domain").and_then(|x| x.as_str()).unwrap_or("3d");
-            let summary = v.get("summary").and_then(|x| x.as_str()).unwrap_or(tool);
-            let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(true);
-            let ms = v.get("ms").and_then(|x| x.as_u64()).unwrap_or(0);
-            let inp = v.get("input").and_then(|x| x.as_str()).unwrap_or("");
-            let outp = v.get("output").and_then(|x| x.as_str()).unwrap_or("");
-
-            record_activity_ex(tool, dom, format!("[{}] {}", src.to_uppercase(), summary), ok, ms, engine.state.version);
-            let focus_target = if !outp.is_empty() { outp } else if !inp.is_empty() { inp } else { summary };
-            set_live_focus(src, dom, focus_target, ts);
-
-            if !outp.is_empty() {
-                let low = outp.to_ascii_lowercase();
-                if low.ends_with(".png") || low.ends_with(".gif") {
-                    let _ = load_media_file_live(outp, &format!("{}: ", src.to_uppercase()));
-                } else if low.ends_with(".wav") {
-                    let _ = load_sfx_or_wav_live(outp);
-                }
-            }
-            if !inp.is_empty() {
-                let low = inp.to_ascii_lowercase();
-                if low.ends_with(".mforge") && !is_fragment_mforge(inp) {
-                    if !is_first || (engine.state.objects.is_empty() && engine.state.rigs.is_empty()) {
-                        let _ = load_mforge_into_engine(engine, inp);
-                    }
-                } else if low.ends_with(".uidsl") {
-                    let _ = load_uidsl_live(inp);
-                } else if low.ends_with(".sfx") {
-                    let _ = load_sfx_or_wav_live(inp);
-                }
-            }
+            external_events.push(v);
         }
     }
 
-    // 2) Scan workspace (`projects/`, `examples/`, `renders/`, `exports/`, `out/` + root) for newly written/modified files
+    // 2) Scan workspace (`projects/`, `examples/`, `renders/`, `exports/`, `out/` + root) AND all learned external project roots
     let root = resolve_workspace_root();
     let mut found = Vec::new();
     for sub in ["projects", "examples", "renders", "exports", "out"] {
-        collect_watched_files(&root, &root.join(sub), 4, &mut found);
+        collect_watched_files(&root, &root.join(sub), 5, &mut found);
     }
     collect_watched_files(&root, &root, 1, &mut found);
+
+    let ext_roots: Vec<PathBuf> = watcher()
+        .lock()
+        .map(|w| w.external_roots.values().map(|(p, _)| p.clone()).collect())
+        .unwrap_or_default();
+    let mut seen_keys: std::collections::HashSet<String> =
+        found.iter().map(|f| canonical_key(&f.path)).collect();
+    for er in ext_roots {
+        let mut ext_files = Vec::new();
+        collect_external_project_files(&er, 5, 500, &mut ext_files);
+        for ef in ext_files {
+            if seen_keys.insert(canonical_key(&ef.path)) {
+                found.push(ef);
+            }
+        }
+    }
     found.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms).then_with(|| b.path.cmp(&a.path)));
 
     let mut changed: Vec<RecentFileEntry> = Vec::new();
     {
-        let Ok(mut w) = watcher().lock() else { return };
+        let Ok(mut w) = watcher().lock() else { return None };
         w.last_bus_ts = newest_bus_ts;
         for f in &found {
             let sig = (f.mtime_ms, f.bytes);
@@ -439,20 +547,83 @@ pub(crate) fn poll_external_activity(engine: &mut SceneEngine, force: bool) {
             }
             w.seen_files.insert(f.path.clone(), sig);
         }
-        w.recent_files = found.iter().take(24).cloned().collect();
+        w.recent_files = found.iter().take(60).cloned().collect();
+    }
+
+    Some((is_first, if is_first { found } else { changed }, external_events))
+}
+
+/// Lock-free light poll used while `SceneEngine` is busy (e.g. long `prep_icons` / CPU render),
+/// keeping `live_projects` and `recent_files` fresh without touching `SceneEngine`.
+pub(crate) fn poll_bus_light(force: bool) {
+    let _ = scan_bus_and_files(force);
+}
+
+pub(crate) fn poll_external_activity(engine: &mut SceneEngine, force: bool) {
+    let now = now_ms();
+    let Some((is_first, files, external_events)) = scan_bus_and_files(force) else {
+        return;
+    };
+
+    for v in &external_events {
+        let ts = v.get("ts_ms").and_then(|x| x.as_u64()).unwrap_or(0);
+        let src = v.get("source").and_then(|x| x.as_str()).unwrap_or("cli");
+        let tool = v.get("tool").and_then(|x| x.as_str()).unwrap_or("cli");
+        let dom = v.get("domain").and_then(|x| x.as_str()).unwrap_or("3d");
+        let summary = v.get("summary").and_then(|x| x.as_str()).unwrap_or(tool);
+        let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(true);
+        let ms = v.get("ms").and_then(|x| x.as_u64()).unwrap_or(0);
+        let inp = v.get("input").and_then(|x| x.as_str()).unwrap_or("");
+        let outp = v.get("output").and_then(|x| x.as_str()).unwrap_or("");
+
+        record_activity_ex(
+            tool,
+            dom,
+            format!("[{}] {}", src.to_uppercase(), summary),
+            ok,
+            ms,
+            engine.state.version,
+        );
+        let focus_target = if !outp.is_empty() {
+            outp
+        } else if !inp.is_empty() {
+            inp
+        } else {
+            summary
+        };
+        set_live_focus(src, dom, focus_target, ts);
+
+        if !outp.is_empty() && !is_temp_or_test_path(outp) {
+            let low = outp.to_ascii_lowercase();
+            if low.ends_with(".png") || low.ends_with(".gif") {
+                let _ = load_media_file_live(outp, &format!("{}: ", src.to_uppercase()));
+            } else if low.ends_with(".wav") {
+                let _ = load_sfx_or_wav_live(outp);
+            }
+        }
+        if !inp.is_empty() && !is_temp_or_test_path(inp) {
+            let low = inp.to_ascii_lowercase();
+            if low.ends_with(".mforge") && !is_fragment_mforge(inp) {
+                if !is_first || (engine.state.objects.is_empty() && engine.state.rigs.is_empty()) {
+                    let _ = load_mforge_into_engine(engine, inp);
+                }
+            } else if low.ends_with(".uidsl") {
+                let _ = load_uidsl_live(inp);
+            } else if low.ends_with(".sfx") {
+                let _ = load_sfx_or_wav_live(inp);
+            }
+        }
     }
 
     if is_first {
-        // Auto-hydrate Studio on open with the active project's latest work (last 45 min)
         let recent_window_ms = 45 * 60 * 1000;
-        let fresh_files: Vec<&RecentFileEntry> = found
+        let fresh_files: Vec<&RecentFileEntry> = files
             .iter()
             .filter(|f| now.saturating_sub(f.mtime_ms) <= recent_window_ms)
             .collect();
         if let Some(top) = fresh_files.first() {
             set_live_focus("watch", &top.domain, &top.path, top.mtime_ms);
         }
-        // Load up to 6 newest renders/sheets into Live Media (oldest -> newest so latest is on top)
         let imgs: Vec<&RecentFileEntry> = fresh_files
             .iter()
             .copied()
@@ -462,38 +633,50 @@ pub(crate) fn poll_external_activity(engine: &mut SceneEngine, force: bool) {
         for img in imgs.into_iter().rev() {
             let _ = load_media_file_live(&img.path, "");
         }
-        // Auto-load newest standalone .mforge if 3D scene is currently empty
         if engine.state.objects.is_empty() && engine.state.rigs.is_empty() {
-            if let Some(mf) = fresh_files.iter().find(|f| f.domain == "3d" && !is_fragment_mforge(&f.path)) {
+            if let Some(mf) = fresh_files
+                .iter()
+                .find(|f| f.domain == "3d" && !is_fragment_mforge(&f.path))
+            {
                 if load_mforge_into_engine(engine, &mf.path) {
-                    record_activity_ex("watch:3d", "3d", format!("Auto-loaded {}", mf.path), true, 0, engine.state.version);
+                    record_activity_ex(
+                        "watch:3d",
+                        "3d",
+                        format!("Auto-loaded {}", mf.path),
+                        true,
+                        0,
+                        engine.state.version,
+                    );
                 }
             }
         }
-        // Auto-load newest .uidsl into UI 2D canvas
         if let Some(uf) = fresh_files.iter().find(|f| f.domain == "ui") {
             let _ = load_uidsl_live(&uf.path);
         }
-        // Auto-load newest .wav/.sfx into SFX Audio
         if let Some(sf) = fresh_files.iter().find(|f| f.domain == "sfx") {
             let _ = load_sfx_or_wav_live(&sf.path);
         }
         return;
     }
 
-    // Live incremental updates when another AI writes files in real time!
-    // `changed` is already sorted newest -> oldest, so always load the NEWEST file per domain!
     let mut loaded_3d = false;
     let mut loaded_ui = false;
     let mut loaded_sfx = false;
     let mut loaded_media = 0usize;
     let mut newest_dom: Option<String> = None;
-    for f in changed.iter().take(12) {
+    for f in files.iter().take(12) {
         let short_name = Path::new(&f.path)
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or(&f.path);
-        record_activity_ex("watch", &f.domain, short_name.to_string(), true, 0, engine.state.version);
+        record_activity_ex(
+            "watch",
+            &f.domain,
+            short_name.to_string(),
+            true,
+            0,
+            engine.state.version,
+        );
         if newest_dom.is_none() {
             set_live_focus("watch", &f.domain, &f.path, f.mtime_ms);
         }
@@ -536,7 +719,6 @@ pub(crate) fn poll_external_activity(engine: &mut SceneEngine, force: bool) {
     if let Some(dom) = newest_dom {
         bump_active_domain(&dom);
     }
-    let _ = mtime_ms;
 }
 
 pub(crate) fn recent_workspace_files_json() -> Vec<Value> {
@@ -557,10 +739,32 @@ pub(crate) fn recent_workspace_files_json() -> Vec<Value> {
 }
 
 pub(crate) fn live_projects_json() -> Vec<Value> {
-    let now = now_ms();
-    let all_files: Vec<RecentFileEntry> = {
+    let (all_files, activities) = {
         let Ok(w) = watcher().lock() else { return Vec::new() };
-        // Build from seen_files + recent_files so every active project has full file visibility
+        let mut list: Vec<RecentFileEntry> = w
+            .seen_files
+            .iter()
+            .filter_map(|(path, &(mtime_ms, bytes))| {
+                let dom = classify_file_ext(path)?;
+                Some(RecentFileEntry {
+                    path: path.clone(),
+                    domain: dom.to_string(),
+                    mtime_ms,
+                    bytes,
+                })
+            })
+            .collect();
+        if list.is_empty() {
+            list = w.recent_files.clone();
+        }
+        (list, w.project_activity.clone())
+    };
+    build_live_projects_cards(all_files, &activities)
+}
+
+pub(crate) fn library_items_json() -> (Vec<Value>, usize) {
+    let all_files: Vec<RecentFileEntry> = {
+        let Ok(w) = watcher().lock() else { return (Vec::new(), 0) };
         let mut list: Vec<RecentFileEntry> = w
             .seen_files
             .iter()
@@ -579,186 +783,5 @@ pub(crate) fn live_projects_json() -> Vec<Value> {
         }
         list
     };
-
-    let mut groups: HashMap<String, Vec<RecentFileEntry>> = HashMap::new();
-    for f in all_files {
-        let key = project_key_for_path(&f.path);
-        groups.entry(key).or_default().push(f);
-    }
-
-    let mut cards: Vec<(u64, Value)> = Vec::new();
-    for (proj, mut files) in groups {
-        files.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms).then_with(|| b.path.cmp(&a.path)));
-        let Some(top) = files.first() else { continue };
-        let last_ms = top.mtime_ms;
-        let age_s = now.saturating_sub(last_ms) / 1000;
-        let status = if age_s <= 180 {
-            "LIVE"
-        } else if age_s <= 2400 {
-            "RECENT"
-        } else {
-            "IDLE"
-        };
-
-        let latest_mforge = files
-            .iter()
-            .find(|f| f.domain == "3d" && !is_fragment_mforge(&f.path));
-        let latest_image = files.iter().find(|f| f.domain == "media");
-        let latest_uidsl = files.iter().find(|f| f.domain == "ui");
-        let latest_sfx = files.iter().find(|f| f.domain == "sfx");
-
-        // Choose the most accurate live visual preview source for this project:
-        // Prefer latest PNG/GIF if it is at least as fresh as the newest .mforge edit;
-        // otherwise live-render the newest standalone .mforge (or .uidsl / .sfx) so edits show immediately!
-        let (preview_source, preview_kind, preview_sig) = if let Some(img) = latest_image {
-            let mforge_newer = latest_mforge.map(|m| last_ms > img.mtime_ms + 2500 && m.mtime_ms + 2500 > img.mtime_ms).unwrap_or(false)
-                || (top.domain == "3d" && last_ms > img.mtime_ms + 2500 && latest_mforge.is_some());
-            if mforge_newer {
-                let m = latest_mforge.unwrap();
-                (m.path.clone(), "3d", format!("{}:{}:{}", m.path, last_ms, m.bytes))
-            } else {
-                (img.path.clone(), "media", format!("{}:{}:{}", img.path, img.mtime_ms, img.bytes))
-            }
-        } else if let Some(m) = latest_mforge {
-            (m.path.clone(), "3d", format!("{}:{}:{}", m.path, last_ms, m.bytes))
-        } else if let Some(u) = latest_uidsl {
-            (u.path.clone(), "ui", format!("{}:{}:{}", u.path, last_ms, u.bytes))
-        } else if let Some(s) = latest_sfx {
-            (s.path.clone(), "sfx", format!("{}:{}:{}", s.path, s.mtime_ms, s.bytes))
-        } else {
-            (top.path.clone(), top.domain.as_str(), format!("{}:{}:{}", top.path, top.mtime_ms, top.bytes))
-        };
-
-        let recent_events: Vec<Value> = files
-            .iter()
-            .take(4)
-            .map(|f| {
-                let short = Path::new(&f.path).file_name().and_then(|s| s.to_str()).unwrap_or(&f.path);
-                json!({
-                    "path": f.path,
-                    "name": short,
-                    "domain": f.domain,
-                    "age_s": now.saturating_sub(f.mtime_ms) / 1000
-                })
-            })
-            .collect();
-
-        cards.push((
-            last_ms,
-            json!({
-                "id": proj,
-                "status": status,
-                "age_s": age_s,
-                "latest_file": top.path,
-                "latest_domain": top.domain,
-                "latest_mforge": latest_mforge.map(|f| f.path.as_str()).unwrap_or(""),
-                "latest_image": latest_image.map(|f| f.path.as_str()).unwrap_or(""),
-                "latest_uidsl": latest_uidsl.map(|f| f.path.as_str()).unwrap_or(""),
-                "latest_sfx": latest_sfx.map(|f| f.path.as_str()).unwrap_or(""),
-                "preview_source": preview_source,
-                "preview_kind": preview_kind,
-                "preview_sig": preview_sig,
-                "file_count": files.len(),
-                "recent": recent_events
-            }),
-        ));
-    }
-
-    cards.sort_by(|a, b| b.0.cmp(&a.0));
-    cards.into_iter().take(8).map(|(_, v)| v).collect()
-}
-
-pub(crate) fn render_project_preview_cached(source: &str, sig: &str) -> Result<Value, String> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if !sig.is_empty() {
-        if let Ok(g) = cache.lock() {
-            if let Some(hit) = g.get(sig) {
-                return Ok(hit.clone());
-            }
-        }
-    }
-
-    let p = resolve_workspace_path(source);
-    let low = source.to_ascii_lowercase();
-    let result = if low.ends_with(".png") || low.ends_with(".gif") {
-        let bytes = fs::read(&p).map_err(|e| format!("Read failed '{}': {}", source, e))?;
-        let mime = if low.ends_with(".gif") { "image/gif" } else { "image/png" };
-        json!({
-            "ok": true,
-            "kind": "media",
-            "source": source,
-            "meta": format!("{} · {} KB", mime.trim_start_matches("image/").to_uppercase(), (bytes.len() + 512) / 1024),
-            "data_url": format!("data:{};base64,{}", mime, crate::ui_maker::encode_base64(&bytes))
-        })
-    } else if low.ends_with(".mforge") {
-        let raw = fs::read_to_string(&p).map_err(|e| format!("Read failed '{}': {}", source, e))?;
-        let expanded = crate::scene::include::resolve_includes(raw.trim_start_matches('\u{feff}'), p.parent(), false)
-            .unwrap_or(raw);
-        let mut tmp = SceneEngine::empty();
-        let _ = tmp.exec(&expanded);
-        let objs = tmp.state.objects.iter().filter(|o| o.visible && !o.is_ref).count();
-        let rigs = tmp.state.rigs.len();
-        let vfx = tmp.state.emitters.len() + tmp.state.vfx_stacks.len();
-        let png = if objs == 0 && rigs > 0 {
-            crate::render::render_aov_png_ex(&tmp, 480, 326, crate::render::AovMode::Skeleton, None)
-        } else {
-            crate::render::render_png_ex(&tmp, 480, 326, 192, 512)
-        };
-        json!({
-            "ok": true,
-            "kind": "3d",
-            "source": source,
-            "meta": format!("Live CPU PBR · {} objs · {} rigs · {} vfx", objs, rigs, vfx),
-            "data_url": format!("data:image/png;base64,{}", crate::ui_maker::encode_base64(&png))
-        })
-    } else if low.ends_with(".uidsl") {
-        let raw = fs::read_to_string(&p).map_err(|e| format!("Read failed '{}': {}", source, e))?;
-        let mut spec = build_ui_from_dsl("").0;
-        let _ = exec_ui_dsl(&mut spec, &raw);
-        let png = crate::ui_maker::render_ui_grid_png(&spec);
-        let (cw, ch) = compute_ui_dimensions(&spec);
-        json!({
-            "ok": true,
-            "kind": "ui",
-            "source": source,
-            "meta": format!("UI {}x{} · {} layers", cw, ch, spec.layers.len()),
-            "data_url": format!("data:image/png;base64,{}", crate::ui_maker::encode_base64(&png))
-        })
-    } else if low.ends_with(".sfx") || low.ends_with(".wav") {
-        let (buf, wav_bytes) = if low.ends_with(".wav") {
-            let b = fs::read(&p).map_err(|e| format!("Read failed '{}': {}", source, e))?;
-            let decoded = decode_wav(&b).map_err(|e| format!("WAV decode: {}", e))?;
-            (decoded, b)
-        } else {
-            let raw = fs::read_to_string(&p).map_err(|e| format!("Read failed '{}': {}", source, e))?;
-            let parsed = parse_sfx_dsl_with_base(&raw, p.parent(), &[]).map_err(|e| format!("SFX parse: {}", e))?;
-            let mut b = render_sfx_spec(&parsed.spec);
-            let _ = autofix_sfx_buffer(&mut b);
-            let w = encode_wav(&b, WavBitDepth::Pcm16);
-            (b, w)
-        };
-        let rep = audit_sfx_buffer(&buf);
-        let png = render_spectrogram_png(&buf, 520, 260);
-        json!({
-            "ok": true,
-            "kind": "sfx",
-            "source": source,
-            "meta": format!("SFX {:.2}s · peak {:.1}dB", rep.duration_s, rep.peak_dbfs),
-            "data_url": format!("data:image/png;base64,{}", crate::ui_maker::encode_base64(&png)),
-            "wav_data_url": format!("data:audio/wav;base64,{}", crate::ui_maker::encode_base64(&wav_bytes))
-        })
-    } else {
-        return Err(format!("Unsupported preview source '{}'", source));
-    };
-
-    if !sig.is_empty() {
-        if let Ok(mut g) = cache.lock() {
-            if g.len() >= 12 {
-                g.clear();
-            }
-            g.insert(sig.to_string(), result.clone());
-        }
-    }
-    Ok(result)
+    build_library_items(all_files)
 }

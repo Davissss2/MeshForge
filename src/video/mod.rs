@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::mcp_roblox::ensure_parent_dir;
+use crate::fs_util::ensure_parent_dir;
 use crate::render::encode_animated_gif;
 use crate::scene::SceneEngine;
 use crate::sfx::{encode_wav, AudioBuffer, WavBitDepth};

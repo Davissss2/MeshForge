@@ -11,10 +11,12 @@ mod font;
 mod food_store_tpl;
 mod fx;
 mod icons2d;
-pub(crate) mod img_decode;
+pub mod img_decode;
 mod jpeg_decode;
-pub(crate) mod layout;
+pub mod layout;
 mod prep_icons;
+mod roblox_assets;
+mod roblox_bundle;
 mod roblox_layers;
 mod roblox_patch;
 mod roblox_prod;
@@ -40,16 +42,14 @@ pub use dual_preview::{
     adapt_spec_to_viewport, adapt_spec_to_viewport_with_insets,
     render_dual_roblox_preview_png, render_dual_roblox_preview_png_with_safe_area,
 };
-#[cfg(test)]
-pub use prep_icons::clean_icon_chroma;
-pub use prep_icons::{run_prep_icons, PrepIconsOptions};
-#[cfg(test)]
-pub use roblox_script::build_asset_ids_luau;
+pub use prep_icons::{clean_icon_chroma, run_prep_icons, PrepIconsOptions};
+pub use roblox_assets::{build_asset_ids_luau, merge_and_write_asset_ids_luau, merge_and_write_asset_ids_section};
+pub use roblox_bundle::{build_roblox_ui_bundle_luau, UiBundleView};
 pub use roblox_patch::extract_component_spec;
 pub use roblox_script::{
     analyze_roblox_transform, build_roblox_import_luau,
     build_roblox_import_luau_with_assets, build_roblox_import_luau_with_options,
-    build_roblox_studio_plugin_luau, collect_spec_asset_map, merge_and_write_asset_ids_luau,
+    build_roblox_studio_plugin_luau, collect_spec_asset_map,
     RobloxUiExportOptions,
 };
 #[allow(unused_imports)]
@@ -63,7 +63,7 @@ pub use ui_import::{import_roblox_ui, spec_to_uidsl, UiImportResult};
 #[allow(unused_imports)]
 pub use ui_import_tree::{import_polaris_ui_tree, UiImportTreeResult};
 #[allow(unused_imports)]
-pub(crate) use img_decode::{decode_image_rgba, decode_png_rgba, encode_base64};
+pub use img_decode::{decode_image_rgba, decode_png_rgba, encode_base64};
 
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};

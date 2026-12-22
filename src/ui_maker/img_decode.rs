@@ -36,7 +36,7 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     if pa <= pb && pa <= pc { a as u8 } else if pb <= pc { b as u8 } else { c as u8 }
 }
 
-pub(crate) fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+pub fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if bytes.len() < 33 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
         return None;
     }
@@ -120,7 +120,7 @@ pub(crate) fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// Unified pure-Rust image decoder supporting PNG, JPEG (SOF0/SOF1/SOF2), and WebP (VP8L/VP8+ALPH).
-pub(crate) fn decode_image_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+pub fn decode_image_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
         return decode_png_rgba(bytes);
     }
@@ -151,7 +151,7 @@ pub(crate) fn probe_image_dimensions(path: &str) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
-pub(crate) fn encode_base64(bytes: &[u8]) -> String {
+pub fn encode_base64(bytes: &[u8]) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
     let mut i = 0;

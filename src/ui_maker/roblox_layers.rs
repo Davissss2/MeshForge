@@ -23,17 +23,26 @@ pub(super) fn build_spatial_tree(layers: &[UiLayer]) -> (Vec<TreeNode>, Vec<usiz
         let area = (l.w as i64) * (l.h as i64);
         let mut best_parent: Option<(usize, i64)> = None;
 
-        if l.roblox_path.is_none() {
-            // Priority 1: honor explicit `parent_id` OR dot-scoped ID (`Slot_1.Icon` -> parent `Slot_1`)
-            let explicit_pid = l.parent_id.as_deref().or_else(|| {
-                l.id.rsplit_once('.').map(|(scope, _)| scope)
-            });
-            if let Some(pid) = explicit_pid {
+        // Priority 1: ALWAYS honor explicit DSL container `parent_id` (even when `rpath` is set)
+        // so children inside `hstack`/`vstack`/`grid` stay under their native UIListLayout/UIGridLayout!
+        if let Some(pid) = l.parent_id.as_deref() {
+            if let Some((ni, _)) = nodes
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, cand)| layers[cand.layer_idx].id == pid)
+            {
+                best_parent = Some((ni, 0));
+            }
+        }
+        if best_parent.is_none() && l.roblox_path.is_none() {
+            // Priority 2: dot-scoped ID (`Slot_1.Icon` -> parent `Slot_1`)
+            if let Some((scope, _)) = l.id.rsplit_once('.') {
                 if let Some((ni, _)) = nodes
                     .iter()
                     .enumerate()
                     .rev()
-                    .find(|(_, cand)| layers[cand.layer_idx].id == pid)
+                    .find(|(_, cand)| layers[cand.layer_idx].id == scope)
                 {
                     best_parent = Some((ni, 0));
                 }
@@ -212,8 +221,11 @@ pub(super) fn emit_luau_node(
     asset_map: &HashMap<String, String>,
     indent: &str,
     parent_has_layout: bool,
+    parent_layout_kind: &str,
+    parent_has_pad: bool,
     layout_order: Option<usize>,
     rasterize_shapes: bool,
+    is_hud_root: bool,
 ) {
     let node = &nodes[ni];
     let l = &spec.layers[node.layer_idx];
@@ -226,20 +238,48 @@ pub(super) fn emit_luau_node(
         None
     };
     let lname = safe_ident(scoped_leaf.unwrap_or(&l.id), node.layer_idx);
-    let var = format!("n_{}", ni);
-    let (px, py, pw, ph) = resolve_rpath_parent_rect(l.roblox_path.as_deref(), rpath_rects, parent_rect);
-    let ws = l.w as f32 / pw.max(1.0);
-    let hs = l.h as f32 / ph.max(1.0);
-    let cx = (l.x as f32 - px) / pw.max(1.0) + ws * 0.5;
-    let cy = (l.y as f32 - py) / ph.max(1.0) + hs * 0.5;
+    let var = format!("_n_{}", ni);
+    let use_rpath_parent = parent_id_str.is_empty() && l.roblox_path.is_some();
+    let (px, py, pw, ph) = if use_rpath_parent {
+        resolve_rpath_parent_rect(l.roblox_path.as_deref(), rpath_rects, parent_rect)
+    } else {
+        parent_rect
+    };
+    let mut ws = l.w as f32 / pw.max(1.0);
+    let mut hs = l.h as f32 / ph.max(1.0);
+    let parent_is_zstack = matches!(parent_layout_kind, "zstack" | "overlay");
+    if (parent_has_layout || parent_has_pad) && !parent_is_zstack {
+        ws = ws.clamp(0.001, 1.0);
+        hs = hs.clamp(0.001, 1.0);
+    }
+    let cx = (l.x as f32 - px) / pw.max(1.0) + (l.w as f32 / pw.max(1.0)) * 0.5;
+    let cy = (l.y as f32 - py) / ph.max(1.0) + (l.h as f32 / ph.max(1.0)) * 0.5;
     let z = (node.layer_idx + 1) * 2;
     let st_s = layer_stroke_scale(l);
     let rad_s = layer_corner_scale(l);
     let is_rb = l.pattern == "rainbow";
+    let is_stripes = l.pattern == "stripes";
+    let is_gloss = l.glossy == Some(true);
+    let has_lip = !l.lip.is_empty();
+    let is_close_icon = l.icon.eq_ignore_ascii_case("close")
+        || l.icon.eq_ignore_ascii_case("x")
+        || (l.icon.is_empty() && super::types::is_close_glyph_text(&l.text));
+    let stripe_cnt = ((l.w as f32 / (l.h.max(1) as f32 * 0.65)).round() as i32).clamp(6, 20);
     let stroke_hex = if l.border.is_empty() { spec.theme.harmonic_stroke_hex() } else { &l.border };
-    let shadow_c3 = luau_c3(spec.theme.cartoon_shadow_hex(), "#3a1c0e");
+    let wants_drop_shadow = (l.shadow_explicit && l.shadow) || !l.glow.is_empty();
+    let eff_glow_op = if l.glow_op > 0.005 { l.glow_op } else if !l.glow.is_empty() { 0.45 } else { 0.40 };
+    let eff_glow_r_px = if l.glow_r > 0 { l.glow_r as f32 } else if l.shadow_blur > 0 { l.shadow_blur as f32 } else { 10.0 };
+    let eff_glow_spread = (eff_glow_r_px / pw.min(ph).max(64.0)).clamp(0.004, 0.05);
+    let mut defer_shadow = false;
+    let is_square_bevel = (l.aspect_ratio >= 0.95 && l.aspect_ratio <= 1.05) || rad_s >= 0.4;
+    let shadow_c3 = if !l.glow.is_empty() {
+        luau_c3(&l.glow, spec.theme.cartoon_shadow_hex())
+    } else {
+        luau_c3(spec.theme.cartoon_shadow_hex(), "#3a1c0e")
+    };
     let img_url = resolve_layer_image(l, asset_map);
-    let p_expr = if let Some(ref rp) = l.roblox_path {
+    let p_expr = if use_rpath_parent {
+        let rp = l.roblox_path.as_deref().unwrap_or("");
         format!("resolveParent(gui, {}, {})", parent_var, luau_str(rp))
     } else {
         parent_var.to_string()
@@ -249,11 +289,15 @@ pub(super) fn emit_luau_node(
         .filter(|s| !s.is_empty())
         .unwrap_or(&lname);
 
-    let font_px_arg = if l.font_px > 0.5 {
-        format!("{}", l.font_px.round().clamp(6.0, 240.0) as i32)
+    let t_stroke_val = if l.text_stroke > 0.01 {
+        Some((l.text_stroke / l.h.max(12) as f32).clamp(0.015, 0.08))
+    } else if !l.text_border.is_empty() {
+        Some(0.04)
     } else {
-        "nil".to_string()
+        None
     };
+    let t_stroke_arg = t_stroke_val.map(|v| format!("{:.4}", v)).unwrap_or_else(|| "nil".to_string());
+    let t_stroke_hex = if !l.text_border.is_empty() { l.text_border.as_str() } else { stroke_hex };
     let (rich_txt, _) = rich_to_roblox_richtext(&l.text);
     let grot = layer_grad_rot_deg(l.grad_angle);
     let rot_stmt = if l.rot_deg.abs() > 0.1 {
@@ -267,8 +311,7 @@ pub(super) fn emit_luau_node(
 
     match l.kind.as_str() {
         "panel" if l.id.to_lowercase().contains("search") => {
-            let max_sz = if l.font_px > 0.5 { l.font_px.round().clamp(10.0, 64.0) as i32 } else { 32 };
-            let txt_sz_code = format!("{var}.TextScaled = true; addTextLimit({var}, 8, {max_sz})");
+            let txt_sz_code = format!("{var}.TextScaled = true");
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"TextBox\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                  {ind}{var}.BackgroundColor3 = {bg}; {var}.PlaceholderText = {txt}; {var}.Text = \"\"\n\
@@ -323,23 +366,21 @@ pub(super) fn emit_luau_node(
                 || is_raster_shape
                 || (l.id == "store_header" && l.stroke_px == 0)
                 || (is_transparent_bg && !has_explicit_border);
-            if !seamless && !is_transparent_bg && l.shadow && !node.is_scroll && !parent_has_layout && !l.stroke_none {
-                out.push_str(&format!(
-                    "{ind}addDropShadow({nm} .. \"_Shadow\", {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {zs}, {rad:.4}, {shc})\n",
-                    ind = sub_ind, nm = luau_str(node_name), p = p_expr,
-                    cx = cx, cy = cy, ws = ws, hs = hs, zs = z.saturating_sub(1), rad = rad_s, shc = shadow_c3,
-                ));
-            }
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"{cls}\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {act})\n{rot_stmt}",
                 ind = sub_ind, var = var, cls = cls, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, act = if active_val { "true" } else { "false" },
             ));
+            defer_shadow = !seamless && !is_transparent_bg && wants_drop_shadow && !node.is_scroll && !parent_has_layout;
             if cls == "TextButton" {
                 out.push_str(&format!("{ind}{var}.Text = \"\"; {var}.AutoButtonColor = false; {var}.FontFace = THEME_FONT\n", ind = sub_ind, var = var));
             }
-            let this_has_layout = node.is_scroll || !l.layout_kind.is_empty();
+            let lk_lower = l.layout_kind.to_lowercase();
+            let this_is_zstack = matches!(lk_lower.as_str(), "zstack" | "overlay");
+            let this_has_layout = node.is_scroll || (!lk_lower.is_empty() && !this_is_zstack);
             let emit_corner = !(l.radius_explicit && l.radius_px == 0);
+            let needs_bg_layer = !seamless && !is_transparent_bg && (is_stripes || is_gloss || has_lip);
+            let mut layout_target_var = var.clone();
             if seamless {
                 out.push_str(&format!("{ind}{var}.BackgroundTransparency = 1\n", ind = sub_ind, var = var));
                 if is_raster_shape {
@@ -363,6 +404,59 @@ pub(super) fn emit_luau_node(
                         ind = sub_ind, var = var, brd = luau_c3(stroke_hex, "#2c150b"), st = st_s,
                     ));
                 }
+            } else if needs_bg_layer {
+                let corner_stmt = if emit_corner {
+                    format!("addCorner({var}, {rad:.4}); ", var = var, rad = rad_s)
+                } else {
+                    String::new()
+                };
+                let stroke_stmt = if !l.stroke_none && st_s > 0.0 {
+                    format!("addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); ", var = var, brd = luau_c3(stroke_hex, "#2c150b"), st = st_s)
+                } else {
+                    String::new()
+                };
+                let bg_rad = if emit_corner { rad_s } else { 0.0 };
+                let top_c3 = luau_c3(&l.bg_top, &spec.theme.card_bg_top);
+                let bot_c3 = luau_c3(&l.bg_bot, &spec.theme.card_bg_bot);
+                out.push_str(&format!(
+                    "{ind}{var}.BackgroundTransparency = 1\n\
+                     {ind}{corner_stmt}{stroke_stmt}local {var}_bg: Frame = makeEl(\"Frame\", \"BgFill\", {var}, 0.5, 0.5, 1, 1, {z}, false)\n\
+                     {ind}{var}_bg.ClipsDescendants = true\n",
+                    ind = sub_ind, var = var, corner_stmt = corner_stmt, stroke_stmt = stroke_stmt, z = z,
+                ));
+                if emit_corner {
+                    out.push_str(&format!("{ind}addCorner({var}_bg, {rad:.4})\n", ind = sub_ind, var = var, rad = rad_s));
+                }
+                if is_stripes {
+                    out.push_str(&format!(
+                        "{ind}{var}_bg.BackgroundTransparency = 1\n\
+                         {ind}addStripes({var}_bg, {top}, {bot}, {rad:.4}, {z}, {scnt})\n",
+                        ind = sub_ind, var = var, top = top_c3, bot = bot_c3, rad = bg_rad, z = z, scnt = stripe_cnt,
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "{ind}{var}_bg.BackgroundColor3 = Color3.fromRGB(255, 255, 255); {var}_bg.BackgroundTransparency = {tr:.3}\n\
+                         {ind}addGrad({var}_bg, {top}, {bot}, {rb}, {grot})\n",
+                        ind = sub_ind, var = var, tr = bg_trans, top = top_c3, bot = bot_c3,
+                        rb = if is_rb { "true" } else { "false" }, grot = grot,
+                    ));
+                }
+                if is_gloss {
+                    out.push_str(&format!("{ind}addGloss({var}_bg, {rad:.4}, {z1})\n", ind = sub_ind, var = var, rad = bg_rad, z1 = z + 1));
+                }
+                if has_lip {
+                    out.push_str(&format!("{ind}addLip({var}_bg, {lip}, {rad:.4}, {z1})\n", ind = sub_ind, var = var, lip = luau_c3(&l.lip, "#3a1c0e"), rad = bg_rad, z1 = z + 1));
+                }
+                if this_has_layout && !node.is_scroll {
+                    // Isolate UIListLayout/UIGridLayout onto a separate Content frame so BgFill never enters layout or clips text!
+                    let ct_var = format!("{}_ct", var);
+                    out.push_str(&format!(
+                        "{ind}local {ct}: Frame = makeEl(\"Frame\", \"Content\", {var}, 0.5, 0.5, 1, 1, {z2}, false)\n\
+                         {ind}{ct}.BackgroundTransparency = 1\n",
+                        ind = sub_ind, ct = ct_var, var = var, z2 = z + 2,
+                    ));
+                    layout_target_var = ct_var;
+                }
             } else {
                 let corner_stmt = if emit_corner {
                     format!("addCorner({var}, {rad:.4}); ", var = var, rad = rad_s)
@@ -374,10 +468,10 @@ pub(super) fn emit_luau_node(
                 } else {
                     String::new()
                 };
-                let bevel_stmt = if l.stroke_none || l.opacity < 0.70 || this_has_layout {
-                    String::new()
+                let bevel_stmt = if l.bevel && !l.stroke_none && l.opacity >= 0.70 && !this_has_layout {
+                    format!("{ind}addInnerBevel({var}, {rad:.4}, {sq})\n", ind = sub_ind, var = var, rad = rad_s, sq = if is_square_bevel { "true" } else { "false" })
                 } else {
-                    format!("{ind}addInnerBevel({var}, {rad:.4})\n", ind = sub_ind, var = var, rad = rad_s)
+                    String::new()
                 };
                 out.push_str(&format!(
                     "{ind}{var}.BackgroundColor3 = Color3.fromRGB(255, 255, 255); {var}.BackgroundTransparency = {tr:.3}\n\
@@ -403,26 +497,27 @@ pub(super) fn emit_luau_node(
                 out.push_str(&format!("{ind}{var}.ClipsDescendants = true\n", ind = sub_ind, var = var));
             }
             let mut child_parent_rect = (l.x as f32, l.y as f32, l.w as f32, l.h as f32);
-            if !l.layout_kind.is_empty() {
+            let mut child_has_pad = false;
+            if !lk_lower.is_empty() {
                 let lw_f = l.w.max(1) as f32;
                 let lh_f = l.h.max(1) as f32;
-                let (px_s, py_s) = if l.layout_pad > 0 {
-                    let px = (l.layout_pad as f32 / lw_f).clamp(0.0, 0.20);
-                    let py = (l.layout_pad as f32 / lh_f).clamp(0.0, 0.20);
-                    out.push_str(&format!("{ind}addPad({var}, {px:.4}, {py:.4})\n", ind = sub_ind, var = var));
+                let (px_s, py_s) = if l.layout_pad > 0 && !this_is_zstack {
+                    let px = (l.layout_pad as f32 / lw_f).clamp(0.0, 0.40);
+                    let py = (l.layout_pad as f32 / lh_f).clamp(0.0, 0.40);
+                    out.push_str(&format!("{ind}addPad({lt}, {px:.4}, {py:.4})\n", ind = sub_ind, lt = layout_target_var));
+                    child_has_pad = true;
                     (px, py)
                 } else {
                     (0.0, 0.0)
                 };
                 let inner_w = (lw_f * (1.0 - 2.0 * px_s)).max(1.0);
                 let inner_h = (lh_f * (1.0 - 2.0 * py_s)).max(1.0);
-                if l.layout_pad > 0 {
+                if child_has_pad {
                     child_parent_rect = (l.x as f32 + lw_f * px_s, l.y as f32 + lh_f * py_s, inner_w, inner_h);
                 }
-                let lk = l.layout_kind.to_lowercase();
-                match lk.as_str() {
+                match lk_lower.as_str() {
                     "hstack" | "flex_row" | "row" | "vstack" | "flex_col" | "col" | "column" => {
-                        let horiz = matches!(lk.as_str(), "hstack" | "flex_row" | "row");
+                        let horiz = matches!(lk_lower.as_str(), "hstack" | "flex_row" | "row");
                         let dir = if horiz { "Enum.FillDirection.Horizontal" } else { "Enum.FillDirection.Vertical" };
                         let pad_s = (l.layout_gap as f32 / if horiz { inner_w } else { inner_h }).clamp(0.0, 0.15);
                         let j = l.justify.to_lowercase();
@@ -440,12 +535,12 @@ pub(super) fn emit_luau_node(
                             };
                             let mut fx = String::new();
                             match j.as_str() {
-                                "between" | "space_between" => fx.push_str(&format!("{ind}pcall(function() {var}_ll.HorizontalFlex = Enum.UIFlexAlignment.SpaceBetween end)\n", ind = sub_ind, var = var)),
-                                "stretch" | "fill" => fx.push_str(&format!("{ind}pcall(function() {var}_ll.HorizontalFlex = Enum.UIFlexAlignment.Fill end)\n", ind = sub_ind, var = var)),
+                                "between" | "space_between" => fx.push_str(&format!("{ind}pcall(function() ({var}_ll :: any).HorizontalFlex = Enum.UIFlexAlignment.SpaceBetween end)\n", ind = sub_ind, var = var)),
+                                "stretch" | "fill" => fx.push_str(&format!("{ind}pcall(function() ({var}_ll :: any).HorizontalFlex = Enum.UIFlexAlignment.Fill end)\n", ind = sub_ind, var = var)),
                                 _ => {}
                             }
                             if ai == "stretch" || ai == "fill" {
-                                fx.push_str(&format!("{ind}pcall(function() {var}_ll.VerticalFlex = Enum.UIFlexAlignment.Fill end)\n", ind = sub_ind, var = var));
+                                fx.push_str(&format!("{ind}pcall(function() ({var}_ll :: any).VerticalFlex = Enum.UIFlexAlignment.Fill end)\n", ind = sub_ind, var = var));
                             }
                             (ha, va, fx)
                         } else {
@@ -461,20 +556,20 @@ pub(super) fn emit_luau_node(
                             };
                             let mut fx = String::new();
                             match j.as_str() {
-                                "between" | "space_between" => fx.push_str(&format!("{ind}pcall(function() {var}_ll.VerticalFlex = Enum.UIFlexAlignment.SpaceBetween end)\n", ind = sub_ind, var = var)),
-                                "stretch" | "fill" => fx.push_str(&format!("{ind}pcall(function() {var}_ll.VerticalFlex = Enum.UIFlexAlignment.Fill end)\n", ind = sub_ind, var = var)),
+                                "between" | "space_between" => fx.push_str(&format!("{ind}pcall(function() ({var}_ll :: any).VerticalFlex = Enum.UIFlexAlignment.SpaceBetween end)\n", ind = sub_ind, var = var)),
+                                "stretch" | "fill" => fx.push_str(&format!("{ind}pcall(function() ({var}_ll :: any).VerticalFlex = Enum.UIFlexAlignment.Fill end)\n", ind = sub_ind, var = var)),
                                 _ => {}
                             }
                             if ai == "stretch" || ai == "fill" {
-                                fx.push_str(&format!("{ind}pcall(function() {var}_ll.HorizontalFlex = Enum.UIFlexAlignment.Fill end)\n", ind = sub_ind, var = var));
+                                fx.push_str(&format!("{ind}pcall(function() ({var}_ll :: any).HorizontalFlex = Enum.UIFlexAlignment.Fill end)\n", ind = sub_ind, var = var));
                             }
                             (ha, va, fx)
                         };
                         out.push_str(&format!(
-                            "{ind}local {var}_ll = {var}:FindFirstChildOfClass(\"UIListLayout\") or Instance.new(\"UIListLayout\", {var})\n\
-                             {ind}{var}_ll.FillDirection = {dir}; {var}_ll.SortOrder = Enum.SortOrder.LayoutOrder; {var}_ll.Padding = UDim.new({pad_s:.4}, 0)\n\
+                            "{ind}local {var}_ll = {lt}:FindFirstChildOfClass(\"UIListLayout\") or Instance.new(\"UIListLayout\")\n\
+                             {ind}{var}_ll.Parent = {lt}; {var}_ll.FillDirection = {dir}; {var}_ll.SortOrder = Enum.SortOrder.LayoutOrder; {var}_ll.Padding = UDim.new({pad_s:.4}, 0)\n\
                              {ind}{var}_ll.HorizontalAlignment = {h_align}; {var}_ll.VerticalAlignment = {v_align}\n{flex_code}",
-                            ind = sub_ind, var = var, dir = dir, pad_s = pad_s,
+                            ind = sub_ind, var = var, lt = layout_target_var, dir = dir, pad_s = pad_s,
                         ));
                     }
                     "grid" => {
@@ -489,9 +584,9 @@ pub(super) fn emit_luau_node(
                             ((1.0 - gy * (rows - 1.0)) / rows).clamp(0.12, 0.98)
                         };
                         out.push_str(&format!(
-                            "{ind}local {var}_gl = {var}:FindFirstChildOfClass(\"UIGridLayout\") or Instance.new(\"UIGridLayout\", {var})\n\
-                             {ind}{var}_gl.SortOrder = Enum.SortOrder.LayoutOrder; {var}_gl.CellSize = UDim2.fromScale({cell_w:.4}, {cell_h:.4}); {var}_gl.CellPadding = UDim2.fromScale({gx:.4}, {gy:.4})\n",
-                            ind = sub_ind, var = var, cell_w = cell_w, cell_h = cell_h, gx = gx, gy = gy,
+                            "{ind}local {var}_gl = {lt}:FindFirstChildOfClass(\"UIGridLayout\") or Instance.new(\"UIGridLayout\")\n\
+                             {ind}{var}_gl.Parent = {lt}; {var}_gl.SortOrder = Enum.SortOrder.LayoutOrder; {var}_gl.CellSize = UDim2.fromScale({cell_w:.4}, {cell_h:.4}); {var}_gl.CellPadding = UDim2.fromScale({gx:.4}, {gy:.4})\n",
+                            ind = sub_ind, var = var, lt = layout_target_var, cell_w = cell_w, cell_h = cell_h, gx = gx, gy = gy,
                         ));
                     }
                     _ => {}
@@ -520,17 +615,30 @@ pub(super) fn emit_luau_node(
             if !l.anim.is_empty() {
                 out.push_str(&format!("{ind}{var}:SetAttribute(\"Anim\", {})\n", luau_str(&l.anim), ind = sub_ind, var = var));
             }
-            if !l.text.is_empty() {
+            if is_close_icon && (l.text.is_empty() || super::types::is_close_glyph_text(&l.text)) {
                 out.push_str(&format!(
-                    "{ind}mkLabel(\"Label\", {var}, 0.50, 0.50, 0.90, 0.72, {z2}, {txt}, {fg}, {sc}, Enum.TextXAlignment.Left, {fpx})\n",
-                    ind = sub_ind, var = var, z2 = z + 1, txt = luau_str(&rich_txt),
-                    fg = luau_c3(&l.fg, &spec.theme.badge_fg), sc = luau_c3(stroke_hex, "#2c150b"),
-                    fpx = font_px_arg,
+                    "{ind}addCloseX({var}, {fg}, {z2})\n",
+                    ind = sub_ind, var = var, fg = luau_c3(&l.fg, "#ffffff"), z2 = z + 2,
+                ));
+            } else if !l.text.is_empty() {
+                let p_al = match l.align.to_lowercase().as_str() {
+                    "center" => "Center",
+                    "right" => "Right",
+                    _ => "Left",
+                };
+                out.push_str(&format!(
+                    "{ind}mkLabel(\"Label\", {var}, 0.50, 0.50, 0.90, 0.72, {z2}, {txt}, {fg}, {sc}, Enum.TextXAlignment.{al}, {tst})\n",
+                    ind = sub_ind, var = var, z2 = z + 2, txt = luau_str(&rich_txt),
+                    fg = luau_c3(&l.fg, &spec.theme.badge_fg), sc = luau_c3(t_stroke_hex, "#2c150b"),
+                    al = p_al, tst = t_stroke_arg,
                 ));
             }
             for (c_ord, &ci) in node.children.iter().enumerate() {
-                let child_ord = if !l.layout_kind.is_empty() { Some(c_ord + 1) } else { None };
-                emit_luau_node(out, spec, nodes, ci, &var, &l.id, child_parent_rect, rpath_rects, asset_map, &sub_ind, this_has_layout, child_ord, rasterize_shapes);
+                let child_ord = if this_has_layout { Some(c_ord + 1) } else { None };
+                emit_luau_node(
+                    out, spec, nodes, ci, &layout_target_var, &l.id, child_parent_rect, rpath_rects,
+                    asset_map, &sub_ind, this_has_layout, &lk_lower, child_has_pad, child_ord, rasterize_shapes, false,
+                );
             }
             }
         }
@@ -539,6 +647,8 @@ pub(super) fn emit_luau_node(
             let bg_trans = (1.0 - l.opacity.clamp(0.0, 1.0) * l.bg_alpha()).clamp(0.0, 1.0);
             let is_transparent_bg = l.opacity <= 0.001 || bg_trans >= 0.99;
             let has_explicit_border = !l.stroke_none && (!l.border.is_empty() || (l.stroke_explicit && l.stroke_px > 0));
+            let emit_close_vec = is_close_icon && (l.text.is_empty() || super::types::is_close_glyph_text(&l.text));
+            let btn_txt = if emit_close_vec { String::new() } else { rich_txt.clone() };
             if is_raster_shape {
                 let rel_png = super::shapes::shape_rel_path(l, node.layer_idx);
                 out.push_str(&format!(
@@ -551,11 +661,13 @@ pub(super) fn emit_luau_node(
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z,
                     spng = luau_str(&rel_png), img = luau_str(img_url),
                 ));
-                if !rich_txt.is_empty() {
+                if emit_close_vec {
+                    out.push_str(&format!("{ind}addCloseX({var}, {fg}, {z2})\n", ind = sub_ind, var = var, fg = luau_c3(&l.fg, "#ffffff"), z2 = z + 2));
+                } else if !btn_txt.is_empty() {
                     out.push_str(&format!(
-                        "{ind}mkLabel(\"Label\", {var}, 0.5, 0.5, 0.86, 0.72, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {fpx})\n",
-                        ind = sub_ind, var = var, z2 = z + 1, txt = luau_str(&rich_txt),
-                        fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#2c150b"), fpx = font_px_arg,
+                        "{ind}mkLabel(\"Label\", {var}, 0.5, 0.5, 0.86, 0.72, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {tst})\n",
+                        ind = sub_ind, var = var, z2 = z + 1, txt = luau_str(&btn_txt),
+                        fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(t_stroke_hex, "#2c150b"), tst = t_stroke_arg,
                     ));
                 }
                 if !l.anim.is_empty() {
@@ -579,36 +691,91 @@ pub(super) fn emit_luau_node(
                         ));
                     }
                 }
-                if !rich_txt.is_empty() {
+                if emit_close_vec {
+                    out.push_str(&format!("{ind}addCloseX({var}, {fg}, {z2})\n", ind = sub_ind, var = var, fg = luau_c3(&l.fg, "#ffffff"), z2 = z + 2));
+                } else if !btn_txt.is_empty() {
                     out.push_str(&format!(
-                        "{ind}mkLabel(\"Label\", {var}, 0.5, 0.5, 0.86, 0.72, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {fpx})\n",
-                        ind = sub_ind, var = var, z2 = z + 1, txt = luau_str(&rich_txt),
-                        fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#2c150b"), fpx = font_px_arg,
+                        "{ind}mkLabel(\"Label\", {var}, 0.5, 0.5, 0.86, 0.72, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {tst})\n",
+                        ind = sub_ind, var = var, z2 = z + 1, txt = luau_str(&btn_txt),
+                        fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(t_stroke_hex, "#2c150b"), tst = t_stroke_arg,
                     ));
                 }
                 if !l.anim.is_empty() {
                     out.push_str(&format!("{ind}{var}:SetAttribute(\"Anim\", {})\n", luau_str(&l.anim), ind = sub_ind, var = var));
                 }
             } else {
+                let top_c3 = luau_c3(&l.bg_top, "#ffe033");
+                let bot_c3 = luau_c3(&l.bg_bot, "#ef8608");
                 out.push_str(&format!(
-                    "{ind}local {var} = mkBtn({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {top}, {bot}, {brd}, {shc}, {rad:.4}, {st:.4}, {rb}, {an}, {img}, {fg}, {fpx}, {grot})\n{rot_stmt}",
+                    "{ind}local {var} = mkBtn({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {top}, {bot}, {brd}, {rad:.4}, {st:.4}, {rb}, {an}, {img}, {fg}, {tst}, {grot})\n{rot_stmt}",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z,
-                    txt = luau_str(&rich_txt), top = luau_c3(&l.bg_top, "#ffe033"), bot = luau_c3(&l.bg_bot, "#ef8608"),
-                    brd = luau_c3(stroke_hex, "#2c150b"), shc = shadow_c3,
+                    txt = luau_str(&btn_txt), top = top_c3, bot = bot_c3,
+                    brd = luau_c3(stroke_hex, "#2c150b"),
                     rad = rad_s, st = st_s, rb = if is_rb { "true" } else { "false" },
-                    an = luau_str(&l.anim), img = luau_str(img_url), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg, grot = grot,
+                    an = luau_str(&l.anim), img = luau_str(img_url), fg = luau_c3(&l.fg, "#ffffff"), tst = t_stroke_arg, grot = grot,
                 ));
+                if l.bevel {
+                    out.push_str(&format!("{ind}addInnerBevel({var}, {rad:.4}, {sq})\n", ind = sub_ind, var = var, rad = rad_s, sq = if is_square_bevel { "true" } else { "false" }));
+                }
+                defer_shadow = wants_drop_shadow && !parent_has_layout;
+                if is_stripes || is_gloss || has_lip {
+                    out.push_str(&format!("{ind}local {var}_bg = {var}:FindFirstChild(\"BgFill\")\n{ind}if {var}_bg and {var}_bg:IsA(\"GuiObject\") then\n", ind = sub_ind, var = var));
+                    if is_stripes {
+                        out.push_str(&format!("{ind}  addStripes({var}_bg, {top}, {bot}, {rad:.4}, {z}, {scnt})\n", ind = sub_ind, var = var, top = top_c3, bot = bot_c3, rad = rad_s, z = z, scnt = stripe_cnt));
+                    }
+                    if is_gloss {
+                        out.push_str(&format!("{ind}  addGloss({var}_bg, {rad:.4}, {z1})\n", ind = sub_ind, var = var, rad = rad_s, z1 = z + 1));
+                    }
+                    if has_lip {
+                        out.push_str(&format!("{ind}  addLip({var}_bg, {lip}, {rad:.4}, {z1})\n", ind = sub_ind, var = var, lip = luau_c3(&l.lip, "#3a1c0e"), rad = rad_s, z1 = z + 1));
+                    }
+                    out.push_str(&format!("{ind}end\n", ind = sub_ind));
+                }
+                if emit_close_vec {
+                    out.push_str(&format!("{ind}addCloseX({var}, {fg}, {z2})\n", ind = sub_ind, var = var, fg = luau_c3(&l.fg, "#ffffff"), z2 = z + 2));
+                }
             }
         }
         "bar" => {
+            let (acc_top, acc_bot_opt) = if l.accent.is_empty() {
+                (spec.theme.card_corner_accent.as_str(), None)
+            } else if let Some((a1, a2)) = l.accent.split_once(',') {
+                (a1.trim(), Some(a2.trim()))
+            } else {
+                (l.accent.as_str(), None)
+            };
+            let bg_c3 = luau_c3(&l.bg_top, "#201612");
+            let acc_c3 = luau_c3(acc_top, &spec.theme.card_corner_accent);
             out.push_str(&format!(
-                "{ind}local {var} = mkBar({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pct:.3}, {acc}, {brd}, {rad:.4}, {st:.4}, {txt}, {fg}, {fpx})\n{rot_stmt}",
+                "{ind}local {var} = mkBar({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pct:.3}, {acc}, {bg}, {brd}, {rad:.4}, {st:.4}, {txt}, {fg}, {tst})\n{rot_stmt}",
                 ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, pct = l.value.clamp(0.0, 1.0),
-                acc = luau_c3(&l.accent, "#22d3ee"), brd = luau_c3(stroke_hex, "#2c150b"),
-                rad = rad_s, st = st_s, txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg,
+                acc = acc_c3, bg = bg_c3, brd = luau_c3(stroke_hex, "#2c150b"),
+                rad = rad_s, st = st_s, txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"), tst = t_stroke_arg,
             ));
+            if !l.bg_top.is_empty() && !l.bg_bot.is_empty() && !l.bg_top.eq_ignore_ascii_case(&l.bg_bot) {
+                out.push_str(&format!(
+                    "{ind}{var}.BackgroundColor3 = Color3.fromRGB(255, 255, 255); addGrad({var}, {t}, {b}, false, {grot})\n",
+                    ind = sub_ind, var = var, t = luau_c3(&l.bg_top, "#201612"), b = luau_c3(&l.bg_bot, "#140c08"), grot = grot,
+                ));
+            }
+            if let Some(ab) = acc_bot_opt {
+                out.push_str(&format!(
+                    "{ind}local {var}_fl = {var}:FindFirstChild(\"Fill\"); if {var}_fl and {var}_fl:IsA(\"GuiObject\") then {var}_fl.BackgroundColor3 = Color3.fromRGB(255, 255, 255); addGrad({var}_fl, {a1}, {a2}, false, {grot}) end\n",
+                    ind = sub_ind, var = var, a1 = acc_c3, a2 = luau_c3(ab, acc_top), grot = grot,
+                ));
+            }
+            if l.bevel {
+                out.push_str(&format!("{ind}addInnerBevel({var}, {rad:.4}, false)\n", ind = sub_ind, var = var, rad = rad_s));
+            }
+            if is_gloss {
+                out.push_str(&format!("{ind}local {var}_flg = {var}:FindFirstChild(\"Fill\"); if {var}_flg and {var}_flg:IsA(\"GuiObject\") then addGloss({var}_flg, {rad:.4}, {z2}) end\n", ind = sub_ind, var = var, rad = rad_s, z2 = z + 2));
+            }
+            if has_lip {
+                out.push_str(&format!("{ind}addLip({var}, {lip}, {rad:.4}, {z1})\n", ind = sub_ind, var = var, lip = luau_c3(&l.lip, "#181d2b"), rad = rad_s, z1 = z + 1));
+            }
+            defer_shadow = !parent_has_layout && wants_drop_shadow;
         }
         "text" | "badge" => {
             let is_badge = l.kind == "badge";
@@ -618,29 +785,75 @@ pub(super) fn emit_luau_node(
                 _ if is_badge => "Center",
                 _ => "Left",
             };
+            let emit_close_vec = is_badge && is_close_icon && (l.text.is_empty() || super::types::is_close_glyph_text(&l.text));
+            let badge_txt = if emit_close_vec { String::new() } else { rich_txt.clone() };
             if l.clickable && !is_badge {
+                let ts_stmt = if let Some(tsv) = t_stroke_val {
+                    format!("; addTextStroke({var}, {fg}, {outc}, {tsv:.4})", var = var, fg = luau_c3(&l.fg, "#ffffff"), outc = luau_c3(t_stroke_hex, "#2c150b"), tsv = tsv)
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
                     "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                      {ind}{var}.BackgroundTransparency = 1; {var}.AutoButtonColor = false; {var}.Text = {txt}; {var}.FontFace = THEME_FONT; {var}.TextColor3 = {fg}; {var}.TextXAlignment = Enum.TextXAlignment.{al}\n\
                      {ind}if string.find({txt}, \"<font \", 1, true) then {var}.RichText = true end\n\
-                     {ind}{var}.TextScaled = true; addTextLimit({var}, 8, {max_fpx}); addTextStroke({var}, {fg}, {outc}, 0.04)\n{rot_stmt}",
+                     {ind}{var}.TextScaled = true{ts_stmt}\n{rot_stmt}",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z,
                     txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"),
-                    outc = luau_c3(if l.accent.is_empty() { stroke_hex } else { &l.accent }, "#2c150b"),
-                    al = al, max_fpx = if l.font_px > 0.5 { l.font_px.round().clamp(8.0, 96.0) as i32 } else { 52 },
+                    al = al, ts_stmt = ts_stmt,
                 ));
             } else {
+                let top_c3 = luau_c3(&l.bg_top, "#ffb830");
+                let bot_c3 = luau_c3(&l.bg_bot, "#d97706");
+                let out_hex = if is_badge {
+                    if l.accent.is_empty() { stroke_hex } else { &l.accent }
+                } else if !l.text_border.is_empty() {
+                    &l.text_border
+                } else if !l.accent.is_empty() {
+                    &l.accent
+                } else {
+                    stroke_hex
+                };
                 out.push_str(&format!(
-                    "{ind}local {var} = mkTxt({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {fg}, {outc}, Enum.TextXAlignment.{al}, {ib}, {top}, {bot}, {rad:.4}, {st:.4}, {an}, {img}, {fpx}, {grot})\n{rot_stmt}",
+                    "{ind}local {var} = mkTxt({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {txt}, {fg}, {outc}, Enum.TextXAlignment.{al}, {ib}, {top}, {bot}, {rad:.4}, {st:.4}, {an}, {img}, {tst}, {grot})\n{rot_stmt}",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z,
-                    txt = luau_str(&rich_txt), fg = luau_c3(&l.fg, "#ffffff"),
-                    outc = luau_c3(if l.accent.is_empty() { stroke_hex } else { &l.accent }, "#2c150b"),
+                    txt = luau_str(&badge_txt), fg = luau_c3(&l.fg, "#ffffff"),
+                    outc = luau_c3(out_hex, "#2c150b"),
                     al = al, ib = if is_badge { "true" } else { "false" },
-                    top = luau_c3(&l.bg_top, "#ffb830"), bot = luau_c3(&l.bg_bot, "#d97706"),
-                    rad = rad_s, st = st_s, an = luau_str(&l.anim), img = luau_str(img_url), fpx = font_px_arg, grot = grot,
+                    top = top_c3, bot = bot_c3,
+                    rad = rad_s, st = st_s, an = luau_str(&l.anim), img = luau_str(img_url), tst = t_stroke_arg, grot = grot,
                 ));
+                defer_shadow = is_badge && wants_drop_shadow && !parent_has_layout;
+                if is_badge && (is_stripes || is_gloss || has_lip) {
+                    out.push_str(&format!("{ind}local {var}_bg = {var}:FindFirstChild(\"BgFill\")\n{ind}if {var}_bg and {var}_bg:IsA(\"GuiObject\") then\n", ind = sub_ind, var = var));
+                    if is_stripes {
+                        out.push_str(&format!("{ind}  addStripes({var}_bg, {top}, {bot}, {rad:.4}, {z}, {scnt})\n", ind = sub_ind, var = var, top = top_c3, bot = bot_c3, rad = rad_s, z = z, scnt = stripe_cnt));
+                    }
+                    if is_gloss {
+                        out.push_str(&format!("{ind}  addGloss({var}_bg, {rad:.4}, {z1})\n", ind = sub_ind, var = var, rad = rad_s, z1 = z + 1));
+                    }
+                    if has_lip {
+                        out.push_str(&format!("{ind}  addLip({var}_bg, {lip}, {rad:.4}, {z1})\n", ind = sub_ind, var = var, lip = luau_c3(&l.lip, "#3a1c0e"), rad = rad_s, z1 = z + 1));
+                    }
+                    out.push_str(&format!("{ind}end\n", ind = sub_ind));
+                }
+                if emit_close_vec {
+                    out.push_str(&format!("{ind}addCloseX({var}, {fg}, {z2})\n", ind = sub_ind, var = var, fg = luau_c3(&l.fg, "#ffffff"), z2 = z + 2));
+                }
+            }
+            // Scale-only font_px vertical parity: when a single-line TextLabel box is intentionally
+            // much taller than its declared `font_px` (e.g. 17px label in a 36px slot), inset via Scale UIPadding
+            // so `TextScaled = true` matches the 2D preview visual size without fixed-pixel UITextSizeConstraint.
+            if !is_badge && l.font_px > 0.5 && !l.text.is_empty() && !l.text.contains('\n') && l.h > 8 {
+                let fstyle = l.font_path.as_deref().unwrap_or(l.font_style.as_str());
+                let single_line = super::font::styled_text_width_px(&l.text, l.font_px, fstyle) <= (l.w as f32 * 1.05).round() as i32;
+                let target_line_h = l.font_px * 1.48;
+                if single_line && target_line_h < (l.h as f32) * 0.85 {
+                    let py = ((1.0 - target_line_h / (l.h as f32)) * 0.5).clamp(0.02, 0.35);
+                    out.push_str(&format!("{ind}addPad({var}, 0.0000, {py:.4})\n", ind = sub_ind, var = var, py = py));
+                }
             }
         }
         "icon3d" | "image" | "icon2d" | "path" => {
@@ -660,38 +873,58 @@ pub(super) fn emit_luau_node(
             } else {
                 String::new()
             };
-            if l.clickable {
+            let scale_mode = l.effective_image_scale();
+            if l.kind == "icon2d" && is_close_icon && img_url.is_empty() {
+                out.push_str(&format!(
+                    "{ind}local {var} = makeEl(\"Frame\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, false)\n\
+                     {ind}{var}.BackgroundTransparency = 1; {var}:SetAttribute(\"MFKind\", \"icon2d\")\n\
+                     {ind}addCloseX({var}, {fg}, {z1})\n{rot_stmt}",
+                    ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
+                    cx = cx, cy = cy, ws = ws, hs = hs, z = z, z1 = z + 1,
+                    fg = luau_c3(&l.fg, "#ffffff"),
+                ));
+            } else if l.clickable {
+                let scale_enum = match scale_mode {
+                    "stretch" => "Enum.ScaleType.Stretch",
+                    "crop" => "Enum.ScaleType.Crop",
+                    "tile" => "Enum.ScaleType.Tile",
+                    "slice" => "Enum.ScaleType.Slice",
+                    _ => "Enum.ScaleType.Fit",
+                };
+                let slice_stmt = if scale_mode == "slice" {
+                    l.slice_center
+                        .map(|s| format!("; {var}.SliceCenter = Rect.new({}, {}, {}, {})", s[0], s[1], s[2], s[3]))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
                     "{ind}local {var} = makeEl(\"ImageButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
-                     {ind}{var}.BackgroundTransparency = 1; {var}.AutoButtonColor = false; {var}.ScaleType = Enum.ScaleType.Fit; {var}.Image = resolveImg({img})\n\
+                     {ind}{var}.BackgroundTransparency = 1; {var}.AutoButtonColor = false; {var}.ScaleType = {sc}{sl_stmt}; {var}.Image = resolveImg({img})\n\
                      {ind}{var}:SetAttribute(\"MFKind\", {kd})\n{shape_attr}{img_extras}{rot_stmt}",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z,
+                    sc = scale_enum, sl_stmt = slice_stmt,
                     img = luau_str(img_url), kd = luau_str(&l.kind),
                 ));
             } else {
                 out.push_str(&format!(
-                    "{ind}local {var} = mkImg({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pr}, {img}, {sl}, {an})\n{ind}{var}:SetAttribute(\"MFKind\", {kd})\n{shape_attr}{img_extras}{rot_stmt}",
+                    "{ind}local {var} = mkImg({nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, {pr}, {img}, {sl}, {an}, {sm}, false)\n{ind}{var}:SetAttribute(\"MFKind\", {kd})\n{shape_attr}{img_extras}{rot_stmt}",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z,
-                    pr = luau_str(preset_name), img = luau_str(img_url), sl = sl, an = luau_str(&l.anim), kd = luau_str(&l.kind),
+                    pr = luau_str(preset_name), img = luau_str(img_url), sl = sl, an = luau_str(&l.anim),
+                    sm = luau_str(scale_mode), kd = luau_str(&l.kind),
                 ));
             }
         }
         "slot" => {
             let clip_stmt = if l.clip_children { format!("; {var}.ClipsDescendants = true") } else { String::new() };
-            if !parent_has_layout && l.shadow && !l.stroke_none {
-                out.push_str(&format!(
-                    "{ind}addDropShadow({nm} .. \"_Shadow\", {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {zs}, {rad:.4}, {shc})\n",
-                    ind = sub_ind, nm = luau_str(node_name), p = p_expr,
-                    cx = cx, cy = cy, ws = ws, hs = hs, zs = z.saturating_sub(1), rad = rad_s, shc = shadow_c3,
-                ));
-            }
+            let bevel_stmt = if l.bevel { format!("; addInnerBevel({var}, {rad:.4}, {sq})", var = var, rad = rad_s, sq = if is_square_bevel { "true" } else { "false" }) } else { String::new() };
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"Frame\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, false)\n\
                  {ind}{var}.BackgroundColor3 = Color3.fromRGB(255, 255, 255); {var}:SetAttribute(\"MFKind\", \"slot\"){clip_stmt}\n\
-                 {ind}addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, false); addInnerBevel({var}, {rad:.4})\n\
-                 {ind}mkImg(\"Icon\", {var}, 0.5, 0.5, 0.78, 0.78, {z2}, {pr}, {img}, nil, \"\")\n",
+                 {ind}addCorner({var}, {rad:.4}); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border); addGrad({var}, {top}, {bot}, false){bevel_stmt}\n\
+                 {ind}mkImg(\"Icon\", {var}, 0.5, 0.5, 0.78, 0.78, {z2}, {pr}, {img}, nil, \"\", \"fit\", false)\n",
                 ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, z2 = z + 1,
                 rad = rad_s, st = st_s,
@@ -699,18 +932,18 @@ pub(super) fn emit_luau_node(
                 top = luau_c3(&l.bg_top, &spec.theme.card_bg_top), bot = luau_c3(&l.bg_bot, &spec.theme.card_bg_bot),
                 pr = luau_str(l.preset.as_deref().unwrap_or("")), img = luau_str(img_url),
             ));
+            defer_shadow = !parent_has_layout && wants_drop_shadow;
             let badge_txt = if !l.sub_text.is_empty() { &l.sub_text } else { &l.text };
             if !badge_txt.is_empty() {
                 out.push_str(&format!(
-                    "{ind}mkLabel(\"Qty\", {var}, 0.72, 0.82, 0.46, 0.28, {z3}, {txt}, {fg}, {sc}, Enum.TextXAlignment.Right, {fpx})\n",
+                    "{ind}mkLabel(\"Qty\", {var}, 0.72, 0.82, 0.46, 0.28, {z3}, {txt}, {fg}, {sc}, Enum.TextXAlignment.Right, {tst})\n",
                     ind = sub_ind, var = var, z3 = z + 2, txt = luau_str(badge_txt),
-                    fg = luau_c3(&l.fg, "#ffffff"), sc = luau_c3(stroke_hex, "#2c150b"), fpx = font_px_arg,
+                    fg = luau_c3(&l.fg, "#ffffff"), sc = luau_c3(t_stroke_hex, "#2c150b"), tst = t_stroke_arg,
                 ));
             }
         }
         "input" => {
-            let max_sz = if l.font_px > 0.5 { l.font_px.round().clamp(10.0, 64.0) as i32 } else { 32 };
-            let txt_sz_code = format!("{var}.TextScaled = true; addTextLimit({var}, 8, {max_sz})");
+            let txt_sz_code = format!("{var}.TextScaled = true");
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"TextBox\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                  {ind}{var}.BackgroundColor3 = {bg}; {var}.PlaceholderText = {txt}; {var}.Text = \"\"; {var}.FontFace = THEME_FONT\n\
@@ -740,12 +973,12 @@ pub(super) fn emit_luau_node(
                 out.push_str(&format!(
                     "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                      {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.FontFace = THEME_FONT; {var}.BackgroundTransparency = 1; {var}:SetAttribute(\"MFKind\", \"toggle\"); {var}:SetAttribute(\"Checked\", {chk})\n\
-                     {ind}mkLabel(\"Label\", {var}, 0.34, 0.5, 0.66, 0.84, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Left, {fpx})\n\
+                     {ind}mkLabel(\"Label\", {var}, 0.34, 0.5, 0.66, 0.84, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Left, {tst})\n\
                      {ind}local trk = makeEl(\"Frame\", \"Track\", {var}, 0.84, 0.5, 0.30, 0.78, {z2}, false); trk.BackgroundColor3 = {bg}; addCorner(trk, 0.5); addStroke(trk, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
                      {ind}local kn = makeEl(\"Frame\", \"Knob\", trk, {kx}, 0.5, 0.42, 0.76, {z3}, false); kn.BackgroundColor3 = Color3.fromRGB(255,255,255); Instance.new(\"UIAspectRatioConstraint\", kn).AspectRatio = 1; addCorner(kn, 0.5)\n",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z, z2 = z + 1, z3 = z + 2, st = st_s,
-                    txt = luau_str(&l.text), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg,
+                    txt = luau_str(&l.text), fg = luau_c3(&l.fg, "#ffffff"), tst = t_stroke_arg,
                     bg = if checked { luau_c3(&l.accent, "#22c55e") } else { luau_c3(&l.bg_top, "#334155") },
                     chk = if checked { "true" } else { "false" },
                     brd = luau_c3(stroke_hex, "#2c150b"), kx = if checked { "0.73" } else { "0.27" },
@@ -759,25 +992,25 @@ pub(super) fn emit_luau_node(
                     "{ind}local {var} = makeEl(\"Frame\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                      {ind}{var}.BackgroundColor3 = {bg}; {var}:SetAttribute(\"MFKind\", \"slider\"); {var}:SetAttribute(\"Value\", {pct:.3})\n\
                      {ind}addCorner({var}, 0.5); addStroke({var}, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
-                     {ind}local fl = makeEl(\"Frame\", \"Fill\", {var}, {hp:.3}, 0.5, {pct:.3}, 1, {z2}, false); fl.BackgroundColor3 = {acc}; addCorner(fl, 0.5)\n\
+                     {ind}local fl: Frame = findOrNew(\"Frame\", \"Fill\", {var}); fl.AnchorPoint = Vector2.new(0, 0.5); fl.Position = UDim2.fromScale(0, 0.5); fl.Size = UDim2.fromScale({pct:.3}, 1); fl.BorderSizePixel = 0; fl.Active = false; fl.ZIndex = {z2}; fl.BackgroundColor3 = {acc}; addCorner(fl, 0.5)\n\
                      {ind}local kn = makeEl(\"Frame\", \"Knob\", {var}, {pct:.3}, 0.5, 0.08, 1.4, {z3}, false); kn.BackgroundColor3 = Color3.fromRGB(255,255,255); Instance.new(\"UIAspectRatioConstraint\", kn).AspectRatio = 1; addCorner(kn, 0.5)\n",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z, z2 = z + 1, z3 = z + 2,
-                    bg = luau_c3(&l.bg_top, "#1e293b"), pct = pct, hp = pct * 0.5,
+                    bg = luau_c3(&l.bg_top, "#1e293b"), pct = pct,
                     brd = luau_c3(stroke_hex, "#2c150b"), st = st_s, acc = luau_c3(&l.accent, "#38bdf8"),
                 ));
             } else {
                 out.push_str(&format!(
                     "{ind}local {var} = makeEl(\"Frame\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                      {ind}{var}.BackgroundTransparency = 1; {var}:SetAttribute(\"MFKind\", \"slider\"); {var}:SetAttribute(\"Value\", {pct:.3})\n\
-                     {ind}mkLabel(\"Label\", {var}, 0.5, 0.34, 1.0, 0.42, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Left, {fpx})\n\
+                     {ind}mkLabel(\"Label\", {var}, 0.5, 0.34, 1.0, 0.42, {z2}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Left, {tst})\n\
                      {ind}local trk = makeEl(\"Frame\", \"Track\", {var}, 0.5, 0.72, 1.0, 0.24, {z2}, true); trk.BackgroundColor3 = {bg}; addCorner(trk, 0.5); addStroke(trk, {brd}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
-                     {ind}local fl = makeEl(\"Frame\", \"Fill\", trk, {hp:.3}, 0.5, {pct:.3}, 1, {z3}, false); fl.BackgroundColor3 = {acc}; addCorner(fl, 0.5)\n\
+                     {ind}local fl: Frame = findOrNew(\"Frame\", \"Fill\", trk); fl.AnchorPoint = Vector2.new(0, 0.5); fl.Position = UDim2.fromScale(0, 0.5); fl.Size = UDim2.fromScale({pct:.3}, 1); fl.BorderSizePixel = 0; fl.Active = false; fl.ZIndex = {z3}; fl.BackgroundColor3 = {acc}; addCorner(fl, 0.5)\n\
                      {ind}local kn = makeEl(\"Frame\", \"Knob\", trk, {pct:.3}, 0.5, 0.08, 1.5, {z4}, false); kn.BackgroundColor3 = Color3.fromRGB(255,255,255); Instance.new(\"UIAspectRatioConstraint\", kn).AspectRatio = 1; addCorner(kn, 0.5)\n",
                     ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                     cx = cx, cy = cy, ws = ws, hs = hs, z = z, z2 = z + 1, z3 = z + 2, z4 = z + 3,
-                    txt = luau_str(&l.text), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg,
-                    bg = luau_c3(&l.bg_top, "#1e293b"), pct = pct, hp = pct * 0.5,
+                    txt = luau_str(&l.text), fg = luau_c3(&l.fg, "#ffffff"), tst = t_stroke_arg,
+                    bg = luau_c3(&l.bg_top, "#1e293b"), pct = pct,
                     brd = luau_c3(stroke_hex, "#2c150b"), st = st_s, acc = luau_c3(&l.accent, "#38bdf8"),
                 ));
             }
@@ -793,11 +1026,11 @@ pub(super) fn emit_luau_node(
                  {ind}local lc = makeEl(\"Frame\", \"LeftClip\", {var}, 0.25, 0.5, 0.5, 1, {z2}, false); lc.BackgroundTransparency = 1; lc.ClipsDescendants = true\n\
                  {ind}local lf = makeEl(\"Frame\", \"Fill\", lc, 1.0, 0.5, 2, 1, {z2}, false); lf.BackgroundColor3 = {acc}; addCorner(lf, 0.5)\n\
                  {ind}local hole = makeEl(\"Frame\", \"CenterMask\", {var}, 0.5, 0.5, 0.68, 0.68, {z3}, false); hole.BackgroundColor3 = Color3.fromRGB(18,28,44); addCorner(hole, 0.5)\n\
-                 {ind}mkLabel(\"Label\", hole, 0.5, 0.5, 0.84, 0.56, {z4}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {fpx})\n",
+                 {ind}mkLabel(\"Label\", hole, 0.5, 0.5, 0.84, 0.56, {z4}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {tst})\n",
                 ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, z2 = z + 1, z3 = z + 2, z4 = z + 3,
-                pct = pct, brd = luau_c3(stroke_hex, "#2c150b"), st = st_s, acc = luau_c3(&l.accent, "#22d3ee"),
-                txt = luau_str(&l.text), fg = luau_c3(&l.fg, "#ffffff"), fpx = font_px_arg,
+                pct = pct, brd = luau_c3(stroke_hex, "#2c150b"), st = st_s, acc = luau_c3(&l.accent, &spec.theme.card_corner_accent),
+                txt = luau_str(&l.text), fg = luau_c3(&l.fg, "#ffffff"), tst = t_stroke_arg,
             ));
         }
         "cooldown_radial" => {
@@ -809,12 +1042,12 @@ pub(super) fn emit_luau_node(
                  {ind}{var}:SetAttribute(\"MFKind\", \"cooldown_radial\"); {var}:SetAttribute(\"MFState\", {stt}); {var}:SetAttribute(\"Disabled\", {dis}); {var}:SetAttribute(\"Value\", {pct:.3}); {var}:SetAttribute(\"CooldownDuration\", 0)\n\
                  {ind}Instance.new(\"UIAspectRatioConstraint\", {var}).AspectRatio = 1; addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border)\n\
                  {ind}local {var}_bg = makeEl(\"Frame\", \"BgFill\", {var}, 0.5, 0.5, 1, 1, {z}, false); {var}_bg.BackgroundColor3 = Color3.fromRGB(255,255,255); addCorner({var}_bg, {rad:.4}); addGrad({var}_bg, {top}, {bot}, false)\n\
-                 {ind}mkImg(\"Icon\", {var}, 0.5, 0.5, 0.76, 0.76, {z2}, {pr}, {img}, nil, \"\")\n\
+                 {ind}mkImg(\"Icon\", {var}, 0.5, 0.5, 0.76, 0.76, {z2}, {pr}, {img}, nil, \"\", \"fit\", false)\n\
                  {ind}local rc = makeEl(\"Frame\", \"RightClip\", {var}, 0.75, 0.5, 0.5, 1, {z3}, false); rc.BackgroundTransparency = 1; rc.ClipsDescendants = true\n\
                  {ind}local rf = makeEl(\"Frame\", \"Fill\", rc, 0.0, 0.5, 2, 1, {z3}, false); rf.BackgroundColor3 = Color3.fromRGB(6,10,18); rf.BackgroundTransparency = 0.28; addCorner(rf, 0.5)\n\
                  {ind}local lc = makeEl(\"Frame\", \"LeftClip\", {var}, 0.25, 0.5, 0.5, 1, {z3}, false); lc.BackgroundTransparency = 1; lc.ClipsDescendants = true\n\
                  {ind}local lf = makeEl(\"Frame\", \"Fill\", lc, 1.0, 0.5, 2, 1, {z3}, false); lf.BackgroundColor3 = Color3.fromRGB(6,10,18); lf.BackgroundTransparency = 0.28; addCorner(lf, 0.5)\n\
-                 {ind}mkLabel(\"CooldownLabel\", {var}, 0.5, 0.5, 0.84, 0.44, {z4}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {fpx})\n",
+                 {ind}mkLabel(\"CooldownLabel\", {var}, 0.5, 0.5, 0.84, 0.44, {z4}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {tst})\n",
                 ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, z2 = z + 1, z3 = z + 2, z4 = z + 3,
                 stt = luau_str(&l.state), dis = if is_dis { "true" } else { "false" }, pct = pct,
@@ -822,7 +1055,7 @@ pub(super) fn emit_luau_node(
                 top = luau_c3(&l.bg_top, &spec.theme.card_bg_top), bot = luau_c3(&l.bg_bot, &spec.theme.card_bg_bot),
                 pr = luau_str(l.preset.as_deref().unwrap_or("")), img = luau_str(img_url),
                 txt = luau_str(if !l.sub_text.is_empty() { &l.sub_text } else { &l.text }),
-                fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#0b1120"), fpx = font_px_arg,
+                fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#0b1120"), tst = t_stroke_arg,
             ));
         }
         "viewport" => {
@@ -843,16 +1076,17 @@ pub(super) fn emit_luau_node(
         }
         "viewport_card" => {
             let is_dis = l.state == "disabled";
+            let bevel_stmt = if l.bevel { format!("; addInnerBevel({var}, {rad:.4}, {sq})", var = var, rad = rad_s, sq = if is_square_bevel { "true" } else { "false" }) } else { String::new() };
             out.push_str(&format!(
                 "{ind}local {var} = makeEl(\"TextButton\", {nm}, {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {z}, true)\n\
                  {ind}{var}.AutoButtonColor = false; {var}.Text = \"\"; {var}.FontFace = THEME_FONT; {var}.BackgroundTransparency = 1; {var}.ClipsDescendants = true\n\
                  {ind}{var}:SetAttribute(\"MFKind\", \"viewport_card\"); {var}:SetAttribute(\"MFState\", {stt}); {var}:SetAttribute(\"Disabled\", {dis}); {var}:SetAttribute(\"MeshForgePreset\", {pr})\n\
-                 {ind}addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border); addInnerBevel({var}, {rad:.4})\n\
+                 {ind}addCorner({var}, {rad:.4}); addStroke({var}, {acc}, {st:.4}, Enum.ApplyStrokeMode.Border){bevel_stmt}\n\
                  {ind}local {var}_bg = makeEl(\"Frame\", \"BgFill\", {var}, 0.5, 0.5, 1, 1, {z}, false); {var}_bg.BackgroundColor3 = Color3.fromRGB(255,255,255); addCorner({var}_bg, {rad:.4}); addGrad({var}_bg, {top}, {bot}, false)\n\
                  {ind}local vp = makeEl(\"ViewportFrame\", \"Viewport\", {var}, 0.5, 0.39, 0.88, 0.66, {z2}, false)\n\
                  {ind}vp.BackgroundColor3 = Color3.fromRGB(8, 13, 24); vp.BackgroundTransparency = 0.22; vp.Ambient = Color3.fromRGB(200, 210, 230); vp.LightColor = Color3.fromRGB(255, 248, 235); vp:SetAttribute(\"MeshForgePreset\", {pr}); addCorner(vp, {rad:.4})\n\
-                 {ind}mkLabel(\"Title\", {var}, 0.5, 0.80, 0.90, 0.16, {z3}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {fpx})\n\
-                 {ind}mkLabel(\"Rarity\", {var}, 0.5, 0.92, 0.86, 0.12, {z3}, {sub}, {acc}, {brd}, Enum.TextXAlignment.Center, {fpx})\n",
+                 {ind}mkLabel(\"Title\", {var}, 0.5, 0.80, 0.90, 0.16, {z3}, {txt}, {fg}, {brd}, Enum.TextXAlignment.Center, {tst})\n\
+                 {ind}mkLabel(\"Rarity\", {var}, 0.5, 0.92, 0.86, 0.12, {z3}, {sub}, {acc}, {brd}, Enum.TextXAlignment.Center, {tst})\n",
                 ind = sub_ind, var = var, nm = luau_str(node_name), p = p_expr,
                 cx = cx, cy = cy, ws = ws, hs = hs, z = z, z2 = z + 1, z3 = z + 2,
                 stt = luau_str(&l.state), dis = if is_dis { "true" } else { "false" },
@@ -860,7 +1094,7 @@ pub(super) fn emit_luau_node(
                 rad = rad_s, st = st_s, acc = luau_c3(&l.accent, "#38bdf8"),
                 top = luau_c3(&l.bg_top, &spec.theme.card_bg_top), bot = luau_c3(&l.bg_bot, &spec.theme.card_bg_bot),
                 txt = luau_str(&l.text), sub = luau_str(&l.sub_text),
-                fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#0b1120"), fpx = font_px_arg,
+                fg = luau_c3(&l.fg, "#ffffff"), brd = luau_c3(stroke_hex, "#0b1120"), tst = t_stroke_arg,
             ));
         }
         _ => {
@@ -898,6 +1132,73 @@ pub(super) fn emit_luau_node(
                 ));
             }
         }
+    }
+    let rpath_parent_is_canvas = (px - parent_rect.0).abs() < 0.5
+        && (py - parent_rect.1).abs() < 0.5
+        && (pw - parent_rect.2).abs() < 0.5
+        && (ph - parent_rect.3).abs() < 0.5;
+    let apply_hud_anchor = is_hud_root
+        && (l.roblox_path.is_none() || (!l.anchor.is_empty() && rpath_parent_is_canvas))
+        && l.w > 0
+        && l.h > 0
+        && !(ws >= 0.90 && hs >= 0.90)
+        && l.role != "backdrop"
+        && !l.anchor.eq_ignore_ascii_case("fill");
+    if apply_hud_anchor {
+        let (ax, ay): (f32, f32) = match l.anchor.trim().to_ascii_lowercase().as_str() {
+            "tl" | "top_left" => (0.0, 0.0),
+            "tc" | "top_center" | "top" => (0.5, 0.0),
+            "tr" | "top_right" => (1.0, 0.0),
+            "ml" | "mid_left" | "left" => (0.0, 0.5),
+            "c" | "cc" | "mc" | "center" | "mid" | "middle" => (0.5, 0.5),
+            "mr" | "mid_right" | "right" => (1.0, 0.5),
+            "bl" | "bot_left" | "bottom_left" => (0.0, 1.0),
+            "bc" | "bot_center" | "bottom_center" | "bottom" => (0.5, 1.0),
+            "br" | "bot_right" | "bottom_right" => (1.0, 1.0),
+            _ => {
+                let ax_i = if cx < 0.35 { 0.0 } else if cx > 0.65 { 1.0 } else { 0.5 };
+                let ay_i = if cy < 0.35 { 0.0 } else if cy > 0.65 { 1.0 } else { 0.5 };
+                (ax_i, ay_i)
+            }
+        };
+        let hud_px = (l.x as f32 - px + l.w as f32 * ax) / pw.max(1.0);
+        let hud_py = (l.y as f32 - py + l.h as f32 * ay) / ph.max(1.0);
+        out.push_str(&format!(
+            "{ind}{var}.AnchorPoint = Vector2.new({ax:.1}, {ay:.1}); {var}.Position = UDim2.fromScale({hpx:.5}, {hpy:.5})\n",
+            ind = sub_ind, var = var, ax = ax, ay = ay, hpx = hud_px, hpy = hud_py,
+        ));
+    }
+    if l.aspect_ratio > 0.01 {
+        let dom_axis = if matches!(parent_layout_kind, "hstack" | "flex_row" | "row") {
+            "Enum.DominantAxis.Height"
+        } else {
+            "Enum.DominantAxis.Width"
+        };
+        out.push_str(&format!(
+            "{ind}addAspect({var}, {ar:.4}, {dom})\n",
+            ind = sub_ind, var = var, ar = l.aspect_ratio, dom = dom_axis,
+        ));
+    } else if apply_hud_anchor {
+        let hud_ar = (l.w as f32 / l.h.max(1) as f32).clamp(0.1, 20.0);
+        out.push_str(&format!(
+            "{ind}addAspect({var}, {ar:.4}, Enum.DominantAxis.Width)\n",
+            ind = sub_ind, var = var, ar = hud_ar,
+        ));
+    }
+    if defer_shadow {
+        out.push_str(&format!(
+            "{ind}addDropShadow({nm} .. \"_Shadow\", {p}, {cx:.5}, {cy:.5}, {ws:.5}, {hs:.5}, {zs}, {rad:.4}, {shc}, {var}, {gop:.3}, {gsp:.4})\n",
+            ind = sub_ind, nm = luau_str(node_name), p = p_expr,
+            cx = cx, cy = cy, ws = ws, hs = hs, zs = z.saturating_sub(1), rad = rad_s, shc = shadow_c3,
+            var = var, gop = eff_glow_op, gsp = eff_glow_spread,
+        ));
+    }
+    if l.hide_on_touch {
+        out.push_str(&format!(
+            "{ind}{var}:SetAttribute(\"HideOnTouch\", true)\n\
+             {ind}if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then {var}.Visible = false end\n",
+            ind = sub_ind, var = var,
+        ));
     }
     if let Some(ord) = layout_order {
         out.push_str(&format!("{ind}{var}.LayoutOrder = {ord}\n", ind = sub_ind, var = var, ord = ord));
