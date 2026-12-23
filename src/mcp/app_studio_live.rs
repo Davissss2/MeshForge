@@ -120,7 +120,12 @@ fn hub() -> &'static Mutex<LiveHub> {
 static ACTIVITY_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn classify_tool_domain(tool: &str) -> &'static str {
-    if tool.starts_with("ui_") || tool == "scene_ui_grid" || tool == "roblox_ui_export" || tool == "prep_icons" {
+    if tool.starts_with("ui_")
+        || tool == "scene_ui_grid"
+        || tool == "roblox_ui_export"
+        || tool == "roblox_ui_import"
+        || tool == "prep_icons"
+    {
         "ui"
     } else if tool.starts_with("sfx_") {
         "sfx"

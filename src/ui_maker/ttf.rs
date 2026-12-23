@@ -690,10 +690,18 @@ fn get_or_raster_glyph(key: GlyphKey, f: &TtfFont, gid: u16, s: f32, stroke_r: f
     Some(arc)
 }
 
-/// Shared 4x4 supersampled AA non-zero winding scanline rasterizer (used by both TTF glyphs and `path` UI widgets).
+/// Shared 4x4 supersampled AA scanline rasterizer (non-zero for TTF glyphs, even-odd for compound SVG UI paths).
 pub(super) fn rasterize_edges_aa(
     edges: &[(f32, f32, f32, f32)],
     pad: i32,
+) -> Option<(i32, i32, usize, usize, Vec<u8>)> {
+    rasterize_edges_aa_ex(edges, pad, false)
+}
+
+pub(super) fn rasterize_edges_aa_ex(
+    edges: &[(f32, f32, f32, f32)],
+    pad: i32,
+    even_odd: bool,
 ) -> Option<(i32, i32, usize, usize, Vec<u8>)> {
     if edges.is_empty() {
         return None;
@@ -741,7 +749,7 @@ pub(super) fn rasterize_edges_aa(
                         if hx >= x { break; }
                         w += dir;
                     }
-                    if w != 0 { hits += 1; }
+                    if if even_odd { (w & 1) != 0 } else { w != 0 } { hits += 1; }
                 }
                 cov_hits[by * bw + bx] += hits;
             }
@@ -1023,6 +1031,79 @@ fn parse_svg_path_edges(d: &str) -> Vec<(f32, f32, f32, f32)> {
                 cy = p3y;
                 has_subpath = true;
             }
+            'A' | 'a' => {
+                let (Some(mut rx), Some(mut ry), Some(x_rot_deg), Some(large_arc), Some(sweep), Some(ex), Some(ey)) = (
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                    next_num(&toks, &mut ti),
+                ) else { break; };
+                let (nx, ny) = if cmd == 'a' { (cx + ex, cy + ey) } else { (ex, ey) };
+                rx = rx.abs();
+                ry = ry.abs();
+                if rx < 1e-4 || ry < 1e-4 || ((nx - cx).abs() < 1e-4 && (ny - cy).abs() < 1e-4) {
+                    push_seg(cx, cy, nx, ny);
+                } else {
+                    // W3C SVG F.6.5 endpoint-to-center arc parameterization
+                    let phi = x_rot_deg.to_radians();
+                    let (sin_p, cos_p) = phi.sin_cos();
+                    let dx2 = (cx - nx) * 0.5;
+                    let dy2 = (cy - ny) * 0.5;
+                    let x1p = cos_p * dx2 + sin_p * dy2;
+                    let y1p = -sin_p * dx2 + cos_p * dy2;
+                    let lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+                    if lam > 1.0 {
+                        let s = lam.sqrt();
+                        rx *= s;
+                        ry *= s;
+                    }
+                    let rx2 = rx * rx;
+                    let ry2 = ry * ry;
+                    let x1p2 = x1p * x1p;
+                    let y1p2 = y1p * y1p;
+                    let num = (rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2).max(0.0);
+                    let den = (rx2 * y1p2 + ry2 * x1p2).max(1e-6);
+                    let sign = if (large_arc > 0.5) == (sweep > 0.5) { -1.0 } else { 1.0 };
+                    let coef = sign * (num / den).sqrt();
+                    let cxp = coef * (rx * y1p / ry);
+                    let cyp = coef * (-ry * x1p / rx);
+                    let ccx = cos_p * cxp - sin_p * cyp + (cx + nx) * 0.5;
+                    let ccy = sin_p * cxp + cos_p * cyp + (cy + ny) * 0.5;
+                    let vec_ang = |ux: f32, uy: f32, vx: f32, vy: f32| -> f32 {
+                        let dot = ux * vx + uy * vy;
+                        let det = ux * vy - uy * vx;
+                        det.atan2(dot)
+                    };
+                    let ux = (x1p - cxp) / rx;
+                    let uy = (y1p - cyp) / ry;
+                    let vx = (-x1p - cxp) / rx;
+                    let vy = (-y1p - cyp) / ry;
+                    let theta1 = vec_ang(1.0, 0.0, ux, uy);
+                    let mut dtheta = vec_ang(ux, uy, vx, vy);
+                    if sweep <= 0.5 && dtheta > 0.0 {
+                        dtheta -= std::f32::consts::TAU;
+                    } else if sweep > 0.5 && dtheta < 0.0 {
+                        dtheta += std::f32::consts::TAU;
+                    }
+                    let steps = ((dtheta.abs() / (std::f32::consts::PI / 10.0)).ceil() as usize).clamp(8, 32);
+                    let (mut px, mut py) = (cx, cy);
+                    for k in 1..=steps {
+                        let ang = theta1 + dtheta * (k as f32 / steps as f32);
+                        let (sa, ca) = ang.sin_cos();
+                        let ex_k = cos_p * (rx * ca) - sin_p * (ry * sa) + ccx;
+                        let ey_k = sin_p * (rx * ca) + cos_p * (ry * sa) + ccy;
+                        push_seg(px, py, ex_k, ey_k);
+                        px = ex_k;
+                        py = ey_k;
+                    }
+                }
+                cx = nx;
+                cy = ny;
+                has_subpath = true;
+            }
             _ => {
                 ti += 1;
             }
@@ -1175,7 +1256,7 @@ pub(super) fn draw_vector_path(
     let st_pad = if stroke_col.is_some() && stroke_px > 0.5 { stroke_px.ceil() as i32 + 1 } else { 1 };
     let gl_pad = if glow_col.is_some() && glow_r > 1.0 { (glow_r.ceil() as i32).min(36) + 2 } else { 0 };
     let pad = st_pad.max(gl_pad);
-    let Some((gx0, gy0, bw, bh, cov)) = rasterize_edges_aa(&edges, pad) else {
+    let Some((gx0, gy0, bw, bh, cov)) = rasterize_edges_aa_ex(&edges, pad, true) else {
         return;
     };
     let halo = stroke_col
@@ -1292,7 +1373,12 @@ fn candidate_paths_for_style(style: &str) -> Vec<PathBuf> {
 
 pub(super) fn resolve_ttf_font(style: &str) -> Option<Arc<TtfFont>> {
     if style == "pixel" { return None; }
-    let key = if style.is_empty() { "nunito" } else { style };
+    let stripped = style
+        .trim()
+        .strip_suffix("_italic")
+        .or_else(|| style.trim().strip_suffix("-italic"))
+        .unwrap_or_else(|| if style.trim().eq_ignore_ascii_case("italic") { "bold" } else { style.trim() });
+    let key = if stripped.is_empty() { "nunito" } else { stripped };
     if let Ok(g) = font_cache().lock() {
         if let Some(hit) = g.get(key) {
             return hit.clone();

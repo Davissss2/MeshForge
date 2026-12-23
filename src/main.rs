@@ -101,6 +101,8 @@ PROCEDURAL SFX ENGINE (0-DEP PURE RUST DSP):
 MULTI-ENGINE EXPORT & AI MCP:
   meshforge export-game <godot|unreal|unity|roblox> [-i in.mforge|in.mf | --preset name] -o <pack.zip|out_dir> [--name asset]
                                             Export complete game-engine bundle (.glb + LODs + shaders/Luau/rbxmx + ORM + flipbooks)
+  meshforge roblox-ui-import <file.uidsl|"dsl"> [--name Gui] [--mode hud|modal] [--var k=v] [--autofix] [--safe roblox] [--strict] [--upload] [--install-plugin] [--preview out.png]
+                                            Direct zero-script 1:1 Roblox Studio UI importer (.rbxmx + hashed assets + manifest)
   meshforge roblox-anim|roblox-vfx|roblox-model|roblox-push|roblox-plugin [options...]
                                             Direct Roblox Studio Luau/RBXMX & Open Cloud exporters (`--help` per command)
   meshforge mcp [--profile core|sfx|roblox|ui|all] [--live 127.0.0.1:3131]
@@ -1076,6 +1078,9 @@ fn main() {
             let mut canvas_scale_opt: Option<f32> = None;
             let mut preview_bg_opt: Option<String> = None;
             let mut preview_blur_opt: Option<u32> = None;
+            let mut studio_import = false;
+            let mut studio_content_opt: Option<String> = None;
+            let mut rasterize_shapes = false;
             let mut cli_vars: Vec<(String, String)> = Vec::new();
             let mut i = 2;
             while i < args.len() {
@@ -1107,6 +1112,9 @@ fn main() {
                     "--canvas-scale" => { i += 1; canvas_scale_opt = args.get(i).and_then(|s| s.parse().ok()); }
                     "--preview-bg" => { i += 1; preview_bg_opt = args.get(i).cloned(); }
                     "--preview-blur" => { i += 1; preview_blur_opt = args.get(i).and_then(|s| s.parse().ok()); }
+                    "--studio-import" | "--stage-studio" => { studio_import = true; rasterize_shapes = true; }
+                    "--studio-content" => { i += 1; studio_content_opt = args.get(i).cloned(); }
+                    "--rasterize-shapes" => { rasterize_shapes = true; }
                     other => {
                         if dsl_src_opt.is_none() {
                             dsl_src_opt = Some(other.to_string());
@@ -1162,7 +1170,7 @@ fn main() {
                     println!("UI-AUTOFIX ({}): {}", fixes.len(), fixes.join(" | "));
                 }
             }
-            if outs.is_empty() && states_sheet_out.is_none() { outs.push("ui_dsl.png".into()); }
+            if outs.is_empty() && states_sheet_out.is_none() && !studio_import { outs.push("ui_dsl.png".into()); }
             if let Some(ref spath) = states_sheet_out {
                 let bytes = ui_maker::render_ui_states_sheet_png(&spec);
                 mcp_roblox::ensure_parent_dir(spath);
@@ -1176,8 +1184,15 @@ fn main() {
                 initial_visible: if start_hidden { Some(false) } else { None },
                 fullscreen_modal,
                 canvas_scale: canvas_scale_opt,
+                rasterize_shapes,
                 ..Default::default()
             };
+            if studio_import {
+                match ui_maker::stage_single_ui_for_studio(&spec, &asset_map, &ui_export_opts, studio_content_opt.as_deref()) {
+                    Ok(rep) => println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default()),
+                    Err(e) => { eprintln!("Studio import stage failed: {}", e); process::exit(1); }
+                }
+            }
             for path in outs {
                 if path == "-" {
                     print!("{}", ui_maker::export_roblox_luau_with_options(&spec, &asset_map, &ui_export_opts));
@@ -1859,22 +1874,169 @@ fn main() {
                 println!("EXPORTED ROBLOX MODEL LUAU {} (model={}, target='{}', attach='{}', {} bytes)", out_luau, mname, target_npc, attach_part, luau.len());
             }
         }
+        "roblox-ui-import" => {
+            if args.len() < 3 || args.iter().any(|a| a == "-h" || a == "--help") {
+                println!("Usage: meshforge roblox-ui-import <file.uidsl|\"dsl\"|-> [--var k=v] [--name GuiName] [--mode hud|modal] [--autofix] [--safe roblox|mobile|tv|all] [--strict] [--upload] [--install-plugin] [--preview out.png] [--out-rbxmx copy.rbxmx] [--studio-content <dir>]");
+                if args.len() < 3 { process::exit(1); }
+                return;
+            }
+            let mut input_src: Option<String> = None;
+            let mut cli_vars: Vec<(String, String)> = Vec::new();
+            let mut name_opt: Option<String> = None;
+            let mut mode_opt: Option<String> = None;
+            let mut safe_platform = String::new();
+            let mut do_autofix = false;
+            let mut strict = false;
+            let mut upload_assets = false;
+            let mut install_plugin = false;
+            let mut preview_out: Option<String> = None;
+            let mut out_rbxmx: Option<String> = None;
+            let mut studio_content_opt: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-i" | "--input" => { i += 1; input_src = args.get(i).cloned(); }
+                    "--var" | "-D" => {
+                        i += 1;
+                        if let Some(kv) = args.get(i) {
+                            if let Some((k, v)) = kv.split_once('=') {
+                                cli_vars.push((k.trim().to_string(), v.trim().to_string()));
+                            }
+                        }
+                    }
+                    "--name" | "--target-gui" => { i += 1; name_opt = args.get(i).cloned(); }
+                    "--mode" => { i += 1; mode_opt = args.get(i).cloned(); }
+                    "--safe" | "--safe-area" => { i += 1; safe_platform = args.get(i).cloned().unwrap_or_else(|| "roblox".into()); }
+                    "--autofix" => { do_autofix = true; }
+                    "--strict" => { strict = true; }
+                    "--upload" => { upload_assets = true; }
+                    "--install-plugin" => { install_plugin = true; }
+                    "--preview" | "-o" => { i += 1; preview_out = args.get(i).cloned(); }
+                    "--out-rbxmx" => { i += 1; out_rbxmx = args.get(i).cloned(); }
+                    "--studio-content" => { i += 1; studio_content_opt = args.get(i).cloned(); }
+                    s if !s.starts_with('-') && input_src.is_none() => { input_src = Some(s.to_string()); }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let raw_in = match input_src {
+                Some(s) => s,
+                None => { eprintln!("roblox-ui-import requires a .uidsl file or inline DSL string"); process::exit(1); }
+            };
+            let (raw_dsl, base_dir) = if raw_in == "-" {
+                use std::io::Read;
+                let mut buf = String::new();
+                let _ = std::io::stdin().read_to_string(&mut buf);
+                (buf, None)
+            } else if std::path::Path::new(&raw_in).is_file() {
+                let txt = fs::read_to_string(&raw_in).unwrap_or_else(|e| { eprintln!("Failed reading {}: {}", raw_in, e); process::exit(1); });
+                let parent = std::path::Path::new(&raw_in).parent().map(|p| p.to_path_buf());
+                (txt, parent)
+            } else {
+                (raw_in, None)
+            };
+            let dsl_code = if cli_vars.is_empty() {
+                raw_dsl
+            } else {
+                let mut prefix = String::new();
+                for (k, v) in &cli_vars {
+                    let clean_k = k.trim_start_matches('$');
+                    prefix.push_str(&format!("token ${} \"{}\"\n", clean_k, v.replace('"', "\\\"")));
+                }
+                format!("{}{}", prefix, raw_dsl)
+            };
+            let mut spec = ui_maker::build_ui_from_dsl("").0;
+            let _rep = ui_maker::exec_ui_dsl_with_base(&mut spec, &dsl_code, base_dir.as_deref());
+            if let Some(ref nm) = name_opt {
+                if !nm.trim().is_empty() { spec.title = nm.trim().to_string(); }
+            }
+            if do_autofix {
+                let _ = ui_maker::autofix_ui_spec(&mut spec, &safe_platform);
+            }
+            let mut audit_json = ui_maker::audit_ui_spec(&spec);
+            if !safe_platform.is_empty() {
+                let safe_issues = ui_maker::audit_ui_safe_areas(&spec, &safe_platform);
+                if !safe_issues.is_empty() {
+                    audit_json["safe_area_issues"] = serde_json::to_value(&safe_issues).unwrap_or_default();
+                    audit_json["ok"] = serde_json::json!(false);
+                }
+            }
+            if strict && !audit_json["ok"].as_bool().unwrap_or(false) {
+                eprintln!("{}", serde_json::to_string_pretty(&audit_json).unwrap_or_default());
+                process::exit(2);
+            }
+            if let Some(ref prev) = preview_out {
+                let png = ui_maker::render_ui_grid_png(&spec);
+                mcp_roblox::ensure_parent_dir(prev);
+                if let Err(e) = fs::write(prev, &png) { eprintln!("Failed writing preview {}: {}", prev, e); process::exit(1); }
+            }
+            let export_opts = ui_maker::RobloxUiExportOptions {
+                layout_mode: mode_opt,
+                patch_target: name_opt,
+                embed_animator: true,
+                rasterize_shapes: true,
+                ..Default::default()
+            };
+            let mut asset_map = std::collections::HashMap::new();
+            if upload_assets {
+                let cfg = match roblox_cloud::RobloxCloudConfig::from_env_or(None, None, false) {
+                    Ok(c) => c,
+                    Err(e) => { eprintln!("Open Cloud config error: {}", e); process::exit(1); }
+                };
+                if let Err(e) = ui_maker::upload_spec_assets_to_cloud(&spec, &cfg, &export_opts, &mut asset_map) {
+                    eprintln!("Open Cloud upload failed: {}", e); process::exit(1);
+                }
+            }
+            let plugin_path = if install_plugin {
+                match ui_maker::install_roblox_studio_plugin() {
+                    Ok(p) => Some(p.to_string_lossy().to_string()),
+                    Err(e) => { eprintln!("Plugin install failed: {}", e); process::exit(1); }
+                }
+            } else {
+                None
+            };
+            let rep = match ui_maker::stage_single_ui_for_studio(&spec, &asset_map, &export_opts, studio_content_opt.as_deref()) {
+                Ok(r) => r,
+                Err(e) => { eprintln!("Studio import failed: {}", e); process::exit(1); }
+            };
+            if let Some(ref cp) = out_rbxmx {
+                mcp_roblox::ensure_parent_dir(cp);
+                let _ = fs::copy(&rep.rbxmx_path, cp);
+            }
+            let out_json = serde_json::json!({
+                "ok": true,
+                "audit": audit_json,
+                "preview_out": preview_out,
+                "plugin_installed": plugin_path,
+                "studio_stage": rep,
+            });
+            println!("{}", serde_json::to_string_pretty(&out_json).unwrap_or_default());
+        }
         "roblox-plugin" => {
             let mut out_path = "MeshForgeStudioBridge.lua".to_string();
+            let mut install_direct = false;
             let mut opts = game_export::RobloxPluginOptions::default();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
                     "-h" | "--help" => {
-                        println!("Usage: meshforge roblox-plugin [-o MeshForgeStudioBridge.lua|-] [--logo rbxassetid://...] [--url http://127.0.0.1:3131]");
+                        println!("Usage: meshforge roblox-plugin [--install] [-o MeshForgeStudioBridge.lua|-] [--logo rbxassetid://...] [--url http://127.0.0.1:3131]");
                         return;
                     }
+                    "--install" => { install_direct = true; }
                     "-o" | "--out" => { i += 1; if let Some(v) = args.get(i) { out_path = v.clone(); } }
                     "--logo" => { i += 1; if let Some(v) = args.get(i) { opts.logo_id = v.clone(); } }
                     "--url" => { i += 1; if let Some(v) = args.get(i) { opts.default_url = v.clone(); } }
                     _ => {}
                 }
                 i += 1;
+            }
+            if install_direct {
+                match ui_maker::install_roblox_studio_plugin() {
+                    Ok(p) => println!("INSTALLED ROBLOX STUDIO PLUGIN -> {}", p.display()),
+                    Err(e) => { eprintln!("Plugin install error: {}", e); process::exit(1); }
+                }
+                return;
             }
             let src = game_export::build_unified_roblox_plugin_luau_ex(&opts);
             if out_path == "-" {

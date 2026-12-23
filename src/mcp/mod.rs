@@ -689,7 +689,7 @@ MeshForge MCP — Headless Rust 3D/Rig/Anim/VFX/UI/SFX engine (zero Blender/web 
 - Specs on demand: call `scene_spec(topic=core|geo|vfx|anim|export)`, `ui_spec`, `sfx_spec` before guessing DSL.
 - 3D/Rig/Anim/VFX: `scene_exec` (`import_mesh ... rig=1`, `import_poses`), numeric QA (`scene_check`, `scene_anim_audit`, `scene_vfx_audit`, `spatial_query`) before renders (`scene_render`, `scene_filmstrip`, `scene_qa_pack`).
 - UI & SFX: `ui_exec(dual_preview=true)` + `ui_audit` + `ui_import_tree`; `sfx_exec` + `sfx_audit` + `sfx_sync`.
-- Roblox raw export (never hand-patch): `roblox_model_export`, `roblox_anim_export`, `roblox_vfx_export`, `roblox_ui_export` (`patch_mode`, `ui_bundle`, `shared_gui`), `roblox_skill_export`, `roblox_upload_asset`.";
+- Roblox raw export (never hand-patch): `roblox_model_export`, `roblox_anim_export`, `roblox_vfx_export`, `roblox_ui_import` (direct 1:1 Studio `.rbxmx` auto-sync), `roblox_ui_export` (`patch_mode`, `ui_bundle`, `shared_gui`), `roblox_skill_export`, `roblox_upload_asset`.";
 
 pub(crate) fn handle_rpc_line_with_profile(
     engine: &mut SceneEngine,

@@ -84,10 +84,12 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
             }
             let pad = pad_u as i32;
             let gap = gap_u as i32;
-            let inner_x = px + pad;
-            let inner_y = py + pad + top_extra;
-            let inner_w = (pw - pad * 2).max(16);
-            let inner_h = (ph - pad * 2 - top_extra).max(16);
+            let eff_pad_x = pad.min((pw - 12).max(0) / 2);
+            let eff_pad_y = pad.min((ph - top_extra - 12).max(0) / 2);
+            let inner_x = px + eff_pad_x;
+            let inner_y = py + eff_pad_y + top_extra;
+            let inner_w = (pw - eff_pad_x * 2).max(12);
+            let inner_h = (ph - eff_pad_y * 2 - top_extra).max(12);
             let n = child_indices.len() as i32;
 
             match lkind.as_str() {
@@ -96,6 +98,27 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                     let stretch_main = matches!(justify.as_str(), "stretch" | "fill");
                     let stretch_cross = align_items == "stretch";
                     let cw_each = ((inner_w - total_gaps) / n.max(1)).max(12);
+
+                    // Distribute flex_w children into remaining inner_w (`parent_w - 2*pad - fixed - gaps`)
+                    if !stretch_main {
+                        let flex_cnt = child_indices.iter().filter(|&&ci| spec.layers[ci].flex_w).count() as i32;
+                        if flex_cnt > 0 {
+                            let fixed_sum: i32 = child_indices
+                                .iter()
+                                .filter(|&&ci| !spec.layers[ci].flex_w)
+                                .map(|&ci| spec.layers[ci].w.max(8))
+                                .sum();
+                            let rem_w = (inner_w - total_gaps - fixed_sum).max(flex_cnt * 12);
+                            let each_flex = (rem_w / flex_cnt).max(12);
+                            for &ci in &child_indices {
+                                let c = &mut spec.layers[ci];
+                                if c.flex_w && c.w != each_flex {
+                                    c.w = each_flex;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
 
                     // Resolve stretch FIRST, then enforce aspect_ratio so neither clobbers the other
                     for &ci in &child_indices {
@@ -119,8 +142,10 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                             nw = cw_each;
                             if c.aspect_ratio > 0.01 {
                                 nh = (nw as f32 / c.aspect_ratio).round().max(8.0) as i32;
+                            } else if c.flex_h {
+                                nh = inner_h;
                             }
-                        } else if stretch_cross {
+                        } else if stretch_cross || c.flex_h {
                             nh = inner_h;
                             if c.aspect_ratio > 0.01 {
                                 nw = (nh as f32 * c.aspect_ratio).round().min(inner_w as f32).max(8.0) as i32;
@@ -152,7 +177,7 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                     let adj_gaps = eff_gap_base * (n - 1).max(0);
                     if sum_w + adj_gaps > inner_w && sum_w > 0 {
                         let avail = (inner_w - adj_gaps).max(n * 4);
-                        let k = (avail as f32 / sum_w as f32).clamp(0.25, 1.0);
+                        let k = (avail as f32 / sum_w as f32).clamp(0.05, 1.0);
                         for &ci in &child_indices {
                             let c = &mut spec.layers[ci];
                             let nw = ((c.w as f32 * k).floor() as i32).max(4);
@@ -201,6 +226,26 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                     let stretch_cross = align_items == "stretch";
                     let ch_each = ((inner_h - total_gaps) / n.max(1)).max(12);
 
+                    if !stretch_main {
+                        let flex_cnt = child_indices.iter().filter(|&&ci| spec.layers[ci].flex_h).count() as i32;
+                        if flex_cnt > 0 {
+                            let fixed_sum: i32 = child_indices
+                                .iter()
+                                .filter(|&&ci| !spec.layers[ci].flex_h)
+                                .map(|&ci| spec.layers[ci].h.max(8))
+                                .sum();
+                            let rem_h = (inner_h - total_gaps - fixed_sum).max(flex_cnt * 12);
+                            let each_flex = (rem_h / flex_cnt).max(12);
+                            for &ci in &child_indices {
+                                let c = &mut spec.layers[ci];
+                                if c.flex_h && c.h != each_flex {
+                                    c.h = each_flex;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+
                     for &ci in &child_indices {
                         let c = &mut spec.layers[ci];
                         let (mut nw, mut nh) = (c.w, c.h);
@@ -222,8 +267,10 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                             nh = ch_each;
                             if c.aspect_ratio > 0.01 {
                                 nw = (nh as f32 * c.aspect_ratio).round().min(inner_w as f32).max(8.0) as i32;
+                            } else if c.flex_w {
+                                nw = inner_w;
                             }
-                        } else if stretch_cross {
+                        } else if stretch_cross || c.flex_w {
                             nw = inner_w;
                             if c.aspect_ratio > 0.01 {
                                 nh = (nw as f32 / c.aspect_ratio).round().min(inner_h as f32).max(8.0) as i32;
@@ -255,7 +302,7 @@ pub fn resolve_retained_layouts(spec: &mut UiGridSpec) {
                     let adj_gaps = eff_gap_base * (n - 1).max(0);
                     if sum_h + adj_gaps > inner_h && sum_h > 0 {
                         let avail = (inner_h - adj_gaps).max(n * 4);
-                        let k = (avail as f32 / sum_h as f32).clamp(0.25, 1.0);
+                        let k = (avail as f32 / sum_h as f32).clamp(0.05, 1.0);
                         for &ci in &child_indices {
                             let c = &mut spec.layers[ci];
                             let nh = ((c.h as f32 * k).floor() as i32).max(4);

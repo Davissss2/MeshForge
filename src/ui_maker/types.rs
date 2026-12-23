@@ -614,6 +614,22 @@ pub struct UiLayer {
     pub child_anchor: String, // relative anchor inside `zstack`/`overlay` (`tl|tr|bl|br|center|...`)
     #[serde(default)]
     pub child_off: Option<[i32; 2]>, // relative pixel offset inside `zstack`/`overlay` (allows protruding badges)
+    #[serde(default)]
+    pub rim: String, // optional thin luminous inner rim hex color (`rim=#hex`) inside outer border
+    #[serde(default)]
+    pub flex_w: bool, // true when width is flex-managed by parent hstack/vstack
+    #[serde(default)]
+    pub flex_h: bool, // true when height is flex-managed by parent hstack/vstack
+    #[serde(default)]
+    pub action: String, // declarative interaction: "open:<Modal>" | "close" | "toggle:<Modal>" | "tab:<grp>:<page>" | custom
+    #[serde(default)]
+    pub tab_group: String, // optional tab group name shared by tab buttons & tab pages
+    #[serde(default)]
+    pub tab_page: String, // optional page ID on a tab content container
+    #[serde(default)]
+    pub hotkey: String, // optional Roblox KeyCode name (e.g. "B", "M", "Tab")
+    #[serde(default)]
+    pub start_hidden: bool, // true -> lay out & export to Roblox with Visible=false, skip in static 2D PNG preview
 }
 
 /// Parses optional alpha from `transparent`/`none`, `#RRGGBBAA`, or `#RGBA` (returns 0.0..=1.0; opaque hex -> 1.0).
@@ -732,6 +748,14 @@ impl UiLayer {
             auto_h: false,
             child_anchor: String::new(),
             child_off: None,
+            rim: String::new(),
+            flex_w: false,
+            flex_h: false,
+            action: String::new(),
+            tab_group: String::new(),
+            tab_page: String::new(),
+            hotkey: String::new(),
+            start_hidden: false,
         }
     }
 
@@ -786,6 +810,44 @@ impl UiLayer {
         } else {
             Some(sl)
         }
+    }
+
+    /// Resolves Roblox `SliceScale` multiplier matching `ui_exec` 1:1:
+    /// - Explicit `slice_scale > 0.001` honors exact numeric override.
+    /// - `slice_scale <= 0.0` (`auto` / omitted) scales proportionally to `min(w / iw, h / ih, 1.0)`
+    ///   and guards against 9-slice insets exceeding 72% of widget dimensions.
+    pub fn resolve_slice_scale(&self, iw: i32, ih: i32) -> f32 {
+        if self.slice_scale > 0.001 {
+            return self.slice_scale.clamp(0.05, 8.0);
+        }
+        let (eff_iw, eff_ih) = if iw > 0 && ih > 0 {
+            (iw, ih)
+        } else if let Some([x0, y0, x1, y1]) = self.slice_center {
+            if !self.slice_insets && x1 > x0 && y1 > y0 {
+                (x0 + x1, y0 + y1)
+            } else {
+                (0, 0)
+            }
+        } else {
+            (0, 0)
+        };
+        if eff_iw <= 0 || eff_ih <= 0 || self.w <= 0 || self.h <= 0 {
+            return 1.0;
+        }
+        let mut s = (self.w as f32 / eff_iw as f32)
+            .min(self.h as f32 / eff_ih as f32)
+            .min(1.0);
+        if let Some([x0, y0, x1, y1]) = self.resolve_slice_center(eff_iw, eff_ih) {
+            let hb = (x0 + (eff_iw - x1).max(0)) as f32;
+            let vb = (y0 + (eff_ih - y1).max(0)) as f32;
+            if hb > 0.0 && hb * s > self.w as f32 * 0.72 {
+                s = s.min((self.w as f32 * 0.72) / hb);
+            }
+            if vb > 0.0 && vb * s > self.h as f32 * 0.72 {
+                s = s.min((self.h as f32 * 0.72) / vb);
+            }
+        }
+        s.clamp(0.05, 1.0)
     }
 
     /// Effective font height in pixels: honors exact `font_px > 0`, otherwise falls back to `font_scale`.

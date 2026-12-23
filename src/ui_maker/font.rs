@@ -673,6 +673,52 @@ fn draw_plain_text_px_ex(
 ) {
     if text.is_empty() { return; }
     let px = px_h.clamp(5.0, 240.0);
+    if font_style.to_ascii_lowercase().contains("italic") {
+        let base_style = font_style
+            .trim()
+            .strip_suffix("_italic")
+            .or_else(|| font_style.trim().strip_suffix("-italic"))
+            .unwrap_or("bold");
+        let base_style = if base_style.is_empty() || base_style.eq_ignore_ascii_case("italic") { "bold" } else { base_style };
+        let tw = plain_text_width_px(text, px, base_style).max(8);
+        let th = text_visual_h_px(px, base_style).max(8);
+        let pad_x = (px * 0.34).ceil() as i32 + stroke_override.abs().ceil() as i32 + 12;
+        let pad_y = (px * 0.25).ceil() as i32 + stroke_override.abs().ceil() as i32 + 10;
+        let sw = (tw + pad_x * 2).min(2048) as usize;
+        let sh = (th + pad_y * 2).min(512) as usize;
+        let mut scratch = Canvas::new_transparent(sw, sh);
+        draw_plain_text_px_ex(&mut scratch, pad_x, pad_y, text, px, base_style, fg, outline, stroke_override);
+        let mid_y = pad_y as f32 + th as f32 * 0.5;
+        let slant = 0.20f32;
+        let ox = x0 - pad_x;
+        let oy = y0 - pad_y;
+        for sy in 0..sh {
+            let shift = (mid_y - sy as f32) * slant;
+            let s_row = sy * sw;
+            for sx in 0..sw {
+                let src_xf = sx as f32 - shift;
+                let ix = src_xf.floor() as i32;
+                let frac = src_xf - ix as f32;
+                if ix < 0 || ix + 1 >= sw as i32 {
+                    continue;
+                }
+                let i0 = (s_row + ix as usize) * 4;
+                let i1 = i0 + 4;
+                let a0 = scratch.px[i0 + 3] as f32;
+                let a1 = scratch.px[i1 + 3] as f32;
+                let a = a0 * (1.0 - frac) + a1 * frac;
+                if a <= 1.0 {
+                    continue;
+                }
+                let inv_a = 1.0 / a;
+                let r = ((scratch.px[i0] as f32 * a0 * (1.0 - frac) + scratch.px[i1] as f32 * a1 * frac) * inv_a).round().clamp(0.0, 255.0) as u8;
+                let g = ((scratch.px[i0 + 1] as f32 * a0 * (1.0 - frac) + scratch.px[i1 + 1] as f32 * a1 * frac) * inv_a).round().clamp(0.0, 255.0) as u8;
+                let b = ((scratch.px[i0 + 2] as f32 * a0 * (1.0 - frac) + scratch.px[i1 + 2] as f32 * a1 * frac) * inv_a).round().clamp(0.0, 255.0) as u8;
+                canvas.blend(ox + sx as i32, oy + sy as i32, [r, g, b], a / 255.0);
+            }
+        }
+        return;
+    }
     if font_style == "pixel" {
         let sc = (px / 7.0).round().clamp(1.0, 12.0) as i32;
         super::draw::draw_pixel_text(canvas, x0, y0, text, sc, fg, outline);

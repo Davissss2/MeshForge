@@ -125,6 +125,14 @@ fn mk_layer(
         auto_h: false,
         child_anchor: String::new(),
         child_off: None,
+        rim: String::new(),
+        flex_w: false,
+        flex_h: false,
+        action: String::new(),
+        tab_group: String::new(),
+        tab_page: String::new(),
+        hotkey: String::new(),
+        start_hidden: false,
     }
 }
 

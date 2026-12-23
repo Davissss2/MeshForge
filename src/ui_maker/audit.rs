@@ -412,12 +412,21 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
                         || l.id.contains("frame"))))
     };
     let check_overlap = |k: &str| matches!(k, "panel" | "button" | "badge" | "bar" | "radial" | "slot" | "input" | "toggle" | "slider" | "skill_node");
+    let is_tree_hidden = |mut idx_opt: Option<usize>| -> bool {
+        for _ in 0..16 {
+            let Some(k) = idx_opt else { break; };
+            let cur = &spec.layers[k];
+            if !cur.visible || cur.start_hidden { return true; }
+            idx_opt = cur.parent_id.as_deref().and_then(|pid| spec.layers.iter().position(|p| p.id == pid));
+        }
+        false
+    };
     for i in 0..spec.layers.len() {
         let a = &spec.layers[i];
-        if !a.visible || !check_overlap(&a.kind) || is_decor_panel(a) { continue; }
+        if !a.visible || is_tree_hidden(Some(i)) || !check_overlap(&a.kind) || is_decor_panel(a) { continue; }
         for j in (i + 1)..spec.layers.len() {
             let b = &spec.layers[j];
-            if !b.visible || !check_overlap(&b.kind) || is_decor_panel(b) { continue; }
+            if !b.visible || is_tree_hidden(Some(j)) || !check_overlap(&b.kind) || is_decor_panel(b) { continue; }
             let ix = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
             let iy = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
             if ix <= 4 || iy <= 4 { continue; }
@@ -695,6 +704,55 @@ pub fn audit_ui_spec(spec: &UiGridSpec) -> Value {
                     "id": l.id,
                     "detail": format!("Container '{}' has {} children with gap={}px (<4px)", l.id, child_cnt, l.layout_gap)
                 }));
+            }
+        }
+        // 9-Slice inset overflow check: warn when slice_left+slice_right >= widget_w or slice_top+slice_bottom >= widget_h
+        if l.slice_center.is_some() && l.w > 0 && l.h > 0 {
+            let (iw, ih) = l
+                .image_path
+                .as_deref()
+                .and_then(super::img_decode::probe_image_dimensions)
+                .map(|(w, h)| (w as i32, h as i32))
+                .unwrap_or_else(|| {
+                    if let Some([x0, y0, x1, y1]) = l.slice_center {
+                        if !l.slice_insets && x1 > x0 && y1 > y0 {
+                            (x0 + x1, y0 + y1)
+                        } else {
+                            (0, 0)
+                        }
+                    } else {
+                        (0, 0)
+                    }
+                });
+            if let Some([x0, y0, x1, y1]) = l.resolve_slice_center(iw, ih) {
+                let right_src = if iw > 0 { (iw - x1).max(0) } else { x0 };
+                let bot_src = if ih > 0 { (ih - y1).max(0) } else { y0 };
+                let sc = l.resolve_slice_scale(iw, ih);
+                let sl_l = (x0 as f32 * sc).round() as i32;
+                let sl_r = (right_src as f32 * sc).round() as i32;
+                let sl_t = (y0 as f32 * sc).round() as i32;
+                let sl_b = (bot_src as f32 * sc).round() as i32;
+                if sl_l + sl_r >= l.w || sl_t + sl_b >= l.h {
+                    let hint = format!("patch {} slice_scale=auto", l.id);
+                    let w = json!({
+                        "kind": "nine_slice_overflow",
+                        "id": l.id,
+                        "slice_left": sl_l,
+                        "slice_right": sl_r,
+                        "slice_top": sl_t,
+                        "slice_bottom": sl_b,
+                        "widget_size": [l.w, l.h],
+                        "slice_scale": sc,
+                        "detail": format!(
+                            "9-Slice '{}' inset overflow: slice_left+slice_right ({}+{}={}) vs widget_w={} or slice_top+slice_bottom ({}+{}={}) vs widget_h={} at SliceScale={:.3}",
+                            l.id, sl_l, sl_r, sl_l + sl_r, l.w, sl_t, sl_b, sl_t + sl_b, l.h, sc
+                        ),
+                        "fix_hint": hint.clone(),
+                    });
+                    design_warnings.push(w.clone());
+                    issues.push(w);
+                    fix_hints.push(hint);
+                }
             }
         }
     }

@@ -153,7 +153,9 @@ pub(super) fn is_modal_spec(spec: &UiGridSpec, mode_override: Option<&str>) -> b
 }
 
 pub(super) fn layer_corner_scale(l: &UiLayer) -> f32 {
-    if matches!(l.kind.as_str(), "toggle" | "slider" | "minimap" | "skill_node" | "radial") {
+    if matches!(l.kind.as_str(), "toggle" | "slider" | "radial")
+        || (matches!(l.kind.as_str(), "minimap" | "skill_node") && !l.radius_explicit && l.radius_px == 0)
+    {
         return 0.5;
     }
     if l.radius_px >= 99 {
@@ -171,6 +173,85 @@ pub(super) fn layer_stroke_scale(l: &UiLayer) -> f32 {
     let px = if l.stroke_px > 0 { l.stroke_px as f32 } else { 2.0 };
     let min_dim = l.w.min(l.h).max(16) as f32;
     (px / min_dim).clamp(0.004, 0.12)
+}
+
+/// Proportional ScaledSize thickness for contextual text `UIStroke` on `text`, `btn`, and `badge`.
+/// Scales to `font_px` when declared (never fixed pixels that choke small labels on 720p/Studio viewports).
+pub(super) fn layer_text_stroke_scale(l: &UiLayer) -> Option<f32> {
+    if l.stroke_none || l.text_stroke < 0.0 {
+        return None;
+    }
+    let raw_px = if l.text_stroke > 0.01 {
+        l.text_stroke
+    } else if !l.text_border.is_empty() {
+        if l.stroke_explicit && l.stroke_px > 0 { l.stroke_px as f32 } else { 2.0 }
+    } else if (matches!(l.kind.as_str(), "text" | "button" | "badge")
+        || (l.kind == "panel" && !l.text.is_empty()))
+        && !l.border.is_empty()
+        && ((l.stroke_explicit && l.stroke_px > 0) || (l.kind == "text" && l.stroke_px > 0))
+    {
+        l.stroke_px as f32
+    } else {
+        return None;
+    };
+    let ref_px = if l.font_px > 0.5 {
+        l.font_px.max(10.0)
+    } else {
+        l.w.min(l.h).max(1) as f32
+    };
+    Some((raw_px / ref_px).clamp(0.015, 0.16))
+}
+
+/// Resolves exact root node name and whether a single transparent full-screen wrapper should be unwrapped.
+/// Preserves exact `.uidsl` root IDs (e.g. `HUD`, `BuildModeDock`, `ShopModal`) without `*_RootCanvas` suffixes.
+pub(super) fn resolve_view_root_name(
+    spec: &UiGridSpec,
+    nodes: &[TreeNode],
+    roots: &[usize],
+    sw: f32,
+    sh: f32,
+    explicit_name: Option<&str>,
+    preserve_exact: bool,
+) -> (String, bool) {
+    if roots.len() == 1 {
+        let r = &spec.layers[nodes[roots[0]].layer_idx];
+        let is_full_wrapper = (r.w as f32 / sw.max(1.0)) >= 0.90
+            && (r.h as f32 / sh.max(1.0)) >= 0.90
+            && r.opacity <= 0.001
+            && r.kind == "panel"
+            && r.text.is_empty()
+            && r.image_path.is_none()
+            && r.asset_id.is_none()
+            && !r.clickable;
+        if is_full_wrapper {
+            let name = safe_ident(&r.id, nodes[roots[0]].layer_idx);
+            return (name, true);
+        }
+    }
+    if preserve_exact {
+        let chosen = explicit_name
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if roots.len() == 1 {
+                    let r = &spec.layers[nodes[roots[0]].layer_idx];
+                    if (!r.layout_kind.is_empty() || r.kind == "panel") && !r.id.trim().is_empty() {
+                        Some(r.id.as_str())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                let t = spec.title.trim();
+                if !t.is_empty() { Some(t) } else { None }
+            })
+            .unwrap_or("Root");
+        return (safe_ident(chosen, 0), false);
+    }
+    ("RootCanvas".to_string(), false)
 }
 
 pub(super) fn layer_grad_rot_deg(grad_angle: f32) -> i32 {
@@ -296,12 +377,22 @@ pub fn build_roblox_import_luau_ex(
     });
     let (font_url, font_weight) = spec.resolve_roblox_font_face();
     let shared_gui_name = opts.shared_gui.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty());
-    let view_root_name = if shared_gui_name.is_some() {
-        let base = opts.patch_target.as_deref().filter(|s| !s.is_empty()).unwrap_or(&spec.title);
-        format!("{}_RootCanvas", safe_ident(base, 0))
-    } else {
-        "RootCanvas".to_string()
-    };
+    let preserve_exact_root = is_view_module || shared_gui_name.is_some();
+    let (view_root_name, unwrap_full_root) = resolve_view_root_name(
+        spec,
+        &nodes,
+        &roots,
+        sw,
+        sh,
+        opts.patch_target.as_deref().filter(|s| !s.is_empty()),
+        preserve_exact_root,
+    );
+    let direct_single_hud_root = is_view_module
+        && !is_modal
+        && !is_surface
+        && !unwrap_full_root
+        && roots.len() == 1
+        && spec.cards.is_empty();
     let gui_name = shared_gui_name
         .or_else(|| opts.patch_target.as_deref().filter(|s| !s.is_empty()))
         .unwrap_or(&spec.title);
@@ -330,7 +421,7 @@ pub fn build_roblox_import_luau_ex(
             let pkey = card.preset.as_deref().unwrap_or("");
             let live_rbx = merged_assets.get(pkey).map(|s| s.as_str()).unwrap_or("");
             body.push_str(&format!(
-                "  do\n    local c = makeEl(\"Frame\", \"card_{:02}\", grid, 0.5, 0.5, 1, 1, 6, false); c.LayoutOrder = {}\n    c.BackgroundColor3 = Color3.fromRGB(255,255,255); addCorner(c, 0.12); addStroke(c, {}, 0.012, Enum.ApplyStrokeMode.Border); addGrad(c, {}, {}, false, nil); addInnerBevel(c, 0.12)\n    mkImg(\"Icon\", c, 0.5, 0.52, 0.80, 0.74, 7, {}, {}, nil, \"\", \"fit\", false)\n    mkLabel(\"Badge\", c, 0.5, 0.14, 0.86, 0.22, 8, {}, {}, {}, Enum.TextXAlignment.Left, nil)\n  end\n",
+                "  do\n    local c = makeEl(\"Frame\", \"card_{:02}\", grid, 0.5, 0.5, 1, 1, 6, false); c.LayoutOrder = {}\n    c.BackgroundColor3 = Color3.fromRGB(255,255,255); addCorner(c, 0.12); addStroke(c, {}, 0.012, Enum.ApplyStrokeMode.Border); addGrad(c, {}, {}, false, nil); addInnerBevel(c, 0.12)\n    mkImg(\"Icon\", c, 0.5, 0.52, 0.80, 0.74, 7, {}, {}, nil, \"\", \"fit\", false, nil)\n    mkLabel(\"Badge\", c, 0.5, 0.14, 0.86, 0.22, 8, {}, {}, {}, Enum.TextXAlignment.Left, nil)\n  end\n",
                 idx + 1, idx + 1, luau_c3(brd, "#2c150b"),
                 luau_c3(&spec.theme.card_bg_top, "#fff6e5"), luau_c3(&spec.theme.card_bg_bot, "#f3dec0"),
                 luau_str(pkey), luau_str(live_rbx), luau_str(&card.badge),
@@ -339,8 +430,34 @@ pub fn build_roblox_import_luau_ex(
         }
         body.push_str("end\n");
     }
-    for &ri in &roots {
-        emit_luau_node(&mut body, spec, &nodes, ri, "root", "", (0.0, 0.0, sw, sh), &rpath_rects, &merged_assets, "", false, "", false, None, opts.rasterize_shapes, !is_modal && !is_surface);
+    if unwrap_full_root {
+        let wrap_ni = roots[0];
+        let wrap_layer = &spec.layers[nodes[wrap_ni].layer_idx];
+        for &ci in &nodes[wrap_ni].children {
+            emit_luau_node(&mut body, spec, &nodes, ci, "root", &wrap_layer.id, (0.0, 0.0, sw, sh), &rpath_rects, &merged_assets, "", false, "", false, None, opts.rasterize_shapes, !is_modal && !is_surface);
+        }
+    } else if direct_single_hud_root {
+        let ri = roots[0];
+        let rl = &spec.layers[nodes[ri].layer_idx];
+        let rname = safe_ident(&rl.id, nodes[ri].layer_idx);
+        if shared_gui_name.is_some() {
+            body.push_str(&format!(
+                "local _oldRoot = gui:FindFirstChild({rq}); if _oldRoot and not PATCH_MODE then _oldRoot:Destroy() end\n",
+                rq = luau_str(&rname),
+            ));
+        }
+        emit_luau_node(&mut body, spec, &nodes, ri, "gui", "", (0.0, 0.0, sw, sh), &rpath_rects, &merged_assets, "", false, "", false, None, opts.rasterize_shapes, true);
+        body.push_str(&format!(
+            "root = gui:FindFirstChild({rq}) :: GuiObject\n",
+            rq = luau_str(&rname),
+        ));
+        if opts.initial_visible == Some(false) {
+            body.push_str("if root then root.Visible = false end\n");
+        }
+    } else {
+        for &ri in &roots {
+            emit_luau_node(&mut body, spec, &nodes, ri, "root", "", (0.0, 0.0, sw, sh), &rpath_rects, &merged_assets, "", false, "", false, None, opts.rasterize_shapes, !is_modal && !is_surface);
+        }
     }
     let theme_palette_header = opts
         .theme_module
@@ -593,6 +710,8 @@ sc.Scale = 1"#,
                     modal_sz = modal_sz,
                     aspect = aspect,
                 )
+            } else if direct_single_hud_root {
+                String::new()
             } else {
                 format!(
                     "{shared_cleanup}root = makeEl(\"Frame\", {root_q}, gui, 0.5, 0.5, 1, 1, 1, false)\nroot.BackgroundTransparency = 1{init_vis_root}",
@@ -622,17 +741,22 @@ sc.Scale = 1"#,
             r#"
 local Refs: { [string]: GuiObject } = {}
 local _INTERNAL_NAMES: { [string]: boolean } = {
-	BgFill = true, Content = true, ShapeArt = true, DropShadow = true, InnerBevel = true, InnerGloss = true,
-	Gloss = true, Lip = true, LipBack = true, StripesClip = true, CloseIcon = true, Bar1 = true, Bar2 = true,
+	BgFill = true, Content = true, ShapeArt = true, DropShadow = true, InnerBevel = true, InnerRim = true, InnerGloss = true,
+	Gloss = true, Lip = true, LipBack = true, StripesClip = true, StudsOverlay = true, DiagStripes = true, ShineSweep = true, Cap = true,
+	VectorIcon = true, CloseIcon = true, Bar1 = true, Bar2 = true, _MFAnim = true, _MFPattern = true,
 	RightClip = true, LeftClip = true, CenterMask = true, ModalBackdrop = true,
 	Label = true, Icon = true, Fill = true, Track = true, Knob = true,
 	Title = true, Rarity = true, CooldownLabel = true, Viewport = true,
 }
 local function _isInternalName(name: string): boolean
 	if _INTERNAL_NAMES[name] then return true end
+	if string.sub(name, 1, 3) == "_MF" then return true end
 	if string.sub(name, -7) == "_Shadow" or string.sub(name, -13) == "_Shadow_Outer" then return true end
-	if string.sub(name, 1, 7) == "Stripe_" then return true end
+	if string.sub(name, 1, 7) == "Stripe_" or string.sub(name, 1, 5) == "Stud_" or string.sub(name, 1, 11) == "DiagStripe_" or string.sub(name, 1, 9) == "IconPart_" then return true end
 	return false
+end
+if root and not _isInternalName(root.Name) and Refs[root.Name] == nil then
+	Refs[root.Name] = root
 end
 for _, desc in ipairs(root:GetDescendants()) do
 	if desc:IsA("GuiObject") and not _isInternalName(desc.Name) and desc:GetAttribute("_MFPlaceholder") ~= true then
@@ -749,11 +873,17 @@ pub(super) fn build_luau_helpers(body: &str, has_assets: bool) -> (String, bool,
     let need_mk_label = body.contains("mkLabel(") || need_mk_btn || need_mk_bar || need_mk_txt;
     let need_drop_shadow = body.contains("addDropShadow(");
     let need_inner_bevel = body.contains("addInnerBevel(");
+    let need_inner_rim = body.contains("addInnerRim(");
     let need_grad = body.contains("addGrad(") || need_mk_btn || need_mk_txt;
     let need_pad = body.contains("addPad(") || need_mk_bar;
     let need_aspect = body.contains("addAspect(");
     let need_close_x = body.contains("addCloseX(");
+    let need_vector_icon = body.contains("addVectorIcon(");
     let need_stripes = body.contains("addStripes(");
+    let need_studs = body.contains("addStuds(");
+    let need_diag_stripes = body.contains("addDiagStripes(");
+    let need_shine_sweep = body.contains("addShineSweep(");
+    let need_radial_mask = body.contains("addRadialMask(");
     let need_gloss = body.contains("addGloss(");
     let need_lip = body.contains("addLip(");
     let need_text_limit = body.contains("addTextLimit(");
@@ -762,11 +892,14 @@ pub(super) fn build_luau_helpers(body: &str, has_assets: bool) -> (String, bool,
     let need_corner = body.contains("addCorner(")
         || need_drop_shadow
         || need_inner_bevel
+        || need_inner_rim
         || need_mk_btn
         || need_mk_txt
         || need_mk_bar
         || need_close_x
+        || need_vector_icon
         || need_stripes
+        || need_studs
         || need_gloss
         || need_lip;
     let need_resolve_img = has_assets || body.contains("resolveImg(") || need_attach_art || need_watermark || need_mk_btn || need_mk_img;
@@ -867,7 +1000,7 @@ end
         end
     end
     s.Name = strokeName; s.Parent = parent
-    local maxTh = if mode == Enum.ApplyStrokeMode.Contextual then 0.08 else 0.12
+    local maxTh = if mode == Enum.ApplyStrokeMode.Contextual then 0.076 else 0.24
     s.Color = col; s.Thickness = math.clamp(thickScale, 0.004, maxTh)
     s.LineJoinMode = Enum.LineJoinMode.Round
     pcall(function() (s :: any).StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize end)
@@ -883,12 +1016,16 @@ end
     return 0.299 * c.R + 0.587 * c.G + 0.114 * c.B
 end
 local function addTextStroke(parent: Instance, fg: Color3, col: Color3, thickScale: number)
-    if colorLuma(fg) < 0.35 then
+    local fgL = colorLuma(fg)
+    local colL = colorLuma(col)
+    if fgL < 0.35 and colL < 0.35 then
         local ex = parent:FindFirstChild("TextStroke")
         if ex and ex:IsA("UIStroke") then ex.Transparency = 0.85 end
         return
     end
-    addStroke(parent, col, thickScale, Enum.ApplyStrokeMode.Contextual)
+    local effCol = if fgL >= 0.35 and colL >= 0.42 then Color3.fromRGB(9, 17, 31) else col
+    local effTh = math.clamp(thickScale * 0.72, 0.036, 0.074)
+    addStroke(parent, effCol, effTh, Enum.ApplyStrokeMode.Contextual)
 end
 "#,
         );
@@ -968,6 +1105,23 @@ end
     local g = st:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient")
     g.Parent = st; g.Rotation = 90
     g.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.25), NumberSequenceKeypoint.new(0.45, 0.82), NumberSequenceKeypoint.new(1, 1) })
+end
+"#,
+        );
+    }
+    if need_inner_rim {
+        helpers.push_str(
+            r#"local function addInnerRim(parent: GuiObject, col: Color3, rScale: number, z: number, wScale: number?, hScale: number?, thickScale: number?)
+    if parent:IsA("ScrollingFrame") or parent:FindFirstChildOfClass("UIListLayout") or parent:FindFirstChildOfClass("UIGridLayout") then return end
+    local rm: Frame = findOrNew("Frame", "InnerRim", parent)
+    rm.AnchorPoint = Vector2.new(0.5, 0.5); rm.Position = UDim2.fromScale(0.5, 0.5)
+    rm.Size = UDim2.fromScale(wScale or 0.96, hScale or 0.90)
+    rm.BackgroundTransparency = 1; rm.BorderSizePixel = 0; rm.Active = false; rm.ZIndex = z
+    if rScale > 0 then addCorner(rm, math.max(0.02, rScale * 0.88)) end
+    local st = rm:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
+    st.Parent = rm; st.Color = col; st.Thickness = math.clamp(thickScale or 0.022, 0.006, 0.065); st.Transparency = 0.08
+    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border; st.LineJoinMode = Enum.LineJoinMode.Round
+    pcall(function() (st :: any).StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize end)
 end
 "#,
         );
@@ -1055,18 +1209,18 @@ end
             r#"local function addGloss(parent: GuiObject, rScale: number, z: number): Frame
     local r = math.clamp(rScale or 0, 0, 0.5)
     local isRound = r >= 0.4
-    local gw = if isRound then 0.64 else math.clamp(0.94 - r * 0.70, 0.64, 0.94)
-    local gh = if isRound then 0.26 else math.clamp(0.34 - r * 0.18, 0.26, 0.34)
-    local gcy = if isRound then 0.24 else 0.22 + r * 0.05
-    local glRad = if isRound then 0.5 else math.clamp(r * 0.85, 0.06, 0.5)
+    local gw = if isRound then 0.72 else 0.98
+    local gh = if isRound then 0.28 else 0.36
+    local gcy = if isRound then 0.22 else 0.19
+    local glRad = if isRound then 0.5 else math.clamp(r, 0.04, 0.5)
     local gl: Frame = makeEl("Frame", "Gloss", parent, 0.5, gcy, gw, gh, z, false)
     gl.BackgroundColor3 = Color3.fromRGB(255, 255, 255); gl.BackgroundTransparency = 0
     addCorner(gl, glRad)
     local g = gl:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient")
     g.Rotation = 90
     g.Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0.0, 0.62),
-        NumberSequenceKeypoint.new(0.55, 0.84),
+        NumberSequenceKeypoint.new(0.0, 0.78),
+        NumberSequenceKeypoint.new(0.55, 0.93),
         NumberSequenceKeypoint.new(1.0, 1.0),
     })
     g.Parent = gl
@@ -1106,17 +1260,248 @@ end
 "#,
         );
     }
+    if need_studs {
+        helpers.push_str(
+            r#"local function addStuds(parent: GuiObject, rScale: number, z: number, cols: number, rows: number): Frame
+    local ov: Frame = makeEl("Frame", "StudsOverlay", parent, 0.5, 0.5, 1, 1, z, false)
+    ov.BackgroundTransparency = 1; ov.ClipsDescendants = true
+    if rScale > 0 then addCorner(ov, rScale) end
+    local gl = ov:FindFirstChildOfClass("UIGridLayout") or Instance.new("UIGridLayout")
+    gl.Parent = ov; gl.SortOrder = Enum.SortOrder.LayoutOrder
+    gl.CellSize = UDim2.fromScale(1 / math.max(1, cols), 1 / math.max(1, rows))
+    gl.CellPadding = UDim2.fromScale(0, 0)
+    local total = math.min(cols * rows, 320)
+    for i = 1, total do
+        local cell: Frame = findOrNew("Frame", "Stud_" .. tostring(i), ov)
+        cell.BackgroundTransparency = 1; cell.BorderSizePixel = 0; cell.Active = false; cell.ZIndex = z; cell.LayoutOrder = i
+        local cs = cell:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
+        cs.Parent = cell; cs.Color = Color3.fromRGB(255, 255, 255); cs.Transparency = 0.88; cs.Thickness = 1
+        cs.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        local cap: Frame = findOrNew("Frame", "Cap", cell)
+        cap.AnchorPoint = Vector2.new(0.5, 0.5); cap.Position = UDim2.fromScale(0.5, 0.5)
+        cap.Size = UDim2.fromScale(0.54, 0.54); cap.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        cap.BackgroundTransparency = 0.85; cap.BorderSizePixel = 0; cap.Active = false; cap.ZIndex = z + 1
+        local car = cap:FindFirstChildOfClass("UIAspectRatioConstraint") or Instance.new("UIAspectRatioConstraint")
+        car.AspectRatio = 1; car.Parent = cap
+        addCorner(cap, 0.5)
+        local cg = cap:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient")
+        cg.Parent = cap; cg.Rotation = 135
+        cg.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(0, 0, 0))
+        local cst = cap:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
+        cst.Parent = cap; cst.Color = Color3.fromRGB(0, 0, 0); cst.Transparency = 0.78; cst.Thickness = 1
+        cst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    end
+    return ov
+end
+"#,
+        );
+    }
+    if need_diag_stripes {
+        helpers.push_str(
+            r#"local function addDiagStripes(parent: GuiObject, z: number): Frame
+    local holder: Frame = makeEl("Frame", "DiagStripes", parent, 0.5, 0.5, 1.65, 2.8, z, false)
+    holder.BackgroundTransparency = 1; holder.Rotation = -25
+    for i = 0, 6 do
+        local band: Frame = findOrNew("Frame", "DiagStripe_" .. tostring(i + 1), holder)
+        band.AnchorPoint = Vector2.new(0.5, 0.5)
+        band.Position = UDim2.fromScale(0.06 + i * 0.145, 0.5)
+        band.Size = UDim2.fromScale(0.065, 1)
+        band.BackgroundColor3 = Color3.fromRGB(255, 255, 255); band.BackgroundTransparency = 0.82
+        band.BorderSizePixel = 0; band.Active = false; band.ZIndex = z
+    end
+    return holder
+end
+"#,
+        );
+    }
+    if need_shine_sweep {
+        helpers.push_str(
+            r#"local function addShineSweep(parent: GuiObject, z: number): Frame
+    local sh: Frame = makeEl("Frame", "ShineSweep", parent, -0.5, 0.5, 0.24, 1.8, z, false)
+    sh.BackgroundColor3 = Color3.fromRGB(255, 255, 255); sh.BackgroundTransparency = 0.68; sh.Rotation = 22
+    local g = sh:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient")
+    g.Parent = sh; g.Rotation = 0
+    g.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 1),
+        NumberSequenceKeypoint.new(0.5, 0.35),
+        NumberSequenceKeypoint.new(1, 1),
+    })
+    return sh
+end
+"#,
+        );
+    }
+    if need_radial_mask {
+        helpers.push_str(
+            r#"local function addRadialMask(parent: GuiObject, rotDeg: number): UIGradient
+    local g = parent:FindFirstChild("RadialGrad")
+    if not g or not g:IsA("UIGradient") then
+        g = Instance.new("UIGradient")
+        g.Name = "RadialGrad"
+        g.Parent = parent
+    end
+    local grad: UIGradient = g :: UIGradient
+    grad.Rotation = rotDeg
+    grad.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0),
+        NumberSequenceKeypoint.new(0.499, 0),
+        NumberSequenceKeypoint.new(0.501, 1),
+        NumberSequenceKeypoint.new(1, 1),
+    })
+    return grad
+end
+"#,
+        );
+    }
     if need_close_x {
         helpers.push_str(
             r#"local function addCloseX(parent: Instance, col: Color3, z: number): Frame
-    local holder: Frame = makeEl("Frame", "CloseIcon", parent, 0.5, 0.5, 0.62, 0.62, z, false)
+    local holder: Frame = makeEl("Frame", "CloseIcon", parent, 0.5, 0.5, 0.58, 0.58, z, false)
     holder.BackgroundTransparency = 1
     local ar = holder:FindFirstChildOfClass("UIAspectRatioConstraint") or Instance.new("UIAspectRatioConstraint")
     ar.AspectRatio = 1; ar.Parent = holder
     for idx, deg in ipairs({ 45, -45 }) do
-        local bar: Frame = makeEl("Frame", "Bar" .. tostring(idx), holder, 0.5, 0.5, 0.92, 0.20, z + 1, false)
+        local bar: Frame = makeEl("Frame", "Bar" .. tostring(idx), holder, 0.5, 0.5, 0.94, 0.22, z + 1, false)
         bar.BackgroundColor3 = col; bar.Rotation = deg
         addCorner(bar, 0.5)
+        local st = bar:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
+        st.Parent = bar; st.Color = Color3.fromRGB(9, 17, 31); st.Thickness = 1.5; st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    end
+    return holder
+end
+"#,
+        );
+    }
+    if need_vector_icon {
+        helpers.push_str(
+            r#"local function addVectorIcon(parent: Instance, iconName: string, col: Color3, z: number): Frame
+    local holder: Frame = makeEl("Frame", "VectorIcon", parent, 0.5, 0.5, 0.92, 0.92, z, false)
+    holder.BackgroundTransparency = 1
+    local ar = holder:FindFirstChildOfClass("UIAspectRatioConstraint") or Instance.new("UIAspectRatioConstraint")
+    ar.AspectRatio = 1; ar.Parent = holder
+    local function part(id: string, cx: number, cy: number, w: number, h: number, rad: number, rot: number?, c: Color3?, tr: number?, outline: boolean?)
+        local f: Frame = makeEl("Frame", "IconPart_" .. id, holder, cx, cy, w, h, z + 1, false)
+        f.BackgroundColor3 = c or col; f.BackgroundTransparency = tr or 0; f.Rotation = rot or 0
+        if rad > 0 then addCorner(f, rad) end
+        if outline then
+            local st = f:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
+            st.Parent = f; st.Color = c or col; st.Thickness = 2; st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        end
+        return f
+    end
+    local dark = Color3.fromRGB(9, 17, 31)
+    local hi = col:Lerp(Color3.new(1, 1, 1), 0.32)
+    local nm = string.lower(iconName)
+    if nm == "shop" or nm == "cart" or nm == "store" then
+        part("awning", 0.5, 0.24, 0.88, 0.24, 0.24)
+        part("body", 0.5, 0.62, 0.72, 0.48, 0.14)
+        part("door", 0.5, 0.71, 0.24, 0.28, 0.12, 0, dark)
+    elseif nm == "gear" or nm == "settings" or nm == "cog" then
+        part("t1", 0.5, 0.5, 0.24, 0.90, 0.25, 0)
+        part("t2", 0.5, 0.5, 0.24, 0.90, 0.25, 45)
+        part("t3", 0.5, 0.5, 0.24, 0.90, 0.25, 90)
+        part("t4", 0.5, 0.5, 0.24, 0.90, 0.25, 135)
+        part("ring", 0.5, 0.5, 0.66, 0.66, 0.50)
+        part("hole", 0.5, 0.5, 0.30, 0.30, 0.50, 0, dark)
+    elseif nm == "bolt" or nm == "lightning" or nm == "energy" or nm == "flash" then
+        part("top", 0.45, 0.34, 0.28, 0.52, 0.16, 18)
+        part("mid", 0.50, 0.50, 0.56, 0.20, 0.16, -8)
+        part("bot", 0.55, 0.68, 0.28, 0.50, 0.16, 18)
+    elseif nm == "flame" or nm == "fire" or nm == "nova" then
+        part("outer", 0.5, 0.60, 0.64, 0.64, 0.50)
+        part("tip", 0.52, 0.34, 0.36, 0.46, 0.45, -18)
+        part("tip2", 0.40, 0.46, 0.28, 0.36, 0.45, 20)
+        part("core", 0.5, 0.66, 0.28, 0.32, 0.50, 0, dark)
+    elseif nm == "slash" or nm == "axe" or nm == "crescent" then
+        part("arc", 0.50, 0.50, 0.80, 0.80, 0.50)
+        part("cut", 0.36, 0.44, 0.68, 0.68, 0.50, 0, dark)
+    elseif nm == "helmet" or nm == "helm" then
+        part("dome", 0.5, 0.46, 0.76, 0.66, 0.46)
+        part("cheekL", 0.24, 0.68, 0.24, 0.34, 0.20)
+        part("cheekR", 0.76, 0.68, 0.24, 0.34, 0.20)
+        part("visor", 0.5, 0.54, 0.48, 0.14, 0.25, 0, dark)
+        part("nose", 0.5, 0.66, 0.14, 0.28, 0.25, 0, dark)
+    elseif nm == "skull" or nm == "cloak" or nm == "death" then
+        part("cranium", 0.5, 0.42, 0.74, 0.60, 0.46)
+        part("jaw", 0.5, 0.74, 0.44, 0.26, 0.22)
+        part("eyeL", 0.36, 0.46, 0.18, 0.18, 0.50, 0, dark)
+        part("eyeR", 0.64, 0.46, 0.18, 0.18, 0.50, 0, dark)
+        part("nose", 0.50, 0.60, 0.10, 0.12, 0.30, 0, dark)
+    elseif nm == "hammer" or nm == "build" or nm == "wrench" or nm == "tool" then
+        part("head", 0.36, 0.28, 0.56, 0.26, 0.22, -45)
+        part("handle", 0.62, 0.62, 0.18, 0.68, 0.30, -45)
+    elseif nm == "bag" or nm == "backpack" or nm == "inventory" then
+        part("loop", 0.5, 0.22, 0.38, 0.26, 0.50, 0, col, 1, true)
+        part("body", 0.5, 0.58, 0.74, 0.60, 0.24)
+        part("flap", 0.5, 0.46, 0.66, 0.14, 0.30, 0, hi)
+    elseif nm == "gem" or nm == "diamond" or nm == "crystal" then
+        part("top", 0.5, 0.34, 0.46, 0.46, 0.08, 45)
+        part("bot", 0.5, 0.58, 0.46, 0.46, 0.08, 45)
+        part("mid", 0.5, 0.46, 0.64, 0.26, 0.10)
+        part("shine", 0.44, 0.38, 0.18, 0.26, 0.20, 20, hi)
+    elseif nm == "crown" or nm == "vip" or nm == "king" then
+        part("band", 0.5, 0.74, 0.80, 0.22, 0.25)
+        part("pL", 0.22, 0.46, 0.18, 0.44, 0.25, -14)
+        part("pM", 0.50, 0.40, 0.20, 0.52, 0.25, 0)
+        part("pR", 0.78, 0.46, 0.18, 0.44, 0.25, 14)
+        part("join", 0.50, 0.60, 0.70, 0.24, 0.12)
+    elseif nm == "coin" or nm == "coins" or nm == "gold" then
+        part("outer", 0.5, 0.5, 0.84, 0.84, 0.50)
+        part("ring", 0.5, 0.5, 0.62, 0.62, 0.50, 0, dark)
+        part("inner", 0.5, 0.5, 0.50, 0.50, 0.50)
+        part("mark", 0.5, 0.5, 0.12, 0.34, 0.40, 0, dark)
+    elseif nm == "star" or nm == "favorite" then
+        part("v", 0.5, 0.5, 0.22, 0.86, 0.45, 0)
+        part("h", 0.5, 0.5, 0.86, 0.22, 0.45, 0)
+        part("d1", 0.5, 0.5, 0.20, 0.64, 0.45, 45)
+        part("d2", 0.5, 0.5, 0.20, 0.64, 0.45, -45)
+    elseif nm == "heart" or nm == "hp" or nm == "health" then
+        part("l", 0.33, 0.37, 0.44, 0.44, 0.50)
+        part("r", 0.67, 0.37, 0.44, 0.44, 0.50)
+        part("b", 0.50, 0.54, 0.50, 0.50, 0.10, 45)
+    elseif nm == "shield" or nm == "defense" then
+        part("top", 0.5, 0.36, 0.74, 0.44, 0.18)
+        part("mid", 0.5, 0.56, 0.56, 0.44, 0.22)
+        part("tip", 0.5, 0.64, 0.42, 0.42, 0.14, 45)
+    elseif nm == "sword" or nm == "attack" or nm == "weapon" then
+        part("blade", 0.58, 0.40, 0.16, 0.74, 0.24, 45)
+        part("guard", 0.36, 0.64, 0.44, 0.13, 0.35, 45)
+        part("hilt", 0.23, 0.77, 0.14, 0.24, 0.30, 45)
+    elseif nm == "search" or nm == "find" then
+        part("lens", 0.42, 0.42, 0.56, 0.56, 0.50, 0, col, 1, true)
+        part("handle", 0.72, 0.72, 0.16, 0.38, 0.40, -45)
+    elseif nm == "lock" then
+        part("shackle", 0.5, 0.30, 0.44, 0.38, 0.50, 0, col, 1, true)
+        part("body", 0.5, 0.64, 0.68, 0.46, 0.18)
+        part("key", 0.5, 0.64, 0.14, 0.18, 0.40, 0, dark)
+    elseif nm == "trophy" then
+        part("cup", 0.5, 0.36, 0.62, 0.46, 0.28)
+        part("stem", 0.5, 0.66, 0.18, 0.24, 0.15)
+        part("base", 0.5, 0.82, 0.56, 0.16, 0.25)
+    elseif nm == "play" then
+        part("tri", 0.52, 0.5, 0.54, 0.54, 0.14, 45)
+    elseif nm == "plus" or nm == "add" then
+        part("h", 0.5, 0.5, 0.82, 0.20, 0.40)
+        part("v", 0.5, 0.5, 0.20, 0.82, 0.40)
+    elseif nm == "minus" then
+        part("h", 0.5, 0.5, 0.82, 0.20, 0.40)
+    elseif nm == "check" or nm == "ok" then
+        part("a", 0.33, 0.60, 0.34, 0.17, 0.38, 45)
+        part("b", 0.60, 0.47, 0.58, 0.17, 0.38, -45)
+    elseif nm == "arrow_r" then
+        part("stem", 0.42, 0.5, 0.56, 0.18, 0.35)
+        part("u", 0.64, 0.38, 0.34, 0.18, 0.35, 45)
+        part("d", 0.64, 0.62, 0.34, 0.18, 0.35, -45)
+    elseif nm == "arrow_l" then
+        part("stem", 0.58, 0.5, 0.56, 0.18, 0.35)
+        part("u", 0.36, 0.38, 0.34, 0.18, 0.35, -45)
+        part("d", 0.36, 0.62, 0.34, 0.18, 0.35, 45)
+    elseif nm == "home" then
+        part("roof", 0.5, 0.38, 0.62, 0.62, 0.12, 45)
+        part("base", 0.5, 0.64, 0.64, 0.44, 0.10)
+        part("door", 0.5, 0.72, 0.20, 0.28, 0.12, 0, dark)
+    else
+        part("badge", 0.5, 0.5, 0.62, 0.62, 0.24, 45)
     end
     return holder
 end
@@ -1125,12 +1510,17 @@ end
     }
     if need_attach_art {
         helpers.push_str(
-            r#"local function attachArt(parent: GuiObject, rawUrl: string, z: number, slice: Rect?)
+            r#"local function attachArt(parent: GuiObject, rawUrl: string, z: number, slice: Rect?, sliceScale: number?)
     local u = resolveImg(rawUrl)
     if u == "" then return end
     local im: ImageLabel = makeEl("ImageLabel", "Art", parent, 0.5, 0.5, 1, 1, z, false)
     im.BackgroundTransparency = 1; im.Image = u
-    if slice then im.ScaleType = Enum.ScaleType.Slice; im.SliceCenter = slice else im.ScaleType = Enum.ScaleType.Fit end
+    if slice then
+        im.ScaleType = Enum.ScaleType.Slice; im.SliceCenter = slice
+        if sliceScale and sliceScale > 0 then im.SliceScale = sliceScale end
+    else
+        im.ScaleType = Enum.ScaleType.Fit
+    end
 end
 "#,
         );
@@ -1176,12 +1566,12 @@ end
     local txtCol = fg or Color3.fromRGB(255, 255, 255)
     local u = resolveImg(img)
     if u ~= "" then
-        local ic: ImageLabel = makeEl("ImageLabel", "Icon", b, 0.22, 0.5, 0.30, 0.72, z + 2, false)
+        local ic: ImageLabel = makeEl("ImageLabel", "Icon", b, 0.22, 0.5, 0.30, 0.72, z + 4, false)
         ic.BackgroundTransparency = 1; ic.ScaleType = Enum.ScaleType.Fit; ic.Image = u
         local iar = Instance.new("UIAspectRatioConstraint"); iar.AspectRatio = 1; iar.Parent = ic
-        if txt ~= "" then mkLabel("Label", b, 0.64, 0.5, 0.58, 0.70, z + 2, txt, txtCol, brd, Enum.TextXAlignment.Center, tStroke) end
+        if txt ~= "" then mkLabel("Label", b, 0.64, 0.5, 0.58, 0.70, z + 4, txt, txtCol, brd, Enum.TextXAlignment.Center, tStroke) end
     elseif txt ~= "" then
-        mkLabel("Label", b, 0.5, 0.5, 0.86, 0.72, z + 2, txt, txtCol, brd, Enum.TextXAlignment.Center, tStroke)
+        mkLabel("Label", b, 0.5, 0.5, 0.86, 0.72, z + 4, txt, txtCol, brd, Enum.TextXAlignment.Center, tStroke)
     end
     if an ~= "" then b:SetAttribute("Anim", an) end
     return b
@@ -1202,7 +1592,7 @@ end
         bg.ClipsDescendants = true; bg.ZIndex = z; bg.Active = false; bg.Parent = box
         addCorner(bg, rad); addGrad(bg, c1, c2, false, grot)
         if resolveImg(img) ~= "" then attachArt(box, img, z + 1, nil) end
-        if txt ~= "" then mkLabel("Label", box, 0.5, 0.5, 0.88, 0.80, z + 2, txt, fg, outc, al, tStroke) end
+        if txt ~= "" then mkLabel("Label", box, 0.5, 0.5, 0.88, 0.80, z + 4, txt, fg, outc, al, tStroke) end
         if an ~= "" then box:SetAttribute("Anim", an) end
         return box
     end
@@ -1220,7 +1610,7 @@ end
     }
     if need_mk_img {
         helpers.push_str(
-            r#"local function mkImg(nm: string, p: Instance, cx: number, cy: number, w: number, h: number, z: number, pr: string, rawUrl: string, slice: Rect?, an: string, scaleMode: string?, hasAspect: boolean?): ImageLabel
+            r#"local function mkImg(nm: string, p: Instance, cx: number, cy: number, w: number, h: number, z: number, pr: string, rawUrl: string, slice: Rect?, an: string, scaleMode: string?, hasAspect: boolean?, sliceScale: number?): ImageLabel
     local im: ImageLabel = makeEl("ImageLabel", nm, p, cx, cy, w, h, z, false)
     im.BackgroundTransparency = 1; im:SetAttribute("MeshForgePreset", pr)
     local u = resolveImg(rawUrl)
@@ -1229,6 +1619,7 @@ end
     if sm == "slice" then
         im.ScaleType = Enum.ScaleType.Slice
         if slice then im.SliceCenter = slice end
+        if sliceScale and sliceScale > 0 then im.SliceScale = sliceScale end
     elseif sm == "stretch" then
         im.ScaleType = Enum.ScaleType.Stretch
     elseif sm == "crop" then
@@ -1258,8 +1649,9 @@ end
     local fl: Frame = findOrNew("Frame", "Fill", b)
     fl.AnchorPoint = Vector2.new(0, 0.5); fl.Position = UDim2.fromScale(0, 0.5)
     fl.Size = UDim2.fromScale(clampedPct, 1); fl.BorderSizePixel = 0; fl.Active = false; fl.ZIndex = z + 1
-    fl.BackgroundColor3 = acc; addCorner(fl, rad)
-    if txt ~= "" then mkLabel("Label", b, 0.5, 0.5, 0.90, 0.78, z + 2, txt, fg, brd, Enum.TextXAlignment.Center, tStroke) end
+    fl.BackgroundColor3 = Color3.fromRGB(255, 255, 255); addCorner(fl, rad)
+    addGrad(fl, acc:Lerp(Color3.new(1, 1, 1), 0.16), acc:Lerp(Color3.new(0, 0, 0), 0.14), false, 90)
+    if txt ~= "" then mkLabel("Label", b, 0.5, 0.5, 0.90, 0.72, z + 2, txt, fg, Color3.fromRGB(9, 17, 31), Enum.TextXAlignment.Center, tStroke or 0.085) end
     return b
 end
 "#,

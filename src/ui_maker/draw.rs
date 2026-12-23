@@ -503,11 +503,12 @@ pub(super) fn composite_icon_rect_blended(
     }
 }
 
-/// True 9-slice image compositor (`slice = [x0, y0, x1, y1]` in source PNG pixel coords)
-/// Matches Roblox `ScaleType.Slice` + `SliceCenter = Rect.new(x0, y0, x1, y1)` 1:1.
+/// True 9-slice image compositor (`slice = [x0, y0, x1, y1]` in source PNG pixel coords, `slice_scale` multiplier).
+/// Matches Roblox `ScaleType.Slice` + `SliceCenter = Rect.new(x0, y0, x1, y1)` + `SliceScale` 1:1.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn composite_9slice_rect(
     canvas: &mut Canvas, rx: i32, ry: i32, rw: i32, rh: i32,
-    icon: &RenderedIcon, slice: [i32; 4], opacity: f32,
+    icon: &RenderedIcon, slice: [i32; 4], slice_scale: f32, opacity: f32,
 ) {
     let (iw, ih) = (icon.w as usize, icon.h as usize);
     if iw == 0 || ih == 0 || rw <= 0 || rh <= 0 || icon.rgba.len() < iw * ih * 4 { return; }
@@ -517,10 +518,27 @@ pub(super) fn composite_9slice_rect(
     let y1 = (slice[3].max(y0 as i32 + 1) as usize).min(ih);
     let right_src = iw.saturating_sub(x1);
     let bot_src = ih.saturating_sub(y1);
-    let dl = x0.min(rw as usize / 2);
-    let dr = right_src.min(rw as usize - dl);
-    let dt = y0.min(rh as usize / 2);
-    let db = bot_src.min(rh as usize - dt);
+    let sc = if slice_scale > 0.001 { slice_scale.clamp(0.05, 8.0) } else { 1.0 };
+    let mut dl_f = x0 as f32 * sc;
+    let mut dr_f = right_src as f32 * sc;
+    let sum_x = dl_f + dr_f;
+    if sum_x > rw as f32 && sum_x > 0.0 {
+        let k = rw as f32 / sum_x;
+        dl_f *= k;
+        dr_f *= k;
+    }
+    let mut dt_f = y0 as f32 * sc;
+    let mut db_f = bot_src as f32 * sc;
+    let sum_y = dt_f + db_f;
+    if sum_y > rh as f32 && sum_y > 0.0 {
+        let k = rh as f32 / sum_y;
+        dt_f *= k;
+        db_f *= k;
+    }
+    let dl = (dl_f.round() as usize).min(rw as usize);
+    let dr = (dr_f.round() as usize).min((rw as usize).saturating_sub(dl));
+    let dt = (dt_f.round() as usize).min(rh as usize);
+    let db = (db_f.round() as usize).min((rh as usize).saturating_sub(dt));
     let map_axis = |d: usize, dst_len: usize, l_d: usize, r_d: usize, s0: usize, s1: usize, src_len: usize| -> f32 {
         if d < l_d {
             if l_d == 0 { 0.0 } else { d as f32 * (s0 as f32 / l_d as f32) }
@@ -801,6 +819,7 @@ pub(super) struct RectStyle<'a> {
     pub shine: bool,
     pub brackets: bool,
     pub lip: Option<[u8; 3]>,
+    pub rim: Option<[u8; 3]>,
 }
 
 pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, rh: i32, st: &RectStyle<'_>) {
@@ -812,7 +831,7 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
         blur_region(canvas, x0, y0, rw, rh, st.blur_px, rad);
     }
     if st.radius <= 0 && st.pattern.is_empty() && bw == 2 && st.skew_px == 0
-        && !st.glossy && st.lip.is_none() && alpha >= 0.99 && st.fill_opacity >= 0.99 && st.blur_px == 0 && st.grad_angle.abs() < 0.5 && !st.shine && !st.brackets
+        && !st.glossy && st.lip.is_none() && st.rim.is_none() && alpha >= 0.99 && st.fill_opacity >= 0.99 && st.blur_px == 0 && st.grad_angle.abs() < 0.5 && !st.shine && !st.brackets
     {
         draw_panel_box(canvas, x0, y0, rw, rh, st.top, st.bot, st.border, st.corner, st.cut, st.show_glow, false);
         return;
@@ -919,7 +938,19 @@ pub(super) fn draw_styled_rect(canvas: &mut Canvas, x0: i32, y0: i32, rw: i32, r
                 if st.shine {
                     base = apply_shine_rgb(base, tx, ty, st.anim_t);
                 }
-                if bw > 0 && sd > -(bw as f32 + 2.0) && ly < rh / 2 {
+                if let Some(rim_rgb) = st.rim {
+                    let inner_d = -(sd + bw as f32);
+                    let rim_w = (bw as f32).clamp(2.5, 4.5);
+                    if inner_d > 0.0 && inner_d <= rim_w + 0.75 {
+                        let rim_cov = if inner_d <= rim_w {
+                            (inner_d / 0.75).clamp(0.0, 1.0)
+                        } else {
+                            (1.0 - (inner_d - rim_w) / 0.75).clamp(0.0, 1.0)
+                        };
+                        let rim_alpha = (0.86 + (1.0 - ty) * 0.14) * rim_cov;
+                        base = lerp_rgb(base, rim_rgb, rim_alpha.clamp(0.0, 0.98));
+                    }
+                } else if bw > 0 && sd > -(bw as f32 + 2.0) && ly < rh / 2 {
                     base = lerp_rgb(base, [255, 255, 255], 0.20);
                 }
                 (base, rf_a)
@@ -1139,13 +1170,22 @@ pub(super) fn compose_ui_document_at(
         .collect();
 
     for (idx, layer) in spec.layers.iter().enumerate() {
+        if !layer.visible || layer.start_hidden {
+            continue;
+        }
         // Intersect ancestor scissor rects for any parent with `clip_children == true`
+        // and skip descendants of any `start_hidden` container (e.g. inactive tab pages).
         let mut clip_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut hidden_ancestor = false;
         let mut cur_pid = layer.parent_id.as_deref();
         for _ in 0..16 {
             let Some(pid) = cur_pid else { break; };
             let Some(&pidx) = id_to_idx.get(pid) else { break; };
             let parent = &spec.layers[pidx];
+            if !parent.visible || parent.start_hidden {
+                hidden_ancestor = true;
+                break;
+            }
             if parent.clip_children {
                 let pr = (parent.x, parent.y, parent.x + parent.w, parent.y + parent.h);
                 clip_rect = Some(match clip_rect {
@@ -1154,6 +1194,9 @@ pub(super) fn compose_ui_document_at(
                 });
             }
             cur_pid = parent.parent_id.as_deref();
+        }
+        if hidden_ancestor {
+            continue;
         }
         if let Some((x0, y0, x1, y1)) = clip_rect {
             if x0 >= x1 || y0 >= y1 {

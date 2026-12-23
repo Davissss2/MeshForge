@@ -262,21 +262,39 @@ pub(super) fn apply_pattern_rgb(
             }
             c
         }
-        "studs" => {
-            const TILE: i32 = 22;
+        "studs" | "studs_stripes" => {
+            // Classic Roblox square-grid stud tile (crisp bevelled tile + embossed circular stud cap)
+            const TILE: i32 = 24;
             let (tx, ty_i) = (lx.rem_euclid(TILE), ly.rem_euclid(TILE));
             let dx = tx as f32 + 0.5 - TILE as f32 * 0.5;
             let dy = ty_i as f32 + 0.5 - TILE as f32 * 0.5;
             let r = dx.hypot(dy);
-            if tx == 0 || ty_i == 0 {
-                lerp_rgb(base, [0, 0, 0], 0.06)
-            } else if (r - 6.2).abs() <= 1.1 {
-                if dy < 0.0 { lerp_rgb(base, [255, 255, 255], 0.07) } else { lerp_rgb(base, [0, 0, 0], 0.08) }
-            } else if r < 5.0 {
-                lerp_rgb(base, [255, 255, 255], 0.03)
+            let mut c = if tx == 0 || ty_i == 0 {
+                lerp_rgb(base, [255, 255, 255], 0.10)
+            } else if tx == TILE - 1 || ty_i == TILE - 1 {
+                lerp_rgb(base, [0, 0, 0], 0.14)
+            } else if (r - 6.6).abs() <= 1.25 {
+                if dx + dy < 0.0 {
+                    lerp_rgb(base, [255, 255, 255], 0.18)
+                } else {
+                    lerp_rgb(base, [0, 0, 0], 0.18)
+                }
+            } else if r < 5.5 {
+                let top_hi = (1.0 - ((dy + 5.5) / 11.0)).clamp(0.0, 1.0);
+                lerp_rgb(base, [255, 255, 255], 0.04 + top_hi * 0.09)
             } else {
                 base
+            };
+            if pattern == "studs_stripes" {
+                let phase = (lx + ly + (anim_t * 28.0) as i32).rem_euclid(36);
+                if phase < 14 {
+                    let stripe_fade = 1.0 - ty * 0.35;
+                    c = lerp_rgb(c, [255, 255, 255], 0.17 * stripe_fade);
+                } else if phase >= 18 && phase < 22 {
+                    c = lerp_rgb(c, [255, 255, 255], 0.07);
+                }
             }
+            c
         }
         "stripes" => {
             let phase = (lx + ly + (anim_t * 28.0) as i32).rem_euclid(26);
@@ -301,6 +319,105 @@ pub(super) fn apply_pattern_rgb(
             let gy = ly.rem_euclid(14) - 7;
             let d = (gx.abs() as f32 * 0.5 + gy.abs() as f32 * 0.866).max(gx.abs() as f32);
             if (d - 10.5).abs() < 1.1 { lerp_rgb(base, [255, 255, 255], 0.12) } else { base }
+        }
+        "star_grid" | "stars" => {
+            // Overlapping-circle quatrefoil / 4-point concave diamond star lattice (anime/casual storefronts)
+            const CELL: f32 = 84.0;
+            let fx = (lx as f32).rem_euclid(CELL) / CELL - 0.5;
+            let fy = (ly as f32).rem_euclid(CELL) / CELL - 0.5;
+            let d_corner = (fx.abs() - 0.5).hypot(fy.abs() - 0.5);
+            let d_center = fx.hypot(fy);
+            // Crisp 4-point concave astroid star in cell center + subtle overlapping petal rings
+            if d_corner > 0.515 {
+                let edge_t = ((d_corner - 0.515) / 0.04).clamp(0.0, 1.0);
+                lerp_rgb(base, [255, 255, 255], 0.13 * edge_t)
+            } else if (d_corner - 0.50).abs() < 0.025 || (d_center - 0.50).abs() < 0.025 {
+                lerp_rgb(base, [255, 255, 255], 0.045)
+            } else if d_center < 0.48 {
+                lerp_rgb(base, [255, 255, 255], 0.055)
+            } else {
+                lerp_rgb(base, [0, 0, 0], 0.04)
+            }
+        }
+        "sunburst" | "rays" => {
+            // Soft radial sunburst rays from panel center (shop cards, gacha banners, rewards)
+            let cx = (rw.max(1) as f32) * 0.5;
+            let cy = if ty > 0.001 { (ly as f32) / ty * 0.5 } else { cx };
+            let dx = lx as f32 - cx;
+            let dy = ly as f32 - cy;
+            let ang = dy.atan2(dx) + anim_t * std::f32::consts::TAU * 0.12;
+            let wave = (ang * 14.0).sin();
+            if wave > 0.0 {
+                let r = dx.hypot(dy) / (cx.max(1.0) * 1.4);
+                let fade = (1.0 - r * 0.45).clamp(0.18, 1.0);
+                lerp_rgb(base, [255, 255, 255], 0.16 * wave.powf(0.75) * fade)
+            } else {
+                base
+            }
+        }
+        "diamonds" => {
+            // 45-degree rotated diamond lattice with soft inner glint
+            const CELL: i32 = 22;
+            let gx = (lx.rem_euclid(CELL) as f32 + 0.5) / (CELL as f32) - 0.5;
+            let gy = (ly.rem_euclid(CELL) as f32 + 0.5) / (CELL as f32) - 0.5;
+            let md = gx.abs() + gy.abs();
+            if md < 0.34 {
+                lerp_rgb(base, [255, 255, 255], 0.16)
+            } else if md > 0.46 {
+                lerp_rgb(base, [0, 0, 0], 0.06)
+            } else {
+                base
+            }
+        }
+        "sunburst_diamonds" => {
+            // Layered sunburst rays + diagonal diamond halftone lattice (AAA collectible/store cards)
+            let cx = (rw.max(1) as f32) * 0.5;
+            let cy = if ty > 0.001 { (ly as f32) / ty * 0.5 } else { cx };
+            let dx = lx as f32 - cx;
+            let dy = ly as f32 - cy;
+            let ang = dy.atan2(dx) + anim_t * std::f32::consts::TAU * 0.10;
+            let wave = (ang * 12.0).sin().max(0.0);
+            let center_glow = (1.0 - (dx.hypot(dy) / (cx.max(1.0) * 1.15))).clamp(0.0, 1.0).powf(1.5);
+            let mut c = lerp_rgb(base, [255, 255, 255], 0.24 * center_glow);
+            if wave > 0.0 {
+                c = lerp_rgb(c, [255, 255, 255], 0.22 * wave.powf(0.75));
+            }
+            const CELL: i32 = 22;
+            let gx = (lx.rem_euclid(CELL) as f32 + 0.5) / (CELL as f32) - 0.5;
+            let gy = (ly.rem_euclid(CELL) as f32 + 0.5) / (CELL as f32) - 0.5;
+            let md = gx.abs() + gy.abs();
+            let rad_w = (dx.hypot(dy) / (cx.max(1.0) * 1.10)).clamp(0.18, 1.0);
+            if md < 0.34 {
+                c = lerp_rgb(c, [255, 255, 255], 0.22 * rad_w);
+            }
+            c
+        }
+        "sunburst_halftone" => {
+            // Layered sunburst rays + comic/anime circular halftone dot matrix intensifying outward
+            let cx = (rw.max(1) as f32) * 0.5;
+            let cy = if ty > 0.001 { (ly as f32) / ty * 0.5 } else { cx };
+            let dx = lx as f32 - cx;
+            let dy = ly as f32 - cy;
+            let ang = dy.atan2(dx) + anim_t * std::f32::consts::TAU * 0.10;
+            let wave = (ang * 12.0).sin().max(0.0);
+            let center_glow = (1.0 - (dx.hypot(dy) / (cx.max(1.0) * 1.15))).clamp(0.0, 1.0).powf(1.4);
+            let mut c = lerp_rgb(base, [255, 255, 255], 0.26 * center_glow);
+            if wave > 0.0 {
+                c = lerp_rgb(c, [255, 255, 255], 0.24 * wave.powf(0.70));
+            }
+            let rad_w = (dx.hypot(dy) / (cx.max(1.0) * 1.08)).clamp(0.12, 1.0);
+            let cell = 11i32;
+            let row = ly.div_euclid(cell);
+            let ox = if row & 1 == 1 { cell / 2 } else { 0 };
+            let gx = (lx + ox).rem_euclid(cell) as f32 + 0.5 - (cell as f32 * 0.5);
+            let gy = ly.rem_euclid(cell) as f32 + 0.5 - (cell as f32 * 0.5);
+            let dot_r = 1.6 + rad_w * 2.2;
+            let d = gx.hypot(gy);
+            if d < dot_r {
+                let cov = (dot_r - d).clamp(0.0, 1.0);
+                c = lerp_rgb(c, [255, 255, 255], 0.26 * rad_w * cov);
+            }
+            c
         }
         _ => base,
     }

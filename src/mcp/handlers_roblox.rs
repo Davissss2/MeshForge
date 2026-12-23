@@ -25,7 +25,7 @@ use super::{http_call, tool_err, tool_ok, url_encode};
 pub(super) fn try_call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Option<Value> {
     if !matches!(
         name,
-        "roblox_ui_export" | "roblox_upload_asset" | "roblox_anim_export" | "roblox_skill_export"
+        "roblox_ui_export" | "roblox_ui_import" | "roblox_upload_asset" | "roblox_anim_export" | "roblox_skill_export"
             | "roblox_vfx_export" | "roblox_model_export" | "roblox_install_rig" | "roblox_scene_export"
             | "pbr_from_albedo" | "studio_share" | "studio_feedback" | "prep_vfx"
     ) {
@@ -36,6 +36,7 @@ pub(super) fn try_call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&
 
 fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &str, args: &Value) -> Value {
     match name {
+        "roblox_ui_import" => handle_roblox_ui_import(args),
         "roblox_ui_export" => {
             let polaris_root = args.get("polaris_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             let spec = match crate::mcp_ui::resolve_ui_spec(args, "roblox_store") {
@@ -219,17 +220,23 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 let code = export_roblox_luau_with_options(&spec, &manual_assets, &export_opts);
                 (code, manual_assets)
             };
-            // Multi-view shared-ScreenGui bundle mode (`ui_bundle: [...]`, `views: [...]`, or `modals` + `shared_gui` / `ui_bundle=true`)
+            // Multi-view shared-ScreenGui bundle mode (`ui_bundle: [...]`, `views: [...]`, or `modals` + `shared_gui` / `ui_bundle=true` / `out_rbxmx`)
             let bundle_items_opt = args
                 .get("ui_bundle")
                 .and_then(|v| v.as_array())
                 .or_else(|| args.get("views").and_then(|v| v.as_array()));
+            let out_rbxmx_early = args.get("out_rbxmx").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
             let modals_as_bundle = args.get("modals").and_then(|v| v.as_array()).is_some()
                 && (export_opts.shared_gui.is_some()
-                    || args.get("ui_bundle").and_then(|v| v.as_bool()) == Some(true));
+                    || args.get("ui_bundle").and_then(|v| v.as_bool()) == Some(true)
+                    || out_rbxmx_early.is_some());
             if bundle_items_opt.is_some() || modals_as_bundle {
                 let mut bundle_views: Vec<crate::ui_maker::UiBundleView> = Vec::new();
-                let has_primary = args.get("dsl").is_some() || args.get("template").is_some() || args.get("spec_json").is_some();
+                let has_primary = args.get("dsl").is_some()
+                    || args.get("dsl_path").is_some()
+                    || args.get("file").is_some()
+                    || args.get("template").is_some()
+                    || args.get("spec_json").is_some();
                 if has_primary {
                     let p_mode = export_opts.layout_mode.as_deref().unwrap_or(&spec.layout_mode).to_lowercase();
                     let p_is_modal = p_mode == "modal" || p_mode == "modal_centered" || p_mode == "window";
@@ -272,11 +279,20 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                             else if bundle_items_opt.is_some() && vi == 0 && !has_primary { "hud".into() }
                             else { "modal".into() }
                         });
-                    let v_is_modal = !matches!(raw_m.as_str(), "hud" | "hud_fullscreen" | "fullscreen");
+                    let v_is_modal = !matches!(raw_m.as_str(), "hud" | "hud_fullscreen" | "fullscreen" | "dock");
                     let v_vis = match item.get("start_hidden").and_then(|v| v.as_bool()) {
                         Some(sh) => !sh,
-                        None => item.get("visible").and_then(|v| v.as_bool()).unwrap_or(!v_is_modal),
+                        None => item.get("visible").and_then(|v| v.as_bool()).unwrap_or(!v_is_modal && raw_m != "dock"),
                     };
+                    if upload {
+                        let cfg = match load_cloud_cfg(args) {
+                            Ok(c) => c,
+                            Err(e) => return tool_err(e),
+                        };
+                        if let Err(e) = crate::ui_maker::upload_spec_assets_to_cloud(&v_spec, &cfg, &export_opts, &mut uploaded_map) {
+                            return tool_err(format!("Roblox cloud upload failed for view '{}': {}", v_name, e));
+                        }
+                    }
                     for (k, val) in crate::ui_maker::collect_spec_asset_map(&v_spec, &uploaded_map) {
                         uploaded_map.entry(k).or_insert(val);
                     }
@@ -297,9 +313,40 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 if args.get("view_module").is_none() && args.get("polaris_module").is_none() {
                     b_opts.view_module = true;
                 }
+                let explicit_luau = args.get("out_luau").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+                let write_luau = explicit_luau.is_some() || polaris_root.is_some() || out_rbxmx_early.is_none() || b_opts.view_module && args.get("view_module").and_then(|v| v.as_bool()) == Some(true);
                 let bundle_code = crate::ui_maker::build_roblox_ui_bundle_luau(&shared_name, &bundle_views, &uploaded_map, &b_opts);
-                if let Err(e) = write_file_auto(out_luau, &bundle_code) {
-                    return tool_err(format!("Failed writing {}: {}", out_luau, e));
+                let written_luau = if write_luau {
+                    if let Err(e) = write_file_auto(out_luau, &bundle_code) {
+                        return tool_err(format!("Failed writing {}: {}", out_luau, e));
+                    }
+                    Some(out_luau)
+                } else {
+                    None
+                };
+                let mut rbxmx_bytes = 0usize;
+                if let Some(rpath) = out_rbxmx_early {
+                    let bundle_rbxmx = crate::ui_maker::build_roblox_ui_bundle_rbxmx(&shared_name, &bundle_views, &uploaded_map, &b_opts);
+                    rbxmx_bytes = bundle_rbxmx.len();
+                    if let Err(e) = write_file_auto(rpath, &bundle_rbxmx) {
+                        return tool_err(format!("Failed writing {}: {}", rpath, e));
+                    }
+                }
+                let shapes_dir_base = args
+                    .get("out_dir")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| out_rbxmx_early.and_then(|p| std::path::Path::new(p).parent()).filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf()))
+                    .or_else(|| std::path::Path::new(out_luau).parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf()))
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                let mut total_shapes = Vec::new();
+                for bv in &bundle_views {
+                    if let Ok(shs) = crate::ui_maker::export_spec_shapes_to_dir(&bv.spec, &shapes_dir_base, b_opts.rasterize_shapes) {
+                        for s in shs {
+                            total_shapes.push(json!({ "id": s.id, "path": s.abs_path, "w": s.w, "h": s.h, "slice_center": s.slice_center, "slice_scale": s.slice_scale }));
+                        }
+                    }
                 }
                 let default_assets = polaris_root.map(|pr| {
                     std::path::Path::new(pr).join("src/Shared/AssetIds.luau").to_string_lossy().to_string()
@@ -308,13 +355,28 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 if let Some(apath) = assets_out {
                     let _ = merge_and_write_asset_ids_section(std::path::Path::new(&apath), Some("UI"), &uploaded_map);
                 }
+                let stage_studio = args.get("stage_studio").and_then(|v| v.as_bool()).unwrap_or(false);
+                let studio_content_dir = args.get("studio_content_dir").and_then(|v| v.as_str());
+                let stage_report = if stage_studio {
+                    match crate::ui_maker::stage_bundle_ui_for_studio(&shared_name, &bundle_views, &uploaded_map, &b_opts, studio_content_dir) {
+                        Ok(r) => Some(r),
+                        Err(e) => return tool_err(format!("Studio stage failed: {}", e)),
+                    }
+                } else {
+                    None
+                };
                 let view_names: Vec<&str> = bundle_views.iter().map(|v| v.name.as_str()).collect();
                 return tool_ok(serde_json::to_string(&json!({
                     "mode": "ui_bundle",
                     "shared_gui": shared_name,
                     "views": view_names,
-                    "out_luau": out_luau,
+                    "out_luau": written_luau,
                     "bytes": bundle_code.len(),
+                    "out_rbxmx": out_rbxmx_early,
+                    "rbxmx_bytes": rbxmx_bytes,
+                    "assets_count": uploaded_map.len(),
+                    "shapes": total_shapes,
+                    "studio_stage": stage_report,
                 })).unwrap_or_default());
             }
             // Optional 1-call multi-modal export (`modals: [{ name, dsl|template|spec_json, mode="modal", visible=false }]`)
@@ -464,6 +526,21 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     .collect();
                 format!(", shapes=[{}]", list.join(", "))
             };
+            let stage_studio = args.get("stage_studio").and_then(|v| v.as_bool()).unwrap_or(false);
+            let studio_content_dir = args.get("studio_content_dir").and_then(|v| v.as_str());
+            if stage_studio {
+                let stage_rep = match crate::ui_maker::stage_single_ui_for_studio(&spec, &merged_assets, &export_opts, studio_content_dir) {
+                    Ok(r) => r,
+                    Err(e) => return tool_err(format!("Studio stage failed: {}", e)),
+                };
+                return tool_ok(serde_json::to_string(&json!({
+                    "mode": "single_staged",
+                    "out_luau": out_luau,
+                    "out_rbxmx": out_rbxmx_opt,
+                    "uidsl": uidsl_written,
+                    "studio_stage": stage_rep,
+                })).unwrap_or_default());
+            }
             let st = analyze_roblox_transform(&spec);
             let lines = luau.lines().count();
             let patch_desc = export_opts.patch_kind.as_deref().unwrap_or(if export_opts.patch_mode { "restyle" } else { "false" });
@@ -2343,4 +2420,227 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
         }
         _ => tool_err(format!("Unknown tool '{}'", name)),
     }
+}
+
+/// Universal zero-script 1:1 MeshForge -> Roblox Studio UI Importer (`roblox_ui_import`).
+/// Supports single-view UIs and multi-view bundles (`views` / `ui_bundle` / `modals`),
+/// auto-audits, stages content-hashed PNG shapes/icons/rings + `.rbxmx` + `manifest.rbxmx`
+/// into Roblox Studio's `content/meshforge_import/`, and optionally installs the zero-HTTP Studio auto-importer plugin.
+fn handle_roblox_ui_import(args: &Value) -> Value {
+    let mut manual_assets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if let Some(obj) = args.get("assets").and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                let norm = if s.chars().all(|c| c.is_ascii_digit()) && !s.is_empty() {
+                    format!("rbxassetid://{}", s)
+                } else {
+                    s.to_string()
+                };
+                manual_assets.insert(k.clone(), norm);
+            }
+        }
+    }
+    let raw_mode = args.get("mode").or_else(|| args.get("layout_mode")).and_then(|v| v.as_str()).map(|s| s.to_string());
+    let target_name = args
+        .get("shared_gui")
+        .or_else(|| args.get("target_gui"))
+        .or_else(|| args.get("name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let export_opts = RobloxUiExportOptions {
+        layout_mode: raw_mode.clone(),
+        patch_target: target_name.clone(),
+        shared_gui: target_name.clone(),
+        embed_animator: args.get("embed_animator").and_then(|v| v.as_bool()).unwrap_or(true),
+        initial_visible: match args.get("start_hidden").and_then(|v| v.as_bool()) {
+            Some(true) => Some(false),
+            Some(false) => Some(true),
+            None => args.get("visible").and_then(|v| v.as_bool()),
+        },
+        fullscreen_modal: args.get("fullscreen_modal").and_then(|v| v.as_bool()).unwrap_or(false),
+        canvas_scale: args.get("canvas_scale").and_then(|v| v.as_f64()).map(|f| f as f32),
+        rasterize_shapes: true,
+        ..Default::default()
+    };
+    let do_autofix = args.get("autofix").and_then(|v| v.as_bool()).unwrap_or(false);
+    let safe_area = args.get("safe_area").and_then(|v| v.as_str()).unwrap_or("");
+    let strict_audit = args.get("strict_audit").and_then(|v| v.as_bool()).unwrap_or(false);
+    let upload = args.get("upload_assets").and_then(|v| v.as_bool()).unwrap_or(false);
+    let install_plugin = args.get("install_plugin").and_then(|v| v.as_bool()).unwrap_or(false);
+    let studio_content_dir = args.get("studio_content_dir").and_then(|v| v.as_str());
+    let preview_out = args.get("preview_out").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+    let out_rbxmx = args.get("out_rbxmx").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+
+    let plugin_installed = if install_plugin {
+        match crate::ui_maker::install_roblox_studio_plugin() {
+            Ok(p) => Some(p.to_string_lossy().to_string()),
+            Err(e) => return tool_err(format!("Studio plugin install failed: {}", e)),
+        }
+    } else {
+        None
+    };
+
+    let bundle_arr = args
+        .get("views")
+        .or_else(|| args.get("ui_bundle"))
+        .or_else(|| args.get("modals"))
+        .and_then(|v| v.as_array());
+
+    if let Some(items) = bundle_arr {
+        let mut views: Vec<crate::ui_maker::UiBundleView> = Vec::new();
+        let has_primary = args.get("dsl").is_some()
+            || args.get("dsl_path").is_some()
+            || args.get("file").is_some()
+            || args.get("template").is_some()
+            || args.get("spec_json").is_some();
+        if has_primary {
+            let mut p_spec = match crate::mcp_ui::resolve_ui_spec(args, "roblox_store") {
+                Ok(s) => s,
+                Err(e) => return tool_err(e),
+            };
+            if do_autofix {
+                let _ = crate::ui_maker::autofix_ui_spec(&mut p_spec, safe_area);
+            }
+            if let Some(prev) = preview_out {
+                let png = crate::ui_maker::render_ui_grid_png(&p_spec);
+                let _ = write_file_auto(prev, png);
+            }
+            let p_mode = raw_mode.as_deref().unwrap_or(&p_spec.layout_mode).to_lowercase();
+            let p_is_modal = p_mode == "modal" || p_mode == "modal_centered" || p_mode == "window";
+            let p_vis = export_opts.initial_visible.unwrap_or(!p_is_modal);
+            let p_name = if !p_spec.title.trim().is_empty() { p_spec.title.clone() } else { "HUD".to_string() };
+            views.push(crate::ui_maker::UiBundleView { name: p_name, spec: p_spec, is_modal: p_is_modal, initial_visible: p_vis });
+        }
+        for (vi, item) in items.iter().enumerate() {
+            let mut v_spec = match crate::mcp_ui::resolve_ui_spec(item, "roblox_store") {
+                Ok(s) => s,
+                Err(e) => return tool_err(format!("View[{}] error: {}", vi, e)),
+            };
+            if do_autofix {
+                let _ = crate::ui_maker::autofix_ui_spec(&mut v_spec, safe_area);
+            }
+            if vi == 0 && !has_primary {
+                if let Some(prev) = preview_out {
+                    let png = crate::ui_maker::render_ui_grid_png(&v_spec);
+                    let _ = write_file_auto(prev, png);
+                }
+            }
+            let v_name = item
+                .get("name")
+                .or_else(|| item.get("target_gui"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| if !v_spec.title.is_empty() { v_spec.title.clone() } else { format!("View_{}", vi + 1) });
+            let vm = item
+                .get("mode")
+                .or_else(|| item.get("layout_mode"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_lowercase())
+                .unwrap_or_else(|| if !v_spec.layout_mode.is_empty() { v_spec.layout_mode.to_lowercase() } else if vi == 0 && !has_primary { "hud".into() } else { "modal".into() });
+            let is_modal = !matches!(vm.as_str(), "hud" | "hud_fullscreen" | "fullscreen" | "dock");
+            let vis = match item.get("start_hidden").and_then(|v| v.as_bool()) {
+                Some(sh) => !sh,
+                None => item.get("visible").and_then(|v| v.as_bool()).unwrap_or(!is_modal && vm != "dock"),
+            };
+            if upload {
+                let cfg = match load_cloud_cfg(args) { Ok(c) => c, Err(e) => return tool_err(e) };
+                if let Err(e) = crate::ui_maker::upload_spec_assets_to_cloud(&v_spec, &cfg, &export_opts, &mut manual_assets) {
+                    return tool_err(format!("Open Cloud upload failed for '{}': {}", v_name, e));
+                }
+            }
+            views.push(crate::ui_maker::UiBundleView { name: v_name, spec: v_spec, is_modal, initial_visible: vis });
+        }
+        let mut view_audits = Vec::new();
+        for bv in &views {
+            let mut aj = crate::ui_maker::audit_ui_spec(&bv.spec);
+            if !safe_area.is_empty() {
+                let si = crate::ui_maker::audit_ui_safe_areas(&bv.spec, safe_area);
+                if !si.is_empty() {
+                    aj["safe_area_issues"] = json!(si);
+                    aj["ok"] = json!(false);
+                }
+            }
+            if strict_audit && !aj["ok"].as_bool().unwrap_or(false) {
+                return tool_err(format!("Strict audit failed for view '{}': {}", bv.name, aj));
+            }
+            view_audits.push(json!({ "view": bv.name, "ok": aj["ok"], "issue_count": aj["issue_count"] }));
+        }
+        let shared_name = target_name.unwrap_or_else(|| {
+            views.first().map(|v| v.name.clone()).unwrap_or_else(|| "MeshForgeUI".into())
+        });
+        let rep = match crate::ui_maker::stage_bundle_ui_for_studio(&shared_name, &views, &manual_assets, &export_opts, studio_content_dir) {
+            Ok(r) => r,
+            Err(e) => return tool_err(format!("Studio bundle import failed: {}", e)),
+        };
+        if let Some(cp) = out_rbxmx {
+            if let Ok(raw) = fs::read(&rep.rbxmx_path) {
+                let _ = write_file_auto(cp, raw);
+            }
+        }
+        let vnames: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        return tool_ok(serde_json::to_string(&json!({
+            "ok": true,
+            "mode": "bundle",
+            "shared_gui": shared_name,
+            "views": vnames,
+            "audits": view_audits,
+            "preview_out": preview_out,
+            "plugin_installed": plugin_installed,
+            "studio_stage": rep,
+        })).unwrap_or_default());
+    }
+
+    let mut spec = match crate::mcp_ui::resolve_ui_spec(args, "roblox_store") {
+        Ok(s) => s,
+        Err(e) => return tool_err(e),
+    };
+    if let Some(ref nm) = target_name {
+        spec.title = nm.clone();
+    }
+    if do_autofix {
+        let _ = crate::ui_maker::autofix_ui_spec(&mut spec, safe_area);
+    }
+    let mut audit_json = crate::ui_maker::audit_ui_spec(&spec);
+    if !safe_area.is_empty() {
+        let si = crate::ui_maker::audit_ui_safe_areas(&spec, safe_area);
+        if !si.is_empty() {
+            audit_json["safe_area_issues"] = json!(si);
+            audit_json["ok"] = json!(false);
+        }
+    }
+    if strict_audit && !audit_json["ok"].as_bool().unwrap_or(false) {
+        return tool_err(format!("Strict UI audit failed: {}", audit_json));
+    }
+    if let Some(prev) = preview_out {
+        let png = crate::ui_maker::render_ui_grid_png(&spec);
+        if let Err(e) = write_file_auto(prev, png) {
+            return tool_err(format!("Failed writing preview {}: {}", prev, e));
+        }
+    }
+    if upload {
+        let cfg = match load_cloud_cfg(args) { Ok(c) => c, Err(e) => return tool_err(e) };
+        if let Err(e) = crate::ui_maker::upload_spec_assets_to_cloud(&spec, &cfg, &export_opts, &mut manual_assets) {
+            return tool_err(format!("Open Cloud upload failed: {}", e));
+        }
+    }
+    let rep = match crate::ui_maker::stage_single_ui_for_studio(&spec, &manual_assets, &export_opts, studio_content_dir) {
+        Ok(r) => r,
+        Err(e) => return tool_err(format!("Studio UI import failed: {}", e)),
+    };
+    if let Some(cp) = out_rbxmx {
+        if let Ok(raw) = fs::read(&rep.rbxmx_path) {
+            let _ = write_file_auto(cp, raw);
+        }
+    }
+    tool_ok(serde_json::to_string(&json!({
+        "ok": true,
+        "mode": "single",
+        "title": spec.title,
+        "audit": audit_json,
+        "preview_out": preview_out,
+        "plugin_installed": plugin_installed,
+        "studio_stage": rep,
+    })).unwrap_or_default())
 }

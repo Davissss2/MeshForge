@@ -33,15 +33,18 @@ pub(super) fn build_ui_animator_luau_ex(spec: &UiGridSpec, start_hidden: bool) -
     out
 }
 
-const UI_ANIMATOR_CORE_TOP: &str = r#"-- MeshForge Transformed Roblox UI Controller & Animator (Responsive + Declarative Tween Helpers)
+const UI_ANIMATOR_CORE_TOP: &str = r#"-- MeshForge Transformed Roblox UI Controller & Animator (Responsive + Declarative Motion, Menus, Tabs, Widgets)
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local Lighting = game:GetService("Lighting")
 
 local gui = script.Parent
-local root = gui:WaitForChild("RootCanvas")
-local rootScale = root:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", root)
+if not gui or not gui:IsA("LayerCollector") then return end
+local root = gui:FindFirstChild("RootCanvas") or gui:FindFirstChildWhichIsA("GuiObject")
+local isDirectHud = (gui:FindFirstChild("RootCanvas") == nil) and (gui:GetAttribute("IsModal") == false)
+local rootScale = (root and not isDirectHud) and (root:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", root)) or nil
 local cleanupConns = {}
 
 local events = gui:FindFirstChild("StoreEvents")
@@ -57,6 +60,31 @@ if not events then
     tabEv.Parent = events
 end
 
+local function readTag(obj, attrName, childName)
+    local a = obj:GetAttribute(attrName)
+    if a ~= nil and tostring(a) ~= "" then return tostring(a) end
+    local sv = obj:FindFirstChild(childName)
+    if sv and sv:IsA("StringValue") then return sv.Value end
+    return ""
+end
+
+local function parseHexColor(hex, fallback)
+    if typeof(hex) == "Color3" then return hex end
+    local s = tostring(hex or ""):gsub("^#", "")
+    if #s >= 6 then
+        local r = tonumber(string.sub(s, 1, 2), 16)
+        local g = tonumber(string.sub(s, 3, 4), 16)
+        local b = tonumber(string.sub(s, 5, 6), 16)
+        if r and g and b then return Color3.fromRGB(r, g, b) end
+    end
+    return fallback
+end
+
+local function hasLayoutParent(obj)
+    local p = obj.Parent
+    return p ~= nil and p:FindFirstChildWhichIsA("UIGridStyleLayout") ~= nil
+end
+
 -- Declarative Motion & Tween Helpers (Hover / Press / Open)
 local function tweenScale(sc, target, dur, style)
     local tw = TweenService:Create(sc, TweenInfo.new(dur or 0.14, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = target })
@@ -64,8 +92,27 @@ local function tweenScale(sc, target, dur, style)
     return tw
 end
 
+local function applyRadialSweep(obj, frac)
+    local v = math.clamp(frac or 0, 0, 1)
+    local rClip = obj:FindFirstChild("RightClip")
+    local lClip = obj:FindFirstChild("LeftClip")
+    local rFill = rClip and rClip:FindFirstChild("Fill")
+    local lFill = lClip and lClip:FindFirstChild("Fill")
+    if rClip and rClip:IsA("GuiObject") then rClip.Visible = v > 0.001 end
+    if lClip and lClip:IsA("GuiObject") then lClip.Visible = v > 0.5 end
+    if rFill then
+        local rg = rFill:FindFirstChild("RadialGrad") or rFill:FindFirstChildOfClass("UIGradient")
+        if rg and rg:IsA("UIGradient") then rg.Rotation = math.min(v * 360, 180) end
+    end
+    if lFill then
+        local lg = lFill:FindFirstChild("RadialGrad") or lFill:FindFirstChildOfClass("UIGradient")
+        if lg and lg:IsA("UIGradient") then lg.Rotation = 180 + math.max(v * 360 - 180, 0) end
+    end
+end
+
 local function applyDisabledVisual(btn)
-    local dis = (btn:GetAttribute("Disabled") == true) or (btn:GetAttribute("MFState") == "disabled")
+    local st = readTag(btn, "MFState", "_MFState")
+    local dis = (btn:GetAttribute("Disabled") == true) or (string.lower(st) == "disabled")
     btn.Active = not dis
     if btn:IsA("GuiButton") then btn.AutoButtonColor = false end
     local targetTr = dis and 0.45 or 0
@@ -83,58 +130,63 @@ local function applyDisabledVisual(btn)
     return dis
 end
 
-local function bindHoverPress(btn, shine, hoverScale, pressScale)
+local function bindHoverPress(btn, shine, hoverScale, pressScale, tiltOnHover)
     local sc = btn:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", btn)
     local hScale = tonumber(btn:GetAttribute("HoverScale")) or hoverScale or 1.06
     local pScale = tonumber(btn:GetAttribute("PressScale")) or pressScale or 0.92
+    local baseRot = btn.Rotation
     local hovered = false
     applyDisabledVisual(btn)
-    btn:GetAttributeChangedSignal("Disabled"):Connect(function() applyDisabledVisual(btn) end)
-    btn:GetAttributeChangedSignal("MFState"):Connect(function() applyDisabledVisual(btn) end)
-    btn.MouseEnter:Connect(function()
+    table.insert(cleanupConns, btn:GetAttributeChangedSignal("Disabled"):Connect(function() applyDisabledVisual(btn) end))
+    table.insert(cleanupConns, btn:GetAttributeChangedSignal("MFState"):Connect(function() applyDisabledVisual(btn) end))
+    table.insert(cleanupConns, btn.MouseEnter:Connect(function()
         if btn:GetAttribute("Disabled") == true or btn:GetAttribute("MFState") == "disabled" then return end
         hovered = true
         btn:SetAttribute("_Hovered", true)
-        btn:SetAttribute("MFState", "hover")
+        if btn:GetAttribute("MFState") ~= "active" then btn:SetAttribute("MFState", "hover") end
         tweenScale(sc, hScale, 0.14, Enum.EasingStyle.Back)
-        if shine then
-            shine.Position = UDim2.fromScale(-0.6, 0)
-            TweenService:Create(shine, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = UDim2.fromScale(1.4, 0) }):Play()
+        if tiltOnHover then
+            TweenService:Create(btn, TweenInfo.new(0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Rotation = baseRot + 2.2 }):Play()
         end
-    end)
-    btn.MouseLeave:Connect(function()
+        if shine then
+            shine.Position = UDim2.fromScale(-0.5, 0.5)
+            TweenService:Create(shine, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = UDim2.fromScale(1.5, 0.5) }):Play()
+        end
+    end))
+    table.insert(cleanupConns, btn.MouseLeave:Connect(function()
         hovered = false
         btn:SetAttribute("_Hovered", false)
-        if btn:GetAttribute("Disabled") ~= true then btn:SetAttribute("MFState", "normal") end
+        if btn:GetAttribute("Disabled") ~= true and btn:GetAttribute("MFState") ~= "active" then btn:SetAttribute("MFState", "normal") end
         tweenScale(sc, 1.0, 0.16, Enum.EasingStyle.Quad)
-    end)
-    btn.MouseButton1Down:Connect(function()
+        if tiltOnHover then
+            TweenService:Create(btn, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Rotation = baseRot }):Play()
+        end
+    end))
+    table.insert(cleanupConns, btn.MouseButton1Down:Connect(function()
         if btn:GetAttribute("Disabled") == true or btn:GetAttribute("MFState") == "disabled" then return end
-        btn:SetAttribute("MFState", "press")
         tweenScale(sc, pScale, 0.08, Enum.EasingStyle.Quad)
-    end)
-    btn.MouseButton1Up:Connect(function()
+    end))
+    table.insert(cleanupConns, btn.MouseButton1Up:Connect(function()
         if btn:GetAttribute("Disabled") == true or btn:GetAttribute("MFState") == "disabled" then return end
-        btn:SetAttribute("MFState", hovered and "hover" or "normal")
         tweenScale(sc, hovered and (hScale - 0.02) or 1.0, 0.16, Enum.EasingStyle.Back)
-    end)
+    end))
     return sc
 end
 
 local function playOpenTween(panel, sc, baseScale, openState)
     if openState then
         panel.Visible = true
-        sc.Scale = baseScale * 0.92
+        sc.Scale = baseScale * 0.90
         if panel:IsA("CanvasGroup") then
             panel.GroupTransparency = 1
             TweenService:Create(panel, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
         end
-        return tweenScale(sc, baseScale, 0.28, Enum.EasingStyle.Back)
+        return tweenScale(sc, baseScale, 0.26, Enum.EasingStyle.Back)
     else
         if panel:IsA("CanvasGroup") then
             TweenService:Create(panel, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { GroupTransparency = 1 }):Play()
         end
-        local tw = TweenService:Create(sc, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = baseScale * 0.92 })
+        local tw = TweenService:Create(sc, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = baseScale * 0.90 })
         tw:Play()
         return tw
     end
@@ -142,13 +194,11 @@ end
 
 -- Responsive Viewport Breakpoint Scaling (Phone / Tablet / Desktop / 4K)
 local function updateResponsiveScale()
+    if not root or isDirectHud or not rootScale then return end
     local cam = workspace.CurrentCamera
     if not cam then return end
     local vp = cam.ViewportSize
-    local baseScale = 1.0
-    if vp.X > 2200 then
-        baseScale = 1.06
-    end
+    local baseScale = (vp.X > 2200) and 1.06 or 1.0
     root:SetAttribute("BaseScale", baseScale)
     if root.Visible then
         rootScale.Scale = baseScale
@@ -161,20 +211,176 @@ task.defer(function()
     end
 end)
 
--- Collect interactive & animated components across the real nested Roblox hierarchy
-local rainbows, bobbers, pulsers, shines, tabButtons, cascadeCards = {}, {}, {}, {}, {}, {}
+-- Tab Group & Declarative Action Registry
+local tabPagesByGroup = {} -- [group] = { { page = string, obj = GuiObject } }
+local tabBtnsByGroup = {}  -- [group] = { { page = string, btn = GuiButton } }
+local hotkeyBindings = {}  -- { { key = Enum.KeyCode, fn = () -> () } }
+local touchHiddenNodes = {}
 
-for _, obj in ipairs(root:GetDescendants()) do
-    local anim = obj:GetAttribute("Anim") or ""
-    local pat = obj:GetAttribute("Pattern") or ""
-    local kind = obj:GetAttribute("MFKind") or ""
+local function switchTabGroup(groupName, pageId)
+    local gKey = (groupName and groupName ~= "") and groupName or "default"
+    local pages = tabPagesByGroup[gKey]
+    if not pages then
+        for k, list in pairs(tabPagesByGroup) do
+            for _, item in ipairs(list) do
+                if string.lower(item.page) == string.lower(pageId) then
+                    gKey = k
+                    pages = list
+                    break
+                end
+            end
+            if pages then break end
+        end
+    end
+    local btns = tabBtnsByGroup[gKey]
+    if btns then
+        if not btns._stylesCached then
+            btns._stylesCached = true
+            for _, entry in ipairs(btns) do
+                local bg = entry.btn:FindFirstChild("BgFill")
+                local gr = (bg and bg:FindFirstChildOfClass("UIGradient")) or entry.btn:FindFirstChildOfClass("UIGradient")
+                local st = entry.btn:FindFirstChild("BorderStroke") or entry.btn:FindFirstChildOfClass("UIStroke")
+                local isInitVis = false
+                if pages then
+                    for _, item in ipairs(pages) do
+                        if string.lower(item.page) == string.lower(entry.page) and item.obj.Visible then isInitVis = true; break end
+                    end
+                end
+                if isInitVis and not btns._activeGrad and gr then btns._activeGrad = gr.Color; btns._activeStroke = st and st.Color or nil
+                elseif not isInitVis and not btns._inactiveGrad and gr then btns._inactiveGrad = gr.Color; btns._inactiveStroke = st and st.Color or nil end
+            end
+        end
+    end
+    if pages then
+        for _, item in ipairs(pages) do
+            local show = (string.lower(item.page) == string.lower(pageId))
+            item.obj.Visible = show
+            if show then
+                local sc = item.obj:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", item.obj)
+                sc.Scale = 0.96
+                tweenScale(sc, 1.0, 0.20, Enum.EasingStyle.Back)
+            end
+        end
+    end
+    if btns then
+        for _, entry in ipairs(btns) do
+            local active = (string.lower(entry.page) == string.lower(pageId))
+            entry.btn:SetAttribute("MFState", active and "active" or "normal")
+            local bg = entry.btn:FindFirstChild("BgFill")
+            local gr = (bg and bg:FindFirstChildOfClass("UIGradient")) or entry.btn:FindFirstChildOfClass("UIGradient")
+            if gr and btns._activeGrad and btns._inactiveGrad then
+                gr.Color = active and btns._activeGrad or btns._inactiveGrad
+            end
+            local st = entry.btn:FindFirstChild("BorderStroke") or entry.btn:FindFirstChildOfClass("UIStroke")
+            if st and st:IsA("UIStroke") then
+                local origCol = st:GetAttribute("_OrigColor")
+                if origCol == nil then
+                    origCol = st.Color
+                    st:SetAttribute("_OrigColor", origCol)
+                end
+                local targetCol = active and (btns._activeStroke or Color3.fromRGB(255, 255, 255)) or (btns._inactiveStroke or origCol)
+                TweenService:Create(st, TweenInfo.new(0.16), { Color = targetCol }):Play()
+            end
+            local sc = entry.btn:FindFirstChildOfClass("UIScale")
+            if sc then tweenScale(sc, active and 1.04 or 1.0, 0.16, Enum.EasingStyle.Back) end
+        end
+    end
+    events.TabChanged:Fire(gKey, pageId)
+end
+
+local function updateTouchVisibility()
+    local isTouchOnly = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+    for _, obj in ipairs(touchHiddenNodes) do
+        if obj.Parent then obj.Visible = not isTouchOnly end
+    end
+end
+
+-- Collect interactive & animated components across ALL children of gui (supports both RootCanvas & direct-HUD!)
+local rainbows, bobbers, floaters, pulsers, spinners, shakers, glowPulsers, shines, tabButtons, cascadeCards = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+
+local function executeAction(actionStr, sourceBtn)
+    if not actionStr or actionStr == "" then return false end
+    local low = string.lower(actionStr)
+    if low == "close" then
+        gui:SetAttribute("Open", false)
+        return true
+    elseif string.sub(low, 1, 5) == "open:" then
+        local target = string.sub(actionStr, 6)
+        local peer = gui.Parent and gui.Parent:FindFirstChild(target)
+        if peer and peer:IsA("ScreenGui") then
+            peer:SetAttribute("Open", true)
+        elseif target == gui.Name then
+            gui:SetAttribute("Open", true)
+        end
+        return true
+    elseif string.sub(low, 1, 7) == "toggle:" then
+        local target = string.sub(actionStr, 8)
+        local peer = gui.Parent and gui.Parent:FindFirstChild(target)
+        if peer and peer:IsA("ScreenGui") then
+            peer:SetAttribute("Open", not (peer:GetAttribute("Open") == true))
+        elseif target == gui.Name then
+            gui:SetAttribute("Open", not (gui:GetAttribute("Open") == true))
+        end
+        return true
+    elseif string.sub(low, 1, 4) == "tab:" then
+        local rest = string.sub(actionStr, 5)
+        local grp, pg = string.match(rest, "^([^:]+):(.+)$")
+        if grp and pg then
+            switchTabGroup(grp, pg)
+        else
+            local ownGrp = readTag(sourceBtn, "MFTabGroup", "_MFTabGroup")
+            switchTabGroup(ownGrp ~= "" and ownGrp or "default", rest)
+        end
+        return true
+    end
+    return false
+end
+
+for _, obj in ipairs(gui:GetDescendants()) do
+    if not obj:IsA("GuiObject") then continue end
+    local anim = string.lower(readTag(obj, "Anim", "_MFAnim"))
+    local pat = string.lower(readTag(obj, "Pattern", "_MFPattern"))
+    local kind = string.lower(readTag(obj, "MFKind", "_MFKind"))
+    local action = readTag(obj, "MFAction", "_MFAction")
+    local tabGroup = readTag(obj, "MFTabGroup", "_MFTabGroup")
+    local tabPage = readTag(obj, "MFTabPage", "_MFTabPage")
+    local hotkey = readTag(obj, "MFHotkey", "_MFHotkey")
+
+    if obj:GetAttribute("HideOnTouch") == true or readTag(obj, "HideOnTouch", "_MFHideOnTouch") == "true" then
+        table.insert(touchHiddenNodes, obj)
+    end
+    if tabPage ~= "" then
+        local g = (tabGroup ~= "") and tabGroup or "default"
+        tabPagesByGroup[g] = tabPagesByGroup[g] or {}
+        table.insert(tabPagesByGroup[g], { page = tabPage, obj = obj })
+    end
 
     if pat == "rainbow" or anim == "rainbow" then
-        local grad = obj:FindFirstChildOfClass("UIGradient")
+        local bg = obj:FindFirstChild("BgFill")
+        local grad = obj:FindFirstChildOfClass("UIGradient") or (bg and bg:FindFirstChildOfClass("UIGradient"))
         if grad then table.insert(rainbows, grad) end
     end
-    if anim == "bob" and obj:IsA("GuiObject") then
-        table.insert(bobbers, { obj = obj, basePos = obj.Position, baseRot = obj.Rotation, phase = #bobbers * 0.8 })
+    if anim == "bob" then
+        local layManaged = hasLayoutParent(obj)
+        local sc = layManaged and (obj:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", obj)) or nil
+        table.insert(bobbers, { obj = obj, basePos = obj.Position, baseRot = obj.Rotation, phase = #bobbers * 0.8, layManaged = layManaged, scale = sc })
+    elseif anim == "float" then
+        local layManaged = hasLayoutParent(obj)
+        table.insert(floaters, { obj = obj, basePos = obj.Position, baseRot = obj.Rotation, phase = #floaters * 0.9, layManaged = layManaged })
+    elseif anim == "spin" or anim == "rotate" then
+        table.insert(spinners, { obj = obj, baseRot = obj.Rotation, speed = 90 })
+    elseif anim == "shake" then
+        table.insert(shakers, { obj = obj, baseRot = obj.Rotation, phase = #shakers * 0.7 })
+    elseif anim == "glow_pulse" then
+        local st = obj:FindFirstChild("BorderStroke") or obj:FindFirstChildOfClass("UIStroke")
+        if st and st:IsA("UIStroke") then
+            table.insert(glowPulsers, { stroke = st, baseTr = st.Transparency, phase = #glowPulsers * 0.8 })
+        end
+    end
+    if anim == "pulse" and not obj:IsA("GuiButton") then
+        local ps = obj:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", obj)
+        local inward = layManaged or (obj.Size.X.Scale >= 0.88)
+        table.insert(pulsers, { obj = obj, scale = ps, phase = #pulsers * 0.65, inward = inward })
     end
     if string.sub(obj.Name, 1, 5) == "card_" or string.sub(obj.Name, 1, 5) == "slot_" then
         local cs = obj:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", obj)
@@ -182,50 +388,89 @@ for _, obj in ipairs(root:GetDescendants()) do
     end
 
     if obj:IsA("GuiButton") then
-        local shine = obj:FindFirstChild("ShineSweep")
-        if shine then table.insert(shines, { frame = shine, phase = #shines * 0.9 }) end
-        local sc = bindHoverPress(obj, shine, 1.06, 0.92)
+        local shine = obj:FindFirstChild("ShineSweep", true)
+        if shine and shine:IsA("GuiObject") and (shine.Parent == obj or (shine.Parent and shine.Parent.Parent == obj)) then
+            table.insert(shines, { frame = shine, phase = #shines * 0.9 })
+        else
+            shine = nil
+        end
+        local isHoverPreset = (anim == "hover")
+        local sc = bindHoverPress(obj, shine, isHoverPreset and 1.09 or 1.06, 0.92, isHoverPreset)
 
         if anim == "pulse" then
-            table.insert(pulsers, { obj = obj, scale = sc, phase = #pulsers * 0.65 })
+            local inward = layManaged or (obj.Size.X.Scale >= 0.88)
+            table.insert(pulsers, { obj = obj, scale = sc, phase = #pulsers * 0.65, inward = inward })
+        end
+
+        if string.sub(string.lower(action), 1, 4) == "tab:" then
+            local rest = string.sub(action, 5)
+            local grp, pg = string.match(rest, "^([^:]+):(.+)$")
+            local g = grp or (tabGroup ~= "" and tabGroup or "default")
+            local p = pg or rest
+            tabBtnsByGroup[g] = tabBtnsByGroup[g] or {}
+            table.insert(tabBtnsByGroup[g], { page = p, btn = obj })
         end
 
         if kind == "toggle" then
-            obj.Activated:Connect(function()
+            local initChk = obj:GetAttribute("Checked")
+            if initChk == nil then
+                initChk = (string.lower(readTag(obj, "Checked", "_MFChecked")) == "true")
+                obj:SetAttribute("Checked", initChk)
+            end
+            local onCol = parseHexColor(obj:GetAttribute("CheckedColor") or readTag(obj, "CheckedColor", "_MFCheckedColor"), Color3.fromRGB(34, 197, 94))
+            local offCol = parseHexColor(obj:GetAttribute("UncheckedColor") or readTag(obj, "UncheckedColor", "_MFUncheckedColor"), Color3.fromRGB(51, 65, 85))
+            table.insert(cleanupConns, obj.Activated:Connect(function()
                 local chk = not (obj:GetAttribute("Checked") == true)
                 obj:SetAttribute("Checked", chk)
                 local trk = obj:FindFirstChild("Track") or obj
                 local kn = trk:FindFirstChild("Knob")
-                if kn then
+                if kn and kn:IsA("GuiObject") then
                     TweenService:Create(kn, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
                         Position = UDim2.fromScale(chk and 0.73 or 0.27, 0.5)
                     }):Play()
                 end
                 if trk:IsA("GuiObject") then
-                    TweenService:Create(trk, TweenInfo.new(0.16), {
-                        BackgroundColor3 = chk and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(51, 65, 85)
-                    }):Play()
+                    TweenService:Create(trk, TweenInfo.new(0.16), { BackgroundColor3 = chk and onCol or offCol }):Play()
                 end
-                events.ActionTriggered:Fire(obj.Name)
-            end)
+                events.ActionTriggered:Fire(obj.Name, chk)
+            end))
         else
             local lname = string.lower(obj.Name)
-            if lname == "btn_close" or lname == "close" then
-                obj.Activated:Connect(function() gui:SetAttribute("Open", false) end)
+            local isClose = (string.lower(action) == "close") or lname == "btn_close" or lname == "close" or obj:FindFirstChild("CloseIcon") ~= nil
+            if isClose then
+                local fn = function() gui:SetAttribute("Open", false); events.ActionTriggered:Fire(obj.Name) end
+                table.insert(cleanupConns, obj.Activated:Connect(fn))
+            elseif action ~= "" then
+                local fn = function()
+                    executeAction(action, obj)
+                    events.ActionTriggered:Fire(obj.Name, action)
+                end
+                table.insert(cleanupConns, obj.Activated:Connect(fn))
+                if hotkey ~= "" then
+                    local okK, kc = pcall(function() return (Enum.KeyCode :: any)[hotkey] end)
+                    if okK and kc then table.insert(hotkeyBindings, { key = kc, fn = fn }) end
+                end
             elseif string.sub(lname, 1, 4) == "tab_" then
                 table.insert(tabButtons, obj)
-                obj.Activated:Connect(function()
+                table.insert(cleanupConns, obj.Activated:Connect(function()
                     for _, tb in ipairs(tabButtons) do
-                        local st = tb:FindFirstChildOfClass("UIStroke")
-                        if st then
+                        local st = tb:FindFirstChild("BorderStroke") or tb:FindFirstChildOfClass("UIStroke")
+                        if st and st:IsA("UIStroke") then
+                            local origCol = st:GetAttribute("_OrigColor")
+                            if origCol == nil then
+                                origCol = st.Color
+                                st:SetAttribute("_OrigColor", origCol)
+                            end
                             TweenService:Create(st, TweenInfo.new(0.18), {
-                                Color = (tb == obj) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(44, 21, 11),
+                                Color = (tb == obj) and Color3.fromRGB(255, 255, 255) or origCol,
                                 Thickness = (tb == obj) and 0.052 or 0.04,
                             }):Play()
                         end
                     end
+                    local convPage = string.sub(lname, 5)
+                    if tabPagesByGroup["default"] then switchTabGroup("default", convPage) end
                     events.TabChanged:Fire(obj.Name)
-                end)
+                end))
             else
                 local lblObj = obj:FindFirstChild("Label")
                 local isTextBtn = obj:IsA("TextButton")
@@ -241,7 +486,7 @@ for _, obj in ipairs(root:GetDescendants()) do
                     end
                 end
                 local origText = getBtnText()
-                obj.Activated:Connect(function()
+                local fn = function()
                     events.ActionTriggered:Fire(obj.Name)
                     if string.find(lname, "buy") or string.find(lname, "equip") or string.find(lname, "pickup") or string.find(lname, "display") then
                         setBtnText(string.find(lname, "equip") and "EQUIPPED!"
@@ -256,11 +501,16 @@ for _, obj in ipairs(root:GetDescendants()) do
                             end
                         end)
                     end
-                end)
+                end
+                table.insert(cleanupConns, obj.Activated:Connect(fn))
+                if hotkey ~= "" then
+                    local okK, kc = pcall(function() return (Enum.KeyCode :: any)[hotkey] end)
+                    if okK and kc then table.insert(hotkeyBindings, { key = kc, fn = fn }) end
+                end
             end
         end
     elseif obj:IsA("TextBox") and string.find(string.lower(obj.Name), "search") then
-        obj:GetPropertyChangedSignal("Text"):Connect(function()
+        table.insert(cleanupConns, obj:GetPropertyChangedSignal("Text"):Connect(function()
             local q = string.lower(obj.Text or "")
             for _, entry in ipairs(cascadeCards) do
                 local match = (q == "") or string.find(string.lower(entry.obj.Name), q, 1, true) ~= nil
@@ -275,50 +525,59 @@ for _, obj in ipairs(root:GetDescendants()) do
                 end
                 entry.obj.Visible = match
             end
-        end)
-    elseif kind == "cooldown_radial" then
-        -- Live Cooldown Radial Micro-Controller: set attribute `CooldownDuration` (seconds) to run smooth radial sweep!
-        local rClip = obj:FindFirstChild("RightClip")
-        local lClip = obj:FindFirstChild("LeftClip")
-        local rFill = rClip and rClip:FindFirstChild("Fill")
-        local lFill = lClip and lClip:FindFirstChild("Fill")
-        local cdLbl = obj:FindFirstChild("CooldownLabel")
-        local cdConn = nil
-        local function setRadialFrac(v)
-            v = math.clamp(v, 0, 1)
-            if rClip then rClip.Visible = v > 0.001 end
-            if lClip then lClip.Visible = v > 0.5 end
-            if rFill then rFill.Rotation = math.min(v * 360, 180) end
-            if lFill then lFill.Rotation = math.max(v * 360 - 180, 0) end
+        end))
+    elseif kind == "slider" then
+        -- Live Interactive Slider (Mouse + Touch drag + Value attribute sync)
+        local trk = obj:FindFirstChild("Track") or obj
+        local fl = trk:FindFirstChild("Fill")
+        local kn = trk:FindFirstChild("Knob")
+        if obj:GetAttribute("Value") == nil then
+            local sv = tonumber(readTag(obj, "Value", "_MFValue"))
+            if sv then obj:SetAttribute("Value", sv) end
         end
-        setRadialFrac(tonumber(obj:GetAttribute("Value")) or 0)
-        obj:GetAttributeChangedSignal("CooldownDuration"):Connect(function()
-            local dur = tonumber(obj:GetAttribute("CooldownDuration")) or 0
-            if cdConn then cdConn:Disconnect(); cdConn = nil end
-            if dur <= 0.01 then
-                obj:SetAttribute("Disabled", false)
-                setRadialFrac(0)
-                if cdLbl and cdLbl:IsA("TextLabel") then cdLbl.Text = "" end
-                return
+        local function applySliderVisual(r)
+            r = math.clamp(r, 0, 1)
+            if fl and fl:IsA("GuiObject") then
+                fl.AnchorPoint = Vector2.new(0, 0.5)
+                fl.Position = UDim2.fromScale(0, 0.5)
+                fl.Size = UDim2.fromScale(r, 1)
             end
-            obj:SetAttribute("Disabled", true)
-            local tEnd = os.clock() + dur
-            cdConn = RunService.Heartbeat:Connect(function()
-                local rem = math.max(0, tEnd - os.clock())
-                local frac = rem / dur
-                obj:SetAttribute("Value", frac)
-                setRadialFrac(frac)
-                if cdLbl and cdLbl:IsA("TextLabel") then
-                    cdLbl.Text = rem > 0.05 and string.format("%.1fs", rem) or ""
+            if kn and kn:IsA("GuiObject") then
+                kn.Position = UDim2.fromScale(r, 0.5)
+            end
+        end
+        local function setSliderFromX(absX)
+            if not trk:IsA("GuiObject") then return end
+            local w = trk.AbsoluteSize.X
+            if w <= 1 then return end
+            local r = math.clamp((absX - trk.AbsolutePosition.X) / w, 0, 1)
+            obj:SetAttribute("Value", r)
+            applySliderVisual(r)
+            events.ActionTriggered:Fire(obj.Name, r)
+        end
+        local dragging = false
+        if trk:IsA("GuiObject") then
+            trk.Active = true
+            table.insert(cleanupConns, trk.InputBegan:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                    dragging = true
+                    setSliderFromX(inp.Position.X)
                 end
-                if rem <= 0 then
-                    if cdConn then cdConn:Disconnect(); cdConn = nil end
-                    obj:SetAttribute("Disabled", false)
-                    local sc = obj:FindFirstChildOfClass("UIScale")
-                    if sc then tweenScale(sc, 1.10, 0.14, Enum.EasingStyle.Back); task.delay(0.16, function() if sc.Parent then tweenScale(sc, 1.0, 0.14) end end) end
+            end))
+            table.insert(cleanupConns, UserInputService.InputChanged:Connect(function(inp)
+                if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+                    setSliderFromX(inp.Position.X)
                 end
-            end)
-        end)
+            end))
+            table.insert(cleanupConns, UserInputService.InputEnded:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                    dragging = false
+                end
+            end))
+        end
+        table.insert(cleanupConns, obj:GetAttributeChangedSignal("Value"):Connect(function()
+            applySliderVisual(tonumber(obj:GetAttribute("Value")) or 0)
+        end))
     elseif kind == "viewport" or kind == "viewport_card" then
         -- Live 3D Viewport Micro-Controller: auto-frames child Model/BasePart & spins smoothly on hover!
         local vp = if obj:IsA("ViewportFrame") then obj else obj:FindFirstChild("Viewport")
@@ -338,7 +597,7 @@ for _, obj in ipairs(root:GetDescendants()) do
                 cam.CFrame = CFrame.lookAt(cf.Position + Vector3.new(math.sin(yaw) * dist, rad * 0.42, math.cos(yaw) * dist), cf.Position)
             end
             frameViewport()
-            vp.ChildAdded:Connect(function() task.defer(frameViewport) end)
+            table.insert(cleanupConns, vp.ChildAdded:Connect(function() task.defer(frameViewport) end))
             table.insert(cleanupConns, RunService.RenderStepped:Connect(function(dt)
                 if obj:GetAttribute("_Hovered") == true then
                     yaw += dt * 1.45
@@ -347,27 +606,62 @@ for _, obj in ipairs(root:GetDescendants()) do
             end))
         end
     elseif kind == "radial" then
-        -- Live Radial Gauge API: set attribute Value (0..1) to animate ring smoothly!
-        local function applyRadial()
-            local v = math.clamp(tonumber(obj:GetAttribute("Value")) or 0.75, 0, 1)
-            local rFill = obj:FindFirstChild("RightClip") and obj.RightClip:FindFirstChild("Fill")
-            local lFill = obj:FindFirstChild("LeftClip") and obj.LeftClip:FindFirstChild("Fill")
-            if rFill then rFill.Rotation = math.min(v * 360, 180) end
-            if lFill then lFill.Rotation = math.max(v * 360 - 180, 0) end
-        end
-        applyRadial()
-        obj:GetAttributeChangedSignal("Value"):Connect(applyRadial)
+        -- Live Radial Gauge API: set attribute Value (0..1) to sweep ring cleanly!
+        local initV = tonumber(obj:GetAttribute("Value")) or tonumber(readTag(obj, "Value", "_MFValue")) or 0.75
+        applyRadialSweep(obj, initV)
+        table.insert(cleanupConns, obj:GetAttributeChangedSignal("Value"):Connect(function()
+            applyRadialSweep(obj, tonumber(obj:GetAttribute("Value")) or 0)
+        end))
     elseif kind == "bar" then
-        -- Live Progress Bar API: set attribute Value (0..1) to tween fill smoothly!
-        obj:GetAttributeChangedSignal("Value"):Connect(function()
+        -- Live Progress Bar API: set attribute Value (0..1) to tween fill smoothly (keeping AnchorPoint=(0,0.5) Position=(0,0.5))!
+        table.insert(cleanupConns, obj:GetAttributeChangedSignal("Value"):Connect(function()
             local v = math.clamp(tonumber(obj:GetAttribute("Value")) or 0, 0, 1)
             local fl = obj:FindFirstChild("Fill")
-            if fl then
-                TweenService:Create(fl, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = UDim2.fromScale(v, 1), Position = UDim2.fromScale(v * 0.5, 0.5) }):Play()
+            if fl and fl:IsA("GuiObject") then
+                fl.AnchorPoint = Vector2.new(0, 0.5)
+                TweenService:Create(fl, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                    Size = UDim2.fromScale(v, 1),
+                    Position = UDim2.fromScale(0, 0.5),
+                }):Play()
             end
-        end)
+        end))
+    end
+    if kind == "cooldown_radial" then
+        -- Live Cooldown Radial Micro-Controller (runs independently of GuiButton so TextButton cooldowns wire cleanly!)
+        local cdLbl = obj:FindFirstChild("CooldownLabel")
+        local cdConn = nil
+        local initV = tonumber(obj:GetAttribute("Value")) or tonumber(readTag(obj, "Value", "_MFValue")) or 0
+        applyRadialSweep(obj, initV)
+        table.insert(cleanupConns, obj:GetAttributeChangedSignal("CooldownDuration"):Connect(function()
+            local dur = tonumber(obj:GetAttribute("CooldownDuration")) or 0
+            if cdConn then cdConn:Disconnect(); cdConn = nil end
+            if dur <= 0.01 then
+                obj:SetAttribute("Disabled", false)
+                applyRadialSweep(obj, 0)
+                if cdLbl and cdLbl:IsA("TextLabel") then cdLbl.Text = "" end
+                return
+            end
+            obj:SetAttribute("Disabled", true)
+            local tEnd = os.clock() + dur
+            cdConn = RunService.Heartbeat:Connect(function()
+                local rem = math.max(0, tEnd - os.clock())
+                local frac = rem / dur
+                obj:SetAttribute("Value", frac)
+                applyRadialSweep(obj, frac)
+                if cdLbl and cdLbl:IsA("TextLabel") then
+                    cdLbl.Text = rem > 0.05 and string.format("%.1fs", rem) or ""
+                end
+                if rem <= 0 then
+                    if cdConn then cdConn:Disconnect(); cdConn = nil end
+                    obj:SetAttribute("Disabled", false)
+                    local sc = obj:FindFirstChildOfClass("UIScale")
+                    if sc then tweenScale(sc, 1.10, 0.14, Enum.EasingStyle.Back); task.delay(0.16, function() if sc.Parent then tweenScale(sc, 1.0, 0.14) end end) end
+                end
+            end)
+        end))
     end
 end
+updateTouchVisibility()
 "#;
 
 const UI_ANIMATOR_FOOD_STORE_ADDON: &str = r#"
@@ -580,26 +874,51 @@ end)
 "#;
 
 const UI_ANIMATOR_CORE_MID: &str = r#"
--- Modal Open / Close with Declarative Open Tween + Staggered Card Cascade + Optional Blur
+-- Modal Open / Close with Race-Safe Generation Token + Backdrop Click-to-Close + Escape + Blur + Gamepad Focus Cleanup
 local isModal = gui:GetAttribute("IsModal") ~= false
-local bdGui = gui.Parent and gui.Parent:FindFirstChild(gui.Name .. "_Backdrop")
-local backdrop = (bdGui and bdGui:FindFirstChild("ModalBackdrop")) or gui:FindFirstChild("ModalBackdrop")
-local modalFrame = root:FindFirstChild("store_modal_frame", true)
-local hasHudDock = root:FindFirstChild("hotbar_slot_1", true) ~= nil
+local inlineBd = gui:FindFirstChild("ModalBackdrop")
+local isFullBleedModal = inlineBd ~= nil
+local bdGui = (isModal and not isFullBleedModal and gui.Parent) and (gui.Parent:FindFirstChild(gui.Name .. "_Backdrop") or gui.Parent:WaitForChild(gui.Name .. "_Backdrop", 2)) or nil
+local backdrop = (bdGui and (bdGui:FindFirstChild("ModalBackdrop") or bdGui:WaitForChild("ModalBackdrop", 1))) or inlineBd
+local modalFrame = root and root:FindFirstChild("store_modal_frame", true) or nil
+local hasHudDock = root and (root:FindFirstChild("hotbar_slot_1", true) ~= nil) or false
 local modalScale = modalFrame and (modalFrame:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", modalFrame)) or rootScale
+local edgeDockedSiblings = {}
+if isFullBleedModal then
+    for _, ch in ipairs(gui:GetChildren()) do
+        if ch:IsA("GuiObject") and ch ~= root and ch ~= backdrop then
+            table.insert(edgeDockedSiblings, ch)
+        end
+    end
+end
 local isOpen = false
+local modalGen = 0
+
 local function setOpen(openState)
+    if not root or isDirectHud then
+        isOpen = openState
+        return
+    end
+    modalGen += 1
+    local gen = modalGen
     isOpen = openState
     local base = tonumber(root:GetAttribute("BaseScale")) or 1.0
     local blur = Lighting:FindFirstChild("MeshForgeUIBlur")
     local targetPanel = (hasHudDock and modalFrame) or root
-    local targetScale = (hasHudDock and modalFrame) and modalScale or rootScale
+    local targetScale = (hasHudDock and modalFrame) and modalScale or (rootScale or targetPanel:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", targetPanel))
     local targetBase = (hasHudDock and modalFrame) and 1.0 or base
     if openState then
-        if backdrop and backdrop:IsA("GuiObject") then backdrop.Visible = isModal end
+        if backdrop and backdrop:IsA("GuiObject") then
+            backdrop.Visible = isModal
+            if isModal and not isFullBleedModal then
+                backdrop.BackgroundTransparency = 1
+                TweenService:Create(backdrop, TweenInfo.new(0.20, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = 0.45 }):Play()
+            end
+        end
+        for _, sib in ipairs(edgeDockedSiblings) do sib.Visible = true end
         for _, tb in ipairs(tabButtons) do if hasHudDock then tb.Visible = true end end
         playOpenTween(targetPanel, targetScale, targetBase, true)
-        if isModal then
+        if isModal and not isFullBleedModal then
             if not blur then
                 blur = Instance.new("BlurEffect")
                 blur.Name = "MeshForgeUIBlur"
@@ -612,43 +931,56 @@ local function setOpen(openState)
             if i <= 20 then
                 entry.scale.Scale = 0.92
                 task.delay(i * 0.025, function()
-                    if entry.obj.Parent then
+                    if entry.obj.Parent and modalGen == gen then
                         tweenScale(entry.scale, 1.0, 0.24, Enum.EasingStyle.Back)
                     end
                 end)
             end
         end
     else
+        pcall(function() GuiService.SelectedObject = nil end)
         if isModal and blur then TweenService:Create(blur, TweenInfo.new(0.18), { Size = 0 }):Play() end
+        if backdrop and backdrop:IsA("GuiObject") and backdrop.Visible and not isFullBleedModal then
+            TweenService:Create(backdrop, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { BackgroundTransparency = 1 }):Play()
+        end
         local tw = playOpenTween(targetPanel, targetScale, targetBase, false)
         tw.Completed:Connect(function()
-            if not isOpen then
+            if modalGen == gen and not isOpen then
                 if backdrop and backdrop:IsA("GuiObject") then backdrop.Visible = false end
+                for _, sib in ipairs(edgeDockedSiblings) do sib.Visible = false end
                 targetPanel.Visible = false
                 for _, tb in ipairs(tabButtons) do if hasHudDock then tb.Visible = false end end
             end
         end)
     end
 end
+
+if backdrop and backdrop:IsA("GuiObject") and isModal and not isFullBleedModal then
+    table.insert(cleanupConns, backdrop.InputBegan:Connect(function(inp)
+        if isOpen and (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
+            gui:SetAttribute("Open", false)
+        end
+    end))
+end
 "#;
 
 const UI_ANIMATOR_INIT_HIDDEN: &str = r#"
 isOpen = false
 if backdrop and backdrop:IsA("GuiObject") then backdrop.Visible = false end
-root.Visible = false
+if root and not isDirectHud then root.Visible = false end
 gui:SetAttribute("Open", false)
-gui:GetAttributeChangedSignal("Open"):Connect(function()
+table.insert(cleanupConns, gui:GetAttributeChangedSignal("Open"):Connect(function()
     setOpen(gui:GetAttribute("Open") == true)
-end)
+end))
 "#;
 
 const UI_ANIMATOR_INIT_DEFAULT: &str = r#"
-isOpen = root.Visible
+isOpen = if root then root.Visible else true
 gui:SetAttribute("Open", isOpen)
-gui:GetAttributeChangedSignal("Open"):Connect(function()
+table.insert(cleanupConns, gui:GetAttributeChangedSignal("Open"):Connect(function()
     setOpen(gui:GetAttribute("Open") == true)
-end)
-if isOpen then
+end))
+if isOpen and not isDirectHud then
     task.defer(function() setOpen(true) end)
 elseif backdrop and backdrop:IsA("GuiObject") then
     backdrop.Visible = false
@@ -656,9 +988,16 @@ end
 "#;
 
 const UI_ANIMATOR_CORE_TAIL: &str = r#"
--- Optional modal toggle keybind (opt-in via gui:SetAttribute("ToggleKey", "M") so gameplay keys like G are never hijacked)
+-- Hotkeys + Escape/ButtonB-to-close + optional modal toggle keybind (opt-in via gui:SetAttribute("ToggleKey", "M"))
 table.insert(cleanupConns, UserInputService.InputBegan:Connect(function(input, gp)
+    if isModal and isOpen and (input.KeyCode == Enum.KeyCode.Escape or input.KeyCode == Enum.KeyCode.ButtonB) then
+        gui:SetAttribute("Open", false)
+        return
+    end
     if gp then return end
+    for _, hk in ipairs(hotkeyBindings) do
+        if input.KeyCode == hk.key then hk.fn() end
+    end
     local tk = gui:GetAttribute("ToggleKey")
     if isModal and type(tk) == "string" and tk ~= "" then
         local okKey, kc = pcall(function() return (Enum.KeyCode :: any)[tk] end)
@@ -668,34 +1007,78 @@ table.insert(cleanupConns, UserInputService.InputBegan:Connect(function(input, g
     end
 end))
 
--- 60 FPS Ambient Juice Loop (skips work when closed/hidden; cleans up on Destroy)
+-- 60 FPS Ambient Juice Loop (supports bob, float, pulse, rainbow, shine, spin, shake, glow_pulse; cleans up on Destroy)
 local t = 0
 local nextShine = 2.2
 table.insert(cleanupConns, RunService.RenderStepped:Connect(function(dt)
-    if not gui.Parent or not root.Visible then return end
+    if not gui.Parent then return end
+    if not isDirectHud and root and not root.Visible then return end
     t += dt
     for _, grad in ipairs(rainbows) do
         local u = (t * 0.42) % 1
         grad.Offset = Vector2.new((u * 2) - 1, 0)
     end
     for _, b in ipairs(bobbers) do
-        local dy = math.sin(t * 2.8 + b.phase) * 0.010
-        b.obj.Position = UDim2.fromScale(b.basePos.X.Scale, b.basePos.Y.Scale + dy)
-        b.obj.Rotation = b.baseRot + math.sin(t * 2.0 + b.phase) * 2.2
-    end
-    for _, p in ipairs(pulsers) do
-        if not p.obj:GetAttribute("_Hovered") then
-            local s = 1.0 + math.max(0, math.sin(t * 2.4 + p.phase)) * 0.025
-            p.scale.Scale = s
+        if b.obj.Parent then
+            if b.layManaged then
+                b.obj.Rotation = b.baseRot + math.sin(t * 2.4 + b.phase) * 2.2
+                if b.scale and not b.obj:GetAttribute("_Hovered") then
+                    b.scale.Scale = 1.0 + math.sin(t * 2.8 + b.phase) * 0.025
+                end
+            else
+                local dy = math.sin(t * 2.8 + b.phase) * 0.010
+                b.obj.Position = UDim2.fromScale(b.basePos.X.Scale, b.basePos.Y.Scale + dy)
+                b.obj.Rotation = b.baseRot + math.sin(t * 2.0 + b.phase) * 2.2
+            end
         end
     end
-    if t >= nextShine then
-        nextShine = t + 3.2
+    for _, f in ipairs(floaters) do
+        if f.obj.Parent then
+            if f.layManaged then
+                f.obj.Rotation = f.baseRot + math.sin(t * 1.8 + f.phase) * 2.6
+            else
+                local dx = math.cos(t * 1.5 + f.phase) * 0.006
+                local dy = math.sin(t * 2.2 + f.phase) * 0.009
+                f.obj.Position = UDim2.fromScale(f.basePos.X.Scale + dx, f.basePos.Y.Scale + dy)
+            end
+        end
+    end
+    for _, p in ipairs(pulsers) do
+        if p.obj.Parent and not p.obj:GetAttribute("_Hovered") then
+            if p.inward then
+                p.scale.Scale = 0.988 + math.sin(t * 2.4 + p.phase) * 0.012
+            else
+                p.scale.Scale = 1.0 + math.max(0, math.sin(t * 2.4 + p.phase)) * 0.032
+            end
+        end
+    end
+    for _, sp in ipairs(spinners) do
+        if sp.obj.Parent then
+            sp.obj.Rotation = (sp.baseRot + t * sp.speed) % 360
+        end
+    end
+    for _, sh in ipairs(shakers) do
+        if sh.obj.Parent then
+            local cyc = (t + sh.phase) % 2.8
+            if cyc < 0.36 then
+                sh.obj.Rotation = sh.baseRot + math.sin(cyc * 44) * 5.0 * (1 - cyc / 0.36)
+            else
+                sh.obj.Rotation = sh.baseRot
+            end
+        end
+    end
+    for _, gp in ipairs(glowPulsers) do
+        if gp.stroke.Parent then
+            gp.stroke.Transparency = math.clamp(gp.baseTr + (0.5 + 0.5 * math.sin(t * 3.0 + gp.phase)) * 0.45, 0, 0.92)
+        end
+    end
+    if #shines > 0 and t >= nextShine then
+        nextShine = t + 3.0
         for i, sh in ipairs(shines) do
             task.delay(i * 0.12, function()
-                if sh.frame.Parent and root.Visible then
-                    sh.frame.Position = UDim2.fromScale(-0.6, 0)
-                    TweenService:Create(sh.frame, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = UDim2.fromScale(1.4, 0) }):Play()
+                if sh.frame.Parent and (isDirectHud or (root and root.Visible)) then
+                    sh.frame.Position = UDim2.fromScale(-0.5, 0.5)
+                    TweenService:Create(sh.frame, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = UDim2.fromScale(1.5, 0.5) }):Play()
                 end
             end)
         end

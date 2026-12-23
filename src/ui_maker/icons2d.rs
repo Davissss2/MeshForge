@@ -205,6 +205,11 @@ fn eval_icon_sdf(name: &str, x: f32, y: f32) -> f32 {
             let door = sd_box(x, y - 0.40, 0.22, 0.30);
             roof.min(body).max(-door)
         }
+        "hammer" | "build" | "wrench" => {
+            let head = sd_seg(x, y, -0.58, -0.18, 0.08, -0.68) - 0.20;
+            let handle = sd_seg(x, y, -0.18, -0.32, 0.64, 0.62) - 0.13;
+            head.min(handle)
+        }
         "book" | "index" => {
             let cover = sd_box(x, y, 0.66, 0.76) - 0.10;
             let spine = sd_box(x + 0.46, y, 0.10, 0.72);
@@ -361,6 +366,7 @@ pub(super) fn svg_icon_path(name: &str) -> &'static str {
         "minus" => "M4 11h16v2H4v-2z",
         "arrow_r" => "M4 11h12.2l-4.6-4.6L13 5l7 7-7 7-1.4-1.4 4.6-4.6H4v-2z",
         "arrow_l" => "M20 11H7.8l4.6-4.6L11 5l-7 7 7 7 1.4-1.4L7.8 13H20v-2z",
+        "hammer" | "build" | "wrench" => "M14.5 2.5l7 7-3 3-3-3-9 9-3-3 9-9-3-3 5-1z",
         _ => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
     }
 }

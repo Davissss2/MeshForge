@@ -26,7 +26,7 @@ pub(super) fn tool_in_profile(name: &str, profile: &str) -> bool {
                     | "prep_icons" | "pbr_from_albedo" | "ui_import" | "ui_import_tree"
             ),
         "ui" => name.starts_with("ui_")
-            || matches!(name, "scene_ui_grid" | "prep_icons" | "roblox_ui_export" | "roblox_upload_asset"),
+            || matches!(name, "scene_ui_grid" | "prep_icons" | "roblox_ui_export" | "roblox_ui_import" | "roblox_upload_asset"),
         "sfx" => name.starts_with("sfx_"),
         _ => true,
     }
@@ -265,25 +265,15 @@ pub(super) fn tools_list() -> &'static Value {
                     "properties": {
                         "template": { "type": "string" },
                         "dsl": { "type": "string" },
-                        "spec_json": { "type": "string" },
-                        "layout_mode": { "type": "string" },
                         "mode": { "type": "string" },
-                        "face": { "type": "string" },
-                        "compact": { "type": "boolean" },
                         "theme": { "type": "string" },
-                        "theme_module": { "type": "string" },
                         "patch_mode": {},
                         "component": { "type": "string" },
                         "components": { "type": "array" },
                         "out_dir": { "type": "string" },
                         "patch_target": { "type": "string" },
                         "embed_animator": { "type": "boolean" },
-                        "visible": { "type": "boolean" },
                         "start_hidden": { "type": "boolean" },
-                        "fullscreen_modal": { "type": "boolean" },
-                        "canvas_scale": { "type": "number" },
-                        "modals": { "type": "array" },
-                        "ui_bundle": {},
                         "views": { "type": "array" },
                         "shared_gui": { "type": "string" },
                         "polaris_module": { "type": "boolean" },
@@ -292,10 +282,27 @@ pub(super) fn tools_list() -> &'static Value {
                         "out_luau": { "type": "string" },
                         "out_assets": { "type": "string" },
                         "out_rbxmx": { "type": "string" },
-                        "out_dsl": { "type": "string" },
-                        "out_plugin": { "type": "string" },
                         "upload_assets": { "type": "boolean" },
-                        "rasterize_shapes": { "type": "boolean" }
+                        "rasterize_shapes": { "type": "boolean" },
+                        "stage_studio": { "type": "boolean" }
+                    }
+                }
+            }),
+            json!({
+                "name": "roblox_ui_import",
+                "description": "Import UI.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "dsl": { "type": "string" },
+                        "file": { "type": "string" },
+                        "name": { "type": "string" },
+                        "mode": { "type": "string" },
+                        "views": { "type": "array" },
+                        "vars": { "type": "object" },
+                        "upload_assets": { "type": "boolean" },
+                        "install_plugin": { "type": "boolean" },
+                        "preview_out": { "type": "string" }
                     }
                 }
             }),
@@ -306,9 +313,7 @@ pub(super) fn tools_list() -> &'static Value {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
-                        "files": { "type": "array" },
                         "assets": { "type": "array" },
-                        "batch": { "type": "array" },
                         "resolve_decal_id": { "type": "string" },
                         "display_name": { "type": "string" },
                         "asset_key": { "type": "string" },
@@ -787,7 +792,10 @@ pub(super) fn tools_list() -> &'static Value {
         for tool in &mut tools {
             let tname = tool.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if let Some(props) = tool.pointer_mut("/inputSchema/properties").and_then(|v| v.as_object_mut()) {
-                let is_ui = tname.starts_with("ui_") || tname == "roblox_ui_export" || tname == "scene_ui_grid";
+                let is_ui = tname.starts_with("ui_")
+                    || tname == "roblox_ui_export"
+                    || tname == "roblox_ui_import"
+                    || tname == "scene_ui_grid";
                 let is_scene = !is_ui
                     && !matches!(tname.as_str(), "scene_spec" | "roblox_upload_asset")
                     && (tname.starts_with("scene_") || tname.starts_with("roblox_") || tname == "spatial_query" || tname == "sfx_sync");

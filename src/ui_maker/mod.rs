@@ -23,6 +23,7 @@ mod roblox_prod;
 mod roblox_rbxmx;
 mod roblox_runtime;
 mod roblox_script;
+mod roblox_studio_stage;
 mod shapes;
 mod templates;
 mod ttf;
@@ -44,13 +45,21 @@ pub use dual_preview::{
 };
 pub use prep_icons::{clean_icon_chroma, run_prep_icons, PrepIconsOptions};
 pub use roblox_assets::{build_asset_ids_luau, merge_and_write_asset_ids_luau, merge_and_write_asset_ids_section};
-pub use roblox_bundle::{build_roblox_ui_bundle_luau, UiBundleView};
+pub use roblox_bundle::{
+    build_roblox_ui_bundle_luau, build_roblox_ui_bundle_rbxmx,
+    build_roblox_ui_bundle_rbxmx_with_view_assets, UiBundleView,
+};
 pub use roblox_patch::extract_component_spec;
 pub use roblox_script::{
     analyze_roblox_transform, build_roblox_import_luau,
     build_roblox_import_luau_with_assets, build_roblox_import_luau_with_options,
     build_roblox_studio_plugin_luau, collect_spec_asset_map,
     RobloxUiExportOptions,
+};
+pub use roblox_studio_stage::{
+    detect_roblox_studio_content_dir, detect_roblox_studio_plugins_dir,
+    install_roblox_studio_plugin, stage_bundle_ui_for_studio,
+    stage_single_ui_for_studio, StagedAssetEntry, StudioStageReport,
 };
 #[allow(unused_imports)]
 pub use shapes::{export_spec_shapes_to_dir, rasterize_layer_shape_png, RasterizedShape};
@@ -484,15 +493,15 @@ pub fn export_roblox_luau_with_cloud_upload(
     export_roblox_luau_with_cloud_upload_ex(spec, cfg, &RobloxUiExportOptions::default())
 }
 
-pub fn export_roblox_luau_with_cloud_upload_ex(
+pub fn upload_spec_assets_to_cloud(
     spec: &UiGridSpec,
     cfg: &crate::roblox_cloud::RobloxCloudConfig,
     opts: &RobloxUiExportOptions,
-) -> Result<(String, HashMap<String, String>), String> {
+    uploaded: &mut HashMap<String, String>,
+) -> Result<(), String> {
     let resolved = resolved_spec(spec);
     let spec = &resolved;
     let (card_icons, layer_icons) = render_all_icons(spec);
-    let mut uploaded: HashMap<String, String> = HashMap::new();
     for (idx, layer) in spec.layers.iter().enumerate() {
         if !layer.visible { continue; }
         if let Some(ref direct) = layer.asset_id {
@@ -574,8 +583,19 @@ pub fn export_roblox_luau_with_cloud_upload_ex(
             uploaded.insert(key, res.rbx_url);
         }
     }
-    let (w, h) = compute_ui_dimensions(spec);
-    let luau = build_roblox_import_luau_with_options(spec, w, h, &uploaded, opts);
+    Ok(())
+}
+
+pub fn export_roblox_luau_with_cloud_upload_ex(
+    spec: &UiGridSpec,
+    cfg: &crate::roblox_cloud::RobloxCloudConfig,
+    opts: &RobloxUiExportOptions,
+) -> Result<(String, HashMap<String, String>), String> {
+    let resolved = resolved_spec(spec);
+    let mut uploaded: HashMap<String, String> = HashMap::new();
+    upload_spec_assets_to_cloud(&resolved, cfg, opts, &mut uploaded)?;
+    let (w, h) = compute_ui_dimensions(&resolved);
+    let luau = build_roblox_import_luau_with_options(&resolved, w, h, &uploaded, opts);
     Ok((luau, uploaded))
 }
 

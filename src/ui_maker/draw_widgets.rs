@@ -96,7 +96,7 @@ fn draw_layer_shadow(canvas: &mut Canvas, layer: &UiLayer, anim_t: f32) {
         let st = RectStyle {
             top: [4, 8, 4], bot: [4, 8, 4], border: [4, 8, 4], corner: [4, 8, 4],
             cut: 0, radius: 0, stroke_px: 2, skew_px: layer.skew_px, pattern: "", anim_t,
-            show_glow: false, glossy: false, opacity: 0.45, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None,
+            show_glow: false, glossy: false, opacity: 0.45, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None, rim: None,
         };
         draw_styled_rect(canvas, layer.x + 5, layer.y + 6, layer.w, layer.h, &st);
     } else if layer.radius_px == 0 {
@@ -161,7 +161,12 @@ pub(super) fn draw_freeform_layer(
     };
     let icon_opt = tinted_storage.as_ref().or(icon_opt);
     // Universal rotation: render into a tight transparent scratch canvas and stamp rotated onto main canvas
-    if layer.rot_deg.abs() > 0.1 {
+    let eff_rot = layer.rot_deg + match layer.anim.as_str() {
+        "spin" | "rotate" => anim_t * 360.0,
+        "shake" => (anim_t * std::f32::consts::TAU * 3.0).sin() * 4.0,
+        _ => 0.0,
+    };
+    if eff_rot.abs() > 0.1 {
         let glow_pad = if !layer.glow.is_empty() {
             (if layer.glow_r > 0 { layer.glow_r } else { 14 }).min(48) as i32 + 4
         } else {
@@ -176,12 +181,15 @@ pub(super) fn draw_freeform_layer(
             shifted.x = pad;
             shifted.y = pad;
             shifted.rot_deg = 0.0;
+            if matches!(shifted.anim.as_str(), "spin" | "rotate" | "shake") {
+                shifted.anim.clear();
+            }
             shifted.tint.clear(); // already tinted in icon_opt
             shifted.blur_px = 0; // backdrop blur cannot sample main canvas inside scratch
             draw_freeform_layer(&mut scratch, &shifted, icon_opt, theme, anim_t);
             let dst_cx = layer.x as f32 + layer.w as f32 * 0.5;
             let dst_cy = layer.y as f32 + layer.h as f32 * 0.5;
-            canvas.stamp_rotated(&scratch, dst_cx, dst_cy, layer.rot_deg);
+            canvas.stamp_rotated(&scratch, dst_cx, dst_cy, eff_rot);
             return;
         }
     }
@@ -200,8 +208,8 @@ pub(super) fn draw_freeform_layer(
     let sc = layer.font_scale.clamp(1, 6) as i32;
     let stroke = if layer.stroke_none { 0 } else if layer.stroke_px > 0 { layer.stroke_px as i32 } else { 2 };
     let phase = (anim_t * std::f32::consts::TAU).sin();
-    let bob_y = if layer.anim == "bob" { (phase * 4.5).round() as i32 } else { 0 };
-    let pulse = if layer.anim == "pulse" { (phase * 0.5 + 0.5) * 0.14 } else { 0.0 };
+    let bob_y = if layer.anim == "bob" || layer.anim == "float" { (phase * 4.5).round() as i32 } else { 0 };
+    let pulse = if layer.anim == "pulse" || layer.anim == "glow_pulse" { (phase * 0.5 + 0.5) * 0.14 } else { 0.0 };
     let invisible = layer.opacity <= 0.001;
     let eff_opacity = if invisible { 0.0 } else { (layer.opacity.clamp(0.01, 1.0) * state_alpha).clamp(0.01, 1.0) };
     let fstyle = layer.font_path.as_deref().unwrap_or(layer.font_style.as_str());
@@ -219,12 +227,22 @@ pub(super) fn draw_freeform_layer(
     let tborder = if !layer.text_border.is_empty() { hex_to_rgb(&layer.text_border) } else { [12, 8, 6] };
     let bg_alpha = layer.bg_alpha();
     let lip_rgb = if layer.lip.is_empty() { None } else { Some(hex_to_rgb(&layer.lip)) };
+    let rim_rgb = if layer.rim.is_empty() { None } else { Some(hex_to_rgb(&layer.rim)) };
+    let (btn_tborder, btn_tstroke) = if tstroke.abs() > 0.01 {
+        (if !layer.text_border.is_empty() { tborder } else if !layer.border.is_empty() { border } else { tborder }, tstroke)
+    } else if !layer.text_border.is_empty() {
+        (tborder, if layer.stroke_explicit && layer.stroke_px > 0 { layer.stroke_px as f32 } else { 2.0 })
+    } else if !layer.stroke_none && layer.stroke_explicit && layer.stroke_px > 0 && !layer.border.is_empty() {
+        (border, layer.stroke_px as f32)
+    } else {
+        (tborder, tstroke)
+    };
     let base_rect = |t_c: [u8; 3], b_c: [u8; 3], glossy: bool, glow: bool, brackets: bool| RectStyle {
         top: t_c, bot: b_c, border, corner: accent,
         cut: layer.cut_px as i32, radius: layer.radius_px as i32, stroke_px: stroke,
         skew_px: layer.skew_px, pattern: &layer.pattern, anim_t, show_glow: glow,
         glossy: layer.glossy.unwrap_or(glossy), opacity: eff_opacity, fill_opacity: bg_alpha, blur_px: layer.blur_px, grad_angle: layer.grad_angle,
-        shine, brackets, lip: lip_rgb,
+        shine, brackets, lip: lip_rgb, rim: rim_rgb,
     };
 
     // Universal outer neon bloom behind box-based widgets (`panel`, `button`, `bar`, `badge`, `slot`, `input`, `skill_node`)
@@ -250,8 +268,15 @@ pub(super) fn draw_freeform_layer(
                     glow_rgb, glow_rad as f32, glow_alpha, eff_opacity,
                 );
             } else if let (true, Some(icon)) = (has_img, icon_opt) {
+                if !layer.bg_top.is_empty() && !layer.bg_bot.is_empty() && !layer.bg_top.eq_ignore_ascii_case(&layer.bg_bot) && bg_alpha > 0.001 {
+                    let mut bg_st = base_rect(top, bot, false, false, false);
+                    bg_st.stroke_px = 0;
+                    bg_st.rim = None;
+                    draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &bg_st);
+                }
                 if let Some(sl) = layer.resolve_slice_center(icon.w as i32, icon.h as i32) {
-                    composite_9slice_rect(canvas, layer.x, layer.y, layer.w, layer.h, icon, sl, eff_opacity.max(0.01));
+                    let sscale = layer.resolve_slice_scale(icon.w as i32, icon.h as i32);
+                    composite_9slice_rect(canvas, layer.x, layer.y, layer.w, layer.h, icon, sl, sscale, eff_opacity.max(0.01));
                 } else if !layer.blend_mode.is_empty() {
                     composite_icon_rect_blended(canvas, layer.x, layer.y, layer.w, layer.h, icon, eff_opacity, &layer.blend_mode);
                 } else {
@@ -337,7 +362,8 @@ pub(super) fn draw_freeform_layer(
             let has_img = icon_opt.is_some() && (layer.image_path.is_some() || layer.image_b64.is_some());
             if let (true, Some(icon)) = (has_img, icon_opt) {
                 if let Some(sl) = layer.resolve_slice_center(icon.w as i32, icon.h as i32) {
-                    composite_9slice_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, icon, sl, eff_opacity);
+                    let sscale = layer.resolve_slice_scale(icon.w as i32, icon.h as i32);
+                    composite_9slice_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, icon, sl, sscale, eff_opacity);
                 } else {
                     composite_icon_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, icon, 1.0, 0.0, 0.0, 0.0, 0.0);
                 }
@@ -346,7 +372,7 @@ pub(super) fn draw_freeform_layer(
                     let shown = truncate_ellipsis_px(&layer.text, bpx, fstyle, avail_w);
                     let tw = styled_text_width_px(&shown, bpx, fstyle);
                     let tx = align_x(layer.x, layer.w, tw, 12, &layer.align, true);
-                    draw_styled_text_px(canvas, tx, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, [12, 8, 6]);
+                    draw_styled_text_px_ex(canvas, tx, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, btn_tborder, btn_tstroke);
                 }
                 return;
             }
@@ -379,8 +405,8 @@ pub(super) fn draw_freeform_layer(
                 || layer.icon.eq_ignore_ascii_case("x")
                 || (layer.icon.is_empty() && super::types::is_close_glyph_text(&layer.text));
             let use_styled = has_font_px || layer.stroke_none || layer.radius_px > 0 || layer.cut_px > 0 || layer.stroke_px > 2 || !layer.pattern.is_empty()
-                || layer.skew_px != 0 || !layer.icon.is_empty() || is_close_btn || !layer.lip.is_empty() || layer.blur_px > 0 || shine || layer.grad_angle.abs() > 0.5
-                || tstroke.abs() > 0.01 || layer.glossy.is_some();
+                || layer.skew_px != 0 || !layer.icon.is_empty() || is_close_btn || !layer.lip.is_empty() || !layer.rim.is_empty() || layer.blur_px > 0 || shine || layer.grad_angle.abs() > 0.5
+                || tstroke.abs() > 0.01 || layer.glossy.is_some() || (layer.stroke_explicit && !layer.border.is_empty());
             if use_styled {
                 draw_styled_rect(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, &base_rect(btop, bbot, true, false, false));
                 if is_close_btn && (layer.text.is_empty() || super::types::is_close_glyph_text(&layer.text)) {
@@ -393,7 +419,7 @@ pub(super) fn draw_freeform_layer(
                     let tw = styled_text_width_px(&shown, bpx, fstyle);
                     let sx = layer.x + (layer.w - (coin_r * 2 + 10 + tw)) / 2;
                     draw_robux_coin(canvas, sx + coin_r, layer.y + press_dy + layer.h / 2, coin_r);
-                    draw_styled_text_px_ex(canvas, sx + coin_r * 2 + 10, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, tborder, tstroke);
+                    draw_styled_text_px_ex(canvas, sx + coin_r * 2 + 10, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, btn_tborder, btn_tstroke);
                 } else if !layer.icon.is_empty() {
                     let ir = (layer.h / 4).clamp(7, 14);
                     let gap = if layer.text.is_empty() { 0 } else { 10 };
@@ -403,14 +429,14 @@ pub(super) fn draw_freeform_layer(
                     let sx = layer.x + (layer.w - (ir * 2 + gap + tw)) / 2;
                     draw_vector_icon(canvas, &layer.icon, sx + ir, layer.y + press_dy + layer.h / 2, ir, fg, tborder);
                     if !shown.is_empty() {
-                        draw_styled_text_px_ex(canvas, sx + ir * 2 + gap, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, tborder, tstroke);
+                        draw_styled_text_px_ex(canvas, sx + ir * 2 + gap, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, btn_tborder, btn_tstroke);
                     }
                 } else {
                     let avail_w = (layer.w - 20).max(16);
                     let shown = truncate_ellipsis_px(&layer.text, bpx, fstyle, avail_w);
                     let tw = styled_text_width_px(&shown, bpx, fstyle);
                     let tx = align_x(layer.x, layer.w, tw, 12, &layer.align, true);
-                    draw_styled_text_px_ex(canvas, tx, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, tborder, tstroke);
+                    draw_styled_text_px_ex(canvas, tx, y0_center_px(layer.y + press_dy, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, btn_tborder, btn_tstroke);
                 }
             } else {
                 draw_bevel_button(canvas, layer.x, layer.y + press_dy, layer.w, layer.h, btop, bbot, border, &layer.text, fg, fstyle);
@@ -444,7 +470,7 @@ pub(super) fn draw_freeform_layer(
                 top: track_top, bot: track_bot, border, corner: accent,
                 cut: layer.cut_px as i32, radius: bar_rad, stroke_px: stroke, skew_px: layer.skew_px,
                 pattern: "", anim_t, show_glow: false, glossy: false, opacity: eff_opacity, fill_opacity: 1.0,
-                blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None,
+                blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None, rim: rim_rgb,
             };
             draw_styled_rect(canvas, bx, by, bw_track, bh_track, &bar_st);
             let inset = (stroke + 1).clamp(1, 3);
@@ -466,7 +492,7 @@ pub(super) fn draw_freeform_layer(
                     border: accent, corner: accent, cut: 0,
                     radius: (bar_rad - inset).max(0), stroke_px: 0, skew_px: layer.skew_px,
                     pattern: "", anim_t, show_glow: false, glossy: layer.glossy.unwrap_or(!is_stat_row), opacity: eff_opacity, fill_opacity: 1.0,
-                    blur_px: 0, grad_angle: if horiz { 90.0 } else { 0.0 }, shine, brackets: false, lip: lip_rgb,
+                    blur_px: 0, grad_angle: if horiz { 90.0 } else { 0.0 }, shine, brackets: false, lip: lip_rgb, rim: None,
                 };
                 draw_styled_rect(canvas, bx + inset, by + inset, fill_w, inner_h, &fill_st);
             }
@@ -579,9 +605,10 @@ pub(super) fn draw_freeform_layer(
             }
         }
         "divider" => {
-            canvas.fill_rect_alpha(layer.x, layer.y, layer.w, layer.h.max(2), border, eff_opacity);
+            let dcol = if !layer.accent.is_empty() { accent } else { border };
+            canvas.fill_rect_alpha(layer.x, layer.y, layer.w, layer.h.max(2), dcol, eff_opacity);
             if layer.h >= 3 {
-                canvas.fill_rect_alpha(layer.x, layer.y, layer.w, 1, lerp_rgb(border, [255, 255, 255], 0.4), eff_opacity);
+                canvas.fill_rect_alpha(layer.x, layer.y, layer.w, 1, lerp_rgb(dcol, [255, 255, 255], 0.4), eff_opacity);
             }
         }
         "badge" => {
@@ -593,9 +620,20 @@ pub(super) fn draw_freeform_layer(
                 while bsc > 1 && styled_text_width_px(&layer.text, scale_to_px(bsc), fstyle) > layer.w - 16 { bsc -= 1; }
                 scale_to_px(bsc)
             };
-            let shown = truncate_ellipsis_px(&layer.text, bpx, fstyle, (layer.w - 12).max(16));
-            let tw = styled_text_width_px(&shown, bpx, fstyle);
-            draw_styled_text_px_ex(canvas, layer.x + (layer.w - tw) / 2, y0_center_px(layer.y, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, tborder, tstroke);
+            if !layer.icon.is_empty() {
+                let r = ((bpx * 0.56).round() as i32).clamp(6, (layer.h / 3).max(6));
+                let gap = (r / 2).clamp(4, 8);
+                let shown = truncate_ellipsis_px(&layer.text, bpx, fstyle, (layer.w - r * 2 - gap - 14).max(16));
+                let tw = styled_text_width_px(&shown, bpx, fstyle);
+                let total = r * 2 + gap + tw;
+                let sx = layer.x + (layer.w - total) / 2;
+                draw_vector_icon(canvas, &layer.icon, sx + r, layer.y + layer.h / 2, r, fg, [8, 12, 20]);
+                draw_styled_text_px_ex(canvas, sx + r * 2 + gap, y0_center_px(layer.y, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, btn_tborder, btn_tstroke);
+            } else {
+                let shown = truncate_ellipsis_px(&layer.text, bpx, fstyle, (layer.w - 12).max(16));
+                let tw = styled_text_width_px(&shown, bpx, fstyle);
+                draw_styled_text_px_ex(canvas, layer.x + (layer.w - tw) / 2, y0_center_px(layer.y, layer.h, bpx, fstyle), &shown, bpx, fstyle, fg, btn_tborder, btn_tstroke);
+            }
         }
         "text" => {
             let out = if !layer.text_border.is_empty() {
@@ -611,6 +649,8 @@ pub(super) fn draw_freeform_layer(
                 tstroke
             } else if layer.stroke_none {
                 -1.0
+            } else if layer.stroke_explicit && layer.stroke_px > 0 {
+                layer.stroke_px as f32
             } else if layer.stroke_px > 2 {
                 layer.stroke_px as f32
             } else {
@@ -650,9 +690,16 @@ pub(super) fn draw_freeform_layer(
         }
         "icon3d" | "image" => {
             if let Some(icon) = icon_opt {
+                if !layer.bg_top.is_empty() && !layer.bg_bot.is_empty() && !layer.bg_top.eq_ignore_ascii_case(&layer.bg_bot) && bg_alpha > 0.001 {
+                    let mut bg_st = base_rect(top, bot, false, false, false);
+                    bg_st.stroke_px = 0;
+                    bg_st.rim = None;
+                    draw_styled_rect(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, &bg_st);
+                }
                 let scale_mode = layer.effective_image_scale();
                 if let Some(sl) = layer.resolve_slice_center(icon.w as i32, icon.h as i32) {
-                    composite_9slice_rect(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, sl, eff_opacity);
+                    let sscale = layer.resolve_slice_scale(icon.w as i32, icon.h as i32);
+                    composite_9slice_rect(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, sl, sscale, eff_opacity);
                 } else if !layer.blend_mode.is_empty() {
                     composite_icon_rect_blended(canvas, layer.x, layer.y + bob_y, layer.w, layer.h, icon, eff_opacity, &layer.blend_mode);
                 } else if layer.kind == "image" && (layer.image_path.is_some() || layer.image_b64.is_some()) {
@@ -791,7 +838,7 @@ pub(super) fn draw_freeform_layer(
             let st = RectStyle {
                 top: fill, bot: lerp_rgb(fill, [0, 0, 0], 0.25), border, corner: accent,
                 cut: 0, radius: track_h / 2, stroke_px: 2, skew_px: 0, pattern: "", anim_t,
-                show_glow: on, glossy: true, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None,
+                show_glow: on, glossy: true, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None, rim: None,
             };
             draw_styled_rect(canvas, tx, ty, track_w, track_h, &st);
             let kr = (track_h / 2 - 4).max(5);
@@ -824,7 +871,7 @@ pub(super) fn draw_freeform_layer(
             let st_bg = RectStyle {
                 top: [20, 28, 42], bot: [12, 18, 28], border, corner: accent,
                 cut: 0, radius: track_h / 2, stroke_px: 1, skew_px: 0, pattern: "", anim_t,
-                show_glow: false, glossy: false, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None,
+                show_glow: false, glossy: false, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None, rim: None,
             };
             draw_styled_rect(canvas, layer.x, ty, layer.w, track_h, &st_bg);
             let fw = ((layer.w as f32) * layer.value.clamp(0.0, 1.0)).round() as i32;
@@ -851,7 +898,7 @@ pub(super) fn draw_freeform_layer(
         "tooltip" | "dialogue" => {
             draw_layer_shadow(canvas, layer, anim_t);
             let mut st = base_rect(top, bot, false, true, layer.kind == "dialogue");
-            st.border = accent;
+            st.border = if !layer.border.is_empty() { border } else { accent };
             draw_styled_rect(canvas, layer.x, layer.y, layer.w, layer.h, &st);
             if !layer.sub_text.is_empty() {
                 // Speaker nameplate or rarity tag at top
@@ -860,7 +907,7 @@ pub(super) fn draw_freeform_layer(
                 let tag_st = RectStyle {
                     top: accent, bot: lerp_rgb(accent, [0, 0, 0], 0.25), border: [16, 18, 26], corner: accent,
                     cut: 0, radius: 6, stroke_px: 2, skew_px: 0, pattern: "", anim_t,
-                    show_glow: false, glossy: true, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None,
+                    show_glow: false, glossy: true, opacity: eff_opacity, fill_opacity: 1.0, blur_px: 0, grad_angle: 0.0, shine: false, brackets: false, lip: None, rim: None,
                 };
                 draw_styled_rect(canvas, layer.x + 14, layer.y - 16, tag_w, 28, &tag_st);
                 draw_styled_text_px(canvas, layer.x + 25, y0_center_px(layer.y - 16, 28, tag_px, fstyle), &layer.sub_text, tag_px, fstyle, [255, 255, 255], [10, 12, 16]);

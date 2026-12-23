@@ -83,6 +83,18 @@ pub(crate) fn resolve_ui_spec(args: &Value, default_tpl: &str) -> Result<UiGridS
         serde_json::from_str::<UiGridSpec>(raw).map_err(|e| format!("Invalid spec_json: {}", e))?
     } else if let Some(dsl) = args.get("dsl").and_then(|v| v.as_str()) {
         build_ui_from_dsl(dsl).0
+    } else if let Some(fpath) = args
+        .get("dsl_path")
+        .or_else(|| args.get("file"))
+        .or_else(|| args.get("path"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        let p = std::path::Path::new(fpath);
+        let src = fs::read_to_string(p).map_err(|e| format!("Failed reading '{}': {}", fpath, e))?;
+        let mut s = build_ui_from_dsl("").0;
+        crate::ui_maker::exec_ui_dsl_with_base(&mut s, &src, p.parent());
+        s
     } else if let Some(tpl) = args.get("template").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         get_ui_template(tpl).ok_or_else(|| format!("Unknown UI template '{}'", tpl))?
     } else if let Ok(g) = session_ui_pool().lock() {

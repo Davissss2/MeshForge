@@ -40,12 +40,12 @@ local toolbar = plugin:CreateToolbar("MeshForge")
 
 local panelBtn = toolbar:CreateButton(
     "MeshForge Bridge",
-    "Open unified MeshForge Studio Bridge (UI, Animations, VFX & 3D Models)",
+    "Open unified MeshForge Studio Bridge (Zero-HTTP UI Auto-Import + Assets)",
     LOGO_ID
 )
 local syncNowBtn = toolbar:CreateButton(
-    "Sync UI",
-    "1-Click pull active MeshForge UI into StarterGui",
+    "Import UI",
+    "1-Click Zero-HTTP native .rbxmx import of staged MeshForge UI into StarterGui",
     LOGO_ID
 )
 local syncAnimBtn = toolbar:CreateButton(
@@ -218,14 +218,101 @@ end
 -- Live Auto-Sync Watch Loop (UI + Scene unified version counter, stopped cleanly on unload)
 local pluginAlive = true
 plugin.Unloading:Connect(function() pluginAlive = false end)
+-- Zero-HTTP Native .rbxmx Local Importer & Auto-Watch Loop (No port 3131, No HttpService required!)
+local localAutoWatch = true
+local lastManifestRev = ""
+
+local function readManifest()
+    local ok, objs = pcall(function() return game:GetObjects("rbxasset://meshforge_import/manifest.rbxmx") end)
+    if not ok or type(objs) ~= "table" or #objs == 0 then return nil end
+    local folder = objs[1]
+    local revVal = folder:FindFirstChild("Revision")
+    local uriVal = folder:FindFirstChild("StudioUri")
+    local slugVal = folder:FindFirstChild("Slug")
+    local info = {
+        rev = (revVal and revVal:IsA("StringValue")) and revVal.Value or "",
+        uri = (uriVal and uriVal:IsA("StringValue")) and uriVal.Value or "rbxasset://meshforge_import/latest.rbxmx",
+        slug = (slugVal and slugVal:IsA("StringValue")) and slugVal.Value or "meshforge_ui",
+    }
+    folder:Destroy()
+    return info
+end
+
+local function importStagedLocalUI(explicitUri, revTag)
+    local StarterGui = game:GetService("StarterGui")
+    local ChangeHistoryService = game:GetService("ChangeHistoryService")
+    local uri = explicitUri
+    if not uri or uri == "" then
+        local m = readManifest()
+        if m and m.uri ~= "" then
+            uri = m.uri
+            revTag = revTag or m.rev
+        else
+            uri = "rbxasset://meshforge_import/latest.rbxmx"
+        end
+    end
+    local ok, objs = pcall(function() return game:GetObjects(uri) end)
+    if not ok or type(objs) ~= "table" or #objs == 0 then
+        statusLbl.Text = "No staged UI found. Run: meshforge roblox-ui-import <file.uidsl>"
+        return false
+    end
+    local names = {}
+    for _, o in ipairs(objs) do
+        local ex = StarterGui:FindFirstChild(o.Name)
+        if ex then ex:Destroy() end
+        o.Parent = StarterGui
+        table.insert(names, o.Name .. "(" .. #o:GetDescendants() .. ")")
+    end
+    pcall(function() ChangeHistoryService:SetWaypoint("MeshForge Import UI") end)
+    local msg = "Imported -> " .. table.concat(names, ", ") .. (revTag and revTag ~= "" and (" [" .. revTag .. "]") or "")
+    statusLbl.Text = msg
+    print("[MeshForge UI Importer] " .. msg)
+    return true
+end
+
+do
+    local initM = readManifest()
+    if initM and initM.rev ~= "" then
+        lastManifestRev = initM.rev
+    end
+end
+
+local localAutoBtn = mkBtn(bg, "Auto-Import UI (Zero-HTTP): ON", Color3.fromRGB(16, 185, 129), 34, function() end)
+localAutoBtn.LayoutOrder = nextOrd()
+localAutoBtn.Activated:Connect(function()
+    localAutoWatch = not localAutoWatch
+    localAutoBtn.Text = localAutoWatch and "Auto-Import UI (Zero-HTTP): ON" or "Auto-Import UI (Zero-HTTP): OFF"
+    localAutoBtn.BackgroundColor3 = localAutoWatch and Color3.fromRGB(16, 185, 129) or Color3.fromRGB(36, 46, 66)
+end)
+
+local localImportBtn = mkBtn(bg, "Import Staged UI Now (Zero-HTTP .rbxmx)", Color3.fromRGB(14, 148, 224), 34, function()
+    importStagedLocalUI(nil, nil)
+end)
+localImportBtn.LayoutOrder = nextOrd()
+
+task.spawn(function()
+    while pluginAlive do
+        task.wait(0.6)
+        if not pluginAlive then break end
+        if localAutoWatch then
+            local m = readManifest()
+            if m and m.rev ~= "" and m.rev ~= lastManifestRev then
+                lastManifestRev = m.rev
+                importStagedLocalUI(m.uri, m.rev)
+            end
+        end
+    end
+end)
+
+-- Optional HTTP Sync (legacy)
 local autoSync = false
 local lastUiVer, lastSceneVer = "", ""
 
-local syncBtn = mkBtn(bg, "Live Auto-Sync: OFF", Color3.fromRGB(36, 46, 66), 32, function() end)
+local syncBtn = mkBtn(bg, "Live HTTP Sync: OFF", Color3.fromRGB(36, 46, 66), 28, function() end)
 syncBtn.LayoutOrder = nextOrd()
 syncBtn.Activated:Connect(function()
     autoSync = not autoSync
-    syncBtn.Text = autoSync and "Live Auto-Sync: ON (Watching MeshForge)" or "Live Auto-Sync: OFF"
+    syncBtn.Text = autoSync and "Live HTTP Sync: ON" or "Live HTTP Sync: OFF"
     syncBtn.BackgroundColor3 = autoSync and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(36, 46, 66)
 end)
 
@@ -356,11 +443,11 @@ end
 showTab("UI")
 
 panelBtn.Click:Connect(function() widget.Enabled = not widget.Enabled end)
-syncNowBtn.Click:Connect(function() pullAndRun("/api/ui/roblox.luau", "Live UI synced!") end)
+syncNowBtn.Click:Connect(function() importStagedLocalUI(nil, nil) end)
 syncAnimBtn.Click:Connect(function() pullAndRun("/api/anim/roblox.luau?target=" .. enc(targetBox.Text), "Live Anim synced!") end)
 syncModelBtn.Click:Connect(function() pullAndRun("/api/model/roblox.luau?target=" .. enc(targetBox.Text), "Live 3D Model synced!") end)
 
-print("[MeshForge Studio Bridge] Loaded in Plugins toolbar -> MeshForge")
+print("[MeshForge Studio Bridge] Loaded in Plugins toolbar -> MeshForge (Zero-HTTP UI Auto-Import: ON)")
 "#;
     tpl.replace("__MF_LOGO_ID__", &safe_logo)
         .replace("__MF_DEFAULT_URL__", &safe_url)

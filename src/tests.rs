@@ -5432,7 +5432,11 @@ Frame Time: 0.1
         let res_bar = crate::mcp::handle_rpc_line(&mut em_eng, None, &req_bar).unwrap();
         assert_eq!(res_bar["result"]["isError"].as_bool(), None, "bar ui export failed: {:?}", res_bar);
         let bar_luau = std::fs::read_to_string(&bar_path).unwrap();
-        assert!(bar_luau.contains("Position = UDim2.fromScale(v * 0.5, 0.5)"), "UIAnimator bar tween must update Position with Size");
+        assert!(
+            bar_luau.contains("fl.AnchorPoint = Vector2.new(0, 0.5)")
+                && bar_luau.contains("Position = UDim2.fromScale(0, 0.5)"),
+            "UIAnimator bar tween must keep Fill left-aligned via AnchorPoint=(0,0.5) + Position=(0,0.5)"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -7,6 +7,16 @@ description: >-
 
 # MeshForge Figma-Style Game UI Maker Playbook
 
+## HARD RULE — NEVER HARDCODE A ROBLOX UPLOAD/UI SCRIPT (FIX & UPGRADE MESHFORGE INSTEAD)
+**PERMANENT NON-NEGOTIABLE INVARIANT (NEVER VIOLATE):**
+- Whenever the user asks to **create a UI in MeshForge and test/import it in Roblox Studio**, the goal is **NEVER** to build the UI in MeshForge and then write a one-off hardcoded Luau script to recreate, tweak, or upload that specific UI into Roblox Studio.
+- **The goal is ALWAYS to prove and upgrade MeshForge's own universal tools** (`roblox_ui_import` MCP / `meshforge roblox-ui-import` CLI / `roblox_rbxmx.rs` / `roblox_studio_stage.rs` / `shapes.rs` / Zero-HTTP `MeshForgeStudioBridge.lua`) so **ANY future AI** using MeshForge MCP or CLI can author ANY UI in `.uidsl` and import it 1:1 into Roblox Studio with **ZERO errors and ZERO hardcoded UI scripts**.
+- **If Studio shows ANY visual drift, missing asset, text/icon bug, or import friction:**
+  1. **STOP** — do NOT patch instances in Studio and do NOT write a bespoke Luau upload/workaround script for that UI.
+  2. **Fix the universal Rust exporter/importer** in MeshForge (`src/ui_maker/roblox_rbxmx.rs`, `shapes.rs`, `roblox_studio_stage.rs`, `roblox_bundle.rs`, `src/game_export/roblox_plugin.rs`), add a regression test in `src/tests_ui_parity.rs`, rebuild `--release` with `-D warnings`, and sync all local binaries.
+  3. **Re-import raw unmodified output** using MeshForge's own tool (`roblox_ui_import` / `meshforge roblox-ui-import`) and re-verify in Studio Edit + Play mode until `PASS >= 9.0/10`.
+- **QA SCOPE RULE WHEN TESTING THE ROBLOX IMPORTER (CRITICAL)**: When testing or validating MeshForge -> Roblox Studio UI import, the critic / QA agent MUST audit **1:1 IMPORTER PARITY** (`MeshForge Preview PNG` vs `Roblox Studio Edit + Play capture`) — checking that the importer reproduces geometry, layout, rotation/skew (zero rotation leak), fonts/italic, `TextScaled`/`TextTransparency`/`UIStroke`, patterns/gradients/glows/rims, SVG paths/arcs/cutouts, staged PNGs, ultrawide/TopBar `ScreenInsets`, Z-order, and `0` console errors identically. Do **NOT** waste iterations critiquing subjective aesthetic beauty of the test UI or regenerating art sprites when the objective is verifying that MeshForge's universal importer works 1:1 without drift!
+
 ## Capabilities Overview
 MeshForge composes complete **Game UI screens, inventory grids, weapon armories, HUD overlays, and hero loot cards** with **live transparent-alpha 3D models** rendered directly by the Rust engine (0 external deps, 0 Blender/Figma required).
 
@@ -26,17 +36,24 @@ MeshForge composes complete **Game UI screens, inventory grids, weapon armories,
 - **Templates**: `food_store`, `roblox_store`, `anime_inventory`, `armory_18`, `armory_shop_hud`, `rpg_bag`, `sci_fi_armory`, `boss_hud`, `item_card_hero`.
 - **Themes** (`--theme <name>`): `roblox_sim` | `anime_emerald` | `pixel_armory` | `rpg_bronze` | `cyber_hud` | `tactical_dark` | `pastel_arcade` | `clean_pro`
 
-## Zero-Manual-Luau Roblox UI Pipeline
-Always author, preview (`-o preview.png`), and audit (`--audit --strict` -> `ok: true, issue_count: 0`) inside MeshForge, then import raw unmodified `.luau`/`.rbxmx` output into Studio (fix the Rust exporter if anything looks off).
+## Zero-Manual-Luau Roblox UI Pipeline (Universal Direct Importer)
+Always author, preview (`-o preview.png`), and audit (`--audit --strict` -> `ok: true, issue_count: 0`) inside MeshForge, then import raw unmodified `.rbxmx`/`.luau` output into Studio via MeshForge's universal tool (fix the Rust exporter if anything looks off — NEVER write custom Studio UI scripts).
 
-1. **Design, Render & Audit Locally First**: Author modular auto-layout `ui-dsl` (see `examples/responsive_hud.uidsl`), render PNG/GIF, and require `--audit --strict` (`ok: true, issue_count: 0`, WCAG contrast + Roblox Scale-only checks all `true`).
-2. **Attach Real 3D Icon Assets Without Hand-Editing**:
-   - **CLI (1-command raw output)**:
+1. **Design, Render & Audit Locally First**: Author modular auto-layout `ui-dsl` (see `examples/responsive_hud.uidsl` or `projects/arcana_rpg_ui/arcana_hud.uidsl`), render PNG/GIF, and require `--safe roblox --audit --strict` (`ok: true, issue_count: 0`, WCAG contrast + Roblox Scale-only checks all `true`).
+2. **Direct 1:1 Import into Roblox Studio (Preferred — Zero-Script, Zero-HTTP `.rbxmx` + Hashed Assets)**:
+   - **One-time Studio Plugin Install** (auto-watches `rbxasset://meshforge_import/manifest.rbxmx` with ZERO HTTP / ZERO port `3131`):
      ```powershell
-     .\target\release\meshforge.exe ui-dsl -i examples/responsive_hud.uidsl --assets "slot_icon=<asset_id>,weapon_icon=decal:<decal_id>" --roblox out/hud_import.luau --audit --strict
+     .\meshforge.exe roblox-plugin --install
      ```
-     (`--assets` / `--assets-json` accept `k=id,k2=decal:123` or a JSON file/object; `decal:<id>` auto-resolves to real `Image` `rbxassetid://` via `InsertService:LoadAsset` inside Studio; `--roblox -` prints directly to stdout.)
-   - **MCP**: `roblox_ui_export(dsl=..., assets='{"slot_icon":"<asset_id>"}', out_luau="out/hud_import.luau", upload_assets=true)` (uploads icons via Open Cloud if `ROBLOX_API_KEY` + `ROBLOX_CREATOR_ID` are set).
+   - **CLI (1-command universal import for ANY `.uidsl`)**:
+     ```powershell
+     .\meshforge.exe roblox-ui-import projects/my_ui/hud.uidsl --safe roblox --strict --preview out/hud.png
+     ```
+     (Add `--upload` to publish staged PNGs via Open Cloud to permanent `rbxassetid://` for live Roblox servers; omit `--upload` for instant offline content-hashed `rbxasset://meshforge_import/<slug>/assets/*_<hash8>.png` staging with zero stale cache.)
+   - **MCP**: `roblox_ui_import(file=...|dsl=..., views=[...], vars={...}, upload_assets=false|true, install_plugin=true, preview_out="out/preview.png")`.
+3. **Optional Luau Module / Asset-ID Export (`roblox_ui_export`)**:
+   - **CLI**: `.\meshforge.exe ui-dsl -i examples/responsive_hud.uidsl --assets "slot_icon=<asset_id>,weapon_icon=decal:<decal_id>" --roblox out/hud_import.luau --audit --strict`
+   - **MCP**: `roblox_ui_export(dsl=..., assets='{"slot_icon":"<asset_id>"}', out_luau="out/hud_import.luau", upload_assets=true, stage_studio=true)`.
    - **CLI Open Cloud**: `meshforge roblox-push my_ui.json --out out/import.luau` (or upload single `.png`/`.glb`/`.fbx` via `meshforge roblox-push icon.png` or MCP `roblox_upload_asset`).
 
 ## Headless CLI & MCP Usage

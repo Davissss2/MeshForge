@@ -165,7 +165,7 @@ btn ghost_btn "CLAIM" rect=400,900,240,70 bg=transparent fg=#ffffff font=extrabo
     assert!(title_xml.contains("<token name=\"ApplyStrokeMode\">0</token>"));
     assert!(title_xml.contains("<token name=\"StrokeSizingMode\">1</token>"));
     assert!(title_xml.contains("<token name=\"LineJoinMode\">0</token>"));
-    assert!(title_xml.contains("<float name=\"Thickness\">0.0600</float>"), "stroke=6 / min(600,100) = 0.0600:\n{}", title_xml);
+    assert!(title_xml.contains("<float name=\"Thickness\">0.0833</float>"), "stroke=6 / font_px=72 = 0.0833:\n{}", title_xml);
 
     // #2 subtitle_r: Montserrat 600, align=right -> TextXAlignment=1, NO UIStroke
     let sub_xml = extract_item_xml(&xml, "subtitle_r");
@@ -568,8 +568,8 @@ btn ClaimBtn "CLAIM REWARD" rect=780,760,360,64 bg=#22c55e,#16a34a border=#bbf7d
     };
     let luau = build_roblox_import_luau_with_options(&spec, 1920, 1080, &HashMap::new(), &view_opts);
     assert!(
-        luau.contains("root = makeEl(\"Frame\", \"RootCanvas\", gui, 0.5, 0.5, 1, 1, 1, false)"),
-        "modal RootCanvas must be Size=(1,1):\n{}",
+        luau.contains("root = makeEl(\"Frame\", \"QuestModal\", gui, 0.5, 0.5, 1, 1, 1, false)"),
+        "modal exact root must be Size=(1,1):\n{}",
         luau
     );
     assert!(
@@ -632,11 +632,11 @@ btn ClaimBtn "CLAIM REWARD" rect=780,760,360,64 bg=#22c55e,#16a34a border=#bbf7d
     assert!(spacer_xml.contains("<float name=\"BackgroundTransparency\">1.000</float>"));
     assert!(!spacer_xml.contains("class=\"UIStroke\"") && !spacer_xml.contains("class=\"UICorner\""));
 
-    // --- BUG #3: UIStroke ScaledSize calibrated proportionally (0.004..0.12) ---
+    // --- BUG #3: UIStroke ScaledSize calibrated proportionally ---
     assert!(
-        luau.contains("local maxTh = if mode == Enum.ApplyStrokeMode.Contextual then 0.08 else 0.12")
+        luau.contains("local maxTh = if mode == Enum.ApplyStrokeMode.Contextual then 0.076 else 0.24")
             && luau.contains("math.clamp(thickScale, 0.004, maxTh)"),
-        "addStroke helper must clamp Border thickness to 0.004..0.12"
+        "addStroke helper must clamp Border thickness proportionally"
     );
     let modal_block = extract_luau_block("\"ModalCard\"");
     assert!(
@@ -1094,7 +1094,7 @@ return AssetIds
     let bundle_luau = std::fs::read_to_string(&out_bundle).unwrap();
     assert!(bundle_luau.contains("local GUI_NAME = \"CafeRushUI\""), "Must use shared_gui name CafeRushUI");
     assert!(bundle_luau.contains("bdGui.IgnoreGuiInset = true") && bundle_luau.contains("bdGui.ScreenInsets = Enum.ScreenInsets.None"), "Shared ModalBackdrop must use IgnoreGuiInset=true & ScreenInsets.None");
-    assert!(bundle_luau.contains("\"ShopModal_RootCanvas\"") && bundle_luau.contains("\"BuildModal_RootCanvas\""), "Each modal must keep its own intact RootCanvas");
+    assert!(bundle_luau.contains("\"ShopModal\"") && bundle_luau.contains("\"BuildModal\"") && !bundle_luau.contains("_RootCanvas"), "Each modal must keep its exact root name without _RootCanvas suffix");
     assert!(bundle_luau.contains("AspectRatio = 1.7778"), "Modal RootCanvas must preserve 1.7778 UIAspectRatioConstraint");
     assert!(bundle_luau.contains("OpenModal = openModal") && bundle_luau.contains("CloseModals = closeModals"), "BundleHandle must expose OpenModal/CloseModals");
     assert!(bundle_luau.contains("SetBar = function("), "BundleHandle must expose SetBar");
@@ -1120,7 +1120,7 @@ return AssetIds
     let (shop_spec, _) = build_ui_from_dsl(shop_dsl);
     let single_luau = build_roblox_import_luau_with_options(&shop_spec, 1920, 1080, &HashMap::new(), &single_opts);
     assert!(single_luau.contains("local GUI_NAME = \"CafeRushUI\""));
-    assert!(single_luau.contains("\"ShopModal_RootCanvas\""));
+    assert!(single_luau.contains("\"ShopModal\"") && !single_luau.contains("ShopModal_RootCanvas"));
     assert!(single_luau.contains("if (true or PATCH_MODE) and existing"));
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1268,10 +1268,10 @@ hstack BottomBarDock anchor=bc off=0,-24 size=480,60 gap=10 pad=8 bg=#2C150B,#1B
     };
     let luau = build_roblox_import_luau_with_options(&spec, 1920, 1080, &HashMap::new(), &opts);
 
-    // #1: addLip uses LipBack sibling behind lifted BgFill with same UICorner (0 bleed), addGloss inscribes round nodes (gw=0.64)
+    // #1: addLip uses LipBack sibling behind lifted BgFill with same UICorner (0 bleed), addGloss inscribes round nodes (gw=0.72)
     assert!(luau.contains("findOrNew(\"Frame\", \"LipBack\", par)"), "addLip must render LipBack sibling behind BgFill");
     assert!(luau.contains("target.Size = UDim2.fromScale(1, 0.88)"), "addLip must lift BgFill above LipBack so lip follows UICorner");
-    assert!(luau.contains("local isRound = r >= 0.4") && luau.contains("if isRound then 0.64"), "addGloss must inscribe inside circles/pills");
+    assert!(luau.contains("local isRound = r >= 0.4") && luau.contains("if isRound then 0.72"), "addGloss must inscribe inside circles/pills");
 
     // #2: addDropShadow uses 2 soft concentric layers respecting glow_op (NEVER 0.12 solid brick!)
     assert!(!luau.contains("BackgroundTransparency = 0.12"), "addDropShadow must NEVER emit opaque 0.12 solid brick");
@@ -1279,8 +1279,8 @@ hstack BottomBarDock anchor=bc off=0,-24 size=480,60 gap=10 pad=8 bg=#2C150B,#1B
     assert!(luau.contains("outer.Visible = target.Visible"), "addDropShadow must sync Visible for outer halo too");
     assert!(luau.contains("0.450,"), "TopLeftCluster glow_op=0.45 must be forwarded to addDropShadow");
 
-    // #3: addStroke raises Border clamp to 0.12 and CircleBtn (56px, stroke=4 -> 4/56 = 0.0714) is NOT crushed to 0.025
-    assert!(luau.contains("else 0.12"), "addStroke Border clamp must be 0.12");
+    // #3: addStroke raises Border clamp to 0.24 and CircleBtn (56px, stroke=4 -> 4/56 = 0.0714) is NOT crushed to 0.025
+    assert!(luau.contains("else 0.24"), "addStroke Border clamp must be 0.24");
     assert!(luau.contains("0.0714"), "CircleBtn 4px/56px stroke must export as ~0.0714, not clamped to 0.025");
 
     // #4: mode=hud top-level anchored clusters use real corner AnchorPoint + group UIAspectRatioConstraint
@@ -1440,4 +1440,417 @@ badge KeyHint "E" anchor=br off=-36,-26 size=38,38 aspect=1:1 bg=#1B2B44,#0F172A
         "Mobile font_px must scale proportionally below 8px clamp (got {:.2})",
         mob_slot1_name.font_px
     );
+}
+
+#[test]
+fn roblox_ui_six_parity_improvements_end_to_end() {
+    let tmp = std::env::temp_dir().join(format!("mf_six_parity_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // Create a synthetic 512x512 9-slice PNG to verify auto SliceScale & ui_audit overflow detection
+    let mut big_rgba = vec![0u8; 512 * 512 * 4];
+    for y in 0..512usize {
+        for x in 0..512usize {
+            let i = (y * 512 + x) * 4;
+            let is_edge = x < 48 || x >= 464 || y < 48 || y >= 464;
+            big_rgba[i..i + 4].copy_from_slice(if is_edge { &[12, 16, 28, 255] } else { &[56, 189, 248, 255] });
+        }
+    }
+    let slice_png_path = tmp.join("panel_512.png");
+    std::fs::write(&slice_png_path, crate::textures::encode_png(512, 512, &big_rgba)).unwrap();
+
+    // 1. UIStroke on TextLabel/btn/badge + 2. Auto SliceScale + 3. HUD real corner anchoring +
+    // 5. Stud-Glass (`pat=studs`, `pat=studs_stripes`, `rim=#hex`, 2-stop `bg=#top,#bot`) +
+    // 6. `hstack anchor=fill pad=N` inside `zstack`
+    let hud_dsl = format!(r#"
+ui 1920x1080 mode=hud font=montserrat title="HUD"
+zstack HUD anchor=fill {{
+  hstack TopLeft anchor=tl off=24,64 size=360,72 gap=10 pad=8 bg=#1e3a8a,#172554 border=#09111f stroke=2 rim=#7dd3fc pat=studs rad=16 {{
+    badge CoinsBadge "99K" w=96 h=44 font_px=22 bg=#facc15,#eab308 border=#09111f stroke=2 fg=#ffffff rad=12
+    text CoinsTitle "COINS" font_px=24 fg=#ffffff border=#09111f stroke=3 align=left
+  }}
+  zstack ShopTab anchor=tr off=-24,64 size=210,56 bg=#22c55e,#15803d border=#09111f stroke=2 rim=#bbf7d0 pat=studs rad=14 {{
+    hstack TabInner anchor=fill pad=10 gap=8 align=center {{
+      icon2d TabIco icon=shop w=26 h=26 fg=#ffffff
+      text TabLbl "SHOP" font_px=22 fg=#ffffff border=#09111f stroke=2 align=left
+    }}
+  }}
+  image SlicePill anchor=bl off=24,-24 size=220,64 img="{}" slice=48,48,464,464 slice_scale=auto
+  btn PlayBtn "PLAY NOW" anchor=bc off=0,-24 size=260,68 font_px=28 bg=#3b82f6,#1d4ed8 border=#09111f stroke=3 rim=#93c5fd pat=studs_stripes rad=18 fg=#ffffff
+}}
+"#, slice_png_path.to_string_lossy().replace('\\', "/"));
+
+    let modal_dsl = r#"
+ui 1920x1080 mode=modal font=montserrat title="ShopModal"
+vstack ShopModal anchor=c size=760,520 pad=20 gap=14 bg=#1e293b,#0f172a border=#09111f stroke=2 rim=#60a5fa pat=studs rad=20 {
+  panel Header size=720,76 bg=#2563eb,#1d4ed8 border=#09111f stroke=2 rim=#bfdbfe pat=studs_stripes rad=14 "STUD-GLASS SHOP" font_px=30 fg=#ffffff align=center
+  zstack TabPill size=220,52 bg=#334155,#1e293b border=#09111f stroke=2 rim=#94a3b8 rad=12 {
+    hstack TabRow anchor=fill pad=8 gap=6 align=center {
+      icon2d GemIco icon=gem w=24 h=24 fg=#38bdf8
+      text GemTxt "BUNDLES" font_px=20 fg=#ffffff border=#09111f stroke=2 align=left
+    }
+  }
+}
+"#;
+
+    let dock_dsl = r#"
+ui 1920x1080 mode=hud font=montserrat title="BuildModeDock"
+hstack BuildModeDock anchor=bc off=0,-24 size=520,76 pad=10 gap=10 bg=#0f172a,#1e293b border=#09111f stroke=2 rim=#38bdf8 pat=studs rad=18 {
+  btn PlaceBtn "PLACE" font_px=22 bg=#22c55e,#15803d border=#09111f stroke=2 fg=#ffffff rad=12
+  btn DeleteBtn "DELETE" font_px=22 bg=#ef4444,#b91c1c border=#09111f stroke=2 fg=#ffffff rad=12
+}
+"#;
+
+    let (hud_spec, hud_rep) = build_ui_from_dsl(&hud_dsl);
+    assert!(hud_rep.warnings.is_empty(), "HUD warnings: {:?}", hud_rep.warnings);
+
+    // #6 Verify `hstack anchor=fill pad=10` inside `zstack` computes exact inner size (210-20=190, 56-20=36) and NEVER collapses children
+    let mut hud_resolved = hud_spec.clone();
+    crate::ui_maker::layout::resolve_retained_layouts(&mut hud_resolved);
+    let tab_inner = hud_resolved.layers.iter().find(|l| l.id == "TabInner").expect("TabInner");
+    let tab_ico = hud_resolved.layers.iter().find(|l| l.id == "TabIco").expect("TabIco");
+    let tab_lbl = hud_resolved.layers.iter().find(|l| l.id == "TabLbl").expect("TabLbl");
+    assert_eq!((tab_inner.w, tab_inner.h), (210, 56));
+    assert!(tab_ico.w >= 24 && tab_ico.h >= 24, "TabIco collapsed: {}x{}", tab_ico.w, tab_ico.h);
+    assert!(tab_lbl.w >= 140 && tab_lbl.h >= 32, "TabLbl collapsed: {}x{}", tab_lbl.w, tab_lbl.h);
+
+    // #2 Verify auto SliceScale on 512px PNG in 220x64 widget -> 64/512 = 0.125 (NOT 1.0)
+    let slice_layer = hud_resolved.layers.iter().find(|l| l.id == "SlicePill").expect("SlicePill");
+    let auto_sc = slice_layer.resolve_slice_scale(512, 512);
+    assert!((auto_sc - 0.125).abs() < 0.01, "Expected auto SliceScale ~0.125, got {}", auto_sc);
+
+    // #2 Verify ui_audit catches explicit SliceScale=1 overflow on 512px PNG in 220x64 widget (`48+48=96 >= 64`)
+    let mut bad_slice_spec = hud_resolved.clone();
+    bad_slice_spec.layers.iter_mut().find(|l| l.id == "SlicePill").unwrap().slice_scale = 1.0;
+    let bad_audit = crate::ui_maker::audit_ui_spec(&bad_slice_spec);
+    let bad_str = bad_audit.to_string();
+    assert!(bad_str.contains("nine_slice_overflow"), "ui_audit must flag slice_top+slice_bottom >= widget_h:\n{}", bad_str);
+    let ok_audit = crate::ui_maker::audit_ui_spec(&hud_resolved);
+    assert!(!ok_audit.to_string().contains("nine_slice_overflow"), "auto SliceScale must NOT overflow:\n{}", ok_audit);
+
+    // #1 + #3 + #4 + #5 Verify single HUD view_module + .rbxmx + rasterize_shapes=true
+    let hud_opts = RobloxUiExportOptions {
+        layout_mode: Some("hud".into()),
+        view_module: true,
+        rasterize_shapes: true,
+        ..Default::default()
+    };
+    let hud_luau = build_roblox_import_luau_with_options(&hud_spec, 1920, 1080, &HashMap::new(), &hud_opts);
+    // Exact Root name `HUD` (NO `HUD_RootCanvas`), NO 16:9 UIAspectRatioConstraint on root
+    assert!(hud_luau.contains("\"HUD\""), "Exact HUD root name missing");
+    assert!(!hud_luau.contains("_RootCanvas"), "Must NOT emit *_RootCanvas suffix");
+    assert!(hud_luau.contains("AnchorPoint = Vector2.new(0.0, 0.0)"), "TopLeft must corner-anchor (0,0)");
+    assert!(hud_luau.contains("AnchorPoint = Vector2.new(1.0, 0.0)"), "ShopTab must corner-anchor (1,0)");
+    assert!(hud_luau.contains("AnchorPoint = Vector2.new(0.5, 1.0)"), "PlayBtn must corner-anchor (0.5,1)");
+    // UIStroke proportional to font_px (CoinsTitle: 3/24=0.1250, PlayBtn: 3/28=0.1071, CoinsBadge: 2/22=0.0909)
+    assert!(hud_luau.contains("0.1250"), "CoinsTitle stroke=3/font_px=24 => 0.1250:\n{}", hud_luau);
+    assert!(hud_luau.contains("0.1071"), "PlayBtn stroke=3/font_px=28 => 0.1071:\n{}", hud_luau);
+    assert!(hud_luau.contains("0.0909"), "CoinsBadge stroke=2/font_px=22 => 0.0909:\n{}", hud_luau);
+    // Auto SliceScale=0.1250 passed to mkImg
+    assert!(hud_luau.contains("0.1250"), "SlicePill auto SliceScale 0.1250 must be emitted");
+    // Stud-Glass 9-Slice shape rasterization (`ScaleType.Slice` + `SliceCenter` + `SliceScale`)
+    assert!(hud_luau.contains("Enum.ScaleType.Slice") && hud_luau.contains("SliceCenter = Rect.new("), "Stud-Glass shapes must export 9-Slice metadata");
+
+    // #4 Verify direct single-root dock preserves exact `BuildModeDock` name directly on gui
+    let (dock_spec, _) = build_ui_from_dsl(dock_dsl);
+    let dock_luau = build_roblox_import_luau_with_options(&dock_spec, 1920, 1080, &HashMap::new(), &hud_opts);
+    assert!(dock_luau.contains("root = gui:FindFirstChild(\"BuildModeDock\")"), "Single-root HUD dock must mount directly as BuildModeDock:\n{}", dock_luau);
+    assert!(!dock_luau.contains("_RootCanvas"), "Dock must NOT emit _RootCanvas");
+
+    // #4 Multi-screen StarterGui `.rbxmx` bundle via MCP `roblox_ui_export` (`hud` Visible=true + `BuildModeDock`/`ShopModal` Visible=false + `_Backdrop` ScreenInsets.None)
+    let hud_file = tmp.join("hud.uidsl");
+    let modal_file = tmp.join("shop_modal.uidsl");
+    let dock_file = tmp.join("build_dock.uidsl");
+    std::fs::write(&hud_file, &hud_dsl).unwrap();
+    std::fs::write(&modal_file, modal_dsl).unwrap();
+    std::fs::write(&dock_file, dock_dsl).unwrap();
+
+    let out_rbxmx = tmp.join("StudGlassStarterGui.rbxmx");
+    let out_luau = tmp.join("StudGlassBundle.luau");
+    let mut eng = SceneEngine::empty();
+    let req = json!({
+        "jsonrpc": "2.0", "id": 901, "method": "tools/call",
+        "params": {
+            "name": "roblox_ui_export",
+            "arguments": {
+                "shared_gui": "StudGlassUI",
+                "view_module": true,
+                "rasterize_shapes": true,
+                "out_rbxmx": out_rbxmx.to_string_lossy().to_string(),
+                "out_luau": out_luau.to_string_lossy().to_string(),
+                "views": [
+                    { "name": "HUD", "file": hud_file.to_string_lossy().to_string(), "mode": "hud", "visible": true },
+                    { "name": "BuildModeDock", "file": dock_file.to_string_lossy().to_string(), "mode": "dock", "visible": false },
+                    { "name": "ShopModal", "file": modal_file.to_string_lossy().to_string(), "mode": "modal", "visible": false }
+                ]
+            }
+        }
+    });
+    let resp = crate::mcp::handle_rpc_line(&mut eng, None, &req.to_string()).expect("bundle rbxmx response");
+    let resp_txt = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    let parsed: serde_json::Value = serde_json::from_str(resp_txt).unwrap_or_default();
+    assert_eq!(parsed["mode"], serde_json::json!("ui_bundle"), "Expected ui_bundle response: {}", resp_txt);
+    assert!(out_rbxmx.exists() && out_luau.exists(), "Both bundle .rbxmx and .luau must be written");
+
+    let bundle_xml = std::fs::read_to_string(&out_rbxmx).unwrap();
+    assert!(bundle_xml.contains("<string name=\"Name\">StudGlassUI_Backdrop</string>") && bundle_xml.contains("<token name=\"ScreenInsets\">0</token>"), "BackdropGui with ScreenInsets.None required");
+    assert!(bundle_xml.contains("<string name=\"Name\">StudGlassUI</string>"), "Main ScreenGui StudGlassUI required");
+    assert!(bundle_xml.contains("<string name=\"Name\">HUD</string>") && bundle_xml.contains("<string name=\"Name\">BuildModeDock</string>") && bundle_xml.contains("<string name=\"Name\">ShopModal</string>"), "Exact root names HUD, BuildModeDock, ShopModal required");
+    assert!(!bundle_xml.contains("_RootCanvas"), "Bundle .rbxmx must NEVER contain _RootCanvas");
+    // HUD visible=true, BuildModeDock & ShopModal visible=false
+    let hud_xml = extract_item_xml(&bundle_xml, "HUD");
+    assert!(hud_xml.contains("<bool name=\"Visible\">true</bool>"), "HUD must start Visible=true");
+    assert!(!hud_xml.contains("<float name=\"AspectRatio\">1.7778</float>"), "HUD must NOT have 16:9 UIAspectRatioConstraint");
+    let modal_xml = extract_item_xml(&bundle_xml, "ShopModal");
+    assert!(modal_xml.contains("<bool name=\"Visible\">false</bool>"), "ShopModal must start Visible=false");
+    assert!(modal_xml.contains("<float name=\"AspectRatio\">1.7778</float>"), "ShopModal must keep centered 16:9 UIAspectRatioConstraint");
+    // UIStroke on PlayBtn Label & CoinsBadge Label & CoinsTitle in .rbxmx
+    let play_xml = extract_item_xml(&bundle_xml, "PlayBtn");
+    assert!(play_xml.contains("<Item class=\"TextLabel\">") && play_xml.contains("<string name=\"Name\">TextStroke</string>") && play_xml.contains("<token name=\"ApplyStrokeMode\">0</token>") && play_xml.contains("<token name=\"StrokeSizingMode\">1</token>"), "PlayBtn must emit TextLabel child with Contextual ScaledSize UIStroke:\n{}", play_xml);
+    let tab_inner_xml = extract_item_xml(&bundle_xml, "TabInner");
+    assert!(tab_inner_xml.contains("<Item class=\"UIPadding\">") && tab_inner_xml.contains("<Item class=\"UIListLayout\">"), "TabInner hstack inside zstack must emit UIPadding + UIListLayout in .rbxmx:\n{}", tab_inner_xml);
+
+    // Verify multi-screen DisplayOrder hierarchy (HUD=10 < Backdrop=19 < Modals=20) + embedded UIAnimator
+    assert!(bundle_xml.contains("<string name=\"Name\">StudGlassUI_Modals</string>") && bundle_xml.contains("<int name=\"DisplayOrder\">20</int>") && bundle_xml.contains("<int name=\"DisplayOrder\">19</int>"), "Bundle .rbxmx must place Modals(20) > Backdrop(19) > HUD(10)");
+    assert!(bundle_xml.contains("<string name=\"Name\">UIAnimator</string>"), "Bundle .rbxmx must embed UIAnimator LocalScript");
+    let bundle_luau = std::fs::read_to_string(&out_luau).unwrap();
+    assert!(bundle_luau.contains("_bindBundleAnimations") && bundle_luau.contains("ModalGui = modalGui") && bundle_luau.contains("TweenService"), "Bundle Luau view_module must wire ModalGui + full animation runtime");
+
+    // #5 Verify native Stud-Glass + VectorIcon + ShineSweep when rasterize_shapes=false
+    let native_opts = RobloxUiExportOptions {
+        layout_mode: Some("hud".into()),
+        view_module: true,
+        rasterize_shapes: false,
+        ..Default::default()
+    };
+    let native_luau = build_roblox_import_luau_with_options(&hud_spec, 1920, 1080, &HashMap::new(), &native_opts);
+    assert!(native_luau.contains("addStuds(") && native_luau.contains("addDiagStripes(") && native_luau.contains("addInnerRim("), "Native Stud-Glass Luau must emit studs, diag stripes, and inner rim");
+
+    // #5 Verify Stud-Glass PNG render succeeds with non-trivial pixels (`pat=studs`, `pat=studs_stripes`, `rim=#hex`)
+    let hud_png = crate::ui_maker::render_ui_grid_png(&hud_spec);
+    assert!(hud_png.len() > 4000, "Rendered Stud-Glass HUD PNG too small");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn roblox_ui_full_torture_matrix_parity() {
+    use crate::ui_maker::{build_roblox_ui_bundle_luau, build_roblox_ui_bundle_rbxmx, build_ui_from_dsl, export_spec_shapes_to_dir, RobloxUiExportOptions, UiBundleView};
+
+    let hud_dsl = r#"
+ui 1920x1080 mode=hud font=montserrat title="HUD"
+zstack HUD anchor=fill {
+  vstack TopCenter anchor=tc off=0,72 size=360,72 gap=8 pad=8 bg=#1e293b,#0f172a border=#09111f stroke=2 rim=#60a5fa pat=studs rad=14 {
+    bar HpBar "HP 75%" val=0.75 h=26 accent=#16a34a,#15803d bg=#0f172a border=#09111f stroke=2 fg=#ffffff font_px=15 rad=10
+  }
+  hstack HotbarLeft anchor=bl off=24,-28 size=176,82 gap=10 pad=8 align=center bg=#1e293b,#0f172a border=#09111f stroke=2 rim=#60a5fa pat=studs rad=16 {
+    slot SlotSword "1" w=68 h=64 icon=sword bg=#0369a1,#0c4a6e border=#09111f stroke=2 rim=#7dd3fc pat=studs fg=#ffffff rad=12
+  }
+  btn VipBtn "VIP X2" anchor=bc off=0,-28 size=180,60 font_px=22 bg=#7e22ce,#4c1d95 border=#09111f stroke=3 pat=rainbow rad=14 fg=#ffffff anim=rainbow
+}
+"#;
+    let modal_dsl = r#"
+ui 1920x1080 mode=modal font=montserrat title="ShopModal"
+vstack ShopModal anchor=c size=820,460 pad=20 gap=12 bg=#1e293b,#0f172a border=#09111f stroke=2 rim=#60a5fa pat=studs rad=20 {
+  btn CloseShopBtn "" size=60,60 icon=close bg=#b91c1c,#7f1d1d border=#09111f stroke=2 rim=#fecaca pat=studs rad=14 fg=#ffffff
+  grid CatalogScroll size=780,320 cols=3 gap=12 pad=8 scroll=y bg=#0f172a,#0b1120 border=#1e293b stroke=2 rim=#60a5fa pat=studs rad=14 {
+    btn Card1Buy "BUY 199" w=200 h=48 font_px=20 bg=#15803d,#14532d border=#09111f stroke=3 rim=#86efac pat=studs_stripes rad=10 fg=#ffffff anim=shine
+  }
+}
+"#;
+    let settings_dsl = r#"
+ui 1920x1080 mode=modal font=montserrat title="SettingsModal"
+vstack SettingsModal anchor=c size=560,360 pad=20 gap=14 bg=#1e293b,#0f172a border=#09111f stroke=2 rim=#60a5fa pat=studs rad=20 {
+  toggle MusicToggle "MUSIC" val=1 size=520,52 font_px=20 accent=#22c55e bg=#334155 border=#09111f stroke=2 fg=#ffffff
+  slider MasterVol "MASTER VOLUME" val=0.75 size=520,62 font_px=18 accent=#38bdf8 bg=#0f172a border=#09111f stroke=2 fg=#ffffff
+  input PromoInput "Enter redeem code..." size=520,52 font_px=18 bg=#0f172a border=#475569 stroke=2 fg=#ffffff rad=12
+}
+"#;
+    let (hud_spec, _) = build_ui_from_dsl(hud_dsl);
+    let (modal_spec, _) = build_ui_from_dsl(modal_dsl);
+    let (set_spec, _) = build_ui_from_dsl(settings_dsl);
+    let views = vec![
+        UiBundleView { name: "HUD".into(), spec: hud_spec.clone(), is_modal: false, initial_visible: true },
+        UiBundleView { name: "ShopModal".into(), spec: modal_spec, is_modal: true, initial_visible: false },
+        UiBundleView { name: "SettingsModal".into(), spec: set_spec, is_modal: true, initial_visible: false },
+    ];
+    let opts = RobloxUiExportOptions { view_module: true, rasterize_shapes: false, ..Default::default() };
+    let luau = build_roblox_ui_bundle_luau("TortureUI", &views, &HashMap::new(), &opts);
+    // Zero leaked `Cap` ref, modal generation guard, toggle/close/rainbow/shine/slider-knob parity
+    assert!(luau.contains("Cap = true"), "Cap must be in _INTERNAL_NAMES");
+    assert!(luau.contains("_modalGen += 1"), "Modal race guard _modalGen required");
+    assert!(luau.contains("knob.Position = UDim2.fromScale(r, 0.5)"), "SetBar must update slider Knob");
+    assert!(luau.contains("addVectorIcon(") && luau.contains("\"sword\""), "Slot must emit VectorIcon fallback");
+    assert!(luau.contains("addCloseX(") && luau.contains("CloseIcon"), "Close button must emit CloseIcon + auto-wire closeModals");
+    assert!(luau.contains("addShineSweep(") && luau.contains("Pattern\", \"rainbow\""), "Shine + rainbow animations must be emitted");
+    assert!(luau.contains("modalGui :: Instance"), "Strict Luau cast for modalGui required");
+    // ScrollingFrame must NOT get a BgFill sibling competing with UIGridLayout
+    let sc_idx = luau.find("\"CatalogScroll\"").expect("CatalogScroll missing");
+    let sc_slice = &luau[sc_idx..(sc_idx + 600).min(luau.len())];
+    assert!(!sc_slice.contains("\"BgFill\""), "ScrollingFrame must NOT insert BgFill sibling:\n{}", sc_slice);
+
+    let rbxmx = build_roblox_ui_bundle_rbxmx("TortureUI", &views, &HashMap::new(), &opts);
+    assert!(rbxmx.contains("<string name=\"Name\">TortureUI_Modals</string>"), "Modals ScreenGui required in .rbxmx");
+    assert!(rbxmx.contains("<string name=\"Name\">Track</string>") && rbxmx.contains("<string name=\"Name\">Knob</string>"), "Toggle/Slider Track & Knob required in .rbxmx");
+    assert!(rbxmx.contains("<string name=\"Name\">_MFAnim</string>") && rbxmx.contains("<string name=\"Name\">_MFPattern</string>"), "Animation tags required in .rbxmx");
+
+    // Verify icon2d rasterization generates 128x128 PNG
+    let tmp = std::env::temp_dir().join("mf_torture_icon_raster");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (ico_spec, _) = build_ui_from_dsl("ui 300x100\nicon2d ShopIco icon=hammer x=10 y=10 w=28 h=28 fg=#ffffff");
+    let shapes = export_spec_shapes_to_dir(&ico_spec, &tmp, true).unwrap();
+    assert_eq!(shapes.len(), 1, "icon2d must rasterize when rasterize_shapes=true");
+    assert!(shapes[0].w >= 128 && shapes[0].h >= 128, "icon2d must supersample >= 128px");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn roblox_ui_import_mcp_tool_stages_hashed_assets_manifest_and_fixes_parity() {
+    let tmp = std::env::temp_dir().join(format!("mf_studio_import_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let hud_dsl = r#"
+ui 1920x1080 mode=hud font=montserrat title="UniversalHUD"
+zstack HUD anchor=fill {
+  vstack TopLeft anchor=tl off=24,64 size=420,164 gap=10 pad=12 bg=#1e293b,#0f172a border=#09111f stroke=2 rim=#38bdf8 pat=studs rad=16 {
+    bar HpBar "HP 860 / 1000" val=0.86 h=32 skew=12 accent=#ef4444,#b91c1c bg=#0f172a border=#09111f stroke=2 fg=#ffffff font_px=16 rad=8
+    hstack SubRow h=86 gap=12 align=center {
+      radial UltGauge "78%" val=0.78 w=80 h=80 accent=#f59e0b bg=#0f172a fg=#ffffff font_px=20
+      cooldown_radial DashCd "2.4s" val=0.48 w=80 h=80 icon=bolt bg=#1e3a8a,#0f172a accent=#38bdf8 fg=#ffffff rad=14
+      slot SlotNova "NOVA" sub="x3" w=80 h=80 icon=flame bg=#7c2d12,#431407 border=#09111f stroke=2 rim=#fb923c pat=studs fg=#ffffff rad=14
+    }
+  }
+  btn ShopBtn "SHOP" anchor=tr off=-24,64 size=180,58 icon=shop font_px=22 bg=#22c55e,#15803d border=#09111f stroke=3 rim=#bbf7d0 pat=studs_stripes rad=14 fg=#ffffff
+}
+"#;
+    let modal_dsl = r#"
+ui 1920x1080 mode=modal font=montserrat title="ShopModal"
+vstack ShopModal anchor=c size=760,460 pad=20 gap=14 bg=#1e293b,#0f172a border=#09111f stroke=2 rim=#60a5fa pat=studs rad=20 {
+  btn ShopBtn "BUY NOW" size=240,56 icon=coin font_px=22 bg=#f59e0b,#d97706 border=#09111f stroke=3 rim=#fde68a pat=studs_stripes rad=14 fg=#ffffff
+}
+"#;
+
+    let preview_png = tmp.join("preview.png");
+    let mut eng = SceneEngine::empty();
+    let req = json!({
+        "jsonrpc": "2.0", "id": 991, "method": "tools/call",
+        "params": {
+            "name": "roblox_ui_import",
+            "arguments": {
+                "shared_gui": "UniversalHUD",
+                "studio_content_dir": tmp.to_string_lossy().to_string(),
+                "preview_out": preview_png.to_string_lossy().to_string(),
+                "views": [
+                    { "name": "HUD", "dsl": hud_dsl, "mode": "hud", "visible": true },
+                    { "name": "ShopModal", "dsl": modal_dsl, "mode": "modal", "visible": false }
+                ]
+            }
+        }
+    });
+    let resp = crate::mcp::handle_rpc_line(&mut eng, None, &req.to_string()).expect("roblox_ui_import resp");
+    let txt = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    let parsed: serde_json::Value = serde_json::from_str(txt).expect("valid json");
+    assert_eq!(parsed["ok"], json!(true), "roblox_ui_import failed: {}", txt);
+    assert!(preview_png.is_file(), "preview_out PNG must be written");
+
+    let stage = &parsed["studio_stage"];
+    let rbxmx_path = stage["rbxmx_path"].as_str().unwrap();
+    let manifest_path = stage["manifest_path"].as_str().unwrap();
+    let studio_uri = stage["studio_uri"].as_str().unwrap();
+    assert!(std::path::Path::new(rbxmx_path).is_file(), "staged .rbxmx missing");
+    assert!(std::path::Path::new(manifest_path).is_file(), "manifest.rbxmx missing");
+    assert!(studio_uri.starts_with("rbxasset://meshforge_import/universalhud/universalhud_"), "hashed rbxmx URI expected: {}", studio_uri);
+
+    let manifest_xml = std::fs::read_to_string(manifest_path).unwrap();
+    assert!(manifest_xml.contains("<string name=\"Name\">Revision</string>"));
+    assert!(manifest_xml.contains(studio_uri), "manifest must point to exact hashed studio_uri");
+
+    let xml = std::fs::read_to_string(rbxmx_path).unwrap();
+    // 1. Anti-aliased radial ring uses RingArt ImageLabel + TextStroke (no jagged half-clips)
+    let rad_xml = extract_item_xml(&xml, "UltGauge");
+    assert!(rad_xml.contains("<string name=\"Name\">RingArt</string>"), "radial must use staged RingArt:\n{}", rad_xml);
+    assert!(rad_xml.contains("<string name=\"Name\">TextStroke</string>"), "radial Label must have TextStroke");
+    assert!(!rad_xml.contains("<string name=\"Name\">RightClip</string>"), "staged radial must not emit jagged RightClip");
+
+    // 2. Cooldown radial has ClipsDescendants=true, staged crisp CooldownArt (12-o'clock clockwise sweep), and TextStroke on CooldownLabel
+    let cd_xml = extract_item_xml(&xml, "DashCd");
+    assert!(cd_xml.contains("<bool name=\"ClipsDescendants\">true</bool>"));
+    assert!(cd_xml.contains("<string name=\"Name\">CooldownArt</string>") && cd_xml.contains("cd_v0_hud_DashCd_"), "cooldown_radial must stage crisp CooldownArt:\n{}", cd_xml);
+    assert!(cd_xml.contains("<string name=\"Name\">TextStroke</string>"), "CooldownLabel must have TextStroke");
+
+    // 3. Slot uses distinct ShapeArt (bg) and Icon (ico_...) + Label + Qty with TextStroke (NEVER duplicates ShapeArt into Icon!)
+    let slot_xml = extract_item_xml(&xml, "SlotNova");
+    assert!(slot_xml.contains("<string name=\"Name\">ShapeArt</string>") && slot_xml.contains("shape_v0_hud_SlotNova_"));
+    assert!(slot_xml.contains("<string name=\"Name\">Icon</string>") && slot_xml.contains("ico_v0_hud_SlotNova_"), "slot must use dedicated __icon PNG:\n{}", slot_xml);
+    assert!(slot_xml.contains("<string name=\"Name\">Label</string>") && slot_xml.contains(">NOVA<"));
+    assert!(slot_xml.contains("<string name=\"Name\">Qty</string>") && slot_xml.contains(">x3<"));
+
+    // 4. Skewed bar uses ShapeArt and skips clashing rectangular Fill Frame
+    let bar_xml = extract_item_xml(&xml, "HpBar");
+    assert!(bar_xml.contains("<string name=\"Name\">ShapeArt</string>"));
+    assert!(!bar_xml.contains("<string name=\"Name\">Fill</string>"), "skewed rasterized bar must NOT emit clashing rectangular Fill:\n{}", bar_xml);
+
+    // 5. Same widget ID (`ShopBtn`) in HUD vs ShopModal gets DISTINCT per-view staged assets (zero collision!)
+    assert!(xml.contains("ico_v0_hud_ShopBtn_") && xml.contains("ico_v1_shopmodal_ShopBtn_"), "per-view assets must not clobber same widget ID across views");
+    // 5b. Inline-icon buttons MUST emit TextWrapped=true alongside TextScaled=true (Roblox resets TextScaled=false if TextWrapped=false follows!)
+    assert!(!xml.contains("<bool name=\"TextScaled\">true</bool><bool name=\"TextWrapped\">false</bool>"), "TextScaled=true must NEVER be followed by TextWrapped=false");
+
+    // 6. Zero-HTTP Studio plugin includes manifest auto-watch loop
+    let plugin_src = crate::game_export::build_unified_roblox_plugin_luau();
+    assert!(plugin_src.contains("rbxasset://meshforge_import/manifest.rbxmx") && plugin_src.contains("localAutoWatch = true"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn full_bleed_stylized_store_italic_arc_evenodd_and_no_rot_leak() {
+    let dsl = r#"
+ui 1920x1080 mode=modal font=montserrat title="StylizedStoreTest"
+panel bg_root rect=0,0,1920,1080 bg=#8048f6,#9f60ff pat=star_grid stroke=0 rad=0 shadow=false role=backdrop
+path left_rail "M -12,-12 L 260,-12 L 40,620 L 200,560 L 30,1092 L -12,1092 Z" viewbox="0 0 300 1080" rect=0,0,300,1080 anchor=ml bg=#6b2ee6,#541dd4 border=#160724 stroke=10 shadow=false role=fx
+text muted_tab "OFFERS" rect=480,70,180,44 fg=#cbb2fe op=0.72 font=extrabold_italic font_px=30 align=center stroke=0
+panel card1 rect=320,250,480,540 bg=#f9a8d4,#d946ef pat=sunburst_halftone grad=radial border=#2e0845 stroke=4 rim=#ffffff skew=48 rad=0 glow=#fdf4ff glow_r=36 glow_op=0.82
+panel dia_bg rect=280,740,86,86 bg=#9333ea,#4c1d95 border=#ffffff stroke=3 rot=45 rad=4
+text dia_txt "SEASON\nENDS" rect=284,758,78,50 fg=#ffffff font=black_italic font_px=13 align=center tborder=#2e1065 tstroke=2
+path ring_clock "M 50,6 A 44,44 0 1,0 50,94 A 44,44 0 1,0 50,6 Z M 50,18 A 32,32 0 1,0 50,82 A 32,32 0 1,0 50,18 Z" viewbox="0 0 100 100" rect=500,760,40,40 bg=#ffffff,#ffffff stroke=0
+"#;
+    let (spec, rep) = build_ui_from_dsl(dsl);
+    assert!(rep.warnings.is_empty(), "Unexpected warnings: {:?}", rep.warnings);
+
+    // 1. Even-odd + SVG `A` arc cutout punches transparent hole in center of ring_clock
+    let (pw, _ph, rgba) = render_ui_grid_rgba(&spec);
+    let ring_center = ((780 * pw + 520) * 4) as usize;
+    let ring_edge = ((764 * pw + 520) * 4) as usize;
+    assert!(rgba[ring_edge] > 235 && rgba[ring_edge + 1] > 235, "SVG A arc ring rim must be white");
+    assert!(rgba[ring_center] < 235 || rgba[ring_center + 1] < 235, "Even-odd SVG cutout center must NOT be solid white");
+
+    // 2. Full-bleed modal emits IgnoreGuiInset=true, ScreenInsets=0, ModalBackdrop, NO *_Backdrop duplicate ScreenGui
+    let xml = export_roblox_rbxmx_with_options(&spec, &HashMap::new(), &RobloxUiExportOptions::default());
+    assert!(xml.contains("<bool name=\"IgnoreGuiInset\">true</bool><token name=\"ScreenInsets\">0</token>"));
+    assert!(xml.contains("<string name=\"Name\">ModalBackdrop</string>"));
+    assert!(!xml.contains("StylizedStoreTest_Backdrop"), "full-bleed modal must not emit redundant dark backdrop ScreenGui");
+
+    // 3. Edge-docked `left_rail` (`anchor=ml`) promoted onto ScreenGui with DominantAxis=Height (1)
+    let rail_xml = extract_item_xml(&xml, "left_rail");
+    assert!(rail_xml.contains("<token name=\"DominantAxis\">1</token>"), "edge-docked rail must use DominantAxis=Height:\n{}", rail_xml);
+
+    // 4. Italic font emits <Style>Italic</Style> and TextTransparency matches op=0.72
+    let tab_xml = extract_item_xml(&xml, "muted_tab");
+    assert!(tab_xml.contains("<Style>Italic</Style>"), "italic font must emit Style=Italic:\n{}", tab_xml);
+    assert!(tab_xml.contains("<float name=\"TextTransparency\">0.280</float>"), "op=0.72 must emit TextTransparency=0.280:\n{}", tab_xml);
+
+    // 5. Unrotated `dia_txt` MUST NOT be auto-parented inside 45-deg rotated `dia_bg` (prevents +45 deg text rotation leak!)
+    let dia_bg_xml = extract_item_xml(&xml, "dia_bg");
+    assert!(!dia_bg_xml.contains("<string name=\"Name\">dia_txt</string>"), "unrotated text must NOT be nested inside rotated diamond:\n{}", dia_bg_xml);
+    let dia_txt_xml = extract_item_xml(&xml, "dia_txt");
+    assert!(!dia_txt_xml.contains("<float name=\"Rotation\">45"), "dia_txt must remain horizontal:\n{}", dia_txt_xml);
+
+    // 6. Full-bleed modal UIAnimator skips WaitForChild 2s stall and preserves opaque ModalBackdrop (never fades to 0.45!)
+    assert!(xml.contains("local isFullBleedModal = inlineBd ~= nil"), "UIAnimator must detect inline full-bleed ModalBackdrop");
+    assert!(xml.contains("if isModal and not isFullBleedModal then"), "UIAnimator must not dim or blur opaque full-bleed ModalBackdrop");
+    // 7. `rect=x,y,w,h anchor=ml` preserves explicit x=0 instead of clobbering with default 24px margin!
+    let rail_layer = spec.layers.iter().find(|l| l.id == "left_rail").expect("left_rail");
+    assert_eq!(rail_layer.x, 0, "anchor=ml with explicit rect=0,0,... must keep x=0");
 }
