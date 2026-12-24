@@ -274,6 +274,12 @@ fn is_plugin_install_path(norm_path: &str) -> bool {
         || low.contains("/plugins/meshforge/bin")
 }
 
+fn is_abs_cross_platform(norm_path: &str) -> bool {
+    let b = norm_path.as_bytes();
+    norm_path.starts_with('/')
+        || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/')
+}
+
 /// Infer `(project_key, optional_external_root_dir)` for ANY workspace-relative or absolute path.
 pub(crate) fn infer_project_for_path(raw_path: &str) -> Option<(String, Option<PathBuf>)> {
     let norm = norm_slash(raw_path);
@@ -283,7 +289,7 @@ pub(crate) fn infer_project_for_path(raw_path: &str) -> Option<(String, Option<P
 
     // 1) Relative path inside workspace root (`projects/<name>/...`, `examples/...`, etc.)
     let path_obj = Path::new(&norm);
-    if !path_obj.is_absolute() {
+    if !path_obj.is_absolute() && !is_abs_cross_platform(&norm) {
         let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
         if parts.len() >= 2 && matches!(parts[0], "projects" | "exports" | "renders") {
             return Some((parts[1].to_string(), None));
@@ -1017,6 +1023,10 @@ mod tests {
 
         let (k4, _) = infer_project_for_path("projects/ichigo/scene.mforge").unwrap();
         assert_eq!(k4, "ichigo");
+
+        let (k5, r5) = infer_project_for_path("/work/games/CafeRush/meshforge/qa/hud_v6.png").unwrap();
+        assert_eq!(k5, "CafeRush");
+        assert_eq!(r5.unwrap().to_string_lossy().replace('\\', "/"), "/work/games/CafeRush");
 
         assert!(infer_project_for_path(r"d:\tmp\mf_preview_bg_1\a.png").is_none());
         assert!(infer_project_for_path(r"d:\home\.gemini\config\plugins\meshforge\bin\meshforge.exe").is_none());

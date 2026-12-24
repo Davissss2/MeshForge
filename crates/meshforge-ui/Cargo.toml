@@ -1,6 +1,6 @@
 [package]
 name = "meshforge-ui"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 description = "MeshForge pure-Rust Game UI Maker, auto-layout solver, WCAG auditor & multi-engine UI compiler"

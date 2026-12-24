@@ -48,7 +48,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "meshforge"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "meshforge-engine",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "meshforge-engine"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "meshforge-presets",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "meshforge-game-export"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "meshforge-engine",
  "serde",
@@ -80,11 +80,11 @@ dependencies = [
 
 [[package]]
 name = "meshforge-presets"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "meshforge-ui"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "meshforge-engine",

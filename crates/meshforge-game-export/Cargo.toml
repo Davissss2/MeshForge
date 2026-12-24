@@ -1,6 +1,6 @@
 [package]
 name = "meshforge-game-export"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 description = "MeshForge multi-engine exporters (Roblox Studio Luau/RBXMX, Godot 4, Unity, Unreal Engine 5)"
