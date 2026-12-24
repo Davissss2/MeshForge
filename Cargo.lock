@@ -51,6 +51,44 @@ name = "meshforge"
 version = "0.5.1"
 dependencies = [
  "flate2",
+ "meshforge-engine",
+ "meshforge-game-export",
+ "meshforge-presets",
+ "meshforge-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "meshforge-engine"
+version = "0.5.1"
+dependencies = [
+ "flate2",
+ "meshforge-presets",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "meshforge-game-export"
+version = "0.5.1"
+dependencies = [
+ "meshforge-engine",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "meshforge-presets"
+version = "0.5.1"
+
+[[package]]
+name = "meshforge-ui"
+version = "0.5.1"
+dependencies = [
+ "flate2",
+ "meshforge-engine",
+ "meshforge-game-export",
  "serde",
  "serde_json",
 ]

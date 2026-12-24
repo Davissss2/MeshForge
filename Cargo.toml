@@ -1,3 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/meshforge-presets",
+    "crates/meshforge-engine",
+    "crates/meshforge-game-export",
+    "crates/meshforge-ui",
+]
+default-members = [
+    ".",
+    "crates/meshforge-presets",
+    "crates/meshforge-engine",
+    "crates/meshforge-game-export",
+    "crates/meshforge-ui",
+]
+
 [package]
 name = "meshforge"
 version = "0.5.1"
@@ -11,27 +28,42 @@ default = []
 web-ui = []
 
 [dependencies]
+meshforge-presets = { path = "crates/meshforge-presets" }
+meshforge-engine = { path = "crates/meshforge-engine" }
+meshforge-game-export = { path = "crates/meshforge-game-export" }
+meshforge-ui = { path = "crates/meshforge-ui" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 flate2 = "1"
 
+# Fast-compile aligned dev & test profiles:
+# - Workspace crates compile at opt-level=0, debug=0, 256 CGUs -> instant incremental check/build/test
+# - External deps (serde, serde_json, flate2) compile once at opt-level=2 and stay cached
+# - `dev` and `test` share identical settings so Cargo never duplicates `.rlib` caches in target/debug
 [profile.dev]
 opt-level = 0
 debug = 0
-codegen-units = 128
+codegen-units = 256
 incremental = true
 
 [profile.dev.package."*"]
 opt-level = 2
 
 [profile.test]
-opt-level = 1
+opt-level = 0
 debug = 0
-codegen-units = 128
+codegen-units = 256
 incremental = true
 
 [profile.test.package."*"]
 opt-level = 2
+
+# Keep heavy CPU render/pathtrace kernel fast enough during test execution while keeping test harness instant
+[profile.test.package.meshforge-engine]
+opt-level = 1
+
+[profile.dev.package.meshforge-engine]
+opt-level = 1
 
 [profile.release]
 opt-level = 2

@@ -12,6 +12,8 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "version",
     "setup",
     "doctor",
+    "update",
+    "self-update",
     "init",
     "mcp-config",
     "exec",
@@ -112,7 +114,8 @@ pub fn run_doctor(args: &[String]) {
         "spec_topics": ["core", "geo", "vfx", "anim", "ui", "sfx", "export"],
         "env": {
             "ROBLOX_OPEN_CLOUD_API_KEY_set": roblox_cloud_configured
-        }
+        },
+        "auto_update": crate::cli_update::doctor_update_status_json()
     });
 
     if as_json {
@@ -120,6 +123,7 @@ pub fn run_doctor(args: &[String]) {
         return;
     }
 
+    let upd = crate::cli_update::load_update_state();
     println!("MeshForge Doctor");
     println!("  Version     : {} ({}-{})", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, std::env::consts::OS);
     println!("  Binary      : {}", exe_path);
@@ -128,6 +132,7 @@ pub fn run_doctor(args: &[String]) {
     println!("  Presets     : {} 3D + {} SFX | Spec topics: core, geo, vfx, anim, ui, sfx, export", preset_count, crate::sfx::list_sfx_presets().len());
     println!("  Video       : native MJPEG+PCM AVI & GIF ready | ffmpeg pipe: {}", if ffmpeg_available { "available (.mp4/.webm/.mov)" } else { "optional (not in PATH, auto-fallback .avi)" });
     println!("  MCP Stdio   : ready (run `meshforge setup` to auto-connect AI editors, or `meshforge mcp-config` for JSON)");
+    println!("  Auto-Update : {} (run `meshforge update --check` or `meshforge update --auto on|notify|off`)", upd.policy);
     println!("  Roblox Cloud: {}", if roblox_cloud_configured { "configured (env var set)" } else { "optional (not set)" });
 }
 

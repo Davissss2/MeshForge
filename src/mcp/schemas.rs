@@ -528,13 +528,14 @@ pub(super) fn tools_list() -> &'static Value {
                         "out_glb": { "type": "string" },
                         "out_fbx": { "type": "string" },
                         "out_blender_py": { "type": "string" },
-                        "articulated": { "type": "boolean" }
+                        "articulated": { "type": "boolean" },
+                        "emit_outline_hull": {}
                     }
                 }
             }),
             json!({
                 "name": "roblox_install_rig",
-                "description": "Emit RigInstaller Luau.",
+                "description": "RigInstaller Luau.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

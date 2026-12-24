@@ -5163,6 +5163,7 @@ Frame Time: 0.1
             morphs: Vec::new(),
             is_ref: false,
             face_mats: Vec::new(),
+            inverted_hull: false,
         });
         let fbx_bytes = crate::export::export_fbx_binary(&fbx_single, &crate::export::FbxExportOptions {
             merge_meshes: true,
@@ -7141,6 +7142,193 @@ hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#1820
         assert_eq!(tools_arr[0]["attach"], serde_json::json!("r6_noob:Right Arm"));
         assert_eq!(aud_json["weapon_body_clip"]["attach"], serde_json::json!("r6_noob:Right Arm"));
         assert_eq!(aud_json["weapon_body_clip"]["tool_id"], serde_json::json!("__ref_tool_sword"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_inverted_outline_hull_dsl_skinning_fbx_glb_roblox() {
+        // 1. Exact user repro: SDF wing + outline_hull wing wing_outline t=0.05 m=Outline
+        let mut eng = SceneEngine::empty();
+        let rep = eng.exec(
+            r#"
+            mat Base #ffffff r=0.5 m=0.0 outline=0.05 outline_c=#0c0a12
+            mat Outline #0c0a12 r=0.9 m=0.0
+            sdf wing "ell:0,1,0,2.5,0.2,0.8|s+0.1:ell:2.0,1.2,0,1.2,0.15,0.6" 24 m=Base
+            normals wing outside
+            outline_hull wing wing_outline t=0.05 m=Outline
+            "#,
+        );
+        assert!(rep.ok && rep.errors.is_empty(), "outline_hull DSL failed: {:?}", rep.errors);
+
+        let stats = eng.spatial_query_json("stats", &[]).unwrap();
+        let objs = stats["objects"].as_array().unwrap();
+        let wing_st = objs.iter().find(|o| o["id"] == "wing").unwrap();
+        let out_st = objs.iter().find(|o| o["id"] == "wing_outline").unwrap();
+
+        let wing_tris = wing_st["tris"].as_u64().unwrap();
+        let out_tris = out_st["tris"].as_u64().unwrap();
+        assert!(wing_tris >= 100, "expected SDF wing tris, got {}", wing_tris);
+        assert_eq!(out_tris, wing_tris, "outline_hull must have exact 1x triangles (zero inner/rim)");
+        assert!(wing_st["signed_volume"].as_f64().unwrap() > 0.0);
+        assert!(out_st["signed_volume"].as_f64().unwrap() < 0.0, "outline_hull must have negative signed_volume");
+        assert_eq!(out_st["inverted_hull"], serde_json::json!(true));
+
+        // Verify AABB expanded ~+0.05 on every axis
+        for ax in 0..3 {
+            let dmin = wing_st["aabb_min"][ax].as_f64().unwrap() - out_st["aabb_min"][ax].as_f64().unwrap();
+            let dmax = out_st["aabb_max"][ax].as_f64().unwrap() - wing_st["aabb_max"][ax].as_f64().unwrap();
+            assert!((dmin - 0.05).abs() < 0.02, "axis {} min expansion mismatch: {}", ax, dmin);
+            assert!((dmax - 0.05).abs() < 0.02, "axis {} max expansion mismatch: {}", ax, dmax);
+        }
+
+        // Scene audit must NOT flag intentional inverted_hull as an inverted-winding error
+        let audit_str = eng.audit_scene().to_string();
+        assert!(
+            !audit_str.contains("Inverted winding"),
+            "scene_audit must not warn on intentional inverted_hull: {}",
+            audit_str
+        );
+
+        // 2. Wildcard + exclude + merge=0 vs merge=1
+        let mut eng_multi = SceneEngine::empty();
+        let rep_m = eng_multi.exec(
+            r#"
+            mat Body #ffffff r=0.5 m=0.0
+            mat Eye #111111 r=0.2 m=0.0
+            box body 1,1,1 @0,0.5,0 m=Body
+            sphere head 0.4 @0,1.3,0 m=Body
+            sphere eye_l 0.08 @-0.15,1.35,0.35 m=Eye
+            outline_hull all body_outline t=0.04 m=Outline exclude=eye_* merge=1
+            outline_hull * sep t=0.03 m=Outline exclude=eye_*,body_outline merge=0
+            "#,
+        );
+        assert!(rep_m.ok && rep_m.errors.is_empty(), "multi outline_hull failed: {:?}", rep_m.errors);
+        let body_m = eng_multi.get_object_mesh(eng_multi.state.objects.iter().find(|o| o.id == "body").unwrap());
+        let head_m = eng_multi.get_object_mesh(eng_multi.state.objects.iter().find(|o| o.id == "head").unwrap());
+        let merged_m = eng_multi.get_object_mesh(eng_multi.state.objects.iter().find(|o| o.id == "body_outline").unwrap());
+        assert_eq!(
+            merged_m.indices.len() / 3,
+            (body_m.indices.len() + head_m.indices.len()) / 3,
+            "merged outline_hull must equal sum of non-excluded source tris"
+        );
+        assert!(eng_multi.state.objects.iter().any(|o| o.id == "sep_body" && o.inverted_hull));
+        assert!(eng_multi.state.objects.iter().any(|o| o.id == "sep_head" && o.inverted_hull));
+        assert!(!eng_multi.state.objects.iter().any(|o| o.id.contains("eye_l") && o.inverted_hull));
+
+        // 3. Rigged mesh: 1:1 SkinWeights inheritance + FBX & GLB inverted-winding preservation
+        let mut eng_rig = SceneEngine::empty();
+        let rep_r = eng_rig.exec(
+            r#"
+            mat Base #ffffff r=0.5 m=0.0 outline=0.05 outline_c=#0c0a12
+            mat Outline #0c0a12 r=0.9 m=0.0
+            rig pet bone root none 0,0.5,0 0,1.2,0
+            rig pet bone wing_b root 0,1.0,0 2.5,1.1,0
+            sdf wing "ell:0,1,0,2.5,0.2,0.8|s+0.1:ell:2.0,1.2,0,1.2,0.15,0.6" 24 m=Base
+            normals wing outside
+            bind wing pet
+            outline_hull wing wing_outline t=0.05 m=Outline
+            "#,
+        );
+        assert!(rep_r.ok && rep_r.errors.is_empty(), "rigged outline_hull failed: {:?}", rep_r.errors);
+        let rig = eng_rig.state.rigs.get("pet").unwrap();
+        assert!(rig.bindings.iter().any(|b| b == "wing_outline"), "wing_outline must auto-bind to source rig");
+        let wing_obj = eng_rig.state.objects.iter().find(|o| o.id == "wing").unwrap();
+        let out_obj = eng_rig.state.objects.iter().find(|o| o.id == "wing_outline").unwrap();
+        let wing_mesh = eng_rig.get_object_mesh(wing_obj);
+        let out_mesh = eng_rig.get_object_mesh(out_obj);
+        let sw_wing = eng_rig.get_skin_weights(wing_obj, &wing_mesh, eng_rig.rest_world_matrix("wing"), rig);
+        let sw_out = eng_rig.get_skin_weights(out_obj, &out_mesh, eng_rig.rest_world_matrix("wing_outline"), rig);
+        assert_eq!(sw_out.joints, sw_wing.joints, "outline_hull must copy exact 1:1 Bone joint indices");
+        assert_eq!(sw_out.weights, sw_wing.weights, "outline_hull must copy exact 1:1 Bone skin weights");
+
+        // Export GLB (Roblox mode) and re-import to verify inverted winding is preserved (NOT auto-flipped outside!)
+        let glb_bytes = crate::export::export_glb_ex(&eng_rig, &crate::export::GlbExportOptions {
+            target_engine: "roblox".into(),
+            lod_ratio: 1.0,
+            max_tris: 18000,
+            embed_textures: false,
+        });
+        let imported_glb = crate::mesh::import_glb_scene(&glb_bytes, "g", 1.0).expect("re-import GLB");
+        let glb_out = imported_glb.objects.iter().find(|o| o.name.contains("wing_outline")).expect("wing_outline in GLB");
+        assert_eq!(glb_out.mesh.indices.len() / 3, wing_mesh.indices.len() / 3);
+        assert!(
+            crate::mesh::signed_volume(&glb_out.mesh) < 0.0,
+            "GLB Roblox export must preserve inverted winding on outline_hull, got {}",
+            crate::mesh::signed_volume(&glb_out.mesh)
+        );
+
+        // Export FBX (rigged) and re-import to verify inverted winding & Skin cluster survive FBX 7.4 roundtrip!
+        let fbx_bytes = crate::export::export_fbx_binary(&eng_rig, &crate::export::FbxExportOptions {
+            merge_meshes: false,
+            merge_by_material: false,
+            roblox_axes: true,
+            model_name: "PetWing".into(),
+            include_rigs: true,
+            uv_world_scale: 0.0,
+        });
+        let imported_fbx = crate::mesh::import_fbx_scene(&fbx_bytes, "f", 1.0).expect("re-import FBX");
+        let fbx_out = imported_fbx.objects.iter().find(|o| o.name.contains("wing_outline")).expect("wing_outline in FBX");
+        assert_eq!(fbx_out.mesh.indices.len() / 3, wing_mesh.indices.len() / 3);
+        assert!(
+            crate::mesh::signed_volume(&fbx_out.mesh) < 0.0,
+            "FBX export must preserve inverted winding on outline_hull, got {}",
+            crate::mesh::signed_volume(&fbx_out.mesh)
+        );
+
+        // 4. Auto-emit from `mat ... outline=0.05` + roblox_model_export CastShadow=false / DoubleSided=false
+        let tmp = std::env::temp_dir().join("mf_test_outline_hull_rbx");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut eng_auto = SceneEngine::empty();
+        assert!(eng_auto.exec(
+            r#"
+            mat Base #ffffff r=0.5 m=0.0 outline=0.05 outline_c=#0c0a12
+            sdf wing "ell:0,1,0,2.5,0.2,0.8|s+0.1:ell:2.0,1.2,0,1.2,0.15,0.6" 24 m=Base
+            normals wing outside
+            "#
+        ).ok);
+        let out_luau = tmp.join("WingPet.luau");
+        let out_rbxmx = tmp.join("WingPet.rbxmx");
+        let rpc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 91, "method": "tools/call",
+            "params": {
+                "name": "roblox_model_export",
+                "arguments": {
+                    "name": "WingPet",
+                    "out_dir": tmp.to_string_lossy().to_string(),
+                    "out_luau": out_luau.to_string_lossy().to_string(),
+                    "out_rbxmx": out_rbxmx.to_string_lossy().to_string(),
+                    "emit_outline_hull": true
+                }
+            }
+        }).to_string();
+        let res = crate::mcp::handle_rpc_line(&mut eng_auto, None, &rpc).unwrap();
+        assert_ne!(res["result"]["isError"], serde_json::json!(true), "roblox_model_export failed: {}", res);
+        let luau_txt = std::fs::read_to_string(&out_luau).unwrap();
+        assert!(luau_txt.contains("CastShadow = false"), "Roblox Luau must set CastShadow = false for Outline hull");
+        assert!(luau_txt.contains("DoubleSided = false"), "Roblox Luau must set DoubleSided = false for Outline hull");
+        let rbxmx_txt = std::fs::read_to_string(&out_rbxmx).unwrap();
+        assert!(rbxmx_txt.contains("<bool name=\"CastShadow\">false</bool>"), "Roblox RBXMX must set CastShadow=false for Outline hull");
+        assert!(rbxmx_txt.contains("<bool name=\"DoubleSided\">false</bool>"), "Roblox RBXMX must set DoubleSided=false for Outline hull");
+
+        // 5. Render sanity (GGX rasterizer + BVH pathtracer) on explicit outline_hull (mat outline=0 so ONLY the mesh hull renders!)
+        let mut eng_ren = SceneEngine::empty();
+        assert!(eng_ren.exec(
+            r#"
+            env studio
+            mat Base #ffffff r=0.5 m=0.0
+            mat Outline #0c0a12 r=0.9 m=0.0
+            sdf wing "ell:0,1,0,2.5,0.2,0.8|s+0.1:ell:2.0,1.2,0,1.2,0.15,0.6" 24 m=Base
+            normals wing outside
+            outline_hull wing wing_outline t=0.05 m=Outline
+            cam auto
+            "#
+        ).ok);
+        let png_ggx = crate::render::render_png_ex(&eng_ren, 256, 192, 64, 256);
+        assert!(png_ggx.len() > 2000 && &png_ggx[..4] == b"\x89PNG");
+        let png_pt = crate::pathtrace::pathtrace_png_ex(&eng_ren, 128, 96, 4, 64);
+        assert!(png_pt.len() > 1000 && &png_pt[..4] == b"\x89PNG");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

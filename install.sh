@@ -109,6 +109,7 @@ fi
 echo ""
 echo "MeshForge installed successfully!"
 echo "  Verify anytime : meshforge doctor"
+echo "  Update anytime : meshforge update (auto-updates silently in background every 12h)"
 echo "  Reconfigure MCP: meshforge setup"
 echo "  Build from src : cargo install --git https://github.com/${REPO}"
 echo ""

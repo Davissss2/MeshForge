@@ -83,7 +83,7 @@ jobs:
       - name: Run unit & integration tests (zero warnings)
         env:
           RUSTFLAGS: "-D warnings"
-        run: cargo test --release
+        run: cargo test --workspace --release
 
       - name: Build release binary (zero warnings)
         env:
@@ -97,6 +97,7 @@ jobs:
           BIN="./target/release/${{ matrix.bin }}"
           "$BIN" --version
           "$BIN" doctor --json
+          "$BIN" update --help > /dev/null
           "$BIN" setup --help > /dev/null
           "$BIN" setup --dry-run --json > /dev/null
           "$BIN" mcp-config --client generic --profile core

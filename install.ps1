@@ -109,6 +109,7 @@ try {
     Write-Host ""
     Write-Host "MeshForge installed successfully!" -ForegroundColor Green
     Write-Host "  Verify anytime : meshforge doctor"
+    Write-Host "  Update anytime : meshforge update (auto-updates silently in background every 12h)"
     Write-Host "  Reconfigure MCP: meshforge setup"
     Write-Host "  Build from src : cargo install --git https://github.com/$Repo"
     Write-Host ""

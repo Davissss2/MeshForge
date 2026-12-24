@@ -822,6 +822,7 @@ pub(super) fn export_split_articulated(
             morphs: Vec::new(),
             is_ref: false,
             face_mats: Vec::new(),
+            inverted_hull: false,
         });
         let part_fbx = export_fbx_binary(&tmp, &FbxExportOptions {
             merge_meshes: true,

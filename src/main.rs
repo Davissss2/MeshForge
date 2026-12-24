@@ -10,6 +10,7 @@ mod cli_dx;
 mod cli_qa;
 mod cli_setup;
 mod cli_sfx;
+mod cli_update;
 mod mcp;
 mod mcp_roblox;
 mod mcp_sfx;
@@ -46,6 +47,8 @@ GETTING STARTED:
   meshforge init [dir] [--template scene|hud|vfx|game] [--force]
                                             Scaffold a modular, zero-hardcode starter project (include + --var + auto-layout UI)
   meshforge doctor [--json]                 Verify installation, features, CPU/pool threads, presets & MCP readiness
+  meshforge update [--check|--auto on|notify|off|--version vX.Y.Z|--json]
+                                            Self-update to latest SHA-256 verified GitHub Release (auto-updates silently in background)
   meshforge mcp-config [--client generic|claude|cursor|vscode|antigravity] [--profile core|roblox|ui|all]
                                             Print ready-to-paste MCP client JSON using this binary's resolved path
   meshforge --version | -V                  Print version, target architecture & enabled features
@@ -284,12 +287,19 @@ fn main() {
         }
     }
 
+    cli_update::maybe_trigger_auto_update(cmd);
     let _cli_bus_guard = mcp::app_studio_bus::CliBusGuard::start(cmd, &args);
 
     match cmd {
         "__wizard" => cli_setup::run_interactive_wizard(true),
         "-h" | "--help" | "help" => print_help(),
         "-V" | "--version" | "version" => cli_dx::print_version(),
+        "update" | "self-update" | "self_update" => {
+            if let Err(e) = cli_update::run_update_cli(&args) {
+                eprintln!("update error: {}", e);
+                process::exit(1);
+            }
+        }
         "setup" | "install" => {
             if let Err(e) = cli_setup::run_setup_cli(&args) {
                 eprintln!("setup error: {}", e);
@@ -393,17 +403,33 @@ fn main() {
             let mut alpha = false;
             let mut strict = false;
             let mut critique = false;
+            let mut emit_outline_hull: Option<Option<f32>> = None;
             let mut cli_vars: Vec<(String, String)> = Vec::new();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
                     "--help" | "-h" => {
-                        println!("Usage: meshforge exec [\"<dsl>\"] [-f script.dsl | -i in.mforge|-] [--var k=v] [-o out.png|glb|obj|stl|mforge] [--res W|WxH] [--w W] [--h H] [--square] [--quality draft|high|ultra] [--pathtrace --samples 32] [--aov mode] [--sheet|--qa-sheet] [--strict]");
+                        println!("Usage: meshforge exec [\"<dsl>\"] [-f script.dsl | -i in.mforge|-] [--var k=v] [-o out.png|glb|fbx|obj|stl|mforge] [--emit-outline-hull <t|auto>] [--res W|WxH] [--w W] [--h H] [--square] [--quality draft|high|ultra] [--pathtrace --samples 32] [--aov mode] [--sheet|--qa-sheet] [--strict]");
                         return;
                     }
                     "-i" | "-f" | "--file" => { i += 1; in_file = args.get(i).cloned(); }
                     "--var" | "-D" => { i += 1; if let Some(v) = args.get(i).and_then(|s| scene::include::parse_var_arg(s)) { cli_vars.push(v); } }
                     "-o" => { i += 1; if let Some(o) = args.get(i) { out_files.push(o.clone()); } }
+                    "--emit-outline-hull" => {
+                        if let Some(next) = args.get(i + 1) {
+                            if next.eq_ignore_ascii_case("auto") {
+                                emit_outline_hull = Some(None);
+                                i += 1;
+                            } else if let Ok(t) = next.parse::<f32>() {
+                                emit_outline_hull = Some(Some(t));
+                                i += 1;
+                            } else {
+                                emit_outline_hull = Some(None);
+                            }
+                        } else {
+                            emit_outline_hull = Some(None);
+                        }
+                    }
                     "--res" => { i += 1; if let Some(r) = args.get(i) { parse_res_arg(r, &mut res_opt, &mut h_opt); } }
                     "--width" | "--w" => { i += 1; if let Some(wv) = args.get(i) { res_opt = wv.parse().ok(); } }
                     "--height" | "--h" => { i += 1; if let Some(hv) = args.get(i) { h_opt = hv.parse().ok(); } }
@@ -465,6 +491,9 @@ fn main() {
             }
             if let Some(t) = time_opt {
                 engine.state.timeline.time = t.max(0.0);
+            }
+            if let Some(hull_opt) = emit_outline_hull {
+                engine.emit_outline_hulls_for_export(hull_opt);
             }
             let eff_h = if square { Some(res) } else { h_opt };
             for out in out_files {

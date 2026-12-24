@@ -1191,6 +1191,29 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 // Bake minY = 0 (and horizontal bottom-center for non-articulated props) so Build Mode never sinks below floor!
                 super::handlers_roblox_split::bake_engine_pivot_bottom_center(&mut work_eng, !is_split_art_pre);
             }
+            if let Some(oh_val) = args.get("emit_outline_hull") {
+                match oh_val {
+                    Value::Bool(true) => { work_eng.emit_outline_hulls_for_export(None); }
+                    Value::Number(n) => {
+                        if let Some(t) = n.as_f64() {
+                            if t > 0.0 {
+                                work_eng.emit_outline_hulls_for_export(Some(t as f32));
+                            }
+                        }
+                    }
+                    Value::String(s) => {
+                        let st = s.trim();
+                        if st.eq_ignore_ascii_case("auto") || st.eq_ignore_ascii_case("true") {
+                            work_eng.emit_outline_hulls_for_export(None);
+                        } else if let Ok(t) = st.parse::<f32>() {
+                            if t > 0.0 {
+                                work_eng.emit_outline_hulls_for_export(Some(t));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let engine = &mut work_eng;
             let export_res = (|| -> Value {
             let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("MeshForgeModel");
@@ -1492,6 +1515,7 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     morphs: Vec::new(),
                     is_ref: false,
                     face_mats: Vec::new(),
+                    inverted_hull: false,
                 });
                 let glb = crate::export::export_glb_ex(&tmp, &crate::export::GlbExportOptions {
                     target_engine: "roblox".into(),
@@ -1600,15 +1624,20 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                 let mut seen_mats: Vec<String> = Vec::new();
                 let mut by_mat_world: std::collections::HashMap<String, crate::mesh::Mesh> = std::collections::HashMap::new();
                 let mut by_mat_count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+                let mut by_mat_inverted: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
                 for (o, m, wm) in engine.build_all_meshes() {
                     if !o.visible || o.is_ref || o.id.starts_with("UCX_") || m.positions.is_empty() { continue; }
                     if !seen_mats.iter().any(|x| x == &o.material) {
                         seen_mats.push(o.material.clone());
                     }
                     *by_mat_count.entry(o.material.clone()).or_insert(0) += 1;
+                    let inv_flag = by_mat_inverted.entry(o.material.clone()).or_insert(true);
+                    if !o.inverted_hull { *inv_flag = false; }
                     let mut world_m = (*m).clone();
                     world_m.transform(wm);
-                    crate::mesh::ensure_outward_winding(&mut world_m);
+                    if !o.inverted_hull {
+                        crate::mesh::ensure_outward_winding(&mut world_m);
+                    }
                     by_mat_world.entry(o.material.clone()).or_default().merge(&world_m);
                 }
                 let mut manifest_subs: Vec<Value> = Vec::new();
@@ -1618,6 +1647,33 @@ fn call_roblox_tool(engine: &mut SceneEngine, live_addr: Option<&str>, name: &st
                     let sub_name = format!("{}_{}", name, mid);
                     let default_mat = crate::scene::MaterialDef::default_mat(mid);
                     let mat = engine.state.materials.get(mid).unwrap_or(&default_mat);
+                    let is_inv_outline = by_mat_inverted.get(mid).copied().unwrap_or(false);
+                    if is_inv_outline {
+                        let c_rgb = crate::textures::hex_to_rgb_f32(&mat.color);
+                        let col_u8 = [
+                            (c_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                            (c_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                            (c_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                        ];
+                        let entry = crate::game_export::MaterialPbrEntry {
+                            submesh_name: sub_name.clone(),
+                            material: mid.clone(),
+                            alpha_mode: "Overlay".to_string(),
+                            double_sided: false,
+                            no_shadow: true,
+                            emissive_strength: 0.0,
+                            emissive_color: col_u8,
+                            roblox_material: String::new(),
+                            base_material: "SmoothPlastic".to_string(),
+                            material_variant: false,
+                            organic_pattern: false,
+                            studs_per_tile: 8.0,
+                            ..Default::default()
+                        };
+                        pbr.material_pbr.push(entry);
+                        sub_meta.push((sub_name, mid.clone(), String::new(), String::new(), String::new(), String::new(), String::new(), false));
+                        continue;
+                    }
                     let tex_has_metal = mat.texture.as_ref().map(|t| {
                         matches!(t.kind.as_str(), "rust" | "circuit" | "hex_armor" | "scifi_panel" | "forged_steel" | "damascus_steel" | "damascus" | "hamon")
                             || (t.kind == "graph" && (t.data.contains("metal") || t.data.contains("met=") || t.data.contains(",m=")))
