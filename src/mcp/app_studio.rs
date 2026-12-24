@@ -25,12 +25,20 @@ use crate::ui_maker::{
     render_dual_roblox_preview_png, render_ui_grid_png,
 };
 
-use super::app_studio_bus::{poll_bus_light, poll_external_activity, render_project_preview_cached};
+use super::app_preview::{
+    handle_meshforge_preview, preview_resource_entry, preview_tool_schema, read_preview_resource,
+    PREVIEW_APP_URI,
+};
+use super::app_studio_bus::{
+    load_3d_file_into_fresh_engine, poll_bus_light, poll_external_activity,
+    render_project_preview_cached,
+};
 use super::app_studio_live::{
     get_live_sfx_snapshot, get_live_ui_snapshot, get_media_item_json, live_hub_state_fields,
     record_live_media, record_live_sfx, record_live_ui, resolve_workspace_path,
     scan_workspace_files_cached, update_live_3d_stats,
 };
+use super::app_studio_projects::is_mesh_file_ext;
 
 pub(super) const STUDIO_APP_URI: &str = "ui://meshforge/studio.html";
 pub(super) const STUDIO_APP_MIME: &str = "text/html;profile=mcp-app";
@@ -48,18 +56,24 @@ pub(super) fn studio_icons_json() -> Value {
 
 pub(super) fn studio_resources_list() -> Value {
     json!({
-        "resources": [{
-            "uri": STUDIO_APP_URI,
-            "name": "MeshForge Studio",
-            "description": "Live Multi-AI Monitor, interactive 3D/Rig/VFX WebGL2 viewport, CPU PBR/AOV, 2D UI canvas, SFX audio player & real-time activity.",
-            "mimeType": STUDIO_APP_MIME,
-            "icons": studio_icons_json(),
-            "_meta": { "ui": { "prefersBorder": false } }
-        }]
+        "resources": [
+            {
+                "uri": STUDIO_APP_URI,
+                "name": "MeshForge Studio",
+                "description": "Live Multi-AI Monitor, interactive 3D/Rig/VFX WebGL2 viewport, CPU PBR/AOV, 2D UI canvas, SFX audio player & real-time activity.",
+                "mimeType": STUDIO_APP_MIME,
+                "icons": studio_icons_json(),
+                "_meta": { "ui": { "prefersBorder": false } }
+            },
+            preview_resource_entry()
+        ]
     })
 }
 
 pub(super) fn read_studio_resource(uri: &str) -> Result<Value, (i32, String)> {
+    if uri == PREVIEW_APP_URI {
+        return Ok(read_preview_resource());
+    }
     if uri != STUDIO_APP_URI {
         return Err((-32602, format!("Unknown resource URI: {}", uri)));
     }
@@ -94,6 +108,7 @@ pub(super) fn studio_tool_schemas() -> Vec<Value> {
             },
             "inputSchema": { "type": "object", "properties": { "file": { "type": "string" }, "dsl": { "type": "string" } } }
         }),
+        preview_tool_schema(),
         json!({
             "name": "meshforge_studio_action",
             "description": "App RPC.",
@@ -481,6 +496,7 @@ fn build_viewport_mesh_payload(engine: &SceneEngine) -> Value {
     json!({
         "version": engine.state.version,
         "time": cur_t,
+        "total_tris": total_raw_tris,
         "bounds": bounds,
         "meshes": out_meshes,
         "skeleton": {
@@ -677,6 +693,14 @@ fn handle_studio_action(engine: &mut SceneEngine, args: &Value) -> Result<Value,
             }
             render_project_preview_cached(src, sig, thumb)
         }
+        "preview_mesh" => {
+            let src = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
+            if src.trim().is_empty() || src == "live:3d" {
+                return Ok(build_viewport_mesh_payload(engine));
+            }
+            let tmp = load_3d_file_into_fresh_engine(src)?;
+            Ok(build_viewport_mesh_payload(&tmp))
+        }
         "set_clip" => {
             if let Some(cid) = args.get("clip").and_then(|v| v.as_str()) {
                 engine.state.timeline.active_clip = cid.to_string();
@@ -712,6 +736,13 @@ fn handle_studio_action(engine: &mut SceneEngine, args: &Value) -> Result<Value,
                     let mime = if low.ends_with(".gif") { "image/gif" } else { "image/png" };
                     let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or(fpath);
                     record_live_media(fname, "media", mime, &bytes);
+                    return Ok(build_studio_state_json(engine, false));
+                }
+                if is_mesh_file_ext(&low) {
+                    let fresh = load_3d_file_into_fresh_engine(fpath)?;
+                    let next_ver = engine.state.version + 1;
+                    *engine = fresh;
+                    engine.state.version = next_ver;
                     return Ok(build_studio_state_json(engine, false));
                 }
                 let p = resolve_workspace_path(fpath);
@@ -763,6 +794,12 @@ pub(super) fn try_call_studio_tool(engine: &mut SceneEngine, name: &str, args: &
                     let _ = handle_ui_action(&json!({ "file": fpath, "reset": true }), true);
                 } else if low.ends_with(".sfx") {
                     let _ = handle_sfx_action(&json!({ "file": fpath }), true);
+                } else if is_mesh_file_ext(&low) {
+                    if let Ok(fresh) = load_3d_file_into_fresh_engine(fpath) {
+                        let next_ver = engine.state.version + 1;
+                        *engine = fresh;
+                        engine.state.version = next_ver;
+                    }
                 } else {
                     let p = resolve_workspace_path(fpath);
                     if let Ok(raw) = std::fs::read_to_string(&p) {
@@ -796,6 +833,7 @@ pub(super) fn try_call_studio_tool(engine: &mut SceneEngine, name: &str, args: &
                 "structuredContent": compact
             }))
         }
+        "meshforge_preview" => Some(handle_meshforge_preview(engine, args)),
         "meshforge_studio_action" => {
             let payload = handle_studio_action(engine, args);
             Some(match payload {
@@ -857,5 +895,60 @@ mod tests {
 
         let p_3d = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"meshforge_studio_action","arguments":{"action":"project_preview","source":"live:3d","sig":"live:3d:test"}}}"#).unwrap();
         assert!(p_3d["result"]["structuredContent"]["data_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+
+        // Verify inline MeshForge Preview MCP App resource + OBJ preview + read-only preview_mesh
+        assert_eq!(rlist["result"]["resources"][1]["uri"], PREVIEW_APP_URI);
+        let pread = handle_rpc_line(&mut eng, None, r#"{"jsonrpc":"2.0","id":11,"method":"resources/read","params":{"uri":"ui://meshforge/preview.html"}}"#).unwrap();
+        let phtml = pread["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(phtml.contains("ui/initialize") && phtml.contains("preview_mesh"));
+
+        let tmp_obj = std::env::temp_dir().join("mf_test_inline_preview.obj");
+        let _ = std::fs::write(&tmp_obj, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+        let tmp_str = tmp_obj.to_string_lossy().replace('\\', "/");
+        let prev_req = json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "meshforge_preview",
+                "arguments": {
+                    "title": "OBJ Gallery",
+                    "items": [{ "path": tmp_str, "name": "TestTri", "badge": "Mesh", "subtitle": "OBJ test" }]
+                }
+            }
+        }).to_string();
+        let prev_res = handle_rpc_line(&mut eng, None, &prev_req).unwrap();
+        let prev_items = prev_res["result"]["structuredContent"]["items"].as_array().unwrap();
+        assert_eq!(prev_items.len(), 1);
+        assert_eq!(prev_items[0]["ext"], "OBJ");
+        assert_eq!(prev_items[0]["can_3d"], true);
+        assert_eq!(prev_items[0]["exists"], true);
+
+        let obj_png_req = json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "meshforge_studio_action",
+                "arguments": { "action": "project_preview", "source": tmp_str, "sig": "obj_test", "thumb": true }
+            }
+        }).to_string();
+        let obj_png = handle_rpc_line(&mut eng, None, &obj_png_req).unwrap();
+        assert!(obj_png["result"]["structuredContent"]["data_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+
+        let ver_before = eng.state.version;
+        let obj_mesh_req = json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "meshforge_studio_action",
+                "arguments": { "action": "preview_mesh", "source": tmp_str }
+            }
+        }).to_string();
+        let obj_mesh = handle_rpc_line(&mut eng, None, &obj_mesh_req).unwrap();
+        assert_eq!(obj_mesh["result"]["structuredContent"]["meshes"].as_array().unwrap().len(), 1);
+        assert_eq!(eng.state.version, ver_before, "preview_mesh must be read-only and never mutate active scene");
+        let _ = std::fs::remove_file(&tmp_obj);
     }
 }

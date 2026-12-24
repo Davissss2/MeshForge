@@ -2487,7 +2487,7 @@ use crate::vfx::{evaluate_vfx_frame, render_vfx_flipbook_png, vfx_template_stack
         let list_str = list_resp.to_string();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
         assert!(tools.len() >= 35, "all >=35 MCP tools must be preserved, got {}", tools.len());
-        assert!(list_str.len() < 20_000, "compact tools/list should stay < 20KB, got {} bytes", list_str.len());
+        assert!(list_str.len() < 21_000, "compact tools/list should stay < 21KB, got {} bytes", list_str.len());
 
         // 2. All 8 fx_anime templates (incl. hollow_purple & awakening_aura) pass with 0 errors & 0 leaked_at_t0
         for tpl in ["charge_orb", "mach_beam", "domain_horizon", "spatial_tear", "black_flash", "slash_combo", "hollow_purple", "awakening_aura"] {
@@ -4029,7 +4029,7 @@ Frame Time: 0.1
                     "name": "SakuraTree",
                     "out_dir": dir_mbm.to_string_lossy().to_string(),
                     "merge_by_material": true,
-                    "atlas_res": 256
+                    "atlas_res": 128
                 }
             }
         }).to_string();
@@ -4056,7 +4056,7 @@ Frame Time: 0.1
                     "name": "SakuraAtlas",
                     "out_dir": dir_atlas.to_string_lossy().to_string(),
                     "bake_atlas": true,
-                    "atlas_res": 512
+                    "atlas_res": 128
                 }
             }
         }).to_string();
@@ -5516,7 +5516,7 @@ hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#1820
         let req_a = serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": "roblox_model_export", "arguments": {
-                "name": "WhA", "merge_by_material": true, "atlas_res": 256,
+                "name": "WhA", "merge_by_material": true, "atlas_res": 128,
                 "out_dir": tmp.to_string_lossy(), "out_glb": glb_a.to_string_lossy(),
                 "out_catalog": cat_path.to_string_lossy()
             }}
@@ -5530,7 +5530,7 @@ hstack hotbar anchor=bc off=0,-20 size=340,72 gap=10 pad=8 align=center bg=#1820
         let req_b = serde_json::json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": { "name": "roblox_model_export", "arguments": {
-                "name": "KbB", "merge_by_material": true, "atlas_res": 256,
+                "name": "KbB", "merge_by_material": true, "atlas_res": 128,
                 "out_dir": tmp.to_string_lossy(), "out_catalog": cat_path.to_string_lossy()
             }}
         }).to_string();

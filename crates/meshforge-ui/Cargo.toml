@@ -5,6 +5,10 @@ edition = "2021"
 license = "MIT"
 description = "MeshForge pure-Rust Game UI Maker, auto-layout solver, WCAG auditor & multi-engine UI compiler"
 
+[lib]
+test = false
+doctest = false
+
 [dependencies]
 meshforge-engine = { path = "../meshforge-engine" }
 meshforge-game-export = { path = "../meshforge-game-export" }

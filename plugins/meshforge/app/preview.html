@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>MeshForge Preview</title>
+<style>
+:root{
+  --bg:var(--color-background-primary,#0e1016);
+  --bg2:var(--color-background-secondary,#151822);
+  --bg3:var(--color-background-tertiary,#1d2230);
+  --fg:var(--color-text-primary,#eef1f7);
+  --fg2:var(--color-text-secondary,#9aa3b5);
+  --bd:var(--color-border-primary,#272e3f);
+  --acc:#f97316;--acc2:#e11d48;--ok:#22c55e;--err:#ef4444;
+  --font:var(--font-sans,system-ui,-apple-system,Segoe UI,Roboto,sans-serif);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:transparent;color:var(--fg);font:12px/1.4 var(--font);overflow-x:hidden}
+#app{background:var(--bg);border:1px solid var(--bd);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+.hdr{display:flex;align-items:center;gap:8px;padding:8px 11px;background:var(--bg2);border-bottom:1px solid var(--bd);flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:7px;font-weight:700;font-size:12.5px}
+.brand svg{width:18px;height:18px;flex-shrink:0}
+.pill{padding:2px 7px;border-radius:999px;background:var(--bg3);border:1px solid var(--bd);color:var(--fg2);font-size:10.5px;white-space:nowrap}
+.spacer{flex:1}
+button{background:var(--bg3);color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:4px 9px;font:11px/1.2 var(--font);cursor:pointer;transition:border-color .15s,background .15s}
+button:hover{border-color:var(--acc)}
+button.primary{background:linear-gradient(135deg,var(--acc),var(--acc2));border:none;color:#fff;font-weight:600}
+button.active{border-color:var(--acc);color:var(--acc);background:rgba(249,115,22,.12)}
+button:disabled{opacity:.45;cursor:default}
+.body{padding:10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:9px}
+.card{background:var(--bg2);border:1px solid var(--bd);border-radius:8px;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;transition:border-color .15s,transform .12s}
+.card:hover{border-color:var(--acc);transform:translateY(-1px)}
+.thumb{position:relative;aspect-ratio:16/11;background:radial-gradient(circle at 50% 42%,#191f2e 0%,#080a10 100%);display:flex;align-items:center;justify-content:center;overflow:hidden}
+.thumb img{width:100%;height:100%;object-fit:contain;display:block}
+.skel{font-size:10.5px;color:var(--fg2);animation:pulse 1.3s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:.45}50%{opacity:.95}}
+.ext{position:absolute;top:5px;left:5px;background:rgba(10,12,18,.86);border:1px solid var(--bd);border-radius:4px;padding:1px 5px;font-size:9px;font-weight:700;letter-spacing:.3px;color:var(--fg)}
+.grp{position:absolute;top:5px;right:5px;background:rgba(249,115,22,.18);border:1px solid rgba(249,115,22,.45);border-radius:4px;padding:1px 5px;font-size:9px;font-weight:600;color:#fdba74;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hover-cta{position:absolute;bottom:5px;right:5px;background:rgba(10,12,18,.86);border:1px solid var(--acc);border-radius:4px;padding:2px 6px;font-size:9.5px;color:#fff;opacity:0;transition:opacity .15s}
+.card:hover .hover-cta{opacity:1}
+.cinfo{padding:6px 8px;display:flex;flex-direction:column;gap:2px}
+.cname{font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.csub{font-size:10px;color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.inspector{display:flex;flex-direction:column;gap:8px}
+.ibar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.stage{position:relative;width:100%;height:340px;background:radial-gradient(circle at 50% 38%,#181e2c 0%,#07090f 100%);border:1px solid var(--bd);border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.stage img{max-width:100%;max-height:100%;object-fit:contain;display:block}
+#glCanvas{width:100%;height:100%;display:none;cursor:grab}
+#glCanvas:active{cursor:grabbing}
+.stage-hint{position:absolute;bottom:7px;left:8px;background:rgba(10,12,18,.82);border:1px solid var(--bd);border-radius:5px;padding:2px 7px;font-size:10px;color:var(--fg2);pointer-events:none}
+.stage-err{color:#fca5a5;font-size:11.5px;padding:14px;text-align:center}
+.imeta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--fg2);padding:0 2px}
+.empty{padding:26px;text-align:center;color:var(--fg2);font-size:12px}
+.toast{position:fixed;bottom:10px;right:10px;background:var(--bg3);border:1px solid var(--acc);color:var(--fg);padding:5px 9px;border-radius:6px;font-size:11px;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="hdr">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect x="4" y="4" width="56" height="56" rx="14" fill="#12141E" stroke="#F97316" stroke-width="3"/><polygon points="32,12 50,22 32,32 14,22" fill="#FB923C"/><polygon points="14,22 32,32 32,52 14,42" fill="#E11D48"/><polygon points="50,22 32,32 32,52 50,42" fill="#7C3AED"/><circle cx="32" cy="32" r="3.5" fill="#FFFBEB"/></svg>
+      <span id="hdrTitle">MeshForge Preview</span>
+    </div>
+    <span id="hdrCount" class="pill">0 items</span>
+    <span class="spacer"></span>
+    <span id="hdrHint" class="pill">Click any model for Full PBR or 3D Orbit</span>
+  </div>
+  <div class="body" id="body"><div class="empty">Loading previews...</div></div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  let rpcId = 1;
+  const pending = new Map();
+  let title = 'MeshForge Preview';
+  let items = [];
+  let activeIdx = -1;
+  let viewMode = 'pbr'; // 'pbr' | '3d'
+  let wire = false;
+  let autoSpin = true;
+  const thumbCache = new Map();
+  const fullCache = new Map();
+  const meshCache = new Map();
+  const queue = [];
+  let running = 0;
+  const CONCURRENCY = 4;
+
+  // WebGL2 mini orbit state
+  let gl = null, prog = null, glMeshes = [], raf = 0;
+  let camYaw = 0.62, camPitch = 0.34, camDist = 4.0, camTarget = [0, 0.8, 0];
+  let dragging = false, lastX = 0, lastY = 0;
+
+  function toast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx) return;
+    if (ctx.theme) document.documentElement.setAttribute('data-theme', ctx.theme);
+    if (ctx.styles && ctx.styles.variables) {
+      const st = document.documentElement.style;
+      for (const [k, v] of Object.entries(ctx.styles.variables)) {
+        if (k.startsWith('--')) st.setProperty(k, v);
+      }
+    }
+  }
+
+  function notifySize() {
+    cancelAnimationFrame(notifySize._r);
+    notifySize._r = requestAnimationFrame(() => {
+      const app = document.getElementById('app');
+      if (!app) return;
+      const rect = app.getBoundingClientRect();
+      window.parent.postMessage({
+        jsonrpc: '2.0',
+        method: 'ui/notifications/size-changed',
+        params: { width: Math.ceil(rect.width), height: Math.ceil(rect.height) + 4 }
+      }, '*');
+    });
+  }
+
+  function sendReq(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = rpcId++;
+      pending.set(id, { resolve, reject });
+      window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+      setTimeout(() => {
+        if (pending.has(id)) {
+          pending.delete(id);
+          reject(new Error('RPC timeout'));
+        }
+      }, 30000);
+    });
+  }
+
+  async function callStudio(action, extra = {}) {
+    const res = await sendReq('tools/call', {
+      name: 'meshforge_studio_action',
+      arguments: { action, ...extra }
+    });
+    if (res && res.isError) {
+      const msg = (res.content && res.content[0] && res.content[0].text) || 'Tool error';
+      throw new Error(msg);
+    }
+    if (res && res.structuredContent) return res.structuredContent;
+    if (res && res.content && res.content[0] && res.content[0].text) {
+      try { return JSON.parse(res.content[0].text); } catch { return { text: res.content[0].text }; }
+    }
+    return {};
+  }
+
+  window.addEventListener('message', (ev) => {
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+    if (msg.id !== undefined && !msg.method) {
+      const entry = pending.get(msg.id);
+      if (entry) {
+        pending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(msg.error.message || 'RPC error'));
+        else entry.resolve(msg.result);
+      }
+      return;
+    }
+    if ((msg.method === 'ping' || msg.method === 'ui/resource-teardown') && msg.id !== undefined) {
+      window.parent.postMessage({ jsonrpc: '2.0', id: msg.id, result: {} }, '*');
+      return;
+    }
+    if (msg.method === 'ui/notifications/host-context-changed') {
+      applyHostContext(msg.params);
+    } else if (msg.method === 'ui/notifications/tool-result') {
+      const sc = msg.params && msg.params.structuredContent;
+      if (sc) ingestPayload(sc);
+    }
+  });
+
+  function ingestPayload(sc) {
+    title = sc.title || 'MeshForge Preview';
+    items = Array.isArray(sc.items) ? sc.items : [];
+    document.getElementById('hdrTitle').textContent = title;
+    document.getElementById('hdrCount').textContent = `${items.length} ${items.length === 1 ? 'model' : 'models'}`;
+    if (items.length === 1) {
+      activeIdx = 0;
+      viewMode = 'pbr';
+      renderInspector();
+    } else {
+      activeIdx = -1;
+      renderGrid();
+    }
+    notifySize();
+  }
+
+  function pumpThumbs() {
+    while (running < CONCURRENCY && queue.length) {
+      const job = queue.shift();
+      if (thumbCache.has(job.key)) continue;
+      running++;
+      callStudio('project_preview', { source: job.item.path, sig: job.item.sig || '', thumb: true })
+        .then(r => {
+          if (r && r.data_url) {
+            thumbCache.set(job.key, r);
+            const img = document.querySelector(`[data-thumb="${CSS.escape(job.key)}"]`);
+            if (img) {
+              img.innerHTML = `<img src="${r.data_url}" alt="${esc(job.item.name)}"/>`;
+            }
+            if (!job.item.subtitle && r.meta) {
+              const sub = document.querySelector(`[data-sub="${CSS.escape(job.key)}"]`);
+              if (sub) sub.textContent = r.meta;
+            }
+          }
+        })
+        .catch(() => {
+          const img = document.querySelector(`[data-thumb="${CSS.escape(job.key)}"]`);
+          if (img) img.innerHTML = `<span class="stage-err">Preview unavailable</span>`;
+        })
+        .finally(() => {
+          running--;
+          pumpThumbs();
+        });
+    }
+  }
+
+  function renderGrid() {
+    stopGL();
+    document.getElementById('hdrHint').textContent = 'Click any model for Full PBR or 3D Orbit';
+    const body = document.getElementById('body');
+    if (!items.length) {
+      body.innerHTML = `<div class="empty">No previewable models provided.</div>`;
+      notifySize();
+      return;
+    }
+    body.innerHTML = `<div class="grid">${items.map((it, idx) => {
+      const key = `${it.path}|${it.sig || ''}`;
+      const hit = thumbCache.get(key);
+      const sub = it.subtitle || (hit && hit.meta) || (it.exists === false ? 'File not found' : 'Rendering preview...');
+      return `<div class="card" data-idx="${idx}">
+        <div class="thumb">
+          <div data-thumb="${esc(key)}" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center">${hit && hit.data_url ? `<img src="${hit.data_url}" alt="${esc(it.name)}"/>` : `<span class="skel">Rendering...</span>`}</div>
+          <span class="ext">${esc(it.ext || '3D')}</span>
+          ${it.badge ? `<span class="grp">${esc(it.badge)}</span>` : ''}
+          <span class="hover-cta">${it.can_3d ? '3D / Zoom' : 'Zoom'}</span>
+        </div>
+        <div class="cinfo">
+          <div class="cname" title="${esc(it.path)}">${esc(it.name)}</div>
+          <div class="csub" data-sub="${esc(key)}" title="${esc(sub)}">${esc(sub)}</div>
+        </div>
+      </div>`;
+    }).join('')}</div>`;
+    body.querySelectorAll('.card').forEach(el => {
+      el.onclick = () => {
+        activeIdx = Number(el.dataset.idx);
+        viewMode = 'pbr';
+        renderInspector();
+      };
+    });
+    items.forEach(it => {
+      const key = `${it.path}|${it.sig || ''}`;
+      if (!thumbCache.has(key) && it.exists !== false) {
+        queue.push({ key, item: it });
+      }
+    });
+    pumpThumbs();
+    notifySize();
+  }
+
+  async function renderInspector() {
+    stopGL();
+    const it = items[activeIdx];
+    if (!it) { renderGrid(); return; }
+    document.getElementById('hdrHint').textContent = it.can_3d ? 'Drag in 3D Orbit to inspect 360°' : 'Full Resolution Preview';
+    const body = document.getElementById('body');
+    const multi = items.length > 1;
+    body.innerHTML = `<div class="inspector">
+      <div class="ibar">
+        ${multi ? `<button id="btnBack">← Grid (${items.length})</button>` : ''}
+        <span class="pill" style="color:var(--fg);font-weight:600">${esc(it.name)}</span>
+        ${it.badge ? `<span class="pill">${esc(it.badge)}</span>` : ''}
+        <span class="pill">${esc(it.ext || '3D')}</span>
+        <span class="spacer"></span>
+        ${multi ? `<button id="btnPrev" ${activeIdx <= 0 ? 'disabled' : ''}>Prev</button><button id="btnNext" ${activeIdx >= items.length - 1 ? 'disabled' : ''}>Next</button>` : ''}
+        <button id="btnPbr" class="${viewMode === 'pbr' ? 'active' : ''}">PBR Render</button>
+        ${it.can_3d ? `<button id="btn3d" class="${viewMode === '3d' ? 'active' : ''}">3D Orbit</button>` : ''}
+        ${viewMode === '3d' ? `<button id="btnWire" class="${wire ? 'active' : ''}">Wire</button><button id="btnReset">Reset</button>` : ''}
+        <button id="btnStudio" class="primary">Open in Studio</button>
+      </div>
+      <div class="stage" id="stage">
+        <img id="stageImg" alt="${esc(it.name)}" style="display:none"/>
+        <canvas id="glCanvas"></canvas>
+        <div id="stageStatus" class="skel">Loading ${viewMode === '3d' ? '3D geometry' : 'PBR render'}...</div>
+        <div id="stageHint" class="stage-hint" style="display:none">Drag to orbit · Scroll to zoom</div>
+      </div>
+      <div class="imeta">
+        <span id="metaLeft">${esc(it.subtitle || it.path)}</span>
+        <span id="metaRight"></span>
+      </div>
+    </div>`;
+
+    if (multi) {
+      document.getElementById('btnBack').onclick = () => { activeIdx = -1; renderGrid(); };
+      document.getElementById('btnPrev').onclick = () => { if (activeIdx > 0) { activeIdx--; renderInspector(); } };
+      document.getElementById('btnNext').onclick = () => { if (activeIdx < items.length - 1) { activeIdx++; renderInspector(); } };
+    }
+    document.getElementById('btnPbr').onclick = () => { viewMode = 'pbr'; renderInspector(); };
+    if (it.can_3d) {
+      document.getElementById('btn3d').onclick = () => { viewMode = '3d'; renderInspector(); };
+    }
+    if (viewMode === '3d') {
+      document.getElementById('btnWire').onclick = () => { wire = !wire; document.getElementById('btnWire').classList.toggle('active', wire); };
+      document.getElementById('btnReset').onclick = () => { autoSpin = true; camYaw = 0.62; camPitch = 0.34; frameBounds(lastBounds); };
+    }
+    document.getElementById('btnStudio').onclick = async () => {
+      try {
+        if (it.path !== 'live:3d') await callStudio('exec', { file: it.path });
+        toast('Synced to MeshForge Studio (open via "+" tab)');
+      } catch (e) { toast('Studio sync failed: ' + e.message); }
+    };
+
+    notifySize();
+    if (viewMode === '3d' && it.can_3d) await load3D(it);
+    else await loadFullPbr(it);
+  }
+
+  async function loadFullPbr(it) {
+    const key = `${it.path}|${it.sig || ''}`;
+    const img = document.getElementById('stageImg');
+    const st = document.getElementById('stageStatus');
+    const mr = document.getElementById('metaRight');
+    try {
+      let r = fullCache.get(key);
+      if (!r) {
+        r = await callStudio('project_preview', { source: it.path, sig: it.sig || '', thumb: false });
+        if (r && r.data_url) fullCache.set(key, r);
+      }
+      if (!document.getElementById('stageImg')) return;
+      if (r && r.data_url) {
+        img.src = r.data_url;
+        img.style.display = 'block';
+        st.style.display = 'none';
+        if (mr && r.meta) mr.textContent = r.meta;
+      } else {
+        st.className = 'stage-err';
+        st.textContent = 'No preview image returned.';
+      }
+    } catch (e) {
+      if (st) { st.className = 'stage-err'; st.textContent = e.message; }
+    }
+  }
+
+  // === Compact WebGL2 3D Orbit Viewer ===
+  let lastBounds = { min: [-1, 0, -1], max: [1, 2, 1] };
+
+  function b64ToF32(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Float32Array(bytes.buffer);
+  }
+  function b64ToU32(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Uint32Array(bytes.buffer);
+  }
+
+  function frameBounds(b) {
+    if (!b || !b.min || !b.max) return;
+    lastBounds = b;
+    const cx = (b.min[0] + b.max[0]) * 0.5;
+    const cy = (b.min[1] + b.max[1]) * 0.5;
+    const cz = (b.min[2] + b.max[2]) * 0.5;
+    const dx = b.max[0] - b.min[0], dy = b.max[1] - b.min[1], dz = b.max[2] - b.min[2];
+    const rad = Math.max(0.25, Math.hypot(dx, dy, dz) * 0.5);
+    camTarget = [cx, cy, cz];
+    camDist = rad * 2.55;
+  }
+
+  function stopGL() {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    glMeshes = [];
+    gl = null;
+  }
+
+  async function load3D(it) {
+    const key = `${it.path}|${it.sig || ''}`;
+    const st = document.getElementById('stageStatus');
+    const cv = document.getElementById('glCanvas');
+    const hint = document.getElementById('stageHint');
+    const mr = document.getElementById('metaRight');
+    try {
+      let data = meshCache.get(key);
+      if (!data) {
+        data = await callStudio('preview_mesh', { source: it.path });
+        if (data && data.meshes) meshCache.set(key, data);
+      }
+      if (!document.getElementById('glCanvas')) return;
+      if (!data || !Array.isArray(data.meshes) || !data.meshes.length) {
+        st.className = 'stage-err';
+        st.textContent = 'No 3D mesh geometry found in file.';
+        return;
+      }
+      st.style.display = 'none';
+      cv.style.display = 'block';
+      if (hint) hint.style.display = 'block';
+      if (mr) mr.textContent = `${data.meshes.length} materials · ${data.total_tris || 0} tris`;
+      initGL(cv, data);
+    } catch (e) {
+      if (st) { st.className = 'stage-err'; st.textContent = e.message; }
+    }
+  }
+
+  function initGL(cv, data) {
+    gl = cv.getContext('webgl2', { antialias: true, alpha: false });
+    if (!gl) {
+      const st = document.getElementById('stageStatus');
+      st.style.display = 'block'; st.className = 'stage-err'; st.textContent = 'WebGL2 unavailable';
+      cv.style.display = 'none';
+      return;
+    }
+    const vs = `#version 300 es
+      layout(location=0) in vec3 aPos;
+      layout(location=1) in vec3 aNor;
+      layout(location=2) in vec3 aCol;
+      uniform mat4 uMVP;
+      out vec3 vNor; out vec3 vCol;
+      void main(){ vNor = normalize(aNor); vCol = aCol; gl_Position = uMVP * vec4(aPos,1.0); }`;
+    const fs = `#version 300 es
+      precision highp float;
+      in vec3 vNor; in vec3 vCol;
+      uniform vec3 uColor; uniform vec3 uEm; uniform float uEmInt; uniform float uUnlit;
+      out vec4 oCol;
+      void main(){
+        vec3 base = uColor * vCol;
+        if(uUnlit > 0.5){ oCol = vec4(base + uEm * uEmInt, 1.0); return; }
+        vec3 n = normalize(gl_FrontFacing ? vNor : -vNor);
+        vec3 kL = normalize(vec3(0.55, 0.78, 0.62));
+        vec3 fL = normalize(vec3(-0.65, 0.35, -0.45));
+        float key = max(dot(n, kL), 0.0);
+        float fill = max(dot(n, fL), 0.0) * 0.38;
+        float hemi = 0.24 + 0.16 * (n.y * 0.5 + 0.5);
+        vec3 lit = base * (hemi + key * 0.88 + fill) + uEm * uEmInt;
+        lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.1));
+        oCol = vec4(lit, 1.0);
+      }`;
+    const compile = (t, s) => { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; };
+    prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    glMeshes = data.meshes.map(m => {
+      const verts = b64ToF32(m.v_b64);
+      const inds = b64ToU32(m.i_b64);
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      const vb = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 44, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 44, 12);
+      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 44, 32);
+      const ib = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, inds, gl.STATIC_DRAW);
+      return {
+        vao, count: inds.length,
+        color: m.color || [0.8, 0.82, 0.88],
+        em: m.emissive || [0, 0, 0],
+        emInt: m.em_int || 0,
+        unlit: m.unlit ? 1 : 0
+      };
+    });
+
+    autoSpin = true; camYaw = 0.62; camPitch = 0.34;
+    frameBounds(data.bounds);
+
+    cv.onpointerdown = e => { dragging = true; autoSpin = false; lastX = e.clientX; lastY = e.clientY; cv.setPointerCapture(e.pointerId); };
+    cv.onpointermove = e => {
+      if (!dragging) return;
+      camYaw -= (e.clientX - lastX) * 0.01;
+      camPitch = Math.max(-1.45, Math.min(1.45, camPitch + (e.clientY - lastY) * 0.01));
+      lastX = e.clientX; lastY = e.clientY;
+    };
+    cv.onpointerup = () => { dragging = false; };
+    cv.onwheel = e => { e.preventDefault(); camDist = Math.max(0.3, Math.min(120, camDist * (1 + e.deltaY * 0.0012))); };
+
+    const uMVP = gl.getUniformLocation(prog, 'uMVP');
+    const uCol = gl.getUniformLocation(prog, 'uColor');
+    const uEm = gl.getUniformLocation(prog, 'uEm');
+    const uEmInt = gl.getUniformLocation(prog, 'uEmInt');
+    const uUnlit = gl.getUniformLocation(prog, 'uUnlit');
+
+    function mul(a, b) {
+      const o = new Float32Array(16);
+      for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+        o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+      }
+      return o;
+    }
+    function persp(fov, asp, n, f) {
+      const t = 1 / Math.tan(fov * 0.5), nf = 1 / (n - f);
+      return new Float32Array([t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) * nf, -1, 0, 0, 2 * f * n * nf, 0]);
+    }
+    function lookAt(e, c) {
+      let zx = e[0] - c[0], zy = e[1] - c[1], zz = e[2] - c[2];
+      let zl = Math.hypot(zx, zy, zz) || 1; zx /= zl; zy /= zl; zz /= zl;
+      let xx = zz, xy = 0, xz = -zx;
+      let xl = Math.hypot(xx, xy, xz) || 1; xx /= xl; xz /= xl;
+      const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+      return new Float32Array([
+        xx, yx, zx, 0, xy, yy, zy, 0, xz, yz, zz, 0,
+        -(xx * e[0] + xy * e[1] + xz * e[2]), -(yx * e[0] + yy * e[1] + yz * e[2]), -(zx * e[0] + zy * e[1] + zz * e[2]), 1
+      ]);
+    }
+
+    const draw = () => {
+      if (!gl) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.floor(cv.clientWidth * dpr));
+      const h = Math.max(1, Math.floor(cv.clientHeight * dpr));
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(0.045, 0.055, 0.085, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      if (autoSpin) camYaw += 0.008;
+      const eye = [
+        camTarget[0] + Math.sin(camYaw) * Math.cos(camPitch) * camDist,
+        camTarget[1] + Math.sin(camPitch) * camDist,
+        camTarget[2] + Math.cos(camYaw) * Math.cos(camPitch) * camDist
+      ];
+      const mvp = mul(persp(0.76, w / h, Math.max(0.02, camDist * 0.01), Math.max(50, camDist * 20)), lookAt(eye, camTarget));
+      gl.uniformMatrix4fv(uMVP, false, mvp);
+      const mode = wire ? gl.LINES : gl.TRIANGLES;
+      for (const m of glMeshes) {
+        gl.bindVertexArray(m.vao);
+        gl.uniform3fv(uCol, m.color);
+        gl.uniform3fv(uEm, m.em);
+        gl.uniform1f(uEmInt, m.emInt);
+        gl.uniform1f(uUnlit, m.unlit);
+        gl.drawElements(mode, m.count, gl.UNSIGNED_INT, 0);
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+  }
+
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => notifySize()).observe(document.getElementById('app'));
+  }
+
+  (async () => {
+    try {
+      const res = await sendReq('ui/initialize', {
+        protocolVersion: '2026-01-26',
+        appInfo: { name: 'MeshForge Preview', version: '0.7.0' },
+        appCapabilities: {}
+      });
+      if (res && res.hostContext) applyHostContext(res.hostContext);
+      window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, '*');
+    } catch (_) {}
+    notifySize();
+  })();
+})();
+</script>
+</body>
+</html>

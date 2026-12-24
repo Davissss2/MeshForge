@@ -431,7 +431,7 @@ fn collect_supported_recursive(base: &Path, dir: &Path, depth: usize, out: &mut 
             collect_supported_recursive(base, &p, depth - 1, out);
         } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
             let low = ext.to_ascii_lowercase();
-            if matches!(low.as_str(), "mforge" | "uidsl" | "sfx") {
+            if matches!(low.as_str(), "mforge" | "obj" | "glb" | "fbx" | "vox" | "uidsl" | "sfx") {
                 let rel = p.strip_prefix(base).unwrap_or(&p);
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }

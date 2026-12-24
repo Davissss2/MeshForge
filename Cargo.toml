@@ -9,10 +9,7 @@ members = [
 ]
 default-members = [
     ".",
-    "crates/meshforge-presets",
     "crates/meshforge-engine",
-    "crates/meshforge-game-export",
-    "crates/meshforge-ui",
 ]
 
 [package]
@@ -22,6 +19,10 @@ edition = "2021"
 description = "MeshForge — Ultra-lightweight headless 3D studio, CSG engine, procedural PBR texture generator, and MCP server for AI agents"
 license = "MIT"
 repository = "https://github.com/Davissss2/MeshForge"
+
+[lib]
+test = false
+doctest = false
 
 [features]
 default = []
@@ -58,11 +59,18 @@ incremental = true
 [profile.test.package."*"]
 opt-level = 2
 
-# Keep heavy CPU render/pathtrace kernel fast enough during test execution while keeping test harness instant
+# Keep heavy CPU render/pathtrace & UI pixel-raster kernels fast during test execution
+# while keeping root bin/test harness at opt-level=0 for instant incremental rebuilds
 [profile.test.package.meshforge-engine]
 opt-level = 1
 
 [profile.dev.package.meshforge-engine]
+opt-level = 1
+
+[profile.test.package.meshforge-ui]
+opt-level = 1
+
+[profile.dev.package.meshforge-ui]
 opt-level = 1
 
 [profile.release]

@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT"
 description = "MeshForge core 3D geometry, SDF, CSG, rendering, path tracing, rigging, VFX, SFX & export engine"
 
+[lib]
+doctest = false
+
 [dependencies]
 meshforge-presets = { path = "../meshforge-presets" }
 serde = { version = "1", features = ["derive"] }

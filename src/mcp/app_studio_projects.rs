@@ -68,10 +68,18 @@ pub(crate) fn is_temp_or_test_path(p: &str) -> bool {
         || low.contains("scratch_test_ignore")
 }
 
+pub(crate) fn is_mesh_file_ext(path: &str) -> bool {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("obj" | "glb" | "fbx" | "vox"))
+}
+
 pub(crate) fn classify_file_ext(path: &str) -> Option<&'static str> {
     let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
-        "mforge" => Some("3d"),
+        "mforge" | "obj" | "glb" | "fbx" | "vox" => Some("3d"),
         "uidsl" => Some("ui"),
         "sfx" | "wav" => Some("sfx"),
         "png" | "gif" | "jpg" | "jpeg" => Some("media"),
@@ -907,6 +915,22 @@ pub(crate) fn render_project_preview_cached(source: &str, sig: &str, thumb: bool
             "kind": "3d",
             "source": source,
             "meta": format!("Live CPU PBR · {} objs · {} rigs · {} vfx", objs, rigs, vfx),
+            "data_url": format!("data:image/png;base64,{}", crate::ui_maker::encode_base64(&png))
+        })
+    } else if is_mesh_file_ext(&low) {
+        let bytes = fs::read(&p).map_err(|e| format!("Read failed '{}': {}", source, e))?;
+        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("obj");
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("mesh");
+        let mut tmp = SceneEngine::empty();
+        let (objs, _verts, tris) = tmp.import_mesh_for_preview(stem, ext, &bytes)?;
+        let rigs = tmp.state.rigs.len();
+        let (rw, rh) = if thumb { (360, 240) } else { (480, 326) };
+        let png = crate::render::render_png_ex(&tmp, rw, rh, 192, 512);
+        json!({
+            "ok": true,
+            "kind": "3d",
+            "source": source,
+            "meta": format!("{} · {} objs · {} tris{}", ext.to_ascii_uppercase(), objs, tris, if rigs > 0 { format!(" · {} rigs", rigs) } else { String::new() }),
             "data_url": format!("data:image/png;base64,{}", crate::ui_maker::encode_base64(&png))
         })
     } else if low.ends_with(".uidsl") {

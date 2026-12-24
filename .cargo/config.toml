@@ -4,3 +4,7 @@ pipelining = true
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
+
+[alias]
+tf = "test --bin meshforge -- --quiet"
+tw = "test --workspace -- --quiet"

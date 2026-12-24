@@ -19,14 +19,14 @@ pub(super) fn tool_in_profile(name: &str, profile: &str) -> bool {
         "roblox" => name.starts_with("roblox_")
             || matches!(
                 name,
-                "meshforge_studio" | "meshforge_studio_action"
+                "meshforge_studio" | "meshforge_preview" | "meshforge_studio_action"
                     | "scene_spec" | "scene_exec" | "scene_lint" | "scene_check" | "scene_state" | "scene_render" | "scene_filmstrip"
                     | "scene_audit" | "scene_vfx_audit" | "scene_anim_audit" | "spatial_query" | "scene_save"
                     | "scene_load" | "scene_export" | "scene_export_game" | "prep_vfx"
                     | "prep_icons" | "pbr_from_albedo" | "ui_import" | "ui_import_tree"
             ),
         "ui" => name.starts_with("ui_")
-            || matches!(name, "scene_ui_grid" | "prep_icons" | "roblox_ui_export" | "roblox_ui_import" | "roblox_upload_asset"),
+            || matches!(name, "meshforge_preview" | "meshforge_studio_action" | "scene_ui_grid" | "prep_icons" | "roblox_ui_export" | "roblox_ui_import" | "roblox_upload_asset"),
         "sfx" => name.starts_with("sfx_"),
         _ => true,
     }

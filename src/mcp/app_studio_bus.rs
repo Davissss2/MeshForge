@@ -26,8 +26,8 @@ use super::app_studio_live::{
 use super::app_studio_projects::{
     build_library_items, build_live_projects_cards, canonical_key, classify_file_ext,
     collect_external_project_files, discover_sibling_projects, infer_project_for_path,
-    is_fragment_mforge, is_temp_or_test_path, load_saved_roots, norm_slash, now_ms, save_roots,
-    ProjectActivity,
+    is_fragment_mforge, is_mesh_file_ext, is_temp_or_test_path, load_saved_roots, norm_slash,
+    now_ms, save_roots, ProjectActivity,
 };
 pub(crate) use super::app_studio_projects::render_project_preview_cached;
 
@@ -331,14 +331,31 @@ fn collect_watched_files(base: &Path, dir: &Path, depth: usize, out: &mut Vec<Re
     }
 }
 
-fn load_mforge_into_engine(engine: &mut SceneEngine, fpath: &str) -> bool {
+pub(crate) fn load_3d_file_into_fresh_engine(fpath: &str) -> Result<SceneEngine, String> {
     let p = resolve_workspace_path(fpath);
-    let Ok(raw) = fs::read_to_string(&p) else { return false };
+    let mut fresh = SceneEngine::empty();
+    if is_mesh_file_ext(fpath) {
+        let bytes = fs::read(&p).map_err(|e| format!("Failed reading '{}': {}", fpath, e))?;
+        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("obj");
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("mesh");
+        let _ = fresh.import_mesh_for_preview(stem, ext, &bytes)?;
+        return Ok(fresh);
+    }
+    let raw = fs::read_to_string(&p).map_err(|e| format!("Failed reading '{}': {}", fpath, e))?;
     let expanded =
         crate::scene::include::resolve_includes(raw.trim_start_matches('\u{feff}'), p.parent(), false)
             .unwrap_or(raw);
-    let mut fresh = SceneEngine::empty();
-    let _rep = fresh.exec(&expanded);
+    let rep = fresh.exec(&expanded);
+    if !rep.errors.is_empty() && fresh.state.objects.is_empty() && fresh.state.rigs.is_empty() {
+        return Err(rep.errors.join(" | "));
+    }
+    Ok(fresh)
+}
+
+pub(crate) fn load_mforge_into_engine(engine: &mut SceneEngine, fpath: &str) -> bool {
+    let Ok(fresh) = load_3d_file_into_fresh_engine(fpath) else {
+        return false;
+    };
     if !fresh.state.objects.is_empty()
         || !fresh.state.rigs.is_empty()
         || !fresh.state.emitters.is_empty()
@@ -603,7 +620,7 @@ pub(crate) fn poll_external_activity(engine: &mut SceneEngine, force: bool) {
         }
         if !inp.is_empty() && !is_temp_or_test_path(inp) {
             let low = inp.to_ascii_lowercase();
-            if low.ends_with(".mforge") && !is_fragment_mforge(inp) {
+            if (low.ends_with(".mforge") || is_mesh_file_ext(&low)) && !is_fragment_mforge(inp) {
                 if !is_first || (engine.state.objects.is_empty() && engine.state.rigs.is_empty()) {
                     let _ = load_mforge_into_engine(engine, inp);
                 }

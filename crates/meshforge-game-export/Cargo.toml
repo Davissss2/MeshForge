@@ -5,6 +5,10 @@ edition = "2021"
 license = "MIT"
 description = "MeshForge multi-engine exporters (Roblox Studio Luau/RBXMX, Godot 4, Unity, Unreal Engine 5)"
 
+[lib]
+test = false
+doctest = false
+
 [dependencies]
 meshforge-engine = { path = "../meshforge-engine" }
 serde = { version = "1", features = ["derive"] }

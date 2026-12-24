@@ -987,47 +987,172 @@ impl SceneEngine {
 
     #[allow(dead_code)]
     pub fn import_mesh_bytes(&mut self, raw_name: &str, ext: &str, bytes: &[u8]) -> Result<(String, usize, usize, u64), String> {
-        let mesh = if ext.eq_ignore_ascii_case("glb") {
-            Mesh::from_glb(bytes)?
-        } else if ext.eq_ignore_ascii_case("vox") {
-            let (m, _grid) = crate::mesh::import_vox_bytes(bytes, 0.06)?;
-            m
-        } else {
-            let txt = std::str::from_utf8(bytes).map_err(|_| "OBJ must be valid UTF-8")?;
-            let m = Mesh::from_obj(txt);
-            if m.positions.is_empty() { return Err("OBJ file had 0 vertices".into()); }
-            m
-        };
-        let verts = mesh.positions.len();
-        let tris = mesh.indices.len() / 3;
+        let (objs, verts, tris) = self.import_mesh_for_preview(raw_name, ext, bytes)?;
+        let id = self
+            .state
+            .objects
+            .last()
+            .map(|o| o.id.clone())
+            .unwrap_or_else(|| format!("imported_{}", objs));
+        Ok((id, verts, tris, self.state.version))
+    }
+
+    /// Universal 3D mesh loader for Studio / inline previews (`.glb`, `.fbx`, `.obj`, `.vox`).
+    /// Preserves materials, rigs, skin weights, and animations without workspace-relative path restrictions.
+    pub fn import_mesh_for_preview(&mut self, raw_name: &str, ext: &str, bytes: &[u8]) -> Result<(usize, usize, usize), String> {
         let clean: String = raw_name
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_lowercase() } else { '_' })
             .collect();
-        let id = if clean.trim_matches('_').is_empty() { "imported_mesh".into() } else { clean.trim_matches('_').to_string() };
+        let prefix = {
+            let trimmed = clean.trim_matches('_');
+            if trimmed.is_empty() { "mesh".to_string() } else { trimmed.to_string() }
+        };
+        let ext_low = ext.trim_start_matches('.').to_ascii_lowercase();
+        let imported = match ext_low.as_str() {
+            "glb" => import_glb_scene(bytes, &prefix, 1.0)?,
+            "fbx" => import_fbx_scene(bytes, &prefix, 1.0)?,
+            "vox" => {
+                let (mut m, _) = crate::mesh::import_vox_bytes(bytes, 0.06)?;
+                if m.uvs.len() != m.positions.len() { m.project_uv("box", 1.0); }
+                crate::mesh::glb_import::ImportedGlbScene {
+                    objects: vec![crate::mesh::glb_import::ImportedGlbObject {
+                        name: prefix.clone(),
+                        mesh: m,
+                        material_idx: None,
+                        skin_idx: None,
+                        joints: Vec::new(),
+                        weights: Vec::new(),
+                    }],
+                    materials: Vec::new(),
+                    rigs: Vec::new(),
+                    clips: Vec::new(),
+                }
+            }
+            "obj" => {
+                let txt = std::str::from_utf8(bytes).map_err(|_| "OBJ must be valid UTF-8")?;
+                let mut m = Mesh::from_obj(txt);
+                if m.positions.is_empty() {
+                    return Err("OBJ file had 0 vertices".into());
+                }
+                if m.uvs.len() != m.positions.len() { m.project_uv("box", 1.0); }
+                crate::mesh::glb_import::ImportedGlbScene {
+                    objects: vec![crate::mesh::glb_import::ImportedGlbObject {
+                        name: prefix.clone(),
+                        mesh: m,
+                        material_idx: None,
+                        skin_idx: None,
+                        joints: Vec::new(),
+                        weights: Vec::new(),
+                    }],
+                    materials: Vec::new(),
+                    rigs: Vec::new(),
+                    clips: Vec::new(),
+                }
+            }
+            other => {
+                return Err(format!(
+                    "Unsupported mesh extension '.{}' (supported: .glb, .fbx, .obj, .vox)",
+                    other
+                ));
+            }
+        };
+
         self.snapshot_for_undo();
-        let ckey = self.register_custom_mesh(mesh);
-        self.state.objects.retain(|o| o.id != id);
-        self.state.objects.push(SceneObject {
-            id: id.clone(),
-            kind: "custom".into(),
-            params: vec![ckey],
-            pos: [0.0; 3],
-            rot: [0.0; 3],
-            scale: [1.0, 1.0, 1.0],
-            material: "default".into(),
-            parent: None,
-            mods: Vec::new(),
-            visible: true,
-            anim: None,
-            rig_attach: None,
-            collider: None,
-            morphs: Vec::new(),
-            is_ref: false,
-            face_mats: Vec::new(),
-            inverted_hull: false,
-        });
+        let mut mat_ids: Vec<String> = Vec::with_capacity(imported.materials.len());
+        for im in imported.materials {
+            let mut m = MaterialDef::default_mat(&im.name);
+            m.color = im.color_hex;
+            m.roughness = im.roughness;
+            m.metallic = im.metallic;
+            m.emissive = im.emissive_hex;
+            m.emissive_intensity = im.emissive_intensity;
+            m.opacity = im.opacity;
+            m.blend = im.blend;
+            mat_ids.push(im.name.clone());
+            self.state.materials.insert(im.name, m);
+        }
+        let fallback_mat = if mat_ids.is_empty() {
+            let mut clay = MaterialDef::default_mat("preview_clay");
+            clay.color = "#d6dce8".into();
+            clay.roughness = 0.45;
+            clay.metallic = 0.05;
+            self.state.materials.entry("preview_clay".into()).or_insert(clay);
+            "preview_clay".to_string()
+        } else {
+            "default".to_string()
+        };
+
+        let mut rig_bone_heads: Vec<Vec<[f32; 3]>> = Vec::with_capacity(imported.rigs.len());
+        for rig in imported.rigs {
+            let heads: Vec<[f32; 3]> = rig.bones.iter().map(|b| b.head).collect();
+            rig_bone_heads.push(heads);
+            self.state.rigs.insert(rig.id.clone(), rig);
+        }
+
+        let mut total_objs = 0usize;
+        let mut total_verts = 0usize;
+        let mut total_tris = 0usize;
+        for obj in imported.objects {
+            let vcount = obj.mesh.positions.len();
+            let tcount = obj.mesh.indices.len() / 3;
+            total_objs += 1;
+            total_verts += vcount;
+            total_tris += tcount;
+            let ckey = self.register_custom_mesh(obj.mesh);
+            let mat = obj
+                .material_idx
+                .and_then(|mi| mat_ids.get(mi).cloned())
+                .unwrap_or_else(|| fallback_mat.clone());
+            if let Some(si) = obj.skin_idx {
+                if obj.joints.len() == vcount && obj.weights.len() == vcount {
+                    if let Some(heads) = rig_bone_heads.get(si) {
+                        self.custom_skin_weights.insert(
+                            obj.name.clone(),
+                            Arc::new(SkinWeights {
+                                joints: obj.joints,
+                                weights: obj.weights,
+                                bone_heads: heads.clone(),
+                            }),
+                        );
+                    }
+                }
+            }
+            self.state.objects.retain(|o| o.id != obj.name);
+            self.state.objects.push(SceneObject {
+                id: obj.name,
+                kind: "custom".into(),
+                params: vec![ckey],
+                pos: [0.0; 3],
+                rot: [0.0; 3],
+                scale: [1.0, 1.0, 1.0],
+                material: mat,
+                parent: None,
+                mods: Vec::new(),
+                visible: true,
+                anim: None,
+                rig_attach: None,
+                collider: None,
+                morphs: Vec::new(),
+                is_ref: false,
+                face_mats: Vec::new(),
+                inverted_hull: false,
+            });
+        }
+
+        let mut first_clip: Option<(String, f32)> = None;
+        for clip in imported.clips {
+            if first_clip.is_none() {
+                first_clip = Some((clip.name.clone(), clip.duration));
+            }
+            self.state.clips.insert(clip.name.clone(), clip);
+        }
+        if let Some((name, dur)) = first_clip {
+            self.state.timeline.active_clip = name;
+            self.state.timeline.duration = dur.max(0.1);
+            self.state.timeline.time = 0.0;
+        }
         self.state.version += 1;
-        Ok((id, verts, tris, self.state.version))
+        Ok((total_objs, total_verts, total_tris))
     }
 }

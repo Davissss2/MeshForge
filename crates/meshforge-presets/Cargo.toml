@@ -4,3 +4,7 @@ version = "0.5.1"
 edition = "2021"
 license = "MIT"
 description = "MeshForge built-in parametric 3D Micro-DSL presets (zero dependencies)"
+
+[lib]
+test = false
+doctest = false

@@ -35,7 +35,9 @@ crates/meshforge-ui            (~25k L, Game UI Maker + WCAG + Roblox UI compile
 ## 2. Cargo Profile Alignment & Linker Hygiene (`Cargo.toml` + `.cargo/config.toml`)
 - **Zero-duplication `dev` / `test` alignment**:
   - `[profile.dev]` and `[profile.test]` MUST keep identical `opt-level`, `debug = 0`, `codegen-units = 256`, and `[profile.*.package.*]` overrides so `cargo check`, `cargo build`, and `cargo test` share 100% of `.rlib` caches in `target/debug`.
-  - Keep `opt-level = 0` on root binary + UI + game-export + test harness (instant LLVM codegen on 11k lines of tests!), `opt-level = 1` ONLY on `meshforge-engine` (keeps CPU rasterizer/pathtrace tests fast), and `opt-level = 2` on external deps (`serde`, `serde_json`, `flate2` — compiled once and cached).
+  - Keep `opt-level = 0` on root binary + game-export + presets + test harness (instant LLVM codegen on 11k lines of tests!), `opt-level = 1` on `meshforge-engine` and `meshforge-ui` (keeps CPU rasterizer/pathtrace & UI pixel-loop tests 5–8× faster!), and `opt-level = 2` on external deps (`serde`, `serde_json`, `flate2` — compiled once and cached).
+  - Keep `test = false` + `doctest = false` on 0-test library crates (`src/lib.rs`, `meshforge-presets`, `meshforge-game-export`, `meshforge-ui`) and `doctest = false` on `meshforge-engine` so `cargo test` skips 4 empty test binaries and 5 `rustdoc` invocations.
+  - Fast Cargo aliases in `.cargo/config.toml`: `cargo tf` (root bin tests) and `cargo tw` (full workspace tests, default parallelism — `pool.rs` uses non-blocking `try_lock()` so `--test-threads=2` is no longer needed).
 - **Fast Linker**:
   - `.cargo/config.toml` enables `incremental = true`, `pipelining = true`, and `linker = "rust-lld.exe"` on `x86_64-pc-windows-msvc`.
 - **Release vs Dist**:

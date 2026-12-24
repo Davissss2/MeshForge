@@ -1,6 +1,7 @@
 // Standard Model Context Protocol (MCP) stdio JSON-RPC 2.0 server
 // Bidirectional --live proxy to running AIBlend Studio HTTP server OR 100% standalone headless!
 
+mod app_preview;
 mod app_studio;
 pub mod app_studio_bus;
 pub(crate) mod app_studio_live;
@@ -929,7 +930,7 @@ fn classify_rpc_lane(trimmed: &str) -> RpcLane {
                         "media_item" | "ui_preview" | "sfx_preview" | "ui_snapshot" | "sfx_snapshot" => {
                             RpcLane::StudioFast { is_open: false, force_files, read_only_action: true }
                         }
-                        "project_preview" => {
+                        "project_preview" | "preview_mesh" => {
                             let src = args.and_then(|a| a.get("source")).and_then(|v| v.as_str()).unwrap_or("");
                             if src == "live:3d" {
                                 RpcLane::EngineQueue
