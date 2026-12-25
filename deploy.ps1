@@ -37,7 +37,7 @@ try {
 
     if ($Test) {
         Write-Host "[2/3] Running test suite..." -ForegroundColor Cyan
-        & cargo test -- --test-threads=2 --quiet
+        & cargo test --workspace -- --quiet
         if ($LASTEXITCODE -ne 0) {
             throw "cargo test failed (exit $LASTEXITCODE)"
         }
@@ -45,17 +45,22 @@ try {
         Write-Host "[2/3] Skipping cargo test (pass -Test to run full suite)." -ForegroundColor Gray
     }
 
-    Write-Host "[3/3] Stopping running meshforge.exe and syncing binary..." -ForegroundColor Cyan
+    Write-Host "[3/3] Stopping running meshforge.exe and syncing binary + plugin assets..." -ForegroundColor Cyan
     Stop-Process -Name meshforge -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 400
 
     $Targets = [System.Collections.Generic.List[string]]::new()
     $Targets.Add((Join-Path $RepoRoot "meshforge.exe"))
 
-    $PluginBinDir = Join-Path $env:USERPROFILE ".gemini\config\plugins\meshforge\bin"
-    if (Test-Path (Split-Path $PluginBinDir -Parent)) {
+    $PluginRoot = Join-Path $env:USERPROFILE ".gemini\config\plugins\meshforge"
+    $PluginBinDir = Join-Path $PluginRoot "bin"
+    if (Test-Path $PluginRoot) {
         New-Item -ItemType Directory -Force -Path $PluginBinDir | Out-Null
         $Targets.Add((Join-Path $PluginBinDir "meshforge.exe"))
+        $PluginAppDir = Join-Path $PluginRoot "app"
+        New-Item -ItemType Directory -Force -Path $PluginAppDir | Out-Null
+        Copy-Item -Force (Join-Path $RepoRoot "plugins\meshforge\app\*.html") $PluginAppDir
+        Copy-Item -Force (Join-Path $RepoRoot "plugins\meshforge\README.md") (Join-Path $PluginRoot "README.md")
     }
 
     if ($env:LOCALAPPDATA) {

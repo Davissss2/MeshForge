@@ -16,7 +16,7 @@
 [![Zero Deps](https://img.shields.io/badge/Runtime-0%20GPU%20%C2%B7%200%20Blender%20%C2%B7%200%20Node-06b6d4?style=flat-square)](#why-meshforge)
 [![Composable](https://img.shields.io/badge/Architecture-Zero--Hardcode%20Layer--1%20Primitives-a855f7?style=flat-square)](#why-meshforge)
 [![MCP Native](https://img.shields.io/badge/MCP-JSON--RPC%202.0%20Stdio-f59e0b?style=flat-square)](#ai-agent--mcp-integration)
-[![Tests](https://img.shields.io/badge/Tests-112%2F112%20Passing-22c55e?style=flat-square)](#quickstart)
+[![Tests](https://img.shields.io/badge/Tests-168%2F168%20Passing-22c55e?style=flat-square)](#quickstart)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
 
 [Install in 10s](#install--connect-mcp-in-10-seconds) · [MeshForge vs Blender Benchmark](#meshforge-vs-blender-522-lts--anime-head-to-head-benchmark) · [3D Character & Inline IK](#1-zero-hardcode-3d-character-modeling-armorcloth-primitives--inline-ik) · [Anim & Crisp Sakuga VFX](#2-custom-3d-animation--parametric-anime-vfx-zero-hardcodes) · [Complete Game UI Maker](#3-complete-game-ui-maker--live-3d-icons-scale-only-roblox-export) · [Solid CAD & CSG](#4-watertight-solid-modeling-f64-csg--craftsmanship-lint) · [Voxel Dioramas](#5-aaa-voxel-sculpting--anime-dioramas) · [Rigging & Mocap](#6-character-rigging-bvh-mocap-lip-sync--game-kits) · [Path Tracing & PBR](#7-bvh-path-tracing-sdf-3d-furmoss--2k-procedural-pbr) · [MCP & Numeric QA](#ai-agent--mcp-integration) · [Quickstart](#quickstart)

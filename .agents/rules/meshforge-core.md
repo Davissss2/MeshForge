@@ -85,8 +85,8 @@ Follow this exact order in every MeshForge session — do NOT improvise ad-hoc w
   - **Roblox Studio / Polaris / Open Cloud / FigCraft**: `roblox-game`, `polaris-roblox`, `roblox-cloud-mcp`, `roblox-dev-ecosystem`, `roblox-game-factory`, `figcraft-to-roblox-ui`, `roblox-ui-workflow`, `roblox-icon-hud-ui`
 
 ## Quick Commands
-- Fast crate-scoped Rust iteration: `cargo check -p meshforge-ui|meshforge-game-export|meshforge-engine` | `cargo test -p <crate> <filter> -- --test-threads=2 --quiet`
-- Final release + workspace tests (zero warnings, shared Cargo cache): `$env:RUSTFLAGS="-D warnings"; cargo build --release; cargo test --workspace -- --test-threads=2 --quiet`
+- Fast crate-scoped Rust iteration: `cargo check -p meshforge-ui|meshforge-game-export|meshforge-engine` | `cargo tf <filter>` (root bin) | `cargo tw` (all workspace tests, ~9.7s)
+- Final release + workspace tests (zero warnings, shared Cargo cache): `$env:RUSTFLAGS="-D warnings"; cargo build --release; cargo test --workspace -- --quiet`
 - Mandatory local binary sync (root + plugin MCP bin + SHA256 check): `Stop-Process -Name meshforge -Force -EA SilentlyContinue; Copy-Item -Force .\target\release\meshforge.exe .\meshforge.exe; $p = Join-Path $env:USERPROFILE ".gemini\config\plugins\meshforge\bin\meshforge.exe"; if (Test-Path (Split-Path $p)) { Copy-Item -Force .\target\release\meshforge.exe $p }; Get-FileHash .\target\release\meshforge.exe, .\meshforge.exe, $p -Algorithm SHA256`
 - Distribution fat-LTO release (GitHub Releases only): `cargo build --profile dist`
 - Environment, updates & MCP config: `.\target\release\meshforge.exe doctor` | `.\target\release\meshforge.exe update --check` | `.\target\release\meshforge.exe mcp-config --client generic --profile core`
